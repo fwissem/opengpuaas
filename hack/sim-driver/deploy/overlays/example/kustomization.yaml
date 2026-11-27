@@ -1,0 +1,12 @@
+# Example overlay: point the DaemonSet at the image you built with build.sh.
+# Copy this directory, edit the placeholders, then: oc apply -k <your-overlay>
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+images:
+  - name: quay.io/example/dra-example-driver
+    newName: registry.example.com/dra-example-driver
+    newTag: v0.5.0
+    # Or pin by digest instead of a tag (remove newTag):
+    # digest: sha256:<digest printed by build.sh>

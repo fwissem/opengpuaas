@@ -1,0 +1,9 @@
+# The plugin watches its own pod to pick up device-health annotation overrides.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: dra-example-driver-pods-role
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["watch"]
