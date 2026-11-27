@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
@@ -43,6 +44,9 @@ const (
 	// podRejectedRequeue is used while the API server refuses the allocation
 	// pod, for example because of a quota.
 	podRejectedRequeue = 30 * time.Second
+	// quotaRequeue is used while the namespace's GPU quota is used up; a change
+	// of the quota normally requeues the assignment first.
+	quotaRequeue = 30 * time.Second
 	// maxConcurrentReconciles is how many assignments are reconciled at once.
 	maxConcurrentReconciles = 2
 )
@@ -59,6 +63,7 @@ const (
 	eventNameConflict   = "NameConflict"
 	eventClaimDeleted   = "ClaimDeleted"
 	eventPodRejected    = "PodRejected"
+	eventQuotaExceeded  = "QuotaExceeded"
 	eventNsDisabled     = "NamespaceDisabled"
 	eventNsEnabled      = "NamespaceEnabled"
 )
@@ -99,6 +104,8 @@ func (r *GPUAssignmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.Namespace{},
 			handler.EnqueueRequestsFromMapFunc(r.assignmentsInNamespace),
 			builder.WithPredicates(predicate.LabelChangedPredicate{})).
+		Watches(&corev1.ResourceQuota{},
+			handler.EnqueueRequestsFromMapFunc(r.assignmentsInNamespace)).
 		Complete(r)
 	if err != nil {
 		return fmt.Errorf("set up %s: %w", ControllerName, err)
@@ -106,14 +113,19 @@ func (r *GPUAssignmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return nil
 }
 
-// assignmentsInNamespace maps a namespace to the assignments in it, so that
-// opting a namespace in or out re-evaluates them.
+// assignmentsInNamespace maps a namespace, or an object in a namespace such as
+// a ResourceQuota, to the assignments in it, so that opting a namespace in or
+// out, or a change of its quota, re-evaluates them.
 func (r *GPUAssignmentReconciler) assignmentsInNamespace(ctx context.Context, obj client.Object) []reconcile.Request {
 	ctx, cancel := context.WithTimeout(ctx, mapTimeout)
 	defer cancel()
+	ns := obj.GetNamespace()
+	if _, isNamespace := obj.(*corev1.Namespace); isNamespace {
+		ns = obj.GetName()
+	}
 	var list v1alpha1.GPUAssignmentList
-	if err := r.client.List(ctx, &list, client.InNamespace(obj.GetName())); err != nil {
-		logf.FromContext(ctx).Error(err, "list assignments of namespace", "namespace", obj.GetName())
+	if err := r.client.List(ctx, &list, client.InNamespace(ns)); err != nil {
+		logf.FromContext(ctx).Error(err, "list assignments of namespace", "namespace", ns)
 		return nil
 	}
 	reqs := make([]reconcile.Request, 0, len(list.Items))
@@ -326,6 +338,13 @@ func (r *GPUAssignmentReconciler) ensureClaim(ctx context.Context, ga *v1alpha1.
 		if want == nil || err != nil {
 			return nil, false, retry, err
 		}
+		className := want.Spec.Devices.Requests[0].Exactly.DeviceClassName
+		if q, err := r.exhaustedQuota(ctx, ga.Namespace, className); err != nil {
+			return nil, false, 0, err
+		} else if q != nil {
+			r.quotaExceeded(ga, className, q)
+			return nil, false, quotaRequeue, nil
+		}
 		err = r.client.Create(ctx, want)
 		switch {
 		case err == nil:
@@ -333,6 +352,15 @@ func (r *GPUAssignmentReconciler) ensureClaim(ctx context.Context, ga *v1alpha1.
 			logf.FromContext(ctx).Info("created claim", "claim", want.Name, "namespace", want.Namespace,
 				"deviceClass", want.Spec.Devices.Requests[0].Exactly.DeviceClassName)
 			r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, fmt.Sprintf("claim %s created, waiting for a device", want.Name))
+		case apierrors.IsForbidden(err) && strings.Contains(err.Error(), "exceeded quota"):
+			// Another consumer took the last device between our check and
+			// the create.
+			q, qerr := r.exhaustedQuota(ctx, ga.Namespace, className)
+			if qerr != nil {
+				return nil, false, 0, qerr
+			}
+			r.quotaExceeded(ga, className, q)
+			return nil, false, quotaRequeue, nil
 		case apierrors.IsAlreadyExists(err):
 			// The cache does not hold it: it is not labelled as ours, or the
 			// cache lags. Ask the API server whose it is.
@@ -351,6 +379,51 @@ func (r *GPUAssignmentReconciler) ensureClaim(ctx context.Context, ga *v1alpha1.
 		return nil, false, 0, nil
 	}
 	return claim, created, 0, nil
+}
+
+// quotaUsage is the usage of a quota that has no device of a class left.
+type quotaUsage struct{ used, hard resource.Quantity }
+
+// quotaResource is the name under which a ResourceQuota counts the devices of
+// a DeviceClass; the claim is charged when it is created.
+func quotaResource(className string) corev1.ResourceName {
+	return corev1.ResourceName(className + ".deviceclass.resource.k8s.io/devices")
+}
+
+// exhaustedQuota returns the usage of a quota of the namespace that limits the
+// devices of the class and has none left, or nil. A namespace without such a
+// quota is not limited.
+func (r *GPUAssignmentReconciler) exhaustedQuota(ctx context.Context, namespace, className string) (*quotaUsage, error) {
+	var quotas corev1.ResourceQuotaList
+	if err := r.client.List(ctx, &quotas, client.InNamespace(namespace)); err != nil {
+		return nil, fmt.Errorf("list resource quotas of namespace %s: %w", namespace, err)
+	}
+	name := quotaResource(className)
+	for _, q := range quotas.Items {
+		hard, ok := q.Status.Hard[name]
+		if !ok {
+			continue
+		}
+		if used := q.Status.Used[name]; used.Cmp(hard) >= 0 {
+			return &quotaUsage{used: used, hard: hard}, nil
+		}
+	}
+	return nil, nil
+}
+
+// quotaExceeded reports a used-up quota on the assignment. The usage is nil
+// when the quota refused the claim but no longer looks used up.
+func (r *GPUAssignmentReconciler) quotaExceeded(ga *v1alpha1.GPUAssignment, className string, q *quotaUsage) {
+	detail := fmt.Sprintf("devices of class %s", className)
+	if q != nil {
+		detail = fmt.Sprintf("%s of %s devices of class %s", q.used.String(), q.hard.String(), className)
+	}
+	msg := fmt.Sprintf("the GPU quota of namespace %s is used up (%s); the assignment waits until a device is released", ga.Namespace, detail)
+	prev := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
+	if prev == nil || prev.Reason != v1alpha1.ReasonQuotaExceeded {
+		r.recorder.Event(ga, corev1.EventTypeWarning, eventQuotaExceeded, msg)
+	}
+	r.setPending(ga, v1alpha1.ReasonQuotaExceeded, msg)
 }
 
 // desiredClaim builds the claim the assignment asks for, with its owner
