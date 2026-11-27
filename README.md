@@ -16,6 +16,8 @@ Dependencies are vendored, so building needs no network access.
 
 ```sh
 make tools    # install pinned developer tools into ./bin
+make generate # regenerate deepcopy code from the API types
+make manifests # regenerate the CRD in deploy/base/crd
 make verify   # gofmt, vet, staticcheck, govulncheck, unit tests, envtest
 make build    # build bin/controller and bin/portal
 make e2e      # end-to-end tests against the cluster in KUBECONFIG
