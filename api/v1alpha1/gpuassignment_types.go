@@ -7,17 +7,21 @@ import (
 
 // GPUAssignmentSpec is the desired state of a GPUAssignment.
 type GPUAssignmentSpec struct {
-	// Memory is the memory of the GPU slice. It is matched against the
-	// memory capacity advertised by the DRA driver, for example 20Gi.
+	// Pool is the GPU pool to assign from: the name of the DeviceClass that
+	// groups the cards of one model. The controller accepts only the pools it
+	// is configured to offer.
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="pool is immutable"
+	Pool string `json:"pool"`
+
+	// Memory is the size of the GPU slice, one of the sizes the pool offers,
+	// for example 20Gi. It is matched against the memory capacity the DRA
+	// driver advertises for the pool's devices.
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="memory is immutable"
 	Memory resource.Quantity `json:"memory"`
-
-	// DeviceClassName is the DeviceClass to request from. When empty the
-	// controller's configured class is used.
-	// +optional
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="deviceClassName is immutable"
-	DeviceClassName string `json:"deviceClassName,omitempty"`
 
 	// Duration is how long the assignment is valid, for example 72h. The
 	// limits of the namespace apply. It may be changed to renew the assignment.
@@ -80,7 +84,10 @@ const (
 	// ReasonReserved means a device is allocated and the claim is reserved for
 	// the assignment.
 	ReasonReserved = "Reserved"
-	// ReasonDeviceClassNotFound means the requested DeviceClass does not exist.
+	// ReasonUnknownPool means spec.pool is not one of the pools the controller
+	// offers.
+	ReasonUnknownPool = "UnknownPool"
+	// ReasonDeviceClassNotFound means the DeviceClass of the pool does not exist.
 	ReasonDeviceClassNotFound = "DeviceClassNotFound"
 	// ReasonNameConflict means an object with the claim or allocation pod name
 	// exists and is not controlled by the assignment.
@@ -117,6 +124,16 @@ type GPUAssignmentStatus struct {
 	// +optional
 	Device string `json:"device,omitempty"`
 
+	// Model is the product name of the allocated device, read from the
+	// device's attributes in the driver's ResourceSlices.
+	// +optional
+	Model string `json:"model,omitempty"`
+
+	// Card identifies the physical card the allocated device is part of, read
+	// from the device's attributes in the driver's ResourceSlices.
+	// +optional
+	Card string `json:"card,omitempty"`
+
 	// ExpiresAt is when the assignment ends.
 	// +optional
 	ExpiresAt *metav1.Time `json:"expiresAt,omitempty"`
@@ -142,7 +159,9 @@ type GPUAssignmentStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=gpua
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="Pool",type=string,JSONPath=`.spec.pool`
 // +kubebuilder:printcolumn:name="Memory",type=string,JSONPath=`.spec.memory`
+// +kubebuilder:printcolumn:name="Model",type=string,JSONPath=`.status.model`,priority=1
 // +kubebuilder:printcolumn:name="Device",type=string,JSONPath=`.status.device`
 // +kubebuilder:printcolumn:name="Expires",type=date,JSONPath=`.status.expiresAt`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`

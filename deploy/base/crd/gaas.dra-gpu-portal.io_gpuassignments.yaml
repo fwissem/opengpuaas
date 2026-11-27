@@ -20,8 +20,15 @@ spec:
     - jsonPath: .status.phase
       name: Phase
       type: string
+    - jsonPath: .spec.pool
+      name: Pool
+      type: string
     - jsonPath: .spec.memory
       name: Memory
+      type: string
+    - jsonPath: .status.model
+      name: Model
+      priority: 1
       type: string
     - jsonPath: .status.device
       name: Device
@@ -58,14 +65,6 @@ spec:
           spec:
             description: GPUAssignmentSpec is the desired state of a GPUAssignment.
             properties:
-              deviceClassName:
-                description: |-
-                  DeviceClassName is the DeviceClass to request from. When empty the
-                  controller's configured class is used.
-                type: string
-                x-kubernetes-validations:
-                - message: deviceClassName is immutable
-                  rule: self == oldSelf
               duration:
                 description: |-
                   Duration is how long the assignment is valid, for example 72h. The
@@ -79,12 +78,24 @@ spec:
                 - type: integer
                 - type: string
                 description: |-
-                  Memory is the memory of the GPU slice. It is matched against the
-                  memory capacity advertised by the DRA driver, for example 20Gi.
+                  Memory is the size of the GPU slice, one of the sizes the pool offers,
+                  for example 20Gi. It is matched against the memory capacity the DRA
+                  driver advertises for the pool's devices.
                 pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                 x-kubernetes-int-or-string: true
                 x-kubernetes-validations:
                 - message: memory is immutable
+                  rule: self == oldSelf
+              pool:
+                description: |-
+                  Pool is the GPU pool to assign from: the name of the DeviceClass that
+                  groups the cards of one model. The controller accepts only the pools it
+                  is configured to offer.
+                maxLength: 253
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: pool is immutable
                   rule: self == oldSelf
               requester:
                 description: |-
@@ -95,10 +106,16 @@ spec:
             required:
             - duration
             - memory
+            - pool
             type: object
           status:
             description: GPUAssignmentStatus is the observed state of a GPUAssignment.
             properties:
+              card:
+                description: |-
+                  Card identifies the physical card the allocated device is part of, read
+                  from the device's attributes in the driver's ResourceSlices.
+                type: string
               claimName:
                 description: ClaimName is the name of the ResourceClaim created for
                   the assignment.
@@ -175,6 +192,11 @@ spec:
               expiresAt:
                 description: ExpiresAt is when the assignment ends.
                 format: date-time
+                type: string
+              model:
+                description: |-
+                  Model is the product name of the allocated device, read from the
+                  device's attributes in the driver's ResourceSlices.
                 type: string
               observedGeneration:
                 description: ObservedGeneration is the generation the status was computed
