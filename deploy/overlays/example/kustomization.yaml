@@ -11,8 +11,12 @@ images:
     # Placeholder digest. Replace with the digest of the built image.
     digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
 # Example: change the GPU pools the controller offers (DeviceClass names, one
-# per card model). The index 3 is the position of --pools in the args list of
-# deploy/base/controller/deployment.yaml.
+# per card model), and turn card packing off. The index 3 is the position of
+# --pools in the args list of deploy/base/controller/deployment.yaml, the
+# index 10 that of --packing, its last entry. --packing=least-remaining, the
+# default, makes each claim prefer the card with the least remaining capacity
+# that can take it, then any card; --packing=none lets the scheduler pick any
+# card. The admission policies admit both claim shapes, so they need no change.
 # patches:
 #   - target:
 #       kind: Deployment
@@ -21,6 +25,9 @@ images:
 #       - op: replace
 #         path: /spec/template/spec/containers/0/args/3
 #         value: --pools=gpu-a.example.com,gpu-b.example.com
+#       - op: replace
+#         path: /spec/template/spec/containers/0/args/10
+#         value: --packing=none
 #
 # The admission policies carry the same settings, and overlays that change the
 # controller's args must change them there too, or the policies refuse the
