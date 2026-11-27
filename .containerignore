@@ -1,0 +1,8 @@
+.git
+bin/
+hack/
+docs/
+test/
+.github/
+*.md
+.claude/
