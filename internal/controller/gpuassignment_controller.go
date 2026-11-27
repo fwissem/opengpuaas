@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -118,10 +119,15 @@ func (r *GPUAssignmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			handler.EnqueueRequestsFromMapFunc(r.waitingAssignmentsInNamespace),
 			builder.WithPredicates(deviceQuotaPredicate(poolQuotaResources(r.cfg.Pools)...))).
 		Watches(&resourcev1.ResourceSlice{},
-			handler.EnqueueRequestsFromMapFunc(r.assignmentsWithoutModel)).
+			handler.EnqueueRequestsFromMapFunc(r.assignmentsWithoutModel),
+			builder.WithPredicates(sliceDevicesChangedPredicate())).
 		Complete(r)
 	if err != nil {
 		return fmt.Errorf("set up %s: %w", ControllerName, err)
+	}
+	// Once at start: warn about DeviceClasses that reach the pools' devices.
+	if err := mgr.Add(manager.RunnableFunc(r.warnBypassingClasses)); err != nil {
+		return fmt.Errorf("add the device class check: %w", err)
 	}
 	return nil
 }
@@ -176,10 +182,14 @@ func (r *GPUAssignmentReconciler) waitingAssignmentsInNamespace(ctx context.Cont
 }
 
 // assignmentsWithoutModel maps a ResourceSlice change to the reserved
-// assignments whose model is not known yet: the slice describing their device
-// may just have appeared. ResourceSlices change rarely, so every such
-// assignment is requeued.
-func (r *GPUAssignmentReconciler) assignmentsWithoutModel(ctx context.Context, _ client.Object) []reconcile.Request {
+// assignments whose model is not known yet and whose pool uses the slice's
+// driver: the slice describing their device may just have appeared. An
+// assignment whose pool's DeviceClass cannot be read is requeued anyway.
+func (r *GPUAssignmentReconciler) assignmentsWithoutModel(ctx context.Context, obj client.Object) []reconcile.Request {
+	slice, ok := obj.(*resourcev1.ResourceSlice)
+	if !ok {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, mapTimeout)
 	defer cancel()
 	var list v1alpha1.GPUAssignmentList
@@ -187,13 +197,56 @@ func (r *GPUAssignmentReconciler) assignmentsWithoutModel(ctx context.Context, _
 		logf.FromContext(ctx).Error(err, "list assignments")
 		return nil
 	}
+	drivers := map[string]string{}
 	var reqs []reconcile.Request
 	for _, ga := range list.Items {
-		if ga.Status.Phase == v1alpha1.PhaseReserved && ga.Status.Model == "" {
+		if ga.Status.Phase != v1alpha1.PhaseReserved || ga.Status.Model != "" {
+			continue
+		}
+		driver, known := drivers[ga.Spec.Pool]
+		if !known {
+			var class resourcev1.DeviceClass
+			if err := r.client.Get(ctx, client.ObjectKey{Name: ga.Spec.Pool}, &class); err == nil {
+				driver = DriverName(&class)
+			}
+			drivers[ga.Spec.Pool] = driver
+		}
+		if driver == "" || driver == slice.Spec.Driver {
 			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ga.Namespace, Name: ga.Name}})
 		}
 	}
 	return reqs
+}
+
+// sliceDevicesChangedPredicate passes the creation and deletion of a
+// ResourceSlice, and an update only when what the status is read from
+// changed: the driver, the pool and its generation, or the names and
+// attributes of the devices. A republish that changes nothing else, such as
+// a health or taint update, requeues nothing.
+func sliceDevicesChangedPredicate() predicate.Predicate {
+	return predicate.Funcs{
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			o, ook := e.ObjectOld.(*resourcev1.ResourceSlice)
+			n, nok := e.ObjectNew.(*resourcev1.ResourceSlice)
+			if !ook || !nok {
+				return false
+			}
+			return sliceDevicesChanged(&o.Spec, &n.Spec)
+		},
+	}
+}
+
+func sliceDevicesChanged(o, n *resourcev1.ResourceSliceSpec) bool {
+	if o.Driver != n.Driver || o.Pool.Name != n.Pool.Name || o.Pool.Generation != n.Pool.Generation ||
+		len(o.Devices) != len(n.Devices) {
+		return true
+	}
+	for i := range o.Devices {
+		if o.Devices[i].Name != n.Devices[i].Name || !equality.Semantic.DeepEqual(o.Devices[i].Attributes, n.Devices[i].Attributes) {
+			return true
+		}
+	}
+	return false
 }
 
 // poolQuotaResources returns the quota resource names of the pools.

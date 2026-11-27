@@ -11,6 +11,7 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/util/validation"
 	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -97,9 +98,11 @@ func (c *Config) Validate() error {
 	}
 	seen := map[string]bool{}
 	for _, p := range c.Pools {
+		// A DeviceClass name is a DNS subdomain, as spec.pool's pattern requires.
+		bad := validation.IsDNS1123Subdomain(p)
 		switch {
-		case p == "" || strings.TrimSpace(p) != p:
-			errs = append(errs, fmt.Errorf("pool %q is not a DeviceClass name", p))
+		case len(bad) > 0:
+			errs = append(errs, fmt.Errorf("pool %q is not a DeviceClass name: %s", p, strings.Join(bad, "; ")))
 		case seen[p]:
 			errs = append(errs, fmt.Errorf("pool %s is listed twice", p))
 		}

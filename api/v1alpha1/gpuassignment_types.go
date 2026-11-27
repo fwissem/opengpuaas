@@ -12,6 +12,7 @@ type GPUAssignmentSpec struct {
 	// is configured to offer.
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="pool is immutable"
 	Pool string `json:"pool"`
@@ -125,13 +126,17 @@ type GPUAssignmentStatus struct {
 	Device string `json:"device,omitempty"`
 
 	// Model is the product name of the allocated device, read from the
-	// device's attributes in the driver's ResourceSlices.
+	// device's attributes in the driver's ResourceSlices. It is display data
+	// supplied by the driver, cut to 64 characters.
 	// +optional
+	// +kubebuilder:validation:MaxLength=64
 	Model string `json:"model,omitempty"`
 
 	// Card identifies the physical card the allocated device is part of, read
-	// from the device's attributes in the driver's ResourceSlices.
+	// from the device's attributes in the driver's ResourceSlices. It is
+	// display data supplied by the driver, cut to 64 characters.
 	// +optional
+	// +kubebuilder:validation:MaxLength=64
 	Card string `json:"card,omitempty"`
 
 	// ExpiresAt is when the assignment ends.

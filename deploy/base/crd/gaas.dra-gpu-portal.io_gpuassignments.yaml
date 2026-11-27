@@ -93,6 +93,7 @@ spec:
                   is configured to offer.
                 maxLength: 253
                 minLength: 1
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                 type: string
                 x-kubernetes-validations:
                 - message: pool is immutable
@@ -114,7 +115,9 @@ spec:
               card:
                 description: |-
                   Card identifies the physical card the allocated device is part of, read
-                  from the device's attributes in the driver's ResourceSlices.
+                  from the device's attributes in the driver's ResourceSlices. It is
+                  display data supplied by the driver, cut to 64 characters.
+                maxLength: 64
                 type: string
               claimName:
                 description: ClaimName is the name of the ResourceClaim created for
@@ -196,7 +199,9 @@ spec:
               model:
                 description: |-
                   Model is the product name of the allocated device, read from the
-                  device's attributes in the driver's ResourceSlices.
+                  device's attributes in the driver's ResourceSlices. It is display data
+                  supplied by the driver, cut to 64 characters.
+                maxLength: 64
                 type: string
               observedGeneration:
                 description: ObservedGeneration is the generation the status was computed

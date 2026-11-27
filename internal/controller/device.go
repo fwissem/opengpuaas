@@ -5,10 +5,26 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	resourcev1 "k8s.io/api/resource/v1"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
+
+// maxDisplayLength bounds status.model and status.card (the CRD allows 64):
+// they are display data the driver supplies.
+const maxDisplayLength = 64
+
+// truncate cuts s to at most n bytes without splitting a UTF-8 sequence.
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
 
 // deviceDetails is what the status records about an allocated device.
 type deviceDetails struct {
@@ -16,9 +32,13 @@ type deviceDetails struct {
 }
 
 // deviceInfo reads the product name and the parent card of an allocated
-// device from the ResourceSlices of its driver. found is false when no slice
-// lists the device (yet). An attribute the device lacks is left empty and
-// logged once per device and attribute.
+// device from the ResourceSlices of its driver. The card attribute must name
+// the parent card, shared by every device of the card: the NVIDIA driver's
+// parentUUID does, and so does the simulated driver's uuid (every partition of
+// a card carries its card's uuid, verified on the cluster). found is false
+// when no slice lists the device (yet). An attribute the device lacks is left
+// empty and logged once per device and attribute. Both values are cut to
+// maxDisplayLength.
 func (r *GPUAssignmentReconciler) deviceInfo(ctx context.Context, res resourcev1.DeviceRequestAllocationResult) (deviceDetails, bool, error) {
 	var slices resourcev1.ResourceSliceList
 	if err := r.client.List(ctx, &slices); err != nil {
@@ -36,6 +56,7 @@ func (r *GPUAssignmentReconciler) deviceInfo(ctx context.Context, res resourcev1
 	if d.card, ok = attributeString(dev.Attributes, res.Driver, r.cfg.CardAttribute); !ok {
 		r.warnMissingAttribute(ctx, res, r.cfg.CardAttribute)
 	}
+	d.model, d.card = truncate(d.model, maxDisplayLength), truncate(d.card, maxDisplayLength)
 	return d, true, nil
 }
 

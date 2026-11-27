@@ -56,7 +56,7 @@ const (
 	// The ResourceSlice pool (the driver's pool, not a GPU pool) and the
 	// models and cards of the suite's devices.
 	testSlicePool = "node-a"
-	testModelA    = "SIM-A-40GB"
+	testModelA    = "SIM-A-80GB"
 	testCardA     = "GPU-A-0"
 	testModelB    = "SIM-B-80GB"
 	testCardB     = "GPU-B-0"
