@@ -338,3 +338,53 @@ func TestBuildUnpublishedCounters(t *testing.T) {
 		t.Errorf("without the counter slice: sizes = %q, want %q", got, want)
 	}
 }
+
+// TestBuildCardSizesAndAttribute checks what a card reports for placement:
+// its free devices per size, what its counter set offers, and the card
+// attribute its devices share, as a string or an integer, or none when they
+// disagree.
+func TestBuildCardSizesAndAttribute(t *testing.T) {
+	p := build(t, simClass(), simCards(2, 4), allocated("gpu-1-partition-0", "gpu-1-partition-2"))
+	if len(p.Cards) != 2 {
+		t.Fatalf("cards = %d, want 2", len(p.Cards))
+	}
+	c0, c1 := p.Cards[0], p.Cards[1]
+	if c0.Attribute != "GPU-0" || c0.AttributeInt || c1.Attribute != "GPU-1" {
+		t.Errorf("attributes = %q (int %v), %q; want GPU-0, GPU-1", c0.Attribute, c0.AttributeInt, c1.Attribute)
+	}
+	if got, want := c1.FreeFor(q("20Gi")), 2; got != want {
+		t.Errorf("card 1 free 20Gi = %d, want %d", got, want)
+	}
+	if got := c1.FreeFor(q("80Gi")); got != 0 {
+		t.Errorf("card 1 free 80Gi = %d, want 0 (its partitions are in use)", got)
+	}
+	if got, want := c0.FreeDevices(), 5; got != want || c0.TotalDevices() != 5 {
+		t.Errorf("card 0 devices = %d free of %d, want %d of 5", got, c0.TotalDevices(), want)
+	}
+	if got, want := c1.FreeDevices(), 2; got != want {
+		t.Errorf("card 1 free devices = %d, want %d", got, want)
+	}
+	if mem := c1.Capacity["memory"]; mem.Cmp(q("80Gi")) != 0 {
+		t.Errorf("card 1 memory offered = %s, want 80Gi", mem.String())
+	}
+	if mem := c1.Remaining["memory"]; mem.Cmp(q("40Gi")) != 0 {
+		t.Errorf("card 1 memory remaining = %s, want 40Gi", mem.String())
+	}
+
+	// An integer card attribute, and devices that disagree.
+	sl := simCards(2, 2)
+	for i := range sl[1].Spec.Devices {
+		d := &sl[1].Spec.Devices[i]
+		if strings.HasPrefix(d.Name, "gpu-0-") {
+			d.Attributes["uuid"] = resourcev1.DeviceAttribute{IntValue: ptr.To(int64(7))}
+		}
+	}
+	sl[1].Spec.Devices[len(sl[1].Spec.Devices)-1].Attributes["uuid"] = resourcev1.DeviceAttribute{StringValue: ptr.To("GPU-other")}
+	p = build(t, simClass(), sl, nil)
+	if c := p.Cards[0]; c.Attribute != "7" || !c.AttributeInt {
+		t.Errorf("card 0 attribute = %q (int %v), want the integer 7", c.Attribute, c.AttributeInt)
+	}
+	if c := p.Cards[1]; c.Attribute != "" {
+		t.Errorf("card 1 attribute = %q, want none: its devices disagree", c.Attribute)
+	}
+}
