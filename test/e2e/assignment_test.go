@@ -49,7 +49,17 @@ func requireAssignmentAPI(t *testing.T) {
 }
 
 // optIn labels the namespace so the controller reconciles assignments in it.
+// optIn opts the namespace in and gives it access to every pool (a generous
+// quota for each), so the scenarios that do not test access keep working.
 func optIn(t *testing.T, ns string) {
+	t.Helper()
+	optInOnly(t, ns)
+	grantPools(t, ns)
+}
+
+// optInOnly labels the namespace for the portal and nothing else: without a
+// quota for a pool it has no access to it.
+func optInOnly(t *testing.T, ns string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

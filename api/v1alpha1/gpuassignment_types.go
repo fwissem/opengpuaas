@@ -102,6 +102,10 @@ const (
 	// ReasonPodRejected means the API server refused the allocation pod, for
 	// example because of the namespace's quota or LimitRange.
 	ReasonPodRejected = "PodRejected"
+	// ReasonNoPoolAccess means the namespace has no GPU quota for the pool, so
+	// it may not use the pool; an administrator grants access with a
+	// ResourceQuota naming the pool's devices.
+	ReasonNoPoolAccess = "NoPoolAccess"
 	// ReasonQuotaExceeded means the GPU quota of the namespace is used up, so
 	// no claim is created until a device is released.
 	ReasonQuotaExceeded = "QuotaExceeded"

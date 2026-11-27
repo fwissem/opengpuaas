@@ -6,6 +6,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -222,4 +223,55 @@ func TestDeviceQuotaPredicate(t *testing.T) {
 	if !update(quotaWith(dev(1), dev(1), nil), quotaWith(dev(1), dev(1), dev(0))) {
 		t.Error("device usage appearing did not pass")
 	}
+}
+
+func noPoolAccessMessage(ns, pool string) string {
+	return "namespace " + ns + " has no GPU quota for pool " + pool +
+		"; ask an administrator to grant access by creating a ResourceQuota with " + string(quotaResource(pool))
+}
+
+// waitNoPoolAccess waits for Failed with reason NoPoolAccess and the exact
+// message, and checks that no claim exists.
+func waitNoPoolAccess(t *testing.T, ga *v1alpha1.GPUAssignment, pool string) {
+	t.Helper()
+	got := waitForAssignment(t, ga, "phase Failed, reason NoPoolAccess", func(g *v1alpha1.GPUAssignment) bool {
+		return g.Status.Phase == v1alpha1.PhaseFailed &&
+			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonNoPoolAccess)
+	})
+	if want := noPoolAccessMessage(ga.Namespace, pool); reservedMessage(got) != want {
+		t.Errorf("message = %q, want %q", reservedMessage(got), want)
+	}
+	if _, err := getClaim(testCtx(t), ga); !apierrors.IsNotFound(err) {
+		t.Errorf("claim of an assignment without pool access: got %v, want not found", err)
+	}
+}
+
+// TestAssignmentNoPoolAccess: a namespace without a quota for the pool is
+// refused with one event and no claim, and creating the quota recovers it.
+func TestAssignmentNoPoolAccess(t *testing.T) {
+	ns := newNamespaceWithoutPools(t, true)
+	ga := createAssignment(t, ns, "no-access", time.Hour)
+	waitNoPoolAccess(t, ga, testDeviceClass)
+	waitForEvent(t, ga, corev1.EventTypeWarning, eventRejected)
+	if n := countEvents(t, ga, corev1.EventTypeWarning, eventRejected); n != 1 {
+		t.Errorf("Warning events = %d, want 1", n)
+	}
+
+	grantPool(t, ns, testDeviceClass, 5)
+	reserve(t, ga)
+}
+
+// TestAssignmentPoolAccessPerPool: a quota for pool a gives no access to pool b.
+func TestAssignmentPoolAccessPerPool(t *testing.T) {
+	ns := newNamespaceWithoutPools(t, true)
+	grantPool(t, ns, testDeviceClass, 5)
+	// A scoped quota naming pool b is not access.
+	createQuota(t, ns, "scoped-b", corev1.ResourceQuotaSpec{
+		Hard:   corev1.ResourceList{quotaResource(testPoolB): devices(5)},
+		Scopes: []corev1.ResourceQuotaScope{corev1.ResourceQuotaScopeNotTerminating},
+	}, nil)
+	a := createAssignment(t, ns, "pool-a", time.Hour)
+	b := createAssignment(t, ns, "pool-b", time.Hour, func(g *v1alpha1.GPUAssignment) { g.Spec.Pool = testPoolB })
+	waitNoPoolAccess(t, b, testPoolB)
+	reserve(t, a)
 }

@@ -74,9 +74,20 @@ func randomSuffix(t *testing.T) string {
 	return hex.EncodeToString(b)
 }
 
-// newNamespace creates a namespace, opted in when optIn is true. envtest has
-// no namespace controller, so namespaces are not deleted afterwards.
+// newNamespace creates a namespace, opted in when optIn is true, with a quota
+// of 100 devices for each pool (access is the quota). envtest has no namespace
+// controller, so namespaces are not deleted afterwards.
 func newNamespace(t *testing.T, optIn bool) string {
+	t.Helper()
+	ns := newNamespaceWithoutPools(t, optIn)
+	grantPool(t, ns, testDeviceClass, 100)
+	grantPool(t, ns, testPoolB, 100)
+	return ns
+}
+
+// newNamespaceWithoutPools creates a namespace that has no quota, so no access
+// to any pool.
+func newNamespaceWithoutPools(t *testing.T, optIn bool) string {
 	t.Helper()
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ga-" + randomSuffix(t)}}
 	if optIn {
@@ -86,6 +97,19 @@ func newNamespace(t *testing.T, optIn bool) string {
 		t.Fatalf("create namespace: %v", err)
 	}
 	return ns.Name
+}
+
+// grantPool gives the namespace access to the pool: a quota of hard devices,
+// with the status the quota controller would write, which envtest lacks.
+func grantPool(t *testing.T, ns, pool string, hard int64) *corev1.ResourceQuota {
+	t.Helper()
+	name := quotaResource(pool)
+	spec := corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{name: devices(hard)}}
+	status := corev1.ResourceQuotaStatus{
+		Hard: corev1.ResourceList{name: devices(hard)},
+		Used: corev1.ResourceList{name: devices(0)},
+	}
+	return createQuota(t, ns, "access-"+randomSuffix(t), spec, &status)
 }
 
 func createAssignment(t *testing.T, ns, name string, d time.Duration, mutate ...func(*v1alpha1.GPUAssignment)) *v1alpha1.GPUAssignment {
