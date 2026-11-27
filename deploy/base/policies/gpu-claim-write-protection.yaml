@@ -1,4 +1,5 @@
-# Users never write ResourceClaims that request the GPU device class, in any
+# Users never write ResourceClaims that request a GPU pool (a DeviceClass in
+# the pools list), in any
 # namespace (docs/architecture.md, section 9; phase 0, checks 4 and 10). The
 # default edit and admin roles grant these writes and RBAC has no deny rule,
 # so this policy is what stops a user from holding a GPU outside a
@@ -51,8 +52,8 @@ spec:
     # Settings: overlays patch these variables.
     - name: controllerServiceAccount
       expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
-    - name: deviceClass
-      expression: '"gpu.example.com"'
+    - name: pools
+      expression: '["gpu-a.example.com", "gpu-b.example.com"]'
     # The objects to look at: the new one, the deleted one, or both on UPDATE.
     - name: targets
       expression: >-
@@ -63,11 +64,14 @@ spec:
         variables.targets.exists(t,
           has(t.spec.devices) && has(t.spec.devices.requests) &&
           t.spec.devices.requests.exists(r,
-            (has(r.exactly) && r.exactly.deviceClassName == variables.deviceClass) ||
-            (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName == variables.deviceClass))))
+            (has(r.exactly) && r.exactly.deviceClassName in variables.pools) ||
+            (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.pools))))
   validations:
     - expression: request.userInfo.username == variables.controllerServiceAccount || !variables.requestsGPU
       message: "GPU claims and their reservations are managed by the GPU portal controller"
+      messageExpression: >-
+        "GPU claims and their reservations are managed by the GPU portal controller (GPU pools: " +
+        variables.pools.join(", ") + "); request a GPU with a GPUAssignment"
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

@@ -161,19 +161,22 @@ func TestUserCannotWriteGPUClaims(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	claim := &resourcev1.ResourceClaim{
-		ObjectMeta: metav1.ObjectMeta{Name: "mine", Namespace: ns},
-		Spec: resourcev1.ResourceClaimSpec{Devices: resourcev1.DeviceClaim{Requests: []resourcev1.DeviceRequest{{
-			Name:    "gpu",
-			Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: params["deviceClass"]},
-		}}}},
+	pools := paramPools(t, params)
+	for _, pool := range pools {
+		claim := &resourcev1.ResourceClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: "mine", Namespace: ns},
+			Spec: resourcev1.ResourceClaimSpec{Devices: resourcev1.DeviceClaim{Requests: []resourcev1.DeviceRequest{{
+				Name:    "gpu",
+				Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: pool},
+			}}}},
+		}
+		wantPolicyDenial(t, "claim create for pool "+pool, alice.Create(ctx, claim), claimDenial)
+		tmpl := &resourcev1.ResourceClaimTemplate{
+			ObjectMeta: metav1.ObjectMeta{Name: "mine", Namespace: ns},
+			Spec:       resourcev1.ResourceClaimTemplateSpec{Spec: claim.Spec},
+		}
+		wantPolicyDenial(t, "claim template create for pool "+pool, alice.Create(ctx, tmpl), claimDenial)
 	}
-	wantPolicyDenial(t, "claim create", alice.Create(ctx, claim), claimDenial)
-	tmpl := &resourcev1.ResourceClaimTemplate{
-		ObjectMeta: metav1.ObjectMeta{Name: "mine", Namespace: ns},
-		Spec:       resourcev1.ResourceClaimTemplateSpec{Spec: claim.Spec},
-	}
-	wantPolicyDenial(t, "claim template create", alice.Create(ctx, tmpl), claimDenial)
 
 	// The edit role lets alice request a GPU the declarative way.
 	ga := newAssignment(ns, "alice-edit")
@@ -223,9 +226,10 @@ func TestGPUAssignmentPolicy(t *testing.T) {
 	wantPolicyDenial(t, "duration above the maximum", alice.Create(ctx, tooLong, client.DryRunAll),
 		"exceeds the maximum of "+params["maxDuration"])
 
-	// A pool the portal does not offer is not refused here yet: the policy
-	// still reads the former spec.deviceClassName. The controller refuses it
-	// (TestUnknownPoolRejected); admission-time refusal comes with feature 4.
+	unknownPool := newAssignment(ns, "unknown-pool")
+	unknownPool.Spec.Pool = "not-offered.example.com"
+	wantPolicyDenial(t, "a pool not offered", alice.Create(ctx, unknownPool, client.DryRunAll),
+		"spec.pool not-offered.example.com is not offered; pools: "+strings.Join(paramPools(t, params), ", "))
 
 	otherRequester := newAssignment(ns, "other-requester")
 	otherRequester.Spec.Requester = "someone-else"
@@ -251,4 +255,20 @@ func TestGPUAssignmentPolicy(t *testing.T) {
 // (TestPolicyUserCannotTouchAllocationPod).
 func TestUserCannotTouchAllocationPod(t *testing.T) {
 	t.Skip("the allocation pod lives only seconds; covered by the envtest suite (TestPolicyUserCannotTouchAllocationPod)")
+}
+
+// paramPools returns the pools of the policy parameters (key pools,
+// comma-separated, as --pools).
+func paramPools(t *testing.T, params map[string]string) []string {
+	t.Helper()
+	var pools []string
+	for p := range strings.SplitSeq(params["pools"], ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			pools = append(pools, p)
+		}
+	}
+	if len(pools) == 0 {
+		t.Fatalf("policy parameter pools is empty (install deploy/base first): %q", params["pools"])
+	}
+	return pools
 }

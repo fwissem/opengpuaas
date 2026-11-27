@@ -1,7 +1,7 @@
 # Parameters of gpuassignment-policy, the only policy that reads parameters.
 # Keep them in step with the controller's arguments in
 # deploy/base/controller/deployment.yaml and with the literal variables of
-# the other policies: an overlay that changes --device-class, --opt-in-label
+# the other policies: an overlay that changes --pools, --opt-in-label
 # or --max-duration must patch the same value here and there.
 # policy-params-protection lets only whoever may change the policies change
 # this ConfigMap.
@@ -20,8 +20,9 @@ data:
   controllerServiceAccount: system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller
   # The portal's ServiceAccount. It may set spec.requester on behalf of a user.
   portalServiceAccount: system:serviceaccount:dra-gpu-portal:dra-gpu-portal-portal
-  # The only DeviceClass a GPUAssignment may name (an empty name means this one).
-  deviceClass: gpu.example.com
+  # The pools a GPUAssignment may name in spec.pool, comma-separated: the
+  # controller's --pools.
+  pools: gpu-a.example.com,gpu-b.example.com
   # Longest spec.duration, unless the namespace annotation
   # gaas.dra-gpu-portal.io/max-duration sets another one.
   maxDuration: 168h

@@ -2,7 +2,7 @@
 # (docs/architecture.md, section 9, "Constraining the controller itself"):
 #  - create only the claim a GPUAssignment needs, exactly as
 #    internal/controller/claim.go builds it (one exact request "gpu" for one
-#    device of the GPU class, controlled by the assignment), carrying the
+#    device of one of the GPU pools, controlled by the assignment), carrying the
 #    project label, in opted-in namespaces;
 #  - delete only claims carrying the project label, in any namespace (an
 #    assignment whose namespace was opted out must still be released);
@@ -52,8 +52,8 @@ spec:
       expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
     - name: optInLabel
       expression: '"gaas/enabled"'
-    - name: deviceClass
-      expression: '"gpu.example.com"'
+    - name: pools
+      expression: '["gpu-a.example.com", "gpu-b.example.com"]'
     # Which request this is.
     - name: isController
       expression: request.userInfo.username == variables.controllerServiceAccount
@@ -155,10 +155,10 @@ spec:
     - expression: >-
         !variables.checkCreate ||
         (size(variables.requests) == 1 && has(variables.requests[0].exactly) &&
-         variables.requests[0].exactly.deviceClassName == variables.deviceClass)
-      message: "a claim created by the GPU portal controller must request the GPU device class"
+         variables.requests[0].exactly.deviceClassName in variables.pools)
+      message: "a claim created by the GPU portal controller must request one of the GPU pools"
       messageExpression: >-
-        "a claim created by the GPU portal controller must request the device class " + variables.deviceClass
+        "a claim created by the GPU portal controller must request one of the pools " + variables.pools.join(", ")
       reason: Forbidden
     - expression: >-
         !variables.checkCreate ||

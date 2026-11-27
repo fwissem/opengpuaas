@@ -2,6 +2,7 @@ package controller
 
 import (
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,26 +18,30 @@ import (
 // ConfigMap or needs none.
 var policySettings = map[string][]string{
 	"policy-params-protection":            nil,
-	"gpu-claim-write-protection":          {"controllerServiceAccount", "deviceClass"},
-	"gpu-claim-template-write-protection": {"controllerServiceAccount", "deviceClass"},
-	"gpu-extended-resource-protection":    {"deviceClass"},
+	"gpu-claim-write-protection":          {"controllerServiceAccount", "pools"},
+	"gpu-claim-template-write-protection": {"controllerServiceAccount", "pools"},
+	"gpu-extended-resource-protection":    {"pools"},
 	"allocation-pod-write-protection":     {"controllerServiceAccount"},
 	"pod-access-protection":               {"controllerServiceAccount"},
 	"gpuassignment-policy":                nil,
 	"controller-restrictions-pods":        {"controllerServiceAccount", "optInLabel", "allocationPodImage"},
-	"controller-restrictions-claims":      {"controllerServiceAccount", "optInLabel", "deviceClass"},
+	"controller-restrictions-claims":      {"controllerServiceAccount", "optInLabel", "pools"},
 }
 
-// legacyPolicyDeviceClass is the device class placeholder of the single-class
-// design that deploy/base/policies still carries. The policy step replaces it
-// with the pools; remove this then.
-const legacyPolicyDeviceClass = "gpu.example.com"
+// celStringList is how the policies write a list of strings: ["a", "b"].
+func celStringList(items []string) string {
+	quoted := make([]string, len(items))
+	for i, s := range items {
+		quoted[i] = strconv.Quote(s)
+	}
+	return "[" + strings.Join(quoted, ", ") + "]"
+}
 
 // TestPolicyManifestsAgreeWithDeployment checks that the settings written
 // into the policies, as literal variables and in the parameter ConfigMap,
 // are those the controller runs with in deploy/base/controller: a renamed
-// ServiceAccount, a changed device class or image, or a variable moved out
-// of its place fails here instead of on a cluster.
+// ServiceAccount, a changed pool list or image, or a variable moved out of
+// its place fails here instead of on a cluster.
 func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 	base := filepath.Join("..", "..", "deploy", "base")
 	objs, err := decodeManifests(filepath.Join(base, "controller", "deployment.yaml"))
@@ -56,25 +61,32 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 			args[k] = v
 		}
 	}
-	// The policies know a single GPU class: for now it must be the first
-	// pool (the policy step teaches them every pool).
 	pools := ParsePools(args["pools"])
-	firstPool := ""
-	if len(pools) > 0 {
-		firstPool = pools[0]
+	if len(pools) == 0 {
+		t.Fatalf("no --pools in the Deployment's args %v", dep.Spec.Template.Spec.Containers[0].Args)
 	}
-	// The kustomization puts the controller in namespace dra-gpu-portal.
-	want := map[string]string{
+	if !slices.Equal(pools, testPools) {
+		t.Errorf("the Deployment offers pools %v, the suite's controller %v", pools, testPools)
+	}
+	// The literal each variable must have. The kustomization puts the
+	// controller in namespace dra-gpu-portal.
+	literal := map[string]string{
+		"controllerServiceAccount": strconv.Quote("system:serviceaccount:dra-gpu-portal:" + dep.Spec.Template.Spec.ServiceAccountName),
+		"pools":                    celStringList(pools),
+		"allocationPodImage":       strconv.Quote(args["allocation-pod-image"]),
+		"optInLabel":               strconv.Quote(args["opt-in-label"]),
+	}
+	// The values the parameter ConfigMap must have.
+	param := map[string]string{
 		"controllerServiceAccount": "system:serviceaccount:dra-gpu-portal:" + dep.Spec.Template.Spec.ServiceAccountName,
-		"deviceClass":              firstPool,
-		"allocationPodImage":       args["allocation-pod-image"],
+		"pools":                    args["pools"],
 		"optInLabel":               args["opt-in-label"],
 		"maxDuration":              args["max-duration"],
 	}
-	if want["controllerServiceAccount"] != controllerSA {
-		t.Errorf("the Deployment runs as %s, the suite impersonates %s", want["controllerServiceAccount"], controllerSA)
+	if param["controllerServiceAccount"] != controllerSA {
+		t.Errorf("the Deployment runs as %s, the suite impersonates %s", param["controllerServiceAccount"], controllerSA)
 	}
-	for k, v := range want {
+	for k, v := range param {
 		if v == "" {
 			t.Fatalf("no value for %s in the Deployment's args %v", k, dep.Spec.Template.Spec.Containers[0].Args)
 		}
@@ -85,8 +97,6 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		t.Fatal(err)
 	}
 	seen := map[string]bool{}
-	// policyClasses maps each device class literal (quoted) to where it is.
-	policyClasses := map[string][]string{}
 	for _, f := range files {
 		if filepath.Base(f) == "kustomization.yaml" {
 			continue
@@ -112,44 +122,19 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 						t.Errorf("policy %s: variables[%d] must be %s", o.Name, i, name)
 						continue
 					}
-					got := o.Spec.Variables[i].Expression
-					if name == "deviceClass" {
-						policyClasses[got] = append(policyClasses[got], o.Name)
-						continue
-					}
-					if exp := strconv.Quote(want[name]); got != exp {
-						t.Errorf("policy %s: variable %s = %s, want %s", o.Name, name, got, exp)
+					if got, want := o.Spec.Variables[i].Expression, literal[name]; got != want {
+						t.Errorf("policy %s: variable %s = %s, want %s", o.Name, name, got, want)
 					}
 				}
 			case *corev1.ConfigMap:
-				for _, k := range []string{"controllerServiceAccount", "deviceClass", "optInLabel", "maxDuration"} {
-					if k == "deviceClass" {
-						q := strconv.Quote(o.Data[k])
-						policyClasses[q] = append(policyClasses[q], "ConfigMap "+o.Name)
-						continue
-					}
-					if o.Data[k] != want[k] {
-						t.Errorf("ConfigMap %s: %s = %q, want %q", o.Name, k, o.Data[k], want[k])
+				for k, want := range param {
+					if o.Data[k] != want {
+						t.Errorf("ConfigMap %s: %s = %q, want %q", o.Name, k, o.Data[k], want)
 					}
 				}
-			}
-		}
-	}
-	// Every policy literal and the parameter must name one and the same class,
-	// the first pool. Until the policy step, deploy/base still carries the
-	// placeholder of the single-class design, which an overlay replaces with
-	// the first pool together with --pools; it is accepted, and only it.
-	switch {
-	case len(policyClasses) != 1:
-		t.Errorf("the policies name different device classes: %v; all must name the first pool %s", policyClasses, firstPool)
-	default:
-		for got := range policyClasses {
-			switch got {
-			case strconv.Quote(firstPool):
-			case strconv.Quote(legacyPolicyDeviceClass):
-				t.Logf("notice: the policies still name the placeholder %s, not the first pool %s (until the policy step)", legacyPolicyDeviceClass, firstPool)
-			default:
-				t.Errorf("the policies name the device class %s, want the first pool %q", got, firstPool)
+				if _, stale := o.Data["deviceClass"]; stale {
+					t.Errorf("ConfigMap %s still has the key deviceClass; the pools replace it", o.Name)
+				}
 			}
 		}
 	}

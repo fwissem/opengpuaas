@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -356,11 +355,12 @@ const paramsDenial = "the GPU portal policy parameters may be changed only by wh
 // GPUAssignment roles and the admission policies from deploy/base, as they
 // are in the repository except for what an overlay would change: the
 // allocation pod image variable of controller-restrictions-pods is the
-// suite's test image, the device class literals and the deviceClass
-// parameter name the first pool (see setPolicyDeviceClass), and the
-// gpuassignment-policy binding is limited to namespaces labelled
-// policyTestLabel. It returns once every policy is enforced, and fails when
-// one has type-checking warnings.
+// suite's test image, and the gpuassignment-policy binding is limited to
+// namespaces labelled policyTestLabel. The pools of the policies and of the
+// parameters are those of deploy/base, which the suite's controller uses too
+// (testPools; TestPolicyManifestsAgreeWithDeployment ties them to --pools).
+// It returns once every policy is enforced, and fails when one has
+// type-checking warnings.
 func installPolicies() error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -407,14 +407,6 @@ func installPolicies() error {
 					if err := setVariable(o, "allocationPodImage", strconv.Quote(testImage)); err != nil {
 						return err
 					}
-				}
-				if err := setPolicyDeviceClass(o); err != nil {
-					return err
-				}
-			case *corev1.ConfigMap:
-				// As an overlay does: the first pool in place of the placeholder.
-				if o.Name == policyParamsName {
-					o.Data["deviceClass"] = testDeviceClass
 				}
 			}
 			if err := adminClient.Create(ctx, obj); err != nil {
@@ -593,33 +585,6 @@ func waitForEnforcement(ctx context.Context) error {
 func evict(ctx context.Context, c client.Client, pod *corev1.Pod) error {
 	eviction := &policyv1.Eviction{DeleteOptions: &metav1.DeleteOptions{DryRun: []string{metav1.DryRunAll}}}
 	return c.SubResource("eviction").Create(ctx, pod, eviction)
-}
-
-// setPolicyDeviceClass sets the deviceClass literal of a policy that has one,
-// as an overlay does. The policies know a single GPU class; until they learn
-// the pools, they get the first pool, and controller-restrictions-claims gets
-// an expression that accepts a claim for any of the suite's pools (it names
-// the claim's own class when that is a pool, otherwise the first pool, which
-// its messages then name). That stands in for the multi-pool policy of the
-// next step so that the controller can create the claims of pool b here; the
-// policies in deploy/base refuse them until then.
-func setPolicyDeviceClass(p *admissionregistrationv1.ValidatingAdmissionPolicy) error {
-	if !slices.ContainsFunc(p.Spec.Variables, func(v admissionregistrationv1.Variable) bool { return v.Name == "deviceClass" }) ||
-		p.Spec.ParamKind != nil {
-		return nil
-	}
-	expr := strconv.Quote(testDeviceClass)
-	if p.Name == "controller-restrictions-claims" {
-		quoted := make([]string, len(testPools))
-		for i, pool := range testPools {
-			quoted[i] = strconv.Quote(pool)
-		}
-		expr = fmt.Sprintf(`request.operation == "CREATE" && has(object.spec.devices) && has(object.spec.devices.requests) && `+
-			`size(object.spec.devices.requests) == 1 && has(object.spec.devices.requests[0].exactly) && `+
-			`object.spec.devices.requests[0].exactly.deviceClassName in [%s] `+
-			`? object.spec.devices.requests[0].exactly.deviceClassName : %s`, strings.Join(quoted, ", "), expr)
-	}
-	return setVariable(p, "deviceClass", expr)
 }
 
 // setVariable replaces the expression of a policy's variable.

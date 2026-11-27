@@ -13,7 +13,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -33,9 +32,9 @@ var (
 	firstPoolValue string
 )
 
-// firstPool is the pool the policies know: the deviceClass parameter of
-// gpuassignment-policy, which an overlay sets to the first entry of the
-// controller's --pools. It is read once; "" when the parameters cannot be
+// firstPool is the first pool the policies offer: the first entry of the
+// pools parameter of gpuassignment-policy, which equals the controller's
+// --pools. It is read once; "" when the parameters cannot be
 // read, which makes the API server refuse the assignment with a clear error.
 func firstPool() string {
 	firstPoolOnce.Do(func() {
@@ -43,7 +42,8 @@ func firstPool() string {
 		defer cancel()
 		var cm corev1.ConfigMap
 		if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: policyNamespace, Name: policyParams}, &cm); err == nil {
-			firstPoolValue = cm.Data["deviceClass"]
+			firstPoolValue, _, _ = strings.Cut(cm.Data["pools"], ",")
+			firstPoolValue = strings.TrimSpace(firstPoolValue)
 		}
 	})
 	return firstPoolValue
@@ -103,10 +103,11 @@ func TestSecondPoolReserves(t *testing.T) {
 	t.Logf("pool %s: device %s, model %s, card %s", secondPool, got.Status.Device, got.Status.Model, got.Status.Card)
 }
 
-// TestUnknownPoolRejected checks the controller's refusal of a pool it does
-// not offer: phase Failed, reason UnknownPool, a message listing the pools.
-// The admission policies do not check the pool yet; refusal at admission
-// comes with feature 4, and then this test skips.
+// TestUnknownPoolRejected checks that a pool the controller does not offer is
+// refused at admission by gpuassignment-policy, with the pools that exist.
+// The controller refuses it as well (phase Failed, reason UnknownPool) when
+// admission is bypassed; the envtest suite covers that
+// (TestAssignmentRejectsUnknownPool).
 func TestUnknownPoolRejected(t *testing.T) {
 	requireAssignmentAPI(t)
 	pools := deployedPools(t)
@@ -117,23 +118,14 @@ func TestUnknownPoolRejected(t *testing.T) {
 	ga.Spec.Pool = "not-offered.example.com"
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := k8sClient.Create(ctx, ga); err != nil {
-		if apierrors.IsForbidden(err) {
-			t.Skipf("refused at admission (feature 4), the controller's check is covered by envtest: %v", err)
-		}
-		t.Fatalf("create assignment: %v", err)
+	err := k8sClient.Create(ctx, ga)
+	if err == nil {
+		t.Cleanup(func() { deleteAssignment(t, ga) })
+		t.Fatal("an assignment for a pool not offered was admitted, want it denied by gpuassignment-policy")
 	}
-	t.Cleanup(func() { deleteAssignment(t, ga) })
-
-	want := "pool not-offered.example.com is not offered; pools: " + strings.Join(pools, ", ")
-	got := waitForAssignment(t, ga, time.Minute, "phase Failed, reason UnknownPool", func(g *v1alpha1.GPUAssignment) bool {
-		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionReserved)
-		return g.Status.Phase == v1alpha1.PhaseFailed && c != nil && c.Reason == v1alpha1.ReasonUnknownPool
-	})
-	if msg := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionReserved).Message; msg != want {
-		t.Errorf("message = %q, want %q", msg, want)
+	want := "spec.pool not-offered.example.com is not offered; pools: " + strings.Join(pools, ", ")
+	if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), want) {
+		t.Fatalf("create for a pool not offered: got %v, want a denial with %q", err, want)
 	}
-	if got.Status.ClaimName != "" {
-		t.Errorf("claimName = %q, want none for a refused assignment", got.Status.ClaimName)
-	}
+	t.Logf("denied: %v", err)
 }

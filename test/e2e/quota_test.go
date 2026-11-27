@@ -24,10 +24,8 @@ import (
 // proceeds once the first assignment releases its device.
 func TestNamespaceQuotaLimitsAssignments(t *testing.T) {
 	requireAssignmentAPI(t)
-	class := policyParameters(t)["deviceClass"]
-	if class == "" {
-		t.Fatal("policy parameter deviceClass is empty")
-	}
+	// The first pool, which newAssignment requests.
+	class := paramPools(t, policyParameters(t))[0]
 	ns := newTestNamespace(t, "quota")
 	optIn(t, ns)
 
