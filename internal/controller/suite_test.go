@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -13,6 +14,8 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
 )
 
 var k8sClient client.Client
@@ -24,6 +27,8 @@ func TestMain(m *testing.M) {
 func run(m *testing.M) int {
 	env := &envtest.Environment{
 		BinaryAssetsDirectory: os.Getenv("KUBEBUILDER_ASSETS"),
+		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "deploy", "base", "crd")},
+		ErrorIfCRDPathMissing: true,
 	}
 
 	cfg, err := env.Start()
@@ -38,9 +43,11 @@ func run(m *testing.M) int {
 	}()
 
 	scheme := runtime.NewScheme()
-	if err := clientgoscheme.AddToScheme(scheme); err != nil {
-		fmt.Fprintf(os.Stderr, "build scheme: %v\n", err)
-		return 1
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, v1alpha1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			fmt.Fprintf(os.Stderr, "build scheme: %v\n", err)
+			return 1
+		}
 	}
 	k8sClient, err = client.New(cfg, client.Options{Scheme: scheme})
 	if err != nil {

@@ -6,6 +6,7 @@ STATICCHECK_VERSION ?= v0.8.2
 GOVULNCHECK_VERSION ?= v1.10.0
 SETUP_ENVTEST_VERSION ?= v0.24.1
 ENVTEST_K8S_VERSION ?= 1.36.2
+CONTROLLER_GEN_VERSION ?= v0.23.0
 
 GOEXE := $(shell go env GOEXE)
 GOOS := $(shell go env GOOS)
@@ -14,6 +15,7 @@ LOCALBIN ?= $(CURDIR)/bin
 STATICCHECK := $(LOCALBIN)/staticcheck$(GOEXE)
 GOVULNCHECK := $(LOCALBIN)/govulncheck$(GOEXE)
 SETUP_ENVTEST := $(LOCALBIN)/setup-envtest$(GOEXE)
+CONTROLLER_GEN := $(LOCALBIN)/controller-gen$(GOEXE)
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
@@ -36,12 +38,35 @@ help: ## Show this help.
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
 
 .PHONY: verify
-verify: fmt-check vet staticcheck govulncheck test-unit test-envtest ## Run every check (needs make tools first).
+verify: fmt-check generate-check vet staticcheck govulncheck test-unit test-envtest ## Run every check (needs make tools first).
 
 .PHONY: fmt-check
 fmt-check: ## Fail if gofmt would change any file.
-	@out="$$(gofmt -l cmd internal test)"; \
+	@out="$$(gofmt -l api cmd internal test)"; \
 	if [ -n "$$out" ]; then echo "gofmt needed for:"; echo "$$out"; exit 1; fi
+
+# controller-gen only loads this module's own packages. It works with the
+# vendored dependencies (the default GOFLAGS=-mod=vendor), so generating needs
+# no network access.
+.PHONY: generate
+generate: ## Generate deepcopy code for the API types.
+	$(CONTROLLER_GEN) object paths=./api/v1alpha1/...
+
+.PHONY: manifests
+manifests: ## Generate the CRD manifests into deploy/base/crd.
+	$(CONTROLLER_GEN) crd paths=./api/v1alpha1/... output:crd:artifacts:config=deploy/base/crd
+
+# Compares file contents before and after generating, so it also works on a
+# working tree with uncommitted changes (a plain git status check would not).
+.PHONY: generate-check
+generate-check: ## Fail if generated code or CRDs are stale.
+	@before="$$(find api deploy/base/crd -type f | sort | xargs cksum)"; \
+	$(MAKE) --no-print-directory generate manifests >/dev/null; \
+	after="$$(find api deploy/base/crd -type f | sort | xargs cksum)"; \
+	if [ "$$before" != "$$after" ]; then \
+		echo "generated files are stale, run make generate manifests:"; \
+		git status --porcelain -- api deploy/base/crd; exit 1; \
+	fi
 
 .PHONY: vet
 vet: ## Run go vet, including the e2e package.
@@ -86,6 +111,7 @@ tools: ## Install pinned developer tools into ./bin.
 	GOFLAGS=-mod=mod GOBIN=$(LOCALBIN) go install honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION)
 	GOFLAGS=-mod=mod GOBIN=$(LOCALBIN) go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 	GOFLAGS=-mod=mod GOBIN=$(LOCALBIN) go install sigs.k8s.io/controller-runtime/tools/setup-envtest@$(SETUP_ENVTEST_VERSION)
+	GOFLAGS=-mod=mod GOBIN=$(LOCALBIN) go install sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_GEN_VERSION)
 
 .PHONY: vendor
 vendor: ## Tidy go.mod and refresh vendor/.
