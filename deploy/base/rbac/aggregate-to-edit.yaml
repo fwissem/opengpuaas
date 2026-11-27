@@ -1,0 +1,33 @@
+# Adds GPUAssignment rights to the default edit and admin ClusterRoles, so
+# whoever can deploy in a namespace can also request a GPU there with oc or
+# GitOps. The gpuassignment-policy admission policy keeps this to opted-in
+# namespaces and to the namespace's limits.
+#
+# Deliberately not granted:
+#  - gpuassignments/status: the controller owns the status. The expiry date,
+#    the phase and the claim name live there; a user who could write it could
+#    move the expiry or make an assignment look released while it still
+#    holds a GPU.
+#  - gpuassignments/finalizers: the controller's finalizer holds a deleted
+#    assignment until its claim is released. With the
+#    OwnerReferencesPermissionEnforcement admission plugin (enabled on
+#    OpenShift), update on finalizers is what lets an object set
+#    blockOwnerDeletion on an owner reference to an assignment; users have no
+#    reason to. The finalizer itself is written through the main resource,
+#    which update allows, so RBAC cannot keep a user from removing it: the
+#    gpuassignment-policy admission policy does, letting only the controller
+#    remove gaas.dra-gpu-portal.io/release. Without that rule a user could
+#    strip it and delete the assignment, leaving the claim reserved for an
+#    assignment that no longer exists and the device out of the pool.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: dra-gpu-portal-gpuassignments-edit
+  labels:
+    app.kubernetes.io/component: rbac
+    rbac.authorization.k8s.io/aggregate-to-edit: "true"
+    rbac.authorization.k8s.io/aggregate-to-admin: "true"
+rules:
+  - apiGroups: ["gaas.dra-gpu-portal.io"]
+    resources: ["gpuassignments"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
