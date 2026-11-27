@@ -132,7 +132,7 @@ CONTAINER_TOOL ?= podman
 
 .PHONY: image
 image: ## Build the application image with podman from the vendored module (no network needed).
-	$(CONTAINER_TOOL) build --file Containerfile --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) --tag $(IMG) .
+	$(CONTAINER_TOOL) build --file Containerfile --build-arg APP_VERSION=$(VERSION) --build-arg APP_COMMIT=$(COMMIT) --tag $(IMG) .
 
 .PHONY: push
 push: ## Push the application image and print its digest.

@@ -1,14 +1,17 @@
 # Image for both binaries of dra-gpu-portal: the controller and the portal.
-# Build with: podman build --build-arg VERSION=<v> --build-arg COMMIT=<sha> -f Containerfile .
+# Build with: podman build --build-arg APP_VERSION=<v> --build-arg APP_COMMIT=<sha> -f Containerfile .
 # The build runs offline: Go modules are vendored and -mod=vendor is set.
 
 # Stage 1: build both binaries.
+# The build arguments are APP_VERSION and APP_COMMIT: the go-toolset image sets
+# an environment variable named VERSION (the Go version) that would shadow a
+# build argument of the same name.
 # Base: Red Hat UBI 10 Go toolset, Go 1.27.4, resolved 27 Nov 2026.
 # The toolset runs as uid 1001 with a writable /opt/app-root/src.
 FROM registry.access.redhat.com/ubi10/go-toolset@sha256:b9f867772f02ef0c8167b1ac327b615c9c6b06be16f5a42ea322597633d1d25e AS build
 
-ARG VERSION=dev
-ARG COMMIT=unknown
+ARG APP_VERSION=dev
+ARG APP_COMMIT=unknown
 
 WORKDIR /opt/app-root/src
 COPY --chown=1001:0 . .
@@ -16,18 +19,18 @@ COPY --chown=1001:0 . .
 RUN set -eu; \
     mkdir -p /opt/app-root/src/out; \
     CGO_ENABLED=0 GOOS=linux GOFLAGS=-mod=vendor go build -trimpath \
-      -ldflags "-s -w -X github.com/fwissem/dra-gpu-portal/internal/version.Version=${VERSION} -X github.com/fwissem/dra-gpu-portal/internal/version.Commit=${COMMIT}" \
+      -ldflags "-s -w -X github.com/fwissem/dra-gpu-portal/internal/version.Version=${APP_VERSION} -X github.com/fwissem/dra-gpu-portal/internal/version.Commit=${APP_COMMIT}" \
       -o /opt/app-root/src/out/controller ./cmd/controller; \
     CGO_ENABLED=0 GOOS=linux GOFLAGS=-mod=vendor go build -trimpath \
-      -ldflags "-s -w -X github.com/fwissem/dra-gpu-portal/internal/version.Version=${VERSION} -X github.com/fwissem/dra-gpu-portal/internal/version.Commit=${COMMIT}" \
+      -ldflags "-s -w -X github.com/fwissem/dra-gpu-portal/internal/version.Version=${APP_VERSION} -X github.com/fwissem/dra-gpu-portal/internal/version.Commit=${APP_COMMIT}" \
       -o /opt/app-root/src/out/portal ./cmd/portal
 
 # Stage 2: runtime image with no shell and no package manager.
 # Base: Red Hat UBI 9 micro, resolved 27 Nov 2026.
 FROM registry.access.redhat.com/ubi9/ubi-micro@sha256:dbd325b96bcd432dd42816d31412bdf1dc0fb973b79ed310344bc23c76c068db
 
-ARG VERSION=dev
-ARG COMMIT=unknown
+ARG APP_VERSION=dev
+ARG APP_COMMIT=unknown
 
 # OpenShift assigns an arbitrary uid under the restricted SCC. USER 1001 is a
 # numeric non-root user, so runAsNonRoot can be verified by the kubelet.
@@ -35,7 +38,7 @@ COPY --from=build --chmod=0755 /opt/app-root/src/out/controller /usr/local/bin/c
 COPY --from=build --chmod=0755 /opt/app-root/src/out/portal /usr/local/bin/portal
 
 LABEL org.opencontainers.image.source="https://github.com/fwissem/dra-gpu-portal" \
-      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.version="${APP_VERSION}" \
       org.opencontainers.image.description="DRA GPU Portal: GPUAssignment controller and self-service portal for GPU slices via Dynamic Resource Allocation" \
       org.opencontainers.image.licenses="Apache-2.0"
 
