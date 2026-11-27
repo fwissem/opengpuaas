@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: quay-check
+  cancel-in-progress: true
+
 env:
   IMAGE_REPO: quay.io/fer_wissem/dra-gpu-portal
 
