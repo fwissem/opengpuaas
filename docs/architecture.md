@@ -52,7 +52,7 @@ No database. Every piece of state is a Kubernetes object with labels and annotat
 - The app's ServiceAccount holds:
   - cluster-wide, read-only: ResourceSlices, DeviceClasses, namespaces;
   - permission to create SubjectAccessReviews;
-  - write on ResourceClaims, holder Deployments, and the notebook example's pod and Route, only inside opted-in namespaces, through a RoleBinding the admin adds when enabling the namespace.
+  - write on ResourceClaims, holder Deployments, GPU ResourceQuotas, the notebook example's pod and Route, and deletion of pods that use an expired claim, only inside opted-in namespaces, through a RoleBinding the admin adds when enabling the namespace.
 
 Trade-off: the API audit log shows the ServiceAccount as author. The app compensates with its own audit line per action and a `requested-by` annotation on each object.
 
@@ -79,15 +79,30 @@ Alternative, not recommended for the PoC: a dedicated OAuthClient with full user
 
 **Notebook example ("Run notebook").** Each assignment has a button that starts a Jupyter notebook pod wired to the claim, plus a Route to open it, as a working example of the manifest snippet. The image is a Red Hat workbench image. One notebook per assignment, deleted on release. On a development cluster without a GPU the notebook starts but sees no device, so it is tested there only for the flow.
 
-**Fair sharing (decided: quota).** Each opted-in namespace gets a ResourceQuota on the GPU device class, set by the admin. The app shows remaining quota and refuses a request that exceeds it before the API does.
+**Fair sharing (decided: quota).** Each opted-in namespace gets a ResourceQuota on the GPU device class, managed by the admin from the portal. The app shows remaining quota and refuses a request that exceeds it before the API does.
 
-**Expiry (decided: flag only).** When an assignment expires, the portal removes it if nothing uses it. If client pods still use the claim after a grace period, the portal does not stop them: the assignment is shown as "expired, still in use" to the user and on the admin page, and it is released as soon as those pods stop.
+**Duration, expiry and renewal (decided).**
+
+- The user chooses a duration when requesting, up to the maximum the admin sets for the namespace. The expiry date is stored on the claim.
+- On the expiry date the assignment is flagged "expired": a banner and a badge in the portal say it will be deleted in 3 days unless renewed, and an event is recorded on the claim. The workload keeps running during these 3 days.
+- The user can renew their own assignment, before expiry or during the 3 days, within the admin's limits. Renewing clears the flag.
+- 3 days after expiry the portal deletes the assignment. Kubernetes does not free a claim that a pod still uses, so the portal first stops the pods using it, then removes the holder and the claim.
+- Each assignment's expiry is exposed as a metric, so existing alerting can notify by email or chat. The portal itself sends no email.
+- The 3-day period is a setting.
+
+**Administration (decided).**
+
+- Admins are the users who hold the `gaas-admin` ClusterRole, granted by a cluster admin to people or groups. They need not be cluster admins. The portal checks it with a SubjectAccessReview.
+- An admin can renew or delete any assignment in any namespace. Deleting one that is in use stops the pods using it, after a confirmation.
+- An admin creates, edits and deletes the GPU quota of each namespace from the portal, and sets its maximum and default duration.
+- A user sees the quota and usage of their namespaces, read-only.
+- Every request, renewal, release and deletion is recorded with who did it, and shown to the admin.
 
 **Opt-in (decided: label).** Only namespaces labelled `gaas/enabled=true` by an admin are ever considered.
 
 ## 6. Web UI
 
-Pages: Inventory (cards, slices, free capacity), My namespaces (assignments, status, remaining quota, expiry, manifest snippet, Run notebook, release), Assign (the form behind the "Assign GPU to my namespace" button), Admin view (read-only overview of who holds what, shown only to users who pass an admin access check).
+Pages: Inventory (cards, slices, free capacity), My namespaces (assignments, status, quota and usage, expiry and "expiring" or "expired" badges, renew, manifest snippet, Run notebook, release), Assign (the form behind the "Assign GPU to my namespace" button), Admin view (all assignments with renew and delete, quotas and duration limits per namespace, history; shown only to holders of the admin role).
 
 - Screens are drawn first in Claude Design, then implemented as Go `html/template` files.
 - Visual language: PatternFly, so it looks native next to the OpenShift console.
@@ -241,6 +256,7 @@ Each release is installed on the development cluster from a fresh ZIP download, 
 | 27 Nov 2026 | Must install on a disconnected site from a plain download, with a read-only preflight |
 | 27 Nov 2026 | Holder kept for the whole assignment |
 | 27 Nov 2026 | Only the portal writes GPU claims and holders, enforced by a ValidatingAdmissionPolicy |
-| 27 Nov 2026 | Expired assignments still in use are flagged, never stopped by the portal |
+| 27 Nov 2026 | Assignments carry a duration; flagged at expiry, deleted 3 days later (pods using them are stopped); users renew their own |
+| 27 Nov 2026 | Admins (`gaas-admin` role) renew or delete any assignment and manage quotas from the portal; users see their quota read-only |
 | 27 Nov 2026 | Anyone who can create pods in an opted-in namespace can request a GPU for it |
 | 27 Nov 2026 | Images are built and pushed from the developer workstation; CI only builds and tests |
