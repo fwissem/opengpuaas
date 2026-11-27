@@ -20,11 +20,18 @@ images:
 #       - op: replace
 #         path: /spec/template/spec/containers/0/args/3
 #         value: --device-class=gpu.example.com
-# The admission policies read the same settings from the ConfigMap
-# dra-gpu-portal-policy-params (deploy/base/policies/params.yaml). Whatever an
-# overlay changes in the controller's args (device class, allocation pod
-# image, opt-in label, maximum duration) must be changed there as well, or the
-# policies refuse the controller's allocation pods or the users' requests:
+#
+# The admission policies carry the same settings, and overlays that change the
+# controller's args must change them there too, or the policies refuse the
+# controller's allocation pods and claims, or the users' requests:
+#  - gpuassignment-policy reads the ConfigMap dra-gpu-portal-policy-params
+#    (deploy/base/policies/params.yaml): deviceClass, optInLabel, maxDuration,
+#    controllerServiceAccount, portalServiceAccount;
+#  - the other policies take no parameters (a broken ConfigMap must not block
+#    pod and claim writes cluster-wide); their settings are literal CEL
+#    variables, the first entries of spec.variables, patched by index.
+# Uncomment and edit what applies (string literals keep their double quotes):
+# patches:
 #   - target:
 #       kind: ConfigMap
 #       name: dra-gpu-portal-policy-params
@@ -32,3 +39,69 @@ images:
 #       - op: replace
 #         path: /data/deviceClass
 #         value: gpu.example.com
+#   # variables[0] controllerServiceAccount, [1] deviceClass
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: gpu-claim-write-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+#       - op: replace
+#         path: /spec/variables/1/expression
+#         value: '"gpu.example.com"'
+#   # variables[0] controllerServiceAccount, [1] deviceClass
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: gpu-claim-template-write-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+#       - op: replace
+#         path: /spec/variables/1/expression
+#         value: '"gpu.example.com"'
+#   # variables[0] controllerServiceAccount
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: allocation-pod-write-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+#   # variables[0] controllerServiceAccount
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: pod-access-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+#   # variables[0] controllerServiceAccount, [1] optInLabel, [2] allocationPodImage
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: controller-restrictions-pods
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+#       - op: replace
+#         path: /spec/variables/1/expression
+#         value: '"gaas/enabled"'
+#       - op: replace
+#         path: /spec/variables/2/expression
+#         value: '"registry.example.com/ubi9/ubi-micro@sha256:0000000000000000000000000000000000000000000000000000000000000000"'
+#   # variables[0] controllerServiceAccount, [1] optInLabel, [2] deviceClass
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: controller-restrictions-claims
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+#       - op: replace
+#         path: /spec/variables/1/expression
+#         value: '"gaas/enabled"'
+#       - op: replace
+#         path: /spec/variables/2/expression
+#         value: '"gpu.example.com"'

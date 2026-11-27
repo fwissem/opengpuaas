@@ -1,0 +1,42 @@
+# The parameters of gpuassignment-policy are as sensitive as the policy: whoever
+# could edit them could raise the maximum duration, offer another device class
+# or make any identity the portal or the controller. So only whoever may update
+# ValidatingAdmissionPolicies may create, update or delete the ConfigMap.
+#
+# The namespace controller is let through so that deleting the namespace
+# dra-gpu-portal does not hang on the ConfigMap. The policy takes no
+# parameters: it protects them.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: policy-params-protection
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["configmaps"]
+  matchConditions:
+    - name: is-the-policy-parameters
+      expression: request.namespace == "dra-gpu-portal" && request.name == "dra-gpu-portal-policy-params"
+    - name: not-the-namespace-controller
+      expression: request.userInfo.username != "system:serviceaccount:kube-system:namespace-controller"
+  validations:
+    - expression: >-
+        authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies").check("update").allowed()
+      message: "the GPU portal policy parameters may be changed only by whoever may change the policies themselves"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: policy-params-protection
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: policy-params-protection
+  validationActions: ["Deny"]

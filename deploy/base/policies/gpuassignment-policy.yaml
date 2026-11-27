@@ -50,7 +50,13 @@ spec:
     # duration() fails on a malformed string, which would deny with an
     # evaluation error instead of a message, so the format is checked first.
     - name: maxDurationValid
-      expression: variables.maxDuration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|ms|s|m|h))+$')
+      expression: variables.maxDuration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
+    # The same for spec.duration, which must also be positive. The CRD already
+    # requires a positive duration, so this only matters if the schema changes.
+    - name: durationValid
+      expression: >-
+        object.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$') &&
+        duration(object.spec.duration) > duration('0s')
     - name: deviceClass
       expression: 'has(object.spec.deviceClassName) ? object.spec.deviceClassName : ""'
     - name: deviceClassChanged
@@ -88,9 +94,15 @@ spec:
         "the maximum duration configured for namespace " + request.namespace + " (" + variables.maxDuration +
         ") is not a valid duration such as 72h: ask an administrator to fix the annotation gaas.dra-gpu-portal.io/max-duration"
       reason: Forbidden
+    # (b) spec.duration itself must be a positive duration.
+    - expression: "!variables.durationChanged || variables.durationValid"
+      message: "spec.duration must be a positive duration such as 72h"
+      messageExpression: >-
+        "spec.duration " + object.spec.duration + " is not a positive duration such as 72h"
+      reason: Forbidden
     # (b) spec.duration within the namespace's maximum, else the default maximum.
     - expression: >-
-        !variables.durationChanged || !variables.maxDurationValid ||
+        !variables.durationChanged || !variables.maxDurationValid || !variables.durationValid ||
         duration(object.spec.duration) <= duration(variables.maxDuration)
       message: "spec.duration exceeds the maximum allowed in this namespace: request a shorter duration"
       messageExpression: >-
@@ -124,8 +136,14 @@ spec:
     # update on the main resource could otherwise strip it and delete the
     # assignment before its claim is released: the claim would stay behind on
     # its delete-protection finalizer with the assignment's reservedFor entry,
-    # and the device would never return to the pool.
-    - expression: "!variables.hadReleaseFinalizer || variables.keepsReleaseFinalizer || variables.isController"
+    # and the device would never return to the pool. Break-glass: whoever may
+    # update gpuassignments/finalizers (cluster-admin; not edit, admin or
+    # gaas-admin) may remove it too, for an assignment the controller cannot
+    # release.
+    - expression: >-
+        !variables.hadReleaseFinalizer || variables.keepsReleaseFinalizer || variables.isController ||
+        authorizer.group("gaas.dra-gpu-portal.io").resource("gpuassignments").subresource("finalizers")
+          .namespace(request.namespace).name(request.name).check("update").allowed()
       message: "the finalizer gaas.dra-gpu-portal.io/release is managed by the GPU portal controller and cannot be removed"
       reason: Forbidden
 ---

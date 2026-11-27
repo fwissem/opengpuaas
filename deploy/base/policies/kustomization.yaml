@@ -1,8 +1,13 @@
 # Admission policies of the DRA GPU Portal (docs/architecture.md, section 9).
-# Every policy reads its settings from the ConfigMap in params.yaml through a
-# paramRef in its binding. The ConfigMap must exist before the bindings are
-# useful: a binding whose parameter is missing denies every matched request
-# (parameterNotFoundAction: Deny), so the policies fail closed.
+#
+# Only gpuassignment-policy reads parameters, from the ConfigMap in
+# params.yaml: it matches only the GPUAssignment resource, so a missing or
+# broken ConfigMap blocks GPUAssignment writes and nothing else. The policies
+# that match pods, claims and ConfigMaps cluster-wide take no parameters: a
+# missing ConfigMap or a mistyped key, with failurePolicy Fail, would block
+# every pod or claim write in the cluster. Their settings are literal CEL
+# variables at the top of each policy, which overlays patch (see
+# deploy/overlays/example/kustomization.yaml).
 #
 # The envtest suite (internal/controller/suite_test.go) loads these files
 # directly, without Kustomize, so each file is complete on its own: the
@@ -11,8 +16,11 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - params.yaml
+  - policy-params-protection.yaml
   - gpu-claim-write-protection.yaml
+  - gpu-claim-template-write-protection.yaml
   - allocation-pod-write-protection.yaml
+  - pod-access-protection.yaml
   - gpuassignment-policy.yaml
   - controller-restrictions-pods.yaml
   - controller-restrictions-claims.yaml

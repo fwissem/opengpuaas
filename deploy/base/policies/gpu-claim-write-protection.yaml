@@ -1,19 +1,24 @@
-# Users never write GPU claims or claim templates in an opted-in namespace
-# (docs/architecture.md, section 9; phase 0, checks 4 and 10). The default
-# edit and admin roles grant these writes, and RBAC has no deny rule, so this
-# policy is what stops a user from holding a GPU outside a GPUAssignment.
-# Templates are covered because a pod referencing one makes the resourceclaim
-# controller create a claim on the user's behalf.
+# Users never write ResourceClaims that request the GPU device class, in any
+# namespace (docs/architecture.md, section 9; phase 0, checks 4 and 10). The
+# default edit and admin roles grant these writes and RBAC has no deny rule,
+# so this policy is what stops a user from holding a GPU outside a
+# GPUAssignment.
+# Claims for other device classes are not this policy's business.
 #
-# Allowed writers, excluded by the match condition before any validation runs:
-#  - the controller's ServiceAccount (params.data.controllerServiceAccount);
-#  - kube-system ServiceAccounts: the resourceclaim controller (claims from
-#    templates, finalizer removal), the garbage collector and the namespace
-#    controller;
-#  - system:kube-scheduler, which adds the claim finalizer with a normal update;
-#  - nodes (system:node:<name>), which only read claims today.
-# Status writes by the scheduler and the DRA driver go through the status
-# subresource, which a rule on "resourceclaims" does not match.
+# Only v1 is matched: a request through another served version is converted
+# to v1 first (matchPolicy Equivalent), so the device class is always found
+# in the same fields.
+#
+# Allowed writers. The fixed Kubernetes identities are excluded by the match
+# condition (kube-controller-manager runs with use-service-account-credentials,
+# so each controller has its own ServiceAccount):
+#  - the resourceclaim controller (claims from templates, finalizer removal);
+#  - the garbage collector and the namespace controller (deletion);
+#  - system:kube-scheduler, which adds the claim finalizer with a normal update.
+# The controller's ServiceAccount, which an overlay may rename, is a variable
+# and is checked in the validation, since match conditions cannot read
+# variables. Status writes go through the status subresource, which a rule on
+# "resourceclaims" does not match.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -22,32 +27,42 @@ metadata:
     app.kubernetes.io/component: admission-policies
 spec:
   failurePolicy: Fail
-  paramKind:
-    apiVersion: v1
-    kind: ConfigMap
   matchConstraints:
+    matchPolicy: Equivalent
     resourceRules:
       - apiGroups: ["resource.k8s.io"]
-        apiVersions: ["*"]
+        apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE", "DELETE"]
-        resources: ["resourceclaims", "resourceclaimtemplates"]
+        resources: ["resourceclaims"]
   matchConditions:
-    - name: not-an-allowed-writer
+    - name: not-a-kubernetes-writer
       expression: >-
-        !(
-          request.userInfo.username == params.data.controllerServiceAccount ||
-          request.userInfo.username == "system:kube-scheduler" ||
-          request.userInfo.username.startsWith("system:node:") ||
-          (has(request.userInfo.groups) && "system:serviceaccounts:kube-system" in request.userInfo.groups)
-        )
+        !(request.userInfo.username in [
+          "system:serviceaccount:kube-system:resource-claim-controller",
+          "system:serviceaccount:kube-system:generic-garbage-collector",
+          "system:serviceaccount:kube-system:namespace-controller",
+          "system:kube-scheduler"
+        ])
   variables:
-    - name: optedIn
+    # Settings: overlays patch these variables.
+    - name: controllerServiceAccount
+      expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+    - name: deviceClass
+      expression: '"gpu.example.com"'
+    # The objects to look at: the new one, the deleted one, or both on UPDATE.
+    - name: targets
       expression: >-
-        has(namespaceObject.metadata.labels) &&
-        params.data.optInLabel in namespaceObject.metadata.labels &&
-        namespaceObject.metadata.labels[params.data.optInLabel] == "true"
+        request.operation == "CREATE" ? [object] :
+        request.operation == "DELETE" ? [oldObject] : [object, oldObject]
+    - name: requestsGPU
+      expression: >-
+        variables.targets.exists(t,
+          has(t.spec.devices) && has(t.spec.devices.requests) &&
+          t.spec.devices.requests.exists(r,
+            (has(r.exactly) && r.exactly.deviceClassName == variables.deviceClass) ||
+            (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName == variables.deviceClass))))
   validations:
-    - expression: "!variables.optedIn"
+    - expression: request.userInfo.username == variables.controllerServiceAccount || !variables.requestsGPU
       message: "GPU claims and their reservations are managed by the GPU portal controller"
       reason: Forbidden
 ---
@@ -59,8 +74,4 @@ metadata:
     app.kubernetes.io/component: admission-policies
 spec:
   policyName: gpu-claim-write-protection
-  paramRef:
-    name: dra-gpu-portal-policy-params
-    namespace: dra-gpu-portal
-    parameterNotFoundAction: Deny
   validationActions: ["Deny"]

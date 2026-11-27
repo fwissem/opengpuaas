@@ -35,8 +35,11 @@ const (
 )
 
 var policyNames = []string{
+	"policy-params-protection",
 	"gpu-claim-write-protection",
+	"gpu-claim-template-write-protection",
 	"allocation-pod-write-protection",
+	"pod-access-protection",
 	"gpuassignment-policy",
 	"controller-restrictions-pods",
 	"controller-restrictions-claims",

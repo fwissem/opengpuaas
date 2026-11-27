@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/go-logr/logr"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -69,13 +71,23 @@ var (
 		Groups:   []string{"system:serviceaccounts", "system:serviceaccounts:dra-gpu-portal"},
 	}
 	// kubernetesIdentity stands for the control plane the envtest suite has
-	// not got: the scheduler, the kubelet and the kube-controller-manager.
-	// The kube-system group is exempt from the write-protection policies;
-	// system:masters gives it the rights RBAC would grant those components.
+	// not got: the scheduler, the kubelet and the kube-controller-manager. It
+	// carries the exact name of the resourceclaim controller, which the
+	// write-protection policies exempt for claims and pods, so a typo in that
+	// exemption fails the existing controller tests. system:masters gives it
+	// the rights RBAC would grant those components.
 	kubernetesIdentity = rest.ImpersonationConfig{
-		UserName: "system:serviceaccount:kube-system:envtest-control-plane",
+		UserName: "system:serviceaccount:kube-system:resource-claim-controller",
 		Groups:   []string{"system:serviceaccounts", "system:serviceaccounts:kube-system", "system:masters"},
 	}
+	// nodeIdentity is a kubelet, which deletes terminated pods.
+	nodeIdentity = rest.ImpersonationConfig{
+		UserName: "system:node:envtest-node",
+		Groups:   []string{"system:nodes", "system:masters"},
+	}
+	// paramsEditorIdentity may update ConfigMaps in dra-gpu-portal through
+	// RBAC (see createTestRoles), but not the policies.
+	paramsEditorIdentity = rest.ImpersonationConfig{UserName: "params-editor", Groups: []string{"system:authenticated"}}
 )
 
 // impersonating returns a copy of cfg that acts as id. envtest's admin may
@@ -261,17 +273,23 @@ const (
 
 // policyNames are the ValidatingAdmissionPolicies in deploy/base/policies.
 var policyNames = []string{
+	"policy-params-protection",
 	"gpu-claim-write-protection",
+	"gpu-claim-template-write-protection",
 	"allocation-pod-write-protection",
+	"pod-access-protection",
 	"gpuassignment-policy",
 	"controller-restrictions-pods",
 	"controller-restrictions-claims",
 }
 
+// paramsDenial is the message of policy-params-protection.
+const paramsDenial = "the GPU portal policy parameters may be changed only by whoever may change the policies themselves"
+
 // installPolicies creates the controller's ClusterRole and binding, the
 // GPUAssignment roles and the admission policies from deploy/base, as they
 // are in the repository except for two changes: the allocation pod image
-// parameter is the suite's test image, and the gpuassignment-policy binding
+// variable of controller-restrictions-pods is the suite's test image, and the gpuassignment-policy binding
 // is limited to namespaces labelled policyTestLabel. It returns once every
 // policy is enforced, and fails when one has type-checking warnings.
 func installPolicies() error {
@@ -307,10 +325,6 @@ func installPolicies() error {
 		}
 		for _, obj := range objs {
 			switch o := obj.(type) {
-			case *corev1.ConfigMap:
-				if o.Name == policyParamsName {
-					o.Data["allocationPodImage"] = testImage
-				}
 			case *admissionregistrationv1.ValidatingAdmissionPolicyBinding:
 				if o.Name == "gpuassignment-policy" {
 					o.Spec.MatchResources = &admissionregistrationv1.MatchResources{
@@ -319,6 +333,12 @@ func installPolicies() error {
 				}
 			case *admissionregistrationv1.ValidatingAdmissionPolicy:
 				policies++
+				// As an overlay does: the test image in place of the real one.
+				if o.Name == "controller-restrictions-pods" {
+					if err := setVariable(o, "allocationPodImage", strconv.Quote(testImage)); err != nil {
+						return err
+					}
+				}
 			}
 			if err := adminClient.Create(ctx, obj); err != nil {
 				return fmt.Errorf("create %T %s from %s: %w", obj, obj.GetName(), f, err)
@@ -432,23 +452,48 @@ func waitForEnforcement(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	editor, err := impersonatingClient(paramsEditorIdentity)
+	if err != nil {
+		return err
+	}
+	// A pod with the allocation pod's name shape, to evict.
+	allocNamed := plainPod(on.Name, AllocationPodName("probe"))
+	if err := adminClient.Create(ctx, allocNamed); err != nil {
+		return fmt.Errorf("create probe pod: %w", err)
+	}
 	labelledPod := plainPod(on.Name, "probe")
 	labelledPod.Labels = map[string]string{LabelRole: RoleAllocation}
+	create := func(c client.Client, obj client.Object) func(context.Context) error {
+		return func(ctx context.Context) error {
+			return c.Create(ctx, obj.DeepCopyObject().(client.Object), client.DryRunAll)
+		}
+	}
 	probes := []struct {
 		policy string
-		c      client.Client
-		obj    client.Object
+		do     func(context.Context) error
 		want   string
 	}{
-		{"gpu-claim-write-protection", adminClient, plainClaim(on.Name, "probe"), denyMessage},
-		{"allocation-pod-write-protection", adminClient, labelledPod, denyMessage},
-		{"gpuassignment-policy", adminClient, plainAssignment(off.Name, "probe", time.Hour), "is not enabled for GPU assignments"},
-		{"controller-restrictions-pods", controller, plainPod(off.Name, "probe"), "may create pods only"},
-		{"controller-restrictions-claims", controller, plainClaim(on.Name, "probe"), "only claims labelled"},
+		{"gpu-claim-write-protection", create(adminClient, plainClaim(off.Name, "probe")), denyMessage},
+		{"gpu-claim-template-write-protection", create(adminClient, plainTemplate(off.Name, "probe")), denyMessage},
+		{"allocation-pod-write-protection", create(adminClient, labelledPod), denyMessage},
+		{"pod-access-protection", func(ctx context.Context) error { return evict(ctx, adminClient, allocNamed) }, denyMessage},
+		{"policy-params-protection", func(ctx context.Context) error {
+			var cm corev1.ConfigMap
+			if err := adminClient.Get(ctx, client.ObjectKey{Namespace: "dra-gpu-portal", Name: policyParamsName}, &cm); err != nil {
+				return err
+			}
+			return editor.Update(ctx, &cm, client.DryRunAll)
+		}, paramsDenial},
+		{"gpuassignment-policy", create(adminClient, plainAssignment(off.Name, "probe", time.Hour)), "is not enabled for GPU assignments"},
+		{"controller-restrictions-pods", create(controller, plainPod(off.Name, "probe")), "may create pods only"},
+		{"controller-restrictions-claims", create(controller, plainClaim(on.Name, "probe")), "only claims labelled"},
+	}
+	if len(probes) != len(policyNames) {
+		return fmt.Errorf("%d probes for %d policies", len(probes), len(policyNames))
 	}
 	for _, p := range probes {
 		for {
-			err := p.c.Create(ctx, p.obj.DeepCopyObject().(client.Object), client.DryRunAll)
+			err := p.do(ctx)
 			if err != nil && strings.Contains(err.Error(), p.want) {
 				break
 			}
@@ -460,4 +505,21 @@ func waitForEnforcement(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// evict asks c to evict pod, as a dry run.
+func evict(ctx context.Context, c client.Client, pod *corev1.Pod) error {
+	eviction := &policyv1.Eviction{DeleteOptions: &metav1.DeleteOptions{DryRun: []string{metav1.DryRunAll}}}
+	return c.SubResource("eviction").Create(ctx, pod, eviction)
+}
+
+// setVariable replaces the expression of a policy's variable.
+func setVariable(p *admissionregistrationv1.ValidatingAdmissionPolicy, name, expression string) error {
+	for i := range p.Spec.Variables {
+		if p.Spec.Variables[i].Name == name {
+			p.Spec.Variables[i].Expression = expression
+			return nil
+		}
+	}
+	return fmt.Errorf("policy %s has no variable %s", p.Name, name)
 }

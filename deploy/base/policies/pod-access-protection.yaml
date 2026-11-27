@@ -1,0 +1,70 @@
+# Eviction, exec and attach on the allocation pod, and on any pod for the
+# controller. These requests carry an Eviction, PodExecOptions or
+# PodAttachOptions object, not the pod, so its label is not available and an
+# objectSelector cannot find the allocation pod. Its name can: the controller
+# names it "gpua-" + the assignment name + "-alloc" (internal/controller/names.go;
+# a long name is truncated and hashed in the middle, the prefix and suffix
+# stay). A user pod given such a name is protected too; that is harmless.
+#
+#  - The controller never evicts, execs into or attaches to a pod. Its
+#    ClusterRole grants none of it; this is the second line.
+#  - Nobody but the fixed Kubernetes identities of allocation-pod-write-protection
+#    may evict, exec into or attach to an allocation pod. A node drain run by
+#    an administrator is refused for it, which only delays the drain by the
+#    seconds the pod lives.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: pod-access-protection
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods/eviction"]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CONNECT"]
+        resources: ["pods/exec", "pods/attach"]
+  matchConditions:
+    # Cheap: only allocation pods, or requests from a ServiceAccount (which
+    # the controller is), go further.
+    - name: allocation-pod-or-service-account
+      expression: >-
+        request.name.matches(r'^gpua-.*-alloc$') ||
+        request.userInfo.username.startsWith("system:serviceaccount:")
+  variables:
+    # Settings: overlays patch these variables.
+    - name: controllerServiceAccount
+      expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+    - name: isKubernetesWriter
+      expression: >-
+        request.userInfo.username in [
+          "system:serviceaccount:kube-system:resource-claim-controller",
+          "system:serviceaccount:kube-system:generic-garbage-collector",
+          "system:serviceaccount:kube-system:namespace-controller",
+          "system:serviceaccount:kube-system:pod-garbage-collector",
+          "system:kube-scheduler"
+        ] ||
+        request.userInfo.username.startsWith("system:node:")
+  validations:
+    - expression: request.userInfo.username != variables.controllerServiceAccount
+      message: "the GPU portal controller never evicts, execs into or attaches to pods"
+      reason: Forbidden
+    - expression: variables.isKubernetesWriter || !request.name.matches(r'^gpua-.*-alloc$')
+      message: "GPU claims and their reservations are managed by the GPU portal controller"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: pod-access-protection
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: pod-access-protection
+  validationActions: ["Deny"]
