@@ -9,6 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
@@ -24,6 +25,21 @@ func newAssignment(name string) *v1alpha1.GPUAssignment {
 	}
 }
 
+// updateAssignment applies mutate to the latest version of ga and updates it,
+// retrying on conflicts with the controller's own writes.
+func updateAssignment(ctx context.Context, ga *v1alpha1.GPUAssignment, mutate func(*v1alpha1.GPUAssignment)) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), ga); err != nil {
+			return err
+		}
+		mutate(ga)
+		return k8sClient.Update(ctx, ga)
+	})
+}
+
+// The assignments of these tests live in the default namespace, which is not
+// opted in: the controller marks them Failed and creates nothing.
+
 func TestGPUAssignmentCreateAndRead(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -36,9 +52,6 @@ func TestGPUAssignmentCreateAndRead(t *testing.T) {
 	var got v1alpha1.GPUAssignment
 	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &got); err != nil {
 		t.Fatalf("get: %v", err)
-	}
-	if got.Status.Phase != "" {
-		t.Errorf("phase = %q, want empty", got.Status.Phase)
 	}
 	if want := resource.MustParse("20Gi"); got.Spec.Memory.Cmp(want) != 0 {
 		t.Errorf("memory = %s, want 20Gi", got.Spec.Memory.String())
@@ -85,8 +98,11 @@ func TestGPUAssignmentMemoryIsImmutable(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 
-	ga.Spec.Memory = resource.MustParse("40Gi")
-	err := k8sClient.Update(ctx, ga)
+	// The controller writes the assignment concurrently, so update the
+	// latest version.
+	err := updateAssignment(ctx, ga, func(ga *v1alpha1.GPUAssignment) {
+		ga.Spec.Memory = resource.MustParse("40Gi")
+	})
 	if !apierrors.IsInvalid(err) {
 		t.Fatalf("update of memory: got %v, want an invalid error", err)
 	}
@@ -101,8 +117,10 @@ func TestGPUAssignmentDurationIsMutable(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 
-	ga.Spec.Duration = metav1.Duration{Duration: 96 * time.Hour}
-	if err := k8sClient.Update(ctx, ga); err != nil {
+	err := updateAssignment(ctx, ga, func(ga *v1alpha1.GPUAssignment) {
+		ga.Spec.Duration = metav1.Duration{Duration: 96 * time.Hour}
+	})
+	if err != nil {
 		t.Fatalf("update of duration: %v", err)
 	}
 

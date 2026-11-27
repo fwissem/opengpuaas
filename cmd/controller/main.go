@@ -4,14 +4,24 @@ import (
 	"flag"
 	"log/slog"
 	"os"
+	"time"
 
 	"github.com/go-logr/logr"
+	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/dra-gpu-portal/internal/controller"
 	"github.com/fwissem/dra-gpu-portal/internal/version"
 )
+
+// defaultAllocationPodImage is the UBI micro image the Deployment passes.
+const defaultAllocationPodImage = "registry.access.redhat.com/ubi9/ubi-micro@sha256:dbd325b96bcd432dd42816d31412bdf1dc0fb973b79ed310344bc23c76c068db"
 
 func main() {
 	var (
@@ -19,20 +29,41 @@ func main() {
 		probeAddr     string
 		leaderElect   bool
 		leaderElectNS string
+		cfg           controller.Config
 	)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "Address the metrics endpoint binds to.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "Address the health probe endpoint binds to.")
 	flag.BoolVar(&leaderElect, "leader-elect", false, "Enable leader election so only one controller replica is active.")
 	flag.StringVar(&leaderElectNS, "leader-election-namespace", "", "Namespace of the leader election lease. Defaults to the in-cluster namespace.")
+	flag.StringVar(&cfg.DeviceClass, "device-class", "gpu.example.com", "DeviceClass used when an assignment names none.")
+	flag.StringVar(&cfg.AllocationPodImage, "allocation-pod-image", defaultAllocationPodImage, "Image of the short-lived pod that makes the scheduler allocate a claim.")
+	flag.StringVar(&cfg.OptInLabel, "opt-in-label", "gaas/enabled", `Namespace label that must be "true" for assignments in the namespace to be reconciled.`)
+	flag.DurationVar(&cfg.MaxDuration, "max-duration", 168*time.Hour, "Longest duration an assignment may request.")
 	flag.Parse()
 
 	handler := slog.NewJSONHandler(os.Stderr, nil)
 	logger := slog.New(handler)
-	ctrl.SetLogger(logr.FromSlogHandler(handler))
+	logrLogger := logr.FromSlogHandler(handler)
+	ctrl.SetLogger(logrLogger)
+	// client-go (leader election among others) logs through klog; send it to the
+	// same handler so every line stays JSON.
+	klog.SetLogger(logrLogger)
 
-	logger.Info("starting controller", "version", version.String())
+	logger.Info("starting controller", "version", version.String(),
+		"deviceClass", cfg.DeviceClass, "allocationPodImage", cfg.AllocationPodImage,
+		"optInLabel", cfg.OptInLabel, "maxDuration", cfg.MaxDuration.String())
+
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, resourcev1.AddToScheme, v1alpha1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			logger.Error("unable to build scheme", "error", err)
+			os.Exit(1)
+		}
+	}
 
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+		Scheme:                        scheme,
+		Cache:                         controller.CacheOptions(),
 		Metrics:                       metricsserver.Options{BindAddress: metricsAddr},
 		HealthProbeBindAddress:        probeAddr,
 		LeaderElection:                leaderElect,
@@ -42,6 +73,16 @@ func main() {
 	})
 	if err != nil {
 		logger.Error("unable to create manager", "error", err)
+		os.Exit(1)
+	}
+
+	reconciler, err := controller.NewGPUAssignmentReconciler(mgr, cfg)
+	if err != nil {
+		logger.Error("unable to create reconciler", "error", err)
+		os.Exit(1)
+	}
+	if err := reconciler.SetupWithManager(mgr); err != nil {
+		logger.Error("unable to set up reconciler", "error", err)
 		os.Exit(1)
 	}
 

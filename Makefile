@@ -125,3 +125,16 @@ secret-scan: ## Scan the working tree with gitleaks if installed.
 	else \
 		echo "gitleaks not installed, skipping (CI runs it through its action)"; \
 	fi
+
+# Image reference used by the image and push targets. Override it: make image IMG=registry.example.com/dra-gpu-portal:dev
+IMG ?= quay.io/example/dra-gpu-portal:dev
+CONTAINER_TOOL ?= podman
+
+.PHONY: image
+image: ## Build the application image with podman from the vendored module (no network needed).
+	$(CONTAINER_TOOL) build --file Containerfile --build-arg APP_VERSION=$(VERSION) --build-arg APP_COMMIT=$(COMMIT) --tag $(IMG) .
+
+.PHONY: push
+push: ## Push the application image and print its digest.
+	$(CONTAINER_TOOL) push --digestfile $(LOCALBIN)/image-digest $(IMG)
+	@echo "pushed $(IMG) digest $$(cat $(LOCALBIN)/image-digest)"

@@ -1,0 +1,22 @@
+# Example overlay: copy this directory to a private location, replace the
+# placeholders, then: oc apply -k <your-overlay>
+# Keep real registry hosts, digests and device class names out of the repository.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+images:
+  - name: quay.io/example/dra-gpu-portal
+    newName: registry.example.com/dra-gpu-portal
+    # Placeholder digest. Replace with the digest of the built image.
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+# Example: change the device class the controller uses. The index 3 is the
+# position of --device-class in the args list of deploy/base/controller/deployment.yaml.
+# patches:
+#   - target:
+#       kind: Deployment
+#       name: dra-gpu-portal-controller
+#     patch: |-
+#       - op: replace
+#         path: /spec/template/spec/containers/0/args/3
+#         value: --device-class=gpu.example.com
