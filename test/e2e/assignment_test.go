@@ -13,7 +13,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -87,9 +86,10 @@ func newAssignment(ns, name string) *v1alpha1.GPUAssignment {
 	return &v1alpha1.GPUAssignment{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 		Spec: v1alpha1.GPUAssignmentSpec{
-			Memory:    resource.MustParse("20Gi"),
-			Duration:  metav1.Duration{Duration: time.Hour},
-			Requester: "e2e",
+			Memory:   resource.MustParse("20Gi"),
+			Duration: metav1.Duration{Duration: time.Hour},
+			// No requester: gpuassignment-policy accepts only the caller's own user
+			// name there, and the kubeconfig user varies between clusters.
 		},
 	}
 }
@@ -251,16 +251,20 @@ func TestAssignmentRejectedOutsideOptIn(t *testing.T) {
 	requireAssignmentAPI(t)
 	ns := newTestNamespace(t, "reject")
 
-	ga := newAssignment(ns, "e2e-rejected")
-	createAssignment(t, ga)
-	got := waitForAssignment(t, ga, time.Minute, "phase Failed, reason Rejected", func(g *v1alpha1.GPUAssignment) bool {
-		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionReserved)
-		return g.Status.Phase == v1alpha1.PhaseFailed && c != nil && c.Reason == v1alpha1.ReasonRejected
-	})
-	t.Logf("rejected: %s", meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionReserved).Message)
-
+	// gpuassignment-policy refuses the assignment at admission; the
+	// controller's own rejection (phase Failed, reason Rejected) is the
+	// fallback and is covered by the envtest suite.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	err := k8sClient.Create(ctx, newAssignment(ns, "e2e-rejected"))
+	if err == nil {
+		t.Fatal("assignment in a namespace not opted in was admitted, want it denied by gpuassignment-policy")
+	}
+	if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "is not enabled for GPU assignments") {
+		t.Fatalf("create in a namespace not opted in: got %v, want the gpuassignment-policy denial", err)
+	}
+	t.Logf("denied: %v", err)
+
 	var claims resourcev1.ResourceClaimList
 	if err := k8sClient.List(ctx, &claims, client.InNamespace(ns)); err != nil {
 		t.Fatalf("list claims: %v", err)

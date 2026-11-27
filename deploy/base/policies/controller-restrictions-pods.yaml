@@ -1,0 +1,264 @@
+# What the controller's ServiceAccount may do with pods (docs/architecture.md,
+# section 9, "Constraining the controller itself"). Its ClusterRole has to
+# allow pod writes in every namespace, since RBAC cannot scope a right to
+# labelled namespaces. This policy narrows pod creation to the allocation pod
+# exactly as internal/controller/allocationpod.go builds it, in opted-in
+# namespaces, so a stolen controller token cannot run anything else; deletion
+# to allocation pods in any namespace (an assignment whose namespace was opted
+# out must still be released); and forbids updates, which the controller
+# never makes. Exec and attach are refused by pod-access-protection.
+#
+# The policy takes no parameters (a missing ConfigMap must not block pod
+# writes cluster-wide). Its settings are the first variables, which overlays
+# patch. Match conditions cannot read variables, so the match condition only
+# lets ServiceAccounts through cheaply and every validation starts with the
+# controller check.
+#
+# Two fields are allowed because the API server's own admission plugins set
+# them before this policy sees the pod: DefaultTolerationSeconds adds the
+# not-ready and unreachable NoExecute tolerations, and a LimitRange may add an
+# ephemeral-storage request and limit.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: controller-restrictions-pods
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["pods"]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["pods/ephemeralcontainers"]
+  matchConditions:
+    - name: is-a-service-account
+      expression: request.userInfo.username.startsWith("system:serviceaccount:")
+  variables:
+    # Settings: overlays patch these variables (keep them first, the example
+    # overlay addresses them by index).
+    - name: controllerServiceAccount
+      expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+    - name: optInLabel
+      expression: '"gaas/enabled"'
+    - name: allocationPodImage
+      expression: '"registry.access.redhat.com/ubi9/ubi-micro@sha256:dbd325b96bcd432dd42816d31412bdf1dc0fb973b79ed310344bc23c76c068db"'
+    # Which request this is.
+    - name: isController
+      expression: request.userInfo.username == variables.controllerServiceAccount
+    - name: checkCreate
+      expression: variables.isController && request.operation == "CREATE"
+    - name: checkDelete
+      expression: variables.isController && request.operation == "DELETE"
+    - name: optedIn
+      expression: >-
+        has(namespaceObject.metadata.labels) &&
+        variables.optInLabel in namespaceObject.metadata.labels &&
+        namespaceObject.metadata.labels[variables.optInLabel] == "true"
+    # The pod being created, or the one being deleted.
+    - name: pod
+      expression: 'request.operation == "DELETE" ? oldObject : object'
+    - name: hasAllocationLabel
+      expression: >-
+        has(variables.pod.metadata.labels) &&
+        "gaas.dra-gpu-portal.io/role" in variables.pod.metadata.labels &&
+        variables.pod.metadata.labels["gaas.dra-gpu-portal.io/role"] == "allocation"
+    - name: ownerReferences
+      expression: "has(variables.pod.metadata.ownerReferences) ? variables.pod.metadata.ownerReferences : []"
+    - name: assignmentControllerRefs
+      expression: >-
+        variables.ownerReferences.filter(o,
+          has(o.controller) && o.controller &&
+          o.kind == "GPUAssignment" && o.apiVersion.startsWith("gaas.dra-gpu-portal.io/"))
+    # The single container of a pod being created (read only once
+    # singleContainer holds).
+    - name: singleContainer
+      expression: size(object.spec.containers) == 1
+    - name: container
+      expression: object.spec.containers[0]
+    - name: sc
+      expression: variables.container.securityContext
+    - name: resources
+      expression: variables.container.resources
+  validations:
+    # Updates: never.
+    - expression: "!variables.isController || request.operation != \"UPDATE\""
+      message: "the GPU portal controller never updates pods"
+      reason: Forbidden
+    # Creation: where and what.
+    - expression: "!variables.checkCreate || variables.optedIn"
+      messageExpression: >-
+        "the GPU portal controller may create pods only in namespaces labelled " +
+        variables.optInLabel + "=true, and " + request.namespace + " is not"
+      message: "the GPU portal controller may create pods only in opted-in namespaces"
+      reason: Forbidden
+    - expression: "!variables.checkCreate || variables.hasAllocationLabel"
+      message: "a pod created by the GPU portal controller must carry the label gaas.dra-gpu-portal.io/role=allocation"
+      reason: Forbidden
+    - expression: >-
+        !variables.checkCreate ||
+        (size(variables.ownerReferences) == 1 && size(variables.assignmentControllerRefs) == 1)
+      message: "a pod created by the GPU portal controller must have exactly one owner reference, a controller reference to its GPUAssignment"
+      reason: Forbidden
+    # The container.
+    - expression: >-
+        !variables.checkCreate ||
+        (variables.singleContainer && variables.container.image == variables.allocationPodImage)
+      message: "a pod created by the GPU portal controller must have a single container running the configured allocation pod image"
+      messageExpression: >-
+        "a pod created by the GPU portal controller must have a single container running " + variables.allocationPodImage
+      reason: Forbidden
+    - expression: >-
+        !variables.checkCreate ||
+        (variables.singleContainer &&
+         has(variables.container.command) && variables.container.command == ["/usr/bin/sleep", "infinity"] &&
+         (!has(variables.container.args) || size(variables.container.args) == 0))
+      message: "a pod created by the GPU portal controller must run /usr/bin/sleep infinity, with no other arguments"
+      reason: Forbidden
+    - expression: >-
+        !variables.checkCreate ||
+        (variables.singleContainer &&
+         (!has(variables.container.env) || size(variables.container.env) == 0) &&
+         (!has(variables.container.envFrom) || size(variables.container.envFrom) == 0))
+      message: "a pod created by the GPU portal controller must not set environment variables"
+      reason: Forbidden
+    - expression: >-
+        !variables.checkCreate ||
+        (variables.singleContainer && has(variables.container.securityContext) &&
+         has(variables.sc.allowPrivilegeEscalation) && variables.sc.allowPrivilegeEscalation == false &&
+         (!has(variables.sc.privileged) || variables.sc.privileged == false) &&
+         has(variables.sc.capabilities) && has(variables.sc.capabilities.drop) && "ALL" in variables.sc.capabilities.drop &&
+         (!has(variables.sc.capabilities.add) || size(variables.sc.capabilities.add) == 0))
+      message: "a pod created by the GPU portal controller must drop all capabilities, add none, and not be privileged or allow privilege escalation"
+      reason: Forbidden
+    - expression: >-
+        !variables.checkCreate ||
+        (variables.singleContainer && has(variables.container.securityContext) &&
+         has(variables.sc.readOnlyRootFilesystem) && variables.sc.readOnlyRootFilesystem == true &&
+         has(variables.sc.runAsNonRoot) && variables.sc.runAsNonRoot == true)
+      message: "a pod created by the GPU portal controller must run as non-root with a read-only root filesystem"
+      reason: Forbidden
+    - expression: >-
+        !variables.checkCreate ||
+        (variables.singleContainer && has(variables.container.resources) &&
+         has(variables.resources.requests) && has(variables.resources.limits) &&
+         variables.resources.requests.all(k, k in ["cpu", "memory", "ephemeral-storage"]) &&
+         variables.resources.limits.all(k, k in ["cpu", "memory", "ephemeral-storage"]) &&
+         "cpu" in variables.resources.requests && quantity(variables.resources.requests["cpu"]).compareTo(quantity("5m")) == 0 &&
+         "memory" in variables.resources.requests && quantity(variables.resources.requests["memory"]).compareTo(quantity("8Mi")) == 0 &&
+         "cpu" in variables.resources.limits && quantity(variables.resources.limits["cpu"]).compareTo(quantity("50m")) == 0 &&
+         "memory" in variables.resources.limits && quantity(variables.resources.limits["memory"]).compareTo(quantity("32Mi")) == 0 &&
+         (!has(variables.resources.claims) || size(variables.resources.claims) == 0))
+      message: "a pod created by the GPU portal controller must request cpu 5m and memory 8Mi, limit them to 50m and 32Mi, and attach no device to its container"
+      reason: Forbidden
+    - expression: >-
+        !variables.checkCreate ||
+        (variables.singleContainer &&
+         !has(variables.container.lifecycle) &&
+         !has(variables.container.livenessProbe) && !has(variables.container.readinessProbe) &&
+         !has(variables.container.startupProbe) &&
+         (!has(variables.container.ports) || size(variables.container.ports) == 0))
+      message: "a pod created by the GPU portal controller must not have lifecycle hooks, probes or ports"
+      reason: Forbidden
+    - expression: >-
+        !variables.checkCreate ||
+        ((!has(object.spec.initContainers) || size(object.spec.initContainers) == 0) &&
+         (!has(object.spec.ephemeralContainers) || size(object.spec.ephemeralContainers) == 0))
+      message: "a pod created by the GPU portal controller must not have init or ephemeral containers"
+      reason: Forbidden
+    # The pod.
+    - expression: "!variables.checkCreate || (has(object.spec.restartPolicy) && object.spec.restartPolicy == \"Never\")"
+      message: "a pod created by the GPU portal controller must have restartPolicy Never"
+      reason: Forbidden
+    # The deadline bounds a pod the controller fails to delete (see
+    # allocationPodDeadline in internal/controller/allocationpod.go).
+    - expression: >-
+        !variables.checkCreate ||
+        (has(object.spec.activeDeadlineSeconds) && object.spec.activeDeadlineSeconds <= 300)
+      message: "a pod created by the GPU portal controller must set activeDeadlineSeconds to at most 300 seconds"
+      reason: Forbidden
+    - expression: >-
+        !variables.checkCreate ||
+        (has(object.spec.resourceClaims) && size(object.spec.resourceClaims) == 1 &&
+         has(object.spec.resourceClaims[0].resourceClaimName) &&
+         !has(object.spec.resourceClaims[0].resourceClaimTemplateName))
+      message: "a pod created by the GPU portal controller must reference exactly one claim by name, and no claim template"
+      reason: Forbidden
+    # Claim names come from ClaimName in internal/controller/names.go, which
+    # always starts with the prefix "gpua-".
+    - expression: >-
+        !variables.checkCreate ||
+        (has(object.spec.resourceClaims) && size(object.spec.resourceClaims) == 1 &&
+         has(object.spec.resourceClaims[0].resourceClaimName) &&
+         object.spec.resourceClaims[0].resourceClaimName.startsWith("gpua-"))
+      message: "a pod created by the GPU portal controller must reference a claim named gpua-*, the portal's claim"
+      reason: Forbidden
+    - expression: "!variables.checkCreate || !has(object.spec.nodeSelector) || size(object.spec.nodeSelector) == 0"
+      message: "a pod created by the GPU portal controller must not set a nodeSelector"
+      reason: Forbidden
+    - expression: "!variables.checkCreate || !has(object.spec.volumes) || size(object.spec.volumes) == 0"
+      message: "a pod created by the GPU portal controller must not have volumes"
+      reason: Forbidden
+    - expression: >-
+        !variables.checkCreate ||
+        !((has(object.spec.hostNetwork) && object.spec.hostNetwork) ||
+          (has(object.spec.hostPID) && object.spec.hostPID) ||
+          (has(object.spec.hostIPC) && object.spec.hostIPC))
+      message: "a pod created by the GPU portal controller must not use the host network, PID or IPC namespace"
+      reason: Forbidden
+    - expression: >-
+        !variables.checkCreate ||
+        (has(object.spec.automountServiceAccountToken) && object.spec.automountServiceAccountToken == false)
+      message: "a pod created by the GPU portal controller must set automountServiceAccountToken to false"
+      reason: Forbidden
+    - expression: >-
+        !variables.checkCreate ||
+        !has(object.spec.serviceAccountName) || object.spec.serviceAccountName in ["", "default"]
+      message: "a pod created by the GPU portal controller must run as the namespace's default ServiceAccount"
+      reason: Forbidden
+    - expression: >-
+        !variables.checkCreate ||
+        ((!has(object.spec.nodeName) || object.spec.nodeName == "") &&
+         (!has(object.spec.priorityClassName) || object.spec.priorityClassName == "") &&
+         (!has(object.spec.runtimeClassName) || object.spec.runtimeClassName == "") &&
+         !has(object.spec.affinity) &&
+         (!has(object.spec.hostAliases) || size(object.spec.hostAliases) == 0) &&
+         (!has(object.spec.schedulingGates) || size(object.spec.schedulingGates) == 0))
+      message: "a pod created by the GPU portal controller must not set nodeName, priorityClassName, runtimeClassName, affinity, hostAliases or schedulingGates"
+      reason: Forbidden
+    # Only tolerations the platform injects: DefaultTolerationSeconds adds
+    # not-ready and unreachable (NoExecute), and on OpenShift a Burstable pod
+    # also gets memory-pressure (NoSchedule). All are "Exists" tolerations of
+    # node.kubernetes.io/ taints without a value; a custom key or an Equal
+    # toleration is the shape a pod would use to reach dedicated nodes.
+    - expression: >-
+        !variables.checkCreate || !has(object.spec.tolerations) ||
+        object.spec.tolerations.all(t,
+          has(t.key) && t.key.startsWith("node.kubernetes.io/") &&
+          has(t.operator) && t.operator == "Exists" &&
+          (!has(t.value) || t.value == "") &&
+          has(t.effect) && t.effect in ["NoExecute", "NoSchedule"])
+      message: "a pod created by the GPU portal controller must not set tolerations (only the platform's node.kubernetes.io/ Exists tolerations are accepted)"
+      reason: Forbidden
+    # Deletion: only allocation pods, in any namespace. A pod controlled by a
+    # GPUAssignment counts too, so the controller can still remove an
+    # allocation pod whose label an allowed writer removed.
+    - expression: >-
+        !variables.checkDelete || variables.hasAllocationLabel || size(variables.assignmentControllerRefs) == 1
+      message: "the GPU portal controller may delete only allocation pods (label gaas.dra-gpu-portal.io/role=allocation or controlled by a GPUAssignment)"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: controller-restrictions-pods
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: controller-restrictions-pods
+  validationActions: ["Deny"]

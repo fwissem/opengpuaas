@@ -1,20 +1,30 @@
 package controller
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/serializer"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
@@ -37,7 +47,61 @@ const (
 	testImage       = "registry.example.com/ubi-micro:test"
 )
 
-var k8sClient client.Client
+var (
+	// k8sClient acts as kube-system (see kubernetesIdentity).
+	k8sClient client.Client
+	// adminClient is envtest's admin user, a cluster admin that impersonates
+	// nobody.
+	adminClient client.Client
+	// testCfg and testScheme build further clients for other identities.
+	testCfg    *rest.Config
+	testScheme *runtime.Scheme
+)
+
+// Identities of the suite.
+const (
+	controllerSA = "system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"
+	portalSA     = "system:serviceaccount:dra-gpu-portal:dra-gpu-portal-portal"
+)
+
+var (
+	// controllerIdentity is the controller's ServiceAccount, with the groups
+	// the API server gives a ServiceAccount token.
+	controllerIdentity = rest.ImpersonationConfig{
+		UserName: controllerSA,
+		Groups:   []string{"system:serviceaccounts", "system:serviceaccounts:dra-gpu-portal"},
+	}
+	// kubernetesIdentity stands for the control plane the envtest suite has
+	// not got: the scheduler, the kubelet and the kube-controller-manager. It
+	// carries the exact name of the resourceclaim controller, which the
+	// write-protection policies exempt for claims and pods, so a typo in that
+	// exemption fails the existing controller tests. system:masters gives it
+	// the rights RBAC would grant those components.
+	kubernetesIdentity = rest.ImpersonationConfig{
+		UserName: "system:serviceaccount:kube-system:resource-claim-controller",
+		Groups:   []string{"system:serviceaccounts", "system:serviceaccounts:kube-system", "system:masters"},
+	}
+	// nodeIdentity is a kubelet, which deletes terminated pods.
+	nodeIdentity = rest.ImpersonationConfig{
+		UserName: "system:node:envtest-node",
+		Groups:   []string{"system:nodes", "system:masters"},
+	}
+	// paramsEditorIdentity may update ConfigMaps in dra-gpu-portal through
+	// RBAC (see createTestRoles), but not the policies.
+	paramsEditorIdentity = rest.ImpersonationConfig{UserName: "params-editor", Groups: []string{"system:authenticated"}}
+)
+
+// impersonating returns a copy of cfg that acts as id. envtest's admin may
+// impersonate anyone.
+func impersonating(cfg *rest.Config, id rest.ImpersonationConfig) *rest.Config {
+	c := rest.CopyConfig(cfg)
+	c.Impersonate = id
+	return c
+}
+
+func impersonatingClient(id rest.ImpersonationConfig) (client.Client, error) {
+	return client.New(impersonating(testCfg, id), client.Options{Scheme: testScheme})
+}
 
 func TestMain(m *testing.M) {
 	os.Exit(run(m))
@@ -62,13 +126,30 @@ func run(m *testing.M) int {
 	}()
 
 	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, resourcev1.AddToScheme, v1alpha1.AddToScheme} {
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, resourcev1.AddToScheme, admissionregistrationv1.AddToScheme, v1alpha1.AddToScheme} {
 		if err := add(scheme); err != nil {
 			fmt.Fprintf(os.Stderr, "build scheme: %v\n", err)
 			return 1
 		}
 	}
-	k8sClient, err = client.New(cfg, client.Options{Scheme: scheme})
+	testCfg, testScheme = cfg, scheme
+	adminClient, err = client.New(cfg, client.Options{Scheme: scheme})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "build client: %v\n", err)
+		return 1
+	}
+
+	// The admission policies and RBAC of deploy/base go in before anything
+	// else writes, so every test runs with them in force.
+	if err := installPolicies(); err != nil {
+		fmt.Fprintf(os.Stderr, "install admission policies: %v\n", err)
+		return 1
+	}
+
+	// The tests play the scheduler, the kubelet and the resourceclaim
+	// controller, which the policies exempt as kube-system identities.
+	// envtest's own admin is a cluster admin and is not exempt.
+	k8sClient, err = impersonatingClient(kubernetesIdentity)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "build client: %v\n", err)
 		return 1
@@ -79,7 +160,9 @@ func run(m *testing.M) int {
 		return 1
 	}
 
-	stop, err := startManager(cfg, scheme)
+	// The controller acts as its ServiceAccount, as it does in a cluster, so
+	// its ClusterRole and the controller-restrictions policies apply to it.
+	stop, err := startManager(impersonating(cfg, controllerIdentity), scheme)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "start manager: %v\n", err)
 		return 1
@@ -174,4 +257,276 @@ func TestEnvtestStarts(t *testing.T) {
 	if got.Name != ns.Name {
 		t.Fatalf("namespace name = %q, want %q", got.Name, ns.Name)
 	}
+}
+
+// Admission policies and RBAC of deploy/base, installed by installPolicies.
+const (
+	policyParamsName = "dra-gpu-portal-policy-params"
+	// policyTestLabel marks the namespaces the gpuassignment-policy binding
+	// applies to in this suite. The controller tests create assignments that
+	// the policy would refuse (outside opted-in namespaces, with another
+	// device class, above the maximum duration) to test the controller's own
+	// checks, which back the policy up; there the binding does not apply.
+	policyTestLabel = "envtest.dra-gpu-portal.io/gpuassignment-policy"
+	// denyMessage is the message of the write-protection policies.
+	denyMessage = "GPU claims and their reservations are managed by the GPU portal controller"
+)
+
+// policyNames are the ValidatingAdmissionPolicies in deploy/base/policies.
+var policyNames = []string{
+	"policy-params-protection",
+	"gpu-claim-write-protection",
+	"gpu-claim-template-write-protection",
+	"gpu-extended-resource-protection",
+	"allocation-pod-write-protection",
+	"pod-access-protection",
+	"gpuassignment-policy",
+	"controller-restrictions-pods",
+	"controller-restrictions-claims",
+}
+
+// paramsDenial is the message of policy-params-protection.
+const paramsDenial = "the GPU portal policy parameters may be changed only by whoever may change the policies themselves"
+
+// installPolicies creates the controller's ClusterRole and binding, the
+// GPUAssignment roles and the admission policies from deploy/base, as they
+// are in the repository except for two changes: the allocation pod image
+// variable of controller-restrictions-pods is the suite's test image, and the gpuassignment-policy binding
+// is limited to namespaces labelled policyTestLabel. It returns once every
+// policy is enforced, and fails when one has type-checking warnings.
+func installPolicies() error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	if err := adminClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "dra-gpu-portal"}}); err != nil {
+		return fmt.Errorf("create namespace dra-gpu-portal: %w", err)
+	}
+
+	base := filepath.Join("..", "..", "deploy", "base")
+	files := []string{
+		filepath.Join(base, "controller", "clusterrole.yaml"),
+		filepath.Join(base, "controller", "clusterrolebinding.yaml"),
+	}
+	for _, dir := range []string{"rbac", "policies"} {
+		found, err := filepath.Glob(filepath.Join(base, dir, "*.yaml"))
+		if err != nil {
+			return err
+		}
+		for _, f := range found {
+			if filepath.Base(f) != "kustomization.yaml" {
+				files = append(files, f)
+			}
+		}
+	}
+
+	var policies int
+	for _, f := range files {
+		objs, err := decodeManifests(f)
+		if err != nil {
+			return err
+		}
+		for _, obj := range objs {
+			switch o := obj.(type) {
+			case *admissionregistrationv1.ValidatingAdmissionPolicyBinding:
+				if o.Name == "gpuassignment-policy" {
+					o.Spec.MatchResources = &admissionregistrationv1.MatchResources{
+						NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{policyTestLabel: "true"}},
+					}
+				}
+			case *admissionregistrationv1.ValidatingAdmissionPolicy:
+				policies++
+				// As an overlay does: the test image in place of the real one.
+				if o.Name == "controller-restrictions-pods" {
+					if err := setVariable(o, "allocationPodImage", strconv.Quote(testImage)); err != nil {
+						return err
+					}
+				}
+			}
+			if err := adminClient.Create(ctx, obj); err != nil {
+				return fmt.Errorf("create %T %s from %s: %w", obj, obj.GetName(), f, err)
+			}
+		}
+	}
+	if policies != len(policyNames) {
+		return fmt.Errorf("deploy/base/policies has %d policies, the suite knows %d (update policyNames)", policies, len(policyNames))
+	}
+
+	if err := createTestRoles(ctx); err != nil {
+		return err
+	}
+	if err := waitForEnforcement(ctx); err != nil {
+		return err
+	}
+	return checkTypeChecking(ctx)
+}
+
+// decodeManifests reads the objects of a multi-document YAML file into the
+// typed objects of the suite's scheme.
+func decodeManifests(path string) ([]client.Object, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	decoder := serializer.NewCodecFactory(testScheme).UniversalDeserializer()
+	reader := utilyaml.NewYAMLReader(bufio.NewReader(f))
+	var objs []client.Object
+	for {
+		doc, err := reader.Read()
+		if errors.Is(err, io.EOF) {
+			return objs, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", path, err)
+		}
+		// A document of comments only converts to JSON null.
+		if js, err := utilyaml.ToJSON(doc); err != nil || bytes.Equal(bytes.TrimSpace(js), []byte("null")) {
+			if err != nil {
+				return nil, fmt.Errorf("parse %s: %w", path, err)
+			}
+			continue
+		}
+		obj, _, err := decoder.Decode(doc, nil, nil)
+		if err != nil {
+			return nil, fmt.Errorf("decode %s: %w", path, err)
+		}
+		co, ok := obj.(client.Object)
+		if !ok {
+			return nil, fmt.Errorf("%s: %T is not an object", path, obj)
+		}
+		objs = append(objs, co)
+	}
+}
+
+// checkTypeChecking fails on any type-checking warning of a policy: a warning
+// means an expression refers to a field the matched kinds do not have, or
+// compares values of different types.
+//
+// Type checking is done by the ValidatingAdmissionPolicy status controller,
+// which runs in kube-controller-manager, and envtest runs none: there
+// status.observedGeneration stays 0 and this check can only say so. The e2e
+// test TestPoliciesTypeChecked makes the same check on a real cluster. Every
+// validation still runs in this suite, on denied and on allowed requests, so
+// an expression that fails at run time shows up as a failing test.
+func checkTypeChecking(ctx context.Context) error {
+	deadline := time.Now().Add(5 * time.Second)
+	for _, name := range policyNames {
+		for {
+			var p admissionregistrationv1.ValidatingAdmissionPolicy
+			if err := adminClient.Get(ctx, client.ObjectKey{Name: name}, &p); err != nil {
+				return fmt.Errorf("get policy %s: %w", name, err)
+			}
+			if p.Status.ObservedGeneration == p.Generation {
+				if p.Status.TypeChecking != nil && len(p.Status.TypeChecking.ExpressionWarnings) > 0 {
+					var b strings.Builder
+					for _, w := range p.Status.TypeChecking.ExpressionWarnings {
+						fmt.Fprintf(&b, "\n  %s: %s", w.FieldRef, w.Warning)
+					}
+					return fmt.Errorf("policy %s has type-checking warnings:%s", name, b.String())
+				}
+				break
+			}
+			if time.Now().After(deadline) {
+				fmt.Fprintf(os.Stderr, "notice: policy %s not type-checked (observedGeneration %d, generation %d): "+
+					"envtest runs no kube-controller-manager, see checkTypeChecking\n", name, p.Status.ObservedGeneration, p.Generation)
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	return nil
+}
+
+// waitForEnforcement waits until each policy denies a request it must deny.
+// The API server loads policies, bindings and parameters asynchronously, so
+// a stored policy is not necessarily in force yet. The probes are dry
+// runs and leave nothing behind.
+func waitForEnforcement(ctx context.Context) error {
+	on := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-on", Labels: map[string]string{testOptInLabel: "true", policyTestLabel: "true"}}}
+	off := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-off", Labels: map[string]string{policyTestLabel: "true"}}}
+	for _, ns := range []*corev1.Namespace{on, off} {
+		if err := adminClient.Create(ctx, ns); err != nil {
+			return fmt.Errorf("create namespace %s: %w", ns.Name, err)
+		}
+	}
+	controller, err := impersonatingClient(controllerIdentity)
+	if err != nil {
+		return err
+	}
+	editor, err := impersonatingClient(paramsEditorIdentity)
+	if err != nil {
+		return err
+	}
+	// A pod with the allocation pod's name shape, to evict.
+	allocNamed := plainPod(on.Name, AllocationPodName("probe"))
+	if err := adminClient.Create(ctx, allocNamed); err != nil {
+		return fmt.Errorf("create probe pod: %w", err)
+	}
+	// A pod asking for the GPU class as an extended resource.
+	extendedResourcePod := plainPod(off.Name, "probe-gpu")
+	gpuResource := corev1.ResourceList{corev1.ResourceName("deviceclass.resource.kubernetes.io/" + testDeviceClass): resource.MustParse("1")}
+	extendedResourcePod.Spec.Containers[0].Resources = corev1.ResourceRequirements{Requests: gpuResource, Limits: gpuResource}
+	labelledPod := plainPod(on.Name, "probe")
+	labelledPod.Labels = map[string]string{LabelRole: RoleAllocation}
+	create := func(c client.Client, obj client.Object) func(context.Context) error {
+		return func(ctx context.Context) error {
+			return c.Create(ctx, obj.DeepCopyObject().(client.Object), client.DryRunAll)
+		}
+	}
+	probes := []struct {
+		policy string
+		do     func(context.Context) error
+		want   string
+	}{
+		{"gpu-claim-write-protection", create(adminClient, plainClaim(off.Name, "probe")), denyMessage},
+		{"gpu-claim-template-write-protection", create(adminClient, plainTemplate(off.Name, "probe")), denyMessage},
+		{"gpu-extended-resource-protection", create(adminClient, extendedResourcePod), "GPUs are requested through a GPUAssignment"},
+		{"allocation-pod-write-protection", create(adminClient, labelledPod), denyMessage},
+		{"pod-access-protection", func(ctx context.Context) error { return evict(ctx, adminClient, allocNamed) }, denyMessage},
+		{"policy-params-protection", func(ctx context.Context) error {
+			var cm corev1.ConfigMap
+			if err := adminClient.Get(ctx, client.ObjectKey{Namespace: "dra-gpu-portal", Name: policyParamsName}, &cm); err != nil {
+				return err
+			}
+			return editor.Update(ctx, &cm, client.DryRunAll)
+		}, paramsDenial},
+		{"gpuassignment-policy", create(adminClient, plainAssignment(off.Name, "probe", time.Hour)), "is not enabled for GPU assignments"},
+		{"controller-restrictions-pods", create(controller, plainPod(off.Name, "probe")), "may create pods only"},
+		{"controller-restrictions-claims", create(controller, plainClaim(on.Name, "probe")), "only claims labelled"},
+	}
+	if len(probes) != len(policyNames) {
+		return fmt.Errorf("%d probes for %d policies", len(probes), len(policyNames))
+	}
+	for _, p := range probes {
+		for {
+			err := p.do(ctx)
+			if err != nil && strings.Contains(err.Error(), p.want) {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("policy %s not enforced, last result: %v", p.policy, err)
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}
+	return nil
+}
+
+// evict asks c to evict pod, as a dry run.
+func evict(ctx context.Context, c client.Client, pod *corev1.Pod) error {
+	eviction := &policyv1.Eviction{DeleteOptions: &metav1.DeleteOptions{DryRun: []string{metav1.DryRunAll}}}
+	return c.SubResource("eviction").Create(ctx, pod, eviction)
+}
+
+// setVariable replaces the expression of a policy's variable.
+func setVariable(p *admissionregistrationv1.ValidatingAdmissionPolicy, name, expression string) error {
+	for i := range p.Spec.Variables {
+		if p.Spec.Variables[i].Name == name {
+			p.Spec.Variables[i].Expression = expression
+			return nil
+		}
+	}
+	return fmt.Errorf("policy %s has no variable %s", p.Name, name)
 }

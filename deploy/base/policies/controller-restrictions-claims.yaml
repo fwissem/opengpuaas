@@ -1,0 +1,226 @@
+# What the controller's ServiceAccount may do with ResourceClaims
+# (docs/architecture.md, section 9, "Constraining the controller itself"):
+#  - create only the claim a GPUAssignment needs, exactly as
+#    internal/controller/claim.go builds it (one exact request "gpu" for one
+#    device of the GPU class, controlled by the assignment), carrying the
+#    project label, in opted-in namespaces;
+#  - delete only claims carrying the project label, in any namespace (an
+#    assignment whose namespace was opted out must still be released);
+#  - never update a claim's main resource;
+#  - on the status of a claim controlled by a GPUAssignment, only add or
+#    remove the entry of that assignment in reservedFor, and clear the
+#    allocation once no entry remains. It may not reserve a claim for a pod,
+#    rewrite the allocation or touch the devices the driver reports.
+#
+# A status patch reaches admission as an UPDATE of resourceclaims/status. On
+# Kubernetes 1.36 the API server also authorises such changes through the
+# virtual subresource resourceclaims/binding; that is an authorization check
+# only, admission still sees the status subresource.
+#
+# The policy takes no parameters (a missing ConfigMap must not block claim
+# writes cluster-wide). Its settings are the first variables, which overlays
+# patch. Match conditions cannot read variables, so the match condition only
+# lets ServiceAccounts through cheaply and every validation starts with the
+# controller check.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: controller-restrictions-claims
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    # Requests through another served version are converted to v1
+    # (matchPolicy Equivalent, the default).
+    resourceRules:
+      - apiGroups: ["resource.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["resourceclaims"]
+      - apiGroups: ["resource.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["resourceclaims/status"]
+  matchConditions:
+    - name: is-a-service-account
+      expression: request.userInfo.username.startsWith("system:serviceaccount:")
+  variables:
+    # Settings: overlays patch these variables (keep them first, the example
+    # overlay addresses them by index).
+    - name: controllerServiceAccount
+      expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+    - name: optInLabel
+      expression: '"gaas/enabled"'
+    - name: deviceClass
+      expression: '"gpu.example.com"'
+    # Which request this is.
+    - name: isController
+      expression: request.userInfo.username == variables.controllerServiceAccount
+    - name: isStatus
+      expression: has(request.subResource) && request.subResource == "status"
+    - name: checkCreate
+      expression: variables.isController && request.operation == "CREATE"
+    - name: checkCreateOrDelete
+      expression: variables.isController && request.operation in ["CREATE", "DELETE"]
+    - name: checkStatus
+      expression: variables.isController && variables.isStatus
+    - name: optedIn
+      expression: >-
+        has(namespaceObject.metadata.labels) &&
+        variables.optInLabel in namespaceObject.metadata.labels &&
+        namespaceObject.metadata.labels[variables.optInLabel] == "true"
+    # The claim being created, deleted or whose status is written. For a
+    # status write the stored object is authoritative for metadata.
+    - name: claim
+      expression: 'request.operation == "CREATE" ? object : oldObject'
+    - name: hasProjectLabel
+      expression: >-
+        has(variables.claim.metadata.labels) &&
+        "app.kubernetes.io/part-of" in variables.claim.metadata.labels &&
+        variables.claim.metadata.labels["app.kubernetes.io/part-of"] == "dra-gpu-portal"
+    - name: ownerReferences
+      expression: "has(variables.claim.metadata.ownerReferences) ? variables.claim.metadata.ownerReferences : []"
+    - name: assignmentControllerRefs
+      expression: >-
+        variables.ownerReferences.filter(o,
+          has(o.controller) && o.controller &&
+          o.kind == "GPUAssignment" && o.apiVersion.startsWith("gaas.dra-gpu-portal.io/"))
+    - name: claimControllerUIDs
+      expression: variables.assignmentControllerRefs.map(o, o.uid)
+    # Creation: the requests of the new claim.
+    - name: requests
+      expression: >-
+        has(object.spec.devices) && has(object.spec.devices.requests) ? object.spec.devices.requests : []
+    # Status: reservedFor entries before and after, and what changed.
+    - name: newReservedFor
+      expression: 'has(object.status) && has(object.status.reservedFor) ? object.status.reservedFor : []'
+    - name: oldReservedFor
+      expression: 'has(oldObject.status) && has(oldObject.status.reservedFor) ? oldObject.status.reservedFor : []'
+    - name: addedEntries
+      expression: "variables.newReservedFor.filter(e, !(e in variables.oldReservedFor))"
+    - name: removedEntries
+      expression: "variables.oldReservedFor.filter(e, !(e in variables.newReservedFor))"
+    - name: hadAllocation
+      expression: has(oldObject.status) && has(oldObject.status.allocation)
+    - name: hasAllocation
+      expression: has(object.status) && has(object.status.allocation)
+    - name: allocationUnchanged
+      expression: >-
+        variables.hadAllocation == variables.hasAllocation &&
+        (!variables.hasAllocation || object.status.allocation == oldObject.status.allocation)
+    - name: newDevices
+      expression: 'has(object.status) && has(object.status.devices) ? object.status.devices : []'
+    - name: oldDevices
+      expression: 'has(oldObject.status) && has(oldObject.status.devices) ? oldObject.status.devices : []'
+  validations:
+    # Updates of the main resource: never.
+    - expression: "!variables.isController || variables.isStatus || request.operation != \"UPDATE\""
+      message: "the GPU portal controller never updates claims; it creates and deletes them and writes their status"
+      reason: Forbidden
+    # Creation and deletion.
+    - expression: "!variables.checkCreate || variables.optedIn"
+      message: "the GPU portal controller may create claims only in opted-in namespaces"
+      messageExpression: >-
+        "the GPU portal controller may create claims only in namespaces labelled " +
+        variables.optInLabel + "=true, and " + request.namespace + " is not"
+      reason: Forbidden
+    - expression: "!variables.checkCreateOrDelete || variables.hasProjectLabel"
+      message: "the GPU portal controller may create and delete only claims labelled app.kubernetes.io/part-of=dra-gpu-portal"
+      reason: Forbidden
+    - expression: >-
+        !variables.checkCreate ||
+        (size(variables.requests) == 1 &&
+         variables.requests[0].name == "gpu" &&
+         has(variables.requests[0].exactly) && !has(variables.requests[0].firstAvailable) &&
+         (!has(variables.requests[0].exactly.allocationMode) || variables.requests[0].exactly.allocationMode == "ExactCount") &&
+         (!has(variables.requests[0].exactly.count) || variables.requests[0].exactly.count == 1) &&
+         (!has(variables.requests[0].exactly.adminAccess) || variables.requests[0].exactly.adminAccess == false))
+      message: "a claim created by the GPU portal controller must have exactly one request, named gpu, for exactly one device, without admin access"
+      reason: Forbidden
+    # claim.go sets no configuration, constraints, tolerations or capacity,
+    # and exactly one CEL selector (the memory of the slice).
+    - expression: >-
+        !variables.checkCreate ||
+        (has(object.spec.devices) &&
+         (!has(object.spec.devices.config) || size(object.spec.devices.config) == 0) &&
+         (!has(object.spec.devices.constraints) || size(object.spec.devices.constraints) == 0) &&
+         size(variables.requests) == 1 && has(variables.requests[0].exactly) &&
+         (!has(variables.requests[0].exactly.tolerations) || size(variables.requests[0].exactly.tolerations) == 0) &&
+         !has(variables.requests[0].exactly.capacity) &&
+         has(variables.requests[0].exactly.selectors) && size(variables.requests[0].exactly.selectors) == 1 &&
+         has(variables.requests[0].exactly.selectors[0].cel))
+      message: "a claim created by the GPU portal controller must have no configuration, constraints, tolerations or capacity request, and exactly one CEL selector"
+      reason: Forbidden
+    - expression: >-
+        !variables.checkCreate ||
+        (size(variables.requests) == 1 && has(variables.requests[0].exactly) &&
+         variables.requests[0].exactly.deviceClassName == variables.deviceClass)
+      message: "a claim created by the GPU portal controller must request the GPU device class"
+      messageExpression: >-
+        "a claim created by the GPU portal controller must request the device class " + variables.deviceClass
+      reason: Forbidden
+    - expression: >-
+        !variables.checkCreate ||
+        (size(variables.ownerReferences) == 1 && size(variables.assignmentControllerRefs) == 1)
+      message: "a claim created by the GPU portal controller must have exactly one owner reference, a controller reference to its GPUAssignment"
+      reason: Forbidden
+    # Status: only of claims a GPUAssignment controls.
+    - expression: "!variables.checkStatus || size(variables.claimControllerUIDs) == 1"
+      message: "the GPU portal controller may write the status only of claims controlled by a GPUAssignment"
+      reason: Forbidden
+    # Status: reservedFor.
+    - expression: >-
+        !variables.checkStatus ||
+        variables.addedEntries.all(e, has(e.apiGroup) && e.apiGroup == "gaas.dra-gpu-portal.io" && e.resource == "gpuassignments")
+      message: "the GPU portal controller may add only GPUAssignment entries to status.reservedFor"
+      reason: Forbidden
+    - expression: >-
+        !variables.checkStatus ||
+        variables.addedEntries.all(e, e.uid in variables.claimControllerUIDs)
+      message: "the GPU portal controller may add to status.reservedFor only the GPUAssignment that controls the claim"
+      reason: Forbidden
+    - expression: >-
+        !variables.checkStatus ||
+        variables.removedEntries.all(e, has(e.apiGroup) && e.apiGroup == "gaas.dra-gpu-portal.io" && e.resource == "gpuassignments")
+      message: "the GPU portal controller may remove only GPUAssignment entries from status.reservedFor"
+      reason: Forbidden
+    - expression: >-
+        !variables.checkStatus ||
+        variables.removedEntries.all(e, e.uid in variables.claimControllerUIDs)
+      message: "the GPU portal controller may remove from status.reservedFor only the entry of the GPUAssignment that controls the claim"
+      reason: Forbidden
+    # Status: allocation.
+    - expression: >-
+        !variables.checkStatus || variables.allocationUnchanged ||
+        (variables.hadAllocation && !variables.hasAllocation)
+      message: "the GPU portal controller may not set or change status.allocation, only clear it"
+      reason: Forbidden
+    - expression: >-
+        !variables.checkStatus || !(variables.hadAllocation && !variables.hasAllocation) ||
+        size(variables.newReservedFor) == 0
+      message: "the GPU portal controller may clear status.allocation only when status.reservedFor is empty"
+      reason: Forbidden
+    # Status: nothing else. reservedFor, allocation and devices are all the
+    # fields of ResourceClaimStatus in resource.k8s.io/v1. status.devices is
+    # written by the DRA driver for the allocated devices; while the claim
+    # stays allocated it must not change. When the update clears the
+    # allocation, the API server drops status.devices before admission, so
+    # there it may only become absent or empty.
+    - expression: >-
+        !variables.checkStatus ||
+        (variables.hasAllocation
+          ? variables.newDevices == variables.oldDevices
+          : size(variables.newDevices) == 0)
+      message: "the GPU portal controller may not change status.devices"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: controller-restrictions-claims
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: controller-restrictions-claims
+  validationActions: ["Deny"]

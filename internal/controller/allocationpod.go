@@ -15,6 +15,15 @@ import (
 // allocationClaimRef is the name of the claim in the allocation pod's spec.
 const allocationClaimRef = "gpu"
 
+// allocationPodDeadline bounds how long an allocation pod may run. The
+// controller deletes the pod within seconds of the allocation; the deadline
+// only matters when the controller fails to, for example while it is down,
+// so that a pod running sleep infinity, whose eviction the admission policies
+// refuse, cannot hold up a node drain for long. A pod past the deadline
+// fails, and the controller deletes and recreates a failed allocation pod.
+// controller-restrictions-pods requires at most this value.
+const allocationPodDeadline int64 = 300
+
 // buildAllocationPod returns the allocation pod of an assignment, without
 // owner reference. It lists the claim in spec.resourceClaims only: no
 // container gets the device (phase 0, check 11), the pod only makes the
@@ -31,6 +40,7 @@ func buildAllocationPod(ga *v1alpha1.GPUAssignment, claimName, image string) *co
 		Spec: corev1.PodSpec{
 			RestartPolicy:                 corev1.RestartPolicyNever,
 			TerminationGracePeriodSeconds: ptr.To[int64](1),
+			ActiveDeadlineSeconds:         ptr.To(allocationPodDeadline),
 			AutomountServiceAccountToken:  ptr.To(false),
 			EnableServiceLinks:            ptr.To(false),
 			ResourceClaims: []corev1.PodResourceClaim{{
