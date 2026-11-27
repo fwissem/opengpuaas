@@ -45,6 +45,8 @@ const (
 	// podRejectedRequeue is used while the API server refuses the allocation
 	// pod, for example because of a quota.
 	podRejectedRequeue = 30 * time.Second
+	// conflictRequeue is used when the status write lost to a newer version.
+	conflictRequeue = 200 * time.Millisecond
 	// quotaRequeue is used while the namespace's GPU quota is used up; a change
 	// of the quota normally requeues the assignment first.
 	quotaRequeue = 30 * time.Second
@@ -76,6 +78,9 @@ type GPUAssignmentReconciler struct {
 	apiReader client.Reader
 	recorder  record.EventRecorder
 	cfg       Config
+	// events is set on the per-reconcile copy of the reconciler; recorder
+	// then writes to it.
+	events *eventBuffer
 }
 
 // NewGPUAssignmentReconciler builds the reconciler from the manager.
@@ -197,8 +202,18 @@ func deviceQuotaPredicate(name corev1.ResourceName) predicate.Predicate {
 	}
 }
 
-// Reconcile drives one assignment towards its desired state.
+// Reconcile drives one assignment towards its desired state. The events it
+// wants to record are emitted once its status is written.
 func (r *GPUAssignmentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	buf := &eventBuffer{target: r.recorder}
+	rr := *r
+	rr.recorder, rr.events = buf, buf
+	res, err := rr.reconcile(ctx, req)
+	buf.flush(err)
+	return res, err
+}
+
+func (r *GPUAssignmentReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, reconcileTimeout)
 	defer cancel()
 
@@ -254,11 +269,19 @@ func (r *GPUAssignmentReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 func (r *GPUAssignmentReconciler) finish(ctx context.Context, orig, ga *v1alpha1.GPUAssignment, res ctrl.Result, err error) (ctrl.Result, error) {
 	ga.Status.ObservedGeneration = ga.Generation
 	if equality.Semantic.DeepEqual(orig.Status, ga.Status) {
+		r.events.committed = true
 		return res, err
 	}
-	if perr := r.client.Status().Patch(ctx, ga, client.MergeFrom(orig)); perr != nil {
+	// The optimistic lock makes a reconcile that started from a stale cache
+	// fail instead of writing, and repeating, what another one has written.
+	if perr := r.client.Status().Patch(ctx, ga, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{})); perr != nil {
+		r.events.dropped = true
+		if apierrors.IsConflict(perr) && err == nil {
+			return ctrl.Result{RequeueAfter: conflictRequeue}, nil
+		}
 		return ctrl.Result{}, errors.Join(err, fmt.Errorf("patch status: %w", perr))
 	}
+	r.events.committed = true
 	if orig.Status.Phase != ga.Status.Phase {
 		logStateChange(ctx, ga)
 	}
