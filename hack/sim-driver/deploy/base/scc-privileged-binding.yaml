@@ -1,14 +1,29 @@
 # The plugin needs hostPath mounts and a privileged container, which the default
-# restricted SCC forbids. Grant the built-in privileged SCC to its ServiceAccount.
+# restricted SCC forbids. Grant the built-in privileged SCC to each instance's
+# ServiceAccount.
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: dra-example-driver-scc-privileged
+  name: dra-sim-driver-a-scc-privileged
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: system:openshift:scc:privileged
 subjects:
   - kind: ServiceAccount
-    name: dra-example-driver
+    name: dra-sim-driver-a
+    namespace: dra-sim-driver
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: dra-sim-driver-b-scc-privileged
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:openshift:scc:privileged
+subjects:
+  - kind: ServiceAccount
+    name: dra-sim-driver-b
     namespace: dra-sim-driver

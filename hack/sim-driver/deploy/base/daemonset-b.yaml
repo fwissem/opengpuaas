@@ -27,7 +27,7 @@ spec:
         app.kubernetes.io/component: kubeletplugin
         dra-gpu-portal/pool: b
     spec:
-      serviceAccountName: dra-example-driver
+      serviceAccountName: dra-sim-driver-b # pool
       terminationGracePeriodSeconds: 15
       containers:
         - name: plugin

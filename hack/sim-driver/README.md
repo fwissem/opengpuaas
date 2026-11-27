@@ -33,7 +33,13 @@ partitions, or by one full device that takes the whole card.
 
 The earlier single `gpu.example.com` class and `dra-example-driver-kubeletplugin`
 DaemonSet are gone. On a cluster that ran the earlier layout delete them, plus
-`sim-driver-config` and `dra-example-driver-kubeletplugin-metrics`.
+`sim-driver-config` and `dra-example-driver-kubeletplugin-metrics`. Each instance
+now has its own ServiceAccount, ClusterRole (claim status writes limited to its
+own driver name) and bindings; after applying, delete the shared ones the earlier
+layout created: ServiceAccount `dra-example-driver`, ClusterRole
+`dra-example-driver-role`, ClusterRoleBindings `dra-example-driver-role-binding`
+and `dra-example-driver-scc-privileged`, Role `dra-example-driver-pods-role` and
+RoleBinding `dra-example-driver-pods-role-binding`.
 
 The two instances coexist on a node because everything the plugin writes is
 keyed by the driver name: the kubelet plugin directory
@@ -72,7 +78,8 @@ rather than guessing).
 The plugin registers with the kubelet through hostPath directories
 (`/var/lib/kubelet/plugins_registry`, `/var/lib/kubelet/plugins`) and writes CDI
 specs to `/var/run/cdi`. That needs hostPath and a privileged container, so the
-ServiceAccount is bound to the `privileged` SCC (`scc-privileged-binding.yaml`)
+ServiceAccount of each instance (`dra-sim-driver-a`, `dra-sim-driver-b`) is bound to
+the `privileged` SCC (`scc-privileged-binding.yaml`)
 and the namespace is labelled for privileged Pod Security. The NVIDIA driver on
 a real cluster has the same need. The upstream `system-node-critical` priority
 class is dropped because it is not usable outside `openshift-*` and `kube-system`.
