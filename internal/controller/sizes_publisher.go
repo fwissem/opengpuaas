@@ -11,6 +11,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	toolscache "k8s.io/client-go/tools/cache"
@@ -202,6 +203,31 @@ func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) error {
 			return fmt.Errorf("watch %T: %w", obj, err)
 		}
 	}
+	// The pool metrics count free devices: an allocation that appears or
+	// goes away refreshes them. The sizes do not depend on claims, so such
+	// a run patches nothing.
+	claims := toolscache.ResourceEventHandlerFuncs{
+		AddFunc: func(o any) {
+			if c, ok := o.(*resourcev1.ResourceClaim); ok && c.Status.Allocation != nil {
+				p.Notify()
+			}
+		},
+		UpdateFunc: func(o, n any) {
+			oc, ook := o.(*resourcev1.ResourceClaim)
+			nc, nok := n.(*resourcev1.ResourceClaim)
+			if ook && nok && !equality.Semantic.DeepEqual(oc.Status.Allocation, nc.Status.Allocation) {
+				p.Notify()
+			}
+		},
+		DeleteFunc: func(any) { p.Notify() },
+	}
+	inf, err := c.GetInformer(ctx, &resourcev1.ResourceClaim{})
+	if err != nil {
+		return fmt.Errorf("informer for claims: %w", err)
+	}
+	if _, err := inf.AddEventHandler(claims); err != nil {
+		return fmt.Errorf("watch claims: %w", err)
+	}
 	return nil
 }
 
@@ -210,7 +236,7 @@ func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) error {
 func (p *SizesPublisher) Start(ctx context.Context) error {
 	log := logf.FromContext(ctx).WithName("sizes-publisher").WithValues("configMap", p.params.String())
 	ctx = logf.IntoContext(ctx, log)
-	log.Info("publishing pool sizes", "pools", p.pools)
+	log.Info("publishing pool sizes and metrics", "pools", p.pools, "publishSizes", p.params.Name != "")
 	// The informers are the manager's, started and synced before a leader
 	// runnable starts. Without the watch the resync still publishes.
 	if err := p.Watch(ctx, p.cache); err != nil {
@@ -274,6 +300,17 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	for name, pool := range pools {
+		if pool == nil {
+			forgetPool(name)
+		} else {
+			recordPool(pool)
+		}
+	}
+	if p.params.Name == "" {
+		// Metrics only: --policy-params is empty.
+		return nil
+	}
 	var cm corev1.ConfigMap
 	if err := p.apiReader.Get(ctx, p.params, &cm); err != nil {
 		if !apierrors.IsNotFound(err) {
@@ -316,12 +353,16 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 }
 
 // inventories builds the inventory of each pool; a pool whose DeviceClass is
-// missing maps to nil. Sizes do not depend on allocations, so no claim is
-// read.
+// missing maps to nil. Sizes do not depend on allocations; the claims are
+// read for the free devices of the pool metrics.
 func (p *SizesPublisher) inventories(ctx context.Context) (map[string]*inventory.Pool, error) {
 	var sl resourcev1.ResourceSliceList
 	if err := p.reader.List(ctx, &sl); err != nil {
 		return nil, fmt.Errorf("list resource slices: %w", err)
+	}
+	var claims resourcev1.ResourceClaimList
+	if err := p.reader.List(ctx, &claims); err != nil {
+		return nil, fmt.Errorf("list resource claims: %w", err)
 	}
 	out := make(map[string]*inventory.Pool, len(p.pools))
 	var errs []error
@@ -335,7 +376,7 @@ func (p *SizesPublisher) inventories(ctx context.Context) (map[string]*inventory
 			errs = append(errs, fmt.Errorf("get device class %s: %w", name, err))
 			continue
 		}
-		pool, err := inventory.Build(ctx, &class, DriverName(&class), sl.Items, nil, p.opts)
+		pool, err := inventory.Build(ctx, &class, DriverName(&class), sl.Items, claims.Items, p.opts)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("inventory of pool %s: %w", name, err))
 			continue

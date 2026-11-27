@@ -1,0 +1,116 @@
+package controller
+
+import (
+	"sync"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
+
+	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/dra-gpu-portal/internal/inventory"
+	"github.com/fwissem/dra-gpu-portal/internal/placement"
+)
+
+// Metrics of the pools and of placement (docs/architecture.md, section 5,
+// "Observability"), served by the manager's metrics endpoint. The labels
+// are bounded: pools come from --pools, sizes and cards from the driver's
+// ResourceSlices, reasons and results from the fixed sets below.
+const (
+	metricPoolDevices        = "gpuportal_pool_devices"
+	metricCardRemainingRatio = "gpuportal_card_remaining_ratio"
+	metricPlacements         = "gpuportal_placements_total"
+	metricRequestsRejected   = "gpuportal_requests_rejected_total"
+
+	// Values of the state label of metricPoolDevices.
+	stateTotal = "total"
+	stateFree  = "free"
+
+	// Values of the result label of metricPlacements.
+	placementPreferred = "preferred"
+	placementFallback  = "fallback"
+	placementNone      = "none"
+)
+
+var (
+	poolDevices = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: metricPoolDevices,
+		Help: "Devices of a GPU pool per size: all of them (state=total) and those that could be allocated now (state=free, each counted on its own).",
+	}, []string{"pool", "size", "state"})
+	cardRemainingRatio = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: metricCardRemainingRatio,
+		Help: "What remains of a card of a GPU pool, from 0 (full) to 1 (unused): the mean of its counters' remaining over offered, or its free devices over its devices for a card without counters.",
+	}, []string{"pool", "card"})
+	placements = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: metricPlacements,
+		Help: "Placements of claims: allocated on the preferred card (preferred), on another card (fallback), or created without a preferred card (none).",
+	}, []string{"pool", "result"})
+	requestsRejected = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: metricRequestsRejected,
+		Help: "Assignments refused or held back by the controller, by reason, counted when the reason is first reported.",
+	}, []string{"reason"})
+)
+
+// rejectionReasons are the values of the reason label of metricRequestsRejected.
+var rejectionReasons = []string{
+	v1alpha1.ReasonUnknownPool, v1alpha1.ReasonUnknownSize, v1alpha1.ReasonNoCapacity,
+	v1alpha1.ReasonNoPoolAccess, v1alpha1.ReasonQuotaExceeded, v1alpha1.ReasonRejected,
+}
+
+func init() {
+	metrics.Registry.MustRegister(poolDevices, cardRemainingRatio, placements, requestsRejected)
+	// Every reason starts at zero, so a rate is defined before the first refusal.
+	for _, r := range rejectionReasons {
+		requestsRejected.WithLabelValues(r)
+	}
+}
+
+// poolMetricsMu serialises the refreshes of the pool gauges, which remove a
+// pool's series before setting them again.
+var poolMetricsMu sync.Mutex
+
+// recordPool sets the pool gauges from an inventory read with the allocated
+// claims. Series of sizes or cards the pool no longer has are removed.
+func recordPool(p *inventory.Pool) {
+	if p == nil {
+		return
+	}
+	poolMetricsMu.Lock()
+	defer poolMetricsMu.Unlock()
+	poolDevices.DeletePartialMatch(prometheus.Labels{"pool": p.Name})
+	cardRemainingRatio.DeletePartialMatch(prometheus.Labels{"pool": p.Name})
+	for _, s := range p.Sizes {
+		poolDevices.WithLabelValues(p.Name, s.Memory.String(), stateTotal).Set(float64(s.Total))
+		poolDevices.WithLabelValues(p.Name, s.Memory.String(), stateFree).Set(float64(s.Free))
+	}
+	for _, c := range p.Cards {
+		cardRemainingRatio.WithLabelValues(p.Name, c.ID).Set(placement.RemainingRatio(c))
+	}
+}
+
+// forgetPool removes the gauges of a pool whose DeviceClass is gone.
+func forgetPool(name string) {
+	poolMetricsMu.Lock()
+	defer poolMetricsMu.Unlock()
+	poolDevices.DeletePartialMatch(prometheus.Labels{"pool": name})
+	cardRemainingRatio.DeletePartialMatch(prometheus.Labels{"pool": name})
+}
+
+// countRejection counts a refusal or hold-back of the given reason.
+func countRejection(reason string) {
+	requestsRejected.WithLabelValues(reason).Inc()
+}
+
+// countPlacement counts a placement result of the pool.
+func countPlacement(pool, result string) {
+	placements.WithLabelValues(pool, result).Inc()
+}
+
+// count applies a metric update once the reconcile's status is written, as
+// its events are; outside a reconcile it applies it at once.
+func (r *GPUAssignmentReconciler) count(f func()) {
+	if r.events == nil {
+		f()
+		return
+	}
+	r.events.count(f)
+}

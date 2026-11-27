@@ -35,6 +35,16 @@ const (
 
 	// RequestName is the name of the single device request of a claim.
 	RequestName = "gpu"
+	// SubRequestPreferred and SubRequestAny name the two alternatives of a
+	// packed claim's request, in order: one device on the preferred card,
+	// then one device on any card. An allocation result names the one used
+	// as "gpu/preferred" or "gpu/any".
+	SubRequestPreferred = "preferred"
+	SubRequestAny       = "any"
+	// AnnotationPreferredCard records on a packed claim the card attribute
+	// value of the card it prefers, for diagnosis and for checking a claim
+	// found by name.
+	AnnotationPreferredCard = "gaas.dra-gpu-portal.io/preferred-card"
 
 	// ReservationAPIGroup and ReservationResource identify a GPUAssignment in
 	// a claim's status.reservedFor.
@@ -71,12 +81,25 @@ type Config struct {
 	// UnschedulableAfter is how long an allocation pod may stay unschedulable
 	// before the assignment reports it. Zero means two minutes.
 	UnschedulableAfter time.Duration
+	// Packing is how a claim steers the scheduler towards a card:
+	// PackingLeastRemaining (the default when empty) or PackingNone.
+	Packing string
 }
 
 // Default device attribute names, as the NVIDIA DRA driver publishes them.
 const (
 	DefaultProductAttribute = "productName"
 	DefaultCardAttribute    = "parentUUID"
+)
+
+// Packing modes (--packing).
+const (
+	// PackingLeastRemaining prefers, among the cards that can take the
+	// request, the one with the least remaining capacity, and lets the
+	// scheduler fall back to any card.
+	PackingLeastRemaining = "least-remaining"
+	// PackingNone leaves the choice of the card to the scheduler.
+	PackingNone = "none"
 )
 
 // ParsePools splits a comma-separated list of pools, dropping blanks.
@@ -133,6 +156,13 @@ func (c *Config) Validate() error {
 	}
 	if c.UnschedulableAfter == 0 {
 		c.UnschedulableAfter = defaultUnschedulableAfter
+	}
+	switch c.Packing {
+	case "":
+		c.Packing = PackingLeastRemaining
+	case PackingLeastRemaining, PackingNone:
+	default:
+		errs = append(errs, fmt.Errorf("packing %q: want %s or %s", c.Packing, PackingLeastRemaining, PackingNone))
 	}
 	return errors.Join(errs...)
 }

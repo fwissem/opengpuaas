@@ -47,6 +47,10 @@ spec:
             # controller publishes the sizes each pool offers (keys sizes.<pool>).
             # The Role in policy-params-role.yaml grants access to this one only.
             - --policy-params=dra-gpu-portal/dra-gpu-portal-policy-params
+            # Card packing: least-remaining prefers, among the cards that can take
+            # a request, the one with the least remaining capacity (the claim lists
+            # that card first, then any card); none leaves the card to the scheduler.
+            - --packing=least-remaining
           ports:
             - name: metrics
               containerPort: 8080
