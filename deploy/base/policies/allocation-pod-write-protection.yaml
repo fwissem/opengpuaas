@@ -1,0 +1,65 @@
+# Users never create, edit or delete the controller's short-lived allocation
+# pod (docs/architecture.md, sections 5 and 9). Deleting it before the
+# reservation is in place, or editing it, would interfere with the allocation.
+#
+# The objectSelector does the cheap filtering: only pods labelled
+# gaas.dra-gpu-portal.io/role=allocation reach the policy. For an UPDATE the
+# selector matches when the old or the new object carries the label, so
+# neither adding nor removing it escapes the policy; for a DELETE it is
+# evaluated against the pod being deleted. Unlike the claim policy this one
+# applies in every namespace: only an allowed writer can create such a pod.
+#
+# The allowed writers are those of gpu-claim-write-protection. The kube-system
+# ServiceAccounts include the garbage collector (it deletes the pod of a
+# deleted GPUAssignment) and the namespace controller; nodes delete a pod
+# once it has terminated. Status writes use the pods/status subresource and
+# are not matched.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: allocation-pod-write-protection
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    objectSelector:
+      matchLabels:
+        gaas.dra-gpu-portal.io/role: allocation
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: not-an-allowed-writer
+      expression: >-
+        !(
+          request.userInfo.username == params.data.controllerServiceAccount ||
+          request.userInfo.username == "system:kube-scheduler" ||
+          request.userInfo.username.startsWith("system:node:") ||
+          (has(request.userInfo.groups) && "system:serviceaccounts:kube-system" in request.userInfo.groups)
+        )
+  validations:
+    # Every request that passes the match condition comes from someone who
+    # may not write allocation pods.
+    - expression: "false"
+      message: "GPU claims and their reservations are managed by the GPU portal controller"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: allocation-pod-write-protection
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: allocation-pod-write-protection
+  paramRef:
+    name: dra-gpu-portal-policy-params
+    namespace: dra-gpu-portal
+    parameterNotFoundAction: Deny
+  validationActions: ["Deny"]

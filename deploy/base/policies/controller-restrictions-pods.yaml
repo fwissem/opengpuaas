@@ -1,0 +1,127 @@
+# What the controller's ServiceAccount may do with pods (docs/architecture.md,
+# section 9, "Constraining the controller itself"). Its ClusterRole has to
+# allow pod writes in every namespace, since RBAC cannot scope a right to
+# labelled namespaces; this policy narrows pod creation to allocation pods in
+# opted-in namespaces, so a stolen controller token cannot run an arbitrary
+# workload, and deletion to allocation pods in any namespace (an assignment
+# whose namespace was opted out must still be released).
+#
+# The controller's restrictions are split over two policies, this one for pods
+# and controller-restrictions-claims, because the API server type-checks every
+# expression against every kind a policy matches.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: controller-restrictions-pods
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "DELETE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: is-the-controller
+      expression: request.userInfo.username == params.data.controllerServiceAccount
+  variables:
+    - name: isCreate
+      expression: request.operation == "CREATE"
+    - name: optedIn
+      expression: >-
+        has(namespaceObject.metadata.labels) &&
+        params.data.optInLabel in namespaceObject.metadata.labels &&
+        namespaceObject.metadata.labels[params.data.optInLabel] == "true"
+    # The pod being created, or the one being deleted.
+    - name: pod
+      expression: "variables.isCreate ? object : oldObject"
+    - name: hasAllocationLabel
+      expression: >-
+        has(variables.pod.metadata.labels) &&
+        "gaas.dra-gpu-portal.io/role" in variables.pod.metadata.labels &&
+        variables.pod.metadata.labels["gaas.dra-gpu-portal.io/role"] == "allocation"
+    - name: ownerReferences
+      expression: "has(variables.pod.metadata.ownerReferences) ? variables.pod.metadata.ownerReferences : []"
+    - name: assignmentControllerRefs
+      expression: >-
+        variables.ownerReferences.filter(o,
+          has(o.controller) && o.controller &&
+          o.kind == "GPUAssignment" && o.apiVersion.startsWith("gaas.dra-gpu-portal.io/"))
+  validations:
+    # Create only in opted-in namespaces. Deletion stays possible after a
+    # namespace is opted out, so an assignment there can still be released.
+    - expression: "!variables.isCreate || variables.optedIn"
+      messageExpression: >-
+        "the GPU portal controller may create pods only in namespaces labelled " +
+        params.data.optInLabel + "=true, and " + request.namespace + " is not"
+      message: "the GPU portal controller may create pods only in opted-in namespaces"
+      reason: Forbidden
+    - expression: "!variables.isCreate || variables.hasAllocationLabel"
+      message: "a pod created by the GPU portal controller must carry the label gaas.dra-gpu-portal.io/role=allocation"
+      reason: Forbidden
+    - expression: >-
+        !variables.isCreate ||
+        (size(variables.ownerReferences) == 1 && size(variables.assignmentControllerRefs) == 1)
+      message: "a pod created by the GPU portal controller must have exactly one owner reference, a controller reference to its GPUAssignment"
+      reason: Forbidden
+    - expression: >-
+        !variables.isCreate ||
+        (size(object.spec.containers) == 1 && object.spec.containers[0].image == params.data.allocationPodImage)
+      message: "a pod created by the GPU portal controller must have a single container running the configured allocation pod image"
+      messageExpression: >-
+        "a pod created by the GPU portal controller must have a single container running " + params.data.allocationPodImage
+      reason: Forbidden
+    # Not in the original list, but an init container would run any image
+    # before the checked one.
+    - expression: >-
+        !variables.isCreate ||
+        ((!has(object.spec.initContainers) || size(object.spec.initContainers) == 0) &&
+         (!has(object.spec.ephemeralContainers) || size(object.spec.ephemeralContainers) == 0))
+      message: "a pod created by the GPU portal controller must not have init or ephemeral containers"
+      reason: Forbidden
+    - expression: "!variables.isCreate || !has(object.spec.volumes) || size(object.spec.volumes) == 0"
+      message: "a pod created by the GPU portal controller must not have volumes"
+      reason: Forbidden
+    - expression: >-
+        !variables.isCreate ||
+        !((has(object.spec.hostNetwork) && object.spec.hostNetwork) ||
+          (has(object.spec.hostPID) && object.spec.hostPID) ||
+          (has(object.spec.hostIPC) && object.spec.hostIPC))
+      message: "a pod created by the GPU portal controller must not use the host network, PID or IPC namespace"
+      reason: Forbidden
+    - expression: >-
+        !variables.isCreate ||
+        (has(object.spec.automountServiceAccountToken) && object.spec.automountServiceAccountToken == false)
+      message: "a pod created by the GPU portal controller must set automountServiceAccountToken to false"
+      reason: Forbidden
+    - expression: >-
+        !variables.isCreate ||
+        !has(object.spec.serviceAccountName) || object.spec.serviceAccountName in ["", "default"]
+      message: "a pod created by the GPU portal controller must run as the namespace's default ServiceAccount"
+      reason: Forbidden
+    # Deletion: only allocation pods. A pod controlled by a GPUAssignment
+    # counts too, so the controller can still remove an allocation pod whose
+    # label an allowed writer removed (see allocation-pod-write-protection).
+    - expression: >-
+        variables.isCreate || variables.hasAllocationLabel || size(variables.assignmentControllerRefs) == 1
+      message: "the GPU portal controller may delete only allocation pods (label gaas.dra-gpu-portal.io/role=allocation or controlled by a GPUAssignment)"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: controller-restrictions-pods
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: controller-restrictions-pods
+  paramRef:
+    name: dra-gpu-portal-policy-params
+    namespace: dra-gpu-portal
+    parameterNotFoundAction: Deny
+  validationActions: ["Deny"]

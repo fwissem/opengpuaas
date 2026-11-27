@@ -1,0 +1,140 @@
+# What the controller's ServiceAccount may do with ResourceClaims
+# (docs/architecture.md, section 9, "Constraining the controller itself").
+# Create only the project's claims, and only in opted-in namespaces; delete only
+# the project's claims, in any namespace (an assignment whose namespace was
+# opted out must still be released); and on a
+# claim's status only add or remove GPUAssignment entries in reservedFor and
+# clear the allocation once no entry remains. The controller may not reserve
+# a claim for a pod, rewrite the allocation or touch the devices the driver
+# reports.
+#
+# A status patch reaches admission as an UPDATE of resourceclaims/status. On
+# Kubernetes 1.36 the API server also authorises such changes through the
+# virtual subresource resourceclaims/binding; that is an authorization check
+# only, admission still sees the status subresource.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: controller-restrictions-claims
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    # Requests through another served version are converted to v1
+    # (matchPolicy Equivalent, the default).
+    resourceRules:
+      - apiGroups: ["resource.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "DELETE"]
+        resources: ["resourceclaims"]
+      - apiGroups: ["resource.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["resourceclaims/status"]
+  matchConditions:
+    - name: is-the-controller
+      expression: request.userInfo.username == params.data.controllerServiceAccount
+  variables:
+    - name: isStatus
+      expression: has(request.subResource) && request.subResource == "status"
+    - name: optedIn
+      expression: >-
+        has(namespaceObject.metadata.labels) &&
+        params.data.optInLabel in namespaceObject.metadata.labels &&
+        namespaceObject.metadata.labels[params.data.optInLabel] == "true"
+    # The claim being created, or the one being deleted.
+    - name: claim
+      expression: 'request.operation == "DELETE" ? oldObject : object'
+    - name: hasProjectLabel
+      expression: >-
+        has(variables.claim.metadata.labels) &&
+        "app.kubernetes.io/part-of" in variables.claim.metadata.labels &&
+        variables.claim.metadata.labels["app.kubernetes.io/part-of"] == "dra-gpu-portal"
+    # Status: reservedFor entries before and after, and what changed.
+    - name: newReservedFor
+      expression: 'has(object.status) && has(object.status.reservedFor) ? object.status.reservedFor : []'
+    - name: oldReservedFor
+      expression: 'has(oldObject.status) && has(oldObject.status.reservedFor) ? oldObject.status.reservedFor : []'
+    - name: addedEntries
+      expression: "variables.newReservedFor.filter(e, !(e in variables.oldReservedFor))"
+    - name: removedEntries
+      expression: "variables.oldReservedFor.filter(e, !(e in variables.newReservedFor))"
+    - name: claimControllerUIDs
+      expression: >-
+        has(object.metadata.ownerReferences)
+        ? object.metadata.ownerReferences.filter(o, has(o.controller) && o.controller && o.kind == "GPUAssignment").map(o, o.uid)
+        : []
+    - name: hadAllocation
+      expression: has(oldObject.status) && has(oldObject.status.allocation)
+    - name: hasAllocation
+      expression: has(object.status) && has(object.status.allocation)
+    - name: allocationUnchanged
+      expression: >-
+        variables.hadAllocation == variables.hasAllocation &&
+        (!variables.hasAllocation || object.status.allocation == oldObject.status.allocation)
+    - name: newDevices
+      expression: 'has(object.status) && has(object.status.devices) ? object.status.devices : []'
+    - name: oldDevices
+      expression: 'has(oldObject.status) && has(oldObject.status.devices) ? oldObject.status.devices : []'
+  validations:
+    # Create only in opted-in namespaces. Deletion and status writes (the
+    # release) stay possible after a namespace is opted out.
+    - expression: request.operation != "CREATE" || variables.optedIn
+      message: "the GPU portal controller may create claims only in opted-in namespaces"
+      messageExpression: >-
+        "the GPU portal controller may create claims only in namespaces labelled " +
+        params.data.optInLabel + "=true, and " + request.namespace + " is not"
+      reason: Forbidden
+    - expression: variables.isStatus || variables.hasProjectLabel
+      message: "the GPU portal controller may create and delete only claims labelled app.kubernetes.io/part-of=dra-gpu-portal"
+      reason: Forbidden
+    # Status: reservedFor.
+    - expression: >-
+        !variables.isStatus ||
+        variables.addedEntries.all(e, has(e.apiGroup) && e.apiGroup == "gaas.dra-gpu-portal.io" && e.resource == "gpuassignments")
+      message: "the GPU portal controller may add only GPUAssignment entries to status.reservedFor"
+      reason: Forbidden
+    - expression: >-
+        !variables.isStatus ||
+        variables.addedEntries.all(e, e.uid in variables.claimControllerUIDs)
+      message: "the GPU portal controller may add to status.reservedFor only the GPUAssignment that controls the claim"
+      reason: Forbidden
+    - expression: >-
+        !variables.isStatus ||
+        variables.removedEntries.all(e, has(e.apiGroup) && e.apiGroup == "gaas.dra-gpu-portal.io" && e.resource == "gpuassignments")
+      message: "the GPU portal controller may remove only GPUAssignment entries from status.reservedFor"
+      reason: Forbidden
+    # Status: allocation.
+    - expression: >-
+        !variables.isStatus || variables.allocationUnchanged ||
+        (variables.hadAllocation && !variables.hasAllocation)
+      message: "the GPU portal controller may not set or change status.allocation, only clear it"
+      reason: Forbidden
+    - expression: >-
+        !variables.isStatus || !(variables.hadAllocation && !variables.hasAllocation) ||
+        size(variables.newReservedFor) == 0
+      message: "the GPU portal controller may clear status.allocation only when status.reservedFor is empty"
+      reason: Forbidden
+    # Status: nothing else. reservedFor, allocation and devices are all the
+    # fields of ResourceClaimStatus in resource.k8s.io/v1.
+    - expression: "!variables.isStatus || variables.newDevices == variables.oldDevices"
+      message: "the GPU portal controller may not change status.devices"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: controller-restrictions-claims
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: controller-restrictions-claims
+  paramRef:
+    name: dra-gpu-portal-policy-params
+    namespace: dra-gpu-portal
+    parameterNotFoundAction: Deny
+  validationActions: ["Deny"]

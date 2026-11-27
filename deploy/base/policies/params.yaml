@@ -1,0 +1,25 @@
+# Settings shared by the admission policies. Keep them in step with the
+# controller's arguments in deploy/base/controller/deployment.yaml: an overlay
+# that changes --device-class, --allocation-pod-image, --opt-in-label or
+# --max-duration must patch the same value here.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dra-gpu-portal-policy-params
+  namespace: dra-gpu-portal
+  labels:
+    app.kubernetes.io/component: admission-policies
+data:
+  # Namespace label that must be "true" for the portal to act in a namespace.
+  optInLabel: gaas/enabled
+  # The controller's ServiceAccount, as it appears in request.userInfo.username.
+  controllerServiceAccount: system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller
+  # The portal's ServiceAccount. It may set spec.requester on behalf of a user.
+  portalServiceAccount: system:serviceaccount:dra-gpu-portal:dra-gpu-portal-portal
+  # The only DeviceClass a GPUAssignment may name (an empty name means this one).
+  deviceClass: gpu.example.com
+  # The only image the controller may run in an allocation pod.
+  allocationPodImage: registry.access.redhat.com/ubi9/ubi-micro@sha256:dbd325b96bcd432dd42816d31412bdf1dc0fb973b79ed310344bc23c76c068db
+  # Longest spec.duration, unless the namespace annotation
+  # gaas.dra-gpu-portal.io/max-duration sets another one.
+  maxDuration: 168h

@@ -4,6 +4,8 @@ namespace: dra-gpu-portal
 resources:
   - crd
   - controller
+  - policies
+  - rbac
 labels:
   - pairs:
       app.kubernetes.io/name: dra-gpu-portal

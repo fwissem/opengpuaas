@@ -20,3 +20,15 @@ images:
 #       - op: replace
 #         path: /spec/template/spec/containers/0/args/3
 #         value: --device-class=gpu.example.com
+# The admission policies read the same settings from the ConfigMap
+# dra-gpu-portal-policy-params (deploy/base/policies/params.yaml). Whatever an
+# overlay changes in the controller's args (device class, allocation pod
+# image, opt-in label, maximum duration) must be changed there as well, or the
+# policies refuse the controller's allocation pods or the users' requests:
+#   - target:
+#       kind: ConfigMap
+#       name: dra-gpu-portal-policy-params
+#     patch: |-
+#       - op: replace
+#         path: /data/deviceClass
+#         value: gpu.example.com
