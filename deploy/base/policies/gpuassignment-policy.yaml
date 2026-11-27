@@ -4,7 +4,7 @@
 # says what to fix.
 #
 # Nobody is exempt from the spec rules, the controller included: it never
-# writes the spec. The namespace, duration and pool rules run only
+# writes the spec. The namespace, duration, pool and size rules run only
 # when the spec changes (on CREATE, or an UPDATE that edits the field
 # concerned). An UPDATE that touches only metadata, such as the controller
 # adding or removing its finalizer, is not re-validated against them: an
@@ -86,6 +86,36 @@ spec:
     - name: keepsReleaseFinalizer
       expression: >-
         has(object.metadata.finalizers) && "gaas.dra-gpu-portal.io/release" in object.metadata.finalizers
+    # Rule (f). spec.memory is an int-or-string: string() gives the string
+    # as written, or the integer's digits, which quantity() reads the same.
+    - name: memory
+      expression: 'has(object.spec.memory) ? string(object.spec.memory) : ""'
+    - name: memoryChanged
+      expression: >-
+        variables.isCreate || variables.poolChanged ||
+        variables.memory != (has(oldObject.spec.memory) ? string(oldObject.spec.memory) : "")
+    - name: memoryValid
+      expression: isQuantity(variables.memory)
+    # The sizes the pool offers, which the controller publishes from the
+    # pool's ResourceSlices under the key sizes.<pool>: canonical quantities,
+    # comma-separated, smallest first. No key (or no size in it): not
+    # published, and the controller decides.
+    - name: sizesKey
+      expression: '"sizes." + variables.pool'
+    - name: sizes
+      expression: >-
+        (variables.sizesKey in params.data ? params.data[variables.sizesKey] : "")
+        .split(",").map(s, s.trim()).filter(s, isQuantity(s))
+    # The listed sizes larger than the request, smallest first since the
+    # controller publishes them in ascending order (CEL cannot sort): the
+    # first one is the nearest larger size.
+    - name: largerSizes
+      expression: >-
+        variables.sizes.filter(s, variables.memoryValid && quantity(s).isGreaterThan(quantity(variables.memory)))
+    # Bounds the work rule (f) does per request; no card model has nearly as
+    # many sizes.
+    - name: maxSizes
+      expression: "64"
   validations:
     # (a) Only opted-in namespaces.
     - expression: "!variables.specChanged || variables.optedIn"
@@ -151,6 +181,36 @@ spec:
         authorizer.group("gaas.dra-gpu-portal.io").resource("gpuassignments").subresource("finalizers")
           .namespace(request.namespace).name(request.name).check("update").allowed()
       message: "the finalizer gaas.dra-gpu-portal.io/release is managed by the GPU portal controller and cannot be removed"
+      reason: Forbidden
+    # (f) Only a size the pool offers, compared as quantities (40960Mi is
+    # 40Gi), when the size or the pool is set or changes. Checked only once
+    # the pool rule (c) passed and when the controller has published the
+    # pool's sizes: without them the request is let through and the
+    # controller refuses an unknown size itself (UnknownSize), so a
+    # controller that has not published yet blocks nobody.
+    #
+    # The CRD makes spec.memory and spec.pool immutable, so through the API
+    # an UPDATE never reaches this rule with a changed size or pool (the
+    # schema refuses it first); an UPDATE that leaves both alone, such as the
+    # controller removing its finalizer from an assignment whose size is no
+    # longer listed, is never refused by it, so a release cannot hang.
+    - expression: >-
+        !variables.memoryChanged || !(variables.pool in variables.pools) ||
+        variables.sizes.size() <= variables.maxSizes
+      message: "the sizes published for the pool are too many to check: ask an administrator to check the policy parameters"
+      messageExpression: >-
+        "the policy parameters list " + string(variables.sizes.size()) + " sizes for pool " + variables.pool +
+        ", more than " + string(variables.maxSizes) + ": ask an administrator to check the key " + variables.sizesKey +
+        " of the policy parameters"
+      reason: Forbidden
+    - expression: >-
+        !variables.memoryChanged || !(variables.pool in variables.pools) || variables.sizes.size() == 0 ||
+        variables.sizes.size() > variables.maxSizes || !variables.memoryValid ||
+        variables.sizes.exists(s, quantity(s).compareTo(quantity(variables.memory)) == 0)
+      message: "spec.memory is not a size the pool offers"
+      messageExpression: >-
+        "pool " + variables.pool + " does not offer " + variables.memory + "; sizes: " + variables.sizes.join(", ") +
+        (variables.largerSizes.size() > 0 ? " (nearest larger: " + variables.largerSizes[0] + ")" : "")
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

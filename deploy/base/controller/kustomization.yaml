@@ -18,5 +18,6 @@ resources:
   - clusterrolebinding.yaml
   - role.yaml
   - rolebinding.yaml
+  - policy-params-role.yaml
   - deployment.yaml
   - service.yaml

@@ -184,6 +184,10 @@ func TestBuildSizesAndFree(t *testing.T) {
 		{"only the newest generation of a resource pool counts",
 			[]resourcev1.ResourceSlice{old, newer}, nil, "20Gi:1/1"},
 		{"no slices", nil, nil, ""},
+		{"one size written in several ways is one size",
+			[]resourcev1.ResourceSlice{devicesSlice("spellings", device("d-0", "40Gi", "GPU-0"), device("d-1", "40960Mi", "GPU-0"),
+				device("d-2", "42949672960", "GPU-0"), device("d-3", "80Gi", "GPU-1"))},
+			nil, "40Gi:3/3 80Gi:1/1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

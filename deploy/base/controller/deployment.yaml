@@ -43,6 +43,10 @@ spec:
             # driver; the simulated driver publishes model and uuid.
             - --product-attribute=model
             - --card-attribute=uuid
+            # The parameter ConfigMap of gpuassignment-policy, into which the
+            # controller publishes the sizes each pool offers (keys sizes.<pool>).
+            # The Role in policy-params-role.yaml grants access to this one only.
+            - --policy-params=dra-gpu-portal/dra-gpu-portal-policy-params
           ports:
             - name: metrics
               containerPort: 8080

@@ -1,0 +1,351 @@
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
+	toolscache "k8s.io/client-go/tools/cache"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	"github.com/fwissem/dra-gpu-portal/internal/inventory"
+)
+
+// The sizes each pool offers are published in the parameter ConfigMap of
+// gpuassignment-policy, so that an assignment for a size the pool does not
+// offer is refused at admission (docs/architecture.md, section 5). The
+// controller's own UnknownSize check stays as the second line of defence.
+const (
+	// SizesKeyPrefix starts the ConfigMap keys the controller writes: one
+	// key per pool, "sizes.<pool>", whose value is the comma-separated sizes
+	// the pool offers, smallest first, as canonical quantities.
+	SizesKeyPrefix = "sizes."
+	// DefaultPolicyParams is the parameter ConfigMap, namespace/name.
+	DefaultPolicyParams = "dra-gpu-portal/dra-gpu-portal-policy-params"
+
+	// sizesDebounce is the shortest time between two publications.
+	sizesDebounce = 2 * time.Second
+	// sizesResync republishes now and then, which repairs a key edited by
+	// hand without a slice changing.
+	sizesResync = 10 * time.Minute
+	// sizesRetryMax bounds the delay between retries after a failure.
+	sizesRetryMax = time.Minute
+	// sizesTimeout bounds one publication.
+	sizesTimeout = 30 * time.Second
+)
+
+// ParsePolicyParams parses "namespace/name". The empty string is the zero
+// name, which turns publication off.
+func ParsePolicyParams(s string) (types.NamespacedName, error) {
+	if s == "" {
+		return types.NamespacedName{}, nil
+	}
+	ns, name, ok := strings.Cut(s, "/")
+	if !ok || ns == "" || name == "" || strings.Contains(name, "/") {
+		return types.NamespacedName{}, fmt.Errorf("policy parameters %q: want namespace/name", s)
+	}
+	return types.NamespacedName{Namespace: ns, Name: name}, nil
+}
+
+// sizesKey is the ConfigMap key of a pool's sizes.
+func sizesKey(pool string) string { return SizesKeyPrefix + pool }
+
+// sizesValue renders a pool's sizes as the ConfigMap holds them.
+func sizesValue(p *inventory.Pool) string { return strings.Join(p.SizeNames(), ",") }
+
+// desiredSizes returns the sizes keys the ConfigMap must hold: one per pool
+// that offers at least one size. A pool whose DeviceClass is missing or whose
+// driver publishes no sizes yet gets no key, so admission lets its requests
+// through and the controller decides (DeviceClassNotFound, or UnknownSize,
+// which recovers once the driver publishes): an empty list would refuse
+// every request for good.
+func desiredSizes(pools map[string]*inventory.Pool) map[string]string {
+	want := map[string]string{}
+	for name, p := range pools {
+		if p != nil && len(p.Sizes) > 0 {
+			want[sizesKey(name)] = sizesValue(p)
+		}
+	}
+	return want
+}
+
+// sizesChange is the change of one sizes key.
+type sizesChange struct {
+	Key, Old, New string
+	// Removed is true when the key goes away.
+	Removed bool
+}
+
+// diffSizes compares the sizes keys of data with want. Keys that do not
+// start with SizesKeyPrefix are never looked at. The changes are sorted by
+// key.
+func diffSizes(data, want map[string]string) []sizesChange {
+	var changes []sizesChange
+	for k, v := range want {
+		if old, ok := data[k]; !ok || old != v {
+			changes = append(changes, sizesChange{Key: k, Old: old, New: v})
+		}
+	}
+	for k, old := range data {
+		if _, keep := want[k]; strings.HasPrefix(k, SizesKeyPrefix) && !keep {
+			changes = append(changes, sizesChange{Key: k, Old: old, Removed: true})
+		}
+	}
+	slices.SortFunc(changes, func(a, b sizesChange) int { return strings.Compare(a.Key, b.Key) })
+	return changes
+}
+
+// sizesPatch is the JSON merge patch that applies the changes and nothing
+// else: it names only the changed sizes keys (null removes one) and carries
+// the resourceVersion that was read, so a concurrent edit makes it fail with
+// a conflict instead of being overwritten.
+func sizesPatch(resourceVersion string, changes []sizesChange) ([]byte, error) {
+	data := make(map[string]any, len(changes))
+	for _, c := range changes {
+		if c.Removed {
+			data[c.Key] = nil
+		} else {
+			data[c.Key] = c.New
+		}
+	}
+	return json.Marshal(map[string]any{
+		"metadata": map[string]any{"resourceVersion": resourceVersion},
+		"data":     data,
+	})
+}
+
+// SizesPublisher writes the sizes each pool offers into the parameter
+// ConfigMap: at start, after a ResourceSlice or DeviceClass changes (at most
+// once per debounce interval), and every resync interval. It runs on the
+// leader only. Failures are logged and retried; they never stop the
+// controller.
+type SizesPublisher struct {
+	// reader lists the slices and classes (the manager's cache).
+	reader client.Reader
+	// apiReader reads the ConfigMap uncached: the controller may get only
+	// that one ConfigMap, so no ConfigMap is cached.
+	apiReader client.Reader
+	writer    client.Client
+	cache     cache.Cache
+	params    types.NamespacedName
+	pools     []string
+	opts      inventory.Options
+
+	debounce, resync, retryMax time.Duration
+	trigger                    chan struct{}
+	// paramsMissing is set while the ConfigMap is not found, so that its
+	// absence is logged at error level once, not on every retry.
+	paramsMissing bool
+}
+
+// errReported marks an error publish has already logged; runDebounced
+// retries it without logging it again.
+var errReported = errors.New("already reported")
+
+// NewSizesPublisher builds the publisher for the reconciler's pools.
+func NewSizesPublisher(c cache.Cache, apiReader client.Reader, writer client.Client, params types.NamespacedName, cfg Config) *SizesPublisher {
+	return &SizesPublisher{
+		reader:    c,
+		cache:     c,
+		apiReader: apiReader,
+		writer:    writer,
+		params:    params,
+		pools:     slices.Clone(cfg.Pools),
+		opts:      inventory.Options{ProductAttribute: cfg.ProductAttribute, CardAttribute: cfg.CardAttribute},
+		debounce:  sizesDebounce,
+		resync:    sizesResync,
+		retryMax:  sizesRetryMax,
+		trigger:   make(chan struct{}, 1),
+	}
+}
+
+// Notify asks for a publication. It never blocks: requests made while one is
+// pending are merged.
+func (p *SizesPublisher) Notify() {
+	select {
+	case p.trigger <- struct{}{}:
+	default:
+	}
+}
+
+// Watch makes changes of the ResourceSlices and DeviceClasses in the cache
+// trigger a publication. The informers are those the reconciler watches.
+func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) error {
+	h := toolscache.ResourceEventHandlerFuncs{
+		AddFunc: func(any) { p.Notify() },
+		UpdateFunc: func(o, n any) {
+			oldSlice, ook := o.(*resourcev1.ResourceSlice)
+			newSlice, nok := n.(*resourcev1.ResourceSlice)
+			if ook && nok && !sliceDevicesChanged(&oldSlice.Spec, &newSlice.Spec) {
+				return
+			}
+			p.Notify()
+		},
+		DeleteFunc: func(any) { p.Notify() },
+	}
+	for _, obj := range []client.Object{&resourcev1.ResourceSlice{}, &resourcev1.DeviceClass{}} {
+		inf, err := c.GetInformer(ctx, obj)
+		if err != nil {
+			return fmt.Errorf("informer for %T: %w", obj, err)
+		}
+		if _, err := inf.AddEventHandler(h); err != nil {
+			return fmt.Errorf("watch %T: %w", obj, err)
+		}
+	}
+	return nil
+}
+
+// Start runs until ctx ends. It is a manager Runnable and needs leader
+// election (the default), so only the active replica writes.
+func (p *SizesPublisher) Start(ctx context.Context) error {
+	log := logf.FromContext(ctx).WithName("sizes-publisher").WithValues("configMap", p.params.String())
+	ctx = logf.IntoContext(ctx, log)
+	log.Info("publishing pool sizes", "pools", p.pools)
+	// The informers are the manager's, started and synced before a leader
+	// runnable starts. Without the watch the resync still publishes.
+	if err := p.Watch(ctx, p.cache); err != nil {
+		log.Error(err, "watch slices and device classes; sizes follow the resync only", "resync", p.resync.String())
+	}
+	p.Notify()
+	resync := time.NewTicker(p.resync)
+	defer resync.Stop()
+	runDebounced(ctx, p.trigger, resync.C, p.debounce, p.retryMax, p.publish)
+	return nil
+}
+
+// runDebounced calls fn once per trigger, at most once per interval, merging
+// the triggers that arrive meanwhile. A tick of resync triggers too. When fn
+// fails it is called again after a delay that doubles from interval up to
+// retryMax, unless a trigger comes first.
+func runDebounced(ctx context.Context, trigger <-chan struct{}, resync <-chan time.Time, interval, retryMax time.Duration, fn func(context.Context) error) {
+	var last time.Time
+	retry := interval
+	var retryC <-chan time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-trigger:
+		case <-resync:
+		case <-retryC:
+		}
+		if wait := time.Until(last.Add(interval)); !last.IsZero() && wait > 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+		}
+		// Triggers that arrived while waiting are covered by this call.
+		select {
+		case <-trigger:
+		default:
+		}
+		last = time.Now()
+		if err := fn(ctx); err != nil {
+			if errors.Is(err, errReported) {
+				logf.FromContext(ctx).V(1).Info("publish pool sizes; retrying", "error", err.Error(), "retryIn", retry.String())
+			} else {
+				logf.FromContext(ctx).Error(err, "publish pool sizes; retrying", "retryIn", retry.String())
+			}
+			retryC = time.After(retry)
+			retry = min(2*retry, retryMax)
+			continue
+		}
+		retryC, retry = nil, interval
+	}
+}
+
+// publish computes every pool's sizes and patches the changed sizes keys.
+func (p *SizesPublisher) publish(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, sizesTimeout)
+	defer cancel()
+	pools, err := p.inventories(ctx)
+	if err != nil {
+		return err
+	}
+	var cm corev1.ConfigMap
+	if err := p.apiReader.Get(ctx, p.params, &cm); err != nil {
+		if !apierrors.IsNotFound(err) {
+			return fmt.Errorf("get the policy parameters: %w", err)
+		}
+		// Logged once at error level; the retries until it reappears are
+		// logged at debug level only.
+		if p.paramsMissing {
+			return fmt.Errorf("the policy parameters do not exist: %w", errReported)
+		}
+		p.paramsMissing = true
+		logf.FromContext(ctx).Error(err, "the policy parameters do not exist; pool sizes are not published until an administrator creates them")
+		return fmt.Errorf("the policy parameters do not exist: %w", errReported)
+	}
+	if p.paramsMissing {
+		p.paramsMissing = false
+		logf.FromContext(ctx).Info("the policy parameters exist again; publishing pool sizes")
+	}
+	changes := diffSizes(cm.Data, desiredSizes(pools))
+	if len(changes) == 0 {
+		return nil
+	}
+	body, err := sizesPatch(cm.ResourceVersion, changes)
+	if err != nil {
+		return err
+	}
+	if err := p.writer.Patch(ctx, &cm, client.RawPatch(types.MergePatchType, body)); err != nil {
+		return fmt.Errorf("patch the sizes of the policy parameters: %w", err)
+	}
+	log := logf.FromContext(ctx)
+	for _, c := range changes {
+		pool := strings.TrimPrefix(c.Key, SizesKeyPrefix)
+		if c.Removed {
+			log.Info("pool sizes removed from the policy parameters", "pool", pool, "key", c.Key, "previous", c.Old)
+		} else {
+			log.Info("pool sizes published", "pool", pool, "key", c.Key, "sizes", c.New, "previous", c.Old)
+		}
+	}
+	return nil
+}
+
+// inventories builds the inventory of each pool; a pool whose DeviceClass is
+// missing maps to nil. Sizes do not depend on allocations, so no claim is
+// read.
+func (p *SizesPublisher) inventories(ctx context.Context) (map[string]*inventory.Pool, error) {
+	var sl resourcev1.ResourceSliceList
+	if err := p.reader.List(ctx, &sl); err != nil {
+		return nil, fmt.Errorf("list resource slices: %w", err)
+	}
+	out := make(map[string]*inventory.Pool, len(p.pools))
+	var errs []error
+	for _, name := range p.pools {
+		var class resourcev1.DeviceClass
+		if err := p.reader.Get(ctx, client.ObjectKey{Name: name}, &class); err != nil {
+			if apierrors.IsNotFound(err) {
+				out[name] = nil
+				continue
+			}
+			errs = append(errs, fmt.Errorf("get device class %s: %w", name, err))
+			continue
+		}
+		pool, err := inventory.Build(ctx, &class, DriverName(&class), sl.Items, nil, p.opts)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("inventory of pool %s: %w", name, err))
+			continue
+		}
+		out[name] = pool
+	}
+	// One pool failing must not remove the published sizes of another, nor
+	// publish a partial view: nothing is written until every pool is read.
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	return out, nil
+}

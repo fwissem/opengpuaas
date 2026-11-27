@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -24,9 +25,8 @@ import (
 // counters. Its DeviceClass selects the driver of the same name.
 const (
 	secondPoolDriver = secondPool
-	// reasonUnknownSize and reasonNoCapacity are the controller's reasons.
-	reasonUnknownSize = v1alpha1.ReasonUnknownSize
-	reasonNoCapacity  = v1alpha1.ReasonNoCapacity
+	// reasonNoCapacity is the controller's reason.
+	reasonNoCapacity = v1alpha1.ReasonNoCapacity
 )
 
 // poolBAssignment asks for memory on the second pool.
@@ -115,40 +115,116 @@ func assertNoClaim(t *testing.T, ga *v1alpha1.GPUAssignment) {
 	}
 }
 
-// TestUnknownSizeRejected checks that a size the second pool does not offer
-// fails the assignment with UnknownSize, the sizes the driver publishes and
-// the nearest larger size, and creates no claim.
-func TestUnknownSizeRejected(t *testing.T) {
+// sizesKeyPrefix starts the keys in which the controller publishes the
+// sizes of each pool into the parameters of gpuassignment-policy.
+const sizesKeyPrefix = "sizes."
+
+// waitPublishedSizes waits until the controller has published the sizes of
+// every pool it offers in the policy parameters, and returns them by pool.
+func waitPublishedSizes(t *testing.T) map[string]string {
+	t.Helper()
+	pools := deployedPools(t)
+	var published map[string]string
+	poll(t, 2*time.Minute, "sizes of every pool published in "+policyParams, func(ctx context.Context) (bool, string) {
+		var cm corev1.ConfigMap
+		if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: policyNamespace, Name: policyParams}, &cm); err != nil {
+			return false, err.Error()
+		}
+		published = map[string]string{}
+		var missing []string
+		for _, p := range pools {
+			if v, ok := cm.Data[sizesKeyPrefix+p]; ok && v != "" {
+				published[p] = v
+			} else {
+				missing = append(missing, p)
+			}
+		}
+		return len(missing) == 0, fmt.Sprintf("published %v, missing %v", published, missing)
+	})
+	return published
+}
+
+// wantSizeDenial checks that err is gpuassignment-policy refusing the size.
+func wantSizeDenial(t *testing.T, err error, want string) {
+	t.Helper()
+	switch {
+	case err == nil:
+		t.Errorf("admitted, want denied by gpuassignment-policy with %q", want)
+	case !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "gpuassignment-policy") ||
+		!strings.HasSuffix(err.Error(), want):
+		t.Errorf("got %v, want the gpuassignment-policy denial %q", err, want)
+	default:
+		t.Logf("denied: %v", err)
+	}
+}
+
+// TestUnknownSizeRejectedAtApply checks that a size the second pool does not
+// offer is refused at admission, so that oc apply itself fails, with the
+// sizes the driver publishes and the nearest larger size. The controller
+// publishes the sizes in the policy parameters first.
+func TestUnknownSizeRejectedAtApply(t *testing.T) {
 	requireAssignmentAPI(t)
-	ns := newTestNamespace(t, "size-unknown")
+	published := waitPublishedSizes(t)
+	if got, want := published[secondPool], "40Gi,80Gi"; got != want {
+		t.Fatalf("published sizes of %s = %q, want %q (the simulated driver's second pool)", secondPool, got, want)
+	}
+	ns := newTestNamespace(t, "size-apply")
 	optIn(t, ns)
 
 	tests := []struct {
 		memory      string
 		wantNearest string // "" when no larger size exists
 	}{
-		{"120Gi", ""},
 		{"30Gi", "40Gi"},
+		{"120Gi", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.memory, func(t *testing.T) {
-			ga := poolBAssignment(ns, "e2e-size-"+strings.ToLower(tt.memory), tt.memory)
-			createAssignment(t, ga)
-			got := waitForAssignment(t, ga, time.Minute, "phase Failed, reason UnknownSize", func(g *v1alpha1.GPUAssignment) bool {
-				reason, _ := reservedReason(g)
-				return g.Status.Phase == v1alpha1.PhaseFailed && reason == reasonUnknownSize
-			})
-			_, msg := reservedReason(got)
+			ga := poolBAssignment(ns, "e2e-apply-"+strings.ToLower(tt.memory), tt.memory)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			err := k8sClient.Create(ctx, ga)
+			if err == nil {
+				t.Cleanup(func() { deleteAssignment(t, ga) })
+			}
 			want := fmt.Sprintf("pool %s does not offer %s; sizes: 40Gi, 80Gi", secondPool, tt.memory)
 			if tt.wantNearest != "" {
 				want += " (nearest larger: " + tt.wantNearest + ")"
 			}
-			if msg != want {
-				t.Errorf("message = %q, want %q", msg, want)
-			}
-			assertNoClaim(t, ga)
-			t.Logf("%s: %s", tt.memory, msg)
+			wantSizeDenial(t, err, want)
 		})
+	}
+}
+
+// TestUnknownSizeRejected checks that a size the second pool does not offer
+// never reaches the controller: admission refuses it and nothing is stored,
+// while the same size as one offered, written otherwise (40960Mi for 40Gi),
+// is admitted. The controller's own refusal (phase Failed, reason
+// UnknownSize), the second line of defence for sizes not yet published, can
+// be reached only by bypassing admission; the envtest suite covers it
+// (TestAssignmentUnknownSize, TestPolicySizesMissingKeyLeftToController).
+func TestUnknownSizeRejected(t *testing.T) {
+	requireAssignmentAPI(t)
+	waitPublishedSizes(t)
+	ns := newTestNamespace(t, "size-unknown")
+	optIn(t, ns)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	ga := poolBAssignment(ns, "e2e-size-10gi", "10Gi")
+	err := k8sClient.Create(ctx, ga)
+	if err == nil {
+		t.Cleanup(func() { deleteAssignment(t, ga) })
+	}
+	wantSizeDenial(t, err, fmt.Sprintf("pool %s does not offer 10Gi; sizes: 40Gi, 80Gi (nearest larger: 40Gi)", secondPool))
+	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &v1alpha1.GPUAssignment{}); !apierrors.IsNotFound(err) {
+		t.Errorf("get the refused assignment: got %v, want not found", err)
+	}
+
+	// A dry run: admitted without taking a device.
+	same := poolBAssignment(ns, "e2e-size-40960mi", "40960Mi")
+	if err := k8sClient.Create(ctx, same, client.DryRunAll); err != nil {
+		t.Errorf("40960Mi (40Gi) on %s: %v, want admitted", secondPool, err)
 	}
 }
 

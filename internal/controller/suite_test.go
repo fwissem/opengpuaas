@@ -19,11 +19,13 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
+	"k8s.io/apimachinery/pkg/types"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -178,6 +180,12 @@ func run(m *testing.M) int {
 		return 1
 	}
 
+	// The parameters as installed, before the controller publishes sizes.
+	if initialParams, err = readPolicyParams(); err != nil {
+		fmt.Fprintf(os.Stderr, "read policy parameters: %v\n", err)
+		return 1
+	}
+
 	// The controller acts as its ServiceAccount, as it does in a cluster, so
 	// its ClusterRole and the controller-restrictions policies apply to it.
 	stop, err := startManager(impersonating(cfg, controllerIdentity), scheme)
@@ -213,6 +221,7 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 		AllocationPodImage: testImage,
 		OptInLabel:         testOptInLabel,
 		MaxDuration:        testMaxDuration,
+		PolicyParams:       policyParamsKey,
 		UnschedulableAfter: time.Second,
 	})
 	if err != nil {
@@ -408,6 +417,25 @@ var policyNames = []string{
 	"controller-restrictions-claims",
 }
 
+// policyParamsKey is the ConfigMap of policyParamsName, where the suite's
+// controller publishes the pools' sizes, as --policy-params says.
+var policyParamsKey = types.NamespacedName{Namespace: "dra-gpu-portal", Name: policyParamsName}
+
+// initialParams is the data of the parameter ConfigMap as installed from
+// deploy/base, read before the manager starts.
+var initialParams map[string]string
+
+// readPolicyParams returns the data of the parameter ConfigMap.
+func readPolicyParams() (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var cm corev1.ConfigMap
+	if err := adminClient.Get(ctx, policyParamsKey, &cm); err != nil {
+		return nil, err
+	}
+	return cm.Data, nil
+}
+
 // paramsDenial is the message of policy-params-protection.
 const paramsDenial = "the GPU portal policy parameters may be changed only by whoever may change the policies themselves"
 
@@ -433,6 +461,7 @@ func installPolicies() error {
 	files := []string{
 		filepath.Join(base, "controller", "clusterrole.yaml"),
 		filepath.Join(base, "controller", "clusterrolebinding.yaml"),
+		filepath.Join(base, "controller", "policy-params-role.yaml"),
 	}
 	for _, dir := range []string{"rbac", "policies"} {
 		found, err := filepath.Glob(filepath.Join(base, dir, "*.yaml"))
@@ -467,6 +496,13 @@ func installPolicies() error {
 					if err := setVariable(o, "allocationPodImage", strconv.Quote(testImage)); err != nil {
 						return err
 					}
+				}
+			}
+			// As the kustomization does for the controller's Role and binding.
+			switch obj.(type) {
+			case *rbacv1.Role, *rbacv1.RoleBinding:
+				if obj.GetNamespace() == "" {
+					obj.SetNamespace("dra-gpu-portal")
 				}
 			}
 			if err := adminClient.Create(ctx, obj); err != nil {
