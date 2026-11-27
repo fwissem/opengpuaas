@@ -1,0 +1,251 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+)
+
+// These scenarios need the admission policies and roles of deploy/base
+// installed, and a user alice that the kubeconfig user may impersonate.
+
+const (
+	testUser        = "alice"
+	policyParams    = "dra-gpu-portal-policy-params"
+	policyNamespace = "dra-gpu-portal"
+	claimDenial     = "GPU claims and their reservations are managed by the GPU portal controller"
+)
+
+var policyNames = []string{
+	"gpu-claim-write-protection",
+	"allocation-pod-write-protection",
+	"gpuassignment-policy",
+	"controller-restrictions-pods",
+	"controller-restrictions-claims",
+}
+
+// userClient acts as alice through impersonation.
+func userClient(t *testing.T) client.Client {
+	t.Helper()
+	rules := clientcmd.NewDefaultClientConfigLoadingRules()
+	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{}).ClientConfig()
+	if err != nil {
+		t.Fatalf("load kubeconfig: %v", err)
+	}
+	cfg.Timeout = 30 * time.Second
+	cfg.Impersonate = rest.ImpersonationConfig{UserName: testUser}
+	c, err := client.New(cfg, client.Options{Scheme: k8sClient.Scheme()})
+	if err != nil {
+		t.Fatalf("build client for %s: %v", testUser, err)
+	}
+	return c
+}
+
+// policyParameters reads the policies' settings as installed.
+func policyParameters(t *testing.T) map[string]string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var cm corev1.ConfigMap
+	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: policyNamespace, Name: policyParams}, &cm); err != nil {
+		t.Fatalf("read policy parameters %s/%s (install deploy/base first): %v", policyNamespace, policyParams, err)
+	}
+	return cm.Data
+}
+
+// grantEdit binds the default edit role to alice in ns and waits until the
+// aggregated GPUAssignment rights are in effect.
+func grantEdit(t *testing.T, ns string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	rb := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "alice-edit", Namespace: ns},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "edit"},
+		Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: testUser}},
+	}
+	if err := k8sClient.Create(ctx, rb); err != nil {
+		t.Fatalf("bind edit to %s in %s: %v", testUser, ns, err)
+	}
+	poll(t, time.Minute, testUser+" may create gpuassignments", func(ctx context.Context) (bool, string) {
+		sar := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
+			User:   testUser,
+			Groups: []string{"system:authenticated"},
+			ResourceAttributes: &authorizationv1.ResourceAttributes{
+				Namespace: ns, Verb: "create", Group: v1alpha1.GroupVersion.Group, Resource: "gpuassignments",
+			},
+		}}
+		if err := k8sClient.Create(ctx, sar); err != nil {
+			return false, err.Error()
+		}
+		return sar.Status.Allowed, fmt.Sprintf("allowed=%v reason=%q", sar.Status.Allowed, sar.Status.Reason)
+	})
+}
+
+func wantPolicyDenial(t *testing.T, what string, err error, want string) {
+	t.Helper()
+	switch {
+	case err == nil:
+		t.Errorf("%s: allowed, want denied with %q", what, want)
+	case !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), want):
+		t.Errorf("%s: got %v, want a denial with %q", what, err, want)
+	default:
+		t.Logf("%s: denied: %v", what, err)
+	}
+}
+
+// TestPoliciesTypeChecked checks what envtest cannot: the API server's type
+// checking of every installed policy (done by kube-controller-manager)
+// reports no warning.
+func TestPoliciesTypeChecked(t *testing.T) {
+	for _, name := range policyNames {
+		poll(t, 2*time.Minute, "policy "+name+" type-checked", func(ctx context.Context) (bool, string) {
+			var p admissionregistrationv1.ValidatingAdmissionPolicy
+			if err := k8sClient.Get(ctx, client.ObjectKey{Name: name}, &p); err != nil {
+				return false, err.Error()
+			}
+			return p.Status.ObservedGeneration == p.Generation,
+				fmt.Sprintf("observedGeneration=%d generation=%d", p.Status.ObservedGeneration, p.Generation)
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		var p admissionregistrationv1.ValidatingAdmissionPolicy
+		err := k8sClient.Get(ctx, client.ObjectKey{Name: name}, &p)
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Status.TypeChecking != nil {
+			for _, w := range p.Status.TypeChecking.ExpressionWarnings {
+				t.Errorf("policy %s: type-checking warning at %s: %s", name, w.FieldRef, w.Warning)
+			}
+		}
+		var b admissionregistrationv1.ValidatingAdmissionPolicyBinding
+		ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
+		err = k8sClient.Get(ctx, client.ObjectKey{Name: name}, &b)
+		cancel()
+		if err != nil {
+			t.Errorf("binding %s: %v", name, err)
+		}
+	}
+}
+
+func TestUserCannotWriteGPUClaims(t *testing.T) {
+	requireAssignmentAPI(t)
+	params := policyParameters(t)
+	ns := newTestNamespace(t, "policy-claims")
+	optIn(t, ns)
+	grantEdit(t, ns)
+	alice := userClient(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	claim := &resourcev1.ResourceClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "mine", Namespace: ns},
+		Spec: resourcev1.ResourceClaimSpec{Devices: resourcev1.DeviceClaim{Requests: []resourcev1.DeviceRequest{{
+			Name:    "gpu",
+			Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: params["deviceClass"]},
+		}}}},
+	}
+	wantPolicyDenial(t, "claim create", alice.Create(ctx, claim), claimDenial)
+	tmpl := &resourcev1.ResourceClaimTemplate{
+		ObjectMeta: metav1.ObjectMeta{Name: "mine", Namespace: ns},
+		Spec:       resourcev1.ResourceClaimTemplateSpec{Spec: claim.Spec},
+	}
+	wantPolicyDenial(t, "claim template create", alice.Create(ctx, tmpl), claimDenial)
+
+	// The edit role lets alice request a GPU the declarative way.
+	ga := newAssignment(ns, "alice-edit")
+	if err := alice.Create(ctx, ga); err != nil {
+		t.Fatalf("create GPUAssignment as %s with the edit role: %v", testUser, err)
+	}
+	t.Cleanup(func() { deleteAssignment(t, ga) })
+
+	// But not write its status, which holds the expiry.
+	patch := client.RawPatch(types.MergePatchType, []byte(`{"status":{"phase":"Expired"}}`))
+	err := alice.Status().Patch(ctx, ga, patch)
+	switch {
+	case err == nil:
+		t.Error("status patch with the edit role succeeded, want forbidden by RBAC")
+	case !apierrors.IsForbidden(err) || strings.Contains(err.Error(), "ValidatingAdmissionPolicy"):
+		t.Errorf("status patch: got %v, want an RBAC forbidden error", err)
+	default:
+		t.Logf("status patch forbidden: %v", err)
+	}
+}
+
+func deleteAssignment(t *testing.T, ga *v1alpha1.GPUAssignment) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := k8sClient.Delete(ctx, ga); err != nil && !apierrors.IsNotFound(err) {
+		t.Errorf("delete assignment %s: %v", ga.Name, err)
+	}
+}
+
+func TestGPUAssignmentPolicy(t *testing.T) {
+	requireAssignmentAPI(t)
+	params := policyParameters(t)
+	maxDuration, err := time.ParseDuration(params["maxDuration"])
+	if err != nil {
+		t.Fatalf("policy parameter maxDuration %q: %v", params["maxDuration"], err)
+	}
+	ns := newTestNamespace(t, "policy-ga")
+	optIn(t, ns)
+	grantEdit(t, ns)
+	alice := userClient(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	tooLong := newAssignment(ns, "too-long")
+	tooLong.Spec.Duration = metav1.Duration{Duration: maxDuration + time.Hour}
+	wantPolicyDenial(t, "duration above the maximum", alice.Create(ctx, tooLong, client.DryRunAll),
+		"exceeds the maximum of "+params["maxDuration"])
+
+	otherClass := newAssignment(ns, "other-class")
+	otherClass.Spec.DeviceClassName = "not-" + params["deviceClass"]
+	wantPolicyDenial(t, "another device class", alice.Create(ctx, otherClass, client.DryRunAll),
+		"is not offered by the GPU portal: leave it empty or set it to "+params["deviceClass"])
+
+	otherRequester := newAssignment(ns, "other-requester")
+	otherRequester.Spec.Requester = "someone-else"
+	wantPolicyDenial(t, "another requester", alice.Create(ctx, otherRequester, client.DryRunAll),
+		"spec.requester must be your own user name ("+testUser+")")
+
+	ga := newAssignment(ns, "conforming")
+	ga.Spec.Requester = testUser
+	if err := alice.Create(ctx, ga); err != nil {
+		t.Fatalf("create a conforming GPUAssignment as %s: %v", testUser, err)
+	}
+	t.Cleanup(func() { deleteAssignment(t, ga) })
+	got := waitForAssignment(t, ga, 3*time.Minute, "phase Reserved", func(g *v1alpha1.GPUAssignment) bool {
+		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.ClaimName != ""
+	})
+	t.Logf("assignment of %s reserved claim %s, device %s", testUser, got.Status.ClaimName, got.Status.Device)
+}
+
+// TestUserCannotTouchAllocationPod would edit or delete the allocation pod as
+// a user, but the pod lives only for the seconds between the claim's creation
+// and its allocation, so the test could not catch it reliably. The envtest
+// suite covers the policy with a pod created for the purpose
+// (TestPolicyUserCannotTouchAllocationPod).
+func TestUserCannotTouchAllocationPod(t *testing.T) {
+	t.Skip("the allocation pod lives only seconds; covered by the envtest suite (TestPolicyUserCannotTouchAllocationPod)")
+}
