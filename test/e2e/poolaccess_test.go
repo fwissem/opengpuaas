@@ -11,6 +11,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -23,7 +24,7 @@ import (
 // never to limit a scenario.
 const generousDevices = "100"
 
-// grantPool gives the namespace access to the pool with a quota of
+// grantPool (idempotent) gives the namespace access to the pool with a quota of
 // generousDevices and waits for the quota controller to fill status.hard. It
 // is removed with the namespace.
 func grantPool(t *testing.T, ns, pool string) {
@@ -36,7 +37,7 @@ func grantPool(t *testing.T, ns, pool string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := k8sClient.Create(ctx, quota); err != nil {
+	if err := k8sClient.Create(ctx, quota); err != nil && !apierrors.IsAlreadyExists(err) {
 		t.Fatalf("create access quota for pool %s in %s: %v", pool, ns, err)
 	}
 	poll(t, time.Minute, "access quota status.hard set for "+pool, func(ctx context.Context) (bool, string) {
@@ -74,6 +75,8 @@ func TestNoPoolAccess(t *testing.T) {
 
 	denied := newAssignment(ns, "denied")
 	denied.Spec.Pool = b
+	// Pool b offers 40Gi and 80Gi (hack/sim-driver pool B), not the default 20Gi.
+	denied.Spec.Memory = resource.MustParse("40Gi")
 	createAssignment(t, denied)
 	want := "namespace " + ns + " has no GPU quota for pool " + b +
 		"; ask an administrator to grant access by creating a ResourceQuota with " + b + ".deviceclass.resource.k8s.io/devices"

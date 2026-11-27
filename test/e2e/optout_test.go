@@ -110,7 +110,7 @@ func TestOptOutKeepsRunningAssignments(t *testing.T) {
 	}
 	wantPolicyDenial(t, "new assignment after opt-out", err, "is not enabled for GPU assignments")
 
-	optIn(t, ns)
+	optInOnly(t, ns)
 	got = waitForAssignment(t, ga, 90*time.Second, "NamespaceEnabled=True after re-enabling", func(g *v1alpha1.GPUAssignment) bool {
 		return namespaceCondition(g, metav1.ConditionTrue, v1alpha1.ReasonNamespaceEnabled)
 	})
