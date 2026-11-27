@@ -244,34 +244,94 @@ func testLogger() logr.Logger {
 	return logr.FromSlogHandler(slog.NewTextHandler(os.Stderr, nil))
 }
 
-// createDeviceClasses creates the DeviceClass of each pool and a ResourceSlice
-// per pool's driver, as the simulated driver publishes them: two devices on
-// one card, 20Gi each for pool a and 40Gi each for pool b.
+// createDeviceClasses creates the DeviceClass of each pool, selecting the
+// driver and the model as the simulated driver's classes do, and the
+// ResourceSlices of each pool's driver:
+//
+//   - pool a, one card without counters (the card attribute groups its
+//     devices): gpu-0-partition-0 and gpu-0-partition-1 of 20Gi and
+//     gpu-0-full of 80Gi. Pool a offers 20Gi and 80Gi.
+//   - pool b, one card as the simulated driver publishes it: gpu-0-partition-0
+//     and gpu-0-partition-1 of 40Gi and gpu-0-full of 80Gi, consuming the
+//     memory and compute counters of the counter set gpu-0-counters, which a
+//     separate slice of the same resource pool publishes. Pool b offers 40Gi
+//     and 80Gi, and its full device and its partitions exclude each other.
 func createDeviceClasses() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	pools := []struct {
-		class, driver, model, card, memory string
-	}{
-		{testDeviceClass, testDriver, testModelA, testCardA, "20Gi"},
-		{testPoolB, testDriverB, testModelB, testCardB, "40Gi"},
-	}
-	for _, p := range pools {
+	for _, p := range []struct{ class, driver, model string }{
+		{testDeviceClass, testDriver, testModelA},
+		{testPoolB, testDriverB, testModelB},
+	} {
 		dc := &resourcev1.DeviceClass{
 			ObjectMeta: metav1.ObjectMeta{Name: p.class},
 			Spec: resourcev1.DeviceClassSpec{Selectors: []resourcev1.DeviceSelector{{
-				CEL: &resourcev1.CELDeviceSelector{Expression: fmt.Sprintf("device.driver == %q", p.driver)},
+				CEL: &resourcev1.CELDeviceSelector{Expression: fmt.Sprintf("device.driver == %q && device.attributes[%q].%s == %q",
+					p.driver, p.driver, testProductAttribute, p.model)},
 			}}},
 		}
 		if err := k8sClient.Create(ctx, dc); err != nil {
 			return fmt.Errorf("create %s: %w", p.class, err)
 		}
-		var devices []resourcev1.Device
-		for _, name := range []string{"gpu-0-partition-0", "gpu-0-partition-1"} {
-			devices = append(devices, testDevice(name, p.model, p.card, p.memory))
+	}
+
+	sliceA := testSlice(testDriver, testSlicePool,
+		testDevice("gpu-0-partition-0", testModelA, testCardA, "20Gi"),
+		testDevice("gpu-0-partition-1", testModelA, testCardA, "20Gi"),
+		testDevice("gpu-0-full", testModelA, testCardA, "80Gi"))
+	if err := k8sClient.Create(ctx, sliceA); err != nil {
+		return fmt.Errorf("create slice of %s: %w", testDriver, err)
+	}
+
+	for _, s := range poolBSlices() {
+		if err := k8sClient.Create(ctx, s); err != nil {
+			return fmt.Errorf("create slice %s: %w", s.Name, err)
 		}
-		if err := k8sClient.Create(ctx, testSlice(p.driver, testSlicePool, devices...)); err != nil {
-			return fmt.Errorf("create slice of %s: %w", p.driver, err)
+	}
+	return checkCountersKept(ctx)
+}
+
+// testCounterSetB is the counter set of pool b's card.
+const testCounterSetB = "gpu-0-counters"
+
+// gpuCounters are the memory and compute counters of a card or a device.
+func gpuCounters(memory string, compute int64) map[string]resourcev1.Counter {
+	return map[string]resourcev1.Counter{
+		"memory":  {Value: resource.MustParse(memory)},
+		"compute": {Value: *resource.NewQuantity(compute, resource.DecimalSI)},
+	}
+}
+
+// poolBSlices are the counter slice and the device slice of pool b's driver.
+func poolBSlices() []*resourcev1.ResourceSlice {
+	device := func(name, memory string, compute int64) resourcev1.Device {
+		d := testDevice(name, testModelB, testCardB, memory)
+		d.ConsumesCounters = []resourcev1.DeviceCounterConsumption{{CounterSet: testCounterSetB, Counters: gpuCounters(memory, compute)}}
+		return d
+	}
+	devices := testSlice(testDriverB, testSlicePool,
+		device("gpu-0-partition-0", "40Gi", 1),
+		device("gpu-0-partition-1", "40Gi", 1),
+		device("gpu-0-full", "80Gi", 2))
+	devices.Spec.Pool.ResourceSliceCount = 2
+	counters := testSlice(testDriverB, testSlicePool)
+	counters.Name += "-counters"
+	counters.Spec.Pool.ResourceSliceCount = 2
+	counters.Spec.SharedCounters = []resourcev1.CounterSet{{Name: testCounterSetB, Counters: gpuCounters("80Gi", 2)}}
+	return []*resourcev1.ResourceSlice{counters, devices}
+}
+
+// checkCountersKept fails when the API server dropped the counters of pool
+// b's slices, which it does when the DRAPartitionableDevices feature is off.
+func checkCountersKept(ctx context.Context) error {
+	for _, s := range poolBSlices() {
+		var got resourcev1.ResourceSlice
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(s), &got); err != nil {
+			return err
+		}
+		if len(s.Spec.SharedCounters) != len(got.Spec.SharedCounters) ||
+			(len(s.Spec.Devices) > 0 && len(got.Spec.Devices[0].ConsumesCounters) == 0) {
+			return fmt.Errorf("slice %s lost its counters: is the DRAPartitionableDevices feature enabled?", s.Name)
 		}
 	}
 	return nil
