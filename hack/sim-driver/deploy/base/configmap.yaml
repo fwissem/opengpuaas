@@ -1,0 +1,11 @@
+# Shape of the fake inventory. The DaemonSet reads these at start; after a
+# change run: oc -n dra-sim-driver rollout restart ds/dra-example-driver-kubeletplugin
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sim-driver-config
+data:
+  # Fake 80Gi cards per node.
+  NUM_DEVICES: "2"
+  # Equal partitions per card (0 disables partitioning).
+  GPU_PARTITIONS: "4"
