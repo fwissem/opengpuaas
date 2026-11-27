@@ -324,3 +324,105 @@ func TestUnschedulable(t *testing.T) {
 		})
 	}
 }
+
+func TestParsePools(t *testing.T) {
+	tests := []struct {
+		in   string
+		want []string
+	}{
+		{"", nil},
+		{"a.example.com", []string{"a.example.com"}},
+		{" a.example.com , b.example.com,,", []string{"a.example.com", "b.example.com"}},
+	}
+	for _, tt := range tests {
+		if got := ParsePools(tt.in); !slices.Equal(got, tt.want) {
+			t.Errorf("ParsePools(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+func TestConfigValidatePools(t *testing.T) {
+	valid := func() Config {
+		return Config{Pools: []string{"a", "b"}, AllocationPodImage: "img", OptInLabel: "l", MaxDuration: time.Hour}
+	}
+	c := valid()
+	if err := c.Validate(); err != nil {
+		t.Fatalf("valid config: %v", err)
+	}
+	if c.ProductAttribute != DefaultProductAttribute || c.CardAttribute != DefaultCardAttribute {
+		t.Errorf("attribute defaults = %q, %q", c.ProductAttribute, c.CardAttribute)
+	}
+	if !c.offersPool("b") || c.offersPool("c") || c.offersPool("") {
+		t.Error("offersPool does not follow Pools")
+	}
+	for name, pools := range map[string][]string{"none": nil, "duplicate": {"a", "a"}, "blank": {"a", ""}} {
+		c := valid()
+		c.Pools = pools
+		if err := c.Validate(); err == nil {
+			t.Errorf("pools %s %q: no error", name, pools)
+		}
+	}
+}
+
+func TestAttributeString(t *testing.T) {
+	attrs := map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{
+		"model":               {StringValue: ptr.To("SIM-A")},
+		"drv.example.com/idx": {IntValue: ptr.To[int64](3)},
+		"flag":                {BoolValue: ptr.To(true)},
+	}
+	tests := []struct {
+		name, want string
+		ok         bool
+	}{
+		{"model", "SIM-A", true},
+		{"idx", "3", true},                 // unqualified name matches the driver's domain
+		{"drv.example.com/idx", "3", true}, // qualified name as is
+		{"other.example.com/idx", "", false},
+		{"flag", "", false}, // neither string nor integer
+		{"missing", "", false},
+	}
+	for _, tt := range tests {
+		got, ok := attributeString(attrs, "drv.example.com", tt.name)
+		if got != tt.want || ok != tt.ok {
+			t.Errorf("attributeString(%q) = %q, %v, want %q, %v", tt.name, got, ok, tt.want, tt.ok)
+		}
+	}
+}
+
+func TestFindDevice(t *testing.T) {
+	slice := func(driver, pool string, gen int64, model string, devices ...string) resourcev1.ResourceSlice {
+		s := resourcev1.ResourceSlice{Spec: resourcev1.ResourceSliceSpec{
+			Driver: driver, Pool: resourcev1.ResourcePool{Name: pool, Generation: gen},
+		}}
+		for _, d := range devices {
+			s.Spec.Devices = append(s.Spec.Devices, resourcev1.Device{
+				Name: d, Attributes: map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{"model": {StringValue: ptr.To(model)}},
+			})
+		}
+		return s
+	}
+	all := []resourcev1.ResourceSlice{
+		slice("a", "n1", 1, "old", "d0", "d1"),
+		slice("a", "n1", 2, "new", "d0"),
+		slice("a", "n2", 1, "other-pool", "d0"),
+		slice("b", "n1", 5, "other-driver", "d0"),
+	}
+	model := func(d *resourcev1.Device) string {
+		if d == nil {
+			return "<nil>"
+		}
+		return *d.Attributes["model"].StringValue
+	}
+	for _, tt := range []struct{ driver, pool, device, want string }{
+		{"a", "n1", "d0", "new"},
+		{"a", "n1", "d1", "old"},
+		{"a", "n2", "d0", "other-pool"},
+		{"b", "n1", "d0", "other-driver"},
+		{"a", "n1", "d9", "<nil>"},
+		{"c", "n1", "d0", "<nil>"},
+	} {
+		if got := model(findDevice(all, tt.driver, tt.pool, tt.device)); got != tt.want {
+			t.Errorf("findDevice(%s, %s, %s) = %s, want %s", tt.driver, tt.pool, tt.device, got, tt.want)
+		}
+	}
+}

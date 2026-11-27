@@ -223,10 +223,9 @@ func TestGPUAssignmentPolicy(t *testing.T) {
 	wantPolicyDenial(t, "duration above the maximum", alice.Create(ctx, tooLong, client.DryRunAll),
 		"exceeds the maximum of "+params["maxDuration"])
 
-	otherClass := newAssignment(ns, "other-class")
-	otherClass.Spec.DeviceClassName = "not-" + params["deviceClass"]
-	wantPolicyDenial(t, "another device class", alice.Create(ctx, otherClass, client.DryRunAll),
-		"is not offered by the GPU portal: leave it empty or set it to "+params["deviceClass"])
+	// A pool the portal does not offer is not refused here yet: the policy
+	// still reads the former spec.deviceClassName. The controller refuses it
+	// (TestUnknownPoolRejected); admission-time refusal comes with feature 4.
 
 	otherRequester := newAssignment(ns, "other-requester")
 	otherRequester.Spec.Requester = "someone-else"

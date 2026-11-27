@@ -237,6 +237,7 @@ func plainAssignment(ns, name string, d time.Duration) *v1alpha1.GPUAssignment {
 	return &v1alpha1.GPUAssignment{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 		Spec: v1alpha1.GPUAssignmentSpec{
+			Pool:     testDeviceClass,
 			Memory:   resource.MustParse("20Gi"),
 			Duration: metav1.Duration{Duration: d},
 		},
@@ -1236,9 +1237,14 @@ func TestPolicyGPUAssignmentCreate(t *testing.T) {
 			"spec.duration 169h0m0s exceeds the maximum of 168h"},
 		{"at the default maximum", alice, plain, func(g *v1alpha1.GPUAssignment) { g.Spec.Duration.Duration = testMaxDuration }, ""},
 		{"malformed namespace maximum", alice, broken, nil, "(a week) is not a valid duration such as 72h"},
-		{"another device class", alice, plain, func(g *v1alpha1.GPUAssignment) { g.Spec.DeviceClassName = "other.example.com" },
-			"spec.deviceClassName other.example.com is not offered by the GPU portal: leave it empty or set it to " + testDeviceClass},
-		{"the offered device class", alice, plain, func(g *v1alpha1.GPUAssignment) { g.Spec.DeviceClassName = testDeviceClass }, ""},
+		// The policy still checks spec.deviceClassName, which spec.pool
+		// replaced, so it does not look at the pool yet: a pool the portal does
+		// not offer is let through here and refused by the controller
+		// (TestAssignmentRejectsUnknownPool). The policy step makes this a
+		// denial listing the pools; flip the case then.
+		{"a pool not offered (not checked by the policy yet)", alice, plain, func(g *v1alpha1.GPUAssignment) { g.Spec.Pool = "other.example.com" }, ""},
+		{"the first pool", alice, plain, func(g *v1alpha1.GPUAssignment) { g.Spec.Pool = testDeviceClass }, ""},
+		{"the second pool", alice, plain, func(g *v1alpha1.GPUAssignment) { g.Spec.Pool = testPoolB }, ""},
 		{"another requester", alice, plain, func(g *v1alpha1.GPUAssignment) { g.Spec.Requester = "bob" },
 			"spec.requester must be your own user name (alice) or be left empty, not bob"},
 		{"own requester", alice, plain, func(g *v1alpha1.GPUAssignment) { g.Spec.Requester = "alice" }, ""},
