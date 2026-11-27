@@ -1,0 +1,32 @@
+# The controller publishes the sizes each pool offers into the parameter
+# ConfigMap of gpuassignment-policy (keys sizes.<pool>), so that a size a pool
+# does not offer is refused at admission. RBAC can restrict this only to the
+# one ConfigMap; policy-params-protection restricts the controller further to
+# the sizes.* keys. The controller reads the ConfigMap uncached, so no list or
+# watch: it cannot read any other ConfigMap of the namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: dra-gpu-portal-controller-policy-params
+  labels:
+    app.kubernetes.io/component: controller
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["dra-gpu-portal-policy-params"]
+    verbs: ["get", "patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: dra-gpu-portal-controller-policy-params
+  labels:
+    app.kubernetes.io/component: controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: dra-gpu-portal-controller-policy-params
+subjects:
+  - kind: ServiceAccount
+    name: dra-gpu-portal-controller
+    namespace: dra-gpu-portal

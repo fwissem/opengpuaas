@@ -1255,7 +1255,9 @@ func TestPolicyGPUAssignmentCreate(t *testing.T) {
 		{"a pool not offered", alice, plain, func(g *v1alpha1.GPUAssignment) { g.Spec.Pool = "other.example.com" },
 			"spec.pool other.example.com is not offered; pools: " + testDeviceClass + ", " + testPoolB},
 		{"the first pool", alice, plain, func(g *v1alpha1.GPUAssignment) { g.Spec.Pool = testDeviceClass }, ""},
-		{"the second pool", alice, plain, func(g *v1alpha1.GPUAssignment) { g.Spec.Pool = testPoolB }, ""},
+		{"the second pool", alice, plain, func(g *v1alpha1.GPUAssignment) {
+			g.Spec.Pool, g.Spec.Memory = testPoolB, resource.MustParse("40Gi")
+		}, ""},
 		{"another requester", alice, plain, func(g *v1alpha1.GPUAssignment) { g.Spec.Requester = "bob" },
 			"spec.requester must be your own user name (alice) or be left empty, not bob"},
 		{"own requester", alice, plain, func(g *v1alpha1.GPUAssignment) { g.Spec.Requester = "alice" }, ""},

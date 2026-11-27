@@ -11,6 +11,7 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -63,6 +64,10 @@ type Config struct {
 	OptInLabel string
 	// MaxDuration is the longest duration an assignment may request.
 	MaxDuration time.Duration
+	// PolicyParams is the parameter ConfigMap of gpuassignment-policy, into
+	// which the controller publishes the sizes each pool offers (keys
+	// SizesKeyPrefix + pool). The zero name publishes nothing.
+	PolicyParams types.NamespacedName
 	// UnschedulableAfter is how long an allocation pod may stay unschedulable
 	// before the assignment reports it. Zero means two minutes.
 	UnschedulableAfter time.Duration

@@ -30,6 +30,7 @@ func main() {
 		leaderElect   bool
 		leaderElectNS string
 		pools         string
+		policyParams  string
 		cfg           controller.Config
 	)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "Address the metrics endpoint binds to.")
@@ -42,6 +43,8 @@ func main() {
 	flag.StringVar(&cfg.AllocationPodImage, "allocation-pod-image", defaultAllocationPodImage, "Image of the short-lived pod that makes the scheduler allocate a claim.")
 	flag.StringVar(&cfg.OptInLabel, "opt-in-label", "gaas/enabled", `Namespace label that must be "true" for assignments in the namespace to be reconciled.`)
 	flag.DurationVar(&cfg.MaxDuration, "max-duration", 168*time.Hour, "Longest duration an assignment may request.")
+	flag.StringVar(&policyParams, "policy-params", controller.DefaultPolicyParams,
+		"ConfigMap (namespace/name) of the gpuassignment-policy parameters, into which the controller publishes each pool's sizes (keys sizes.<pool>). Empty: publish nothing.")
 	flag.Parse()
 	cfg.Pools = controller.ParsePools(pools)
 
@@ -53,8 +56,14 @@ func main() {
 	// same handler so every line stays JSON.
 	klog.SetLogger(logrLogger)
 
+	var err error
+	if cfg.PolicyParams, err = controller.ParsePolicyParams(policyParams); err != nil {
+		logger.Error("invalid --policy-params", "error", err)
+		os.Exit(1)
+	}
+
 	logger.Info("starting controller", "version", version.String(),
-		"pools", cfg.Pools, "productAttribute", cfg.ProductAttribute, "cardAttribute", cfg.CardAttribute,
+		"pools", cfg.Pools, "policyParams", cfg.PolicyParams.String(), "productAttribute", cfg.ProductAttribute, "cardAttribute", cfg.CardAttribute,
 		"allocationPodImage", cfg.AllocationPodImage,
 		"optInLabel", cfg.OptInLabel, "maxDuration", cfg.MaxDuration.String())
 

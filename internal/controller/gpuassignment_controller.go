@@ -141,6 +141,14 @@ func (r *GPUAssignmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := mgr.Add(manager.RunnableFunc(r.warnBypassingClasses)); err != nil {
 		return fmt.Errorf("add the device class check: %w", err)
 	}
+	// The sizes each pool offers, for gpuassignment-policy to refuse an
+	// unknown size at admission.
+	if r.cfg.PolicyParams.Name != "" {
+		p := NewSizesPublisher(mgr.GetCache(), r.apiReader, r.client, r.cfg.PolicyParams, r.cfg)
+		if err := mgr.Add(p); err != nil {
+			return fmt.Errorf("add the sizes publisher: %w", err)
+		}
+	}
 	return nil
 }
 

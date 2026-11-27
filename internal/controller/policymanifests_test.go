@@ -10,6 +10,8 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // policySettings lists, per policy in deploy/base/policies, the literal
@@ -17,7 +19,7 @@ import (
 // them by index. A policy with none reads its settings from the parameter
 // ConfigMap or needs none.
 var policySettings = map[string][]string{
-	"policy-params-protection":            nil,
+	"policy-params-protection":            {"controllerServiceAccount"},
 	"gpu-claim-write-protection":          {"controllerServiceAccount", "pools"},
 	"gpu-claim-template-write-protection": {"controllerServiceAccount", "pools"},
 	"gpu-extended-resource-protection":    {"pools"},
@@ -97,6 +99,7 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		t.Fatal(err)
 	}
 	seen := map[string]bool{}
+	var params *corev1.ConfigMap
 	for _, f := range files {
 		if filepath.Base(f) == "kustomization.yaml" {
 			continue
@@ -127,6 +130,12 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 					}
 				}
 			case *corev1.ConfigMap:
+				params = o
+				for k := range o.Data {
+					if strings.HasPrefix(k, SizesKeyPrefix) {
+						t.Errorf("ConfigMap %s sets %s; the sizes.* keys are written by the controller only", o.Name, k)
+					}
+				}
 				for k, want := range param {
 					if o.Data[k] != want {
 						t.Errorf("ConfigMap %s: %s = %q, want %q", o.Name, k, o.Data[k], want)
@@ -142,5 +151,62 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		if !seen[name] {
 			t.Errorf("policy %s is listed in policySettings but not in deploy/base/policies", name)
 		}
+	}
+	if params == nil {
+		t.Fatal("no parameter ConfigMap in deploy/base/policies")
+	}
+	checkSizesPublisherTarget(t, base, dep, args["policy-params"], params)
+}
+
+// checkSizesPublisherTarget checks that the controller publishes the sizes
+// into the parameter ConfigMap, that the suite's controller does too, and
+// that its Role grants get, patch and update on that ConfigMap only.
+func checkSizesPublisherTarget(t *testing.T, base string, dep *appsv1.Deployment, flag string, params *corev1.ConfigMap) {
+	t.Helper()
+	target, err := ParsePolicyParams(flag)
+	if err != nil || flag == "" {
+		t.Fatalf("the Deployment's --policy-params=%q: %v", flag, err)
+	}
+	if want := (types.NamespacedName{Namespace: params.Namespace, Name: params.Name}); target != want || policyParamsKey != want {
+		t.Errorf("the controller publishes into %s (suite: %s), the parameter ConfigMap is %s", target, policyParamsKey, want)
+	}
+	if flag != DefaultPolicyParams {
+		t.Errorf("--policy-params=%s in the Deployment, default %s: keep them equal", flag, DefaultPolicyParams)
+	}
+
+	objs, err := decodeManifests(filepath.Join(base, "controller", "policy-params-role.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var role *rbacv1.Role
+	var binding *rbacv1.RoleBinding
+	for _, obj := range objs {
+		switch o := obj.(type) {
+		case *rbacv1.Role:
+			role = o
+		case *rbacv1.RoleBinding:
+			binding = o
+		}
+	}
+	if role == nil || binding == nil {
+		t.Fatalf("policy-params-role.yaml must hold a Role and a RoleBinding, got %d objects", len(objs))
+	}
+	if len(role.Rules) != 1 {
+		t.Fatalf("Role %s has %d rules, want 1", role.Name, len(role.Rules))
+	}
+	r := role.Rules[0]
+	if !slices.Equal(r.APIGroups, []string{""}) || !slices.Equal(r.Resources, []string{"configmaps"}) ||
+		!slices.Equal(r.ResourceNames, []string{params.Name}) {
+		t.Errorf("Role %s rule = %+v, want configmaps with resourceNames [%s]", role.Name, r, params.Name)
+	}
+	if got := slices.Sorted(slices.Values(r.Verbs)); !slices.Equal(got, []string{"get", "patch", "update"}) {
+		t.Errorf("Role %s verbs = %v, want get, patch, update", role.Name, r.Verbs)
+	}
+	if binding.RoleRef.Kind != "Role" || binding.RoleRef.Name != role.Name {
+		t.Errorf("RoleBinding %s refers to %s %s, want Role %s", binding.Name, binding.RoleRef.Kind, binding.RoleRef.Name, role.Name)
+	}
+	sa := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: dep.Spec.Template.Spec.ServiceAccountName, Namespace: params.Namespace}
+	if !slices.Equal(binding.Subjects, []rbacv1.Subject{sa}) {
+		t.Errorf("RoleBinding %s subjects = %+v, want only %+v", binding.Name, binding.Subjects, sa)
 	}
 }
