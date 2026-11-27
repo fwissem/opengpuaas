@@ -829,7 +829,7 @@ func TestPolicyControllerPodUpdateAndAccess(t *testing.T) {
 func conformingClaim(t *testing.T, ns string) *resourcev1.ResourceClaim {
 	t.Helper()
 	ga := fakeAssignment(t, ns)
-	claim := buildClaim(ga, testDeviceClass, testDriver)
+	claim := buildClaim(ga, testDeviceClass, testDriver, nil)
 	if err := controllerutil.SetControllerReference(ga, claim, testScheme); err != nil {
 		t.Fatal(err)
 	}
@@ -844,7 +844,7 @@ func TestPolicyControllerClaimCreateDelete(t *testing.T) {
 
 	wantAllowed(t, "create of a conforming claim", controller.Create(ctx, conformingClaim(t, on), client.DryRunAll))
 	gaB := fakeAssignment(t, on)
-	claimB := buildClaim(gaB, testPoolB, testDriverB)
+	claimB := buildClaim(gaB, testPoolB, testDriverB, nil)
 	if err := controllerutil.SetControllerReference(gaB, claimB, testScheme); err != nil {
 		t.Fatal(err)
 	}
@@ -875,12 +875,13 @@ func TestPolicyControllerClaimCreateDelete(t *testing.T) {
 			second.Name = "second"
 			c.Spec.Devices.Requests = append(c.Spec.Devices.Requests, second)
 		}, "exactly one request"},
-		{"first available", func(c *resourcev1.ResourceClaim) {
+		{"one alternative", func(c *resourcev1.ResourceClaim) {
 			c.Spec.Devices.Requests[0].Exactly = nil
 			c.Spec.Devices.Requests[0].FirstAvailable = []resourcev1.DeviceSubRequest{
-				{Name: "a", DeviceClassName: testDeviceClass, AllocationMode: resourcev1.DeviceAllocationModeExactCount, Count: 1},
+				{Name: "a", DeviceClassName: testDeviceClass, AllocationMode: resourcev1.DeviceAllocationModeExactCount, Count: 1,
+					Selectors: []resourcev1.DeviceSelector{{CEL: &resourcev1.CELDeviceSelector{Expression: "true"}}}},
 			}
-		}, "exactly one request"},
+		}, "must be exactly two, named preferred then any"},
 		{"configuration", func(c *resourcev1.ResourceClaim) {
 			c.Spec.Devices.Config = []resourcev1.DeviceClaimConfiguration{{
 				Requests: []string{RequestName},
@@ -915,6 +916,8 @@ func TestPolicyControllerClaimCreateDelete(t *testing.T) {
 			wantDenied(t, tc.name, controller.Create(testCtx(t), c, client.DryRunAll), tc.want)
 		})
 	}
+
+	testPolicyControllerPackedClaim(t, controller, on)
 
 	// Admin access needs the namespace label resource.kubernetes.io/admin-access;
 	// without it the API server refuses the claim before admission. With it,
@@ -964,6 +967,86 @@ func TestPolicyControllerClaimCreateDelete(t *testing.T) {
 	wantDenied(t, "update of a claim", controller.Update(ctx, edited, client.DryRunAll), "the GPU portal controller never updates claims")
 }
 
+// packedClaim is a claim as the controller builds it with card packing.
+func packedClaim(t *testing.T, ns, class, driver string) *resourcev1.ResourceClaim {
+	t.Helper()
+	ga := fakeAssignment(t, ns)
+	claim := buildClaim(ga, class, driver, &cardPreference{Attribute: testCardAttribute, Value: "GPU-X"})
+	if err := controllerutil.SetControllerReference(ga, claim, testScheme); err != nil {
+		t.Fatal(err)
+	}
+	return claim
+}
+
+// testPolicyControllerPackedClaim: controller-restrictions-claims admits the
+// controller's claim with the alternatives preferred and any, on either pool,
+// and nothing that departs from that shape.
+func testPolicyControllerPackedClaim(t *testing.T, controller client.Client, on string) {
+	t.Helper()
+	wantAllowed(t, "create of a packed claim", controller.Create(testCtx(t), packedClaim(t, on, testDeviceClass, testDriver), client.DryRunAll))
+	wantAllowed(t, "create of a packed claim for the second pool", controller.Create(testCtx(t), packedClaim(t, on, testPoolB, testDriverB), client.DryRunAll))
+	// An integer card attribute compares as a number.
+	intCard := packedClaim(t, on, testDeviceClass, testDriver)
+	intCard.Spec.Devices.Requests[0].FirstAvailable[0].Selectors[0].CEL.Expression =
+		preferredSelector(testDriver, &cardPreference{Attribute: "index", Value: "3", Int: true}, CELSelector(testDriver, resource.MustParse("20Gi")))
+	wantAllowed(t, "create of a packed claim on an integer card attribute", controller.Create(testCtx(t), intCard, client.DryRunAll))
+
+	alt := func(c *resourcev1.ResourceClaim) []resourcev1.DeviceSubRequest {
+		return c.Spec.Devices.Requests[0].FirstAvailable
+	}
+	const shape = "must be exactly two, named preferred then any, each for exactly one device"
+	cases := []struct {
+		name   string
+		mutate func(*resourcev1.ResourceClaim)
+		want   string
+	}{
+		{"third alternative", func(c *resourcev1.ResourceClaim) {
+			r := &c.Spec.Devices.Requests[0]
+			extra := *r.FirstAvailable[1].DeepCopy()
+			extra.Name = "more"
+			r.FirstAvailable = append(r.FirstAvailable, extra)
+		}, shape},
+		{"unknown alternative name", func(c *resourcev1.ResourceClaim) { alt(c)[1].Name = "other" }, shape},
+		{"alternatives swapped", func(c *resourcev1.ResourceClaim) {
+			a := alt(c)
+			a[0], a[1] = a[1], a[0]
+		}, shape},
+		{"two devices", func(c *resourcev1.ResourceClaim) { alt(c)[1].Count = 2 }, shape},
+		{"all devices", func(c *resourcev1.ResourceClaim) {
+			alt(c)[0].AllocationMode = resourcev1.DeviceAllocationModeAll
+			alt(c)[0].Count = 0
+		}, shape},
+		{"any on a class that is not a pool", func(c *resourcev1.ResourceClaim) { alt(c)[1].DeviceClassName = "other.example.com" },
+			"must request one of the pools " + testDeviceClass + ", " + testPoolB + ", the same one in every alternative"},
+		{"alternatives on two pools", func(c *resourcev1.ResourceClaim) { alt(c)[1].DeviceClassName = testPoolB },
+			"the same one in every alternative"},
+		{"second selector", func(c *resourcev1.ResourceClaim) {
+			alt(c)[0].Selectors = append(alt(c)[0].Selectors, resourcev1.DeviceSelector{CEL: &resourcev1.CELDeviceSelector{Expression: "true"}})
+		}, "exactly one CEL selector in its exact request or in each alternative"},
+		{"no selector", func(c *resourcev1.ResourceClaim) { alt(c)[1].Selectors = nil }, "exactly one CEL selector"},
+		{"toleration", func(c *resourcev1.ResourceClaim) {
+			alt(c)[1].Tolerations = []resourcev1.DeviceToleration{{Key: "example.com/dedicated", Operator: resourcev1.DeviceTolerationOpExists}}
+		}, "must have no configuration, constraints, tolerations"},
+		{"capacity", func(c *resourcev1.ResourceClaim) {
+			alt(c)[0].Capacity = &resourcev1.CapacityRequirements{Requests: map[resourcev1.QualifiedName]resource.Quantity{"memory": resource.MustParse("1Gi")}}
+		}, "capacity request"},
+		{"constraint", func(c *resourcev1.ResourceClaim) {
+			c.Spec.Devices.Constraints = []resourcev1.DeviceConstraint{{
+				Requests: []string{RequestName}, MatchAttribute: ptr.To(resourcev1.FullyQualifiedName(testDriver + "/model")),
+			}}
+		}, "must have no configuration, constraints"},
+		{"request not named gpu", func(c *resourcev1.ResourceClaim) { c.Spec.Devices.Requests[0].Name = "other" }, "named gpu"},
+		{"no owner", func(c *resourcev1.ResourceClaim) { c.OwnerReferences = nil }, "exactly one owner reference"},
+	}
+	for _, tc := range cases {
+		t.Run("packed "+tc.name, func(t *testing.T) {
+			c := packedClaim(t, on, testDeviceClass, testDriver)
+			tc.mutate(c)
+			wantDenied(t, tc.name, controller.Create(testCtx(t), c, client.DryRunAll), tc.want)
+		})
+	}
+}
+
 // statusPatch applies a JSON patch to the claim's status as c, guarded by the
 // claim's resourceVersion.
 func statusPatch(ctx context.Context, c client.Client, claim *resourcev1.ResourceClaim, opts []client.SubResourcePatchOption, ops ...jsonPatchOp) error {
@@ -981,7 +1064,7 @@ func TestPolicyControllerClaimStatus(t *testing.T) {
 
 	// The claim is unlabelled, so it stays out of the controller's cache; the
 	// policy does not look at the label for status writes.
-	claim := buildClaim(ga, testDeviceClass, testDriver)
+	claim := buildClaim(ga, testDeviceClass, testDriver, nil)
 	claim.Labels = nil
 	if err := controllerutil.SetControllerReference(ga, claim, testScheme); err != nil {
 		t.Fatal(err)
@@ -1034,7 +1117,7 @@ func TestPolicyControllerClaimStatus(t *testing.T) {
 	} {
 		t.Run("status of a claim with "+name, func(t *testing.T) {
 			g := fakeAssignment(t, on)
-			c := buildClaim(g, testDeviceClass, testDriver)
+			c := buildClaim(g, testDeviceClass, testDriver, nil)
 			c.Labels = nil
 			owner(c, g)
 			if err := k8sClient.Create(testCtx(t), c); err != nil {
@@ -1119,7 +1202,7 @@ func TestPolicyControllerClaimStatus(t *testing.T) {
 	})
 
 	t.Run("set status.allocation", func(t *testing.T) {
-		unallocated := buildClaim(other, testDeviceClass, testDriver)
+		unallocated := buildClaim(other, testDeviceClass, testDriver, nil)
 		unallocated.Labels = nil
 		if err := controllerutil.SetControllerReference(other, unallocated, testScheme); err != nil {
 			t.Fatal(err)
@@ -1198,7 +1281,7 @@ func TestPolicyControllerReleaseOutsideOptIn(t *testing.T) {
 	controller := clientAs(t, controllerIdentity)
 	off := policyNamespace(t, false, nil)
 	ga := fakeAssignment(t, off)
-	claim := buildClaim(ga, testDeviceClass, testDriver)
+	claim := buildClaim(ga, testDeviceClass, testDriver, nil)
 	claim.Labels = nil
 	if err := controllerutil.SetControllerReference(ga, claim, testScheme); err != nil {
 		t.Fatal(err)

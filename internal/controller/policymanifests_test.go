@@ -67,6 +67,17 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 	if len(pools) == 0 {
 		t.Fatalf("no --pools in the Deployment's args %v", dep.Spec.Template.Spec.Containers[0].Args)
 	}
+	checkArgPositions(t, dep.Spec.Template.Spec.Containers[0].Args)
+	// --packing: a valid mode, the default; the claim shapes of both modes
+	// are what controller-restrictions-claims admits.
+	cfg := Config{Pools: pools, AllocationPodImage: "x", OptInLabel: "x", MaxDuration: 1, Packing: args["packing"]}
+	if args["packing"] == "" {
+		t.Error("no --packing in the Deployment's args")
+	} else if err := cfg.Validate(); err != nil {
+		t.Errorf("the Deployment's --packing=%s: %v", args["packing"], err)
+	} else if args["packing"] != PackingLeastRemaining {
+		t.Errorf("the Deployment's --packing=%s, want the default %s", args["packing"], PackingLeastRemaining)
+	}
 	if !slices.Equal(pools, testPools) {
 		t.Errorf("the Deployment offers pools %v, the suite's controller %v", pools, testPools)
 	}
@@ -156,6 +167,20 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		t.Fatal("no parameter ConfigMap in deploy/base/policies")
 	}
 	checkSizesPublisherTarget(t, base, dep, args["policy-params"], params)
+}
+
+// argPositions are the args the example overlay patches by index.
+var argPositions = map[string]int{"--pools=": 3, "--packing=": 10}
+
+// checkArgPositions checks that the args the example overlay patches by
+// index are where it expects them.
+func checkArgPositions(t *testing.T, args []string) {
+	t.Helper()
+	for prefix, i := range argPositions {
+		if i >= len(args) || !strings.HasPrefix(args[i], prefix) {
+			t.Errorf("args[%d] must start with %s (deploy/overlays/example patches it by index), args are %v", i, prefix, args)
+		}
+	}
 }
 
 // checkSizesPublisherTarget checks that the controller publishes the sizes

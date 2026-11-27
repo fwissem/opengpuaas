@@ -198,7 +198,7 @@ func TestClaimMismatch(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
 		Spec:       v1alpha1.GPUAssignmentSpec{Memory: resource.MustParse("20Gi")},
 	}
-	want := buildClaim(ga, "gpu.example.com", "gpu.example.com")
+	want := buildClaim(ga, "gpu.example.com", "gpu.example.com", nil)
 	tests := []struct {
 		name     string
 		mutate   func(*resourcev1.ResourceClaim)
@@ -247,11 +247,171 @@ func TestClaimMismatch(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			have := want.DeepCopy()
 			tt.mutate(have)
-			diff := claimMismatch(have, want)
+			diff := claimMismatch(have, want, "gpu.example.com", "uuid")
 			if (diff != "") != tt.mismatch {
 				t.Errorf("claimMismatch = %q, want mismatch %v", diff, tt.mismatch)
 			}
 		})
+	}
+}
+
+// TestClaimShapes checks the two shapes buildClaim builds: one exact request
+// without a preferred card (--packing=none, or no card to prefer), and the
+// alternatives preferred then any with one.
+func TestClaimShapes(t *testing.T) {
+	ga := &v1alpha1.GPUAssignment{
+		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
+		Spec:       v1alpha1.GPUAssignmentSpec{Memory: resource.MustParse("20Gi")},
+	}
+	const size = `device.capacity["gpu.example.com"].memory == quantity("20Gi")`
+
+	exact := buildClaim(ga, "pool.example.com", "gpu.example.com", nil)
+	if len(exact.Annotations) != 0 {
+		t.Errorf("exact claim annotations = %v, want none", exact.Annotations)
+	}
+	r := exact.Spec.Devices.Requests
+	if len(r) != 1 || r[0].Name != RequestName || r[0].Exactly == nil || len(r[0].FirstAvailable) != 0 ||
+		r[0].Exactly.DeviceClassName != "pool.example.com" || r[0].Exactly.Count != 1 ||
+		len(r[0].Exactly.Selectors) != 1 || r[0].Exactly.Selectors[0].CEL.Expression != size {
+		t.Errorf("exact claim requests = %+v", r)
+	}
+
+	for _, tt := range []struct {
+		name string
+		pref cardPreference
+		card string
+	}{
+		{"string attribute", cardPreference{Attribute: "uuid", Value: "GPU-1"}, `device.attributes["gpu.example.com"].uuid == "GPU-1"`},
+		{"integer attribute", cardPreference{Attribute: "index", Value: "3", Int: true}, `device.attributes["gpu.example.com"].index == 3`},
+		{"qualified attribute", cardPreference{Attribute: "example.com/parent", Value: "x\"y"}, `device.attributes["example.com"].parent == "x\"y"`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			packed := buildClaim(ga, "pool.example.com", "gpu.example.com", &tt.pref)
+			if got := packed.Annotations[AnnotationPreferredCard]; got != tt.pref.Value {
+				t.Errorf("annotation %s = %q, want %q", AnnotationPreferredCard, got, tt.pref.Value)
+			}
+			r := packed.Spec.Devices.Requests
+			if len(r) != 1 || r[0].Name != RequestName || r[0].Exactly != nil || len(r[0].FirstAvailable) != 2 {
+				t.Fatalf("packed claim requests = %+v, want one request with two alternatives", r)
+			}
+			for i, want := range []struct{ name, cel string }{
+				{SubRequestPreferred, tt.card + " && " + size},
+				{SubRequestAny, size},
+			} {
+				s := r[0].FirstAvailable[i]
+				if s.Name != want.name || s.DeviceClassName != "pool.example.com" ||
+					s.AllocationMode != resourcev1.DeviceAllocationModeExactCount || s.Count != 1 ||
+					len(s.Selectors) != 1 || s.Selectors[0].CEL == nil || s.Selectors[0].CEL.Expression != want.cel {
+					t.Errorf("alternative %d = %+v, want %s with selector %s", i, s, want.name, want.cel)
+				}
+			}
+		})
+	}
+}
+
+// TestClaimMismatchPacked checks that a claim with the alternatives the
+// controller builds matches, whatever card it prefers, and that anything
+// else does not.
+func TestClaimMismatchPacked(t *testing.T) {
+	ga := &v1alpha1.GPUAssignment{
+		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
+		Spec:       v1alpha1.GPUAssignmentSpec{Memory: resource.MustParse("20Gi")},
+	}
+	const driver, attr = "gpu.example.com", "uuid"
+	want := buildClaim(ga, "pool.example.com", driver, nil)
+	packed := buildClaim(ga, "pool.example.com", driver, &cardPreference{Attribute: attr, Value: "GPU-1"})
+	intPacked := buildClaim(ga, "pool.example.com", driver, &cardPreference{Attribute: attr, Value: "7", Int: true})
+	alt := func(c *resourcev1.ResourceClaim) []resourcev1.DeviceSubRequest {
+		return c.Spec.Devices.Requests[0].FirstAvailable
+	}
+	tests := []struct {
+		name     string
+		base     *resourcev1.ResourceClaim
+		mutate   func(*resourcev1.ResourceClaim)
+		mismatch bool
+	}{
+		{"as built", packed, func(*resourcev1.ResourceClaim) {}, false},
+		{"integer card as built", intPacked, func(*resourcev1.ResourceClaim) {}, false},
+		{"integer card written as a string", intPacked, func(c *resourcev1.ResourceClaim) {
+			alt(c)[0].Selectors[0].CEL.Expression = preferredSelector(driver, &cardPreference{Attribute: attr, Value: "7"}, CELSelector(driver, ga.Spec.Memory))
+		}, false},
+		{"another card than the annotation", packed, func(c *resourcev1.ResourceClaim) { c.Annotations[AnnotationPreferredCard] = "GPU-2" }, true},
+		{"no annotation", packed, func(c *resourcev1.ResourceClaim) { c.Annotations = nil }, true},
+		{"third alternative", packed, func(c *resourcev1.ResourceClaim) {
+			r := &c.Spec.Devices.Requests[0]
+			r.FirstAvailable = append(r.FirstAvailable, *r.FirstAvailable[1].DeepCopy())
+			r.FirstAvailable[2].Name = "more"
+		}, true},
+		{"one alternative", packed, func(c *resourcev1.ResourceClaim) {
+			r := &c.Spec.Devices.Requests[0]
+			r.FirstAvailable = r.FirstAvailable[:1]
+		}, true},
+		{"wrong alternative name", packed, func(c *resourcev1.ResourceClaim) { alt(c)[1].Name = "other" }, true},
+		{"alternatives swapped", packed, func(c *resourcev1.ResourceClaim) {
+			a := alt(c)
+			a[0], a[1] = a[1], a[0]
+		}, true},
+		{"any on another class", packed, func(c *resourcev1.ResourceClaim) { alt(c)[1].DeviceClassName = "other.example.com" }, true},
+		{"preferred on another class", packed, func(c *resourcev1.ResourceClaim) { alt(c)[0].DeviceClassName = "other.example.com" }, true},
+		{"any selects everything", packed, func(c *resourcev1.ResourceClaim) { alt(c)[1].Selectors[0].CEL.Expression = "true" }, true},
+		{"preferred without the size", packed, func(c *resourcev1.ResourceClaim) {
+			alt(c)[0].Selectors[0].CEL.Expression = CardSelector(driver, attr, "GPU-1", false)
+		}, true},
+		{"second selector", packed, func(c *resourcev1.ResourceClaim) {
+			alt(c)[1].Selectors = append(alt(c)[1].Selectors, resourcev1.DeviceSelector{CEL: &resourcev1.CELDeviceSelector{Expression: "true"}})
+		}, true},
+		{"two devices", packed, func(c *resourcev1.ResourceClaim) { alt(c)[0].Count = 2 }, true},
+		{"toleration", packed, func(c *resourcev1.ResourceClaim) {
+			alt(c)[1].Tolerations = []resourcev1.DeviceToleration{{Key: "k", Operator: resourcev1.DeviceTolerationOpExists}}
+		}, true},
+		{"capacity", packed, func(c *resourcev1.ResourceClaim) { alt(c)[0].Capacity = &resourcev1.CapacityRequirements{} }, true},
+		{"exact request as well", packed, func(c *resourcev1.ResourceClaim) {
+			c.Spec.Devices.Requests[0].Exactly = want.Spec.Devices.Requests[0].Exactly.DeepCopy()
+		}, true},
+		{"constraint", packed, func(c *resourcev1.ResourceClaim) {
+			c.Spec.Devices.Constraints = []resourcev1.DeviceConstraint{{Requests: []string{RequestName}}}
+		}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			have := tt.base.DeepCopy()
+			tt.mutate(have)
+			diff := claimMismatch(have, want, driver, attr)
+			if (diff != "") != tt.mismatch {
+				t.Errorf("claimMismatch = %q, want mismatch %v", diff, tt.mismatch)
+			}
+		})
+	}
+}
+
+func TestUsedFallback(t *testing.T) {
+	for req, want := range map[string][2]bool{
+		RequestName:                             {false, false},
+		RequestName + "/" + SubRequestPreferred: {false, true},
+		RequestName + "/" + SubRequestAny:       {true, true},
+	} {
+		fallback, packed := usedFallback(resourcev1.DeviceRequestAllocationResult{Request: req})
+		if fallback != want[0] || packed != want[1] {
+			t.Errorf("usedFallback(%s) = %v, %v, want %v, %v", req, fallback, packed, want[0], want[1])
+		}
+	}
+}
+
+func TestPackingSetting(t *testing.T) {
+	base := Config{Pools: []string{"p.example.com"}, AllocationPodImage: "img", OptInLabel: "l", MaxDuration: time.Hour}
+	c := base
+	if err := c.Validate(); err != nil || c.Packing != PackingLeastRemaining {
+		t.Errorf("default packing: %q, %v; want %s", c.Packing, err, PackingLeastRemaining)
+	}
+	c = base
+	c.Packing = PackingNone
+	if err := c.Validate(); err != nil || c.Packing != PackingNone {
+		t.Errorf("packing none: %q, %v", c.Packing, err)
+	}
+	c = base
+	c.Packing = "most-remaining"
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "packing") {
+		t.Errorf("unknown packing: %v, want an error", err)
 	}
 }
 

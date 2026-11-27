@@ -251,17 +251,82 @@ func allocate(t *testing.T, ga *v1alpha1.GPUAssignment, pod *corev1.Pod) {
 	allocateDevice(t, ga, pod, testDriver, testSlicePool, "gpu-0-partition-0")
 }
 
-// allocateDevice allocates the given device of a driver's pool.
+// allocateDevice allocates the given device of a driver's pool. For a claim
+// with alternatives it names the alternative the scheduler would use:
+// preferred when the device is on the claim's preferred card, else any.
 func allocateDevice(t *testing.T, ga *v1alpha1.GPUAssignment, pod *corev1.Pod, driver, pool, device string) {
 	t.Helper()
+	allocateThrough(t, ga, pod, driver, pool, device, "")
+}
+
+// allocateThrough allocates the device through the named alternative ("" to
+// let allocateDevice's rule decide).
+func allocateThrough(t *testing.T, ga *v1alpha1.GPUAssignment, pod *corev1.Pod, driver, pool, device, alternative string) {
+	t.Helper()
+	card := deviceCard(t, driver, pool, device)
 	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
+		request := RequestName
+		if len(c.Spec.Devices.Requests) == 1 && len(c.Spec.Devices.Requests[0].FirstAvailable) > 0 {
+			sub := alternative
+			if sub == "" {
+				sub = SubRequestAny
+				if card != "" && card == c.Annotations[AnnotationPreferredCard] {
+					sub = SubRequestPreferred
+				}
+			}
+			request += "/" + sub
+		}
 		c.Status.Allocation = &resourcev1.AllocationResult{Devices: resourcev1.DeviceAllocationResult{
 			Results: []resourcev1.DeviceRequestAllocationResult{{
-				Request: RequestName, Driver: driver, Pool: pool, Device: device,
+				Request: request, Driver: driver, Pool: pool, Device: device,
 			}},
 		}}
 		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry(pod.Name, pod.UID))
 	})
+}
+
+// wantPackedClaim checks that the claim has the packed shape: one request
+// gpu with the alternatives preferred (the card attribute is card, and the
+// size) then any (the size), of the class, and the card in the annotation.
+func wantPackedClaim(t *testing.T, claim *resourcev1.ResourceClaim, class, driver, size, card string) {
+	t.Helper()
+	sizeCEL := `device.capacity["` + driver + `"].memory == quantity("` + size + `")`
+	cardCEL := `device.attributes["` + driver + `"].` + testCardAttribute + ` == "` + card + `"`
+	reqs := claim.Spec.Devices.Requests
+	if len(reqs) != 1 || reqs[0].Name != RequestName || reqs[0].Exactly != nil || len(reqs[0].FirstAvailable) != 2 {
+		t.Fatalf("claim requests = %+v, want one request %q with two alternatives", reqs, RequestName)
+	}
+	for i, want := range []struct{ name, cel string }{
+		{SubRequestPreferred, cardCEL + " && " + sizeCEL},
+		{SubRequestAny, sizeCEL},
+	} {
+		s := reqs[0].FirstAvailable[i]
+		if s.Name != want.name || s.DeviceClassName != class || s.AllocationMode != resourcev1.DeviceAllocationModeExactCount || s.Count != 1 {
+			t.Errorf("alternative %d = %+v, want %s of class %s for one device", i, s, want.name, class)
+		}
+		if len(s.Selectors) != 1 || s.Selectors[0].CEL == nil || s.Selectors[0].CEL.Expression != want.cel {
+			t.Errorf("alternative %s selectors = %+v, want %s", s.Name, s.Selectors, want.cel)
+		}
+	}
+	if got := claim.Annotations[AnnotationPreferredCard]; got != card {
+		t.Errorf("annotation %s = %q, want %q", AnnotationPreferredCard, got, card)
+	}
+}
+
+// deviceCard returns the card attribute of a device as the slices list it,
+// or "" when no slice lists it.
+func deviceCard(t *testing.T, driver, pool, device string) string {
+	t.Helper()
+	var list resourcev1.ResourceSliceList
+	if err := k8sClient.List(testCtx(t), &list); err != nil {
+		t.Fatalf("list slices: %v", err)
+	}
+	dev := findDevice(list.Items, driver, pool, device)
+	if dev == nil {
+		return ""
+	}
+	card, _ := attributeString(dev.Attributes, driver, testCardAttribute)
+	return card
 }
 
 // reserve takes an assignment from creation to Reserved, playing the
@@ -390,18 +455,8 @@ func TestAssignmentPendingToReserved(t *testing.T) {
 	if claim.Labels[LabelPartOf] != PartOfValue || claim.Labels[LabelAssignment] != ga.Name {
 		t.Errorf("claim labels = %v", claim.Labels)
 	}
-	reqs := claim.Spec.Devices.Requests
-	if len(reqs) != 1 || reqs[0].Name != RequestName || reqs[0].Exactly == nil {
-		t.Fatalf("claim requests = %+v, want one exact request %q", reqs, RequestName)
-	}
-	ex := reqs[0].Exactly
-	if ex.DeviceClassName != testDeviceClass || ex.AllocationMode != resourcev1.DeviceAllocationModeExactCount || ex.Count != 1 {
-		t.Errorf("claim request = %+v", ex)
-	}
-	wantCEL := `device.capacity["` + testDriver + `"].memory == quantity("20Gi")`
-	if len(ex.Selectors) != 1 || ex.Selectors[0].CEL == nil || ex.Selectors[0].CEL.Expression != wantCEL {
-		t.Errorf("claim selectors = %+v, want %s", ex.Selectors, wantCEL)
-	}
+	// Packing is on (the default): pool a's only card is preferred.
+	wantPackedClaim(t, claim, testDeviceClass, testDriver, "20Gi", testCardA)
 
 	pod := waitForPod(t, ga)
 	if !metav1.IsControlledBy(pod, pending) {
@@ -633,6 +688,7 @@ func TestAssignmentRejectsUnknownPool(t *testing.T) {
 // class with a selector on pool b's driver, and is reserved with the model and
 // card of pool b's device.
 func TestAssignmentSecondPool(t *testing.T) {
+	requirePoolBFree(t)
 	ns := newNamespace(t, true)
 	ga := createAssignment(t, ns, "pool-b", time.Hour, func(g *v1alpha1.GPUAssignment) {
 		g.Spec.Pool = testPoolB
@@ -645,12 +701,8 @@ func TestAssignmentSecondPool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get claim: %v", err)
 	}
-	ex := claim.Spec.Devices.Requests[0].Exactly
-	wantCEL := `device.capacity["` + testDriverB + `"].memory == quantity("40Gi")`
-	if ex == nil || ex.DeviceClassName != testPoolB || len(ex.Selectors) != 1 || ex.Selectors[0].CEL == nil ||
-		ex.Selectors[0].CEL.Expression != wantCEL {
-		t.Fatalf("claim request = %+v, want class %s and selector %s", ex, testPoolB, wantCEL)
-	}
+	// Both cards of pool b are unused: the tie goes to card 0 by its ID.
+	wantPackedClaim(t, claim, testPoolB, testDriverB, "40Gi", testCardB)
 
 	pod := waitForPod(t, ga)
 	allocateDevice(t, ga, pod, testDriverB, testSlicePool, "gpu-0-partition-1")
@@ -875,7 +927,7 @@ func waitForConflict(t *testing.T, ga *v1alpha1.GPUAssignment, contains string) 
 // different selector is neither allocated nor reserved.
 func TestAssignmentClaimSpecMismatch(t *testing.T) {
 	ga, optIn := admitLater(t, "mismatch")
-	claim := buildClaim(ga, testDeviceClass, testDriver)
+	claim := buildClaim(ga, testDeviceClass, testDriver, nil)
 	claim.Spec.Devices.Requests[0].Exactly.Selectors[0].CEL.Expression = "true"
 	if err := controllerutil.SetControllerReference(ga, claim, k8sClient.Scheme()); err != nil {
 		t.Fatal(err)
@@ -906,7 +958,7 @@ func TestAssignmentClaimSpecMismatch(t *testing.T) {
 // instead of retrying the create.
 func TestAssignmentForeignClaim(t *testing.T) {
 	ga, optIn := admitLater(t, "foreign")
-	claim := buildClaim(ga, testDeviceClass, testDriver)
+	claim := buildClaim(ga, testDeviceClass, testDriver, nil)
 	claim.Labels = nil
 	if err := k8sClient.Create(testCtx(t), claim); err != nil {
 		t.Fatalf("create claim: %v", err)
@@ -1077,7 +1129,7 @@ func TestReservePatchRejectsStaleClaim(t *testing.T) {
 	ctx := testCtx(t)
 	ns := newNamespace(t, false)
 	ga := &v1alpha1.GPUAssignment{ObjectMeta: metav1.ObjectMeta{Name: "patch", Namespace: ns, UID: "11111111-2222-3333-4444-555555555555"}}
-	claim := buildClaim(ga, testDeviceClass, testDriver)
+	claim := buildClaim(ga, testDeviceClass, testDriver, nil)
 	if err := k8sClient.Create(ctx, claim); err != nil {
 		t.Fatalf("create claim: %v", err)
 	}
