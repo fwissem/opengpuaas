@@ -1,8 +1,20 @@
+# A pool is a DeviceClass that selects exactly one product name (the "model"
+# attribute) of one driver. Add a pool by adding a driver instance with its own
+# DRIVER_NAME and GPU_MODEL plus a DeviceClass like these.
 apiVersion: resource.k8s.io/v1
 kind: DeviceClass
 metadata:
-  name: gpu.example.com
+  name: gpu-a.example.com
 spec:
   selectors:
     - cel:
-        expression: 'device.driver == "gpu.example.com"'
+        expression: 'device.driver == "gpu-a.example.com" && device.attributes["gpu-a.example.com"].model == "SIM-A-80GB"'
+---
+apiVersion: resource.k8s.io/v1
+kind: DeviceClass
+metadata:
+  name: gpu-b.example.com
+spec:
+  selectors:
+    - cel:
+        expression: 'device.driver == "gpu-b.example.com" && device.attributes["gpu-b.example.com"].model == "SIM-B-80GB"'

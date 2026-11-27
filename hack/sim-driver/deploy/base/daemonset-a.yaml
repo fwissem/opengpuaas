@@ -1,13 +1,21 @@
+# Pool A driver instance: driver gpu-a.example.com, model SIM-A-80GB.
+# Pool B (daemonset-b.yaml) is identical apart from the names marked "pool". Both
+# use the same image; the kubelet plugin directory, registration socket, CDI
+# spec kind and checkpoint file are all derived from DRIVER_NAME, so the two
+# instances coexist on a node. Health and metrics ports are pod ports (no
+# hostNetwork), so they do not collide either.
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
-  name: dra-example-driver-kubeletplugin
+  name: dra-sim-driver-a
   labels:
     app.kubernetes.io/component: kubeletplugin
+    dra-gpu-portal/pool: a
 spec:
   selector:
     matchLabels:
       app.kubernetes.io/component: kubeletplugin
+      dra-gpu-portal/pool: a
   updateStrategy:
     type: RollingUpdate
     rollingUpdate:
@@ -17,6 +25,7 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/component: kubeletplugin
+        dra-gpu-portal/pool: a
     spec:
       serviceAccountName: dra-example-driver
       terminationGracePeriodSeconds: 15
@@ -44,8 +53,8 @@ spec:
               containerPort: 8080
               protocol: TCP
           env:
-            - name: DRIVER_NAME
-              value: gpu.example.com
+            - name: DRIVER_NAME # pool
+              value: gpu-a.example.com
             - name: DEVICE_PROFILE
               value: gpu
             - name: CDI_ROOT
@@ -75,13 +84,23 @@ spec:
             - name: NUM_DEVICES
               valueFrom:
                 configMapKeyRef:
-                  name: sim-driver-config
+                  name: sim-driver-a-config # pool
                   key: NUM_DEVICES
             - name: GPU_PARTITIONS
               valueFrom:
                 configMapKeyRef:
-                  name: sim-driver-config
+                  name: sim-driver-a-config # pool
                   key: GPU_PARTITIONS
+            - name: GPU_MODEL
+              valueFrom:
+                configMapKeyRef:
+                  name: sim-driver-a-config # pool
+                  key: GPU_MODEL
+            - name: GPU_MEMORY
+              valueFrom:
+                configMapKeyRef:
+                  name: sim-driver-a-config # pool
+                  key: GPU_MEMORY
             - name: GPU_DEVICE_STATUS
               value: "true"
             - name: HEALTHCHECK_PORT

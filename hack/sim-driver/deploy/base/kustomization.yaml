@@ -16,6 +16,7 @@ resources:
   - rolebinding.yaml
   - scc-privileged-binding.yaml
   - configmap.yaml
-  - daemonset.yaml
+  - daemonset-a.yaml
+  - daemonset-b.yaml
   - service.yaml
   - deviceclass.yaml

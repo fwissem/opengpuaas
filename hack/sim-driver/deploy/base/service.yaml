@@ -1,12 +1,31 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: dra-example-driver-kubeletplugin-metrics
+  name: dra-sim-driver-a-metrics
   labels:
     app.kubernetes.io/component: kubeletplugin
+    dra-gpu-portal/pool: a
 spec:
   selector:
     app.kubernetes.io/component: kubeletplugin
+    dra-gpu-portal/pool: a
+  ports:
+    - name: metrics
+      protocol: TCP
+      port: 8080
+      targetPort: metrics
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dra-sim-driver-b-metrics
+  labels:
+    app.kubernetes.io/component: kubeletplugin
+    dra-gpu-portal/pool: b
+spec:
+  selector:
+    app.kubernetes.io/component: kubeletplugin
+    dra-gpu-portal/pool: b
   ports:
     - name: metrics
       protocol: TCP
