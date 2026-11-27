@@ -59,7 +59,7 @@ No database. State lives on the `GPUAssignment` objects. A lasting history comes
 | ServiceAccount | Rights |
 |---|---|
 | Portal | Read ResourceSlices, DeviceClasses, namespaces, quotas. Create SubjectAccessReviews. Create, update and delete `GPUAssignment` objects in opted-in namespaces. Nothing on claims or pods. |
-| Controller | Everything on `GPUAssignment` status. Write ResourceClaims, holders and GPU ResourceQuotas, and delete pods that use an expired claim, in opted-in namespaces only. |
+| Controller | Everything on `GPUAssignment` status. Write ResourceClaims and their status (the reservation), the short-lived allocation pods and GPU ResourceQuotas, and delete pods that use an expired claim, in opted-in namespaces only. |
 
 Trade-off: when the portal acts, the API audit log shows its ServiceAccount as author. The requester is recorded in the `GPUAssignment` spec and in the action log.
 
@@ -73,15 +73,15 @@ Trade-off: when the portal acts, the API audit log shows its ServiceAccount as a
 
 **User story (decided 27 Nov).** The client claims a slice, for example 10 GB, then adds the claim name to their own pod manifests. The application never deploys the client's workloads, with one exception: the notebook example below.
 
-**Reservation (decided: holder pod).** In DRA a claim is allocated when the first pod that uses it is scheduled, not when it is created, and it is released again when no pod uses it any more. To make "claimed" mean "held", the controller starts a minimal holder pod that references the claim.
+**Reservation (decided 27 Nov 2026: the `GPUAssignment` holds the claim; no holder pod).** In DRA a claim is allocated when the first pod that uses it is scheduled, not when it is created, and it is released again when `status.reservedFor` becomes empty. Phase 0 (check 12) showed that a non-pod entry in `status.reservedFor` keeps the claim allocated with no pod at all, so the assignment itself is the consumer:
 
-- The holder runs a sleep process on a UBI micro image. It uses a few MB of RAM and no GPU memory.
-- A claim can be shared by several pods, so the client's pod and the holder use the same slice side by side.
-- Decided: the holder stays for the whole life of the assignment. Otherwise the slice would return to the pool whenever the client's last pod stops, and another namespace could take it.
-- The holder is a one-replica Deployment owned by the `GPUAssignment`: it comes back after a node restart and is removed with the assignment.
-- Users cannot delete or modify the holder, and cannot create GPU claims themselves (section 9). A claim made outside a `GPUAssignment` would have no expiry.
+- The controller creates the claim and a short-lived allocation pod in the namespace (a sleep on UBI micro, a few MB, requests set, deleted within seconds). As soon as the scheduler has allocated the claim, the controller adds a `reservedFor` entry for the `GPUAssignment` and deletes the pod. The API refuses the entry before allocation, which is why the pod is needed once.
+- The claim then stays allocated for the life of the assignment. Client pods reference it by name and come and go; the slice never returns to the pool between them.
+- On release or expiry the controller stops the pods using the claim, removes its own entry, clears `status.allocation` (the resourceclaim controller does not do it for non-pod entries) and deletes the claim.
+- No long-lived pod in the user's namespace: nothing counts against the namespace's CPU and memory quota, and there is no holder for a user to delete. The write-protection policy still covers the transient allocation pod.
+- Users cannot create GPU claims or templates themselves (section 9). A claim made outside a `GPUAssignment` would have no expiry.
 - Consequence to know: two client pods referencing the same claim share the same slice.
-- If a claim can stay reserved by the `GPUAssignment` itself, without a pod (phase 0, check 12), holders are dropped.
+- Fallback: if a future Kubernetes release changes how non-pod entries are treated, the earlier design with a one-replica holder Deployment owned by the `GPUAssignment` remains valid (check 8 and check 11 verified it).
 
 **Notebook example ("Run notebook").** Each assignment has a button that starts a Jupyter notebook pod wired to the claim, plus a Route to open it, as a working example of the manifest snippet. The image is a Red Hat workbench image. One notebook per assignment, deleted on release. On a development cluster without a GPU the notebook starts but sees no device, so it is tested there only for the flow.
 
@@ -139,11 +139,15 @@ Practices applied: `controller-runtime` for the controller, with leader election
 - Builds run in-cluster (binary build from the local folder), so no Docker is needed on the workstation.
 - Known exception: the simulated driver used on the development cluster is an upstream Kubernetes project, not a Red Hat image. It is rebuilt from source on UBI and is for development only. On a GPU cluster the NVIDIA driver comes through the certified operator.
 
+**Packaging (decided 27 Nov 2026): an OLM operator.** The controller and the portal ship as an Operator Lifecycle Manager bundle: a ClusterServiceVersion that carries the CRD, the RBAC, both Deployments and the admission policies, published in a file-based catalog image. This is the standard way operators are installed, upgraded and mirrored on OpenShift (`oc-mirror` handles catalogs on disconnected sites), and OLM manages the RBAC and ServiceAccounts rather than a hand-applied manifest. The Kustomize base stays as the source the bundle is generated from and as the development install. Details to settle in the first packaging slice: OLM version (the classic Subscription path or the newer ClusterExtension path, both present on OpenShift 5.0), the operator's configuration surface (a cluster-scoped configuration resource versus a ConfigMap), and how the catalog image is built and pinned.
+
 ## 9. Security baseline
 
 Runs under the default restricted SCC: non-root, read-only root filesystem, no added capabilities. TLS inside the cluster with service-serving certificates. NetworkPolicy allowing ingress from the router only. Resource requests and limits set. No secret in the repository.
 
-**Write protection for GPU claims and holders.** A ValidatingAdmissionPolicy, built into Kubernetes and installed with the application, rejects any create, update or delete of a GPU ResourceClaim or a holder Deployment or pod in an opted-in namespace unless it comes from the controller's ServiceAccount (system controllers are exempt). RBAC alone cannot do this: it has no deny rule, and the default `edit` and `admin` roles may already grant these writes. Together with the per-namespace quota, this is what prevents a user from keeping GPUs outside the rules. A second policy rejects a `GPUAssignment` in a namespace that is not opted in, or whose duration or size exceeds the namespace's limits.
+**Write protection for GPU claims and holders.** A ValidatingAdmissionPolicy, built into Kubernetes and installed with the application, rejects any create, update or delete of a GPU ResourceClaim, a GPU ResourceClaimTemplate, or a holder Deployment or pod in an opted-in namespace unless it comes from the controller's ServiceAccount. Exempt, because they must keep working: `system:kube-scheduler` (it adds the claim finalizer with a normal update) and the kube-system ServiceAccounts of the resourceclaim controller, the garbage collector and the namespace controller. Status writes by the scheduler and the DRA driver use the `status` subresource and are not matched. Templates are covered because a template referenced by a pod makes Kubernetes create a claim on the user's behalf (phase 0, check 10). RBAC alone cannot do this: it has no deny rule, and the default `edit` and `admin` roles already grant these writes (check 4). Together with the per-namespace quota, this is what prevents a user from keeping GPUs outside the rules. A second policy rejects a `GPUAssignment` in a namespace that is not opted in, or whose duration or size exceeds the namespace's limits.
+
+**Namespace quotas.** User namespaces carry their own CPU and memory ResourceQuota. Anything the application creates in a user namespace counts against it, and a namespace with a requests quota rejects pods without requests. So the application creates no pod in a user namespace except the optional notebook, which the user starts deliberately and whose requests and limits are a setting that must fit the namespace's quota.
 
 ## 10. Delivery with agents
 
@@ -156,7 +160,7 @@ Fable 5.2 orchestrates: it owns this document, splits the work, reviews every re
 | Auth and access-check logic, assignment and expiry logic, security review | Opus |
 | Architecture, task breakdown, final review, cluster integration | Fable 5.2 |
 
-Milestone 1, the proof of concept: `GPUAssignment` resource and controller (claim, holder, duration, expiry flag); portal with login, namespace list, inventory, assign, release and read-only quota; admission policies and quota.
+Milestone 1, the proof of concept: `GPUAssignment` resource and controller (claim, reservation, duration, expiry flag); portal with login, namespace list, inventory, assign, release and read-only quota; admission policies and quota.
 
 Milestone 2: renewal, deletion 3 days after expiry, admin quota and duration management, history, notebook example, metrics.
 
@@ -164,20 +168,22 @@ An early half-day test on a GPU cluster, with plain manifests and no portal, che
 
 Phases: 0 verify assumptions on the cluster → 1 UI design → 2 skeleton and deployment → 3 auth and namespace filtering → 4 inventory → 5 assign and release → 6 hardening and runbook → 7 run on a GPU cluster with the NVIDIA driver.
 
-## 11. To verify in phase 0
+## 11. Verified in phase 0
+
+Checked on the development cluster (OpenShift 5.0.1, Kubernetes 1.36.5) on 27 Nov 2026 with the simulated driver and the scripts in `hack/phase0/`. One script per check; the number is the check number.
 
 1. `resource.k8s.io` is served on the development cluster, and at which API version. **Verified: `resource.k8s.io/v1`.**
-2. The integrated OAuth server and service-account OAuth clients behave on 5.0 as on 4.x, including the scopes available.
-3. ResourceQuota per device class works for claims.
-4. Whether the default `edit`/`admin` roles already include ResourceClaims (the admission policy covers it either way).
-5. The simulated driver's kubelet plugin runs under OpenShift's security constraints.
-6. The internal image registry is usable on the single node (it may have no storage configured). **Verified: removed on the development cluster, so images come from an external registry.**
-7. Free memory on the node once settled.
-8. A claim shared by the holder and a client pod behaves as expected, and the slice is released when the last consumer goes.
-9. Which Red Hat workbench image to use for the notebook, and whether it fits on a small development node.
-10. A ValidatingAdmissionPolicy can restrict claim and holder writes to the controller's ServiceAccount without blocking the scheduler, the DRA driver or garbage collection.
-11. The holder can reference the claim without the device being attached to its container.
-12. Whether a claim can stay reserved by a non-pod consumer (the `GPUAssignment` itself), which would remove the need for holder pods.
+2. The integrated OAuth server and service-account OAuth clients behave on 5.0 as on 4.x, including the scopes available. **Verified in part.** The OAuth metadata advertises the scopes `user:info`, `user:check-access`, `user:full`, `user:list-projects` and `user:list-scoped-projects`, the `authorization_code` grant and PKCE S256. An htpasswd identity provider works with `oc login`. The oauth-proxy sidecar flow itself is checked with the first portal slice. Proxy image: `registry.redhat.io/openshift4/ose-oauth-proxy-rhel9`, newest tag `v4.17`, still rebuilt monthly.
+3. ResourceQuota per device class works for claims. **Verified.** The quota resource is `<device class>.deviceclass.resource.k8s.io/devices`. With a limit of 2, two one-device claims were admitted and the third was rejected with an exceeded-quota error. The quota is charged when the claim is created, before any allocation.
+4. Whether the default `edit`/`admin` roles already include ResourceClaims. **Verified: they do.** `edit` and `admin` grant create, delete, deletecollection, patch and update on ResourceClaims and ResourceClaimTemplates; `view` grants read. The admission policy is therefore required.
+5. The simulated driver's kubelet plugin runs under OpenShift's security constraints. **Verified with the `privileged` SCC.** The plugin needs hostPath mounts of the kubelet plugin directories and `/var/run/cdi`, like the NVIDIA driver does. CRI-O reads the CDI specs with no configuration change: a consuming pod sees the `GPU_DEVICE_*` environment.
+6. The internal image registry is usable on the single node. **Verified: removed on the development cluster, so images come from an external registry.**
+7. Free memory on the node once settled. **Verified: about 2.4 GiB of unrequested memory** (allocatable 14860Mi, requests 12415Mi) after removing an unused GitOps installation. Every pod this project creates sets requests and limits.
+8. A claim shared by the holder and a client pod behaves as expected, and the slice is released when the last consumer goes. **Verified.** Both pods ran on one partition; `status.reservedFor` listed both. Deleting the client left the claim allocated; deleting the holder, the last consumer, cleared `status.allocation` within seconds.
+9. Which Red Hat workbench image to use for the notebook, and whether it fits on a small development node. **Verified in part.** Image: `registry.redhat.io/rhoai/odh-workbench-jupyter-minimal-cpu-py312-rhel9`, newest published tag `v3.5.4` (a CUDA variant exists for GPU clusters; the digest published in the upstream manifests for 3.6 is not yet in the registry). Size 2.7 GB; pulled and started in 27 seconds on the development node; runs under the restricted SCC as an arbitrary user; about 140Mi of memory idle after a minute, so requests of 256Mi fit. The Jupyter HTTP endpoint did not report ready within three minutes in the scripted check; the notebook feature (milestone 2) will settle the startup arguments and a readiness probe on port 8888.
+10. A ValidatingAdmissionPolicy can restrict claim and holder writes to the controller's ServiceAccount without blocking the scheduler, the DRA driver or garbage collection. **Verified.** A policy on ResourceClaims and ResourceClaimTemplates in opted-in namespaces denied a cluster admin's create and delete, allowed the controller's ServiceAccount, and left scheduling, deallocation and garbage collection working. The exemptions needed are: the controller's ServiceAccount, the group `system:serviceaccounts:kube-system` (resourceclaim controller, garbage collector, namespace controller), and `system:kube-scheduler`, which adds the claim finalizer with a normal update. Status writes go through the `status` subresource and are not matched. **Finding:** a ResourceClaimTemplate referenced by a pod makes the resourceclaim controller create a claim on the user's behalf, so the policy must cover templates as well; with templates covered, a user cannot obtain one.
+11. The holder can reference the claim without the device being attached to its container. **Verified.** A pod that lists the claim in `spec.resourceClaims` without any container `resources.claims` entry reserves the claim and receives no device environment.
+12. Whether a claim can stay reserved by a non-pod consumer (the `GPUAssignment` itself), which would remove the need for holder pods. **Verified: yes.** With a `GPUAssignment` entry in `status.reservedFor`, the claim stayed allocated for two minutes with no pod, a client pod then used the device, and the claim stayed allocated after the client left. Constraints found: the API refuses a `reservedFor` entry before the claim is allocated, so one pod must trigger the first allocation; the resourceclaim controller keeps non-pod entries but clears `status.allocation` only when it removes the last pod entry itself, and the controller must therefore clear the allocation on release (a status patch removing `status.allocation` is accepted); the `delete-protection` finalizer keeps a claim with a remaining entry from being deleted, so the entry is removed before the claim. Holder pods are dropped (section 5).
 
 ## 12. Fit for enterprise environments
 
@@ -252,6 +258,8 @@ The other images (login proxy, holder, notebook) are Red Hat images pulled throu
 
 A matching uninstall removes exactly what was created.
 
+**Install through OLM (decided 27 Nov 2026).** The release path is the operator bundle in a catalog image (section 8): the site mirrors the catalog and the operator image with `oc-mirror`, adds the catalog source, and installs the operator from OperatorHub or with a Subscription manifest. OLM then owns the CRD, RBAC and Deployments and handles upgrades. The two-step Kustomize install above remains for development and for sites that prefer plain manifests; both come from the same base.
+
 **Proof before release**
 
 Each release is installed on the development cluster from a fresh ZIP download, with outbound access cut during build and deployment, and the smoke test must pass. Anything outside the repository's control stays a documented prerequisite: OpenShift 4.21 or later, the GPU Operator in DRA mode, mirrored Red Hat images.
@@ -277,3 +285,8 @@ Each release is installed on the development cluster from a fresh ZIP download, 
 | 27 Nov 2026 | Operator pattern: `GPUAssignment` custom resource and controller; the portal is a front end and requests can also be declarative |
 | 27 Nov 2026 | Delivery in two milestones |
 | 27 Nov 2026 | Images are built and pushed from the developer workstation; CI only builds and tests |
+| 27 Nov 2026 | Phase 0 run on the development cluster; results in section 11 |
+| 27 Nov 2026 | The write-protection policy covers ResourceClaimTemplates as well as ResourceClaims; scheduler and kube-system controllers exempt |
+| 27 Nov 2026 | No application pod in a user namespace except the notebook; its requests are a setting, since namespaces carry CPU and memory quotas |
+| 27 Nov 2026 | Delivered as an OLM operator bundle in a file-based catalog; the Kustomize base remains the source and the development install |
+| 27 Nov 2026 | Holder pods dropped: the `GPUAssignment` holds the claim through a `reservedFor` entry; a short-lived pod triggers the first allocation; the controller clears the allocation on release (phase 0, check 12) |
