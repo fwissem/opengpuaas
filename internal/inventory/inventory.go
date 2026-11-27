@@ -238,7 +238,10 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 		if !ok {
 			continue
 		}
-		key := mem.String()
+		// The same size may be written in several ways (40Gi, 40960Mi or
+		// 42949672960 bytes): keyed by its exact value, it is one size, shown
+		// as its first device writes it.
+		key := sizeKey(mem)
 		s, ok := sizes[key]
 		if !ok {
 			s = &Size{Memory: mem.DeepCopy()}
@@ -266,6 +269,12 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 	}
 	slices.SortFunc(p.Cards, func(a, b Card) int { return cmp.Compare(a.ID, b.ID) })
 	return p, nil
+}
+
+// sizeKey is the exact decimal value of a quantity, whatever its format.
+func sizeKey(q resource.Quantity) string {
+	c := q.DeepCopy()
+	return c.AsDec().String()
 }
 
 // newestSlices returns the slices of the driver that belong to the newest
