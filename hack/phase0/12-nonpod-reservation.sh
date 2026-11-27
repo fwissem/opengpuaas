@@ -116,11 +116,11 @@ else
   fail 12 "could not remove our reservedFor entry"
 fi
 if wait_for 90 claim_not_allocated "$NS" "$CLAIM"; then
-  pass 12 "after removing our entry: status.allocation cleared"
+  fail 12 "after removing our entry: the controller cleared status.allocation (unexpected; the design assumes the controller leaves it)"
 else
-  # Expected from the controller source (see header): it only deallocates when
-  # it removes the last entry itself.
-  fail 12 "after removing our entry: claim still allocated after 90s (controller deallocates only when it removes the last entry itself)"
+  # Verified on 27 Nov 2026 and expected from the controller source (see
+  # header): it only deallocates when it removes the last entry itself.
+  pass 12 "after removing our entry: claim still allocated after 90s, the resourceclaim controller does not deallocate for us"
   # [12-c] the owner of the non-pod entry can deallocate itself
   if capture out "$OC" patch resourceclaim "$CLAIM" -n "$NS" --subresource=status --type=json \
        -p '[{"op":"remove","path":"/status/allocation"}]' \

@@ -95,9 +95,11 @@ object dump.
   update ([12-c] tests that this is accepted) or delete the claim. In addition,
   a claim that still has a non-pod entry keeps its finalizer when it is
   deleted, so the controller must remove its entry before deleting the claim.
-  Expect `FAIL [12] after removing our entry ...` followed by `PASS [12-c]`.
-  That result is a finding about the design, not a broken script.
+  The script asserts this verified behaviour: `PASS [12] after removing our
+  entry ... the resourceclaim controller does not deallocate for us`, then
+  `PASS [12-c]`. A FAIL there means Kubernetes changed behaviour.
 - **Check 12-b:** the API rejects `reservedFor` on a claim that has no
   `status.allocation` ("may not be specified when `allocated` is not set").
-  The first allocation must therefore come from a pod (the holder), or from
-  the portal controller writing the allocation itself.
+  The first allocation must therefore come from a pod (a short-lived
+  allocation pod, per the architecture), or from the portal controller
+  writing the allocation itself.
