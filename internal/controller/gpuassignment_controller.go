@@ -186,7 +186,7 @@ func (r *GPUAssignmentReconciler) waitingAssignmentsInNamespace(ctx context.Cont
 	var reqs []reconcile.Request
 	for _, ga := range list.Items {
 		c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
-		if ga.Status.ClaimName == "" || (c != nil && c.Reason == v1alpha1.ReasonQuotaExceeded) {
+		if ga.Status.ClaimName == "" || (c != nil && (c.Reason == v1alpha1.ReasonQuotaExceeded || c.Reason == v1alpha1.ReasonNoPoolAccess)) {
 			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ga.Namespace, Name: ga.Name}})
 		}
 	}
@@ -606,6 +606,14 @@ func (r *GPUAssignmentReconciler) ensureClaim(ctx context.Context, ga *v1alpha1.
 			return nil, false, retry, err
 		}
 		className := want.Spec.Devices.Requests[0].Exactly.DeviceClassName
+		// Access comes first: a namespace without a quota for the pool is
+		// told so, not that its size is unknown.
+		if ok, err := r.hasPoolAccess(ctx, r.client, ga.Namespace, className); err != nil {
+			return nil, false, 0, err
+		} else if !ok {
+			r.noPoolAccess(ga, className)
+			return nil, false, 0, nil
+		}
 		// The pool's inventory, as the driver publishes it: a size the pool
 		// does not offer is refused, whatever the quota says.
 		pool, err := inventory.Read(ctx, r.client, class, DriverName(class), r.inventoryOptions())
@@ -686,11 +694,45 @@ func quotaResource(className string) corev1.ResourceName {
 	return corev1.ResourceName(className + ".deviceclass.resource.k8s.io/devices")
 }
 
+// hasPoolAccess reports whether the namespace has a quota for the devices of
+// the pool: a ResourceQuota without scopes whose spec or status hard limits
+// name the pool's resource. Access is the quota; no quota, no access.
+func (r *GPUAssignmentReconciler) hasPoolAccess(ctx context.Context, reader client.Reader, namespace, className string) (bool, error) {
+	var quotas corev1.ResourceQuotaList
+	if err := reader.List(ctx, &quotas, client.InNamespace(namespace)); err != nil {
+		return false, fmt.Errorf("list resource quotas of namespace %s: %w", namespace, err)
+	}
+	name := quotaResource(className)
+	for _, q := range quotas.Items {
+		if len(q.Spec.Scopes) > 0 || q.Spec.ScopeSelector != nil {
+			continue
+		}
+		_, inSpec := q.Spec.Hard[name]
+		_, inStatus := q.Status.Hard[name]
+		if inSpec || inStatus {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// noPoolAccess refuses an assignment whose namespace has no quota for its
+// pool. It is a policy refusal an administrator fixes by creating the quota,
+// which the quota watch picks up.
+func (r *GPUAssignmentReconciler) noPoolAccess(ga *v1alpha1.GPUAssignment, pool string) {
+	r.reject(ga, v1alpha1.ReasonNoPoolAccess, fmt.Sprintf(
+		"namespace %s has no GPU quota for pool %s; ask an administrator to grant access by creating a ResourceQuota with %s",
+		ga.Namespace, pool, quotaResource(pool)))
+	ga.Status.Device, ga.Status.Model, ga.Status.Card = "", "", ""
+	ga.Status.Consumers = nil
+}
+
 // exhaustedQuota returns the usage of a quota of the namespace that limits the
 // devices of the class and has none left, or one whose usage is not computed
 // yet, or nil. A used-up quota is preferred to a pending one. Quotas with
-// scopes never charge claims and are skipped. A namespace without such a
-// quota is not limited.
+// scopes never charge claims and are skipped. It does not decide access: a
+// namespace without a quota for the class never gets here (hasPoolAccess),
+// and nil means no quota of the class is used up.
 func (r *GPUAssignmentReconciler) exhaustedQuota(ctx context.Context, reader client.Reader, namespace, className string) (*quotaUsage, error) {
 	var quotas corev1.ResourceQuotaList
 	if err := reader.List(ctx, &quotas, client.InNamespace(namespace)); err != nil {
