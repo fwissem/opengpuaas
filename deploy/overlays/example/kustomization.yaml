@@ -27,7 +27,8 @@ images:
 # controller's allocation pods and claims, or the users' requests:
 #  - gpuassignment-policy reads the ConfigMap dra-gpu-portal-policy-params
 #    (deploy/base/policies/params.yaml): pools (comma-separated), optInLabel, maxDuration,
-#    controllerServiceAccount, portalServiceAccount;
+#    controllerServiceAccount, portalServiceAccount. The controller adds the
+#    keys sizes.<pool> itself (do not patch them);
 #  - the other policies take no parameters (a broken ConfigMap must not block
 #    pod and claim writes cluster-wide); their settings are literal CEL
 #    variables, the first entries of spec.variables, patched by index.
@@ -41,6 +42,15 @@ images:
 #       - op: replace
 #         path: /data/pools
 #         value: gpu-a.example.com,gpu-b.example.com
+#   # variables[0] controllerServiceAccount: the only identity that may
+#   # change the sizes.* keys of the parameters
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: policy-params-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
 #   # variables[0] controllerServiceAccount, [1] pools
 #   - target:
 #       kind: ValidatingAdmissionPolicy

@@ -5,6 +5,14 @@
 # or --max-duration must patch the same value here and there.
 # policy-params-protection lets only whoever may change the policies change
 # this ConfigMap.
+#
+# The keys sizes.<pool> (for example sizes.gpu-b.example.com: 40Gi,80Gi) are
+# written by the controller from the ResourceSlices of each pool in --pools,
+# and removed for pools no longer listed; policy-params-protection lets the
+# controller change those keys and nothing else. Do not set them here or by
+# hand: the controller overwrites them, and a pool without the key is left to
+# the controller's own check. Applying this file again (oc apply) keeps them,
+# since they are not part of it.
 apiVersion: v1
 kind: ConfigMap
 metadata:

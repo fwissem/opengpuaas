@@ -4,7 +4,7 @@
 # says what to fix.
 #
 # Nobody is exempt from the spec rules, the controller included: it never
-# writes the spec. The namespace, duration and pool rules run only
+# writes the spec. The namespace, duration, pool and size rules run only
 # when the spec changes (on CREATE, or an UPDATE that edits the field
 # concerned). An UPDATE that touches only metadata, such as the controller
 # adding or removing its finalizer, is not re-validated against them: an
@@ -86,6 +86,34 @@ spec:
     - name: keepsReleaseFinalizer
       expression: >-
         has(object.metadata.finalizers) && "gaas.dra-gpu-portal.io/release" in object.metadata.finalizers
+    # Rule (f). spec.memory is an int-or-string: string() gives the string
+    # as written, or the integer's digits, which quantity() reads the same.
+    - name: memory
+      expression: 'has(object.spec.memory) ? string(object.spec.memory) : ""'
+    - name: memoryChanged
+      expression: >-
+        variables.isCreate || variables.poolChanged ||
+        variables.memory != (has(oldObject.spec.memory) ? string(oldObject.spec.memory) : "")
+    - name: memoryValid
+      expression: isQuantity(variables.memory)
+    # The sizes the pool offers, which the controller publishes from the
+    # pool's ResourceSlices under the key sizes.<pool>: canonical quantities,
+    # comma-separated, smallest first. No key (or no size in it): not
+    # published, and the controller decides.
+    - name: sizesKey
+      expression: '"sizes." + variables.pool'
+    - name: sizes
+      expression: >-
+        (variables.sizesKey in params.data ? params.data[variables.sizesKey] : "")
+        .split(",").map(s, s.trim()).filter(s, isQuantity(s))
+    # The smallest listed size larger than the request, as a list of at
+    # most one; whatever the order of the list.
+    - name: largerSizes
+      expression: >-
+        variables.sizes.filter(s, variables.memoryValid && quantity(s).isGreaterThan(quantity(variables.memory)))
+    - name: nearestLarger
+      expression: >-
+        variables.largerSizes.filter(s, variables.largerSizes.all(o, !quantity(o).isLessThan(quantity(s))))
   validations:
     # (a) Only opted-in namespaces.
     - expression: "!variables.specChanged || variables.optedIn"
@@ -151,6 +179,21 @@ spec:
         authorizer.group("gaas.dra-gpu-portal.io").resource("gpuassignments").subresource("finalizers")
           .namespace(request.namespace).name(request.name).check("update").allowed()
       message: "the finalizer gaas.dra-gpu-portal.io/release is managed by the GPU portal controller and cannot be removed"
+      reason: Forbidden
+    # (f) Only a size the pool offers, compared as quantities (40960Mi is
+    # 40Gi), when the size or the pool is set or changes. Checked only once
+    # the pool rule (c) passed and when the controller has published the
+    # pool's sizes: without them the request is let through and the
+    # controller refuses an unknown size itself (UnknownSize), so a
+    # controller that has not published yet blocks nobody.
+    - expression: >-
+        !variables.memoryChanged || !(variables.pool in variables.pools) || variables.sizes.size() == 0 ||
+        !variables.memoryValid ||
+        variables.sizes.exists(s, quantity(s).compareTo(quantity(variables.memory)) == 0)
+      message: "spec.memory is not a size the pool offers"
+      messageExpression: >-
+        "pool " + variables.pool + " does not offer " + variables.memory + "; sizes: " + variables.sizes.join(", ") +
+        (variables.nearestLarger.size() > 0 ? " (nearest larger: " + variables.nearestLarger[0] + ")" : "")
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1
