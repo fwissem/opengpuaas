@@ -241,8 +241,8 @@ func reserve(t *testing.T, ga *v1alpha1.GPUAssignment) *v1alpha1.GPUAssignment {
 	waitForPodGone(t, ga)
 	// The resourceclaim controller drops the entry of a pod that is gone.
 	removeEntry(t, ga, pod.UID)
-	return waitForAssignment(t, ga, "phase Reserved", func(g *v1alpha1.GPUAssignment) bool {
-		return g.Status.Phase == v1alpha1.PhaseReserved
+	return waitForAssignment(t, ga, "phase Reserved without consumers", func(g *v1alpha1.GPUAssignment) bool {
+		return g.Status.Phase == v1alpha1.PhaseReserved && len(g.Status.Consumers) == 0
 	})
 }
 
@@ -393,15 +393,16 @@ func TestAssignmentPendingToReserved(t *testing.T) {
 
 	allocate(t, ga, pod)
 	waitForPodGone(t, ga)
-	reserved := waitForAssignment(t, ga, "phase Reserved", func(g *v1alpha1.GPUAssignment) bool {
-		return g.Status.Phase == v1alpha1.PhaseReserved &&
+	// Until the resourceclaim controller drops the deleted pod's entry, the
+	// controller cannot tell it from a user pod of the same name, so it may
+	// list it as a consumer. Play the resourceclaim controller.
+	removeEntry(t, ga, pod.UID)
+	reserved := waitForAssignment(t, ga, "phase Reserved without consumers", func(g *v1alpha1.GPUAssignment) bool {
+		return g.Status.Phase == v1alpha1.PhaseReserved && len(g.Status.Consumers) == 0 &&
 			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved)
 	})
 	if reserved.Status.Device != "gpu-0-partition-0" {
 		t.Errorf("device = %q, want gpu-0-partition-0", reserved.Status.Device)
-	}
-	if len(reserved.Status.Consumers) != 0 {
-		t.Errorf("consumers = %v, want none (the allocation pod is not a consumer)", reserved.Status.Consumers)
 	}
 	if reserved.Status.ObservedGeneration != reserved.Generation {
 		t.Errorf("observedGeneration = %d, want %d", reserved.Status.ObservedGeneration, reserved.Generation)
@@ -567,36 +568,238 @@ func TestAssignmentClaimNameTruncation(t *testing.T) {
 	}
 }
 
-func TestAssignmentUsesDeviceClassDriver(t *testing.T) {
+func TestAssignmentRejectsOtherDeviceClass(t *testing.T) {
 	ns := newNamespace(t, true)
 	ga := createAssignment(t, ns, "other-class", time.Hour, func(g *v1alpha1.GPUAssignment) {
-		g.Spec.DeviceClassName = otherDeviceClass
+		g.Spec.DeviceClassName = "other.example.com"
 	})
-	var claim *resourcev1.ResourceClaim
-	eventually(t, waitTimeout, "claim created", func(ctx context.Context) (bool, string) {
-		c, err := getClaim(ctx, ga)
-		claim = c
-		return err == nil, fmt.Sprint(err)
+	got := waitForAssignment(t, ga, "phase Failed, reason Rejected", func(g *v1alpha1.GPUAssignment) bool {
+		return g.Status.Phase == v1alpha1.PhaseFailed &&
+			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonRejected)
 	})
-	ex := claim.Spec.Devices.Requests[0].Exactly
-	want := fmt.Sprintf(`device.capacity[%q].memory == quantity("20Gi")`, otherDriver)
-	if ex.DeviceClassName != otherDeviceClass || ex.Selectors[0].CEL.Expression != want {
-		t.Errorf("request = class %q selector %q, want class %q selector %q",
-			ex.DeviceClassName, ex.Selectors[0].CEL.Expression, otherDeviceClass, want)
+	want := "device class other.example.com is not offered; only " + testDeviceClass + " is"
+	if msg := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionReserved).Message; msg != want {
+		t.Errorf("rejection message = %q, want %q", msg, want)
+	}
+	assertNoClaim(t, ga)
+}
+
+func TestAssignmentAcceptsConfiguredDeviceClass(t *testing.T) {
+	ns := newNamespace(t, true)
+	ga := createAssignment(t, ns, "same-class", time.Hour, func(g *v1alpha1.GPUAssignment) {
+		g.Spec.DeviceClassName = testDeviceClass
+	})
+	waitForAssignment(t, ga, "phase Pending", func(g *v1alpha1.GPUAssignment) bool {
+		return g.Status.Phase == v1alpha1.PhasePending
+	})
+	waitForPod(t, ga)
+}
+
+// TestAdmittedAssignmentSurvivesOptOut checks that admission is not re-run
+// once the assignment is admitted: removing the namespace label keeps it.
+func TestAdmittedAssignmentSurvivesOptOut(t *testing.T) {
+	ns := newNamespace(t, true)
+	ga := createAssignment(t, ns, "opt-out", time.Hour)
+	reserve(t, ga)
+
+	ctx := testCtx(t)
+	var nsObj corev1.Namespace
+	if err := k8sClient.Get(ctx, client.ObjectKey{Name: ns}, &nsObj); err != nil {
+		t.Fatal(err)
+	}
+	nsObj.Labels = nil
+	if err := k8sClient.Update(ctx, &nsObj); err != nil {
+		t.Fatalf("remove opt-in label: %v", err)
+	}
+
+	// A consumer appearing proves a reconcile ran after the label went.
+	uid := types.UID("user-pod-" + randomSuffix(t))
+	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
+		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry("user-pod", uid))
+	})
+	got := waitForAssignment(t, ga, "consumer listed after opt-out", func(g *v1alpha1.GPUAssignment) bool {
+		return slices.Equal(g.Status.Consumers, []string{"user-pod"})
+	})
+	if got.Status.Phase != v1alpha1.PhaseReserved ||
+		!hasCondition(got, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved) {
+		t.Errorf("after opt-out: %s, want Reserved", describe(got))
+	}
+	claim, err := getClaim(ctx, ga)
+	if err != nil || ourEntry(claim, ga) == nil {
+		t.Errorf("after opt-out the reservation is gone: err=%v", err)
 	}
 }
 
-func TestAssignmentMissingDeviceClass(t *testing.T) {
+// TestAdmittedAssignmentIgnoresDurationEdit checks that a duration edited
+// above the maximum after admission neither rejects nor extends it.
+func TestAdmittedAssignmentIgnoresDurationEdit(t *testing.T) {
 	ns := newNamespace(t, true)
-	ga := createAssignment(t, ns, "no-class", time.Hour, func(g *v1alpha1.GPUAssignment) {
-		g.Spec.DeviceClassName = "missing.example.com"
+	ga := createAssignment(t, ns, "edit-duration", time.Hour)
+	before := reserve(t, ga)
+
+	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUAssignment) {
+		g.Spec.Duration = metav1.Duration{Duration: testMaxDuration * 2}
+	}); err != nil {
+		t.Fatalf("edit duration: %v", err)
+	}
+	got := waitForAssignment(t, ga, "edit observed", func(g *v1alpha1.GPUAssignment) bool {
+		return g.Generation > before.Generation && g.Status.ObservedGeneration == g.Generation
 	})
-	waitForAssignment(t, ga, "reason DeviceClassNotFound", func(g *v1alpha1.GPUAssignment) bool {
+	if got.Status.Phase != v1alpha1.PhaseReserved {
+		t.Errorf("after the edit: %s, want Reserved", describe(got))
+	}
+	if !got.Status.ExpiresAt.Equal(before.Status.ExpiresAt) {
+		t.Errorf("expiresAt = %s, want it unchanged at %s", got.Status.ExpiresAt, before.Status.ExpiresAt)
+	}
+}
+
+// admitLater creates an assignment in a namespace that is not opted in yet,
+// so the test can prepare objects before the controller acts on it.
+func admitLater(t *testing.T, name string) (*v1alpha1.GPUAssignment, func()) {
+	t.Helper()
+	ns := newNamespace(t, false)
+	ga := createAssignment(t, ns, name, time.Hour)
+	waitForAssignment(t, ga, "rejected while not opted in", func(g *v1alpha1.GPUAssignment) bool {
+		return g.Status.Phase == v1alpha1.PhaseFailed
+	})
+	cur, err := getAssignment(testCtx(t), ga)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cur, func() {
+		ctx := testCtx(t)
+		var obj corev1.Namespace
+		if err := k8sClient.Get(ctx, client.ObjectKey{Name: ns}, &obj); err != nil {
+			t.Fatal(err)
+		}
+		obj.Labels = map[string]string{testOptInLabel: "true"}
+		if err := k8sClient.Update(ctx, &obj); err != nil {
+			t.Fatalf("opt namespace in: %v", err)
+		}
+	}
+}
+
+func waitForConflict(t *testing.T, ga *v1alpha1.GPUAssignment, contains string) {
+	t.Helper()
+	got := waitForAssignment(t, ga, "phase Failed, reason NameConflict", func(g *v1alpha1.GPUAssignment) bool {
+		return g.Status.Phase == v1alpha1.PhaseFailed &&
+			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonNameConflict)
+	})
+	if msg := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionReserved).Message; !strings.Contains(msg, contains) {
+		t.Errorf("conflict message %q does not contain %q", msg, contains)
+	}
+}
+
+// TestAssignmentClaimSpecMismatch: a claim with our owner reference but a
+// different selector is neither allocated nor reserved.
+func TestAssignmentClaimSpecMismatch(t *testing.T) {
+	ga, optIn := admitLater(t, "mismatch")
+	claim := buildClaim(ga, testDeviceClass, testDriver)
+	claim.Spec.Devices.Requests[0].Exactly.Selectors[0].CEL.Expression = "true"
+	if err := controllerutil.SetControllerReference(ga, claim, k8sClient.Scheme()); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8sClient.Create(testCtx(t), claim); err != nil {
+		t.Fatalf("create claim: %v", err)
+	}
+	// Already allocated for some pod: the controller must still not reserve it.
+	allocate(t, ga, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "someone", UID: "12345678-0000-0000-0000-000000000001"}})
+
+	optIn()
+	waitForConflict(t, ga, "selectors differ")
+	ctx := testCtx(t)
+	got, err := getClaim(ctx, ga)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ourEntry(got, ga) != nil {
+		t.Errorf("mismatching claim was reserved: %+v", got.Status.ReservedFor)
+	}
+	if err := k8sClient.Get(ctx, podKey(ga), &corev1.Pod{}); !apierrors.IsNotFound(err) {
+		t.Errorf("allocation pod for a mismatching claim: got %v, want not found", err)
+	}
+}
+
+// TestAssignmentForeignClaim: a claim with the derived name, not labelled and
+// not owned, is outside the cache; the controller must report the conflict
+// instead of retrying the create.
+func TestAssignmentForeignClaim(t *testing.T) {
+	ga, optIn := admitLater(t, "foreign")
+	claim := buildClaim(ga, testDeviceClass, testDriver)
+	claim.Labels = nil
+	if err := k8sClient.Create(testCtx(t), claim); err != nil {
+		t.Fatalf("create claim: %v", err)
+	}
+	optIn()
+	waitForConflict(t, ga, "not controlled by this assignment")
+}
+
+// TestAssignmentForeignAllocationPod: a pod with the allocation pod's name
+// that the assignment does not control is reported and never deleted.
+func TestAssignmentForeignAllocationPod(t *testing.T) {
+	ga, optIn := admitLater(t, "foreign-pod")
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: AllocationPodName(ga.Name), Namespace: ga.Namespace},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: testImage}}},
+	}
+	if err := k8sClient.Create(testCtx(t), pod); err != nil {
+		t.Fatalf("create pod: %v", err)
+	}
+	optIn()
+	waitForConflict(t, ga, "not controlled by this assignment")
+	if err := k8sClient.Get(testCtx(t), client.ObjectKeyFromObject(pod), &corev1.Pod{}); err != nil {
+		t.Errorf("foreign pod: %v, want it untouched", err)
+	}
+}
+
+// TestAssignmentDeletesUnlabelledAllocationPod: the allocation pod is deleted
+// even after its label was removed, which takes it out of the cache.
+func TestAssignmentDeletesUnlabelledAllocationPod(t *testing.T) {
+	ns := newNamespace(t, true)
+	ga := createAssignment(t, ns, "unlabelled-pod", time.Hour)
+	pod := waitForPod(t, ga)
+	delete(pod.Labels, LabelRole)
+	if err := k8sClient.Update(testCtx(t), pod); err != nil {
+		t.Fatalf("remove pod label: %v", err)
+	}
+	allocate(t, ga, pod)
+	waitForPodGone(t, ga)
+	waitForAssignment(t, ga, "phase Reserved", func(g *v1alpha1.GPUAssignment) bool {
+		return g.Status.Phase == v1alpha1.PhaseReserved
+	})
+}
+
+// TestAssignmentPodRejectedByQuota: a pod refused by the namespace's quota is
+// reported as PodRejected, not retried as an error.
+func TestAssignmentPodRejectedByQuota(t *testing.T) {
+	ns := newNamespace(t, true)
+	ctx := testCtx(t)
+	quota := &corev1.ResourceQuota{
+		ObjectMeta: metav1.ObjectMeta{Name: "no-pods", Namespace: ns},
+		Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{corev1.ResourcePods: resource.MustParse("0")}},
+	}
+	if err := k8sClient.Create(ctx, quota); err != nil {
+		t.Fatalf("create quota: %v", err)
+	}
+	// There is no quota controller in envtest: fill in the status it would.
+	quota.Status = corev1.ResourceQuotaStatus{
+		Hard: corev1.ResourceList{corev1.ResourcePods: resource.MustParse("0")},
+		Used: corev1.ResourceList{corev1.ResourcePods: resource.MustParse("0")},
+	}
+	if err := k8sClient.Status().Update(ctx, quota); err != nil {
+		t.Fatalf("set quota status: %v", err)
+	}
+
+	ga := createAssignment(t, ns, "over-quota", time.Hour)
+	got := waitForAssignment(t, ga, "phase Pending, reason PodRejected", func(g *v1alpha1.GPUAssignment) bool {
 		return g.Status.Phase == v1alpha1.PhasePending &&
-			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonDeviceClassNotFound)
+			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonPodRejected)
 	})
-	if _, err := getClaim(testCtx(t), ga); !apierrors.IsNotFound(err) {
-		t.Errorf("claim without a device class: got %v, want not found", err)
+	if msg := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionReserved).Message; !strings.Contains(msg, "quota") {
+		t.Errorf("PodRejected message %q does not carry the quota error", msg)
+	}
+	if err := k8sClient.Get(ctx, podKey(ga), &corev1.Pod{}); !apierrors.IsNotFound(err) {
+		t.Errorf("allocation pod despite the quota: got %v, want not found", err)
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -42,7 +43,11 @@ func main() {
 
 	handler := slog.NewJSONHandler(os.Stderr, nil)
 	logger := slog.New(handler)
-	ctrl.SetLogger(logr.FromSlogHandler(handler))
+	logrLogger := logr.FromSlogHandler(handler)
+	ctrl.SetLogger(logrLogger)
+	// client-go (leader election among others) logs through klog; send it to the
+	// same handler so every line stays JSON.
+	klog.SetLogger(logrLogger)
 
 	logger.Info("starting controller", "version", version.String(),
 		"deviceClass", cfg.DeviceClass, "allocationPodImage", cfg.AllocationPodImage,

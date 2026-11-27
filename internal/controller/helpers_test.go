@@ -13,6 +13,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/utils/ptr"
+
+	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
 )
 
 func TestClaimAndPodNames(t *testing.T) {
@@ -141,17 +144,20 @@ func TestValidateDuration(t *testing.T) {
 
 func TestExpiresAt(t *testing.T) {
 	created := time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)
+	maxDuration := 168 * time.Hour
 	tests := []struct {
+		name string
 		d    time.Duration
 		want time.Time
 	}{
-		{2 * time.Second, created.Add(2 * time.Second)},
-		{72 * time.Hour, time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)},
-		{168 * time.Hour, time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)},
+		{"two seconds", 2 * time.Second, created.Add(2 * time.Second)},
+		{"three days", 72 * time.Hour, time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)},
+		{"exactly the maximum", maxDuration, time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)},
+		{"clamped to the maximum", 1000 * time.Hour, time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)},
 	}
 	for _, tt := range tests {
-		t.Run(tt.d.String(), func(t *testing.T) {
-			if got := ExpiresAt(created, tt.d); !got.Equal(tt.want) {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ExpiresAt(created, tt.d, maxDuration); !got.Equal(tt.want) {
 				t.Errorf("ExpiresAt = %s, want %s", got, tt.want)
 			}
 		})
@@ -159,25 +165,91 @@ func TestExpiresAt(t *testing.T) {
 }
 
 func TestConsumers(t *testing.T) {
-	pod := func(name string) resourcev1.ResourceClaimConsumerReference {
-		return resourcev1.ResourceClaimConsumerReference{Resource: "pods", Name: name, UID: types.UID("uid-" + name)}
+	pod := func(name string, uid types.UID) resourcev1.ResourceClaimConsumerReference {
+		return resourcev1.ResourceClaimConsumerReference{Resource: "pods", Name: name, UID: uid}
 	}
 	ours := resourcev1.ResourceClaimConsumerReference{APIGroup: ReservationAPIGroup, Resource: ReservationResource, Name: "a", UID: "u"}
+	const allocUID = types.UID("alloc-uid")
 	tests := []struct {
-		name string
-		refs []resourcev1.ResourceClaimConsumerReference
-		want []string
+		name     string
+		refs     []resourcev1.ResourceClaimConsumerReference
+		allocUID types.UID
+		want     []string
 	}{
-		{"none", nil, nil},
-		{"only the assignment", []resourcev1.ResourceClaimConsumerReference{ours}, nil},
-		{"allocation pod is left out", []resourcev1.ResourceClaimConsumerReference{pod("gpua-a-alloc"), ours}, nil},
-		{"user pods sorted", []resourcev1.ResourceClaimConsumerReference{ours, pod("zeta"), pod("alpha")}, []string{"alpha", "zeta"}},
-		{"other group is not a pod", []resourcev1.ResourceClaimConsumerReference{{APIGroup: "x.example.com", Resource: "pods", Name: "p", UID: "1"}}, nil},
+		{"none", nil, allocUID, nil},
+		{"only the assignment", []resourcev1.ResourceClaimConsumerReference{ours}, allocUID, nil},
+		{"allocation pod left out by UID", []resourcev1.ResourceClaimConsumerReference{pod("gpua-a-alloc", allocUID), ours}, allocUID, nil},
+		{"same name, other UID is a consumer", []resourcev1.ResourceClaimConsumerReference{pod("gpua-a-alloc", "impostor"), ours}, allocUID, []string{"gpua-a-alloc"}},
+		{"unknown allocation pod UID drops nothing", []resourcev1.ResourceClaimConsumerReference{pod("gpua-a-alloc", allocUID)}, "", []string{"gpua-a-alloc"}},
+		{"user pods sorted", []resourcev1.ResourceClaimConsumerReference{ours, pod("zeta", "1"), pod("alpha", "2")}, allocUID, []string{"alpha", "zeta"}},
+		{"other group is not a pod", []resourcev1.ResourceClaimConsumerReference{{APIGroup: "x.example.com", Resource: "pods", Name: "p", UID: "1"}}, allocUID, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := Consumers(tt.refs, "gpua-a-alloc"); !slices.Equal(got, tt.want) {
+			if got := Consumers(tt.refs, tt.allocUID); !slices.Equal(got, tt.want) {
 				t.Errorf("Consumers = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestClaimMismatch(t *testing.T) {
+	ga := &v1alpha1.GPUAssignment{
+		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
+		Spec:       v1alpha1.GPUAssignmentSpec{Memory: resource.MustParse("20Gi")},
+	}
+	want := buildClaim(ga, "gpu.example.com", "gpu.example.com")
+	tests := []struct {
+		name     string
+		mutate   func(*resourcev1.ResourceClaim)
+		mismatch bool
+	}{
+		{"identical", func(*resourcev1.ResourceClaim) {}, false},
+		{"other selector", func(c *resourcev1.ResourceClaim) {
+			c.Spec.Devices.Requests[0].Exactly.Selectors[0].CEL.Expression = "true"
+		}, true},
+		{"no selector", func(c *resourcev1.ResourceClaim) { c.Spec.Devices.Requests[0].Exactly.Selectors = nil }, true},
+		{"two selectors", func(c *resourcev1.ResourceClaim) {
+			ex := c.Spec.Devices.Requests[0].Exactly
+			ex.Selectors = append(ex.Selectors, resourcev1.DeviceSelector{CEL: &resourcev1.CELDeviceSelector{Expression: "true"}})
+		}, true},
+		{"other device class", func(c *resourcev1.ResourceClaim) {
+			c.Spec.Devices.Requests[0].Exactly.DeviceClassName = "other.example.com"
+		}, true},
+		{"count two", func(c *resourcev1.ResourceClaim) { c.Spec.Devices.Requests[0].Exactly.Count = 2 }, true},
+		{"all devices", func(c *resourcev1.ResourceClaim) {
+			c.Spec.Devices.Requests[0].Exactly.AllocationMode = resourcev1.DeviceAllocationModeAll
+		}, true},
+		{"admin access", func(c *resourcev1.ResourceClaim) {
+			c.Spec.Devices.Requests[0].Exactly.AdminAccess = ptr.To(true)
+		}, true},
+		{"admin access false", func(c *resourcev1.ResourceClaim) {
+			c.Spec.Devices.Requests[0].Exactly.AdminAccess = ptr.To(false)
+		}, false},
+		{"renamed request", func(c *resourcev1.ResourceClaim) { c.Spec.Devices.Requests[0].Name = "other" }, true},
+		{"second request", func(c *resourcev1.ResourceClaim) {
+			c.Spec.Devices.Requests = append(c.Spec.Devices.Requests, *c.Spec.Devices.Requests[0].DeepCopy())
+		}, true},
+		{"first available instead of exactly", func(c *resourcev1.ResourceClaim) {
+			r := &c.Spec.Devices.Requests[0]
+			r.FirstAvailable = []resourcev1.DeviceSubRequest{{Name: "x", DeviceClassName: r.Exactly.DeviceClassName}}
+			r.Exactly = nil
+		}, true},
+		{"constraint", func(c *resourcev1.ResourceClaim) {
+			c.Spec.Devices.Constraints = []resourcev1.DeviceConstraint{{Requests: []string{RequestName}}}
+		}, true},
+		{"configuration", func(c *resourcev1.ResourceClaim) {
+			c.Spec.Devices.Config = []resourcev1.DeviceClaimConfiguration{{}}
+		}, true},
+		{"labels do not matter", func(c *resourcev1.ResourceClaim) { c.Labels = nil }, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			have := want.DeepCopy()
+			tt.mutate(have)
+			diff := claimMismatch(have, want)
+			if (diff != "") != tt.mismatch {
+				t.Errorf("claimMismatch = %q, want mismatch %v", diff, tt.mismatch)
 			}
 		})
 	}

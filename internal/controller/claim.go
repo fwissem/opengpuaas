@@ -66,6 +66,11 @@ func testVersion(claim *resourcev1.ResourceClaim) jsonPatchOp {
 	return jsonPatchOp{Op: "test", Path: "/metadata/resourceVersion", Value: claim.ResourceVersion}
 }
 
+// Since Kubernetes 1.36, writing status.reservedFor and status.allocation is
+// authorised through the virtual subresource resourceclaims/binding (verb
+// patch) on top of resourceclaims/status, so the controller's ClusterRole
+// grants both. This applies to reservePatch and releasePatch.
+
 // reservePatch returns the JSON patch that appends entry to the claim's
 // status.reservedFor. It fails if the claim changed since it was read.
 func reservePatch(claim *resourcev1.ResourceClaim, entry resourcev1.ResourceClaimConsumerReference) ([]byte, error) {
@@ -102,4 +107,40 @@ func releasePatch(claim *resourcev1.ResourceClaim, index int) ([]byte, error) {
 		return nil, fmt.Errorf("encode release patch: %w", err)
 	}
 	return data, nil
+}
+
+// claimMismatch compares the spec of an existing claim with the one the
+// controller would create. It returns "" when they match, otherwise what
+// differs. Only the fields the controller sets are allowed: an extra
+// constraint, configuration, alternative request or admin access makes the
+// claim something other than what the assignment asked for.
+func claimMismatch(have, want *resourcev1.ResourceClaim) string {
+	hd, wd := have.Spec.Devices, want.Spec.Devices
+	if len(hd.Requests) != 1 {
+		return fmt.Sprintf("has %d requests, want 1", len(hd.Requests))
+	}
+	if len(hd.Constraints) != 0 || len(hd.Config) != 0 {
+		return "has constraints or configuration"
+	}
+	h, w := hd.Requests[0], wd.Requests[0]
+	if h.Name != w.Name {
+		return fmt.Sprintf("request is named %q, want %q", h.Name, w.Name)
+	}
+	if h.Exactly == nil || len(h.FirstAvailable) != 0 {
+		return "request is not an exact request"
+	}
+	he, we := h.Exactly, w.Exactly
+	switch {
+	case he.DeviceClassName != we.DeviceClassName:
+		return fmt.Sprintf("device class is %q, want %q", he.DeviceClassName, we.DeviceClassName)
+	case he.AllocationMode != we.AllocationMode || he.Count != we.Count:
+		return fmt.Sprintf("allocation is %s/%d, want %s/%d", he.AllocationMode, he.Count, we.AllocationMode, we.Count)
+	case he.AdminAccess != nil && *he.AdminAccess:
+		return "request asks for admin access"
+	case len(he.Tolerations) != 0 || he.Capacity != nil:
+		return "request has tolerations or a capacity request"
+	case len(he.Selectors) != 1 || he.Selectors[0].CEL == nil || he.Selectors[0].CEL.Expression != we.Selectors[0].CEL.Expression:
+		return fmt.Sprintf("selectors differ, want %s", we.Selectors[0].CEL.Expression)
+	}
+	return ""
 }

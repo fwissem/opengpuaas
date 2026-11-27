@@ -6,6 +6,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -79,12 +80,15 @@ func (c *Config) Validate() error {
 	return errors.Join(errs...)
 }
 
-// CacheOptions limits the manager's pod cache to allocation pods, so the
-// controller does not hold every pod of the cluster in memory.
+// CacheOptions limits the manager's caches to the objects the controller
+// creates: allocation pods and claims labelled as part of the portal. The
+// controller falls back to an uncached read where an object it owns may have
+// lost its label.
 func CacheOptions() cache.Options {
 	return cache.Options{
 		ByObject: map[client.Object]cache.ByObject{
-			&corev1.Pod{}: {Label: labels.SelectorFromSet(labels.Set{LabelRole: RoleAllocation})},
+			&corev1.Pod{}:               {Label: labels.SelectorFromSet(labels.Set{LabelRole: RoleAllocation})},
+			&resourcev1.ResourceClaim{}: {Label: labels.SelectorFromSet(labels.Set{LabelPartOf: PartOfValue})},
 		},
 	}
 }

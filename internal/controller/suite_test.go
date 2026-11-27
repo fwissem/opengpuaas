@@ -30,13 +30,11 @@ import (
 
 // Test configuration of the controller under test.
 const (
-	testDeviceClass  = "gpu.example.com"
-	testDriver       = "gpu.example.com"
-	otherDeviceClass = "other.example.com"
-	otherDriver      = "drv.example.com"
-	testOptInLabel   = "gaas/enabled"
-	testMaxDuration  = 168 * time.Hour
-	testImage        = "registry.example.com/ubi-micro:test"
+	testDeviceClass = "gpu.example.com"
+	testDriver      = "gpu.example.com"
+	testOptInLabel  = "gaas/enabled"
+	testMaxDuration = 168 * time.Hour
+	testImage       = "registry.example.com/ubi-micro:test"
 )
 
 var k8sClient client.Client
@@ -146,7 +144,7 @@ func testLogger() logr.Logger {
 func createDeviceClasses() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	for name, driver := range map[string]string{testDeviceClass: testDriver, otherDeviceClass: otherDriver} {
+	for name, driver := range map[string]string{testDeviceClass: testDriver} {
 		dc := &resourcev1.DeviceClass{
 			ObjectMeta: metav1.ObjectMeta{Name: name},
 			Spec: resourcev1.DeviceClassSpec{Selectors: []resourcev1.DeviceSelector{{

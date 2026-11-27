@@ -18,6 +18,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -32,13 +33,18 @@ const (
 	reconcileTimeout = 30 * time.Second
 	// mapTimeout bounds the list made when a namespace changes.
 	mapTimeout = 10 * time.Second
-	// shortRequeue is used while waiting for something the controller is not
-	// notified about reliably, for example a test patch losing a race.
+	// shortRequeue is a fallback while waiting for a claim to be deleted; the
+	// claim's events normally requeue the assignment first.
 	shortRequeue = 2 * time.Second
 	// inUseRequeue is used while pods still use the claim of a deleted assignment.
 	inUseRequeue = 10 * time.Second
 	// missingClassRequeue is used while the requested DeviceClass is missing.
 	missingClassRequeue = 30 * time.Second
+	// podRejectedRequeue is used while the API server refuses the allocation
+	// pod, for example because of a quota.
+	podRejectedRequeue = 30 * time.Second
+	// maxConcurrentReconciles is how many assignments are reconciled at once.
+	maxConcurrentReconciles = 2
 )
 
 // Event reasons.
@@ -52,6 +58,7 @@ const (
 	eventAllocationLost = "AllocationLost"
 	eventNameConflict   = "NameConflict"
 	eventClaimDeleted   = "ClaimDeleted"
+	eventPodRejected    = "PodRejected"
 )
 
 // GPUAssignmentReconciler turns a GPUAssignment into a ResourceClaim that is
@@ -83,6 +90,7 @@ func NewGPUAssignmentReconciler(mgr ctrl.Manager, cfg Config) (*GPUAssignmentRec
 func (r *GPUAssignmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	err := ctrl.NewControllerManagedBy(mgr).
 		Named(ControllerName).
+		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles}).
 		For(&v1alpha1.GPUAssignment{}).
 		Owns(&resourcev1.ResourceClaim{}).
 		Owns(&corev1.Pod{}).
@@ -135,20 +143,24 @@ func (r *GPUAssignmentReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return r.finish(ctx, orig, &ga, res, err)
 	}
 
-	rejection, err := r.admit(ctx, &ga)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if rejection != "" {
-		orig := ga.DeepCopy()
-		r.reject(&ga, rejection)
-		return r.finish(ctx, orig, &ga, ctrl.Result{}, nil)
-	}
-
+	// Admission runs until the assignment is admitted, which the finalizer
+	// records. An admitted assignment keeps its reservation when its namespace
+	// is opted out or its spec is edited; handling that is a later decision.
 	if !controllerutil.ContainsFinalizer(&ga, Finalizer) {
+		rejection, err := r.admit(ctx, &ga)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if rejection != "" {
+			orig := ga.DeepCopy()
+			r.reject(&ga, rejection)
+			return r.finish(ctx, orig, &ga, ctrl.Result{}, nil)
+		}
 		before := ga.DeepCopy()
 		controllerutil.AddFinalizer(&ga, Finalizer)
-		if err := r.client.Patch(ctx, &ga, client.MergeFrom(before)); err != nil {
+		// The optimistic lock makes a concurrent change fail the patch; the
+		// error retries the reconcile with the workqueue's backoff.
+		if err := r.client.Patch(ctx, &ga, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
 			return ctrl.Result{}, fmt.Errorf("add finalizer: %w", err)
 		}
 	}
@@ -196,6 +208,9 @@ func (r *GPUAssignmentReconciler) admit(ctx context.Context, ga *v1alpha1.GPUAss
 	if err := ValidateDuration(ga.Spec.Duration.Duration, r.cfg.MaxDuration); err != nil {
 		return err.Error(), nil
 	}
+	if c := ga.Spec.DeviceClassName; c != "" && c != r.cfg.DeviceClass {
+		return fmt.Sprintf("device class %s is not offered; only %s is", c, r.cfg.DeviceClass), nil
+	}
 	return "", nil
 }
 
@@ -226,7 +241,7 @@ func (r *GPUAssignmentReconciler) reconcileActive(ctx context.Context, ga *v1alp
 	st.ClaimName = ClaimName(ga.Name)
 	if st.ExpiresAt == nil {
 		// Set once. Renewal (milestone 2) will move it.
-		at := metav1.NewTime(ExpiresAt(ga.CreationTimestamp.Time, ga.Spec.Duration.Duration))
+		at := metav1.NewTime(ExpiresAt(ga.CreationTimestamp.Time, ga.Spec.Duration.Duration, r.cfg.MaxDuration))
 		st.ExpiresAt = &at
 	}
 	expired := !now.Before(st.ExpiresAt.Time)
@@ -235,11 +250,21 @@ func (r *GPUAssignmentReconciler) reconcileActive(ctx context.Context, ga *v1alp
 		timer.at(st.ExpiresAt.Sub(now))
 	}
 
-	claim, retry, err := r.ensureClaim(ctx, ga, expired)
+	claim, created, retry, err := r.ensureClaim(ctx, ga, expired)
 	if claim == nil || err != nil {
 		r.applyExpiry(ga, expired)
 		timer.at(retry)
 		return timer.result(), err
+	}
+	if !created && claim.DeletionTimestamp.IsZero() && reservationIndex(claim.Status.ReservedFor, ga.UID) < 0 {
+		// A claim found by name is reserved or allocated only if it is the
+		// claim the assignment asks for.
+		ok, retry, err := r.verifyClaim(ctx, ga, claim)
+		if !ok || err != nil {
+			r.applyExpiry(ga, expired)
+			timer.at(retry)
+			return timer.result(), err
+		}
 	}
 
 	switch {
@@ -276,31 +301,56 @@ func (r *GPUAssignmentReconciler) reconcileActive(ctx context.Context, ga *v1alp
 	return timer.result(), nil
 }
 
-// ensureClaim returns the assignment's claim, creating it when missing. A nil
-// claim with a nil error means the status says why and retry says when to
-// look again (zero: on the next event).
-func (r *GPUAssignmentReconciler) ensureClaim(ctx context.Context, ga *v1alpha1.GPUAssignment, expired bool) (*resourcev1.ResourceClaim, time.Duration, error) {
+// ensureClaim returns the assignment's claim, creating it when missing, and
+// whether this reconcile created it. A nil claim with a nil error means the
+// status says why and retry says when to look again (zero: on the next event).
+func (r *GPUAssignmentReconciler) ensureClaim(ctx context.Context, ga *v1alpha1.GPUAssignment, expired bool) (*resourcev1.ResourceClaim, bool, time.Duration, error) {
 	key := client.ObjectKey{Namespace: ga.Namespace, Name: ga.Status.ClaimName}
-	var claim resourcev1.ResourceClaim
-	err := r.client.Get(ctx, key, &claim)
+	claim := &resourcev1.ResourceClaim{}
+	err := r.client.Get(ctx, key, claim)
+	created := false
 	switch {
-	case err == nil:
-		if !metav1.IsControlledBy(&claim, ga) {
-			msg := fmt.Sprintf("claim %s exists and is not controlled by this assignment", claim.Name)
-			r.conflict(ga, msg)
-			return nil, 0, nil
+	case apierrors.IsNotFound(err):
+		if expired {
+			// Do not take a device for an assignment that has already ended.
+			r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, "the assignment expired before a claim was created")
+			return nil, false, 0, nil
 		}
-		return &claim, 0, nil
-	case !apierrors.IsNotFound(err):
-		return nil, 0, fmt.Errorf("get claim %s: %w", key.Name, err)
+		want, retry, err := r.desiredClaim(ctx, ga)
+		if want == nil || err != nil {
+			return nil, false, retry, err
+		}
+		err = r.client.Create(ctx, want)
+		switch {
+		case err == nil:
+			claim, created = want, true
+			logf.FromContext(ctx).Info("created claim", "claim", want.Name, "namespace", want.Namespace,
+				"deviceClass", want.Spec.Devices.Requests[0].Exactly.DeviceClassName)
+			r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, fmt.Sprintf("claim %s created, waiting for a device", want.Name))
+		case apierrors.IsAlreadyExists(err):
+			// The cache does not hold it: it is not labelled as ours, or the
+			// cache lags. Ask the API server whose it is.
+			if err := r.apiReader.Get(ctx, key, claim); err != nil {
+				return nil, false, 0, fmt.Errorf("claim %s exists but cannot be read: %w", key.Name, err)
+			}
+		default:
+			return nil, false, 0, fmt.Errorf("create claim %s: %w", want.Name, err)
+		}
+	case err != nil:
+		return nil, false, 0, fmt.Errorf("get claim %s: %w", key.Name, err)
 	}
 
-	if expired {
-		// Do not take a device for an assignment that has already ended.
-		r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, "the assignment expired before a claim was created")
-		return nil, 0, nil
+	if !metav1.IsControlledBy(claim, ga) {
+		r.conflict(ga, fmt.Sprintf("claim %s exists and is not controlled by this assignment", claim.Name))
+		return nil, false, 0, nil
 	}
+	return claim, created, 0, nil
+}
 
+// desiredClaim builds the claim the assignment asks for, with its owner
+// reference. It reads the DeviceClass for the driver name. A nil claim with a
+// nil error means the status says why and retry says when to look again.
+func (r *GPUAssignmentReconciler) desiredClaim(ctx context.Context, ga *v1alpha1.GPUAssignment) (*resourcev1.ResourceClaim, time.Duration, error) {
 	className := ga.Spec.DeviceClassName
 	if className == "" {
 		className = r.cfg.DeviceClass
@@ -313,22 +363,27 @@ func (r *GPUAssignmentReconciler) ensureClaim(ctx context.Context, ga *v1alpha1.
 		}
 		return nil, 0, fmt.Errorf("get device class %s: %w", className, err)
 	}
+	want := buildClaim(ga, className, DriverName(&class))
+	if err := controllerutil.SetControllerReference(ga, want, r.client.Scheme()); err != nil {
+		return nil, 0, fmt.Errorf("set owner of claim %s: %w", want.Name, err)
+	}
+	return want, 0, nil
+}
 
-	newClaim := buildClaim(ga, className, DriverName(&class))
-	if err := controllerutil.SetControllerReference(ga, newClaim, r.client.Scheme()); err != nil {
-		return nil, 0, fmt.Errorf("set owner of claim %s: %w", newClaim.Name, err)
+// verifyClaim checks that an existing claim, not yet reserved by the
+// assignment, has the spec the controller would give it. On a mismatch the
+// assignment fails with NameConflict and the claim is neither allocated nor
+// reserved.
+func (r *GPUAssignmentReconciler) verifyClaim(ctx context.Context, ga *v1alpha1.GPUAssignment, claim *resourcev1.ResourceClaim) (bool, time.Duration, error) {
+	want, retry, err := r.desiredClaim(ctx, ga)
+	if want == nil || err != nil {
+		return false, retry, err
 	}
-	if err := r.client.Create(ctx, newClaim); err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			// The cache has not seen it yet, or someone else's object holds the
-			// name; the next reconcile tells which.
-			return nil, shortRequeue, nil
-		}
-		return nil, 0, fmt.Errorf("create claim %s: %w", newClaim.Name, err)
+	if diff := claimMismatch(claim, want); diff != "" {
+		r.conflict(ga, fmt.Sprintf("claim %s does not match the assignment: %s", claim.Name, diff))
+		return false, 0, nil
 	}
-	logf.FromContext(ctx).Info("created claim", "claim", newClaim.Name, "namespace", newClaim.Namespace, "deviceClass", className)
-	r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, fmt.Sprintf("claim %s created, waiting for a device", newClaim.Name))
-	return newClaim, 0, nil
+	return true, 0, nil
 }
 
 func (r *GPUAssignmentReconciler) conflict(ga *v1alpha1.GPUAssignment, msg string) {
@@ -367,16 +422,30 @@ func (r *GPUAssignmentReconciler) allocate(ctx context.Context, ga *v1alpha1.GPU
 		if err := controllerutil.SetControllerReference(ga, newPod, r.client.Scheme()); err != nil {
 			return 0, fmt.Errorf("set owner of pod %s: %w", newPod.Name, err)
 		}
-		if err := r.client.Create(ctx, newPod); err != nil {
-			if apierrors.IsAlreadyExists(err) {
-				r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, waiting)
-				return shortRequeue, nil
+		err := r.client.Create(ctx, newPod)
+		switch {
+		case err == nil:
+			logf.FromContext(ctx).Info("created allocation pod", "pod", newPod.Name, "namespace", newPod.Namespace, "claim", claim.Name)
+			r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, waiting)
+			return 0, nil
+		case apierrors.IsForbidden(err):
+			// A quota or LimitRange of the namespace refuses the pod. This is
+			// for the namespace's admin to fix, not a controller error.
+			msg := fmt.Sprintf("allocation pod %s was refused: %s", newPod.Name, apiMessage(err))
+			prev := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
+			if prev == nil || prev.Reason != v1alpha1.ReasonPodRejected {
+				r.recorder.Event(ga, corev1.EventTypeWarning, eventPodRejected, msg)
 			}
+			r.setPending(ga, v1alpha1.ReasonPodRejected, msg)
+			return podRejectedRequeue, nil
+		case apierrors.IsAlreadyExists(err):
+			// Not in the cache: unlabelled, someone else's, or the cache lags.
+			if err := r.apiReader.Get(ctx, key, &pod); err != nil {
+				return 0, fmt.Errorf("allocation pod %s exists but cannot be read: %w", key.Name, err)
+			}
+		default:
 			return 0, fmt.Errorf("create allocation pod %s: %w", newPod.Name, err)
 		}
-		logf.FromContext(ctx).Info("created allocation pod", "pod", newPod.Name, "namespace", newPod.Namespace, "claim", claim.Name)
-		r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, waiting)
-		return 0, nil
 	case err != nil:
 		return 0, fmt.Errorf("get allocation pod %s: %w", key.Name, err)
 	}
@@ -401,7 +470,8 @@ func (r *GPUAssignmentReconciler) allocate(ctx context.Context, ga *v1alpha1.GPU
 		if err := r.deleteAllocationPod(ctx, ga, &pod); err != nil {
 			return 0, err
 		}
-		return shortRequeue, nil
+		// The error makes the workqueue back off before the new pod.
+		return 0, fmt.Errorf("allocation pod %s failed, recreating it", pod.Name)
 	}
 	return 0, nil
 }
@@ -433,7 +503,8 @@ func (r *GPUAssignmentReconciler) reserve(ctx context.Context, ga *v1alpha1.GPUA
 	}
 
 	// The reservation is in place: the allocation pod is no longer needed.
-	if err := r.removeAllocationPod(ctx, ga); err != nil {
+	allocUID, err := r.removeAllocationPod(ctx, ga)
+	if err != nil {
 		return err
 	}
 
@@ -443,7 +514,7 @@ func (r *GPUAssignmentReconciler) reserve(ctx context.Context, ga *v1alpha1.GPUA
 	if len(results) > 0 {
 		st.Device = results[0].Device
 	}
-	st.Consumers = Consumers(claim.Status.ReservedFor, AllocationPodName(ga.Name))
+	st.Consumers = Consumers(claim.Status.ReservedFor, allocUID)
 	st.Phase = v1alpha1.PhaseReserved
 	msg := fmt.Sprintf("claim %s is reserved, device %s", claim.Name, st.Device)
 	if setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved, msg) {
@@ -466,17 +537,26 @@ func (r *GPUAssignmentReconciler) applyExpiry(ga *v1alpha1.GPUAssignment, expire
 }
 
 // removeAllocationPod deletes the allocation pod if it exists and is
-// controlled by the assignment.
-func (r *GPUAssignmentReconciler) removeAllocationPod(ctx context.Context, ga *v1alpha1.GPUAssignment) error {
+// controlled by the assignment, and returns its UID ("" when there is none or
+// it is not ours). It falls back to an uncached read, so a pod that lost its
+// label is still found.
+func (r *GPUAssignmentReconciler) removeAllocationPod(ctx context.Context, ga *v1alpha1.GPUAssignment) (types.UID, error) {
+	key := client.ObjectKey{Namespace: ga.Namespace, Name: AllocationPodName(ga.Name)}
 	var pod corev1.Pod
-	err := r.client.Get(ctx, client.ObjectKey{Namespace: ga.Namespace, Name: AllocationPodName(ga.Name)}, &pod)
+	err := r.client.Get(ctx, key, &pod)
 	if apierrors.IsNotFound(err) {
-		return nil
+		err = r.apiReader.Get(ctx, key, &pod)
+	}
+	if apierrors.IsNotFound(err) {
+		return "", nil
 	}
 	if err != nil {
-		return fmt.Errorf("get allocation pod: %w", err)
+		return "", fmt.Errorf("get allocation pod: %w", err)
 	}
-	return r.deleteAllocationPod(ctx, ga, &pod)
+	if !metav1.IsControlledBy(&pod, ga) {
+		return "", r.deleteAllocationPod(ctx, ga, &pod)
+	}
+	return pod.UID, r.deleteAllocationPod(ctx, ga, &pod)
 }
 
 // deleteAllocationPod deletes pod only when the assignment controls it.
@@ -530,7 +610,8 @@ func (r *GPUAssignmentReconciler) removeReservation(ctx context.Context, ga *v1a
 // removed and the status must not be written any more.
 func (r *GPUAssignmentReconciler) release(ctx context.Context, ga *v1alpha1.GPUAssignment) (res ctrl.Result, done bool, err error) {
 	log := logf.FromContext(ctx)
-	if err := r.removeAllocationPod(ctx, ga); err != nil {
+	allocUID, err := r.removeAllocationPod(ctx, ga)
+	if err != nil {
 		return ctrl.Result{}, false, err
 	}
 
@@ -538,11 +619,17 @@ func (r *GPUAssignmentReconciler) release(ctx context.Context, ga *v1alpha1.GPUA
 	if claimName == "" {
 		claimName = ClaimName(ga.Name)
 	}
+	key := client.ObjectKey{Namespace: ga.Namespace, Name: claimName}
 	var claim resourcev1.ResourceClaim
-	err = r.client.Get(ctx, client.ObjectKey{Namespace: ga.Namespace, Name: claimName}, &claim)
+	err = r.client.Get(ctx, key, &claim)
+	if apierrors.IsNotFound(err) {
+		// Make sure before letting the assignment go: a claim that lost its
+		// label is not in the cache but may still carry our reservation.
+		err = r.apiReader.Get(ctx, key, &claim)
+	}
 	switch {
 	case err == nil && metav1.IsControlledBy(&claim, ga):
-		return r.releaseClaim(ctx, ga, &claim)
+		return r.releaseClaim(ctx, ga, &claim, allocUID)
 	case err == nil:
 		log.Info("claim is not controlled by the assignment, leaving it", "claim", claimName)
 	case !apierrors.IsNotFound(err):
@@ -552,7 +639,7 @@ func (r *GPUAssignmentReconciler) release(ctx context.Context, ga *v1alpha1.GPUA
 	// The claim is gone: nothing is held any more.
 	before := ga.DeepCopy()
 	controllerutil.RemoveFinalizer(ga, Finalizer)
-	if err := r.client.Patch(ctx, ga, client.MergeFrom(before)); err != nil {
+	if err := r.client.Patch(ctx, ga, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
 		return ctrl.Result{}, false, fmt.Errorf("remove finalizer: %w", err)
 	}
 	r.recorder.Eventf(ga, corev1.EventTypeNormal, eventReleased, "claim %s released", claimName)
@@ -564,9 +651,11 @@ func (r *GPUAssignmentReconciler) release(ctx context.Context, ga *v1alpha1.GPUA
 
 // releaseClaim removes the reservation and deletes the claim, unless user pods
 // still use it.
-func (r *GPUAssignmentReconciler) releaseClaim(ctx context.Context, ga *v1alpha1.GPUAssignment, claim *resourcev1.ResourceClaim) (ctrl.Result, bool, error) {
+func (r *GPUAssignmentReconciler) releaseClaim(ctx context.Context, ga *v1alpha1.GPUAssignment, claim *resourcev1.ResourceClaim, allocUID types.UID) (ctrl.Result, bool, error) {
 	ga.Status.Phase = v1alpha1.PhaseReleasing
-	consumers := Consumers(claim.Status.ReservedFor, AllocationPodName(ga.Name))
+	// The entry of an allocation pod that is already gone counts as a consumer
+	// until the resourceclaim controller drops it, which takes seconds.
+	consumers := Consumers(claim.Status.ReservedFor, allocUID)
 	if claim.Status.Allocation != nil {
 		ga.Status.Consumers = consumers
 	}
@@ -612,3 +701,12 @@ func (q *requeue) at(d time.Duration) {
 }
 
 func (q *requeue) result() ctrl.Result { return ctrl.Result{RequeueAfter: q.after} }
+
+// apiMessage returns the API server's message of an error.
+func apiMessage(err error) string {
+	var status apierrors.APIStatus
+	if errors.As(err, &status) && status.Status().Message != "" {
+		return status.Status().Message
+	}
+	return err.Error()
+}

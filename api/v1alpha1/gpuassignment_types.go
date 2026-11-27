@@ -81,6 +81,9 @@ const (
 	// ReasonNameConflict means an object with the claim or allocation pod name
 	// exists and is not controlled by the assignment.
 	ReasonNameConflict = "NameConflict"
+	// ReasonPodRejected means the API server refused the allocation pod, for
+	// example because of the namespace's quota or LimitRange.
+	ReasonPodRejected = "PodRejected"
 	// ReasonClaimInUse means pods still use the claim of a deleted assignment.
 	ReasonClaimInUse = "ClaimInUse"
 	// ReasonWaitingForClaimDeletion means the reservation is removed and the

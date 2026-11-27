@@ -54,18 +54,24 @@ func ValidateDuration(d, maxDuration time.Duration) error {
 }
 
 // ExpiresAt is when an assignment created at created with duration d ends.
-func ExpiresAt(created time.Time, d time.Duration) time.Time {
-	return created.Add(d)
+// It is never later than created + maxDuration, whatever the spec says.
+func ExpiresAt(created time.Time, d, maxDuration time.Duration) time.Time {
+	return created.Add(min(d, maxDuration))
 }
 
 // Consumers returns the sorted names of the pods in reservedFor, leaving out
-// the allocation pod.
-func Consumers(reservedFor []resourcev1.ResourceClaimConsumerReference, allocationPod string) []string {
+// the entry of the allocation pod, identified by its UID. An empty
+// allocationPodUID leaves out nothing: an entry is never dropped for its name.
+func Consumers(reservedFor []resourcev1.ResourceClaimConsumerReference, allocationPodUID types.UID) []string {
 	var names []string
 	for _, ref := range reservedFor {
-		if ref.APIGroup == "" && ref.Resource == "pods" && ref.Name != allocationPod {
-			names = append(names, ref.Name)
+		if ref.APIGroup != "" || ref.Resource != "pods" {
+			continue
 		}
+		if allocationPodUID != "" && ref.UID == allocationPodUID {
+			continue
+		}
+		names = append(names, ref.Name)
 	}
 	slices.Sort(names)
 	return slices.Compact(names)
