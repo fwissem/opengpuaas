@@ -239,8 +239,10 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 			continue
 		}
 		// The same size may be written in several ways (40Gi, 40960Mi or
-		// 42949672960 bytes): keyed by its exact value, it is one size, shown
-		// as its first device writes it.
+		// 42949672960 bytes): keyed by its exact value, it is one size. Its
+		// name is the canonical quantity (Quantity.String()) of the first
+		// device that has it, which keeps that device's format: 40960Mi
+		// shows as 40Gi, 42949672960 stays in bytes.
 		key := sizeKey(mem)
 		s, ok := sizes[key]
 		if !ok {

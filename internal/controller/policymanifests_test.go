@@ -160,7 +160,7 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 
 // checkSizesPublisherTarget checks that the controller publishes the sizes
 // into the parameter ConfigMap, that the suite's controller does too, and
-// that its Role grants get, patch and update on that ConfigMap only.
+// that its Role grants get and patch on that ConfigMap only.
 func checkSizesPublisherTarget(t *testing.T, base string, dep *appsv1.Deployment, flag string, params *corev1.ConfigMap) {
 	t.Helper()
 	target, err := ParsePolicyParams(flag)
@@ -199,8 +199,8 @@ func checkSizesPublisherTarget(t *testing.T, base string, dep *appsv1.Deployment
 		!slices.Equal(r.ResourceNames, []string{params.Name}) {
 		t.Errorf("Role %s rule = %+v, want configmaps with resourceNames [%s]", role.Name, r, params.Name)
 	}
-	if got := slices.Sorted(slices.Values(r.Verbs)); !slices.Equal(got, []string{"get", "patch", "update"}) {
-		t.Errorf("Role %s verbs = %v, want get, patch, update", role.Name, r.Verbs)
+	if got := slices.Sorted(slices.Values(r.Verbs)); !slices.Equal(got, []string{"get", "patch"}) {
+		t.Errorf("Role %s verbs = %v, want get, patch (the publisher writes with a merge patch)", role.Name, r.Verbs)
 	}
 	if binding.RoleRef.Kind != "Role" || binding.RoleRef.Name != role.Name {
 		t.Errorf("RoleBinding %s refers to %s %s, want Role %s", binding.Name, binding.RoleRef.Kind, binding.RoleRef.Name, role.Name)

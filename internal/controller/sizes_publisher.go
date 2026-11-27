@@ -143,7 +143,14 @@ type SizesPublisher struct {
 
 	debounce, resync, retryMax time.Duration
 	trigger                    chan struct{}
+	// paramsMissing is set while the ConfigMap is not found, so that its
+	// absence is logged at error level once, not on every retry.
+	paramsMissing bool
 }
+
+// errReported marks an error publish has already logged; runDebounced
+// retries it without logging it again.
+var errReported = errors.New("already reported")
 
 // NewSizesPublisher builds the publisher for the reconciler's pools.
 func NewSizesPublisher(c cache.Cache, apiReader client.Reader, writer client.Client, params types.NamespacedName, cfg Config) *SizesPublisher {
@@ -246,7 +253,11 @@ func runDebounced(ctx context.Context, trigger <-chan struct{}, resync <-chan ti
 		}
 		last = time.Now()
 		if err := fn(ctx); err != nil {
-			logf.FromContext(ctx).Error(err, "publish pool sizes; retrying", "retryIn", retry.String())
+			if errors.Is(err, errReported) {
+				logf.FromContext(ctx).V(1).Info("publish pool sizes; retrying", "error", err.Error(), "retryIn", retry.String())
+			} else {
+				logf.FromContext(ctx).Error(err, "publish pool sizes; retrying", "retryIn", retry.String())
+			}
 			retryC = time.After(retry)
 			retry = min(2*retry, retryMax)
 			continue
@@ -265,7 +276,21 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 	}
 	var cm corev1.ConfigMap
 	if err := p.apiReader.Get(ctx, p.params, &cm); err != nil {
-		return fmt.Errorf("get the policy parameters: %w", err)
+		if !apierrors.IsNotFound(err) {
+			return fmt.Errorf("get the policy parameters: %w", err)
+		}
+		// Logged once at error level; the retries until it reappears are
+		// logged at debug level only.
+		if p.paramsMissing {
+			return fmt.Errorf("the policy parameters do not exist: %w", errReported)
+		}
+		p.paramsMissing = true
+		logf.FromContext(ctx).Error(err, "the policy parameters do not exist; pool sizes are not published until an administrator creates them")
+		return fmt.Errorf("the policy parameters do not exist: %w", errReported)
+	}
+	if p.paramsMissing {
+		p.paramsMissing = false
+		logf.FromContext(ctx).Info("the policy parameters exist again; publishing pool sizes")
 	}
 	changes := diffSizes(cm.Data, desiredSizes(pools))
 	if len(changes) == 0 {

@@ -362,8 +362,9 @@ func TestPolicySizesMissingKeyLeftToController(t *testing.T) {
 		if err := removeKey(ctx); err != nil {
 			return false, err.Error()
 		}
+		// A create that timed out on the client may have been stored.
 		err := alice.Create(ctx, ga.DeepCopy())
-		return err == nil, fmt.Sprint(err)
+		return err == nil || apierrors.IsAlreadyExists(err), fmt.Sprint(err)
 	})
 	got := waitForAssignment(t, ga, "phase Failed, reason UnknownSize", func(g *v1alpha1.GPUAssignment) bool {
 		return g.Status.Phase == v1alpha1.PhaseFailed &&
@@ -396,9 +397,12 @@ func TestPolicyParamsSizesWriters(t *testing.T) {
 		patchParams(ctx, controller, map[string]any{"sizes.new.example.com": "10Gi"}, dry))
 	wantAllowed(t, "controller removes a sizes key",
 		patchParams(ctx, controller, map[string]any{"sizes." + testDeviceClass: nil}, dry))
+	// The publisher patches; its Role grants no update.
 	edited := cm.DeepCopy()
 	edited.Data["sizes."+testPoolB] = "80Gi"
-	wantAllowed(t, "controller updates with a sizes change", controller.Update(ctx, edited, dry))
+	if err := controller.Update(ctx, edited, dry); !apierrors.IsForbidden(err) || strings.Contains(err.Error(), "denied request") {
+		t.Errorf("update by the controller: got %v, want an RBAC refusal", err)
+	}
 
 	for _, tc := range []struct {
 		what string
@@ -457,4 +461,157 @@ func TestPolicyParamsSizesWriters(t *testing.T) {
 	if err := patchParams(ctx, alice, map[string]any{"maxDuration": "8760h"}, dry); !apierrors.IsForbidden(err) {
 		t.Errorf("alice changes maxDuration: got %v, want forbidden", err)
 	}
+}
+
+// TestSizesPublisherMissingParams runs a publisher against a ConfigMap that
+// does not exist yet: it fails without publishing, reports the absence once
+// (later attempts return errReported, which runDebounced logs at debug
+// level only), and publishes once the ConfigMap exists, touching no other
+// key.
+func TestSizesPublisherMissingParams(t *testing.T) {
+	ctx := testCtx(t)
+	ns := newNamespaceWithoutPools(t, false)
+	key := types.NamespacedName{Namespace: ns, Name: "params-" + randomSuffix(t)}
+	p := NewSizesPublisher(nil, adminClient, adminClient, key, Config{
+		Pools: testPools, ProductAttribute: testProductAttribute, CardAttribute: testCardAttribute,
+	})
+	p.reader = adminClient
+
+	for i := range 2 {
+		err := p.publish(ctx)
+		if !errors.Is(err, errReported) || !p.paramsMissing {
+			t.Fatalf("attempt %d without the ConfigMap: err=%v missing=%v, want errReported and missing", i, err, p.paramsMissing)
+		}
+	}
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name},
+		Data: map[string]string{"pools": "kept", "sizes.gone.example.com": "1Gi"}}
+	if err := adminClient.Create(ctx, cm); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.publish(ctx); err != nil || p.paramsMissing {
+		t.Fatalf("with the ConfigMap: err=%v missing=%v", err, p.paramsMissing)
+	}
+	if err := adminClient.Get(ctx, key, cm); err != nil {
+		t.Fatal(err)
+	}
+	want := maps.Clone(publishedSizes)
+	want["pools"] = "kept"
+	if !maps.Equal(cm.Data, want) {
+		t.Errorf("data = %v, want %v", cm.Data, want)
+	}
+}
+
+// TestPolicyGPUAssignmentSizeUpdates covers rule (f) on UPDATE. The CRD
+// makes spec.memory and spec.pool immutable, so a changed size or pool is
+// refused by the schema before admission: rule (f) only has to never refuse
+// an UPDATE that keeps them. The case that matters: once an assignment is
+// reserved, its size may disappear from sizes.<pool> (the driver changed);
+// a user's metadata-only update and the controller removing its release
+// finalizer must still pass, so the release never hangs.
+func TestPolicyGPUAssignmentSizeUpdates(t *testing.T) {
+	waitForPublishedSizes(t)
+	requirePoolBFree(t)
+	alice := clientAs(t, aliceIdentity)
+	ns := policyNamespace(t, true, nil)
+	grantPool(t, ns, testPoolB, 10)
+	ctx := testCtx(t)
+
+	ga := plainAssignment(ns, "resized", time.Hour)
+	ga.Spec.Pool, ga.Spec.Memory = testPoolB, resource.MustParse("40Gi")
+	if err := alice.Create(ctx, ga); err != nil {
+		t.Fatalf("create 40Gi on pool b: %v", err)
+	}
+	waitForAssignment(t, ga, "finalizer added", func(g *v1alpha1.GPUAssignment) bool { return len(g.Finalizers) > 0 })
+
+	for _, tc := range []struct {
+		what   string
+		mutate func(*v1alpha1.GPUAssignment)
+		want   string
+	}{
+		{"memory to a size not offered", func(g *v1alpha1.GPUAssignment) { g.Spec.Memory = resource.MustParse("30Gi") }, "memory is immutable"},
+		{"pool to one without the size", func(g *v1alpha1.GPUAssignment) { g.Spec.Pool = testDeviceClass }, "pool is immutable"},
+	} {
+		err := updateAs(ctx, alice, ga, tc.mutate)
+		if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("update of %s: got %v, want the CRD's %q", tc.what, err, tc.want)
+		}
+	}
+	// The typed client would send 40960Mi as 40Gi, an unchanged object; a
+	// raw patch sends the string as written. The CRD compares the strings.
+	err := alice.Patch(ctx, ga.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"spec":{"memory":"40960Mi"}}`)))
+	if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "memory is immutable") {
+		t.Errorf("update of memory from 40Gi to 40960Mi: got %v, want the CRD's \"memory is immutable\"", err)
+	}
+
+	reserveOn(t, ga, "gpu-0-partition-0")
+
+	// The driver no longer lists 40Gi for pool b: narrowed by a policy
+	// administrator, as the publisher would after a slice change.
+	key := "sizes." + testPoolB
+	policyAdmin := clientAs(t, policyAdminIdentity)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := patchParams(ctx, policyAdmin, map[string]any{key: publishedSizes[key]}); err != nil {
+			t.Errorf("restore %s: %v", key, err)
+		}
+	})
+	probe := plainAssignment(ns, "probe", time.Hour)
+	probe.Spec.Pool, probe.Spec.Memory = testPoolB, resource.MustParse("40Gi")
+	eventually(t, waitTimeout, "admission sees the narrowed sizes", func(ctx context.Context) (bool, string) {
+		// Narrowed again each time, in case the publisher has just put
+		// the sizes back.
+		if err := patchParams(ctx, policyAdmin, map[string]any{key: "80Gi"}); err != nil {
+			return false, err.Error()
+		}
+		err := alice.Create(ctx, probe.DeepCopy(), client.DryRunAll)
+		return err != nil && strings.HasSuffix(err.Error(), "pool "+testPoolB+" does not offer 40Gi; sizes: 80Gi (nearest larger: 80Gi)"), fmt.Sprint(err)
+	})
+
+	wantAllowed(t, "user adds a label to an assignment whose size is no longer listed",
+		updateAs(ctx, alice, ga, func(g *v1alpha1.GPUAssignment) {
+			if g.Labels == nil {
+				g.Labels = map[string]string{}
+			}
+			g.Labels["team"] = "a"
+		}))
+
+	// Release: the controller removes its finalizer with a metadata-only
+	// UPDATE, which rule (f) must let through.
+	if err := alice.Delete(ctx, ga); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	releaseAssignment(t, ga)
+}
+
+// TestPolicySizesTooMany: a sizes key with more than 64 sizes is refused
+// with a message naming the key, which bounds the work of rule (f).
+func TestPolicySizesTooMany(t *testing.T) {
+	waitForPublishedSizes(t)
+	alice := clientAs(t, aliceIdentity)
+	policyAdmin := clientAs(t, policyAdminIdentity)
+	ns := policyNamespace(t, true, nil)
+	key := "sizes." + testPoolB
+	var many []string
+	for i := 1; i <= 65; i++ {
+		many = append(many, fmt.Sprintf("%dGi", i))
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := patchParams(ctx, policyAdmin, map[string]any{key: publishedSizes[key]}); err != nil {
+			t.Errorf("restore %s: %v", key, err)
+		}
+	})
+	ga := plainAssignment(ns, "many", time.Hour)
+	ga.Spec.Pool, ga.Spec.Memory = testPoolB, resource.MustParse("40Gi")
+	want := "the policy parameters list 65 sizes for pool " + testPoolB + ", more than 64: ask an administrator to check the key " +
+		key + " of the policy parameters"
+	eventually(t, waitTimeout, "65 sizes refused", func(ctx context.Context) (bool, string) {
+		if err := patchParams(ctx, policyAdmin, map[string]any{key: strings.Join(many, ",")}); err != nil {
+			return false, err.Error()
+		}
+		err := alice.Create(ctx, ga.DeepCopy(), client.DryRunAll)
+		return err != nil && strings.HasSuffix(err.Error(), "denied request: "+want), fmt.Sprint(err)
+	})
 }
