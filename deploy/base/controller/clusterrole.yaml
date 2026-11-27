@@ -16,22 +16,26 @@ rules:
   # Write the phase, expiry, claim name and conditions of each assignment.
   - apiGroups: ["gaas.dra-gpu-portal.io"]
     resources: ["gpuassignments/status"]
-    verbs: ["get", "update", "patch"]
-  # Create the claim that backs an assignment. Update and patch keep it in line
-  # with the spec. Delete removes it on release or expiry.
+    verbs: ["get", "patch"]
+  # Create the claim that backs an assignment and delete it on release. The
+  # claim spec is immutable, so no update or patch on the main resource.
   - apiGroups: ["resource.k8s.io"]
     resources: ["resourceclaims"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+    verbs: ["get", "list", "watch", "create", "delete"]
   # Add and remove the reservedFor entry for the GPUAssignment, and clear
   # status.allocation on release (the resourceclaim controller does not do this
-  # for non-pod entries).
+  # for non-pod entries). Kubernetes 1.36 additionally authorises changes to
+  # status.allocation and status.reservedFor through the virtual subresource
+  # resourceclaims/binding (phase 0 ran as cluster-admin and did not see this).
   - apiGroups: ["resource.k8s.io"]
     resources: ["resourceclaims/status"]
-    verbs: ["get", "update", "patch"]
-  # Read the devices the cluster offers and the device classes a claim may use,
-  # to validate requests and report free capacity. Read only.
+    verbs: ["get", "patch"]
   - apiGroups: ["resource.k8s.io"]
-    resources: ["resourceslices", "deviceclasses"]
+    resources: ["resourceclaims/binding"]
+    verbs: ["patch"]
+  # Read the device classes a claim may use, to find the driver name. Read only.
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["deviceclasses"]
     verbs: ["get", "list", "watch"]
   # Create the short-lived allocation pod that makes the scheduler allocate the
   # claim. Delete it once the reservation is in place. Also stop pods that still
