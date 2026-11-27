@@ -59,6 +59,8 @@ const (
 	eventNameConflict   = "NameConflict"
 	eventClaimDeleted   = "ClaimDeleted"
 	eventPodRejected    = "PodRejected"
+	eventNsDisabled     = "NamespaceDisabled"
+	eventNsEnabled      = "NamespaceEnabled"
 )
 
 // GPUAssignmentReconciler turns a GPUAssignment into a ResourceClaim that is
@@ -144,8 +146,9 @@ func (r *GPUAssignmentReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	// Admission runs until the assignment is admitted, which the finalizer
-	// records. An admitted assignment keeps its reservation when its namespace
-	// is opted out or its spec is edited; handling that is a later decision.
+	// records. An admitted assignment keeps its reservation when its spec is
+	// edited, and when its namespace is opted out, which the NamespaceEnabled
+	// condition reports.
 	if !controllerutil.ContainsFinalizer(&ga, Finalizer) {
 		rejection, err := r.admit(ctx, &ga)
 		if err != nil {
@@ -167,6 +170,9 @@ func (r *GPUAssignmentReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 	orig := ga.DeepCopy()
 	res, err := r.reconcileActive(ctx, &ga)
+	if nerr := r.applyNamespaceState(ctx, &ga); nerr != nil {
+		err = errors.Join(err, nerr)
+	}
 	return r.finish(ctx, orig, &ga, res, err)
 }
 
@@ -534,6 +540,42 @@ func (r *GPUAssignmentReconciler) applyExpiry(ga *v1alpha1.GPUAssignment, expire
 	if setCondition(ga, v1alpha1.ConditionExpired, metav1.ConditionTrue, v1alpha1.ReasonDurationElapsed, msg) {
 		r.recorder.Event(ga, corev1.EventTypeNormal, eventExpired, msg)
 	}
+}
+
+// applyNamespaceState sets the NamespaceEnabled condition of an admitted
+// assignment from the namespace's opt-in label. Opting a namespace out stops
+// nothing: the assignment keeps its phase, claim and consumers until it
+// expires, and only the condition and an event say so. The first time the
+// condition is set no event is emitted for an enabled namespace.
+func (r *GPUAssignmentReconciler) applyNamespaceState(ctx context.Context, ga *v1alpha1.GPUAssignment) error {
+	var ns corev1.Namespace
+	if err := r.client.Get(ctx, client.ObjectKey{Name: ga.Namespace}, &ns); err != nil {
+		return fmt.Errorf("get namespace %s: %w", ga.Namespace, err)
+	}
+	// Copy the previous status: setCondition changes the condition in place.
+	var prev metav1.ConditionStatus
+	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionNamespaceEnabled); c != nil {
+		prev = c.Status
+	}
+	if ns.Labels[r.cfg.OptInLabel] == "true" {
+		msg := fmt.Sprintf("namespace %s is enabled for GPU assignments", ga.Namespace)
+		setCondition(ga, v1alpha1.ConditionNamespaceEnabled, metav1.ConditionTrue, v1alpha1.ReasonNamespaceEnabled, msg)
+		if prev != "" && prev != metav1.ConditionTrue {
+			r.recorder.Event(ga, corev1.EventTypeNormal, eventNsEnabled, msg)
+		}
+		return nil
+	}
+	expiry := "its expiry"
+	if ga.Status.ExpiresAt != nil {
+		expiry = ga.Status.ExpiresAt.UTC().Format(time.RFC3339)
+	}
+	msg := fmt.Sprintf("namespace %s is no longer enabled for GPU assignments: this assignment keeps running until it expires at %s; "+
+		"it cannot be renewed and new assignments are refused", ga.Namespace, expiry)
+	setCondition(ga, v1alpha1.ConditionNamespaceEnabled, metav1.ConditionFalse, v1alpha1.ReasonNamespaceDisabled, msg)
+	if prev != metav1.ConditionFalse {
+		r.recorder.Event(ga, corev1.EventTypeWarning, eventNsDisabled, msg)
+	}
+	return nil
 }
 
 // removeAllocationPod deletes the allocation pod if it exists and is
