@@ -62,3 +62,6 @@ coverage.out
 # Editors
 .vscode/
 .idea/
+
+# Claude Code local settings and agent worktrees
+.claude/

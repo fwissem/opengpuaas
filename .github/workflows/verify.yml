@@ -1,0 +1,35 @@
+name: verify
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read # gitleaks lists the pull request commits
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # Exact patch release, kept in step with the developer workstations and
+          # at or above the UBI Go toolset image. go.mod stays at go 1.27.0 with
+          # no toolchain line so offline builds never try to download a toolchain.
+          go-version: "1.27.4"
+          cache: true
+      - run: go version
+      - run: make tools
+      - run: make verify
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
