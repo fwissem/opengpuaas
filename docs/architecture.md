@@ -46,12 +46,13 @@ No database. Every piece of state is a Kubernetes object with labels and annotat
 **Recommended model: verify the user, act with a narrow service account.**
 
 - The proxy uses the app's ServiceAccount as OAuth client and requests only the minimal scopes (identity and access checks). The user's token can do nothing else if it leaks.
-- "Which namespaces does this user have?" The app lists namespaces carrying the opt-in label `gaas/enabled=true`, then asks the API one SubjectAccessReview per namespace: *may this user create ResourceClaims here?* Only the namespaces answered "yes" appear in the UI.
+- "Which namespaces does this user have?" The app lists namespaces carrying the opt-in label `gaas/enabled=true`, then asks the API one SubjectAccessReview per namespace: *may this user create pods here?* Anyone who can deploy in a namespace can request a GPU for it. Only the namespaces answered "yes" appear in the UI.
+- Users never write GPU claims themselves. Only the app's ServiceAccount may create, change or delete them (see section 9). Users can read them and reference them in their pods.
 - The same check runs again on every write. The list shown in the page is never trusted.
 - The app's ServiceAccount holds:
   - cluster-wide, read-only: ResourceSlices, DeviceClasses, namespaces;
   - permission to create SubjectAccessReviews;
-  - write on ResourceClaims only inside opted-in namespaces, through a RoleBinding the admin adds when enabling the namespace.
+  - write on ResourceClaims, holder Deployments, and the notebook example's pod and Route, only inside opted-in namespaces, through a RoleBinding the admin adds when enabling the namespace.
 
 Trade-off: the API audit log shows the ServiceAccount as author. The app compensates with its own audit line per action and a `requested-by` annotation on each object.
 
@@ -71,12 +72,16 @@ Alternative, not recommended for the PoC: a dedicated OAuthClient with full user
 
 - The holder runs a sleep process on a UBI micro image. It uses a few MB of RAM and no GPU memory.
 - A claim can be shared by several pods, so the client's pod and the holder use the same slice side by side.
-- Proposed: the holder stays for the whole life of the assignment. Deleting it once a real pod runs is possible, but the slice would then return to the pool the moment the client's last pod stops, and re-creating the holder at that point is a race another namespace can win.
+- Decided: the holder stays for the whole life of the assignment. Otherwise the slice would return to the pool whenever the client's last pod stops, and another namespace could take it.
+- The holder is a one-replica Deployment owned by the claim: it comes back after a node restart and is removed with the assignment.
+- Users cannot delete or modify the holder, and cannot create GPU claims outside the portal (section 9). A claim made outside the portal would have no expiry.
 - Consequence to know: two client pods referencing the same claim share the same slice.
 
 **Notebook example ("Run notebook").** Each assignment has a button that starts a Jupyter notebook pod wired to the claim, plus a Route to open it, as a working example of the manifest snippet. The image is a Red Hat workbench image. One notebook per assignment, deleted on release. On a development cluster without a GPU the notebook starts but sees no device, so it is tested there only for the flow.
 
 **Fair sharing (decided: quota).** Each opted-in namespace gets a ResourceQuota on the GPU device class, set by the admin. The app shows remaining quota and refuses a request that exceeds it before the API does.
+
+**Expiry (decided: flag only).** When an assignment expires, the portal removes it if nothing uses it. If client pods still use the claim after a grace period, the portal does not stop them: the assignment is shown as "expired, still in use" to the user and on the admin page, and it is released as soon as those pods stop.
 
 **Opt-in (decided: label).** Only namespaces labelled `gaas/enabled=true` by an admin are ever considered.
 
@@ -115,6 +120,8 @@ Practices applied: `client-go` informers for reads; context and timeouts on ever
 
 Runs under the default restricted SCC: non-root, read-only root filesystem, no added capabilities. TLS inside the cluster with service-serving certificates. NetworkPolicy allowing ingress from the router only. Resource requests and limits set. No secret in the repository.
 
+**Write protection for GPU claims and holders.** A ValidatingAdmissionPolicy, built into Kubernetes and installed with the application, rejects any create, update or delete of a GPU ResourceClaim or a holder Deployment or pod in an opted-in namespace unless it comes from the app's ServiceAccount (system controllers are exempt). RBAC alone cannot do this: it has no deny rule, and the default `edit` and `admin` roles may already grant these writes. Together with the per-namespace quota, this is what prevents a user from keeping GPUs outside the portal's rules.
+
 ## 10. Delivery with agents
 
 Fable 5.2 orchestrates: it owns this document, splits the work, reviews every result and runs the integration.
@@ -128,17 +135,19 @@ Fable 5.2 orchestrates: it owns this document, splits the work, reviews every re
 
 Phases: 0 verify assumptions on the cluster → 1 UI design → 2 skeleton and deployment → 3 auth and namespace filtering → 4 inventory → 5 assign and release → 6 hardening and runbook → 7 run on a GPU cluster with the NVIDIA driver.
 
-## 11. To verify in phase 0 (not yet checked)
+## 11. To verify in phase 0
 
-1. `resource.k8s.io` is served on the development cluster, and at which API version.
+1. `resource.k8s.io` is served on the development cluster, and at which API version. **Verified: `resource.k8s.io/v1`.**
 2. The integrated OAuth server and service-account OAuth clients behave on 5.0 as on 4.x, including the scopes available.
 3. ResourceQuota per device class works for claims.
-4. Whether the default `edit`/`admin` roles already include ResourceClaims (changes which access question the app asks).
+4. Whether the default `edit`/`admin` roles already include ResourceClaims (the admission policy covers it either way).
 5. The simulated driver's kubelet plugin runs under OpenShift's security constraints.
-6. The internal image registry is usable on the single node (it may have no storage configured).
+6. The internal image registry is usable on the single node (it may have no storage configured). **Verified: removed on the development cluster, so images come from an external registry.**
 7. Free memory on the node once settled.
 8. A claim shared by the holder and a client pod behaves as expected, and the slice is released when the last consumer goes.
 9. Which Red Hat workbench image to use for the notebook, and whether it fits on a small development node.
+10. A ValidatingAdmissionPolicy can restrict claim and holder writes to the app's ServiceAccount without blocking the scheduler, the DRA driver or garbage collection.
+11. The holder can reference the claim without the device being attached to its container.
 
 ## 12. Fit for enterprise environments
 
@@ -155,7 +164,7 @@ Phases: 0 verify assumptions on the cluster → 1 UI design → 2 skeleton and d
 
 The opt-in label key defaults to `gaas/enabled` and is configurable.
 
-No policy engine is required. If guardrails are needed for claims created outside the UI, the built-in ValidatingAdmissionPolicy is the first option.
+No external policy engine is required: the write protection in section 9 uses the built-in ValidatingAdmissionPolicy.
 
 ## 13. Public repository rules
 
@@ -230,4 +239,8 @@ Each release is installed on the development cluster from a fresh ZIP download, 
 | 27 Nov 2026 | Opt-in label is `gaas/enabled=true`, key configurable |
 | 27 Nov 2026 | Public repository: everything anonymised and configurable |
 | 27 Nov 2026 | Must install on a disconnected site from a plain download, with a read-only preflight |
-| open | Holder kept for the whole assignment (proposed) or removed once a real pod runs |
+| 27 Nov 2026 | Holder kept for the whole assignment |
+| 27 Nov 2026 | Only the portal writes GPU claims and holders, enforced by a ValidatingAdmissionPolicy |
+| 27 Nov 2026 | Expired assignments still in use are flagged, never stopped by the portal |
+| 27 Nov 2026 | Anyone who can create pods in an opted-in namespace can request a GPU for it |
+| 27 Nov 2026 | Images are built and pushed from the developer workstation; CI only builds and tests |
