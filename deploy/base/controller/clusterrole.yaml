@@ -47,6 +47,11 @@ rules:
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["get", "list", "watch"]
+  # Read the resource quotas of a namespace, to refuse a request with a clear
+  # message when the GPU quota is used up, before the API server would.
+  - apiGroups: [""]
+    resources: ["resourcequotas"]
+    verbs: ["get", "list", "watch"]
   # Record events on assignments, for example when one is flagged as expired.
   - apiGroups: [""]
     resources: ["events"]
