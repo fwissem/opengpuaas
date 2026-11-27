@@ -1,10 +1,10 @@
-# GaaS PoC — Architecture
+# DRA GPU Portal — Architecture
 
-Status: draft for review, 27 Nov 2026. No code exists yet.
+Status: design agreed, 27 Nov 2026. No code exists yet.
 
 ## 1. Goal
 
-A small web application that lets an OpenShift user assign a GPU slice to one of their own namespaces, using Kubernetes Dynamic Resource Allocation (DRA). The application decides nothing about access itself: OpenShift authenticates the user and OpenShift RBAC says which namespaces they may act on.
+A `GPUAssignment` custom resource with its controller, and a small web portal on top, that let an OpenShift user assign a GPU slice to one of their own namespaces using Kubernetes Dynamic Resource Allocation (DRA). A GPU can be requested from the portal or declaratively (YAML, GitOps). The application decides nothing about access itself: OpenShift authenticates the user and OpenShift RBAC says which namespaces they may act on.
 
 Out of scope for the PoC: consumers from other clusters, billing, production hardening of dynamic MIG (alpha in the NVIDIA driver).
 
@@ -25,74 +25,80 @@ The application is identical in both. It reads devices and capacities from Resou
 flowchart LR
   U[User browser] --> R[Route, TLS re-encrypt]
   R --> P[oauth-proxy sidecar]
-  P --> A[gaas-app, Go]
+  P --> W[Portal, Go]
   P -. login .-> O[OpenShift OAuth]
-  A -- SubjectAccessReview --> K[Kubernetes API]
-  A -- ResourceClaim, read ResourceSlices --> K
+  G[YAML or GitOps] -- GPUAssignment --> K[Kubernetes API]
+  W -- SubjectAccessReview, GPUAssignment --> K
+  C[Controller, Go] -- watch GPUAssignment --> K
+  C -- ResourceClaim, holder, expiry --> K
   K --> S[Scheduler]
   S --> D[DRA driver on node]
-  A -- /metrics --> M[Cluster monitoring]
+  C -- /metrics --> M[Cluster monitoring]
 ```
 
-1. **gaas-app** — one Go binary: HTTP server, server-rendered HTML, embedded static assets. Stateless, two replicas possible.
-2. **oauth-proxy sidecar** — handles the OpenShift login and passes the verified username and groups to the app on localhost only.
-3. **DRA layer** — DeviceClass, ResourceClaim, ResourceSlice, scheduler, driver. Nothing custom.
-4. **Platform configuration** — namespace opt-in label, per-namespace quota, RBAC. Owned by the platform admin, not by the app.
+1. **`GPUAssignment` custom resource** — namespaced. The spec states the slice size, the duration and the requester. The status carries the phase (Pending, Reserved, Expired, Releasing), the expiry date, the claim name, the pods using it, and conditions. It is the single source of truth for an assignment.
+2. **Controller** — watches `GPUAssignment` objects and does the work: validates against policy and quota, creates the claim and its reservation, tracks consumers, enforces expiry and deletion, cleans up. It has no network entry point and holds the privileged rights.
+3. **Portal** — HTTP server with server-rendered HTML and embedded assets. It reads inventory and assignments, and creates, renews or deletes `GPUAssignment` objects on the user's behalf. It never touches claims or pods.
+4. **oauth-proxy sidecar** — handles the OpenShift login and passes the verified username and groups to the portal on localhost only.
+5. **DRA layer** — DeviceClass, ResourceClaim, ResourceSlice, scheduler, driver. Nothing custom.
+6. **Platform configuration** — namespace opt-in label, per-namespace quota and duration limits, RBAC.
 
-No database. Every piece of state is a Kubernetes object with labels and annotations (requester, creation time, expiry).
+Portal and controller are built from one Go module and ship in one image, run as two Deployments with two ServiceAccounts.
+
+No database. State lives on the `GPUAssignment` objects. A lasting history comes from one structured log line per action, collected by the cluster's log pipeline.
 
 ## 4. Authentication and authorisation
 
-**Recommended model: verify the user, act with a narrow service account.**
+**Model: verify the user, then act with narrow service accounts.**
 
-- The proxy uses the app's ServiceAccount as OAuth client and requests only the minimal scopes (identity and access checks). The user's token can do nothing else if it leaks.
-- "Which namespaces does this user have?" The app lists namespaces carrying the opt-in label `gaas/enabled=true`, then asks the API one SubjectAccessReview per namespace: *may this user create pods here?* Anyone who can deploy in a namespace can request a GPU for it. Only the namespaces answered "yes" appear in the UI.
-- Users never write GPU claims themselves. Only the app's ServiceAccount may create, change or delete them (see section 9). Users can read them and reference them in their pods.
-- The same check runs again on every write. The list shown in the page is never trusted.
-- The app's ServiceAccount holds:
-  - cluster-wide, read-only: ResourceSlices, DeviceClasses, namespaces;
-  - permission to create SubjectAccessReviews;
-  - write on ResourceClaims, holder Deployments, GPU ResourceQuotas, the notebook example's pod and Route, and deletion of pods that use an expired claim, only inside opted-in namespaces, through a RoleBinding the admin adds when enabling the namespace.
+- The proxy uses the portal's ServiceAccount as OAuth client and requests only the minimal scopes (identity and access checks). The user's token can do nothing else if it leaks.
+- "Which namespaces does this user have?" The portal lists namespaces carrying the opt-in label `gaas/enabled=true`, then asks the API one SubjectAccessReview per namespace: *may this user create pods here?* Anyone who can deploy in a namespace can request a GPU for it. The same check runs again on every write.
+- Declarative use follows the same rule: an aggregated ClusterRole adds `GPUAssignment` rights to the standard `edit` and `admin` roles, so whoever can deploy in a namespace can also create a `GPUAssignment` there with `oc` or GitOps. An admission policy keeps this to opted-in namespaces.
+- Users never write GPU claims or holders themselves (see section 9). They can read them and reference the claim in their pods.
 
-Trade-off: the API audit log shows the ServiceAccount as author. The app compensates with its own audit line per action and a `requested-by` annotation on each object.
+| ServiceAccount | Rights |
+|---|---|
+| Portal | Read ResourceSlices, DeviceClasses, namespaces, quotas. Create SubjectAccessReviews. Create, update and delete `GPUAssignment` objects in opted-in namespaces. Nothing on claims or pods. |
+| Controller | Everything on `GPUAssignment` status. Write ResourceClaims, holders and GPU ResourceQuotas, and delete pods that use an expired claim, in opted-in namespaces only. |
 
-Alternative, not recommended for the PoC: a dedicated OAuthClient with full user scope so the app acts as the user. Audit is cleaner, but the app then holds tokens as powerful as the user.
+Trade-off: when the portal acts, the API audit log shows its ServiceAccount as author. The requester is recorded in the `GPUAssignment` spec and in the action log.
 
 ## 5. What "Assign GPU to my namespace" does
 
-1. The user picks a namespace (from the filtered list), a slice size (from what ResourceSlices advertise) and a duration.
-2. The app re-checks access, then checks the namespace quota.
-3. It creates a named **ResourceClaim** in that namespace, labelled as managed by GaaS, with requester and expiry.
+1. The user picks a namespace (from the filtered list), a slice size (from what ResourceSlices advertise) and a duration. Or they write the same request as a `GPUAssignment` manifest.
+2. The portal re-checks access and creates the `GPUAssignment`. An admission policy rejects it if the namespace is not opted in or the request exceeds the namespace's limits.
+3. The controller checks the quota, creates a named **ResourceClaim** in that namespace and reserves it. The `GPUAssignment` status shows the claim name and the expiry.
 4. Pods in the namespace use the slice by referencing the claim by name. The page shows the snippet to copy.
-5. Release, or expiry, deletes the claim. With dynamic MIG the driver destroys the slice and the capacity returns.
+5. Release, or deletion after expiry, removes the `GPUAssignment`; the controller removes the holder and the claim. With dynamic MIG the driver destroys the slice and the capacity returns.
 
-**User story (decided 27 Nov).** The client claims a slice, for example 10 GB, from the UI, then adds the claim name to their own pod manifests. The app never deploys the client's workloads, with one exception: the notebook example below.
+**User story (decided 27 Nov).** The client claims a slice, for example 10 GB, then adds the claim name to their own pod manifests. The application never deploys the client's workloads, with one exception: the notebook example below.
 
-**Reservation (decided: holder pod).** In DRA a claim is allocated when the first pod that uses it is scheduled, not when it is created, and it is released again when no pod uses it any more. To make "claimed" mean "held", the app starts a minimal holder pod that references the claim.
+**Reservation (decided: holder pod).** In DRA a claim is allocated when the first pod that uses it is scheduled, not when it is created, and it is released again when no pod uses it any more. To make "claimed" mean "held", the controller starts a minimal holder pod that references the claim.
 
 - The holder runs a sleep process on a UBI micro image. It uses a few MB of RAM and no GPU memory.
 - A claim can be shared by several pods, so the client's pod and the holder use the same slice side by side.
 - Decided: the holder stays for the whole life of the assignment. Otherwise the slice would return to the pool whenever the client's last pod stops, and another namespace could take it.
-- The holder is a one-replica Deployment owned by the claim: it comes back after a node restart and is removed with the assignment.
-- Users cannot delete or modify the holder, and cannot create GPU claims outside the portal (section 9). A claim made outside the portal would have no expiry.
+- The holder is a one-replica Deployment owned by the `GPUAssignment`: it comes back after a node restart and is removed with the assignment.
+- Users cannot delete or modify the holder, and cannot create GPU claims themselves (section 9). A claim made outside a `GPUAssignment` would have no expiry.
 - Consequence to know: two client pods referencing the same claim share the same slice.
+- If a claim can stay reserved by the `GPUAssignment` itself, without a pod (phase 0, check 12), holders are dropped.
 
 **Notebook example ("Run notebook").** Each assignment has a button that starts a Jupyter notebook pod wired to the claim, plus a Route to open it, as a working example of the manifest snippet. The image is a Red Hat workbench image. One notebook per assignment, deleted on release. On a development cluster without a GPU the notebook starts but sees no device, so it is tested there only for the flow.
 
-**Fair sharing (decided: quota).** Each opted-in namespace gets a ResourceQuota on the GPU device class, managed by the admin from the portal. The app shows remaining quota and refuses a request that exceeds it before the API does.
+**Fair sharing (decided: quota).** Each opted-in namespace gets a ResourceQuota on the GPU device class, managed by the admin from the portal. The portal shows remaining quota, and the controller refuses a request that exceeds it with a clear status message.
 
 **Duration, expiry and renewal (decided).**
 
-- The user chooses a duration when requesting, up to the maximum the admin sets for the namespace. The expiry date is stored on the claim.
-- On the expiry date the assignment is flagged "expired": a banner and a badge in the portal say it will be deleted in 3 days unless renewed, and an event is recorded on the claim. The workload keeps running during these 3 days.
+- The user chooses a duration when requesting, up to the maximum the admin sets for the namespace. The expiry date is stored in the `GPUAssignment` status.
+- On the expiry date the assignment is flagged "expired": a banner and a badge in the portal say it will be deleted in 3 days unless renewed, and an event is recorded. The workload keeps running during these 3 days.
 - The user can renew their own assignment, before expiry or during the 3 days, within the admin's limits. Renewing clears the flag.
-- 3 days after expiry the portal deletes the assignment. Kubernetes does not free a claim that a pod still uses, so the portal first stops the pods using it, then removes the holder and the claim.
-- Each assignment's expiry is exposed as a metric, so existing alerting can notify by email or chat. The portal itself sends no email.
+- 3 days after expiry the controller deletes the assignment. Kubernetes does not free a claim that a pod still uses, so the controller first stops the pods using it, then removes the holder and the claim.
+- Each assignment's expiry is exposed as a metric, so existing alerting can notify by email or chat. The application itself sends no email.
 - The 3-day period is a setting.
 
 **Administration (decided).**
 
-- Admins are the users who hold the `gaas-admin` ClusterRole, granted by a cluster admin to people or groups. They need not be cluster admins. The portal checks it with a SubjectAccessReview.
+- Admins are the users who hold the `gaas-admin` ClusterRole, granted by a cluster admin to people or groups. They need not be cluster admins. The role gives write access to `GPUAssignment` objects in every namespace and to the policy settings; the portal checks it with a SubjectAccessReview.
 - An admin can renew or delete any assignment in any namespace. Deleting one that is in use stops the pods using it, after a confirmation.
 - An admin creates, edits and deletes the GPU quota of each namespace from the portal, and sets its maximum and default duration.
 - A user sees the quota and usage of their namespaces, read-only.
@@ -111,17 +117,19 @@ Pages: Inventory (cards, slices, free capacity), My namespaces (assignments, sta
 ## 7. Application structure (Go)
 
 ```
-cmd/gaas-app/          entrypoint, flags, wiring
+api/v1alpha1/          GPUAssignment types and generated CRD
+cmd/portal/            portal entrypoint
+cmd/controller/        controller entrypoint
+internal/controller/   reconcilers: claim, holder, consumers, expiry
 internal/auth/         identity from proxy headers, SubjectAccessReview checks
 internal/inventory/    ResourceSlice reading, capacity model
-internal/assign/       claim create / release / expiry, quota check
 internal/web/          handlers, templates, embedded assets
-deploy/base/           Kustomize base: Deployment, Service, Route, RBAC
+deploy/base/           Kustomize base: CRD, Deployments, Service, Route, RBAC, admission policies
 deploy/overlays/       dev, gpu (examples)
 docs/                  this file, decisions, runbook
 ```
 
-Practices applied: `client-go` informers for reads; context and timeouts on every API call; structured JSON logs (`log/slog`); `/healthz`, `/readyz`, `/metrics`; CSRF token on every form; unit tests against the fake client and API tests with envtest; `go vet`, `staticcheck`, `govulncheck` in the build.
+Practices applied: `controller-runtime` for the controller, with leader election; informers for reads; context and timeouts on every API call; structured JSON logs (`log/slog`); `/healthz`, `/readyz`, `/metrics`; CSRF token on every form; unit tests against the fake client and controller tests with envtest; `go vet`, `staticcheck`, `govulncheck` in the build.
 
 ## 8. Disconnected-ready supply chain
 
@@ -135,7 +143,7 @@ Practices applied: `client-go` informers for reads; context and timeouts on ever
 
 Runs under the default restricted SCC: non-root, read-only root filesystem, no added capabilities. TLS inside the cluster with service-serving certificates. NetworkPolicy allowing ingress from the router only. Resource requests and limits set. No secret in the repository.
 
-**Write protection for GPU claims and holders.** A ValidatingAdmissionPolicy, built into Kubernetes and installed with the application, rejects any create, update or delete of a GPU ResourceClaim or a holder Deployment or pod in an opted-in namespace unless it comes from the app's ServiceAccount (system controllers are exempt). RBAC alone cannot do this: it has no deny rule, and the default `edit` and `admin` roles may already grant these writes. Together with the per-namespace quota, this is what prevents a user from keeping GPUs outside the portal's rules.
+**Write protection for GPU claims and holders.** A ValidatingAdmissionPolicy, built into Kubernetes and installed with the application, rejects any create, update or delete of a GPU ResourceClaim or a holder Deployment or pod in an opted-in namespace unless it comes from the controller's ServiceAccount (system controllers are exempt). RBAC alone cannot do this: it has no deny rule, and the default `edit` and `admin` roles may already grant these writes. Together with the per-namespace quota, this is what prevents a user from keeping GPUs outside the rules. A second policy rejects a `GPUAssignment` in a namespace that is not opted in, or whose duration or size exceeds the namespace's limits.
 
 ## 10. Delivery with agents
 
@@ -147,6 +155,12 @@ Fable 5.2 orchestrates: it owns this document, splits the work, reviews every re
 | Handlers, templates from the designs, inventory model, tests | Sonnet |
 | Auth and access-check logic, assignment and expiry logic, security review | Opus |
 | Architecture, task breakdown, final review, cluster integration | Fable 5.2 |
+
+Milestone 1, the proof of concept: `GPUAssignment` resource and controller (claim, holder, duration, expiry flag); portal with login, namespace list, inventory, assign, release and read-only quota; admission policies and quota.
+
+Milestone 2: renewal, deletion 3 days after expiry, admin quota and duration management, history, notebook example, metrics.
+
+An early half-day test on a GPU cluster, with plain manifests and no portal, checks that the NVIDIA driver creates and removes slices reliably. If it does not, pre-cut MIG slices offered through DRA are the fallback; the portal and controller do not change.
 
 Phases: 0 verify assumptions on the cluster → 1 UI design → 2 skeleton and deployment → 3 auth and namespace filtering → 4 inventory → 5 assign and release → 6 hardening and runbook → 7 run on a GPU cluster with the NVIDIA driver.
 
@@ -161,8 +175,9 @@ Phases: 0 verify assumptions on the cluster → 1 UI design → 2 skeleton and d
 7. Free memory on the node once settled.
 8. A claim shared by the holder and a client pod behaves as expected, and the slice is released when the last consumer goes.
 9. Which Red Hat workbench image to use for the notebook, and whether it fits on a small development node.
-10. A ValidatingAdmissionPolicy can restrict claim and holder writes to the app's ServiceAccount without blocking the scheduler, the DRA driver or garbage collection.
+10. A ValidatingAdmissionPolicy can restrict claim and holder writes to the controller's ServiceAccount without blocking the scheduler, the DRA driver or garbage collection.
 11. The holder can reference the claim without the device being attached to its container.
+12. Whether a claim can stay reserved by a non-pod consumer (the `GPUAssignment` itself), which would remove the need for holder pods.
 
 ## 12. Fit for enterprise environments
 
@@ -259,4 +274,6 @@ Each release is installed on the development cluster from a fresh ZIP download, 
 | 27 Nov 2026 | Assignments carry a duration; flagged at expiry, deleted 3 days later (pods using them are stopped); users renew their own |
 | 27 Nov 2026 | Admins (`gaas-admin` role) renew or delete any assignment and manage quotas from the portal; users see their quota read-only |
 | 27 Nov 2026 | Anyone who can create pods in an opted-in namespace can request a GPU for it |
+| 27 Nov 2026 | Operator pattern: `GPUAssignment` custom resource and controller; the portal is a front end and requests can also be declarative |
+| 27 Nov 2026 | Delivery in two milestones |
 | 27 Nov 2026 | Images are built and pushed from the developer workstation; CI only builds and tests |
