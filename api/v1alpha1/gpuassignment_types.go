@@ -56,6 +56,8 @@ const (
 	ConditionReserved = "Reserved"
 	// ConditionExpired is true once the duration has elapsed.
 	ConditionExpired = "Expired"
+	// ConditionReleased is false while a deleted assignment still holds its claim.
+	ConditionReleased = "Released"
 )
 
 // Condition reasons of a GPUAssignment.
@@ -66,6 +68,24 @@ const (
 	ReasonUnschedulable = "Unschedulable"
 	// ReasonDurationElapsed means the duration has passed.
 	ReasonDurationElapsed = "DurationElapsed"
+	// ReasonRejected means the controller refused the assignment, for example
+	// because the namespace is not opted in or the duration is too long.
+	ReasonRejected = "Rejected"
+	// ReasonWaitingForAllocation means the claim exists but no device is allocated yet.
+	ReasonWaitingForAllocation = "WaitingForAllocation"
+	// ReasonReserved means a device is allocated and the claim is reserved for
+	// the assignment.
+	ReasonReserved = "Reserved"
+	// ReasonDeviceClassNotFound means the requested DeviceClass does not exist.
+	ReasonDeviceClassNotFound = "DeviceClassNotFound"
+	// ReasonNameConflict means an object with the claim or allocation pod name
+	// exists and is not controlled by the assignment.
+	ReasonNameConflict = "NameConflict"
+	// ReasonClaimInUse means pods still use the claim of a deleted assignment.
+	ReasonClaimInUse = "ClaimInUse"
+	// ReasonWaitingForClaimDeletion means the reservation is removed and the
+	// claim is being deleted.
+	ReasonWaitingForClaimDeletion = "WaitingForClaimDeletion"
 )
 
 // GPUAssignmentStatus is the observed state of a GPUAssignment.
