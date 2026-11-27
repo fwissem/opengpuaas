@@ -283,6 +283,9 @@ func TestAssignmentRejectedOutsideOptIn(t *testing.T) {
 	if got.Status.ObservedGeneration != got.Generation {
 		t.Errorf("observedGeneration = %d, want %d", got.Status.ObservedGeneration, got.Generation)
 	}
+	if c := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionNamespaceEnabled); c != nil {
+		t.Errorf("rejected assignment has condition %s=%s, want none", c.Type, c.Status)
+	}
 	assertNoClaim(t, ga)
 
 	// Opting the namespace in re-evaluates the assignment through the namespace watch.
@@ -596,38 +599,113 @@ func TestAssignmentAcceptsConfiguredDeviceClass(t *testing.T) {
 }
 
 // TestAdmittedAssignmentSurvivesOptOut checks that admission is not re-run
-// once the assignment is admitted: removing the namespace label keeps it.
+// once the assignment is admitted: removing the namespace label keeps it, and
+// the NamespaceEnabled condition and events report the change both ways.
 func TestAdmittedAssignmentSurvivesOptOut(t *testing.T) {
 	ns := newNamespace(t, true)
 	ga := createAssignment(t, ns, "opt-out", time.Hour)
-	reserve(t, ga)
+	reserved := reserve(t, ga)
 
+	enabledMsg := fmt.Sprintf("namespace %s is enabled for GPU assignments", ns)
+	got := waitForAssignment(t, ga, "NamespaceEnabled=True", func(g *v1alpha1.GPUAssignment) bool {
+		return hasCondition(g, v1alpha1.ConditionNamespaceEnabled, metav1.ConditionTrue, v1alpha1.ReasonNamespaceEnabled)
+	})
+	if msg := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionNamespaceEnabled).Message; msg != enabledMsg {
+		t.Errorf("NamespaceEnabled message = %q, want %q", msg, enabledMsg)
+	}
+	// The recorder sends events in order: once Reserved is there, an event
+	// for the first NamespaceEnabled condition would be too.
+	waitForEvent(t, reserved, corev1.EventTypeNormal, eventReserved)
+	if n := countEvents(t, reserved, corev1.EventTypeNormal, eventNsEnabled); n != 0 {
+		t.Errorf("%d NamespaceEnabled events on the first reconcile, want none", n)
+	}
+
+	setOptIn(t, ns, false)
+	disabledMsg := fmt.Sprintf("namespace %s is no longer enabled for GPU assignments: this assignment keeps running until it expires at %s; "+
+		"it cannot be renewed and new assignments are refused", ns, reserved.Status.ExpiresAt.UTC().Format(time.RFC3339))
+	got = waitForAssignment(t, ga, "NamespaceEnabled=False after opt-out", func(g *v1alpha1.GPUAssignment) bool {
+		return hasCondition(g, v1alpha1.ConditionNamespaceEnabled, metav1.ConditionFalse, v1alpha1.ReasonNamespaceDisabled)
+	})
+	if msg := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionNamespaceEnabled).Message; msg != disabledMsg {
+		t.Errorf("NamespaceDisabled message = %q, want %q", msg, disabledMsg)
+	}
+	if got.Status.Phase != v1alpha1.PhaseReserved ||
+		!hasCondition(got, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved) ||
+		got.Status.Device != reserved.Status.Device || !got.Status.ExpiresAt.Equal(reserved.Status.ExpiresAt) {
+		t.Errorf("after opt-out: %s, want Reserved as before", describe(got))
+	}
+	if !controllerutil.ContainsFinalizer(got, Finalizer) {
+		t.Error("after opt-out the assignment lost its finalizer")
+	}
+	waitForEvent(t, reserved, corev1.EventTypeWarning, eventNsDisabled)
+
+	// A consumer appearing proves reconciles keep running after the label went.
 	ctx := testCtx(t)
-	var nsObj corev1.Namespace
-	if err := k8sClient.Get(ctx, client.ObjectKey{Name: ns}, &nsObj); err != nil {
-		t.Fatal(err)
-	}
-	nsObj.Labels = nil
-	if err := k8sClient.Update(ctx, &nsObj); err != nil {
-		t.Fatalf("remove opt-in label: %v", err)
-	}
-
-	// A consumer appearing proves a reconcile ran after the label went.
 	uid := types.UID("user-pod-" + randomSuffix(t))
 	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
 		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry("user-pod", uid))
 	})
-	got := waitForAssignment(t, ga, "consumer listed after opt-out", func(g *v1alpha1.GPUAssignment) bool {
+	got = waitForAssignment(t, ga, "consumer listed after opt-out", func(g *v1alpha1.GPUAssignment) bool {
 		return slices.Equal(g.Status.Consumers, []string{"user-pod"})
 	})
 	if got.Status.Phase != v1alpha1.PhaseReserved ||
-		!hasCondition(got, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved) {
-		t.Errorf("after opt-out: %s, want Reserved", describe(got))
+		!hasCondition(got, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved) ||
+		!hasCondition(got, v1alpha1.ConditionNamespaceEnabled, metav1.ConditionFalse, v1alpha1.ReasonNamespaceDisabled) {
+		t.Errorf("after opt-out: %s, want Reserved with NamespaceEnabled=False", describe(got))
 	}
 	claim, err := getClaim(ctx, ga)
-	if err != nil || ourEntry(claim, ga) == nil {
-		t.Errorf("after opt-out the reservation is gone: err=%v", err)
+	if err != nil || ourEntry(claim, ga) == nil || claim.Status.Allocation == nil {
+		t.Errorf("after opt-out the reservation or allocation is gone: err=%v", err)
 	}
+
+	setOptIn(t, ns, true)
+	got = waitForAssignment(t, ga, "NamespaceEnabled=True after re-enabling", func(g *v1alpha1.GPUAssignment) bool {
+		return hasCondition(g, v1alpha1.ConditionNamespaceEnabled, metav1.ConditionTrue, v1alpha1.ReasonNamespaceEnabled)
+	})
+	if msg := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionNamespaceEnabled).Message; msg != enabledMsg {
+		t.Errorf("NamespaceEnabled message = %q, want %q", msg, enabledMsg)
+	}
+	if got.Status.Phase != v1alpha1.PhaseReserved {
+		t.Errorf("after re-enabling: %s, want Reserved", describe(got))
+	}
+	waitForEvent(t, reserved, corev1.EventTypeNormal, eventNsEnabled)
+	if n := countEvents(t, reserved, corev1.EventTypeWarning, eventNsDisabled); n != 1 {
+		t.Errorf("%d NamespaceDisabled events, want exactly one", n)
+	}
+}
+
+// countEvents returns how many times the controller recorded an event of the
+// given type and reason for the assignment, counting aggregated repeats.
+func countEvents(t *testing.T, ga *v1alpha1.GPUAssignment, eventType, reason string) int {
+	t.Helper()
+	n, err := eventCount(testCtx(t), ga, eventType, reason)
+	if err != nil {
+		t.Fatalf("list events: %v", err)
+	}
+	return n
+}
+
+func eventCount(ctx context.Context, ga *v1alpha1.GPUAssignment, eventType, reason string) (int, error) {
+	var list corev1.EventList
+	if err := k8sClient.List(ctx, &list, client.InNamespace(ga.Namespace)); err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, e := range list.Items {
+		if e.InvolvedObject.UID == ga.UID && e.Type == eventType && e.Reason == reason {
+			n += max(int(e.Count), 1)
+		}
+	}
+	return n, nil
+}
+
+// waitForEvent waits until the controller has recorded such an event.
+func waitForEvent(t *testing.T, ga *v1alpha1.GPUAssignment, eventType, reason string) {
+	t.Helper()
+	eventually(t, waitTimeout, fmt.Sprintf("%s event %s", eventType, reason), func(ctx context.Context) (bool, string) {
+		n, err := eventCount(ctx, ga, eventType, reason)
+		return err == nil && n > 0, fmt.Sprintf("count=%d err=%v", n, err)
+	})
 }
 
 // TestAdmittedAssignmentIgnoresDurationEdit checks that a duration edited

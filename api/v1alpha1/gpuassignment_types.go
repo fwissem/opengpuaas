@@ -58,6 +58,10 @@ const (
 	ConditionExpired = "Expired"
 	// ConditionReleased is false while a deleted assignment still holds its claim.
 	ConditionReleased = "Released"
+	// ConditionNamespaceEnabled tells whether the assignment's namespace is
+	// still opted in. It is set on admitted assignments only. An assignment
+	// whose namespace was opted out keeps running until it expires.
+	ConditionNamespaceEnabled = "NamespaceEnabled"
 )
 
 // Condition reasons of a GPUAssignment.
@@ -89,6 +93,11 @@ const (
 	// ReasonWaitingForClaimDeletion means the reservation is removed and the
 	// claim is being deleted.
 	ReasonWaitingForClaimDeletion = "WaitingForClaimDeletion"
+	// ReasonNamespaceEnabled means the namespace carries the opt-in label.
+	ReasonNamespaceEnabled = "NamespaceEnabled"
+	// ReasonNamespaceDisabled means the namespace no longer carries the opt-in
+	// label: the assignment runs until it expires and cannot be renewed.
+	ReasonNamespaceDisabled = "NamespaceDisabled"
 )
 
 // GPUAssignmentStatus is the observed state of a GPUAssignment.
