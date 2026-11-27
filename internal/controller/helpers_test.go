@@ -487,6 +487,15 @@ func TestSliceDevicesChanged(t *testing.T) {
 		{"attribute changed", func(s *resourcev1.ResourceSliceSpec) {
 			s.Devices[0].Attributes["model"] = resourcev1.DeviceAttribute{StringValue: ptr.To("N")}
 		}, true},
+		{"capacity changed", func(s *resourcev1.ResourceSliceSpec) {
+			s.Devices[0].Capacity = map[resourcev1.QualifiedName]resourcev1.DeviceCapacity{"memory": {Value: resource.MustParse("40Gi")}}
+		}, true},
+		{"counter consumption changed", func(s *resourcev1.ResourceSliceSpec) {
+			s.Devices[0].ConsumesCounters = []resourcev1.DeviceCounterConsumption{{CounterSet: "c"}}
+		}, true},
+		{"shared counters changed", func(s *resourcev1.ResourceSliceSpec) {
+			s.SharedCounters = []resourcev1.CounterSet{{Name: "c"}}
+		}, true},
 	}
 	for _, tt := range tests {
 		n := base()

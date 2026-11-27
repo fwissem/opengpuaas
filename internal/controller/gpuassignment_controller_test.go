@@ -639,6 +639,8 @@ func TestAssignmentSecondPool(t *testing.T) {
 		t.Errorf("device, model, card = %q, %q, %q, want gpu-0-partition-1, %q, %q",
 			got.Status.Device, got.Status.Model, got.Status.Card, testModelB, testCardB)
 	}
+	// Free pool b's device again: the capacity tests count on it.
+	releaseAssignment(t, ga)
 }
 
 // TestAssignmentModelFromLateSlice: a device no ResourceSlice lists leaves

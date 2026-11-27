@@ -88,6 +88,12 @@ const (
 	// ReasonUnknownPool means spec.pool is not one of the pools the controller
 	// offers.
 	ReasonUnknownPool = "UnknownPool"
+	// ReasonUnknownSize means no device of the pool has the memory size in
+	// spec.memory, as the driver's ResourceSlices publish them.
+	ReasonUnknownSize = "UnknownSize"
+	// ReasonNoCapacity means the pool offers the size but no device of that
+	// size is free now; the assignment waits for a release.
+	ReasonNoCapacity = "NoCapacity"
 	// ReasonDeviceClassNotFound means the DeviceClass of the pool does not exist.
 	ReasonDeviceClassNotFound = "DeviceClassNotFound"
 	// ReasonNameConflict means an object with the claim or allocation pod name

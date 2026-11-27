@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/dra-gpu-portal/internal/inventory"
 )
 
 const (
@@ -52,6 +54,10 @@ const (
 	// quotaRequeue is used while the namespace's GPU quota is used up; a change
 	// of the quota normally requeues the assignment first.
 	quotaRequeue = 30 * time.Second
+	// noCapacityRequeue is used while no device of the requested size is
+	// free; a change of the pool's slices or the release of a claim normally
+	// requeues the assignment first.
+	noCapacityRequeue = 30 * time.Second
 	// maxConcurrentReconciles is how many assignments are reconciled at once.
 	maxConcurrentReconciles = 2
 )
@@ -69,6 +75,7 @@ const (
 	eventClaimDeleted   = "ClaimDeleted"
 	eventPodRejected    = "PodRejected"
 	eventQuotaExceeded  = "QuotaExceeded"
+	eventNoCapacity     = "NoCapacity"
 	eventNsDisabled     = "NamespaceDisabled"
 	eventNsEnabled      = "NamespaceEnabled"
 )
@@ -119,8 +126,13 @@ func (r *GPUAssignmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			handler.EnqueueRequestsFromMapFunc(r.waitingAssignmentsInNamespace),
 			builder.WithPredicates(deviceQuotaPredicate(poolQuotaResources(r.cfg.Pools)...))).
 		Watches(&resourcev1.ResourceSlice{},
-			handler.EnqueueRequestsFromMapFunc(r.assignmentsWithoutModel),
+			handler.EnqueueRequestsFromMapFunc(r.assignmentsForSlice),
 			builder.WithPredicates(sliceDevicesChangedPredicate())).
+		// Owns requeues only the claim's own assignment; a released claim
+		// also frees a device for the assignments waiting on its pool.
+		Watches(&resourcev1.ResourceClaim{},
+			handler.EnqueueRequestsFromMapFunc(r.noCapacityAssignmentsForClaim),
+			builder.WithPredicates(claimReleasedPredicate())).
 		Complete(r)
 	if err != nil {
 		return fmt.Errorf("set up %s: %w", ControllerName, err)
@@ -181,11 +193,13 @@ func (r *GPUAssignmentReconciler) waitingAssignmentsInNamespace(ctx context.Cont
 	return reqs
 }
 
-// assignmentsWithoutModel maps a ResourceSlice change to the reserved
-// assignments whose model is not known yet and whose pool uses the slice's
-// driver: the slice describing their device may just have appeared. An
+// assignmentsForSlice maps a ResourceSlice change to the assignments of a
+// pool that uses the slice's driver and that the change can affect: reserved
+// assignments whose model is not known yet (the slice describing their device
+// may just have appeared), and assignments held back because the pool does
+// not offer their size (UnknownSize) or has none free (NoCapacity). An
 // assignment whose pool's DeviceClass cannot be read is requeued anyway.
-func (r *GPUAssignmentReconciler) assignmentsWithoutModel(ctx context.Context, obj client.Object) []reconcile.Request {
+func (r *GPUAssignmentReconciler) assignmentsForSlice(ctx context.Context, obj client.Object) []reconcile.Request {
 	slice, ok := obj.(*resourcev1.ResourceSlice)
 	if !ok {
 		return nil
@@ -200,7 +214,8 @@ func (r *GPUAssignmentReconciler) assignmentsWithoutModel(ctx context.Context, o
 	drivers := map[string]string{}
 	var reqs []reconcile.Request
 	for _, ga := range list.Items {
-		if ga.Status.Phase != v1alpha1.PhaseReserved || ga.Status.Model != "" {
+		withoutModel := ga.Status.Phase == v1alpha1.PhaseReserved && ga.Status.Model == ""
+		if !withoutModel && !waitsForPool(&ga, v1alpha1.ReasonUnknownSize, v1alpha1.ReasonNoCapacity) {
 			continue
 		}
 		driver, known := drivers[ga.Spec.Pool]
@@ -218,10 +233,68 @@ func (r *GPUAssignmentReconciler) assignmentsWithoutModel(ctx context.Context, o
 	return reqs
 }
 
+// waitsForPool reports whether the assignment's Reserved condition is false
+// with one of the reasons.
+func waitsForPool(ga *v1alpha1.GPUAssignment, reasons ...string) bool {
+	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
+	return c != nil && c.Status == metav1.ConditionFalse && slices.Contains(reasons, c.Reason)
+}
+
+// noCapacityAssignmentsForClaim maps the release of one of the controller's
+// claims to the assignments waiting with NoCapacity on the claim's pool (its
+// device class).
+func (r *GPUAssignmentReconciler) noCapacityAssignmentsForClaim(ctx context.Context, obj client.Object) []reconcile.Request {
+	claim, ok := obj.(*resourcev1.ResourceClaim)
+	if !ok {
+		return nil
+	}
+	pool := claimClass(claim)
+	ctx, cancel := context.WithTimeout(ctx, mapTimeout)
+	defer cancel()
+	var list v1alpha1.GPUAssignmentList
+	if err := r.client.List(ctx, &list); err != nil {
+		logf.FromContext(ctx).Error(err, "list assignments")
+		return nil
+	}
+	var reqs []reconcile.Request
+	for _, ga := range list.Items {
+		if (pool == "" || ga.Spec.Pool == pool) && waitsForPool(&ga, v1alpha1.ReasonNoCapacity) {
+			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ga.Namespace, Name: ga.Name}})
+		}
+	}
+	return reqs
+}
+
+// claimClass returns the device class of a claim's first exact request, or "".
+func claimClass(claim *resourcev1.ResourceClaim) string {
+	for _, req := range claim.Spec.Devices.Requests {
+		if req.Exactly != nil {
+			return req.Exactly.DeviceClassName
+		}
+	}
+	return ""
+}
+
+// claimReleasedPredicate passes the events that free a device: the deletion
+// of a claim and an update that clears its allocation.
+func claimReleasedPredicate() predicate.Predicate {
+	return predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+		DeleteFunc:  func(event.DeleteEvent) bool { return true },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			o, ook := e.ObjectOld.(*resourcev1.ResourceClaim)
+			n, nok := e.ObjectNew.(*resourcev1.ResourceClaim)
+			return ook && nok && o.Status.Allocation != nil && n.Status.Allocation == nil
+		},
+	}
+}
+
 // sliceDevicesChangedPredicate passes the creation and deletion of a
-// ResourceSlice, and an update only when what the status is read from
-// changed: the driver, the pool and its generation, or the names and
-// attributes of the devices. A republish that changes nothing else, such as
+// ResourceSlice, and an update only when what the status or the pool's
+// inventory is read from changed: the driver, the pool and its generation,
+// the shared counters, or the names, attributes, capacities and counter
+// consumption of the devices. A republish that changes nothing else, such as
 // a health or taint update, requeues nothing.
 func sliceDevicesChangedPredicate() predicate.Predicate {
 	return predicate.Funcs{
@@ -238,11 +311,15 @@ func sliceDevicesChangedPredicate() predicate.Predicate {
 
 func sliceDevicesChanged(o, n *resourcev1.ResourceSliceSpec) bool {
 	if o.Driver != n.Driver || o.Pool.Name != n.Pool.Name || o.Pool.Generation != n.Pool.Generation ||
-		len(o.Devices) != len(n.Devices) {
+		len(o.Devices) != len(n.Devices) || !equality.Semantic.DeepEqual(o.SharedCounters, n.SharedCounters) {
 		return true
 	}
 	for i := range o.Devices {
-		if o.Devices[i].Name != n.Devices[i].Name || !equality.Semantic.DeepEqual(o.Devices[i].Attributes, n.Devices[i].Attributes) {
+		od, nd := &o.Devices[i], &n.Devices[i]
+		if od.Name != nd.Name ||
+			!equality.Semantic.DeepEqual(od.Attributes, nd.Attributes) ||
+			!equality.Semantic.DeepEqual(od.Capacity, nd.Capacity) ||
+			!equality.Semantic.DeepEqual(od.ConsumesCounters, nd.ConsumesCounters) {
 			return true
 		}
 	}
@@ -524,16 +601,30 @@ func (r *GPUAssignmentReconciler) ensureClaim(ctx context.Context, ga *v1alpha1.
 			r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, "the assignment expired before a claim was created")
 			return nil, false, 0, nil
 		}
-		want, retry, err := r.desiredClaim(ctx, ga)
+		want, class, retry, err := r.desiredClaim(ctx, ga)
 		if want == nil || err != nil {
 			return nil, false, retry, err
 		}
 		className := want.Spec.Devices.Requests[0].Exactly.DeviceClassName
+		// The pool's inventory, as the driver publishes it: a size the pool
+		// does not offer is refused, whatever the quota says.
+		pool, err := inventory.Read(ctx, r.client, class, DriverName(class), r.inventoryOptions())
+		if err != nil {
+			return nil, false, 0, fmt.Errorf("read the inventory of pool %s: %w", className, err)
+		}
+		if !pool.Offers(ga.Spec.Memory) {
+			r.unknownSize(ga, pool)
+			return nil, false, 0, nil
+		}
 		if q, err := r.exhaustedQuota(ctx, r.client, ga.Namespace, className); err != nil {
 			return nil, false, 0, err
 		} else if q != nil {
 			r.quotaExceeded(ga, className, q)
 			return nil, false, quotaRequeue, nil
+		}
+		if pool.FreeFor(ga.Spec.Memory) == 0 {
+			r.noCapacity(ga, pool)
+			return nil, false, noCapacityRequeue, nil
 		}
 		err = r.client.Create(ctx, want)
 		switch {
@@ -648,29 +739,78 @@ func (r *GPUAssignmentReconciler) quotaExceeded(ga *v1alpha1.GPUAssignment, clas
 }
 
 // desiredClaim builds the claim the assignment asks for, with its owner
-// reference. It reads the DeviceClass for the driver name. A nil claim with a
-// nil error means the status says why and retry says when to look again.
-func (r *GPUAssignmentReconciler) desiredClaim(ctx context.Context, ga *v1alpha1.GPUAssignment) (*resourcev1.ResourceClaim, time.Duration, error) {
+// reference, and returns it with the pool's DeviceClass, read for the driver
+// name. A nil claim with a nil error means the status says why and retry
+// says when to look again.
+func (r *GPUAssignmentReconciler) desiredClaim(ctx context.Context, ga *v1alpha1.GPUAssignment) (*resourcev1.ResourceClaim, *resourcev1.DeviceClass, time.Duration, error) {
 	// The pool is the class. Admission checked that it is offered; check
 	// again in case the controller was restarted with fewer pools.
 	className := ga.Spec.Pool
 	if !r.cfg.offersPool(className) {
 		r.setPending(ga, v1alpha1.ReasonUnknownPool, unknownPoolMessage(className, r.cfg.Pools))
-		return nil, 0, nil
+		return nil, nil, 0, nil
 	}
 	var class resourcev1.DeviceClass
 	if err := r.client.Get(ctx, client.ObjectKey{Name: className}, &class); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.setPending(ga, v1alpha1.ReasonDeviceClassNotFound, fmt.Sprintf("device class %s does not exist", className))
-			return nil, missingClassRequeue, nil
+			return nil, nil, missingClassRequeue, nil
 		}
-		return nil, 0, fmt.Errorf("get device class %s: %w", className, err)
+		return nil, nil, 0, fmt.Errorf("get device class %s: %w", className, err)
 	}
 	want := buildClaim(ga, className, DriverName(&class))
 	if err := controllerutil.SetControllerReference(ga, want, r.client.Scheme()); err != nil {
-		return nil, 0, fmt.Errorf("set owner of claim %s: %w", want.Name, err)
+		return nil, nil, 0, fmt.Errorf("set owner of claim %s: %w", want.Name, err)
 	}
-	return want, 0, nil
+	return want, &class, 0, nil
+}
+
+// inventoryOptions are the device attributes the pool inventory reads.
+func (r *GPUAssignmentReconciler) inventoryOptions() inventory.Options {
+	return inventory.Options{ProductAttribute: r.cfg.ProductAttribute, CardAttribute: r.cfg.CardAttribute}
+}
+
+// unknownSizeMessage says that the pool does not offer the size, lists the
+// sizes it offers and proposes the nearest larger one, if any.
+func unknownSizeMessage(pool *inventory.Pool, size resource.Quantity) string {
+	sizes := "none"
+	if names := pool.SizeNames(); len(names) > 0 {
+		sizes = strings.Join(names, ", ")
+	}
+	msg := fmt.Sprintf("pool %s does not offer %s; sizes: %s", pool.Name, size.String(), sizes)
+	if larger, ok := pool.NearestLarger(size); ok {
+		msg += fmt.Sprintf(" (nearest larger: %s)", larger.String())
+	}
+	return msg
+}
+
+// unknownSize fails an assignment whose size the pool does not offer. No
+// claim is created. The check runs again on every reconcile, and a change of
+// the pool's slices requeues the assignment, so a size the driver starts to
+// publish recovers it.
+func (r *GPUAssignmentReconciler) unknownSize(ga *v1alpha1.GPUAssignment, pool *inventory.Pool) {
+	r.reject(ga, v1alpha1.ReasonUnknownSize, unknownSizeMessage(pool, ga.Spec.Memory))
+	ga.Status.Device, ga.Status.Model, ga.Status.Card = "", "", ""
+	ga.Status.Consumers = nil
+}
+
+// noCapacityMessage says that no device of the size is free in the pool.
+func noCapacityMessage(pool *inventory.Pool, size resource.Quantity) string {
+	s, _ := pool.Size(size)
+	return fmt.Sprintf("no free %s device in pool %s (%d of %d in use); the assignment waits for a release",
+		size.String(), pool.Name, s.Total-s.Free, s.Total)
+}
+
+// noCapacity holds back an assignment whose size the pool offers but has no
+// device of free. The release of a claim of the pool, a change of its slices
+// or noCapacityRequeue re-evaluates it.
+func (r *GPUAssignmentReconciler) noCapacity(ga *v1alpha1.GPUAssignment, pool *inventory.Pool) {
+	msg := noCapacityMessage(pool, ga.Spec.Memory)
+	prev := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
+	if prev == nil || prev.Reason != v1alpha1.ReasonNoCapacity {
+		r.recorder.Event(ga, corev1.EventTypeWarning, eventNoCapacity, msg)
+	}
+	r.setPending(ga, v1alpha1.ReasonNoCapacity, msg)
 }
 
 // verifyClaim checks that an existing claim, not yet reserved by the
@@ -678,7 +818,7 @@ func (r *GPUAssignmentReconciler) desiredClaim(ctx context.Context, ga *v1alpha1
 // assignment fails with NameConflict and the claim is neither allocated nor
 // reserved.
 func (r *GPUAssignmentReconciler) verifyClaim(ctx context.Context, ga *v1alpha1.GPUAssignment, claim *resourcev1.ResourceClaim) (bool, time.Duration, error) {
-	want, retry, err := r.desiredClaim(ctx, ga)
+	want, _, retry, err := r.desiredClaim(ctx, ga)
 	if want == nil || err != nil {
 		return false, retry, err
 	}
