@@ -354,32 +354,101 @@ func TestPolicyExemptWriters(t *testing.T) {
 		return clientAs(t, rest.ImpersonationConfig{UserName: user, Groups: []string{"system:masters"}})
 	}
 	kubeSystem := func(name string) string { return "system:serviceaccount:kube-system:" + name }
-	claimWriters := []string{kubeSystem("resource-claim-controller"), kubeSystem("generic-garbage-collector"),
-		kubeSystem("namespace-controller"), "system:kube-scheduler", controllerSA}
-	podWriters := []string{kubeSystem("resource-claim-controller"), kubeSystem("generic-garbage-collector"),
-		kubeSystem("namespace-controller"), kubeSystem("pod-garbage-collector"), "system:kube-scheduler", "system:node:worker-1"}
-	notExempt := []string{kubeSystem("replicaset-controller"), kubeSystem("resource-claim-controller-x"),
-		"system:kube-scheduler-x", "system:admin", "alice"}
+	editedClaim := func() *resourcev1.ResourceClaim {
+		c := claim.DeepCopy()
+		c.Labels["edited"] = "true"
+		return c
+	}
+	editedPod := func() *corev1.Pod {
+		p := pod.DeepCopy()
+		p.Labels["edited"] = "true"
+		return p
+	}
 
-	for _, user := range claimWriters {
+	// Claims and templates: every operation.
+	for _, user := range []string{kubeSystem("resource-claim-controller"), kubeSystem("generic-garbage-collector"),
+		kubeSystem("namespace-controller"), controllerSA} {
 		c := as(user)
 		wantAllowed(t, user+" deletes a GPU claim", c.Delete(ctx, claim, client.DryRunAll))
 		wantAllowed(t, user+" deletes a GPU claim template", c.Delete(ctx, tmpl, client.DryRunAll))
 	}
-	for _, user := range podWriters {
-		wantAllowed(t, user+" deletes an allocation pod", as(user).Delete(ctx, pod, client.DryRunAll))
+	// The scheduler: claim UPDATE only (the finalizer). Creating a claim
+	// itself is the extended-resource path to a GPU.
+	scheduler := as("system:kube-scheduler")
+	wantAllowed(t, "scheduler updates a GPU claim", scheduler.Update(ctx, editedClaim(), client.DryRunAll))
+	wantDenied(t, "scheduler creates a GPU claim", scheduler.Create(ctx, plainClaim(ns, "scheduled"), client.DryRunAll), denyMessage)
+	wantDenied(t, "scheduler deletes a GPU claim", scheduler.Delete(ctx, claim, client.DryRunAll), denyMessage)
+	wantDenied(t, "scheduler creates a GPU claim template", scheduler.Create(ctx, plainTemplate(ns, "scheduled"), client.DryRunAll), denyMessage)
+
+	// Allocation pods: every operation.
+	for _, user := range []string{kubeSystem("resource-claim-controller"), kubeSystem("generic-garbage-collector"),
+		kubeSystem("namespace-controller"), kubeSystem("pod-garbage-collector"), "system:kube-scheduler"} {
+		c := as(user)
+		wantAllowed(t, user+" updates an allocation pod", c.Update(ctx, editedPod(), client.DryRunAll))
+		wantAllowed(t, user+" deletes an allocation pod", c.Delete(ctx, pod, client.DryRunAll))
+	}
+	// Allocation pods: DELETE only.
+	for _, user := range []string{"system:node:worker-1", kubeSystem("taint-eviction-controller")} {
+		c := as(user)
+		wantAllowed(t, user+" deletes an allocation pod", c.Delete(ctx, pod, client.DryRunAll))
+		wantDenied(t, user+" updates an allocation pod", c.Update(ctx, editedPod(), client.DryRunAll), denyMessage)
 	}
 	// Nodes and the pod garbage collector write pods, never claims.
 	wantDenied(t, "a node deletes a GPU claim", as("system:node:worker-1").Delete(ctx, claim, client.DryRunAll), denyMessage)
 	wantDenied(t, "the pod garbage collector deletes a GPU claim",
 		as(kubeSystem("pod-garbage-collector")).Delete(ctx, claim, client.DryRunAll), denyMessage)
-	for _, user := range notExempt {
+	for _, user := range []string{kubeSystem("replicaset-controller"), kubeSystem("resource-claim-controller-x"),
+		"system:kube-scheduler-x", "system:admin", "alice"} {
 		c := as(user)
 		wantDenied(t, user+" deletes a GPU claim", c.Delete(ctx, claim, client.DryRunAll), denyMessage)
 		wantDenied(t, user+" deletes an allocation pod", c.Delete(ctx, pod, client.DryRunAll), denyMessage)
 	}
 	// The real thing, with the node stand-in: a kubelet deleting the pod.
 	wantAllowed(t, "node deletes the allocation pod", clientAs(t, nodeIdentity).Delete(ctx, pod))
+}
+
+// TestPolicyNoGPUThroughPodResources: a pod may not request the GPU class as
+// an extended resource, which would make the scheduler create a claim for it.
+func TestPolicyNoGPUThroughPodResources(t *testing.T) {
+	alice := clientAs(t, aliceIdentity)
+	ns := policyNamespace(t, false, nil)
+	const denial = "GPUs are requested through a GPUAssignment, not through pod resources"
+	gpu := corev1.ResourceName("deviceclass.resource.kubernetes.io/" + testDeviceClass)
+
+	// withResource gives the main or the init container one unit of res.
+	withResource := func(name string, init bool, res corev1.ResourceName) *corev1.Pod {
+		p := plainPod(ns, name)
+		qty := corev1.ResourceList{res: resource.MustParse("1")}
+		c := corev1.Container{Name: "c", Image: testImage, Resources: corev1.ResourceRequirements{Requests: qty, Limits: qty}}
+		if init {
+			p.Spec.InitContainers = []corev1.Container{c}
+			p.Spec.InitContainers[0].Name = "init"
+		} else {
+			p.Spec.Containers = []corev1.Container{c}
+		}
+		return p
+	}
+	cases := []struct {
+		name string
+		pod  *corev1.Pod
+		want string
+	}{
+		{"GPU class in a container", withResource("gpu", false, gpu), denial},
+		{"GPU class in an init container", withResource("gpu-init", true, gpu), denial},
+		{"ordinary resources", withResource("cpu", false, corev1.ResourceCPU), ""},
+		{"another extended resource", withResource("fpga", false, "example.com/fpga"), ""},
+		{"another device class", withResource("other", false, "deviceclass.resource.kubernetes.io/other.example.com"), ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := alice.Create(testCtx(t), tc.pod, client.DryRunAll)
+			if tc.want == "" {
+				wantAllowed(t, tc.name, err)
+			} else {
+				wantDenied(t, tc.name, err, tc.want)
+			}
+		})
+	}
 }
 
 // connect sends a CONNECT request for pods/<sub> (exec or attach) as id. The
@@ -411,14 +480,14 @@ func wantNotDeniedByPolicy(t *testing.T, what string, err error) {
 func TestPolicyUserCannotTouchAllocationPod(t *testing.T) {
 	ctx := testCtx(t)
 	alice := clientAs(t, aliceIdentity)
-	node := clientAs(t, nodeIdentity)
+
 	on := policyNamespace(t, true, nil)
 
-	// The kubelet stand-in creates it: nodes are allowed pod writers.
+	// Created by the control-plane stand-in (nodes may only delete pods).
 	pod := plainPod(on, AllocationPodName("touch"))
 	pod.Labels = map[string]string{LabelRole: RoleAllocation}
-	if err := node.Create(ctx, pod); err != nil {
-		t.Fatalf("create allocation pod as a node: %v", err)
+	if err := k8sClient.Create(ctx, pod); err != nil {
+		t.Fatalf("create allocation pod: %v", err)
 	}
 
 	edited := pod.DeepCopy()
@@ -503,6 +572,25 @@ func TestPolicyControllerPodCreate(t *testing.T) {
 		{Key: "node.kubernetes.io/unreachable", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: ptr.To[int64](300)},
 	}
 	wantAllowed(t, "conforming allocation pod with the default tolerations", controller.Create(ctx, withDefaults, client.DryRunAll))
+	// What OpenShift's admission adds before the policy sees the pod (seen on
+	// the development cluster): the memory-pressure toleration for a
+	// Burstable pod, the restricted-v2 SCC's pod and container security
+	// context, the default ServiceAccount, priority and scheduling defaults.
+	openshift := conformingPod(t, on)
+	openshift.Spec.Tolerations = []corev1.Toleration{
+		{Key: "node.kubernetes.io/not-ready", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: ptr.To[int64](300)},
+		{Key: "node.kubernetes.io/unreachable", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: ptr.To[int64](300)},
+		{Key: "node.kubernetes.io/memory-pressure", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule},
+	}
+	openshift.Spec.SecurityContext.FSGroup = ptr.To[int64](1000680000)
+	openshift.Spec.SecurityContext.SELinuxOptions = &corev1.SELinuxOptions{Level: "s0:c26,c15"}
+	openshift.Spec.Containers[0].SecurityContext.RunAsUser = ptr.To[int64](1000680000)
+	openshift.Spec.ServiceAccountName = "default"
+	openshift.Spec.Priority = ptr.To[int32](0)
+	openshift.Spec.SchedulerName = corev1.DefaultSchedulerName
+	openshift.Spec.PreemptionPolicy = ptr.To(corev1.PreemptLowerPriority)
+	openshift.Spec.DNSPolicy = corev1.DNSClusterFirst
+	wantAllowed(t, "allocation pod as OpenShift's admission leaves it", controller.Create(ctx, openshift, client.DryRunAll))
 
 	cases := []struct {
 		name   string
@@ -593,6 +681,32 @@ func TestPolicyControllerPodCreate(t *testing.T) {
 		{"toleration", func(p *corev1.Pod) {
 			p.Spec.Tolerations = []corev1.Toleration{{Key: "node-role.kubernetes.io/control-plane", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}}
 		}, "must not set tolerations"},
+		{"equal toleration on a node taint", func(p *corev1.Pod) {
+			p.Spec.Tolerations = []corev1.Toleration{{Key: "node.kubernetes.io/memory-pressure", Operator: corev1.TolerationOpEqual, Value: "x", Effect: corev1.TaintEffectNoSchedule}}
+		}, "must not set tolerations"},
+		{"toleration without effect", func(p *corev1.Pod) {
+			p.Spec.Tolerations = []corev1.Toleration{{Key: "node.kubernetes.io/unschedulable", Operator: corev1.TolerationOpExists}}
+		}, "must not set tolerations"},
+		{"lifecycle hook", func(p *corev1.Pod) {
+			p.Spec.Containers[0].Lifecycle = &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Exec: &corev1.ExecAction{Command: []string{"true"}}}}
+		}, "must not have lifecycle hooks, probes or ports"},
+		{"liveness probe", func(p *corev1.Pod) {
+			p.Spec.Containers[0].LivenessProbe = &corev1.Probe{ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"true"}}}}
+		}, "must not have lifecycle hooks, probes or ports"},
+		{"readiness probe", func(p *corev1.Pod) {
+			p.Spec.Containers[0].ReadinessProbe = &corev1.Probe{ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"true"}}}}
+		}, "must not have lifecycle hooks, probes or ports"},
+		{"startup probe", func(p *corev1.Pod) {
+			p.Spec.Containers[0].StartupProbe = &corev1.Probe{ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"true"}}}}
+		}, "must not have lifecycle hooks, probes or ports"},
+		{"port", func(p *corev1.Pod) {
+			p.Spec.Containers[0].Ports = []corev1.ContainerPort{{ContainerPort: 8080, Protocol: corev1.ProtocolTCP}}
+		}, "must not have lifecycle hooks, probes or ports"},
+		{"node selector", func(p *corev1.Pod) { p.Spec.NodeSelector = map[string]string{"gpu": "big"} }, "must not set a nodeSelector"},
+		{"claim of another name", func(p *corev1.Pod) { p.Spec.ResourceClaims[0].ResourceClaimName = ptr.To("someone-elses") },
+			"must reference a claim named gpua-*"},
+		{"no deadline", func(p *corev1.Pod) { p.Spec.ActiveDeadlineSeconds = nil }, "must set activeDeadlineSeconds to at most 300 seconds"},
+		{"long deadline", func(p *corev1.Pod) { p.Spec.ActiveDeadlineSeconds = ptr.To[int64](3600) }, "must set activeDeadlineSeconds to at most 300 seconds"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -751,6 +865,26 @@ func TestPolicyControllerClaimCreateDelete(t *testing.T) {
 				{Name: "a", DeviceClassName: testDeviceClass, AllocationMode: resourcev1.DeviceAllocationModeExactCount, Count: 1},
 			}
 		}, "exactly one request"},
+		{"configuration", func(c *resourcev1.ResourceClaim) {
+			c.Spec.Devices.Config = []resourcev1.DeviceClaimConfiguration{{
+				Requests: []string{RequestName},
+				DeviceConfiguration: resourcev1.DeviceConfiguration{Opaque: &resourcev1.OpaqueDeviceConfiguration{
+					Driver: testDriver, Parameters: runtime.RawExtension{Raw: []byte(`{"mode":"exclusive"}`)},
+				}},
+			}}
+		}, "must have no configuration, constraints, tolerations or capacity request, and exactly one CEL selector"},
+		{"constraint", func(c *resourcev1.ResourceClaim) {
+			c.Spec.Devices.Constraints = []resourcev1.DeviceConstraint{{
+				Requests: []string{RequestName}, MatchAttribute: ptr.To(resourcev1.FullyQualifiedName(testDriver + "/model")),
+			}}
+		}, "must have no configuration, constraints"},
+		{"toleration", func(c *resourcev1.ResourceClaim) {
+			exact(c).Tolerations = []resourcev1.DeviceToleration{{Key: "example.com/dedicated", Operator: resourcev1.DeviceTolerationOpExists}}
+		}, "must have no configuration, constraints, tolerations"},
+		{"second selector", func(c *resourcev1.ResourceClaim) {
+			exact(c).Selectors = append(exact(c).Selectors, resourcev1.DeviceSelector{CEL: &resourcev1.CELDeviceSelector{Expression: "true"}})
+		}, "exactly one CEL selector"},
+		{"no selector", func(c *resourcev1.ResourceClaim) { exact(c).Selectors = nil }, "exactly one CEL selector"},
 		{"no owner", func(c *resourcev1.ResourceClaim) { c.OwnerReferences = nil }, "exactly one owner reference"},
 		{"owner of another group", func(c *resourcev1.ResourceClaim) { c.OwnerReferences[0].APIVersion = "evil.example.com/v1alpha1" },
 			"exactly one owner reference"},

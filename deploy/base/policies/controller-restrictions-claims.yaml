@@ -138,6 +138,20 @@ spec:
          (!has(variables.requests[0].exactly.adminAccess) || variables.requests[0].exactly.adminAccess == false))
       message: "a claim created by the GPU portal controller must have exactly one request, named gpu, for exactly one device, without admin access"
       reason: Forbidden
+    # claim.go sets no configuration, constraints, tolerations or capacity,
+    # and exactly one CEL selector (the memory of the slice).
+    - expression: >-
+        !variables.checkCreate ||
+        (has(object.spec.devices) &&
+         (!has(object.spec.devices.config) || size(object.spec.devices.config) == 0) &&
+         (!has(object.spec.devices.constraints) || size(object.spec.devices.constraints) == 0) &&
+         size(variables.requests) == 1 && has(variables.requests[0].exactly) &&
+         (!has(variables.requests[0].exactly.tolerations) || size(variables.requests[0].exactly.tolerations) == 0) &&
+         !has(variables.requests[0].exactly.capacity) &&
+         has(variables.requests[0].exactly.selectors) && size(variables.requests[0].exactly.selectors) == 1 &&
+         has(variables.requests[0].exactly.selectors[0].cel))
+      message: "a claim created by the GPU portal controller must have no configuration, constraints, tolerations or capacity request, and exactly one CEL selector"
+      reason: Forbidden
     - expression: >-
         !variables.checkCreate ||
         (size(variables.requests) == 1 && has(variables.requests[0].exactly) &&

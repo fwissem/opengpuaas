@@ -61,6 +61,18 @@ images:
 #       - op: replace
 #         path: /spec/variables/1/expression
 #         value: '"gpu.example.com"'
+#   # variables[0] deviceClass, [1] extendedResourceNames (the class's
+#   # spec.extendedResourceName, if it sets one)
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: gpu-extended-resource-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"gpu.example.com"'
+#       - op: replace
+#         path: /spec/variables/1/expression
+#         value: '["example.com/gpu"]'
 #   # variables[0] controllerServiceAccount
 #   - target:
 #       kind: ValidatingAdmissionPolicy

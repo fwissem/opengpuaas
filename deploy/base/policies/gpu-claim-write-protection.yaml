@@ -14,7 +14,11 @@
 # so each controller has its own ServiceAccount):
 #  - the resourceclaim controller (claims from templates, finalizer removal);
 #  - the garbage collector and the namespace controller (deletion);
-#  - system:kube-scheduler, which adds the claim finalizer with a normal update.
+#  - system:kube-scheduler, for UPDATE only: it adds the claim finalizer with a
+#    normal update. Its CREATE and DELETE are refused like a user's: with
+#    DRAExtendedResource the scheduler creates a claim itself for a pod that
+#    requests the class as an extended resource, which would hand a user a
+#    GPU (gpu-extended-resource-protection refuses such pods as well).
 # The controller's ServiceAccount, which an overlay may rename, is a variable
 # and is checked in the validation, since match conditions cannot read
 # variables. Status writes go through the status subresource, which a rule on
@@ -38,11 +42,11 @@ spec:
     - name: not-a-kubernetes-writer
       expression: >-
         !(request.userInfo.username in [
-          "system:serviceaccount:kube-system:resource-claim-controller",
-          "system:serviceaccount:kube-system:generic-garbage-collector",
-          "system:serviceaccount:kube-system:namespace-controller",
-          "system:kube-scheduler"
-        ])
+            "system:serviceaccount:kube-system:resource-claim-controller",
+            "system:serviceaccount:kube-system:generic-garbage-collector",
+            "system:serviceaccount:kube-system:namespace-controller"
+          ] ||
+          (request.userInfo.username == "system:kube-scheduler" && request.operation == "UPDATE"))
   variables:
     # Settings: overlays patch these variables.
     - name: controllerServiceAccount

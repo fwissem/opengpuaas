@@ -9,9 +9,10 @@
 #  - The controller never evicts, execs into or attaches to a pod. Its
 #    ClusterRole grants none of it; this is the second line.
 #  - Nobody but the fixed Kubernetes identities of allocation-pod-write-protection
-#    may evict, exec into or attach to an allocation pod. A node drain run by
-#    an administrator is refused for it, which only delays the drain by the
-#    seconds the pod lives.
+#    may evict, exec into or attach to an allocation pod (nodes are exempt
+#    only for DELETE, which these requests never are). A node drain run by an
+#    administrator is refused for it; the pod lives seconds, and at most
+#    activeDeadlineSeconds (300) if the controller fails to delete it.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -50,7 +51,7 @@ spec:
           "system:serviceaccount:kube-system:pod-garbage-collector",
           "system:kube-scheduler"
         ] ||
-        request.userInfo.username.startsWith("system:node:")
+        (request.userInfo.username.startsWith("system:node:") && request.operation == "DELETE")
   validations:
     - expression: request.userInfo.username != variables.controllerServiceAccount
       message: "the GPU portal controller never evicts, execs into or attaches to pods"

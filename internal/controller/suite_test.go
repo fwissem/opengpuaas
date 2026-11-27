@@ -20,6 +20,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
@@ -276,6 +277,7 @@ var policyNames = []string{
 	"policy-params-protection",
 	"gpu-claim-write-protection",
 	"gpu-claim-template-write-protection",
+	"gpu-extended-resource-protection",
 	"allocation-pod-write-protection",
 	"pod-access-protection",
 	"gpuassignment-policy",
@@ -461,6 +463,10 @@ func waitForEnforcement(ctx context.Context) error {
 	if err := adminClient.Create(ctx, allocNamed); err != nil {
 		return fmt.Errorf("create probe pod: %w", err)
 	}
+	// A pod asking for the GPU class as an extended resource.
+	extendedResourcePod := plainPod(off.Name, "probe-gpu")
+	gpuResource := corev1.ResourceList{corev1.ResourceName("deviceclass.resource.kubernetes.io/" + testDeviceClass): resource.MustParse("1")}
+	extendedResourcePod.Spec.Containers[0].Resources = corev1.ResourceRequirements{Requests: gpuResource, Limits: gpuResource}
 	labelledPod := plainPod(on.Name, "probe")
 	labelledPod.Labels = map[string]string{LabelRole: RoleAllocation}
 	create := func(c client.Client, obj client.Object) func(context.Context) error {
@@ -475,6 +481,7 @@ func waitForEnforcement(ctx context.Context) error {
 	}{
 		{"gpu-claim-write-protection", create(adminClient, plainClaim(off.Name, "probe")), denyMessage},
 		{"gpu-claim-template-write-protection", create(adminClient, plainTemplate(off.Name, "probe")), denyMessage},
+		{"gpu-extended-resource-protection", create(adminClient, extendedResourcePod), "GPUs are requested through a GPUAssignment"},
 		{"allocation-pod-write-protection", create(adminClient, labelledPod), denyMessage},
 		{"pod-access-protection", func(ctx context.Context) error { return evict(ctx, adminClient, allocNamed) }, denyMessage},
 		{"policy-params-protection", func(ctx context.Context) error {

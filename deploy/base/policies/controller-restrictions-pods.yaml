@@ -84,7 +84,7 @@ spec:
     - name: sc
       expression: variables.container.securityContext
     - name: resources
-      expression: 'has(variables.container.resources) ? variables.container.resources : {}'
+      expression: variables.container.resources
   validations:
     # Updates: never.
     - expression: "!variables.isController || request.operation != \"UPDATE\""
@@ -145,7 +145,7 @@ spec:
       reason: Forbidden
     - expression: >-
         !variables.checkCreate ||
-        (variables.singleContainer &&
+        (variables.singleContainer && has(variables.container.resources) &&
          has(variables.resources.requests) && has(variables.resources.limits) &&
          variables.resources.requests.all(k, k in ["cpu", "memory", "ephemeral-storage"]) &&
          variables.resources.limits.all(k, k in ["cpu", "memory", "ephemeral-storage"]) &&
@@ -158,6 +158,15 @@ spec:
       reason: Forbidden
     - expression: >-
         !variables.checkCreate ||
+        (variables.singleContainer &&
+         !has(variables.container.lifecycle) &&
+         !has(variables.container.livenessProbe) && !has(variables.container.readinessProbe) &&
+         !has(variables.container.startupProbe) &&
+         (!has(variables.container.ports) || size(variables.container.ports) == 0))
+      message: "a pod created by the GPU portal controller must not have lifecycle hooks, probes or ports"
+      reason: Forbidden
+    - expression: >-
+        !variables.checkCreate ||
         ((!has(object.spec.initContainers) || size(object.spec.initContainers) == 0) &&
          (!has(object.spec.ephemeralContainers) || size(object.spec.ephemeralContainers) == 0))
       message: "a pod created by the GPU portal controller must not have init or ephemeral containers"
@@ -166,12 +175,31 @@ spec:
     - expression: "!variables.checkCreate || (has(object.spec.restartPolicy) && object.spec.restartPolicy == \"Never\")"
       message: "a pod created by the GPU portal controller must have restartPolicy Never"
       reason: Forbidden
+    # The deadline bounds a pod the controller fails to delete (see
+    # allocationPodDeadline in internal/controller/allocationpod.go).
+    - expression: >-
+        !variables.checkCreate ||
+        (has(object.spec.activeDeadlineSeconds) && object.spec.activeDeadlineSeconds <= 300)
+      message: "a pod created by the GPU portal controller must set activeDeadlineSeconds to at most 300 seconds"
+      reason: Forbidden
     - expression: >-
         !variables.checkCreate ||
         (has(object.spec.resourceClaims) && size(object.spec.resourceClaims) == 1 &&
          has(object.spec.resourceClaims[0].resourceClaimName) &&
          !has(object.spec.resourceClaims[0].resourceClaimTemplateName))
       message: "a pod created by the GPU portal controller must reference exactly one claim by name, and no claim template"
+      reason: Forbidden
+    # Claim names come from ClaimName in internal/controller/names.go, which
+    # always starts with the prefix "gpua-".
+    - expression: >-
+        !variables.checkCreate ||
+        (has(object.spec.resourceClaims) && size(object.spec.resourceClaims) == 1 &&
+         has(object.spec.resourceClaims[0].resourceClaimName) &&
+         object.spec.resourceClaims[0].resourceClaimName.startsWith("gpua-"))
+      message: "a pod created by the GPU portal controller must reference a claim named gpua-*, the portal's claim"
+      reason: Forbidden
+    - expression: "!variables.checkCreate || !has(object.spec.nodeSelector) || size(object.spec.nodeSelector) == 0"
+      message: "a pod created by the GPU portal controller must not set a nodeSelector"
       reason: Forbidden
     - expression: "!variables.checkCreate || !has(object.spec.volumes) || size(object.spec.volumes) == 0"
       message: "a pod created by the GPU portal controller must not have volumes"
@@ -203,12 +231,19 @@ spec:
          (!has(object.spec.schedulingGates) || size(object.spec.schedulingGates) == 0))
       message: "a pod created by the GPU portal controller must not set nodeName, priorityClassName, runtimeClassName, affinity, hostAliases or schedulingGates"
       reason: Forbidden
+    # Only tolerations the platform injects: DefaultTolerationSeconds adds
+    # not-ready and unreachable (NoExecute), and on OpenShift a Burstable pod
+    # also gets memory-pressure (NoSchedule). All are "Exists" tolerations of
+    # node.kubernetes.io/ taints without a value; a custom key or an Equal
+    # toleration is the shape a pod would use to reach dedicated nodes.
     - expression: >-
         !variables.checkCreate || !has(object.spec.tolerations) ||
         object.spec.tolerations.all(t,
-          has(t.key) && t.key in ["node.kubernetes.io/not-ready", "node.kubernetes.io/unreachable"] &&
-          has(t.operator) && t.operator == "Exists" && has(t.effect) && t.effect == "NoExecute")
-      message: "a pod created by the GPU portal controller must not set tolerations (only the API server's default not-ready and unreachable ones are accepted)"
+          has(t.key) && t.key.startsWith("node.kubernetes.io/") &&
+          has(t.operator) && t.operator == "Exists" &&
+          (!has(t.value) || t.value == "") &&
+          has(t.effect) && t.effect in ["NoExecute", "NoSchedule"])
+      message: "a pod created by the GPU portal controller must not set tolerations (only the platform's node.kubernetes.io/ Exists tolerations are accepted)"
       reason: Forbidden
     # Deletion: only allocation pods, in any namespace. A pod controlled by a
     # GPUAssignment counts too, so the controller can still remove an

@@ -12,8 +12,9 @@
 # Allowed writers. The fixed Kubernetes identities are excluded by the match
 # condition: the resourceclaim controller, the garbage collector (it deletes
 # the pod of a deleted GPUAssignment), the namespace controller, the pod
-# garbage collector, system:kube-scheduler (preemption) and the nodes, which
-# delete a pod once it has terminated. The controller's ServiceAccount, which
+# garbage collector and system:kube-scheduler (preemption); for DELETE only,
+# the nodes (a kubelet deletes a pod once it has terminated) and the taint
+# eviction controller (NoExecute taints). The controller's ServiceAccount, which
 # an overlay may rename, is a variable checked in the validation. Status
 # writes use pods/status and are not matched. Eviction, exec and attach are
 # covered by pod-access-protection.
@@ -48,7 +49,9 @@ spec:
             "system:serviceaccount:kube-system:pod-garbage-collector",
             "system:kube-scheduler"
           ] ||
-          request.userInfo.username.startsWith("system:node:"))
+          ((request.userInfo.username.startsWith("system:node:") ||
+            request.userInfo.username == "system:serviceaccount:kube-system:taint-eviction-controller") &&
+           request.operation == "DELETE"))
   variables:
     # Settings: overlays patch these variables.
     - name: controllerServiceAccount

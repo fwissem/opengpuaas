@@ -15,7 +15,7 @@
 # so each controller has its own ServiceAccount):
 #  - the resourceclaim controller (claims from templates, finalizer removal);
 #  - the garbage collector and the namespace controller (deletion);
-#  - system:kube-scheduler, which adds the claim finalizer with a normal update.
+#  (system:kube-scheduler never writes templates and is not exempt here.)
 # The controller's ServiceAccount, which an overlay may rename, is a variable
 # and is checked in the validation, since match conditions cannot read
 # variables. Status writes go through the status subresource, which a rule on
@@ -41,8 +41,7 @@ spec:
         !(request.userInfo.username in [
           "system:serviceaccount:kube-system:resource-claim-controller",
           "system:serviceaccount:kube-system:generic-garbage-collector",
-          "system:serviceaccount:kube-system:namespace-controller",
-          "system:kube-scheduler"
+          "system:serviceaccount:kube-system:namespace-controller"
         ])
   variables:
     # Settings: overlays patch these variables.
