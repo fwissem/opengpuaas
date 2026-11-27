@@ -7,7 +7,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -89,6 +91,18 @@ func CacheOptions() cache.Options {
 		ByObject: map[client.Object]cache.ByObject{
 			&corev1.Pod{}:               {Label: labels.SelectorFromSet(labels.Set{LabelRole: RoleAllocation})},
 			&resourcev1.ResourceClaim{}: {Label: labels.SelectorFromSet(labels.Set{LabelPartOf: PartOfValue})},
+			&corev1.ResourceQuota{}:     {Transform: stripQuota()},
 		},
+	}
+}
+
+// stripQuota drops what the controller never reads from the cached quotas.
+func stripQuota() toolscache.TransformFunc {
+	strip := cache.TransformStripManagedFields()
+	return func(obj any) (any, error) {
+		if o, ok := obj.(metav1.Object); ok {
+			o.SetAnnotations(nil)
+		}
+		return strip(obj)
 	}
 }

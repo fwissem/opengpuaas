@@ -88,6 +88,9 @@ const (
 	// ReasonPodRejected means the API server refused the allocation pod, for
 	// example because of the namespace's quota or LimitRange.
 	ReasonPodRejected = "PodRejected"
+	// ReasonQuotaExceeded means the GPU quota of the namespace is used up, so
+	// no claim is created until a device is released.
+	ReasonQuotaExceeded = "QuotaExceeded"
 	// ReasonClaimInUse means pods still use the claim of a deleted assignment.
 	ReasonClaimInUse = "ClaimInUse"
 	// ReasonWaitingForClaimDeletion means the reservation is removed and the

@@ -881,6 +881,69 @@ func TestAssignmentPodRejectedByQuota(t *testing.T) {
 	}
 }
 
+// setDeviceQuota creates a quota of hard devices of the class and plays the
+// quota controller, which envtest lacks, by filling in its status.
+func setDeviceQuota(t *testing.T, ns, class string, hard, used int) *corev1.ResourceQuota {
+	t.Helper()
+	ctx := testCtx(t)
+	name := corev1.ResourceName(class + ".deviceclass.resource.k8s.io/devices")
+	quota := &corev1.ResourceQuota{
+		ObjectMeta: metav1.ObjectMeta{Name: "gpus-" + randomSuffix(t), Namespace: ns},
+		Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{name: *resource.NewQuantity(int64(hard), resource.DecimalSI)}},
+	}
+	if err := k8sClient.Create(ctx, quota); err != nil {
+		t.Fatalf("create quota: %v", err)
+	}
+	quota.Status = corev1.ResourceQuotaStatus{
+		Hard: corev1.ResourceList{name: *resource.NewQuantity(int64(hard), resource.DecimalSI)},
+		Used: corev1.ResourceList{name: *resource.NewQuantity(int64(used), resource.DecimalSI)},
+	}
+	if err := k8sClient.Status().Update(ctx, quota); err != nil {
+		t.Fatalf("set quota status: %v", err)
+	}
+	return quota
+}
+
+// TestAssignmentQuotaExceeded: a used-up device quota holds the assignment
+// back without a claim, and freeing a device lets it proceed.
+func TestAssignmentQuotaExceeded(t *testing.T) {
+	ns := newNamespace(t, true)
+	quota := setDeviceQuota(t, ns, testDeviceClass, 1, 1)
+
+	ga := createAssignment(t, ns, "waits-for-quota", time.Hour)
+	got := waitForAssignment(t, ga, "phase Pending, reason QuotaExceeded", func(g *v1alpha1.GPUAssignment) bool {
+		return g.Status.Phase == v1alpha1.PhasePending &&
+			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonQuotaExceeded)
+	})
+	want := "the GPU quota of namespace " + ns + " is used up (1 of 1 devices of class " + testDeviceClass +
+		"); the assignment waits until a device is released"
+	if msg := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionReserved).Message; msg != want {
+		t.Errorf("message = %q, want %q", msg, want)
+	}
+	assertNoClaim(t, ga)
+	waitForEvent(t, ga, corev1.EventTypeWarning, eventQuotaExceeded)
+	if n := countEvents(t, ga, corev1.EventTypeWarning, eventQuotaExceeded); n != 1 {
+		t.Errorf("QuotaExceeded events = %d, want 1", n)
+	}
+
+	// A device is released: the quota change requeues the assignment.
+	name := corev1.ResourceName(testDeviceClass + ".deviceclass.resource.k8s.io/devices")
+	quota.Status.Used = corev1.ResourceList{name: resource.MustParse("0")}
+	if err := k8sClient.Status().Update(testCtx(t), quota); err != nil {
+		t.Fatalf("free quota: %v", err)
+	}
+	reserve(t, ga)
+}
+
+// TestAssignmentQuotaOfOtherClassDoesNotBlock: a used-up quota for another
+// device class is none of this assignment's business.
+func TestAssignmentQuotaOfOtherClassDoesNotBlock(t *testing.T) {
+	ns := newNamespace(t, true)
+	setDeviceQuota(t, ns, "other.example.com", 1, 1)
+	ga := createAssignment(t, ns, "other-quota", time.Hour)
+	reserve(t, ga)
+}
+
 func TestAssignmentUnschedulable(t *testing.T) {
 	ns := newNamespace(t, true)
 	ga := createAssignment(t, ns, "no-room", time.Hour)

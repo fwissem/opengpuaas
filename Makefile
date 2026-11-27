@@ -95,7 +95,16 @@ ifeq ($(GOOS),windows)
 	@echo "notice: GOOS=windows, running without -race (needs cgo)"
 endif
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN)/k8s -p path)" \
-		go test $(RACE) -count=1 ./internal/controller/...
+		go test $(RACE) -count=1 ./internal/controller/...; rc=$$?; $(MAKE) --no-print-directory envtest-cleanup; exit $$rc
+
+# envtest stops its kube-apiserver and etcd with a signal that Windows does not
+# deliver, so every run leaves the two processes behind (118 of them once held
+# 7.6 GB). On Windows, stop the ones started from this checkout's bin/k8s.
+.PHONY: envtest-cleanup
+envtest-cleanup: ## Stop envtest binaries left running (Windows only).
+ifeq ($(GOOS),windows)
+	@powershell -NoProfile -Command 'Get-Process -Name kube-apiserver,etcd -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like "*\bin\k8s\*" } | Stop-Process -Force -ErrorAction SilentlyContinue; exit 0'
+endif
 
 .PHONY: e2e
 e2e: ## Run end-to-end tests against the cluster in KUBECONFIG.
