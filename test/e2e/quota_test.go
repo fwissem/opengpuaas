@@ -66,15 +66,14 @@ func TestNamespaceQuotaLimitsAssignments(t *testing.T) {
 
 	second := newAssignment(ns, "second")
 	createAssignment(t, second)
-	got := waitForAssignment(t, second, 90*time.Second, "second assignment Pending with QuotaExceeded", func(g *v1alpha1.GPUAssignment) bool {
+	// The first look may come before the quota controller counted the first
+	// claim, so wait for the message that names the usage.
+	want := "(1 of 1 devices of class " + class + ")"
+	waitForAssignment(t, second, 90*time.Second, "second assignment Pending with QuotaExceeded naming 1 of 1", func(g *v1alpha1.GPUAssignment) bool {
 		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionReserved)
 		return g.Status.Phase == v1alpha1.PhasePending && c != nil && c.Status == metav1.ConditionFalse &&
-			c.Reason == v1alpha1.ReasonQuotaExceeded
+			c.Reason == v1alpha1.ReasonQuotaExceeded && strings.Contains(c.Message, want)
 	})
-	msg := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionReserved).Message
-	if !strings.Contains(msg, "(1 of 1 devices of class "+class+")") {
-		t.Errorf("QuotaExceeded message %q does not name 1 of 1 devices of class %s", msg, class)
-	}
 
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel2()
