@@ -27,8 +27,10 @@ spec:
             - --leader-elect=true
             - --metrics-bind-address=:8080
             - --health-probe-bind-address=:8081
-            # Name of the DeviceClass the portal offers; the value is a placeholder.
-            - --device-class=gpu.example.com
+            # GPU pools the portal offers: DeviceClass names, one per card model.
+            # The values are those of the simulated driver; keep this entry at
+            # index 3, the example overlay patches it by position.
+            - --pools=gpu-a.example.com,gpu-b.example.com
             # Image for the short-lived pod that makes the scheduler allocate a claim.
             # It is a Red Hat UBI micro image pinned by digest.
             - --allocation-pod-image=registry.access.redhat.com/ubi9/ubi-micro@sha256:dbd325b96bcd432dd42816d31412bdf1dc0fb973b79ed310344bc23c76c068db
@@ -36,6 +38,11 @@ spec:
             - --opt-in-label=gaas/enabled
             # Longest duration an assignment may request (7 days).
             - --max-duration=168h
+            # Device attributes holding the product name and the parent card. The
+            # defaults (productName, parentUUID) are those of the NVIDIA DRA
+            # driver; the simulated driver publishes model and uuid.
+            - --product-attribute=model
+            - --card-attribute=uuid
           ports:
             - name: metrics
               containerPort: 8080

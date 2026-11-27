@@ -29,17 +29,21 @@ func main() {
 		probeAddr     string
 		leaderElect   bool
 		leaderElectNS string
+		pools         string
 		cfg           controller.Config
 	)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "Address the metrics endpoint binds to.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "Address the health probe endpoint binds to.")
 	flag.BoolVar(&leaderElect, "leader-elect", false, "Enable leader election so only one controller replica is active.")
 	flag.StringVar(&leaderElectNS, "leader-election-namespace", "", "Namespace of the leader election lease. Defaults to the in-cluster namespace.")
-	flag.StringVar(&cfg.DeviceClass, "device-class", "gpu.example.com", "DeviceClass used when an assignment names none.")
+	flag.StringVar(&pools, "pools", "", "Comma-separated DeviceClass names an assignment may name in spec.pool (required).")
+	flag.StringVar(&cfg.ProductAttribute, "product-attribute", controller.DefaultProductAttribute, "Device attribute holding the product name, recorded in status.model.")
+	flag.StringVar(&cfg.CardAttribute, "card-attribute", controller.DefaultCardAttribute, "Device attribute identifying the parent card, recorded in status.card.")
 	flag.StringVar(&cfg.AllocationPodImage, "allocation-pod-image", defaultAllocationPodImage, "Image of the short-lived pod that makes the scheduler allocate a claim.")
 	flag.StringVar(&cfg.OptInLabel, "opt-in-label", "gaas/enabled", `Namespace label that must be "true" for assignments in the namespace to be reconciled.`)
 	flag.DurationVar(&cfg.MaxDuration, "max-duration", 168*time.Hour, "Longest duration an assignment may request.")
 	flag.Parse()
+	cfg.Pools = controller.ParsePools(pools)
 
 	handler := slog.NewJSONHandler(os.Stderr, nil)
 	logger := slog.New(handler)
@@ -50,7 +54,8 @@ func main() {
 	klog.SetLogger(logrLogger)
 
 	logger.Info("starting controller", "version", version.String(),
-		"deviceClass", cfg.DeviceClass, "allocationPodImage", cfg.AllocationPodImage,
+		"pools", cfg.Pools, "productAttribute", cfg.ProductAttribute, "cardAttribute", cfg.CardAttribute,
+		"allocationPodImage", cfg.AllocationPodImage,
 		"optInLabel", cfg.OptInLabel, "maxDuration", cfg.MaxDuration.String())
 
 	scheme := runtime.NewScheme()
