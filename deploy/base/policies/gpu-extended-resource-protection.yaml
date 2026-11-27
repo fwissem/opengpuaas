@@ -1,5 +1,5 @@
 # Users never get a GPU through a pod's resources. With the DRAExtendedResource
-# feature, a pod that requests the device class as an extended resource, under
+# feature, a pod that requests a pool's DeviceClass as an extended resource, under
 # the implicit name deviceclass.resource.kubernetes.io/<class> or under the
 # class's spec.extendedResourceName, makes the scheduler create a claim for it
 # itself, with no GPUAssignment, no expiry and no quota check of ours
@@ -33,15 +33,15 @@ spec:
   variables:
     # Settings: overlays patch these variables (keep them first, the example
     # overlay addresses them by index).
-    - name: deviceClass
-      expression: '"gpu.example.com"'
+    - name: pools
+      expression: '["gpu-a.example.com", "gpu-b.example.com"]'
     # The DeviceClass's spec.extendedResourceName, if it sets one, for
     # example '["example.com/gpu"]'.
     - name: extendedResourceNames
       expression: "[]"
     - name: gpuResourceNames
       expression: >-
-        ["deviceclass.resource.kubernetes.io/" + variables.deviceClass] + variables.extendedResourceNames
+        variables.pools.map(p, "deviceclass.resource.kubernetes.io/" + p) + variables.extendedResourceNames
     # Containers and init containers share a type; ephemeral containers are
     # looked at separately.
     - name: containers
@@ -58,6 +58,9 @@ spec:
   validations:
     - expression: "!variables.requestsGPU"
       message: "GPUs are requested through a GPUAssignment, not through pod resources"
+      messageExpression: >-
+        "GPUs are requested through a GPUAssignment, not through pod resources (GPU pools: " +
+        variables.pools.join(", ") + ")"
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

@@ -21,6 +21,16 @@ RUN set -eu; \
     rm driver.tar.gz
 
 WORKDIR /opt/app-root/src/src
+
+# Local patches (see patches/): configurable GPU model and memory, so one image
+# can publish several card models. `patch` is in the go-toolset image (checked in
+# the Red Hat catalog rpm manifest); --fuzz=0 fails the build if upstream drifts,
+# --forward and --batch make an already-applied or reversed hunk fail instead of
+# prompting or reverting.
+COPY patches/ /patches/
+RUN set -eu; \
+    for p in /patches/*.patch; do patch -p1 --forward --batch --fuzz=0 -i "$p"; done
+
 # Static build: upstream has no cgo code of its own; the Makefile's
 # CGO_LDFLAGS_ALLOW only tolerates unresolved symbols in cgo object files.
 RUN set -eu; \

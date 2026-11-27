@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ func newAssignment(name string) *v1alpha1.GPUAssignment {
 	return &v1alpha1.GPUAssignment{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
 		Spec: v1alpha1.GPUAssignmentSpec{
+			Pool:     testDeviceClass,
 			Memory:   resource.MustParse("20Gi"),
 			Duration: metav1.Duration{Duration: 72 * time.Hour},
 		},
@@ -130,5 +132,36 @@ func TestGPUAssignmentDurationIsMutable(t *testing.T) {
 	}
 	if got.Spec.Duration.Duration != 96*time.Hour {
 		t.Errorf("duration = %s, want 96h", got.Spec.Duration.Duration)
+	}
+}
+
+func TestGPUAssignmentRejectsMissingPool(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	ga := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": v1alpha1.GroupVersion.String(),
+		"kind":       "GPUAssignment",
+		"metadata":   map[string]any{"name": "no-pool", "namespace": "default"},
+		"spec":       map[string]any{"memory": "20Gi", "duration": "72h"},
+	}}
+	if err := k8sClient.Create(ctx, ga); !apierrors.IsInvalid(err) {
+		t.Fatalf("create without pool: got %v, want an invalid error", err)
+	}
+}
+
+func TestGPUAssignmentPoolIsImmutable(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	ga := newAssignment("immutable-pool")
+	if err := k8sClient.Create(ctx, ga); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	err := updateAssignment(ctx, ga, func(ga *v1alpha1.GPUAssignment) {
+		ga.Spec.Pool = testPoolB
+	})
+	if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "pool is immutable") {
+		t.Fatalf("update of pool: got %v, want the immutability error", err)
 	}
 }

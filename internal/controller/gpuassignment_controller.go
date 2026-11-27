@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -24,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -81,6 +83,8 @@ type GPUAssignmentReconciler struct {
 	// events is set on the per-reconcile copy of the reconciler; recorder
 	// then writes to it.
 	events *eventBuffer
+	// warned remembers the missing device attributes already logged.
+	warned *sync.Map
 }
 
 // NewGPUAssignmentReconciler builds the reconciler from the manager.
@@ -96,6 +100,7 @@ func NewGPUAssignmentReconciler(mgr ctrl.Manager, cfg Config) (*GPUAssignmentRec
 		//lint:ignore SA1019 core events are what the ClusterRole grants.
 		recorder: mgr.GetEventRecorderFor(ControllerName),
 		cfg:      cfg,
+		warned:   &sync.Map{},
 	}, nil
 }
 
@@ -112,10 +117,17 @@ func (r *GPUAssignmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(predicate.LabelChangedPredicate{})).
 		Watches(&corev1.ResourceQuota{},
 			handler.EnqueueRequestsFromMapFunc(r.waitingAssignmentsInNamespace),
-			builder.WithPredicates(deviceQuotaPredicate(quotaResource(r.cfg.DeviceClass)))).
+			builder.WithPredicates(deviceQuotaPredicate(poolQuotaResources(r.cfg.Pools)...))).
+		Watches(&resourcev1.ResourceSlice{},
+			handler.EnqueueRequestsFromMapFunc(r.assignmentsWithoutModel),
+			builder.WithPredicates(sliceDevicesChangedPredicate())).
 		Complete(r)
 	if err != nil {
 		return fmt.Errorf("set up %s: %w", ControllerName, err)
+	}
+	// Once at start: warn about DeviceClasses that reach the pools' devices.
+	if err := mgr.Add(manager.RunnableFunc(r.warnBypassingClasses)); err != nil {
+		return fmt.Errorf("add the device class check: %w", err)
 	}
 	return nil
 }
@@ -169,23 +181,110 @@ func (r *GPUAssignmentReconciler) waitingAssignmentsInNamespace(ctx context.Cont
 	return reqs
 }
 
+// assignmentsWithoutModel maps a ResourceSlice change to the reserved
+// assignments whose model is not known yet and whose pool uses the slice's
+// driver: the slice describing their device may just have appeared. An
+// assignment whose pool's DeviceClass cannot be read is requeued anyway.
+func (r *GPUAssignmentReconciler) assignmentsWithoutModel(ctx context.Context, obj client.Object) []reconcile.Request {
+	slice, ok := obj.(*resourcev1.ResourceSlice)
+	if !ok {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, mapTimeout)
+	defer cancel()
+	var list v1alpha1.GPUAssignmentList
+	if err := r.client.List(ctx, &list); err != nil {
+		logf.FromContext(ctx).Error(err, "list assignments")
+		return nil
+	}
+	drivers := map[string]string{}
+	var reqs []reconcile.Request
+	for _, ga := range list.Items {
+		if ga.Status.Phase != v1alpha1.PhaseReserved || ga.Status.Model != "" {
+			continue
+		}
+		driver, known := drivers[ga.Spec.Pool]
+		if !known {
+			var class resourcev1.DeviceClass
+			if err := r.client.Get(ctx, client.ObjectKey{Name: ga.Spec.Pool}, &class); err == nil {
+				driver = DriverName(&class)
+			}
+			drivers[ga.Spec.Pool] = driver
+		}
+		if driver == "" || driver == slice.Spec.Driver {
+			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ga.Namespace, Name: ga.Name}})
+		}
+	}
+	return reqs
+}
+
+// sliceDevicesChangedPredicate passes the creation and deletion of a
+// ResourceSlice, and an update only when what the status is read from
+// changed: the driver, the pool and its generation, or the names and
+// attributes of the devices. A republish that changes nothing else, such as
+// a health or taint update, requeues nothing.
+func sliceDevicesChangedPredicate() predicate.Predicate {
+	return predicate.Funcs{
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			o, ook := e.ObjectOld.(*resourcev1.ResourceSlice)
+			n, nok := e.ObjectNew.(*resourcev1.ResourceSlice)
+			if !ook || !nok {
+				return false
+			}
+			return sliceDevicesChanged(&o.Spec, &n.Spec)
+		},
+	}
+}
+
+func sliceDevicesChanged(o, n *resourcev1.ResourceSliceSpec) bool {
+	if o.Driver != n.Driver || o.Pool.Name != n.Pool.Name || o.Pool.Generation != n.Pool.Generation ||
+		len(o.Devices) != len(n.Devices) {
+		return true
+	}
+	for i := range o.Devices {
+		if o.Devices[i].Name != n.Devices[i].Name || !equality.Semantic.DeepEqual(o.Devices[i].Attributes, n.Devices[i].Attributes) {
+			return true
+		}
+	}
+	return false
+}
+
+// poolQuotaResources returns the quota resource names of the pools.
+func poolQuotaResources(pools []string) []corev1.ResourceName {
+	names := make([]corev1.ResourceName, 0, len(pools))
+	for _, p := range pools {
+		names = append(names, quotaResource(p))
+	}
+	return names
+}
+
 // deviceQuotaPredicate passes the quota events that can change whether a
-// device may be requested: a quota that names the resource appearing or
-// going away, and a change of the resource's hard limit or usage.
-func deviceQuotaPredicate(name corev1.ResourceName) predicate.Predicate {
+// device may be requested: a quota that names one of the resources appearing
+// or going away, and a change of such a resource's hard limit or usage.
+func deviceQuotaPredicate(resourceNames ...corev1.ResourceName) predicate.Predicate {
 	names := func(o client.Object) bool {
 		q, ok := o.(*corev1.ResourceQuota)
 		if !ok {
 			return false
 		}
-		_, inSpec := q.Spec.Hard[name]
-		_, inStatus := q.Status.Hard[name]
-		return inSpec || inStatus
+		for _, name := range resourceNames {
+			_, inSpec := q.Spec.Hard[name]
+			_, inStatus := q.Status.Hard[name]
+			if inSpec || inStatus {
+				return true
+			}
+		}
+		return false
 	}
 	same := func(a, b corev1.ResourceList) bool {
-		av, aok := a[name]
-		bv, bok := b[name]
-		return aok == bok && av.Cmp(bv) == 0
+		for _, name := range resourceNames {
+			av, aok := a[name]
+			bv, bok := b[name]
+			if aok != bok || av.Cmp(bv) != 0 {
+				return false
+			}
+		}
+		return true
 	}
 	return predicate.Funcs{
 		CreateFunc:  func(e event.CreateEvent) bool { return names(e.Object) },
@@ -239,13 +338,13 @@ func (r *GPUAssignmentReconciler) reconcile(ctx context.Context, req ctrl.Reques
 	// edited, and when its namespace is opted out, which the NamespaceEnabled
 	// condition reports.
 	if !controllerutil.ContainsFinalizer(&ga, Finalizer) {
-		rejection, err := r.admit(ctx, &ga)
+		reason, rejection, err := r.admit(ctx, &ga)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
 		if rejection != "" {
 			orig := ga.DeepCopy()
-			r.reject(&ga, rejection)
+			r.reject(&ga, reason, rejection)
 			return r.finish(ctx, orig, &ga, ctrl.Result{}, nil)
 		}
 		before := ga.DeepCopy()
@@ -299,31 +398,37 @@ func logStateChange(ctx context.Context, ga *v1alpha1.GPUAssignment) {
 	)
 }
 
-// admit returns a non-empty message when the controller refuses the assignment.
-func (r *GPUAssignmentReconciler) admit(ctx context.Context, ga *v1alpha1.GPUAssignment) (string, error) {
+// admit returns the reason and a non-empty message when the controller
+// refuses the assignment.
+func (r *GPUAssignmentReconciler) admit(ctx context.Context, ga *v1alpha1.GPUAssignment) (string, string, error) {
 	var ns corev1.Namespace
 	if err := r.client.Get(ctx, client.ObjectKey{Name: ga.Namespace}, &ns); err != nil {
-		return "", fmt.Errorf("get namespace %s: %w", ga.Namespace, err)
+		return "", "", fmt.Errorf("get namespace %s: %w", ga.Namespace, err)
 	}
 	if ns.Labels[r.cfg.OptInLabel] != "true" {
-		return fmt.Sprintf("namespace %s is not opted in: it needs the label %s=true", ga.Namespace, r.cfg.OptInLabel), nil
+		return v1alpha1.ReasonRejected, fmt.Sprintf("namespace %s is not opted in: it needs the label %s=true", ga.Namespace, r.cfg.OptInLabel), nil
 	}
 	if err := ValidateDuration(ga.Spec.Duration.Duration, r.cfg.MaxDuration); err != nil {
-		return err.Error(), nil
+		return v1alpha1.ReasonRejected, err.Error(), nil
 	}
-	if c := ga.Spec.DeviceClassName; c != "" && c != r.cfg.DeviceClass {
-		return fmt.Sprintf("device class %s is not offered; only %s is", c, r.cfg.DeviceClass), nil
+	if !r.cfg.offersPool(ga.Spec.Pool) {
+		return v1alpha1.ReasonUnknownPool, unknownPoolMessage(ga.Spec.Pool, r.cfg.Pools), nil
 	}
-	return "", nil
+	return "", "", nil
 }
 
-func (r *GPUAssignmentReconciler) reject(ga *v1alpha1.GPUAssignment, msg string) {
+// unknownPoolMessage says that pool is not offered and lists the pools that are.
+func unknownPoolMessage(pool string, pools []string) string {
+	return fmt.Sprintf("pool %s is not offered; pools: %s", pool, strings.Join(pools, ", "))
+}
+
+func (r *GPUAssignmentReconciler) reject(ga *v1alpha1.GPUAssignment, reason, msg string) {
 	prev := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
-	if prev == nil || prev.Reason != v1alpha1.ReasonRejected || prev.Message != msg {
+	if prev == nil || prev.Reason != reason || prev.Message != msg {
 		r.recorder.Event(ga, corev1.EventTypeWarning, eventRejected, msg)
 	}
 	ga.Status.Phase = v1alpha1.PhaseFailed
-	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonRejected, msg)
+	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, reason, msg)
 }
 
 func setCondition(ga *v1alpha1.GPUAssignment, condType string, status metav1.ConditionStatus, reason, msg string) bool {
@@ -546,9 +651,12 @@ func (r *GPUAssignmentReconciler) quotaExceeded(ga *v1alpha1.GPUAssignment, clas
 // reference. It reads the DeviceClass for the driver name. A nil claim with a
 // nil error means the status says why and retry says when to look again.
 func (r *GPUAssignmentReconciler) desiredClaim(ctx context.Context, ga *v1alpha1.GPUAssignment) (*resourcev1.ResourceClaim, time.Duration, error) {
-	className := ga.Spec.DeviceClassName
-	if className == "" {
-		className = r.cfg.DeviceClass
+	// The pool is the class. Admission checked that it is offered; check
+	// again in case the controller was restarted with fewer pools.
+	className := ga.Spec.Pool
+	if !r.cfg.offersPool(className) {
+		r.setPending(ga, v1alpha1.ReasonUnknownPool, unknownPoolMessage(className, r.cfg.Pools))
+		return nil, 0, nil
 	}
 	var class resourcev1.DeviceClass
 	if err := r.client.Get(ctx, client.ObjectKey{Name: className}, &class); err != nil {
@@ -587,14 +695,14 @@ func (r *GPUAssignmentReconciler) conflict(ga *v1alpha1.GPUAssignment, msg strin
 		r.recorder.Event(ga, corev1.EventTypeWarning, eventNameConflict, msg)
 	}
 	ga.Status.Phase = v1alpha1.PhaseFailed
-	ga.Status.Device = ""
+	ga.Status.Device, ga.Status.Model, ga.Status.Card = "", "", ""
 	ga.Status.Consumers = nil
 	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonNameConflict, msg)
 }
 
 func (r *GPUAssignmentReconciler) setPending(ga *v1alpha1.GPUAssignment, reason, msg string) {
 	ga.Status.Phase = v1alpha1.PhasePending
-	ga.Status.Device = ""
+	ga.Status.Device, ga.Status.Model, ga.Status.Card = "", "", ""
 	ga.Status.Consumers = nil
 	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, reason, msg)
 }
@@ -705,9 +813,20 @@ func (r *GPUAssignmentReconciler) reserve(ctx context.Context, ga *v1alpha1.GPUA
 
 	st := &ga.Status
 	results := claim.Status.Allocation.Devices.Results
+	prevDevice := st.Device
 	st.Device = ""
 	if len(results) > 0 {
 		st.Device = results[0].Device
+		info, found, err := r.deviceInfo(ctx, results[0])
+		if err != nil {
+			return err
+		}
+		// A device that left the slices keeps what was read while it was there.
+		if found || st.Device != prevDevice {
+			st.Model, st.Card = info.model, info.card
+		}
+	} else {
+		st.Model, st.Card = "", ""
 	}
 	st.Consumers = Consumers(claim.Status.ReservedFor, allocUID)
 	st.Phase = v1alpha1.PhaseReserved

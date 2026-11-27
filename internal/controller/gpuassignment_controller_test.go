@@ -18,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -92,6 +93,7 @@ func createAssignment(t *testing.T, ns, name string, d time.Duration, mutate ...
 	ga := &v1alpha1.GPUAssignment{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 		Spec: v1alpha1.GPUAssignmentSpec{
+			Pool:      testDeviceClass,
 			Memory:    resource.MustParse("20Gi"),
 			Duration:  metav1.Duration{Duration: d},
 			Requester: "tester",
@@ -222,10 +224,16 @@ func removeEntry(t *testing.T, ga *v1alpha1.GPUAssignment, uid types.UID) {
 // allocate plays the scheduler: it allocates the claim for the allocation pod.
 func allocate(t *testing.T, ga *v1alpha1.GPUAssignment, pod *corev1.Pod) {
 	t.Helper()
+	allocateDevice(t, ga, pod, testDriver, testSlicePool, "gpu-0-partition-0")
+}
+
+// allocateDevice allocates the given device of a driver's pool.
+func allocateDevice(t *testing.T, ga *v1alpha1.GPUAssignment, pod *corev1.Pod, driver, pool, device string) {
+	t.Helper()
 	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
 		c.Status.Allocation = &resourcev1.AllocationResult{Devices: resourcev1.DeviceAllocationResult{
 			Results: []resourcev1.DeviceRequestAllocationResult{{
-				Request: RequestName, Driver: testDriver, Pool: "node-a", Device: "gpu-0-partition-0",
+				Request: RequestName, Driver: driver, Pool: pool, Device: device,
 			}},
 		}}
 		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry(pod.Name, pod.UID))
@@ -366,7 +374,7 @@ func TestAssignmentPendingToReserved(t *testing.T) {
 	if ex.DeviceClassName != testDeviceClass || ex.AllocationMode != resourcev1.DeviceAllocationModeExactCount || ex.Count != 1 {
 		t.Errorf("claim request = %+v", ex)
 	}
-	wantCEL := `device.capacity["gpu.example.com"].memory == quantity("20Gi")`
+	wantCEL := `device.capacity["` + testDriver + `"].memory == quantity("20Gi")`
 	if len(ex.Selectors) != 1 || ex.Selectors[0].CEL == nil || ex.Selectors[0].CEL.Expression != wantCEL {
 		t.Errorf("claim selectors = %+v, want %s", ex.Selectors, wantCEL)
 	}
@@ -406,6 +414,10 @@ func TestAssignmentPendingToReserved(t *testing.T) {
 	})
 	if reserved.Status.Device != "gpu-0-partition-0" {
 		t.Errorf("device = %q, want gpu-0-partition-0", reserved.Status.Device)
+	}
+	// Read from the device's attributes in the ResourceSlice of pool a.
+	if reserved.Status.Model != testModelA || reserved.Status.Card != testCardA {
+		t.Errorf("model, card = %q, %q, want %q, %q", reserved.Status.Model, reserved.Status.Card, testModelA, testCardA)
 	}
 	if reserved.Status.ObservedGeneration != reserved.Generation {
 		t.Errorf("observedGeneration = %d, want %d", reserved.Status.ObservedGeneration, reserved.Generation)
@@ -571,31 +583,96 @@ func TestAssignmentClaimNameTruncation(t *testing.T) {
 	}
 }
 
-func TestAssignmentRejectsOtherDeviceClass(t *testing.T) {
+// TestAssignmentRejectsUnknownPool: a pool outside --pools is refused with
+// reason UnknownPool and a message listing the pools, and nothing is created.
+func TestAssignmentRejectsUnknownPool(t *testing.T) {
 	ns := newNamespace(t, true)
-	ga := createAssignment(t, ns, "other-class", time.Hour, func(g *v1alpha1.GPUAssignment) {
-		g.Spec.DeviceClassName = "other.example.com"
+	ga := createAssignment(t, ns, "other-pool", time.Hour, func(g *v1alpha1.GPUAssignment) {
+		g.Spec.Pool = "other.example.com"
 	})
-	got := waitForAssignment(t, ga, "phase Failed, reason Rejected", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, "phase Failed, reason UnknownPool", func(g *v1alpha1.GPUAssignment) bool {
 		return g.Status.Phase == v1alpha1.PhaseFailed &&
-			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonRejected)
+			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonUnknownPool)
 	})
-	want := "device class other.example.com is not offered; only " + testDeviceClass + " is"
+	want := "pool other.example.com is not offered; pools: " + testDeviceClass + ", " + testPoolB
 	if msg := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionReserved).Message; msg != want {
 		t.Errorf("rejection message = %q, want %q", msg, want)
 	}
+	if controllerutil.ContainsFinalizer(got, Finalizer) {
+		t.Error("rejected assignment carries the finalizer")
+	}
 	assertNoClaim(t, ga)
+	waitForEvent(t, ga, corev1.EventTypeWarning, eventRejected)
 }
 
-func TestAssignmentAcceptsConfiguredDeviceClass(t *testing.T) {
+// TestAssignmentSecondPool: an assignment on pool b gets a claim of pool b's
+// class with a selector on pool b's driver, and is reserved with the model and
+// card of pool b's device.
+func TestAssignmentSecondPool(t *testing.T) {
 	ns := newNamespace(t, true)
-	ga := createAssignment(t, ns, "same-class", time.Hour, func(g *v1alpha1.GPUAssignment) {
-		g.Spec.DeviceClassName = testDeviceClass
+	ga := createAssignment(t, ns, "pool-b", time.Hour, func(g *v1alpha1.GPUAssignment) {
+		g.Spec.Pool = testPoolB
+		g.Spec.Memory = resource.MustParse("40Gi")
 	})
 	waitForAssignment(t, ga, "phase Pending", func(g *v1alpha1.GPUAssignment) bool {
-		return g.Status.Phase == v1alpha1.PhasePending
+		return g.Status.Phase == v1alpha1.PhasePending && g.Status.ClaimName != ""
 	})
-	waitForPod(t, ga)
+	claim, err := getClaim(testCtx(t), ga)
+	if err != nil {
+		t.Fatalf("get claim: %v", err)
+	}
+	ex := claim.Spec.Devices.Requests[0].Exactly
+	wantCEL := `device.capacity["` + testDriverB + `"].memory == quantity("40Gi")`
+	if ex == nil || ex.DeviceClassName != testPoolB || len(ex.Selectors) != 1 || ex.Selectors[0].CEL == nil ||
+		ex.Selectors[0].CEL.Expression != wantCEL {
+		t.Fatalf("claim request = %+v, want class %s and selector %s", ex, testPoolB, wantCEL)
+	}
+
+	pod := waitForPod(t, ga)
+	allocateDevice(t, ga, pod, testDriverB, testSlicePool, "gpu-0-partition-1")
+	waitForPodGone(t, ga)
+	removeEntry(t, ga, pod.UID)
+	got := waitForAssignment(t, ga, "phase Reserved with model and card", func(g *v1alpha1.GPUAssignment) bool {
+		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.Model != ""
+	})
+	if got.Status.Device != "gpu-0-partition-1" || got.Status.Model != testModelB || got.Status.Card != testCardB {
+		t.Errorf("device, model, card = %q, %q, %q, want gpu-0-partition-1, %q, %q",
+			got.Status.Device, got.Status.Model, got.Status.Card, testModelB, testCardB)
+	}
+}
+
+// TestAssignmentModelFromLateSlice: a device no ResourceSlice lists leaves
+// the model and card empty; the slice appearing fills them in through the
+// ResourceSlice watch. The card attribute is an integer here, which is
+// formatted.
+func TestAssignmentModelFromLateSlice(t *testing.T) {
+	ns := newNamespace(t, true)
+	ga := createAssignment(t, ns, "late-slice", time.Hour)
+	pool := "node-late-" + randomSuffix(t)
+	pod := waitForPod(t, ga)
+	allocateDevice(t, ga, pod, testDriver, pool, "gpu-7-partition-0")
+	waitForPodGone(t, ga)
+	removeEntry(t, ga, pod.UID)
+	got := waitForAssignment(t, ga, "phase Reserved", func(g *v1alpha1.GPUAssignment) bool {
+		return g.Status.Phase == v1alpha1.PhaseReserved
+	})
+	if got.Status.Model != "" || got.Status.Card != "" {
+		t.Errorf("model, card = %q, %q before any slice lists the device, want empty", got.Status.Model, got.Status.Card)
+	}
+
+	dev := testDevice("gpu-7-partition-0", testModelA, "", "20Gi")
+	dev.Attributes[testCardAttribute] = resourcev1.DeviceAttribute{IntValue: ptr.To[int64](7)}
+	slice := testSlice(testDriver, pool, dev)
+	if err := k8sClient.Create(testCtx(t), slice); err != nil {
+		t.Fatalf("create slice: %v", err)
+	}
+	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), slice) })
+	got = waitForAssignment(t, ga, "model and card from the new slice", func(g *v1alpha1.GPUAssignment) bool {
+		return g.Status.Model != ""
+	})
+	if got.Status.Model != testModelA || got.Status.Card != "7" {
+		t.Errorf("model, card = %q, %q, want %q, 7", got.Status.Model, got.Status.Card, testModelA)
+	}
 }
 
 // TestAdmittedAssignmentSurvivesOptOut checks that admission is not re-run

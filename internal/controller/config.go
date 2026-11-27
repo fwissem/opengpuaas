@@ -3,12 +3,15 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/util/validation"
 	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -45,8 +48,15 @@ const (
 
 // Config is the controller's configuration, set from the command line.
 type Config struct {
-	// DeviceClass is used when an assignment names none.
-	DeviceClass string
+	// Pools are the DeviceClasses an assignment may name in spec.pool, in the
+	// order the operator listed them. At least one is needed.
+	Pools []string
+	// ProductAttribute is the device attribute that holds the product name
+	// (status.model). Empty means DefaultProductAttribute.
+	ProductAttribute string
+	// CardAttribute is the device attribute that identifies the parent card
+	// (status.card). Empty means DefaultCardAttribute.
+	CardAttribute string
 	// AllocationPodImage is the image of the allocation pod.
 	AllocationPodImage string
 	// OptInLabel is the namespace label that must be "true".
@@ -58,11 +68,51 @@ type Config struct {
 	UnschedulableAfter time.Duration
 }
 
+// Default device attribute names, as the NVIDIA DRA driver publishes them.
+const (
+	DefaultProductAttribute = "productName"
+	DefaultCardAttribute    = "parentUUID"
+)
+
+// ParsePools splits a comma-separated list of pools, dropping blanks.
+func ParsePools(s string) []string {
+	var pools []string
+	for p := range strings.SplitSeq(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			pools = append(pools, p)
+		}
+	}
+	return pools
+}
+
+// offersPool reports whether pool is one of the configured pools.
+func (c *Config) offersPool(pool string) bool {
+	return slices.Contains(c.Pools, pool)
+}
+
 // Validate checks the configuration and fills in defaults.
 func (c *Config) Validate() error {
 	var errs []error
-	if c.DeviceClass == "" {
-		errs = append(errs, errors.New("device class must be set"))
+	if len(c.Pools) == 0 {
+		errs = append(errs, errors.New("at least one pool must be set"))
+	}
+	seen := map[string]bool{}
+	for _, p := range c.Pools {
+		// A DeviceClass name is a DNS subdomain, as spec.pool's pattern requires.
+		bad := validation.IsDNS1123Subdomain(p)
+		switch {
+		case len(bad) > 0:
+			errs = append(errs, fmt.Errorf("pool %q is not a DeviceClass name: %s", p, strings.Join(bad, "; ")))
+		case seen[p]:
+			errs = append(errs, fmt.Errorf("pool %s is listed twice", p))
+		}
+		seen[p] = true
+	}
+	if c.ProductAttribute == "" {
+		c.ProductAttribute = DefaultProductAttribute
+	}
+	if c.CardAttribute == "" {
+		c.CardAttribute = DefaultCardAttribute
 	}
 	if c.AllocationPodImage == "" {
 		errs = append(errs, errors.New("allocation pod image must be set"))

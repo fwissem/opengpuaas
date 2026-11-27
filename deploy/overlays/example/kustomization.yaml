@@ -10,8 +10,9 @@ images:
     newName: registry.example.com/dra-gpu-portal
     # Placeholder digest. Replace with the digest of the built image.
     digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
-# Example: change the device class the controller uses. The index 3 is the
-# position of --device-class in the args list of deploy/base/controller/deployment.yaml.
+# Example: change the GPU pools the controller offers (DeviceClass names, one
+# per card model). The index 3 is the position of --pools in the args list of
+# deploy/base/controller/deployment.yaml.
 # patches:
 #   - target:
 #       kind: Deployment
@@ -19,27 +20,28 @@ images:
 #     patch: |-
 #       - op: replace
 #         path: /spec/template/spec/containers/0/args/3
-#         value: --device-class=gpu.example.com
+#         value: --pools=gpu-a.example.com,gpu-b.example.com
 #
 # The admission policies carry the same settings, and overlays that change the
 # controller's args must change them there too, or the policies refuse the
 # controller's allocation pods and claims, or the users' requests:
 #  - gpuassignment-policy reads the ConfigMap dra-gpu-portal-policy-params
-#    (deploy/base/policies/params.yaml): deviceClass, optInLabel, maxDuration,
+#    (deploy/base/policies/params.yaml): pools (comma-separated), optInLabel, maxDuration,
 #    controllerServiceAccount, portalServiceAccount;
 #  - the other policies take no parameters (a broken ConfigMap must not block
 #    pod and claim writes cluster-wide); their settings are literal CEL
 #    variables, the first entries of spec.variables, patched by index.
-# Uncomment and edit what applies (string literals keep their double quotes):
+# Uncomment and edit what applies (string literals keep their double quotes;
+# pools is a CEL list of strings, in the order of --pools):
 # patches:
 #   - target:
 #       kind: ConfigMap
 #       name: dra-gpu-portal-policy-params
 #     patch: |-
 #       - op: replace
-#         path: /data/deviceClass
-#         value: gpu.example.com
-#   # variables[0] controllerServiceAccount, [1] deviceClass
+#         path: /data/pools
+#         value: gpu-a.example.com,gpu-b.example.com
+#   # variables[0] controllerServiceAccount, [1] pools
 #   - target:
 #       kind: ValidatingAdmissionPolicy
 #       name: gpu-claim-write-protection
@@ -49,8 +51,8 @@ images:
 #         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
 #       - op: replace
 #         path: /spec/variables/1/expression
-#         value: '"gpu.example.com"'
-#   # variables[0] controllerServiceAccount, [1] deviceClass
+#         value: '["gpu-a.example.com", "gpu-b.example.com"]'
+#   # variables[0] controllerServiceAccount, [1] pools
 #   - target:
 #       kind: ValidatingAdmissionPolicy
 #       name: gpu-claim-template-write-protection
@@ -60,8 +62,8 @@ images:
 #         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
 #       - op: replace
 #         path: /spec/variables/1/expression
-#         value: '"gpu.example.com"'
-#   # variables[0] deviceClass, [1] extendedResourceNames (the class's
+#         value: '["gpu-a.example.com", "gpu-b.example.com"]'
+#   # variables[0] pools, [1] extendedResourceNames (the class's
 #   # spec.extendedResourceName, if it sets one)
 #   - target:
 #       kind: ValidatingAdmissionPolicy
@@ -69,7 +71,7 @@ images:
 #     patch: |-
 #       - op: replace
 #         path: /spec/variables/0/expression
-#         value: '"gpu.example.com"'
+#         value: '["gpu-a.example.com", "gpu-b.example.com"]'
 #       - op: replace
 #         path: /spec/variables/1/expression
 #         value: '["example.com/gpu"]'
@@ -103,7 +105,7 @@ images:
 #       - op: replace
 #         path: /spec/variables/2/expression
 #         value: '"registry.example.com/ubi9/ubi-micro@sha256:0000000000000000000000000000000000000000000000000000000000000000"'
-#   # variables[0] controllerServiceAccount, [1] optInLabel, [2] deviceClass
+#   # variables[0] controllerServiceAccount, [1] optInLabel, [2] pools
 #   - target:
 #       kind: ValidatingAdmissionPolicy
 #       name: controller-restrictions-claims
@@ -116,4 +118,4 @@ images:
 #         value: '"gaas/enabled"'
 #       - op: replace
 #         path: /spec/variables/2/expression
-#         value: '"gpu.example.com"'
+#         value: '["gpu-a.example.com", "gpu-b.example.com"]'

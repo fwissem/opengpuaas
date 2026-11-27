@@ -1,0 +1,96 @@
+Make the per-card GPU memory configurable (development-only simulated DRA driver).
+
+Applies on top of 0001-configurable-gpu-model.patch with `patch -p1`.
+
+Upstream hardcodes each card to 80Gi. This adds --gpu-memory (env GPU_MEMORY,
+default 80Gi), a resource quantity. Partitions get an equal share
+(memory / GPU_PARTITIONS), as before. An invalid quantity panics at startup,
+as a bad constant would.
+
+--- a/cmd/dra-example-kubeletplugin/main.go
++++ b/cmd/dra-example-kubeletplugin/main.go
+@@ -65,6 +65,7 @@
+ 	simulateHealthChanges         bool
+ 	gpuPartitions                 int
+ 	gpuModel                      string
++	gpuMemory                     string
+ 	gpuDeviceStatus               bool
+ 	bindingConditions             bool
+ 	gpuAllowMultipleAllocations   bool
+@@ -85,7 +86,7 @@
+ 
+ var validProfiles = map[string]func(flags Flags) profiles.Profile{
+ 	gpu.ProfileName: func(flags Flags) profiles.Profile {
+-		return gpu.NewProfile(flags.nodeName, flags.numDevices, flags.gpuPartitions, flags.gpuDeviceStatus, flags.bindingConditions, flags.gpuAllowMultipleAllocations, flags.gpuPublishPCIeRoot, helpers.ParsePCIeRoots(flags.pcieRoots)).WithModel(flags.gpuModel)
++		return gpu.NewProfile(flags.nodeName, flags.numDevices, flags.gpuPartitions, flags.gpuDeviceStatus, flags.bindingConditions, flags.gpuAllowMultipleAllocations, flags.gpuPublishPCIeRoot, helpers.ParsePCIeRoots(flags.pcieRoots)).WithModel(flags.gpuModel).WithMemory(flags.gpuMemory)
+ 	},
+ 	cpu.ProfileName: func(flags Flags) profiles.Profile {
+ 		return cpu.NewProfile(flags.nodeName, flags.driverName, flags.cpuNUMANodes, flags.cpusPerNUMANode)
+@@ -226,6 +227,13 @@
+ 			Destination: &flags.gpuModel,
+ 			EnvVars:     []string{"GPU_MODEL"},
+ 		},
++		&cli.StringFlag{
++			Name:        "gpu-memory",
++			Usage:       "Memory of each GPU as a resource quantity (e.g. 80Gi). Partitions get an equal share.",
++			Value:       gpu.DefaultMemory,
++			Destination: &flags.gpuMemory,
++			EnvVars:     []string{"GPU_MEMORY"},
++		},
+ 		&cli.BoolFlag{
+ 			Name:        "gpu-device-status",
+ 			Usage:       "Enable adding allocated device attributes (e.g., model, uuid, driverVersion) into ResourceClaim.status.devices[].data. Disabled by default.",
+--- a/internal/profiles/gpu/gpu.go
++++ b/internal/profiles/gpu/gpu.go
+@@ -45,6 +45,8 @@
+ 	BindingFailureConditions = "BindingFailureConditions"
+ 	// DefaultModel is the "model" attribute published when no model is configured.
+ 	DefaultModel = "LATEST-GPU-MODEL"
++	// DefaultMemory is the memory of each card when none is configured.
++	DefaultMemory = "80Gi"
+ )
+ 
+ type Profile struct {
+@@ -57,6 +59,7 @@
+ 	publishPCIeRoot          bool
+ 	pcieRoots                []string
+ 	model                    string
++	memory                   string
+ }
+ 
+ func NewProfile(nodeName string, numGPUs int, partitionsPerGPU int, enableDeviceStatus bool, bindingConditions bool, allowMultipleAllocations bool, publishPCIeRoot bool, pcieRoots []string) Profile {
+@@ -70,6 +73,7 @@
+ 		publishPCIeRoot:          publishPCIeRoot,
+ 		pcieRoots:                pcieRoots,
+ 		model:                    DefaultModel,
++		memory:                   DefaultMemory,
+ 	}
+ }
+ 
+@@ -82,6 +86,17 @@
+ 	return p
+ }
+ 
++// WithMemory returns a copy of the profile whose cards each have the given memory
++// (a resource quantity such as "40Gi"). An empty value keeps DefaultMemory. An
++// invalid quantity panics at startup, like the former hardcoded constant would.
++func (p Profile) WithMemory(memory string) Profile {
++	if memory != "" {
++		resource.MustParse(memory)
++		p.memory = memory
++	}
++	return p
++}
++
+ func (p Profile) EnumerateDevices() (resourceslice.DriverResources, error) {
+ 	var pcieRoots []string
+ 	if p.publishPCIeRoot {
+@@ -91,7 +106,7 @@
+ 	seed := p.nodeName
+ 	uuids := generateUUIDs(seed, p.numGPUs)
+ 
+-	memoryPerGPU := resource.MustParse("80Gi")
++	memoryPerGPU := resource.MustParse(p.memory)
+ 	computePerGPU := resource.MustParse("100")
+ 
+ 	var devices []resourceapi.Device

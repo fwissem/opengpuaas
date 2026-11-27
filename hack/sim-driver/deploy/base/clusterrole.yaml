@@ -1,7 +1,14 @@
+# One ClusterRole per driver instance. Kubernetes 1.36+ authorises a
+# node-local driver's ResourceClaim status writes through the "associated-node"
+# verbs on "resourceclaims/driver"; resourceNames limits each instance to its
+# own driver name, so a compromised instance cannot write the status of the
+# other pool's claims. ResourceSlice names are generated, so slice rights
+# cannot be narrowed by name.
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: dra-example-driver-role
+  name: dra-sim-driver-a
 rules:
   - apiGroups: ["resource.k8s.io"]
     resources: ["resourceclaims"]
@@ -9,13 +16,32 @@ rules:
   - apiGroups: ["resource.k8s.io"]
     resources: ["resourceclaims/status"]
     verbs: ["update"]
-  # Kubernetes 1.36+ enforces granular authorization for ResourceClaim status
-  # writes. A node-local driver needs the "associated-node" verbs on
-  # "resourceclaims/driver" for its own driver name.
   - apiGroups: ["resource.k8s.io"]
     resources: ["resourceclaims/driver"]
     verbs: ["associated-node:update", "associated-node:patch"]
-    resourceNames: ["gpu.example.com"]
+    resourceNames: ["gpu-a.example.com"]
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get"]
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["resourceslices"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: dra-sim-driver-b
+rules:
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["resourceclaims"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["resourceclaims/status"]
+    verbs: ["update"]
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["resourceclaims/driver"]
+    verbs: ["associated-node:update", "associated-node:patch"]
+    resourceNames: ["gpu-b.example.com"]
   - apiGroups: [""]
     resources: ["nodes"]
     verbs: ["get"]

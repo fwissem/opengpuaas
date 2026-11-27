@@ -82,10 +82,12 @@ func poll(t *testing.T, timeout time.Duration, what string, cond func(ctx contex
 	}
 }
 
+// newAssignment asks for 20Gi of the first pool, the one the policies know.
 func newAssignment(ns, name string) *v1alpha1.GPUAssignment {
 	return &v1alpha1.GPUAssignment{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 		Spec: v1alpha1.GPUAssignmentSpec{
+			Pool:     firstPool(),
 			Memory:   resource.MustParse("20Gi"),
 			Duration: metav1.Duration{Duration: time.Hour},
 			// No requester: gpuassignment-policy accepts only the caller's own user

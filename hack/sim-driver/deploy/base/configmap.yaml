@@ -1,11 +1,26 @@
-# Shape of the fake inventory. The DaemonSet reads these at start; after a
-# change run: oc -n dra-sim-driver rollout restart ds/dra-example-driver-kubeletplugin
+# Shape of each pool's fake inventory. The DaemonSets read these at start; after
+# a change run: oc -n dra-sim-driver rollout restart ds/dra-sim-driver-a (or -b)
+# Per card memory is split equally across GPU_PARTITIONS.
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: sim-driver-config
+  name: sim-driver-a-config
+  labels:
+    dra-gpu-portal/pool: a
 data:
-  # Fake 80Gi cards per node.
   NUM_DEVICES: "2"
-  # Equal partitions per card (0 disables partitioning).
-  GPU_PARTITIONS: "4"
+  GPU_PARTITIONS: "4" # 4 x 20Gi per card
+  GPU_MODEL: SIM-A-80GB
+  GPU_MEMORY: 80Gi
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sim-driver-b-config
+  labels:
+    dra-gpu-portal/pool: b
+data:
+  NUM_DEVICES: "1"
+  GPU_PARTITIONS: "2" # 2 x 40Gi per card
+  GPU_MODEL: SIM-B-80GB
+  GPU_MEMORY: 80Gi

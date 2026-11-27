@@ -37,6 +37,12 @@ rules:
   - apiGroups: ["resource.k8s.io"]
     resources: ["deviceclasses"]
     verbs: ["get", "list", "watch"]
+  # Read the ResourceSlices the DRA drivers publish, to record the model and
+  # the parent card of the allocated device in the assignment status. Read only;
+  # the slices are few and are cached.
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["resourceslices"]
+    verbs: ["get", "list", "watch"]
   # Create the short-lived allocation pod that makes the scheduler allocate the
   # claim. Delete it once the reservation is in place. Also stop pods that still
   # use an expired claim, so the claim can be deleted.

@@ -1,3 +1,4 @@
+# Pool A (DeviceClass gpu-a.example.com). For pool B replace gpu-a.example.com with gpu-b.example.com throughout.
 apiVersion: resource.k8s.io/v1
 kind: ResourceClaim
 metadata:
@@ -8,15 +9,15 @@ spec:
     requests:
       - name: gpu
         exactly:
-          deviceClassName: gpu.example.com
+          deviceClassName: gpu-a.example.com
           allocationMode: ExactCount
           count: 1
           selectors:
             # A partition carries "partitionable" but not "full" (upstream gpu.go).
             - cel:
                 expression: >-
-                  device.attributes["gpu.example.com"].partitionable == true &&
-                  !has(device.attributes["gpu.example.com"].full)
+                  device.attributes["gpu-a.example.com"].partitionable == true &&
+                  !has(device.attributes["gpu-a.example.com"].full)
 ---
 apiVersion: v1
 kind: Pod

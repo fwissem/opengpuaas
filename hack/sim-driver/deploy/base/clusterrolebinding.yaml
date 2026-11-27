@@ -1,12 +1,25 @@
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: dra-example-driver-role-binding
+  name: dra-sim-driver-a
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: dra-example-driver-role
+  name: dra-sim-driver-a
 subjects:
   - kind: ServiceAccount
-    name: dra-example-driver
+    name: dra-sim-driver-a
+    namespace: dra-sim-driver
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: dra-sim-driver-b
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: dra-sim-driver-b
+subjects:
+  - kind: ServiceAccount
+    name: dra-sim-driver-b
     namespace: dra-sim-driver

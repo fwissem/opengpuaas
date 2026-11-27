@@ -324,3 +324,189 @@ func TestUnschedulable(t *testing.T) {
 		})
 	}
 }
+
+func TestParsePools(t *testing.T) {
+	tests := []struct {
+		in   string
+		want []string
+	}{
+		{"", nil},
+		{"a.example.com", []string{"a.example.com"}},
+		{" a.example.com , b.example.com,,", []string{"a.example.com", "b.example.com"}},
+	}
+	for _, tt := range tests {
+		if got := ParsePools(tt.in); !slices.Equal(got, tt.want) {
+			t.Errorf("ParsePools(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+func TestConfigValidatePools(t *testing.T) {
+	valid := func() Config {
+		return Config{Pools: []string{"a", "b"}, AllocationPodImage: "img", OptInLabel: "l", MaxDuration: time.Hour}
+	}
+	c := valid()
+	if err := c.Validate(); err != nil {
+		t.Fatalf("valid config: %v", err)
+	}
+	if c.ProductAttribute != DefaultProductAttribute || c.CardAttribute != DefaultCardAttribute {
+		t.Errorf("attribute defaults = %q, %q", c.ProductAttribute, c.CardAttribute)
+	}
+	if !c.offersPool("b") || c.offersPool("c") || c.offersPool("") {
+		t.Error("offersPool does not follow Pools")
+	}
+	for name, pools := range map[string][]string{"none": nil, "duplicate": {"a", "a"}, "blank": {"a", ""}, "padded": {" a"}, "not a DNS subdomain": {"GPU_A"}} {
+		c := valid()
+		c.Pools = pools
+		if err := c.Validate(); err == nil {
+			t.Errorf("pools %s %q: no error", name, pools)
+		}
+	}
+}
+
+func TestAttributeString(t *testing.T) {
+	attrs := map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{
+		"model":               {StringValue: ptr.To("SIM-A")},
+		"drv.example.com/idx": {IntValue: ptr.To[int64](3)},
+		"flag":                {BoolValue: ptr.To(true)},
+	}
+	tests := []struct {
+		name, want string
+		ok         bool
+	}{
+		{"model", "SIM-A", true},
+		{"idx", "3", true},                 // unqualified name matches the driver's domain
+		{"drv.example.com/idx", "3", true}, // qualified name as is
+		{"other.example.com/idx", "", false},
+		{"flag", "", false}, // neither string nor integer
+		{"missing", "", false},
+	}
+	for _, tt := range tests {
+		got, ok := attributeString(attrs, "drv.example.com", tt.name)
+		if got != tt.want || ok != tt.ok {
+			t.Errorf("attributeString(%q) = %q, %v, want %q, %v", tt.name, got, ok, tt.want, tt.ok)
+		}
+	}
+}
+
+func TestFindDevice(t *testing.T) {
+	slice := func(driver, pool string, gen int64, model string, devices ...string) resourcev1.ResourceSlice {
+		s := resourcev1.ResourceSlice{Spec: resourcev1.ResourceSliceSpec{
+			Driver: driver, Pool: resourcev1.ResourcePool{Name: pool, Generation: gen},
+		}}
+		for _, d := range devices {
+			s.Spec.Devices = append(s.Spec.Devices, resourcev1.Device{
+				Name: d, Attributes: map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{"model": {StringValue: ptr.To(model)}},
+			})
+		}
+		return s
+	}
+	all := []resourcev1.ResourceSlice{
+		slice("a", "n1", 1, "old", "d0", "d1"),
+		slice("a", "n1", 2, "new", "d0"),
+		slice("a", "n2", 1, "other-pool", "d0"),
+		slice("b", "n1", 5, "other-driver", "d0"),
+	}
+	model := func(d *resourcev1.Device) string {
+		if d == nil {
+			return "<nil>"
+		}
+		return *d.Attributes["model"].StringValue
+	}
+	for _, tt := range []struct{ driver, pool, device, want string }{
+		{"a", "n1", "d0", "new"},
+		{"a", "n1", "d1", "old"},
+		{"a", "n2", "d0", "other-pool"},
+		{"b", "n1", "d0", "other-driver"},
+		{"a", "n1", "d9", "<nil>"},
+		{"c", "n1", "d0", "<nil>"},
+	} {
+		if got := model(findDevice(all, tt.driver, tt.pool, tt.device)); got != tt.want {
+			t.Errorf("findDevice(%s, %s, %s) = %s, want %s", tt.driver, tt.pool, tt.device, got, tt.want)
+		}
+	}
+}
+
+func TestBypassingClasses(t *testing.T) {
+	class := func(name string, exprs ...string) resourcev1.DeviceClass {
+		dc := resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		for _, e := range exprs {
+			dc.Spec.Selectors = append(dc.Spec.Selectors, resourcev1.DeviceSelector{CEL: &resourcev1.CELDeviceSelector{Expression: e}})
+		}
+		return dc
+	}
+	classes := []resourcev1.DeviceClass{
+		class("gpu-a.example.com", `device.driver == "gpu-a.example.com"`),
+		class("gpu-b.example.com", `device.driver == "drv-b.example.com"`),
+		class("raw-a", `device.driver == 'gpu-a.example.com'`),
+		class("by-attribute", `device.attributes["drv-b.example.com"].model == "X"`),
+		class("by-qualified-name", `device.attributes["drv-b.example.com/model"] == "X"`),
+		class("everything"),
+		class("other-driver", `device.driver == "nic.example.com"`),
+		class("prefix-only", `device.driver == "gpu-a.example.com.evil"`),
+	}
+	got := bypassingClasses(classes, []string{"gpu-a.example.com", "gpu-b.example.com"})
+	want := []classBypass{
+		{"raw-a", "gpu-a.example.com"},
+		{"by-attribute", "drv-b.example.com"},
+		{"by-qualified-name", "drv-b.example.com"},
+		{"everything", "drv-b.example.com"},
+		{"everything", "gpu-a.example.com"},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("bypassingClasses = %v, want %v", got, want)
+	}
+	wantMsg := "DeviceClass raw-a selects devices of pool driver gpu-a.example.com but is not a pool; claims through it bypass the GPU portal"
+	if len(got) > 0 && got[0].message() != wantMsg {
+		t.Errorf("message = %q, want %q", got[0].message(), wantMsg)
+	}
+}
+
+func TestSliceDevicesChanged(t *testing.T) {
+	base := func() *resourcev1.ResourceSliceSpec {
+		return &resourcev1.ResourceSliceSpec{
+			Driver: "d", Pool: resourcev1.ResourcePool{Name: "p", Generation: 1},
+			Devices: []resourcev1.Device{{
+				Name:       "x",
+				Attributes: map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{"model": {StringValue: ptr.To("M")}},
+			}},
+		}
+	}
+	tests := []struct {
+		name   string
+		mutate func(*resourcev1.ResourceSliceSpec)
+		want   bool
+	}{
+		{"nothing", func(*resourcev1.ResourceSliceSpec) {}, false},
+		{"taint only", func(s *resourcev1.ResourceSliceSpec) {
+			s.Devices[0].Taints = []resourcev1.DeviceTaint{{Key: "unhealthy", Effect: resourcev1.DeviceTaintEffectNoSchedule}}
+		}, false},
+		{"pool generation", func(s *resourcev1.ResourceSliceSpec) { s.Pool.Generation = 2 }, true},
+		{"device added", func(s *resourcev1.ResourceSliceSpec) { s.Devices = append(s.Devices, resourcev1.Device{Name: "y"}) }, true},
+		{"device renamed", func(s *resourcev1.ResourceSliceSpec) { s.Devices[0].Name = "z" }, true},
+		{"attribute changed", func(s *resourcev1.ResourceSliceSpec) {
+			s.Devices[0].Attributes["model"] = resourcev1.DeviceAttribute{StringValue: ptr.To("N")}
+		}, true},
+	}
+	for _, tt := range tests {
+		n := base()
+		tt.mutate(n)
+		if got := sliceDevicesChanged(base(), n); got != tt.want {
+			t.Errorf("%s: changed = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+func TestTruncate(t *testing.T) {
+	long := strings.Repeat("a", 70)
+	if got := truncate(long, maxDisplayLength); len(got) != maxDisplayLength {
+		t.Errorf("truncate to %d: got %d bytes", maxDisplayLength, len(got))
+	}
+	if got := truncate("short", maxDisplayLength); got != "short" {
+		t.Errorf("truncate(short) = %q", got)
+	}
+	// "é" is two bytes: cutting at 4 bytes of "aaaé" would split it.
+	if got := truncate("aaaéb", 4); got != "aaa" {
+		t.Errorf("truncate across a rune = %q, want aaa", got)
+	}
+}

@@ -237,6 +237,7 @@ func plainAssignment(ns, name string, d time.Duration) *v1alpha1.GPUAssignment {
 	return &v1alpha1.GPUAssignment{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 		Spec: v1alpha1.GPUAssignmentSpec{
+			Pool:     testDeviceClass,
 			Memory:   resource.MustParse("20Gi"),
 			Duration: metav1.Duration{Duration: d},
 		},
@@ -280,6 +281,13 @@ func otherClassClaim(ns, name string) *resourcev1.ResourceClaim {
 	return c
 }
 
+// poolBClaim requests the second pool.
+func poolBClaim(ns, name string) *resourcev1.ResourceClaim {
+	c := plainClaim(ns, name)
+	c.Spec.Devices.Requests[0].Exactly.DeviceClassName = testPoolB
+	return c
+}
+
 // firstAvailableClaim asks for the GPU class as the second choice.
 func firstAvailableClaim(ns, name string) *resourcev1.ResourceClaim {
 	c := plainClaim(ns, name)
@@ -308,6 +316,7 @@ func TestPolicyUserCannotWriteGPUClaims(t *testing.T) {
 	for _, ns := range []string{on, off} {
 		for _, obj := range []client.Object{
 			plainClaim(ns, "mine"), templateOf(plainClaim(ns, "mine")),
+			poolBClaim(ns, "mine-b"), templateOf(poolBClaim(ns, "mine-b")),
 			firstAvailableClaim(ns, "second-choice"), templateOf(firstAvailableClaim(ns, "second-choice")),
 		} {
 			wantDenied(t, fmt.Sprintf("%T %s create in %s", obj, obj.GetName(), ns), alice.Create(ctx, obj), denyMessage)
@@ -434,6 +443,7 @@ func TestPolicyNoGPUThroughPodResources(t *testing.T) {
 		want string
 	}{
 		{"GPU class in a container", withResource("gpu", false, gpu), denial},
+		{"second pool in a container", withResource("gpu-b", false, corev1.ResourceName("deviceclass.resource.kubernetes.io/"+testPoolB)), denial},
 		{"GPU class in an init container", withResource("gpu-init", true, gpu), denial},
 		{"ordinary resources", withResource("cpu", false, corev1.ResourceCPU), ""},
 		{"another extended resource", withResource("fpga", false, "example.com/fpga"), ""},
@@ -833,6 +843,12 @@ func TestPolicyControllerClaimCreateDelete(t *testing.T) {
 	off := policyNamespace(t, false, nil)
 
 	wantAllowed(t, "create of a conforming claim", controller.Create(ctx, conformingClaim(t, on), client.DryRunAll))
+	gaB := fakeAssignment(t, on)
+	claimB := buildClaim(gaB, testPoolB, testDriverB)
+	if err := controllerutil.SetControllerReference(gaB, claimB, testScheme); err != nil {
+		t.Fatal(err)
+	}
+	wantAllowed(t, "create of a conforming claim for the second pool", controller.Create(ctx, claimB, client.DryRunAll))
 
 	exact := func(c *resourcev1.ResourceClaim) *resourcev1.ExactDeviceRequest {
 		return c.Spec.Devices.Requests[0].Exactly
@@ -846,8 +862,8 @@ func TestPolicyControllerClaimCreateDelete(t *testing.T) {
 			"may create claims only in namespaces labelled gaas/enabled=true, and " + off + " is not"},
 		{"no project label", func(c *resourcev1.ResourceClaim) { c.Labels = nil },
 			"may create and delete only claims labelled app.kubernetes.io/part-of=dra-gpu-portal"},
-		{"another device class", func(c *resourcev1.ResourceClaim) { exact(c).DeviceClassName = "other.example.com" },
-			"must request the device class " + testDeviceClass},
+		{"a class that is not a pool", func(c *resourcev1.ResourceClaim) { exact(c).DeviceClassName = "other.example.com" },
+			"must request one of the pools " + testDeviceClass + ", " + testPoolB},
 		{"two devices", func(c *resourcev1.ResourceClaim) { exact(c).Count = 2 }, "for exactly one device"},
 		{"all devices", func(c *resourcev1.ResourceClaim) {
 			exact(c).AllocationMode = resourcev1.DeviceAllocationModeAll
@@ -1236,9 +1252,10 @@ func TestPolicyGPUAssignmentCreate(t *testing.T) {
 			"spec.duration 169h0m0s exceeds the maximum of 168h"},
 		{"at the default maximum", alice, plain, func(g *v1alpha1.GPUAssignment) { g.Spec.Duration.Duration = testMaxDuration }, ""},
 		{"malformed namespace maximum", alice, broken, nil, "(a week) is not a valid duration such as 72h"},
-		{"another device class", alice, plain, func(g *v1alpha1.GPUAssignment) { g.Spec.DeviceClassName = "other.example.com" },
-			"spec.deviceClassName other.example.com is not offered by the GPU portal: leave it empty or set it to " + testDeviceClass},
-		{"the offered device class", alice, plain, func(g *v1alpha1.GPUAssignment) { g.Spec.DeviceClassName = testDeviceClass }, ""},
+		{"a pool not offered", alice, plain, func(g *v1alpha1.GPUAssignment) { g.Spec.Pool = "other.example.com" },
+			"spec.pool other.example.com is not offered; pools: " + testDeviceClass + ", " + testPoolB},
+		{"the first pool", alice, plain, func(g *v1alpha1.GPUAssignment) { g.Spec.Pool = testDeviceClass }, ""},
+		{"the second pool", alice, plain, func(g *v1alpha1.GPUAssignment) { g.Spec.Pool = testPoolB }, ""},
 		{"another requester", alice, plain, func(g *v1alpha1.GPUAssignment) { g.Spec.Requester = "bob" },
 			"spec.requester must be your own user name (alice) or be left empty, not bob"},
 		{"own requester", alice, plain, func(g *v1alpha1.GPUAssignment) { g.Spec.Requester = "alice" }, ""},

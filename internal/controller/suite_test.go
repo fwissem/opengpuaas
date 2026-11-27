@@ -38,14 +38,32 @@ import (
 	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
 )
 
-// Test configuration of the controller under test.
+// Test configuration of the controller under test. The two pools stand for
+// two card models; each DeviceClass selects the driver of the same name, as
+// the simulated driver's classes do.
 const (
-	testDeviceClass = "gpu.example.com"
-	testDriver      = "gpu.example.com"
+	testDeviceClass = "gpu-a.example.com"
+	testDriver      = "gpu-a.example.com"
+	testPoolB       = "gpu-b.example.com"
+	testDriverB     = "gpu-b.example.com"
 	testOptInLabel  = "gaas/enabled"
 	testMaxDuration = 168 * time.Hour
 	testImage       = "registry.example.com/ubi-micro:test"
+	// The device attributes of the suite's ResourceSlices, named as the
+	// simulated driver names them.
+	testProductAttribute = "model"
+	testCardAttribute    = "uuid"
+	// The ResourceSlice pool (the driver's pool, not a GPU pool) and the
+	// models and cards of the suite's devices.
+	testSlicePool = "node-a"
+	testModelA    = "SIM-A-80GB"
+	testCardA     = "GPU-A-0"
+	testModelB    = "SIM-B-80GB"
+	testCardB     = "GPU-B-0"
 )
+
+// testPools is the controller's --pools.
+var testPools = []string{testDeviceClass, testPoolB}
 
 var (
 	// k8sClient acts as kube-system (see kubernetesIdentity).
@@ -189,7 +207,9 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 		return nil, fmt.Errorf("new manager: %w", err)
 	}
 	r, err := NewGPUAssignmentReconciler(mgr, Config{
-		DeviceClass:        testDeviceClass,
+		Pools:              testPools,
+		ProductAttribute:   testProductAttribute,
+		CardAttribute:      testCardAttribute,
 		AllocationPodImage: testImage,
 		OptInLabel:         testOptInLabel,
 		MaxDuration:        testMaxDuration,
@@ -224,21 +244,64 @@ func testLogger() logr.Logger {
 	return logr.FromSlogHandler(slog.NewTextHandler(os.Stderr, nil))
 }
 
+// createDeviceClasses creates the DeviceClass of each pool and a ResourceSlice
+// per pool's driver, as the simulated driver publishes them: two devices on
+// one card, 20Gi each for pool a and 40Gi each for pool b.
 func createDeviceClasses() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	for name, driver := range map[string]string{testDeviceClass: testDriver} {
+	pools := []struct {
+		class, driver, model, card, memory string
+	}{
+		{testDeviceClass, testDriver, testModelA, testCardA, "20Gi"},
+		{testPoolB, testDriverB, testModelB, testCardB, "40Gi"},
+	}
+	for _, p := range pools {
 		dc := &resourcev1.DeviceClass{
-			ObjectMeta: metav1.ObjectMeta{Name: name},
+			ObjectMeta: metav1.ObjectMeta{Name: p.class},
 			Spec: resourcev1.DeviceClassSpec{Selectors: []resourcev1.DeviceSelector{{
-				CEL: &resourcev1.CELDeviceSelector{Expression: fmt.Sprintf("device.driver == %q", driver)},
+				CEL: &resourcev1.CELDeviceSelector{Expression: fmt.Sprintf("device.driver == %q", p.driver)},
 			}}},
 		}
 		if err := k8sClient.Create(ctx, dc); err != nil {
-			return fmt.Errorf("create %s: %w", name, err)
+			return fmt.Errorf("create %s: %w", p.class, err)
+		}
+		var devices []resourcev1.Device
+		for _, name := range []string{"gpu-0-partition-0", "gpu-0-partition-1"} {
+			devices = append(devices, testDevice(name, p.model, p.card, p.memory))
+		}
+		if err := k8sClient.Create(ctx, testSlice(p.driver, testSlicePool, devices...)); err != nil {
+			return fmt.Errorf("create slice of %s: %w", p.driver, err)
 		}
 	}
 	return nil
+}
+
+// testDevice is a device as the simulated driver lists it.
+func testDevice(name, model, card, memory string) resourcev1.Device {
+	return resourcev1.Device{
+		Name: name,
+		Attributes: map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{
+			testProductAttribute: {StringValue: ptr.To(model)},
+			testCardAttribute:    {StringValue: ptr.To(card)},
+		},
+		Capacity: map[resourcev1.QualifiedName]resourcev1.DeviceCapacity{
+			"memory": {Value: resource.MustParse(memory)},
+		},
+	}
+}
+
+// testSlice is a ResourceSlice of the driver's pool, available on all nodes.
+func testSlice(driver, pool string, devices ...resourcev1.Device) *resourcev1.ResourceSlice {
+	return &resourcev1.ResourceSlice{
+		ObjectMeta: metav1.ObjectMeta{Name: driver + "-" + pool},
+		Spec: resourcev1.ResourceSliceSpec{
+			Driver:   driver,
+			Pool:     resourcev1.ResourcePool{Name: pool, Generation: 1, ResourceSliceCount: 1},
+			AllNodes: ptr.To(true),
+			Devices:  devices,
+		},
+	}
 }
 
 func TestEnvtestStarts(t *testing.T) {
@@ -290,10 +353,14 @@ const paramsDenial = "the GPU portal policy parameters may be changed only by wh
 
 // installPolicies creates the controller's ClusterRole and binding, the
 // GPUAssignment roles and the admission policies from deploy/base, as they
-// are in the repository except for two changes: the allocation pod image
-// variable of controller-restrictions-pods is the suite's test image, and the gpuassignment-policy binding
-// is limited to namespaces labelled policyTestLabel. It returns once every
-// policy is enforced, and fails when one has type-checking warnings.
+// are in the repository except for what an overlay would change: the
+// allocation pod image variable of controller-restrictions-pods is the
+// suite's test image, and the gpuassignment-policy binding is limited to
+// namespaces labelled policyTestLabel. The pools of the policies and of the
+// parameters are those of deploy/base, which the suite's controller uses too
+// (testPools; TestPolicyManifestsAgreeWithDeployment ties them to --pools).
+// It returns once every policy is enforced, and fails when one has
+// type-checking warnings.
 func installPolicies() error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
