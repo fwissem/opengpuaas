@@ -203,6 +203,8 @@ type moveState struct {
 	// grace is Config.MoveQuotaGrace; under mu so the suite can shorten it
 	// while the manager runs.
 	grace time.Duration
+	// correction is Config.MoveCorrectionWindow (zero: the default rule).
+	correction time.Duration
 	// fault, when set, fails the reconcile of an assignment before its
 	// active path (and so before applyMove). The suite uses it to keep a
 	// move undecided.
@@ -1461,10 +1463,21 @@ func failedMoveCorrected(f failedMove, ga *v1alpha1.GPUAssignment, now time.Time
 		now.Sub(f.at) <= window
 }
 
+// correctionWindow is Config.MoveCorrectionWindow; zero means the default
+// rule.
+func (m *moveState) correctionWindow() time.Duration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.correction
+}
+
 // moveCorrectionWindow is how long after a MoveFailed verdict a reservation
-// on the target card corrects it: the serialize timeout, or the decision
-// cap when that is longer.
+// on the target card corrects it: Config.MoveCorrectionWindow when set,
+// else the serialize timeout, or the decision cap when that is longer.
 func (r *GPUAssignmentReconciler) moveCorrectionWindow() time.Duration {
+	if w := r.moves.correctionWindow(); w > 0 {
+		return w
+	}
 	return max(r.queues.timeout(), r.moveDecisionCap())
 }
 

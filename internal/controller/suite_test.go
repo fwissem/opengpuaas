@@ -242,6 +242,9 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 		// it on (setPositionPreference).
 		PositionAttribute:  testPositionAttribute,
 		PositionPreference: ptr.To(false),
+		// Long, so the correction of a MoveFailed verdict does not race
+		// the clock of a slow runner (TestReservationMoveFailed).
+		MoveCorrectionWindow: time.Minute,
 	})
 	if err != nil {
 		return nil, err

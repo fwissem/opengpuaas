@@ -129,6 +129,11 @@ type Config struct {
 	// once the quota controller has seen the old claim go. Zero means
 	// DefaultMoveQuotaGrace.
 	MoveQuotaGrace time.Duration
+	// MoveCorrectionWindow is how long after a MoveFailed verdict a
+	// reservation on the move's target card still corrects it to
+	// ReservationMoved. Zero means the serialize timeout, or the move's
+	// decision cap when that is longer.
+	MoveCorrectionWindow time.Duration
 }
 
 // PositionPreferenceOn reports whether the position preference is on, the
@@ -256,6 +261,9 @@ func (c *Config) Validate() error {
 	}
 	if c.MoveQuotaGrace == 0 {
 		c.MoveQuotaGrace = DefaultMoveQuotaGrace
+	}
+	if c.MoveCorrectionWindow < 0 {
+		errs = append(errs, fmt.Errorf("move correction window must not be negative, got %s", c.MoveCorrectionWindow))
 	}
 	if c.MoveUnusedReservations && !c.SerializePerPool {
 		// A move counts on the gate: no other placement of the pool may

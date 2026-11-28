@@ -131,6 +131,8 @@ func NewGPUAssignmentReconciler(mgr ctrl.Manager, cfg Config) (*GPUAssignmentRec
 	position := &atomic.Bool{}
 	position.Store(cfg.PositionPreferenceOn())
 	initMoveMetrics(cfg.Pools)
+	moves := newMoveState(cfg.MoveUnusedReservations, cfg.MoveInterval, cfg.MoveQuotaGrace)
+	moves.correction = cfg.MoveCorrectionWindow
 	return &GPUAssignmentReconciler{
 		position:  position,
 		client:    mgr.GetClient(),
@@ -142,7 +144,7 @@ func NewGPUAssignmentReconciler(mgr ctrl.Manager, cfg Config) (*GPUAssignmentRec
 		cfg:      cfg,
 		warned:   &sync.Map{},
 		queues:   newPoolQueues(cfg.SerializePerPool, cfg.SerializeTimeout),
-		moves:    newMoveState(cfg.MoveUnusedReservations, cfg.MoveInterval, cfg.MoveQuotaGrace),
+		moves:    moves,
 	}, nil
 }
 
