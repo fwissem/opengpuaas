@@ -25,7 +25,12 @@ spec:
           imagePullPolicy: IfNotPresent
           args:
             - --leader-elect=true
-            - --metrics-bind-address=:8080
+            # /metrics over HTTPS on 8443, for the platform Prometheus only
+            # (deploy/base/monitoring): a bearer token allowed to get the
+            # non-resource URL /metrics, checked with a TokenReview and a
+            # SubjectAccessReview; the certificate is the service-serving
+            # one of --metrics-cert-dir (the last entry).
+            - --metrics-bind-address=:8443
             - --health-probe-bind-address=:8081
             # GPU pools the portal offers: DeviceClass names, one per card model.
             # The values are those of the simulated driver; keep this entry at
@@ -81,9 +86,14 @@ spec:
             # Shortest time between two moves of a pool, and how often moves are
             # evaluated while the setting is on.
             - --move-interval=5m
+            # The metrics certificate, which the service CA writes into the
+            # Secret dra-gpu-portal-controller-metrics-tls from the annotation
+            # on the Service dra-gpu-portal-controller-metrics (reloaded when
+            # renewed). --metrics-secure is on by default.
+            - --metrics-cert-dir=/etc/metrics/tls
           ports:
             - name: metrics
-              containerPort: 8080
+              containerPort: 8443
               protocol: TCP
             - name: health
               containerPort: 8081
@@ -120,9 +130,16 @@ spec:
             seccompProfile:
               type: RuntimeDefault
           volumeMounts:
+            - name: metrics-tls
+              mountPath: /etc/metrics/tls
+              readOnly: true
             - name: tmp
               mountPath: /tmp
       volumes:
+        - name: metrics-tls
+          secret:
+            secretName: dra-gpu-portal-controller-metrics-tls
+            defaultMode: 0440
         - name: tmp
           emptyDir:
             sizeLimit: 16Mi

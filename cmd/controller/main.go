@@ -14,10 +14,10 @@ import (
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
-	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
 	"github.com/fwissem/dra-gpu-portal/internal/controller"
+	"github.com/fwissem/dra-gpu-portal/internal/metricsauth"
 	"github.com/fwissem/dra-gpu-portal/internal/version"
 )
 
@@ -26,15 +26,19 @@ const defaultAllocationPodImage = "registry.access.redhat.com/ubi9/ubi-micro@sha
 
 func main() {
 	var (
-		metricsAddr   string
-		probeAddr     string
-		leaderElect   bool
-		leaderElectNS string
-		pools         string
-		policyParams  string
-		cfg           controller.Config
+		metricsAddr    string
+		metricsSecure  bool
+		metricsCertDir string
+		probeAddr      string
+		leaderElect    bool
+		leaderElectNS  string
+		pools          string
+		policyParams   string
+		cfg            controller.Config
 	)
-	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "Address the metrics endpoint binds to.")
+	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8443", "Address the metrics endpoint binds to; \"0\" turns it off.")
+	flag.BoolVar(&metricsSecure, "metrics-secure", true, "Serve /metrics over HTTPS and require a bearer token allowed to get the non-resource URL /metrics (TokenReview and SubjectAccessReview). false serves plain HTTP without authentication and is allowed only on a loopback --metrics-bind-address.")
+	flag.StringVar(&metricsCertDir, "metrics-cert-dir", "", "Directory holding tls.crt and tls.key of the metrics endpoint (the service-serving certificate), reloaded when they change. Empty: a self-signed certificate (local runs only; no scraper trusts it).")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "Address the health probe endpoint binds to.")
 	flag.BoolVar(&leaderElect, "leader-elect", false, "Enable leader election so only one controller replica is active.")
 	flag.StringVar(&leaderElectNS, "leader-election-namespace", "", "Namespace of the leader election lease. Defaults to the in-cluster namespace.")
@@ -82,7 +86,18 @@ func main() {
 		"allocationPodImage", cfg.AllocationPodImage, "packing", cfg.Packing, "serializePerPool", cfg.SerializePerPool, "serializeTimeout", cfg.SerializeTimeout.String(),
 		"positionAttribute", cfg.PositionAttribute, "positionPreference", cfg.PositionPreferenceOn(),
 		"moveUnusedReservations", cfg.MoveUnusedReservations, "moveInterval", cfg.MoveInterval.String(),
-		"optInLabel", cfg.OptInLabel, "maxDuration", cfg.MaxDuration.String())
+		"optInLabel", cfg.OptInLabel, "maxDuration", cfg.MaxDuration.String(),
+		"metricsBindAddress", metricsAddr, "metricsSecure", metricsSecure, "metricsCertDir", metricsCertDir)
+
+	metricsOpts, err := metricsOptions(metricsAddr, metricsSecure, metricsCertDir,
+		metricsauth.FilterProvider(metricsauth.Options{Logger: logger}))
+	if err != nil {
+		logger.Error("invalid metrics settings", "error", err)
+		os.Exit(1)
+	}
+	if metricsSecure && metricsCertDir == "" && metricsAddr != "0" {
+		logger.Warn("--metrics-cert-dir is not set: the metrics endpoint uses a self-signed certificate")
+	}
 
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, resourcev1.AddToScheme, v1alpha1.AddToScheme} {
@@ -95,7 +110,7 @@ func main() {
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme:                        scheme,
 		Cache:                         controller.CacheOptions(),
-		Metrics:                       metricsserver.Options{BindAddress: metricsAddr},
+		Metrics:                       metricsOpts,
 		HealthProbeBindAddress:        probeAddr,
 		LeaderElection:                leaderElect,
 		LeaderElectionID:              "dra-gpu-portal-controller-leader",

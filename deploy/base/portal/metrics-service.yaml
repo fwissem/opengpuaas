@@ -1,0 +1,27 @@
+# The portal's metrics listener, HTTPS on 8444, apart from the user
+# Service dra-gpu-portal-portal: the platform Prometheus scrapes it through
+# the ServiceMonitor in deploy/base/monitoring, and the NetworkPolicy there
+# admits only the platform Prometheus to this port. The service CA signs a
+# certificate for dra-gpu-portal-portal-metrics.dra-gpu-portal.svc into the
+# Secret named below, which the portal serves (--metrics-tls-cert-file).
+# Every request needs a bearer token allowed to get the non-resource URL
+# /metrics. The component label differs from the pods' so that the
+# ServiceMonitor selects this Service alone.
+apiVersion: v1
+kind: Service
+metadata:
+  name: dra-gpu-portal-portal-metrics
+  labels:
+    app.kubernetes.io/component: portal-metrics
+  annotations:
+    service.beta.openshift.io/serving-cert-secret-name: dra-gpu-portal-portal-metrics-tls
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: dra-gpu-portal
+    app.kubernetes.io/component: portal
+  ports:
+    - name: metrics
+      port: 8444
+      targetPort: metrics
+      protocol: TCP

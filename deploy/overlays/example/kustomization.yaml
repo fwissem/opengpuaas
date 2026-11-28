@@ -43,6 +43,28 @@ images:
 #   oc -n dra-gpu-portal create configmap dra-gpu-portal-portal-config \
 #     --from-literal=publicURL="https://$host" --dry-run=client -o yaml | oc -n dra-gpu-portal apply -f -
 #   oc -n dra-gpu-portal rollout restart deployment/dra-gpu-portal-portal
+# Monitoring: deploy/base ships the ServiceMonitors, the reader role bound
+# to the platform Prometheus (openshift-monitoring/prometheus-k8s) and the
+# NetworkPolicies that admit it to the metrics ports (deploy/base/monitoring),
+# and labels the namespace openshift.io/cluster-monitoring=true. When the
+# namespace is renamed, patch the serverName of both ServiceMonitors
+# (<service>.<namespace>.svc), as below; to scrape with another stack,
+# replace those objects here (docs/install.md, "Monitoring").
+# patches:
+#   - target:
+#       kind: ServiceMonitor
+#       name: dra-gpu-portal-controller
+#     patch: |-
+#       - op: replace
+#         path: /spec/endpoints/0/tlsConfig/serverName
+#         value: dra-gpu-portal-controller-metrics.my-namespace.svc
+#   - target:
+#       kind: ServiceMonitor
+#       name: dra-gpu-portal-portal
+#     patch: |-
+#       - op: replace
+#         path: /spec/endpoints/0/tlsConfig/serverName
+#         value: dra-gpu-portal-portal-metrics.my-namespace.svc
 # Example: give the portal's Route a fixed host instead of the generated one.
 # patches:
 #   - target:
@@ -61,8 +83,8 @@ images:
 # the index 11 that of --serialize-per-pool, the index 12 that of
 # --serialize-timeout, the index 13 that of --position-attribute, the
 # index 14 that of --position-preference, the index 15 that of
-# --move-unused-reservations and the index 16 that of --move-interval, its
-# last entry.
+# --move-unused-reservations and the index 16 that of --move-interval (the
+# metrics certificate directory follows it).
 # --packing=least-remaining, the default, makes each claim prefer the card
 # with the least remaining capacity that can take it, then any card;
 # --packing=none lets the scheduler pick any card. The admission policies

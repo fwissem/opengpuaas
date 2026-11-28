@@ -1,5 +1,6 @@
 # Component: network policies for the whole application namespace. The
-# components that run pods add their own allow rules (portal/networkpolicy.yaml).
+# components that run pods add their own allow rules (portal/networkpolicy.yaml,
+# monitoring/networkpolicy.yaml).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 labels:

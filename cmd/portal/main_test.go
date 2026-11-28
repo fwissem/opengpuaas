@@ -107,6 +107,24 @@ func TestNonLoopbackListen(t *testing.T) {
 	}
 }
 
+func TestMetricsFlags(t *testing.T) {
+	cfg := parse(t, "--metrics-bind-address", ":8444")
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "metrics TLS") {
+		t.Fatalf("non-loopback metrics accepted without TLS: %v", err)
+	}
+	cfg = parse(t, "--metrics-bind-address", ":8444", "--metrics-tls-cert-file", "/m/tls.crt", "--metrics-tls-key-file", "/m/tls.key")
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("non-loopback metrics with TLS refused: %v", err)
+	}
+	if cfg.MetricsAddr != ":8444" || cfg.MetricsTLSCertFile != "/m/tls.crt" || cfg.MetricsTLSKeyFile != "/m/tls.key" {
+		t.Fatalf("metrics settings %q %q %q", cfg.MetricsAddr, cfg.MetricsTLSCertFile, cfg.MetricsTLSKeyFile)
+	}
+	// Local use: plain on loopback, the default.
+	if cfg := parse(t, "--metrics-bind-address", "127.0.0.1:9090"); cfg.Validate() != nil || cfg.MetricsTLSCertFile != "" {
+		t.Fatalf("loopback metrics without TLS refused: %+v", cfg)
+	}
+}
+
 func TestIdentityFlags(t *testing.T) {
 	cfg := parse(t, "--token-header", "X-Token", "--accept-bearer", "--user-header", "", "--identity-cache-ttl", "2m")
 	if cfg.TokenHeader != "X-Token" || !cfg.AcceptBearer || cfg.UserHeader != "" || cfg.IdentityCacheTTL != 2*time.Minute {

@@ -140,7 +140,9 @@ Per pool and card: whether the card is whole, partly used or full, devices and m
 
 ## Metrics
 
-The controller serves `/metrics` on `--metrics-bind-address` (default `:8080`). Besides the standard controller-runtime and Go metrics:
+The platform Prometheus (`prometheus-k8s` in `openshift-monitoring`) scrapes both components every 30 seconds; the metrics are in the console under Observe, Metrics, and in the Thanos querier, for example `up{namespace="dra-gpu-portal"}`. How it is wired is in [Scraping and access](#scraping-and-access) below.
+
+The controller serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8443`; the Service `dra-gpu-portal-controller-metrics`). Besides the standard controller-runtime and Go metrics:
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
@@ -152,14 +154,43 @@ The controller serves `/metrics` on `--metrics-bind-address` (default `:8080`). 
 | `gpuportal_full_card_only_cards` | gauge | `pool` | Cards reserved for whole-card use that the pool has. |
 | `gpuportal_reservation_moves_total` | counter | `pool`, `result` | `moved`, `abandoned` or `failed`. |
 
-The portal serves `/metrics` on `--metrics-bind-address` (default `127.0.0.1:8082`, never on the user listener):
+The portal serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8444` in the base; the Service `dra-gpu-portal-portal-metrics`), never on the user listener:
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
 | `portal_http_requests_total` | counter | `route`, `code` | Requests on the user listener. |
 | `portal_sar_total` | counter | `result` | SubjectAccessReviews sent (`allowed`, `denied`, `error`); cached answers are not counted. |
 
-The metrics carry node-level detail (card names), so keep the endpoint private. Two gaps today: no `ServiceMonitor` is shipped, and the default-deny network policy blocks scraping until you add one that admits your monitoring; the portal's loopback metrics listener is not reachable from outside the pod. An expiry-date metric for alerting is planned for milestone 2.
+An expiry-date metric for alerting is planned for milestone 2.
+
+### Scraping and access
+
+The metrics carry node-level detail (card names), so the endpoints are private:
+
+- **TLS.** Each endpoint serves TLS 1.2 or later (HTTP/1.1 only) with a service-serving certificate: the service CA writes it into `dra-gpu-portal-controller-metrics-tls` and `dra-gpu-portal-portal-metrics-tls` from the annotation on each metrics Service, and the pods reload it when it is renewed. Plain HTTP to these ports gets `400`.
+- **Token.** Every request needs `Authorization: Bearer <token>`. The component checks it with a TokenReview, then a SubjectAccessReview for `get` on the non-resource URL `/metrics`: no or bad token `401`, a token without the right `403`, the API unreachable `503`. Answers are cached for one minute, so a revoked right stops working within a minute. Both ServiceAccounts hold `create` on `tokenreviews` and `subjectaccessreviews` for this.
+- **Who may read.** The ClusterRole `dra-gpu-portal-metrics-reader` grants exactly `get` on `/metrics`; the ClusterRoleBinding of the same name gives it to `openshift-monitoring/prometheus-k8s`. To let another scraper or a person read the metrics, bind the role to them:
+
+  ```sh
+  oc create clusterrolebinding my-metrics-reader \
+    --clusterrole=dra-gpu-portal-metrics-reader --serviceaccount=my-namespace:my-scraper
+  ```
+
+  Note that `get` on `/metrics` is a cluster-wide non-resource right: it also lets the subject read the API server's own `/metrics`. The platform Prometheus already holds it.
+- **Network.** The NetworkPolicies `dra-gpu-portal-controller-metrics` and `dra-gpu-portal-portal-metrics` admit the metrics ports (8443 on the controller, 8444 on the portal) only from pods labelled `app.kubernetes.io/name=prometheus` in `openshift-monitoring`. The portal's user listener stays reachable from the proxy alone.
+- **What scrapes.** The ServiceMonitors `dra-gpu-portal-controller` and `dra-gpu-portal-portal` (in the application namespace) tell the platform Prometheus to scrape the two Services over HTTPS, verifying the certificate against the service CA (ConfigMap `openshift-service-ca.crt`) for the Service's DNS name, with its own ServiceAccount token. The platform Prometheus reads them because the namespace carries `openshift.io/cluster-monitoring=true`. The objects specific to the platform stack are in `deploy/base/monitoring`; an overlay that scrapes with another stack replaces them (see [install.md](install.md#monitoring)).
+- **Local runs.** `--metrics-secure=false` (controller) or no `--metrics-tls-cert-file` (portal) serves plain HTTP without a token, and only on a loopback address such as `127.0.0.1:8080`; a non-loopback address is refused at start.
+
+To read the metrics by hand as a cluster administrator (who holds `get` on `/metrics`); the token goes to curl through a pipe, never on a command line:
+
+```sh
+oc -n dra-gpu-portal port-forward service/dra-gpu-portal-portal-metrics 8444 &
+oc -n dra-gpu-portal get configmap openshift-service-ca.crt -o jsonpath='{.data.service-ca\.crt}' > service-ca.crt
+oc whoami -t | sed 's/^/Authorization: Bearer /' |
+  curl --cacert service-ca.crt -H @- \
+    --resolve dra-gpu-portal-portal-metrics.dra-gpu-portal.svc:8444:127.0.0.1 \
+    https://dra-gpu-portal-portal-metrics.dra-gpu-portal.svc:8444/metrics
+```
 
 ## Events and log lines
 
@@ -182,6 +213,7 @@ Controller log lines per placement: `placement decision` (with pool, size, the c
 - **Admission policies** (ValidatingAdmissionPolicy, installed with the application): reject GPU `ResourceClaim` and `ResourceClaimTemplate` writes for pools, and allocation pod writes (including exec, attach, ephemeral containers, eviction), from anyone but the controller's ServiceAccount (with exact exemptions for the scheduler, the kube-system controllers and nodes); reject pods that request a pool as an extended resource; guard the policy ConfigMap so the controller may change only `sizes.*` keys; and validate `GPUAssignment` objects (opt-in, duration limit, offered pool and size, requester, controller-only finalizer removal).
 - **Controller restrictions.** Two further policies bound to the controller's ServiceAccount limit its own writes: allocation pods only in opted-in namespaces and only in the pinned shape, claims only in the allowed shapes for one device of a pool and owned by a `GPUAssignment`, status writes only on the assignment's `reservedFor` entry and allocation. A compromised controller token is of little use outside the GPU namespaces.
 - **What users can never do:** create or edit GPU claims, templates or allocation pods; act through the portal in a namespace where they may not create pods; see the Admin view; request a GPU as an extended resource; write `GPUAssignment` status; remove the controller's finalizer; use a pool without quota; exceed the namespace's duration limit; see namespace or assignment names of others in the inventory.
+- **Metrics.** `/metrics` of both components over TLS, readable only with a token allowed to get `/metrics` (role `dra-gpu-portal-metrics-reader`, bound to the platform Prometheus), and reachable only from the platform Prometheus pods; see [Scraping and access](#scraping-and-access).
 - **Pod security.** Restricted SCC for every pod, read-only root filesystem, no added capabilities, TLS inside the cluster, default-deny ingress, no secret in the repository.
 - Full details, including the threat decisions behind them: [architecture.md](architecture.md), section 9.
 
@@ -193,7 +225,9 @@ Break-glass: a cluster administrator holding `update` on `gpuassignments/finaliz
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--metrics-bind-address` | `:8080` | Metrics endpoint. |
+| `--metrics-bind-address` | `:8443` | Metrics endpoint; `0` turns it off. |
+| `--metrics-secure` | `true` | HTTPS and a bearer token allowed to get `/metrics` on every request; `false` serves plain HTTP without a token and only on a loopback address (local runs). |
+| `--metrics-cert-dir` | empty (base: `/etc/metrics/tls`) | Directory with `tls.crt` and `tls.key` of the metrics endpoint, reloaded on change; must hold both. Empty: a self-signed certificate (local runs only). |
 | `--health-probe-bind-address` | `:8081` | `/healthz` and `/readyz`. |
 | `--leader-elect` | `false` (the base sets `true`) | Leader election, so one replica is active. |
 | `--leader-election-namespace` | empty (in-cluster namespace) | Namespace of the lease. |
@@ -220,7 +254,8 @@ Break-glass: a cluster administrator holding `update` on `gpuassignments/finaliz
 | `--allow-non-loopback` | `false` | Allow a non-loopback listener (needs the TLS files). |
 | `--tls-cert-file`, `--tls-key-file` | empty | TLS 1.2+ certificate pair, reloaded on change. |
 | `--health-probe-bind-address` | `:8081` | `/healthz` and `/readyz` only. |
-| `--metrics-bind-address` | `127.0.0.1:8082` | `/metrics` only. |
+| `--metrics-bind-address` | `127.0.0.1:8082` (base: `:8444` with TLS) | `/metrics` only, never the user listener's port; must be loopback unless the metrics TLS files are set. |
+| `--metrics-tls-cert-file`, `--metrics-tls-key-file` | empty (base: `/etc/metrics/tls/tls.crt`, `tls.key`) | TLS 1.2+ certificate pair of the metrics listener, reloaded on change; with them every request needs a bearer token allowed to get `/metrics`. Without them: plain HTTP, no token, loopback only. |
 | `--opt-in-label` | `gaas/enabled` | Opt-in label key. |
 | `--token-header` | `X-Forwarded-Access-Token` in the base | Header with the user's access token. |
 | `--required-token-scopes` | the proxy's two scopes | Scopes a scoped token must carry, exactly. |

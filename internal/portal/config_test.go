@@ -32,6 +32,18 @@ func TestConfigValidate(t *testing.T) {
 		{name: "bad address", change: func(c *Config) { c.Listen = "127.0.0.1" }, wantErr: "listen address"},
 		{name: "metrics on user listener", change: func(c *Config) { c.MetricsAddr = c.Listen }, wantErr: "metrics listener"},
 		{name: "metrics on all interfaces, same port", change: func(c *Config) { c.MetricsAddr = ":8080" }, wantErr: "metrics listener"},
+		{name: "metrics off loopback without TLS refused", change: func(c *Config) { c.MetricsAddr = ":8444" }, wantErr: "metrics TLS certificate and key files must be set"},
+		{name: "metrics on a pod IP without TLS refused", change: func(c *Config) { c.MetricsAddr = "192.0.2.10:8444" }, wantErr: "not a loopback"},
+		{name: "metrics off loopback with TLS", change: func(c *Config) {
+			c.MetricsAddr, c.MetricsTLSCertFile, c.MetricsTLSKeyFile = ":8444", "metrics.crt", "metrics.key"
+		}},
+		{name: "metrics on loopback with TLS", change: func(c *Config) { c.MetricsTLSCertFile, c.MetricsTLSKeyFile = "metrics.crt", "metrics.key" }},
+		{name: "metrics certificate without key", change: func(c *Config) { c.MetricsTLSCertFile = "metrics.crt" }, wantErr: "metrics TLS certificate and key files must be given together"},
+		{name: "metrics key without certificate", change: func(c *Config) { c.MetricsTLSKeyFile = "metrics.key" }, wantErr: "given together"},
+		{name: "metrics with TLS still not on the user port", change: func(c *Config) {
+			c.Listen, c.AllowNonLoopback, c.TLSCertFile, c.TLSKeyFile = ":8443", true, "tls.crt", "tls.key"
+			c.MetricsAddr, c.MetricsTLSCertFile, c.MetricsTLSKeyFile = ":8443", "metrics.crt", "metrics.key"
+		}, wantErr: "metrics listener must not share the user listener's port"},
 		{name: "probe on user port", change: func(c *Config) { c.ProbeAddr = ":8080" }, wantErr: "health probe listener"},
 		{name: "probe and metrics share", change: func(c *Config) { c.MetricsAddr = "127.0.0.1:8081" }, wantErr: "must not share a port"},
 		{name: "empty opt-in label", change: func(c *Config) { c.OptInLabel = "" }, wantErr: "opt-in label"},

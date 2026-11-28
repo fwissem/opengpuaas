@@ -9,7 +9,7 @@ This guide takes a cluster administrator from an empty cluster to a working DRA 
 - Every DeviceClass that selects the driver's devices must be a pool or be disabled in the driver's installation. The NVIDIA driver ships broad default classes (such as `gpu.nvidia.com` and `mig.nvidia.com`). A class outside the pool list would let a user claim a GPU outside the rules. The controller warns at start about any such class.
 - `oc`, logged in as a cluster administrator. The install creates cluster-scoped objects (CRD, ClusterRoles and bindings, admission policies and bindings, an OAuthClient) and a namespace.
 - The container images, reachable from the cluster: the project image (built from this repository; the project's repository is `quay.io/fer_wissem/dra-gpu-portal`, or build your own), the Red Hat `oauth-proxy` image, and the allocation pod image (UBI micro). On a disconnected site, point all three at your mirror.
-- Optional: user workload monitoring, to scrape the controller's metrics (see "Known limitations").
+- The OpenShift platform monitoring stack (`openshift-monitoring`, present on every OpenShift cluster), which scrapes the metrics of the controller and the portal. User workload monitoring is not needed. See "Monitoring" below.
 
 ## The private overlay
 
@@ -52,7 +52,7 @@ The example overlay holds placeholder digests (all zeros) and the placeholder re
 scripts/preflight.sh <overlay dir>
 ```
 
-Read-only. It prints one `PASS`, `WARN` or `FAIL` line per check and exits non-zero if any check fails. It runs only `oc get`, `oc api-resources`, `oc auth can-i`, `oc whoami` and `oc kustomize`. The checks: `oc` present and logged in; OpenShift 4.21 or later; the DRA API served; a DRA driver present (a DeviceClass and a ResourceSlice; a warning only); the overlay builds; every image is a digest reference, not under `example.invalid` and not the all-zero placeholder; the installer's permissions; the namespace holds no conflicting install; a portal administrator (a ClusterRoleBinding to `gaas-admin` with a subject; a warning only, and always on a first install, since the role does not exist yet); user workload monitoring (a warning only). It does not test whether the cluster can pull the images.
+Read-only. It prints one `PASS`, `WARN` or `FAIL` line per check and exits non-zero if any check fails. It runs only `oc get`, `oc api-resources`, `oc auth can-i`, `oc whoami` and `oc kustomize`. The checks: `oc` present and logged in; OpenShift 4.21 or later; the DRA API served; a DRA driver present (a DeviceClass and a ResourceSlice; a warning only); the overlay builds; every image is a digest reference, not under `example.invalid` and not the all-zero placeholder; the installer's permissions; the namespace holds no conflicting install; a portal administrator (a ClusterRoleBinding to `gaas-admin` with a subject; a warning only, and always on a first install, since the role does not exist yet); the platform monitoring stack: the ServiceMonitor API served and the Prometheus `openshift-monitoring/k8s` present (a warning only). It does not test whether the cluster can pull the images.
 
 ## Install
 
@@ -79,18 +79,33 @@ Names are checked before anything changes; see "Portal administrators" below for
 
 The steps, which you can also run by hand:
 
-1. `oc apply -k <overlay>`: the namespace `dra-gpu-portal` (restricted Pod Security), the CRD, RBAC, admission policies and bindings (among them `portal-quota-protection` and `portal-namespace-protection`, which fence the portal's quota and namespace writes), network policies, the controller, the portal and the proxy. Nothing else is created by hand: the Admin view needs no further object or flag, only an administrator (step 2).
+1. `oc apply -k <overlay>`: the namespace `dra-gpu-portal` (restricted Pod Security, label `openshift.io/cluster-monitoring=true`), the CRD, RBAC, admission policies and bindings (among them `portal-quota-protection` and `portal-namespace-protection`, which fence the portal's quota and namespace writes), network policies, the controller, the portal and the proxy, and the monitoring objects (see "Monitoring"). Then `oc label namespace dra-gpu-portal openshift.io/cluster-monitoring=true --overwrite`, idempotent, for a namespace that existed before. Nothing else is created by hand: the Admin view needs no further object or flag, only an administrator (step 2).
 2. Run `scripts/grant-admin.sh` with the users and groups of `--admin-user` and `--admin-group`, if any: they become subjects of the ClusterRoleBinding `dra-gpu-portal-admins` to `gaas-admin` (see "Portal administrators"). Without them this step grants nothing.
 3. Create the two Secrets in the namespace, if missing. Neither is in any repository:
    - `dra-gpu-portal-portal-session`, key `session_secret`: 24 random bytes, base64. It is the proxy's cookie key.
    - `dra-gpu-portal-portal-oauth-client`, key `client_secret`: 32 random bytes, base64 with `/+=` removed.
 4. Patch the cluster-scoped `OAuthClient` named `dra-gpu-portal` with the same client secret and the redirect URI `https://<route host>/oauth/callback`. The client is restricted to the scopes `user:info` and `user:check-access`, and its tokens live 8 hours at most. The base ships it without secret and redirect URI so that re-applying never resets them.
 5. Tell the portal its public URL: write `https://<route host>` into the ConfigMap `dra-gpu-portal-portal-config` (key `publicURL`) and restart the portal. The portal accepts a write only from this origin; without it every write is refused with a banner saying so. **Whenever the Route host changes, run the install again or repeat this step**: the portal keeps trusting the old host until then, and a freed host name could be claimed by another route.
-6. Wait for the service CA to issue the two serving certificate Secrets (`dra-gpu-portal-proxy-tls`, `dra-gpu-portal-portal-tls`).
+6. Wait for the service CA to issue the four serving certificate Secrets (`dra-gpu-portal-proxy-tls`, `dra-gpu-portal-portal-tls`, and for the metrics endpoints `dra-gpu-portal-controller-metrics-tls`, `dra-gpu-portal-portal-metrics-tls`).
 7. Wait for the Deployments `dra-gpu-portal-controller`, `dra-gpu-portal-portal` and `dra-gpu-portal-proxy` (180 seconds each). On failure it prints the pods and the last log lines, hiding lines that mention a secret or a token.
 8. Print the portal URL, the next steps and the ClusterRoleBindings that grant `gaas-admin`, or the WARNING above when none has a subject.
 
 Secrets pass through pipes or a private file (mode 0600, removed on exit); they never appear on a command line or in output. Run `scripts/install.sh --print <overlay>` to see the exact commands.
+
+## Monitoring
+
+The platform Prometheus (`prometheus-k8s` in `openshift-monitoring`) scrapes the controller and the portal. The install needs nothing beyond the overlay and the namespace label, both applied by the install step:
+
+- the namespace label `openshift.io/cluster-monitoring=true`: the platform Prometheus reads ServiceMonitors only in namespaces that carry it;
+- the ServiceMonitors `dra-gpu-portal-controller` and `dra-gpu-portal-portal` in the namespace, which scrape the Services `dra-gpu-portal-controller-metrics` (port 8443) and `dra-gpu-portal-portal-metrics` (port 8444) over HTTPS, verifying their service-serving certificates against the service CA, with Prometheus' own ServiceAccount token;
+- the ClusterRole `dra-gpu-portal-metrics-reader` (`get` on the non-resource URL `/metrics`, nothing else) and the ClusterRoleBinding of the same name to `openshift-monitoring/prometheus-k8s`: each endpoint checks every scrape's token with a TokenReview and a SubjectAccessReview for that right;
+- the NetworkPolicies `dra-gpu-portal-controller-metrics` and `dra-gpu-portal-portal-metrics`, which admit the metrics ports only from the Prometheus pods of `openshift-monitoring`.
+
+The objects specific to the platform stack are in `deploy/base/monitoring`. With the label, the platform Prometheus also loads any `PrometheusRule` or `PodMonitor` in the namespace, so keep write access to the namespace to its administrators.
+
+If the namespace is renamed, patch the `serverName` of both ServiceMonitors (`<service>.<namespace>.svc`; the example overlay shows how). To scrape with user workload monitoring or another Prometheus instead, remove `openshift.io/cluster-monitoring` from the namespace and replace `deploy/base/monitoring` in your overlay: a ServiceMonitor that authenticates with a token from a Secret (user workload monitoring refuses `bearerTokenFile`), a ClusterRoleBinding of `dra-gpu-portal-metrics-reader` to that scraper's identity, and NetworkPolicies that admit its pods. The endpoints themselves do not change.
+
+Check the scrape within a few minutes of the install, in the console (Observe, Targets, filter on the namespace) or with the query `up{namespace="dra-gpu-portal"}`; both targets must be `1`.
 
 ## Portal administrators
 
@@ -152,6 +167,7 @@ oc annotate namespace my-namespace gaas.dra-gpu-portal.io/max-duration=48h
 3. After logging in, open `/api/v1/me` on the same host. It returns your user name, your groups and `admin` as true or false; log in as a user given with `--admin-user` (or a member of an `--admin-group`) and it must say `admin` true. As a `gaas-admin` holder, open `/admin/quotas`: it must show neither the red "Quota writes are disabled" banner nor "Namespace writes are disabled". If it does, a fence check failed; the banner and the portal log (`oc -n dra-gpu-portal logs deployment/dra-gpu-portal-portal`) give the reason, usually a missing `portal-quota-protection` or `portal-namespace-protection` policy, a portal identity that does not match its first variable, or an opt-in label that does not match the second variable of `portal-namespace-protection`.
 4. Create an assignment from the portal or with `oc` (see the user guide). `oc get gpuassignments.gaas.dra-gpu-portal.io -A` (short name `gpua`) shows the phase; `Reserved` means a device is allocated.
 5. `oc -n dra-gpu-portal logs deployment/dra-gpu-portal-controller` shows one JSON line per placement decision.
+6. In the console, Observe, Targets shows the two targets of the namespace up (or query `up{namespace="dra-gpu-portal"}`).
 
 ## Upgrade
 
@@ -165,7 +181,7 @@ oc -n dra-gpu-portal annotate service <name> \
   service.beta.openshift.io/serving-cert-generation-error-num-
 ```
 
-The two Services are `dra-gpu-portal` (Secret `dra-gpu-portal-proxy-tls`) and `dra-gpu-portal-portal` (Secret `dra-gpu-portal-portal-tls`). The portal reloads its certificate file when it changes.
+The four Services are `dra-gpu-portal` (Secret `dra-gpu-portal-proxy-tls`), `dra-gpu-portal-portal` (Secret `dra-gpu-portal-portal-tls`), `dra-gpu-portal-controller-metrics` (Secret `dra-gpu-portal-controller-metrics-tls`) and `dra-gpu-portal-portal-metrics` (Secret `dra-gpu-portal-portal-metrics-tls`). The controller and the portal reload their certificate files when they change.
 
 ## Uninstall
 
@@ -182,7 +198,7 @@ The order matters for the controller's identity. The policy bindings and Cluster
 - Verified on the simulated driver only; see the README for what to re-check on real GPUs.
 - The base sets `--position-attribute=partition` and `--position-preference=false`. The NVIDIA driver's placement attribute is unconfirmed.
 - Nothing is deleted at expiry in this release; see the user guide.
-- No `ServiceMonitor` is shipped. The namespace has a default-deny ingress policy, so the controller's metrics port (8080) is reachable only once you add a policy that admits your monitoring. The portal's metrics listener binds to loopback and cannot be scraped as shipped.
+- The metrics are scraped by the platform monitoring stack only as shipped; another stack needs the overlay changes described in "Monitoring".
 - The Admin view's quota writes stay disabled until the portal's quota fence check passes (at start, then every 10 minutes), and its namespace writes until the namespace fence check passes; they need the policies `portal-quota-protection` and `portal-namespace-protection` and the portal's own namespace.
 - The Admin view does not create DeviceClasses or list disabled namespaces that still hold GPUs.
 - The portal keeps no state outside its memory and runs one replica; its write rate limiter (10 writes per identity per minute) is per process.
