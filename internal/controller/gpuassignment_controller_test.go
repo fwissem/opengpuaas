@@ -817,11 +817,16 @@ func TestAdmittedAssignmentSurvivesOptOut(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("edit duration: %v", err)
 	}
-	got = waitForAssignment(t, ga, "duration edit observed", func(g *v1alpha1.GPUAssignment) bool {
-		return g.Generation > reserved.Generation && g.Status.ObservedGeneration == g.Generation
+	got = waitForAssignment(t, ga, "duration edit observed, renewal pending", func(g *v1alpha1.GPUAssignment) bool {
+		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionNamespaceEnabled)
+		return g.Generation > reserved.Generation && g.Status.ObservedGeneration == g.Generation &&
+			c != nil && strings.Contains(c.Message, "renewal pending: namespace disabled")
 	})
 	if !got.Status.ExpiresAt.Equal(reserved.Status.ExpiresAt) {
 		t.Errorf("expiresAt = %s after a renewal in an opted-out namespace, want %s", got.Status.ExpiresAt, reserved.Status.ExpiresAt)
+	}
+	if n := countEvents(t, ga, corev1.EventTypeWarning, eventNsDisabled); n != 1 {
+		t.Errorf("%d NamespaceDisabled events after the pending renewal, want 1", n)
 	}
 
 	// A consumer appearing proves reconciles keep running after the label went.
@@ -951,6 +956,43 @@ func TestAssignmentRenewBound(t *testing.T) {
 	})
 	if got.Status.Phase != v1alpha1.PhaseReserved {
 		t.Errorf("after the edit: %s, want Reserved", describe(got))
+	}
+}
+
+// TestAssignmentRenewNamespaceBound checks that the namespace's own maximum
+// (annotation MaxDurationAnnotation), lower than --max-duration, caps a
+// renewal as admission would.
+func TestAssignmentRenewNamespaceBound(t *testing.T) {
+	ns := newNamespace(t, true)
+	ctx := testCtx(t)
+	var obj corev1.Namespace
+	if err := adminClient.Get(ctx, client.ObjectKey{Name: ns}, &obj); err != nil {
+		t.Fatal(err)
+	}
+	obj.Annotations = map[string]string{MaxDurationAnnotation: "3h"}
+	if err := adminClient.Update(ctx, &obj); err != nil {
+		t.Fatalf("annotate namespace: %v", err)
+	}
+	ga := createAssignment(t, ns, "ns-bound", time.Hour)
+	before := reserve(t, ga)
+
+	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUAssignment) {
+		g.Spec.Duration = metav1.Duration{Duration: 10 * time.Hour}
+	}); err != nil {
+		t.Fatalf("edit duration: %v", err)
+	}
+	want := before.CreationTimestamp.Add(3 * time.Hour)
+	waitForAssignment(t, ga, "expiresAt at the namespace bound", func(g *v1alpha1.GPUAssignment) bool {
+		return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(want)
+	})
+	waitForEvent(t, ga, corev1.EventTypeNormal, v1alpha1.ReasonRenewed)
+	// Stable: the bound read on every change gives the same expiry.
+	time.Sleep(time.Second)
+	if got, err := getAssignment(testCtx(t), ga); err != nil || !got.Status.ExpiresAt.Time.Equal(want) {
+		t.Fatalf("expiresAt moved: %v %v", got.Status.ExpiresAt, err)
+	}
+	if n := countEvents(t, ga, corev1.EventTypeNormal, v1alpha1.ReasonRenewed); n != 1 {
+		t.Errorf("Renewed events = %d, want 1", n)
 	}
 }
 
