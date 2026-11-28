@@ -54,8 +54,79 @@ type Card struct {
 	// Remaining is what the counter set has left once the consumption of the
 	// allocated devices is taken off. Nil for a card without counters.
 	Remaining map[string]resource.Quantity
+	// Capacity is what the counter set offers in all, as the driver
+	// publishes it. Nil for a card without counters.
+	Capacity map[string]resource.Quantity
 	// Devices are the names of the pool's devices on the card, sorted.
 	Devices []string
+	// Sizes are the sizes of the pool's devices on the card, smallest first,
+	// each with the card's total and free devices of that size (free as for
+	// the pool, each device counted on its own).
+	Sizes []Size
+	// Attribute is the value of the card attribute (Options.CardAttribute)
+	// that every device of the card carries; empty when one lacks it or
+	// they disagree. AttributeInt tells that it is an integer attribute,
+	// which a CEL selector compares as a number.
+	Attribute    string
+	AttributeInt bool
+	// attributeSeen records that Attribute was read from a first device.
+	attributeSeen bool
+}
+
+// FreeFor returns how many devices of this size the card could take now,
+// each counted on its own.
+func (c *Card) FreeFor(memory resource.Quantity) int {
+	for _, s := range c.Sizes {
+		if s.Memory.Cmp(memory) == 0 {
+			return s.Free
+		}
+	}
+	return 0
+}
+
+// FreeDevices returns how many devices of the card, of any size, could be
+// allocated now, each counted on its own.
+func (c *Card) FreeDevices() int {
+	n := 0
+	for _, s := range c.Sizes {
+		n += s.Free
+	}
+	return n
+}
+
+// TotalDevices returns how many devices with a size the card has.
+func (c *Card) TotalDevices() int {
+	n := 0
+	for _, s := range c.Sizes {
+		n += s.Total
+	}
+	return n
+}
+
+// size returns the card's entry for a memory size, adding it when missing.
+func (c *Card) size(memory resource.Quantity) *Size {
+	for i := range c.Sizes {
+		if c.Sizes[i].Memory.Cmp(memory) == 0 {
+			return &c.Sizes[i]
+		}
+	}
+	c.Sizes = append(c.Sizes, Size{Memory: memory.DeepCopy()})
+	return &c.Sizes[len(c.Sizes)-1]
+}
+
+// noteAttribute folds the card attribute of one more device of the card into
+// Attribute: kept while every device agrees, cleared otherwise.
+func (c *Card) noteAttribute(attrs map[resourcev1.QualifiedName]resourcev1.DeviceAttribute, driver, name string) {
+	v, isInt, ok := typedAttribute(attrs, driver, name)
+	if !ok || v == "" {
+		v, isInt = "", false
+	}
+	switch {
+	case !c.attributeSeen:
+		c.Attribute, c.AttributeInt, c.attributeSeen = v, isInt, true
+	case c.Attribute != v || c.AttributeInt != isInt:
+		c.Attribute, c.AttributeInt = "", false
+	}
 }
 
 // Pool is what a GPU pool (a DeviceClass) offers.
@@ -154,6 +225,7 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 	// Counter sets and devices of the driver, in a stable order. Names are
 	// unique within a resource pool; a duplicate is ignored.
 	counters := map[counterKey]map[string]resource.Quantity{}
+	totals := map[counterKey]map[string]resource.Quantity{}
 	var devices []sliceDevice
 	index := map[deviceKey]*resourcev1.Device{}
 	for _, s := range newestSlices(allSlices, driver) {
@@ -164,10 +236,13 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 				continue
 			}
 			set := make(map[string]resource.Quantity, len(cs.Counters))
+			total := make(map[string]resource.Quantity, len(cs.Counters))
 			for name, c := range cs.Counters {
 				set[name] = c.Value.DeepCopy()
+				total[name] = c.Value.DeepCopy()
 			}
 			counters[k] = set
+			totals[k] = total
 		}
 		for j := range s.Spec.Devices {
 			d := &s.Spec.Devices[j]
@@ -226,13 +301,14 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 			missingModel = true
 		}
 
-		card := cardOf(sd, driver, opts, counters)
+		card := cardOf(sd, driver, opts, counters, totals)
 		c, ok := cards[card.ID]
 		if !ok {
 			c = &card
 			cards[card.ID] = c
 		}
 		c.Devices = append(c.Devices, sd.dev.Name)
+		c.noteAttribute(sd.dev.Attributes, driver, opts.CardAttribute)
 
 		mem, ok := capacity(sd.dev.Capacity, driver, MemoryCapacity)
 		if !ok {
@@ -249,9 +325,13 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 			s = &Size{Memory: mem.DeepCopy()}
 			sizes[key] = s
 		}
+		free := !allocated[deviceKey{sd.pool, sd.dev.Name}] && fits(sd, counters)
+		cs := c.size(mem)
 		s.Total++
-		if !allocated[deviceKey{sd.pool, sd.dev.Name}] && fits(sd, counters) {
+		cs.Total++
+		if free {
 			s.Free++
+			cs.Free++
 		}
 	}
 
@@ -267,6 +347,7 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 	for _, c := range cards {
 		slices.Sort(c.Devices)
 		c.Devices = slices.Compact(c.Devices)
+		slices.SortFunc(c.Sizes, func(a, b Size) int { return a.Memory.Cmp(b.Memory) })
 		p.Cards = append(p.Cards, *c)
 	}
 	slices.SortFunc(p.Cards, func(a, b Card) int { return cmp.Compare(a.ID, b.ID) })
@@ -344,12 +425,13 @@ func fits(sd sliceDevice, counters map[counterKey]map[string]resource.Quantity) 
 
 // cardOf returns the card of a device, with no devices listed yet. A device
 // that consumes counters is on the card of its first counter set.
-func cardOf(sd sliceDevice, driver string, opts Options, counters map[counterKey]map[string]resource.Quantity) Card {
+func cardOf(sd sliceDevice, driver string, opts Options, counters, totals map[counterKey]map[string]resource.Quantity) Card {
 	if len(sd.dev.ConsumesCounters) > 0 {
 		set := sd.dev.ConsumesCounters[0].CounterSet
 		card := Card{ID: sd.pool + "/" + set}
 		if rem, ok := counters[counterKey{sd.pool, set}]; ok {
 			card.Remaining = maps.Clone(rem)
+			card.Capacity = maps.Clone(totals[counterKey{sd.pool, set}])
 		}
 		return card
 	}
@@ -377,17 +459,24 @@ func capacity(m map[resourcev1.QualifiedName]resourcev1.DeviceCapacity, driver, 
 
 // attribute returns a string or integer attribute as a string.
 func attribute(m map[resourcev1.QualifiedName]resourcev1.DeviceAttribute, driver, name string) (string, bool) {
+	v, _, ok := typedAttribute(m, driver, name)
+	return v, ok
+}
+
+// typedAttribute returns a string or integer attribute as a string, and
+// whether it is an integer.
+func typedAttribute(m map[resourcev1.QualifiedName]resourcev1.DeviceAttribute, driver, name string) (value string, isInt, ok bool) {
 	if name == "" {
-		return "", false
+		return "", false, false
 	}
-	a, ok := lookup(m, driver, name)
+	a, found := lookup(m, driver, name)
 	switch {
-	case !ok:
-		return "", false
+	case !found:
+		return "", false, false
 	case a.StringValue != nil:
-		return *a.StringValue, true
+		return *a.StringValue, false, true
 	case a.IntValue != nil:
-		return strconv.FormatInt(*a.IntValue, 10), true
+		return strconv.FormatInt(*a.IntValue, 10), true, true
 	}
-	return "", false
+	return "", false, false
 }

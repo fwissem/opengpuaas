@@ -260,11 +260,12 @@ func testLogger() logr.Logger {
 //   - pool a, one card without counters (the card attribute groups its
 //     devices): gpu-0-partition-0 and gpu-0-partition-1 of 20Gi and
 //     gpu-0-full of 80Gi. Pool a offers 20Gi and 80Gi.
-//   - pool b, one card as the simulated driver publishes it: gpu-0-partition-0
-//     and gpu-0-partition-1 of 40Gi and gpu-0-full of 80Gi, consuming the
-//     memory and compute counters of the counter set gpu-0-counters, which a
-//     separate slice of the same resource pool publishes. Pool b offers 40Gi
-//     and 80Gi, and its full device and its partitions exclude each other.
+//   - pool b, two cards as the simulated driver publishes them: on card i,
+//     gpu-i-partition-0 and gpu-i-partition-1 of 40Gi and gpu-i-full of 80Gi,
+//     consuming the memory and compute counters of the counter set
+//     gpu-i-counters, which a separate slice of the same resource pool
+//     publishes. Pool b offers 40Gi and 80Gi, a card's full device and its
+//     partitions exclude each other, and with two cards packing is visible.
 func createDeviceClasses() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -300,8 +301,13 @@ func createDeviceClasses() error {
 	return checkCountersKept(ctx)
 }
 
-// testCounterSetB is the counter set of pool b's card.
-const testCounterSetB = "gpu-0-counters"
+// testCounterSetB and testCounterSetB1 are the counter sets of pool b's
+// cards 0 and 1; testCardB1 is card 1's card attribute.
+const (
+	testCounterSetB  = "gpu-0-counters"
+	testCounterSetB1 = "gpu-1-counters"
+	testCardB1       = "GPU-B-1"
+)
 
 // gpuCounters are the memory and compute counters of a card or a device.
 func gpuCounters(memory string, compute int64) map[string]resourcev1.Counter {
@@ -311,22 +317,30 @@ func gpuCounters(memory string, compute int64) map[string]resourcev1.Counter {
 	}
 }
 
-// poolBSlices are the counter slice and the device slice of pool b's driver.
+// poolBSlices are the counter slice and the device slice of pool b's
+// driver: two cards, each with two 40Gi partitions and the full 80Gi device
+// consuming the card's counter set.
 func poolBSlices() []*resourcev1.ResourceSlice {
-	device := func(name, memory string, compute int64) resourcev1.Device {
-		d := testDevice(name, testModelB, testCardB, memory)
-		d.ConsumesCounters = []resourcev1.DeviceCounterConsumption{{CounterSet: testCounterSetB, Counters: gpuCounters(memory, compute)}}
+	device := func(name, card, set, memory string, compute int64) resourcev1.Device {
+		d := testDevice(name, testModelB, card, memory)
+		d.ConsumesCounters = []resourcev1.DeviceCounterConsumption{{CounterSet: set, Counters: gpuCounters(memory, compute)}}
 		return d
 	}
 	devices := testSlice(testDriverB, testSlicePool,
-		device("gpu-0-partition-0", "40Gi", 1),
-		device("gpu-0-partition-1", "40Gi", 1),
-		device("gpu-0-full", "80Gi", 2))
+		device("gpu-0-partition-0", testCardB, testCounterSetB, "40Gi", 1),
+		device("gpu-0-partition-1", testCardB, testCounterSetB, "40Gi", 1),
+		device("gpu-0-full", testCardB, testCounterSetB, "80Gi", 2),
+		device("gpu-1-partition-0", testCardB1, testCounterSetB1, "40Gi", 1),
+		device("gpu-1-partition-1", testCardB1, testCounterSetB1, "40Gi", 1),
+		device("gpu-1-full", testCardB1, testCounterSetB1, "80Gi", 2))
 	devices.Spec.Pool.ResourceSliceCount = 2
 	counters := testSlice(testDriverB, testSlicePool)
 	counters.Name += "-counters"
 	counters.Spec.Pool.ResourceSliceCount = 2
-	counters.Spec.SharedCounters = []resourcev1.CounterSet{{Name: testCounterSetB, Counters: gpuCounters("80Gi", 2)}}
+	counters.Spec.SharedCounters = []resourcev1.CounterSet{
+		{Name: testCounterSetB, Counters: gpuCounters("80Gi", 2)},
+		{Name: testCounterSetB1, Counters: gpuCounters("80Gi", 2)},
+	}
 	return []*resourcev1.ResourceSlice{counters, devices}
 }
 

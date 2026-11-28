@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"time"
+
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
 )
@@ -12,6 +14,9 @@ import (
 type eventBuffer struct {
 	target record.EventRecorder
 	events []bufferedEvent
+	// counts are the metric updates of the reconcile, applied with the
+	// events: a reconcile whose status write fails does not count twice.
+	counts []func()
 	// committed is set once the status of the reconcile is written, or
 	// needed no write. dropped is set when the write failed.
 	committed, dropped bool
@@ -40,12 +45,31 @@ func (b *eventBuffer) AnnotatedEventf(object runtime.Object, annotations map[str
 
 // flush emits the buffered events, unless the status write failed, or the
 // reconcile failed before its status was written; the retry recomputes them.
+//
+// The event recorder names an event after its object and the time it is
+// recorded, in nanoseconds. Where the clock is coarser than that (Windows),
+// two events of one object recorded in the same tick get the same name and
+// the API server refuses the second, so the events are spaced by a tick.
 func (b *eventBuffer) flush(err error) {
-	defer func() { b.events = nil }()
+	defer func() { b.events, b.counts = nil, nil }()
 	if b.dropped || (err != nil && !b.committed) {
 		return
 	}
+	var last int64
 	for _, e := range b.events {
+		for now := time.Now().UnixNano(); now == last; now = time.Now().UnixNano() {
+			time.Sleep(time.Microsecond)
+		}
 		b.target.AnnotatedEventf(e.object, e.annotations, e.eventType, e.reason, e.format, e.args...)
+		// The recorder read the clock during the call: wait for a later tick.
+		last = time.Now().UnixNano()
 	}
+	for _, f := range b.counts {
+		f()
+	}
+}
+
+// count queues a metric update, applied by flush with the events.
+func (b *eventBuffer) count(f func()) {
+	b.counts = append(b.counts, f)
 }

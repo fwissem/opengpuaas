@@ -23,8 +23,8 @@ import (
 )
 
 // The suite's pools (see createDeviceClasses): pool a offers 20Gi and 80Gi
-// without counters, pool b offers 40Gi and 80Gi on one card whose full device
-// and partitions share the counters of gpu-0-counters.
+// without counters, pool b offers 40Gi and 80Gi on two cards whose full devices
+// and partitions share the counters of gpu-0-counters and gpu-1-counters.
 
 func onPool(pool, memory string) func(*v1alpha1.GPUAssignment) {
 	return func(g *v1alpha1.GPUAssignment) {
@@ -214,18 +214,19 @@ func TestAssignmentUnknownSizeRecovers(t *testing.T) {
 	releaseAssignment(t, ga)
 }
 
-// TestAssignmentNoCapacityThenRelease: with both 40Gi devices of pool b
-// allocated, a 40Gi assignment waits with NoCapacity and no claim; deleting
-// one of the claims lets it through, without waiting for the periodic
-// requeue.
+// TestAssignmentNoCapacityThenRelease: with both 40Gi devices of pool b's
+// card 0 allocated and card 1 taken whole, a 40Gi assignment waits with
+// NoCapacity and no claim; deleting one of the claims lets it through,
+// without waiting for the periodic requeue.
 func TestAssignmentNoCapacityThenRelease(t *testing.T) {
 	requirePoolBFree(t)
 	ns := newNamespace(t, true)
 	first := blockerClaim(t, ns, "blocker-0", "gpu-0-partition-0")
 	blockerClaim(t, ns, "blocker-1", "gpu-0-partition-1")
+	blockerClaim(t, ns, "blocker-card-1", "gpu-1-full")
 
 	ga := createAssignment(t, ns, "waits", time.Hour, onPool(testPoolB, "40Gi"))
-	waitNoCapacity(t, ga, "no free 40Gi device in pool "+testPoolB+" (2 of 2 in use); the assignment waits for a release")
+	waitNoCapacity(t, ga, "no free 40Gi device in pool "+testPoolB+" (4 of 4 in use); the assignment waits for a release")
 
 	if err := k8sClient.Delete(testCtx(t), first); err != nil {
 		t.Fatalf("delete claim: %v", err)
@@ -234,20 +235,21 @@ func TestAssignmentNoCapacityThenRelease(t *testing.T) {
 	releaseAssignment(t, ga)
 }
 
-// TestAssignmentNoCapacityFromCounters: pool b's full device consumes its
-// card's counters, so a 40Gi assignment waits although no 40Gi device is
-// allocated; clearing the full device's allocation lets it through.
+// TestAssignmentNoCapacityFromCounters: pool b's full devices consume their
+// card's counters, so with both taken a 40Gi assignment waits although no
+// 40Gi device is allocated; clearing card 0's full device lets it through.
 func TestAssignmentNoCapacityFromCounters(t *testing.T) {
 	requirePoolBFree(t)
 	ns := newNamespace(t, true)
 	full := blockerClaim(t, ns, "full-card", "gpu-0-full")
+	blockerClaim(t, ns, "full-card-1", "gpu-1-full")
 
 	ga := createAssignment(t, ns, "partition", time.Hour, onPool(testPoolB, "40Gi"))
-	waitNoCapacity(t, ga, "no free 40Gi device in pool "+testPoolB+" (2 of 2 in use); the assignment waits for a release")
+	waitNoCapacity(t, ga, "no free 40Gi device in pool "+testPoolB+" (4 of 4 in use); the assignment waits for a release")
 
-	// A second 80Gi request waits too: the full device is taken.
+	// A second 80Gi request waits too: the full devices are taken.
 	ga80 := createAssignment(t, ns, "full", time.Hour, onPool(testPoolB, "80Gi"))
-	waitNoCapacity(t, ga80, "no free 80Gi device in pool "+testPoolB+" (1 of 1 in use); the assignment waits for a release")
+	waitNoCapacity(t, ga80, "no free 80Gi device in pool "+testPoolB+" (2 of 2 in use); the assignment waits for a release")
 
 	// Both would be let through by the release below: claims not yet
 	// allocated are not counted, so only one waiter is kept.

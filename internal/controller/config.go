@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -35,6 +36,16 @@ const (
 
 	// RequestName is the name of the single device request of a claim.
 	RequestName = "gpu"
+	// SubRequestPreferred and SubRequestAny name the two alternatives of a
+	// packed claim's request, in order: one device on the preferred card,
+	// then one device on any card. An allocation result names the one used
+	// as "gpu/preferred" or "gpu/any".
+	SubRequestPreferred = "preferred"
+	SubRequestAny       = "any"
+	// AnnotationPreferredCard records on a packed claim the card attribute
+	// value of the card it prefers, for diagnosis and for checking a claim
+	// found by name.
+	AnnotationPreferredCard = "gaas.dra-gpu-portal.io/preferred-card"
 
 	// ReservationAPIGroup and ReservationResource identify a GPUAssignment in
 	// a claim's status.reservedFor.
@@ -71,12 +82,25 @@ type Config struct {
 	// UnschedulableAfter is how long an allocation pod may stay unschedulable
 	// before the assignment reports it. Zero means two minutes.
 	UnschedulableAfter time.Duration
+	// Packing is how a claim steers the scheduler towards a card:
+	// PackingLeastRemaining (the default when empty) or PackingNone.
+	Packing string
 }
 
 // Default device attribute names, as the NVIDIA DRA driver publishes them.
 const (
 	DefaultProductAttribute = "productName"
 	DefaultCardAttribute    = "parentUUID"
+)
+
+// Packing modes (--packing).
+const (
+	// PackingLeastRemaining prefers, among the cards that can take the
+	// request, the one with the least remaining capacity, and lets the
+	// scheduler fall back to any card.
+	PackingLeastRemaining = "least-remaining"
+	// PackingNone leaves the choice of the card to the scheduler.
+	PackingNone = "none"
 )
 
 // ParsePools splits a comma-separated list of pools, dropping blanks.
@@ -88,6 +112,27 @@ func ParsePools(s string) []string {
 		}
 	}
 	return pools
+}
+
+// attributeIdentifier is a DRA attribute name without its domain: a C
+// identifier of at most 32 characters.
+var attributeIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,31}$`)
+
+// validateAttributeName checks a device attribute name as DRA defines it:
+// an optional DNS subdomain and "/", then a C identifier of at most 32
+// characters.
+func validateAttributeName(name string) error {
+	ident := name
+	if domain, id, ok := strings.Cut(name, "/"); ok {
+		if bad := validation.IsDNS1123Subdomain(domain); len(bad) > 0 {
+			return fmt.Errorf("domain %q: %s", domain, strings.Join(bad, "; "))
+		}
+		ident = id
+	}
+	if !attributeIdentifier.MatchString(ident) {
+		return fmt.Errorf("%q is not a C identifier of at most 32 characters", ident)
+	}
+	return nil
 }
 
 // offersPool reports whether pool is one of the configured pools.
@@ -119,6 +164,13 @@ func (c *Config) Validate() error {
 	if c.CardAttribute == "" {
 		c.CardAttribute = DefaultCardAttribute
 	}
+	// The card attribute is written into the claim's CEL selector, so it
+	// must be a valid attribute name, not an expression.
+	for flag, name := range map[string]string{"product attribute": c.ProductAttribute, "card attribute": c.CardAttribute} {
+		if err := validateAttributeName(name); err != nil {
+			errs = append(errs, fmt.Errorf("%s %q: %w", flag, name, err))
+		}
+	}
 	if c.AllocationPodImage == "" {
 		errs = append(errs, errors.New("allocation pod image must be set"))
 	}
@@ -133,6 +185,13 @@ func (c *Config) Validate() error {
 	}
 	if c.UnschedulableAfter == 0 {
 		c.UnschedulableAfter = defaultUnschedulableAfter
+	}
+	switch c.Packing {
+	case "":
+		c.Packing = PackingLeastRemaining
+	case PackingLeastRemaining, PackingNone:
+	default:
+		errs = append(errs, fmt.Errorf("packing %q: want %s or %s", c.Packing, PackingLeastRemaining, PackingNone))
 	}
 	return errors.Join(errs...)
 }

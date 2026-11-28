@@ -1,9 +1,18 @@
 # What the controller's ServiceAccount may do with ResourceClaims
 # (docs/architecture.md, section 9, "Constraining the controller itself"):
-#  - create only the claim a GPUAssignment needs, exactly as
-#    internal/controller/claim.go builds it (one exact request "gpu" for one
-#    device of one of the GPU pools, controlled by the assignment), carrying the
-#    project label, in opted-in namespaces;
+#  - create only the claim a GPUAssignment needs, in one of the two shapes
+#    internal/controller/claim.go builds, controlled by the assignment,
+#    carrying the project label, in opted-in namespaces. The claim has one
+#    request "gpu", which is either
+#      * an exact request for one device of one of the GPU pools (--packing=none,
+#        or no card to prefer), or
+#      * an ordered list of exactly two alternatives (firstAvailable), "preferred"
+#        then "any", both for one device of the same GPU pool (card packing:
+#        the preferred card first, then any card).
+#    Each exact request or alternative has exactly one CEL selector and no
+#    tolerations or capacity request; the claim has no configuration or
+#    constraints, and the exact request no admin access (alternatives have no
+#    such field). Anything else is denied;
 #  - delete only claims carrying the project label, in any namespace (an
 #    assignment whose namespace was opted out must still be released);
 #  - never update a claim's main resource;
@@ -92,6 +101,17 @@ spec:
     - name: requests
       expression: >-
         has(object.spec.devices) && has(object.spec.devices.requests) ? object.spec.devices.requests : []
+    # The two shapes of the single request: exact, or alternatives.
+    - name: isExact
+      expression: >-
+        size(variables.requests) == 1 &&
+        has(variables.requests[0].exactly) && !has(variables.requests[0].firstAvailable)
+    - name: isAlternatives
+      expression: >-
+        size(variables.requests) == 1 &&
+        !has(variables.requests[0].exactly) && has(variables.requests[0].firstAvailable)
+    - name: alternatives
+      expression: "variables.isAlternatives ? variables.requests[0].firstAvailable : []"
     # Status: reservedFor entries before and after, and what changed.
     - name: newReservedFor
       expression: 'has(object.status) && has(object.status.reservedFor) ? object.status.reservedFor : []'
@@ -130,35 +150,57 @@ spec:
       reason: Forbidden
     - expression: >-
         !variables.checkCreate ||
-        (size(variables.requests) == 1 &&
-         variables.requests[0].name == "gpu" &&
-         has(variables.requests[0].exactly) && !has(variables.requests[0].firstAvailable) &&
-         (!has(variables.requests[0].exactly.allocationMode) || variables.requests[0].exactly.allocationMode == "ExactCount") &&
+        (size(variables.requests) == 1 && variables.requests[0].name == "gpu" &&
+         (variables.isExact || variables.isAlternatives))
+      message: "a claim created by the GPU portal controller must have exactly one request, named gpu, that is either an exact request or a list of alternatives"
+      reason: Forbidden
+    # The exact shape: one device, no admin access.
+    - expression: >-
+        !variables.checkCreate || !variables.isExact ||
+        ((!has(variables.requests[0].exactly.allocationMode) || variables.requests[0].exactly.allocationMode == "ExactCount") &&
          (!has(variables.requests[0].exactly.count) || variables.requests[0].exactly.count == 1) &&
          (!has(variables.requests[0].exactly.adminAccess) || variables.requests[0].exactly.adminAccess == false))
-      message: "a claim created by the GPU portal controller must have exactly one request, named gpu, for exactly one device, without admin access"
+      message: "the exact request of a claim created by the GPU portal controller must be for exactly one device, without admin access"
+      reason: Forbidden
+    # The packing shape: preferred then any, one device each.
+    - expression: >-
+        !variables.checkCreate || !variables.isAlternatives ||
+        (size(variables.alternatives) == 2 &&
+         variables.alternatives[0].name == "preferred" && variables.alternatives[1].name == "any" &&
+         variables.alternatives.all(s,
+           (!has(s.allocationMode) || s.allocationMode == "ExactCount") &&
+           (!has(s.count) || s.count == 1)))
+      message: "the alternatives of a claim created by the GPU portal controller must be exactly two, named preferred then any, each for exactly one device"
       reason: Forbidden
     # claim.go sets no configuration, constraints, tolerations or capacity,
-    # and exactly one CEL selector (the memory of the slice).
+    # and exactly one CEL selector per exact request or alternative (the
+    # memory of the slice, and for preferred also the card).
     - expression: >-
         !variables.checkCreate ||
         (has(object.spec.devices) &&
          (!has(object.spec.devices.config) || size(object.spec.devices.config) == 0) &&
          (!has(object.spec.devices.constraints) || size(object.spec.devices.constraints) == 0) &&
-         size(variables.requests) == 1 && has(variables.requests[0].exactly) &&
-         (!has(variables.requests[0].exactly.tolerations) || size(variables.requests[0].exactly.tolerations) == 0) &&
-         !has(variables.requests[0].exactly.capacity) &&
-         has(variables.requests[0].exactly.selectors) && size(variables.requests[0].exactly.selectors) == 1 &&
-         has(variables.requests[0].exactly.selectors[0].cel))
-      message: "a claim created by the GPU portal controller must have no configuration, constraints, tolerations or capacity request, and exactly one CEL selector"
+         (!variables.isExact ||
+          ((!has(variables.requests[0].exactly.tolerations) || size(variables.requests[0].exactly.tolerations) == 0) &&
+           !has(variables.requests[0].exactly.capacity) &&
+           has(variables.requests[0].exactly.selectors) && size(variables.requests[0].exactly.selectors) == 1 &&
+           has(variables.requests[0].exactly.selectors[0].cel))) &&
+         variables.alternatives.all(s,
+           (!has(s.tolerations) || size(s.tolerations) == 0) &&
+           !has(s.capacity) &&
+           has(s.selectors) && size(s.selectors) == 1 && has(s.selectors[0].cel)))
+      message: "a claim created by the GPU portal controller must have no configuration, constraints, tolerations or capacity request, and exactly one CEL selector in its exact request or in each alternative"
       reason: Forbidden
     - expression: >-
         !variables.checkCreate ||
-        (size(variables.requests) == 1 && has(variables.requests[0].exactly) &&
-         variables.requests[0].exactly.deviceClassName in variables.pools)
-      message: "a claim created by the GPU portal controller must request one of the GPU pools"
+        (variables.isExact && variables.requests[0].exactly.deviceClassName in variables.pools) ||
+        (variables.isAlternatives && size(variables.alternatives) > 0 &&
+         variables.alternatives.all(s, s.deviceClassName in variables.pools &&
+           s.deviceClassName == variables.alternatives[0].deviceClassName))
+      message: "a claim created by the GPU portal controller must request one of the GPU pools, the same one in every alternative"
       messageExpression: >-
-        "a claim created by the GPU portal controller must request one of the pools " + variables.pools.join(", ")
+        "a claim created by the GPU portal controller must request one of the pools " + variables.pools.join(", ") +
+        (variables.isAlternatives ? ", the same one in every alternative" : "")
       reason: Forbidden
     - expression: >-
         !variables.checkCreate ||

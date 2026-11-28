@@ -32,6 +32,7 @@ import (
 
 	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
 	"github.com/fwissem/dra-gpu-portal/internal/inventory"
+	"github.com/fwissem/dra-gpu-portal/internal/placement"
 )
 
 const (
@@ -78,6 +79,9 @@ const (
 	eventNoCapacity     = "NoCapacity"
 	eventNsDisabled     = "NamespaceDisabled"
 	eventNsEnabled      = "NamespaceEnabled"
+	// eventPlacementFallback: the scheduler allocated a packed claim through
+	// its "any" alternative, on another card than the preferred one.
+	eventPlacementFallback = "PlacementFallback"
 )
 
 // GPUAssignmentReconciler turns a GPUAssignment into a ResourceClaim that is
@@ -142,12 +146,11 @@ func (r *GPUAssignmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return fmt.Errorf("add the device class check: %w", err)
 	}
 	// The sizes each pool offers, for gpuassignment-policy to refuse an
-	// unknown size at admission.
-	if r.cfg.PolicyParams.Name != "" {
-		p := NewSizesPublisher(mgr.GetCache(), r.apiReader, r.client, r.cfg.PolicyParams, r.cfg)
-		if err := mgr.Add(p); err != nil {
-			return fmt.Errorf("add the sizes publisher: %w", err)
-		}
+	// unknown size at admission (when --policy-params names the ConfigMap),
+	// and the pool metrics, refreshed on the same triggers.
+	p := NewSizesPublisher(mgr.GetCache(), r.apiReader, r.client, r.cfg.PolicyParams, r.cfg)
+	if err := mgr.Add(p); err != nil {
+		return fmt.Errorf("add the sizes publisher: %w", err)
 	}
 	return nil
 }
@@ -273,11 +276,12 @@ func (r *GPUAssignmentReconciler) noCapacityAssignmentsForClaim(ctx context.Cont
 	return reqs
 }
 
-// claimClass returns the device class of a claim's first exact request, or "".
+// claimClass returns the device class of a claim's first request that has
+// one (an exact request, or the first of its alternatives), or "".
 func claimClass(claim *resourcev1.ResourceClaim) string {
 	for _, req := range claim.Spec.Devices.Requests {
-		if req.Exactly != nil {
-			return req.Exactly.DeviceClassName
+		if c := claimRequestClass(req); c != "" {
+			return c
 		}
 	}
 	return ""
@@ -512,6 +516,9 @@ func (r *GPUAssignmentReconciler) reject(ga *v1alpha1.GPUAssignment, reason, msg
 	if prev == nil || prev.Reason != reason || prev.Message != msg {
 		r.recorder.Event(ga, corev1.EventTypeWarning, eventRejected, msg)
 	}
+	if prev == nil || prev.Reason != reason {
+		r.count(func() { countRejection(reason) })
+	}
 	ga.Status.Phase = v1alpha1.PhaseFailed
 	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, reason, msg)
 }
@@ -613,7 +620,7 @@ func (r *GPUAssignmentReconciler) ensureClaim(ctx context.Context, ga *v1alpha1.
 		if want == nil || err != nil {
 			return nil, false, retry, err
 		}
-		className := want.Spec.Devices.Requests[0].Exactly.DeviceClassName
+		className := class.Name
 		// Access comes first: a namespace without a quota for the pool is
 		// told so, not that its size is unknown.
 		if ok, err := r.hasPoolAccess(ctx, r.client, ga.Namespace, className); err != nil {
@@ -628,6 +635,7 @@ func (r *GPUAssignmentReconciler) ensureClaim(ctx context.Context, ga *v1alpha1.
 		if err != nil {
 			return nil, false, 0, fmt.Errorf("read the inventory of pool %s: %w", className, err)
 		}
+		recordPool(pool)
 		if !pool.Offers(ga.Spec.Memory) {
 			r.unknownSize(ga, pool)
 			return nil, false, 0, nil
@@ -642,12 +650,17 @@ func (r *GPUAssignmentReconciler) ensureClaim(ctx context.Context, ga *v1alpha1.
 			r.noCapacity(ga, pool)
 			return nil, false, noCapacityRequeue, nil
 		}
+		want, preferred := r.place(ctx, ga, class, pool, want)
 		err = r.client.Create(ctx, want)
 		switch {
 		case err == nil:
 			claim, created = want, true
 			logf.FromContext(ctx).Info("created claim", "claim", want.Name, "namespace", want.Namespace,
-				"deviceClass", want.Spec.Devices.Requests[0].Exactly.DeviceClassName)
+				"deviceClass", className, "preferredCard", preferred)
+			if preferred == "" {
+				// Counted at once: the claim exists whatever happens to the status.
+				countPlacement(className, placementNone)
+			}
 			r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, fmt.Sprintf("claim %s created, waiting for a device", want.Name))
 		case apierrors.IsForbidden(err) && isQuotaRefusal(err):
 			// Another consumer took the last device between our check and
@@ -784,6 +797,7 @@ func (r *GPUAssignmentReconciler) quotaExceeded(ga *v1alpha1.GPUAssignment, clas
 	prev := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
 	if prev == nil || prev.Reason != v1alpha1.ReasonQuotaExceeded {
 		r.recorder.Event(ga, corev1.EventTypeWarning, eventQuotaExceeded, msg)
+		r.count(func() { countRejection(v1alpha1.ReasonQuotaExceeded) })
 	}
 	r.setPending(ga, v1alpha1.ReasonQuotaExceeded, msg)
 }
@@ -808,11 +822,75 @@ func (r *GPUAssignmentReconciler) desiredClaim(ctx context.Context, ga *v1alpha1
 		}
 		return nil, nil, 0, fmt.Errorf("get device class %s: %w", className, err)
 	}
-	want := buildClaim(ga, className, DriverName(&class))
+	want := buildClaim(ga, className, DriverName(&class), nil)
 	if err := controllerutil.SetControllerReference(ga, want, r.client.Scheme()); err != nil {
 		return nil, nil, 0, fmt.Errorf("set owner of claim %s: %w", want.Name, err)
 	}
 	return want, &class, 0, nil
+}
+
+// place applies the packing setting to the claim about to be created: with
+// PackingLeastRemaining it returns the claim with the preferred card as its
+// first alternative (buildClaim) and that card's attribute value, after one
+// log line for the decision. It returns want unchanged and "" with
+// PackingNone, or when no card can be preferred: none fits (the caller has
+// checked that a device is free, so this is a race), or the chosen card's
+// devices do not all carry the same card attribute, which the selector needs.
+func (r *GPUAssignmentReconciler) place(ctx context.Context, ga *v1alpha1.GPUAssignment, class *resourcev1.DeviceClass, pool *inventory.Pool, want *resourcev1.ResourceClaim) (*resourcev1.ResourceClaim, string) {
+	if r.cfg.Packing == PackingNone {
+		return want, ""
+	}
+	log := logf.FromContext(ctx).WithValues("assignment", ga.Name, "namespace", ga.Namespace, "pool", pool.Name, "size", ga.Spec.Memory.String())
+	choice, ok := placement.Choose(pool, ga.Spec.Memory)
+	switch {
+	case !ok:
+		log.Info("placement decision", "card", "", "reason", "no card has a free device of the size; any card", "candidates", 0)
+		return want, ""
+	case choice.Card.Attribute == "":
+		log.Info("placement decision", "card", "", "cardID", choice.Card.ID,
+			"reason", fmt.Sprintf("%s; its devices do not all carry the card attribute %s, so any card", choice.Reason, r.cfg.CardAttribute),
+			"candidates", choice.Candidates)
+		return want, ""
+	}
+	pref := &cardPreference{Attribute: r.cfg.CardAttribute, Value: choice.Card.Attribute, Int: choice.Card.AttributeInt}
+	packed := buildClaim(ga, class.Name, DriverName(class), pref)
+	packed.OwnerReferences = want.OwnerReferences
+	log.Info("placement decision", "card", choice.Card.Attribute, "cardID", choice.Card.ID,
+		"reason", choice.Reason, "candidates", choice.Candidates)
+	return packed, choice.Card.Attribute
+}
+
+// placementResult logs, once the claim is reserved, which alternative of a
+// packed claim the scheduler used, counts it, and records an event when it
+// was not the preferred card. A claim without alternatives was counted when
+// it was created.
+func (r *GPUAssignmentReconciler) placementResult(ctx context.Context, ga *v1alpha1.GPUAssignment, claim *resourcev1.ResourceClaim, res resourcev1.DeviceRequestAllocationResult) {
+	fallback, packed := usedFallback(res)
+	if !packed {
+		return
+	}
+	// The claim's class, not spec.pool: the spec may have been edited since
+	// the claim was made, and the claim is what was placed.
+	pool := claimClass(claim)
+	preferred := claim.Annotations[AnnotationPreferredCard]
+	logf.FromContext(ctx).Info("placement result", "assignment", ga.Name, "namespace", ga.Namespace, "pool", pool,
+		"size", ga.Spec.Memory.String(), "preferredCard", preferred, "card", ga.Status.Card, "device", res.Device,
+		"request", res.Request, "fallback", fallback)
+	if !fallback {
+		r.count(func() { countPlacement(pool, placementPreferred) })
+		return
+	}
+	r.count(func() { countPlacement(pool, placementFallback) })
+	r.recorder.Eventf(ga, corev1.EventTypeNormal, eventPlacementFallback,
+		"claim %s was allocated device %s on card %s, not on the preferred card %s, which had no room left when the scheduler placed it",
+		claim.Name, res.Device, cardOrUnknown(ga.Status.Card), preferred)
+}
+
+func cardOrUnknown(card string) string {
+	if card == "" {
+		return "(unknown)"
+	}
+	return card
 }
 
 // inventoryOptions are the device attributes the pool inventory reads.
@@ -859,6 +937,7 @@ func (r *GPUAssignmentReconciler) noCapacity(ga *v1alpha1.GPUAssignment, pool *i
 	prev := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
 	if prev == nil || prev.Reason != v1alpha1.ReasonNoCapacity {
 		r.recorder.Event(ga, corev1.EventTypeWarning, eventNoCapacity, msg)
+		r.count(func() { countRejection(v1alpha1.ReasonNoCapacity) })
 	}
 	r.setPending(ga, v1alpha1.ReasonNoCapacity, msg)
 }
@@ -868,11 +947,11 @@ func (r *GPUAssignmentReconciler) noCapacity(ga *v1alpha1.GPUAssignment, pool *i
 // assignment fails with NameConflict and the claim is neither allocated nor
 // reserved.
 func (r *GPUAssignmentReconciler) verifyClaim(ctx context.Context, ga *v1alpha1.GPUAssignment, claim *resourcev1.ResourceClaim) (bool, time.Duration, error) {
-	want, _, retry, err := r.desiredClaim(ctx, ga)
+	want, class, retry, err := r.desiredClaim(ctx, ga)
 	if want == nil || err != nil {
 		return false, retry, err
 	}
-	if diff := claimMismatch(claim, want); diff != "" {
+	if diff := claimMismatch(claim, want, DriverName(class), r.cfg.CardAttribute); diff != "" {
 		r.conflict(ga, fmt.Sprintf("claim %s does not match the assignment: %s", claim.Name, diff))
 		return false, 0, nil
 	}
@@ -1021,8 +1100,13 @@ func (r *GPUAssignmentReconciler) reserve(ctx context.Context, ga *v1alpha1.GPUA
 	st.Consumers = Consumers(claim.Status.ReservedFor, allocUID)
 	st.Phase = v1alpha1.PhaseReserved
 	msg := fmt.Sprintf("claim %s is reserved, device %s", claim.Name, st.Device)
+	prevReserved := meta.IsStatusConditionTrue(st.Conditions, v1alpha1.ConditionReserved)
 	if setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved, msg) {
 		r.recorder.Event(ga, corev1.EventTypeNormal, eventReserved, msg)
+	}
+	// Once per allocation: when the assignment becomes reserved.
+	if !prevReserved && len(results) > 0 {
+		r.placementResult(ctx, ga, claim, results[0])
 	}
 	return nil
 }

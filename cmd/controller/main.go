@@ -45,6 +45,8 @@ func main() {
 	flag.DurationVar(&cfg.MaxDuration, "max-duration", 168*time.Hour, "Longest duration an assignment may request.")
 	flag.StringVar(&policyParams, "policy-params", controller.DefaultPolicyParams,
 		"ConfigMap (namespace/name) of the gpuassignment-policy parameters, into which the controller publishes each pool's sizes (keys sizes.<pool>). Empty: publish nothing.")
+	flag.StringVar(&cfg.Packing, "packing", controller.PackingLeastRemaining,
+		"How a claim steers the scheduler to a card: least-remaining (prefer the card with the least remaining capacity that can take the request, then any card) or none (any card).")
 	flag.Parse()
 	cfg.Pools = controller.ParsePools(pools)
 
@@ -64,7 +66,7 @@ func main() {
 
 	logger.Info("starting controller", "version", version.String(),
 		"pools", cfg.Pools, "policyParams", cfg.PolicyParams.String(), "productAttribute", cfg.ProductAttribute, "cardAttribute", cfg.CardAttribute,
-		"allocationPodImage", cfg.AllocationPodImage,
+		"allocationPodImage", cfg.AllocationPodImage, "packing", cfg.Packing,
 		"optInLabel", cfg.OptInLabel, "maxDuration", cfg.MaxDuration.String())
 
 	scheme := runtime.NewScheme()
