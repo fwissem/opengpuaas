@@ -11,8 +11,9 @@
 <section class="card">
   <div class="card-title">
     <h2>Assignments</h2>
-    <span class="muted">{{len .Assignments}} shown of {{.Total}}</span>
+    <span class="muted">Showing {{len .Assignments}} of {{.Matching}}{{if ne .Matching .Total}} matching the filters ({{.Total}} in all){{end}}</span>
   </div>
+  {{if .Capped}}<div class="alert alert-warning" role="status">The table shows the first {{.TableCap}} assignments, by namespace and name: filter by namespace or phase to see the others.</div>{{end}}
   <form method="get" action="/admin" class="filters">
     <label for="filter-namespace">Namespace</label>
     <select id="filter-namespace" name="namespace">
@@ -76,9 +77,9 @@
     <h2>History</h2>
     <span class="muted">The last {{len .Events}} events of GPU assignments, newest first</span>
   </div>
-  <p class="muted">The history is best effort: events expire, and the source is claimed by the writer and can be forged (whoever may create events in a namespace may write one). Rows that do not claim the portal or the controller as their source are marked. The audit record is the portal's log.</p>
+  <p class="muted">The history is best effort: events expire, and the source is claimed by the writer and can be forged (whoever may create events in a namespace may write one). Rows that do not claim the portal or the controller as their source are marked. The audit record is the portal's log. The history is read at most every {{.HistorySeconds}} seconds.</p>
   {{if .EventsProblem}}<div class="alert alert-danger" role="status">{{.EventsProblem}}</div>{{end}}
-  {{if .EventsCapped}}<div class="alert alert-warning" role="status">There are more events than the portal reads at once: older ones may be missing.</div>{{end}}
+  {{if .EventsCapped}}<div class="alert alert-warning" role="status">There are more events than the portal reads at once ({{.EventsRead}}): some may be missing.</div>{{end}}
   <table class="table table-compact">
     <thead><tr><th scope="col">When (UTC)</th><th scope="col">Assignment</th><th scope="col">Reason</th><th scope="col">Message</th><th scope="col">Source</th></tr></thead>
     <tbody>

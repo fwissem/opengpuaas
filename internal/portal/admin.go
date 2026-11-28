@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -53,11 +54,23 @@ const (
 	kindGPUAssignment = "GPUAssignment"
 	// historySize is the number of events the history shows.
 	historySize = 50
-	// eventPageSize and eventMaxPages bound the events read for the
-	// history: events live for an hour or a few by default, so the bound is
-	// reached only on a very busy cluster, and the page then says so.
+	// eventPageSize bounds the events read for the history: one list call
+	// of at most this many, so the page costs one bounded API call however
+	// busy the cluster is. Events live for an hour or a few by default, so
+	// the bound is reached only on a very busy cluster, and the page then
+	// says so.
 	eventPageSize = 500
-	eventMaxPages = 10
+	// historyCacheTTL is how long the history read is reused, for every
+	// administrator (each still passes the fresh admin check first); an
+	// event the portal records drops it at once.
+	historyCacheTTL = 10 * time.Second
+	// adminTableCap is the most assignments the table shows: the page stays
+	// small and quick to render however many there are, and says how many
+	// it leaves out (the filters narrow it).
+	adminTableCap = 200
+	// namespaceGetMax is the most namespaces read one by one for the
+	// table's rows; above it, the namespaces are listed in one call.
+	namespaceGetMax = 8
 	// Query parameters of the assignments page.
 	queryNamespace = "namespace"
 	queryPhase     = "phase"
@@ -130,7 +143,11 @@ func (s *Server) recordEvent(ctx context.Context, ref *corev1.ObjectReference, r
 		LastTimestamp:  now,
 		Count:          1,
 	}
-	return s.kube.Create(ctx, ev)
+	if err := s.kube.Create(ctx, ev); err != nil {
+		return err
+	}
+	s.dropHistory()
+	return nil
 }
 
 // assignmentRef is the event reference of ga.
@@ -183,23 +200,33 @@ type adminAssignmentsPage struct {
 	Namespace, Phase string
 	Phases           []string
 	// Namespaces are the namespaces that hold assignments, for the filter.
-	Namespaces  []string
+	Namespaces []string
+	// Assignments are the rows shown: the first TableCap of those that
+	// match the filters, by namespace and name.
 	Assignments []AssignmentView
-	// Total is the number of assignments before the filters.
-	Total   int
-	Problem string
+	// Total is the number of assignments before the filters, Matching the
+	// number that match them; Capped tells that rows were left out.
+	Total, Matching int
+	Capped          bool
+	TableCap        int
+	Problem         string
 	// Events are the history, newest first.
 	Events        []eventView
 	EventsProblem string
-	// EventsCapped tells that more events exist than were read.
+	// EventsCapped tells that more events exist than were read; EventsRead
+	// is the most events read.
 	EventsCapped bool
+	EventsRead   int
+	// HistorySeconds is the longest age of the history shown.
+	HistorySeconds int
 }
 
 func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
 	ctx := r.Context()
 	q := r.URL.Query()
-	page := &adminAssignmentsPage{Phases: adminPhases, Assignments: []AssignmentView{}, Events: []eventView{}}
+	page := &adminAssignmentsPage{Phases: adminPhases, Assignments: []AssignmentView{}, Events: []eventView{},
+		TableCap: adminTableCap, EventsRead: eventPageSize, HistorySeconds: int(historyCacheTTL.Seconds())}
 	if ns := q.Get(queryNamespace); ns != "" {
 		if len(validation.IsDNS1123Label(ns)) > 0 {
 			page.Problem = "The namespace filter is not a namespace name; it is ignored."
@@ -220,41 +247,37 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		s.refuseUnavailable(w, r)
 		return
 	}
-	params := s.policyParams(ctx)
-	type nsInfo struct {
-		optedIn bool
-		maxD    time.Duration
-	}
-	infos := map[string]nsInfo{}
-	now := s.now()
+	seen := map[string]bool{}
+	var matching []*v1alpha1.GPUAssignment
 	for i := range list.Items {
 		a := &list.Items[i]
-		if !slices.Contains(page.Namespaces, a.Namespace) {
+		if !seen[a.Namespace] {
+			seen[a.Namespace] = true
 			page.Namespaces = append(page.Namespaces, a.Namespace)
 		}
-		page.Total++
 		if (page.Namespace != "" && a.Namespace != page.Namespace) || (page.Phase != "" && string(a.Status.Phase) != page.Phase) {
 			continue
 		}
-		info, ok := infos[a.Namespace]
-		if !ok {
-			info = nsInfo{maxD: s.maxDuration(ctx, a.Namespace, params)}
-			var obj corev1.Namespace
-			if err := s.kube.Get(ctx, client.ObjectKey{Name: a.Namespace}, &obj); err == nil {
-				info.optedIn = obj.Labels[s.cfg.OptInLabel] == OptInValue
-			}
-			infos[a.Namespace] = info
-		}
+		matching = append(matching, a)
+	}
+	page.Total, page.Matching = len(list.Items), len(matching)
+	slices.Sort(page.Namespaces)
+	slices.SortFunc(matching, func(a, b *v1alpha1.GPUAssignment) int {
+		return cmp.Or(strings.Compare(a.Namespace, b.Namespace), strings.Compare(a.Name, b.Name))
+	})
+	if len(matching) > adminTableCap {
+		matching, page.Capped = matching[:adminTableCap], true
+	}
+	infos := s.adminNamespaceInfos(ctx, matching)
+	now := s.now()
+	for _, a := range matching {
+		info := infos[a.Namespace]
 		v := s.assignmentView(a, true, info.maxD, now)
 		// An opted-out namespace's assignments cannot be renewed; they
 		// end at their expiry (section 5).
 		v.CanRenew = v.CanRenew && info.optedIn
 		page.Assignments = append(page.Assignments, v)
 	}
-	slices.Sort(page.Namespaces)
-	slices.SortFunc(page.Assignments, func(a, b AssignmentView) int {
-		return cmp.Or(strings.Compare(a.Namespace, b.Namespace), strings.Compare(a.Name, b.Name))
-	})
 	events, capped, err := s.assignmentEvents(ctx)
 	if err != nil {
 		s.log.Error("listing the assignment events failed", "error", err)
@@ -270,58 +293,124 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "admin", data)
 }
 
-// assignmentEvents returns the last historySize events of GPUAssignments in
-// every namespace, newest first, and whether more were left unread.
-func (s *Server) assignmentEvents(ctx context.Context) ([]eventView, bool, error) {
-	var out []eventView
-	capped := false
-	cont := ""
-	for page := 0; ; page++ {
-		var list corev1.EventList
-		opts := []client.ListOption{client.MatchingFields{"involvedObject.kind": kindGPUAssignment}, client.Limit(eventPageSize)}
-		if cont != "" {
-			opts = append(opts, client.Continue(cont))
+// adminNamespaceInfo is what the table needs of an assignment's namespace.
+type adminNamespaceInfo struct {
+	optedIn bool
+	maxD    time.Duration
+}
+
+// adminNamespaceInfos reads the namespaces of rows once each: a get per
+// namespace when they are few, else one list of every namespace, so the API
+// calls of the page do not grow with its rows. An unreadable namespace is
+// not opted in (renewal is not offered) and keeps --max-duration; admission
+// still applies the real limit.
+func (s *Server) adminNamespaceInfos(ctx context.Context, rows []*v1alpha1.GPUAssignment) map[string]adminNamespaceInfo {
+	var names []string
+	for _, a := range rows {
+		if !slices.Contains(names, a.Namespace) {
+			names = append(names, a.Namespace)
+			if len(names) > namespaceGetMax {
+				break
+			}
 		}
-		if err := s.kube.List(ctx, &list, opts...); err != nil {
-			return nil, false, err
+	}
+	objs := map[string]*corev1.Namespace{}
+	if len(names) > namespaceGetMax {
+		var list corev1.NamespaceList
+		if err := s.kube.List(ctx, &list); err != nil {
+			s.log.Warn("listing the namespaces failed", "error", err)
 		}
 		for i := range list.Items {
-			e := &list.Items[i]
-			if e.InvolvedObject.Kind != kindGPUAssignment || !strings.HasPrefix(e.InvolvedObject.APIVersion, v1alpha1.GroupVersion.Group+"/") {
-				continue
-			}
-			when := e.LastTimestamp.Time
-			if when.IsZero() {
-				when = e.EventTime.Time
-			}
-			if when.IsZero() {
-				when = e.CreationTimestamp.Time
-			}
-			source := e.ReportingController
-			if source == "" {
-				source = e.Source.Component
-			}
-			out = append(out, eventView{
-				Type: e.Type, Reason: e.Reason, Message: truncateMessage(e.Message),
-				Namespace: e.InvolvedObject.Namespace, Name: e.InvolvedObject.Name,
-				When: when.UTC().Format("2006-01-02 15:04:05 UTC"), Count: max(e.Count, 1), when: when,
-				Source: source, Unverified: source != eventComponent && source != controller.ControllerName,
-			})
+			objs[list.Items[i].Name] = &list.Items[i]
 		}
-		cont = list.Continue
-		if cont == "" {
-			break
+	} else {
+		for _, n := range names {
+			var obj corev1.Namespace
+			if err := s.kube.Get(ctx, client.ObjectKey{Name: n}, &obj); err == nil {
+				objs[n] = &obj
+			}
 		}
-		if page+1 >= eventMaxPages {
-			capped = true
-			break
+	}
+	params := s.policyParams(ctx)
+	infos := map[string]adminNamespaceInfo{}
+	for _, a := range rows {
+		if _, ok := infos[a.Namespace]; ok {
+			continue
 		}
+		obj := objs[a.Namespace]
+		infos[a.Namespace] = adminNamespaceInfo{
+			optedIn: obj != nil && obj.Labels[s.cfg.OptInLabel] == OptInValue,
+			maxD:    s.maxDurationOf(obj, params),
+		}
+	}
+	return infos
+}
+
+// historyCache holds the last history read, shared by the administrators'
+// requests (each passes its own fresh admin check first): a burst of loads
+// of /admin costs one list call, and a cold cache is filled by one request
+// at a time.
+type historyCache struct {
+	mu     sync.Mutex
+	at     time.Time
+	valid  bool
+	events []eventView
+	capped bool
+}
+
+// dropHistory forgets the cached history, after the portal recorded an
+// event, so the next page shows it.
+func (s *Server) dropHistory() {
+	s.history.mu.Lock()
+	s.history.valid = false
+	s.history.mu.Unlock()
+}
+
+// assignmentEvents returns the last historySize events of GPUAssignments in
+// every namespace, newest first, and whether more were left unread: one list
+// call of at most eventPageSize events, reused for historyCacheTTL. A failed
+// read is not cached.
+func (s *Server) assignmentEvents(ctx context.Context) ([]eventView, bool, error) {
+	c := &s.history
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if now := s.now(); c.valid && !now.Before(c.at) && now.Sub(c.at) < historyCacheTTL {
+		return c.events, c.capped, nil
+	}
+	var list corev1.EventList
+	if err := s.kube.List(ctx, &list, client.MatchingFields{"involvedObject.kind": kindGPUAssignment}, client.Limit(eventPageSize)); err != nil {
+		return nil, false, err
+	}
+	out := make([]eventView, 0, min(len(list.Items), eventPageSize))
+	for i := range list.Items {
+		e := &list.Items[i]
+		if e.InvolvedObject.Kind != kindGPUAssignment || !strings.HasPrefix(e.InvolvedObject.APIVersion, v1alpha1.GroupVersion.Group+"/") {
+			continue
+		}
+		when := e.LastTimestamp.Time
+		if when.IsZero() {
+			when = e.EventTime.Time
+		}
+		if when.IsZero() {
+			when = e.CreationTimestamp.Time
+		}
+		source := e.ReportingController
+		if source == "" {
+			source = e.Source.Component
+		}
+		out = append(out, eventView{
+			Type: e.Type, Reason: e.Reason, Message: truncateMessage(e.Message),
+			Namespace: e.InvolvedObject.Namespace, Name: e.InvolvedObject.Name,
+			When: when.UTC().Format("2006-01-02 15:04:05 UTC"), Count: max(e.Count, 1), when: when,
+			Source: source, Unverified: source != eventComponent && source != controller.ControllerName,
+		})
 	}
 	slices.SortStableFunc(out, func(a, b eventView) int { return b.when.Compare(a.when) })
 	if len(out) > historySize {
-		out = out[:historySize]
+		out = slices.Clip(out[:historySize])
 	}
-	return out, capped, nil
+	c.at, c.valid, c.events, c.capped = s.now(), true, out, list.Continue != ""
+	return out, c.capped, nil
 }
 
 // adminAssignmentTarget reads the assignment an administrator's write names,

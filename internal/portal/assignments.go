@@ -186,9 +186,18 @@ func (s *Server) policyParams(ctx context.Context) map[string]string {
 // them). An unreadable namespace or maximum leaves --max-duration; admission
 // still refuses what is above the real limit, with its message.
 func (s *Server) maxDuration(ctx context.Context, ns string, params map[string]string) time.Duration {
-	limit := params[paramsMaxDuration]
 	var obj corev1.Namespace
-	if err := s.kube.Get(ctx, client.ObjectKey{Name: ns}, &obj); err == nil {
+	if err := s.kube.Get(ctx, client.ObjectKey{Name: ns}, &obj); err != nil {
+		return s.maxDurationOf(nil, params)
+	}
+	return s.maxDurationOf(&obj, params)
+}
+
+// maxDurationOf is maxDuration for the namespace obj already read (nil when
+// it cannot be read).
+func (s *Server) maxDurationOf(obj *corev1.Namespace, params map[string]string) time.Duration {
+	limit := params[paramsMaxDuration]
+	if obj != nil {
 		if v, ok := obj.Annotations[AnnotationMaxDuration]; ok {
 			limit = v
 		}

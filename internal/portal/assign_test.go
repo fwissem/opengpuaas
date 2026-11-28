@@ -60,6 +60,8 @@ type fakeKube struct {
 	quotaPatches  []string
 	quotasDeleted []client.DeleteOptions
 	listOpts      []*client.ListOptions
+	// gets counts the Get calls, of any kind.
+	gets int
 	// The quota fence probe (admin_fence.go): fenceAdmits makes the dry run
 	// pass, fenceErr makes it fail; fenceProbes counts them.
 	fenceAdmits bool
@@ -135,6 +137,7 @@ func (k *fakeKube) put(a *v1alpha1.GPUAssignment) {
 func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	k.gets++
 	switch o := obj.(type) {
 	case *corev1.Namespace:
 		n, ok := k.namespaces[key.Name]

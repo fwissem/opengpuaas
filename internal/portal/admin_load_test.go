@@ -1,0 +1,214 @@
+package portal
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// Bounds of the Admin view's assignments page on the fakes: the handler's
+// time and the body's size, whatever the number of assignments and events.
+const (
+	adminPageTimeBound = time.Second
+	adminPageSizeBound = 512 << 10
+)
+
+// eventLists counts the history's list calls the fake saw.
+func (k *fakeKube) eventLists() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	n := 0
+	for _, o := range k.listOpts {
+		if o.FieldSelector != nil && o.FieldSelector.String() == "involvedObject.kind=GPUAssignment" {
+			n++
+		}
+	}
+	return n
+}
+
+// apiCalls returns the fake's list and get calls so far.
+func (k *fakeKube) apiCalls() (lists, gets int) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return len(k.listOpts), k.gets
+}
+
+func TestAdminPageLoadBounded(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		namespaces, perNS   int
+		events              int
+		wantRows, wantTotal int
+	}{
+		{name: "no assignments"},
+		{name: "many", namespaces: 100, perNS: 20, events: 5000, wantRows: adminTableCap, wantTotal: 2000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newAdminServer(t)
+			now := s.clk.Now()
+			s.kube.mu.Lock()
+			for i := range tc.namespaces {
+				ns := fmt.Sprintf("load-%03d", i)
+				s.kube.namespaces[ns] = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: map[string]string{DefaultOptInLabel: "true"}}}
+			}
+			for i := range tc.events {
+				s.kube.events = append(s.kube.events, assignmentEvent(fmt.Sprintf("load-%03d", i%max(tc.namespaces, 1)), fmt.Sprintf("gpu-%02d", i%20),
+					fmt.Sprintf("Reason%04d", i), strings.Repeat("m", 200), now.Add(-time.Duration(i)*time.Second)))
+			}
+			s.kube.mu.Unlock()
+			for i := range tc.namespaces {
+				for j := range tc.perNS {
+					s.kube.put(reservedAssignment(fmt.Sprintf("load-%03d", i), fmt.Sprintf("gpu-%02d", j), now.Add(-time.Hour), now.Add(5*time.Hour)))
+				}
+			}
+
+			lists0, gets0 := s.kube.apiCalls()
+			start := time.Now()
+			rec := s.do("GET", "/admin", "root")
+			took := time.Since(start)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET /admin: %d %s", rec.Code, rec.Body.String())
+			}
+			body := rec.Body.String()
+			t.Logf("%s: %d bytes in %v", tc.name, len(body), took)
+			if took > adminPageTimeBound {
+				t.Errorf("GET /admin took %v, above %v", took, adminPageTimeBound)
+			}
+			if len(body) > adminPageSizeBound {
+				t.Errorf("GET /admin is %d bytes, above %d", len(body), adminPageSizeBound)
+			}
+			if !strings.HasSuffix(strings.TrimSpace(body), "</html>") {
+				t.Error("the page is not complete")
+			}
+			// The API calls do not grow with the rows: the assignments, the
+			// namespaces (one list), the policy parameters, the history (one
+			// list); the CSRF and admin checks are not kube calls.
+			lists1, gets1 := s.kube.apiCalls()
+			if lists, gets := lists1-lists0, gets1-gets0; lists > 3 || gets > namespaceGetMax+1 {
+				t.Errorf("GET /admin made %d lists and %d gets", lists, gets)
+			}
+			if rows := strings.Count(body, `<th scope="row">`); rows != tc.wantRows {
+				t.Errorf("table rows %d, want %d", rows, tc.wantRows)
+			}
+			wantShowing := fmt.Sprintf("Showing %d of %d", tc.wantRows, tc.wantTotal)
+			if !strings.Contains(body, wantShowing) {
+				t.Errorf("the page lacks %q", wantShowing)
+			}
+			capped := strings.Contains(body, fmt.Sprintf("The table shows the first %d assignments", adminTableCap))
+			if capped != (tc.wantTotal > adminTableCap) {
+				t.Errorf("table cap notice shown=%v, want %v", capped, tc.wantTotal > adminTableCap)
+			}
+			if tc.events == 0 {
+				if !strings.Contains(body, "No event (events are kept") || !strings.Contains(body, "No assignment.") {
+					t.Error("the empty page lacks its empty rows")
+				}
+			} else {
+				if n := strings.Count(body, "<td>load-"); n != historySize {
+					t.Errorf("history rows %d, want %d", n, historySize)
+				}
+				if !strings.Contains(body, "There are more events than the portal reads at once (500)") {
+					t.Error("a capped history is not reported")
+				}
+				// The rows of the history are the newest of the page read.
+				if !strings.Contains(body, ">Reason0000<") || strings.Contains(body, ">Reason0050<") {
+					t.Error("the history is not the newest events")
+				}
+			}
+			if n := s.kube.eventLists(); n != 1 {
+				t.Errorf("the history took %d list calls, want 1", n)
+			}
+			for _, o := range s.kube.listOpts {
+				if o.FieldSelector != nil && (o.Limit != eventPageSize || o.Continue != "") {
+					t.Errorf("events listed with limit %d continue %q, want one page of %d", o.Limit, o.Continue, eventPageSize)
+				}
+			}
+		})
+	}
+}
+
+func TestAdminPageFiltersPastTheCap(t *testing.T) {
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	for i := range adminTableCap + 10 {
+		s.kube.put(reservedAssignment("team-a", fmt.Sprintf("gpu-%03d", i), now.Add(-time.Hour), now.Add(5*time.Hour)))
+	}
+	s.kube.put(reservedAssignment("team-c", "last", now.Add(-time.Hour), now.Add(5*time.Hour)))
+	body := s.do("GET", "/admin", "root").Body.String()
+	if !strings.Contains(body, fmt.Sprintf("Showing %d of %d", adminTableCap, adminTableCap+11)) || strings.Contains(body, "team-c/last") {
+		t.Errorf("capped table:\n%s", body)
+	}
+	// A filter reaches the rows the cap left out, and says what it counts.
+	body = s.do("GET", "/admin?namespace=team-c", "root").Body.String()
+	if !strings.Contains(body, `<th scope="row">team-c/last</th>`) ||
+		!strings.Contains(body, fmt.Sprintf("Showing 1 of 1 matching the filters (%d in all)", adminTableCap+11)) ||
+		strings.Contains(body, "The table shows the first") {
+		t.Errorf("filtered table:\n%s", body)
+	}
+}
+
+func TestAdminHistoryCached(t *testing.T) {
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	s.kube.events = append(s.kube.events, assignmentEvent("team-a", "x", "First", "m", now))
+	if !strings.Contains(s.do("GET", "/admin", "root").Body.String(), ">First<") {
+		t.Fatal("the history lacks the event")
+	}
+	s.kube.mu.Lock()
+	s.kube.events = append(s.kube.events, assignmentEvent("team-a", "x", "Second", "m", now.Add(time.Second)))
+	s.kube.mu.Unlock()
+	// Within the cache's life: no new list call, the same history.
+	s.clk.Advance(historyCacheTTL - time.Second)
+	if body := s.do("GET", "/admin", "root").Body.String(); strings.Contains(body, ">Second<") || s.kube.eventLists() != 1 {
+		t.Errorf("the history was read again within %v (%d lists)", historyCacheTTL, s.kube.eventLists())
+	}
+	// A non-administrator gets 404 and nothing of the cached history.
+	rec := s.do("GET", "/admin", "alice")
+	if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "First") {
+		t.Errorf("GET /admin as alice: %d\n%s", rec.Code, rec.Body.String())
+	}
+	// Aged out: read again.
+	s.clk.Advance(time.Second)
+	if body := s.do("GET", "/admin", "root").Body.String(); !strings.Contains(body, ">Second<") || s.kube.eventLists() != 2 {
+		t.Errorf("the history was not read again after %v (%d lists)", historyCacheTTL, s.kube.eventLists())
+	}
+	// An event the portal records drops the cache at once.
+	if err := s.srv.recordEvent(context.Background(), &corev1.ObjectReference{Kind: kindGPUAssignment, Namespace: "team-a", Name: "x"}, "R", "m"); err != nil {
+		t.Fatal(err)
+	}
+	s.do("GET", "/admin", "root")
+	if n := s.kube.eventLists(); n != 3 {
+		t.Errorf("after an event the portal recorded, %d lists, want 3", n)
+	}
+}
+
+func TestFavicon(t *testing.T) {
+	s := newTestServer(t)
+	for _, method := range []string{"GET", "HEAD"} {
+		rec := s.do(method, "/favicon.ico", "")
+		if rec.Code != http.StatusNoContent || rec.Body.Len() != 0 || rec.Header().Get("Cache-Control") != faviconMaxAge {
+			t.Errorf("%s /favicon.ico: %d %q %q", method, rec.Code, rec.Header().Get("Cache-Control"), rec.Body.String())
+		}
+		if rec.Header().Get("Content-Security-Policy") == "" {
+			t.Errorf("%s /favicon.ico lacks the security headers", method)
+		}
+	}
+	if rec := s.do("POST", "/favicon.ico", ""); rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST /favicon.ico: %d", rec.Code)
+	}
+	rec := s.do("GET", "/static/favicon.svg", "")
+	if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Type"), "image/svg+xml") || rec.Body.Len() > 1024 {
+		t.Errorf("GET /static/favicon.svg: %d %q %d bytes", rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len())
+	}
+	if body := s.do("GET", "/inventory", "alice").Body.String(); !strings.Contains(body, `<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">`) {
+		t.Error("the pages do not name their icon")
+	}
+	if got := s.srv.routeName("/favicon.ico"); got != routeFavicon {
+		t.Errorf("route label %q", got)
+	}
+}
