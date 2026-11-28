@@ -3,7 +3,8 @@
 # specific to OpenShift's cluster monitoring and is kept in this directory
 # on purpose: the platform Prometheus prometheus-k8s in openshift-monitoring
 # is the scraper, it reads ServiceMonitors in namespaces labelled
-# openshift.io/cluster-monitoring=true (controller/namespace.yaml), and its
+# openshift.io/cluster-monitoring=true (controller/namespace.yaml) and finds
+# their targets with the Role in prometheus-rbac.yaml, and its
 # pods are the only peers the NetworkPolicies here admit. A site that
 # scrapes with another stack (user workload monitoring, an external
 # Prometheus) replaces this directory in its overlay: the Services, the
@@ -19,5 +20,6 @@ labels:
     includeSelectors: false
 resources:
   - metrics-reader.yaml
+  - prometheus-rbac.yaml
   - servicemonitors.yaml
   - networkpolicy.yaml

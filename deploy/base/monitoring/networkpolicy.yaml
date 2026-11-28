@@ -1,9 +1,10 @@
 # Ingress to the metrics ports from the platform Prometheus pods only (pods
-# labelled app.kubernetes.io/name=prometheus in the namespace
-# openshift-monitoring; the namespace and pod selectors are one peer, so
-# both must match). The namespace's default deny (deploy/base/network)
-# refuses everything else. The portal's user listener (8443) is not listed:
-# it stays reachable from the proxy alone (portal/networkpolicy.yaml).
+# labelled app.kubernetes.io/name=prometheus and app.kubernetes.io/instance=k8s,
+# the prometheus-k8s pods, in the namespace openshift-monitoring; the
+# namespace and pod selectors are one peer, so all must match). The
+# namespace's default deny (deploy/base/network) refuses everything else.
+# The portal's user listener (8443) is not listed: it stays reachable from
+# the proxy alone (portal/networkpolicy.yaml).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -25,6 +26,7 @@ spec:
           podSelector:
             matchLabels:
               app.kubernetes.io/name: prometheus
+              app.kubernetes.io/instance: k8s
       ports:
         - port: 8443
           protocol: TCP
@@ -50,6 +52,7 @@ spec:
           podSelector:
             matchLabels:
               app.kubernetes.io/name: prometheus
+              app.kubernetes.io/instance: k8s
       ports:
         - port: 8444
           protocol: TCP

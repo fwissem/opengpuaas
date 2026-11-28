@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"io"
 	"reflect"
@@ -226,6 +228,40 @@ func TestDocsURLFlag(t *testing.T) {
 		cfg := parse(t, "--docs-url", bad)
 		if cfg.Validate() == nil {
 			t.Errorf("--docs-url %q accepted", bad)
+		}
+	}
+}
+
+func TestWatchCertificate(t *testing.T) {
+	failed := errors.New("inotify: too many watches")
+	live := context.Background()
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tc := range []struct {
+		name     string
+		ctx      context.Context
+		startErr error
+		wantErr  bool
+	}{
+		// The watcher stops while the portal runs: the portal must exit.
+		{"fails while running", live, failed, true},
+		// The portal is stopping: the watcher's error is not a failure.
+		{"fails on shutdown", cancelled, failed, false},
+		{"stops cleanly", cancelled, nil, false},
+	} {
+		errs := make(chan error, 1)
+		watchCertificate(tc.ctx, "metrics TLS", func(context.Context) error { return tc.startErr }, errs)
+		select {
+		case err := <-errs:
+			if !tc.wantErr {
+				t.Errorf("%s: reported %v", tc.name, err)
+			} else if !errors.Is(err, failed) || !strings.Contains(err.Error(), "metrics TLS certificate") {
+				t.Errorf("%s: error %v", tc.name, err)
+			}
+		default:
+			if tc.wantErr {
+				t.Errorf("%s: failure not reported", tc.name)
+			}
 		}
 	}
 }

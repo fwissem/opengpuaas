@@ -125,4 +125,22 @@ func TestSecureMetricsListener(t *testing.T) {
 			t.Errorf("plain HTTP: status %d, body %q; want 400 without metrics", res.StatusCode, b)
 		}
 	}
+
+	// Only HTTP/1.1 is offered: a client asking for HTTP/2 alone gets no
+	// protocol, one offering both gets HTTP/1.1.
+	for _, offer := range [][]string{{"h2"}, {"h2", "http/1.1"}} {
+		conn, err := tls.Dial("tcp", addr, &tls.Config{RootCAs: pool, NextProtos: offer, MinVersion: tls.VersionTLS12})
+		if err != nil {
+			continue
+		}
+		if p := conn.ConnectionState().NegotiatedProtocol; p == "h2" || (len(offer) == 2 && p != "http/1.1") {
+			t.Errorf("offering %v: negotiated %q, want HTTP/1.1 only", offer, p)
+		}
+		_ = conn.Close()
+	}
+	// TLS 1.1 is refused.
+	if conn, err := tls.Dial("tcp", addr, &tls.Config{RootCAs: pool, MaxVersion: tls.VersionTLS11}); err == nil { //nolint:gosec // the test checks the refusal
+		_ = conn.Close()
+		t.Error("the metrics port accepted TLS 1.1")
+	}
 }

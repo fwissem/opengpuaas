@@ -204,23 +204,19 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 		}
 		listeners = append(listeners, l)
 	}
+	// A certificate watcher that stops would leave its listener on the
+	// loaded certificate until it expires; the portal exits instead, and the
+	// restart loads the current one.
+	watchErrs := make(chan error, 2)
 	if cfg.TLSCertFile != "" {
 		// The first listener is the user listener.
 		listeners[0] = portal.TLSListener(listeners[0], portal.TLSConfig(certs.GetCertificate))
-		go func() {
-			if err := certs.Start(ctx); err != nil {
-				logger.Error("watching the TLS certificate failed; the loaded certificate stays in use", "error", err)
-			}
-		}()
+		go watchCertificate(ctx, "TLS", certs.Start, watchErrs)
 	}
 	if metricsCerts != nil {
 		// The third listener is the metrics listener.
 		listeners[2] = portal.TLSListener(listeners[2], portal.TLSConfig(metricsCerts.GetCertificate))
-		go func() {
-			if err := metricsCerts.Start(ctx); err != nil {
-				logger.Error("watching the metrics TLS certificate failed; the loaded certificate stays in use", "error", err)
-			}
-		}()
+		go watchCertificate(ctx, "metrics TLS", metricsCerts.Start, watchErrs)
 	}
 
 	logger.Info("starting portal", "version", version.String(),
@@ -242,6 +238,9 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 		if !errors.Is(err, http.ErrServerClosed) {
 			serveErr = fmt.Errorf("serve: %w", err)
 		}
+	case err := <-watchErrs:
+		logger.Error("a certificate watcher failed; exiting so that the restart reloads the certificate", "error", err)
+		serveErr = err
 	case <-ctx.Done():
 	}
 
@@ -255,6 +254,15 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 		}
 	}
 	return errors.Join(append([]error{serveErr}, errs...)...)
+}
+
+// watchCertificate runs start (a certwatcher's Start) until ctx ends. If it
+// fails while ctx is still live, the certificate would no longer be
+// reloaded: the error goes to errs, and run shuts the portal down.
+func watchCertificate(ctx context.Context, name string, start func(context.Context) error, errs chan<- error) {
+	if err := start(ctx); err != nil && ctx.Err() == nil {
+		errs <- fmt.Errorf("watching the %s certificate: %w", name, err)
+	}
 }
 
 // serviceAccountNamespace is where Kubernetes mounts the pod's namespace.

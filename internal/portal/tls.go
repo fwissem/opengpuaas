@@ -5,10 +5,11 @@ import (
 	"net"
 )
 
-// TLSConfig returns the user listener's TLS configuration: TLS 1.2 or
-// later, HTTP/1.1, and the certificate getCertificate returns for each
-// handshake (a certwatcher's GetCertificate, so a renewed service-serving
-// certificate is used without a restart).
+// TLSConfig returns the TLS configuration of the user listener and of the
+// metrics listener: TLS 1.2 or later, HTTP/1.1 only, and the certificate
+// getCertificate returns for each handshake (a certwatcher's
+// GetCertificate, so a renewed service-serving certificate is used without
+// a restart).
 func TLSConfig(getCertificate func(*tls.ClientHelloInfo) (*tls.Certificate, error)) *tls.Config {
 	return &tls.Config{
 		MinVersion:     tls.VersionTLS12,

@@ -276,7 +276,7 @@ func TestMetricsNetworkPolicies(t *testing.T) {
 	}
 	wantPeer := networkingv1.NetworkPolicyPeer{
 		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": monitoringNamespace}},
-		PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": "prometheus"}},
+		PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": "prometheus", "app.kubernetes.io/instance": "k8s"}},
 	}
 	for _, mt := range metricsTargets {
 		np, ok := policies[mt.policy]
@@ -296,7 +296,7 @@ func TestMetricsNetworkPolicies(t *testing.T) {
 		}
 		r := np.Spec.Ingress[0]
 		if len(r.From) != 1 || !reflect.DeepEqual(r.From[0], wantPeer) {
-			t.Errorf("%s peers %+v, want only pods app.kubernetes.io/name=prometheus in the namespace %s (one peer)", mt.policy, r.From, monitoringNamespace)
+			t.Errorf("%s peers %+v, want only pods app.kubernetes.io/name=prometheus,app.kubernetes.io/instance=k8s (prometheus-k8s) in the namespace %s (one peer)", mt.policy, r.From, monitoringNamespace)
 		}
 		if len(r.Ports) != 1 || r.Ports[0].Port == nil || r.Ports[0].Port.IntValue() != int(mt.port) || r.Ports[0].EndPort != nil ||
 			r.Ports[0].Protocol == nil || *r.Ports[0].Protocol != corev1.ProtocolTCP {
@@ -393,6 +393,40 @@ func TestMetricsReaderRole(t *testing.T) {
 	}
 }
 
+// TestPrometheusDiscoveryRole checks the Role the platform Prometheus finds
+// its targets with in the namespace: exactly get, list and watch on
+// Services, Endpoints, Pods and EndpointSlices, bound to its ServiceAccount
+// only (Red Hat's pattern for a namespace labelled
+// openshift.io/cluster-monitoring=true).
+func TestPrometheusDiscoveryRole(t *testing.T) {
+	docs := manifestDocs(t, "monitoring/prometheus-rbac.yaml")
+	if len(docs) != 2 {
+		t.Fatalf("monitoring/prometheus-rbac.yaml holds %d objects, want 2", len(docs))
+	}
+	var role rbacv1.Role
+	if err := yaml.UnmarshalStrict(docs[0], &role); err != nil {
+		t.Fatal(err)
+	}
+	var binding rbacv1.RoleBinding
+	if err := yaml.UnmarshalStrict(docs[1], &binding); err != nil {
+		t.Fatal(err)
+	}
+	read := []string{"get", "list", "watch"}
+	wantRules := []rbacv1.PolicyRule{
+		{APIGroups: []string{""}, Resources: []string{"services", "endpoints", "pods"}, Verbs: read},
+		{APIGroups: []string{"discovery.k8s.io"}, Resources: []string{"endpointslices"}, Verbs: read},
+	}
+	// No namespace in the file: the kustomization sets the project's.
+	if role.Kind != "Role" || role.Name != prometheusSA || role.Namespace != "" || !reflect.DeepEqual(role.Rules, wantRules) {
+		t.Errorf("Role %s (namespace %q) rules %+v, want exactly %+v", role.Name, role.Namespace, role.Rules, wantRules)
+	}
+	if binding.Kind != "RoleBinding" || binding.Name != prometheusSA || binding.Namespace != "" ||
+		binding.RoleRef != (rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "Role", Name: prometheusSA}) ||
+		!reflect.DeepEqual(binding.Subjects, []rbacv1.Subject{{Kind: "ServiceAccount", Name: prometheusSA, Namespace: monitoringNamespace}}) {
+		t.Errorf("RoleBinding %+v, want Role %s bound to ServiceAccount %s/%s only", binding, prometheusSA, monitoringNamespace, prometheusSA)
+	}
+}
+
 // TestMonitoringWiring checks that deploy/base lists the monitoring
 // directory and that the namespace carries the label the platform
 // Prometheus selects ServiceMonitors by.
@@ -408,7 +442,7 @@ func TestMonitoringWiring(t *testing.T) {
 		Resources []string `json:"resources"`
 	}
 	decodeKustomization(t, "monitoring/kustomization.yaml", &mon)
-	if want := []string{"metrics-reader.yaml", "servicemonitors.yaml", "networkpolicy.yaml"}; !slices.Equal(mon.Resources, want) {
+	if want := []string{"metrics-reader.yaml", "prometheus-rbac.yaml", "servicemonitors.yaml", "networkpolicy.yaml"}; !slices.Equal(mon.Resources, want) {
 		t.Errorf("monitoring resources %v, want %v", mon.Resources, want)
 	}
 	var portalK struct {
