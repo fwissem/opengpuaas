@@ -6,8 +6,9 @@
 #   --yes    do not ask for confirmation
 #   --force  continue although GPUAssignment objects still exist
 #
-# Removes only objects named in the rendered overlay. The two Secrets
-# created by install.sh live in the namespace and go with it.
+# Removes only objects named in the rendered overlay. The two Secrets and
+# the ConfigMap dra-gpu-portal-portal-config (the public URL) created by
+# install.sh live in the namespace and go with it.
 #
 # GPUAssignments belong to users. Deleting the CRD would delete them, and
 # the controller must release their claims first, so the script stops while

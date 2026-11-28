@@ -757,6 +757,7 @@ func TestAdminNavigation(t *testing.T) {
 func newFormRequest(path string, form url.Values) *http.Request {
 	r := httptest.NewRequest("POST", path, strings.NewReader(form.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", testPublicURL)
 	return r
 }
 

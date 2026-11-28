@@ -33,6 +33,16 @@ images:
 #   patch="$(umask 077; mktemp)"
 #   printf '{"secret":"%s","redirectURIs":["https://%s/oauth/callback"]}' "$secret" "$host" > "$patch"
 #   oc patch oauthclient dra-gpu-portal --type=merge --patch-file="$patch"; rm -f "$patch"
+# The portal's public URL is not part of any overlay either: the portal
+# accepts a write only from the origin of its Route, read from the ConfigMap
+# dra-gpu-portal-portal-config (key publicURL, https://<route host>, no
+# path), which scripts/install.sh writes. Keep it out of the overlay, so that
+# applying the overlay again never overwrites it. Without it the portal
+# serves its pages but refuses every write (503). To set it by hand, with
+# the host read above, then restart the portal, which reads it at start:
+#   oc -n dra-gpu-portal create configmap dra-gpu-portal-portal-config \
+#     --from-literal=publicURL="https://$host" --dry-run=client -o yaml | oc -n dra-gpu-portal apply -f -
+#   oc -n dra-gpu-portal rollout restart deployment/dra-gpu-portal-portal
 # Example: give the portal's Route a fixed host instead of the generated one.
 # patches:
 #   - target:
@@ -42,6 +52,7 @@ images:
 #       - op: add
 #         path: /spec/host
 #         value: gpu-portal.apps.example.com
+# (and set the public URL to https://gpu-portal.apps.example.com, as above)
 # Example: change the GPU pools the controller offers (DeviceClass names, one
 # per card model), turn card packing off, let requests of a pool be placed
 # concurrently and turn the position preference on. The index 3 is the

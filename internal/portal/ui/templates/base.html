@@ -21,6 +21,7 @@
   </div>
 </header>
 <main class="page">
+{{if .WritesDisabled}}<div class="alert alert-danger" role="alert">{{.WritesDisabled}}</div>{{end}}
 {{block "content" .}}{{end}}
 </main>
 </body>

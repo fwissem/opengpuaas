@@ -125,6 +125,13 @@ type Config struct {
 	// (CheckQuotaFence) makes its dry run. Empty: unknown, and the Admin
 	// view's quota writes stay disabled.
 	Namespace string
+	// PublicURL is the portal's external URL, the Route's
+	// (https://host[:port]), from --public-url or else the environment
+	// variable PublicURLEnv. A state-changing request is accepted only from
+	// its origin (fromPublicOrigin). Missing or invalid (ParsePublicURL), it
+	// does not stop the portal: writes answer 503 and pages say why, reads
+	// keep working.
+	PublicURL string
 }
 
 // DefaultConfig returns the configuration with every default.

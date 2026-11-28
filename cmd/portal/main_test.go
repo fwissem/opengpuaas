@@ -160,3 +160,38 @@ func TestNamespaceFlag(t *testing.T) {
 		t.Fatalf("a bad --namespace accepted: %v", err)
 	}
 }
+
+func TestPublicURLFlagAndEnv(t *testing.T) {
+	env := func(v string) func(string) string {
+		return func(name string) string {
+			if name != portal.PublicURLEnv {
+				t.Errorf("read the environment variable %s, want %s", name, portal.PublicURLEnv)
+			}
+			return v
+		}
+	}
+	if cfg := parse(t); cfg.PublicURL != "" {
+		t.Errorf("--public-url default %q, want empty", cfg.PublicURL)
+	}
+	flagValue := parse(t, "--public-url", "https://portal.apps.example.com").PublicURL
+	for _, tt := range []struct{ flag, env, want string }{
+		{flagValue, "https://other.apps.example.com", "https://portal.apps.example.com"},
+		{"", "https://other.apps.example.com", "https://other.apps.example.com"},
+		{"  ", " https://other.apps.example.com\n", "https://other.apps.example.com"},
+		{"https://portal.apps.example.com", "", "https://portal.apps.example.com"},
+		{"", "", ""},
+	} {
+		if got := publicURL(tt.flag, env(tt.env)); got != tt.want {
+			t.Errorf("publicURL(%q, env %q) = %q, want %q", tt.flag, tt.env, got, tt.want)
+		}
+	}
+	// An invalid value does not make the configuration invalid: the portal
+	// starts with writes disabled.
+	cfg := parse(t, "--public-url", "http://portal.apps.example.com")
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("an invalid public URL stops the portal: %v", err)
+	}
+	if _, err := portal.ParsePublicURL(cfg.PublicURL); err == nil {
+		t.Error("http public URL accepted")
+	}
+}

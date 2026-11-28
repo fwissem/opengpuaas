@@ -7,8 +7,8 @@
 #   --print      print the plain oc commands each step runs and run nothing
 #                that changes the cluster (the overlay is still rendered
 #                locally to read the namespace)
-#   route host   use this host for the OAuth redirect instead of waiting
-#                for the Route's host
+#   route host   use this host for the OAuth redirect and the public URL
+#                instead of waiting for the Route's host
 #
 # Run scripts/preflight.sh first. Needs only oc, logged in as a cluster
 # administrator (the install creates cluster-scoped objects).
@@ -17,9 +17,11 @@
 #   1. oc apply -k <overlay>
 #   2. create the two Secrets (session key, OAuth client secret) if missing
 #   3. point the OAuthClient at the Route and give it the client secret
-#   4. make sure the service CA issued the two serving certificates
-#   5. wait for the three Deployments
-#   6. print the portal URL and the administrator's next steps
+#   4. write the portal's public URL (https://<route host>) into the
+#      ConfigMap dra-gpu-portal-portal-config and restart the portal
+#   5. make sure the service CA issued the two serving certificates
+#   6. wait for the three Deployments
+#   7. print the portal URL and the administrator's next steps
 #
 # Secrets are generated here, passed to oc through a pipe or a private file
 # (mode 0600, removed on exit) and never printed or put on a command line.
@@ -62,6 +64,7 @@ fi
 
 session_secret_name=dra-gpu-portal-portal-session
 client_secret_name=dra-gpu-portal-portal-oauth-client
+config_name=dra-gpu-portal-portal-config
 patchfile=""
 cleanup() { [ -n "$patchfile" ] && rm -f "$patchfile"; }
 trap cleanup EXIT
@@ -143,7 +146,22 @@ if [ "$print_only" -eq 0 ]; then
 fi
 
 # ---------------------------------------------------------------- step 4
-step "4. Serving certificates"
+step "4. Tell the portal its public URL"
+# The portal accepts a write only from the origin of its Route; it never
+# takes that origin from the request. The ConfigMap is not part of the
+# overlay, so applying the overlay again keeps this value. The portal reads
+# it at start, hence the restart (step 6 waits for it).
+public_url="https://$host"
+show "oc -n $ns create configmap $config_name --from-literal=publicURL=$public_url --dry-run=client -o yaml | oc -n $ns apply -f -"
+if [ "$print_only" -eq 0 ]; then
+  oc -n "$ns" create configmap "$config_name" --from-literal=publicURL="$public_url" --dry-run=client -o yaml |
+    oc -n "$ns" apply -f - || { echo "could not write the ConfigMap $config_name" >&2; exit 1; }
+fi
+run oc -n "$ns" rollout restart deployment/dra-gpu-portal-portal ||
+  { echo "could not restart the portal" >&2; exit 1; }
+
+# ---------------------------------------------------------------- step 5
+step "5. Serving certificates"
 # The service CA writes each Secret from the annotation on its Service. It is
 # never deleted here. If a Secret with that name is owned by another Service,
 # the service CA records an error annotation on the Service and gives up
@@ -188,8 +206,8 @@ if [ "$print_only" -eq 0 ] && ! wait_certs; then
   wait_certs || echo "still missing:$missing (the rollout below may time out)" >&2
 fi
 
-# ---------------------------------------------------------------- step 5
-step "5. Wait for the Deployments"
+# ---------------------------------------------------------------- step 6
+step "6. Wait for the Deployments"
 failed=0
 for d in dra-gpu-portal-controller dra-gpu-portal-portal dra-gpu-portal-proxy; do
   if ! run oc -n "$ns" rollout status "deployment/$d" --timeout=180s; then
@@ -203,8 +221,8 @@ for d in dra-gpu-portal-controller dra-gpu-portal-portal dra-gpu-portal-proxy; d
 done
 [ "$failed" -eq 0 ] || { echo "install finished with failed Deployments" >&2; exit 1; }
 
-# ---------------------------------------------------------------- step 6
-step "6. Done"
+# ---------------------------------------------------------------- step 7
+step "7. Done"
 echo "Portal URL: https://$host/"
 cat <<EON
 

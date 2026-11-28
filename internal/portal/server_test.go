@@ -81,7 +81,7 @@ func checkSecurityHeaders(t *testing.T, h http.Header) {
 	want := map[string]string{
 		"Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; form-action 'self'",
 		"X-Content-Type-Options":  "nosniff",
-		"Referrer-Policy":         "no-referrer",
+		"Referrer-Policy":         "same-origin",
 		"Cache-Control":           "no-store",
 	}
 	for k, v := range want {

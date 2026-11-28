@@ -45,6 +45,9 @@ type pageData struct {
 	AdminQ       *adminQuotasPage
 	AdminF       *adminFragmentationPage
 	AdminP       *adminPoolsPage
+	// WritesDisabled, set by renderStatus, is the banner shown while the
+	// public URL is not configured.
+	WritesDisabled string
 }
 
 // parsePages parses the page templates, each with the base layout. The
@@ -72,6 +75,10 @@ func (s *Server) render(w http.ResponseWriter, name string, data pageData) {
 // renderStatus is render with the status code code.
 func (s *Server) renderStatus(w http.ResponseWriter, code int, name string, data pageData) {
 	data.CSRFField = auth.CSRFFieldName
+	// The banner, except on the page that already says it.
+	if s.publicOrigin == "" && (data.Message == nil || data.Message.Text != writesDisabledText) {
+		data.WritesDisabled = writesDisabledText
+	}
 	var buf bytes.Buffer
 	if err := s.pages[name].ExecuteTemplate(&buf, "base.html", data); err != nil {
 		s.log.Error("rendering a page failed", "page", name, "error", err)
