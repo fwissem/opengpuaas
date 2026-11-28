@@ -8,6 +8,7 @@ package placement
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -85,9 +86,12 @@ func RemainingRatio(c inventory.Card) float64 {
 		}
 		return float64(c.FreeDevices()) / float64(total)
 	}
+	// In sorted counter order: a float sum depends on the order of its terms,
+	// and two cards that tie must compare equal on every run.
 	var sum float64
 	n := 0
-	for name, total := range c.Capacity {
+	for _, name := range slices.Sorted(maps.Keys(c.Capacity)) {
+		total := c.Capacity[name]
 		t := total.AsApproximateFloat64()
 		if t <= 0 {
 			continue

@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -113,6 +114,27 @@ func ParsePools(s string) []string {
 	return pools
 }
 
+// attributeIdentifier is a DRA attribute name without its domain: a C
+// identifier of at most 32 characters.
+var attributeIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,31}$`)
+
+// validateAttributeName checks a device attribute name as DRA defines it:
+// an optional DNS subdomain and "/", then a C identifier of at most 32
+// characters.
+func validateAttributeName(name string) error {
+	ident := name
+	if domain, id, ok := strings.Cut(name, "/"); ok {
+		if bad := validation.IsDNS1123Subdomain(domain); len(bad) > 0 {
+			return fmt.Errorf("domain %q: %s", domain, strings.Join(bad, "; "))
+		}
+		ident = id
+	}
+	if !attributeIdentifier.MatchString(ident) {
+		return fmt.Errorf("%q is not a C identifier of at most 32 characters", ident)
+	}
+	return nil
+}
+
 // offersPool reports whether pool is one of the configured pools.
 func (c *Config) offersPool(pool string) bool {
 	return slices.Contains(c.Pools, pool)
@@ -141,6 +163,13 @@ func (c *Config) Validate() error {
 	}
 	if c.CardAttribute == "" {
 		c.CardAttribute = DefaultCardAttribute
+	}
+	// The card attribute is written into the claim's CEL selector, so it
+	// must be a valid attribute name, not an expression.
+	for flag, name := range map[string]string{"product attribute": c.ProductAttribute, "card attribute": c.CardAttribute} {
+		if err := validateAttributeName(name); err != nil {
+			errs = append(errs, fmt.Errorf("%s %q: %w", flag, name, err))
+		}
 	}
 	if c.AllocationPodImage == "" {
 		errs = append(errs, errors.New("allocation pod image must be set"))

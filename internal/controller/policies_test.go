@@ -341,6 +341,39 @@ func TestPolicyUserCannotWriteGPUClaims(t *testing.T) {
 			wantAllowed(t, fmt.Sprintf("%T update for another class in %s", obj, ns), alice.Update(ctx, obj))
 			wantAllowed(t, fmt.Sprintf("%T delete for another class in %s", obj, ns), alice.Delete(ctx, obj))
 		}
+
+		// A claim of two alternatives where only the second names a pool, as
+		// the controller's packed claims would look to a user: neither
+		// creating, editing nor turning a claim of another class into one
+		// is allowed.
+		twoAlt := func(name string) *resourcev1.ResourceClaim {
+			c := plainClaim(ns, name)
+			c.Spec.Devices.Requests[0].Exactly = nil
+			c.Spec.Devices.Requests[0].FirstAvailable = []resourcev1.DeviceSubRequest{
+				{Name: SubRequestPreferred, DeviceClassName: "other.example.com", AllocationMode: resourcev1.DeviceAllocationModeExactCount, Count: 1},
+				{Name: SubRequestAny, DeviceClassName: testDeviceClass, AllocationMode: resourcev1.DeviceAllocationModeExactCount, Count: 1},
+			}
+			return c
+		}
+		wantDenied(t, "two-alternative claim create in "+ns, alice.Create(ctx, twoAlt("two-alt")), denyMessage)
+		existing := twoAlt("two-alt-existing")
+		if err := k8sClient.Create(ctx, existing); err != nil {
+			t.Fatalf("create two-alternative claim: %v", err)
+		}
+		edited := existing.DeepCopy()
+		edited.Labels = map[string]string{"edited": "true"}
+		wantDenied(t, "two-alternative claim update in "+ns, alice.Update(ctx, edited), denyMessage)
+		// Claim specs are immutable, so a claim of another class cannot be
+		// turned into a GPU one; the API server refuses that first.
+		mine := otherClassClaim(ns, "becomes-gpu")
+		if err := alice.Create(ctx, mine); err != nil {
+			t.Fatalf("create claim of another class: %v", err)
+		}
+		turned := twoAlt("becomes-gpu")
+		turned.ResourceVersion = mine.ResourceVersion
+		if err := alice.Update(ctx, turned); err == nil {
+			t.Errorf("turning a claim of another class into a two-alternative GPU claim in %s: allowed, want denied", ns)
+		}
 	}
 }
 
@@ -1020,6 +1053,16 @@ func testPolicyControllerPackedClaim(t *testing.T, controller client.Client, on 
 			"must request one of the pools " + testDeviceClass + ", " + testPoolB + ", the same one in every alternative"},
 		{"alternatives on two pools", func(c *resourcev1.ResourceClaim) { alt(c)[1].DeviceClassName = testPoolB },
 			"the same one in every alternative"},
+		{"preferred on a class that is not a pool, any on a pool", func(c *resourcev1.ResourceClaim) { alt(c)[0].DeviceClassName = "other.example.com" },
+			"must request one of the pools " + testDeviceClass + ", " + testPoolB + ", the same one in every alternative"},
+		{"configuration", func(c *resourcev1.ResourceClaim) {
+			c.Spec.Devices.Config = []resourcev1.DeviceClaimConfiguration{{
+				Requests: []string{RequestName},
+				DeviceConfiguration: resourcev1.DeviceConfiguration{Opaque: &resourcev1.OpaqueDeviceConfiguration{
+					Driver: testDriver, Parameters: runtime.RawExtension{Raw: []byte(`{"mode":"exclusive"}`)},
+				}},
+			}}
+		}, "must have no configuration"},
 		{"second selector", func(c *resourcev1.ResourceClaim) {
 			alt(c)[0].Selectors = append(alt(c)[0].Selectors, resourcev1.DeviceSelector{CEL: &resourcev1.CELDeviceSelector{Expression: "true"}})
 		}, "exactly one CEL selector in its exact request or in each alternative"},

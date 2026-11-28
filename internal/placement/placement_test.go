@@ -198,3 +198,40 @@ func TestChooseFromInventory(t *testing.T) {
 		t.Errorf("with card 1 full: Choose = %s (%d candidates), %v; want node/gpu-0-counters alone", got.Card.ID, got.Candidates, ok)
 	}
 }
+
+// TestRemainingRatioOrder: with three counters whose float sum depends on
+// the order of its terms, the ratio is the same whatever the order of the
+// counter maps, so cards that tie compare equal on every run and the card
+// ID decides.
+func TestRemainingRatioOrder(t *testing.T) {
+	card := func(id string, names []string) inventory.Card {
+		c := inventory.Card{ID: id, Capacity: map[string]resource.Quantity{}, Remaining: map[string]resource.Quantity{},
+			Sizes: []inventory.Size{{Memory: q("20Gi"), Total: 1, Free: 1}}}
+		// remaining/offered: 1/10, 2/10, 3/10 under names given in some order.
+		for i, n := range names {
+			c.Capacity[n] = *resource.NewQuantity(10, resource.DecimalSI)
+			c.Remaining[n] = *resource.NewQuantity(int64(i+1), resource.DecimalSI)
+		}
+		return c
+	}
+	// Same counters and values, built in two orders.
+	a := card("p/gpu-a", []string{"c1", "c2", "c3"})
+	b := inventory.Card{ID: "p/gpu-b", Capacity: map[string]resource.Quantity{}, Remaining: map[string]resource.Quantity{},
+		Sizes: a.Sizes}
+	for _, n := range []string{"c3", "c2", "c1"} {
+		b.Capacity[n], b.Remaining[n] = a.Capacity[n], a.Remaining[n]
+	}
+	want := RemainingRatio(a)
+	for range 100 {
+		if got := RemainingRatio(b); got != want {
+			t.Fatalf("RemainingRatio = %v and %v for the same counters", want, got)
+		}
+	}
+	for _, cards := range [][]inventory.Card{{a, b}, {b, a}} {
+		for range 20 {
+			if got, _ := Choose(&inventory.Pool{Cards: cards}, q("20Gi")); got.Card.ID != "p/gpu-a" {
+				t.Fatalf("Choose = %s, want p/gpu-a (tie broken by ID)", got.Card.ID)
+			}
+		}
+	}
+}

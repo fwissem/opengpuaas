@@ -291,7 +291,7 @@ func allocateThrough(t *testing.T, ga *v1alpha1.GPUAssignment, pod *corev1.Pod, 
 func wantPackedClaim(t *testing.T, claim *resourcev1.ResourceClaim, class, driver, size, card string) {
 	t.Helper()
 	sizeCEL := `device.capacity["` + driver + `"].memory == quantity("` + size + `")`
-	cardCEL := `device.attributes["` + driver + `"].` + testCardAttribute + ` == "` + card + `"`
+	cardCEL := `"` + testCardAttribute + `" in device.attributes["` + driver + `"] && device.attributes["` + driver + `"].` + testCardAttribute + ` == "` + card + `"`
 	reqs := claim.Spec.Devices.Requests
 	if len(reqs) != 1 || reqs[0].Name != RequestName || reqs[0].Exactly != nil || len(reqs[0].FirstAvailable) != 2 {
 		t.Fatalf("claim requests = %+v, want one request %q with two alternatives", reqs, RequestName)

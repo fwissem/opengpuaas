@@ -92,6 +92,16 @@ func preferredSelector(driver string, pref *cardPreference, size string) string 
 // card attribute has the given value. An unqualified attribute name is in the
 // driver's domain, as in a ResourceSlice; an integer attribute is compared as
 // a number.
+//
+// The comparison is guarded by a presence test. Without it, a device of the
+// pool that lacks the attribute (on NVIDIA, parentUUID exists on MIG devices
+// only) makes the expression fail at evaluation, which the scheduler reports
+// as an allocation error rather than a non-match, so the claim would never
+// fall back to its "any" alternative. The guard turns such a device into a
+// non-match. Verified with the scheduler's CEL library
+// (TestCardSelectorGuard); to re-check on the real scheduler with real GPUs
+// (docs/architecture.md, section 5, "Verified on the simulated driver
+// only").
 func CardSelector(driver, attribute, value string, isInt bool) string {
 	domain, name := driver, attribute
 	if d, n, ok := strings.Cut(attribute, "/"); ok {
@@ -101,7 +111,7 @@ func CardSelector(driver, attribute, value string, isInt bool) string {
 	if isInt {
 		lit = value
 	}
-	return fmt.Sprintf("device.attributes[%q].%s == %s", domain, name, lit)
+	return fmt.Sprintf("%q in device.attributes[%q] && device.attributes[%q].%s == %s", name, domain, domain, name, lit)
 }
 
 // claimRequestClass returns the device class of a request the controller

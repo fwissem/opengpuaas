@@ -281,9 +281,9 @@ func TestClaimShapes(t *testing.T) {
 		pref cardPreference
 		card string
 	}{
-		{"string attribute", cardPreference{Attribute: "uuid", Value: "GPU-1"}, `device.attributes["gpu.example.com"].uuid == "GPU-1"`},
-		{"integer attribute", cardPreference{Attribute: "index", Value: "3", Int: true}, `device.attributes["gpu.example.com"].index == 3`},
-		{"qualified attribute", cardPreference{Attribute: "example.com/parent", Value: "x\"y"}, `device.attributes["example.com"].parent == "x\"y"`},
+		{"string attribute", cardPreference{Attribute: "uuid", Value: "GPU-1"}, `"uuid" in device.attributes["gpu.example.com"] && device.attributes["gpu.example.com"].uuid == "GPU-1"`},
+		{"integer attribute", cardPreference{Attribute: "index", Value: "3", Int: true}, `"index" in device.attributes["gpu.example.com"] && device.attributes["gpu.example.com"].index == 3`},
+		{"qualified attribute", cardPreference{Attribute: "example.com/parent", Value: "x\"y"}, `"parent" in device.attributes["example.com"] && device.attributes["example.com"].parent == "x\"y"`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			packed := buildClaim(ga, "pool.example.com", "gpu.example.com", &tt.pref)
@@ -354,6 +354,9 @@ func TestClaimMismatchPacked(t *testing.T) {
 		{"any on another class", packed, func(c *resourcev1.ResourceClaim) { alt(c)[1].DeviceClassName = "other.example.com" }, true},
 		{"preferred on another class", packed, func(c *resourcev1.ResourceClaim) { alt(c)[0].DeviceClassName = "other.example.com" }, true},
 		{"any selects everything", packed, func(c *resourcev1.ResourceClaim) { alt(c)[1].Selectors[0].CEL.Expression = "true" }, true},
+		{"preferred without the presence guard", packed, func(c *resourcev1.ResourceClaim) {
+			alt(c)[0].Selectors[0].CEL.Expression = `device.attributes["gpu.example.com"].uuid == "GPU-1" && ` + CELSelector(driver, ga.Spec.Memory)
+		}, true},
 		{"preferred without the size", packed, func(c *resourcev1.ResourceClaim) {
 			alt(c)[0].Selectors[0].CEL.Expression = CardSelector(driver, attr, "GPU-1", false)
 		}, true},
@@ -677,5 +680,31 @@ func TestTruncate(t *testing.T) {
 	// "é" is two bytes: cutting at 4 bytes of "aaaé" would split it.
 	if got := truncate("aaaéb", 4); got != "aaa" {
 		t.Errorf("truncate across a rune = %q, want aaa", got)
+	}
+}
+
+func TestAttributeNames(t *testing.T) {
+	base := Config{Pools: []string{"p.example.com"}, AllocationPodImage: "img", OptInLabel: "l", MaxDuration: time.Hour}
+	for _, tt := range []struct {
+		card, product string
+		ok            bool
+	}{
+		{"uuid", "model", true},
+		{"parentUUID", "productName", true},
+		{"gpu.nvidia.com/parentUUID", "gpu.nvidia.com/productName", true},
+		{"_x1", strings.Repeat("a", 32), true},
+		{"x == x || true", "model", false},
+		{"uuid", "x == x || true", false},
+		{strings.Repeat("a", 33), "model", false},
+		{"1uuid", "model", false},
+		{"Bad_Domain/uuid", "model", false},
+		{"gpu.example.com/", "model", false},
+		{"a/b/c", "model", false},
+	} {
+		c := base
+		c.CardAttribute, c.ProductAttribute = tt.card, tt.product
+		if err := c.Validate(); (err == nil) != tt.ok {
+			t.Errorf("card %q, product %q: Validate = %v, want ok %v", tt.card, tt.product, err, tt.ok)
+		}
 	}
 }

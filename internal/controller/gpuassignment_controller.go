@@ -869,15 +869,18 @@ func (r *GPUAssignmentReconciler) placementResult(ctx context.Context, ga *v1alp
 	if !packed {
 		return
 	}
+	// The claim's class, not spec.pool: the spec may have been edited since
+	// the claim was made, and the claim is what was placed.
+	pool := claimClass(claim)
 	preferred := claim.Annotations[AnnotationPreferredCard]
-	logf.FromContext(ctx).Info("placement result", "assignment", ga.Name, "namespace", ga.Namespace, "pool", ga.Spec.Pool,
+	logf.FromContext(ctx).Info("placement result", "assignment", ga.Name, "namespace", ga.Namespace, "pool", pool,
 		"size", ga.Spec.Memory.String(), "preferredCard", preferred, "card", ga.Status.Card, "device", res.Device,
 		"request", res.Request, "fallback", fallback)
 	if !fallback {
-		r.count(func() { countPlacement(ga.Spec.Pool, placementPreferred) })
+		r.count(func() { countPlacement(pool, placementPreferred) })
 		return
 	}
-	r.count(func() { countPlacement(ga.Spec.Pool, placementFallback) })
+	r.count(func() { countPlacement(pool, placementFallback) })
 	r.recorder.Eventf(ga, corev1.EventTypeNormal, eventPlacementFallback,
 		"claim %s was allocated device %s on card %s, not on the preferred card %s, which had no room left when the scheduler placed it",
 		claim.Name, res.Device, cardOrUnknown(ga.Status.Card), preferred)
