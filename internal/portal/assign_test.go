@@ -62,6 +62,11 @@ type fakeKube struct {
 	quotaPatches  []string
 	quotasDeleted []client.DeleteOptions
 	listOpts      []*client.ListOptions
+	// The quota fence probe (admin_fence.go): fenceAdmits makes the dry run
+	// pass, fenceErr makes it fail; fenceProbes counts them.
+	fenceAdmits bool
+	fenceErr    error
+	fenceProbes int
 }
 
 // newUID returns a UID of the form the API server gives.
@@ -228,12 +233,25 @@ func (k *fakeKube) List(_ context.Context, list client.ObjectList, opts ...clien
 	return nil
 }
 
-func (k *fakeKube) Create(_ context.Context, obj client.Object, _ ...client.CreateOption) error {
+func (k *fakeKube) Create(_ context.Context, obj client.Object, opts ...client.CreateOption) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if ev, ok := obj.(*corev1.Event); ok {
 		k.recorded = append(k.recorded, ev.DeepCopy())
 		return nil
+	}
+	// The quota fence probe: a dry run, denied as portal-quota-protection
+	// denies it, unless the test makes the policy admit it or fail.
+	if co := (&client.CreateOptions{}).ApplyOptions(opts); len(co.DryRun) > 0 {
+		k.fenceProbes++
+		switch {
+		case k.fenceAdmits:
+			return nil
+		case k.fenceErr != nil:
+			return k.fenceErr
+		}
+		return apierrors.NewForbidden(schema.GroupResource{Resource: "resourcequotas"}, obj.GetName(),
+			errors.New("ValidatingAdmissionPolicy 'portal-quota-protection' with binding 'portal-quota-protection' denied request: the GPU portal may write only the quotas it manages, labelled app.kubernetes.io/managed-by=dra-gpu-portal"))
 	}
 	if k.createErr != nil {
 		return k.createErr

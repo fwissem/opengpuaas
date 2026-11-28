@@ -2,7 +2,9 @@ package portal
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"html/template"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,11 +16,14 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
 	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/dra-gpu-portal/internal/inventory"
 )
 
 // newAdminServer is newTestServer where root, the administrator, also holds
@@ -62,11 +67,11 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 	s.kube.put(&v1alpha1.GPUAssignment{ObjectMeta: metav1.ObjectMeta{Namespace: "team-b", Name: "busy"}})
 	s.kube.quotas = append(s.kube.quotas, managedQuota("team-b", "pool-b", 1))
 	reads, writes := adminRoutePaths(s)
-	if len(reads) != 5 || len(writes) != 6 {
+	if len(reads) != 5 || len(writes) != 5 {
 		t.Fatalf("admin routes: reads %v writes %v", reads, writes)
 	}
 	form := url.Values{fieldUID: {string(ga.UID)}, fieldGeneration: {"1"}, fieldDuration: {"2h"}, fieldConfirm: {confirmYes},
-		fieldPool: {"pool-a"}, fieldDevices: {"3"}, fieldResourceVersion: {"1"}, fieldDriver: {"gpu-c.example.com"}, fieldModel: {"SIM-C-40GB"}}
+		fieldPool: {"pool-a"}, fieldDevices: {"3"}, fieldResourceVersion: {"1"}}
 	for _, user := range []string{"alice", "mallory"} {
 		for _, p := range reads {
 			for _, method := range []string{"GET", "HEAD", "PUT", "DELETE", "POST"} {
@@ -78,6 +83,14 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 			}
 		}
 		for _, w := range writes {
+			// The other methods on a write route, also a write-only one.
+			_, wp, _ := strings.Cut(w, " ")
+			for _, method := range []string{"GET", "HEAD", "PUT", "DELETE"} {
+				rec := s.do(method, wp, user)
+				if rec.Code != http.StatusNotFound || rec.Header().Get("Allow") != "" {
+					t.Errorf("%s %s as %s: %d (Allow %q), want 404", method, wp, user, rec.Code, rec.Header().Get("Allow"))
+				}
+			}
 			_, p, _ := strings.Cut(w, " ")
 			for name, extra := range map[string][]string{"same origin": nil, "foreign origin": {"Origin", "https://evil.example.com"}} {
 				for _, csrf := range []bool{true, false} {
@@ -89,7 +102,7 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 			}
 		}
 	}
-	if s.kube.get("team-b", "gpu-x") == nil || len(s.kube.patches) != 0 || len(s.kube.recorded) != 0 || len(s.kube.classes) != 0 || len(s.kube.quotas) != 3 {
+	if s.kube.get("team-b", "gpu-x") == nil || len(s.kube.patches) != 0 || len(s.kube.recorded) != 0 || len(s.kube.quotas) != 3 {
 		t.Fatal("a refused admin request wrote")
 	}
 	// The administrator reaches them: 200 on the read routes, 405 on a
@@ -109,6 +122,16 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 	s.sar.revoke(rule{"group:portal-admins", auth.AdminVerb, auth.APIGroup, "gpuassignments", "admin", ""})
 	if rec := s.do("GET", "/admin", "root"); rec.Code != http.StatusNotFound {
 		t.Errorf("GET /admin after the revocation: %d, want 404", rec.Code)
+	}
+	// And on a write, through mutatingAdmin, with a valid CSRF token.
+	for _, w := range writes {
+		_, p, _ := strings.Cut(w, " ")
+		if rec := s.adminPost(t, p, "root", form, true); rec.Code != http.StatusNotFound || rec.Body.String() != "not found\n" {
+			t.Errorf("POST %s after the revocation: %d %q, want 404", p, rec.Code, rec.Body.String())
+		}
+	}
+	if s.kube.get("team-b", "gpu-x") == nil || len(s.kube.patches) != 0 || len(s.kube.quotas) != 3 {
+		t.Fatal("a revoked administrator wrote")
 	}
 }
 
@@ -552,112 +575,117 @@ func TestManagedQuotaName(t *testing.T) {
 	}
 }
 
-// withModelC adds a card of model SIM-C-40GB of a third driver, which no
-// pool selects, and returns the inventory's reader.
-func withModelC(s testServer) *invReader {
+// modelClass is a DeviceClass of driver that selects the product model,
+// plus an extra condition when extra is set.
+func modelClass(name, driver, model, extra string) *resourcev1.DeviceClass {
+	expr := fmt.Sprintf(`device.driver == %q && device.attributes[%q].productName == %q`, driver, driver, model)
+	if extra != "" {
+		expr += " && " + extra
+	}
+	return &resourcev1.DeviceClass{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec:       resourcev1.DeviceClassSpec{Selectors: []resourcev1.DeviceSelector{{CEL: &resourcev1.CELDeviceSelector{Expression: expr}}}},
+	}
+}
+
+// withModels makes pool-a select its model SIM-A-80GB only and adds, on
+// pool-a's driver, cards of SIM-C-40GB (no class selects it), SIM-D (a
+// class that is not a pool selects it) and a hostile model, and on a driver
+// of no pool a model SIM-Z. It returns the inventory's reader.
+func withModels(s testServer) *invReader {
 	r := s.srv.inventory.reader.(*invReader)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.slices = append(r.slices, partitionedCards("gpu-c.example.com", "node-c", "SIM-C-40GB", 1)...)
+	r.classes["pool-a"] = modelClass("pool-a", driverA, "SIM-A-80GB", "")
+	r.classes["other-d"] = modelClass("other-d", driverA, "SIM-D", "")
+	r.slices = append(r.slices, partitionedCards(driverA, "node-c", "SIM-C-40GB", 1)...)
+	r.slices = append(r.slices, partitionedCards(driverA, "node-d", "SIM-D", 1)...)
+	r.slices = append(r.slices, partitionedCards(driverA, "node-e", `evil" || true || "`, 1)...)
+	r.slices = append(r.slices, partitionedCards("gpu-z.example.com", "node-z", "SIM-Z", 1)...)
 	return r
 }
 
 func TestAdminPoolsPage(t *testing.T) {
 	s := newAdminServer(t)
-	r := withModelC(s)
-	r.mu.Lock()
-	r.slices = append(r.slices, partitionedCards("gpu-d.example.com", "node-d", "SIM-D", 1)...)
-	r.slices = append(r.slices, partitionedCards("gpu-e.example.com", "node-e", `evil" || true || "`, 1)...)
-	r.classes["gpu-d-default"] = class("gpu-d-default", "gpu-d.example.com")
-	r.mu.Unlock()
+	withModels(s)
 	rec := s.do("GET", "/admin/pools", "root")
 	if rec.Code != 200 {
 		t.Fatalf("GET /admin/pools: %d %s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
+	esc := template.HTMLEscapeString
+	pools := `["pool-a", "pool-b", "sim-c-40gb.gpu-a.example.com"]`
 	for _, want := range []string{
-		`<th scope="row">SIM-C-40GB</th>`, `name="model" value="SIM-C-40GB"`, `name="driver" value="gpu-c.example.com"`,
-		`value="sim-c-40gb.gpu-c.example.com"`, `action="/admin/pools/create"`, "catch-all pool",
+		"<h2>SIM-C-40GB</h2>", "5 of 5 devices in no pool", "The portal creates no DeviceClass",
+		esc("  name: sim-c-40gb.gpu-a.example.com\n"),
+		esc("    app.kubernetes.io/part-of: dra-gpu-portal\n    app.kubernetes.io/managed-by: dra-gpu-portal\n"),
+		esc(`        expression: 'device.driver == "gpu-a.example.com" && device.attributes["gpu-a.example.com"].productName == "SIM-C-40GB"'`),
+		"--pools=pool-a,pool-b,sim-c-40gb.gpu-a.example.com",
+		esc("      name: dra-gpu-portal-policy-params\n    patch: |-\n      - op: replace\n        path: /data/pools\n        value: pool-a,pool-b,sim-c-40gb.gpu-a.example.com\n"),
+		esc("      name: gpu-claim-write-protection\n    patch: |-\n      - op: replace\n        path: /spec/variables/1/expression\n        value: '" + pools + "'\n"),
+		esc("      name: gpu-claim-template-write-protection\n    patch: |-\n      - op: replace\n        path: /spec/variables/1/expression\n        value: '" + pools + "'\n"),
+		esc("      name: gpu-extended-resource-protection\n    patch: |-\n      - op: replace\n        path: /spec/variables/0/expression\n        value: '" + pools + "'\n"),
+		esc("      name: controller-restrictions-claims\n    patch: |-\n      - op: replace\n        path: /spec/variables/2/expression\n        value: '" + pools + "'\n"),
+		esc("      name: dra-gpu-portal-controller\n    patch: |-\n      - op: replace\n        path: /spec/template/spec/containers/0/args/3\n        value: --pools=pool-a,pool-b,sim-c-40gb.gpu-a.example.com\n"),
+		esc("      name: dra-gpu-portal-portal\n    patch: |-\n      - op: replace\n        path: /spec/template/spec/containers/0/args/10\n        value: --pools=pool-a,pool-b,sim-c-40gb.gpu-a.example.com\n"),
 		// Selected by a class that is not a pool: add that class instead.
-		`<th scope="row">SIM-D</th>`, "add that class to the pools", "<code>gpu-d-default</code>",
-		// A model the portal does not write into a selector, escaped.
-		"evil&#34; || true || &#34;", "create the DeviceClass by hand",
-		"<code>pool-a</code>, <code>pool-b</code>",
+		"<h2>SIM-D</h2>", "add that class to the pools instead", "<code>other-d</code>",
+		// A model the page does not write into a selector, escaped.
+		"evil&#34; || true || &#34;", "write the DeviceClass by hand",
+		"<code>pool-a</code>, <code>pool-b</code>", "catch-all pool",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the pools page lacks %q", want)
 		}
 	}
-	for _, bad := range []string{"SIM-A-80GB", "&lt;script&gt;", `name="model" value="SIM-D"`, `evil" ||`} {
+	// pool-a's model and pool-b's are pooled; SIM-Z's driver is no pool's;
+	// SIM-D and the hostile model get no manifest; nothing is created.
+	for _, bad := range []string{"<h2>SIM-A-80GB", "SIM-Z", "sim-d.gpu-a.example.com", "name: evil", `<form method="post"`} {
 		if strings.Contains(body, bad) {
-			t.Errorf("the pools page holds %q (a pooled or uncreatable model offered)", bad)
+			t.Errorf("the pools page holds %q", bad)
 		}
+	}
+	if len(s.kube.classes) != 0 {
+		t.Fatal("the pools page created a class")
+	}
+	// The creation route is gone.
+	if rec := s.adminPost(t, "/admin/pools/create", "root", url.Values{"driver": {driverA}, "model": {"SIM-C-40GB"}}, true); rec.Code != http.StatusNotFound {
+		t.Errorf("POST /admin/pools/create: %d, want 404", rec.Code)
 	}
 }
 
-func TestAdminPoolCreate(t *testing.T) {
+// TestAdminPoolsEveryDevice checks that each device of a model is evaluated:
+// a pool that selects only the 20Gi devices of its model leaves the model's
+// 80Gi devices in no pool, which one sample device would not show.
+func TestAdminPoolsEveryDevice(t *testing.T) {
 	s := newAdminServer(t)
-	r := withModelC(s)
+	r := s.srv.inventory.reader.(*invReader)
 	r.mu.Lock()
-	r.slices = append(r.slices, partitionedCards("gpu-e.example.com", "node-e", `evil" || true || "`, 1)...)
+	r.classes["pool-a"] = modelClass("pool-a", driverA, "SIM-A-80GB", fmt.Sprintf(`device.capacity[%q].memory == quantity("20Gi")`, driverA))
 	r.mu.Unlock()
-	for name, tt := range map[string]struct {
-		form url.Values
-		code int
-		text string
-	}{
-		"pooled model":   {url.Values{fieldDriver: {driverA}, fieldModel: {"SIM-A-80GB"}}, 409, "not one without a pool"},
-		"forged model":   {url.Values{fieldDriver: {"gpu-c.example.com"}, fieldModel: {`SIM-C-40GB" || true || "`}}, 409, "not one without a pool"},
-		"unsafe model":   {url.Values{fieldDriver: {"gpu-e.example.com"}, fieldModel: {`evil" || true || "`}}, 422, "by hand"},
-		"bad name":       {url.Values{fieldDriver: {"gpu-c.example.com"}, fieldModel: {"SIM-C-40GB"}, fieldName: {"Bad_Name"}}, 422, "must be a DNS subdomain"},
-		"hostile name":   {url.Values{fieldDriver: {"gpu-c.example.com"}, fieldModel: {"SIM-C-40GB"}, fieldName: {"<script>"}}, 422, "must be a DNS subdomain"},
-		"existing class": {url.Values{fieldDriver: {"gpu-c.example.com"}, fieldModel: {"SIM-C-40GB"}, fieldName: {"taken"}}, 409, "already exists"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			s.kube.classes = []*resourcev1.DeviceClass{{ObjectMeta: metav1.ObjectMeta{Name: "taken"}}}
-			rec := s.adminPost(t, routeAdminPoolCreate, "root", tt.form, true)
-			if rec.Code != tt.code || !strings.Contains(rec.Body.String(), tt.text) || strings.Contains(rec.Body.String(), "<script>") {
-				t.Errorf("code %d, want %d with %q: %s", rec.Code, tt.code, tt.text, rec.Body.String())
-			}
-			if len(s.kube.classes) != 1 {
-				t.Errorf("a refused request created a class")
-			}
-		})
+	body := s.do("GET", "/admin/pools", "root").Body.String()
+	if !strings.Contains(body, "<h2>SIM-A-80GB</h2>") || !strings.Contains(body, "2 of 10 devices in no pool") ||
+		!strings.Contains(body, "A pool selects some of its devices but not all") {
+		t.Errorf("a partly pooled model is not listed:\n%s", body)
 	}
-	s.kube.classes = nil
-	rec := s.adminPost(t, routeAdminPoolCreate, "root", url.Values{fieldDriver: {"gpu-c.example.com"}, fieldModel: {"SIM-C-40GB"}, fieldName: {""}}, true)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create pool: %d %s", rec.Code, rec.Body.String())
+	if strings.Contains(body, "kind: DeviceClass") {
+		t.Error("a manifest is offered for a partly pooled model")
 	}
-	if len(s.kube.classes) != 1 {
-		t.Fatalf("classes %v", s.kube.classes)
+}
+
+// TestPoolManifestSelectsItsModel checks that the selector the page writes
+// selects the model's devices and only them.
+func TestPoolManifestSelectsItsModel(t *testing.T) {
+	s := newAdminServer(t)
+	r := withModels(s)
+	class := modelClass("sim-c-40gb.gpu-a.example.com", driverA, "x", "")
+	class.Spec.Selectors[0].CEL.Expression = poolSelector(driverA, s.srv.cfg.ProductAttribute, "SIM-C-40GB")
+	p, err := inventory.Build(t.Context(), class, driverA, r.slices, nil, s.srv.inventory.opts)
+	if err != nil || len(p.Cards) != 1 || !strings.HasPrefix(p.Cards[0].ID, "node-c/") || len(p.Cards[0].Devices) != 5 {
+		t.Fatalf("the written selector selects %+v (%v)", p, err)
 	}
-	c := s.kube.classes[0]
-	wantExpr := `device.driver == "gpu-c.example.com" && device.attributes["gpu-c.example.com"].productName == "SIM-C-40GB"`
-	if c.Name != "sim-c-40gb.gpu-c.example.com" || len(c.Spec.Selectors) != 1 || c.Spec.Selectors[0].CEL == nil || c.Spec.Selectors[0].CEL.Expression != wantExpr ||
-		c.Labels["app.kubernetes.io/part-of"] != "dra-gpu-portal" || c.Labels[LabelManagedBy] != ManagedByValue || c.Spec.Config != nil {
-		t.Errorf("class %+v", c)
-	}
-	body := rec.Body.String()
-	for _, want := range []string{"--pools=pool-a,pool-b,sim-c-40gb.gpu-c.example.com", "alert-success", "write protection does not cover the class"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("the result lacks %q", want)
-		}
-	}
-	if l := auditLines(t, s); len(l) != 1 || l[0]["verb"] != "create" || l[0]["resource"] != "deviceclasses" || l[0]["object"] != c.Name {
-		t.Errorf("audit %v", l)
-	}
-	if len(s.kube.recorded) != 0 {
-		t.Error("an event was recorded for a cluster-scoped object")
-	}
-	// The class the portal writes selects the model, and only it.
-	m := unpooledModel{Driver: "gpu-c.example.com", sample: r.slices[len(r.slices)-3].Spec.Devices[0], pool: "node-c"}
-	if r.slices[len(r.slices)-3].Spec.Driver != "gpu-c.example.com" || !selectsSample(t.Context(), c, &m, s.srv.inventory.opts) {
-		t.Error("the created class does not select its model")
-	}
-	a := unpooledModel{Driver: driverA, sample: r.slices[1].Spec.Devices[0], pool: "node-a"}
-	if selectsSample(t.Context(), c, &a, s.srv.inventory.opts) {
-		t.Error("the created class selects another model")
+	if !strings.Contains(poolManifest("x", driverA, "productName", "SIM-C-40GB"), "expression: '"+class.Spec.Selectors[0].CEL.Expression+"'") {
+		t.Error("the manifest does not carry the selector")
 	}
 }
 
@@ -752,4 +780,121 @@ func (s testServer) adminPost(t *testing.T, path, user string, values url.Values
 	t.Helper()
 	s.clk.Advance(WriteRateWindow)
 	return s.postForm(t, path, user, values, withCSRF, extra...)
+}
+
+func TestQuotaFence(t *testing.T) {
+	s := newAdminServer(t)
+	if got := s.quotaFenceReason(); got != "" || s.kube.fenceProbes != 1 {
+		t.Fatalf("the denied probe leaves writes disabled (%q) or was not made (%d)", got, s.kube.fenceProbes)
+	}
+	create := url.Values{fieldPool: {"pool-a"}, fieldDevices: {"1"}}
+	for name, setup := range map[string]func(){
+		"the policy admits the probe": func() { s.kube.fenceAdmits = true },
+		"the probe fails":             func() { s.kube.fenceErr = errors.New("connection refused") },
+		"RBAC refuses the probe": func() {
+			s.kube.fenceErr = apierrors.NewForbidden(schema.GroupResource{Resource: "resourcequotas"}, "x", errors.New("cannot create resource"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s.kube.fenceAdmits, s.kube.fenceErr = false, nil
+			setup()
+			s.srv.CheckQuotaFence(t.Context())
+			if s.quotaFenceReason() == "" {
+				t.Fatal("quota writes stay enabled")
+			}
+			if !strings.Contains(s.logs.String(), `"level":"WARN","msg":"quota writes of the Admin view are disabled"`) {
+				t.Error("no warning logged")
+			}
+			body := s.do("GET", "/admin/quotas", "root").Body.String()
+			if !strings.Contains(body, "Quota writes are disabled:") || strings.Contains(body, `action="/admin/quotas/team-a/create"`) {
+				t.Errorf("the quotas page offers writes:\n%s", body)
+			}
+			if rec := s.adminPost(t, "/admin/quotas/team-a/create", "root", create, true); rec.Code != http.StatusServiceUnavailable ||
+				!strings.Contains(rec.Body.String(), "portal-quota-protection") {
+				t.Errorf("create while disabled: %d %s", rec.Code, rec.Body.String())
+			}
+			s.kube.quotas = append(s.kube.quotas, managedQuota("team-c", "pool-a", 2))
+			q := s.kube.quota("team-c", "gpu-pool-a")
+			for _, p := range []string{"/admin/quotas/team-c/gpu-pool-a/update", "/admin/quotas/team-c/gpu-pool-a/delete"} {
+				if rec := s.adminPost(t, p, "root", quotaForm(q, "3"), true); rec.Code != http.StatusServiceUnavailable {
+					t.Errorf("%s while disabled: %d", p, rec.Code)
+				}
+			}
+			if s.kube.quota("team-a", "gpu-pool-a") != nil || hardOf(s.kube.quota("team-c", "gpu-pool-a"), "pool-a") != 2 || len(s.kube.quotaPatches) != 0 {
+				t.Error("a quota was written while disabled")
+			}
+			s.kube.quotas = s.kube.quotas[:len(s.kube.quotas)-1]
+		})
+	}
+	// The next check that sees the denial enables them again.
+	s.kube.fenceAdmits, s.kube.fenceErr = false, nil
+	s.srv.CheckQuotaFence(t.Context())
+	if rec := s.adminPost(t, "/admin/quotas/team-a/create", "root", create, true); rec.Code != http.StatusSeeOther {
+		t.Errorf("create after a passing check: %d %s", rec.Code, rec.Body.String())
+	}
+	// A portal that does not know its namespace keeps them disabled.
+	s.srv.cfg.Namespace = ""
+	s.srv.CheckQuotaFence(t.Context())
+	if !strings.Contains(s.quotaFenceReason(), "does not know its own namespace") {
+		t.Errorf("reason %q", s.quotaFenceReason())
+	}
+}
+
+func TestQuotaFenceBeforeTheFirstCheck(t *testing.T) {
+	s := newAdminServer(t)
+	srv, err := NewServer(s.srv.cfg, s.srv.authn, s.srv.checker, s.srv.namespaces, s.srv.csrf, s.srv.inventory, s.kube, s.srv.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if srv.quotaWritesDisabled() != fenceNotChecked {
+		t.Errorf("before the first check: %q", srv.quotaWritesDisabled())
+	}
+}
+
+func (s testServer) quotaFenceReason() string { return s.srv.quotaWritesDisabled() }
+
+func TestUserWritesRecordEvents(t *testing.T) {
+	s := newTestServer(t)
+	ga := idleAssignment(s, "team-b", "mine")
+	if rec := s.adminPost(t, "/namespaces/team-b/assignments/mine/renew", "alice", renewForm(ga, "3h"), true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("renew: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := s.adminPost(t, "/namespaces/team-b/assignments/mine/release", "alice", releaseForm(s.kube.get("team-b", "mine")), true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("release: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(s.kube.recorded) != 2 {
+		t.Fatalf("events %+v", s.kube.recorded)
+	}
+	for i, want := range [][2]string{{reasonPortalRenewed, "Renewed by alice"}, {reasonPortalReleased, "Released by alice"}} {
+		e := s.kube.recorded[i]
+		if e.Reason != want[0] || !strings.HasPrefix(e.Message, want[1]) || e.Type != corev1.EventTypeNormal || e.InvolvedObject.UID != ga.UID ||
+			e.Namespace != "team-b" || e.Source.Component != eventComponent {
+			t.Errorf("event %d: %+v", i, e)
+		}
+	}
+}
+
+func TestAdminHistorySources(t *testing.T) {
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	portal := assignmentEvent("team-a", "x", "PortalRenewed", "Renewed by alice", now.Add(3*time.Minute))
+	portal.Source.Component = eventComponent
+	ctrl := assignmentEvent("team-a", "x", "Reserved", "reserved", now.Add(2*time.Minute))
+	ctrl.ReportingController = "gpuassignment-controller"
+	forged := assignmentEvent("team-a", "x", "AdminDeleted", "Deleted by administrator root", now.Add(time.Minute))
+	forged.Source.Component = "<b>someone</b>"
+	s.kube.events = append(s.kube.events, portal, ctrl, forged)
+	body := s.do("GET", "/admin", "root").Body.String()
+	for _, want := range []string{
+		"<code>dra-gpu-portal-portal</code></td>", "<code>gpuassignment-controller</code></td>",
+		`<code>&lt;b&gt;someone&lt;/b&gt;</code> <span class="label label-orange">unverified</span>`,
+		"The history is best effort", "The audit record is the portal's log.",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the history lacks %q", want)
+		}
+	}
+	if strings.Count(body, ">unverified</span>") != 1 {
+		t.Error("a row of the portal or the controller is marked unverified")
+	}
 }

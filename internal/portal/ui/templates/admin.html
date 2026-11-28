@@ -76,16 +76,18 @@
     <h2>History</h2>
     <span class="muted">The last {{len .Events}} events of GPU assignments, newest first</span>
   </div>
+  <p class="muted">The history is best effort: events expire, and whoever may create events in a namespace may write one (rows from another source than the portal or the controller are marked unverified). The audit record is the portal's log.</p>
   {{if .EventsProblem}}<div class="alert alert-danger" role="status">{{.EventsProblem}}</div>{{end}}
   {{if .EventsCapped}}<div class="alert alert-warning" role="status">There are more events than the portal reads at once: older ones may be missing.</div>{{end}}
   <table class="table table-compact">
-    <thead><tr><th scope="col">When (UTC)</th><th scope="col">Assignment</th><th scope="col">Reason</th><th scope="col">Message</th></tr></thead>
+    <thead><tr><th scope="col">When (UTC)</th><th scope="col">Assignment</th><th scope="col">Reason</th><th scope="col">Message</th><th scope="col">Source</th></tr></thead>
     <tbody>
     {{range .Events}}
       <tr><td>{{.When}}{{if gt .Count 1}} <span class="muted">({{.Count}} times)</span>{{end}}</td><td>{{.Namespace}}/{{.Name}}</td>
-        <td>{{if eq .Type "Warning"}}<span class="label label-orange">{{.Reason}}</span>{{else}}{{.Reason}}{{end}}</td><td>{{.Message}}</td></tr>
+        <td>{{if eq .Type "Warning"}}<span class="label label-orange">{{.Reason}}</span>{{else}}{{.Reason}}{{end}}</td><td>{{.Message}}</td>
+        <td>{{if .Source}}<code>{{.Source}}</code>{{else}}<span class="muted">none</span>{{end}}{{if .Unverified}} <span class="label label-orange">unverified</span>{{end}}</td></tr>
     {{else}}
-      <tr><td colspan="4" class="muted">No event (events are kept for a limited time by the cluster).</td></tr>
+      <tr><td colspan="5" class="muted">No event (events are kept for a limited time by the cluster).</td></tr>
     {{end}}
     </tbody>
   </table>

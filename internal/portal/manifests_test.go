@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -874,8 +875,9 @@ func TestPortalRole(t *testing.T) {
 	read := []string{"get", "list", "watch"}
 	want := map[string][]string{
 		"resource.k8s.io/resourceslices": read,
-		// Admin view, /admin/pools: create only, never update or delete.
-		"resource.k8s.io/deviceclasses": append(slices.Clone(read), "create"),
+		// Read only: the portal creates no DeviceClass (a pool is created by a
+		// cluster administrator with the allowlists).
+		"resource.k8s.io/deviceclasses": read,
 		"/namespaces":                   read,
 		// Admin view, /admin/quotas: the quotas the portal manages; no update.
 		"/resourcequotas": append(slices.Clone(read), "create", "patch", "delete"),
@@ -980,19 +982,18 @@ func TestPortalRole(t *testing.T) {
 	}
 }
 
-// TestPortalRoleAdminAdditions checks the three rules the Admin view added,
+// TestPortalRoleAdminAdditions checks the two rules the Admin view added,
 // each its own rule with exactly its verbs and a comment naming its page:
-// list and create on core events (/admin), create, patch and delete on
-// resourcequotas (/admin/quotas) and create on deviceclasses
-// (/admin/pools). Namespaces stay read only: the portal does not write the
-// per-namespace duration annotation.
+// list and create on core events (/admin) and create, patch and delete on
+// resourcequotas (/admin/quotas). DeviceClasses and namespaces stay read
+// only: the portal creates no pool and does not write the per-namespace
+// duration annotation.
 func TestPortalRoleAdminAdditions(t *testing.T) {
 	var role rbacv1.ClusterRole
 	decodeOne(t, "portal/clusterrole.yaml", &role)
 	want := []rbacv1.PolicyRule{
 		{APIGroups: []string{""}, Resources: []string{"events"}, Verbs: []string{"list", "create"}},
 		{APIGroups: []string{""}, Resources: []string{"resourcequotas"}, Verbs: []string{"create", "patch", "delete"}},
-		{APIGroups: []string{"resource.k8s.io"}, Resources: []string{"deviceclasses"}, Verbs: []string{"create"}},
 	}
 	for _, w := range want {
 		if !slices.ContainsFunc(role.Rules, func(r rbacv1.PolicyRule) bool {
@@ -1003,17 +1004,73 @@ func TestPortalRoleAdminAdditions(t *testing.T) {
 		}
 	}
 	for _, r := range role.Rules {
-		if slices.Contains(r.Resources, "namespaces") && !slices.Equal(r.Verbs, []string{"get", "list", "watch"}) {
-			t.Errorf("the portal role grants %v on namespaces, want read only", r.Verbs)
+		if (slices.Contains(r.Resources, "namespaces") || slices.Contains(r.Resources, "deviceclasses")) && !slices.Equal(r.Verbs, []string{"get", "list", "watch"}) {
+			t.Errorf("the portal role grants %v on %v, want read only", r.Verbs, r.Resources)
 		}
 	}
 	data, err := os.ReadFile(filepath.Join(baseDir, "portal/clusterrole.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, page := range []string{"# Admin view, /admin (", "# Admin view, /admin/quotas:", "# Admin view, /admin/pools:"} {
+	for _, page := range []string{"# Admin view, /admin (", "# Admin view, /admin/quotas:"} {
 		if !strings.Contains(string(data), page) {
 			t.Errorf("no rule comment names the page: %q", page)
+		}
+	}
+}
+
+// TestPoolsLiteralsMatchPolicies checks the overlay patches the pools page
+// writes for a new pool: each write-protection policy whose allowlist is a
+// literal (a policy without parameters; gpuassignment-policy reads the
+// pools from the parameters, which the page patches too) has its pools
+// variable at the index the page patches, and no
+// other policy has one.
+func TestPoolsLiteralsMatchPolicies(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join(baseDir, "policies", "*.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]int{}
+	for _, f := range files {
+		if filepath.Base(f) == "kustomization.yaml" {
+			continue
+		}
+		for _, doc := range manifestDocs(t, filepath.Join("policies", filepath.Base(f))) {
+			var p admissionregistrationv1.ValidatingAdmissionPolicy
+			if err := yaml.Unmarshal(doc, &p); err != nil || p.Kind != "ValidatingAdmissionPolicy" || p.Spec.ParamKind != nil {
+				continue
+			}
+			for i, v := range p.Spec.Variables {
+				if v.Name == "pools" {
+					found[p.Name] = i
+				}
+			}
+		}
+	}
+	if len(found) != len(poolsLiterals) {
+		t.Errorf("policies with a pools literal %v, the pools page patches %v", found, poolsLiterals)
+	}
+	for _, l := range poolsLiterals {
+		if i, ok := found[l.Policy]; !ok || i != l.Index {
+			t.Errorf("policy %s: pools variable at %d (found %v), the pools page patches index %d", l.Policy, i, ok, l.Index)
+		}
+	}
+}
+
+// TestPoolsArgIndices checks that the --pools args the pools page patches
+// are where it patches them, in the controller and the portal Deployments.
+func TestPoolsArgIndices(t *testing.T) {
+	var ctrl appsv1.Deployment
+	decodeOne(t, "controller/deployment.yaml", &ctrl)
+	portal := portalDeployment(t)
+	for _, d := range []struct {
+		dep   *appsv1.Deployment
+		name  string
+		index int
+	}{{&ctrl, controllerDeploymentName, controllerPoolsArgIndex}, {&portal, portalDeploymentName, portalPoolsArgIndex}} {
+		args := d.dep.Spec.Template.Spec.Containers[0].Args
+		if d.dep.Name != d.name || d.index >= len(args) || !strings.HasPrefix(args[d.index], "--pools=") {
+			t.Errorf("Deployment %s: args[%d] must be --pools=, the pools page patches it (args %v)", d.dep.Name, d.index, args)
 		}
 	}
 }

@@ -18,6 +18,7 @@ import (
 
 	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
 	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/dra-gpu-portal/internal/controller"
 )
 
 // Routes of the Admin view (docs/architecture.md, sections 5 and 6). Every
@@ -33,7 +34,6 @@ const (
 	routeAdminQuotaDelete   = "/admin/quotas/{namespace}/{name}/delete"
 	routeAdminFragmentation = "/admin/fragmentation"
 	routeAdminPools         = "/admin/pools"
-	routeAdminPoolCreate    = "/admin/pools/create"
 )
 
 // Events the Admin view records, and what it reads of the history.
@@ -43,6 +43,10 @@ const (
 	reasonAdminQuotaCreated = "AdminQuotaCreated"
 	reasonAdminQuotaUpdated = "AdminQuotaUpdated"
 	reasonAdminQuotaDeleted = "AdminQuotaDeleted"
+	// reasonPortalRenewed and reasonPortalReleased record a user's renewal
+	// and release through the portal.
+	reasonPortalRenewed  = "PortalRenewed"
+	reasonPortalReleased = "PortalReleased"
 	// eventComponent is the source of the events the portal records.
 	eventComponent = "dra-gpu-portal-portal"
 	// kindGPUAssignment is the involvedObject.kind of an assignment's events.
@@ -161,8 +165,14 @@ func (s *Server) adminPage(w http.ResponseWriter, r *http.Request, id auth.Ident
 // eventView is one event of the history.
 type eventView struct {
 	Type, Reason, Message, Namespace, Name, When string
-	Count                                        int32
-	when                                         time.Time
+	// Source is the event's reporting controller or source component;
+	// Unverified tells that it is neither the portal nor the controller.
+	// Best effort: whoever may create events in a namespace may name any
+	// source.
+	Source     string
+	Unverified bool
+	Count      int32
+	when       time.Time
 }
 
 // adminAssignmentsPage is the data of the Admin view's assignments page.
@@ -285,10 +295,15 @@ func (s *Server) assignmentEvents(ctx context.Context) ([]eventView, bool, error
 			if when.IsZero() {
 				when = e.CreationTimestamp.Time
 			}
+			source := e.ReportingController
+			if source == "" {
+				source = e.Source.Component
+			}
 			out = append(out, eventView{
 				Type: e.Type, Reason: e.Reason, Message: truncateMessage(e.Message),
 				Namespace: e.InvolvedObject.Namespace, Name: e.InvolvedObject.Name,
 				When: when.UTC().Format("2006-01-02 15:04:05 UTC"), Count: max(e.Count, 1), when: when,
+				Source: source, Unverified: source != eventComponent && source != controller.ControllerName,
 			})
 		}
 		cont = list.Continue
@@ -378,4 +393,12 @@ func (s *Server) handleAdminDeleteConfirm(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.renderConfirmIn(w, r, id, f, ga)
+}
+
+// userEvent records a Normal event on ga for a user's write through the
+// portal; a failure is logged, the write stands.
+func (s *Server) userEvent(ctx context.Context, ga *v1alpha1.GPUAssignment, reason, msg string) {
+	if err := s.recordEvent(ctx, assignmentRef(ga), reason, msg); err != nil {
+		s.log.Warn("recording an event failed", "namespace", ga.Namespace, "object", ga.Name, "reason", reason, "error", err)
+	}
 }

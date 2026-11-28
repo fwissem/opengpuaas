@@ -2,42 +2,33 @@
 {{define "content"}}
 <div class="page-header">
   <h1>Admin view</h1>
-  <p class="muted">Card models that the ResourceSlices list and that no configured pool selects. A pool is a DeviceClass that selects one product name.</p>
+  <p class="muted">Card models of the pools' drivers that the ResourceSlices list and that no configured pool selects. A pool is a DeviceClass that selects one product name.</p>
 </div>
 {{template "adminnav" .AdminSection}}
-{{$csrf := .CSRF}}{{$field := .CSRFField}}
 {{with .AdminP}}
 <p>Configured pools: {{range $i, $p := .Pools}}{{if $i}}, {{end}}<code>{{$p}}</code>{{end}}.</p>
 <p class="muted">A catch-all pool for every card is out of scope here: each pool selects one model.</p>
+<div class="alert alert-warning" role="status">The portal creates no DeviceClass. A cluster administrator applies the DeviceClass, the --pools of the controller and the portal and the allowlists of the write-protection policies together, so that the new pool is protected from its first second.</div>
+{{range .Models}}
 <section class="card">
-  <h2>Models without a pool</h2>
-  <table class="table table-compact">
-    <thead><tr><th scope="col">Model</th><th scope="col">Driver</th><th scope="col" class="num">Devices</th><th scope="col">Create pool</th></tr></thead>
-    <tbody>
-    {{range .Models}}
-      <tr>
-        <th scope="row">{{if .Model}}{{.Model}}{{else}}<span class="muted">no product name</span>{{end}}</th>
-        <td>{{.Driver}}</td>
-        <td class="num">{{.Devices}}</td>
-        <td>
-          {{if .CanCreate}}
-          <form method="post" action="/admin/pools/create" class="inline-form">
-            <input type="hidden" name="{{$field}}" value="{{$csrf}}">
-            <input type="hidden" name="driver" value="{{.Driver}}">
-            <input type="hidden" name="model" value="{{.Model}}">
-            <label for="pool-{{.Proposed}}">DeviceClass name</label>
-            <input type="text" id="pool-{{.Proposed}}" name="name" value="{{.Proposed}}" size="40" maxlength="253" required>
-            <button type="submit" class="btn btn-primary">Create pool</button>
-          </form>
-          {{else}}<span class="muted">{{.Reason}}</span>{{range .Classes}} <code>{{.}}</code>{{end}}{{end}}
-        </td>
-      </tr>
-    {{else}}
-      <tr><td colspan="4" class="muted">Every card model has a pool.</td></tr>
-    {{end}}
-    </tbody>
-  </table>
-  <p class="muted">The new DeviceClass becomes a pool only once the pools allowlist of the install (the controller's and the portal's --pools, and the pools of the admission policies) names it; the page shows the argument after creation. Until then the write protection does not cover it.</p>
+  <div class="card-title">
+    <h2>{{if .Model}}{{.Model}}{{else}}<span class="muted">no product name</span>{{end}}</h2>
+    <span class="label">{{.Driver}}</span>
+    <span class="muted">{{.Unpooled}} of {{.Devices}} device{{if ne .Devices 1}}s{{end}} in no pool</span>
+  </div>
+  {{if .Reason}}
+  <p class="muted">{{.Reason}}{{range .Classes}} <code>{{.}}</code>{{end}}</p>
+  {{else}}
+  <h3>1. The DeviceClass</h3>
+  <pre class="snippet">{{.Manifest}}</pre>
+  <h3>2. The pools of the controller and the portal</h3>
+  <pre class="snippet">{{.PoolsArg}}</pre>
+  <h3>3. The overlay patches, every allowlist at once</h3>
+  <pre class="snippet">{{.Overlay}}</pre>
+  {{end}}
 </section>
+{{else}}
+<p class="muted">Every card model has a pool.</p>
+{{end}}
 {{end}}
 {{end}}

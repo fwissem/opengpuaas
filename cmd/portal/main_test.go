@@ -150,3 +150,13 @@ func TestDurationFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestNamespaceFlag(t *testing.T) {
+	if got := parse(t, "--namespace", "gpu-portal").Namespace; got != "gpu-portal" {
+		t.Fatalf("--namespace: %q", got)
+	}
+	cfg := parse(t, "--namespace", "Bad_NS")
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "namespace") {
+		t.Fatalf("a bad --namespace accepted: %v", err)
+	}
+}

@@ -85,11 +85,13 @@ type Server struct {
 	inventory  *Inventory
 	kube       Kube
 	limiter    *rateLimiter
-	now        func() time.Time
-	pages      map[string]*template.Template
-	static     fs.FS
-	log        *slog.Logger
-	api        map[string]http.HandlerFunc
+	// fence is the state of the quota fence check (admin_fence.go).
+	fence  quotaFence
+	now    func() time.Time
+	pages  map[string]*template.Template
+	static fs.FS
+	log    *slog.Logger
+	api    map[string]http.HandlerFunc
 	// writes maps "METHOD /path" to a handler made by mutating.
 	writes map[string]http.Handler
 }
@@ -105,6 +107,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 	}
 	s := &Server{cfg: cfg, authn: authn, checker: checker, namespaces: namespaces, csrf: csrf, inventory: inv, kube: kube,
 		now: time.Now, pages: pages, static: ui.Static(), log: log}
+	s.fence.reason = fenceNotChecked
 	s.limiter = newRateLimiter(WriteRateLimit, WriteRateWindow, func() time.Time { return s.now() })
 	s.api = map[string]http.HandlerFunc{
 		routeMe:             s.handleMe,
@@ -134,7 +137,6 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		http.MethodPost + " " + routeAdminQuotaCreate: s.mutatingAdmin(s.handleAdminQuotaCreate),
 		http.MethodPost + " " + routeAdminQuotaUpdate: s.mutatingAdmin(s.handleAdminQuotaUpdate),
 		http.MethodPost + " " + routeAdminQuotaDelete: s.mutatingAdmin(s.handleAdminQuotaDelete),
-		http.MethodPost + " " + routeAdminPoolCreate:  s.mutatingAdmin(s.handleAdminPoolCreate),
 	}
 	return s, nil
 }

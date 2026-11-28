@@ -5,8 +5,10 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"html"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -85,6 +87,10 @@ func TestPortalAdminPages(t *testing.T) {
 	if err != nil || code != http.StatusOK {
 		t.Fatalf("GET /admin/quotas: %d (%v)", code, err)
 	}
+	// The quota fence check passed on this install: the writes are enabled.
+	if strings.Contains(string(page), "Quota writes are disabled") {
+		t.Fatalf("/admin/quotas: quota writes are disabled; the portal's fence check failed (see its log)")
+	}
 	form := adminForm(t, string(page), createPath, "pool", pool)
 	form.fields.Set("devices", "1")
 	code, loc, resp, err := portalPost(admin, host, createPath, form.fields)
@@ -141,14 +147,15 @@ func TestPortalAdminPages(t *testing.T) {
 	switch p := string(page); {
 	case strings.Contains(p, "Every card model has a pool."):
 		t.Log("/admin/pools: every card model has a pool")
-	case strings.Contains(p, `action="/admin/pools/create"`) || strings.Contains(p, "add that class to the pools"):
-		for _, f := range parseForms(p) {
-			if f.action == "/admin/pools/create" {
-				t.Logf("/admin/pools lists model %q of driver %q without a pool", f.fields.Get("model"), f.fields.Get("driver"))
-			}
+	case strings.Contains(p, "devices in no pool"):
+		for _, m := range regexp.MustCompile(`<h2>([^<]*)</h2>`).FindAllStringSubmatch(p, -1) {
+			t.Logf("/admin/pools lists model %q without a pool", html.UnescapeString(m[1]))
 		}
 	default:
 		t.Errorf("/admin/pools lists neither models without a pool nor says that every model has one")
+	}
+	if strings.Contains(string(page), `<form method="post"`) {
+		t.Error("/admin/pools offers a write: the portal creates no DeviceClass")
 	}
 
 	// As alice, every Admin view route is 404, read and write.
@@ -161,7 +168,7 @@ func TestPortalAdminPages(t *testing.T) {
 	for _, p := range []string{
 		"/admin/assignments/" + fresh + "/" + there.Name + "/renew", "/admin/assignments/" + fresh + "/" + there.Name + "/delete",
 		"/admin/quotas/" + fresh + "/create", "/admin/quotas/" + fresh + "/" + quotaName + "/update",
-		"/admin/quotas/" + fresh + "/" + quotaName + "/delete", "/admin/pools/create",
+		"/admin/quotas/" + fresh + "/" + quotaName + "/delete",
 	} {
 		if code, _, _, err := portalPost(session, host, p, url.Values{csrfField: {"forged"}, "uid": {"x"}}); err != nil || code != http.StatusNotFound {
 			t.Errorf("POST %s as %s: %d (%v), want 404", p, testUser, code, err)

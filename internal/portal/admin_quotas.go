@@ -114,12 +114,16 @@ type adminQuotasPage struct {
 	// ClusterMax is --max-duration, ParamsMax the policy parameters'
 	// maxDuration ("" when not set or unreadable).
 	ClusterMax, ParamsMax string
+	// WritesDisabled says why the quota writes are disabled (the quota fence
+	// check, admin_fence.go); empty when they are enabled.
+	WritesDisabled string
 }
 
 func (s *Server) handleAdminQuotasPage(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
 	ctx := r.Context()
 	page := &adminQuotasPage{All: r.URL.Query().Get(queryAll) != "", Namespaces: []adminNamespaceQuotas{}, ClusterMax: formatDuration(s.cfg.MaxDuration)}
+	page.WritesDisabled = s.quotaWritesDisabled()
 	var nsList corev1.NamespaceList
 	if err := s.kube.List(ctx, &nsList); err != nil {
 		s.log.Error("listing the namespaces failed", "error", err)
@@ -237,6 +241,9 @@ func (s *Server) handleAdminQuotaCreate(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	f := quotaFlow(ns)
+	if !s.quotaWritesEnabled(w, id, f) {
+		return
+	}
 	pool := strings.TrimSpace(r.PostFormValue(fieldPool))
 	if !slices.Contains(s.cfg.Pools, pool) {
 		s.writeRefusedIn(w, id, f, http.StatusUnprocessableEntity, "Quota refused", "Choose one of the pools: "+strings.Join(s.cfg.Pools, ", ")+".")
@@ -327,6 +334,9 @@ func (s *Server) managedQuotaTarget(w http.ResponseWriter, r *http.Request, id a
 
 func (s *Server) handleAdminQuotaUpdate(w http.ResponseWriter, r *http.Request, id auth.Identity, _ FreshChecker) {
 	f := quotaFlow(r.PathValue("namespace"))
+	if !s.quotaWritesEnabled(w, id, f) {
+		return
+	}
 	n, ok := parseDevices(r.PostFormValue(fieldDevices))
 	if !ok {
 		if s.allowWrite(w, r, id) {
@@ -352,6 +362,9 @@ func (s *Server) handleAdminQuotaUpdate(w http.ResponseWriter, r *http.Request, 
 
 func (s *Server) handleAdminQuotaDelete(w http.ResponseWriter, r *http.Request, id auth.Identity, _ FreshChecker) {
 	f := quotaFlow(r.PathValue("namespace"))
+	if !s.quotaWritesEnabled(w, id, f) {
+		return
+	}
 	q, pool := s.managedQuotaTarget(w, r, id, f)
 	if q == nil {
 		return
@@ -364,4 +377,16 @@ func (s *Server) handleAdminQuotaDelete(w http.ResponseWriter, r *http.Request, 
 	s.adminAudit(r.Context(), id, verbDelete, resourceQuotas, q.Namespace, q.Name, quotaRef(q), reasonAdminQuotaDeleted,
 		fmt.Sprintf("GPU quota of pool %s deleted by administrator %s through the portal", pool, id.User))
 	http.Redirect(w, r, f.back, http.StatusSeeOther)
+}
+
+// quotaWritesEnabled answers 503 with the reason when the quota fence check
+// has disabled the quota writes.
+func (s *Server) quotaWritesEnabled(w http.ResponseWriter, id auth.Identity, f assignmentFlow) bool {
+	reason := s.quotaWritesDisabled()
+	if reason == "" {
+		return true
+	}
+	s.log.Info("admin quota write refused: quota writes are disabled", "user", id.User, "reason", reason)
+	s.writeRefusedIn(w, id, f, http.StatusServiceUnavailable, "Quota writes disabled", reason)
+	return false
 }

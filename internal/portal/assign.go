@@ -702,6 +702,7 @@ func (s *Server) releaseAssignment(w http.ResponseWriter, r *http.Request, id au
 			reasonAdminDeleted, "Deleted by administrator "+id.User+" through the portal")
 	} else {
 		s.log.Info("assignment released", "user", id.User, "namespace", ga.Namespace, "name", ga.Name)
+		s.userEvent(r.Context(), ga, reasonPortalReleased, "Released by "+id.User+" through the portal")
 	}
 	http.Redirect(w, r, f.back, http.StatusSeeOther)
 }
@@ -776,6 +777,7 @@ func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth
 			reasonAdminRenewed, "Duration set to "+formatDuration(d)+" by administrator "+id.User+" through the portal")
 	} else {
 		s.log.Info("assignment renewed", "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "duration", d.String())
+		s.userEvent(r.Context(), ga, reasonPortalRenewed, "Renewed by "+id.User+" through the portal: duration "+formatDuration(d))
 	}
 	http.Redirect(w, r, f.back, http.StatusSeeOther)
 }

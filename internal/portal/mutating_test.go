@@ -201,7 +201,7 @@ func TestEveryWriteRouteIsWrapped(t *testing.T) {
 	s := newTestServer(t)
 	for _, want := range []string{"POST " + routeAssign, "POST " + routeRelease, "POST " + routeRenew,
 		"POST " + routeAdminRenew, "POST " + routeAdminDelete, "POST " + routeAdminQuotaCreate, "POST " + routeAdminQuotaUpdate,
-		"POST " + routeAdminQuotaDelete, "POST " + routeAdminPoolCreate} {
+		"POST " + routeAdminQuotaDelete} {
 		if _, ok := s.srv.writes[want]; !ok {
 			t.Errorf("write route %q is missing", want)
 		}

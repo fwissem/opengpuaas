@@ -6,7 +6,8 @@
 </div>
 {{template "adminnav" .AdminSection}}
 {{$csrf := .CSRF}}{{$field := .CSRFField}}
-{{with .AdminQ}}
+{{with .AdminQ}}{{$disabled := .WritesDisabled}}
+{{if $disabled}}<div class="alert alert-danger" role="alert">Quota writes are disabled: {{$disabled}} They are checked again every 10 minutes.</div>{{end}}
 <p class="muted">Duration limits: at most {{.ClusterMax}} in the cluster (--max-duration){{if .ParamsMax}}, {{.ParamsMax}} by default in a namespace (policy parameters, maxDuration){{end}}; a namespace's annotation gaas.dra-gpu-portal.io/max-duration replaces the default. The portal shows them read-only: it does not write namespaces, so set the annotation with oc.</p>
 <p>{{if .All}}Every namespace is shown. <a href="/admin/quotas">Show only the enabled namespaces and those with a GPU quota</a>{{else}}Enabled namespaces and those with a GPU quota are shown{{if .Hidden}} ({{.Hidden}} other namespace{{if ne .Hidden 1}}s{{end}} hidden){{end}}. <a href="/admin/quotas?all=1">Show every namespace</a>{{end}}</p>
 {{range .Namespaces}}{{$ns := .}}
@@ -25,6 +26,7 @@
         <td>
           {{with .Managed}}
           <span class="muted">{{.Name}}: {{if .Used}}{{.Used}}{{else}}-{{end}} of {{.Hard}} devices used</span>
+          {{if not $disabled}}
           <form method="post" action="/admin/quotas/{{$ns.Name}}/{{.Name}}/update" class="inline-form">
             <input type="hidden" name="{{$field}}" value="{{$csrf}}">
             <input type="hidden" name="uid" value="{{.UID}}">
@@ -38,8 +40,8 @@
             <input type="hidden" name="uid" value="{{.UID}}">
             <input type="hidden" name="resourceVersion" value="{{.ResourceVersion}}">
             <button type="submit" class="btn btn-danger">Delete</button>
-          </form>
-          {{else}}{{if .CanCreate}}
+          </form>{{end}}
+          {{else}}{{if and .CanCreate (not $disabled)}}
           <form method="post" action="/admin/quotas/{{$ns.Name}}/create" class="inline-form">
             <input type="hidden" name="{{$field}}" value="{{$csrf}}">
             <input type="hidden" name="pool" value="{{.Pool}}">

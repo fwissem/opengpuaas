@@ -35,6 +35,7 @@ const (
 func testConfig() Config {
 	c := DefaultConfig()
 	c.Pools = []string{"pool-a", "pool-b"}
+	c.Namespace = "dra-gpu-portal"
 	return c
 }
 
