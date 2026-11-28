@@ -307,7 +307,7 @@ func TestProxyDeployment(t *testing.T) {
 		"tls-key":            "/etc/tls/private/tls.key",
 		"scope":              "user:info user:check-access",
 		"email-domain":       "*",
-		"cookie-name":        "__Host-dra-gpu-portal",
+		"cookie-name":        "dra-gpu-portal",
 		"cookie-samesite":    "lax",
 	}
 	wantBools := map[string]bool{
