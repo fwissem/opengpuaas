@@ -67,7 +67,7 @@ func TestCheckerResults(t *testing.T) {
 		}
 		return false, nil
 	}}
-	c := NewChecker(f, time.Minute, newFakeClock().Now)
+	c := NewChecker(f, time.Minute, time.Second, newFakeClock().Now)
 	ctx := context.Background()
 
 	before := map[string]float64{}
@@ -105,7 +105,7 @@ func TestCheckerCache(t *testing.T) {
 	clk := newFakeClock()
 	allowed := true
 	f := &fakeSAR{answer: func(authorizationv1.SubjectAccessReviewSpec) (bool, error) { return allowed, nil }}
-	c := NewChecker(f, 30*time.Second, clk.Now)
+	c := NewChecker(f, 30*time.Second, time.Second, clk.Now)
 	ctx := context.Background()
 
 	for range 3 {
@@ -150,7 +150,7 @@ func TestCheckerErrorsNotCached(t *testing.T) {
 		}
 		return true, nil
 	}}
-	c := NewChecker(f, time.Minute, newFakeClock().Now)
+	c := NewChecker(f, time.Minute, time.Second, newFakeClock().Now)
 	if ok, err := c.CanCreatePods(context.Background(), alice, "ns"); ok || err == nil {
 		t.Fatal("want denied with an error")
 	}
@@ -160,19 +160,152 @@ func TestCheckerErrorsNotCached(t *testing.T) {
 	}
 }
 
-func TestIsAdmin(t *testing.T) {
-	f := &fakeSAR{answer: func(s authorizationv1.SubjectAccessReviewSpec) (bool, error) {
-		ra := s.ResourceAttributes
-		marker := ra.Verb == "get" && ra.Group == APIGroup && ra.Resource == "gpuassignments" &&
-			ra.Subresource == "admin" && ra.Namespace == "" && ra.Name == ""
-		return marker && slices.Contains(s.Groups, "portal-admins"), nil
-	}}
-	c := NewChecker(f, time.Minute, newFakeClock().Now)
-	admin := Identity{User: "root", Groups: []string{"portal-admins", "system:authenticated"}}
-	if ok, err := c.IsAdmin(context.Background(), admin); !ok || err != nil {
-		t.Fatalf("admin not detected: %v, %v", ok, err)
+// rbacRule is a simplified RBAC rule: "*" matches anything, and a
+// subresource is matched as "resource/subresource", as RBAC does.
+type rbacRule struct {
+	group                    string
+	verbs, groups, resources []string
+}
+
+func (r rbacRule) allows(spec authorizationv1.SubjectAccessReviewSpec) bool {
+	ra := spec.ResourceAttributes
+	match := func(list []string, v string) bool { return slices.Contains(list, "*") || slices.Contains(list, v) }
+	resource := ra.Resource
+	if ra.Subresource != "" {
+		resource += "/" + ra.Subresource
 	}
-	if ok, _ := c.IsAdmin(context.Background(), alice); ok {
-		t.Fatal("non-admin detected as admin")
+	return slices.Contains(spec.Groups, r.group) && match(r.verbs, ra.Verb) && match(r.groups, ra.Group) && match(r.resources, resource)
+}
+
+func TestIsAdmin(t *testing.T) {
+	rules := []rbacRule{
+		// The gaas-admin rule, as P5 ships it.
+		{group: "portal-admins", verbs: []string{AdminVerb}, groups: []string{APIGroup}, resources: []string{AdminResource}},
+		// cluster-admin.
+		{group: "cluster-admins", verbs: []string{"*"}, groups: []string{"*"}, resources: []string{"*"}},
+		// A read-only wildcard role.
+		{group: "auditors", verbs: []string{"get", "list", "watch"}, groups: []string{"*"}, resources: []string{"*"}},
+		// Full rights on the main resource only.
+		{group: "editors", verbs: []string{"*"}, groups: []string{APIGroup}, resources: []string{"gpuassignments"}},
+	}
+	f := &fakeSAR{answer: func(s authorizationv1.SubjectAccessReviewSpec) (bool, error) {
+		if s.ResourceAttributes.Namespace != "" || s.ResourceAttributes.Name != "" {
+			return false, nil
+		}
+		for _, r := range rules {
+			if r.allows(s) {
+				return true, nil
+			}
+		}
+		return false, nil
+	}}
+	c := NewChecker(f, time.Minute, time.Second, newFakeClock().Now)
+	for group, want := range map[string]bool{"portal-admins": true, "cluster-admins": true, "auditors": false, "editors": false, "team-a": false} {
+		id := Identity{User: "u-" + group, Groups: []string{group, "system:authenticated"}}
+		if got, err := c.IsAdmin(context.Background(), id); got != want || err != nil {
+			t.Errorf("IsAdmin(%s) = %v, %v; want %v", group, got, err, want)
+		}
+	}
+	ra := f.calls[0].ResourceAttributes
+	if ra.Verb != "administer" || ra.Group != APIGroup || ra.Resource != "gpuassignments" || ra.Subresource != "admin" {
+		t.Fatalf("marker attributes = %+v", *ra)
+	}
+}
+
+func TestCheckerSendsUIDAndExtraWithoutScopes(t *testing.T) {
+	f := &fakeSAR{answer: func(authorizationv1.SubjectAccessReviewSpec) (bool, error) { return true, nil }}
+	c := NewChecker(f, time.Minute, time.Second, nil)
+	id := Identity{User: "alice", UID: "u1", Groups: []string{"system:authenticated"},
+		Extra: map[string][]string{scopesExtraKey: {"user:info"}, "authentication.kubernetes.io/credential-id": {"c1"}}}
+	if _, err := c.CanCreatePods(context.Background(), id, "ns"); err != nil {
+		t.Fatal(err)
+	}
+	s := f.calls[0]
+	if s.UID != "u1" || len(s.Extra) != 1 || len(s.Extra["authentication.kubernetes.io/credential-id"]) != 1 {
+		t.Fatalf("review spec = %+v", s)
+	}
+}
+
+func TestCanFresh(t *testing.T) {
+	allowed := true
+	f := &fakeSAR{answer: func(authorizationv1.SubjectAccessReviewSpec) (bool, error) { return allowed, nil }}
+	c := NewChecker(f, time.Minute, time.Second, newFakeClock().Now)
+	ctx := context.Background()
+	if ok, _ := c.CanCreatePods(ctx, alice, "ns"); !ok {
+		t.Fatal("want allowed")
+	}
+	allowed = false
+	if ok, _ := c.CanCreatePods(ctx, alice, "ns"); !ok {
+		t.Fatal("cached answer not used")
+	}
+	if ok, _ := c.CanCreatePodsFresh(ctx, alice, "ns"); ok {
+		t.Fatal("fresh check read the cache")
+	}
+	// The fresh answer is stored.
+	if ok, _ := c.CanCreatePods(ctx, alice, "ns"); ok {
+		t.Fatal("fresh answer not stored")
+	}
+	if f.count() != 2 {
+		t.Fatalf("reviews = %d, want 2", f.count())
+	}
+}
+
+// gatedSAR allows everything once release is closed, ignoring its context.
+type gatedSAR struct {
+	started chan struct{}
+	release chan struct{}
+	calls   chan context.Context
+}
+
+func (g *gatedSAR) Create(ctx context.Context, sar *authorizationv1.SubjectAccessReview, _ metav1.CreateOptions) (*authorizationv1.SubjectAccessReview, error) {
+	g.calls <- ctx
+	g.started <- struct{}{}
+	<-g.release
+	out := sar.DeepCopy()
+	out.Status.Allowed = true
+	return out, nil
+}
+
+func TestSharedCheckSurvivesCancelledCaller(t *testing.T) {
+	g := &gatedSAR{started: make(chan struct{}, 1), release: make(chan struct{}), calls: make(chan context.Context, 1)}
+	c := NewChecker(g, time.Minute, time.Minute, nil)
+
+	first, cancel := context.WithCancel(context.Background())
+	firstErr := make(chan error)
+	go func() {
+		_, err := c.CanCreatePods(first, alice, "ns")
+		firstErr <- err
+	}()
+	<-g.started
+	reviewCtx := <-g.calls
+
+	second := make(chan bool)
+	go func() {
+		ok, _ := c.CanCreatePods(context.Background(), alice, "ns")
+		second <- ok
+	}()
+
+	cancel()
+	if err := <-firstErr; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled caller: err = %v", err)
+	}
+	if reviewCtx.Err() != nil {
+		t.Fatal("the shared review was cancelled with its first caller")
+	}
+	close(g.release)
+	if !<-second {
+		t.Fatal("the other caller did not get the shared answer")
+	}
+
+	// An already cancelled context sends no review.
+	done, cancelDone := context.WithCancel(context.Background())
+	cancelDone()
+	if _, err := c.CanCreatePods(done, alice, "other"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	select {
+	case <-g.calls:
+		t.Fatal("review sent for a cancelled context")
+	default:
 	}
 }

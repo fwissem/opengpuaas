@@ -32,16 +32,19 @@ func newTestServer(t *testing.T) testServer {
 		t.Fatal(err)
 	}
 	clk := newFakeClock()
-	checker := auth.NewChecker(sar, cfg.SARCacheTTL, clk.Now)
-	ns := NewNamespaces(reader, checker, cfg.OptInLabel, cfg.NamespaceConcurrency, cfg.SARCacheTTL, clk.Now)
+	checker := auth.NewChecker(sar, cfg.SARCacheTTL, cfg.RequestTimeout, clk.Now)
+	authn := auth.NewAuthenticator(fakeTokens{}, auth.AuthenticatorOptions{TokenHeader: cfg.TokenHeader, UserHeader: cfg.UserHeader, CacheTTL: cfg.IdentityCacheTTL, Timeout: cfg.RequestTimeout, Now: clk.Now})
+	ns := NewNamespaces(reader, checker, cfg.OptInLabel, cfg.NamespaceConcurrency, cfg.SARCacheTTL, cfg.RequestTimeout, clk.Now)
 	logs := &bytes.Buffer{}
-	srv := NewServer(cfg, checker, ns, slog.New(slog.NewJSONHandler(logs, nil)))
+	srv := NewServer(cfg, authn, checker, ns, slog.New(slog.NewJSONHandler(logs, nil)))
 	return testServer{handler: srv.Handler(), sar: sar, logs: logs}
 }
 
 func (s testServer) do(method, path, user string, extra ...string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, path, nil)
+	// As the proxy does: the user's token, and the user name beside it.
 	if user != "" {
+		r.Header.Set(auth.DefaultTokenHeader, map[string]string{"alice": tokenAlice, "root": tokenRoot, "mallory": tokenMallory}[user])
 		r.Header.Set(auth.DefaultUserHeader, user)
 	}
 	for i := 0; i+1 < len(extra); i += 2 {
@@ -109,25 +112,101 @@ func TestRoutes(t *testing.T) {
 func TestMe(t *testing.T) {
 	s := newTestServer(t)
 	for _, tt := range []struct {
-		user  string
-		admin bool
-	}{{"alice", false}, {"root", true}} {
-		rec := s.do("GET", "/api/v1/me", tt.user, auth.DefaultGroupsHeader, "team-a")
+		user   string
+		groups []string
+		admin  bool
+	}{
+		{"alice", alice.Groups, false},
+		{"root", []string{"portal-admins", "system:authenticated"}, true},
+	} {
+		rec := s.do("GET", "/api/v1/me", tt.user)
 		var got meResponse
 		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 			t.Fatal(err)
 		}
-		want := meResponse{User: tt.user, Groups: []string{"system:authenticated", "team-a"}, Admin: tt.admin}
+		want := meResponse{User: tt.user, Groups: tt.groups, Admin: tt.admin}
 		if got.User != want.User || !slices.Equal(got.Groups, want.Groups) || got.Admin != want.Admin {
 			t.Errorf("me = %+v, want %+v", got, want)
 		}
 	}
+	if strings.Contains(s.do("GET", "/api/v1/me", "alice").Body.String(), "uid") {
+		t.Error("me returns more than user, groups and admin")
+	}
 	// The admin answer is cached: asking again sends no review.
 	before := s.sar.count()
-	s.do("GET", "/api/v1/me", "alice", auth.DefaultGroupsHeader, "team-a")
+	s.do("GET", "/api/v1/me", "alice")
 	if s.sar.count() != before {
 		t.Fatal("admin check not cached")
 	}
+}
+
+func TestForgedGroupsHeaderHasNoEffect(t *testing.T) {
+	s := newTestServer(t)
+	rec := s.do("GET", "/api/v1/me", "alice", "X-Forwarded-Groups", "portal-admins,system:masters")
+	var got meResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Admin || slices.Contains(got.Groups, "portal-admins") || slices.Contains(got.Groups, "system:masters") {
+		t.Fatalf("forged groups header took effect: %+v", got)
+	}
+	rec = s.do("GET", "/api/v1/namespaces", "mallory", "X-Forwarded-Groups", "team-b-devs")
+	if strings.TrimSpace(rec.Body.String()) != `{"namespaces":[]}` {
+		t.Fatalf("forged groups header took effect: %s", rec.Body.String())
+	}
+}
+
+func TestIdentityRefused(t *testing.T) {
+	s := newTestServer(t)
+	for name, r := range map[string]*http.Request{
+		"user header without token": func() *http.Request {
+			r := httptest.NewRequest("GET", "/api/v1/me", nil)
+			r.Header.Set(auth.DefaultUserHeader, "alice")
+			return r
+		}(),
+		"user header names someone else": func() *http.Request {
+			r := httptest.NewRequest("GET", "/api/v1/me", nil)
+			r.Header.Set(auth.DefaultTokenHeader, tokenAlice)
+			r.Header.Set(auth.DefaultUserHeader, "root")
+			return r
+		}(),
+		"unknown token": func() *http.Request {
+			r := httptest.NewRequest("GET", "/api/v1/me", nil)
+			r.Header.Set(auth.DefaultTokenHeader, "sha256~unknown-0123456789")
+			return r
+		}(),
+		"bearer not accepted by default": func() *http.Request {
+			r := httptest.NewRequest("GET", "/api/v1/me", nil)
+			r.Header.Set("Authorization", "Bearer "+tokenAlice)
+			return r
+		}(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			s.handler.ServeHTTP(rec, r)
+			if rec.Code != http.StatusUnauthorized || rec.Body.String() != "unauthorized\n" {
+				t.Fatalf("code %d body %q", rec.Code, rec.Body.String())
+			}
+			checkSecurityHeaders(t, rec.Header())
+		})
+	}
+	for _, tok := range []string{tokenAlice, "unknown-0123456789"} {
+		if strings.Contains(s.logs.String(), tok) {
+			t.Fatalf("log holds a token:\n%s", s.logs.String())
+		}
+	}
+}
+
+func TestNamespacesUnavailable(t *testing.T) {
+	s := newTestServer(t)
+	s.sar.mu.Lock()
+	s.sar.failNamespaces = []string{"team-c"}
+	s.sar.mu.Unlock()
+	rec := s.do("GET", "/api/v1/namespaces", "alice")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("code = %d, want 503", rec.Code)
+	}
+	checkSecurityHeaders(t, rec.Header())
 }
 
 func TestNamespacesRoute(t *testing.T) {
@@ -154,7 +233,7 @@ func TestNamespacesRoute(t *testing.T) {
 
 func TestRequestLog(t *testing.T) {
 	s := newTestServer(t)
-	s.do("GET", "/api/v1/me?secret=x", "alice", "Cookie", "session=topsecret", auth.DefaultGroupsHeader, "hidden-group")
+	s.do("GET", "/api/v1/me?secret=x", "alice", "Cookie", "session=topsecret", "X-Forwarded-Groups", "hidden-group")
 	s.do("GET", "/api/v1/me", "")
 	lines := strings.Split(strings.TrimSpace(s.logs.String()), "\n")
 	var entries []map[string]any

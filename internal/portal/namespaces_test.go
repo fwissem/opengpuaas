@@ -18,7 +18,7 @@ import (
 func TestUserNamespaces(t *testing.T) {
 	reader, sar := fixture()
 	clk := newFakeClock()
-	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, clk.Now), DefaultOptInLabel, 2, time.Minute, clk.Now)
+	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), DefaultOptInLabel, 2, time.Minute, time.Second, clk.Now)
 
 	got, err := n.UserNamespaces(context.Background(), alice)
 	if err != nil {
@@ -39,7 +39,7 @@ func TestUserNamespaces(t *testing.T) {
 func TestUserNamespacesCache(t *testing.T) {
 	reader, sar := fixture()
 	clk := newFakeClock()
-	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, clk.Now), DefaultOptInLabel, 4, time.Minute, clk.Now)
+	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), DefaultOptInLabel, 4, time.Minute, time.Second, clk.Now)
 	ctx := context.Background()
 
 	first, _ := n.UserNamespaces(ctx, alice)
@@ -65,26 +65,45 @@ func TestUserNamespacesReviewErrors(t *testing.T) {
 	reader, sar := fixture()
 	sar.failNamespaces = []string{"team-b"}
 	clk := newFakeClock()
-	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, clk.Now), DefaultOptInLabel, 8, time.Minute, clk.Now)
+	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), DefaultOptInLabel, 8, time.Minute, time.Second, clk.Now)
 
-	got, err := n.UserNamespaces(context.Background(), alice)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(got, []Namespace{{Name: "team-c"}}) {
-		t.Fatalf("a failed review must count as denied: %+v", got)
+	if got, err := n.UserNamespaces(context.Background(), alice); !errors.Is(err, ErrIncomplete) || got != nil {
+		t.Fatalf("a failed review must fail the listing: %+v, %v", got, err)
 	}
 	sar.failNamespaces = nil
-	got, _ = n.UserNamespaces(context.Background(), alice)
-	if len(got) != 2 {
-		t.Fatalf("a listing with failed reviews was cached: %+v", got)
+	got, err := n.UserNamespaces(context.Background(), alice)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("after recovery: %+v, %v", got, err)
+	}
+}
+
+func TestUserNamespacesFresh(t *testing.T) {
+	reader, sar := fixture()
+	clk := newFakeClock()
+	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), DefaultOptInLabel, 8, time.Minute, time.Second, clk.Now)
+	ctx := context.Background()
+	if got, _ := n.UserNamespaces(ctx, alice); len(got) != 2 || !got[0].Writable {
+		t.Fatalf("namespaces = %+v", got)
+	}
+	// Revoke alice's write right on team-b.
+	sar.rules = slices.DeleteFunc(sar.rules, func(r rule) bool { return r.namespace == "team-b" })
+	if got, _ := n.UserNamespaces(ctx, alice); len(got) != 2 {
+		t.Fatal("cached listing not used")
+	}
+	got, err := n.UserNamespacesFresh(ctx, alice)
+	if err != nil || !slices.Equal(got, []Namespace{{Name: "team-c"}}) {
+		t.Fatalf("fresh listing = %+v, %v", got, err)
+	}
+	// The fresh answer replaces the cached one.
+	if got, _ := n.UserNamespaces(ctx, alice); len(got) != 1 {
+		t.Fatalf("fresh answer not stored: %+v", got)
 	}
 }
 
 func TestUserNamespacesListError(t *testing.T) {
 	reader, sar := fixture()
 	reader.err = errors.New("forbidden")
-	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, nil), DefaultOptInLabel, 8, time.Minute, nil)
+	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, nil), DefaultOptInLabel, 8, time.Minute, time.Second, nil)
 	if _, err := n.UserNamespaces(context.Background(), alice); err == nil {
 		t.Fatal("want the list error")
 	}
@@ -122,7 +141,7 @@ func TestUserNamespacesBoundedConcurrency(t *testing.T) {
 		reader.namespaces = append(reader.namespaces, namespace(fmt.Sprintf("ns-%02d", i), optedIn))
 	}
 	gate := &gatedSAR{started: make(chan struct{}, total), release: make(chan struct{})}
-	n := NewNamespaces(reader, auth.NewChecker(gate, time.Minute, nil), DefaultOptInLabel, limit, time.Minute, nil)
+	n := NewNamespaces(reader, auth.NewChecker(gate, time.Minute, time.Second, nil), DefaultOptInLabel, limit, time.Minute, time.Second, nil)
 
 	done := make(chan []Namespace)
 	go func() {
@@ -140,5 +159,57 @@ func TestUserNamespacesBoundedConcurrency(t *testing.T) {
 	}
 	if gate.peak != limit {
 		t.Fatalf("peak reviews in flight = %d, want %d", gate.peak, limit)
+	}
+}
+
+func TestUserNamespacesCancelledCaller(t *testing.T) {
+	const total = 4
+	reader := &fakeReader{}
+	for i := range total {
+		reader.namespaces = append(reader.namespaces, namespace(fmt.Sprintf("ns-%d", i), optedIn))
+	}
+	gate := &gatedSAR{started: make(chan struct{}, 2*total), release: make(chan struct{})}
+	n := NewNamespaces(reader, auth.NewChecker(gate, time.Minute, time.Minute, nil), DefaultOptInLabel, 1, time.Minute, time.Minute, nil)
+
+	first, cancel := context.WithCancel(context.Background())
+	firstErr := make(chan error)
+	go func() {
+		_, err := n.UserNamespaces(first, alice)
+		firstErr <- err
+	}()
+	<-gate.started
+	second := make(chan []Namespace)
+	go func() {
+		list, _ := n.UserNamespaces(context.Background(), alice)
+		second <- list
+	}()
+	cancel()
+	if err := <-firstErr; !errors.Is(err, ErrIncomplete) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled caller: err = %v", err)
+	}
+	close(gate.release)
+	if list := <-second; len(list) != total {
+		t.Fatalf("the shared listing did not survive its first caller: %+v", list)
+	}
+
+	// An already cancelled context lists nothing.
+	reader.lists = 0
+	done, cancelDone := context.WithCancel(context.Background())
+	cancelDone()
+	if _, err := n.UserNamespacesFresh(done, auth.Identity{User: "bob"}); !errors.Is(err, ErrIncomplete) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestFindStopsWhenContextEnds(t *testing.T) {
+	reader, sar := fixture()
+	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, nil), DefaultOptInLabel, 1, time.Minute, time.Second, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := n.find(ctx, alice, alice.Key(), false); !errors.Is(err, ErrIncomplete) {
+		t.Fatalf("err = %v", err)
+	}
+	if sar.count() != 0 {
+		t.Fatalf("reviews sent after the context ended: %d", sar.count())
 	}
 }

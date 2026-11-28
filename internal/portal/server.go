@@ -3,6 +3,7 @@ package portal
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -49,9 +50,12 @@ func RegisterMetrics(reg prometheus.Registerer) error {
 	return auth.RegisterMetrics(reg)
 }
 
-// Server serves the portal's routes.
+// Server serves the portal's routes. Read routes may use cached answers;
+// every state-changing route must check with auth.Checker's Fresh methods
+// and Namespaces.UserNamespacesFresh.
 type Server struct {
 	cfg        Config
+	authn      *auth.Authenticator
 	checker    *auth.Checker
 	namespaces *Namespaces
 	log        *slog.Logger
@@ -59,8 +63,8 @@ type Server struct {
 }
 
 // NewServer returns a server for cfg, which must be valid.
-func NewServer(cfg Config, checker *auth.Checker, namespaces *Namespaces, log *slog.Logger) *Server {
-	s := &Server{cfg: cfg, checker: checker, namespaces: namespaces, log: log}
+func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, namespaces *Namespaces, log *slog.Logger) *Server {
+	s := &Server{cfg: cfg, authn: authn, checker: checker, namespaces: namespaces, log: log}
 	s.api = map[string]http.HandlerFunc{
 		routeMe:         s.handleMe,
 		routeNamespaces: s.handleNamespaces,
@@ -114,7 +118,9 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		plain(w, http.StatusNotFound, "not found")
 		return
 	}
-	auth.Middleware(s.cfg.UserHeader, s.cfg.GroupsHeader, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.RequestTimeout)
+	defer cancel()
+	s.authn.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id, _ := auth.FromContext(r.Context())
 		if info, ok := r.Context().Value(requestInfoKey{}).(*requestInfo); ok {
 			info.user = id.User
@@ -126,11 +132,12 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Allow", "GET, HEAD")
 			plain(w, http.StatusMethodNotAllowed, "method not allowed")
 		default:
-			ctx, cancel := context.WithTimeout(r.Context(), s.cfg.RequestTimeout)
-			defer cancel()
-			h(w, r.WithContext(ctx))
+			h(w, r)
 		}
-	})).ServeHTTP(w, r)
+	}), func(r *http.Request, err error) {
+		// The reason never holds the token.
+		s.log.Info("authentication refused", "path", r.URL.Path, "reason", err.Error())
+	}).ServeHTTP(w, r.WithContext(ctx))
 }
 
 type meResponse struct {
@@ -158,6 +165,11 @@ func (s *Server) handleNamespaces(w http.ResponseWriter, r *http.Request) {
 	list, err := s.namespaces.UserNamespaces(r.Context(), id)
 	if err != nil {
 		s.log.Error("namespace listing failed", "user", id.User, "error", err)
+		if errors.Is(err, ErrIncomplete) {
+			// A partial list would hide namespaces the user has.
+			plain(w, http.StatusServiceUnavailable, "service unavailable")
+			return
+		}
 		plain(w, http.StatusInternalServerError, "internal error")
 		return
 	}

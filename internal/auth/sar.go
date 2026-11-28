@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -16,22 +17,26 @@ const (
 	// APIGroup is the API group of the portal's resources.
 	APIGroup = "gaas.dra-gpu-portal.io"
 
-	// AdminResource is the marker permission that makes a user a portal
-	// administrator: verb AdminVerb on the virtual subresource
-	// gpuassignments/admin of APIGroup, at cluster scope. The subresource
-	// does not exist; the authorizer evaluates RBAC rules on the resource and
-	// subresource strings alone, so a rule naming it is enough. The admin
-	// ClusterRole (--admin-cluster-role, gaas-admin by default) must grant
-	// exactly this rule and be bound with a ClusterRoleBinding. A holder of a
-	// wildcard rule, such as cluster-admin, is an administrator too.
+	// AdminResource and AdminVerb form the marker permission that makes a
+	// user a portal administrator: verb "administer" on the virtual
+	// subresource gpuassignments/admin of APIGroup, at cluster scope. The
+	// subresource does not exist and the verb is custom; the authorizer
+	// evaluates RBAC rules on the strings alone, so a rule naming them is
+	// enough. A custom verb keeps read-only wildcard roles (resources "*"
+	// with verbs get, list, watch) from qualifying. The admin ClusterRole
+	// (--admin-cluster-role, gaas-admin by default) must grant exactly this
+	// rule and be bound with a ClusterRoleBinding. A holder of verb "*" on
+	// it, such as cluster-admin, is an administrator too.
 	AdminResource = "gpuassignments/admin"
-	// AdminVerb is the verb of the marker permission.
-	AdminVerb = "get"
+	AdminVerb     = "administer"
 
 	// SAR results, the values of the result label of portal_sar_total.
 	ResultAllowed = "allowed"
 	ResultDenied  = "denied"
 	ResultError   = "error"
+
+	// DefaultReviewTimeout bounds one review when the checker is given none.
+	DefaultReviewTimeout = 15 * time.Second
 )
 
 // sarTotal counts the SubjectAccessReviews sent to the API server; answers
@@ -60,18 +65,30 @@ type SARCreator interface {
 
 // Checker answers "may this user do this?" with SubjectAccessReviews,
 // caching each answer, allowed or denied, for a fixed time in a bounded
-// cache. Errors are not cached. Concurrent identical questions share one
-// review.
+// cache. Errors are not cached.
+//
+// Concurrent identical questions share one review. The shared review runs
+// detached from any one caller's cancellation, under its own timeout, and
+// each caller stops waiting when its own context ends.
+//
+// Every state-changing route must check with the Fresh methods, which skip
+// the cache: a right revoked a moment ago must not still allow a write.
 type Checker struct {
-	client SARCreator
-	cache  *Cache[bool]
-	flight singleflight.Group
+	client  SARCreator
+	cache   *Cache[bool]
+	timeout time.Duration
+	flight  singleflight.Group
 }
 
 // NewChecker returns a checker caching answers for ttl in a cache of at most
-// DefaultCacheSize entries; now is the clock (time.Now when nil).
-func NewChecker(client SARCreator, ttl time.Duration, now func() time.Time) *Checker {
-	return &Checker{client: client, cache: NewCache[bool](ttl, DefaultCacheSize, now)}
+// DefaultCacheSize entries, bounding each review by timeout
+// (DefaultReviewTimeout when not positive); now is the clock (time.Now when
+// nil).
+func NewChecker(client SARCreator, ttl, timeout time.Duration, now func() time.Time) *Checker {
+	if timeout <= 0 {
+		timeout = DefaultReviewTimeout
+	}
+	return &Checker{client: client, cache: NewCache[bool](ttl, DefaultCacheSize, now), timeout: timeout}
 }
 
 // CanCreatePods reports whether the user may create pods in namespace: the
@@ -80,10 +97,20 @@ func (c *Checker) CanCreatePods(ctx context.Context, id Identity, namespace stri
 	return c.Can(ctx, id, "create", "", "pods", namespace, "")
 }
 
-// IsAdmin reports whether the user holds the marker permission AdminResource
-// at cluster scope, which only the admin ClusterRole grants.
+// CanCreatePodsFresh is CanCreatePods without reading the cache.
+func (c *Checker) CanCreatePodsFresh(ctx context.Context, id Identity, namespace string) (bool, error) {
+	return c.CanFresh(ctx, id, "create", "", "pods", namespace, "")
+}
+
+// IsAdmin reports whether the user holds the marker permission at cluster
+// scope, which only the admin ClusterRole grants.
 func (c *Checker) IsAdmin(ctx context.Context, id Identity) (bool, error) {
 	return c.Can(ctx, id, AdminVerb, APIGroup, AdminResource, "", "")
+}
+
+// IsAdminFresh is IsAdmin without reading the cache.
+func (c *Checker) IsAdminFresh(ctx context.Context, id Identity) (bool, error) {
+	return c.CanFresh(ctx, id, AdminVerb, APIGroup, AdminResource, "", "")
 }
 
 // Can reports whether the user may perform verb on resource of group, in
@@ -91,19 +118,37 @@ func (c *Checker) IsAdmin(ctx context.Context, id Identity) (bool, error) {
 // resource may name a subresource as "resource/subresource". An error, from
 // the API or the context, comes with false: the caller treats it as denied.
 func (c *Checker) Can(ctx context.Context, id Identity, verb, group, resource, namespace, name string) (bool, error) {
+	return c.check(ctx, id, verb, group, resource, namespace, name, false)
+}
+
+// CanFresh is Can without reading the cache; the answer is still stored.
+func (c *Checker) CanFresh(ctx context.Context, id Identity, verb, group, resource, namespace, name string) (bool, error) {
+	return c.check(ctx, id, verb, group, resource, namespace, name, true)
+}
+
+func (c *Checker) check(ctx context.Context, id Identity, verb, group, resource, namespace, name string, fresh bool) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	res, sub, _ := strings.Cut(resource, "/")
 	key := id.Key() + "\x00" + strings.Join([]string{verb, group, res, sub, namespace, name}, "\x00")
-	if allowed, ok := c.cache.Get(key); ok {
+	flightKey := "cached\x00" + key
+	if fresh {
+		// A fresh check never joins a review that started earlier for a
+		// cached read; it may join another fresh one.
+		flightKey = "fresh\x00" + key
+	} else if allowed, ok := c.cache.Get(key); ok {
 		return allowed, nil
 	}
-	v, err, _ := c.flight.Do(key, func() (any, error) {
-		if allowed, ok := c.cache.Get(key); ok {
-			return allowed, nil
-		}
-		review, err := c.client.Create(ctx, &authorizationv1.SubjectAccessReview{
+	ch := c.flight.DoChan(flightKey, func() (any, error) {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.timeout)
+		defer cancel()
+		review, err := c.client.Create(rctx, &authorizationv1.SubjectAccessReview{
 			Spec: authorizationv1.SubjectAccessReviewSpec{
 				User:   id.User,
+				UID:    id.UID,
 				Groups: id.Groups,
+				Extra:  toExtraValues(id.sarExtra()),
 				ResourceAttributes: &authorizationv1.ResourceAttributes{
 					Namespace:   namespace,
 					Verb:        verb,
@@ -119,7 +164,7 @@ func (c *Checker) Can(ctx context.Context, id Identity, verb, group, resource, n
 		}
 		if err != nil {
 			sarTotal.WithLabelValues(ResultError).Inc()
-			return false, err
+			return false, fmt.Errorf("access review: %w", err)
 		}
 		allowed := review.Status.Allowed
 		if allowed {
@@ -130,8 +175,24 @@ func (c *Checker) Can(ctx context.Context, id Identity, verb, group, resource, n
 		c.cache.Set(key, allowed)
 		return allowed, nil
 	})
-	if err != nil {
-		return false, err
+	select {
+	case r := <-ch:
+		if r.Err != nil {
+			return false, r.Err
+		}
+		return r.Val.(bool), nil
+	case <-ctx.Done():
+		return false, ctx.Err()
 	}
-	return v.(bool), nil
+}
+
+func toExtraValues(extra map[string][]string) map[string]authorizationv1.ExtraValue {
+	if len(extra) == 0 {
+		return nil
+	}
+	out := make(map[string]authorizationv1.ExtraValue, len(extra))
+	for k, v := range extra {
+		out[k] = authorizationv1.ExtraValue(v)
+	}
+	return out
 }

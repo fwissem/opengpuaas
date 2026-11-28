@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -61,13 +62,15 @@ func namespace(name string, labels map[string]string) corev1.Namespace {
 	return corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}
 }
 
-// rule is one permission granted by fakeSAR.
+// rule is one permission granted by fakeSAR to subject: a user name, or
+// "group:" and a group name.
 type rule struct {
-	user, verb, group, resource, subresource, namespace string
+	subject, verb, group, resource, subresource, namespace string
 }
 
-// fakeSAR grants the listed rules and denies the rest; failNamespaces
-// answer with an error.
+// fakeSAR grants the listed rules and denies the rest, matching the
+// review's user and each of its groups; failNamespaces answer with an
+// error.
 type fakeSAR struct {
 	mu             sync.Mutex
 	rules          []rule
@@ -83,8 +86,16 @@ func (f *fakeSAR) Create(_ context.Context, sar *authorizationv1.SubjectAccessRe
 	if slices.Contains(f.failNamespaces, ra.Namespace) {
 		return nil, errors.New("api unavailable")
 	}
+	subjects := []string{sar.Spec.User}
+	for _, g := range sar.Spec.Groups {
+		subjects = append(subjects, "group:"+g)
+	}
 	out := sar.DeepCopy()
-	out.Status.Allowed = slices.Contains(f.rules, rule{sar.Spec.User, ra.Verb, ra.Group, ra.Resource, ra.Subresource, ra.Namespace})
+	for _, s := range subjects {
+		if slices.Contains(f.rules, rule{s, ra.Verb, ra.Group, ra.Resource, ra.Subresource, ra.Namespace}) {
+			out.Status.Allowed = true
+		}
+	}
 	return out, nil
 }
 
@@ -115,12 +126,14 @@ func (c *fakeClock) Advance(d time.Duration) {
 
 var (
 	optedIn = map[string]string{DefaultOptInLabel: "true"}
-	alice   = auth.Identity{User: "alice", Groups: []string{"system:authenticated"}}
+	alice   = auth.Identity{User: "alice", Groups: []string{"team-b-devs", "system:authenticated"}}
 )
 
 // fixture is a cluster with three opted-in namespaces (team-a, team-b,
-// team-c) and one that is not (other); alice may create pods in team-b and
-// list pods in team-c.
+// team-c) and one that is not (other); alice may create pods in team-b
+// through her group team-b-devs and
+// list pods in team-c herself; the group portal-admins holds the admin
+// marker.
 func fixture() (*fakeReader, *fakeSAR) {
 	reader := &fakeReader{namespaces: []corev1.Namespace{
 		namespace("team-c", optedIn),
@@ -130,10 +143,34 @@ func fixture() (*fakeReader, *fakeSAR) {
 		namespace("plain", nil),
 	}}
 	sar := &fakeSAR{rules: []rule{
-		{"alice", "create", "", "pods", "", "team-b"},
+		{"group:team-b-devs", "create", "", "pods", "", "team-b"},
 		{"alice", "list", "", "pods", "", "team-c"},
 		{"alice", "create", "", "pods", "", "other"},
-		{"root", auth.AdminVerb, auth.APIGroup, "gpuassignments", "admin", ""},
+		{"group:portal-admins", auth.AdminVerb, auth.APIGroup, "gpuassignments", "admin", ""},
 	}}
 	return reader, sar
+}
+
+// Tokens known to fakeTokens.
+const (
+	tokenAlice   = "sha256~alice-0123456789"
+	tokenRoot    = "sha256~root-0123456789"
+	tokenMallory = "sha256~mallory-0123456789"
+)
+
+// fakeTokens resolves the test tokens.
+type fakeTokens struct{}
+
+func (fakeTokens) Create(_ context.Context, tr *authenticationv1.TokenReview, _ metav1.CreateOptions) (*authenticationv1.TokenReview, error) {
+	users := map[string]authenticationv1.UserInfo{
+		tokenAlice:   {Username: alice.User, Groups: alice.Groups},
+		tokenRoot:    {Username: "root", Groups: []string{"portal-admins", "system:authenticated"}},
+		tokenMallory: {Username: "mallory", Groups: []string{"system:authenticated"}},
+	}
+	out := tr.DeepCopy()
+	if u, ok := users[tr.Spec.Token]; ok {
+		out.Status.Authenticated = true
+		out.Status.User = u
+	}
+	return out, nil
 }

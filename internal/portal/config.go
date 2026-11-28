@@ -23,8 +23,12 @@ const (
 	DefaultOptInLabel           = "gaas/enabled"
 	DefaultAdminClusterRole     = "gaas-admin"
 	DefaultSARCacheTTL          = 30 * time.Second
+	DefaultIdentityCacheTTL     = 60 * time.Second
 	DefaultNamespaceConcurrency = 8
 	DefaultRequestTimeout       = 15 * time.Second
+
+	// MaxSARCacheTTL caps --sar-cache-ttl.
+	MaxSARCacheTTL = 5 * time.Minute
 
 	// OptInValue is the value the opt-in label must have.
 	OptInValue = "true"
@@ -36,10 +40,9 @@ const (
 type Config struct {
 	// Listen is the address of the user listener, the one the oauth-proxy
 	// sidecar forwards to. It must be a loopback address unless
-	// AllowNonLoopback is set.
+	// AllowNonLoopback is set, so that users' tokens stay inside the pod.
 	Listen string
-	// AllowNonLoopback lets Listen be any address. The identity headers are
-	// then trusted from anyone who can reach the listener.
+	// AllowNonLoopback lets Listen be any address.
 	AllowNonLoopback bool
 	// ProbeAddr is the address of the health probe listener.
 	ProbeAddr string
@@ -47,20 +50,31 @@ type Config struct {
 	MetricsAddr string
 	// OptInLabel is the namespace label that must be OptInValue.
 	OptInLabel string
-	// UserHeader and GroupsHeader are the identity headers the proxy sets.
-	UserHeader   string
-	GroupsHeader string
+	// TokenHeader carries the user's access token, which a TokenReview
+	// turns into the identity.
+	TokenHeader string
+	// AcceptBearer also takes the token from "Authorization: Bearer".
+	AcceptBearer bool
+	// UserHeader, when set and present on a request, must equal the token's
+	// user; it is never the source of the identity. Empty disables the
+	// comparison.
+	UserHeader string
+	// IdentityCacheTTL is how long a token's identity is reused, at most
+	// auth.MaxIdentityCacheTTL.
+	IdentityCacheTTL time.Duration
 	// AdminClusterRole names the ClusterRole that grants the admin marker
-	// permission (auth.AdminResource). The portal does not read the role; the
-	// name is reported at start so the operator can check the binding.
+	// permission (auth.AdminVerb on auth.AdminResource). The portal does not
+	// read the role; the name is reported at start so the operator can check
+	// the binding.
 	AdminClusterRole string
 	// SARCacheTTL is how long an access review's answer, and a user's
-	// namespace list, are reused.
+	// namespace list, are reused, at most MaxSARCacheTTL.
 	SARCacheTTL time.Duration
 	// NamespaceConcurrency bounds the access reviews run at once for one
 	// namespace listing.
 	NamespaceConcurrency int
-	// RequestTimeout bounds the API calls made for one request.
+	// RequestTimeout bounds the API calls made for one request. It must be
+	// shorter than the listener's WriteTimeout.
 	RequestTimeout time.Duration
 }
 
@@ -71,8 +85,9 @@ func DefaultConfig() Config {
 		ProbeAddr:            DefaultProbeAddr,
 		MetricsAddr:          DefaultMetricsAddr,
 		OptInLabel:           DefaultOptInLabel,
+		TokenHeader:          auth.DefaultTokenHeader,
 		UserHeader:           auth.DefaultUserHeader,
-		GroupsHeader:         auth.DefaultGroupsHeader,
+		IdentityCacheTTL:     DefaultIdentityCacheTTL,
 		AdminClusterRole:     DefaultAdminClusterRole,
 		SARCacheTTL:          DefaultSARCacheTTL,
 		NamespaceConcurrency: DefaultNamespaceConcurrency,
@@ -90,7 +105,7 @@ func (c *Config) Validate() error {
 		}
 	}
 	if c.Listen != "" && !c.AllowNonLoopback && !IsLoopback(c.Listen) {
-		errs = append(errs, fmt.Errorf("listen address %q is not a loopback IP address: the identity headers are trusted only from the sidecar on loopback (set --allow-non-loopback to override)", c.Listen))
+		errs = append(errs, fmt.Errorf("listen address %q is not a loopback IP address: users' tokens must stay inside the pod (set --allow-non-loopback to override)", c.Listen))
 	}
 	if samePort(c.Listen, c.MetricsAddr) {
 		errs = append(errs, errors.New("the metrics listener must not share the user listener's port"))
@@ -106,25 +121,34 @@ func (c *Config) Validate() error {
 	} else if bad := validation.IsQualifiedName(c.OptInLabel); len(bad) > 0 {
 		errs = append(errs, fmt.Errorf("opt-in label %q: %s", c.OptInLabel, strings.Join(bad, "; ")))
 	}
-	for name, h := range map[string]string{"user header": c.UserHeader, "groups header": c.GroupsHeader} {
-		if !validHeaderName(h) {
-			errs = append(errs, fmt.Errorf("%s %q is not a header name", name, h))
+	if !validHeaderName(c.TokenHeader) {
+		errs = append(errs, fmt.Errorf("token header %q is not a header name", c.TokenHeader))
+	}
+	if c.UserHeader != "" {
+		if !validHeaderName(c.UserHeader) {
+			errs = append(errs, fmt.Errorf("user header %q is not a header name", c.UserHeader))
+		}
+		if textproto.CanonicalMIMEHeaderKey(c.UserHeader) == textproto.CanonicalMIMEHeaderKey(c.TokenHeader) {
+			errs = append(errs, errors.New("user and token headers must differ"))
 		}
 	}
-	if textproto.CanonicalMIMEHeaderKey(c.UserHeader) == textproto.CanonicalMIMEHeaderKey(c.GroupsHeader) {
-		errs = append(errs, errors.New("user and groups headers must differ"))
+	if textproto.CanonicalMIMEHeaderKey(c.TokenHeader) == "Authorization" {
+		errs = append(errs, errors.New("the token header must not be Authorization; use --accept-bearer"))
+	}
+	if c.IdentityCacheTTL <= 0 || c.IdentityCacheTTL > auth.MaxIdentityCacheTTL {
+		errs = append(errs, fmt.Errorf("identity cache TTL must be positive and at most %s, got %s", auth.MaxIdentityCacheTTL, c.IdentityCacheTTL))
 	}
 	if bad := validation.IsDNS1123Subdomain(c.AdminClusterRole); len(bad) > 0 {
 		errs = append(errs, fmt.Errorf("admin cluster role %q: %s", c.AdminClusterRole, strings.Join(bad, "; ")))
 	}
-	if c.SARCacheTTL <= 0 {
-		errs = append(errs, fmt.Errorf("SAR cache TTL must be positive, got %s", c.SARCacheTTL))
+	if c.SARCacheTTL <= 0 || c.SARCacheTTL > MaxSARCacheTTL {
+		errs = append(errs, fmt.Errorf("SAR cache TTL must be positive and at most %s, got %s", MaxSARCacheTTL, c.SARCacheTTL))
 	}
 	if c.NamespaceConcurrency < 1 || c.NamespaceConcurrency > maxNamespaceConcurrency {
 		errs = append(errs, fmt.Errorf("namespace concurrency must be between 1 and %d, got %d", maxNamespaceConcurrency, c.NamespaceConcurrency))
 	}
-	if c.RequestTimeout <= 0 {
-		errs = append(errs, fmt.Errorf("request timeout must be positive, got %s", c.RequestTimeout))
+	if c.RequestTimeout <= 0 || c.RequestTimeout >= WriteTimeout {
+		errs = append(errs, fmt.Errorf("request timeout must be positive and shorter than the write timeout (%s), got %s", WriteTimeout, c.RequestTimeout))
 	}
 	return errors.Join(errs...)
 }
