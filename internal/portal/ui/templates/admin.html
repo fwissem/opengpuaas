@@ -69,7 +69,7 @@
     {{end}}
     </tbody>
   </table>
-  <p class="muted">Deleting an assignment releases its GPU: the controller stops the pods that use it, then removes its claim. Renewing sets the duration counted from creation, within the namespace's maximum; an assignment of a namespace that is no longer enabled cannot be renewed.</p>
+  <p class="muted">Deleting an assignment releases its GPU: the controller removes its claim once no pod uses it any more (while pods still use it, the assignment waits with ClaimInUse). Renewing sets the duration counted from creation, within the namespace's maximum; an assignment of a namespace that is no longer enabled cannot be renewed.</p>
 </section>
 <section class="card">
   <div class="card-title">
