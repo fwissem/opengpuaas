@@ -12,6 +12,11 @@ FROM registry.access.redhat.com/ubi10/go-toolset@sha256:b9f867772f02ef0c8167b1ac
 
 ARG APP_VERSION=dev
 ARG APP_COMMIT=unknown
+# Compile jobs the build may run at once; empty means the Go default (every CPU the build host
+# shows). A bounded value keeps the peak memory of the build low on small machines and changes
+# nothing in the produced binaries.
+ARG BUILD_JOBS=
+ENV GOMAXPROCS=${BUILD_JOBS}
 
 WORKDIR /opt/app-root/src
 COPY --chown=1001:0 . .
