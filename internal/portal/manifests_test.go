@@ -873,10 +873,14 @@ func TestPortalRole(t *testing.T) {
 	}
 	read := []string{"get", "list", "watch"}
 	want := map[string][]string{
-		"resource.k8s.io/resourceslices":            read,
-		"resource.k8s.io/deviceclasses":             read,
-		"/namespaces":                               read,
-		"/resourcequotas":                           read,
+		"resource.k8s.io/resourceslices": read,
+		// Admin view, /admin/pools: create only, never update or delete.
+		"resource.k8s.io/deviceclasses": append(slices.Clone(read), "create"),
+		"/namespaces":                   read,
+		// Admin view, /admin/quotas: the quotas the portal manages; no update.
+		"/resourcequotas": append(slices.Clone(read), "create", "patch", "delete"),
+		// Admin view, /admin: the history, and the events of admin writes.
+		"/events":                                   {"list", "create"},
 		"authentication.k8s.io/tokenreviews":        {"create"},
 		"authorization.k8s.io/subjectaccessreviews": {"create"},
 		"gaas.dra-gpu-portal.io/gpuassignments":     {"get", "list", "watch", "create", "update", "patch", "delete"},
@@ -973,5 +977,43 @@ func TestPortalRole(t *testing.T) {
 		len(binding.Subjects) != 1 || binding.Subjects[0].Kind != rbacv1.ServiceAccountKind ||
 		binding.Subjects[0].Name != portalSA || binding.Subjects[0].Namespace != "dra-gpu-portal" {
 		t.Errorf("ClusterRoleBinding %+v, want %s bound to the ServiceAccount dra-gpu-portal/%s only", binding, role.Name, portalSA)
+	}
+}
+
+// TestPortalRoleAdminAdditions checks the three rules the Admin view added,
+// each its own rule with exactly its verbs and a comment naming its page:
+// list and create on core events (/admin), create, patch and delete on
+// resourcequotas (/admin/quotas) and create on deviceclasses
+// (/admin/pools). Namespaces stay read only: the portal does not write the
+// per-namespace duration annotation.
+func TestPortalRoleAdminAdditions(t *testing.T) {
+	var role rbacv1.ClusterRole
+	decodeOne(t, "portal/clusterrole.yaml", &role)
+	want := []rbacv1.PolicyRule{
+		{APIGroups: []string{""}, Resources: []string{"events"}, Verbs: []string{"list", "create"}},
+		{APIGroups: []string{""}, Resources: []string{"resourcequotas"}, Verbs: []string{"create", "patch", "delete"}},
+		{APIGroups: []string{"resource.k8s.io"}, Resources: []string{"deviceclasses"}, Verbs: []string{"create"}},
+	}
+	for _, w := range want {
+		if !slices.ContainsFunc(role.Rules, func(r rbacv1.PolicyRule) bool {
+			return slices.Equal(r.APIGroups, w.APIGroups) && slices.Equal(r.Resources, w.Resources) && slices.Equal(r.Verbs, w.Verbs) &&
+				len(r.ResourceNames) == 0 && len(r.NonResourceURLs) == 0
+		}) {
+			t.Errorf("the portal role lacks the rule %+v", w)
+		}
+	}
+	for _, r := range role.Rules {
+		if slices.Contains(r.Resources, "namespaces") && !slices.Equal(r.Verbs, []string{"get", "list", "watch"}) {
+			t.Errorf("the portal role grants %v on namespaces, want read only", r.Verbs)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(baseDir, "portal/clusterrole.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, page := range []string{"# Admin view, /admin (", "# Admin view, /admin/quotas:", "# Admin view, /admin/pools:"} {
+		if !strings.Contains(string(data), page) {
+			t.Errorf("no rule comment names the page: %q", page)
+		}
 	}
 }

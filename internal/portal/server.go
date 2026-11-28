@@ -60,6 +60,9 @@ func RegisterMetrics(reg prometheus.Registerer) error {
 // Kube is what the portal needs of the API: reads, and the GPUAssignment
 // writes it makes on a user's behalf after checking the user. A
 // controller-runtime client.Client is one.
+//
+// The Admin view also writes ResourceQuotas, DeviceClasses and Events
+// through it, after IsAdminFresh.
 type Kube interface {
 	client.Reader
 	Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error
@@ -113,12 +116,25 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeAssign:         s.handleAssignPage,
 		routeAPIAssignments: s.handleAssignmentsAPI,
 		routeRelease:        s.handleReleaseConfirm,
+		// The Admin view: route checks IsAdminFresh first (404 otherwise).
+		routeAdmin:              s.handleAdminPage,
+		routeAdminDelete:        s.handleAdminDeleteConfirm,
+		routeAdminQuotas:        s.handleAdminQuotasPage,
+		routeAdminFragmentation: s.handleAdminFragmentationPage,
+		routeAdminPools:         s.handleAdminPoolsPage,
 	}
-	// Every state-changing route, each through s.mutating.
+	// Every state-changing route, each through s.mutating (s.mutatingAdmin
+	// for the Admin view).
 	s.writes = map[string]http.Handler{
-		http.MethodPost + " " + routeAssign:  s.mutating(s.handleAssign),
-		http.MethodPost + " " + routeRelease: s.mutating(s.handleRelease),
-		http.MethodPost + " " + routeRenew:   s.mutating(s.handleRenew),
+		http.MethodPost + " " + routeAssign:           s.mutating(s.handleAssign),
+		http.MethodPost + " " + routeRelease:          s.mutating(s.handleRelease),
+		http.MethodPost + " " + routeRenew:            s.mutating(s.handleRenew),
+		http.MethodPost + " " + routeAdminRenew:       s.mutatingAdmin(s.handleAdminRenew),
+		http.MethodPost + " " + routeAdminDelete:      s.mutatingAdmin(s.handleAdminDelete),
+		http.MethodPost + " " + routeAdminQuotaCreate: s.mutatingAdmin(s.handleAdminQuotaCreate),
+		http.MethodPost + " " + routeAdminQuotaUpdate: s.mutatingAdmin(s.handleAdminQuotaUpdate),
+		http.MethodPost + " " + routeAdminQuotaDelete: s.mutatingAdmin(s.handleAdminQuotaDelete),
+		http.MethodPost + " " + routeAdminPoolCreate:  s.mutatingAdmin(s.handleAdminPoolCreate),
 	}
 	return s, nil
 }
@@ -246,6 +262,11 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 			info.user = id.User
 		}
 		allow := s.allowed(r.URL.Path)
+		// An Admin view path answers 404 to anyone but an administrator,
+		// whatever the method, so the surface is not advertised.
+		if allow != "" && isAdminPath(r.URL.Path) && !s.requireAdmin(w, r, id) {
+			return
+		}
 		switch {
 		case allow == "":
 			plain(w, http.StatusNotFound, "not found")

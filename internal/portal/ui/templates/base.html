@@ -13,7 +13,7 @@
     <a href="/inventory"{{if eq .Active "inventory"}} class="nav-link nav-current" aria-current="page"{{else}} class="nav-link"{{end}}>Inventory</a>
     <a href="/namespaces"{{if eq .Active "namespaces"}} class="nav-link nav-current" aria-current="page"{{else}} class="nav-link"{{end}}>My namespaces</a>
     <a href="/assign"{{if eq .Active "assign"}} class="nav-link nav-current" aria-current="page"{{else}} class="nav-link"{{end}}>Assign</a>
-    <span class="nav-link nav-disabled" aria-disabled="true">Admin</span>
+    {{if .Admin}}<a href="/admin"{{if eq .Active "admin"}} class="nav-link nav-current" aria-current="page"{{else}} class="nav-link"{{end}}>Admin</a>{{else}}<span class="nav-link nav-disabled" aria-disabled="true">Admin</span>{{end}}
   </nav>
   <div class="user">
     <span class="user-name">{{.User}}</span>
@@ -25,3 +25,11 @@
 </main>
 </body>
 </html>
+{{define "adminnav"}}
+<nav class="subnav" aria-label="Admin view">
+  <a href="/admin"{{if eq . "assignments"}} class="subnav-current" aria-current="page"{{end}}>Assignments</a>
+  <a href="/admin/quotas"{{if eq . "quotas"}} class="subnav-current" aria-current="page"{{end}}>Quotas</a>
+  <a href="/admin/fragmentation"{{if eq . "fragmentation"}} class="subnav-current" aria-current="page"{{end}}>Fragmentation</a>
+  <a href="/admin/pools"{{if eq . "pools"}} class="subnav-current" aria-current="page"{{end}}>Pools</a>
+</nav>
+{{end}}

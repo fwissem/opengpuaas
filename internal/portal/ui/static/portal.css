@@ -158,6 +158,16 @@ input[type="text"], select {
 .alert { margin-bottom: 16px; padding: 12px 16px; border-left: 4px solid; background: var(--pf-white); }
 .alert-warning { border-color: var(--pf-orange-100); background: var(--pf-orange-50); }
 .alert-danger { border-color: var(--pf-red-100); background: var(--pf-red-50); }
+.alert-success { border-color: var(--pf-green-500); background: var(--pf-green-50); }
+
+/* Admin view: section tabs and compact tables */
+.subnav { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 16px; border-bottom: 1px solid var(--pf-black-200); }
+.subnav a { padding: 8px 16px; color: var(--pf-black-500); border-bottom: 3px solid transparent; }
+.subnav a:hover, .subnav a:focus { color: var(--pf-black-900); text-decoration: none; }
+.subnav .subnav-current { color: var(--pf-black-900); border-bottom-color: var(--pf-blue-400); }
+.table-compact th, .table-compact td { padding: 4px 8px; font-size: 13px; }
+.filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+input[type="number"] { width: 6em; padding: 4px 8px; font: inherit; border: 1px solid var(--pf-black-200); border-bottom-color: var(--pf-black-500); }
 
 /* Usage bar */
 .bar {

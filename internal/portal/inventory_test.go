@@ -86,6 +86,11 @@ func (f *invReader) List(_ context.Context, list client.ObjectList, _ ...client.
 		l.Items = f.slices
 	case *v1alpha1.GPUAssignmentList:
 		l.Items = f.assignments
+	case *resourcev1.DeviceClassList:
+		l.Items = nil
+		for _, c := range f.classes {
+			l.Items = append(l.Items, *c.DeepCopy())
+		}
 	case *corev1.NamespaceList:
 		return nil
 	default:

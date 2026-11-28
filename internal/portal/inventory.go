@@ -106,6 +106,15 @@ type CardView struct {
 	// Fragmented tells that the card has free memory that no free device
 	// can take whole.
 	Fragmented bool `json:"fragmented"`
+	// members are the card's devices, for the Admin view's fragmentation
+	// page only: never serialised, since a resource pool usually names the
+	// node.
+	members []cardMember
+}
+
+// cardMember is a device of a card: its driver's resource pool and name.
+type cardMember struct {
+	pool, name string
 }
 
 // Inventory builds, and caches for InventoryCacheTTL, the view of the pools.
@@ -394,6 +403,7 @@ func cardView(c *inventory.Card) CardView {
 		if !m.Free {
 			v.BusyDevices++
 		}
+		v.members = append(v.members, cardMember{pool: m.Pool, name: m.Name})
 	}
 	// The largest free device, held-back ones included: this is about the
 	// card's fragmentation, not about what may be placed on it.
