@@ -52,7 +52,7 @@ No database. State lives on the `GPUAssignment` objects. A lasting history comes
 **Model: verify the user, then act with narrow service accounts.**
 
 - The proxy uses the portal's ServiceAccount as OAuth client and requests only the minimal scopes (identity and access checks). The user's token can do nothing else if it leaks.
-- "Which namespaces does this user have?" The portal lists namespaces carrying the opt-in label `gaas/enabled=true`, then asks the API one SubjectAccessReview per namespace: *may this user create pods here?* Anyone who can deploy in a namespace can request a GPU for it. The same check runs again on every write.
+- "Which namespaces does this user have?" The portal lists namespaces carrying the opt-in label `gaas/enabled=true`, then asks the API one SubjectAccessReview per namespace: *may this user create pods here?* Anyone who can deploy in a namespace can request a GPU for it; a namespace where the user may only list pods is shown read-only, and one where they may do neither is not shown at all, so the portal never reveals namespace names to users without access. The same check runs again on every write.
 - Declarative use follows the same rule: an aggregated ClusterRole adds `GPUAssignment` rights to the standard `edit` and `admin` roles, so whoever can deploy in a namespace can also create a `GPUAssignment` there with `oc` or GitOps. An admission policy keeps this to opted-in namespaces.
 - Users never write GPU claims or holders themselves (see section 9). They can read them and reference the claim in their pods.
 
