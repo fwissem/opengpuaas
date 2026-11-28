@@ -58,7 +58,7 @@ No database. State lives on the `GPUAssignment` objects. A lasting history comes
 
 | ServiceAccount | Rights |
 |---|---|
-| Portal | Read ResourceSlices, DeviceClasses, namespaces, quotas. Create SubjectAccessReviews. Create, update and delete `GPUAssignment` objects in opted-in namespaces. Nothing on claims or pods. |
+| Portal | Read ResourceSlices, DeviceClasses, namespaces, quotas. Create TokenReviews (to resolve the forwarded access token into user and groups) and SubjectAccessReviews. Create, update and delete `GPUAssignment` objects in opted-in namespaces. Nothing on claims or pods. |
 | Controller | Everything on `GPUAssignment` status. Read ResourceSlices and DeviceClasses (cluster-scoped, read only). Get and patch the policy parameter ConfigMap in its own namespace, for the `sizes.<pool>` keys only; it reads the administrator's `fullCardOnly.<pool>` keys there. Create and delete ResourceClaims and patch their status (the reservation; on Kubernetes 1.36 this also needs `patch` on the virtual subresource `resourceclaims/binding`), create and delete the short-lived allocation pods, manage GPU ResourceQuotas, and (from milestone 2) delete pods that use an expired claim, in opted-in namespaces only. RBAC cannot scope these rights to labelled namespaces, so the controller's own writes are constrained by an admission policy bound to its ServiceAccount (section 9). |
 
 Trade-off: when the portal acts, the API audit log shows its ServiceAccount as author. The requester is recorded in the `GPUAssignment` spec and in the action log.
