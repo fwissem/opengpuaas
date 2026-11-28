@@ -168,12 +168,38 @@ else
   fi
 fi
 
-# 10. User workload monitoring (optional).
-mon="$(oc -n openshift-user-workload-monitoring get pods -o name 2>/dev/null | wc -l | tr -d ' ')"
-if [ "${mon:-0}" -gt 0 ]; then
-  pass "user workload monitoring is running"
+# 10. The platform monitoring stack, which scrapes the controller and the
+# portal (deploy/base/monitoring): the ServiceMonitor API served and the
+# platform Prometheus prometheus-k8s in openshift-monitoring. A warning only:
+# without it the install works, nothing is scraped, and the overlay's
+# ServiceMonitors fail to apply if their API is missing.
+mon_api="$(oc api-resources --api-group=monitoring.coreos.com -o name 2>/dev/null)"
+if ! printf '%s\n' "$mon_api" | grep -q '^servicemonitors\.'; then
+  warn "the ServiceMonitor API (monitoring.coreos.com) is not served: no monitoring stack; the overlay's ServiceMonitors will not apply, remove deploy/base/monitoring from it"
+elif oc -n openshift-monitoring get prometheus k8s -o name >/dev/null 2>&1; then
+  pass "platform monitoring present (Prometheus openshift-monitoring/k8s); it scrapes the controller and the portal"
 else
-  warn "user workload monitoring is not enabled (metrics will not be scraped)"
+  warn "no platform Prometheus openshift-monitoring/k8s found (or not readable): the metrics will not be scraped"
+fi
+
+# 11. Who may write monitoring objects in the namespace. The label
+# openshift.io/cluster-monitoring=true makes the platform Prometheus load
+# ServiceMonitors, PodMonitors and PrometheusRules from it, and the
+# ClusterRoles admin and edit may create those: whoever holds them there can
+# make the platform Prometheus send its ServiceAccount token to a target of
+# their choosing. Only cluster administrators may hold them in it.
+if [ -n "$ns" ] && oc get namespace "$ns" >/dev/null 2>&1; then
+  rb="$(oc -n "$ns" get rolebindings -o 'jsonpath={range .items[?(@.roleRef.kind=="ClusterRole")]}{.roleRef.name}{" "}{.metadata.name}{":"}{range .subjects[*]}{" "}{.kind}{"/"}{.name}{end}{"\n"}{end}' 2>/dev/null)"
+  if [ $? -ne 0 ]; then
+    warn "cannot list the RoleBindings of namespace $ns to check who holds admin or edit in it"
+  else
+    writers="$(printf '%s\n' "$rb" | tr -d '\r' | awk '($1 == "admin" || $1 == "edit") && NF > 2 {$1 = $1 " via"; print}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+    if [ -n "$writers" ]; then
+      warn "namespace $ns grants admin or edit ($writers): the cluster-monitoring label lets them make the platform Prometheus send its token to a target they choose; keep the namespace dedicated and these roles with cluster administrators"
+    else
+      pass "no RoleBinding grants admin or edit in namespace $ns"
+    fi
+  fi
 fi
 
 echo "Result: $fails failed, $warns warnings"

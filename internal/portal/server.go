@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/dra-gpu-portal/internal/metricsauth"
 	"github.com/fwissem/dra-gpu-portal/internal/portal/ui"
 )
 
@@ -253,6 +254,13 @@ func MetricsHandler(g prometheus.Gatherer) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET "+routeMetrics, promhttp.HandlerFor(g, promhttp.HandlerOpts{}))
 	return securityHeaders(mux)
+}
+
+// GuardedMetricsHandler returns MetricsHandler(g) behind guard: every
+// request, whatever its path, needs a bearer token allowed to get its
+// non-resource URL. The metrics listener serves it over TLS.
+func GuardedMetricsHandler(g prometheus.Gatherer, guard *metricsauth.Guard) http.Handler {
+	return securityHeaders(guard.Wrap(MetricsHandler(g)))
 }
 
 func (s *Server) route(w http.ResponseWriter, r *http.Request) {

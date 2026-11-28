@@ -63,8 +63,18 @@ type Config struct {
 	TLSKeyFile  string
 	// ProbeAddr is the address of the health probe listener.
 	ProbeAddr string
-	// MetricsAddr is the address of the metrics listener.
+	// MetricsAddr is the address of the metrics listener, never the user
+	// listener's port. It must be a loopback address unless
+	// MetricsTLSCertFile and MetricsTLSKeyFile are given.
 	MetricsAddr string
+	// MetricsTLSCertFile and MetricsTLSKeyFile, when set (both or neither),
+	// make the metrics listener serve TLS 1.2 or later with this pair,
+	// reloaded when the files change, and require on every request a bearer
+	// token allowed to get the non-resource URL /metrics (TokenReview and
+	// SubjectAccessReview, package metricsauth). Without them the listener
+	// serves plain HTTP without authentication, on loopback only.
+	MetricsTLSCertFile string
+	MetricsTLSKeyFile  string
 	// OptInLabel is the namespace label that must be OptInValue.
 	OptInLabel string
 	// TokenHeader carries the user's access token, which a TokenReview
@@ -212,6 +222,12 @@ func (c *Config) Validate() error {
 		if c.TLSCertFile == "" || c.TLSKeyFile == "" {
 			errs = append(errs, fmt.Errorf("listen address %q is not a loopback IP address: users' tokens travel to it, so the TLS certificate and key files must be set", c.Listen))
 		}
+	}
+	if (c.MetricsTLSCertFile == "") != (c.MetricsTLSKeyFile == "") {
+		errs = append(errs, errors.New("the metrics TLS certificate and key files must be given together"))
+	}
+	if c.MetricsAddr != "" && !IsLoopback(c.MetricsAddr) && (c.MetricsTLSCertFile == "" || c.MetricsTLSKeyFile == "") {
+		errs = append(errs, fmt.Errorf("metrics address %q is not a loopback IP address: off the loopback interface /metrics is served only over TLS with authentication, so the metrics TLS certificate and key files must be set", c.MetricsAddr))
 	}
 	if samePort(c.Listen, c.MetricsAddr) {
 		errs = append(errs, errors.New("the metrics listener must not share the user listener's port"))

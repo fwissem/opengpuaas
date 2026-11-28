@@ -2,7 +2,9 @@
 # Deployments keep the privileges apart: the proxy (proxy-*.yaml, Service
 # dra-gpu-portal, the Route's target) holds no cluster rights; the portal
 # (deployment.yaml, Service dra-gpu-portal-portal) holds the ClusterRole and
-# is reachable only from the proxy.
+# is reachable only from the proxy; its metrics listener has its own Service
+# (metrics-service.yaml), reachable only from the platform Prometheus
+# (deploy/base/monitoring).
 # The parent deploy/base/kustomization.yaml lists `portal` under resources and
 # sets `namespace: dra-gpu-portal`. Selectors are written out in the
 # manifests (component label included) instead of being added here, so that
@@ -22,6 +24,7 @@ resources:
   - params-role.yaml
   - deployment.yaml
   - portal-service.yaml
+  - metrics-service.yaml
   - proxy-serviceaccount.yaml
   - proxy-deployment.yaml
   - service.yaml

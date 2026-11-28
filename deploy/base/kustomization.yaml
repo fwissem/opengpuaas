@@ -8,6 +8,7 @@ resources:
   - rbac
   - network
   - portal
+  - monitoring
 labels:
   - pairs:
       app.kubernetes.io/name: dra-gpu-portal

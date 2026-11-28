@@ -29,6 +29,7 @@ import (
 	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
 	"github.com/fwissem/dra-gpu-portal/internal/auth"
 	"github.com/fwissem/dra-gpu-portal/internal/controller"
+	"github.com/fwissem/dra-gpu-portal/internal/metricsauth"
 	"github.com/fwissem/dra-gpu-portal/internal/portal"
 	"github.com/fwissem/dra-gpu-portal/internal/version"
 )
@@ -81,7 +82,9 @@ func parseFlags(fs *flag.FlagSet, args []string) (portal.Config, error) {
 	fs.StringVar(&cfg.TLSCertFile, "tls-cert-file", "", "PEM certificate of the user listener, which then serves TLS 1.2 or later; reloaded when the file changes. Requires --tls-key-file.")
 	fs.StringVar(&cfg.TLSKeyFile, "tls-key-file", "", "PEM private key of --tls-cert-file.")
 	fs.StringVar(&cfg.ProbeAddr, "health-probe-bind-address", cfg.ProbeAddr, "Address of the health probe listener (/healthz, /readyz only).")
-	fs.StringVar(&cfg.MetricsAddr, "metrics-bind-address", cfg.MetricsAddr, "Address of the metrics listener (/metrics only); never the user listener.")
+	fs.StringVar(&cfg.MetricsAddr, "metrics-bind-address", cfg.MetricsAddr, "Address of the metrics listener (/metrics only); never the user listener. Must be a loopback IP address unless --metrics-tls-cert-file and --metrics-tls-key-file are given.")
+	fs.StringVar(&cfg.MetricsTLSCertFile, "metrics-tls-cert-file", "", "PEM certificate of the metrics listener, which then serves TLS 1.2 or later (reloaded when the file changes) and requires a bearer token allowed to get the non-resource URL /metrics (TokenReview and SubjectAccessReview). Requires --metrics-tls-key-file. Without it the listener serves plain HTTP without authentication, on loopback only.")
+	fs.StringVar(&cfg.MetricsTLSKeyFile, "metrics-tls-key-file", "", "PEM private key of --metrics-tls-cert-file.")
 	fs.StringVar(&cfg.OptInLabel, "opt-in-label", cfg.OptInLabel, `Namespace label that must be "true" for a namespace to be offered.`)
 	fs.StringVar(&cfg.TokenHeader, "token-header", cfg.TokenHeader, "Header in which the proxy passes the user's access token (oauth-proxy --pass-access-token); a TokenReview turns it into the identity.")
 	scopes := fs.String("required-token-scopes", auth.DefaultRequiredScopes, "Comma-separated scopes a scoped OpenShift token must carry, exactly (in any order); a token with other scopes is refused, an unscoped token is accepted.")
@@ -164,17 +167,31 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 	// The quota and namespace fence checks, at once and every 10 minutes.
 	go srv.RunFences(ctx)
 
-	var certs *certwatcher.CertWatcher
+	var certs, metricsCerts *certwatcher.CertWatcher
 	if cfg.TLSCertFile != "" {
 		if certs, err = certwatcher.New(cfg.TLSCertFile, cfg.TLSKeyFile); err != nil {
 			return fmt.Errorf("TLS certificate: %w", err)
 		}
 	}
+	// The metrics listener: with its own certificate, TLS and a token
+	// allowed to get /metrics on every request; without, plain and on
+	// loopback (Validate).
+	metricsHandler := portal.MetricsHandler(prometheus.DefaultGatherer)
+	if cfg.MetricsTLSCertFile != "" {
+		if metricsCerts, err = certwatcher.New(cfg.MetricsTLSCertFile, cfg.MetricsTLSKeyFile); err != nil {
+			return fmt.Errorf("metrics TLS certificate: %w", err)
+		}
+		guard := metricsauth.New(authn.TokenReviews(), authz.SubjectAccessReviews(), metricsauth.Options{
+			Timeout: cfg.RequestTimeout,
+			Logger:  logger,
+		})
+		metricsHandler = portal.GuardedMetricsHandler(prometheus.DefaultGatherer, guard)
+	}
 
 	servers := []*http.Server{
 		portal.NewHTTPServer(cfg.Listen, srv.Handler()),
 		portal.NewHTTPServer(cfg.ProbeAddr, portal.ProbeHandler()),
-		portal.NewHTTPServer(cfg.MetricsAddr, portal.MetricsHandler(prometheus.DefaultGatherer)),
+		portal.NewHTTPServer(cfg.MetricsAddr, metricsHandler),
 	}
 	listeners := make([]net.Listener, 0, len(servers))
 	for _, s := range servers {
@@ -187,19 +204,24 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 		}
 		listeners = append(listeners, l)
 	}
+	// A certificate watcher that stops would leave its listener on the
+	// loaded certificate until it expires; the portal exits instead, and the
+	// restart loads the current one.
+	watchErrs := make(chan error, 2)
 	if cfg.TLSCertFile != "" {
 		// The first listener is the user listener.
 		listeners[0] = portal.TLSListener(listeners[0], portal.TLSConfig(certs.GetCertificate))
-		go func() {
-			if err := certs.Start(ctx); err != nil {
-				logger.Error("watching the TLS certificate failed; the loaded certificate stays in use", "error", err)
-			}
-		}()
+		go watchCertificate(ctx, "TLS", certs.Start, watchErrs)
+	}
+	if metricsCerts != nil {
+		// The third listener is the metrics listener.
+		listeners[2] = portal.TLSListener(listeners[2], portal.TLSConfig(metricsCerts.GetCertificate))
+		go watchCertificate(ctx, "metrics TLS", metricsCerts.Start, watchErrs)
 	}
 
 	logger.Info("starting portal", "version", version.String(),
 		"listen", cfg.Listen, "tls", cfg.TLSCertFile != "", "allowNonLoopback", cfg.AllowNonLoopback, "healthProbeBindAddress", cfg.ProbeAddr,
-		"metricsBindAddress", cfg.MetricsAddr, "optInLabel", cfg.OptInLabel, "userHeader", cfg.UserHeader,
+		"metricsBindAddress", cfg.MetricsAddr, "metricsTLS", cfg.MetricsTLSCertFile != "", "optInLabel", cfg.OptInLabel, "userHeader", cfg.UserHeader,
 		"tokenHeader", cfg.TokenHeader, "requiredTokenScopes", cfg.RequiredScopes, "acceptBearer", cfg.AcceptBearer, "oauthClient", cfg.OAuthClient, "identityCacheTTL", cfg.IdentityCacheTTL.String(), "adminClusterRole", cfg.AdminClusterRole, "sarCacheTTL", cfg.SARCacheTTL.String(),
 		"namespaceConcurrency", cfg.NamespaceConcurrency, "requestTimeout", cfg.RequestTimeout.String(),
 		"pools", cfg.Pools, "productAttribute", cfg.ProductAttribute, "cardAttribute", cfg.CardAttribute, "policyParams", cfg.PolicyParams.String(),
@@ -216,6 +238,9 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 		if !errors.Is(err, http.ErrServerClosed) {
 			serveErr = fmt.Errorf("serve: %w", err)
 		}
+	case err := <-watchErrs:
+		logger.Error("a certificate watcher failed; exiting so that the restart reloads the certificate", "error", err)
+		serveErr = err
 	case <-ctx.Done():
 	}
 
@@ -229,6 +254,15 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 		}
 	}
 	return errors.Join(append([]error{serveErr}, errs...)...)
+}
+
+// watchCertificate runs start (a certwatcher's Start) until ctx ends. If it
+// fails while ctx is still live, the certificate would no longer be
+// reloaded: the error goes to errs, and run shuts the portal down.
+func watchCertificate(ctx context.Context, name string, start func(context.Context) error, errs chan<- error) {
+	if err := start(ctx); err != nil && ctx.Err() == nil {
+		errs <- fmt.Errorf("watching the %s certificate: %w", name, err)
+	}
 }
 
 // serviceAccountNamespace is where Kubernetes mounts the pod's namespace.

@@ -1,0 +1,59 @@
+# What the platform Prometheus scrapes: the metrics Services of the
+# controller and the portal, over HTTPS.
+#  - The scraper authenticates with its own ServiceAccount token
+#    (bearerTokenFile, the path where Kubernetes mounts it in the Prometheus
+#    pod). The field is deprecated in favour of authorization, which can
+#    only name a Secret in this namespace, so a long-lived token would have
+#    to be stored here; every ServiceMonitor of OpenShift's own platform
+#    components uses bearerTokenFile.
+#  - The certificate is checked against the service CA, read from the
+#    ConfigMap openshift-service-ca.crt that OpenShift puts in every
+#    namespace, for the Service's DNS name. An overlay that renames the
+#    namespace patches serverName (it holds the namespace).
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: dra-gpu-portal-controller
+  labels:
+    app.kubernetes.io/component: controller
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dra-gpu-portal
+      app.kubernetes.io/component: controller
+  endpoints:
+    - port: metrics
+      path: /metrics
+      scheme: https
+      interval: 30s
+      bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+      tlsConfig:
+        ca:
+          configMap:
+            name: openshift-service-ca.crt
+            key: service-ca.crt
+        serverName: dra-gpu-portal-controller-metrics.dra-gpu-portal.svc
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: dra-gpu-portal-portal
+  labels:
+    app.kubernetes.io/component: portal
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dra-gpu-portal
+      app.kubernetes.io/component: portal-metrics
+  endpoints:
+    - port: metrics
+      path: /metrics
+      scheme: https
+      interval: 30s
+      bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+      tlsConfig:
+        ca:
+          configMap:
+            name: openshift-service-ca.crt
+            key: service-ca.crt
+        serverName: dra-gpu-portal-portal-metrics.dra-gpu-portal.svc

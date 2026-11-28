@@ -50,8 +50,12 @@ spec:
             - --tls-key-file=/etc/tls/private/tls.key
             # /healthz and /readyz only, plain, for the kubelet.
             - --health-probe-bind-address=:8081
-            # /metrics only, loopback until a scrape path is designed.
-            - --metrics-bind-address=127.0.0.1:8082
+            # /metrics only, on its own port, never the user listener's:
+            # HTTPS with the certificate of --metrics-tls-cert-file and
+            # --metrics-tls-key-file (the last two entries), and a bearer
+            # token allowed to get the non-resource URL /metrics on every
+            # request, for the platform Prometheus (deploy/base/monitoring).
+            - --metrics-bind-address=:8444
             - --opt-in-label=gaas/enabled
             # What the proxy sets with --pass-access-token and
             # --pass-user-headers. No --accept-bearer: the Authorization
@@ -73,6 +77,11 @@ spec:
             # namespace's own shorter maximum applies instead).
             - --default-duration=24h
             - --max-duration=168h
+            # The metrics certificate, which the service CA writes into the
+            # Secret dra-gpu-portal-portal-metrics-tls from the annotation on
+            # the Service dra-gpu-portal-portal-metrics (reloaded when renewed).
+            - --metrics-tls-cert-file=/etc/metrics/tls/tls.crt
+            - --metrics-tls-key-file=/etc/metrics/tls/tls.key
           env:
             # The portal's public URL, https://<route host>: writes are
             # accepted only from this origin (it is never taken from the
@@ -94,6 +103,9 @@ spec:
               protocol: TCP
             - name: health
               containerPort: 8081
+              protocol: TCP
+            - name: metrics
+              containerPort: 8444
               protocol: TCP
           livenessProbe:
             httpGet:
@@ -130,12 +142,19 @@ spec:
             - name: tls
               mountPath: /etc/tls/private
               readOnly: true
+            - name: metrics-tls
+              mountPath: /etc/metrics/tls
+              readOnly: true
             - name: tmp
               mountPath: /tmp
       volumes:
         - name: tls
           secret:
             secretName: dra-gpu-portal-portal-tls
+            defaultMode: 0440
+        - name: metrics-tls
+          secret:
+            secretName: dra-gpu-portal-portal-metrics-tls
             defaultMode: 0440
         - name: tmp
           emptyDir:

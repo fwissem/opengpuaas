@@ -18,14 +18,16 @@
 # administrator (the install creates cluster-scoped objects).
 #
 # Steps:
-#   1. oc apply -k <overlay>
+#   1. oc apply -k <overlay>, then label the namespace
+#      openshift.io/cluster-monitoring=true so that the platform Prometheus
+#      scrapes the controller and the portal (idempotent)
 #   2. bind the given administrators to the ClusterRole gaas-admin with
 #      scripts/grant-admin.sh (ClusterRoleBinding dra-gpu-portal-admins)
 #   3. create the two Secrets (session key, OAuth client secret) if missing
 #   4. point the OAuthClient at the Route and give it the client secret
 #   5. write the portal's public URL (https://<route host>) into the
 #      ConfigMap dra-gpu-portal-portal-config and restart the portal
-#   6. make sure the service CA issued the two serving certificates
+#   6. make sure the service CA issued the four serving certificates
 #   7. wait for the three Deployments
 #   8. print the portal URL and the next steps, and a WARNING when no
 #      ClusterRoleBinding grants gaas-admin to anyone
@@ -103,6 +105,12 @@ step "1. Apply the overlay (namespace, CRD, RBAC, policies, controller, portal)"
 # this overlay has been applied in one pass many times on the development
 # cluster. The order that matters is on uninstall (see uninstall.sh).
 run oc apply -k "$overlay" || { echo "apply failed" >&2; exit 1; }
+# The platform Prometheus (openshift-monitoring) reads the ServiceMonitors of
+# deploy/base/monitoring only in namespaces with this label. The overlay's
+# Namespace carries it too; labelling again covers a namespace that was
+# created beforehand, and --overwrite makes it idempotent.
+run oc label namespace "$ns" openshift.io/cluster-monitoring=true --overwrite ||
+  { echo "could not label namespace $ns for the platform monitoring" >&2; exit 1; }
 
 # ---------------------------------------------------------------- step 2
 step "2. Portal administrators (ClusterRole gaas-admin)"
@@ -212,7 +220,9 @@ step "6. Serving certificates"
 # the service CA records an error annotation on the Service and gives up
 # after a few attempts; clearing the annotations makes it try again.
 certs="dra-gpu-portal:dra-gpu-portal-proxy-tls dra-gpu-portal-portal:dra-gpu-portal-portal-tls"
-show "oc -n $ns get secret dra-gpu-portal-proxy-tls dra-gpu-portal-portal-tls   (wait up to 30 s)"
+certs="$certs dra-gpu-portal-controller-metrics:dra-gpu-portal-controller-metrics-tls"
+certs="$certs dra-gpu-portal-portal-metrics:dra-gpu-portal-portal-metrics-tls"
+show "oc -n $ns get secret dra-gpu-portal-proxy-tls dra-gpu-portal-portal-tls dra-gpu-portal-controller-metrics-tls dra-gpu-portal-portal-metrics-tls   (wait up to 30 s)"
 show "oc -n $ns get service <name> -o jsonpath='{.metadata.annotations}'   (look for serving-cert-generation-error)"
 show "oc -n $ns annotate service <name> service.beta.openshift.io/serving-cert-generation-error- service.beta.openshift.io/serving-cert-generation-error-num-"
 missing=""
@@ -278,6 +288,9 @@ Next steps for the cluster administrator:
   2. Opt in each namespace whose users may request GPUs, with the label key
      set in your overlay (gaas/enabled unless you changed it):
        oc label namespace <namespace> gaas/enabled=true
+  3. Metrics: the platform Prometheus scrapes the controller and the portal
+     within a few minutes; check in the console (Observe, Targets) or with
+       up{namespace="$ns"}
 EON
 
 # The WARNING when no ClusterRoleBinding to gaas-admin (dra-gpu-portal-admins

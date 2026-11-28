@@ -3,6 +3,7 @@ package portal
 import (
 	"bytes"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -272,7 +273,9 @@ func TestPortalDeployment(t *testing.T) {
 		"tls-cert-file":             "/etc/tls/private/tls.crt",
 		"tls-key-file":              "/etc/tls/private/tls.key",
 		"health-probe-bind-address": ":8081",
-		"metrics-bind-address":      "127.0.0.1:8082",
+		"metrics-bind-address":      ":8444",
+		"metrics-tls-cert-file":     "/etc/metrics/tls/tls.crt",
+		"metrics-tls-key-file":      "/etc/metrics/tls/tls.key",
 		"token-header":              "X-Forwarded-Access-Token",
 		"user-header":               "X-Forwarded-User",
 		"oauth-client":              oauthClientName,
@@ -294,7 +297,8 @@ func TestPortalDeployment(t *testing.T) {
 			t.Errorf("portal args[%d] must start with %s", i, prefix)
 		}
 	}
-	for _, prefix := range []string{"--listen=", "--allow-non-loopback", "--tls-cert-file=", "--tls-key-file=", "--token-header=", "--user-header=", "--oauth-client="} {
+	for _, prefix := range []string{"--listen=", "--allow-non-loopback", "--tls-cert-file=", "--tls-key-file=", "--token-header=", "--user-header=", "--oauth-client=",
+		"--metrics-bind-address=", "--metrics-tls-cert-file=", "--metrics-tls-key-file="} {
 		if !slices.ContainsFunc(portal.Args, func(a string) bool { return strings.HasPrefix(a, prefix) }) {
 			t.Errorf("portal args lack %s", prefix)
 		}
@@ -303,7 +307,7 @@ func TestPortalDeployment(t *testing.T) {
 		t.Error("portal args set --accept-bearer")
 	}
 	// The args must make a valid configuration: TLS on the user listener,
-	// metrics on loopback.
+	// and on the metrics listener, which has a port of its own.
 	cfg := DefaultConfig()
 	for k, v := range pf {
 		switch k {
@@ -328,6 +332,10 @@ func TestPortalDeployment(t *testing.T) {
 			cfg.ProbeAddr = v
 		case "metrics-bind-address":
 			cfg.MetricsAddr = v
+		case "metrics-tls-cert-file":
+			cfg.MetricsTLSCertFile = v
+		case "metrics-tls-key-file":
+			cfg.MetricsTLSKeyFile = v
 		case "opt-in-label":
 			cfg.OptInLabel = v
 		case "token-header":
@@ -353,15 +361,20 @@ func TestPortalDeployment(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Errorf("portal args: %v", err)
 	}
-	if !IsLoopback(cfg.MetricsAddr) {
-		t.Errorf("metrics listener %s must be loopback", cfg.MetricsAddr)
+	// The metrics listener is never the user listener: its own port, and
+	// TLS with its own certificate.
+	if samePort(cfg.MetricsAddr, cfg.Listen) || cfg.MetricsTLSCertFile == cfg.TLSCertFile || cfg.MetricsTLSKeyFile == cfg.TLSKeyFile {
+		t.Errorf("metrics listener %s (%s) must not share the user listener %s (%s) or its certificate", cfg.MetricsAddr, cfg.MetricsTLSCertFile, cfg.Listen, cfg.TLSCertFile)
 	}
 	ports := map[string]int32{}
 	for _, p := range portal.Ports {
 		ports[p.Name] = p.ContainerPort
 	}
-	if len(ports) != 2 || ports["https"] != 8443 || ports["health"] != 8081 {
-		t.Errorf("portal ports %v, want https 8443 and health 8081 only", ports)
+	if len(ports) != 3 || ports["https"] != 8443 || ports["health"] != 8081 || ports["metrics"] != 8444 {
+		t.Errorf("portal ports %v, want https 8443, health 8081 and metrics 8444 only", ports)
+	}
+	if _, port, _ := net.SplitHostPort(cfg.MetricsAddr); port != strconv.Itoa(int(ports["metrics"])) {
+		t.Errorf("portal --metrics-bind-address %s does not listen on the metrics container port %d", cfg.MetricsAddr, ports["metrics"])
 	}
 
 	mounts := mountsOf(t, &dep, portal)
@@ -371,11 +384,17 @@ func TestPortalDeployment(t *testing.T) {
 	if v := volume(&dep, "tls"); v.Secret == nil || v.Secret.SecretName != "dra-gpu-portal-portal-tls" {
 		t.Errorf("portal volume tls %+v, want Secret dra-gpu-portal-portal-tls", v.VolumeSource)
 	}
+	if m := mounts["metrics-tls"]; m.MountPath != "/etc/metrics/tls" || !m.ReadOnly {
+		t.Errorf("portal mounts metrics-tls at %q (read-only %v), want /etc/metrics/tls read-only", m.MountPath, m.ReadOnly)
+	}
+	if v := volume(&dep, "metrics-tls"); v.Secret == nil || v.Secret.SecretName != "dra-gpu-portal-portal-metrics-tls" {
+		t.Errorf("portal volume metrics-tls %+v, want Secret dra-gpu-portal-portal-metrics-tls", v.VolumeSource)
+	}
 	if v := volume(&dep, "tmp"); v.EmptyDir == nil {
 		t.Error("portal volume tmp must be an emptyDir")
 	}
 	for name := range mounts {
-		if name != "tls" && name != "tmp" {
+		if name != "tls" && name != "metrics-tls" && name != "tmp" {
 			t.Errorf("portal mounts the unexpected volume %s", name)
 		}
 	}
