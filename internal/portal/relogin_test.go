@@ -181,7 +181,7 @@ func TestRefusedPageRedirectsToSignOut(t *testing.T) {
 		})
 	}
 	logs := s.logs.String()
-	for _, tok := range []string{tokenAlice, tokenWideScopes, tokenOtherClient, tokenNoObject, "unknown-0123456789", "legacy-0123456789"} {
+	for _, tok := range []string{tokenAlice, tokenWideScopes, tokenOtherClient, tokenNoObject, "unknown-0123456789", "legacy-0123456789", "not a token"} {
 		if strings.Contains(logs, tok) {
 			t.Fatalf("log holds a token:\n%s", logs)
 		}
@@ -291,6 +291,35 @@ func TestUnavailableIdentityPageIs503(t *testing.T) {
 		if reloginSetCookie(rec) != nil {
 			t.Fatalf("cookie %v: relogin cookie touched", cookie)
 		}
+	}
+}
+
+// failingTokenObjects fails every read of an OAuthAccessToken object, as a
+// timeout or an overloaded API server would.
+type failingTokenObjects struct{}
+
+func (failingTokenObjects) Get(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error {
+	return apierrors.NewTimeoutError("the server was too slow", 1)
+}
+
+// TestTokenObjectFailureIsNotARefusal: a failed read of the token's record is
+// an outage, so a page answers 503 and the user's session is not signed out.
+func TestTokenObjectFailureIsNotARefusal(t *testing.T) {
+	s := newTestServer(t)
+	s.srv.authn = auth.NewAuthenticator(strictReviewer{}, auth.AuthenticatorOptions{
+		UserHeader: auth.DefaultUserHeader, CacheTTL: time.Minute, Timeout: time.Second,
+		OAuthClient: "dra-gpu-portal", Tokens: failingTokenObjects{}, Now: s.clk.Now})
+	r := httptest.NewRequest(http.MethodGet, "/inventory", nil)
+	r.Header.Set("Accept", "text/html")
+	r.Header.Set(auth.DefaultTokenHeader, tokenAlice)
+	r.Header.Set(auth.DefaultUserHeader, "alice")
+	rec := serve(s, r)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("code %d, want 503", rec.Code)
+	}
+	wantLocation(t, rec, "")
+	if reloginSetCookie(rec) != nil {
+		t.Fatal("relogin cookie set on an outage")
 	}
 }
 

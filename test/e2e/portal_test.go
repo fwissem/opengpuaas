@@ -761,7 +761,7 @@ const (
 	// forwarded token it refuses; the proxy's sign-out drops the session.
 	proxySignOut = "/oauth/sign_out"
 	// reloginCookie is the portal's guard against a sign-out loop.
-	reloginCookie = "gaas-relogin"
+	reloginCookie = "__Host-gaas-relogin"
 	// proxyCookie is the oauth-proxy's session cookie (--cookie-name).
 	proxyCookie = "dra-gpu-portal"
 )
