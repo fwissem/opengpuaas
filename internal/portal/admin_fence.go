@@ -143,6 +143,9 @@ const (
 	// nsFenceNotChecked is the reason before the first check.
 	nsFenceNotChecked = "The check that the admission policy portal-namespace-protection constrains the portal has not run yet."
 	nsFencePolicy     = "the admission policy portal-namespace-protection"
+	// nsFenceDeniedBy is how the API server names the policy in a denial, so
+	// a refusal by RBAC or another policy with the same words does not count.
+	nsFenceDeniedBy = "ValidatingAdmissionPolicy 'portal-namespace-protection'"
 )
 
 // namespaceWritesDisabled returns why the Admin view's namespace writes are
@@ -192,7 +195,7 @@ func (s *Server) namespaceFenceProbe(ctx context.Context) string {
 		case err == nil:
 			return "The API server admitted " + what + " (a dry run on namespace " + ns + "): " + nsFencePolicy +
 				" is missing or names another identity than the portal's ServiceAccount."
-		case apierrors.IsForbidden(err) && strings.Contains(err.Error(), want):
+		case apierrors.IsForbidden(err) && strings.Contains(err.Error(), nsFenceDeniedBy) && strings.Contains(err.Error(), want):
 			return ""
 		default:
 			return "The check that " + nsFencePolicy + " constrains the portal failed: " + truncateMessage(err.Error())
