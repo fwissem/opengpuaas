@@ -1,0 +1,28 @@
+{{define "title"}}Help - GPU portal{{end}}
+{{define "content"}}
+<div class="page-header">
+  <h1>How to get GPU access</h1>
+  <p class="muted">A short summary of how the portal hands out GPU slices.</p>
+</div>
+<section class="card">
+  <ol>
+    <li><strong>Namespace.</strong> A cluster administrator enables your namespace for GPU assignments. You also need the right to create pods in it.</li>
+    <li><strong>Quota.</strong> A portal administrator (Admin view) or a cluster administrator gives the namespace a GPU quota for each pool it may use. Without a quota the pool is unavailable to it.</li>
+    <li><strong>Request.</strong> On <a href="/assign">Assign</a>, choose the namespace, the pool, a slice size and a duration. See what is free in the <a href="/inventory">Inventory</a>.</li>
+    <li><strong>Use.</strong> When the assignment is Reserved, name its claim in your pod (the page shows a snippet with your values):
+<pre>spec:
+  resourceClaims:
+    - name: gpu
+      resourceClaimName: gpua-&lt;assignment name&gt;
+  containers:
+    - name: main
+      resources:
+        claims:
+          - name: gpu</pre></li>
+    <li><strong>Renew or release.</strong> On <a href="/namespaces">My namespaces</a>, renew before the duration ends or release the slice when you are done. An expired assignment keeps running for now but should be renewed or released.</li>
+    <li><strong>Who to ask.</strong> For a namespace or a quota, ask your portal or cluster administrator.</li>
+  </ol>
+  {{with .Help}}{{if .DocsURL}}<p><a href="{{.DocsURL}}">Full user guide</a></p>
+  {{else}}<p class="muted">The full guide ships with the release under docs/user-guide.md.</p>{{end}}{{end}}
+</section>
+{{end}}

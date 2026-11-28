@@ -4,9 +4,13 @@ This guide is for people who deploy workloads in an OpenShift namespace and want
 
 ## Before you start
 
-- Your namespace must be opted in by an administrator (it carries the label `gaas/enabled=true`), and it needs a GPU quota for the pool you want. Without a quota the pool is not available to the namespace (reason `NoPoolAccess`).
+- Your namespace must be opted in by a cluster administrator (it carries the label `gaas/enabled=true`), and it needs a GPU quota for the pool you want. Without a quota the pool is not available to the namespace (reason `NoPoolAccess`).
 - You need the right to create pods in the namespace. Anyone with the `edit` or `admin` role there can request a GPU; the `view` role can see assignments but not change them.
 - A slice belongs to the namespace, not to you. Every pod in the namespace can use it, and two pods that reference the same claim share the same slice.
+
+## If you have no namespace
+
+My namespaces and Assign then say that no namespace you can deploy to is enabled for GPU assignments. A cluster administrator must enable the namespace, and a portal administrator or cluster administrator must give it a GPU quota for at least one pool (portal administrators do this from the Admin view). Meanwhile the Inventory shows what the cluster offers, and the Help page ("How to get GPU access") summarises the steps.
 
 ## Log in
 
@@ -19,6 +23,7 @@ To sign out, press **Sign out** next to your name in the page header. The portal
 - **Inventory** (`/inventory`): the pools, card models, slice sizes and how many are free, for every logged-in user. It never shows namespace or assignment names. The figures refresh every few seconds at most.
 - **My namespaces** (`/namespaces`): the opted-in namespaces where you can at least list pods. For each, the longest duration allowed, your GPU quota per pool (used and allowed), and the assignments with their status. A namespace where you may only list pods is read-only; a namespace where you may do neither is not shown.
 - **Assign** (`/assign`): the request form.
+- **Help** (`/help`): a one-screen summary of how GPU access works: who enables a namespace, quotas per pool, requesting, using the claim, renewing and releasing, and whom to ask. When the administrator sets `--docs-url` it links to the full guide; otherwise the guide ships with the release as `docs/user-guide.md`.
 - **Admin** (`/admin` and the pages under it): only for holders of the `gaas-admin` role. Everyone else gets "not found". See the admin guide.
 
 ## Request a slice

@@ -132,6 +132,9 @@ type Config struct {
 	// does not stop the portal: writes answer 503 and pages say why, reads
 	// keep working.
 	PublicURL string
+	// DocsURL is the https URL of the full user guide, shown on the Help
+	// page. Empty: the page says the guide ships with the release.
+	DocsURL string
 }
 
 // DefaultConfig returns the configuration with every default.
@@ -295,6 +298,9 @@ func (c *Config) Validate() error {
 		if bad := validation.IsDNS1123Label(c.Namespace); len(bad) > 0 {
 			errs = append(errs, fmt.Errorf("namespace %q: %s", c.Namespace, strings.Join(bad, "; ")))
 		}
+	}
+	if _, err := ParseDocsURL(c.DocsURL); err != nil {
+		errs = append(errs, err)
 	}
 	if c.MaxDuration <= 0 {
 		errs = append(errs, fmt.Errorf("max duration must be positive, got %s", c.MaxDuration))
