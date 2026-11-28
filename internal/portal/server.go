@@ -61,8 +61,8 @@ func RegisterMetrics(reg prometheus.Registerer) error {
 // writes it makes on a user's behalf after checking the user. A
 // controller-runtime client.Client is one.
 //
-// The Admin view also writes ResourceQuotas, DeviceClasses and Events
-// through it, after IsAdminFresh.
+// The Admin view also writes ResourceQuotas and Events through it, after
+// IsAdminFresh.
 type Kube interface {
 	client.Reader
 	Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error

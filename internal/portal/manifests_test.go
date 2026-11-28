@@ -1074,3 +1074,23 @@ func TestPoolsArgIndices(t *testing.T) {
 		}
 	}
 }
+
+// TestQuotaFenceDenialMatchesPolicy checks that the denial the quota fence
+// check waits for is the message of portal-quota-protection's first
+// validation, the rule the probe (no label) breaks first.
+func TestQuotaFenceDenialMatchesPolicy(t *testing.T) {
+	docs := manifestDocs(t, "policies/portal-quota-protection.yaml")
+	var p admissionregistrationv1.ValidatingAdmissionPolicy
+	if err := yaml.Unmarshal(docs[0], &p); err != nil {
+		t.Fatal(err)
+	}
+	if p.Name != "portal-quota-protection" || len(p.Spec.Validations) == 0 {
+		t.Fatalf("policy %s with %d validations", p.Name, len(p.Spec.Validations))
+	}
+	if got := p.Spec.Validations[0].Message; !strings.HasPrefix(got, fenceDenial) {
+		t.Errorf("first validation message %q, the fence check waits for %q", got, fenceDenial)
+	}
+	if !strings.Contains(p.Spec.Validations[0].Expression, "app.kubernetes.io/managed-by") {
+		t.Errorf("the first validation is not the label rule: %s", p.Spec.Validations[0].Expression)
+	}
+}

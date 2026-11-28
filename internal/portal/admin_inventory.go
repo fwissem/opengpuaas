@@ -283,10 +283,16 @@ func (i *Inventory) modelsWithoutPool(ctx context.Context) ([]unpooledModel, err
 	for j := range classes.Items {
 		c := &classes.Items[j]
 		set := map[deviceRef]bool{}
+		selected[c.Name] = set
+		// A selector that does not compile selects nothing: decided once per
+		// class (Build compiles the selectors before it reads any slice).
+		if _, err := inventory.Build(ctx, c, controller.DriverName(c), nil, nil, opts); err != nil {
+			continue
+		}
 		for _, k := range probeOrder {
 			p, err := inventory.Build(ctx, c, k.driver, []resourcev1.ResourceSlice{*probes[k]}, nil, opts)
 			if err != nil {
-				break // a selector that does not compile selects nothing
+				continue // this probe only: the other resource pools still count
 			}
 			for _, card := range p.Cards {
 				for _, name := range card.Devices {
@@ -294,7 +300,6 @@ func (i *Inventory) modelsWithoutPool(ctx context.Context) ([]unpooledModel, err
 				}
 			}
 		}
-		selected[c.Name] = set
 	}
 	var out []unpooledModel
 	for _, mk := range order {
@@ -334,6 +339,8 @@ func (i *Inventory) modelsWithoutPool(ctx context.Context) ([]unpooledModel, err
 			m.Reason = "A pool selects some of its devices but not all: check the selectors of the pools."
 		case !safeModel.MatchString(m.Model) || len(validation.IsDNS1123Subdomain(m.Driver)) > 0 || m.Proposed == "":
 			m.Reason = "Its product name or driver holds characters the page does not write into a selector: write the DeviceClass by hand."
+		case slices.Contains(i.pools, m.Proposed) || slices.ContainsFunc(classes.Items, func(c resourcev1.DeviceClass) bool { return c.Name == m.Proposed }):
+			m.Reason = "The proposed name " + m.Proposed + " is already a DeviceClass or a pool: write the DeviceClass by hand under another name."
 		}
 		out = append(out, m)
 	}
@@ -390,6 +397,11 @@ func overlayPatches(params string, pools []string) string {
 type adminPoolsPage struct {
 	Pools  []string
 	Models []unpooledModel
+	// PoolsProblem says why no --pools arg and no overlay patches are shown:
+	// the portal's --pools differ from the pools of the policy parameters
+	// (the controller's), so a list built from the portal's would replace
+	// the controller's with another one.
+	PoolsProblem string
 }
 
 func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
@@ -400,13 +412,24 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 		plain(w, http.StatusServiceUnavailable, "service unavailable")
 		return
 	}
+	page := &adminPoolsPage{Pools: s.cfg.Pools}
+	params := s.policyParams(r.Context())
+	if params == nil {
+		page.PoolsProblem = "The pools of the policy parameters cannot be read, so the portal cannot tell that its pools are the controller's: no allowlist is shown."
+	} else if controllerPools := controller.ParsePools(params["pools"]); !slices.Equal(controllerPools, s.cfg.Pools) {
+		page.PoolsProblem = "The portal's pools (" + strings.Join(s.cfg.Pools, ",") + ") differ from the controller's (" + strings.Join(controllerPools, ",") +
+			", the pools of the policy parameters): align them first; no allowlist is shown."
+	}
 	for i := range models {
 		m := &models[i]
 		if m.Reason != "" {
 			continue
 		}
-		pools := append(slices.Clone(s.cfg.Pools), m.Proposed)
 		m.Manifest = poolManifest(m.Proposed, m.Driver, s.cfg.ProductAttribute, m.Model)
+		if page.PoolsProblem != "" {
+			continue
+		}
+		pools := append(slices.Clone(s.cfg.Pools), m.Proposed)
 		m.PoolsArg = "--pools=" + strings.Join(pools, ",")
 		m.Overlay = overlayPatches(cmp.Or(s.cfg.PolicyParams.Name, "dra-gpu-portal-policy-params"), pools)
 	}
@@ -414,6 +437,7 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	data.AdminP = &adminPoolsPage{Pools: s.cfg.Pools, Models: append([]unpooledModel{}, models...)}
+	page.Models = append([]unpooledModel{}, models...)
+	data.AdminP = page
 	s.render(w, "admin_pools", data)
 }

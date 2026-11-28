@@ -645,9 +645,6 @@ func TestAdminPoolsPage(t *testing.T) {
 			t.Errorf("the pools page holds %q", bad)
 		}
 	}
-	if len(s.kube.classes) != 0 {
-		t.Fatal("the pools page created a class")
-	}
 	// The creation route is gone.
 	if rec := s.adminPost(t, "/admin/pools/create", "root", url.Values{"driver": {driverA}, "model": {"SIM-C-40GB"}}, true); rec.Code != http.StatusNotFound {
 		t.Errorf("POST /admin/pools/create: %d, want 404", rec.Code)
@@ -887,14 +884,71 @@ func TestAdminHistorySources(t *testing.T) {
 	body := s.do("GET", "/admin", "root").Body.String()
 	for _, want := range []string{
 		"<code>dra-gpu-portal-portal</code></td>", "<code>gpuassignment-controller</code></td>",
-		`<code>&lt;b&gt;someone&lt;/b&gt;</code> <span class="label label-orange">unverified</span>`,
-		"The history is best effort", "The audit record is the portal's log.",
+		`<code>&lt;b&gt;someone&lt;/b&gt;</code> <span class="label label-orange">other source</span>`,
+		"The history is best effort", "the source is claimed by the writer and can be forged", "The audit record is the portal's log.",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the history lacks %q", want)
 		}
 	}
-	if strings.Count(body, ">unverified</span>") != 1 {
+	if strings.Count(body, ">other source</span>") != 1 {
 		t.Error("a row of the portal or the controller is marked unverified")
+	}
+}
+
+func TestAdminPoolsAllowlistMismatch(t *testing.T) {
+	for name, pools := range map[string]*string{"other pools": ptrTo("pool-a"), "no parameters": nil} {
+		t.Run(name, func(t *testing.T) {
+			s := newAdminServer(t)
+			withModels(s)
+			s.kube.mu.Lock()
+			if pools == nil {
+				s.kube.params = nil
+			} else {
+				s.kube.params.Data["pools"] = *pools
+			}
+			s.kube.mu.Unlock()
+			body := s.do("GET", "/admin/pools", "root").Body.String()
+			want := "differ from the controller&#39;s (pool-a,"
+			if pools == nil {
+				want = "cannot be read"
+			}
+			if !strings.Contains(body, want) || !strings.Contains(body, "No allowlist is shown") {
+				t.Errorf("the mismatch is not reported (%q):\n%s", want, body)
+			}
+			// The class is still shown; no list built from the portal's pools.
+			if !strings.Contains(body, "kind: DeviceClass") || strings.Contains(body, "--pools=") || strings.Contains(body, "patches:") {
+				t.Errorf("an allowlist is offered despite the mismatch:\n%s", body)
+			}
+		})
+	}
+}
+
+func ptrTo(s string) *string { return &s }
+
+func TestAdminPoolsProposedNameTaken(t *testing.T) {
+	s := newAdminServer(t)
+	r := withModels(s)
+	r.mu.Lock()
+	r.classes["sim-c-40gb.gpu-a.example.com"] = modelClass("sim-c-40gb.gpu-a.example.com", "gpu-q.example.com", "nothing", "")
+	r.mu.Unlock()
+	body := s.do("GET", "/admin/pools", "root").Body.String()
+	if !strings.Contains(body, "The proposed name sim-c-40gb.gpu-a.example.com is already a DeviceClass or a pool") || strings.Contains(body, "name: sim-c-40gb") {
+		t.Errorf("a taken name is proposed:\n%s", body)
+	}
+}
+
+func TestAdminPoolsBrokenClass(t *testing.T) {
+	s := newAdminServer(t)
+	r := withModels(s)
+	r.mu.Lock()
+	broken := modelClass("broken", driverA, "SIM-C-40GB", "")
+	broken.Spec.Selectors[0].CEL.Expression = "device.driver ==" // does not compile
+	r.classes["broken"] = broken
+	r.mu.Unlock()
+	body := s.do("GET", "/admin/pools", "root").Body.String()
+	// The broken class selects nothing; the others are evaluated as before.
+	if !strings.Contains(body, "name: sim-c-40gb.gpu-a.example.com") || !strings.Contains(body, "<code>other-d</code>") || strings.Contains(body, "<h2>SIM-A-80GB") {
+		t.Errorf("a broken class changed the listing:\n%s", body)
 	}
 }

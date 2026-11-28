@@ -17,7 +17,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -58,7 +57,6 @@ type fakeKube struct {
 	events        []corev1.Event
 	eventsErr     error
 	recorded      []*corev1.Event
-	classes       []*resourcev1.DeviceClass
 	quotaPatches  []string
 	quotasDeleted []client.DeleteOptions
 	listOpts      []*client.ListOptions
@@ -114,7 +112,7 @@ func newFakeKube() *fakeKube {
 	}
 	k.params = &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "dra-gpu-portal", Name: "dra-gpu-portal-policy-params"},
-		Data:       map[string]string{"sizes.pool-a": "20Gi,80Gi", "maxDuration": "168h"},
+		Data:       map[string]string{"sizes.pool-a": "20Gi,80Gi", "maxDuration": "168h", "pools": "pool-a,pool-b"},
 	}
 	return k
 }
@@ -263,14 +261,6 @@ func (k *fakeKube) Create(_ context.Context, obj client.Object, opts ...client.C
 		}
 		o.UID, o.ResourceVersion = k.newUID(), "1"
 		k.quotas = append(k.quotas, *o.DeepCopy())
-		return nil
-	case *resourcev1.DeviceClass:
-		for _, c := range k.classes {
-			if c.Name == o.Name {
-				return apierrors.NewAlreadyExists(schema.GroupResource{Group: "resource.k8s.io", Resource: "deviceclasses"}, o.Name)
-			}
-		}
-		k.classes = append(k.classes, o.DeepCopy())
 		return nil
 	}
 	a, ok := obj.(*v1alpha1.GPUAssignment)

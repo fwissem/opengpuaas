@@ -165,8 +165,10 @@ func (s *Server) adminPage(w http.ResponseWriter, r *http.Request, id auth.Ident
 // eventView is one event of the history.
 type eventView struct {
 	Type, Reason, Message, Namespace, Name, When string
-	// Source is the event's reporting controller or source component;
-	// Unverified tells that it is neither the portal nor the controller.
+	// Source is the reporting controller or source component the event
+	// claims (the writer sets it, so it can be forged);
+	// Unverified tells that it claims neither the portal nor the controller;
+	// an unmarked row is not thereby authentic.
 	// Best effort: whoever may create events in a namespace may name any
 	// source.
 	Source     string
