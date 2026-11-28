@@ -16,8 +16,10 @@ images:
 # position of --pools in the args list of
 # deploy/base/controller/deployment.yaml, the index 10 that of --packing,
 # the index 11 that of --serialize-per-pool, the index 12 that of
-# --serialize-timeout, the index 13 that of --position-attribute and the
-# index 14 that of --position-preference, its last entry.
+# --serialize-timeout, the index 13 that of --position-attribute, the
+# index 14 that of --position-preference, the index 15 that of
+# --move-unused-reservations and the index 16 that of --move-interval, its
+# last entry.
 # --packing=least-remaining, the default, makes each claim prefer the card
 # with the least remaining capacity that can take it, then any card;
 # --packing=none lets the scheduler pick any card. The admission policies
@@ -39,6 +41,14 @@ images:
 # across cards through the scheduler's fallback. --serialize-timeout (default
 # 5m) is the longest one request may hold its pool without a reservation;
 # after it the next requests go ahead, so a pool is never blocked for good.
+# --move-unused-reservations=true lets the controller re-point a reservation
+# that no pod uses to a fuller card when that frees a card or leaves fewer
+# partly used cards, at most one move per pool per --move-interval (default
+# 5m); a reservation with a consumer is never moved. Off in deploy/base. The
+# keys moveUnusedReservations ("true"/"false") and moveInterval of the
+# parameter ConfigMap override both without a rollout (see below). How the
+# NVIDIA driver behaves when a reservation is re-pointed is to be verified on
+# real GPUs.
 # patches:
 #   - target:
 #       kind: Deployment
@@ -59,6 +69,12 @@ images:
 #       - op: replace
 #         path: /spec/template/spec/containers/0/args/14
 #         value: --position-preference=true
+#       - op: replace
+#         path: /spec/template/spec/containers/0/args/15
+#         value: --move-unused-reservations=true
+#       - op: replace
+#         path: /spec/template/spec/containers/0/args/16
+#         value: --move-interval=10m
 #
 # The admission policies carry the same settings, and overlays that change the
 # controller's args must change them there too, or the policies refuse the
@@ -88,6 +104,16 @@ images:
 #       - op: add
 #         path: /data/fullCardOnly.gpu-b.example.com
 #         value: GPU-B-1
+#       # Optional: moving unused reservations, overriding
+#       # --move-unused-reservations and --move-interval. The controller
+#       # reads these keys and never writes them; an invalid value is logged
+#       # and ignored.
+#       - op: add
+#         path: /data/moveUnusedReservations
+#         value: "true"
+#       - op: add
+#         path: /data/moveInterval
+#         value: 10m
 #   # variables[0] controllerServiceAccount: the only identity that may
 #   # change the sizes.* keys of the parameters
 #   - target:

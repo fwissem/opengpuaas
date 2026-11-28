@@ -113,6 +113,14 @@ type Config struct {
 	// available (the "position" alternative). Nil means the default: on
 	// when PositionAttribute is set, off otherwise; Validate resolves it.
 	PositionPreference *bool
+	// MoveUnusedReservations lets the controller move a reservation that no
+	// pod uses to a fuller card, one per pool per MoveInterval (move.go).
+	// The policy parameter keys moveUnusedReservations and moveInterval,
+	// when set and valid, override both.
+	MoveUnusedReservations bool
+	// MoveInterval is the shortest time between two moves of a pool. Zero
+	// means DefaultMoveInterval.
+	MoveInterval time.Duration
 }
 
 // PositionPreferenceOn reports whether the position preference is on, the
@@ -228,6 +236,12 @@ func (c *Config) Validate() error {
 	}
 	if c.SerializeTimeout == 0 {
 		c.SerializeTimeout = DefaultSerializeTimeout
+	}
+	if c.MoveInterval < 0 {
+		errs = append(errs, fmt.Errorf("move interval must not be negative, got %s", c.MoveInterval))
+	}
+	if c.MoveInterval == 0 {
+		c.MoveInterval = DefaultMoveInterval
 	}
 	if c.PositionAttribute != "" {
 		// Written into the claim's CEL selector, as the card attribute.

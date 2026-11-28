@@ -152,6 +152,11 @@ type SizesPublisher struct {
 	// card that were last logged, so the same list is not logged on every
 	// refresh.
 	unknownLogged map[string]string
+	// evaluateMoves, when set, is called on every refresh with the data of
+	// the parameter ConfigMap (nil when it does not exist), and moves gives
+	// the interval of its timer (move.go).
+	evaluateMoves func(ctx context.Context, data map[string]string)
+	moves         *moveState
 }
 
 // errReported marks an error publish has already logged; runDebounced
@@ -281,10 +286,32 @@ func (p *SizesPublisher) Start(ctx context.Context) error {
 		log.Error(err, "watch slices and device classes; sizes follow the resync only", "resync", p.resync.String())
 	}
 	p.Notify()
+	if p.moves != nil {
+		go p.moveTimer(ctx)
+	}
 	resync := time.NewTicker(p.resync)
 	defer resync.Stop()
 	runDebounced(ctx, p.trigger, resync.C, p.debounce, p.retryMax, p.publish)
 	return nil
+}
+
+// moveTimer asks for a refresh every move interval, so that reservation
+// moves are evaluated, and an administrator's change of the setting in the
+// parameter ConfigMap (which is not watched) is seen, within an interval. A
+// change of the interval restarts the wait.
+func (p *SizesPublisher) moveTimer(ctx context.Context) {
+	for {
+		t := time.NewTimer(p.moves.interval())
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-p.moves.wake:
+			t.Stop()
+		case <-t.C:
+			p.Notify()
+		}
+	}
 }
 
 // runDebounced calls fn once per trigger, at most once per interval, merging
@@ -374,6 +401,13 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 		for pool, n := range queueLengths(p.pools, assignments.Items) {
 			recordQueueLength(pool, n)
 		}
+	}
+	if p.evaluateMoves != nil {
+		var data map[string]string
+		if cm != nil {
+			data = cm.Data
+		}
+		p.evaluateMoves(ctx, data)
 	}
 	if p.params.Name == "" {
 		// Metrics only: --policy-params is empty.

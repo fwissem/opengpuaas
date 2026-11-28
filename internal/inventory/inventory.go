@@ -47,6 +47,10 @@ type Options struct {
 type Device struct {
 	// Name is the device name.
 	Name string
+	// Pool is the resource pool of the driver that lists the device (the
+	// slice's pool, not the GPU pool): a device is named by its driver,
+	// resource pool and name, as in an allocation result.
+	Pool string
 	// Memory is the device's size.
 	Memory resource.Quantity
 	// Free tells that no allocated claim names the device and that what it
@@ -499,7 +503,7 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 			s.Free++
 			cs.Free++
 		}
-		member := Device{Name: sd.dev.Name, Memory: mem.DeepCopy(), Free: free, consumes: sd.dev.ConsumesCounters}
+		member := Device{Name: sd.dev.Name, Pool: sd.pool, Memory: mem.DeepCopy(), Free: free, consumes: sd.dev.ConsumesCounters}
 		member.Position, member.PositionInt, member.HasPosition = typedAttribute(sd.dev.Attributes, driver, opts.PositionAttribute)
 		c.Members = append(c.Members, member)
 		c.noteCounters(sd, counters)
