@@ -969,6 +969,68 @@ func TestPolicyControllerAssignmentDelete(t *testing.T) {
 	}
 }
 
+// TestPolicyControllerAssignmentUpdate: controller-restrictions-assignments
+// lets the controller's updates of a GPUAssignment change neither the spec
+// nor the owner references, so a stolen token cannot hand an assignment to
+// the garbage collector through a dangling owner; its finalizer stays its
+// own to add and remove. Other identities are not restricted by it.
+func TestPolicyControllerAssignmentUpdate(t *testing.T) {
+	alice := clientAs(t, aliceIdentity)
+	controller := clientAs(t, controllerIdentity)
+	ns := policyNamespace(t, true, nil)
+	ga := plainAssignment(ns, "owned", time.Hour)
+	createWithFinalizer(t, alice, ga)
+
+	// update applies mutate to the latest version and sends it as c, as a dry run.
+	update := func(c client.Client, mutate func(*v1alpha1.GPUAssignment)) error {
+		ctx := testCtx(t)
+		cur, err := getAssignment(ctx, ga)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mutate(cur)
+		return c.Update(ctx, cur, client.DryRunAll)
+	}
+	owner := fakeAssignment(t, ns)
+	addOwner := func(g *v1alpha1.GPUAssignment) {
+		g.OwnerReferences = append(g.OwnerReferences, metav1.OwnerReference{
+			APIVersion: owner.APIVersion, Kind: owner.Kind, Name: owner.Name, UID: owner.UID,
+		})
+	}
+	const ownersRefused = "may not change the owner references of a GPUAssignment"
+	const specRefused = "may not change the spec of a GPUAssignment"
+
+	wantDenied(t, "controller adds an owner reference", update(controller, addOwner), ownersRefused)
+	ctx := testCtx(t)
+	patch := fmt.Sprintf(`{"metadata":{"ownerReferences":[{"apiVersion":%q,"kind":%q,"name":%q,"uid":%q}]}}`,
+		owner.APIVersion, owner.Kind, owner.Name, owner.UID)
+	wantDenied(t, "controller patches in an owner reference",
+		controller.Patch(ctx, ga.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(patch)), client.DryRunAll), ownersRefused)
+	wantDenied(t, "controller changes the duration", update(controller, func(g *v1alpha1.GPUAssignment) {
+		g.Spec.Duration.Duration = 2 * time.Hour
+	}), specRefused)
+	wantAllowed(t, "controller removes its finalizer", update(controller, func(g *v1alpha1.GPUAssignment) {
+		controllerutil.RemoveFinalizer(g, Finalizer)
+	}))
+	wantAllowed(t, "an administrator adds an owner reference", update(adminClient, addOwner))
+
+	// An assignment created with an owner: the controller may not drop it,
+	// and adds its finalizer (the running controller does) without touching it.
+	held := plainAssignment(ns, "held-by-owner", time.Hour)
+	addOwner(held)
+	createWithFinalizer(t, alice, held)
+	ga = held
+	wantDenied(t, "controller removes an owner reference", update(controller, func(g *v1alpha1.GPUAssignment) {
+		g.OwnerReferences = nil
+	}), ownersRefused)
+	wantAllowed(t, "controller removes its finalizer from an owned assignment", update(controller, func(g *v1alpha1.GPUAssignment) {
+		controllerutil.RemoveFinalizer(g, Finalizer)
+	}))
+	wantAllowed(t, "the user changes the duration", update(alice, func(g *v1alpha1.GPUAssignment) {
+		g.Spec.Duration.Duration = 2 * time.Hour
+	}))
+}
+
 // grantController gives the controller, in ns only, rights its ClusterRole
 // lacks, so that a request reaches the admission policies instead of being
 // refused by RBAC first.
