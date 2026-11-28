@@ -100,6 +100,22 @@ func createTestRoles(ctx context.Context) error {
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "envtest-break-glass"},
 			Subjects:   []rbacv1.Subject{userSubject(breakGlassIdentity.UserName)},
 		},
+		// The Admin view's writes of the portal (deploy/base/portal/
+		// clusterrole.yaml), plus get and update, so that a denial of the
+		// portal in these tests comes from portal-quota-protection and
+		// portal-deviceclass-protection, not from RBAC.
+		&rbacv1.ClusterRole{
+			ObjectMeta: metav1.ObjectMeta{Name: "envtest-portal-admin-writes"},
+			Rules: []rbacv1.PolicyRule{
+				{APIGroups: []string{""}, Resources: []string{"resourcequotas"}, Verbs: []string{"get", "create", "update", "patch", "delete"}},
+				{APIGroups: []string{"resource.k8s.io"}, Resources: []string{"deviceclasses"}, Verbs: []string{"create"}},
+			},
+		},
+		&rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "envtest-portal-admin-writes"},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "envtest-portal-admin-writes"},
+			Subjects:   []rbacv1.Subject{portalSubject},
+		},
 	}
 	for _, obj := range objs {
 		if err := adminClient.Create(ctx, obj); err != nil {

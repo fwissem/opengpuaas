@@ -188,6 +188,23 @@ images:
 #       - op: replace
 #         path: /spec/variables/1/expression
 #         value: '["gpu-a.example.com", "gpu-b.example.com"]'
+#   # variables[0] portalServiceAccount: the only identity whose ResourceQuota and
+#   # DeviceClass writes these two policies constrain (the portal's own namespace
+#   # and ServiceAccount name when the namespace is renamed).
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: portal-quota-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-portal"'
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: portal-deviceclass-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-portal"'
 #   # variables[0] pools, [1] extendedResourceNames (the class's
 #   # spec.extendedResourceName, if it sets one)
 #   - target:

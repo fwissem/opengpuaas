@@ -29,6 +29,8 @@ var policySettings = map[string][]string{
 	"gpuassignment-policy":                nil,
 	"controller-restrictions-pods":        {"controllerServiceAccount", "optInLabel", "allocationPodImage"},
 	"controller-restrictions-claims":      {"controllerServiceAccount", "optInLabel", "pools"},
+	"portal-quota-protection":             {"portalServiceAccount"},
+	"portal-deviceclass-protection":       {"portalServiceAccount"},
 }
 
 // celStringList is how the policies write a list of strings: ["a", "b"].
@@ -116,6 +118,7 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		"pools":                    celStringList(pools),
 		"allocationPodImage":       strconv.Quote(args["allocation-pod-image"]),
 		"optInLabel":               strconv.Quote(args["opt-in-label"]),
+		"portalServiceAccount":     strconv.Quote(portalServiceAccount(t, base)),
 	}
 	// The values the parameter ConfigMap must have.
 	param := map[string]string{
@@ -263,4 +266,27 @@ func checkSizesPublisherTarget(t *testing.T, base string, dep *appsv1.Deployment
 	if !slices.Equal(binding.Subjects, []rbacv1.Subject{sa}) {
 		t.Errorf("RoleBinding %s subjects = %+v, want only %+v", binding.Name, binding.Subjects, sa)
 	}
+}
+
+// portalServiceAccount is the identity the portal's Deployment runs as (the
+// kustomization puts it in namespace dra-gpu-portal), which the portal
+// policies name; the parameter ConfigMap and the suite name the same one.
+func portalServiceAccount(t *testing.T, base string) string {
+	t.Helper()
+	objs, err := decodeManifests(filepath.Join(base, "portal", "deployment.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(objs) != 1 {
+		t.Fatalf("portal/deployment.yaml has %d objects, want 1", len(objs))
+	}
+	dep, ok := objs[0].(*appsv1.Deployment)
+	if !ok {
+		t.Fatalf("portal/deployment.yaml holds a %T", objs[0])
+	}
+	sa := "system:serviceaccount:dra-gpu-portal:" + dep.Spec.Template.Spec.ServiceAccountName
+	if sa != portalSA {
+		t.Errorf("the portal runs as %s, the suite impersonates %s", sa, portalSA)
+	}
+	return sa
 }
