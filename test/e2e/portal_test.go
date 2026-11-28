@@ -18,6 +18,8 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -28,7 +30,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -52,7 +53,10 @@ import (
 // E2E_INGRESS_ADDR is the router address (host:port, or a host or IP that
 // keeps the request port) used for every host under the ingress domain, for
 // test machines that do not resolve the wildcard domain (default: the
-// address of the OAuth server host, else the first node's InternalIP).
+// address of the OAuth server host, else the first node's InternalIP);
+// E2E_OC and E2E_BASH name the oc and bash that run scripts/grant-admin.sh
+// for the admin scenarios (default: oc and bash from PATH; the scenarios
+// skip when either is missing).
 
 const (
 	portalNamespace   = "dra-gpu-portal"
@@ -843,8 +847,10 @@ func TestPortalRefusedSessionSignsOut(t *testing.T) {
 	wantLoginRedirect(t, session, oauth, host, loc.Path, browserPage, "after the sign-out")
 }
 
-// TestPortalAdminThroughRoute binds gaas-admin to gpu-admin for the time of
-// the test and checks that the portal reports gpu-admin as administrator.
+// TestPortalAdminThroughRoute grants gaas-admin to gpu-admin for the time of
+// the test with scripts/grant-admin.sh, as the install does with
+// --admin-user, and checks that the portal reports gpu-admin as
+// administrator.
 func TestPortalAdminThroughRoute(t *testing.T) {
 	password := userPassword(t)
 	host := portalHost(t)
@@ -922,30 +928,111 @@ func chooseProvider(t *testing.T, page *url.URL, body string, oauth oauthServer)
 	return links[candidates[0]]
 }
 
-// bindPortalAdmin binds gaas-admin to gpu-admin for the time of the test and
-// waits until the API server grants gpu-admin the admin marker.
-func bindPortalAdmin(t *testing.T) {
+// The binding scripts/grant-admin.sh manages, and the environment variables
+// that tell the test where bash and oc are (default: from PATH). On Windows
+// set E2E_BASH to Git Bash, because PATH may find the WSL launcher first.
+const (
+	adminBinding = "dra-gpu-portal-admins"
+	ocEnv        = "E2E_OC"
+	bashEnv      = "E2E_BASH"
+)
+
+// grantAdminScript runs scripts/grant-admin.sh with args, through bash with
+// OC set from E2E_OC (default oc), and returns its output. It skips the test
+// when bash or oc is missing.
+func grantAdminScript(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	tool := func(env, def string) string {
+		name := os.Getenv(env)
+		if name == "" {
+			name = def
+		}
+		p, err := exec.LookPath(name)
+		if err != nil {
+			t.Skipf("%s (%s, or set %s) not found: the admin scenarios grant gaas-admin with scripts/grant-admin.sh: %v", def, name, env, err)
+		}
+		return filepath.ToSlash(p)
+	}
+	bash := tool(bashEnv, "bash")
+	oc := tool(ocEnv, "oc")
+	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "grant-admin.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bash, append([]string{filepath.ToSlash(script)}, args...)...)
+	// oc reads KUBECONFIG from the environment, as the test's client does.
+	cmd.Env = append(os.Environ(), "OC="+oc)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// readAdminBinding returns the binding scripts/grant-admin.sh manages, or
+// nil when it does not exist.
+func readAdminBinding(t *testing.T) *rbacv1.ClusterRoleBinding {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	binding := &rbacv1.ClusterRoleBinding{
-		ObjectMeta: metav1.ObjectMeta{
-			GenerateName: "e2e-portal-admin-",
-			Labels:       map[string]string{"dra-gpu-portal/test": "true"},
-		},
-		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: adminRole},
-		Subjects: []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: adminTestUser}},
+	crb := &rbacv1.ClusterRoleBinding{}
+	err := k8sClient.Get(ctx, client.ObjectKey{Name: adminBinding}, crb)
+	if apierrors.IsNotFound(err) {
+		return nil
 	}
-	if err := k8sClient.Create(ctx, binding); err != nil {
-		t.Fatalf("bind %s to %s: %v", adminRole, adminTestUser, err)
+	if err != nil {
+		t.Fatalf("read ClusterRoleBinding %s: %v", adminBinding, err)
 	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := k8sClient.Delete(ctx, binding); err != nil && !apierrors.IsNotFound(err) {
-			t.Errorf("delete ClusterRoleBinding %s: %v", binding.Name, err)
-		}
+	return crb
+}
+
+// holdsAdminUser reports whether the binding names gpu-admin as a user.
+func holdsAdminUser(crb *rbacv1.ClusterRoleBinding) bool {
+	if crb == nil {
+		return false
+	}
+	return slices.ContainsFunc(crb.Subjects, func(s rbacv1.Subject) bool {
+		return s.Kind == rbacv1.UserKind && s.Name == adminTestUser
 	})
+}
+
+// bindPortalAdmin makes gpu-admin a portal administrator for the time of the
+// test the way an installer does, with scripts/grant-admin.sh --user
+// gpu-admin, checks the binding the script wrote and waits until the API
+// server grants gpu-admin the admin marker. The cleanup runs --remove only
+// when the test added gpu-admin: a subject that was in the binding before
+// the test stays.
+func bindPortalAdmin(t *testing.T) {
+	t.Helper()
+	before := holdsAdminUser(readAdminBinding(t))
+	out, err := grantAdminScript(t, "--user", adminTestUser)
+	t.Logf("grant-admin.sh --user %s:\n%s", adminTestUser, out)
+	if err != nil {
+		t.Fatalf("grant-admin.sh --user %s: %v", adminTestUser, err)
+	}
+	if before {
+		t.Logf("%s was already a subject of %s: the cleanup keeps it", adminTestUser, adminBinding)
+	} else {
+		t.Cleanup(func() {
+			out, err := grantAdminScript(t, "--remove", "--user", adminTestUser)
+			t.Logf("grant-admin.sh --remove --user %s:\n%s", adminTestUser, out)
+			if err != nil {
+				t.Errorf("grant-admin.sh --remove --user %s: %v", adminTestUser, err)
+			}
+		})
+	}
+
+	crb := readAdminBinding(t)
+	switch {
+	case crb == nil:
+		t.Fatalf("grant-admin.sh left no ClusterRoleBinding %s", adminBinding)
+	case crb.RoleRef.Kind != "ClusterRole" || crb.RoleRef.Name != adminRole:
+		t.Fatalf("ClusterRoleBinding %s refers to %s %s, want ClusterRole %s", adminBinding, crb.RoleRef.Kind, crb.RoleRef.Name, adminRole)
+	case !holdsAdminUser(crb):
+		t.Fatalf("ClusterRoleBinding %s subjects %v do not name user %s", adminBinding, crb.Subjects, adminTestUser)
+	case crb.Labels["app.kubernetes.io/part-of"] != "dra-gpu-portal":
+		t.Errorf("ClusterRoleBinding %s labels %v, want app.kubernetes.io/part-of=dra-gpu-portal", adminBinding, crb.Labels)
+	}
+
 	poll(t, time.Minute, adminTestUser+" holds the admin marker", func(ctx context.Context) (bool, string) {
 		sar := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
 			User:   adminTestUser,

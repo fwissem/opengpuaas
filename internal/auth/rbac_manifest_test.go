@@ -211,3 +211,67 @@ func TestNoShippedRoleWritesDeviceClasses(t *testing.T) {
 		}
 	}
 }
+
+// TestAdminBindingScripts checks that the scripts that grant the portal
+// administrator role agree with the manifests: grant-admin.sh binds
+// gaas-admin through the ClusterRoleBinding dra-gpu-portal-admins, which no
+// manifest ships (a fresh install has no administrator until one is given,
+// and re-applying the overlay never resets the subjects), install.sh calls
+// grant-admin.sh, and uninstall.sh deletes the binding by name, since it is
+// not in the rendered overlay.
+func TestAdminBindingScripts(t *testing.T) {
+	const binding = "dra-gpu-portal-admins"
+	scriptsDir := filepath.Join("..", "..", "scripts")
+	read := func(name string) string {
+		data, err := os.ReadFile(filepath.Join(scriptsDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	grant := read("grant-admin.sh")
+	for _, want := range []string{"\nbinding=" + binding + "\n", "\nrole=" + adminRoleName + "\n"} {
+		if !strings.Contains(grant, want) {
+			t.Errorf("grant-admin.sh does not set %q", strings.TrimSpace(want))
+		}
+	}
+	if !strings.Contains(read("install.sh"), `"$grant_admin"`) {
+		t.Error("install.sh does not run grant-admin.sh")
+	}
+	if !strings.Contains(read("uninstall.sh"), "oc delete clusterrolebinding "+binding+" --ignore-not-found") {
+		t.Errorf("uninstall.sh does not delete the ClusterRoleBinding %s", binding)
+	}
+	if !slices.ContainsFunc(loadRoles(t), func(r shippedRole) bool { return r.kind == "ClusterRole" && r.name == adminRoleName }) {
+		t.Errorf("no ClusterRole %s is shipped", adminRoleName)
+	}
+
+	err := filepath.WalkDir(deployDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if ext := filepath.Ext(path); ext != ".yaml" && ext != ".yml" {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for _, doc := range bytes.Split(data, []byte("\n---")) {
+			var b rbacv1.ClusterRoleBinding // a RoleBinding has the same fields
+			if err := yaml.Unmarshal(doc, &b); err != nil {
+				t.Errorf("%s: %v", path, err)
+				continue
+			}
+			if b.Kind != "ClusterRoleBinding" && b.Kind != "RoleBinding" {
+				continue
+			}
+			if b.Name == binding || b.RoleRef.Name == adminRoleName {
+				t.Errorf("%s ships %s %s to %s: the administrators are given at install, not shipped", path, b.Kind, b.Name, b.RoleRef.Name)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

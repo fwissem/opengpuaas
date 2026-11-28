@@ -1,6 +1,6 @@
 # Install guide
 
-This guide takes a cluster administrator from an empty cluster to a working DRA GPU Portal: prerequisites, the private overlay, preflight checks, install, granting the administrator role, opting namespaces in, creating GPU quotas, verifying, upgrading and uninstalling. It is written for a reader who knows OpenShift but not this project. Only `oc` is needed on the install machine.
+This guide takes a cluster administrator from an empty cluster to a working DRA GPU Portal: prerequisites, the private overlay, preflight checks, install, granting the portal administrator role, opting namespaces in, creating GPU quotas, verifying, upgrading and uninstalling. It is written for a reader who knows OpenShift but not this project. Only `oc` is needed on the install machine.
 
 ## Prerequisites
 
@@ -52,40 +52,69 @@ The example overlay holds placeholder digests (all zeros) and the placeholder re
 scripts/preflight.sh <overlay dir>
 ```
 
-Read-only. It prints one `PASS`, `WARN` or `FAIL` line per check and exits non-zero if any check fails. It runs only `oc get`, `oc api-resources`, `oc auth can-i`, `oc whoami` and `oc kustomize`. The checks: `oc` present and logged in; OpenShift 4.21 or later; the DRA API served; a DRA driver present (a DeviceClass and a ResourceSlice; a warning only); the overlay builds; every image is a digest reference, not under `example.invalid` and not the all-zero placeholder; the installer's permissions; the namespace holds no conflicting install; user workload monitoring (a warning only). It does not test whether the cluster can pull the images.
+Read-only. It prints one `PASS`, `WARN` or `FAIL` line per check and exits non-zero if any check fails. It runs only `oc get`, `oc api-resources`, `oc auth can-i`, `oc whoami` and `oc kustomize`. The checks: `oc` present and logged in; OpenShift 4.21 or later; the DRA API served; a DRA driver present (a DeviceClass and a ResourceSlice; a warning only); the overlay builds; every image is a digest reference, not under `example.invalid` and not the all-zero placeholder; the installer's permissions; the namespace holds no conflicting install; a portal administrator (a ClusterRoleBinding to `gaas-admin` with a subject; a warning only, and always on a first install, since the role does not exist yet); user workload monitoring (a warning only). It does not test whether the cluster can pull the images.
 
 ## Install
 
 ```sh
-scripts/install.sh [--print] <overlay dir> [route host]
+scripts/install.sh [--print] [--admin-user NAME]... [--admin-group NAME]... <overlay dir> [route host]
 ```
 
 Run it as a cluster administrator. It is idempotent: running it again repairs what is missing and never resets a secret. `--print` prints the plain `oc` commands of each step and changes nothing (the overlay is still rendered locally). The optional `route host` is used for the OAuth redirect instead of waiting for the Route's host.
 
+**Give at least one portal administrator.** The overlay ships the `gaas-admin` role but binds it to nobody, so a fresh install has no administrator and nobody can use the Admin view. `--admin-user NAME` and `--admin-group NAME` (each repeatable) make those OpenShift users, or the members of those groups, portal administrators:
+
+```sh
+scripts/install.sh --admin-user jane --admin-group gpu-operators ../my-overlay
+```
+
+Without either flag the install still completes, and at the end, if no ClusterRoleBinding grants `gaas-admin` to anyone, it prints:
+
+```text
+WARNING  No portal administrator: nobody can use the Admin view.
+WARNING  Run scripts/grant-admin.sh --user <name> (or --group <name>).
+```
+
+Names are checked before anything changes; see "Portal administrators" below for what is refused.
+
 The steps, which you can also run by hand:
 
-1. `oc apply -k <overlay>`: the namespace `dra-gpu-portal` (restricted Pod Security), the CRD, RBAC, admission policies and bindings (among them `portal-quota-protection`, which fences the portal's quota writes), network policies, the controller, the portal and the proxy. Nothing else is created by hand: the Admin view needs no further object, flag or role.
-2. Create the two Secrets in the namespace, if missing. Neither is in any repository:
+1. `oc apply -k <overlay>`: the namespace `dra-gpu-portal` (restricted Pod Security), the CRD, RBAC, admission policies and bindings (among them `portal-quota-protection`, which fences the portal's quota writes), network policies, the controller, the portal and the proxy. Nothing else is created by hand: the Admin view needs no further object or flag, only an administrator (step 2).
+2. Run `scripts/grant-admin.sh` with the users and groups of `--admin-user` and `--admin-group`, if any: they become subjects of the ClusterRoleBinding `dra-gpu-portal-admins` to `gaas-admin` (see "Portal administrators"). Without them this step grants nothing.
+3. Create the two Secrets in the namespace, if missing. Neither is in any repository:
    - `dra-gpu-portal-portal-session`, key `session_secret`: 24 random bytes, base64. It is the proxy's cookie key.
    - `dra-gpu-portal-portal-oauth-client`, key `client_secret`: 32 random bytes, base64 with `/+=` removed.
-3. Patch the cluster-scoped `OAuthClient` named `dra-gpu-portal` with the same client secret and the redirect URI `https://<route host>/oauth/callback`. The client is restricted to the scopes `user:info` and `user:check-access`, and its tokens live 8 hours at most. The base ships it without secret and redirect URI so that re-applying never resets them.
-4. Tell the portal its public URL: write `https://<route host>` into the ConfigMap `dra-gpu-portal-portal-config` (key `publicURL`) and restart the portal. The portal accepts a write only from this origin; without it every write is refused with a banner saying so. **Whenever the Route host changes, run the install again or repeat this step**: the portal keeps trusting the old host until then, and a freed host name could be claimed by another route.
-5. Wait for the service CA to issue the two serving certificate Secrets (`dra-gpu-portal-proxy-tls`, `dra-gpu-portal-portal-tls`).
-6. Wait for the Deployments `dra-gpu-portal-controller`, `dra-gpu-portal-portal` and `dra-gpu-portal-proxy` (180 seconds each). On failure it prints the pods and the last log lines, hiding lines that mention a secret or a token.
-7. Print the portal URL and the next steps.
+4. Patch the cluster-scoped `OAuthClient` named `dra-gpu-portal` with the same client secret and the redirect URI `https://<route host>/oauth/callback`. The client is restricted to the scopes `user:info` and `user:check-access`, and its tokens live 8 hours at most. The base ships it without secret and redirect URI so that re-applying never resets them.
+5. Tell the portal its public URL: write `https://<route host>` into the ConfigMap `dra-gpu-portal-portal-config` (key `publicURL`) and restart the portal. The portal accepts a write only from this origin; without it every write is refused with a banner saying so. **Whenever the Route host changes, run the install again or repeat this step**: the portal keeps trusting the old host until then, and a freed host name could be claimed by another route.
+6. Wait for the service CA to issue the two serving certificate Secrets (`dra-gpu-portal-proxy-tls`, `dra-gpu-portal-portal-tls`).
+7. Wait for the Deployments `dra-gpu-portal-controller`, `dra-gpu-portal-portal` and `dra-gpu-portal-proxy` (180 seconds each). On failure it prints the pods and the last log lines, hiding lines that mention a secret or a token.
+8. Print the portal URL, the next steps and the ClusterRoleBindings that grant `gaas-admin`, or the WARNING above when none has a subject.
 
 Secrets pass through pipes or a private file (mode 0600, removed on exit); they never appear on a command line or in output. Run `scripts/install.sh --print <overlay>` to see the exact commands.
 
-## After install
+## Portal administrators
 
-Grant the administrator role (`gaas-admin`) to people or groups. None is bound by default:
+Portal administrators are the holders of the ClusterRole `gaas-admin`. The install binds it only to the users and groups given with `--admin-user` and `--admin-group`. Add or remove administrators at any time, as a cluster administrator, with:
 
 ```sh
-oc adm policy add-cluster-role-to-user gaas-admin <user>
-oc adm policy add-cluster-role-to-group gaas-admin <group>
+scripts/grant-admin.sh [--print] [--remove] [--user NAME]... [--group NAME]...
 ```
 
+```sh
+scripts/grant-admin.sh --user jane --group gpu-operators   # add
+scripts/grant-admin.sh --remove --user jane                # remove
+scripts/grant-admin.sh --print --user jane                 # show the commands, change nothing
+```
+
+The script keeps all administrators in one ClusterRoleBinding, `dra-gpu-portal-admins`, labelled `app.kubernetes.io/part-of: dra-gpu-portal`. It adds the given subjects and keeps those already there; adding a subject twice or removing one that is absent changes nothing. It uses `oc adm policy add-cluster-role-to-user` (or `-to-group`, `remove-cluster-role-from-user`, `remove-cluster-role-from-group`) with `--rolebinding-name=dra-gpu-portal-admins`, which reads the binding and writes it back conditioned on its version, so a concurrent change makes the script fail instead of losing a subject; when the last subject is removed, `oc` deletes the binding (a binding left without subjects would grant nothing either). It refuses a binding of that name to another role. It prints what it did, the subjects left, and any other ClusterRoleBinding to `gaas-admin` (made by hand, for example with `oc adm policy add-cluster-role-to-user gaas-admin <user>`, which creates one named `gaas-admin`); it never changes those, so removing a user here does not withdraw a grant made elsewhere. It takes `oc` from `$OC` or `PATH` and exits non-zero on any failure.
+
+It refuses any user or group name starting with `system:`, and names `system:authenticated`, `system:authenticated:oauth` and `system:serviceaccounts` explicitly in its message: those would grant the role to service accounts or to every logged-in user, not to people. It also refuses names holding spaces, control characters, `/` or `%`, or starting with `-`.
+
+To see who is an administrator: `oc get clusterrolebindings -o wide | grep gaas-admin`. A user given the role sees `admin` true in `/api/v1/me` (see "Verify").
+
 `gaas-admin` gives write access to `GPUAssignment` objects in every namespace and the marker permission (verb `administer` on `gpuassignments/admin`) that the portal checks, on every request, to show the Admin pages (`/admin`, `/admin/quotas`, `/admin/fragmentation`, `/admin/pools`; anyone else gets "not found"). Holders need not be cluster administrators. The role grants no right on quotas or events: the portal writes those with its own ServiceAccount, on the strength of the marker, within the fence described in the admin guide.
+
+## After install
 
 Opt a namespace in. Only labelled namespaces are considered:
 
@@ -120,7 +149,7 @@ oc annotate namespace my-namespace gaas.dra-gpu-portal.io/max-duration=48h
 
 1. `oc -n dra-gpu-portal get pods` shows the controller, portal and proxy pods ready.
 2. Open the portal URL (`oc -n dra-gpu-portal get route dra-gpu-portal -o jsonpath='{.spec.host}'`) and log in with an OpenShift account. The Inventory page lists the pools and cards.
-3. After logging in, open `/api/v1/me` on the same host. It returns your user name, your groups and `admin` as true or false. As a `gaas-admin` holder, open `/admin/quotas`: it must not show the red "Quota writes are disabled" banner. If it does, the quota-fence check failed; the banner and the portal log (`oc -n dra-gpu-portal logs deployment/dra-gpu-portal-portal`) give the reason, usually a missing `portal-quota-protection` policy or a portal identity that does not match its first variable.
+3. After logging in, open `/api/v1/me` on the same host. It returns your user name, your groups and `admin` as true or false; log in as a user given with `--admin-user` (or a member of an `--admin-group`) and it must say `admin` true. As a `gaas-admin` holder, open `/admin/quotas`: it must not show the red "Quota writes are disabled" banner. If it does, the quota-fence check failed; the banner and the portal log (`oc -n dra-gpu-portal logs deployment/dra-gpu-portal-portal`) give the reason, usually a missing `portal-quota-protection` policy or a portal identity that does not match its first variable.
 4. Create an assignment from the portal or with `oc` (see the user guide). `oc get gpuassignments.gaas.dra-gpu-portal.io -A` (short name `gpua`) shows the phase; `Reserved` means a device is allocated.
 5. `oc -n dra-gpu-portal logs deployment/dra-gpu-portal-controller` shows one JSON line per placement decision.
 
@@ -144,9 +173,9 @@ The two Services are `dra-gpu-portal` (Secret `dra-gpu-portal-proxy-tls`) and `d
 scripts/uninstall.sh [--yes] [--force] <overlay dir>
 ```
 
-It removes only the objects named in the rendered overlay. It stops while any `GPUAssignment` exists, because deleting the CRD would delete them before the controller releases their claims. List them with `oc get gpuassignments.gaas.dra-gpu-portal.io -A`, delete them and let the controller release them, or pass `--force` to continue anyway. Without `--yes` it asks you to type the namespace name.
+It removes only the objects named in the rendered overlay, and the ClusterRoleBinding `dra-gpu-portal-admins` that the install and `scripts/grant-admin.sh` manage (it is not in the overlay). It lists any other ClusterRoleBinding to `gaas-admin` and leaves it: a later install would recreate the role and so grant it again to their subjects, so delete those by hand if that is not wanted. It stops while any `GPUAssignment` exists, because deleting the CRD would delete them before the controller releases their claims. List them with `oc get gpuassignments.gaas.dra-gpu-portal.io -A`, delete them and let the controller release them, or pass `--force` to continue anyway. Without `--yes` it asks you to type the namespace name.
 
-The order matters for the controller's identity. The policy bindings and ClusterRoleBindings go first, then the namespace (with everything in it, the two Secrets included), then the remaining cluster-scoped objects (policies, OAuthClient, ClusterRoles, CRD). Nobody can then recreate the namespace and ServiceAccount and inherit the controller's rights and exemptions. Claims left behind are deleted by an administrator, since users cannot delete them while the policies exist.
+The order matters for the controller's identity. The policy bindings and ClusterRoleBindings (`dra-gpu-portal-admins` included) go first, then the namespace (with everything in it, the two Secrets included), then the remaining cluster-scoped objects (policies, OAuthClient, ClusterRoles, CRD). Nobody can then recreate the namespace and ServiceAccount and inherit the controller's rights and exemptions. Claims left behind are deleted by an administrator, since users cannot delete them while the policies exist.
 
 ## Known limitations
 
