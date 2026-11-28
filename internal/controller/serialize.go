@@ -200,7 +200,9 @@ func buildQueueView(self *v1alpha1.GPUAssignment, pool string, assignments []v1a
 	v := queueView{Since: map[types.UID]time.Time{}}
 	inFlight := func(a *v1alpha1.GPUAssignment, since time.Time) {
 		v.Since[a.UID] = since
-		if lim.expired(since) {
+		// A move never times out here: it is decided within its own cap
+		// (applyMove), so the pool is held until Moving is false.
+		if lim.expired(since) && !isMoving(a) {
 			v.TimedOut = append(v.TimedOut, a)
 			return
 		}

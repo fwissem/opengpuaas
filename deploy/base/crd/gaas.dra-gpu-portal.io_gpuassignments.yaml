@@ -222,7 +222,8 @@ spec:
                   ResourcePool is the driver's resource pool that holds the allocated
                   device, usually the node. Device names are unique only within a
                   resource pool, so a node-local driver reuses them on every node.
-                  Empty on assignments reserved before the field existed.
+                  On assignments reserved before the field existed it fills in on their
+                  next reconcile while reserved, which sets it every time.
                 type: string
             type: object
         required:

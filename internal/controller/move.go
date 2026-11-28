@@ -318,9 +318,11 @@ func (m *moveState) prune(live map[types.UID]bool) {
 	}
 }
 
-// failedMove is a move reported failed: where the reservation was.
+// failedMove is a move reported failed: where the reservation was, where
+// it was going, and when the verdict was given.
 type failedMove struct {
-	fromCard, fromDevice string
+	fromCard, fromPool, fromDevice, toCard string
+	at                                     time.Time
 }
 
 func (m *moveState) recordFailed(uid types.UID, f failedMove) {
@@ -336,13 +338,6 @@ func (m *moveState) takeFailed(uid types.UID) (failedMove, bool) {
 	f, ok := m.failed[uid]
 	delete(m.failed, uid)
 	return f, ok
-}
-
-func (m *moveState) hasFailed(uid types.UID) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	_, ok := m.failed[uid]
-	return ok
 }
 
 // setHooks installs the suite's hooks (nil removes one).
@@ -373,9 +368,9 @@ type movingEntry struct {
 	uid types.UID
 	at  time.Time
 	// oldClaim is the UID of the claim the move releases.
-	oldClaim         types.UID
-	fromCard, toCard string
-	fromDevice       string
+	oldClaim             types.UID
+	fromCard, toCard     string
+	fromPool, fromDevice string
 	// oldPod is the UID of the allocation pod that existed, or still
 	// lingered, when the move started: a verdict about it says nothing of
 	// the new claim.
@@ -460,7 +455,9 @@ type moveCandidate struct {
 	// FromCard and ToCard are the cards' attribute values (the card names
 	// status.card shows), else their inventory IDs.
 	FromCard, ToCard string
-	FromDevice       string
+	// FromPool and FromDevice are the source device and its driver's
+	// resource pool.
+	FromPool, FromDevice string
 	// ToDevice is the device the evaluation assumed on ToCard; the
 	// scheduler may take another free one of the size.
 	ToDevice string
@@ -616,7 +613,7 @@ func evaluateMove(ctx context.Context, in moveInput, before *inventory.Pool, ga 
 	c := &moveCandidate{
 		Assignment: ga, Claim: claim,
 		FromCard: cardName(src), ToCard: cardName(&choice.Card),
-		FromDevice: res.Device, ToDevice: dev.Name,
+		FromPool: res.Pool, FromDevice: res.Device, ToDevice: dev.Name,
 		PartlyBefore: pb, PartlyAfter: pa,
 	}
 	if srcAfter != nil {
@@ -840,15 +837,11 @@ func addMoving(v *queueView, q *poolQueue, assignments []v1alpha1.GPUAssignment,
 		if !ok || e.uid != a.UID || a.UID == self || shown[a.UID] || !a.DeletionTimestamp.IsZero() {
 			continue
 		}
+		// Held until the move is decided (applyMove's cap), never timed out.
 		v.Since[a.UID] = e.at
-		if lim.expired(e.at) {
-			v.TimedOut = append(v.TimedOut, a)
-		} else {
-			v.InFlight = append(v.InFlight, a)
-		}
+		v.InFlight = append(v.InFlight, a)
 	}
 	slices.SortFunc(v.InFlight, queueCompare)
-	slices.SortFunc(v.TimedOut, queueCompare)
 }
 
 // forgetMovesOf drops the moves of assignments that are gone. q.mu is held.
@@ -982,7 +975,7 @@ func (r *GPUAssignmentReconciler) startMove(ctx context.Context, ga *v1alpha1.GP
 		return abandon(fmt.Sprintf("the assignment changed: %v", err))
 	}
 	key := client.ObjectKeyFromObject(&fresh)
-	entry := movingEntry{uid: fresh.UID, at: now, oldClaim: claim.UID, fromCard: cand.FromCard, toCard: cand.ToCard, fromDevice: cand.FromDevice}
+	entry := movingEntry{uid: fresh.UID, at: now, oldClaim: claim.UID, fromCard: cand.FromCard, toCard: cand.ToCard, fromPool: cand.FromPool, fromDevice: cand.FromDevice}
 	var oldPod corev1.Pod
 	if err := r.apiReader.Get(ctx, client.ObjectKey{Namespace: fresh.Namespace, Name: AllocationPodName(fresh.Name)}, &oldPod); err == nil {
 		entry.oldPod = oldPod.UID
@@ -1217,8 +1210,10 @@ func (r *GPUAssignmentReconciler) continueMove(ctx context.Context, ga *v1alpha1
 // moveObservation is what one reconcile saw of the claim it reserved.
 type moveObservation struct {
 	claimUID types.UID
-	// pod is the allocation pod allocate looked at, if any.
-	pod *podObservation
+	// pod and allocClaim are the allocation pod and the claim allocate
+	// looked at, if any.
+	pod        *podObservation
+	allocClaim *claimObservation
 }
 
 // podObservation is what the outcome of a move needs of an allocation pod.
@@ -1228,29 +1223,66 @@ type podObservation struct {
 	terminating bool
 }
 
-// moveFailureStable reports whether the normal path's verdict (the Reserved
-// reason of a Pending assignment) is a failure of the move, rather than a
-// moment of it. Unschedulable is stable only when it is about an allocation
-// pod of the new claim: created since the move started (to the second, as
-// creation times are), not the pod that existed when the move started, and
-// not terminating; unschedulable() has already applied the unschedulable
-// window. A refused pod, no capacity and the quota may follow from the old
-// claim not being gone yet everywhere: they are stable once moveQuotaGrace
-// has passed since the start. Any other reason (the namespace, its pool
-// access, a name conflict) is stable at once.
-func moveFailureStable(reason string, pod *podObservation, oldPod types.UID, start, now time.Time) bool {
-	switch reason {
+// claimObservation is the claim allocate looked at.
+type claimObservation struct {
+	uid     types.UID
+	created time.Time
+}
+
+// moveVerdict is what decides whether the normal path's verdict on a moving
+// assignment (the Reserved reason of a Pending assignment) ends the move.
+type moveVerdict struct {
+	Reason string
+	// Pod and Claim are the allocation pod and the claim allocate looked at.
+	Pod   *podObservation
+	Claim *claimObservation
+	// OldClaim and OldPod are the claim the move released and the
+	// allocation pod that existed when it started (empty after a restart).
+	OldClaim, OldPod types.UID
+	// Elapsed is the time since the move started (the Moving condition's
+	// transition, both on the controller's clock), Cap the decision cap.
+	Elapsed, Cap time.Duration
+}
+
+// podOwned reports whether the allocation pod is the new claim's, on the
+// API server's clock only: created not before the claim (both creation
+// times), the claim not the released one, the pod not the one that existed
+// when the move started (a same-second creation) and not terminating.
+func (v moveVerdict) podOwned() bool {
+	p, c := v.Pod, v.Claim
+	return p != nil && c != nil && !p.terminating && c.uid != v.OldClaim && (v.OldPod == "" || p.uid != v.OldPod) &&
+		!p.created.Before(c.created)
+}
+
+// stable reports whether the verdict is a failure of the move rather than a
+// moment of it. Past the cap every verdict is (a move that has not got its
+// reservation back by then has failed, with or without a new pod). Before
+// it: Unschedulable only about a pod of the new claim (podOwned;
+// unschedulable() has applied the unschedulable window), a refused pod, no
+// capacity and the quota (which may follow from the old claim not being gone
+// everywhere yet) once moveQuotaGrace has passed, the waiting reasons never,
+// any other reason (the namespace, its pool access, a name conflict) at
+// once.
+func (v moveVerdict) stable() bool {
+	if v.Elapsed >= v.Cap {
+		return true
+	}
+	switch v.Reason {
+	case v1alpha1.ReasonWaitingForAllocation, v1alpha1.ReasonQueued:
+		return false
 	case v1alpha1.ReasonUnschedulable:
-		return pod != nil && !pod.terminating && pod.uid != oldPod && !pod.created.Before(start.Truncate(time.Second))
+		return v.podOwned()
 	case v1alpha1.ReasonPodRejected, v1alpha1.ReasonNoCapacity, v1alpha1.ReasonQuotaExceeded:
-		return now.Sub(start) >= moveQuotaGrace
+		return v.Elapsed >= moveQuotaGrace
 	}
 	return true
 }
 
-// transientMoveReasons are the Reserved reasons of the normal path while a
-// moving claim is being made again: the phase stays Reserved.
-var transientMoveReasons = []string{v1alpha1.ReasonWaitingForAllocation, v1alpha1.ReasonQueued}
+// moveDecisionCap is when a move must be decided: the unschedulable window
+// or the grace, whichever is longer.
+func (r *GPUAssignmentReconciler) moveDecisionCap() time.Duration {
+	return max(r.cfg.UnschedulableAfter, moveQuotaGrace)
+}
 
 // applyMove adjusts the status of an assignment that was moving when the
 // reconcile started (orig): while its claim is made again it keeps the
@@ -1272,36 +1304,36 @@ func (r *GPUAssignmentReconciler) applyMove(ctx context.Context, orig, ga *v1alp
 	log := logf.FromContext(ctx).WithValues("assignment", ga.Name, "namespace", ga.Namespace, "pool", pool)
 	cond := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
 	e, known := r.movingEntryOf(ga)
-	fromCard, fromDevice := orig.Status.Card, orig.Status.Device
+	fromCard, fromPool, fromDevice := orig.Status.Card, orig.Status.ResourcePool, orig.Status.Device
 	if known {
-		fromCard, fromDevice = e.fromCard, e.fromDevice
+		fromCard, fromPool, fromDevice = e.fromCard, e.fromPool, e.fromDevice
 	}
 	sameClaim := known && obs != nil && obs.claimUID == e.oldClaim
-	start := movingSince(orig)
-	var oldPod types.UID
-	if known {
-		start, oldPod = e.at, e.oldPod
+	v := moveVerdict{Elapsed: time.Since(movingSince(orig)), Cap: r.moveDecisionCap()}
+	if cond != nil {
+		v.Reason = cond.Reason
 	}
-	var pod *podObservation
+	if known {
+		v.OldClaim, v.OldPod = e.oldClaim, e.oldPod
+	}
 	if obs != nil {
-		pod = obs.pod
+		v.Pod, v.Claim = obs.pod, obs.allocClaim
 	}
 	transient := func() bool {
-		if cond == nil || ga.Status.Phase != v1alpha1.PhasePending {
-			return false
-		}
-		return slices.Contains(transientMoveReasons, cond.Reason) || !moveFailureStable(cond.Reason, pod, oldPod, start, time.Now())
+		return cond != nil && ga.Status.Phase == v1alpha1.PhasePending && !v.stable()
 	}
+	staleOld := cond != nil && cond.Status == metav1.ConditionTrue && known && e.released && sameClaim
 	switch {
-	case cond != nil && cond.Status == metav1.ConditionTrue && known && e.released && sameClaim:
+	case staleOld && v.Elapsed < v.Cap:
 		// The old claim, seen before its release (continueMove normally
 		// catches it): nothing is concluded from it; the pool stays held.
 		r.keepMoving(orig, ga)
 		return shortRequeue
-	case cond != nil && cond.Status == metav1.ConditionTrue:
+	case cond != nil && cond.Status == metav1.ConditionTrue && !staleOld:
 		// A new claim is a move; on the old one (allocated again, or after
 		// a restart) the device it holds decides.
-		moved := ga.Status.Card != fromCard || ga.Status.Device != fromDevice
+		moved := ga.Status.Card != fromCard || ga.Status.Device != fromDevice ||
+			(fromPool != "" && ga.Status.ResourcePool != fromPool)
 		if known && obs != nil && obs.claimUID != "" && !sameClaim {
 			moved = true
 		}
@@ -1334,22 +1366,31 @@ func (r *GPUAssignmentReconciler) applyMove(ctx context.Context, orig, ga *v1alp
 		r.count(func() { countMove(pool, moveFailed) })
 		log.Info("reservation move failed", "from", fromCard, "fromDevice", fromDevice, "reason", why)
 		r.forgetMoving(ga)
-		r.moves.recordFailed(ga.UID, failedMove{fromCard: fromCard, fromDevice: fromDevice})
+		toCard := ""
+		if known {
+			toCard = e.toCard
+		}
+		r.moves.recordFailed(ga.UID, failedMove{fromCard: fromCard, fromPool: fromPool, fromDevice: fromDevice, toCard: toCard, at: time.Now()})
 	}
 	return 0
 }
 
 // correctFailedMove corrects a move reported failed once the assignment is
-// reserved again on another device than the one it was moved off: the
-// Moving condition becomes ReservationMoved and the move is counted as
-// moved. The failed count is not reduced; the correction is logged.
+// reserved again on the card the move was going to, on another device than
+// the one it was moved off, within the correction window of the verdict:
+// the Moving condition becomes ReservationMoved and the move is counted as
+// moved. The failed count is not reduced; the correction is logged. Any
+// other later reservation drops the record without counting.
 func (r *GPUAssignmentReconciler) correctFailedMove(ctx context.Context, ga *v1alpha1.GPUAssignment) {
-	if !r.moves.hasFailed(ga.UID) || !meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionReserved) {
+	if !meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionReserved) {
 		return
 	}
-	f, _ := r.moves.takeFailed(ga.UID)
+	f, ok := r.moves.takeFailed(ga.UID)
+	if !ok {
+		return
+	}
 	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionMoving)
-	if c == nil || c.Reason != v1alpha1.ReasonMoveFailed || ga.Status.Device == f.fromDevice {
+	if c == nil || c.Reason != v1alpha1.ReasonMoveFailed || !failedMoveCorrected(f, ga, time.Now(), r.moveCorrectionWindow()) {
 		return
 	}
 	pool := ga.Spec.Pool
@@ -1363,12 +1404,28 @@ func (r *GPUAssignmentReconciler) correctFailedMove(ctx context.Context, ga *v1a
 		"from", f.fromCard, "fromDevice", f.fromDevice, "to", ga.Status.Card, "toDevice", ga.Status.Device)
 }
 
+// failedMoveCorrected reports whether the reservation proves that a move
+// reported failed did happen: on the target card, on another (resource
+// pool, device) than the source, within window of the verdict.
+func failedMoveCorrected(f failedMove, ga *v1alpha1.GPUAssignment, now time.Time, window time.Duration) bool {
+	st := &ga.Status
+	return f.toCard != "" && st.Card == f.toCard && (st.ResourcePool != f.fromPool || st.Device != f.fromDevice) &&
+		now.Sub(f.at) <= window
+}
+
+// moveCorrectionWindow is how long after a MoveFailed verdict a reservation
+// on the target card corrects it: the serialize timeout, or the decision
+// cap when that is longer.
+func (r *GPUAssignmentReconciler) moveCorrectionWindow() time.Duration {
+	return max(r.queues.timeout(), r.moveDecisionCap())
+}
+
 // keepMoving restores what a moving assignment shows while its claim is
 // made again: the phase, device and Reserved condition it had.
 func (r *GPUAssignmentReconciler) keepMoving(orig, ga *v1alpha1.GPUAssignment) {
 	st := &ga.Status
 	st.Phase = orig.Status.Phase
-	st.Device, st.Model, st.Card = orig.Status.Device, orig.Status.Model, orig.Status.Card
+	st.Device, st.ResourcePool, st.Model, st.Card = orig.Status.Device, orig.Status.ResourcePool, orig.Status.Model, orig.Status.Card
 	st.Consumers = orig.Status.Consumers
 	if prev := meta.FindStatusCondition(orig.Status.Conditions, v1alpha1.ConditionReserved); prev != nil {
 		meta.SetStatusCondition(&st.Conditions, *prev)

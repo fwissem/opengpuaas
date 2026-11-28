@@ -1258,6 +1258,7 @@ func (r *GPUAssignmentReconciler) allocate(ctx context.Context, ga *v1alpha1.GPU
 	}
 	if r.obs != nil {
 		r.obs.pod = &podObservation{uid: pod.UID, created: pod.CreationTimestamp.Time, terminating: !pod.DeletionTimestamp.IsZero()}
+		r.obs.allocClaim = &claimObservation{uid: claim.UID, created: claim.CreationTimestamp.Time}
 	}
 
 	msg, recheck := unschedulable(&pod, now, r.cfg.UnschedulableAfter)

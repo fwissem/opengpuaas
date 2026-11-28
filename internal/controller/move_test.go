@@ -571,39 +571,76 @@ func TestMoveMetricRegistered(t *testing.T) {
 	}
 }
 
-// TestMoveFailureStable: a verdict about the allocation pod that existed
-// when the move started, or about a terminating pod, is not a failure of the
-// move; one about a pod of the new claim is. Capacity, quota and refused
-// pods get the grace; other reasons are stable at once.
-func TestMoveFailureStable(t *testing.T) {
-	start := moveNow
-	fresh := &podObservation{uid: "new", created: start.Add(time.Second)}
-	sameSecond := &podObservation{uid: "new", created: start.Truncate(time.Second)}
-	older := &podObservation{uid: "old-but-unknown", created: start.Add(-time.Minute)}
-	terminating := &podObservation{uid: "new", created: start.Add(time.Second), terminating: true}
-	theOldPod := &podObservation{uid: "old", created: start.Add(time.Second)}
+// TestMoveVerdict: whether the normal path's verdict ends a move. A pod
+// belongs to the new claim on the API server's clock only (its creation
+// against the claim's), whatever the controller's clock says; past the cap
+// every verdict is final, with or without a pod.
+func TestMoveVerdict(t *testing.T) {
+	server := moveNow
+	claim := &claimObservation{uid: "new-claim", created: server}
+	owned := &podObservation{uid: "new-pod", created: server}
+	older := &podObservation{uid: "other", created: server.Add(-time.Minute)}
+	terminating := &podObservation{uid: "new-pod", created: server, terminating: true}
+	startPod := &podObservation{uid: "old-pod", created: server}
+	const capd = 2 * time.Minute
 	for _, tc := range []struct {
-		name   string
-		reason string
-		pod    *podObservation
-		now    time.Time
-		want   bool
+		name    string
+		reason  string
+		pod     *podObservation
+		claim   *claimObservation
+		elapsed time.Duration
+		want    bool
 	}{
-		{"pod of the new claim", v1alpha1.ReasonUnschedulable, fresh, start.Add(time.Second), true},
-		{"created in the second the move started", v1alpha1.ReasonUnschedulable, sameSecond, start, true},
-		{"pod older than the move", v1alpha1.ReasonUnschedulable, older, start.Add(time.Second), false},
-		{"terminating pod", v1alpha1.ReasonUnschedulable, terminating, start.Add(time.Second), false},
-		{"the pod that existed at the start", v1alpha1.ReasonUnschedulable, theOldPod, start.Add(time.Second), false},
-		{"no pod seen", v1alpha1.ReasonUnschedulable, nil, start.Add(time.Hour), false},
-		{"no capacity within the grace", v1alpha1.ReasonNoCapacity, nil, start.Add(time.Second), false},
-		{"no capacity after the grace", v1alpha1.ReasonNoCapacity, nil, start.Add(moveQuotaGrace), true},
-		{"quota within the grace", v1alpha1.ReasonQuotaExceeded, nil, start.Add(time.Second), false},
-		{"pod refused within the grace", v1alpha1.ReasonPodRejected, nil, start.Add(time.Second), false},
-		{"pod refused after the grace", v1alpha1.ReasonPodRejected, nil, start.Add(moveQuotaGrace), true},
-		{"no pool access", v1alpha1.ReasonNoPoolAccess, nil, start, true},
+		// The controller's clock 2s ahead of the server's: only the
+		// creation times count, so the pod is still the new claim's.
+		{"controller clock 2s ahead, pod owned", v1alpha1.ReasonUnschedulable, owned, claim, 2 * time.Second, true},
+		{"pod older than the new claim", v1alpha1.ReasonUnschedulable, older, claim, time.Second, false},
+		{"terminating new pod before the cap", v1alpha1.ReasonUnschedulable, terminating, claim, time.Second, false},
+		{"the pod that existed at the start", v1alpha1.ReasonUnschedulable, startPod, claim, time.Second, false},
+		{"pod seen on the released claim", v1alpha1.ReasonUnschedulable, owned, &claimObservation{uid: "old-claim", created: server}, time.Second, false},
+		{"unschedulable with no pod", v1alpha1.ReasonUnschedulable, nil, nil, time.Second, false},
+		{"unschedulable at the cap, pod not owned", v1alpha1.ReasonUnschedulable, older, claim, capd, true},
+		{"terminating new pod at the cap", v1alpha1.ReasonUnschedulable, terminating, claim, capd, true},
+		{"no pod at all at the cap", v1alpha1.ReasonWaitingForAllocation, nil, nil, capd, true},
+		{"waiting before the cap", v1alpha1.ReasonWaitingForAllocation, nil, nil, time.Minute, false},
+		{"queued before the cap", v1alpha1.ReasonQueued, nil, nil, time.Minute, false},
+		{"no capacity within the grace", v1alpha1.ReasonNoCapacity, nil, nil, time.Second, false},
+		{"no capacity after the grace", v1alpha1.ReasonNoCapacity, nil, nil, moveQuotaGrace, true},
+		{"quota within the grace", v1alpha1.ReasonQuotaExceeded, nil, nil, time.Second, false},
+		{"quota after the grace", v1alpha1.ReasonQuotaExceeded, nil, nil, moveQuotaGrace, true},
+		{"pod refused within the grace", v1alpha1.ReasonPodRejected, nil, nil, time.Second, false},
+		{"no pool access", v1alpha1.ReasonNoPoolAccess, nil, nil, 0, true},
 	} {
-		if got := moveFailureStable(tc.reason, tc.pod, "old", start, tc.now); got != tc.want {
+		v := moveVerdict{Reason: tc.reason, Pod: tc.pod, Claim: tc.claim, OldClaim: "old-claim", OldPod: "old-pod", Elapsed: tc.elapsed, Cap: capd}
+		if got := v.stable(); got != tc.want {
 			t.Errorf("%s: stable = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestFailedMoveCorrected: a MoveFailed verdict is corrected only by a
+// reservation on the target card, on another device, within the window.
+func TestFailedMoveCorrected(t *testing.T) {
+	f := failedMove{fromCard: testCardB, fromPool: testSlicePool, fromDevice: "gpu-0-partition-0", toCard: testCardB1, at: moveNow}
+	on := func(card, pool, device string) *v1alpha1.GPUAssignment {
+		return &v1alpha1.GPUAssignment{Status: v1alpha1.GPUAssignmentStatus{Card: card, ResourcePool: pool, Device: device}}
+	}
+	for _, tc := range []struct {
+		name  string
+		ga    *v1alpha1.GPUAssignment
+		after time.Duration
+		want  bool
+	}{
+		{"target card", on(testCardB1, testSlicePool, "gpu-1-partition-1"), time.Minute, true},
+		{"source card, other device", on(testCardB, testSlicePool, "gpu-0-partition-1"), time.Minute, false},
+		{"same device", on(testCardB, testSlicePool, "gpu-0-partition-0"), time.Minute, false},
+		{"target card, too late", on(testCardB1, testSlicePool, "gpu-1-partition-1"), 10 * time.Minute, false},
+	} {
+		if got := failedMoveCorrected(f, tc.ga, moveNow.Add(tc.after), 5*time.Minute); got != tc.want {
+			t.Errorf("%s: corrected = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	if failedMoveCorrected(failedMove{fromDevice: "x", at: moveNow}, on(testCardB1, testSlicePool, "y"), moveNow, time.Minute) {
+		t.Error("corrected without a known target card")
 	}
 }
