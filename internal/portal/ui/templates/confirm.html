@@ -1,0 +1,20 @@
+{{define "title"}}Release {{.Confirm.Name}} - GPU portal{{end}}
+{{define "content"}}
+{{with .Confirm}}
+<div class="page-header">
+  <h1>Release {{.Name}}?</h1>
+</div>
+<div class="alert alert-warning" role="alert">Pods use this GPU{{if .Device}} (device {{.Device}}){{end}}: releasing it takes the GPU away from them.</div>
+<section class="card">
+  <h2>Pods using it</h2>
+  <ul>{{range .Consumers}}<li><code>{{.}}</code></li>{{end}}</ul>
+  <form method="post" action="/namespaces/{{.Namespace}}/assignments/{{.Name}}/release" class="inline-form">
+    <input type="hidden" name="{{$.CSRFField}}" value="{{$.CSRF}}">
+    <input type="hidden" name="uid" value="{{.UID}}">
+    <input type="hidden" name="confirm" value="yes">
+    <button type="submit" class="btn btn-danger">Release it</button>
+    <a href="/namespaces#{{.Namespace}}/{{.Name}}">Keep it</a>
+  </form>
+</section>
+{{end}}
+{{end}}

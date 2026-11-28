@@ -68,6 +68,11 @@ spec:
             - --pools=gpu-a.example.com,gpu-b.example.com
             - --product-attribute=model
             - --card-attribute=uuid
+            # The Assign form: the duration it proposes, and the longest it
+            # asks for, the same as the controller's --max-duration (a
+            # namespace's own shorter maximum applies instead).
+            - --default-duration=24h
+            - --max-duration=168h
           ports:
             - name: https
               containerPort: 8443

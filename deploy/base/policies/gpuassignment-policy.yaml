@@ -1,7 +1,8 @@
 # What a GPUAssignment may ask for (docs/architecture.md, sections 4, 5 and 9).
-# The controller checks the same limits and keeps the expiry it computed at
-# admission; this policy refuses a bad request up front with a message that
-# says what to fix.
+# The controller checks the same limits and recomputes the expiry from the
+# creation time and the current duration on every reconcile, so a renewal
+# within the limits takes effect. This policy refuses a bad request up front
+# with a message that says what to fix.
 #
 # Nobody is exempt from the spec rules, the controller included: it never
 # writes the spec. The namespace, duration, pool and size rules run only

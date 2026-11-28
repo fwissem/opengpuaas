@@ -503,12 +503,23 @@ func (r *GPUAssignmentReconciler) reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{}, err
 	}
 	orig := ga.DeepCopy()
+	// The namespace of this reconcile decides both the renewal and the
+	// NamespaceEnabled condition. A failed read leaves the expiry as it is
+	// (unless it is not set yet) and fails the reconcile below.
+	ns := &corev1.Namespace{}
+	nsErr := r.client.Get(ctx, client.ObjectKey{Name: ga.Namespace}, ns)
+	if nsErr != nil {
+		ns, nsErr = nil, fmt.Errorf("get namespace %s: %w", ga.Namespace, nsErr)
+	}
+	pending := r.applyDuration(ctx, &ga, ns)
 	res, err := r.reconcileActive(ctx, &ga)
 	if d := r.applyMove(ctx, orig, &ga, r.obs); d > 0 && (res.RequeueAfter == 0 || d < res.RequeueAfter) {
 		res.RequeueAfter = d
 	}
-	if nerr := r.applyNamespaceState(ctx, &ga); nerr != nil {
-		err = errors.Join(err, nerr)
+	if ns != nil {
+		r.applyNamespaceState(&ga, ns, pending)
+	} else {
+		err = errors.Join(err, nsErr)
 	}
 	return r.finish(ctx, orig, &ga, res, err)
 }
@@ -599,11 +610,6 @@ func (r *GPUAssignmentReconciler) reconcileActive(ctx context.Context, ga *v1alp
 	st := &ga.Status
 	now := time.Now()
 	st.ClaimName = ClaimName(ga.Name)
-	if st.ExpiresAt == nil {
-		// Set once. Renewal (milestone 2) will move it.
-		at := metav1.NewTime(ExpiresAt(ga.CreationTimestamp.Time, ga.Spec.Duration.Duration, r.cfg.MaxDuration))
-		st.ExpiresAt = &at
-	}
 	expired := !now.Before(st.ExpiresAt.Time)
 	timer := newRequeue()
 	if !expired {
@@ -1354,10 +1360,114 @@ func (r *GPUAssignmentReconciler) reserve(ctx context.Context, ga *v1alpha1.GPUA
 	return nil
 }
 
+// MaxDurationAnnotation on a namespace replaces, for it, the maxDuration of
+// the policy parameters, as gpuassignment-policy reads it.
+const MaxDurationAnnotation = "gaas.dra-gpu-portal.io/max-duration"
+
+// paramsMaxDurationKey is the policy parameters' default maximum duration.
+const paramsMaxDurationKey = "maxDuration"
+
+// namespaceMaxDuration is the namespace's own maximum duration, as admission
+// reads it: the annotation MaxDurationAnnotation when present, else
+// maxDuration of the policy parameters. Zero means none is known (no
+// parameters, or a value that is not a positive duration, which admission
+// refuses edits under).
+func (r *GPUAssignmentReconciler) namespaceMaxDuration(ctx context.Context, ns *corev1.Namespace) (time.Duration, error) {
+	limit, ok := ns.Annotations[MaxDurationAnnotation]
+	if !ok {
+		if r.cfg.PolicyParams.Name == "" {
+			return 0, nil
+		}
+		var cm corev1.ConfigMap
+		if err := r.apiReader.Get(ctx, r.cfg.PolicyParams, &cm); err != nil {
+			if apierrors.IsNotFound(err) {
+				return 0, nil
+			}
+			return 0, fmt.Errorf("read the policy parameters %s: %w", r.cfg.PolicyParams, err)
+		}
+		limit = cm.Data[paramsMaxDurationKey]
+	}
+	d, err := time.ParseDuration(strings.TrimSpace(limit))
+	if err != nil || d <= 0 {
+		return 0, nil
+	}
+	return d, nil
+}
+
+// applyDuration sets status.expiresAt from the creation time and
+// spec.duration, bounded by the namespace's maximum (namespaceMaxDuration)
+// and by --max-duration, on every reconcile: a change of spec.duration
+// renews (later expiry) or shortens (earlier expiry) the assignment, with a
+// Normal event Renewed or Shortened. The time is kept to the second, the
+// precision the API stores, so an unchanged spec never moves it. The
+// namespace's maximum is read only when the expiry bounded by --max-duration
+// differs from the stored one.
+//
+// ns is the namespace as this reconcile read it, nil when the read failed:
+// the expiry then changes only if it was not set. A renewal of an
+// assignment whose namespace is opted out is not applied (admission refuses
+// the edit first; this is the controller's own guard): it keeps running to
+// the expiry it had, and the deferred expiry is returned so that the
+// NamespaceEnabled condition says the renewal is pending. Shortening always
+// applies.
+func (r *GPUAssignmentReconciler) applyDuration(ctx context.Context, ga *v1alpha1.GPUAssignment, ns *corev1.Namespace) (pending *time.Time) {
+	st := &ga.Status
+	expiry := func(bound time.Duration) metav1.Time {
+		return metav1.NewTime(ExpiresAt(ga.CreationTimestamp.Time, ga.Spec.Duration.Duration, bound).Truncate(time.Second))
+	}
+	want := expiry(r.cfg.MaxDuration)
+	if st.ExpiresAt != nil && want.Time.Equal(st.ExpiresAt.Time.Truncate(time.Second)) {
+		return nil
+	}
+	if ns != nil {
+		nsMax, err := r.namespaceMaxDuration(ctx, ns)
+		if err != nil {
+			// The expiry stays as it is until the bound can be read.
+			logf.FromContext(ctx).Error(err, "the namespace's maximum duration cannot be read; the expiry is not recomputed", "assignment", ga.Name, "namespace", ga.Namespace)
+			if st.ExpiresAt != nil {
+				return nil
+			}
+		} else if nsMax > 0 && nsMax < r.cfg.MaxDuration {
+			want = expiry(nsMax)
+		}
+	}
+	if st.ExpiresAt == nil {
+		st.ExpiresAt = &want
+		return nil
+	}
+	prev := st.ExpiresAt.Time
+	if ns == nil || want.Time.Equal(prev.Truncate(time.Second)) {
+		return nil
+	}
+	later := want.After(prev)
+	if later && ns.Labels[r.cfg.OptInLabel] != "true" {
+		t := want.UTC()
+		return &t
+	}
+	st.ExpiresAt = &want
+	reason, verb := v1alpha1.ReasonShortened, "shortened"
+	if later {
+		reason, verb = v1alpha1.ReasonRenewed, "renewed"
+	}
+	r.recorder.Eventf(ga, corev1.EventTypeNormal, reason, "the assignment was %s: duration %s, it now expires at %s instead of %s",
+		verb, ga.Spec.Duration.Duration, want.UTC().Format(time.RFC3339), prev.UTC().Format(time.RFC3339))
+	return nil
+}
+
 // applyExpiry flags an assignment whose duration has elapsed. Nothing is
-// deleted at expiry in this release.
+// deleted at expiry in this release. An expired assignment renewed to an
+// expiry in the future loses the flag: its Expired condition turns False
+// (reason Renewed) and its phase is the one the reconcile computed from the
+// claim (Reserved while the claim is still reserved for it).
 func (r *GPUAssignmentReconciler) applyExpiry(ga *v1alpha1.GPUAssignment, expired bool) {
-	if !expired || ga.Status.Phase == v1alpha1.PhaseFailed {
+	if ga.Status.Phase == v1alpha1.PhaseFailed {
+		return
+	}
+	if !expired {
+		if meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionExpired) {
+			setCondition(ga, v1alpha1.ConditionExpired, metav1.ConditionFalse, v1alpha1.ReasonRenewed,
+				fmt.Sprintf("the assignment was renewed, it now expires at %s", ga.Status.ExpiresAt.UTC().Format(time.RFC3339)))
+		}
 		return
 	}
 	ga.Status.Phase = v1alpha1.PhaseExpired
@@ -1371,12 +1481,10 @@ func (r *GPUAssignmentReconciler) applyExpiry(ga *v1alpha1.GPUAssignment, expire
 // assignment from the namespace's opt-in label. Opting a namespace out stops
 // nothing: the assignment keeps its phase, claim and consumers until it
 // expires, and only the condition and an event say so. The first time the
-// condition is set no event is emitted for an enabled namespace.
-func (r *GPUAssignmentReconciler) applyNamespaceState(ctx context.Context, ga *v1alpha1.GPUAssignment) error {
-	var ns corev1.Namespace
-	if err := r.client.Get(ctx, client.ObjectKey{Name: ga.Namespace}, &ns); err != nil {
-		return fmt.Errorf("get namespace %s: %w", ga.Namespace, err)
-	}
+// condition is set no event is emitted for an enabled namespace. pending is
+// the expiry of a renewal held back because the namespace is opted out: the
+// condition's message says so.
+func (r *GPUAssignmentReconciler) applyNamespaceState(ga *v1alpha1.GPUAssignment, ns *corev1.Namespace, pending *time.Time) {
 	// Copy the previous status: setCondition changes the condition in place.
 	var prev metav1.ConditionStatus
 	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionNamespaceEnabled); c != nil {
@@ -1388,7 +1496,7 @@ func (r *GPUAssignmentReconciler) applyNamespaceState(ctx context.Context, ga *v
 		if prev != "" && prev != metav1.ConditionTrue {
 			r.recorder.Event(ga, corev1.EventTypeNormal, eventNsEnabled, msg)
 		}
-		return nil
+		return
 	}
 	expiry := "its expiry"
 	if ga.Status.ExpiresAt != nil {
@@ -1396,11 +1504,14 @@ func (r *GPUAssignmentReconciler) applyNamespaceState(ctx context.Context, ga *v
 	}
 	msg := fmt.Sprintf("namespace %s is no longer enabled for GPU assignments: this assignment keeps running until it expires at %s; "+
 		"it cannot be renewed and new assignments are refused", ga.Namespace, expiry)
+	if pending != nil {
+		msg += fmt.Sprintf("; renewal pending: namespace disabled (spec.duration asks for an expiry at %s, applied once the namespace is enabled again)",
+			pending.Format(time.RFC3339))
+	}
 	setCondition(ga, v1alpha1.ConditionNamespaceEnabled, metav1.ConditionFalse, v1alpha1.ReasonNamespaceDisabled, msg)
 	if prev != metav1.ConditionFalse {
 		r.recorder.Event(ga, corev1.EventTypeWarning, eventNsDisabled, msg)
 	}
-	return nil
 }
 
 // removeAllocationPod deletes the allocation pod if it exists and is

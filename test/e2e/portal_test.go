@@ -738,8 +738,8 @@ func TestPortalUserThroughRoute(t *testing.T) {
 	})
 
 	t.Run("POST on a read route", func(t *testing.T) {
-		// No write route exists yet: a POST to a read route is refused as a
-		// method, never served (the Origin header is sent as a browser would).
+		// A POST to a read route is refused as a method, never served (the
+		// Origin header is sent as a browser would).
 		code, _, _, err := portalDo(session, http.MethodPost, host, "/api/v1/me", http.Header{"Origin": {"https://evil.example.com"}})
 		if err != nil || code != http.StatusMethodNotAllowed {
 			t.Errorf("POST /api/v1/me: %d (%v), want 405", code, err)

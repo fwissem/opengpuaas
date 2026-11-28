@@ -1,0 +1,1041 @@
+package portal
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation/field"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/dra-gpu-portal/internal/auth"
+)
+
+var gaResource = schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "gpuassignments"}
+
+// fakeKube is the API behind the pages: namespaces, quotas, assignments and
+// the policy parameters, with the writes recorded and errors injectable.
+type fakeKube struct {
+	mu          sync.Mutex
+	namespaces  map[string]*corev1.Namespace
+	quotas      []corev1.ResourceQuota
+	assignments map[string]*v1alpha1.GPUAssignment
+	params      *corev1.ConfigMap
+	createErr   error
+	deleteErr   error
+	patchErr    error
+	created     []*v1alpha1.GPUAssignment
+	deleted     []client.DeleteOptions
+	patches     []string
+	uids        int
+	// afterGet, when set, runs once after a Get of an assignment, with the
+	// lock held: it stands for a change made between the handler's read and
+	// its write.
+	afterGet func(stored *v1alpha1.GPUAssignment)
+}
+
+// newUID returns a UID of the form the API server gives.
+func (k *fakeKube) newUID() types.UID {
+	k.uids++
+	return types.UID(fmt.Sprintf("00000000-0000-4000-8000-%012d", k.uids))
+}
+
+// get returns the stored assignment, or nil.
+func (k *fakeKube) get(ns, name string) *v1alpha1.GPUAssignment {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if a, ok := k.assignments[ns+"/"+name]; ok {
+		return a.DeepCopy()
+	}
+	return nil
+}
+
+func quota(ns, name string, hard map[string]int64, used map[string]int64) corev1.ResourceQuota {
+	q := corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
+		Spec:   corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{}},
+		Status: corev1.ResourceQuotaStatus{Hard: corev1.ResourceList{}, Used: corev1.ResourceList{}}}
+	for pool, n := range hard {
+		q.Spec.Hard[quotaResourceName(pool)] = *resourceQty(n)
+		q.Status.Hard[quotaResourceName(pool)] = *resourceQty(n)
+	}
+	for pool, n := range used {
+		q.Status.Used[quotaResourceName(pool)] = *resourceQty(n)
+	}
+	return q
+}
+
+// newFakeKube: team-a, team-b and team-c opted in, other not; team-b has a
+// quota of 2 devices of pool-a (one used), none of pool-b; team-c a quota
+// of pool-b; the controller published 20Gi and 80Gi for pool-a.
+func newFakeKube() *fakeKube {
+	k := &fakeKube{namespaces: map[string]*corev1.Namespace{}, assignments: map[string]*v1alpha1.GPUAssignment{}}
+	for _, n := range []string{"team-a", "team-b", "team-c"} {
+		k.namespaces[n] = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: n, Labels: map[string]string{DefaultOptInLabel: "true"}}}
+	}
+	k.namespaces["other"] = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "other"}}
+	k.quotas = []corev1.ResourceQuota{
+		quota("team-b", "gpus", map[string]int64{"pool-a": 2}, map[string]int64{"pool-a": 1}),
+		quota("team-c", "gpus", map[string]int64{"pool-b": 1}, nil),
+	}
+	k.params = &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "dra-gpu-portal", Name: "dra-gpu-portal-policy-params"},
+		Data:       map[string]string{"sizes.pool-a": "20Gi,80Gi", "maxDuration": "168h"},
+	}
+	return k
+}
+
+func (k *fakeKube) put(a *v1alpha1.GPUAssignment) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if a.UID == "" {
+		a.UID = k.newUID()
+	}
+	if a.ResourceVersion == "" {
+		a.ResourceVersion = "1"
+	}
+	if a.Generation == 0 {
+		a.Generation = 1
+	}
+	k.assignments[a.Namespace+"/"+a.Name] = a.DeepCopy()
+}
+
+func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	switch o := obj.(type) {
+	case *corev1.Namespace:
+		n, ok := k.namespaces[key.Name]
+		if !ok {
+			return apierrors.NewNotFound(schema.GroupResource{Resource: "namespaces"}, key.Name)
+		}
+		*o = *n.DeepCopy()
+	case *corev1.ConfigMap:
+		if k.params == nil || key.Name != k.params.Name || key.Namespace != k.params.Namespace {
+			return apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, key.Name)
+		}
+		*o = *k.params.DeepCopy()
+	case *v1alpha1.GPUAssignment:
+		a, ok := k.assignments[key.Namespace+"/"+key.Name]
+		if !ok {
+			return apierrors.NewNotFound(gaResource, key.Name)
+		}
+		*o = *a.DeepCopy()
+		if hook := k.afterGet; hook != nil {
+			k.afterGet = nil
+			hook(a)
+		}
+	default:
+		return fmt.Errorf("unexpected get of %T", obj)
+	}
+	return nil
+}
+
+func (k *fakeKube) List(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	o := (&client.ListOptions{}).ApplyOptions(opts)
+	switch l := list.(type) {
+	case *corev1.ResourceQuotaList:
+		l.Items = nil
+		for _, q := range k.quotas {
+			if q.Namespace == o.Namespace {
+				l.Items = append(l.Items, *q.DeepCopy())
+			}
+		}
+	case *v1alpha1.GPUAssignmentList:
+		if o.Namespace == "" {
+			return errors.New("the portal lists assignments per namespace only")
+		}
+		l.Items = nil
+		for _, a := range k.assignments {
+			if a.Namespace == o.Namespace {
+				l.Items = append(l.Items, *a.DeepCopy())
+			}
+		}
+	default:
+		return fmt.Errorf("unexpected list of %T", list)
+	}
+	return nil
+}
+
+func (k *fakeKube) Create(_ context.Context, obj client.Object, _ ...client.CreateOption) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.createErr != nil {
+		return k.createErr
+	}
+	a, ok := obj.(*v1alpha1.GPUAssignment)
+	if !ok {
+		return fmt.Errorf("unexpected create of %T", obj)
+	}
+	if _, exists := k.assignments[a.Namespace+"/"+a.Name]; exists {
+		return apierrors.NewAlreadyExists(gaResource, a.Name)
+	}
+	k.created = append(k.created, a.DeepCopy())
+	k.assignments[a.Namespace+"/"+a.Name] = a.DeepCopy()
+	return nil
+}
+
+func (k *fakeKube) Delete(_ context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.deleteErr != nil {
+		return k.deleteErr
+	}
+	key := obj.GetNamespace() + "/" + obj.GetName()
+	stored, ok := k.assignments[key]
+	if !ok {
+		return apierrors.NewNotFound(gaResource, obj.GetName())
+	}
+	o := client.DeleteOptions{}
+	o.ApplyOptions(opts)
+	// As the API server: a UID precondition must match the stored object.
+	if o.Preconditions != nil && o.Preconditions.UID != nil && *o.Preconditions.UID != stored.UID {
+		return apierrors.NewConflict(gaResource, obj.GetName(), errors.New("the UID in the precondition does not match"))
+	}
+	if o.Preconditions != nil && o.Preconditions.ResourceVersion != nil && *o.Preconditions.ResourceVersion != stored.ResourceVersion {
+		return apierrors.NewConflict(gaResource, obj.GetName(), errors.New("the resourceVersion in the precondition does not match"))
+	}
+	k.deleted = append(k.deleted, o)
+	delete(k.assignments, key)
+	return nil
+}
+
+func (k *fakeKube) Patch(_ context.Context, obj client.Object, patch client.Patch, _ ...client.PatchOption) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.patchErr != nil {
+		return k.patchErr
+	}
+	data, err := patch.Data(obj)
+	if err != nil {
+		return err
+	}
+	a, ok := obj.(*v1alpha1.GPUAssignment)
+	if !ok {
+		return fmt.Errorf("unexpected patch of %T", obj)
+	}
+	stored, ok := k.assignments[a.Namespace+"/"+a.Name]
+	if !ok {
+		return apierrors.NewNotFound(gaResource, a.Name)
+	}
+	// As the API server: the resourceVersion in a patch must be the
+	// stored one.
+	var p struct {
+		Metadata struct {
+			ResourceVersion string `json:"resourceVersion"`
+		} `json:"metadata"`
+	}
+	if err := json.Unmarshal(data, &p); err != nil {
+		return err
+	}
+	if p.Metadata.ResourceVersion != "" && p.Metadata.ResourceVersion != stored.ResourceVersion {
+		return apierrors.NewConflict(gaResource, a.Name, errors.New("the object has been modified"))
+	}
+	k.patches = append(k.patches, string(data))
+	next := a.DeepCopy()
+	rv, _ := strconv.Atoi(stored.ResourceVersion)
+	next.ResourceVersion = strconv.Itoa(rv + 1)
+	k.assignments[a.Namespace+"/"+a.Name] = next
+	return nil
+}
+
+func resourceQty(n int64) *resource.Quantity { return resource.NewQuantity(n, resource.DecimalSI) }
+
+// postForm sends a form to path as user, with the CSRF cookie and token of
+// that user (tok "" sends none).
+func (s testServer) postForm(t *testing.T, path, user string, values url.Values, withCSRF bool, extra ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	token := map[string]string{"alice": tokenAlice, "root": tokenRoot, "mallory": tokenMallory}[user]
+	form := url.Values{}
+	for k, v := range values {
+		form[k] = v
+	}
+	var cookie *http.Cookie
+	if withCSRF {
+		var tok string
+		cookie, tok = csrfFor(t, s, token)
+		form.Set(auth.CSRFFieldName, tok)
+	}
+	r := httptest.NewRequest("POST", path, strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set(auth.DefaultTokenHeader, token)
+	if cookie != nil {
+		r.AddCookie(cookie)
+	}
+	for i := 0; i+1 < len(extra); i += 2 {
+		r.Header.Set(extra[i], extra[i+1])
+	}
+	rec := httptest.NewRecorder()
+	s.handler.ServeHTTP(rec, r)
+	return rec
+}
+
+func assignForm(ns, pool, size, duration, name string) url.Values {
+	return url.Values{fieldNamespace: {ns}, fieldPool: {pool}, fieldSize: {size}, fieldDuration: {duration}, fieldName: {name}}
+}
+
+func TestAssignFormQuotaGating(t *testing.T) {
+	s := newTestServer(t)
+	rec := s.do("GET", "/assign", "alice")
+	if rec.Code != 200 {
+		t.Fatalf("GET /assign: %d %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	// Only the writable namespace, chosen since it is the only one; the
+	// read-only and the invisible ones are not offered.
+	if !strings.Contains(body, `<option value="team-b" selected>team-b</option>`) {
+		t.Errorf("team-b not offered and chosen:\n%s", body)
+	}
+	for _, bad := range []string{`value="team-c"`, `value="team-a"`, `value="other"`} {
+		if strings.Contains(body, bad) {
+			t.Errorf("the form offers %s", bad)
+		}
+	}
+	// pool-a has quota, pool-b not: disabled with the reason; with a single
+	// pool to choose, it is chosen and the sizes shown.
+	if !strings.Contains(body, `id="pool-pool-a" name="pool" value="pool-a" checked>`) {
+		t.Errorf("pool-a not chosen:\n%s", body)
+	}
+	if !strings.Contains(body, `id="pool-pool-b" name="pool" value="pool-b" disabled>`) || !strings.Contains(body, "NoPoolAccess") ||
+		!strings.Contains(body, "pool-b.deviceclass.resource.k8s.io/devices") {
+		t.Errorf("pool-b not disabled with NoPoolAccess:\n%s", body)
+	}
+	if !strings.Contains(body, "quota 1 of 2 devices used") {
+		t.Error("the quota usage of pool-a is not shown")
+	}
+	// The published sizes, with the inventory's free counts.
+	for _, want := range []string{`<option value="20Gi" selected>20Gi (`, `<option value="80Gi">80Gi (`, `name="csrf_token" value="`, `action="/assign"`, `value="24h"`, "at most 168h"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("form lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "<script") {
+		t.Error("the form has a script")
+	}
+	if len(rec.Result().Cookies()) == 0 {
+		t.Error("no CSRF cookie set with the form")
+	}
+
+	// A pool without quota chosen by a GET re-submission: an error, no
+	// request form.
+	body = s.do("GET", "/assign?namespace=team-b&pool=pool-b", "alice").Body.String()
+	if !strings.Contains(body, "has no GPU quota for pool pool-b") || strings.Contains(body, `method="post"`) {
+		t.Errorf("pool-b chosen:\n%s", body)
+	}
+	// A namespace that is not one of hers.
+	body = s.do("GET", "/assign?namespace=team-a", "alice").Body.String()
+	if !strings.Contains(body, "Choose one of your namespaces.") || strings.Contains(body, `method="post"`) {
+		t.Errorf("team-a chosen:\n%s", body)
+	}
+}
+
+func TestAssignCreates(t *testing.T) {
+	s := newTestServer(t)
+	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20480Mi", "2h", "my-gpu"), true)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/namespaces#team-b/my-gpu" {
+		t.Fatalf("POST /assign: %d Location %q body %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	if len(s.kube.created) != 1 {
+		t.Fatalf("created %d objects", len(s.kube.created))
+	}
+	ga := s.kube.created[0]
+	if ga.Namespace != "team-b" || ga.Name != "my-gpu" || ga.Spec.Pool != "pool-a" || ga.Spec.Memory.String() != "20Gi" ||
+		ga.Spec.Duration.Duration != 2*time.Hour || ga.Spec.Requester != "alice" {
+		t.Errorf("created %+v", ga)
+	}
+	if ga.Labels[LabelManagedBy] != "dra-gpu-portal" || ga.Annotations[AnnotationRequestedBy] != "alice" || len(ga.Labels) != 1 || len(ga.Annotations) != 1 {
+		t.Errorf("labels %v annotations %v", ga.Labels, ga.Annotations)
+	}
+
+	// An empty name is generated.
+	rec = s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "80Gi", "24h", ""), true)
+	if rec.Code != http.StatusSeeOther || len(s.kube.created) != 2 {
+		t.Fatalf("POST /assign without a name: %d %s", rec.Code, rec.Body.String())
+	}
+	if name := s.kube.created[1].Name; !regexp.MustCompile(`^gpu-[a-z0-9]{8}$`).MatchString(name) {
+		t.Errorf("generated name %q", name)
+	}
+	// The form body is never logged.
+	if strings.Contains(s.logs.String(), "csrf_token") || strings.Contains(s.logs.String(), "20480Mi") {
+		t.Error("the log holds the form")
+	}
+}
+
+func TestAssignRefusals(t *testing.T) {
+	for name, tt := range map[string]struct {
+		form   url.Values
+		csrf   bool
+		extra  []string
+		code   int
+		inBody string
+	}{
+		"read-only namespace (SAR denies create pods)": {assignForm("team-c", "pool-b", "20Gi", "1h", ""), true, nil, 403, "forbidden"},
+		"namespace without access":                     {assignForm("team-a", "pool-a", "20Gi", "1h", ""), true, nil, 403, "forbidden"},
+		"namespace not opted in":                       {assignForm("other", "pool-a", "20Gi", "1h", ""), true, nil, 403, "forbidden"},
+		"bad namespace":                                {assignForm("Team_B", "pool-a", "20Gi", "1h", ""), true, nil, 403, "forbidden"},
+		"no CSRF token":                                {assignForm("team-b", "pool-a", "20Gi", "1h", ""), false, nil, 403, "forbidden"},
+		"foreign Origin":                               {assignForm("team-b", "pool-a", "20Gi", "1h", ""), true, []string{"Origin", "https://evil.example.com"}, 403, "forbidden"},
+		"cross-site fetch":                             {assignForm("team-b", "pool-a", "20Gi", "1h", ""), true, []string{"Sec-Fetch-Site", "cross-site"}, 403, "forbidden"},
+		"pool without quota":                           {assignForm("team-b", "pool-b", "20Gi", "1h", ""), true, nil, 422, "has no GPU quota for pool pool-b"},
+		"pool not offered":                             {assignForm("team-b", "pool-z", "20Gi", "1h", ""), true, nil, 422, "Choose one of the pools listed."},
+		"size not published":                           {assignForm("team-b", "pool-a", "40Gi", "1h", ""), true, nil, 422, "Choose a size pool pool-a offers: 20Gi, 80Gi."},
+		"duration above the maximum":                   {assignForm("team-b", "pool-a", "20Gi", "200h", ""), true, nil, 422, "exceeds the maximum of 168h"},
+		"bad duration":                                 {assignForm("team-b", "pool-a", "20Gi", "soon", ""), true, nil, 422, "enter a positive duration"},
+		"bad name":                                     {assignForm("team-b", "pool-a", "20Gi", "1h", "My_GPU"), true, nil, 422, "must be a DNS label"},
+		"hostile name":                                 {assignForm("team-b", "pool-a", "20Gi", "1h", "<script>x</script>"), true, nil, 422, `value="&lt;script&gt;x&lt;/script&gt;"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newTestServer(t)
+			rec := s.postForm(t, routeAssign, "alice", tt.form, tt.csrf, tt.extra...)
+			if rec.Code != tt.code || !strings.Contains(rec.Body.String(), tt.inBody) {
+				t.Fatalf("code %d, want %d with %q; body %s", rec.Code, tt.code, tt.inBody, rec.Body.String())
+			}
+			if strings.Contains(rec.Body.String(), "<script>x") {
+				t.Error("a value is not escaped")
+			}
+			checkSecurityHeaders(t, rec.Header())
+			if len(s.kube.created) != 0 {
+				t.Fatalf("a refused request created %d objects", len(s.kube.created))
+			}
+		})
+	}
+}
+
+func TestAssignNamespaceMaximum(t *testing.T) {
+	s := newTestServer(t)
+	s.kube.namespaces["team-b"].Annotations = map[string]string{AnnotationMaxDuration: "12h"}
+	body := s.do("GET", "/assign", "alice").Body.String()
+	if !strings.Contains(body, "at most 12h") || !strings.Contains(body, `value="12h"`) {
+		t.Errorf("the namespace maximum is not applied:\n%s", body)
+	}
+	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "13h", ""), true)
+	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "exceeds the maximum of 12h allowed in namespace team-b") {
+		t.Fatalf("13h in a 12h namespace: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAssignAPIRefusalShown(t *testing.T) {
+	hostile := `pool pool-a does not offer 20Gi <script>alert(1)</script>`
+	for name, tt := range map[string]struct {
+		err  error
+		code int
+	}{
+		"admission 403": {apierrors.NewForbidden(gaResource, "x", errors.New("ValidatingAdmissionPolicy 'gpuassignment-policy' with binding 'b' denied request: "+hostile)), 403},
+		"invalid 422":   {apierrors.NewInvalid(schema.GroupKind{Group: gaResource.Group, Kind: "GPUAssignment"}, "x", field.ErrorList{field.Invalid(field.NewPath("spec", "memory"), "20Gi", hostile)}), 422},
+		"name taken":    {apierrors.NewAlreadyExists(gaResource, "x"), 409},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newTestServer(t)
+			s.kube.createErr = tt.err
+			rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", "x"), true)
+			body := rec.Body.String()
+			if rec.Code != tt.code || !strings.Contains(body, `class="alert alert-danger"`) {
+				t.Fatalf("code %d, want %d; body %s", rec.Code, tt.code, body)
+			}
+			if strings.Contains(body, "<script>alert") {
+				t.Error("the API message is not escaped")
+			}
+			if tt.code != 409 && !strings.Contains(body, "does not offer 20Gi &lt;script&gt;") {
+				t.Errorf("the policy message is not shown:\n%s", body)
+			}
+			if tt.code == 403 && strings.Contains(body, "binding") {
+				t.Error("the policy prefix is shown")
+			}
+			// The form comes back filled, with a token.
+			if !strings.Contains(body, `name="csrf_token" value="`) || !strings.Contains(body, `name="name" value="x"`) {
+				t.Errorf("the form is not shown again:\n%s", body)
+			}
+		})
+	}
+	s := newTestServer(t)
+	s.kube.createErr = errors.New("connection refused")
+	if rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", "x"), true); rec.Code != http.StatusBadGateway ||
+		strings.Contains(rec.Body.String(), "connection refused") {
+		t.Fatalf("API down: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func reservedAssignment(ns, name string, created, expires time.Time) *v1alpha1.GPUAssignment {
+	at := metav1.NewTime(expires)
+	return &v1alpha1.GPUAssignment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, CreationTimestamp: metav1.NewTime(created)},
+		Spec:       v1alpha1.GPUAssignmentSpec{Pool: "pool-a", Memory: qty("20Gi"), Duration: metav1.Duration{Duration: expires.Sub(created)}, Requester: "alice"},
+		Status: v1alpha1.GPUAssignmentStatus{
+			Phase: v1alpha1.PhaseReserved, ClaimName: name + "-gpu", Device: "card-0-part-1", Card: "GPU-0", Model: "SIM-A-80GB",
+			ExpiresAt: &at, Consumers: []string{"pod-1", "pod-2"},
+			Conditions: []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: "True", Reason: v1alpha1.ReasonReserved, Message: "claim is reserved <b>x</b>"}},
+		},
+	}
+}
+
+func TestNamespacesPage(t *testing.T) {
+	s := newTestServer(t)
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-b", "long", now.Add(-time.Hour), now.Add(23*time.Hour)))
+	s.kube.put(reservedAssignment("team-b", "soon", now.Add(-time.Hour), now.Add(30*time.Minute)))
+	old := reservedAssignment("team-b", "old", now.Add(-48*time.Hour), now.Add(-time.Hour))
+	old.Status.Phase = v1alpha1.PhaseExpired
+	s.kube.put(old)
+	s.kube.put(reservedAssignment("team-c", "theirs", now.Add(-time.Hour), now.Add(5*time.Hour)))
+	s.kube.put(reservedAssignment("team-a", "hidden-one", now.Add(-time.Hour), now.Add(5*time.Hour)))
+	idle := reservedAssignment("team-b", "idle", now.Add(-time.Hour), now.Add(5*time.Hour))
+	idle.Status.Consumers = nil
+	idle.Status.Conditions = append(idle.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionNamespaceEnabled, Status: "False",
+		Reason: v1alpha1.ReasonNamespaceDisabled, Message: "namespace team-b is no longer enabled; renewal pending: namespace disabled"})
+	s.kube.put(idle)
+
+	rec := s.do("GET", "/namespaces", "alice")
+	if rec.Code != 200 {
+		t.Fatalf("GET /namespaces: %d %s", rec.Code, rec.Body.String())
+	}
+	checkSecurityHeaders(t, rec.Header())
+	body := rec.Body.String()
+	for _, want := range []string{
+		"<title>My namespaces - GPU portal</title>",
+		`<section class="card" id="team-b">`, `<section class="card" id="team-c">`,
+		`id="team-b/long"`, "card-0-part-1", "GPU-0", "Reserved", "<dt>Pods using it</dt><dd>2</dd>",
+		"long-gpu", "resourceClaimName: long-gpu", "<pre class=\"snippet\">",
+		`<span class="label label-orange">expiring</span>`, `<span class="label label-red">expired</span>`,
+		"keeps running for now",
+		`href="/namespaces/team-b/assignments/long/release?uid=` + string(s.kube.get("team-b", "long").UID) + `"`,
+		`action="/namespaces/team-b/assignments/long/renew"`, `name="generation" value="1"`,
+		`action="/namespaces/team-b/assignments/idle/release"`, `name="uid" value="` + string(s.kube.get("team-b", "idle").UID) + `"`,
+		`action="/namespaces/team-b/assignments/old/renew"`,
+		"renewal pending: namespace disabled",
+		"claim is reserved &lt;b&gt;x&lt;/b&gt;",
+		"pool-a", "Granted", "No quota (NoPoolAccess)",
+		`name="csrf_token" value="`,
+		`aria-current="page">My namespaces</a>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page lacks %q", want)
+		}
+	}
+	// team-c is read only: its assignment has no button; team-a is not hers.
+	if strings.Contains(body, "/namespaces/team-c/assignments/theirs/") {
+		t.Error("buttons on a read-only namespace")
+	}
+	if !strings.Contains(body, `id="team-c/theirs"`) {
+		t.Error("the read-only namespace's assignment is not listed")
+	}
+	if strings.Contains(body, "team-a") || strings.Contains(body, "hidden-one") {
+		t.Error("a namespace alice has no access to is shown")
+	}
+	for _, bad := range []string{"<script", " style=", "http://", "https://"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("page contains %q", bad)
+		}
+	}
+}
+
+func TestAssignmentsAPI(t *testing.T) {
+	s := newTestServer(t)
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-b", "long", now.Add(-time.Hour), now.Add(23*time.Hour)))
+	rec := s.do("GET", "/api/v1/namespaces/team-b/assignments", "alice")
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "application/json; charset=utf-8" {
+		t.Fatalf("GET: %d %s", rec.Code, rec.Body.String())
+	}
+	var got NamespaceView
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "team-b" || !got.Writable || len(got.Assignments) != 1 || len(got.Quotas) != 2 {
+		t.Fatalf("got %+v", got)
+	}
+	a := got.Assignments[0]
+	if a.Name != "long" || a.Device != "card-0-part-1" || a.ClaimName != "long-gpu" || a.Consumers != 2 || a.ExpiresAt == nil || a.Expired || a.Expiring || a.Phase != "Reserved" {
+		t.Errorf("assignment %+v", a)
+	}
+	if strings.Contains(rec.Body.String(), "resourceClaims") {
+		t.Error("the API carries the page's snippet")
+	}
+	for _, ns := range []string{"team-a", "other", "nope", "Bad_Name"} {
+		if rec := s.do("GET", "/api/v1/namespaces/"+ns+"/assignments", "alice"); rec.Code != 404 {
+			t.Errorf("GET %s: %d, want 404", ns, rec.Code)
+		}
+	}
+	if rec := s.do("GET", "/api/v1/namespaces/team-b/assignments", ""); rec.Code != 401 {
+		t.Errorf("without identity: %d", rec.Code)
+	}
+	if rec := s.do("POST", "/api/v1/namespaces/team-b/assignments", "alice"); rec.Code != 405 {
+		t.Errorf("POST: %d", rec.Code)
+	}
+}
+
+// idleAssignment is a reserved assignment no pod uses.
+func idleAssignment(s testServer, ns, name string) *v1alpha1.GPUAssignment {
+	now := s.clk.Now()
+	a := reservedAssignment(ns, name, now.Add(-time.Hour), now.Add(23*time.Hour))
+	a.Status.Consumers = nil
+	s.kube.put(a)
+	return s.kube.get(ns, name)
+}
+
+func releaseForm(a *v1alpha1.GPUAssignment) url.Values {
+	return url.Values{fieldUID: {string(a.UID)}}
+}
+
+func renewForm(a *v1alpha1.GPUAssignment, d string) url.Values {
+	return url.Values{fieldUID: {string(a.UID)}, fieldGeneration: {strconv.FormatInt(a.Generation, 10)}, fieldDuration: {d}}
+}
+
+func TestRelease(t *testing.T) {
+	s := newTestServer(t)
+	long := idleAssignment(s, "team-b", "long")
+	theirs := idleAssignment(s, "team-c", "theirs")
+
+	for name, tt := range map[string]struct {
+		path string
+		form url.Values
+		csrf bool
+		code int
+	}{
+		"read-only namespace": {"/namespaces/team-c/assignments/theirs/release", releaseForm(theirs), true, 403},
+		"no CSRF":             {"/namespaces/team-b/assignments/long/release", releaseForm(long), false, 403},
+		"missing":             {"/namespaces/team-b/assignments/nope/release", releaseForm(long), true, 404},
+		"no uid":              {"/namespaces/team-b/assignments/long/release", nil, true, 422},
+		"malformed uid":       {"/namespaces/team-b/assignments/long/release", url.Values{fieldUID: {"uid-long"}}, true, 422},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if rec := s.postForm(t, tt.path, "alice", tt.form, tt.csrf); rec.Code != tt.code {
+				t.Errorf("code %d, want %d: %s", rec.Code, tt.code, rec.Body.String())
+			}
+		})
+	}
+	if len(s.kube.deleted) != 0 {
+		t.Fatal("a refused release deleted")
+	}
+	rec := s.postForm(t, "/namespaces/team-b/assignments/long/release", "alice", releaseForm(long), true)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/namespaces#team-b/long" {
+		t.Fatalf("release: %d %q %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	if len(s.kube.deleted) != 1 || *s.kube.deleted[0].Preconditions.UID != long.UID || s.kube.get("team-b", "long") != nil {
+		t.Fatalf("deleted %+v", s.kube.deleted)
+	}
+	// The exact right, on the object.
+	if !s.sar.asked("delete", "team-b", "long") {
+		t.Error("no access review of delete gpuassignments named long")
+	}
+
+	// An API refusal is shown, escaped.
+	again := idleAssignment(s, "team-b", "again")
+	s.kube.deleteErr = apierrors.NewForbidden(gaResource, "again", errors.New("denied request: no <i>way</i>"))
+	rec = s.postForm(t, "/namespaces/team-b/assignments/again/release", "alice", releaseForm(again), true)
+	if rec.Code != 403 || !strings.Contains(rec.Body.String(), "no &lt;i&gt;way&lt;/i&gt;") {
+		t.Fatalf("refused release: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestReleaseOfAnotherVersion: the page showed an assignment that was then
+// released and requested again under the same name; the release of the
+// page is refused and deletes nothing, whether the new object is there
+// when the handler reads it or appears between its read and the delete.
+func TestReleaseOfAnotherVersion(t *testing.T) {
+	s := newTestServer(t)
+	seen := idleAssignment(s, "team-b", "long")
+	s.kube.mu.Lock()
+	delete(s.kube.assignments, "team-b/long")
+	s.kube.mu.Unlock()
+	idleAssignment(s, "team-b", "long")
+	if s.kube.get("team-b", "long").UID == seen.UID {
+		t.Fatal("the fixture did not make a new object")
+	}
+	rec := s.postForm(t, "/namespaces/team-b/assignments/long/release", "alice", releaseForm(seen), true)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "changed since you looked") {
+		t.Fatalf("release of the old version: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(s.kube.deleted) != 0 || s.kube.get("team-b", "long") == nil {
+		t.Fatal("the new assignment was deleted")
+	}
+
+	// Recreated after the handler read it: the UID precondition stops it.
+	current := s.kube.get("team-b", "long")
+	s.kube.mu.Lock()
+	s.kube.afterGet = func(stored *v1alpha1.GPUAssignment) {
+		stored.UID, stored.ResourceVersion = s.kube.newUID(), "7"
+	}
+	s.kube.mu.Unlock()
+	rec = s.postForm(t, "/namespaces/team-b/assignments/long/release", "alice", releaseForm(current), true)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "changed since you looked") {
+		t.Fatalf("release recreated under the handler: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(s.kube.deleted) != 0 || s.kube.get("team-b", "long") == nil {
+		t.Fatal("the recreated assignment was deleted")
+	}
+}
+
+// TestReleaseOfAnAssignmentThatGotAPod: no pod used it when the user
+// pressed Release, one started before the delete: the resourceVersion
+// precondition stops the delete and the confirmation is shown.
+func TestReleaseOfAnAssignmentThatGotAPod(t *testing.T) {
+	s := newTestServer(t)
+	idle := idleAssignment(s, "team-b", "long")
+	s.kube.mu.Lock()
+	s.kube.afterGet = func(stored *v1alpha1.GPUAssignment) {
+		stored.ResourceVersion = "2"
+		stored.Status.Consumers = []string{"late-pod"}
+	}
+	s.kube.mu.Unlock()
+	rec := s.postForm(t, "/namespaces/team-b/assignments/long/release", "alice", releaseForm(idle), true)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "late-pod") || !strings.Contains(rec.Body.String(), `name="confirm" value="yes"`) {
+		t.Fatalf("release when a pod appeared: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(s.kube.deleted) != 0 {
+		t.Fatal("deleted without the confirmation")
+	}
+}
+
+func TestReleaseConfirmation(t *testing.T) {
+	s := newTestServer(t)
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(23*time.Hour)))
+	busy := s.kube.get("team-b", "busy")
+
+	// The page links to the confirmation, a GET that writes nothing.
+	rec := s.do("GET", "/namespaces/team-b/assignments/busy/release?uid="+string(busy.UID), "alice")
+	body := rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(body, "pod-1") || !strings.Contains(body, `name="confirm" value="yes"`) ||
+		!strings.Contains(body, `name="uid" value="`+string(busy.UID)+`"`) || !strings.Contains(body, `name="csrf_token" value="`) {
+		t.Fatalf("confirmation: %d %s", rec.Code, body)
+	}
+	if rec := s.do("GET", "/namespaces/team-b/assignments/busy/release?uid=00000000-0000-4000-8000-999999999999", "alice"); rec.Code != http.StatusConflict {
+		t.Errorf("confirmation of another version: %d", rec.Code)
+	}
+	if rec := s.do("GET", "/namespaces/team-c/assignments/busy/release?uid="+string(busy.UID), "alice"); rec.Code != 404 {
+		t.Errorf("confirmation in a read-only namespace: %d", rec.Code)
+	}
+	// Without get on the object, the portal does not read it for the user.
+	s2 := newTestServer(t)
+	s2.kube.put(busy.DeepCopy())
+	s2.sar.revoke(rule{"group:team-b-devs", "get", auth.APIGroup, "gpuassignments", "", "team-b"})
+	if rec := s2.do("GET", "/namespaces/team-b/assignments/busy/release?uid="+string(busy.UID), "alice"); rec.Code != 404 || strings.Contains(rec.Body.String(), "pod-1") {
+		t.Errorf("confirmation without get: %d", rec.Code)
+	}
+	if !s2.sar.asked("get", "team-b", "busy") {
+		t.Error("no access review of get gpuassignments named busy")
+	}
+	// A POST without the confirmation answers with the confirmation.
+	rec = s.postForm(t, "/namespaces/team-b/assignments/busy/release", "alice", releaseForm(busy), true)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `name="confirm" value="yes"`) || len(s.kube.deleted) != 0 {
+		t.Fatalf("unconfirmed release: %d deleted %d", rec.Code, len(s.kube.deleted))
+	}
+	form := releaseForm(busy)
+	form.Set(fieldConfirm, confirmYes)
+	if rec := s.postForm(t, "/namespaces/team-b/assignments/busy/release", "alice", form, true); rec.Code != http.StatusSeeOther || len(s.kube.deleted) != 1 {
+		t.Fatalf("confirmed release: %d deleted %d", rec.Code, len(s.kube.deleted))
+	}
+}
+
+func TestRenew(t *testing.T) {
+	s := newTestServer(t)
+	long := idleAssignment(s, "team-b", "long")
+	failed := reservedAssignment("team-b", "failed", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(23*time.Hour))
+	failed.Status.Phase = v1alpha1.PhaseFailed
+	s.kube.put(failed)
+	failed = s.kube.get("team-b", "failed")
+	theirs := idleAssignment(s, "team-c", "theirs")
+
+	path := "/namespaces/team-b/assignments/long/renew"
+	for name, tt := range map[string]struct {
+		path string
+		form url.Values
+		code int
+	}{
+		"read-only namespace":  {"/namespaces/team-c/assignments/theirs/renew", renewForm(theirs, "48h"), 403},
+		"above the maximum":    {path, renewForm(long, "169h"), 422},
+		"not a duration":       {path, renewForm(long, "forever"), 422},
+		"no version":           {path, url.Values{fieldDuration: {"48h"}}, 422},
+		"malformed generation": {path, url.Values{fieldDuration: {"48h"}, fieldUID: {string(long.UID)}, fieldGeneration: {"1a"}}, 422},
+		"refused assignment":   {"/namespaces/team-b/assignments/failed/renew", renewForm(failed, "48h"), 409},
+		"missing":              {"/namespaces/team-b/assignments/nope/renew", renewForm(long, "48h"), 404},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if rec := s.postForm(t, tt.path, "alice", tt.form, true); rec.Code != tt.code {
+				t.Errorf("code %d, want %d: %s", rec.Code, tt.code, rec.Body.String())
+			}
+		})
+	}
+	if len(s.kube.patches) != 0 {
+		t.Fatalf("a refused renewal patched: %v", s.kube.patches)
+	}
+	rec := s.postForm(t, path, "alice", renewForm(long, "48h"), true)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/namespaces#team-b/long" {
+		t.Fatalf("renew: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(s.kube.patches) != 1 || !strings.Contains(s.kube.patches[0], `"duration":"48h0m0s"`) || !strings.Contains(s.kube.patches[0], `"resourceVersion":"1"`) {
+		t.Fatalf("patches %v", s.kube.patches)
+	}
+	if strings.Contains(s.kube.patches[0], "requester") || strings.Contains(s.kube.patches[0], "memory") {
+		t.Errorf("the patch changes more than the duration: %s", s.kube.patches[0])
+	}
+	if !s.sar.asked("patch", "team-b", "long") {
+		t.Error("no access review of patch gpuassignments named long")
+	}
+	// An admission refusal is shown.
+	s.kube.patchErr = apierrors.NewForbidden(gaResource, "long", errors.New("denied request: spec.duration 72h exceeds the maximum of 48h"))
+	rec = s.postForm(t, path, "alice", renewForm(s.kube.get("team-b", "long"), "72h"), true)
+	if rec.Code != 403 || !strings.Contains(rec.Body.String(), "exceeds the maximum of 48h") {
+		t.Fatalf("refused renewal: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestRenewAfterAStatusWrite: the controller wrote the status since the
+// page was shown (resourceVersion moved, generation not): the renewal goes
+// through, with the optimistic lock on the version read.
+func TestRenewAfterAStatusWrite(t *testing.T) {
+	s := newTestServer(t)
+	seen := idleAssignment(s, "team-b", "long")
+	status := seen.DeepCopy()
+	status.ResourceVersion = "5"
+	status.Status.Consumers = []string{"pod-1"}
+	s.kube.put(status)
+	rec := s.postForm(t, "/namespaces/team-b/assignments/long/renew", "alice", renewForm(seen, "48h"), true)
+	if rec.Code != http.StatusSeeOther || len(s.kube.patches) != 1 || !strings.Contains(s.kube.patches[0], `"resourceVersion":"5"`) {
+		t.Fatalf("renewal after a status write: %d %v", rec.Code, s.kube.patches)
+	}
+}
+
+// TestRenewOfAnotherVersion: the spec was changed since the page showed
+// it, or between the handler's read and its patch; the renewal is refused
+// and patches nothing.
+func TestRenewOfAnotherVersion(t *testing.T) {
+	s := newTestServer(t)
+	seen := idleAssignment(s, "team-b", "long")
+	changed := seen.DeepCopy()
+	changed.ResourceVersion, changed.Generation = "2", 2
+	changed.Spec.Duration = metav1.Duration{Duration: 30 * time.Hour}
+	s.kube.put(changed)
+	rec := s.postForm(t, "/namespaces/team-b/assignments/long/renew", "alice", renewForm(seen, "48h"), true)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "changed since you looked") {
+		t.Fatalf("renewal of the old generation: %d %s", rec.Code, rec.Body.String())
+	}
+	// Another object under the name.
+	other := s.kube.get("team-b", "long")
+	other.UID = "00000000-0000-4000-8000-999999999999"
+	if rec := s.postForm(t, "/namespaces/team-b/assignments/long/renew", "alice", renewForm(other, "48h"), true); rec.Code != http.StatusConflict {
+		t.Fatalf("renewal of another object: %d", rec.Code)
+	}
+	// Changed between the handler's read and its patch.
+	current := s.kube.get("team-b", "long")
+	s.kube.mu.Lock()
+	s.kube.afterGet = func(stored *v1alpha1.GPUAssignment) {
+		stored.ResourceVersion, stored.Generation = "9", 3
+		stored.Spec.Duration = metav1.Duration{Duration: 20 * time.Hour}
+	}
+	s.kube.mu.Unlock()
+	rec = s.postForm(t, "/namespaces/team-b/assignments/long/renew", "alice", renewForm(current, "48h"), true)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "changed since you looked") {
+		t.Fatalf("renewal changed under the handler: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(s.kube.patches) != 0 || s.kube.get("team-b", "long").Spec.Duration.Duration != 20*time.Hour {
+		t.Fatalf("patched: %v", s.kube.patches)
+	}
+}
+
+// TestNamedRightAndFreshReviews: a delete right on another object name does
+// not allow releasing this one, and every write asks again.
+func TestNamedRightAndFreshReviews(t *testing.T) {
+	s := newTestServer(t)
+	long := idleAssignment(s, "team-b", "long")
+	otherOne := idleAssignment(s, "team-b", "other-one")
+	s.sar.revoke(rule{"group:team-b-devs", "delete", auth.APIGroup, "gpuassignments", "", "team-b"})
+	s.sar.grantNamed(rule{"group:team-b-devs", "delete", auth.APIGroup, "gpuassignments", "", "team-b"}, "other-one")
+	if rec := s.postForm(t, "/namespaces/team-b/assignments/long/release", "alice", releaseForm(long), true); rec.Code != http.StatusForbidden {
+		t.Fatalf("release with a right on another name: %d", rec.Code)
+	}
+	if rec := s.postForm(t, "/namespaces/team-b/assignments/other-one/release", "alice", releaseForm(otherOne), true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("release with the right on its name: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(s.kube.deleted) != 1 || s.kube.get("team-b", "long") == nil {
+		t.Fatal("the wrong assignment was released")
+	}
+	// Two identical POSTs: two reviews, none answered from the cache.
+	before := s.sar.countReviews("delete", "team-b", "long")
+	for range 2 {
+		s.postForm(t, "/namespaces/team-b/assignments/long/release", "alice", releaseForm(long), true)
+	}
+	if got := s.sar.countReviews("delete", "team-b", "long") - before; got != 2 {
+		t.Fatalf("%d reviews for two writes, want 2", got)
+	}
+}
+
+// TestWritesNeedTheExactRight: create pods alone, or the GPUAssignment
+// right alone, is not enough.
+func TestWritesNeedTheExactRight(t *testing.T) {
+	podsOnly := func(s testServer) {
+		for _, verb := range []string{"create", "patch", "delete"} {
+			s.sar.revoke(rule{"group:team-b-devs", verb, auth.APIGroup, "gpuassignments", "", "team-b"})
+		}
+	}
+	assignmentsOnly := func(s testServer) {
+		s.sar.revoke(rule{"group:team-b-devs", "create", "", "pods", "", "team-b"})
+	}
+	for name, tt := range map[string]struct {
+		setup func(testServer)
+		post  func(testServer, *testing.T) *httptest.ResponseRecorder
+	}{
+		"assign with create pods but not create gpuassignments": {podsOnly, func(s testServer, t *testing.T) *httptest.ResponseRecorder {
+			return s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", "x"), true)
+		}},
+		"assign with create gpuassignments but not create pods": {assignmentsOnly, func(s testServer, t *testing.T) *httptest.ResponseRecorder {
+			return s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", "x"), true)
+		}},
+		"release without delete gpuassignments": {podsOnly, func(s testServer, t *testing.T) *httptest.ResponseRecorder {
+			return s.postForm(t, "/namespaces/team-b/assignments/long/release", "alice", releaseForm(s.kube.get("team-b", "long")), true)
+		}},
+		"renew without patch gpuassignments": {podsOnly, func(s testServer, t *testing.T) *httptest.ResponseRecorder {
+			return s.postForm(t, "/namespaces/team-b/assignments/long/renew", "alice", renewForm(s.kube.get("team-b", "long"), "48h"), true)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newTestServer(t)
+			idleAssignment(s, "team-b", "long")
+			tt.setup(s)
+			if rec := tt.post(s, t); rec.Code != http.StatusForbidden {
+				t.Fatalf("code %d, want 403: %s", rec.Code, rec.Body.String())
+			}
+			if len(s.kube.created)+len(s.kube.deleted)+len(s.kube.patches) != 0 {
+				t.Fatal("a write was made")
+			}
+		})
+	}
+	// Assign asks create gpuassignments in the namespace.
+	s := newTestServer(t)
+	if rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", "x"), true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("assign: %d", rec.Code)
+	}
+	if !s.sar.asked("create", "team-b", "") {
+		t.Error("no access review of create gpuassignments")
+	}
+}
+
+// TestAssignmentListNeedsListRight: where alice may create pods but not
+// list GPUAssignments, only the quota is shown.
+func TestAssignmentListNeedsListRight(t *testing.T) {
+	s := newTestServer(t)
+	idleAssignment(s, "team-b", "secret-one")
+	s.sar.revoke(rule{"group:team-b-devs", "list", auth.APIGroup, "gpuassignments", "", "team-b"})
+	body := s.do("GET", "/namespaces", "alice").Body.String()
+	if strings.Contains(body, "secret-one") || !strings.Contains(body, "You may not list the GPU assignments of this namespace") ||
+		!strings.Contains(body, "Granted") {
+		t.Fatalf("page:\n%s", body)
+	}
+	rec := s.do("GET", "/api/v1/namespaces/team-b/assignments", "alice")
+	var got NamespaceView
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != 200 {
+		t.Fatal(rec.Code, err)
+	}
+	if !got.AssignmentsHidden || len(got.Assignments) != 0 || len(got.Quotas) != 2 {
+		t.Fatalf("API: %+v", got)
+	}
+}
+
+func TestRateLimiterEvictsOldest(t *testing.T) {
+	clk := newFakeClock()
+	l := newRateLimiter(1, time.Hour, clk.Now)
+	for i := range maxRateBuckets {
+		l.allow(fmt.Sprint(i)) // each bucket emptied: none can be pruned
+		clk.Advance(time.Millisecond)
+	}
+	if !l.allow("new") || len(l.buckets) != maxRateBuckets {
+		t.Fatalf("buckets %d", len(l.buckets))
+	}
+	if _, ok := l.buckets["0"]; ok {
+		t.Error("the oldest bucket was kept")
+	}
+	if _, ok := l.buckets["1"]; !ok {
+		t.Error("a newer bucket was evicted")
+	}
+}
+
+func TestWriteRateLimit(t *testing.T) {
+	s := newTestServer(t)
+	path := "/namespaces/team-b/assignments/nope/release"
+	for i := range WriteRateLimit {
+		if rec := s.postForm(t, path, "alice", nil, true); rec.Code != 404 {
+			t.Fatalf("request %d: %d", i+1, rec.Code)
+		}
+	}
+	rec := s.postForm(t, path, "alice", nil, true)
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("request %d: %d, want 429", WriteRateLimit+1, rec.Code)
+	}
+	// Another identity has its own bucket.
+	if rec := s.postForm(t, path, "root", nil, true); rec.Code == http.StatusTooManyRequests {
+		t.Fatal("root limited by alice's requests")
+	}
+	// A token comes back after a sixth of the window.
+	s.clk.Advance(WriteRateWindow / WriteRateLimit)
+	if rec := s.postForm(t, path, "alice", nil, true); rec.Code != 404 {
+		t.Fatalf("after the refill: %d", rec.Code)
+	}
+	if rec := s.postForm(t, path, "alice", nil, true); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("second after the refill: %d", rec.Code)
+	}
+}
+
+func TestFormRoutes(t *testing.T) {
+	s := newTestServer(t)
+	for _, tt := range []struct {
+		method, path string
+		code         int
+		allow        string
+	}{
+		{"PUT", "/namespaces/team-b/assignments/x/release", 405, "GET, HEAD, POST"},
+		{"GET", "/namespaces/team-b/assignments/x/renew", 405, "POST"},
+		{"PUT", "/assign", 405, "GET, HEAD, POST"},
+		{"POST", "/namespaces", 405, "GET, HEAD"},
+		{"GET", "/namespaces/team-b/assignments//release", 404, ""},
+		{"GET", "/namespaces/team-b/assignments/x/delete", 404, ""},
+	} {
+		rec := s.do(tt.method, tt.path, "alice")
+		if rec.Code != tt.code || rec.Header().Get("Allow") != tt.allow {
+			t.Errorf("%s %s: %d Allow %q, want %d %q", tt.method, tt.path, rec.Code, rec.Header().Get("Allow"), tt.code, tt.allow)
+		}
+	}
+	if got := s.srv.routeName("/namespaces/team-b/assignments/x/release"); got != routeRelease {
+		t.Errorf("route label %q, want the pattern", got)
+	}
+	if got := s.srv.routeName("/api/v1/namespaces/team-b/assignments"); got != routeAPIAssignments {
+		t.Errorf("route label %q, want the pattern", got)
+	}
+}
+
+func TestMatchRoute(t *testing.T) {
+	for _, tt := range []struct {
+		pattern, path string
+		ok            bool
+		vals          []string
+	}{
+		{"/a/{x}/b", "/a/1/b", true, []string{"x", "1"}},
+		{"/a/{x}/b", "/a//b", false, nil},
+		{"/a/{x}/b", "/a/1/2/b", false, nil},
+		{"/a/{x}/b", "/a/1/c", false, nil},
+		{"/a", "/a", true, nil},
+		{"/a", "/a/", false, nil},
+	} {
+		vals, ok := matchRoute(tt.pattern, tt.path)
+		if ok != tt.ok || strings.Join(vals, ",") != strings.Join(tt.vals, ",") {
+			t.Errorf("matchRoute(%q, %q) = %v %v", tt.pattern, tt.path, vals, ok)
+		}
+	}
+}
