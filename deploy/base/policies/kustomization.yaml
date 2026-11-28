@@ -26,4 +26,3 @@ resources:
   - controller-restrictions-pods.yaml
   - controller-restrictions-claims.yaml
   - portal-quota-protection.yaml
-  - portal-deviceclass-protection.yaml

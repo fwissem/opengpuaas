@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/yaml"
 )
 
 // policySettings lists, per policy in deploy/base/policies, the literal
@@ -30,7 +32,6 @@ var policySettings = map[string][]string{
 	"controller-restrictions-pods":        {"controllerServiceAccount", "optInLabel", "allocationPodImage"},
 	"controller-restrictions-claims":      {"controllerServiceAccount", "optInLabel", "pools"},
 	"portal-quota-protection":             {"portalServiceAccount"},
-	"portal-deviceclass-protection":       {"portalServiceAccount"},
 }
 
 // celStringList is how the policies write a list of strings: ["a", "b"].
@@ -126,6 +127,7 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		"pools":                    args["pools"],
 		"optInLabel":               args["opt-in-label"],
 		"maxDuration":              args["max-duration"],
+		"portalServiceAccount":     portalServiceAccount(t, base),
 	}
 	if param["controllerServiceAccount"] != controllerSA {
 		t.Errorf("the Deployment runs as %s, the suite impersonates %s", param["controllerServiceAccount"], controllerSA)
@@ -268,11 +270,24 @@ func checkSizesPublisherTarget(t *testing.T, base string, dep *appsv1.Deployment
 	}
 }
 
-// portalServiceAccount is the identity the portal's Deployment runs as (the
-// kustomization puts it in namespace dra-gpu-portal), which the portal
-// policies name; the parameter ConfigMap and the suite name the same one.
+// portalServiceAccount is the identity the portal runs as once deploy/base
+// is rendered: system:serviceaccount:<the namespace deploy/base/
+// kustomization.yaml sets on every object>:<the ServiceAccount of the
+// portal's Deployment>, which must be the ServiceAccount portal/
+// serviceaccount.yaml defines. portal-quota-protection must name exactly
+// it, or the fence would constrain an identity nobody runs as.
 func portalServiceAccount(t *testing.T, base string) string {
 	t.Helper()
+	data, err := os.ReadFile(filepath.Join(base, "kustomization.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kust struct {
+		Namespace string `json:"namespace"`
+	}
+	if err := yaml.Unmarshal(data, &kust); err != nil || kust.Namespace == "" {
+		t.Fatalf("deploy/base/kustomization.yaml sets no namespace (%v)", err)
+	}
 	objs, err := decodeManifests(filepath.Join(base, "portal", "deployment.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -284,7 +299,15 @@ func portalServiceAccount(t *testing.T, base string) string {
 	if !ok {
 		t.Fatalf("portal/deployment.yaml holds a %T", objs[0])
 	}
-	sa := "system:serviceaccount:dra-gpu-portal:" + dep.Spec.Template.Spec.ServiceAccountName
+	saObjs, err := decodeManifests(filepath.Join(base, "portal", "serviceaccount.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := dep.Spec.Template.Spec.ServiceAccountName
+	if len(saObjs) != 1 || saObjs[0].GetName() != name {
+		t.Errorf("the portal Deployment runs as ServiceAccount %q, which portal/serviceaccount.yaml does not define", name)
+	}
+	sa := "system:serviceaccount:" + kust.Namespace + ":" + name
 	if sa != portalSA {
 		t.Errorf("the portal runs as %s, the suite impersonates %s", sa, portalSA)
 	}

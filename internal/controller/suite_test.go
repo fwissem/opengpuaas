@@ -458,7 +458,6 @@ var policyNames = []string{
 	"controller-restrictions-pods",
 	"controller-restrictions-claims",
 	"portal-quota-protection",
-	"portal-deviceclass-protection",
 }
 
 // policyParamsKey is the ConfigMap of policyParamsName, where the suite's
@@ -709,8 +708,6 @@ func waitForEnforcement(ctx context.Context) error {
 			ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: on.Name},
 			Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}},
 		}), "the GPU portal may write only the quotas it manages"},
-		{"portal-deviceclass-protection", create(portal, &resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: "probe.example.com"}}),
-			"a DeviceClass created by the GPU portal must be labelled"},
 	}
 	if len(probes) != len(policyNames) {
 		return fmt.Errorf("%d probes for %d policies", len(probes), len(policyNames))

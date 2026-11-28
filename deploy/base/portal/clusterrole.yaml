@@ -62,12 +62,3 @@ rules:
   - apiGroups: [""]
     resources: ["resourcequotas"]
     verbs: ["create", "patch", "delete"]
-  # Admin view, /admin/pools: create the DeviceClass of a pool for a card
-  # model no pool selects, for administrators only. Never update or delete:
-  # an existing class, a pool's included, is never changed by the portal.
-  # The admission policy portal-deviceclass-protection admits only the shape
-  # the page builds: the project labels and one selector on the driver and
-  # one attribute.
-  - apiGroups: ["resource.k8s.io"]
-    resources: ["deviceclasses"]
-    verbs: ["create"]

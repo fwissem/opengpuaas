@@ -102,13 +102,12 @@ func createTestRoles(ctx context.Context) error {
 		},
 		// The Admin view's writes of the portal (deploy/base/portal/
 		// clusterrole.yaml), plus get and update, so that a denial of the
-		// portal in these tests comes from portal-quota-protection and
-		// portal-deviceclass-protection, not from RBAC.
+		// portal in these tests comes from portal-quota-protection, not
+		// from RBAC.
 		&rbacv1.ClusterRole{
 			ObjectMeta: metav1.ObjectMeta{Name: "envtest-portal-admin-writes"},
 			Rules: []rbacv1.PolicyRule{
 				{APIGroups: []string{""}, Resources: []string{"resourcequotas"}, Verbs: []string{"get", "create", "update", "patch", "delete"}},
-				{APIGroups: []string{"resource.k8s.io"}, Resources: []string{"deviceclasses"}, Verbs: []string{"create"}},
 			},
 		},
 		&rbacv1.ClusterRoleBinding{

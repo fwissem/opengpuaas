@@ -1,29 +1,26 @@
 package controller
 
 import (
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
-	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// These tests exercise portal-quota-protection and
-// portal-deviceclass-protection (deploy/base/policies): what the portal's
-// ServiceAccount may do with ResourceQuotas and DeviceClasses for the Admin
+// These tests exercise portal-quota-protection (deploy/base/policies): what
+// the portal's ServiceAccount may do with ResourceQuotas for the Admin
 // view. createTestRoles grants the portal the RBAC, so a denial comes from
-// the policies.
+// the policy.
 
 const (
 	quotaDenialLabel = "the GPU portal may write only the quotas it manages"
 	quotaDenialName  = "the GPU portal may write only quotas named gpu-<pool>"
 	quotaDenialScope = "must have no scopes or scope selector"
 	quotaDenialKeys  = "may limit only GPU device counts"
-	classDenialLabel = "a DeviceClass created by the GPU portal must be labelled"
-	classDenialSel   = "must have exactly one CEL selector comparing device.driver and one attribute"
 )
 
 // portalQuota is a quota as the portal's quotas page writes it.
@@ -110,69 +107,28 @@ func TestPolicyPortalQuotas(t *testing.T) {
 	unlabelled := own.DeepCopy()
 	unlabelled.Labels = nil
 	wantDenied(t, "drop the label of the managed quota", portal.Update(ctx, unlabelled), quotaDenialLabel)
+	// Nor scope it.
+	selected := own.DeepCopy()
+	selected.Spec.ScopeSelector = &corev1.ScopeSelector{MatchExpressions: []corev1.ScopedResourceSelectorRequirement{
+		{ScopeName: corev1.ResourceQuotaScopePriorityClass, Operator: corev1.ScopeSelectorOpExists},
+	}}
+	wantDenied(t, "add a scope selector to the managed quota", portal.Patch(ctx, selected, client.MergeFrom(own)), quotaDenialScope)
+	scoped := own.DeepCopy()
+	scoped.Spec.Scopes = []corev1.ResourceQuotaScope{corev1.ResourceQuotaScopePriorityClass}
+	if err := portal.Patch(ctx, scoped, client.MergeFrom(own)); err == nil {
+		t.Error("add scopes to the managed quota: allowed")
+	} else if apierrors.IsForbidden(err) && !strings.Contains(err.Error(), quotaDenialScope) {
+		t.Errorf("add scopes to the managed quota: %v", err)
+	}
 	wantAllowed(t, "delete the managed quota", portal.Delete(ctx, own))
-}
 
-// portalClass is a DeviceClass as the pools page creates it.
-func portalClass(name string) *resourcev1.DeviceClass {
-	return &resourcev1.DeviceClass{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{
-			"app.kubernetes.io/part-of": "dra-gpu-portal", "app.kubernetes.io/managed-by": "dra-gpu-portal",
-		}},
-		Spec: resourcev1.DeviceClassSpec{Selectors: []resourcev1.DeviceSelector{{CEL: &resourcev1.CELDeviceSelector{
-			Expression: `device.driver == "gpu-z.example.com" && device.attributes["gpu-z.example.com"].productName == "SIM-Z 40GB (PCIe)"`,
-		}}}},
+	// A quota that looks like the portal's (gpu- name, the label) but holds
+	// a CPU key, made by someone else: the portal may not delete it.
+	lookalike := portalQuota(ns, "gpu-lookalike")
+	lookalike.Spec.Hard[corev1.ResourceLimitsCPU] = resource.MustParse("2")
+	if err := adminClient.Create(ctx, lookalike); err != nil {
+		t.Fatalf("create the lookalike quota: %v", err)
 	}
-}
-
-func TestPolicyPortalDeviceClasses(t *testing.T) {
-	ctx := testCtx(t)
-	portal := clientAs(t, portalIdentity)
-	sel := func(exprs ...string) func(*resourcev1.DeviceClass) {
-		return func(c *resourcev1.DeviceClass) {
-			c.Spec.Selectors = nil
-			for _, e := range exprs {
-				c.Spec.Selectors = append(c.Spec.Selectors, resourcev1.DeviceSelector{CEL: &resourcev1.CELDeviceSelector{Expression: e}})
-			}
-		}
-	}
-	good := portalClass("x").Spec.Selectors[0].CEL.Expression
-	for _, tt := range []struct {
-		name   string
-		mutate func(*resourcev1.DeviceClass)
-		want   string // empty: allowed
-	}{
-		{"the pools page's class", nil, ""},
-		{"a qualified attribute", sel(`device.driver == "gpu.nvidia.com" && device.attributes["example.com"].productName == "A100"`), ""},
-		{"without labels", func(c *resourcev1.DeviceClass) { c.Labels = nil }, classDenialLabel},
-		{"without the managed-by label", func(c *resourcev1.DeviceClass) { delete(c.Labels, "app.kubernetes.io/managed-by") }, classDenialLabel},
-		{"a selector with || true", sel(good + ` || true`), classDenialSel},
-		{"a selector that is true", sel(`true`), classDenialSel},
-		{"the driver only", sel(`device.driver == "gpu-z.example.com"`), classDenialSel},
-		{"a regex", sel(`device.driver == "gpu-z.example.com" && device.attributes["gpu-z.example.com"].productName.matches(".*")`), classDenialSel},
-		{"a quote in the literal", sel(`device.driver == "gpu-z.example.com" && device.attributes["gpu-z.example.com"].productName == "a" || "b" == "b"`), classDenialSel},
-		{"two selectors", sel(good, good), classDenialSel},
-		{"no selector", sel(), classDenialSel},
-		{"a configuration", func(c *resourcev1.DeviceClass) {
-			c.Spec.Config = []resourcev1.DeviceClassConfiguration{{DeviceConfiguration: resourcev1.DeviceConfiguration{
-				Opaque: &resourcev1.OpaqueDeviceConfiguration{Driver: "gpu-z.example.com", Parameters: runtime.RawExtension{Raw: []byte(`{}`)}},
-			}}}
-		}, "must have no configuration"},
-	} {
-		c := portalClass("probe-" + randomSuffix(t) + ".example.com")
-		if tt.mutate != nil {
-			tt.mutate(c)
-		}
-		err := portal.Create(ctx, c, client.DryRunAll)
-		if tt.want == "" {
-			wantAllowed(t, "create "+tt.name, err)
-		} else {
-			wantDenied(t, "create "+tt.name, err, tt.want)
-		}
-	}
-	// Any other identity is unaffected.
-	other := portalClass("probe-admin.example.com")
-	other.Labels = nil
-	sel(`true`)(other)
-	wantAllowed(t, "an administrator creates any class", adminClient.Create(ctx, other, client.DryRunAll))
+	wantDenied(t, "delete a labelled gpu- quota with a CPU key", portal.Delete(ctx, lookalike), quotaDenialKeys)
+	wantAllowed(t, "an administrator deletes the lookalike", adminClient.Delete(ctx, lookalike))
 }
