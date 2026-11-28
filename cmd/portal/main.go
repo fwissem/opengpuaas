@@ -121,9 +121,6 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("kubernetes config: %w", err)
 	}
-	if cfg.OAuthLogoutURL == "" {
-		cfg.OAuthLogoutURL = discoverOAuthLogout(ctx, restCfg, cfg.RequestTimeout, logger)
-	}
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, resourcev1.AddToScheme, v1alpha1.AddToScheme} {
 		if err := add(scheme); err != nil {
@@ -168,6 +165,14 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 	}
 	// The quota fence check, at once and every 10 minutes.
 	go srv.RunQuotaFence(ctx)
+	// The OAuth server's logout URL, unless given: looked for until found.
+	if cfg.OAuthLogoutURL == "" {
+		get, err := oauthMetadataGetter(restCfg, cfg.RequestTimeout)
+		if err != nil {
+			return fmt.Errorf("discovery client: %w", err)
+		}
+		go findOAuthLogout(ctx, oauthLogoutRetry, get, srv.SetOAuthLogoutURL, logger)
+	}
 
 	var certs *certwatcher.CertWatcher
 	if cfg.TLSCertFile != "" {
@@ -258,35 +263,65 @@ func publicURL(fromFlag string, getenv func(string) string) string {
 	return strings.TrimSpace(getenv(portal.PublicURLEnv))
 }
 
-// discoverOAuthLogout returns the OAuth server's logout URL, from the OAuth
-// metadata the API server publishes (readable by any authenticated user), or
-// "" when it cannot be read: sign-out then ends the portal's and the proxy's
-// sessions only, and the reason is logged.
-func discoverOAuthLogout(ctx context.Context, restCfg *rest.Config, timeout time.Duration, logger *slog.Logger) string {
+// oauthLogoutRetry is how often the OAuth server's logout URL is looked for
+// again while it is unknown.
+const oauthLogoutRetry = 5 * time.Minute
+
+// oauthMetadataGetter returns a function that reads the OAuth metadata the
+// API server publishes (readable by any authenticated user), each read
+// bounded by timeout.
+func oauthMetadataGetter(restCfg *rest.Config, timeout time.Duration) (func(context.Context) ([]byte, error), error) {
 	dc, err := discovery.NewDiscoveryClientForConfig(restCfg)
 	if err != nil {
-		logger.Warn("sign-out will not end the OAuth server's login session: no discovery client", "error", err)
-		return ""
+		return nil, err
 	}
-	return oauthLogoutFrom(ctx, func(ctx context.Context) ([]byte, error) {
+	return func(ctx context.Context) ([]byte, error) {
 		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		return dc.RESTClient().Get().AbsPath(portal.OAuthMetadataPath).DoRaw(ctx)
-	}, logger)
+	}, nil
 }
 
 // oauthLogoutFrom reads the OAuth metadata with get and returns the logout
-// URL it gives, or "" (logged) when it cannot be read or used.
-func oauthLogoutFrom(ctx context.Context, get func(context.Context) ([]byte, error), logger *slog.Logger) string {
+// URL it gives.
+func oauthLogoutFrom(ctx context.Context, get func(context.Context) ([]byte, error)) (string, error) {
 	raw, err := get(ctx)
-	if err == nil {
-		var u string
-		if u, err = portal.OAuthLogoutFromMetadata(raw); err == nil {
-			if _, _, err = portal.ParseOAuthLogoutURL(u); err == nil {
-				return u
-			}
+	if err != nil {
+		return "", err
+	}
+	u, err := portal.OAuthLogoutFromMetadata(raw)
+	if err != nil {
+		return "", err
+	}
+	if _, _, err := portal.ParseOAuthLogoutURL(u); err != nil {
+		return "", err
+	}
+	return u, nil
+}
+
+// findOAuthLogout looks for the OAuth server's logout URL now and then every
+// interval until it is found or ctx ends, and gives it to set. It logs the
+// first failure and the success, once each, not every retry. Until then the
+// sign-out page warns that the OpenShift login may sign the user back in.
+func findOAuthLogout(ctx context.Context, interval time.Duration, get func(context.Context) ([]byte, error), set func(string) error, logger *slog.Logger) {
+	logged := false
+	for {
+		u, err := oauthLogoutFrom(ctx, get)
+		if err == nil {
+			err = set(u)
+		}
+		if err == nil {
+			logger.Info("sign-out ends the OAuth server's login session", "oauthLogoutURL", u)
+			return
+		}
+		if !logged {
+			logged = true
+			logger.Warn("sign-out does not end the OAuth server's login session yet: its logout URL is unknown; retrying every "+interval.String()+", or set --oauth-logout-url", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(interval):
 		}
 	}
-	logger.Warn("sign-out will not end the OAuth server's login session: its logout URL is unknown; set --oauth-logout-url", "error", err)
-	return ""
 }

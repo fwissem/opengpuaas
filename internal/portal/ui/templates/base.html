@@ -19,7 +19,7 @@
   <div class="user">
     <span class="user-name">{{.User}}</span>
     {{if .Admin}}<span class="label label-blue">Admin</span>{{end}}
-    {{if .User}}{{if .SignOutLink}}<a href="/oauth/sign_out" class="sign-out">Sign out</a>{{else}}<form method="post" action="/sign-out" class="inline-form sign-out">
+    {{if .User}}{{if .SignOutLink}}<a href="/sign-out" class="sign-out">Sign out</a>{{else}}<form method="post" action="/sign-out" class="inline-form sign-out">
       <input type="hidden" name="{{.CSRFField}}" value="{{.CSRF}}">
       <button type="submit" class="btn btn-secondary">Sign out</button>
     </form>{{end}}{{end}}

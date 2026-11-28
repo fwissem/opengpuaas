@@ -156,7 +156,11 @@ type Authenticator struct {
 	opts     AuthenticatorOptions
 	cache    *Cache[Identity]
 	refused  *Cache[struct{}]
-	flight   singleflight.Group
+	// revoked holds the tokens signed out (Revoke); expiry the expiry of a
+	// reviewed token, when its OAuthAccessToken object gives one.
+	revoked *revokedSet
+	expiry  *Cache[time.Time]
+	flight  singleflight.Group
 }
 
 // NewAuthenticator returns an authenticator using reviewer.
@@ -175,7 +179,9 @@ func NewAuthenticator(reviewer TokenReviewer, opts AuthenticatorOptions) *Authen
 	}
 	return &Authenticator{reviewer: reviewer, opts: opts,
 		cache:   NewCache[Identity](opts.CacheTTL, DefaultCacheSize, opts.Now),
-		refused: NewCache[struct{}](RefusedTokenTTL, DefaultCacheSize, opts.Now)}
+		refused: NewCache[struct{}](RefusedTokenTTL, DefaultCacheSize, opts.Now),
+		revoked: newRevokedSet(MaxRevokedTokens, opts.Now),
+		expiry:  NewCache[time.Time](MaxIdentityCacheTTL, DefaultCacheSize, opts.Now)}
 }
 
 // Authenticate returns the request's identity, from the cache when the
@@ -207,8 +213,10 @@ func (a *Authenticator) authenticate(r *http.Request, fresh bool) (Identity, err
 		return Identity{}, fmt.Errorf("%w: user header given %d times", ErrUnauthenticated, len(users))
 	}
 
-	sum := sha256.Sum256([]byte(token))
-	key := hex.EncodeToString(sum[:])
+	key := tokenKey(token)
+	if a.revoked.has(key) {
+		return Identity{}, errRevoked
+	}
 	id, ok := Identity{}, false
 	if !fresh {
 		if _, refused := a.refused.Get(key); refused {
@@ -231,11 +239,14 @@ func (a *Authenticator) authenticate(r *http.Request, fresh bool) (Identity, err
 		ch := a.flight.DoChan(flightKey, func() (any, error) {
 			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.opts.Timeout)
 			defer cancel()
-			id, err := a.review(rctx, token)
+			id, exp, err := a.review(rctx, token)
 			switch {
 			case err == nil:
 				a.refused.Delete(key)
 				a.cache.Set(key, id)
+				if !exp.IsZero() {
+					a.expiry.Set(key, exp)
+				}
 			case errors.Is(err, ErrUnauthenticated):
 				a.cache.Delete(key)
 				a.refused.Set(key, struct{}{})
@@ -309,28 +320,29 @@ func b64token(s string) bool {
 	return true
 }
 
-func (a *Authenticator) review(ctx context.Context, token string) (Identity, error) {
+func (a *Authenticator) review(ctx context.Context, token string) (Identity, time.Time, error) {
 	res, err := a.reviewer.Create(ctx, &authenticationv1.TokenReview{
 		Spec: authenticationv1.TokenReviewSpec{Token: token},
 	}, metav1.CreateOptions{})
 	switch {
 	case err != nil:
-		return Identity{}, fmt.Errorf("%w: token review failed: %w", ErrUnavailable, err)
+		return Identity{}, time.Time{}, fmt.Errorf("%w: token review failed: %w", ErrUnavailable, err)
 	case res == nil:
-		return Identity{}, fmt.Errorf("%w: empty token review response", ErrUnavailable)
+		return Identity{}, time.Time{}, fmt.Errorf("%w: empty token review response", ErrUnavailable)
 	case !res.Status.Authenticated:
-		return Identity{}, fmt.Errorf("%w: token not authenticated", ErrUnauthenticated)
+		return Identity{}, time.Time{}, fmt.Errorf("%w: token not authenticated", ErrUnauthenticated)
 	case res.Status.User.Username == "":
-		return Identity{}, fmt.Errorf("%w: token review without a user name", ErrUnauthenticated)
+		return Identity{}, time.Time{}, fmt.Errorf("%w: token review without a user name", ErrUnauthenticated)
 	case len(res.Status.User.Groups) > MaxReviewGroups:
-		return Identity{}, fmt.Errorf("%w: more than %d groups", ErrUnauthenticated, MaxReviewGroups)
+		return Identity{}, time.Time{}, fmt.Errorf("%w: more than %d groups", ErrUnauthenticated, MaxReviewGroups)
 	}
 	u := res.Status.User
 	if scopes, scoped := u.Extra[scopesExtraKey]; scoped && !sameSet(scopes, a.opts.RequiredScopes) {
-		return Identity{}, fmt.Errorf("%w: token scopes are not the required ones", ErrUnauthenticated)
+		return Identity{}, time.Time{}, fmt.Errorf("%w: token scopes are not the required ones", ErrUnauthenticated)
 	}
-	if err := a.checkClient(ctx, token, u.Username); err != nil {
-		return Identity{}, err
+	exp, err := a.checkClient(ctx, token, u.Username)
+	if err != nil {
+		return Identity{}, time.Time{}, err
 	}
 	id := Identity{User: u.Username, UID: u.UID, Groups: slices.Clone(u.Groups)}
 	if id.Groups == nil {
@@ -342,7 +354,7 @@ func (a *Authenticator) review(ctx context.Context, token string) (Identity, err
 			id.Extra[k] = slices.Clone(v)
 		}
 	}
-	return id, nil
+	return id, exp, nil
 }
 
 // sameSet reports whether a and b hold the same strings, ignoring order and
@@ -454,33 +466,45 @@ func AccessTokenObjectName(token string) (string, bool) {
 // checkClient binds the token to the portal's OAuth client: its
 // OAuthAccessToken object must exist and name OAuthClient and user. Error
 // messages hold neither the token nor its object name.
-func (a *Authenticator) checkClient(ctx context.Context, token, user string) error {
+func (a *Authenticator) checkClient(ctx context.Context, token, user string) (time.Time, error) {
 	if a.opts.OAuthClient == "" {
-		return nil
+		return time.Time{}, nil
 	}
 	if a.opts.Tokens == nil {
-		return fmt.Errorf("%w: no reader for OAuth access tokens", ErrUnavailable)
+		return time.Time{}, fmt.Errorf("%w: no reader for OAuth access tokens", ErrUnavailable)
 	}
 	name, ok := AccessTokenObjectName(token)
 	if !ok {
-		return fmt.Errorf("%w: not an OpenShift OAuth access token", ErrUnauthenticated)
+		return time.Time{}, fmt.Errorf("%w: not an OpenShift OAuth access token", ErrUnauthenticated)
 	}
 	obj := &unstructured.Unstructured{}
 	obj.SetGroupVersionKind(accessTokenGVK)
 	err := a.opts.Tokens.Get(ctx, client.ObjectKey{Name: name}, obj)
 	switch {
 	case apierrors.IsNotFound(err):
-		return fmt.Errorf("%w: no OAuth access token object for the token", ErrUnauthenticated)
+		return time.Time{}, fmt.Errorf("%w: no OAuth access token object for the token", ErrUnauthenticated)
 	case err != nil:
-		return fmt.Errorf("%w: reading the OAuth access token failed: %s", ErrUnavailable, apierrors.ReasonForError(err))
+		return time.Time{}, fmt.Errorf("%w: reading the OAuth access token failed: %s", ErrUnavailable, apierrors.ReasonForError(err))
 	}
 	clientName, _, _ := unstructured.NestedString(obj.Object, "clientName")
 	userName, _, _ := unstructured.NestedString(obj.Object, "userName")
 	if clientName != a.opts.OAuthClient {
-		return fmt.Errorf("%w: token issued to another OAuth client", ErrUnauthenticated)
+		return time.Time{}, fmt.Errorf("%w: token issued to another OAuth client", ErrUnauthenticated)
 	}
 	if userName != user {
-		return fmt.Errorf("%w: token object names another user", ErrUnauthenticated)
+		return time.Time{}, fmt.Errorf("%w: token object names another user", ErrUnauthenticated)
 	}
-	return nil
+	return accessTokenExpiry(obj), nil
+}
+
+// accessTokenExpiry is when an OAuthAccessToken object expires: its
+// creation time plus expiresIn seconds; zero when it does not say (no
+// expiry, or fields missing).
+func accessTokenExpiry(obj *unstructured.Unstructured) time.Time {
+	in, found, err := unstructured.NestedInt64(obj.Object, "expiresIn")
+	created := obj.GetCreationTimestamp()
+	if err != nil || !found || in <= 0 || created.IsZero() {
+		return time.Time{}
+	}
+	return created.Add(time.Duration(in) * time.Second)
 }

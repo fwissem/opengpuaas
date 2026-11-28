@@ -20,7 +20,7 @@ const (
 	csrfCookie = "__Host-gaas-csrf"
 )
 
-var signOutPageRE = regexp.MustCompile(`id="signout" data-logout="([^"]+)"`)
+var signOutPageRE = regexp.MustCompile(`id="signout" data-logout="([^"]*)"`)
 
 // authorizeOutcome follows the OAuth server's answers to an authorization
 // request at loc with c (cookies, no redirects followed), while they stay on
@@ -133,6 +133,17 @@ func TestPortalSignOut(t *testing.T) {
 	}
 
 	// The Sign out form, as the browser sends it.
+	// A copy of the proxy's session cookie, as someone who took it would
+	// keep it.
+	var stolen *http.Cookie
+	for _, c := range session.Jar.Cookies(portal) {
+		if c.Name == proxyCookie {
+			stolen = c
+		}
+	}
+	if stolen == nil {
+		t.Fatalf("no proxy session cookie %s after the login", proxyCookie)
+	}
 	resp = post("https://" + host)
 	page := readBody(resp)
 	for _, c := range session.Jar.Cookies(portal) {
@@ -145,6 +156,9 @@ func TestPortalSignOut(t *testing.T) {
 		lm := signOutPageRE.FindStringSubmatch(page)
 		if lm == nil {
 			t.Fatalf("POST %s: 200 without the sign-out page", portalSignOut)
+		}
+		if lm[1] == "" {
+			t.Fatalf("the sign-out page has no OAuth logout URL: the portal has not found it (see its log), so the OAuth server's session is not ended")
 		}
 		logout, err := url.Parse(html.UnescapeString(lm[1]))
 		if err != nil || !oauth.onIssuer(logout) || logout.Path != "/logout" || logout.RawQuery != "" {
@@ -176,8 +190,6 @@ func TestPortalSignOut(t *testing.T) {
 		if lresp.StatusCode >= 400 {
 			t.Errorf("POST %s/logout: status %d", oauth.host, lresp.StatusCode)
 		}
-	case resp.StatusCode == http.StatusSeeOther && resp.Header.Get("Location") == proxySignOut:
-		t.Errorf("POST %s went straight to %s: the portal does not know the OAuth server's logout URL (see its start log), so the OAuth server's session is not ended", portalSignOut, proxySignOut)
 	default:
 		t.Fatalf("POST %s: %d to %q, want 200 with the sign-out page", portalSignOut, resp.StatusCode, resp.Header.Get("Location"))
 	}
@@ -194,6 +206,19 @@ func TestPortalSignOut(t *testing.T) {
 		if c.Name == proxyCookie {
 			t.Errorf("the proxy's session cookie is still held after %s", proxySignOut)
 		}
+	}
+
+	// The copied proxy cookie still opens the proxy (its session is a
+	// stateless cookie), but the portal refuses the signed-out token: a page
+	// goes through the relogin flow, the API answers 401. (One portal
+	// replica: each holds its own list of signed-out tokens.)
+	replay := noRedirect(tr, nil)
+	cookieHeader := http.Header{"Cookie": {stolen.Name + "=" + stolen.Value}}
+	if code, h, _, err := portalDo(replay, http.MethodGet, host, "/inventory", http.Header{"Cookie": cookieHeader["Cookie"], "Accept": browserPage["Accept"]}); err != nil || code != http.StatusFound || h.Get("Location") != proxySignOut {
+		t.Errorf("the copied proxy cookie after the sign-out: GET /inventory %d to %q (%v), want 302 to %s", code, h.Get("Location"), err, proxySignOut)
+	}
+	if code, _, _, err := portalDo(replay, http.MethodGet, host, "/api/v1/me", cookieHeader); err != nil || code != http.StatusUnauthorized {
+		t.Errorf("the copied proxy cookie after the sign-out: GET /api/v1/me %d (%v), want 401", code, err)
 	}
 
 	// The next page needs a login, and the OAuth server asks for it.

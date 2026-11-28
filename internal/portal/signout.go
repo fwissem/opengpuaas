@@ -11,12 +11,16 @@ import (
 	"github.com/fwissem/dra-gpu-portal/internal/auth"
 )
 
-// Sign-out ends three sessions, in this order:
+// Sign-out ends four things, in this order:
 //
-//  1. The portal's own cookies (the CSRF token and the relogin guard), in
-//     the answer to POST /sign-out, a write like any other (s.mutating:
-//     public origin, fresh token review, CSRF token), so that another site
-//     cannot sign a user out through the portal.
+//  1. The portal's own state, in the answer to POST /sign-out, a write like
+//     any other (s.mutating: public origin, fresh token review, CSRF token),
+//     so that another site cannot sign a user out through the portal: the
+//     CSRF and relogin cookies are cleared, and the forwarded token is put in
+//     the authenticator's deny set (auth.Authenticator.Revoke) until its
+//     expiry, so that a copy of the proxy's cookie no longer reaches the
+//     portal. The deny set is per process: with several replicas each holds
+//     its own.
 //  2. The OpenShift OAuth server's login session (its cookie on the OAuth
 //     server's host). It outlives the proxy's session for up to the OAuth
 //     server's sessionMaxAgeSeconds after the password was entered, and while
@@ -24,16 +28,25 @@ import (
 //     without asking for a password: signing out of the proxy alone would let
 //     the next person at the browser in as the same user. The OAuth server's
 //     logout endpoint takes only POST and redirects only to the console
-//     afterwards, so the answer to POST /sign-out is a page whose script
-//     (static/signout.js) posts to it in the background, and whose
-//     Content-Security-Policy lets the page reach only that one other origin.
+//     afterwards, so the sign-out page's script (static/signout.js) posts to
+//     it in the background; the page's Content-Security-Policy lets it reach
+//     only that one other origin. This works only when the portal's Route is
+//     same-site with the OAuth server's (the default, both under the
+//     cluster's application domain): the browser applies the cookie the
+//     answer clears only then.
 //  3. The oauth-proxy's session, by sending the browser to signOutPath. The
 //     proxy clears its cookie and redirects to /, which, without a session,
 //     starts a fresh login: the user sees the OpenShift login page.
 //
-// Every target is fixed (signOutPath) or configuration (OAuthLogoutURL);
-// nothing is read from the request. Without OAuthLogoutURL, POST /sign-out
-// answers 303 to signOutPath at once.
+// When the logout URL is not known (yet: main retries the discovery), the
+// page warns that OpenShift may sign the user back in for a few minutes.
+// While writes are disabled (no public URL) the header links to GET
+// /sign-out, which shows the same page without step 1: it grants no power a
+// cross-site page lacks, since GET signOutPath, the proxy's, needs no token
+// either.
+//
+// Every target is fixed (signOutPath) or configuration (the logout URL);
+// nothing is read from the request.
 const (
 	routeSignOut = "/sign-out"
 	// oauthLogoutPath is the path of the OAuth server's logout endpoint,
@@ -53,29 +66,58 @@ func signOutCSP(oauthOrigin string) string {
 	return "default-src 'self'; connect-src 'self' " + oauthOrigin + "; frame-ancestors 'none'; form-action 'self'"
 }
 
+// oauthLogout is the OAuth server's logout URL, checked, and its origin.
+type oauthLogout struct {
+	url, origin string
+}
+
+// SetOAuthLogoutURL sets the OAuth server's logout URL the sign-out page
+// posts to (main sets it once discovered). An invalid URL is an error and
+// changes nothing.
+func (s *Server) SetOAuthLogoutURL(raw string) error {
+	u, o, err := ParseOAuthLogoutURL(raw)
+	if err != nil {
+		return err
+	}
+	s.oauthLogout.Store(&oauthLogout{url: u, origin: o})
+	return nil
+}
+
 // signOutPage is the data of the sign-out page.
 type signOutPage struct {
-	// LogoutURL is the OAuth server's logout endpoint, OAuthLogoutURL.
+	// LogoutURL is the OAuth server's logout endpoint; empty when unknown.
 	// The page then goes on to signOutPath, a constant of the template and
 	// of static/signout.js.
 	LogoutURL string
 }
 
-// handleSignOut is POST /sign-out: it clears the portal's cookies, then
-// sends the browser on (see the comment at the top of this file).
+// handleSignOut is POST /sign-out: it ends the portal's part (see the
+// comment at the top of this file) and shows the sign-out page.
 func (s *Server) handleSignOut(w http.ResponseWriter, r *http.Request, id auth.Identity, _ FreshChecker) {
 	auth.ClearCSRFCookie(w)
 	setReloginCookie(w, -1)
-	if s.oauthLogout == "" {
-		s.log.Info("signed out; the OAuth server's logout endpoint is not known, its login session stays", "user", id.User)
-		w.Header().Set("Location", signOutPath)
-		w.WriteHeader(http.StatusSeeOther)
-		return
+	if err := s.authn.Revoke(r); err != nil {
+		// The token was just reviewed, so this does not happen.
+		s.log.Error("signing out: the token could not be revoked", "user", id.User, "error", err)
 	}
-	s.log.Info("signed out", "user", id.User)
-	w.Header().Set("Content-Security-Policy", signOutCSP(s.oauthOrigin))
+	s.log.Info("signed out", "user", id.User, "oauthLogoutKnown", s.oauthLogout.Load() != nil)
+	s.renderSignOut(w, r)
+}
+
+// handleSignOutPage is GET /sign-out, the header's link while writes are
+// disabled: the sign-out page, without clearing or revoking anything.
+func (s *Server) handleSignOutPage(w http.ResponseWriter, r *http.Request) {
+	s.renderSignOut(w, r)
+}
+
+func (s *Server) renderSignOut(w http.ResponseWriter, r *http.Request) {
+	page := &signOutPage{}
+	if l := s.oauthLogout.Load(); l != nil {
+		page.LogoutURL = l.url
+		w.Header().Set("Content-Security-Policy", signOutCSP(l.origin))
+	}
 	// No user: the page shows nobody signed in and offers no form.
-	s.renderStatus(w, r, http.StatusOK, "signout", pageData{SignOut: &signOutPage{LogoutURL: s.oauthLogout}})
+	s.renderStatus(w, r, http.StatusOK, "signout", pageData{SignOut: page})
 }
 
 // ParseOAuthLogoutURL checks the OAuth server's logout URL (https, a host,

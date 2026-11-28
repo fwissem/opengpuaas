@@ -217,26 +217,35 @@ func TestOAuthLogoutFlag(t *testing.T) {
 func TestOAuthLogoutDiscovery(t *testing.T) {
 	var logs strings.Builder
 	logger := slog.New(slog.NewJSONHandler(&logs, nil))
-	get := func(raw string, err error) func(context.Context) ([]byte, error) {
-		return func(context.Context) ([]byte, error) { return []byte(raw), err }
-	}
-	if got := oauthLogoutFrom(t.Context(), get(`{"issuer":"https://oauth.apps.example.com"}`, nil), logger); got != "https://oauth.apps.example.com/logout" {
-		t.Errorf("discovered %q", got)
-	}
-	for _, tt := range []struct {
+	// Fails twice, then gives an invalid issuer once, then the right one.
+	answers := []struct {
 		raw string
 		err error
 	}{
 		{"", errors.New("not found")},
-		{`{"issuer":"http://oauth.apps.example.com"}`, nil},
 		{`{}`, nil},
-	} {
-		logs.Reset()
-		if got := oauthLogoutFrom(t.Context(), get(tt.raw, tt.err), logger); got != "" {
-			t.Errorf("discovered %q from %q, %v", got, tt.raw, tt.err)
-		}
-		if !strings.Contains(logs.String(), "sign-out will not end the OAuth server's login session") {
-			t.Errorf("not logged: %s", logs.String())
-		}
+		{`{"issuer":"http://oauth.apps.example.com"}`, nil},
+		{`{"issuer":"https://oauth.apps.example.com"}`, nil},
 	}
+	calls := 0
+	get := func(context.Context) ([]byte, error) {
+		a := answers[min(calls, len(answers)-1)]
+		calls++
+		return []byte(a.raw), a.err
+	}
+	var set []string
+	findOAuthLogout(t.Context(), time.Millisecond, get, func(u string) error { set = append(set, u); return nil }, logger)
+	if calls != 4 || !reflect.DeepEqual(set, []string{"https://oauth.apps.example.com/logout"}) {
+		t.Errorf("%d reads, set %q", calls, set)
+	}
+	if n := strings.Count(logs.String(), "sign-out does not end the OAuth server's login session yet"); n != 1 {
+		t.Errorf("the failure logged %d times, want once:\n%s", n, logs.String())
+	}
+	if n := strings.Count(logs.String(), "sign-out ends the OAuth server's login session"); n != 1 {
+		t.Errorf("the success logged %d times, want once", n)
+	}
+	// It stops with its context.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	findOAuthLogout(ctx, time.Hour, func(context.Context) ([]byte, error) { return nil, errors.New("down") }, func(string) error { t.Error("set"); return nil }, logger)
 }
