@@ -414,7 +414,10 @@ func portalLogin(t *testing.T, host string, tr *http.Transport, oauth oauthServe
 	}
 	api := noRedirect(tr, jar)
 
-	resp, err := browser.Get("https://" + host + "/oauth/start")
+	// Start where a user would, at a portal page: the proxy sends the login
+	// back there afterwards. (Starting at /oauth/start would make the proxy
+	// return to /oauth/start, which begins a new login.)
+	resp, err := browser.Get("https://" + host + "/api/v1/me")
 	if err != nil {
 		t.Fatalf("open the portal login: %v", err)
 	}
