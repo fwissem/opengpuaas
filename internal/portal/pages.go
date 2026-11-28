@@ -180,3 +180,19 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", staticMaxAge)
 	http.ServeFileFS(w, r, s.static, name)
 }
+
+// faviconMaxAge is how long browsers keep the answer to /favicon.ico.
+const faviconMaxAge = "public, max-age=86400"
+
+// handleFavicon answers the /favicon.ico browsers ask for by themselves
+// (the pages name /static/favicon.svg): 204, at once, with no identity and
+// nothing of the cluster, kept for a day, instead of a 404 page.
+func (s *Server) handleFavicon(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		plain(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	w.Header().Set("Cache-Control", faviconMaxAge)
+	w.WriteHeader(http.StatusNoContent)
+}

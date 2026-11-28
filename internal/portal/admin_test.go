@@ -202,7 +202,7 @@ func TestAdminAssignmentsPage(t *testing.T) {
 		`&lt;b&gt;bob&lt;/b&gt;`, "card-0-part-1", "GPU-0", "Reserved: claim is reserved &lt;b&gt;x&lt;/b&gt;",
 		`action="/admin/assignments/team-a/first/renew"`, `href="/admin/assignments/team-a/first/delete?uid=`,
 		`action="/admin/assignments/team-b/second/delete"`, `name="csrf_token" value="`,
-		"Reason59", "message &lt;i&gt;59&lt;/i&gt;", "3 shown of 3", `class="nav-link nav-current" aria-current="page">Admin</a>`,
+		"Reason59", "message &lt;i&gt;59&lt;/i&gt;", "Showing 3 of 3", `class="nav-link nav-current" aria-current="page">Admin</a>`,
 		`class="subnav-current" aria-current="page">Assignments</a>`,
 	} {
 		if !strings.Contains(body, want) {
@@ -246,11 +246,13 @@ func TestAdminAssignmentsPage(t *testing.T) {
 		t.Errorf("combined filters:\n%s", body)
 	}
 	body = s.do("GET", "/admin?namespace=%3Cscript%3E&phase=Nope", "root").Body.String()
-	if !strings.Contains(body, "The phase filter is not a phase") || !strings.Contains(body, "3 shown of 3") || strings.Contains(body, "<script>") {
+	if !strings.Contains(body, "The phase filter is not a phase") || !strings.Contains(body, "Showing 3 of 3") || strings.Contains(body, "<script>") {
 		t.Errorf("bad filters:\n%s", body)
 	}
 
 	// A history that cannot be read leaves the assignments.
+	// (after the cached read has aged out).
+	s.clk.Advance(historyCacheTTL)
 	s.kube.eventsErr = fmt.Errorf("forbidden")
 	body = s.do("GET", "/admin", "root").Body.String()
 	if !strings.Contains(body, "The history cannot be read now.") || !strings.Contains(body, "team-a/first") {
@@ -261,7 +263,7 @@ func TestAdminAssignmentsPage(t *testing.T) {
 func TestAdminHistoryCapped(t *testing.T) {
 	s := newAdminServer(t)
 	now := s.clk.Now()
-	for i := range eventPageSize*eventMaxPages + 1 {
+	for i := range eventPageSize + 1 {
 		s.kube.events = append(s.kube.events, assignmentEvent("team-a", "x", "R", "m", now.Add(time.Duration(i)*time.Second)))
 	}
 	body := s.do("GET", "/admin", "root").Body.String()

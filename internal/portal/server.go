@@ -41,6 +41,8 @@ const (
 	routeOther      = "other"
 	// routeStaticLabel is the route label of every static file.
 	routeStaticLabel = "/static/*"
+	// routeFavicon is the icon browsers ask for by themselves.
+	routeFavicon = "/favicon.ico"
 )
 
 var httpRequestsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -90,12 +92,14 @@ type Server struct {
 	// and writes then answer 503 (mutating.go).
 	publicOrigin string
 	// fence is the state of the quota fence check (admin_fence.go).
-	fence  quotaFence
-	now    func() time.Time
-	pages  map[string]*template.Template
-	static fs.FS
-	log    *slog.Logger
-	api    map[string]http.HandlerFunc
+	fence quotaFence
+	// history is the cache of the Admin view's history (admin.go).
+	history historyCache
+	now     func() time.Time
+	pages   map[string]*template.Template
+	static  fs.FS
+	log     *slog.Logger
+	api     map[string]http.HandlerFunc
 	// writes maps "METHOD /path" to a handler made by mutating.
 	writes map[string]http.Handler
 }
@@ -249,6 +253,10 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		s.handleStatic(w, r)
 		return
 	}
+	if r.URL.Path == routeFavicon {
+		s.handleFavicon(w, r)
+		return
+	}
 	// A path that is neither an API path nor a route is 404 before any
 	// identity is asked for.
 	if !strings.HasPrefix(r.URL.Path, "/api/") && s.allowed(r.URL.Path) == "" {
@@ -317,6 +325,9 @@ func (s *Server) allowed(path string) string {
 func (s *Server) routeName(path string) string {
 	if strings.HasPrefix(path, routeStatic) {
 		return routeStaticLabel
+	}
+	if path == routeFavicon {
+		return routeFavicon
 	}
 	if _, p, _, ok := lookupRoute(s.api, "", path); ok {
 		return p
