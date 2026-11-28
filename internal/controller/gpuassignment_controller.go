@@ -142,7 +142,7 @@ func NewGPUAssignmentReconciler(mgr ctrl.Manager, cfg Config) (*GPUAssignmentRec
 		cfg:      cfg,
 		warned:   &sync.Map{},
 		queues:   newPoolQueues(cfg.SerializePerPool, cfg.SerializeTimeout),
-		moves:    newMoveState(cfg.MoveUnusedReservations, cfg.MoveInterval),
+		moves:    newMoveState(cfg.MoveUnusedReservations, cfg.MoveInterval, cfg.MoveQuotaGrace),
 	}, nil
 }
 
@@ -499,6 +499,9 @@ func (r *GPUAssignmentReconciler) reconcile(ctx context.Context, req ctrl.Reques
 		return res, err
 	}
 
+	if err := r.moves.injectedFault(&ga); err != nil {
+		return ctrl.Result{}, err
+	}
 	orig := ga.DeepCopy()
 	res, err := r.reconcileActive(ctx, &ga)
 	if d := r.applyMove(ctx, orig, &ga, r.obs); d > 0 && (res.RequeueAfter == 0 || d < res.RequeueAfter) {
@@ -844,7 +847,7 @@ func (r *GPUAssignmentReconciler) noPoolAccess(ga *v1alpha1.GPUAssignment, pool 
 	r.reject(ga, v1alpha1.ReasonNoPoolAccess, fmt.Sprintf(
 		"namespace %s has no GPU quota for pool %s; ask an administrator to grant access by creating a ResourceQuota with %s",
 		ga.Namespace, pool, quotaResource(pool)))
-	ga.Status.Device, ga.Status.Model, ga.Status.Card = "", "", ""
+	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model, ga.Status.Card = "", "", "", ""
 	ga.Status.Consumers = nil
 }
 
@@ -1082,7 +1085,7 @@ func unknownSizeMessage(pool *inventory.Pool, size resource.Quantity) string {
 // publish recovers it.
 func (r *GPUAssignmentReconciler) unknownSize(ga *v1alpha1.GPUAssignment, pool *inventory.Pool) {
 	r.reject(ga, v1alpha1.ReasonUnknownSize, unknownSizeMessage(pool, ga.Spec.Memory))
-	ga.Status.Device, ga.Status.Model, ga.Status.Card = "", "", ""
+	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model, ga.Status.Card = "", "", "", ""
 	ga.Status.Consumers = nil
 }
 
@@ -1194,14 +1197,14 @@ func (r *GPUAssignmentReconciler) conflict(ga *v1alpha1.GPUAssignment, msg strin
 		r.recorder.Event(ga, corev1.EventTypeWarning, eventNameConflict, msg)
 	}
 	ga.Status.Phase = v1alpha1.PhaseFailed
-	ga.Status.Device, ga.Status.Model, ga.Status.Card = "", "", ""
+	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model, ga.Status.Card = "", "", "", ""
 	ga.Status.Consumers = nil
 	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonNameConflict, msg)
 }
 
 func (r *GPUAssignmentReconciler) setPending(ga *v1alpha1.GPUAssignment, reason, msg string) {
 	ga.Status.Phase = v1alpha1.PhasePending
-	ga.Status.Device, ga.Status.Model, ga.Status.Card = "", "", ""
+	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model, ga.Status.Card = "", "", "", ""
 	ga.Status.Consumers = nil
 	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, reason, msg)
 }
@@ -1255,6 +1258,10 @@ func (r *GPUAssignmentReconciler) allocate(ctx context.Context, ga *v1alpha1.GPU
 	if !metav1.IsControlledBy(&pod, ga) {
 		r.conflict(ga, fmt.Sprintf("pod %s exists and is not controlled by this assignment", pod.Name))
 		return 0, nil
+	}
+	if r.obs != nil {
+		r.obs.pod = &podObservation{uid: pod.UID, created: pod.CreationTimestamp.Time, terminating: !pod.DeletionTimestamp.IsZero()}
+		r.obs.allocClaim = &claimObservation{uid: claim.UID, created: claim.CreationTimestamp.Time}
 	}
 
 	msg, recheck := unschedulable(&pod, now, r.cfg.UnschedulableAfter)
@@ -1318,9 +1325,9 @@ func (r *GPUAssignmentReconciler) reserve(ctx context.Context, ga *v1alpha1.GPUA
 	st := &ga.Status
 	results := claim.Status.Allocation.Devices.Results
 	prevDevice := st.Device
-	st.Device = ""
+	st.Device, st.ResourcePool = "", ""
 	if len(results) > 0 {
-		st.Device = results[0].Device
+		st.Device, st.ResourcePool = results[0].Device, results[0].Pool
 		info, found, err := r.deviceInfo(ctx, results[0])
 		if err != nil {
 			return err

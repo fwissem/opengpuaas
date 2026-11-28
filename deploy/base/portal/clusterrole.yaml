@@ -4,8 +4,9 @@
 # what the user may do there. The gpuassignment-policy admission policy keeps
 # its writes to opted-in namespaces and within each namespace's limits.
 #
-# Deliberately not granted: pods, secrets, configmaps, ResourceClaims and
-# their templates, the status and finalizers of assignments, and any
+# Deliberately not granted here: pods, secrets, configmaps (the one ConfigMap
+# of the policy parameters is read through the namespaced Role in
+# params-role.yaml), ResourceClaims and their templates, the status and finalizers of assignments, and any
 # wildcard. Only the portal's Deployment runs with this ServiceAccount. The
 # oauth-proxy runs in its own Deployment with the ServiceAccount
 # dra-gpu-portal-proxy, which nothing binds: it logs users in as the OAuth

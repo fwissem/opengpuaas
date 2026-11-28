@@ -7,12 +7,16 @@ import (
 	"fmt"
 	"net"
 	"net/textproto"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/dra-gpu-portal/internal/controller"
 )
 
 // Defaults of the portal's settings.
@@ -91,6 +95,19 @@ type Config struct {
 	// RequestTimeout bounds the API calls made for one request. It must be
 	// shorter than the listener's WriteTimeout.
 	RequestTimeout time.Duration
+	// Pools are the DeviceClasses the portal shows, as the controller's
+	// --pools: the allowlist of pools. Required and non-empty.
+	Pools []string
+	// ProductAttribute is the device attribute that holds the product name.
+	// Empty means controller.DefaultProductAttribute.
+	ProductAttribute string
+	// CardAttribute is the device attribute that identifies the parent card.
+	// Empty means controller.DefaultCardAttribute.
+	CardAttribute string
+	// PolicyParams is the parameter ConfigMap of gpuassignment-policy, read
+	// for the cards reserved for whole-card use (the portal never writes
+	// it). The zero name turns the reading off.
+	PolicyParams types.NamespacedName
 }
 
 // DefaultConfig returns the configuration with every default.
@@ -109,7 +126,41 @@ func DefaultConfig() Config {
 		SARCacheTTL:          DefaultSARCacheTTL,
 		NamespaceConcurrency: DefaultNamespaceConcurrency,
 		RequestTimeout:       DefaultRequestTimeout,
+		ProductAttribute:     controller.DefaultProductAttribute,
+		CardAttribute:        controller.DefaultCardAttribute,
+		PolicyParams:         mustPolicyParams(controller.DefaultPolicyParams),
 	}
+}
+
+func mustPolicyParams(s string) types.NamespacedName {
+	n, err := controller.ParsePolicyParams(s)
+	if err != nil {
+		panic(err) // the controller's own default
+	}
+	return n
+}
+
+// attributeIdentifier is a DRA attribute name without its domain: a C
+// identifier of at most 32 characters.
+var attributeIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,31}$`)
+
+// validateAttributeName checks a device attribute name as DRA defines it:
+// an optional DNS subdomain and "/", then a C identifier.
+func validateAttributeName(name string) error {
+	ident := name
+	if domain, id, ok := strings.Cut(name, "/"); ok {
+		if bad := validation.IsDNS1123Subdomain(domain); len(bad) > 0 {
+			return fmt.Errorf("domain %q: %s", domain, strings.Join(bad, "; "))
+		}
+		if len(domain) > 63 {
+			return fmt.Errorf("domain %q is longer than 63 characters", domain)
+		}
+		ident = id
+	}
+	if !attributeIdentifier.MatchString(ident) {
+		return fmt.Errorf("%q is not a C identifier of at most 32 characters", ident)
+	}
+	return nil
 }
 
 // Validate checks the configuration.
@@ -188,6 +239,36 @@ func (c *Config) Validate() error {
 	}
 	if c.RequestTimeout <= 0 || c.RequestTimeout >= WriteTimeout {
 		errs = append(errs, fmt.Errorf("request timeout must be positive and shorter than the write timeout (%s), got %s", WriteTimeout, c.RequestTimeout))
+	}
+	if len(c.Pools) == 0 {
+		errs = append(errs, errors.New("at least one pool must be set (--pools)"))
+	}
+	for i, p := range c.Pools {
+		if bad := validation.IsDNS1123Subdomain(p); len(bad) > 0 {
+			errs = append(errs, fmt.Errorf("pool %q is not a DeviceClass name: %s", p, strings.Join(bad, "; ")))
+		} else if slices.Contains(c.Pools[:i], p) {
+			errs = append(errs, fmt.Errorf("pool %s is listed twice", p))
+		}
+	}
+	if ns, name := c.PolicyParams.Namespace, c.PolicyParams.Name; ns != "" || name != "" {
+		if ns == "" || name == "" {
+			errs = append(errs, errors.New("the policy parameters need a namespace and a name, or neither"))
+		}
+		if ns != "" {
+			if bad := validation.IsDNS1123Label(ns); len(bad) > 0 {
+				errs = append(errs, fmt.Errorf("policy parameters namespace %q: %s", ns, strings.Join(bad, "; ")))
+			}
+		}
+		if name != "" {
+			if bad := validation.IsDNS1123Subdomain(name); len(bad) > 0 {
+				errs = append(errs, fmt.Errorf("policy parameters name %q: %s", name, strings.Join(bad, "; ")))
+			}
+		}
+	}
+	for flagName, name := range map[string]string{"product attribute": c.ProductAttribute, "card attribute": c.CardAttribute} {
+		if err := validateAttributeName(name); err != nil {
+			errs = append(errs, fmt.Errorf("%s %q: %w", flagName, name, err))
+		}
 	}
 	return errors.Join(errs...)
 }

@@ -396,7 +396,7 @@ func TestMoveReleasePatch(t *testing.T) {
 // TestMovePendingPruned: a chosen move of an assignment that is gone is
 // forgotten.
 func TestMovePendingPruned(t *testing.T) {
-	m := newMoveState(true, time.Minute)
+	m := newMoveState(true, time.Minute, DefaultMoveQuotaGrace)
 	m.pick("gone", moveRequest{Pool: "p", At: moveNow}, time.Minute)
 	m.pick("live", moveRequest{Pool: "q", At: moveNow}, time.Minute)
 	m.prune(map[types.UID]bool{"live": true})
@@ -411,7 +411,7 @@ func TestMovePendingPruned(t *testing.T) {
 // TestMoveRateLimit: one move per pool per interval; pools are independent;
 // a chosen move is taken once, and not after its TTL.
 func TestMoveRateLimit(t *testing.T) {
-	m := newMoveState(true, time.Minute)
+	m := newMoveState(true, time.Minute, DefaultMoveQuotaGrace)
 	if !m.mayPick("p", moveNow, time.Minute) {
 		t.Fatal("a pool without moves may not move")
 	}
@@ -440,7 +440,7 @@ func TestMoveRateLimit(t *testing.T) {
 // TestMoveSettingUpdate: the effective setting follows the ConfigMap, back
 // to the flags when the keys go away.
 func TestMoveSettingUpdate(t *testing.T) {
-	m := newMoveState(false, 5*time.Minute)
+	m := newMoveState(false, 5*time.Minute, DefaultMoveQuotaGrace)
 	ctx := context.Background()
 	if s := m.update(ctx, map[string]string{MoveUnusedReservationsKey: "true", MoveIntervalKey: "20s"}, true); !s.On || s.Interval != 20*time.Second {
 		t.Errorf("with the keys: %+v", s)
@@ -569,4 +569,176 @@ func TestMoveMetricRegistered(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestMoveVerdict: whether the normal path's verdict ends a move. A pod
+// belongs to the new claim on the API server's clock only (its creation
+// against the claim's), whatever the controller's clock says; past the cap
+// every verdict is final, with or without a pod.
+func TestMoveVerdict(t *testing.T) {
+	server := moveNow
+	claim := &claimObservation{uid: "new-claim", created: server}
+	owned := &podObservation{uid: "new-pod", created: server}
+	older := &podObservation{uid: "other", created: server.Add(-time.Minute)}
+	terminating := &podObservation{uid: "new-pod", created: server, terminating: true}
+	startPod := &podObservation{uid: "old-pod", created: server}
+	const capd = 2 * time.Minute
+	for _, tc := range []struct {
+		name    string
+		reason  string
+		pod     *podObservation
+		claim   *claimObservation
+		elapsed time.Duration
+		want    bool
+	}{
+		// The controller's clock 2s ahead of the server's: only the
+		// creation times count, so the pod is still the new claim's.
+		// Ownership reads only the API server's creation times: a pod
+		// created in the claim's second is the claim's, however long the
+		// move has run on the controller's clock.
+		{"pod created with the claim, move 2s old", v1alpha1.ReasonUnschedulable, owned, claim, 2 * time.Second, true},
+		{"pod created with the claim, move 90s old", v1alpha1.ReasonUnschedulable, owned, claim, 90 * time.Second, true},
+		{"pod older than the new claim", v1alpha1.ReasonUnschedulable, older, claim, time.Second, false},
+		{"terminating new pod before the cap", v1alpha1.ReasonUnschedulable, terminating, claim, time.Second, false},
+		{"the pod that existed at the start", v1alpha1.ReasonUnschedulable, startPod, claim, time.Second, false},
+		{"pod seen on the released claim", v1alpha1.ReasonUnschedulable, owned, &claimObservation{uid: "old-claim", created: server}, time.Second, false},
+		{"unschedulable with no pod", v1alpha1.ReasonUnschedulable, nil, nil, time.Second, false},
+		{"unschedulable at the cap, pod not owned", v1alpha1.ReasonUnschedulable, older, claim, capd, true},
+		{"terminating new pod at the cap", v1alpha1.ReasonUnschedulable, terminating, claim, capd, true},
+		{"no pod at all at the cap", v1alpha1.ReasonWaitingForAllocation, nil, nil, capd, true},
+		{"waiting before the cap", v1alpha1.ReasonWaitingForAllocation, nil, nil, time.Minute, false},
+		{"queued before the cap", v1alpha1.ReasonQueued, nil, nil, time.Minute, false},
+		{"no capacity within the grace", v1alpha1.ReasonNoCapacity, nil, nil, time.Second, false},
+		{"no capacity after the grace", v1alpha1.ReasonNoCapacity, nil, nil, DefaultMoveQuotaGrace, true},
+		{"quota within the grace", v1alpha1.ReasonQuotaExceeded, nil, nil, time.Second, false},
+		{"quota after the grace", v1alpha1.ReasonQuotaExceeded, nil, nil, DefaultMoveQuotaGrace, true},
+		{"pod refused within the grace", v1alpha1.ReasonPodRejected, nil, nil, time.Second, false},
+		{"no pool access", v1alpha1.ReasonNoPoolAccess, nil, nil, 0, true},
+	} {
+		v := moveVerdict{Reason: tc.reason, Pod: tc.pod, Claim: tc.claim, OldClaim: "old-claim", OldPod: "old-pod", Elapsed: tc.elapsed, Cap: capd, Grace: DefaultMoveQuotaGrace}
+		if got := v.stable(); got != tc.want {
+			t.Errorf("%s: stable = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	// After a restart nothing is known of the old claim and pod:
+	// Unschedulable waits for the cap.
+	restart := moveVerdict{Reason: v1alpha1.ReasonUnschedulable, Pod: owned, Claim: claim, Elapsed: time.Minute, Cap: capd}
+	if restart.stable() {
+		t.Error("after a restart: Unschedulable is final before the cap")
+	}
+	restart.Elapsed = capd
+	if !restart.stable() {
+		t.Error("after a restart: Unschedulable is not final at the cap")
+	}
+
+	// podOwned: with no pod recorded at the start, a pod of the claim's
+	// second is the claim's; without the claim nothing is owned.
+	sameSecond := moveVerdict{Pod: &podObservation{uid: "p", created: server.Add(500 * time.Millisecond)}, Claim: claim, OldClaim: "old-claim"}
+	if !sameSecond.podOwned() {
+		t.Error("a same-second pod with no recorded start pod is not owned")
+	}
+	if (moveVerdict{Pod: owned, OldClaim: "old-claim"}).podOwned() {
+		t.Error("a pod is owned without a claim")
+	}
+}
+
+// TestMoveDecisionCap: the cap leaves a late pod its whole unschedulable
+// window after the longer of that window and the grace.
+func TestMoveDecisionCap(t *testing.T) {
+	r := &GPUAssignmentReconciler{cfg: Config{UnschedulableAfter: time.Minute}, moves: newMoveState(false, time.Minute, DefaultMoveQuotaGrace)}
+	if got, want := r.moveDecisionCap(), DefaultMoveQuotaGrace+time.Minute; got != want {
+		t.Errorf("cap = %s, want %s", got, want)
+	}
+	r.cfg.UnschedulableAfter = 10 * time.Minute
+	if got := r.moveDecisionCap(); got != 20*time.Minute {
+		t.Errorf("cap with a long window = %s, want 20m", got)
+	}
+}
+
+// TestQueueViewMoveHold: a moving assignment holds its pool past the
+// serialize timeout, within the hold bound (cap + timeout) from the start
+// of the move, and is timed out past it; the same for a move this process
+// started that the view does not show.
+func TestQueueViewMoveHold(t *testing.T) {
+	const pool = testPoolB
+	now := moveNow
+	lim := queueLimit{Now: now, Timeout: time.Second, MoveHold: 10 * time.Second}
+	self := queueAssignment("self", pool, 5, v1alpha1.PhasePending, "")
+	for _, tc := range []struct {
+		name    string
+		started time.Duration
+		held    bool
+	}{
+		{"within the timeout", 500 * time.Millisecond, true},
+		{"past the timeout, within the bound", 5 * time.Second, true},
+		{"at the bound", 10 * time.Second, false},
+		{"past the bound", time.Minute, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ga := queueAssignment("moving", pool, 0, v1alpha1.PhaseReserved, v1alpha1.ReasonReserved)
+			ga.Status.Conditions = append(ga.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionMoving, Status: metav1.ConditionTrue,
+				Reason: v1alpha1.ReasonReservationMoving, LastTransitionTime: metav1.NewTime(now.Add(-tc.started))})
+			v := buildQueueView(&self, pool, []v1alpha1.GPUAssignment{ga, self}, map[types.NamespacedName]*resourcev1.ResourceClaim{}, nil, lim)
+			if got := len(v.InFlight) == 1; got != tc.held {
+				t.Errorf("status: in flight %v, timed out %v; want held %v", names(v.InFlight), names(v.TimedOut), tc.held)
+			}
+			if !tc.held && (len(v.TimedOut) != 1 || poolBusy(v) == "") {
+				t.Errorf("status: timed out %v, want the move there (still reported busy for moves)", names(v.TimedOut))
+			}
+
+			plain := queueAssignment("moving", pool, 0, v1alpha1.PhaseReserved, v1alpha1.ReasonReserved)
+			q := &poolQueue{moving: map[types.NamespacedName]movingEntry{{Namespace: plain.Namespace, Name: plain.Name}: {uid: plain.UID, at: now.Add(-tc.started)}}}
+			claims := map[types.NamespacedName]*resourcev1.ResourceClaim{{Namespace: plain.Namespace, Name: ClaimName(plain.Name)}: queueClaim(&plain, true)}
+			v = buildQueueView(&self, pool, []v1alpha1.GPUAssignment{plain, self}, claims, nil, lim)
+			addMoving(&v, q, []v1alpha1.GPUAssignment{plain, self}, self.UID, lim)
+			if got := len(v.InFlight) == 1; got != tc.held {
+				t.Errorf("moving list: in flight %v, timed out %v; want held %v", names(v.InFlight), names(v.TimedOut), tc.held)
+			}
+			if busy := poolBusy(v); busy == "" {
+				t.Errorf("moving list: the pool is not busy (in flight %v, timed out %v): a second move could start", names(v.InFlight), names(v.TimedOut))
+			}
+		})
+	}
+}
+
+// TestFailedMoveCorrected: a MoveFailed verdict is corrected only by a
+// reservation on the target card, on another device, within the window.
+func TestFailedMoveCorrected(t *testing.T) {
+	f := failedMove{fromCard: testCardB, fromPool: testSlicePool, fromDevice: "gpu-0-partition-0", toCard: testCardB1, at: moveNow}
+	on := func(card, pool, device string) *v1alpha1.GPUAssignment {
+		return &v1alpha1.GPUAssignment{Status: v1alpha1.GPUAssignmentStatus{Card: card, ResourcePool: pool, Device: device}}
+	}
+	for _, tc := range []struct {
+		name  string
+		ga    *v1alpha1.GPUAssignment
+		after time.Duration
+		want  bool
+	}{
+		{"target card", on(testCardB1, testSlicePool, "gpu-1-partition-1"), time.Minute, true},
+		{"source card, other device", on(testCardB, testSlicePool, "gpu-0-partition-1"), time.Minute, false},
+		{"same device", on(testCardB, testSlicePool, "gpu-0-partition-0"), time.Minute, false},
+		{"target card, too late", on(testCardB1, testSlicePool, "gpu-1-partition-1"), 10 * time.Minute, false},
+	} {
+		if got := failedMoveCorrected(f, tc.ga, moveNow.Add(tc.after), 5*time.Minute); got != tc.want {
+			t.Errorf("%s: corrected = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	if failedMoveCorrected(failedMove{fromDevice: "x", at: moveNow}, on(testCardB1, testSlicePool, "y"), moveNow, time.Minute) {
+		t.Error("corrected without a known target card")
+	}
+}
+
+// setFault installs the suite's fault (nil removes it).
+func (m *moveState) setFault(f func(ga *v1alpha1.GPUAssignment) error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.fault = f
+}
+
+// setQuotaGrace changes Config.MoveQuotaGrace of the running controller.
+func (m *moveState) setQuotaGrace(d time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.grace = d
 }

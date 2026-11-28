@@ -3,7 +3,9 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -96,12 +99,58 @@ func addPodEntry(t *testing.T, ga *v1alpha1.GPUAssignment, name string) types.UI
 // entry and release both.
 func moveLayout(t *testing.T, prefix string) (a, b *v1alpha1.GPUAssignment, bPod types.UID) {
 	t.Helper()
+	a, b, bPod, _ = moveLayoutHolding(t, prefix, false)
+	return a, b, bPod
+}
+
+// moveLayoutHolding is moveLayout; with hold, A's allocation pod is kept
+// after A is reserved, Failed and terminating (a test finalizer holds it),
+// as a cache or a slow kubelet may still show it. It is returned, and the
+// cleanup lets it go.
+func moveLayoutHolding(t *testing.T, prefix string, hold bool) (a, b *v1alpha1.GPUAssignment, bPod types.UID, held *corev1.Pod) {
+	t.Helper()
 	requirePoolBFree(t)
 	ns := newNamespace(t, true)
 	a = createAssignment(t, ns, prefix+"-a", time.Hour, onPool(testPoolB, "40Gi"))
 	t.Cleanup(func() { releaseAssignment(t, a) })
 	waitPackedClaim(t, a, testCardB)
-	reserveThrough(t, a, "gpu-0-partition-0", SubRequestPreferred)
+	if !hold {
+		reserveThrough(t, a, "gpu-0-partition-0", SubRequestPreferred)
+	} else {
+		held = waitForPod(t, a)
+		ctx := testCtx(t)
+		updatePod := func(what string, status bool, mutate func(*corev1.Pod)) {
+			t.Helper()
+			err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				var p corev1.Pod
+				if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(held), &p); err != nil {
+					return err
+				}
+				mutate(&p)
+				if status {
+					return k8sClient.Status().Update(ctx, &p)
+				}
+				return k8sClient.Update(ctx, &p)
+			})
+			if err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+		}
+		updatePod("hold the allocation pod", false, func(p *corev1.Pod) { p.Finalizers = append(p.Finalizers, testHoldFinalizer) })
+		t.Cleanup(func() { releasePod(t, held) })
+		allocateThrough(t, a, held, testDriverB, testSlicePool, "gpu-0-partition-0", SubRequestPreferred)
+		eventually(t, waitTimeout, "the held allocation pod terminating", func(ctx context.Context) (bool, string) {
+			var p corev1.Pod
+			err := k8sClient.Get(ctx, client.ObjectKeyFromObject(held), &p)
+			return err == nil && !p.DeletionTimestamp.IsZero(), fmt.Sprint(err)
+		})
+		// As the kubelet reports a killed pod.
+		updatePod("fail the held allocation pod", true, func(p *corev1.Pod) { p.Status.Phase = corev1.PodFailed })
+		removeEntry(t, a, held.UID)
+		waitForAssignment(t, a, "A Reserved", func(g *v1alpha1.GPUAssignment) bool {
+			return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.Card == testCardB
+		})
+	}
 
 	b = createAssignment(t, ns, prefix+"-b", time.Hour, onPool(testPoolB, "40Gi"))
 	t.Cleanup(func() { releaseAssignment(t, b) })
@@ -115,7 +164,30 @@ func moveLayout(t *testing.T, prefix string) (a, b *v1alpha1.GPUAssignment, bPod
 	waitForAssignment(t, b, "B with its consumer", func(g *v1alpha1.GPUAssignment) bool {
 		return len(g.Status.Consumers) == 1 && g.Status.Consumers[0] == "app-b"
 	})
-	return a, b, bPod
+	return a, b, bPod, held
+}
+
+// releasePod removes the test finalizer of a held pod.
+func releasePod(t *testing.T, pod *corev1.Pod) {
+	t.Helper()
+	ctx := testCtx(t)
+	var p corev1.Pod
+	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &p); err != nil {
+		if !apierrors.IsNotFound(err) {
+			t.Errorf("get held pod: %v", err)
+		}
+		return
+	}
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &p); err != nil {
+			return err
+		}
+		p.Finalizers = slices.DeleteFunc(p.Finalizers, func(f string) bool { return f == testHoldFinalizer })
+		return k8sClient.Update(ctx, &p)
+	})
+	if err != nil && !apierrors.IsNotFound(err) {
+		t.Errorf("release held pod: %v", err)
+	}
 }
 
 // TestReservationMove: with the setting off nothing moves. Switched on
@@ -178,7 +250,7 @@ func TestReservationMove(t *testing.T) {
 	wantPackedClaim(t, newClaim, testPoolB, testDriverB, "40Gi", testCardB1)
 	pod := waitForPod(t, a)
 	if g, err := getAssignment(ctx, a); err != nil || g.Status.Phase != v1alpha1.PhaseReserved ||
-		g.Status.Card != testCardB || !meta.IsStatusConditionTrue(g.Status.Conditions, v1alpha1.ConditionReserved) {
+		g.Status.Card != testCardB || g.Status.ResourcePool != testSlicePool || !meta.IsStatusConditionTrue(g.Status.Conditions, v1alpha1.ConditionReserved) {
 		t.Errorf("while the claim is made again: %v %s, want Reserved on %s", err, describe(g), testCardB)
 	}
 	// A reconcile whose cache still shows the old claim, reserved, as
@@ -211,7 +283,10 @@ func TestReservationMove(t *testing.T) {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.Card == testCardB1 &&
 			c != nil && c.Status == metav1.ConditionFalse && c.Reason == v1alpha1.ReasonReservationMoved
 	})
-	if got.Status.Device != "gpu-1-partition-1" || got.Status.ClaimName != aBefore.Status.ClaimName {
+	if aBefore.Status.ResourcePool != testSlicePool {
+		t.Errorf("before the move: resourcePool %q, want %q", aBefore.Status.ResourcePool, testSlicePool)
+	}
+	if got.Status.Device != "gpu-1-partition-1" || got.Status.ResourcePool != testSlicePool || got.Status.ClaimName != aBefore.Status.ClaimName {
 		t.Errorf("after the move: %s", describe(got))
 	}
 	if !got.Status.ExpiresAt.Equal(aBefore.Status.ExpiresAt) {
@@ -489,6 +564,20 @@ func TestReservationMoveKeptAfterRelease(t *testing.T) {
 // the normal path (Failed, NoPoolAccess) and the move ends as failed, with
 // a Warning event and the failed counter.
 func TestReservationMoveFailed(t *testing.T) {
+	// A later reservation corrects the verdict only on the card the move
+	// was going to (GPU-B-1), not on the source card.
+	for _, tc := range []struct {
+		name, device string
+		corrected    bool
+	}{
+		{"target card", "gpu-1-partition-1", true},
+		{"source card", "gpu-0-partition-1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testReservationMoveFailed(t, tc.device, tc.corrected) })
+	}
+}
+
+func testReservationMoveFailed(t *testing.T, device string, corrected bool) {
 	a, _, _ := moveLayout(t, "mvf")
 	failed := moveCount(t, testPoolB, moveFailed)
 	name := quotaResource(testPoolB)
@@ -540,4 +629,204 @@ func TestReservationMoveFailed(t *testing.T) {
 		n := moveCount(t, testPoolB, moveFailed)
 		return n == failed+1, fmt.Sprintf("%v, want %v", n, failed+1)
 	})
+
+	// The quota comes back: A gets a claim again and is reserved on the
+	// device. On the target card the verdict is corrected (moved, counted
+	// as moved, the failed count kept); anywhere else it stays.
+	setMoveParams(t, "false", "")
+	moved := moveCount(t, testPoolB, moveMoved)
+	grantPool(t, a.Namespace, testPoolB, 100)
+	pod := waitForPod(t, a)
+	allocateThrough(t, a, pod, testDriverB, testSlicePool, device, "")
+	waitForPodGone(t, a)
+	removeEntry(t, a, pod.UID)
+	got = waitForAssignment(t, a, "A reserved again on "+device, func(g *v1alpha1.GPUAssignment) bool {
+		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.Device == device
+	})
+	c := movingCondition(got)
+	switch {
+	case corrected && (c == nil || c.Reason != v1alpha1.ReasonReservationMoved):
+		t.Errorf("on the target card: %s, want the verdict corrected to ReservationMoved", describe(got))
+	case !corrected && (c == nil || c.Reason != v1alpha1.ReasonMoveFailed):
+		t.Errorf("on the source card: %s, want MoveFailed kept", describe(got))
+	}
+	want := moved
+	if corrected {
+		want++
+	}
+	eventually(t, waitTimeout, "moved counter", func(context.Context) (bool, string) {
+		n := moveCount(t, testPoolB, moveMoved)
+		return n == want, fmt.Sprintf("%v, want %v", n, want)
+	})
+	if n := moveCount(t, testPoolB, moveFailed); n != failed+1 {
+		t.Errorf("failed counter %v after the reservation, want it kept at %v", n, failed+1)
+	}
+	if !corrected {
+		// Nothing corrects it later either.
+		for deadline := time.Now().Add(1500 * time.Millisecond); time.Now().Before(deadline); time.Sleep(pollEvery) {
+			if n := moveCount(t, testPoolB, moveMoved); n != moved {
+				t.Fatalf("moved counter %v after a reservation on the source card, want %v", n, moved)
+			}
+		}
+		if g, err := getAssignment(testCtx(t), a); err != nil || movingCondition(g).Reason != v1alpha1.ReasonMoveFailed {
+			t.Errorf("later: %v %s, want MoveFailed kept", err, describe(g))
+		}
+	}
+}
+
+// TestReservationMoveHoldBound: a move whose reconcile keeps failing before
+// it can be decided (an injected fault) holds the pool past the serialize
+// timeout, but not past the hold bound (the decision cap plus the timeout,
+// from the start of the move); once the reconcile works again the stale
+// Moving condition ends as MoveFailed, the cap having passed.
+func TestReservationMoveHoldBound(t *testing.T) {
+	grace := testReconciler.moves.quotaGrace()
+	testReconciler.moves.setQuotaGrace(2 * time.Second)
+	t.Cleanup(func() { testReconciler.moves.setQuotaGrace(grace) })
+	a, _, _ := moveLayout(t, "mvh")
+	c := testCtx(t)
+	aClaim, err := getClaim(c, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := moveCount(t, testPoolB, moveFailed)
+	t.Cleanup(func() { testReconciler.moves.setFault(nil) })
+	t.Cleanup(func() { setMoveParams(t, "", "") })
+	setMoveParams(t, "true", "1s")
+	eventually(t, waitTimeout, "A's claim made again", func(ctx context.Context) (bool, string) {
+		cl, err := getClaim(ctx, a)
+		return err == nil && cl.UID != aClaim.UID, fmt.Sprint(err)
+	})
+	testReconciler.moves.setFault(func(g *v1alpha1.GPUAssignment) error {
+		if g.UID == a.UID {
+			return errors.New("injected fault")
+		}
+		return nil
+	})
+	setMoveParams(t, "false", "")
+	g, err := getAssignment(c, a)
+	if err != nil || !isMoving(g) {
+		t.Fatalf("A: %v %s, want moving", err, describe(g))
+	}
+	started := movingSince(g)
+	bound := testReconciler.moveDecisionCap() + testReconciler.queues.timeout()
+	inFlight := func() bool {
+		q := testReconciler.queues.pool(testPoolB)
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		v, err := testReconciler.readQueue(c, &v1alpha1.GPUAssignment{}, testPoolB, q, testReconciler.queueLimit(time.Now()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.Contains(names(v.InFlight), a.Name)
+	}
+	// Past the serialize timeout, within the bound: held.
+	time.Sleep(time.Until(started.Add(testReconciler.queues.timeout() + 500*time.Millisecond)))
+	if time.Since(started) < bound-500*time.Millisecond && !inFlight() {
+		t.Fatalf("%s after the start (bound %s): A does not hold the pool", time.Since(started), bound)
+	}
+	// Past the bound (one second for the second resolution of the start):
+	// released, although Moving is still true.
+	time.Sleep(time.Until(started.Add(bound + time.Second)))
+	if inFlight() {
+		t.Fatalf("%s after the start (bound %s): A still holds the pool", time.Since(started), bound)
+	}
+	if g, err := getAssignment(c, a); err != nil || !isMoving(g) {
+		t.Fatalf("A while its reconcile fails: %v %s, want still moving", err, describe(g))
+	}
+	// The reconcile works again: past the cap, the move ends as failed.
+	testReconciler.moves.setFault(nil)
+	if err := k8sClient.Patch(c, a.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"test.dra-gpu-portal.io/poke":"1"}}}`))); err != nil {
+		t.Fatalf("poke A: %v", err)
+	}
+	waitForAssignment(t, a, "A's move failed", func(g *v1alpha1.GPUAssignment) bool {
+		m := movingCondition(g)
+		return m != nil && m.Status == metav1.ConditionFalse && m.Reason == v1alpha1.ReasonMoveFailed
+	})
+	eventually(t, waitTimeout, "failed counter", func(context.Context) (bool, string) {
+		n := moveCount(t, testPoolB, moveFailed)
+		return n == failed+1, fmt.Sprintf("%v, want %v", n, failed+1)
+	})
+	if _, ok := testReconciler.movingEntryOf(a); ok {
+		t.Error("the move's entry is kept after the move ended")
+	}
+}
+
+// TestReservationMoveStaleAllocationPod: A's allocation pod from its first
+// reservation is still there, Failed and terminating, when the move makes
+// the claim again (as on a cluster where the kubelet is slow or the cache
+// lags). The controller's normal path reports it (Unschedulable, "failed"),
+// but it is not the new claim's pod: the move stays undecided, Moving true,
+// nothing counted as failed. Once the old pod is gone a new one is made, the
+// scheduler (the test) allocates the claim on GPU-B-1 and the move ends as
+// moved.
+func TestReservationMoveStaleAllocationPod(t *testing.T) {
+	a, _, _, held := moveLayoutHolding(t, "mvp", true)
+	ctx := testCtx(t)
+	aClaim, err := getClaim(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed, moved := moveCount(t, testPoolB, moveFailed), moveCount(t, testPoolB, moveMoved)
+	unschedulableBefore := countEvents(t, a, corev1.EventTypeWarning, eventUnschedulable)
+	t.Cleanup(func() { setMoveParams(t, "", "") })
+	setMoveParams(t, "true", "1s")
+	eventually(t, waitTimeout, "A's claim made again", func(ctx context.Context) (bool, string) {
+		c, err := getClaim(ctx, a)
+		if err != nil {
+			return false, err.Error()
+		}
+		return c.UID != aClaim.UID, "same UID"
+	})
+	setMoveParams(t, "false", "")
+	// The normal path reports the old pod against the new claim: at that
+	// moment the move must still be undecided and hold the pool, past the
+	// suite's two second serialize timeout too.
+	eventually(t, waitTimeout, "an Unschedulable event after the claim was made again", func(ctx context.Context) (bool, string) {
+		n, err := eventCount(ctx, a, corev1.EventTypeWarning, eventUnschedulable)
+		return err == nil && n > unschedulableBefore, fmt.Sprintf("%d events, err %v", n, err)
+	})
+	for range 2 {
+		g, err := getAssignment(ctx, a)
+		if err != nil || !isMoving(g) || g.Status.Phase != v1alpha1.PhaseReserved || g.Status.ResourcePool != testSlicePool {
+			t.Fatalf("with the old allocation pod present: %v %s, want still moving and Reserved", err, describe(g))
+		}
+		if n := moveCount(t, testPoolB, moveFailed); n != failed {
+			t.Fatalf("failed counter %v, want %v: the old pod is not the new claim's", n, failed)
+		}
+		q := testReconciler.queues.pool(testPoolB)
+		q.mu.Lock()
+		v, err := testReconciler.readQueue(ctx, &v1alpha1.GPUAssignment{}, testPoolB, q, testReconciler.queueLimit(time.Now()))
+		q.mu.Unlock()
+		if err != nil || !slices.Contains(names(v.InFlight), a.Name) {
+			t.Fatalf("the pool's gate: %v, in flight %v (stuck %v, timed out %v, waiting %v), want %s holding the pool",
+				err, names(v.InFlight), names(v.Stuck), names(v.TimedOut), names(v.Waiting), a.Name)
+		}
+		// Again past the serialize timeout.
+		time.Sleep(testReconciler.queues.timeout() + 500*time.Millisecond)
+	}
+
+	releasePod(t, held)
+	var pod corev1.Pod
+	eventually(t, waitTimeout, "a new allocation pod", func(ctx context.Context) (bool, string) {
+		err := k8sClient.Get(ctx, podKey(a), &pod)
+		return err == nil && pod.UID != held.UID, fmt.Sprint(err)
+	})
+	allocateThrough(t, a, &pod, testDriverB, testSlicePool, "gpu-1-partition-1", SubRequestPreferred)
+	waitForPodGone(t, a)
+	removeEntry(t, a, pod.UID)
+	got := waitForAssignment(t, a, "A moved", func(g *v1alpha1.GPUAssignment) bool {
+		c := movingCondition(g)
+		return g.Status.Phase == v1alpha1.PhaseReserved && c != nil && c.Reason == v1alpha1.ReasonReservationMoved
+	})
+	if got.Status.Device != "gpu-1-partition-1" {
+		t.Errorf("after the move: %s", describe(got))
+	}
+	eventually(t, waitTimeout, "moved counter", func(context.Context) (bool, string) {
+		n := moveCount(t, testPoolB, moveMoved)
+		return n == moved+1, fmt.Sprintf("%v, want %v", n, moved+1)
+	})
+	if n := moveCount(t, testPoolB, moveFailed); n != failed {
+		t.Errorf("failed counter %v, want %v", n, failed)
+	}
 }

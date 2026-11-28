@@ -1,0 +1,145 @@
+package portal
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/utils/ptr"
+
+	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+)
+
+// twoNodes is a pool of two nodes whose devices have the same names, as a
+// node-local driver publishes them, with one assignment on the given node
+// (empty: reserved before status.resourcePool existed).
+func twoNodes(node string) *invReader {
+	sl := partitionedCards(driverA, "node-1", "SIM-A-80GB", 1)
+	sl = append(sl, partitionedCards(driverA, "node-2", "SIM-A-80GB", 1)...)
+	// The second node's card has its own identity.
+	for k := range sl[3].Spec.Devices {
+		sl[3].Spec.Devices[k].Attributes["parentUUID"] = resourcev1.DeviceAttribute{StringValue: ptr.To("GPU-N2")}
+	}
+	return &invReader{
+		slices:      sl,
+		classes:     map[string]*resourcev1.DeviceClass{"pool-a": class("pool-a", driverA)},
+		assignments: []v1alpha1.GPUAssignment{assignment("one", "pool-a", node, "card-0-part-0", v1alpha1.PhaseReserved)},
+	}
+}
+
+func TestInventoryNodesReuseDeviceNames(t *testing.T) {
+	cfg := testConfig()
+	cfg.Pools = []string{"pool-a"}
+	// With the resource pool, only that node's device is busy.
+	v, err := NewInventory(twoNodes("node-1"), cfg, quietLog(), newFakeClock().Now).View(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := poolNamed(t, v, "pool-a")
+	if got := cardNamed(t, p, "GPU-0").UsedMemory; got != "20Gi" {
+		t.Errorf("node-1 card used %s, want 20Gi", got)
+	}
+	if got := cardNamed(t, p, "GPU-N2").UsedMemory; got != "0" {
+		t.Errorf("node-2 card used %s, want 0: the same device name on another node is free", got)
+	}
+	if got := sizeOf(t, p.Sizes, "20Gi"); got.Free != 7 || got.Total != 8 {
+		t.Errorf("20Gi = %+v, want free 7 of 8", got)
+	}
+	// Without it, the name alone counts on every node, and the log says so.
+	logs := &strings.Builder{}
+	inv := NewInventory(twoNodes(""), cfg, slog.New(slog.NewTextHandler(logs, nil)), newFakeClock().Now)
+	if v, err = inv.View(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	p = poolNamed(t, v, "pool-a")
+	if a, b := cardNamed(t, p, "GPU-0").UsedMemory, cardNamed(t, p, "GPU-N2").UsedMemory; a != "20Gi" || b != "20Gi" {
+		t.Errorf("fallback used %s and %s, want 20Gi on both", a, b)
+	}
+	if !strings.Contains(logs.String(), "no status.resourcePool") {
+		t.Errorf("no log line for the fallback: %q", logs.String())
+	}
+}
+
+func TestInventoryCardIDs(t *testing.T) {
+	inv, _ := newInventory(t, newInvReader())
+	v, err := inv.View(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range poolNamed(t, v, "pool-a").Cards {
+		if c.Attribute == "" || c.ID != "" {
+			t.Errorf("card %+v: the id must be omitted when the attribute is set", c)
+		}
+	}
+	// Without the attribute, an opaque index, never the node's name.
+	r := newInvReader()
+	for k := range r.slices {
+		for d := range r.slices[k].Spec.Devices {
+			delete(r.slices[k].Spec.Devices[d].Attributes, "parentUUID")
+		}
+	}
+	inv, _ = newInventory(t, r)
+	if v, err = inv.View(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range poolNamed(t, v, "pool-a").Cards {
+		if !strings.HasPrefix(c.ID, "card-") || strings.Contains(c.ID, "node") {
+			t.Errorf("card id %q is not opaque", c.ID)
+		}
+	}
+}
+
+func TestInventoryFailedBuildIsRateLimited(t *testing.T) {
+	r := newInvReader()
+	r.listErr = errors.New("api down")
+	inv, clk := newInventory(t, r)
+	ctx := context.Background()
+	if _, err := inv.View(ctx, false); err == nil {
+		t.Fatal("no error")
+	}
+	calls := r.listCount()
+	clk.Advance(time.Second)
+	for _, refresh := range []bool{false, true} {
+		if _, err := inv.View(ctx, refresh); err == nil || !strings.Contains(err.Error(), "api down") {
+			t.Fatalf("refresh %v: err = %v, want the remembered error", refresh, err)
+		}
+	}
+	if r.listCount() != calls {
+		t.Fatalf("a request within the floor listed again (%d calls, was %d)", r.listCount(), calls)
+	}
+	// A plain request after the error time tries again; a refresh waits for
+	// the floor.
+	clk.Advance(inventoryErrorTTL - time.Second/2)
+	if _, err := inv.View(ctx, true); err == nil || r.listCount() != calls {
+		t.Fatalf("refresh before the floor listed again: %v", err)
+	}
+	if _, err := inv.View(ctx, false); err == nil || r.listCount() == calls {
+		t.Fatal("a plain request after the error time did not try again")
+	}
+}
+
+func TestInventorySharesConcurrentBuilds(t *testing.T) {
+	r := newInvReader()
+	inv, _ := newInventory(t, r)
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := inv.View(context.Background(), false); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	// A build lists twice; the cache and the shared build keep 20 requests
+	// far from 20 builds.
+	if n := r.listCount(); n > 10 {
+		t.Errorf("%d LISTs for 20 concurrent requests", n)
+	}
+}

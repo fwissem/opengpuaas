@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"k8s.io/apimachinery/pkg/types"
 )
 
 func TestConfigValidate(t *testing.T) {
@@ -53,11 +55,26 @@ func TestConfigValidate(t *testing.T) {
 		{name: "zero TTL", change: func(c *Config) { c.SARCacheTTL = 0 }, wantErr: "TTL"},
 		{name: "zero concurrency", change: func(c *Config) { c.NamespaceConcurrency = 0 }, wantErr: "concurrency"},
 		{name: "huge concurrency", change: func(c *Config) { c.NamespaceConcurrency = 1000 }, wantErr: "concurrency"},
+		{name: "no pools", change: func(c *Config) { c.Pools = nil }, wantErr: "at least one pool"},
+		{name: "bad pool name", change: func(c *Config) { c.Pools = []string{"Not A Class"} }, wantErr: "not a DeviceClass name"},
+		{name: "pool listed twice", change: func(c *Config) { c.Pools = []string{"a", "b", "a"} }, wantErr: "listed twice"},
+		{name: "two pools", change: func(c *Config) { c.Pools = []string{"a", "b"} }},
+		{name: "bad product attribute", change: func(c *Config) { c.ProductAttribute = "1 bad" }, wantErr: "product attribute"},
+		{name: "bad card attribute", change: func(c *Config) { c.CardAttribute = "a/b/c" }, wantErr: "card attribute"},
+		{name: "domain-qualified attribute", change: func(c *Config) { c.CardAttribute = "gpu.example.com/uuid" }},
+		{name: "policy params without name", change: func(c *Config) { c.PolicyParams.Name = "" }, wantErr: "namespace and a name"},
+		{name: "policy params without namespace", change: func(c *Config) { c.PolicyParams.Namespace = "" }, wantErr: "namespace and a name"},
+		{name: "policy params bad namespace", change: func(c *Config) { c.PolicyParams.Namespace = "Not_Valid" }, wantErr: "policy parameters namespace"},
+		{name: "policy params bad name", change: func(c *Config) { c.PolicyParams.Name = "a b" }, wantErr: "policy parameters name"},
+		{name: "attribute domain too long", change: func(c *Config) {
+			c.CardAttribute = strings.Repeat("a", 30) + "." + strings.Repeat("a", 30) + ".com/uuid"
+		}, wantErr: "63 characters"},
+		{name: "marking off", change: func(c *Config) { c.PolicyParams = types.NamespacedName{} }},
 		{name: "negative timeout", change: func(c *Config) { c.RequestTimeout = -time.Second }, wantErr: "timeout"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := DefaultConfig()
+			c := testConfig()
 			tt.change(&c)
 			err := c.Validate()
 			if tt.wantErr == "" {

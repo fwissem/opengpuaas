@@ -1,0 +1,60 @@
+{{define "title"}}Inventory - GPU portal{{end}}
+{{define "content"}}
+<div class="page-header">
+  <h1>Inventory</h1>
+  <p class="muted">Cards, slice sizes and free capacity of the GPU pools. Built {{.Inv.GeneratedAt.UTC.Format "2006-01-02 15:04:05"}} UTC, at most {{.CacheSeconds}} seconds old.
+    <a href="/inventory?refresh=1">Refresh</a></p>
+</div>
+{{if not .Inv.MarkingKnown}}
+<div class="alert alert-warning" role="status">Cards reserved for whole-card use cannot be read, so none is shown as reserved.</div>
+{{end}}
+{{range .Inv.Pools}}
+<section class="card">
+  <div class="card-title">
+    <h2>{{.Name}}</h2>
+    {{if .Model}}<span class="label">{{.Model}}</span>{{end}}
+    {{if not .Problem}}<span class="muted">{{.CardCount}} card{{if ne .CardCount 1}}s{{end}}</span>{{end}}
+    {{if .FragmentedCards}}<span class="label label-orange">{{.FragmentedCards}} with split free memory</span>{{end}}
+  </div>
+  {{if .Problem}}
+  <div class="alert alert-danger" role="status">{{.Problem}}</div>
+  {{else}}
+  <h3>Slice sizes</h3>
+  <table class="table">
+    <thead><tr><th scope="col">Size</th><th scope="col" class="num">Total</th><th scope="col" class="num">Free</th><th scope="col" class="num">Held</th></tr></thead>
+    <tbody>
+    {{range .Sizes}}
+      <tr><th scope="row">{{.Memory}}</th><td class="num">{{.Total}}</td><td class="num">{{.Free}}</td><td class="num">{{if .Held}}{{.Held}}{{else}}-{{end}}</td></tr>
+    {{else}}
+      <tr><td colspan="4" class="muted">The pool offers no size.</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  <h3>Cards</h3>
+  <table class="table">
+    <thead><tr><th scope="col">Card</th><th scope="col">Memory in use</th><th scope="col" class="num">Devices busy</th><th scope="col" class="num">Devices free</th><th scope="col">Largest free</th><th scope="col">Notes</th></tr></thead>
+    <tbody>
+    {{range .Cards}}
+      <tr>
+        <th scope="row">{{if .Attribute}}{{.Attribute}}{{else}}{{.ID}}{{end}}</th>
+        <td>{{if .TotalMemory}}<progress class="bar" max="100" value="{{.UsedPercent}}">{{.UsedPercent}}%</progress> <span class="muted">{{.UsedMemory}} of {{.TotalMemory}}</span>{{else}}<span class="muted">-</span>{{end}}</td>
+        <td class="num">{{.BusyDevices}} of {{.TotalDevices}}</td>
+        <td class="num">{{.FreeDevices}}</td>
+        <td>{{if .LargestFree}}{{.LargestFree}}{{else}}<span class="muted">none</span>{{end}}{{if .FreeMemory}} <span class="muted">of {{.FreeMemory}} free</span>{{end}}</td>
+        <td>
+          {{if .FullCardOnly}}<span class="label label-purple">Whole card only</span>{{end}}
+          {{if .Fragmented}}<span class="label label-orange">Split free memory</span>{{end}}
+          {{if and (not .FullCardOnly) (not .Fragmented) (not .BusyDevices)}}<span class="label label-green">Idle</span>{{end}}
+        </td>
+      </tr>
+    {{else}}
+      <tr><td colspan="6" class="muted">No card found.</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{end}}
+</section>
+{{else}}
+<p class="muted">No pool is configured.</p>
+{{end}}
+{{end}}

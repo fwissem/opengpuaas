@@ -164,6 +164,14 @@ type GPUAssignmentStatus struct {
 	// +optional
 	Device string `json:"device,omitempty"`
 
+	// ResourcePool is the driver's resource pool that holds the allocated
+	// device, usually the node. Device names are unique only within a
+	// resource pool, so a node-local driver reuses them on every node.
+	// On assignments reserved before the field existed it fills in on their
+	// next reconcile while reserved, which sets it every time.
+	// +optional
+	ResourcePool string `json:"resourcePool,omitempty"`
+
 	// Model is the product name of the allocated device, read from the
 	// device's attributes in the driver's ResourceSlices. It is display data
 	// supplied by the driver, cut to 64 characters.

@@ -15,6 +15,8 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"sigs.k8s.io/yaml"
+
+	"github.com/fwissem/dra-gpu-portal/internal/controller"
 )
 
 // These tests read the raw files of deploy/base, which are the source of
@@ -211,9 +213,25 @@ func TestPortalDeployment(t *testing.T) {
 		"token-header":              "X-Forwarded-Access-Token",
 		"user-header":               "X-Forwarded-User",
 		"oauth-client":              oauthClientName,
+		"pools":                     "gpu-a.example.com,gpu-b.example.com",
+		"product-attribute":         "model",
+		"card-attribute":            "uuid",
 	} {
 		if v, set := pf[k]; !set || v != want {
 			t.Errorf("portal --%s=%q (set %v), want %q", k, v, set, want)
+		}
+	}
+	// The overlay patches these three by position: they must be the three
+	// entries at 10, 11 and 12, so that a patch cannot overwrite a security
+	// flag, and the security flags must all still be there.
+	for i, prefix := range map[int]string{10: "--pools=", 11: "--product-attribute=", 12: "--card-attribute="} {
+		if len(portal.Args) <= i || !strings.HasPrefix(portal.Args[i], prefix) {
+			t.Errorf("portal args[%d] must start with %s", i, prefix)
+		}
+	}
+	for _, prefix := range []string{"--listen=", "--allow-non-loopback", "--tls-cert-file=", "--tls-key-file=", "--token-header=", "--user-header=", "--oauth-client="} {
+		if !slices.ContainsFunc(portal.Args, func(a string) bool { return strings.HasPrefix(a, prefix) }) {
+			t.Errorf("portal args lack %s", prefix)
 		}
 	}
 	if _, set := pf["accept-bearer"]; set {
@@ -224,6 +242,14 @@ func TestPortalDeployment(t *testing.T) {
 	cfg := DefaultConfig()
 	for k, v := range pf {
 		switch k {
+		case "pools":
+			cfg.Pools = controller.ParsePools(v)
+		case "product-attribute":
+			cfg.ProductAttribute = v
+		case "card-attribute":
+			cfg.CardAttribute = v
+		case "policy-params":
+			cfg.PolicyParams, _ = controller.ParsePolicyParams(v)
 		case "listen":
 			cfg.Listen = v
 		case "allow-non-loopback":
@@ -805,7 +831,7 @@ func TestBaseKustomizationsHaveNoPatches(t *testing.T) {
 
 // TestPortalRole checks the portal's ClusterRole: exactly the rights of
 // docs/architecture.md, section 4, never pods, secrets, configmaps, claims
-// or a wildcard.
+// or a wildcard; its only namespaced Role reads one named ConfigMap.
 func TestPortalRole(t *testing.T) {
 	var role rbacv1.ClusterRole
 	decodeOne(t, "portal/clusterrole.yaml", &role)
@@ -868,6 +894,49 @@ func TestPortalRole(t *testing.T) {
 		if _, ok := got[key]; !ok {
 			t.Errorf("the portal role lacks %s", key)
 		}
+	}
+
+	// The one namespaced Role: get on the policy parameters ConfigMap by
+	// name, nothing else, bound to the portal's ServiceAccount only.
+	docs := manifestDocs(t, "portal/params-role.yaml")
+	if len(docs) != 2 {
+		t.Fatalf("portal/params-role.yaml holds %d objects, want a Role and a RoleBinding", len(docs))
+	}
+	var pr rbacv1.Role
+	var prb rbacv1.RoleBinding
+	if err := yaml.UnmarshalStrict(docs[0], &pr); err != nil {
+		t.Fatal(err)
+	}
+	if err := yaml.UnmarshalStrict(docs[1], &prb); err != nil {
+		t.Fatal(err)
+	}
+	if pr.Namespace != "dra-gpu-portal" || prb.Namespace != "dra-gpu-portal" {
+		t.Errorf("Role namespace %q, RoleBinding namespace %q, want dra-gpu-portal", pr.Namespace, prb.Namespace)
+	}
+	// The ConfigMap the Role names is the one --policy-params points at.
+	params := controller.DefaultPolicyParams
+	for _, a := range portalDeployment(t).Spec.Template.Spec.Containers[0].Args {
+		if v, ok := strings.CutPrefix(a, "--policy-params="); ok {
+			params = v
+		}
+	}
+	if pn, err := controller.ParsePolicyParams(params); err != nil || pn.Namespace != pr.Namespace ||
+		len(pr.Rules) != 1 || !slices.Equal(pr.Rules[0].ResourceNames, []string{pn.Name}) {
+		t.Errorf("Role %s/%v does not match --policy-params %q (%v)", pr.Namespace, pr.Rules, params, err)
+	}
+	if prb.RoleRef.APIGroup != rbacv1.GroupName {
+		t.Errorf("RoleBinding roleRef.apiGroup %q, want %s", prb.RoleRef.APIGroup, rbacv1.GroupName)
+	}
+	if pr.Kind != "Role" || pr.Name != portalSA+"-params" || len(pr.Rules) != 1 {
+		t.Fatalf("Role %s %s with %d rules, want %s-params with one rule", pr.Kind, pr.Name, len(pr.Rules), portalSA)
+	}
+	if r := pr.Rules[0]; !slices.Equal(r.APIGroups, []string{""}) || !slices.Equal(r.Resources, []string{"configmaps"}) ||
+		!slices.Equal(r.ResourceNames, []string{"dra-gpu-portal-policy-params"}) || !slices.Equal(r.Verbs, []string{"get"}) || len(r.NonResourceURLs) > 0 {
+		t.Errorf("params Role rule %+v, want only get on configmaps named dra-gpu-portal-policy-params", r)
+	}
+	if prb.RoleRef.Kind != "Role" || prb.RoleRef.Name != pr.Name || len(prb.Subjects) != 1 ||
+		prb.Subjects[0].Kind != rbacv1.ServiceAccountKind || prb.Subjects[0].Name != portalSA || prb.Subjects[0].Namespace != "dra-gpu-portal" {
+		t.Errorf("RoleBinding %+v, want %s bound to the ServiceAccount %s only", prb, pr.Name, portalSA)
 	}
 
 	var binding rbacv1.ClusterRoleBinding

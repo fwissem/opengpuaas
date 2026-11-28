@@ -506,6 +506,9 @@ func TestAssignmentPendingToReserved(t *testing.T) {
 	if reserved.Status.Device != "gpu-0-partition-0" {
 		t.Errorf("device = %q, want gpu-0-partition-0", reserved.Status.Device)
 	}
+	if reserved.Status.ResourcePool != testSlicePool {
+		t.Errorf("resourcePool = %q, want %q", reserved.Status.ResourcePool, testSlicePool)
+	}
 	// Read from the device's attributes in the ResourceSlice of pool a.
 	if reserved.Status.Model != testModelA || reserved.Status.Card != testCardA {
 		t.Errorf("model, card = %q, %q, want %q, %q", reserved.Status.Model, reserved.Status.Card, testModelA, testCardA)

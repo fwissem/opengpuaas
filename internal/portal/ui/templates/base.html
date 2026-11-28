@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{block "title" .}}GPU portal{{end}}</title>
+<link rel="stylesheet" href="/static/portal.css">
+</head>
+<body>
+<header class="masthead">
+  <span class="brand">GPU portal</span>
+  <nav class="nav" aria-label="Main">
+    <a href="/inventory"{{if eq .Active "inventory"}} class="nav-link nav-current" aria-current="page"{{else}} class="nav-link"{{end}}>Inventory</a>
+    <span class="nav-link nav-disabled" aria-disabled="true">My namespaces</span>
+    <span class="nav-link nav-disabled" aria-disabled="true">Assign</span>
+    <span class="nav-link nav-disabled" aria-disabled="true">Admin</span>
+  </nav>
+  <div class="user">
+    <span class="user-name">{{.User}}</span>
+    {{if .Admin}}<span class="label label-blue">Admin</span>{{end}}
+  </div>
+</header>
+<main class="page">
+{{block "content" .}}{{end}}
+</main>
+</body>
+</html>

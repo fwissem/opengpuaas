@@ -8,10 +8,18 @@ import (
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/types"
+
 	"github.com/fwissem/dra-gpu-portal/internal/portal"
 )
 
+// parse reads the flags, with a pool unless args name some.
 func parse(t *testing.T, args ...string) portal.Config {
+	t.Helper()
+	return parseRaw(t, append([]string{"--pools", "gpu-pool"}, args...)...)
+}
+
+func parseRaw(t *testing.T, args ...string) portal.Config {
 	t.Helper()
 	fs := flag.NewFlagSet("portal", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -23,7 +31,7 @@ func parse(t *testing.T, args ...string) portal.Config {
 }
 
 func TestFlagDefaults(t *testing.T) {
-	cfg := parse(t)
+	cfg := parseRaw(t)
 	want := portal.Config{
 		Listen:               "127.0.0.1:8080",
 		ProbeAddr:            ":8081",
@@ -38,12 +46,44 @@ func TestFlagDefaults(t *testing.T) {
 		SARCacheTTL:          30 * time.Second,
 		NamespaceConcurrency: 8,
 		RequestTimeout:       15 * time.Second,
+		ProductAttribute:     "productName",
+		CardAttribute:        "parentUUID",
+		PolicyParams:         types.NamespacedName{Namespace: "dra-gpu-portal", Name: "dra-gpu-portal-policy-params"},
 	}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("defaults = %+v, want %+v", cfg, want)
 	}
+	// The pools have no default: they are the allowlist.
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "--pools") {
+		t.Fatalf("defaults without pools accepted: %v", err)
+	}
+	cfg.Pools = []string{"gpu-pool"}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("defaults invalid: %v", err)
+	}
+}
+
+func TestInventoryFlags(t *testing.T) {
+	cfg := parse(t, "--pools", "pool-a, pool-b,,", "--product-attribute", "model", "--card-attribute", "uuid", "--policy-params", "ns/params")
+	if !reflect.DeepEqual(cfg.Pools, []string{"pool-a", "pool-b"}) || cfg.ProductAttribute != "model" || cfg.CardAttribute != "uuid" ||
+		cfg.PolicyParams != (types.NamespacedName{Namespace: "ns", Name: "params"}) {
+		t.Fatalf("config = %+v", cfg)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg := parse(t, "--pools", "a", "--policy-params", ""); cfg.PolicyParams.Name != "" || cfg.Validate() != nil {
+		t.Fatalf("empty --policy-params: %+v", cfg.PolicyParams)
+	}
+	fs := flag.NewFlagSet("portal", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	if _, err := parseFlags(fs, []string{"--policy-params", "no-slash"}); err == nil {
+		t.Fatal("a policy parameter name without a namespace accepted")
+	}
+	for _, args := range [][]string{{"--pools", "Bad_Name"}, {"--pools", "a,a"}, {"--pools", "a", "--card-attribute", "x y"}} {
+		if cfg := parse(t, args...); cfg.Validate() == nil {
+			t.Errorf("%v accepted", args)
+		}
 	}
 }
 

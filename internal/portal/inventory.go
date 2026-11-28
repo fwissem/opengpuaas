@@ -1,0 +1,438 @@
+package portal
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/sync/singleflight"
+	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/dra-gpu-portal/internal/controller"
+	"github.com/fwissem/dra-gpu-portal/internal/inventory"
+)
+
+// Cache times of the inventory view.
+const (
+	// InventoryCacheTTL bounds the API load of the inventory page: the view
+	// is built at most once in this time.
+	InventoryCacheTTL = 5 * time.Second
+	// inventoryMinRefresh is the shortest time between two refreshes asked
+	// for by users, so that "refresh" cannot be used to flood the API.
+	inventoryMinRefresh = 3 * time.Second
+	// inventoryErrorTTL is how long a failed build is remembered: requests
+	// in that time get the same error without a call to the API.
+	inventoryErrorTTL = 2 * time.Second
+)
+
+// InventoryView is what the Inventory page and GET /api/v1/inventory show.
+type InventoryView struct {
+	// GeneratedAt is when the view was built.
+	GeneratedAt time.Time `json:"generatedAt"`
+	// MarkingKnown is false when the cards reserved for whole-card use could
+	// not be read (the portal may not read the policy parameters, or they
+	// are unreadable): the cards then show as not reserved.
+	MarkingKnown bool       `json:"markingKnown"`
+	Pools        []PoolView `json:"pools"`
+}
+
+// PoolView is one GPU pool.
+type PoolView struct {
+	Name  string `json:"name"`
+	Model string `json:"model,omitempty"`
+	// Problem is set instead of the rest when the pool cannot be shown: its
+	// DeviceClass does not exist, or its selectors do not compile.
+	Problem   string     `json:"problem,omitempty"`
+	CardCount int        `json:"cardCount"`
+	Sizes     []SizeView `json:"sizes"`
+	Cards     []CardView `json:"cards"`
+	// FragmentedCards is the number of cards with free memory that no free
+	// device can take whole (the largest free device is smaller than what
+	// is free).
+	FragmentedCards int `json:"fragmentedCards"`
+}
+
+// SizeView is one size and its counts.
+type SizeView struct {
+	Memory string `json:"memory"`
+	Total  int    `json:"total"`
+	Free   int    `json:"free"`
+	// Held are devices that are free but held back on cards reserved for
+	// whole-card use.
+	Held int `json:"held"`
+}
+
+// CardView is one physical card.
+type CardView struct {
+	// ID is set only when the card has no Attribute: an opaque index, since
+	// the inventory's own identity embeds the node's name.
+	ID string `json:"id,omitempty"`
+	// Attribute is the card attribute's value, the identity used to reserve
+	// a card for whole-card use. Empty when the devices disagree.
+	Attribute string `json:"attribute,omitempty"`
+	// FullCardOnly tells that the card is reserved for whole-card use.
+	FullCardOnly bool       `json:"fullCardOnly"`
+	FullSize     string     `json:"fullSize,omitempty"`
+	Sizes        []SizeView `json:"sizes"`
+	// TotalDevices is the number of devices of the card.
+	TotalDevices int `json:"totalDevices"`
+	// BusyDevices is the number of devices that cannot be allocated now:
+	// allocated, or overlapping an allocated one on the same card.
+	BusyDevices int `json:"busyDevices"`
+	// FreeDevices is the number of devices that could be allocated now, each
+	// counted on its own (held-back devices count).
+	FreeDevices int `json:"freeDevices"`
+	// UsedMemory, FreeMemory and TotalMemory are the card's memory in use,
+	// left and in all, from its counters when it has them. Empty when the
+	// card has no memory figure to compute them from.
+	UsedMemory  string `json:"usedMemory,omitempty"`
+	FreeMemory  string `json:"freeMemory,omitempty"`
+	TotalMemory string `json:"totalMemory,omitempty"`
+	// UsedPercent is UsedMemory as a percentage of TotalMemory.
+	UsedPercent int `json:"usedPercent"`
+	// LargestFree is the largest size with a free device (held-back ones
+	// included); empty when none is free.
+	LargestFree string `json:"largestFree,omitempty"`
+	// Fragmented tells that the card has free memory that no free device
+	// can take whole.
+	Fragmented bool `json:"fragmented"`
+}
+
+// Inventory builds, and caches for InventoryCacheTTL, the view of the pools.
+//
+// It reads ResourceSlices and DeviceClasses. The portal's role does not
+// grant list on ResourceClaims, so the devices in use are taken from the
+// GPUAssignment objects' status instead (status.device of an assignment that
+// holds its device): the assignments are exactly the claims the controller
+// owns.
+type Inventory struct {
+	reader client.Reader
+	pools  []string
+	opts   inventory.Options
+	params types.NamespacedName
+	log    *slog.Logger
+	now    func() time.Time
+	// timeout bounds one build, which is shared by the requests that wait
+	// for it and so does not depend on any one request's context.
+	timeout time.Duration
+	group   singleflight.Group
+
+	mu      sync.Mutex
+	view    *InventoryView
+	built   time.Time
+	attempt time.Time // the last build, successful or not
+	lastErr error     // the error of the last build, nil after a success
+	warned  map[string]bool
+}
+
+// NewInventory returns an inventory reader of the pools in cfg, which must
+// be valid. A nil now means time.Now.
+func NewInventory(reader client.Reader, cfg Config, log *slog.Logger, now func() time.Time) *Inventory {
+	if now == nil {
+		now = time.Now
+	}
+	return &Inventory{
+		reader: reader,
+		pools:  slices.Clone(cfg.Pools),
+		opts:   inventory.Options{ProductAttribute: cfg.ProductAttribute, CardAttribute: cfg.CardAttribute},
+		params: cfg.PolicyParams,
+		log:    log,
+		now:    now,
+		// A zero RequestTimeout (a Config not made by DefaultConfig) must
+		// not mean no limit.
+		timeout: cmpOr(cfg.RequestTimeout, DefaultRequestTimeout),
+		warned:  map[string]bool{},
+	}
+}
+
+func cmpOr(d, def time.Duration) time.Duration {
+	if d > 0 {
+		return d
+	}
+	return def
+}
+
+// View returns the view, reusing the last one while it is younger than
+// InventoryCacheTTL. With refresh, a view older than inventoryMinRefresh is
+// rebuilt. A failed build is remembered for inventoryErrorTTL (for
+// inventoryMinRefresh when refresh is asked for): the error is returned
+// without calling the API. Concurrent requests share one build, which does
+// not hold the lock while it calls the API. The returned view is shared and
+// must not be changed.
+func (i *Inventory) View(ctx context.Context, refresh bool) (*InventoryView, error) {
+	i.mu.Lock()
+	now := i.now()
+	if i.view != nil {
+		limit := InventoryCacheTTL
+		if refresh {
+			limit = inventoryMinRefresh
+		}
+		if age := now.Sub(i.built); age >= 0 && age < limit {
+			v := i.view
+			i.mu.Unlock()
+			return v, nil
+		}
+	}
+	if i.lastErr != nil {
+		limit := inventoryErrorTTL
+		if refresh {
+			limit = inventoryMinRefresh
+		}
+		if since := now.Sub(i.attempt); since >= 0 && since < limit {
+			err := i.lastErr
+			i.mu.Unlock()
+			return nil, err
+		}
+	}
+	i.mu.Unlock()
+
+	ch := i.group.DoChan("build", func() (any, error) {
+		bctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), i.timeout)
+		defer cancel()
+		v, err := i.build(bctx)
+		i.mu.Lock()
+		defer i.mu.Unlock()
+		i.attempt = i.now()
+		if err != nil {
+			i.lastErr = err
+			return nil, err
+		}
+		i.view, i.built, i.lastErr = v, v.GeneratedAt, nil
+		return v, nil
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case r := <-ch:
+		if r.Err != nil {
+			return nil, r.Err
+		}
+		return r.Val.(*InventoryView), nil
+	}
+}
+
+func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
+	var slicesList resourcev1.ResourceSliceList
+	if err := i.reader.List(ctx, &slicesList); err != nil {
+		return nil, fmt.Errorf("list resource slices: %w", err)
+	}
+	var assignments v1alpha1.GPUAssignmentList
+	if err := i.reader.List(ctx, &assignments); err != nil {
+		return nil, fmt.Errorf("list assignments: %w", err)
+	}
+	marked, known := i.marking(ctx)
+	view := &InventoryView{GeneratedAt: i.now(), MarkingKnown: known, Pools: []PoolView{}}
+	for _, name := range i.pools {
+		var class resourcev1.DeviceClass
+		if err := i.reader.Get(ctx, client.ObjectKey{Name: name}, &class); err != nil {
+			if apierrors.IsNotFound(err) {
+				view.Pools = append(view.Pools, problemPool(name, "The device class does not exist."))
+				continue
+			}
+			return nil, fmt.Errorf("get device class %s: %w", name, err)
+		}
+		driver := controller.DriverName(&class)
+		opts := i.opts
+		opts.FullCardOnly = marked[name]
+		pool, err := inventory.Build(ctx, &class, driver, slicesList.Items, i.claimsOf(name, driver, slicesList.Items, assignments.Items), opts)
+		if err != nil {
+			i.log.Warn("inventory of a pool failed", "pool", name, "error", err)
+			view.Pools = append(view.Pools, problemPool(name, "The pool's device class cannot be evaluated."))
+			continue
+		}
+		view.Pools = append(view.Pools, poolView(pool))
+	}
+	return view, nil
+}
+
+func problemPool(name, problem string) PoolView {
+	return PoolView{Name: name, Problem: problem, Sizes: []SizeView{}, Cards: []CardView{}}
+}
+
+// marking reads the cards reserved for whole-card use, by pool, from the
+// policy parameters. known is false when they cannot be read (the portal's
+// role may not grant it): nothing is then marked. A missing ConfigMap, or no
+// --policy-params, means that no card is reserved.
+func (i *Inventory) marking(ctx context.Context) (marked map[string]map[string]bool, known bool) {
+	if i.params.Name == "" {
+		return nil, true
+	}
+	var cm corev1.ConfigMap
+	if err := i.reader.Get(ctx, i.params, &cm); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, true
+		}
+		i.log.Warn("the policy parameters cannot be read; cards reserved for whole-card use are not shown", "error", err)
+		return nil, false
+	}
+	marked = map[string]map[string]bool{}
+	for _, pool := range i.pools {
+		for id := range strings.SplitSeq(cm.Data[controller.FullCardOnlyKeyPrefix+pool], ",") {
+			if id = strings.TrimSpace(id); id != "" {
+				if marked[pool] == nil {
+					marked[pool] = map[string]bool{}
+				}
+				marked[pool][id] = true
+			}
+		}
+	}
+	return marked, true
+}
+
+// holdsDevice tells whether an assignment in this phase holds its device:
+// the claim stays allocated until the release has finished.
+func holdsDevice(a *v1alpha1.GPUAssignment) bool {
+	switch a.Status.Phase {
+	case v1alpha1.PhaseReserved, v1alpha1.PhaseReleasing, v1alpha1.PhaseExpired:
+		return a.Status.Device != ""
+	}
+	return false
+}
+
+// claimsOf stands in for the controller's claims of pool: one allocated
+// claim per device named in the status of an assignment of the pool that
+// holds its device. A device is named by its driver, resource pool (usually
+// the node) and name: node-local drivers reuse device names on every node.
+// An assignment reserved before status.resourcePool existed has none; it is
+// matched by device name alone, which counts the device busy on every node of
+// the pool, and a line in the log says so.
+func (i *Inventory) claimsOf(pool, driver string, all []resourcev1.ResourceSlice, assignments []v1alpha1.GPUAssignment) []resourcev1.ResourceClaim {
+	var byName map[string][]string
+	var claims []resourcev1.ResourceClaim
+	for j := range assignments {
+		a := &assignments[j]
+		if a.Spec.Pool != pool || !holdsDevice(a) {
+			continue
+		}
+		rps := []string{a.Status.ResourcePool}
+		if a.Status.ResourcePool == "" {
+			if byName == nil {
+				byName = devicePools(driver, all)
+			}
+			rps = byName[a.Status.Device]
+			if key := a.Namespace + "/" + a.Name; !i.warned[key] {
+				i.warned[key] = true
+				i.log.Info("assignment has no status.resourcePool; its device is matched by name on every resource pool", "assignment", key, "device", a.Status.Device)
+			}
+		}
+		var results []resourcev1.DeviceRequestAllocationResult
+		for _, rp := range rps {
+			results = append(results, resourcev1.DeviceRequestAllocationResult{Request: "gpu", Driver: driver, Pool: rp, Device: a.Status.Device})
+		}
+		claims = append(claims, resourcev1.ResourceClaim{Status: resourcev1.ResourceClaimStatus{
+			Allocation: &resourcev1.AllocationResult{Devices: resourcev1.DeviceAllocationResult{Results: results}},
+		}})
+	}
+	return claims
+}
+
+// devicePools maps a device name to the resource pools of the driver that
+// list a device of that name.
+func devicePools(driver string, all []resourcev1.ResourceSlice) map[string][]string {
+	byName := map[string][]string{}
+	for _, s := range all {
+		if s.Spec.Driver != driver {
+			continue
+		}
+		for _, d := range s.Spec.Devices {
+			if !slices.Contains(byName[d.Name], s.Spec.Pool.Name) {
+				byName[d.Name] = append(byName[d.Name], s.Spec.Pool.Name)
+			}
+		}
+	}
+	return byName
+}
+
+func poolView(p *inventory.Pool) PoolView {
+	v := PoolView{Name: p.Name, Model: p.Model, CardCount: len(p.Cards), Sizes: sizeViews(p.Sizes), Cards: []CardView{}}
+	for j := range p.Cards {
+		c := cardView(&p.Cards[j])
+		if c.Attribute != "" {
+			c.ID = ""
+		} else {
+			c.ID = fmt.Sprintf("card-%d", j+1)
+		}
+		if c.Fragmented {
+			v.FragmentedCards++
+		}
+		v.Cards = append(v.Cards, c)
+	}
+	return v
+}
+
+func sizeViews(in []inventory.Size) []SizeView {
+	out := make([]SizeView, 0, len(in))
+	for _, s := range in {
+		out = append(out, SizeView{Memory: s.Memory.String(), Total: s.Total, Free: s.Free, Held: s.Held})
+	}
+	return out
+}
+
+func cardView(c *inventory.Card) CardView {
+	v := CardView{
+		ID:           c.ID,
+		Attribute:    c.Attribute,
+		FullCardOnly: c.FullCardOnly,
+		Sizes:        sizeViews(c.Sizes),
+		TotalDevices: c.TotalDevices(),
+		FreeDevices:  c.FreeDevices(),
+	}
+	if !c.FullSize.IsZero() {
+		v.FullSize = c.FullSize.String()
+	}
+	for _, m := range c.Members {
+		if !m.Free {
+			v.BusyDevices++
+		}
+	}
+	// The largest free device, held-back ones included: this is about the
+	// card's fragmentation, not about what may be placed on it.
+	var largest resource.Quantity
+	for _, s := range c.Sizes {
+		if s.Free+s.Held > 0 && s.Memory.Cmp(largest) > 0 {
+			largest = s.Memory
+		}
+	}
+	if !largest.IsZero() {
+		v.LargestFree = largest.String()
+	}
+	// Memory in use: from the memory counter when the card has one, else
+	// the card is its own device, free when no device of it is busy.
+	var total, free resource.Quantity
+	haveMemory := false
+	if capQ, ok := c.Capacity[inventory.MemoryCapacity]; ok && !capQ.IsZero() {
+		total, haveMemory = capQ.DeepCopy(), true
+		free = c.Remaining[inventory.MemoryCapacity].DeepCopy()
+	} else if !c.FullSize.IsZero() {
+		total, haveMemory = c.FullSize.DeepCopy(), true
+		if v.BusyDevices == 0 {
+			free = c.FullSize.DeepCopy()
+		}
+	}
+	if haveMemory {
+		if free.Cmp(total) > 0 {
+			free = total.DeepCopy()
+		}
+		if free.Sign() < 0 {
+			free = resource.Quantity{}
+		}
+		used := total.DeepCopy()
+		used.Sub(free)
+		v.TotalMemory, v.FreeMemory, v.UsedMemory = total.String(), free.String(), used.String()
+		if total.Value() > 0 {
+			v.UsedPercent = int(used.Value() * 100 / total.Value())
+		}
+		v.Fragmented = free.Sign() > 0 && free.Cmp(largest) > 0
+	}
+	return v
+}
