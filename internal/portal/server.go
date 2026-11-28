@@ -216,7 +216,9 @@ func NewHTTPServer(addr string, h http.Handler) *http.Server {
 // identity except the static files under /static/ (they hold nothing of the
 // cluster, and the assets of a page must load whatever the state of the
 // login); an unknown path is 404; a method the path's routes do not take is
-// 405.
+// 405. A refused identity is answered by refuseIdentity: a browser page
+// request is sent to sign out and log in again, anything else gets 401 (503
+// when the identity could not be established).
 func (s *Server) Handler() http.Handler {
 	return securityHeaders(s.logRequests(http.HandlerFunc(s.route)))
 }
@@ -263,30 +265,31 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	}
 	h, _, vals, known := lookupRoute(s.api, "", r.URL.Path)
 	setPathValues(r, vals)
-	s.authn.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id, _ := auth.FromContext(r.Context())
-		if info, ok := r.Context().Value(requestInfoKey{}).(*requestInfo); ok {
-			info.user = id.User
-		}
-		allow := s.allowed(r.URL.Path)
-		// An Admin view path answers 404 to anyone but an administrator,
-		// whatever the method, so the surface is not advertised.
-		if allow != "" && isAdminPath(r.URL.Path) && !s.requireAdmin(w, r, id) {
-			return
-		}
-		switch {
-		case allow == "":
-			plain(w, http.StatusNotFound, "not found")
-		case !known || (r.Method != http.MethodGet && r.Method != http.MethodHead):
-			w.Header().Set("Allow", allow)
-			plain(w, http.StatusMethodNotAllowed, "method not allowed")
-		default:
-			h(w, r)
-		}
-	}), func(r *http.Request, err error) {
-		// The reason never holds the token.
-		s.log.Info("authentication refused", "path", r.URL.Path, "reason", err.Error())
-	}).ServeHTTP(w, r)
+	id, err := s.authn.Authenticate(r)
+	if err != nil {
+		s.refuseIdentity(w, r, err)
+		return
+	}
+	clearRelogin(w, r)
+	r = r.WithContext(auth.WithIdentity(r.Context(), id))
+	if info, ok := r.Context().Value(requestInfoKey{}).(*requestInfo); ok {
+		info.user = id.User
+	}
+	allow := s.allowed(r.URL.Path)
+	// An Admin view path answers 404 to anyone but an administrator,
+	// whatever the method, so the surface is not advertised.
+	if allow != "" && isAdminPath(r.URL.Path) && !s.requireAdmin(w, r, id) {
+		return
+	}
+	switch {
+	case allow == "":
+		plain(w, http.StatusNotFound, "not found")
+	case !known || (r.Method != http.MethodGet && r.Method != http.MethodHead):
+		w.Header().Set("Allow", allow)
+		plain(w, http.StatusMethodNotAllowed, "method not allowed")
+	default:
+		h(w, r)
+	}
 }
 
 // allowed returns the methods path accepts, as an Allow header value, or ""
