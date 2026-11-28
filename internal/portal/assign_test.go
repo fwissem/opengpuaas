@@ -518,7 +518,7 @@ func TestAssignRefusals(t *testing.T) {
 		"read-only namespace (SAR denies create pods)": {assignForm("team-c", "pool-b", "20Gi", "1h", ""), true, nil, 403, "You are not allowed to do this in namespace team-c."},
 		"namespace without access":                     {assignForm("team-a", "pool-a", "20Gi", "1h", ""), true, nil, 403, "You are not allowed to do this in namespace team-a."},
 		"namespace not opted in":                       {assignForm("other", "pool-a", "20Gi", "1h", ""), true, nil, 403, "Namespace other is not enabled for GPU assignments. An administrator must enable it."},
-		"bad namespace":                                {assignForm("Team_B", "pool-a", "20Gi", "1h", ""), true, nil, 403, "You are not allowed to do this in namespace Team_B."},
+		"bad namespace":                                {assignForm("Team_B", "pool-a", "20Gi", "1h", ""), true, nil, 403, "That is not a valid namespace name."},
 		"no CSRF token":                                {assignForm("team-b", "pool-a", "20Gi", "1h", ""), false, nil, 403, textStale},
 		"foreign Origin":                               {assignForm("team-b", "pool-a", "20Gi", "1h", ""), true, []string{"Origin", "https://evil.example.com"}, 403, textStale},
 		"cross-site fetch":                             {assignForm("team-b", "pool-a", "20Gi", "1h", ""), true, []string{"Sec-Fetch-Site", "cross-site"}, 403, textStale},

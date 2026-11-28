@@ -83,7 +83,7 @@ func TestRefusalPages(t *testing.T) {
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.postForm(t, routeAssign, "alice", assignForm("team-c", "pool-b", "20Gi", "1h", ""), true)
 			}},
-		{name: "assign: invalid namespace name", code: 403, text: textNotAllowed("Team_<B>"), back: routeAssign,
+		{name: "assign: invalid namespace name", code: 403, text: textBadNamespace, back: routeAssign,
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.postForm(t, routeAssign, "alice", assignForm("Team_<B>", "pool-a", "20Gi", "1h", ""), true)
 			}},

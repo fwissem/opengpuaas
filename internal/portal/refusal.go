@@ -34,6 +34,7 @@ const (
 	textMethod       = "This address does not take that kind of request. Go back and use the page's own links and buttons."
 	textSignInAgain  = "Your session could not be used for this. Reload the page to sign in again, then try again."
 	textNoNamespace  = "The form names no namespace. Go back, choose one and try again."
+	textBadNamespace = "That is not a valid namespace name. Go back, choose a namespace from the list and try again."
 	textWriteFailEnd = ". Try again; if it keeps happening, tell an administrator."
 )
 
@@ -111,8 +112,12 @@ func (s *Server) refuseInternal(w http.ResponseWriter, r *http.Request) {
 // user in namespace ns, a name the user gave.
 func (s *Server) refuseNotAllowed(w http.ResponseWriter, r *http.Request, ns string) {
 	text := textNotAllowed(ns)
-	if ns == "" {
+	switch {
+	case ns == "":
 		text = textNoNamespace
+	case len(validation.IsDNS1123Label(ns)) > 0:
+		// Never echo a name that is not a valid label: it is free text.
+		text = textBadNamespace
 	}
 	s.refuse(w, r, refusal{code: http.StatusForbidden, plain: "forbidden", title: "Not allowed", text: text})
 }
