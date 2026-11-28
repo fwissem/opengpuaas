@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -151,30 +152,44 @@ func TestPackingFallsBack(t *testing.T) {
 	t.Logf("with %s full, the next slice is on card %s through %s", card, next.Status.Card, request)
 }
 
-// TestPackingManyAtOnce half fills card C, then creates four 20Gi
-// assignments at once: all are reserved and the used card is filled first,
-// so at most one more card is touched. Requests are not yet placed one at a
-// time per pool (--serialize-per-pool comes later), so claims computed at the
-// same moment may all prefer C and the scheduler falls back for some; that
-// is tolerated as long as no more than two cards are used.
+// eventsWithReason returns the messages of the namespace's events with the
+// reason.
+func eventsWithReason(t *testing.T, ns, reason string) []string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var list corev1.EventList
+	if err := k8sClient.List(ctx, &list, client.InNamespace(ns)); err != nil {
+		t.Fatalf("list events of %s: %v", ns, err)
+	}
+	var out []string
+	for _, e := range list.Items {
+		if e.Reason == reason {
+			out = append(out, e.InvolvedObject.Name+": "+e.Message)
+		}
+	}
+	return out
+}
+
+// TestPackingManyAtOnce puts one slice on card C, then creates three 20Gi
+// assignments at once. The controller places the requests of a pool one at
+// a time (--serialize-per-pool, on by default), so each claim is made after
+// the previous one is reserved and prefers C, the card with the least
+// remaining capacity, until C is full: C holds four slices, so the three all
+// land there, through the claim's preferred alternative, and the scheduler
+// never falls back (no PlacementFallback event).
 func TestPackingManyAtOnce(t *testing.T) {
 	requireAssignmentAPI(t)
 	waitFirstPoolFree(t)
 	ns := newTestNamespace(t, "pack-many")
 	optIn(t, ns)
 
-	var all []*v1alpha1.GPUAssignment
-	first := reserveOne(t, ns, "e2e-half-0")
+	first := reserveOne(t, ns, "e2e-many-0")
 	card := first.Status.Card
-	all = append(all, first)
-	for i := 1; i < partitionsPerCard/2; i++ {
-		ga := reserveOne(t, ns, fmt.Sprintf("e2e-half-%d", i))
-		wantPreferredOn(t, ga, card)
-		all = append(all, ga)
-	}
+	t.Logf("first slice on card %s, device %s", card, first.Status.Device)
 
 	var batch []*v1alpha1.GPUAssignment
-	for i := range 4 {
+	for i := 1; i < partitionsPerCard; i++ {
 		ga := newAssignment(ns, fmt.Sprintf("e2e-many-%d", i))
 		createAssignment(t, ga)
 		batch = append(batch, ga)
@@ -185,18 +200,63 @@ func TestPackingManyAtOnce(t *testing.T) {
 		})
 		request, preferred := allocationRequest(t, got)
 		t.Logf("%s: card %s through %s (preferred %s)", got.Name, got.Status.Card, request, preferred)
-		all = append(all, got)
+		wantPreferredOn(t, got, card)
 	}
+	if fallbacks := eventsWithReason(t, ns, "PlacementFallback"); len(fallbacks) > 0 {
+		t.Errorf("PlacementFallback events: %v, want none", fallbacks)
+	}
+}
 
-	perCard := map[string]int{}
-	for _, ga := range all {
-		perCard[ga.Status.Card]++
+// TestQueuedThenReserved creates two 20Gi assignments together on the empty
+// first pool. The second waits for the first's placement (reason Queued)
+// unless the first was reserved before the controller looked at the second;
+// both end Reserved on the same card, the second through its preferred
+// alternative.
+func TestQueuedThenReserved(t *testing.T) {
+	requireAssignmentAPI(t)
+	waitFirstPoolFree(t)
+	ns := newTestNamespace(t, "queued")
+	optIn(t, ns)
+
+	first, second := newAssignment(ns, "e2e-queue-1"), newAssignment(ns, "e2e-queue-2")
+	createAssignment(t, first)
+	createAssignment(t, second)
+
+	// Poll fast: the wait lasts as long as one allocation.
+	sawQueued := ""
+	got := &v1alpha1.GPUAssignment{}
+	deadline := time.Now().Add(3 * time.Minute)
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(second), got)
+		cancel()
+		if err == nil {
+			for _, c := range got.Status.Conditions {
+				if c.Type == v1alpha1.ConditionReserved && c.Reason == "Queued" && sawQueued == "" {
+					sawQueued = c.Message
+				}
+			}
+			if got.Status.Phase == v1alpha1.PhaseReserved && got.Status.Card != "" {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s not Reserved within 3m: phase %q, error %v", second.Name, got.Status.Phase, err)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
-	t.Logf("slices per card: %v", perCard)
-	if len(perCard) > 2 {
-		t.Errorf("%d cards used, want at most 2: %v", len(perCard), perCard)
+	if sawQueued != "" {
+		t.Logf("%s was queued: %s", second.Name, sawQueued)
+		if want := "waiting for the placement of " + ns + "/" + first.Name; !strings.HasPrefix(sawQueued, want) {
+			t.Errorf("Queued message %q, want it to start with %q", sawQueued, want)
+		}
+	} else {
+		t.Logf("%s was not seen queued: the first was placed before the controller looked at it (events: %v)",
+			second.Name, eventsWithReason(t, ns, "Queued"))
 	}
-	if perCard[card] != partitionsPerCard {
-		t.Logf("note: the used card %s holds %d slices, not %d; the scheduler placed some elsewhere", card, perCard[card], partitionsPerCard)
-	}
+	firstGot := waitForAssignment(t, first, 3*time.Minute, "phase Reserved with a card", func(g *v1alpha1.GPUAssignment) bool {
+		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.Card != ""
+	})
+	t.Logf("first on card %s, second on card %s", firstGot.Status.Card, got.Status.Card)
+	wantPreferredOn(t, got, firstGot.Status.Card)
 }

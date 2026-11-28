@@ -109,6 +109,10 @@ const (
 	// ReasonQuotaExceeded means the GPU quota of the namespace is used up, so
 	// no claim is created until a device is released.
 	ReasonQuotaExceeded = "QuotaExceeded"
+	// ReasonQueued means another request for the same pool is being placed;
+	// the assignment waits its turn, in creation order, before its claim is
+	// created (--serialize-per-pool).
+	ReasonQueued = "Queued"
 	// ReasonClaimInUse means pods still use the claim of a deleted assignment.
 	ReasonClaimInUse = "ClaimInUse"
 	// ReasonWaitingForClaimDeletion means the reservation is removed and the

@@ -56,6 +56,8 @@ const (
 	ControllerName = "gpuassignment-controller"
 
 	defaultUnschedulableAfter = 2 * time.Minute
+	// DefaultSerializeTimeout is the default of --serialize-timeout.
+	DefaultSerializeTimeout = 5 * time.Minute
 )
 
 // Config is the controller's configuration, set from the command line.
@@ -85,6 +87,17 @@ type Config struct {
 	// Packing is how a claim steers the scheduler towards a card:
 	// PackingLeastRemaining (the default when empty) or PackingNone.
 	Packing string
+	// SerializePerPool places the requests of a pool one at a time: a claim
+	// is created only when no other claim of the pool is waiting for the
+	// scheduler, so each placement sees the previous one. main sets it from
+	// --serialize-per-pool, which defaults to true; the zero Config leaves it
+	// off, as feature 5 behaved.
+	SerializePerPool bool
+	// SerializeTimeout caps how long one assignment holds its pool: an
+	// assignment whose claim has waited for a reservation for longer no
+	// longer counts as in flight, so a pool is never blocked for good.
+	// Zero means DefaultSerializeTimeout.
+	SerializeTimeout time.Duration
 }
 
 // Default device attribute names, as the NVIDIA DRA driver publishes them.
@@ -185,6 +198,12 @@ func (c *Config) Validate() error {
 	}
 	if c.UnschedulableAfter == 0 {
 		c.UnschedulableAfter = defaultUnschedulableAfter
+	}
+	if c.SerializeTimeout < 0 {
+		errs = append(errs, fmt.Errorf("serialize timeout must not be negative, got %s", c.SerializeTimeout))
+	}
+	if c.SerializeTimeout == 0 {
+		c.SerializeTimeout = DefaultSerializeTimeout
 	}
 	switch c.Packing {
 	case "":

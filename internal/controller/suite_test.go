@@ -73,6 +73,9 @@ var (
 	// adminClient is envtest's admin user, a cluster admin that impersonates
 	// nobody.
 	adminClient client.Client
+	// testReconciler is the reconciler under test, for the tests that
+	// switch --serialize-per-pool (setSerializePerPool).
+	testReconciler *GPUAssignmentReconciler
 	// testCfg and testScheme build further clients for other identities.
 	testCfg    *rest.Config
 	testScheme *runtime.Scheme
@@ -223,10 +226,15 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 		MaxDuration:        testMaxDuration,
 		PolicyParams:       policyParamsKey,
 		UnschedulableAfter: time.Second,
+		SerializePerPool:   true,
+		// Short, so TestQueueTimeout waits seconds, not five minutes; the
+		// other queue tests hold a pool for well under a second.
+		SerializeTimeout: 2 * time.Second,
 	})
 	if err != nil {
 		return nil, err
 	}
+	testReconciler = r
 	if err := r.SetupWithManager(mgr); err != nil {
 		return nil, err
 	}

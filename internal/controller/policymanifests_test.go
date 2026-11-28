@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
@@ -77,6 +78,13 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		t.Errorf("the Deployment's --packing=%s: %v", args["packing"], err)
 	} else if args["packing"] != PackingLeastRemaining {
 		t.Errorf("the Deployment's --packing=%s, want the default %s", args["packing"], PackingLeastRemaining)
+	}
+	// --serialize-per-pool: on, the default.
+	if v := args["serialize-per-pool"]; v != "true" {
+		t.Errorf("the Deployment's --serialize-per-pool=%q, want the default true", v)
+	}
+	if d, err := time.ParseDuration(args["serialize-timeout"]); err != nil || d != DefaultSerializeTimeout {
+		t.Errorf("the Deployment's --serialize-timeout=%q (%v), want the default %s", args["serialize-timeout"], err, DefaultSerializeTimeout)
 	}
 	if !slices.Equal(pools, testPools) {
 		t.Errorf("the Deployment offers pools %v, the suite's controller %v", pools, testPools)
@@ -170,7 +178,7 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 }
 
 // argPositions are the args the example overlay patches by index.
-var argPositions = map[string]int{"--pools=": 3, "--packing=": 10}
+var argPositions = map[string]int{"--pools=": 3, "--packing=": 10, "--serialize-per-pool=": 11, "--serialize-timeout=": 12}
 
 // checkArgPositions checks that the args the example overlay patches by
 // index are where it expects them.

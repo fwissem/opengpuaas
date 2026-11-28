@@ -11,12 +11,21 @@ images:
     # Placeholder digest. Replace with the digest of the built image.
     digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
 # Example: change the GPU pools the controller offers (DeviceClass names, one
-# per card model), and turn card packing off. The index 3 is the position of
-# --pools in the args list of deploy/base/controller/deployment.yaml, the
-# index 10 that of --packing, its last entry. --packing=least-remaining, the
-# default, makes each claim prefer the card with the least remaining capacity
-# that can take it, then any card; --packing=none lets the scheduler pick any
-# card. The admission policies admit both claim shapes, so they need no change.
+# per card model), turn card packing off and let requests of a pool be placed
+# concurrently. The index 3 is the position of --pools in the args list of
+# deploy/base/controller/deployment.yaml, the index 10 that of --packing and
+# the index 11 that of --serialize-per-pool and the index 12 that of
+# --serialize-timeout, its last entry.
+# --packing=least-remaining, the default, makes each claim prefer the card
+# with the least remaining capacity that can take it, then any card;
+# --packing=none lets the scheduler pick any card. The admission policies
+# admit both claim shapes, so they need no change. --serialize-per-pool=true,
+# the default, places the requests of a pool one at a time (a request waits
+# with reason Queued while another of the pool waits for the scheduler);
+# false places them at once, and requests submitted together may then spread
+# across cards through the scheduler's fallback. --serialize-timeout (default
+# 5m) is the longest one request may hold its pool without a reservation;
+# after it the next requests go ahead, so a pool is never blocked for good.
 # patches:
 #   - target:
 #       kind: Deployment
@@ -28,6 +37,12 @@ images:
 #       - op: replace
 #         path: /spec/template/spec/containers/0/args/10
 #         value: --packing=none
+#       - op: replace
+#         path: /spec/template/spec/containers/0/args/11
+#         value: --serialize-per-pool=false
+#       - op: replace
+#         path: /spec/template/spec/containers/0/args/12
+#         value: --serialize-timeout=10m
 #
 # The admission policies carry the same settings, and overlays that change the
 # controller's args must change them there too, or the policies refuse the
