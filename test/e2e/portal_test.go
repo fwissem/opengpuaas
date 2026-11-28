@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -45,7 +46,11 @@ import (
 // in through the OAuth server's login form as a browser does.
 //
 // Optional: E2E_IDENTITY_PROVIDER names the identity provider to pick when
-// the OAuth server offers several (default: the first offered).
+// the OAuth server offers several (default: the first offered);
+// E2E_INGRESS_ADDR is the router address (host:port, or a host or IP that
+// keeps the request port) used for every host under the ingress domain, for
+// test machines that do not resolve the wildcard domain (default: the
+// address of the OAuth server host, else the first node's InternalIP).
 
 const (
 	portalNamespace   = "dra-gpu-portal"
@@ -56,6 +61,7 @@ const (
 	adminRole         = "gaas-admin"
 	passwordEnv       = "E2E_USER_PASSWORD"
 	identityEnv       = "E2E_IDENTITY_PROVIDER"
+	ingressAddrEnv    = "E2E_INGRESS_ADDR"
 	maxBody           = 1 << 20
 )
 
@@ -152,13 +158,93 @@ func ingressTLS(t *testing.T) *tls.Config {
 	return &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 }
 
+// ingressDomain is the domain the router serves routes under: the route
+// host without its first label.
+func ingressDomain(t *testing.T, routeHost string) string {
+	t.Helper()
+	_, domain, ok := strings.Cut(routeHost, ".")
+	if !ok || !strings.Contains(domain, ".") {
+		t.Fatalf("Route host %q is not under an ingress domain", routeHost)
+	}
+	return domain
+}
+
+// ingressAddress picks the address to reach the router at, and says where
+// it came from: E2E_INGRESS_ADDR (host:port or a bare host or IP), else the
+// address the OAuth server's host resolves to (its route is served by the
+// same router), else the first node's InternalIP (single-node clusters run
+// the router on the node). The returned host has no port when the request's
+// port is to be kept.
+func ingressAddress(t *testing.T, oauth oauthServer) (addr, source string) {
+	t.Helper()
+	if a := strings.TrimSpace(os.Getenv(ingressAddrEnv)); a != "" {
+		return a, ingressAddrEnv
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	issuerHost := oauth.host
+	if h, _, err := net.SplitHostPort(issuerHost); err == nil {
+		issuerHost = h
+	}
+	if addrs, err := net.DefaultResolver.LookupHost(ctx, issuerHost); err == nil && len(addrs) > 0 {
+		return addrs[0], "the address of the OAuth server host " + issuerHost
+	}
+	var nodes corev1.NodeList
+	if err := k8sClient.List(ctx, &nodes, client.Limit(1)); err != nil {
+		t.Fatalf("no ingress address: %s unset, %s does not resolve, and listing nodes failed: %v", ingressAddrEnv, issuerHost, err)
+	}
+	for _, n := range nodes.Items {
+		for _, a := range n.Status.Addresses {
+			if a.Type == corev1.NodeInternalIP && a.Address != "" {
+				return a.Address, "the InternalIP of node " + n.Name
+			}
+		}
+	}
+	t.Fatalf("no ingress address: %s unset, %s does not resolve, and the first node has no InternalIP", ingressAddrEnv, issuerHost)
+	return "", ""
+}
+
+// ingressTransport is the transport of every request the scenarios send to
+// the router (portal, OAuth server). The test machine may not resolve the
+// cluster's wildcard ingress domain, so connections to a host under that
+// domain go to the ingress address instead; TLS (SNI and verification) and
+// the Host header still use the route host, so the router picks the right
+// route and the certificate is checked against it.
+func ingressTransport(t *testing.T, routeHost string, oauth oauthServer) *http.Transport {
+	t.Helper()
+	domain := ingressDomain(t, routeHost)
+	addr, source := ingressAddress(t, oauth)
+	t.Logf("connecting to hosts under %s through %s (from %s)", domain, addr, source)
+	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	return &http.Transport{
+		TLSClientConfig:     ingressTLS(t),
+		TLSHandshakeTimeout: 30 * time.Second,
+		// No proxy: the dial below decides where connections go.
+		Proxy: nil,
+		DialContext: func(ctx context.Context, network, target string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(target)
+			if err != nil {
+				return nil, err
+			}
+			if strings.EqualFold(host, domain) || strings.HasSuffix(strings.ToLower(host), "."+strings.ToLower(domain)) {
+				if _, _, err := net.SplitHostPort(addr); err == nil {
+					target = addr
+				} else {
+					target = net.JoinHostPort(addr, port)
+				}
+			}
+			return dialer.DialContext(ctx, network, target)
+		},
+	}
+}
+
 // noRedirect returns a client that reports redirects instead of following
 // them, so that a redirect to the login page never reads as a success.
-func noRedirect(tlsCfg *tls.Config, jar http.CookieJar) *http.Client {
+func noRedirect(tr *http.Transport, jar http.CookieJar) *http.Client {
 	return &http.Client{
 		Jar:       jar,
 		Timeout:   30 * time.Second,
-		Transport: &http.Transport{TLSClientConfig: tlsCfg, Proxy: http.ProxyFromEnvironment},
+		Transport: tr,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -194,7 +280,7 @@ func deleteAccessToken(t *testing.T, name, what string) {
 // Basic auth to the authorization endpoint for the challenging client, the
 // token in the fragment of the redirect. The token is deleted when the test
 // ends. Neither the password nor the token is logged.
-func challengeToken(t *testing.T, tlsCfg *tls.Config, oauth oauthServer, user, password string) string {
+func challengeToken(t *testing.T, tr *http.Transport, oauth oauthServer, user, password string) string {
 	t.Helper()
 	u := *oauth.authorize
 	u.RawQuery = url.Values{"client_id": {challengingClient}, "response_type": {"token"}}.Encode()
@@ -207,7 +293,7 @@ func challengeToken(t *testing.T, tlsCfg *tls.Config, oauth oauthServer, user, p
 	}
 	req.SetBasicAuth(user, password)
 	req.Header.Set("X-CSRF-Token", "1")
-	resp, err := noRedirect(tlsCfg, nil).Do(req)
+	resp, err := noRedirect(tr, nil).Do(req)
 	if err != nil {
 		t.Fatalf("token for %s: %v", user, err)
 	}
@@ -284,14 +370,14 @@ func readBody(resp *http.Response) string {
 // only when GET /api/v1/me answers 200. It returns a client that carries the
 // session and does not follow redirects. The session's access token and
 // grant are deleted when the test ends.
-func portalLogin(t *testing.T, host string, tlsCfg *tls.Config, oauth oauthServer, user, password string) *http.Client {
+func portalLogin(t *testing.T, host string, tr *http.Transport, oauth oauthServer, user, password string) *http.Client {
 	t.Helper()
 	t.Cleanup(func() { deletePortalTokens(t, user) })
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	browser := noRedirect(tlsCfg, jar)
+	browser := noRedirect(tr, jar)
 	// Follow redirects, with the cookie jar, between the portal and the
 	// OAuth server only.
 	browser.CheckRedirect = func(req *http.Request, via []*http.Request) error {
@@ -303,7 +389,7 @@ func portalLogin(t *testing.T, host string, tlsCfg *tls.Config, oauth oauthServe
 		}
 		return nil
 	}
-	api := noRedirect(tlsCfg, jar)
+	api := noRedirect(tr, jar)
 
 	resp, err := browser.Get("https://" + host + "/oauth/start")
 	if err != nil {
@@ -488,8 +574,8 @@ func checkMe(t *testing.T, me portalMe, user string, admin bool) {
 func TestPortalUserThroughRoute(t *testing.T) {
 	password := userPassword(t)
 	host := portalHost(t)
-	tlsCfg := ingressTLS(t)
 	oauth := discoverOAuth(t)
+	tr := ingressTransport(t, host, oauth)
 
 	mine := newTestNamespace(t, "e2e-portal")
 	optInOnly(t, mine)
@@ -497,9 +583,9 @@ func TestPortalUserThroughRoute(t *testing.T) {
 	notMine := newTestNamespace(t, "e2e-portal-none")
 	optInOnly(t, notMine)
 
-	token := challengeToken(t, tlsCfg, oauth, testUser, password)
-	session := portalLogin(t, host, tlsCfg, oauth, testUser, password)
-	anonymous := noRedirect(tlsCfg, nil)
+	token := challengeToken(t, tr, oauth, testUser, password)
+	session := portalLogin(t, host, tr, oauth, testUser, password)
+	anonymous := noRedirect(tr, nil)
 
 	t.Run("me", func(t *testing.T) {
 		var me portalMe
@@ -583,8 +669,8 @@ func TestPortalUserThroughRoute(t *testing.T) {
 func TestPortalAdminThroughRoute(t *testing.T) {
 	password := userPassword(t)
 	host := portalHost(t)
-	tlsCfg := ingressTLS(t)
 	oauth := discoverOAuth(t)
+	tr := ingressTransport(t, host, oauth)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -620,7 +706,7 @@ func TestPortalAdminThroughRoute(t *testing.T) {
 		return sar.Status.Allowed, fmt.Sprintf("allowed=%v reason=%q", sar.Status.Allowed, sar.Status.Reason)
 	})
 
-	session := portalLogin(t, host, tlsCfg, oauth, adminTestUser, password)
+	session := portalLogin(t, host, tr, oauth, adminTestUser, password)
 	poll(t, 2*time.Minute, "the portal reports "+adminTestUser+" as administrator", func(context.Context) (bool, string) {
 		var me portalMe
 		if err := portalJSON(session, host, "/api/v1/me", nil, &me); err != nil {
