@@ -31,10 +31,12 @@ const (
 	fieldSize      = "size"
 	fieldDuration  = "duration"
 	fieldName      = "name"
-	// fieldUID and fieldResourceVersion carry the version of the assignment
-	// the page showed: a release or a renewal applies to that version only.
-	fieldUID             = "uid"
-	fieldResourceVersion = "resourceVersion"
+	// fieldUID and fieldGeneration carry the assignment the page showed: a
+	// release applies to that object (UID) only, a renewal to that object
+	// with the spec the page showed (metadata.generation, which the
+	// controller's status writes do not change).
+	fieldUID        = "uid"
+	fieldGeneration = "generation"
 	// fieldConfirm confirms the release of an assignment pods use.
 	fieldConfirm = "confirm"
 	confirmYes   = "yes"
@@ -48,14 +50,15 @@ const (
 	verbPatch           = "patch"
 	verbDelete          = "delete"
 	verbList            = "list"
+	verbGet             = "get"
 )
 
 var (
 	// uidPattern is the form of an object UID (a UUID as the API server
 	// generates them).
 	uidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	// resourceVersionPattern is the form of a resourceVersion: digits.
-	resourceVersionPattern = regexp.MustCompile(`^[0-9]{1,20}$`)
+	// generationPattern is the form of metadata.generation: digits.
+	generationPattern = regexp.MustCompile(`^[0-9]{1,19}$`)
 )
 
 // changedMessage answers a write on a version the user did not see.
@@ -569,6 +572,14 @@ func (s *Server) handleReleaseConfirm(w http.ResponseWriter, r *http.Request) {
 		plain(w, http.StatusNotFound, "not found")
 		return
 	}
+	// The portal reads the object only for a user who may read it.
+	if ok, err := s.checker.Can(r.Context(), id, verbGet, auth.APIGroup, resourceAssignments, ns, name); err != nil || !ok {
+		if err != nil {
+			s.log.Warn("access review failed", "user", id.User, "namespace", ns, "error", err)
+		}
+		plain(w, http.StatusNotFound, "not found")
+		return
+	}
 	ga := s.getAssignment(w, r, ns, name)
 	if ga == nil {
 		return
@@ -607,12 +618,26 @@ func (s *Server) handleRelease(w http.ResponseWriter, r *http.Request, id auth.I
 		return
 	}
 	// The UID of the form is the precondition: the API refuses the delete
-	// if the object under that name is another one by then.
+	// if the object under that name is another one by then. Without a
+	// confirmation, the version just read is one too: a pod that started to
+	// use the GPU since changed the status, and the release is then
+	// confirmed first.
 	formUID := types.UID(uid)
-	err := s.kube.Delete(r.Context(), ga, client.Preconditions{UID: &formUID})
+	pre := client.Preconditions{UID: &formUID}
+	confirmed := r.PostFormValue(fieldConfirm) == confirmYes
+	if !confirmed {
+		rv := ga.ResourceVersion
+		pre.ResourceVersion = &rv
+	}
+	err := s.kube.Delete(r.Context(), ga, pre)
 	switch {
 	case err == nil || apierrors.IsNotFound(err):
 	case apierrors.IsConflict(err):
+		var cur v1alpha1.GPUAssignment
+		if !confirmed && s.kube.Get(r.Context(), client.ObjectKeyFromObject(ga), &cur) == nil && cur.UID == formUID {
+			s.renderConfirm(w, r, id, false, &cur)
+			return
+		}
 		s.writeRefused(w, id, http.StatusConflict, "Changed since you looked", changedMessage, ga)
 		return
 	default:
@@ -634,12 +659,14 @@ func (s *Server) handleRenew(w http.ResponseWriter, r *http.Request, id auth.Ide
 	if ga == nil {
 		return
 	}
-	rv := r.PostFormValue(fieldResourceVersion)
-	if !resourceVersionPattern.MatchString(rv) {
+	uid, gen := r.PostFormValue(fieldUID), r.PostFormValue(fieldGeneration)
+	if !uidPattern.MatchString(uid) || !generationPattern.MatchString(gen) {
 		s.writeRefused(w, id, http.StatusUnprocessableEntity, "Renewal refused", "The form does not say which version of the assignment to renew; open My namespaces again.", ga)
 		return
 	}
-	if rv != ga.ResourceVersion {
+	// The object and the spec the page showed; the controller's status
+	// writes change neither.
+	if types.UID(uid) != ga.UID || gen != strconv.FormatInt(ga.Generation, 10) {
 		s.writeRefused(w, id, http.StatusConflict, "Changed since you looked", changedMessage, ga)
 		return
 	}
@@ -663,10 +690,8 @@ func (s *Server) handleRenew(w http.ResponseWriter, r *http.Request, id auth.Ide
 		return
 	}
 	before := ga.DeepCopy()
-	// The version of the form: with the optimistic lock, the API refuses
-	// (409) a renewal of a version the user did not see.
-	before.ResourceVersion = rv
-	ga.ResourceVersion = rv
+	// The optimistic lock on the version just read: a change between this
+	// read and the patch is refused (409), not overwritten.
 	ga.Spec.Duration = metav1.Duration{Duration: d}
 	err = s.kube.Patch(r.Context(), ga, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 	if err != nil {

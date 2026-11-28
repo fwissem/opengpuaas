@@ -36,16 +36,24 @@ func portalPost(c *http.Client, host, path string, form url.Values) (int, string
 	return resp.StatusCode, resp.Header.Get("Location"), body, nil
 }
 
-// pageForm returns the form of body that posts to action, or fails.
+// pageForm returns the form of body that posts to action with a CSRF token,
+// or fails. A page may have several forms with that action: the Assign page
+// has a GET form (namespace and pool, no token) before the POST form.
 func pageForm(t *testing.T, body, action string) htmlForm {
 	t.Helper()
+	var seen [][]string
 	for _, f := range parseForms(body) {
-		if f.action == action {
-			if f.fields.Get(csrfField) == "" {
-				t.Fatalf("the form posting to %s carries no CSRF token", action)
-			}
+		if f.action != action {
+			continue
+		}
+		if f.fields.Get(csrfField) != "" {
 			return f
 		}
+		// The input names only, never their values.
+		seen = append(seen, f.inputs)
+	}
+	if len(seen) > 0 {
+		t.Fatalf("no form posting to %s carries a CSRF token; forms with that action have the inputs %v", action, seen)
 	}
 	t.Fatalf("no form posts to %s", action)
 	return htmlForm{}
@@ -147,33 +155,20 @@ func TestPortalAssignThroughRoute(t *testing.T) {
 
 	// Renew through the page: the controller moves expiresAt.
 	renewPath := "/namespaces/" + mine + "/assignments/" + name + "/renew"
-	// The form carries the resourceVersion the page showed; a status write
-	// of the controller in between makes it stale (409), and the page is
-	// read again, as a user would.
-	poll(t, time.Minute, "renewal through the page accepted", func(context.Context) (bool, string) {
-		code, _, cur, err := portalDo(session, http.MethodGet, host, "/namespaces", nil)
-		if err != nil || code != http.StatusOK {
-			return false, fmt.Sprintf("GET /namespaces: %d (%v)", code, err)
-		}
-		renew := pageForm(t, string(cur), renewPath)
-		if renew.fields.Get("resourceVersion") == "" {
-			t.Fatal("the renew form carries no resourceVersion")
-		}
-		renew.fields.Set("duration", "3h")
-		code, loc, resp, err := portalPost(session, host, renewPath, renew.fields)
-		if err == nil && code == http.StatusConflict {
-			return false, "409, the page was stale"
-		}
-		if err != nil || code != http.StatusSeeOther || loc != "/namespaces#"+mine+"/"+name {
-			t.Fatalf("POST renew: %d Location %q (%v); body %.500s", code, loc, err, resp)
-		}
-		return true, ""
-	})
-	// A renewal with the version of the first page, now stale, is refused.
-	stale := pageForm(t, string(page), renewPath)
-	stale.fields.Set("duration", "4h")
-	if code, _, _, err := portalPost(session, host, renewPath, stale.fields); err != nil || code != http.StatusConflict {
-		t.Errorf("POST renew with a stale resourceVersion: %d (%v), want 409", code, err)
+	// The form carries the UID and the generation the page showed; the
+	// controller's status writes since change neither.
+	renew := pageForm(t, string(page), renewPath)
+	if renew.fields.Get("uid") == "" || renew.fields.Get("generation") == "" {
+		t.Fatal("the renew form carries no uid or generation")
+	}
+	renew.fields.Set("duration", "3h")
+	if code, loc, resp, err := portalPost(session, host, renewPath, renew.fields); err != nil || code != http.StatusSeeOther || loc != "/namespaces#"+mine+"/"+name {
+		t.Fatalf("POST renew: %d Location %q (%v); body %.500s", code, loc, err, resp)
+	}
+	// The renewal moved the generation: the same form is now stale.
+	renew.fields.Set("duration", "4h")
+	if code, _, _, err := portalPost(session, host, renewPath, renew.fields); err != nil || code != http.StatusConflict {
+		t.Errorf("POST renew with a stale generation: %d (%v), want 409", code, err)
 	}
 	want := reserved.CreationTimestamp.Add(3 * time.Hour)
 	waitForAssignment(t, ga, time.Minute, "expiresAt moved to creation + 3h", func(g *v1alpha1.GPUAssignment) bool {

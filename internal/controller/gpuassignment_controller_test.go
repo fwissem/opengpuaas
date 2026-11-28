@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -1343,5 +1344,80 @@ func TestReservePatchRejectsStaleClaim(t *testing.T) {
 	}
 	if ourEntry(fresh, ga) != nil || fresh.Status.Allocation == nil {
 		t.Errorf("after release with others left: reservedFor=%+v allocated=%v", fresh.Status.ReservedFor, fresh.Status.Allocation != nil)
+	}
+}
+
+// paramsReader serves the policy parameters with the given data (nil: not
+// found).
+type paramsReader struct{ data map[string]string }
+
+func (p paramsReader) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	cm, ok := obj.(*corev1.ConfigMap)
+	if !ok || p.data == nil {
+		return apierrors.NewNotFound(corev1.Resource("configmaps"), key.Name)
+	}
+	cm.Data = p.data
+	return nil
+}
+
+func (paramsReader) List(context.Context, client.ObjectList, ...client.ListOption) error {
+	return fmt.Errorf("unexpected list")
+}
+
+// TestApplyDurationBounds checks the bound of the expiry as admission reads
+// it: the namespace annotation, else the parameters' maxDuration, then
+// --max-duration; an invalid value bounds nothing beyond --max-duration.
+func TestApplyDurationBounds(t *testing.T) {
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	const clusterMax = 168 * time.Hour
+	for name, tt := range map[string]struct {
+		reader     client.Reader
+		annotation string
+		spec       time.Duration
+		want       time.Duration
+	}{
+		"params maxDuration":                 {paramsReader{map[string]string{"maxDuration": "2h"}}, "", 10 * time.Hour, 2 * time.Hour},
+		"annotation replaces params":         {paramsReader{map[string]string{"maxDuration": "2h"}}, "3h", 10 * time.Hour, 3 * time.Hour},
+		"invalid annotation":                 {paramsReader{map[string]string{"maxDuration": "2h"}}, "soon", 10 * time.Hour, 10 * time.Hour},
+		"invalid params":                     {paramsReader{map[string]string{"maxDuration": "-1h"}}, "", 10 * time.Hour, 10 * time.Hour},
+		"annotation above the cluster max":   {paramsReader{nil}, "500h", 300 * time.Hour, clusterMax},
+		"no params":                          {paramsReader{nil}, "", 300 * time.Hour, clusterMax},
+		"params unreadable (initial expiry)": {failingReader{}, "", 300 * time.Hour, clusterMax},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := &GPUAssignmentReconciler{apiReader: tt.reader, recorder: record.NewFakeRecorder(4), cfg: Config{
+				MaxDuration: clusterMax, OptInLabel: testOptInLabel,
+				PolicyParams: types.NamespacedName{Namespace: "dra-gpu-portal", Name: "params"},
+			}}
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{testOptInLabel: "true"}}}
+			if tt.annotation != "" {
+				ns.Annotations = map[string]string{MaxDurationAnnotation: tt.annotation}
+			}
+			ga := &v1alpha1.GPUAssignment{
+				ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", CreationTimestamp: metav1.NewTime(created)},
+				Spec:       v1alpha1.GPUAssignmentSpec{Duration: metav1.Duration{Duration: tt.spec}},
+			}
+			if pending := r.applyDuration(context.Background(), ga, ns); pending != nil {
+				t.Fatalf("pending renewal %s", pending)
+			}
+			if got := ga.Status.ExpiresAt.Time.Sub(created); got != tt.want {
+				t.Errorf("expiry after %s, want %s", got, tt.want)
+			}
+		})
+	}
+
+	// Unreadable parameters leave a stored expiry alone.
+	r := &GPUAssignmentReconciler{apiReader: failingReader{}, recorder: record.NewFakeRecorder(4), cfg: Config{
+		MaxDuration: clusterMax, OptInLabel: testOptInLabel, PolicyParams: types.NamespacedName{Namespace: "x", Name: "params"},
+	}}
+	at := metav1.NewTime(created.Add(time.Hour))
+	ga := &v1alpha1.GPUAssignment{
+		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", CreationTimestamp: metav1.NewTime(created)},
+		Spec:       v1alpha1.GPUAssignmentSpec{Duration: metav1.Duration{Duration: 5 * time.Hour}},
+		Status:     v1alpha1.GPUAssignmentStatus{ExpiresAt: &at},
+	}
+	r.applyDuration(context.Background(), ga, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{testOptInLabel: "true"}}})
+	if !ga.Status.ExpiresAt.Time.Equal(at.Time) {
+		t.Errorf("expiry moved to %s with unreadable parameters", ga.Status.ExpiresAt)
 	}
 }

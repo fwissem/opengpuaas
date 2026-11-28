@@ -45,6 +45,10 @@ type fakeKube struct {
 	deleted     []client.DeleteOptions
 	patches     []string
 	uids        int
+	// afterGet, when set, runs once after a Get of an assignment, with the
+	// lock held: it stands for a change made between the handler's read and
+	// its write.
+	afterGet func(stored *v1alpha1.GPUAssignment)
 }
 
 // newUID returns a UID of the form the API server gives.
@@ -106,6 +110,9 @@ func (k *fakeKube) put(a *v1alpha1.GPUAssignment) {
 	if a.ResourceVersion == "" {
 		a.ResourceVersion = "1"
 	}
+	if a.Generation == 0 {
+		a.Generation = 1
+	}
 	k.assignments[a.Namespace+"/"+a.Name] = a.DeepCopy()
 }
 
@@ -130,6 +137,10 @@ func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 			return apierrors.NewNotFound(gaResource, key.Name)
 		}
 		*o = *a.DeepCopy()
+		if hook := k.afterGet; hook != nil {
+			k.afterGet = nil
+			hook(a)
+		}
 	default:
 		return fmt.Errorf("unexpected get of %T", obj)
 	}
@@ -198,6 +209,9 @@ func (k *fakeKube) Delete(_ context.Context, obj client.Object, opts ...client.D
 	// As the API server: a UID precondition must match the stored object.
 	if o.Preconditions != nil && o.Preconditions.UID != nil && *o.Preconditions.UID != stored.UID {
 		return apierrors.NewConflict(gaResource, obj.GetName(), errors.New("the UID in the precondition does not match"))
+	}
+	if o.Preconditions != nil && o.Preconditions.ResourceVersion != nil && *o.Preconditions.ResourceVersion != stored.ResourceVersion {
+		return apierrors.NewConflict(gaResource, obj.GetName(), errors.New("the resourceVersion in the precondition does not match"))
 	}
 	k.deleted = append(k.deleted, o)
 	delete(k.assignments, key)
@@ -502,7 +516,7 @@ func TestNamespacesPage(t *testing.T) {
 		`<span class="label label-orange">expiring</span>`, `<span class="label label-red">expired</span>`,
 		"keeps running for now",
 		`href="/namespaces/team-b/assignments/long/release?uid=` + string(s.kube.get("team-b", "long").UID) + `"`,
-		`action="/namespaces/team-b/assignments/long/renew"`, `name="resourceVersion" value="1"`,
+		`action="/namespaces/team-b/assignments/long/renew"`, `name="generation" value="1"`,
 		`action="/namespaces/team-b/assignments/idle/release"`, `name="uid" value="` + string(s.kube.get("team-b", "idle").UID) + `"`,
 		`action="/namespaces/team-b/assignments/old/renew"`,
 		"renewal pending: namespace disabled",
@@ -581,7 +595,7 @@ func releaseForm(a *v1alpha1.GPUAssignment) url.Values {
 }
 
 func renewForm(a *v1alpha1.GPUAssignment, d string) url.Values {
-	return url.Values{fieldResourceVersion: {a.ResourceVersion}, fieldDuration: {d}}
+	return url.Values{fieldUID: {string(a.UID)}, fieldGeneration: {strconv.FormatInt(a.Generation, 10)}, fieldDuration: {d}}
 }
 
 func TestRelease(t *testing.T) {
@@ -633,7 +647,8 @@ func TestRelease(t *testing.T) {
 
 // TestReleaseOfAnotherVersion: the page showed an assignment that was then
 // released and requested again under the same name; the release of the
-// page is refused and deletes nothing.
+// page is refused and deletes nothing, whether the new object is there
+// when the handler reads it or appears between its read and the delete.
 func TestReleaseOfAnotherVersion(t *testing.T) {
 	s := newTestServer(t)
 	seen := idleAssignment(s, "team-b", "long")
@@ -651,11 +666,41 @@ func TestReleaseOfAnotherVersion(t *testing.T) {
 	if len(s.kube.deleted) != 0 || s.kube.get("team-b", "long") == nil {
 		t.Fatal("the new assignment was deleted")
 	}
-	// The precondition is the form's UID, whatever the handler read: the
-	// API refuses it too.
-	err := s.kube.Delete(context.Background(), s.kube.get("team-b", "long"), client.Preconditions{UID: &seen.UID})
-	if err == nil || !apierrors.IsConflict(err) {
-		t.Fatalf("the fake does not enforce the UID precondition: %v", err)
+
+	// Recreated after the handler read it: the UID precondition stops it.
+	current := s.kube.get("team-b", "long")
+	s.kube.mu.Lock()
+	s.kube.afterGet = func(stored *v1alpha1.GPUAssignment) {
+		stored.UID, stored.ResourceVersion = s.kube.newUID(), "7"
+	}
+	s.kube.mu.Unlock()
+	rec = s.postForm(t, "/namespaces/team-b/assignments/long/release", "alice", releaseForm(current), true)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "changed since you looked") {
+		t.Fatalf("release recreated under the handler: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(s.kube.deleted) != 0 || s.kube.get("team-b", "long") == nil {
+		t.Fatal("the recreated assignment was deleted")
+	}
+}
+
+// TestReleaseOfAnAssignmentThatGotAPod: no pod used it when the user
+// pressed Release, one started before the delete: the resourceVersion
+// precondition stops the delete and the confirmation is shown.
+func TestReleaseOfAnAssignmentThatGotAPod(t *testing.T) {
+	s := newTestServer(t)
+	idle := idleAssignment(s, "team-b", "long")
+	s.kube.mu.Lock()
+	s.kube.afterGet = func(stored *v1alpha1.GPUAssignment) {
+		stored.ResourceVersion = "2"
+		stored.Status.Consumers = []string{"late-pod"}
+	}
+	s.kube.mu.Unlock()
+	rec := s.postForm(t, "/namespaces/team-b/assignments/long/release", "alice", releaseForm(idle), true)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "late-pod") || !strings.Contains(rec.Body.String(), `name="confirm" value="yes"`) {
+		t.Fatalf("release when a pod appeared: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(s.kube.deleted) != 0 {
+		t.Fatal("deleted without the confirmation")
 	}
 }
 
@@ -677,6 +722,16 @@ func TestReleaseConfirmation(t *testing.T) {
 	}
 	if rec := s.do("GET", "/namespaces/team-c/assignments/busy/release?uid="+string(busy.UID), "alice"); rec.Code != 404 {
 		t.Errorf("confirmation in a read-only namespace: %d", rec.Code)
+	}
+	// Without get on the object, the portal does not read it for the user.
+	s2 := newTestServer(t)
+	s2.kube.put(busy.DeepCopy())
+	s2.sar.revoke(rule{"group:team-b-devs", "get", auth.APIGroup, "gpuassignments", "", "team-b"})
+	if rec := s2.do("GET", "/namespaces/team-b/assignments/busy/release?uid="+string(busy.UID), "alice"); rec.Code != 404 || strings.Contains(rec.Body.String(), "pod-1") {
+		t.Errorf("confirmation without get: %d", rec.Code)
+	}
+	if !s2.sar.asked("get", "team-b", "busy") {
+		t.Error("no access review of get gpuassignments named busy")
 	}
 	// A POST without the confirmation answers with the confirmation.
 	rec = s.postForm(t, "/namespaces/team-b/assignments/busy/release", "alice", releaseForm(busy), true)
@@ -705,13 +760,13 @@ func TestRenew(t *testing.T) {
 		form url.Values
 		code int
 	}{
-		"read-only namespace":       {"/namespaces/team-c/assignments/theirs/renew", renewForm(theirs, "48h"), 403},
-		"above the maximum":         {path, renewForm(long, "169h"), 422},
-		"not a duration":            {path, renewForm(long, "forever"), 422},
-		"no resourceVersion":        {path, url.Values{fieldDuration: {"48h"}}, 422},
-		"malformed resourceVersion": {path, url.Values{fieldDuration: {"48h"}, fieldResourceVersion: {"1a"}}, 422},
-		"refused assignment":        {"/namespaces/team-b/assignments/failed/renew", renewForm(failed, "48h"), 409},
-		"missing":                   {"/namespaces/team-b/assignments/nope/renew", renewForm(long, "48h"), 404},
+		"read-only namespace":  {"/namespaces/team-c/assignments/theirs/renew", renewForm(theirs, "48h"), 403},
+		"above the maximum":    {path, renewForm(long, "169h"), 422},
+		"not a duration":       {path, renewForm(long, "forever"), 422},
+		"no version":           {path, url.Values{fieldDuration: {"48h"}}, 422},
+		"malformed generation": {path, url.Values{fieldDuration: {"48h"}, fieldUID: {string(long.UID)}, fieldGeneration: {"1a"}}, 422},
+		"refused assignment":   {"/namespaces/team-b/assignments/failed/renew", renewForm(failed, "48h"), 409},
+		"missing":              {"/namespaces/team-b/assignments/nope/renew", renewForm(long, "48h"), 404},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if rec := s.postForm(t, tt.path, "alice", tt.form, true); rec.Code != tt.code {
@@ -743,29 +798,83 @@ func TestRenew(t *testing.T) {
 	}
 }
 
-// TestRenewOfAnotherVersion: the assignment was modified after the page
-// showed it; the renewal of the page is refused and patches nothing.
+// TestRenewAfterAStatusWrite: the controller wrote the status since the
+// page was shown (resourceVersion moved, generation not): the renewal goes
+// through, with the optimistic lock on the version read.
+func TestRenewAfterAStatusWrite(t *testing.T) {
+	s := newTestServer(t)
+	seen := idleAssignment(s, "team-b", "long")
+	status := seen.DeepCopy()
+	status.ResourceVersion = "5"
+	status.Status.Consumers = []string{"pod-1"}
+	s.kube.put(status)
+	rec := s.postForm(t, "/namespaces/team-b/assignments/long/renew", "alice", renewForm(seen, "48h"), true)
+	if rec.Code != http.StatusSeeOther || len(s.kube.patches) != 1 || !strings.Contains(s.kube.patches[0], `"resourceVersion":"5"`) {
+		t.Fatalf("renewal after a status write: %d %v", rec.Code, s.kube.patches)
+	}
+}
+
+// TestRenewOfAnotherVersion: the spec was changed since the page showed
+// it, or between the handler's read and its patch; the renewal is refused
+// and patches nothing.
 func TestRenewOfAnotherVersion(t *testing.T) {
 	s := newTestServer(t)
 	seen := idleAssignment(s, "team-b", "long")
 	changed := seen.DeepCopy()
-	changed.ResourceVersion = "2"
+	changed.ResourceVersion, changed.Generation = "2", 2
 	changed.Spec.Duration = metav1.Duration{Duration: 30 * time.Hour}
 	s.kube.put(changed)
 	rec := s.postForm(t, "/namespaces/team-b/assignments/long/renew", "alice", renewForm(seen, "48h"), true)
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "changed since you looked") {
-		t.Fatalf("renewal of the old version: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("renewal of the old generation: %d %s", rec.Code, rec.Body.String())
 	}
-	if len(s.kube.patches) != 0 || s.kube.get("team-b", "long").Spec.Duration.Duration != 30*time.Hour {
+	// Another object under the name.
+	other := s.kube.get("team-b", "long")
+	other.UID = "00000000-0000-4000-8000-999999999999"
+	if rec := s.postForm(t, "/namespaces/team-b/assignments/long/renew", "alice", renewForm(other, "48h"), true); rec.Code != http.StatusConflict {
+		t.Fatalf("renewal of another object: %d", rec.Code)
+	}
+	// Changed between the handler's read and its patch.
+	current := s.kube.get("team-b", "long")
+	s.kube.mu.Lock()
+	s.kube.afterGet = func(stored *v1alpha1.GPUAssignment) {
+		stored.ResourceVersion, stored.Generation = "9", 3
+		stored.Spec.Duration = metav1.Duration{Duration: 20 * time.Hour}
+	}
+	s.kube.mu.Unlock()
+	rec = s.postForm(t, "/namespaces/team-b/assignments/long/renew", "alice", renewForm(current, "48h"), true)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "changed since you looked") {
+		t.Fatalf("renewal changed under the handler: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(s.kube.patches) != 0 || s.kube.get("team-b", "long").Spec.Duration.Duration != 20*time.Hour {
 		t.Fatalf("patched: %v", s.kube.patches)
 	}
-	// The patch carries the form's version: the API refuses a stale one too.
-	stale := s.kube.get("team-b", "long")
-	before := stale.DeepCopy()
-	before.ResourceVersion, stale.ResourceVersion = "1", "1"
-	stale.Spec.Duration = metav1.Duration{Duration: 48 * time.Hour}
-	if err := s.kube.Patch(context.Background(), stale, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); !apierrors.IsConflict(err) {
-		t.Fatalf("the fake does not enforce the resourceVersion: %v", err)
+}
+
+// TestNamedRightAndFreshReviews: a delete right on another object name does
+// not allow releasing this one, and every write asks again.
+func TestNamedRightAndFreshReviews(t *testing.T) {
+	s := newTestServer(t)
+	long := idleAssignment(s, "team-b", "long")
+	otherOne := idleAssignment(s, "team-b", "other-one")
+	s.sar.revoke(rule{"group:team-b-devs", "delete", auth.APIGroup, "gpuassignments", "", "team-b"})
+	s.sar.grantNamed(rule{"group:team-b-devs", "delete", auth.APIGroup, "gpuassignments", "", "team-b"}, "other-one")
+	if rec := s.postForm(t, "/namespaces/team-b/assignments/long/release", "alice", releaseForm(long), true); rec.Code != http.StatusForbidden {
+		t.Fatalf("release with a right on another name: %d", rec.Code)
+	}
+	if rec := s.postForm(t, "/namespaces/team-b/assignments/other-one/release", "alice", releaseForm(otherOne), true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("release with the right on its name: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(s.kube.deleted) != 1 || s.kube.get("team-b", "long") == nil {
+		t.Fatal("the wrong assignment was released")
+	}
+	// Two identical POSTs: two reviews, none answered from the cache.
+	before := s.sar.countReviews("delete", "team-b", "long")
+	for range 2 {
+		s.postForm(t, "/namespaces/team-b/assignments/long/release", "alice", releaseForm(long), true)
+	}
+	if got := s.sar.countReviews("delete", "team-b", "long") - before; got != 2 {
+		t.Fatalf("%d reviews for two writes, want 2", got)
 	}
 }
 

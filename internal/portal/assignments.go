@@ -88,10 +88,10 @@ type AssignmentView struct {
 	// Notice is the NamespaceEnabled condition's message while the
 	// namespace is opted out (it says when a renewal is pending).
 	Notice string `json:"notice,omitempty"`
-	// UID and ResourceVersion are the version shown: Release and Renew
-	// apply to it only.
-	UID             string `json:"uid"`
-	ResourceVersion string `json:"resourceVersion"`
+	// UID and Generation are the object and the spec shown: Release
+	// applies to that object only, Renew to that object and spec only.
+	UID        string `json:"uid"`
+	Generation int64  `json:"generation"`
 
 	// For the page only.
 	Anchor       string `json:"-"`
@@ -266,7 +266,7 @@ func (s *Server) assignmentView(a *v1alpha1.GPUAssignment, writable bool, maxD t
 		Anchor:    a.Namespace + "/" + a.Name,
 		UID:       string(a.UID),
 
-		ResourceVersion: a.ResourceVersion,
+		Generation: a.Generation,
 	}
 	if c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionNamespaceEnabled); c != nil && c.Status == "False" {
 		v.Notice = truncateMessage(c.Message)

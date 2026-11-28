@@ -66,7 +66,8 @@
       {{if .CanRenew}}
       <form method="post" action="/namespaces/{{$ns.Name}}/assignments/{{.Name}}/renew" class="inline-form">
         <input type="hidden" name="{{$field}}" value="{{$csrf}}">
-        <input type="hidden" name="resourceVersion" value="{{.ResourceVersion}}">
+        <input type="hidden" name="uid" value="{{.UID}}">
+        <input type="hidden" name="generation" value="{{.Generation}}">
         <label for="renew-{{.Anchor}}">Duration from creation</label>
         <input type="text" id="renew-{{.Anchor}}" name="duration" value="{{.RenewDefault}}" size="8" maxlength="32" required>
         <button type="submit" class="btn btn-secondary">Renew</button>

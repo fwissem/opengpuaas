@@ -78,6 +78,35 @@ type fakeSAR struct {
 	calls          int
 	// reviews are the resource attributes asked, in order.
 	reviews []authorizationv1.ResourceAttributes
+	// named are rules that hold for one object name only.
+	named []namedRule
+}
+
+// namedRule is a rule on the object name only.
+type namedRule struct {
+	rule
+	name string
+}
+
+// grantNamed adds a rule for one object name.
+func (f *fakeSAR) grantNamed(r rule, name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.named = append(f.named, namedRule{r, name})
+}
+
+// count returns how many reviews of verb on gpuassignments named name in
+// ns were made.
+func (f *fakeSAR) countReviews(verb, ns, name string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, ra := range f.reviews {
+		if ra.Verb == verb && ra.Group == auth.APIGroup && ra.Resource == "gpuassignments" && ra.Namespace == ns && ra.Name == name {
+			n++
+		}
+	}
+	return n
 }
 
 // revoke removes a rule.
@@ -112,7 +141,8 @@ func (f *fakeSAR) Create(_ context.Context, sar *authorizationv1.SubjectAccessRe
 	f.reviews = append(f.reviews, *ra)
 	out := sar.DeepCopy()
 	for _, s := range subjects {
-		if slices.Contains(f.rules, rule{s, ra.Verb, ra.Group, ra.Resource, ra.Subresource, ra.Namespace}) {
+		r := rule{s, ra.Verb, ra.Group, ra.Resource, ra.Subresource, ra.Namespace}
+		if slices.Contains(f.rules, r) || (ra.Name != "" && slices.Contains(f.named, namedRule{r, ra.Name})) {
 			out.Status.Allowed = true
 		}
 	}
@@ -154,7 +184,7 @@ var (
 // through her group team-b-devs and
 // list pods in team-c herself; the group portal-admins holds the admin
 // marker. As the aggregated edit and view roles give them, team-b-devs may
-// create, patch, delete and list GPUAssignments in team-b, and alice list
+// create, patch, delete, get and list GPUAssignments in team-b, and alice list
 // them in team-c.
 func fixture() (*fakeReader, *fakeSAR) {
 	reader := &fakeReader{namespaces: []corev1.Namespace{
@@ -173,6 +203,7 @@ func fixture() (*fakeReader, *fakeSAR) {
 		{"group:team-b-devs", "patch", auth.APIGroup, "gpuassignments", "", "team-b"},
 		{"group:team-b-devs", "delete", auth.APIGroup, "gpuassignments", "", "team-b"},
 		{"group:team-b-devs", "list", auth.APIGroup, "gpuassignments", "", "team-b"},
+		{"group:team-b-devs", "get", auth.APIGroup, "gpuassignments", "", "team-b"},
 		{"alice", "list", auth.APIGroup, "gpuassignments", "", "team-c"},
 		{"alice", "create", auth.APIGroup, "gpuassignments", "", "other"},
 	}}
