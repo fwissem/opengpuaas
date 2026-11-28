@@ -64,6 +64,10 @@ type poolQueue struct {
 	// created are the claims this process created, by assignment, until
 	// the cache shows them.
 	created map[types.NamespacedName]createdClaim
+	// moving are the reservation moves this process started, by
+	// assignment, until the reservation is back or the move is given up
+	// (move.go). They count as in flight.
+	moving map[types.NamespacedName]movingEntry
 }
 
 type createdClaim struct {
@@ -87,7 +91,7 @@ func (q *poolQueues) pool(name string) *poolQueue {
 	defer q.mu.Unlock()
 	p, ok := q.pools[name]
 	if !ok {
-		p = &poolQueue{created: map[types.NamespacedName]createdClaim{}}
+		p = &poolQueue{created: map[types.NamespacedName]createdClaim{}, moving: map[types.NamespacedName]movingEntry{}}
 		q.pools[name] = p
 	}
 	return p
@@ -215,6 +219,14 @@ func buildQueueView(self *v1alpha1.GPUAssignment, pool string, assignments []v1a
 		claim, hasClaim := claims[types.NamespacedName{Namespace: a.Namespace, Name: assignmentClaimName(a)}]
 		cond := meta.FindStatusCondition(a.Status.Conditions, v1alpha1.ConditionReserved)
 		rec, recorded := created[client.ObjectKeyFromObject(a)]
+		// A reservation being moved holds the pool from the start of the
+		// move, while its old claim is still reserved or being deleted and
+		// before the new one exists; the new claim, once created, is in
+		// flight as any other.
+		if isMoving(a) && (!hasClaim || !claim.DeletionTimestamp.IsZero() || reservationIndex(claim.Status.ReservedFor, a.UID) >= 0) {
+			inFlight(a, movingSince(a))
+			continue
+		}
 		switch {
 		case hasClaim:
 			if !claim.DeletionTimestamp.IsZero() || !metav1.IsControlledBy(claim, a) ||
@@ -380,6 +392,7 @@ func (r *GPUAssignmentReconciler) readQueue(ctx context.Context, ga *v1alpha1.GP
 			return queueView{}, fmt.Errorf("get claim %s: %w", key, err)
 		}
 	}
+	forgetMovesOf(q, live)
 	created := map[types.NamespacedName]createdClaim{}
 	for key, c := range q.created {
 		_, seen := claims[types.NamespacedName{Namespace: key.Namespace, Name: ClaimName(key.Name)}]
@@ -389,7 +402,9 @@ func (r *GPUAssignmentReconciler) readQueue(ctx context.Context, ga *v1alpha1.GP
 		}
 		created[key] = c
 	}
-	return buildQueueView(ga, pool, list.Items, claims, created, lim), nil
+	v := buildQueueView(ga, pool, list.Items, claims, created, lim)
+	addMoving(&v, q, list.Items, ga.UID, lim)
+	return v, nil
 }
 
 // warnOnce logs msg at warning level once per key.
@@ -469,7 +484,8 @@ func reservedReason(ga *v1alpha1.GPUAssignment) string {
 // queueReleasePredicate passes the assignment events that can release the
 // gate of its pool: a change of phase or of the Reserved reason (reserved,
 // failed, unschedulable, or another queued assignment taking its turn), the
-// start of its deletion, and its deletion.
+// end of a reservation move (Moving), the start of its deletion, and its
+// deletion.
 func queueReleasePredicate() predicate.Predicate {
 	return predicate.Funcs{
 		CreateFunc:  func(event.CreateEvent) bool { return false },
@@ -482,7 +498,7 @@ func queueReleasePredicate() predicate.Predicate {
 				return false
 			}
 			return o.Status.Phase != n.Status.Phase || reservedReason(o) != reservedReason(n) ||
-				o.DeletionTimestamp.IsZero() != n.DeletionTimestamp.IsZero()
+				isMoving(o) != isMoving(n) || o.DeletionTimestamp.IsZero() != n.DeletionTimestamp.IsZero()
 		},
 	}
 }

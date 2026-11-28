@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
 	"github.com/fwissem/dra-gpu-portal/internal/inventory"
@@ -116,6 +117,10 @@ type GPUAssignmentReconciler struct {
 	// position is --position-preference, resolved by Config.Validate; a
 	// pointer so the per-reconcile copies share it (setPositionPreference).
 	position *atomic.Bool
+	// moves is the state of --move-unused-reservations (move.go).
+	moves *moveState
+	// obs is set on the per-reconcile copy: what reserve saw of the claim.
+	obs *moveObservation
 }
 
 // NewGPUAssignmentReconciler builds the reconciler from the manager.
@@ -125,6 +130,7 @@ func NewGPUAssignmentReconciler(mgr ctrl.Manager, cfg Config) (*GPUAssignmentRec
 	}
 	position := &atomic.Bool{}
 	position.Store(cfg.PositionPreferenceOn())
+	initMoveMetrics(cfg.Pools)
 	return &GPUAssignmentReconciler{
 		position:  position,
 		client:    mgr.GetClient(),
@@ -136,6 +142,7 @@ func NewGPUAssignmentReconciler(mgr ctrl.Manager, cfg Config) (*GPUAssignmentRec
 		cfg:      cfg,
 		warned:   &sync.Map{},
 		queues:   newPoolQueues(cfg.SerializePerPool, cfg.SerializeTimeout),
+		moves:    newMoveState(cfg.MoveUnusedReservations, cfg.MoveInterval),
 	}, nil
 }
 
@@ -169,6 +176,8 @@ func (r *GPUAssignmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&resourcev1.ResourceClaim{},
 			handler.EnqueueRequestsFromMapFunc(r.queuedForClaim),
 			builder.WithPredicates(claimReservationChangedPredicate())).
+		// The reservation moves chosen by the evaluator (move.go).
+		WatchesRawSource(source.Channel(r.moves.events, &handler.EnqueueRequestForObject{})).
 		Complete(r)
 	if err != nil {
 		return fmt.Errorf("set up %s: %w", ControllerName, err)
@@ -181,6 +190,12 @@ func (r *GPUAssignmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// unknown size at admission (when --policy-params names the ConfigMap),
 	// and the pool metrics, refreshed on the same triggers.
 	p := NewSizesPublisher(mgr.GetCache(), r.apiReader, r.client, r.cfg.PolicyParams, r.cfg)
+	// Reservation moves are evaluated on the same refreshes, and on their
+	// own timer while the setting is on.
+	p.evaluateMoves, p.moves = r.evaluateMoves, r.moves
+	r.moves.mu.Lock()
+	r.moves.notify = p.Notify
+	r.moves.mu.Unlock()
 	if err := mgr.Add(p); err != nil {
 		return fmt.Errorf("add the sizes publisher: %w", err)
 	}
@@ -428,6 +443,7 @@ func (r *GPUAssignmentReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	buf := &eventBuffer{target: r.recorder}
 	rr := *r
 	rr.recorder, rr.events = buf, buf
+	rr.obs = &moveObservation{}
 	res, err := rr.reconcile(ctx, req)
 	buf.flush(err)
 	return res, err
@@ -477,8 +493,17 @@ func (r *GPUAssignmentReconciler) reconcile(ctx context.Context, req ctrl.Reques
 		}
 	}
 
+	// A reservation move chosen for this assignment starts here; it writes
+	// the status itself.
+	if res, handled, err := r.startMove(ctx, &ga); handled {
+		return res, err
+	}
+
 	orig := ga.DeepCopy()
 	res, err := r.reconcileActive(ctx, &ga)
+	if d := r.applyMove(ctx, orig, &ga, r.obs); d > 0 && (res.RequeueAfter == 0 || d < res.RequeueAfter) {
+		res.RequeueAfter = d
+	}
 	if nerr := r.applyNamespaceState(ctx, &ga); nerr != nil {
 		err = errors.Join(err, nerr)
 	}
@@ -588,6 +613,15 @@ func (r *GPUAssignmentReconciler) reconcileActive(ctx context.Context, ga *v1alp
 		timer.at(retry)
 		return timer.result(), err
 	}
+	// A claim released by a move and not deleted yet is deleted, not
+	// allocated again.
+	if handled, fresh, err := r.continueMove(ctx, ga, claim); handled || err != nil {
+		r.applyExpiry(ga, expired)
+		timer.at(shortRequeue)
+		return timer.result(), err
+	} else if fresh != nil {
+		claim = fresh
+	}
 	if !created && claim.DeletionTimestamp.IsZero() && reservationIndex(claim.Status.ReservedFor, ga.UID) < 0 {
 		// A claim found by name is reserved or allocated only if it is the
 		// claim the assignment asks for.
@@ -613,7 +647,9 @@ func (r *GPUAssignmentReconciler) reconcileActive(ctx context.Context, ga *v1alp
 		timer.at(shortRequeue)
 
 	case claim.Status.Allocation == nil:
-		if c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionReserved); c != nil && c.Status == metav1.ConditionTrue {
+		// A reservation this process released for a move keeps its Reserved
+		// condition while its claim is made again: that is no loss.
+		if c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionReserved); c != nil && c.Status == metav1.ConditionTrue && !r.releasedMove(ga) {
 			r.recorder.Eventf(ga, corev1.EventTypeWarning, eventAllocationLost, "claim %s lost its allocation, allocating again", claim.Name)
 		}
 		wait, err := r.allocate(ctx, ga, claim, now, expired)
@@ -1245,6 +1281,7 @@ func (r *GPUAssignmentReconciler) allocate(ctx context.Context, ga *v1alpha1.GPU
 // reserve adds the assignment's entry to an allocated claim, removes the
 // allocation pod and records the reserved state.
 func (r *GPUAssignmentReconciler) reserve(ctx context.Context, ga *v1alpha1.GPUAssignment, claim *resourcev1.ResourceClaim) error {
+	added := false
 	if reservationIndex(claim.Status.ReservedFor, ga.UID) < 0 {
 		// Read the claim from the API server, not the cache, so the patch's
 		// test op does not fail on a stale copy.
@@ -1264,8 +1301,12 @@ func (r *GPUAssignmentReconciler) reserve(ctx context.Context, ga *v1alpha1.GPUA
 				return fmt.Errorf("add reservation to claim %s: %w", claim.Name, err)
 			}
 			logf.FromContext(ctx).Info("reserved claim", "claim", claim.Name, "namespace", claim.Namespace)
+			added = true
 		}
 		claim = &fresh
+	}
+	if r.obs != nil {
+		r.obs.claimUID = claim.UID
 	}
 
 	// The reservation is in place: the allocation pod is no longer needed.
@@ -1298,8 +1339,9 @@ func (r *GPUAssignmentReconciler) reserve(ctx context.Context, ga *v1alpha1.GPUA
 	if setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved, msg) {
 		r.recorder.Event(ga, corev1.EventTypeNormal, eventReserved, msg)
 	}
-	// Once per allocation: when the assignment becomes reserved.
-	if !prevReserved && len(results) > 0 {
+	// Once per allocation: when the assignment becomes reserved, or when a
+	// moving reservation is reserved again (it kept its Reserved condition).
+	if (!prevReserved || (added && isMoving(ga))) && len(results) > 0 {
 		r.placementResult(ctx, ga, claim, results[0])
 	}
 	return nil

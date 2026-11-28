@@ -56,6 +56,10 @@ func main() {
 		"Device attribute giving a device's position on its card (the simulated driver publishes partition). Empty: no position preference.")
 	flag.Var(optionalBool{&cfg.PositionPreference}, "position-preference",
 		"Make a packed claim prefer first, on its preferred card, the free device that leaves the most larger shapes available, then the lowest position (needs --position-attribute). Default: on when --position-attribute is set, off otherwise.")
+	flag.BoolVar(&cfg.MoveUnusedReservations, "move-unused-reservations", false,
+		"Move a reservation that no pod uses to a fuller card when that frees a card or leaves fewer partly used cards: the claim is released, deleted and made again under the same name. Off by default; the policy parameter key moveUnusedReservations (\"true\" or \"false\"), when set, overrides this flag.")
+	flag.DurationVar(&cfg.MoveInterval, "move-interval", controller.DefaultMoveInterval,
+		"Shortest time between two reservation moves of a pool, and how often moves are evaluated. The policy parameter key moveInterval, when set to a valid duration, overrides this flag.")
 	flag.Parse()
 	cfg.Pools = controller.ParsePools(pools)
 
@@ -77,6 +81,7 @@ func main() {
 		"pools", cfg.Pools, "policyParams", cfg.PolicyParams.String(), "productAttribute", cfg.ProductAttribute, "cardAttribute", cfg.CardAttribute,
 		"allocationPodImage", cfg.AllocationPodImage, "packing", cfg.Packing, "serializePerPool", cfg.SerializePerPool, "serializeTimeout", cfg.SerializeTimeout.String(),
 		"positionAttribute", cfg.PositionAttribute, "positionPreference", cfg.PositionPreferenceOn(),
+		"moveUnusedReservations", cfg.MoveUnusedReservations, "moveInterval", cfg.MoveInterval.String(),
 		"optInLabel", cfg.OptInLabel, "maxDuration", cfg.MaxDuration.String())
 
 	scheme := runtime.NewScheme()

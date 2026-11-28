@@ -22,6 +22,7 @@ const (
 	metricRequestsRejected   = "gpuportal_requests_rejected_total"
 	metricQueueLength        = "gpuportal_queue_length"
 	metricFullCardOnlyCards  = "gpuportal_full_card_only_cards"
+	metricReservationMoves   = "gpuportal_reservation_moves_total"
 
 	// Values of the state label of metricPoolDevices.
 	stateTotal = "total"
@@ -33,6 +34,11 @@ const (
 	placementPreferred = "preferred"
 	placementFallback  = "fallback"
 	placementNone      = "none"
+
+	// Values of the result label of metricReservationMoves.
+	moveMoved     = "moved"
+	moveAbandoned = "abandoned"
+	moveFailed    = "failed"
 )
 
 var (
@@ -56,6 +62,10 @@ var (
 		Name: metricQueueLength,
 		Help: "Assignments of a GPU pool waiting for the placement of another request of the pool to finish (reason Queued, --serialize-per-pool).",
 	}, []string{"pool"})
+	reservationMoves = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: metricReservationMoves,
+		Help: "Moves of unused reservations to a fuller card (--move-unused-reservations): reserved again on the new card (moved), given up before the claim was released or because a pod started to use it (abandoned), or released but not reserved again (failed).",
+	}, []string{"pool", "result"})
 	fullCardOnlyCards = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: metricFullCardOnlyCards,
 		Help: "Cards of a GPU pool reserved for whole-card use (fullCardOnly.<pool> of the policy parameters) that the pool has: they take requests of their full size only.",
@@ -69,7 +79,7 @@ var rejectionReasons = []string{
 }
 
 func init() {
-	metrics.Registry.MustRegister(poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength, fullCardOnlyCards)
+	metrics.Registry.MustRegister(poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength, fullCardOnlyCards, reservationMoves)
 	// Every reason starts at zero, so a rate is defined before the first refusal.
 	for _, r := range rejectionReasons {
 		requestsRejected.WithLabelValues(r)
@@ -123,6 +133,20 @@ func countRejection(reason string) {
 // recordQueueLength sets the number of assignments queued on the pool.
 func recordQueueLength(pool string, n int) {
 	queueLength.WithLabelValues(pool).Set(float64(n))
+}
+
+// initMoveMetrics starts every result of every pool at zero.
+func initMoveMetrics(pools []string) {
+	for _, p := range pools {
+		for _, r := range []string{moveMoved, moveAbandoned, moveFailed} {
+			reservationMoves.WithLabelValues(p, r)
+		}
+	}
+}
+
+// countMove counts the outcome of a reservation move of the pool.
+func countMove(pool, result string) {
+	reservationMoves.WithLabelValues(pool, result).Inc()
 }
 
 // countPlacement counts a placement result of the pool.

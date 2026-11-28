@@ -67,6 +67,12 @@ const (
 	// still opted in. It is set on admitted assignments only. An assignment
 	// whose namespace was opted out keeps running until it expires.
 	ConditionNamespaceEnabled = "NamespaceEnabled"
+	// ConditionMoving is true while the controller moves an unused
+	// reservation to a fuller card (--move-unused-reservations): the claim
+	// is deleted and made again under the same name. The phase stays
+	// Reserved during the move. Once the move is over it is false, with the
+	// outcome as its reason.
+	ConditionMoving = "Moving"
 )
 
 // Condition reasons of a GPUAssignment.
@@ -128,6 +134,20 @@ const (
 	// ReasonNamespaceDisabled means the namespace no longer carries the opt-in
 	// label: the assignment runs until it expires and cannot be renewed.
 	ReasonNamespaceDisabled = "NamespaceDisabled"
+	// ReasonReservationMoving means the reservation, which no pod uses, is
+	// being moved to a fuller card (condition Moving true).
+	ReasonReservationMoving = "ReservationMoving"
+	// ReasonReservationMoved means the last move ended with the reservation
+	// on the fuller card.
+	ReasonReservationMoved = "ReservationMoved"
+	// ReasonMoveAbandoned means the last move was given up before the claim
+	// was released, for example because a pod started to use it; the
+	// reservation is untouched.
+	ReasonMoveAbandoned = "MoveAbandoned"
+	// ReasonMoveFailed means the claim was released for a move but the new
+	// claim could not be reserved; the assignment follows the normal path
+	// (its Reserved condition says why it waits).
+	ReasonMoveFailed = "MoveFailed"
 )
 
 // GPUAssignmentStatus is the observed state of a GPUAssignment.

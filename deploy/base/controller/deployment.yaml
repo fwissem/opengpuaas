@@ -70,6 +70,17 @@ spec:
             # on); keep it off on real GPUs until verified there. Without this
             # argument it would default to on, since --position-attribute is set.
             - --position-preference=false
+            # Moving unused reservations: a reservation that no pod uses may be
+            # re-pointed to a fuller card when that frees a card or leaves fewer
+            # partly used cards (the claim is released, deleted and made again
+            # under the same name; a reservation with a consumer is never moved).
+            # Off here. The policy parameter keys moveUnusedReservations ("true"
+            # or "false") and moveInterval, set by an administrator, override
+            # these two arguments without a rollout.
+            - --move-unused-reservations=false
+            # Shortest time between two moves of a pool, and how often moves are
+            # evaluated while the setting is on.
+            - --move-interval=5m
           ports:
             - name: metrics
               containerPort: 8080
