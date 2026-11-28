@@ -499,6 +499,9 @@ func (r *GPUAssignmentReconciler) reconcile(ctx context.Context, req ctrl.Reques
 		return res, err
 	}
 
+	if err := r.moves.injectedFault(&ga); err != nil {
+		return ctrl.Result{}, err
+	}
 	orig := ga.DeepCopy()
 	res, err := r.reconcileActive(ctx, &ga)
 	if d := r.applyMove(ctx, orig, &ga, r.obs); d > 0 && (res.RequeueAfter == 0 || d < res.RequeueAfter) {

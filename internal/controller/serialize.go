@@ -123,6 +123,18 @@ func (t queueTurn) done() {
 type queueLimit struct {
 	Now     time.Time
 	Timeout time.Duration
+	// MoveHold is how long a reservation move holds its pool, counted from
+	// the start of the move (the Moving transition, or this process's
+	// record): the move's decision cap plus Timeout. Within it the move is
+	// not timed out by Timeout, past it it is, so a move that is never
+	// decided cannot hold the pool for good. Zero: moves time out as any
+	// placement.
+	MoveHold time.Duration
+}
+
+// moveHeld reports whether a move started at since still holds its pool.
+func (l queueLimit) moveHeld(since time.Time) bool {
+	return l.MoveHold > 0 && l.Now.Sub(since) < l.MoveHold
 }
 
 // expired reports whether since is more than the cap ago.
@@ -202,7 +214,7 @@ func buildQueueView(self *v1alpha1.GPUAssignment, pool string, assignments []v1a
 		v.Since[a.UID] = since
 		// A move never times out here: it is decided within its own cap
 		// (applyMove), so the pool is held until Moving is false.
-		if lim.expired(since) && !isMoving(a) {
+		if lim.expired(since) && !(isMoving(a) && lim.moveHeld(movingSince(a))) {
 			v.TimedOut = append(v.TimedOut, a)
 			return
 		}
@@ -331,7 +343,7 @@ func (r *GPUAssignmentReconciler) takeTurn(ctx context.Context, ga *v1alpha1.GPU
 	}
 	q := r.queues.pool(pool)
 	q.mu.Lock()
-	lim := queueLimit{Now: time.Now(), Timeout: r.queues.timeout()}
+	lim := r.queueLimit(time.Now())
 	v, err := r.readQueue(ctx, ga, pool, q, lim)
 	if err != nil {
 		q.mu.Unlock()
@@ -367,6 +379,11 @@ func (r *GPUAssignmentReconciler) takeTurn(ctx context.Context, ga *v1alpha1.GPU
 	}
 	r.setPending(ga, v1alpha1.ReasonQueued, msg)
 	return queueTurn{}, queueRequeue(d), nil
+}
+
+// queueLimit is the gate's clock and caps at now.
+func (r *GPUAssignmentReconciler) queueLimit(now time.Time) queueLimit {
+	return queueLimit{Now: now, Timeout: r.queues.timeout(), MoveHold: r.moveDecisionCap() + r.queues.timeout()}
 }
 
 // readQueue builds the pool's view from the cache, with the claims q

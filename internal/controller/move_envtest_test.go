@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -660,6 +661,95 @@ func testReservationMoveFailed(t *testing.T, device string, corrected bool) {
 	if n := moveCount(t, testPoolB, moveFailed); n != failed+1 {
 		t.Errorf("failed counter %v after the reservation, want it kept at %v", n, failed+1)
 	}
+	if !corrected {
+		// Nothing corrects it later either.
+		for deadline := time.Now().Add(1500 * time.Millisecond); time.Now().Before(deadline); time.Sleep(pollEvery) {
+			if n := moveCount(t, testPoolB, moveMoved); n != moved {
+				t.Fatalf("moved counter %v after a reservation on the source card, want %v", n, moved)
+			}
+		}
+		if g, err := getAssignment(testCtx(t), a); err != nil || movingCondition(g).Reason != v1alpha1.ReasonMoveFailed {
+			t.Errorf("later: %v %s, want MoveFailed kept", err, describe(g))
+		}
+	}
+}
+
+// TestReservationMoveHoldBound: a move whose reconcile keeps failing before
+// it can be decided (an injected fault) holds the pool past the serialize
+// timeout, but not past the hold bound (the decision cap plus the timeout,
+// from the start of the move); once the reconcile works again the stale
+// Moving condition ends as MoveFailed, the cap having passed.
+func TestReservationMoveHoldBound(t *testing.T) {
+	grace := moveQuotaGrace
+	moveQuotaGrace = 2 * time.Second
+	t.Cleanup(func() { moveQuotaGrace = grace })
+	a, _, _ := moveLayout(t, "mvh")
+	c := testCtx(t)
+	aClaim, err := getClaim(c, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := moveCount(t, testPoolB, moveFailed)
+	t.Cleanup(func() { testReconciler.moves.setFault(nil) })
+	t.Cleanup(func() { setMoveParams(t, "", "") })
+	setMoveParams(t, "true", "1s")
+	eventually(t, waitTimeout, "A's claim made again", func(ctx context.Context) (bool, string) {
+		cl, err := getClaim(ctx, a)
+		return err == nil && cl.UID != aClaim.UID, fmt.Sprint(err)
+	})
+	testReconciler.moves.setFault(func(g *v1alpha1.GPUAssignment) error {
+		if g.UID == a.UID {
+			return errors.New("injected fault")
+		}
+		return nil
+	})
+	setMoveParams(t, "false", "")
+	g, err := getAssignment(c, a)
+	if err != nil || !isMoving(g) {
+		t.Fatalf("A: %v %s, want moving", err, describe(g))
+	}
+	started := movingSince(g)
+	bound := testReconciler.moveDecisionCap() + testReconciler.queues.timeout()
+	inFlight := func() bool {
+		q := testReconciler.queues.pool(testPoolB)
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		v, err := testReconciler.readQueue(c, &v1alpha1.GPUAssignment{}, testPoolB, q, testReconciler.queueLimit(time.Now()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.Contains(names(v.InFlight), a.Name)
+	}
+	// Past the serialize timeout, within the bound: held.
+	time.Sleep(time.Until(started.Add(testReconciler.queues.timeout() + 500*time.Millisecond)))
+	if time.Since(started) < bound-500*time.Millisecond && !inFlight() {
+		t.Fatalf("%s after the start (bound %s): A does not hold the pool", time.Since(started), bound)
+	}
+	// Past the bound (one second for the second resolution of the start):
+	// released, although Moving is still true.
+	time.Sleep(time.Until(started.Add(bound + time.Second)))
+	if inFlight() {
+		t.Fatalf("%s after the start (bound %s): A still holds the pool", time.Since(started), bound)
+	}
+	if g, err := getAssignment(c, a); err != nil || !isMoving(g) {
+		t.Fatalf("A while its reconcile fails: %v %s, want still moving", err, describe(g))
+	}
+	// The reconcile works again: past the cap, the move ends as failed.
+	testReconciler.moves.setFault(nil)
+	if err := k8sClient.Patch(c, a.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"test.dra-gpu-portal.io/poke":"1"}}}`))); err != nil {
+		t.Fatalf("poke A: %v", err)
+	}
+	waitForAssignment(t, a, "A's move failed", func(g *v1alpha1.GPUAssignment) bool {
+		m := movingCondition(g)
+		return m != nil && m.Status == metav1.ConditionFalse && m.Reason == v1alpha1.ReasonMoveFailed
+	})
+	eventually(t, waitTimeout, "failed counter", func(context.Context) (bool, string) {
+		n := moveCount(t, testPoolB, moveFailed)
+		return n == failed+1, fmt.Sprintf("%v, want %v", n, failed+1)
+	})
+	if _, ok := testReconciler.movingEntryOf(a); ok {
+		t.Error("the move's entry is kept after the move ended")
+	}
 }
 
 // TestReservationMoveStaleAllocationPod: A's allocation pod from its first
@@ -706,10 +796,11 @@ func TestReservationMoveStaleAllocationPod(t *testing.T) {
 		}
 		q := testReconciler.queues.pool(testPoolB)
 		q.mu.Lock()
-		v, err := testReconciler.readQueue(ctx, &v1alpha1.GPUAssignment{}, testPoolB, q, queueLimit{Now: time.Now(), Timeout: testReconciler.queues.timeout()})
+		v, err := testReconciler.readQueue(ctx, &v1alpha1.GPUAssignment{}, testPoolB, q, testReconciler.queueLimit(time.Now()))
 		q.mu.Unlock()
 		if err != nil || !slices.Contains(names(v.InFlight), a.Name) {
-			t.Fatalf("the pool's gate: %v, in flight %v, want %s holding the pool", err, names(v.InFlight), a.Name)
+			t.Fatalf("the pool's gate: %v, in flight %v (stuck %v, timed out %v, waiting %v), want %s holding the pool",
+				err, names(v.InFlight), names(v.Stuck), names(v.TimedOut), names(v.Waiting), a.Name)
 		}
 		// Again past the serialize timeout.
 		time.Sleep(testReconciler.queues.timeout() + 500*time.Millisecond)
