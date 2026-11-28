@@ -380,7 +380,9 @@ func (k *fakeKube) Patch(_ context.Context, obj client.Object, patch client.Patc
 func resourceQty(n int64) *resource.Quantity { return resource.NewQuantity(n, resource.DecimalSI) }
 
 // postForm sends a form to path as user, with the CSRF cookie and token of
-// that user (tok "" sends none).
+// that user (tok "" sends none), from the public origin. extra are header
+// name and value pairs that replace those set, or delete them when the value
+// is empty.
 func (s testServer) postForm(t *testing.T, path, user string, values url.Values, withCSRF bool, extra ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	token := map[string]string{"alice": tokenAlice, "root": tokenRoot, "mallory": tokenMallory}[user]
@@ -397,10 +399,16 @@ func (s testServer) postForm(t *testing.T, path, user string, values url.Values,
 	r := httptest.NewRequest("POST", path, strings.NewReader(form.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.Header.Set(auth.DefaultTokenHeader, token)
+	// As a browser on the portal's page does.
+	r.Header.Set("Origin", testPublicURL)
 	if cookie != nil {
 		r.AddCookie(cookie)
 	}
 	for i := 0; i+1 < len(extra); i += 2 {
+		if extra[i+1] == "" {
+			r.Header.Del(extra[i])
+			continue
+		}
 		r.Header.Set(extra[i], extra[i+1])
 	}
 	rec := httptest.NewRecorder()

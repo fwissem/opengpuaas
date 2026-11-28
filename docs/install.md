@@ -69,9 +69,10 @@ The steps, which you can also run by hand:
    - `dra-gpu-portal-portal-session`, key `session_secret`: 24 random bytes, base64. It is the proxy's cookie key.
    - `dra-gpu-portal-portal-oauth-client`, key `client_secret`: 32 random bytes, base64 with `/+=` removed.
 3. Patch the cluster-scoped `OAuthClient` named `dra-gpu-portal` with the same client secret and the redirect URI `https://<route host>/oauth/callback`. The client is restricted to the scopes `user:info` and `user:check-access`, and its tokens live 8 hours at most. The base ships it without secret and redirect URI so that re-applying never resets them.
-4. Wait for the service CA to issue the two serving certificate Secrets (`dra-gpu-portal-proxy-tls`, `dra-gpu-portal-portal-tls`).
-5. Wait for the Deployments `dra-gpu-portal-controller`, `dra-gpu-portal-portal` and `dra-gpu-portal-proxy` (180 seconds each). On failure it prints the pods and the last log lines, hiding lines that mention a secret or a token.
-6. Print the portal URL and the next steps.
+4. Tell the portal its public URL: write `https://<route host>` into the ConfigMap `dra-gpu-portal-portal-config` (key `publicURL`) and restart the portal. The portal accepts a write only from this origin; without it every write is refused with a banner saying so. **Whenever the Route host changes, run the install again or repeat this step**: the portal keeps trusting the old host until then, and a freed host name could be claimed by another route.
+5. Wait for the service CA to issue the two serving certificate Secrets (`dra-gpu-portal-proxy-tls`, `dra-gpu-portal-portal-tls`).
+6. Wait for the Deployments `dra-gpu-portal-controller`, `dra-gpu-portal-portal` and `dra-gpu-portal-proxy` (180 seconds each). On failure it prints the pods and the last log lines, hiding lines that mention a secret or a token.
+7. Print the portal URL and the next steps.
 
 Secrets pass through pipes or a private file (mode 0600, removed on exit); they never appear on a command line or in output. Run `scripts/install.sh --print <overlay>` to see the exact commands.
 

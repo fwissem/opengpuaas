@@ -34,12 +34,56 @@ func adminForm(t *testing.T, body, action, name, value string) htmlForm {
 	return htmlForm{}
 }
 
+// findForm returns the form of body that posts to action with a CSRF token.
+func findForm(body, action string) (htmlForm, bool) {
+	for _, f := range parseForms(body) {
+		if f.action == action && f.fields.Get(csrfField) != "" {
+			return f, true
+		}
+	}
+	return htmlForm{}, false
+}
+
+// postQuotaForm posts the form of /admin/quotas whose action is action, with
+// the fields set replaced, and wants a redirect to wantLoc. The form carries
+// the quota's resourceVersion, which the quota controller moves when the
+// usage changes: on 409 it reads the page again and retries.
+func postQuotaForm(t *testing.T, admin *http.Client, host, action string, set url.Values, wantLoc string) {
+	t.Helper()
+	poll(t, time.Minute, "POST "+action+" through /admin/quotas", func(context.Context) (bool, string) {
+		code, _, b, err := portalDo(admin, http.MethodGet, host, "/admin/quotas", nil)
+		if err != nil || code != http.StatusOK {
+			return false, fmt.Sprintf("GET /admin/quotas: %d (%v)", code, err)
+		}
+		f, ok := findForm(string(b), action)
+		if !ok {
+			t.Fatalf("no form of /admin/quotas posts to %s", action)
+		}
+		for k, v := range set {
+			f.fields[k] = v
+		}
+		code, loc, resp, err := portalPost(admin, host, action, f.fields)
+		switch {
+		case err != nil:
+			return false, err.Error()
+		case code == http.StatusConflict:
+			return false, "the quota changed since the page was read"
+		case code != http.StatusSeeOther || loc != wantLoc:
+			t.Fatalf("POST %s: %d Location %q; body %.500s", action, code, loc, resp)
+		}
+		return true, ""
+	})
+}
+
 // TestPortalAdminPages walks gpu-admin, bound to gaas-admin for the time of
-// the test, through the Admin view as a browser without JavaScript: alice's
+// the test, through the Admin view as a browser without JavaScript, every
+// write through the Route with the browser's Origin and Referer: alice's
 // assignment is listed; a quota created through the page gives a fresh
-// namespace access to a pool, which alice then uses through the API; an
-// assignment is deleted through the page; the pools page lists the models
-// without a pool. As alice, every Admin view route is 404.
+// namespace access to a pool, which alice then uses through the API; the
+// administrator renews that assignment and edits the quota; an assignment
+// is deleted through the page; the pools page lists the models without a
+// pool; the quota is deleted through the page. As alice, every Admin view
+// route is 404.
 func TestPortalAdminPages(t *testing.T) {
 	requireAssignmentAPI(t)
 	password := userPassword(t)
@@ -117,6 +161,38 @@ func TestPortalAdminPages(t *testing.T) {
 		return g.Status.Phase == v1alpha1.PhaseReserved
 	})
 
+	// Renew it through the page: the controller moves expiresAt.
+	renewPath := "/admin/assignments/" + fresh + "/" + there.Name + "/renew"
+	var renew htmlForm
+	poll(t, 2*time.Minute, "/admin offers to renew "+fresh+"/"+there.Name, func(context.Context) (bool, string) {
+		code, _, b, err := portalDo(admin, http.MethodGet, host, "/admin?namespace="+url.QueryEscape(fresh), nil)
+		if err != nil {
+			return false, err.Error()
+		}
+		f, ok := findForm(string(b), renewPath)
+		renew = f
+		return code == http.StatusOK && ok, fmt.Sprintf("status %d", code)
+	})
+	renew.fields.Set("duration", "2h")
+	if code, loc, resp, err := portalPost(admin, host, renewPath, renew.fields); err != nil || code != http.StatusSeeOther || loc != "/admin#"+fresh+"/"+there.Name {
+		t.Fatalf("POST %s: %d Location %q (%v); body %.500s", renewPath, code, loc, err, resp)
+	}
+	waitForAssignment(t, there, time.Minute, "expiresAt of "+there.Name+" moved to creation + 2h", func(g *v1alpha1.GPUAssignment) bool {
+		return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(g.CreationTimestamp.Add(2*time.Hour)) && g.Status.Phase == v1alpha1.PhaseReserved
+	})
+
+	// Edit the quota through the page.
+	updatePath := "/admin/quotas/" + fresh + "/" + quotaName + "/update"
+	postQuotaForm(t, admin, host, updatePath, url.Values{"devices": {"2"}}, "/admin/quotas#"+fresh)
+	poll(t, time.Minute, "the quota of "+fresh+" holds 2 devices", func(ctx context.Context) (bool, string) {
+		var q corev1.ResourceQuota
+		if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: fresh, Name: quotaName}, &q); err != nil {
+			return false, err.Error()
+		}
+		v := q.Spec.Hard[res]
+		return v.Value() == 2, fmt.Sprintf("hard=%v", q.Spec.Hard)
+	})
+
 	// Delete alice's first assignment through the page (no pod uses it:
 	// no confirmation).
 	deletePath := "/admin/assignments/" + mine + "/" + ga.Name + "/delete"
@@ -157,6 +233,14 @@ func TestPortalAdminPages(t *testing.T) {
 	if strings.Contains(string(page), `<form method="post"`) {
 		t.Error("/admin/pools offers a write: the portal creates no DeviceClass")
 	}
+
+	// Delete the quota through the page.
+	quotaDeletePath := "/admin/quotas/" + fresh + "/" + quotaName + "/delete"
+	postQuotaForm(t, admin, host, quotaDeletePath, nil, "/admin/quotas#"+fresh)
+	poll(t, time.Minute, "the quota of "+fresh+" is gone", func(ctx context.Context) (bool, string) {
+		err := k8sClient.Get(ctx, client.ObjectKey{Namespace: fresh, Name: quotaName}, &corev1.ResourceQuota{})
+		return apierrors.IsNotFound(err), fmt.Sprintf("get: %v", err)
+	})
 
 	// As alice, every Admin view route is 404, read and write.
 	session := portalLogin(t, host, tr, oauth, testUser, password)

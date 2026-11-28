@@ -58,6 +58,7 @@ func postWrite(s testServer, token string, cookie *http.Cookie, csrf, body strin
 	payload := form.Encode() + body
 	r := httptest.NewRequest("POST", testWritePath, strings.NewReader(payload))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", testPublicURL)
 	if token != "" {
 		r.Header.Set(auth.DefaultTokenHeader, token)
 	}
@@ -174,6 +175,7 @@ func TestMutatingBodyLimit(t *testing.T) {
 	r := httptest.NewRequest("POST", testWritePath, strings.NewReader(strings.Repeat("a", MaxWriteBodyBytes+1)))
 	r.Header.Set(auth.DefaultTokenHeader, tokenAlice)
 	r.Header.Set(auth.CSRFHeaderName, tok)
+	r.Header.Set("Origin", testPublicURL)
 	r.AddCookie(cookie)
 	s.handler.ServeHTTP(httptest.NewRecorder(), r)
 	var maxErr *http.MaxBytesError
@@ -224,57 +226,5 @@ func TestEveryWriteRouteIsWrapped(t *testing.T) {
 	s.srv.writes["POST /api/v1/bad"] = http.NotFoundHandler()
 	if _, ok := s.srv.writes["POST /api/v1/bad"].(*mutatingHandler); ok {
 		t.Fatal("an unwrapped handler passed the check")
-	}
-}
-
-func TestMutatingRouteOrigin(t *testing.T) {
-	s := newTestServer(t)
-	p := withWriteRoute(s)
-	cookie, tok := csrfFor(t, s, tokenAlice)
-	post := func(origin, host, forwardedHost string) int {
-		form := url.Values{auth.CSRFFieldName: {tok}}
-		r := httptest.NewRequest("POST", testWritePath, strings.NewReader(form.Encode()))
-		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		r.Header.Set(auth.DefaultTokenHeader, tokenAlice)
-		r.AddCookie(cookie)
-		r.Host = host
-		if origin != "" {
-			r.Header.Set("Origin", origin)
-		}
-		if forwardedHost != "" {
-			r.Header.Set("X-Forwarded-Host", forwardedHost)
-		}
-		rec := httptest.NewRecorder()
-		s.handler.ServeHTTP(rec, r)
-		return rec.Code
-	}
-	for _, tt := range []struct {
-		name, origin, host, forwarded string
-		ok                            bool
-	}{
-		{"no Origin", "", "portal.example.com", "", true},
-		{"same host", "https://portal.example.com", "portal.example.com", "", true},
-		{"same host, default port", "https://portal.example.com:443", "portal.example.com", "", true},
-		{"same host, case", "https://Portal.Example.com", "portal.example.com", "", true},
-		{"forwarded host ignored", "https://portal.example.com", "10.0.0.1:8443", "portal.example.com", false},
-		{"same host, forwarded host ignored", "https://portal.example.com", "portal.example.com", "evil.example.com", true},
-		{"foreign origin", "https://evil.example.com", "portal.example.com", "", false},
-		{"foreign origin, forged forwarded host", "https://evil.example.com", "portal.example.com", "evil.example.com", false},
-		{"sibling route", "https://other.apps.example.com", "portal.apps.example.com", "", false},
-		{"other port", "https://portal.example.com:8443", "portal.example.com", "", false},
-		{"null origin", "null", "portal.example.com", "", false},
-		{"not a URL", "https://%zz", "portal.example.com", "", false},
-		{"other scheme", "ftp://portal.example.com", "portal.example.com", "", false},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			p.called = false
-			code := post(tt.origin, tt.host, tt.forwarded)
-			if tt.ok && (code != http.StatusNoContent || !p.called) {
-				t.Fatalf("code %d, called %v; want the write to go through", code, p.called)
-			}
-			if !tt.ok && (code != http.StatusForbidden || p.called) {
-				t.Fatalf("code %d, called %v; want 403 before the handler", code, p.called)
-			}
-		})
 	}
 }

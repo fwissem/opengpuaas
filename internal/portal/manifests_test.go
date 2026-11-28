@@ -37,7 +37,43 @@ const (
 	oauthClientName = "dra-gpu-portal"
 	portalSA        = "dra-gpu-portal-portal"
 	proxySA         = "dra-gpu-portal-proxy"
+	// publicURLConfigMap holds the public URL, written by the install step.
+	publicURLConfigMap = "dra-gpu-portal-portal-config"
 )
+
+// TestBaseShipsNoPublicURL checks that no file under deploy/base holds the
+// ConfigMap of the public URL: applying the base again must never overwrite
+// the value the install step wrote.
+func TestBaseShipsNoPublicURL(t *testing.T) {
+	err := filepath.WalkDir(baseDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".yaml") {
+			return err
+		}
+		rel, _ := filepath.Rel(baseDir, path)
+		for _, doc := range manifestDocs(t, rel) {
+			var obj struct {
+				Kind     string `json:"kind"`
+				Metadata struct {
+					Name string `json:"name"`
+				} `json:"metadata"`
+				Data map[string]string `json:"data"`
+			}
+			if err := yaml.Unmarshal(doc, &obj); err != nil {
+				t.Fatalf("%s: %v", rel, err)
+			}
+			if obj.Kind == "ConfigMap" && obj.Metadata.Name == publicURLConfigMap {
+				t.Errorf("%s ships the ConfigMap %s: re-applying the base would overwrite the public URL", rel, publicURLConfigMap)
+			}
+			if _, ok := obj.Data["publicURL"]; ok {
+				t.Errorf("%s: %s %s sets publicURL", rel, obj.Kind, obj.Metadata.Name)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
 
 // manifestDocs returns the YAML documents of a file under deploy/base that
 // hold an object (comment-only documents are skipped).
@@ -213,8 +249,17 @@ func TestPortalDeployment(t *testing.T) {
 	if !slices.Equal(portal.Command, []string{"/usr/local/bin/portal"}) {
 		t.Errorf("portal command %v, want exactly [/usr/local/bin/portal]", portal.Command)
 	}
-	if len(portal.Env) > 0 || len(portal.EnvFrom) > 0 {
-		t.Error("the portal container sets environment variables; its configuration is its args")
+	// Its configuration is its args, but for the public URL, which the
+	// install step writes into a ConfigMap the base does not ship.
+	if len(portal.EnvFrom) > 0 {
+		t.Error("the portal container sets envFrom; its configuration is its args")
+	}
+	if len(portal.Env) != 1 {
+		t.Errorf("the portal container sets %d environment variables, want only %s", len(portal.Env), PublicURLEnv)
+	} else if e := portal.Env[0]; e.Name != PublicURLEnv || e.Value != "" || e.ValueFrom == nil || e.ValueFrom.ConfigMapKeyRef == nil ||
+		e.ValueFrom.ConfigMapKeyRef.Name != publicURLConfigMap || e.ValueFrom.ConfigMapKeyRef.Key != "publicURL" ||
+		e.ValueFrom.ConfigMapKeyRef.Optional == nil || !*e.ValueFrom.ConfigMapKeyRef.Optional {
+		t.Errorf("portal env %+v, want %s from ConfigMap %s key publicURL, optional", e, PublicURLEnv, publicURLConfigMap)
 	}
 	if dep.Spec.Template.Spec.AutomountServiceAccountToken != nil && !*dep.Spec.Template.Spec.AutomountServiceAccountToken {
 		t.Error("the portal needs its ServiceAccount token")

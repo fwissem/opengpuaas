@@ -31,11 +31,16 @@ const (
 	modelB = "<script>alert(1)</script>"
 )
 
+// testPublicURL is the public URL of the test configuration. The test
+// requests' Host is another (httptest's example.com), as behind the proxy.
+const testPublicURL = "https://portal.apps.example.com"
+
 // testConfig is a valid configuration with the two fixture pools.
 func testConfig() Config {
 	c := DefaultConfig()
 	c.Pools = []string{"pool-a", "pool-b"}
 	c.Namespace = "dra-gpu-portal"
+	c.PublicURL = testPublicURL
 	return c
 }
 

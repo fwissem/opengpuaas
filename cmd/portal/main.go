@@ -40,6 +40,7 @@ func main() {
 	if err != nil {
 		os.Exit(2)
 	}
+	cfg.PublicURL = publicURL(cfg.PublicURL, os.Getenv)
 
 	handler := slog.NewJSONHandler(os.Stderr, nil)
 	logger := slog.New(handler)
@@ -58,6 +59,9 @@ func main() {
 	}
 	if cfg.AllowNonLoopback {
 		logger.Warn("--allow-non-loopback is set: the user listener may be reached from outside the pod; users' tokens travel there over TLS, and only a NetworkPolicy keeps other clients away", "listen", cfg.Listen)
+	}
+	if _, err := portal.ParsePublicURL(cfg.PublicURL); err != nil {
+		logger.Warn("writes are disabled: the portal does not know its public address; set --public-url or "+portal.PublicURLEnv+" (the install step sets it from the Route host); reads keep working", "error", err)
 	}
 	if cfg.AcceptBearer {
 		logger.Warn("--accept-bearer is set: bearer tokens in the Authorization header are accepted as identities")
@@ -95,6 +99,7 @@ func parseFlags(fs *flag.FlagSet, args []string) (portal.Config, error) {
 	policyParams := fs.String("policy-params", controller.DefaultPolicyParams, "Namespace/name of the policy parameter ConfigMap, read (never written) for the cards reserved for whole-card use (fullCardOnly.<pool> keys). Empty: not read. If the portal may not read it, the page says so.")
 	fs.DurationVar(&cfg.DefaultDuration, "default-duration", cfg.DefaultDuration, "Duration the Assign form proposes (capped at the namespace's maximum).")
 	fs.StringVar(&cfg.Namespace, "namespace", "", "The portal's own namespace, where the quota fence check makes its dry run. Empty: read from the mounted ServiceAccount; when unknown, the Admin view's quota writes stay disabled.")
+	fs.StringVar(&cfg.PublicURL, "public-url", "", "External URL of the portal, its Route's (https://host[:port], no path). Writes are accepted only from this origin. Empty: the environment variable "+portal.PublicURLEnv+"; missing or invalid, writes are disabled (503) and reads keep working.")
 	fs.DurationVar(&cfg.MaxDuration, "max-duration", cfg.MaxDuration, "Longest duration the portal asks for: the controller's --max-duration. A shorter maximum of the namespace (annotation gaas.dra-gpu-portal.io/max-duration, else maxDuration of the policy parameters) applies instead.")
 	err := fs.Parse(args)
 	cfg.RequiredScopes = auth.ParseScopes(*scopes)
@@ -197,7 +202,7 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 		"tokenHeader", cfg.TokenHeader, "requiredTokenScopes", cfg.RequiredScopes, "acceptBearer", cfg.AcceptBearer, "oauthClient", cfg.OAuthClient, "identityCacheTTL", cfg.IdentityCacheTTL.String(), "adminClusterRole", cfg.AdminClusterRole, "sarCacheTTL", cfg.SARCacheTTL.String(),
 		"namespaceConcurrency", cfg.NamespaceConcurrency, "requestTimeout", cfg.RequestTimeout.String(),
 		"pools", cfg.Pools, "productAttribute", cfg.ProductAttribute, "cardAttribute", cfg.CardAttribute, "policyParams", cfg.PolicyParams.String(),
-		"defaultDuration", cfg.DefaultDuration.String(), "maxDuration", cfg.MaxDuration.String())
+		"defaultDuration", cfg.DefaultDuration.String(), "maxDuration", cfg.MaxDuration.String(), "publicURL", cfg.PublicURL)
 
 	errCh := make(chan error, len(servers))
 	for i, s := range servers {
@@ -236,4 +241,13 @@ func ownNamespace() string {
 		return ""
 	}
 	return strings.TrimSpace(string(b))
+}
+
+// publicURL is the public URL to use: fromFlag (--public-url), else the
+// value of the environment variable portal.PublicURLEnv read with getenv.
+func publicURL(fromFlag string, getenv func(string) string) string {
+	if v := strings.TrimSpace(fromFlag); v != "" {
+		return v
+	}
+	return strings.TrimSpace(getenv(portal.PublicURLEnv))
 }

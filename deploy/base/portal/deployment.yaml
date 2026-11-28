@@ -73,6 +73,21 @@ spec:
             # namespace's own shorter maximum applies instead).
             - --default-duration=24h
             - --max-duration=168h
+          env:
+            # The portal's public URL, https://<route host>: writes are
+            # accepted only from this origin (it is never taken from the
+            # request). scripts/install.sh writes it into the ConfigMap
+            # dra-gpu-portal-portal-config, key publicURL, once it knows the
+            # Route host; deploy/base does not ship that ConfigMap, so
+            # applying an overlay again never overwrites it. While it is
+            # missing the portal starts, reads work and writes answer 503.
+            # A change takes effect at the next start of the pod.
+            - name: PORTAL_PUBLIC_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: dra-gpu-portal-portal-config
+                  key: publicURL
+                  optional: true
           ports:
             - name: https
               containerPort: 8443

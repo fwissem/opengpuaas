@@ -85,6 +85,10 @@ type Server struct {
 	inventory  *Inventory
 	kube       Kube
 	limiter    *rateLimiter
+	// publicOrigin is the canonical origin of cfg.PublicURL, the only one
+	// writes are accepted from; empty when the URL is missing or invalid,
+	// and writes then answer 503 (mutating.go).
+	publicOrigin string
 	// fence is the state of the quota fence check (admin_fence.go).
 	fence  quotaFence
 	now    func() time.Time
@@ -107,6 +111,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 	}
 	s := &Server{cfg: cfg, authn: authn, checker: checker, namespaces: namespaces, csrf: csrf, inventory: inv, kube: kube,
 		now: time.Now, pages: pages, static: ui.Static(), log: log}
+	s.publicOrigin, _ = ParsePublicURL(cfg.PublicURL)
 	s.fence.reason = fenceNotChecked
 	s.limiter = newRateLimiter(WriteRateLimit, WriteRateWindow, func() time.Time { return s.now() })
 	s.api = map[string]http.HandlerFunc{
@@ -378,7 +383,10 @@ func securityHeaders(next http.Handler) http.Handler {
 		h := w.Header()
 		h.Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; form-action 'self'")
 		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("Referrer-Policy", "no-referrer")
+		// same-origin, not no-referrer: under no-referrer browsers send
+		// "Origin: null" on a form POST, which the write guard must refuse
+		// (fromPublicOrigin). Other sites still get no Referer.
+		h.Set("Referrer-Policy", "same-origin")
 		h.Set("Cache-Control", "no-store")
 		next.ServeHTTP(w, r)
 	})

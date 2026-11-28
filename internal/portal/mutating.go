@@ -2,10 +2,15 @@ package portal
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/fwissem/dra-gpu-portal/internal/auth"
 )
@@ -61,16 +66,18 @@ type mutatingHandler struct {
 
 // mutating wraps a state-changing handler. Every non-GET route must be
 // registered through it. In order, it limits the body to MaxWriteBodyBytes,
-// refuses a cross-origin request (sameOrigin, 403), reviews the token again
-// (AuthenticateFresh, no cached identity), checks the CSRF token bound to
-// that identity (403 when it fails), and hands the handler only the
+// checks where the request comes from (fromPublicOrigin: 503 while the
+// portal's public URL is not configured, 403 when the request does not come
+// from it), reviews the token again (AuthenticateFresh, no cached identity),
+// checks the CSRF token bound to that identity and the browser's
+// Sec-Fetch-Site (403 when they fail), and hands the handler only the
 // FreshChecker view.
 func (s *Server) mutating(h MutatingFunc) http.Handler {
 	return &mutatingHandler{s: s, h: h}
 }
 
 // mutatingAdmin is mutating for a write of the Admin view. Right after the
-// fresh review of the token, and before the Origin and CSRF checks, it asks
+// fresh review of the token, and before the origin and CSRF checks, it asks
 // IsAdminFresh: a user who is not an administrator gets 404, whatever the
 // request carries, so the admin routes are not advertised. The handler may
 // rely on the user being an administrator at the time of the request.
@@ -103,8 +110,14 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !sameOrigin(r) {
-		s.log.Info("cross-origin write refused", "path", r.URL.Path)
+	if s.publicOrigin == "" {
+		s.log.Info("write refused: the portal's public URL is not configured", "path", r.URL.Path, "user", id.User)
+		s.renderWritesDisabled(w, id, m.admin)
+		return
+	}
+	if !fromPublicOrigin(r, s.publicOrigin) {
+		s.log.Info("cross-origin write refused", "path", r.URL.Path,
+			"origin", len(r.Header.Values("Origin")) > 0, "referer", len(r.Header.Values("Referer")) > 0)
 		plain(w, http.StatusForbidden, "forbidden")
 		return
 	}
@@ -122,40 +135,134 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	m.h(w, r.WithContext(auth.WithIdentity(r.Context(), id)), id, freshView{checker: s.checker, namespaces: s.namespaces})
 }
 
-// sameOrigin reports whether a state-changing request may come from where
-// it says it comes from. Without an Origin header (not a browser, or an old
-// one) the CSRF token alone decides. With one, its host must be the host
-// the user addressed, the request's Host (the oauth-proxy passes the
-// route host on; X-Forwarded-Host is not consulted, since a client may set
-// it). "null" and unparsable origins are refused. A default port is ignored
-// on both sides.
-func sameOrigin(r *http.Request) bool {
-	origin := r.Header.Get("Origin")
-	if origin == "" {
-		return true
-	}
-	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.Path != "" || u.User != nil {
-		return false
-	}
-	want := strings.TrimSpace(r.Host)
+// writesDisabledText is what a write answers, and what every page shows,
+// while the portal does not know its public URL.
+const writesDisabledText = "Writes are disabled: the portal does not know its public address. An administrator must set it; see the install guide."
+
+// renderWritesDisabled answers a write with 503 and the message page while
+// the public URL is not configured. id is empty when the request was not
+// authenticated yet (the user routes check the origin first).
+func (s *Server) renderWritesDisabled(w http.ResponseWriter, id auth.Identity, admin bool) {
+	s.renderStatus(w, http.StatusServiceUnavailable, "message", pageData{User: id.User, Admin: admin, Message: &messagePage{
+		Title: "Writes disabled", Text: writesDisabledText, Back: routeInventory, BackText: "Back to the inventory",
+	}})
+}
+
+// fromPublicOrigin reports whether a state-changing request comes from the
+// portal's own pages, whose origin is want (canonical, from ParsePublicURL).
+// The expected origin is configuration, never read from the request: Host
+// and the X-Forwarded-* headers are not consulted (behind the proxy, Host is
+// the portal's Service, and a client may set the others).
+//
+// The Origin header, when present, must be exactly one value equal to want
+// once canonical ("null" and unparsable values are refused). When it is
+// absent, the Referer must be present, one value, and its origin must equal
+// want. Without either the request is refused: browsers send Origin on
+// every POST, so the CSRF token is never the only defence.
+func fromPublicOrigin(r *http.Request, want string) bool {
 	if want == "" {
 		return false
 	}
-	return strings.EqualFold(canonicalHost(u.Host, u.Scheme), canonicalHost(want, u.Scheme))
+	if vs := r.Header.Values("Origin"); len(vs) > 0 {
+		if len(vs) != 1 {
+			return false
+		}
+		got, ok := headerOrigin(vs[0])
+		return ok && got == want
+	}
+	vs := r.Header.Values("Referer")
+	if len(vs) != 1 {
+		return false
+	}
+	u, err := url.Parse(vs[0])
+	if err != nil || !u.IsAbs() || u.Opaque != "" || u.User != nil {
+		return false
+	}
+	got, ok := canonicalOrigin(u.Scheme, u.Host)
+	return ok && got == want
 }
 
-// canonicalHost strips the scheme's default port from host.
-func canonicalHost(host, scheme string) string {
-	h, port, err := net.SplitHostPort(host)
-	if err != nil {
-		return host
+// headerOrigin returns the canonical form of an Origin header value: a
+// scheme (http or https), a host and an optional port, nothing else.
+func headerOrigin(v string) (string, bool) {
+	u, err := url.Parse(v)
+	if err != nil || u.Opaque != "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", false
+	}
+	return canonicalOrigin(u.Scheme, u.Host)
+}
+
+// canonicalOrigin returns scheme://host[:port] with the scheme and host in
+// lower case and the scheme's default port dropped. The scheme must be http
+// or https and the host a DNS name or an IP address; the port, when given,
+// a number from 1 to 65535.
+func canonicalOrigin(scheme, hostport string) (string, bool) {
+	scheme = strings.ToLower(scheme)
+	if scheme != "https" && scheme != "http" {
+		return "", false
+	}
+	u := url.URL{Host: hostport}
+	host, port := strings.ToLower(u.Hostname()), u.Port()
+	if host == "" {
+		return "", false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		host = ip.String()
+	} else if strings.ContainsAny(host, "[]:") || len(validation.IsDNS1123Subdomain(host)) > 0 {
+		return "", false
+	}
+	if port != "" {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 {
+			return "", false
+		}
+		port = strconv.FormatUint(n, 10)
 	}
 	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
-		if strings.Contains(h, ":") {
-			return "[" + h + "]"
-		}
-		return h
+		port = ""
 	}
-	return host
+	if port == "" {
+		if strings.Contains(host, ":") {
+			host = "[" + host + "]"
+		}
+		return scheme + "://" + host, true
+	}
+	return scheme + "://" + net.JoinHostPort(host, port), true
+}
+
+// PublicURLEnv is the environment variable that gives the public URL when
+// --public-url is empty (the Deployment sets it from a ConfigMap).
+const PublicURLEnv = "PORTAL_PUBLIC_URL"
+
+// ParsePublicURL checks the portal's public URL, the external URL of its
+// Route (https://host[:port]: no path but "/", no query, fragment or user
+// information), and returns its canonical origin. Surrounding white space
+// is ignored.
+func ParsePublicURL(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", errors.New("the public URL is not set (--public-url or " + PublicURLEnv + ")")
+	}
+	u, err := url.Parse(s)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("public URL %q is not a URL", s)
+	case !strings.EqualFold(u.Scheme, "https"):
+		return "", fmt.Errorf("public URL %q: the scheme must be https", s)
+	case u.Opaque != "" || u.Host == "":
+		return "", fmt.Errorf("public URL %q has no host", s)
+	case u.User != nil:
+		return "", fmt.Errorf("public URL %q must not hold user information", s)
+	case (u.Path != "" && u.Path != "/") || u.RawPath != "":
+		return "", fmt.Errorf("public URL %q must have no path", s)
+	case u.RawQuery != "" || u.ForceQuery:
+		return "", fmt.Errorf("public URL %q must have no query", s)
+	case u.Fragment != "" || strings.Contains(s, "#"):
+		return "", fmt.Errorf("public URL %q must have no fragment", s)
+	}
+	origin, ok := canonicalOrigin(u.Scheme, u.Host)
+	if !ok {
+		return "", fmt.Errorf("public URL %q: the host must be a DNS name or an IP address and the port a number from 1 to 65535", s)
+	}
+	return origin, nil
 }
