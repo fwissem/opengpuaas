@@ -210,7 +210,7 @@ func TestAdminNamespacesOnThePage(t *testing.T) {
 		`action="/admin/namespaces/team-a/disable"`, `action="/admin/namespaces/other/enable"`,
 		`action="/admin/namespaces/team-a/max-duration"`, `name="previous" value="72h&#34;&gt;&lt;b&gt;x&lt;/b&gt;"`,
 		`<a href="/admin/quotas"`, "Namespaces and quotas", "System namespace: the portal does not change it.",
-		"Its assignments are not stopped", "it cannot exceed 168h",
+		"Disabling stops nothing", "it cannot exceed 168h",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page lacks %q", want)

@@ -29,6 +29,9 @@ type bufferedEvent struct {
 	reason      string
 	format      string
 	args        []interface{}
+	// always: the event records an action already taken (a pod deleted),
+	// so it is emitted even when the status write fails.
+	always bool
 }
 
 func (b *eventBuffer) Event(object runtime.Object, eventType, reason, message string) {
@@ -43,8 +46,16 @@ func (b *eventBuffer) AnnotatedEventf(object runtime.Object, annotations map[str
 	b.events = append(b.events, bufferedEvent{object: object, annotations: annotations, eventType: eventType, reason: reason, format: messageFmt, args: args})
 }
 
+// actionf buffers an event that records an action the reconcile has
+// already taken: flush emits it whatever happens to the status write, since
+// the retry will not take the action, nor record it, again.
+func (b *eventBuffer) actionf(object runtime.Object, eventType, reason, messageFmt string, args ...interface{}) {
+	b.events = append(b.events, bufferedEvent{object: object, eventType: eventType, reason: reason, format: messageFmt, args: args, always: true})
+}
+
 // flush emits the buffered events, unless the status write failed, or the
 // reconcile failed before its status was written; the retry recomputes them.
+// Events of actions already taken (actionf) are emitted in every case.
 //
 // The event recorder names an event after its object and the time it is
 // recorded, in nanoseconds. Where the clock is coarser than that (Windows),
@@ -52,17 +63,21 @@ func (b *eventBuffer) AnnotatedEventf(object runtime.Object, annotations map[str
 // the API server refuses the second, so the events are spaced by a tick.
 func (b *eventBuffer) flush(err error) {
 	defer func() { b.events, b.counts = nil, nil }()
-	if b.dropped || (err != nil && !b.committed) {
-		return
-	}
+	failed := b.dropped || (err != nil && !b.committed)
 	var last int64
 	for _, e := range b.events {
+		if failed && !e.always {
+			continue
+		}
 		for now := time.Now().UnixNano(); now == last; now = time.Now().UnixNano() {
 			time.Sleep(time.Microsecond)
 		}
 		b.target.AnnotatedEventf(e.object, e.annotations, e.eventType, e.reason, e.format, e.args...)
 		// The recorder read the clock during the call: wait for a later tick.
 		last = time.Now().UnixNano()
+	}
+	if failed {
+		return
 	}
 	for _, f := range b.counts {
 		f()

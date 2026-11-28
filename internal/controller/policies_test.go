@@ -829,6 +829,85 @@ func TestPolicyControllerPodDelete(t *testing.T) {
 	wantDenied(t, "delete of another pod, not opted in", controller.Delete(ctx, otherOff, client.DryRunAll), "may delete only allocation pods")
 }
 
+// TestPolicyControllerStopsGPUPods: besides allocation pods, the controller
+// may delete a pod that references a GPU claim (gpua-*) by name, in any
+// namespace but a system one that is not opted in, and only gracefully.
+func TestPolicyControllerStopsGPUPods(t *testing.T) {
+	ctx := testCtx(t)
+	controller := clientAs(t, controllerIdentity)
+	on := policyNamespace(t, true, nil)
+	off := policyNamespace(t, false, nil)
+	system := func(optIn bool) string {
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-pol-" + randomSuffix(t), Labels: map[string]string{policyTestLabel: "true"}}}
+		if optIn {
+			ns.Labels[testOptInLabel] = "true"
+		}
+		if err := adminClient.Create(ctx, ns); err != nil {
+			t.Fatal(err)
+		}
+		return ns.Name
+	}
+	sysOff, sysOn := system(false), system(true)
+	gpuPod := func(ns, name, claim string) *corev1.Pod {
+		p := plainPod(ns, name)
+		p.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: ptr.To(claim)}}
+		return p
+	}
+	scheduled := gpuPod(on, "scheduled", "gpua-team-job")
+	scheduled.Spec.NodeName = "envtest-node"
+	scheduled.Spec.TerminationGracePeriodSeconds = ptr.To[int64](20)
+	template := plainPod(on, "template")
+	template.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimTemplateName: ptr.To("gpua-team-job")}}
+	pods := map[string]*corev1.Pod{
+		"opted in":             gpuPod(on, "uses-gpu", "gpua-team-job"),
+		"opted out":            gpuPod(off, "uses-gpu", "gpua-team-job"),
+		"system, opted in":     gpuPod(sysOn, "uses-gpu", "gpua-team-job"),
+		"system, not opted in": gpuPod(sysOff, "uses-gpu", "gpua-team-job"),
+		"another claim":        gpuPod(on, "other-claim", "team-claim"),
+		"claim by template":    template,
+		"scheduled":            scheduled,
+		"long gpua- name":      gpuPod(on, "long", "gpua-"+strings.Repeat("x", 60)),
+		"second claim of the pod": func() *corev1.Pod {
+			p := gpuPod(on, "second", "team-claim")
+			p.Spec.ResourceClaims = append(p.Spec.ResourceClaims, corev1.PodResourceClaim{Name: "g2", ResourceClaimName: ptr.To("gpua-a.b")})
+			return p
+		}(),
+	}
+	for _, p := range pods {
+		if err := k8sClient.Create(ctx, p); err != nil {
+			t.Fatalf("create pod %s/%s: %v", p.Namespace, p.Name, err)
+		}
+	}
+	const notGPU = "and pods that use a GPU claim"
+	wantAllowed(t, "a pod using a GPU claim", controller.Delete(ctx, pods["opted in"], client.DryRunAll))
+	// An opted-out namespace's assignments still expire and are deleted.
+	wantAllowed(t, "a pod using a GPU claim, namespace opted out", controller.Delete(ctx, pods["opted out"], client.DryRunAll))
+	wantAllowed(t, "a pod using a GPU claim, system namespace opted in", controller.Delete(ctx, pods["system, opted in"], client.DryRunAll))
+	wantAllowed(t, "a pod whose second claim is a GPU claim", controller.Delete(ctx, pods["second claim of the pod"], client.DryRunAll))
+	wantDenied(t, "a pod using a GPU claim, system namespace", controller.Delete(ctx, pods["system, not opted in"], client.DryRunAll),
+		"may stop pods in the system namespace "+sysOff+" only if it is labelled "+testOptInLabel+"=true")
+	wantDenied(t, "a pod using another claim", controller.Delete(ctx, pods["another claim"], client.DryRunAll), notGPU)
+	wantDenied(t, "a pod using a claim template", controller.Delete(ctx, pods["claim by template"], client.DryRunAll), notGPU)
+	wantDenied(t, "a pod using a claim name longer than a GPU claim's", controller.Delete(ctx, pods["long gpua- name"], client.DryRunAll), notGPU)
+
+	// Gracefully: never shorter than the pod's own grace period.
+	const graceful = "must stop a pod gracefully"
+	wantAllowed(t, "a scheduled pod with its own grace period", controller.Delete(ctx, scheduled, client.DryRunAll))
+	wantAllowed(t, "a scheduled pod with a longer grace period", controller.Delete(ctx, scheduled, client.DryRunAll, client.GracePeriodSeconds(60)))
+	wantDenied(t, "a scheduled pod forced", controller.Delete(ctx, scheduled, client.DryRunAll, client.GracePeriodSeconds(0)), graceful)
+	wantDenied(t, "a scheduled pod with a shorter grace period", controller.Delete(ctx, scheduled, client.DryRunAll, client.GracePeriodSeconds(5)), graceful)
+	// A pod on no node is deleted at once whatever is asked.
+	wantAllowed(t, "an unscheduled pod with grace 0", controller.Delete(ctx, pods["opted in"], client.DryRunAll, client.GracePeriodSeconds(0)))
+	// The allocation pod is deleted as before.
+	labelled := plainPod(off, "alloc")
+	labelled.Labels = map[string]string{LabelRole: RoleAllocation}
+	labelled.Spec.NodeName = "envtest-node"
+	if err := k8sClient.Create(ctx, labelled); err != nil {
+		t.Fatal(err)
+	}
+	wantAllowed(t, "a scheduled allocation pod", controller.Delete(ctx, labelled, client.DryRunAll))
+}
+
 // grantController gives the controller, in ns only, rights its ClusterRole
 // lacks, so that a request reaches the admission policies instead of being
 // refused by RBAC first.

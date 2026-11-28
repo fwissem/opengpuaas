@@ -119,6 +119,9 @@ type GPUAssignmentReconciler struct {
 	position *atomic.Bool
 	// moves is the state of --move-unused-reservations (move.go).
 	moves *moveState
+	// grace is --expiry-grace in nanoseconds, resolved by Config.Validate;
+	// a pointer so the per-reconcile copies share it (setExpiryGrace).
+	grace *atomic.Int64
 	// obs is set on the per-reconcile copy: what reserve saw of the claim.
 	obs *moveObservation
 }
@@ -132,10 +135,14 @@ func NewGPUAssignmentReconciler(mgr ctrl.Manager, cfg Config) (*GPUAssignmentRec
 	position.Store(cfg.PositionPreferenceOn())
 	initMoveMetrics(cfg.Pools)
 	initTimeToReserved(cfg.Pools)
+	initExpiryMetrics(cfg.Pools)
+	grace := &atomic.Int64{}
+	grace.Store(int64(*cfg.ExpiryGrace))
 	moves := newMoveState(cfg.MoveUnusedReservations, cfg.MoveInterval, cfg.MoveQuotaGrace)
 	moves.correction = cfg.MoveCorrectionWindow
 	return &GPUAssignmentReconciler{
 		position:  position,
+		grace:     grace,
 		client:    mgr.GetClient(),
 		apiReader: mgr.GetAPIReader(),
 		// The new events API recorder (GetEventRecorder) writes events.k8s.io
@@ -526,7 +533,13 @@ func (r *GPUAssignmentReconciler) reconcile(ctx context.Context, req ctrl.Reques
 	} else {
 		err = errors.Join(err, nsErr)
 	}
-	return r.finish(ctx, orig, &ga, res, err)
+	res, err = r.finish(ctx, orig, &ga, res, err)
+	// Past its deletion date, an expired assignment is deleted once its
+	// status is stored; the release then stops the pods that use its claim.
+	if err == nil && !r.events.dropped && r.dueForDeletion(&ga, time.Now()) {
+		return r.deleteExpired(ctx, &ga)
+	}
+	return res, err
 }
 
 // finish writes the status if it changed and logs phase changes.
@@ -619,6 +632,8 @@ func (r *GPUAssignmentReconciler) reconcileActive(ctx context.Context, ga *v1alp
 	timer := newRequeue()
 	if !expired {
 		timer.at(st.ExpiresAt.Sub(now))
+	} else if at, due := r.deletionDate(ga, now); !due {
+		timer.at(at.Sub(now))
 	}
 
 	claim, created, retry, err := r.ensureClaim(ctx, ga, expired)
@@ -1463,16 +1478,19 @@ func (r *GPUAssignmentReconciler) applyDuration(ctx context.Context, ga *v1alpha
 	return nil
 }
 
-// applyExpiry flags an assignment whose duration has elapsed. Nothing is
-// deleted at expiry in this release. An expired assignment renewed to an
-// expiry in the future loses the flag: its Expired condition turns False
-// (reason Renewed) and its phase is the one the reconcile computed from the
-// claim (Reserved while the claim is still reserved for it).
+// applyExpiry flags an assignment whose duration has elapsed and records
+// its deletion date, the expiry plus --expiry-grace (status.deleteAfter);
+// the reconcile deletes it once that date has passed (deleteExpired). An
+// expired assignment renewed to an expiry in the future loses the flag and
+// the date: its Expired condition turns False (reason Renewed) and its
+// phase is the one the reconcile computed from the claim (Reserved while
+// the claim is still reserved for it).
 func (r *GPUAssignmentReconciler) applyExpiry(ga *v1alpha1.GPUAssignment, expired bool) {
 	if ga.Status.Phase == v1alpha1.PhaseFailed {
 		return
 	}
 	if !expired {
+		ga.Status.DeleteAfter = nil
 		if meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionExpired) {
 			setCondition(ga, v1alpha1.ConditionExpired, metav1.ConditionFalse, v1alpha1.ReasonRenewed,
 				fmt.Sprintf("the assignment was renewed, it now expires at %s", ga.Status.ExpiresAt.UTC().Format(time.RFC3339)))
@@ -1480,7 +1498,10 @@ func (r *GPUAssignmentReconciler) applyExpiry(ga *v1alpha1.GPUAssignment, expire
 		return
 	}
 	ga.Status.Phase = v1alpha1.PhaseExpired
-	msg := fmt.Sprintf("the assignment expired at %s", ga.Status.ExpiresAt.UTC().Format(time.RFC3339))
+	at, _ := r.deletionDate(ga, time.Now())
+	ga.Status.DeleteAfter = &metav1.Time{Time: at}
+	msg := fmt.Sprintf("the assignment expired at %s; unless renewed, it will be deleted at %s, and the pods still using claim %s are stopped then",
+		ga.Status.ExpiresAt.UTC().Format(time.RFC3339), at.UTC().Format(time.RFC3339), ClaimName(ga.Name))
 	if setCondition(ga, v1alpha1.ConditionExpired, metav1.ConditionTrue, v1alpha1.ReasonDurationElapsed, msg) {
 		r.recorder.Event(ga, corev1.EventTypeNormal, eventExpired, msg)
 	}
@@ -1647,7 +1668,12 @@ func (r *GPUAssignmentReconciler) releaseClaim(ctx context.Context, ga *v1alpha1
 		ga.Status.Consumers = consumers
 	}
 	if len(consumers) > 0 {
-		// Slice 1 never stops user pods; milestone 2 adds that after expiry.
+		// Past the deletion date (expiry plus --expiry-grace, whether or
+		// not the assignment was flagged before its release) the pods are
+		// stopped; before it the release waits for them.
+		if at, due := r.deletionDate(ga, time.Now()); due {
+			return r.stopConsumers(ctx, ga, claim, allocUID, consumers, at)
+		}
 		msg := fmt.Sprintf("claim %s is still used by pods %s", claim.Name, strings.Join(consumers, ", "))
 		if setCondition(ga, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimInUse, msg) {
 			r.recorder.Event(ga, corev1.EventTypeWarning, eventClaimInUse, msg)

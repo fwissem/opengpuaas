@@ -34,6 +34,7 @@ func main() {
 		leaderElectNS  string
 		pools          string
 		policyParams   string
+		expiryGrace    time.Duration
 		cfg            controller.Config
 	)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8443", "Address the metrics endpoint binds to; \"0\" turns it off.")
@@ -64,8 +65,11 @@ func main() {
 		"Move a reservation that no pod uses to a fuller card when that frees a card or leaves fewer partly used cards: the claim is released, deleted and made again under the same name. Off by default; the policy parameter key moveUnusedReservations (\"true\" or \"false\"), when set, overrides this flag.")
 	flag.DurationVar(&cfg.MoveInterval, "move-interval", controller.DefaultMoveInterval,
 		"Shortest time between two reservation moves of a pool, and how often moves are evaluated. The policy parameter key moveInterval, when set to a valid duration, overrides this flag.")
+	flag.DurationVar(&expiryGrace, "expiry-grace", controller.DefaultExpiryGrace,
+		"How long after its expiry an assignment is deleted, from 0 (at expiry) to 720h. At that time the controller stops the pods that still use its claim, releases the claim and deletes the assignment; until then it can be renewed.")
 	flag.Parse()
 	cfg.Pools = controller.ParsePools(pools)
+	cfg.ExpiryGrace = &expiryGrace
 
 	handler := slog.NewJSONHandler(os.Stderr, nil)
 	logger := slog.New(handler)
@@ -86,7 +90,7 @@ func main() {
 		"allocationPodImage", cfg.AllocationPodImage, "packing", cfg.Packing, "serializePerPool", cfg.SerializePerPool, "serializeTimeout", cfg.SerializeTimeout.String(),
 		"positionAttribute", cfg.PositionAttribute, "positionPreference", cfg.PositionPreferenceOn(),
 		"moveUnusedReservations", cfg.MoveUnusedReservations, "moveInterval", cfg.MoveInterval.String(),
-		"optInLabel", cfg.OptInLabel, "maxDuration", cfg.MaxDuration.String(),
+		"optInLabel", cfg.OptInLabel, "maxDuration", cfg.MaxDuration.String(), "expiryGrace", expiryGrace.String(),
 		"metricsBindAddress", metricsAddr, "metricsSecure", metricsSecure, "metricsCertDir", metricsCertDir)
 
 	metricsOpts, err := metricsOptions(metricsAddr, metricsSecure, metricsCertDir,

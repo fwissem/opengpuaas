@@ -6,10 +6,11 @@ metadata:
     app.kubernetes.io/component: controller
 rules:
   # Reconcile GPUAssignment objects. Finalizers are updated to hold an assignment
-  # until its claim and pods are cleaned up.
+  # until its claim and pods are cleaned up. Delete an expired assignment at its
+  # deletion date (expiry plus --expiry-grace).
   - apiGroups: ["gaas.dra-gpu-portal.io"]
     resources: ["gpuassignments"]
-    verbs: ["get", "list", "watch", "update", "patch"]
+    verbs: ["get", "list", "watch", "update", "patch", "delete"]
   - apiGroups: ["gaas.dra-gpu-portal.io"]
     resources: ["gpuassignments/finalizers"]
     verbs: ["update"]
@@ -44,8 +45,10 @@ rules:
     resources: ["resourceslices"]
     verbs: ["get", "list", "watch"]
   # Create the short-lived allocation pod that makes the scheduler allocate the
-  # claim. Delete it once the reservation is in place. Also stop pods that still
-  # use an expired claim, so the claim can be deleted.
+  # claim. Delete it once the reservation is in place. Also stop the pods that
+  # still use the claim of an assignment past its deletion date, so the claim
+  # can be released. RBAC cannot narrow this to labelled namespaces or to pods
+  # that use a GPU claim; controller-restrictions-pods does.
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "watch", "create", "delete"]

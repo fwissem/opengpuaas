@@ -185,7 +185,11 @@ func TestAdminAssignmentsPage(t *testing.T) {
 	b.Status.Phase = v1alpha1.PhasePending
 	b.Status.Consumers = nil
 	s.kube.put(b)
-	s.kube.put(reservedAssignment("other", "opted-out", now.Add(-time.Hour), now.Add(5*time.Hour)))
+	gone := reservedAssignment("other", "opted-out", now.Add(-time.Hour), now.Add(-time.Minute))
+	gone.Status.Phase = v1alpha1.PhaseExpired
+	deleteAfter := metav1.NewTime(now.Add(time.Hour))
+	gone.Status.DeleteAfter = &deleteAfter
+	s.kube.put(gone)
 	for i := range 60 {
 		s.kube.events = append(s.kube.events, assignmentEvent("team-a", "first", fmt.Sprintf("Reason%02d", i), "message <i>"+strconv.Itoa(i)+"</i>", now.Add(time.Duration(i)*time.Minute)))
 	}
@@ -205,6 +209,7 @@ func TestAdminAssignmentsPage(t *testing.T) {
 		`action="/admin/assignments/team-b/second/delete"`, `name="csrf_token" value="`,
 		"Reason59", "message &lt;i&gt;59&lt;/i&gt;", "Showing 3 of 3", `class="nav-link nav-current" aria-current="page">Admin</a>`,
 		`class="subnav-current" aria-current="page">Assignments</a>`,
+		`<th scope="col">Deleted on</th>`, "<td>" + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + "</td>",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page lacks %q", want)

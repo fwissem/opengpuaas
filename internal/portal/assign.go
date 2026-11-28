@@ -642,7 +642,8 @@ func (s *Server) handleRelease(w http.ResponseWriter, r *http.Request, id auth.I
 
 // releaseAssignment deletes ga, read after the checks of the write, as the
 // form asks: the object it names (uid), confirmed first when pods use it.
-// The controller then releases the claim once no pod uses it; it stops no pod.
+// The controller then releases the claim once no pod uses it; it stops no
+// pod for a release, only once an expired assignment's deletion date passes.
 func (s *Server) releaseAssignment(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUAssignment) {
 	uid := r.PostFormValue(fieldUID)
 	if !uidPattern.MatchString(uid) {

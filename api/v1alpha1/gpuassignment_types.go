@@ -151,6 +151,10 @@ const (
 	// ReasonShortened is the reason of the Normal event recorded when a
 	// change of spec.duration moves the expiry earlier.
 	ReasonShortened = "Shortened"
+	// ReasonStoppingPods means the assignment's deletion date has passed
+	// and the controller is stopping the pods that still use its claim
+	// (condition Released false), before it releases the claim.
+	ReasonStoppingPods = "StoppingPods"
 	// ReasonMoveFailed means the claim was released for a move but the new
 	// claim could not be reserved; the assignment follows the normal path
 	// (its Reserved condition says why it waits).
@@ -196,6 +200,14 @@ type GPUAssignmentStatus struct {
 	// ExpiresAt is when the assignment ends.
 	// +optional
 	ExpiresAt *metav1.Time `json:"expiresAt,omitempty"`
+
+	// DeleteAfter is when the controller deletes an expired assignment:
+	// expiresAt plus the controller's --expiry-grace. It is set while the
+	// assignment is expired and cleared when a renewal moves the expiry
+	// into the future. From then on the controller stops the pods that
+	// still use the claim, releases the claim and deletes the assignment.
+	// +optional
+	DeleteAfter *metav1.Time `json:"deleteAfter,omitempty"`
 
 	// Consumers lists the pods currently using the claim.
 	// +optional

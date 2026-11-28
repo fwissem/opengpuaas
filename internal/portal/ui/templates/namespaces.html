@@ -41,7 +41,7 @@
       {{if .Expired}}<span class="label label-red">expired</span>{{else if .Expiring}}<span class="label label-orange">expiring</span>{{end}}
       {{if .Deleting}}<span class="label">being released</span>{{end}}
     </div>
-    {{if .Expired}}<div class="alert alert-warning" role="status">This assignment has expired. The workload keeps running for now; renew it to keep the GPU.</div>{{end}}
+    {{if .Expired}}<div class="alert alert-warning" role="status">This assignment has expired. {{if .DeleteText}}Unless it is renewed, it will be deleted on {{.DeleteText}}{{else}}Unless it is renewed, it will be deleted when its grace period ends{{end}}: the controller then stops the pods that still use its claim and releases the GPU. Until then the workload keeps running.</div>{{end}}
     {{if .Notice}}<div class="alert alert-warning" role="status">{{.Notice}}</div>{{end}}
     <dl class="facts">
       <dt>Pool and size</dt><dd>{{.Pool}}, {{.Memory}}</dd>
@@ -52,6 +52,7 @@
       <dt>Requested by</dt><dd>{{if .Requester}}{{.Requester}}{{else}}<span class="muted">-</span>{{end}}</dd>
       <dt>Created</dt><dd>{{.CreatedText}}, duration {{.Duration}}</dd>
       <dt>Expires</dt><dd>{{if .ExpiresText}}{{.ExpiresText}}{{else}}<span class="muted">not set yet</span>{{end}}</dd>
+      {{if .DeleteText}}<dt>Will be deleted on</dt><dd>{{.DeleteText}}</dd>{{end}}
       <dt>Claim</dt><dd>{{if .ClaimName}}<code>{{.ClaimName}}</code>{{else}}<span class="muted">not created yet</span>{{end}}</dd>
     </dl>
     {{if .Manifest}}

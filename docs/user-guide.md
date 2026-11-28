@@ -46,13 +46,13 @@ Each assignment shows a **phase** and, in the status line, the **reason** of its
 |---|---|
 | `Pending` | The claim exists, or the request is waiting. No device is reserved yet. |
 | `Reserved` | A device is allocated and reserved for the assignment. The page shows the claim name, device, card and expiry. |
-| `Expired` | The duration has elapsed. The assignment is flagged and keeps running (see below). |
+| `Expired` | The duration has elapsed. The assignment is flagged and keeps running until its deletion date, three days later by default (see "Expiry"). |
 | `Releasing` | The assignment is deleted and its claim is being released. |
 | `Failed` | The controller refused the request (reasons `Rejected`, `UnknownPool`, `UnknownSize`, `NoPoolAccess`, `NameConflict`). |
 
-Reasons you may see, and what to do (details in "Troubleshooting"): `Allocated`, `Reserved`, `WaitingForAllocation`, `Queued`, `NoCapacity`, `QuotaExceeded`, `NoPoolAccess`, `UnknownPool`, `UnknownSize`, `Unschedulable`, `Rejected`, `NamespaceDisabled`, `MarkingTooLarge`, `DeviceClassNotFound`, `NameConflict`, `PodRejected`, `ClaimInUse`, `WaitingForClaimDeletion`, and the moving outcomes `ReservationMoving`, `ReservationMoved`, `MoveAbandoned`, `MoveFailed`.
+Reasons you may see, and what to do (details in "Troubleshooting"): `Allocated`, `Reserved`, `WaitingForAllocation`, `Queued`, `NoCapacity`, `QuotaExceeded`, `NoPoolAccess`, `UnknownPool`, `UnknownSize`, `Unschedulable`, `Rejected`, `NamespaceDisabled`, `MarkingTooLarge`, `DeviceClassNotFound`, `NameConflict`, `PodRejected`, `ClaimInUse`, `StoppingPods`, `WaitingForClaimDeletion`, and the moving outcomes `ReservationMoving`, `ReservationMoved`, `MoveAbandoned`, `MoveFailed`.
 
-The status also records `status.consumers` (pods using the claim) and the conditions `Reserved`, `Expired`, `Released`, `NamespaceEnabled` and `Moving`.
+The status also records `status.consumers` (pods using the claim), `status.deleteAfter` (the deletion date of an expired assignment) and the conditions `Reserved`, `Expired`, `Released`, `NamespaceEnabled` and `Moving`.
 
 ## Use the slice from a pod
 
@@ -91,20 +91,23 @@ On My namespaces each assignment you may change has a Renew box and a Release bu
 | Release | create pods in the namespace, and delete that assignment | works after an opt-out |
 
 - **Renew**: enter a new duration (counted from the assignment's creation, not from now) and press Renew. It is limited by the same maximum as a new request. It is refused for an assignment that is being released, one that `Failed` (release it and request a new one), and one in a namespace that is no longer opted in. Renewing an expired assignment clears the expired flag. Renewal is also changing `spec.duration` with `oc`.
-- **Release**: deletes the assignment; the controller removes its reservation and the claim, and the driver frees the slice. If pods use the assignment (the Pods count is above zero) the button leads to a confirmation page that lists the pods and says that this takes the GPU away from them; press "Release it" to go on, or "Keep it". A pod that starts using the slice while you decide also leads to the confirmation. Release does not stop your pods: the claim is kept, with reason `ClaimInUse`, while pods still use it. Stop the pods to let the release finish.
+- **Release**: deletes the assignment; the controller removes its reservation and the claim, and the driver frees the slice. If pods use the assignment (the Pods count is above zero) the button leads to a confirmation page that lists the pods; press "Release it" to go on, or "Keep it". A pod that starts using the slice while you decide also leads to the confirmation. Release does not stop your pods: the claim is kept, with reason `ClaimInUse`, while pods still use it. Stop the pods to let the release finish. The one exception is an assignment past its deletion date (see "Expiry"): its pods are stopped by the controller whether it was released or not.
 - **A page that is out of date does nothing.** The forms carry hidden fields naming the assignment you saw: its identity (UID) and, for a renewal, its generation. If the assignment was changed, or released and requested again under the same name, the portal answers "Changed since you looked" and writes nothing. Open My namespaces again and retry.
 - A renewal or release done through the portal leaves a Normal event on the assignment: `PortalRenewed` ("Renewed by <you> through the portal: duration ...") or `PortalReleased`. Administrators who act for you leave `AdminRenewed` or `AdminDeleted` with their name. Everyone who can read events in the namespace sees them (`oc get events`). Deleting or editing with `oc` records no such event; the audit record is the portal's log and the cluster's API audit log.
 
 ## Expiry
 
-The expiry date is `creation time + spec.duration`, bounded by the cluster maximum and the namespace's maximum, and recomputed on every change. What the controller does today:
+The expiry date is `creation time + spec.duration`, bounded by the cluster maximum and the namespace's maximum, and recomputed on every change. The deletion date is the expiry plus a grace the administrator sets (`--expiry-grace` of the controller, three days by default, at most 30 days; zero deletes at expiry).
 
-- At the expiry date it sets the phase to `Expired`, the `Expired` condition to true (reason `DurationElapsed`) and records an `Expired` event. The portal shows an "expired" badge and a banner ("The workload keeps running for now; renew it to keep the GPU"). An assignment shows "expiring" in its last hour.
-- **Nothing is deleted at expiry.** The claim, the reservation and your pods stay as they are, and the assignment can still be renewed, which returns it to `Reserved` (the `Expired` condition turns false with reason `Renewed`) with the claim untouched.
+- **At the expiry date** the controller sets the phase to `Expired`, the `Expired` condition to true (reason `DurationElapsed`, with the deletion date in its message), `status.deleteAfter` to the deletion date, and records an `Expired` event that says when the assignment will be deleted. The portal shows an "expired" badge, the line "Will be deleted on" and a banner ("Unless it is renewed, it will be deleted on ...: the controller then stops the pods that still use its claim and releases the GPU"). An assignment shows "expiring" in its last hour.
+- **Between the expiry and the deletion date nothing is deleted.** The claim, the reservation and your pods stay as they are, and the assignment can still be renewed (where you may change it and the namespace is still opted in), which returns it to `Reserved` (the `Expired` condition turns false with reason `Renewed`, `status.deleteAfter` is cleared) with the claim untouched.
+- **At the deletion date** the controller deletes the assignment (event `DeletedAfterExpiry`). It then stops the pods that use the claim: every pod the claim lists as a consumer (`status.reservedFor`, the pods that hold the device) is deleted once, with its own `terminationGracePeriodSeconds` (never forced), and gets a Normal event `PodStopped`; the assignment gets one `PodStopped` event per pod, naming it. The claim is marked for deletion first, so no new pod can start with it; it stays allocated until the stopped pods are gone. While the pods terminate the assignment is `Releasing` with reason `StoppingPods`. Once no pod uses the claim, the controller removes its reservation, the claim goes, the driver frees the slice and the assignment disappears.
+- **Pods made by a controller** (a Deployment's ReplicaSet, a Job, a StatefulSet) are stopped the same way and their owner is left alone: it makes a replacement pod, which stays `Pending` because the claim is being deleted and then gone. The `PodStopped` event names the owner. Scale the workload down, or point it at a new assignment's claim.
+- Pods that do not use the claim, and pods that only reference it but never started with it, are not touched.
 
-As designed (milestone 2, not yet implemented): three days after expiry the controller stops the pods that use the claim, then deletes the assignment and its claim, and renewal is possible until then (the grace of three days, meant to be a setting). Do not rely on an expired assignment lasting; renew it or release it.
+Do not rely on an expired assignment lasting; renew it or release it before its deletion date.
 
-If the namespace is opted out while you hold assignments, they keep running until they expire and cannot be renewed (condition `NamespaceEnabled` false, reason `NamespaceDisabled`); you can still release them.
+If the namespace is opted out while you hold assignments, they keep running until they expire and cannot be renewed (condition `NamespaceEnabled` false, reason `NamespaceDisabled`); you can still release them. They are deleted at their deletion date like any other, and their pods stopped.
 
 ## Use `oc` instead of the portal
 
@@ -163,7 +166,8 @@ Look at the reason first: `oc get gpua <name> -o jsonpath='{.status.conditions}'
 | `MarkingTooLarge` | The cards reserved for whole-card use are too many to exclude in one claim, so no claim is created. An administrator must shorten the list. |
 | `DeviceClassNotFound` | The pool's DeviceClass does not exist. An administrator must fix the pool. |
 | `NameConflict` | An object with the claim or allocation pod name exists and is not controlled by the assignment (for example a claim you made earlier). Rename the assignment or remove the other object. |
-| `ClaimInUse` | The assignment is deleted but pods still use its claim. Stop those pods. |
+| `ClaimInUse` | The assignment is deleted but pods still use its claim. Stop those pods. Once the assignment's expiry plus the grace has passed (its deletion date), the controller stops them itself. |
+| `StoppingPods` | The assignment's deletion date has passed and the controller is stopping the pods that use its claim (each within its own termination grace period). The message lists them. Nothing to do; the release finishes once they are gone. |
 | `ReservationMoving` | The controller is moving a reservation that no pod uses to a fuller card, to free whole cards. The claim is deleted and made again under the same name; the phase stays `Reserved`. Do not start pods that use it meanwhile. |
 | `ReservationMoved` | The last move ended with the reservation on the new card. Nothing to do. |
 | `MoveAbandoned` | The move was given up before the claim was released, for example because a pod started to use it. The reservation is untouched. |

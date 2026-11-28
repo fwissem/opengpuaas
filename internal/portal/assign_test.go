@@ -645,6 +645,8 @@ func TestNamespacesPage(t *testing.T) {
 	s.kube.put(reservedAssignment("team-b", "soon", now.Add(-time.Hour), now.Add(30*time.Minute)))
 	old := reservedAssignment("team-b", "old", now.Add(-48*time.Hour), now.Add(-time.Hour))
 	old.Status.Phase = v1alpha1.PhaseExpired
+	deleteAfter := metav1.NewTime(now.Add(71 * time.Hour))
+	old.Status.DeleteAfter = &deleteAfter
 	s.kube.put(old)
 	s.kube.put(reservedAssignment("team-c", "theirs", now.Add(-time.Hour), now.Add(5*time.Hour)))
 	s.kube.put(reservedAssignment("team-a", "hidden-one", now.Add(-time.Hour), now.Add(5*time.Hour)))
@@ -666,7 +668,9 @@ func TestNamespacesPage(t *testing.T) {
 		`id="team-b/long"`, "card-0-part-1", "GPU-0", "Reserved", "<dt>Pods using it</dt><dd>2</dd>",
 		"long-gpu", "resourceClaimName: long-gpu", "<pre class=\"snippet\">",
 		`<span class="label label-orange">expiring</span>`, `<span class="label label-red">expired</span>`,
-		"keeps running for now",
+		"Unless it is renewed, it will be deleted on " + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") +
+			": the controller then stops the pods that still use its claim",
+		"<dt>Will be deleted on</dt><dd>" + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + "</dd>",
 		`href="/namespaces/team-b/assignments/long/release?uid=` + string(s.kube.get("team-b", "long").UID) + `"`,
 		`action="/namespaces/team-b/assignments/long/renew"`, `name="generation" value="1"`,
 		`action="/namespaces/team-b/assignments/idle/release"`, `name="uid" value="` + string(s.kube.get("team-b", "idle").UID) + `"`,

@@ -189,6 +189,15 @@ spec:
                   type: string
                 type: array
                 x-kubernetes-list-type: set
+              deleteAfter:
+                description: |-
+                  DeleteAfter is when the controller deletes an expired assignment:
+                  expiresAt plus the controller's --expiry-grace. It is set while the
+                  assignment is expired and cleared when a renewal moves the expiry
+                  into the future. From then on the controller stops the pods that
+                  still use the claim, releases the claim and deletes the assignment.
+                format: date-time
+                type: string
               device:
                 description: Device is the name of the allocated device. It is informational.
                 type: string

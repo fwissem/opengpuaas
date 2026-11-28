@@ -19,7 +19,7 @@
       resources:
         claims:
           - name: gpu</pre></li>
-    <li><strong>Renew or release.</strong> On <a href="/namespaces">My namespaces</a>, renew before the duration ends or release the slice when you are done. An expired assignment keeps running for now but should be renewed or released.</li>
+    <li><strong>Renew or release.</strong> On <a href="/namespaces">My namespaces</a>, renew before the duration ends or release the slice when you are done. An expired assignment keeps running until its deletion date, shown on the page (three days after the expiry unless the administrator set another grace); on that date the controller stops the pods that still use its claim and deletes the assignment, unless you renew it first.</li>
     <li><strong>Who to ask.</strong> For a namespace or a quota, ask your portal or cluster administrator.</li>
   </ol>
   {{with .Help}}{{if .DocsURL}}<p><a href="{{.DocsURL}}">Full user guide</a></p>

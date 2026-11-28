@@ -4,7 +4,7 @@
 <div class="page-header">
   <h1>{{.Verb}} {{.Namespace}}/{{.Name}}?</h1>
 </div>
-<div class="alert alert-warning" role="alert">Pods use this GPU{{if .Device}} (device {{.Device}}){{end}}: this takes the GPU away from them.</div>
+<div class="alert alert-warning" role="alert">Pods use this GPU{{if .Device}} (device {{.Device}}){{end}}: once it is deleted, nobody can renew it, and the GPU goes back to the pool when these pods stop. The controller does not stop them for a release; it stops them only when an expired assignment reaches its deletion date.</div>
 <section class="card">
   <h2>Pods using it</h2>
   <ul>{{range .Consumers}}<li><code>{{.}}</code></li>{{end}}</ul>
