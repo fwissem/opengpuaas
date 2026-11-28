@@ -809,6 +809,21 @@ func TestAdmittedAssignmentSurvivesOptOut(t *testing.T) {
 	}
 	waitForEvent(t, reserved, corev1.EventTypeWarning, eventNsDisabled)
 
+	// An opted-out namespace's assignment cannot be renewed: a longer
+	// duration (admission would refuse it; the suite binds the policy to
+	// other namespaces) leaves the expiry where it was.
+	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUAssignment) {
+		g.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour}
+	}); err != nil {
+		t.Fatalf("edit duration: %v", err)
+	}
+	got = waitForAssignment(t, ga, "duration edit observed", func(g *v1alpha1.GPUAssignment) bool {
+		return g.Generation > reserved.Generation && g.Status.ObservedGeneration == g.Generation
+	})
+	if !got.Status.ExpiresAt.Equal(reserved.Status.ExpiresAt) {
+		t.Errorf("expiresAt = %s after a renewal in an opted-out namespace, want %s", got.Status.ExpiresAt, reserved.Status.ExpiresAt)
+	}
+
 	// A consumer appearing proves reconciles keep running after the label went.
 	ctx := testCtx(t)
 	uid := types.UID("user-pod-" + randomSuffix(t))
@@ -838,6 +853,11 @@ func TestAdmittedAssignmentSurvivesOptOut(t *testing.T) {
 	if got.Status.Phase != v1alpha1.PhaseReserved {
 		t.Errorf("after re-enabling: %s, want Reserved", describe(got))
 	}
+	// Once enabled again, the renewal applies.
+	renewed := reserved.CreationTimestamp.Add(2 * time.Hour)
+	waitForAssignment(t, ga, "renewal applied after re-enabling", func(g *v1alpha1.GPUAssignment) bool {
+		return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(renewed)
+	})
 	waitForEvent(t, reserved, corev1.EventTypeNormal, eventNsEnabled)
 	if n := countEvents(t, reserved, corev1.EventTypeWarning, eventNsDisabled); n != 1 {
 		t.Errorf("%d NamespaceDisabled events, want exactly one", n)
@@ -878,9 +898,43 @@ func waitForEvent(t *testing.T, ga *v1alpha1.GPUAssignment, eventType, reason st
 	})
 }
 
-// TestAdmittedAssignmentIgnoresDurationEdit checks that a duration edited
-// above the maximum after admission neither rejects nor extends it.
-func TestAdmittedAssignmentIgnoresDurationEdit(t *testing.T) {
+// TestAssignmentRenewAndShorten checks that a change of spec.duration
+// before expiry moves expiresAt to creation + the new duration, later
+// (Renewed) or earlier (Shortened), and leaves the reservation alone.
+func TestAssignmentRenewAndShorten(t *testing.T) {
+	ns := newNamespace(t, true)
+	ga := createAssignment(t, ns, "renew", time.Hour)
+	before := reserve(t, ga)
+	created := before.CreationTimestamp.Time
+
+	for _, step := range []struct {
+		d      time.Duration
+		reason string
+	}{{3 * time.Hour, v1alpha1.ReasonRenewed}, {30 * time.Minute, v1alpha1.ReasonShortened}} {
+		if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUAssignment) {
+			g.Spec.Duration = metav1.Duration{Duration: step.d}
+		}); err != nil {
+			t.Fatalf("set duration %s: %v", step.d, err)
+		}
+		want := created.Add(step.d)
+		got := waitForAssignment(t, ga, fmt.Sprintf("expiresAt at creation + %s", step.d), func(g *v1alpha1.GPUAssignment) bool {
+			return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(want)
+		})
+		waitForEvent(t, ga, corev1.EventTypeNormal, step.reason)
+		if got.Status.Phase != v1alpha1.PhaseReserved || got.Status.Device != before.Status.Device {
+			t.Errorf("after %s: %s, want Reserved on device %s", step.reason, describe(got), before.Status.Device)
+		}
+	}
+	// An unchanged spec moves nothing: one event per change.
+	if n := countEvents(t, ga, corev1.EventTypeNormal, v1alpha1.ReasonRenewed); n != 1 {
+		t.Errorf("Renewed events = %d, want 1", n)
+	}
+}
+
+// TestAssignmentRenewBound checks that a duration edited above the maximum
+// after admission neither rejects the assignment nor extends it beyond
+// creation + --max-duration.
+func TestAssignmentRenewBound(t *testing.T) {
 	ns := newNamespace(t, true)
 	ga := createAssignment(t, ns, "edit-duration", time.Hour)
 	before := reserve(t, ga)
@@ -890,15 +944,69 @@ func TestAdmittedAssignmentIgnoresDurationEdit(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("edit duration: %v", err)
 	}
-	got := waitForAssignment(t, ga, "edit observed", func(g *v1alpha1.GPUAssignment) bool {
-		return g.Generation > before.Generation && g.Status.ObservedGeneration == g.Generation
+	want := before.CreationTimestamp.Add(testMaxDuration)
+	got := waitForAssignment(t, ga, "expiresAt at the bound", func(g *v1alpha1.GPUAssignment) bool {
+		return g.Status.ObservedGeneration == g.Generation && g.Generation > before.Generation &&
+			g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(want)
 	})
 	if got.Status.Phase != v1alpha1.PhaseReserved {
 		t.Errorf("after the edit: %s, want Reserved", describe(got))
 	}
-	if !got.Status.ExpiresAt.Equal(before.Status.ExpiresAt) {
-		t.Errorf("expiresAt = %s, want it unchanged at %s", got.Status.ExpiresAt, before.Status.ExpiresAt)
+}
+
+// TestExpiredAssignmentRenewed checks that renewing an expired assignment
+// clears the flag: the Expired condition turns False (Renewed), the phase is
+// Reserved again and the claim is untouched.
+func TestExpiredAssignmentRenewed(t *testing.T) {
+	ns := newNamespace(t, true)
+	ga := createAssignment(t, ns, "revive", 2*time.Second)
+	pod := waitForPod(t, ga)
+	allocate(t, ga, pod)
+	expired := waitForAssignment(t, ga, "phase Expired", func(g *v1alpha1.GPUAssignment) bool {
+		return g.Status.Phase == v1alpha1.PhaseExpired &&
+			hasCondition(g, v1alpha1.ConditionExpired, metav1.ConditionTrue, v1alpha1.ReasonDurationElapsed)
+	})
+	claimBefore, err := getClaim(testCtx(t), ga)
+	if err != nil {
+		t.Fatalf("get claim: %v", err)
 	}
+
+	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUAssignment) {
+		g.Spec.Duration = metav1.Duration{Duration: time.Hour}
+	}); err != nil {
+		t.Fatalf("renew: %v", err)
+	}
+	want := expired.CreationTimestamp.Add(time.Hour)
+	got := waitForAssignment(t, ga, "renewed to Reserved", func(g *v1alpha1.GPUAssignment) bool {
+		return g.Status.Phase == v1alpha1.PhaseReserved &&
+			hasCondition(g, v1alpha1.ConditionExpired, metav1.ConditionFalse, v1alpha1.ReasonRenewed) &&
+			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved) &&
+			g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(want)
+	})
+	waitForEvent(t, ga, corev1.EventTypeNormal, v1alpha1.ReasonRenewed)
+	if got.Status.Device != expired.Status.Device {
+		t.Errorf("device %q, want %q", got.Status.Device, expired.Status.Device)
+	}
+	claim, err := getClaim(testCtx(t), ga)
+	if err != nil {
+		t.Fatalf("get claim: %v", err)
+	}
+	if claim.UID != claimBefore.UID || !claim.DeletionTimestamp.IsZero() || claim.Status.Allocation == nil || ourEntry(claim, ga) == nil {
+		t.Errorf("claim after renewal: uid %s (was %s) deletion=%v allocation=%v reservedFor=%v",
+			claim.UID, claimBefore.UID, claim.DeletionTimestamp, claim.Status.Allocation != nil, claim.Status.ReservedFor)
+	}
+
+	// Shortened to an expiry already past: expired again at once.
+	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUAssignment) {
+		g.Spec.Duration = metav1.Duration{Duration: time.Second}
+	}); err != nil {
+		t.Fatalf("shorten: %v", err)
+	}
+	waitForAssignment(t, ga, "expired again", func(g *v1alpha1.GPUAssignment) bool {
+		return g.Status.Phase == v1alpha1.PhaseExpired &&
+			hasCondition(g, v1alpha1.ConditionExpired, metav1.ConditionTrue, v1alpha1.ReasonDurationElapsed)
+	})
+	waitForEvent(t, ga, corev1.EventTypeNormal, v1alpha1.ReasonShortened)
 }
 
 // admitLater creates an assignment in a namespace that is not opted in yet,

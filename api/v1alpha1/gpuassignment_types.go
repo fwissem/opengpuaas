@@ -144,6 +144,13 @@ const (
 	// was released, for example because a pod started to use it; the
 	// reservation is untouched.
 	ReasonMoveAbandoned = "MoveAbandoned"
+	// ReasonRenewed is the reason of the Normal event recorded when a change
+	// of spec.duration moves the expiry later, and of the Expired condition
+	// turned False when an expired assignment is renewed.
+	ReasonRenewed = "Renewed"
+	// ReasonShortened is the reason of the Normal event recorded when a
+	// change of spec.duration moves the expiry earlier.
+	ReasonShortened = "Shortened"
 	// ReasonMoveFailed means the claim was released for a move but the new
 	// claim could not be reserved; the assignment follows the normal path
 	// (its Reserved condition says why it waits).

@@ -599,11 +599,7 @@ func (r *GPUAssignmentReconciler) reconcileActive(ctx context.Context, ga *v1alp
 	st := &ga.Status
 	now := time.Now()
 	st.ClaimName = ClaimName(ga.Name)
-	if st.ExpiresAt == nil {
-		// Set once. Renewal (milestone 2) will move it.
-		at := metav1.NewTime(ExpiresAt(ga.CreationTimestamp.Time, ga.Spec.Duration.Duration, r.cfg.MaxDuration))
-		st.ExpiresAt = &at
-	}
+	r.applyDuration(ga)
 	expired := !now.Before(st.ExpiresAt.Time)
 	timer := newRequeue()
 	if !expired {
@@ -1354,10 +1350,52 @@ func (r *GPUAssignmentReconciler) reserve(ctx context.Context, ga *v1alpha1.GPUA
 	return nil
 }
 
+// applyDuration sets status.expiresAt from the creation time and
+// spec.duration, bounded by --max-duration, on every reconcile: a change of
+// spec.duration renews (later expiry) or shortens (earlier expiry) the
+// assignment, with a Normal event Renewed or Shortened. The time is kept to
+// the second, the precision the API stores, so an unchanged spec never moves
+// it. A renewal of an assignment whose namespace was opted out is not
+// applied (admission refuses the edit first; this is the controller's own
+// guard): it keeps running to the expiry it had. Shortening always applies.
+func (r *GPUAssignmentReconciler) applyDuration(ga *v1alpha1.GPUAssignment) {
+	st := &ga.Status
+	want := metav1.NewTime(ExpiresAt(ga.CreationTimestamp.Time, ga.Spec.Duration.Duration, r.cfg.MaxDuration).Truncate(time.Second))
+	if st.ExpiresAt == nil {
+		st.ExpiresAt = &want
+		return
+	}
+	prev := st.ExpiresAt.Time
+	if want.Time.Equal(prev.Truncate(time.Second)) {
+		return
+	}
+	later := want.After(prev)
+	if later && meta.IsStatusConditionFalse(st.Conditions, v1alpha1.ConditionNamespaceEnabled) {
+		return
+	}
+	st.ExpiresAt = &want
+	reason, verb := v1alpha1.ReasonShortened, "shortened"
+	if later {
+		reason, verb = v1alpha1.ReasonRenewed, "renewed"
+	}
+	r.recorder.Eventf(ga, corev1.EventTypeNormal, reason, "the assignment was %s: duration %s, it now expires at %s instead of %s",
+		verb, ga.Spec.Duration.Duration, want.UTC().Format(time.RFC3339), prev.UTC().Format(time.RFC3339))
+}
+
 // applyExpiry flags an assignment whose duration has elapsed. Nothing is
-// deleted at expiry in this release.
+// deleted at expiry in this release. An expired assignment renewed to an
+// expiry in the future loses the flag: its Expired condition turns False
+// (reason Renewed) and its phase is the one the reconcile computed from the
+// claim (Reserved while the claim is still reserved for it).
 func (r *GPUAssignmentReconciler) applyExpiry(ga *v1alpha1.GPUAssignment, expired bool) {
-	if !expired || ga.Status.Phase == v1alpha1.PhaseFailed {
+	if ga.Status.Phase == v1alpha1.PhaseFailed {
+		return
+	}
+	if !expired {
+		if meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionExpired) {
+			setCondition(ga, v1alpha1.ConditionExpired, metav1.ConditionFalse, v1alpha1.ReasonRenewed,
+				fmt.Sprintf("the assignment was renewed, it now expires at %s", ga.Status.ExpiresAt.UTC().Format(time.RFC3339)))
+		}
 		return
 	}
 	ga.Status.Phase = v1alpha1.PhaseExpired
