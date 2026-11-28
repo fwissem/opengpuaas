@@ -48,10 +48,12 @@ type pageData struct {
 	// WritesDisabled, set by renderStatus, is the banner shown while the
 	// public URL is not configured.
 	WritesDisabled string
-	// SignOutLink, set by renderStatus while writes are disabled, makes the
-	// header's Sign out a link to GET /sign-out: POST /sign-out, a write,
-	// would be refused.
+	// SignOutLink, set by renderStatus while writes are disabled (POST
+	// /sign-out, a write, would be refused) or when the page has no CSRF
+	// token, makes the header's Sign out a link to GET /sign-out.
 	SignOutLink bool
+	// SignOut is the data of the sign-out pages.
+	SignOut *signOutPage
 }
 
 // parsePages parses the page templates, each with the base layout. The
@@ -60,7 +62,7 @@ type pageData struct {
 // are shown as text.
 func parsePages(files fs.FS) (map[string]*template.Template, error) {
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"inventory", "namespaces", "assign", "message", "confirm", "admin", "admin_quotas", "admin_fragmentation", "admin_pools", "relogin"} {
+	for _, name := range []string{"inventory", "namespaces", "assign", "message", "confirm", "admin", "admin_quotas", "admin_fragmentation", "admin_pools", "relogin", "signout"} {
 		t, err := template.ParseFS(files, "base.html", name+".html")
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %w", name, err)
@@ -98,6 +100,11 @@ func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, code int, 
 				}
 				data.CSRF = tok
 			}
+		}
+		// No token (no identity in the request): an empty form would only be
+		// refused; the link leads to a page that has one.
+		if data.CSRF == "" {
+			data.SignOutLink = true
 		}
 	}
 	var buf bytes.Buffer

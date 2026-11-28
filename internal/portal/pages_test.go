@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -213,9 +214,19 @@ func TestTemplatesParseOnce(t *testing.T) {
 	}
 }
 
+// eventAttr is an on...= attribute in a tag, the other way to run a script.
+var eventAttr = regexp.MustCompile(`(?i)<[^>]*\son[a-z]+\s*=`)
+
 func TestEmbeddedFilesOnly(t *testing.T) {
-	// Nothing in the templates or the static files reaches outside, and no
-	// template loads a script.
+	for _, s := range []string{`<a href="/" onclick="x()">`, `<body
+ onload = "x()">`, `<img src=x ONerror=y>`} {
+		if !eventAttr.MatchString(s) {
+			t.Fatalf("the check misses %q", s)
+		}
+	}
+	// Nothing in the templates or the static files reaches outside, and none
+	// holds a script or an event handler attribute (the policy, script-src
+	// 'none', would refuse them anyway).
 	for name, fsys := range map[string]fs.FS{"templates": ui.Templates(), "static": ui.Static()} {
 		err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
@@ -229,6 +240,9 @@ func TestEmbeddedFilesOnly(t *testing.T) {
 				if strings.Contains(string(data), bad) {
 					t.Errorf("%s/%s contains %q", name, p, bad)
 				}
+			}
+			if m := eventAttr.FindString(string(data)); m != "" {
+				t.Errorf("%s/%s holds an event handler attribute %q", name, p, m)
 			}
 			return nil
 		})

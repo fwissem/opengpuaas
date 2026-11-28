@@ -180,7 +180,7 @@ func NewAuthenticator(reviewer TokenReviewer, opts AuthenticatorOptions) *Authen
 	return &Authenticator{reviewer: reviewer, opts: opts,
 		cache:   NewCache[Identity](opts.CacheTTL, DefaultCacheSize, opts.Now),
 		refused: NewCache[struct{}](RefusedTokenTTL, DefaultCacheSize, opts.Now),
-		revoked: newRevokedSet(MaxRevokedTokens, opts.Now),
+		revoked: newRevokedSet(MaxRevokedTokens, MaxRevokedPerUser, opts.Now),
 		expiry:  NewCache[time.Time](MaxIdentityCacheTTL, DefaultCacheSize, opts.Now)}
 }
 

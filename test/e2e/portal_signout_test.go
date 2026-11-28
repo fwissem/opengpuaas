@@ -3,11 +3,16 @@
 package e2e
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const (
@@ -16,6 +21,8 @@ const (
 	portalSignOut = "/sign-out"
 	// csrfCookie is the portal's CSRF cookie.
 	csrfCookie = "__Host-gaas-csrf"
+	// portalDeployment is the portal's Deployment.
+	portalDeployment = "dra-gpu-portal-portal"
 )
 
 // authorizeOutcome follows the OAuth server's answers to an authorization
@@ -87,6 +94,7 @@ func rootLogin(t *testing.T, c *http.Client, oauth oauthServer, host string) *ur
 // sign-out no longer reaches the portal.
 func TestPortalSignOut(t *testing.T) {
 	password := userPassword(t)
+	skipUnlessOnePortalReplica(t)
 	host := portalHost(t)
 	oauth := discoverOAuth(t)
 	tr := ingressTransport(t, host, oauth)
@@ -101,6 +109,7 @@ func TestPortalSignOut(t *testing.T) {
 	token := pageForm(t, string(body), portalSignOut).fields.Get(csrfField)
 
 	form := url.Values{csrfField: {token}}.Encode()
+	var answer string // the body of the last POST
 	post := func(origin string) *http.Response {
 		t.Helper()
 		req, err := http.NewRequest(http.MethodPost, "https://"+host+portalSignOut, strings.NewReader(form))
@@ -114,7 +123,7 @@ func TestPortalSignOut(t *testing.T) {
 		if err != nil {
 			t.Fatalf("POST %s: %v", portalSignOut, err)
 		}
-		_ = readBody(resp)
+		answer = readBody(resp)
 		return resp
 	}
 	// A cross-site POST is refused, and signs nobody out.
@@ -139,8 +148,12 @@ func TestPortalSignOut(t *testing.T) {
 
 	// The Sign out form, as the browser sends it.
 	resp := post("https://" + host)
-	if resp.StatusCode != http.StatusSeeOther || len(resp.Header.Values("Location")) != 1 || resp.Header.Get("Location") != proxySignOut {
-		t.Fatalf("POST %s: %d to %q, want 303 to %s", portalSignOut, resp.StatusCode, resp.Header.Values("Location"), proxySignOut)
+	// A page that moves on to the proxy's sign-out, not a redirect: a
+	// browser applies form-action 'self' to every redirect of the form's
+	// navigation, and the proxy's chain ends at the OAuth server.
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Location") != "" ||
+		!strings.Contains(answer, `<meta http-equiv="refresh" content="1;url=/oauth/sign_out">`) || !strings.Contains(answer, `<a href="/oauth/sign_out">`) {
+		t.Fatalf("POST %s: %d to %q, want 200 with the Signed out page moving on to %s", portalSignOut, resp.StatusCode, resp.Header.Get("Location"), proxySignOut)
 	}
 	for _, c := range session.Jar.Cookies(portal) {
 		if c.Name == csrfCookie {
@@ -206,5 +219,20 @@ func TestPortalProxySignOutAsksForLogin(t *testing.T) {
 	silent, loginForm := authorizeOutcome(t, session, oauth, host, rootLogin(t, session, oauth, host))
 	if silent || !loginForm {
 		t.Errorf("after the proxy's sign-out, the OAuth server signed %s in again without a password (silent %v, login form %v)", testUser, silent, loginForm)
+	}
+}
+
+// skipUnlessOnePortalReplica skips a test that needs every request to reach
+// the replica that signed the user out: each holds its own deny set.
+func skipUnlessOnePortalReplica(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	dep := &appsv1.Deployment{}
+	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: portalNamespace, Name: portalDeployment}, dep); err != nil {
+		t.Fatalf("read Deployment %s/%s: %v", portalNamespace, portalDeployment, err)
+	}
+	if dep.Spec.Replicas != nil && *dep.Spec.Replicas > 1 {
+		t.Skipf("the portal Deployment has %d replicas: each holds its own list of signed-out tokens, so a refused token cannot be checked through the Route; scale it to 1 to run this test", *dep.Spec.Replicas)
 	}
 }

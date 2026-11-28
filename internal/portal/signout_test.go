@@ -187,8 +187,21 @@ func TestSignOut(t *testing.T) {
 	cookie := csrfCookie(page)
 	tok := signOutToken(t, "inventory", page.Body.String())
 	rec := signOut(s, "alice", cookie, tok, routeSignOut+"?rd=https://evil.example.com/&then=//evil.example.com", "Referer", testPublicURL+"/inventory?rd=https://evil.example.com/")
-	if rec.Code != http.StatusSeeOther || len(rec.Header().Values("Location")) != 1 || rec.Header().Get("Location") != signOutPath {
-		t.Fatalf("POST /sign-out: %d to %q, want 303 to %s", rec.Code, rec.Header().Values("Location"), signOutPath)
+	// A page, not a redirect: the form's navigation must not be redirected
+	// out of the origin (form-action 'self' applies to every redirect).
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || rec.Header().Get("Location") != "" {
+		t.Fatalf("POST /sign-out: %d to %q, want 200 with the Signed out page", rec.Code, rec.Header().Values("Location"))
+	}
+	for _, want := range []string{"<h1>Signed out</h1>", `<meta http-equiv="refresh" content="1;url=/oauth/sign_out">`, `<a href="/oauth/sign_out">Continue</a>`, "On a shared computer, close the browser"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the Signed out page lacks %q:\n%s", want, body)
+		}
+	}
+	for _, bad := range []string{"evil", `action="/sign-out"`, `<span class="user-name">alice`} {
+		if strings.Contains(body, bad) {
+			t.Errorf("the Signed out page holds %q", bad)
+		}
 	}
 	checkSecurityHeaders(t, rec.Header())
 	checkSignOutCookies(t, rec)
@@ -269,5 +282,87 @@ func TestSignOutLinkWhileWritesDisabled(t *testing.T) {
 	// GET and HEAD redirect, POST signs out; nothing else.
 	if rec := s.do(http.MethodPut, routeSignOut, "alice"); rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != "GET, HEAD, POST" {
 		t.Errorf("PUT /sign-out: %d, Allow %q", rec.Code, rec.Header().Get("Allow"))
+	}
+}
+
+// TestSignOutPage: GET /sign-out, the header's link of a page without a
+// CSRF token, shows the POST form with the cookie's token, and signs nobody
+// out by itself.
+func TestSignOutPage(t *testing.T) {
+	s := newTestServer(t)
+	rec := s.do(http.MethodGet, routeSignOut+"?rd=https://evil.example.com/", "alice")
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || rec.Header().Get("Location") != "" || !strings.Contains(body, "<h1>Sign out</h1>") {
+		t.Fatalf("GET /sign-out: %d to %q\n%s", rec.Code, rec.Header().Get("Location"), body)
+	}
+	checkSecurityHeaders(t, rec.Header())
+	cookie := csrfCookie(rec)
+	if cookie == nil {
+		t.Fatal("GET /sign-out sets no CSRF cookie")
+	}
+	main := mainContent(body)
+	if !strings.Contains(main, `<form method="post" action="/sign-out"`) || !strings.Contains(main, `name="csrf_token" value="`+cookie.Value+`"`) || strings.Contains(body, "evil") {
+		t.Errorf("GET /sign-out: the page lacks the POST form with the cookie's token:\n%s", main)
+	}
+	if strings.Contains(body, "http-equiv") {
+		t.Error("GET /sign-out moves on by itself")
+	}
+	if rec := s.do(http.MethodGet, "/api/v1/me", "alice"); rec.Code != http.StatusOK {
+		t.Errorf("GET /sign-out revoked the token: %d", rec.Code)
+	}
+	// Its form signs out.
+	if rec := signOut(s, "alice", cookie, cookie.Value, ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<h1>Signed out</h1>") {
+		t.Errorf("the page's form: %d", rec.Code)
+	}
+	checkRevoked(t, s, "alice")
+}
+
+// TestSignOutOnRefusedWritePage: the message page of a refused write shows
+// the Sign out form with the token of the cookie the request carried; a
+// page rendered without a token links to GET /sign-out instead of showing
+// an empty form.
+func TestSignOutOnRefusedWritePage(t *testing.T) {
+	s := newTestServer(t)
+	idle := idleAssignment(s, "team-b", "gpu-x")
+	form := releaseForm(idle)
+	form.Set("uid", "00000000-0000-4000-8000-999999999999")
+	cookie, tok := csrfFor(t, s, tokenAlice)
+	form.Set(auth.CSRFFieldName, tok)
+	r := httptest.NewRequest(http.MethodPost, "/namespaces/team-b/assignments/gpu-x/release", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set(auth.DefaultTokenHeader, tokenAlice)
+	r.Header.Set("Origin", testPublicURL)
+	r.AddCookie(cookie)
+	rec := serve(s, r)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("a release of another version: %d", rec.Code)
+	}
+	if got := signOutToken(t, "refused release", rec.Body.String()); got != cookie.Value {
+		t.Error("the refused write's page carries another token than the request's cookie")
+	}
+
+	// A page without a token (no identity in the request's context).
+	page := httptest.NewRecorder()
+	s.srv.renderStatus(page, httptest.NewRequest(http.MethodPost, "/x", nil), http.StatusConflict, "message", pageData{User: "alice", Message: &messagePage{Title: "t", Text: "x", Back: routeInventory}})
+	header, _, _ := strings.Cut(page.Body.String(), "</header>")
+	if !strings.Contains(header, `<a href="/sign-out" class="sign-out">Sign out</a>`) || strings.Contains(header, `<form`) {
+		t.Errorf("a page without a token:\n%s", header)
+	}
+}
+
+// TestSignOutUnavailableIsLogged: a sign-out that fails with 503 (the token
+// review failed) says so in the log, and signs nobody out.
+func TestSignOutUnavailableIsLogged(t *testing.T) {
+	s := newTestServer(t)
+	page := s.do(http.MethodGet, "/inventory", "alice")
+	cookie, tok := csrfCookie(page), signOutToken(t, "inventory", page.Body.String())
+	s.tokens.mu.Lock()
+	s.tokens.err = errTest
+	s.tokens.mu.Unlock()
+	if rec := signOut(s, "alice", cookie, tok, ""); rec.Code != http.StatusServiceUnavailable || len(rec.Result().Cookies()) != 0 {
+		t.Fatalf("POST /sign-out with the API down: %d, cookies %v", rec.Code, rec.Result().Cookies())
+	}
+	if n := strings.Count(s.logs.String(), `"msg":"sign-out failed with 503: the user stays signed in"`); n != 1 {
+		t.Errorf("the failed sign-out logged %d times, want once:\n%s", n, s.logs.String())
 	}
 }

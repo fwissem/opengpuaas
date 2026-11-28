@@ -87,6 +87,17 @@ func (s *Server) mutatingAdmin(h MutatingFunc) http.Handler {
 
 func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s := m.s
+	var id auth.Identity
+	if r.URL.Path == routeSignOut {
+		// A sign-out that cannot be done leaves the user signed in: say so.
+		rec := &statusRecorder{ResponseWriter: w}
+		w = rec
+		defer func() {
+			if rec.code == http.StatusServiceUnavailable {
+				s.log.Warn("sign-out failed with 503: the user stays signed in", "user", id.User)
+			}
+		}()
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, MaxWriteBodyBytes)
 	authenticate := func() (auth.Identity, bool) {
 		id, err := s.authn.AuthenticateFresh(r)
@@ -100,7 +111,6 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return id, true
 	}
-	var id auth.Identity
 	if m.admin {
 		var ok bool
 		if id, ok = authenticate(); !ok {

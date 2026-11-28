@@ -124,7 +124,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeAssign:         s.handleAssignPage,
 		routeAPIAssignments: s.handleAssignmentsAPI,
 		routeRelease:        s.handleReleaseConfirm,
-		routeSignOut:        s.handleSignOutLink,
+		routeSignOut:        s.handleSignOutPage,
 		// The Admin view: route checks IsAdminFresh first (404 otherwise).
 		routeAdmin:              s.handleAdminPage,
 		routeAdminDelete:        s.handleAdminDeleteConfirm,
@@ -383,7 +383,7 @@ func plain(w http.ResponseWriter, code int, msg string) {
 }
 
 // pageCSP is the Content-Security-Policy of every response.
-const pageCSP = "default-src 'self'; frame-ancestors 'none'; form-action 'self'"
+const pageCSP = "default-src 'self'; script-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 
 // securityHeaders sets the security headers on every response.
 func securityHeaders(next http.Handler) http.Handler {
