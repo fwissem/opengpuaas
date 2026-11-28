@@ -195,3 +195,19 @@ func TestPublicURLFlagAndEnv(t *testing.T) {
 		t.Error("http public URL accepted")
 	}
 }
+
+func TestDocsURLFlag(t *testing.T) {
+	if got := parse(t).DocsURL; got != "" {
+		t.Errorf("default docs URL = %q", got)
+	}
+	cfg := parse(t, "--docs-url", "https://docs.example.com/guide")
+	if err := cfg.Validate(); err != nil || cfg.DocsURL != "https://docs.example.com/guide" {
+		t.Errorf("https docs URL: %q, %v", cfg.DocsURL, err)
+	}
+	for _, bad := range []string{"http://docs.example.com", "https://user:pw@docs.example.com"} {
+		cfg := parse(t, "--docs-url", bad)
+		if cfg.Validate() == nil {
+			t.Errorf("--docs-url %q accepted", bad)
+		}
+	}
+}

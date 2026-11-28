@@ -659,6 +659,16 @@ func TestPortalUserThroughRoute(t *testing.T) {
 		})
 	})
 
+	t.Run("help", func(t *testing.T) {
+		code, _, body, err := portalDo(session, http.MethodGet, host, "/help", browserPage)
+		if err != nil || code != http.StatusOK {
+			t.Fatalf("GET /help: status %d (%v)", code, err)
+		}
+		if !strings.Contains(string(body), "How to get GPU access") {
+			t.Error("/help lacks its text")
+		}
+	})
+
 	t.Run("inventory", func(t *testing.T) {
 		code, h, body, err := portalDo(session, http.MethodGet, host, "/inventory", nil)
 		if err != nil {

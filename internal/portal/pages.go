@@ -54,6 +54,8 @@ type pageData struct {
 	SignOutLink bool
 	// SignOut is the data of the sign-out pages.
 	SignOut *signOutPage
+	// Help is the data of the Help page.
+	Help *helpPage
 }
 
 // parsePages parses the page templates, each with the base layout. The
@@ -62,7 +64,7 @@ type pageData struct {
 // are shown as text.
 func parsePages(files fs.FS) (map[string]*template.Template, error) {
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"inventory", "namespaces", "assign", "message", "confirm", "admin", "admin_quotas", "admin_fragmentation", "admin_pools", "relogin", "signout"} {
+	for _, name := range []string{"inventory", "namespaces", "assign", "message", "confirm", "admin", "admin_quotas", "admin_fragmentation", "admin_pools", "relogin", "signout", "help"} {
 		t, err := template.ParseFS(files, "base.html", name+".html")
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %w", name, err)

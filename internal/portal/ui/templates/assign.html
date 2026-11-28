@@ -7,7 +7,7 @@
 {{with .Assign}}
 {{if .Error}}<div class="alert alert-danger" role="alert">{{.Error}}</div>{{end}}
 {{if not .Namespaces}}
-<p class="muted">You have no namespace enabled for GPU assignments that you can deploy to.</p>
+{{template "nonamespace"}}
 {{else}}
 <section class="card">
   <h2>Namespace and pool</h2>

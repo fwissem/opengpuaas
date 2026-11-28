@@ -233,4 +233,5 @@ Break-glass: a cluster administrator holding `update` on `gpuassignments/finaliz
 | `--policy-params` | `dra-gpu-portal/dra-gpu-portal-policy-params` | Read for whole-card markings and the namespace default maximum. |
 | `--default-duration` | `24h` | Duration the Assign form proposes (capped at the namespace's maximum). |
 | `--max-duration` | `168h` | Same as the controller; a namespace's shorter limit applies instead. |
+| `--docs-url` | empty | https URL of the full user guide (no user information), linked from the Help page as "Full user guide". Empty: the page says the guide ships with the release. |
 | `--namespace` | the pod's own namespace (read from its ServiceAccount mount) | Where the quota fence check makes its dry run. If it is empty and cannot be read, the Admin view's quota writes stay disabled. The base does not set it. |
