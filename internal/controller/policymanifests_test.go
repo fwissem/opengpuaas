@@ -31,6 +31,7 @@ var policySettings = map[string][]string{
 	"gpuassignment-policy":                nil,
 	"controller-restrictions-pods":        {"controllerServiceAccount", "optInLabel", "allocationPodImage"},
 	"controller-restrictions-claims":      {"controllerServiceAccount", "optInLabel", "pools"},
+	"controller-restrictions-assignments": {"controllerServiceAccount"},
 	"portal-quota-protection":             {"portalServiceAccount"},
 	"portal-namespace-protection":         {"portalServiceAccount", "optInLabel"},
 }
@@ -313,4 +314,36 @@ func portalServiceAccount(t *testing.T, base string) string {
 		t.Errorf("the portal runs as %s, the suite impersonates %s", sa, portalSA)
 	}
 	return sa
+}
+
+// TestControllerClusterRoleHasNoDeleteCollection: the controller deletes
+// assignments, claims and pods one by one, each with preconditions, and
+// controller-restrictions-assignments and controller-restrictions-pods
+// judge each object. Its ClusterRole grants no deletecollection and no
+// wildcard verb, so a stolen token cannot delete a whole namespace's worth
+// in one request.
+func TestControllerClusterRoleHasNoDeleteCollection(t *testing.T) {
+	objs, err := decodeManifests(filepath.Join("..", "..", "deploy", "base", "controller", "clusterrole.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(objs) != 1 {
+		t.Fatalf("clusterrole.yaml has %d objects, want 1", len(objs))
+	}
+	role, ok := objs[0].(*rbacv1.ClusterRole)
+	if !ok {
+		t.Fatalf("clusterrole.yaml holds a %T", objs[0])
+	}
+	deletesAssignments := false
+	for _, r := range role.Rules {
+		if slices.Contains(r.Verbs, "deletecollection") || slices.Contains(r.Verbs, "*") {
+			t.Errorf("ClusterRole %s grants %v on %v: no deletecollection or wildcard verb", role.Name, r.Verbs, r.Resources)
+		}
+		if slices.Contains(r.Resources, "gpuassignments") && slices.Contains(r.Verbs, "delete") {
+			deletesAssignments = true
+		}
+	}
+	if !deletesAssignments {
+		t.Errorf("ClusterRole %s does not grant delete on gpuassignments (deletion after expiry)", role.Name)
+	}
 }

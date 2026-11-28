@@ -44,6 +44,7 @@ var policyNames = []string{
 	"gpuassignment-policy",
 	"controller-restrictions-pods",
 	"controller-restrictions-claims",
+	"controller-restrictions-assignments",
 	"portal-quota-protection",
 	"portal-namespace-protection",
 }

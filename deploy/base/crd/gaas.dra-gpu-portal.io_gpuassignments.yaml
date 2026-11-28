@@ -191,11 +191,14 @@ spec:
                 x-kubernetes-list-type: set
               deleteAfter:
                 description: |-
-                  DeleteAfter is when the controller deletes an expired assignment:
-                  expiresAt plus the controller's --expiry-grace. It is set while the
-                  assignment is expired and cleared when a renewal moves the expiry
-                  into the future. From then on the controller stops the pods that
-                  still use the claim, releases the claim and deletes the assignment.
+                  DeleteAfter is when the controller deletes an expired assignment, or,
+                  for an assignment being deleted while pods still use its claim, when
+                  it stops those pods. For an expired assignment it is the latest of
+                  expiresAt plus the controller's --expiry-grace and its first
+                  publication plus the grace; once published it only moves later. It is
+                  cleared when a renewal moves the expiry into the future. Once it has
+                  passed the controller deletes the assignment, stops the pods that
+                  still use the claim and releases the claim.
                 format: date-time
                 type: string
               device:

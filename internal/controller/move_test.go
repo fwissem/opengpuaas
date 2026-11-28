@@ -249,6 +249,19 @@ func TestMoveIneligible(t *testing.T) {
 			g.DeletionTimestamp = &now
 			return nil
 		}, "being deleted"},
+		{"expired", func(g *v1alpha1.GPUAssignment, _ *resourcev1.ResourceClaim) *resourcev1.ResourceClaim {
+			g.Status.Phase = v1alpha1.PhaseExpired
+			return nil
+		}, "has expired"},
+		{"Expired condition with a Reserved phase", func(g *v1alpha1.GPUAssignment, _ *resourcev1.ResourceClaim) *resourcev1.ResourceClaim {
+			setCondition(g, v1alpha1.ConditionExpired, metav1.ConditionTrue, v1alpha1.ReasonDurationElapsed, "")
+			return nil
+		}, "has expired"},
+		{"a deletion date", func(g *v1alpha1.GPUAssignment, _ *resourcev1.ResourceClaim) *resourcev1.ResourceClaim {
+			at := metav1.NewTime(moveNow.Add(time.Hour))
+			g.Status.DeleteAfter = &at
+			return nil
+		}, "has expired"},
 		{"already moving", func(g *v1alpha1.GPUAssignment, _ *resourcev1.ResourceClaim) *resourcev1.ResourceClaim {
 			setCondition(g, v1alpha1.ConditionMoving, metav1.ConditionTrue, v1alpha1.ReasonReservationMoving, "")
 			return nil

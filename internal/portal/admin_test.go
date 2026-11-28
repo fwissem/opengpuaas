@@ -190,6 +190,13 @@ func TestAdminAssignmentsPage(t *testing.T) {
 	deleteAfter := metav1.NewTime(now.Add(time.Hour))
 	gone.Status.DeleteAfter = &deleteAfter
 	s.kube.put(gone)
+	released := reservedAssignment("team-a", "released", now.Add(-time.Hour), now.Add(5*time.Hour))
+	released.DeletionTimestamp = &metav1.Time{Time: now}
+	released.Finalizers = []string{"gaas.dra-gpu-portal.io/release"}
+	released.Status.Phase = v1alpha1.PhaseReleasing
+	stopAt := metav1.NewTime(now.Add(77 * time.Hour))
+	released.Status.DeleteAfter = &stopAt
+	s.kube.put(released)
 	for i := range 60 {
 		s.kube.events = append(s.kube.events, assignmentEvent("team-a", "first", fmt.Sprintf("Reason%02d", i), "message <i>"+strconv.Itoa(i)+"</i>", now.Add(time.Duration(i)*time.Minute)))
 	}
@@ -207,9 +214,10 @@ func TestAdminAssignmentsPage(t *testing.T) {
 		`&lt;b&gt;bob&lt;/b&gt;`, "card-0-part-1", "GPU-0", "Reserved: claim is reserved &lt;b&gt;x&lt;/b&gt;",
 		`action="/admin/assignments/team-a/first/renew"`, `href="/admin/assignments/team-a/first/delete?uid=`,
 		`action="/admin/assignments/team-b/second/delete"`, `name="csrf_token" value="`,
-		"Reason59", "message &lt;i&gt;59&lt;/i&gt;", "Showing 3 of 3", `class="nav-link nav-current" aria-current="page">Admin</a>`,
+		"Reason59", "message &lt;i&gt;59&lt;/i&gt;", "Showing 4 of 4", `class="nav-link nav-current" aria-current="page">Admin</a>`,
 		`class="subnav-current" aria-current="page">Assignments</a>`,
-		`<th scope="col">Deleted on</th>`, "<td>" + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + "</td>",
+		`<th scope="col">Deleted on / pods stopped on</th>`, "<td>" + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + "</td>",
+		"<td>pods stopped on " + stopAt.UTC().Format("2006-01-02 15:04 UTC") + "</td>",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page lacks %q", want)
@@ -252,7 +260,7 @@ func TestAdminAssignmentsPage(t *testing.T) {
 		t.Errorf("combined filters:\n%s", body)
 	}
 	body = s.do("GET", "/admin?namespace=%3Cscript%3E&phase=Nope", "root").Body.String()
-	if !strings.Contains(body, "The phase filter is not a phase") || !strings.Contains(body, "Showing 3 of 3") || strings.Contains(body, "<script>") {
+	if !strings.Contains(body, "The phase filter is not a phase") || !strings.Contains(body, "Showing 4 of 4") || strings.Contains(body, "<script>") {
 		t.Errorf("bad filters:\n%s", body)
 	}
 

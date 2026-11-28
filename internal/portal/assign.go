@@ -571,6 +571,10 @@ type confirmPage struct {
 	Namespace, Name, UID string
 	Consumers            []string
 	Device               string
+	// StopText is the stored deletion date of an expired assignment, when
+	// the controller would stop the pods after a release; empty when the
+	// release sets it.
+	StopText string
 	// Action is the route the confirmed form posts to, Back the page to
 	// return to, Verb the button's verb.
 	Action, Back, Verb string
@@ -596,6 +600,9 @@ func (s *Server) renderConfirmIn(w http.ResponseWriter, r *http.Request, id auth
 		Namespace: ga.Namespace, Name: ga.Name, UID: string(ga.UID), Consumers: ga.Status.Consumers, Device: ga.Status.Device,
 		Action: f.action, Back: f.back, Verb: f.verb,
 	}}
+	if ga.Status.DeleteAfter != nil {
+		data.Confirm.StopText = ga.Status.DeleteAfter.UTC().Format("2006-01-02 15:04 UTC")
+	}
 	s.render(w, r, "confirm", data)
 }
 
@@ -642,8 +649,9 @@ func (s *Server) handleRelease(w http.ResponseWriter, r *http.Request, id auth.I
 
 // releaseAssignment deletes ga, read after the checks of the write, as the
 // form asks: the object it names (uid), confirmed first when pods use it.
-// The controller then releases the claim once no pod uses it; it stops no
-// pod for a release, only once an expired assignment's deletion date passes.
+// The controller then releases the claim once no pod uses it; pods that
+// still use it at the stop date it stores when the release starts waiting
+// (or at an expired assignment's deletion date) it stops.
 func (s *Server) releaseAssignment(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUAssignment) {
 	uid := r.PostFormValue(fieldUID)
 	if !uidPattern.MatchString(uid) {

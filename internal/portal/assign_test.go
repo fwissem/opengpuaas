@@ -655,6 +655,15 @@ func TestNamespacesPage(t *testing.T) {
 	idle.Status.Conditions = append(idle.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionNamespaceEnabled, Status: "False",
 		Reason: v1alpha1.ReasonNamespaceDisabled, Message: "namespace team-b is no longer enabled; renewal pending: namespace disabled"})
 	s.kube.put(idle)
+	// Released before its expiry while a pod still uses its claim: the
+	// controller stored when it stops the pod.
+	released := reservedAssignment("team-b", "released", now.Add(-time.Hour), now.Add(5*time.Hour))
+	released.DeletionTimestamp = &metav1.Time{Time: now}
+	released.Finalizers = []string{"gaas.dra-gpu-portal.io/release"}
+	released.Status.Phase = v1alpha1.PhaseReleasing
+	stopAt := metav1.NewTime(now.Add(77 * time.Hour))
+	released.Status.DeleteAfter = &stopAt
+	s.kube.put(released)
 
 	rec := s.do("GET", "/namespaces", "alice")
 	if rec.Code != 200 {
@@ -671,6 +680,8 @@ func TestNamespacesPage(t *testing.T) {
 		"Unless it is renewed, it will be deleted on " + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") +
 			": the controller then stops the pods that still use its claim",
 		"<dt>Will be deleted on</dt><dd>" + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + "</dd>",
+		"Unless they stop first, the controller stops them on " + stopAt.UTC().Format("2006-01-02 15:04 UTC"),
+		"<dt>Pods stopped on</dt><dd>" + stopAt.UTC().Format("2006-01-02 15:04 UTC") + "</dd>",
 		`href="/namespaces/team-b/assignments/long/release?uid=` + string(s.kube.get("team-b", "long").UID) + `"`,
 		`action="/namespaces/team-b/assignments/long/renew"`, `name="generation" value="1"`,
 		`action="/namespaces/team-b/assignments/idle/release"`, `name="uid" value="` + string(s.kube.get("team-b", "idle").UID) + `"`,
@@ -872,6 +883,21 @@ func TestReleaseConfirmation(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(body, "pod-1") || !strings.Contains(body, `name="confirm" value="yes"`) ||
 		!strings.Contains(body, `name="uid" value="`+string(busy.UID)+`"`) || !strings.Contains(body, `name="csrf_token" value="`) {
 		t.Fatalf("confirmation: %d %s", rec.Code, body)
+	}
+	// It says when the pods are stopped: the release sets the date.
+	if want := "the later of the assignment's expiry plus the controller's grace"; !strings.Contains(body, want) || strings.Contains(body, "does not stop them") {
+		t.Errorf("confirmation lacks %q: %s", want, body)
+	}
+	// An expired assignment's stored date is the stop date.
+	expired := reservedAssignment("team-b", "expired", now.Add(-48*time.Hour), now.Add(-time.Hour))
+	expired.Status.Phase = v1alpha1.PhaseExpired
+	deleteAfter := metav1.NewTime(now.Add(71 * time.Hour))
+	expired.Status.DeleteAfter = &deleteAfter
+	s.kube.put(expired)
+	expired = s.kube.get("team-b", "expired")
+	rec = s.do("GET", "/namespaces/team-b/assignments/expired/release?uid="+string(expired.UID), "alice")
+	if want := "then stops them, each within its own termination grace period: on " + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + ", the assignment's deletion date"; rec.Code != 200 || !strings.Contains(rec.Body.String(), want) {
+		t.Errorf("confirmation of an expired assignment: %d, lacks %q", rec.Code, want)
 	}
 	if rec := s.do("GET", "/namespaces/team-b/assignments/busy/release?uid=00000000-0000-4000-8000-999999999999", "alice"); rec.Code != http.StatusConflict {
 		t.Errorf("confirmation of another version: %d", rec.Code)

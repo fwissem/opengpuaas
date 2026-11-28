@@ -534,10 +534,19 @@ func (r *GPUAssignmentReconciler) reconcile(ctx context.Context, req ctrl.Reques
 		err = errors.Join(err, nsErr)
 	}
 	res, err = r.finish(ctx, orig, &ga, res, err)
-	// Past its deletion date, an expired assignment is deleted once its
-	// status is stored; the release then stops the pods that use its claim.
-	if err == nil && !r.events.dropped && r.dueForDeletion(&ga, time.Now()) {
+	if err != nil || r.events.dropped {
+		return res, err
+	}
+	// Past its deletion date, as published before this reconcile, an
+	// expired assignment is deleted once its status is stored; the release
+	// then stops the pods that use its claim. A date this reconcile set or
+	// moved is acted on only once read back.
+	now := time.Now()
+	if dueForDeletion(orig, &ga, now) {
 		return r.deleteExpired(ctx, &ga)
+	}
+	if d := deletionRequeue(orig, &ga, now); d > 0 && (res.RequeueAfter == 0 || d < res.RequeueAfter) {
+		res.RequeueAfter = d
 	}
 	return res, err
 }
@@ -632,8 +641,6 @@ func (r *GPUAssignmentReconciler) reconcileActive(ctx context.Context, ga *v1alp
 	timer := newRequeue()
 	if !expired {
 		timer.at(st.ExpiresAt.Sub(now))
-	} else if at, due := r.deletionDate(ga, now); !due {
-		timer.at(at.Sub(now))
 	}
 
 	claim, created, retry, err := r.ensureClaim(ctx, ga, expired)
@@ -1479,12 +1486,15 @@ func (r *GPUAssignmentReconciler) applyDuration(ctx context.Context, ga *v1alpha
 }
 
 // applyExpiry flags an assignment whose duration has elapsed and records
-// its deletion date, the expiry plus --expiry-grace (status.deleteAfter);
-// the reconcile deletes it once that date has passed (deleteExpired). An
-// expired assignment renewed to an expiry in the future loses the flag and
-// the date: its Expired condition turns False (reason Renewed) and its
-// phase is the one the reconcile computed from the claim (Reserved while
-// the claim is still reserved for it).
+// its deletion date (status.deleteAfter): the expiry plus --expiry-grace, at
+// least the minimum notice after the date was first published, and never
+// earlier than the date already published (nextDeleteAfter), so a lower
+// grace or a shorter expiry moves no date earlier. The reconcile deletes the
+// assignment once a later reconcile reads that date back and it has passed
+// (deleteExpired). An expired assignment renewed to an expiry in the future
+// loses the flag and the date: its Expired condition turns False (reason
+// Renewed) and its phase is the one the reconcile computed from the claim
+// (Reserved while the claim is still reserved for it).
 func (r *GPUAssignmentReconciler) applyExpiry(ga *v1alpha1.GPUAssignment, expired bool) {
 	if ga.Status.Phase == v1alpha1.PhaseFailed {
 		return
@@ -1498,7 +1508,7 @@ func (r *GPUAssignmentReconciler) applyExpiry(ga *v1alpha1.GPUAssignment, expire
 		return
 	}
 	ga.Status.Phase = v1alpha1.PhaseExpired
-	at, _ := r.deletionDate(ga, time.Now())
+	at := r.nextDeleteAfter(ga, time.Now())
 	ga.Status.DeleteAfter = &metav1.Time{Time: at}
 	msg := fmt.Sprintf("the assignment expired at %s; unless renewed, it will be deleted at %s, and the pods still using claim %s are stopped then",
 		ga.Status.ExpiresAt.UTC().Format(time.RFC3339), at.UTC().Format(time.RFC3339), ClaimName(ga.Name))
@@ -1668,17 +1678,33 @@ func (r *GPUAssignmentReconciler) releaseClaim(ctx context.Context, ga *v1alpha1
 		ga.Status.Consumers = consumers
 	}
 	if len(consumers) > 0 {
-		// Past the deletion date (expiry plus --expiry-grace, whether or
-		// not the assignment was flagged before its release) the pods are
-		// stopped; before it the release waits for them.
-		if at, due := r.deletionDate(ga, time.Now()); due {
-			return r.stopConsumers(ctx, ga, claim, allocUID, consumers, at)
+		// The stop date is the one stored when the release started waiting
+		// (or the deletion date of an expired assignment), read back from
+		// the API server: past it the pods are stopped, before it the
+		// release waits for them. The release reads no spec, so later spec
+		// changes do not move it.
+		now := time.Now()
+		stored := ga.Status.DeleteAfter
+		if stored != nil && !now.Before(stored.Time) {
+			return r.stopConsumers(ctx, ga, claim, allocUID, consumers, stored.Time)
 		}
-		msg := fmt.Sprintf("claim %s is still used by pods %s", claim.Name, strings.Join(consumers, ", "))
+		at := r.releaseStopDate(ga, now)
+		if stored != nil {
+			at = stored.Time
+		} else {
+			ga.Status.DeleteAfter = &metav1.Time{Time: at}
+		}
+		msg := fmt.Sprintf("claim %s is still used by pods %s; unless they stop first, the controller stops them at %s",
+			claim.Name, strings.Join(consumers, ", "), at.UTC().Format(time.RFC3339))
 		if setCondition(ga, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimInUse, msg) {
 			r.recorder.Event(ga, corev1.EventTypeWarning, eventClaimInUse, msg)
 		}
-		return ctrl.Result{RequeueAfter: inUseRequeue}, false, nil
+		wait := inUseRequeue
+		if d := at.Sub(now); d < wait {
+			// A date published by this reconcile is acted on by the next.
+			wait = max(d, publishedRequeue)
+		}
+		return ctrl.Result{RequeueAfter: wait}, false, nil
 	}
 
 	if err := r.removeReservation(ctx, ga, claim); err != nil {

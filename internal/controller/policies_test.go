@@ -14,6 +14,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -837,8 +838,8 @@ func TestPolicyControllerStopsGPUPods(t *testing.T) {
 	controller := clientAs(t, controllerIdentity)
 	on := policyNamespace(t, true, nil)
 	off := policyNamespace(t, false, nil)
-	system := func(optIn bool) string {
-		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-pol-" + randomSuffix(t), Labels: map[string]string{policyTestLabel: "true"}}}
+	system := func(prefix string, optIn bool) string {
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: prefix + randomSuffix(t), Labels: map[string]string{policyTestLabel: "true"}}}
 		if optIn {
 			ns.Labels[testOptInLabel] = "true"
 		}
@@ -847,7 +848,13 @@ func TestPolicyControllerStopsGPUPods(t *testing.T) {
 		}
 		return ns.Name
 	}
-	sysOff, sysOn := system(false), system(true)
+	sysOff, sysOn := system("kube-pol-", false), system("kube-pol-", true)
+	osOff := system("openshift-pol-", false)
+	// The namespaces named exactly: default exists; openshift is made here
+	// and, as envtest deletes no namespace, may exist from an earlier run.
+	if err := adminClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "openshift"}}); err != nil && !apierrors.IsAlreadyExists(err) {
+		t.Fatal(err)
+	}
 	gpuPod := func(ns, name, claim string) *corev1.Pod {
 		p := plainPod(ns, name)
 		p.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: ptr.To(claim)}}
@@ -863,6 +870,9 @@ func TestPolicyControllerStopsGPUPods(t *testing.T) {
 		"opted out":            gpuPod(off, "uses-gpu", "gpua-team-job"),
 		"system, opted in":     gpuPod(sysOn, "uses-gpu", "gpua-team-job"),
 		"system, not opted in": gpuPod(sysOff, "uses-gpu", "gpua-team-job"),
+		"openshift-*":          gpuPod(osOff, "uses-gpu", "gpua-team-job"),
+		"openshift":            gpuPod("openshift", "uses-gpu-"+randomSuffix(t), "gpua-team-job"),
+		"default":              gpuPod("default", "uses-gpu-"+randomSuffix(t), "gpua-team-job"),
 		"another claim":        gpuPod(on, "other-claim", "team-claim"),
 		"claim by template":    template,
 		"scheduled":            scheduled,
@@ -878,6 +888,12 @@ func TestPolicyControllerStopsGPUPods(t *testing.T) {
 			t.Fatalf("create pod %s/%s: %v", p.Namespace, p.Name, err)
 		}
 	}
+	// default and openshift outlive the test.
+	t.Cleanup(func() {
+		for _, k := range []string{"openshift", "default"} {
+			_ = k8sClient.Delete(context.Background(), pods[k], client.GracePeriodSeconds(0))
+		}
+	})
 	const notGPU = "and pods that use a GPU claim"
 	wantAllowed(t, "a pod using a GPU claim", controller.Delete(ctx, pods["opted in"], client.DryRunAll))
 	// An opted-out namespace's assignments still expire and are deleted.
@@ -886,6 +902,10 @@ func TestPolicyControllerStopsGPUPods(t *testing.T) {
 	wantAllowed(t, "a pod whose second claim is a GPU claim", controller.Delete(ctx, pods["second claim of the pod"], client.DryRunAll))
 	wantDenied(t, "a pod using a GPU claim, system namespace", controller.Delete(ctx, pods["system, not opted in"], client.DryRunAll),
 		"may stop pods in the system namespace "+sysOff+" only if it is labelled "+testOptInLabel+"=true")
+	for _, k := range []string{"openshift-*", "openshift", "default"} {
+		wantDenied(t, "a pod using a GPU claim, system namespace "+k, controller.Delete(ctx, pods[k], client.DryRunAll),
+			"may stop pods in the system namespace "+pods[k].Namespace+" only if it is labelled "+testOptInLabel+"=true")
+	}
 	wantDenied(t, "a pod using another claim", controller.Delete(ctx, pods["another claim"], client.DryRunAll), notGPU)
 	wantDenied(t, "a pod using a claim template", controller.Delete(ctx, pods["claim by template"], client.DryRunAll), notGPU)
 	wantDenied(t, "a pod using a claim name longer than a GPU claim's", controller.Delete(ctx, pods["long gpua- name"], client.DryRunAll), notGPU)
@@ -896,6 +916,12 @@ func TestPolicyControllerStopsGPUPods(t *testing.T) {
 	wantAllowed(t, "a scheduled pod with a longer grace period", controller.Delete(ctx, scheduled, client.DryRunAll, client.GracePeriodSeconds(60)))
 	wantDenied(t, "a scheduled pod forced", controller.Delete(ctx, scheduled, client.DryRunAll, client.GracePeriodSeconds(0)), graceful)
 	wantDenied(t, "a scheduled pod with a shorter grace period", controller.Delete(ctx, scheduled, client.DryRunAll, client.GracePeriodSeconds(5)), graceful)
+	// A negative grace period: the API server turns it into 1 second before
+	// admission (the pod strategy's CheckGracefulDelete), so the policy sees
+	// 1, not "none given". This pins that ordering: were the policy to see
+	// -1 it would take it for the pod's own grace and admit a near-forced
+	// stop.
+	wantDenied(t, "a scheduled pod with a negative grace period", controller.Delete(ctx, scheduled, client.DryRunAll, client.GracePeriodSeconds(-1)), graceful)
 	// A pod on no node is deleted at once whatever is asked.
 	wantAllowed(t, "an unscheduled pod with grace 0", controller.Delete(ctx, pods["opted in"], client.DryRunAll, client.GracePeriodSeconds(0)))
 	// The allocation pod is deleted as before.
@@ -906,6 +932,41 @@ func TestPolicyControllerStopsGPUPods(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantAllowed(t, "a scheduled allocation pod", controller.Delete(ctx, labelled, client.DryRunAll))
+}
+
+// TestPolicyControllerAssignmentDelete: controller-restrictions-assignments
+// lets the controller delete only a GPUAssignment stored as Expired, with
+// its Expired condition True and a published deletion date; anyone else's
+// delete is not its concern.
+func TestPolicyControllerAssignmentDelete(t *testing.T) {
+	ctx := testCtx(t)
+	controller := clientAs(t, controllerIdentity)
+	ns := newNamespace(t, true)
+
+	// Expired at once; with the default grace the deletion date is days
+	// away, so the controller leaves it as it is.
+	expired := createAssignment(t, ns, "expired", time.Second)
+	waitForAssignment(t, expired, "phase Expired with a deletion date", func(g *v1alpha1.GPUAssignment) bool {
+		return g.Status.Phase == v1alpha1.PhaseExpired && g.Status.DeleteAfter != nil &&
+			meta.IsStatusConditionTrue(g.Status.Conditions, v1alpha1.ConditionExpired)
+	})
+	reserved := createAssignment(t, ns, "reserved", time.Hour)
+	reserve(t, reserved)
+
+	const refused = "may delete only an expired GPUAssignment"
+	wantAllowed(t, "delete of an expired assignment with a deletion date", controller.Delete(ctx, expired.DeepCopy(), client.DryRunAll))
+	wantDenied(t, "delete of a Reserved assignment", controller.Delete(ctx, reserved.DeepCopy(), client.DryRunAll), refused)
+	// The policy reads the stored object, not the one the request carries.
+	forged := reserved.DeepCopy()
+	forged.Status.Phase = v1alpha1.PhaseExpired
+	wantDenied(t, "delete of a Reserved assignment sent as Expired", controller.Delete(ctx, forged, client.DryRunAll), refused)
+	// Other identities are not restricted by it.
+	wantAllowed(t, "an administrator's delete of a Reserved assignment", adminClient.Delete(ctx, reserved.DeepCopy(), client.DryRunAll))
+	for _, ga := range []*v1alpha1.GPUAssignment{expired, reserved} {
+		if g, err := getAssignment(ctx, ga); err != nil || !g.DeletionTimestamp.IsZero() {
+			t.Errorf("assignment %s after the dry runs: %v, deletion %v", ga.Name, err, g.DeletionTimestamp)
+		}
+	}
 }
 
 // grantController gives the controller, in ns only, rights its ClusterRole

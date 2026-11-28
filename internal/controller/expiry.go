@@ -24,10 +24,20 @@ import (
 
 // Deletion after expiry (docs/architecture.md, section 5, "Duration, expiry
 // and renewal"). An assignment is flagged Expired at its expiry and keeps
-// running, renewable, until its deletion date, the expiry plus
-// --expiry-grace (status.deleteAfter). At that date the controller deletes
-// the assignment; the release that follows stops the pods that still use
-// its claim, then releases the claim as for any other deletion.
+// running, renewable, until its deletion date (status.deleteAfter). At that
+// date the controller deletes the assignment; the release that follows stops
+// the pods that still use its claim, then releases the claim as for any
+// other deletion. An assignment deleted by its user while pods still use its
+// claim gets a stop date the same way when its release starts waiting.
+//
+// The published date is authoritative. It is computed once, then may only
+// move later (NextDeleteAfter), and the controller acts on it only once a
+// reconcile has read it back from the API server: a date is never acted on
+// in the reconcile that set or moved it. So a rollout, a lower
+// --expiry-grace, a lower namespace or cluster maximum duration, or any later
+// spec change never makes the controller delete an assignment or stop a pod
+// before the date users have been shown, and a date is never closer to its
+// first publication than the minimum notice (MinNotice).
 
 // Event reasons of the deletion after expiry.
 const (
@@ -35,7 +45,7 @@ const (
 	// deletion date had passed.
 	eventDeletedAfterExpiry = "DeletedAfterExpiry"
 	// eventPodStopped: the controller deleted a pod that still used the
-	// claim of an assignment past its deletion date. Recorded on the
+	// claim of a deleted assignment past its stop date. Recorded on the
 	// assignment and on the pod.
 	eventPodStopped = "PodStopped"
 )
@@ -46,12 +56,55 @@ const (
 	// first, as the resourceclaim controller drops each pod's entry.
 	minStopRequeue = 5 * time.Second
 	maxStopRequeue = time.Minute
+	// publishedRequeue is the requeue after publishing a date that has
+	// already passed (grace 0): the next reconcile reads it back and acts.
+	publishedRequeue = time.Second
 )
 
-// DeleteAfter is the deletion date of an assignment that expires at
-// expiresAt, to the second as the API stores times.
+// DeleteAfter is expiresAt plus the grace, to the second as the API stores
+// times: the earliest deletion date of an assignment that expires then.
 func DeleteAfter(expiresAt time.Time, grace time.Duration) time.Time {
 	return expiresAt.Add(grace).Truncate(time.Second)
+}
+
+// MinNotice is the shortest time between the first publication of a
+// deletion or stop date and the date itself: the grace. A grace of zero
+// (tests, development clusters) has no notice: the date may be published
+// already passed, and is acted on in the next reconcile, never in the one
+// that published it.
+func MinNotice(grace time.Duration) time.Duration {
+	return max(grace, 0)
+}
+
+// ceilSecond rounds t up to the second.
+func ceilSecond(t time.Time) time.Time {
+	s := t.Truncate(time.Second)
+	if s.Before(t) {
+		return s.Add(time.Second)
+	}
+	return s
+}
+
+// NextDeleteAfter is the date to publish: the latest of the previously
+// published date prev, expiresAt plus the grace, and the first publication
+// plus the minimum notice. publishedAt is when prev was first published
+// (zero when unknown); without prev the date is first published now. The
+// result is never earlier than prev.
+func NextDeleteAfter(prev *metav1.Time, publishedAt, expiresAt time.Time, grace time.Duration, now time.Time) time.Time {
+	at := DeleteAfter(expiresAt, grace)
+	first := now
+	if prev != nil {
+		first = publishedAt
+		if p := prev.Truncate(time.Second); p.After(at) {
+			at = p
+		}
+	}
+	if !first.IsZero() {
+		if n := ceilSecond(first.Add(MinNotice(grace))); n.After(at) {
+			at = n
+		}
+	}
+	return at
 }
 
 // expiryGrace returns --expiry-grace. A reconciler built without
@@ -69,30 +122,74 @@ func (r *GPUAssignmentReconciler) setExpiryGrace(d time.Duration) {
 	r.grace.Store(int64(d))
 }
 
-// deletionDate returns the assignment's deletion date and whether it has
-// passed at now. An assignment without an expiry has none.
-func (r *GPUAssignmentReconciler) deletionDate(ga *v1alpha1.GPUAssignment, now time.Time) (time.Time, bool) {
-	if ga.Status.ExpiresAt == nil {
+// nextDeleteAfter is the deletion date of an expired assignment
+// (NextDeleteAfter). Its previous date was first published when its Expired
+// condition turned true, in the same status write.
+func (r *GPUAssignmentReconciler) nextDeleteAfter(ga *v1alpha1.GPUAssignment, now time.Time) time.Time {
+	var publishedAt time.Time
+	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionExpired); c != nil && c.Status == metav1.ConditionTrue {
+		// As the API stores it, so the date read back does not move.
+		publishedAt = c.LastTransitionTime.Truncate(time.Second)
+	}
+	return NextDeleteAfter(ga.Status.DeleteAfter, publishedAt, ga.Status.ExpiresAt.Time, r.expiryGrace(), now)
+}
+
+// releaseStopDate is the stop date of a deleted assignment whose claim pods
+// still use, set when its release starts waiting for them: the expiry plus
+// the grace, and at least the minimum notice from now.
+func (r *GPUAssignmentReconciler) releaseStopDate(ga *v1alpha1.GPUAssignment, now time.Time) time.Time {
+	expiresAt := now
+	if ga.Status.ExpiresAt != nil {
+		expiresAt = ga.Status.ExpiresAt.Time
+	}
+	return NextDeleteAfter(nil, time.Time{}, expiresAt, r.expiryGrace(), now)
+}
+
+// publishedDate returns the stored date of the assignment as this reconcile
+// read it (orig) when this reconcile leaves it unchanged (ga), and whether
+// it has passed at now. A date this reconcile set or moved, or none, is not
+// returned: it is acted on only once read back.
+func publishedDate(orig, ga *v1alpha1.GPUAssignment, now time.Time) (time.Time, bool) {
+	stored, cur := orig.Status.DeleteAfter, ga.Status.DeleteAfter
+	if stored == nil || cur == nil || !stored.Equal(cur) {
 		return time.Time{}, false
 	}
-	at := DeleteAfter(ga.Status.ExpiresAt.Time, r.expiryGrace())
-	return at, !now.Before(at)
+	return stored.Time, !now.Before(stored.Time)
 }
 
 // dueForDeletion reports whether the controller deletes the assignment now:
-// it is flagged Expired and its deletion date has passed.
-func (r *GPUAssignmentReconciler) dueForDeletion(ga *v1alpha1.GPUAssignment, now time.Time) bool {
+// it is flagged Expired and the deletion date it had when this reconcile
+// read it, unchanged by this reconcile, has passed.
+func dueForDeletion(orig, ga *v1alpha1.GPUAssignment, now time.Time) bool {
 	if ga.Status.Phase != v1alpha1.PhaseExpired || !meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionExpired) {
 		return false
 	}
-	_, due := r.deletionDate(ga, now)
+	_, due := publishedDate(orig, ga, now)
 	return due
+}
+
+// deletionRequeue is when to look again at an expired assignment for its
+// deletion date: at the date, or shortly when this reconcile published a
+// date that has already passed. Zero when there is none to wait for.
+func deletionRequeue(orig, ga *v1alpha1.GPUAssignment, now time.Time) time.Duration {
+	if ga.Status.DeleteAfter == nil || ga.Status.Phase != v1alpha1.PhaseExpired {
+		return 0
+	}
+	if d := ga.Status.DeleteAfter.Sub(now); d > 0 {
+		return d
+	}
+	if _, due := publishedDate(orig, ga, now); !due {
+		return publishedRequeue
+	}
+	return 0
 }
 
 // deleteExpired deletes an assignment whose deletion date has passed, once
 // its Expired status is stored. The preconditions are the object and the
 // version this reconcile wrote or read: a renewal made in between changes
 // the version, the delete fails, and the next reconcile looks again.
+// controller-restrictions-assignments admits the delete only for an
+// assignment stored as Expired with a deletion date.
 func (r *GPUAssignmentReconciler) deleteExpired(ctx context.Context, ga *v1alpha1.GPUAssignment) (ctrl.Result, error) {
 	uid, rv := ga.UID, ga.ResourceVersion
 	err := r.client.Delete(ctx, ga, client.Preconditions{UID: &uid, ResourceVersion: &rv})
@@ -104,13 +201,13 @@ func (r *GPUAssignmentReconciler) deleteExpired(ctx context.Context, ga *v1alpha
 	case err != nil:
 		return ctrl.Result{}, fmt.Errorf("delete expired assignment: %w", err)
 	}
-	at, _ := r.deletionDate(ga, time.Now())
+	at := ga.Status.DeleteAfter.UTC().Format(time.RFC3339)
 	r.actionEvent(ga, corev1.EventTypeNormal, eventDeletedAfterExpiry,
 		"the assignment expired at %s and was deleted at its deletion date %s; the pods that still use claim %s are stopped, then the claim is released",
-		ga.Status.ExpiresAt.UTC().Format(time.RFC3339), at.UTC().Format(time.RFC3339), ga.Status.ClaimName)
+		ga.Status.ExpiresAt.UTC().Format(time.RFC3339), at, ga.Status.ClaimName)
 	expiryDeleted.WithLabelValues(ga.Spec.Pool).Inc()
 	logf.FromContext(ctx).Info("deleted expired assignment", "assignment", ga.Name, "namespace", ga.Namespace,
-		"expiresAt", ga.Status.ExpiresAt.UTC().Format(time.RFC3339), "deleteAfter", at.UTC().Format(time.RFC3339))
+		"expiresAt", ga.Status.ExpiresAt.UTC().Format(time.RFC3339), "deleteAfter", at)
 	return ctrl.Result{}, nil
 }
 
@@ -164,12 +261,14 @@ func ownerNote(pod *corev1.Pod) string {
 	return fmt.Sprintf("; it is controlled by %s %s, which is left alone and will create a replacement that cannot start without the claim", ref.Kind, ref.Name)
 }
 
-// stopConsumers runs on the release of an assignment past its deletion
-// date while pods still use its claim. It keeps new pods off the claim,
-// deletes each consumer once (gracefully: no grace period is given, so the
-// pod's terminationGracePeriodSeconds applies), and requeues until the
+// stopConsumers runs on the release of a deleted assignment whose stored
+// stop date (status.deleteAfter) has passed while pods still use its claim.
+// It keeps new pods off the claim where it can, deletes each consumer once
+// (gracefully: no grace period is given, so the pod's
+// terminationGracePeriodSeconds applies), and requeues until the
 // resourceclaim controller has dropped their entries; releaseClaim then
-// goes on as for any release.
+// goes on as for any release. It does nothing for an assignment that is not
+// being deleted: only a release stops pods.
 //
 // A consumer is a pod entry of the claim's reservedFor whose pod has the
 // entry's UID and references the claim by name. The delete carries the UID
@@ -178,14 +277,21 @@ func ownerNote(pod *corev1.Pod) string {
 // Jobs, StatefulSets) are not touched: they make a replacement, which waits
 // for a claim that is being deleted, then gone.
 func (r *GPUAssignmentReconciler) stopConsumers(ctx context.Context, ga *v1alpha1.GPUAssignment, claim *resourcev1.ResourceClaim, allocUID types.UID, consumers []string, at time.Time) (ctrl.Result, bool, error) {
+	if ga.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, false, nil
+	}
 	log := logf.FromContext(ctx)
 	now := time.Now()
 	// The scheduler reserves a claim being deleted for no new pod, and the
 	// delete-protection finalizer the scheduler adds at allocation keeps
 	// the claim, allocated, until no pod uses it. Without that finalizer
 	// the claim is not deleted before its pods are gone: a claim deleted
-	// under running pods would free a device still in use.
-	if claim.DeletionTimestamp.IsZero() && controllerutil.ContainsFinalizer(claim, resourcev1.Finalizer) {
+	// under running pods would free a device still in use. Then nothing
+	// keeps a new pod off the claim: a replacement made by the owner of a
+	// stopped pod may be reserved the claim and is stopped in turn.
+	switch {
+	case !claim.DeletionTimestamp.IsZero():
+	case controllerutil.ContainsFinalizer(claim, resourcev1.Finalizer):
 		err := r.client.Delete(ctx, claim,
 			client.PropagationPolicy(metav1.DeletePropagationBackground),
 			client.Preconditions{UID: &claim.UID})
@@ -193,8 +299,11 @@ func (r *GPUAssignmentReconciler) stopConsumers(ctx context.Context, ga *v1alpha
 			return ctrl.Result{}, false, fmt.Errorf("delete claim %s: %w", claim.Name, err)
 		}
 		log.Info("deleted claim before stopping its pods", "claim", claim.Name, "namespace", claim.Namespace)
+	default:
+		log.Info("warning: the claim has no delete-protection finalizer, so it is not deleted before its pods stop and "+
+			"new pods can still be reserved it; a replacement made by a stopped pod's owner may take it and is stopped in turn",
+			"claim", claim.Name, "namespace", claim.Namespace, "finalizer", resourcev1.Finalizer, "assignment", ga.Name)
 	}
-	expiresAt := ga.Status.ExpiresAt.UTC().Format(time.RFC3339)
 	date := at.UTC().Format(time.RFC3339)
 	var errs []error
 	for _, ref := range podConsumers(claim.Status.ReservedFor, allocUID) {
@@ -230,19 +339,27 @@ func (r *GPUAssignmentReconciler) stopConsumers(ctx context.Context, ga *v1alpha
 			continue
 		}
 		note := ownerNote(&pod)
-		log.Info("stopped pod using an expired claim", "pod", pod.Name, "namespace", pod.Namespace, "claim", claim.Name,
-			"assignment", ga.Name, "owner", strings.TrimPrefix(note, "; "))
+		log.Info("stopped pod using the claim of a deleted assignment past its stop date", "pod", pod.Name, "namespace", pod.Namespace, "claim", claim.Name,
+			"assignment", ga.Name, "deleteAfter", date, "owner", strings.TrimPrefix(note, "; "))
 		r.actionEvent(ga, corev1.EventTypeNormal, eventPodStopped,
-			"stopped pod %s, which still used claim %s after the deletion date %s%s", pod.Name, claim.Name, date, note)
+			"stopped pod %s, which still used claim %s after the stop date %s%s", pod.Name, claim.Name, date, note)
 		r.actionEvent(&pod, corev1.EventTypeNormal, eventPodStopped,
-			"stopped by the GPU portal: GPU assignment %s expired at %s and its deletion date %s has passed; this pod used its claim %s%s",
-			ga.Name, expiresAt, date, claim.Name, note)
+			"stopped by the GPU portal: GPU assignment %s %s and its stop date %s has passed; this pod used its claim %s%s",
+			ga.Name, endedNote(ga), date, claim.Name, note)
 		expiryPodsStopped.WithLabelValues(ga.Spec.Pool).Inc()
 	}
 	setCondition(ga, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonStoppingPods,
-		fmt.Sprintf("the deletion date %s has passed: stopping the pods that use claim %s (%s), each within its termination grace period",
+		fmt.Sprintf("the stop date %s has passed: stopping the pods that use claim %s (%s), each within its termination grace period",
 			date, claim.Name, strings.Join(consumers, ", ")))
 	return ctrl.Result{RequeueAfter: stopRequeue(ga, at, now)}, false, errors.Join(errs...)
+}
+
+// endedNote says how the assignment ended, for the event on a stopped pod.
+func endedNote(ga *v1alpha1.GPUAssignment) string {
+	if ga.Status.ExpiresAt != nil && !ga.Status.ExpiresAt.After(ga.DeletionTimestamp.Time) {
+		return "expired at " + ga.Status.ExpiresAt.UTC().Format(time.RFC3339) + " and was deleted"
+	}
+	return "was deleted"
 }
 
 // stopRequeue backs off while stopped pods terminate: a quarter of the time
