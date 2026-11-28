@@ -29,6 +29,12 @@ type Options struct {
 	// CardAttribute identifies the parent card of a device that consumes no
 	// counters. Empty, or missing on a device: the device is its own card.
 	CardAttribute string
+	// FullCardOnly are the cards reserved for whole-card use, by the value
+	// of the card attribute (Card.Attribute). Such a card offers only its
+	// full size (Card.FullSize) for placement: its free devices of any other
+	// size are held back (Size.Held) and not counted as free. Values that
+	// match no card are ignored.
+	FullCardOnly map[string]bool
 }
 
 // Size is one memory size a pool offers.
@@ -40,8 +46,17 @@ type Size struct {
 	// Free is the number of those devices that could be allocated now: no
 	// allocated claim names them and the counters they consume fit in what
 	// remains of their counter set. Each is counted on its own: two free
-	// devices of one card do not necessarily fit at the same time.
+	// devices of one card do not necessarily fit at the same time. Devices
+	// held back on cards reserved for whole-card use are not free.
 	Free int
+	// Held is the number of devices that would be free but are held back
+	// because their card is reserved for whole-card use and this is not the
+	// card's full size (Options.FullCardOnly).
+	Held int
+	// HeldCards is, for a pool's size, the number of cards reserved for
+	// whole-card use that hold back at least one device of the size. Zero
+	// in a card's own sizes.
+	HeldCards int
 }
 
 // Card is a physical card: a counter set of the driver or, for devices that
@@ -63,6 +78,14 @@ type Card struct {
 	// each with the card's total and free devices of that size (free as for
 	// the pool, each device counted on its own).
 	Sizes []Size
+	// FullSize is the card's whole-card size: the size of a device that
+	// consumes the whole counter set (all its counters, at what the set
+	// offers), else the card's largest size. Zero when the card has no
+	// device with a size.
+	FullSize resource.Quantity
+	// FullCardOnly tells that the card is reserved for whole-card use
+	// (Options.FullCardOnly): it offers only FullSize for placement.
+	FullCardOnly bool
 	// Attribute is the value of the card attribute (Options.CardAttribute)
 	// that every device of the card carries; empty when one lacks it or
 	// they disagree. AttributeInt tells that it is an integer attribute,
@@ -71,10 +94,15 @@ type Card struct {
 	AttributeInt bool
 	// attributeSeen records that Attribute was read from a first device.
 	attributeSeen bool
+	// wholeSize is the largest size of a device that consumes the whole
+	// counter set, when hasWhole.
+	wholeSize resource.Quantity
+	hasWhole  bool
 }
 
 // FreeFor returns how many devices of this size the card could take now,
-// each counted on its own.
+// each counted on its own. On a card reserved for whole-card use it is zero
+// for every size but the full one.
 func (c *Card) FreeFor(memory resource.Quantity) int {
 	for _, s := range c.Sizes {
 		if s.Memory.Cmp(memory) == 0 {
@@ -85,13 +113,29 @@ func (c *Card) FreeFor(memory resource.Quantity) int {
 }
 
 // FreeDevices returns how many devices of the card, of any size, could be
-// allocated now, each counted on its own.
+// allocated now, each counted on its own. Devices held back for whole-card
+// use count: they are unused, which is what the card's fullness measures.
 func (c *Card) FreeDevices() int {
 	n := 0
 	for _, s := range c.Sizes {
-		n += s.Free
+		n += s.Free + s.Held
 	}
 	return n
+}
+
+// Offers reports whether the card has a device of this size.
+func (c *Card) Offers(memory resource.Quantity) bool {
+	for _, s := range c.Sizes {
+		if s.Memory.Cmp(memory) == 0 {
+			return s.Total > 0
+		}
+	}
+	return false
+}
+
+// IsFullSize reports whether memory is the card's full size.
+func (c *Card) IsFullSize(memory resource.Quantity) bool {
+	return !c.FullSize.IsZero() && c.FullSize.Cmp(memory) == 0
 }
 
 // TotalDevices returns how many devices with a size the card has.
@@ -325,6 +369,9 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 			s = &Size{Memory: mem.DeepCopy()}
 			sizes[key] = s
 		}
+		if consumesWholeSet(sd, totals) && (!c.hasWhole || mem.Cmp(c.wholeSize) > 0) {
+			c.wholeSize, c.hasWhole = mem.DeepCopy(), true
+		}
 		free := !allocated[deviceKey{sd.pool, sd.dev.Name}] && fits(sd, counters)
 		cs := c.size(mem)
 		s.Total++
@@ -340,18 +387,71 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 			p.Model = m
 		}
 	}
-	for _, s := range sizes {
-		p.Sizes = append(p.Sizes, *s)
-	}
-	slices.SortFunc(p.Sizes, func(a, b Size) int { return a.Memory.Cmp(b.Memory) })
 	for _, c := range cards {
 		slices.Sort(c.Devices)
 		c.Devices = slices.Compact(c.Devices)
 		slices.SortFunc(c.Sizes, func(a, b Size) int { return a.Memory.Cmp(b.Memory) })
+		c.setFullSize()
+		if c.Attribute != "" && opts.FullCardOnly[c.Attribute] {
+			c.holdBack(sizes)
+		}
 		p.Cards = append(p.Cards, *c)
 	}
+	for _, s := range sizes {
+		p.Sizes = append(p.Sizes, *s)
+	}
+	slices.SortFunc(p.Sizes, func(a, b Size) int { return a.Memory.Cmp(b.Memory) })
 	slices.SortFunc(p.Cards, func(a, b Card) int { return cmp.Compare(a.ID, b.ID) })
 	return p, nil
+}
+
+// setFullSize sets FullSize: the size of the device that consumes the whole
+// counter set, else the largest size. c.Sizes is sorted.
+func (c *Card) setFullSize() {
+	switch {
+	case c.hasWhole:
+		c.FullSize = c.wholeSize.DeepCopy()
+	case len(c.Sizes) > 0:
+		c.FullSize = c.Sizes[len(c.Sizes)-1].Memory.DeepCopy()
+	}
+}
+
+// holdBack reserves the card for whole-card use: its free devices of every
+// size but the full one are held back, on the card and in the pool's sizes.
+func (c *Card) holdBack(sizes map[string]*Size) {
+	c.FullCardOnly = true
+	for i := range c.Sizes {
+		cs := &c.Sizes[i]
+		if c.IsFullSize(cs.Memory) || cs.Free == 0 {
+			continue
+		}
+		ps := sizes[sizeKey(cs.Memory)]
+		ps.Free -= cs.Free
+		ps.Held += cs.Free
+		ps.HeldCards++
+		cs.Held, cs.Free = cs.Free, 0
+	}
+}
+
+// consumesWholeSet reports whether the device consumes, from the counter
+// set of its card (its first counter set), every counter the set offers, at
+// exactly what the set offers: it is the whole card.
+func consumesWholeSet(sd sliceDevice, totals map[counterKey]map[string]resource.Quantity) bool {
+	if len(sd.dev.ConsumesCounters) == 0 {
+		return false
+	}
+	cc := sd.dev.ConsumesCounters[0]
+	total, ok := totals[counterKey{sd.pool, cc.CounterSet}]
+	if !ok || len(total) == 0 {
+		return false
+	}
+	for name, t := range total {
+		c, ok := cc.Counters[name]
+		if !ok || c.Value.Cmp(t) != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // sizeKey is the exact decimal value of a quantity, whatever its format.

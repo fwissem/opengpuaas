@@ -235,3 +235,105 @@ func TestRemainingRatioOrder(t *testing.T) {
 		}
 	}
 }
+
+// TestChooseFullCardOnly builds a pool of three simulated cards, card 1
+// reserved for whole-card use: a 20Gi request never has it as a candidate,
+// and a full-card request prefers it over the emptier and the fuller
+// unreserved cards. Excluded lists it for 20Gi only.
+func TestChooseFullCardOnly(t *testing.T) {
+	const drv = "gpu.example.com"
+	var sets []resourcev1.CounterSet
+	var devs []resourcev1.Device
+	for i := range 3 {
+		set, uuid := fmt.Sprintf("gpu-%d-counters", i), fmt.Sprintf("GPU-%d", i)
+		sets = append(sets, resourcev1.CounterSet{Name: set, Counters: map[string]resourcev1.Counter{"memory": {Value: q("80Gi")}}})
+		dev := func(name, mem string) resourcev1.Device {
+			return resourcev1.Device{
+				Name:             name,
+				Attributes:       map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{"uuid": {StringValue: ptr.To(uuid)}},
+				Capacity:         map[resourcev1.QualifiedName]resourcev1.DeviceCapacity{"memory": {Value: q(mem)}},
+				ConsumesCounters: []resourcev1.DeviceCounterConsumption{{CounterSet: set, Counters: map[string]resourcev1.Counter{"memory": {Value: q(mem)}}}},
+			}
+		}
+		for j := range 4 {
+			devs = append(devs, dev(fmt.Sprintf("gpu-%d-partition-%d", i, j), "20Gi"))
+		}
+		devs = append(devs, dev(fmt.Sprintf("gpu-%d-full", i), "80Gi"))
+	}
+	slices := []resourcev1.ResourceSlice{{
+		ObjectMeta: metav1.ObjectMeta{Name: "s"},
+		Spec: resourcev1.ResourceSliceSpec{Driver: drv, Pool: resourcev1.ResourcePool{Name: "n", Generation: 1, ResourceSliceCount: 1},
+			AllNodes: ptr.To(true), SharedCounters: sets, Devices: devs},
+	}}
+	class := &resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: "pool"}}
+	opts := inventory.Options{CardAttribute: "uuid", FullCardOnly: map[string]bool{"GPU-1": true}}
+	build := func(allocated ...string) *inventory.Pool {
+		t.Helper()
+		var claims []resourcev1.ResourceClaim
+		for i, d := range allocated {
+			claims = append(claims, resourcev1.ResourceClaim{
+				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprint(i)},
+				Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{Devices: resourcev1.DeviceAllocationResult{
+					Results: []resourcev1.DeviceRequestAllocationResult{{Request: "gpu", Driver: drv, Pool: "n", Device: d}},
+				}}},
+			})
+		}
+		p, err := inventory.Build(context.Background(), class, drv, slices, claims, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	// Card 0 is the fullest, but no 80Gi fits there; cards 1 and 2 are
+	// empty: card 1, reserved, is preferred for 80Gi.
+	p := build("gpu-0-partition-0")
+	got, ok := Choose(p, q("80Gi"))
+	if !ok || got.Card.Attribute != "GPU-1" || got.Candidates != 2 {
+		t.Errorf("80Gi: %+v %v, want GPU-1 of 2 candidates", got, ok)
+	}
+	if want := "reserved for whole-card use; card n/gpu-1-counters: least remaining 80Gi of 80Gi; 1 other card fits"; got.Reason != want {
+		t.Errorf("80Gi reason = %q, want %q", got.Reason, want)
+	}
+	if ex := Excluded(p, q("80Gi")); len(ex) != 0 {
+		t.Errorf("80Gi excluded = %v, want none", ex)
+	}
+
+	// 20Gi: card 0, the fullest unreserved card; card 1 is no candidate.
+	got, ok = Choose(p, q("20Gi"))
+	if !ok || got.Card.Attribute != "GPU-0" || got.Candidates != 2 {
+		t.Errorf("20Gi: %+v %v, want GPU-0 of 2 candidates", got, ok)
+	}
+	ex := Excluded(p, q("20Gi"))
+	if len(ex) != 1 || ex[0].Attribute != "GPU-1" {
+		t.Errorf("20Gi excluded = %v, want GPU-1", ex)
+	}
+
+	// Cards 0 and 2 full: no 20Gi candidate although card 1 is empty.
+	p = build("gpu-0-full", "gpu-2-full")
+	if got, ok := Choose(p, q("20Gi")); ok {
+		t.Errorf("20Gi with only the reserved card left: %+v, want no fit", got)
+	}
+	if got, ok := Choose(p, q("80Gi")); !ok || got.Card.Attribute != "GPU-1" {
+		t.Errorf("80Gi with only the reserved card left: %+v %v, want GPU-1", got, ok)
+	}
+
+	// The preference beats the tie-break by card ID: with card 2 reserved
+	// instead, the 80Gi request goes there, not to the empty card 1.
+	opts.FullCardOnly = map[string]bool{"GPU-2": true}
+	p = build("gpu-0-partition-0")
+	if got, ok := Choose(p, q("80Gi")); !ok || got.Card.Attribute != "GPU-2" {
+		t.Errorf("80Gi with card 2 reserved: %+v %v, want GPU-2", got, ok)
+	}
+
+	// Without the marking, the full-card request takes the first empty
+	// card by ID, as before.
+	opts.FullCardOnly = nil
+	p = build("gpu-0-partition-0")
+	if got, ok := Choose(p, q("80Gi")); !ok || got.Card.Attribute != "GPU-1" || got.Reason != "card n/gpu-1-counters: least remaining 80Gi of 80Gi; 1 other card fits" {
+		t.Errorf("unmarked 80Gi: %+v %v", got, ok)
+	}
+	if ex := Excluded(p, q("20Gi")); len(ex) != 0 {
+		t.Errorf("unmarked excluded = %v, want none", ex)
+	}
+}

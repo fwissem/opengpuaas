@@ -39,6 +39,11 @@ type Choice struct {
 // comes before one without (a pool normally has one kind only). Ties are
 // broken by card ID, so the choice is deterministic. ok is false when no card
 // fits.
+//
+// A card reserved for whole-card use (inventory.Card.FullCardOnly) has free
+// devices of its full size only, so it is a candidate for that size alone;
+// for that size it comes before every card that is not reserved, which keeps
+// the other cards' room for smaller requests.
 func Choose(pool *inventory.Pool, size resource.Quantity) (Choice, bool) {
 	var fit []inventory.Card
 	for _, c := range pool.Cards {
@@ -49,9 +54,46 @@ func Choose(pool *inventory.Pool, size resource.Quantity) (Choice, bool) {
 	if len(fit) == 0 {
 		return Choice{}, false
 	}
-	slices.SortStableFunc(fit, compareCards)
+	slices.SortStableFunc(fit, func(a, b inventory.Card) int {
+		ar, br := reservedFor(a, size), reservedFor(b, size)
+		switch {
+		case ar && !br:
+			return -1
+		case !ar && br:
+			return 1
+		}
+		return compareCards(a, b)
+	})
 	best := fit[0]
-	return Choice{Card: best, Reason: reason(best, len(fit)-1), Candidates: len(fit)}, true
+	why := reason(best, len(fit)-1)
+	if reservedFor(best, size) {
+		why = "reserved for whole-card use; " + why
+	}
+	return Choice{Card: best, Reason: why, Candidates: len(fit)}, true
+}
+
+// reservedFor reports whether the card is reserved for whole-card use and
+// size is its full size.
+func reservedFor(c inventory.Card, size resource.Quantity) bool {
+	return c.FullCardOnly && c.IsFullSize(size)
+}
+
+// Excluded returns the cards a request of the size must never land on: the
+// cards reserved for whole-card use that have devices of the size although
+// it is not their full size, sorted by card attribute. Only cards whose
+// devices all carry the card attribute are listed, since a claim can name a
+// card by that attribute only; the inventory reserves no other card.
+func Excluded(pool *inventory.Pool, size resource.Quantity) []inventory.Card {
+	var out []inventory.Card
+	for _, c := range pool.Cards {
+		if c.FullCardOnly && c.Attribute != "" && c.Offers(size) && !c.IsFullSize(size) {
+			out = append(out, c)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b inventory.Card) int {
+		return cmp.Or(cmp.Compare(a.Attribute, b.Attribute), cmp.Compare(a.ID, b.ID))
+	})
+	return out
 }
 
 // compareCards orders cards from the fullest to the emptiest.

@@ -148,6 +148,10 @@ type SizesPublisher struct {
 	// paramsMissing is set while the ConfigMap is not found, so that its
 	// absence is logged at error level once, not on every retry.
 	paramsMissing bool
+	// unknownLogged is, by pool, the reserved card identities matching no
+	// card that were last logged, so the same list is not logged on every
+	// refresh.
+	unknownLogged map[string]string
 }
 
 // errReported marks an error publish has already logged; runDebounced
@@ -168,6 +172,8 @@ func NewSizesPublisher(c cache.Cache, apiReader client.Reader, writer client.Cli
 		resync:    sizesResync,
 		retryMax:  sizesRetryMax,
 		trigger:   make(chan struct{}, 1),
+
+		unknownLogged: map[string]string{},
 	}
 }
 
@@ -321,10 +327,22 @@ func runDebounced(ctx context.Context, trigger <-chan struct{}, resync <-chan ti
 }
 
 // publish computes every pool's sizes and patches the changed sizes keys.
+// It reads the parameter ConfigMap first, for the cards reserved for
+// whole-card use (fullCardOnly.<pool>), which the pool metrics reflect; the
+// metrics are refreshed even when the ConfigMap cannot be read.
 func (p *SizesPublisher) publish(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, sizesTimeout)
 	defer cancel()
-	pools, err := p.inventories(ctx)
+	var cm *corev1.ConfigMap
+	var cmErr error
+	if p.params.Name != "" {
+		cm, cmErr = p.readParams(ctx)
+	}
+	var reserved map[string][]string
+	if cm != nil {
+		reserved = fullCardOnlyFrom(cm.Data, p.pools)
+	}
+	pools, err := p.inventories(ctx, reserved)
 	if err != nil {
 		return err
 	}
@@ -333,6 +351,8 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 			forgetPool(name)
 		} else {
 			recordPool(pool)
+			recordFullCardOnly(name, reservedCards(pool))
+			p.logUnknownCards(ctx, pool, reserved[name])
 		}
 	}
 	// The queue gauge follows the gate; this refresh corrects it after a
@@ -349,23 +369,8 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 		// Metrics only: --policy-params is empty.
 		return nil
 	}
-	var cm corev1.ConfigMap
-	if err := p.apiReader.Get(ctx, p.params, &cm); err != nil {
-		if !apierrors.IsNotFound(err) {
-			return fmt.Errorf("get the policy parameters: %w", err)
-		}
-		// Logged once at error level; the retries until it reappears are
-		// logged at debug level only.
-		if p.paramsMissing {
-			return fmt.Errorf("the policy parameters do not exist: %w", errReported)
-		}
-		p.paramsMissing = true
-		logf.FromContext(ctx).Error(err, "the policy parameters do not exist; pool sizes are not published until an administrator creates them")
-		return fmt.Errorf("the policy parameters do not exist: %w", errReported)
-	}
-	if p.paramsMissing {
-		p.paramsMissing = false
-		logf.FromContext(ctx).Info("the policy parameters exist again; publishing pool sizes")
+	if cmErr != nil {
+		return cmErr
 	}
 	changes := diffSizes(cm.Data, desiredSizes(pools))
 	if len(changes) == 0 {
@@ -375,7 +380,7 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := p.writer.Patch(ctx, &cm, client.RawPatch(types.MergePatchType, body)); err != nil {
+	if err := p.writer.Patch(ctx, cm, client.RawPatch(types.MergePatchType, body)); err != nil {
 		return fmt.Errorf("patch the sizes of the policy parameters: %w", err)
 	}
 	log := logf.FromContext(ctx)
@@ -390,10 +395,49 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 	return nil
 }
 
+// readParams reads the parameter ConfigMap, uncached. Its absence is logged
+// at error level once; the retries until it reappears are logged at debug
+// level only.
+func (p *SizesPublisher) readParams(ctx context.Context) (*corev1.ConfigMap, error) {
+	var cm corev1.ConfigMap
+	if err := p.apiReader.Get(ctx, p.params, &cm); err != nil {
+		if !apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("get the policy parameters: %w", err)
+		}
+		if p.paramsMissing {
+			return nil, fmt.Errorf("the policy parameters do not exist: %w", errReported)
+		}
+		p.paramsMissing = true
+		logf.FromContext(ctx).Error(err, "the policy parameters do not exist; pool sizes are not published until an administrator creates them")
+		return nil, fmt.Errorf("the policy parameters do not exist: %w", errReported)
+	}
+	if p.paramsMissing {
+		p.paramsMissing = false
+		logf.FromContext(ctx).Info("the policy parameters exist again; publishing pool sizes")
+	}
+	return &cm, nil
+}
+
+// logUnknownCards logs at info level the reserved card identities of the
+// pool that name no card of it, which are ignored: once when the list
+// changes, not on every refresh.
+func (p *SizesPublisher) logUnknownCards(ctx context.Context, pool *inventory.Pool, ids []string) {
+	unknown := strings.Join(unknownCards(pool, ids), ",")
+	if p.unknownLogged[pool.Name] == unknown {
+		return
+	}
+	p.unknownLogged[pool.Name] = unknown
+	if unknown != "" {
+		logf.FromContext(ctx).Info("cards reserved for whole-card use that the pool does not have are ignored",
+			"pool", pool.Name, "key", fullCardOnlyKey(pool.Name), "unknownCards", unknown)
+	}
+}
+
 // inventories builds the inventory of each pool; a pool whose DeviceClass is
 // missing maps to nil. Sizes do not depend on allocations; the claims are
-// read for the free devices of the pool metrics.
-func (p *SizesPublisher) inventories(ctx context.Context) (map[string]*inventory.Pool, error) {
+// read for the free devices of the pool metrics. reserved are the cards
+// reserved for whole-card use, by pool.
+func (p *SizesPublisher) inventories(ctx context.Context, reserved map[string][]string) (map[string]*inventory.Pool, error) {
 	var sl resourcev1.ResourceSliceList
 	if err := p.reader.List(ctx, &sl); err != nil {
 		return nil, fmt.Errorf("list resource slices: %w", err)
@@ -414,7 +458,9 @@ func (p *SizesPublisher) inventories(ctx context.Context) (map[string]*inventory
 			errs = append(errs, fmt.Errorf("get device class %s: %w", name, err))
 			continue
 		}
-		pool, err := inventory.Build(ctx, &class, DriverName(&class), sl.Items, claims.Items, p.opts)
+		opts := p.opts
+		opts.FullCardOnly = cardSet(reserved[name])
+		pool, err := inventory.Build(ctx, &class, DriverName(&class), sl.Items, claims.Items, opts)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("inventory of pool %s: %w", name, err))
 			continue

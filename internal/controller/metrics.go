@@ -21,6 +21,7 @@ const (
 	metricPlacements         = "gpuportal_placements_total"
 	metricRequestsRejected   = "gpuportal_requests_rejected_total"
 	metricQueueLength        = "gpuportal_queue_length"
+	metricFullCardOnlyCards  = "gpuportal_full_card_only_cards"
 
 	// Values of the state label of metricPoolDevices.
 	stateTotal = "total"
@@ -53,6 +54,10 @@ var (
 		Name: metricQueueLength,
 		Help: "Assignments of a GPU pool waiting for the placement of another request of the pool to finish (reason Queued, --serialize-per-pool).",
 	}, []string{"pool"})
+	fullCardOnlyCards = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: metricFullCardOnlyCards,
+		Help: "Cards of a GPU pool reserved for whole-card use (fullCardOnly.<pool> of the policy parameters) that the pool has: they take requests of their full size only.",
+	}, []string{"pool"})
 )
 
 // rejectionReasons are the values of the reason label of metricRequestsRejected.
@@ -62,7 +67,7 @@ var rejectionReasons = []string{
 }
 
 func init() {
-	metrics.Registry.MustRegister(poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength)
+	metrics.Registry.MustRegister(poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength, fullCardOnlyCards)
 	// Every reason starts at zero, so a rate is defined before the first refusal.
 	for _, r := range rejectionReasons {
 		requestsRejected.WithLabelValues(r)
@@ -98,6 +103,13 @@ func forgetPool(name string) {
 	defer poolMetricsMu.Unlock()
 	poolDevices.DeletePartialMatch(prometheus.Labels{"pool": name})
 	cardRemainingRatio.DeletePartialMatch(prometheus.Labels{"pool": name})
+	fullCardOnlyCards.DeleteLabelValues(name)
+}
+
+// recordFullCardOnly sets the number of the pool's cards reserved for
+// whole-card use. The sizes publisher refreshes it.
+func recordFullCardOnly(pool string, n int) {
+	fullCardOnlyCards.WithLabelValues(pool).Set(float64(n))
 }
 
 // countRejection counts a refusal or hold-back of the given reason.

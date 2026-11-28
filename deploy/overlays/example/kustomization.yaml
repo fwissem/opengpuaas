@@ -64,6 +64,14 @@ images:
 #       - op: replace
 #         path: /data/pools
 #         value: gpu-a.example.com,gpu-b.example.com
+#       # Optional: cards reserved for whole-card use, per pool, as the
+#       # comma-separated values of the card attribute (--card-attribute) of
+#       # the cards. They take only requests of their full size; smaller
+#       # requests never land on them. The controller reads these keys and
+#       # never writes them; identities that match no card are ignored.
+#       - op: add
+#         path: /data/fullCardOnly.gpu-b.example.com
+#         value: GPU-B-1
 #   # variables[0] controllerServiceAccount: the only identity that may
 #   # change the sizes.* keys of the parameters
 #   - target:

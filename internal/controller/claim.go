@@ -1,8 +1,10 @@
 package controller
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -31,15 +33,46 @@ type cardPreference struct {
 	Int bool
 }
 
+// cardValue is the card attribute's value on one card, and whether the
+// attribute is an integer.
+type cardValue struct {
+	Value string
+	Int   bool
+}
+
+// cardExclusion names the cards a claim must not land on: the cards reserved
+// for whole-card use, for a size that is not their full size.
+type cardExclusion struct {
+	// Attribute is the card attribute's name (--card-attribute).
+	Attribute string
+	// Cards are the excluded cards' values; ExclusionSelector sorts them.
+	Cards []cardValue
+}
+
 // buildClaim returns the ResourceClaim of an assignment, without owner
-// reference. Without a preferred card it has one exact request "gpu" for one
-// device of the size. With one (packing), the request "gpu" is an ordered
-// list of two alternatives, both one device of the size in the same class:
-// "preferred" on the preferred card, then "any" on any card; the scheduler
-// takes the first it can satisfy. The preferred card is also recorded in the
-// annotation AnnotationPreferredCard.
+// reference and without excluded cards (buildClaimExcluding).
 func buildClaim(ga *v1alpha1.GPUAssignment, deviceClass, driver string, pref *cardPreference) *resourcev1.ResourceClaim {
+	return buildClaimExcluding(ga, deviceClass, driver, pref, nil)
+}
+
+// buildClaimExcluding returns the ResourceClaim of an assignment, without
+// owner reference. Without a preferred card it has one exact request "gpu"
+// for one device of the size. With one (packing), the request "gpu" is an
+// ordered list of two alternatives, both one device of the size in the same
+// class: "preferred" on the preferred card, then "any" on any card; the
+// scheduler takes the first it can satisfy. The preferred card is also
+// recorded in the annotation AnnotationPreferredCard.
+//
+// With excluded cards (cards reserved for whole-card use), the selector of
+// the exact request and of "any" also rules them out (ExclusionSelector), so
+// the scheduler cannot place the claim there; "preferred" names a card that
+// is never excluded. Without any, the claim is byte for byte buildClaim's.
+func buildClaimExcluding(ga *v1alpha1.GPUAssignment, deviceClass, driver string, pref *cardPreference, excl *cardExclusion) *resourcev1.ResourceClaim {
 	size := CELSelector(driver, ga.Spec.Memory)
+	anyCard := size
+	if excl != nil {
+		anyCard += ExclusionSelector(driver, excl.Attribute, excl.Cards)
+	}
 	claim := &resourcev1.ResourceClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      ClaimName(ga.Name),
@@ -53,7 +86,7 @@ func buildClaim(ga *v1alpha1.GPUAssignment, deviceClass, driver string, pref *ca
 			DeviceClassName: deviceClass,
 			AllocationMode:  resourcev1.DeviceAllocationModeExactCount,
 			Count:           1,
-			Selectors:       celSelectors(size),
+			Selectors:       celSelectors(anyCard),
 		}
 	} else {
 		claim.Annotations = map[string]string{AnnotationPreferredCard: pref.Value}
@@ -70,7 +103,7 @@ func buildClaim(ga *v1alpha1.GPUAssignment, deviceClass, driver string, pref *ca
 				DeviceClassName: deviceClass,
 				AllocationMode:  resourcev1.DeviceAllocationModeExactCount,
 				Count:           1,
-				Selectors:       celSelectors(size),
+				Selectors:       celSelectors(anyCard),
 			},
 		}
 	}
@@ -103,15 +136,112 @@ func preferredSelector(driver string, pref *cardPreference, size string) string 
 // (docs/architecture.md, section 5, "Verified on the simulated driver
 // only").
 func CardSelector(driver, attribute, value string, isInt bool) string {
+	return cardAttributeRef(driver, attribute) + " == " + cardLiteral(cardValue{Value: value, Int: isInt})
+}
+
+// cardAttributeRef is the presence guard and the reference to the card
+// attribute, without the comparison: "<name>" in device.attributes["<domain>"]
+// && device.attributes["<domain>"].<name>.
+func cardAttributeRef(driver, attribute string) string {
 	domain, name := driver, attribute
 	if d, n, ok := strings.Cut(attribute, "/"); ok {
 		domain, name = d, n
 	}
-	lit := strconv.Quote(value)
-	if isInt {
-		lit = value
+	return fmt.Sprintf("%q in device.attributes[%q] && device.attributes[%q].%s", name, domain, domain, name)
+}
+
+// cardLiteral is a card attribute's value as a CEL literal: a quoted string
+// (strconv.Quote), or the number of an integer attribute.
+func cardLiteral(v cardValue) string {
+	if v.Int {
+		return v.Value
 	}
-	return fmt.Sprintf("%q in device.attributes[%q] && device.attributes[%q].%s == %s", name, domain, domain, name, lit)
+	return strconv.Quote(v.Value)
+}
+
+// ExclusionSelector returns what the controller appends to a size selector
+// to rule cards out:
+//
+//	&& !("<name>" in device.attributes["<domain>"] && device.attributes["<domain>"].<name> in [<values>])
+//
+// with the values deduplicated and sorted (by value; a string before an
+// integer of the same text), so the text is deterministic. The guard makes a
+// device without the attribute a match, not an evaluation error (see
+// CardSelector). It returns "" when there is no card to exclude.
+func ExclusionSelector(driver, attribute string, cards []cardValue) string {
+	if len(cards) == 0 {
+		return ""
+	}
+	sorted := slices.Clone(cards)
+	slices.SortFunc(sorted, compareCardValues)
+	sorted = slices.Compact(sorted)
+	lits := make([]string, len(sorted))
+	for i, v := range sorted {
+		lits[i] = cardLiteral(v)
+	}
+	return fmt.Sprintf(" && !(%s in [%s])", cardAttributeRef(driver, attribute), strings.Join(lits, ", "))
+}
+
+func compareCardValues(a, b cardValue) int {
+	if c := cmp.Compare(a.Value, b.Value); c != 0 {
+		return c
+	}
+	switch {
+	case a.Int == b.Int:
+		return 0
+	case b.Int:
+		return -1
+	}
+	return 1
+}
+
+// isExclusionOf reports whether selector is size followed by an exclusion
+// clause exactly as ExclusionSelector builds it, for some non-empty list of
+// cards. The list is parsed and the clause rebuilt from it must give the
+// same text, so only the controller's canonical form (sorted, without
+// duplicates, quoted as strconv.Quote quotes) is accepted.
+func isExclusionOf(selector, size, driver, attribute string) bool {
+	body, ok := strings.CutPrefix(selector, size+" && !("+cardAttributeRef(driver, attribute)+" in [")
+	if !ok {
+		return false
+	}
+	if body, ok = strings.CutSuffix(body, "])"); !ok || body == "" {
+		return false
+	}
+	var cards []cardValue
+	for {
+		var v cardValue
+		if strings.HasPrefix(body, `"`) {
+			lit, err := strconv.QuotedPrefix(body)
+			if err != nil {
+				return false
+			}
+			if v.Value, err = strconv.Unquote(lit); err != nil {
+				return false
+			}
+			body = body[len(lit):]
+		} else {
+			end := strings.Index(body, ",")
+			if end < 0 {
+				end = len(body)
+			}
+			// As strconv.FormatInt writes it, which is how the inventory
+			// reads an integer attribute.
+			if n, err := strconv.ParseInt(body[:end], 10, 64); err != nil || strconv.FormatInt(n, 10) != body[:end] {
+				return false
+			}
+			v = cardValue{Value: body[:end], Int: true}
+			body = body[end:]
+		}
+		cards = append(cards, v)
+		if body == "" {
+			break
+		}
+		if body, ok = strings.CutPrefix(body, ", "); !ok {
+			return false
+		}
+	}
+	return size+ExclusionSelector(driver, attribute, cards) == selector
 }
 
 // claimRequestClass returns the device class of a request the controller
@@ -214,6 +344,15 @@ func releasePatch(claim *resourcev1.ResourceClaim, index int) ([]byte, error) {
 // sets are allowed: an extra constraint, configuration, alternative,
 // selector or admin access makes the claim something other than what the
 // assignment asked for.
+//
+// The selector of the exact request and of "any" is the size selector,
+// alone or followed by an exclusion of cards reserved for whole-card use in
+// exactly the form ExclusionSelector builds, whatever cards it lists. Which
+// cards are reserved is an administrator's setting that may change while a
+// claim exists (between its creation and its reservation, or across a
+// restart), and an exclusion only narrows the devices the claim may get, so
+// a claim made under an earlier setting is still the assignment's claim and
+// is kept, never failed or recreated.
 func claimMismatch(have, want *resourcev1.ResourceClaim, driver, cardAttribute string) string {
 	hd, wd := have.Spec.Devices, want.Spec.Devices
 	if len(hd.Requests) != 1 {
@@ -228,13 +367,21 @@ func claimMismatch(have, want *resourcev1.ResourceClaim, driver, cardAttribute s
 	}
 	we := w.Exactly
 	size := we.Selectors[0].CEL.Expression
+	// anyCard is the selector the exact request or "any" must have: the
+	// size, or the size with a well-formed exclusion.
+	anyCard := func(selectors []resourcev1.DeviceSelector) string {
+		if len(selectors) == 1 && selectors[0].CEL != nil && isExclusionOf(selectors[0].CEL.Expression, size, driver, cardAttribute) {
+			return selectors[0].CEL.Expression
+		}
+		return size
+	}
 	switch {
 	case h.Exactly != nil && len(h.FirstAvailable) == 0:
 		he := h.Exactly
 		if he.AdminAccess != nil && *he.AdminAccess {
 			return "request asks for admin access"
 		}
-		return deviceMismatch("request", he.DeviceClassName, he.AllocationMode, he.Count, he.Tolerations, he.Capacity, he.Selectors, we, size)
+		return deviceMismatch("request", he.DeviceClassName, he.AllocationMode, he.Count, he.Tolerations, he.Capacity, he.Selectors, we, anyCard(he.Selectors))
 	case h.Exactly == nil && len(h.FirstAvailable) == 2:
 		card := have.Annotations[AnnotationPreferredCard]
 		if card == "" {
@@ -244,7 +391,7 @@ func claimMismatch(have, want *resourcev1.ResourceClaim, driver, cardAttribute s
 		if pref.Name != SubRequestPreferred || other.Name != SubRequestAny {
 			return fmt.Sprintf("alternatives are named %q and %q, want %q and %q", pref.Name, other.Name, SubRequestPreferred, SubRequestAny)
 		}
-		if diff := deviceMismatch("alternative "+SubRequestAny, other.DeviceClassName, other.AllocationMode, other.Count, other.Tolerations, other.Capacity, other.Selectors, we, size); diff != "" {
+		if diff := deviceMismatch("alternative "+SubRequestAny, other.DeviceClassName, other.AllocationMode, other.Count, other.Tolerations, other.Capacity, other.Selectors, we, anyCard(other.Selectors)); diff != "" {
 			return diff
 		}
 		// The card attribute's type is not recorded: either form is one
