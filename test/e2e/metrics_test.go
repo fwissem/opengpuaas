@@ -21,6 +21,9 @@ import (
 	"testing"
 	"time"
 
+	dto "github.com/prometheus/client_model/go"
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -31,6 +34,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
 )
 
 // These scenarios need deploy/base installed as shipped: the metrics
@@ -41,13 +46,17 @@ import (
 // therefore not subject to the NetworkPolicies, so the token check is what
 // is tested; the TLS certificate is verified against the service CA for the
 // Service's DNS name. The last scenario asks the platform Thanos querier,
-// read-only, with the kubeconfig's bearer token (a cluster administrator's),
-// and skips when the querier cannot be reached or the kubeconfig holds no
-// token.
+// read-only, with the kubeconfig's bearer token (a cluster administrator's)
+// or, when the kubeconfig authenticates by certificate, a short-lived token
+// of a test ServiceAccount bound to cluster-monitoring-view, and skips when
+// the querier cannot be reached.
 
 const (
 	metricsReaderRole = "dra-gpu-portal-metrics-reader"
-	metricsWait       = 5 * time.Minute
+	// monitoringViewRole lets a ServiceAccount query the platform
+	// monitoring through the Thanos querier.
+	monitoringViewRole = "cluster-monitoring-view"
+	metricsWait        = 5 * time.Minute
 )
 
 // metricsEndpoint is one component's metrics Service and the metric names
@@ -166,15 +175,25 @@ func serviceAccountToken(t *testing.T, ns, name string) string {
 // refused (and the refusal cached) before the binding takes effect.
 func bindMetricsReader(t *testing.T, ns, sa string) {
 	t.Helper()
+	bindClusterRole(t, ns, sa, metricsReaderRole, authorizationv1.SubjectAccessReviewSpec{
+		NonResourceAttributes: &authorizationv1.NonResourceAttributes{Path: "/metrics", Verb: "get"},
+	})
+}
+
+// bindClusterRole binds the ClusterRole to the ServiceAccount, removing the
+// binding when the test ends, and waits until the authorizer allows the
+// ServiceAccount what access asks for.
+func bindClusterRole(t *testing.T, ns, sa, role string, access authorizationv1.SubjectAccessReviewSpec) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	crb := &rbacv1.ClusterRoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: "e2e-metrics-reader-" + ns},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: metricsReaderRole},
+		ObjectMeta: metav1.ObjectMeta{Name: "e2e-" + strings.TrimPrefix(role, "dra-gpu-portal-") + "-" + ns},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role},
 		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: sa, Namespace: ns}},
 	}
 	if err := k8sClient.Create(ctx, crb); err != nil {
-		t.Fatalf("bind %s: %v", metricsReaderRole, err)
+		t.Fatalf("bind %s: %v", role, err)
 	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -184,12 +203,15 @@ func bindMetricsReader(t *testing.T, ns, sa string) {
 		}
 	})
 	user := "system:serviceaccount:" + ns + ":" + sa
-	poll(t, time.Minute, user+" may get /metrics", func(ctx context.Context) (bool, string) {
-		sar := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
-			User:                  user,
-			Groups:                []string{"system:serviceaccounts", "system:serviceaccounts:" + ns, "system:authenticated"},
-			NonResourceAttributes: &authorizationv1.NonResourceAttributes{Path: "/metrics", Verb: "get"},
-		}}
+	what := user + " may get /metrics"
+	if access.ResourceAttributes != nil {
+		what = fmt.Sprintf("%s may %s %s", user, access.ResourceAttributes.Verb, access.ResourceAttributes.Resource)
+	}
+	poll(t, time.Minute, what, func(ctx context.Context) (bool, string) {
+		spec := access
+		spec.User = user
+		spec.Groups = []string{"system:serviceaccounts", "system:serviceaccounts:" + ns, "system:authenticated"}
+		sar := &authorizationv1.SubjectAccessReview{Spec: spec}
 		if err := k8sClient.Create(ctx, sar); err != nil {
 			return false, err.Error()
 		}
@@ -283,9 +305,6 @@ func TestPlatformPrometheusScrapes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load kubeconfig: %v", err)
 	}
-	if cfg.BearerToken == "" {
-		t.Skip("the kubeconfig holds no bearer token: the Thanos querier needs one (log in with oc login)")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	route := &unstructured.Unstructured{}
@@ -297,6 +316,17 @@ func TestPlatformPrometheusScrapes(t *testing.T) {
 	if host == "" {
 		t.Skip("the Route openshift-monitoring/thanos-querier has no host")
 	}
+	// A kubeconfig that authenticates by certificate has no token for the
+	// querier: a test ServiceAccount allowed to read the platform metrics
+	// gets a short-lived one.
+	token := cfg.BearerToken
+	if token == "" {
+		ns := newTestNamespace(t, "e2e-thanos")
+		token = serviceAccountToken(t, ns, "monitoring-viewer")
+		bindClusterRole(t, ns, "monitoring-viewer", monitoringViewRole, authorizationv1.SubjectAccessReviewSpec{
+			ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "get", Resource: "namespaces"},
+		})
+	}
 	hc := &http.Client{Timeout: 30 * time.Second, Transport: ingressTransport(t, host, discoverOAuth(t))}
 	query := `up{job=~".*dra-gpu-portal.*"}`
 	u := "https://" + host + "/api/v1/query?query=" + url.QueryEscape(query)
@@ -306,7 +336,7 @@ func TestPlatformPrometheusScrapes(t *testing.T) {
 		if err != nil {
 			return r, err
 		}
-		req.Header.Set("Authorization", "Bearer "+cfg.BearerToken)
+		req.Header.Set("Authorization", "Bearer "+token)
 		res, err := hc.Do(req)
 		if err != nil {
 			return r, err
@@ -362,4 +392,81 @@ func keys(m map[string]bool) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+// TestControllerMetricsShowAssignments reads /metrics of the controller, as
+// a ServiceAccount bound to the reader role, once an assignment of a test
+// namespace is reserved: the assignment gauge counts it under its phase,
+// pool, published size and namespace, the expiry gauges have the namespace's
+// series, the quota gauges show the limit optIn granted, and the time to
+// reserved of its pool has at least one observation.
+func TestControllerMetricsShowAssignments(t *testing.T) {
+	requireAssignmentAPI(t)
+	ns := newTestNamespace(t, "e2e-metrics-state")
+	optIn(t, ns)
+	reader := serviceAccountToken(t, ns, "metrics-reader")
+	bindMetricsReader(t, ns, "metrics-reader")
+	pool := serviceCA(t)
+
+	ga := newAssignment(ns, "e2e-metrics")
+	createAssignment(t, ga)
+	waitForAssignment(t, ga, 3*time.Minute, "phase Reserved", func(g *v1alpha1.GPUAssignment) bool {
+		return g.Status.Phase == v1alpha1.PhaseReserved
+	})
+	gpuPool, size := ga.Spec.Pool, ga.Spec.Memory.String()
+
+	ep := metricsEndpoints[0]
+	addr := portForward(t, ep.service, ep.port)
+	want := []struct {
+		name   string
+		labels map[string]string
+	}{
+		{"gpuportal_assignments", map[string]string{"phase": "Reserved", "pool": gpuPool, "size": size, "namespace": ns}},
+		{"gpuportal_assignments_expiring", map[string]string{"pool": gpuPool, "namespace": ns}},
+		{"gpuportal_assignments_expired", map[string]string{"pool": gpuPool, "namespace": ns}},
+		{"gpuportal_quota_hard_devices", map[string]string{"pool": gpuPool, "namespace": ns}},
+	}
+	start := time.Now()
+	poll(t, 2*time.Minute, "the assignment and quota series of "+ns, func(context.Context) (bool, string) {
+		code, body := metricsGet(t, pool, ep.service, addr, reader)
+		if code != http.StatusOK {
+			return false, fmt.Sprintf("status %d", code)
+		}
+		parser := expfmt.NewTextParser(model.UTF8Validation)
+		families, err := parser.TextToMetricFamilies(strings.NewReader(body))
+		if err != nil {
+			return false, "parse: " + err.Error()
+		}
+		for _, w := range want {
+			m := findSeries(families[w.name], w.labels)
+			if m == nil {
+				return false, fmt.Sprintf("no %s%v", w.name, w.labels)
+			}
+			if w.name == "gpuportal_assignments" && m.GetGauge().GetValue() != 1 {
+				return false, fmt.Sprintf("%s%v = %g, want 1", w.name, w.labels, m.GetGauge().GetValue())
+			}
+		}
+		h := findSeries(families["gpuportal_time_to_reserved_seconds"], map[string]string{"pool": gpuPool})
+		if h == nil || h.GetHistogram().GetSampleCount() < 1 {
+			return false, "no observation of gpuportal_time_to_reserved_seconds for pool " + gpuPool
+		}
+		return true, ""
+	})
+	t.Logf("the series of %s served after %s", ns, time.Since(start).Round(time.Millisecond))
+}
+
+// findSeries returns the series of the family that has all the labels.
+func findSeries(f *dto.MetricFamily, labels map[string]string) *dto.Metric {
+	for _, m := range f.GetMetric() {
+		n := 0
+		for _, l := range m.GetLabel() {
+			if v, ok := labels[l.GetName()]; ok && v == l.GetValue() {
+				n++
+			}
+		}
+		if n == len(labels) {
+			return m
+		}
+	}
+	return nil
 }

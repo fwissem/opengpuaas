@@ -131,6 +131,7 @@ func NewGPUAssignmentReconciler(mgr ctrl.Manager, cfg Config) (*GPUAssignmentRec
 	position := &atomic.Bool{}
 	position.Store(cfg.PositionPreferenceOn())
 	initMoveMetrics(cfg.Pools)
+	initTimeToReserved(cfg.Pools)
 	moves := newMoveState(cfg.MoveUnusedReservations, cfg.MoveInterval, cfg.MoveQuotaGrace)
 	moves.correction = cfg.MoveCorrectionWindow
 	return &GPUAssignmentReconciler{
@@ -184,6 +185,8 @@ func (r *GPUAssignmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err != nil {
 		return fmt.Errorf("set up %s: %w", ControllerName, err)
 	}
+	// The assignment and quota gauges, read from the cache at scrape time.
+	stateMetrics.setSource(&stateSource{reader: mgr.GetCache(), pools: r.cfg.Pools, optInLabel: r.cfg.OptInLabel, elected: mgr.Elected()})
 	// Once at start: warn about DeviceClasses that reach the pools' devices.
 	if err := mgr.Add(manager.RunnableFunc(r.warnBypassingClasses)); err != nil {
 		return fmt.Errorf("add the device class check: %w", err)
@@ -1353,6 +1356,10 @@ func (r *GPUAssignmentReconciler) reserve(ctx context.Context, ga *v1alpha1.GPUA
 	prevReserved := meta.IsStatusConditionTrue(st.Conditions, v1alpha1.ConditionReserved)
 	if setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved, msg) {
 		r.recorder.Event(ga, corev1.EventTypeNormal, eventReserved, msg)
+	}
+	if d, ok := reservedAfter(ga, prevReserved); ok {
+		pool := ga.Spec.Pool
+		r.count(func() { observeTimeToReserved(pool, d) })
 	}
 	// Once per allocation: when the assignment becomes reserved, or when a
 	// moving reservation is reserved again (it kept its Reserved condition).
