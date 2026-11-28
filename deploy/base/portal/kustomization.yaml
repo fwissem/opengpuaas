@@ -2,7 +2,7 @@
 # The parent deploy/base/kustomization.yaml lists `portal` under resources and
 # sets `namespace: dra-gpu-portal`. Selectors are written out in the
 # manifests (component label included) instead of being added here, so that
-# the namespace-wide default-deny NetworkPolicy keeps its empty pod selector.
+# each selector is visible where it is used. OAuthClient is cluster-scoped.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 labels:
@@ -19,3 +19,4 @@ resources:
   - service.yaml
   - route.yaml
   - networkpolicy.yaml
+  - oauthclient.yaml

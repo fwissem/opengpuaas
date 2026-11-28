@@ -1,0 +1,22 @@
+# The proxy's own OAuth client, so the proxy needs no ServiceAccount token
+# and holds no cluster rights. Cluster-scoped.
+#  - grantMethod auto: users are not asked to approve; the client can only
+#    obtain the two scopes below.
+#  - scopeRestrictions: tokens issued to this client carry user:info and
+#    user:check-access at most (the portal's --required-token-scopes).
+#  - redirectURIs and secret are deliberately absent, so that applying the
+#    base again never resets them. The install step sets redirectURIs to
+#    ["https://<route host>/oauth/callback"] and secret to the random value it
+#    also stores in the Secret dra-gpu-portal-portal-oauth-client (key
+#    client_secret); see the comment at the top of deployment.yaml.
+apiVersion: oauth.openshift.io/v1
+kind: OAuthClient
+metadata:
+  name: dra-gpu-portal
+  labels:
+    app.kubernetes.io/component: portal
+grantMethod: auto
+scopeRestrictions:
+  - literals:
+      - user:info
+      - user:check-access

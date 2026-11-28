@@ -3,10 +3,11 @@
 package e2e
 
 import (
-	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -15,8 +16,6 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -30,33 +29,33 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// These scenarios need deploy/base installed with the portal running, and
-// two users of an identity provider with a login form (htpasswd, LDAP),
-// alice and gpu-admin, who share the password in E2E_USER_PASSWORD. The
-// password is read from the environment only and never logged. They go
-// through the Route as a browser does: the oauth-proxy sidecar accepts only
-// its own login session (it has no --openshift-delegate-urls, so it ignores
-// bearer tokens), so each test logs in through the OpenShift OAuth server's
-// login form and approves the portal's scopes.
+// These scenarios need deploy/base installed with the portal running (its
+// two Secrets and the OAuthClient's secret and redirect URI set by the
+// install step), and two users of an identity provider with a login form
+// (htpasswd, LDAP), alice and gpu-admin, who share the password in
+// E2E_USER_PASSWORD. The password is read from the environment only, never
+// logged and never put on a command line; it is sent only over HTTPS to the
+// OAuth server named by the API server's OAuth metadata.
+//
+// The oauth-proxy sidecar accepts only its own login session (it has no
+// --openshift-delegate-urls, so it ignores bearer tokens), so each test logs
+// in through the OAuth server's login form as a browser does.
 //
 // Optional: E2E_IDENTITY_PROVIDER names the identity provider to pick when
-// the OAuth server offers several (default: the first offered); E2E_OC is
-// the oc binary (default: oc on PATH).
+// the OAuth server offers several (default: the first offered).
 
 const (
 	portalNamespace   = "dra-gpu-portal"
 	portalRouteName   = "dra-gpu-portal"
-	portalOAuthClient = "system:serviceaccount:dra-gpu-portal:dra-gpu-portal-portal"
-	portalCookie      = "_oauth_proxy"
+	portalOAuthClient = "dra-gpu-portal"
+	challengingClient = "openshift-challenging-client"
 	adminTestUser     = "gpu-admin"
 	adminRole         = "gaas-admin"
 	passwordEnv       = "E2E_USER_PASSWORD"
 	identityEnv       = "E2E_IDENTITY_PROVIDER"
-	ocEnv             = "E2E_OC"
 	maxBody           = 1 << 20
 )
 
@@ -85,6 +84,44 @@ func portalHost(t *testing.T) string {
 		t.Fatalf("Route %s/%s has no host yet", portalNamespace, portalRouteName)
 	}
 	return host
+}
+
+// oauthServer is the cluster's OAuth server, from the API server's OAuth
+// metadata.
+type oauthServer struct {
+	host      string   // the issuer's host; the only host that sees a password
+	authorize *url.URL // the authorization endpoint
+}
+
+func discoverOAuth(t *testing.T) oauthServer {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	raw, err := discover.RESTClient().Get().AbsPath("/.well-known/oauth-authorization-server").DoRaw(ctx)
+	if err != nil {
+		t.Fatalf("read the OAuth metadata: %v", err)
+	}
+	var meta struct {
+		Issuer                string `json:"issuer"`
+		AuthorizationEndpoint string `json:"authorization_endpoint"`
+	}
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		t.Fatalf("parse the OAuth metadata: %v", err)
+	}
+	issuer, err := url.Parse(meta.Issuer)
+	if err != nil || issuer.Scheme != "https" || issuer.Host == "" {
+		t.Fatalf("OAuth issuer %q is not an https URL", meta.Issuer)
+	}
+	authorize, err := url.Parse(meta.AuthorizationEndpoint)
+	if err != nil || authorize.Scheme != "https" || authorize.Host != issuer.Host {
+		t.Fatalf("OAuth authorization endpoint %q is not https on the issuer host %s", meta.AuthorizationEndpoint, issuer.Host)
+	}
+	return oauthServer{host: issuer.Host, authorize: authorize}
+}
+
+// onIssuer reports whether u is an https URL on the OAuth server.
+func (o oauthServer) onIssuer(u *url.URL) bool {
+	return u.Scheme == "https" && u.Host == o.host
 }
 
 // ingressTLS trusts the system roots and the CA of the cluster's default
@@ -128,82 +165,76 @@ func noRedirect(tlsCfg *tls.Config, jar http.CookieJar) *http.Client {
 	}
 }
 
-// ocBinary is the oc command the scenarios run.
-func ocBinary() string {
-	if oc := os.Getenv(ocEnv); oc != "" {
-		return oc
+// tokenObjectName is the name of the OAuthAccessToken object of a token:
+// for sha256~ tokens, the prefix and the unpadded base64url SHA-256 of the
+// rest.
+func tokenObjectName(token string) string {
+	rest, ok := strings.CutPrefix(token, "sha256~")
+	if !ok {
+		return token
 	}
-	return "oc"
+	sum := sha256.Sum256([]byte(rest))
+	return "sha256~" + base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-// runOC runs oc with args; secret is removed from what is reported.
-func runOC(args []string, secret string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, ocBinary(), args...)
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	err := cmd.Run()
-	text := strings.TrimSpace(out.String())
-	if secret != "" {
-		text = strings.ReplaceAll(text, secret, "[redacted]")
-	}
-	return text, err
-}
-
-// ocLogin logs user in with oc against the suite's API server, into a
-// kubeconfig of its own, and returns the user's token. The token is revoked
-// with oc logout when the test ends. Neither the password nor the token is
-// logged.
-func ocLogin(t *testing.T, user, password string) string {
+func deleteAccessToken(t *testing.T, name, what string) {
 	t.Helper()
-	rules := clientcmd.NewDefaultClientConfigLoadingRules()
-	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{}).ClientConfig()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	tok := &unstructured.Unstructured{}
+	tok.SetGroupVersionKind(schema.GroupVersionKind{Group: "oauth.openshift.io", Version: "v1", Kind: "OAuthAccessToken"})
+	tok.SetName(name)
+	if err := k8sClient.Delete(ctx, tok); err != nil && !apierrors.IsNotFound(err) {
+		t.Errorf("delete %s: %v", what, err)
+	}
+}
+
+// challengeToken obtains a full-scope token for user with the OAuth
+// server's challenge flow, as oc login does but without a command line:
+// Basic auth to the authorization endpoint for the challenging client, the
+// token in the fragment of the redirect. The token is deleted when the test
+// ends. Neither the password nor the token is logged.
+func challengeToken(t *testing.T, tlsCfg *tls.Config, oauth oauthServer, user, password string) string {
+	t.Helper()
+	u := *oauth.authorize
+	u.RawQuery = url.Values{"client_id": {challengingClient}, "response_type": {"token"}}.Encode()
+	if !oauth.onIssuer(&u) {
+		t.Fatalf("authorization endpoint %s is not on the issuer", u.Host)
+	}
+	req, err := http.NewRequest(http.MethodGet, u.String(), nil)
 	if err != nil {
-		t.Fatalf("load kubeconfig: %v", err)
+		t.Fatal(err)
 	}
-	dir := t.TempDir()
-	kubeconfig := filepath.Join(dir, "kubeconfig")
-	args := []string{"login", cfg.Host, "-u", user, "-p", password, "--kubeconfig", kubeconfig}
-	// The same trust as the suite's own kubeconfig.
-	switch {
-	case len(cfg.CAData) > 0:
-		ca := filepath.Join(dir, "ca.crt")
-		if err := os.WriteFile(ca, cfg.CAData, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		args = append(args, "--certificate-authority", ca)
-	case cfg.CAFile != "":
-		args = append(args, "--certificate-authority", cfg.CAFile)
-	case cfg.Insecure:
-		args = append(args, "--insecure-skip-tls-verify=true")
+	req.SetBasicAuth(user, password)
+	req.Header.Set("X-CSRF-Token", "1")
+	resp, err := noRedirect(tlsCfg, nil).Do(req)
+	if err != nil {
+		t.Fatalf("token for %s: %v", user, err)
 	}
-	if out, err := runOC(args, password); err != nil {
-		t.Fatalf("oc login as %s: %v: %s", user, err, out)
+	_ = readBody(resp)
+	loc, err := resp.Location()
+	if resp.StatusCode != http.StatusFound || err != nil {
+		t.Fatalf("token for %s: status %d, want 302 with the token (wrong password, or no challenge-capable identity provider?)", user, resp.StatusCode)
 	}
-	t.Cleanup(func() {
-		if out, err := runOC([]string{"logout", "--kubeconfig", kubeconfig}, ""); err != nil {
-			t.Errorf("oc logout %s: %v: %s", user, err, out)
-		}
-	})
-	token, err := runOC([]string{"whoami", "-t", "--kubeconfig", kubeconfig}, "")
+	fragment, err := url.ParseQuery(loc.Fragment)
+	token := fragment.Get("access_token")
 	if err != nil || token == "" {
-		t.Fatalf("oc whoami -t as %s failed: %v", user, err)
+		t.Fatalf("token for %s: the redirect carries no access_token", user)
 	}
+	t.Cleanup(func() { deleteAccessToken(t, tokenObjectName(token), "the test token of "+user) })
 	return token
 }
 
 // htmlForm is a form of an OAuth server page.
 type htmlForm struct {
-	action  string
-	fields  url.Values
-	inputs  []string          // names of the text, password and hidden inputs
-	submits map[string]string // submit buttons, by name
+	action string
+	fields url.Values
+	inputs []string // names of the inputs
 }
 
 var (
 	formRE  = regexp.MustCompile(`(?is)<form\b([^>]*)>(.*?)</form>`)
-	fieldRE = regexp.MustCompile(`(?is)<(input|button)\b([^>]*)>`)
+	inputRE = regexp.MustCompile(`(?is)<input\b([^>]*)>`)
 	attrRE  = regexp.MustCompile(`(?is)([a-z_:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?`)
 	idpRE   = regexp.MustCompile(`(?is)href\s*=\s*"([^"]*[?&](?:amp;)?idp=[^"]*)"`)
 )
@@ -217,30 +248,19 @@ func attrs(s string) map[string]string {
 }
 
 // parseForms reads the forms of an HTML page: enough for the OAuth server's
-// login and approval pages, which are plain server-rendered forms.
+// login page, a plain server-rendered form.
 func parseForms(body string) []htmlForm {
 	var forms []htmlForm
 	for _, f := range formRE.FindAllStringSubmatch(body, -1) {
-		form := htmlForm{action: attrs(f[1])["action"], fields: url.Values{}, submits: map[string]string{}}
-		for _, in := range fieldRE.FindAllStringSubmatch(f[2], -1) {
-			a := attrs(in[2])
+		form := htmlForm{action: attrs(f[1])["action"], fields: url.Values{}}
+		for _, in := range inputRE.FindAllStringSubmatch(f[2], -1) {
+			a := attrs(in[1])
 			name := a["name"]
 			if name == "" {
 				continue
 			}
-			typ := strings.ToLower(a["type"])
-			if strings.EqualFold(in[1], "button") && typ == "" {
-				typ = "submit"
-			}
-			switch typ {
-			case "submit", "button":
-				form.submits[name] = a["value"]
-			case "checkbox", "radio":
-				// The approval page lists the requested scopes as checkboxes;
-				// approve them all.
-				if _, checked := a["checked"]; checked || name == "scope" {
-					form.fields.Add(name, a["value"])
-				}
+			switch strings.ToLower(a["type"]) {
+			case "submit", "button", "checkbox", "radio":
 			default:
 				form.inputs = append(form.inputs, name)
 				form.fields.Add(name, a["value"])
@@ -258,11 +278,13 @@ func readBody(resp *http.Response) string {
 }
 
 // portalLogin logs user in to the portal as a browser does: the proxy sends
-// it to the OAuth server, the user fills the login form and approves the
-// portal's scopes, and the proxy sets its session cookie. It returns a
-// client that carries the session and does not follow redirects. The
-// session's access token is deleted when the test ends.
-func portalLogin(t *testing.T, host string, tlsCfg *tls.Config, user, password string) *http.Client {
+// it to the OAuth server, the user fills the login form (the password goes
+// only to an https URL on the issuer), the OAuth client's grant is automatic,
+// and the proxy sets its session cookie. The session counts as established
+// only when GET /api/v1/me answers 200. It returns a client that carries the
+// session and does not follow redirects. The session's access token and
+// grant are deleted when the test ends.
+func portalLogin(t *testing.T, host string, tlsCfg *tls.Config, oauth oauthServer, user, password string) *http.Client {
 	t.Helper()
 	t.Cleanup(func() { deletePortalTokens(t, user) })
 	jar, err := cookiejar.New(nil)
@@ -270,43 +292,52 @@ func portalLogin(t *testing.T, host string, tlsCfg *tls.Config, user, password s
 		t.Fatal(err)
 	}
 	browser := noRedirect(tlsCfg, jar)
-	browser.CheckRedirect = nil // follow, with the cookie jar, as a browser does
-	portal := &url.URL{Scheme: "https", Host: host, Path: "/"}
-	hasSession := func() bool {
-		return slices.ContainsFunc(jar.Cookies(portal), func(c *http.Cookie) bool { return strings.HasPrefix(c.Name, portalCookie) })
+	// Follow redirects, with the cookie jar, between the portal and the
+	// OAuth server only.
+	browser.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL.Scheme != "https" || (req.URL.Host != host && req.URL.Host != oauth.host) {
+			return fmt.Errorf("redirect to unexpected host %s", req.URL.Host)
+		}
+		if len(via) >= 10 {
+			return fmt.Errorf("too many redirects")
+		}
+		return nil
 	}
+	api := noRedirect(tlsCfg, jar)
 
-	resp, err := browser.Get(portal.JoinPath("oauth", "start").String())
+	resp, err := browser.Get("https://" + host + "/oauth/start")
 	if err != nil {
 		t.Fatalf("open the portal login: %v", err)
 	}
 	loginSent := false
-	for step := 0; step < 8; step++ {
+	for step := 0; step < 6; step++ {
 		page := resp.Request.URL
 		body := readBody(resp)
-		if hasSession() {
-			return noRedirect(tlsCfg, jar)
-		}
-		forms := parseForms(body)
-		var next *http.Request
-		for _, f := range forms {
-			action, err := page.Parse(f.action)
-			if err != nil {
-				t.Fatalf("form action on %s: %v", page.Path, err)
+		if page.Host == host {
+			code, _, _, err := portalDo(api, http.MethodGet, host, "/api/v1/me", nil)
+			if err != nil || code != http.StatusOK {
+				t.Fatalf("login of %s: back at the portal (%s, status %d) but /api/v1/me answers %d (%v)", user, page.Path, resp.StatusCode, code, err)
 			}
-			switch {
-			case slices.Contains(f.inputs, "password"):
-				if loginSent {
-					t.Fatalf("the OAuth server refused the login of %s (login form shown again at %s)", user, page.Path)
-				}
-				loginSent = true
-				f.fields.Set("username", user)
-				f.fields.Set("password", password)
-			case f.submits["approve"] != "":
-				f.fields.Set("approve", f.submits["approve"])
-			default:
+			return api
+		}
+		if !oauth.onIssuer(page) {
+			t.Fatalf("login of %s: at unexpected %s", user, page.Host)
+		}
+		var next *http.Request
+		for _, f := range parseForms(body) {
+			if !slices.Contains(f.inputs, "password") {
 				continue
 			}
+			action, err := page.Parse(f.action)
+			if err != nil || !oauth.onIssuer(action) {
+				t.Fatalf("login of %s: the login form posts to %s, not to https on the issuer %s", user, action.Host, oauth.host)
+			}
+			if loginSent {
+				t.Fatalf("the OAuth server refused the login of %s (login form shown again at %s)", user, page.Path)
+			}
+			loginSent = true
+			f.fields.Set("username", user)
+			f.fields.Set("password", password)
 			next, err = http.NewRequest(http.MethodPost, action.String(), strings.NewReader(f.fields.Encode()))
 			if err != nil {
 				t.Fatal(err)
@@ -320,7 +351,7 @@ func portalLogin(t *testing.T, host string, tlsCfg *tls.Config, user, password s
 			want := os.Getenv(identityEnv)
 			for _, m := range idpRE.FindAllStringSubmatch(body, -1) {
 				link, err := page.Parse(html.UnescapeString(m[1]))
-				if err != nil {
+				if err != nil || !oauth.onIssuer(link) {
 					continue
 				}
 				if want == "" || link.Query().Get("idp") == want {
@@ -330,21 +361,18 @@ func portalLogin(t *testing.T, host string, tlsCfg *tls.Config, user, password s
 			}
 		}
 		if next == nil {
-			t.Fatalf("login of %s: unexpected page %s (status %d), neither a login form, an approval form nor an identity provider choice", user, page.Host+page.Path, resp.StatusCode)
+			t.Fatalf("login of %s: unexpected page %s (status %d), neither a login form nor an identity provider choice (a grant prompt means the OAuthClient is not grantMethod auto)", user, page.Host+page.Path, resp.StatusCode)
 		}
 		if resp, err = browser.Do(next); err != nil {
 			t.Fatalf("login of %s at %s: %v", user, next.URL.Host+next.URL.Path, err)
 		}
 	}
-	_ = readBody(resp)
-	if !hasSession() {
-		t.Fatalf("login of %s: no portal session after the OAuth flow (last page %s, status %d)", user, resp.Request.URL.Host+resp.Request.URL.Path, resp.StatusCode)
-	}
-	return noRedirect(tlsCfg, jar)
+	t.Fatalf("login of %s: no portal session after the OAuth flow (last page %s, status %d)", user, resp.Request.URL.Host+resp.Request.URL.Path, resp.StatusCode)
+	return nil
 }
 
-// deletePortalTokens deletes the OAuth access tokens and the scope grant
-// that user's portal logins created, so no session outlives the test.
+// deletePortalTokens deletes the OAuth access tokens and the grant that
+// user's portal logins created, so no session outlives the test.
 func deletePortalTokens(t *testing.T, user string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -359,18 +387,15 @@ func deletePortalTokens(t *testing.T, user string) {
 		tok := &list.Items[i]
 		u, _, _ := unstructured.NestedString(tok.Object, "userName")
 		c, _, _ := unstructured.NestedString(tok.Object, "clientName")
-		if u != user || c != portalOAuthClient {
-			continue
-		}
-		if err := k8sClient.Delete(ctx, tok); err != nil && !apierrors.IsNotFound(err) {
-			t.Errorf("delete a portal access token of %s: %v", user, err)
+		if u == user && c == portalOAuthClient {
+			deleteAccessToken(t, tok.GetName(), "a portal access token of "+user)
 		}
 	}
 	grant := &unstructured.Unstructured{}
 	grant.SetGroupVersionKind(schema.GroupVersionKind{Group: "oauth.openshift.io", Version: "v1", Kind: "OAuthClientAuthorization"})
 	grant.SetName(user + ":" + portalOAuthClient)
 	if err := k8sClient.Delete(ctx, grant); err != nil && !apierrors.IsNotFound(err) {
-		t.Errorf("delete the portal scope grant of %s: %v", user, err)
+		t.Errorf("delete the portal grant of %s: %v", user, err)
 	}
 }
 
@@ -387,26 +412,27 @@ type portalNamespaces struct {
 	} `json:"namespaces"`
 }
 
-// portalGet sends GET path to the portal with the extra headers and returns
-// the status and body.
-func portalGet(c *http.Client, host, path string, header http.Header) (int, []byte, error) {
-	req, err := http.NewRequest(http.MethodGet, "https://"+host+path, nil)
+// portalDo sends method path to the portal with the extra headers and
+// returns the status, the response headers and the body.
+func portalDo(c *http.Client, method, host, path string, header http.Header) (int, http.Header, []byte, error) {
+	req, err := http.NewRequest(method, "https://"+host+path, nil)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	for k, v := range header {
 		req.Header[k] = v
 	}
 	resp, err := c.Do(req)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
-	return resp.StatusCode, []byte(readBody(resp)), nil
+	body := readBody(resp)
+	return resp.StatusCode, resp.Header, []byte(body), nil
 }
 
 // portalJSON sends GET path, wants 200 and decodes the body into out.
 func portalJSON(c *http.Client, host, path string, header http.Header, out any) error {
-	code, body, err := portalGet(c, host, path, header)
+	code, _, body, err := portalDo(c, http.MethodGet, host, path, header)
 	if err != nil {
 		return err
 	}
@@ -419,16 +445,27 @@ func portalJSON(c *http.Client, host, path string, header http.Header, out any) 
 	return nil
 }
 
-// wantRefused checks that the proxy does not let the request through: the
-// answer is a redirect to the login, 401 or 403, never 200.
-func wantRefused(t *testing.T, c *http.Client, host, path string, header http.Header, what string) {
+// wantLoginRedirect checks that the proxy answers a request without a
+// session with exactly a 302 to the OAuth server's authorization endpoint
+// for the portal's OAuth client.
+func wantLoginRedirect(t *testing.T, c *http.Client, oauth oauthServer, host, path string, header http.Header, what string) {
 	t.Helper()
-	code, _, err := portalGet(c, host, path, header)
+	code, h, _, err := portalDo(c, http.MethodGet, host, path, header)
 	if err != nil {
 		t.Fatalf("%s: GET %s: %v", what, path, err)
 	}
-	if code == http.StatusOK || (code >= 200 && code < 300) {
-		t.Errorf("%s: GET %s answered %d, want a refusal (redirect to the login, 401 or 403)", what, path, code)
+	if code != http.StatusFound {
+		t.Errorf("%s: GET %s answered %d, want 302 to the login", what, path, code)
+		return
+	}
+	loc, err := url.Parse(h.Get("Location"))
+	switch {
+	case err != nil:
+		t.Errorf("%s: GET %s: Location: %v", what, path, err)
+	case !oauth.onIssuer(loc) || loc.Path != "/oauth/authorize" || loc.Path != oauth.authorize.Path:
+		t.Errorf("%s: GET %s redirects to %s%s, want https://%s/oauth/authorize", what, path, loc.Host, loc.Path, oauth.host)
+	case loc.Query().Get("client_id") != portalOAuthClient:
+		t.Errorf("%s: GET %s redirects for client %q, want %s", what, path, loc.Query().Get("client_id"), portalOAuthClient)
 	}
 }
 
@@ -452,6 +489,7 @@ func TestPortalUserThroughRoute(t *testing.T) {
 	password := userPassword(t)
 	host := portalHost(t)
 	tlsCfg := ingressTLS(t)
+	oauth := discoverOAuth(t)
 
 	mine := newTestNamespace(t, "e2e-portal")
 	optInOnly(t, mine)
@@ -459,8 +497,8 @@ func TestPortalUserThroughRoute(t *testing.T) {
 	notMine := newTestNamespace(t, "e2e-portal-none")
 	optInOnly(t, notMine)
 
-	token := ocLogin(t, testUser, password)
-	session := portalLogin(t, host, tlsCfg, testUser, password)
+	token := challengeToken(t, tlsCfg, oauth, testUser, password)
+	session := portalLogin(t, host, tlsCfg, oauth, testUser, password)
 	anonymous := noRedirect(tlsCfg, nil)
 
 	t.Run("me", func(t *testing.T) {
@@ -504,24 +542,38 @@ func TestPortalUserThroughRoute(t *testing.T) {
 		checkMe(t, me, testUser, false)
 	})
 
-	t.Run("no session is refused", func(t *testing.T) {
-		wantRefused(t, anonymous, host, "/api/v1/me", nil, "no token")
+	t.Run("no session is sent to the login", func(t *testing.T) {
+		wantLoginRedirect(t, anonymous, oauth, host, "/api/v1/me", nil, "no token")
 		// The proxy has no delegate URLs: a bearer token is not a session.
-		wantRefused(t, anonymous, host, "/api/v1/me", http.Header{"Authorization": {"Bearer " + token}}, "bearer token")
+		wantLoginRedirect(t, anonymous, oauth, host, "/api/v1/me", http.Header{"Authorization": {"Bearer " + token}}, "bearer token")
 		// Without a session the proxy forwards nothing, whatever the
 		// client puts in the headers the portal reads.
-		wantRefused(t, anonymous, host, "/api/v1/me", http.Header{
+		wantLoginRedirect(t, anonymous, oauth, host, "/api/v1/me", http.Header{
 			"X-Forwarded-Access-Token": {token},
 			"X-Forwarded-User":         {testUser},
 		}, "forwarded headers from the client")
+		for _, path := range []string{"/metrics", "/healthz", "/readyz"} {
+			wantLoginRedirect(t, anonymous, oauth, host, path, nil, "no token")
+		}
 	})
 
 	t.Run("metrics and probes are not exposed", func(t *testing.T) {
+		// With a session the request reaches the user listener, which does
+		// not serve these paths.
 		for _, path := range []string{"/metrics", "/healthz", "/readyz"} {
-			wantRefused(t, anonymous, host, path, nil, "without a session")
-			// With a session the request reaches the user listener, which
-			// does not serve these paths.
-			wantRefused(t, session, host, path, nil, "with a session")
+			code, _, _, err := portalDo(session, http.MethodGet, host, path, nil)
+			if err != nil || code != http.StatusNotFound {
+				t.Errorf("GET %s with a session: %d (%v), want 404", path, code, err)
+			}
+		}
+	})
+
+	t.Run("cross-origin POST", func(t *testing.T) {
+		// No write route exists yet: a POST is refused as a method, never
+		// served, whatever its origin.
+		code, _, _, err := portalDo(session, http.MethodPost, host, "/api/v1/me", http.Header{"Origin": {"https://evil.example.com"}})
+		if err != nil || code != http.StatusMethodNotAllowed {
+			t.Errorf("cross-origin POST /api/v1/me: %d (%v), want 405", code, err)
 		}
 	})
 }
@@ -532,6 +584,7 @@ func TestPortalAdminThroughRoute(t *testing.T) {
 	password := userPassword(t)
 	host := portalHost(t)
 	tlsCfg := ingressTLS(t)
+	oauth := discoverOAuth(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -567,7 +620,7 @@ func TestPortalAdminThroughRoute(t *testing.T) {
 		return sar.Status.Allowed, fmt.Sprintf("allowed=%v reason=%q", sar.Status.Allowed, sar.Status.Reason)
 	})
 
-	session := portalLogin(t, host, tlsCfg, adminTestUser, password)
+	session := portalLogin(t, host, tlsCfg, oauth, adminTestUser, password)
 	poll(t, 2*time.Minute, "the portal reports "+adminTestUser+" as administrator", func(context.Context) (bool, string) {
 		var me portalMe
 		if err := portalJSON(session, host, "/api/v1/me", nil, &me); err != nil {

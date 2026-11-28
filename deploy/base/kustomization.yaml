@@ -6,6 +6,7 @@ resources:
   - controller
   - policies
   - rbac
+  - network
   - portal
 labels:
   - pairs:

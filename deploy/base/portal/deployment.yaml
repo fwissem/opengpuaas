@@ -1,20 +1,34 @@
 # The portal and its oauth-proxy sidecar (docs/architecture.md, sections 3, 4
 # and 9). Users reach the proxy only, through the Route; the proxy logs them
-# in with the OpenShift OAuth server and forwards each request, with the
-# user's access token in X-Forwarded-Access-Token and the user name in
-# X-Forwarded-User, to the portal on 127.0.0.1:8080. The portal never takes
-# the identity from a header: it resolves the token with a TokenReview and
-# refuses a request whose user header disagrees with the token.
+# in with the OpenShift OAuth server, as the OAuth client dra-gpu-portal
+# (oauthclient.yaml), and forwards each request, with the user's access
+# token in X-Forwarded-Access-Token and the user name in X-Forwarded-User, to
+# the portal on 127.0.0.1:8080. The portal never takes the identity from a
+# header: it resolves the token with a TokenReview and refuses a request
+# whose user header disagrees with the token.
 #
-# The Secret dra-gpu-portal-portal-session is not shipped (the repository
-# holds no secret). The install step creates it once, before this Deployment
-# starts, with a random 32-byte value under the key session_secret (24 random
-# bytes in base64, 32 characters, which oauth-proxy takes as an AES key), e.g.:
-#   oc -n dra-gpu-portal create secret generic dra-gpu-portal-portal-session \
-#     --from-literal=session_secret="$(head -c 24 /dev/urandom | base64)"
-# The proxy encrypts its session cookie with it; replacing it logs every user
-# out. The Secret dra-gpu-portal-portal-tls is created by the service CA from
-# the annotation on the Service.
+# The proxy holds no cluster rights: the pod mounts no ServiceAccount token
+# by default, and only the portal container gets one (projected volume
+# below).
+#
+# Two Secrets are not shipped (the repository holds no secret); the install
+# step creates them once, before this Deployment starts:
+#  - dra-gpu-portal-portal-session, key session_secret: a random 32-byte
+#    value (24 random bytes in base64, 32 characters, which oauth-proxy takes
+#    as an AES key). The proxy encrypts its session cookie with it; replacing
+#    it logs every user out. For example:
+#      oc -n dra-gpu-portal create secret generic dra-gpu-portal-portal-session \
+#        --from-literal=session_secret="$(head -c 24 /dev/urandom | base64)"
+#  - dra-gpu-portal-portal-oauth-client, key client_secret: a random value
+#    that the install step also writes into the OAuthClient dra-gpu-portal
+#    (field secret), together with its redirectURIs. For example:
+#      secret="$(head -c 32 /dev/urandom | base64 | tr -d '/+=')"
+#      oc -n dra-gpu-portal create secret generic dra-gpu-portal-portal-oauth-client \
+#        --from-literal=client_secret="$secret"
+#      oc patch oauthclient dra-gpu-portal --type=merge -p \
+#        "{\"secret\":\"$secret\",\"redirectURIs\":[\"https://$(oc -n dra-gpu-portal get route dra-gpu-portal -o jsonpath='{.spec.host}')/oauth/callback\"]}"
+# The Secret dra-gpu-portal-portal-tls is created by the service CA from the
+# annotation on the Service.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -34,15 +48,15 @@ spec:
         app.kubernetes.io/component: portal
     spec:
       serviceAccountName: dra-gpu-portal-portal
-      # The portal calls the API server (TokenReview, SubjectAccessReview,
-      # reads) and the proxy uses the token as its OAuth client secret.
-      automountServiceAccountToken: true
+      # No token for every container: the portal container mounts one
+      # itself (volume serviceaccount), the proxy none.
+      automountServiceAccountToken: false
       terminationGracePeriodSeconds: 10
       containers:
         - name: portal
           # Placeholder, the same image as the controller. The overlay pins
           # the real image by digest.
-          image: quay.io/example/dra-gpu-portal:latest
+          image: example.invalid/dra-gpu-portal:latest
           imagePullPolicy: IfNotPresent
           command:
             - /usr/local/bin/portal
@@ -97,14 +111,19 @@ spec:
             seccompProfile:
               type: RuntimeDefault
           volumeMounts:
-            - name: tmp
+            # Where client-go's in-cluster configuration looks for the token,
+            # the API server's CA and the namespace.
+            - name: serviceaccount
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+            - name: portal-tmp
               mountPath: /tmp
         - name: oauth-proxy
           # Placeholder for the Red Hat image
           # registry.redhat.io/openshift4/ose-oauth-proxy-rhel9, which the
           # overlay pins by digest at install (resolving the digest needs the
           # registry credentials of the installing site).
-          image: quay.io/example/oauth-proxy:latest
+          image: example.invalid/oauth-proxy:latest
           imagePullPolicy: IfNotPresent
           args:
             - --provider=openshift
@@ -115,14 +134,26 @@ spec:
             - --tls-cert=/etc/tls/private/tls.crt
             - --tls-key=/etc/tls/private/tls.key
             - --upstream=http://127.0.0.1:8080
-            # The ServiceAccount is the OAuth client; its redirect reference
-            # names the Route.
-            - --openshift-service-account=dra-gpu-portal-portal
+            # The dedicated OAuth client (oauthclient.yaml), restricted to the
+            # two scopes below. The proxy has no ServiceAccount token.
+            - --client-id=dra-gpu-portal
+            - --client-secret-file=/etc/proxy/secrets/client_secret
+            # Trust for the API server and the OAuth server's route: the
+            # cluster's root CA bundle, which includes the ingress CA.
+            - --openshift-ca=/etc/proxy/ca/ca.crt
             # The scopes the portal requires (--required-token-scopes): the
             # token can read the user's identity and check access, nothing
             # else.
             - --scope=user:info user:check-access
+            # Any authenticated user may open the portal; the portal decides
+            # per namespace.
+            - --email-domain=*
             - --cookie-secret-file=/etc/proxy/secrets/session_secret
+            # The __Host- prefix makes browsers require Secure, Path=/ and no
+            # Domain, so another route under the ingress domain cannot set
+            # or overwrite this cookie.
+            - --cookie-name=__Host-dra-gpu-portal
+            - --cookie-samesite=lax
             - --cookie-expire=8h
             # Forward the session's access token (X-Forwarded-Access-Token)
             # and the user name (X-Forwarded-User), replacing whatever the
@@ -133,10 +164,9 @@ spec:
             # Straight to the OpenShift login, without the proxy's own page.
             - --skip-provider-button
             # No --skip-auth-regex, --openshift-delegate-urls or
-            # --openshift-sar: every path needs a login session, any
-            # authenticated user may open the portal, and the portal decides
-            # per namespace. Without delegate URLs the proxy ignores bearer
-            # tokens; the browser session is the only way in.
+            # --openshift-sar: every path needs a login session. Without
+            # delegate URLs the proxy ignores bearer tokens; the browser
+            # session is the only way in.
           ports:
             - name: https
               containerPort: 8443
@@ -175,20 +205,64 @@ spec:
             - name: tls
               mountPath: /etc/tls/private
               readOnly: true
-            - name: session
+            - name: proxy-secrets
               mountPath: /etc/proxy/secrets
               readOnly: true
-            - name: tmp
+            - name: cluster-ca
+              mountPath: /etc/proxy/ca
+              readOnly: true
+            - name: proxy-tmp
               mountPath: /tmp
       volumes:
+        # The portal's ServiceAccount token, short-lived and rotated by the
+        # kubelet, with the API server's CA and the namespace.
+        - name: serviceaccount
+          projected:
+            defaultMode: 0440
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        apiVersion: v1
+                        fieldPath: metadata.namespace
         - name: tls
           secret:
             secretName: dra-gpu-portal-portal-tls
             defaultMode: 0440
-        - name: session
-          secret:
-            secretName: dra-gpu-portal-portal-session
+        # The session key and the OAuth client secret, both created by the
+        # install step.
+        - name: proxy-secrets
+          projected:
             defaultMode: 0440
-        - name: tmp
+            sources:
+              - secret:
+                  name: dra-gpu-portal-portal-session
+                  items:
+                    - key: session_secret
+                      path: session_secret
+              - secret:
+                  name: dra-gpu-portal-portal-oauth-client
+                  items:
+                    - key: client_secret
+                      path: client_secret
+        - name: cluster-ca
+          configMap:
+            name: kube-root-ca.crt
+            items:
+              - key: ca.crt
+                path: ca.crt
+        - name: portal-tmp
+          emptyDir:
+            sizeLimit: 16Mi
+        - name: proxy-tmp
           emptyDir:
             sizeLimit: 16Mi

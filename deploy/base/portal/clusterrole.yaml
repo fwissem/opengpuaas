@@ -6,9 +6,10 @@
 #
 # Deliberately not granted: pods, secrets, configmaps, ResourceClaims and
 # their templates, the status and finalizers of assignments, and any
-# wildcard. The oauth-proxy sidecar runs with the same ServiceAccount; it
-# authenticates users through the OAuth server with the ServiceAccount as
-# OAuth client and needs no rights of its own beyond the two reviews below.
+# wildcard. Only the portal container mounts this ServiceAccount's token. The
+# oauth-proxy sidecar holds no cluster rights: it logs users in as the OAuth
+# client dra-gpu-portal (oauthclient.yaml) and calls the API only with the
+# user's own token.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

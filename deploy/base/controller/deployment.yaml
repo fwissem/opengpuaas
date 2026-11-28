@@ -21,7 +21,7 @@ spec:
       containers:
         - name: controller
           # Placeholder. The overlay pins the real image by digest.
-          image: quay.io/example/dra-gpu-portal:latest
+          image: example.invalid/dra-gpu-portal:latest
           imagePullPolicy: IfNotPresent
           args:
             - --leader-elect=true

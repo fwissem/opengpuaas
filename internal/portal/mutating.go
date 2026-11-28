@@ -2,7 +2,10 @@ package portal
 
 import (
 	"context"
+	"net"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/fwissem/dra-gpu-portal/internal/auth"
 )
@@ -56,9 +59,10 @@ type mutatingHandler struct {
 
 // mutating wraps a state-changing handler. Every non-GET route must be
 // registered through it. In order, it limits the body to MaxWriteBodyBytes,
-// reviews the token again (AuthenticateFresh, no cached identity), checks
-// the CSRF token bound to that identity (403 when it fails), and hands the
-// handler only the FreshChecker view.
+// refuses a cross-origin request (sameOrigin, 403), reviews the token again
+// (AuthenticateFresh, no cached identity), checks the CSRF token bound to
+// that identity (403 when it fails), and hands the handler only the
+// FreshChecker view.
 func (s *Server) mutating(h MutatingFunc) http.Handler {
 	return &mutatingHandler{s: s, h: h}
 }
@@ -66,6 +70,11 @@ func (s *Server) mutating(h MutatingFunc) http.Handler {
 func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s := m.s
 	r.Body = http.MaxBytesReader(w, r.Body, MaxWriteBodyBytes)
+	if !sameOrigin(r) {
+		s.log.Info("cross-origin write refused", "path", r.URL.Path)
+		plain(w, http.StatusForbidden, "forbidden")
+		return
+	}
 	id, err := s.authn.AuthenticateFresh(r)
 	if err != nil {
 		s.log.Info("authentication refused", "path", r.URL.Path, "reason", err.Error())
@@ -81,4 +90,45 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m.h(w, r.WithContext(auth.WithIdentity(r.Context(), id)), id, freshView{checker: s.checker, namespaces: s.namespaces})
+}
+
+// sameOrigin reports whether a state-changing request may come from where
+// it says it comes from. Without an Origin header (not a browser, or an old
+// one) the CSRF token alone decides. With one, its host must be the host
+// the user addressed: the first X-Forwarded-Host value the router and the
+// proxy pass on, else Host. "null" and unparsable origins are refused. A
+// default port is ignored on both sides.
+func sameOrigin(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.Path != "" || u.User != nil {
+		return false
+	}
+	want := r.Host
+	if fwd := r.Header.Get("X-Forwarded-Host"); fwd != "" {
+		want, _, _ = strings.Cut(fwd, ",")
+	}
+	want = strings.TrimSpace(want)
+	if want == "" {
+		return false
+	}
+	return strings.EqualFold(canonicalHost(u.Host, u.Scheme), canonicalHost(want, u.Scheme))
+}
+
+// canonicalHost strips the scheme's default port from host.
+func canonicalHost(host, scheme string) string {
+	h, port, err := net.SplitHostPort(host)
+	if err != nil {
+		return host
+	}
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		if strings.Contains(h, ":") {
+			return "[" + h + "]"
+		}
+		return h
+	}
+	return host
 }
