@@ -51,6 +51,14 @@ spec:
             # a request, the one with the least remaining capacity (the claim lists
             # that card first, then any card); none leaves the card to the scheduler.
             - --packing=least-remaining
+            # One placement at a time per pool: a request waits (reason Queued) while
+            # another request of the same pool waits for the scheduler, so each
+            # placement sees the previous one. Pools stay independent.
+            - --serialize-per-pool=true
+            # Longest time one request may hold its pool while its claim waits for a
+            # reservation (no scheduler verdict, a failing reservation); after it the
+            # next requests of the pool go ahead, so a pool is never blocked for good.
+            - --serialize-timeout=5m
           ports:
             - name: metrics
               containerPort: 8080

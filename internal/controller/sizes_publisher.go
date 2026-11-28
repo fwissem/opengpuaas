@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
 	"github.com/fwissem/dra-gpu-portal/internal/inventory"
 )
 
@@ -228,6 +229,33 @@ func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) error {
 	if _, err := inf.AddEventHandler(claims); err != nil {
 		return fmt.Errorf("watch claims: %w", err)
 	}
+	// The queue length metric: an assignment that enters or leaves the
+	// queue refreshes it from the cache, which the gate alone cannot keep
+	// exact (it does not run when a queued assignment goes away).
+	queued := func(o any) bool {
+		ga, ok := o.(*v1alpha1.GPUAssignment)
+		return ok && waitsForPool(ga, v1alpha1.ReasonQueued)
+	}
+	assignments := toolscache.ResourceEventHandlerFuncs{
+		AddFunc: func(o any) {
+			if queued(o) {
+				p.Notify()
+			}
+		},
+		UpdateFunc: func(o, n any) {
+			if queued(o) != queued(n) {
+				p.Notify()
+			}
+		},
+		DeleteFunc: func(any) { p.Notify() },
+	}
+	inf, err = c.GetInformer(ctx, &v1alpha1.GPUAssignment{})
+	if err != nil {
+		return fmt.Errorf("informer for assignments: %w", err)
+	}
+	if _, err := inf.AddEventHandler(assignments); err != nil {
+		return fmt.Errorf("watch assignments: %w", err)
+	}
 	return nil
 }
 
@@ -305,6 +333,16 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 			forgetPool(name)
 		} else {
 			recordPool(pool)
+		}
+	}
+	// The queue gauge follows the gate; this refresh corrects it after a
+	// queued assignment went away without passing the gate again.
+	var assignments v1alpha1.GPUAssignmentList
+	if err := p.reader.List(ctx, &assignments); err != nil {
+		logf.FromContext(ctx).Error(err, "list assignments for the queue length metric")
+	} else {
+		for pool, n := range queueLengths(p.pools, assignments.Items) {
+			recordQueueLength(pool, n)
 		}
 	}
 	if p.params.Name == "" {

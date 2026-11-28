@@ -47,6 +47,10 @@ func main() {
 		"ConfigMap (namespace/name) of the gpuassignment-policy parameters, into which the controller publishes each pool's sizes (keys sizes.<pool>). Empty: publish nothing.")
 	flag.StringVar(&cfg.Packing, "packing", controller.PackingLeastRemaining,
 		"How a claim steers the scheduler to a card: least-remaining (prefer the card with the least remaining capacity that can take the request, then any card) or none (any card).")
+	flag.BoolVar(&cfg.SerializePerPool, "serialize-per-pool", true,
+		"Place the requests of a pool one at a time, in creation order, so each placement sees the previous one; requests for different pools stay independent.")
+	flag.DurationVar(&cfg.SerializeTimeout, "serialize-timeout", controller.DefaultSerializeTimeout,
+		"Longest time one request may hold its pool while its claim waits for a reservation; after it, the next requests of the pool go ahead.")
 	flag.Parse()
 	cfg.Pools = controller.ParsePools(pools)
 
@@ -66,7 +70,7 @@ func main() {
 
 	logger.Info("starting controller", "version", version.String(),
 		"pools", cfg.Pools, "policyParams", cfg.PolicyParams.String(), "productAttribute", cfg.ProductAttribute, "cardAttribute", cfg.CardAttribute,
-		"allocationPodImage", cfg.AllocationPodImage, "packing", cfg.Packing,
+		"allocationPodImage", cfg.AllocationPodImage, "packing", cfg.Packing, "serializePerPool", cfg.SerializePerPool, "serializeTimeout", cfg.SerializeTimeout.String(),
 		"optInLabel", cfg.OptInLabel, "maxDuration", cfg.MaxDuration.String())
 
 	scheme := runtime.NewScheme()

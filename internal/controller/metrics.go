@@ -20,6 +20,7 @@ const (
 	metricCardRemainingRatio = "gpuportal_card_remaining_ratio"
 	metricPlacements         = "gpuportal_placements_total"
 	metricRequestsRejected   = "gpuportal_requests_rejected_total"
+	metricQueueLength        = "gpuportal_queue_length"
 
 	// Values of the state label of metricPoolDevices.
 	stateTotal = "total"
@@ -48,6 +49,10 @@ var (
 		Name: metricRequestsRejected,
 		Help: "Assignments refused or held back by the controller, by reason, counted when the reason is first reported.",
 	}, []string{"reason"})
+	queueLength = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: metricQueueLength,
+		Help: "Assignments of a GPU pool waiting for the placement of another request of the pool to finish (reason Queued, --serialize-per-pool).",
+	}, []string{"pool"})
 )
 
 // rejectionReasons are the values of the reason label of metricRequestsRejected.
@@ -57,7 +62,7 @@ var rejectionReasons = []string{
 }
 
 func init() {
-	metrics.Registry.MustRegister(poolDevices, cardRemainingRatio, placements, requestsRejected)
+	metrics.Registry.MustRegister(poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength)
 	// Every reason starts at zero, so a rate is defined before the first refusal.
 	for _, r := range rejectionReasons {
 		requestsRejected.WithLabelValues(r)
@@ -98,6 +103,11 @@ func forgetPool(name string) {
 // countRejection counts a refusal or hold-back of the given reason.
 func countRejection(reason string) {
 	requestsRejected.WithLabelValues(reason).Inc()
+}
+
+// recordQueueLength sets the number of assignments queued on the pool.
+func recordQueueLength(pool string, n int) {
+	queueLength.WithLabelValues(pool).Set(float64(n))
 }
 
 // countPlacement counts a placement result of the pool.

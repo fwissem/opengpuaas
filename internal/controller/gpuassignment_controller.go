@@ -96,6 +96,8 @@ type GPUAssignmentReconciler struct {
 	events *eventBuffer
 	// warned remembers the missing device attributes already logged.
 	warned *sync.Map
+	// queues is the per-pool gate of --serialize-per-pool.
+	queues *poolQueues
 }
 
 // NewGPUAssignmentReconciler builds the reconciler from the manager.
@@ -112,6 +114,7 @@ func NewGPUAssignmentReconciler(mgr ctrl.Manager, cfg Config) (*GPUAssignmentRec
 		recorder: mgr.GetEventRecorderFor(ControllerName),
 		cfg:      cfg,
 		warned:   &sync.Map{},
+		queues:   newPoolQueues(cfg.SerializePerPool, cfg.SerializeTimeout),
 	}, nil
 }
 
@@ -137,6 +140,14 @@ func (r *GPUAssignmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&resourcev1.ResourceClaim{},
 			handler.EnqueueRequestsFromMapFunc(r.noCapacityAssignmentsForClaim),
 			builder.WithPredicates(claimReleasedPredicate())).
+		// One placement at a time per pool: a reservation, a failure or a
+		// deletion of an assignment releases the queued ones of its pool.
+		Watches(&v1alpha1.GPUAssignment{},
+			handler.EnqueueRequestsFromMapFunc(r.queuedForAssignment),
+			builder.WithPredicates(queueReleasePredicate())).
+		Watches(&resourcev1.ResourceClaim{},
+			handler.EnqueueRequestsFromMapFunc(r.queuedForClaim),
+			builder.WithPredicates(claimReservationChangedPredicate())).
 		Complete(r)
 	if err != nil {
 		return fmt.Errorf("set up %s: %w", ControllerName, err)
@@ -650,11 +661,34 @@ func (r *GPUAssignmentReconciler) ensureClaim(ctx context.Context, ga *v1alpha1.
 			r.noCapacity(ga, pool)
 			return nil, false, noCapacityRequeue, nil
 		}
+		// One placement at a time per pool: wait while another claim of the
+		// pool waits for the scheduler, then hold the pool's turn until the
+		// claim is created.
+		turn, wait, err := r.takeTurn(ctx, ga, className)
+		if err != nil {
+			return nil, false, 0, err
+		} else if wait > 0 {
+			return nil, false, wait, nil
+		}
+		defer turn.done()
+		if turn.q != nil {
+			// The previous claim of the pool may have been allocated since
+			// the inventory was read: place against the current one.
+			if pool, err = inventory.Read(ctx, r.client, class, DriverName(class), r.inventoryOptions()); err != nil {
+				return nil, false, 0, fmt.Errorf("read the inventory of pool %s: %w", className, err)
+			}
+			recordPool(pool)
+			if pool.FreeFor(ga.Spec.Memory) == 0 {
+				r.noCapacity(ga, pool)
+				return nil, false, noCapacityRequeue, nil
+			}
+		}
 		want, preferred := r.place(ctx, ga, class, pool, want)
 		err = r.client.Create(ctx, want)
 		switch {
 		case err == nil:
 			claim, created = want, true
+			turn.claimCreated(ga)
 			logf.FromContext(ctx).Info("created claim", "claim", want.Name, "namespace", want.Namespace,
 				"deviceClass", className, "preferredCard", preferred)
 			if preferred == "" {

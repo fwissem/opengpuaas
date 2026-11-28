@@ -96,7 +96,19 @@ func newNamespaceWithoutPools(t *testing.T, optIn bool) string {
 	if err := k8sClient.Create(testCtx(t), ns); err != nil {
 		t.Fatalf("create namespace: %v", err)
 	}
+	// envtest deletes no namespace. The assignments a test leaves waiting for
+	// the scheduler, which envtest has not got, would hold their pool's turn
+	// (--serialize-per-pool) for the tests that follow: delete them.
+	t.Cleanup(func() { deleteAssignments(ns.Name) })
 	return ns.Name
+}
+
+// deleteAssignments deletes the assignments of the namespace without
+// waiting: an assignment being deleted holds no pool's turn.
+func deleteAssignments(ns string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = k8sClient.DeleteAllOf(ctx, &v1alpha1.GPUAssignment{}, client.InNamespace(ns))
 }
 
 // grantPool gives the namespace access to the pool: a quota of hard devices,
