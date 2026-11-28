@@ -1,0 +1,258 @@
+package portal
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
+
+	"github.com/fwissem/dra-gpu-portal/internal/auth"
+)
+
+type testServer struct {
+	handler http.Handler
+	sar     *fakeSAR
+	logs    *bytes.Buffer
+}
+
+func newTestServer(t *testing.T) testServer {
+	t.Helper()
+	reader, sar := fixture()
+	cfg := DefaultConfig()
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	clk := newFakeClock()
+	checker := auth.NewChecker(sar, cfg.SARCacheTTL, clk.Now)
+	ns := NewNamespaces(reader, checker, cfg.OptInLabel, cfg.NamespaceConcurrency, cfg.SARCacheTTL, clk.Now)
+	logs := &bytes.Buffer{}
+	srv := NewServer(cfg, checker, ns, slog.New(slog.NewJSONHandler(logs, nil)))
+	return testServer{handler: srv.Handler(), sar: sar, logs: logs}
+}
+
+func (s testServer) do(method, path, user string, extra ...string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, nil)
+	if user != "" {
+		r.Header.Set(auth.DefaultUserHeader, user)
+	}
+	for i := 0; i+1 < len(extra); i += 2 {
+		r.Header.Add(extra[i], extra[i+1])
+	}
+	rec := httptest.NewRecorder()
+	s.handler.ServeHTTP(rec, r)
+	return rec
+}
+
+func checkSecurityHeaders(t *testing.T, h http.Header) {
+	t.Helper()
+	want := map[string]string{
+		"Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; form-action 'self'",
+		"X-Content-Type-Options":  "nosniff",
+		"Referrer-Policy":         "no-referrer",
+		"Cache-Control":           "no-store",
+	}
+	for k, v := range want {
+		if got := h.Get(k); got != v {
+			t.Errorf("%s = %q, want %q", k, got, v)
+		}
+	}
+}
+
+func TestRoutes(t *testing.T) {
+	s := newTestServer(t)
+	tests := []struct {
+		name, method, path, user string
+		extra                    []string
+		code                     int
+		contentType              string
+	}{
+		{name: "me", method: "GET", path: "/api/v1/me", user: "alice", code: 200, contentType: "application/json; charset=utf-8"},
+		{name: "namespaces", method: "GET", path: "/api/v1/namespaces", user: "alice", code: 200, contentType: "application/json; charset=utf-8"},
+		{name: "head", method: "HEAD", path: "/api/v1/me", user: "alice", code: 200},
+		{name: "no identity", method: "GET", path: "/api/v1/me", code: 401},
+		{name: "duplicate identity", method: "GET", path: "/api/v1/me", user: "alice", extra: []string{auth.DefaultUserHeader, "root"}, code: 401},
+		{name: "unknown api path needs identity first", method: "GET", path: "/api/v1/nope", code: 401},
+		{name: "unknown api path", method: "GET", path: "/api/v1/nope", user: "alice", code: 404},
+		{name: "unknown path", method: "GET", path: "/nope", user: "alice", code: 404},
+		{name: "root", method: "GET", path: "/", code: 404},
+		{name: "post", method: "POST", path: "/api/v1/me", user: "alice", code: 405},
+		{name: "delete", method: "DELETE", path: "/api/v1/namespaces", user: "alice", code: 405},
+		{name: "metrics not on the user listener", method: "GET", path: "/metrics", code: 404},
+		{name: "health not on the user listener", method: "GET", path: "/healthz", code: 404},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := s.do(tt.method, tt.path, tt.user, tt.extra...)
+			if rec.Code != tt.code {
+				t.Fatalf("code = %d, want %d (body %q)", rec.Code, tt.code, rec.Body.String())
+			}
+			checkSecurityHeaders(t, rec.Header())
+			if tt.contentType != "" && rec.Header().Get("Content-Type") != tt.contentType {
+				t.Errorf("Content-Type = %q", rec.Header().Get("Content-Type"))
+			}
+			if tt.code == 405 && rec.Header().Get("Allow") != "GET, HEAD" {
+				t.Errorf("Allow = %q", rec.Header().Get("Allow"))
+			}
+		})
+	}
+}
+
+func TestMe(t *testing.T) {
+	s := newTestServer(t)
+	for _, tt := range []struct {
+		user  string
+		admin bool
+	}{{"alice", false}, {"root", true}} {
+		rec := s.do("GET", "/api/v1/me", tt.user, auth.DefaultGroupsHeader, "team-a")
+		var got meResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		want := meResponse{User: tt.user, Groups: []string{"system:authenticated", "team-a"}, Admin: tt.admin}
+		if got.User != want.User || !slices.Equal(got.Groups, want.Groups) || got.Admin != want.Admin {
+			t.Errorf("me = %+v, want %+v", got, want)
+		}
+	}
+	// The admin answer is cached: asking again sends no review.
+	before := s.sar.count()
+	s.do("GET", "/api/v1/me", "alice", auth.DefaultGroupsHeader, "team-a")
+	if s.sar.count() != before {
+		t.Fatal("admin check not cached")
+	}
+}
+
+func TestNamespacesRoute(t *testing.T) {
+	s := newTestServer(t)
+	rec := s.do("GET", "/api/v1/namespaces", "alice")
+	var got namespacesResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := []Namespace{{Name: "team-b", Writable: true}, {Name: "team-c"}}
+	if !slices.Equal(got.Namespaces, want) {
+		t.Fatalf("namespaces = %+v, want %+v", got.Namespaces, want)
+	}
+	if !strings.Contains(rec.Body.String(), `"writable":true`) {
+		t.Errorf("body %s", rec.Body.String())
+	}
+
+	// A user with none gets an empty list, not null.
+	rec = s.do("GET", "/api/v1/namespaces", "mallory")
+	if strings.TrimSpace(rec.Body.String()) != `{"namespaces":[]}` {
+		t.Fatalf("body = %s", rec.Body.String())
+	}
+}
+
+func TestRequestLog(t *testing.T) {
+	s := newTestServer(t)
+	s.do("GET", "/api/v1/me?secret=x", "alice", "Cookie", "session=topsecret", auth.DefaultGroupsHeader, "hidden-group")
+	s.do("GET", "/api/v1/me", "")
+	lines := strings.Split(strings.TrimSpace(s.logs.String()), "\n")
+	var entries []map[string]any
+	for _, l := range lines {
+		var e map[string]any
+		if err := json.Unmarshal([]byte(l), &e); err != nil {
+			t.Fatalf("log line %q: %v", l, err)
+		}
+		if e["msg"] == "request" {
+			entries = append(entries, e)
+		}
+	}
+	if len(entries) != 2 {
+		t.Fatalf("request log lines = %d, want 2:\n%s", len(entries), s.logs.String())
+	}
+	e := entries[0]
+	if e["method"] != "GET" || e["path"] != "/api/v1/me" || e["status"] != float64(200) || e["user"] != "alice" || e["duration"] == nil {
+		t.Errorf("log entry = %v", e)
+	}
+	if entries[1]["status"] != float64(401) || entries[1]["user"] != "" {
+		t.Errorf("401 log entry = %v", entries[1])
+	}
+	for _, secret := range []string{"topsecret", "hidden-group", "secret=x", "Cookie", "X-Forwarded"} {
+		if strings.Contains(s.logs.String(), secret) {
+			t.Errorf("log holds %q:\n%s", secret, s.logs.String())
+		}
+	}
+}
+
+func counter(t *testing.T, c prometheus.Counter) float64 {
+	t.Helper()
+	var m dto.Metric
+	if err := c.Write(&m); err != nil {
+		t.Fatal(err)
+	}
+	return m.GetCounter().GetValue()
+}
+
+func TestRequestMetrics(t *testing.T) {
+	s := newTestServer(t)
+	me200 := httpRequestsTotal.WithLabelValues(routeMe, "200")
+	me401 := httpRequestsTotal.WithLabelValues(routeMe, "401")
+	other404 := httpRequestsTotal.WithLabelValues(routeOther, "404")
+	b200, b401, b404 := counter(t, me200), counter(t, me401), counter(t, other404)
+	s.do("GET", "/api/v1/me", "alice")
+	s.do("GET", "/api/v1/me", "")
+	s.do("GET", "/random/path/1", "")
+	s.do("GET", "/random/path/2", "")
+	if counter(t, me200)-b200 != 1 || counter(t, me401)-b401 != 1 || counter(t, other404)-b404 != 2 {
+		t.Fatal("request counters did not grow as expected")
+	}
+}
+
+func TestProbeAndMetricsHandlers(t *testing.T) {
+	probe := ProbeHandler()
+	for _, p := range []string{"/healthz", "/readyz"} {
+		rec := httptest.NewRecorder()
+		probe.ServeHTTP(rec, httptest.NewRequest("GET", p, nil))
+		if rec.Code != 200 || rec.Body.String() != "ok" {
+			t.Errorf("%s: %d %q", p, rec.Code, rec.Body.String())
+		}
+		checkSecurityHeaders(t, rec.Header())
+	}
+	for _, p := range []string{"/metrics", "/api/v1/me"} {
+		rec := httptest.NewRecorder()
+		probe.ServeHTTP(rec, httptest.NewRequest("GET", p, nil))
+		if rec.Code != 404 {
+			t.Errorf("probe listener serves %s: %d", p, rec.Code)
+		}
+		checkSecurityHeaders(t, rec.Header())
+	}
+
+	reg := prometheus.NewRegistry()
+	if err := RegisterMetrics(reg); err != nil {
+		t.Fatal(err)
+	}
+	httpRequestsTotal.WithLabelValues(routeMe, "200")
+	metrics := MetricsHandler(reg)
+	rec := httptest.NewRecorder()
+	metrics.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	body, _ := io.ReadAll(rec.Body)
+	for _, name := range []string{"portal_http_requests_total", "portal_sar_total"} {
+		if !strings.Contains(string(body), name) {
+			t.Errorf("metrics lack %s", name)
+		}
+	}
+	checkSecurityHeaders(t, rec.Header())
+	rec = httptest.NewRecorder()
+	metrics.ServeHTTP(rec, httptest.NewRequest("GET", "/healthz", nil))
+	if rec.Code != 404 {
+		t.Errorf("metrics listener serves /healthz: %d", rec.Code)
+	}
+}
+
+func TestNewHTTPServer(t *testing.T) {
+	s := NewHTTPServer("127.0.0.1:0", http.NotFoundHandler())
+	if s.ReadHeaderTimeout != 5*time.Second || s.ReadTimeout != 15*time.Second || s.WriteTimeout != 30*time.Second ||
+		s.IdleTimeout != 60*time.Second || s.MaxHeaderBytes != 64<<10 {
+		t.Fatalf("server limits = %+v", s)
+	}
+}
