@@ -747,9 +747,11 @@ func TestReservationMoveHoldBound(t *testing.T) {
 		n := moveCount(t, testPoolB, moveFailed)
 		return n == failed+1, fmt.Sprintf("%v, want %v", n, failed+1)
 	})
-	if _, ok := testReconciler.movingEntryOf(a); ok {
-		t.Error("the move's entry is kept after the move ended")
-	}
+	// Dropped with the status write that ended the move.
+	eventually(t, waitTimeout, "the move's entry dropped", func(context.Context) (bool, string) {
+		_, ok := testReconciler.movingEntryOf(a)
+		return !ok, "entry kept"
+	})
 }
 
 // TestReservationMoveStaleAllocationPod: A's allocation pod from its first
