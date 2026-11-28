@@ -46,7 +46,8 @@ import (
 // in through the OAuth server's login form as a browser does.
 //
 // Optional: E2E_IDENTITY_PROVIDER names the identity provider to pick when
-// the OAuth server offers several (default: the first offered);
+// the OAuth server offers several (default: the only one besides
+// kube:admin);
 // E2E_INGRESS_ADDR is the router address (host:port, or a host or IP that
 // keeps the request port) used for every host under the ingress domain, for
 // test machines that do not resolve the wildcard domain (default: the
@@ -450,18 +451,9 @@ func portalLogin(t *testing.T, host string, tr *http.Transport, oauth oauthServe
 			break
 		}
 		if next == nil {
-			// The identity provider chooser: pick the configured one, or
-			// the first.
-			want := os.Getenv(identityEnv)
-			for _, m := range idpRE.FindAllStringSubmatch(body, -1) {
-				link, err := page.Parse(html.UnescapeString(m[1]))
-				if err != nil || !oauth.onIssuer(link) {
-					continue
-				}
-				if want == "" || link.Query().Get("idp") == want {
-					next, _ = http.NewRequest(http.MethodGet, link.String(), nil)
-					break
-				}
+			// The identity provider chooser.
+			if link := chooseProvider(t, page, body, oauth); link != nil {
+				next, _ = http.NewRequest(http.MethodGet, link.String(), nil)
 			}
 		}
 		if next == nil {
@@ -743,4 +735,52 @@ func TestPortalAdminThroughRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkMe(t, me, adminTestUser, true)
+}
+
+// kubeAdminProvider is the bootstrap identity provider of the kubeadmin
+// user, never the test users'.
+const kubeAdminProvider = "kube:admin"
+
+// chooseProvider picks a link of the OAuth server's identity provider
+// chooser: the provider E2E_IDENTITY_PROVIDER names, or else the only one
+// that is not kube:admin. It fails when the choice is ambiguous or the named
+// provider is not offered, and returns nil when the page offers no provider
+// (it is not the chooser). Only https links on the issuer are considered.
+func chooseProvider(t *testing.T, page *url.URL, body string, oauth oauthServer) *url.URL {
+	t.Helper()
+	links := map[string]*url.URL{}
+	var names []string
+	for _, m := range idpRE.FindAllStringSubmatch(body, -1) {
+		link, err := page.Parse(html.UnescapeString(m[1]))
+		if err != nil || !oauth.onIssuer(link) {
+			continue
+		}
+		name := link.Query().Get("idp")
+		if _, seen := links[name]; name != "" && !seen {
+			links[name] = link
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	if want := os.Getenv(identityEnv); want != "" {
+		link, ok := links[want]
+		if !ok {
+			t.Fatalf("%s=%q, but the OAuth server offers %q", identityEnv, want, names)
+		}
+		t.Logf("identity provider %q (from %s)", want, identityEnv)
+		return link
+	}
+	var candidates []string
+	for _, n := range names {
+		if n != kubeAdminProvider {
+			candidates = append(candidates, n)
+		}
+	}
+	if len(candidates) != 1 {
+		t.Fatalf("the OAuth server offers the identity providers %q: set %s to the one the test users belong to", names, identityEnv)
+	}
+	t.Logf("identity provider %q (the only one besides %s)", candidates[0], kubeAdminProvider)
+	return links[candidates[0]]
 }
