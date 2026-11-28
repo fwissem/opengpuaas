@@ -78,7 +78,7 @@ func TestMetricsRegistered(t *testing.T) {
 		}
 		return out
 	}
-	if want := []string{"pool=" + pool + ",size=20Gi,state=free", "pool=" + pool + ",size=20Gi,state=total"}; !slices.Equal(poolSeries(metricPoolDevices), want) {
+	if want := []string{"pool=" + pool + ",size=20Gi,state=free", "pool=" + pool + ",size=20Gi,state=held", "pool=" + pool + ",size=20Gi,state=total"}; !slices.Equal(poolSeries(metricPoolDevices), want) {
 		t.Errorf("%s series = %v, want %v", metricPoolDevices, poolSeries(metricPoolDevices), want)
 	}
 	if want := []string{"card=node/gpu-0,pool=" + pool, "card=node/gpu-1,pool=" + pool}; !slices.Equal(cardSeries(got[metricCardRemainingRatio], pool), want) {

@@ -388,3 +388,95 @@ func TestBuildCardSizesAndAttribute(t *testing.T) {
 		t.Errorf("card 1 attribute = %q, want none: its devices disagree", c.Attribute)
 	}
 }
+
+// TestBuildFullCardOnly: a card reserved for whole-card use offers only its
+// full size. Its free partitions are held back, on the card and in the
+// pool's free counts, which name the cards holding them back; its full
+// device stays free. The published sizes do not change. A reserved identity
+// that names no card changes nothing.
+func TestBuildFullCardOnly(t *testing.T) {
+	marked := opts
+	marked.FullCardOnly = map[string]bool{"GPU-1": true, "GPU-404": true}
+	p, err := Build(context.Background(), simClass(), driver, simCards(2, 4), allocated("gpu-0-partition-0"), marked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := sizes(p), "20Gi:3/8 80Gi:1/2"; got != want {
+		t.Errorf("sizes = %q, want %q (card 1's partitions held back, its full device free)", got, want)
+	}
+	if s, _ := p.Size(q("20Gi")); s.Held != 4 || s.HeldCards != 1 {
+		t.Errorf("20Gi held = %d on %d cards, want 4 on 1", s.Held, s.HeldCards)
+	}
+	if s, _ := p.Size(q("80Gi")); s.Held != 0 || s.HeldCards != 0 {
+		t.Errorf("80Gi held = %d on %d cards, want none: it is the full size", s.Held, s.HeldCards)
+	}
+	if got := strings.Join(p.SizeNames(), ","); got != "20Gi,80Gi" {
+		t.Errorf("size names = %q, want 20Gi,80Gi unchanged", got)
+	}
+	c0, c1 := p.Cards[0], p.Cards[1]
+	if c0.FullCardOnly || !c1.FullCardOnly {
+		t.Errorf("reserved = %v, %v; want card 1 only", c0.FullCardOnly, c1.FullCardOnly)
+	}
+	for _, c := range []Card{c0, c1} {
+		if c.FullSize.Cmp(q("80Gi")) != 0 || !c.IsFullSize(q("80Gi")) || c.IsFullSize(q("20Gi")) {
+			t.Errorf("card %s full size = %s, want 80Gi", c.ID, c.FullSize.String())
+		}
+	}
+	if got := c1.FreeFor(q("20Gi")); got != 0 {
+		t.Errorf("reserved card free 20Gi = %d, want 0", got)
+	}
+	if got := c1.FreeFor(q("80Gi")); got != 1 {
+		t.Errorf("reserved card free 80Gi = %d, want 1", got)
+	}
+	if got := c1.FreeDevices(); got != 5 {
+		t.Errorf("reserved card free devices = %d, want 5: held back devices are unused", got)
+	}
+	if !c1.Offers(q("20Gi")) || c1.Offers(q("40Gi")) {
+		t.Errorf("Offers(20Gi) = %v, Offers(40Gi) = %v; want true, false", c1.Offers(q("20Gi")), c1.Offers(q("40Gi")))
+	}
+
+	// The full device of the reserved card in use: nothing to hold back.
+	p, err = Build(context.Background(), simClass(), driver, simCards(2, 4), allocated("gpu-1-full"), marked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := p.Size(q("20Gi")); s.Free != 4 || s.Held != 0 || s.HeldCards != 0 {
+		t.Errorf("reserved card full: 20Gi free %d, held %d on %d cards; want 4, 0, 0", s.Free, s.Held, s.HeldCards)
+	}
+
+	// Without the marking, nothing is held back.
+	p = build(t, simClass(), simCards(2, 4), nil)
+	if got, want := sizes(p), "20Gi:8/8 80Gi:2/2"; got != want || p.Cards[1].FullCardOnly {
+		t.Errorf("unmarked: sizes = %q, reserved %v; want %q, false", got, p.Cards[1].FullCardOnly, want)
+	}
+}
+
+// TestFullSizeWithoutWholeDevice: without counters the full size is the
+// card's largest; with counters but no device that consumes the whole set,
+// it is the largest too.
+func TestFullSizeWithoutWholeDevice(t *testing.T) {
+	sl := []resourcev1.ResourceSlice{devicesSlice("plain",
+		device("p-0", "20Gi", "GPU-P"), device("p-1", "20Gi", "GPU-P"), device("p-full", "80Gi", "GPU-P"))}
+	marked := opts
+	marked.FullCardOnly = map[string]bool{"GPU-P": true}
+	p, err := Build(context.Background(), simClass(), driver, sl, nil, marked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := p.Cards[0]; c.FullSize.Cmp(q("80Gi")) != 0 || !c.FullCardOnly {
+		t.Errorf("card without counters: full size %s, reserved %v; want 80Gi, true", c.FullSize.String(), c.FullCardOnly)
+	}
+	if got, want := sizes(p), "20Gi:0/2 80Gi:1/1"; got != want {
+		t.Errorf("sizes = %q, want %q", got, want)
+	}
+
+	cards := simCards(1, 2)
+	cards[1].Spec.Devices = cards[1].Spec.Devices[:2] // partitions only
+	p, err = Build(context.Background(), simClass(), driver, cards, nil, marked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := p.Cards[0]; c.FullSize.Cmp(q("40Gi")) != 0 {
+		t.Errorf("card without a whole device: full size %s, want 40Gi, its largest", c.FullSize.String())
+	}
+}

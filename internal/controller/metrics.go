@@ -21,10 +21,12 @@ const (
 	metricPlacements         = "gpuportal_placements_total"
 	metricRequestsRejected   = "gpuportal_requests_rejected_total"
 	metricQueueLength        = "gpuportal_queue_length"
+	metricFullCardOnlyCards  = "gpuportal_full_card_only_cards"
 
 	// Values of the state label of metricPoolDevices.
 	stateTotal = "total"
 	stateFree  = "free"
+	stateHeld  = "held"
 
 	// Values of the result label of metricPlacements.
 	placementPreferred = "preferred"
@@ -35,7 +37,7 @@ const (
 var (
 	poolDevices = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: metricPoolDevices,
-		Help: "Devices of a GPU pool per size: all of them (state=total) and those that could be allocated now (state=free, each counted on its own).",
+		Help: "Devices of a GPU pool per size: all of them (state=total), those that could be allocated now (state=free, each counted on its own), and those that would be free but are held back on cards reserved for whole-card use (state=held). total - free - held are in use or blocked by a device in use.",
 	}, []string{"pool", "size", "state"})
 	cardRemainingRatio = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: metricCardRemainingRatio,
@@ -53,16 +55,20 @@ var (
 		Name: metricQueueLength,
 		Help: "Assignments of a GPU pool waiting for the placement of another request of the pool to finish (reason Queued, --serialize-per-pool).",
 	}, []string{"pool"})
+	fullCardOnlyCards = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: metricFullCardOnlyCards,
+		Help: "Cards of a GPU pool reserved for whole-card use (fullCardOnly.<pool> of the policy parameters) that the pool has: they take requests of their full size only.",
+	}, []string{"pool"})
 )
 
 // rejectionReasons are the values of the reason label of metricRequestsRejected.
 var rejectionReasons = []string{
 	v1alpha1.ReasonUnknownPool, v1alpha1.ReasonUnknownSize, v1alpha1.ReasonNoCapacity,
-	v1alpha1.ReasonNoPoolAccess, v1alpha1.ReasonQuotaExceeded, v1alpha1.ReasonRejected,
+	v1alpha1.ReasonNoPoolAccess, v1alpha1.ReasonQuotaExceeded, v1alpha1.ReasonRejected, v1alpha1.ReasonMarkingTooLarge,
 }
 
 func init() {
-	metrics.Registry.MustRegister(poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength)
+	metrics.Registry.MustRegister(poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength, fullCardOnlyCards)
 	// Every reason starts at zero, so a rate is defined before the first refusal.
 	for _, r := range rejectionReasons {
 		requestsRejected.WithLabelValues(r)
@@ -86,6 +92,7 @@ func recordPool(p *inventory.Pool) {
 	for _, s := range p.Sizes {
 		poolDevices.WithLabelValues(p.Name, s.Memory.String(), stateTotal).Set(float64(s.Total))
 		poolDevices.WithLabelValues(p.Name, s.Memory.String(), stateFree).Set(float64(s.Free))
+		poolDevices.WithLabelValues(p.Name, s.Memory.String(), stateHeld).Set(float64(s.Held))
 	}
 	for _, c := range p.Cards {
 		cardRemainingRatio.WithLabelValues(p.Name, c.ID).Set(placement.RemainingRatio(c))
@@ -98,6 +105,13 @@ func forgetPool(name string) {
 	defer poolMetricsMu.Unlock()
 	poolDevices.DeletePartialMatch(prometheus.Labels{"pool": name})
 	cardRemainingRatio.DeletePartialMatch(prometheus.Labels{"pool": name})
+	fullCardOnlyCards.DeleteLabelValues(name)
+}
+
+// recordFullCardOnly sets the number of the pool's cards reserved for
+// whole-card use. The sizes publisher refreshes it.
+func recordFullCardOnly(pool string, n int) {
+	fullCardOnlyCards.WithLabelValues(pool).Set(float64(n))
 }
 
 // countRejection counts a refusal or hold-back of the given reason.

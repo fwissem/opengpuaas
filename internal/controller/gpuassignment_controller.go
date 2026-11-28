@@ -59,6 +59,9 @@ const (
 	// free; a change of the pool's slices or the release of a claim normally
 	// requeues the assignment first.
 	noCapacityRequeue = 30 * time.Second
+	// markingTooLargeRequeue is when an assignment held back by a marking too
+	// large for one selector looks again; the ConfigMap is not watched.
+	markingTooLargeRequeue = 60 * time.Second
 	// maxConcurrentReconciles is how many assignments are reconciled at once.
 	maxConcurrentReconciles = 2
 )
@@ -82,6 +85,12 @@ const (
 	// eventPlacementFallback: the scheduler allocated a packed claim through
 	// its "any" alternative, on another card than the preferred one.
 	eventPlacementFallback = "PlacementFallback"
+	// eventClaimRecreated: a claim not yet allocated was deleted to be made
+	// again, because the whole-card marking changed under it.
+	eventClaimRecreated = "ClaimRecreated"
+	// eventMarkingTooLarge: the exclusion of the reserved cards does not fit
+	// in one claim selector.
+	eventMarkingTooLarge = "MarkingTooLarge"
 )
 
 // GPUAssignmentReconciler turns a GPUAssignment into a ResourceClaim that is
@@ -641,8 +650,13 @@ func (r *GPUAssignmentReconciler) ensureClaim(ctx context.Context, ga *v1alpha1.
 			return nil, false, 0, nil
 		}
 		// The pool's inventory, as the driver publishes it: a size the pool
-		// does not offer is refused, whatever the quota says.
-		pool, err := inventory.Read(ctx, r.client, class, DriverName(class), r.inventoryOptions())
+		// does not offer is refused, whatever the quota says. Cards reserved
+		// for whole-card use offer only their full size.
+		opts := r.inventoryOptions()
+		if opts.FullCardOnly, err = r.fullCardOnly(ctx, className); err != nil {
+			return nil, false, 0, err
+		}
+		pool, err := inventory.Read(ctx, r.client, class, DriverName(class), opts)
 		if err != nil {
 			return nil, false, 0, fmt.Errorf("read the inventory of pool %s: %w", className, err)
 		}
@@ -674,7 +688,7 @@ func (r *GPUAssignmentReconciler) ensureClaim(ctx context.Context, ga *v1alpha1.
 		if turn.q != nil {
 			// The previous claim of the pool may have been allocated since
 			// the inventory was read: place against the current one.
-			if pool, err = inventory.Read(ctx, r.client, class, DriverName(class), r.inventoryOptions()); err != nil {
+			if pool, err = inventory.Read(ctx, r.client, class, DriverName(class), opts); err != nil {
 				return nil, false, 0, fmt.Errorf("read the inventory of pool %s: %w", className, err)
 			}
 			recordPool(pool)
@@ -682,6 +696,10 @@ func (r *GPUAssignmentReconciler) ensureClaim(ctx context.Context, ga *v1alpha1.
 				r.noCapacity(ga, pool)
 				return nil, false, noCapacityRequeue, nil
 			}
+		}
+		if n, tooLarge := exclusionTooLarge(pool, ga.Spec.Memory, DriverName(class), r.cfg.CardAttribute); tooLarge {
+			r.markingTooLarge(ga, className, n)
+			return nil, false, markingTooLargeRequeue, nil
 		}
 		want, preferred := r.place(ctx, ga, class, pool, want)
 		err = r.client.Create(ctx, want)
@@ -866,28 +884,44 @@ func (r *GPUAssignmentReconciler) desiredClaim(ctx context.Context, ga *v1alpha1
 // place applies the packing setting to the claim about to be created: with
 // PackingLeastRemaining it returns the claim with the preferred card as its
 // first alternative (buildClaim) and that card's attribute value, after one
-// log line for the decision. It returns want unchanged and "" with
+// log line for the decision. It returns the exact claim and "" with
 // PackingNone, or when no card can be preferred: none fits (the caller has
 // checked that a device is free, so this is a race), or the chosen card's
 // devices do not all carry the same card attribute, which the selector needs.
+//
+// Cards reserved for whole-card use for which the size is not the full size
+// are ruled out of the exact request and of "any" (buildClaimExcluding), in
+// every mode. With none to rule out, the exact claim is want itself.
 func (r *GPUAssignmentReconciler) place(ctx context.Context, ga *v1alpha1.GPUAssignment, class *resourcev1.DeviceClass, pool *inventory.Pool, want *resourcev1.ResourceClaim) (*resourcev1.ResourceClaim, string) {
-	if r.cfg.Packing == PackingNone {
-		return want, ""
+	excl := exclusionFor(pool, ga.Spec.Memory, r.cfg.CardAttribute)
+	exact := want
+	if excl != nil {
+		exact = buildClaimExcluding(ga, class.Name, DriverName(class), nil, excl)
+		exact.OwnerReferences = want.OwnerReferences
 	}
 	log := logf.FromContext(ctx).WithValues("assignment", ga.Name, "namespace", ga.Namespace, "pool", pool.Name, "size", ga.Spec.Memory.String())
+	if excl != nil {
+		log = log.WithValues("excludedCards", exclusionValues(excl))
+	}
+	if r.cfg.Packing == PackingNone {
+		if excl != nil {
+			log.Info("placement decision", "card", "", "reason", "packing none; any card but those reserved for whole-card use", "candidates", 0)
+		}
+		return exact, ""
+	}
 	choice, ok := placement.Choose(pool, ga.Spec.Memory)
 	switch {
 	case !ok:
 		log.Info("placement decision", "card", "", "reason", "no card has a free device of the size; any card", "candidates", 0)
-		return want, ""
+		return exact, ""
 	case choice.Card.Attribute == "":
 		log.Info("placement decision", "card", "", "cardID", choice.Card.ID,
 			"reason", fmt.Sprintf("%s; its devices do not all carry the card attribute %s, so any card", choice.Reason, r.cfg.CardAttribute),
 			"candidates", choice.Candidates)
-		return want, ""
+		return exact, ""
 	}
 	pref := &cardPreference{Attribute: r.cfg.CardAttribute, Value: choice.Card.Attribute, Int: choice.Card.AttributeInt}
-	packed := buildClaim(ga, class.Name, DriverName(class), pref)
+	packed := buildClaimExcluding(ga, class.Name, DriverName(class), pref, excl)
 	packed.OwnerReferences = want.OwnerReferences
 	log.Info("placement decision", "card", choice.Card.Attribute, "cardID", choice.Card.ID,
 		"reason", choice.Reason, "candidates", choice.Candidates)
@@ -956,11 +990,20 @@ func (r *GPUAssignmentReconciler) unknownSize(ga *v1alpha1.GPUAssignment, pool *
 	ga.Status.Consumers = nil
 }
 
-// noCapacityMessage says that no device of the size is free in the pool.
+// noCapacityMessage says that no device of the size is free in the pool,
+// and how many cards that could have taken it are reserved for whole-card
+// use (their held-back devices are not counted as in use).
 func noCapacityMessage(pool *inventory.Pool, size resource.Quantity) string {
 	s, _ := pool.Size(size)
-	return fmt.Sprintf("no free %s device in pool %s (%d of %d in use); the assignment waits for a release",
-		size.String(), pool.Name, s.Total-s.Free, s.Total)
+	reserved := ""
+	switch {
+	case s.HeldCards == 1:
+		reserved = ", 1 card reserved for whole-card use"
+	case s.HeldCards > 1:
+		reserved = fmt.Sprintf(", %d cards reserved for whole-card use", s.HeldCards)
+	}
+	return fmt.Sprintf("no free %s device in pool %s (%d of %d in use%s); the assignment waits for a release",
+		size.String(), pool.Name, s.Total-s.Free-s.Held, s.Total, reserved)
 }
 
 // noCapacity holds back an assignment whose size the pool offers but has no
@@ -976,6 +1019,18 @@ func (r *GPUAssignmentReconciler) noCapacity(ga *v1alpha1.GPUAssignment, pool *i
 	r.setPending(ga, v1alpha1.ReasonNoCapacity, msg)
 }
 
+// markingTooLarge holds back an assignment whose claim selector would have to
+// rule out more reserved cards than fit (exclusionTooLarge).
+func (r *GPUAssignmentReconciler) markingTooLarge(ga *v1alpha1.GPUAssignment, pool string, n int) {
+	msg := fmt.Sprintf("the whole-card marking of pool %s names too many cards (%d) for one claim selector; reduce the list", pool, n)
+	prev := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
+	if prev == nil || prev.Reason != v1alpha1.ReasonMarkingTooLarge {
+		r.recorder.Event(ga, corev1.EventTypeWarning, eventMarkingTooLarge, msg)
+		r.count(func() { countRejection(v1alpha1.ReasonMarkingTooLarge) })
+	}
+	r.setPending(ga, v1alpha1.ReasonMarkingTooLarge, msg)
+}
+
 // verifyClaim checks that an existing claim, not yet reserved by the
 // assignment, has the spec the controller would give it. On a mismatch the
 // assignment fails with NameConflict and the claim is neither allocated nor
@@ -989,7 +1044,52 @@ func (r *GPUAssignmentReconciler) verifyClaim(ctx context.Context, ga *v1alpha1.
 		r.conflict(ga, fmt.Sprintf("claim %s does not match the assignment: %s", claim.Name, diff))
 		return false, 0, nil
 	}
-	return true, 0, nil
+	if claim.Status.Allocation != nil {
+		// Allocated: whatever the marking says now, the device is taken.
+		return true, 0, nil
+	}
+	// Not allocated yet: if the whole-card marking changed since the claim
+	// was made so that it could now land on a reserved card, make it again.
+	reserved, err := r.fullCardOnly(ctx, class.Name)
+	if err != nil || len(reserved) == 0 {
+		return err == nil, 0, err
+	}
+	opts := r.inventoryOptions()
+	opts.FullCardOnly = reserved
+	pool, err := inventory.Read(ctx, r.client, class, DriverName(class), opts)
+	if err != nil {
+		return false, 0, fmt.Errorf("read the inventory of pool %s: %w", class.Name, err)
+	}
+	excl := exclusionFor(pool, ga.Spec.Memory, r.cfg.CardAttribute)
+	why := unsafeUnderMarking(claim, excl, CELSelector(DriverName(class), ga.Spec.Memory), DriverName(class), r.cfg.CardAttribute)
+	if why == "" {
+		return true, 0, nil
+	}
+	return false, shortRequeue, r.recreateClaim(ctx, ga, claim, why)
+}
+
+// recreateClaim deletes a claim that is not allocated, and the allocation
+// pod waiting for it, so that the next reconcile makes the claim again under
+// the same name. The claim's UID and resourceVersion are preconditions: a
+// claim the scheduler allocated meanwhile is left alone and looked at again.
+func (r *GPUAssignmentReconciler) recreateClaim(ctx context.Context, ga *v1alpha1.GPUAssignment, claim *resourcev1.ResourceClaim, why string) error {
+	uid, rv := claim.UID, claim.ResourceVersion
+	err := r.client.Delete(ctx, claim, client.Preconditions{UID: &uid, ResourceVersion: &rv})
+	switch {
+	case apierrors.IsConflict(err):
+		return nil
+	case err != nil && !apierrors.IsNotFound(err):
+		return fmt.Errorf("delete claim %s to make it again: %w", claim.Name, err)
+	}
+	if _, err := r.removeAllocationPod(ctx, ga); err != nil {
+		return err
+	}
+	msg := fmt.Sprintf("claim %s is made again: %s", claim.Name, why)
+	logf.FromContext(ctx).Info("claim deleted to be made again under the whole-card marking", "claim", claim.Name,
+		"namespace", claim.Namespace, "reason", why)
+	r.recorder.Event(ga, corev1.EventTypeNormal, eventClaimRecreated, msg)
+	r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, msg)
+	return nil
 }
 
 func (r *GPUAssignmentReconciler) conflict(ga *v1alpha1.GPUAssignment, msg string) {
