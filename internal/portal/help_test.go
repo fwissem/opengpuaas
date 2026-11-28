@@ -16,7 +16,7 @@ func TestEmptyStateExplainsWhatToDo(t *testing.T) {
 		body := rec.Body.String()
 		for _, want := range []string{
 			"No namespace you can deploy to is enabled for GPU assignments yet.",
-			"A cluster administrator must enable the namespace for GPU assignments, and a portal administrator or cluster administrator must give it a GPU quota for at least one pool (portal administrators do this from the Admin view).",
+			"A portal administrator or cluster administrator must enable the namespace for GPU assignments and give it a GPU quota for at least one pool (portal administrators do both from the Admin view).",
 			`href="/inventory"`,
 			`<a href="/help">How to get GPU access</a>`,
 		} {

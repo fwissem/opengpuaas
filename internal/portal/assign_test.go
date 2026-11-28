@@ -67,6 +67,21 @@ type fakeKube struct {
 	fenceAdmits bool
 	fenceErr    error
 	fenceProbes int
+	// The namespace fence probes (dry run patches of namespaces): emulated
+	// as portal-namespace-protection decides, unless nsFenceAdmits makes
+	// every one pass, nsFenceErr makes them fail, or nsFenceRefusesOptIn
+	// refuses the opt-in label too; nsFenceProbes counts them.
+	nsFenceAdmits       bool
+	nsFenceErr          error
+	nsFenceRefusesOptIn bool
+	nsFenceProbes       int
+	// The namespace writes: nsPatches are the patches stored, nsPatchErr
+	// fails them, and nsConflicts makes that many fail with a conflict, each
+	// after the platform changed the namespace (a new annotation and
+	// resourceVersion).
+	nsPatches   []string
+	nsPatchErr  error
+	nsConflicts int
 }
 
 // newUID returns a UID of the form the API server gives.
@@ -108,6 +123,9 @@ func newFakeKube() *fakeKube {
 		k.namespaces[n] = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: n, Labels: map[string]string{DefaultOptInLabel: "true"}}}
 	}
 	k.namespaces["other"] = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "other"}}
+	for _, n := range k.namespaces {
+		n.UID, n.ResourceVersion = k.newUID(), "1"
+	}
 	k.quotas = []corev1.ResourceQuota{
 		quota("team-b", "gpus", map[string]int64{"pool-a": 2}, map[string]int64{"pool-a": 1}),
 		quota("team-c", "gpus", map[string]int64{"pool-b": 1}, nil),
@@ -318,9 +336,12 @@ func (k *fakeKube) Delete(_ context.Context, obj client.Object, opts ...client.D
 	return nil
 }
 
-func (k *fakeKube) Patch(_ context.Context, obj client.Object, patch client.Patch, _ ...client.PatchOption) error {
+func (k *fakeKube) Patch(_ context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if n, ok := obj.(*corev1.Namespace); ok {
+		return k.patchNamespace(n, patch, opts)
+	}
 	if k.patchErr != nil {
 		return k.patchErr
 	}
@@ -1169,4 +1190,91 @@ func TestMatchRoute(t *testing.T) {
 			t.Errorf("matchRoute(%q, %q) = %v %v", tt.pattern, tt.path, vals, ok)
 		}
 	}
+}
+
+// nsPatch is what the fake reads of a merge patch of a namespace.
+type nsPatch struct {
+	Metadata struct {
+		ResourceVersion string             `json:"resourceVersion"`
+		Labels          map[string]*string `json:"labels"`
+		Annotations     map[string]*string `json:"annotations"`
+	} `json:"metadata"`
+}
+
+// patchNamespace is Patch of a namespace: a dry run is a namespace fence
+// probe; a write is a merge patch of labels and annotations, refused with a
+// conflict unless it carries the stored resourceVersion.
+func (k *fakeKube) patchNamespace(n *corev1.Namespace, patch client.Patch, opts []client.PatchOption) error {
+	data, err := patch.Data(n)
+	if err != nil {
+		return err
+	}
+	var p nsPatch
+	if err := json.Unmarshal(data, &p); err != nil {
+		return err
+	}
+	gr := schema.GroupResource{Resource: "namespaces"}
+	denied := func(msg string) error {
+		return apierrors.NewForbidden(gr, n.Name, errors.New("ValidatingAdmissionPolicy 'portal-namespace-protection' with binding 'portal-namespace-protection' denied request: "+msg))
+	}
+	if po := (&client.PatchOptions{}).ApplyOptions(opts); len(po.DryRun) > 0 {
+		k.nsFenceProbes++
+		switch {
+		case k.nsFenceErr != nil:
+			return k.nsFenceErr
+		case k.nsFenceAdmits:
+			return nil
+		case isSystemNamespace(n.Name):
+			return denied(nsFenceDenialSystem + " default, openshift, openshift-* and kube-*")
+		}
+		for key := range p.Metadata.Labels {
+			if key != DefaultOptInLabel {
+				return denied(nsFenceDenialLabel + " " + DefaultOptInLabel)
+			}
+		}
+		if k.nsFenceRefusesOptIn {
+			return denied("something else")
+		}
+		return nil
+	}
+	if k.nsPatchErr != nil {
+		return k.nsPatchErr
+	}
+	stored, ok := k.namespaces[n.Name]
+	if !ok {
+		return apierrors.NewNotFound(gr, n.Name)
+	}
+	bump := func() {
+		rv, _ := strconv.Atoi(stored.ResourceVersion)
+		stored.ResourceVersion = strconv.Itoa(rv + 1)
+	}
+	if k.nsConflicts > 0 {
+		k.nsConflicts--
+		if stored.Annotations == nil {
+			stored.Annotations = map[string]string{}
+		}
+		stored.Annotations["openshift.io/sa.scc.mcs"] = "s0:c1,c" + stored.ResourceVersion
+		bump()
+	}
+	if p.Metadata.ResourceVersion != stored.ResourceVersion {
+		return apierrors.NewConflict(gr, n.Name, errors.New("the object has been modified"))
+	}
+	apply := func(m map[string]string, ch map[string]*string) map[string]string {
+		if len(ch) > 0 && m == nil {
+			m = map[string]string{}
+		}
+		for key, v := range ch {
+			if v == nil {
+				delete(m, key)
+			} else {
+				m[key] = *v
+			}
+		}
+		return m
+	}
+	stored.Labels = apply(stored.Labels, p.Metadata.Labels)
+	stored.Annotations = apply(stored.Annotations, p.Metadata.Annotations)
+	bump()
+	k.nsPatches = append(k.nsPatches, string(data))
+	return nil
 }

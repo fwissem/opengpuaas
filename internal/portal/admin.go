@@ -105,11 +105,11 @@ func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request, id auth.Id
 	return true
 }
 
-// adminAudit logs one line for an administrator's write and, when ref is
-// set, records a Normal event on that object. A failed event is logged; the
-// write stands.
-func (s *Server) adminAudit(ctx context.Context, id auth.Identity, verb, resource, ns, name string, ref *corev1.ObjectReference, reason, msg string) {
-	s.log.Info("admin write", "admin", id.User, "verb", verb, "resource", resource, "object", name, "namespace", ns)
+// adminAudit logs one line for an administrator's write, with attrs (key,
+// value pairs) after the fixed ones, and, when ref is set, records a Normal
+// event on that object. A failed event is logged; the write stands.
+func (s *Server) adminAudit(ctx context.Context, id auth.Identity, verb, resource, ns, name string, ref *corev1.ObjectReference, reason, msg string, attrs ...any) {
+	s.log.Info("admin write", append([]any{"admin", id.User, "verb", verb, "resource", resource, "object", name, "namespace", ns}, attrs...)...)
 	if ref == nil || ref.Namespace == "" {
 		return
 	}

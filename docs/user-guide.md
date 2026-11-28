@@ -4,13 +4,13 @@ This guide is for people who deploy workloads in an OpenShift namespace and want
 
 ## Before you start
 
-- Your namespace must be opted in by a cluster administrator (it carries the label `gaas/enabled=true`), and it needs a GPU quota for the pool you want. Without a quota the pool is not available to the namespace (reason `NoPoolAccess`).
+- Your namespace must be opted in by a portal administrator or a cluster administrator (it carries the label `gaas/enabled=true`), and it needs a GPU quota for the pool you want. Without a quota the pool is not available to the namespace (reason `NoPoolAccess`).
 - You need the right to create pods in the namespace. Anyone with the `edit` or `admin` role there can request a GPU; the `view` role can see assignments but not change them.
 - A slice belongs to the namespace, not to you. Every pod in the namespace can use it, and two pods that reference the same claim share the same slice.
 
 ## If you have no namespace
 
-My namespaces and Assign then say that no namespace you can deploy to is enabled for GPU assignments. A cluster administrator must enable the namespace, and a portal administrator or cluster administrator must give it a GPU quota for at least one pool (portal administrators do this from the Admin view). Meanwhile the Inventory shows what the cluster offers, and the Help page ("How to get GPU access") summarises the steps.
+My namespaces and Assign then say that no namespace you can deploy to is enabled for GPU assignments. A portal administrator or cluster administrator must enable the namespace and give it a GPU quota for at least one pool (portal administrators do both from the Admin view). Meanwhile the Inventory shows what the cluster offers, and the Help page ("How to get GPU access") summarises the steps.
 
 ## Log in
 
