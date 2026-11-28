@@ -132,13 +132,6 @@ type Config struct {
 	// does not stop the portal: writes answer 503 and pages say why, reads
 	// keep working.
 	PublicURL string
-	// OAuthLogoutURL is the logout endpoint of the OpenShift OAuth server
-	// (https://<OAuth server host>/logout), from --oauth-logout-url or else
-	// discovered at start from the API server's OAuth metadata. The sign-out
-	// page posts to it from the browser, so that the OAuth server's own login
-	// session ends too (signout.go). Empty: sign-out ends the portal's and the
-	// proxy's sessions only.
-	OAuthLogoutURL string
 }
 
 // DefaultConfig returns the configuration with every default.
@@ -301,11 +294,6 @@ func (c *Config) Validate() error {
 	if c.Namespace != "" {
 		if bad := validation.IsDNS1123Label(c.Namespace); len(bad) > 0 {
 			errs = append(errs, fmt.Errorf("namespace %q: %s", c.Namespace, strings.Join(bad, "; ")))
-		}
-	}
-	if c.OAuthLogoutURL != "" {
-		if _, _, err := ParseOAuthLogoutURL(c.OAuthLogoutURL); err != nil {
-			errs = append(errs, err)
 		}
 	}
 	if c.MaxDuration <= 0 {

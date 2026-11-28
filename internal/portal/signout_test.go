@@ -1,7 +1,6 @@
 package portal
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,27 +11,6 @@ import (
 
 	"github.com/fwissem/dra-gpu-portal/internal/auth"
 )
-
-const testOAuthLogout = "https://oauth.apps.example.com/logout"
-
-// newTestServerWith is newAdminServer with cfg changed by edit.
-func newTestServerWith(t *testing.T, edit func(*Config)) testServer {
-	t.Helper()
-	s := newAdminServer(t)
-	cfg := s.srv.cfg
-	edit(&cfg)
-	if err := cfg.Validate(); err != nil {
-		t.Fatal(err)
-	}
-	srv, err := NewServer(cfg, s.srv.authn, s.srv.checker, s.srv.namespaces, s.srv.csrf, s.srv.inventory, s.kube, s.srv.log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.now = s.clk.Now
-	srv.CheckQuotaFence(context.Background())
-	s.srv, s.handler = srv, srv.Handler()
-	return s
-}
 
 // mainContent is the part of a page after its header, which holds the Sign
 // out form on every page that shows a user.
@@ -201,47 +179,23 @@ func checkRevoked(t *testing.T, s testServer, user string) {
 	}
 }
 
-// TestSignOutWithoutOAuthLogout: the portal's cookies are cleared, the token
-// is revoked, and the page warns that the OpenShift login session stays;
-// nothing of the request is used.
-func TestSignOutWithoutOAuthLogout(t *testing.T) {
+// TestSignOut: the portal's cookies are cleared, the token is revoked, and
+// the browser is sent to the proxy's sign-out, whatever the request carries.
+func TestSignOut(t *testing.T) {
 	s := newTestServer(t)
 	page := s.do(http.MethodGet, "/inventory", "alice")
 	cookie := csrfCookie(page)
 	tok := signOutToken(t, "inventory", page.Body.String())
-	rec := signOut(s, "alice", cookie, tok, routeSignOut+"?rd=https://evil.example.com/", "Referer", testPublicURL+"/inventory?rd=https://evil.example.com/")
-	body := rec.Body.String()
-	if rec.Code != http.StatusOK || rec.Header().Get("Location") != "" {
-		t.Fatalf("POST /sign-out: %d to %q, want 200 with the sign-out page", rec.Code, rec.Header().Get("Location"))
+	rec := signOut(s, "alice", cookie, tok, routeSignOut+"?rd=https://evil.example.com/&then=//evil.example.com", "Referer", testPublicURL+"/inventory?rd=https://evil.example.com/")
+	if rec.Code != http.StatusSeeOther || len(rec.Header().Values("Location")) != 1 || rec.Header().Get("Location") != signOutPath {
+		t.Fatalf("POST /sign-out: %d to %q, want 303 to %s", rec.Code, rec.Header().Values("Location"), signOutPath)
 	}
-	checkSecurityHeaders(t, rec.Header()) // no other origin admitted
+	checkSecurityHeaders(t, rec.Header())
 	checkSignOutCookies(t, rec)
-	for _, want := range []string{`<h1>Signing you out…</h1>`, `id="signout" data-logout=""`, "does not know OpenShift's logout address", "On a shared computer, close the browser",
-		`<meta http-equiv="refresh" content="5; url=/oauth/sign_out">`, `<a href="/oauth/sign_out">Continue</a>`} {
-		if !strings.Contains(body, want) {
-			t.Errorf("the sign-out page lacks %q:\n%s", want, body)
-		}
-	}
-	if strings.Contains(body, "evil") {
-		t.Errorf("the sign-out page holds a value of the request")
-	}
-	if !strings.Contains(s.logs.String(), `"msg":"signed out","user":"alice","oauthLogoutKnown":false`) {
+	if !strings.Contains(s.logs.String(), `"msg":"signed out","user":"alice"`) {
 		t.Errorf("the sign-out is not logged:\n%s", s.logs.String())
 	}
 	checkRevoked(t, s, "alice")
-
-	// The logout URL found later (main's retry) is used from then on.
-	if err := s.srv.SetOAuthLogoutURL("http://oauth.apps.example.com/logout"); err == nil {
-		t.Error("an http logout URL was set")
-	}
-	if err := s.srv.SetOAuthLogoutURL(testOAuthLogout); err != nil {
-		t.Fatal(err)
-	}
-	page = s.do(http.MethodGet, "/inventory", "root")
-	rec = signOut(s, "root", csrfCookie(page), signOutToken(t, "root", page.Body.String()), "")
-	if !strings.Contains(rec.Body.String(), `data-logout="`+testOAuthLogout+`"`) || strings.Contains(rec.Body.String(), "does not know") {
-		t.Errorf("the logout URL set later is not used:\n%s", rec.Body.String())
-	}
 }
 
 // checkSignOutCookies checks that rec clears the CSRF cookie and the
@@ -260,64 +214,11 @@ func checkSignOutCookies(t *testing.T, rec *httptest.ResponseRecorder) {
 	}
 }
 
-// TestSignOutEndsOAuthSession: with the OAuth server's logout URL known, the
-// answer is the page that posts to it and goes on to the proxy's sign-out,
-// with a policy that admits that one other origin for connections only, and
-// the token is revoked.
-func TestSignOutEndsOAuthSession(t *testing.T) {
-	s := newTestServerWith(t, func(c *Config) { c.OAuthLogoutURL = testOAuthLogout })
-	page := s.do(http.MethodGet, "/inventory", "alice")
-	cookie := csrfCookie(page)
-	tok := signOutToken(t, "inventory", page.Body.String())
-	rec := signOut(s, "alice", cookie, tok, routeSignOut+"?then=https://evil.example.com/")
-	body := rec.Body.String()
-	if rec.Code != http.StatusOK || rec.Header().Get("Location") != "" || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") {
-		t.Fatalf("POST /sign-out: %d, Location %q, want 200 with the sign-out page", rec.Code, rec.Header().Get("Location"))
-	}
-	wantCSP := "default-src 'self'; connect-src 'self' https://oauth.apps.example.com; frame-ancestors 'none'; form-action 'self'"
-	if got := rec.Header().Values("Content-Security-Policy"); len(got) != 1 || got[0] != wantCSP {
-		t.Errorf("Content-Security-Policy %q, want %q", got, wantCSP)
-	}
-	checkSignOutCookies(t, rec)
-	for _, want := range []string{
-		`<h1>Signing you out…</h1>`,
-		`id="signout" data-logout="` + testOAuthLogout + `"`,
-		`<script src="/static/signout.js"></script>`,
-		`<a href="/oauth/sign_out">Continue</a>`,
-		`<meta http-equiv="refresh" content="5; url=/oauth/sign_out">`,
-		`<noscript><div class="alert alert-warning" role="alert">JavaScript is off`,
-		"On a shared computer, close the browser",
-	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("the sign-out page lacks %q:\n%s", want, body)
-		}
-	}
-	for _, bad := range []string{"evil", `action="/sign-out"`, `<span class="user-name">alice`, "signed out", "Signed out", "does not know"} {
-		if strings.Contains(body, bad) {
-			t.Errorf("the sign-out page holds %q:\n%s", bad, body)
-		}
-	}
-	checkRevoked(t, s, "alice")
-
-	// The script goes on to the proxy's sign-out and posts only to the
-	// URL the page gives it.
-	r := httptest.NewRequest(http.MethodGet, "/static/signout.js", nil)
-	js := serve(s, r)
-	if js.Code != http.StatusOK || !strings.HasPrefix(js.Header().Get("Content-Type"), "text/javascript") {
-		t.Fatalf("GET /static/signout.js: %d %q", js.Code, js.Header().Get("Content-Type"))
-	}
-	for _, want := range []string{`var next = "/oauth/sign_out";`, `getAttribute("data-logout")`, `method: "POST", mode: "no-cors"`, "window.location.replace(next)", "Do not widen connect-src"} {
-		if !strings.Contains(js.Body.String(), want) {
-			t.Errorf("signout.js lacks %q", want)
-		}
-	}
-}
-
 // TestSignOutRefusals: the sign-out is a write; without the CSRF token, from
 // another origin, marked cross-site, or without a session, it is refused,
 // clears nothing and revokes nothing.
 func TestSignOutRefusals(t *testing.T) {
-	s := newTestServerWith(t, func(c *Config) { c.OAuthLogoutURL = testOAuthLogout })
+	s := newTestServer(t)
 	page := s.do(http.MethodGet, "/inventory", "alice")
 	cookie := csrfCookie(page)
 	tok := signOutToken(t, "inventory", page.Body.String())
@@ -346,7 +247,7 @@ func TestSignOutRefusals(t *testing.T) {
 
 // TestSignOutLinkWhileWritesDisabled: without the public URL every write is
 // refused, POST /sign-out too, so the header links to GET /sign-out: the
-// same page, which clears and revokes nothing.
+// same redirect, which clears and revokes nothing.
 func TestSignOutLinkWhileWritesDisabled(t *testing.T) {
 	s := newTestServerPublicURL(t, "")
 	rec := s.do(http.MethodGet, "/inventory", "alice")
@@ -354,67 +255,19 @@ func TestSignOutLinkWhileWritesDisabled(t *testing.T) {
 	if !strings.Contains(header, `<a href="/sign-out" class="sign-out">Sign out</a>`) || strings.Contains(header, `action="/sign-out"`) {
 		t.Errorf("header without a public URL:\n%s", header)
 	}
-	rec = s.do(http.MethodGet, routeSignOut, "alice")
-	body := rec.Body.String()
-	if rec.Code != http.StatusOK || !strings.Contains(body, `<h1>Signing you out…</h1>`) || !strings.Contains(body, "does not know OpenShift's logout address") {
-		t.Errorf("GET /sign-out: %d\n%s", rec.Code, body)
+	rec = s.do(http.MethodGet, routeSignOut+"?rd=https://evil.example.com/", "alice")
+	if rec.Code != http.StatusSeeOther || len(rec.Header().Values("Location")) != 1 || rec.Header().Get("Location") != signOutPath {
+		t.Errorf("GET /sign-out: %d to %q, want 303 to %s", rec.Code, rec.Header().Values("Location"), signOutPath)
 	}
+	checkSecurityHeaders(t, rec.Header())
 	if len(rec.Result().Cookies()) != 0 {
 		t.Errorf("GET /sign-out set or cleared cookies: %v", rec.Result().Cookies())
 	}
 	if rec := s.do(http.MethodGet, "/api/v1/me", "alice"); rec.Code != http.StatusOK {
 		t.Errorf("GET /sign-out revoked the token: %d", rec.Code)
 	}
-	// With the logout URL known, GET /sign-out posts to it too.
-	if err := s.srv.SetOAuthLogoutURL(testOAuthLogout); err != nil {
-		t.Fatal(err)
-	}
-	rec = s.do(http.MethodGet, routeSignOut, "alice")
-	if !strings.Contains(rec.Body.String(), `data-logout="`+testOAuthLogout+`"`) || !strings.Contains(rec.Header().Get("Content-Security-Policy"), "connect-src 'self' https://oauth.apps.example.com;") {
-		t.Errorf("GET /sign-out with the logout URL: %q\n%s", rec.Header().Get("Content-Security-Policy"), rec.Body.String())
-	}
-	// GET and HEAD show the page, POST signs out; nothing else.
+	// GET and HEAD redirect, POST signs out; nothing else.
 	if rec := s.do(http.MethodPut, routeSignOut, "alice"); rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != "GET, HEAD, POST" {
 		t.Errorf("PUT /sign-out: %d, Allow %q", rec.Code, rec.Header().Get("Allow"))
-	}
-}
-
-func TestParseOAuthLogoutURL(t *testing.T) {
-	for in, want := range map[string]string{
-		testOAuthLogout:                             "https://oauth.apps.example.com",
-		" HTTPS://OAuth.apps.example.com/logout":    "https://oauth.apps.example.com",
-		"https://oauth.apps.example.com:443/logout": "https://oauth.apps.example.com",
-		"https://10.0.0.1:8443/logout":              "https://10.0.0.1:8443",
-	} {
-		if _, got, err := ParseOAuthLogoutURL(in); err != nil || got != want {
-			t.Errorf("ParseOAuthLogoutURL(%q) = %q, %v, want %q", in, got, err, want)
-		}
-	}
-	for _, in := range []string{
-		"", "http://oauth.apps.example.com/logout", "https://oauth.apps.example.com", "https://oauth.apps.example.com/",
-		"https://oauth.apps.example.com/logout?then=https://evil.example.com", "https://oauth.apps.example.com/logout#x",
-		"https://user@oauth.apps.example.com/logout", "https:///logout", "javascript:alert(1)", "https://oauth_x/logout",
-		"https://oauth.apps.example.com:0/logout", "https://oauth.apps.example.com/logout?",
-	} {
-		if u, _, err := ParseOAuthLogoutURL(in); err == nil {
-			t.Errorf("ParseOAuthLogoutURL(%q) = %q, want an error", in, u)
-		}
-	}
-	cfg := testConfig()
-	cfg.OAuthLogoutURL = "http://oauth.apps.example.com/logout"
-	if err := cfg.Validate(); err == nil {
-		t.Error("an http OAuth logout URL validated")
-	}
-}
-
-func TestOAuthLogoutFromMetadata(t *testing.T) {
-	got, err := OAuthLogoutFromMetadata([]byte(`{"issuer":"https://oauth.apps.example.com","authorization_endpoint":"https://oauth.apps.example.com/oauth/authorize"}`))
-	if err != nil || got != testOAuthLogout {
-		t.Errorf("OAuthLogoutFromMetadata = %q, %v, want %q", got, err, testOAuthLogout)
-	}
-	for _, raw := range []string{``, `{}`, `{"issuer":""}`, `{"issuer":"http://oauth.apps.example.com"}`, `{"issuer":"https://oauth.apps.example.com/x"}`, `[]`} {
-		if got, err := OAuthLogoutFromMetadata([]byte(raw)); err == nil {
-			t.Errorf("OAuthLogoutFromMetadata(%s) = %q, want an error", raw, got)
-		}
 	}
 }

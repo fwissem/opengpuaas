@@ -48,11 +48,9 @@ type pageData struct {
 	// WritesDisabled, set by renderStatus, is the banner shown while the
 	// public URL is not configured.
 	WritesDisabled string
-	// SignOut is the data of the sign-out page.
-	SignOut *signOutPage
 	// SignOutLink, set by renderStatus while writes are disabled, makes the
-	// header's Sign out a link to the proxy's sign-out: POST /sign-out,
-	// a write, would be refused.
+	// header's Sign out a link to GET /sign-out: POST /sign-out, a write,
+	// would be refused.
 	SignOutLink bool
 }
 
@@ -62,7 +60,7 @@ type pageData struct {
 // are shown as text.
 func parsePages(files fs.FS) (map[string]*template.Template, error) {
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"inventory", "namespaces", "assign", "message", "confirm", "admin", "admin_quotas", "admin_fragmentation", "admin_pools", "relogin", "signout"} {
+	for _, name := range []string{"inventory", "namespaces", "assign", "message", "confirm", "admin", "admin_quotas", "admin_fragmentation", "admin_pools", "relogin"} {
 		t, err := template.ParseFS(files, "base.html", name+".html")
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %w", name, err)

@@ -3,10 +3,8 @@
 package e2e
 
 import (
-	"html"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -19,8 +17,6 @@ const (
 	// csrfCookie is the portal's CSRF cookie.
 	csrfCookie = "__Host-gaas-csrf"
 )
-
-var signOutPageRE = regexp.MustCompile(`id="signout" data-logout="([^"]*)"`)
 
 // authorizeOutcome follows the OAuth server's answers to an authorization
 // request at loc with c (cookies, no redirects followed), while they stay on
@@ -85,18 +81,16 @@ func rootLogin(t *testing.T, c *http.Client, oauth oauthServer, host string) *ur
 }
 
 // TestPortalSignOut signs alice in, signs her out through the header's Sign
-// out control as a browser does (the form's POST, then the sign-out page's
-// POST to the OAuth server's logout endpoint, then the proxy's sign-out),
-// and checks that the next page needs a login: the proxy sends the browser
-// to the OAuth server, which shows its login form instead of issuing a code
-// at once.
+// out control as a browser does (the form's POST, then the proxy's sign-out
+// it redirects to), and checks that the next page needs a login with the
+// password, and that a copy of the proxy's session cookie taken before the
+// sign-out no longer reaches the portal.
 func TestPortalSignOut(t *testing.T) {
 	password := userPassword(t)
 	host := portalHost(t)
 	oauth := discoverOAuth(t)
 	tr := ingressTransport(t, host, oauth)
 	portal := &url.URL{Scheme: "https", Host: host, Path: "/"}
-	issuer := &url.URL{Scheme: "https", Host: oauth.host, Path: "/"}
 
 	session := portalLogin(t, host, tr, oauth, testUser, password)
 	code, _, body, err := portalDo(session, http.MethodGet, host, "/inventory", browserPage)
@@ -106,7 +100,6 @@ func TestPortalSignOut(t *testing.T) {
 	// The header's Sign out form, with its CSRF token.
 	token := pageForm(t, string(body), portalSignOut).fields.Get(csrfField)
 
-	// A cross-site POST is refused, and signs nobody out.
 	form := url.Values{csrfField: {token}}.Encode()
 	post := func(origin string) *http.Response {
 		t.Helper()
@@ -121,18 +114,17 @@ func TestPortalSignOut(t *testing.T) {
 		if err != nil {
 			t.Fatalf("POST %s: %v", portalSignOut, err)
 		}
+		_ = readBody(resp)
 		return resp
 	}
-	resp := post("https://evil.example.com")
-	_ = readBody(resp)
-	if resp.StatusCode != http.StatusForbidden {
+	// A cross-site POST is refused, and signs nobody out.
+	if resp := post("https://evil.example.com"); resp.StatusCode != http.StatusForbidden {
 		t.Errorf("POST %s from another origin: %d, want 403", portalSignOut, resp.StatusCode)
 	}
 	if code, _, _, err := portalDo(session, http.MethodGet, host, "/api/v1/me", nil); err != nil || code != http.StatusOK {
 		t.Fatalf("after a refused sign-out, /api/v1/me answers %d (%v), want 200", code, err)
 	}
 
-	// The Sign out form, as the browser sends it.
 	// A copy of the proxy's session cookie, as someone who took it would
 	// keep it.
 	var stolen *http.Cookie
@@ -144,57 +136,19 @@ func TestPortalSignOut(t *testing.T) {
 	if stolen == nil {
 		t.Fatalf("no proxy session cookie %s after the login", proxyCookie)
 	}
-	resp = post("https://" + host)
-	page := readBody(resp)
+
+	// The Sign out form, as the browser sends it.
+	resp := post("https://" + host)
+	if resp.StatusCode != http.StatusSeeOther || len(resp.Header.Values("Location")) != 1 || resp.Header.Get("Location") != proxySignOut {
+		t.Fatalf("POST %s: %d to %q, want 303 to %s", portalSignOut, resp.StatusCode, resp.Header.Values("Location"), proxySignOut)
+	}
 	for _, c := range session.Jar.Cookies(portal) {
 		if c.Name == csrfCookie {
 			t.Errorf("the CSRF cookie is still held after POST %s", portalSignOut)
 		}
 	}
-	switch {
-	case resp.StatusCode == http.StatusOK:
-		lm := signOutPageRE.FindStringSubmatch(page)
-		if lm == nil {
-			t.Fatalf("POST %s: 200 without the sign-out page", portalSignOut)
-		}
-		if lm[1] == "" {
-			t.Fatalf("the sign-out page has no OAuth logout URL: the portal has not found it (see its log), so the OAuth server's session is not ended")
-		}
-		logout, err := url.Parse(html.UnescapeString(lm[1]))
-		if err != nil || !oauth.onIssuer(logout) || logout.Path != "/logout" || logout.RawQuery != "" {
-			t.Fatalf("the sign-out page posts to %q, want https://%s/logout", lm[1], oauth.host)
-		}
-		csp := resp.Header.Get("Content-Security-Policy")
-		if !strings.Contains(csp, "connect-src 'self' https://"+oauth.host+";") || !strings.Contains(csp, "form-action 'self'") {
-			t.Errorf("the sign-out page's policy %q does not admit exactly the OAuth server for connections", csp)
-		}
-		// What static/signout.js does: POST to the logout endpoint with the
-		// browser's cookies for the OAuth server, the answer unread.
-		req, err := http.NewRequest(http.MethodPost, logout.String(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Origin", "https://"+host)
-		req.Header.Set("Sec-Fetch-Site", "same-site")
-		req.Header.Set("Sec-Fetch-Mode", "no-cors")
-		lresp, err := session.Do(req)
-		if err != nil {
-			t.Fatalf("POST %s/logout: %v", oauth.host, err)
-		}
-		_ = readBody(lresp)
-		var held []string
-		for _, c := range session.Jar.Cookies(issuer) {
-			held = append(held, c.Name)
-		}
-		t.Logf("the OAuth server's logout answered %d; cookies still held for the issuer: %v", lresp.StatusCode, held)
-		if lresp.StatusCode >= 400 {
-			t.Errorf("POST %s/logout: status %d", oauth.host, lresp.StatusCode)
-		}
-	default:
-		t.Fatalf("POST %s: %d to %q, want 200 with the sign-out page", portalSignOut, resp.StatusCode, resp.Header.Get("Location"))
-	}
 
-	// The proxy's sign-out, where the page goes next.
+	// The proxy's sign-out, where the portal sends the browser.
 	code, h, _, err := portalDo(session, http.MethodGet, host, proxySignOut, browserPage)
 	if err != nil {
 		t.Fatalf("GET %s: %v", proxySignOut, err)
@@ -221,7 +175,8 @@ func TestPortalSignOut(t *testing.T) {
 		t.Errorf("the copied proxy cookie after the sign-out: GET /api/v1/me %d (%v), want 401", code, err)
 	}
 
-	// The next page needs a login, and the OAuth server asks for it.
+	// The next page needs a login, and the OAuth server asks for the
+	// password.
 	if code, _, _, err := portalDo(session, http.MethodGet, host, "/api/v1/me", nil); err != nil || code != http.StatusFound {
 		t.Errorf("after the sign-out, /api/v1/me answers %d (%v), want 302 to the login", code, err)
 	}
@@ -231,13 +186,13 @@ func TestPortalSignOut(t *testing.T) {
 	}
 }
 
-// TestPortalProxySignOutAlone records why the portal's sign-out also ends
-// the OAuth server's session: right after a login, the proxy's sign-out
-// alone leaves that session, and the OAuth server issues a code for the
-// next authorization request without a password (for its
-// sessionMaxAgeSeconds). It logs what it sees and fails only if the flow
-// itself breaks.
-func TestPortalProxySignOutAlone(t *testing.T) {
+// TestPortalProxySignOutAsksForLogin: right after a login, while the OAuth
+// server's own session still lasts, the proxy's sign-out alone is enough:
+// following / shows the login form (the proxy asks with
+// approval_prompt=force), never a code issued without a password. The
+// portal's sign-out relies on this and does not end the OAuth server's
+// session itself.
+func TestPortalProxySignOutAsksForLogin(t *testing.T) {
 	password := userPassword(t)
 	host := portalHost(t)
 	oauth := discoverOAuth(t)
@@ -249,5 +204,7 @@ func TestPortalProxySignOutAlone(t *testing.T) {
 		t.Fatalf("GET %s: %d to %q (%v), want 302", proxySignOut, code, h.Get("Location"), err)
 	}
 	silent, loginForm := authorizeOutcome(t, session, oauth, host, rootLogin(t, session, oauth, host))
-	t.Logf("after the proxy's sign-out alone: code issued without a login %v, login form %v", silent, loginForm)
+	if silent || !loginForm {
+		t.Errorf("after the proxy's sign-out, the OAuth server signed %s in again without a password (silent %v, login form %v)", testUser, silent, loginForm)
+	}
 }

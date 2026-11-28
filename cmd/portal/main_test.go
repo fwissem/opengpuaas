@@ -1,11 +1,8 @@
 package main
 
 import (
-	"context"
-	"errors"
 	"flag"
 	"io"
-	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
@@ -197,55 +194,4 @@ func TestPublicURLFlagAndEnv(t *testing.T) {
 	if _, err := portal.ParsePublicURL(cfg.PublicURL); err == nil {
 		t.Error("http public URL accepted")
 	}
-}
-
-func TestOAuthLogoutFlag(t *testing.T) {
-	if got := parse(t).OAuthLogoutURL; got != "" {
-		t.Errorf("--oauth-logout-url default %q, want empty (discovered)", got)
-	}
-	cfg := parse(t, "--oauth-logout-url", "https://oauth.apps.example.com/logout")
-	if err := cfg.Validate(); err != nil || cfg.OAuthLogoutURL != "https://oauth.apps.example.com/logout" {
-		t.Errorf("--oauth-logout-url: %q, %v", cfg.OAuthLogoutURL, err)
-	}
-	// A value given but wrong stops the portal: it was meant to be used.
-	cfg = parse(t, "--oauth-logout-url", "https://oauth.apps.example.com/logout?then=https://evil.example.com")
-	if err := cfg.Validate(); err == nil {
-		t.Error("an OAuth logout URL with a query accepted")
-	}
-}
-
-func TestOAuthLogoutDiscovery(t *testing.T) {
-	var logs strings.Builder
-	logger := slog.New(slog.NewJSONHandler(&logs, nil))
-	// Fails twice, then gives an invalid issuer once, then the right one.
-	answers := []struct {
-		raw string
-		err error
-	}{
-		{"", errors.New("not found")},
-		{`{}`, nil},
-		{`{"issuer":"http://oauth.apps.example.com"}`, nil},
-		{`{"issuer":"https://oauth.apps.example.com"}`, nil},
-	}
-	calls := 0
-	get := func(context.Context) ([]byte, error) {
-		a := answers[min(calls, len(answers)-1)]
-		calls++
-		return []byte(a.raw), a.err
-	}
-	var set []string
-	findOAuthLogout(t.Context(), time.Millisecond, get, func(u string) error { set = append(set, u); return nil }, logger)
-	if calls != 4 || !reflect.DeepEqual(set, []string{"https://oauth.apps.example.com/logout"}) {
-		t.Errorf("%d reads, set %q", calls, set)
-	}
-	if n := strings.Count(logs.String(), "sign-out does not end the OAuth server's login session yet"); n != 1 {
-		t.Errorf("the failure logged %d times, want once:\n%s", n, logs.String())
-	}
-	if n := strings.Count(logs.String(), "sign-out ends the OAuth server's login session"); n != 1 {
-		t.Errorf("the success logged %d times, want once", n)
-	}
-	// It stops with its context.
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	findOAuthLogout(ctx, time.Hour, func(context.Context) ([]byte, error) { return nil, errors.New("down") }, func(string) error { t.Error("set"); return nil }, logger)
 }

@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -90,9 +89,6 @@ type Server struct {
 	// writes are accepted from; empty when the URL is missing or invalid,
 	// and writes then answer 503 (mutating.go).
 	publicOrigin string
-	// oauthLogout is the OAuth server's logout URL (cfg.OAuthLogoutURL, or
-	// SetOAuthLogoutURL once discovered); nil while unknown (signout.go).
-	oauthLogout atomic.Pointer[oauthLogout]
 	// fence is the state of the quota fence check (admin_fence.go).
 	fence  quotaFence
 	now    func() time.Time
@@ -116,9 +112,6 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 	s := &Server{cfg: cfg, authn: authn, checker: checker, namespaces: namespaces, csrf: csrf, inventory: inv, kube: kube,
 		now: time.Now, pages: pages, static: ui.Static(), log: log}
 	s.publicOrigin, _ = ParsePublicURL(cfg.PublicURL)
-	if cfg.OAuthLogoutURL != "" {
-		_ = s.SetOAuthLogoutURL(cfg.OAuthLogoutURL) // checked by cfg.Validate
-	}
 	s.fence.reason = fenceNotChecked
 	s.limiter = newRateLimiter(WriteRateLimit, WriteRateWindow, func() time.Time { return s.now() })
 	s.api = map[string]http.HandlerFunc{
@@ -131,7 +124,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeAssign:         s.handleAssignPage,
 		routeAPIAssignments: s.handleAssignmentsAPI,
 		routeRelease:        s.handleReleaseConfirm,
-		routeSignOut:        s.handleSignOutPage,
+		routeSignOut:        s.handleSignOutLink,
 		// The Admin view: route checks IsAdminFresh first (404 otherwise).
 		routeAdmin:              s.handleAdminPage,
 		routeAdminDelete:        s.handleAdminDeleteConfirm,
@@ -388,6 +381,9 @@ func plain(w http.ResponseWriter, code int, msg string) {
 	w.WriteHeader(code)
 	_, _ = w.Write([]byte(msg + "\n"))
 }
+
+// pageCSP is the Content-Security-Policy of every response.
+const pageCSP = "default-src 'self'; frame-ancestors 'none'; form-action 'self'"
 
 // securityHeaders sets the security headers on every response.
 func securityHeaders(next http.Handler) http.Handler {

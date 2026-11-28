@@ -334,6 +334,7 @@ func challengeToken(t *testing.T, tr *http.Transport, oauth oauthServer, user, p
 // htmlForm is a form of an OAuth server page.
 type htmlForm struct {
 	action string
+	method string // lower case; "" when not given (GET)
 	fields url.Values
 	inputs []string // names of the inputs
 }
@@ -361,7 +362,8 @@ func attrs(s string) map[string]string {
 func parseForms(body string) []htmlForm {
 	var forms []htmlForm
 	for _, f := range formRE.FindAllStringSubmatch(body, -1) {
-		form := htmlForm{action: attrs(f[1])["action"], fields: url.Values{}}
+		fa := attrs(f[1])
+		form := htmlForm{action: fa["action"], method: strings.ToLower(fa["method"]), fields: url.Values{}}
 		for _, in := range inputRE.FindAllStringSubmatch(f[2], -1) {
 			a := attrs(in[1])
 			name := a["name"]

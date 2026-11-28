@@ -19,10 +19,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/client-go/discovery"
 	authenticationv1client "k8s.io/client-go/kubernetes/typed/authentication/v1"
 	authorizationv1client "k8s.io/client-go/kubernetes/typed/authorization/v1"
-	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/certwatcher"
@@ -102,7 +100,6 @@ func parseFlags(fs *flag.FlagSet, args []string) (portal.Config, error) {
 	fs.DurationVar(&cfg.DefaultDuration, "default-duration", cfg.DefaultDuration, "Duration the Assign form proposes (capped at the namespace's maximum).")
 	fs.StringVar(&cfg.Namespace, "namespace", "", "The portal's own namespace, where the quota fence check makes its dry run. Empty: read from the mounted ServiceAccount; when unknown, the Admin view's quota writes stay disabled.")
 	fs.StringVar(&cfg.PublicURL, "public-url", "", "External URL of the portal, its Route's (https://host[:port], no path). Writes are accepted only from this origin. Empty: the environment variable "+portal.PublicURLEnv+"; missing or invalid, writes are disabled (503) and reads keep working.")
-	fs.StringVar(&cfg.OAuthLogoutURL, "oauth-logout-url", "", "Logout endpoint of the OpenShift OAuth server (https://<OAuth server host>/logout). The sign-out page posts to it from the browser, so that the OAuth server's login session ends with the portal's and the proxy's. Empty: discovered at start from the API server's OAuth metadata (the issuer); when that fails, sign-out ends the portal's and the proxy's sessions only.")
 	fs.DurationVar(&cfg.MaxDuration, "max-duration", cfg.MaxDuration, "Longest duration the portal asks for: the controller's --max-duration. A shorter maximum of the namespace (annotation gaas.dra-gpu-portal.io/max-duration, else maxDuration of the policy parameters) applies instead.")
 	err := fs.Parse(args)
 	cfg.RequiredScopes = auth.ParseScopes(*scopes)
@@ -165,14 +162,6 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 	}
 	// The quota fence check, at once and every 10 minutes.
 	go srv.RunQuotaFence(ctx)
-	// The OAuth server's logout URL, unless given: looked for until found.
-	if cfg.OAuthLogoutURL == "" {
-		get, err := oauthMetadataGetter(restCfg, cfg.RequestTimeout)
-		if err != nil {
-			return fmt.Errorf("discovery client: %w", err)
-		}
-		go findOAuthLogout(ctx, oauthLogoutRetry, get, srv.SetOAuthLogoutURL, logger)
-	}
 
 	var certs *certwatcher.CertWatcher
 	if cfg.TLSCertFile != "" {
@@ -213,7 +202,7 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 		"tokenHeader", cfg.TokenHeader, "requiredTokenScopes", cfg.RequiredScopes, "acceptBearer", cfg.AcceptBearer, "oauthClient", cfg.OAuthClient, "identityCacheTTL", cfg.IdentityCacheTTL.String(), "adminClusterRole", cfg.AdminClusterRole, "sarCacheTTL", cfg.SARCacheTTL.String(),
 		"namespaceConcurrency", cfg.NamespaceConcurrency, "requestTimeout", cfg.RequestTimeout.String(),
 		"pools", cfg.Pools, "productAttribute", cfg.ProductAttribute, "cardAttribute", cfg.CardAttribute, "policyParams", cfg.PolicyParams.String(),
-		"defaultDuration", cfg.DefaultDuration.String(), "maxDuration", cfg.MaxDuration.String(), "publicURL", cfg.PublicURL, "oauthLogoutURL", cfg.OAuthLogoutURL)
+		"defaultDuration", cfg.DefaultDuration.String(), "maxDuration", cfg.MaxDuration.String(), "publicURL", cfg.PublicURL)
 
 	errCh := make(chan error, len(servers))
 	for i, s := range servers {
@@ -261,67 +250,4 @@ func publicURL(fromFlag string, getenv func(string) string) string {
 		return v
 	}
 	return strings.TrimSpace(getenv(portal.PublicURLEnv))
-}
-
-// oauthLogoutRetry is how often the OAuth server's logout URL is looked for
-// again while it is unknown.
-const oauthLogoutRetry = 5 * time.Minute
-
-// oauthMetadataGetter returns a function that reads the OAuth metadata the
-// API server publishes (readable by any authenticated user), each read
-// bounded by timeout.
-func oauthMetadataGetter(restCfg *rest.Config, timeout time.Duration) (func(context.Context) ([]byte, error), error) {
-	dc, err := discovery.NewDiscoveryClientForConfig(restCfg)
-	if err != nil {
-		return nil, err
-	}
-	return func(ctx context.Context) ([]byte, error) {
-		ctx, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
-		return dc.RESTClient().Get().AbsPath(portal.OAuthMetadataPath).DoRaw(ctx)
-	}, nil
-}
-
-// oauthLogoutFrom reads the OAuth metadata with get and returns the logout
-// URL it gives.
-func oauthLogoutFrom(ctx context.Context, get func(context.Context) ([]byte, error)) (string, error) {
-	raw, err := get(ctx)
-	if err != nil {
-		return "", err
-	}
-	u, err := portal.OAuthLogoutFromMetadata(raw)
-	if err != nil {
-		return "", err
-	}
-	if _, _, err := portal.ParseOAuthLogoutURL(u); err != nil {
-		return "", err
-	}
-	return u, nil
-}
-
-// findOAuthLogout looks for the OAuth server's logout URL now and then every
-// interval until it is found or ctx ends, and gives it to set. It logs the
-// first failure and the success, once each, not every retry. Until then the
-// sign-out page warns that the OpenShift login may sign the user back in.
-func findOAuthLogout(ctx context.Context, interval time.Duration, get func(context.Context) ([]byte, error), set func(string) error, logger *slog.Logger) {
-	logged := false
-	for {
-		u, err := oauthLogoutFrom(ctx, get)
-		if err == nil {
-			err = set(u)
-		}
-		if err == nil {
-			logger.Info("sign-out ends the OAuth server's login session", "oauthLogoutURL", u)
-			return
-		}
-		if !logged {
-			logged = true
-			logger.Warn("sign-out does not end the OAuth server's login session yet: its logout URL is unknown; retrying every "+interval.String()+", or set --oauth-logout-url", "error", err)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(interval):
-		}
-	}
 }

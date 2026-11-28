@@ -230,8 +230,11 @@ func TestPortalAdminPages(t *testing.T) {
 	default:
 		t.Errorf("/admin/pools lists neither models without a pool nor says that every model has one")
 	}
-	if strings.Contains(string(page), `<form method="post"`) {
-		t.Error("/admin/pools offers a write: the portal creates no DeviceClass")
+	// No write but the header's Sign out, which every page has.
+	for _, f := range parseForms(string(page)) {
+		if f.method == "post" && f.action != portalSignOut {
+			t.Errorf("/admin/pools offers a write to %s: the portal creates no DeviceClass", f.action)
+		}
 	}
 
 	// Delete the quota through the page.
