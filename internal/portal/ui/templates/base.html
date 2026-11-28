@@ -36,7 +36,7 @@
 {{define "adminnav"}}
 <nav class="subnav" aria-label="Admin view">
   <a href="/admin"{{if eq . "assignments"}} class="subnav-current" aria-current="page"{{end}}>Assignments</a>
-  <a href="/admin/quotas"{{if eq . "quotas"}} class="subnav-current" aria-current="page"{{end}}>Quotas</a>
+  <a href="/admin/quotas"{{if eq . "quotas"}} class="subnav-current" aria-current="page"{{end}}>Namespaces and quotas</a>
   <a href="/admin/fragmentation"{{if eq . "fragmentation"}} class="subnav-current" aria-current="page"{{end}}>Fragmentation</a>
   <a href="/admin/pools"{{if eq . "pools"}} class="subnav-current" aria-current="page"{{end}}>Pools</a>
 </nav>
@@ -45,7 +45,7 @@
 <section class="card">
   <h2>No namespace is enabled for you</h2>
   <p>No namespace you can deploy to is enabled for GPU assignments yet.</p>
-  <p>A cluster administrator must enable the namespace for GPU assignments, and a portal administrator or cluster administrator must give it a GPU quota for at least one pool (portal administrators do this from the Admin view).</p>
+  <p>A portal administrator or cluster administrator must enable the namespace for GPU assignments and give it a GPU quota for at least one pool (portal administrators do both from the Admin view).</p>
   <p>Meanwhile, see which pools and slice sizes the cluster offers in the <a href="/inventory">Inventory</a>. <a href="/help">How to get GPU access</a></p>
 </section>
 {{end}}

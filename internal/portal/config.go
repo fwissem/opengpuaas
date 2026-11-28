@@ -121,9 +121,10 @@ type Config struct {
 	// annotation, else the policy parameters' maxDuration), when shorter,
 	// applies instead, as admission enforces it.
 	MaxDuration time.Duration
-	// Namespace is the portal's own namespace, where the quota fence check
-	// (CheckQuotaFence) makes its dry run. Empty: unknown, and the Admin
-	// view's quota writes stay disabled.
+	// Namespace is the portal's own namespace, where the quota and namespace
+	// fence checks (CheckQuotaFence, CheckNamespaceFence) make their dry
+	// runs. Empty: unknown, and the Admin view's quota and namespace writes
+	// stay disabled.
 	Namespace string
 	// PublicURL is the portal's external URL, the Route's
 	// (https://host[:port]), from --public-url or else the environment

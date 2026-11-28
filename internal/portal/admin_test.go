@@ -67,11 +67,11 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 	s.kube.put(&v1alpha1.GPUAssignment{ObjectMeta: metav1.ObjectMeta{Namespace: "team-b", Name: "busy"}})
 	s.kube.quotas = append(s.kube.quotas, managedQuota("team-b", "pool-b", 1))
 	reads, writes := adminRoutePaths(s)
-	if len(reads) != 5 || len(writes) != 5 {
+	if len(reads) != 5 || len(writes) != 8 {
 		t.Fatalf("admin routes: reads %v writes %v", reads, writes)
 	}
 	form := url.Values{fieldUID: {string(ga.UID)}, fieldGeneration: {"1"}, fieldDuration: {"2h"}, fieldConfirm: {confirmYes},
-		fieldPool: {"pool-a"}, fieldDevices: {"3"}, fieldResourceVersion: {"1"}}
+		fieldPool: {"pool-a"}, fieldDevices: {"3"}, fieldResourceVersion: {"1"}, fieldMaxDuration: {"1h"}}
 	for _, user := range []string{"alice", "mallory"} {
 		for _, p := range reads {
 			for _, method := range []string{"GET", "HEAD", "PUT", "DELETE", "POST"} {
@@ -102,7 +102,8 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 			}
 		}
 	}
-	if s.kube.get("team-b", "gpu-x") == nil || len(s.kube.patches) != 0 || len(s.kube.recorded) != 0 || len(s.kube.quotas) != 3 {
+	if s.kube.get("team-b", "gpu-x") == nil || len(s.kube.patches) != 0 || len(s.kube.recorded) != 0 || len(s.kube.quotas) != 3 ||
+		len(s.kube.namespacePatches()) != 0 {
 		t.Fatal("a refused admin request wrote")
 	}
 	// The administrator reaches them: 200 on the read routes, 405 on a
@@ -130,7 +131,7 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 			t.Errorf("POST %s after the revocation: %d %q, want 404", p, rec.Code, rec.Body.String())
 		}
 	}
-	if s.kube.get("team-b", "gpu-x") == nil || len(s.kube.patches) != 0 || len(s.kube.quotas) != 3 {
+	if s.kube.get("team-b", "gpu-x") == nil || len(s.kube.patches) != 0 || len(s.kube.quotas) != 3 || len(s.kube.namespacePatches()) != 0 {
 		t.Fatal("a revoked administrator wrote")
 	}
 }

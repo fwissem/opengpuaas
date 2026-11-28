@@ -32,6 +32,7 @@ var policySettings = map[string][]string{
 	"controller-restrictions-pods":        {"controllerServiceAccount", "optInLabel", "allocationPodImage"},
 	"controller-restrictions-claims":      {"controllerServiceAccount", "optInLabel", "pools"},
 	"portal-quota-protection":             {"portalServiceAccount"},
+	"portal-namespace-protection":         {"portalServiceAccount", "optInLabel"},
 }
 
 // celStringList is how the policies write a list of strings: ["a", "b"].

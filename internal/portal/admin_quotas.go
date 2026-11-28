@@ -102,6 +102,11 @@ type adminNamespaceQuotas struct {
 	// MaxDuration is the longest duration the portal asks for there, Limit
 	// says where it comes from.
 	MaxDuration, Limit string
+	// Annotation is the value of AnnotationMaxDuration ("" when absent), the
+	// field of the maximum duration form and its version.
+	Annotation string
+	// System is a system namespace, which the portal never writes.
+	System bool
 }
 
 // adminQuotasPage is the data of the quotas page.
@@ -117,6 +122,9 @@ type adminQuotasPage struct {
 	// WritesDisabled says why the quota writes are disabled (the quota fence
 	// check, admin_fence.go); empty when they are enabled.
 	WritesDisabled string
+	// NamespaceWritesDisabled says the same of the namespace writes (the
+	// namespace fence check).
+	NamespaceWritesDisabled string
 }
 
 func (s *Server) handleAdminQuotasPage(w http.ResponseWriter, r *http.Request) {
@@ -124,6 +132,7 @@ func (s *Server) handleAdminQuotasPage(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	page := &adminQuotasPage{All: r.URL.Query().Get(queryAll) != "", Namespaces: []adminNamespaceQuotas{}, ClusterMax: formatDuration(s.cfg.MaxDuration)}
 	page.WritesDisabled = s.quotaWritesDisabled()
+	page.NamespaceWritesDisabled = s.namespaceWritesDisabled()
 	var nsList corev1.NamespaceList
 	if err := s.kube.List(ctx, &nsList); err != nil {
 		s.log.Error("listing the namespaces failed", "error", err)
@@ -148,7 +157,8 @@ func (s *Server) handleAdminQuotasPage(w http.ResponseWriter, r *http.Request) {
 	slices.SortFunc(nsList.Items, func(a, b corev1.Namespace) int { return strings.Compare(a.Name, b.Name) })
 	for i := range nsList.Items {
 		n := &nsList.Items[i]
-		v := adminNamespaceQuotas{Name: n.Name, OptedIn: n.Labels[s.cfg.OptInLabel] == OptInValue}
+		v := adminNamespaceQuotas{Name: n.Name, OptedIn: n.Labels[s.cfg.OptInLabel] == OptInValue, System: isSystemNamespace(n.Name),
+			Annotation: n.Annotations[AnnotationMaxDuration]}
 		anyGPU := false
 		for _, pool := range s.cfg.Pools {
 			pq := adminPoolQuota{Pool: pool, ManagedName: managedQuotaName(pool), Others: []quotaObject{}}
@@ -197,7 +207,7 @@ func (s *Server) handleAdminQuotasPage(w http.ResponseWriter, r *http.Request) {
 
 // quotaFlow is the flow of the quotas page for namespace ns.
 func quotaFlow(ns string) assignmentFlow {
-	return assignmentFlow{back: routeAdminQuotas + "#" + ns, backText: "Back to the quotas", active: "admin", admin: true}
+	return assignmentFlow{back: routeAdminQuotas + "#" + ns, backText: "Back to namespaces and quotas", active: "admin", admin: true}
 }
 
 // parseDevices reads the device count of a quota form.

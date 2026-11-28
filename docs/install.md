@@ -30,10 +30,10 @@ Edit `kustomization.yaml` in the copy. The `resources` entry must point at the b
 | Extended resource names | policy `gpu-extended-resource-protection`, variable 1 | The `spec.extendedResourceName` values of the pool classes, if they set one. |
 | Product and card attributes | controller and portal args `--product-attribute`, `--card-attribute` | `deploy/base` sets `model` and `uuid` (the simulated driver). For the NVIDIA driver use `productName` and `parentUUID`; these are the binaries' defaults, so the arguments may be dropped. |
 | Position attribute | controller arg `--position-attribute` | `deploy/base` sets `partition` (simulated driver). Keep `--position-preference=false` on real GPUs until verified. |
-| Opt-in label key | controller and portal `--opt-in-label`, ConfigMap key `optInLabel`, variable 1 of `controller-restrictions-pods` and `controller-restrictions-claims` | Default `gaas/enabled`. |
+| Opt-in label key | controller and portal `--opt-in-label`, ConfigMap key `optInLabel`, variable 1 of `controller-restrictions-pods`, `controller-restrictions-claims` and `portal-namespace-protection` | Default `gaas/enabled`. If `portal-namespace-protection` names another key, the portal's namespace-fence check fails and the Admin view's namespace writes stay disabled. |
 | Maximum duration | controller and portal `--max-duration`, ConfigMap key `maxDuration` | Default 168h. |
 | Controller identity | ConfigMap key `controllerServiceAccount`, variable 0 of every policy that has one | Changes only if you rename the namespace or ServiceAccount (`system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller`). |
-| Portal identity | ConfigMap key `portalServiceAccount`, and variable 0 of policy `portal-quota-protection` | `system:serviceaccount:dra-gpu-portal:dra-gpu-portal-portal`. If the policy names another identity, the portal's quota-fence check fails and the Admin view's quota writes stay disabled (admin guide). |
+| Portal identity | ConfigMap key `portalServiceAccount`, and variable 0 of the policies `portal-quota-protection` and `portal-namespace-protection` | `system:serviceaccount:dra-gpu-portal:dra-gpu-portal-portal`. If a policy names another identity, the portal's fence check for it fails and the Admin view's quota or namespace writes stay disabled (admin guide). |
 | Portal namespace | portal arg `--namespace` | Default: the namespace the pod runs in (read from its ServiceAccount mount). The base does not set it; set it only if the mount is unavailable. |
 | Route host | a patch adding `/spec/host` to the Route `dra-gpu-portal` | Optional. Without it OpenShift generates a host under the ingress domain. |
 | Packing, serialisation, moves | controller args 10 to 16 | See the admin guide. |
@@ -79,7 +79,7 @@ Names are checked before anything changes; see "Portal administrators" below for
 
 The steps, which you can also run by hand:
 
-1. `oc apply -k <overlay>`: the namespace `dra-gpu-portal` (restricted Pod Security), the CRD, RBAC, admission policies and bindings (among them `portal-quota-protection`, which fences the portal's quota writes), network policies, the controller, the portal and the proxy. Nothing else is created by hand: the Admin view needs no further object or flag, only an administrator (step 2).
+1. `oc apply -k <overlay>`: the namespace `dra-gpu-portal` (restricted Pod Security), the CRD, RBAC, admission policies and bindings (among them `portal-quota-protection` and `portal-namespace-protection`, which fence the portal's quota and namespace writes), network policies, the controller, the portal and the proxy. Nothing else is created by hand: the Admin view needs no further object or flag, only an administrator (step 2).
 2. Run `scripts/grant-admin.sh` with the users and groups of `--admin-user` and `--admin-group`, if any: they become subjects of the ClusterRoleBinding `dra-gpu-portal-admins` to `gaas-admin` (see "Portal administrators"). Without them this step grants nothing.
 3. Create the two Secrets in the namespace, if missing. Neither is in any repository:
    - `dra-gpu-portal-portal-session`, key `session_secret`: 24 random bytes, base64. It is the proxy's cookie key.
@@ -139,7 +139,7 @@ spec:
 
 The quota must have no scopes. The object name is free. You can also manage quotas on the Admin page `/admin/quotas`: it creates, edits and deletes quotas named `gpu-<pool as a DNS label>` that carry the label `app.kubernetes.io/managed-by: dra-gpu-portal`, only in opted-in namespaces for creation, and shows any other quota read-only. The quota is charged when a claim is created, so a namespace whose quota is used up waits with reason `QuotaExceeded`.
 
-Optionally set a per-namespace duration limit with an annotation (the Admin view shows it read-only; the portal does not write namespaces):
+Optionally set a per-namespace duration limit with an annotation (a portal administrator can also set it, and enable the namespace, on the Admin view's namespaces and quotas page):
 
 ```sh
 oc annotate namespace my-namespace gaas.dra-gpu-portal.io/max-duration=48h
@@ -149,7 +149,7 @@ oc annotate namespace my-namespace gaas.dra-gpu-portal.io/max-duration=48h
 
 1. `oc -n dra-gpu-portal get pods` shows the controller, portal and proxy pods ready.
 2. Open the portal URL (`oc -n dra-gpu-portal get route dra-gpu-portal -o jsonpath='{.spec.host}'`) and log in with an OpenShift account. The Inventory page lists the pools and cards.
-3. After logging in, open `/api/v1/me` on the same host. It returns your user name, your groups and `admin` as true or false; log in as a user given with `--admin-user` (or a member of an `--admin-group`) and it must say `admin` true. As a `gaas-admin` holder, open `/admin/quotas`: it must not show the red "Quota writes are disabled" banner. If it does, the quota-fence check failed; the banner and the portal log (`oc -n dra-gpu-portal logs deployment/dra-gpu-portal-portal`) give the reason, usually a missing `portal-quota-protection` policy or a portal identity that does not match its first variable.
+3. After logging in, open `/api/v1/me` on the same host. It returns your user name, your groups and `admin` as true or false; log in as a user given with `--admin-user` (or a member of an `--admin-group`) and it must say `admin` true. As a `gaas-admin` holder, open `/admin/quotas`: it must show neither the red "Quota writes are disabled" banner nor "Namespace writes are disabled". If it does, a fence check failed; the banner and the portal log (`oc -n dra-gpu-portal logs deployment/dra-gpu-portal-portal`) give the reason, usually a missing `portal-quota-protection` or `portal-namespace-protection` policy, a portal identity that does not match its first variable, or an opt-in label that does not match the second variable of `portal-namespace-protection`.
 4. Create an assignment from the portal or with `oc` (see the user guide). `oc get gpuassignments.gaas.dra-gpu-portal.io -A` (short name `gpua`) shows the phase; `Reserved` means a device is allocated.
 5. `oc -n dra-gpu-portal logs deployment/dra-gpu-portal-controller` shows one JSON line per placement decision.
 
@@ -183,7 +183,7 @@ The order matters for the controller's identity. The policy bindings and Cluster
 - The base sets `--position-attribute=partition` and `--position-preference=false`. The NVIDIA driver's placement attribute is unconfirmed.
 - Nothing is deleted at expiry in this release; see the user guide.
 - No `ServiceMonitor` is shipped. The namespace has a default-deny ingress policy, so the controller's metrics port (8080) is reachable only once you add a policy that admits your monitoring. The portal's metrics listener binds to loopback and cannot be scraped as shipped.
-- The Admin view's quota writes stay disabled until the portal's fence check passes (at start, then every 10 minutes); it needs the policy `portal-quota-protection` and the portal's own namespace.
+- The Admin view's quota writes stay disabled until the portal's quota fence check passes (at start, then every 10 minutes), and its namespace writes until the namespace fence check passes; they need the policies `portal-quota-protection` and `portal-namespace-protection` and the portal's own namespace.
 - The Admin view does not set per-namespace duration limits, create DeviceClasses or list disabled namespaces that still hold GPUs.
 - The portal keeps no state outside its memory and runs one replica; its write rate limiter (10 writes per identity per minute) is per process.
 - The portal refuses a signed-out token until the token expires, from a list kept in memory: each replica holds its own, and a restart empties it.
