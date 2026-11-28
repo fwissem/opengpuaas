@@ -356,6 +356,18 @@ func TestPolicyUserCannotWriteGPUClaims(t *testing.T) {
 			return c
 		}
 		wantDenied(t, "two-alternative claim create in "+ns, alice.Create(ctx, twoAlt("two-alt")), denyMessage)
+		// The controller's three-alternative claim (position preference),
+		// as it builds it and with only the last alternative on a pool.
+		threeAlt := positionClaim(t, ns, testDeviceClass, testDriver)
+		threeAlt.OwnerReferences = nil
+		wantDenied(t, "three-alternative claim create in "+ns, alice.Create(ctx, threeAlt), denyMessage)
+		wantDenied(t, "three-alternative claim template create in "+ns, alice.Create(ctx, templateOf(threeAlt)), denyMessage)
+		lastOnPool := positionClaim(t, ns, testDeviceClass, testDriver)
+		lastOnPool.OwnerReferences = nil
+		lastOnPool.Name = "three-alt-last"
+		lastOnPool.Spec.Devices.Requests[0].FirstAvailable[0].DeviceClassName = "other.example.com"
+		lastOnPool.Spec.Devices.Requests[0].FirstAvailable[1].DeviceClassName = "other.example.com"
+		wantDenied(t, "three-alternative claim with only any on a pool, create in "+ns, alice.Create(ctx, lastOnPool), denyMessage)
 		existing := twoAlt("two-alt-existing")
 		if err := k8sClient.Create(ctx, existing); err != nil {
 			t.Fatalf("create two-alternative claim: %v", err)
@@ -951,6 +963,7 @@ func TestPolicyControllerClaimCreateDelete(t *testing.T) {
 	}
 
 	testPolicyControllerPackedClaim(t, controller, on)
+	testPolicyControllerPositionClaim(t, controller, on)
 
 	// Admin access needs the namespace label resource.kubernetes.io/admin-access;
 	// without it the API server refuses the claim before admission. With it,
@@ -1011,6 +1024,86 @@ func packedClaim(t *testing.T, ns, class, driver string) *resourcev1.ResourceCla
 	return claim
 }
 
+// positionClaim is a claim as the controller builds it with card packing and
+// the position preference: alternatives position, preferred and any.
+func positionClaim(t *testing.T, ns, class, driver string) *resourcev1.ResourceClaim {
+	t.Helper()
+	ga := fakeAssignment(t, ns)
+	claim := buildClaim(ga, class, driver, &cardPreference{Attribute: testCardAttribute, Value: "GPU-X",
+		Position: &positionPreference{Attribute: testPositionAttribute, Value: "0", Int: true}})
+	if err := controllerutil.SetControllerReference(ga, claim, testScheme); err != nil {
+		t.Fatal(err)
+	}
+	return claim
+}
+
+// testPolicyControllerPositionClaim: controller-restrictions-claims admits
+// the controller's claim with the alternatives position, preferred and any,
+// on either pool, and nothing that departs from that shape.
+func testPolicyControllerPositionClaim(t *testing.T, controller client.Client, on string) {
+	t.Helper()
+	wantAllowed(t, "create of a position claim", controller.Create(testCtx(t), positionClaim(t, on, testDeviceClass, testDriver), client.DryRunAll))
+	wantAllowed(t, "create of a position claim for the second pool", controller.Create(testCtx(t), positionClaim(t, on, testPoolB, testDriverB), client.DryRunAll))
+	alt := func(c *resourcev1.ResourceClaim) []resourcev1.DeviceSubRequest {
+		return c.Spec.Devices.Requests[0].FirstAvailable
+	}
+	const shape = "must be exactly two, named preferred then any, or exactly three, named position, preferred then any, each for exactly one device"
+	cases := []struct {
+		name   string
+		mutate func(*resourcev1.ResourceClaim)
+		want   string
+	}{
+		{"position and preferred swapped", func(c *resourcev1.ResourceClaim) {
+			a := alt(c)
+			a[0], a[1] = a[1], a[0]
+		}, shape},
+		{"position last", func(c *resourcev1.ResourceClaim) {
+			a := alt(c)
+			a[0], a[1], a[2] = a[1], a[2], a[0]
+		}, shape},
+		{"fourth alternative", func(c *resourcev1.ResourceClaim) {
+			r := &c.Spec.Devices.Requests[0]
+			extra := *r.FirstAvailable[2].DeepCopy()
+			extra.Name = "more"
+			r.FirstAvailable = append(r.FirstAvailable, extra)
+		}, shape},
+		{"position without preferred", func(c *resourcev1.ResourceClaim) {
+			r := &c.Spec.Devices.Requests[0]
+			r.FirstAvailable = []resourcev1.DeviceSubRequest{r.FirstAvailable[0], r.FirstAvailable[2]}
+		}, shape},
+		{"unknown first name", func(c *resourcev1.ResourceClaim) { alt(c)[0].Name = "exact" }, shape},
+		{"position for two devices", func(c *resourcev1.ResourceClaim) { alt(c)[0].Count = 2 }, shape},
+		{"position on another pool", func(c *resourcev1.ResourceClaim) { alt(c)[0].DeviceClassName = testPoolB },
+			"the same one in every alternative"},
+		{"position on a class that is not a pool", func(c *resourcev1.ResourceClaim) { alt(c)[0].DeviceClassName = "other.example.com" },
+			"must request one of the pools " + testDeviceClass + ", " + testPoolB + ", the same one in every alternative"},
+		{"any on another pool", func(c *resourcev1.ResourceClaim) { alt(c)[2].DeviceClassName = testPoolB },
+			"the same one in every alternative"},
+		{"position with a second selector", func(c *resourcev1.ResourceClaim) {
+			alt(c)[0].Selectors = append(alt(c)[0].Selectors, resourcev1.DeviceSelector{CEL: &resourcev1.CELDeviceSelector{Expression: "true"}})
+		}, "exactly one CEL selector in its exact request or in each alternative"},
+		{"position without a selector", func(c *resourcev1.ResourceClaim) { alt(c)[0].Selectors = nil }, "exactly one CEL selector"},
+		{"position with a toleration", func(c *resourcev1.ResourceClaim) {
+			alt(c)[0].Tolerations = []resourcev1.DeviceToleration{{Key: "example.com/dedicated", Operator: resourcev1.DeviceTolerationOpExists}}
+		}, "must have no configuration, constraints, tolerations"},
+		{"configuration", func(c *resourcev1.ResourceClaim) {
+			c.Spec.Devices.Config = []resourcev1.DeviceClaimConfiguration{{
+				Requests: []string{RequestName},
+				DeviceConfiguration: resourcev1.DeviceConfiguration{Opaque: &resourcev1.OpaqueDeviceConfiguration{
+					Driver: testDriver, Parameters: runtime.RawExtension{Raw: []byte(`{"mode":"exclusive"}`)},
+				}},
+			}}
+		}, "must have no configuration"},
+	}
+	for _, tc := range cases {
+		t.Run("position "+tc.name, func(t *testing.T) {
+			c := positionClaim(t, on, testDeviceClass, testDriver)
+			tc.mutate(c)
+			wantDenied(t, tc.name, controller.Create(testCtx(t), c, client.DryRunAll), tc.want)
+		})
+	}
+}
+
 // testPolicyControllerPackedClaim: controller-restrictions-claims admits the
 // controller's claim with the alternatives preferred and any, on either pool,
 // and nothing that departs from that shape.
@@ -1027,7 +1120,7 @@ func testPolicyControllerPackedClaim(t *testing.T, controller client.Client, on 
 	alt := func(c *resourcev1.ResourceClaim) []resourcev1.DeviceSubRequest {
 		return c.Spec.Devices.Requests[0].FirstAvailable
 	}
-	const shape = "must be exactly two, named preferred then any, each for exactly one device"
+	const shape = "must be exactly two, named preferred then any, or exactly three, named position, preferred then any, each for exactly one device"
 	cases := []struct {
 		name   string
 		mutate func(*resourcev1.ResourceClaim)

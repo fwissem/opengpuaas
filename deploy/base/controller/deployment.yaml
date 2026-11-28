@@ -59,6 +59,16 @@ spec:
             # reservation (no scheduler verdict, a failing reservation); after it the
             # next requests of the pool go ahead, so a pool is never blocked for good.
             - --serialize-timeout=5m
+            # Device attribute giving a device's position on its card. The simulated
+            # driver publishes partition (0..N-1 on its partitions); the NVIDIA
+            # driver's placement attribute is to be confirmed on real GPUs.
+            - --position-attribute=partition
+            # Position inside a card: a packed claim first prefers the free device of
+            # its preferred card that leaves the most larger shapes available, then
+            # the lowest position ("position", then "preferred", then "any"). The
+            # default is on when --position-attribute is set; keep it off on real
+            # GPUs until verified there.
+            - --position-preference=true
           ports:
             - name: metrics
               containerPort: 8080

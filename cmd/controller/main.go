@@ -4,6 +4,7 @@ import (
 	"flag"
 	"log/slog"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -51,6 +52,10 @@ func main() {
 		"Place the requests of a pool one at a time, in creation order, so each placement sees the previous one; requests for different pools stay independent.")
 	flag.DurationVar(&cfg.SerializeTimeout, "serialize-timeout", controller.DefaultSerializeTimeout,
 		"Longest time one request may hold its pool while its claim waits for a reservation; after it, the next requests of the pool go ahead.")
+	flag.StringVar(&cfg.PositionAttribute, "position-attribute", "",
+		"Device attribute giving a device's position on its card (the simulated driver publishes partition). Empty: no position preference.")
+	flag.Var(optionalBool{&cfg.PositionPreference}, "position-preference",
+		"Make a packed claim prefer first, on its preferred card, the free device that leaves the most larger shapes available, then the lowest position (needs --position-attribute). Default: on when --position-attribute is set, off otherwise.")
 	flag.Parse()
 	cfg.Pools = controller.ParsePools(pools)
 
@@ -71,6 +76,7 @@ func main() {
 	logger.Info("starting controller", "version", version.String(),
 		"pools", cfg.Pools, "policyParams", cfg.PolicyParams.String(), "productAttribute", cfg.ProductAttribute, "cardAttribute", cfg.CardAttribute,
 		"allocationPodImage", cfg.AllocationPodImage, "packing", cfg.Packing, "serializePerPool", cfg.SerializePerPool, "serializeTimeout", cfg.SerializeTimeout.String(),
+		"positionAttribute", cfg.PositionAttribute, "positionPreference", cfg.PositionPreferenceOn(),
 		"optInLabel", cfg.OptInLabel, "maxDuration", cfg.MaxDuration.String())
 
 	scheme := runtime.NewScheme()
@@ -120,3 +126,26 @@ func main() {
 		os.Exit(1)
 	}
 }
+
+// optionalBool is a boolean flag that tells whether it was set: unset, the
+// pointer stays nil and the controller applies its default.
+type optionalBool struct{ p **bool }
+
+func (o optionalBool) String() string {
+	if o.p == nil || *o.p == nil {
+		return ""
+	}
+	return strconv.FormatBool(**o.p)
+}
+
+func (o optionalBool) Set(s string) error {
+	v, err := strconv.ParseBool(s)
+	if err != nil {
+		return err
+	}
+	*o.p = &v
+	return nil
+}
+
+// IsBoolFlag lets the flag be given without a value, as -position-preference.
+func (o optionalBool) IsBoolFlag() bool { return true }

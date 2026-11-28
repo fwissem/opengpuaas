@@ -55,6 +55,9 @@ const (
 	// simulated driver names them.
 	testProductAttribute = "model"
 	testCardAttribute    = "uuid"
+	// testPositionAttribute is the partition index the simulated driver
+	// publishes on its partitions (not on the full device).
+	testPositionAttribute = "partition"
 	// The ResourceSlice pool (the driver's pool, not a GPU pool) and the
 	// models and cards of the suite's devices.
 	testSlicePool = "node-a"
@@ -74,7 +77,8 @@ var (
 	// nobody.
 	adminClient client.Client
 	// testReconciler is the reconciler under test, for the tests that
-	// switch --serialize-per-pool (setSerializePerPool).
+	// switch --serialize-per-pool (setSerializePerPool) or
+	// --position-preference (setPositionPreference).
 	testReconciler *GPUAssignmentReconciler
 	// testCfg and testScheme build further clients for other identities.
 	testCfg    *rest.Config
@@ -230,6 +234,11 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 		// Short, so TestQueueTimeout waits seconds, not five minutes; the
 		// other queue tests hold a pool for well under a second.
 		SerializeTimeout: 2 * time.Second,
+		// The position attribute is set, the preference off: the packing
+		// tests see the two alternatives of before, the position tests turn
+		// it on (setPositionPreference).
+		PositionAttribute:  testPositionAttribute,
+		PositionPreference: ptr.To(false),
 	})
 	if err != nil {
 		return nil, err
@@ -368,9 +377,11 @@ func checkCountersKept(ctx context.Context) error {
 	return nil
 }
 
-// testDevice is a device as the simulated driver lists it.
+// testDevice is a device as the simulated driver lists it: a device named
+// gpu-<i>-partition-<j> carries the integer attribute partition = j, the
+// full device none.
 func testDevice(name, model, card, memory string) resourcev1.Device {
-	return resourcev1.Device{
+	d := resourcev1.Device{
 		Name: name,
 		Attributes: map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{
 			testProductAttribute: {StringValue: ptr.To(model)},
@@ -380,6 +391,12 @@ func testDevice(name, model, card, memory string) resourcev1.Device {
 			"memory": {Value: resource.MustParse(memory)},
 		},
 	}
+	if _, part, ok := strings.Cut(name, "-partition-"); ok {
+		if j, err := strconv.ParseInt(part, 10, 64); err == nil {
+			d.Attributes[testPositionAttribute] = resourcev1.DeviceAttribute{IntValue: ptr.To(j)}
+		}
+	}
+	return d
 }
 
 // testSlice is a ResourceSlice of the driver's pool, available on all nodes.
