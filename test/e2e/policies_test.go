@@ -50,16 +50,23 @@ var policyNames = []string{
 // userClient acts as alice through impersonation.
 func userClient(t *testing.T) client.Client {
 	t.Helper()
+	return clientAs(t, testUser)
+}
+
+// clientAs acts as user through impersonation by the kubeconfig user, as
+// oc --as does.
+func clientAs(t *testing.T, user string) client.Client {
+	t.Helper()
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{}).ClientConfig()
 	if err != nil {
 		t.Fatalf("load kubeconfig: %v", err)
 	}
 	cfg.Timeout = 30 * time.Second
-	cfg.Impersonate = rest.ImpersonationConfig{UserName: testUser}
+	cfg.Impersonate = rest.ImpersonationConfig{UserName: user}
 	c, err := client.New(cfg, client.Options{Scheme: k8sClient.Scheme()})
 	if err != nil {
-		t.Fatalf("build client for %s: %v", testUser, err)
+		t.Fatalf("build client for %s: %v", user, err)
 	}
 	return c
 }
@@ -80,19 +87,34 @@ func policyParameters(t *testing.T) map[string]string {
 // aggregated GPUAssignment rights are in effect.
 func grantEdit(t *testing.T, ns string) {
 	t.Helper()
+	grantRole(t, ns, testUser, "edit")
+}
+
+// grantAdmin binds the default admin role to alice in ns and waits until the
+// aggregated GPUAssignment rights are in effect.
+func grantAdmin(t *testing.T, ns string) {
+	t.Helper()
+	grantRole(t, ns, testUser, "admin")
+}
+
+// grantRole binds the ClusterRole role to user in ns with a RoleBinding
+// (removed with the namespace) and waits until the aggregated GPUAssignment
+// rights are in effect.
+func grantRole(t *testing.T, ns, user, role string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	rb := &rbacv1.RoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: "alice-edit", Namespace: ns},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "edit"},
-		Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: testUser}},
+		ObjectMeta: metav1.ObjectMeta{Name: user + "-" + role, Namespace: ns},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role},
+		Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: user}},
 	}
 	if err := k8sClient.Create(ctx, rb); err != nil {
-		t.Fatalf("bind edit to %s in %s: %v", testUser, ns, err)
+		t.Fatalf("bind %s to %s in %s: %v", role, user, ns, err)
 	}
-	poll(t, time.Minute, testUser+" may create gpuassignments", func(ctx context.Context) (bool, string) {
+	poll(t, time.Minute, user+" may create gpuassignments", func(ctx context.Context) (bool, string) {
 		sar := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
-			User:   testUser,
+			User:   user,
 			Groups: []string{"system:authenticated"},
 			ResourceAttributes: &authorizationv1.ResourceAttributes{
 				Namespace: ns, Verb: "create", Group: v1alpha1.GroupVersion.Group, Resource: "gpuassignments",

@@ -79,11 +79,26 @@ func pageForm(t *testing.T, body, action string) htmlForm {
 	return htmlForm{}
 }
 
-// TestPortalAssignThroughRoute walks alice through Assign, My namespaces,
-// Renew and Release through the Route, as a browser without JavaScript: every
-// POST carries the Origin and Referer of the Route's external URL, and the
-// same form without them, or from another origin, is refused.
+// TestPortalAssignThroughRoute walks alice, with the edit role on her
+// namespace, through Assign, My namespaces, Renew and Release through the
+// Route, as a browser without JavaScript: every POST carries the Origin and
+// Referer of the Route's external URL, and the same form without them, or
+// from another origin, is refused.
 func TestPortalAssignThroughRoute(t *testing.T) {
+	portalAssignScenario(t, "e2e-portal-assign", grantEdit)
+}
+
+// TestPortalAssignThroughRouteAsAdmin is TestPortalAssignThroughRoute for a
+// user holding the default admin role, and no other, on the namespace: the
+// same requests have the same outcomes.
+func TestPortalAssignThroughRouteAsAdmin(t *testing.T) {
+	portalAssignScenario(t, "e2e-portal-admin-role", grantAdmin)
+}
+
+// portalAssignScenario is the Assign, Renew and Release walk of alice
+// through the Route in a fresh namespace where grant gives her a role.
+func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, string)) {
+	t.Helper()
 	requireAssignmentAPI(t)
 	password := userPassword(t)
 	host := portalHost(t)
@@ -98,9 +113,9 @@ func TestPortalAssignThroughRoute(t *testing.T) {
 			break
 		}
 	}
-	mine := newTestNamespace(t, "e2e-portal-assign")
+	mine := newTestNamespace(t, prefix)
 	optInOnly(t, mine)
-	grantEdit(t, mine)
+	grant(t, mine)
 	grantPool(t, mine, pool)
 
 	session := portalLogin(t, host, tr, oauth, testUser, password)
