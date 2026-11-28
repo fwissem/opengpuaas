@@ -4,6 +4,7 @@ import (
 	"sync"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
@@ -100,7 +101,9 @@ func recordPool(p *inventory.Pool) {
 	defer poolMetricsMu.Unlock()
 	poolDevices.DeletePartialMatch(prometheus.Labels{"pool": p.Name})
 	cardRemainingRatio.DeletePartialMatch(prometheus.Labels{"pool": p.Name})
+	sizes := make([]resource.Quantity, 0, len(p.Sizes))
 	for _, s := range p.Sizes {
+		sizes = append(sizes, s.Memory)
 		poolDevices.WithLabelValues(p.Name, s.Memory.String(), stateTotal).Set(float64(s.Total))
 		poolDevices.WithLabelValues(p.Name, s.Memory.String(), stateFree).Set(float64(s.Free))
 		poolDevices.WithLabelValues(p.Name, s.Memory.String(), stateHeld).Set(float64(s.Held))
@@ -108,6 +111,7 @@ func recordPool(p *inventory.Pool) {
 	for _, c := range p.Cards {
 		cardRemainingRatio.WithLabelValues(p.Name, c.ID).Set(placement.RemainingRatio(c))
 	}
+	setPublishedSizes(p.Name, sizes)
 }
 
 // forgetPool removes the gauges of a pool whose DeviceClass is gone.
@@ -117,6 +121,7 @@ func forgetPool(name string) {
 	poolDevices.DeletePartialMatch(prometheus.Labels{"pool": name})
 	cardRemainingRatio.DeletePartialMatch(prometheus.Labels{"pool": name})
 	fullCardOnlyCards.DeleteLabelValues(name)
+	setPublishedSizes(name, nil)
 }
 
 // recordFullCardOnly sets the number of the pool's cards reserved for

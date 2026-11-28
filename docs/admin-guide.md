@@ -153,6 +153,16 @@ The controller serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8443`
 | `gpuportal_queue_length` | gauge | `pool` | Assignments queued (reason `Queued`). |
 | `gpuportal_full_card_only_cards` | gauge | `pool` | Cards reserved for whole-card use that the pool has. |
 | `gpuportal_reservation_moves_total` | counter | `pool`, `result` | `moved`, `abandoned` or `failed`. |
+| `gpuportal_assignments` | gauge | `phase`, `pool`, `size`, `namespace` | GPUAssignments by phase (`Pending`, `Reserved`, `Expired`, `Releasing`, `Failed`, or `None` before the first reconcile), pool, size and namespace. `size` is the size as the pool publishes it in `sizes.<pool>` (`20Gi`, whatever the assignment wrote, for example `20480Mi`); a size the pool does not publish, and a pool not in `--pools`, are `unknown`. |
+| `gpuportal_assignments_expiring` | gauge | `pool`, `namespace` | Assignments that end within 3 days: `status.expiresAt` is later than now and at most 72 hours away. Failed and deleted assignments are not counted. |
+| `gpuportal_assignments_expired` | gauge | `pool`, `namespace` | Assignments whose `status.expiresAt` has passed and that are not deleted yet. Failed assignments are not counted. |
+| `gpuportal_quota_hard_devices` | gauge | `namespace`, `pool` | The namespace's device limit for the pool: the smallest hard limit of `<pool>.deviceclass.resource.k8s.io/devices` among its ResourceQuotas without scopes. No series: no access to the pool. |
+| `gpuportal_quota_used_devices` | gauge | `namespace`, `pool` | The devices of the pool the namespace uses, as that quota counts them; absent until the quota's usage is computed. |
+| `gpuportal_time_to_reserved_seconds` | histogram | `pool` | Time from the creation of an assignment to its `Reserved` condition becoming true (the condition's `lastTransitionTime` minus `creationTimestamp`). Buckets from 1 second to 1 day. |
+
+The assignment, expiry and quota gauges are computed when `/metrics` is read, from the controller's cache; nothing is counted per reconcile, so they cannot drift. They name no user, assignment, claim, device or card. `namespace` is limited to the opted-in namespaces and those that still hold an admitted assignment after an opt-out: an assignment refused outside them is not counted (`gpuportal_requests_rejected_total` counts it). A pool or a namespace with no assignment has no series, rather than a zero. The 3-day window is the constant `ExpiringWindow` of `internal/controller/state_metrics.go`; for example `sum by (namespace) (gpuportal_assignments_expiring) > 0` lists the namespaces to remind. The number of series is bounded by phases (6) × pools × sizes × enabled namespaces for `gpuportal_assignments`, pools × enabled namespaces for the others, and pools for the histogram.
+
+`gpuportal_time_to_reserved_seconds` is observed by the reconcile that writes the transition to `Reserved`, once its status is stored: a later reconcile, or a controller restarted after the reservation, finds the condition already true and observes nothing. A reservation that is lost and made again (the claim deleted, or a failed move) is observed again, measured from creation, so the slow end of the histogram includes such repairs. Like the other gauges, these series are served by the leading replica only.
 
 The portal serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8444` in the base; the Service `dra-gpu-portal-portal-metrics`), never on the user listener:
 
@@ -160,8 +170,6 @@ The portal serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8444` in 
 |---|---|---|---|
 | `portal_http_requests_total` | counter | `route`, `code` | Requests on the user listener. |
 | `portal_sar_total` | counter | `result` | SubjectAccessReviews sent (`allowed`, `denied`, `error`); cached answers are not counted. |
-
-An expiry-date metric for alerting is planned for milestone 2.
 
 ### Scraping and access
 
