@@ -127,13 +127,13 @@ func (s *Server) handleAdminQuotasPage(w http.ResponseWriter, r *http.Request) {
 	var nsList corev1.NamespaceList
 	if err := s.kube.List(ctx, &nsList); err != nil {
 		s.log.Error("listing the namespaces failed", "error", err)
-		plain(w, http.StatusServiceUnavailable, "service unavailable")
+		s.refuseUnavailable(w, r)
 		return
 	}
 	var quotaList corev1.ResourceQuotaList
 	if err := s.kube.List(ctx, &quotaList); err != nil {
 		s.log.Error("listing the resource quotas failed", "error", err)
-		plain(w, http.StatusServiceUnavailable, "service unavailable")
+		s.refuseUnavailable(w, r)
 		return
 	}
 	params := s.policyParams(ctx)
@@ -223,11 +223,11 @@ func (s *Server) quotaWriteRefused(w http.ResponseWriter, r *http.Request, id au
 		return
 	}
 	if apierrors.IsNotFound(err) {
-		plain(w, http.StatusNotFound, "not found")
+		s.refuseNotFound(w, r)
 		return
 	}
 	s.log.Error("a quota write failed", "user", id.User, "write", what, "error", err)
-	plain(w, http.StatusBadGateway, "the quota could not be written")
+	s.refuseWriteFailed(w, r, "the quota could not be written", err)
 }
 
 func (s *Server) handleAdminQuotaCreate(w http.ResponseWriter, r *http.Request, id auth.Identity, _ FreshChecker) {
@@ -237,7 +237,7 @@ func (s *Server) handleAdminQuotaCreate(w http.ResponseWriter, r *http.Request, 
 	ctx := r.Context()
 	ns := r.PathValue("namespace")
 	if len(validation.IsDNS1123Label(ns)) > 0 {
-		plain(w, http.StatusNotFound, "not found")
+		s.refuseNotFound(w, r)
 		return
 	}
 	f := quotaFlow(ns)
@@ -257,11 +257,11 @@ func (s *Server) handleAdminQuotaCreate(w http.ResponseWriter, r *http.Request, 
 	var obj corev1.Namespace
 	if err := s.kube.Get(ctx, client.ObjectKey{Name: ns}, &obj); err != nil {
 		if apierrors.IsNotFound(err) {
-			plain(w, http.StatusNotFound, "not found")
+			s.refuseNotFound(w, r)
 			return
 		}
 		s.log.Error("reading a namespace failed", "namespace", ns, "error", err)
-		plain(w, http.StatusServiceUnavailable, "service unavailable")
+		s.refuseUnavailable(w, r)
 		return
 	}
 	if obj.Labels[s.cfg.OptInLabel] != OptInValue {
@@ -300,7 +300,7 @@ func (s *Server) managedQuotaTarget(w http.ResponseWriter, r *http.Request, id a
 	}
 	ns, name := r.PathValue("namespace"), r.PathValue("name")
 	if len(validation.IsDNS1123Label(ns)) > 0 || len(validation.IsDNS1123Subdomain(name)) > 0 {
-		plain(w, http.StatusNotFound, "not found")
+		s.refuseNotFound(w, r)
 		return nil, ""
 	}
 	uid, rv := r.PostFormValue(fieldUID), r.PostFormValue(fieldResourceVersion)
@@ -311,11 +311,11 @@ func (s *Server) managedQuotaTarget(w http.ResponseWriter, r *http.Request, id a
 	var q corev1.ResourceQuota
 	if err := s.kube.Get(r.Context(), client.ObjectKey{Namespace: ns, Name: name}, &q); err != nil {
 		if apierrors.IsNotFound(err) {
-			plain(w, http.StatusNotFound, "not found")
+			s.refuseNotFound(w, r)
 			return nil, ""
 		}
 		s.log.Error("reading a quota failed", "namespace", ns, "name", name, "error", err)
-		plain(w, http.StatusServiceUnavailable, "service unavailable")
+		s.refuseUnavailable(w, r)
 		return nil, ""
 	}
 	pool := s.managedPool(&q)

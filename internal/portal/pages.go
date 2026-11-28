@@ -129,10 +129,10 @@ func (s *Server) inventoryView(w http.ResponseWriter, r *http.Request) (*Invento
 	if err != nil {
 		s.log.Error("inventory failed", "error", err)
 		if r.Context().Err() != nil {
-			plain(w, http.StatusServiceUnavailable, "service unavailable")
+			s.refuseUnavailable(w, r)
 			return nil, false
 		}
-		plain(w, http.StatusInternalServerError, "internal error")
+		s.refuseInternal(w, r)
 		return nil, false
 	}
 	return v, true

@@ -233,8 +233,13 @@ func TestRefusedRequestKinds(t *testing.T) {
 					}
 					wantLocation(t, rec, "")
 				default:
-					if rec.Code != http.StatusUnauthorized || rec.Body.String() != "unauthorized\n" {
-						t.Fatalf("cookie %v: code %d body %q, want the plain 401", cookie, rec.Code, rec.Body.String())
+					if strings.HasPrefix(tt.path, "/api/") {
+						if rec.Code != http.StatusUnauthorized || rec.Body.String() != "unauthorized\n" {
+							t.Fatalf("cookie %v: code %d body %q, want the plain 401", cookie, rec.Code, rec.Body.String())
+						}
+					} else {
+						// Not an API path: the page that asks to reload.
+						wantRefusalPage(t, rec, http.StatusUnauthorized, textSignInAgain)
 					}
 					wantLocation(t, rec, "")
 					if reloginSetCookie(rec) != nil {
@@ -247,8 +252,8 @@ func TestRefusedRequestKinds(t *testing.T) {
 }
 
 func TestRefusedWriteUnchanged(t *testing.T) {
-	// A write keeps its own guard: a refused identity is a plain 401 (here
-	// after the origin check), never a redirect.
+	// A write keeps its own guard: a refused identity is a 401 (here after
+	// the origin check), the page that asks to reload, never a redirect.
 	s := newTestServer(t)
 	for _, cookie := range []bool{false, true} {
 		r := httptest.NewRequest(http.MethodPost, routeAssign, strings.NewReader("namespace=team-b"))
@@ -261,9 +266,7 @@ func TestRefusedWriteUnchanged(t *testing.T) {
 			r.AddCookie(&http.Cookie{Name: reloginCookie, Value: "1"})
 		}
 		rec := serve(s, r)
-		if rec.Code != http.StatusUnauthorized || rec.Body.String() != "unauthorized\n" {
-			t.Fatalf("cookie %v: code %d body %q, want the plain 401", cookie, rec.Code, rec.Body.String())
-		}
+		wantRefusalPage(t, rec, http.StatusUnauthorized, textSignInAgain)
 		wantLocation(t, rec, "")
 		if reloginSetCookie(rec) != nil {
 			t.Fatalf("cookie %v: relogin cookie set", cookie)
@@ -284,9 +287,7 @@ func TestUnavailableIdentityPageIs503(t *testing.T) {
 			r.AddCookie(&http.Cookie{Name: reloginCookie, Value: "1"})
 		}
 		rec := serve(s, r)
-		if rec.Code != http.StatusServiceUnavailable || rec.Body.String() != "service unavailable\n" {
-			t.Fatalf("cookie %v: code %d body %q, want 503", cookie, rec.Code, rec.Body.String())
-		}
+		wantRefusalPage(t, rec, http.StatusServiceUnavailable, textUnavailable)
 		wantLocation(t, rec, "")
 		if reloginSetCookie(rec) != nil {
 			t.Fatalf("cookie %v: relogin cookie touched", cookie)

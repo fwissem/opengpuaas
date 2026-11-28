@@ -81,12 +81,12 @@ func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request, id auth.Id
 	ok, err := s.checker.IsAdminFresh(r.Context(), id)
 	if err != nil {
 		s.log.Error("admin check failed", "path", r.URL.Path, "user", id.User, "error", err)
-		plain(w, http.StatusServiceUnavailable, "service unavailable")
+		s.refuseUnavailable(w, r)
 		return false
 	}
 	if !ok {
 		s.log.Info("admin route refused: not an administrator", "path", r.URL.Path, "user", id.User)
-		plain(w, http.StatusNotFound, "not found")
+		s.refuseNotFound(w, r)
 		return false
 	}
 	return true
@@ -155,7 +155,7 @@ func (s *Server) adminPage(w http.ResponseWriter, r *http.Request, id auth.Ident
 	tok, err := s.csrf.Token(w, r, id)
 	if err != nil {
 		s.log.Error("issuing a CSRF token failed", "error", err)
-		plain(w, http.StatusInternalServerError, "internal error")
+		s.refuseInternal(w, r)
 		return pageData{}, false
 	}
 	return pageData{User: id.User, Admin: true, Active: "admin", AdminSection: section, CSRF: tok,
@@ -217,7 +217,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	var list v1alpha1.GPUAssignmentList
 	if err := s.kube.List(ctx, &list); err != nil {
 		s.log.Error("listing the assignments failed", "error", err)
-		plain(w, http.StatusServiceUnavailable, "service unavailable")
+		s.refuseUnavailable(w, r)
 		return
 	}
 	params := s.policyParams(ctx)
@@ -335,18 +335,18 @@ func (s *Server) adminAssignmentTarget(w http.ResponseWriter, r *http.Request, i
 	}
 	ns, name := r.PathValue("namespace"), r.PathValue("name")
 	if len(validation.IsDNS1123Label(ns)) > 0 || len(validation.IsDNS1123Subdomain(name)) > 0 {
-		plain(w, http.StatusNotFound, "not found")
+		s.refuseNotFound(w, r)
 		return nil
 	}
 	ok, err := fresh.CanFresh(r.Context(), id, verb, auth.APIGroup, resourceAssignments, ns, name)
 	if err != nil {
 		s.log.Error("access review failed", "user", id.User, "namespace", ns, "error", err)
-		plain(w, http.StatusServiceUnavailable, "service unavailable")
+		s.refuseUnavailable(w, r)
 		return nil
 	}
 	if !ok {
 		s.log.Info("admin write refused: the administrator lacks "+verb+" on the gpuassignment", "path", r.URL.Path, "user", id.User, "namespace", ns)
-		plain(w, http.StatusForbidden, "forbidden")
+		s.refuseNotAllowed(w, r, ns)
 		return nil
 	}
 	return s.getAssignment(w, r, ns, name)
@@ -382,7 +382,7 @@ func (s *Server) handleAdminDeleteConfirm(w http.ResponseWriter, r *http.Request
 	id, _ := auth.FromContext(r.Context())
 	ns, name := r.PathValue("namespace"), r.PathValue("name")
 	if len(validation.IsDNS1123Label(ns)) > 0 || len(validation.IsDNS1123Subdomain(name)) > 0 {
-		plain(w, http.StatusNotFound, "not found")
+		s.refuseNotFound(w, r)
 		return
 	}
 	ga := s.getAssignment(w, r, ns, name)

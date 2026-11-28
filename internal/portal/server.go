@@ -252,7 +252,7 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	// A path that is neither an API path nor a route is 404 before any
 	// identity is asked for.
 	if !strings.HasPrefix(r.URL.Path, "/api/") && s.allowed(r.URL.Path) == "" {
-		plain(w, http.StatusNotFound, "not found")
+		s.refuseNotFound(w, r)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.RequestTimeout)
@@ -285,10 +285,10 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case allow == "":
-		plain(w, http.StatusNotFound, "not found")
+		s.refuseNotFound(w, r)
 	case !known || (r.Method != http.MethodGet && r.Method != http.MethodHead):
 		w.Header().Set("Allow", allow)
-		plain(w, http.StatusMethodNotAllowed, "method not allowed")
+		s.refuseMethod(w, r)
 	default:
 		h(w, r)
 	}
@@ -357,10 +357,10 @@ func (s *Server) handleNamespaces(w http.ResponseWriter, r *http.Request) {
 		s.log.Error("namespace listing failed", "user", id.User, "error", err)
 		if errors.Is(err, ErrIncomplete) {
 			// A partial list would hide namespaces the user has.
-			plain(w, http.StatusServiceUnavailable, "service unavailable")
+			s.refuseUnavailable(w, r)
 			return
 		}
-		plain(w, http.StatusInternalServerError, "internal error")
+		s.refuseInternal(w, r)
 		return
 	}
 	writeJSON(w, namespacesResponse{Namespaces: list})

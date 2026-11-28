@@ -71,7 +71,9 @@ type mutatingHandler struct {
 // from it), reviews the token again (AuthenticateFresh, no cached identity),
 // checks the CSRF token bound to that identity and the browser's
 // Sec-Fetch-Site (403 when they fail), and hands the handler only the
-// FreshChecker view.
+// FreshChecker view. Outside /api/ its refusals are the message page
+// (refusal.go): a foreign origin and a failed CSRF check get the same
+// "reload the page" sentence; only the log tells the causes apart.
 func (s *Server) mutating(h MutatingFunc) http.Handler {
 	return &mutatingHandler{s: s, h: h}
 }
@@ -103,7 +105,7 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		id, err := s.authn.AuthenticateFresh(r)
 		if err != nil {
 			s.log.Info("authentication refused", "path", r.URL.Path, "reason", err.Error())
-			auth.WriteAuthError(w, err)
+			s.refuseAuth(w, r, err)
 			return auth.Identity{}, false
 		}
 		if info, ok := r.Context().Value(requestInfoKey{}).(*requestInfo); ok {
@@ -128,7 +130,7 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !fromPublicOrigin(r, s.publicOrigin) {
 		s.log.Info("cross-origin write refused", "path", r.URL.Path,
 			"origin", len(r.Header.Values("Origin")) > 0, "referer", len(r.Header.Values("Referer")) > 0)
-		plain(w, http.StatusForbidden, "forbidden")
+		s.refuseStale(w, r.WithContext(auth.WithIdentity(r.Context(), id)))
 		return
 	}
 	if !m.admin {
@@ -139,7 +141,7 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.csrf.Verify(r, id); err != nil {
 		s.log.Info("csrf check failed", "path", r.URL.Path, "user", id.User, "reason", err.Error())
-		plain(w, http.StatusForbidden, "forbidden")
+		s.refuseStale(w, r.WithContext(auth.WithIdentity(r.Context(), id)))
 		return
 	}
 	m.h(w, r.WithContext(auth.WithIdentity(r.Context(), id)), id, freshView{checker: s.checker, namespaces: s.namespaces})

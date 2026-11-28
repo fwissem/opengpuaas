@@ -65,7 +65,7 @@ func (s *Server) handleAdminFragmentationPage(w http.ResponseWriter, r *http.Req
 	var list v1alpha1.GPUAssignmentList
 	if err := s.kube.List(r.Context(), &list); err != nil {
 		s.log.Error("listing the assignments failed", "error", err)
-		plain(w, http.StatusServiceUnavailable, "service unavailable")
+		s.refuseUnavailable(w, r)
 		return
 	}
 	page := &adminFragmentationPage{GeneratedAt: inv.GeneratedAt.UTC().Format("2006-01-02 15:04:05 UTC"), Pools: []fragPool{}}
@@ -409,7 +409,7 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 	models, err := s.inventory.modelsWithoutPool(r.Context())
 	if err != nil {
 		s.log.Error("reading the card models failed", "error", err)
-		plain(w, http.StatusServiceUnavailable, "service unavailable")
+		s.refuseUnavailable(w, r)
 		return
 	}
 	page := &adminPoolsPage{Pools: s.cfg.Pools}

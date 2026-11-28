@@ -367,7 +367,7 @@ func (s *Server) userNamespaces(w http.ResponseWriter, r *http.Request, id auth.
 	list, err := s.namespaces.UserNamespaces(r.Context(), id)
 	if err != nil {
 		s.log.Error("namespace listing failed", "user", id.User, "error", err)
-		plain(w, http.StatusServiceUnavailable, "service unavailable")
+		s.refuseUnavailable(w, r)
 		return nil, false
 	}
 	return list, true
@@ -397,7 +397,7 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 		tok, err := s.csrf.Token(w, r, id)
 		if err != nil {
 			s.log.Error("issuing a CSRF token failed", "error", err)
-			plain(w, http.StatusInternalServerError, "internal error")
+			s.refuseInternal(w, r)
 			return
 		}
 		data.CSRF = tok
@@ -420,7 +420,7 @@ func (s *Server) handleAssignmentsAPI(w http.ResponseWriter, r *http.Request) {
 	// confirmed.
 	i := slices.IndexFunc(list, func(n Namespace) bool { return n.Name == ns })
 	if len(validation.IsDNS1123Label(ns)) > 0 || i < 0 {
-		plain(w, http.StatusNotFound, "not found")
+		s.refuseNotFound(w, r)
 		return
 	}
 	v := s.namespaceView(r.Context(), list[i], s.canListAssignments(r, id, ns), s.policyParams(r.Context()))

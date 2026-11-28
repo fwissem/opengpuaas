@@ -71,7 +71,7 @@ func (s *Server) handleSignOutPage(w http.ResponseWriter, r *http.Request) {
 	tok, err := s.csrf.Token(w, r, id)
 	if err != nil {
 		s.log.Error("issuing a CSRF token failed", "error", err)
-		plain(w, http.StatusInternalServerError, "internal error")
+		s.refuseInternal(w, r)
 		return
 	}
 	s.render(w, r, "signout", pageData{User: id.User, Admin: admin, CSRF: tok, SignOut: &signOutPage{}})

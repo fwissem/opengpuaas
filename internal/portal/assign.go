@@ -270,13 +270,13 @@ func (s *Server) handleAssignPage(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		s.log.Error("building the Assign form failed", "user", id.User, "error", err)
-		plain(w, http.StatusServiceUnavailable, "service unavailable")
+		s.refuseUnavailable(w, r)
 		return
 	}
 	data := s.basePage(r, id, "assign")
 	if data.CSRF, err = s.csrf.Token(w, r, id); err != nil {
 		s.log.Error("issuing a CSRF token failed", "error", err)
-		plain(w, http.StatusInternalServerError, "internal error")
+		s.refuseInternal(w, r)
 		return
 	}
 	data.Assign = page
@@ -291,7 +291,7 @@ func (s *Server) allowWrite(w http.ResponseWriter, r *http.Request, id auth.Iden
 	}
 	s.log.Info("write rate limit exceeded", "path", r.URL.Path, "user", id.User)
 	w.Header().Set("Retry-After", strconv.Itoa(int(WriteRateWindow/WriteRateLimit/time.Second)))
-	plain(w, http.StatusTooManyRequests, "too many requests")
+	s.refuseTooMany(w, r)
 	return false
 }
 
@@ -299,13 +299,14 @@ func (s *Server) allowWrite(w http.ResponseWriter, r *http.Request, id auth.Iden
 // opted in, the user may create pods there (the design's "may request a GPU
 // here") and may do verb on the GPUAssignment name (empty: any) there, the
 // exact right the write uses. It writes the refusal and returns false
-// otherwise. A namespace that is not opted in, or does not exist, is
-// refused like one the user may not use, so that its existence is not
-// confirmed. requireOptIn is false for a release, which stays possible
-// after an opt-out.
+// otherwise. The rights are checked first: a user who may not use ns is
+// told only that, whether ns exists or not. A namespace the user may use
+// that is not opted in, or does not exist, is "not enabled" (true of both).
+// requireOptIn is false for a release, which stays possible after an
+// opt-out.
 func (s *Server) checkNamespace(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker, ns, verb, name string, requireOptIn bool) bool {
 	if len(validation.IsDNS1123Label(ns)) > 0 {
-		plain(w, http.StatusForbidden, "forbidden")
+		s.refuseNotAllowed(w, r, ns)
 		return false
 	}
 	ok, err := fresh.CanCreatePodsFresh(r.Context(), id, ns)
@@ -314,12 +315,12 @@ func (s *Server) checkNamespace(w http.ResponseWriter, r *http.Request, id auth.
 	}
 	if err != nil {
 		s.log.Error("access review failed", "user", id.User, "namespace", ns, "error", err)
-		plain(w, http.StatusServiceUnavailable, "service unavailable")
+		s.refuseUnavailable(w, r)
 		return false
 	}
 	if !ok {
 		s.log.Info("write refused: the user lacks create pods or "+verb+" gpuassignments in the namespace", "path", r.URL.Path, "user", id.User, "namespace", ns)
-		plain(w, http.StatusForbidden, "forbidden")
+		s.refuseNotAllowed(w, r, ns)
 		return false
 	}
 	if !requireOptIn {
@@ -328,16 +329,16 @@ func (s *Server) checkNamespace(w http.ResponseWriter, r *http.Request, id auth.
 	var obj corev1.Namespace
 	if err := s.kube.Get(r.Context(), client.ObjectKey{Name: ns}, &obj); err != nil {
 		if apierrors.IsNotFound(err) {
-			plain(w, http.StatusForbidden, "forbidden")
+			s.refuseNotEnabled(w, r, ns)
 			return false
 		}
 		s.log.Error("reading a namespace failed", "namespace", ns, "error", err)
-		plain(w, http.StatusServiceUnavailable, "service unavailable")
+		s.refuseUnavailable(w, r)
 		return false
 	}
 	if obj.Labels[s.cfg.OptInLabel] != OptInValue {
 		s.log.Info("write refused: the namespace is not opted in", "path", r.URL.Path, "user", id.User, "namespace", ns)
-		plain(w, http.StatusForbidden, "forbidden")
+		s.refuseNotEnabled(w, r, ns)
 		return false
 	}
 	return true
@@ -390,7 +391,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 	page, err := s.buildAssignPage(ctx, []string{in.namespace}, in)
 	if err != nil {
 		s.log.Error("building the Assign form failed", "user", id.User, "namespace", in.namespace, "error", err)
-		plain(w, http.StatusServiceUnavailable, "service unavailable")
+		s.refuseUnavailable(w, r)
 		return
 	}
 	fail := func(code int, msg string) {
@@ -434,7 +435,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 	if name == "" {
 		if name, err = generatedName(); err != nil {
 			s.log.Error("generating a name failed", "error", err)
-			plain(w, http.StatusInternalServerError, "internal error")
+			s.refuseInternal(w, r)
 			return
 		}
 	} else if bad := validation.IsDNS1123Label(name); len(bad) > 0 {
@@ -462,7 +463,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 			return
 		}
 		s.log.Error("creating an assignment failed", "user", id.User, "namespace", in.namespace, "name", name, "error", err)
-		plain(w, http.StatusBadGateway, "the assignment could not be created")
+		s.refuseWriteFailed(w, r, "the assignment could not be created", err)
 		return
 	}
 	s.log.Info("assignment created", "user", id.User, "namespace", in.namespace, "name", name, "pool", page.Pool, "memory", size.Memory, "duration", d.String())
@@ -474,7 +475,7 @@ func (s *Server) renderAssignForm(w http.ResponseWriter, r *http.Request, id aut
 	tok, err := s.csrf.Token(w, r, id)
 	if err != nil {
 		s.log.Error("issuing a CSRF token failed", "error", err)
-		plain(w, http.StatusInternalServerError, "internal error")
+		s.refuseInternal(w, r)
 		return
 	}
 	// No cached admin check from a write handler: the marker is left out.
@@ -503,7 +504,7 @@ func (s *Server) assignmentTarget(w http.ResponseWriter, r *http.Request, id aut
 	}
 	ns, name := r.PathValue("namespace"), r.PathValue("name")
 	if len(validation.IsDNS1123Subdomain(name)) > 0 {
-		plain(w, http.StatusNotFound, "not found")
+		s.refuseNotFound(w, r)
 		return nil
 	}
 	if !s.checkNamespace(w, r, id, fresh, ns, verb, name, requireOptIn) {
@@ -517,11 +518,11 @@ func (s *Server) getAssignment(w http.ResponseWriter, r *http.Request, ns, name 
 	var ga v1alpha1.GPUAssignment
 	if err := s.kube.Get(r.Context(), client.ObjectKey{Namespace: ns, Name: name}, &ga); err != nil {
 		if apierrors.IsNotFound(err) {
-			plain(w, http.StatusNotFound, "not found")
+			s.refuseNotFound(w, r)
 			return nil
 		}
 		s.log.Error("reading an assignment failed", "namespace", ns, "name", name, "error", err)
-		plain(w, http.StatusServiceUnavailable, "service unavailable")
+		s.refuseUnavailable(w, r)
 		return nil
 	}
 	return &ga
@@ -588,7 +589,7 @@ func (s *Server) renderConfirmIn(w http.ResponseWriter, r *http.Request, id auth
 	tok, err := s.csrf.Token(w, r, id)
 	if err != nil {
 		s.log.Error("issuing a CSRF token failed", "error", err)
-		plain(w, http.StatusInternalServerError, "internal error")
+		s.refuseInternal(w, r)
 		return
 	}
 	data := pageData{User: id.User, Admin: f.admin, Active: f.active, CSRF: tok, Confirm: &confirmPage{
@@ -609,7 +610,7 @@ func (s *Server) handleReleaseConfirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !slices.ContainsFunc(list, func(n Namespace) bool { return n.Name == ns && n.Writable }) || len(validation.IsDNS1123Subdomain(name)) > 0 {
-		plain(w, http.StatusNotFound, "not found")
+		s.refuseNotFound(w, r)
 		return
 	}
 	// The portal reads the object only for a user who may read it.
@@ -617,7 +618,7 @@ func (s *Server) handleReleaseConfirm(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			s.log.Warn("access review failed", "user", id.User, "namespace", ns, "error", err)
 		}
-		plain(w, http.StatusNotFound, "not found")
+		s.refuseNotFound(w, r)
 		return
 	}
 	ga := s.getAssignment(w, r, ns, name)
@@ -694,7 +695,7 @@ func (s *Server) releaseAssignment(w http.ResponseWriter, r *http.Request, id au
 			return
 		}
 		s.log.Error("releasing an assignment failed", "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "error", err)
-		plain(w, http.StatusBadGateway, "the assignment could not be released")
+		s.refuseWriteFailed(w, r, "the assignment could not be released", err)
 		return
 	}
 	if f.admin {
@@ -765,11 +766,11 @@ func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth
 			return
 		}
 		if apierrors.IsNotFound(err) {
-			plain(w, http.StatusNotFound, "not found")
+			s.refuseNotFound(w, r)
 			return
 		}
 		s.log.Error("renewing an assignment failed", "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "error", err)
-		plain(w, http.StatusBadGateway, "the assignment could not be renewed")
+		s.refuseWriteFailed(w, r, "the assignment could not be renewed", err)
 		return
 	}
 	if f.admin {

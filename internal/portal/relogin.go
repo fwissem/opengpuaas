@@ -81,14 +81,15 @@ func clearRelogin(w http.ResponseWriter, r *http.Request) {
 
 // refuseIdentity answers a request whose identity Authenticate refused. An
 // identity that could not be established (503), an API path and any other
-// method than GET or HEAD get the plain answer of auth.WriteAuthError. A
+// request than a page request get refuseAuth's answer (the plain body of
+// auth.WriteAuthError on an API path, else the message page). A
 // refused page request is sent to the proxy's sign-out, which starts a fresh
 // login, once: refused again within reloginMaxAge, it gets a page with a
 // link to sign in again. The reason logged never holds the token.
 func (s *Server) refuseIdentity(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, auth.ErrUnavailable) || !isPageRequest(r) {
 		s.log.Info("authentication refused", "path", r.URL.Path, "reason", err.Error())
-		auth.WriteAuthError(w, err)
+		s.refuseAuth(w, r, err)
 		return
 	}
 	if hasReloginCookie(r) {
