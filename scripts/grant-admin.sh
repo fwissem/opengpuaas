@@ -201,7 +201,12 @@ else
 fi
 [ "$changed" -eq 1 ] || echo "nothing changed"
 
-others="$("$OC" get clusterrolebindings -o "jsonpath=$others_query" 2>/dev/null | tr -d '\r' | grep -v "^$binding:")"
+if all_admins="$("$OC" get clusterrolebindings -o "jsonpath=$others_query" 2>/dev/null)"; then
+  others="$(printf '%s\n' "$all_admins" | tr -d '\r' | grep -v "^$binding:" || true)"
+else
+  others=""
+  echo "WARNING: could not list ClusterRoleBindings: other bindings to $role, if any, are not shown and may still grant it" >&2
+fi
 if [ -n "$others" ]; then
   echo "Other ClusterRoleBindings to $role (not managed by this script; they still grant the role):"
   printf '%s\n' "$others" | sed 's/^/  /'

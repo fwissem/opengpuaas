@@ -97,9 +97,22 @@ del ClusterRoleBinding
 # The portal administrators' binding (grant-admin.sh), with the other
 # bindings before the roles. Left behind, it would grant gaas-admin to its
 # subjects again on a reinstall.
-printf '+ oc delete clusterrolebinding dra-gpu-portal-admins --ignore-not-found\n'
-oc delete clusterrolebinding dra-gpu-portal-admins --ignore-not-found || rc=1
-others="$(oc get clusterrolebindings -o 'jsonpath={range .items[?(@.roleRef.name=="gaas-admin")]}{.metadata.name}{":"}{range .subjects[*]}{" "}{.kind}{"/"}{.name}{end}{"\n"}{end}' 2>/dev/null | tr -d '\r' | grep -v '^dra-gpu-portal-admins:')"
+# Delete it only when it is ours: it binds gaas-admin.
+admins_ref="$(oc get clusterrolebinding dra-gpu-portal-admins --ignore-not-found -o 'jsonpath={.roleRef.kind}/{.roleRef.name}')" || { echo "ERROR: could not read ClusterRoleBinding dra-gpu-portal-admins" >&2; rc=1; }
+admins_ref="${admins_ref%$'\r'}"
+if [ "$admins_ref" = "ClusterRole/gaas-admin" ]; then
+  printf '+ oc delete clusterrolebinding dra-gpu-portal-admins --ignore-not-found\n'
+  oc delete clusterrolebinding dra-gpu-portal-admins --ignore-not-found || rc=1
+elif [ -n "$admins_ref" ]; then
+  echo "ERROR: ClusterRoleBinding dra-gpu-portal-admins refers to $admins_ref, not ClusterRole/gaas-admin: left in place" >&2
+  rc=1
+fi
+if all_admins="$(oc get clusterrolebindings -o 'jsonpath={range .items[?(@.roleRef.name=="gaas-admin")]}{.metadata.name}{":"}{range .subjects[*]}{" "}{.kind}{"/"}{.name}{end}{"\n"}{end}' 2>/dev/null)"; then
+  others="$(printf '%s\n' "$all_admins" | tr -d '\r' | grep -v '^dra-gpu-portal-admins:' || true)"
+else
+  others=""
+  echo "WARNING: could not list ClusterRoleBindings: other holders of gaas-admin, if any, are not shown" >&2
+fi
 if [ -n "$others" ]; then
   echo "NOTE: these ClusterRoleBindings to gaas-admin were not made by the install and are left"
   echo "as they are. A reinstall would grant the role to their subjects again; delete them with"

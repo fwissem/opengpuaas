@@ -1004,14 +1004,12 @@ func holdsAdminUser(crb *rbacv1.ClusterRoleBinding) bool {
 func bindPortalAdmin(t *testing.T) {
 	t.Helper()
 	before := holdsAdminUser(readAdminBinding(t))
-	out, err := grantAdminScript(t, "--user", adminTestUser)
-	t.Logf("grant-admin.sh --user %s:\n%s", adminTestUser, out)
-	if err != nil {
-		t.Fatalf("grant-admin.sh --user %s: %v", adminTestUser, err)
-	}
 	if before {
 		t.Logf("%s was already a subject of %s: the cleanup keeps it", adminTestUser, adminBinding)
 	} else {
+		// Registered before the grant: the script can add the subject and
+		// still fail (label step, timeout), and the grant must not outlive
+		// the test. Removing an absent subject is a no-op.
 		t.Cleanup(func() {
 			out, err := grantAdminScript(t, "--remove", "--user", adminTestUser)
 			t.Logf("grant-admin.sh --remove --user %s:\n%s", adminTestUser, out)
@@ -1019,6 +1017,11 @@ func bindPortalAdmin(t *testing.T) {
 				t.Errorf("grant-admin.sh --remove --user %s: %v", adminTestUser, err)
 			}
 		})
+	}
+	out, err := grantAdminScript(t, "--user", adminTestUser)
+	t.Logf("grant-admin.sh --user %s:\n%s", adminTestUser, out)
+	if err != nil {
+		t.Fatalf("grant-admin.sh --user %s: %v", adminTestUser, err)
 	}
 
 	crb := readAdminBinding(t)
