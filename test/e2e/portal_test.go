@@ -657,6 +657,46 @@ func TestPortalUserThroughRoute(t *testing.T) {
 		})
 	})
 
+	t.Run("inventory", func(t *testing.T) {
+		code, h, body, err := portalDo(session, http.MethodGet, host, "/inventory", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code != http.StatusOK || !strings.HasPrefix(h.Get("Content-Type"), "text/html") {
+			t.Fatalf("GET /inventory: status %d, content type %q", code, h.Get("Content-Type"))
+		}
+		var inv struct {
+			MarkingKnown bool `json:"markingKnown"`
+			Pools        []struct {
+				Name  string            `json:"name"`
+				Sizes []json.RawMessage `json:"sizes"`
+			} `json:"pools"`
+		}
+		if err := portalJSON(session, host, "/api/v1/inventory", nil, &inv); err != nil {
+			t.Fatal(err)
+		}
+		if !inv.MarkingKnown {
+			t.Error("markingKnown is false: the portal cannot read the policy parameters")
+		}
+		for _, pool := range []string{"gpu-a.example.com", "gpu-b.example.com"} {
+			if !strings.Contains(string(body), pool) {
+				t.Errorf("the inventory page does not show pool %s", pool)
+			}
+			found := false
+			for _, p := range inv.Pools {
+				if p.Name == pool {
+					found = true
+					if len(p.Sizes) == 0 {
+						t.Errorf("pool %s offers no size", pool)
+					}
+				}
+			}
+			if !found {
+				t.Errorf("the inventory API lists no pool %s", pool)
+			}
+		}
+	})
+
 	t.Run("forged headers change nothing", func(t *testing.T) {
 		forged := http.Header{
 			"X-Forwarded-User":         {"system:admin"},
