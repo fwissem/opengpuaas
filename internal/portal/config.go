@@ -39,11 +39,18 @@ const (
 // Config is the portal's configuration, set from the command line.
 type Config struct {
 	// Listen is the address of the user listener, the one the oauth-proxy
-	// sidecar forwards to. It must be a loopback address unless
-	// AllowNonLoopback is set, so that users' tokens stay inside the pod.
+	// forwards to. It must be a loopback address unless AllowNonLoopback is
+	// set and TLSCertFile and TLSKeyFile are given: users' tokens travel to
+	// it, so off the loopback interface they travel only over TLS (and the
+	// deployment's NetworkPolicy admits only the proxy).
 	Listen string
-	// AllowNonLoopback lets Listen be any address.
+	// AllowNonLoopback lets Listen be any address, with TLS.
 	AllowNonLoopback bool
+	// TLSCertFile and TLSKeyFile, when set (both or neither), make the user
+	// listener serve TLS 1.2 or later with this certificate pair, reloaded
+	// when the files change.
+	TLSCertFile string
+	TLSKeyFile  string
 	// ProbeAddr is the address of the health probe listener.
 	ProbeAddr string
 	// MetricsAddr is the address of the metrics listener.
@@ -108,8 +115,16 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("%s address %q: %w", name, a, err))
 		}
 	}
-	if c.Listen != "" && !c.AllowNonLoopback && !IsLoopback(c.Listen) {
-		errs = append(errs, fmt.Errorf("listen address %q is not a loopback IP address: users' tokens must stay inside the pod (set --allow-non-loopback to override)", c.Listen))
+	if (c.TLSCertFile == "") != (c.TLSKeyFile == "") {
+		errs = append(errs, errors.New("the TLS certificate and key files must be given together"))
+	}
+	if c.Listen != "" && !IsLoopback(c.Listen) {
+		if !c.AllowNonLoopback {
+			errs = append(errs, fmt.Errorf("listen address %q is not a loopback IP address: users' tokens must stay inside the pod unless --allow-non-loopback is set, with TLS", c.Listen))
+		}
+		if c.TLSCertFile == "" || c.TLSKeyFile == "" {
+			errs = append(errs, fmt.Errorf("listen address %q is not a loopback IP address: users' tokens travel to it, so the TLS certificate and key files must be set", c.Listen))
+		}
 	}
 	if samePort(c.Listen, c.MetricsAddr) {
 		errs = append(errs, errors.New("the metrics listener must not share the user listener's port"))

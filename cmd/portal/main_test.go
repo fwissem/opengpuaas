@@ -52,8 +52,15 @@ func TestNonLoopbackListen(t *testing.T) {
 		t.Fatalf("non-loopback listen accepted without the flag: %v", err)
 	}
 	cfg = parse(t, "--listen", ":8080", "--allow-non-loopback")
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "TLS") {
+		t.Fatalf("non-loopback listen accepted without TLS: %v", err)
+	}
+	cfg = parse(t, "--listen", ":8080", "--allow-non-loopback", "--tls-cert-file", "/tls/tls.crt", "--tls-key-file", "/tls/tls.key")
 	if err := cfg.Validate(); err != nil {
-		t.Fatalf("non-loopback listen refused with the flag: %v", err)
+		t.Fatalf("non-loopback listen with the flag and TLS refused: %v", err)
+	}
+	if cfg.TLSCertFile != "/tls/tls.crt" || cfg.TLSKeyFile != "/tls/tls.key" {
+		t.Fatalf("TLS files %q %q", cfg.TLSCertFile, cfg.TLSKeyFile)
 	}
 }
 

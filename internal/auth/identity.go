@@ -123,11 +123,11 @@ type AuthenticatorOptions struct {
 // Authenticator resolves a request's identity with a TokenReview of the
 // access token the proxy forwards.
 //
-// The user listener is bound to the loopback interface and its only client
-// is the oauth-proxy sidecar in the same pod. The identity no longer rests on
-// headers the proxy may or may not overwrite: the API server vouches for the
-// token. Loopback still matters, because it keeps the path that carries
-// users' tokens private to the pod.
+// The user listener's only client is the oauth-proxy. The identity never
+// rests on headers the proxy may or may not overwrite: the API server vouches
+// for the token, so no header is trusted. What keeps users' tokens private on
+// their way to the portal is TLS to the portal plus a NetworkPolicy that
+// admits only the proxy (or, in a single-pod layout, a loopback listener).
 //
 // Tokens are never logged or stored: the cache key is the token's SHA-256.
 // Only successful reviews are cached.

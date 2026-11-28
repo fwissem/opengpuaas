@@ -1,0 +1,180 @@
+# The oauth-proxy in front of the portal (docs/architecture.md, sections 3, 4
+# and 9). Users reach it only, through the Route; it logs them in with the
+# OpenShift OAuth server, as the OAuth client dra-gpu-portal
+# (oauthclient.yaml), and forwards each request over TLS to the portal's
+# Service with the user's access token in X-Forwarded-Access-Token and the
+# user name in X-Forwarded-User.
+#
+# The proxy holds no cluster rights: its ServiceAccount dra-gpu-portal-proxy
+# has no role binding. The token is mounted only because the openshift
+# provider loads its in-cluster configuration from it (API server address and
+# CA bundle, which also holds the ingress CA of the OAuth server's route).
+#
+# Two Secrets are not shipped (the repository holds no secret); the install
+# step creates them once, before this Deployment starts:
+#  - dra-gpu-portal-portal-session, key session_secret: a random 32-byte
+#    value (24 random bytes in base64, 32 characters, which oauth-proxy takes
+#    as an AES key). The proxy encrypts its session cookie with it; replacing
+#    it logs every user out. For example:
+#      oc -n dra-gpu-portal create secret generic dra-gpu-portal-portal-session \
+#        --from-literal=session_secret="$(head -c 24 /dev/urandom | base64)"
+#  - dra-gpu-portal-portal-oauth-client, key client_secret: a random value
+#    that the install step also writes into the OAuthClient dra-gpu-portal
+#    (field secret), together with its redirectURIs. For example:
+#      secret="$(head -c 32 /dev/urandom | base64 | tr -d '/+=')"
+#      oc -n dra-gpu-portal create secret generic dra-gpu-portal-portal-oauth-client \
+#        --from-literal=client_secret="$secret"
+#      host="$(oc -n dra-gpu-portal get route dra-gpu-portal -o jsonpath='{.spec.host}')"
+#      oc patch oauthclient dra-gpu-portal --type=merge \
+#        -p "{\"secret\":\"$secret\",\"redirectURIs\":[\"https://$host/oauth/callback\"]}"
+# The Secret dra-gpu-portal-proxy-tls is created by the service CA from the
+# annotation on the Service dra-gpu-portal. The ConfigMap
+# openshift-service-ca.crt, which verifies the portal's certificate, is the
+# one OpenShift injects into every namespace.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dra-gpu-portal-proxy
+  labels:
+    app.kubernetes.io/component: proxy
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dra-gpu-portal
+      app.kubernetes.io/component: proxy
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dra-gpu-portal
+        app.kubernetes.io/component: proxy
+    spec:
+      serviceAccountName: dra-gpu-portal-proxy
+      automountServiceAccountToken: true
+      terminationGracePeriodSeconds: 10
+      containers:
+        - name: oauth-proxy
+          # Placeholder for the Red Hat image
+          # registry.redhat.io/openshift4/ose-oauth-proxy-rhel9, which the
+          # overlay pins by digest at install (resolving the digest needs the
+          # registry credentials of the installing site).
+          image: example.invalid/oauth-proxy:latest
+          imagePullPolicy: IfNotPresent
+          args:
+            - --provider=openshift
+            # HTTPS only, with the service-serving certificate; no plain
+            # HTTP listener.
+            - --https-address=:8443
+            - --http-address=
+            - --tls-cert=/etc/tls/private/tls.crt
+            - --tls-key=/etc/tls/private/tls.key
+            # The portal's TLS listener, verified against the service CA.
+            - --upstream=https://dra-gpu-portal-portal.dra-gpu-portal.svc:8443
+            - --upstream-ca=/etc/proxy/upstream-ca/service-ca.crt
+            # The dedicated OAuth client (oauthclient.yaml), restricted to the
+            # two scopes below.
+            - --client-id=dra-gpu-portal
+            - --client-secret-file=/etc/proxy/secrets/client_secret
+            # The scopes the portal requires (--required-token-scopes): the
+            # token can read the user's identity and check access, nothing
+            # else.
+            - --scope=user:info user:check-access
+            # Any authenticated user may open the portal; the portal decides
+            # per namespace.
+            - --email-domain=*
+            - --cookie-secret-file=/etc/proxy/secrets/session_secret
+            # The __Host- prefix makes browsers require Secure, Path=/ and no
+            # Domain, so another route under the ingress domain cannot set
+            # or overwrite this cookie.
+            - --cookie-name=__Host-dra-gpu-portal
+            - --cookie-samesite=lax
+            - --cookie-expire=8h
+            # Forward the session's access token (X-Forwarded-Access-Token)
+            # and the user name (X-Forwarded-User), replacing whatever the
+            # client sent under those names.
+            - --pass-access-token
+            - --pass-user-headers
+            - --pass-basic-auth=false
+            # Straight to the OpenShift login, without the proxy's own page.
+            - --skip-provider-button
+            # No --skip-auth-regex, --openshift-delegate-urls or
+            # --openshift-sar: every path needs a login session. Without
+            # delegate URLs the proxy ignores bearer tokens; the browser
+            # session is the only way in.
+          ports:
+            - name: https
+              containerPort: 8443
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /oauth/healthz
+              port: https
+              scheme: HTTPS
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /oauth/healthz
+              port: https
+              scheme: HTTPS
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          # Restricted SCC, as for the portal.
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/tls/private
+              readOnly: true
+            - name: proxy-secrets
+              mountPath: /etc/proxy/secrets
+              readOnly: true
+            - name: upstream-ca
+              mountPath: /etc/proxy/upstream-ca
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tls
+          secret:
+            secretName: dra-gpu-portal-proxy-tls
+            defaultMode: 0440
+        # The session key and the OAuth client secret, both created by the
+        # install step.
+        - name: proxy-secrets
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: dra-gpu-portal-portal-session
+                  items:
+                    - key: session_secret
+                      path: session_secret
+              - secret:
+                  name: dra-gpu-portal-portal-oauth-client
+                  items:
+                    - key: client_secret
+                      path: client_secret
+        - name: upstream-ca
+          configMap:
+            name: openshift-service-ca.crt
+            items:
+              - key: service-ca.crt
+                path: service-ca.crt
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi

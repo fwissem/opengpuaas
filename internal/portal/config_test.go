@@ -19,7 +19,14 @@ func TestConfigValidate(t *testing.T) {
 		{name: "unspecified IP refused", change: func(c *Config) { c.Listen = "0.0.0.0:9000" }, wantErr: "not a loopback"},
 		{name: "pod IP refused", change: func(c *Config) { c.Listen = "192.0.2.10:9000" }, wantErr: "not a loopback"},
 		{name: "host name refused", change: func(c *Config) { c.Listen = "localhost:9000" }, wantErr: "not a loopback"},
-		{name: "non-loopback allowed by flag", change: func(c *Config) { c.Listen, c.AllowNonLoopback = ":9000", true }},
+		{name: "non-loopback allowed by flag with TLS", change: func(c *Config) {
+			c.Listen, c.AllowNonLoopback, c.TLSCertFile, c.TLSKeyFile = ":9000", true, "tls.crt", "tls.key"
+		}},
+		{name: "non-loopback with the flag but no TLS refused", change: func(c *Config) { c.Listen, c.AllowNonLoopback = ":9000", true }, wantErr: "TLS certificate and key files must be set"},
+		{name: "non-loopback with TLS but no flag refused", change: func(c *Config) { c.Listen, c.TLSCertFile, c.TLSKeyFile = ":9000", "tls.crt", "tls.key" }, wantErr: "--allow-non-loopback"},
+		{name: "loopback with TLS", change: func(c *Config) { c.TLSCertFile, c.TLSKeyFile = "tls.crt", "tls.key" }},
+		{name: "certificate without key", change: func(c *Config) { c.TLSCertFile = "tls.crt" }, wantErr: "given together"},
+		{name: "key without certificate", change: func(c *Config) { c.TLSKeyFile = "tls.key" }, wantErr: "given together"},
 		{name: "bad address", change: func(c *Config) { c.Listen = "127.0.0.1" }, wantErr: "listen address"},
 		{name: "metrics on user listener", change: func(c *Config) { c.MetricsAddr = c.Listen }, wantErr: "metrics listener"},
 		{name: "metrics on all interfaces, same port", change: func(c *Config) { c.MetricsAddr = ":8080" }, wantErr: "metrics listener"},

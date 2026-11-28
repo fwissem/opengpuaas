@@ -1,9 +1,34 @@
-# The portal pod accepts connections only from the router, and only on the
-# oauth-proxy port (the namespace's default deny is in deploy/base/network).
-# The portal's own listeners (127.0.0.1:8080 for users, 127.0.0.1:8082 for
-# metrics) are loopback and unreachable from the network anyway; the probe
-# port 8081 serves /healthz and /readyz only, for the kubelet, which
-# NetworkPolicy does not filter.
+# Ingress to the portal's pods (the namespace's default deny is in
+# deploy/base/network). Kubelet probes are not filtered by NetworkPolicy, so
+# the probe port 8081 (/healthz and /readyz only) needs no rule; metrics stay
+# on the loopback interface.
+#
+# The proxy accepts connections only from the router, on its HTTPS port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dra-gpu-portal-proxy
+  labels:
+    app.kubernetes.io/component: proxy
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: dra-gpu-portal
+      app.kubernetes.io/component: proxy
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              policy-group.network.openshift.io/ingress: ""
+      ports:
+        - port: 8443
+          protocol: TCP
+---
+# The portal accepts connections only from the proxy's pods in this
+# namespace, on its TLS user listener: users' tokens reach it from the proxy
+# and from nowhere else.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -19,9 +44,10 @@ spec:
     - Ingress
   ingress:
     - from:
-        - namespaceSelector:
+        - podSelector:
             matchLabels:
-              policy-group.network.openshift.io/ingress: ""
+              app.kubernetes.io/name: dra-gpu-portal
+              app.kubernetes.io/component: proxy
       ports:
         - port: 8443
           protocol: TCP
