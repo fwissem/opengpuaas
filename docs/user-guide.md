@@ -12,6 +12,8 @@ This guide is for people who deploy workloads in an OpenShift namespace and want
 
 Open the portal address your administrator gave you. The browser sends you to the OpenShift login and back. The session lasts up to 8 hours. If the portal cannot use your OpenShift session (it expired, was revoked, or belongs to an earlier installation), the browser is sent through sign-out to a fresh login; if that happens twice within two minutes, a page explains it with a "Sign in again" link. Programs calling `/api/` get a plain 401 instead.
 
+To sign out, press **Sign out** next to your name in the page header. The portal clears its own cookies and stops accepting your session's access token, the login proxy ends its session, and you land on the OpenShift login page, which asks for your password before you can sign in again. On a shared computer, close the browser when you are done. Signing out of the portal does not sign you out of the OpenShift console or of `oc`. The access token itself stays valid on the cluster until it expires (8 hours at most); the portal refuses it, but each portal replica keeps its own list of signed-out tokens, in memory, so a restarted replica, or another one, would accept it again until then.
+
 ## The pages
 
 - **Inventory** (`/inventory`): the pools, card models, slice sizes and how many are free, for every logged-in user. It never shows namespace or assignment names. The figures refresh every few seconds at most.

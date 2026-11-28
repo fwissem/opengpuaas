@@ -192,7 +192,7 @@ func (s *Server) handleAdminQuotasPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data.AdminQ = page
-	s.render(w, "admin_quotas", data)
+	s.render(w, r, "admin_quotas", data)
 }
 
 // quotaFlow is the flow of the quotas page for namespace ns.
@@ -212,14 +212,14 @@ func quotaRef(q *corev1.ResourceQuota) *corev1.ObjectReference {
 }
 
 // quotaWriteRefused answers an API refusal of a quota write, or a failure.
-func (s *Server) quotaWriteRefused(w http.ResponseWriter, id auth.Identity, f assignmentFlow, what string, err error) {
+func (s *Server) quotaWriteRefused(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, what string, err error) {
 	if apierrors.IsConflict(err) {
-		s.writeRefusedIn(w, id, f, http.StatusConflict, "Changed since you looked",
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked",
 			"The quota changed since you looked at it. Nothing was done; look at it again.")
 		return
 	}
 	if code, msg, ok := apiRefusal(err); ok {
-		s.writeRefusedIn(w, id, f, code, "Quota "+what+" refused", msg)
+		s.writeRefusedIn(w, r, id, f, code, "Quota "+what+" refused", msg)
 		return
 	}
 	if apierrors.IsNotFound(err) {
@@ -241,17 +241,17 @@ func (s *Server) handleAdminQuotaCreate(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	f := quotaFlow(ns)
-	if !s.quotaWritesEnabled(w, id, f) {
+	if !s.quotaWritesEnabled(w, r, id, f) {
 		return
 	}
 	pool := strings.TrimSpace(r.PostFormValue(fieldPool))
 	if !slices.Contains(s.cfg.Pools, pool) {
-		s.writeRefusedIn(w, id, f, http.StatusUnprocessableEntity, "Quota refused", "Choose one of the pools: "+strings.Join(s.cfg.Pools, ", ")+".")
+		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, "Quota refused", "Choose one of the pools: "+strings.Join(s.cfg.Pools, ", ")+".")
 		return
 	}
 	n, ok := parseDevices(r.PostFormValue(fieldDevices))
 	if !ok {
-		s.writeRefusedIn(w, id, f, http.StatusUnprocessableEntity, "Quota refused", fmt.Sprintf("Enter a number of devices from 0 to %d.", maxQuotaDevices))
+		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, "Quota refused", fmt.Sprintf("Enter a number of devices from 0 to %d.", maxQuotaDevices))
 		return
 	}
 	var obj corev1.Namespace
@@ -265,7 +265,7 @@ func (s *Server) handleAdminQuotaCreate(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if obj.Labels[s.cfg.OptInLabel] != OptInValue {
-		s.writeRefusedIn(w, id, f, http.StatusConflict, "Quota refused",
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Quota refused",
 			"Namespace "+ns+" is not enabled for GPUs: enable it (label "+s.cfg.OptInLabel+"=true) before giving it a GPU quota.")
 		return
 	}
@@ -279,11 +279,11 @@ func (s *Server) handleAdminQuotaCreate(w http.ResponseWriter, r *http.Request, 
 	}
 	if err := s.kube.Create(ctx, q); err != nil {
 		if apierrors.IsAlreadyExists(err) {
-			s.writeRefusedIn(w, id, f, http.StatusConflict, "Quota refused",
+			s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Quota refused",
 				"Namespace "+ns+" already has a quota named "+q.Name+"; edit it instead.")
 			return
 		}
-		s.quotaWriteRefused(w, id, f, "creation", err)
+		s.quotaWriteRefused(w, r, id, f, "creation", err)
 		return
 	}
 	s.adminAudit(ctx, id, verbCreate, resourceQuotas, ns, q.Name, quotaRef(q), reasonAdminQuotaCreated,
@@ -305,7 +305,7 @@ func (s *Server) managedQuotaTarget(w http.ResponseWriter, r *http.Request, id a
 	}
 	uid, rv := r.PostFormValue(fieldUID), r.PostFormValue(fieldResourceVersion)
 	if !uidPattern.MatchString(uid) || !resourceVersionPattern(rv) {
-		s.writeRefusedIn(w, id, f, http.StatusUnprocessableEntity, "Quota refused", "The form does not say which version of the quota to change; open the page again.")
+		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, "Quota refused", "The form does not say which version of the quota to change; open the page again.")
 		return nil, ""
 	}
 	var q corev1.ResourceQuota
@@ -321,11 +321,11 @@ func (s *Server) managedQuotaTarget(w http.ResponseWriter, r *http.Request, id a
 	pool := s.managedPool(&q)
 	if pool == "" {
 		s.log.Info("admin write refused: the quota is not managed by the portal", "user", id.User, "namespace", ns, "name", name)
-		s.writeRefusedIn(w, id, f, http.StatusForbidden, "Quota refused", "The quota "+name+" is not one the portal manages: it is shown read-only.")
+		s.writeRefusedIn(w, r, id, f, http.StatusForbidden, "Quota refused", "The quota "+name+" is not one the portal manages: it is shown read-only.")
 		return nil, ""
 	}
 	if types.UID(uid) != q.UID || rv != q.ResourceVersion {
-		s.writeRefusedIn(w, id, f, http.StatusConflict, "Changed since you looked",
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked",
 			"The quota changed since you looked at it. Nothing was done; look at it again.")
 		return nil, ""
 	}
@@ -334,13 +334,13 @@ func (s *Server) managedQuotaTarget(w http.ResponseWriter, r *http.Request, id a
 
 func (s *Server) handleAdminQuotaUpdate(w http.ResponseWriter, r *http.Request, id auth.Identity, _ FreshChecker) {
 	f := quotaFlow(r.PathValue("namespace"))
-	if !s.quotaWritesEnabled(w, id, f) {
+	if !s.quotaWritesEnabled(w, r, id, f) {
 		return
 	}
 	n, ok := parseDevices(r.PostFormValue(fieldDevices))
 	if !ok {
 		if s.allowWrite(w, r, id) {
-			s.writeRefusedIn(w, id, f, http.StatusUnprocessableEntity, "Quota refused", fmt.Sprintf("Enter a number of devices from 0 to %d.", maxQuotaDevices))
+			s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, "Quota refused", fmt.Sprintf("Enter a number of devices from 0 to %d.", maxQuotaDevices))
 		}
 		return
 	}
@@ -352,7 +352,7 @@ func (s *Server) handleAdminQuotaUpdate(w http.ResponseWriter, r *http.Request, 
 	q.Spec.Hard[quotaResourceName(pool)] = *resource.NewQuantity(n, resource.DecimalSI)
 	// The optimistic lock on the version the page showed.
 	if err := s.kube.Patch(r.Context(), q, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
-		s.quotaWriteRefused(w, id, f, "change", err)
+		s.quotaWriteRefused(w, r, id, f, "change", err)
 		return
 	}
 	s.adminAudit(r.Context(), id, verbPatch, resourceQuotas, q.Namespace, q.Name, quotaRef(q), reasonAdminQuotaUpdated,
@@ -362,7 +362,7 @@ func (s *Server) handleAdminQuotaUpdate(w http.ResponseWriter, r *http.Request, 
 
 func (s *Server) handleAdminQuotaDelete(w http.ResponseWriter, r *http.Request, id auth.Identity, _ FreshChecker) {
 	f := quotaFlow(r.PathValue("namespace"))
-	if !s.quotaWritesEnabled(w, id, f) {
+	if !s.quotaWritesEnabled(w, r, id, f) {
 		return
 	}
 	q, pool := s.managedQuotaTarget(w, r, id, f)
@@ -371,7 +371,7 @@ func (s *Server) handleAdminQuotaDelete(w http.ResponseWriter, r *http.Request, 
 	}
 	uid, rv := q.UID, q.ResourceVersion
 	if err := s.kube.Delete(r.Context(), q, client.Preconditions{UID: &uid, ResourceVersion: &rv}); err != nil && !apierrors.IsNotFound(err) {
-		s.quotaWriteRefused(w, id, f, "deletion", err)
+		s.quotaWriteRefused(w, r, id, f, "deletion", err)
 		return
 	}
 	s.adminAudit(r.Context(), id, verbDelete, resourceQuotas, q.Namespace, q.Name, quotaRef(q), reasonAdminQuotaDeleted,
@@ -381,12 +381,12 @@ func (s *Server) handleAdminQuotaDelete(w http.ResponseWriter, r *http.Request, 
 
 // quotaWritesEnabled answers 503 with the reason when the quota fence check
 // has disabled the quota writes.
-func (s *Server) quotaWritesEnabled(w http.ResponseWriter, id auth.Identity, f assignmentFlow) bool {
+func (s *Server) quotaWritesEnabled(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow) bool {
 	reason := s.quotaWritesDisabled()
 	if reason == "" {
 		return true
 	}
 	s.log.Info("admin quota write refused: quota writes are disabled", "user", id.User, "reason", reason)
-	s.writeRefusedIn(w, id, f, http.StatusServiceUnavailable, "Quota writes disabled", reason)
+	s.writeRefusedIn(w, r, id, f, http.StatusServiceUnavailable, "Quota writes disabled", reason)
 	return false
 }

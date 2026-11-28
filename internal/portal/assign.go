@@ -280,7 +280,7 @@ func (s *Server) handleAssignPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data.Assign = page
-	s.render(w, "assign", data)
+	s.render(w, r, "assign", data)
 }
 
 // allowWrite applies the per-identity rate limit, writing 429 when it is
@@ -479,7 +479,7 @@ func (s *Server) renderAssignForm(w http.ResponseWriter, r *http.Request, id aut
 	}
 	// No cached admin check from a write handler: the marker is left out.
 	data := pageData{User: id.User, Active: "assign", CSRF: tok, Assign: page}
-	s.renderStatus(w, code, "assign", data)
+	s.renderStatus(w, r, code, "assign", data)
 }
 
 // generatedName returns gpu- and eight random characters.
@@ -552,16 +552,16 @@ func userFlow(ga *v1alpha1.GPUAssignment) assignmentFlow {
 }
 
 // writeRefused shows the message of a refused release or renewal.
-func (s *Server) writeRefused(w http.ResponseWriter, id auth.Identity, code int, title, msg string, ga *v1alpha1.GPUAssignment) {
-	s.writeRefusedIn(w, id, userFlow(ga), code, title, msg)
+func (s *Server) writeRefused(w http.ResponseWriter, r *http.Request, id auth.Identity, code int, title, msg string, ga *v1alpha1.GPUAssignment) {
+	s.writeRefusedIn(w, r, id, userFlow(ga), code, title, msg)
 }
 
 // writeRefusedIn shows the message of a refused write of flow f.
-func (s *Server) writeRefusedIn(w http.ResponseWriter, id auth.Identity, f assignmentFlow, code int, title, msg string) {
+func (s *Server) writeRefusedIn(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, code int, title, msg string) {
 	data := pageData{User: id.User, Admin: f.admin, Active: f.active, Message: &messagePage{
 		Title: title, Text: msg, Back: f.back, BackText: f.backText,
 	}}
-	s.renderStatus(w, code, "message", data)
+	s.renderStatus(w, r, code, "message", data)
 }
 
 // confirmPage is the data of the page that confirms the release of an
@@ -595,7 +595,7 @@ func (s *Server) renderConfirmIn(w http.ResponseWriter, r *http.Request, id auth
 		Namespace: ga.Namespace, Name: ga.Name, UID: string(ga.UID), Consumers: ga.Status.Consumers, Device: ga.Status.Device,
 		Action: f.action, Back: f.back, Verb: f.verb,
 	}}
-	s.render(w, "confirm", data)
+	s.render(w, r, "confirm", data)
 }
 
 // handleReleaseConfirm is GET on the release route: the confirmation page of
@@ -625,7 +625,7 @@ func (s *Server) handleReleaseConfirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if uid := r.URL.Query().Get(fieldUID); uid != string(ga.UID) {
-		s.writeRefused(w, id, http.StatusConflict, "Changed since you looked", changedMessage, ga)
+		s.writeRefused(w, r, id, http.StatusConflict, "Changed since you looked", changedMessage, ga)
 		return
 	}
 	s.renderConfirm(w, r, id, s.basePage(r, id, "").Admin, ga)
@@ -645,14 +645,14 @@ func (s *Server) handleRelease(w http.ResponseWriter, r *http.Request, id auth.I
 func (s *Server) releaseAssignment(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUAssignment) {
 	uid := r.PostFormValue(fieldUID)
 	if !uidPattern.MatchString(uid) {
-		s.writeRefusedIn(w, id, f, http.StatusUnprocessableEntity, f.verb+" refused",
+		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, f.verb+" refused",
 			"The form does not say which assignment to "+strings.ToLower(f.verb)+"; open the page again.")
 		return
 	}
 	// The assignment the page showed, not one requested again under its
 	// name since.
 	if types.UID(uid) != ga.UID {
-		s.writeRefusedIn(w, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
 		return
 	}
 	if !ga.DeletionTimestamp.IsZero() {
@@ -685,12 +685,12 @@ func (s *Server) releaseAssignment(w http.ResponseWriter, r *http.Request, id au
 			s.renderConfirmIn(w, r, id, f, &cur)
 			return
 		}
-		s.writeRefusedIn(w, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
 		return
 	default:
 		if code, msg, ok := apiRefusal(err); ok {
 			s.log.Info("release refused by the API", "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "status", code)
-			s.writeRefusedIn(w, id, f, code, f.verb+" refused", msg)
+			s.writeRefusedIn(w, r, id, f, code, f.verb+" refused", msg)
 			return
 		}
 		s.log.Error("releasing an assignment failed", "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "error", err)
@@ -721,31 +721,31 @@ func (s *Server) handleRenew(w http.ResponseWriter, r *http.Request, id auth.Ide
 func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUAssignment) {
 	uid, gen := r.PostFormValue(fieldUID), r.PostFormValue(fieldGeneration)
 	if !uidPattern.MatchString(uid) || !generationPattern.MatchString(gen) {
-		s.writeRefusedIn(w, id, f, http.StatusUnprocessableEntity, "Renewal refused", "The form does not say which version of the assignment to renew; open the page again.")
+		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, "Renewal refused", "The form does not say which version of the assignment to renew; open the page again.")
 		return
 	}
 	// The object and the spec the page showed; the controller's status
 	// writes change neither.
 	if types.UID(uid) != ga.UID || gen != strconv.FormatInt(ga.Generation, 10) {
-		s.writeRefusedIn(w, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
 		return
 	}
 	switch {
 	case !ga.DeletionTimestamp.IsZero():
-		s.writeRefusedIn(w, id, f, http.StatusConflict, "Renewal refused", "The assignment is being released.")
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Renewal refused", "The assignment is being released.")
 		return
 	case ga.Status.Phase == v1alpha1.PhaseFailed:
-		s.writeRefusedIn(w, id, f, http.StatusConflict, "Renewal refused", "The assignment was refused; a renewal would change nothing. Release it and request a new one.")
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Renewal refused", "The assignment was refused; a renewal would change nothing. Release it and request a new one.")
 		return
 	}
 	d, err := parseDuration(r.PostFormValue(fieldDuration))
 	if err != nil {
-		s.writeRefusedIn(w, id, f, http.StatusUnprocessableEntity, "Renewal refused", err.Error()+".")
+		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, "Renewal refused", err.Error()+".")
 		return
 	}
 	maxD := s.maxDuration(r.Context(), ga.Namespace, s.policyParams(r.Context()))
 	if d > maxD {
-		s.writeRefusedIn(w, id, f, http.StatusUnprocessableEntity, "Renewal refused",
+		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, "Renewal refused",
 			fmt.Sprintf("The duration %s exceeds the maximum of %s allowed in namespace %s.", formatDuration(d), formatDuration(maxD), ga.Namespace))
 		return
 	}
@@ -756,12 +756,12 @@ func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth
 	err = s.kube.Patch(r.Context(), ga, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 	if err != nil {
 		if apierrors.IsConflict(err) {
-			s.writeRefusedIn(w, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
+			s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
 			return
 		}
 		if code, msg, ok := apiRefusal(err); ok {
 			s.log.Info("renewal refused by the API", "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "status", code)
-			s.writeRefusedIn(w, id, f, code, "Renewal refused", msg)
+			s.writeRefusedIn(w, r, id, f, code, "Renewal refused", msg)
 			return
 		}
 		if apierrors.IsNotFound(err) {

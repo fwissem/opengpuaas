@@ -339,8 +339,9 @@ func TestAcceptedIdentityClearsRelogin(t *testing.T) {
 			t.Fatalf("%s: relogin cookie not cleared: %+v", path, c)
 		}
 	}
-	// Without the cookie, nothing is set.
-	if rec := s.do(http.MethodGet, "/inventory", "alice"); len(rec.Result().Cookies()) != 0 {
+	// Without the cookie, it is not set (the page sets only the CSRF cookie
+	// of its Sign out form).
+	if rec := s.do(http.MethodGet, "/inventory", "alice"); reloginSetCookie(rec) != nil || len(rec.Result().Cookies()) != 1 || csrfCookie(rec) == nil {
 		t.Fatalf("cookies set without a relogin cookie: %v", rec.Result().Cookies())
 	}
 }

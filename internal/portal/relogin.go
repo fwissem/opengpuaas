@@ -93,7 +93,7 @@ func (s *Server) refuseIdentity(w http.ResponseWriter, r *http.Request, err erro
 	}
 	if hasReloginCookie(r) {
 		s.log.Info("authentication refused after a new login; showing the sign-in page", "path", r.URL.Path, "reason", err.Error())
-		s.renderStatus(w, http.StatusUnauthorized, "relogin", pageData{})
+		s.renderStatus(w, r, http.StatusUnauthorized, "relogin", pageData{})
 		return
 	}
 	s.log.Info("authentication refused; sending the browser to sign out and log in again", "path", r.URL.Path, "reason", err.Error())

@@ -156,6 +156,7 @@ The order matters for the controller's identity. The policy bindings and Cluster
 - No `ServiceMonitor` is shipped. The namespace has a default-deny ingress policy, so the controller's metrics port (8080) is reachable only once you add a policy that admits your monitoring. The portal's metrics listener binds to loopback and cannot be scraped as shipped.
 - The Admin view's quota writes stay disabled until the portal's fence check passes (at start, then every 10 minutes); it needs the policy `portal-quota-protection` and the portal's own namespace.
 - The Admin view does not set per-namespace duration limits, create DeviceClasses or list disabled namespaces that still hold GPUs.
-- The portal keeps no state and runs one replica; its write rate limiter (10 writes per identity per minute) is per process.
+- The portal keeps no state outside its memory and runs one replica; its write rate limiter (10 writes per identity per minute) is per process.
+- The portal refuses a signed-out token until the token expires, from a list kept in memory: each replica holds its own, and a restart empties it.
 - Renaming the namespace or ServiceAccounts means patching every policy variable and ConfigMap key that carries them.
 - The OLM bundle is a design only; see [olm-packaging.md](olm-packaging.md).

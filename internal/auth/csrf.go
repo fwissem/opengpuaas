@@ -133,3 +133,17 @@ func (c *CSRF) valid(token string, id Identity) bool {
 	}
 	return hmac.Equal(sig, c.mac(nonce, id))
 }
+
+// ClearCSRFCookie removes the token's cookie from the browser (sign-out).
+// The attributes are those of Issue, which the __Host- prefix requires.
+func ClearCSRFCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     CSRFCookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		Secure:   true,
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+	})
+}

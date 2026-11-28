@@ -124,6 +124,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeAssign:         s.handleAssignPage,
 		routeAPIAssignments: s.handleAssignmentsAPI,
 		routeRelease:        s.handleReleaseConfirm,
+		routeSignOut:        s.handleSignOutPage,
 		// The Admin view: route checks IsAdminFresh first (404 otherwise).
 		routeAdmin:              s.handleAdminPage,
 		routeAdminDelete:        s.handleAdminDeleteConfirm,
@@ -137,6 +138,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		http.MethodPost + " " + routeAssign:           s.mutating(s.handleAssign),
 		http.MethodPost + " " + routeRelease:          s.mutating(s.handleRelease),
 		http.MethodPost + " " + routeRenew:            s.mutating(s.handleRenew),
+		http.MethodPost + " " + routeSignOut:          s.mutating(s.handleSignOut),
 		http.MethodPost + " " + routeAdminRenew:       s.mutatingAdmin(s.handleAdminRenew),
 		http.MethodPost + " " + routeAdminDelete:      s.mutatingAdmin(s.handleAdminDelete),
 		http.MethodPost + " " + routeAdminQuotaCreate: s.mutatingAdmin(s.handleAdminQuotaCreate),
@@ -380,11 +382,14 @@ func plain(w http.ResponseWriter, code int, msg string) {
 	_, _ = w.Write([]byte(msg + "\n"))
 }
 
+// pageCSP is the Content-Security-Policy of every response.
+const pageCSP = "default-src 'self'; script-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+
 // securityHeaders sets the security headers on every response.
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; form-action 'self'")
+		h.Set("Content-Security-Policy", pageCSP)
 		h.Set("X-Content-Type-Options", "nosniff")
 		// same-origin, not no-referrer: under no-referrer browsers send
 		// "Origin: null" on a form POST, which the write guard must refuse

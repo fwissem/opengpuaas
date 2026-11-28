@@ -70,6 +70,7 @@ a.nav-link:hover, a.nav-link:focus { color: var(--pf-white); text-decoration: no
 .nav-current { color: var(--pf-white); border-bottom-color: var(--pf-blue-300); }
 .nav-disabled { color: #8a8d90; cursor: not-allowed; }
 .user { display: flex; align-items: center; gap: 8px; }
+.sign-out .btn { padding: 2px 12px; }
 
 /* Page */
 .page { max-width: 1200px; margin: 0 auto; padding: 24px; }

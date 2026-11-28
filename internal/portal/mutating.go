@@ -87,6 +87,17 @@ func (s *Server) mutatingAdmin(h MutatingFunc) http.Handler {
 
 func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s := m.s
+	var id auth.Identity
+	if r.URL.Path == routeSignOut {
+		// A sign-out that cannot be done leaves the user signed in: say so.
+		rec := &statusRecorder{ResponseWriter: w}
+		w = rec
+		defer func() {
+			if rec.code == http.StatusServiceUnavailable {
+				s.log.Warn("sign-out failed with 503: the user stays signed in", "user", id.User)
+			}
+		}()
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, MaxWriteBodyBytes)
 	authenticate := func() (auth.Identity, bool) {
 		id, err := s.authn.AuthenticateFresh(r)
@@ -100,7 +111,6 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return id, true
 	}
-	var id auth.Identity
 	if m.admin {
 		var ok bool
 		if id, ok = authenticate(); !ok {
@@ -112,7 +122,7 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.publicOrigin == "" {
 		s.log.Info("write refused: the portal's public URL is not configured", "path", r.URL.Path, "user", id.User)
-		s.renderWritesDisabled(w, id, m.admin)
+		s.renderWritesDisabled(w, r, id, m.admin)
 		return
 	}
 	if !fromPublicOrigin(r, s.publicOrigin) {
@@ -142,8 +152,8 @@ const writesDisabledText = "Writes are disabled: the portal does not know its pu
 // renderWritesDisabled answers a write with 503 and the message page while
 // the public URL is not configured. id is empty when the request was not
 // authenticated yet (the user routes check the origin first).
-func (s *Server) renderWritesDisabled(w http.ResponseWriter, id auth.Identity, admin bool) {
-	s.renderStatus(w, http.StatusServiceUnavailable, "message", pageData{User: id.User, Admin: admin, Message: &messagePage{
+func (s *Server) renderWritesDisabled(w http.ResponseWriter, r *http.Request, id auth.Identity, admin bool) {
+	s.renderStatus(w, r, http.StatusServiceUnavailable, "message", pageData{User: id.User, Admin: admin, Message: &messagePage{
 		Title: "Writes disabled", Text: writesDisabledText, Back: routeInventory, BackText: "Back to the inventory",
 	}})
 }
