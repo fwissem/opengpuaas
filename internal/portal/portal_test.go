@@ -76,6 +76,25 @@ type fakeSAR struct {
 	rules          []rule
 	failNamespaces []string
 	calls          int
+	// reviews are the resource attributes asked, in order.
+	reviews []authorizationv1.ResourceAttributes
+}
+
+// revoke removes a rule.
+func (f *fakeSAR) revoke(r rule) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rules = slices.DeleteFunc(f.rules, func(x rule) bool { return x == r })
+}
+
+// asked reports whether a review of verb on gpuassignments named name in ns
+// was made.
+func (f *fakeSAR) asked(verb, ns, name string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.ContainsFunc(f.reviews, func(ra authorizationv1.ResourceAttributes) bool {
+		return ra.Verb == verb && ra.Group == auth.APIGroup && ra.Resource == "gpuassignments" && ra.Namespace == ns && ra.Name == name
+	})
 }
 
 func (f *fakeSAR) Create(_ context.Context, sar *authorizationv1.SubjectAccessReview, _ metav1.CreateOptions) (*authorizationv1.SubjectAccessReview, error) {
@@ -90,6 +109,7 @@ func (f *fakeSAR) Create(_ context.Context, sar *authorizationv1.SubjectAccessRe
 	for _, g := range sar.Spec.Groups {
 		subjects = append(subjects, "group:"+g)
 	}
+	f.reviews = append(f.reviews, *ra)
 	out := sar.DeepCopy()
 	for _, s := range subjects {
 		if slices.Contains(f.rules, rule{s, ra.Verb, ra.Group, ra.Resource, ra.Subresource, ra.Namespace}) {
@@ -133,7 +153,9 @@ var (
 // team-c) and one that is not (other); alice may create pods in team-b
 // through her group team-b-devs and
 // list pods in team-c herself; the group portal-admins holds the admin
-// marker.
+// marker. As the aggregated edit and view roles give them, team-b-devs may
+// create, patch, delete and list GPUAssignments in team-b, and alice list
+// them in team-c.
 func fixture() (*fakeReader, *fakeSAR) {
 	reader := &fakeReader{namespaces: []corev1.Namespace{
 		namespace("team-c", optedIn),
@@ -147,6 +169,12 @@ func fixture() (*fakeReader, *fakeSAR) {
 		{"alice", "list", "", "pods", "", "team-c"},
 		{"alice", "create", "", "pods", "", "other"},
 		{"group:portal-admins", auth.AdminVerb, auth.APIGroup, "gpuassignments", "admin", ""},
+		{"group:team-b-devs", "create", auth.APIGroup, "gpuassignments", "", "team-b"},
+		{"group:team-b-devs", "patch", auth.APIGroup, "gpuassignments", "", "team-b"},
+		{"group:team-b-devs", "delete", auth.APIGroup, "gpuassignments", "", "team-b"},
+		{"group:team-b-devs", "list", auth.APIGroup, "gpuassignments", "", "team-b"},
+		{"alice", "list", auth.APIGroup, "gpuassignments", "", "team-c"},
+		{"alice", "create", auth.APIGroup, "gpuassignments", "", "other"},
 	}}
 	return reader, sar
 }

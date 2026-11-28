@@ -112,6 +112,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeNamespacesPage: s.handleNamespacesPage,
 		routeAssign:         s.handleAssignPage,
 		routeAPIAssignments: s.handleAssignmentsAPI,
+		routeRelease:        s.handleReleaseConfirm,
 	}
 	// Every state-changing route, each through s.mutating.
 	s.writes = map[string]http.Handler{

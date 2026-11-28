@@ -31,7 +31,9 @@ type rateLimiter struct {
 
 type bucket struct {
 	tokens float64
-	last   time.Time
+	// last is when the bucket was last refilled; used is when its key last
+	// asked (the eviction order).
+	last, used time.Time
 }
 
 func newRateLimiter(limit int, window time.Duration, now func() time.Time) *rateLimiter {
@@ -48,10 +50,14 @@ func (l *rateLimiter) allow(key string) bool {
 		if len(l.buckets) >= maxRateBuckets {
 			l.prune(now)
 		}
+		if len(l.buckets) >= maxRateBuckets {
+			l.evictOldest()
+		}
 		b = &bucket{tokens: l.limit, last: now}
 		l.buckets[key] = b
 	}
 	l.refill(b, now)
+	b.used = now
 	if b.tokens < 1 {
 		return false
 	}
@@ -76,4 +82,18 @@ func (l *rateLimiter) prune(now time.Time) {
 			delete(l.buckets, k)
 		}
 	}
+}
+
+// evictOldest drops the bucket used the longest time ago, when none could be
+// pruned: the memory stays bounded, at the price of a fresh bucket for the
+// identity least recently seen.
+func (l *rateLimiter) evictOldest() {
+	var oldest string
+	var at time.Time
+	for k, b := range l.buckets {
+		if oldest == "" || b.used.Before(at) {
+			oldest, at = k, b.used
+		}
+	}
+	delete(l.buckets, oldest)
 }

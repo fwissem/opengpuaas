@@ -147,10 +147,33 @@ func TestPortalAssignThroughRoute(t *testing.T) {
 
 	// Renew through the page: the controller moves expiresAt.
 	renewPath := "/namespaces/" + mine + "/assignments/" + name + "/renew"
-	renew := pageForm(t, string(page), renewPath)
-	renew.fields.Set("duration", "3h")
-	if code, loc, resp, err := portalPost(session, host, renewPath, renew.fields); err != nil || code != http.StatusSeeOther || loc != "/namespaces#"+mine+"/"+name {
-		t.Fatalf("POST renew: %d Location %q (%v); body %.500s", code, loc, err, resp)
+	// The form carries the resourceVersion the page showed; a status write
+	// of the controller in between makes it stale (409), and the page is
+	// read again, as a user would.
+	poll(t, time.Minute, "renewal through the page accepted", func(context.Context) (bool, string) {
+		code, _, cur, err := portalDo(session, http.MethodGet, host, "/namespaces", nil)
+		if err != nil || code != http.StatusOK {
+			return false, fmt.Sprintf("GET /namespaces: %d (%v)", code, err)
+		}
+		renew := pageForm(t, string(cur), renewPath)
+		if renew.fields.Get("resourceVersion") == "" {
+			t.Fatal("the renew form carries no resourceVersion")
+		}
+		renew.fields.Set("duration", "3h")
+		code, loc, resp, err := portalPost(session, host, renewPath, renew.fields)
+		if err == nil && code == http.StatusConflict {
+			return false, "409, the page was stale"
+		}
+		if err != nil || code != http.StatusSeeOther || loc != "/namespaces#"+mine+"/"+name {
+			t.Fatalf("POST renew: %d Location %q (%v); body %.500s", code, loc, err, resp)
+		}
+		return true, ""
+	})
+	// A renewal with the version of the first page, now stale, is refused.
+	stale := pageForm(t, string(page), renewPath)
+	stale.fields.Set("duration", "4h")
+	if code, _, _, err := portalPost(session, host, renewPath, stale.fields); err != nil || code != http.StatusConflict {
+		t.Errorf("POST renew with a stale resourceVersion: %d (%v), want 409", code, err)
 	}
 	want := reserved.CreationTimestamp.Add(3 * time.Hour)
 	waitForAssignment(t, ga, time.Minute, "expiresAt moved to creation + 3h", func(g *v1alpha1.GPUAssignment) bool {

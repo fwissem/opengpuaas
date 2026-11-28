@@ -37,6 +37,7 @@ type pageData struct {
 	NS        *namespacesPage
 	Assign    *assignPage
 	Message   *messagePage
+	Confirm   *confirmPage
 }
 
 // parsePages parses the page templates, each with the base layout. The
@@ -45,7 +46,7 @@ type pageData struct {
 // are shown as text.
 func parsePages(files fs.FS) (map[string]*template.Template, error) {
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"inventory", "namespaces", "assign", "message"} {
+	for _, name := range []string{"inventory", "namespaces", "assign", "message", "confirm"} {
 		t, err := template.ParseFS(files, "base.html", name+".html")
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %w", name, err)

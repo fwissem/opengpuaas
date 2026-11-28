@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -29,7 +31,35 @@ const (
 	fieldSize      = "size"
 	fieldDuration  = "duration"
 	fieldName      = "name"
+	// fieldUID and fieldResourceVersion carry the version of the assignment
+	// the page showed: a release or a renewal applies to that version only.
+	fieldUID             = "uid"
+	fieldResourceVersion = "resourceVersion"
+	// fieldConfirm confirms the release of an assignment pods use.
+	fieldConfirm = "confirm"
+	confirmYes   = "yes"
 )
+
+// The exact rights the writes check, fresh, beside create pods in the
+// namespace: the portal makes no write the user could not make.
+const (
+	resourceAssignments = "gpuassignments"
+	verbCreate          = "create"
+	verbPatch           = "patch"
+	verbDelete          = "delete"
+	verbList            = "list"
+)
+
+var (
+	// uidPattern is the form of an object UID (a UUID as the API server
+	// generates them).
+	uidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	// resourceVersionPattern is the form of a resourceVersion: digits.
+	resourceVersionPattern = regexp.MustCompile(`^[0-9]{1,20}$`)
+)
+
+// changedMessage answers a write on a version the user did not see.
+const changedMessage = "The assignment changed since you looked at it (it was modified, or released and requested again under the same name). Nothing was done; look at it again."
 
 // generatedNameChars are the characters of a generated name's suffix.
 const generatedNameChars = "abcdefghijklmnopqrstuvwxyz0123456789"
@@ -263,24 +293,29 @@ func (s *Server) allowWrite(w http.ResponseWriter, r *http.Request, id auth.Iden
 }
 
 // checkNamespace is the fresh check of every write: ns is a namespace name,
-// opted in, and the user may create pods there. It writes the refusal and
-// returns false otherwise. A namespace that is not opted in, or does not
-// exist, is refused like one the user may not use, so that its existence is
-// not confirmed. requireOptIn is false for a release, which stays possible
+// opted in, the user may create pods there (the design's "may request a GPU
+// here") and may do verb on the GPUAssignment name (empty: any) there, the
+// exact right the write uses. It writes the refusal and returns false
+// otherwise. A namespace that is not opted in, or does not exist, is
+// refused like one the user may not use, so that its existence is not
+// confirmed. requireOptIn is false for a release, which stays possible
 // after an opt-out.
-func (s *Server) checkNamespace(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker, ns string, requireOptIn bool) bool {
+func (s *Server) checkNamespace(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker, ns, verb, name string, requireOptIn bool) bool {
 	if len(validation.IsDNS1123Label(ns)) > 0 {
 		plain(w, http.StatusForbidden, "forbidden")
 		return false
 	}
 	ok, err := fresh.CanCreatePodsFresh(r.Context(), id, ns)
+	if err == nil && ok {
+		ok, err = fresh.CanFresh(r.Context(), id, verb, auth.APIGroup, resourceAssignments, ns, name)
+	}
 	if err != nil {
 		s.log.Error("access review failed", "user", id.User, "namespace", ns, "error", err)
 		plain(w, http.StatusServiceUnavailable, "service unavailable")
 		return false
 	}
 	if !ok {
-		s.log.Info("write refused: the user may not create pods in the namespace", "path", r.URL.Path, "user", id.User, "namespace", ns)
+		s.log.Info("write refused: the user lacks create pods or "+verb+" gpuassignments in the namespace", "path", r.URL.Path, "user", id.User, "namespace", ns)
 		plain(w, http.StatusForbidden, "forbidden")
 		return false
 	}
@@ -343,7 +378,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		duration:  strings.TrimSpace(r.PostFormValue(fieldDuration)),
 		name:      strings.TrimSpace(r.PostFormValue(fieldName)),
 	}
-	if !s.checkNamespace(w, r, id, fresh, in.namespace, true) {
+	if !s.checkNamespace(w, r, id, fresh, in.namespace, verbCreate, "", true) {
 		return
 	}
 	ctx := r.Context()
@@ -456,21 +491,26 @@ func generatedName() (string, error) {
 	return "gpu-" + string(b), nil
 }
 
-// assignmentTarget reads the assignment a release or renew names, after
-// the fresh checks. It writes the response and returns nil when it cannot
-// go on.
-func (s *Server) assignmentTarget(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker, requireOptIn bool) *v1alpha1.GPUAssignment {
+// assignmentTarget reads the assignment a release (verb delete) or a
+// renewal (verb patch) names, after the fresh checks of the exact right on
+// that object. It writes the response and returns nil when it cannot go on.
+func (s *Server) assignmentTarget(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker, verb string, requireOptIn bool) *v1alpha1.GPUAssignment {
 	if !s.allowWrite(w, r, id) {
 		return nil
 	}
 	ns, name := r.PathValue("namespace"), r.PathValue("name")
-	if !s.checkNamespace(w, r, id, fresh, ns, requireOptIn) {
-		return nil
-	}
 	if len(validation.IsDNS1123Subdomain(name)) > 0 {
 		plain(w, http.StatusNotFound, "not found")
 		return nil
 	}
+	if !s.checkNamespace(w, r, id, fresh, ns, verb, name, requireOptIn) {
+		return nil
+	}
+	return s.getAssignment(w, r, ns, name)
+}
+
+// getAssignment reads ns/name, or writes 404 or 503.
+func (s *Server) getAssignment(w http.ResponseWriter, r *http.Request, ns, name string) *v1alpha1.GPUAssignment {
 	var ga v1alpha1.GPUAssignment
 	if err := s.kube.Get(r.Context(), client.ObjectKey{Namespace: ns, Name: name}, &ga); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -492,23 +532,88 @@ func (s *Server) writeRefused(w http.ResponseWriter, id auth.Identity, code int,
 	s.renderStatus(w, code, "message", data)
 }
 
+// confirmPage is the data of the page that confirms the release of an
+// assignment pods use.
+type confirmPage struct {
+	Namespace, Name, UID string
+	Consumers            []string
+	Device               string
+}
+
+// renderConfirm shows the confirmation of a release: a form with the same
+// hidden fields and confirm=yes.
+func (s *Server) renderConfirm(w http.ResponseWriter, r *http.Request, id auth.Identity, admin bool, ga *v1alpha1.GPUAssignment) {
+	tok, err := s.csrf.Token(w, r, id)
+	if err != nil {
+		s.log.Error("issuing a CSRF token failed", "error", err)
+		plain(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	data := pageData{User: id.User, Admin: admin, Active: "namespaces", CSRF: tok, Confirm: &confirmPage{
+		Namespace: ga.Namespace, Name: ga.Name, UID: string(ga.UID), Consumers: ga.Status.Consumers, Device: ga.Status.Device,
+	}}
+	s.render(w, "confirm", data)
+}
+
+// handleReleaseConfirm is GET on the release route: the confirmation page of
+// the release of an assignment pods use, for the version (uid) the page
+// showed. It writes nothing; the POST it leads to checks everything again.
+func (s *Server) handleReleaseConfirm(w http.ResponseWriter, r *http.Request) {
+	id, _ := auth.FromContext(r.Context())
+	ns, name := r.PathValue("namespace"), r.PathValue("name")
+	list, ok := s.userNamespaces(w, r, id)
+	if !ok {
+		return
+	}
+	if !slices.ContainsFunc(list, func(n Namespace) bool { return n.Name == ns && n.Writable }) || len(validation.IsDNS1123Subdomain(name)) > 0 {
+		plain(w, http.StatusNotFound, "not found")
+		return
+	}
+	ga := s.getAssignment(w, r, ns, name)
+	if ga == nil {
+		return
+	}
+	if uid := r.URL.Query().Get(fieldUID); uid != string(ga.UID) {
+		s.writeRefused(w, id, http.StatusConflict, "Changed since you looked", changedMessage, ga)
+		return
+	}
+	s.renderConfirm(w, r, id, s.basePage(r, id, "").Admin, ga)
+}
+
 func (s *Server) handleRelease(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker) {
-	ga := s.assignmentTarget(w, r, id, fresh, false)
+	ga := s.assignmentTarget(w, r, id, fresh, verbDelete, false)
 	if ga == nil {
 		return
 	}
 	back := routeNamespacesPage + "#" + ga.Namespace + "/" + ga.Name
+	uid := r.PostFormValue(fieldUID)
+	if !uidPattern.MatchString(uid) {
+		s.writeRefused(w, id, http.StatusUnprocessableEntity, "Release refused", "The form does not say which assignment to release; open My namespaces again.", ga)
+		return
+	}
+	// The assignment the page showed, not one requested again under its
+	// name since.
+	if types.UID(uid) != ga.UID {
+		s.writeRefused(w, id, http.StatusConflict, "Changed since you looked", changedMessage, ga)
+		return
+	}
 	if !ga.DeletionTimestamp.IsZero() {
 		http.Redirect(w, r, back, http.StatusSeeOther)
 		return
 	}
-	// The UID precondition: release the assignment the user saw, not one
-	// made again under its name.
-	err := s.kube.Delete(r.Context(), ga, client.Preconditions{UID: &ga.UID})
+	// Pods use it: the release stops their GPU, so it is confirmed first.
+	if len(ga.Status.Consumers) > 0 && r.PostFormValue(fieldConfirm) != confirmYes {
+		s.renderConfirm(w, r, id, false, ga)
+		return
+	}
+	// The UID of the form is the precondition: the API refuses the delete
+	// if the object under that name is another one by then.
+	formUID := types.UID(uid)
+	err := s.kube.Delete(r.Context(), ga, client.Preconditions{UID: &formUID})
 	switch {
 	case err == nil || apierrors.IsNotFound(err):
 	case apierrors.IsConflict(err):
-		s.writeRefused(w, id, http.StatusConflict, "Release refused", "The assignment changed in the meantime; look at it again.", ga)
+		s.writeRefused(w, id, http.StatusConflict, "Changed since you looked", changedMessage, ga)
 		return
 	default:
 		if code, msg, ok := apiRefusal(err); ok {
@@ -525,8 +630,17 @@ func (s *Server) handleRelease(w http.ResponseWriter, r *http.Request, id auth.I
 }
 
 func (s *Server) handleRenew(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker) {
-	ga := s.assignmentTarget(w, r, id, fresh, true)
+	ga := s.assignmentTarget(w, r, id, fresh, verbPatch, true)
 	if ga == nil {
+		return
+	}
+	rv := r.PostFormValue(fieldResourceVersion)
+	if !resourceVersionPattern.MatchString(rv) {
+		s.writeRefused(w, id, http.StatusUnprocessableEntity, "Renewal refused", "The form does not say which version of the assignment to renew; open My namespaces again.", ga)
+		return
+	}
+	if rv != ga.ResourceVersion {
+		s.writeRefused(w, id, http.StatusConflict, "Changed since you looked", changedMessage, ga)
 		return
 	}
 	switch {
@@ -549,11 +663,17 @@ func (s *Server) handleRenew(w http.ResponseWriter, r *http.Request, id auth.Ide
 		return
 	}
 	before := ga.DeepCopy()
+	// The version of the form: with the optimistic lock, the API refuses
+	// (409) a renewal of a version the user did not see.
+	before.ResourceVersion = rv
+	ga.ResourceVersion = rv
 	ga.Spec.Duration = metav1.Duration{Duration: d}
-	// The optimistic lock: a renewal of a version the user did not see is
-	// refused (409) rather than applied over it.
 	err = s.kube.Patch(r.Context(), ga, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 	if err != nil {
+		if apierrors.IsConflict(err) {
+			s.writeRefused(w, id, http.StatusConflict, "Changed since you looked", changedMessage, before)
+			return
+		}
 		if code, msg, ok := apiRefusal(err); ok {
 			s.log.Info("renewal refused by the API", "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "status", code)
 			s.writeRefused(w, id, code, "Renewal refused", msg, before)

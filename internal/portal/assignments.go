@@ -85,6 +85,13 @@ type AssignmentView struct {
 	Expired   bool       `json:"expired"`
 	Deleting  bool       `json:"deleting"`
 	ClaimName string     `json:"claimName,omitempty"`
+	// Notice is the NamespaceEnabled condition's message while the
+	// namespace is opted out (it says when a renewal is pending).
+	Notice string `json:"notice,omitempty"`
+	// UID and ResourceVersion are the version shown: Release and Renew
+	// apply to it only.
+	UID             string `json:"uid"`
+	ResourceVersion string `json:"resourceVersion"`
 
 	// For the page only.
 	Anchor       string `json:"-"`
@@ -102,10 +109,13 @@ type NamespaceView struct {
 	Writable bool   `json:"writable"`
 	// Problem is set when the namespace's assignments or quota could not be
 	// read.
-	Problem     string           `json:"problem,omitempty"`
-	Quotas      []QuotaView      `json:"quotas"`
-	Assignments []AssignmentView `json:"assignments"`
-	MaxDuration string           `json:"maxDuration"`
+	Problem string `json:"problem,omitempty"`
+	// AssignmentsHidden tells that the user may not list the namespace's
+	// GPUAssignments: only the quota is shown.
+	AssignmentsHidden bool             `json:"assignmentsHidden"`
+	Quotas            []QuotaView      `json:"quotas"`
+	Assignments       []AssignmentView `json:"assignments"`
+	MaxDuration       string           `json:"maxDuration"`
 }
 
 // quotaResourceName is the name under which a ResourceQuota counts the
@@ -254,6 +264,12 @@ func (s *Server) assignmentView(a *v1alpha1.GPUAssignment, writable bool, maxD t
 		Deleting:  !a.DeletionTimestamp.IsZero(),
 		ClaimName: st.ClaimName,
 		Anchor:    a.Namespace + "/" + a.Name,
+		UID:       string(a.UID),
+
+		ResourceVersion: a.ResourceVersion,
+	}
+	if c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionNamespaceEnabled); c != nil && c.Status == "False" {
+		v.Notice = truncateMessage(c.Message)
 	}
 	v.CreatedText = v.CreatedAt.Format("2006-01-02 15:04 UTC")
 	cond := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionReserved)
@@ -311,10 +327,10 @@ spec:
 `
 }
 
-// namespaceView reads the assignments and the quota of one of the user's
-// namespaces. The portal lists a namespace's objects only for a namespace
-// the user may see (UserNamespaces checked it).
-func (s *Server) namespaceView(ctx context.Context, n Namespace, params map[string]string) NamespaceView {
+// namespaceView reads the quota of one of the user's namespaces (one
+// UserNamespaces lists, so the user may at least list pods there) and,
+// when canList (the user may list GPUAssignments there), its assignments.
+func (s *Server) namespaceView(ctx context.Context, n Namespace, canList bool, params map[string]string) NamespaceView {
 	maxD := s.maxDuration(ctx, n.Name, params)
 	v := NamespaceView{Name: n.Name, Writable: n.Writable, Quotas: []QuotaView{}, Assignments: []AssignmentView{}, MaxDuration: formatDuration(maxD)}
 	q, err := s.quotas(ctx, n.Name)
@@ -323,6 +339,10 @@ func (s *Server) namespaceView(ctx context.Context, n Namespace, params map[stri
 		v.Problem = "The GPU quota of this namespace cannot be read now."
 	} else {
 		v.Quotas = q
+	}
+	if !canList {
+		v.AssignmentsHidden = true
+		return v
 	}
 	var list v1alpha1.GPUAssignmentList
 	if err := s.kube.List(ctx, &list, client.InNamespace(n.Name)); err != nil {
@@ -369,7 +389,7 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 	params := s.policyParams(r.Context())
 	page := &namespacesPage{Namespaces: []NamespaceView{}}
 	for _, n := range list {
-		page.Namespaces = append(page.Namespaces, s.namespaceView(r.Context(), n, params))
+		page.Namespaces = append(page.Namespaces, s.namespaceView(r.Context(), n, s.canListAssignments(r, id, n.Name), params))
 		page.AnyWritable = page.AnyWritable || n.Writable
 	}
 	data := s.basePage(r, id, "namespaces")
@@ -403,8 +423,19 @@ func (s *Server) handleAssignmentsAPI(w http.ResponseWriter, r *http.Request) {
 		plain(w, http.StatusNotFound, "not found")
 		return
 	}
-	v := s.namespaceView(r.Context(), list[i], s.policyParams(r.Context()))
+	v := s.namespaceView(r.Context(), list[i], s.canListAssignments(r, id, ns), s.policyParams(r.Context()))
 	writeJSON(w, assignmentsResponse(v))
+}
+
+// canListAssignments reports whether the user may list the GPUAssignments
+// of ns (cached access review: a read page). A failed review counts as no.
+func (s *Server) canListAssignments(r *http.Request, id auth.Identity, ns string) bool {
+	ok, err := s.checker.Can(r.Context(), id, verbList, auth.APIGroup, resourceAssignments, ns, "")
+	if err != nil {
+		s.log.Warn("access review failed; the assignments are not shown", "user", id.User, "namespace", ns, "error", err)
+		return false
+	}
+	return ok
 }
 
 // basePage is the page data every page shares.
