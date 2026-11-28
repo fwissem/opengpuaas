@@ -58,6 +58,8 @@ spec:
             # header is never an identity.
             - --token-header=X-Forwarded-Access-Token
             - --user-header=X-Forwarded-User
+            # Only tokens minted for the proxy's OAuth client are accepted.
+            - --oauth-client=dra-gpu-portal
           ports:
             - name: https
               containerPort: 8443

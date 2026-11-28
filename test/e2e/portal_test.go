@@ -41,7 +41,7 @@ import (
 // logged and never put on a command line; it is sent only over HTTPS to the
 // OAuth server named by the API server's OAuth metadata.
 //
-// The oauth-proxy sidecar accepts only its own login session (it has no
+// The oauth-proxy accepts only its own login session (it has no
 // --openshift-delegate-urls, so it ignores bearer tokens), so each test logs
 // in through the OAuth server's login form as a browser does.
 //
@@ -275,15 +275,33 @@ func deleteAccessToken(t *testing.T, name, what string) {
 	}
 }
 
-// challengeToken obtains a full-scope token for user with the OAuth
-// server's challenge flow, as oc login does but without a command line:
-// Basic auth to the authorization endpoint for the challenging client, the
-// token in the fragment of the redirect. The token is deleted when the test
-// ends. Neither the password nor the token is logged.
+// deleteExistingAccessToken deletes a token object that must exist.
+func deleteExistingAccessToken(t *testing.T, name, what string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	tok := &unstructured.Unstructured{}
+	tok.SetGroupVersionKind(schema.GroupVersionKind{Group: "oauth.openshift.io", Version: "v1", Kind: "OAuthAccessToken"})
+	if err := k8sClient.Get(ctx, client.ObjectKey{Name: name}, tok); err != nil {
+		t.Errorf("find %s: %v", what, err)
+		return
+	}
+	if err := k8sClient.Delete(ctx, tok); err != nil {
+		t.Errorf("delete %s: %v", what, err)
+	}
+}
+
+// challengeToken obtains a token for user, scoped like the portal's
+// (user:info user:check-access) but issued to the challenging client, with
+// the OAuth server's challenge flow, as oc login does but without a command
+// line: Basic auth to the authorization endpoint, the token in the fragment
+// of the redirect. The token is deleted when the test ends, which fails if
+// its object cannot be found (the name computation would then be wrong).
+// Neither the password nor the token is logged.
 func challengeToken(t *testing.T, tr *http.Transport, oauth oauthServer, user, password string) string {
 	t.Helper()
 	u := *oauth.authorize
-	u.RawQuery = url.Values{"client_id": {challengingClient}, "response_type": {"token"}}.Encode()
+	u.RawQuery = url.Values{"client_id": {challengingClient}, "response_type": {"token"}, "scope": {"user:info user:check-access"}}.Encode()
 	if !oauth.onIssuer(&u) {
 		t.Fatalf("authorization endpoint %s is not on the issuer", u.Host)
 	}
@@ -307,7 +325,7 @@ func challengeToken(t *testing.T, tr *http.Transport, oauth oauthServer, user, p
 	if err != nil || token == "" {
 		t.Fatalf("token for %s: the redirect carries no access_token", user)
 	}
-	t.Cleanup(func() { deleteAccessToken(t, tokenObjectName(token), "the test token of "+user) })
+	t.Cleanup(func() { deleteExistingAccessToken(t, tokenObjectName(token), "the test token of "+user) })
 	return token
 }
 
@@ -654,12 +672,12 @@ func TestPortalUserThroughRoute(t *testing.T) {
 		}
 	})
 
-	t.Run("cross-origin POST", func(t *testing.T) {
-		// No write route exists yet: a POST is refused as a method, never
-		// served, whatever its origin.
+	t.Run("POST on a read route", func(t *testing.T) {
+		// No write route exists yet: a POST to a read route is refused as a
+		// method, never served (the Origin header is sent as a browser would).
 		code, _, _, err := portalDo(session, http.MethodPost, host, "/api/v1/me", http.Header{"Origin": {"https://evil.example.com"}})
 		if err != nil || code != http.StatusMethodNotAllowed {
-			t.Errorf("cross-origin POST /api/v1/me: %d (%v), want 405", code, err)
+			t.Errorf("POST /api/v1/me: %d (%v), want 405", code, err)
 		}
 	})
 }

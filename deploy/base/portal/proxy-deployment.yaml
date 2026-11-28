@@ -15,18 +15,21 @@
 #  - dra-gpu-portal-portal-session, key session_secret: a random 32-byte
 #    value (24 random bytes in base64, 32 characters, which oauth-proxy takes
 #    as an AES key). The proxy encrypts its session cookie with it; replacing
-#    it logs every user out. For example:
-#      oc -n dra-gpu-portal create secret generic dra-gpu-portal-portal-session \
-#        --from-literal=session_secret="$(head -c 24 /dev/urandom | base64)"
+#    it logs every user out.
 #  - dra-gpu-portal-portal-oauth-client, key client_secret: a random value
 #    that the install step also writes into the OAuthClient dra-gpu-portal
-#    (field secret), together with its redirectURIs. For example:
-#      secret="$(head -c 32 /dev/urandom | base64 | tr -d '/+=')"
-#      oc -n dra-gpu-portal create secret generic dra-gpu-portal-portal-oauth-client \
-#        --from-literal=client_secret="$secret"
-#      host="$(oc -n dra-gpu-portal get route dra-gpu-portal -o jsonpath='{.spec.host}')"
-#      oc patch oauthclient dra-gpu-portal --type=merge \
-#        -p "{\"secret\":\"$secret\",\"redirectURIs\":[\"https://$host/oauth/callback\"]}"
+#    (field secret), together with its redirectURIs.
+# For example, in bash (no secret appears on a command line: the values go
+# through pipes and a private file, and printf is a shell builtin):
+#   head -c 24 /dev/urandom | base64 | tr -d '\n' | oc -n dra-gpu-portal \
+#     create secret generic dra-gpu-portal-portal-session --from-file=session_secret=/dev/stdin
+#   secret="$(head -c 32 /dev/urandom | base64 | tr -d '/+=\n')"
+#   printf '%s' "$secret" | oc -n dra-gpu-portal \
+#     create secret generic dra-gpu-portal-portal-oauth-client --from-file=client_secret=/dev/stdin
+#   host="$(oc -n dra-gpu-portal get route dra-gpu-portal -o jsonpath='{.spec.host}')"
+#   patch="$(umask 077; mktemp)"
+#   printf '{"secret":"%s","redirectURIs":["https://%s/oauth/callback"]}' "$secret" "$host" > "$patch"
+#   oc patch oauthclient dra-gpu-portal --type=merge --patch-file="$patch"; rm -f "$patch"
 # The Secret dra-gpu-portal-proxy-tls is created by the service CA from the
 # annotation on the Service dra-gpu-portal. The ConfigMap
 # openshift-service-ca.crt, which verifies the portal's certificate, is the

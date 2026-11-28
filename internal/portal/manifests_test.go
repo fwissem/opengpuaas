@@ -191,6 +191,12 @@ func volume(dep *appsv1.Deployment, name string) corev1.Volume {
 func TestPortalDeployment(t *testing.T) {
 	dep := portalDeployment(t)
 	portal := onlyContainer(t, &dep, portalContainer, portalSA)
+	if !slices.Equal(portal.Command, []string{"/usr/local/bin/portal"}) {
+		t.Errorf("portal command %v, want exactly [/usr/local/bin/portal]", portal.Command)
+	}
+	if len(portal.Env) > 0 || len(portal.EnvFrom) > 0 {
+		t.Error("the portal container sets environment variables; its configuration is its args")
+	}
 	if dep.Spec.Template.Spec.AutomountServiceAccountToken != nil && !*dep.Spec.Template.Spec.AutomountServiceAccountToken {
 		t.Error("the portal needs its ServiceAccount token")
 	}
@@ -204,6 +210,7 @@ func TestPortalDeployment(t *testing.T) {
 		"metrics-bind-address":      "127.0.0.1:8082",
 		"token-header":              "X-Forwarded-Access-Token",
 		"user-header":               "X-Forwarded-User",
+		"oauth-client":              oauthClientName,
 	} {
 		if v, set := pf[k]; !set || v != want {
 			t.Errorf("portal --%s=%q (set %v), want %q", k, v, set, want)
@@ -236,6 +243,8 @@ func TestPortalDeployment(t *testing.T) {
 			cfg.TokenHeader = v
 		case "user-header":
 			cfg.UserHeader = v
+		case "oauth-client":
+			cfg.OAuthClient = v
 		default:
 			t.Errorf("portal flag --%s is not checked here; add it to the test", k)
 		}
@@ -279,7 +288,13 @@ func TestProxyDeployment(t *testing.T) {
 	dep := proxyDeployment(t)
 	proxy := onlyContainer(t, &dep, proxyContainer, proxySA)
 	xf := parseArgs(t, proxyContainer, proxy.Args)
-	for k, want := range map[string]string{
+	if len(proxy.Command) > 0 {
+		t.Errorf("proxy command %v, want the image's entrypoint", proxy.Command)
+	}
+	if len(proxy.Env) > 0 || len(proxy.EnvFrom) > 0 {
+		t.Error("the proxy container sets environment variables; its configuration is its args")
+	}
+	wantValues := map[string]string{
 		"provider":           "openshift",
 		"https-address":      ":8443",
 		"http-address":       "",
@@ -294,16 +309,28 @@ func TestProxyDeployment(t *testing.T) {
 		"email-domain":       "*",
 		"cookie-name":        "__Host-dra-gpu-portal",
 		"cookie-samesite":    "lax",
-	} {
+	}
+	wantBools := map[string]bool{
+		"pass-access-token":    true,
+		"pass-user-headers":    true,
+		"pass-basic-auth":      false,
+		"skip-provider-button": true,
+	}
+	// Allowlist: every flag the proxy gets is asserted here (cookie-expire
+	// is free to tune).
+	for k := range xf {
+		_, isValue := wantValues[k]
+		_, isBool := wantBools[k]
+		if !isValue && !isBool && k != "cookie-expire" {
+			t.Errorf("oauth-proxy flag --%s is not on the allowlist of this test", k)
+		}
+	}
+	for k, want := range wantValues {
 		if v, set := xf[k]; !set || v != want {
 			t.Errorf("oauth-proxy --%s=%q (set %v), want %q", k, v, set, want)
 		}
 	}
-	for name, want := range map[string]bool{
-		"pass-access-token": true,
-		"pass-user-headers": true,
-		"pass-basic-auth":   false,
-	} {
+	for name, want := range wantBools {
 		if v, set := boolFlag(t, xf, name); !set || v != want {
 			t.Errorf("oauth-proxy --%s=%v (set %v), want %v explicitly", name, v, set, want)
 		}
@@ -390,6 +417,21 @@ func TestProxyDeployment(t *testing.T) {
 	}
 }
 
+// reachesProxy reports whether a binding subject covers the proxy's
+// ServiceAccount: the account itself, its user name, or a group it belongs
+// to.
+func reachesProxy(s rbacv1.Subject) bool {
+	switch s.Kind {
+	case rbacv1.ServiceAccountKind:
+		return s.Name == proxySA && (s.Namespace == "" || s.Namespace == "dra-gpu-portal")
+	case rbacv1.UserKind:
+		return s.Name == "system:serviceaccount:dra-gpu-portal:"+proxySA
+	case rbacv1.GroupKind:
+		return slices.Contains([]string{"system:serviceaccounts:dra-gpu-portal", "system:serviceaccounts", "system:authenticated"}, s.Name)
+	}
+	return false
+}
+
 // TestProxyHoldsNoRole checks that no role binding under deploy/ names the
 // proxy's ServiceAccount, and that the portal's ClusterRole is bound to the
 // portal's ServiceAccount only.
@@ -417,10 +459,10 @@ func TestProxyHoldsNoRole(t *testing.T) {
 				continue
 			}
 			for _, s := range b.Subjects {
-				if s.Kind == rbacv1.ServiceAccountKind && s.Name == proxySA {
-					t.Errorf("%s %s (%s) binds %s to the proxy's ServiceAccount, which must hold no role", head.Kind, b.Name, path, b.RoleRef.Name)
+				if reachesProxy(s) {
+					t.Errorf("%s %s (%s) binds %s to %s %s, which covers the proxy's ServiceAccount; it must hold no role", head.Kind, b.Name, path, b.RoleRef.Name, s.Kind, s.Name)
 				}
-				if b.RoleRef.Name == portalSA && (s.Kind != rbacv1.ServiceAccountKind || s.Name != portalSA) {
+				if b.RoleRef.Name == portalSA && (s.Kind != rbacv1.ServiceAccountKind || s.Name != portalSA || s.Namespace != "dra-gpu-portal") {
 					t.Errorf("%s %s binds the portal's ClusterRole to %s %s", head.Kind, b.Name, s.Kind, s.Name)
 				}
 			}
@@ -507,8 +549,9 @@ func TestPortalOAuthClient(t *testing.T) {
 			Name      string `json:"name"`
 			Namespace string `json:"namespace"`
 		} `json:"metadata"`
-		GrantMethod       string `json:"grantMethod"`
-		ScopeRestrictions []struct {
+		GrantMethod              string `json:"grantMethod"`
+		AccessTokenMaxAgeSeconds *int32 `json:"accessTokenMaxAgeSeconds"`
+		ScopeRestrictions        []struct {
 			Literals []string `json:"literals"`
 		} `json:"scopeRestrictions"`
 	}
@@ -520,6 +563,9 @@ func TestPortalOAuthClient(t *testing.T) {
 	}
 	if client.GrantMethod != "auto" {
 		t.Errorf("grantMethod %q, want auto", client.GrantMethod)
+	}
+	if client.AccessTokenMaxAgeSeconds == nil || *client.AccessTokenMaxAgeSeconds != 28800 {
+		t.Errorf("accessTokenMaxAgeSeconds %v, want 28800 (8 hours)", client.AccessTokenMaxAgeSeconds)
 	}
 	if len(client.ScopeRestrictions) != 1 || !slices.Equal(client.ScopeRestrictions[0].Literals, []string{"user:info", "user:check-access"}) {
 		t.Errorf("scopeRestrictions %+v, want exactly the literals user:info and user:check-access", client.ScopeRestrictions)
@@ -533,6 +579,12 @@ func TestPortalOAuthClient(t *testing.T) {
 	proxy := container(t, &dep, proxyContainer)
 	if xf := parseArgs(t, proxyContainer, proxy.Args); xf["client-id"] != client.Metadata.Name {
 		t.Errorf("the proxy's --client-id=%q, want %s", xf["client-id"], client.Metadata.Name)
+	}
+	// The portal accepts only this client's tokens.
+	pdep := portalDeployment(t)
+	portal := container(t, &pdep, portalContainer)
+	if pf := parseArgs(t, portalContainer, portal.Args); pf["oauth-client"] != client.Metadata.Name {
+		t.Errorf("the portal's --oauth-client=%q, want %s", pf["oauth-client"], client.Metadata.Name)
 	}
 }
 
@@ -662,8 +714,9 @@ func TestNetworkPolicies(t *testing.T) {
 			t.Fatalf("%s has %d ingress rules, want 1", name, len(np.Spec.Ingress))
 		}
 		r := np.Spec.Ingress[0]
-		if len(r.Ports) != 1 || r.Ports[0].Port == nil || r.Ports[0].Port.IntValue() != 8443 {
-			t.Errorf("%s ports %+v, want only 8443", name, r.Ports)
+		if len(r.Ports) != 1 || r.Ports[0].Port == nil || r.Ports[0].Port.IntValue() != 8443 ||
+			r.Ports[0].EndPort != nil || r.Ports[0].Protocol == nil || *r.Ports[0].Protocol != corev1.ProtocolTCP {
+			t.Errorf("%s ports %+v, want only TCP 8443, no port range", name, r.Ports)
 		}
 		if len(r.From) != 1 || r.From[0].IPBlock != nil {
 			t.Fatalf("%s peers %+v, want exactly one selector peer", name, r.From)
@@ -773,6 +826,7 @@ func TestPortalRole(t *testing.T) {
 		"authentication.k8s.io/tokenreviews":        {"create"},
 		"authorization.k8s.io/subjectaccessreviews": {"create"},
 		"gaas.dra-gpu-portal.io/gpuassignments":     {"get", "list", "watch", "create", "update", "patch", "delete"},
+		"oauth.openshift.io/oauthaccesstokens":      {"get"},
 	}
 	banned := []string{"pods", "secrets", "configmaps", "resourceclaims", "resourceclaimtemplates"}
 	got := map[string][]string{}

@@ -95,9 +95,10 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // sameOrigin reports whether a state-changing request may come from where
 // it says it comes from. Without an Origin header (not a browser, or an old
 // one) the CSRF token alone decides. With one, its host must be the host
-// the user addressed: the first X-Forwarded-Host value the router and the
-// proxy pass on, else Host. "null" and unparsable origins are refused. A
-// default port is ignored on both sides.
+// the user addressed, the request's Host (the oauth-proxy passes the
+// route host on; X-Forwarded-Host is not consulted, since a client may set
+// it). "null" and unparsable origins are refused. A default port is ignored
+// on both sides.
 func sameOrigin(r *http.Request) bool {
 	origin := r.Header.Get("Origin")
 	if origin == "" {
@@ -107,11 +108,7 @@ func sameOrigin(r *http.Request) bool {
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.Path != "" || u.User != nil {
 		return false
 	}
-	want := r.Host
-	if fwd := r.Header.Get("X-Forwarded-Host"); fwd != "" {
-		want, _, _ = strings.Cut(fwd, ",")
-	}
-	want = strings.TrimSpace(want)
+	want := strings.TrimSpace(r.Host)
 	if want == "" {
 		return false
 	}

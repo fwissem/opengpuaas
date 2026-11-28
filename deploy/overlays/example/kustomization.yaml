@@ -10,7 +10,7 @@ images:
     newName: registry.example.com/dra-gpu-portal
     # Placeholder digest. Replace with the digest of the built image.
     digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
-  # The portal's login sidecar: the Red Hat oauth-proxy image, or its copy in
+  # The portal's login proxy: the Red Hat oauth-proxy image, or its copy in
   # the site's mirror. A tag such as v4.21 (newTag: v4.21 instead of digest)
   # follows updates; pin the digest the installing machine resolves, e.g.
   #   oc image info registry.redhat.io/openshift4/ose-oauth-proxy-rhel9:v4.21
@@ -22,14 +22,17 @@ images:
 # repository, public or private). Create them once, in the application's
 # namespace, and give the OAuth client dra-gpu-portal the same client secret
 # and the Route's callback (after the first apply, once the Route has a host):
-#   oc -n dra-gpu-portal create secret generic dra-gpu-portal-portal-session \
-#     --from-literal=session_secret="$(head -c 24 /dev/urandom | base64)"
-#   secret="$(head -c 32 /dev/urandom | base64 | tr -d '/+=')"
-#   oc -n dra-gpu-portal create secret generic dra-gpu-portal-portal-oauth-client \
-#     --from-literal=client_secret="$secret"
+# (bash; no secret appears on a command line: the values go through pipes
+# and a private file, and printf is a shell builtin)
+#   head -c 24 /dev/urandom | base64 | tr -d '\n' | oc -n dra-gpu-portal \
+#     create secret generic dra-gpu-portal-portal-session --from-file=session_secret=/dev/stdin
+#   secret="$(head -c 32 /dev/urandom | base64 | tr -d '/+=\n')"
+#   printf '%s' "$secret" | oc -n dra-gpu-portal \
+#     create secret generic dra-gpu-portal-portal-oauth-client --from-file=client_secret=/dev/stdin
 #   host="$(oc -n dra-gpu-portal get route dra-gpu-portal -o jsonpath='{.spec.host}')"
-#   oc patch oauthclient dra-gpu-portal --type=merge \
-#     -p "{\"secret\":\"$secret\",\"redirectURIs\":[\"https://$host/oauth/callback\"]}"
+#   patch="$(umask 077; mktemp)"
+#   printf '{"secret":"%s","redirectURIs":["https://%s/oauth/callback"]}' "$secret" "$host" > "$patch"
+#   oc patch oauthclient dra-gpu-portal --type=merge --patch-file="$patch"; rm -f "$patch"
 # Example: give the portal's Route a fixed host instead of the generated one.
 # patches:
 #   - target:

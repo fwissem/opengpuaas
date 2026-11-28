@@ -16,6 +16,9 @@ metadata:
   labels:
     app.kubernetes.io/component: portal
 grantMethod: auto
+# Tokens of this client live 8 hours at most, like the proxy's session
+# (--cookie-expire=8h).
+accessTokenMaxAgeSeconds: 28800
 scopeRestrictions:
   - literals:
       - user:info

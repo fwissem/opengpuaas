@@ -66,7 +66,7 @@ func main() {
 func parseFlags(fs *flag.FlagSet, args []string) (portal.Config, error) {
 	cfg := portal.DefaultConfig()
 	fs.StringVar(&cfg.Listen, "listen", cfg.Listen, "Address of the user listener, which only the oauth-proxy should reach. Must be a loopback IP address unless --allow-non-loopback is set and --tls-cert-file and --tls-key-file are given.")
-	fs.BoolVar(&cfg.AllowNonLoopback, "allow-non-loopback", false, "Allow a --listen address that is not loopback (requires --tls-cert-file and --tls-key-file). Users' tokens then travel beyond the pod: TLS to the portal and a NetworkPolicy that admits only the proxy keep them private; the token itself is verified with a TokenReview, so no header is trusted.")
+	fs.BoolVar(&cfg.AllowNonLoopback, "allow-non-loopback", false, "Allow a --listen address that is not loopback (requires --tls-cert-file and --tls-key-file). Users' tokens then travel beyond the pod: TLS to the portal and a NetworkPolicy that admits only the proxy keep them private, and the binding to --oauth-client makes a token replayed from another application useless. The token is verified with a TokenReview, so no header is trusted.")
 	fs.StringVar(&cfg.TLSCertFile, "tls-cert-file", "", "PEM certificate of the user listener, which then serves TLS 1.2 or later; reloaded when the file changes. Requires --tls-key-file.")
 	fs.StringVar(&cfg.TLSKeyFile, "tls-key-file", "", "PEM private key of --tls-cert-file.")
 	fs.StringVar(&cfg.ProbeAddr, "health-probe-bind-address", cfg.ProbeAddr, "Address of the health probe listener (/healthz, /readyz only).")
@@ -75,6 +75,7 @@ func parseFlags(fs *flag.FlagSet, args []string) (portal.Config, error) {
 	fs.StringVar(&cfg.TokenHeader, "token-header", cfg.TokenHeader, "Header in which the proxy passes the user's access token (oauth-proxy --pass-access-token); a TokenReview turns it into the identity.")
 	scopes := fs.String("required-token-scopes", auth.DefaultRequiredScopes, "Comma-separated scopes a scoped OpenShift token must carry, exactly (in any order); a token with other scopes is refused, an unscoped token is accepted.")
 	fs.BoolVar(&cfg.AcceptBearer, "accept-bearer", false, "Also accept the token as \"Authorization: Bearer\" when the token header is absent.")
+	fs.StringVar(&cfg.OAuthClient, "oauth-client", cfg.OAuthClient, "OAuth client whose tokens alone are accepted: the token's OAuthAccessToken object must name this client and the reviewed user (needs get on oauthaccesstokens). Empty disables the check, allowed only with --accept-bearer (tests).")
 	fs.StringVar(&cfg.UserHeader, "user-header", cfg.UserHeader, "Header in which the proxy passes the user name. When present it must match the token's user; it is never the source of the identity. Empty: not compared.")
 	fs.DurationVar(&cfg.IdentityCacheTTL, "identity-cache-ttl", cfg.IdentityCacheTTL, "How long a token's identity is reused (at most 5m).")
 	fs.StringVar(&cfg.AdminClusterRole, "admin-cluster-role", cfg.AdminClusterRole, "ClusterRole that grants portal administration (verb "+auth.AdminVerb+" on "+auth.AdminResource+" in group "+auth.APIGroup+").")
@@ -120,6 +121,8 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 		AcceptBearer:   cfg.AcceptBearer,
 		RequiredScopes: cfg.RequiredScopes,
 		CacheTTL:       cfg.IdentityCacheTTL,
+		OAuthClient:    cfg.OAuthClient,
+		Tokens:         reader,
 		Timeout:        cfg.RequestTimeout,
 	})
 	checker := auth.NewChecker(authz.SubjectAccessReviews(), cfg.SARCacheTTL, cfg.RequestTimeout, nil)
@@ -166,7 +169,7 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 	logger.Info("starting portal", "version", version.String(),
 		"listen", cfg.Listen, "tls", cfg.TLSCertFile != "", "allowNonLoopback", cfg.AllowNonLoopback, "healthProbeBindAddress", cfg.ProbeAddr,
 		"metricsBindAddress", cfg.MetricsAddr, "optInLabel", cfg.OptInLabel, "userHeader", cfg.UserHeader,
-		"tokenHeader", cfg.TokenHeader, "requiredTokenScopes", cfg.RequiredScopes, "acceptBearer", cfg.AcceptBearer, "identityCacheTTL", cfg.IdentityCacheTTL.String(), "adminClusterRole", cfg.AdminClusterRole, "sarCacheTTL", cfg.SARCacheTTL.String(),
+		"tokenHeader", cfg.TokenHeader, "requiredTokenScopes", cfg.RequiredScopes, "acceptBearer", cfg.AcceptBearer, "oauthClient", cfg.OAuthClient, "identityCacheTTL", cfg.IdentityCacheTTL.String(), "adminClusterRole", cfg.AdminClusterRole, "sarCacheTTL", cfg.SARCacheTTL.String(),
 		"namespaceConcurrency", cfg.NamespaceConcurrency, "requestTimeout", cfg.RequestTimeout.String())
 
 	errCh := make(chan error, len(servers))

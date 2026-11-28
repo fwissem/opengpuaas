@@ -35,6 +35,12 @@ rules:
   - apiGroups: ["authorization.k8s.io"]
     resources: ["subjectaccessreviews"]
     verbs: ["create"]
+  # Bind a token to the portal's own OAuth client: read the token's
+  # OAuthAccessToken object, by the name derived from the token, to check its
+  # client and user. The object holds no secret; get only, no list or watch.
+  - apiGroups: ["oauth.openshift.io"]
+    resources: ["oauthaccesstokens"]
+    verbs: ["get"]
   # Request, renew and release GPUs for users, after the checks above.
   - apiGroups: ["gaas.dra-gpu-portal.io"]
     resources: ["gpuassignments"]
