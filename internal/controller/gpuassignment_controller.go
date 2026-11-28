@@ -1256,6 +1256,9 @@ func (r *GPUAssignmentReconciler) allocate(ctx context.Context, ga *v1alpha1.GPU
 		r.conflict(ga, fmt.Sprintf("pod %s exists and is not controlled by this assignment", pod.Name))
 		return 0, nil
 	}
+	if r.obs != nil {
+		r.obs.pod = &podObservation{uid: pod.UID, created: pod.CreationTimestamp.Time, terminating: !pod.DeletionTimestamp.IsZero()}
+	}
 
 	msg, recheck := unschedulable(&pod, now, r.cfg.UnschedulableAfter)
 	if msg == "" {

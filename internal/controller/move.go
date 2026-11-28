@@ -192,6 +192,10 @@ type moveState struct {
 	pending  map[types.UID]moveRequest
 	// logged are the invalid values already logged, by key.
 	logged map[string]string
+	// failed are the moves reported failed, by assignment, until it is
+	// reserved again: a reservation on another device then corrects the
+	// verdict (correctFailedMove).
+	failed map[types.UID]failedMove
 	// notify asks for an evaluation (the publisher's Notify); wake tells
 	// the publisher's timer that the interval changed.
 	notify func()
@@ -212,6 +216,7 @@ func newMoveState(on bool, interval time.Duration) *moveState {
 		events:   make(chan event.GenericEvent, 64),
 		lastPick: map[string]time.Time{},
 		pending:  map[types.UID]moveRequest{},
+		failed:   map[types.UID]failedMove{},
 		logged:   map[string]string{},
 		wake:     make(chan struct{}, 1),
 	}
@@ -306,6 +311,38 @@ func (m *moveState) prune(live map[types.UID]bool) {
 			delete(m.pending, uid)
 		}
 	}
+	for uid := range m.failed {
+		if !live[uid] {
+			delete(m.failed, uid)
+		}
+	}
+}
+
+// failedMove is a move reported failed: where the reservation was.
+type failedMove struct {
+	fromCard, fromDevice string
+}
+
+func (m *moveState) recordFailed(uid types.UID, f failedMove) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.failed[uid] = f
+}
+
+// takeFailed returns and forgets the failed move of the assignment.
+func (m *moveState) takeFailed(uid types.UID) (failedMove, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	f, ok := m.failed[uid]
+	delete(m.failed, uid)
+	return f, ok
+}
+
+func (m *moveState) hasFailed(uid types.UID) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.failed[uid]
+	return ok
 }
 
 // setHooks installs the suite's hooks (nil removes one).
@@ -339,6 +376,10 @@ type movingEntry struct {
 	oldClaim         types.UID
 	fromCard, toCard string
 	fromDevice       string
+	// oldPod is the UID of the allocation pod that existed, or still
+	// lingered, when the move started: a verdict about it says nothing of
+	// the new claim.
+	oldPod types.UID
 	// released is set once the old claim's reservation may be gone: the
 	// guarded release succeeded, or failed with an unknown outcome. From
 	// then on the old claim seen in the cache proves nothing (continueMove).
@@ -941,7 +982,12 @@ func (r *GPUAssignmentReconciler) startMove(ctx context.Context, ga *v1alpha1.GP
 		return abandon(fmt.Sprintf("the assignment changed: %v", err))
 	}
 	key := client.ObjectKeyFromObject(&fresh)
-	q.moving[key] = movingEntry{uid: fresh.UID, at: now, oldClaim: claim.UID, fromCard: cand.FromCard, toCard: cand.ToCard, fromDevice: cand.FromDevice}
+	entry := movingEntry{uid: fresh.UID, at: now, oldClaim: claim.UID, fromCard: cand.FromCard, toCard: cand.ToCard, fromDevice: cand.FromDevice}
+	var oldPod corev1.Pod
+	if err := r.apiReader.Get(ctx, client.ObjectKey{Namespace: fresh.Namespace, Name: AllocationPodName(fresh.Name)}, &oldPod); err == nil {
+		entry.oldPod = oldPod.UID
+	}
+	q.moving[key] = entry
 	r.events.committed = true
 	r.recorder.Event(&fresh, corev1.EventTypeNormal, eventReservationMoving, msg)
 	mlog.Info("reservation move started", "claim", claim.Name, "reason", cand.Reason)
@@ -1171,6 +1217,35 @@ func (r *GPUAssignmentReconciler) continueMove(ctx context.Context, ga *v1alpha1
 // moveObservation is what one reconcile saw of the claim it reserved.
 type moveObservation struct {
 	claimUID types.UID
+	// pod is the allocation pod allocate looked at, if any.
+	pod *podObservation
+}
+
+// podObservation is what the outcome of a move needs of an allocation pod.
+type podObservation struct {
+	uid         types.UID
+	created     time.Time
+	terminating bool
+}
+
+// moveFailureStable reports whether the normal path's verdict (the Reserved
+// reason of a Pending assignment) is a failure of the move, rather than a
+// moment of it. Unschedulable is stable only when it is about an allocation
+// pod of the new claim: created since the move started (to the second, as
+// creation times are), not the pod that existed when the move started, and
+// not terminating; unschedulable() has already applied the unschedulable
+// window. A refused pod, no capacity and the quota may follow from the old
+// claim not being gone yet everywhere: they are stable once moveQuotaGrace
+// has passed since the start. Any other reason (the namespace, its pool
+// access, a name conflict) is stable at once.
+func moveFailureStable(reason string, pod *podObservation, oldPod types.UID, start, now time.Time) bool {
+	switch reason {
+	case v1alpha1.ReasonUnschedulable:
+		return pod != nil && !pod.terminating && pod.uid != oldPod && !pod.created.Before(start.Truncate(time.Second))
+	case v1alpha1.ReasonPodRejected, v1alpha1.ReasonNoCapacity, v1alpha1.ReasonQuotaExceeded:
+		return now.Sub(start) >= moveQuotaGrace
+	}
+	return true
 }
 
 // transientMoveReasons are the Reserved reasons of the normal path while a
@@ -1186,7 +1261,11 @@ var transientMoveReasons = []string{v1alpha1.ReasonWaitingForAllocation, v1alpha
 //
 // It returns when to look again (zero: no need).
 func (r *GPUAssignmentReconciler) applyMove(ctx context.Context, orig, ga *v1alpha1.GPUAssignment, obs *moveObservation) time.Duration {
-	if !isMoving(orig) || !isMoving(ga) {
+	if !isMoving(orig) {
+		r.correctFailedMove(ctx, ga)
+		return 0
+	}
+	if !isMoving(ga) {
 		return 0
 	}
 	pool := ga.Spec.Pool
@@ -1198,16 +1277,20 @@ func (r *GPUAssignmentReconciler) applyMove(ctx context.Context, orig, ga *v1alp
 		fromCard, fromDevice = e.fromCard, e.fromDevice
 	}
 	sameClaim := known && obs != nil && obs.claimUID == e.oldClaim
+	start := movingSince(orig)
+	var oldPod types.UID
+	if known {
+		start, oldPod = e.at, e.oldPod
+	}
+	var pod *podObservation
+	if obs != nil {
+		pod = obs.pod
+	}
 	transient := func() bool {
 		if cond == nil || ga.Status.Phase != v1alpha1.PhasePending {
 			return false
 		}
-		if slices.Contains(transientMoveReasons, cond.Reason) {
-			return true
-		}
-		// The quota's usage drops once the quota controller sees the old
-		// claim go; until then the new one may be refused.
-		return cond.Reason == v1alpha1.ReasonQuotaExceeded && time.Since(movingSince(orig)) < moveQuotaGrace
+		return slices.Contains(transientMoveReasons, cond.Reason) || !moveFailureStable(cond.Reason, pod, oldPod, start, time.Now())
 	}
 	switch {
 	case cond != nil && cond.Status == metav1.ConditionTrue && known && e.released && sameClaim:
@@ -1237,7 +1320,9 @@ func (r *GPUAssignmentReconciler) applyMove(ctx context.Context, orig, ga *v1alp
 		}
 		r.forgetMoving(ga)
 	case transient():
+		// Undecided: the move goes on, and is looked at again.
 		r.keepMoving(orig, ga)
+		return shortRequeue
 	default:
 		why := "the assignment is " + string(ga.Status.Phase)
 		if cond != nil {
@@ -1249,8 +1334,33 @@ func (r *GPUAssignmentReconciler) applyMove(ctx context.Context, orig, ga *v1alp
 		r.count(func() { countMove(pool, moveFailed) })
 		log.Info("reservation move failed", "from", fromCard, "fromDevice", fromDevice, "reason", why)
 		r.forgetMoving(ga)
+		r.moves.recordFailed(ga.UID, failedMove{fromCard: fromCard, fromDevice: fromDevice})
 	}
 	return 0
+}
+
+// correctFailedMove corrects a move reported failed once the assignment is
+// reserved again on another device than the one it was moved off: the
+// Moving condition becomes ReservationMoved and the move is counted as
+// moved. The failed count is not reduced; the correction is logged.
+func (r *GPUAssignmentReconciler) correctFailedMove(ctx context.Context, ga *v1alpha1.GPUAssignment) {
+	if !r.moves.hasFailed(ga.UID) || !meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionReserved) {
+		return
+	}
+	f, _ := r.moves.takeFailed(ga.UID)
+	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionMoving)
+	if c == nil || c.Reason != v1alpha1.ReasonMoveFailed || ga.Status.Device == f.fromDevice {
+		return
+	}
+	pool := ga.Spec.Pool
+	msg := fmt.Sprintf("moved from card %s to card %s (device %s to %s); the move had first been reported failed",
+		cardOrUnknown(f.fromCard), cardOrUnknown(ga.Status.Card), f.fromDevice, ga.Status.Device)
+	setCondition(ga, v1alpha1.ConditionMoving, metav1.ConditionFalse, v1alpha1.ReasonReservationMoved, msg)
+	r.recorder.Event(ga, corev1.EventTypeNormal, eventReservationMoved, msg)
+	r.count(func() { countMove(pool, moveMoved) })
+	logf.FromContext(ctx).Info("reservation move reported failed has succeeded; the failed count is not reduced",
+		"assignment", ga.Name, "namespace", ga.Namespace, "pool", pool,
+		"from", f.fromCard, "fromDevice", f.fromDevice, "to", ga.Status.Card, "toDevice", ga.Status.Device)
 }
 
 // keepMoving restores what a moving assignment shows while its claim is

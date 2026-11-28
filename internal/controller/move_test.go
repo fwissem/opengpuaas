@@ -570,3 +570,40 @@ func TestMoveMetricRegistered(t *testing.T) {
 		}
 	}
 }
+
+// TestMoveFailureStable: a verdict about the allocation pod that existed
+// when the move started, or about a terminating pod, is not a failure of the
+// move; one about a pod of the new claim is. Capacity, quota and refused
+// pods get the grace; other reasons are stable at once.
+func TestMoveFailureStable(t *testing.T) {
+	start := moveNow
+	fresh := &podObservation{uid: "new", created: start.Add(time.Second)}
+	sameSecond := &podObservation{uid: "new", created: start.Truncate(time.Second)}
+	older := &podObservation{uid: "old-but-unknown", created: start.Add(-time.Minute)}
+	terminating := &podObservation{uid: "new", created: start.Add(time.Second), terminating: true}
+	theOldPod := &podObservation{uid: "old", created: start.Add(time.Second)}
+	for _, tc := range []struct {
+		name   string
+		reason string
+		pod    *podObservation
+		now    time.Time
+		want   bool
+	}{
+		{"pod of the new claim", v1alpha1.ReasonUnschedulable, fresh, start.Add(time.Second), true},
+		{"created in the second the move started", v1alpha1.ReasonUnschedulable, sameSecond, start, true},
+		{"pod older than the move", v1alpha1.ReasonUnschedulable, older, start.Add(time.Second), false},
+		{"terminating pod", v1alpha1.ReasonUnschedulable, terminating, start.Add(time.Second), false},
+		{"the pod that existed at the start", v1alpha1.ReasonUnschedulable, theOldPod, start.Add(time.Second), false},
+		{"no pod seen", v1alpha1.ReasonUnschedulable, nil, start.Add(time.Hour), false},
+		{"no capacity within the grace", v1alpha1.ReasonNoCapacity, nil, start.Add(time.Second), false},
+		{"no capacity after the grace", v1alpha1.ReasonNoCapacity, nil, start.Add(moveQuotaGrace), true},
+		{"quota within the grace", v1alpha1.ReasonQuotaExceeded, nil, start.Add(time.Second), false},
+		{"pod refused within the grace", v1alpha1.ReasonPodRejected, nil, start.Add(time.Second), false},
+		{"pod refused after the grace", v1alpha1.ReasonPodRejected, nil, start.Add(moveQuotaGrace), true},
+		{"no pool access", v1alpha1.ReasonNoPoolAccess, nil, start, true},
+	} {
+		if got := moveFailureStable(tc.reason, tc.pod, "old", start, tc.now); got != tc.want {
+			t.Errorf("%s: stable = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
