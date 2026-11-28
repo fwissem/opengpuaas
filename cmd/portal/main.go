@@ -16,6 +16,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/prometheus/client_golang/prometheus"
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	authenticationv1client "k8s.io/client-go/kubernetes/typed/authentication/v1"
 	authorizationv1client "k8s.io/client-go/kubernetes/typed/authorization/v1"
@@ -24,7 +25,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/certwatcher"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
 	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/dra-gpu-portal/internal/controller"
 	"github.com/fwissem/dra-gpu-portal/internal/portal"
 	"github.com/fwissem/dra-gpu-portal/internal/version"
 )
@@ -82,8 +85,16 @@ func parseFlags(fs *flag.FlagSet, args []string) (portal.Config, error) {
 	fs.DurationVar(&cfg.SARCacheTTL, "sar-cache-ttl", cfg.SARCacheTTL, "How long an access review's answer and a user's namespace list are reused (at most 5m).")
 	fs.IntVar(&cfg.NamespaceConcurrency, "namespace-concurrency", cfg.NamespaceConcurrency, "Access reviews run at once when listing a user's namespaces.")
 	fs.DurationVar(&cfg.RequestTimeout, "request-timeout", cfg.RequestTimeout, "Time limit of the API calls made for one request.")
+	pools := fs.String("pools", "", "Comma-separated DeviceClass names of the GPU pools to show, the same as the controller's --pools. Required.")
+	fs.StringVar(&cfg.ProductAttribute, "product-attribute", cfg.ProductAttribute, "Device attribute holding the product name, as the controller's --product-attribute.")
+	fs.StringVar(&cfg.CardAttribute, "card-attribute", cfg.CardAttribute, "Device attribute identifying the parent card, as the controller's --card-attribute.")
+	policyParams := fs.String("policy-params", controller.DefaultPolicyParams, "Namespace/name of the policy parameter ConfigMap, read (never written) for the cards reserved for whole-card use (fullCardOnly.<pool> keys). Empty: not read. If the portal may not read it, the page says so.")
 	err := fs.Parse(args)
 	cfg.RequiredScopes = auth.ParseScopes(*scopes)
+	cfg.Pools = controller.ParsePools(*pools)
+	if err == nil {
+		cfg.PolicyParams, err = controller.ParsePolicyParams(*policyParams)
+	}
 	return cfg, err
 }
 
@@ -96,8 +107,10 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 		return fmt.Errorf("kubernetes config: %w", err)
 	}
 	scheme := runtime.NewScheme()
-	if err := corev1.AddToScheme(scheme); err != nil {
-		return fmt.Errorf("scheme: %w", err)
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, resourcev1.AddToScheme, v1alpha1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			return fmt.Errorf("scheme: %w", err)
+		}
 	}
 	reader, err := client.New(restCfg, client.Options{Scheme: scheme})
 	if err != nil {
@@ -131,7 +144,10 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("csrf key: %w", err)
 	}
-	srv := portal.NewServer(cfg, authenticator, checker, namespaces, csrf, logger)
+	srv, err := portal.NewServer(cfg, authenticator, checker, namespaces, csrf, portal.NewInventory(reader, cfg, logger, nil), logger)
+	if err != nil {
+		return fmt.Errorf("pages: %w", err)
+	}
 
 	var certs *certwatcher.CertWatcher
 	if cfg.TLSCertFile != "" {
@@ -170,7 +186,8 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 		"listen", cfg.Listen, "tls", cfg.TLSCertFile != "", "allowNonLoopback", cfg.AllowNonLoopback, "healthProbeBindAddress", cfg.ProbeAddr,
 		"metricsBindAddress", cfg.MetricsAddr, "optInLabel", cfg.OptInLabel, "userHeader", cfg.UserHeader,
 		"tokenHeader", cfg.TokenHeader, "requiredTokenScopes", cfg.RequiredScopes, "acceptBearer", cfg.AcceptBearer, "oauthClient", cfg.OAuthClient, "identityCacheTTL", cfg.IdentityCacheTTL.String(), "adminClusterRole", cfg.AdminClusterRole, "sarCacheTTL", cfg.SARCacheTTL.String(),
-		"namespaceConcurrency", cfg.NamespaceConcurrency, "requestTimeout", cfg.RequestTimeout.String())
+		"namespaceConcurrency", cfg.NamespaceConcurrency, "requestTimeout", cfg.RequestTimeout.String(),
+		"pools", cfg.Pools, "productAttribute", cfg.ProductAttribute, "cardAttribute", cfg.CardAttribute, "policyParams", cfg.PolicyParams.String())
 
 	errCh := make(chan error, len(servers))
 	for i, s := range servers {

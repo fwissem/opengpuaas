@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"html/template"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -15,6 +17,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/dra-gpu-portal/internal/portal/ui"
 )
 
 // Timeouts and limits of every listener.
@@ -35,6 +38,8 @@ const (
 	routeReadyz     = "/readyz"
 	routeMetrics    = "/metrics"
 	routeOther      = "other"
+	// routeStaticLabel is the route label of every static file.
+	routeStaticLabel = "/static/*"
 )
 
 var httpRequestsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -61,6 +66,9 @@ type Server struct {
 	checker    *auth.Checker
 	namespaces *Namespaces
 	csrf       *auth.CSRF
+	inventory  *Inventory
+	pages      map[string]*template.Template
+	static     fs.FS
 	log        *slog.Logger
 	api        map[string]http.HandlerFunc
 	// writes maps "METHOD /path" to a handler made by mutating.
@@ -68,16 +76,24 @@ type Server struct {
 }
 
 // NewServer returns a server for cfg, which must be valid.
-func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, namespaces *Namespaces, csrf *auth.CSRF, log *slog.Logger) *Server {
-	s := &Server{cfg: cfg, authn: authn, checker: checker, namespaces: namespaces, csrf: csrf, log: log}
+// A template that does not parse is an error the caller must treat as fatal.
+func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, namespaces *Namespaces, csrf *auth.CSRF, inv *Inventory, log *slog.Logger) (*Server, error) {
+	pages, err := parsePages(ui.Templates())
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{cfg: cfg, authn: authn, checker: checker, namespaces: namespaces, csrf: csrf, inventory: inv, pages: pages, static: ui.Static(), log: log}
 	s.api = map[string]http.HandlerFunc{
-		routeMe:         s.handleMe,
-		routeNamespaces: s.handleNamespaces,
+		routeMe:           s.handleMe,
+		routeNamespaces:   s.handleNamespaces,
+		routeAPIInventory: s.handleInventoryAPI,
+		routeInventory:    s.handleInventoryPage,
+		routeRoot:         s.handleRoot,
 	}
 	// No state-changing route yet; the forms of P3 add theirs here, each
 	// through s.mutating.
 	s.writes = map[string]http.Handler{}
-	return s
+	return s, nil
 }
 
 // NewHTTPServer returns an http.Server for addr with the portal's timeouts
@@ -94,9 +110,10 @@ func NewHTTPServer(addr string, h http.Handler) *http.Server {
 	}
 }
 
-// Handler returns the handler of the user listener. Everything under /api/
-// needs an identity; an unknown path is 404; a method other than GET or HEAD
-// is 405 (state-changing routes, and their CSRF check, come with the forms).
+// Handler returns the handler of the user listener. Every route needs an
+// identity except the static files under /static/ (they hold nothing of the
+// cluster, and the assets of a page must load whatever the state of the
+// login); an unknown path is 404; a method other than GET or HEAD is 405 (state-changing routes, and their CSRF check, come with the forms).
 func (s *Server) Handler() http.Handler {
 	return securityHeaders(s.logRequests(http.HandlerFunc(s.route)))
 }
@@ -121,7 +138,13 @@ func MetricsHandler(g prometheus.Gatherer) http.Handler {
 }
 
 func (s *Server) route(w http.ResponseWriter, r *http.Request) {
-	if !strings.HasPrefix(r.URL.Path, "/api/") {
+	if strings.HasPrefix(r.URL.Path, routeStatic) {
+		s.handleStatic(w, r)
+		return
+	}
+	// A path that is neither an API path nor a route is 404 before any
+	// identity is asked for.
+	if !strings.HasPrefix(r.URL.Path, "/api/") && s.allowed(r.URL.Path) == "" {
 		plain(w, http.StatusNotFound, "not found")
 		return
 	}
@@ -175,6 +198,9 @@ func (s *Server) allowed(path string) string {
 
 // routeName is the route label of path: the path of a route, or routeOther.
 func (s *Server) routeName(path string) string {
+	if strings.HasPrefix(path, routeStatic) {
+		return routeStaticLabel
+	}
 	if s.allowed(path) != "" {
 		return path
 	}

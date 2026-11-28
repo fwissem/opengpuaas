@@ -1,0 +1,400 @@
+package portal
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/dra-gpu-portal/internal/controller"
+)
+
+const (
+	driverA = "gpu-a.example.com"
+	driverB = "gpu-b.example.com"
+	// modelB is hostile on purpose: it must be shown as text.
+	modelB = "<script>alert(1)</script>"
+)
+
+// testConfig is a valid configuration with the two fixture pools.
+func testConfig() Config {
+	c := DefaultConfig()
+	c.Pools = []string{"pool-a", "pool-b"}
+	return c
+}
+
+// invReader is a client.Reader over a fixed set of objects.
+type invReader struct {
+	mu          sync.Mutex
+	slices      []resourcev1.ResourceSlice
+	assignments []v1alpha1.GPUAssignment
+	classes     map[string]*resourcev1.DeviceClass
+	params      *corev1.ConfigMap
+	paramsErr   error
+	listErr     error
+	lists       int
+}
+
+func (f *invReader) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch o := obj.(type) {
+	case *resourcev1.DeviceClass:
+		c, ok := f.classes[key.Name]
+		if !ok {
+			return apierrors.NewNotFound(schema.GroupResource{Group: "resource.k8s.io", Resource: "deviceclasses"}, key.Name)
+		}
+		*o = *c.DeepCopy()
+	case *corev1.ConfigMap:
+		if f.paramsErr != nil {
+			return f.paramsErr
+		}
+		if f.params == nil {
+			return apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, key.Name)
+		}
+		*o = *f.params.DeepCopy()
+	default:
+		return fmt.Errorf("unexpected get of %T", obj)
+	}
+	return nil
+}
+
+func (f *invReader) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lists++
+	if f.listErr != nil {
+		return f.listErr
+	}
+	switch l := list.(type) {
+	case *resourcev1.ResourceSliceList:
+		l.Items = f.slices
+	case *v1alpha1.GPUAssignmentList:
+		l.Items = f.assignments
+	case *corev1.NamespaceList:
+		return nil
+	default:
+		return fmt.Errorf("unexpected list of %T", list)
+	}
+	return nil
+}
+
+func (f *invReader) listCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lists
+}
+
+func qty(s string) resource.Quantity { return resource.MustParse(s) }
+
+func counters(memory string, compute int64) map[string]resourcev1.Counter {
+	return map[string]resourcev1.Counter{
+		"memory":  {Value: qty(memory)},
+		"compute": {Value: *resource.NewQuantity(compute, resource.DecimalSI)},
+	}
+}
+
+func dev(model, name, memory, card string, consumes ...resourcev1.DeviceCounterConsumption) resourcev1.Device {
+	return resourcev1.Device{
+		Name: name,
+		Attributes: map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{
+			"productName": {StringValue: ptr.To(model)},
+			"parentUUID":  {StringValue: ptr.To(card)},
+		},
+		Capacity:         map[resourcev1.QualifiedName]resourcev1.DeviceCapacity{"memory": {Value: qty(memory)}},
+		ConsumesCounters: consumes,
+	}
+}
+
+// partitionedCards returns the slices of n cards of the driver, each with
+// four partitions of 20Gi and a full 80Gi device, consuming counters.
+func partitionedCards(driver, node, model string, n int) []resourcev1.ResourceSlice {
+	var sets []resourcev1.CounterSet
+	var devs []resourcev1.Device
+	for i := range n {
+		set := fmt.Sprintf("card-%d-counters", i)
+		uuid := fmt.Sprintf("GPU-%d", i)
+		sets = append(sets, resourcev1.CounterSet{Name: set, Counters: counters("80Gi", 4)})
+		for j := range 4 {
+			devs = append(devs, dev(model, fmt.Sprintf("card-%d-part-%d", i, j), "20Gi", uuid,
+				resourcev1.DeviceCounterConsumption{CounterSet: set, Counters: counters("20Gi", 1)}))
+		}
+		devs = append(devs, dev(model, fmt.Sprintf("card-%d-full", i), "80Gi", uuid,
+			resourcev1.DeviceCounterConsumption{CounterSet: set, Counters: counters("80Gi", 4)}))
+	}
+	pool := resourcev1.ResourcePool{Name: node, Generation: 1, ResourceSliceCount: 2}
+	return []resourcev1.ResourceSlice{
+		{ObjectMeta: metav1.ObjectMeta{Name: node + "-counters"}, Spec: resourcev1.ResourceSliceSpec{Driver: driver, Pool: pool, NodeName: ptr.To(node), SharedCounters: sets}},
+		{ObjectMeta: metav1.ObjectMeta{Name: node + "-devices"}, Spec: resourcev1.ResourceSliceSpec{Driver: driver, Pool: pool, NodeName: ptr.To(node), Devices: devs}},
+	}
+}
+
+func class(name, driver string) *resourcev1.DeviceClass {
+	return &resourcev1.DeviceClass{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: resourcev1.DeviceClassSpec{Selectors: []resourcev1.DeviceSelector{
+			{CEL: &resourcev1.CELDeviceSelector{Expression: fmt.Sprintf("device.driver == %q", driver)}},
+		}},
+	}
+}
+
+func assignment(name, pool, device string, phase v1alpha1.GPUAssignmentPhase) v1alpha1.GPUAssignment {
+	return v1alpha1.GPUAssignment{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "team-a"},
+		Spec:       v1alpha1.GPUAssignmentSpec{Pool: pool, Memory: qty("20Gi")},
+		Status:     v1alpha1.GPUAssignmentStatus{Phase: phase, Device: device},
+	}
+}
+
+// newInvReader is a cluster with two pools. pool-a has two cards of four
+// 20Gi partitions and a full 80Gi device each, card GPU-0 with one
+// partition and card GPU-1 with two held by assignments (one of them
+// releasing, one failed and so not holding a device), and GPU-1 reserved for
+// whole-card use. pool-b has one card, with a hostile product name.
+func newInvReader() *invReader {
+	sl := partitionedCards(driverA, "node-a", "SIM-A-80GB", 2)
+	sl = append(sl, partitionedCards(driverB, "node-b", modelB, 1)...)
+	return &invReader{
+		slices:  sl,
+		classes: map[string]*resourcev1.DeviceClass{"pool-a": class("pool-a", driverA), "pool-b": class("pool-b", driverB)},
+		assignments: []v1alpha1.GPUAssignment{
+			assignment("one", "pool-a", "card-0-part-0", v1alpha1.PhaseReserved),
+			assignment("two", "pool-a", "card-1-part-0", v1alpha1.PhaseReserved),
+			assignment("three", "pool-a", "card-1-part-1", v1alpha1.PhaseReleasing),
+			assignment("failed", "pool-a", "card-0-part-3", v1alpha1.PhaseFailed),
+			assignment("pending", "pool-a", "", v1alpha1.PhasePending),
+			// The same device name in another pool must not count here.
+			assignment("other-pool", "pool-b", "card-0-part-2", v1alpha1.PhaseReserved),
+		},
+		params: &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "dra-gpu-portal", Name: "dra-gpu-portal-policy-params"},
+			Data:       map[string]string{controller.FullCardOnlyKeyPrefix + "pool-a": "GPU-1, GPU-9", "sizes.pool-a": "20Gi,80Gi"},
+		},
+	}
+}
+
+func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+func newInventory(t *testing.T, r *invReader) (*Inventory, *fakeClock) {
+	t.Helper()
+	cfg := testConfig()
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	clk := newFakeClock()
+	return NewInventory(r, cfg, quietLog(), clk.Now), clk
+}
+
+func poolNamed(t *testing.T, v *InventoryView, name string) PoolView {
+	t.Helper()
+	for _, p := range v.Pools {
+		if p.Name == name {
+			return p
+		}
+	}
+	t.Fatalf("no pool %s in the view", name)
+	return PoolView{}
+}
+
+func cardNamed(t *testing.T, p PoolView, attr string) CardView {
+	t.Helper()
+	for _, c := range p.Cards {
+		if c.Attribute == attr {
+			return c
+		}
+	}
+	t.Fatalf("no card %s in pool %s", attr, p.Name)
+	return CardView{}
+}
+
+func sizeOf(t *testing.T, sizes []SizeView, memory string) SizeView {
+	t.Helper()
+	for _, s := range sizes {
+		if s.Memory == memory {
+			return s
+		}
+	}
+	t.Fatalf("no size %s in %v", memory, sizes)
+	return SizeView{}
+}
+
+func TestInventoryView(t *testing.T) {
+	inv, _ := newInventory(t, newInvReader())
+	v, err := inv.View(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !v.MarkingKnown || len(v.Pools) != 2 || v.Pools[0].Name != "pool-a" || v.Pools[1].Name != "pool-b" {
+		t.Fatalf("view = %+v", v)
+	}
+
+	a := poolNamed(t, v, "pool-a")
+	if a.Model != "SIM-A-80GB" || a.CardCount != 2 || a.Problem != "" {
+		t.Fatalf("pool-a = %+v", a)
+	}
+	// GPU-1 is reserved: its two free partitions are held back, not free.
+	// Free partitions: card 0 has three (one used), card 1 none that count.
+	part := sizeOf(t, a.Sizes, "20Gi")
+	if part.Total != 8 || part.Free != 3 || part.Held != 2 {
+		t.Errorf("20Gi = %+v, want total 8, free 3, held 2", part)
+	}
+	full := sizeOf(t, a.Sizes, "80Gi")
+	// Card 0's full device is blocked by its used partition; GPU-1's is
+	// blocked too.
+	if full.Total != 2 || full.Free != 0 {
+		t.Errorf("80Gi = %+v, want total 2, free 0", full)
+	}
+
+	c0 := cardNamed(t, a, "GPU-0")
+	if c0.FullCardOnly || c0.TotalDevices != 5 || c0.UsedMemory != "20Gi" || c0.FreeMemory != "60Gi" || c0.TotalMemory != "80Gi" || c0.UsedPercent != 25 {
+		t.Errorf("GPU-0 = %+v", c0)
+	}
+	if c0.LargestFree != "20Gi" || !c0.Fragmented {
+		t.Errorf("GPU-0 largest free %q fragmented %v, want 20Gi and true", c0.LargestFree, c0.Fragmented)
+	}
+	c1 := cardNamed(t, a, "GPU-1")
+	// Two partitions held by assignments (reserved and releasing).
+	if !c1.FullCardOnly || c1.UsedMemory != "40Gi" || c1.UsedPercent != 50 {
+		t.Errorf("GPU-1 = %+v", c1)
+	}
+	if got := sizeOf(t, c1.Sizes, "20Gi"); got.Held != 2 || got.Free != 0 {
+		t.Errorf("GPU-1 20Gi = %+v, want held 2, free 0", got)
+	}
+	if a.FragmentedCards != 2 {
+		t.Errorf("fragmented cards = %d, want 2", a.FragmentedCards)
+	}
+
+	b := poolNamed(t, v, "pool-b")
+	if b.Model != modelB || b.CardCount != 1 {
+		t.Fatalf("pool-b = %+v", b)
+	}
+	// The assignment in pool-a with a device name of pool-b is not counted
+	// there, and pool-b's own assignment (other-pool) is.
+	cb := cardNamed(t, b, "GPU-0")
+	if cb.UsedMemory != "20Gi" {
+		t.Errorf("pool-b card = %+v", cb)
+	}
+}
+
+func TestInventoryNoAssignments(t *testing.T) {
+	r := newInvReader()
+	r.assignments = nil
+	r.params = nil // no ConfigMap: nothing reserved
+	inv, _ := newInventory(t, r)
+	v, err := inv.View(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !v.MarkingKnown {
+		t.Error("a missing ConfigMap is known: nothing is reserved")
+	}
+	c := cardNamed(t, poolNamed(t, v, "pool-a"), "GPU-1")
+	if c.FullCardOnly || c.UsedMemory != "0" || c.UsedPercent != 0 || c.Fragmented || c.LargestFree != "80Gi" {
+		t.Errorf("idle card = %+v", c)
+	}
+}
+
+func TestInventoryMarkingUnreadable(t *testing.T) {
+	r := newInvReader()
+	r.paramsErr = apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, "p", errors.New("no"))
+	inv, _ := newInventory(t, r)
+	v, err := inv.View(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.MarkingKnown {
+		t.Error("marking reported known although the ConfigMap is forbidden")
+	}
+	if c := cardNamed(t, poolNamed(t, v, "pool-a"), "GPU-1"); c.FullCardOnly {
+		t.Error("a card is marked although the marking is unreadable")
+	}
+}
+
+func TestInventoryMarkingOff(t *testing.T) {
+	r := newInvReader()
+	r.paramsErr = errors.New("must not be read")
+	cfg := testConfig()
+	cfg.PolicyParams.Name, cfg.PolicyParams.Namespace = "", ""
+	inv := NewInventory(r, cfg, quietLog(), newFakeClock().Now)
+	v, err := inv.View(context.Background(), false)
+	if err != nil || !v.MarkingKnown {
+		t.Fatalf("view %+v, err %v", v, err)
+	}
+}
+
+func TestInventoryMissingClass(t *testing.T) {
+	r := newInvReader()
+	delete(r.classes, "pool-b")
+	inv, _ := newInventory(t, r)
+	v, err := inv.View(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := poolNamed(t, v, "pool-b"); b.Problem == "" || len(b.Cards) != 0 {
+		t.Errorf("pool-b = %+v", b)
+	}
+	if a := poolNamed(t, v, "pool-a"); a.Problem != "" {
+		t.Errorf("pool-a = %+v", a)
+	}
+}
+
+func TestInventoryErrors(t *testing.T) {
+	r := newInvReader()
+	r.listErr = errors.New("api down")
+	inv, _ := newInventory(t, r)
+	if _, err := inv.View(context.Background(), false); err == nil || !strings.Contains(err.Error(), "api down") {
+		t.Fatalf("err = %v", err)
+	}
+	// An error is not cached.
+	r.listErr = nil
+	if _, err := inv.View(context.Background(), false); err != nil {
+		t.Fatalf("after recovery: %v", err)
+	}
+}
+
+func TestInventoryCache(t *testing.T) {
+	r := newInvReader()
+	inv, clk := newInventory(t, r)
+	ctx := context.Background()
+	first, err := inv.View(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := r.listCount()
+	clk.Advance(InventoryCacheTTL - time.Millisecond)
+	if v, _ := inv.View(ctx, false); v != first || r.listCount() != calls {
+		t.Fatal("the view was rebuilt inside the cache time")
+	}
+	clk.Advance(time.Millisecond)
+	second, err := inv.View(ctx, false)
+	if err != nil || second == first || r.listCount() == calls {
+		t.Fatalf("the view was not rebuilt after the cache time (err %v)", err)
+	}
+
+	// A refresh within the minimum is served from the cache.
+	calls = r.listCount()
+	clk.Advance(inventoryMinRefresh - time.Millisecond)
+	if v, _ := inv.View(ctx, true); v != second || r.listCount() != calls {
+		t.Fatal("refresh rebuilt the view inside the minimum")
+	}
+	// After it, refresh rebuilds although the cache time has not run out.
+	clk.Advance(time.Millisecond)
+	if v, _ := inv.View(ctx, true); v == second || r.listCount() == calls {
+		t.Fatal("refresh did not rebuild the view")
+	}
+}

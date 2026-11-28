@@ -1,0 +1,125 @@
+package portal
+
+import (
+	"bytes"
+	"fmt"
+	"html/template"
+	"io/fs"
+	"net/http"
+	"path"
+
+	"github.com/fwissem/dra-gpu-portal/internal/auth"
+)
+
+// Routes of the pages and of the static files.
+const (
+	routeRoot         = "/"
+	routeInventory    = "/inventory"
+	routeAPIInventory = "/api/v1/inventory"
+	routeStatic       = "/static/"
+)
+
+// staticMaxAge is how long browsers keep a static file.
+const staticMaxAge = "public, max-age=3600"
+
+// pageData is what every page template gets.
+type pageData struct {
+	User   string
+	Admin  bool
+	Active string
+	// CacheSeconds is the longest age of the inventory shown.
+	CacheSeconds int
+	Inv          *InventoryView
+}
+
+// parsePages parses the page templates, each with the base layout. The
+// templates are parsed once, at start; an error is fatal to the caller.
+// html/template escapes every value for its context, so device attributes
+// are shown as text.
+func parsePages(files fs.FS) (map[string]*template.Template, error) {
+	pages := map[string]*template.Template{}
+	for _, name := range []string{"inventory"} {
+		t, err := template.ParseFS(files, "base.html", name+".html")
+		if err != nil {
+			return nil, fmt.Errorf("parse template %s: %w", name, err)
+		}
+		pages[name] = t
+	}
+	return pages, nil
+}
+
+// render writes a page, after rendering it completely: a template error
+// gives a 500 and no partial page.
+func (s *Server) render(w http.ResponseWriter, name string, data pageData) {
+	var buf bytes.Buffer
+	if err := s.pages[name].ExecuteTemplate(&buf, "base.html", data); err != nil {
+		s.log.Error("rendering a page failed", "page", name, "error", err)
+		plain(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write(buf.Bytes())
+}
+
+// handleRoot sends the root to the inventory.
+func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, routeInventory, http.StatusSeeOther)
+}
+
+// inventoryView returns the view, or writes the error response.
+func (s *Server) inventoryView(w http.ResponseWriter, r *http.Request) (*InventoryView, bool) {
+	v, err := s.inventory.View(r.Context(), r.URL.Query().Get("refresh") != "")
+	if err != nil {
+		s.log.Error("inventory failed", "error", err)
+		if r.Context().Err() != nil {
+			plain(w, http.StatusServiceUnavailable, "service unavailable")
+			return nil, false
+		}
+		plain(w, http.StatusInternalServerError, "internal error")
+		return nil, false
+	}
+	return v, true
+}
+
+func (s *Server) handleInventoryPage(w http.ResponseWriter, r *http.Request) {
+	v, ok := s.inventoryView(w, r)
+	if !ok {
+		return
+	}
+	id, _ := auth.FromContext(r.Context())
+	admin, err := s.checker.IsAdmin(r.Context(), id)
+	if err != nil {
+		// Treated as not an administrator.
+		s.log.Warn("admin check failed", "user", id.User, "error", err)
+	}
+	s.render(w, "inventory", pageData{User: id.User, Admin: admin, Active: "inventory", CacheSeconds: int(InventoryCacheTTL.Seconds()), Inv: v})
+}
+
+func (s *Server) handleInventoryAPI(w http.ResponseWriter, r *http.Request) {
+	if v, ok := s.inventoryView(w, r); ok {
+		writeJSON(w, v)
+	}
+}
+
+// handleStatic serves the embedded static files. It needs no identity, so
+// that the assets of a page load before and after a login; they hold nothing
+// of the cluster. Only GET and HEAD, only regular files: no directory
+// listing.
+func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		plain(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	name := r.URL.Path[len(routeStatic):]
+	if name == "" || path.Clean(name) != name {
+		plain(w, http.StatusNotFound, "not found")
+		return
+	}
+	if info, err := fs.Stat(s.static, name); err != nil || !info.Mode().IsRegular() {
+		plain(w, http.StatusNotFound, "not found")
+		return
+	}
+	w.Header().Set("Cache-Control", staticMaxAge)
+	http.ServeFileFS(w, r, s.static, name)
+}

@@ -1,0 +1,228 @@
+package portal
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"github.com/fwissem/dra-gpu-portal/internal/portal/ui"
+)
+
+func TestInventoryPage(t *testing.T) {
+	s := newTestServer(t)
+	rec := s.do("GET", "/inventory", "alice")
+	if rec.Code != 200 {
+		t.Fatalf("code = %d, body %q, log %s", rec.Code, rec.Body.String(), s.logs.String())
+	}
+	checkSecurityHeaders(t, rec.Header())
+	body := rec.Body.String()
+	for _, want := range []string{
+		"<title>Inventory - GPU portal</title>",
+		`href="/static/portal.css"`,
+		"<h2>pool-a</h2>",
+		"<h2>pool-b</h2>",
+		"SIM-A-80GB",
+		"2 cards",
+		">GPU-0</th>",
+		">GPU-1</th>",
+		"Whole card only",
+		"Split free memory",
+		"20Gi of 80Gi",
+		"40Gi of 80Gi",
+		`value="50"`,
+		">alice</span>",
+		"My namespaces",
+		"Assign",
+		"Admin",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page lacks %q", want)
+		}
+	}
+	// A user without the admin marker gets no Admin badge.
+	if strings.Contains(body, "label-blue") {
+		t.Error("an ordinary user sees the Admin badge")
+	}
+	// No inline script or style, no external origin.
+	for _, bad := range []string{"<script", "<style", " style=", " onclick=", "http://", "https://", "javascript:"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("page contains %q", bad)
+		}
+	}
+}
+
+func TestInventoryPageAdminBadge(t *testing.T) {
+	s := newTestServer(t)
+	body := s.do("GET", "/inventory", "root").Body.String()
+	if !strings.Contains(body, `<span class="label label-blue">Admin</span>`) {
+		t.Error("an administrator does not see the Admin badge")
+	}
+}
+
+func TestInventoryPageEscapes(t *testing.T) {
+	s := newTestServer(t)
+	body := s.do("GET", "/inventory", "alice").Body.String()
+	if strings.Contains(body, "<script>alert(1)</script>") {
+		t.Fatal("a device attribute was rendered as markup")
+	}
+	if !strings.Contains(body, "&lt;script&gt;alert(1)&lt;/script&gt;") {
+		t.Error("the escaped attribute is not shown")
+	}
+}
+
+func TestInventoryPageMarkingUnknown(t *testing.T) {
+	s := newTestServer(t)
+	if strings.Contains(s.do("GET", "/inventory", "alice").Body.String(), "cannot be read") {
+		t.Error("warning shown although the marking is known")
+	}
+}
+
+func TestInventoryAPI(t *testing.T) {
+	s := newTestServer(t)
+	rec := s.do("GET", "/api/v1/inventory", "alice")
+	if rec.Code != 200 {
+		t.Fatalf("code = %d", rec.Code)
+	}
+	checkSecurityHeaders(t, rec.Header())
+	var v InventoryView
+	if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Pools) != 2 || !v.MarkingKnown {
+		t.Fatalf("view = %+v", v)
+	}
+	if c := cardNamed(t, poolNamed(t, &v, "pool-a"), "GPU-1"); !c.FullCardOnly {
+		t.Errorf("GPU-1 = %+v", c)
+	}
+	// The JSON carries the hostile name as data; encoding/json escapes the
+	// angle brackets, so it is also safe for a page that embeds it.
+	if strings.Contains(rec.Body.String(), "<script>") {
+		t.Error("the API response holds a raw <script>")
+	}
+}
+
+func TestInventoryFailure(t *testing.T) {
+	s := newTestServer(t)
+	s.srv.inventory.reader.(*invReader).listErr = errTest
+	for _, path := range []string{"/inventory", "/api/v1/inventory"} {
+		rec := s.do("GET", path, "alice")
+		if rec.Code != 500 || strings.Contains(rec.Body.String(), "api down") {
+			t.Errorf("%s: code %d body %q", path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestInventoryRefresh(t *testing.T) {
+	s := newTestServer(t)
+	r := s.srv.inventory.reader.(*invReader)
+	s.do("GET", "/inventory", "alice")
+	n := r.listCount()
+	s.do("GET", "/inventory", "alice")
+	if r.listCount() != n {
+		t.Error("the second request inside the cache time read the API")
+	}
+}
+
+func TestRootRedirect(t *testing.T) {
+	s := newTestServer(t)
+	rec := s.do("GET", "/", "alice")
+	if rec.Code != 303 || rec.Header().Get("Location") != "/inventory" {
+		t.Fatalf("code %d, location %q", rec.Code, rec.Header().Get("Location"))
+	}
+	checkSecurityHeaders(t, rec.Header())
+}
+
+func TestStatic(t *testing.T) {
+	s := newTestServer(t)
+	// No identity is needed.
+	rec := s.do("GET", "/static/portal.css", "")
+	if rec.Code != 200 {
+		t.Fatalf("code = %d", rec.Code)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "public, max-age=3600" {
+		t.Errorf("Cache-Control = %q", got)
+	}
+	if got := rec.Header().Get("Content-Type"); !strings.HasPrefix(got, "text/css") {
+		t.Errorf("Content-Type = %q", got)
+	}
+	for _, h := range []string{"Content-Security-Policy", "X-Content-Type-Options", "Referrer-Policy"} {
+		if rec.Header().Get(h) == "" {
+			t.Errorf("no %s", h)
+		}
+	}
+	css := rec.Body.String()
+	if !strings.Contains(css, "--pf-") || len(strings.Split(css, "\n")) > 400 {
+		t.Error("unexpected stylesheet")
+	}
+	for _, bad := range []string{"http://", "https://", "@import", "url("} {
+		if strings.Contains(css, bad) {
+			t.Errorf("stylesheet contains %q", bad)
+		}
+	}
+	if got := s.do("HEAD", "/static/portal.css", "").Code; got != 200 {
+		t.Errorf("HEAD = %d", got)
+	}
+	for _, tt := range []struct {
+		method, path string
+		code         int
+	}{
+		{"GET", "/static/", 404},
+		{"GET", "/static", 404},
+		{"GET", "/static/nope.css", 404},
+		{"GET", "/static/../server.go", 404},
+		{"GET", "/static/./portal.css", 404},
+		{"GET", "/static//portal.css", 404},
+		{"POST", "/static/portal.css", 405},
+	} {
+		if got := s.do(tt.method, tt.path, "").Code; got != tt.code {
+			t.Errorf("%s %s = %d, want %d", tt.method, tt.path, got, tt.code)
+		}
+	}
+}
+
+func TestTemplatesParseOnce(t *testing.T) {
+	// The embedded templates parse, and a broken one is an error, not a
+	// panic or a page at request time.
+	if _, err := parsePages(ui.Templates()); err != nil {
+		t.Fatal(err)
+	}
+	broken := fstest.MapFS{
+		"base.html":      {Data: []byte(`{{define "base"}}{{.Missing}}{{end}}{{if}}`)},
+		"inventory.html": {Data: []byte(`{{define "content"}}{{end}}`)},
+	}
+	if _, err := parsePages(broken); err == nil {
+		t.Fatal("a broken template parsed")
+	}
+	if _, err := parsePages(fstest.MapFS{}); err == nil {
+		t.Fatal("missing templates parsed")
+	}
+}
+
+func TestEmbeddedFilesOnly(t *testing.T) {
+	// Nothing in the templates or the stylesheet reaches outside.
+	for name, fsys := range map[string]fs.FS{"templates": ui.Templates(), "static": ui.Static()} {
+		err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			data, err := fs.ReadFile(fsys, p)
+			if err != nil {
+				return err
+			}
+			for _, bad := range []string{"cdn.", "//fonts.", "<script", "@import"} {
+				if strings.Contains(string(data), bad) {
+					t.Errorf("%s/%s contains %q", name, p, bad)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+var errTest = errors.New("api down")

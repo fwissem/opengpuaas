@@ -30,7 +30,7 @@ type testServer struct {
 func newTestServer(t *testing.T) testServer {
 	t.Helper()
 	reader, sar := fixture()
-	cfg := DefaultConfig()
+	cfg := testConfig()
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,12 @@ func newTestServer(t *testing.T) testServer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := NewServer(cfg, authn, checker, ns, csrf, slog.New(slog.NewJSONHandler(logs, nil)))
+	log := slog.New(slog.NewJSONHandler(logs, nil))
+	inv := NewInventory(newInvReader(), cfg, log, clk.Now)
+	srv, err := NewServer(cfg, authn, checker, ns, csrf, inv, log)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return testServer{handler: srv.Handler(), srv: srv, tokens: tokens, sar: sar, logs: logs}
 }
 
@@ -94,7 +99,13 @@ func TestRoutes(t *testing.T) {
 		{name: "unknown api path needs identity first", method: "GET", path: "/api/v1/nope", code: 401},
 		{name: "unknown api path", method: "GET", path: "/api/v1/nope", user: "alice", code: 404},
 		{name: "unknown path", method: "GET", path: "/nope", user: "alice", code: 404},
-		{name: "root", method: "GET", path: "/", code: 404},
+		{name: "root needs identity", method: "GET", path: "/", code: 401},
+		{name: "root redirects to the inventory", method: "GET", path: "/", user: "alice", code: 303},
+		{name: "inventory page", method: "GET", path: "/inventory", user: "alice", code: 200, contentType: "text/html; charset=utf-8"},
+		{name: "inventory page needs identity", method: "GET", path: "/inventory", code: 401},
+		{name: "inventory api", method: "GET", path: "/api/v1/inventory", user: "alice", code: 200, contentType: "application/json; charset=utf-8"},
+		{name: "inventory api needs identity", method: "GET", path: "/api/v1/inventory", code: 401},
+		{name: "inventory post", method: "POST", path: "/inventory", user: "alice", code: 405},
 		{name: "post", method: "POST", path: "/api/v1/me", user: "alice", code: 405},
 		{name: "delete", method: "DELETE", path: "/api/v1/namespaces", user: "alice", code: 405},
 		{name: "metrics not on the user listener", method: "GET", path: "/metrics", code: 404},
