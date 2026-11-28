@@ -680,9 +680,9 @@ func testReservationMoveFailed(t *testing.T, device string, corrected bool) {
 // from the start of the move); once the reconcile works again the stale
 // Moving condition ends as MoveFailed, the cap having passed.
 func TestReservationMoveHoldBound(t *testing.T) {
-	grace := moveQuotaGrace
-	moveQuotaGrace = 2 * time.Second
-	t.Cleanup(func() { moveQuotaGrace = grace })
+	grace := testReconciler.moves.quotaGrace()
+	testReconciler.moves.setQuotaGrace(2 * time.Second)
+	t.Cleanup(func() { testReconciler.moves.setQuotaGrace(grace) })
 	a, _, _ := moveLayout(t, "mvh")
 	c := testCtx(t)
 	aClaim, err := getClaim(c, a)

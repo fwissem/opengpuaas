@@ -396,7 +396,7 @@ func TestMoveReleasePatch(t *testing.T) {
 // TestMovePendingPruned: a chosen move of an assignment that is gone is
 // forgotten.
 func TestMovePendingPruned(t *testing.T) {
-	m := newMoveState(true, time.Minute)
+	m := newMoveState(true, time.Minute, DefaultMoveQuotaGrace)
 	m.pick("gone", moveRequest{Pool: "p", At: moveNow}, time.Minute)
 	m.pick("live", moveRequest{Pool: "q", At: moveNow}, time.Minute)
 	m.prune(map[types.UID]bool{"live": true})
@@ -411,7 +411,7 @@ func TestMovePendingPruned(t *testing.T) {
 // TestMoveRateLimit: one move per pool per interval; pools are independent;
 // a chosen move is taken once, and not after its TTL.
 func TestMoveRateLimit(t *testing.T) {
-	m := newMoveState(true, time.Minute)
+	m := newMoveState(true, time.Minute, DefaultMoveQuotaGrace)
 	if !m.mayPick("p", moveNow, time.Minute) {
 		t.Fatal("a pool without moves may not move")
 	}
@@ -440,7 +440,7 @@ func TestMoveRateLimit(t *testing.T) {
 // TestMoveSettingUpdate: the effective setting follows the ConfigMap, back
 // to the flags when the keys go away.
 func TestMoveSettingUpdate(t *testing.T) {
-	m := newMoveState(false, 5*time.Minute)
+	m := newMoveState(false, 5*time.Minute, DefaultMoveQuotaGrace)
 	ctx := context.Background()
 	if s := m.update(ctx, map[string]string{MoveUnusedReservationsKey: "true", MoveIntervalKey: "20s"}, true); !s.On || s.Interval != 20*time.Second {
 		t.Errorf("with the keys: %+v", s)
@@ -609,13 +609,13 @@ func TestMoveVerdict(t *testing.T) {
 		{"waiting before the cap", v1alpha1.ReasonWaitingForAllocation, nil, nil, time.Minute, false},
 		{"queued before the cap", v1alpha1.ReasonQueued, nil, nil, time.Minute, false},
 		{"no capacity within the grace", v1alpha1.ReasonNoCapacity, nil, nil, time.Second, false},
-		{"no capacity after the grace", v1alpha1.ReasonNoCapacity, nil, nil, moveQuotaGrace, true},
+		{"no capacity after the grace", v1alpha1.ReasonNoCapacity, nil, nil, DefaultMoveQuotaGrace, true},
 		{"quota within the grace", v1alpha1.ReasonQuotaExceeded, nil, nil, time.Second, false},
-		{"quota after the grace", v1alpha1.ReasonQuotaExceeded, nil, nil, moveQuotaGrace, true},
+		{"quota after the grace", v1alpha1.ReasonQuotaExceeded, nil, nil, DefaultMoveQuotaGrace, true},
 		{"pod refused within the grace", v1alpha1.ReasonPodRejected, nil, nil, time.Second, false},
 		{"no pool access", v1alpha1.ReasonNoPoolAccess, nil, nil, 0, true},
 	} {
-		v := moveVerdict{Reason: tc.reason, Pod: tc.pod, Claim: tc.claim, OldClaim: "old-claim", OldPod: "old-pod", Elapsed: tc.elapsed, Cap: capd}
+		v := moveVerdict{Reason: tc.reason, Pod: tc.pod, Claim: tc.claim, OldClaim: "old-claim", OldPod: "old-pod", Elapsed: tc.elapsed, Cap: capd, Grace: DefaultMoveQuotaGrace}
 		if got := v.stable(); got != tc.want {
 			t.Errorf("%s: stable = %v, want %v", tc.name, got, tc.want)
 		}
@@ -646,8 +646,8 @@ func TestMoveVerdict(t *testing.T) {
 // TestMoveDecisionCap: the cap leaves a late pod its whole unschedulable
 // window after the longer of that window and the grace.
 func TestMoveDecisionCap(t *testing.T) {
-	r := &GPUAssignmentReconciler{cfg: Config{UnschedulableAfter: time.Minute}}
-	if got, want := r.moveDecisionCap(), max(time.Minute, moveQuotaGrace)+time.Minute; got != want {
+	r := &GPUAssignmentReconciler{cfg: Config{UnschedulableAfter: time.Minute}, moves: newMoveState(false, time.Minute, DefaultMoveQuotaGrace)}
+	if got, want := r.moveDecisionCap(), DefaultMoveQuotaGrace+time.Minute; got != want {
 		t.Errorf("cap = %s, want %s", got, want)
 	}
 	r.cfg.UnschedulableAfter = 10 * time.Minute
@@ -695,6 +695,9 @@ func TestQueueViewMoveHold(t *testing.T) {
 			if got := len(v.InFlight) == 1; got != tc.held {
 				t.Errorf("moving list: in flight %v, timed out %v; want held %v", names(v.InFlight), names(v.TimedOut), tc.held)
 			}
+			if busy := poolBusy(v); busy == "" {
+				t.Errorf("moving list: the pool is not busy (in flight %v, timed out %v): a second move could start", names(v.InFlight), names(v.TimedOut))
+			}
 		})
 	}
 }
@@ -724,4 +727,18 @@ func TestFailedMoveCorrected(t *testing.T) {
 	if failedMoveCorrected(failedMove{fromDevice: "x", at: moveNow}, on(testCardB1, testSlicePool, "y"), moveNow, time.Minute) {
 		t.Error("corrected without a known target card")
 	}
+}
+
+// setFault installs the suite's fault (nil removes it).
+func (m *moveState) setFault(f func(ga *v1alpha1.GPUAssignment) error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.fault = f
+}
+
+// setQuotaGrace changes Config.MoveQuotaGrace of the running controller.
+func (m *moveState) setQuotaGrace(d time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.grace = d
 }

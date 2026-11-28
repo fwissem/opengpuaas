@@ -62,6 +62,8 @@ const (
 	ControllerName = "gpuassignment-controller"
 
 	defaultUnschedulableAfter = 2 * time.Minute
+	// DefaultMoveQuotaGrace is the default of Config.MoveQuotaGrace.
+	DefaultMoveQuotaGrace = 2 * time.Minute
 	// DefaultSerializeTimeout is the default of --serialize-timeout.
 	DefaultSerializeTimeout = 5 * time.Minute
 )
@@ -121,6 +123,12 @@ type Config struct {
 	// MoveInterval is the shortest time between two moves of a pool. Zero
 	// means DefaultMoveInterval.
 	MoveInterval time.Duration
+	// MoveQuotaGrace is how long, during a move, a new claim refused by the
+	// namespace's quota, a refused allocation pod or no capacity count as
+	// waiting rather than as a failed move: the quota's usage drops only
+	// once the quota controller has seen the old claim go. Zero means
+	// DefaultMoveQuotaGrace.
+	MoveQuotaGrace time.Duration
 }
 
 // PositionPreferenceOn reports whether the position preference is on, the
@@ -242,6 +250,12 @@ func (c *Config) Validate() error {
 	}
 	if c.MoveInterval == 0 {
 		c.MoveInterval = DefaultMoveInterval
+	}
+	if c.MoveQuotaGrace < 0 {
+		errs = append(errs, fmt.Errorf("move quota grace must be positive, got %s", c.MoveQuotaGrace))
+	}
+	if c.MoveQuotaGrace == 0 {
+		c.MoveQuotaGrace = DefaultMoveQuotaGrace
 	}
 	if c.MoveUnusedReservations && !c.SerializePerPool {
 		// A move counts on the gate: no other placement of the pool may

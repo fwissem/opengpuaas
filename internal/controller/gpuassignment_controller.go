@@ -142,7 +142,7 @@ func NewGPUAssignmentReconciler(mgr ctrl.Manager, cfg Config) (*GPUAssignmentRec
 		cfg:      cfg,
 		warned:   &sync.Map{},
 		queues:   newPoolQueues(cfg.SerializePerPool, cfg.SerializeTimeout),
-		moves:    newMoveState(cfg.MoveUnusedReservations, cfg.MoveInterval),
+		moves:    newMoveState(cfg.MoveUnusedReservations, cfg.MoveInterval, cfg.MoveQuotaGrace),
 	}, nil
 }
 

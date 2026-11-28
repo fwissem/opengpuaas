@@ -97,11 +97,6 @@ const (
 var (
 	minMoveInterval = 10 * time.Second
 	maxMoveInterval = 24 * time.Hour
-	// moveQuotaGrace is how long a moving claim refused by the namespace's
-	// quota, or without capacity, counts as waiting rather than failed:
-	// the quota's usage drops only once the quota controller has seen the
-	// old claim go. A variable so the suite can shorten it.
-	moveQuotaGrace = 2 * time.Minute
 )
 
 // clampInterval bounds d to [minMoveInterval, maxMoveInterval] and reports
@@ -205,17 +200,22 @@ type moveState struct {
 	// patch (step 4), and beforeDelete between the release and the deletion
 	// (step 5). The suite uses them to change the claim there.
 	beforeRelease, beforeDelete func(ctx context.Context, claim *resourcev1.ResourceClaim)
+	// grace is Config.MoveQuotaGrace; under mu so the suite can shorten it
+	// while the manager runs.
+	grace time.Duration
 	// fault, when set, fails the reconcile of an assignment before its
 	// active path (and so before applyMove). The suite uses it to keep a
 	// move undecided.
 	fault func(ga *v1alpha1.GPUAssignment) error
 }
 
-// setFault installs the suite's fault (nil removes it).
-func (m *moveState) setFault(f func(ga *v1alpha1.GPUAssignment) error) {
+// quotaGrace is how long a moving claim refused by the namespace's quota,
+// a refused allocation pod or no capacity count as waiting rather than
+// failed (Config.MoveQuotaGrace).
+func (m *moveState) quotaGrace() time.Duration {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.fault = f
+	return m.grace
 }
 
 // injectedFault returns the suite's fault for the assignment, if any.
@@ -229,7 +229,7 @@ func (m *moveState) injectedFault(ga *v1alpha1.GPUAssignment) error {
 	return f(ga)
 }
 
-func newMoveState(on bool, interval time.Duration) *moveState {
+func newMoveState(on bool, interval, grace time.Duration) *moveState {
 	f := moveSettings{On: on, Interval: interval}
 	cur := f
 	cur.Interval, _ = clampInterval(interval)
@@ -242,6 +242,7 @@ func newMoveState(on bool, interval time.Duration) *moveState {
 		failed:   map[types.UID]failedMove{},
 		logged:   map[string]string{},
 		wake:     make(chan struct{}, 1),
+		grace:    grace,
 	}
 }
 
@@ -1277,8 +1278,9 @@ type moveVerdict struct {
 	// allocation pod that existed when it started (empty after a restart).
 	OldClaim, OldPod types.UID
 	// Elapsed is the time since the move started (the Moving condition's
-	// transition, both on the controller's clock), Cap the decision cap.
-	Elapsed, Cap time.Duration
+	// transition, both on the controller's clock), Cap the decision cap and
+	// Grace Config.MoveQuotaGrace.
+	Elapsed, Cap, Grace time.Duration
 }
 
 // podOwned reports whether the allocation pod is the new claim's, on the
@@ -1297,7 +1299,7 @@ func (v moveVerdict) podOwned() bool {
 // it: Unschedulable only about a pod of the new claim (podOwned;
 // unschedulable() has applied the unschedulable window), a refused pod, no
 // capacity and the quota (which may follow from the old claim not being gone
-// everywhere yet) once moveQuotaGrace has passed, the waiting reasons never,
+// everywhere yet) once the grace has passed, the waiting reasons never,
 // any other reason (the namespace, its pool access, a name conflict) at
 // once.
 func (v moveVerdict) stable() bool {
@@ -1312,7 +1314,7 @@ func (v moveVerdict) stable() bool {
 		// for the cap.
 		return v.OldClaim != "" && v.podOwned()
 	case v1alpha1.ReasonPodRejected, v1alpha1.ReasonNoCapacity, v1alpha1.ReasonQuotaExceeded:
-		return v.Elapsed >= moveQuotaGrace
+		return v.Elapsed >= v.Grace
 	}
 	return true
 }
@@ -1321,7 +1323,7 @@ func (v moveVerdict) stable() bool {
 // unschedulable window or the grace, whichever is longer, plus one more
 // unschedulable window, so that a pod made late still gets all of its own.
 func (r *GPUAssignmentReconciler) moveDecisionCap() time.Duration {
-	return max(r.cfg.UnschedulableAfter, moveQuotaGrace) + r.cfg.UnschedulableAfter
+	return max(r.cfg.UnschedulableAfter, r.moves.quotaGrace()) + r.cfg.UnschedulableAfter
 }
 
 // applyMove adjusts the status of an assignment that was moving when the
@@ -1352,7 +1354,7 @@ func (r *GPUAssignmentReconciler) applyMove(ctx context.Context, orig, ga *v1alp
 		fromCard, fromPool, fromDevice = e.fromCard, e.fromPool, e.fromDevice
 	}
 	sameClaim := known && obs != nil && obs.claimUID == e.oldClaim
-	v := moveVerdict{Elapsed: time.Since(movingSince(orig)), Cap: r.moveDecisionCap()}
+	v := moveVerdict{Elapsed: time.Since(movingSince(orig)), Cap: r.moveDecisionCap(), Grace: r.moves.quotaGrace()}
 	if cond != nil {
 		v.Reason = cond.Reason
 	}
