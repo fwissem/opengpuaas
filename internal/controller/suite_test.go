@@ -193,6 +193,9 @@ func run(m *testing.M) int {
 		return 1
 	}
 
+	// Moves are tested with a one second interval.
+	minMoveInterval = time.Second
+
 	// The controller acts as its ServiceAccount, as it does in a cluster, so
 	// its ClusterRole and the controller-restrictions policies apply to it.
 	stop, err := startManager(impersonating(cfg, controllerIdentity), scheme)

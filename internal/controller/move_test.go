@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -52,6 +53,7 @@ func reservedOn(name string, sec int, device string, consumer bool) (v1alpha1.GP
 	exp := metav1.NewTime(moveNow.Add(24 * time.Hour))
 	ga.Status.ExpiresAt = &exp
 	ga.Status.ClaimName = ClaimName(name)
+	setCondition(&ga, v1alpha1.ConditionNamespaceEnabled, metav1.ConditionTrue, v1alpha1.ReasonNamespaceEnabled, "")
 	claim := queueClaim(&ga, true)
 	claim.UID = types.UID("claim-" + name)
 	claim.Status.Allocation = &resourcev1.AllocationResult{Devices: resourcev1.DeviceAllocationResult{
@@ -125,18 +127,32 @@ func TestChooseMove(t *testing.T) {
 		{
 			name:  "alone on card 0 of an otherwise empty pool: card 0 is the fullest",
 			pairs: pair(reservedOn("a", 0, "gpu-0-partition-0", false)),
-			skip:  map[string]string{"a": "already the fullest card"},
+			skip:  map[string]string{"a": "no other partly used card has a free 40Gi device"},
 		},
 		{
 			name:  "alone on card 1 of an otherwise empty pool: moving to empty card 0 is not worthwhile",
 			pairs: pair(reservedOn("a", 0, "gpu-1-partition-0", false)),
-			skip:  map[string]string{"a": "not worthwhile: 1 partly used cards before the move, 1 after"},
+			skip:  map[string]string{"a": "no other partly used card has a free 40Gi device"},
 		},
 		{
 			name: "on the full card 0 next to a half card 1: card 0 minus it ties with card 1 and wins by ID",
 			pairs: flat(pair(reservedOn("a", 0, "gpu-0-partition-0", false)), pair(reservedOn("c", 1, "gpu-0-partition-1", true)),
 				pair(reservedOn("d", 2, "gpu-1-partition-0", true))),
-			skip: map[string]string{"a": "already the fullest card"},
+			skip: map[string]string{"a": "card GPU-B-0 is full"},
+		},
+		{
+			name:  "next to a used card that is fuller: card 0 minus it is emptier but still the fullest",
+			pairs: flat(pair(reservedOn("a", 0, "gpu-0-partition-0", false)), pair(reservedOn("c", 1, "gpu-1-full", true))),
+			skip:  map[string]string{"a": "no other partly used card"},
+		},
+		{
+			name: "namespace opted out: never",
+			pairs: flat(pair(func() (v1alpha1.GPUAssignment, resourcev1.ResourceClaim) {
+				ga, c := reservedOn("a", 0, "gpu-0-partition-0", false)
+				setCondition(&ga, v1alpha1.ConditionNamespaceEnabled, metav1.ConditionFalse, v1alpha1.ReasonNamespaceDisabled, "")
+				return ga, c
+			}()), pair(reservedOn("b", 1, "gpu-1-partition-0", true))),
+			skip: map[string]string{"a": "not enabled"},
 		},
 		{
 			name:     "expiring within the interval: never",
@@ -187,7 +203,11 @@ func TestChooseMove(t *testing.T) {
 func TestEvaluateMoveDetails(t *testing.T) {
 	ga, claim := reservedOn("a", 0, "gpu-0-partition-0", false)
 	in, _, _ := moveCase(flat(pair(ga, claim), pair(reservedOn("b", 1, "gpu-1-partition-0", true)))...)
-	c, why, err := evaluateMove(context.Background(), in, &ga, &claim)
+	before, err := buildBefore(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, why, err := evaluateMove(context.Background(), in, before, &ga, &claim)
 	if err != nil || c == nil {
 		t.Fatalf("evaluateMove: %v %q", err, why)
 	}
@@ -251,6 +271,10 @@ func TestMoveIneligible(t *testing.T) {
 			c.OwnerReferences[0].UID = "someone-else"
 			return c
 		}, "not controlled"},
+		{"namespace opted out", func(g *v1alpha1.GPUAssignment, _ *resourcev1.ResourceClaim) *resourcev1.ResourceClaim {
+			setCondition(g, v1alpha1.ConditionNamespaceEnabled, metav1.ConditionFalse, v1alpha1.ReasonNamespaceDisabled, "")
+			return nil
+		}, "namespace is not enabled"},
 		{"claim not reserved for it", func(_ *v1alpha1.GPUAssignment, c *resourcev1.ResourceClaim) *resourcev1.ResourceClaim {
 			c.Status.ReservedFor = nil
 			return c
@@ -275,35 +299,43 @@ func TestMoveIneligible(t *testing.T) {
 }
 
 // TestMoveSettingsFrom: the policy parameter keys override the flags when
-// valid; invalid values are reported and ignored.
+// valid; invalid values are reported and ignored; the interval is bounded,
+// and applied only while moves are on; without the gate moves stay off.
 func TestMoveSettingsFrom(t *testing.T) {
 	flags := moveSettings{On: false, Interval: 5 * time.Minute}
+	on := moveSettings{On: true, Interval: 5 * time.Minute}
 	tests := []struct {
 		name     string
+		flags    moveSettings
+		gateOff  bool
 		data     map[string]string
 		want     moveSettings
 		problems []string
 	}{
-		{"no keys", nil, flags, nil},
-		{"on", map[string]string{MoveUnusedReservationsKey: "true"}, moveSettings{On: true, Interval: 5 * time.Minute}, nil},
-		{"on, short interval, blanks and case", map[string]string{MoveUnusedReservationsKey: " True ", MoveIntervalKey: " 20s"},
-			moveSettings{On: true, Interval: 20 * time.Second}, nil},
-		{"off overrides an on flag", map[string]string{MoveUnusedReservationsKey: "false"}, flags, nil},
-		{"empty values keep the flags", map[string]string{MoveUnusedReservationsKey: "", MoveIntervalKey: ""}, flags, nil},
-		{"invalid bool", map[string]string{MoveUnusedReservationsKey: "yes", MoveIntervalKey: "1m"},
-			moveSettings{On: false, Interval: time.Minute}, []string{MoveUnusedReservationsKey}},
-		{"invalid durations", map[string]string{MoveUnusedReservationsKey: "true", MoveIntervalKey: "5"},
-			moveSettings{On: true, Interval: 5 * time.Minute}, []string{MoveIntervalKey}},
-		{"zero interval", map[string]string{MoveIntervalKey: "0s"}, flags, []string{MoveIntervalKey}},
-		{"negative interval", map[string]string{MoveIntervalKey: "-1m"}, flags, []string{MoveIntervalKey}},
+		{"no keys", flags, false, nil, flags, nil},
+		{"on", flags, false, map[string]string{MoveUnusedReservationsKey: "true"}, on, nil},
+		{"on, longer interval, blanks and case", flags, false, map[string]string{MoveUnusedReservationsKey: " True ", MoveIntervalKey: " 20m"},
+			moveSettings{On: true, Interval: 20 * time.Minute}, nil},
+		{"off overrides an on flag", on, false, map[string]string{MoveUnusedReservationsKey: "false"}, flags, nil},
+		{"empty values keep the flags", flags, false, map[string]string{MoveUnusedReservationsKey: "", MoveIntervalKey: ""}, flags, nil},
+		{"invalid bool", on, false, map[string]string{MoveUnusedReservationsKey: "yes", MoveIntervalKey: "1m"},
+			moveSettings{On: true, Interval: time.Minute}, []string{MoveUnusedReservationsKey}},
+		{"invalid durations", flags, false, map[string]string{MoveUnusedReservationsKey: "true", MoveIntervalKey: "5"}, on, []string{MoveIntervalKey}},
+		{"zero interval", on, false, map[string]string{MoveIntervalKey: "0s"}, on, []string{MoveIntervalKey}},
+		{"negative interval", on, false, map[string]string{MoveIntervalKey: "-1m"}, on, []string{MoveIntervalKey}},
+		{"1ns is raised to the floor", on, false, map[string]string{MoveIntervalKey: "1ns"},
+			moveSettings{On: true, Interval: minMoveInterval}, []string{MoveIntervalKey}},
+		{"a week is lowered to the cap", on, false, map[string]string{MoveIntervalKey: "168h"},
+			moveSettings{On: true, Interval: maxMoveInterval}, []string{MoveIntervalKey}},
+		{"the flag is bounded too", moveSettings{On: true, Interval: time.Nanosecond}, false, nil,
+			moveSettings{On: true, Interval: minMoveInterval}, []string{flagIntervalProblem}},
+		{"off: the key's interval is not applied", flags, false, map[string]string{MoveIntervalKey: "1ns"}, flags, nil},
+		{"without the gate the key is ignored", flags, true, map[string]string{MoveUnusedReservationsKey: "true", MoveIntervalKey: "1ns"},
+			flags, []string{gateProblem}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			f := flags
-			if tc.name == "off overrides an on flag" {
-				f.On = true
-			}
-			got, problems := moveSettingsFrom(tc.data, f)
+			got, problems := moveSettingsFrom(tc.data, tc.flags, !tc.gateOff)
 			if got != tc.want {
 				t.Errorf("settings = %+v, want %+v", got, tc.want)
 			}
@@ -316,6 +348,63 @@ func TestMoveSettingsFrom(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestMoveNeedsGate: --move-unused-reservations=true without
+// --serialize-per-pool is refused at start.
+func TestMoveNeedsGate(t *testing.T) {
+	cfg := Config{Pools: []string{"p.example.com"}, AllocationPodImage: "x", OptInLabel: "x", MaxDuration: time.Hour, MoveUnusedReservations: true}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "--serialize-per-pool=true") {
+		t.Errorf("Validate without the gate: %v", err)
+	}
+	cfg.SerializePerPool = true
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("Validate with the gate: %v", err)
+	}
+}
+
+// TestMoveReleasePatch: the move's release is guarded by the claim's
+// resourceVersion and removes the entry and the allocation together; it is
+// refused for a claim with another entry.
+func TestMoveReleasePatch(t *testing.T) {
+	ga, claim := reservedOn("a", 0, "gpu-0-partition-0", false)
+	claim.ResourceVersion = "4242"
+	data, err := moveReleasePatch(&claim, &ga)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ops []jsonPatchOp
+	if err := json.Unmarshal(data, &ops); err != nil {
+		t.Fatal(err)
+	}
+	want := []jsonPatchOp{
+		{Op: "test", Path: "/metadata/resourceVersion", Value: "4242"},
+		{Op: "test", Path: "/status/reservedFor/0/uid", Value: string(ga.UID)},
+		{Op: "remove", Path: "/status/reservedFor/0"},
+		{Op: "remove", Path: "/status/allocation"},
+	}
+	if fmt.Sprint(ops) != fmt.Sprint(want) {
+		t.Errorf("release patch %v, want %v", ops, want)
+	}
+	claim.Status.ReservedFor = append(claim.Status.ReservedFor, podEntry("p", "pod-p"))
+	if _, err := moveReleasePatch(&claim, &ga); err == nil {
+		t.Error("release patch for a claim a pod uses")
+	}
+}
+
+// TestMovePendingPruned: a chosen move of an assignment that is gone is
+// forgotten.
+func TestMovePendingPruned(t *testing.T) {
+	m := newMoveState(true, time.Minute)
+	m.pick("gone", moveRequest{Pool: "p", At: moveNow}, time.Minute)
+	m.pick("live", moveRequest{Pool: "q", At: moveNow}, time.Minute)
+	m.prune(map[types.UID]bool{"live": true})
+	if _, ok := m.pending["gone"]; ok {
+		t.Error("the move of a deleted assignment is kept")
+	}
+	if _, ok := m.pending["live"]; !ok {
+		t.Error("the move of a live assignment is dropped")
 	}
 }
 
@@ -353,7 +442,7 @@ func TestMoveRateLimit(t *testing.T) {
 func TestMoveSettingUpdate(t *testing.T) {
 	m := newMoveState(false, 5*time.Minute)
 	ctx := context.Background()
-	if s := m.update(ctx, map[string]string{MoveUnusedReservationsKey: "true", MoveIntervalKey: "1s"}); !s.On || s.Interval != time.Second {
+	if s := m.update(ctx, map[string]string{MoveUnusedReservationsKey: "true", MoveIntervalKey: "20s"}, true); !s.On || s.Interval != 20*time.Second {
 		t.Errorf("with the keys: %+v", s)
 	}
 	select {
@@ -361,13 +450,13 @@ func TestMoveSettingUpdate(t *testing.T) {
 	default:
 		t.Error("a change of the interval does not wake the timer")
 	}
-	if s := m.update(ctx, map[string]string{MoveUnusedReservationsKey: "maybe"}); s.On || s.Interval != 5*time.Minute {
+	if s := m.update(ctx, map[string]string{MoveUnusedReservationsKey: "maybe"}, true); s.On || s.Interval != 5*time.Minute {
 		t.Errorf("with an invalid key: %+v, want the flags", s)
 	}
 	if m.logged[MoveUnusedReservationsKey] != "maybe" {
 		t.Errorf("invalid value not remembered as logged: %v", m.logged)
 	}
-	m.update(ctx, nil)
+	m.update(ctx, nil, true)
 	if len(m.logged) != 0 || m.interval() != 5*time.Minute {
 		t.Errorf("after the keys went away: logged %v, interval %s", m.logged, m.interval())
 	}

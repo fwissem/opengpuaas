@@ -44,7 +44,9 @@ import (
 //  1. the assignment and its claim are read from the API server: the move is
 //     abandoned unless the assignment is still Reserved, not deleting, not
 //     about to expire, and its claim's only reservedFor entry is the
-//     assignment's own (no pod uses it);
+//     assignment's own (no pod uses it), and unless the claim can be made
+//     again: the namespace still opted in, its quota for the pool not over
+//     its limit (canRecreate);
 //  2. placement runs on the inventory without this device: the move is
 //     abandoned unless a fuller card can take the size and the move
 //     strictly reduces the number of partly used cards;
@@ -78,11 +80,40 @@ const (
 	// a pool that just had a move, so that it is past the rate limit.
 	moveNotifyMargin = 100 * time.Millisecond
 
+	// gateProblem is the problem key of a setting ignored because the
+	// one-placement-at-a-time gate is off.
+	gateProblem = "serializePerPool"
+	// flagIntervalProblem is the problem key of a clamped --move-interval.
+	flagIntervalProblem = "--move-interval"
+	// moveQuotaGrace is how long a moving claim refused by the namespace's
+	// quota counts as waiting rather than failed: the quota's usage drops
+	// only once the quota controller has seen the old claim go.
+	moveQuotaGrace = 2 * time.Minute
+
 	eventReservationMoving = "ReservationMoving"
 	eventReservationMoved  = "ReservationMoved"
 	eventMoveAbandoned     = "MoveAbandoned"
 	eventMoveFailed        = "MoveFailed"
 )
+
+// The bounds of the move interval, for the flag and the key alike. A
+// variable so the suite can lower the floor.
+var (
+	minMoveInterval = 10 * time.Second
+	maxMoveInterval = 24 * time.Hour
+)
+
+// clampInterval bounds d to [minMoveInterval, maxMoveInterval] and reports
+// whether it had to.
+func clampInterval(d time.Duration) (time.Duration, bool) {
+	switch {
+	case d < minMoveInterval:
+		return minMoveInterval, true
+	case d > maxMoveInterval:
+		return maxMoveInterval, true
+	}
+	return d, false
+}
 
 // moveSettings is the effective setting: on, and the interval between two
 // moves of a pool.
@@ -93,10 +124,19 @@ type moveSettings struct {
 
 // moveSettingsFrom applies the policy parameter keys over the flags. A key
 // that is absent or empty leaves the flag's value; an invalid value is
-// ignored and returned in problems, by key.
-func moveSettingsFrom(data map[string]string, flags moveSettings) (moveSettings, map[string]string) {
-	s := flags
+// ignored and returned in problems, by key, as is a clamped interval (the
+// bounds apply to the flag and the key alike). The key's interval applies
+// only while moves are on; off, the interval is the flag's, which only paces
+// the timer that looks for a change of the setting. gate is
+// --serialize-per-pool: without the one-placement-at-a-time gate the
+// setting is off whatever the key says.
+func moveSettingsFrom(data map[string]string, flags moveSettings, gate bool) (moveSettings, map[string]string) {
 	problems := map[string]string{}
+	flagInterval, clamped := clampInterval(flags.Interval)
+	if clamped {
+		problems[flagIntervalProblem] = fmt.Sprintf("%s is outside [%s, %s]; %s is used", flags.Interval, minMoveInterval, maxMoveInterval, flagInterval)
+	}
+	s := moveSettings{On: flags.On, Interval: flagInterval}
 	if v := strings.TrimSpace(data[MoveUnusedReservationsKey]); v != "" {
 		switch strings.ToLower(v) {
 		case "true":
@@ -107,6 +147,13 @@ func moveSettingsFrom(data map[string]string, flags moveSettings) (moveSettings,
 			problems[MoveUnusedReservationsKey] = fmt.Sprintf("%q is neither true nor false", data[MoveUnusedReservationsKey])
 		}
 	}
+	if s.On && !gate {
+		problems[gateProblem] = "reservation moves need --serialize-per-pool=true; they stay off"
+		s.On = false
+	}
+	if !s.On {
+		return s, problems
+	}
 	if v := strings.TrimSpace(data[MoveIntervalKey]); v != "" {
 		d, err := time.ParseDuration(v)
 		switch {
@@ -115,7 +162,11 @@ func moveSettingsFrom(data map[string]string, flags moveSettings) (moveSettings,
 		case d <= 0:
 			problems[MoveIntervalKey] = fmt.Sprintf("%q is not positive", data[MoveIntervalKey])
 		default:
-			s.Interval = d
+			b, clamped := clampInterval(d)
+			if clamped {
+				problems[MoveIntervalKey] = fmt.Sprintf("%q is outside [%s, %s]; %s is used", data[MoveIntervalKey], minMoveInterval, maxMoveInterval, b)
+			}
+			s.Interval = b
 		}
 	}
 	return s, problems
@@ -146,15 +197,18 @@ type moveState struct {
 	notify func()
 	wake   chan struct{}
 	// beforeRelease, when set, runs between the checks and the guarded
-	// patch (step 4). The suite uses it to make a pod appear there.
-	beforeRelease func(ctx context.Context, claim *resourcev1.ResourceClaim)
+	// patch (step 4), and beforeDelete between the release and the deletion
+	// (step 5). The suite uses them to change the claim there.
+	beforeRelease, beforeDelete func(ctx context.Context, claim *resourcev1.ResourceClaim)
 }
 
 func newMoveState(on bool, interval time.Duration) *moveState {
 	f := moveSettings{On: on, Interval: interval}
+	cur := f
+	cur.Interval, _ = clampInterval(interval)
 	return &moveState{
 		flags:    f,
-		current:  f,
+		current:  cur,
 		events:   make(chan event.GenericEvent, 64),
 		lastPick: map[string]time.Time{},
 		pending:  map[types.UID]moveRequest{},
@@ -173,10 +227,11 @@ func (m *moveState) settings() moveSettings {
 // interval is the current interval, for the publisher's timer.
 func (m *moveState) interval() time.Duration { return m.settings().Interval }
 
-// update computes the setting from the parameter ConfigMap's data, logs an
-// invalid value once per change and a change of the setting, and returns it.
-func (m *moveState) update(ctx context.Context, data map[string]string) moveSettings {
-	s, problems := moveSettingsFrom(data, m.flags)
+// update computes the setting from the parameter ConfigMap's data and the
+// gate (--serialize-per-pool, as it is now), logs an invalid, clamped or
+// ignored value once per change and a change of the setting, and returns it.
+func (m *moveState) update(ctx context.Context, data map[string]string, gate bool) moveSettings {
+	s, problems := moveSettingsFrom(data, m.flags, gate)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	log := logf.FromContext(ctx)
@@ -185,7 +240,7 @@ func (m *moveState) update(ctx context.Context, data map[string]string) moveSett
 			continue
 		}
 		m.logged[key] = data[key]
-		log.Info("invalid reservation move setting in the policy parameters is ignored", "key", key, "problem", problem,
+		log.Info("reservation move setting adjusted", "key", key, "problem", problem,
 			"moveUnusedReservations", s.On, "moveInterval", s.Interval.String())
 	}
 	for key := range m.logged {
@@ -242,17 +297,37 @@ func (m *moveState) take(uid types.UID, now time.Time) (moveRequest, bool) {
 	return req, now.Sub(req.At) <= moveRequestTTL
 }
 
-// setBeforeRelease installs the suite's hook (nil removes it).
-func (m *moveState) setBeforeRelease(f func(ctx context.Context, claim *resourcev1.ResourceClaim)) {
+// prune forgets the chosen moves of assignments that are gone or deleting.
+func (m *moveState) prune(live map[types.UID]bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.beforeRelease = f
+	for uid := range m.pending {
+		if !live[uid] {
+			delete(m.pending, uid)
+		}
+	}
 }
 
-func (m *moveState) hook() func(ctx context.Context, claim *resourcev1.ResourceClaim) {
+// setHooks installs the suite's hooks (nil removes one).
+func (m *moveState) setHooks(beforeRelease, beforeDelete func(ctx context.Context, claim *resourcev1.ResourceClaim)) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.beforeRelease
+	m.beforeRelease, m.beforeDelete = beforeRelease, beforeDelete
+}
+
+// runHook runs the hook of a stage once and removes it.
+func (m *moveState) runHook(ctx context.Context, release bool, claim *resourcev1.ResourceClaim) {
+	m.mu.Lock()
+	h := &m.beforeDelete
+	if release {
+		h = &m.beforeRelease
+	}
+	f := *h
+	*h = nil
+	m.mu.Unlock()
+	if f != nil {
+		f(ctx, claim)
+	}
 }
 
 // movingEntry is a move this process started, until the reservation is
@@ -264,6 +339,10 @@ type movingEntry struct {
 	oldClaim         types.UID
 	fromCard, toCard string
 	fromDevice       string
+	// released is set once the old claim's reservation may be gone: the
+	// guarded release succeeded, or failed with an unknown outcome. From
+	// then on the old claim seen in the cache proves nothing (continueMove).
+	released bool
 }
 
 // isMoving reports whether the assignment's Moving condition is true.
@@ -280,7 +359,7 @@ func movingSince(ga *v1alpha1.GPUAssignment) time.Time {
 }
 
 // moveIneligible returns why the reservation of the assignment may not be
-// moved, or "": it must be Reserved, not deleting, not moving, used by no
+// moved, or "": it must be Reserved in an enabled namespace, not deleting, not moving, used by no
 // pod and not expire within the interval; its claim must be the
 // assignment's, allocated one device, not deleting, and reserved for the
 // assignment only.
@@ -290,6 +369,9 @@ func moveIneligible(ga *v1alpha1.GPUAssignment, claim *resourcev1.ResourceClaim,
 		return "the assignment is being deleted"
 	case ga.Status.Phase != v1alpha1.PhaseReserved || !meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionReserved):
 		return fmt.Sprintf("the assignment is %s, not Reserved", ga.Status.Phase)
+	case !meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionNamespaceEnabled):
+		// Opted out: the claim could not be made again.
+		return "the namespace is not enabled for GPU assignments"
 	case isMoving(ga):
 		return "the assignment is already moving"
 	case ga.Status.ExpiresAt == nil || !ga.Status.ExpiresAt.After(now.Add(interval)):
@@ -450,19 +532,15 @@ func claimsExcept(claims []resourcev1.ResourceClaim, uid types.UID) []resourcev1
 // other than the source, and the pool must have strictly fewer partly used
 // cards afterwards, which is the case when the source card is left empty
 // next to a card already in use, or the target card is filled.
-func evaluateMove(ctx context.Context, in moveInput, ga *v1alpha1.GPUAssignment, claim *resourcev1.ResourceClaim) (*moveCandidate, string, error) {
+//
+// before is the pool's inventory with every claim of in.Claims; it is built
+// once per pool (buildBefore). movePrefilter runs first.
+func evaluateMove(ctx context.Context, in moveInput, before *inventory.Pool, ga *v1alpha1.GPUAssignment, claim *resourcev1.ResourceClaim) (*moveCandidate, string, error) {
+	src, why := movePrefilter(in, before, ga, claim)
+	if why != "" {
+		return nil, why, nil
+	}
 	res := claim.Status.Allocation.Devices.Results[0]
-	if res.Driver != in.Driver {
-		return nil, fmt.Sprintf("the device is of driver %s, not of the pool's %s", res.Driver, in.Driver), nil
-	}
-	before, err := inventory.Build(ctx, in.Class, in.Driver, in.Slices, in.Claims, in.Opts)
-	if err != nil {
-		return nil, "", err
-	}
-	src := cardHolding(before, res.Pool, res.Device)
-	if src == nil {
-		return nil, fmt.Sprintf("device %s is not in the inventory of pool %s", res.Device, in.Class.Name), nil
-	}
 	without := claimsExcept(in.Claims, claim.UID)
 	minus, err := inventory.Build(ctx, in.Class, in.Driver, in.Slices, without, in.Opts)
 	if err != nil {
@@ -511,6 +589,37 @@ func evaluateMove(ctx context.Context, in moveInput, ga *v1alpha1.GPUAssignment,
 	return c, "", nil
 }
 
+// buildBefore is the pool's inventory with all the claims.
+func buildBefore(ctx context.Context, in moveInput) (*inventory.Pool, error) {
+	return inventory.Build(ctx, in.Class, in.Driver, in.Slices, in.Claims, in.Opts)
+}
+
+// movePrefilter rules out, on the current inventory alone, the reservations
+// whose move cannot be worthwhile, and returns the source card otherwise: a
+// device on a full card (leaving it makes it partly used, at best filling
+// another), or with no other partly used card that has a free device of the
+// size (moving onto an empty card leaves as many partly used cards).
+func movePrefilter(in moveInput, before *inventory.Pool, ga *v1alpha1.GPUAssignment, claim *resourcev1.ResourceClaim) (*inventory.Card, string) {
+	res := claim.Status.Allocation.Devices.Results[0]
+	if res.Driver != in.Driver {
+		return nil, fmt.Sprintf("the device is of driver %s, not of the pool's %s", res.Driver, in.Driver)
+	}
+	src := cardHolding(before, res.Pool, res.Device)
+	if src == nil {
+		return nil, fmt.Sprintf("device %s is not in the inventory of pool %s", res.Device, in.Class.Name)
+	}
+	if src.FreeDevices() == 0 {
+		return nil, fmt.Sprintf("card %s is full: moving off it cannot leave fewer partly used cards", cardName(src))
+	}
+	for i := range before.Cards {
+		c := &before.Cards[i]
+		if c.ID != src.ID && cardUsed(c) && c.FreeFor(ga.Spec.Memory) > 0 {
+			return src, ""
+		}
+	}
+	return nil, fmt.Sprintf("no other partly used card has a free %s device", ga.Spec.Memory.String())
+}
+
 // compareCandidates orders the candidates from the best: the one that
 // reduces the partly used cards the most, then frees the most of its card,
 // then the oldest.
@@ -537,6 +646,7 @@ func chooseMove(ctx context.Context, in moveInput, pool string, assignments []v1
 	claims map[types.NamespacedName]*resourcev1.ResourceClaim, now time.Time, interval time.Duration) (*moveCandidate, []moveSkip, error) {
 	var cands []*moveCandidate
 	var skipped []moveSkip
+	var before *inventory.Pool
 	for i := range assignments {
 		ga := &assignments[i]
 		if ga.Spec.Pool != pool {
@@ -547,7 +657,13 @@ func chooseMove(ctx context.Context, in moveInput, pool string, assignments []v1
 			skipped = append(skipped, moveSkip{ga, why})
 			continue
 		}
-		c, why, err := evaluateMove(ctx, in, ga, claim)
+		if before == nil {
+			var err error
+			if before, err = buildBefore(ctx, in); err != nil {
+				return nil, nil, err
+			}
+		}
+		c, why, err := evaluateMove(ctx, in, before, ga, claim)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -597,7 +713,7 @@ func claimIndex(claims []resourcev1.ResourceClaim) map[types.NamespacedName]*res
 // move per pool per interval and enqueues the chosen assignment's
 // reconcile, which carries the move out (startMove).
 func (r *GPUAssignmentReconciler) evaluateMoves(ctx context.Context, data map[string]string) {
-	s := r.moves.update(ctx, data)
+	s := r.moves.update(ctx, data, r.queues.enabled())
 	if !s.On {
 		return
 	}
@@ -612,6 +728,13 @@ func (r *GPUAssignmentReconciler) evaluateMoves(ctx context.Context, data map[st
 		}
 	}
 	claims := claimIndex(claimList.Items)
+	live := map[types.UID]bool{}
+	for i := range assignments.Items {
+		if a := &assignments.Items[i]; a.DeletionTimestamp.IsZero() {
+			live[a.UID] = true
+		}
+	}
+	r.moves.prune(live)
 	now := time.Now()
 	for _, pool := range r.cfg.Pools {
 		if !r.moves.mayPick(pool, now, s.Interval) {
@@ -735,9 +858,9 @@ func (r *GPUAssignmentReconciler) startMove(ctx context.Context, ga *v1alpha1.GP
 	if err != nil {
 		return abandon(err.Error())
 	}
-	s := r.moves.update(ctx, data)
+	s := r.moves.update(ctx, data, r.queues.enabled())
 	if !s.On {
-		return abandon("the setting was switched off")
+		return abandon("the setting is off")
 	}
 
 	// The pool's lock: no claim of the pool is created while the move is
@@ -770,6 +893,14 @@ func (r *GPUAssignmentReconciler) startMove(ctx context.Context, ga *v1alpha1.GP
 	if why := moveIneligible(&fresh, claimp, now, s.Interval); why != "" {
 		return abandon(why)
 	}
+	// The claim must be possible to make again: the namespace still opted
+	// in, the pool's quota with room for it once the old claim is gone.
+	if why, err := r.canRecreate(ctx, fresh.Namespace, pool); err != nil || why != "" {
+		if err != nil {
+			why = err.Error()
+		}
+		return abandon(why)
+	}
 
 	// Step 2: placement on the inventory without this device.
 	var class resourcev1.DeviceClass
@@ -788,7 +919,11 @@ func (r *GPUAssignmentReconciler) startMove(ctx context.Context, ga *v1alpha1.GP
 	opts := r.inventoryOptions()
 	opts.FullCardOnly = cardSet(parseCardList(data[fullCardOnlyKey(pool)]))
 	in := moveInput{Class: &class, Driver: DriverName(&class), Slices: sl.Items, Claims: claims, Opts: opts}
-	cand, why, err := evaluateMove(ctx, in, &fresh, &claim)
+	before, err := buildBefore(ctx, in)
+	if err != nil {
+		return abandon(err.Error())
+	}
+	cand, why, err := evaluateMove(ctx, in, before, &fresh, &claim)
 	if err != nil {
 		return abandon(err.Error())
 	}
@@ -812,10 +947,8 @@ func (r *GPUAssignmentReconciler) startMove(ctx context.Context, ga *v1alpha1.GP
 	mlog.Info("reservation move started", "claim", claim.Name, "reason", cand.Reason)
 
 	// Step 4: release, guarded by the resourceVersion read in step 1.
-	if hook := r.moves.hook(); hook != nil {
-		hook(ctx, &claim)
-	}
-	data4, err := releasePatch(&claim, reservationIndex(claim.Status.ReservedFor, fresh.UID))
+	r.moves.runHook(ctx, true, &claim)
+	data4, err := moveReleasePatch(&claim, &fresh)
 	if err != nil {
 		return ctrl.Result{}, true, err
 	}
@@ -825,16 +958,88 @@ func (r *GPUAssignmentReconciler) startMove(ctx context.Context, ga *v1alpha1.GP
 				fmt.Sprintf("claim %s changed since it was checked (a pod may have started to use it): %s", claim.Name, apiMessage(err)))
 		}
 		// Unknown outcome: the next reconcile finds out (continueMove).
+		markReleased(q, key)
 		return ctrl.Result{}, true, fmt.Errorf("release claim %s for the move: %w", claim.Name, err)
 	}
+	markReleased(q, key)
 	mlog.Info("claim released for the move", "claim", claim.Name,
 		"window", "a pod that references the claim from now on waits Pending until the new claim is reserved")
 
-	// Step 5: delete it, unless it changed since the release.
-	if _, err := r.deleteClaimIfUnchanged(ctx, &claim); err != nil {
+	// Step 5: delete it, unless it changed since the release (a pod was
+	// scheduled on it: it is left alone and reserved again).
+	r.moves.runHook(ctx, false, &claim)
+	deleted, err := r.deleteClaimIfUnchanged(ctx, &claim)
+	if err != nil {
 		return ctrl.Result{}, true, err
 	}
+	if !deleted {
+		mlog.Info("claim changed after the release; it is left alone and reserved again", "claim", claim.Name)
+	}
 	return ctrl.Result{RequeueAfter: shortRequeue}, true, nil
+}
+
+// markReleased records that the move's release may have happened. q.mu is
+// held.
+func markReleased(q *poolQueue, key types.NamespacedName) {
+	if e, ok := q.moving[key]; ok {
+		e.released = true
+		q.moving[key] = e
+	}
+}
+
+// moveReleasePatch is the move's release of the claim: the assignment's
+// entry, its only one, removed and the allocation cleared, guarded by the
+// claim's resourceVersion (releasePatch).
+func moveReleasePatch(claim *resourcev1.ResourceClaim, ga *v1alpha1.GPUAssignment) ([]byte, error) {
+	if len(claim.Status.ReservedFor) != 1 || claim.Status.ReservedFor[0].UID != ga.UID || claim.Status.Allocation == nil {
+		return nil, fmt.Errorf("claim %s is not allocated and reserved for %s alone", claim.Name, ga.Name)
+	}
+	return releasePatch(claim, 0)
+}
+
+// canRecreate returns why the claim of an assignment of the namespace could
+// not be made again after a move, or "": read from the API server, the
+// namespace must still carry the opt-in label, and the namespace must have
+// a quota for the pool (pool access), computed, and not over its limit:
+// used, which counts the old claim, at most hard, so that once the old
+// claim is gone the new one fits (the check ensureClaim makes, without this
+// assignment's own device).
+func (r *GPUAssignmentReconciler) canRecreate(ctx context.Context, namespace, pool string) (string, error) {
+	var ns corev1.Namespace
+	if err := r.apiReader.Get(ctx, client.ObjectKey{Name: namespace}, &ns); err != nil {
+		return "", fmt.Errorf("get namespace %s: %w", namespace, err)
+	}
+	if ns.Labels[r.cfg.OptInLabel] != "true" {
+		return fmt.Sprintf("namespace %s is no longer opted in", namespace), nil
+	}
+	var quotas corev1.ResourceQuotaList
+	if err := r.apiReader.List(ctx, &quotas, client.InNamespace(namespace)); err != nil {
+		return "", fmt.Errorf("list resource quotas of namespace %s: %w", namespace, err)
+	}
+	name := quotaResource(pool)
+	access := false
+	for _, q := range quotas.Items {
+		if len(q.Spec.Scopes) > 0 || q.Spec.ScopeSelector != nil {
+			continue
+		}
+		_, inSpec := q.Spec.Hard[name]
+		hard, inStatus := q.Status.Hard[name]
+		if !inSpec && !inStatus {
+			continue
+		}
+		access = true
+		used, computed := q.Status.Used[name]
+		switch {
+		case !inStatus || !computed:
+			return fmt.Sprintf("quota %s for pool %s is not computed yet", q.Name, pool), nil
+		case used.Cmp(hard) > 0:
+			return fmt.Sprintf("quota %s for pool %s is over its limit (%s of %s): the claim could not be made again", q.Name, pool, used.String(), hard.String()), nil
+		}
+	}
+	if !access {
+		return fmt.Sprintf("namespace %s has no GPU quota for pool %s: the claim could not be made again", namespace, pool), nil
+	}
+	return "", nil
 }
 
 // abandonStarted clears Moving after the guarded release failed: nothing
@@ -889,24 +1094,78 @@ func (r *GPUAssignmentReconciler) forgetMoving(ga *v1alpha1.GPUAssignment) {
 	delete(q.moving, client.ObjectKeyFromObject(ga))
 }
 
-// continueMove deletes the claim a move released when the deletion did not
-// happen yet (the reconcile that released it failed, or the cache shows the
-// claim between the release and the deletion). It reports whether the
-// claim was the released one.
-func (r *GPUAssignmentReconciler) continueMove(ctx context.Context, ga *v1alpha1.GPUAssignment, claim *resourcev1.ResourceClaim) (bool, error) {
-	if !isMoving(ga) || !claim.DeletionTimestamp.IsZero() || claim.Status.Allocation != nil ||
-		reservationIndex(claim.Status.ReservedFor, ga.UID) >= 0 || len(claim.Status.ReservedFor) > 0 {
-		return false, nil
+// releasedMove reports whether this process released the assignment's
+// claim for a move that is not over.
+func (r *GPUAssignmentReconciler) releasedMove(ga *v1alpha1.GPUAssignment) bool {
+	e, ok := r.movingEntryOf(ga)
+	return ok && e.released
+}
+
+// markUnreleased records that the old claim keeps (or got back) an
+// allocation: from now on it is judged as the assignment's claim.
+func (r *GPUAssignmentReconciler) markUnreleased(ga *v1alpha1.GPUAssignment) {
+	q := r.queues.pool(ga.Spec.Pool)
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	key := client.ObjectKeyFromObject(ga)
+	if e, ok := q.moving[key]; ok && e.uid == ga.UID {
+		e.released = false
+		q.moving[key] = e
+	}
+}
+
+// continueMove handles the claim the cache shows when it is the one this
+// process released for a move: the cache may lag behind the release and
+// the deletion, so the old claim proves nothing. A released claim not
+// deleted yet is deleted; otherwise the API server says what it is: gone or
+// replaced (the cache lags: wait for the new one), still reserved for the
+// assignment (the release did not happen) or allocated again (a pod was
+// scheduled on it before the deletion): then the move ends on that claim,
+// which is returned so the caller reserves the API server's copy. handled
+// tells that the status says why the assignment waits.
+func (r *GPUAssignmentReconciler) continueMove(ctx context.Context, ga *v1alpha1.GPUAssignment, claim *resourcev1.ResourceClaim) (bool, *resourcev1.ResourceClaim, error) {
+	if !isMoving(ga) {
+		return false, nil, nil
 	}
 	e, ok := r.movingEntryOf(ga)
-	if !ok || e.oldClaim != claim.UID {
-		return false, nil
+	if !ok || !e.released || claim.UID != e.oldClaim {
+		return false, nil, nil
 	}
-	if _, err := r.deleteClaimIfUnchanged(ctx, claim); err != nil {
-		return true, err
+	released := func(c *resourcev1.ResourceClaim) bool {
+		return c.DeletionTimestamp.IsZero() && c.Status.Allocation == nil && len(c.Status.ReservedFor) == 0
 	}
-	r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, fmt.Sprintf("claim %s is being made again for the move", claim.Name))
-	return true, nil
+	waiting := fmt.Sprintf("claim %s is being made again for the move", claim.Name)
+	if released(claim) {
+		if _, err := r.deleteClaimIfUnchanged(ctx, claim); err != nil {
+			return true, nil, err
+		}
+		r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, waiting)
+		return true, nil, nil
+	}
+	var fresh resourcev1.ResourceClaim
+	err := r.apiReader.Get(ctx, client.ObjectKeyFromObject(claim), &fresh)
+	switch {
+	case apierrors.IsNotFound(err) || (err == nil && fresh.UID != e.oldClaim):
+		r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, waiting)
+		return true, nil, nil
+	case err != nil:
+		return true, nil, fmt.Errorf("get claim %s: %w", claim.Name, err)
+	case !fresh.DeletionTimestamp.IsZero():
+		r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, waiting)
+		return true, nil, nil
+	case released(&fresh):
+		if _, err := r.deleteClaimIfUnchanged(ctx, &fresh); err != nil {
+			return true, nil, err
+		}
+		r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, waiting)
+		return true, nil, nil
+	}
+	// Reserved for the assignment still, or allocated again: the move ends
+	// on the old claim, judged by the device it holds.
+	logf.FromContext(ctx).Info("the claim released for the move is allocated again; it stays the assignment's claim",
+		"assignment", ga.Name, "namespace", ga.Namespace, "claim", fresh.Name, "reservedFor", len(fresh.Status.ReservedFor))
+	r.markUnreleased(ga)
+	return false, &fresh, nil
 }
 
 // moveObservation is what one reconcile saw of the claim it reserved.
@@ -924,9 +1183,11 @@ var transientMoveReasons = []string{v1alpha1.ReasonWaitingForAllocation, v1alpha
 // ends, as moved when the claim is a new one (or, after a restart, the
 // device changed), as abandoned otherwise; when the normal path reports
 // anything else the move failed and the assignment follows that path.
-func (r *GPUAssignmentReconciler) applyMove(ctx context.Context, orig, ga *v1alpha1.GPUAssignment, obs *moveObservation) {
+//
+// It returns when to look again (zero: no need).
+func (r *GPUAssignmentReconciler) applyMove(ctx context.Context, orig, ga *v1alpha1.GPUAssignment, obs *moveObservation) time.Duration {
 	if !isMoving(orig) || !isMoving(ga) {
-		return
+		return 0
 	}
 	pool := ga.Spec.Pool
 	log := logf.FromContext(ctx).WithValues("assignment", ga.Name, "namespace", ga.Namespace, "pool", pool)
@@ -936,11 +1197,30 @@ func (r *GPUAssignmentReconciler) applyMove(ctx context.Context, orig, ga *v1alp
 	if known {
 		fromCard, fromDevice = e.fromCard, e.fromDevice
 	}
+	sameClaim := known && obs != nil && obs.claimUID == e.oldClaim
+	transient := func() bool {
+		if cond == nil || ga.Status.Phase != v1alpha1.PhasePending {
+			return false
+		}
+		if slices.Contains(transientMoveReasons, cond.Reason) {
+			return true
+		}
+		// The quota's usage drops once the quota controller sees the old
+		// claim go; until then the new one may be refused.
+		return cond.Reason == v1alpha1.ReasonQuotaExceeded && time.Since(movingSince(orig)) < moveQuotaGrace
+	}
 	switch {
+	case cond != nil && cond.Status == metav1.ConditionTrue && known && e.released && sameClaim:
+		// The old claim, seen before its release (continueMove normally
+		// catches it): nothing is concluded from it; the pool stays held.
+		r.keepMoving(orig, ga)
+		return shortRequeue
 	case cond != nil && cond.Status == metav1.ConditionTrue:
-		moved := ga.Status.Device != orig.Status.Device
-		if known && obs != nil && obs.claimUID != "" {
-			moved = obs.claimUID != e.oldClaim
+		// A new claim is a move; on the old one (allocated again, or after
+		// a restart) the device it holds decides.
+		moved := ga.Status.Card != fromCard || ga.Status.Device != fromDevice
+		if known && obs != nil && obs.claimUID != "" && !sameClaim {
+			moved = true
 		}
 		if moved {
 			msg := fmt.Sprintf("moved from card %s to card %s (device %s to %s)", cardOrUnknown(fromCard), cardOrUnknown(ga.Status.Card), fromDevice, ga.Status.Device)
@@ -956,14 +1236,8 @@ func (r *GPUAssignmentReconciler) applyMove(ctx context.Context, orig, ga *v1alp
 			log.Info("reservation move abandoned", "reason", "the claim is reserved again without having been made again", "started", true)
 		}
 		r.forgetMoving(ga)
-	case cond != nil && ga.Status.Phase == v1alpha1.PhasePending && slices.Contains(transientMoveReasons, cond.Reason):
-		st := &ga.Status
-		st.Phase = orig.Status.Phase
-		st.Device, st.Model, st.Card = orig.Status.Device, orig.Status.Model, orig.Status.Card
-		st.Consumers = orig.Status.Consumers
-		if prev := meta.FindStatusCondition(orig.Status.Conditions, v1alpha1.ConditionReserved); prev != nil {
-			meta.SetStatusCondition(&st.Conditions, *prev)
-		}
+	case transient():
+		r.keepMoving(orig, ga)
 	default:
 		why := "the assignment is " + string(ga.Status.Phase)
 		if cond != nil {
@@ -975,5 +1249,18 @@ func (r *GPUAssignmentReconciler) applyMove(ctx context.Context, orig, ga *v1alp
 		r.count(func() { countMove(pool, moveFailed) })
 		log.Info("reservation move failed", "from", fromCard, "fromDevice", fromDevice, "reason", why)
 		r.forgetMoving(ga)
+	}
+	return 0
+}
+
+// keepMoving restores what a moving assignment shows while its claim is
+// made again: the phase, device and Reserved condition it had.
+func (r *GPUAssignmentReconciler) keepMoving(orig, ga *v1alpha1.GPUAssignment) {
+	st := &ga.Status
+	st.Phase = orig.Status.Phase
+	st.Device, st.Model, st.Card = orig.Status.Device, orig.Status.Model, orig.Status.Card
+	st.Consumers = orig.Status.Consumers
+	if prev := meta.FindStatusCondition(orig.Status.Conditions, v1alpha1.ConditionReserved); prev != nil {
+		meta.SetStatusCondition(&st.Conditions, *prev)
 	}
 }

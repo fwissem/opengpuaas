@@ -9,9 +9,11 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
@@ -179,6 +181,28 @@ func TestReservationMove(t *testing.T) {
 		g.Status.Card != testCardB || !meta.IsStatusConditionTrue(g.Status.Conditions, v1alpha1.ConditionReserved) {
 		t.Errorf("while the claim is made again: %v %s, want Reserved on %s", err, describe(g), testCardB)
 	}
+	// A reconcile whose cache still shows the old claim, reserved, as
+	// before the release: nothing is concluded from it.
+	abandoned := moveCount(t, testPoolB, moveAbandoned)
+	eventually(t, waitTimeout, "the controller's cache shows A moving", func(ctx context.Context) (bool, string) {
+		var g v1alpha1.GPUAssignment
+		err := testReconciler.client.Get(ctx, client.ObjectKeyFromObject(a), &g)
+		return err == nil && isMoving(&g), fmt.Sprint(err)
+	})
+	stale := *testReconciler
+	stale.client = staleClaimClient{Client: testReconciler.client, key: claimKey(a), stale: aClaim}
+	if _, err := stale.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)}); err != nil {
+		t.Fatalf("reconcile with the stale claim: %v", err)
+	}
+	if g, err := getAssignment(ctx, a); err != nil || !isMoving(g) || g.Status.Phase != v1alpha1.PhaseReserved {
+		t.Fatalf("after a reconcile seeing the old claim: %v %s, want still moving", err, describe(g))
+	}
+	if n := moveCount(t, testPoolB, moveAbandoned); n != abandoned {
+		t.Fatalf("abandoned counter %v after the stale reconcile, want %v", n, abandoned)
+	}
+	if err := k8sClient.Get(ctx, podKey(a), &corev1.Pod{}); err != nil {
+		t.Fatalf("the allocation pod after the stale reconcile: %v", err)
+	}
 	allocateThrough(t, a, pod, testDriverB, testSlicePool, "gpu-1-partition-1", SubRequestPreferred)
 	waitForPodGone(t, a)
 	removeEntry(t, a, pod.UID)
@@ -236,30 +260,15 @@ func TestReservationMoveAbandoned(t *testing.T) {
 	}
 	abandoned := moveCount(t, testPoolB, moveAbandoned)
 	lateUID := types.UID("pod-late-" + randomSuffix(t))
-	hooked := make(chan error, 1)
-	// Runs in the controller's reconcile: no t.Fatal there.
-	testReconciler.moves.setBeforeRelease(func(ctx context.Context, claim *resourcev1.ResourceClaim) {
-		testReconciler.moves.setBeforeRelease(nil)
-		var cur resourcev1.ResourceClaim
-		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(claim), &cur)
-		if err == nil {
-			cur.Status.ReservedFor = append(cur.Status.ReservedFor, podEntry("late", lateUID))
-			err = k8sClient.Status().Update(ctx, &cur)
-		}
-		hooked <- err
+	hooked := hookMove(t, true, func(ctx context.Context, claim *resourcev1.ResourceClaim) error {
+		return editClaimStatus(ctx, claim, func(c *resourcev1.ResourceClaim) {
+			c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry("late", lateUID))
+		})
 	})
-	t.Cleanup(func() { testReconciler.moves.setBeforeRelease(nil) })
 	t.Cleanup(func() { setMoveParams(t, "", "") })
 	setMoveParams(t, "true", "1s")
 
-	select {
-	case err := <-hooked:
-		if err != nil {
-			t.Fatalf("add the late pod's entry: %v", err)
-		}
-	case <-time.After(waitTimeout):
-		t.Fatal("the move did not reach the release")
-	}
+	waitHook(t, hooked)
 	t.Cleanup(func() { removeEntry(t, a, lateUID) })
 	got := waitForAssignment(t, a, "A's move abandoned", func(g *v1alpha1.GPUAssignment) bool {
 		c := movingCondition(g)
@@ -289,4 +298,246 @@ func TestReservationMoveAbandoned(t *testing.T) {
 	if n := moveCount(t, testPoolB, moveAbandoned); n != abandoned+1 {
 		t.Errorf("abandoned counter %v, want %v", n, abandoned+1)
 	}
+}
+
+// staleClaimClient answers a Get of one claim with a stale copy, as a
+// lagging cache would.
+type staleClaimClient struct {
+	client.Client
+	key   client.ObjectKey
+	stale *resourcev1.ResourceClaim
+}
+
+func (c staleClaimClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if rc, ok := obj.(*resourcev1.ResourceClaim); ok && key == c.key {
+		c.stale.DeepCopyInto(rc)
+		return nil
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+// hookMove installs a hook before the release (release) or before the
+// deletion of the next move. It runs in the controller's reconcile, so it
+// returns an error instead of failing the test; the channel carries it.
+func hookMove(t *testing.T, release bool, f func(ctx context.Context, claim *resourcev1.ResourceClaim) error) <-chan error {
+	t.Helper()
+	done := make(chan error, 1)
+	h := func(ctx context.Context, claim *resourcev1.ResourceClaim) { done <- f(ctx, claim) }
+	if release {
+		testReconciler.moves.setHooks(h, nil)
+	} else {
+		testReconciler.moves.setHooks(nil, h)
+	}
+	t.Cleanup(func() { testReconciler.moves.setHooks(nil, nil) })
+	return done
+}
+
+// waitHook waits for the hook to have run without error.
+func waitHook(t *testing.T, done <-chan error) {
+	t.Helper()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("hook: %v", err)
+		}
+	case <-time.After(waitTimeout):
+		t.Fatal("the move did not reach the hook")
+	}
+}
+
+// editClaimStatus changes the claim's status as the control plane, without
+// the testing.T helpers (it runs in a hook).
+func editClaimStatus(ctx context.Context, claim *resourcev1.ResourceClaim, mutate func(*resourcev1.ResourceClaim)) error {
+	var cur resourcev1.ResourceClaim
+	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(claim), &cur); err != nil {
+		return err
+	}
+	mutate(&cur)
+	return k8sClient.Status().Update(ctx, &cur)
+}
+
+// switchMovesOff sets moveUnusedReservations to false from a hook, so that
+// an assignment left eligible is not picked again.
+func switchMovesOff(ctx context.Context) error {
+	body, err := json.Marshal(map[string]any{"data": map[string]any{MoveUnusedReservationsKey: "false"}})
+	if err != nil {
+		return err
+	}
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: policyParamsKey.Namespace, Name: policyParamsKey.Name}}
+	return adminClient.Patch(ctx, cm, client.RawPatch(types.MergePatchType, body))
+}
+
+// TestReservationMoveOptedOut: the lone reservation of a namespace that was
+// opted out is never moved: its claim could not be made again.
+func TestReservationMoveOptedOut(t *testing.T) {
+	a, _, _ := moveLayout(t, "mvo")
+	ctx := testCtx(t)
+	aClaim, err := getClaim(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setOptIn(t, a.Namespace, false)
+	waitForAssignment(t, a, "NamespaceEnabled false", func(g *v1alpha1.GPUAssignment) bool {
+		return hasCondition(g, v1alpha1.ConditionNamespaceEnabled, metav1.ConditionFalse, v1alpha1.ReasonNamespaceDisabled)
+	})
+	t.Cleanup(func() { setMoveParams(t, "", "") })
+	setMoveParams(t, "true", "1s")
+	time.Sleep(2500 * time.Millisecond)
+	pokeMoves()
+	time.Sleep(500 * time.Millisecond)
+	if c, err := getClaim(ctx, a); err != nil || c.UID != aClaim.UID {
+		t.Errorf("A's claim in the opted-out namespace: %v (UID %s, want %s)", err, c.UID, aClaim.UID)
+	}
+	if g, _ := getAssignment(ctx, a); movingCondition(g) != nil {
+		t.Errorf("A in the opted-out namespace has a Moving condition: %s", describe(g))
+	}
+}
+
+// TestReservationMoveAbandonedOnClaimEdit: a change of the claim that does
+// not touch reservedFor (a label) between the check and the release also
+// makes the guarded release fail: abandoned, claim untouched.
+func TestReservationMoveAbandonedOnClaimEdit(t *testing.T) {
+	a, _, _ := moveLayout(t, "mve")
+	ctx := testCtx(t)
+	aClaim, err := getClaim(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	abandoned := moveCount(t, testPoolB, moveAbandoned)
+	hooked := hookMove(t, true, func(ctx context.Context, claim *resourcev1.ResourceClaim) error {
+		var cur resourcev1.ResourceClaim
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(claim), &cur); err != nil {
+			return err
+		}
+		cur.Labels["test.dra-gpu-portal.io/touched"] = "true"
+		if err := k8sClient.Update(ctx, &cur); err != nil {
+			return err
+		}
+		return switchMovesOff(ctx)
+	})
+	t.Cleanup(func() { setMoveParams(t, "", "") })
+	setMoveParams(t, "true", "1s")
+	waitHook(t, hooked)
+	got := waitForAssignment(t, a, "A's move abandoned", func(g *v1alpha1.GPUAssignment) bool {
+		c := movingCondition(g)
+		return c != nil && c.Status == metav1.ConditionFalse && c.Reason == v1alpha1.ReasonMoveAbandoned
+	})
+	if got.Status.Phase != v1alpha1.PhaseReserved || got.Status.Device != "gpu-0-partition-0" {
+		t.Errorf("after the abandoned move: %s", describe(got))
+	}
+	c, err := getClaim(ctx, a)
+	if err != nil || c.UID != aClaim.UID || c.Status.Allocation == nil || ourEntry(c, a) == nil {
+		t.Fatalf("A's claim after the abandoned move: %v, UID %s (want %s)", err, c.UID, aClaim.UID)
+	}
+	eventually(t, waitTimeout, "abandoned counter", func(context.Context) (bool, string) {
+		n := moveCount(t, testPoolB, moveAbandoned)
+		return n == abandoned+1, fmt.Sprintf("%v, want %v", n, abandoned+1)
+	})
+}
+
+// TestReservationMoveKeptAfterRelease: a pod that the scheduler allocates
+// the released claim for, before the controller deletes it, makes the
+// deletion's precondition fail: the claim is left alone and reserved again
+// for A, and the outcome is read from the device it holds: the same, so
+// the move is abandoned.
+func TestReservationMoveKeptAfterRelease(t *testing.T) {
+	a, _, _ := moveLayout(t, "mvk")
+	ctx := testCtx(t)
+	aClaim, err := getClaim(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	abandoned := moveCount(t, testPoolB, moveAbandoned)
+	lateUID := types.UID("pod-late-" + randomSuffix(t))
+	hooked := hookMove(t, false, func(ctx context.Context, claim *resourcev1.ResourceClaim) error {
+		return editClaimStatus(ctx, claim, func(c *resourcev1.ResourceClaim) {
+			c.Status.Allocation = &resourcev1.AllocationResult{Devices: resourcev1.DeviceAllocationResult{
+				Results: []resourcev1.DeviceRequestAllocationResult{{
+					Request: RequestName + "/" + SubRequestPreferred, Driver: testDriverB, Pool: testSlicePool, Device: "gpu-0-partition-0",
+				}},
+			}}
+			c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry("late", lateUID))
+		})
+	})
+	t.Cleanup(func() { setMoveParams(t, "", "") })
+	setMoveParams(t, "true", "1s")
+	waitHook(t, hooked)
+	t.Cleanup(func() { removeEntry(t, a, lateUID) })
+	got := waitForAssignment(t, a, "A's move ended on the old claim", func(g *v1alpha1.GPUAssignment) bool {
+		c := movingCondition(g)
+		return c != nil && c.Status == metav1.ConditionFalse && g.Status.Phase == v1alpha1.PhaseReserved
+	})
+	if c := movingCondition(got); c.Reason != v1alpha1.ReasonMoveAbandoned || got.Status.Device != "gpu-0-partition-0" {
+		t.Errorf("after the move: %s, want MoveAbandoned on gpu-0-partition-0", describe(got))
+	}
+	c, err := getClaim(ctx, a)
+	if err != nil || c.UID != aClaim.UID || ourEntry(c, a) == nil {
+		t.Fatalf("A's claim: %v, UID %s (want %s), reserved %v", err, c.UID, aClaim.UID, err == nil && ourEntry(c, a) != nil)
+	}
+	waitForAssignment(t, a, "A with the late consumer", func(g *v1alpha1.GPUAssignment) bool {
+		return len(g.Status.Consumers) == 1 && g.Status.Consumers[0] == "late"
+	})
+	eventually(t, waitTimeout, "abandoned counter", func(context.Context) (bool, string) {
+		n := moveCount(t, testPoolB, moveAbandoned)
+		return n == abandoned+1, fmt.Sprintf("%v, want %v", n, abandoned+1)
+	})
+}
+
+// TestReservationMoveFailed: the namespace loses its quota for the pool
+// after the release (the hook deletes it and waits for the controller's
+// cache to see it): the claim cannot be made again, the assignment follows
+// the normal path (Failed, NoPoolAccess) and the move ends as failed, with
+// a Warning event and the failed counter.
+func TestReservationMoveFailed(t *testing.T) {
+	a, _, _ := moveLayout(t, "mvf")
+	failed := moveCount(t, testPoolB, moveFailed)
+	name := quotaResource(testPoolB)
+	poolQuotas := func(ctx context.Context, c client.Reader) ([]corev1.ResourceQuota, error) {
+		var list corev1.ResourceQuotaList
+		if err := c.List(ctx, &list, client.InNamespace(a.Namespace)); err != nil {
+			return nil, err
+		}
+		var out []corev1.ResourceQuota
+		for _, q := range list.Items {
+			if _, ok := q.Spec.Hard[name]; ok {
+				out = append(out, q)
+			}
+		}
+		return out, nil
+	}
+	hooked := hookMove(t, false, func(ctx context.Context, _ *resourcev1.ResourceClaim) error {
+		qs, err := poolQuotas(ctx, k8sClient)
+		if err != nil {
+			return err
+		}
+		for i := range qs {
+			if err := k8sClient.Delete(ctx, &qs[i]); err != nil && !apierrors.IsNotFound(err) {
+				return err
+			}
+		}
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			left, err := poolQuotas(ctx, testReconciler.client)
+			if err != nil || len(left) == 0 {
+				return err
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("the controller's cache still shows %d quotas", len(left))
+			}
+		}
+	})
+	t.Cleanup(func() { setMoveParams(t, "", "") })
+	setMoveParams(t, "true", "1s")
+	waitHook(t, hooked)
+	got := waitForAssignment(t, a, "A's move failed", func(g *v1alpha1.GPUAssignment) bool {
+		c := movingCondition(g)
+		return c != nil && c.Status == metav1.ConditionFalse && c.Reason == v1alpha1.ReasonMoveFailed
+	})
+	if got.Status.Phase != v1alpha1.PhaseFailed || !hasCondition(got, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonNoPoolAccess) {
+		t.Errorf("after the failed move: %s, want Failed with NoPoolAccess", describe(got))
+	}
+	waitForEvent(t, a, corev1.EventTypeWarning, eventMoveFailed)
+	eventually(t, waitTimeout, "failed counter", func(context.Context) (bool, string) {
+		n := moveCount(t, testPoolB, moveFailed)
+		return n == failed+1, fmt.Sprintf("%v, want %v", n, failed+1)
+	})
 }

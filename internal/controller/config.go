@@ -243,6 +243,11 @@ func (c *Config) Validate() error {
 	if c.MoveInterval == 0 {
 		c.MoveInterval = DefaultMoveInterval
 	}
+	if c.MoveUnusedReservations && !c.SerializePerPool {
+		// A move counts on the gate: no other placement of the pool may
+		// race the claim being made again.
+		errs = append(errs, errors.New("moving unused reservations needs --serialize-per-pool=true"))
+	}
 	if c.PositionAttribute != "" {
 		// Written into the claim's CEL selector, as the card attribute.
 		if err := validateAttributeName(c.PositionAttribute); err != nil {

@@ -501,7 +501,9 @@ func (r *GPUAssignmentReconciler) reconcile(ctx context.Context, req ctrl.Reques
 
 	orig := ga.DeepCopy()
 	res, err := r.reconcileActive(ctx, &ga)
-	r.applyMove(ctx, orig, &ga, r.obs)
+	if d := r.applyMove(ctx, orig, &ga, r.obs); d > 0 && (res.RequeueAfter == 0 || d < res.RequeueAfter) {
+		res.RequeueAfter = d
+	}
 	if nerr := r.applyNamespaceState(ctx, &ga); nerr != nil {
 		err = errors.Join(err, nerr)
 	}
@@ -613,10 +615,12 @@ func (r *GPUAssignmentReconciler) reconcileActive(ctx context.Context, ga *v1alp
 	}
 	// A claim released by a move and not deleted yet is deleted, not
 	// allocated again.
-	if released, err := r.continueMove(ctx, ga, claim); released || err != nil {
+	if handled, fresh, err := r.continueMove(ctx, ga, claim); handled || err != nil {
 		r.applyExpiry(ga, expired)
 		timer.at(shortRequeue)
 		return timer.result(), err
+	} else if fresh != nil {
+		claim = fresh
 	}
 	if !created && claim.DeletionTimestamp.IsZero() && reservationIndex(claim.Status.ReservedFor, ga.UID) < 0 {
 		// A claim found by name is reserved or allocated only if it is the
@@ -643,9 +647,9 @@ func (r *GPUAssignmentReconciler) reconcileActive(ctx context.Context, ga *v1alp
 		timer.at(shortRequeue)
 
 	case claim.Status.Allocation == nil:
-		// A moving reservation keeps its Reserved condition while its claim
-		// is made again: that is no loss.
-		if c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionReserved); c != nil && c.Status == metav1.ConditionTrue && !isMoving(ga) {
+		// A reservation this process released for a move keeps its Reserved
+		// condition while its claim is made again: that is no loss.
+		if c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionReserved); c != nil && c.Status == metav1.ConditionTrue && !r.releasedMove(ga) {
 			r.recorder.Eventf(ga, corev1.EventTypeWarning, eventAllocationLost, "claim %s lost its allocation, allocating again", claim.Name)
 		}
 		wait, err := r.allocate(ctx, ga, claim, now, expired)
