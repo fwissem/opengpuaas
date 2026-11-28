@@ -158,6 +158,10 @@ type SizesPublisher struct {
 // retries it without logging it again.
 var errReported = errors.New("already reported")
 
+// errParamsMissing is the error of readParams when the ConfigMap does not
+// exist: no card is then reserved, which the metrics may show.
+var errParamsMissing = errors.New("not found")
+
 // NewSizesPublisher builds the publisher for the reconciler's pools.
 func NewSizesPublisher(c cache.Cache, apiReader client.Reader, writer client.Client, params types.NamespacedName, cfg Config) *SizesPublisher {
 	return &SizesPublisher{
@@ -328,8 +332,9 @@ func runDebounced(ctx context.Context, trigger <-chan struct{}, resync <-chan ti
 
 // publish computes every pool's sizes and patches the changed sizes keys.
 // It reads the parameter ConfigMap first, for the cards reserved for
-// whole-card use (fullCardOnly.<pool>), which the pool metrics reflect; the
-// metrics are refreshed even when the ConfigMap cannot be read.
+// whole-card use (fullCardOnly.<pool>), which the pool metrics reflect. The
+// metrics are refreshed when the ConfigMap does not exist (no card is
+// reserved then), not when it cannot be read: the marking is then unknown.
 func (p *SizesPublisher) publish(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, sizesTimeout)
 	defer cancel()
@@ -337,6 +342,11 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 	var cmErr error
 	if p.params.Name != "" {
 		cm, cmErr = p.readParams(ctx)
+		if cmErr != nil && !errors.Is(cmErr, errParamsMissing) {
+			// The marking is unknown: gauges computed without it would
+			// pretend that no card is reserved. Keep the last ones.
+			return cmErr
+		}
 	}
 	var reserved map[string][]string
 	if cm != nil {
@@ -405,11 +415,11 @@ func (p *SizesPublisher) readParams(ctx context.Context) (*corev1.ConfigMap, err
 			return nil, fmt.Errorf("get the policy parameters: %w", err)
 		}
 		if p.paramsMissing {
-			return nil, fmt.Errorf("the policy parameters do not exist: %w", errReported)
+			return nil, fmt.Errorf("the policy parameters do not exist: %w (%w)", errParamsMissing, errReported)
 		}
 		p.paramsMissing = true
 		logf.FromContext(ctx).Error(err, "the policy parameters do not exist; pool sizes are not published until an administrator creates them")
-		return nil, fmt.Errorf("the policy parameters do not exist: %w", errReported)
+		return nil, fmt.Errorf("the policy parameters do not exist: %w (%w)", errParamsMissing, errReported)
 	}
 	if p.paramsMissing {
 		p.paramsMissing = false
@@ -422,15 +432,27 @@ func (p *SizesPublisher) readParams(ctx context.Context) (*corev1.ConfigMap, err
 // pool that name no card of it, which are ignored: once when the list
 // changes, not on every refresh.
 func (p *SizesPublisher) logUnknownCards(ctx context.Context, pool *inventory.Pool, ids []string) {
-	unknown := strings.Join(unknownCards(pool, ids), ",")
+	ids = unknownCards(pool, ids)
+	unknown := strings.Join(ids, ",")
 	if p.unknownLogged[pool.Name] == unknown {
 		return
 	}
 	p.unknownLogged[pool.Name] = unknown
 	if unknown != "" {
 		logf.FromContext(ctx).Info("cards reserved for whole-card use that the pool does not have are ignored",
-			"pool", pool.Name, "key", fullCardOnlyKey(pool.Name), "unknownCards", unknown)
+			"pool", pool.Name, "key", fullCardOnlyKey(pool.Name), "unknownCards", truncatedList(ids, maxLoggedIDs), "unknownCount", len(ids))
 	}
+}
+
+// maxLoggedIDs bounds the identities one log line lists.
+const maxLoggedIDs = 20
+
+// truncatedList joins the first max ids, followed by how many more there are.
+func truncatedList(ids []string, max int) string {
+	if len(ids) <= max {
+		return strings.Join(ids, ",")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(ids[:max], ","), len(ids)-max)
 }
 
 // inventories builds the inventory of each pool; a pool whose DeviceClass is

@@ -139,15 +139,32 @@ func CardSelector(driver, attribute, value string, isInt bool) string {
 	return cardAttributeRef(driver, attribute) + " == " + cardLiteral(cardValue{Value: value, Int: isInt})
 }
 
+// cardGuard is the presence test of the card attribute,
+// "<name>" in device.attributes["<domain>"], and cardAccessor the attribute
+// itself, device.attributes["<domain>"].<name>. An unqualified attribute name
+// is in the driver's domain.
+func cardGuard(driver, attribute string) string {
+	domain, name := attributeDomain(driver, attribute)
+	return fmt.Sprintf("%q in device.attributes[%q]", name, domain)
+}
+
+func cardAccessor(driver, attribute string) string {
+	domain, name := attributeDomain(driver, attribute)
+	return fmt.Sprintf("device.attributes[%q].%s", domain, name)
+}
+
+func attributeDomain(driver, attribute string) (domain, name string) {
+	if d, n, ok := strings.Cut(attribute, "/"); ok {
+		return d, n
+	}
+	return driver, attribute
+}
+
 // cardAttributeRef is the presence guard and the reference to the card
 // attribute, without the comparison: "<name>" in device.attributes["<domain>"]
 // && device.attributes["<domain>"].<name>.
 func cardAttributeRef(driver, attribute string) string {
-	domain, name := driver, attribute
-	if d, n, ok := strings.Cut(attribute, "/"); ok {
-		domain, name = d, n
-	}
-	return fmt.Sprintf("%q in device.attributes[%q] && device.attributes[%q].%s", name, domain, domain, name)
+	return cardGuard(driver, attribute) + " && " + cardAccessor(driver, attribute)
 }
 
 // cardLiteral is a card attribute's value as a CEL literal: a quoted string
@@ -160,14 +177,21 @@ func cardLiteral(v cardValue) string {
 }
 
 // ExclusionSelector returns what the controller appends to a size selector
-// to rule cards out:
+// to rule cards out. When every value has the same type:
 //
-//	&& !("<name>" in device.attributes["<domain>"] && device.attributes["<domain>"].<name> in [<values>])
+//	&& !(<guard> && <attribute> in [<values>])
 //
-// with the values deduplicated and sorted (by value; a string before an
-// integer of the same text), so the text is deterministic. The guard makes a
-// device without the attribute a match, not an evaluation error (see
-// CardSelector). It returns "" when there is no card to exclude.
+// and when string and integer values are mixed, one list per type, strings
+// first, because Kubernetes compiles DRA selectors with homogeneous aggregate
+// literals and refuses a list that mixes types:
+//
+//	&& !(<guard> && (<attribute> in [<strings>] || <attribute> in [<integers>]))
+//
+// <guard> is "<name>" in device.attributes["<domain>"] and <attribute>
+// device.attributes["<domain>"].<name>. Each list is deduplicated and sorted
+// by text, so the selector is deterministic. The guard makes a device without
+// the attribute a match, not an evaluation error (see CardSelector). It
+// returns "" when there is no card to exclude.
 func ExclusionSelector(driver, attribute string, cards []cardValue) string {
 	if len(cards) == 0 {
 		return ""
@@ -175,11 +199,26 @@ func ExclusionSelector(driver, attribute string, cards []cardValue) string {
 	sorted := slices.Clone(cards)
 	slices.SortFunc(sorted, compareCardValues)
 	sorted = slices.Compact(sorted)
-	lits := make([]string, len(sorted))
-	for i, v := range sorted {
-		lits[i] = cardLiteral(v)
+	var strs, ints []string
+	for _, v := range sorted {
+		if v.Int {
+			ints = append(ints, cardLiteral(v))
+		} else {
+			strs = append(strs, cardLiteral(v))
+		}
 	}
-	return fmt.Sprintf(" && !(%s in [%s])", cardAttributeRef(driver, attribute), strings.Join(lits, ", "))
+	acc := cardAccessor(driver, attribute)
+	in := func(lits []string) string { return acc + " in [" + strings.Join(lits, ", ") + "]" }
+	var test string
+	switch {
+	case len(ints) == 0:
+		test = in(strs)
+	case len(strs) == 0:
+		test = in(ints)
+	default:
+		test = "(" + in(strs) + " || " + in(ints) + ")"
+	}
+	return " && !(" + cardGuard(driver, attribute) + " && " + test + ")"
 }
 
 func compareCardValues(a, b cardValue) int {
@@ -197,16 +236,65 @@ func compareCardValues(a, b cardValue) int {
 
 // isExclusionOf reports whether selector is size followed by an exclusion
 // clause exactly as ExclusionSelector builds it, for some non-empty list of
-// cards. The list is parsed and the clause rebuilt from it must give the
-// same text, so only the controller's canonical form (sorted, without
-// duplicates, quoted as strconv.Quote quotes) is accepted.
+// cards.
 func isExclusionOf(selector, size, driver, attribute string) bool {
-	body, ok := strings.CutPrefix(selector, size+" && !("+cardAttributeRef(driver, attribute)+" in [")
+	_, ok := parseExclusion(selector, size, driver, attribute)
+	return ok
+}
+
+// parseExclusion returns the cards that selector excludes when it is size
+// followed by an exclusion clause exactly as ExclusionSelector builds it, in
+// either form. The lists are parsed and the clause rebuilt from them must
+// give the same text, so only the controller's canonical form (homogeneous
+// lists, sorted, without duplicates, quoted as strconv.Quote quotes) is
+// accepted. A selector that is size alone excludes nothing and is not an
+// exclusion.
+func parseExclusion(selector, size, driver, attribute string) ([]cardValue, bool) {
+	body, ok := strings.CutPrefix(selector, size+" && !("+cardGuard(driver, attribute)+" && ")
 	if !ok {
-		return false
+		return nil, false
 	}
-	if body, ok = strings.CutSuffix(body, "])"); !ok || body == "" {
-		return false
+	if body, ok = strings.CutSuffix(body, ")"); !ok {
+		return nil, false
+	}
+	acc := cardAccessor(driver, attribute)
+	var cards []cardValue
+	if inner, ok := strings.CutPrefix(body, "("); ok {
+		inner, ok = strings.CutSuffix(inner, ")")
+		if !ok {
+			return nil, false
+		}
+		first, rest, ok := parseLiteralList(inner, acc)
+		if !ok {
+			return nil, false
+		}
+		if rest, ok = strings.CutPrefix(rest, " || "); !ok {
+			return nil, false
+		}
+		second, rest, ok := parseLiteralList(rest, acc)
+		if !ok || rest != "" {
+			return nil, false
+		}
+		cards = append(first, second...)
+	} else {
+		var rest string
+		if cards, rest, ok = parseLiteralList(body, acc); !ok || rest != "" {
+			return nil, false
+		}
+	}
+	if size+ExclusionSelector(driver, attribute, cards) != selector {
+		return nil, false
+	}
+	return cards, true
+}
+
+// parseLiteralList parses `<acc> in [<literals>]` at the start of s and
+// returns the values and what follows the closing bracket. The list must not
+// be empty.
+func parseLiteralList(s, acc string) ([]cardValue, string, bool) {
+	body, ok := strings.CutPrefix(s, acc+" in [")
+	if !ok {
+		return nil, "", false
 	}
 	var cards []cardValue
 	for {
@@ -214,34 +302,33 @@ func isExclusionOf(selector, size, driver, attribute string) bool {
 		if strings.HasPrefix(body, `"`) {
 			lit, err := strconv.QuotedPrefix(body)
 			if err != nil {
-				return false
+				return nil, "", false
 			}
 			if v.Value, err = strconv.Unquote(lit); err != nil {
-				return false
+				return nil, "", false
 			}
 			body = body[len(lit):]
 		} else {
-			end := strings.Index(body, ",")
+			end := strings.IndexAny(body, ",]")
 			if end < 0 {
-				end = len(body)
+				return nil, "", false
 			}
 			// As strconv.FormatInt writes it, which is how the inventory
 			// reads an integer attribute.
 			if n, err := strconv.ParseInt(body[:end], 10, 64); err != nil || strconv.FormatInt(n, 10) != body[:end] {
-				return false
+				return nil, "", false
 			}
 			v = cardValue{Value: body[:end], Int: true}
 			body = body[end:]
 		}
 		cards = append(cards, v)
-		if body == "" {
-			break
+		if rest, ok := strings.CutPrefix(body, "]"); ok {
+			return cards, rest, true
 		}
 		if body, ok = strings.CutPrefix(body, ", "); !ok {
-			return false
+			return nil, "", false
 		}
 	}
-	return size+ExclusionSelector(driver, attribute, cards) == selector
 }
 
 // claimRequestClass returns the device class of a request the controller

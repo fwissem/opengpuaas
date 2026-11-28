@@ -79,8 +79,9 @@ func claimSelectors(t *testing.T, ga *v1alpha1.GPUAssignment) (preferred, anyCar
 // GPU-B-1 although GPU-B-0 is as empty and first by ID; 40Gi requests go to
 // GPU-B-0 only, their "any" alternative ruling GPU-B-1 out; a third 40Gi
 // request waits with NoCapacity and the reservation in its message although
-// GPU-B-1 is empty. Once the reservation is removed, the next 40Gi request
-// goes to GPU-B-1 with a plain "any" alternative.
+// GPU-B-1 is empty. Once the reservation is removed, that request goes to
+// GPU-B-1 with a plain "any" alternative on its periodic requeue, with no
+// other event.
 func TestFullCardOnly(t *testing.T) {
 	requirePoolBFree(t)
 	setFullCardOnly(t, testPoolB, " "+testCardB1+" , GPU-B-404 ")
@@ -152,17 +153,21 @@ func TestFullCardOnly(t *testing.T) {
 	third := createAssignment(t, ns, "fco-small-2", time.Hour, onPool(testPoolB, "40Gi"))
 	waitNoCapacity(t, third, "no free 40Gi device in pool "+testPoolB+
 		" (2 of 4 in use, 1 card reserved for whole-card use); the assignment waits for a release")
-	releaseAssignment(t, third)
+	t.Cleanup(func() { releaseAssignment(t, third) })
 
-	// Unreserved: the next 40Gi request takes GPU-B-1.
+	// Unreserved: the waiting request takes GPU-B-1. The ConfigMap is not
+	// watched and nothing else changes, so this is the periodic NoCapacity
+	// requeue at work.
 	setFullCardOnly(t, testPoolB, "")
-	next := createAssignment(t, ns, "fco-small-3", time.Hour, onPool(testPoolB, "40Gi"))
-	t.Cleanup(func() { releaseAssignment(t, next) })
-	preferred, anyCard = claimSelectors(t, next)
+	eventually(t, noCapacityRequeue+waitTimeout, "a claim for "+third.Name+" after the reservation is removed", func(ctx context.Context) (bool, string) {
+		_, err := getClaim(ctx, third)
+		return err == nil, fmt.Sprint(err)
+	})
+	preferred, anyCard = claimSelectors(t, third)
 	if preferred != testCardB1 || anyCard != size {
 		t.Errorf("after the reservation is removed: claim prefers %q with any %s; want %s with any %s", preferred, anyCard, testCardB1, size)
 	}
-	if got := reserveThrough(t, next, "gpu-1-partition-0", SubRequestPreferred); got.Status.Card != testCardB1 {
+	if got := reserveThrough(t, third, "gpu-1-partition-0", SubRequestPreferred); got.Status.Card != testCardB1 {
 		t.Errorf("after the reservation is removed: card %q, want %q", got.Status.Card, testCardB1)
 	}
 	eventually(t, waitTimeout, "gauge of reserved cards 0", func(context.Context) (bool, string) {
@@ -178,5 +183,62 @@ func TestFullCardOnly(t *testing.T) {
 		if g.Status.Phase != v1alpha1.PhaseReserved {
 			t.Errorf("%s after the reservation is removed: %s, want Reserved", ga.Name, describe(g))
 		}
+	}
+}
+
+// TestFullCardOnlyRecreatesUnsafeClaim: a 40Gi claim made with no card
+// reserved prefers GPU-B-0, the fuller card. Before the scheduler allocates
+// it, GPU-B-0 is reserved for whole-card use; when the controller looks at
+// the claim again (a new allocation pod) it deletes it and makes it again
+// under the same name: a new UID, preferring GPU-B-1, its "any" alternative
+// ruling GPU-B-0 out. The reserved claim already on GPU-B-0 is untouched.
+func TestFullCardOnlyRecreatesUnsafeClaim(t *testing.T) {
+	requirePoolBFree(t)
+	t.Cleanup(func() { setFullCardOnly(t, testPoolB, "") })
+	ns := newNamespace(t, true)
+
+	held := createAssignment(t, ns, "fco-held", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, held) })
+	waitPackedClaim(t, held, testCardB)
+	reserveThrough(t, held, "gpu-0-partition-0", SubRequestPreferred)
+	heldClaim, err := getClaim(testCtx(t), held)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ga := createAssignment(t, ns, "fco-unsafe", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, ga) })
+	before := waitPackedClaim(t, ga, testCardB)
+
+	setFullCardOnly(t, testPoolB, testCardB)
+	pod := waitForPod(t, ga)
+	if err := k8sClient.Delete(testCtx(t), pod); err != nil {
+		t.Fatalf("delete allocation pod: %v", err)
+	}
+	eventually(t, waitTimeout, "the claim made again", func(ctx context.Context) (bool, string) {
+		c, err := getClaim(ctx, ga)
+		if err != nil {
+			return false, err.Error()
+		}
+		return c.UID != before.UID, "same UID " + string(c.UID)
+	})
+	preferred, anyCard := claimSelectors(t, ga)
+	excluding := `device.capacity["` + testDriverB + `"].memory == quantity("40Gi")` +
+		` && !("uuid" in device.attributes["gpu-b.example.com"] && device.attributes["gpu-b.example.com"].uuid in ["GPU-B-0"])`
+	if preferred != testCardB1 || anyCard != excluding {
+		t.Errorf("claim made again prefers %q with any %s; want %s with any %s", preferred, anyCard, testCardB1, excluding)
+	}
+	waitForEvent(t, ga, corev1.EventTypeNormal, eventClaimRecreated)
+	if got := reserveThrough(t, ga, "gpu-1-partition-0", SubRequestPreferred); got.Status.Card != testCardB1 {
+		t.Errorf("card %q, want %q", got.Status.Card, testCardB1)
+	}
+
+	// The claim reserved before the marking is the same and still reserved.
+	after, err := getClaim(testCtx(t), held)
+	if err != nil || after.UID != heldClaim.UID {
+		t.Errorf("reserved claim after the marking: %v, want the same claim %s", err, heldClaim.UID)
+	}
+	if g, err := getAssignment(testCtx(t), held); err != nil || g.Status.Phase != v1alpha1.PhaseReserved || g.Status.Card != testCardB {
+		t.Errorf("reserved assignment after the marking: %v, want Reserved on %s", err, testCardB)
 	}
 }

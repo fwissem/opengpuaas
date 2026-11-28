@@ -2,16 +2,21 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/record"
 	dracel "k8s.io/dynamic-resource-allocation/cel"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
 	"github.com/fwissem/dra-gpu-portal/internal/inventory"
@@ -302,5 +307,201 @@ func TestUnknownAndReservedCards(t *testing.T) {
 	}
 	if n := reservedCards(pool); n != 1 {
 		t.Errorf("reservedCards = %d, want 1", n)
+	}
+}
+
+// TestExclusionMixedTypes: string and integer card values (one card with a
+// string attribute, another with an integer one, or "3" and 3) go in one
+// homogeneous list per type, which the scheduler's CEL library compiles,
+// while a single mixed list does not compile. Both cards are excluded.
+func TestExclusionMixedTypes(t *testing.T) {
+	const driver = "gpu.example.com"
+	size := CELSelector(driver, resource.MustParse("20Gi"))
+	cards := []cardValue{{Value: "7", Int: true}, {Value: "GPU-1"}, {Value: "3"}, {Value: "3", Int: true}}
+	tail := ExclusionSelector(driver, "uuid", cards)
+	acc := `device.attributes["gpu.example.com"].uuid`
+	guard := `"uuid" in device.attributes["gpu.example.com"]`
+	want := ` && !(` + guard + ` && (` + acc + ` in ["3", "GPU-1"] || ` + acc + ` in [3, 7]))`
+	if tail != want {
+		t.Fatalf("ExclusionSelector = %s, want %s", tail, want)
+	}
+	got, ok := parseExclusion(size+tail, size, driver, "uuid")
+	if !ok || len(got) != 4 {
+		t.Errorf("parseExclusion of the mixed form = %v, %v; want the four cards", got, ok)
+	}
+	for _, bad := range []string{
+		// Integers first.
+		` && !(` + guard + ` && (` + acc + ` in [3, 7] || ` + acc + ` in ["3", "GPU-1"]))`,
+		// One mixed list.
+		` && !(` + guard + ` && ` + acc + ` in ["3", "GPU-1", 3, 7])`,
+		// Two lists of one type.
+		` && !(` + guard + ` && (` + acc + ` in ["3"] || ` + acc + ` in ["GPU-1"]))`,
+		// The parenthesised form with a single list.
+		` && !(` + guard + ` && (` + acc + ` in ["GPU-1"]))`,
+		// Or-ed with something else.
+		` && !(` + guard + ` && (` + acc + ` in ["3", "GPU-1"] || ` + acc + ` in [3, 7] || true))`,
+	} {
+		if isExclusionOf(size+bad, size, driver, "uuid") {
+			t.Errorf("isExclusionOf accepts %s", bad)
+		}
+	}
+
+	cache := dracel.NewCache(4, dracel.Features{EnableConsumableCapacity: true, EnableListTypeAttributes: true})
+	if c := cache.GetOrCompile(size + ` && !(` + guard + ` && ` + acc + ` in ["GPU-1", 7])`); c.Error == nil {
+		t.Error("a mixed list compiles: the two-list form would not be needed")
+	}
+	c := cache.GetOrCompile(size + tail)
+	if c.Error != nil {
+		t.Fatalf("compile %s: %v", size+tail, c.Error)
+	}
+	capacity := map[resourcev1.QualifiedName]resourcev1.DeviceCapacity{"memory": {Value: resource.MustParse("20Gi")}}
+	dev := func(attr resourcev1.DeviceAttribute) dracel.Device {
+		return dracel.Device{Driver: driver, Attributes: map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{"uuid": attr}, Capacity: capacity}
+	}
+	for _, tt := range []struct {
+		name string
+		dev  dracel.Device
+		want bool
+	}{
+		{"excluded string card", dev(resourcev1.DeviceAttribute{StringValue: ptr.To("GPU-1")}), false},
+		{"excluded string card 3", dev(resourcev1.DeviceAttribute{StringValue: ptr.To("3")}), false},
+		{"excluded integer card", dev(resourcev1.DeviceAttribute{IntValue: ptr.To(int64(7))}), false},
+		{"excluded integer card 3", dev(resourcev1.DeviceAttribute{IntValue: ptr.To(int64(3))}), false},
+		{"string card not excluded", dev(resourcev1.DeviceAttribute{StringValue: ptr.To("GPU-0")}), true},
+		{"integer card not excluded", dev(resourcev1.DeviceAttribute{IntValue: ptr.To(int64(4))}), true},
+		{"device without the attribute", dracel.Device{Driver: driver, Capacity: capacity}, true},
+	} {
+		ok, _, err := c.DeviceMatches(context.Background(), tt.dev)
+		if err != nil || ok != tt.want {
+			t.Errorf("%s: match %v, error %v; want %v and no error", tt.name, ok, err, tt.want)
+		}
+	}
+}
+
+// TestUnsafeUnderMarking: a claim not yet allocated that could land on a
+// card the current marking reserves is unsafe; one that excludes as much or
+// more is safe.
+func TestUnsafeUnderMarking(t *testing.T) {
+	ga := &v1alpha1.GPUAssignment{
+		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
+		Spec:       v1alpha1.GPUAssignmentSpec{Memory: resource.MustParse("20Gi")},
+	}
+	const driver, attr = "gpu.example.com", "uuid"
+	size := CELSelector(driver, ga.Spec.Memory)
+	ex := func(ids ...string) *cardExclusion {
+		e := &cardExclusion{Attribute: attr}
+		for _, id := range ids {
+			e.Cards = append(e.Cards, cardValue{Value: id})
+		}
+		return e
+	}
+	pref := func(id string) *cardPreference { return &cardPreference{Attribute: attr, Value: id} }
+	tests := []struct {
+		name    string
+		claim   *resourcev1.ResourceClaim
+		current *cardExclusion
+		unsafe  bool
+	}{
+		{"nothing reserved now", buildClaim(ga, "p", driver, pref("GPU-0")), nil, false},
+		{"exact, made before the marking", buildClaim(ga, "p", driver, nil), ex("GPU-1"), true},
+		{"packed, any made before the marking", buildClaim(ga, "p", driver, pref("GPU-0")), ex("GPU-1"), true},
+		{"packed, preferring a now reserved card", buildClaimExcluding(ga, "p", driver, pref("GPU-1"), ex("GPU-2")), ex("GPU-1", "GPU-2"), true},
+		{"packed, one reserved card missing", buildClaimExcluding(ga, "p", driver, pref("GPU-0"), ex("GPU-1")), ex("GPU-1", "GPU-2"), true},
+		{"packed, as built now", buildClaimExcluding(ga, "p", driver, pref("GPU-0"), ex("GPU-1", "GPU-2")), ex("GPU-1", "GPU-2"), false},
+		{"exact, as built now", buildClaimExcluding(ga, "p", driver, nil, ex("GPU-1")), ex("GPU-1"), false},
+		{"narrower than needed (a reservation removed)", buildClaimExcluding(ga, "p", driver, pref("GPU-0"), ex("GPU-1", "GPU-2")), ex("GPU-2"), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			why := unsafeUnderMarking(tt.claim, tt.current, size, driver, attr)
+			if (why != "") != tt.unsafe {
+				t.Errorf("unsafeUnderMarking = %q, want unsafe %v", why, tt.unsafe)
+			}
+		})
+	}
+}
+
+// TestMarkingTooLarge: a marking whose exclusion would make the selector
+// longer than 8 KiB holds the assignment back with MarkingTooLarge and one
+// event.
+func TestMarkingTooLarge(t *testing.T) {
+	size := resource.MustParse("40Gi")
+	pool := func(n int) *inventory.Pool {
+		p := &inventory.Pool{Name: testPoolB}
+		for i := range n {
+			id := fmt.Sprintf("GPU-%012d-0000-0000-0000-%012d", i, i) // 44 characters
+			p.Cards = append(p.Cards, inventory.Card{ID: id, Attribute: id, FullCardOnly: true, FullSize: resource.MustParse("80Gi"),
+				Sizes: []inventory.Size{{Memory: size, Total: 2, Held: 2}, {Memory: resource.MustParse("80Gi"), Total: 1, Free: 1}}})
+		}
+		return p
+	}
+	if l := len(pool(1).Cards[0].Attribute); l != 44 {
+		t.Fatalf("id length %d, want 44", l)
+	}
+	if n, large := exclusionTooLarge(pool(100), size, testDriverB, testCardAttribute); large || n != 100 {
+		t.Errorf("100 cards: %d, %v; want 100 and not too large", n, large)
+	}
+	if n, large := exclusionTooLarge(pool(200), size, testDriverB, testCardAttribute); !large || n != 200 {
+		t.Errorf("200 cards: %d, %v; want 200 and too large", n, large)
+	}
+	if _, large := exclusionTooLarge(pool(200), resource.MustParse("80Gi"), testDriverB, testCardAttribute); large {
+		t.Error("the full size excludes nothing, so it is never too large")
+	}
+
+	rec := record.NewFakeRecorder(4)
+	r := &GPUAssignmentReconciler{recorder: rec}
+	ga := &v1alpha1.GPUAssignment{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"}}
+	r.markingTooLarge(ga, testPoolB, 200)
+	r.markingTooLarge(ga, testPoolB, 200)
+	c := reservedCondition(ga)
+	want := "the whole-card marking of pool " + testPoolB + " names too many cards (200) for one claim selector; reduce the list"
+	if ga.Status.Phase != v1alpha1.PhasePending || c == nil || c.Reason != v1alpha1.ReasonMarkingTooLarge || c.Message != want {
+		t.Errorf("status = %s %+v, want Pending %s %q", ga.Status.Phase, c, v1alpha1.ReasonMarkingTooLarge, want)
+	}
+	if n := len(rec.Events); n != 1 {
+		t.Errorf("%d events, want one", n)
+	}
+	if markingTooLargeRequeue != 60*time.Second {
+		t.Errorf("requeue %s, want 60s", markingTooLargeRequeue)
+	}
+}
+
+func TestTruncatedList(t *testing.T) {
+	ids := make([]string, 25)
+	for i := range ids {
+		ids[i] = fmt.Sprint(i)
+	}
+	if got := truncatedList(ids[:3], 20); got != "0,1,2" {
+		t.Errorf("short list = %q", got)
+	}
+	if got := truncatedList(ids, 20); !strings.HasSuffix(got, ",19 and 5 more") || strings.Contains(got, ",20") {
+		t.Errorf("long list = %q, want 20 ids and 5 more", got)
+	}
+}
+
+// failingReader fails every read.
+type failingReader struct{}
+
+func (failingReader) Get(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error {
+	return errors.New("connection refused")
+}
+
+func (failingReader) List(context.Context, client.ObjectList, ...client.ListOption) error {
+	return errors.New("connection refused")
+}
+
+// TestPublishKeepsMetricsWhenParamsUnreadable: when the parameter ConfigMap
+// cannot be read (other than not found), the marking is unknown and the
+// publisher leaves the gauges as they are.
+func TestPublishKeepsMetricsWhenParamsUnreadable(t *testing.T) {
+	const pool = "unreadable.example.com"
+	recordFullCardOnly(pool, 3)
+	t.Cleanup(func() { forgetPool(pool) })
+	p := &SizesPublisher{apiReader: failingReader{}, reader: failingReader{}, params: policyParamsKey, pools: []string{pool}, unknownLogged: map[string]string{}}
+	if err := p.publish(context.Background()); err == nil || errors.Is(err, errParamsMissing) {
+		t.Fatalf("publish = %v, want the read error", err)
+	}
+	if n := fullCardOnlyGauge(t, pool); n != 3 {
+		t.Errorf("gauge = %v after a failed read, want 3 kept", n)
 	}
 }

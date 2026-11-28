@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 
@@ -111,6 +112,23 @@ func exclusionFor(pool *inventory.Pool, size resource.Quantity, attribute string
 	return excl
 }
 
+// maxSelectorBytes bounds the selector of a claim's exact request or "any"
+// alternative. The API server refuses a CEL expression longer than 10 KiB;
+// the margin keeps the claim well inside it.
+const maxSelectorBytes = 8 << 10
+
+// exclusionTooLarge reports whether ruling out the reserved cards for the
+// size would make the selector longer than maxSelectorBytes, and how many
+// cards it would rule out.
+func exclusionTooLarge(pool *inventory.Pool, size resource.Quantity, driver, attribute string) (int, bool) {
+	excl := exclusionFor(pool, size, attribute)
+	if excl == nil {
+		return 0, false
+	}
+	sel := CELSelector(driver, size) + ExclusionSelector(driver, attribute, excl.Cards)
+	return len(excl.Cards), len(sel) > maxSelectorBytes
+}
+
 // exclusionValues are the excluded cards' values, for a log line.
 func exclusionValues(excl *cardExclusion) []string {
 	if excl == nil {
@@ -140,4 +158,44 @@ func (r *GPUAssignmentReconciler) fullCardOnly(ctx context.Context, pool string)
 		return nil, fmt.Errorf("read the cards reserved for whole-card use from %s: %w", r.cfg.PolicyParams, err)
 	}
 	return cardSet(parseCardList(cm.Data[fullCardOnlyKey(pool)])), nil
+}
+
+// unsafeUnderMarking returns why a claim of the size, made by the controller
+// under an earlier marking, could now land on a card reserved for
+// whole-card use, or "" when it cannot. excl are the cards the current
+// marking excludes for the size (exclusionFor). The claim has passed
+// claimMismatch. A claim that excludes more than the current marking (a
+// reservation was removed) is narrower than needed and safe.
+func unsafeUnderMarking(claim *resourcev1.ResourceClaim, excl *cardExclusion, size, driver, attribute string) string {
+	if excl == nil || len(claim.Spec.Devices.Requests) != 1 {
+		return ""
+	}
+	req := claim.Spec.Devices.Requests[0]
+	var selectors []resourcev1.DeviceSelector
+	switch {
+	case req.Exactly != nil:
+		selectors = req.Exactly.Selectors
+	case len(req.FirstAvailable) == 2:
+		selectors = req.FirstAvailable[1].Selectors
+		preferred := claim.Annotations[AnnotationPreferredCard]
+		for _, c := range excl.Cards {
+			if c.Value == preferred {
+				return fmt.Sprintf("it prefers card %s, now reserved for whole-card use", preferred)
+			}
+		}
+	}
+	var have []cardValue
+	if len(selectors) == 1 && selectors[0].CEL != nil {
+		have, _ = parseExclusion(selectors[0].CEL.Expression, size, driver, attribute)
+	}
+	var missing []string
+	for _, c := range excl.Cards {
+		if !slices.Contains(have, c) {
+			missing = append(missing, c.Value)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Sprintf("it does not rule out %s, now reserved for whole-card use", strings.Join(missing, ", "))
+	}
+	return ""
 }

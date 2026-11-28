@@ -26,6 +26,7 @@ const (
 	// Values of the state label of metricPoolDevices.
 	stateTotal = "total"
 	stateFree  = "free"
+	stateHeld  = "held"
 
 	// Values of the result label of metricPlacements.
 	placementPreferred = "preferred"
@@ -36,7 +37,7 @@ const (
 var (
 	poolDevices = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: metricPoolDevices,
-		Help: "Devices of a GPU pool per size: all of them (state=total) and those that could be allocated now (state=free, each counted on its own).",
+		Help: "Devices of a GPU pool per size: all of them (state=total), those that could be allocated now (state=free, each counted on its own), and those that would be free but are held back on cards reserved for whole-card use (state=held). total - free - held are in use or blocked by a device in use.",
 	}, []string{"pool", "size", "state"})
 	cardRemainingRatio = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: metricCardRemainingRatio,
@@ -63,7 +64,7 @@ var (
 // rejectionReasons are the values of the reason label of metricRequestsRejected.
 var rejectionReasons = []string{
 	v1alpha1.ReasonUnknownPool, v1alpha1.ReasonUnknownSize, v1alpha1.ReasonNoCapacity,
-	v1alpha1.ReasonNoPoolAccess, v1alpha1.ReasonQuotaExceeded, v1alpha1.ReasonRejected,
+	v1alpha1.ReasonNoPoolAccess, v1alpha1.ReasonQuotaExceeded, v1alpha1.ReasonRejected, v1alpha1.ReasonMarkingTooLarge,
 }
 
 func init() {
@@ -91,6 +92,7 @@ func recordPool(p *inventory.Pool) {
 	for _, s := range p.Sizes {
 		poolDevices.WithLabelValues(p.Name, s.Memory.String(), stateTotal).Set(float64(s.Total))
 		poolDevices.WithLabelValues(p.Name, s.Memory.String(), stateFree).Set(float64(s.Free))
+		poolDevices.WithLabelValues(p.Name, s.Memory.String(), stateHeld).Set(float64(s.Held))
 	}
 	for _, c := range p.Cards {
 		cardRemainingRatio.WithLabelValues(p.Name, c.ID).Set(placement.RemainingRatio(c))

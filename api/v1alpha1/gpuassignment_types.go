@@ -113,6 +113,11 @@ const (
 	// the assignment waits its turn, in creation order, before its claim is
 	// created (--serialize-per-pool).
 	ReasonQueued = "Queued"
+	// ReasonMarkingTooLarge means the cards of the pool reserved for
+	// whole-card use (fullCardOnly.<pool> of the policy parameters) are too
+	// many to rule out in one claim selector, so no claim is created until an
+	// administrator shortens the list.
+	ReasonMarkingTooLarge = "MarkingTooLarge"
 	// ReasonClaimInUse means pods still use the claim of a deleted assignment.
 	ReasonClaimInUse = "ClaimInUse"
 	// ReasonWaitingForClaimDeletion means the reservation is removed and the
