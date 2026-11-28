@@ -153,7 +153,22 @@ else
   warn "could not read the namespace from the rendered output"
 fi
 
-# 9. User workload monitoring (optional).
+# 9. A portal administrator: a ClusterRoleBinding to gaas-admin with a
+# subject. On a first install the role does not exist yet, so this warns
+# unless install.sh is given --admin-user or --admin-group.
+grants="$(oc get clusterrolebindings -o 'jsonpath={range .items[?(@.roleRef.name=="gaas-admin")]}{.metadata.name}{":"}{range .subjects[*]}{" "}{.kind}{"/"}{.name}{end}{"\n"}{end}' 2>/dev/null)"
+if [ $? -ne 0 ]; then
+  warn "cannot list ClusterRoleBindings to look for a portal administrator"
+else
+  holders="$(printf '%s\n' "$grants" | tr -d '\r' | awk 'NF > 1' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+  if [ -n "$holders" ]; then
+    pass "portal administrators (gaas-admin): $holders"
+  else
+    warn "no ClusterRoleBinding grants gaas-admin: nobody can use the Admin view; pass --admin-user or --admin-group to install.sh, or run scripts/grant-admin.sh"
+  fi
+fi
+
+# 10. User workload monitoring (optional).
 mon="$(oc -n openshift-user-workload-monitoring get pods -o name 2>/dev/null | wc -l | tr -d ' ')"
 if [ "${mon:-0}" -gt 0 ]; then
   pass "user workload monitoring is running"

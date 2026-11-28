@@ -6,9 +6,12 @@
 #   --yes    do not ask for confirmation
 #   --force  continue although GPUAssignment objects still exist
 #
-# Removes only objects named in the rendered overlay. The two Secrets and
-# the ConfigMap dra-gpu-portal-portal-config (the public URL) created by
-# install.sh live in the namespace and go with it.
+# Removes only objects named in the rendered overlay, and the
+# ClusterRoleBinding dra-gpu-portal-admins that install.sh and
+# grant-admin.sh manage (it is not in the overlay). The two Secrets and the
+# ConfigMap dra-gpu-portal-portal-config (the public URL) created by
+# install.sh live in the namespace and go with it. Other ClusterRoleBindings
+# to gaas-admin, made by hand, are listed and left alone.
 #
 # GPUAssignments belong to users. Deleting the CRD would delete them, and
 # the controller must release their claims first, so the script stops while
@@ -19,7 +22,8 @@
 # ClusterRoleBindings go first, then the namespace, then the remaining
 # cluster-scoped objects. Nobody can then recreate the namespace and
 # ServiceAccount and inherit the controller's rights and exemptions.
-#   1. ValidatingAdmissionPolicyBinding, ClusterRoleBinding
+#   1. ValidatingAdmissionPolicyBinding, ClusterRoleBinding (those of the
+#      overlay and dra-gpu-portal-admins)
 #   2. Namespace (deletes every namespaced object, Deployments included)
 #   3. ValidatingAdmissionPolicy, OAuthClient, ClusterRole, CRD
 # Needs only oc, logged in as a cluster administrator.
@@ -90,6 +94,31 @@ del() {
 echo; echo "== 1. Policy bindings and ClusterRoleBindings"
 del ValidatingAdmissionPolicyBinding
 del ClusterRoleBinding
+# The portal administrators' binding (grant-admin.sh), with the other
+# bindings before the roles. Left behind, it would grant gaas-admin to its
+# subjects again on a reinstall.
+# Delete it only when it is ours: it binds gaas-admin.
+admins_ref="$(oc get clusterrolebinding dra-gpu-portal-admins --ignore-not-found -o 'jsonpath={.roleRef.kind}/{.roleRef.name}')" || { echo "ERROR: could not read ClusterRoleBinding dra-gpu-portal-admins" >&2; rc=1; }
+admins_ref="${admins_ref%$'\r'}"
+if [ "$admins_ref" = "ClusterRole/gaas-admin" ]; then
+  printf '+ oc delete clusterrolebinding dra-gpu-portal-admins --ignore-not-found\n'
+  oc delete clusterrolebinding dra-gpu-portal-admins --ignore-not-found || rc=1
+elif [ -n "$admins_ref" ]; then
+  echo "ERROR: ClusterRoleBinding dra-gpu-portal-admins refers to $admins_ref, not ClusterRole/gaas-admin: left in place" >&2
+  rc=1
+fi
+if all_admins="$(oc get clusterrolebindings -o 'jsonpath={range .items[?(@.roleRef.name=="gaas-admin")]}{.metadata.name}{":"}{range .subjects[*]}{" "}{.kind}{"/"}{.name}{end}{"\n"}{end}' 2>/dev/null)"; then
+  others="$(printf '%s\n' "$all_admins" | tr -d '\r' | grep -v '^dra-gpu-portal-admins:' || true)"
+else
+  others=""
+  echo "WARNING: could not list ClusterRoleBindings: other holders of gaas-admin, if any, are not shown" >&2
+fi
+if [ -n "$others" ]; then
+  echo "NOTE: these ClusterRoleBindings to gaas-admin were not made by the install and are left"
+  echo "as they are. A reinstall would grant the role to their subjects again; delete them with"
+  echo "oc delete clusterrolebinding <name> if that is not wanted:"
+  printf '%s\n' "$others" | sed 's/^/  /'
+fi
 
 echo; echo "== 2. Namespace $ns (and everything in it)"
 printf '+ oc delete namespace %s --ignore-not-found --wait=true\n' "$ns"
