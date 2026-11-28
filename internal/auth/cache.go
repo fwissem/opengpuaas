@@ -85,3 +85,13 @@ func (c *Cache[V]) Len() int {
 	defer c.mu.Unlock()
 	return c.order.Len()
 }
+
+// Delete removes the entry stored under key, if any.
+func (c *Cache[V]) Delete(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.items[key]; ok {
+		c.order.Remove(el)
+		delete(c.items, key)
+	}
+}

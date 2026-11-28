@@ -3,6 +3,7 @@ package portal
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -20,6 +21,8 @@ import (
 
 type testServer struct {
 	handler http.Handler
+	srv     *Server
+	tokens  *fakeTokens
 	sar     *fakeSAR
 	logs    *bytes.Buffer
 }
@@ -33,11 +36,16 @@ func newTestServer(t *testing.T) testServer {
 	}
 	clk := newFakeClock()
 	checker := auth.NewChecker(sar, cfg.SARCacheTTL, cfg.RequestTimeout, clk.Now)
-	authn := auth.NewAuthenticator(fakeTokens{}, auth.AuthenticatorOptions{TokenHeader: cfg.TokenHeader, UserHeader: cfg.UserHeader, CacheTTL: cfg.IdentityCacheTTL, Timeout: cfg.RequestTimeout, Now: clk.Now})
+	tokens := &fakeTokens{revoked: map[string]bool{}}
+	authn := auth.NewAuthenticator(tokens, auth.AuthenticatorOptions{TokenHeader: cfg.TokenHeader, UserHeader: cfg.UserHeader, CacheTTL: cfg.IdentityCacheTTL, Timeout: cfg.RequestTimeout, Now: clk.Now})
 	ns := NewNamespaces(reader, checker, cfg.OptInLabel, cfg.NamespaceConcurrency, cfg.SARCacheTTL, cfg.RequestTimeout, clk.Now)
 	logs := &bytes.Buffer{}
-	srv := NewServer(cfg, authn, checker, ns, slog.New(slog.NewJSONHandler(logs, nil)))
-	return testServer{handler: srv.Handler(), sar: sar, logs: logs}
+	csrf, err := auth.NewCSRF()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(cfg, authn, checker, ns, csrf, slog.New(slog.NewJSONHandler(logs, nil)))
+	return testServer{handler: srv.Handler(), srv: srv, tokens: tokens, sar: sar, logs: logs}
 }
 
 func (s testServer) do(method, path, user string, extra ...string) *httptest.ResponseRecorder {
@@ -333,5 +341,24 @@ func TestNewHTTPServer(t *testing.T) {
 	if s.ReadHeaderTimeout != 5*time.Second || s.ReadTimeout != 15*time.Second || s.WriteTimeout != 30*time.Second ||
 		s.IdleTimeout != 60*time.Second || s.MaxHeaderBytes != 64<<10 {
 		t.Fatalf("server limits = %+v", s)
+	}
+}
+
+func TestTokenReviewOutageIs503(t *testing.T) {
+	s := newTestServer(t)
+	s.tokens.mu.Lock()
+	s.tokens.err = errors.New("timeout")
+	s.tokens.mu.Unlock()
+	rec := s.do("GET", "/api/v1/me", "alice")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("code = %d, want 503", rec.Code)
+	}
+	checkSecurityHeaders(t, rec.Header())
+	// Not authenticated stays 401.
+	s.tokens.mu.Lock()
+	s.tokens.err = nil
+	s.tokens.mu.Unlock()
+	if rec := s.do("GET", "/api/v1/me", "nobody"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("code = %d, want 401", rec.Code)
 	}
 }

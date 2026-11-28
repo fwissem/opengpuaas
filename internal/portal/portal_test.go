@@ -158,17 +158,29 @@ const (
 	tokenMallory = "sha256~mallory-0123456789"
 )
 
-// fakeTokens resolves the test tokens.
-type fakeTokens struct{}
+// fakeTokens resolves the test tokens; err makes every review fail and
+// revoked tokens are no longer authenticated.
+type fakeTokens struct {
+	mu      sync.Mutex
+	err     error
+	revoked map[string]bool
+	calls   int
+}
 
-func (fakeTokens) Create(_ context.Context, tr *authenticationv1.TokenReview, _ metav1.CreateOptions) (*authenticationv1.TokenReview, error) {
+func (f *fakeTokens) Create(_ context.Context, tr *authenticationv1.TokenReview, _ metav1.CreateOptions) (*authenticationv1.TokenReview, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	if f.err != nil {
+		return nil, f.err
+	}
 	users := map[string]authenticationv1.UserInfo{
 		tokenAlice:   {Username: alice.User, Groups: alice.Groups},
 		tokenRoot:    {Username: "root", Groups: []string{"portal-admins", "system:authenticated"}},
 		tokenMallory: {Username: "mallory", Groups: []string{"system:authenticated"}},
 	}
 	out := tr.DeepCopy()
-	if u, ok := users[tr.Spec.Token]; ok {
+	if u, ok := users[tr.Spec.Token]; ok && !f.revoked[tr.Spec.Token] {
 		out.Status.Authenticated = true
 		out.Status.User = u
 	}

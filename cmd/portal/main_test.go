@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"io"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -30,13 +31,14 @@ func TestFlagDefaults(t *testing.T) {
 		OptInLabel:           "gaas/enabled",
 		UserHeader:           "X-Forwarded-User",
 		TokenHeader:          "X-Forwarded-Access-Token",
+		RequiredScopes:       []string{"user:info", "user:check-access"},
 		IdentityCacheTTL:     60 * time.Second,
 		AdminClusterRole:     "gaas-admin",
 		SARCacheTTL:          30 * time.Second,
 		NamespaceConcurrency: 8,
 		RequestTimeout:       15 * time.Second,
 	}
-	if cfg != want {
+	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("defaults = %+v, want %+v", cfg, want)
 	}
 	if err := cfg.Validate(); err != nil {

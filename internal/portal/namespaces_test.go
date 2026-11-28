@@ -199,6 +199,11 @@ func TestUserNamespacesCancelledCaller(t *testing.T) {
 	if _, err := n.UserNamespacesFresh(done, auth.Identity{User: "bob"}); !errors.Is(err, ErrIncomplete) {
 		t.Fatalf("err = %v", err)
 	}
+	reader.mu.Lock()
+	defer reader.mu.Unlock()
+	if reader.lists != 0 {
+		t.Fatalf("namespaces listed for a cancelled context: %d", reader.lists)
+	}
 }
 
 func TestFindStopsWhenContextEnds(t *testing.T) {

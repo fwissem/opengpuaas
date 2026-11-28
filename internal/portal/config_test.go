@@ -38,6 +38,7 @@ func TestConfigValidate(t *testing.T) {
 		{name: "SAR TTL above cap", change: func(c *Config) { c.SARCacheTTL = 5*time.Minute + time.Second }, wantErr: "SAR cache TTL"},
 		{name: "request timeout not below write timeout", change: func(c *Config) { c.RequestTimeout = WriteTimeout }, wantErr: "write timeout"},
 		{name: "bearer accepted", change: func(c *Config) { c.AcceptBearer = true }},
+		{name: "no required scopes", change: func(c *Config) { c.RequiredScopes = nil }, wantErr: "required token scopes"}, {name: "bad required scope", change: func(c *Config) { c.RequiredScopes = []string{"user info"} }, wantErr: "not a scope"},
 		{name: "invalid admin role", change: func(c *Config) { c.AdminClusterRole = "Not Valid" }, wantErr: "admin cluster role"},
 		{name: "zero TTL", change: func(c *Config) { c.SARCacheTTL = 0 }, wantErr: "TTL"},
 		{name: "zero concurrency", change: func(c *Config) { c.NamespaceConcurrency = 0 }, wantErr: "concurrency"},

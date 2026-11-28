@@ -28,6 +28,10 @@ const (
 	// name. It is only compared with the token's user, never trusted.
 	DefaultUserHeader = "X-Forwarded-User"
 
+	// DefaultRequiredScopes are the scopes the proxy asks for: the identity
+	// and access checks only.
+	DefaultRequiredScopes = "user:info,user:check-access"
+
 	// GroupAuthenticated is the group every authenticated user belongs to.
 	GroupAuthenticated = "system:authenticated"
 
@@ -38,6 +42,9 @@ const (
 	MaxReviewGroups = 1024
 	// MaxIdentityCacheTTL caps how long a token's identity is reused.
 	MaxIdentityCacheTTL = 5 * time.Minute
+	// RefusedTokenTTL is how long a refused token is refused without a new
+	// review.
+	RefusedTokenTTL = 5 * time.Second
 
 	// scopesExtraKey is the extra key in which OpenShift carries the scopes
 	// of an OAuth token.
@@ -46,6 +53,11 @@ const (
 
 // ErrUnauthenticated is returned, wrapped, for a missing or invalid identity.
 var ErrUnauthenticated = errors.New("unauthenticated")
+
+// ErrUnavailable is returned, wrapped, when the identity could not be
+// established because the token review failed or timed out: the request is
+// answered 503, not 401, since the token is not known to be bad.
+var ErrUnavailable = errors.New("identity unavailable")
 
 // Identity is the user on whose behalf a request runs, as the API server's
 // TokenReview returned it.
@@ -101,6 +113,9 @@ type AuthenticatorOptions struct {
 	CacheTTL time.Duration
 	// Timeout bounds one TokenReview.
 	Timeout time.Duration
+	// RequiredScopes is the exact scope set (order-insensitive) a scoped
+	// OpenShift token must carry; a token without scopes is accepted.
+	RequiredScopes []string
 	// Now is the clock; time.Now when nil.
 	Now func() time.Time
 }
@@ -120,6 +135,7 @@ type Authenticator struct {
 	reviewer TokenReviewer
 	opts     AuthenticatorOptions
 	cache    *Cache[Identity]
+	refused  *Cache[struct{}]
 	flight   singleflight.Group
 }
 
@@ -128,20 +144,37 @@ func NewAuthenticator(reviewer TokenReviewer, opts AuthenticatorOptions) *Authen
 	if opts.TokenHeader == "" {
 		opts.TokenHeader = DefaultTokenHeader
 	}
+	if opts.RequiredScopes == nil {
+		opts.RequiredScopes = ParseScopes(DefaultRequiredScopes)
+	}
 	if opts.CacheTTL > MaxIdentityCacheTTL {
 		opts.CacheTTL = MaxIdentityCacheTTL
 	}
 	if opts.Timeout <= 0 {
 		opts.Timeout = 15 * time.Second
 	}
-	return &Authenticator{reviewer: reviewer, opts: opts, cache: NewCache[Identity](opts.CacheTTL, DefaultCacheSize, opts.Now)}
+	return &Authenticator{reviewer: reviewer, opts: opts,
+		cache:   NewCache[Identity](opts.CacheTTL, DefaultCacheSize, opts.Now),
+		refused: NewCache[struct{}](RefusedTokenTTL, DefaultCacheSize, opts.Now)}
 }
 
-// Authenticate returns the request's identity. It fails when the token is
-// missing, malformed, given twice or refused by the API server, when the
-// review fails, or when the user header is present and names someone else.
-// Error messages never hold the token.
+// Authenticate returns the request's identity, from the cache when the
+// token was reviewed recently. It fails with ErrUnauthenticated (401) when
+// the token is missing, malformed, given twice, refused by the API server or
+// carries other scopes than the required ones, or when the user header is
+// present and names someone else; with ErrUnavailable (503) when the review
+// itself fails or times out. Error messages never hold the token.
 func (a *Authenticator) Authenticate(r *http.Request) (Identity, error) {
+	return a.authenticate(r, false)
+}
+
+// AuthenticateFresh is Authenticate without reading the caches: the token
+// is reviewed again, and the result stored. State-changing requests use it.
+func (a *Authenticator) AuthenticateFresh(r *http.Request) (Identity, error) {
+	return a.authenticate(r, true)
+}
+
+func (a *Authenticator) authenticate(r *http.Request, fresh bool) (Identity, error) {
 	token, err := a.token(r)
 	if err != nil {
 		return Identity{}, err
@@ -156,21 +189,38 @@ func (a *Authenticator) Authenticate(r *http.Request) (Identity, error) {
 
 	sum := sha256.Sum256([]byte(token))
 	key := hex.EncodeToString(sum[:])
-	id, ok := a.cache.Get(key)
+	id, ok := Identity{}, false
+	if !fresh {
+		if _, refused := a.refused.Get(key); refused {
+			return Identity{}, fmt.Errorf("%w: token refused recently", ErrUnauthenticated)
+		}
+		id, ok = a.cache.Get(key)
+	}
 	if !ok {
 		ctx := r.Context()
 		if err := ctx.Err(); err != nil {
-			return Identity{}, fmt.Errorf("%w: %w", ErrUnauthenticated, err)
+			return Identity{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
 		}
-		ch := a.flight.DoChan(key, func() (any, error) {
+		flightKey := "cached\x00" + key
+		if fresh {
+			flightKey = "fresh\x00" + key
+		}
+		// The shared review runs detached from the first caller's
+		// cancellation, under its own timeout; each caller waits on its own
+		// ctx.
+		ch := a.flight.DoChan(flightKey, func() (any, error) {
 			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.opts.Timeout)
 			defer cancel()
 			id, err := a.review(rctx, token)
-			if err != nil {
-				return Identity{}, err
+			switch {
+			case err == nil:
+				a.refused.Delete(key)
+				a.cache.Set(key, id)
+			case errors.Is(err, ErrUnauthenticated):
+				a.cache.Delete(key)
+				a.refused.Set(key, struct{}{})
 			}
-			a.cache.Set(key, id)
-			return id, nil
+			return id, err
 		})
 		select {
 		case res := <-ch:
@@ -179,7 +229,7 @@ func (a *Authenticator) Authenticate(r *http.Request) (Identity, error) {
 			}
 			id = res.Val.(Identity)
 		case <-ctx.Done():
-			return Identity{}, fmt.Errorf("%w: %w", ErrUnauthenticated, ctx.Err())
+			return Identity{}, fmt.Errorf("%w: %w", ErrUnavailable, ctx.Err())
 		}
 	}
 	if len(users) == 1 && users[0] != id.User {
@@ -245,9 +295,9 @@ func (a *Authenticator) review(ctx context.Context, token string) (Identity, err
 	}, metav1.CreateOptions{})
 	switch {
 	case err != nil:
-		return Identity{}, fmt.Errorf("%w: token review failed: %w", ErrUnauthenticated, err)
+		return Identity{}, fmt.Errorf("%w: token review failed: %w", ErrUnavailable, err)
 	case res == nil:
-		return Identity{}, fmt.Errorf("%w: empty token review response", ErrUnauthenticated)
+		return Identity{}, fmt.Errorf("%w: empty token review response", ErrUnavailable)
 	case !res.Status.Authenticated:
 		return Identity{}, fmt.Errorf("%w: token not authenticated", ErrUnauthenticated)
 	case res.Status.User.Username == "":
@@ -256,6 +306,9 @@ func (a *Authenticator) review(ctx context.Context, token string) (Identity, err
 		return Identity{}, fmt.Errorf("%w: more than %d groups", ErrUnauthenticated, MaxReviewGroups)
 	}
 	u := res.Status.User
+	if scopes, scoped := u.Extra[scopesExtraKey]; scoped && !sameSet(scopes, a.opts.RequiredScopes) {
+		return Identity{}, fmt.Errorf("%w: token scopes are not the required ones", ErrUnauthenticated)
+	}
 	id := Identity{User: u.Username, UID: u.UID, Groups: slices.Clone(u.Groups)}
 	if id.Groups == nil {
 		id.Groups = []string{}
@@ -267,6 +320,15 @@ func (a *Authenticator) review(ctx context.Context, token string) (Identity, err
 		}
 	}
 	return id, nil
+}
+
+// sameSet reports whether a and b hold the same strings, ignoring order and
+// repetition.
+func sameSet(a, b []string) bool {
+	x, y := slices.Clone(a), slices.Clone(b)
+	slices.Sort(x)
+	slices.Sort(y)
+	return slices.Equal(slices.Compact(x), slices.Compact(y))
 }
 
 type identityKey struct{}
@@ -282,8 +344,9 @@ func FromContext(ctx context.Context) (Identity, bool) {
 	return id, ok
 }
 
-// Middleware places the request's identity in its context, or answers 401
-// with a plain body that says nothing about why. onError, when not nil,
+// Middleware places the request's identity in its context, or answers with
+// a plain body that says nothing about why: 401 when the identity is
+// refused, 503 when it could not be established. onError, when not nil,
 // receives the reason (which never holds the token).
 func (a *Authenticator) Middleware(next http.Handler, onError func(*http.Request, error)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -292,13 +355,24 @@ func (a *Authenticator) Middleware(next http.Handler, onError func(*http.Request
 			if onError != nil {
 				onError(r, err)
 			}
-			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte("unauthorized\n"))
+			WriteAuthError(w, err)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(WithIdentity(r.Context(), id)))
 	})
+}
+
+// WriteAuthError answers an Authenticate error: 503 for ErrUnavailable,
+// 401 otherwise, with a plain body and no detail.
+func WriteAuthError(w http.ResponseWriter, err error) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	if errors.Is(err, ErrUnavailable) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte("service unavailable\n"))
+		return
+	}
+	w.WriteHeader(http.StatusUnauthorized)
+	_, _ = w.Write([]byte("unauthorized\n"))
 }
 
 // sarExtra returns the extra attributes to put in a SubjectAccessReview:
@@ -320,4 +394,16 @@ func (id Identity) sarExtra() map[string][]string {
 		return nil
 	}
 	return out
+}
+
+// ParseScopes splits a comma-separated scope list, trimming each scope and
+// dropping empty ones.
+func ParseScopes(s string) []string {
+	var scopes []string
+	for sc := range strings.SplitSeq(s, ",") {
+		if sc = strings.TrimSpace(sc); sc != "" {
+			scopes = append(scopes, sc)
+		}
+	}
+	return scopes
 }

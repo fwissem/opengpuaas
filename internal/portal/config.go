@@ -53,6 +53,9 @@ type Config struct {
 	// TokenHeader carries the user's access token, which a TokenReview
 	// turns into the identity.
 	TokenHeader string
+	// RequiredScopes is the exact scope set a scoped OpenShift token must
+	// carry (order-insensitive); an unscoped token is accepted.
+	RequiredScopes []string
 	// AcceptBearer also takes the token from "Authorization: Bearer".
 	AcceptBearer bool
 	// UserHeader, when set and present on a request, must equal the token's
@@ -86,6 +89,7 @@ func DefaultConfig() Config {
 		MetricsAddr:          DefaultMetricsAddr,
 		OptInLabel:           DefaultOptInLabel,
 		TokenHeader:          auth.DefaultTokenHeader,
+		RequiredScopes:       auth.ParseScopes(auth.DefaultRequiredScopes),
 		UserHeader:           auth.DefaultUserHeader,
 		IdentityCacheTTL:     DefaultIdentityCacheTTL,
 		AdminClusterRole:     DefaultAdminClusterRole,
@@ -134,6 +138,14 @@ func (c *Config) Validate() error {
 	}
 	if textproto.CanonicalMIMEHeaderKey(c.TokenHeader) == "Authorization" {
 		errs = append(errs, errors.New("the token header must not be Authorization; use --accept-bearer"))
+	}
+	if len(c.RequiredScopes) == 0 {
+		errs = append(errs, errors.New("required token scopes must be set"))
+	}
+	for _, sc := range c.RequiredScopes {
+		if sc == "" || strings.ContainsFunc(sc, func(r rune) bool { return r <= ' ' || r == ',' || r > '~' }) {
+			errs = append(errs, fmt.Errorf("required token scope %q is not a scope", sc))
+		}
 	}
 	if c.IdentityCacheTTL <= 0 || c.IdentityCacheTTL > auth.MaxIdentityCacheTTL {
 		errs = append(errs, fmt.Errorf("identity cache TTL must be positive and at most %s, got %s", auth.MaxIdentityCacheTTL, c.IdentityCacheTTL))

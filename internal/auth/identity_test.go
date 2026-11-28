@@ -3,6 +3,8 @@ package auth
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -133,7 +135,7 @@ func TestAuthenticateReviewFailures(t *testing.T) {
 	r := newReviewer()
 	r.err = errors.New("api down")
 	a := NewAuthenticator(r, AuthenticatorOptions{CacheTTL: time.Minute})
-	if _, err := a.Authenticate(tokenRequest(DefaultTokenHeader, aliceToken)); !errors.Is(err, ErrUnauthenticated) || strings.Contains(err.Error(), aliceToken) {
+	if _, err := a.Authenticate(tokenRequest(DefaultTokenHeader, aliceToken)); !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrUnauthenticated) || strings.Contains(err.Error(), aliceToken) {
 		t.Fatalf("err = %v", err)
 	}
 	// Failures are not cached.
@@ -184,14 +186,26 @@ func TestAuthenticateCache(t *testing.T) {
 		t.Fatal("revoked token accepted after the TTL")
 	}
 
-	// The token itself is not a cache key.
+	// The cache is keyed by the tokens' SHA-256, never by the tokens.
+	want := map[string]bool{}
+	for _, tok := range []string{aliceToken, bobToken} {
+		sum := sha256.Sum256([]byte(tok))
+		want[hex.EncodeToString(sum[:])] = true
+	}
 	a.cache.mu.Lock()
+	defer a.cache.mu.Unlock()
 	for k := range a.cache.items {
-		if strings.Contains(k, "token") {
-			t.Errorf("cache key %q holds the token", k)
+		if !want[k] || strings.Contains(k, aliceToken) || strings.Contains(k, bobToken) {
+			t.Errorf("cache key %q is not a token hash", k)
 		}
 	}
-	a.cache.mu.Unlock()
+	a.refused.mu.Lock()
+	defer a.refused.mu.Unlock()
+	for k := range a.refused.items {
+		if !want[k] {
+			t.Errorf("refused-cache key %q is not a token hash", k)
+		}
+	}
 }
 
 func TestIdentityCacheTTLCapped(t *testing.T) {
@@ -202,26 +216,163 @@ func TestIdentityCacheTTLCapped(t *testing.T) {
 }
 
 func TestAuthenticateCancelledContext(t *testing.T) {
-	block := make(chan struct{})
-	a := NewAuthenticator(blockingReviewer{release: block}, AuthenticatorOptions{CacheTTL: time.Minute})
+	// An already cancelled request sends no review.
+	r := newReviewer()
+	a := NewAuthenticator(r, AuthenticatorOptions{CacheTTL: time.Minute})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	r := tokenRequest(DefaultTokenHeader, aliceToken).WithContext(ctx)
-	if _, err := a.Authenticate(r); !errors.Is(err, context.Canceled) {
-		t.Fatalf("err = %v, want context.Canceled", err)
+	if _, err := a.Authenticate(tokenRequest(DefaultTokenHeader, aliceToken).WithContext(ctx)); !errors.Is(err, ErrUnavailable) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want ErrUnavailable and context.Canceled", err)
 	}
-	close(block)
+	if r.count() != 0 {
+		t.Fatal("review sent for a cancelled request")
+	}
 }
 
-type blockingReviewer struct{ release chan struct{} }
+// gatedReviewer holds each review until release is closed and reports the
+// context it ran under.
+type gatedReviewer struct {
+	inner   *fakeTokenReviewer
+	started chan context.Context
+	release chan struct{}
+}
 
-func (b blockingReviewer) Create(ctx context.Context, tr *authenticationv1.TokenReview, _ metav1.CreateOptions) (*authenticationv1.TokenReview, error) {
-	select {
-	case <-b.release:
-	case <-ctx.Done():
-		return nil, ctx.Err()
+func (g gatedReviewer) Create(ctx context.Context, tr *authenticationv1.TokenReview, o metav1.CreateOptions) (*authenticationv1.TokenReview, error) {
+	g.started <- ctx
+	<-g.release
+	return g.inner.Create(ctx, tr, o)
+}
+
+func TestSharedReviewSurvivesCancelledWaiter(t *testing.T) {
+	inner := newReviewer()
+	g := gatedReviewer{inner: inner, started: make(chan context.Context, 1), release: make(chan struct{})}
+	a := NewAuthenticator(g, AuthenticatorOptions{CacheTTL: time.Minute, Timeout: time.Minute})
+
+	first, cancel := context.WithCancel(context.Background())
+	firstErr := make(chan error)
+	go func() {
+		_, err := a.Authenticate(tokenRequest(DefaultTokenHeader, aliceToken).WithContext(first))
+		firstErr <- err
+	}()
+	reviewCtx := <-g.started
+	second := make(chan Identity)
+	go func() {
+		id, _ := a.Authenticate(tokenRequest(DefaultTokenHeader, aliceToken))
+		second <- id
+	}()
+
+	cancel()
+	if err := <-firstErr; !errors.Is(err, ErrUnavailable) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled waiter: err = %v", err)
 	}
-	return tr, nil
+	if reviewCtx.Err() != nil {
+		t.Fatal("the shared review was cancelled with its first waiter")
+	}
+	close(g.release)
+	if id := <-second; id.User != "alice" {
+		t.Fatalf("other waiter got %+v", id)
+	}
+	// The result reached the cache: no further review.
+	if _, err := a.Authenticate(tokenRequest(DefaultTokenHeader, aliceToken)); err != nil || inner.count() != 1 {
+		t.Fatalf("cache not filled: %v, reviews %d", err, inner.count())
+	}
+}
+
+func TestRequiredScopes(t *testing.T) {
+	tests := []struct {
+		name   string
+		scopes []string // nil: no scopes extra (unscoped token)
+		ok     bool
+	}{
+		{"matching set", []string{"user:info", "user:check-access"}, true},
+		{"matching set, other order and repeated", []string{"user:check-access", "user:info", "user:info"}, true},
+		{"subset", []string{"user:info"}, false},
+		{"superset", []string{"user:info", "user:check-access", "user:full"}, false},
+		{"other scope", []string{"user:full"}, false},
+		{"empty scope list", []string{}, false},
+		{"unscoped", nil, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			u := authenticationv1.UserInfo{Username: "alice", Groups: []string{"system:authenticated"}}
+			if tt.scopes != nil {
+				u.Extra = map[string]authenticationv1.ExtraValue{scopesExtraKey: tt.scopes}
+			}
+			r := &fakeTokenReviewer{users: map[string]authenticationv1.UserInfo{aliceToken: u}}
+			a := NewAuthenticator(r, AuthenticatorOptions{CacheTTL: time.Minute,
+				RequiredScopes: ParseScopes(" user:info , user:check-access ,")})
+			_, err := a.Authenticate(tokenRequest(DefaultTokenHeader, aliceToken))
+			if tt.ok && err != nil {
+				t.Fatalf("refused: %v", err)
+			}
+			if !tt.ok && !errors.Is(err, ErrUnauthenticated) {
+				t.Fatalf("err = %v, want ErrUnauthenticated", err)
+			}
+		})
+	}
+}
+
+func TestRefusedTokenCache(t *testing.T) {
+	clk := newFakeClock()
+	r := newReviewer()
+	a := NewAuthenticator(r, AuthenticatorOptions{CacheTTL: time.Minute, Now: clk.Now})
+	const unknown = "sha256~not-yet-valid"
+	for range 3 {
+		if _, err := a.Authenticate(tokenRequest(DefaultTokenHeader, unknown)); !errors.Is(err, ErrUnauthenticated) {
+			t.Fatalf("err = %v", err)
+		}
+	}
+	if r.count() != 1 {
+		t.Fatalf("reviews = %d, want 1 (refusal cached)", r.count())
+	}
+	r.mu.Lock()
+	r.users[unknown] = authenticationv1.UserInfo{Username: "carol"}
+	r.mu.Unlock()
+	clk.Advance(RefusedTokenTTL - time.Second)
+	if _, err := a.Authenticate(tokenRequest(DefaultTokenHeader, unknown)); err == nil {
+		t.Fatal("refusal forgotten early")
+	}
+	clk.Advance(time.Second)
+	if id, err := a.Authenticate(tokenRequest(DefaultTokenHeader, unknown)); err != nil || id.User != "carol" {
+		t.Fatalf("refusal outlived its TTL: %v", err)
+	}
+	// Review errors are not remembered as refusals.
+	r.mu.Lock()
+	r.err = errors.New("api down")
+	r.mu.Unlock()
+	if _, err := a.AuthenticateFresh(tokenRequest(DefaultTokenHeader, bobToken)); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("err = %v", err)
+	}
+	r.mu.Lock()
+	r.err = nil
+	r.mu.Unlock()
+	if _, err := a.Authenticate(tokenRequest(DefaultTokenHeader, bobToken)); err != nil {
+		t.Fatalf("a review error was cached as a refusal: %v", err)
+	}
+}
+
+func TestAuthenticateFresh(t *testing.T) {
+	r := newReviewer()
+	a := NewAuthenticator(r, AuthenticatorOptions{CacheTTL: time.Minute})
+	if _, err := a.Authenticate(tokenRequest(DefaultTokenHeader, aliceToken)); err != nil {
+		t.Fatal(err)
+	}
+	r.mu.Lock()
+	delete(r.users, aliceToken) // revoked
+	r.mu.Unlock()
+	if _, err := a.Authenticate(tokenRequest(DefaultTokenHeader, aliceToken)); err != nil {
+		t.Fatal("cached identity not used")
+	}
+	if _, err := a.AuthenticateFresh(tokenRequest(DefaultTokenHeader, aliceToken)); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("fresh review read the cache: %v", err)
+	}
+	// The fresh refusal replaces the cached identity.
+	if _, err := a.Authenticate(tokenRequest(DefaultTokenHeader, aliceToken)); err == nil {
+		t.Fatal("fresh result not stored")
+	}
+	if r.count() != 2 {
+		t.Fatalf("reviews = %d, want 2", r.count())
+	}
 }
 
 func TestIdentityKey(t *testing.T) {
@@ -286,5 +437,18 @@ func TestSARExtraDropsScopes(t *testing.T) {
 	}
 	if (Identity{Extra: map[string][]string{scopesExtraKey: {"x"}}}).sarExtra() != nil {
 		t.Fatal("want nil extra when only scopes are present")
+	}
+}
+
+func TestMiddlewareUnavailable(t *testing.T) {
+	r := newReviewer()
+	r.err = errors.New("timeout")
+	a := NewAuthenticator(r, AuthenticatorOptions{CacheTTL: time.Minute})
+	reached := false
+	h := a.Middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }), nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, tokenRequest(DefaultTokenHeader, aliceToken))
+	if rec.Code != http.StatusServiceUnavailable || reached || rec.Body.String() != "service unavailable\n" {
+		t.Fatalf("code %d body %q reached %v; want 503", rec.Code, rec.Body.String(), reached)
 	}
 }

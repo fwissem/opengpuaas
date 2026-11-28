@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -50,25 +51,32 @@ func RegisterMetrics(reg prometheus.Registerer) error {
 	return auth.RegisterMetrics(reg)
 }
 
-// Server serves the portal's routes. Read routes may use cached answers;
-// every state-changing route must check with auth.Checker's Fresh methods
-// and Namespaces.UserNamespacesFresh.
+// Server serves the portal's routes. Read routes (GET, HEAD) are in api and
+// may use cached answers. Every non-GET route must be in writes and be
+// registered through Server.mutating, which reviews the token again, checks
+// the CSRF token and gives the handler only fresh checks.
 type Server struct {
 	cfg        Config
 	authn      *auth.Authenticator
 	checker    *auth.Checker
 	namespaces *Namespaces
+	csrf       *auth.CSRF
 	log        *slog.Logger
 	api        map[string]http.HandlerFunc
+	// writes maps "METHOD /path" to a handler made by mutating.
+	writes map[string]http.Handler
 }
 
 // NewServer returns a server for cfg, which must be valid.
-func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, namespaces *Namespaces, log *slog.Logger) *Server {
-	s := &Server{cfg: cfg, authn: authn, checker: checker, namespaces: namespaces, log: log}
+func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, namespaces *Namespaces, csrf *auth.CSRF, log *slog.Logger) *Server {
+	s := &Server{cfg: cfg, authn: authn, checker: checker, namespaces: namespaces, csrf: csrf, log: log}
 	s.api = map[string]http.HandlerFunc{
 		routeMe:         s.handleMe,
 		routeNamespaces: s.handleNamespaces,
 	}
+	// No state-changing route yet; the forms of P3 add theirs here, each
+	// through s.mutating.
+	s.writes = map[string]http.Handler{}
 	return s
 }
 
@@ -113,23 +121,31 @@ func MetricsHandler(g prometheus.Gatherer) http.Handler {
 }
 
 func (s *Server) route(w http.ResponseWriter, r *http.Request) {
-	h, known := s.api[r.URL.Path]
 	if !strings.HasPrefix(r.URL.Path, "/api/") {
 		plain(w, http.StatusNotFound, "not found")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.RequestTimeout)
 	defer cancel()
+	r = r.WithContext(ctx)
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if h, ok := s.writes[r.Method+" "+r.URL.Path]; ok {
+			h.ServeHTTP(w, r)
+			return
+		}
+	}
+	h, known := s.api[r.URL.Path]
 	s.authn.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id, _ := auth.FromContext(r.Context())
 		if info, ok := r.Context().Value(requestInfoKey{}).(*requestInfo); ok {
 			info.user = id.User
 		}
+		allow := s.allowed(r.URL.Path)
 		switch {
-		case !known:
+		case allow == "":
 			plain(w, http.StatusNotFound, "not found")
-		case r.Method != http.MethodGet && r.Method != http.MethodHead:
-			w.Header().Set("Allow", "GET, HEAD")
+		case !known || (r.Method != http.MethodGet && r.Method != http.MethodHead):
+			w.Header().Set("Allow", allow)
 			plain(w, http.StatusMethodNotAllowed, "method not allowed")
 		default:
 			h(w, r)
@@ -137,7 +153,32 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	}), func(r *http.Request, err error) {
 		// The reason never holds the token.
 		s.log.Info("authentication refused", "path", r.URL.Path, "reason", err.Error())
-	}).ServeHTTP(w, r.WithContext(ctx))
+	}).ServeHTTP(w, r)
+}
+
+// allowed returns the methods path accepts, as an Allow header value, or ""
+// when no route has that path.
+func (s *Server) allowed(path string) string {
+	var methods []string
+	if _, ok := s.api[path]; ok {
+		methods = append(methods, http.MethodGet, http.MethodHead)
+	}
+	var writes []string
+	for k := range s.writes {
+		if m, p, _ := strings.Cut(k, " "); p == path {
+			writes = append(writes, m)
+		}
+	}
+	slices.Sort(writes)
+	return strings.Join(append(methods, writes...), ", ")
+}
+
+// routeName is the route label of path: the path of a route, or routeOther.
+func (s *Server) routeName(path string) string {
+	if s.allowed(path) != "" {
+		return path
+	}
+	return routeOther
 }
 
 type meResponse struct {
@@ -242,11 +283,7 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 		if rec.code == 0 {
 			rec.code = http.StatusOK
 		}
-		route := routeOther
-		if _, ok := s.api[r.URL.Path]; ok {
-			route = r.URL.Path
-		}
-		httpRequestsTotal.WithLabelValues(route, strconv.Itoa(rec.code)).Inc()
+		httpRequestsTotal.WithLabelValues(s.routeName(r.URL.Path), strconv.Itoa(rec.code)).Inc()
 		s.log.Info("request", "method", r.Method, "path", r.URL.Path, "status", rec.code,
 			"duration", time.Since(start).String(), "user", info.user)
 	})

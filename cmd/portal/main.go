@@ -68,6 +68,7 @@ func parseFlags(fs *flag.FlagSet, args []string) (portal.Config, error) {
 	fs.StringVar(&cfg.MetricsAddr, "metrics-bind-address", cfg.MetricsAddr, "Address of the metrics listener (/metrics only); never the user listener.")
 	fs.StringVar(&cfg.OptInLabel, "opt-in-label", cfg.OptInLabel, `Namespace label that must be "true" for a namespace to be offered.`)
 	fs.StringVar(&cfg.TokenHeader, "token-header", cfg.TokenHeader, "Header in which the proxy passes the user's access token (oauth-proxy --pass-access-token); a TokenReview turns it into the identity.")
+	scopes := fs.String("required-token-scopes", auth.DefaultRequiredScopes, "Comma-separated scopes a scoped OpenShift token must carry, exactly (in any order); a token with other scopes is refused, an unscoped token is accepted.")
 	fs.BoolVar(&cfg.AcceptBearer, "accept-bearer", false, "Also accept the token as \"Authorization: Bearer\" when the token header is absent.")
 	fs.StringVar(&cfg.UserHeader, "user-header", cfg.UserHeader, "Header in which the proxy passes the user name. When present it must match the token's user; it is never the source of the identity. Empty: not compared.")
 	fs.DurationVar(&cfg.IdentityCacheTTL, "identity-cache-ttl", cfg.IdentityCacheTTL, "How long a token's identity is reused (at most 5m).")
@@ -76,6 +77,7 @@ func parseFlags(fs *flag.FlagSet, args []string) (portal.Config, error) {
 	fs.IntVar(&cfg.NamespaceConcurrency, "namespace-concurrency", cfg.NamespaceConcurrency, "Access reviews run at once when listing a user's namespaces.")
 	fs.DurationVar(&cfg.RequestTimeout, "request-timeout", cfg.RequestTimeout, "Time limit of the API calls made for one request.")
 	err := fs.Parse(args)
+	cfg.RequiredScopes = auth.ParseScopes(*scopes)
 	return cfg, err
 }
 
@@ -108,15 +110,20 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 	}
 
 	authenticator := auth.NewAuthenticator(authn.TokenReviews(), auth.AuthenticatorOptions{
-		TokenHeader:  cfg.TokenHeader,
-		UserHeader:   cfg.UserHeader,
-		AcceptBearer: cfg.AcceptBearer,
-		CacheTTL:     cfg.IdentityCacheTTL,
-		Timeout:      cfg.RequestTimeout,
+		TokenHeader:    cfg.TokenHeader,
+		UserHeader:     cfg.UserHeader,
+		AcceptBearer:   cfg.AcceptBearer,
+		RequiredScopes: cfg.RequiredScopes,
+		CacheTTL:       cfg.IdentityCacheTTL,
+		Timeout:        cfg.RequestTimeout,
 	})
 	checker := auth.NewChecker(authz.SubjectAccessReviews(), cfg.SARCacheTTL, cfg.RequestTimeout, nil)
 	namespaces := portal.NewNamespaces(reader, checker, cfg.OptInLabel, cfg.NamespaceConcurrency, cfg.SARCacheTTL, cfg.RequestTimeout, nil)
-	srv := portal.NewServer(cfg, authenticator, checker, namespaces, logger)
+	csrf, err := auth.NewCSRF()
+	if err != nil {
+		return fmt.Errorf("csrf key: %w", err)
+	}
+	srv := portal.NewServer(cfg, authenticator, checker, namespaces, csrf, logger)
 
 	servers := []*http.Server{
 		portal.NewHTTPServer(cfg.Listen, srv.Handler()),
@@ -138,7 +145,7 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 	logger.Info("starting portal", "version", version.String(),
 		"listen", cfg.Listen, "allowNonLoopback", cfg.AllowNonLoopback, "healthProbeBindAddress", cfg.ProbeAddr,
 		"metricsBindAddress", cfg.MetricsAddr, "optInLabel", cfg.OptInLabel, "userHeader", cfg.UserHeader,
-		"tokenHeader", cfg.TokenHeader, "acceptBearer", cfg.AcceptBearer, "identityCacheTTL", cfg.IdentityCacheTTL.String(), "adminClusterRole", cfg.AdminClusterRole, "sarCacheTTL", cfg.SARCacheTTL.String(),
+		"tokenHeader", cfg.TokenHeader, "requiredTokenScopes", cfg.RequiredScopes, "acceptBearer", cfg.AcceptBearer, "identityCacheTTL", cfg.IdentityCacheTTL.String(), "adminClusterRole", cfg.AdminClusterRole, "sarCacheTTL", cfg.SARCacheTTL.String(),
 		"namespaceConcurrency", cfg.NamespaceConcurrency, "requestTimeout", cfg.RequestTimeout.String())
 
 	errCh := make(chan error, len(servers))

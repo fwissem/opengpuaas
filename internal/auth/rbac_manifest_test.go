@@ -2,6 +2,7 @@ package auth
 
 import (
 	"bytes"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,44 +13,58 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// rbacDir holds the shipped ClusterRoles.
-var rbacDir = filepath.Join("..", "..", "deploy", "base", "rbac")
+// deployDir holds every shipped manifest.
+var deployDir = filepath.Join("..", "..", "deploy")
 
 // adminRoleName is the default --admin-cluster-role, the only role that may
 // grant the admin marker.
 const adminRoleName = "gaas-admin"
 
-func loadClusterRoles(t *testing.T) []rbacv1.ClusterRole {
+// shippedRole is a Role or ClusterRole found under deploy/.
+type shippedRole struct {
+	file, kind, name string
+	labels           map[string]string
+	rules            []rbacv1.PolicyRule
+}
+
+func loadRoles(t *testing.T) []shippedRole {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(rbacDir, "*.yaml"))
+	var roles []shippedRole
+	err := filepath.WalkDir(deployDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if ext := filepath.Ext(path); ext != ".yaml" && ext != ".yml" {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for _, doc := range bytes.Split(data, []byte("\n---")) {
+			var obj any
+			if err := yaml.Unmarshal(doc, &obj); err != nil {
+				t.Errorf("%s: %v", path, err)
+				continue
+			}
+			m, ok := obj.(map[string]any)
+			if !ok || (m["kind"] != "ClusterRole" && m["kind"] != "Role") {
+				continue
+			}
+			var role rbacv1.ClusterRole // a Role has the same fields
+			if err := yaml.Unmarshal(doc, &role); err != nil {
+				t.Errorf("%s: %v", path, err)
+				continue
+			}
+			roles = append(roles, shippedRole{file: path, kind: m["kind"].(string), name: role.Name, labels: role.Labels, rules: role.Rules})
+		}
+		return nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var roles []rbacv1.ClusterRole
-	for _, f := range files {
-		data, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, doc := range bytes.Split(data, []byte("\n---")) {
-			var meta struct {
-				Kind string `json:"kind"`
-			}
-			if err := yaml.Unmarshal(doc, &meta); err != nil {
-				t.Fatalf("%s: %v", f, err)
-			}
-			if meta.Kind != "ClusterRole" {
-				continue
-			}
-			var role rbacv1.ClusterRole
-			if err := yaml.UnmarshalStrict(doc, &role); err != nil {
-				t.Fatalf("%s: %v", f, err)
-			}
-			roles = append(roles, role)
-		}
-	}
 	if len(roles) == 0 {
-		t.Fatalf("no ClusterRole in %s", rbacDir)
+		t.Fatalf("no role under %s", deployDir)
 	}
 	return roles
 }
@@ -66,54 +81,94 @@ func grantsMarker(rule rbacv1.PolicyRule) bool {
 	return match(rule.Verbs, AdminVerb) && match(rule.APIGroups, APIGroup) && resourceMatch
 }
 
-// TestAggregatedRolesNeverGrantAdmin keeps the roles aggregated into the
-// default view, edit and admin roles explicit, so that no namespace editor
-// becomes a portal administrator.
-func TestAggregatedRolesNeverGrantAdmin(t *testing.T) {
-	aggregated := 0
-	for _, role := range loadClusterRoles(t) {
-		isAggregated := false
-		for k := range role.Labels {
-			if strings.HasPrefix(k, "rbac.authorization.k8s.io/aggregate-to-") {
-				isAggregated = true
-			}
+func aggregated(labels map[string]string) bool {
+	for k := range labels {
+		if strings.HasPrefix(k, "rbac.authorization.k8s.io/aggregate-to-") {
+			return true
 		}
-		if !isAggregated {
-			if role.Name != adminRoleName {
-				for _, rule := range role.Rules {
-					if grantsMarker(rule) {
-						t.Errorf("ClusterRole %s grants the admin marker; only %s may", role.Name, adminRoleName)
-					}
-				}
-			}
+	}
+	return false
+}
+
+// TestOnlyAdminRoleGrantsMarker scans every role under deploy/: only
+// gaas-admin may grant the admin marker.
+func TestOnlyAdminRoleGrantsMarker(t *testing.T) {
+	for _, role := range loadRoles(t) {
+		if role.kind == "ClusterRole" && role.name == adminRoleName {
 			continue
 		}
-		aggregated++
-		for _, rule := range role.Rules {
+		for _, rule := range role.rules {
+			if grantsMarker(rule) {
+				t.Errorf("%s %s (%s) grants the admin marker; only %s may", role.kind, role.name, role.file, adminRoleName)
+			}
+		}
+	}
+}
+
+// TestAdminRole checks that gaas-admin exists, is not aggregated into any
+// default role, and grants the marker with exactly one dedicated rule.
+func TestAdminRole(t *testing.T) {
+	marker := rbacv1.PolicyRule{APIGroups: []string{APIGroup}, Resources: []string{AdminResource}, Verbs: []string{AdminVerb}}
+	found := 0
+	for _, role := range loadRoles(t) {
+		if role.kind != "ClusterRole" || role.name != adminRoleName {
+			continue
+		}
+		found++
+		if aggregated(role.labels) {
+			t.Errorf("%s is aggregated into a default role", adminRoleName)
+		}
+		exact, granting := 0, 0
+		for _, rule := range role.rules {
+			if grantsMarker(rule) {
+				granting++
+			}
+			if slices.Equal(rule.APIGroups, marker.APIGroups) && slices.Equal(rule.Resources, marker.Resources) &&
+				slices.Equal(rule.Verbs, marker.Verbs) && len(rule.ResourceNames) == 0 && len(rule.NonResourceURLs) == 0 {
+				exact++
+			}
+		}
+		if exact != 1 || granting != 1 {
+			t.Errorf("%s: want exactly the rule %+v granting the marker; %d exact, %d granting", adminRoleName, marker, exact, granting)
+		}
+	}
+	if found != 1 {
+		t.Fatalf("ClusterRole %s found %d times under %s, want 1", adminRoleName, found, deployDir)
+	}
+}
+
+// TestAggregatedRolesExplicit keeps the roles aggregated into the default
+// view, edit and admin roles explicit, so that no namespace editor becomes a
+// portal administrator.
+func TestAggregatedRolesExplicit(t *testing.T) {
+	n := 0
+	for _, role := range loadRoles(t) {
+		if !aggregated(role.labels) {
+			continue
+		}
+		n++
+		for _, rule := range role.rules {
 			for _, v := range rule.Verbs {
 				if v == rbacv1.VerbAll || v == AdminVerb {
-					t.Errorf("aggregated ClusterRole %s has verb %q; verbs must be explicit and never %q", role.Name, v, AdminVerb)
+					t.Errorf("aggregated %s has verb %q; verbs must be explicit and never %q", role.name, v, AdminVerb)
 				}
 			}
 			for _, g := range rule.APIGroups {
 				if g == rbacv1.APIGroupAll {
-					t.Errorf("aggregated ClusterRole %s names API group *", role.Name)
+					t.Errorf("aggregated %s names API group *", role.name)
 				}
 			}
 			for _, r := range rule.Resources {
 				if strings.Contains(r, "*") || r == AdminResource {
-					t.Errorf("aggregated ClusterRole %s names resource %q; resources must be explicit", role.Name, r)
+					t.Errorf("aggregated %s names resource %q; resources must be explicit", role.name, r)
 				}
 			}
 			if len(rule.NonResourceURLs) > 0 {
-				t.Errorf("aggregated ClusterRole %s has non-resource URLs", role.Name)
-			}
-			if grantsMarker(rule) {
-				t.Errorf("aggregated ClusterRole %s grants the admin marker", role.Name)
+				t.Errorf("aggregated %s has non-resource URLs", role.name)
 			}
 		}
 	}
-	if aggregated == 0 {
+	if n == 0 {
 		t.Fatal("no aggregated ClusterRole found")
 	}
 }
