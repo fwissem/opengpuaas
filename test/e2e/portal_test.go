@@ -755,39 +755,7 @@ func TestPortalAdminThroughRoute(t *testing.T) {
 	oauth := discoverOAuth(t)
 	tr := ingressTransport(t, host, oauth)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	binding := &rbacv1.ClusterRoleBinding{
-		ObjectMeta: metav1.ObjectMeta{
-			GenerateName: "e2e-portal-admin-",
-			Labels:       map[string]string{"dra-gpu-portal/test": "true"},
-		},
-		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: adminRole},
-		Subjects: []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: adminTestUser}},
-	}
-	if err := k8sClient.Create(ctx, binding); err != nil {
-		t.Fatalf("bind %s to %s: %v", adminRole, adminTestUser, err)
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := k8sClient.Delete(ctx, binding); err != nil && !apierrors.IsNotFound(err) {
-			t.Errorf("delete ClusterRoleBinding %s: %v", binding.Name, err)
-		}
-	})
-	poll(t, time.Minute, adminTestUser+" holds the admin marker", func(ctx context.Context) (bool, string) {
-		sar := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
-			User:   adminTestUser,
-			Groups: []string{"system:authenticated"},
-			ResourceAttributes: &authorizationv1.ResourceAttributes{
-				Verb: "administer", Group: "gaas.dra-gpu-portal.io", Resource: "gpuassignments", Subresource: "admin",
-			},
-		}}
-		if err := k8sClient.Create(ctx, sar); err != nil {
-			return false, err.Error()
-		}
-		return sar.Status.Allowed, fmt.Sprintf("allowed=%v reason=%q", sar.Status.Allowed, sar.Status.Reason)
-	})
+	bindPortalAdmin(t)
 
 	session := portalLogin(t, host, tr, oauth, adminTestUser, password)
 	poll(t, 2*time.Minute, "the portal reports "+adminTestUser+" as administrator", func(context.Context) (bool, string) {
@@ -856,4 +824,43 @@ func chooseProvider(t *testing.T, page *url.URL, body string, oauth oauthServer)
 	}
 	t.Logf("identity provider %q (the only one besides %s)", candidates[0], kubeAdminProvider)
 	return links[candidates[0]]
+}
+
+// bindPortalAdmin binds gaas-admin to gpu-admin for the time of the test and
+// waits until the API server grants gpu-admin the admin marker.
+func bindPortalAdmin(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	binding := &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{
+			GenerateName: "e2e-portal-admin-",
+			Labels:       map[string]string{"dra-gpu-portal/test": "true"},
+		},
+		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: adminRole},
+		Subjects: []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: adminTestUser}},
+	}
+	if err := k8sClient.Create(ctx, binding); err != nil {
+		t.Fatalf("bind %s to %s: %v", adminRole, adminTestUser, err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := k8sClient.Delete(ctx, binding); err != nil && !apierrors.IsNotFound(err) {
+			t.Errorf("delete ClusterRoleBinding %s: %v", binding.Name, err)
+		}
+	})
+	poll(t, time.Minute, adminTestUser+" holds the admin marker", func(ctx context.Context) (bool, string) {
+		sar := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
+			User:   adminTestUser,
+			Groups: []string{"system:authenticated"},
+			ResourceAttributes: &authorizationv1.ResourceAttributes{
+				Verb: "administer", Group: "gaas.dra-gpu-portal.io", Resource: "gpuassignments", Subresource: "admin",
+			},
+		}}
+		if err := k8sClient.Create(ctx, sar); err != nil {
+			return false, err.Error()
+		}
+		return sar.Status.Allowed, fmt.Sprintf("allowed=%v reason=%q", sar.Status.Allowed, sar.Status.Reason)
+	})
 }
