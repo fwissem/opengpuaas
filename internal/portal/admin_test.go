@@ -95,7 +95,7 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 			for name, extra := range map[string][]string{"same origin": nil, "foreign origin": {"Origin", "https://evil.example.com"}} {
 				for _, csrf := range []bool{true, false} {
 					rec := s.adminPost(t, p, user, form, csrf, extra...)
-					if rec.Code != http.StatusNotFound || rec.Body.String() != "not found\n" {
+					if !isNotFoundPage(rec) {
 						t.Errorf("POST %s as %s (%s, csrf %v): %d %q, want 404", p, user, name, csrf, rec.Code, rec.Body.String())
 					}
 				}
@@ -126,7 +126,7 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 	// And on a write, through mutatingAdmin, with a valid CSRF token.
 	for _, w := range writes {
 		_, p, _ := strings.Cut(w, " ")
-		if rec := s.adminPost(t, p, "root", form, true); rec.Code != http.StatusNotFound || rec.Body.String() != "not found\n" {
+		if rec := s.adminPost(t, p, "root", form, true); !isNotFoundPage(rec) {
 			t.Errorf("POST %s after the revocation: %d %q, want 404", p, rec.Code, rec.Body.String())
 		}
 	}
@@ -496,8 +496,8 @@ func TestAdminQuotaWrites(t *testing.T) {
 	}{
 		"again":            {"/admin/quotas/team-a/create", url.Values{fieldPool: {"pool-a"}, fieldDevices: {"1"}}, 409, "already has a quota named gpu-pool-a"},
 		"not opted in":     {"/admin/quotas/other/create", url.Values{fieldPool: {"pool-a"}, fieldDevices: {"1"}}, 409, "is not enabled for GPUs"},
-		"no namespace":     {"/admin/quotas/nowhere/create", url.Values{fieldPool: {"pool-a"}, fieldDevices: {"1"}}, 404, "not found"},
-		"bad namespace":    {"/admin/quotas/Bad_NS/create", url.Values{fieldPool: {"pool-a"}, fieldDevices: {"1"}}, 404, "not found"},
+		"no namespace":     {"/admin/quotas/nowhere/create", url.Values{fieldPool: {"pool-a"}, fieldDevices: {"1"}}, 404, textNotFound},
+		"bad namespace":    {"/admin/quotas/Bad_NS/create", url.Values{fieldPool: {"pool-a"}, fieldDevices: {"1"}}, 404, textNotFound},
 		"unknown pool":     {"/admin/quotas/team-b/create", url.Values{fieldPool: {"<b>x</b>"}, fieldDevices: {"1"}}, 422, "Choose one of the pools"},
 		"negative":         {"/admin/quotas/team-b/create", url.Values{fieldPool: {"pool-b"}, fieldDevices: {"-1"}}, 422, "from 0 to 10000"},
 		"not a number":     {"/admin/quotas/team-b/create", url.Values{fieldPool: {"pool-b"}, fieldDevices: {"2Gi"}}, 422, "from 0 to 10000"},
@@ -509,7 +509,7 @@ func TestAdminQuotaWrites(t *testing.T) {
 		"update no uid":    {"/admin/quotas/team-a/gpu-pool-a/update", url.Values{fieldDevices: {"5"}}, 422, "which version"},
 		"update bad count": {"/admin/quotas/team-a/gpu-pool-a/update", quotaForm(q, "x"), 422, "from 0 to 10000"},
 		"delete stale":     {"/admin/quotas/team-a/gpu-pool-a/delete", url.Values{fieldUID: {string(q.UID)}, fieldResourceVersion: {"0"}}, 409, "changed since you looked"},
-		"update missing":   {"/admin/quotas/team-a/gpu-pool-b/update", quotaForm(q, "5"), 404, "not found"},
+		"update missing":   {"/admin/quotas/team-a/gpu-pool-b/update", quotaForm(q, "5"), 404, textNotFound},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec := s.adminPost(t, tt.path, "root", tt.form, true)

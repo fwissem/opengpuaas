@@ -134,8 +134,40 @@ func TestPortalAssignThroughRoute(t *testing.T) {
 	forged.Set(csrfField, "forged")
 	forged.Set("size", "20Gi")
 	forged.Set("duration", "1h")
-	if code, _, _, err := portalPost(session, host, "/assign", forged); err != nil || code != http.StatusForbidden {
+	// The refusal is a page that says why and leads back to the form.
+	code, _, refused, err := portalPost(session, host, "/assign", forged)
+	if err != nil || code != http.StatusForbidden {
 		t.Fatalf("POST /assign with a forged CSRF token: %d (%v), want 403", code, err)
+	}
+	for _, want := range []string{"<!DOCTYPE html>", "Reload the page and try again.", `<p><a href="/assign`} {
+		if !strings.Contains(refused, want) {
+			t.Errorf("the refusal of a forged CSRF token lacks %q; body %.500s", want, refused)
+		}
+	}
+
+	// A pool the namespace has no quota for: the form comes back with the
+	// reason the controller would give (NoPoolAccess), and nothing is
+	// created.
+	if noQuota != "" {
+		other := url.Values{}
+		for k, v := range form.fields {
+			other[k] = v
+		}
+		other.Set("pool", noQuota)
+		other.Set("size", "20Gi")
+		other.Set("duration", "1h")
+		other.Set("name", "portal-noquota")
+		code, _, resp, err := portalPost(session, host, "/assign", other)
+		if err != nil || code != http.StatusUnprocessableEntity {
+			t.Fatalf("POST /assign on pool %s without quota: %d (%v), want 422; body %.500s", noQuota, code, err, resp)
+		}
+		if want := "namespace " + mine + " has no GPU quota for pool " + noQuota; !strings.Contains(resp, want) || !strings.Contains(resp, `class="alert alert-danger"`) {
+			t.Errorf("the refusal on pool %s does not say %q; body %.800s", noQuota, want, resp)
+		}
+		noQuotaGA := &v1alpha1.GPUAssignment{}
+		if err := k8sClient.Get(context.Background(), client.ObjectKey{Namespace: mine, Name: "portal-noquota"}, noQuotaGA); !apierrors.IsNotFound(err) {
+			t.Fatalf("a refused POST /assign created portal-noquota: %v", err)
+		}
 	}
 
 	// The request, with the token of the form.

@@ -515,13 +515,13 @@ func TestAssignRefusals(t *testing.T) {
 		code   int
 		inBody string
 	}{
-		"read-only namespace (SAR denies create pods)": {assignForm("team-c", "pool-b", "20Gi", "1h", ""), true, nil, 403, "forbidden"},
-		"namespace without access":                     {assignForm("team-a", "pool-a", "20Gi", "1h", ""), true, nil, 403, "forbidden"},
-		"namespace not opted in":                       {assignForm("other", "pool-a", "20Gi", "1h", ""), true, nil, 403, "forbidden"},
-		"bad namespace":                                {assignForm("Team_B", "pool-a", "20Gi", "1h", ""), true, nil, 403, "forbidden"},
-		"no CSRF token":                                {assignForm("team-b", "pool-a", "20Gi", "1h", ""), false, nil, 403, "forbidden"},
-		"foreign Origin":                               {assignForm("team-b", "pool-a", "20Gi", "1h", ""), true, []string{"Origin", "https://evil.example.com"}, 403, "forbidden"},
-		"cross-site fetch":                             {assignForm("team-b", "pool-a", "20Gi", "1h", ""), true, []string{"Sec-Fetch-Site", "cross-site"}, 403, "forbidden"},
+		"read-only namespace (SAR denies create pods)": {assignForm("team-c", "pool-b", "20Gi", "1h", ""), true, nil, 403, "You are not allowed to do this in namespace team-c."},
+		"namespace without access":                     {assignForm("team-a", "pool-a", "20Gi", "1h", ""), true, nil, 403, "You are not allowed to do this in namespace team-a."},
+		"namespace not opted in":                       {assignForm("other", "pool-a", "20Gi", "1h", ""), true, nil, 403, "Namespace other is not enabled for GPU assignments. An administrator must enable it."},
+		"bad namespace":                                {assignForm("Team_B", "pool-a", "20Gi", "1h", ""), true, nil, 403, "You are not allowed to do this in namespace Team_B."},
+		"no CSRF token":                                {assignForm("team-b", "pool-a", "20Gi", "1h", ""), false, nil, 403, textStale},
+		"foreign Origin":                               {assignForm("team-b", "pool-a", "20Gi", "1h", ""), true, []string{"Origin", "https://evil.example.com"}, 403, textStale},
+		"cross-site fetch":                             {assignForm("team-b", "pool-a", "20Gi", "1h", ""), true, []string{"Sec-Fetch-Site", "cross-site"}, 403, textStale},
 		"pool without quota":                           {assignForm("team-b", "pool-b", "20Gi", "1h", ""), true, nil, 422, "has no GPU quota for pool pool-b"},
 		"pool not offered":                             {assignForm("team-b", "pool-z", "20Gi", "1h", ""), true, nil, 422, "Choose one of the pools listed."},
 		"size not published":                           {assignForm("team-b", "pool-a", "40Gi", "1h", ""), true, nil, 422, "Choose a size pool pool-a offers: 20Gi, 80Gi."},
