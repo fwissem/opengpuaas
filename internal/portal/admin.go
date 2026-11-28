@@ -267,7 +267,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data.AdminA = page
-	s.render(w, "admin", data)
+	s.render(w, r, "admin", data)
 }
 
 // assignmentEvents returns the last historySize events of GPUAssignments in
@@ -360,7 +360,7 @@ func (s *Server) handleAdminRenew(w http.ResponseWriter, r *http.Request, id aut
 	f := adminFlow(ga)
 	var obj corev1.Namespace
 	if err := s.kube.Get(r.Context(), client.ObjectKey{Name: ga.Namespace}, &obj); err != nil || obj.Labels[s.cfg.OptInLabel] != OptInValue {
-		s.writeRefusedIn(w, id, f, http.StatusConflict, "Renewal refused",
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Renewal refused",
 			"Namespace "+ga.Namespace+" is not enabled for GPUs (any more): its assignments cannot be renewed and end at their expiry.")
 		return
 	}
@@ -391,7 +391,7 @@ func (s *Server) handleAdminDeleteConfirm(w http.ResponseWriter, r *http.Request
 	}
 	f := adminFlow(ga)
 	if uid := r.URL.Query().Get(fieldUID); uid != string(ga.UID) {
-		s.writeRefusedIn(w, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
 		return
 	}
 	s.renderConfirmIn(w, r, id, f, ga)

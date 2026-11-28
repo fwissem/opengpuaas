@@ -403,7 +403,7 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 		data.CSRF = tok
 	}
 	data.NS = page
-	s.render(w, "namespaces", data)
+	s.render(w, r, "namespaces", data)
 }
 
 // assignmentsResponse is GET /api/v1/namespaces/{namespace}/assignments.

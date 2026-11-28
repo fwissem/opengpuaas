@@ -89,6 +89,10 @@ type Server struct {
 	// writes are accepted from; empty when the URL is missing or invalid,
 	// and writes then answer 503 (mutating.go).
 	publicOrigin string
+	// oauthLogout is cfg.OAuthLogoutURL once checked, and oauthOrigin its
+	// origin; both empty when the URL is missing or invalid, and sign-out
+	// then ends the proxy's session only (signout.go).
+	oauthLogout, oauthOrigin string
 	// fence is the state of the quota fence check (admin_fence.go).
 	fence  quotaFence
 	now    func() time.Time
@@ -112,6 +116,9 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 	s := &Server{cfg: cfg, authn: authn, checker: checker, namespaces: namespaces, csrf: csrf, inventory: inv, kube: kube,
 		now: time.Now, pages: pages, static: ui.Static(), log: log}
 	s.publicOrigin, _ = ParsePublicURL(cfg.PublicURL)
+	if u, o, err := ParseOAuthLogoutURL(cfg.OAuthLogoutURL); err == nil {
+		s.oauthLogout, s.oauthOrigin = u, o
+	}
 	s.fence.reason = fenceNotChecked
 	s.limiter = newRateLimiter(WriteRateLimit, WriteRateWindow, func() time.Time { return s.now() })
 	s.api = map[string]http.HandlerFunc{
@@ -137,6 +144,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		http.MethodPost + " " + routeAssign:           s.mutating(s.handleAssign),
 		http.MethodPost + " " + routeRelease:          s.mutating(s.handleRelease),
 		http.MethodPost + " " + routeRenew:            s.mutating(s.handleRenew),
+		http.MethodPost + " " + routeSignOut:          s.mutating(s.handleSignOut),
 		http.MethodPost + " " + routeAdminRenew:       s.mutatingAdmin(s.handleAdminRenew),
 		http.MethodPost + " " + routeAdminDelete:      s.mutatingAdmin(s.handleAdminDelete),
 		http.MethodPost + " " + routeAdminQuotaCreate: s.mutatingAdmin(s.handleAdminQuotaCreate),
@@ -384,7 +392,7 @@ func plain(w http.ResponseWriter, code int, msg string) {
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; form-action 'self'")
+		h.Set("Content-Security-Policy", pageCSP)
 		h.Set("X-Content-Type-Options", "nosniff")
 		// same-origin, not no-referrer: under no-referrer browsers send
 		// "Origin: null" on a form POST, which the write guard must refuse

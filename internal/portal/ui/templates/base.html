@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{block "title" .}}GPU portal{{end}}</title>
 <link rel="stylesheet" href="/static/portal.css">
+{{block "head" .}}{{end}}
 </head>
 <body>
 <header class="masthead">
@@ -18,6 +19,10 @@
   <div class="user">
     <span class="user-name">{{.User}}</span>
     {{if .Admin}}<span class="label label-blue">Admin</span>{{end}}
+    {{if .User}}{{if .SignOutLink}}<a href="/oauth/sign_out" class="sign-out">Sign out</a>{{else}}<form method="post" action="/sign-out" class="inline-form sign-out">
+      <input type="hidden" name="{{.CSRFField}}" value="{{.CSRF}}">
+      <button type="submit" class="btn btn-secondary">Sign out</button>
+    </form>{{end}}{{end}}
   </div>
 </header>
 <main class="page">

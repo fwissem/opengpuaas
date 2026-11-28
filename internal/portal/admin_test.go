@@ -641,7 +641,7 @@ func TestAdminPoolsPage(t *testing.T) {
 	// pool-a's model and pool-b's are pooled; SIM-Z's driver is no pool's;
 	// SIM-D and the hostile model get no manifest; nothing is created.
 	for _, bad := range []string{"<h2>SIM-A-80GB", "SIM-Z", "sim-d.gpu-a.example.com", "name: evil", `<form method="post"`} {
-		if strings.Contains(body, bad) {
+		if strings.Contains(mainContent(body), bad) {
 			t.Errorf("the pools page holds %q", bad)
 		}
 	}

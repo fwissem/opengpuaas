@@ -96,7 +96,7 @@ func (s *Server) handleAdminFragmentationPage(w http.ResponseWriter, r *http.Req
 		return
 	}
 	data.AdminF = page
-	s.render(w, "admin_fragmentation", data)
+	s.render(w, r, "admin_fragmentation", data)
 }
 
 // cardHolds tells whether the device named by an assignment's status is on
@@ -439,5 +439,5 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 	}
 	page.Models = append([]unpooledModel{}, models...)
 	data.AdminP = page
-	s.render(w, "admin_pools", data)
+	s.render(w, r, "admin_pools", data)
 }

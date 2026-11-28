@@ -465,12 +465,12 @@ func TestAssignFormQuotaGating(t *testing.T) {
 	// A pool without quota chosen by a GET re-submission: an error, no
 	// request form.
 	body = s.do("GET", "/assign?namespace=team-b&pool=pool-b", "alice").Body.String()
-	if !strings.Contains(body, "has no GPU quota for pool pool-b") || strings.Contains(body, `method="post"`) {
+	if !strings.Contains(body, "has no GPU quota for pool pool-b") || strings.Contains(mainContent(body), `method="post"`) {
 		t.Errorf("pool-b chosen:\n%s", body)
 	}
 	// A namespace that is not one of hers.
 	body = s.do("GET", "/assign?namespace=team-a", "alice").Body.String()
-	if !strings.Contains(body, "Choose one of your namespaces.") || strings.Contains(body, `method="post"`) {
+	if !strings.Contains(body, "Choose one of your namespaces.") || strings.Contains(mainContent(body), `method="post"`) {
 		t.Errorf("team-a chosen:\n%s", body)
 	}
 }

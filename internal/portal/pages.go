@@ -48,6 +48,12 @@ type pageData struct {
 	// WritesDisabled, set by renderStatus, is the banner shown while the
 	// public URL is not configured.
 	WritesDisabled string
+	// SignOut is the data of the sign-out page.
+	SignOut *signOutPage
+	// SignOutLink, set by renderStatus while writes are disabled, makes the
+	// header's Sign out a link to the proxy's sign-out: POST /sign-out,
+	// a write, would be refused.
+	SignOutLink bool
 }
 
 // parsePages parses the page templates, each with the base layout. The
@@ -56,7 +62,7 @@ type pageData struct {
 // are shown as text.
 func parsePages(files fs.FS) (map[string]*template.Template, error) {
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"inventory", "namespaces", "assign", "message", "confirm", "admin", "admin_quotas", "admin_fragmentation", "admin_pools", "relogin"} {
+	for _, name := range []string{"inventory", "namespaces", "assign", "message", "confirm", "admin", "admin_quotas", "admin_fragmentation", "admin_pools", "relogin", "signout"} {
 		t, err := template.ParseFS(files, "base.html", name+".html")
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %w", name, err)
@@ -68,17 +74,33 @@ func parsePages(files fs.FS) (map[string]*template.Template, error) {
 
 // render writes a page, after rendering it completely: a template error
 // gives a 500 and no partial page.
-func (s *Server) render(w http.ResponseWriter, name string, data pageData) {
-	s.renderStatus(w, http.StatusOK, name, data)
+func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, data pageData) {
+	s.renderStatus(w, r, http.StatusOK, name, data)
 }
 
 // renderStatus is render with the status code code.
-func (s *Server) renderStatus(w http.ResponseWriter, code int, name string, data pageData) {
+func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, code int, name string, data pageData) {
 	data.CSRFField = auth.CSRFFieldName
 	// The banner, except on the page that already says it and on the page
 	// of a refused identity, which offers nothing to write.
 	if s.publicOrigin == "" && name != "relogin" && (data.Message == nil || data.Message.Text != writesDisabledText) {
 		data.WritesDisabled = writesDisabledText
+	}
+	// The header's Sign out form, on every page that shows a user: it needs
+	// the user's CSRF token, which only some pages ask for themselves.
+	if data.User != "" {
+		data.SignOutLink = s.publicOrigin == ""
+		if data.CSRF == "" && !data.SignOutLink {
+			if id, ok := auth.FromContext(r.Context()); ok && id.User == data.User {
+				tok, err := s.csrf.Token(w, r, id)
+				if err != nil {
+					s.log.Error("issuing a CSRF token failed", "error", err)
+					plain(w, http.StatusInternalServerError, "internal error")
+					return
+				}
+				data.CSRF = tok
+			}
+		}
 	}
 	var buf bytes.Buffer
 	if err := s.pages[name].ExecuteTemplate(&buf, "base.html", data); err != nil {
@@ -122,7 +144,7 @@ func (s *Server) handleInventoryPage(w http.ResponseWriter, r *http.Request) {
 		// Treated as not an administrator.
 		s.log.Warn("admin check failed", "user", id.User, "error", err)
 	}
-	s.render(w, "inventory", pageData{User: id.User, Admin: admin, Active: "inventory", CacheSeconds: int(InventoryCacheTTL.Seconds()), Inv: v})
+	s.render(w, r, "inventory", pageData{User: id.User, Admin: admin, Active: "inventory", CacheSeconds: int(InventoryCacheTTL.Seconds()), Inv: v})
 }
 
 func (s *Server) handleInventoryAPI(w http.ResponseWriter, r *http.Request) {

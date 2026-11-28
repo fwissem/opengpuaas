@@ -112,7 +112,7 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.publicOrigin == "" {
 		s.log.Info("write refused: the portal's public URL is not configured", "path", r.URL.Path, "user", id.User)
-		s.renderWritesDisabled(w, id, m.admin)
+		s.renderWritesDisabled(w, r, id, m.admin)
 		return
 	}
 	if !fromPublicOrigin(r, s.publicOrigin) {
@@ -142,8 +142,8 @@ const writesDisabledText = "Writes are disabled: the portal does not know its pu
 // renderWritesDisabled answers a write with 503 and the message page while
 // the public URL is not configured. id is empty when the request was not
 // authenticated yet (the user routes check the origin first).
-func (s *Server) renderWritesDisabled(w http.ResponseWriter, id auth.Identity, admin bool) {
-	s.renderStatus(w, http.StatusServiceUnavailable, "message", pageData{User: id.User, Admin: admin, Message: &messagePage{
+func (s *Server) renderWritesDisabled(w http.ResponseWriter, r *http.Request, id auth.Identity, admin bool) {
+	s.renderStatus(w, r, http.StatusServiceUnavailable, "message", pageData{User: id.User, Admin: admin, Message: &messagePage{
 		Title: "Writes disabled", Text: writesDisabledText, Back: routeInventory, BackText: "Back to the inventory",
 	}})
 }

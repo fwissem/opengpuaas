@@ -1,0 +1,11 @@
+{{define "title"}}Signing out - GPU portal{{end}}
+{{define "head"}}<noscript><meta http-equiv="refresh" content="5; url=/oauth/sign_out"></noscript>{{end}}
+{{define "content"}}
+<div class="page-header">
+  <h1>Signing out</h1>
+</div>
+<div class="alert alert-success" role="status" id="signout" data-logout="{{.SignOut.LogoutURL}}">You are signed out of the portal. Ending your OpenShift login session, then the OpenShift login page opens.</div>
+<noscript><div class="alert alert-warning" role="alert">JavaScript is off, so your OpenShift login session was not ended: for a few minutes after you entered your password, whoever uses this browser can sign in to the portal as you without one. The OpenShift login page opens in a few seconds.</div></noscript>
+<p><a href="/oauth/sign_out">Continue</a></p>
+<script src="/static/signout.js"></script>
+{{end}}

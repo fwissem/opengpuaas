@@ -214,7 +214,9 @@ func TestTemplatesParseOnce(t *testing.T) {
 }
 
 func TestEmbeddedFilesOnly(t *testing.T) {
-	// Nothing in the templates or the stylesheet reaches outside.
+	// Nothing in the templates or the static files reaches outside, and the
+	// only script is the sign-out page's, a static file (the policy,
+	// default-src 'self', refuses inline scripts anyway).
 	for name, fsys := range map[string]fs.FS{"templates": ui.Templates(), "static": ui.Static()} {
 		err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
@@ -224,10 +226,14 @@ func TestEmbeddedFilesOnly(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			for _, bad := range []string{"cdn.", "//fonts.", "<script", "@import"} {
+			for _, bad := range []string{"cdn.", "//fonts.", "@import"} {
 				if strings.Contains(string(data), bad) {
 					t.Errorf("%s/%s contains %q", name, p, bad)
 				}
+			}
+			scripts := strings.Count(string(data), "<script")
+			if want := strings.Count(string(data), `<script src="/static/signout.js"></script>`); scripts != want || (want > 0 && p != "signout.html") {
+				t.Errorf("%s/%s holds a script other than the sign-out page's", name, p)
 			}
 			return nil
 		})

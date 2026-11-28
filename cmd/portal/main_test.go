@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"io"
+	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
@@ -193,5 +196,47 @@ func TestPublicURLFlagAndEnv(t *testing.T) {
 	}
 	if _, err := portal.ParsePublicURL(cfg.PublicURL); err == nil {
 		t.Error("http public URL accepted")
+	}
+}
+
+func TestOAuthLogoutFlag(t *testing.T) {
+	if got := parse(t).OAuthLogoutURL; got != "" {
+		t.Errorf("--oauth-logout-url default %q, want empty (discovered)", got)
+	}
+	cfg := parse(t, "--oauth-logout-url", "https://oauth.apps.example.com/logout")
+	if err := cfg.Validate(); err != nil || cfg.OAuthLogoutURL != "https://oauth.apps.example.com/logout" {
+		t.Errorf("--oauth-logout-url: %q, %v", cfg.OAuthLogoutURL, err)
+	}
+	// A value given but wrong stops the portal: it was meant to be used.
+	cfg = parse(t, "--oauth-logout-url", "https://oauth.apps.example.com/logout?then=https://evil.example.com")
+	if err := cfg.Validate(); err == nil {
+		t.Error("an OAuth logout URL with a query accepted")
+	}
+}
+
+func TestOAuthLogoutDiscovery(t *testing.T) {
+	var logs strings.Builder
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	get := func(raw string, err error) func(context.Context) ([]byte, error) {
+		return func(context.Context) ([]byte, error) { return []byte(raw), err }
+	}
+	if got := oauthLogoutFrom(t.Context(), get(`{"issuer":"https://oauth.apps.example.com"}`, nil), logger); got != "https://oauth.apps.example.com/logout" {
+		t.Errorf("discovered %q", got)
+	}
+	for _, tt := range []struct {
+		raw string
+		err error
+	}{
+		{"", errors.New("not found")},
+		{`{"issuer":"http://oauth.apps.example.com"}`, nil},
+		{`{}`, nil},
+	} {
+		logs.Reset()
+		if got := oauthLogoutFrom(t.Context(), get(tt.raw, tt.err), logger); got != "" {
+			t.Errorf("discovered %q from %q, %v", got, tt.raw, tt.err)
+		}
+		if !strings.Contains(logs.String(), "sign-out will not end the OAuth server's login session") {
+			t.Errorf("not logged: %s", logs.String())
+		}
 	}
 }
