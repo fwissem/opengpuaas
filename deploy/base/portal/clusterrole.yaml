@@ -1,0 +1,39 @@
+# The portal's rights (docs/architecture.md, section 4). It acts for users
+# only after checking them: a TokenReview turns the forwarded access token
+# into the user and groups, and a SubjectAccessReview per namespace decides
+# what the user may do there. The gpuassignment-policy admission policy keeps
+# its writes to opted-in namespaces and within each namespace's limits.
+#
+# Deliberately not granted: pods, secrets, configmaps, ResourceClaims and
+# their templates, the status and finalizers of assignments, and any
+# wildcard. The oauth-proxy sidecar runs with the same ServiceAccount; it
+# authenticates users through the OAuth server with the ServiceAccount as
+# OAuth client and needs no rights of its own beyond the two reviews below.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: dra-gpu-portal-portal
+  labels:
+    app.kubernetes.io/component: portal
+rules:
+  # Show the pools, their cards and the sizes they offer. Read only.
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["resourceslices", "deviceclasses"]
+    verbs: ["get", "list", "watch"]
+  # Find the opted-in namespaces and show their GPU quota. Read only.
+  - apiGroups: [""]
+    resources: ["namespaces", "resourcequotas"]
+    verbs: ["get", "list", "watch"]
+  # Resolve the forwarded access token into the user and groups.
+  - apiGroups: ["authentication.k8s.io"]
+    resources: ["tokenreviews"]
+    verbs: ["create"]
+  # Ask what the user may do in a namespace, and whether they administer
+  # the portal.
+  - apiGroups: ["authorization.k8s.io"]
+    resources: ["subjectaccessreviews"]
+    verbs: ["create"]
+  # Request, renew and release GPUs for users, after the checks above.
+  - apiGroups: ["gaas.dra-gpu-portal.io"]
+    resources: ["gpuassignments"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

@@ -6,6 +6,7 @@ resources:
   - controller
   - policies
   - rbac
+  - portal
 labels:
   - pairs:
       app.kubernetes.io/name: dra-gpu-portal

@@ -10,6 +10,28 @@ images:
     newName: registry.example.com/dra-gpu-portal
     # Placeholder digest. Replace with the digest of the built image.
     digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  # The portal's login sidecar: the Red Hat oauth-proxy image, or its copy in
+  # the site's mirror. A tag such as v4.21 (newTag: v4.21 instead of digest)
+  # follows updates; pin the digest the installing machine resolves, e.g.
+  #   oc image info registry.redhat.io/openshift4/ose-oauth-proxy-rhel9:v4.21
+  - name: quay.io/example/oauth-proxy
+    newName: registry.redhat.io/openshift4/ose-oauth-proxy-rhel9
+    # Placeholder digest. Replace with the digest of the tag you install.
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+# The portal's session Secret is not part of any overlay (no secret in a
+# repository, public or private). Create it once before applying, in the
+# application's namespace:
+#   oc -n dra-gpu-portal create secret generic dra-gpu-portal-portal-session \
+#     --from-literal=session_secret="$(head -c 24 /dev/urandom | base64)"
+# Example: give the portal's Route a fixed host instead of the generated one.
+# patches:
+#   - target:
+#       kind: Route
+#       name: dra-gpu-portal
+#     patch: |-
+#       - op: add
+#         path: /spec/host
+#         value: gpu-portal.apps.example.com
 # Example: change the GPU pools the controller offers (DeviceClass names, one
 # per card model), turn card packing off, let requests of a pool be placed
 # concurrently and turn the position preference on. The index 3 is the

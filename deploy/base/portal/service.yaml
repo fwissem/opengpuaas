@@ -1,0 +1,20 @@
+# Only the oauth-proxy port is exposed. The service CA signs a certificate for
+# dra-gpu-portal.dra-gpu-portal.svc into the Secret named below, which the
+# proxy serves; the reencrypt Route trusts the service CA.
+apiVersion: v1
+kind: Service
+metadata:
+  name: dra-gpu-portal
+  labels:
+    app.kubernetes.io/component: portal
+  annotations:
+    service.beta.openshift.io/serving-cert-secret-name: dra-gpu-portal-portal-tls
+spec:
+  selector:
+    app.kubernetes.io/name: dra-gpu-portal
+    app.kubernetes.io/component: portal
+  ports:
+    - name: https
+      port: 443
+      targetPort: https
+      protocol: TCP

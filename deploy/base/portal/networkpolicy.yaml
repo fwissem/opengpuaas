@@ -1,0 +1,44 @@
+# Ingress in the application's namespace (docs/architecture.md, section 9).
+# Kubelet probes are not subject to NetworkPolicy, so the probe ports need no
+# rule. Egress is not restricted: the portal and the proxy talk to the API
+# server and the OAuth server.
+#
+# Default deny: no pod of the namespace accepts traffic unless a policy below
+# allows it. The controller has no webhook; its metrics port is not reachable
+# from other namespaces until a policy for the monitoring stack is added.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dra-gpu-portal-default-deny
+  labels:
+    app.kubernetes.io/component: network
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+---
+# The portal pod accepts connections only from the router, and only on the
+# oauth-proxy port. The portal's own listeners (127.0.0.1:8080 for users,
+# 127.0.0.1:8082 for metrics) are loopback and unreachable from the network
+# anyway; the probe port 8081 serves /healthz and /readyz only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dra-gpu-portal-portal
+  labels:
+    app.kubernetes.io/component: portal
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: dra-gpu-portal
+      app.kubernetes.io/component: portal
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              policy-group.network.openshift.io/ingress: ""
+      ports:
+        - port: 8443
+          protocol: TCP
