@@ -154,6 +154,12 @@ func countPlacement(pool, result string) {
 	placements.WithLabelValues(pool, result).Inc()
 }
 
+// afterCommit runs f once the reconcile's status is written, with its
+// events and metric updates, so that in-memory state follows only the
+// status that was stored: a reconcile that started from a stale cache and
+// lost its write changes nothing. Outside a reconcile it runs f at once.
+func (r *GPUAssignmentReconciler) afterCommit(f func()) { r.count(f) }
+
 // count applies a metric update once the reconcile's status is written, as
 // its events are; outside a reconcile it applies it at once.
 func (r *GPUAssignmentReconciler) count(f func()) {

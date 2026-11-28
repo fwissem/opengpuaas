@@ -351,23 +351,34 @@ type failedMove struct {
 	at                                     time.Time
 }
 
+// recordFailed records a MoveFailed verdict. A record that knows the
+// target is never replaced by one that does not (a later verdict given
+// without this process's move entry).
 func (m *moveState) recordFailed(uid types.UID, f failedMove) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if old, ok := m.failed[uid]; ok && old.toCard != "" && f.toCard == "" {
+		return
+	}
 	m.failed[uid] = f
 }
 
-// takeFailedIf returns the failed move of the assignment, and forgets it
-// when consume says so; ok is false when there is none or it is kept.
-func (m *moveState) takeFailedIf(uid types.UID, consume func(failedMove) bool) (failedMove, bool) {
+// peekFailed returns the failed move of the assignment, if any.
+func (m *moveState) peekFailed(uid types.UID) (failedMove, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	f, ok := m.failed[uid]
-	if !ok || !consume(f) {
-		return failedMove{}, false
+	return f, ok
+}
+
+// dropFailed forgets the failed move of the assignment if it is still the
+// one recorded at.
+func (m *moveState) dropFailed(uid types.UID, at time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if f, ok := m.failed[uid]; ok && f.at.Equal(at) {
+		delete(m.failed, uid)
 	}
-	delete(m.failed, uid)
-	return f, true
 }
 
 // setHooks installs the suite's hooks (nil removes one).
@@ -1344,7 +1355,7 @@ func (r *GPUAssignmentReconciler) applyMove(ctx context.Context, orig, ga *v1alp
 	}
 	if !isMoving(ga) {
 		// Ended elsewhere in the reconcile: the pool is not held for it.
-		r.forgetMoving(ga)
+		r.afterCommit(func() { r.forgetMoving(ga) })
 		return 0
 	}
 	pool := ga.Spec.Pool
@@ -1397,7 +1408,7 @@ func (r *GPUAssignmentReconciler) applyMove(ctx context.Context, orig, ga *v1alp
 			r.count(func() { countMove(pool, moveAbandoned) })
 			log.Info("reservation move abandoned", "reason", "the claim is reserved again without having been made again", "started", true)
 		}
-		r.forgetMoving(ga)
+		r.afterCommit(func() { r.forgetMoving(ga) })
 	case transient():
 		// Undecided: the move goes on, and is looked at again.
 		r.keepMoving(orig, ga)
@@ -1412,12 +1423,13 @@ func (r *GPUAssignmentReconciler) applyMove(ctx context.Context, orig, ga *v1alp
 		r.recorder.Event(ga, corev1.EventTypeWarning, eventMoveFailed, msg)
 		r.count(func() { countMove(pool, moveFailed) })
 		log.Info("reservation move failed", "from", fromCard, "fromDevice", fromDevice, "reason", why)
-		r.forgetMoving(ga)
+		r.afterCommit(func() { r.forgetMoving(ga) })
 		toCard := ""
 		if known {
 			toCard = e.toCard
 		}
-		r.moves.recordFailed(ga.UID, failedMove{fromCard: fromCard, fromPool: fromPool, fromDevice: fromDevice, toCard: toCard, at: time.Now()})
+		f := failedMove{fromCard: fromCard, fromPool: fromPool, fromDevice: fromDevice, toCard: toCard, at: time.Now()}
+		r.afterCommit(func() { r.moves.recordFailed(ga.UID, f) })
 	}
 	return 0
 }
@@ -1432,26 +1444,43 @@ func (r *GPUAssignmentReconciler) correctFailedMove(ctx context.Context, ga *v1a
 	if !meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionReserved) {
 		return
 	}
-	now, window := time.Now(), r.moveCorrectionWindow()
-	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionMoving)
-	stillFailed := c != nil && c.Reason == v1alpha1.ReasonMoveFailed
-	// Consumed on the target card, or once nothing can correct it any more;
-	// a reservation seen elsewhere meanwhile leaves it.
-	f, ok := r.moves.takeFailedIf(ga.UID, func(f failedMove) bool {
-		return !stillFailed || failedMoveCorrected(f, ga, now, window) || now.Sub(f.at) > window
-	})
-	if !ok || !stillFailed || !failedMoveCorrected(f, ga, now, window) {
+	f, ok := r.moves.peekFailed(ga.UID)
+	if !ok {
 		return
 	}
+	now, window := time.Now(), r.moveCorrectionWindow()
+	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionMoving)
 	pool := ga.Spec.Pool
+	log := logf.FromContext(ctx).WithValues("assignment", ga.Name, "namespace", ga.Namespace, "pool", pool,
+		"from", f.fromCard, "fromDevice", f.fromDevice, "target", f.toCard, "card", ga.Status.Card, "device", ga.Status.Device)
+	// The record is kept until it corrects the verdict, or nothing can any
+	// more; a reservation seen elsewhere meanwhile leaves it.
+	drop := ""
+	switch {
+	case c == nil || c.Reason != v1alpha1.ReasonMoveFailed:
+		drop = "the Moving condition is no longer MoveFailed"
+	case f.toCard == "":
+		drop = "the move's target card is unknown"
+	case now.Sub(f.at) > window:
+		drop = fmt.Sprintf("the correction window of %s has passed", window)
+	}
+	if drop != "" {
+		r.moves.dropFailed(ga.UID, f.at)
+		log.Info("failed reservation move record dropped", "reason", drop)
+		return
+	}
+	if !failedMoveCorrected(f, ga, now, window) {
+		log.V(1).Info("failed reservation move record kept: the reservation is not on the target card")
+		return
+	}
+	// Consumed once the corrected status is written.
+	r.afterCommit(func() { r.moves.dropFailed(ga.UID, f.at) })
 	msg := fmt.Sprintf("moved from card %s to card %s (device %s to %s); the move had first been reported failed",
 		cardOrUnknown(f.fromCard), cardOrUnknown(ga.Status.Card), f.fromDevice, ga.Status.Device)
 	setCondition(ga, v1alpha1.ConditionMoving, metav1.ConditionFalse, v1alpha1.ReasonReservationMoved, msg)
 	r.recorder.Event(ga, corev1.EventTypeNormal, eventReservationMoved, msg)
 	r.count(func() { countMove(pool, moveMoved) })
-	logf.FromContext(ctx).Info("reservation move reported failed has succeeded; the failed count is not reduced",
-		"assignment", ga.Name, "namespace", ga.Namespace, "pool", pool,
-		"from", f.fromCard, "fromDevice", f.fromDevice, "to", ga.Status.Card, "toDevice", ga.Status.Device)
+	log.Info("reservation move reported failed has succeeded; the failed count is not reduced")
 }
 
 // failedMoveCorrected reports whether the reservation proves that a move
@@ -1492,7 +1521,7 @@ func (r *GPUAssignmentReconciler) forgetEndedMove(orig, ga *v1alpha1.GPUAssignme
 	}
 	c := meta.FindStatusCondition(orig.Status.Conditions, v1alpha1.ConditionMoving)
 	if c != nil && c.Status == metav1.ConditionFalse && !c.LastTransitionTime.Time.Before(e.at.Truncate(time.Second)) {
-		r.forgetMoving(ga)
+		r.afterCommit(func() { r.forgetMoving(ga) })
 	}
 }
 
