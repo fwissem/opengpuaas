@@ -726,6 +726,12 @@ func TestPortalUserThroughRoute(t *testing.T) {
 		}
 	})
 
+	t.Run("root without a session reaches the login", func(t *testing.T) {
+		// Where a user starts: the root URL, as a browser asks for it,
+		// without any cookie.
+		wantLoginRedirect(t, anonymous, oauth, host, "/", browserPage, "root, no cookie")
+	})
+
 	t.Run("metrics and probes are not exposed", func(t *testing.T) {
 		// With a session the request reaches the user listener, which does
 		// not serve these paths.
@@ -745,6 +751,84 @@ func TestPortalUserThroughRoute(t *testing.T) {
 			t.Errorf("POST /api/v1/me: %d (%v), want 405", code, err)
 		}
 	})
+}
+
+// browserPage is the Accept header of a browser navigating to a page.
+var browserPage = http.Header{"Accept": {"text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"}}
+
+const (
+	// proxySignOut is where the portal sends a page request whose
+	// forwarded token it refuses; the proxy's sign-out drops the session.
+	proxySignOut = "/oauth/sign_out"
+	// reloginCookie is the portal's guard against a sign-out loop.
+	reloginCookie = "__Host-gaas-relogin"
+	// proxyCookie is the oauth-proxy's session cookie (--cookie-name).
+	proxyCookie = "dra-gpu-portal"
+)
+
+// TestPortalRefusedSessionSignsOut logs alice in, then deletes the session's
+// OAuth access token, as an expired, revoked or earlier installation's token
+// would be: the proxy keeps its session and forwards the token, which the
+// portal now refuses. A page request must be sent to the proxy's sign-out,
+// not answered with a bare 401, and the sign-out must lead to a fresh login.
+func TestPortalRefusedSessionSignsOut(t *testing.T) {
+	password := userPassword(t)
+	host := portalHost(t)
+	oauth := discoverOAuth(t)
+	tr := ingressTransport(t, host, oauth)
+
+	session := portalLogin(t, host, tr, oauth, testUser, password)
+	code, h, _, err := portalDo(session, http.MethodGet, host, "/", browserPage)
+	if err != nil || code != http.StatusSeeOther || h.Get("Location") != "/inventory" {
+		t.Fatalf("GET / with a valid session: %d to %q (%v), want 303 to /inventory", code, h.Get("Location"), err)
+	}
+
+	// The proxy's session outlives its token from here on.
+	deletePortalTokens(t, testUser)
+
+	// The portal reuses an identity for at most 5 minutes
+	// (--identity-cache-ttl): until then the deleted token still passes.
+	var setCookies []*http.Cookie
+	poll(t, 6*time.Minute, "GET / with the refused session answers 302 to "+proxySignOut, func(context.Context) (bool, string) {
+		code, h, _, err := portalDo(session, http.MethodGet, host, "/", browserPage)
+		switch {
+		case err != nil:
+			return false, err.Error()
+		case code == http.StatusSeeOther && h.Get("Location") == "/inventory":
+			return false, "the portal still accepts the cached identity"
+		case code == http.StatusFound && len(h.Values("Location")) == 1 && h.Get("Location") == proxySignOut:
+			setCookies = (&http.Response{Header: h}).Cookies()
+			return true, ""
+		}
+		t.Fatalf("GET / with the refused session: %d to %q, want 302 to %s", code, h.Values("Location"), proxySignOut)
+		return false, ""
+	})
+	guard := false
+	for _, c := range setCookies {
+		if c.Name == reloginCookie {
+			guard = c.Secure && c.HttpOnly && c.Path == "/" && c.MaxAge > 0
+		}
+	}
+	if !guard {
+		t.Errorf("the redirect to %s does not set the %s cookie (Secure, HttpOnly, Path=/, Max-Age)", proxySignOut, reloginCookie)
+	}
+
+	// Follow the sign-out: the proxy drops its session and sends the
+	// browser to the root, which now begins a fresh login.
+	code, h, _, err = portalDo(session, http.MethodGet, host, proxySignOut, browserPage)
+	if err != nil {
+		t.Fatalf("GET %s: %v", proxySignOut, err)
+	}
+	loc, lerr := url.Parse(h.Get("Location"))
+	if code != http.StatusFound || lerr != nil || (loc.Host != "" && loc.Host != host) || loc.Path != "/" {
+		t.Fatalf("GET %s: %d to %q, want 302 to /", proxySignOut, code, h.Get("Location"))
+	}
+	for _, c := range session.Jar.Cookies(&url.URL{Scheme: "https", Host: host, Path: "/"}) {
+		if c.Name == proxyCookie {
+			t.Errorf("the proxy's session cookie is still held after %s", proxySignOut)
+		}
+	}
+	wantLoginRedirect(t, session, oauth, host, loc.Path, browserPage, "after the sign-out")
 }
 
 // TestPortalAdminThroughRoute binds gaas-admin to gpu-admin for the time of

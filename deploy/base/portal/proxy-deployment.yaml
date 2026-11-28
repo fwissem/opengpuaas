@@ -86,9 +86,9 @@ spec:
             # per namespace.
             - --email-domain=*
             - --cookie-secret-file=/etc/proxy/secrets/session_secret
-            # The __Host- prefix makes browsers require Secure, Path=/ and no
-            # Domain, so another route under the ingress domain cannot set
-            # or overwrite this cookie.
+            # No __Host- prefix: this proxy sets the cookie's Domain, and
+            # browsers drop a prefixed cookie that carries one. The portal's
+            # CSRF token and origin check cover the writes instead.
             - --cookie-name=dra-gpu-portal
             - --cookie-samesite=lax
             - --cookie-expire=8h

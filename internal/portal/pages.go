@@ -56,7 +56,7 @@ type pageData struct {
 // are shown as text.
 func parsePages(files fs.FS) (map[string]*template.Template, error) {
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"inventory", "namespaces", "assign", "message", "confirm", "admin", "admin_quotas", "admin_fragmentation", "admin_pools"} {
+	for _, name := range []string{"inventory", "namespaces", "assign", "message", "confirm", "admin", "admin_quotas", "admin_fragmentation", "admin_pools", "relogin"} {
 		t, err := template.ParseFS(files, "base.html", name+".html")
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %w", name, err)
@@ -75,8 +75,9 @@ func (s *Server) render(w http.ResponseWriter, name string, data pageData) {
 // renderStatus is render with the status code code.
 func (s *Server) renderStatus(w http.ResponseWriter, code int, name string, data pageData) {
 	data.CSRFField = auth.CSRFFieldName
-	// The banner, except on the page that already says it.
-	if s.publicOrigin == "" && (data.Message == nil || data.Message.Text != writesDisabledText) {
+	// The banner, except on the page that already says it and on the page
+	// of a refused identity, which offers nothing to write.
+	if s.publicOrigin == "" && name != "relogin" && (data.Message == nil || data.Message.Text != writesDisabledText) {
 		data.WritesDisabled = writesDisabledText
 	}
 	var buf bytes.Buffer
