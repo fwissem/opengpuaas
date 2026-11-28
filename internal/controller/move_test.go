@@ -771,3 +771,24 @@ func TestMoveCorrectionWindow(t *testing.T) {
 		t.Errorf("the suite's window = %s, want 1m", testReconciler.moveCorrectionWindow())
 	}
 }
+
+// TestFailedMoveRecord: a verdict given without the move's entry (a second,
+// stale reconcile) does not replace a record that knows the target; a
+// record is dropped only if it is still the one recorded at.
+func TestFailedMoveRecord(t *testing.T) {
+	m := newMoveState(false, time.Minute, DefaultMoveQuotaGrace)
+	first := failedMove{fromCard: testCardB, fromDevice: "gpu-0-partition-0", toCard: testCardB1, at: moveNow}
+	m.recordFailed("a", first)
+	m.recordFailed("a", failedMove{fromCard: testCardB, fromDevice: "gpu-0-partition-0", at: moveNow.Add(time.Second)})
+	if f, ok := m.peekFailed("a"); !ok || f.toCard != testCardB1 {
+		t.Fatalf("record after a verdict without the target: %+v %v, want the first", f, ok)
+	}
+	m.dropFailed("a", moveNow.Add(time.Second))
+	if _, ok := m.peekFailed("a"); !ok {
+		t.Fatal("a drop for another verdict removed the record")
+	}
+	m.dropFailed("a", moveNow)
+	if _, ok := m.peekFailed("a"); ok {
+		t.Fatal("the record is kept after its drop")
+	}
+}
