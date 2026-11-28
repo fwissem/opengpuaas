@@ -1,0 +1,236 @@
+# Administrator guide
+
+This guide is for the people who run DRA GPU Portal and decide who gets which GPUs: pools, sizes, quotas, whole-card marking, packing, moving unused reservations, duration limits, the Admin pages, metrics, events and logs, the security model, and the flags of the two binaries. For installation see [install.md](install.md); for the design see [architecture.md](architecture.md).
+
+Settings live in three places that must agree: the controller's arguments, the portal's arguments, and the admission policies (a ConfigMap and literal CEL variables). An overlay patches them together; see the install guide.
+
+## Pools
+
+A pool groups every card of one model in the cluster, whatever node it is on. A pool is a `DeviceClass` that selects one product name. Cards with the same model but different memory are different pools.
+
+- Create one DeviceClass per card model in the DRA driver's installation. The scheduler picks the card inside the pool; the driver's shared counters, not this project, prevent a card from being over-sliced.
+- List the pool names in `--pools` on both the controller and the portal (comma-separated DeviceClass names, in the same order), in the ConfigMap key `pools`, and in the policy variables that carry pools (see the install guide). The controller accepts only these pools and never an arbitrary class named in a request. A `GPUAssignment` naming another pool gets reason `UnknownPool`.
+- The allowlist is a flag, so adding a pool needs a rollout of the controller and the portal and the matching policy patches.
+- Every DeviceClass of the GPU driver must be a pool, or be disabled in the driver's installation. The write protection covers only the pools in the list, so a broad driver class such as `gpu.nvidia.com` that is not a pool would let a user claim a GPU outside the rules. The controller logs a warning at start for any class that selects a pool driver's devices without being a pool.
+- Device attributes: `--product-attribute` (default `productName`, recorded in `status.model`) and `--card-attribute` (default `parentUUID`, identifies the parent card, recorded in `status.card`). The attribute names are written into claim selectors, so each must be a valid DRA attribute name (an optional DNS subdomain and `/`, then a C identifier of at most 32 characters). The shipped base sets `model` and `uuid` for the simulated driver. Every device of a card must carry the card attribute: the selectors guard on its presence, and a card can be marked whole-card only if all its devices carry it.
+
+## Sizes
+
+Sizes are never configured. The controller reads each pool's devices, capacities and counters from the driver's `ResourceSlice` objects and publishes the offered sizes into the policy parameter ConfigMap (`dra-gpu-portal/dra-gpu-portal-policy-params`), under the keys `sizes.<pool>`, as comma-separated canonical quantities, smallest first (for example `20Gi,40Gi,80Gi`). It refreshes on slice changes (debounced to two seconds) and at least every ten minutes, and removes keys of pools no longer listed.
+
+- Admission compares a request's `spec.memory`, as a quantity, against the published sizes and refuses a size the pool does not offer, naming the sizes and the nearest larger one. When no sizes are published for a pool, admission lets the request through and the controller decides.
+- The controller checks again and sets reason `UnknownSize` for a size no device has. A size that exists but is not free waits with reason `NoCapacity`.
+- Fit is read from counters and placement rules, never from free memory alone, because MIG placement makes free memory misleading.
+- Do not edit `sizes.*` keys by hand; the controller overwrites them, and the policy lets only the controller's ServiceAccount change them. Re-applying the ConfigMap with `oc apply` keeps them.
+
+## Quotas and pool access
+
+Pool access is the quota. A namespace may use a pool only if it has a `ResourceQuota` (without scopes) whose `hard` limits name the pool's resource:
+
+```
+<pool>.deviceclass.resource.k8s.io/devices
+```
+
+The quota counts devices per pool, whatever their size, and is charged when the claim is created, before allocation. No quota for a pool means reason `NoPoolAccess`; a used-up quota means `QuotaExceeded` (the assignment waits for a release). The portal's My namespaces page shows the quota and usage read-only. You create and edit quotas with `oc`, or on the Admin page `/admin/quotas` (below), which manages the quotas named `gpu-<pool>` that carry the portal's label and shows every other quota read-only. Namespaces also carry their own CPU and memory quota: the short-lived allocation pod (a few MB, deleted within seconds) counts against it, and the controller reports `PodRejected` if the namespace refuses it.
+
+Opt-in is the label `gaas/enabled=true` (key set by `--opt-in-label`). Cluster administrators and `gaas-admin` holders may add or remove it (with `oc`; the Admin view does not write namespaces); no policy locks a cluster administrator out. Removing the label stops nothing by itself: new assignments are refused, and existing ones keep running until they expire and cannot be renewed (condition `NamespaceEnabled` false, reason `NamespaceDisabled`, event `NamespaceDisabled`). "Reclaim now" and a list of disabled namespaces that still hold GPUs are designed for a later milestone and not built.
+
+## Whole-card marking
+
+An administrator can reserve cards for whole-card use. In the policy parameter ConfigMap, set a key per pool:
+
+```yaml
+data:
+  fullCardOnly.gpu-b.example.com: GPU-B-1,GPU-B-2   # values of the card attribute
+```
+
+A marked card offers only its full-card size. It is excluded from the inventory's free counts for smaller sizes, is never a candidate for them, and the `any` alternative of a claim excludes it explicitly so that the scheduler cannot fall back onto it. A request of the full-card size prefers marked cards. Identities that match no card are ignored.
+
+- Only whoever may change the policies can write the ConfigMap. The controller and the portal read it and never write the `fullCardOnly.*` keys. The controller reads it on its next reconcile; no rollout is needed.
+- A claim that is already allocated is never recreated because the marking changed. A claim still waiting for the scheduler that could now land on a newly marked card is deleted and made again with the current exclusion (event `ClaimRecreated`).
+- A marking that names too many cards for one claim selector is refused: reason `MarkingTooLarge`, event `MarkingTooLarge`, retried every 60 seconds. Shorten the list.
+- The metric `gpuportal_full_card_only_cards` shows how many marked cards each pool has.
+
+## Packing and position preference
+
+Settings (controller arguments; defaults in the flag table):
+
+| Setting | Default | Effect |
+|---|---|---|
+| `--packing` | `least-remaining` | Among the cards that can take a request, the claim prefers the one with the least remaining capacity, then any card. `none` leaves the card to the scheduler. |
+| `--position-attribute` | empty (the base sets `partition`) | The device attribute giving a device's position on its card. Empty: no position preference. |
+| `--position-preference` | on when `--position-attribute` is set, otherwise off (the base sets `false`) | A packed claim first prefers, on its preferred card, the free device that leaves the most larger shapes available, then the lowest position. |
+
+Packing is expressed in the claim as an ordered list of alternatives (`position`, `preferred`, `any`). An allocation result names the one used, such as `gpu/preferred`; a result on another card than preferred records the Normal event `PlacementFallback`, and a miss of the position records `PositionFallback`.
+
+Caveat for real GPUs: the position rule is proven on a synthetic overlapping model in unit tests and verified on the simulated driver, whose partitions do not overlap, so only the ordering and the fallback are observable there. Keep `--position-preference` off on real GPUs until the NVIDIA driver's position attribute and the rule have been verified on overlapping MIG placements.
+
+## One placement at a time per pool
+
+`--serialize-per-pool` (default true): an assignment whose claim exists but is not yet reserved holds its pool; later requests of the same pool wait with reason `Queued` (and event `Queued`, with their position) in creation order, so each placement sees the previous one. Different pools are independent. An assignment stops holding the pool when its allocation pod is unschedulable or refused, or after `--serialize-timeout` (default 5m), so a pool is never blocked for good. With the setting off, requests are placed at once and may spread across cards through the scheduler's fallback. `--move-unused-reservations` needs it on.
+
+## Moving unused reservations
+
+Off by default. When on, the controller may re-point a reservation that no pod uses to a fuller card, so that a whole card becomes free for large requests.
+
+Configuration, in the controller arguments `--move-unused-reservations` and `--move-interval` (default 5m), overridden without a rollout by two keys of the policy parameter ConfigMap, which the controller reads and never writes:
+
+```yaml
+data:
+  moveUnusedReservations: "true"
+  moveInterval: 10m
+```
+
+An invalid value is logged and ignored.
+
+Two more settings of moves, `MoveQuotaGrace` (how long a new claim refused by the quota, an allocation pod refused or no capacity counts as waiting rather than as a failed move; default 2 minutes) and `MoveCorrectionWindow` (how long after a `MoveFailed` verdict a reservation found on the target card still corrects it to `ReservationMoved`; default the serialize timeout), are fields of the controller's configuration with defaults and are not command-line flags.
+
+What a move does: it releases the reservation and deletes the claim under preconditions on its UID and resource version, then creates the claim again under the same name through the normal placement path. The assignment keeps its name, phase and expiry and shows the condition `Moving` while the claim is remade; the event `ReservationMoved` records the old and the new card.
+
+What a move never does:
+- It never touches an assignment that has a consumer, and re-checks for consumers just before moving; a consumer that appears makes the precondition fail and the move is abandoned with the assignment unchanged.
+- It never moves a running slice.
+- It never moves unless the move strictly reduces the number of partly used cards (a lone reservation is never shuffled onto an empty card).
+- It moves at most one per pool at a time and one per pool per interval.
+- It moves only where the new claim can certainly be made: the namespace is still opted in, the pool quota leaves room for one device once the old claim is gone, and serialisation is on.
+
+Outcomes appear as the reasons `ReservationMoving`, `ReservationMoved`, `MoveAbandoned` and `MoveFailed` (a warning event; the assignment then follows the normal pending path) and in the metric `gpuportal_reservation_moves_total`. The decision is bounded in time, and the pool is never held for good. How the NVIDIA driver behaves when a reservation is released and made again under the same name is to be verified on real GPUs.
+
+## Duration limits
+
+An assignment's duration may not exceed, in order of precedence: the namespace's limit, then the cluster maximum.
+
+- Cluster maximum: `--max-duration` (default 168h) on the controller and the portal, and `maxDuration` in the policy ConfigMap (the default limit of admission). Keep the three equal.
+- Per namespace: the annotation `gaas.dra-gpu-portal.io/max-duration` on the namespace (a duration such as `48h`). Without it, the ConfigMap's `maxDuration` applies. An annotation that is not a valid duration is refused at admission with a message naming it.
+- The portal's Assign form proposes `--default-duration` (default 24h) capped at the namespace's maximum. The Admin view shows the limits read-only and does not write them (see `/admin/quotas`); set a namespace's limit with `oc annotate namespace <namespace> gaas.dra-gpu-portal.io/max-duration=48h`, or the default of all namespaces with the `maxDuration` key of the policy parameters.
+- The controller recomputes the expiry on every reconcile from the creation time and the current `spec.duration`, bounded by the namespace maximum and the cluster maximum. Renewing takes effect (events `Renewed`, `Shortened`); lowering a maximum shortens running assignments and raising it re-extends those it had capped. While the namespace is opted out, a later expiry is deferred and the condition says so.
+
+## The Admin view
+
+Only holders of the `gaas-admin` role see these pages. The portal asks the API server, fresh on every request and never from the cached `/api/v1/me` answer, whether the user holds the marker permission (verb `administer` on `gpuassignments/admin`). Non-admins get "not found" on every `/admin` route, so the surface is not advertised; a failed review answers 503. Every write goes through the portal's hardened write path (fresh identity, CSRF token bound to the identity, Origin check, body limit, 10 writes per minute per identity) and produces one structured log line (`admin write`: admin, verb, resource, object, namespace).
+
+### `/admin`: assignments and history
+
+- A table of all assignments of all namespaces (namespace and name, requester, pool and size, phase with the "expired", "expiring" or "being released" badge and the reason, device and card, number of pods using it, expiry and duration). Filters by namespace and by phase; the page says how many are shown of the total.
+- **Renew**: a duration counted from creation, within the namespace's maximum. Refused when the namespace is no longer opted in (the button is then absent), when the assignment is being released or has `Failed`.
+- **Delete**: removes the `GPUAssignment`; the controller releases its reservation and claim. When pods use the assignment the button is "Delete..." and leads to a confirmation page that lists the pods; the delete goes through only on that confirmation. The controller does not stop pods in milestone 1, so a claim in use is kept (reason `ClaimInUse`) until the pods are gone.
+- Both writes carry the identity (UID) of the assignment the page showed, and Renew its generation; if the assignment changed or was made again under the same name, the portal answers "Changed since you looked" and writes nothing. Each needs the exact right on that object (patch or delete), checked fresh, which `gaas-admin` grants everywhere. Each leaves a Normal event on the assignment, `AdminRenewed` or `AdminDeleted`, naming the administrator, visible to the namespace's users.
+- **History**: the 50 most recent events about `GPUAssignment` objects in every namespace, newest first, with time, assignment, reason (warnings highlighted), message, count and source. Source is what the event says it comes from: its reporting controller, else its source component. A row whose claimed source is neither the controller nor the portal carries the mark "other source". The history is best effort: events expire (the cluster decides when), anyone who may create events in a namespace may write one and name any source, so an unmarked row is not proof of origin either. If more events exist than the portal reads in one go (10 pages of 500), the page says that older ones may be missing. The audit record is the portal's log.
+
+### `/admin/quotas`: GPU quotas
+
+- One card per namespace, by default the opted-in ones and those holding a GPU quota (a link shows every namespace). For each configured pool: the quota the portal manages, and any other quota that names the pool, read-only (a scoped quota is marked "gives no access", because the controller ignores it).
+- The portal manages one quota per namespace and pool, named `gpu-<pool>` (dots become dashes; shortened with a hash if too long), labelled `app.kubernetes.io/managed-by: dra-gpu-portal`, annotated with its pool, without scopes, holding only `<pool>.deviceclass.resource.k8s.io/devices`. You can create it (only in an opted-in namespace), change the device count (0 to 10000) or delete it. Each write is conditioned on the version of the quota the page showed (UID and resource version); a quota changed meanwhile gives "Changed since you looked". A quota with another name or label is never written, and a create is refused if the name `gpu-<pool>` is already taken. Each write leaves an event on the quota (`AdminQuotaCreated`, `AdminQuotaUpdated`, `AdminQuotaDeleted`). Deleting a quota withdraws the namespace's access to the pool: new requests are refused with `NoPoolAccess`. Assignments that already hold a device are not touched.
+- The duration limits are shown **read-only**: the cluster maximum (`--max-duration`), the default of the policy parameters (`maxDuration`) if set, and for each namespace its longest duration and where it comes from. The portal does not write namespaces, because the right to patch a namespace cannot be limited to one annotation. Set the limit with `oc annotate namespace <namespace> gaas.dra-gpu-portal.io/max-duration=48h` (remove it with `oc annotate namespace <namespace> gaas.dra-gpu-portal.io/max-duration-`).
+- **Quota fence self-check.** The portal's ClusterRole lets it create, patch and delete any ResourceQuota, because RBAC cannot name a label. The admission policy `portal-quota-protection` narrows that for the portal's ServiceAccount (see the security model). The portal does not take it on trust that the policy exists and names its identity: at start, then every 10 minutes, it makes a server dry run of creating a quota with a CPU limit and no label in its own namespace, which the policy must deny, and it enables quota writes only when it sees that denial. Until then, or when the check cannot run (the policy is missing, it names another identity, the portal does not know its namespace, or the call fails), the page shows a red banner "Quota writes are disabled" with the reason, shows no create, save or delete button, and the write routes answer 503. The page still lists quotas. Fix the cause (the first variable of the policy, see the install guide, or `--namespace`); the next check, within 10 minutes or after a restart of the portal, enables the writes, and the portal logs the change.
+
+### `/admin/fragmentation`
+
+Per pool and card: whether the card is whole, partly used or full, devices and memory in use, the remaining shapes with their free devices (and the devices held back on whole-card cards), and the assignments that hold devices of the card, each with its pods; a holder that no pod uses on a partly used card is marked. The inventory behind it is at most a few seconds old; the assignments are read at once. The page marks no move candidate: the controller's move rule is not exported to the portal. With `--move-unused-reservations` on, the controller decides by itself.
+
+### `/admin/pools`: models without a pool
+
+- Lists the card models of the drivers of your pools that the ResourceSlices show and that no configured pool selects, with the number of devices in no pool. **The portal creates no DeviceClass.** A new pool must be protected from its first second, so a cluster administrator applies the pieces together. For each model the page writes, ready to copy: (1) the `DeviceClass` manifest (a selector on the driver and the product name, proposed name `<model as a label>.<driver>`); (2) the new `--pools=` argument, the current pools plus the new one, for the controller and the portal; (3) the overlay patches that set the list at once in the policy parameters (`pools`), in the four write-protection policies and in the two Deployments. Apply them in your private overlay and run the install again. The indices are those of `deploy/base`; check them against your overlay.
+- No manifest is written, with the reason, when the model has no product name, when a DeviceClass that is not a pool already selects it (add that class to the pools or remove it), when a pool selects only some of its devices, when the name or driver holds characters the page does not write into a selector, or when the proposed name is taken.
+- **Allowlist mismatch.** If the portal's `--pools` differ from the controller's (the `pools` key of the policy parameters), or that ConfigMap cannot be read, the page shows a red notice and no `--pools` and no patches, because a list built from the portal's pools would replace the controller's by another. Align them first.
+- A catch-all pool for every card is out of scope: each pool selects one model.
+
+## Metrics
+
+The controller serves `/metrics` on `--metrics-bind-address` (default `:8080`). Besides the standard controller-runtime and Go metrics:
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `gpuportal_pool_devices` | gauge | `pool`, `size`, `state` | Devices of a pool per size: `total`; `free` (could be allocated now, each counted on its own); `held` (would be free but held back on whole-card cards). |
+| `gpuportal_card_remaining_ratio` | gauge | `pool`, `card` | What remains of a card, 0 (full) to 1 (unused). Names the card. |
+| `gpuportal_placements_total` | counter | `pool`, `result` | `position`, `preferred`, `fallback` or `none`. |
+| `gpuportal_requests_rejected_total` | counter | `reason` | Refused or held back, by reason (`UnknownPool`, `UnknownSize`, `NoCapacity`, `NoPoolAccess`, `QuotaExceeded`, `Rejected`, `MarkingTooLarge`), counted when first reported. |
+| `gpuportal_queue_length` | gauge | `pool` | Assignments queued (reason `Queued`). |
+| `gpuportal_full_card_only_cards` | gauge | `pool` | Cards reserved for whole-card use that the pool has. |
+| `gpuportal_reservation_moves_total` | counter | `pool`, `result` | `moved`, `abandoned` or `failed`. |
+
+The portal serves `/metrics` on `--metrics-bind-address` (default `127.0.0.1:8082`, never on the user listener):
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `portal_http_requests_total` | counter | `route`, `code` | Requests on the user listener. |
+| `portal_sar_total` | counter | `result` | SubjectAccessReviews sent (`allowed`, `denied`, `error`); cached answers are not counted. |
+
+The metrics carry node-level detail (card names), so keep the endpoint private. Two gaps today: no `ServiceMonitor` is shipped, and the default-deny network policy blocks scraping until you add one that admits your monitoring; the portal's loopback metrics listener is not reachable from outside the pod. An expiry-date metric for alerting is planned for milestone 2.
+
+## Events and log lines
+
+Both binaries log JSON to stderr (`log/slog`). Collect it with the cluster's log pipeline for a lasting history; the application keeps no database.
+
+Portal events (Normal; source component `dra-gpu-portal-portal`): on a `GPUAssignment`, `PortalRenewed` and `PortalReleased` for a user's action, `AdminRenewed` and `AdminDeleted` for an administrator's; on a ResourceQuota, `AdminQuotaCreated`, `AdminQuotaUpdated` and `AdminQuotaDeleted`. The message names the person. A failed event is logged and the write stands.
+
+Controller events on the `GPUAssignment` (Normal unless noted): `Reserved`, `Released`, `Expired`, `Renewed`, `Shortened`, `Queued`, `NamespaceEnabled`, `ClaimRecreated`, `ReservationMoving`, `ReservationMoved`, `MoveAbandoned`, `PlacementFallback`, `PositionFallback`; Warning: `Rejected`, `QuotaExceeded`, `NoCapacity`, `MarkingTooLarge`, `Unschedulable`, `PodRejected`, `NameConflict`, `ClaimInUse`, `NamespaceDisabled`, `MoveFailed`, `AllocationLost`, `ClaimDeleted`.
+
+Controller log lines per placement: `placement decision` (with pool, size, the chosen `card` and `cardID`, `reason`, `candidates`, `excludedCards`, and, with position preference, `position` and `positionReason`), `placement result` (`position`, `preferred`, `fallback`), `created claim`, `created allocation pod`, `reserved claim`, `removed reservation`, `deleted claim`, `assignment state changed` (assignment, namespace, phase, claim, device, requester), `assignment released`, and the `reservation move ...` lines. Portal log lines per action: `assignment created` (user, namespace, name, pool, memory, duration), `assignment renewed`, `assignment released`, `admin write` (administrator, verb, resource, object, namespace), a warning when the quota writes are disabled and an info line when they are enabled again, refusals (`write refused: ...`, `assignment refused by the API`, `write rate limit exceeded`) and one `request` line per HTTP request.
+
+## Security model
+
+- **Identity.** The proxy handles the OpenShift login with its own scope-restricted `OAuthClient` (`user:info`, `user:check-access`) and holds no cluster rights. It forwards the user's access token to the portal over TLS, and a NetworkPolicy admits only the proxy pods to the portal. The portal turns the token into the user with a TokenReview, accepts only tokens minted for its OAuth client (checked against the token's `OAuthAccessToken` record by hash), requires exactly the proxy's scopes on a scoped token, and trusts no header (the user header, when present, must equal the reviewed user). Bearer tokens are refused unless a test flag is set.
+- **Authorisation of users.** The portal lists opted-in namespaces and asks one SubjectAccessReview per namespace: may this user create pods here? Every write re-checks without the cache: create pods in the namespace plus the exact right on the object, which is `create` on `gpuassignments` to request, `patch` on that assignment to renew and `delete` on it to release; request and renew also need the namespace opted in. A write names the assignment version the page showed (hidden UID, and generation for a renewal), and a release of an assignment that pods use needs a confirmation. A request is also protected by a CSRF token bound to the identity, an Origin check and a per-identity write rate limit.
+- **The portal's rights** (ClusterRole `dra-gpu-portal-portal`): read ResourceSlices, DeviceClasses, namespaces and ResourceQuotas; create TokenReviews and SubjectAccessReviews; get OAuthAccessTokens; the policy parameter ConfigMap through a Role scoped to it; everything but status and finalizers on `GPUAssignment`; **list and create on events, cluster-wide**; **create, patch and delete on ResourceQuotas, cluster-wide**. Nothing on claims, pods, secrets or namespaces. The event right is the widest read the portal holds: a stolen portal token could read every namespace's events (it cannot update or delete them). The quota right is wider than the portal needs, which RBAC cannot narrow, so an admission policy does.
+- **The quota fence.** `portal-quota-protection` applies to the portal's ServiceAccount only (other identities are unaffected; it takes no parameters, and its first variable holds the portal's identity). A quota the portal creates, changes or deletes must be labelled `app.kubernetes.io/managed-by: dra-gpu-portal`, be named `gpu-...`, have no scopes or scope selector and hold only `...deviceclass.resource.k8s.io/devices` keys. On an update the old object must pass as well as the new one, and on a delete the old one, so the portal can neither take over a foreign quota by relabelling it nor touch a namespace's CPU and memory quota. The portal's self-check keeps quota writes off until it has seen this policy deny a probe, so a missing or mismatched policy fails closed.
+- **What administrators may do on the strength of the marker.** The portal acts with its own ServiceAccount for any user whose fresh review says `administer` on `gpuassignments/admin`. On that strength an administrator may renew or delete any assignment (the portal also checks that the administrator holds patch or delete on that object, which `gaas-admin` does), create, change and delete the portal-managed GPU quotas, and read the assignments, events, quotas, cards and card models of all namespaces. An administrator cannot, through the portal, write another quota, write a namespace, create a DeviceClass or change a policy. Every such write is logged (`admin write`) and recorded as an event on the object, naming the administrator.
+- **Admission policies** (ValidatingAdmissionPolicy, installed with the application): reject GPU `ResourceClaim` and `ResourceClaimTemplate` writes for pools, and allocation pod writes (including exec, attach, ephemeral containers, eviction), from anyone but the controller's ServiceAccount (with exact exemptions for the scheduler, the kube-system controllers and nodes); reject pods that request a pool as an extended resource; guard the policy ConfigMap so the controller may change only `sizes.*` keys; and validate `GPUAssignment` objects (opt-in, duration limit, offered pool and size, requester, controller-only finalizer removal).
+- **Controller restrictions.** Two further policies bound to the controller's ServiceAccount limit its own writes: allocation pods only in opted-in namespaces and only in the pinned shape, claims only in the allowed shapes for one device of a pool and owned by a `GPUAssignment`, status writes only on the assignment's `reservedFor` entry and allocation. A compromised controller token is of little use outside the GPU namespaces.
+- **What users can never do:** create or edit GPU claims, templates or allocation pods; act through the portal in a namespace where they may not create pods; see the Admin view; request a GPU as an extended resource; write `GPUAssignment` status; remove the controller's finalizer; use a pool without quota; exceed the namespace's duration limit; see namespace or assignment names of others in the inventory.
+- **Pod security.** Restricted SCC for every pod, read-only root filesystem, no added capabilities, TLS inside the cluster, default-deny ingress, no secret in the repository.
+- Full details, including the threat decisions behind them: [architecture.md](architecture.md), section 9.
+
+## Operations
+
+Break-glass: a cluster administrator holding `update` on `gpuassignments/finalizers` can remove the release finalizer of a stuck assignment. Doing so leaves a claim reserved by nothing; delete the claim and clear its allocation by hand afterwards.
+
+### Controller flags (`cmd/controller`)
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--metrics-bind-address` | `:8080` | Metrics endpoint. |
+| `--health-probe-bind-address` | `:8081` | `/healthz` and `/readyz`. |
+| `--leader-elect` | `false` (the base sets `true`) | Leader election, so one replica is active. |
+| `--leader-election-namespace` | empty (in-cluster namespace) | Namespace of the lease. |
+| `--pools` | none, required | DeviceClass names an assignment may name. |
+| `--product-attribute` | `productName` (base: `model`) | Product-name device attribute. |
+| `--card-attribute` | `parentUUID` (base: `uuid`) | Parent-card device attribute. |
+| `--allocation-pod-image` | a UBI micro digest | Image of the short-lived allocation pod; the policy pins the same value. |
+| `--opt-in-label` | `gaas/enabled` | Namespace label that must be `true`. |
+| `--max-duration` | `168h` | Longest duration an assignment may request. |
+| `--policy-params` | `dra-gpu-portal/dra-gpu-portal-policy-params` | Parameter ConfigMap (`namespace/name`); empty publishes nothing and reserves no card. |
+| `--packing` | `least-remaining` | `least-remaining` or `none`. |
+| `--serialize-per-pool` | `true` | One placement at a time per pool. |
+| `--serialize-timeout` | `5m` | Longest a request holds its pool. |
+| `--position-attribute` | empty (base: `partition`) | Position-on-card attribute. |
+| `--position-preference` | on if the attribute is set (base: `false`) | Prefer the position that keeps larger shapes. |
+| `--move-unused-reservations` | `false` | Move unused reservations to fuller cards; the ConfigMap key overrides it. |
+| `--move-interval` | `5m` | Shortest time between two moves of a pool; the ConfigMap key overrides it. |
+
+### Portal flags (`cmd/portal`)
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--listen` | `127.0.0.1:8080` (base: `:8443` with TLS) | User listener, for the proxy only; must be loopback unless `--allow-non-loopback` and TLS are set. |
+| `--allow-non-loopback` | `false` | Allow a non-loopback listener (needs the TLS files). |
+| `--tls-cert-file`, `--tls-key-file` | empty | TLS 1.2+ certificate pair, reloaded on change. |
+| `--health-probe-bind-address` | `:8081` | `/healthz` and `/readyz` only. |
+| `--metrics-bind-address` | `127.0.0.1:8082` | `/metrics` only. |
+| `--opt-in-label` | `gaas/enabled` | Opt-in label key. |
+| `--token-header` | `X-Forwarded-Access-Token` in the base | Header with the user's access token. |
+| `--required-token-scopes` | the proxy's two scopes | Scopes a scoped token must carry, exactly. |
+| `--accept-bearer` | `false` | Accept `Authorization: Bearer` (tests only). |
+| `--oauth-client` | `dra-gpu-portal` | Only tokens of this client are accepted. |
+| `--user-header` | `X-Forwarded-User` in the base | Must match the token's user when present. |
+| `--identity-cache-ttl` | `60s` (max 5m) | How long a token's identity is reused. |
+| `--admin-cluster-role` | `gaas-admin` | Role name reported at start; the check is on the marker permission. |
+| `--sar-cache-ttl` | `30s` (max 5m) | How long access answers and namespace lists are reused. |
+| `--namespace-concurrency` | `8` (1 to 64) | Access reviews run at once. |
+| `--request-timeout` | `15s` | Limit of the API calls of one request. |
+| `--pools` | none, required | Same as the controller. |
+| `--product-attribute`, `--card-attribute` | `productName`, `parentUUID` (base: `model`, `uuid`) | Same as the controller. |
+| `--policy-params` | `dra-gpu-portal/dra-gpu-portal-policy-params` | Read for whole-card markings and the namespace default maximum. |
+| `--default-duration` | `24h` | Duration the Assign form proposes (capped at the namespace's maximum). |
+| `--max-duration` | `168h` | Same as the controller; a namespace's shorter limit applies instead. |
+| `--namespace` | the pod's own namespace (read from its ServiceAccount mount) | Where the quota fence check makes its dry run. If it is empty and cannot be read, the Admin view's quota writes stay disabled. The base does not set it. |
