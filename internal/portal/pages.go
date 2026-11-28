@@ -112,7 +112,7 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.URL.Path[len(routeStatic):]
-	if name == "" || path.Clean(name) != name {
+	if name == "" || !fs.ValidPath(name) || path.Clean(name) != name {
 		plain(w, http.StatusNotFound, "not found")
 		return
 	}

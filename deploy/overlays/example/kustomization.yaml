@@ -98,6 +98,15 @@ images:
 #       - op: replace
 #         path: /spec/template/spec/containers/0/args/12
 #         value: --serialize-timeout=10m
+#       - op: replace
+#         path: /spec/template/spec/containers/0/args/14
+#         value: --position-preference=true
+#       - op: replace
+#         path: /spec/template/spec/containers/0/args/15
+#         value: --move-unused-reservations=true
+#       - op: replace
+#         path: /spec/template/spec/containers/0/args/16
+#         value: --move-interval=10m
 #   # The portal shows the same pools and attributes. Index 10 is --pools in
 #   # the args of deploy/base/portal/deployment.yaml, 11 --product-attribute
 #   # and 12 --card-attribute; for the NVIDIA driver use productName and
@@ -109,15 +118,6 @@ images:
 #       - op: replace
 #         path: /spec/template/spec/containers/0/args/10
 #         value: --pools=gpu-a.example.com,gpu-b.example.com
-#       - op: replace
-#         path: /spec/template/spec/containers/0/args/14
-#         value: --position-preference=true
-#       - op: replace
-#         path: /spec/template/spec/containers/0/args/15
-#         value: --move-unused-reservations=true
-#       - op: replace
-#         path: /spec/template/spec/containers/0/args/16
-#         value: --move-interval=10m
 #
 # The admission policies carry the same settings, and overlays that change the
 # controller's args must change them there too, or the policies refuse the

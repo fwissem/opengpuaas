@@ -25,6 +25,7 @@ type testServer struct {
 	tokens  *fakeTokens
 	sar     *fakeSAR
 	logs    *bytes.Buffer
+	clk     *fakeClock
 }
 
 func newTestServer(t *testing.T) testServer {
@@ -50,7 +51,7 @@ func newTestServer(t *testing.T) testServer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return testServer{handler: srv.Handler(), srv: srv, tokens: tokens, sar: sar, logs: logs}
+	return testServer{handler: srv.Handler(), srv: srv, tokens: tokens, sar: sar, logs: logs, clk: clk}
 }
 
 func (s testServer) do(method, path, user string, extra ...string) *httptest.ResponseRecorder {

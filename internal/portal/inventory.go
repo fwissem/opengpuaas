@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -28,7 +29,10 @@ const (
 	InventoryCacheTTL = 5 * time.Second
 	// inventoryMinRefresh is the shortest time between two refreshes asked
 	// for by users, so that "refresh" cannot be used to flood the API.
-	inventoryMinRefresh = time.Second
+	inventoryMinRefresh = 3 * time.Second
+	// inventoryErrorTTL is how long a failed build is remembered: requests
+	// in that time get the same error without a call to the API.
+	inventoryErrorTTL = 2 * time.Second
 )
 
 // InventoryView is what the Inventory page and GET /api/v1/inventory show.
@@ -70,7 +74,9 @@ type SizeView struct {
 
 // CardView is one physical card.
 type CardView struct {
-	ID string `json:"id"`
+	// ID is set only when the card has no Attribute: an opaque index, since
+	// the inventory's own identity embeds the node's name.
+	ID string `json:"id,omitempty"`
 	// Attribute is the card attribute's value, the identity used to reserve
 	// a card for whole-card use. Empty when the devices disagree.
 	Attribute string `json:"attribute,omitempty"`
@@ -116,10 +122,17 @@ type Inventory struct {
 	params types.NamespacedName
 	log    *slog.Logger
 	now    func() time.Time
+	// timeout bounds one build, which is shared by the requests that wait
+	// for it and so does not depend on any one request's context.
+	timeout time.Duration
+	group   singleflight.Group
 
-	mu    sync.Mutex
-	view  *InventoryView
-	built time.Time
+	mu      sync.Mutex
+	view    *InventoryView
+	built   time.Time
+	attempt time.Time // the last build, successful or not
+	lastErr error     // the error of the last build, nil after a success
+	warned  map[string]bool
 }
 
 // NewInventory returns an inventory reader of the pools in cfg, which must
@@ -135,30 +148,77 @@ func NewInventory(reader client.Reader, cfg Config, log *slog.Logger, now func()
 		params: cfg.PolicyParams,
 		log:    log,
 		now:    now,
+		// A zero RequestTimeout (a Config not made by DefaultConfig) must
+		// not mean no limit.
+		timeout: cmpOr(cfg.RequestTimeout, DefaultRequestTimeout),
+		warned:  map[string]bool{},
 	}
+}
+
+func cmpOr(d, def time.Duration) time.Duration {
+	if d > 0 {
+		return d
+	}
+	return def
 }
 
 // View returns the view, reusing the last one while it is younger than
 // InventoryCacheTTL. With refresh, a view older than inventoryMinRefresh is
-// rebuilt. The returned view is shared and must not be changed.
+// rebuilt. A failed build is remembered for inventoryErrorTTL (for
+// inventoryMinRefresh when refresh is asked for): the error is returned
+// without calling the API. Concurrent requests share one build, which does
+// not hold the lock while it calls the API. The returned view is shared and
+// must not be changed.
 func (i *Inventory) View(ctx context.Context, refresh bool) (*InventoryView, error) {
 	i.mu.Lock()
-	defer i.mu.Unlock()
+	now := i.now()
 	if i.view != nil {
 		limit := InventoryCacheTTL
 		if refresh {
 			limit = inventoryMinRefresh
 		}
-		if age := i.now().Sub(i.built); age >= 0 && age < limit {
-			return i.view, nil
+		if age := now.Sub(i.built); age >= 0 && age < limit {
+			v := i.view
+			i.mu.Unlock()
+			return v, nil
 		}
 	}
-	v, err := i.build(ctx)
-	if err != nil {
-		return nil, err
+	if i.lastErr != nil {
+		limit := inventoryErrorTTL
+		if refresh {
+			limit = inventoryMinRefresh
+		}
+		if since := now.Sub(i.attempt); since >= 0 && since < limit {
+			err := i.lastErr
+			i.mu.Unlock()
+			return nil, err
+		}
 	}
-	i.view, i.built = v, v.GeneratedAt
-	return v, nil
+	i.mu.Unlock()
+
+	ch := i.group.DoChan("build", func() (any, error) {
+		bctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), i.timeout)
+		defer cancel()
+		v, err := i.build(bctx)
+		i.mu.Lock()
+		defer i.mu.Unlock()
+		i.attempt = i.now()
+		if err != nil {
+			i.lastErr = err
+			return nil, err
+		}
+		i.view, i.built, i.lastErr = v, v.GeneratedAt, nil
+		return v, nil
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case r := <-ch:
+		if r.Err != nil {
+			return nil, r.Err
+		}
+		return r.Val.(*InventoryView), nil
+	}
 }
 
 func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
@@ -184,7 +244,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		driver := controller.DriverName(&class)
 		opts := i.opts
 		opts.FullCardOnly = marked[name]
-		pool, err := inventory.Build(ctx, &class, driver, slicesList.Items, claimsOf(name, driver, slicesList.Items, assignments.Items), opts)
+		pool, err := inventory.Build(ctx, &class, driver, slicesList.Items, i.claimsOf(name, driver, slicesList.Items, assignments.Items), opts)
 		if err != nil {
 			i.log.Warn("inventory of a pool failed", "pool", name, "error", err)
 			view.Pools = append(view.Pools, problemPool(name, "The pool's device class cannot be evaluated."))
@@ -241,10 +301,44 @@ func holdsDevice(a *v1alpha1.GPUAssignment) bool {
 
 // claimsOf stands in for the controller's claims of pool: one allocated
 // claim per device named in the status of an assignment of the pool that
-// holds its device. The status names the device but not its resource pool,
-// so each device of the driver with that name counts (the drivers name
-// devices uniquely per node).
-func claimsOf(pool, driver string, all []resourcev1.ResourceSlice, assignments []v1alpha1.GPUAssignment) []resourcev1.ResourceClaim {
+// holds its device. A device is named by its driver, resource pool (usually
+// the node) and name: node-local drivers reuse device names on every node.
+// An assignment reserved before status.resourcePool existed has none; it is
+// matched by device name alone, which counts the device busy on every node of
+// the pool, and a line in the log says so.
+func (i *Inventory) claimsOf(pool, driver string, all []resourcev1.ResourceSlice, assignments []v1alpha1.GPUAssignment) []resourcev1.ResourceClaim {
+	var byName map[string][]string
+	var claims []resourcev1.ResourceClaim
+	for j := range assignments {
+		a := &assignments[j]
+		if a.Spec.Pool != pool || !holdsDevice(a) {
+			continue
+		}
+		rps := []string{a.Status.ResourcePool}
+		if a.Status.ResourcePool == "" {
+			if byName == nil {
+				byName = devicePools(driver, all)
+			}
+			rps = byName[a.Status.Device]
+			if key := a.Namespace + "/" + a.Name; !i.warned[key] {
+				i.warned[key] = true
+				i.log.Info("assignment has no status.resourcePool; its device is matched by name on every resource pool", "assignment", key, "device", a.Status.Device)
+			}
+		}
+		var results []resourcev1.DeviceRequestAllocationResult
+		for _, rp := range rps {
+			results = append(results, resourcev1.DeviceRequestAllocationResult{Request: "gpu", Driver: driver, Pool: rp, Device: a.Status.Device})
+		}
+		claims = append(claims, resourcev1.ResourceClaim{Status: resourcev1.ResourceClaimStatus{
+			Allocation: &resourcev1.AllocationResult{Devices: resourcev1.DeviceAllocationResult{Results: results}},
+		}})
+	}
+	return claims
+}
+
+// devicePools maps a device name to the resource pools of the driver that
+// list a device of that name.
+func devicePools(driver string, all []resourcev1.ResourceSlice) map[string][]string {
 	byName := map[string][]string{}
 	for _, s := range all {
 		if s.Spec.Driver != driver {
@@ -256,27 +350,18 @@ func claimsOf(pool, driver string, all []resourcev1.ResourceSlice, assignments [
 			}
 		}
 	}
-	var claims []resourcev1.ResourceClaim
-	for j := range assignments {
-		a := &assignments[j]
-		if a.Spec.Pool != pool || !holdsDevice(a) {
-			continue
-		}
-		var results []resourcev1.DeviceRequestAllocationResult
-		for _, rp := range byName[a.Status.Device] {
-			results = append(results, resourcev1.DeviceRequestAllocationResult{Request: "gpu", Driver: driver, Pool: rp, Device: a.Status.Device})
-		}
-		claims = append(claims, resourcev1.ResourceClaim{Status: resourcev1.ResourceClaimStatus{
-			Allocation: &resourcev1.AllocationResult{Devices: resourcev1.DeviceAllocationResult{Results: results}},
-		}})
-	}
-	return claims
+	return byName
 }
 
 func poolView(p *inventory.Pool) PoolView {
 	v := PoolView{Name: p.Name, Model: p.Model, CardCount: len(p.Cards), Sizes: sizeViews(p.Sizes), Cards: []CardView{}}
 	for j := range p.Cards {
 		c := cardView(&p.Cards[j])
+		if c.Attribute != "" {
+			c.ID = ""
+		} else {
+			c.ID = fmt.Sprintf("card-%d", j+1)
+		}
 		if c.Fragmented {
 			v.FragmentedCards++
 		}

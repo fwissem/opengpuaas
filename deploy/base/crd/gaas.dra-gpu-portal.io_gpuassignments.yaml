@@ -217,6 +217,13 @@ spec:
                 - Releasing
                 - Failed
                 type: string
+              resourcePool:
+                description: |-
+                  ResourcePool is the driver's resource pool that holds the allocated
+                  device, usually the node. Device names are unique only within a
+                  resource pool, so a node-local driver reuses them on every node.
+                  Empty on assignments reserved before the field existed.
+                type: string
             type: object
         required:
         - spec

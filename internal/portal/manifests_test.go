@@ -221,6 +221,19 @@ func TestPortalDeployment(t *testing.T) {
 			t.Errorf("portal --%s=%q (set %v), want %q", k, v, set, want)
 		}
 	}
+	// The overlay patches these three by position: they must be the three
+	// entries at 10, 11 and 12, so that a patch cannot overwrite a security
+	// flag, and the security flags must all still be there.
+	for i, prefix := range map[int]string{10: "--pools=", 11: "--product-attribute=", 12: "--card-attribute="} {
+		if len(portal.Args) <= i || !strings.HasPrefix(portal.Args[i], prefix) {
+			t.Errorf("portal args[%d] must start with %s", i, prefix)
+		}
+	}
+	for _, prefix := range []string{"--listen=", "--allow-non-loopback", "--tls-cert-file=", "--tls-key-file=", "--token-header=", "--user-header=", "--oauth-client="} {
+		if !slices.ContainsFunc(portal.Args, func(a string) bool { return strings.HasPrefix(a, prefix) }) {
+			t.Errorf("portal args lack %s", prefix)
+		}
+	}
 	if _, set := pf["accept-bearer"]; set {
 		t.Error("portal args set --accept-bearer")
 	}
@@ -896,6 +909,23 @@ func TestPortalRole(t *testing.T) {
 	}
 	if err := yaml.UnmarshalStrict(docs[1], &prb); err != nil {
 		t.Fatal(err)
+	}
+	if pr.Namespace != "dra-gpu-portal" || prb.Namespace != "dra-gpu-portal" {
+		t.Errorf("Role namespace %q, RoleBinding namespace %q, want dra-gpu-portal", pr.Namespace, prb.Namespace)
+	}
+	// The ConfigMap the Role names is the one --policy-params points at.
+	params := controller.DefaultPolicyParams
+	for _, a := range portalDeployment(t).Spec.Template.Spec.Containers[0].Args {
+		if v, ok := strings.CutPrefix(a, "--policy-params="); ok {
+			params = v
+		}
+	}
+	if pn, err := controller.ParsePolicyParams(params); err != nil || pn.Namespace != pr.Namespace ||
+		len(pr.Rules) != 1 || !slices.Equal(pr.Rules[0].ResourceNames, []string{pn.Name}) {
+		t.Errorf("Role %s/%v does not match --policy-params %q (%v)", pr.Namespace, pr.Rules, params, err)
+	}
+	if prb.RoleRef.APIGroup != rbacv1.GroupName {
+		t.Errorf("RoleBinding roleRef.apiGroup %q, want %s", prb.RoleRef.APIGroup, rbacv1.GroupName)
 	}
 	if pr.Kind != "Role" || pr.Name != portalSA+"-params" || len(pr.Rules) != 1 {
 		t.Fatalf("Role %s %s with %d rules, want %s-params with one rule", pr.Kind, pr.Name, len(pr.Rules), portalSA)

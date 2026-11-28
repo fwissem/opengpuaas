@@ -8,6 +8,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: dra-gpu-portal-portal-params
+  namespace: dra-gpu-portal
   labels:
     app.kubernetes.io/component: portal
 rules:
@@ -20,6 +21,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: dra-gpu-portal-portal-params
+  namespace: dra-gpu-portal
   labels:
     app.kubernetes.io/component: portal
 roleRef:

@@ -152,6 +152,9 @@ func validateAttributeName(name string) error {
 		if bad := validation.IsDNS1123Subdomain(domain); len(bad) > 0 {
 			return fmt.Errorf("domain %q: %s", domain, strings.Join(bad, "; "))
 		}
+		if len(domain) > 63 {
+			return fmt.Errorf("domain %q is longer than 63 characters", domain)
+		}
 		ident = id
 	}
 	if !attributeIdentifier.MatchString(ident) {
@@ -245,6 +248,21 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("pool %q is not a DeviceClass name: %s", p, strings.Join(bad, "; ")))
 		} else if slices.Contains(c.Pools[:i], p) {
 			errs = append(errs, fmt.Errorf("pool %s is listed twice", p))
+		}
+	}
+	if ns, name := c.PolicyParams.Namespace, c.PolicyParams.Name; ns != "" || name != "" {
+		if ns == "" || name == "" {
+			errs = append(errs, errors.New("the policy parameters need a namespace and a name, or neither"))
+		}
+		if ns != "" {
+			if bad := validation.IsDNS1123Label(ns); len(bad) > 0 {
+				errs = append(errs, fmt.Errorf("policy parameters namespace %q: %s", ns, strings.Join(bad, "; ")))
+			}
+		}
+		if name != "" {
+			if bad := validation.IsDNS1123Subdomain(name); len(bad) > 0 {
+				errs = append(errs, fmt.Errorf("policy parameters name %q: %s", name, strings.Join(bad, "; ")))
+			}
 		}
 	}
 	for flagName, name := range map[string]string{"product attribute": c.ProductAttribute, "card attribute": c.CardAttribute} {

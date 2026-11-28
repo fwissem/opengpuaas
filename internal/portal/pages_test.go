@@ -124,6 +124,18 @@ func TestInventoryRefresh(t *testing.T) {
 	if r.listCount() != n {
 		t.Error("the second request inside the cache time read the API")
 	}
+	// Refresh inside the floor is served from the cache, through the page
+	// and the API alike.
+	for _, path := range []string{"/inventory?refresh=1", "/api/v1/inventory?refresh=1"} {
+		s.clk.Advance(inventoryMinRefresh / 4)
+		if rec := s.do("GET", path, "alice"); rec.Code != 200 || r.listCount() != n {
+			t.Fatalf("%s inside the floor: code %d, %d LISTs (was %d)", path, rec.Code, r.listCount(), n)
+		}
+	}
+	s.clk.Advance(inventoryMinRefresh)
+	if rec := s.do("GET", "/inventory?refresh=1", "alice"); rec.Code != 200 || r.listCount() == n {
+		t.Fatalf("refresh after the floor: code %d, %d LISTs (was %d)", rec.Code, r.listCount(), n)
+	}
 }
 
 func TestRootRedirect(t *testing.T) {

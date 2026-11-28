@@ -153,11 +153,13 @@ func class(name, driver string) *resourcev1.DeviceClass {
 	}
 }
 
-func assignment(name, pool, device string, phase v1alpha1.GPUAssignmentPhase) v1alpha1.GPUAssignment {
+// assignment holds device on the node (the driver's resource pool); an empty
+// node makes it one reserved before status.resourcePool existed.
+func assignment(name, pool, node, device string, phase v1alpha1.GPUAssignmentPhase) v1alpha1.GPUAssignment {
 	return v1alpha1.GPUAssignment{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "team-a"},
 		Spec:       v1alpha1.GPUAssignmentSpec{Pool: pool, Memory: qty("20Gi")},
-		Status:     v1alpha1.GPUAssignmentStatus{Phase: phase, Device: device},
+		Status:     v1alpha1.GPUAssignmentStatus{Phase: phase, Device: device, ResourcePool: node},
 	}
 }
 
@@ -173,13 +175,13 @@ func newInvReader() *invReader {
 		slices:  sl,
 		classes: map[string]*resourcev1.DeviceClass{"pool-a": class("pool-a", driverA), "pool-b": class("pool-b", driverB)},
 		assignments: []v1alpha1.GPUAssignment{
-			assignment("one", "pool-a", "card-0-part-0", v1alpha1.PhaseReserved),
-			assignment("two", "pool-a", "card-1-part-0", v1alpha1.PhaseReserved),
-			assignment("three", "pool-a", "card-1-part-1", v1alpha1.PhaseReleasing),
-			assignment("failed", "pool-a", "card-0-part-3", v1alpha1.PhaseFailed),
-			assignment("pending", "pool-a", "", v1alpha1.PhasePending),
+			assignment("one", "pool-a", "node-a", "card-0-part-0", v1alpha1.PhaseReserved),
+			assignment("two", "pool-a", "node-a", "card-1-part-0", v1alpha1.PhaseReserved),
+			assignment("three", "pool-a", "node-a", "card-1-part-1", v1alpha1.PhaseReleasing),
+			assignment("failed", "pool-a", "node-a", "card-0-part-3", v1alpha1.PhaseFailed),
+			assignment("pending", "pool-a", "", "", v1alpha1.PhasePending),
 			// The same device name in another pool must not count here.
-			assignment("other-pool", "pool-b", "card-0-part-2", v1alpha1.PhaseReserved),
+			assignment("other-pool", "pool-b", "node-b", "card-0-part-2", v1alpha1.PhaseReserved),
 		},
 		params: &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "dra-gpu-portal", Name: "dra-gpu-portal-policy-params"},
@@ -356,12 +358,13 @@ func TestInventoryMissingClass(t *testing.T) {
 func TestInventoryErrors(t *testing.T) {
 	r := newInvReader()
 	r.listErr = errors.New("api down")
-	inv, _ := newInventory(t, r)
+	inv, clk := newInventory(t, r)
 	if _, err := inv.View(context.Background(), false); err == nil || !strings.Contains(err.Error(), "api down") {
 		t.Fatalf("err = %v", err)
 	}
-	// An error is not cached.
+	// An error is remembered for a short while only.
 	r.listErr = nil
+	clk.Advance(inventoryErrorTTL)
 	if _, err := inv.View(context.Background(), false); err != nil {
 		t.Fatalf("after recovery: %v", err)
 	}

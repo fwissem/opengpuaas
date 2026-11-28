@@ -62,6 +62,13 @@ func TestConfigValidate(t *testing.T) {
 		{name: "bad product attribute", change: func(c *Config) { c.ProductAttribute = "1 bad" }, wantErr: "product attribute"},
 		{name: "bad card attribute", change: func(c *Config) { c.CardAttribute = "a/b/c" }, wantErr: "card attribute"},
 		{name: "domain-qualified attribute", change: func(c *Config) { c.CardAttribute = "gpu.example.com/uuid" }},
+		{name: "policy params without name", change: func(c *Config) { c.PolicyParams.Name = "" }, wantErr: "namespace and a name"},
+		{name: "policy params without namespace", change: func(c *Config) { c.PolicyParams.Namespace = "" }, wantErr: "namespace and a name"},
+		{name: "policy params bad namespace", change: func(c *Config) { c.PolicyParams.Namespace = "Not_Valid" }, wantErr: "policy parameters namespace"},
+		{name: "policy params bad name", change: func(c *Config) { c.PolicyParams.Name = "a b" }, wantErr: "policy parameters name"},
+		{name: "attribute domain too long", change: func(c *Config) {
+			c.CardAttribute = strings.Repeat("a", 30) + "." + strings.Repeat("a", 30) + ".com/uuid"
+		}, wantErr: "63 characters"},
 		{name: "marking off", change: func(c *Config) { c.PolicyParams = types.NamespacedName{} }},
 		{name: "negative timeout", change: func(c *Config) { c.RequestTimeout = -time.Second }, wantErr: "timeout"},
 	}
