@@ -485,15 +485,26 @@ func releasePatch(claim *resourcev1.ResourceClaim, index int) ([]byte, error) {
 // claimMismatch compares the spec of an existing claim with the one the
 // controller would create without a preferred card (want, built by
 // buildClaim with a nil preference). It returns "" when they match,
-// otherwise what differs. The claim may have either shape buildClaim
-// builds, whatever --packing says now: the exact request of want, or the two
-// alternatives "preferred" and "any" of the same class and size, the
-// preferred one selecting the card named in the claim's
+// otherwise what differs. The claim may have any shape buildClaim builds,
+// whatever --packing and --position-preference say now: the exact request
+// of want, or the two alternatives "preferred" and "any" of the same class
+// and size, the preferred one selecting the card named in the claim's
 // AnnotationPreferredCard (cardAttribute is --card-attribute; the card is
-// compared as a string or as an integer). Only the fields the controller
-// sets are allowed: an extra constraint, configuration, alternative,
-// selector or admin access makes the claim something other than what the
-// assignment asked for.
+// compared as a string or as an integer), or the three alternatives
+// "position", "preferred" and "any", the first selecting exactly as
+// positionSelector builds it that card and the position of
+// AnnotationPreferredPosition (as a string or as an integer).
+//
+// The position attribute is read from the claim's own "position" selector,
+// not from --position-attribute: the setting may be removed or renamed
+// while a claim made under it holds a valid reservation, and that claim is
+// still the assignment's. The name read must be a valid attribute name
+// (validateAttributeName), and the selector rebuilt with it must give the
+// same text, so only the controller's canonical form passes.
+//
+// Only the fields the controller sets are allowed: an extra constraint,
+// configuration, alternative, selector or admin access makes the claim
+// something other than what the assignment asked for.
 //
 // The selector of the exact request and of "any" is the size selector,
 // alone or followed by an exclusion of cards reserved for whole-card use in
@@ -504,18 +515,6 @@ func releasePatch(claim *resourcev1.ResourceClaim, index int) ([]byte, error) {
 // a claim made under an earlier setting is still the assignment's claim and
 // is kept, never failed or recreated.
 func claimMismatch(have, want *resourcev1.ResourceClaim, driver, cardAttribute string) string {
-	return claimMismatchPosition(have, want, driver, cardAttribute, "")
-}
-
-// claimMismatchPosition is claimMismatch that also accepts the third shape
-// buildClaim builds when positionAttribute (--position-attribute) is set,
-// whatever --position-preference says now: the alternatives "position",
-// "preferred" and "any", the first selecting exactly as positionSelector
-// builds it the card of AnnotationPreferredCard and the position of
-// AnnotationPreferredPosition (each compared as a string or as an
-// integer). Without a position attribute a claim of three alternatives does
-// not match.
-func claimMismatchPosition(have, want *resourcev1.ResourceClaim, driver, cardAttribute, positionAttribute string) string {
 	hd, wd := have.Spec.Devices, want.Spec.Devices
 	if len(hd.Requests) != 1 {
 		return fmt.Sprintf("has %d requests, want 1", len(hd.Requests))
@@ -544,7 +543,7 @@ func claimMismatchPosition(have, want *resourcev1.ResourceClaim, driver, cardAtt
 			return "request asks for admin access"
 		}
 		return deviceMismatch("request", he.DeviceClassName, he.AllocationMode, he.Count, he.Tolerations, he.Capacity, he.Selectors, we, anyCard(he.Selectors))
-	case h.Exactly == nil && (len(h.FirstAvailable) == 2 || len(h.FirstAvailable) == 3 && positionAttribute != ""):
+	case h.Exactly == nil && (len(h.FirstAvailable) == 2 || len(h.FirstAvailable) == 3):
 		card := have.Annotations[AnnotationPreferredCard]
 		if card == "" {
 			return fmt.Sprintf("request has alternatives but the claim has no %s annotation", AnnotationPreferredCard)
@@ -581,6 +580,13 @@ func claimMismatchPosition(have, want *resourcev1.ResourceClaim, driver, cardAtt
 		if pos == "" {
 			return fmt.Sprintf("request has a %s alternative but the claim has no %s annotation", SubRequestPosition, AnnotationPreferredPosition)
 		}
+		positionAttribute, ok := "", false
+		if len(position.Selectors) == 1 && position.Selectors[0].CEL != nil {
+			positionAttribute, ok = positionAttributeOf(position.Selectors[0].CEL.Expression, size, driver, cardAttribute, cards)
+		}
+		if !ok {
+			return fmt.Sprintf("alternative %s: its selector names no valid position attribute after the size and the card", SubRequestPosition)
+		}
 		choices = nil
 		for _, c := range cards {
 			for _, p := range typedChoices(pos) {
@@ -591,6 +597,47 @@ func claimMismatchPosition(have, want *resourcev1.ResourceClaim, driver, cardAtt
 		return oneOf("alternative "+SubRequestPosition, *position, we, choices)
 	}
 	return "request is neither an exact request nor the alternatives the controller builds (preferred and any, or position, preferred and any)"
+}
+
+// positionAttributeOf reads the position attribute out of a "position"
+// selector: after the exact size and card text (in one of the card's forms),
+// the presence guard "<name>" in device.attributes["<domain>"]. A name in
+// the driver's domain is returned unqualified, as positionSelector writes
+// both alike. ok is false when the selector does not start that way or the
+// name is not a valid attribute name; the caller still compares the whole
+// selector with the one rebuilt from the name.
+func positionAttributeOf(selector, size, driver, cardAttribute string, cards []cardValue) (string, bool) {
+	for _, c := range cards {
+		rest, ok := strings.CutPrefix(selector, size+" && "+CardSelector(driver, cardAttribute, c.Value, c.Int)+" && ")
+		if !ok {
+			continue
+		}
+		lit, err := strconv.QuotedPrefix(rest)
+		if err != nil {
+			return "", false
+		}
+		name, err := strconv.Unquote(lit)
+		if err != nil {
+			return "", false
+		}
+		rest, ok = strings.CutPrefix(rest[len(lit):], " in device.attributes[")
+		if !ok {
+			return "", false
+		}
+		if lit, err = strconv.QuotedPrefix(rest); err != nil {
+			return "", false
+		}
+		domain, err := strconv.Unquote(lit)
+		if err != nil {
+			return "", false
+		}
+		attr := name
+		if domain != driver {
+			attr = domain + "/" + name
+		}
+		return attr, validateAttributeName(attr) == nil
+	}
+	return "", false
 }
 
 // typedChoices are the forms in which the controller may have written an

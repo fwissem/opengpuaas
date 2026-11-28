@@ -21,9 +21,10 @@ import (
 // cards of four 20Gi partitions (and a full device each). The controller runs
 // with --packing=least-remaining, the default: each claim prefers the card
 // with the least remaining capacity that can take it, then any card. With
-// --position-preference=true (deploy/base) it prefers first, on that card,
-// the lowest free partition (alternative "position"), so a claim honoured on
-// its card was allocated through "gpu/position" or "gpu/preferred".
+// --position-preference=true (an overlay; deploy/base sets false) it prefers
+// first, on that card, the lowest free partition (alternative "position"),
+// so a claim honoured on its card was allocated through "gpu/position" or
+// "gpu/preferred", whichever the setting.
 const (
 	// preferredCardAnnotation records the card a packed claim prefers.
 	preferredCardAnnotation = "gaas.dra-gpu-portal.io/preferred-card"

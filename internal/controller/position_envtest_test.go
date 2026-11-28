@@ -8,6 +8,7 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
 )
@@ -71,7 +72,8 @@ func waitPositionClaim(t *testing.T, ga *v1alpha1.GPUAssignment, card string, pa
 // next prefers partition 1 of the same card. With GPU-B-0 full, the third
 // prefers partition 0 of GPU-B-1; allocated on partition 1 through
 // "preferred", it records PositionFallback (and no PlacementFallback). With
-// the preference off, a claim has the two alternatives of before.
+// the preference off, a claim has the two alternatives of before. On again,
+// a claim allocated through "any" records PlacementFallback only.
 func TestPositionPreference(t *testing.T) {
 	requirePoolBFree(t)
 	usePositionPreference(t)
@@ -108,6 +110,16 @@ func TestPositionPreference(t *testing.T) {
 	waitPositionClaim(t, third, testCardB1, "0")
 	reserveThrough(t, third, "gpu-1-partition-1", SubRequestPreferred)
 	waitForEvent(t, third, corev1.EventTypeNormal, eventPositionFallback)
+	var events corev1.EventList
+	if err := k8sClient.List(testCtx(t), &events, client.InNamespace(ns)); err != nil {
+		t.Fatal(err)
+	}
+	wantMsg := "the scheduler did not place the device at the preferred position 0 on card " + testCardB1 + "; it used gpu-1-partition-1"
+	for _, e := range events.Items {
+		if e.InvolvedObject.UID == third.UID && e.Reason == eventPositionFallback && e.Message != wantMsg {
+			t.Errorf("%s message %q, want %q", eventPositionFallback, e.Message, wantMsg)
+		}
+	}
 	if n, err := eventCount(testCtx(t), third, corev1.EventTypeNormal, eventPlacementFallback); err != nil || n != 0 {
 		t.Errorf("%s events = %d (%v), want none: the card was honoured", eventPlacementFallback, n, err)
 	}
@@ -122,5 +134,19 @@ func TestPositionPreference(t *testing.T) {
 	claim := waitPackedClaim(t, off, testCardB1)
 	if _, ok := claim.Annotations[AnnotationPreferredPosition]; ok {
 		t.Errorf("claim made with the preference off has annotation %s", AnnotationPreferredPosition)
+	}
+	releaseAssignment(t, off)
+
+	// On again, the last free partition: allocated through "any" (as the
+	// scheduler would if the card filled up first), a PlacementFallback
+	// and no PositionFallback.
+	testReconciler.setPositionPreference(true)
+	last := createAssignment(t, ns, "pos-any", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, last) })
+	waitPositionClaim(t, last, testCardB1, "0")
+	reserveThrough(t, last, "gpu-1-partition-0", SubRequestAny)
+	waitForEvent(t, last, corev1.EventTypeNormal, eventPlacementFallback)
+	if n, err := eventCount(testCtx(t), last, corev1.EventTypeNormal, eventPositionFallback); err != nil || n != 0 {
+		t.Errorf("%s events = %d (%v), want none after a fallback to any", eventPositionFallback, n, err)
 	}
 }

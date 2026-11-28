@@ -65,10 +65,11 @@ spec:
             - --position-attribute=partition
             # Position inside a card: a packed claim first prefers the free device of
             # its preferred card that leaves the most larger shapes available, then
-            # the lowest position ("position", then "preferred", then "any"). The
-            # default is on when --position-attribute is set; keep it off on real
-            # GPUs until verified there.
-            - --position-preference=true
+            # the lowest position ("position", then "preferred", then "any"). Off
+            # here: it is verified on the simulated driver only (an overlay turns it
+            # on); keep it off on real GPUs until verified there. Without this
+            # argument it would default to on, since --position-attribute is set.
+            - --position-preference=false
           ports:
             - name: metrics
               containerPort: 8080

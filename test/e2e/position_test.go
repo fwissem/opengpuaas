@@ -10,8 +10,8 @@ import (
 )
 
 // TestPositionOrder reserves four 20Gi slices of the empty first pool one
-// after another. With --position-preference=true and
-// --position-attribute=partition (deploy/base), each claim prefers the card
+// after another. With --position-attribute=partition and the position
+// preference turned on by the development overlay, each claim prefers the card
 // the previous ones are on and, on it, the lowest free partition: the
 // simulated driver's partitions do not overlap, so every candidate leaves
 // the same larger shapes and the lowest position wins. The four land on one

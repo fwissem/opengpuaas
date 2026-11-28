@@ -93,8 +93,9 @@ const (
 	// in one claim selector.
 	eventMarkingTooLarge = "MarkingTooLarge"
 	// eventPositionFallback: the scheduler allocated a claim with a position
-	// alternative through "preferred" or "any", not at the preferred
-	// position.
+	// alternative through "preferred": on the preferred card, not at the
+	// preferred position. A fallback to "any" records eventPlacementFallback
+	// only.
 	eventPositionFallback = "PositionFallback"
 )
 
@@ -968,8 +969,8 @@ func (r *GPUAssignmentReconciler) setPositionPreference(on bool) {
 // placementResult logs, once the claim is reserved, which alternative of a
 // packed claim the scheduler used, counts it, and records an event when it
 // was not the preferred card, and another when the claim asked for a
-// position and did not get it. A claim without alternatives was counted
-// when it was created.
+// position and got another device of the preferred card. A claim without
+// alternatives was counted when it was created.
 func (r *GPUAssignmentReconciler) placementResult(ctx context.Context, ga *v1alpha1.GPUAssignment, claim *resourcev1.ResourceClaim, res resourcev1.DeviceRequestAllocationResult) {
 	sub := allocatedAlternative(res)
 	if sub == "" {
@@ -1004,9 +1005,12 @@ func (r *GPUAssignmentReconciler) placementResult(ctx context.Context, ga *v1alp
 	}
 	if positionAsked && sub != SubRequestPosition {
 		log.Info("position not honoured", "result", result)
-		r.recorder.Eventf(ga, corev1.EventTypeNormal, eventPositionFallback,
-			"claim %s was allocated device %s through %s, not at the preferred position %s of card %s, which was taken when the scheduler placed it",
-			claim.Name, res.Device, res.Request, position, preferred)
+		// A fallback to "any" has its PlacementFallback event already.
+		if sub == SubRequestPreferred {
+			r.recorder.Eventf(ga, corev1.EventTypeNormal, eventPositionFallback,
+				"the scheduler did not place the device at the preferred position %s on card %s; it used %s",
+				position, preferred, res.Device)
+		}
 	}
 }
 
@@ -1096,7 +1100,7 @@ func (r *GPUAssignmentReconciler) verifyClaim(ctx context.Context, ga *v1alpha1.
 	if want == nil || err != nil {
 		return false, retry, err
 	}
-	if diff := claimMismatchPosition(claim, want, DriverName(class), r.cfg.CardAttribute, r.cfg.PositionAttribute); diff != "" {
+	if diff := claimMismatch(claim, want, DriverName(class), r.cfg.CardAttribute); diff != "" {
 		r.conflict(ga, fmt.Sprintf("claim %s does not match the assignment: %s", claim.Name, diff))
 		return false, 0, nil
 	}

@@ -106,8 +106,11 @@ func TestClaimShapePosition(t *testing.T) {
 	}
 }
 
-// TestClaimMismatchPosition: claimMismatchPosition accepts exactly the
-// builder's text for the position alternative, and nothing else.
+// TestClaimMismatchPosition: claimMismatch accepts exactly the builder's
+// text for the position alternative, and nothing else. The position
+// attribute is read from the claim, so a claim built under any valid
+// attribute stays valid whatever --position-attribute is now (claimMismatch
+// does not take it).
 func TestClaimMismatchPosition(t *testing.T) {
 	ga := posAssignment()
 	want := buildClaim(ga, "pool.example.com", posDriver, nil)
@@ -118,76 +121,95 @@ func TestClaimMismatchPosition(t *testing.T) {
 		return c.Spec.Devices.Requests[0].FirstAvailable
 	}
 	pos := func(c *resourcev1.ResourceClaim) *string { return &alt(c)[0].Selectors[0].CEL.Expression }
+	builtUnder := func(attr string) *resourcev1.ResourceClaim {
+		return buildClaim(ga, "pool.example.com", posDriver, &cardPreference{Attribute: "uuid", Value: "GPU-1",
+			Position: &positionPreference{Attribute: attr, Value: "0", Int: true}})
+	}
 	guarded := `"partition" in device.attributes["gpu.example.com"] && device.attributes["gpu.example.com"].partition == 0`
 	tests := []struct {
 		name     string
 		base     *resourcev1.ResourceClaim
-		attr     string
 		mutate   func(*resourcev1.ResourceClaim)
 		mismatch bool
 	}{
-		{"integer position as built", intClaim, posAttr, func(*resourcev1.ResourceClaim) {}, false},
-		{"string position as built", strClaim, posAttr, func(*resourcev1.ResourceClaim) {}, false},
-		{"with an exclusion on any, as built", excl, posAttr, func(*resourcev1.ResourceClaim) {}, false},
-		{"integer position written as a string", intClaim, posAttr, func(c *resourcev1.ResourceClaim) {
+		{"integer position as built", intClaim, func(*resourcev1.ResourceClaim) {}, false},
+		{"string position as built", strClaim, func(*resourcev1.ResourceClaim) {}, false},
+		{"with an exclusion on any, as built", excl, func(*resourcev1.ResourceClaim) {}, false},
+		{"integer position written as a string", intClaim, func(c *resourcev1.ResourceClaim) {
 			*pos(c) = positionSelector(posDriver, posPref("0", false), posSize)
 		}, false},
-		{"no position attribute configured", intClaim, "", func(*resourcev1.ResourceClaim) {}, true},
-		{"another position attribute configured", intClaim, "index", func(*resourcev1.ResourceClaim) {}, true},
-		{"widened with || true", intClaim, posAttr, func(c *resourcev1.ResourceClaim) { *pos(c) += " || true" }, true},
-		{"unguarded position", intClaim, posAttr, func(c *resourcev1.ResourceClaim) {
+		// Built under another attribute than the suite's: valid, as after
+		// --position-attribute was renamed or removed.
+		{"built under attribute index", builtUnder("index"), func(*resourcev1.ResourceClaim) {}, false},
+		{"built under a qualified attribute", builtUnder("example.com/start"), func(*resourcev1.ResourceClaim) {}, false},
+		{"built under the driver-qualified attribute", builtUnder(posDriver + "/partition"), func(*resourcev1.ResourceClaim) {}, false},
+		{"invalid attribute name", intClaim, func(c *resourcev1.ResourceClaim) {
+			*pos(c) = strings.ReplaceAll(*pos(c), "partition", "part ition")
+		}, true},
+		{"attribute name too long", intClaim, func(c *resourcev1.ResourceClaim) {
+			*pos(c) = strings.ReplaceAll(*pos(c), "partition", strings.Repeat("p", 33))
+		}, true},
+		{"invalid attribute domain", intClaim, func(c *resourcev1.ResourceClaim) {
+			*pos(c) = strings.ReplaceAll(*pos(c), `device.attributes["gpu.example.com"] && device.attributes["gpu.example.com"].partition`,
+				`device.attributes["Bad_Domain"] && device.attributes["Bad_Domain"].partition`)
+		}, true},
+		{"guard and accessor on different attributes", intClaim, func(c *resourcev1.ResourceClaim) {
+			*pos(c) = strings.Replace(*pos(c), `.partition ==`, `.index ==`, 1)
+		}, true},
+		{"widened with || true", intClaim, func(c *resourcev1.ResourceClaim) { *pos(c) += " || true" }, true},
+		{"unguarded position", intClaim, func(c *resourcev1.ResourceClaim) {
 			*pos(c) = posSize + " && " + posCardCEL + ` && device.attributes["gpu.example.com"].partition == 0`
 		}, true},
-		{"conjuncts swapped: card first", intClaim, posAttr, func(c *resourcev1.ResourceClaim) {
+		{"conjuncts swapped: card first", intClaim, func(c *resourcev1.ResourceClaim) {
 			*pos(c) = posCardCEL + " && " + posSize + " && " + guarded
 		}, true},
-		{"conjuncts swapped: position before card", intClaim, posAttr, func(c *resourcev1.ResourceClaim) {
+		{"conjuncts swapped: position before card", intClaim, func(c *resourcev1.ResourceClaim) {
 			*pos(c) = posSize + " && " + guarded + " && " + posCardCEL
 		}, true},
-		{"without the card", intClaim, posAttr, func(c *resourcev1.ResourceClaim) { *pos(c) = posSize + " && " + guarded }, true},
-		{"another card than the annotation", intClaim, posAttr, func(c *resourcev1.ResourceClaim) {
+		{"without the card", intClaim, func(c *resourcev1.ResourceClaim) { *pos(c) = posSize + " && " + guarded }, true},
+		{"another card than the annotation", intClaim, func(c *resourcev1.ResourceClaim) {
 			*pos(c) = strings.Replace(*pos(c), `"GPU-1"`, `"GPU-2"`, 1)
 		}, true},
-		{"another position than the annotation", intClaim, posAttr, func(c *resourcev1.ResourceClaim) {
+		{"another position than the annotation", intClaim, func(c *resourcev1.ResourceClaim) {
 			c.Annotations[AnnotationPreferredPosition] = "1"
 		}, true},
-		{"no position annotation", intClaim, posAttr, func(c *resourcev1.ResourceClaim) { delete(c.Annotations, AnnotationPreferredPosition) }, true},
-		{"wrong name", intClaim, posAttr, func(c *resourcev1.ResourceClaim) { alt(c)[0].Name = "exact" }, true},
-		{"position last", intClaim, posAttr, func(c *resourcev1.ResourceClaim) {
+		{"no position annotation", intClaim, func(c *resourcev1.ResourceClaim) { delete(c.Annotations, AnnotationPreferredPosition) }, true},
+		{"wrong name", intClaim, func(c *resourcev1.ResourceClaim) { alt(c)[0].Name = "exact" }, true},
+		{"position last", intClaim, func(c *resourcev1.ResourceClaim) {
 			a := alt(c)
 			a[0], a[1], a[2] = a[1], a[2], a[0]
 		}, true},
-		{"preferred and position swapped", intClaim, posAttr, func(c *resourcev1.ResourceClaim) {
+		{"preferred and position swapped", intClaim, func(c *resourcev1.ResourceClaim) {
 			a := alt(c)
 			a[0], a[1] = a[1], a[0]
 		}, true},
-		{"position on another class", intClaim, posAttr, func(c *resourcev1.ResourceClaim) { alt(c)[0].DeviceClassName = "other.example.com" }, true},
-		{"position for two devices", intClaim, posAttr, func(c *resourcev1.ResourceClaim) { alt(c)[0].Count = 2 }, true},
-		{"position with a toleration", intClaim, posAttr, func(c *resourcev1.ResourceClaim) {
+		{"position on another class", intClaim, func(c *resourcev1.ResourceClaim) { alt(c)[0].DeviceClassName = "other.example.com" }, true},
+		{"position for two devices", intClaim, func(c *resourcev1.ResourceClaim) { alt(c)[0].Count = 2 }, true},
+		{"position with a toleration", intClaim, func(c *resourcev1.ResourceClaim) {
 			alt(c)[0].Tolerations = []resourcev1.DeviceToleration{{Key: "k", Operator: resourcev1.DeviceTolerationOpExists}}
 		}, true},
-		{"fourth alternative", intClaim, posAttr, func(c *resourcev1.ResourceClaim) {
+		{"fourth alternative", intClaim, func(c *resourcev1.ResourceClaim) {
 			r := &c.Spec.Devices.Requests[0]
 			extra := *r.FirstAvailable[2].DeepCopy()
 			extra.Name = "more"
 			r.FirstAvailable = append(r.FirstAvailable, extra)
 		}, true},
-		{"preferred widened", intClaim, posAttr, func(c *resourcev1.ResourceClaim) { alt(c)[1].Selectors[0].CEL.Expression = posSize }, true},
-		{"any widened", intClaim, posAttr, func(c *resourcev1.ResourceClaim) { alt(c)[2].Selectors[0].CEL.Expression = "true" }, true},
+		{"preferred widened", intClaim, func(c *resourcev1.ResourceClaim) { alt(c)[1].Selectors[0].CEL.Expression = posSize }, true},
+		{"any widened", intClaim, func(c *resourcev1.ResourceClaim) { alt(c)[2].Selectors[0].CEL.Expression = "true" }, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			have := tt.base.DeepCopy()
 			tt.mutate(have)
-			diff := claimMismatchPosition(have, want, posDriver, "uuid", tt.attr)
+			diff := claimMismatch(have, want, posDriver, "uuid")
 			if (diff != "") != tt.mismatch {
-				t.Errorf("claimMismatchPosition = %q, want mismatch %v", diff, tt.mismatch)
+				t.Errorf("claimMismatch = %q, want mismatch %v", diff, tt.mismatch)
 			}
 		})
 	}
-	// The two shapes of before are still accepted with a position attribute.
+	// The two shapes of before are still accepted.
 	for _, c := range []*resourcev1.ResourceClaim{want, buildClaim(ga, "pool.example.com", posDriver, &cardPreference{Attribute: "uuid", Value: "GPU-1"})} {
-		if diff := claimMismatchPosition(c, want, posDriver, "uuid", posAttr); diff != "" {
+		if diff := claimMismatch(c, want, posDriver, "uuid"); diff != "" {
 			t.Errorf("claim without a position: %s", diff)
 		}
 	}

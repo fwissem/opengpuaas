@@ -87,15 +87,17 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		t.Errorf("the Deployment's --serialize-timeout=%q (%v), want the default %s", args["serialize-timeout"], err, DefaultSerializeTimeout)
 	}
 	// --position-attribute and --position-preference: the simulated
-	// driver's partition, which the suite's controller reads too, and on;
-	// controller-restrictions-claims admits the three-alternative shape.
+	// driver's partition, which the suite's controller reads too, and off,
+	// as the preference is verified on the simulated driver only (an
+	// overlay turns it on; controller-restrictions-claims admits the
+	// three-alternative shape either way).
 	if v := args["position-attribute"]; v != testPositionAttribute {
 		t.Errorf("the Deployment's --position-attribute=%q, want %s (the suite's)", v, testPositionAttribute)
 	} else if err := validateAttributeName(v); err != nil {
 		t.Errorf("the Deployment's --position-attribute=%s: %v", v, err)
 	}
-	if v := args["position-preference"]; v != "true" {
-		t.Errorf("the Deployment's --position-preference=%q, want true", v)
+	if v := args["position-preference"]; v != "false" {
+		t.Errorf("the Deployment's --position-preference=%q, want false: base must not turn the unverified preference on", v)
 	}
 	if !slices.Equal(pools, testPools) {
 		t.Errorf("the Deployment offers pools %v, the suite's controller %v", pools, testPools)
