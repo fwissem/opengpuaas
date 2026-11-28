@@ -1,0 +1,47 @@
+# The portal's rights (docs/architecture.md, section 4). It acts for users
+# only after checking them: a TokenReview turns the forwarded access token
+# into the user and groups, and a SubjectAccessReview per namespace decides
+# what the user may do there. The gpuassignment-policy admission policy keeps
+# its writes to opted-in namespaces and within each namespace's limits.
+#
+# Deliberately not granted: pods, secrets, configmaps, ResourceClaims and
+# their templates, the status and finalizers of assignments, and any
+# wildcard. Only the portal's Deployment runs with this ServiceAccount. The
+# oauth-proxy runs in its own Deployment with the ServiceAccount
+# dra-gpu-portal-proxy, which nothing binds: it logs users in as the OAuth
+# client dra-gpu-portal (oauthclient.yaml) and calls the API only with the
+# user's own token.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: dra-gpu-portal-portal
+  labels:
+    app.kubernetes.io/component: portal
+rules:
+  # Show the pools, their cards and the sizes they offer. Read only.
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["resourceslices", "deviceclasses"]
+    verbs: ["get", "list", "watch"]
+  # Find the opted-in namespaces and show their GPU quota. Read only.
+  - apiGroups: [""]
+    resources: ["namespaces", "resourcequotas"]
+    verbs: ["get", "list", "watch"]
+  # Resolve the forwarded access token into the user and groups.
+  - apiGroups: ["authentication.k8s.io"]
+    resources: ["tokenreviews"]
+    verbs: ["create"]
+  # Ask what the user may do in a namespace, and whether they administer
+  # the portal.
+  - apiGroups: ["authorization.k8s.io"]
+    resources: ["subjectaccessreviews"]
+    verbs: ["create"]
+  # Bind a token to the portal's own OAuth client: read the token's
+  # OAuthAccessToken object, by the name derived from the token, to check its
+  # client and user. The object holds no secret; get only, no list or watch.
+  - apiGroups: ["oauth.openshift.io"]
+    resources: ["oauthaccesstokens"]
+    verbs: ["get"]
+  # Request, renew and release GPUs for users, after the checks above.
+  - apiGroups: ["gaas.dra-gpu-portal.io"]
+    resources: ["gpuassignments"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

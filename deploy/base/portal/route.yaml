@@ -1,0 +1,25 @@
+# The portal's address. TLS ends at the router with the ingress certificate
+# and is made again to the proxy, whose service-serving certificate the
+# router trusts without a destinationCACertificate. Plain HTTP is redirected.
+# No host is set: OpenShift generates one under the ingress domain, and an
+# overlay may set spec.host.
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: dra-gpu-portal
+  labels:
+    app.kubernetes.io/component: portal
+  annotations:
+    # Browsers keep to HTTPS for a year, for this host and below it.
+    haproxy.router.openshift.io/hsts_header: max-age=31536000;includeSubDomains
+spec:
+  to:
+    kind: Service
+    name: dra-gpu-portal
+    weight: 100
+  port:
+    targetPort: https
+  tls:
+    termination: reencrypt
+    insecureEdgeTerminationPolicy: Redirect
+  wildcardPolicy: None

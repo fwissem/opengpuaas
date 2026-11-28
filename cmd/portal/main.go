@@ -21,6 +21,7 @@ import (
 	authorizationv1client "k8s.io/client-go/kubernetes/typed/authorization/v1"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/certwatcher"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/dra-gpu-portal/internal/auth"
@@ -41,13 +42,15 @@ func main() {
 	// client-go logs through klog; send it to the same handler so every line
 	// stays JSON.
 	klog.SetLogger(logr.FromSlogHandler(handler))
+	// The certificate watcher logs through controller-runtime.
+	ctrl.SetLogger(logr.FromSlogHandler(handler))
 
 	if err := cfg.Validate(); err != nil {
 		logger.Error("invalid configuration", "error", err)
 		os.Exit(1)
 	}
 	if cfg.AllowNonLoopback {
-		logger.Warn("--allow-non-loopback is set: the user listener may be reached from outside the pod, and users' tokens travel there", "listen", cfg.Listen)
+		logger.Warn("--allow-non-loopback is set: the user listener may be reached from outside the pod; users' tokens travel there over TLS, and only a NetworkPolicy keeps other clients away", "listen", cfg.Listen)
 	}
 	if cfg.AcceptBearer {
 		logger.Warn("--accept-bearer is set: bearer tokens in the Authorization header are accepted as identities")
@@ -62,14 +65,17 @@ func main() {
 // the defaults.
 func parseFlags(fs *flag.FlagSet, args []string) (portal.Config, error) {
 	cfg := portal.DefaultConfig()
-	fs.StringVar(&cfg.Listen, "listen", cfg.Listen, "Address of the user listener, which only the oauth-proxy sidecar should reach. Must be a loopback IP address unless --allow-non-loopback is set, so users' tokens stay inside the pod.")
-	fs.BoolVar(&cfg.AllowNonLoopback, "allow-non-loopback", false, "Allow a --listen address that is not loopback; users' tokens then travel beyond the pod.")
+	fs.StringVar(&cfg.Listen, "listen", cfg.Listen, "Address of the user listener, which only the oauth-proxy should reach. Must be a loopback IP address unless --allow-non-loopback is set and --tls-cert-file and --tls-key-file are given.")
+	fs.BoolVar(&cfg.AllowNonLoopback, "allow-non-loopback", false, "Allow a --listen address that is not loopback (requires --tls-cert-file and --tls-key-file). Users' tokens then travel beyond the pod: TLS to the portal and a NetworkPolicy that admits only the proxy keep them private, and the binding to --oauth-client makes a token replayed from another application useless. The token is verified with a TokenReview, so no header is trusted.")
+	fs.StringVar(&cfg.TLSCertFile, "tls-cert-file", "", "PEM certificate of the user listener, which then serves TLS 1.2 or later; reloaded when the file changes. Requires --tls-key-file.")
+	fs.StringVar(&cfg.TLSKeyFile, "tls-key-file", "", "PEM private key of --tls-cert-file.")
 	fs.StringVar(&cfg.ProbeAddr, "health-probe-bind-address", cfg.ProbeAddr, "Address of the health probe listener (/healthz, /readyz only).")
 	fs.StringVar(&cfg.MetricsAddr, "metrics-bind-address", cfg.MetricsAddr, "Address of the metrics listener (/metrics only); never the user listener.")
 	fs.StringVar(&cfg.OptInLabel, "opt-in-label", cfg.OptInLabel, `Namespace label that must be "true" for a namespace to be offered.`)
 	fs.StringVar(&cfg.TokenHeader, "token-header", cfg.TokenHeader, "Header in which the proxy passes the user's access token (oauth-proxy --pass-access-token); a TokenReview turns it into the identity.")
 	scopes := fs.String("required-token-scopes", auth.DefaultRequiredScopes, "Comma-separated scopes a scoped OpenShift token must carry, exactly (in any order); a token with other scopes is refused, an unscoped token is accepted.")
 	fs.BoolVar(&cfg.AcceptBearer, "accept-bearer", false, "Also accept the token as \"Authorization: Bearer\" when the token header is absent.")
+	fs.StringVar(&cfg.OAuthClient, "oauth-client", cfg.OAuthClient, "OAuth client whose tokens alone are accepted: the token's OAuthAccessToken object must name this client and the reviewed user (needs get on oauthaccesstokens). Empty disables the check, allowed only with --accept-bearer (tests).")
 	fs.StringVar(&cfg.UserHeader, "user-header", cfg.UserHeader, "Header in which the proxy passes the user name. When present it must match the token's user; it is never the source of the identity. Empty: not compared.")
 	fs.DurationVar(&cfg.IdentityCacheTTL, "identity-cache-ttl", cfg.IdentityCacheTTL, "How long a token's identity is reused (at most 5m).")
 	fs.StringVar(&cfg.AdminClusterRole, "admin-cluster-role", cfg.AdminClusterRole, "ClusterRole that grants portal administration (verb "+auth.AdminVerb+" on "+auth.AdminResource+" in group "+auth.APIGroup+").")
@@ -115,6 +121,8 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 		AcceptBearer:   cfg.AcceptBearer,
 		RequiredScopes: cfg.RequiredScopes,
 		CacheTTL:       cfg.IdentityCacheTTL,
+		OAuthClient:    cfg.OAuthClient,
+		Tokens:         reader,
 		Timeout:        cfg.RequestTimeout,
 	})
 	checker := auth.NewChecker(authz.SubjectAccessReviews(), cfg.SARCacheTTL, cfg.RequestTimeout, nil)
@@ -124,6 +132,13 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 		return fmt.Errorf("csrf key: %w", err)
 	}
 	srv := portal.NewServer(cfg, authenticator, checker, namespaces, csrf, logger)
+
+	var certs *certwatcher.CertWatcher
+	if cfg.TLSCertFile != "" {
+		if certs, err = certwatcher.New(cfg.TLSCertFile, cfg.TLSKeyFile); err != nil {
+			return fmt.Errorf("TLS certificate: %w", err)
+		}
+	}
 
 	servers := []*http.Server{
 		portal.NewHTTPServer(cfg.Listen, srv.Handler()),
@@ -141,11 +156,20 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 		}
 		listeners = append(listeners, l)
 	}
+	if cfg.TLSCertFile != "" {
+		// The first listener is the user listener.
+		listeners[0] = portal.TLSListener(listeners[0], portal.TLSConfig(certs.GetCertificate))
+		go func() {
+			if err := certs.Start(ctx); err != nil {
+				logger.Error("watching the TLS certificate failed; the loaded certificate stays in use", "error", err)
+			}
+		}()
+	}
 
 	logger.Info("starting portal", "version", version.String(),
-		"listen", cfg.Listen, "allowNonLoopback", cfg.AllowNonLoopback, "healthProbeBindAddress", cfg.ProbeAddr,
+		"listen", cfg.Listen, "tls", cfg.TLSCertFile != "", "allowNonLoopback", cfg.AllowNonLoopback, "healthProbeBindAddress", cfg.ProbeAddr,
 		"metricsBindAddress", cfg.MetricsAddr, "optInLabel", cfg.OptInLabel, "userHeader", cfg.UserHeader,
-		"tokenHeader", cfg.TokenHeader, "requiredTokenScopes", cfg.RequiredScopes, "acceptBearer", cfg.AcceptBearer, "identityCacheTTL", cfg.IdentityCacheTTL.String(), "adminClusterRole", cfg.AdminClusterRole, "sarCacheTTL", cfg.SARCacheTTL.String(),
+		"tokenHeader", cfg.TokenHeader, "requiredTokenScopes", cfg.RequiredScopes, "acceptBearer", cfg.AcceptBearer, "oauthClient", cfg.OAuthClient, "identityCacheTTL", cfg.IdentityCacheTTL.String(), "adminClusterRole", cfg.AdminClusterRole, "sarCacheTTL", cfg.SARCacheTTL.String(),
 		"namespaceConcurrency", cfg.NamespaceConcurrency, "requestTimeout", cfg.RequestTimeout.String())
 
 	errCh := make(chan error, len(servers))

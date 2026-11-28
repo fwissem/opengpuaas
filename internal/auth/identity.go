@@ -6,6 +6,7 @@ package auth
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -17,11 +18,15 @@ import (
 
 	"golang.org/x/sync/singleflight"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const (
-	// DefaultTokenHeader is the header in which the oauth-proxy sidecar
+	// DefaultTokenHeader is the header in which the oauth-proxy
 	// passes the user's access token (--pass-access-token).
 	DefaultTokenHeader = "X-Forwarded-Access-Token"
 	// DefaultUserHeader is the header in which the proxy passes the user
@@ -116,18 +121,33 @@ type AuthenticatorOptions struct {
 	// RequiredScopes is the exact scope set (order-insensitive) a scoped
 	// OpenShift token must carry; a token without scopes is accepted.
 	RequiredScopes []string
+	// OAuthClient, when set, is the only OAuth client whose tokens are
+	// accepted: after the TokenReview, the token's OAuthAccessToken object
+	// is read through Tokens and must name this client and the reviewed
+	// user. Empty disables the check (tests and bearer use only).
+	OAuthClient string
+	// Tokens reads OAuthAccessToken objects; required with OAuthClient.
+	Tokens ObjectGetter
 	// Now is the clock; time.Now when nil.
 	Now func() time.Time
+}
+
+// ObjectGetter reads one object. The controller-runtime client satisfies
+// it.
+type ObjectGetter interface {
+	Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error
 }
 
 // Authenticator resolves a request's identity with a TokenReview of the
 // access token the proxy forwards.
 //
-// The user listener is bound to the loopback interface and its only client
-// is the oauth-proxy sidecar in the same pod. The identity no longer rests on
-// headers the proxy may or may not overwrite: the API server vouches for the
-// token. Loopback still matters, because it keeps the path that carries
-// users' tokens private to the pod.
+// The user listener's only client is the oauth-proxy. The identity never
+// rests on headers the proxy may or may not overwrite: the API server vouches
+// for the token, so no header is trusted. TLS to the portal and a
+// NetworkPolicy that admits only the proxy keep users' tokens private on the
+// way. With OAuthClient set, only tokens minted for the portal's own OAuth
+// client are accepted, so a token issued to another application, replayed
+// to the portal, is useless here.
 //
 // Tokens are never logged or stored: the cache key is the token's SHA-256.
 // Only successful reviews are cached.
@@ -309,6 +329,9 @@ func (a *Authenticator) review(ctx context.Context, token string) (Identity, err
 	if scopes, scoped := u.Extra[scopesExtraKey]; scoped && !sameSet(scopes, a.opts.RequiredScopes) {
 		return Identity{}, fmt.Errorf("%w: token scopes are not the required ones", ErrUnauthenticated)
 	}
+	if err := a.checkClient(ctx, token, u.Username); err != nil {
+		return Identity{}, err
+	}
 	id := Identity{User: u.Username, UID: u.UID, Groups: slices.Clone(u.Groups)}
 	if id.Groups == nil {
 		id.Groups = []string{}
@@ -406,4 +429,58 @@ func ParseScopes(s string) []string {
 		}
 	}
 	return scopes
+}
+
+// accessTokenGVK is OpenShift's OAuthAccessToken; the OpenShift API types
+// are not vendored, so the object is read unstructured.
+var accessTokenGVK = schema.GroupVersionKind{Group: "oauth.openshift.io", Version: "v1", Kind: "OAuthAccessToken"}
+
+// tokenPrefix starts every OpenShift OAuth access token since 4.6.
+const tokenPrefix = "sha256~"
+
+// AccessTokenObjectName returns the name of the OAuthAccessToken object of
+// an OpenShift access token: the prefix, then the unpadded base64url
+// SHA-256 of the rest. A token without the prefix (the legacy format, or no
+// OAuth token at all) has no such name.
+func AccessTokenObjectName(token string) (string, bool) {
+	rest, ok := strings.CutPrefix(token, tokenPrefix)
+	if !ok || rest == "" {
+		return "", false
+	}
+	sum := sha256.Sum256([]byte(rest))
+	return tokenPrefix + base64.RawURLEncoding.EncodeToString(sum[:]), true
+}
+
+// checkClient binds the token to the portal's OAuth client: its
+// OAuthAccessToken object must exist and name OAuthClient and user. Error
+// messages hold neither the token nor its object name.
+func (a *Authenticator) checkClient(ctx context.Context, token, user string) error {
+	if a.opts.OAuthClient == "" {
+		return nil
+	}
+	if a.opts.Tokens == nil {
+		return fmt.Errorf("%w: no reader for OAuth access tokens", ErrUnavailable)
+	}
+	name, ok := AccessTokenObjectName(token)
+	if !ok {
+		return fmt.Errorf("%w: not an OpenShift OAuth access token", ErrUnauthenticated)
+	}
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(accessTokenGVK)
+	err := a.opts.Tokens.Get(ctx, client.ObjectKey{Name: name}, obj)
+	switch {
+	case apierrors.IsNotFound(err):
+		return fmt.Errorf("%w: no OAuth access token object for the token", ErrUnauthenticated)
+	case err != nil:
+		return fmt.Errorf("%w: reading the OAuth access token failed: %s", ErrUnavailable, apierrors.ReasonForError(err))
+	}
+	clientName, _, _ := unstructured.NestedString(obj.Object, "clientName")
+	userName, _, _ := unstructured.NestedString(obj.Object, "userName")
+	if clientName != a.opts.OAuthClient {
+		return fmt.Errorf("%w: token issued to another OAuth client", ErrUnauthenticated)
+	}
+	if userName != user {
+		return fmt.Errorf("%w: token object names another user", ErrUnauthenticated)
+	}
+	return nil
 }

@@ -22,6 +22,7 @@ const (
 	DefaultMetricsAddr          = "127.0.0.1:8082"
 	DefaultOptInLabel           = "gaas/enabled"
 	DefaultAdminClusterRole     = "gaas-admin"
+	DefaultOAuthClient          = "dra-gpu-portal"
 	DefaultSARCacheTTL          = 30 * time.Second
 	DefaultIdentityCacheTTL     = 60 * time.Second
 	DefaultNamespaceConcurrency = 8
@@ -39,11 +40,18 @@ const (
 // Config is the portal's configuration, set from the command line.
 type Config struct {
 	// Listen is the address of the user listener, the one the oauth-proxy
-	// sidecar forwards to. It must be a loopback address unless
-	// AllowNonLoopback is set, so that users' tokens stay inside the pod.
+	// forwards to. It must be a loopback address unless AllowNonLoopback is
+	// set and TLSCertFile and TLSKeyFile are given: users' tokens travel to
+	// it, so off the loopback interface they travel only over TLS (and the
+	// deployment's NetworkPolicy admits only the proxy).
 	Listen string
-	// AllowNonLoopback lets Listen be any address.
+	// AllowNonLoopback lets Listen be any address, with TLS.
 	AllowNonLoopback bool
+	// TLSCertFile and TLSKeyFile, when set (both or neither), make the user
+	// listener serve TLS 1.2 or later with this certificate pair, reloaded
+	// when the files change.
+	TLSCertFile string
+	TLSKeyFile  string
 	// ProbeAddr is the address of the health probe listener.
 	ProbeAddr string
 	// MetricsAddr is the address of the metrics listener.
@@ -58,6 +66,10 @@ type Config struct {
 	RequiredScopes []string
 	// AcceptBearer also takes the token from "Authorization: Bearer".
 	AcceptBearer bool
+	// OAuthClient is the only OAuth client whose tokens are accepted (their
+	// OAuthAccessToken object must name it). Empty disables the check, which
+	// is allowed only together with AcceptBearer (tests).
+	OAuthClient string
 	// UserHeader, when set and present on a request, must equal the token's
 	// user; it is never the source of the identity. Empty disables the
 	// comparison.
@@ -93,6 +105,7 @@ func DefaultConfig() Config {
 		UserHeader:           auth.DefaultUserHeader,
 		IdentityCacheTTL:     DefaultIdentityCacheTTL,
 		AdminClusterRole:     DefaultAdminClusterRole,
+		OAuthClient:          DefaultOAuthClient,
 		SARCacheTTL:          DefaultSARCacheTTL,
 		NamespaceConcurrency: DefaultNamespaceConcurrency,
 		RequestTimeout:       DefaultRequestTimeout,
@@ -108,8 +121,16 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("%s address %q: %w", name, a, err))
 		}
 	}
-	if c.Listen != "" && !c.AllowNonLoopback && !IsLoopback(c.Listen) {
-		errs = append(errs, fmt.Errorf("listen address %q is not a loopback IP address: users' tokens must stay inside the pod (set --allow-non-loopback to override)", c.Listen))
+	if (c.TLSCertFile == "") != (c.TLSKeyFile == "") {
+		errs = append(errs, errors.New("the TLS certificate and key files must be given together"))
+	}
+	if c.Listen != "" && !IsLoopback(c.Listen) {
+		if !c.AllowNonLoopback {
+			errs = append(errs, fmt.Errorf("listen address %q is not a loopback IP address: users' tokens must stay inside the pod unless --allow-non-loopback is set, with TLS", c.Listen))
+		}
+		if c.TLSCertFile == "" || c.TLSKeyFile == "" {
+			errs = append(errs, fmt.Errorf("listen address %q is not a loopback IP address: users' tokens travel to it, so the TLS certificate and key files must be set", c.Listen))
+		}
 	}
 	if samePort(c.Listen, c.MetricsAddr) {
 		errs = append(errs, errors.New("the metrics listener must not share the user listener's port"))
@@ -138,6 +159,12 @@ func (c *Config) Validate() error {
 	}
 	if textproto.CanonicalMIMEHeaderKey(c.TokenHeader) == "Authorization" {
 		errs = append(errs, errors.New("the token header must not be Authorization; use --accept-bearer"))
+	}
+	if c.OAuthClient == "" && !c.AcceptBearer {
+		errs = append(errs, errors.New("the OAuth client must be set; an empty --oauth-client is allowed only together with --accept-bearer"))
+	}
+	if strings.ContainsFunc(c.OAuthClient, func(r rune) bool { return r <= ' ' || r > '~' }) {
+		errs = append(errs, fmt.Errorf("OAuth client %q is not a name", c.OAuthClient))
 	}
 	if len(c.RequiredScopes) == 0 {
 		errs = append(errs, errors.New("required token scopes must be set"))

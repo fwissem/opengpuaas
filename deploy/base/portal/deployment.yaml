@@ -1,0 +1,114 @@
+# The portal (docs/architecture.md, sections 3, 4 and 9), behind the
+# oauth-proxy of proxy-deployment.yaml. The proxy forwards each request over
+# TLS to this Deployment's Service dra-gpu-portal-portal, with the user's
+# access token in X-Forwarded-Access-Token and the user name in
+# X-Forwarded-User. The portal never takes the identity from a header: it
+# resolves the token with a TokenReview and refuses a request whose user
+# header disagrees with the token. TLS (the service-serving certificate in
+# the Secret dra-gpu-portal-portal-tls, created by the service CA from the
+# annotation on the Service) and the NetworkPolicy dra-gpu-portal-portal,
+# which admits only the proxy's pods, keep the tokens private on the way.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dra-gpu-portal-portal
+  labels:
+    app.kubernetes.io/component: portal
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dra-gpu-portal
+      app.kubernetes.io/component: portal
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dra-gpu-portal
+        app.kubernetes.io/component: portal
+    spec:
+      serviceAccountName: dra-gpu-portal-portal
+      # The portal calls the API server (TokenReview, SubjectAccessReview,
+      # reads, GPUAssignment writes) with this token.
+      automountServiceAccountToken: true
+      terminationGracePeriodSeconds: 10
+      containers:
+        - name: portal
+          # Placeholder, the same image as the controller. The overlay pins
+          # the real image by digest.
+          image: example.invalid/dra-gpu-portal:latest
+          imagePullPolicy: IfNotPresent
+          command:
+            - /usr/local/bin/portal
+          args:
+            # The user listener, for the proxy only: TLS 1.2 or later with
+            # the service-serving certificate (reloaded when the service CA
+            # renews it), on every interface, which --allow-non-loopback
+            # permits only together with TLS.
+            - --listen=:8443
+            - --allow-non-loopback
+            - --tls-cert-file=/etc/tls/private/tls.crt
+            - --tls-key-file=/etc/tls/private/tls.key
+            # /healthz and /readyz only, plain, for the kubelet.
+            - --health-probe-bind-address=:8081
+            # /metrics only, loopback until a scrape path is designed.
+            - --metrics-bind-address=127.0.0.1:8082
+            - --opt-in-label=gaas/enabled
+            # What the proxy sets with --pass-access-token and
+            # --pass-user-headers. No --accept-bearer: the Authorization
+            # header is never an identity.
+            - --token-header=X-Forwarded-Access-Token
+            - --user-header=X-Forwarded-User
+            # Only tokens minted for the proxy's OAuth client are accepted.
+            - --oauth-client=dra-gpu-portal
+          ports:
+            - name: https
+              containerPort: 8443
+              protocol: TCP
+            - name: health
+              containerPort: 8081
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          # Restricted SCC: no privilege escalation, no capabilities,
+          # read-only root, non-root and RuntimeDefault seccomp. runAsUser is
+          # not set, so OpenShift assigns the uid.
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/tls/private
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tls
+          secret:
+            secretName: dra-gpu-portal-portal-tls
+            defaultMode: 0440
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi

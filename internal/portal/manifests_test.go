@@ -1,0 +1,880 @@
+package portal
+
+import (
+	"bytes"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	"sigs.k8s.io/yaml"
+)
+
+// These tests read the raw files of deploy/base, which are the source of
+// truth: no kustomize library is vendored to render them, so
+// TestBaseKustomizationsHaveNoPatches makes sure kustomize changes nothing in
+// them but labels and the namespace (overlays may patch; the example overlay
+// patches images only).
+
+// baseDir is deploy/base.
+var baseDir = filepath.Join("..", "..", "deploy", "base")
+
+const (
+	portalContainer = "portal"
+	proxyContainer  = "oauth-proxy"
+	servingCertKey  = "service.beta.openshift.io/serving-cert-secret-name"
+	oauthClientName = "dra-gpu-portal"
+	portalSA        = "dra-gpu-portal-portal"
+	proxySA         = "dra-gpu-portal-proxy"
+)
+
+// manifestDocs returns the YAML documents of a file under deploy/base that
+// hold an object (comment-only documents are skipped).
+func manifestDocs(t *testing.T, name string) [][]byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(baseDir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var docs [][]byte
+	for _, doc := range bytes.Split(data, []byte("\n---")) {
+		var obj map[string]any
+		if err := yaml.Unmarshal(doc, &obj); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(obj) > 0 {
+			docs = append(docs, doc)
+		}
+	}
+	return docs
+}
+
+// decodeOne decodes the single object of a manifest file into out.
+func decodeOne(t *testing.T, name string, out any) {
+	t.Helper()
+	docs := manifestDocs(t, name)
+	if len(docs) != 1 {
+		t.Fatalf("%s holds %d objects, want 1", name, len(docs))
+	}
+	if err := yaml.UnmarshalStrict(docs[0], out); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+}
+
+func portalDeployment(t *testing.T) appsv1.Deployment {
+	t.Helper()
+	var dep appsv1.Deployment
+	decodeOne(t, "portal/deployment.yaml", &dep)
+	return dep
+}
+
+func proxyDeployment(t *testing.T) appsv1.Deployment {
+	t.Helper()
+	var dep appsv1.Deployment
+	decodeOne(t, "portal/proxy-deployment.yaml", &dep)
+	return dep
+}
+
+func container(t *testing.T, dep *appsv1.Deployment, name string) corev1.Container {
+	t.Helper()
+	for _, c := range dep.Spec.Template.Spec.Containers {
+		if c.Name == name {
+			return c
+		}
+	}
+	t.Fatalf("Deployment %s has no container %s", dep.Name, name)
+	return corev1.Container{}
+}
+
+// parseArgs normalises command-line flags as Go's flag package reads them:
+// one or two leading dashes, the value after the first "=", a bare flag
+// meaning "true". A flag given twice, or an argument that is not a flag, is
+// an error, so a later copy cannot override an asserted value.
+func parseArgs(t *testing.T, who string, args []string) map[string]string {
+	t.Helper()
+	flags := map[string]string{}
+	for _, a := range args {
+		name, ok := strings.CutPrefix(a, "-")
+		if !ok {
+			t.Errorf("%s: argument %q is not a flag", who, a)
+			continue
+		}
+		name = strings.TrimPrefix(name, "-")
+		name, value, hasValue := strings.Cut(name, "=")
+		if !hasValue {
+			value = "true"
+		}
+		if _, dup := flags[name]; dup {
+			t.Errorf("%s: flag %s is given more than once", who, name)
+		}
+		flags[name] = value
+	}
+	return flags
+}
+
+// boolFlag reports the value of a boolean flag, and whether it is set.
+func boolFlag(t *testing.T, flags map[string]string, name string) (value, set bool) {
+	t.Helper()
+	v, set := flags[name]
+	if !set {
+		return false, false
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		t.Errorf("flag %s=%q is not a boolean", name, v)
+	}
+	return b, true
+}
+
+// onlyContainer checks that dep's pod has exactly one container, name, no
+// init or ephemeral containers and no host namespaces, and runs as sa.
+func onlyContainer(t *testing.T, dep *appsv1.Deployment, name, sa string) corev1.Container {
+	t.Helper()
+	spec := dep.Spec.Template.Spec
+	if len(spec.Containers) != 1 || spec.Containers[0].Name != name || len(spec.InitContainers) != 0 || len(spec.EphemeralContainers) != 0 {
+		t.Fatalf("Deployment %s: want exactly the container %s", dep.Name, name)
+	}
+	if spec.ServiceAccountName != sa {
+		t.Errorf("Deployment %s: serviceAccountName %q, want %s", dep.Name, spec.ServiceAccountName, sa)
+	}
+	if spec.HostNetwork || spec.HostPID || spec.HostIPC {
+		t.Errorf("Deployment %s must not use host namespaces", dep.Name)
+	}
+	for _, v := range spec.Volumes {
+		if v.HostPath != nil {
+			t.Errorf("Deployment %s: volume %s is a hostPath", dep.Name, v.Name)
+		}
+	}
+	return spec.Containers[0]
+}
+
+// mountsOf maps each volume mounted by c to its volume and mount.
+func mountsOf(t *testing.T, dep *appsv1.Deployment, c corev1.Container) map[string]corev1.VolumeMount {
+	t.Helper()
+	volumes := map[string]bool{}
+	for _, v := range dep.Spec.Template.Spec.Volumes {
+		volumes[v.Name] = true
+	}
+	m := map[string]corev1.VolumeMount{}
+	for _, vm := range c.VolumeMounts {
+		if !volumes[vm.Name] {
+			t.Errorf("container %s mounts the unknown volume %s", c.Name, vm.Name)
+		}
+		m[vm.Name] = vm
+	}
+	if len(m) != len(volumes) {
+		t.Errorf("Deployment %s has %d volumes but its container mounts %d", dep.Name, len(volumes), len(m))
+	}
+	return m
+}
+
+func volume(dep *appsv1.Deployment, name string) corev1.Volume {
+	for _, v := range dep.Spec.Template.Spec.Volumes {
+		if v.Name == name {
+			return v
+		}
+	}
+	return corev1.Volume{}
+}
+
+// TestPortalDeployment checks deploy/base/portal/deployment.yaml: the
+// portal serves its user listener over TLS with the service-serving
+// certificate, takes the identity only from the token the proxy forwards,
+// and holds the portal's ServiceAccount.
+func TestPortalDeployment(t *testing.T) {
+	dep := portalDeployment(t)
+	portal := onlyContainer(t, &dep, portalContainer, portalSA)
+	if !slices.Equal(portal.Command, []string{"/usr/local/bin/portal"}) {
+		t.Errorf("portal command %v, want exactly [/usr/local/bin/portal]", portal.Command)
+	}
+	if len(portal.Env) > 0 || len(portal.EnvFrom) > 0 {
+		t.Error("the portal container sets environment variables; its configuration is its args")
+	}
+	if dep.Spec.Template.Spec.AutomountServiceAccountToken != nil && !*dep.Spec.Template.Spec.AutomountServiceAccountToken {
+		t.Error("the portal needs its ServiceAccount token")
+	}
+	pf := parseArgs(t, portalContainer, portal.Args)
+	for k, want := range map[string]string{
+		"listen":                    ":8443",
+		"allow-non-loopback":        "true",
+		"tls-cert-file":             "/etc/tls/private/tls.crt",
+		"tls-key-file":              "/etc/tls/private/tls.key",
+		"health-probe-bind-address": ":8081",
+		"metrics-bind-address":      "127.0.0.1:8082",
+		"token-header":              "X-Forwarded-Access-Token",
+		"user-header":               "X-Forwarded-User",
+		"oauth-client":              oauthClientName,
+	} {
+		if v, set := pf[k]; !set || v != want {
+			t.Errorf("portal --%s=%q (set %v), want %q", k, v, set, want)
+		}
+	}
+	if _, set := pf["accept-bearer"]; set {
+		t.Error("portal args set --accept-bearer")
+	}
+	// The args must make a valid configuration: TLS on the user listener,
+	// metrics on loopback.
+	cfg := DefaultConfig()
+	for k, v := range pf {
+		switch k {
+		case "listen":
+			cfg.Listen = v
+		case "allow-non-loopback":
+			b, _ := boolFlag(t, pf, k)
+			cfg.AllowNonLoopback = b
+		case "tls-cert-file":
+			cfg.TLSCertFile = v
+		case "tls-key-file":
+			cfg.TLSKeyFile = v
+		case "health-probe-bind-address":
+			cfg.ProbeAddr = v
+		case "metrics-bind-address":
+			cfg.MetricsAddr = v
+		case "opt-in-label":
+			cfg.OptInLabel = v
+		case "token-header":
+			cfg.TokenHeader = v
+		case "user-header":
+			cfg.UserHeader = v
+		case "oauth-client":
+			cfg.OAuthClient = v
+		default:
+			t.Errorf("portal flag --%s is not checked here; add it to the test", k)
+		}
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("portal args: %v", err)
+	}
+	if !IsLoopback(cfg.MetricsAddr) {
+		t.Errorf("metrics listener %s must be loopback", cfg.MetricsAddr)
+	}
+	ports := map[string]int32{}
+	for _, p := range portal.Ports {
+		ports[p.Name] = p.ContainerPort
+	}
+	if len(ports) != 2 || ports["https"] != 8443 || ports["health"] != 8081 {
+		t.Errorf("portal ports %v, want https 8443 and health 8081 only", ports)
+	}
+
+	mounts := mountsOf(t, &dep, portal)
+	if m := mounts["tls"]; m.MountPath != "/etc/tls/private" || !m.ReadOnly {
+		t.Errorf("portal mounts tls at %q (read-only %v), want /etc/tls/private read-only", m.MountPath, m.ReadOnly)
+	}
+	if v := volume(&dep, "tls"); v.Secret == nil || v.Secret.SecretName != "dra-gpu-portal-portal-tls" {
+		t.Errorf("portal volume tls %+v, want Secret dra-gpu-portal-portal-tls", v.VolumeSource)
+	}
+	if v := volume(&dep, "tmp"); v.EmptyDir == nil {
+		t.Error("portal volume tmp must be an emptyDir")
+	}
+	for name := range mounts {
+		if name != "tls" && name != "tmp" {
+			t.Errorf("portal mounts the unexpected volume %s", name)
+		}
+	}
+}
+
+// TestProxyDeployment checks deploy/base/portal/proxy-deployment.yaml: the
+// proxy authenticates every path as its own OAuth client, forwards the token
+// over verified TLS to the portal, and runs with a ServiceAccount that holds
+// no role.
+func TestProxyDeployment(t *testing.T) {
+	dep := proxyDeployment(t)
+	proxy := onlyContainer(t, &dep, proxyContainer, proxySA)
+	xf := parseArgs(t, proxyContainer, proxy.Args)
+	if len(proxy.Command) > 0 {
+		t.Errorf("proxy command %v, want the image's entrypoint", proxy.Command)
+	}
+	if len(proxy.Env) > 0 || len(proxy.EnvFrom) > 0 {
+		t.Error("the proxy container sets environment variables; its configuration is its args")
+	}
+	wantValues := map[string]string{
+		"provider":           "openshift",
+		"https-address":      ":8443",
+		"http-address":       "",
+		"upstream":           "https://dra-gpu-portal-portal.dra-gpu-portal.svc:8443",
+		"upstream-ca":        "/etc/proxy/upstream-ca/service-ca.crt",
+		"client-id":          oauthClientName,
+		"client-secret-file": "/etc/proxy/secrets/client_secret",
+		"cookie-secret-file": "/etc/proxy/secrets/session_secret",
+		"tls-cert":           "/etc/tls/private/tls.crt",
+		"tls-key":            "/etc/tls/private/tls.key",
+		"scope":              "user:info user:check-access",
+		"email-domain":       "*",
+		"cookie-name":        "dra-gpu-portal",
+		"cookie-samesite":    "lax",
+	}
+	wantBools := map[string]bool{
+		"pass-access-token":    true,
+		"pass-user-headers":    true,
+		"pass-basic-auth":      false,
+		"skip-provider-button": true,
+	}
+	// Allowlist: every flag the proxy gets is asserted here (cookie-expire
+	// is free to tune).
+	for k := range xf {
+		_, isValue := wantValues[k]
+		_, isBool := wantBools[k]
+		if !isValue && !isBool && k != "cookie-expire" {
+			t.Errorf("oauth-proxy flag --%s is not on the allowlist of this test", k)
+		}
+	}
+	for k, want := range wantValues {
+		if v, set := xf[k]; !set || v != want {
+			t.Errorf("oauth-proxy --%s=%q (set %v), want %q", k, v, set, want)
+		}
+	}
+	for name, want := range wantBools {
+		if v, set := boolFlag(t, xf, name); !set || v != want {
+			t.Errorf("oauth-proxy --%s=%v (set %v), want %v explicitly", name, v, set, want)
+		}
+	}
+	// Defaults that must not be weakened.
+	for _, name := range []string{"cookie-secure", "cookie-httponly"} {
+		if v, set := boolFlag(t, xf, name); set && !v {
+			t.Errorf("oauth-proxy --%s=false weakens the session cookie", name)
+		}
+	}
+	for _, banned := range []string{
+		// Other ways in than the OpenShift login.
+		"htpasswd-file", "display-htpasswd-form", "basic-auth-password",
+		"skip-auth-regex", "skip-auth-preflight", "bypass-auth-for", "bypass-auth-except-for",
+		// Bearer tokens from the client, or login gates that belong to the
+		// portal.
+		"openshift-delegate-urls", "openshift-sar", "openshift-sar-by-host", "pass-user-bearer-token",
+		// The proxy is not the ServiceAccount's OAuth client.
+		"openshift-service-account",
+		// Secrets inline in the args.
+		"cookie-secret", "client-secret",
+		// A cookie shared with other hosts, or TLS without verification.
+		"cookie-domain", "ssl-insecure-skip-verify", "ssl-upstream-insecure-skip-verify",
+	} {
+		if _, set := xf[banned]; set {
+			t.Errorf("oauth-proxy args set --%s", banned)
+		}
+	}
+	if strings.EqualFold(xf["cookie-samesite"], "none") {
+		t.Error("oauth-proxy --cookie-samesite=none")
+	}
+	if len(proxy.Ports) != 1 || proxy.Ports[0].Name != "https" || proxy.Ports[0].ContainerPort != 8443 {
+		t.Errorf("proxy ports %+v, want https 8443 only", proxy.Ports)
+	}
+
+	mounts := mountsOf(t, &dep, proxy)
+	for name, path := range map[string]string{
+		"tls":           "/etc/tls/private",
+		"proxy-secrets": "/etc/proxy/secrets",
+		"upstream-ca":   "/etc/proxy/upstream-ca",
+		"tmp":           "/tmp",
+	} {
+		if m, ok := mounts[name]; !ok || m.MountPath != path || (name != "tmp" && !m.ReadOnly) {
+			t.Errorf("proxy mount %s = %+v, want %s (read-only unless tmp)", name, m, path)
+		}
+	}
+	if len(mounts) != 4 {
+		t.Errorf("proxy mounts %d volumes, want 4", len(mounts))
+	}
+	if v := volume(&dep, "tls"); v.Secret == nil || v.Secret.SecretName != "dra-gpu-portal-proxy-tls" {
+		t.Errorf("proxy volume tls %+v, want Secret dra-gpu-portal-proxy-tls", v.VolumeSource)
+	}
+	if v := volume(&dep, "upstream-ca"); v.ConfigMap == nil || v.ConfigMap.Name != "openshift-service-ca.crt" ||
+		len(v.ConfigMap.Items) != 1 || v.ConfigMap.Items[0].Key != "service-ca.crt" || v.ConfigMap.Items[0].Path != "service-ca.crt" {
+		t.Errorf("proxy volume upstream-ca %+v, want service-ca.crt of ConfigMap openshift-service-ca.crt", v.VolumeSource)
+	}
+	var secretSources []string
+	if v := volume(&dep, "proxy-secrets"); v.Projected != nil {
+		for _, src := range v.Projected.Sources {
+			switch {
+			case src.Secret != nil && len(src.Secret.Items) == 1:
+				secretSources = append(secretSources, src.Secret.Name+"/"+src.Secret.Items[0].Key+"->"+src.Secret.Items[0].Path)
+			default:
+				t.Errorf("volume proxy-secrets has an unexpected source %+v", src)
+			}
+		}
+	}
+	slices.Sort(secretSources)
+	if want := []string{
+		"dra-gpu-portal-portal-oauth-client/client_secret->client_secret",
+		"dra-gpu-portal-portal-session/session_secret->session_secret",
+	}; !slices.Equal(secretSources, want) {
+		t.Errorf("volume proxy-secrets projects %v, want %v", secretSources, want)
+	}
+	if v := volume(&dep, "tmp"); v.EmptyDir == nil {
+		t.Error("proxy volume tmp must be an emptyDir")
+	}
+
+	// The upstream is the portal's Service, on its TLS port.
+	var svc corev1.Service
+	decodeOne(t, "portal/portal-service.yaml", &svc)
+	if want := "https://" + svc.Name + ".dra-gpu-portal.svc:8443"; xf["upstream"] != want || len(svc.Spec.Ports) != 1 || svc.Spec.Ports[0].Port != 8443 {
+		t.Errorf("proxy --upstream=%s, portal Service %s ports %+v; want %s", xf["upstream"], svc.Name, svc.Spec.Ports, want)
+	}
+}
+
+// reachesProxy reports whether a binding subject covers the proxy's
+// ServiceAccount: the account itself, its user name, or a group it belongs
+// to.
+func reachesProxy(s rbacv1.Subject) bool {
+	switch s.Kind {
+	case rbacv1.ServiceAccountKind:
+		return s.Name == proxySA && (s.Namespace == "" || s.Namespace == "dra-gpu-portal")
+	case rbacv1.UserKind:
+		return s.Name == "system:serviceaccount:dra-gpu-portal:"+proxySA
+	case rbacv1.GroupKind:
+		return slices.Contains([]string{"system:serviceaccounts:dra-gpu-portal", "system:serviceaccounts", "system:authenticated"}, s.Name)
+	}
+	return false
+}
+
+// TestProxyHoldsNoRole checks that no role binding under deploy/ names the
+// proxy's ServiceAccount, and that the portal's ClusterRole is bound to the
+// portal's ServiceAccount only.
+func TestProxyHoldsNoRole(t *testing.T) {
+	n := 0
+	err := filepath.WalkDir(filepath.Join(baseDir, ".."), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || (filepath.Ext(path) != ".yaml" && filepath.Ext(path) != ".yml") {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for _, doc := range bytes.Split(data, []byte("\n---")) {
+			var head struct {
+				Kind string `json:"kind"`
+			}
+			if err := yaml.Unmarshal(doc, &head); err != nil || (head.Kind != "RoleBinding" && head.Kind != "ClusterRoleBinding") {
+				continue
+			}
+			n++
+			var b rbacv1.ClusterRoleBinding // a RoleBinding has the same fields
+			if err := yaml.Unmarshal(doc, &b); err != nil {
+				t.Errorf("%s: %v", path, err)
+				continue
+			}
+			for _, s := range b.Subjects {
+				if reachesProxy(s) {
+					t.Errorf("%s %s (%s) binds %s to %s %s, which covers the proxy's ServiceAccount; it must hold no role", head.Kind, b.Name, path, b.RoleRef.Name, s.Kind, s.Name)
+				}
+				if b.RoleRef.Name == portalSA && (s.Kind != rbacv1.ServiceAccountKind || s.Name != portalSA || s.Namespace != "dra-gpu-portal") {
+					t.Errorf("%s %s binds the portal's ClusterRole to %s %s", head.Kind, b.Name, s.Kind, s.Name)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n == 0 {
+		t.Fatal("no role binding found under deploy/")
+	}
+	var sa corev1.ServiceAccount
+	decodeOne(t, "portal/proxy-serviceaccount.yaml", &sa)
+	if sa.Name != proxySA {
+		t.Errorf("proxy ServiceAccount %q, want %s", sa.Name, proxySA)
+	}
+}
+
+// TestPortalSecurityContext checks the restricted-v2 settings, resources
+// and probes of both Deployments.
+func TestPortalSecurityContext(t *testing.T) {
+	for _, dep := range []appsv1.Deployment{portalDeployment(t), proxyDeployment(t)} {
+		if dep.Spec.Replicas == nil || *dep.Spec.Replicas != 1 {
+			t.Errorf("Deployment %s: want one replica", dep.Name)
+		}
+		for _, c := range dep.Spec.Template.Spec.Containers {
+			sc := c.SecurityContext
+			if sc == nil {
+				t.Errorf("container %s has no security context", c.Name)
+				continue
+			}
+			if sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation {
+				t.Errorf("container %s: allowPrivilegeEscalation must be false", c.Name)
+			}
+			if sc.RunAsNonRoot == nil || !*sc.RunAsNonRoot {
+				t.Errorf("container %s: runAsNonRoot must be true", c.Name)
+			}
+			if sc.ReadOnlyRootFilesystem == nil || !*sc.ReadOnlyRootFilesystem {
+				t.Errorf("container %s: readOnlyRootFilesystem must be true", c.Name)
+			}
+			if sc.Privileged != nil && *sc.Privileged {
+				t.Errorf("container %s is privileged", c.Name)
+			}
+			if sc.Capabilities == nil || !slices.Equal(sc.Capabilities.Drop, []corev1.Capability{"ALL"}) || len(sc.Capabilities.Add) > 0 {
+				t.Errorf("container %s must drop ALL capabilities and add none", c.Name)
+			}
+			if sc.SeccompProfile == nil || sc.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
+				t.Errorf("container %s: seccomp profile must be RuntimeDefault", c.Name)
+			}
+			if sc.RunAsUser != nil {
+				t.Errorf("container %s sets runAsUser; OpenShift assigns the uid", c.Name)
+			}
+			if c.Resources.Requests.Cpu().IsZero() || c.Resources.Requests.Memory().IsZero() ||
+				c.Resources.Limits.Cpu().IsZero() || c.Resources.Limits.Memory().IsZero() {
+				t.Errorf("container %s lacks CPU or memory requests or limits", c.Name)
+			}
+			if c.LivenessProbe == nil || c.ReadinessProbe == nil {
+				t.Errorf("container %s lacks a liveness or readiness probe", c.Name)
+			}
+			if !strings.HasPrefix(c.Image, "example.invalid/") {
+				t.Errorf("container %s image %q: deploy/base uses example.invalid placeholders, the overlay sets the image", c.Name, c.Image)
+			}
+		}
+	}
+}
+
+// TestPortalOAuthClient checks the proxy's OAuth client: scope-restricted,
+// granted without a prompt, and without a secret or redirect URIs in the
+// repository.
+func TestPortalOAuthClient(t *testing.T) {
+	docs := manifestDocs(t, "portal/oauthclient.yaml")
+	if len(docs) != 1 {
+		t.Fatalf("oauthclient.yaml holds %d objects, want 1", len(docs))
+	}
+	var obj map[string]any
+	if err := yaml.Unmarshal(docs[0], &obj); err != nil {
+		t.Fatal(err)
+	}
+	var client struct {
+		APIVersion string `json:"apiVersion"`
+		Kind       string `json:"kind"`
+		Metadata   struct {
+			Name      string `json:"name"`
+			Namespace string `json:"namespace"`
+		} `json:"metadata"`
+		GrantMethod              string `json:"grantMethod"`
+		AccessTokenMaxAgeSeconds *int32 `json:"accessTokenMaxAgeSeconds"`
+		ScopeRestrictions        []struct {
+			Literals []string `json:"literals"`
+		} `json:"scopeRestrictions"`
+	}
+	if err := yaml.Unmarshal(docs[0], &client); err != nil {
+		t.Fatal(err)
+	}
+	if client.APIVersion != "oauth.openshift.io/v1" || client.Kind != "OAuthClient" || client.Metadata.Name != oauthClientName || client.Metadata.Namespace != "" {
+		t.Errorf("got %s %s %q (namespace %q), want the cluster-scoped OAuthClient %s", client.APIVersion, client.Kind, client.Metadata.Name, client.Metadata.Namespace, oauthClientName)
+	}
+	if client.GrantMethod != "auto" {
+		t.Errorf("grantMethod %q, want auto", client.GrantMethod)
+	}
+	if client.AccessTokenMaxAgeSeconds == nil || *client.AccessTokenMaxAgeSeconds != 28800 {
+		t.Errorf("accessTokenMaxAgeSeconds %v, want 28800 (8 hours)", client.AccessTokenMaxAgeSeconds)
+	}
+	if len(client.ScopeRestrictions) != 1 || !slices.Equal(client.ScopeRestrictions[0].Literals, []string{"user:info", "user:check-access"}) {
+		t.Errorf("scopeRestrictions %+v, want exactly the literals user:info and user:check-access", client.ScopeRestrictions)
+	}
+	for _, field := range []string{"secret", "additionalSecrets", "redirectURIs", "respondWithChallenges"} {
+		if _, set := obj[field]; set {
+			t.Errorf("the OAuthClient sets %s; the install step sets the secret and the redirect URI, nothing else may", field)
+		}
+	}
+	dep := proxyDeployment(t)
+	proxy := container(t, &dep, proxyContainer)
+	if xf := parseArgs(t, proxyContainer, proxy.Args); xf["client-id"] != client.Metadata.Name {
+		t.Errorf("the proxy's --client-id=%q, want %s", xf["client-id"], client.Metadata.Name)
+	}
+	// The portal accepts only this client's tokens.
+	pdep := portalDeployment(t)
+	portal := container(t, &pdep, portalContainer)
+	if pf := parseArgs(t, portalContainer, portal.Args); pf["oauth-client"] != client.Metadata.Name {
+		t.Errorf("the portal's --oauth-client=%q, want %s", pf["oauth-client"], client.Metadata.Name)
+	}
+}
+
+// checkService checks a Service: one port to the pod's https port, the
+// serving-cert annotation, ClusterIP, and a selector matching the pods.
+func checkService(t *testing.T, file string, port int32, secret string, dep appsv1.Deployment) corev1.Service {
+	t.Helper()
+	var svc corev1.Service
+	decodeOne(t, file, &svc)
+	if svc.Annotations[servingCertKey] != secret {
+		t.Errorf("Service %s annotation %s = %q, want %s", svc.Name, servingCertKey, svc.Annotations[servingCertKey], secret)
+	}
+	if len(svc.Spec.Ports) != 1 || svc.Spec.Ports[0].Port != port || svc.Spec.Ports[0].TargetPort.String() != "https" {
+		t.Errorf("Service %s ports %+v, want only %d to the https port", svc.Name, svc.Spec.Ports, port)
+	}
+	if svc.Spec.Type != "" && svc.Spec.Type != corev1.ServiceTypeClusterIP {
+		t.Errorf("Service %s type %s, want ClusterIP", svc.Name, svc.Spec.Type)
+	}
+	if len(svc.Spec.Selector) == 0 {
+		t.Errorf("Service %s selects nothing", svc.Name)
+	}
+	for k, v := range svc.Spec.Selector {
+		if dep.Spec.Template.Labels[k] != v {
+			t.Errorf("Service %s selects %s=%s, which the pods of %s lack", svc.Name, k, v, dep.Name)
+		}
+	}
+	return svc
+}
+
+// TestPortalServicesAndRoute checks that the Route targets the proxy's
+// Service, re-encrypts, redirects plain HTTP and sets HSTS, and that the
+// portal's Service carries its own serving certificate.
+func TestPortalServicesAndRoute(t *testing.T) {
+	proxySvc := checkService(t, "portal/service.yaml", 443, "dra-gpu-portal-proxy-tls", proxyDeployment(t))
+	checkService(t, "portal/portal-service.yaml", 8443, "dra-gpu-portal-portal-tls", portalDeployment(t))
+
+	var route struct {
+		Kind     string `json:"kind"`
+		Metadata struct {
+			Name        string            `json:"name"`
+			Annotations map[string]string `json:"annotations"`
+		} `json:"metadata"`
+		Spec struct {
+			Host string `json:"host"`
+			To   struct {
+				Kind string `json:"kind"`
+				Name string `json:"name"`
+			} `json:"to"`
+			Port struct {
+				TargetPort string `json:"targetPort"`
+			} `json:"port"`
+			TLS *struct {
+				Termination                   string `json:"termination"`
+				InsecureEdgeTerminationPolicy string `json:"insecureEdgeTerminationPolicy"`
+			} `json:"tls"`
+		} `json:"spec"`
+	}
+	docs := manifestDocs(t, "portal/route.yaml")
+	if len(docs) != 1 {
+		t.Fatalf("route.yaml holds %d objects, want 1", len(docs))
+	}
+	if err := yaml.Unmarshal(docs[0], &route); err != nil {
+		t.Fatal(err)
+	}
+	if route.Kind != "Route" || route.Spec.To.Kind != "Service" || route.Spec.To.Name != proxySvc.Name || route.Spec.Port.TargetPort != "https" {
+		t.Errorf("Route %+v, want a Route to Service %s port https", route, proxySvc.Name)
+	}
+	if route.Spec.TLS == nil || route.Spec.TLS.Termination != "reencrypt" || route.Spec.TLS.InsecureEdgeTerminationPolicy != "Redirect" {
+		t.Errorf("Route TLS %+v, want reencrypt with insecureEdgeTerminationPolicy Redirect", route.Spec.TLS)
+	}
+	if h := route.Metadata.Annotations["haproxy.router.openshift.io/hsts_header"]; h != "max-age=31536000;includeSubDomains" {
+		t.Errorf("Route HSTS annotation %q, want max-age=31536000;includeSubDomains", h)
+	}
+	if route.Spec.Host != "" {
+		t.Errorf("Route host %q: deploy/base sets no host", route.Spec.Host)
+	}
+
+	for _, file := range []string{"portal/serviceaccount.yaml", "portal/proxy-serviceaccount.yaml"} {
+		var sa corev1.ServiceAccount
+		decodeOne(t, file, &sa)
+		for k := range sa.Annotations {
+			if strings.HasPrefix(k, "serviceaccounts.openshift.io/oauth-redirect") {
+				t.Errorf("ServiceAccount %s annotation %s: no ServiceAccount is an OAuth client", sa.Name, k)
+			}
+		}
+	}
+}
+
+// TestNetworkPolicies checks that the namespace denies ingress by default,
+// that the proxy accepts it only from the router and the portal only from
+// the proxy, each on port 8443.
+func TestNetworkPolicies(t *testing.T) {
+	var deny networkingv1.NetworkPolicy
+	decodeOne(t, "network/default-deny.yaml", &deny)
+	if deny.Name != "dra-gpu-portal-default-deny" || len(deny.Spec.PodSelector.MatchLabels) > 0 || len(deny.Spec.PodSelector.MatchExpressions) > 0 ||
+		len(deny.Spec.Ingress) > 0 || !slices.Equal(deny.Spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}) {
+		t.Errorf("want a default-deny ingress policy selecting every pod, got %+v", deny)
+	}
+
+	policies := map[string]networkingv1.NetworkPolicy{}
+	for _, doc := range manifestDocs(t, "portal/networkpolicy.yaml") {
+		var np networkingv1.NetworkPolicy
+		if err := yaml.UnmarshalStrict(doc, &np); err != nil {
+			t.Fatal(err)
+		}
+		policies[np.Name] = np
+	}
+	if len(policies) != 2 {
+		t.Fatalf("portal/networkpolicy.yaml holds %d policies, want 2", len(policies))
+	}
+	proxy, portal := proxyDeployment(t), portalDeployment(t)
+	// rule returns the single ingress rule of the policy selecting dep's pods.
+	rule := func(name string, dep appsv1.Deployment) networkingv1.NetworkPolicyIngressRule {
+		np, ok := policies[name]
+		if !ok {
+			t.Fatalf("no NetworkPolicy %s", name)
+		}
+		if len(np.Spec.PodSelector.MatchLabels) == 0 || len(np.Spec.PodSelector.MatchExpressions) > 0 {
+			t.Errorf("%s must select pods by labels", name)
+		}
+		for k, v := range np.Spec.PodSelector.MatchLabels {
+			if dep.Spec.Template.Labels[k] != v {
+				t.Errorf("%s selects %s=%s, which the pods of %s lack", name, k, v, dep.Name)
+			}
+		}
+		if len(np.Spec.Ingress) != 1 {
+			t.Fatalf("%s has %d ingress rules, want 1", name, len(np.Spec.Ingress))
+		}
+		r := np.Spec.Ingress[0]
+		if len(r.Ports) != 1 || r.Ports[0].Port == nil || r.Ports[0].Port.IntValue() != 8443 ||
+			r.Ports[0].EndPort != nil || r.Ports[0].Protocol == nil || *r.Ports[0].Protocol != corev1.ProtocolTCP {
+			t.Errorf("%s ports %+v, want only TCP 8443, no port range", name, r.Ports)
+		}
+		if len(r.From) != 1 || r.From[0].IPBlock != nil {
+			t.Fatalf("%s peers %+v, want exactly one selector peer", name, r.From)
+		}
+		return r
+	}
+
+	r := rule("dra-gpu-portal-proxy", proxy)
+	if p := r.From[0]; p.PodSelector != nil || p.NamespaceSelector == nil || len(p.NamespaceSelector.MatchExpressions) > 0 ||
+		len(p.NamespaceSelector.MatchLabels) != 1 {
+		t.Errorf("proxy peers %+v, want only the router namespaces", r.From)
+	} else if v, ok := p.NamespaceSelector.MatchLabels["policy-group.network.openshift.io/ingress"]; !ok || v != "" {
+		t.Errorf("proxy peers %+v, want only the router namespaces", r.From)
+	}
+
+	r = rule("dra-gpu-portal-portal", portal)
+	p := r.From[0]
+	if p.NamespaceSelector != nil || p.PodSelector == nil || len(p.PodSelector.MatchLabels) == 0 || len(p.PodSelector.MatchExpressions) > 0 {
+		t.Fatalf("portal peers %+v, want only the proxy's pods in this namespace", r.From)
+	}
+	for k, v := range p.PodSelector.MatchLabels {
+		if proxy.Spec.Template.Labels[k] != v {
+			t.Errorf("portal peer selects %s=%s, which the proxy's pods lack", k, v)
+		}
+	}
+	matchesPortal := true
+	for k, v := range p.PodSelector.MatchLabels {
+		matchesPortal = matchesPortal && portal.Spec.Template.Labels[k] == v
+	}
+	if matchesPortal {
+		t.Error("the portal peer selector also matches the portal's own pods")
+	}
+}
+
+// TestBaseKustomizationsHaveNoPatches keeps the raw files of deploy/base the
+// source of truth for the tests above: no kustomization under deploy/base
+// patches, replaces, generates or rewrites images.
+func TestBaseKustomizationsHaveNoPatches(t *testing.T) {
+	n := 0
+	err := filepath.WalkDir(baseDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || d.Name() != "kustomization.yaml" {
+			return err
+		}
+		n++
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var k map[string]any
+		if err := yaml.Unmarshal(data, &k); err != nil {
+			return err
+		}
+		for _, field := range []string{
+			"patches", "patchesStrategicMerge", "patchesJson6902", "replacements", "images", "replicas",
+			"transformers", "generators", "configMapGenerator", "secretGenerator", "components",
+			"commonLabels", "commonAnnotations", "namePrefix", "nameSuffix", "helmCharts", "openapi", "configurations",
+		} {
+			if _, set := k[field]; set {
+				t.Errorf("%s sets %s; deploy/base kustomizations may set only resources, labels and the namespace", path, field)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n < 3 {
+		t.Fatalf("found %d kustomizations under %s", n, baseDir)
+	}
+	var base struct {
+		Resources []string `json:"resources"`
+	}
+	data, err := os.ReadFile(filepath.Join(baseDir, "kustomization.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := yaml.Unmarshal(data, &base); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"network", "portal"} {
+		if !slices.Contains(base.Resources, want) {
+			t.Errorf("deploy/base/kustomization.yaml does not list %s", want)
+		}
+	}
+}
+
+// TestPortalRole checks the portal's ClusterRole: exactly the rights of
+// docs/architecture.md, section 4, never pods, secrets, configmaps, claims
+// or a wildcard.
+func TestPortalRole(t *testing.T) {
+	var role rbacv1.ClusterRole
+	decodeOne(t, "portal/clusterrole.yaml", &role)
+	if role.Name != portalSA || role.AggregationRule != nil {
+		t.Fatalf("ClusterRole %s (aggregation %v), want %s without aggregation", role.Name, role.AggregationRule, portalSA)
+	}
+	for k := range role.Labels {
+		if strings.HasPrefix(k, "rbac.authorization.k8s.io/aggregate-to-") {
+			t.Errorf("the portal role is aggregated (%s)", k)
+		}
+	}
+	read := []string{"get", "list", "watch"}
+	want := map[string][]string{
+		"resource.k8s.io/resourceslices":            read,
+		"resource.k8s.io/deviceclasses":             read,
+		"/namespaces":                               read,
+		"/resourcequotas":                           read,
+		"authentication.k8s.io/tokenreviews":        {"create"},
+		"authorization.k8s.io/subjectaccessreviews": {"create"},
+		"gaas.dra-gpu-portal.io/gpuassignments":     {"get", "list", "watch", "create", "update", "patch", "delete"},
+		"oauth.openshift.io/oauthaccesstokens":      {"get"},
+	}
+	banned := []string{"pods", "secrets", "configmaps", "resourceclaims", "resourceclaimtemplates"}
+	got := map[string][]string{}
+	for _, rule := range role.Rules {
+		if len(rule.NonResourceURLs) > 0 || len(rule.ResourceNames) > 0 {
+			t.Errorf("rule %+v: no non-resource URLs or resource names expected", rule)
+		}
+		for _, v := range rule.Verbs {
+			if strings.Contains(v, "*") {
+				t.Errorf("rule %+v has a wildcard verb", rule)
+			}
+		}
+		for _, g := range rule.APIGroups {
+			if strings.Contains(g, "*") {
+				t.Errorf("rule %+v has a wildcard API group", rule)
+			}
+			for _, r := range rule.Resources {
+				base, _, _ := strings.Cut(r, "/")
+				if strings.Contains(r, "*") || slices.Contains(banned, base) {
+					t.Errorf("rule %+v grants %q", rule, r)
+				}
+				key := g + "/" + r
+				got[key] = append(got[key], rule.Verbs...)
+			}
+		}
+	}
+	for key, verbs := range got {
+		w, ok := want[key]
+		if !ok {
+			t.Errorf("the portal role grants %v on %s, which it must not have", verbs, key)
+			continue
+		}
+		s := slices.Compact(slices.Sorted(slices.Values(verbs)))
+		if !slices.Equal(s, slices.Sorted(slices.Values(w))) {
+			t.Errorf("the portal role grants %v on %s, want %v", verbs, key, w)
+		}
+	}
+	for key := range want {
+		if _, ok := got[key]; !ok {
+			t.Errorf("the portal role lacks %s", key)
+		}
+	}
+
+	var binding rbacv1.ClusterRoleBinding
+	decodeOne(t, "portal/clusterrolebinding.yaml", &binding)
+	if binding.RoleRef.Kind != "ClusterRole" || binding.RoleRef.Name != role.Name ||
+		len(binding.Subjects) != 1 || binding.Subjects[0].Kind != rbacv1.ServiceAccountKind ||
+		binding.Subjects[0].Name != portalSA || binding.Subjects[0].Namespace != "dra-gpu-portal" {
+		t.Errorf("ClusterRoleBinding %+v, want %s bound to the ServiceAccount dra-gpu-portal/%s only", binding, role.Name, portalSA)
+	}
+}
