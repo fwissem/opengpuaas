@@ -1,0 +1,188 @@
+package portal
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"sync"
+	"time"
+
+	authenticationv1 "k8s.io/api/authentication/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/dra-gpu-portal/internal/auth"
+)
+
+// fakeReader lists namespaces, honouring the label selector.
+type fakeReader struct {
+	mu         sync.Mutex
+	namespaces []corev1.Namespace
+	err        error
+	lists      int
+}
+
+func (f *fakeReader) Get(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error {
+	return errors.New("not implemented")
+}
+
+func (f *fakeReader) List(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lists++
+	if f.err != nil {
+		return f.err
+	}
+	nl, ok := list.(*corev1.NamespaceList)
+	if !ok {
+		return errors.New("unexpected list type")
+	}
+	o := (&client.ListOptions{}).ApplyOptions(opts)
+	nl.Items = nil
+	for _, ns := range f.namespaces {
+		if o.LabelSelector == nil || o.LabelSelector.Matches(labelSet(ns.Labels)) {
+			nl.Items = append(nl.Items, ns)
+		}
+	}
+	return nil
+}
+
+type labelSet map[string]string
+
+func (l labelSet) Has(k string) bool   { _, ok := l[k]; return ok }
+func (l labelSet) Get(k string) string { return l[k] }
+func (l labelSet) Lookup(k string) (string, bool) {
+	v, ok := l[k]
+	return v, ok
+}
+
+func namespace(name string, labels map[string]string) corev1.Namespace {
+	return corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}
+}
+
+// rule is one permission granted by fakeSAR to subject: a user name, or
+// "group:" and a group name.
+type rule struct {
+	subject, verb, group, resource, subresource, namespace string
+}
+
+// fakeSAR grants the listed rules and denies the rest, matching the
+// review's user and each of its groups; failNamespaces answer with an
+// error.
+type fakeSAR struct {
+	mu             sync.Mutex
+	rules          []rule
+	failNamespaces []string
+	calls          int
+}
+
+func (f *fakeSAR) Create(_ context.Context, sar *authorizationv1.SubjectAccessReview, _ metav1.CreateOptions) (*authorizationv1.SubjectAccessReview, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	ra := sar.Spec.ResourceAttributes
+	if slices.Contains(f.failNamespaces, ra.Namespace) {
+		return nil, errors.New("api unavailable")
+	}
+	subjects := []string{sar.Spec.User}
+	for _, g := range sar.Spec.Groups {
+		subjects = append(subjects, "group:"+g)
+	}
+	out := sar.DeepCopy()
+	for _, s := range subjects {
+		if slices.Contains(f.rules, rule{s, ra.Verb, ra.Group, ra.Resource, ra.Subresource, ra.Namespace}) {
+			out.Status.Allowed = true
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeSAR) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func newFakeClock() *fakeClock { return &fakeClock{t: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)} }
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+var (
+	optedIn = map[string]string{DefaultOptInLabel: "true"}
+	alice   = auth.Identity{User: "alice", Groups: []string{"team-b-devs", "system:authenticated"}}
+)
+
+// fixture is a cluster with three opted-in namespaces (team-a, team-b,
+// team-c) and one that is not (other); alice may create pods in team-b
+// through her group team-b-devs and
+// list pods in team-c herself; the group portal-admins holds the admin
+// marker.
+func fixture() (*fakeReader, *fakeSAR) {
+	reader := &fakeReader{namespaces: []corev1.Namespace{
+		namespace("team-c", optedIn),
+		namespace("team-b", optedIn),
+		namespace("team-a", optedIn),
+		namespace("other", map[string]string{DefaultOptInLabel: "false"}),
+		namespace("plain", nil),
+	}}
+	sar := &fakeSAR{rules: []rule{
+		{"group:team-b-devs", "create", "", "pods", "", "team-b"},
+		{"alice", "list", "", "pods", "", "team-c"},
+		{"alice", "create", "", "pods", "", "other"},
+		{"group:portal-admins", auth.AdminVerb, auth.APIGroup, "gpuassignments", "admin", ""},
+	}}
+	return reader, sar
+}
+
+// Tokens known to fakeTokens.
+const (
+	tokenAlice   = "sha256~alice-0123456789"
+	tokenRoot    = "sha256~root-0123456789"
+	tokenMallory = "sha256~mallory-0123456789"
+)
+
+// fakeTokens resolves the test tokens; err makes every review fail and
+// revoked tokens are no longer authenticated.
+type fakeTokens struct {
+	mu      sync.Mutex
+	err     error
+	revoked map[string]bool
+	calls   int
+}
+
+func (f *fakeTokens) Create(_ context.Context, tr *authenticationv1.TokenReview, _ metav1.CreateOptions) (*authenticationv1.TokenReview, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	if f.err != nil {
+		return nil, f.err
+	}
+	users := map[string]authenticationv1.UserInfo{
+		tokenAlice:   {Username: alice.User, Groups: alice.Groups},
+		tokenRoot:    {Username: "root", Groups: []string{"portal-admins", "system:authenticated"}},
+		tokenMallory: {Username: "mallory", Groups: []string{"system:authenticated"}},
+	}
+	out := tr.DeepCopy()
+	if u, ok := users[tr.Spec.Token]; ok && !f.revoked[tr.Spec.Token] {
+		out.Status.Authenticated = true
+		out.Status.User = u
+	}
+	return out, nil
+}

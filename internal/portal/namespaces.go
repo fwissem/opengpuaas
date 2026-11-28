@@ -1,0 +1,181 @@
+package portal
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"time"
+
+	"golang.org/x/sync/singleflight"
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/dra-gpu-portal/internal/auth"
+)
+
+// ErrIncomplete is returned, wrapped, when a namespace listing could not
+// check every namespace: an access review failed or the time ran out.
+var ErrIncomplete = errors.New("namespace listing incomplete")
+
+// Namespace is an opted-in namespace the user has access to.
+type Namespace struct {
+	Name string `json:"name"`
+	// Writable tells whether the user may create pods there, and so request
+	// a GPU for it.
+	Writable bool `json:"writable"`
+}
+
+// Namespaces finds the namespaces of a user: the opted-in namespaces in
+// which the user may create pods (writable) or, failing that, list pods
+// (read only). Opted-in namespaces the user has no access to are left out,
+// so their names are not disclosed.
+//
+// Every state-changing route must use UserNamespacesFresh, which reads no
+// cache, so that a right revoked a moment ago no longer counts.
+type Namespaces struct {
+	reader      client.Reader
+	checker     *auth.Checker
+	label       string
+	concurrency int
+	timeout     time.Duration
+	cache       *auth.Cache[[]Namespace]
+	flight      singleflight.Group
+}
+
+// NewNamespaces returns a namespace finder that lists namespaces through
+// reader, keeps those labelled label=OptInValue, runs at most concurrency
+// access reviews at once, bounds one listing by timeout, and caches each
+// user's answer for ttl (clock now, time.Now when nil).
+func NewNamespaces(reader client.Reader, checker *auth.Checker, label string, concurrency int, ttl, timeout time.Duration, now func() time.Time) *Namespaces {
+	if concurrency < 1 {
+		concurrency = 1
+	}
+	if timeout <= 0 {
+		timeout = DefaultRequestTimeout
+	}
+	return &Namespaces{
+		reader:      reader,
+		checker:     checker,
+		label:       label,
+		concurrency: concurrency,
+		timeout:     timeout,
+		cache:       auth.NewCache[[]Namespace](ttl, auth.DefaultCacheSize, now),
+	}
+}
+
+// UserNamespaces returns the user's namespaces sorted by name, from the
+// cache when it has them. When an access review fails or ctx ends, it
+// returns an error wrapping ErrIncomplete and caches nothing.
+func (n *Namespaces) UserNamespaces(ctx context.Context, id auth.Identity) ([]Namespace, error) {
+	return n.get(ctx, id, false)
+}
+
+// UserNamespacesFresh is UserNamespaces without reading any cache, its own
+// or the checker's; the answer is still stored.
+func (n *Namespaces) UserNamespacesFresh(ctx context.Context, id auth.Identity) ([]Namespace, error) {
+	return n.get(ctx, id, true)
+}
+
+func (n *Namespaces) get(ctx context.Context, id auth.Identity, fresh bool) ([]Namespace, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrIncomplete, err)
+	}
+	key := id.Key()
+	flightKey := "cached\x00" + key
+	if fresh {
+		flightKey = "fresh\x00" + key
+	} else if list, ok := n.cache.Get(key); ok {
+		return slices.Clone(list), nil
+	}
+	// The shared listing runs detached from the first caller's
+	// cancellation, under its own timeout; each caller waits on its own ctx.
+	ch := n.flight.DoChan(flightKey, func() (any, error) {
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), n.timeout)
+		defer cancel()
+		return n.find(fctx, id, key, fresh)
+	})
+	select {
+	case r := <-ch:
+		if r.Err != nil {
+			return nil, r.Err
+		}
+		return slices.Clone(r.Val.([]Namespace)), nil
+	case <-ctx.Done():
+		return nil, fmt.Errorf("%w: %w", ErrIncomplete, ctx.Err())
+	}
+}
+
+func (n *Namespaces) find(ctx context.Context, id auth.Identity, key string, fresh bool) ([]Namespace, error) {
+	var list corev1.NamespaceList
+	if err := n.reader.List(ctx, &list, client.MatchingLabels{n.label: OptInValue}); err != nil {
+		return nil, fmt.Errorf("list namespaces: %w", err)
+	}
+	names := make([]string, 0, len(list.Items))
+	for i := range list.Items {
+		// The selector already filters; checking again guards against a
+		// reader that ignores it.
+		if list.Items[i].Labels[n.label] == OptInValue {
+			names = append(names, list.Items[i].Name)
+		}
+	}
+	slices.Sort(names)
+
+	can := n.checker.Can
+	if fresh {
+		can = n.checker.CanFresh
+	}
+	type answer struct {
+		visible, writable bool
+		err               error
+	}
+	answers := make([]answer, len(names))
+	sem := make(chan struct{}, n.concurrency)
+	var wg sync.WaitGroup
+	var stopped error
+launch:
+	for i, ns := range names {
+		if err := ctx.Err(); err != nil {
+			stopped = err
+			break
+		}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			stopped = ctx.Err()
+			break launch
+		}
+		wg.Add(1)
+		go func() {
+			defer func() { <-sem; wg.Done() }()
+			write, err := can(ctx, id, "create", "", "pods", ns, "")
+			if err != nil {
+				answers[i].err = err
+				return
+			}
+			if write {
+				answers[i] = answer{visible: true, writable: true}
+				return
+			}
+			read, err := can(ctx, id, "list", "", "pods", ns, "")
+			answers[i] = answer{visible: read, err: err}
+		}()
+	}
+	wg.Wait()
+	if stopped != nil {
+		return nil, fmt.Errorf("%w: %w", ErrIncomplete, stopped)
+	}
+
+	result := []Namespace{}
+	for i, a := range answers {
+		if a.err != nil {
+			return nil, fmt.Errorf("%w: namespace %s: %w", ErrIncomplete, names[i], a.err)
+		}
+		if a.visible {
+			result = append(result, Namespace{Name: names[i], Writable: a.writable})
+		}
+	}
+	n.cache.Set(key, result)
+	return result, nil
+}
