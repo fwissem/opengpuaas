@@ -44,6 +44,7 @@ var policyNames = []string{
 	"gpuassignment-policy",
 	"controller-restrictions-pods",
 	"controller-restrictions-claims",
+	"portal-quota-protection",
 }
 
 // userClient acts as alice through impersonation.

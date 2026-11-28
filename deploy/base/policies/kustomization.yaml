@@ -25,3 +25,4 @@ resources:
   - gpuassignment-policy.yaml
   - controller-restrictions-pods.yaml
   - controller-restrictions-claims.yaml
+  - portal-quota-protection.yaml

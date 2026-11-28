@@ -242,6 +242,9 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 		// it on (setPositionPreference).
 		PositionAttribute:  testPositionAttribute,
 		PositionPreference: ptr.To(false),
+		// Long, so the correction of a MoveFailed verdict does not race
+		// the clock of a slow runner (TestReservationMoveFailed).
+		MoveCorrectionWindow: time.Minute,
 	})
 	if err != nil {
 		return nil, err
@@ -457,6 +460,7 @@ var policyNames = []string{
 	"gpuassignment-policy",
 	"controller-restrictions-pods",
 	"controller-restrictions-claims",
+	"portal-quota-protection",
 }
 
 // policyParamsKey is the ConfigMap of policyParamsName, where the suite's
@@ -663,6 +667,10 @@ func waitForEnforcement(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	portal, err := impersonatingClient(portalIdentity)
+	if err != nil {
+		return err
+	}
 	// A pod with the allocation pod's name shape, to evict.
 	allocNamed := plainPod(on.Name, AllocationPodName("probe"))
 	if err := adminClient.Create(ctx, allocNamed); err != nil {
@@ -699,6 +707,10 @@ func waitForEnforcement(ctx context.Context) error {
 		{"gpuassignment-policy", create(adminClient, plainAssignment(off.Name, "probe", time.Hour)), "is not enabled for GPU assignments"},
 		{"controller-restrictions-pods", create(controller, plainPod(off.Name, "probe")), "may create pods only"},
 		{"controller-restrictions-claims", create(controller, plainClaim(on.Name, "probe")), "only claims labelled"},
+		{"portal-quota-protection", create(portal, &corev1.ResourceQuota{
+			ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: on.Name},
+			Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}},
+		}), "the GPU portal may write only the quotas it manages"},
 	}
 	if len(probes) != len(policyNames) {
 		return fmt.Errorf("%d probes for %d policies", len(probes), len(policyNames))

@@ -190,3 +190,24 @@ func TestGrantsMarker(t *testing.T) {
 		t.Fatal("a full wildcard rule matches the marker")
 	}
 }
+
+// TestNoShippedRoleWritesDeviceClasses checks that no Role or ClusterRole
+// under deploy/ may write DeviceClasses: a pool is created by a cluster
+// administrator, together with the allowlists of the write-protection
+// policies, never by the portal or the controller.
+func TestNoShippedRoleWritesDeviceClasses(t *testing.T) {
+	for _, r := range loadRoles(t) {
+		for _, rule := range r.rules {
+			groups := slices.ContainsFunc(rule.APIGroups, func(g string) bool { return g == "resource.k8s.io" || g == "*" })
+			resources := slices.ContainsFunc(rule.Resources, func(res string) bool { return res == "deviceclasses" || res == "*" })
+			if !groups || !resources {
+				continue
+			}
+			for _, v := range rule.Verbs {
+				if !slices.Contains([]string{"get", "list", "watch"}, v) {
+					t.Errorf("%s %s (%s) grants %s on deviceclasses", r.kind, r.name, r.file, v)
+				}
+			}
+		}
+	}
+}

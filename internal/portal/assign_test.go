@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,6 +50,21 @@ type fakeKube struct {
 	// lock held: it stands for a change made between the handler's read and
 	// its write.
 	afterGet func(stored *v1alpha1.GPUAssignment)
+
+	// For the Admin view (admin_test.go). clusterWide allows listing the
+	// assignments of every namespace, which only the Admin view does.
+	clusterWide   bool
+	events        []corev1.Event
+	eventsErr     error
+	recorded      []*corev1.Event
+	quotaPatches  []string
+	quotasDeleted []client.DeleteOptions
+	listOpts      []*client.ListOptions
+	// The quota fence probe (admin_fence.go): fenceAdmits makes the dry run
+	// pass, fenceErr makes it fail; fenceProbes counts them.
+	fenceAdmits bool
+	fenceErr    error
+	fenceProbes int
 }
 
 // newUID returns a UID of the form the API server gives.
@@ -96,7 +112,7 @@ func newFakeKube() *fakeKube {
 	}
 	k.params = &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "dra-gpu-portal", Name: "dra-gpu-portal-policy-params"},
-		Data:       map[string]string{"sizes.pool-a": "20Gi,80Gi", "maxDuration": "168h"},
+		Data:       map[string]string{"sizes.pool-a": "20Gi,80Gi", "maxDuration": "168h", "pools": "pool-a,pool-b"},
 	}
 	return k
 }
@@ -141,33 +157,73 @@ func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 			k.afterGet = nil
 			hook(a)
 		}
+	case *corev1.ResourceQuota:
+		i := k.quotaIndex(key.Namespace, key.Name)
+		if i < 0 {
+			return apierrors.NewNotFound(schema.GroupResource{Resource: "resourcequotas"}, key.Name)
+		}
+		*o = *k.quotas[i].DeepCopy()
 	default:
 		return fmt.Errorf("unexpected get of %T", obj)
 	}
 	return nil
 }
 
+// quotaIndex returns the index of the quota ns/name, or -1.
+func (k *fakeKube) quotaIndex(ns, name string) int {
+	for i := range k.quotas {
+		if k.quotas[i].Namespace == ns && k.quotas[i].Name == name {
+			return i
+		}
+	}
+	return -1
+}
+
 func (k *fakeKube) List(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	o := (&client.ListOptions{}).ApplyOptions(opts)
+	k.listOpts = append(k.listOpts, o)
 	switch l := list.(type) {
 	case *corev1.ResourceQuotaList:
 		l.Items = nil
 		for _, q := range k.quotas {
-			if q.Namespace == o.Namespace {
+			if o.Namespace == "" || q.Namespace == o.Namespace {
 				l.Items = append(l.Items, *q.DeepCopy())
 			}
 		}
 	case *v1alpha1.GPUAssignmentList:
-		if o.Namespace == "" {
+		if o.Namespace == "" && !k.clusterWide {
 			return errors.New("the portal lists assignments per namespace only")
 		}
 		l.Items = nil
 		for _, a := range k.assignments {
-			if a.Namespace == o.Namespace {
+			if o.Namespace == "" || a.Namespace == o.Namespace {
 				l.Items = append(l.Items, *a.DeepCopy())
 			}
+		}
+	case *corev1.NamespaceList:
+		l.Items = nil
+		for _, n := range k.namespaces {
+			l.Items = append(l.Items, *n.DeepCopy())
+		}
+	case *corev1.EventList:
+		if k.eventsErr != nil {
+			return k.eventsErr
+		}
+		// Pages of o.Limit events; Continue is the index of the next.
+		start := 0
+		if o.Continue != "" {
+			start, _ = strconv.Atoi(o.Continue)
+		}
+		end := len(k.events)
+		if o.Limit > 0 && int64(end-start) > o.Limit {
+			end = start + int(o.Limit)
+			l.Continue = strconv.Itoa(end)
+		}
+		l.Items = nil
+		for _, e := range k.events[start:end] {
+			l.Items = append(l.Items, *e.DeepCopy())
 		}
 	default:
 		return fmt.Errorf("unexpected list of %T", list)
@@ -175,11 +231,37 @@ func (k *fakeKube) List(_ context.Context, list client.ObjectList, opts ...clien
 	return nil
 }
 
-func (k *fakeKube) Create(_ context.Context, obj client.Object, _ ...client.CreateOption) error {
+func (k *fakeKube) Create(_ context.Context, obj client.Object, opts ...client.CreateOption) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if ev, ok := obj.(*corev1.Event); ok {
+		k.recorded = append(k.recorded, ev.DeepCopy())
+		return nil
+	}
+	// The quota fence probe: a dry run, denied as portal-quota-protection
+	// denies it, unless the test makes the policy admit it or fail.
+	if co := (&client.CreateOptions{}).ApplyOptions(opts); len(co.DryRun) > 0 {
+		k.fenceProbes++
+		switch {
+		case k.fenceAdmits:
+			return nil
+		case k.fenceErr != nil:
+			return k.fenceErr
+		}
+		return apierrors.NewForbidden(schema.GroupResource{Resource: "resourcequotas"}, obj.GetName(),
+			errors.New("ValidatingAdmissionPolicy 'portal-quota-protection' with binding 'portal-quota-protection' denied request: the GPU portal may write only the quotas it manages, labelled app.kubernetes.io/managed-by=dra-gpu-portal"))
+	}
 	if k.createErr != nil {
 		return k.createErr
+	}
+	switch o := obj.(type) {
+	case *corev1.ResourceQuota:
+		if k.quotaIndex(o.Namespace, o.Name) >= 0 {
+			return apierrors.NewAlreadyExists(schema.GroupResource{Resource: "resourcequotas"}, o.Name)
+		}
+		o.UID, o.ResourceVersion = k.newUID(), "1"
+		k.quotas = append(k.quotas, *o.DeepCopy())
+		return nil
 	}
 	a, ok := obj.(*v1alpha1.GPUAssignment)
 	if !ok {
@@ -198,6 +280,21 @@ func (k *fakeKube) Delete(_ context.Context, obj client.Object, opts ...client.D
 	defer k.mu.Unlock()
 	if k.deleteErr != nil {
 		return k.deleteErr
+	}
+	if _, ok := obj.(*corev1.ResourceQuota); ok {
+		i := k.quotaIndex(obj.GetNamespace(), obj.GetName())
+		if i < 0 {
+			return apierrors.NewNotFound(schema.GroupResource{Resource: "resourcequotas"}, obj.GetName())
+		}
+		o := client.DeleteOptions{}
+		o.ApplyOptions(opts)
+		p := o.Preconditions
+		if p == nil || p.UID == nil || *p.UID != k.quotas[i].UID || p.ResourceVersion == nil || *p.ResourceVersion != k.quotas[i].ResourceVersion {
+			return apierrors.NewConflict(schema.GroupResource{Resource: "resourcequotas"}, obj.GetName(), errors.New("precondition failed"))
+		}
+		k.quotasDeleted = append(k.quotasDeleted, o)
+		k.quotas = slices.Delete(k.quotas, i, i+1)
+		return nil
 	}
 	key := obj.GetNamespace() + "/" + obj.GetName()
 	stored, ok := k.assignments[key]
@@ -227,6 +324,29 @@ func (k *fakeKube) Patch(_ context.Context, obj client.Object, patch client.Patc
 	data, err := patch.Data(obj)
 	if err != nil {
 		return err
+	}
+	if q, ok := obj.(*corev1.ResourceQuota); ok {
+		i := k.quotaIndex(q.Namespace, q.Name)
+		if i < 0 {
+			return apierrors.NewNotFound(schema.GroupResource{Resource: "resourcequotas"}, q.Name)
+		}
+		var p struct {
+			Metadata struct {
+				ResourceVersion string `json:"resourceVersion"`
+			} `json:"metadata"`
+		}
+		if err := json.Unmarshal(data, &p); err != nil {
+			return err
+		}
+		if p.Metadata.ResourceVersion != k.quotas[i].ResourceVersion {
+			return apierrors.NewConflict(schema.GroupResource{Resource: "resourcequotas"}, q.Name, errors.New("the object has been modified"))
+		}
+		k.quotaPatches = append(k.quotaPatches, string(data))
+		next := q.DeepCopy()
+		rv, _ := strconv.Atoi(k.quotas[i].ResourceVersion)
+		next.ResourceVersion = strconv.Itoa(rv + 1)
+		k.quotas[i] = *next
+		return nil
 	}
 	a, ok := obj.(*v1alpha1.GPUAssignment)
 	if !ok {

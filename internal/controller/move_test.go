@@ -742,3 +742,32 @@ func (m *moveState) setQuotaGrace(d time.Duration) {
 	defer m.mu.Unlock()
 	m.grace = d
 }
+
+// TestMoveCorrectionWindow: unset, the window is the serialize timeout or
+// the decision cap, whichever is longer; set, it is the setting; a negative
+// setting is refused.
+func TestMoveCorrectionWindow(t *testing.T) {
+	r := &GPUAssignmentReconciler{
+		cfg:    Config{UnschedulableAfter: time.Minute},
+		moves:  newMoveState(false, time.Minute, DefaultMoveQuotaGrace),
+		queues: newPoolQueues(true, 10*time.Minute),
+	}
+	if got := r.moveCorrectionWindow(); got != 10*time.Minute {
+		t.Errorf("default with a long serialize timeout = %s, want 10m", got)
+	}
+	r.queues = newPoolQueues(true, 2*time.Second)
+	if got, want := r.moveCorrectionWindow(), r.moveDecisionCap(); got != want {
+		t.Errorf("default with a short serialize timeout = %s, want the cap %s", got, want)
+	}
+	r.moves.correction = time.Hour
+	if got := r.moveCorrectionWindow(); got != time.Hour {
+		t.Errorf("set = %s, want 1h", got)
+	}
+	cfg := Config{Pools: []string{"p.example.com"}, AllocationPodImage: "x", OptInLabel: "x", MaxDuration: time.Hour, MoveCorrectionWindow: -time.Second}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "correction window") {
+		t.Errorf("Validate with a negative window: %v", err)
+	}
+	if testReconciler.moveCorrectionWindow() != time.Minute {
+		t.Errorf("the suite's window = %s, want 1m", testReconciler.moveCorrectionWindow())
+	}
+}

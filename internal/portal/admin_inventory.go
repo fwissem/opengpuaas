@@ -1,0 +1,443 @@
+package portal
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"net/http"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	resourcev1 "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
+
+	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/dra-gpu-portal/internal/controller"
+	"github.com/fwissem/dra-gpu-portal/internal/inventory"
+)
+
+// safeModel is the form of a product name the pools page writes into a
+// DeviceClass selector: no quote, backslash or control character, so the
+// CEL string literal and the YAML single-quoted scalar need no escaping. A
+// model outside it is listed, and its class must be written by hand.
+var safeModel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._+:()/-]{0,63}$`)
+
+// fragHolder is an assignment that holds a device of a card.
+type fragHolder struct {
+	Namespace, Name, Device, Memory string
+	Consumers                       int
+}
+
+// fragCard is a card on the fragmentation page.
+type fragCard struct {
+	Card CardView
+	// PartlyUsed tells that the card holds devices in use and has free
+	// devices: its holders keep it from being whole.
+	PartlyUsed bool
+	// Shapes are the remaining shapes: the sizes and their free devices.
+	Shapes  []SizeView
+	Holders []fragHolder
+}
+
+// fragPool is a pool on the fragmentation page.
+type fragPool struct {
+	Name, Model, Problem string
+	PartlyUsed           int
+	Cards                []fragCard
+}
+
+// adminFragmentationPage is the data of the fragmentation page.
+type adminFragmentationPage struct {
+	GeneratedAt string
+	Pools       []fragPool
+}
+
+func (s *Server) handleAdminFragmentationPage(w http.ResponseWriter, r *http.Request) {
+	id, _ := auth.FromContext(r.Context())
+	inv, ok := s.inventoryView(w, r)
+	if !ok {
+		return
+	}
+	var list v1alpha1.GPUAssignmentList
+	if err := s.kube.List(r.Context(), &list); err != nil {
+		s.log.Error("listing the assignments failed", "error", err)
+		plain(w, http.StatusServiceUnavailable, "service unavailable")
+		return
+	}
+	page := &adminFragmentationPage{GeneratedAt: inv.GeneratedAt.UTC().Format("2006-01-02 15:04:05 UTC"), Pools: []fragPool{}}
+	for _, pv := range inv.Pools {
+		fp := fragPool{Name: pv.Name, Model: pv.Model, Problem: pv.Problem, Cards: []fragCard{}}
+		for _, c := range pv.Cards {
+			fc := fragCard{Card: c, PartlyUsed: c.BusyDevices > 0 && c.FreeDevices > 0, Shapes: c.Sizes, Holders: []fragHolder{}}
+			for i := range list.Items {
+				a := &list.Items[i]
+				if a.Spec.Pool != pv.Name || !holdsDevice(a) || !cardHolds(c, a.Status.ResourcePool, a.Status.Device) {
+					continue
+				}
+				fc.Holders = append(fc.Holders, fragHolder{Namespace: a.Namespace, Name: a.Name, Device: a.Status.Device,
+					Memory: a.Spec.Memory.String(), Consumers: len(a.Status.Consumers)})
+			}
+			slices.SortFunc(fc.Holders, func(a, b fragHolder) int {
+				return strings.Compare(a.Namespace+"/"+a.Name, b.Namespace+"/"+b.Name)
+			})
+			if fc.PartlyUsed {
+				fp.PartlyUsed++
+			}
+			fp.Cards = append(fp.Cards, fc)
+		}
+		page.Pools = append(page.Pools, fp)
+	}
+	data, ok := s.adminPage(w, r, id, "fragmentation")
+	if !ok {
+		return
+	}
+	data.AdminF = page
+	s.render(w, "admin_fragmentation", data)
+}
+
+// cardHolds tells whether the device named by an assignment's status is on
+// card c. An assignment without status.resourcePool (reserved before it
+// existed) is matched by device name alone, as the inventory counts it.
+func cardHolds(c CardView, pool, device string) bool {
+	return slices.ContainsFunc(c.members, func(m cardMember) bool {
+		return m.name == device && (pool == "" || m.pool == pool)
+	})
+}
+
+// stringAttribute is a device's string attribute name, as a slice qualifies
+// it: as given, or in the driver's domain when it has none.
+func stringAttribute(attrs map[resourcev1.QualifiedName]resourcev1.DeviceAttribute, driver, name string) string {
+	if name == "" {
+		return ""
+	}
+	a, ok := attrs[resourcev1.QualifiedName(name)]
+	if !ok && !strings.Contains(name, "/") {
+		a, ok = attrs[resourcev1.QualifiedName(driver+"/"+name)]
+	}
+	if !ok || a.StringValue == nil {
+		return ""
+	}
+	return *a.StringValue
+}
+
+var nonLabel = regexp.MustCompile(`[^a-z0-9]+`)
+
+// proposePoolName proposes a DeviceClass name for a model of a driver: the
+// model as a DNS label, then the driver's name, as in
+// "nvidia-a100-sxm4-80gb.gpu.nvidia.com"; the label alone when that is too
+// long; "" when the model gives no label.
+func proposePoolName(model, driver string) string {
+	label := strings.Trim(nonLabel.ReplaceAllString(strings.ToLower(model), "-"), "-")
+	if len(label) > validation.DNS1123LabelMaxLength {
+		label = strings.TrimRight(label[:validation.DNS1123LabelMaxLength], "-")
+	}
+	if label == "" {
+		return ""
+	}
+	if name := label + "." + driver; len(validation.IsDNS1123Subdomain(name)) == 0 {
+		return name
+	}
+	return label
+}
+
+// poolSelector is the CEL selector of the pool of a model: the driver and
+// the product name. The driver is a DNS subdomain and the model matches
+// safeModel, so neither needs escaping; the attribute name is a validated
+// C identifier, qualified or in the driver's domain.
+func poolSelector(driver, attribute, model string) string {
+	domain, id := driver, attribute
+	if d, a, ok := strings.Cut(attribute, "/"); ok {
+		domain, id = d, a
+	}
+	return fmt.Sprintf(`device.driver == "%s" && device.attributes["%s"].%s == "%s"`, driver, domain, id, model)
+}
+
+// The pools page creates nothing: a new pool must be protected from its
+// first second, so the DeviceClass, the --pools allowlists and the literals
+// of the write-protection policies are applied together by a cluster
+// administrator. The page detects the card models no pool selects and
+// writes what to apply.
+
+// poolsLiteral is a write-protection policy whose pools allowlist is a
+// literal variable, at index Index of spec.variables, as deploy/base/
+// policies writes it (TestPoolsLiteralsMatchPolicies ties the two).
+type poolsLiteral struct {
+	Policy string
+	Index  int
+}
+
+// poolsLiterals are the allowlist literals an overlay patches for a new pool.
+var poolsLiterals = []poolsLiteral{
+	{"gpu-claim-write-protection", 1},
+	{"gpu-claim-template-write-protection", 1},
+	{"gpu-extended-resource-protection", 0},
+	{"controller-restrictions-claims", 2},
+}
+
+// Deployments whose --pools arg an overlay patches, and the index of that
+// arg in deploy/base (TestPoolsArgIndices checks them).
+const (
+	controllerDeploymentName = "dra-gpu-portal-controller"
+	controllerPoolsArgIndex  = 3
+	portalDeploymentName     = "dra-gpu-portal-portal"
+	portalPoolsArgIndex      = 10
+)
+
+// unpooledModel is a card model of a pool's driver that the slices list and
+// that no configured pool selects, entirely or in part.
+type unpooledModel struct {
+	Driver, Model string
+	// Devices is the number of the model's devices, Unpooled the number no
+	// configured pool selects.
+	Devices, Unpooled int
+	// Classes are the DeviceClasses that are not pools and select at least
+	// one of the model's devices: one of them could be added to the pools
+	// instead.
+	Classes []string
+	// Proposed is the name proposed for its pool, Reason why no manifest is
+	// written (empty when Manifest is set).
+	Proposed, Reason string
+	// Manifest is the DeviceClass to apply, PoolsArg the --pools of the
+	// controller and the portal with it, Overlay the overlay patches that
+	// put it in every allowlist.
+	Manifest, PoolsArg, Overlay string
+}
+
+// deviceRef is a device of a driver: its resource pool and name.
+type deviceRef struct{ pool, name string }
+
+// modelKey is a card model of a driver.
+type modelKey struct{ driver, model string }
+
+// modelsWithoutPool reads the slices and the DeviceClasses (no cache) and
+// returns, for the drivers of the configured pools, the card models whose
+// devices are not all selected by a configured pool. Every device is
+// evaluated against every DeviceClass, as the inventory evaluates
+// selectors, on the newest generation of each resource pool.
+func (i *Inventory) modelsWithoutPool(ctx context.Context) ([]unpooledModel, error) {
+	var sl resourcev1.ResourceSliceList
+	if err := i.reader.List(ctx, &sl); err != nil {
+		return nil, fmt.Errorf("list resource slices: %w", err)
+	}
+	var classes resourcev1.DeviceClassList
+	if err := i.reader.List(ctx, &classes); err != nil {
+		return nil, fmt.Errorf("list device classes: %w", err)
+	}
+	drivers := map[string]bool{}
+	for j := range classes.Items {
+		if slices.Contains(i.pools, classes.Items[j].Name) {
+			drivers[controller.DriverName(&classes.Items[j])] = true
+		}
+	}
+	// The newest generation of each resource pool of those drivers.
+	type rpKey struct{ driver, pool string }
+	newest := map[rpKey]int64{}
+	for _, s := range sl.Items {
+		k := rpKey{s.Spec.Driver, s.Spec.Pool.Name}
+		if drivers[k.driver] && s.Spec.Pool.Generation > newest[k] {
+			newest[k] = s.Spec.Pool.Generation
+		}
+	}
+	// One probe slice per resource pool, without counters (a selector sees
+	// attributes and capacity only), and the devices of each model.
+	probes := map[rpKey]*resourcev1.ResourceSlice{}
+	var probeOrder []rpKey
+	devices := map[modelKey][]deviceRef{}
+	var order []modelKey
+	for _, s := range sl.Items {
+		k := rpKey{s.Spec.Driver, s.Spec.Pool.Name}
+		if !drivers[k.driver] || s.Spec.Pool.Generation != newest[k] {
+			continue
+		}
+		p, ok := probes[k]
+		if !ok {
+			p = &resourcev1.ResourceSlice{
+				ObjectMeta: metav1.ObjectMeta{Name: "probe"},
+				Spec:       resourcev1.ResourceSliceSpec{Driver: k.driver, Pool: resourcev1.ResourcePool{Name: k.pool, Generation: 1, ResourceSliceCount: 1}},
+			}
+			probes[k] = p
+			probeOrder = append(probeOrder, k)
+		}
+		for _, d := range s.Spec.Devices {
+			if slices.ContainsFunc(p.Spec.Devices, func(x resourcev1.Device) bool { return x.Name == d.Name }) {
+				continue
+			}
+			c := *d.DeepCopy()
+			c.ConsumesCounters = nil
+			p.Spec.Devices = append(p.Spec.Devices, c)
+			mk := modelKey{k.driver, stringAttribute(d.Attributes, k.driver, i.opts.ProductAttribute)}
+			if _, ok := devices[mk]; !ok {
+				order = append(order, mk)
+			}
+			devices[mk] = append(devices[mk], deviceRef{k.pool, d.Name})
+		}
+	}
+	// The devices each class selects. A probe holds one resource pool, so
+	// the device names of its cards are that pool's.
+	selected := map[string]map[deviceRef]bool{}
+	opts := inventory.Options{ProductAttribute: i.opts.ProductAttribute, CardAttribute: i.opts.CardAttribute}
+	for j := range classes.Items {
+		c := &classes.Items[j]
+		set := map[deviceRef]bool{}
+		selected[c.Name] = set
+		// A selector that does not compile selects nothing: decided once per
+		// class (Build compiles the selectors before it reads any slice).
+		if _, err := inventory.Build(ctx, c, controller.DriverName(c), nil, nil, opts); err != nil {
+			continue
+		}
+		for _, k := range probeOrder {
+			p, err := inventory.Build(ctx, c, k.driver, []resourcev1.ResourceSlice{*probes[k]}, nil, opts)
+			if err != nil {
+				continue // this probe only: the other resource pools still count
+			}
+			for _, card := range p.Cards {
+				for _, name := range card.Devices {
+					set[deviceRef{k.pool, name}] = true
+				}
+			}
+		}
+	}
+	var out []unpooledModel
+	for _, mk := range order {
+		m := unpooledModel{Driver: mk.driver, Model: mk.model, Devices: len(devices[mk]), Classes: []string{}}
+		for _, d := range devices[mk] {
+			pooled := false
+			for _, pool := range i.pools {
+				if selected[pool][d] {
+					pooled = true
+					break
+				}
+			}
+			if !pooled {
+				m.Unpooled++
+			}
+		}
+		if m.Unpooled == 0 {
+			continue
+		}
+		for j := range classes.Items {
+			name := classes.Items[j].Name
+			if slices.Contains(i.pools, name) {
+				continue
+			}
+			if slices.ContainsFunc(devices[mk], func(d deviceRef) bool { return selected[name][d] }) {
+				m.Classes = append(m.Classes, name)
+			}
+		}
+		slices.Sort(m.Classes)
+		m.Proposed = proposePoolName(m.Model, m.Driver)
+		switch {
+		case m.Model == "":
+			m.Reason = "Its devices carry no product name (" + i.opts.ProductAttribute + "): a pool selects one product name."
+		case len(m.Classes) > 0:
+			m.Reason = "A DeviceClass that is not a pool already selects it: add that class to the pools instead, or remove it."
+		case m.Unpooled < m.Devices:
+			m.Reason = "A pool selects some of its devices but not all: check the selectors of the pools."
+		case !safeModel.MatchString(m.Model) || len(validation.IsDNS1123Subdomain(m.Driver)) > 0 || m.Proposed == "":
+			m.Reason = "Its product name or driver holds characters the page does not write into a selector: write the DeviceClass by hand."
+		case slices.Contains(i.pools, m.Proposed) || slices.ContainsFunc(classes.Items, func(c resourcev1.DeviceClass) bool { return c.Name == m.Proposed }):
+			m.Reason = "The proposed name " + m.Proposed + " is already a DeviceClass or a pool: write the DeviceClass by hand under another name."
+		}
+		out = append(out, m)
+	}
+	slices.SortFunc(out, func(a, b unpooledModel) int {
+		return strings.Compare(a.Driver+"\x00"+a.Model, b.Driver+"\x00"+b.Model)
+	})
+	return out, nil
+}
+
+// poolManifest is the DeviceClass of the pool name for a model of driver.
+func poolManifest(name, driver, attribute, model string) string {
+	// The selector holds double quotes and no single quote (safeModel), so
+	// it is a YAML single-quoted scalar as it is.
+	return `apiVersion: resource.k8s.io/v1
+kind: DeviceClass
+metadata:
+  name: ` + name + `
+  labels:
+    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/managed-by: dra-gpu-portal
+spec:
+  selectors:
+    - cel:
+        expression: '` + poolSelector(driver, attribute, model) + `'
+`
+}
+
+// overlayPatches are the overlay patches that set pools as the allowlist
+// everywhere: the policy parameters, the literal of each write-protection
+// policy, and the --pools of the controller and the portal.
+func overlayPatches(params string, pools []string) string {
+	quoted := make([]string, len(pools))
+	for i, p := range pools {
+		quoted[i] = strconv.Quote(p)
+	}
+	list := "[" + strings.Join(quoted, ", ") + "]"
+	joined := strings.Join(pools, ",")
+	var b strings.Builder
+	b.WriteString("patches:\n")
+	fmt.Fprintf(&b, "  - target:\n      kind: ConfigMap\n      name: %s\n    patch: |-\n      - op: replace\n        path: /data/pools\n        value: %s\n", params, joined)
+	for _, l := range poolsLiterals {
+		fmt.Fprintf(&b, "  - target:\n      kind: ValidatingAdmissionPolicy\n      name: %s\n    patch: |-\n      - op: replace\n        path: /spec/variables/%d/expression\n        value: '%s'\n", l.Policy, l.Index, list)
+	}
+	for _, d := range []struct {
+		name  string
+		index int
+	}{{controllerDeploymentName, controllerPoolsArgIndex}, {portalDeploymentName, portalPoolsArgIndex}} {
+		fmt.Fprintf(&b, "  - target:\n      kind: Deployment\n      name: %s\n    patch: |-\n      - op: replace\n        path: /spec/template/spec/containers/0/args/%d\n        value: --pools=%s\n", d.name, d.index, joined)
+	}
+	return b.String()
+}
+
+// adminPoolsPage is the data of the pools page.
+type adminPoolsPage struct {
+	Pools  []string
+	Models []unpooledModel
+	// PoolsProblem says why no --pools arg and no overlay patches are shown:
+	// the portal's --pools differ from the pools of the policy parameters
+	// (the controller's), so a list built from the portal's would replace
+	// the controller's with another one.
+	PoolsProblem string
+}
+
+func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
+	id, _ := auth.FromContext(r.Context())
+	models, err := s.inventory.modelsWithoutPool(r.Context())
+	if err != nil {
+		s.log.Error("reading the card models failed", "error", err)
+		plain(w, http.StatusServiceUnavailable, "service unavailable")
+		return
+	}
+	page := &adminPoolsPage{Pools: s.cfg.Pools}
+	params := s.policyParams(r.Context())
+	if params == nil {
+		page.PoolsProblem = "The pools of the policy parameters cannot be read, so the portal cannot tell that its pools are the controller's: no allowlist is shown."
+	} else if controllerPools := controller.ParsePools(params["pools"]); !slices.Equal(controllerPools, s.cfg.Pools) {
+		page.PoolsProblem = "The portal's pools (" + strings.Join(s.cfg.Pools, ",") + ") differ from the controller's (" + strings.Join(controllerPools, ",") +
+			", the pools of the policy parameters): align them first; no allowlist is shown."
+	}
+	for i := range models {
+		m := &models[i]
+		if m.Reason != "" {
+			continue
+		}
+		m.Manifest = poolManifest(m.Proposed, m.Driver, s.cfg.ProductAttribute, m.Model)
+		if page.PoolsProblem != "" {
+			continue
+		}
+		pools := append(slices.Clone(s.cfg.Pools), m.Proposed)
+		m.PoolsArg = "--pools=" + strings.Join(pools, ",")
+		m.Overlay = overlayPatches(cmp.Or(s.cfg.PolicyParams.Name, "dra-gpu-portal-policy-params"), pools)
+	}
+	data, ok := s.adminPage(w, r, id, "pools")
+	if !ok {
+		return
+	}
+	page.Models = append([]unpooledModel{}, models...)
+	data.AdminP = page
+	s.render(w, "admin_pools", data)
+}

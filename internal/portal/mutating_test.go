@@ -199,7 +199,9 @@ func TestMethodsOnWritePath(t *testing.T) {
 // goes through mutating, and the form routes are there.
 func TestEveryWriteRouteIsWrapped(t *testing.T) {
 	s := newTestServer(t)
-	for _, want := range []string{"POST " + routeAssign, "POST " + routeRelease, "POST " + routeRenew} {
+	for _, want := range []string{"POST " + routeAssign, "POST " + routeRelease, "POST " + routeRenew,
+		"POST " + routeAdminRenew, "POST " + routeAdminDelete, "POST " + routeAdminQuotaCreate, "POST " + routeAdminQuotaUpdate,
+		"POST " + routeAdminQuotaDelete} {
 		if _, ok := s.srv.writes[want]; !ok {
 			t.Errorf("write route %q is missing", want)
 		}

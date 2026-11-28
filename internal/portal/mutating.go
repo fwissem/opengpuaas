@@ -55,6 +55,8 @@ type MutatingFunc func(w http.ResponseWriter, r *http.Request, id auth.Identity,
 type mutatingHandler struct {
 	s *Server
 	h MutatingFunc
+	// admin makes the route an Admin view write (mutatingAdmin).
+	admin bool
 }
 
 // mutating wraps a state-changing handler. Every non-GET route must be
@@ -67,22 +69,50 @@ func (s *Server) mutating(h MutatingFunc) http.Handler {
 	return &mutatingHandler{s: s, h: h}
 }
 
+// mutatingAdmin is mutating for a write of the Admin view. Right after the
+// fresh review of the token, and before the Origin and CSRF checks, it asks
+// IsAdminFresh: a user who is not an administrator gets 404, whatever the
+// request carries, so the admin routes are not advertised. The handler may
+// rely on the user being an administrator at the time of the request.
+func (s *Server) mutatingAdmin(h MutatingFunc) http.Handler {
+	return &mutatingHandler{s: s, h: h, admin: true}
+}
+
 func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s := m.s
 	r.Body = http.MaxBytesReader(w, r.Body, MaxWriteBodyBytes)
+	authenticate := func() (auth.Identity, bool) {
+		id, err := s.authn.AuthenticateFresh(r)
+		if err != nil {
+			s.log.Info("authentication refused", "path", r.URL.Path, "reason", err.Error())
+			auth.WriteAuthError(w, err)
+			return auth.Identity{}, false
+		}
+		if info, ok := r.Context().Value(requestInfoKey{}).(*requestInfo); ok {
+			info.user = id.User
+		}
+		return id, true
+	}
+	var id auth.Identity
+	if m.admin {
+		var ok bool
+		if id, ok = authenticate(); !ok {
+			return
+		}
+		if !s.requireAdmin(w, r, id) {
+			return
+		}
+	}
 	if !sameOrigin(r) {
 		s.log.Info("cross-origin write refused", "path", r.URL.Path)
 		plain(w, http.StatusForbidden, "forbidden")
 		return
 	}
-	id, err := s.authn.AuthenticateFresh(r)
-	if err != nil {
-		s.log.Info("authentication refused", "path", r.URL.Path, "reason", err.Error())
-		auth.WriteAuthError(w, err)
-		return
-	}
-	if info, ok := r.Context().Value(requestInfoKey{}).(*requestInfo); ok {
-		info.user = id.User
+	if !m.admin {
+		var ok bool
+		if id, ok = authenticate(); !ok {
+			return
+		}
 	}
 	if err := s.csrf.Verify(r, id); err != nil {
 		s.log.Info("csrf check failed", "path", r.URL.Path, "user", id.User, "reason", err.Error())

@@ -38,6 +38,13 @@ type pageData struct {
 	Assign    *assignPage
 	Message   *messagePage
 	Confirm   *confirmPage
+	// AdminSection is the Admin view's section shown (adminnav); the
+	// Admin* fields are the data of its pages.
+	AdminSection string
+	AdminA       *adminAssignmentsPage
+	AdminQ       *adminQuotasPage
+	AdminF       *adminFragmentationPage
+	AdminP       *adminPoolsPage
 }
 
 // parsePages parses the page templates, each with the base layout. The
@@ -46,7 +53,7 @@ type pageData struct {
 // are shown as text.
 func parsePages(files fs.FS) (map[string]*template.Template, error) {
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"inventory", "namespaces", "assign", "message", "confirm"} {
+	for _, name := range []string{"inventory", "namespaces", "assign", "message", "confirm", "admin", "admin_quotas", "admin_fragmentation", "admin_pools"} {
 		t, err := template.ParseFS(files, "base.html", name+".html")
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %w", name, err)
