@@ -285,11 +285,11 @@ The other images (login proxy, holder, notebook) are Red Hat images pulled throu
 
 **Preflight before anything is created**
 
-`scripts/preflight.sh` is read-only and prints one line per check with a clear verdict:
+`scripts/preflight.sh` prints one line per check with a clear verdict:
 
 - OpenShift version and the DRA API being served;
 - a DRA GPU driver and a DeviceClass present;
-- each configured image reachable from the cluster;
+- each configured image pulled by the cluster itself, through its mirrors, with a short-lived Pod per image (needs rights on pods, or on namespaces when the namespace is absent; `--skip-pull-check` skips it);
 - internal registry and builds available (decides path A or B);
 - the platform monitoring stack present (a warning only; it scrapes the metrics);
 - the installer's own permissions.

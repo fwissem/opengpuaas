@@ -1,21 +1,49 @@
 #!/usr/bin/env bash
-# preflight.sh - read-only checks before installing DRA GPU Portal.
+# preflight.sh - checks before installing DRA GPU Portal.
 #
-# Usage: scripts/preflight.sh <overlay dir>
+# Usage: scripts/preflight.sh [--print] [--skip-pull-check] [--pull-timeout SECONDS] <overlay dir>
 #
 # Prints one line per check (PASS, WARN or FAIL, then a short reason) and
-# exits non-zero when any check fails. It never creates, changes or deletes
-# anything: it only runs "oc get", "oc api-resources", "oc auth can-i",
+# exits non-zero when any check fails. Apart from the image pull check it
+# is read-only: it only runs "oc get", "oc api-resources", "oc auth can-i",
 # "oc whoami" and "oc kustomize" (which renders locally).
+#
+# Image pull check (7): proves the CLUSTER can pull every image of the
+# overlay, which a pull from this machine would not (mirrors, pull secrets,
+# proxies). It creates one short-lived Pod per image (imagePullPolicy Always,
+# restricted security context, a command that does not exist, so nothing runs)
+# in the overlay's namespace if it exists, else in a temporary namespace, and
+# deletes them on exit. A disconnected cluster pulling through an
+# ImageContentSourcePolicy or ImageDigestMirrorSet is exercised as it will be
+# at run time. Needs: create and delete on pods in that namespace, or create
+# and delete on namespaces (and pods) when it does not exist yet.
+#   --print              show what the check would do; create nothing
+#   --skip-pull-check    skip it (a WARN line); use when those rights are missing
+#   --pull-timeout N     seconds to wait per image (default 120)
 # Needs only oc, logged in to the target cluster.
 
 set -u
 
+print_only=0
+skip_pull=0
+pull_timeout=120
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --print) print_only=1; shift ;;
+    --skip-pull-check) skip_pull=1; shift ;;
+    --pull-timeout)
+      case "${2:-}" in ''|*[!0-9]*) echo "usage: --pull-timeout needs a number of seconds" >&2; exit 2 ;; esac
+      pull_timeout="$2"; shift 2 ;;
+    --*) echo "unknown option: $1" >&2; exit 2 ;;
+    *) break ;;
+  esac
+done
 if [ $# -ne 1 ] || [ ! -d "$1" ]; then
-  echo "usage: $0 <overlay dir>" >&2
+  echo "usage: $0 [--print] [--skip-pull-check] [--pull-timeout SECONDS] <overlay dir>" >&2
   exit 2
 fi
 overlay="$1"
+trap 'exit 130' INT TERM
 
 fails=0
 warns=0
@@ -117,7 +145,182 @@ EOT
   fi
 fi
 
-# 7. The installer's permissions.
+# 7. Every image can be pulled by the cluster. "oc image info" run here would
+# only show that this machine reaches the registry; the cluster may differ
+# (a mirror, ImageContentSourcePolicy or ImageDigestMirrorSet, a pull secret,
+# a proxy). So one short-lived Pod per image is created, with
+# imagePullPolicy Always and a command that does not exist: the kubelet pulls
+# the image (through the cluster's mirrors) and only then fails to start it.
+# A container that is running, terminated, or waiting for any reason other
+# than a pull problem proves the pull worked. The Pods carry the label
+# dra-gpu-portal/preflight=true, run in the target namespace when it exists
+# (else in a temporary namespace) and are always deleted on exit.
+pf_label='dra-gpu-portal/preflight=true'
+pf_created_ns=""
+pf_ns=""
+pf_cleanup() {
+  [ -z "$pf_ns" ] && return 0
+  if [ -n "$pf_created_ns" ]; then
+    oc delete namespace "$pf_created_ns" --wait=false >/dev/null 2>&1
+  else
+    oc -n "$pf_ns" delete pods -l "$pf_label" --wait=false >/dev/null 2>&1
+  fi
+}
+trap pf_cleanup EXIT
+
+pf_manifest() { # name image pull-secret-names...
+  pm_name="$1"; pm_img="$2"; shift 2
+  cat <<EOP
+apiVersion: v1
+kind: Pod
+metadata:
+  name: $pm_name
+  labels:
+    app.kubernetes.io/part-of: dra-gpu-portal
+    dra-gpu-portal/preflight: "true"
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: $((pull_timeout + 60))
+  automountServiceAccountToken: false
+EOP
+  if [ $# -gt 0 ]; then
+    echo "  imagePullSecrets:"
+    for pm_s in "$@"; do echo "  - name: $pm_s"; done
+  fi
+  cat <<EOP
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+  - name: pull
+    image: $pm_img
+    imagePullPolicy: Always
+    command: ["/preflight-no-such-command"]
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: ["ALL"]
+    resources:
+      requests: {cpu: 1m, memory: 4Mi}
+      limits: {cpu: 10m, memory: 16Mi}
+EOP
+}
+
+# Prints "pass", "fail <message>" or "wait" for a Pod.
+pf_state() {
+  ps_out="$(oc -n "$pf_ns" get pod "$1" -o 'jsonpath={.status.containerStatuses[0].state.waiting.reason}|{.status.containerStatuses[0].state.running.startedAt}|{.status.containerStatuses[0].state.terminated.reason}|{.status.containerStatuses[0].state.waiting.message}' 2>/dev/null)" || { echo wait; return; }
+  ps_wait="${ps_out%%|*}"; ps_rest="${ps_out#*|}"
+  ps_run="${ps_rest%%|*}"; ps_rest="${ps_rest#*|}"
+  ps_term="${ps_rest%%|*}"; ps_msg="${ps_rest#*|}"
+  if [ -n "$ps_run" ] || [ -n "$ps_term" ]; then echo pass; return; fi
+  case "$ps_wait" in
+    ErrImagePull|ImagePullBackOff|InvalidImageName|ErrImageNeverPull|RegistryUnavailable) echo "fail $ps_wait: $ps_msg" ;;
+    ""|ContainerCreating|PodInitializing) echo wait ;;
+    *) echo pass ;;
+  esac
+}
+
+if [ "$skip_pull" -eq 1 ]; then
+  warn "image pull check skipped (--skip-pull-check): not verified that the cluster can pull the images"
+elif [ -z "${images:-}" ]; then
+  warn "image pull check skipped: no images to test"
+else
+  pf_ns="$(printf '%s\n' "${rendered:-}" | awk '
+    /^kind: Namespace$/ {k=1; next}
+    k && /^  name:/ {print $2; exit}')"
+  pf_secrets="$(printf '%s\n' "$rendered" | awk '
+    /^[[:space:]]*imagePullSecrets:/ {s=1; next}
+    s && /^[[:space:]]*-[[:space:]]*name:/ {print $NF; next}
+    {s=0}' | tr -d '"' | sort -u | tr '\n' ' ')"
+  pf_ns_exists=0
+  if [ -n "$pf_ns" ] && oc get namespace "$pf_ns" >/dev/null 2>&1; then pf_ns_exists=1; fi
+  if [ "$pf_ns_exists" -eq 0 ]; then
+    pf_created_ns="dra-gpu-portal-preflight-$$"
+    pf_target="$pf_created_ns"
+  else
+    pf_target="$pf_ns"
+  fi
+  if [ "$pf_ns_exists" -eq 0 ] && [ -n "$pf_secrets" ]; then
+    warn "the overlay names pull secrets ($pf_secrets) that cannot exist before the install: images needing them may fail the pull check"
+    pf_secrets=""
+  fi
+  if [ "$print_only" -eq 1 ]; then
+    echo "      --print: nothing is created. Per image, preflight would run (timeout ${pull_timeout}s each):"
+    [ "$pf_ns_exists" -eq 0 ] && echo "      oc create namespace $pf_created_ns   # label app.kubernetes.io/part-of=dra-gpu-portal, $pf_label"
+    n=0
+    while IFS= read -r img; do
+      n=$((n + 1))
+      echo "      oc -n $pf_target create -f - <<< Pod pf-$n (imagePullPolicy Always, restricted, no-op command) image=$img${pf_secrets:+ pullSecrets=$pf_secrets}"
+      echo "      oc -n $pf_target get pod pf-$n -o jsonpath=<container state>   # until pulled or ErrImagePull/ImagePullBackOff"
+    done <<EOT
+$images
+EOT
+    if [ "$pf_ns_exists" -eq 0 ]; then
+      echo "      oc delete namespace $pf_created_ns   # on exit"
+    else
+      echo "      oc -n $pf_target delete pods -l $pf_label   # on exit"
+    fi
+    pf_ns=""; pf_created_ns=""
+    pass "image pull check: commands shown, nothing created"
+  else
+    pf_ok=1
+    if [ "$pf_ns_exists" -eq 1 ]; then
+      [ "$(oc auth can-i create pods -n "$pf_target" 2>/dev/null)" = "yes" ] || pf_ok=0
+    else
+      [ "$(oc auth can-i create namespaces 2>/dev/null)" = "yes" ] || pf_ok=0
+    fi
+    if [ "$pf_ok" -eq 0 ]; then
+      fail "image pull check: not allowed to create pods in $pf_target (or namespaces); grant it or pass --skip-pull-check"
+      pf_ns=""
+    else
+      if [ "$pf_ns_exists" -eq 0 ]; then
+        pf_ns="$pf_created_ns"
+        if ! { oc create namespace "$pf_ns" >/dev/null 2>&1 &&
+          oc label namespace "$pf_ns" app.kubernetes.io/part-of=dra-gpu-portal dra-gpu-portal/preflight=true --overwrite >/dev/null 2>&1; }; then
+          fail "image pull check: cannot create the temporary namespace $pf_ns"
+          pf_ok=0
+        fi
+      else
+        pf_ns="$pf_target"
+      fi
+    fi
+    if [ "$pf_ok" -eq 1 ]; then
+      n=0
+      while IFS= read -r img; do
+        n=$((n + 1))
+        # shellcheck disable=SC2086
+        if ! pf_manifest "pf-$n" "$img" $pf_secrets | oc -n "$pf_ns" create -f - >/dev/null 2>&1; then
+          fail "image pull check: cannot create the test Pod for $img"
+        fi
+      done <<EOT
+$images
+EOT
+      n=0
+      while IFS= read -r img; do
+        n=$((n + 1))
+        deadline=$(( $(date +%s) + pull_timeout ))
+        res="wait"
+        while :; do
+          res="$(pf_state "pf-$n")"
+          [ "$res" != "wait" ] && break
+          [ "$(date +%s)" -ge "$deadline" ] && break
+          sleep 3
+        done
+        case "$res" in
+          pass) pass "cluster pulled $img" ;;
+          fail*) fail "cluster cannot pull $img: ${res#fail }" ;;
+          *) fail "cluster did not pull $img within ${pull_timeout}s" ;;
+        esac
+      done <<EOT
+$images
+EOT
+    fi
+  fi
+fi
+
+# 8. The installer's permissions.
 for what in "create clusterrole" "create validatingadmissionpolicy" \
   "create oauthclient" "create customresourcedefinition"; do
   # shellcheck disable=SC2086
@@ -128,7 +331,7 @@ for what in "create clusterrole" "create validatingadmissionpolicy" \
   fi
 done
 
-# 8. The namespace does not already hold a conflicting install.
+# 9. The namespace does not already hold a conflicting install.
 ns=""
 if [ -n "$rendered" ]; then
   ns="$(printf '%s\n' "$rendered" | awk '
@@ -153,7 +356,7 @@ else
   warn "could not read the namespace from the rendered output"
 fi
 
-# 9. A portal administrator: a ClusterRoleBinding to gaas-admin with a
+# 10. A portal administrator: a ClusterRoleBinding to gaas-admin with a
 # subject. On a first install the role does not exist yet, so this warns
 # unless install.sh is given --admin-user or --admin-group.
 grants="$(oc get clusterrolebindings -o 'jsonpath={range .items[?(@.roleRef.name=="gaas-admin")]}{.metadata.name}{":"}{range .subjects[*]}{" "}{.kind}{"/"}{.name}{end}{"\n"}{end}' 2>/dev/null)"
@@ -168,7 +371,7 @@ else
   fi
 fi
 
-# 10. The platform monitoring stack, which scrapes the controller and the
+# 11. The platform monitoring stack, which scrapes the controller and the
 # portal (deploy/base/monitoring): the ServiceMonitor API served and the
 # platform Prometheus prometheus-k8s in openshift-monitoring. A warning only:
 # without it the install works, nothing is scraped, and the overlay's
@@ -182,7 +385,7 @@ else
   warn "no platform Prometheus openshift-monitoring/k8s found (or not readable): the metrics will not be scraped"
 fi
 
-# 11. Who may write monitoring objects in the namespace. The label
+# 12. Who may write monitoring objects in the namespace. The label
 # openshift.io/cluster-monitoring=true makes the platform Prometheus load
 # ServiceMonitors, PodMonitors and PrometheusRules from it, and the
 # ClusterRoles admin and edit may create those: whoever holds them there can
