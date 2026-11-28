@@ -109,7 +109,7 @@ Trade-off: when the portal acts, the API audit log shows its ServiceAccount as a
 
 **Administration (decided).**
 
-- Admins are the users who hold the `gaas-admin` ClusterRole, granted by a cluster admin to people or groups. They need not be cluster admins. The role gives write access to `GPUAssignment` objects in every namespace and to the policy settings; the portal checks it with a SubjectAccessReview.
+- Admins are the users who hold the `gaas-admin` ClusterRole, granted by a cluster admin to people or groups. They need not be cluster admins. The role gives write access to `GPUAssignment` objects in every namespace and to the policy settings; the portal checks it with a SubjectAccessReview on a marker permission that only this role grants, `get` on the virtual subresource `gpuassignments/admin` in the project's API group, so the check names the role's intent rather than any broad verb. The portal trusts the proxy's user and group headers only because it listens on loopback inside the pod and the sidecar is its sole client; a request without a valid identity is refused with no detail, headers that appear more than once are refused, and every response carries a strict Content Security Policy with no inline scripts and no external origin.
 - An admin can renew or delete any assignment in any namespace. Deleting one that is in use stops the pods using it, after a confirmation.
 - An admin creates, edits and deletes the GPU quota of each namespace from the portal, and sets its maximum and default duration.
 - A user sees the quota and usage of their namespaces, read-only.
