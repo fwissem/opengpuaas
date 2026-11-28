@@ -36,7 +36,7 @@ flowchart LR
   C -- /metrics --> M[Cluster monitoring]
 ```
 
-1. **`GPUAssignment` custom resource** — namespaced. The spec states the slice size, the duration and the requester. The status carries the phase (Pending, Reserved, Expired, Releasing), the expiry date, the claim name, the pods using it, and conditions. It is the single source of truth for an assignment.
+1. **`GPUAssignment` custom resource** — namespaced. The spec states the slice size, the duration and the requester. The status carries the phase (Pending, Reserved, Expired, Releasing, Released, Failed), the expiry date, the claim name, the pods using it, and conditions. It is the single source of truth for an assignment.
 2. **Controller** — watches `GPUAssignment` objects and does the work: validates against policy and quota, creates the claim and its reservation, tracks consumers, enforces expiry and deletion, cleans up. It has no network entry point and holds the privileged rights.
 3. **Portal** — HTTP server with server-rendered HTML and embedded assets. It reads inventory and assignments, and creates, renews or deletes `GPUAssignment` objects on the user's behalf. It never touches claims or pods.
 4. **oauth-proxy** — a separate Deployment with a ServiceAccount that holds no rights; it handles the OpenShift login and forwards the user's access token to the portal over TLS inside the namespace, where a NetworkPolicy admits only the proxy pods; the portal resolves the identity itself with a TokenReview.
@@ -84,7 +84,7 @@ Trade-off: when the portal acts, the API audit log shows its ServiceAccount as a
 - Consequence to know: two client pods referencing the same claim share the same slice.
 - Fallback: if a future Kubernetes release changes how non-pod entries are treated, the earlier design with a one-replica holder Deployment owned by the `GPUAssignment` remains valid (check 8 and check 11 verified it).
 
-**Notebook example ("Run notebook").** Each assignment has a button that starts a Jupyter notebook pod wired to the claim, plus a Route to open it, as a working example of the manifest snippet. The image is a Red Hat workbench image. One notebook per assignment, deleted on release. On a development cluster without a GPU the notebook starts but sees no device, so it is tested there only for the flow.
+**Notebook example ("Run notebook").** Not built in milestone 1: the portal shows the Pod manifest snippet only. As designed, each assignment has a button that starts a Jupyter notebook pod wired to the claim, plus a Route to open it, as a working example of the manifest snippet. The image is a Red Hat workbench image. One notebook per assignment, deleted on release. On a development cluster without a GPU the notebook starts but sees no device, so it is tested there only for the flow.
 
 **Fair sharing (decided: quota).** Each opted-in namespace gets a ResourceQuota per GPU pool, managed by the admin from the portal. The portal shows remaining quota, and the controller refuses a request that exceeds it with a clear status message.
 
@@ -143,10 +143,13 @@ Pages: Inventory (cards, slices, free capacity), My namespaces (assignments, sta
 api/v1alpha1/          GPUAssignment types and generated CRD
 cmd/portal/            portal entrypoint
 cmd/controller/        controller entrypoint
-internal/controller/   reconcilers: claim, holder, consumers, expiry
-internal/auth/         identity from proxy headers, SubjectAccessReview checks
-internal/inventory/    ResourceSlice reading, capacity model
-internal/web/          handlers, templates, embedded assets
+internal/controller/   reconciler: claim, allocation pod, reservation, expiry and renewal, serialization, moves, metrics
+internal/inventory/    ResourceSlice reading, capacity model, whole-card marking
+internal/placement/    card and position choice
+internal/auth/         identity from the TokenReview of the forwarded token, client binding, SubjectAccessReview checks, CSRF
+internal/portal/       handlers, pages, inventory view, write guard; templates and embedded assets under ui/
+cmd/portal/            portal entrypoint
+scripts/               preflight, install, uninstall
 deploy/base/           Kustomize base: CRD, Deployments, Service, Route, RBAC, admission policies
 deploy/overlays/       dev, gpu (examples)
 docs/                  this file, decisions, runbook
