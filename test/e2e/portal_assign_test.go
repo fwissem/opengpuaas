@@ -19,13 +19,33 @@ import (
 
 const csrfField = "csrf_token"
 
-// portalPost sends a form to the portal as a browser does (no Origin header
-// from this client: the CSRF token decides) and returns the status, the
-// Location header and the body.
+// portalOrigin is the origin of the portal's pages: the Route's external
+// URL, which the install step gives the portal as its public URL.
+func portalOrigin(host string) string { return "https://" + host }
+
+// browserHeaders are the headers a browser sends with a form posted from a
+// page of the portal: Origin, the Route's external URL, and Referer, a page
+// under it (the portal checks only its origin).
+func browserHeaders(host, path string) http.Header {
+	return http.Header{"Origin": {portalOrigin(host)}, "Referer": {portalOrigin(host) + path}}
+}
+
+// portalPost sends a form to the portal as a browser does, with Origin and
+// Referer (browserHeaders), and returns the status, the Location header and
+// the body.
 func portalPost(c *http.Client, host, path string, form url.Values) (int, string, string, error) {
+	return portalPostWith(c, host, path, form, browserHeaders(host, path))
+}
+
+// portalPostWith is portalPost with exactly the headers header besides the
+// form's Content-Type.
+func portalPostWith(c *http.Client, host, path string, form url.Values, header http.Header) (int, string, string, error) {
 	req, err := http.NewRequest(http.MethodPost, "https://"+host+path, strings.NewReader(form.Encode()))
 	if err != nil {
 		return 0, "", "", err
+	}
+	for k, v := range header {
+		req.Header[k] = v
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := c.Do(req)
@@ -60,7 +80,9 @@ func pageForm(t *testing.T, body, action string) htmlForm {
 }
 
 // TestPortalAssignThroughRoute walks alice through Assign, My namespaces,
-// Renew and Release through the Route, as a browser without JavaScript.
+// Renew and Release through the Route, as a browser without JavaScript: every
+// POST carries the Origin and Referer of the Route's external URL, and the
+// same form without them, or from another origin, is refused.
 func TestPortalAssignThroughRoute(t *testing.T) {
 	requireAssignmentAPI(t)
 	password := userPassword(t)
@@ -130,6 +152,20 @@ func TestPortalAssignThroughRoute(t *testing.T) {
 			t.Errorf("delete assignment %s: %v", name, err)
 		}
 	})
+	// The same valid form, as no browser sends it: without Origin and
+	// Referer, or from another origin, it is refused before any write.
+	for what, header := range map[string]http.Header{
+		"without Origin and Referer": nil,
+		"from another origin":        {"Origin": {"https://evil.example.com"}, "Referer": {"https://evil.example.com/"}},
+		"from the Route over http":   {"Origin": {"http://" + host}},
+	} {
+		if code, _, _, err := portalPostWith(session, host, "/assign", form.fields, header); err != nil || code != http.StatusForbidden {
+			t.Fatalf("POST /assign %s: %d (%v), want 403", what, code, err)
+		}
+	}
+	if err := k8sClient.Get(context.Background(), client.ObjectKeyFromObject(ga), &v1alpha1.GPUAssignment{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("a refused POST /assign created %s: %v", name, err)
+	}
 	code, loc, resp, err := portalPost(session, host, "/assign", form.fields)
 	if err != nil || code != http.StatusSeeOther || loc != "/namespaces#"+mine+"/"+name {
 		t.Fatalf("POST /assign: %d Location %q (%v); body %.500s", code, loc, err, resp)
