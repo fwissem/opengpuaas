@@ -165,7 +165,9 @@ func (r *GPUAssignmentReconciler) fullCardOnly(ctx context.Context, pool string)
 // whole-card use, or "" when it cannot. excl are the cards the current
 // marking excludes for the size (exclusionFor). The claim has passed
 // claimMismatch. A claim that excludes more than the current marking (a
-// reservation was removed) is narrower than needed and safe.
+// reservation was removed) is narrower than needed and safe. The "position"
+// alternative of a claim of three alternatives names the preferred card, so
+// it is unsafe exactly when "preferred" is.
 func unsafeUnderMarking(claim *resourcev1.ResourceClaim, excl *cardExclusion, size, driver, attribute string) string {
 	if excl == nil || len(claim.Spec.Devices.Requests) != 1 {
 		return ""
@@ -175,8 +177,8 @@ func unsafeUnderMarking(claim *resourcev1.ResourceClaim, excl *cardExclusion, si
 	switch {
 	case req.Exactly != nil:
 		selectors = req.Exactly.Selectors
-	case len(req.FirstAvailable) == 2:
-		selectors = req.FirstAvailable[1].Selectors
+	case len(req.FirstAvailable) == 2 || len(req.FirstAvailable) == 3:
+		selectors = req.FirstAvailable[len(req.FirstAvailable)-1].Selectors
 		preferred := claim.Annotations[AnnotationPreferredCard]
 		for _, c := range excl.Cards {
 			if c.Value == preferred {

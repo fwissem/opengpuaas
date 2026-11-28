@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 
@@ -168,4 +170,111 @@ func reason(c inventory.Card, others int) string {
 		return fmt.Sprintf("card %s: %s; 1 other card fits", c.ID, why)
 	}
 	return fmt.Sprintf("card %s: %s; %d other cards fit", c.ID, why, others)
+}
+
+// Position is the preferred device of a request inside the chosen card.
+type Position struct {
+	// Device is the chosen device's name.
+	Device string
+	// Value is the device's position attribute, Int whether it is an
+	// integer (inventory.Device).
+	Value string
+	Int   bool
+	// Remaining are the card's larger sizes, largest first, each with the
+	// free devices that remain allocatable once Device is taken
+	// (inventory.Card.LargerAfter).
+	Remaining []inventory.Size
+	// Candidates is the number of free devices of the size on the card that
+	// carry the position attribute, the chosen one included.
+	Candidates int
+	// Reason says why, in a few words, for the placement log.
+	Reason string
+}
+
+// ChoosePosition returns the preferred device for one device of the size on
+// the card (docs/architecture.md, section 5, "Packing": position inside a
+// card prefers the placement that leaves the most large shapes available).
+// The candidates are the card's free devices of the size that carry the
+// position attribute; a device without it cannot be named and is left to
+// the card's alternative. Among them it takes the one that leaves the most
+// free devices of the larger sizes, compared largest size first, then the
+// lowest position (integers by value, strings by text, integers first), then
+// the device name. ok is false when there is no candidate.
+//
+// On a driver whose partitions do not overlap (the simulated driver) every
+// candidate leaves the same, so the lowest position is taken.
+func ChoosePosition(card inventory.Card, size resource.Quantity) (Position, bool) {
+	var best Position
+	n := 0
+	for _, d := range card.Members {
+		if !d.Free || !d.HasPosition || d.Memory.Cmp(size) != 0 {
+			continue
+		}
+		rem, ok := card.LargerAfter(d.Name)
+		if !ok {
+			continue
+		}
+		cand := Position{Device: d.Name, Value: d.Position, Int: d.PositionInt, Remaining: rem}
+		if n == 0 || comparePositions(cand, best) < 0 {
+			best = cand
+		}
+		n++
+	}
+	if n == 0 {
+		return Position{}, false
+	}
+	best.Candidates = n
+	best.Reason = positionReason(best)
+	return best, true
+}
+
+// comparePositions orders candidates from the best to the worst.
+func comparePositions(a, b Position) int {
+	for i := range min(len(a.Remaining), len(b.Remaining)) {
+		// More remaining is better, so b before a.
+		if c := cmp.Compare(b.Remaining[i].Free, a.Remaining[i].Free); c != 0 {
+			return c
+		}
+	}
+	return cmp.Or(ComparePositionValues(a.Value, a.Int, b.Value, b.Int), cmp.Compare(a.Device, b.Device))
+}
+
+// ComparePositionValues orders position attribute values: integers by
+// value, before strings, which are ordered by text.
+func ComparePositionValues(a string, aInt bool, b string, bInt bool) int {
+	switch {
+	case aInt && bInt:
+		ai, aerr := strconv.ParseInt(a, 10, 64)
+		bi, berr := strconv.ParseInt(b, 10, 64)
+		if aerr == nil && berr == nil {
+			return cmp.Compare(ai, bi)
+		}
+		return cmp.Compare(a, b)
+	case aInt:
+		return -1
+	case bInt:
+		return 1
+	}
+	return cmp.Compare(a, b)
+}
+
+// positionReason describes the choice of a position.
+func positionReason(p Position) string {
+	var left []string
+	for _, s := range p.Remaining {
+		left = append(left, fmt.Sprintf("%d of %d %s", s.Free, s.Total, s.Memory.String()))
+	}
+	leaves := "no larger size on the card"
+	if len(left) > 0 {
+		leaves = "leaves " + strings.Join(left, ", ") + " free"
+	}
+	others := "no other candidate"
+	switch p.Candidates {
+	case 1:
+	case 2:
+		others = "1 other candidate"
+	default:
+		others = fmt.Sprintf("%d other candidates", p.Candidates-1)
+	}
+	return fmt.Sprintf("position %s (device %s): %s; %s", p.Value, p.Device, leaves, others)
 }

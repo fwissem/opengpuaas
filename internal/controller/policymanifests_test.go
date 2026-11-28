@@ -86,6 +86,19 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 	if d, err := time.ParseDuration(args["serialize-timeout"]); err != nil || d != DefaultSerializeTimeout {
 		t.Errorf("the Deployment's --serialize-timeout=%q (%v), want the default %s", args["serialize-timeout"], err, DefaultSerializeTimeout)
 	}
+	// --position-attribute and --position-preference: the simulated
+	// driver's partition, which the suite's controller reads too, and off,
+	// as the preference is verified on the simulated driver only (an
+	// overlay turns it on; controller-restrictions-claims admits the
+	// three-alternative shape either way).
+	if v := args["position-attribute"]; v != testPositionAttribute {
+		t.Errorf("the Deployment's --position-attribute=%q, want %s (the suite's)", v, testPositionAttribute)
+	} else if err := validateAttributeName(v); err != nil {
+		t.Errorf("the Deployment's --position-attribute=%s: %v", v, err)
+	}
+	if v := args["position-preference"]; v != "false" {
+		t.Errorf("the Deployment's --position-preference=%q, want false: base must not turn the unverified preference on", v)
+	}
 	if !slices.Equal(pools, testPools) {
 		t.Errorf("the Deployment offers pools %v, the suite's controller %v", pools, testPools)
 	}
@@ -178,7 +191,8 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 }
 
 // argPositions are the args the example overlay patches by index.
-var argPositions = map[string]int{"--pools=": 3, "--packing=": 10, "--serialize-per-pool=": 11, "--serialize-timeout=": 12}
+var argPositions = map[string]int{"--pools=": 3, "--packing=": 10, "--serialize-per-pool=": 11, "--serialize-timeout=": 12,
+	"--position-attribute=": 13, "--position-preference=": 14}
 
 // checkArgPositions checks that the args the example overlay patches by
 // index are where it expects them.

@@ -140,8 +140,9 @@ IMG ?= quay.io/example/dra-gpu-portal:dev
 CONTAINER_TOOL ?= podman
 
 .PHONY: image
+BUILD_JOBS ?=
 image: ## Build the application image with podman from the vendored module (no network needed).
-	$(CONTAINER_TOOL) build --file Containerfile --build-arg APP_VERSION=$(VERSION) --build-arg APP_COMMIT=$(COMMIT) --tag $(IMG) .
+	$(CONTAINER_TOOL) build --file Containerfile --build-arg APP_VERSION=$(VERSION) --build-arg APP_COMMIT=$(COMMIT) --build-arg BUILD_JOBS=$(BUILD_JOBS) --tag $(IMG) .
 
 .PHONY: push
 push: ## Push the application image and print its digest.

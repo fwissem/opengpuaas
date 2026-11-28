@@ -20,11 +20,18 @@ import (
 // Card packing on the first pool, which the simulated driver publishes as two
 // cards of four 20Gi partitions (and a full device each). The controller runs
 // with --packing=least-remaining, the default: each claim prefers the card
-// with the least remaining capacity that can take it, then any card.
+// with the least remaining capacity that can take it, then any card. With
+// --position-preference=true (an overlay; deploy/base sets false) it prefers
+// first, on that card, the lowest free partition (alternative "position"),
+// so a claim honoured on its card was allocated through "gpu/position" or
+// "gpu/preferred", whichever the setting.
 const (
 	// preferredCardAnnotation records the card a packed claim prefers.
 	preferredCardAnnotation = "gaas.dra-gpu-portal.io/preferred-card"
-	requestPreferred        = "gpu/preferred"
+	// preferredPositionAnnotation records the position a claim prefers.
+	preferredPositionAnnotation = "gaas.dra-gpu-portal.io/preferred-position"
+	requestPreferred            = "gpu/preferred"
+	requestPosition             = "gpu/position"
 	// partitionsPerCard is the simulated first pool's 20Gi partitions per card.
 	partitionsPerCard = 4
 )
@@ -92,16 +99,22 @@ func allocationRequest(t *testing.T, ga *v1alpha1.GPUAssignment) (request, prefe
 	return claim.Status.Allocation.Devices.Results[0].Request, claim.Annotations[preferredCardAnnotation]
 }
 
+// onPreferredCard reports whether a claim was allocated through an
+// alternative that names its preferred card: "position" or "preferred".
+func onPreferredCard(request string) bool {
+	return request == requestPreferred || request == requestPosition
+}
+
 // wantPreferredOn checks that the assignment's claim was allocated through
-// its preferred alternative on the card.
+// its position or preferred alternative on the card.
 func wantPreferredOn(t *testing.T, ga *v1alpha1.GPUAssignment, card string) {
 	t.Helper()
 	request, preferred := allocationRequest(t, ga)
 	if ga.Status.Card != card {
 		t.Errorf("%s: status.card = %q, want %q", ga.Name, ga.Status.Card, card)
 	}
-	if request != requestPreferred || preferred != card {
-		t.Errorf("%s: allocated through %q preferring %q, want %q preferring %q", ga.Name, request, preferred, requestPreferred, card)
+	if !onPreferredCard(request) || preferred != card {
+		t.Errorf("%s: allocated through %q preferring %q, want %q or %q preferring %q", ga.Name, request, preferred, requestPosition, requestPreferred, card)
 	}
 }
 
@@ -146,8 +159,8 @@ func TestPackingFallsBack(t *testing.T) {
 	if next.Status.Card == card {
 		t.Errorf("status.card = %q: the slice landed on the full card", next.Status.Card)
 	}
-	if request != requestPreferred || preferred != next.Status.Card {
-		t.Errorf("allocated through %q preferring %q, want %q preferring the card it landed on, %q", request, preferred, requestPreferred, next.Status.Card)
+	if !onPreferredCard(request) || preferred != next.Status.Card {
+		t.Errorf("allocated through %q preferring %q, want %q or %q preferring the card it landed on, %q", request, preferred, requestPosition, requestPreferred, next.Status.Card)
 	}
 	t.Logf("with %s full, the next slice is on card %s through %s", card, next.Status.Card, request)
 }

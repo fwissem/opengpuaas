@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -91,6 +92,11 @@ const (
 	// eventMarkingTooLarge: the exclusion of the reserved cards does not fit
 	// in one claim selector.
 	eventMarkingTooLarge = "MarkingTooLarge"
+	// eventPositionFallback: the scheduler allocated a claim with a position
+	// alternative through "preferred": on the preferred card, not at the
+	// preferred position. A fallback to "any" records eventPlacementFallback
+	// only.
+	eventPositionFallback = "PositionFallback"
 )
 
 // GPUAssignmentReconciler turns a GPUAssignment into a ResourceClaim that is
@@ -107,6 +113,9 @@ type GPUAssignmentReconciler struct {
 	warned *sync.Map
 	// queues is the per-pool gate of --serialize-per-pool.
 	queues *poolQueues
+	// position is --position-preference, resolved by Config.Validate; a
+	// pointer so the per-reconcile copies share it (setPositionPreference).
+	position *atomic.Bool
 }
 
 // NewGPUAssignmentReconciler builds the reconciler from the manager.
@@ -114,7 +123,10 @@ func NewGPUAssignmentReconciler(mgr ctrl.Manager, cfg Config) (*GPUAssignmentRec
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid controller configuration: %w", err)
 	}
+	position := &atomic.Bool{}
+	position.Store(cfg.PositionPreferenceOn())
 	return &GPUAssignmentReconciler{
+		position:  position,
 		client:    mgr.GetClient(),
 		apiReader: mgr.GetAPIReader(),
 		// The new events API recorder (GetEventRecorder) writes events.k8s.io
@@ -889,6 +901,11 @@ func (r *GPUAssignmentReconciler) desiredClaim(ctx context.Context, ga *v1alpha1
 // checked that a device is free, so this is a race), or the chosen card's
 // devices do not all carry the same card attribute, which the selector needs.
 //
+// With the position preference on (--position-preference), the claim also
+// prefers, first, the device of the chosen card that leaves the most larger
+// shapes available (placement.ChoosePosition), when one of its free devices
+// of the size carries the position attribute.
+//
 // Cards reserved for whole-card use for which the size is not the full size
 // are ruled out of the exact request and of "any" (buildClaimExcluding), in
 // every mode. With none to rule out, the exact claim is want itself.
@@ -921,6 +938,16 @@ func (r *GPUAssignmentReconciler) place(ctx context.Context, ga *v1alpha1.GPUAss
 		return exact, ""
 	}
 	pref := &cardPreference{Attribute: r.cfg.CardAttribute, Value: choice.Card.Attribute, Int: choice.Card.AttributeInt}
+	if r.positionPreference() {
+		if pos, ok := placement.ChoosePosition(choice.Card, ga.Spec.Memory); ok {
+			pref.Position = &positionPreference{Attribute: r.cfg.PositionAttribute, Value: pos.Value, Int: pos.Int}
+			log = log.WithValues("position", pos.Value, "positionDevice", pos.Device, "positionReason", pos.Reason,
+				"positionCandidates", pos.Candidates)
+		} else {
+			log = log.WithValues("position", "", "positionReason",
+				fmt.Sprintf("no free device of the size on the card carries the position attribute %s; the card only", r.cfg.PositionAttribute))
+		}
+	}
 	packed := buildClaimExcluding(ga, class.Name, DriverName(class), pref, excl)
 	packed.OwnerReferences = want.OwnerReferences
 	log.Info("placement decision", "card", choice.Card.Attribute, "cardID", choice.Card.ID,
@@ -928,30 +955,63 @@ func (r *GPUAssignmentReconciler) place(ctx context.Context, ga *v1alpha1.GPUAss
 	return packed, choice.Card.Attribute
 }
 
+// positionPreference reports whether --position-preference is on.
+func (r *GPUAssignmentReconciler) positionPreference() bool {
+	return r.position != nil && r.position.Load() && r.cfg.PositionAttribute != ""
+}
+
+// setPositionPreference switches the position preference at run time. The
+// suite uses it to test both settings without a second manager.
+func (r *GPUAssignmentReconciler) setPositionPreference(on bool) {
+	r.position.Store(on)
+}
+
 // placementResult logs, once the claim is reserved, which alternative of a
 // packed claim the scheduler used, counts it, and records an event when it
-// was not the preferred card. A claim without alternatives was counted when
-// it was created.
+// was not the preferred card, and another when the claim asked for a
+// position and got another device of the preferred card. A claim without
+// alternatives was counted when it was created.
 func (r *GPUAssignmentReconciler) placementResult(ctx context.Context, ga *v1alpha1.GPUAssignment, claim *resourcev1.ResourceClaim, res resourcev1.DeviceRequestAllocationResult) {
-	fallback, packed := usedFallback(res)
-	if !packed {
+	sub := allocatedAlternative(res)
+	if sub == "" {
 		return
 	}
 	// The claim's class, not spec.pool: the spec may have been edited since
 	// the claim was made, and the claim is what was placed.
 	pool := claimClass(claim)
 	preferred := claim.Annotations[AnnotationPreferredCard]
-	logf.FromContext(ctx).Info("placement result", "assignment", ga.Name, "namespace", ga.Namespace, "pool", pool,
+	fallback := sub == SubRequestAny
+	log := logf.FromContext(ctx).WithValues("assignment", ga.Name, "namespace", ga.Namespace, "pool", pool,
 		"size", ga.Spec.Memory.String(), "preferredCard", preferred, "card", ga.Status.Card, "device", res.Device,
 		"request", res.Request, "fallback", fallback)
-	if !fallback {
-		r.count(func() { countPlacement(pool, placementPreferred) })
-		return
+	result := placementPreferred
+	switch sub {
+	case SubRequestPosition:
+		result = placementPosition
+	case SubRequestAny:
+		result = placementFallback
 	}
-	r.count(func() { countPlacement(pool, placementFallback) })
-	r.recorder.Eventf(ga, corev1.EventTypeNormal, eventPlacementFallback,
-		"claim %s was allocated device %s on card %s, not on the preferred card %s, which had no room left when the scheduler placed it",
-		claim.Name, res.Device, cardOrUnknown(ga.Status.Card), preferred)
+	positionAsked := hasPositionAlternative(claim)
+	position := claim.Annotations[AnnotationPreferredPosition]
+	if positionAsked {
+		log = log.WithValues("preferredPosition", position)
+	}
+	log.Info("placement result", "result", result)
+	r.count(func() { countPlacement(pool, result) })
+	if fallback {
+		r.recorder.Eventf(ga, corev1.EventTypeNormal, eventPlacementFallback,
+			"claim %s was allocated device %s on card %s, not on the preferred card %s, which had no room left when the scheduler placed it",
+			claim.Name, res.Device, cardOrUnknown(ga.Status.Card), preferred)
+	}
+	if positionAsked && sub != SubRequestPosition {
+		log.Info("position not honoured", "result", result)
+		// A fallback to "any" has its PlacementFallback event already.
+		if sub == SubRequestPreferred {
+			r.recorder.Eventf(ga, corev1.EventTypeNormal, eventPositionFallback,
+				"the scheduler did not place the device at the preferred position %s on card %s; it used %s",
+				position, preferred, res.Device)
+		}
+	}
 }
 
 func cardOrUnknown(card string) string {
@@ -963,7 +1023,7 @@ func cardOrUnknown(card string) string {
 
 // inventoryOptions are the device attributes the pool inventory reads.
 func (r *GPUAssignmentReconciler) inventoryOptions() inventory.Options {
-	return inventory.Options{ProductAttribute: r.cfg.ProductAttribute, CardAttribute: r.cfg.CardAttribute}
+	return inventory.Options{ProductAttribute: r.cfg.ProductAttribute, CardAttribute: r.cfg.CardAttribute, PositionAttribute: r.cfg.PositionAttribute}
 }
 
 // unknownSizeMessage says that the pool does not offer the size, lists the

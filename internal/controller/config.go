@@ -39,13 +39,19 @@ const (
 	// SubRequestPreferred and SubRequestAny name the two alternatives of a
 	// packed claim's request, in order: one device on the preferred card,
 	// then one device on any card. An allocation result names the one used
-	// as "gpu/preferred" or "gpu/any".
+	// as "gpu/preferred" or "gpu/any". With a position preference
+	// (--position-preference), SubRequestPosition comes first: the device at
+	// the preferred position of the preferred card ("gpu/position").
+	SubRequestPosition  = "position"
 	SubRequestPreferred = "preferred"
 	SubRequestAny       = "any"
 	// AnnotationPreferredCard records on a packed claim the card attribute
 	// value of the card it prefers, for diagnosis and for checking a claim
 	// found by name.
 	AnnotationPreferredCard = "gaas.dra-gpu-portal.io/preferred-card"
+	// AnnotationPreferredPosition records, on a claim with the position
+	// alternative, the position attribute value of the device it prefers.
+	AnnotationPreferredPosition = "gaas.dra-gpu-portal.io/preferred-position"
 
 	// ReservationAPIGroup and ReservationResource identify a GPUAssignment in
 	// a claim's status.reservedFor.
@@ -98,6 +104,24 @@ type Config struct {
 	// longer counts as in flight, so a pool is never blocked for good.
 	// Zero means DefaultSerializeTimeout.
 	SerializeTimeout time.Duration
+	// PositionAttribute is the device attribute that gives a device's
+	// position on its card (the simulated driver's partition). Empty: no
+	// position preference is possible.
+	PositionAttribute string
+	// PositionPreference makes a packed claim prefer, before its preferred
+	// card, the device of that card that leaves the most larger shapes
+	// available (the "position" alternative). Nil means the default: on
+	// when PositionAttribute is set, off otherwise; Validate resolves it.
+	PositionPreference *bool
+}
+
+// PositionPreferenceOn reports whether the position preference is on, the
+// default applied: on when PositionAttribute is set.
+func (c *Config) PositionPreferenceOn() bool {
+	if c.PositionPreference == nil {
+		return c.PositionAttribute != ""
+	}
+	return *c.PositionPreference
 }
 
 // Default device attribute names, as the NVIDIA DRA driver publishes them.
@@ -205,6 +229,17 @@ func (c *Config) Validate() error {
 	if c.SerializeTimeout == 0 {
 		c.SerializeTimeout = DefaultSerializeTimeout
 	}
+	if c.PositionAttribute != "" {
+		// Written into the claim's CEL selector, as the card attribute.
+		if err := validateAttributeName(c.PositionAttribute); err != nil {
+			errs = append(errs, fmt.Errorf("position attribute %q: %w", c.PositionAttribute, err))
+		}
+	}
+	on := c.PositionPreferenceOn()
+	if on && c.PositionAttribute == "" {
+		errs = append(errs, errors.New("position preference needs a position attribute"))
+	}
+	c.PositionPreference = &on
 	switch c.Packing {
 	case "":
 		c.Packing = PackingLeastRemaining

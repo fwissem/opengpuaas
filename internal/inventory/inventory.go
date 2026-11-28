@@ -35,6 +35,33 @@ type Options struct {
 	// size are held back (Size.Held) and not counted as free. Values that
 	// match no card are ignored.
 	FullCardOnly map[string]bool
+	// PositionAttribute is the device attribute that gives a device's
+	// position on its card (Device.Position), such as the simulated
+	// driver's partition index. Empty, or missing on a device: the device
+	// has no position.
+	PositionAttribute string
+}
+
+// Device is one device of the pool on its card, with what the choice of a
+// position inside the card needs (Card.LargerAfter).
+type Device struct {
+	// Name is the device name.
+	Name string
+	// Memory is the device's size.
+	Memory resource.Quantity
+	// Free tells that no allocated claim names the device and that what it
+	// consumes fits in what remains of its counter set, as Size.Free counts
+	// it, before any device is held back for whole-card use.
+	Free bool
+	// Position is the value of the position attribute
+	// (Options.PositionAttribute), HasPosition whether the device carries
+	// it, and PositionInt whether it is an integer attribute, which a CEL
+	// selector compares as a number.
+	Position    string
+	PositionInt bool
+	HasPosition bool
+	// consumes is what the device consumes from the counter sets.
+	consumes []resourcev1.DeviceCounterConsumption
 }
 
 // Size is one memory size a pool offers.
@@ -74,6 +101,9 @@ type Card struct {
 	Capacity map[string]resource.Quantity
 	// Devices are the names of the pool's devices on the card, sorted.
 	Devices []string
+	// Members are the pool's devices on the card that have a size, sorted
+	// by name.
+	Members []Device
 	// Sizes are the sizes of the pool's devices on the card, smallest first,
 	// each with the card's total and free devices of that size (free as for
 	// the pool, each device counted on its own).
@@ -98,6 +128,95 @@ type Card struct {
 	// counter set, when hasWhole.
 	wholeSize resource.Quantity
 	hasWhole  bool
+	// remaining is what remains of each counter set the card's devices
+	// consume, by counter set name (within the card's resource pool).
+	remaining map[string]map[string]resource.Quantity
+}
+
+// LargerAfter returns, for each size of the card larger than the named
+// device's, largest first, how many free devices of that size would remain
+// allocatable once that device is taken: a free device of the larger size
+// still counts when what it consumes fits in what remains of its counter
+// sets after the named device's consumption is taken off as well (two
+// devices conflict when their consumptions cannot both be satisfied). Each
+// larger device is counted on its own, as Size.Free counts them. Total is
+// the card's number of devices of the size. ok is false when the card has
+// no such device.
+func (c *Card) LargerAfter(name string) (sizes []Size, ok bool) {
+	var taken *Device
+	for i := range c.Members {
+		if c.Members[i].Name == name {
+			taken = &c.Members[i]
+			break
+		}
+	}
+	if taken == nil {
+		return nil, false
+	}
+	for i := len(c.Sizes) - 1; i >= 0 && c.Sizes[i].Memory.Cmp(taken.Memory) > 0; i-- {
+		s := Size{Memory: c.Sizes[i].Memory.DeepCopy(), Total: c.Sizes[i].Total}
+		for j := range c.Members {
+			d := &c.Members[j]
+			if d.Name != taken.Name && d.Free && d.Memory.Cmp(s.Memory) == 0 && c.fitsAfter(taken, d) {
+				s.Free++
+			}
+		}
+		sizes = append(sizes, s)
+	}
+	return sizes, true
+}
+
+// fitsAfter reports whether what d consumes fits in what remains of its
+// counter sets once taken's consumption is taken off too. A counter set or
+// a counter the slices do not publish does not fit.
+func (c *Card) fitsAfter(taken, d *Device) bool {
+	for _, cc := range d.consumes {
+		set, ok := c.remaining[cc.CounterSet]
+		if !ok {
+			return false
+		}
+		for name, want := range cc.Counters {
+			rem, ok := set[name]
+			if !ok {
+				return false
+			}
+			rem = rem.DeepCopy()
+			for _, tc := range taken.consumes {
+				if tc.CounterSet != cc.CounterSet {
+					continue
+				}
+				if v, ok := tc.Counters[name]; ok {
+					rem.Sub(v.Value)
+				}
+			}
+			if want.Value.Cmp(rem) > 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// noteCounters records what remains of the counter sets the device
+// consumes, the first time the card sees each.
+func (c *Card) noteCounters(sd sliceDevice, counters map[counterKey]map[string]resource.Quantity) {
+	for _, cc := range sd.dev.ConsumesCounters {
+		if _, seen := c.remaining[cc.CounterSet]; seen {
+			continue
+		}
+		rem, ok := counters[counterKey{sd.pool, cc.CounterSet}]
+		if !ok {
+			continue
+		}
+		if c.remaining == nil {
+			c.remaining = map[string]map[string]resource.Quantity{}
+		}
+		set := make(map[string]resource.Quantity, len(rem))
+		for k, v := range rem {
+			set[k] = v.DeepCopy()
+		}
+		c.remaining[cc.CounterSet] = set
+	}
 }
 
 // FreeFor returns how many devices of this size the card could take now,
@@ -380,6 +499,10 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 			s.Free++
 			cs.Free++
 		}
+		member := Device{Name: sd.dev.Name, Memory: mem.DeepCopy(), Free: free, consumes: sd.dev.ConsumesCounters}
+		member.Position, member.PositionInt, member.HasPosition = typedAttribute(sd.dev.Attributes, driver, opts.PositionAttribute)
+		c.Members = append(c.Members, member)
+		c.noteCounters(sd, counters)
 	}
 
 	if len(models) == 1 && !missingModel {
@@ -390,6 +513,7 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 	for _, c := range cards {
 		slices.Sort(c.Devices)
 		c.Devices = slices.Compact(c.Devices)
+		slices.SortFunc(c.Members, func(a, b Device) int { return cmp.Compare(a.Name, b.Name) })
 		slices.SortFunc(c.Sizes, func(a, b Size) int { return a.Memory.Cmp(b.Memory) })
 		c.setFullSize()
 		if c.Attribute != "" && opts.FullCardOnly[c.Attribute] {

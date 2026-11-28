@@ -29,6 +29,7 @@ const (
 	stateHeld  = "held"
 
 	// Values of the result label of metricPlacements.
+	placementPosition  = "position"
 	placementPreferred = "preferred"
 	placementFallback  = "fallback"
 	placementNone      = "none"
@@ -45,7 +46,7 @@ var (
 	}, []string{"pool", "card"})
 	placements = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: metricPlacements,
-		Help: "Placements of claims: allocated on the preferred card (preferred), on another card (fallback), or created without a preferred card (none).",
+		Help: "Placements of claims: allocated at the preferred position of the preferred card (position), elsewhere on the preferred card (preferred), on another card (fallback), or created without a preferred card (none).",
 	}, []string{"pool", "result"})
 	requestsRejected = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: metricRequestsRejected,

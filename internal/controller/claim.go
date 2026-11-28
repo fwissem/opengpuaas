@@ -31,6 +31,20 @@ type cardPreference struct {
 	Value string
 	// Int tells that the attribute is an integer.
 	Int bool
+	// Position, when set, is the device of the card the claim prefers
+	// first (--position-preference).
+	Position *positionPreference
+}
+
+// positionPreference is the device a claim prefers on its preferred card:
+// the value of the position attribute that the device carries.
+type positionPreference struct {
+	// Attribute is the position attribute's name (--position-attribute).
+	Attribute string
+	// Value is its value on the preferred device.
+	Value string
+	// Int tells that the attribute is an integer.
+	Int bool
 }
 
 // cardValue is the card attribute's value on one card, and whether the
@@ -63,10 +77,16 @@ func buildClaim(ga *v1alpha1.GPUAssignment, deviceClass, driver string, pref *ca
 // scheduler takes the first it can satisfy. The preferred card is also
 // recorded in the annotation AnnotationPreferredCard.
 //
+// With a preferred position (pref.Position), a third alternative comes
+// first: "position", the device at that position on the preferred card
+// (positionSelector), and the position is recorded in the annotation
+// AnnotationPreferredPosition. "preferred" and "any" are unchanged.
+//
 // With excluded cards (cards reserved for whole-card use), the selector of
 // the exact request and of "any" also rules them out (ExclusionSelector), so
-// the scheduler cannot place the claim there; "preferred" names a card that
-// is never excluded. Without any, the claim is byte for byte buildClaim's.
+// the scheduler cannot place the claim there; "preferred" and "position"
+// name a card that is never excluded. Without any, the claim is byte for
+// byte buildClaim's.
 func buildClaimExcluding(ga *v1alpha1.GPUAssignment, deviceClass, driver string, pref *cardPreference, excl *cardExclusion) *resourcev1.ResourceClaim {
 	size := CELSelector(driver, ga.Spec.Memory)
 	anyCard := size
@@ -90,7 +110,17 @@ func buildClaimExcluding(ga *v1alpha1.GPUAssignment, deviceClass, driver string,
 		}
 	} else {
 		claim.Annotations = map[string]string{AnnotationPreferredCard: pref.Value}
-		req.FirstAvailable = []resourcev1.DeviceSubRequest{
+		if pref.Position != nil {
+			claim.Annotations[AnnotationPreferredPosition] = pref.Position.Value
+			req.FirstAvailable = append(req.FirstAvailable, resourcev1.DeviceSubRequest{
+				Name:            SubRequestPosition,
+				DeviceClassName: deviceClass,
+				AllocationMode:  resourcev1.DeviceAllocationModeExactCount,
+				Count:           1,
+				Selectors:       celSelectors(positionSelector(driver, pref, size)),
+			})
+		}
+		req.FirstAvailable = append(req.FirstAvailable, []resourcev1.DeviceSubRequest{
 			{
 				Name:            SubRequestPreferred,
 				DeviceClassName: deviceClass,
@@ -105,7 +135,7 @@ func buildClaimExcluding(ga *v1alpha1.GPUAssignment, deviceClass, driver string,
 				Count:           1,
 				Selectors:       celSelectors(anyCard),
 			},
-		}
+		}...)
 	}
 	claim.Spec.Devices.Requests = []resourcev1.DeviceRequest{req}
 	return claim
@@ -119,6 +149,24 @@ func celSelectors(expression string) []resourcev1.DeviceSelector {
 // card attribute has the preferred card's value, and the size selector.
 func preferredSelector(driver string, pref *cardPreference, size string) string {
 	return CardSelector(driver, pref.Attribute, pref.Value, pref.Int) + " && " + size
+}
+
+// positionSelector is the CEL selector of the "position" alternative: the
+// size selector, the preferred card (CardSelector) and the preferred
+// position (PositionSelector), in that order. pref.Position must be set.
+func positionSelector(driver string, pref *cardPreference, size string) string {
+	p := pref.Position
+	return size + " && " + CardSelector(driver, pref.Attribute, pref.Value, pref.Int) + " && " +
+		PositionSelector(driver, p.Attribute, p.Value, p.Int)
+}
+
+// PositionSelector returns the CEL expression that selects the devices whose
+// position attribute has the given value, guarded by a presence test as
+// CardSelector is: a device without the attribute (the simulated driver's
+// full device may have no partition) is a non-match, not an evaluation
+// error, so the claim falls back to its "preferred" alternative.
+func PositionSelector(driver, attribute, value string, isInt bool) string {
+	return CardSelector(driver, attribute, value, isInt)
 }
 
 // CardSelector returns the CEL expression that selects the devices whose
@@ -343,6 +391,21 @@ func claimRequestClass(req resourcev1.DeviceRequest) string {
 	return ""
 }
 
+// allocatedAlternative returns the alternative of a packed claim an
+// allocation result came from (SubRequestPosition, SubRequestPreferred or
+// SubRequestAny), or "" for a claim without alternatives.
+func allocatedAlternative(res resourcev1.DeviceRequestAllocationResult) string {
+	_, sub, _ := strings.Cut(res.Request, "/")
+	return sub
+}
+
+// hasPositionAlternative reports whether the claim's request starts with the
+// position alternative.
+func hasPositionAlternative(claim *resourcev1.ResourceClaim) bool {
+	reqs := claim.Spec.Devices.Requests
+	return len(reqs) == 1 && len(reqs[0].FirstAvailable) == 3 && reqs[0].FirstAvailable[0].Name == SubRequestPosition
+}
+
 // usedFallback reports whether an allocation result came from the "any"
 // alternative of a packed claim, and whether the result is from a packed
 // claim at all.
@@ -422,15 +485,26 @@ func releasePatch(claim *resourcev1.ResourceClaim, index int) ([]byte, error) {
 // claimMismatch compares the spec of an existing claim with the one the
 // controller would create without a preferred card (want, built by
 // buildClaim with a nil preference). It returns "" when they match,
-// otherwise what differs. The claim may have either shape buildClaim
-// builds, whatever --packing says now: the exact request of want, or the two
-// alternatives "preferred" and "any" of the same class and size, the
-// preferred one selecting the card named in the claim's
+// otherwise what differs. The claim may have any shape buildClaim builds,
+// whatever --packing and --position-preference say now: the exact request
+// of want, or the two alternatives "preferred" and "any" of the same class
+// and size, the preferred one selecting the card named in the claim's
 // AnnotationPreferredCard (cardAttribute is --card-attribute; the card is
-// compared as a string or as an integer). Only the fields the controller
-// sets are allowed: an extra constraint, configuration, alternative,
-// selector or admin access makes the claim something other than what the
-// assignment asked for.
+// compared as a string or as an integer), or the three alternatives
+// "position", "preferred" and "any", the first selecting exactly as
+// positionSelector builds it that card and the position of
+// AnnotationPreferredPosition (as a string or as an integer).
+//
+// The position attribute is read from the claim's own "position" selector,
+// not from --position-attribute: the setting may be removed or renamed
+// while a claim made under it holds a valid reservation, and that claim is
+// still the assignment's. The name read must be a valid attribute name
+// (validateAttributeName), and the selector rebuilt with it must give the
+// same text, so only the controller's canonical form passes.
+//
+// Only the fields the controller sets are allowed: an extra constraint,
+// configuration, alternative, selector or admin access makes the claim
+// something other than what the assignment asked for.
 //
 // The selector of the exact request and of "any" is the size selector,
 // alone or followed by an exclusion of cards reserved for whole-card use in
@@ -469,33 +543,124 @@ func claimMismatch(have, want *resourcev1.ResourceClaim, driver, cardAttribute s
 			return "request asks for admin access"
 		}
 		return deviceMismatch("request", he.DeviceClassName, he.AllocationMode, he.Count, he.Tolerations, he.Capacity, he.Selectors, we, anyCard(he.Selectors))
-	case h.Exactly == nil && len(h.FirstAvailable) == 2:
+	case h.Exactly == nil && (len(h.FirstAvailable) == 2 || len(h.FirstAvailable) == 3):
 		card := have.Annotations[AnnotationPreferredCard]
 		if card == "" {
 			return fmt.Sprintf("request has alternatives but the claim has no %s annotation", AnnotationPreferredCard)
 		}
-		pref, other := h.FirstAvailable[0], h.FirstAvailable[1]
+		alts := h.FirstAvailable
+		var position *resourcev1.DeviceSubRequest
+		if len(alts) == 3 {
+			if alts[0].Name != SubRequestPosition {
+				return fmt.Sprintf("the first of three alternatives is named %q, want %q", alts[0].Name, SubRequestPosition)
+			}
+			position, alts = &alts[0], alts[1:]
+		}
+		pref, other := alts[0], alts[1]
 		if pref.Name != SubRequestPreferred || other.Name != SubRequestAny {
 			return fmt.Sprintf("alternatives are named %q and %q, want %q and %q", pref.Name, other.Name, SubRequestPreferred, SubRequestAny)
 		}
 		if diff := deviceMismatch("alternative "+SubRequestAny, other.DeviceClassName, other.AllocationMode, other.Count, other.Tolerations, other.Capacity, other.Selectors, we, anyCard(other.Selectors)); diff != "" {
 			return diff
 		}
-		// The card attribute's type is not recorded: either form is one
-		// the controller may have built.
-		choices := []string{preferredSelector(driver, &cardPreference{Attribute: cardAttribute, Value: card}, size)}
-		if _, err := strconv.ParseInt(card, 10, 64); err == nil {
-			choices = append(choices, preferredSelector(driver, &cardPreference{Attribute: cardAttribute, Value: card, Int: true}, size))
+		// The attributes' types are not recorded: either form is one the
+		// controller may have built.
+		cards := typedChoices(card)
+		var choices []string
+		for _, c := range cards {
+			choices = append(choices, preferredSelector(driver, &cardPreference{Attribute: cardAttribute, Value: c.Value, Int: c.Int}, size))
 		}
-		var diff string
-		for _, c := range choices {
-			if diff = deviceMismatch("alternative "+SubRequestPreferred, pref.DeviceClassName, pref.AllocationMode, pref.Count, pref.Tolerations, pref.Capacity, pref.Selectors, we, c); diff == "" {
-				return ""
+		if diff := oneOf("alternative "+SubRequestPreferred, pref, we, choices); diff != "" {
+			return diff
+		}
+		if position == nil {
+			return ""
+		}
+		pos := have.Annotations[AnnotationPreferredPosition]
+		if pos == "" {
+			return fmt.Sprintf("request has a %s alternative but the claim has no %s annotation", SubRequestPosition, AnnotationPreferredPosition)
+		}
+		positionAttribute, ok := "", false
+		if len(position.Selectors) == 1 && position.Selectors[0].CEL != nil {
+			positionAttribute, ok = positionAttributeOf(position.Selectors[0].CEL.Expression, size, driver, cardAttribute, cards)
+		}
+		if !ok {
+			return fmt.Sprintf("alternative %s: its selector names no valid position attribute after the size and the card", SubRequestPosition)
+		}
+		choices = nil
+		for _, c := range cards {
+			for _, p := range typedChoices(pos) {
+				choices = append(choices, positionSelector(driver, &cardPreference{Attribute: cardAttribute, Value: c.Value, Int: c.Int,
+					Position: &positionPreference{Attribute: positionAttribute, Value: p.Value, Int: p.Int}}, size))
 			}
 		}
-		return diff
+		return oneOf("alternative "+SubRequestPosition, *position, we, choices)
 	}
-	return "request is neither an exact request nor the alternatives preferred and any"
+	return "request is neither an exact request nor the alternatives the controller builds (preferred and any, or position, preferred and any)"
+}
+
+// positionAttributeOf reads the position attribute out of a "position"
+// selector: after the exact size and card text (in one of the card's forms),
+// the presence guard "<name>" in device.attributes["<domain>"]. A name in
+// the driver's domain is returned unqualified, as positionSelector writes
+// both alike. ok is false when the selector does not start that way or the
+// name is not a valid attribute name; the caller still compares the whole
+// selector with the one rebuilt from the name.
+func positionAttributeOf(selector, size, driver, cardAttribute string, cards []cardValue) (string, bool) {
+	for _, c := range cards {
+		rest, ok := strings.CutPrefix(selector, size+" && "+CardSelector(driver, cardAttribute, c.Value, c.Int)+" && ")
+		if !ok {
+			continue
+		}
+		lit, err := strconv.QuotedPrefix(rest)
+		if err != nil {
+			return "", false
+		}
+		name, err := strconv.Unquote(lit)
+		if err != nil {
+			return "", false
+		}
+		rest, ok = strings.CutPrefix(rest[len(lit):], " in device.attributes[")
+		if !ok {
+			return "", false
+		}
+		if lit, err = strconv.QuotedPrefix(rest); err != nil {
+			return "", false
+		}
+		domain, err := strconv.Unquote(lit)
+		if err != nil {
+			return "", false
+		}
+		attr := name
+		if domain != driver {
+			attr = domain + "/" + name
+		}
+		return attr, validateAttributeName(attr) == nil
+	}
+	return "", false
+}
+
+// typedChoices are the forms in which the controller may have written an
+// attribute value it recorded as text: a string, and an integer when it
+// reads as one.
+func typedChoices(v string) []cardValue {
+	out := []cardValue{{Value: v}}
+	if _, err := strconv.ParseInt(v, 10, 64); err == nil {
+		out = append(out, cardValue{Value: v, Int: true})
+	}
+	return out
+}
+
+// oneOf compares an alternative with the exact request the controller
+// builds, its selector being one of choices.
+func oneOf(what string, s resourcev1.DeviceSubRequest, we *resourcev1.ExactDeviceRequest, choices []string) string {
+	var diff string
+	for _, c := range choices {
+		if diff = deviceMismatch(what, s.DeviceClassName, s.AllocationMode, s.Count, s.Tolerations, s.Capacity, s.Selectors, we, c); diff == "" {
+			return ""
+		}
+	}
+	return diff
 }
 
 // deviceMismatch compares one exact request or alternative with the exact
