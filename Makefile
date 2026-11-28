@@ -141,8 +141,10 @@ CONTAINER_TOOL ?= podman
 
 .PHONY: image
 BUILD_JOBS ?=
+# Memory limit for the build container (for example 1800m); empty means no limit.
+BUILD_MEMORY ?=
 image: ## Build the application image with podman from the vendored module (no network needed).
-	$(CONTAINER_TOOL) build --file Containerfile --build-arg APP_VERSION=$(VERSION) --build-arg APP_COMMIT=$(COMMIT) --build-arg BUILD_JOBS=$(BUILD_JOBS) --tag $(IMG) .
+	$(CONTAINER_TOOL) build --file Containerfile --build-arg APP_VERSION=$(VERSION) --build-arg APP_COMMIT=$(COMMIT) --build-arg BUILD_JOBS=$(BUILD_JOBS) $(if $(BUILD_MEMORY),--memory=$(BUILD_MEMORY) --memory-swap=$(BUILD_MEMORY)) --tag $(IMG) .
 
 .PHONY: push
 push: ## Push the application image and print its digest.
