@@ -49,6 +49,8 @@ func TestFlagDefaults(t *testing.T) {
 		ProductAttribute:     "productName",
 		CardAttribute:        "parentUUID",
 		PolicyParams:         types.NamespacedName{Namespace: "dra-gpu-portal", Name: "dra-gpu-portal-policy-params"},
+		DefaultDuration:      24 * time.Hour,
+		MaxDuration:          168 * time.Hour,
 	}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("defaults = %+v, want %+v", cfg, want)
@@ -134,5 +136,17 @@ func TestOAuthClientFlag(t *testing.T) {
 	cfg = parse(t, "--oauth-client", "", "--accept-bearer")
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("empty --oauth-client with --accept-bearer refused: %v", err)
+	}
+}
+
+func TestDurationFlags(t *testing.T) {
+	cfg := parse(t, "--default-duration", "2h", "--max-duration", "72h")
+	if cfg.DefaultDuration != 2*time.Hour || cfg.MaxDuration != 72*time.Hour || cfg.Validate() != nil {
+		t.Fatalf("durations %s %s: %v", cfg.DefaultDuration, cfg.MaxDuration, cfg.Validate())
+	}
+	for _, args := range [][]string{{"--default-duration", "0s"}, {"--max-duration", "0s"}, {"--default-duration", "200h"}} {
+		if cfg := parse(t, args...); cfg.Validate() == nil {
+			t.Errorf("%v accepted", args)
+		}
 	}
 }

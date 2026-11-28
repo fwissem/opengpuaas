@@ -30,6 +30,13 @@ type pageData struct {
 	// CacheSeconds is the longest age of the inventory shown.
 	CacheSeconds int
 	Inv          *InventoryView
+	// CSRF is the token the page's forms send back.
+	CSRF string
+	// CSRFField is the name of the form field that carries CSRF.
+	CSRFField string
+	NS        *namespacesPage
+	Assign    *assignPage
+	Message   *messagePage
 }
 
 // parsePages parses the page templates, each with the base layout. The
@@ -38,7 +45,7 @@ type pageData struct {
 // are shown as text.
 func parsePages(files fs.FS) (map[string]*template.Template, error) {
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"inventory"} {
+	for _, name := range []string{"inventory", "namespaces", "assign", "message"} {
 		t, err := template.ParseFS(files, "base.html", name+".html")
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %w", name, err)
@@ -51,6 +58,12 @@ func parsePages(files fs.FS) (map[string]*template.Template, error) {
 // render writes a page, after rendering it completely: a template error
 // gives a 500 and no partial page.
 func (s *Server) render(w http.ResponseWriter, name string, data pageData) {
+	s.renderStatus(w, http.StatusOK, name, data)
+}
+
+// renderStatus is render with the status code code.
+func (s *Server) renderStatus(w http.ResponseWriter, code int, name string, data pageData) {
+	data.CSRFField = auth.CSRFFieldName
 	var buf bytes.Buffer
 	if err := s.pages[name].ExecuteTemplate(&buf, "base.html", data); err != nil {
 		s.log.Error("rendering a page failed", "page", name, "error", err)
@@ -58,6 +71,7 @@ func (s *Server) render(w http.ResponseWriter, name string, data pageData) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(code)
 	_, _ = w.Write(buf.Bytes())
 }
 

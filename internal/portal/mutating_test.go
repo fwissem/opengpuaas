@@ -196,13 +196,18 @@ func TestMethodsOnWritePath(t *testing.T) {
 }
 
 // TestEveryWriteRouteIsWrapped checks the route table: every non-GET route
-// goes through mutating. The table is empty until the forms arrive.
+// goes through mutating, and the form routes are there.
 func TestEveryWriteRouteIsWrapped(t *testing.T) {
 	s := newTestServer(t)
+	for _, want := range []string{"POST " + routeAssign, "POST " + routeRelease, "POST " + routeRenew} {
+		if _, ok := s.srv.writes[want]; !ok {
+			t.Errorf("write route %q is missing", want)
+		}
+	}
 	for key, h := range s.srv.writes {
 		method, path, ok := strings.Cut(key, " ")
-		if !ok || method == http.MethodGet || method == http.MethodHead || !strings.HasPrefix(path, "/api/") {
-			t.Errorf("write route %q: want \"METHOD /api/...\" with a method other than GET or HEAD", key)
+		if !ok || method == http.MethodGet || method == http.MethodHead || !strings.HasPrefix(path, "/") {
+			t.Errorf("write route %q: want \"METHOD /path\" with a method other than GET or HEAD", key)
 		}
 		if _, ok := h.(*mutatingHandler); !ok {
 			t.Errorf("write route %q is not registered through mutating", key)

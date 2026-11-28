@@ -15,6 +15,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/dra-gpu-portal/internal/auth"
 	"github.com/fwissem/dra-gpu-portal/internal/portal/ui"
@@ -56,10 +57,22 @@ func RegisterMetrics(reg prometheus.Registerer) error {
 	return auth.RegisterMetrics(reg)
 }
 
+// Kube is what the portal needs of the API: reads, and the GPUAssignment
+// writes it makes on a user's behalf after checking the user. A
+// controller-runtime client.Client is one.
+type Kube interface {
+	client.Reader
+	Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error
+	Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error
+	Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error
+}
+
 // Server serves the portal's routes. Read routes (GET, HEAD) are in api and
 // may use cached answers. Every non-GET route must be in writes and be
 // registered through Server.mutating, which reviews the token again, checks
-// the CSRF token and gives the handler only fresh checks.
+// the CSRF token and gives the handler only fresh checks. A route path may
+// hold {name} segments (see matchRoute); the handler reads them with
+// r.PathValue.
 type Server struct {
 	cfg        Config
 	authn      *auth.Authenticator
@@ -67,6 +80,9 @@ type Server struct {
 	namespaces *Namespaces
 	csrf       *auth.CSRF
 	inventory  *Inventory
+	kube       Kube
+	limiter    *rateLimiter
+	now        func() time.Time
 	pages      map[string]*template.Template
 	static     fs.FS
 	log        *slog.Logger
@@ -77,23 +93,85 @@ type Server struct {
 
 // NewServer returns a server for cfg, which must be valid.
 // A template that does not parse is an error the caller must treat as fatal.
-func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, namespaces *Namespaces, csrf *auth.CSRF, inv *Inventory, log *slog.Logger) (*Server, error) {
+// kube reads the objects behind the pages and makes the GPUAssignment
+// writes.
+func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, namespaces *Namespaces, csrf *auth.CSRF, inv *Inventory, kube Kube, log *slog.Logger) (*Server, error) {
 	pages, err := parsePages(ui.Templates())
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{cfg: cfg, authn: authn, checker: checker, namespaces: namespaces, csrf: csrf, inventory: inv, pages: pages, static: ui.Static(), log: log}
+	s := &Server{cfg: cfg, authn: authn, checker: checker, namespaces: namespaces, csrf: csrf, inventory: inv, kube: kube,
+		now: time.Now, pages: pages, static: ui.Static(), log: log}
+	s.limiter = newRateLimiter(WriteRateLimit, WriteRateWindow, func() time.Time { return s.now() })
 	s.api = map[string]http.HandlerFunc{
-		routeMe:           s.handleMe,
-		routeNamespaces:   s.handleNamespaces,
-		routeAPIInventory: s.handleInventoryAPI,
-		routeInventory:    s.handleInventoryPage,
-		routeRoot:         s.handleRoot,
+		routeMe:             s.handleMe,
+		routeNamespaces:     s.handleNamespaces,
+		routeAPIInventory:   s.handleInventoryAPI,
+		routeInventory:      s.handleInventoryPage,
+		routeRoot:           s.handleRoot,
+		routeNamespacesPage: s.handleNamespacesPage,
+		routeAssign:         s.handleAssignPage,
+		routeAPIAssignments: s.handleAssignmentsAPI,
 	}
-	// No state-changing route yet; the forms of P3 add theirs here, each
-	// through s.mutating.
-	s.writes = map[string]http.Handler{}
+	// Every state-changing route, each through s.mutating.
+	s.writes = map[string]http.Handler{
+		http.MethodPost + " " + routeAssign:  s.mutating(s.handleAssign),
+		http.MethodPost + " " + routeRelease: s.mutating(s.handleRelease),
+		http.MethodPost + " " + routeRenew:   s.mutating(s.handleRenew),
+	}
 	return s, nil
+}
+
+// matchRoute matches path against a route pattern, whose segments are
+// literal or {name} (exactly one non-empty segment). It returns the values
+// of the named segments, in order, as name, value pairs.
+func matchRoute(pattern, path string) ([]string, bool) {
+	if !strings.Contains(pattern, "{") {
+		return nil, pattern == path
+	}
+	ps, xs := strings.Split(pattern, "/"), strings.Split(path, "/")
+	if len(ps) != len(xs) {
+		return nil, false
+	}
+	var vals []string
+	for i, p := range ps {
+		if name, ok := strings.CutPrefix(p, "{"); ok && strings.HasSuffix(name, "}") {
+			if xs[i] == "" {
+				return nil, false
+			}
+			vals = append(vals, strings.TrimSuffix(name, "}"), xs[i])
+			continue
+		}
+		if p != xs[i] {
+			return nil, false
+		}
+	}
+	return vals, true
+}
+
+// lookupRoute finds the route of path in a table keyed by prefix+pattern:
+// an exact pattern first, then one with named segments (the tables are
+// small and their patterns do not overlap).
+func lookupRoute[H any](table map[string]H, prefix, path string) (h H, pattern string, vals []string, ok bool) {
+	if h, ok := table[prefix+path]; ok {
+		return h, path, nil, true
+	}
+	for k, h := range table {
+		p, found := strings.CutPrefix(k, prefix)
+		if !found || !strings.Contains(p, "{") {
+			continue
+		}
+		if vals, ok := matchRoute(p, path); ok {
+			return h, p, vals, true
+		}
+	}
+	return h, "", nil, false
+}
+
+func setPathValues(r *http.Request, vals []string) {
+	for i := 0; i+1 < len(vals); i += 2 {
+		r.SetPathValue(vals[i], vals[i+1])
+	}
 }
 
 // NewHTTPServer returns an http.Server for addr with the portal's timeouts
@@ -113,7 +191,8 @@ func NewHTTPServer(addr string, h http.Handler) *http.Server {
 // Handler returns the handler of the user listener. Every route needs an
 // identity except the static files under /static/ (they hold nothing of the
 // cluster, and the assets of a page must load whatever the state of the
-// login); an unknown path is 404; a method other than GET or HEAD is 405 (state-changing routes, and their CSRF check, come with the forms).
+// login); an unknown path is 404; a method the path's routes do not take is
+// 405.
 func (s *Server) Handler() http.Handler {
 	return securityHeaders(s.logRequests(http.HandlerFunc(s.route)))
 }
@@ -152,12 +231,14 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	r = r.WithContext(ctx)
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		if h, ok := s.writes[r.Method+" "+r.URL.Path]; ok {
+		if h, _, vals, ok := lookupRoute(s.writes, r.Method+" ", r.URL.Path); ok {
+			setPathValues(r, vals)
 			h.ServeHTTP(w, r)
 			return
 		}
 	}
-	h, known := s.api[r.URL.Path]
+	h, _, vals, known := lookupRoute(s.api, "", r.URL.Path)
+	setPathValues(r, vals)
 	s.authn.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id, _ := auth.FromContext(r.Context())
 		if info, ok := r.Context().Value(requestInfoKey{}).(*requestInfo); ok {
@@ -183,12 +264,13 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 // when no route has that path.
 func (s *Server) allowed(path string) string {
 	var methods []string
-	if _, ok := s.api[path]; ok {
+	if _, _, _, ok := lookupRoute(s.api, "", path); ok {
 		methods = append(methods, http.MethodGet, http.MethodHead)
 	}
 	var writes []string
 	for k := range s.writes {
-		if m, p, _ := strings.Cut(k, " "); p == path {
+		m, p, _ := strings.Cut(k, " ")
+		if _, ok := matchRoute(p, path); ok && !slices.Contains(writes, m) {
 			writes = append(writes, m)
 		}
 	}
@@ -196,13 +278,20 @@ func (s *Server) allowed(path string) string {
 	return strings.Join(append(methods, writes...), ", ")
 }
 
-// routeName is the route label of path: the path of a route, or routeOther.
+// routeName is the route label of path: the pattern of its route (never
+// the names in it, so the label stays bounded), or routeOther.
 func (s *Server) routeName(path string) string {
 	if strings.HasPrefix(path, routeStatic) {
 		return routeStaticLabel
 	}
-	if s.allowed(path) != "" {
-		return path
+	if _, p, _, ok := lookupRoute(s.api, "", path); ok {
+		return p
+	}
+	for k := range s.writes {
+		_, p, _ := strings.Cut(k, " ")
+		if _, ok := matchRoute(p, path); ok {
+			return p
+		}
 	}
 	return routeOther
 }

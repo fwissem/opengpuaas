@@ -11,8 +11,8 @@
   <span class="brand">GPU portal</span>
   <nav class="nav" aria-label="Main">
     <a href="/inventory"{{if eq .Active "inventory"}} class="nav-link nav-current" aria-current="page"{{else}} class="nav-link"{{end}}>Inventory</a>
-    <span class="nav-link nav-disabled" aria-disabled="true">My namespaces</span>
-    <span class="nav-link nav-disabled" aria-disabled="true">Assign</span>
+    <a href="/namespaces"{{if eq .Active "namespaces"}} class="nav-link nav-current" aria-current="page"{{else}} class="nav-link"{{end}}>My namespaces</a>
+    <a href="/assign"{{if eq .Active "assign"}} class="nav-link nav-current" aria-current="page"{{else}} class="nav-link"{{end}}>Assign</a>
     <span class="nav-link nav-disabled" aria-disabled="true">Admin</span>
   </nav>
   <div class="user">

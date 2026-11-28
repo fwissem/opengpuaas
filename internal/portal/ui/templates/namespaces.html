@@ -1,0 +1,87 @@
+{{define "title"}}My namespaces - GPU portal{{end}}
+{{define "content"}}
+<div class="page-header">
+  <h1>My namespaces</h1>
+  <p class="muted">The GPU assignments and the GPU quota of the namespaces you can deploy to (or only view).
+    {{if .NS.AnyWritable}}<a href="/assign">Assign a GPU to a namespace</a>{{end}}</p>
+</div>
+{{$csrf := .CSRF}}{{$field := .CSRFField}}
+{{range .NS.Namespaces}}{{$ns := .}}
+<section class="card" id="{{.Name}}">
+  <div class="card-title">
+    <h2>{{.Name}}</h2>
+    {{if .Writable}}<span class="label label-green">Can deploy</span>{{else}}<span class="label">Read only</span>{{end}}
+    <span class="muted">Longest duration: {{.MaxDuration}}</span>
+    {{if .Writable}}<a href="/assign?namespace={{.Name}}">Assign a GPU here</a>{{end}}
+  </div>
+  {{if .Problem}}<div class="alert alert-danger" role="status">{{.Problem}}</div>{{end}}
+  <h3>GPU quota</h3>
+  <table class="table">
+    <thead><tr><th scope="col">Pool</th><th scope="col">Access</th><th scope="col" class="num">Devices used</th><th scope="col" class="num">Devices allowed</th></tr></thead>
+    <tbody>
+    {{range .Quotas}}
+      <tr>
+        <th scope="row">{{.Pool}}</th>
+        <td>{{if .Access}}<span class="label label-green">Granted</span>{{else}}<span class="label">No quota (NoPoolAccess)</span>{{end}}</td>
+        <td class="num">{{if .Used}}{{.Used}}{{else}}-{{end}}</td>
+        <td class="num">{{if .Hard}}{{.Hard}}{{else}}-{{end}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  <h3>Assignments</h3>
+  {{range .Assignments}}
+  <div class="assignment" id="{{.Anchor}}">
+    <div class="card-title">
+      <h4>{{.Name}}</h4>
+      <span class="label label-blue">{{if .Phase}}{{.Phase}}{{else}}New{{end}}</span>
+      {{if .Expired}}<span class="label label-red">expired</span>{{else if .Expiring}}<span class="label label-orange">expiring</span>{{end}}
+      {{if .Deleting}}<span class="label">being released</span>{{end}}
+    </div>
+    {{if .Expired}}<div class="alert alert-warning" role="status">This assignment has expired. The workload keeps running for now; renew it to keep the GPU.</div>{{end}}
+    <dl class="facts">
+      <dt>Pool and size</dt><dd>{{.Pool}}, {{.Memory}}</dd>
+      <dt>Status</dt><dd>{{if .Reason}}{{.Reason}}{{else}}-{{end}}{{if .Message}} <span class="muted">{{.Message}}</span>{{end}}</dd>
+      <dt>Device</dt><dd>{{if .Device}}{{.Device}}{{else}}<span class="muted">none yet</span>{{end}}{{if .Model}} <span class="muted">{{.Model}}</span>{{end}}</dd>
+      <dt>Card</dt><dd>{{if .Card}}{{.Card}}{{else}}<span class="muted">-</span>{{end}}</dd>
+      <dt>Pods using it</dt><dd>{{.Consumers}}</dd>
+      <dt>Requested by</dt><dd>{{if .Requester}}{{.Requester}}{{else}}<span class="muted">-</span>{{end}}</dd>
+      <dt>Created</dt><dd>{{.CreatedText}}, duration {{.Duration}}</dd>
+      <dt>Expires</dt><dd>{{if .ExpiresText}}{{.ExpiresText}}{{else}}<span class="muted">not set yet</span>{{end}}</dd>
+      <dt>Claim</dt><dd>{{if .ClaimName}}<code>{{.ClaimName}}</code>{{else}}<span class="muted">not created yet</span>{{end}}</dd>
+    </dl>
+    {{if .Manifest}}
+    <details>
+      <summary>Use it in a pod</summary>
+      <p class="muted">Reference the claim by name in the pod's resourceClaims:</p>
+      <pre class="snippet">{{.Manifest}}</pre>
+    </details>
+    {{end}}
+    {{if or .CanRenew .CanRelease}}
+    <div class="actions">
+      {{if .CanRenew}}
+      <form method="post" action="/namespaces/{{$ns.Name}}/assignments/{{.Name}}/renew" class="inline-form">
+        <input type="hidden" name="{{$field}}" value="{{$csrf}}">
+        <label for="renew-{{.Anchor}}">Duration from creation</label>
+        <input type="text" id="renew-{{.Anchor}}" name="duration" value="{{.RenewDefault}}" size="8" maxlength="32" required>
+        <button type="submit" class="btn btn-secondary">Renew</button>
+        <span class="muted">at most {{$ns.MaxDuration}}</span>
+      </form>
+      {{end}}
+      {{if .CanRelease}}
+      <form method="post" action="/namespaces/{{$ns.Name}}/assignments/{{.Name}}/release" class="inline-form">
+        <input type="hidden" name="{{$field}}" value="{{$csrf}}">
+        <button type="submit" class="btn btn-danger">Release</button>
+      </form>
+      {{end}}
+    </div>
+    {{end}}
+  </div>
+  {{else}}
+  <p class="muted">No assignment in this namespace.</p>
+  {{end}}
+</section>
+{{else}}
+<p class="muted">You have no namespace enabled for GPU assignments. Ask an administrator to enable one you can deploy to.</p>
+{{end}}
+{{end}}

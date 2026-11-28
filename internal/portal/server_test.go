@@ -26,6 +26,7 @@ type testServer struct {
 	sar     *fakeSAR
 	logs    *bytes.Buffer
 	clk     *fakeClock
+	kube    *fakeKube
 }
 
 func newTestServer(t *testing.T) testServer {
@@ -47,11 +48,13 @@ func newTestServer(t *testing.T) testServer {
 	}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
 	inv := NewInventory(newInvReader(), cfg, log, clk.Now)
-	srv, err := NewServer(cfg, authn, checker, ns, csrf, inv, log)
+	kube := newFakeKube()
+	srv, err := NewServer(cfg, authn, checker, ns, csrf, inv, kube, log)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return testServer{handler: srv.Handler(), srv: srv, tokens: tokens, sar: sar, logs: logs, clk: clk}
+	srv.now = clk.Now
+	return testServer{handler: srv.Handler(), srv: srv, tokens: tokens, sar: sar, logs: logs, clk: clk, kube: kube}
 }
 
 func (s testServer) do(method, path, user string, extra ...string) *httptest.ResponseRecorder {
