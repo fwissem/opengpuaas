@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -340,8 +341,11 @@ type htmlForm struct {
 var (
 	formRE  = regexp.MustCompile(`(?is)<form\b([^>]*)>(.*?)</form>`)
 	inputRE = regexp.MustCompile(`(?is)<input\b([^>]*)>`)
-	attrRE  = regexp.MustCompile(`(?is)([a-z_:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?`)
-	idpRE   = regexp.MustCompile(`(?is)href\s*=\s*"([^"]*[?&](?:amp;)?idp=[^"]*)"`)
+	// An attribute: any name the HTML syntax allows (so the scan never
+	// falls out of step and reads inside a quoted value), then an optional
+	// double-quoted, single-quoted or unquoted value.
+	attrRE = regexp.MustCompile(`(?s)([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>` + "`" + `]+)))?`)
+	idpRE  = regexp.MustCompile(`(?is)href\s*=\s*"([^"]*[?&](?:amp;)?idp=[^"]*)"`)
 )
 
 func attrs(s string) map[string]string {
@@ -414,7 +418,7 @@ func portalLogin(t *testing.T, host string, tr *http.Transport, oauth oauthServe
 	if err != nil {
 		t.Fatalf("open the portal login: %v", err)
 	}
-	loginSent := false
+	loginSent := "" // what the login POST answered, once sent
 	for step := 0; step < 6; step++ {
 		page := resp.Request.URL
 		body := readBody(resp)
@@ -437,17 +441,43 @@ func portalLogin(t *testing.T, host string, tr *http.Transport, oauth oauthServe
 			if err != nil || !oauth.onIssuer(action) {
 				t.Fatalf("login of %s: the login form posts to %s, not to https on the issuer %s", user, action.Host, oauth.host)
 			}
-			if loginSent {
-				t.Fatalf("the OAuth server refused the login of %s (login form shown again at %s)", user, page.Path)
+			if loginSent != "" {
+				t.Fatalf("the OAuth server refused the login of %s: the login form is shown again at %s; %s", user, page.Path, loginSent)
 			}
-			loginSent = true
+			// Every input of the form (hidden ones included, values already
+			// entity-decoded), with the credentials filled in.
 			f.fields.Set("username", user)
 			f.fields.Set("password", password)
-			next, err = http.NewRequest(http.MethodPost, action.String(), strings.NewReader(f.fields.Encode()))
+			names := slices.Sorted(maps.Keys(f.fields))
+			post, err := http.NewRequest(http.MethodPost, action.String(), strings.NewReader(f.fields.Encode()))
 			if err != nil {
 				t.Fatal(err)
 			}
-			next.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			post.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			// Send the login without following, to report its answer.
+			presp, err := api.Do(post)
+			if err != nil {
+				t.Fatalf("login of %s at %s: %v", user, action.Host+action.Path, err)
+			}
+			_ = readBody(presp)
+			loc, _ := presp.Location()
+			locPath := ""
+			if loc != nil {
+				locPath = loc.Host + loc.Path
+			}
+			var cookies []string
+			for _, c := range jar.Cookies(action) {
+				cookies = append(cookies, c.Name)
+			}
+			loginSent = fmt.Sprintf("the login POST to %s with the fields %v answered %d (Location %q), cookies held for the issuer: %v",
+				action.Path, names, presp.StatusCode, locPath, cookies)
+			if presp.StatusCode != http.StatusFound || loc == nil {
+				t.Fatalf("the OAuth server refused the login of %s: %s", user, loginSent)
+			}
+			next, err = http.NewRequest(http.MethodGet, loc.String(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
 			break
 		}
 		if next == nil {
