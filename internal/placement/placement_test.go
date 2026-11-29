@@ -36,6 +36,7 @@ func plainCard(id string, free20, free80 int) inventory.Card {
 }
 
 func TestChoose(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		cards      []inventory.Card
@@ -97,6 +98,7 @@ func TestChoose(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			got, ok := Choose(&inventory.Pool{Name: "p", Cards: tt.cards}, q(tt.size))
 			if tt.want == "" {
 				if ok {
@@ -118,6 +120,7 @@ func TestChoose(t *testing.T) {
 }
 
 func TestRemainingRatio(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		card inventory.Card
 		want float64
@@ -140,6 +143,7 @@ func TestRemainingRatio(t *testing.T) {
 // with one partition of card 1 allocated. Card 1 is preferred, and once it is
 // full, card 0.
 func TestChooseFromInventory(t *testing.T) {
+	t.Parallel()
 	const driver = "gpu.example.com"
 	var sets []resourcev1.CounterSet
 	var devs []resourcev1.Device
@@ -204,6 +208,7 @@ func TestChooseFromInventory(t *testing.T) {
 // counter maps, so cards that tie compare equal on every run and the card
 // ID decides.
 func TestRemainingRatioOrder(t *testing.T) {
+	t.Parallel()
 	card := func(id string, names []string) inventory.Card {
 		c := inventory.Card{ID: id, Capacity: map[string]resource.Quantity{}, Remaining: map[string]resource.Quantity{},
 			Sizes: []inventory.Size{{Memory: q("20Gi"), Total: 1, Free: 1}}}
@@ -241,6 +246,7 @@ func TestRemainingRatioOrder(t *testing.T) {
 // and a full-card request prefers it over the emptier and the fuller
 // unreserved cards. Excluded lists it for 20Gi only.
 func TestChooseFullCardOnly(t *testing.T) {
+	t.Parallel()
 	const drv = "gpu.example.com"
 	var sets []resourcev1.CounterSet
 	var devs []resourcev1.Device
