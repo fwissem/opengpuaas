@@ -237,6 +237,15 @@ func (a *Authenticator) authenticate(r *http.Request, fresh bool) (Identity, err
 		// cancellation, under its own timeout; each caller waits on its own
 		// ctx.
 		ch := a.flight.DoChan(flightKey, func() (any, error) {
+			// A caller can miss the cache just before another flight
+			// stores its result and then start a new flight just after
+			// that one is forgotten. Look again inside the flight so that
+			// two consecutive requests never both review the same token.
+			if !fresh {
+				if cached, hit := a.cache.Get(key); hit {
+					return cached, nil
+				}
+			}
 			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.opts.Timeout)
 			defer cancel()
 			id, exp, err := a.review(rctx, token)
