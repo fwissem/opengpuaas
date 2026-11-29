@@ -91,10 +91,9 @@ func (r *Reconciler) typeCheck(ctx context.Context, names []string) (pending []s
 	for reads := int64(wait/typeCheckPoll) + 1; ; reads-- {
 		pending, warnings = nil, nil
 		for _, name := range names {
-			u := &unstructured.Unstructured{}
-			u.SetGroupVersionKind(vapGVK)
-			if err := r.Kube.Get(ctx, client.ObjectKey{Name: name}, u); err != nil {
-				return nil, nil, fmt.Errorf("get ValidatingAdmissionPolicy %s: %w", name, err)
+			u, err := r.getPolicy(ctx, name)
+			if err != nil {
+				return nil, nil, err
 			}
 			done, w := TypeCheckResult(u)
 			if !done {
@@ -169,23 +168,44 @@ func (r *Reconciler) applyPolicies(ctx context.Context, cr *v1alpha1.DRAGPUPorta
 		return false, ctrl.Result{}, err
 	}
 	if len(warnings) > 0 {
-		bound, err := r.policyBound(ctx, warnings[0].Policy, bindings)
-		if err != nil {
-			return false, ctrl.Result{}, err
+		// Bound counts across every policy with a warning: the first bound
+		// one is reported, since it is denying requests now.
+		w, bound := warnings[0], false
+		checked := map[string]bool{}
+		for _, x := range warnings {
+			if checked[x.Policy] {
+				continue
+			}
+			checked[x.Policy] = true
+			b, err := r.policyBound(ctx, x.Policy, bindings)
+			if err != nil {
+				return false, ctrl.Result{}, err
+			}
+			if b {
+				w, bound = x, true
+				break
+			}
 		}
-		consequence := "the policy bindings, the roles and everything after them are not applied, since a bound policy that fails closed would deny every request it matches"
+		var msg string
 		if bound {
-			consequence = "the policy is already bound and denies every request it matches; fix the spec. Nothing after the policies is applied"
+			// On an upgrade or at the tightening step: the expressions come
+			// from the policies embedded in this operator version; the
+			// settings in the spec cannot fix them.
+			msg = fmt.Sprintf("the policy %s failed the API server's type check at %s: %s (%d expression warnings in all); it is already bound and denies every request it matches; "+
+				"its expressions are embedded in this operator version, so roll the operator back (the settings in the spec cannot fix it). Nothing after the policies is applied",
+				w.Policy, w.FieldRef, w.Warning, len(warnings))
+		} else {
+			msg = fmt.Sprintf("%s does not compile (%d expression warnings in all); the policy bindings, the roles and everything after them are not applied, since a bound policy that fails closed would deny every request it matches. "+
+				"Check with: oc get validatingadmissionpolicy %s -o jsonpath='{.status.typeChecking}'", w, len(warnings), w.Policy)
 		}
-		msg := fmt.Sprintf("%s does not compile (%d expression warnings in all); %s. "+
-			"Check with: oc get validatingadmissionpolicy %s -o jsonpath='{.status.typeChecking}'", warnings[0], len(warnings), consequence, warnings[0].Policy)
 		setCondition(cr, ConditionPoliciesTypeChecked, false, ReasonExpressionError, msg)
 		setCondition(cr, ConditionFor(PartPolicies), false, ReasonExpressionError, msg)
 		notReady(cr, ReasonExpressionError, msg)
 		return false, ctrl.Result{RequeueAfter: waitAssignment}, nil
 	}
 	if len(pending) > 0 {
-		msg := "the API server has not type-checked the current generation of " + strings.Join(pending, ", ") + " yet; the policy bindings and everything after them wait for it"
+		msg := "the API server has not type-checked the current generation of " + strings.Join(pending, ", ") + " yet; the policy bindings and everything after them wait for it. " +
+			"status.typeChecking is written by the ValidatingAdmissionPolicy status controller of kube-controller-manager; check oc get validatingadmissionpolicy " + pending[0] + " -o yaml"
 		setCondition(cr, ConditionPoliciesTypeChecked, false, ReasonTypeCheckPending, msg)
 		setCondition(cr, ConditionFor(PartPolicies), false, ReasonTypeCheckPending, msg)
 		notReady(cr, ReasonTypeCheckPending, msg)

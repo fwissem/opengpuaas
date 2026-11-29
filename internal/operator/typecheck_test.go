@@ -160,14 +160,19 @@ func TestApplyPoliciesBindsOnlyTypeCheckedPolicies(t *testing.T) {
 		if tc.reason == ReasonExpressionError && (!strings.Contains(c.Message, "not applied") || strings.Contains(c.Message, "already bound")) {
 			t.Errorf("%s: message %q, want that the bindings are not applied", tc.name, c.Message)
 		}
+		if tc.reason == ReasonTypeCheckPending && (!strings.Contains(c.Message, "kube-controller-manager") || !strings.Contains(c.Message, "oc get validatingadmissionpolicy "+broken+" -o yaml")) {
+			t.Errorf("%s: message %q gives no hint where the result comes from", tc.name, c.Message)
+		}
 	}
 }
 
 // TestApplyPoliciesTightenBound is the tightening step (and step 2 on an
 // upgrade): the bindings exist already, so a policy that does not
 // type-check is denying requests as soon as it is applied. The message
-// says so instead of "not applied", and nothing after the policies is
-// applied.
+// says so, names the policy, the field and the warning, and points at the
+// operator version, not the spec; nothing after the policies is applied.
+// When several policies have warnings, a bound one is reported even when
+// it is not the first.
 func TestApplyPoliciesTightenBound(t *testing.T) {
 	r, err := Render(FromSpec(baseSpec(), Images{}))
 	if err != nil {
@@ -175,33 +180,64 @@ func TestApplyPoliciesTightenBound(t *testing.T) {
 	}
 	objs := r[PartPolicies]
 	policies, bindings := splitPolicies(objs)
-	broken := "gpu-extended-resource-protection"
-	bound := map[string]bool{}
-	for _, b := range bindings {
-		bound[b.GetName()] = true
+	first, last := policies[0].GetName(), policies[len(policies)-1].GetName()
+	warn := func(field string) map[string]any {
+		return map[string]any{"observedGeneration": int64(3), "typeChecking": map[string]any{"expressionWarnings": []any{
+			map[string]any{"fieldRef": field, "warning": "undefined field 'nope'"},
+		}}}
 	}
-	k := &policyKube{bound: bound, status: map[string]map[string]any{broken: {"observedGeneration": int64(3), "typeChecking": map[string]any{"expressionWarnings": []any{
-		map[string]any{"fieldRef": "spec.variables[0].expression", "warning": "undefined field 'nope'"},
-	}}}}}
-	rec := &Reconciler{Kube: k, TypeCheckWait: 50 * time.Millisecond}
-	cr := &v1alpha1.DRAGPUPortal{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DRAGPUPortalName, Generation: 2}}
-	ok, res, err := rec.applyPolicies(context.Background(), cr, objs)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ok || res.RequeueAfter == 0 {
-		t.Fatalf("ok %v, requeue %v: want stop and requeue", ok, res.RequeueAfter)
-	}
-	if len(k.applied) != len(policies) {
-		t.Errorf("applied %v, want the policies only", k.applied)
-	}
-	for _, typ := range []string{ConditionPoliciesTypeChecked, ConditionFor(PartPolicies), ConditionReady} {
-		c := meta.FindStatusCondition(cr.Status.Conditions, typ)
-		if c == nil || c.Status != metav1.ConditionFalse || c.Reason != ReasonExpressionError {
-			t.Fatalf("%s %+v", typ, c)
+	bindingsOf := func(policy string) map[string]bool {
+		out := map[string]bool{}
+		for _, b := range bindings {
+			if name, _, _ := unstructured.NestedString(b.Object, "spec", "policyName"); name == policy {
+				out[b.GetName()] = true
+			}
 		}
-		if !strings.Contains(c.Message, broken) || !strings.Contains(c.Message, "already bound and denies every request it matches") || strings.Contains(c.Message, "not applied") {
-			t.Errorf("%s message %q", typ, c.Message)
+		if len(out) == 0 {
+			t.Fatalf("no binding of %s", policy)
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name   string
+		status map[string]map[string]any
+		bound  map[string]bool
+		want   string // the policy the message reports
+		field  string
+	}{
+		{"one policy, bound", map[string]map[string]any{first: warn("spec.variables[0].expression")}, bindingsOf(first), first, "spec.variables[0].expression"},
+		{"two policies, only the second bound", map[string]map[string]any{first: warn("spec.variables[0].expression"), last: warn("spec.validations[1].expression")}, bindingsOf(last), last, "spec.validations[1].expression"},
+	} {
+		k := &policyKube{bound: tc.bound, status: tc.status}
+		rec := &Reconciler{Kube: k, TypeCheckWait: 50 * time.Millisecond}
+		cr := &v1alpha1.DRAGPUPortal{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DRAGPUPortalName, Generation: 2}}
+		ok, res, err := rec.applyPolicies(context.Background(), cr, objs)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if ok || res.RequeueAfter == 0 {
+			t.Fatalf("%s: ok %v, requeue %v: want stop and requeue", tc.name, ok, res.RequeueAfter)
+		}
+		if len(k.applied) != len(policies) {
+			t.Errorf("%s: applied %v, want the policies only", tc.name, k.applied)
+		}
+		for _, typ := range []string{ConditionPoliciesTypeChecked, ConditionFor(PartPolicies), ConditionReady} {
+			c := meta.FindStatusCondition(cr.Status.Conditions, typ)
+			if c == nil || c.Status != metav1.ConditionFalse || c.Reason != ReasonExpressionError {
+				t.Fatalf("%s: %s %+v", tc.name, typ, c)
+			}
+			for _, part := range []string{
+				"the policy " + tc.want + " failed the API server's type check at " + tc.field + ": undefined field 'nope'",
+				"already bound and denies every request it matches",
+				"roll the operator back",
+			} {
+				if !strings.Contains(c.Message, part) {
+					t.Errorf("%s: %s message %q lacks %q", tc.name, typ, c.Message, part)
+				}
+			}
+			if strings.Contains(c.Message, "not applied") || strings.Contains(c.Message, "does not compile") {
+				t.Errorf("%s: %s message %q", tc.name, typ, c.Message)
+			}
 		}
 	}
 }

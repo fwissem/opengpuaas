@@ -904,17 +904,27 @@ func IsOpenShiftDefaultRoleBinding(rb rbacv1.RoleBinding) bool {
 func (r *Reconciler) livePolicies(ctx context.Context, want Rendered) ([]*unstructured.Unstructured, error) {
 	var out []*unstructured.Unstructured
 	for _, name := range want.Names("ValidatingAdmissionPolicy") {
-		u := &unstructured.Unstructured{}
-		u.SetGroupVersionKind(vapGVK)
-		if err := r.Kube.Get(ctx, client.ObjectKey{Name: name}, u); err != nil {
+		u, err := r.getPolicy(ctx, name)
+		if err != nil {
 			if apierrors.IsNotFound(err) {
 				continue
 			}
-			return nil, fmt.Errorf("get ValidatingAdmissionPolicy %s: %w", name, err)
+			return nil, err
 		}
 		out = append(out, u)
 	}
 	return out, nil
+}
+
+// getPolicy reads the live ValidatingAdmissionPolicy name. The error wraps
+// the API error, so apierrors.IsNotFound sees through it.
+func (r *Reconciler) getPolicy(ctx context.Context, name string) (*unstructured.Unstructured, error) {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(vapGVK)
+	if err := r.Kube.Get(ctx, client.ObjectKey{Name: name}, u); err != nil {
+		return nil, fmt.Errorf("get ValidatingAdmissionPolicy %s: %w", name, err)
+	}
+	return u, nil
 }
 
 // route returns the portal's Route, or nil when it does not exist.
