@@ -896,10 +896,10 @@ spec:
               conditions:
                 description: |-
                   Conditions report each part: WriteProtectionReady, SpecUntrusted,
-                  SpecValid, PermissionsReady, NamespaceReady, PoliciesReady, RBACReady,
-                  ConfigurationReady, NetworkReady, MonitoringReady, RouteReady,
-                  RouteAdmitted, OAuthClientReady, DeploymentsReady, PoolsAvailable,
-                  Ready, and Deleting during removal.
+                  SpecValid, PermissionsReady, NamespaceReady, PoliciesReady,
+                  PoliciesTypeChecked, RBACReady, ConfigurationReady, NetworkReady,
+                  MonitoringReady, RouteReady, RouteAdmitted, OAuthClientReady,
+                  DeploymentsReady, PoolsAvailable, Ready, and Deleting during removal.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
