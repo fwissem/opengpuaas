@@ -59,6 +59,7 @@ func objectName(t *testing.T, token string) string {
 }
 
 func TestAccessTokenObjectName(t *testing.T) {
+	t.Parallel()
 	sum := sha256.Sum256([]byte("abc"))
 	want := "sha256~" + base64.RawURLEncoding.EncodeToString(sum[:])
 	if got, ok := AccessTokenObjectName("sha256~abc"); !ok || got != want {
@@ -75,6 +76,7 @@ func TestAccessTokenObjectName(t *testing.T) {
 }
 
 func TestAuthenticateOAuthClient(t *testing.T) {
+	t.Parallel()
 	const legacyToken = "legacy-token-0123456789"
 	reviewer := func() *fakeTokenReviewer {
 		r := newReviewer()
@@ -108,6 +110,7 @@ func TestAuthenticateOAuthClient(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			objs := &fakeTokenObjects{objects: tt.objects, err: tt.err}
 			a := NewAuthenticator(reviewer(), AuthenticatorOptions{CacheTTL: time.Minute, OAuthClient: "dra-gpu-portal", Tokens: objs, Now: newFakeClock().Now})
 			id, err := a.Authenticate(tokenRequest(DefaultTokenHeader, tt.token))
@@ -131,6 +134,7 @@ func TestAuthenticateOAuthClient(t *testing.T) {
 // TestAuthenticateOAuthClientCached checks that the client check is cached
 // with the identity, and repeated for a fresh authentication.
 func TestAuthenticateOAuthClientCached(t *testing.T) {
+	t.Parallel()
 	objs := &fakeTokenObjects{objects: map[string]map[string]any{objectName(t, aliceToken): {"clientName": "dra-gpu-portal", "userName": "alice"}}}
 	a := NewAuthenticator(newReviewer(), AuthenticatorOptions{CacheTTL: time.Minute, OAuthClient: "dra-gpu-portal", Tokens: objs, Now: newFakeClock().Now})
 	for range 3 {
@@ -158,6 +162,7 @@ func TestAuthenticateOAuthClientCached(t *testing.T) {
 }
 
 func TestAuthenticateOAuthClientWithoutReader(t *testing.T) {
+	t.Parallel()
 	a := NewAuthenticator(newReviewer(), AuthenticatorOptions{CacheTTL: time.Minute, OAuthClient: "dra-gpu-portal"})
 	if _, err := a.Authenticate(tokenRequest(DefaultTokenHeader, aliceToken)); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("err = %v, want ErrUnavailable without a reader", err)

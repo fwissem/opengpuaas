@@ -35,6 +35,7 @@ func maxForm(value, previous string) url.Values {
 }
 
 func TestAdminNamespaceWrites(t *testing.T) {
+	t.Parallel()
 	s := newAdminServer(t)
 	// Enable: the patch holds the opt-in label and the resourceVersion read,
 	// nothing else.
@@ -100,6 +101,7 @@ func TestAdminNamespaceWrites(t *testing.T) {
 		"kube-":              {"/admin/namespaces/kube-system/enable", nil, 403, textSystemNamespace},
 	} {
 		t.Run(name, func(t *testing.T) {
+			// serial: one server mutated by the rows, checked after them
 			rec := s.adminPost(t, tt.path, "root", tt.form, true)
 			if rec.Code != tt.code || !strings.Contains(rec.Body.String(), tt.text) || strings.Contains(rec.Body.String(), "<b>x") {
 				t.Errorf("code %d, want %d with %q: %s", rec.Code, tt.code, tt.text, rec.Body.String())
@@ -148,6 +150,7 @@ func TestAdminNamespaceWrites(t *testing.T) {
 // namespace again and keep that change, and that a namespace that keeps
 // changing is not written.
 func TestAdminNamespaceWriteConflicts(t *testing.T) {
+	t.Parallel()
 	s := newAdminServer(t)
 	s.kube.nsConflicts = 1
 	if rec := s.adminPost(t, "/admin/namespaces/other/enable", "root", nil, true); rec.Code != http.StatusSeeOther {
@@ -182,6 +185,7 @@ func TestAdminNamespaceWriteConflicts(t *testing.T) {
 }
 
 func TestAdminNamespaceWritesNeedCSRFAndOrigin(t *testing.T) {
+	t.Parallel()
 	s := newAdminServer(t)
 	for _, p := range []string{"/admin/namespaces/other/enable", "/admin/namespaces/team-a/disable", "/admin/namespaces/team-a/max-duration"} {
 		if rec := s.adminPost(t, p, "root", maxForm("1h", ""), false); rec.Code != http.StatusForbidden {
@@ -202,6 +206,7 @@ func TestAdminNamespaceWritesNeedCSRFAndOrigin(t *testing.T) {
 }
 
 func TestAdminNamespacesOnThePage(t *testing.T) {
+	t.Parallel()
 	s := newAdminServer(t)
 	s.kube.namespaces["team-a"].Annotations = map[string]string{AnnotationMaxDuration: `72h"><b>x</b>`}
 	s.kube.namespaces["kube-system"] = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system"}}
@@ -225,6 +230,7 @@ func TestAdminNamespacesOnThePage(t *testing.T) {
 }
 
 func TestNamespaceFence(t *testing.T) {
+	t.Parallel()
 	s := newAdminServer(t)
 	if got := s.srv.namespaceWritesDisabled(); got != "" || s.kube.nsFenceProbes != 3 {
 		t.Fatalf("the expected probe outcomes leave writes disabled (%q) or were not all made (%d)", got, s.kube.nsFenceProbes)
@@ -241,6 +247,7 @@ func TestNamespaceFence(t *testing.T) {
 		"the opt-in label is refused": {func() { s.kube.nsFenceRefusesOptIn = true }, "refused the portal the opt-in label gaas/enabled"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			// serial: one server whose fence fakes the rows set
 			s.kube.nsFenceAdmits, s.kube.nsFenceErr, s.kube.nsFenceRefusesOptIn = false, nil, false
 			tt.setup()
 			s.srv.CheckNamespaceFence(t.Context())
@@ -286,6 +293,7 @@ func TestNamespaceFence(t *testing.T) {
 }
 
 func TestNamespaceFenceBeforeTheFirstCheck(t *testing.T) {
+	t.Parallel()
 	s := newAdminServer(t)
 	srv, err := NewServer(s.srv.cfg, s.srv.authn, s.srv.checker, s.srv.namespaces, s.srv.csrf, s.srv.inventory, s.kube, s.srv.log)
 	if err != nil {

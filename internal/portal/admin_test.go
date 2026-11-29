@@ -62,6 +62,7 @@ func adminRoutePaths(s testServer) (reads, writes []string) {
 }
 
 func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
+	t.Parallel()
 	s := newAdminServer(t)
 	ga := idleAssignment(s, "team-b", "gpu-x")
 	s.kube.put(&v1alpha1.GPUAssignment{ObjectMeta: metav1.ObjectMeta{Namespace: "team-b", Name: "busy"}})
@@ -137,6 +138,7 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 }
 
 func TestAdminWritesNeedCSRFAndOrigin(t *testing.T) {
+	t.Parallel()
 	s := newAdminServer(t)
 	ga := idleAssignment(s, "team-b", "gpu-x")
 	path := "/admin/assignments/team-b/gpu-x/delete"
@@ -163,6 +165,7 @@ func TestAdminWritesNeedCSRFAndOrigin(t *testing.T) {
 }
 
 func TestEveryAdminWriteIsAdminGated(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	for key, h := range s.srv.writes {
 		_, p, _ := strings.Cut(key, " ")
@@ -177,6 +180,7 @@ func TestEveryAdminWriteIsAdminGated(t *testing.T) {
 }
 
 func TestAdminAssignmentsPage(t *testing.T) {
+	t.Parallel()
 	s := newAdminServer(t)
 	now := s.clk.Now()
 	s.kube.put(reservedAssignment("team-a", "first", now.Add(-time.Hour), now.Add(5*time.Hour)))
@@ -275,6 +279,7 @@ func TestAdminAssignmentsPage(t *testing.T) {
 }
 
 func TestAdminHistoryCapped(t *testing.T) {
+	t.Parallel()
 	s := newAdminServer(t)
 	now := s.clk.Now()
 	for i := range eventPageSize + 1 {
@@ -311,6 +316,7 @@ func auditLines(t *testing.T, s testServer) []map[string]any {
 }
 
 func TestAdminRenew(t *testing.T) {
+	t.Parallel()
 	s := newAdminServer(t)
 	now := s.clk.Now()
 	s.kube.put(reservedAssignment("team-a", "first", now.Add(-time.Hour), now.Add(5*time.Hour)))
@@ -370,6 +376,7 @@ func TestAdminRenew(t *testing.T) {
 }
 
 func TestAdminDelete(t *testing.T) {
+	t.Parallel()
 	s := newAdminServer(t)
 	now := s.clk.Now()
 	idle := idleAssignment(s, "team-a", "idle")
@@ -448,6 +455,7 @@ func (k *fakeKube) quota(ns, name string) *corev1.ResourceQuota {
 }
 
 func TestAdminQuotasPage(t *testing.T) {
+	t.Parallel()
 	s := newAdminServer(t)
 	s.kube.quotas = append(s.kube.quotas, managedQuota("team-c", "pool-a", 2))
 	s.kube.namespaces["team-a"].Annotations = map[string]string{AnnotationMaxDuration: "72h"}
@@ -485,6 +493,7 @@ func TestAdminQuotasPage(t *testing.T) {
 }
 
 func TestAdminQuotaWrites(t *testing.T) {
+	t.Parallel()
 	s := newAdminServer(t)
 	s.kube.quotas[0].UID, s.kube.quotas[0].ResourceVersion = "00000000-0000-4000-8000-0000000000cc", "3"
 	// Create.
@@ -528,6 +537,7 @@ func TestAdminQuotaWrites(t *testing.T) {
 		"update missing":   {"/admin/quotas/team-a/gpu-pool-b/update", quotaForm(q, "5"), 404, textNotFound},
 	} {
 		t.Run(name, func(t *testing.T) {
+			// serial: one server mutated by the rows, checked after them
 			rec := s.adminPost(t, tt.path, "root", tt.form, true)
 			if rec.Code != tt.code || !strings.Contains(rec.Body.String(), tt.text) || strings.Contains(rec.Body.String(), "<b>x") {
 				t.Errorf("code %d, want %d with %q: %s", rec.Code, tt.code, tt.text, rec.Body.String())
@@ -576,6 +586,7 @@ func TestAdminQuotaWrites(t *testing.T) {
 }
 
 func TestManagedQuotaName(t *testing.T) {
+	t.Parallel()
 	for pool, want := range map[string]string{
 		"gpu-a.example.com": "gpu-gpu-a-example-com",
 		"pool-a":            "gpu-pool-a",
@@ -622,6 +633,7 @@ func withModels(s testServer) *invReader {
 }
 
 func TestAdminPoolsPage(t *testing.T) {
+	t.Parallel()
 	s := newAdminServer(t)
 	withModels(s)
 	rec := s.do("GET", "/admin/pools", "root")
@@ -671,6 +683,7 @@ func TestAdminPoolsPage(t *testing.T) {
 // a pool that selects only the 20Gi devices of its model leaves the model's
 // 80Gi devices in no pool, which one sample device would not show.
 func TestAdminPoolsEveryDevice(t *testing.T) {
+	t.Parallel()
 	s := newAdminServer(t)
 	r := s.srv.inventory.reader.(*invReader)
 	r.mu.Lock()
@@ -689,6 +702,7 @@ func TestAdminPoolsEveryDevice(t *testing.T) {
 // TestPoolManifestSelectsItsModel checks that the selector the page writes
 // selects the model's devices and only them.
 func TestPoolManifestSelectsItsModel(t *testing.T) {
+	t.Parallel()
 	s := newAdminServer(t)
 	r := withModels(s)
 	class := modelClass("sim-c-40gb.gpu-a.example.com", driverA, "x", "")
@@ -703,6 +717,7 @@ func TestPoolManifestSelectsItsModel(t *testing.T) {
 }
 
 func TestProposePoolName(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[[2]string]string{
 		{"NVIDIA A100-SXM4-80GB", "gpu.nvidia.com"}: "nvidia-a100-sxm4-80gb.gpu.nvidia.com",
 		{"SIM-C-40GB", "gpu-c.example.com"}:         "sim-c-40gb.gpu-c.example.com",
@@ -724,10 +739,10 @@ func TestProposePoolName(t *testing.T) {
 }
 
 func TestAdminFragmentationPage(t *testing.T) {
+	t.Parallel()
 	s := newAdminServer(t)
 	r := s.srv.inventory.reader.(*invReader)
 	for _, a := range r.assignments {
-		a := a
 		if a.Name == "one" {
 			a.Status.Consumers = []string{"pod-1"}
 		}
@@ -761,6 +776,7 @@ func TestAdminFragmentationPage(t *testing.T) {
 }
 
 func TestAdminNavigation(t *testing.T) {
+	t.Parallel()
 	s := newAdminServer(t)
 	if body := s.do("GET", "/inventory", "root").Body.String(); !strings.Contains(body, `<a href="/admin" class="nav-link">Admin</a>`) {
 		t.Error("an administrator has no Admin link")
@@ -797,6 +813,7 @@ func (s testServer) adminPost(t *testing.T, path, user string, values url.Values
 }
 
 func TestQuotaFence(t *testing.T) {
+	t.Parallel()
 	s := newAdminServer(t)
 	if got := s.quotaFenceReason(); got != "" || s.kube.fenceProbes != 1 {
 		t.Fatalf("the denied probe leaves writes disabled (%q) or was not made (%d)", got, s.kube.fenceProbes)
@@ -810,6 +827,7 @@ func TestQuotaFence(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			// serial: one server whose fence fakes the rows set
 			s.kube.fenceAdmits, s.kube.fenceErr = false, nil
 			setup()
 			s.srv.CheckQuotaFence(t.Context())
@@ -855,6 +873,7 @@ func TestQuotaFence(t *testing.T) {
 }
 
 func TestQuotaFenceBeforeTheFirstCheck(t *testing.T) {
+	t.Parallel()
 	s := newAdminServer(t)
 	srv, err := NewServer(s.srv.cfg, s.srv.authn, s.srv.checker, s.srv.namespaces, s.srv.csrf, s.srv.inventory, s.kube, s.srv.log)
 	if err != nil {
@@ -868,6 +887,7 @@ func TestQuotaFenceBeforeTheFirstCheck(t *testing.T) {
 func (s testServer) quotaFenceReason() string { return s.srv.quotaWritesDisabled() }
 
 func TestUserWritesRecordEvents(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	ga := idleAssignment(s, "team-b", "mine")
 	if rec := s.adminPost(t, "/namespaces/team-b/assignments/mine/renew", "alice", renewForm(ga, "3h"), true); rec.Code != http.StatusSeeOther {
@@ -889,6 +909,7 @@ func TestUserWritesRecordEvents(t *testing.T) {
 }
 
 func TestAdminHistorySources(t *testing.T) {
+	t.Parallel()
 	s := newAdminServer(t)
 	now := s.clk.Now()
 	portal := assignmentEvent("team-a", "x", "PortalRenewed", "Renewed by alice", now.Add(3*time.Minute))
@@ -914,8 +935,10 @@ func TestAdminHistorySources(t *testing.T) {
 }
 
 func TestAdminPoolsAllowlistMismatch(t *testing.T) {
+	t.Parallel()
 	for name, pools := range map[string]*string{"other pools": ptrTo("pool-a"), "no parameters": nil} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			s := newAdminServer(t)
 			withModels(s)
 			s.kube.mu.Lock()
@@ -944,6 +967,7 @@ func TestAdminPoolsAllowlistMismatch(t *testing.T) {
 func ptrTo(s string) *string { return &s }
 
 func TestAdminPoolsProposedNameTaken(t *testing.T) {
+	t.Parallel()
 	s := newAdminServer(t)
 	r := withModels(s)
 	r.mu.Lock()
@@ -956,6 +980,7 @@ func TestAdminPoolsProposedNameTaken(t *testing.T) {
 }
 
 func TestAdminPoolsBrokenClass(t *testing.T) {
+	t.Parallel()
 	s := newAdminServer(t)
 	r := withModels(s)
 	r.mu.Lock()

@@ -31,7 +31,8 @@ const (
 	MaxHeaderBytes    = 64 << 10
 )
 
-// Route names, the values of the route label of portal_http_requests_total.
+// Route names, the values of the route label of portal_http_requests_total
+// and portal_http_request_duration_seconds.
 // Paths that match no route share routeOther, so the label stays bounded.
 const (
 	routeMe         = "/api/v1/me"
@@ -46,15 +47,40 @@ const (
 	routeFavicon = "/favicon.ico"
 )
 
+// httpRequestsTotal counts the requests of the user listener.
+//
+// PromQL: sum by (code) (rate(portal_http_requests_total[5m]))
+// Alert idea: the share of 5xx answers above 5% for 10 minutes,
+// sum(rate(portal_http_requests_total{code=~"5.."}[5m])) /
+// sum(rate(portal_http_requests_total[5m])) > 0.05.
 var httpRequestsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: "portal_http_requests_total",
 	Help: "HTTP requests served by the portal's user listener, by route and status code.",
 }, []string{"route", "code"})
 
+// httpRequestDuration is the time the user listener takes to answer a
+// request, by route only (the fixed set of route names above; no status,
+// user, namespace or path label, so the series stay few). The buckets run
+// from 5 ms to 10 s, for server-rendered pages.
+//
+// PromQL (p95 of the Admin page over 5 minutes):
+//
+//	histogram_quantile(0.95, sum by (le) (rate(portal_http_request_duration_seconds_bucket{route="/admin"}[5m])))
+//
+// Alert idea: that p95 above 2 s for 10 minutes means a slow Admin page.
+var httpRequestDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+	Name:    "portal_http_request_duration_seconds",
+	Help:    "Time the portal's user listener takes to answer a request, by route.",
+	Buckets: []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10},
+}, []string{"route"})
+
 // RegisterMetrics registers the portal's metrics, and those of package auth,
 // with reg.
 func RegisterMetrics(reg prometheus.Registerer) error {
 	if err := reg.Register(httpRequestsTotal); err != nil {
+		return err
+	}
+	if err := reg.Register(httpRequestDuration); err != nil {
 		return err
 	}
 	return auth.RegisterMetrics(reg)
@@ -464,8 +490,11 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 		if rec.code == 0 {
 			rec.code = http.StatusOK
 		}
-		httpRequestsTotal.WithLabelValues(s.routeName(r.URL.Path), strconv.Itoa(rec.code)).Inc()
+		elapsed := time.Since(start)
+		route := s.routeName(r.URL.Path)
+		httpRequestsTotal.WithLabelValues(route, strconv.Itoa(rec.code)).Inc()
+		httpRequestDuration.WithLabelValues(route).Observe(elapsed.Seconds())
 		s.log.Info("request", "method", r.Method, "path", r.URL.Path, "status", rec.code,
-			"duration", time.Since(start).String(), "user", info.user)
+			"duration", elapsed.String(), "user", info.user)
 	})
 }

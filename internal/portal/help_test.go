@@ -7,6 +7,7 @@ import (
 )
 
 func TestEmptyStateExplainsWhatToDo(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	for _, path := range []string{"/namespaces", "/assign"} {
 		rec := s.do("GET", path, "mallory")
@@ -31,6 +32,7 @@ func TestEmptyStateExplainsWhatToDo(t *testing.T) {
 }
 
 func TestHelpPage(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	for _, user := range []string{"alice", "root", "mallory"} {
 		rec := s.do("GET", "/help", user)
@@ -61,6 +63,7 @@ func TestHelpPage(t *testing.T) {
 }
 
 func TestHelpPageDocsURL(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	s.srv.cfg.DocsURL = "https://docs.example.com/gpu/user-guide"
 	body := s.do("GET", "/help", "alice").Body.String()
@@ -73,6 +76,7 @@ func TestHelpPageDocsURL(t *testing.T) {
 }
 
 func TestParseDocsURL(t *testing.T) {
+	t.Parallel()
 	for _, ok := range []string{"", "  ", "https://docs.example.com", "https://docs.example.com:8443/a/b?c=d"} {
 		if _, err := ParseDocsURL(ok); err != nil {
 			t.Errorf("ParseDocsURL(%q): %v", ok, err)

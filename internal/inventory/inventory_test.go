@@ -139,6 +139,7 @@ func build(t *testing.T, c *resourcev1.DeviceClass, sl []resourcev1.ResourceSlic
 }
 
 func TestBuildSizesAndFree(t *testing.T) {
+	t.Parallel()
 	other := device("other-model", "40Gi", "GPU-X")
 	other.Attributes["model"] = resourcev1.DeviceAttribute{StringValue: ptr.To("SIM-B-80GB")}
 	noModel := device("no-model", "40Gi", "GPU-Y")
@@ -191,6 +192,7 @@ func TestBuildSizesAndFree(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			p := build(t, simClass(), tt.slices, tt.claims)
 			if got := sizes(p); got != tt.want {
 				t.Errorf("sizes = %q, want %q", got, tt.want)
@@ -203,6 +205,7 @@ func TestBuildSizesAndFree(t *testing.T) {
 // counters: here a 40Gi device of another model on the same counter set,
 // which with one partition fills the card.
 func TestBuildCountsConsumptionOfDevicesOutsideThePool(t *testing.T) {
+	t.Parallel()
 	sl := simCards(1, 2)
 	outside := device("gpu-0-other", "40Gi", "GPU-0",
 		resourcev1.DeviceCounterConsumption{CounterSet: "gpu-0-counters", Counters: counters("40Gi", 1)})
@@ -220,6 +223,7 @@ func TestBuildCountsConsumptionOfDevicesOutsideThePool(t *testing.T) {
 }
 
 func TestBuildCards(t *testing.T) {
+	t.Parallel()
 	p := build(t, simClass(), simCards(2, 2), allocated("gpu-0-partition-1"))
 	if len(p.Cards) != 2 {
 		t.Fatalf("cards = %+v, want 2", p.Cards)
@@ -253,6 +257,7 @@ func TestBuildCards(t *testing.T) {
 }
 
 func TestPoolHelpers(t *testing.T) {
+	t.Parallel()
 	p := build(t, simClass(), simCards(1, 2), allocated("gpu-0-partition-0"))
 	if p.Name != "pool-a" || p.Driver != driver || p.Model != model {
 		t.Errorf("name, driver, model = %q, %q, %q", p.Name, p.Driver, p.Model)
@@ -275,6 +280,7 @@ func TestPoolHelpers(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.size, func(t *testing.T) {
+			t.Parallel()
 			size := q(tt.size)
 			if got := p.Offers(size); got != tt.offers {
 				t.Errorf("Offers = %v, want %v", got, tt.offers)
@@ -291,6 +297,7 @@ func TestPoolHelpers(t *testing.T) {
 }
 
 func TestBuildModel(t *testing.T) {
+	t.Parallel()
 	other := device("d-1", "40Gi", "GPU-1")
 	other.Attributes["model"] = resourcev1.DeviceAttribute{StringValue: ptr.To("OTHER")}
 	sl := []resourcev1.ResourceSlice{devicesSlice("s", device("d-0", "40Gi", "GPU-0"), other)}
@@ -302,6 +309,7 @@ func TestBuildModel(t *testing.T) {
 }
 
 func TestBuildSelectors(t *testing.T) {
+	t.Parallel()
 	sl := simCards(1, 2)
 	tests := []struct {
 		name  string
@@ -315,6 +323,7 @@ func TestBuildSelectors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			// serial: one slice fixture shared by the rows; Quantity.String caches in place
 			if got := sizes(build(t, tt.class, sl, nil)); got != tt.want {
 				t.Errorf("sizes = %q, want %q", got, tt.want)
 			}
@@ -329,6 +338,7 @@ func TestBuildSelectors(t *testing.T) {
 // A counter set that is not published, or a counter missing from it, does
 // not fit.
 func TestBuildUnpublishedCounters(t *testing.T) {
+	t.Parallel()
 	sl := simCards(1, 2)
 	sl[0].Spec.SharedCounters[0].Counters = map[string]resourcev1.Counter{"memory": {Value: q("80Gi")}} // no compute
 	if got, want := sizes(build(t, simClass(), sl, nil)), "40Gi:0/2 80Gi:0/1"; got != want {
@@ -344,6 +354,7 @@ func TestBuildUnpublishedCounters(t *testing.T) {
 // attribute its devices share, as a string or an integer, or none when they
 // disagree.
 func TestBuildCardSizesAndAttribute(t *testing.T) {
+	t.Parallel()
 	p := build(t, simClass(), simCards(2, 4), allocated("gpu-1-partition-0", "gpu-1-partition-2"))
 	if len(p.Cards) != 2 {
 		t.Fatalf("cards = %d, want 2", len(p.Cards))
@@ -395,6 +406,7 @@ func TestBuildCardSizesAndAttribute(t *testing.T) {
 // device stays free. The published sizes do not change. A reserved identity
 // that names no card changes nothing.
 func TestBuildFullCardOnly(t *testing.T) {
+	t.Parallel()
 	marked := opts
 	marked.FullCardOnly = map[string]bool{"GPU-1": true, "GPU-404": true}
 	p, err := Build(context.Background(), simClass(), driver, simCards(2, 4), allocated("gpu-0-partition-0"), marked)
@@ -455,6 +467,7 @@ func TestBuildFullCardOnly(t *testing.T) {
 // card's largest; with counters but no device that consumes the whole set,
 // it is the largest too.
 func TestFullSizeWithoutWholeDevice(t *testing.T) {
+	t.Parallel()
 	sl := []resourcev1.ResourceSlice{devicesSlice("plain",
 		device("p-0", "20Gi", "GPU-P"), device("p-1", "20Gi", "GPU-P"), device("p-full", "80Gi", "GPU-P"))}
 	marked := opts

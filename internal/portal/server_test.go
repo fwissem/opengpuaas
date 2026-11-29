@@ -93,6 +93,7 @@ func checkSecurityHeaders(t *testing.T, h http.Header) {
 }
 
 func TestRoutes(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	tests := []struct {
 		name, method, path, user string
@@ -122,6 +123,7 @@ func TestRoutes(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			// serial: one server with caches, clock and log buffer shared by the rows
 			rec := s.do(tt.method, tt.path, tt.user, tt.extra...)
 			if rec.Code != tt.code {
 				t.Fatalf("code = %d, want %d (body %q)", rec.Code, tt.code, rec.Body.String())
@@ -138,6 +140,7 @@ func TestRoutes(t *testing.T) {
 }
 
 func TestMe(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	for _, tt := range []struct {
 		user   string
@@ -169,6 +172,7 @@ func TestMe(t *testing.T) {
 }
 
 func TestForgedGroupsHeaderHasNoEffect(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	rec := s.do("GET", "/api/v1/me", "alice", "X-Forwarded-Groups", "portal-admins,system:masters")
 	var got meResponse
@@ -185,6 +189,7 @@ func TestForgedGroupsHeaderHasNoEffect(t *testing.T) {
 }
 
 func TestIdentityRefused(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	for name, r := range map[string]*http.Request{
 		"user header without token": func() *http.Request {
@@ -210,6 +215,7 @@ func TestIdentityRefused(t *testing.T) {
 		}(),
 	} {
 		t.Run(name, func(t *testing.T) {
+			// serial: one server with caches, clock and log buffer shared by the rows
 			rec := httptest.NewRecorder()
 			s.handler.ServeHTTP(rec, r)
 			if rec.Code != http.StatusUnauthorized || rec.Body.String() != "unauthorized\n" {
@@ -226,6 +232,7 @@ func TestIdentityRefused(t *testing.T) {
 }
 
 func TestNamespacesUnavailable(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	s.sar.mu.Lock()
 	s.sar.failNamespaces = []string{"team-c"}
@@ -238,6 +245,7 @@ func TestNamespacesUnavailable(t *testing.T) {
 }
 
 func TestNamespacesRoute(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	rec := s.do("GET", "/api/v1/namespaces", "alice")
 	var got namespacesResponse
@@ -260,6 +268,7 @@ func TestNamespacesRoute(t *testing.T) {
 }
 
 func TestRequestLog(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	s.do("GET", "/api/v1/me?secret=x", "alice", "Cookie", "session=topsecret", "X-Forwarded-Groups", "hidden-group")
 	s.do("GET", "/api/v1/me", "")
@@ -301,11 +310,13 @@ func counter(t *testing.T, c prometheus.Counter) float64 {
 }
 
 func TestRequestMetrics(t *testing.T) {
+	// serial: httpRequestsTotal package counter delta
 	s := newTestServer(t)
 	me200 := httpRequestsTotal.WithLabelValues(routeMe, "200")
 	me401 := httpRequestsTotal.WithLabelValues(routeMe, "401")
 	other404 := httpRequestsTotal.WithLabelValues(routeOther, "404")
 	b200, b401, b404 := counter(t, me200), counter(t, me401), counter(t, other404)
+	meSamples, otherSamples := durationSamples(t, routeMe), durationSamples(t, routeOther)
 	s.do("GET", "/api/v1/me", "alice")
 	s.do("GET", "/api/v1/me", "")
 	s.do("GET", "/random/path/1", "")
@@ -313,9 +324,28 @@ func TestRequestMetrics(t *testing.T) {
 	if counter(t, me200)-b200 != 1 || counter(t, me401)-b401 != 1 || counter(t, other404)-b404 != 2 {
 		t.Fatal("request counters did not grow as expected")
 	}
+	// The histogram observes one sample per request, by route only.
+	if got := durationSamples(t, routeMe) - meSamples; got != 2 {
+		t.Errorf("duration samples of %s grew by %d, want 2", routeMe, got)
+	}
+	if got := durationSamples(t, routeOther) - otherSamples; got != 2 {
+		t.Errorf("duration samples of %s grew by %d, want 2", routeOther, got)
+	}
+}
+
+// durationSamples is the number of observations of the duration histogram
+// for route.
+func durationSamples(t *testing.T, route string) uint64 {
+	t.Helper()
+	var m dto.Metric
+	if err := httpRequestDuration.WithLabelValues(route).(prometheus.Metric).Write(&m); err != nil {
+		t.Fatal(err)
+	}
+	return m.GetHistogram().GetSampleCount()
 }
 
 func TestProbeAndMetricsHandlers(t *testing.T) {
+	// serial: httpRequestsTotal package counter exposition
 	probe := ProbeHandler()
 	for _, p := range []string{"/healthz", "/readyz"} {
 		rec := httptest.NewRecorder()
@@ -339,11 +369,12 @@ func TestProbeAndMetricsHandlers(t *testing.T) {
 		t.Fatal(err)
 	}
 	httpRequestsTotal.WithLabelValues(routeMe, "200")
+	httpRequestDuration.WithLabelValues(routeMe).Observe(0)
 	metrics := MetricsHandler(reg)
 	rec := httptest.NewRecorder()
 	metrics.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
 	body, _ := io.ReadAll(rec.Body)
-	for _, name := range []string{"portal_http_requests_total", "portal_sar_total"} {
+	for _, name := range []string{"portal_http_requests_total", "portal_http_request_duration_seconds_bucket", "portal_sar_total"} {
 		if !strings.Contains(string(body), name) {
 			t.Errorf("metrics lack %s", name)
 		}
@@ -357,6 +388,7 @@ func TestProbeAndMetricsHandlers(t *testing.T) {
 }
 
 func TestNewHTTPServer(t *testing.T) {
+	t.Parallel()
 	s := NewHTTPServer("127.0.0.1:0", http.NotFoundHandler())
 	if s.ReadHeaderTimeout != 5*time.Second || s.ReadTimeout != 15*time.Second || s.WriteTimeout != 30*time.Second ||
 		s.IdleTimeout != 60*time.Second || s.MaxHeaderBytes != 64<<10 {
@@ -365,6 +397,7 @@ func TestNewHTTPServer(t *testing.T) {
 }
 
 func TestTokenReviewOutageIs503(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	s.tokens.mu.Lock()
 	s.tokens.err = errors.New("timeout")

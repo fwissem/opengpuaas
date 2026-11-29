@@ -33,6 +33,7 @@ func twoNodes(node string) *invReader {
 }
 
 func TestInventoryNodesReuseDeviceNames(t *testing.T) {
+	t.Parallel()
 	cfg := testConfig()
 	cfg.Pools = []string{"pool-a"}
 	// With the resource pool, only that node's device is busy.
@@ -66,6 +67,7 @@ func TestInventoryNodesReuseDeviceNames(t *testing.T) {
 }
 
 func TestInventoryCardIDs(t *testing.T) {
+	t.Parallel()
 	inv, _ := newInventory(t, newInvReader())
 	v, err := inv.View(context.Background(), false)
 	if err != nil {
@@ -95,6 +97,7 @@ func TestInventoryCardIDs(t *testing.T) {
 }
 
 func TestInventoryFailedBuildIsRateLimited(t *testing.T) {
+	t.Parallel()
 	r := newInvReader()
 	r.listErr = errors.New("api down")
 	inv, clk := newInventory(t, r)
@@ -124,6 +127,7 @@ func TestInventoryFailedBuildIsRateLimited(t *testing.T) {
 }
 
 func TestInventorySharesConcurrentBuilds(t *testing.T) {
+	t.Parallel()
 	r := newInvReader()
 	inv, _ := newInventory(t, r)
 	var wg sync.WaitGroup
@@ -147,7 +151,9 @@ func TestInventorySharesConcurrentBuilds(t *testing.T) {
 // A caller that passed the gate while another build was finishing must find
 // that build's view, or its remembered failure, instead of building again.
 func TestInventoryLateWaiterDoesNotBuildAgain(t *testing.T) {
+	t.Parallel()
 	t.Run("view", func(t *testing.T) {
+		t.Parallel()
 		r := newInvReader()
 		inv, clk := newInventory(t, r)
 		view := &InventoryView{GeneratedAt: clk.Now(), Pools: []PoolView{}}
@@ -165,6 +171,7 @@ func TestInventoryLateWaiterDoesNotBuildAgain(t *testing.T) {
 		}
 	})
 	t.Run("remembered failure", func(t *testing.T) {
+		t.Parallel()
 		r := newInvReader()
 		inv, clk := newInventory(t, r)
 		down := errors.New("api down")

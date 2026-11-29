@@ -37,6 +37,7 @@ func (metricsSAR) Create(_ context.Context, sar *authorizationv1.SubjectAccessRe
 // with --metrics-tls-cert-file: TLS with the certificate, and a bearer token
 // allowed to get /metrics on every request.
 func TestSecureMetricsListener(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	certPath, keyPath := filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")
 	writeCert(t, certPath, keyPath, 7)
@@ -59,7 +60,7 @@ func TestSecureMetricsListener(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	c := prometheus.NewCounter(prometheus.CounterOpts{Name: "portal_test_total", Help: "test"})
 	reg.MustRegister(c)
-	guard := metricsauth.New(&fakeTokens{}, metricsSAR{}, metricsauth.Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	guard := metricsauth.New(&fakeTokens{}, metricsSAR{}, metricsauth.Options{Logger: slog.New(slog.DiscardHandler)})
 
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
