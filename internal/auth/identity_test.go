@@ -286,7 +286,7 @@ func TestLateWaiterDoesNotReviewAgain(t *testing.T) {
 	var once sync.Once
 	a.beforeFlight = func() {
 		// The cache is empty here: another request's review completes now.
-		once.Do(func() { a.cache.Set(tokenKey(aliceToken), Identity{User: "alice"}) })
+		once.Do(func() { a.cache.Set(TokenKey(aliceToken), Identity{User: "alice"}) })
 	}
 	id, err := a.Authenticate(tokenRequest(DefaultTokenHeader, aliceToken))
 	if err != nil || id.User != "alice" || inner.count() != 0 {
@@ -299,7 +299,7 @@ func TestLateWaiterHonoursRefusalAndRevocation(t *testing.T) {
 	a := NewAuthenticator(inner, AuthenticatorOptions{CacheTTL: time.Minute})
 	var onceA sync.Once
 	a.beforeFlight = func() {
-		onceA.Do(func() { a.refused.Set(tokenKey(aliceToken), struct{}{}) })
+		onceA.Do(func() { a.refused.Set(TokenKey(aliceToken), struct{}{}) })
 	}
 	if _, err := a.Authenticate(tokenRequest(DefaultTokenHeader, aliceToken)); !errors.Is(err, ErrUnauthenticated) || inner.count() != 0 {
 		t.Fatalf("refused meanwhile: err %v, reviews %d", err, inner.count())
@@ -309,8 +309,8 @@ func TestLateWaiterHonoursRefusalAndRevocation(t *testing.T) {
 	var onceB sync.Once
 	b.beforeFlight = func() {
 		onceB.Do(func() {
-			b.cache.Set(tokenKey(aliceToken), Identity{User: "alice"})
-			b.revoked.add(tokenKey(aliceToken), "alice", time.Now().Add(time.Hour))
+			b.cache.Set(TokenKey(aliceToken), Identity{User: "alice"})
+			b.revoked.add(TokenKey(aliceToken), "alice", time.Now().Add(time.Hour))
 		})
 	}
 	if _, err := b.Authenticate(tokenRequest(DefaultTokenHeader, aliceToken)); !errors.Is(err, ErrUnauthenticated) {
