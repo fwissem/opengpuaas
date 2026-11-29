@@ -22,6 +22,10 @@ func preflightProgram(t *testing.T) string {
 	}
 	const start = "IFS= read -r -d '' pc_awk <<'AWK' || true\n"
 	text := strings.ReplaceAll(string(script), "\r\n", "\n")
+	// The drivers are sorted bytewise, as in Go, only in the C locale.
+	if !strings.Contains(text, `| LC_ALL=C awk -v pools="$pc_pools" -v ack="$pc_ack" "$pc_awk"`) {
+		t.Fatal("scripts/preflight.sh no longer runs the check 14 program with LC_ALL=C")
+	}
 	_, rest, ok := strings.Cut(text, start)
 	if !ok {
 		t.Fatalf("scripts/preflight.sh has no line %q", strings.TrimSpace(start))
@@ -63,7 +67,11 @@ func goPreflight(f fixture) []string {
 		}
 	}
 	out = append(out, "@@drivers "+strings.Join(drivers, ","))
-	for _, b := range Unacknowledged(Bypassing(f.classes, f.pools), f.acknowledged) {
+	for _, b := range Bypassing(f.classes, f.pools) {
+		if slices.Contains(f.acknowledged, b.Class) {
+			out = append(out, "@@acknowledged "+b.Class)
+			continue
+		}
 		d := b.Driver
 		if d == "" {
 			d = "-"
@@ -90,6 +98,7 @@ func TestPreflightParity(t *testing.T) {
 	for _, f := range fixtures() {
 		t.Run(f.name, func(t *testing.T) {
 			cmd := exec.CommandContext(t.Context(), awk, "-v", "pools="+strings.Join(f.pools, ","), "-v", "ack="+strings.Join(f.acknowledged, ","), "-f", program)
+			cmd.Env = append(os.Environ(), "LC_ALL=C")
 			cmd.Stdin = strings.NewReader(preflightInput(f.classes))
 			var stderr bytes.Buffer
 			cmd.Stderr = &stderr

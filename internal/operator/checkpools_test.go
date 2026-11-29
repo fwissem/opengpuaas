@@ -96,13 +96,23 @@ func TestCheckPools(t *testing.T) {
 		}
 	})
 	t.Run("an acknowledged class does not count", func(t *testing.T) {
-		_, ok, err := run(t, &classKube{classes: []resourcev1.DeviceClass{a100, broad}}, Settings{Pools: []string{"a100"}, AcknowledgedDeviceClasses: []string{broad.Name}}, v1alpha1.DRAGPUPortalStatus{})
+		cr, ok, err := run(t, &classKube{classes: []resourcev1.DeviceClass{a100, broad}}, Settings{Pools: []string{"a100"}, AcknowledgedDeviceClasses: []string{broad.Name, "unused.example.com"}}, v1alpha1.DRAGPUPortalStatus{})
 		if !ok || err != nil {
 			t.Fatalf("checkPools = %v, %v", ok, err)
+		}
+		if c := reason(cr, ConditionPoolsAvailable); c == nil || c.Status != metav1.ConditionTrue || !strings.HasSuffix(c.Message, "; acknowledged: "+broad.Name) {
+			t.Errorf("PoolsAvailable %+v, want the acknowledged class named", c)
 		}
 		_, ok, _ = run(t, &classKube{classes: []resourcev1.DeviceClass{a100, broad}}, Settings{Pools: []string{"a100"}}, v1alpha1.DRAGPUPortalStatus{})
 		if ok {
 			t.Error("a class without a selector passed without an acknowledgement")
+		}
+	})
+	t.Run("a pool class pinned only through ||", func(t *testing.T) {
+		loose := deviceClass("loose", `device.driver == "gpu.example.com" || device.driver.startsWith("other")`)
+		_, ok, err := run(t, &classKube{classes: []resourcev1.DeviceClass{loose}}, Settings{Pools: []string{"loose"}}, v1alpha1.DRAGPUPortalStatus{})
+		if ok || err != nil {
+			t.Fatalf("checkPools = %v, %v, want the pool's driver unknown", ok, err)
 		}
 	})
 	t.Run("a pool class without a driver pin", func(t *testing.T) {

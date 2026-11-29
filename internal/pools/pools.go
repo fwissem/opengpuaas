@@ -42,10 +42,6 @@ func DriverName(class *resourcev1.DeviceClass) string {
 	return class.Name
 }
 
-// pinPattern matches a comparison of device.driver, on the left, with a
-// string literal. The regexp is never modified after compilation.
-var pinPattern = regexp.MustCompile(`device\.driver[ \t\r\n]*==[ \t\r\n]*(?:"([^"\\]+)"|'([^'\\]+)')`)
-
 // exactPin matches a whole conjunct that compares device.driver with a
 // string literal, in either operand order. The regexps are never modified
 // after compilation.
@@ -54,35 +50,19 @@ var exactPin = []*regexp.Regexp{
 	regexp.MustCompile(`^(?:"([^"]+)"|'([^']+)')[ \t\r\n]*==[ \t\r\n]*device\.driver$`),
 }
 
-// isIdent tells whether b may be part of a CEL identifier or a field path,
-// so that my.device.driver is not read as device.driver.
-func isIdent(b byte) bool {
-	return b == '_' || b == '.' || ('0' <= b && b <= '9') || ('a' <= b && b <= 'z') || ('A' <= b && b <= 'Z')
-}
-
-// Pins returns every driver that a CEL selector of the class compares
-// device.driver with, as device.driver == "<driver>" (either quote style),
-// in the order of the selectors and of the expressions, each once. A
-// comparison counts when no identifier character precedes it and its
-// literal ends the expression or is followed, after blanks, by &, |, ), ]
-// or a comma (device.driver == "a" + "b" names no driver). A pool selects
-// the devices of these drivers; a pool class without any is refused, since
-// its driver cannot be told.
+// Pins returns the drivers the CEL selectors of a class are pinned to
+// (AnchoredPins), in the order of the selectors and of the conjuncts, each
+// once. Selectors are ANDed, so a class with a pin selects only devices of
+// that driver. A pool reaches the devices of its pins; a pool class without
+// any is refused, since the drivers it reaches cannot be told.
 func Pins(class *resourcev1.DeviceClass) []string {
 	var pins []string
 	for _, sel := range class.Spec.Selectors {
 		if sel.CEL == nil {
 			continue
 		}
-		e := sel.CEL.Expression
-		for _, m := range pinPattern.FindAllStringSubmatchIndex(e, -1) {
-			if m[0] > 0 && isIdent(e[m[0]-1]) {
-				continue
-			}
-			if rest := strings.TrimLeft(e[m[1]:], " \t\r\n"); rest != "" && !strings.ContainsRune("&|)],", rune(rest[0])) {
-				continue
-			}
-			if d := literal(e, m); !slices.Contains(pins, d) {
+		for _, d := range AnchoredPins(sel.CEL.Expression) {
+			if !slices.Contains(pins, d) {
 				pins = append(pins, d)
 			}
 		}
@@ -90,7 +70,7 @@ func Pins(class *resourcev1.DeviceClass) []string {
 	return pins
 }
 
-// literal returns the string literal of a pinPattern or exactPin match.
+// literal returns the string literal of an exactPin match.
 func literal(e string, m []int) string {
 	if m[2] >= 0 {
 		return e[m[2]:m[3]]
@@ -215,12 +195,7 @@ func Bypassing(classes []resourcev1.DeviceClass, pools []string) []Bypass {
 		if slices.Contains(pools, c.Name) {
 			continue
 		}
-		var pins []string
-		for _, s := range c.Spec.Selectors {
-			if s.CEL != nil {
-				pins = append(pins, AnchoredPins(s.CEL.Expression)...)
-			}
-		}
+		pins := Pins(c)
 		if slices.ContainsFunc(pins, func(d string) bool { return !slices.Contains(drivers, d) }) {
 			continue
 		}
@@ -238,6 +213,12 @@ func Bypassing(classes []resourcev1.DeviceClass, pools []string) []Bypass {
 // PREFLIGHT_ACKNOWLEDGED_CLASSES of the preflight).
 func Unacknowledged(bs []Bypass, acknowledged []string) []Bypass {
 	return slices.DeleteFunc(slices.Clone(bs), func(b Bypass) bool { return slices.Contains(acknowledged, b.Class) })
+}
+
+// Acknowledged returns the classes of bs an administrator listed as
+// harmless, sorted, each once: the exemptions in force, to be reported.
+func Acknowledged(bs []Bypass, acknowledged []string) []string {
+	return Classes(slices.DeleteFunc(slices.Clone(bs), func(b Bypass) bool { return !slices.Contains(acknowledged, b.Class) }))
 }
 
 // Classes returns the names of the classes of bs, sorted, each once.

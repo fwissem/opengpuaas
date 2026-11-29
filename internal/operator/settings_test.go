@@ -162,7 +162,7 @@ func TestCarriedPolicySettings(t *testing.T) {
 	got = CarriedPolicySettings([]*unstructured.Unstructured{
 		withKeys(`"example.com/not-a-list"`),
 		withKeys(`["nvidia.com/gpu", "not a key", "example.com/b"]`),
-		withKeys(`["example.com/b", "example.com/c"]`),
+		withKeys(`["example.com/b", "example.com/c", "node.kubernetes.io/not-ready", "node-role.kubernetes.io/infra"]`),
 	})
 	if want := []string{"nvidia.com/gpu", "example.com/b", "example.com/c"}; got == nil || !slices.Equal(got.AllocationPodTolerationKeys, want) {
 		t.Errorf("carried toleration keys %+v, want %q", got, want)

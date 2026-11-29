@@ -1278,19 +1278,25 @@ func (r *Reconciler) checkPools(ctx context.Context, cr *v1alpha1.DRAGPUPortal, 
 		notReady(cr, ReasonPoolDriverUnknown, msg)
 		return false, nil
 	}
-	if bypass := pools.Unacknowledged(pools.Bypassing(classes.Items, poolNames), s.AcknowledgedDeviceClasses); len(bypass) > 0 {
+	all := pools.Bypassing(classes.Items, poolNames)
+	// The exemptions in force stay visible in the condition.
+	acked := ""
+	if names := pools.Acknowledged(all, s.AcknowledgedDeviceClasses); len(names) > 0 {
+		acked = "; acknowledged: " + strings.Join(names, ", ")
+	}
+	if bypass := pools.Unacknowledged(all, s.AcknowledgedDeviceClasses); len(bypass) > 0 {
 		msg := fmt.Sprintf("the DeviceClasses %s are not pools and no selector pins them to a driver other than the pools' drivers, so claims through them may bypass the GPU portal's write protection, quotas and expiry: "+
 			"list them in spec.pools, disable them in the driver's installation, pin them with a selector device.driver == \"<driver>\" to another driver, "+
-			"or, if they cannot select a pool driver's devices, list them in spec.acknowledgedDeviceClasses (docs/architecture.md, section 5); nothing is applied until then",
-			strings.Join(pools.Classes(bypass), ", "))
+			"or, if they cannot select a pool driver's devices, list them in spec.acknowledgedDeviceClasses (docs/architecture.md, section 5); nothing is applied until then%s",
+			strings.Join(pools.Classes(bypass), ", "), acked)
 		setCondition(cr, ConditionPoolsAvailable, false, ReasonUnprotectedDeviceClasses, msg)
 		notReady(cr, ReasonUnprotectedDeviceClasses, msg)
 		return false, nil
 	}
 	if len(missing) > 0 {
-		setCondition(cr, ConditionPoolsAvailable, false, ReasonDeviceClassMissing, "no DeviceClass for the pools "+strings.Join(missing, ", "))
+		setCondition(cr, ConditionPoolsAvailable, false, ReasonDeviceClassMissing, "no DeviceClass for the pools "+strings.Join(missing, ", ")+acked)
 		return true, nil
 	}
-	setCondition(cr, ConditionPoolsAvailable, true, "Found", "every pool has a DeviceClass")
+	setCondition(cr, ConditionPoolsAvailable, true, "Found", "every pool has a DeviceClass"+acked)
 	return true, nil
 }

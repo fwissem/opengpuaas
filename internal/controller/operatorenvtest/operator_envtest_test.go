@@ -1435,30 +1435,51 @@ func testUnprotectedDeviceClasses(t *testing.T) {
 		t.Fatal(err)
 	}
 	pinned := pool.Spec.Selectors
+	restorePool := func() error {
+		var dc resourcev1.DeviceClass
+		if err := admin.Get(ctx, client.ObjectKey{Name: poolB}, &dc); err != nil {
+			return err
+		}
+		dc.Spec.Selectors = pinned
+		return admin.Update(ctx, &dc)
+	}
 	pool.Spec.Selectors = []resourcev1.DeviceSelector{{CEL: &resourcev1.CELDeviceSelector{Expression: `device.attributes["gpu-b.example.com"].model == "B"`}}}
 	if err := admin.Update(ctx, &pool); err != nil {
 		t.Fatal(err)
 	}
+	// A failure below must not leave the next steps an unpinned pool.
+	t.Cleanup(func() {
+		if err := restorePool(); err != nil {
+			t.Errorf("restore the selectors of %s: %v", poolB, err)
+		}
+	})
 	reconcile(t)
 	if c := condition(t, operator.ConditionPoolsAvailable); c == nil || c.Reason != operator.ReasonPoolDriverUnknown || !strings.Contains(c.Message, poolB) {
 		t.Fatalf("PoolsAvailable %+v with a pool class without a driver pin", c)
 	}
-	pool.Spec.Selectors = pinned
-	if err := admin.Update(ctx, &pool); err != nil {
+	if err := restorePool(); err != nil {
 		t.Fatal(err)
 	}
 
 	// Acknowledged, the class no longer stops the install.
-	cr := getCR(t)
-	cr.Spec.AcknowledgedDeviceClasses = []string{broad.Name}
-	if err := admin.Update(ctx, cr); err != nil {
+	setAcknowledged := func(names []string) error {
+		cr := getCR(t)
+		cr.Spec.AcknowledgedDeviceClasses = names
+		return admin.Update(ctx, cr)
+	}
+	if err := setAcknowledged([]string{broad.Name}); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if err := setAcknowledged(nil); err != nil {
+			t.Errorf("clear spec.acknowledgedDeviceClasses: %v", err)
+		}
+	})
 	reconcile(t)
 	if !exists(t, &appsv1.Deployment{}, client.ObjectKey{Namespace: appNS, Name: operator.ProxyDeployment}) {
 		t.Fatal("the proxy Deployment was not repaired once the class was acknowledged")
 	}
-	if c := condition(t, operator.ConditionPoolsAvailable); c == nil || c.Status != metav1.ConditionTrue {
+	if c := condition(t, operator.ConditionPoolsAvailable); c == nil || c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "acknowledged: "+broad.Name) {
 		t.Errorf("PoolsAvailable %+v with the class acknowledged and a class of another driver left", c)
 	}
 	markRolledOut(t)
@@ -1469,9 +1490,7 @@ func testUnprotectedDeviceClasses(t *testing.T) {
 	if err := admin.Delete(ctx, broad); err != nil {
 		t.Fatal(err)
 	}
-	cr = getCR(t)
-	cr.Spec.AcknowledgedDeviceClasses = nil
-	if err := admin.Update(ctx, cr); err != nil {
+	if err := setAcknowledged(nil); err != nil {
 		t.Fatal(err)
 	}
 	reconcile(t)

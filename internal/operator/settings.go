@@ -387,7 +387,8 @@ func CarriedPolicySettings(live []*unstructured.Unstructured) *v1alpha1.DRAGPUPo
 			case "allocationPodTolerationKeys":
 				if strings.HasPrefix(strings.TrimSpace(expr), "[") {
 					for _, k := range values {
-						if len(validation.IsQualifiedName(k)) == 0 && !slices.Contains(c.AllocationPodTolerationKeys, k) {
+						// The rules of the spec field, platform prefixes included.
+						if pools.ValidateTolerationKeys([]string{k}) == nil && !slices.Contains(c.AllocationPodTolerationKeys, k) {
 							c.AllocationPodTolerationKeys = append(c.AllocationPodTolerationKeys, k)
 						}
 					}

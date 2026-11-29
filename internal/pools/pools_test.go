@@ -56,29 +56,40 @@ func TestDriverName(t *testing.T) {
 	}
 }
 
-func TestPins(t *testing.T) {
-	nilAndPin := withNilSelector(class("c", `device.driver == "d.example.com"`))
-	tests := []struct {
+// pinCases are DeviceClasses and the drivers they are pinned to.
+func pinCases() []struct {
+	name  string
+	class resourcev1.DeviceClass
+	want  []string
+} {
+	return []struct {
 		name  string
-		class *resourcev1.DeviceClass
+		class resourcev1.DeviceClass
 		want  []string
 	}{
-		{"double quotes", classPtr("c", `device.driver == "a.example.com"`), []string{"a.example.com"}},
-		{"single quotes", classPtr("c", `device.driver == 'a.example.com'`), []string{"a.example.com"}},
-		{"every pin of one selector", classPtr("c", `device.driver == "a" && device.driver == "b"`), []string{"a", "b"}},
-		{"every selector", classPtr("c", `device.driver == "a"`, `device.attributes["x"].y == 1`, `(device.driver == "b")`), []string{"a", "b"}},
-		{"each once", classPtr("c", `device.driver == "a"`, `device.driver == 'a'`), []string{"a"}},
-		{"nil cel among others", &nilAndPin, []string{"d.example.com"}},
-		{"no selector", classPtr("gpu.example.com"), nil},
-		{"attributes only", classPtr("gpu.example.com", `device.attributes["gpu.example.com"].model == "X"`), nil},
-		{"not equals", classPtr("c", `device.driver != "a"`), nil},
-		{"other field ending in driver", classPtr("c", `my.device.driver == "a"`), nil},
-		{"concatenated literal", classPtr("c", `device.driver == "a" + "b"`), nil},
-		{"reversed operands are not read", classPtr("c", `"a" == device.driver`), nil},
+		{"double quotes", class("c", `device.driver == "a.example.com"`), []string{"a.example.com"}},
+		{"single quotes", class("c", `device.driver == 'a.example.com'`), []string{"a.example.com"}},
+		{"reversed operands", class("c", `"a" == device.driver && device.attributes["a"].model == "X"`), []string{"a"}},
+		{"every pin of one selector", class("c", `device.driver == "a" && device.driver == "b"`), []string{"a", "b"}},
+		{"every selector", class("c", `device.driver == "a"`, `device.attributes["x"].y == 1`, `"b" == device.driver`), []string{"a", "b"}},
+		{"each once", class("c", `device.driver == "a"`, `device.driver == 'a'`), []string{"a"}},
+		{"nil cel among others", withNilSelector(class("c", `device.driver == "d.example.com"`)), []string{"d.example.com"}},
+		{"no selector", class("gpu.example.com"), nil},
+		{"attributes only", class("gpu.example.com", `device.attributes["gpu.example.com"].model == "X"`), nil},
+		{"not equals", class("c", `device.driver != "a"`), nil},
+		{"or", class("c", `device.driver == "a" || device.driver.startsWith("b")`), nil},
+		{"in", class("c", `device.driver in ["a", "b"]`), nil},
+		{"startsWith", class("c", `device.driver.startsWith("a")`), nil},
+		{"parenthesized", class("c", `(device.driver == "a")`), nil},
+		{"other field ending in driver", class("c", `my.device.driver == "a"`), nil},
+		{"concatenated literal", class("c", `device.driver == "a" + "b"`), nil},
 	}
-	for _, tt := range tests {
+}
+
+func TestPins(t *testing.T) {
+	for _, tt := range pinCases() {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := Pins(tt.class); !slices.Equal(got, tt.want) {
+			if got := Pins(&tt.class); !slices.Equal(got, tt.want) {
 				t.Errorf("Pins = %q, want %q", got, tt.want)
 			}
 		})
@@ -90,14 +101,15 @@ func TestPoolDrivers(t *testing.T) {
 		class("p1", `device.driver == "b.example.com" && device.attributes["b.example.com"].model == "X"`),
 		class("p2", `device.attributes["x"].y == 1`, `device.driver == 'a.example.com' && device.driver == "c.example.com"`),
 		class("p3", `device.attributes["a.example.com"].model == "Y"`),
+		class("p4", `device.driver == "d.example.com" || device.driver.startsWith("e")`),
 		class("other", `device.driver == "z.example.com"`),
 	}
-	drivers, unknown := PoolDrivers(classes, []string{"p1", "p2", "p3", "missing"})
+	drivers, unknown := PoolDrivers(classes, []string{"p1", "p2", "p3", "p4", "missing"})
 	if !slices.Equal(drivers, []string{"a.example.com", "b.example.com", "c.example.com"}) {
 		t.Errorf("drivers = %q", drivers)
 	}
-	if !slices.Equal(unknown, []string{"p3"}) {
-		t.Errorf("unknown = %q, want the pool class without a driver pin", unknown)
+	if !slices.Equal(unknown, []string{"p3", "p4"}) {
+		t.Errorf("unknown = %q, want the pool classes without an anchored driver pin", unknown)
 	}
 	if d, u := PoolDrivers(nil, []string{"p1"}); d != nil || u != nil {
 		t.Errorf("no classes: %q %q, want none", d, u)
@@ -201,8 +213,33 @@ func fixtures() []fixture {
 	for i, c := range anchoredCases {
 		anchored = append(anchored, class(fmt.Sprintf("case-%02d", i), c.expr))
 	}
+	// The same expressions as pool classes, next to classes pinned to a
+	// and to b, and the pin cases as pools.
+	var anchoredPools, pinPools []resourcev1.DeviceClass
+	var anchoredNames, pinNames []string
+	for i, c := range anchoredCases {
+		n := fmt.Sprintf("pool-%02d", i)
+		anchoredPools = append(anchoredPools, class(n, c.expr))
+		anchoredNames = append(anchoredNames, n)
+	}
+	for i, c := range pinCases() {
+		c.class.Name = fmt.Sprintf("pin-%02d", i)
+		pinPools = append(pinPools, c.class)
+		pinNames = append(pinNames, c.class.Name)
+	}
+	pinnedAB := []resourcev1.DeviceClass{class("to-a", `device.driver == "a"`), class("to-b", `device.driver == "b"`)}
+	// Bytewise order differs from most locales' order.
+	order := []resourcev1.DeviceClass{
+		class("lower", `device.driver == "a.example.com"`),
+		class("upper", `device.driver == "B.example.com"`),
+		class("under", `device.driver == "_x.example.com"`),
+		class("raw", `device.driver == "B.example.com" && true`),
+	}
 	return []fixture{
 		{name: "anchored cases", classes: anchored, pools: []string{"pool"}},
+		{name: "anchored cases as pools", classes: append(anchoredPools, pinnedAB...), pools: anchoredNames},
+		{name: "pin cases as pools", classes: append(pinPools, pinnedAB...), pools: pinNames},
+		{name: "bytewise order", classes: order, pools: []string{"lower", "upper", "under"}},
 		{name: "mixed", classes: mixed, pools: []string{"gpu-a.example.com", "gpu-b.example.com"}},
 		{name: "mixed acknowledged", classes: mixed, pools: []string{"gpu-a.example.com", "gpu-b.example.com"}, acknowledged: []string{"true", "raw-a", "absent"}},
 		{name: "mixed without pools", classes: mixed},
@@ -275,7 +312,11 @@ func TestBypassing(t *testing.T) {
 			want["anchored cases"] = append(want["anchored cases"], b)
 		}
 	}
+	want["bytewise order"] = []Bypass{{"raw", "B.example.com"}}
 	for _, f := range fixtures() {
+		if f.name == "anchored cases as pools" || f.name == "pin cases as pools" {
+			continue // compared with awk only (TestPreflightParity)
+		}
 		t.Run(f.name, func(t *testing.T) {
 			w, ok := want[f.name]
 			if !ok {
@@ -299,6 +340,39 @@ func TestBypassMessages(t *testing.T) {
 	}
 	if names := Classes([]Bypass{{"b", "x"}, {"a", ""}, {"b", "y"}}); !slices.Equal(names, []string{"a", "b"}) {
 		t.Errorf("Classes = %v", names)
+	}
+}
+
+func TestPoolDriversFromTables(t *testing.T) {
+	var classes []resourcev1.DeviceClass
+	var names, wantUnknown, wantDrivers []string
+	for i, c := range pinCases() {
+		c.class.Name = fmt.Sprintf("pin-%02d", i)
+		classes = append(classes, c.class)
+		names = append(names, c.class.Name)
+		if len(c.want) == 0 {
+			wantUnknown = append(wantUnknown, c.class.Name)
+		}
+		for _, d := range c.want {
+			if !slices.Contains(wantDrivers, d) {
+				wantDrivers = append(wantDrivers, d)
+			}
+		}
+	}
+	slices.Sort(wantDrivers)
+	drivers, unknown := PoolDrivers(classes, names)
+	if !slices.Equal(drivers, wantDrivers) || !slices.Equal(unknown, wantUnknown) {
+		t.Errorf("PoolDrivers = %q, %q; want %q, %q", drivers, unknown, wantDrivers, wantUnknown)
+	}
+}
+
+func TestAcknowledged(t *testing.T) {
+	bs := []Bypass{{"c", ""}, {"a", "d"}, {"b", ""}}
+	if got := Acknowledged(bs, []string{"b", "a", "absent"}); !slices.Equal(got, []string{"a", "b"}) {
+		t.Errorf("Acknowledged = %q", got)
+	}
+	if got := Acknowledged(bs, nil); got != nil {
+		t.Errorf("nothing acknowledged: %q", got)
 	}
 }
 
