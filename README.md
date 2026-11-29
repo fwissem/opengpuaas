@@ -9,14 +9,16 @@ DRA GPU Portal lets users of an OpenShift cluster claim GPU slices through Kuber
 - OpenShift decides who may do what: the portal resolves the user's identity from the OpenShift access token (a TokenReview) and asks the API server what the user may do. Administrators hold the `gaas-admin` cluster role.
 - Admission policies keep GPU claims under the control of the controller, so users cannot hold GPUs outside the rules (quota per pool, duration limits, opt-in namespaces).
 - Cards are filled so that whole cards stay free for large requests (packing), and cards can be reserved for whole-card use.
-- Users renew and release their assignments in the portal; the portal checks the same rights `oc` would and asks for a confirmation before it releases a slice that pods use.
-- Administrators (role `gaas-admin`) get an Admin view: all assignments with renew and delete and an event history, the GPU quota of each namespace and pool (created, edited and deleted by the portal within a fence set by an admission policy), the fragmentation of each card, and the card models that no pool selects, with the manifest and overlay patches to apply for a new pool.
+- Users renew and release their assignments in the portal; the portal checks the same rights `oc` would and asks for a confirmation before it releases a slice that pods use. Every page has Sign out, a refused request gets a page that says why and what to do, and a Help page explains how GPU access works.
+- An expired assignment is deleted three days after its expiry by default (`--expiry-grace`); the controller first stops, gracefully, the pods that still use its claim.
+- Administrators (role `gaas-admin`, granted at install with `--admin-user` or `--admin-group`, or later with `scripts/grant-admin.sh`) get an Admin view: all assignments with renew and delete and an event history, enabling and disabling namespaces and their maximum duration, the GPU quota of each namespace and pool (the portal's quota and namespace writes are fenced by admission policies), the fragmentation of each card, and the card models that no pool selects, with the manifest and overlay patches to apply for a new pool.
+- The controller and the portal serve metrics over TLS with a token check, scraped by the platform Prometheus through ServiceMonitors. An example Grafana dashboard is in `deploy/monitoring/grafana`.
 
 The application reads devices and sizes from `ResourceSlice` objects and hardcodes no vendor profile. The design is in [docs/architecture.md](docs/architecture.md).
 
 ## Status
 
-Milestone 1 (proof of concept). It is verified end to end on a development cluster with the simulated DRA driver in `hack/sim-driver` only. It has not run on real GPUs. Before relying on it with real hardware, re-check the following on the NVIDIA DRA driver (architecture, section 5, "Verified on the simulated driver only"):
+Milestone 2 (see [CHANGELOG.md](CHANGELOG.md)). It runs on OpenShift only. It is verified end to end on a development cluster with the simulated DRA driver in `hack/sim-driver` only. It has not run on real GPUs. Before relying on it with real hardware, re-check the following on the NVIDIA DRA driver (architecture, section 5, "Verified on the simulated driver only"):
 
 - the product-name and parent-card attributes, and that every device of a card carries the card attribute;
 - the driver's default DeviceClasses, which must be listed as pools or disabled;
@@ -25,15 +27,17 @@ Milestone 1 (proof of concept). It is verified end to end on a development clust
 - the selector forms with a real scheduler (presence guards, per-type exclusion lists, the three-alternative shape);
 - how the driver behaves when a reservation is released and the claim is made again under the same name (moving unused reservations).
 
-The portal, including the Admin view, is built and merged. Not in milestone 1: deleting an assignment three days after expiry and stopping the pods that still use its claim (built since, see `--expiry-grace` in the admin guide; a release before that date still waits for its pods), "Reclaim now" and the list of disabled namespaces that still hold GPUs, the notebook example, an expiry metric, setting a namespace's duration limit from the portal (the Admin view shows it read-only; set it with `oc`), a move-candidate hint on the fragmentation page, creating a DeviceClass from the portal (the page hands you the manifest instead), and packaging through the Operator Lifecycle Manager (built since, not yet installed through OLM on a cluster: [olm-packaging.md](docs/olm-packaging.md)).
+Built: the controller, the portal with the Admin view, deletion after expiry, enabling namespaces and setting their duration limit from the portal, the metrics and their secure scraping, the preflight image pull check, and the OLM operator, bundle and catalog. The operator is tested but has not yet been installed through OLM on a cluster ([olm-packaging.md](docs/olm-packaging.md)); the Kustomize install is the verified path.
+
+Not built: "Reclaim now" and the list of disabled namespaces that still hold GPUs, the notebook example, a move-candidate hint on the fragmentation page, creating a DeviceClass from the portal (the page hands you the manifest instead), and support for OKD and plain Kubernetes (planned in [architecture.md](docs/architecture.md), section 12).
 
 ## Quick start
 
 You need an OpenShift cluster (4.21 or later, or 5.x) that serves `resource.k8s.io/v1`, a DRA GPU driver with one DeviceClass per card model, and `oc` logged in as a cluster administrator.
 
 1. Copy `deploy/overlays/example` to a private location and fill in the image digests, pools and attributes.
-2. Run `scripts/preflight.sh <overlay>`, then `scripts/install.sh <overlay>`.
-3. Label a namespace with `gaas/enabled=true`, give it a GPU quota for a pool, and open the portal URL the installer prints.
+2. Run `scripts/preflight.sh <overlay>`, then `scripts/install.sh --admin-user <name> <overlay>` to make that user a portal administrator.
+3. Open the portal URL the installer prints. As the administrator, enable a namespace and give it a GPU quota for a pool on the Admin page "Namespaces and quotas" (or label it `gaas/enabled=true` and create the quota with `oc`).
 
 The full steps are in [docs/install.md](docs/install.md).
 
@@ -46,6 +50,8 @@ The full steps are in [docs/install.md](docs/install.md).
 | [docs/admin-guide.md](docs/admin-guide.md) | Administrators: pools, sizes, quotas, the Admin view, packing, metrics, flags, security |
 | [docs/olm-packaging.md](docs/olm-packaging.md) | Delivery through OLM: the operator, its rights, the bundle and catalog (implemented, not yet installed through OLM on a cluster) |
 | [docs/architecture.md](docs/architecture.md) | Design source of truth and decisions log |
+| [deploy/monitoring/grafana/README.md](deploy/monitoring/grafana/README.md) | The example Grafana dashboard and how to import it |
+| [CHANGELOG.md](CHANGELOG.md) | What each release changed |
 | `hack/sim-driver/README.md` | The simulated driver for clusters without GPUs |
 
 ## Development
@@ -58,6 +64,7 @@ make generate  # regenerate deepcopy code from the API types
 make manifests # regenerate the CRD in deploy/base/crd
 make verify    # gofmt, vet, staticcheck, govulncheck, unit tests, envtest
 make build     # build bin/controller and bin/portal
+make build-operator # build bin/operator
 make e2e       # end-to-end tests against the cluster in KUBECONFIG
 ```
 

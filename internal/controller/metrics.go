@@ -193,3 +193,16 @@ func (r *GPUAssignmentReconciler) count(f func()) {
 	}
 	r.events.count(f)
 }
+
+// MetricNames returns the names of the series of the controller's own
+// metrics, as Prometheus stores them: a histogram's _bucket, _sum and _count
+// series instead of its name. Checks of dashboards and alerts built on the
+// metrics use it.
+func MetricNames() []string {
+	return []string{
+		metricPoolDevices, metricCardRemainingRatio, metricPlacements, metricRequestsRejected, metricQueueLength,
+		metricFullCardOnlyCards, metricReservationMoves, metricExpiryPodsStopped, metricExpiryDeleted,
+		metricAssignments, metricAssignmentsExpiring, metricAssignmentsExpired, metricQuotaHard, metricQuotaUsed,
+		metricTimeToReserved + "_bucket", metricTimeToReserved + "_sum", metricTimeToReserved + "_count",
+	}
+}
