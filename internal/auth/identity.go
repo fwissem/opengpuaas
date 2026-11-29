@@ -213,7 +213,7 @@ func (a *Authenticator) authenticate(r *http.Request, fresh bool) (Identity, err
 		return Identity{}, fmt.Errorf("%w: user header given %d times", ErrUnauthenticated, len(users))
 	}
 
-	key := tokenKey(token)
+	key := TokenKey(token)
 	if a.revoked.has(key) {
 		return Identity{}, errRevoked
 	}

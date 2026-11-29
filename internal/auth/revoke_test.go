@@ -28,12 +28,12 @@ func TestRevoke(t *testing.T) {
 	if err := a.Revoke(tokenRequest(DefaultTokenHeader, aliceToken), ids[aliceToken]); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := a.cache.Get(tokenKey(aliceToken)); ok {
+	if _, ok := a.cache.Get(TokenKey(aliceToken)); ok {
 		t.Error("the signed-out token's identity is still cached")
 	}
 	// An identity cached again (a review that was in flight) changes nothing:
 	// the deny set is read first.
-	a.cache.Set(tokenKey(aliceToken), ids[aliceToken])
+	a.cache.Set(TokenKey(aliceToken), ids[aliceToken])
 	reviews := reviewer.count()
 	for name, auth := range map[string]func() error{
 		"cached": func() error { _, err := a.Authenticate(tokenRequest(DefaultTokenHeader, aliceToken)); return err },
@@ -52,11 +52,11 @@ func TestRevoke(t *testing.T) {
 	}
 	// Refused until the token's own expiry (created an hour ago, 3h life).
 	clk.Advance(2*time.Hour - time.Second)
-	if !a.revoked.has(tokenKey(aliceToken)) {
+	if !a.revoked.has(TokenKey(aliceToken)) {
 		t.Error("the deny entry ended before the token's expiry")
 	}
 	clk.Advance(2 * time.Second)
-	if a.revoked.has(tokenKey(aliceToken)) {
+	if a.revoked.has(TokenKey(aliceToken)) {
 		t.Error("the deny entry outlives the token")
 	}
 
@@ -69,7 +69,7 @@ func TestRevoke(t *testing.T) {
 		t.Errorf("bob within %s of his sign-out: %v", RevokedUnknownExpiry, err)
 	}
 	clk.Advance(2 * time.Second)
-	if a.revoked.has(tokenKey(bobToken)) {
+	if a.revoked.has(TokenKey(bobToken)) {
 		t.Errorf("bob's deny entry outlives %s", RevokedUnknownExpiry)
 	}
 
