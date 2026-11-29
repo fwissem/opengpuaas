@@ -1,0 +1,12 @@
+# Catalog image of the dra-gpu-portal package (make catalog-image), built
+# from this directory. Pin the base image by digest at release, like the
+# application image.
+FROM registry.redhat.io/openshift4/ose-operator-registry-rhel9:v4.21
+
+ENTRYPOINT ["/bin/opm"]
+CMD ["serve", "/configs", "--cache-dir=/tmp/cache"]
+
+ADD dra-gpu-portal /configs/dra-gpu-portal
+RUN ["/bin/opm", "serve", "/configs", "--cache-dir=/tmp/cache", "--cache-only"]
+
+LABEL operators.operatorframework.io.index.configs.v1=/configs

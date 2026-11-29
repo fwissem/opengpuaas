@@ -1,0 +1,48 @@
+# File-based catalog of the dra-gpu-portal package, written by hand in the
+# FBC schema (olm.package, olm.channel, olm.bundle). Each release adds its
+# bundle to both channels with the predecessor it replaces.
+#
+# The olm.bundle document below is a stub: on a machine with opm, replace it
+# with the rendered bundle and validate the catalog before building the
+# catalog image (docs/olm-packaging.md, "Catalog and mirroring"):
+#   opm render quay.io/fer_wissem/dra-gpu-portal-bundle@sha256:<digest> --output=yaml > bundle.yaml
+#   opm validate catalog
+# opm render fills in the bundle image by digest, every property (the CRDs
+# and the CSV as olm.bundle.object, olm.gvk, olm.package) and relatedImages.
+---
+schema: olm.package
+name: dra-gpu-portal
+defaultChannel: stable
+description: Self-service GPU slices for namespaces through Dynamic Resource Allocation.
+---
+schema: olm.channel
+package: dra-gpu-portal
+name: stable
+entries:
+  - name: dra-gpu-portal.v0.1.0
+---
+schema: olm.channel
+package: dra-gpu-portal
+name: fast
+entries:
+  - name: dra-gpu-portal.v0.1.0
+---
+schema: olm.bundle
+package: dra-gpu-portal
+name: dra-gpu-portal.v0.1.0
+image: quay.io/fer_wissem/dra-gpu-portal-bundle:v0.1.0
+properties:
+  - type: olm.package
+    value:
+      packageName: dra-gpu-portal
+      version: 0.1.0
+  - type: olm.gvk
+    value:
+      group: gaas.dra-gpu-portal.io
+      kind: DRAGPUPortal
+      version: v1alpha1
+  - type: olm.gvk
+    value:
+      group: gaas.dra-gpu-portal.io
+      kind: GPUAssignment
+      version: v1alpha1

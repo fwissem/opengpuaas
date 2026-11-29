@@ -198,6 +198,143 @@ It removes only the objects named in the rendered overlay, and the ClusterRoleBi
 
 The order matters for the controller's identity. The policy bindings and ClusterRoleBindings (`dra-gpu-portal-admins` included) go first, then the namespace (with everything in it, the two Secrets included), then the remaining cluster-scoped objects (policies, OAuthClient, ClusterRoles, CRD). Nobody can then recreate the namespace and ServiceAccount and inherit the controller's rights and exemptions. Claims left behind are deleted by an administrator, since users cannot delete them while the policies exist.
 
+## Install through OLM
+
+**Status:** the operator, its bundle and catalog are in the repository and tested (unit tests, an envtest suite, server-side dry runs), but no catalog has yet been installed through a `Subscription` on a cluster. The Kustomize install above remains the verified path. The design and the operator's rights are in [olm-packaging.md](olm-packaging.md).
+
+With OLM, the operator renders the same `deploy/base` with the values of one cluster-scoped `DRAGPUPortal` named `cluster`, instead of a private overlay. It creates what `oc apply -k` and `install.sh` create (RBAC, admission policies, Deployments, Route, the OAuthClient with its client secret, the public URL ConfigMap), in the same order, and removes them in the order of the uninstall script when the `DRAGPUPortal` is deleted. You still create the namespace and the two Secrets, and grant the portal administrators.
+
+**Images.** The catalog `quay.io/fer_wissem/dra-gpu-portal-catalog`, the bundle `quay.io/fer_wissem/dra-gpu-portal-bundle`, the operator and application image `quay.io/fer_wissem/dra-gpu-portal` (one image, three entry points), the Red Hat oauth-proxy and UBI micro. All are pinned by digest; the bundle lists them in `relatedImages`.
+
+### 1. Mirror (disconnected sites)
+
+`oc-mirror` (v2) mirrors the catalog, the bundle and every related image. An `ImageSetConfiguration`, with the catalog by the digest of the release you install:
+
+```yaml
+apiVersion: mirror.openshift.io/v2alpha1
+kind: ImageSetConfiguration
+mirror:
+  operators:
+    - catalog: quay.io/fer_wissem/dra-gpu-portal-catalog@sha256:<digest>
+      packages:
+        - name: dra-gpu-portal
+          channels:
+            - name: stable
+```
+
+On a machine with access to the registries, then on the disconnected side:
+
+```sh
+oc mirror -c imageset-config.yaml file://<archive dir> --v2
+oc mirror -c imageset-config.yaml --from file://<archive dir> docker://<mirror registry> --v2
+```
+
+Apply the `ImageDigestMirrorSet` and `CatalogSource` that `oc-mirror` writes under `<archive dir>/working-dir/cluster-resources/`. Use that `CatalogSource` in step 2 instead of the one shown, and point the `Subscription`'s `source` and `sourceNamespace` at it.
+
+### 2. The operator
+
+As a cluster administrator. The operator has a namespace of its own, separate from the application's; only cluster administrators may hold rights in it, since its ServiceAccount holds the operator's broad rights.
+
+```yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dra-gpu-portal-operator
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: CatalogSource
+metadata:
+  name: dra-gpu-portal-catalog
+  namespace: dra-gpu-portal-operator
+spec:
+  sourceType: grpc
+  image: quay.io/fer_wissem/dra-gpu-portal-catalog@sha256:<digest>
+  displayName: DRA GPU Portal
+  grpcPodConfig:
+    securityContextConfig: restricted
+---
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: dra-gpu-portal-operator
+  namespace: dra-gpu-portal-operator
+spec: {}                     # all namespaces: the only install mode
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: dra-gpu-portal
+  namespace: dra-gpu-portal-operator
+spec:
+  name: dra-gpu-portal
+  channel: stable            # or fast
+  source: dra-gpu-portal-catalog
+  sourceNamespace: dra-gpu-portal-operator
+  installPlanApproval: Manual
+```
+
+With `Manual` approval, read the install plan, then approve it:
+
+```sh
+oc -n dra-gpu-portal-operator get installplan
+oc -n dra-gpu-portal-operator patch installplan <name> --type merge -p '{"spec":{"approved":true}}'
+oc -n dra-gpu-portal-operator get csv -w     # PHASE Succeeded
+```
+
+Installing the operator installs nothing of the application yet.
+
+### 3. The namespace and the two Secrets, first
+
+The operator copies the OAuth client secret from a Secret and never generates one. Create the application namespace and both Secrets before the `DRAGPUPortal` (bash; no secret on a command line):
+
+```sh
+oc create namespace dra-gpu-portal
+head -c 24 /dev/urandom | base64 | tr -d '\n' | oc -n dra-gpu-portal \
+  create secret generic dra-gpu-portal-portal-session --from-file=session_secret=/dev/stdin
+head -c 32 /dev/urandom | base64 | tr -d '/+=\n' | oc -n dra-gpu-portal \
+  create secret generic dra-gpu-portal-portal-oauth-client --from-file=client_secret=/dev/stdin
+```
+
+The operator's rights name this namespace and the OAuth client Secret. If you choose other names (`spec.namespace`, `spec.secrets.oauthClient`), also grant its ServiceAccount (`system:serviceaccount:dra-gpu-portal-operator:dra-gpu-portal-operator`) `get` on that Secret and `delete` on that namespace; until then the `DRAGPUPortal` reports the forbidden step in its conditions.
+
+### 4. The `DRAGPUPortal`
+
+```yaml
+apiVersion: gaas.dra-gpu-portal.io/v1alpha1
+kind: DRAGPUPortal
+metadata:
+  name: cluster              # the only name accepted
+spec:
+  pools:                     # your DeviceClass names, in order
+    - gpu-a.example.com
+    - gpu-b.example.com
+  attributes:                # NVIDIA driver; the defaults suit the simulated driver
+    product: productName
+    card: parentUUID
+  route:
+    host: gpu-portal.apps.example.com    # optional
+```
+
+Every value of the private overlay table above has its field; see [olm-packaging.md](olm-packaging.md), "Configuration". Images default to the bundle's `relatedImages`; `spec.images` overrides them, by digest. The operator validates the spec before applying anything and reports problems in the condition `SpecValid`. Then:
+
+```sh
+oc get dragpuportal cluster -w     # READY True
+oc get dragpuportal cluster -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'
+```
+
+Each part has its condition (`NamespaceReady`, `RBACReady`, `PoliciesReady`, `ConfigurationReady`, `NetworkReady`, `MonitoringReady`, `RouteReady`, `OAuthClientReady`, `DeploymentsReady`); `PoolsAvailable` is false when a pool has no DeviceClass. The portal URL is `https://` followed by `status.routeHost`.
+
+### 5. Administrators, namespaces, quotas
+
+As with the Kustomize install: `scripts/grant-admin.sh` for the portal administrators, the opt-in label on namespaces and the per-pool quotas ("Portal administrators" and "After install" above). The operator grants nothing to people.
+
+### Changes, upgrade, removal
+
+- **Change a setting** by editing the `DRAGPUPortal` (`oc edit dragpuportal cluster`). A change of pools reaches the arguments, the parameter ConfigMap and the policies in one reconcile, with the policies loosened first and tightened once the Deployments are rolled out. The pools page of the Admin view shows overlay patches; with the operator, change `spec.pools` instead. `spec.namespace` cannot change.
+- **Upgrade** through the `Subscription` (approve the new install plan). OLM updates the CRDs; assignments are untouched.
+- **Remove the application** by deleting the `DRAGPUPortal`. It is refused while any `GPUAssignment` exists, and the condition `Deleting` gives the count (`oc get gpuassignments.gaas.dra-gpu-portal.io -A` lists them). The operator then deletes the policy bindings and ClusterRoleBindings, the namespace with the Secrets, then the policies, the OAuthClient and the ClusterRoles. The CRDs stay.
+- **Remove the operator** afterwards: delete the `Subscription`, the CSV (`oc -n dra-gpu-portal-operator delete csv <name>`), the OperatorGroup, the CatalogSource and the namespace `dra-gpu-portal-operator`. Removing the operator first leaves the application and its protections running, unmanaged. Delete the CRDs last, by hand, and only when no assignment is left.
+
 ## Known limitations
 
 - Verified on the simulated driver only; see the README for what to re-check on real GPUs.
@@ -209,4 +346,4 @@ The order matters for the controller's identity. The policy bindings and Cluster
 - The portal keeps no state outside its memory and runs one replica; its write rate limiter (10 writes per identity per minute) is per process.
 - The portal refuses a signed-out token until the token expires, from a list kept in memory: each replica holds its own, and a restart empties it.
 - Renaming the namespace or ServiceAccounts means patching every policy variable and ConfigMap key that carries them.
-- The OLM bundle is a design only; see [olm-packaging.md](olm-packaging.md).
+- The OLM install is implemented but has not yet been run through a `Subscription` on a cluster; see "Install through OLM" and [olm-packaging.md](olm-packaging.md).
