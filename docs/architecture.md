@@ -245,7 +245,7 @@ Checked on the development cluster (OpenShift 5.0.1, Kubernetes 1.36.5) on 27 No
 |---|---|
 | OpenShift older than 4.21 | Not supported: DRA is generally available from 4.21. |
 | Cluster already uses the GPU Operator's device-plugin mode with static MIG | DRA mode replaces it for the whole cluster. Existing GPU workloads must move from device-plugin requests to claims. Plan it as a migration. |
-| Disconnected cluster with a mirror registry | Red Hat images, vendored modules, one registry prefix setting. Images are built outside the cluster and pushed to the mirror; an in-cluster build *(not built)* does not exist. |
+| Disconnected cluster with a mirror registry | Red Hat images, vendored modules, one registry prefix setting. Images are built outside the cluster and pushed to the mirror; there is no in-cluster build. |
 | Zones or nodes that must not run workloads | Placement rules are a Kustomize patch in the overlay. |
 | GitOps | Kustomize base plus overlays, usable from Argo CD as is. |
 | Namespaces carry ownership labels | The admin page can group assignments by label keys given in configuration *(not built)*. |
@@ -296,12 +296,11 @@ No Go, Helm, Make or container tool is required for the default path. Kustomize 
 
 The installer copies `deploy/overlays/example` to a private overlay and edits one file: full image reference for each image (so any mirror layout works), route host, label key, pools and device attributes. Nothing else in the repository is edited.
 
-**Two ways to get the application image**
+**The application image**
 
-- A. *(not built)* Build in the cluster from the downloaded source, using the Red Hat Go toolset image from the site's mirror. Needs the cluster's internal registry and builds to be enabled.
-- B. *(not built)* Use a pre-built image attached to each release as an archive file, and push it to the site's registry with `skopeo` or `podman`. Needs no build and no registry proxying.
+The image is built outside the cluster with `make image` (podman, from the vendored module) and pushed to the site's mirror. Not offered: an in-cluster build (not part of the project) and a pre-built release archive (no such archive exists).
 
-What exists today: build the image outside the cluster with `make image` (podman, from the vendored module) and push it to the site's registry. The other images (login proxy, allocation pod; notebook *(not built)*) are Red Hat images pulled through the site's mirror.
+The other images (login proxy, allocation pod; notebook *(not built)*) are Red Hat images pulled through the site's mirror.
 
 **Preflight before anything is created**
 
@@ -310,7 +309,7 @@ What exists today: build the image outside the cluster with `make image` (podman
 - OpenShift version and the DRA API being served;
 - a DRA GPU driver and a DeviceClass present;
 - each configured image pulled by the cluster itself, through its mirrors, with a short-lived Pod per image (needs rights on pods, or on namespaces when the namespace is absent; `--skip-pull-check` skips it);
-- internal registry and builds available (decides path A or B) *(not built)*;
+- the site's mirror registry is reachable for the push of the image;
 - the platform monitoring stack present (a warning only; it scrapes the metrics);
 - the installer's own permissions.
 
