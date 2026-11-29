@@ -66,6 +66,11 @@ const (
 	DefaultMoveQuotaGrace = 2 * time.Minute
 	// DefaultSerializeTimeout is the default of --serialize-timeout.
 	DefaultSerializeTimeout = 5 * time.Minute
+	// DefaultExpiryGrace is the default of --expiry-grace: an expired
+	// assignment is deleted three days after its expiry.
+	DefaultExpiryGrace = 72 * time.Hour
+	// MaxExpiryGrace bounds --expiry-grace.
+	MaxExpiryGrace = 30 * 24 * time.Hour
 )
 
 // Config is the controller's configuration, set from the command line.
@@ -134,6 +139,11 @@ type Config struct {
 	// ReservationMoved. Zero means the serialize timeout, or the move's
 	// decision cap when that is longer.
 	MoveCorrectionWindow time.Duration
+	// ExpiryGrace is how long after its expiry an assignment is deleted,
+	// once the pods that still use its claim are stopped (--expiry-grace).
+	// Nil means DefaultExpiryGrace; zero deletes at expiry. Validate
+	// resolves it and bounds it to [0, MaxExpiryGrace].
+	ExpiryGrace *time.Duration
 }
 
 // PositionPreferenceOn reports whether the position preference is on, the
@@ -276,6 +286,14 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("position attribute %q: %w", c.PositionAttribute, err))
 		}
 	}
+	grace := DefaultExpiryGrace
+	if c.ExpiryGrace != nil {
+		grace = *c.ExpiryGrace
+	}
+	if err := ValidateExpiryGrace(grace); err != nil {
+		errs = append(errs, err)
+	}
+	c.ExpiryGrace = &grace
 	on := c.PositionPreferenceOn()
 	if on && c.PositionAttribute == "" {
 		errs = append(errs, errors.New("position preference needs a position attribute"))
@@ -289,6 +307,15 @@ func (c *Config) Validate() error {
 		errs = append(errs, fmt.Errorf("packing %q: want %s or %s", c.Packing, PackingLeastRemaining, PackingNone))
 	}
 	return errors.Join(errs...)
+}
+
+// ValidateExpiryGrace checks --expiry-grace: from zero (delete at expiry)
+// to MaxExpiryGrace.
+func ValidateExpiryGrace(d time.Duration) error {
+	if d < 0 || d > MaxExpiryGrace {
+		return fmt.Errorf("expiry grace must be between 0 and %s, got %s", MaxExpiryGrace, d)
+	}
+	return nil
 }
 
 // CacheOptions limits the manager's caches to the objects the controller

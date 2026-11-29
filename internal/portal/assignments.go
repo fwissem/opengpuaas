@@ -81,10 +81,15 @@ type AssignmentView struct {
 	Requester string     `json:"requester,omitempty"`
 	CreatedAt time.Time  `json:"createdAt"`
 	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
-	Expiring  bool       `json:"expiring"`
-	Expired   bool       `json:"expired"`
-	Deleting  bool       `json:"deleting"`
-	ClaimName string     `json:"claimName,omitempty"`
+	// DeleteAfter is status.deleteAfter: for an expired assignment its
+	// deletion date, when the controller stops the pods that still use the
+	// claim and deletes the assignment; for one being released while pods
+	// use its claim, when the controller stops those pods.
+	DeleteAfter *time.Time `json:"deleteAfter,omitempty"`
+	Expiring    bool       `json:"expiring"`
+	Expired     bool       `json:"expired"`
+	Deleting    bool       `json:"deleting"`
+	ClaimName   string     `json:"claimName,omitempty"`
 	// Notice is the NamespaceEnabled condition's message while the
 	// namespace is opted out (it says when a renewal is pending).
 	Notice string `json:"notice,omitempty"`
@@ -96,6 +101,8 @@ type AssignmentView struct {
 	// For the page only.
 	Anchor       string `json:"-"`
 	ExpiresText  string `json:"-"`
+	DeleteText   string `json:"-"`
+	StopText     string `json:"-"`
 	CreatedText  string `json:"-"`
 	Manifest     string `json:"-"`
 	CanRenew     bool   `json:"-"`
@@ -297,6 +304,17 @@ func (s *Server) assignmentView(a *v1alpha1.GPUAssignment, writable bool, maxD t
 	}
 	if st.Phase == v1alpha1.PhaseExpired {
 		v.Expired, v.Expiring = true, false
+	}
+	if st.DeleteAfter != nil && (v.Expired || v.Deleting) {
+		t := st.DeleteAfter.UTC()
+		v.DeleteAfter = &t
+		if v.Deleting {
+			// Released: the date is when the pods still using the claim
+			// are stopped.
+			v.StopText = t.Format("2006-01-02 15:04 UTC")
+		} else {
+			v.DeleteText = t.Format("2006-01-02 15:04 UTC")
+		}
 	}
 	if v.ClaimName != "" {
 		v.Manifest = podManifest(a.Namespace, v.ClaimName)

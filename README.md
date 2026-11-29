@@ -25,7 +25,7 @@ Milestone 1 (proof of concept). It is verified end to end on a development clust
 - the selector forms with a real scheduler (presence guards, per-type exclusion lists, the three-alternative shape);
 - how the driver behaves when a reservation is released and the claim is made again under the same name (moving unused reservations).
 
-The portal, including the Admin view, is built and merged. Not in milestone 1: deleting an assignment three days after expiry (the controller only flags expiry today), stopping pods that use an expired or deleted assignment (a release waits for them), "Reclaim now" and the list of disabled namespaces that still hold GPUs, the notebook example, an expiry metric, setting a namespace's duration limit from the portal (the Admin view shows it read-only; set it with `oc`), a move-candidate hint on the fragmentation page, creating a DeviceClass from the portal (the page hands you the manifest instead), and packaging through the Operator Lifecycle Manager ([design only](docs/olm-packaging.md)).
+The portal, including the Admin view, is built and merged. Not in milestone 1: deleting an assignment three days after expiry and stopping the pods that still use its claim (built since, see `--expiry-grace` in the admin guide; a release before that date still waits for its pods), "Reclaim now" and the list of disabled namespaces that still hold GPUs, the notebook example, an expiry metric, setting a namespace's duration limit from the portal (the Admin view shows it read-only; set it with `oc`), a move-candidate hint on the fragmentation page, creating a DeviceClass from the portal (the page hands you the manifest instead), and packaging through the Operator Lifecycle Manager ([design only](docs/olm-packaging.md)).
 
 ## Quick start
 

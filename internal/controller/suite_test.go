@@ -460,6 +460,7 @@ var policyNames = []string{
 	"gpuassignment-policy",
 	"controller-restrictions-pods",
 	"controller-restrictions-claims",
+	"controller-restrictions-assignments",
 	"portal-quota-protection",
 	"portal-namespace-protection",
 }
@@ -677,6 +678,17 @@ func waitForEnforcement(ctx context.Context) error {
 	if err := adminClient.Create(ctx, allocNamed); err != nil {
 		return fmt.Errorf("create probe pod: %w", err)
 	}
+	// An assignment that has not expired, which the controller may not
+	// delete. Its namespace is neither opted in nor under the
+	// gpuassignment-policy binding: the controller only rejects it.
+	assignmentNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-assignments"}}
+	if err := adminClient.Create(ctx, assignmentNS); err != nil {
+		return fmt.Errorf("create namespace %s: %w", assignmentNS.Name, err)
+	}
+	probeAssignment := plainAssignment(assignmentNS.Name, "probe", time.Hour)
+	if err := adminClient.Create(ctx, probeAssignment); err != nil {
+		return fmt.Errorf("create probe assignment: %w", err)
+	}
 	// A pod asking for the GPU class as an extended resource.
 	extendedResourcePod := plainPod(off.Name, "probe-gpu")
 	gpuResource := corev1.ResourceList{corev1.ResourceName("deviceclass.resource.kubernetes.io/" + testDeviceClass): resource.MustParse("1")}
@@ -708,6 +720,9 @@ func waitForEnforcement(ctx context.Context) error {
 		{"gpuassignment-policy", create(adminClient, plainAssignment(off.Name, "probe", time.Hour)), "is not enabled for GPU assignments"},
 		{"controller-restrictions-pods", create(controller, plainPod(off.Name, "probe")), "may create pods only"},
 		{"controller-restrictions-claims", create(controller, plainClaim(on.Name, "probe")), "only claims labelled"},
+		{"controller-restrictions-assignments", func(ctx context.Context) error {
+			return controller.Delete(ctx, probeAssignment.DeepCopy(), client.DryRunAll)
+		}, "may delete only an expired GPUAssignment"},
 		{"portal-quota-protection", create(portal, &corev1.ResourceQuota{
 			ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: on.Name},
 			Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}},

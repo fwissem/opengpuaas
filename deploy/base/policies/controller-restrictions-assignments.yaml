@@ -1,0 +1,101 @@
+# What the controller's ServiceAccount may delete or update among
+# GPUAssignments (docs/architecture.md, section 9, "Constraining the
+# controller itself").
+# Its ClusterRole has delete on gpuassignments so that it can delete an
+# expired assignment at its deletion date (internal/controller/expiry.go,
+# deleteExpired). RBAC cannot narrow that right to expired assignments; this
+# policy does: the controller may delete an assignment only when the stored
+# object (oldObject) is in phase Expired, its Expired condition is True and
+# it carries a published deletion date (status.deleteAfter).
+#
+# Admission CEL has no clock, so the policy cannot check that the date has
+# passed; the controller acts on a date only once it has read it back from
+# the API server, so the date was visible to users before. The controller
+# also writes the status itself: a stolen token could mark an assignment
+# Expired first, which is a status write the assignment's users see, before
+# it could delete it. A deletecollection request is admitted object by object
+# as DELETE, and the ClusterRole does not grant it.
+#
+# The ClusterRole also has update and patch on gpuassignments, which the
+# controller uses only to add and remove its release finalizer
+# (internal/controller/gpuassignment_controller.go). On the main resource
+# it may therefore change neither the spec nor metadata.ownerReferences: an
+# owner reference to a missing owner would let the garbage collector delete
+# a live assignment under its own identity, around the DELETE check above.
+# Status writes go to the status subresource, which this policy does not
+# match (the controller alone, and cluster administrators, may write it).
+#
+# The policy takes no parameters, like the other controller restrictions.
+# Its settings are the first variables, which overlays patch. Match
+# conditions cannot read variables, so the match condition only lets
+# ServiceAccounts through cheaply and the validation starts with the
+# controller check.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: controller-restrictions-assignments
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["gaas.dra-gpu-portal.io"]
+        apiVersions: ["*"]
+        operations: ["UPDATE", "DELETE"]
+        resources: ["gpuassignments"]
+  matchConditions:
+    - name: is-a-service-account
+      expression: request.userInfo.username.startsWith("system:serviceaccount:")
+  variables:
+    # Settings: overlays patch these variables (keep them first, the example
+    # overlay addresses them by index).
+    - name: controllerServiceAccount
+      expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+    # Which request this is.
+    - name: isController
+      expression: request.userInfo.username == variables.controllerServiceAccount
+    - name: checkDelete
+      expression: variables.isController && request.operation == "DELETE"
+    # An update of the main resource; the rules match no subresource, the
+    # check on subResource keeps it so if they ever do.
+    - name: checkUpdate
+      expression: >-
+        variables.isController && request.operation == "UPDATE" &&
+        (!has(request.subResource) || request.subResource == "")
+    # The stored assignment's expiry, as the controller published it.
+    - name: expiredPhase
+      expression: has(oldObject.status) && has(oldObject.status.phase) && oldObject.status.phase == "Expired"
+    - name: expiredCondition
+      expression: >-
+        has(oldObject.status) && has(oldObject.status.conditions) &&
+        oldObject.status.conditions.exists(c, c.type == "Expired" && c.status == "True")
+    - name: hasDeleteAfter
+      expression: has(oldObject.status) && has(oldObject.status.deleteAfter)
+  validations:
+    - expression: >-
+        !variables.checkDelete ||
+        (variables.expiredPhase && variables.expiredCondition && variables.hasDeleteAfter)
+      message: "the GPU portal controller may delete only an expired GPUAssignment (phase Expired, condition Expired True) with a published deletion date (status.deleteAfter)"
+      reason: Forbidden
+    - expression: >-
+        !variables.checkUpdate ||
+        (has(object.metadata.ownerReferences) == has(oldObject.metadata.ownerReferences) &&
+        (!has(object.metadata.ownerReferences) || object.metadata.ownerReferences == oldObject.metadata.ownerReferences))
+      message: "the GPU portal controller may not change the owner references of a GPUAssignment"
+      reason: Forbidden
+    - expression: >-
+        !variables.checkUpdate ||
+        (has(object.spec) == has(oldObject.spec) && (!has(object.spec) || object.spec == oldObject.spec))
+      message: "the GPU portal controller may not change the spec of a GPUAssignment"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: controller-restrictions-assignments
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: controller-restrictions-assignments
+  validationActions: ["Deny"]

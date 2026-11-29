@@ -300,3 +300,11 @@ images:
 #       - op: replace
 #         path: /spec/variables/2/expression
 #         value: '["gpu-a.example.com", "gpu-b.example.com"]'
+#   # variables[0] controllerServiceAccount
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: controller-restrictions-assignments
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'

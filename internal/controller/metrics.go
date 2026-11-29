@@ -24,6 +24,8 @@ const (
 	metricQueueLength        = "gpuportal_queue_length"
 	metricFullCardOnlyCards  = "gpuportal_full_card_only_cards"
 	metricReservationMoves   = "gpuportal_reservation_moves_total"
+	metricExpiryPodsStopped  = "gpuportal_expiry_pods_stopped_total"
+	metricExpiryDeleted      = "gpuportal_expiry_assignments_deleted_total"
 
 	// Values of the state label of metricPoolDevices.
 	stateTotal = "total"
@@ -67,6 +69,14 @@ var (
 		Name: metricReservationMoves,
 		Help: "Moves of unused reservations to a fuller card (--move-unused-reservations): reserved again on the new card (moved), given up before the claim was released or because a pod started to use it (abandoned), or released but not reserved again (failed).",
 	}, []string{"pool", "result"})
+	expiryPodsStopped = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: metricExpiryPodsStopped,
+		Help: "Pods the controller deleted because they still used the claim of an assignment past its deletion date (expiry plus --expiry-grace).",
+	}, []string{"pool"})
+	expiryDeleted = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: metricExpiryDeleted,
+		Help: "Assignments the controller deleted at their deletion date (expiry plus --expiry-grace).",
+	}, []string{"pool"})
 	fullCardOnlyCards = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: metricFullCardOnlyCards,
 		Help: "Cards of a GPU pool reserved for whole-card use (fullCardOnly.<pool> of the policy parameters) that the pool has: they take requests of their full size only.",
@@ -80,7 +90,8 @@ var rejectionReasons = []string{
 }
 
 func init() {
-	metrics.Registry.MustRegister(poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength, fullCardOnlyCards, reservationMoves)
+	metrics.Registry.MustRegister(poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength, fullCardOnlyCards, reservationMoves,
+		expiryPodsStopped, expiryDeleted)
 	// Every reason starts at zero, so a rate is defined before the first refusal.
 	for _, r := range rejectionReasons {
 		requestsRejected.WithLabelValues(r)
@@ -146,6 +157,14 @@ func initMoveMetrics(pools []string) {
 		for _, r := range []string{moveMoved, moveAbandoned, moveFailed} {
 			reservationMoves.WithLabelValues(p, r)
 		}
+	}
+}
+
+// initExpiryMetrics starts the expiry counters of every pool at zero.
+func initExpiryMetrics(pools []string) {
+	for _, p := range pools {
+		expiryPodsStopped.WithLabelValues(p)
+		expiryDeleted.WithLabelValues(p)
 	}
 }
 

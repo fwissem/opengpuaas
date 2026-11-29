@@ -436,7 +436,7 @@ func movingSince(ga *v1alpha1.GPUAssignment) time.Time {
 }
 
 // moveIneligible returns why the reservation of the assignment may not be
-// moved, or "": it must be Reserved in an enabled namespace, not deleting, not moving, used by no
+// moved, or "": it must be Reserved in an enabled namespace, not deleting, not expired, not moving, used by no
 // pod and not expire within the interval; its claim must be the
 // assignment's, allocated one device, not deleting, and reserved for the
 // assignment only.
@@ -444,6 +444,10 @@ func moveIneligible(ga *v1alpha1.GPUAssignment, claim *resourcev1.ResourceClaim,
 	switch {
 	case !ga.DeletionTimestamp.IsZero():
 		return "the assignment is being deleted"
+	case ga.Status.Phase == v1alpha1.PhaseExpired || ga.Status.DeleteAfter != nil ||
+		meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionExpired):
+		// Its claim is not made again once released (ensureClaim).
+		return "the assignment has expired"
 	case ga.Status.Phase != v1alpha1.PhaseReserved || !meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionReserved):
 		return fmt.Sprintf("the assignment is %s, not Reserved", ga.Status.Phase)
 	case !meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionNamespaceEnabled):

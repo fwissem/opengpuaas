@@ -202,7 +202,7 @@ The order matters for the controller's identity. The policy bindings and Cluster
 
 - Verified on the simulated driver only; see the README for what to re-check on real GPUs.
 - The base sets `--position-attribute=partition` and `--position-preference=false`. The NVIDIA driver's placement attribute is unconfirmed.
-- Nothing is deleted at expiry in this release; see the user guide.
+- An expired assignment is deleted at its deletion date, the expiry plus `--expiry-grace` (72h unless set), and the pods still using its claim are stopped then; see the user guide and the admin guide, "Deletion after expiry".
 - The metrics are scraped by the platform monitoring stack only as shipped; another stack needs the overlay changes described in "Monitoring".
 - The Admin view's quota writes stay disabled until the portal's quota fence check passes (at start, then every 10 minutes), and its namespace writes until the namespace fence check passes; they need the policies `portal-quota-protection` and `portal-namespace-protection` and the portal's own namespace.
 - The Admin view does not create DeviceClasses or list disabled namespaces that still hold GPUs.
