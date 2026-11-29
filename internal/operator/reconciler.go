@@ -107,6 +107,8 @@ type Reconciler struct {
 	OperatorUID string
 	// FenceSettle overrides DefaultFenceSettle (tests).
 	FenceSettle time.Duration
+	// TypeCheckWait overrides DefaultTypeCheckWait (tests).
+	TypeCheckWait time.Duration
 	// Now overrides time.Now (tests).
 	Now func() time.Time
 }
@@ -529,9 +531,11 @@ func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Set
 	st.Namespace = s.Namespace
 	// 2. The policies and their bindings, loosened first: they carry the
 	// transitional settings until the Deployments carry the new ones. No
-	// role or binding of the application exists before them.
-	if err := r.applyPart(ctx, cr, PartPolicies, trans[PartPolicies]); err != nil {
-		return ctrl.Result{}, err
+	// role or binding of the application exists before them. The bindings
+	// only once the API server has type-checked every policy without a
+	// warning (applyPolicies), and nothing after them otherwise.
+	if ok, res, err := r.applyPolicies(ctx, cr, trans[PartPolicies]); err != nil || !ok {
+		return res, err
 	}
 	carried := transitional
 	st.PolicySettings = &carried
@@ -618,8 +622,8 @@ func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Set
 	setCondition(cr, ConditionFor(PartDeployments), true, "Available", "the three Deployments are rolled out")
 	// 11. Tighten: the policies and the ConfigMap take the new settings.
 	if inTransition {
-		if err := r.applyPart(ctx, cr, PartPolicies, want[PartPolicies]); err != nil {
-			return ctrl.Result{}, err
+		if ok, res, err := r.applyPolicies(ctx, cr, want[PartPolicies]); err != nil || !ok {
+			return res, err
 		}
 		carried = desired
 		st.PolicySettings = &carried
