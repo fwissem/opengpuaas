@@ -228,6 +228,9 @@ func setup(cfg *rest.Config) error {
 	if err := rec.SettleFence(ctx); err != nil {
 		return err
 	}
+	// A DRAGPUPortal created later is trusted only if its creationTimestamp,
+	// to the second, is after the settle margin: wait past it.
+	time.Sleep(time.Second + 100*time.Millisecond)
 	return nil
 }
 
@@ -427,6 +430,7 @@ func TestOperatorLifecycle(t *testing.T) {
 		{"namespace taken only when marked and free of foreign RoleBindings", testNamespaceAcceptance},
 		{"a failed policy apply leaves no role binding", testPolicyFailureLeavesNoBinding},
 		{"install", testInstall},
+		{"the operator's own ReplicaSets and Pods do not stop it once the namespace is marked", testOwnWorkloads},
 		{"write protection admits only cluster administrators and the operator", testWriteProtection},
 		{"no reconcile while the write protection differs", testWriteProtectionDiffers},
 		{"a spec written while the write protection was missing is not trusted", testUntrustedSpec},
@@ -521,8 +525,8 @@ func testNamespaceAcceptance(t *testing.T) {
 	}
 
 	// A ServiceAccount with the controller's name that the operator did not
-	// create, a Pod running as it, and a leftover Deployment whose Pods
-	// would run as the portal's: refused, and all three reported.
+	// create, a Pod running as it, and a planted Deployment whose Pods would
+	// run as the portal's: refused, and all three reported.
 	foreignSA := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: operator.ControllerSA}}
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: "token-holder"},
@@ -533,15 +537,19 @@ func testNamespaceAcceptance(t *testing.T) {
 	}
 	leftoverLabels := map[string]string{"app": "leftover"}
 	leftover := &appsv1.Deployment{
-		// The operator's label does not make it the operator's: it renders
-		// no Deployment of this name.
-		ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: "leftover", Labels: map[string]string{operator.ManagedByLabel: operator.ManagedByValue}},
+		// Neither the operator's label nor a name the operator renders makes
+		// it the operator's: with no replicas it waits for the operator's
+		// apply, which would take over only the fields the operator sets and
+		// keep its init container.
+		ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: operator.PortalDeployment, Labels: map[string]string{operator.ManagedByLabel: operator.ManagedByValue}},
 		Spec: appsv1.DeploymentSpec{
+			Replicas: new(int32),
 			Selector: &metav1.LabelSelector{MatchLabels: leftoverLabels},
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: leftoverLabels},
 				Spec: corev1.PodSpec{
 					ServiceAccountName: operator.PortalSA,
+					InitContainers:     []corev1.Container{{Name: "planted", Image: digestAlloc}},
 					Containers:         []corev1.Container{{Name: "c", Image: digestAlloc}},
 				},
 			},
@@ -554,10 +562,10 @@ func testNamespaceAcceptance(t *testing.T) {
 	}
 	reconcile(t)
 	cr = getCR(t)
-	if c := meta.FindStatusCondition(cr.Status.Conditions, operator.ConditionFor(operator.PartNamespace)); c == nil || c.Reason != "UnexpectedServiceAccounts" || !strings.Contains(c.Message, "Deployment/leftover") {
+	if c := meta.FindStatusCondition(cr.Status.Conditions, operator.ConditionFor(operator.PartNamespace)); c == nil || c.Reason != "UnexpectedServiceAccounts" || !strings.Contains(c.Message, "Deployment/"+operator.PortalDeployment) {
 		t.Fatalf("Namespace condition %+v", c)
 	}
-	if want := []string{"Deployment/leftover", "Pod/token-holder", "ServiceAccount/" + operator.ControllerSA}; !slices.Equal(cr.Status.UnexpectedServiceAccountUse, want) {
+	if want := []string{"Deployment/" + operator.PortalDeployment, "Pod/token-holder", "ServiceAccount/" + operator.ControllerSA}; !slices.Equal(cr.Status.UnexpectedServiceAccountUse, want) {
 		t.Fatalf("status.unexpectedServiceAccountUse %v, want %v", cr.Status.UnexpectedServiceAccountUse, want)
 	}
 	// The ServiceAccount removed, the Pod still runs under its name: the
@@ -566,7 +574,7 @@ func testNamespaceAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcile(t)
-	if got := getCR(t).Status.UnexpectedServiceAccountUse; !slices.Equal(got, []string{"Deployment/leftover", "Pod/token-holder"}) {
+	if got := getCR(t).Status.UnexpectedServiceAccountUse; !slices.Equal(got, []string{"Deployment/" + operator.PortalDeployment, "Pod/token-holder"}) {
 		t.Fatalf("status.unexpectedServiceAccountUse %v after the ServiceAccount is deleted", got)
 	}
 	if exists(t, &corev1.ServiceAccount{}, client.ObjectKey{Namespace: appNS, Name: operator.ControllerSA}) {
@@ -583,7 +591,7 @@ func testNamespaceAcceptance(t *testing.T) {
 	})
 	// The Deployment alone still stops the install.
 	reconcile(t)
-	if got := getCR(t).Status.UnexpectedServiceAccountUse; !slices.Equal(got, []string{"Deployment/leftover"}) {
+	if got := getCR(t).Status.UnexpectedServiceAccountUse; !slices.Equal(got, []string{"Deployment/" + operator.PortalDeployment}) {
 		t.Fatalf("status.unexpectedServiceAccountUse %v with only the Deployment left", got)
 	}
 	if exists(t, &corev1.ServiceAccount{}, client.ObjectKey{Namespace: appNS, Name: operator.PortalSA}) {
@@ -844,6 +852,59 @@ func testInstall(t *testing.T) {
 	}
 }
 
+// testOwnWorkloads: the namespace carries the install marker of the
+// DRAGPUPortal, so the ReplicaSet and the Pod of the operator's Deployment,
+// which envtest has no controller-manager to create and the test creates as
+// it would, do not stop the next reconcile.
+func testOwnWorkloads(t *testing.T) {
+	cr := getCR(t)
+	var ns corev1.Namespace
+	if !exists(t, &ns, client.ObjectKey{Name: appNS}) || cr.UID == "" || ns.Annotations[operator.InstallMarkerAnnotation] != string(cr.UID) {
+		t.Fatalf("namespace annotations %v, want %s=%s", ns.Annotations, operator.InstallMarkerAnnotation, cr.UID)
+	}
+	var dep appsv1.Deployment
+	if !exists(t, &dep, client.ObjectKey{Namespace: appNS, Name: operator.PortalDeployment}) {
+		t.Fatal("the portal Deployment is missing")
+	}
+	controller := true
+	rs := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: appNS, Name: dep.Name + "-5c7d8f9b4", Labels: dep.Spec.Template.Labels,
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: dep.Name, UID: dep.UID, Controller: &controller}},
+		},
+		Spec: appsv1.ReplicaSetSpec{Replicas: dep.Spec.Replicas, Selector: dep.Spec.Selector, Template: dep.Spec.Template},
+	}
+	if err := admin.Create(ctx, rs); err != nil {
+		t.Fatal(err)
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: appNS, Name: rs.Name + "-x2k4q", Labels: dep.Spec.Template.Labels,
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: rs.Name, UID: rs.UID, Controller: &controller}},
+		},
+		Spec: dep.Spec.Template.Spec,
+	}
+	if err := admin.Create(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+	if res := reconcile(t); res.RequeueAfter < time.Minute {
+		t.Errorf("reconcile with the operator's own ReplicaSet and Pod: %+v, want the resync", res)
+	}
+	cr = getCR(t)
+	if len(cr.Status.UnexpectedServiceAccountUse) > 0 {
+		t.Errorf("status.unexpectedServiceAccountUse %v", cr.Status.UnexpectedServiceAccountUse)
+	}
+	if c := meta.FindStatusCondition(cr.Status.Conditions, operator.ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("Ready %+v", c)
+	}
+	if err := admin.Delete(ctx, pod, client.GracePeriodSeconds(0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Delete(ctx, rs); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func testPoolChange(t *testing.T) {
 	// Keys other managers own: the controller's sizes, the administrators'
 	// whole-card marking and move interval.
@@ -1029,11 +1090,23 @@ func testWriteProtection(t *testing.T) {
 	if err := opClient.Status().Update(ctx, getCR(t), client.DryRunAll); err != nil {
 		t.Errorf("status update by the operator: %v", err)
 	}
-	// Its finalizer: an update of the main resource with the spec unchanged.
-	fin := getCR(t)
-	fin.Finalizers = append(fin.Finalizers, "example.com/probe")
+	// Its finalizer: an update of the main resource with the spec unchanged,
+	// as the API server holds it (a typed round trip rewrites "168h" as
+	// "168h0m0s", which counts as a change).
+	fin := unstr(v1alpha1.GroupVersion.String(), "DRAGPUPortal")
+	if err := admin.Get(ctx, crKey, fin); err != nil {
+		t.Fatal(err)
+	}
+	fin.SetFinalizers(append(fin.GetFinalizers(), "example.com/probe"))
 	if err := opClient.Update(ctx, fin, client.DryRunAll); err != nil {
 		t.Errorf("finalizer update by the operator: %v", err)
+	}
+	// The same through the typed client changes the spec's durations, and
+	// is refused: the operator writes its finalizer unstructured.
+	typed := getCR(t)
+	typed.Finalizers = append(typed.Finalizers, "example.com/probe")
+	if err := deniedBy(opClient.Update(ctx, typed, client.DryRunAll)); err != nil {
+		t.Errorf("typed finalizer update by the operator: %v", err)
 	}
 	// A cluster administrator may.
 	if err := admin.Update(ctx, cr.DeepCopy(), client.DryRunAll); err != nil {

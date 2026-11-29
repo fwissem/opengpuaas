@@ -307,6 +307,12 @@ spec:
           verbs:
           - list
         - apiGroups:
+          - ""
+          resources:
+          - replicationcontrollers
+          verbs:
+          - list
+        - apiGroups:
           - apps
           resources:
           - deployments

@@ -1,12 +1,19 @@
 package operator
 
 import (
+	"context"
+	"slices"
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
 )
 
 func routeWith(host string, ingress ...any) *unstructured.Unstructured {
@@ -107,5 +114,91 @@ func TestRouterOwnership(t *testing.T) {
 				t.Errorf("message %q does not name the IngressController", msg)
 			}
 		})
+	}
+}
+
+// nsKube serves an existing application namespace with its ServiceAccounts
+// absent, no RoleBinding, and the workloads it holds (metadata only),
+// "Kind/name" with their labels.
+type nsKube struct {
+	ns        corev1.Namespace
+	workloads map[string]map[string]string
+}
+
+func (k *nsKube) Get(_ context.Context, key client.ObjectKey, obj client.Object) error {
+	if n, ok := obj.(*corev1.Namespace); ok && key.Name == k.ns.Name {
+		k.ns.DeepCopyInto(n)
+		return nil
+	}
+	return apierrors.NewNotFound(schema.GroupResource{}, key.Name)
+}
+
+func (k *nsKube) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+	l, ok := list.(*metav1.PartialObjectMetadataList)
+	if !ok {
+		return nil // RoleBindings: none
+	}
+	kind := strings.TrimSuffix(l.GroupVersionKind().Kind, "List")
+	for key, labels := range k.workloads {
+		if kd, name, _ := strings.Cut(key, "/"); kd == kind {
+			l.Items = append(l.Items, metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}})
+		}
+	}
+	return nil
+}
+
+func (k *nsKube) Apply(context.Context, *unstructured.Unstructured) error             { return nil }
+func (k *nsKube) Create(context.Context, client.Object) error                         { return nil }
+func (k *nsKube) Delete(context.Context, client.Object, ...client.DeleteOption) error { return nil }
+
+// TestInstallMarker: once the namespace carries the install marker of this
+// DRAGPUPortal, the operator's own ReplicaSet and Pod do not stop the
+// install; without it, or with the marker of another DRAGPUPortal, any
+// workload does, a Deployment with the operator's label and a rendered name
+// included.
+func TestInstallMarker(t *testing.T) {
+	ctx := context.Background()
+	want, err := Render(FromSpec(baseSpec(), Images{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	managed := map[string]string{ManagedByLabel: ManagedByValue}
+	ns := corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: DefaultNamespace, Labels: map[string]string{ApplicationNamespaceLabel: "true"}}}
+	cr := &v1alpha1.DRAGPUPortal{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DRAGPUPortalName, UID: "cr-uid"}}
+	accept := func(marker string, workloads map[string]map[string]string) (bool, []string) {
+		t.Helper()
+		n := *ns.DeepCopy()
+		if marker != "" {
+			n.Annotations = map[string]string{InstallMarkerAnnotation: marker}
+		}
+		r := &Reconciler{Kube: &nsKube{ns: n, workloads: workloads}}
+		c := cr.DeepCopy()
+		ok, _, err := r.acceptNamespace(ctx, c, DefaultNamespace, want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok, c.Status.UnexpectedServiceAccountUse
+	}
+	own := map[string]map[string]string{
+		"Deployment/" + PortalDeployment:                managed,
+		"ReplicaSet/" + PortalDeployment + "-7d9f8b6c5": managed,
+		"Pod/" + PortalDeployment + "-7d9f8b6c5-x2k4q":  {"app": "dra-gpu-portal-portal"},
+	}
+	if ok, use := accept("cr-uid", own); !ok || len(use) != 0 {
+		t.Errorf("with the marker, the operator's own workloads stop the install: %v", use)
+	}
+	planted := map[string]map[string]string{"Deployment/" + PortalDeployment: managed}
+	if ok, use := accept("", planted); ok || !slices.Equal(use, []string{"Deployment/" + PortalDeployment}) {
+		t.Errorf("without the marker, a labelled Deployment with a rendered name: accepted %v, %v", ok, use)
+	}
+	if ok, use := accept("another-uid", planted); ok || !slices.Equal(use, []string{"Deployment/" + PortalDeployment}) {
+		t.Errorf("with another DRAGPUPortal's marker: accepted %v, %v", ok, use)
+	}
+	rc := map[string]map[string]string{"ReplicationController/old": nil}
+	if ok, use := accept("", rc); ok || !slices.Equal(use, []string{"ReplicationController/old"}) {
+		t.Errorf("a ReplicationController: accepted %v, %v", ok, use)
+	}
+	if ok, _ := accept("", nil); !ok {
+		t.Error("an empty marked namespace refused")
 	}
 }

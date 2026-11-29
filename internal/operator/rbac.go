@@ -128,10 +128,13 @@ func OwnRules() ([]rbacv1.PolicyRule, error) {
 		// in a ClusterRole.
 		rule("rbac.authorization.k8s.io", strs("rolebindings"), strs("list")),
 		// The workload controllers of a namespace that exists before the
-		// operator installs into it, which must hold none (nor any Pod,
-		// whose list is granted above): their Pods would receive tokens of
-		// the ServiceAccounts the operator creates. Metadata only; a kind
-		// the cluster does not serve is skipped.
+		// operator installs into it (before it carries the install marker),
+		// which must hold none (nor any Pod, whose list is granted above):
+		// their Pods would receive tokens of the ServiceAccounts the
+		// operator creates. Metadata only; a kind the cluster does not serve
+		// is skipped. The install marker is written with the patch on
+		// namespaces granted above.
+		rule("", strs("replicationcontrollers"), strs("list")),
 		rule("apps", strs("deployments", "replicasets", "statefulsets", "daemonsets"), strs("list")),
 		rule("batch", strs("jobs", "cronjobs"), strs("list")),
 		rule("apps.openshift.io", strs("deploymentconfigs"), strs("list")),

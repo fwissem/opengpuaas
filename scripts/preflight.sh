@@ -410,8 +410,7 @@ fi
 # of another namespace claim a longer path under the portal's host, such as
 # /oauth/callback, and receive the OAuth redirects; install.sh and the
 # operator then refuse to write the redirect URI.
-ics="$(oc -n openshift-ingress-operator get ingresscontrollers -o 'jsonpath={range .items[*]}{.metadata.name}{"="}{.spec.routeAdmission.namespaceOwnership}{"\n"}{end}' 2>/dev/null)"
-if [ $? -ne 0 ]; then
+if ! ics="$(oc -n openshift-ingress-operator get ingresscontrollers -o 'jsonpath={range .items[*]}{.metadata.name}{"="}{.spec.routeAdmission.namespaceOwnership}{"\n"}{end}' 2>/dev/null)"; then
   warn "cannot list the IngressControllers of openshift-ingress-operator to check their route admission"
 else
   shared="$(printf '%s\n' "$ics" | tr -d '\r' | awk -F= 'NF == 2 && $2 != "" && $2 != "Strict" {print $1 "=" $2}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"

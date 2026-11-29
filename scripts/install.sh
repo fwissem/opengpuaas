@@ -169,11 +169,18 @@ route_host=""
 # redirect URI would keep sending authorization codes to a host this Route
 # may no longer hold.
 withdraw_redirect() {
-  if oc get oauthclient dra-gpu-portal >/dev/null 2>&1; then
-    printf '+ %s\n' "oc patch oauthclient dra-gpu-portal --type=merge -p '{\"redirectURIs\":[]}'"
-    oc patch oauthclient dra-gpu-portal --type=merge -p '{"redirectURIs":[]}' >/dev/null ||
-      echo "could not clear the redirect URIs of the OAuthClient dra-gpu-portal: clear them by hand" >&2
+  if ! oc_err="$(oc get oauthclient dra-gpu-portal -o name 2>&1 >/dev/null)"; then
+    # Not found: no redirect URI to clear. Any other failure (no right, the
+    # API server unreachable) leaves whatever redirect URI it holds.
+    case "$oc_err" in
+      *NotFound* | *"not found"*) ;;
+      *) echo "warning: cannot read the OAuthClient dra-gpu-portal, so its redirect URIs were not cleared: check it and clear them by hand (oc patch oauthclient dra-gpu-portal --type=merge -p '{\"redirectURIs\":[]}')" >&2 ;;
+    esac
+    return 0
   fi
+  printf '+ %s\n' "oc patch oauthclient dra-gpu-portal --type=merge -p '{\"redirectURIs\":[]}'"
+  oc patch oauthclient dra-gpu-portal --type=merge -p '{"redirectURIs":[]}' >/dev/null ||
+    echo "could not clear the redirect URIs of the OAuthClient dra-gpu-portal: clear them by hand" >&2
 }
 show "oc -n $ns get route dra-gpu-portal -o jsonpath='{.spec.host}'   (wait up to 60 s)"
 if [ "$print_only" -eq 0 ]; then

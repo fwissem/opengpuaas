@@ -52,7 +52,10 @@ var UninstallSteps = [][]string{
 // been removed by an earlier pass or by someone else. The Deleting condition
 // only reports progress. Only status.namespace says where the application
 // is, and only objects that carry the operator's managed-by label are
-// deleted.
+// deleted; the namespace only when it also carries this DRAGPUPortal's
+// install marker (InstallMarkerAnnotation), which goes with it. A marker
+// with another UID was written for another DRAGPUPortal and is not
+// trusted: the namespace is left in place.
 func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (ctrl.Result, error) {
 	log := ctrl.LoggerFrom(ctx)
 	if !controllerutil.ContainsFinalizer(cr, Finalizer) {
@@ -129,7 +132,7 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (
 	// gone.
 	switch {
 	case nsGone:
-	case IsManaged(current.Labels):
+	case IsManaged(current.Labels) && cr.UID != "" && current.Annotations[InstallMarkerAnnotation] == string(cr.UID):
 		if current.DeletionTimestamp.IsZero() {
 			uid := current.UID
 			if err := r.Kube.Delete(ctx, &current, client.Preconditions{UID: &uid}); err != nil {
@@ -140,7 +143,8 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (
 		setCondition(cr, ConditionDeleting, false, ReasonNamespaceTerminating, "waiting for the namespace "+ns+" to be removed")
 		return ctrl.Result{RequeueAfter: waitShort}, nil
 	default:
-		log.Info("the namespace does not carry the operator's label and is left in place", "namespace", ns, "label", ManagedByLabel+"="+ManagedByValue)
+		log.Info("the namespace does not carry the operator's label and this resource's install marker and is left in place", "namespace", ns,
+			"label", ManagedByLabel+"="+ManagedByValue, "annotation", InstallMarkerAnnotation+"="+string(cr.UID))
 	}
 
 	// 3. The remaining cluster-scoped objects.
@@ -157,8 +161,7 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (
 }
 
 func (r *Reconciler) removeFinalizer(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (ctrl.Result, error) {
-	controllerutil.RemoveFinalizer(cr, Finalizer)
-	if err := r.Client.Update(ctx, cr); err != nil {
+	if err := r.setFinalizer(ctx, cr, false); err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, errFinalizerRemoved

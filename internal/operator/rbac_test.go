@@ -182,6 +182,7 @@ func TestOwnRulesGolden(t *testing.T) {
 		rule("", strs("configmaps"), strs("get")),
 		rule("", strs("secrets"), strs("get"), "dra-gpu-portal-portal-oauth-client"),
 		rule("rbac.authorization.k8s.io", strs("rolebindings"), strs("list")),
+		rule("", strs("replicationcontrollers"), strs("list")),
 		rule("apps", strs("deployments", "replicasets", "statefulsets", "daemonsets"), strs("list")),
 		rule("batch", strs("jobs", "cronjobs"), strs("list")),
 		rule("apps.openshift.io", strs("deploymentconfigs"), strs("list")),

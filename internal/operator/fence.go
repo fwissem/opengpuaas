@@ -27,6 +27,15 @@ const (
 	ApplicationNamespaceLabel = "gaas.dra-gpu-portal.io/application-namespace"
 )
 
+// InstallMarkerAnnotation, on the application namespace, holds the UID of
+// the DRAGPUPortal that installed into it. The operator writes it once the
+// namespace is accepted and before it applies anything else, and counts the
+// namespace as installed only when it holds the UID of the DRAGPUPortal it
+// reconciles: until then any Pod or workload controller in the namespace
+// stops the install. Namespace administrators cannot write the Namespace
+// object on OpenShift; only cluster administrators and the operator can.
+const InstallMarkerAnnotation = "gaas.dra-gpu-portal.io/installed-by"
+
 // OperatorServiceAccountName is the operator's ServiceAccount in its own
 // namespace, as the ClusterServiceVersion names it.
 const OperatorServiceAccountName = "dra-gpu-portal-operator"
@@ -97,6 +106,9 @@ const (
 	// AnnotationUntrustedUID is the UID of the DRAGPUPortal the untrusted
 	// generation belongs to ("" when there was none).
 	AnnotationUntrustedUID = "gaas.dra-gpu-portal.io/untrusted-uid"
+	// AnnotationUntrustedDeleted tells whether that DRAGPUPortal already
+	// carried a deletionTimestamp when the record was settled.
+	AnnotationUntrustedDeleted = "gaas.dra-gpu-portal.io/untrusted-deleted"
 	// AnnotationAppliedPolicy and AnnotationAppliedBinding are the UID and
 	// metadata.generation (<uid>/<generation>) of the policy and of the
 	// binding as the operator last applied them.
@@ -120,7 +132,10 @@ const (
 // UntrustedUID is the UID of the DRAGPUPortal that the last of those reads
 // found ("" when there was none): a DRAGPUPortal with another UID, read once
 // the record is settled, was created while the policy was enforced, which
-// only a cluster administrator could do, and is trusted.
+// only a cluster administrator could do, and is trusted if it was created
+// after the settle margin (Reconciler.checkTrust). UntrustedDeleted tells
+// whether that read found it already deleted: its deletion is then counted
+// in UntrustedGeneration, and a deletion found later is not.
 //
 // Policy and Binding are the UID and metadata.generation of the two objects
 // as the operator last applied them. A policy or binding deleted and created
@@ -130,6 +145,7 @@ const (
 type FenceRecord struct {
 	UntrustedGeneration int64
 	UntrustedUID        string
+	UntrustedDeleted    bool
 	RepairedAt          time.Time
 	Settled             bool
 	Policy, Binding     AppliedObject
@@ -172,6 +188,7 @@ func (f FenceRecord) annotations() map[string]any {
 		AnnotationRepairedAt:          f.RepairedAt.UTC().Format(time.RFC3339Nano),
 		AnnotationSettled:             strconv.FormatBool(f.Settled),
 		AnnotationUntrustedUID:        f.UntrustedUID,
+		AnnotationUntrustedDeleted:    strconv.FormatBool(f.UntrustedDeleted),
 		AnnotationAppliedPolicy:       f.Policy.String(),
 		AnnotationAppliedBinding:      f.Binding.String(),
 	}
@@ -201,7 +218,11 @@ func recordFrom(annotations map[string]string) (*FenceRecord, error) {
 	if !ok {
 		return nil, fmt.Errorf("annotation %s is missing", AnnotationUntrustedUID)
 	}
-	record := &FenceRecord{UntrustedGeneration: gen, UntrustedUID: uid, RepairedAt: at, Settled: settled}
+	deleted, err := strconv.ParseBool(annotations[AnnotationUntrustedDeleted])
+	if err != nil {
+		return nil, fmt.Errorf("annotation %s: %w", AnnotationUntrustedDeleted, err)
+	}
+	record := &FenceRecord{UntrustedGeneration: gen, UntrustedUID: uid, UntrustedDeleted: deleted, RepairedAt: at, Settled: settled}
 	if record.Policy, err = parseApplied(annotations[AnnotationAppliedPolicy]); err != nil {
 		return nil, fmt.Errorf("annotation %s: %w", AnnotationAppliedPolicy, err)
 	}
@@ -313,12 +334,14 @@ func EnsureWriteProtection(ctx context.Context, kube Kube, id Identity, identify
 	if err == nil {
 		// A policy without a record (a cluster administrator cleared it):
 		// nothing is untrusted, but what the objects are now is recorded,
-		// so that a later change is seen.
+		// so that a later change is seen. The record has no repair time
+		// (the zero time), so that a DRAGPUPortal created at any time is
+		// trusted.
 		_, live, err := inspectWriteProtection(ctx, kube, id)
 		if err != nil {
 			return nil, false, err
 		}
-		record = &FenceRecord{RepairedAt: now, Settled: true, Policy: live.policy, Binding: live.binding}
+		record = &FenceRecord{Settled: true, Policy: live.policy, Binding: live.binding}
 		if err := ApplyWriteProtection(ctx, kube, id, record); err != nil {
 			return nil, false, err
 		}

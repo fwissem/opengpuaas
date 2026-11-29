@@ -68,6 +68,14 @@ const (
 // protection the operator still counts every generation of the
 // DRAGPUPortal it sees as untrusted: the API server enforces a new policy a
 // moment after it is written.
+//
+// The settle period is load-bearing: the operator assumes that every API
+// server enforces the policy within it, and that the clocks of the operator
+// and the API server differ by less than it. A DRAGPUPortal with a new UID
+// is trusted only when created more than one further settle period after
+// the record's due time (checkTrust); a shorter period, or a larger clock
+// skew, would let a write made before the policy was enforced pass for a
+// cluster administrator's.
 const DefaultFenceSettle = 30 * time.Second
 
 var (
@@ -169,8 +177,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return res, errors.Join(err, r.updateStatus(ctx, &cr))
 	}
 	if !controllerutil.ContainsFinalizer(&cr, Finalizer) {
-		controllerutil.AddFinalizer(&cr, Finalizer)
-		if err := r.Client.Update(ctx, &cr); err != nil {
+		if err := r.setFinalizer(ctx, &cr, true); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -200,15 +207,19 @@ func (r *Reconciler) Protect(ctx context.Context) (*FenceRecord, error) {
 	// The time is taken before the read: a record settled at or after its
 	// due time holds every generation written before then.
 	now := r.now()
-	gen, uid, err := r.liveIdentity(ctx)
+	live, err := r.liveCR(ctx)
 	if err != nil {
 		return nil, err
 	}
 	next := *record
-	next.UntrustedGeneration = max(next.UntrustedGeneration, gen)
+	next.UntrustedGeneration = max(next.UntrustedGeneration, live.generation)
 	// The DRAGPUPortal found last: one created again within the settle
-	// period keeps the highest generation seen as its untrusted one.
-	next.UntrustedUID = uid
+	// period keeps the highest generation seen as its untrusted one. Whether
+	// it was already deleted is recorded from the same read, so that the
+	// deletion is judged without comparing the API server's clock with the
+	// operator's.
+	next.UntrustedUID = live.uid
+	next.UntrustedDeleted = live.deleting
 	next.Settled = next.Due(now, r.fenceSettle())
 	if next != *record {
 		if err := ApplyWriteProtection(ctx, r.Kube, r.identity(), &next); err != nil {
@@ -241,41 +252,73 @@ func (r *Reconciler) SettleFence(ctx context.Context) error {
 // liveIdentity reads the generation and UID of the DRAGPUPortal from the
 // API server (not the cache); 0 and "" when there is none.
 func (r *Reconciler) liveIdentity(ctx context.Context) (int64, string, error) {
+	live, err := r.liveCR(ctx)
+	return live.generation, live.uid, err
+}
+
+// liveState is what a settle read records of the DRAGPUPortal.
+type liveState struct {
+	generation int64
+	uid        string
+	deleting   bool
+}
+
+// liveCR reads the DRAGPUPortal from the API server (not the cache); the
+// zero liveState when there is none.
+func (r *Reconciler) liveCR(ctx context.Context) (liveState, error) {
 	var cr v1alpha1.DRAGPUPortal
 	if err := r.Kube.Get(ctx, client.ObjectKey{Name: v1alpha1.DRAGPUPortalName}, &cr); err != nil {
 		if apierrors.IsNotFound(err) {
-			return 0, "", nil
+			return liveState{}, nil
 		}
-		return 0, "", err
+		return liveState{}, err
 	}
-	return cr.Generation, string(cr.UID), nil
+	return liveState{generation: cr.Generation, uid: string(cr.UID), deleting: !cr.DeletionTimestamp.IsZero()}, nil
 }
 
 // checkTrust reports whether the spec is untrusted: the record is not
 // settled yet, or the DRAGPUPortal is the one the record names (same UID)
 // and its generation is not greater than the untrusted one. A DRAGPUPortal
-// with another UID was created after the record settled, by a cluster
-// administrator. Then nothing is installed, changed or removed.
+// with another UID was created after the settling read, while the policy
+// was enforced, by a cluster administrator; it is trusted only when its
+// creationTimestamp (the API server's clock, to the second) is after the
+// record's due time plus a margin of one more settle period, against a
+// policy enforced late or a skew between the clocks. One created within
+// the margin stays untrusted: a cluster administrator deletes it and
+// creates it again. Then nothing is installed, changed or removed.
 //
 // A deletion increases the generation too, so a DRAGPUPortal deleted after
 // the record settled must be one generation further, a change of the spec
 // made after the review (spec.reviewed), before the operator removes the
 // application: its status, which decides what is removed, may have been
-// rewritten while the protection was missing.
+// rewritten while the protection was missing. Whether the deletion came
+// after the settling read is told by that read (UntrustedDeleted), not by
+// comparing the deletionTimestamp with the operator's clock.
 func (r *Reconciler) checkTrust(cr *v1alpha1.DRAGPUPortal, record *FenceRecord) (ctrl.Result, bool) {
 	var untrusted int64
 	if record != nil {
 		untrusted = record.UntrustedGeneration
 	}
 	cr.Status.UntrustedGeneration = untrusted
-	if record == nil || (record.Settled && string(cr.UID) != record.UntrustedUID) {
+	if record == nil {
 		setCondition(cr, ConditionSpecUntrusted, false, "Trusted", "the spec was written while the write protection was in place")
 		return ctrl.Result{}, false
 	}
+	if record.Settled && string(cr.UID) != record.UntrustedUID {
+		trustedAfter := record.RepairedAt.Add(2 * r.fenceSettle())
+		if cr.CreationTimestamp.Time.After(trustedAfter) {
+			setCondition(cr, ConditionSpecUntrusted, false, "Trusted", "the spec was written while the write protection was in place")
+			return ctrl.Result{}, false
+		}
+		msg := fmt.Sprintf("this resource was created at %s, within %s of the repair of the write protection %s (%s): it may have been created before the API server enforced the policy, by someone who is not a cluster administrator, so the operator installs, changes and removes nothing. "+
+			"A cluster administrator reviews it, deletes it (removing its finalizers if needed) and creates it again after %s",
+			cr.CreationTimestamp.UTC().Format(time.RFC3339), 2*r.fenceSettle(), WriteProtectionPolicy, record.RepairedAt.UTC().Format(time.RFC3339), trustedAfter.UTC().Format(time.RFC3339))
+		setCondition(cr, ConditionSpecUntrusted, true, "CreatedDuringRepair", msg)
+		notReady(cr, "SpecUntrusted", msg)
+		return ctrl.Result{RequeueAfter: resyncPeriod}, true
+	}
 	if record.Settled && cr.Generation > untrusted {
-		// The deletion timestamp has a resolution of a second: a deletion
-		// within a second of the due time counts as made after it.
-		deletedAfter := !cr.DeletionTimestamp.IsZero() && !cr.DeletionTimestamp.Time.Before(record.RepairedAt.Add(r.fenceSettle()-time.Second))
+		deletedAfter := !cr.DeletionTimestamp.IsZero() && !record.UntrustedDeleted
 		if !deletedAfter || cr.Generation > untrusted+1 {
 			setCondition(cr, ConditionSpecUntrusted, false, "Trusted", "the spec was written while the write protection was in place")
 			return ctrl.Result{}, false
@@ -308,6 +351,35 @@ func (r *Reconciler) updateStatus(ctx context.Context, cr *v1alpha1.DRAGPUPortal
 		return nil // reconciled again on the next event or resync
 	}
 	return err
+}
+
+// setFinalizer adds or removes the operator's finalizer. The update is made
+// on the DRAGPUPortal as the API server holds it (unstructured), at the
+// resourceVersion of cr: a typed round trip rewrites spec values (a
+// duration "168h" comes back as "168h0m0s"), and the write protection
+// admits the operator's update of the main resource only when the spec is
+// unchanged.
+func (r *Reconciler) setFinalizer(ctx context.Context, cr *v1alpha1.DRAGPUPortal, present bool) error {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("DRAGPUPortal"))
+	if err := r.Kube.Get(ctx, client.ObjectKeyFromObject(cr), u); err != nil {
+		return err
+	}
+	if u.GetUID() != cr.UID {
+		return apierrors.NewConflict(v1alpha1.GroupVersion.WithResource("dragpuportals").GroupResource(), cr.Name, errors.New("the DRAGPUPortal was created again"))
+	}
+	u.SetResourceVersion(cr.ResourceVersion)
+	if present {
+		controllerutil.AddFinalizer(u, Finalizer)
+	} else {
+		controllerutil.RemoveFinalizer(u, Finalizer)
+	}
+	if err := r.Client.Update(ctx, u); err != nil {
+		return err
+	}
+	cr.Finalizers = u.GetFinalizers()
+	cr.ResourceVersion = u.GetResourceVersion()
+	return nil
 }
 
 func setCondition(cr *v1alpha1.DRAGPUPortal, typ string, ok bool, reason, msg string) {
@@ -404,6 +476,21 @@ func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Set
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	// The namespace carries the install marker whenever it is applied:
+	// server-side apply would otherwise remove it.
+	nsObj := want.Find("Namespace", s.Namespace)
+	if nsObj == nil {
+		return ctrl.Result{}, fmt.Errorf("the render has no namespace %s", s.Namespace)
+	}
+	if cr.UID == "" {
+		return ctrl.Result{}, errors.New("the DRAGPUPortal has no UID")
+	}
+	annotations := nsObj.GetAnnotations()
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	annotations[InstallMarkerAnnotation] = string(cr.UID)
+	nsObj.SetAnnotations(annotations)
 
 	// Before anything is written: the rights uninstall will need, and a
 	// namespace the application may take.
@@ -412,6 +499,14 @@ func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Set
 	}
 	if ok, res, err := r.acceptNamespace(ctx, cr, s.Namespace, want); !ok || err != nil {
 		return res, err
+	}
+	// 0. The install marker, before anything else: from now on the
+	// operator's own ReplicaSets and Pods do not stop the install.
+	if err := r.Kube.Apply(ctx, nsObj); err != nil {
+		msg := fmt.Sprintf("cannot write the install marker on the namespace %s: %v", s.Namespace, err)
+		setCondition(cr, ConditionFor(PartNamespace), false, "MarkFailed", msg)
+		notReady(cr, "ApplyFailed", string(PartNamespace)+": "+msg)
+		return ctrl.Result{}, errors.New(msg)
 	}
 
 	// The settings the policies carry are read from the live policies.
@@ -595,8 +690,11 @@ func (r *Reconciler) preflight(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s
 // that does not exist yet is created by the operator; one that exists must
 // carry ApplicationNamespaceLabel=true, which only a cluster administrator
 // can set, and hold no RoleBinding the operator did not render but
-// OpenShift's defaults. Otherwise the operator would take over a namespace
-// whose administrators could mint tokens of the controller's ServiceAccount.
+// OpenShift's defaults, and, until it carries this DRAGPUPortal's install
+// marker, no Pod or workload controller at all. Otherwise the operator would
+// take over a namespace whose administrators could mint tokens of the
+// controller's ServiceAccount. A namespace it creates carries the marker
+// from the start; apply writes it on an accepted one before anything else.
 func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.DRAGPUPortal, ns string, want Rendered) (bool, ctrl.Result, error) {
 	cond := ConditionFor(PartNamespace)
 	var cur corev1.Namespace
@@ -644,16 +742,20 @@ func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.DRAGPUPor
 		notReady(cr, "UnexpectedRoleBindings", msg)
 		return false, ctrl.Result{RequeueAfter: waitAssignment}, nil
 	}
-	use, err := r.unexpectedServiceAccountUse(ctx, ns, cr.Status.Namespace == ns, want)
+	// Installed only by this DRAGPUPortal's marker, never by its status:
+	// the status is written after the Deployments may exist, and a marker
+	// of another UID was left by another DRAGPUPortal.
+	installed := cr.UID != "" && cur.Annotations[InstallMarkerAnnotation] == string(cr.UID)
+	use, err := r.unexpectedServiceAccountUse(ctx, ns, installed, want)
 	if err != nil {
 		setCondition(cr, cond, false, "ListFailed", "cannot read the ServiceAccounts or Pods of "+ns+": "+string(apierrors.ReasonForError(err)))
 		return false, ctrl.Result{}, err
 	}
 	cr.Status.UnexpectedServiceAccountUse = use
 	if len(use) > 0 {
-		msg := fmt.Sprintf("the namespace %s holds ServiceAccounts with the application's names that the operator did not create, or Pods or workload controllers the operator did not create before its first install there: %s. "+
+		msg := fmt.Sprintf("the namespace %s holds ServiceAccounts with the application's names that the operator did not create, or, before it carries this resource's install marker (annotation %s), Pods or workload controllers: %s. "+
 			"A Pod, or a Pod a controller creates, that names one of the application's ServiceAccounts would receive tokens with the controller's or the portal's rights: "+
-			"a cluster administrator deletes them, and any Secret of type kubernetes.io/service-account-token for those names, or names a namespace that does not exist yet", ns, strings.Join(use, ", "))
+			"a cluster administrator deletes them, and any Secret of type kubernetes.io/service-account-token for those names, or names a namespace that does not exist yet", ns, InstallMarkerAnnotation, strings.Join(use, ", "))
 		setCondition(cr, cond, false, "UnexpectedServiceAccounts", msg)
 		notReady(cr, "UnexpectedServiceAccounts", msg)
 		return false, ctrl.Result{RequeueAfter: waitAssignment}, nil
@@ -663,14 +765,17 @@ func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.DRAGPUPor
 
 // unexpectedServiceAccountUse returns, for an existing namespace, the
 // ServiceAccounts with the rendered names that exist without the operator's
-// label (ServiceAccount/<name>) and, until the operator has installed into
-// the namespace, every Pod and workload controller in it that the operator
-// did not render (<Kind>/<name>, WorkloadKinds): a Pod that names a
-// ServiceAccount the operator creates later is refused until it exists and
-// then receives its tokens, and so do the Pods a controller keeps creating
-// from its template. Legacy token Secrets are not looked for, which would
-// need list on every Secret of the cluster: the install guide requires that
-// none exist for these names.
+// label (ServiceAccount/<name>) and, until the namespace carries the install
+// marker of this DRAGPUPortal (installed), every Pod and workload controller
+// in it (<Kind>/<name>, WorkloadKinds), whatever its labels and name: a Pod
+// that names a ServiceAccount the operator creates later is refused until it
+// exists and then receives its tokens, and so do the Pods a controller keeps
+// creating from its template. A Deployment that looks like the operator's
+// is no exception: server-side apply takes over only the fields the
+// operator sets, and would leave, say, its init containers and volumes.
+// Legacy token Secrets are not looked for, which would need list on every
+// Secret of the cluster: the install guide requires that none exist for
+// these names.
 func (r *Reconciler) unexpectedServiceAccountUse(ctx context.Context, ns string, installed bool, want Rendered) ([]string, error) {
 	var out []string
 	for _, name := range want.Names("ServiceAccount") {
@@ -685,7 +790,7 @@ func (r *Reconciler) unexpectedServiceAccountUse(ctx context.Context, ns string,
 		}
 	}
 	if !installed {
-		found, err := r.foreignWorkloads(ctx, ns, want)
+		found, err := r.workloads(ctx, ns)
 		if err != nil {
 			return nil, err
 		}
@@ -701,6 +806,7 @@ func (r *Reconciler) unexpectedServiceAccountUse(ctx context.Context, ns string,
 // skipped.
 var WorkloadKinds = []schema.GroupVersionKind{
 	{Version: "v1", Kind: "Pod"},
+	{Version: "v1", Kind: "ReplicationController"},
 	{Group: "apps", Version: "v1", Kind: "Deployment"},
 	{Group: "apps", Version: "v1", Kind: "ReplicaSet"},
 	{Group: "apps", Version: "v1", Kind: "StatefulSet"},
@@ -710,11 +816,9 @@ var WorkloadKinds = []schema.GroupVersionKind{
 	{Group: "apps.openshift.io", Version: "v1", Kind: "DeploymentConfig"},
 }
 
-// foreignWorkloads returns the objects of WorkloadKinds in ns that are not
-// rendered by the operator: only a Deployment of a rendered name that
-// carries the operator's label is, and the operator's apply takes over its
-// template. Only metadata is read.
-func (r *Reconciler) foreignWorkloads(ctx context.Context, ns string, want Rendered) ([]string, error) {
+// workloads returns every object of WorkloadKinds in ns. Only metadata is
+// read.
+func (r *Reconciler) workloads(ctx context.Context, ns string) ([]string, error) {
 	var out []string
 	for _, gvk := range WorkloadKinds {
 		list := &metav1.PartialObjectMetadataList{}
@@ -726,9 +830,6 @@ func (r *Reconciler) foreignWorkloads(ctx context.Context, ns string, want Rende
 			return nil, fmt.Errorf("list %s in %s: %w", gvk.Kind, ns, err)
 		}
 		for _, o := range list.Items {
-			if IsManaged(o.Labels) && want.Find(gvk.Kind, o.Name) != nil {
-				continue
-			}
 			out = append(out, gvk.Kind+"/"+o.Name)
 		}
 	}

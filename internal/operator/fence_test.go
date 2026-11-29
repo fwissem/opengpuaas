@@ -334,43 +334,65 @@ func TestWriteProtectionChangedSinceApplied(t *testing.T) {
 }
 
 // TestCheckTrustIdentityAndDeletion: once settled, a DRAGPUPortal with
-// another UID than the record's is trusted; the one the record names is
-// trusted past the untrusted generation, but deleted after the record
-// settled it needs one more generation (a review) before anything is
-// removed.
+// another UID than the record's is trusted when it was created more than a
+// settle period after the due time; the one the record names is trusted
+// past the untrusted generation, but deleted after the settling read it
+// needs one more generation (a review) before anything is removed, whatever
+// its deletionTimestamp says.
 func TestCheckTrustIdentityAndDeletion(t *testing.T) {
 	t0 := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
 	r := &Reconciler{FenceSettle: 30 * time.Second, Now: func() time.Time { return t0.Add(time.Hour) }}
 	settled := &FenceRecord{UntrustedGeneration: 5, UntrustedUID: "old", RepairedAt: t0, Settled: true}
 	unsettled := *settled
 	unsettled.Settled = false
+	deletedAtSettle := *settled
+	deletedAtSettle.UntrustedDeleted = true
+	adopted := &FenceRecord{Settled: true}
 	at := func(d time.Duration) *metav1.Time { ts := metav1.NewTime(t0.Add(d).Truncate(time.Second)); return &ts }
 	for name, c := range map[string]struct {
 		record  *FenceRecord
 		uid     string
 		gen     int64
+		created time.Duration
 		deleted *metav1.Time
 		trusted bool
 	}{
-		"same UID, untrusted generation":       {settled, "old", 5, nil, false},
-		"same UID, reviewed":                   {settled, "old", 6, nil, true},
-		"another UID, low generation":          {settled, "new", 1, nil, true},
-		"another UID, not settled":             {&unsettled, "new", 1, nil, false},
-		"none at the repair, created later":    {&FenceRecord{UntrustedGeneration: 3, RepairedAt: t0, Settled: true}, "new", 1, nil, true},
-		"deleted after settling, no review":    {settled, "old", 6, at(time.Hour), false},
-		"deleted after settling, reviewed":     {settled, "old", 7, at(time.Hour), true},
-		"deleted before settling, counted":     {settled, "old", 6, at(10 * time.Second), true},
-		"deleted a moment before the due time": {settled, "old", 6, at(29*time.Second + 500*time.Millisecond), false},
-		"another UID, deleted":                 {settled, "new", 2, at(time.Hour), true},
+		"same UID, untrusted generation":           {settled, "old", 5, -time.Hour, nil, false},
+		"same UID, reviewed":                       {settled, "old", 6, -time.Hour, nil, true},
+		"another UID, created after the margin":    {settled, "new", 1, 61 * time.Second, nil, true},
+		"another UID, created within the margin":   {settled, "new", 1, 59 * time.Second, nil, false},
+		"another UID, created at the margin":       {settled, "new", 1, 60 * time.Second, nil, false},
+		"another UID, reviewed but created early":  {settled, "new", 9, 40 * time.Second, nil, false},
+		"another UID, not settled":                 {&unsettled, "new", 1, time.Hour, nil, false},
+		"none at the repair, created later":        {&FenceRecord{UntrustedGeneration: 3, RepairedAt: t0, Settled: true}, "new", 1, time.Hour, nil, true},
+		"adopted record, created before":           {adopted, "any", 1, -time.Hour, nil, true},
+		"deleted after settling, no review":        {settled, "old", 6, -time.Hour, at(time.Hour), false},
+		"deleted after settling, reviewed":         {settled, "old", 7, -time.Hour, at(time.Hour), true},
+		"deleted after settling, skewed timestamp": {settled, "old", 6, -time.Hour, at(-time.Minute), false},
+		"deleted at the settle read, counted":      {&deletedAtSettle, "old", 6, -time.Hour, at(time.Hour), true},
+		"deleted at the settle read, not reviewed": {&deletedAtSettle, "old", 5, -time.Hour, at(time.Hour), false},
+		"another UID, deleted, created after":      {settled, "new", 2, time.Hour, at(time.Hour), true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			cr := &v1alpha1.DRAGPUPortal{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DRAGPUPortalName, UID: types.UID(c.uid), Generation: c.gen, DeletionTimestamp: c.deleted}}
+			cr := &v1alpha1.DRAGPUPortal{ObjectMeta: metav1.ObjectMeta{
+				Name: v1alpha1.DRAGPUPortalName, UID: types.UID(c.uid), Generation: c.gen,
+				CreationTimestamp: *at(c.created), DeletionTimestamp: c.deleted,
+			}}
 			_, untrusted := r.checkTrust(cr, c.record)
 			if untrusted == c.trusted {
 				t.Fatalf("untrusted = %v, want trusted %v (%+v)", untrusted, c.trusted, cr.Status.Conditions)
 			}
-			if c.deleted != nil && !c.trusted && c.record.Settled && c.uid == c.record.UntrustedUID && c.gen > c.record.UntrustedGeneration {
-				if cond := cr.Status.Conditions[0]; cond.Reason != "DeletedUnreviewed" || !strings.Contains(cond.Message, "spec.reviewed") {
+			if c.trusted {
+				return
+			}
+			cond := cr.Status.Conditions[0]
+			switch {
+			case c.record.Settled && c.uid != c.record.UntrustedUID:
+				if cond.Reason != "CreatedDuringRepair" || !strings.Contains(cond.Message, "creates it again after") {
+					t.Errorf("condition %+v", cond)
+				}
+			case c.deleted != nil && c.record.Settled && c.gen > c.record.UntrustedGeneration:
+				if cond.Reason != "DeletedUnreviewed" || !strings.Contains(cond.Message, "spec.reviewed") {
 					t.Errorf("condition %+v", cond)
 				}
 			}
@@ -447,5 +469,35 @@ func TestIsOpenShiftDefaultRoleBinding(t *testing.T) {
 		if IsOpenShiftDefaultRoleBinding(*rb) {
 			t.Errorf("%s accepted as an OpenShift default", name)
 		}
+	}
+}
+
+// TestProtectRecordsDeletion: the settling read records whether the
+// DRAGPUPortal was already deleted, so that its deletion is counted in the
+// untrusted generation and a review after it is trusted.
+func TestProtectRecordsDeletion(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	now := t0
+	// The deletionTimestamp is far behind the operator's clock: it plays no
+	// part.
+	deleted := metav1.NewTime(t0.Add(-24 * time.Hour))
+	kube := &memKube{objs: map[string]*unstructured.Unstructured{}, cr: &v1alpha1.DRAGPUPortal{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DRAGPUPortalName, UID: "cr-uid", Generation: 4, DeletionTimestamp: &deleted}}}
+	r := &Reconciler{Kube: kube, OperatorNamespace: "dra-gpu-portal-operator", OperatorUID: testID.UID, FenceSettle: 30 * time.Second, Now: func() time.Time { return now }}
+	if _, err := r.Protect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	now = t0.Add(31 * time.Second)
+	record, err := r.Protect(ctx)
+	if err != nil || !record.Settled || !record.UntrustedDeleted || record.UntrustedGeneration != 4 {
+		t.Fatalf("settled record %+v, %v", record, err)
+	}
+	if stored, _ := recordFrom(kube.objs["ValidatingAdmissionPolicy/"+WriteProtectionPolicy].GetAnnotations()); stored == nil || !stored.UntrustedDeleted {
+		t.Fatalf("stored record %+v", stored)
+	}
+	cr := kube.cr.DeepCopy()
+	cr.Generation = 5
+	if _, untrusted := r.checkTrust(cr, record); untrusted {
+		t.Errorf("a review after a deletion counted at the settle read is untrusted: %+v", cr.Status.Conditions)
 	}
 }

@@ -34,7 +34,12 @@ type fakeKube struct {
 	// applyErr fails Apply of the kinds it names.
 	applyErr map[string]error
 	applied  []string
+	// marker is the install marker the namespaces carry; "" stands for
+	// testCRUID, the UID of deletingCR.
+	marker string
 }
+
+const testCRUID = "cr-uid"
 
 func (f *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Object) error {
 	managed := map[string]string{ManagedByLabel: ManagedByValue}
@@ -45,6 +50,11 @@ func (f *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 			if labelled {
 				o.Labels = managed
 			}
+			marker := f.marker
+			if marker == "" {
+				marker = testCRUID
+			}
+			o.Annotations = map[string]string{InstallMarkerAnnotation: marker}
 			if f.terminating[key.Name] {
 				now := metav1.Now()
 				o.DeletionTimestamp = &now
@@ -58,6 +68,13 @@ func (f *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 			return nil
 		}
 	case *unstructured.Unstructured:
+		if o.GetKind() == "DRAGPUPortal" {
+			// What setFinalizer reads: the DRAGPUPortal of deletingCR.
+			o.SetName(key.Name)
+			o.SetUID(testCRUID)
+			o.SetFinalizers([]string{Finalizer})
+			return nil
+		}
 		if labelled, ok := f.objects[o.GetKind()+"/"+key.Name]; ok {
 			o.SetName(key.Name)
 			o.SetUID(types.UID("uid-" + key.Name))
@@ -146,7 +163,7 @@ func (c *crClient) Update(context.Context, client.Object, ...client.UpdateOption
 func deletingCR() *v1alpha1.DRAGPUPortal {
 	now := metav1.Now()
 	return &v1alpha1.DRAGPUPortal{
-		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DRAGPUPortalName, DeletionTimestamp: &now, Finalizers: []string{Finalizer}},
+		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DRAGPUPortalName, UID: testCRUID, DeletionTimestamp: &now, Finalizers: []string{Finalizer}},
 		Spec:       v1alpha1.DRAGPUPortalSpec{Pools: []string{"gpu-a.example.com"}},
 		Status:     v1alpha1.DRAGPUPortalStatus{Namespace: "gpu-apps"},
 	}
@@ -344,5 +361,22 @@ func TestUninstallKeepsForeignAdminsBinding(t *testing.T) {
 	}
 	if slices.Contains(kube.deleted, "ClusterRoleBinding/"+AdminsBinding) {
 		t.Error("deleted a dra-gpu-portal-admins binding that does not bind gaas-admin")
+	}
+}
+
+// TestUninstallKeepsNamespaceOfAnotherMarker: a namespace with the
+// operator's label but the install marker of another DRAGPUPortal is left in
+// place; the cluster-scoped objects are removed.
+func TestUninstallKeepsNamespaceOfAnotherMarker(t *testing.T) {
+	kube := &fakeKube{objects: installed("gpu-apps"), marker: "another-uid"}
+	r := &Reconciler{Client: &crClient{}, Kube: kube}
+	if _, err := r.uninstall(context.Background(), deletingCR()); err != errFinalizerRemoved {
+		t.Fatal(err)
+	}
+	if slices.Contains(kube.deleted, "Namespace/gpu-apps") {
+		t.Errorf("the namespace of another DRAGPUPortal was deleted: %v", kube.deleted)
+	}
+	if !slices.Contains(kube.deleted, "ClusterRole/gaas-admin") {
+		t.Errorf("cluster-scoped objects not removed: %v", kube.deleted)
 	}
 }
