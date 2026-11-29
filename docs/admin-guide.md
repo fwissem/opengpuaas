@@ -22,6 +22,7 @@ Sizes are never configured. The controller reads each pool's devices, capacities
 - Admission compares a request's `spec.memory`, as a quantity, against the published sizes and refuses a size the pool does not offer, naming the sizes and the nearest larger one. When no sizes are published for a pool, admission lets the request through and the controller decides.
 - The controller checks again and sets reason `UnknownSize` for a size no device has. A size that exists but is not free waits with reason `NoCapacity`.
 - Fit is read from counters and placement rules, never from free memory alone, because MIG placement makes free memory misleading.
+- After a controller restart, a configured pool's `sizes.<pool>` key and its metrics are kept until the controller has seen the pool offer a size, or until 2 minutes after the first publication, so a slow driver does not empty the allowlist. A pool whose DeviceClass is missing, or that is no longer in `--pools`, loses its key at once.
 - Do not edit `sizes.*` keys by hand; the controller overwrites them, and the policy lets only the controller's ServiceAccount change them. Re-applying the ConfigMap with `oc apply` keeps them.
 
 ## Quotas and pool access
