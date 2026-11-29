@@ -60,7 +60,7 @@ func TestSecureMetricsListener(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	c := prometheus.NewCounter(prometheus.CounterOpts{Name: "portal_test_total", Help: "test"})
 	reg.MustRegister(c)
-	guard := metricsauth.New(&fakeTokens{}, metricsSAR{}, metricsauth.Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	guard := metricsauth.New(&fakeTokens{}, metricsSAR{}, metricsauth.Options{Logger: slog.New(slog.DiscardHandler)})
 
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

@@ -743,7 +743,6 @@ func TestAdminFragmentationPage(t *testing.T) {
 	s := newAdminServer(t)
 	r := s.srv.inventory.reader.(*invReader)
 	for _, a := range r.assignments {
-		a := a
 		if a.Name == "one" {
 			a.Status.Consumers = []string{"pod-1"}
 		}

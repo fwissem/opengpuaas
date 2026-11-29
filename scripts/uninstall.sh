@@ -58,6 +58,7 @@ ns="$(printf '%s\n' "$objects" | awk '$1=="Namespace" {print $2; exit}')"
 [ -n "$ns" ] || { echo "no Namespace in the rendered output" >&2; exit 1; }
 
 names_of() { printf '%s\n' "$objects" | awk -v k="$1" '$1==k {print $2}'; }
+# shellcheck disable=SC2018,SC2019 # ASCII-only on purpose: object names are ASCII
 lower() { printf '%s' "$1" | tr 'A-Z' 'a-z'; }
 
 # GPUAssignments still present?
@@ -139,6 +140,7 @@ shadows="$(names_of ValidatingAdmissionPolicy | sed 's/$/-typecheck/' | tr '
 if [ -n "$shadows" ]; then
   printf '+ oc delete validatingadmissionpolicy %s--ignore-not-found
 ' "$shadows"
+  # shellcheck disable=SC2086 # $shadows is a list of names, split on purpose
   oc delete validatingadmissionpolicy $shadows --ignore-not-found || rc=1
 fi
 del OAuthClient

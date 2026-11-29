@@ -59,7 +59,7 @@ func (fakeSARs) Create(_ context.Context, sar *authorizationv1.SubjectAccessRevi
 }
 
 func fakeFilter(*rest.Config, *http.Client) (metricsserver.Filter, error) {
-	g := metricsauth.New(fakeTokens{}, fakeSARs{}, metricsauth.Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	g := metricsauth.New(fakeTokens{}, fakeSARs{}, metricsauth.Options{Logger: slog.New(slog.DiscardHandler)})
 	return func(_ logr.Logger, h http.Handler) (http.Handler, error) { return g.Wrap(h), nil }, nil
 }
 
@@ -181,7 +181,9 @@ func TestSecureMetricsServer(t *testing.T) {
 	go func() { done <- srv.Start(ctx) }()
 	t.Cleanup(func() {
 		cancel()
-		<-done
+		if err := <-done; err != nil {
+			t.Errorf("metrics server stopped with %v", err)
+		}
 	})
 
 	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
