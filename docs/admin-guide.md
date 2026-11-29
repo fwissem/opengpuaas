@@ -267,7 +267,7 @@ Break-glass: a cluster administrator holding `update` on `gpuassignments/finaliz
 | `--product-attribute` | `productName` (base: `model`) | Product-name device attribute. |
 | `--card-attribute` | `parentUUID` (base: `uuid`) | Parent-card device attribute. |
 | `--allocation-pod-image` | a UBI micro digest | Image of the short-lived allocation pod; the policy pins the same value. |
-| `--allocation-pod-tolerations` | empty | Comma-separated taint keys the allocation pod tolerates (an `Exists` toleration of every effect each), for tainted GPU nodes such as `nvidia.com/gpu`; `controller-restrictions-pods` lists the same keys (`allocationPodTolerationKeys`) and admits no other toleration. |
+| `--allocation-pod-tolerations` | empty | Comma-separated taint keys the allocation pod tolerates (an `Exists` toleration of every effect each), for tainted GPU nodes such as `nvidia.com/gpu`; `controller-restrictions-pods` lists the same keys (`allocationPodTolerationKeys`) and admits no other toleration. Keys under `node.kubernetes.io/` and `node-role.kubernetes.io/` are refused. |
 | `--opt-in-label` | `gaas/enabled` | Namespace label that must be `true`. |
 | `--max-duration` | `168h` | Longest duration an assignment may request. |
 | `--policy-params` | `dra-gpu-portal/dra-gpu-portal-policy-params` | Parameter ConfigMap (`namespace/name`); empty publishes nothing and reserves no card. |
