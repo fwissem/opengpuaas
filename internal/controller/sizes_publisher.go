@@ -40,6 +40,11 @@ const (
 	// sizesResync republishes now and then, which repairs a key edited by
 	// hand without a slice changing.
 	sizesResync = 10 * time.Minute
+	// sizesStartupGrace is how long after the first publication a
+	// configured pool never seen with sizes keeps its published key: a
+	// pool whose slices vanished while the controller was down still loses
+	// it, without waiting for the resync.
+	sizesStartupGrace = 2 * time.Minute
 	// sizesRetryMax bounds the delay between retries after a failure.
 	sizesRetryMax = time.Minute
 	// sizesTimeout bounds one publication.
@@ -148,10 +153,16 @@ type SizesPublisher struct {
 	// paramsMissing is set while the ConfigMap is not found, so that its
 	// absence is logged at error level once, not on every retry.
 	paramsMissing bool
-	// synced is set once the cache has reported its informers synced, and
-	// published once a first publication ran to the end: until then no
-	// sizes key of a configured pool is removed (see publish).
-	synced, published bool
+	// seen holds the configured pools of which this process has computed an
+	// inventory with at least one size. Until a pool is seen, and for
+	// startupGrace after the first publication, its sizes key is not
+	// removed and its metrics are left alone: the driver may republish its
+	// slices after the controller starts, and an empty inventory then does
+	// not mean the pool is gone (see unseen). now is the clock of the grace.
+	seen         map[string]bool
+	started      time.Time
+	startupGrace time.Duration
+	now          func() time.Time
 	// unknownLogged is, by pool, the reserved card identities matching no
 	// card that were last logged, so the same list is not logged on every
 	// refresh.
@@ -187,6 +198,9 @@ func NewSizesPublisher(c cache.Cache, apiReader client.Reader, writer client.Cli
 		trigger:   make(chan struct{}, 1),
 
 		unknownLogged: map[string]string{},
+		seen:          map[string]bool{},
+		startupGrace:  sizesStartupGrace,
+		now:           time.Now,
 	}
 }
 
@@ -369,14 +383,6 @@ func runDebounced(ctx context.Context, trigger <-chan struct{}, resync <-chan ti
 func (p *SizesPublisher) publish(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, sizesTimeout)
 	defer cancel()
-	// A cold cache lists no slices: the inventories would be empty and the
-	// published sizes removed, until the next refresh writes them back.
-	if p.cache != nil && !p.synced {
-		if !p.cache.WaitForCacheSync(ctx) {
-			return fmt.Errorf("the cache is not synced yet: %w", errReported)
-		}
-		p.synced = true
-	}
 	var cm *corev1.ConfigMap
 	var cmErr error
 	if p.params.Name != "" {
@@ -395,7 +401,17 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if p.started.IsZero() {
+		p.started = p.now()
+	}
 	for name, pool := range pools {
+		if pool != nil && len(pool.Sizes) > 0 {
+			p.seen[name] = true
+		}
+		if p.unseen(name) {
+			// Not evidence that the pool is gone: keep its series.
+			continue
+		}
 		if pool == nil {
 			forgetPool(name)
 		} else {
@@ -429,16 +445,12 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 		return cmErr
 	}
 	changes := diffSizes(cm.Data, desiredSizes(pools))
-	if !p.published {
-		// Second line of defence for the first publication of this
-		// process: an empty inventory of a configured pool is not taken
-		// for the pool having vanished. Its key stays until a later
-		// publication confirms it.
-		changes = slices.DeleteFunc(changes, func(c sizesChange) bool {
-			return c.Removed && slices.Contains(p.pools, strings.TrimPrefix(c.Key, SizesKeyPrefix))
-		})
-	}
-	p.published = true
+	// A configured pool that was never seen with sizes, within the grace,
+	// is not taken for gone: its key stays. Keys of pools that left the
+	// configuration are removed at once.
+	changes = slices.DeleteFunc(changes, func(c sizesChange) bool {
+		return c.Removed && p.unseen(strings.TrimPrefix(c.Key, SizesKeyPrefix))
+	})
 	if len(changes) == 0 {
 		return nil
 	}
@@ -459,6 +471,12 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// unseen reports whether the pool is configured, this process has not seen
+// it offer a size, and the startup grace has not elapsed.
+func (p *SizesPublisher) unseen(pool string) bool {
+	return slices.Contains(p.pools, pool) && !p.seen[pool] && p.now().Sub(p.started) < p.startupGrace
 }
 
 // readParams reads the parameter ConfigMap, uncached. Its absence is logged

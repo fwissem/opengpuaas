@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"sync/atomic"
 	"testing"
@@ -9,139 +10,197 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// Tests of the publisher at controller start, when the cache has not seen the
-// ResourceSlices yet.
+// Tests of the publisher at controller start, when the driver may not have
+// (re)published its ResourceSlices yet. publish is driven directly.
 
-// coldReader lists no ResourceSlice until warm is closed, like an informer
-// cache that has not received its first list.
-type coldReader struct {
+// hidingReader lists no ResourceSlice of the drivers in hidden, like an
+// informer cache that has not received them yet.
+type hidingReader struct {
 	client.Client
-	warm chan struct{}
+	hidden map[string]bool
 }
 
-func (c *coldReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
-	if _, ok := list.(*resourcev1.ResourceSliceList); ok {
-		select {
-		case <-c.warm:
-		default:
-			return nil
-		}
+func (c *hidingReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if err := c.Client.List(ctx, list, opts...); err != nil {
+		return err
 	}
-	return c.Client.List(ctx, list, opts...)
+	if sl, ok := list.(*resourcev1.ResourceSliceList); ok {
+		kept := sl.Items[:0]
+		for _, s := range sl.Items {
+			if !c.hidden[s.Spec.Driver] {
+				kept = append(kept, s)
+			}
+		}
+		sl.Items = kept
+	}
+	return nil
 }
 
-// patchCounter counts the patches the publisher writes.
+// patchCounter counts the patches the publisher writes; the first failFirst
+// of them fail with a conflict, without writing.
 type patchCounter struct {
 	client.Client
-	n atomic.Int32
+	n         atomic.Int32
+	failFirst int32
 }
 
 func (c *patchCounter) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-	c.n.Add(1)
+	if c.n.Add(1) <= c.failFirst {
+		return apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, obj.GetName(), errors.New("concurrent edit"))
+	}
 	return c.Client.Patch(ctx, obj, patch, opts...)
 }
 
-// unsyncedCache reports its informers synced only once warm is closed.
-type unsyncedCache struct {
-	cache.Cache
-	warm chan struct{}
+type startFixture struct {
+	p      *SizesPublisher
+	reader *hidingReader
+	writer *patchCounter
+	key    types.NamespacedName
+	now    time.Time
+	driver map[string]string // pool -> driver
 }
 
-func (c *unsyncedCache) WaitForCacheSync(ctx context.Context) bool {
-	select {
-	case <-c.warm:
-		return true
-	case <-ctx.Done():
-		return false
-	}
-}
-
-// startParams creates a parameter ConfigMap that already publishes the sizes
-// of the suite's pools, and a publisher on it reading through a cold reader.
-func startParams(t *testing.T) (*SizesPublisher, *coldReader, *patchCounter, types.NamespacedName) {
+// newStartFixture builds a publisher on a ConfigMap holding data (the sizes
+// keys of the suite's pools unless data says otherwise) and extra keys.
+func newStartFixture(t *testing.T, data map[string]string) *startFixture {
 	t.Helper()
+	ctx := testCtx(t)
 	ns := newNamespaceWithoutPools(t, false)
-	key := types.NamespacedName{Namespace: ns, Name: "params-" + randomSuffix(t)}
-	data := maps.Clone(publishedSizes)
-	data["pools"] = "kept"
-	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}, Data: data}
-	if err := adminClient.Create(testCtx(t), cm); err != nil {
+	f := &startFixture{key: types.NamespacedName{Namespace: ns, Name: "params-" + randomSuffix(t)}, now: time.Now(), driver: map[string]string{}}
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: f.key.Namespace, Name: f.key.Name}, Data: data}
+	if err := adminClient.Create(ctx, cm); err != nil {
 		t.Fatal(err)
 	}
-	reader := &coldReader{Client: adminClient, warm: make(chan struct{})}
-	writer := &patchCounter{Client: adminClient}
-	p := NewSizesPublisher(nil, adminClient, writer, key, Config{
+	for _, pool := range testPools {
+		var class resourcev1.DeviceClass
+		if err := adminClient.Get(ctx, client.ObjectKey{Name: pool}, &class); err != nil {
+			t.Fatal(err)
+		}
+		f.driver[pool] = DriverName(&class)
+	}
+	f.reader = &hidingReader{Client: adminClient, hidden: map[string]bool{}}
+	f.writer = &patchCounter{Client: adminClient}
+	f.p = NewSizesPublisher(nil, adminClient, f.writer, f.key, Config{
 		Pools: testPools, ProductAttribute: testProductAttribute, CardAttribute: testCardAttribute,
 	})
-	p.reader = reader
-	return p, reader, writer, key
+	f.p.reader = f.reader
+	f.p.now = func() time.Time { return f.now }
+	return f
 }
 
-func requireSizesKept(t *testing.T, key types.NamespacedName) {
+func (f *startFixture) hide(pools ...string) {
+	f.reader.hidden = map[string]bool{}
+	for _, pool := range pools {
+		f.reader.hidden[f.driver[pool]] = true
+	}
+}
+
+func (f *startFixture) data(t *testing.T) map[string]string {
 	t.Helper()
 	var cm corev1.ConfigMap
-	if err := adminClient.Get(testCtx(t), key, &cm); err != nil {
+	if err := adminClient.Get(testCtx(t), f.key, &cm); err != nil {
 		t.Fatal(err)
 	}
-	if got := sizesKeys(cm.Data); !maps.Equal(got, publishedSizes) {
-		t.Fatalf("sizes keys = %v, want %v", got, publishedSizes)
+	return cm.Data
+}
+
+func publishedWith(extra map[string]string) map[string]string {
+	d := maps.Clone(publishedSizes)
+	maps.Copy(d, extra)
+	return d
+}
+
+func requireData(t *testing.T, what string, got, want map[string]string) {
+	t.Helper()
+	if !maps.Equal(got, want) {
+		t.Fatalf("%s: data = %v, want %v", what, got, want)
 	}
 }
 
-// TestSizesPublisherWaitsForSyncedCache: nothing is patched while the cache
-// is not synced, and once it is the published sizes are left as they are.
-func TestSizesPublisherWaitsForSyncedCache(t *testing.T) {
-	p, reader, writer, key := startParams(t)
-	p.cache = &unsyncedCache{warm: make(chan struct{})}
-	done := make(chan error, 1)
-	go func() { done <- p.publish(testCtx(t)) }()
-
-	select {
-	case err := <-done:
-		t.Fatalf("publish returned (%v) before the cache was synced", err)
-	case <-time.After(time.Second):
-	}
-	requireSizesKept(t, key)
-	close(reader.warm)
-	close(p.cache.(*unsyncedCache).warm)
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	requireSizesKept(t, key)
-	if n := writer.n.Load(); n != 0 {
-		t.Errorf("%d patches at start, want none", n)
-	}
-}
-
-// TestSizesPublisherFirstPublishKeepsConfiguredPools: even if the cache
-// reports itself synced too early, an empty inventory seen by the first
-// publication removes nothing; a later publication that still sees nothing
-// does remove (the slices really vanished).
-func TestSizesPublisherFirstPublishKeepsConfiguredPools(t *testing.T) {
-	p, reader, writer, key := startParams(t)
+// A cold (empty) first inventory removes nothing, and a later publication
+// that sees pool A only publishes A and still keeps B.
+func TestSizesPublisherKeepsUnseenPools(t *testing.T) {
+	poolA, poolB := testPools[0], testPools[1]
+	stale := publishedWith(map[string]string{sizesKey(poolA): "stale"})
+	f := newStartFixture(t, stale)
 	ctx := testCtx(t)
-	if err := p.publish(ctx); err != nil {
+
+	f.hide(poolA, poolB)
+	if err := f.p.publish(ctx); err != nil {
 		t.Fatal(err)
 	}
-	requireSizesKept(t, key)
-	if n := writer.n.Load(); n != 0 {
-		t.Fatalf("%d patches at the first publication, want none", n)
+	requireData(t, "cold first inventory", f.data(t), stale)
+	if n := f.writer.n.Load(); n != 0 {
+		t.Fatalf("%d patches with an empty inventory, want none", n)
 	}
-	if err := p.publish(ctx); err != nil {
+
+	f.hide(poolB)
+	if err := f.p.publish(ctx); err != nil {
 		t.Fatal(err)
 	}
-	var cm corev1.ConfigMap
-	if err := adminClient.Get(ctx, key, &cm); err != nil {
+	requireData(t, "pool A appeared", f.data(t), publishedSizes)
+	if n := f.writer.n.Load(); n != 1 {
+		t.Errorf("%d patches, want one (A published, nothing removed)", n)
+	}
+}
+
+// After the grace an unseen configured pool loses its key.
+func TestSizesPublisherRemovesUnseenPoolAfterGrace(t *testing.T) {
+	poolA, poolB := testPools[0], testPools[1]
+	f := newStartFixture(t, publishedWith(map[string]string{"pools": "kept"}))
+	ctx := testCtx(t)
+	f.hide(poolB)
+	f.p.startupGrace = time.Minute
+	if err := f.p.publish(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := sizesKeys(cm.Data); len(got) != 0 || cm.Data["pools"] != "kept" {
-		t.Errorf("data after vanished slices = %v, want sizes keys removed and pools kept", cm.Data)
+	f.now = f.now.Add(59 * time.Second)
+	if err := f.p.publish(ctx); err != nil {
+		t.Fatal(err)
 	}
-	_ = reader
+	requireData(t, "within the grace", f.data(t), publishedWith(map[string]string{"pools": "kept"}))
+	f.now = f.now.Add(2 * time.Second)
+	if err := f.p.publish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"pools": "kept", sizesKey(poolA): publishedSizes[sizesKey(poolA)]}
+	requireData(t, "after the grace", f.data(t), want)
+}
+
+// A pool that was seen, then vanishes, loses its key at once, and a pool
+// left out of the configuration loses it on the first publication.
+func TestSizesPublisherRemovesDeconfiguredPoolAtOnce(t *testing.T) {
+	f := newStartFixture(t, publishedWith(map[string]string{"sizes.gone.example.com": "1Gi"}))
+	f.hide(testPools...)
+	if err := f.p.publish(testCtx(t)); err != nil {
+		t.Fatal(err)
+	}
+	requireData(t, "first publication", f.data(t), publishedSizes)
+	if n := f.writer.n.Load(); n != 1 {
+		t.Errorf("%d patches, want one", n)
+	}
+}
+
+// A failed first patch (conflict) leaves the retry as guarded as the first
+// attempt.
+func TestSizesPublisherFailedPatchRetryRemovesNothing(t *testing.T) {
+	poolA, poolB := testPools[0], testPools[1]
+	f := newStartFixture(t, publishedWith(map[string]string{sizesKey(poolA): "stale"}))
+	ctx := testCtx(t)
+	f.writer.failFirst = 1
+	f.hide(poolB)
+	if err := f.p.publish(ctx); err == nil {
+		t.Fatal("publish succeeded, want the conflict")
+	}
+	if err := f.p.publish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireData(t, "after the retry", f.data(t), publishedSizes)
 }
