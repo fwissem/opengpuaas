@@ -163,6 +163,9 @@ type Authenticator struct {
 	flight  singleflight.Group
 	// beforeFlight, nil in production, runs between the cache miss and the
 	// start of the shared review; tests use it to force that interleaving.
+	// It is read without synchronisation: set it before the first
+	// Authenticate and never change it afterwards, least of all from inside
+	// the hook.
 	beforeFlight func()
 }
 
@@ -258,7 +261,7 @@ func (a *Authenticator) authenticate(r *http.Request, fresh bool) (Identity, err
 			// one is forgotten. Look again inside the flight: a successful
 			// review stored in the cache is not repeated by a waiter that
 			// joined late. Revocation is checked again too, so a token
-			// signed out meanwhile is never returned from the cache.
+			// already signed out is not returned from the cache.
 			if !fresh {
 				if a.revoked.has(key) {
 					return Identity{}, errRevoked
@@ -273,9 +276,13 @@ func (a *Authenticator) authenticate(r *http.Request, fresh bool) (Identity, err
 			switch {
 			case err == nil:
 				a.refused.Delete(key)
-				a.cache.Set(key, id)
-				if !exp.IsZero() {
-					a.expiry.Set(key, exp)
+				// A Revoke that landed during the review must not be
+				// undone by caching the identity it signed out.
+				if !a.revoked.has(key) {
+					a.cache.Set(key, id)
+					if !exp.IsZero() {
+						a.expiry.Set(key, exp)
+					}
 				}
 			case errors.Is(err, ErrUnauthenticated):
 				a.cache.Delete(key)

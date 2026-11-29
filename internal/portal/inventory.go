@@ -135,6 +135,9 @@ type Inventory struct {
 	// for it and so does not depend on any one request's context.
 	timeout time.Duration
 	group   singleflight.Group
+	// beforeFlight, nil in production, runs between the gate and the start
+	// of the shared build; tests set it before the first View only.
+	beforeFlight func()
 
 	mu      sync.Mutex
 	view    *InventoryView
@@ -179,47 +182,19 @@ func cmpOr(d, def time.Duration) time.Duration {
 // not hold the lock while it calls the API. The returned view is shared and
 // must not be changed.
 func (i *Inventory) View(ctx context.Context, refresh bool) (*InventoryView, error) {
-	i.mu.Lock()
-	now := i.now()
-	if i.view != nil {
-		limit := InventoryCacheTTL
-		if refresh {
-			limit = inventoryMinRefresh
-		}
-		if age := now.Sub(i.built); age >= 0 && age < limit {
-			v := i.view
-			i.mu.Unlock()
-			return v, nil
-		}
+	if v, err, ok := i.cached(refresh); ok {
+		return v, err
 	}
-	if i.lastErr != nil {
-		limit := inventoryErrorTTL
-		if refresh {
-			limit = inventoryMinRefresh
-		}
-		if since := now.Sub(i.attempt); since >= 0 && since < limit {
-			err := i.lastErr
-			i.mu.Unlock()
-			return nil, err
-		}
+	if i.beforeFlight != nil {
+		i.beforeFlight()
 	}
-	i.mu.Unlock()
 
 	ch := i.group.DoChan("build", func() (any, error) {
-		// Look again: see Authenticator.authenticate in internal/auth/identity.go.
-		i.mu.Lock()
-		if i.view != nil {
-			limit := InventoryCacheTTL
-			if refresh {
-				limit = inventoryMinRefresh
-			}
-			if age := i.now().Sub(i.built); age >= 0 && age < limit {
-				v := i.view
-				i.mu.Unlock()
-				return v, nil
-			}
+		// Look again, whole gate included: see Authenticator.authenticate
+		// in internal/auth/identity.go.
+		if v, err, ok := i.cached(refresh); ok {
+			return v, err
 		}
-		i.mu.Unlock()
 		bctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), i.timeout)
 		defer cancel()
 		v, err := i.build(bctx)
@@ -242,6 +217,34 @@ func (i *Inventory) View(ctx context.Context, refresh bool) (*InventoryView, err
 		}
 		return r.Val.(*InventoryView), nil
 	}
+}
+
+// cached applies the gate before a build: a view still young enough is
+// returned, and so is the error of a recent failed build; ok is false when
+// a build is due.
+func (i *Inventory) cached(refresh bool) (*InventoryView, error, bool) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	now := i.now()
+	if i.view != nil {
+		limit := InventoryCacheTTL
+		if refresh {
+			limit = inventoryMinRefresh
+		}
+		if age := now.Sub(i.built); age >= 0 && age < limit {
+			return i.view, nil, true
+		}
+	}
+	if i.lastErr != nil {
+		limit := inventoryErrorTTL
+		if refresh {
+			limit = inventoryMinRefresh
+		}
+		if since := now.Sub(i.attempt); since >= 0 && since < limit {
+			return nil, i.lastErr, true
+		}
+	}
+	return nil, nil, false
 }
 
 func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {

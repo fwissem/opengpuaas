@@ -78,6 +78,9 @@ type Checker struct {
 	cache   *Cache[bool]
 	timeout time.Duration
 	flight  singleflight.Group
+	// beforeFlight, nil in production, runs between the cache miss and the
+	// start of the shared review; tests set it before the first check only.
+	beforeFlight func()
 }
 
 // NewChecker returns a checker caching answers for ttl in a cache of at most
@@ -139,6 +142,9 @@ func (c *Checker) check(ctx context.Context, id Identity, verb, group, resource,
 		flightKey = "fresh\x00" + key
 	} else if allowed, ok := c.cache.Get(key); ok {
 		return allowed, nil
+	}
+	if c.beforeFlight != nil {
+		c.beforeFlight()
 	}
 	ch := c.flight.DoChan(flightKey, func() (any, error) {
 		// Look again: see Authenticator.authenticate in identity.go.
