@@ -5,8 +5,8 @@ MODULE := github.com/fwissem/dra-gpu-portal
 STATICCHECK_VERSION ?= v0.8.2
 GOLANGCI_LINT_VERSION ?= v2.15.0
 SHELLCHECK_VERSION ?= v0.11.0
-# sha256 of the Linux amd64 tarball of that release; see shellcheck-install.
-SHELLCHECK_SHA256 ?=
+# sha256 of the Linux amd64 tarball of that release (the GitHub release asset digest for v0.11.0); see shellcheck-install.
+SHELLCHECK_SHA256 ?= 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
 GOVULNCHECK_VERSION ?= v1.10.0
 SETUP_ENVTEST_VERSION ?= v0.24.1
 ENVTEST_K8S_VERSION ?= 1.36.2
