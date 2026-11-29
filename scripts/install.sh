@@ -19,12 +19,15 @@
 # administrator (the install creates cluster-scoped objects).
 #
 # Steps:
-#   1. in two passes: first the overlay's ValidatingAdmissionPolicies alone,
-#      without their bindings, then a wait of up to 60 s for the API
-#      server's type check of each, stopping with nothing bound when an
-#      expression does not compile (a bound policy that fails closed would
-#      deny every pod or namespace write it matches, cluster-wide); then
-#      oc apply -k <overlay>, and label the namespace
+#   1. in two passes. Pass 1: the overlay's CustomResourceDefinition (wait
+#      until Established), then shadow copies of its ValidatingAdmissionPolicies
+#      (<name>-typecheck, bound by nothing) and a wait of up to 60 s for the
+#      API server's type check of each; the shadows are deleted again, and
+#      the script stops, with no real policy touched, when an expression does
+#      not compile (a bound policy that fails closed would deny every pod or
+#      namespace write it matches, cluster-wide) or the result does not
+#      arrive. Pass 2: the real policies and their bindings, then the whole
+#      rendered overlay; and label the namespace
 #      openshift.io/cluster-monitoring=true so that the platform Prometheus
 #      scrapes the controller and the portal (idempotent)
 #   2. bind the given administrators to the ClusterRole gaas-admin with
@@ -112,98 +115,179 @@ trap cleanup EXIT
 
 # ---------------------------------------------------------------- step 1
 step "1. Apply the overlay (namespace, CRD, RBAC, policies, controller, portal)"
-# Pass 1: the ValidatingAdmissionPolicies alone, no binding and nothing else.
 # Several policies match every pod write (or every namespace write) in the
 # cluster with failurePolicy Fail, and their settings are CEL literals the
 # overlay patches. The API server refuses an expression that does not parse
 # or whose literals do not type-check, but checks the expressions against the
 # schema of the matched kinds only after storing the policy, asynchronously
 # (status.typeChecking.expressionWarnings): once bound, such a policy denies
-# every request it matches, system pods included. So the policies are applied
-# first, unbound and harmless, and the bindings only once the API server has
-# type-checked the current generation of each without a warning. On an
-# upgrade the bindings already exist; the check still stops before anything
-# else changes and says what to undo.
-# Prints the ValidatingAdmissionPolicy documents of the rendered overlay
-# (with -n: their names only).
-policy_docs() {
-  printf '%s\n' "$rendered" | tr -d '\r' | awk -v names="${1:-}" '
-    function flush() {
-      if (keep) { if (names == "-n") print name; else printf "---\n%s", doc }
-      doc = ""; keep = 0; meta = 0; name = ""
+# every request it matches, system pods included. On an upgrade or a change
+# of the settings the bindings already exist, so applying a broken policy
+# would put it in force at once.
+#
+# Pass 1 therefore type-checks SHADOW copies: each ValidatingAdmissionPolicy
+# of the rendered overlay with its name changed to <name>-typecheck and
+# nothing else changed. No binding names a shadow, so a shadow denies
+# nothing, and the real policies are not touched. The CRD comes first: the
+# type checker silently skips a matched kind whose schema it cannot resolve,
+# so without the GPUAssignment schema the policies that match GPUAssignments
+# would type-check vacuously. The OpenAPI aggregation may still lag a few
+# seconds behind Established; the post-install e2e test
+# TestPoliciesTypeChecked, which reads the real policies, is the backstop.
+# Pass 2, only when every shadow type-checked without a warning: the real
+# policies and their bindings, then the whole rendered overlay.
+#
+# docs_of MODE KIND...: the documents of the rendered overlay of these
+# kinds. MODE docs prints them, shadow prints them with metadata.name
+# renamed to <name>-typecheck, names prints their metadata.name and refs
+# their spec.policyName. Every pass reads the overlay rendered once above
+# ($rendered), never the overlay again.
+docs_of() {
+  docs_mode="$1"
+  shift
+  printf '%s\n' "$rendered" | tr -d '\r' | awk -v mode="$docs_mode" -v kinds=" $* " '
+    function flush(   i) {
+      if (n > 0 && index(kinds, " " kind " ") > 0) {
+        if (mode == "names") print name
+        else if (mode == "refs") print ref
+        else {
+          print "---"
+          for (i = 1; i <= n; i++) {
+            if (mode == "shadow" && i == nameline) print "  name: " name "-typecheck"
+            else print line[i]
+          }
+        }
+      }
+      n = 0; kind = ""; name = ""; nameline = 0; ref = ""; top = ""
     }
     /^---$/ { flush(); next }
     {
-      doc = doc $0 "\n"
-      if ($0 == "kind: ValidatingAdmissionPolicy") keep = 1
-      if ($0 == "metadata:") { meta = 1; next }
-      if (meta && name == "" && /^  name: /) name = $2
-      if (/^[^ ]/) meta = 0
+      line[++n] = $0
+      if (/^[^ #]/) { top = $0; sub(/:.*/, "", top) }
+      if (/^kind: /) kind = substr($0, 7)
+      else if (top == "metadata" && name == "" && /^  name: /) { name = substr($0, 9); nameline = n }
+      else if (top == "spec" && ref == "" && /^  policyName: /) ref = substr($0, 15)
     }
     END { flush() }'
 }
-policies="$(policy_docs -n)"
+policies="$(docs_of names ValidatingAdmissionPolicy)"
 [ -n "$policies" ] || { echo "no ValidatingAdmissionPolicy in the rendered output" >&2; exit 1; }
-show "oc kustomize $overlay | <only the ValidatingAdmissionPolicy documents> | oc apply -f -   (pass 1: the policies, no binding)"
-printf '%s\n' "$policies" | sed 's/^/    /'
-if [ "$print_only" -eq 0 ]; then
-  policy_docs | oc apply -f - ||
-    { echo "the API server refused a policy (above: an expression that does not parse, or a literal of the wrong type); no binding was applied and nothing else was changed. Fix the overlay and run again." >&2; exit 1; }
+crds="$(docs_of names CustomResourceDefinition)"
+policy_list=" $(printf '%s ' $policies)"
+shadows=""
+for p in $policies; do shadows="$shadows $p-typecheck"; done
+# Every binding must name a policy that is type-checked here: a binding of a
+# policy this script did not recognise would bind it unchecked.
+for ref in $(docs_of refs ValidatingAdmissionPolicyBinding); do
+  case "$policy_list" in
+    *" $ref "*) ;;
+    *) echo "a ValidatingAdmissionPolicyBinding of the overlay binds $ref, which is not among the ValidatingAdmissionPolicies type-checked here; nothing was changed. Check the overlay." >&2; exit 1 ;;
+  esac
+done
+# Delete the shadow copies (idempotent). $shadows is split into one
+# argument per name on purpose.
+remove_shadows() {
+  oc delete validatingadmissionpolicy $shadows --ignore-not-found >/dev/null ||
+    echo "warning: could not delete the shadow policies$shadows (bound by nothing, they deny nothing; the next run deletes them)" >&2
+}
+# 1a. The CRD, and wait until it is Established.
+if [ -n "$crds" ]; then
+  show "oc kustomize $overlay | <only the CustomResourceDefinition documents> | oc apply -f -   (pass 1: the CRD first, so that the type check resolves its schema)"
+  if [ "$print_only" -eq 0 ]; then
+    docs_of docs CustomResourceDefinition | oc apply -f - ||
+      { echo "could not apply the CustomResourceDefinition; no policy was touched. Fix it and run again." >&2; exit 1; }
+  fi
+  for c in $crds; do
+    run oc wait --for=condition=Established --timeout=60s "customresourcedefinition/$c" ||
+      { echo "the CustomResourceDefinition $c is not Established after 60 s; no policy was touched. Run again." >&2; exit 1; }
+  done
 fi
-# One line per policy: generation|observedGeneration|typeChecking. The type
+# 1b. The shadows, after deleting any left by an aborted earlier run.
+run oc delete validatingadmissionpolicy $shadows --ignore-not-found ||
+  { echo "could not delete leftover shadow policies; the real policies were not touched. Run again." >&2; exit 1; }
+show "oc kustomize $overlay | <only the ValidatingAdmissionPolicy documents, each renamed <name>-typecheck> | oc apply -f -   (pass 1: shadow copies, bound by nothing)"
+if [ "$print_only" -eq 0 ]; then
+  if ! docs_of shadow ValidatingAdmissionPolicy | oc apply -f -; then
+    remove_shadows
+    echo "the API server refused a policy (above, under its <name>-typecheck shadow name: an expression that does not parse, or a literal of the wrong type). The real policies were NOT touched: nothing changed for an existing install, and nothing was bound. Fix the overlay and run again." >&2
+    exit 1
+  fi
+fi
+# One line per shadow: generation|observedGeneration|typeChecking. The type
 # check is done for the current generation when the two numbers agree and
 # typeChecking is present (an earlier generation's result does not count).
 tc_query='{.metadata.generation}{"|"}{.status.observedGeneration}{"|"}{.status.typeChecking}'
 warn_query='{range .status.typeChecking.expressionWarnings[*]}{.fieldRef}{": "}{.warning}{"\n"}{end}'
-show "oc get validatingadmissionpolicy <name> -o 'jsonpath=$tc_query'   (each policy; wait up to 60 s for observedGeneration = generation and typeChecking present)"
-show "oc get validatingadmissionpolicy <name> -o 'jsonpath=$warn_query'   (stop, binding nothing, if any policy has an expression warning)"
+show "oc get validatingadmissionpolicy <name>-typecheck -o 'jsonpath=$tc_query'   (each shadow; wait up to 60 s for observedGeneration = generation and typeChecking present; stop at the first warning)"
+show "oc get validatingadmissionpolicy <name>-typecheck -o 'jsonpath=$warn_query'   (on a warning: print it and stop, touching no real policy)"
+show "oc delete validatingadmissionpolicy$shadows --ignore-not-found   (in every case, once the check is over)"
 if [ "$print_only" -eq 0 ]; then
-  pending="$policies"
+  pending="$shadows"
   broken=""
+  last_err=""
   i=0
   while [ -n "$pending" ] && [ "$i" -lt 30 ]; do
     still=""
-    for p in $pending; do
-      line="$( (oc get validatingadmissionpolicy "$p" -o "jsonpath=$tc_query" 2>/dev/null || true) | tr -d '\r' | head -n 1)"
+    for s in $pending; do
+      line=""
+      if out="$(oc get validatingadmissionpolicy "$s" -o "jsonpath=$tc_query" 2>&1)"; then
+        line="$(printf '%s\n' "$out" | tr -d '\r' | grep '|' | head -n 1)"
+      else
+        last_err="$(printf '%s\n' "$out" | tr -d '\r' | tail -n 1)"
+      fi
       gen="${line%%|*}"
       rest="${line#*|}"
       obs="${rest%%|*}"
       tc="${rest#*|}"
       if [ -n "$gen" ] && [ "$gen" = "$obs" ] && [ -n "$tc" ] && [ "$line" != "$rest" ]; then
-        case "$tc" in *expressionWarnings*) broken="$broken $p" ;; esac
+        case "$tc" in *expressionWarnings*) broken="$broken $s" ;; esac
       else
-        still="$still $p"
+        still="$still $s"
       fi
     done
     pending="$still"
-    [ -n "$pending" ] || break
+    # A warning ends the check: the other shadows are not waited for.
+    if [ -z "$pending" ] || [ -n "$broken" ]; then
+      break
+    fi
     i=$((i + 1))
+    [ "$i" -lt 30 ] || break
     sleep 2
   done
   if [ -n "$broken" ]; then
-    for p in $broken; do
-      echo "ValidatingAdmissionPolicy $p: an expression does not compile:" >&2
-      oc get validatingadmissionpolicy "$p" -o "jsonpath=$warn_query" 2>&1 | tr -d '\r' | sed 's/^/    /' >&2
-      bound="$(oc get validatingadmissionpolicybindings -o "jsonpath={range .items[?(@.spec.policyName==\"$p\")]}{.metadata.name}{\" \"}{end}" 2>/dev/null | tr -d '\r')"
-      bound="${bound% }"
-      if [ -n "$bound" ]; then
-        echo "    It is ALREADY BOUND from an earlier install ($bound): it denies every request it matches now. Apply the previous overlay again, or delete the binding (oc delete validatingadmissionpolicybinding $bound), at once." >&2
-      fi
+    for s in $broken; do
+      echo "ValidatingAdmissionPolicy ${s%-typecheck}: an expression does not compile (type-checked as its shadow copy $s):" >&2
+      oc get validatingadmissionpolicy "$s" -o "jsonpath=$warn_query" 2>&1 | tr -d '\r' | sed 's/^/    /' >&2
     done
-    echo "Most likely a literal patched in the overlay has the wrong type for the field it is compared with (a list where a string is expected, or the reverse: pools and other lists are [\"a\", \"b\"], an identity, an image or a label key is \"...\"), or a patch replaced the wrong variable (they are addressed by index). No binding was applied and nothing else was changed. Fix the policy's variables in $overlay (docs/install.md, \"The private overlay\"), check with: oc get validatingadmissionpolicy <name> -o jsonpath='{.status.typeChecking}', and run again." >&2
+    remove_shadows
+    echo "Most likely a literal patched in the overlay has the wrong type for the field it is compared with (a list where a string is expected, or the reverse: pools and other lists are [\"a\", \"b\"], an identity, an image or a label key is \"...\"), or a patch replaced the wrong variable (they are addressed by index). The shadow copies were deleted and the real policies were NOT touched: nothing changed for an existing install, and nothing was bound. Fix the policy's variables in $overlay (docs/install.md, \"The private overlay\") and run again." >&2
     exit 1
   fi
   if [ -n "$pending" ]; then
-    echo "the API server did not type-check these policies within 60 s:$pending. No binding was applied and nothing else was changed: a policy is not bound before its type check is known (oc get validatingadmissionpolicy <name> -o yaml shows status.observedGeneration and status.typeChecking). Run again." >&2
+    remove_shadows
+    echo "the API server did not type-check these shadow policies within 60 s:$pending (oc get validatingadmissionpolicy <name> -o yaml shows status.observedGeneration and status.typeChecking)." >&2
+    [ -z "$last_err" ] || echo "    last oc get error: $last_err" >&2
+    echo "The shadow copies were deleted and the real policies were NOT touched: nothing changed for an existing install, and nothing was bound. Run again." >&2
     exit 1
   fi
-  echo "the API server type-checked the $(printf '%s\n' "$policies" | wc -l | tr -d ' ') policies without warnings"
+  remove_shadows
+  echo "the API server type-checked the $(printf '%s\n' "$policies" | wc -l | tr -d ' ') policies (as shadow copies) without warnings"
 fi
-# Pass 2: the whole overlay, policies again (unchanged), their bindings and
-# the rest. oc applies the Namespace before the objects in it, and this
-# overlay has been applied in one pass many times on the development
-# cluster. The order that matters is on uninstall (see uninstall.sh).
-run oc apply -k "$overlay" || { echo "apply failed" >&2; exit 1; }
+# Pass 2: the real policies and their bindings first, then the whole
+# rendered overlay (which applies them again, unchanged). Kustomize renders
+# the Deployments before the policies: applied in that order, a failure
+# midway would leave the controller running unfenced. oc applies the
+# Namespace before the objects in it. The order that matters on removal is
+# in uninstall.sh.
+show "oc kustomize $overlay | <only the ValidatingAdmissionPolicy and ValidatingAdmissionPolicyBinding documents> | oc apply -f -   (pass 2: the policies, then their bindings)"
+if [ "$print_only" -eq 0 ]; then
+  docs_of docs ValidatingAdmissionPolicy ValidatingAdmissionPolicyBinding | oc apply -f - ||
+    { echo "could not apply the policies and their bindings" >&2; exit 1; }
+fi
+show "oc kustomize $overlay | oc apply -f -   (pass 2: the whole overlay, rendered once above)"
+if [ "$print_only" -eq 0 ]; then
+  printf '%s\n' "$rendered" | oc apply -f - || { echo "apply failed" >&2; exit 1; }
+fi
 # The platform Prometheus (openshift-monitoring) reads the ServiceMonitors of
 # deploy/base/monitoring only in namespaces with this label. The overlay's
 # Namespace carries it too; labelling again covers a namespace that was
