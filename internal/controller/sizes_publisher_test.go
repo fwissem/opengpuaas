@@ -470,35 +470,22 @@ func TestPolicyParamsSizesWriters(t *testing.T) {
 // key.
 func TestSizesPublisherMissingParams(t *testing.T) {
 	ctx := testCtx(t)
-	ns := newNamespaceWithoutPools(t, false)
-	key := types.NamespacedName{Namespace: ns, Name: "params-" + randomSuffix(t)}
-	p := NewSizesPublisher(nil, adminClient, adminClient, key, Config{
-		Pools: testPools, ProductAttribute: testProductAttribute, CardAttribute: testCardAttribute,
-	})
-	p.reader = adminClient
-
+	f := newStartFixture(t, nil)
 	for i := range 2 {
-		err := p.publish(ctx)
-		if !errors.Is(err, errReported) || !p.paramsMissing {
-			t.Fatalf("attempt %d without the ConfigMap: err=%v missing=%v, want errReported and missing", i, err, p.paramsMissing)
+		err := f.p.publish(ctx)
+		if !errors.Is(err, errReported) || !f.p.paramsMissing {
+			t.Fatalf("attempt %d without the ConfigMap: err=%v missing=%v, want errReported and missing", i, err, f.p.paramsMissing)
 		}
 	}
-	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name},
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: f.key.Namespace, Name: f.key.Name},
 		Data: map[string]string{"pools": "kept", "sizes.gone.example.com": "1Gi"}}
 	if err := adminClient.Create(ctx, cm); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.publish(ctx); err != nil || p.paramsMissing {
-		t.Fatalf("with the ConfigMap: err=%v missing=%v", err, p.paramsMissing)
+	if err := f.p.publish(ctx); err != nil || f.p.paramsMissing {
+		t.Fatalf("with the ConfigMap: err=%v missing=%v", err, f.p.paramsMissing)
 	}
-	if err := adminClient.Get(ctx, key, cm); err != nil {
-		t.Fatal(err)
-	}
-	want := maps.Clone(publishedSizes)
-	want["pools"] = "kept"
-	if !maps.Equal(cm.Data, want) {
-		t.Errorf("data = %v, want %v", cm.Data, want)
-	}
+	requireData(t, "published", f.data(t), publishedWith(map[string]string{"pools": "kept"}))
 }
 
 // TestPolicyGPUAssignmentSizeUpdates covers rule (f) on UPDATE. The CRD

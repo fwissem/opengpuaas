@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -65,18 +66,24 @@ type startFixture struct {
 	key    types.NamespacedName
 	now    time.Time
 	driver map[string]string // pool -> driver
+	// graceAfter and graceFire are what the publisher armed for the end of
+	// the grace.
+	graceAfter time.Duration
+	graceFire  func()
 }
 
-// newStartFixture builds a publisher on a ConfigMap holding data (the sizes
-// keys of the suite's pools unless data says otherwise) and extra keys.
+// newStartFixture builds a publisher on a ConfigMap holding data; nil data
+// creates no ConfigMap. Its pool metrics are restored when the test ends.
 func newStartFixture(t *testing.T, data map[string]string) *startFixture {
 	t.Helper()
 	ctx := testCtx(t)
 	ns := newNamespaceWithoutPools(t, false)
 	f := &startFixture{key: types.NamespacedName{Namespace: ns, Name: "params-" + randomSuffix(t)}, now: time.Now(), driver: map[string]string{}}
-	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: f.key.Namespace, Name: f.key.Name}, Data: data}
-	if err := adminClient.Create(ctx, cm); err != nil {
-		t.Fatal(err)
+	if data != nil {
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: f.key.Namespace, Name: f.key.Name}, Data: data}
+		if err := adminClient.Create(ctx, cm); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, pool := range testPools {
 		var class resourcev1.DeviceClass
@@ -92,6 +99,23 @@ func newStartFixture(t *testing.T, data map[string]string) *startFixture {
 	})
 	f.p.reader = f.reader
 	f.p.now = func() time.Time { return f.now }
+	f.p.armGrace = func(d time.Duration, fn func()) func() {
+		f.graceAfter, f.graceFire = d, fn
+		return func() {}
+	}
+	// The pool metrics and published sizes are package globals: a test that
+	// hides a pool must not leave it deleted for the tests that follow.
+	t.Cleanup(func() {
+		restore := NewSizesPublisher(nil, adminClient, adminClient, types.NamespacedName{}, Config{
+			Pools: testPools, ProductAttribute: testProductAttribute, CardAttribute: testCardAttribute,
+		})
+		restore.reader = adminClient
+		ctx, cancel := context.WithTimeout(context.Background(), sizesTimeout)
+		defer cancel()
+		if err := restore.publish(ctx); err != nil {
+			t.Errorf("restore the pool metrics: %v", err)
+		}
+	})
 	return f
 }
 
@@ -203,4 +227,51 @@ func TestSizesPublisherFailedPatchRetryRemovesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireData(t, "after the retry", f.data(t), publishedSizes)
+}
+
+// A pool whose DeviceClass does not exist is evidence, not a cache gap: its
+// key goes at once, inside the grace, while a pool whose class exists but
+// shows no size yet is kept.
+func TestSizesPublisherMissingClassRemovedAtOnce(t *testing.T) {
+	const missing = "missing-class.example.com"
+	f := newStartFixture(t, publishedWith(map[string]string{sizesKey(missing): "1Gi"}))
+	f.p.pools = append(slices.Clone(testPools), missing)
+	f.hide(testPools...)
+	if err := f.p.publish(testCtx(t)); err != nil {
+		t.Fatal(err)
+	}
+	requireData(t, "missing class", f.data(t), publishedSizes)
+	if n := f.writer.n.Load(); n != 1 {
+		t.Errorf("%d patches, want one", n)
+	}
+}
+
+// The end of the grace triggers a publication, which then removes the key of
+// a pool that never showed up.
+func TestSizesPublisherGraceEndTriggersPublication(t *testing.T) {
+	poolA, poolB := testPools[0], testPools[1]
+	f := newStartFixture(t, publishedWith(nil))
+	f.hide(poolB)
+	if err := f.p.publish(testCtx(t)); err != nil {
+		t.Fatal(err)
+	}
+	if f.graceFire == nil || f.graceAfter != sizesStartupGrace {
+		t.Fatalf("grace armed = %v after %v, want a refresh after %v", f.graceFire != nil, f.graceAfter, sizesStartupGrace)
+	}
+	select {
+	case <-f.p.trigger:
+		t.Fatal("a publication was requested before the grace ended")
+	default:
+	}
+	f.graceFire()
+	select {
+	case <-f.p.trigger:
+	default:
+		t.Fatal("the end of the grace requested no publication")
+	}
+	f.now = f.now.Add(sizesStartupGrace)
+	if err := f.p.publish(testCtx(t)); err != nil {
+		t.Fatal(err)
+	}
+	requireData(t, "at the grace end", f.data(t), map[string]string{sizesKey(poolA): publishedSizes[sizesKey(poolA)]})
 }
