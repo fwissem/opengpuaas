@@ -306,6 +306,7 @@ func TestRequestMetrics(t *testing.T) {
 	me401 := httpRequestsTotal.WithLabelValues(routeMe, "401")
 	other404 := httpRequestsTotal.WithLabelValues(routeOther, "404")
 	b200, b401, b404 := counter(t, me200), counter(t, me401), counter(t, other404)
+	meSamples, otherSamples := durationSamples(t, routeMe), durationSamples(t, routeOther)
 	s.do("GET", "/api/v1/me", "alice")
 	s.do("GET", "/api/v1/me", "")
 	s.do("GET", "/random/path/1", "")
@@ -313,6 +314,24 @@ func TestRequestMetrics(t *testing.T) {
 	if counter(t, me200)-b200 != 1 || counter(t, me401)-b401 != 1 || counter(t, other404)-b404 != 2 {
 		t.Fatal("request counters did not grow as expected")
 	}
+	// The histogram observes one sample per request, by route only.
+	if got := durationSamples(t, routeMe) - meSamples; got != 2 {
+		t.Errorf("duration samples of %s grew by %d, want 2", routeMe, got)
+	}
+	if got := durationSamples(t, routeOther) - otherSamples; got != 2 {
+		t.Errorf("duration samples of %s grew by %d, want 2", routeOther, got)
+	}
+}
+
+// durationSamples is the number of observations of the duration histogram
+// for route.
+func durationSamples(t *testing.T, route string) uint64 {
+	t.Helper()
+	var m dto.Metric
+	if err := httpRequestDuration.WithLabelValues(route).(prometheus.Metric).Write(&m); err != nil {
+		t.Fatal(err)
+	}
+	return m.GetHistogram().GetSampleCount()
 }
 
 func TestProbeAndMetricsHandlers(t *testing.T) {

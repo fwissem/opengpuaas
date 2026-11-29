@@ -118,10 +118,17 @@ func registeredNames(t *testing.T) []string {
 	// collectors as well.
 	ch := make(chan *prometheus.Desc, 16)
 	httpRequestsTotal.Describe(ch)
+	httpRequestDuration.Describe(ch)
 	close(ch)
 	for d := range ch {
 		if m := descFQName.FindStringSubmatch(d.String()); m != nil {
 			names = append(names, m[1])
+			if m[1] == "portal_http_request_duration_seconds" {
+				// A histogram is queried by its series.
+				for _, suffix := range []string{"_bucket", "_sum", "_count"} {
+					names = append(names, m[1]+suffix)
+				}
+			}
 		}
 	}
 	return names
