@@ -157,7 +157,7 @@ func TestApplyPoliciesBindsOnlyTypeCheckedPolicies(t *testing.T) {
 		if tc.reason == ReasonExpressionError && (!strings.Contains(c.Message, broken) || !strings.Contains(c.Message, "spec.validations[0].expression") || !strings.Contains(c.Message, "no matching overload")) {
 			t.Errorf("%s: message %q names neither the policy nor the warning", tc.name, c.Message)
 		}
-		if tc.reason == ReasonExpressionError && (!strings.Contains(c.Message, "not applied") || strings.Contains(c.Message, "already bound")) {
+		if tc.reason == ReasonExpressionError && (!strings.Contains(c.Message, "not applied") || !strings.Contains(c.Message, "failed the API server's type check") || strings.Contains(c.Message, "already bound")) {
 			t.Errorf("%s: message %q, want that the bindings are not applied", tc.name, c.Message)
 		}
 		if tc.reason == ReasonTypeCheckPending && (!strings.Contains(c.Message, "kube-controller-manager") || !strings.Contains(c.Message, "oc get validatingadmissionpolicy "+broken+" -o yaml")) {

@@ -19,18 +19,18 @@
 # administrator (the install creates cluster-scoped objects).
 #
 # Steps:
-#   1. in two passes, after checking that oc reads as many policies and
-#      bindings in the overlay as this script does. Pass 1: the overlay's
+#   1. in two passes, after checking that the rendered text holds as many
+#      policies and bindings as this script read. Pass 1: the overlay's
 #      CustomResourceDefinition (wait until Established), then shadow copies
 #      of its ValidatingAdmissionPolicies (<name>-typecheck, labelled
 #      gaas.dra-gpu-portal.io/typecheck-shadow=true, bound by nothing) and a
 #      wait of up to 60 s for the API server's type check of each; the
 #      shadows are deleted again (also when the run is interrupted), and
-#      the script stops, with no real policy touched, when an expression does
-#      not compile (a bound policy that fails closed would deny every pod or
-#      namespace write it matches, cluster-wide) or the result does not
-#      arrive. Pass 2: the real policies and their bindings, then the whole
-#      rendered overlay; and label the namespace
+#      the script stops, with no real policy touched, when an expression
+#      fails the API server's type check (a bound policy that fails closed
+#      would deny every pod or namespace write it matches, cluster-wide) or
+#      the result does not arrive. Pass 2: the real policies and their
+#      bindings, then the whole rendered overlay; and label the namespace
 #      openshift.io/cluster-monitoring=true so that the platform Prometheus
 #      scrapes the controller and the portal (idempotent)
 #   2. bind the given administrators to the ClusterRole gaas-admin with
@@ -236,30 +236,24 @@ for ref in $refs; do
     *) echo "a ValidatingAdmissionPolicyBinding of the overlay binds $ref, which is not among the ValidatingAdmissionPolicies type-checked here; nothing was changed. Check the overlay." >&2; exit 1 ;;
   esac
 done
-# oc reads the streams too, so that no document the awk program missed (or
-# misread) slips through: oc must see as many policies and bindings in the
-# rendered overlay as the awk program found, and only <name>-typecheck
-# policies, as many, in the shadow stream.
-show "oc kustomize $overlay | oc apply --dry-run=client -o name -f -   (count the policies and bindings)"
-show "<the shadow stream> | oc apply --dry-run=client -o name -f -   (only <name>-typecheck policies, as many as the overlay's policies)"
-if [ "$print_only" -eq 0 ]; then
-  count() { printf '%s\n' "$1" | tr -d '\r' | grep -c -E "$2"; }
-  all_objs="$(printf '%s\n' "$rendered" | oc apply --dry-run=client -o name -f -)" ||
-    { echo "oc cannot read the rendered overlay (above); nothing was changed." >&2; exit 1; }
-  shadow_objs="$(printf '%s\n' "$shadow_stream" | oc apply --dry-run=client -o name -f -)" ||
-    { echo "oc cannot read the shadow copies (above); nothing was changed." >&2; exit 1; }
-  vap_re='^validatingadmissionpolicy\.admissionregistration\.k8s\.io/'
-  vapb_re='^validatingadmissionpolicybinding\.admissionregistration\.k8s\.io/'
-  n_policies="$(count "$policies" .)"
-  n_refs="$(count "$refs" .)"
-  n_vap="$(count "$all_objs" "$vap_re")"
-  n_vapb="$(count "$all_objs" "$vapb_re")"
-  n_shadow_lines="$(count "$shadow_objs" .)"
-  n_shadow="$(count "$shadow_objs" "$vap_re.*-typecheck\$")"
-  if [ "$n_vap" != "$n_policies" ] || [ "$n_vapb" != "$n_refs" ] || [ "$n_shadow" != "$n_policies" ] || [ "$n_shadow_lines" != "$n_shadow" ]; then
-    echo "the overlay was not read consistently: oc sees $n_vap policies and $n_vapb bindings, this script read $n_policies policies and $n_refs bindings, and the shadow stream holds $n_shadow_lines objects of which $n_shadow are <name>-typecheck policies. Nothing was changed. Write the overlay's policies and bindings in block style, as in deploy/base." >&2
-    exit 1
-  fi
+# A second, independent count, without the cluster (a client dry-run would
+# need discovery of every kind in the stream): the rendered text must hold as
+# many documents whose top-level kind is ValidatingAdmissionPolicy, and
+# ValidatingAdmissionPolicyBinding, as the awk program read, and the shadow
+# stream as many <name>-typecheck documents. A kind the awk program does not
+# recognise (quoted, for one) shows up as a mismatch and stops the install.
+show "oc kustomize $overlay | grep -c -E '^kind: *ValidatingAdmissionPolicy\$'  (and ...Binding; quoted kinds counted too)   (must equal the policies and bindings read; the shadow stream as many <name>-typecheck documents)"
+count() { printf '%s\n' "$1" | tr -d '\r' | grep -c -E "$2"; }
+q="[\"']?"
+n_policies="$(count "$policies" .)"
+n_refs="$(count "$refs" .)"
+n_vap="$(count "$rendered" "^kind: *${q}ValidatingAdmissionPolicy${q}\$")"
+n_vapb="$(count "$rendered" "^kind: *${q}ValidatingAdmissionPolicyBinding${q}\$")"
+n_shadow_docs="$(count "$shadow_stream" "^kind: *${q}ValidatingAdmissionPolicy${q}\$")"
+n_shadow="$(count "$shadow_stream" '^  name: .*-typecheck$')"
+if [ "$n_vap" != "$n_policies" ] || [ "$n_vapb" != "$n_refs" ] || [ "$n_shadow" != "$n_policies" ] || [ "$n_shadow_docs" != "$n_policies" ]; then
+  echo "the overlay was not read consistently: the rendered text holds $n_vap policies and $n_vapb bindings, this script read $n_policies policies and $n_refs bindings, and the shadow stream holds $n_shadow_docs policies of which $n_shadow are named <name>-typecheck. Nothing was changed. Write the overlay's policies and bindings in block style with plain kind values, as in deploy/base." >&2
+  exit 1
 fi
 # The partial state an abort after the CRD apply leaves.
 after_crd="The CustomResourceDefinition was applied (on an upgrade its new version is live now); no policy or binding was touched."
@@ -346,7 +340,7 @@ if [ "$print_only" -eq 0 ]; then
   done
   if [ -n "$broken" ]; then
     for s in $broken; do
-      echo "ValidatingAdmissionPolicy ${s%-typecheck}: an expression does not compile (type-checked as its shadow copy $s):" >&2
+      echo "ValidatingAdmissionPolicy ${s%-typecheck}: an expression failed the API server's type check (as its shadow copy $s):" >&2
       oc get validatingadmissionpolicy "$s" -o "jsonpath=$warn_query" 2>&1 | tr -d '\r' | sed 's/^/    /' >&2
     done
     remove_shadows

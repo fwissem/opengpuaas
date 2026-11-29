@@ -151,7 +151,7 @@ func splitPolicies(objs []*unstructured.Unstructured) (policies, bindings []*uns
 // applyPolicies applies the policies of the part, waits for the API
 // server's type check of each, and applies the bindings only when every
 // expression type-checks: a policy with failurePolicy Fail whose expression
-// does not compile denies everything it matches (every pod write in the
+// fails the API server's type check denies everything it matches (every pod write in the
 // cluster for several of them) once it is bound. ok is false when nothing
 // after the policies may be applied; the caller then returns res.
 func (r *Reconciler) applyPolicies(ctx context.Context, cr *v1alpha1.DRAGPUPortal, objs []*unstructured.Unstructured) (ok bool, res ctrl.Result, err error) {
@@ -195,8 +195,8 @@ func (r *Reconciler) applyPolicies(ctx context.Context, cr *v1alpha1.DRAGPUPorta
 				"its expressions are embedded in this operator version, so roll the operator back (the settings in the spec cannot fix it). Nothing after the policies is applied",
 				w.Policy, w.FieldRef, w.Warning, len(warnings))
 		} else {
-			msg = fmt.Sprintf("%s does not compile (%d expression warnings in all); the policy bindings, the roles and everything after them are not applied, since a bound policy that fails closed would deny every request it matches. "+
-				"Check with: oc get validatingadmissionpolicy %s -o jsonpath='{.status.typeChecking}'", w, len(warnings), w.Policy)
+			msg = fmt.Sprintf("the policy %s failed the API server's type check at %s: %s (%d expression warnings in all); the policy bindings, the roles and everything after them are not applied, since a bound policy that fails closed would deny every request it matches. "+
+				"Check with: oc get validatingadmissionpolicy %s -o jsonpath='{.status.typeChecking}'. Most likely a literal of the wrong type for the field it is compared with", w.Policy, w.FieldRef, w.Warning, len(warnings), w.Policy)
 		}
 		setCondition(cr, ConditionPoliciesTypeChecked, false, ReasonExpressionError, msg)
 		setCondition(cr, ConditionFor(PartPolicies), false, ReasonExpressionError, msg)
