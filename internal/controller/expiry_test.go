@@ -565,15 +565,16 @@ func TestExpiryDeletion(t *testing.T) {
 	// Lowering the flag moves nothing earlier: nothing is deleted.
 	testReconciler.setExpiryGrace(0)
 	poke(t, ga)
-	time.Sleep(2 * time.Second)
-	cur, err := getAssignment(ctx, ga)
-	if err != nil || !cur.DeletionTimestamp.IsZero() {
-		t.Fatalf("assignment after the grace was lowered: %v, deletion %v", err, cur.DeletionTimestamp)
-	}
-	if !cur.Status.DeleteAfter.Time.Equal(first) {
-		t.Errorf("lowering the grace moved the date from %s to %s", first, cur.Status.DeleteAfter)
-	}
-	assertUntouched(t, "before the deletion date", user, recreated, listedOnly)
+	consistently(t, 2*time.Second, "after the grace was lowered", func(ctx context.Context) string {
+		cur, err := getAssignment(ctx, ga)
+		if err != nil || !cur.DeletionTimestamp.IsZero() {
+			return fmt.Sprintf("assignment: %v, deletion %v", err, cur.DeletionTimestamp)
+		}
+		if cur.Status.DeleteAfter == nil || !cur.Status.DeleteAfter.Time.Equal(first) {
+			return fmt.Sprintf("lowering the grace moved the date from %s to %v", first, cur.Status.DeleteAfter)
+		}
+		return podsUntouched(ctx, user, recreated, listedOnly)
+	})
 
 	// Raising it moves the date later.
 	testReconciler.setExpiryGrace(48 * time.Hour)
@@ -625,8 +626,9 @@ func TestExpiryDeletion(t *testing.T) {
 	// The stale entry and the pod that does not reference the claim still
 	// hold it; neither the pod that took the stale entry's name nor the
 	// listed pod is stopped.
-	time.Sleep(time.Second)
-	assertUntouched(t, "a pod recreated under a consumer's name, or listed without referencing the claim", recreated, listedOnly)
+	consistently(t, time.Second, "a pod recreated under a consumer's name, or listed without referencing the claim", func(ctx context.Context) string {
+		return podsUntouched(ctx, recreated, listedOnly)
+	})
 	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
 		c.Status.ReservedFor = slices.DeleteFunc(c.Status.ReservedFor, func(r resourcev1.ResourceClaimConsumerReference) bool {
 			return r.Name == recreated.Name || r.Name == listedOnly.Name
@@ -726,11 +728,12 @@ func TestExpiryLimitLoweredGivesNotice(t *testing.T) {
 	if min := published.Add(MinNotice(time.Hour)).Add(-time.Second); expired.Status.DeleteAfter.Before(&metav1.Time{Time: min}) {
 		t.Errorf("deleteAfter = %s, want at least %s (the minimum notice)", expired.Status.DeleteAfter, min)
 	}
-	time.Sleep(2 * time.Second)
-	if g, err := getAssignment(ctx, ga); err != nil || !g.DeletionTimestamp.IsZero() || !g.Status.DeleteAfter.Equal(expired.Status.DeleteAfter) {
-		t.Errorf("assignment after the limit was lowered: %v, deletion %v, deleteAfter %v", err, g.DeletionTimestamp, g.Status.DeleteAfter)
-	}
-	assertUntouched(t, "after the limit was lowered", user)
+	consistently(t, 2*time.Second, "after the limit was lowered", func(ctx context.Context) string {
+		if g, err := getAssignment(ctx, ga); err != nil || !g.DeletionTimestamp.IsZero() || !g.Status.DeleteAfter.Equal(expired.Status.DeleteAfter) {
+			return fmt.Sprintf("assignment: %v, deletion %v, deleteAfter %v", err, g.DeletionTimestamp, g.Status.DeleteAfter)
+		}
+		return podsUntouched(ctx, user)
+	})
 }
 
 // TestDeleteExpiredLosesToRenewal (L3): the controller's delete carries the
@@ -796,13 +799,15 @@ func TestReleaseBeforeExpiryStopsPods(t *testing.T) {
 	if err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUAssignment) { g.Spec.Duration = metav1.Duration{Duration: time.Second} }); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(time.Second)
-	if g, err := getAssignment(ctx, ga); err != nil || !g.Status.DeleteAfter.Time.Equal(date) {
-		t.Errorf("after a spec change: %v, deleteAfter %v, want %s", err, g.Status.DeleteAfter, date)
-	}
-	if time.Now().Before(date) {
-		assertUntouched(t, "before the stop date", user)
-	}
+	consistently(t, time.Second, "after a spec change", func(ctx context.Context) string {
+		if g, err := getAssignment(ctx, ga); err != nil || g.Status.DeleteAfter == nil || !g.Status.DeleteAfter.Time.Equal(date) {
+			return fmt.Sprintf("%v, deleteAfter %v, want %s", err, g.Status.DeleteAfter, date)
+		}
+		if time.Now().Before(date) {
+			return podsUntouched(ctx, user)
+		}
+		return ""
+	})
 
 	// At the date: stopped, requeued at the date rather than at the next
 	// ClaimInUse poll (inUseRequeue).
