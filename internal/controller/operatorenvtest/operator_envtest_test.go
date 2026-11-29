@@ -141,8 +141,12 @@ func setup(cfg *rest.Config) error {
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: operator.OperatorClusterRoleName},
 			Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: operatorUser}},
 		},
-		&resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: poolA}},
-		&resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: poolB}},
+		// Each pool class selects its own driver, as the simulated driver's
+		// do: a class without a selector selects every device, and the
+		// operator refuses one that is not a pool (testPoolChange drops
+		// poolB from the pools).
+		poolClass(poolA),
+		poolClass(poolB),
 		// What OLM generates for an owned CRD and aggregates into the
 		// cluster's admin role, bound cluster-wide.
 		&rbacv1.ClusterRole{
@@ -232,6 +236,16 @@ func setup(cfg *rest.Config) error {
 	// to the second, is after the settle margin: wait past it.
 	time.Sleep(time.Second + 100*time.Millisecond)
 	return nil
+}
+
+// poolClass is the DeviceClass of a pool whose driver has the pool's name.
+func poolClass(name string) *resourcev1.DeviceClass {
+	return &resourcev1.DeviceClass{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: resourcev1.DeviceClassSpec{Selectors: []resourcev1.DeviceSelector{{
+			CEL: &resourcev1.CELDeviceSelector{Expression: fmt.Sprintf("device.driver == %q", name)},
+		}}},
+	}
 }
 
 // failingKube fails the apply of every application policy, as a
