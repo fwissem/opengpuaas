@@ -379,7 +379,7 @@ func TestAPIRefusalsStayPlain(t *testing.T) {
 		{"identity refused", s.do(http.MethodGet, "/api/v1/me", "", auth.DefaultTokenHeader, "sha256~unknown-0123456789"), 401, "unauthorized\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+			// serial: rows read prebuilt recorders; checks follow the loop
 			if tt.rec.Code != tt.code || tt.rec.Body.String() != tt.body || !strings.HasPrefix(tt.rec.Header().Get("Content-Type"), "text/plain") {
 				t.Fatalf("code %d type %q body %q, want %d %q", tt.rec.Code, tt.rec.Header().Get("Content-Type"), tt.rec.Body.String(), tt.code, tt.body)
 			}

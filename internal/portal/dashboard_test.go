@@ -134,7 +134,7 @@ func registeredNames(t *testing.T) []string {
 // queries included, selects only metrics the code registers, or up of the
 // project's two scrape jobs.
 func TestDashboardUsesOnlyProjectMetrics(t *testing.T) {
-	t.Parallel()
+	// serial: gathers the package counters
 	data, err := os.ReadFile(dashboardFile)
 	if err != nil {
 		t.Fatal(err)

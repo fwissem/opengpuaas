@@ -135,7 +135,7 @@ func TestMutatingRouteRefusals(t *testing.T) {
 		"no identity":               {postWrite(s, "", cookie, tok, ""), http.StatusUnauthorized},
 	} {
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+			// serial: rows read prebuilt recorders; checks follow the loop
 			if tt.rec.Code != tt.code {
 				t.Fatalf("code = %d, want %d", tt.rec.Code, tt.code)
 			}
