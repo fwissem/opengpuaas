@@ -28,7 +28,7 @@ Milestone 2 (see [CHANGELOG.md](CHANGELOG.md)). It runs on OpenShift only. It is
 - the selector forms with a real scheduler (presence guards, per-type exclusion lists, the three-alternative shape);
 - how the driver behaves when a reservation is released and the claim is made again under the same name (moving unused reservations).
 
-Built: the controller, the portal with the Admin view, deletion after expiry, enabling namespaces and setting their duration limit from the portal, the metrics and their secure scraping, the preflight image pull check, and the OLM operator, bundle and catalog. The operator is tested but has not yet been installed through OLM on a cluster ([olm-packaging.md](docs/olm-packaging.md)); the Kustomize install is the verified path.
+Built: the controller, the portal with the Admin view, deletion after expiry, enabling namespaces and setting their duration limit from the portal, the metrics and their secure scraping, the preflight image pull check, and the OLM operator, bundle and catalog. **The OLM packaging is experimental**: the operator is tested with unit tests, envtest and dry runs, but it has never been installed through OLM on a cluster, and no bundle or catalog image has been built or pushed (the operator binary is part of the application image; [olm-packaging.md](docs/olm-packaging.md)). The Kustomize install is the verified path.
 
 Not built: "Reclaim now" and the list of disabled namespaces that still hold GPUs, the notebook example, a move-candidate hint on the fragmentation page, creating a DeviceClass from the portal (the page hands you the manifest instead), and support for OKD and plain Kubernetes (planned in [architecture.md](docs/architecture.md), section 12).
 
@@ -49,10 +49,11 @@ The full steps are in [docs/install.md](docs/install.md).
 | [docs/install.md](docs/install.md) | Cluster administrators: prerequisites, install, upgrade, uninstall |
 | [docs/user-guide.md](docs/user-guide.md) | Namespace users: requesting, using, renewing and releasing a GPU slice |
 | [docs/admin-guide.md](docs/admin-guide.md) | Administrators: pools, sizes, quotas, the Admin view, packing, metrics, flags, security |
-| [docs/olm-packaging.md](docs/olm-packaging.md) | Delivery through OLM: the operator, its rights, the bundle and catalog (implemented, not yet installed through OLM on a cluster) |
+| [docs/olm-packaging.md](docs/olm-packaging.md) | Delivery through OLM: the operator, its rights, the bundle and catalog (experimental: never installed through OLM on a cluster) |
 | [docs/architecture.md](docs/architecture.md) | Design source of truth and decisions log |
 | [deploy/monitoring/grafana/README.md](deploy/monitoring/grafana/README.md) | The example Grafana dashboard and how to import it |
 | [CHANGELOG.md](CHANGELOG.md) | What each release changed |
+| [docs/follow-ups.md](docs/follow-ups.md) | Known gaps recorded for after 0.1.0, and the decisions still open |
 | `hack/sim-driver/README.md` | The simulated driver for clusters without GPUs |
 
 ## Development

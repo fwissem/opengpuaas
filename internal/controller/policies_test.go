@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/retry"
@@ -599,20 +600,28 @@ func TestPolicyUserCannotTouchAllocationPod(t *testing.T) {
 func TestPolicyParamsProtection(t *testing.T) {
 	ctx := testCtx(t)
 	key := client.ObjectKey{Namespace: "dra-gpu-portal", Name: policyParamsName}
-	var cm corev1.ConfigMap
-	if err := adminClient.Get(ctx, key, &cm); err != nil {
-		t.Fatal(err)
+	// update: dry-run update of the parameter ConfigMap as c, retried on a conflict.
+	update := func(ctx context.Context, c client.Client) error {
+		return retry.RetryOnConflict(conflictBackoff, func() error {
+			var cm corev1.ConfigMap
+			if err := adminClient.Get(ctx, key, &cm); err != nil {
+				return err
+			}
+			cm.Data["maxDuration"] = "8760h"
+			return c.Update(ctx, &cm, client.DryRunAll)
+		})
 	}
-	cm.Data["maxDuration"] = "8760h"
 	editor := clientAs(t, paramsEditorIdentity)
-	wantDenied(t, "update by a ConfigMap editor", editor.Update(ctx, cm.DeepCopy(), client.DryRunAll), paramsDenial)
-	wantDenied(t, "delete by a ConfigMap editor", editor.Delete(ctx, cm.DeepCopy(), client.DryRunAll), paramsDenial)
+	wantDenied(t, "update by a ConfigMap editor", update(ctx, editor), paramsDenial)
+	wantDenied(t, "delete by a ConfigMap editor", editor.Delete(ctx, &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name},
+	}, client.DryRunAll), paramsDenial)
 	policyAdmin := clientAs(t, policyAdminIdentity)
 	eventually(t, waitTimeout, "update by a policy administrator", func(ctx context.Context) (bool, string) {
-		err := policyAdmin.Update(ctx, cm.DeepCopy(), client.DryRunAll)
+		err := update(ctx, policyAdmin)
 		return err == nil, fmt.Sprint(err)
 	})
-	wantAllowed(t, "update by a cluster admin", adminClient.Update(ctx, cm.DeepCopy(), client.DryRunAll))
+	wantAllowed(t, "update by a cluster admin", update(ctx, adminClient))
 }
 
 // conformingPod is an allocation pod as the controller builds it.
@@ -1011,15 +1020,9 @@ func TestPolicyControllerAssignmentUpdate(t *testing.T) {
 	ga := plainAssignment(ns, "owned", time.Hour)
 	createWithFinalizer(t, alice, ga)
 
-	// update applies mutate to the latest version and sends it as c, as a dry run.
+	// dry-run updateAs of ga
 	update := func(c client.Client, mutate func(*v1alpha1.GPUAssignment)) error {
-		ctx := testCtx(t)
-		cur, err := getAssignment(ctx, ga)
-		if err != nil {
-			t.Fatal(err)
-		}
-		mutate(cur)
-		return c.Update(ctx, cur, client.DryRunAll)
+		return updateAs(testCtx(t), c, ga, mutate, client.DryRunAll)
 	}
 	owner := fakeAssignment(t, ns)
 	addOwner := func(g *v1alpha1.GPUAssignment) {
@@ -1763,15 +1766,28 @@ func TestPolicyGPUAssignmentDurationShape(t *testing.T) {
 	}
 }
 
-// updateAs applies mutate to the latest version of ga and updates it as c.
-func updateAs(ctx context.Context, c client.Client, ga *v1alpha1.GPUAssignment, mutate func(*v1alpha1.GPUAssignment)) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+// conflictBackoff is how long a test keeps retrying a 409 conflict: 12 attempts
+// over about 3.4 s in all (retry.DefaultBackoff gives up after about 310 ms).
+// Right after createWithFinalizer the controller still writes the object in
+// quick succession, and a dry-run update must get past the resourceVersion
+// check to reach the policy.
+var conflictBackoff = wait.Backoff{Duration: 20 * time.Millisecond, Factor: 1.5, Jitter: 0.1, Steps: 12}
+
+// updateAs applies mutate to the latest version of ga and updates it as c,
+// with opts (for example client.DryRunAll). On a conflict it reads the object
+// again and retries, because the controller updates it concurrently (its
+// finalizer, its status). The resourceVersion check happens before validating
+// admission, so a conflicting dry-run update never reaches the
+// ValidatingAdmissionPolicy: a test that wants the policy's verdict must get
+// the request past that check.
+func updateAs(ctx context.Context, c client.Client, ga *v1alpha1.GPUAssignment, mutate func(*v1alpha1.GPUAssignment), opts ...client.UpdateOption) error {
+	return retry.RetryOnConflict(conflictBackoff, func() error {
 		cur := &v1alpha1.GPUAssignment{}
 		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), cur); err != nil {
 			return err
 		}
 		mutate(cur)
-		return c.Update(ctx, cur)
+		return c.Update(ctx, cur, opts...)
 	})
 }
 
@@ -1834,15 +1850,9 @@ func TestPolicyReleaseFinalizer(t *testing.T) {
 	ga := plainAssignment(ns, "held", time.Hour)
 	createWithFinalizer(t, alice, ga)
 
-	// update applies mutate to the latest version and sends it as c, as a dry run.
+	// dry-run updateAs of ga
 	update := func(c client.Client, mutate func(*v1alpha1.GPUAssignment)) error {
-		ctx := testCtx(t)
-		cur, err := getAssignment(ctx, ga)
-		if err != nil {
-			t.Fatal(err)
-		}
-		mutate(cur)
-		return c.Update(ctx, cur, client.DryRunAll)
+		return updateAs(testCtx(t), c, ga, mutate, client.DryRunAll)
 	}
 	const denial = "the finalizer gaas.dra-gpu-portal.io/release is managed by the GPU portal controller and cannot be removed"
 	wantDenied(t, "user removes the release finalizer", update(alice, func(g *v1alpha1.GPUAssignment) {

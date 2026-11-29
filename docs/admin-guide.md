@@ -53,6 +53,8 @@ A marked card offers only its full-card size. It is excluded from the inventory'
 
 ## Packing and position preference
 
+The position preference is **experimental**: off in the base, and its effect on placement cannot be observed on the simulated driver (only the ordering and the fallback are; see the caveat below). Packing itself is on by default and verified end to end.
+
 Settings (controller arguments; defaults in the flag table):
 
 | Setting | Default | Effect |
@@ -71,7 +73,7 @@ Caveat for real GPUs: the position rule is proven on a synthetic overlapping mod
 
 ## Moving unused reservations
 
-Off by default. When on, the controller may re-point a reservation that no pod uses to a fuller card, so that a whole card becomes free for large requests.
+**Experimental.** Off by default, and verified on the simulated driver only: how the NVIDIA driver behaves when a reservation is released and the claim is made again under the same name is not known yet (README, "Status"). Keep it off on real GPUs until that is verified. When on, the controller may re-point a reservation that no pod uses to a fuller card, so that a whole card becomes free for large requests.
 
 Configuration, in the controller arguments `--move-unused-reservations` and `--move-interval` (default 5m), overridden without a rollout by two keys of the policy parameter ConfigMap, which the controller reads and never writes:
 
