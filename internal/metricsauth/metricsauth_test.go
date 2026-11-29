@@ -112,6 +112,7 @@ func do(h http.Handler, method, path string, auth ...string) *httptest.ResponseR
 }
 
 func TestGuard(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		method string
@@ -134,6 +135,7 @@ func TestGuard(t *testing.T) {
 		{"no token, POST", http.MethodPost, nil, http.StatusUnauthorized},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			w := do(newGuard(newFake(), &clock{time.Unix(0, 0)}), tc.method, metricsPath, tc.auth...)
 			if w.Code != tc.want {
 				t.Fatalf("status %d, want %d", w.Code, tc.want)
@@ -155,6 +157,7 @@ func TestGuard(t *testing.T) {
 // TestGuardAsksForNonResourceGet checks the review: verb get on the
 // request's path, the reviewed user, groups and extra (scopes included).
 func TestGuardAsksForNonResourceGet(t *testing.T) {
+	t.Parallel()
 	f := newFake()
 	h := newGuard(f, &clock{time.Unix(0, 0)})
 	do(h, http.MethodGet, metricsPath, "Bearer "+readerToken)
@@ -175,6 +178,7 @@ func TestGuardAsksForNonResourceGet(t *testing.T) {
 }
 
 func TestGuardCaches(t *testing.T) {
+	t.Parallel()
 	f := newFake()
 	c := &clock{time.Unix(0, 0)}
 	h := newGuard(f, c)
@@ -198,6 +202,7 @@ func TestGuardCaches(t *testing.T) {
 }
 
 func TestGuardUnavailable(t *testing.T) {
+	t.Parallel()
 	f := newFake()
 	f.err = errors.New("API server down")
 	h := newGuard(f, &clock{time.Unix(0, 0)})
@@ -216,6 +221,7 @@ func TestGuardUnavailable(t *testing.T) {
 }
 
 func TestCacheTTLCapped(t *testing.T) {
+	t.Parallel()
 	f := newFake()
 	c := &clock{time.Unix(0, 0)}
 	g := New(tokenReviews{f}, accessReviews{f}, Options{CacheTTL: time.Hour, Now: c.now, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
