@@ -72,6 +72,7 @@ func tokenRequest(headers ...string) *http.Request {
 }
 
 func TestAuthenticate(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		bearer   bool
@@ -98,6 +99,7 @@ func TestAuthenticate(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			a := NewAuthenticator(newReviewer(), AuthenticatorOptions{UserHeader: DefaultUserHeader, AcceptBearer: tt.bearer, CacheTTL: time.Minute, Now: newFakeClock().Now})
 			id, err := a.Authenticate(tokenRequest(tt.headers...))
 			if tt.wantUser == "" {
@@ -120,6 +122,7 @@ func TestAuthenticate(t *testing.T) {
 }
 
 func TestAuthenticateTakesTheReview(t *testing.T) {
+	t.Parallel()
 	a := NewAuthenticator(newReviewer(), AuthenticatorOptions{CacheTTL: time.Minute})
 	id, err := a.Authenticate(tokenRequest(DefaultTokenHeader, aliceToken, "X-Forwarded-Groups", "admins"))
 	if err != nil {
@@ -132,6 +135,7 @@ func TestAuthenticateTakesTheReview(t *testing.T) {
 }
 
 func TestAuthenticateReviewFailures(t *testing.T) {
+	t.Parallel()
 	r := newReviewer()
 	r.err = errors.New("api down")
 	a := NewAuthenticator(r, AuthenticatorOptions{CacheTTL: time.Minute})
@@ -156,6 +160,7 @@ func TestAuthenticateReviewFailures(t *testing.T) {
 }
 
 func TestAuthenticateCache(t *testing.T) {
+	t.Parallel()
 	clk := newFakeClock()
 	r := newReviewer()
 	a := NewAuthenticator(r, AuthenticatorOptions{UserHeader: DefaultUserHeader, CacheTTL: time.Minute, Now: clk.Now})
@@ -209,6 +214,7 @@ func TestAuthenticateCache(t *testing.T) {
 }
 
 func TestIdentityCacheTTLCapped(t *testing.T) {
+	t.Parallel()
 	a := NewAuthenticator(newReviewer(), AuthenticatorOptions{CacheTTL: time.Hour})
 	if a.opts.CacheTTL != MaxIdentityCacheTTL {
 		t.Fatalf("TTL = %s, want the cap", a.opts.CacheTTL)
@@ -216,6 +222,7 @@ func TestIdentityCacheTTLCapped(t *testing.T) {
 }
 
 func TestAuthenticateCancelledContext(t *testing.T) {
+	t.Parallel()
 	// An already cancelled request sends no review.
 	r := newReviewer()
 	a := NewAuthenticator(r, AuthenticatorOptions{CacheTTL: time.Minute})
@@ -244,6 +251,7 @@ func (g gatedReviewer) Create(ctx context.Context, tr *authenticationv1.TokenRev
 }
 
 func TestSharedReviewSurvivesCancelledWaiter(t *testing.T) {
+	t.Parallel()
 	inner := newReviewer()
 	g := gatedReviewer{inner: inner, started: make(chan context.Context, 1), release: make(chan struct{})}
 	a := NewAuthenticator(g, AuthenticatorOptions{CacheTTL: time.Minute, Timeout: time.Minute})
@@ -281,6 +289,7 @@ func TestSharedReviewSurvivesCancelledWaiter(t *testing.T) {
 // A caller that missed the cache while another review was finishing must
 // not review again once that review has stored its result.
 func TestLateWaiterDoesNotReviewAgain(t *testing.T) {
+	t.Parallel()
 	inner := newReviewer()
 	a := NewAuthenticator(inner, AuthenticatorOptions{CacheTTL: time.Minute})
 	var once sync.Once
@@ -295,6 +304,7 @@ func TestLateWaiterDoesNotReviewAgain(t *testing.T) {
 }
 
 func TestLateWaiterHonoursRefusalAndRevocation(t *testing.T) {
+	t.Parallel()
 	inner := newReviewer()
 	a := NewAuthenticator(inner, AuthenticatorOptions{CacheTTL: time.Minute})
 	var onceA sync.Once
@@ -319,6 +329,7 @@ func TestLateWaiterHonoursRefusalAndRevocation(t *testing.T) {
 }
 
 func TestRequiredScopes(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		scopes []string // nil: no scopes extra (unscoped token)
@@ -334,6 +345,7 @@ func TestRequiredScopes(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			u := authenticationv1.UserInfo{Username: "alice", Groups: []string{"system:authenticated"}}
 			if tt.scopes != nil {
 				u.Extra = map[string]authenticationv1.ExtraValue{scopesExtraKey: tt.scopes}
@@ -353,6 +365,7 @@ func TestRequiredScopes(t *testing.T) {
 }
 
 func TestRefusedTokenCache(t *testing.T) {
+	t.Parallel()
 	clk := newFakeClock()
 	r := newReviewer()
 	a := NewAuthenticator(r, AuthenticatorOptions{CacheTTL: time.Minute, Now: clk.Now})
@@ -392,6 +405,7 @@ func TestRefusedTokenCache(t *testing.T) {
 }
 
 func TestAuthenticateFresh(t *testing.T) {
+	t.Parallel()
 	r := newReviewer()
 	a := NewAuthenticator(r, AuthenticatorOptions{CacheTTL: time.Minute})
 	if _, err := a.Authenticate(tokenRequest(DefaultTokenHeader, aliceToken)); err != nil {
@@ -416,6 +430,7 @@ func TestAuthenticateFresh(t *testing.T) {
 }
 
 func TestIdentityKey(t *testing.T) {
+	t.Parallel()
 	a := Identity{User: "alice", Groups: []string{"system:authenticated"}}
 	b := Identity{User: "alice", Groups: []string{"admins", "system:authenticated"}}
 	c := Identity{User: "alice", Groups: []string{"system:authenticated"}, Extra: map[string][]string{"k": {"v"}}}
@@ -431,6 +446,7 @@ func TestIdentityKey(t *testing.T) {
 }
 
 func TestMiddleware(t *testing.T) {
+	t.Parallel()
 	var logs bytes.Buffer
 	log := slog.New(slog.NewJSONHandler(&logs, nil))
 	var got Identity
@@ -451,6 +467,7 @@ func TestMiddleware(t *testing.T) {
 		"duplicate": {DefaultTokenHeader, aliceToken, DefaultTokenHeader, bobToken},
 	} {
 		t.Run(name, func(t *testing.T) {
+			// serial: one handler and one captured identity shared by the rows
 			got = Identity{}
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, tokenRequest(headers...))
@@ -470,6 +487,7 @@ func TestMiddleware(t *testing.T) {
 }
 
 func TestSARExtraDropsScopes(t *testing.T) {
+	t.Parallel()
 	id := Identity{Extra: map[string][]string{scopesExtraKey: {"user:info"}, "other": {"v"}}}
 	extra := id.sarExtra()
 	if _, ok := extra[scopesExtraKey]; ok || len(extra["other"]) != 1 {
@@ -481,6 +499,7 @@ func TestSARExtraDropsScopes(t *testing.T) {
 }
 
 func TestMiddlewareUnavailable(t *testing.T) {
+	t.Parallel()
 	r := newReviewer()
 	r.err = errors.New("timeout")
 	a := NewAuthenticator(r, AuthenticatorOptions{CacheTTL: time.Minute})

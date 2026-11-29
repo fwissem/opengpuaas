@@ -75,6 +75,7 @@ func larger(t *testing.T, c *Card, name string) string {
 // the full device is blocked in every case. On an empty card each small
 // device blocks the medium it overlaps and the full device.
 func TestLargerAfter(t *testing.T) {
+	t.Parallel()
 	positioned := Options{ProductAttribute: "model", CardAttribute: "uuid", PositionAttribute: "partition"}
 	for _, tt := range []struct {
 		name  string
@@ -90,6 +91,7 @@ func TestLargerAfter(t *testing.T) {
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			p, err := Build(context.Background(), simClass(), driver, overlapping(), allocated(tt.taken...), positioned)
 			if err != nil {
 				t.Fatal(err)
@@ -111,6 +113,7 @@ func TestLargerAfter(t *testing.T) {
 // or string, and whether it is free; a device without the attribute has
 // none, and without the setting no device has one.
 func TestDevicePositions(t *testing.T) {
+	t.Parallel()
 	slices := overlapping()
 	devs := slices[1].Spec.Devices
 	devs[1].Attributes["partition"] = resourcev1.DeviceAttribute{StringValue: ptr.To("b")}

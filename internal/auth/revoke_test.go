@@ -8,6 +8,7 @@ import (
 )
 
 func TestRevoke(t *testing.T) {
+	t.Parallel()
 	clk := newFakeClock()
 	created := clk.Now().Add(-time.Hour)
 	objs := &fakeTokenObjects{objects: map[string]map[string]any{
@@ -80,6 +81,7 @@ func TestRevoke(t *testing.T) {
 }
 
 func TestRevokedSetEviction(t *testing.T) {
+	t.Parallel()
 	clk := newFakeClock()
 	s := newRevokedSet(3, 16, clk.Now)
 	until := clk.Now().Add(time.Hour)
@@ -103,6 +105,7 @@ func TestRevokedSetEviction(t *testing.T) {
 }
 
 func TestRevokedSetFullDropsExpiredFirst(t *testing.T) {
+	t.Parallel()
 	clk := newFakeClock()
 	s := newRevokedSet(3, 16, clk.Now)
 	s.add("old-live", "a", clk.Now().Add(time.Hour))
@@ -118,6 +121,7 @@ func TestRevokedSetFullDropsExpiredFirst(t *testing.T) {
 }
 
 func TestRevokedSetPerUserCap(t *testing.T) {
+	t.Parallel()
 	clk := newFakeClock()
 	s := newRevokedSet(100, 3, clk.Now)
 	until := clk.Now().Add(time.Hour)

@@ -80,6 +80,7 @@ func signOut(s testServer, user string, cookie *http.Cookie, token, target strin
 // Sign out form in its header, with a CSRF token that the page's cookie
 // verifies, and that a page that shows no user has none.
 func TestSignOutOnEveryPage(t *testing.T) {
+	t.Parallel()
 	s := newAdminServer(t)
 	now := s.clk.Now()
 	s.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(23*time.Hour)))
@@ -182,6 +183,7 @@ func checkRevoked(t *testing.T, s testServer, user string) {
 // TestSignOut: the portal's cookies are cleared, the token is revoked, and
 // the browser is sent to the proxy's sign-out, whatever the request carries.
 func TestSignOut(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	page := s.do(http.MethodGet, "/inventory", "alice")
 	cookie := csrfCookie(page)
@@ -231,6 +233,7 @@ func checkSignOutCookies(t *testing.T, rec *httptest.ResponseRecorder) {
 // another origin, marked cross-site, or without a session, it is refused,
 // clears nothing and revokes nothing.
 func TestSignOutRefusals(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	page := s.do(http.MethodGet, "/inventory", "alice")
 	cookie := csrfCookie(page)
@@ -262,6 +265,7 @@ func TestSignOutRefusals(t *testing.T) {
 // refused, POST /sign-out too, so the header links to GET /sign-out: the
 // same redirect, which clears and revokes nothing.
 func TestSignOutLinkWhileWritesDisabled(t *testing.T) {
+	t.Parallel()
 	s := newTestServerPublicURL(t, "")
 	rec := s.do(http.MethodGet, "/inventory", "alice")
 	header, _, _ := strings.Cut(rec.Body.String(), "</header>")
@@ -289,6 +293,7 @@ func TestSignOutLinkWhileWritesDisabled(t *testing.T) {
 // CSRF token, shows the POST form with the cookie's token, and signs nobody
 // out by itself.
 func TestSignOutPage(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	rec := s.do(http.MethodGet, routeSignOut+"?rd=https://evil.example.com/", "alice")
 	body := rec.Body.String()
@@ -322,6 +327,7 @@ func TestSignOutPage(t *testing.T) {
 // page rendered without a token links to GET /sign-out instead of showing
 // an empty form.
 func TestSignOutOnRefusedWritePage(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	idle := idleAssignment(s, "team-b", "gpu-x")
 	form := releaseForm(idle)
@@ -353,6 +359,7 @@ func TestSignOutOnRefusedWritePage(t *testing.T) {
 // TestSignOutUnavailableIsLogged: a sign-out that fails with 503 (the token
 // review failed) says so in the log, and signs nobody out.
 func TestSignOutUnavailableIsLogged(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	page := s.do(http.MethodGet, "/inventory", "alice")
 	cookie, tok := csrfCookie(page), signOutToken(t, "inventory", page.Body.String())

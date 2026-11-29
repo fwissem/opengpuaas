@@ -33,6 +33,7 @@ func newTestServerPublicURL(t *testing.T, publicURL string) testServer {
 }
 
 func TestPublicOrigin(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	p := withWriteRoute(s)
 	cookie, tok := csrfFor(t, s, tokenAlice)
@@ -91,6 +92,7 @@ func TestPublicOrigin(t *testing.T) {
 		{"neither, X-Forwarded-Host is the public host", serviceHost, []string{"X-Forwarded-Host", "portal.apps.example.com", "X-Forwarded-Proto", "https"}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			// serial: one handler probe (p.called) reset and read by each row
 			p.called = false
 			code := post(tt.host, tt.headers...)
 			if tt.ok && (code != http.StatusNoContent || !p.called) {
@@ -109,6 +111,7 @@ func TestPublicOrigin(t *testing.T) {
 // TestPublicOriginBeforeAuthentication checks the order on a user route: a
 // cross-origin request is refused before the token is reviewed.
 func TestPublicOriginBeforeAuthentication(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	withWriteRoute(s)
 	before := s.tokens.calls
@@ -123,6 +126,7 @@ func TestPublicOriginBeforeAuthentication(t *testing.T) {
 }
 
 func TestParsePublicURL(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"https://portal.apps.example.com":        "https://portal.apps.example.com",
 		"https://portal.apps.example.com/":       "https://portal.apps.example.com",
@@ -169,8 +173,10 @@ func TestParsePublicURL(t *testing.T) {
 // every write route answers 503 with the message page, before any write,
 // while the reads keep working and every page shows the banner.
 func TestWritesDisabledWithoutPublicURL(t *testing.T) {
+	t.Parallel()
 	for _, publicURL := range []string{"", "http://portal.apps.example.com", "https://portal.apps.example.com/gpu", "portal.apps.example.com"} {
 		t.Run(publicURL, func(t *testing.T) {
+			t.Parallel()
 			s := newTestServerPublicURL(t, publicURL)
 			if s.srv.publicOrigin != "" {
 				t.Fatalf("public origin %q from %q", s.srv.publicOrigin, publicURL)
@@ -239,6 +245,7 @@ func TestWritesDisabledWithoutPublicURL(t *testing.T) {
 }
 
 func TestNoBannerWithPublicURL(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	for _, p := range []string{"/inventory", "/namespaces", "/assign"} {
 		if body := s.do("GET", p, "alice").Body.String(); strings.Contains(body, "Writes are disabled") {

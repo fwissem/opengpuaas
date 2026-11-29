@@ -86,6 +86,7 @@ func metricNames(expr string) []string {
 }
 
 func TestMetricNamesOfExpressions(t *testing.T) {
+	t.Parallel()
 	for expr, want := range map[string][]string{
 		`sum by (pool, le) (rate(a_bucket{pool=~"$pool"}[1h]))`:       {"a_bucket"},
 		`histogram_quantile(0.9, sum by (le) (rate(b[5m])))`:          {"b"},
@@ -132,6 +133,7 @@ func registeredNames(t *testing.T) []string {
 // queries included, selects only metrics the code registers, or up of the
 // project's two scrape jobs.
 func TestDashboardUsesOnlyProjectMetrics(t *testing.T) {
+	// serial: gathers the package counters
 	data, err := os.ReadFile(dashboardFile)
 	if err != nil {
 		t.Fatal(err)
