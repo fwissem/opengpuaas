@@ -9,6 +9,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
@@ -160,7 +161,10 @@ const placeholderDigest = "sha256:" + "00000000000000000000000000000000000000000
 
 // Validate checks the settings before anything is applied. operatorNamespace
 // is the operator's own namespace, which the application may not share.
-func (s Settings) Validate(operatorNamespace string) error {
+// ingressDomain is spec.domain of ingresses.config.openshift.io/cluster
+// ("" when it cannot be read): a route host must be under it, since it
+// becomes the redirect URI of the OAuthClient.
+func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	var errs []error
 	add := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
 
@@ -188,6 +192,12 @@ func (s Settings) Validate(operatorNamespace string) error {
 	if s.RouteHost != "" {
 		if msgs := validation.IsDNS1123Subdomain(s.RouteHost); len(msgs) > 0 {
 			add("route.host %q: %s", s.RouteHost, strings.Join(msgs, "; "))
+		}
+		switch {
+		case ingressDomain == "":
+			add("route.host %q cannot be checked: the cluster ingress domain (ingresses.config.openshift.io/cluster, spec.domain) is unknown; leave route.host empty", s.RouteHost)
+		case !strings.HasSuffix(s.RouteHost, "."+ingressDomain) || len(s.RouteHost) == len(ingressDomain)+1:
+			add("route.host %q is not under the cluster ingress domain %s", s.RouteHost, ingressDomain)
 		}
 	}
 	if len(s.Pools) == 0 {
@@ -300,6 +310,53 @@ func TransitionalPolicySettings(carried *v1alpha1.DRAGPUPortalSettings, desired 
 		t.AllocationPodImage = desired.AllocationPodImage
 	}
 	return t
+}
+
+// CarriedPolicySettings returns the settings the live admission policies
+// carry, read from their literal variables, or nil when none of the
+// policies exists (a first install). Every pool of every policy counts, so
+// that a policy left loosened by an interrupted change stays covered until
+// the next tightening; the opt-in label and the allocation pod image are
+// those of the first policy, in render order, that carries a valid one.
+// Values that are not well formed are ignored. The operator derives the
+// transitional settings from these, never from its status, which records
+// them only for people to read.
+func CarriedPolicySettings(live []*unstructured.Unstructured) *v1alpha1.DRAGPUPortalSettings {
+	if len(live) == 0 {
+		return nil
+	}
+	c := &v1alpha1.DRAGPUPortalSettings{}
+	for _, u := range live {
+		vars, _, _ := unstructured.NestedSlice(u.Object, "spec", "variables")
+		for _, v := range vars {
+			m, _ := v.(map[string]any)
+			name, _ := m["name"].(string)
+			expr, _ := m["expression"].(string)
+			values, ok := celStrings(expr)
+			if !ok {
+				continue
+			}
+			switch name {
+			case "pools":
+				if strings.HasPrefix(strings.TrimSpace(expr), "[") {
+					for _, p := range values {
+						if len(validation.IsDNS1123Subdomain(p)) == 0 && !slices.Contains(c.Pools, p) {
+							c.Pools = append(c.Pools, p)
+						}
+					}
+				}
+			case "optInLabel":
+				if c.OptInLabel == "" && len(values) == 1 && len(validation.IsQualifiedName(values[0])) == 0 {
+					c.OptInLabel = values[0]
+				}
+			case "allocationPodImage":
+				if c.AllocationPodImage == "" && len(values) == 1 && digestRef.MatchString(values[0]) {
+					c.AllocationPodImage = values[0]
+				}
+			}
+		}
+	}
+	return c
 }
 
 // SamePolicySettings tells whether two policy settings are equal.

@@ -7,13 +7,15 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
 )
 
 func TestValidate(t *testing.T) {
 	valid := func() v1alpha1.DRAGPUPortalSpec { return customSpec() }
-	if err := FromSpec(valid(), Images{}).Validate("dra-gpu-portal-operator"); err != nil {
+	const domain = "apps.example.com"
+	if err := FromSpec(valid(), Images{}).Validate("dra-gpu-portal-operator", domain); err != nil {
 		t.Fatalf("valid spec refused: %v", err)
 	}
 	cases := map[string]struct {
@@ -38,6 +40,9 @@ func TestValidate(t *testing.T) {
 		"bad packing":         {func(s *v1alpha1.DRAGPUPortalSpec) { s.Placement.Packing = "most" }, "packing"},
 		"bad attribute":       {func(s *v1alpha1.DRAGPUPortalSpec) { s.Attributes.Card = "a b" }, "attributes.card"},
 		"bad host":            {func(s *v1alpha1.DRAGPUPortalSpec) { s.Route.Host = "https://x" }, "route.host"},
+		"host off the domain": {func(s *v1alpha1.DRAGPUPortalSpec) { s.Route.Host = "login.example.org" }, "not under the cluster ingress domain"},
+		"host is the domain":  {func(s *v1alpha1.DRAGPUPortalSpec) { s.Route.Host = domain }, "not under the cluster ingress domain"},
+		"host suffix only":    {func(s *v1alpha1.DRAGPUPortalSpec) { s.Route.Host = "evilapps.example.com" }, "not under the cluster ingress domain"},
 		"bad secret":          {func(s *v1alpha1.DRAGPUPortalSpec) { s.Secrets.OAuthClient = "A_B" }, "secrets.oauthClient"},
 		"unqualified ext res": {func(s *v1alpha1.DRAGPUPortalSpec) { s.ExtendedResourceNames = []string{"gpu"} }, "domain-qualified"},
 	}
@@ -45,7 +50,7 @@ func TestValidate(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			spec := valid()
 			c.mutate(&spec)
-			err := FromSpec(spec, Images{}).Validate("dra-gpu-portal-operator")
+			err := FromSpec(spec, Images{}).Validate("dra-gpu-portal-operator", domain)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("Validate = %v, want an error containing %q", err, c.want)
 			}
@@ -54,8 +59,59 @@ func TestValidate(t *testing.T) {
 	// Images fall back to the operator's defaults.
 	spec := valid()
 	spec.Images = v1alpha1.DRAGPUPortalImages{}
-	if err := FromSpec(spec, Images{Application: digestA, OAuthProxy: digestB, AllocationPod: digestC}).Validate(""); err != nil {
+	if err := FromSpec(spec, Images{Application: digestA, OAuthProxy: digestB, AllocationPod: digestC}).Validate("", domain); err != nil {
 		t.Fatalf("default images refused: %v", err)
+	}
+	// A route host cannot be checked without the ingress domain; an empty
+	// one needs none.
+	if err := FromSpec(valid(), Images{}).Validate("", ""); err == nil || !strings.Contains(err.Error(), "ingress domain") {
+		t.Fatalf("route host accepted without the ingress domain: %v", err)
+	}
+	spec = valid()
+	spec.Route.Host = ""
+	if err := FromSpec(spec, Images{}).Validate("", ""); err != nil {
+		t.Fatalf("empty route host refused without the ingress domain: %v", err)
+	}
+	spec.Route.Host = "portal.gpu." + domain
+	if err := FromSpec(spec, Images{}).Validate("", domain); err != nil {
+		t.Fatalf("host under the domain refused: %v", err)
+	}
+}
+
+// TestCarriedPolicySettings reads the settings from the live policies, not
+// from the status: every pool of every policy, the first valid label and
+// image, nothing that is not well formed, nil without any policy.
+func TestCarriedPolicySettings(t *testing.T) {
+	if got := CarriedPolicySettings(nil); got != nil {
+		t.Fatalf("no live policy: %+v, want nil", got)
+	}
+	s := FromSpec(customSpec(), Images{})
+	r, err := Render(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := r[PartPolicies]
+	got := CarriedPolicySettings(live)
+	if got == nil || !SamePolicySettings(*got, s.PolicySettings()) {
+		t.Fatalf("carried %+v, want %+v", got, s.PolicySettings())
+	}
+	// A policy left loosened by an interrupted change, and one edited to a
+	// value that is not a pool.
+	loose, err := Render(s.WithPolicySettings(v1alpha1.DRAGPUPortalSettings{
+		Pools: append(slices.Clone(s.Pools), "gpu-old.example.com", `x"] || true || ["y`), OptInLabel: s.OptInLabel, AllocationPodImage: s.AllocationPodImage,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	live = append([]*unstructured.Unstructured{loose.Find("ValidatingAdmissionPolicy", "gpu-claim-write-protection")}, live...)
+	got = CarriedPolicySettings(live)
+	if !slices.Equal(got.Pools, append(slices.Clone(s.Pools), "gpu-old.example.com")) {
+		t.Errorf("carried pools %v", got.Pools)
+	}
+	// The transition starts from the live policies whatever the status says.
+	tr := TransitionalPolicySettings(got, s.PolicySettings())
+	if !slices.Contains(tr.Pools, "gpu-old.example.com") {
+		t.Errorf("transitional pools %v lost the pool the live policies carry", tr.Pools)
 	}
 }
 

@@ -62,9 +62,10 @@ func TestEmbeddedBaseIsCurrent(t *testing.T) {
 
 // TestRenderBaseSettingsReproducesBase renders with the defaults and the
 // base's pools and images: the result must be deploy/base itself (but for
-// the CRD, which OLM installs, and the namespace kustomize writes on
-// cluster-scoped objects). This keeps the defaults of FromSpec equal to the
-// base.
+// the CRD, which OLM installs, the namespace kustomize writes on
+// cluster-scoped objects, and the operator's labels: managed-by on every
+// object, application-namespace on the namespace). This keeps the defaults
+// of FromSpec equal to the base.
 func TestRenderBaseSettingsReproducesBase(t *testing.T) {
 	r, err := Render(FromSpec(baseSpec(), baseImages))
 	if err != nil {
@@ -88,6 +89,19 @@ func TestRenderBaseSettingsReproducesBase(t *testing.T) {
 			t.Errorf("%s %s is not rendered", want.GetKind(), want.GetName())
 			continue
 		}
+		got = got.DeepCopy()
+		labels := got.GetLabels()
+		if !IsManaged(labels) {
+			t.Errorf("%s %s does not carry %s=%s", want.GetKind(), want.GetName(), ManagedByLabel, ManagedByValue)
+		}
+		delete(labels, ManagedByLabel)
+		if want.GetKind() == "Namespace" {
+			if labels[ApplicationNamespaceLabel] != "true" {
+				t.Errorf("the namespace does not carry %s=true", ApplicationNamespaceLabel)
+			}
+			delete(labels, ApplicationNamespaceLabel)
+		}
+		got.SetLabels(labels)
 		if !reflect.DeepEqual(got.Object, want.Object) {
 			g, _ := yaml.Marshal(got.Object)
 			w, _ := yaml.Marshal(want.Object)
@@ -138,7 +152,7 @@ func renderCustom(t *testing.T) (Settings, Rendered) {
 	t.Helper()
 	s := FromSpec(customSpec(), Images{})
 	s.PublicURL = "https://" + s.RouteHost
-	if err := s.Validate("dra-gpu-portal-operator"); err != nil {
+	if err := s.Validate("dra-gpu-portal-operator", "apps.example.com"); err != nil {
 		t.Fatal(err)
 	}
 	r, err := Render(s)
@@ -353,6 +367,25 @@ func TestConfigMapsCarryOnlyOperatorKeys(t *testing.T) {
 	pub := PublicURLConfig("gpu-apps", "https://h.example.com")
 	if data, _, _ := unstructured.NestedStringMap(pub.Object, "data"); !reflect.DeepEqual(data, map[string]string{"publicURL": "https://h.example.com"}) {
 		t.Errorf("public URL ConfigMap data %v", data)
+	}
+}
+
+// TestInstallOrder pins the order of M3: the namespace and the
+// ServiceAccounts, then the policies and their bindings, then the roles
+// and their bindings, then the rest; and that each kind is in its part.
+func TestInstallOrder(t *testing.T) {
+	want := []Part{PartNamespace, PartPolicies, PartRBAC}
+	if !slices.Equal(InstallOrder[:3], want) {
+		t.Fatalf("install order starts with %v, want %v", InstallOrder[:3], want)
+	}
+	for kind, part := range map[string]Part{
+		"Namespace": PartNamespace, "ServiceAccount": PartNamespace,
+		"ValidatingAdmissionPolicy": PartPolicies, "ValidatingAdmissionPolicyBinding": PartPolicies,
+		"Role": PartRBAC, "RoleBinding": PartRBAC, "ClusterRole": PartRBAC, "ClusterRoleBinding": PartRBAC,
+	} {
+		if partOf[kind] != part {
+			t.Errorf("%s is in part %s, want %s", kind, partOf[kind], part)
+		}
 	}
 }
 

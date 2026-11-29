@@ -218,3 +218,34 @@ func TestCatalogNamesTheBundle(t *testing.T) {
 		}
 	}
 }
+
+// TestCheckCatalog: the catalog in the repository carries the placeholder
+// base digest and the bundle stub by tag, so make catalog-final refuses it;
+// with both pinned it passes.
+func TestCheckCatalog(t *testing.T) {
+	err := CheckCatalog(root)
+	if err == nil || !strings.Contains(err.Error(), "placeholder digest") || !strings.Contains(err.Error(), "by tag") {
+		t.Fatalf("CheckCatalog of the repository = %v, want the placeholder base and the bundle tag refused", err)
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "catalog", Package), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	digest := "@sha256:" + strings.Repeat("ab", 32)
+	cf := "FROM registry.redhat.io/openshift4/ose-operator-registry-rhel9:v4.21" + digest + "\n"
+	cat := "schema: olm.package\nname: " + Package + "\n---\nschema: olm.bundle\nname: " + CSVName("0.1.0") + "\nimage: quay.io/fer_wissem/dra-gpu-portal-bundle" + digest + "\n"
+	write := func(rel, content string) {
+		if err := os.WriteFile(filepath.Join(dir, rel), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join("catalog", "Containerfile"), cf)
+	write(filepath.Join("catalog", Package, "catalog.yaml"), cat)
+	if err := CheckCatalog(dir); err != nil {
+		t.Fatalf("pinned catalog refused: %v", err)
+	}
+	write(filepath.Join("catalog", "Containerfile"), "FROM registry.redhat.io/openshift4/ose-operator-registry-rhel9:v4.21\n")
+	if err := CheckCatalog(dir); err == nil || !strings.Contains(err.Error(), "not pinned") {
+		t.Errorf("tagged base accepted: %v", err)
+	}
+}

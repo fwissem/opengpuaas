@@ -53,8 +53,10 @@ func main() {
 	ns := os.Getenv(envOperatorNamespace)
 	logger.Info("starting operator", "version", version.String(), "namespace", ns,
 		"applicationImage", images.Application, "oauthProxyImage", images.OAuthProxy, "allocationPodImage", images.AllocationPod)
-	if leaderElect && ns == "" {
-		logger.Error(envOperatorNamespace + " is required with --leader-elect")
+	if ns == "" {
+		// The write protection of the DRAGPUPortal admits the operator by
+		// the user name of its ServiceAccount, in this namespace.
+		logger.Error(envOperatorNamespace + " is required")
 		os.Exit(1)
 	}
 
@@ -81,9 +83,20 @@ func main() {
 		logger.Error("unable to create manager", "error", err)
 		os.Exit(1)
 	}
+	kube := operator.NewKube(mgr.GetClient(), mgr.GetAPIReader())
+	// Before any reconcile: the policy that lets only cluster
+	// administrators and the operator write the DRAGPUPortal. The
+	// reconciler checks it again each time and does nothing while it is
+	// not in place, so a failure here is not fatal.
+	ctx := ctrl.SetupSignalHandler()
+	if err := operator.EnsureWriteProtection(ctx, kube, operator.OperatorUser(ns)); err != nil {
+		logger.Error("unable to apply the write protection of the DRAGPUPortal; reconciles wait for it", "error", err)
+	} else {
+		logger.Info("write protection of the DRAGPUPortal in place", "policy", operator.WriteProtectionPolicy)
+	}
 	r := &operator.Reconciler{
 		Client:            mgr.GetClient(),
-		Kube:              operator.NewKube(mgr.GetClient(), mgr.GetAPIReader()),
+		Kube:              kube,
 		Images:            images,
 		OperatorNamespace: ns,
 	}
@@ -99,7 +112,7 @@ func main() {
 		logger.Error("unable to add readyz check", "error", err)
 		os.Exit(1)
 	}
-	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
+	if err := mgr.Start(ctx); err != nil {
 		logger.Error("manager exited with error", "error", err)
 		os.Exit(1)
 	}

@@ -19,8 +19,17 @@ func main() {
 	crdDir := flag.String("crd-dir", filepath.Join("deploy", "base", "crd"), "Directory of the generated CRDs.")
 	out := flag.String("out", "bundle", "Bundle directory to write.")
 	final := flag.Bool("final", false, "Refuse placeholder digests (for a bundle to publish).")
+	catalog := flag.Bool("check-catalog", false, "Only check that catalog/ is fit to publish: base image and bundle images by digest.")
 	flag.Parse()
 
+	if *catalog {
+		if err := bundle.CheckCatalog("."); err != nil {
+			fmt.Fprintln(os.Stderr, "bundlegen:", err)
+			os.Exit(1)
+		}
+		fmt.Println("catalog: base image and bundle images are pinned by digest")
+		return
+	}
 	if err := run(*release, *crdDir, *out, *final); err != nil {
 		fmt.Fprintln(os.Stderr, "bundlegen:", err)
 		os.Exit(1)

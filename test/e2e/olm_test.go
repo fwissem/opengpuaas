@@ -187,8 +187,10 @@ func TestOLMInstall(t *testing.T) {
 	t.Logf("operator installed: %s", csvName)
 
 	// 2. The application: namespace and the two Secrets first, then the
-	// DRAGPUPortal.
-	create(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: olmAppNS}})
+	// DRAGPUPortal. The operator takes an existing namespace only when a
+	// cluster administrator has marked it.
+	create(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: olmAppNS,
+		Labels: map[string]string{"gaas.dra-gpu-portal.io/application-namespace": "true"}}})
 	create(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: olmAppNS, Name: "dra-gpu-portal-portal-session"},
 		StringData: map[string]string{"session_secret": randomSecret(t, 24)}})
 	create(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: olmAppNS, Name: "dra-gpu-portal-portal-oauth-client"},

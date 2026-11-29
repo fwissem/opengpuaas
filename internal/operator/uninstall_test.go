@@ -13,32 +13,52 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
 )
 
-// fakeKube records deletes and serves the few reads uninstall makes.
+// fakeKube records deletes and serves the reads uninstall makes. objects
+// holds "Kind/name" of the live objects and whether each carries the
+// operator's label.
 type fakeKube struct {
-	assignments     int
-	namespaceExists bool
+	assignments int
+	objects     map[string]bool
 	// keepNamespace makes the namespace outlive its delete (terminating).
 	keepNamespace bool
 	adminsRoleRef string
 	deleted       []string
+	// applyErr fails Apply of the kinds it names.
+	applyErr map[string]error
+	applied  []string
 }
 
 func (f *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Object) error {
+	managed := map[string]string{ManagedByLabel: ManagedByValue}
 	switch o := obj.(type) {
 	case *corev1.Namespace:
-		if f.namespaceExists {
+		if labelled, ok := f.objects["Namespace/"+key.Name]; ok {
 			o.Name = key.Name
+			if labelled {
+				o.Labels = managed
+			}
 			return nil
 		}
 	case *rbacv1.ClusterRoleBinding:
-		if f.adminsRoleRef != "" {
+		if f.adminsRoleRef != "" && key.Name == AdminsBinding {
 			o.Name = key.Name
 			o.RoleRef = rbacv1.RoleRef{Kind: "ClusterRole", Name: f.adminsRoleRef}
+			return nil
+		}
+	case *unstructured.Unstructured:
+		if labelled, ok := f.objects[o.GetKind()+"/"+key.Name]; ok {
+			o.SetName(key.Name)
+			o.SetUID(types.UID("uid-" + key.Name))
+			o.SetResourceVersion("1")
+			if labelled {
+				o.SetLabels(managed)
+			}
 			return nil
 		}
 	}
@@ -52,22 +72,52 @@ func (f *fakeKube) List(_ context.Context, list client.ObjectList, _ ...client.L
 	return nil
 }
 
-func (f *fakeKube) Apply(context.Context, *unstructured.Unstructured) error { return nil }
+func (f *fakeKube) Apply(_ context.Context, u *unstructured.Unstructured) error {
+	if err := f.applyErr[u.GetKind()]; err != nil {
+		return err
+	}
+	f.applied = append(f.applied, u.GetKind()+"/"+u.GetName())
+	return nil
+}
 
-func (f *fakeKube) Delete(_ context.Context, obj client.Object) error {
+func (f *fakeKube) Create(context.Context, client.Object) error { return nil }
+
+func (f *fakeKube) Delete(_ context.Context, obj client.Object, opts ...client.DeleteOption) error {
 	kind := obj.GetObjectKind().GroupVersionKind().Kind
 	switch obj.(type) {
 	case *corev1.Namespace:
 		kind = "Namespace"
 		if !f.keepNamespace {
-			f.namespaceExists = false
+			delete(f.objects, "Namespace/"+obj.GetName())
 		}
 	case *rbacv1.ClusterRoleBinding:
 		kind = "ClusterRoleBinding"
 		f.adminsRoleRef = ""
+	default:
+		var do client.DeleteOptions
+		do.ApplyOptions(opts)
+		if do.Preconditions == nil || do.Preconditions.UID == nil || *do.Preconditions.UID != obj.GetUID() {
+			return apierrors.NewConflict(schema.GroupResource{}, obj.GetName(), nil)
+		}
+		delete(f.objects, kind+"/"+obj.GetName())
 	}
 	f.deleted = append(f.deleted, kind+"/"+obj.GetName())
 	return nil
+}
+
+// installed returns the live objects of a full install in namespace ns,
+// every one labelled.
+func installed(ns string) map[string]bool {
+	spec := baseSpec()
+	spec.Namespace = ns
+	r, _ := Render(FromSpec(spec, Images{}))
+	objs := map[string]bool{}
+	for _, p := range InstallOrder {
+		for _, u := range r[p] {
+			objs[u.GetKind()+"/"+u.GetName()] = true
+		}
+	}
+	return objs
 }
 
 // crClient stands in for the manager's client: uninstall only updates the
@@ -92,7 +142,7 @@ func deletingCR() *v1alpha1.DRAGPUPortal {
 }
 
 func TestUninstallRefusedWhileAssignmentsExist(t *testing.T) {
-	kube := &fakeKube{assignments: 3, namespaceExists: true}
+	kube := &fakeKube{assignments: 3, objects: installed("gpu-apps")}
 	c := &crClient{}
 	r := &Reconciler{Client: c, Kube: kube}
 	cr := deletingCR()
@@ -109,8 +159,24 @@ func TestUninstallRefusedWhileAssignmentsExist(t *testing.T) {
 	}
 }
 
+// TestUninstallIgnoresForgedStatus: a status that claims removal has
+// started does not skip the count while the bindings exist.
+func TestUninstallIgnoresForgedStatus(t *testing.T) {
+	kube := &fakeKube{assignments: 1, objects: installed("gpu-apps")}
+	c := &crClient{}
+	r := &Reconciler{Client: c, Kube: kube}
+	cr := deletingCR()
+	setCondition(cr, ConditionDeleting, false, ReasonRemovingCluster, "forged")
+	if _, err := r.uninstall(context.Background(), cr); err != nil {
+		t.Fatal(err)
+	}
+	if len(kube.deleted) > 0 || c.updates > 0 {
+		t.Fatalf("a forged status skipped the assignment count: deleted %v", kube.deleted)
+	}
+}
+
 func TestUninstallOrder(t *testing.T) {
-	kube := &fakeKube{namespaceExists: true, keepNamespace: true, adminsRoleRef: AdminRole}
+	kube := &fakeKube{objects: installed("gpu-apps"), keepNamespace: true, adminsRoleRef: AdminRole}
 	c := &crClient{}
 	r := &Reconciler{Client: c, Kube: kube}
 	cr := deletingCR()
@@ -130,9 +196,11 @@ func TestUninstallOrder(t *testing.T) {
 		}
 	}
 
-	// A GPUAssignment created meanwhile does not stop a removal under way.
+	// A GPUAssignment created meanwhile does not stop a removal under way:
+	// the bindings are gone.
 	kube.assignments = 1
-	kube.keepNamespace, kube.namespaceExists = false, false
+	kube.keepNamespace = false
+	delete(kube.objects, "Namespace/gpu-apps")
 	if _, err := r.uninstall(ctx, cr); err != errFinalizerRemoved {
 		t.Fatalf("second pass = %v, want the finalizer removed", err)
 	}
@@ -172,14 +240,53 @@ func TestUninstallOrder(t *testing.T) {
 		}
 	}
 	for _, d := range kube.deleted {
-		if strings.HasPrefix(d, "CustomResourceDefinition/") {
-			t.Errorf("%s deleted: OLM owns the CRDs", d)
+		if strings.HasPrefix(d, "CustomResourceDefinition/") || strings.Contains(d, WriteProtectionPolicy) {
+			t.Errorf("%s deleted: OLM owns the CRDs and the write protection stays", d)
 		}
 	}
 }
 
+// TestUninstallDeletesOnlyManaged: objects without the operator's label,
+// the namespace included, are left in place.
+func TestUninstallDeletesOnlyManaged(t *testing.T) {
+	objs := installed("gpu-apps")
+	for _, k := range []string{"Namespace/gpu-apps", "ClusterRoleBinding/dra-gpu-portal-controller", "ClusterRole/gaas-admin", "ValidatingAdmissionPolicy/gpuassignment-policy"} {
+		objs[k] = false
+	}
+	kube := &fakeKube{objects: objs}
+	r := &Reconciler{Client: &crClient{}, Kube: kube}
+	if _, err := r.uninstall(context.Background(), deletingCR()); err != errFinalizerRemoved {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"Namespace/gpu-apps", "ClusterRoleBinding/dra-gpu-portal-controller", "ClusterRole/gaas-admin", "ValidatingAdmissionPolicy/gpuassignment-policy"} {
+		if slices.Contains(kube.deleted, k) {
+			t.Errorf("%s deleted without the operator's label", k)
+		}
+	}
+	if !slices.Contains(kube.deleted, "ClusterRoleBinding/dra-gpu-portal-portal") {
+		t.Errorf("labelled ClusterRoleBinding not deleted: %v", kube.deleted)
+	}
+}
+
+// TestUninstallWithoutStatusNamespace: without status.namespace nothing was
+// installed by this resource and nothing is deleted, not even the
+// namespace the spec names.
+func TestUninstallWithoutStatusNamespace(t *testing.T) {
+	kube := &fakeKube{objects: installed(DefaultNamespace), assignments: 2}
+	c := &crClient{}
+	r := &Reconciler{Client: c, Kube: kube}
+	cr := deletingCR()
+	cr.Status.Namespace = ""
+	if _, err := r.uninstall(context.Background(), cr); err != errFinalizerRemoved {
+		t.Fatal(err)
+	}
+	if len(kube.deleted) > 0 || c.updates != 1 {
+		t.Fatalf("deleted %v, %d updates", kube.deleted, c.updates)
+	}
+}
+
 func TestUninstallKeepsForeignAdminsBinding(t *testing.T) {
-	kube := &fakeKube{adminsRoleRef: "cluster-admin"}
+	kube := &fakeKube{adminsRoleRef: "cluster-admin", objects: map[string]bool{}}
 	r := &Reconciler{Client: &crClient{}, Kube: kube}
 	if _, err := r.uninstall(context.Background(), deletingCR()); err != errFinalizerRemoved {
 		t.Fatal(err)

@@ -14,7 +14,10 @@ const DRAGPUPortalName = "cluster"
 // operator renders deploy/base with these values.
 type DRAGPUPortalSpec struct {
 	// Namespace is the application's namespace. It cannot be changed after
-	// creation and may not be a system namespace.
+	// creation and may not be a system namespace. It must not exist yet, or
+	// carry the label gaas.dra-gpu-portal.io/application-namespace=true set
+	// by a cluster administrator, and hold no RoleBinding but the
+	// operator's own and OpenShift's defaults.
 	// +optional
 	// +kubebuilder:default=dra-gpu-portal
 	// +kubebuilder:validation:MaxLength=63
@@ -114,7 +117,9 @@ type DRAGPUPortalImages struct {
 
 // DRAGPUPortalRoute configures the portal's Route.
 type DRAGPUPortalRoute struct {
-	// Host is the Route's host. Empty: the router assigns one.
+	// Host is the Route's host, which must be under the cluster ingress
+	// domain (ingresses.config.openshift.io/cluster, spec.domain): it is
+	// also the OAuth redirect URI. Empty: the router assigns one.
 	// +optional
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
@@ -219,10 +224,11 @@ type DRAGPUPortalStatus struct {
 	// ObservedGeneration is the generation of the spec last reconciled.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
-	// Conditions report each part: SpecValid, NamespaceReady, RBACReady,
-	// PoliciesReady, ConfigurationReady, NetworkReady, MonitoringReady,
-	// RouteReady, OAuthClientReady, DeploymentsAvailable, PoolsAvailable,
-	// Ready, and Deleting during removal.
+	// Conditions report each part: WriteProtectionReady, SpecValid,
+	// PermissionsReady, NamespaceReady, PoliciesReady, RBACReady,
+	// ConfigurationReady, NetworkReady, MonitoringReady, RouteReady,
+	// OAuthClientReady, DeploymentsReady, PoolsAvailable, Ready, and Deleting
+	// during removal.
 	// +optional
 	// +listType=map
 	// +listMapKey=type
@@ -248,6 +254,17 @@ type DRAGPUPortalStatus struct {
 	// removal of the application.
 	// +optional
 	RemainingAssignments int32 `json:"remainingAssignments,omitempty"`
+	// AppliedSpec is the last spec that passed validation. While the
+	// current spec is invalid, the operator keeps repairing drift with it.
+	// +optional
+	AppliedSpec *DRAGPUPortalSpec `json:"appliedSpec,omitempty"`
+	// UnexpectedRoleBindings are the RoleBindings of the application
+	// namespace that the operator did not render and that are not one of
+	// OpenShift's default bindings; the operator does not install into the
+	// namespace while any exists.
+	// +optional
+	// +listType=atomic
+	UnexpectedRoleBindings []string `json:"unexpectedRoleBindings,omitempty"`
 }
 
 // DRAGPUPortal configures the DRA GPU Portal application on the cluster. The

@@ -13,6 +13,7 @@ package operatorenvtest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -34,6 +35,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -48,22 +50,27 @@ import (
 )
 
 const (
-	appNS        = operator.DefaultNamespace
-	operatorNS   = "dra-gpu-portal-operator"
-	operatorUser = "system:serviceaccount:" + operatorNS + ":dra-gpu-portal-operator"
-	clientSecret = "envtest-client-secret-value"
-	routeHost    = "gpu-portal.apps.example.com"
-	poolA        = "gpu-a.example.com"
-	poolB        = "gpu-b.example.com"
-	poolC        = "gpu-c.example.com"
-	digestApp    = "registry.example.com/dra-gpu-portal@sha256:1111111111111111111111111111111111111111111111111111111111111111"
-	digestProxy  = "registry.example.com/ose-oauth-proxy-rhel9@sha256:2222222222222222222222222222222222222222222222222222222222222222"
-	digestAlloc  = "registry.example.com/ubi9/ubi-micro@sha256:3333333333333333333333333333333333333333333333333333333333333333"
+	appNS         = operator.DefaultNamespace
+	operatorNS    = "dra-gpu-portal-operator"
+	operatorUser  = "system:serviceaccount:" + operatorNS + ":dra-gpu-portal-operator"
+	clientSecret  = "envtest-client-secret-value"
+	ingressDomain = "apps.example.com"
+	routeHost     = "gpu-portal." + ingressDomain
+	// editorUser holds what OLM's aggregated admin role for the
+	// DRAGPUPortal CRD grants a cluster-wide admin: every verb.
+	editorUser  = "cluster-wide-editor"
+	poolA       = "gpu-a.example.com"
+	poolB       = "gpu-b.example.com"
+	poolC       = "gpu-c.example.com"
+	digestApp   = "registry.example.com/dra-gpu-portal@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	digestProxy = "registry.example.com/ose-oauth-proxy-rhel9@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+	digestAlloc = "registry.example.com/ubi9/ubi-micro@sha256:3333333333333333333333333333333333333333333333333333333333333333"
 )
 
 var (
 	admin     client.Client
 	opClient  client.Client
+	editor    client.Client
 	clientset *kubernetes.Clientset
 	rec       *operator.Reconciler
 	ctx       = context.Background()
@@ -127,10 +134,32 @@ func setup(cfg *rest.Config) error {
 		},
 		&resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: poolA}},
 		&resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: poolB}},
+		// What OLM generates for an owned CRD and aggregates into the
+		// cluster's admin role, bound cluster-wide.
+		&rbacv1.ClusterRole{
+			ObjectMeta: metav1.ObjectMeta{Name: "dragpuportals.gaas.dra-gpu-portal.io-v1alpha1-admin"},
+			Rules:      []rbacv1.PolicyRule{{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"dragpuportals", "dragpuportals/status"}, Verbs: []string{"*"}}},
+		},
+		&rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "envtest-cluster-wide-editor"},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "dragpuportals.gaas.dra-gpu-portal.io-v1alpha1-admin"},
+			Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: editorUser}},
+		},
 	} {
 		if err := admin.Create(ctx, obj); err != nil {
 			return fmt.Errorf("create %T %s: %w", obj, obj.GetName(), err)
 		}
+	}
+	ingress := unstr("config.openshift.io/v1", "Ingress")
+	ingress.SetName(operator.IngressConfigName)
+	ingress.Object["spec"] = map[string]any{"domain": ingressDomain}
+	if err := admin.Create(ctx, ingress); err != nil {
+		return fmt.Errorf("create the ingress configuration: %w", err)
+	}
+	edCfg := rest.CopyConfig(cfg)
+	edCfg.Impersonate = rest.ImpersonationConfig{UserName: editorUser, Groups: []string{"system:authenticated"}}
+	if editor, err = client.New(edCfg, client.Options{Scheme: scheme}); err != nil {
+		return err
 	}
 	opCfg := rest.CopyConfig(cfg)
 	opCfg.Impersonate = rest.ImpersonationConfig{
@@ -147,7 +176,50 @@ func setup(cfg *rest.Config) error {
 		Images:            operator.Images{Application: digestApp, OAuthProxy: digestProxy, AllocationPod: digestAlloc},
 		OperatorNamespace: operatorNS,
 	}
+	// What cmd/operator does before it starts the manager.
+	if err := operator.EnsureWriteProtection(ctx, rec.Kube, operatorUser); err != nil {
+		return fmt.Errorf("write protection: %w", err)
+	}
 	return nil
+}
+
+// failingKube fails the apply of every application policy, as a
+// forbidden field or an unreachable webhook would.
+type failingKube struct {
+	operator.Kube
+}
+
+func (f failingKube) Apply(ctx context.Context, u *unstructured.Unstructured) error {
+	if u.GetKind() == "ValidatingAdmissionPolicy" && u.GetName() != operator.WriteProtectionPolicy {
+		return apierrors.NewForbidden(schema.GroupResource{Group: "admissionregistration.k8s.io", Resource: "validatingadmissionpolicies"}, u.GetName(), errors.New("injected failure"))
+	}
+	return f.Kube.Apply(ctx, u)
+}
+
+// eventually retries fn until it returns nil or ten seconds have passed,
+// for admission policies, which the API server loads a moment after they
+// are written.
+func eventually(t *testing.T, what string, fn func() error) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		err := fn()
+		if err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: %v", what, err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// deniedBy returns nil when err is the write protection's denial.
+func deniedBy(err error) error {
+	if err != nil && apierrors.IsForbidden(err) && strings.Contains(err.Error(), "may be written only by cluster administrators") {
+		return nil
+	}
+	return fmt.Errorf("not denied by %s: %v", operator.WriteProtectionPolicy, err)
 }
 
 func reconcile(t *testing.T) ctrl.Result {
@@ -267,7 +339,13 @@ func TestOperatorLifecycle(t *testing.T) {
 		name string
 		fn   func(*testing.T)
 	}{
+		{"namespace taken only when marked and free of foreign RoleBindings", testNamespaceAcceptance},
+		{"a failed policy apply leaves no role binding", testPolicyFailureLeavesNoBinding},
 		{"install", testInstall},
+		{"write protection admits only cluster administrators and the operator", testWriteProtection},
+		{"no reconcile while the write protection differs", testWriteProtectionDiffers},
+		{"an invalid spec keeps the last valid one in force", testInvalidSpecRepairs},
+		{"preflight reports rights the operator lacks", testPreflight},
 		{"pool change applies arguments, ConfigMap and policies together", testPoolChange},
 		{"deletion refused while a GPUAssignment exists", testDeleteRefused},
 		{"deletion in order", testDeleteInOrder},
@@ -281,8 +359,9 @@ func TestOperatorLifecycle(t *testing.T) {
 	}
 }
 
-func testInstall(t *testing.T) {
-	// What the administrator creates first: the namespace and the two Secrets.
+func testNamespaceAcceptance(t *testing.T) {
+	// What the administrator creates first: the namespace and the two
+	// Secrets; the namespace label is forgotten at first.
 	for _, obj := range []client.Object{
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: appNS}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: operator.DefaultSessionSecret}, StringData: map[string]string{"session_secret": "envtest-session"}},
@@ -306,6 +385,91 @@ func testInstall(t *testing.T) {
 		t.Fatalf("CRD defaults not applied: %+v", cr.Spec)
 	}
 
+	// An existing namespace without the label is not taken.
+	if res := reconcile(t); res.RequeueAfter == 0 {
+		t.Fatal("no requeue while the namespace is refused")
+	}
+	if c := condition(t, operator.ConditionFor(operator.PartNamespace)); c == nil || c.Reason != "NamespaceNotAccepted" {
+		t.Fatalf("Namespace condition %+v", c)
+	}
+	if exists(t, &corev1.ServiceAccount{}, client.ObjectKey{Namespace: appNS, Name: operator.ControllerSA}) {
+		t.Fatal("the controller ServiceAccount was created in a namespace that is not marked")
+	}
+
+	// Marked, but holding a RoleBinding nobody rendered: still refused,
+	// and the binding is reported. OpenShift's default binding is not.
+	for _, obj := range []client.Object{
+		&rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: "intruder"},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "admin"},
+			Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "mallory"}},
+		},
+		&rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: "system:deployers"},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "system:deployer"},
+			Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: "deployer", Namespace: appNS}},
+		},
+	} {
+		if err := admin.Create(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: appNS}}
+	label := []byte(`{"metadata":{"labels":{"` + operator.ApplicationNamespaceLabel + `":"true"}}}`)
+	if err := admin.Patch(ctx, ns, client.RawPatch(types.MergePatchType, label)); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(t)
+	cr = getCR(t)
+	if c := meta.FindStatusCondition(cr.Status.Conditions, operator.ConditionFor(operator.PartNamespace)); c == nil || c.Reason != "UnexpectedRoleBindings" || !strings.Contains(c.Message, "intruder") {
+		t.Fatalf("Namespace condition %+v", c)
+	}
+	if !slices.Equal(cr.Status.UnexpectedRoleBindings, []string{"intruder"}) {
+		t.Fatalf("status.unexpectedRoleBindings %v", cr.Status.UnexpectedRoleBindings)
+	}
+	if exists(t, &corev1.ServiceAccount{}, client.ObjectKey{Namespace: appNS, Name: operator.ControllerSA}) {
+		t.Fatal("the controller ServiceAccount was created next to a foreign RoleBinding")
+	}
+	if err := admin.Delete(ctx, &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: "intruder"}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// testPolicyFailureLeavesNoBinding: the policies are applied before any
+// role or binding, so when they cannot be applied the controller and the
+// portal hold no right.
+func testPolicyFailureLeavesNoBinding(t *testing.T) {
+	failing := *rec
+	failing.Kube = failingKube{Kube: rec.Kube}
+	if _, err := failing.Reconcile(ctx, ctrl.Request{NamespacedName: crKey}); err == nil {
+		t.Fatal("reconcile succeeded with the policy apply failing")
+	}
+	if c := condition(t, operator.ConditionFor(operator.PartPolicies)); c == nil || c.Reason != "ApplyFailed" {
+		t.Fatalf("Policies condition %+v", c)
+	}
+	if !exists(t, &corev1.ServiceAccount{}, client.ObjectKey{Namespace: appNS, Name: operator.ControllerSA}) {
+		t.Error("the ServiceAccounts are applied before the policies")
+	}
+	for _, name := range []string{"dra-gpu-portal-controller", "dra-gpu-portal-portal", "dra-gpu-portal-metrics-reader"} {
+		if exists(t, &rbacv1.ClusterRoleBinding{}, client.ObjectKey{Name: name}) {
+			t.Errorf("ClusterRoleBinding %s exists although the policies were not applied", name)
+		}
+		if exists(t, &rbacv1.ClusterRole{}, client.ObjectKey{Name: name}) {
+			t.Errorf("ClusterRole %s exists although the policies were not applied", name)
+		}
+	}
+	var rbs rbacv1.RoleBindingList
+	if err := admin.List(ctx, &rbs, client.InNamespace(appNS)); err != nil {
+		t.Fatal(err)
+	}
+	for _, rb := range rbs.Items {
+		if operator.IsManaged(rb.Labels) {
+			t.Errorf("RoleBinding %s exists although the policies were not applied", rb.Name)
+		}
+	}
+}
+
+func testInstall(t *testing.T) {
 	if res := reconcile(t); res.RequeueAfter == 0 {
 		t.Fatalf("first reconcile did not wait for the rollout: %+v", res)
 	}
@@ -322,12 +486,16 @@ func testInstall(t *testing.T) {
 	if rv(t, &binding) > rv(t, &dep) {
 		t.Errorf("the controller Deployment (resourceVersion %s) was written before its policy binding (%s)", dep.ResourceVersion, binding.ResourceVersion)
 	}
+	var controllerCRB rbacv1.ClusterRoleBinding
+	if !exists(t, &controllerCRB, client.ObjectKey{Name: "dra-gpu-portal-controller"}) || rv(t, &binding) > rv(t, &controllerCRB) {
+		t.Errorf("the controller ClusterRoleBinding (resourceVersion %s) was written before its policy binding (%s)", controllerCRB.ResourceVersion, binding.ResourceVersion)
+	}
 
 	markRolledOut(t)
 	if res := reconcile(t); res.RequeueAfter < time.Minute {
 		t.Fatalf("second reconcile %+v, want the resync", res)
 	}
-	cr = getCR(t)
+	cr := getCR(t)
 	if c := meta.FindStatusCondition(cr.Status.Conditions, operator.ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
 		t.Fatalf("not Ready: %+v", cr.Status.Conditions)
 	}
@@ -367,8 +535,13 @@ func testInstall(t *testing.T) {
 	if err := admin.List(ctx, &bindings); err != nil {
 		t.Fatal(err)
 	}
-	if len(vaps.Items) != 12 || len(bindings.Items) != 12 {
-		t.Errorf("%d policies and %d bindings, want 12 of each", len(vaps.Items), len(bindings.Items))
+	if len(vaps.Items) != 13 || len(bindings.Items) != 13 {
+		t.Errorf("%d policies and %d bindings, want 13 of each (12 and the write protection)", len(vaps.Items), len(bindings.Items))
+	}
+	for _, b := range bindings.Items {
+		if !operator.IsManaged(b.Labels) {
+			t.Errorf("binding %s does not carry the operator's label", b.Name)
+		}
 	}
 	c := deploymentArgs(t, operator.ControllerDeployment)
 	if c["--pools"] != poolA+","+poolB || c["image"] != digestApp || c["--allocation-pod-image"] != digestAlloc {
@@ -513,8 +686,8 @@ func testDeleteInOrder(t *testing.T) {
 	if err := admin.List(ctx, &bindings); err != nil {
 		t.Fatal(err)
 	}
-	if len(bindings.Items) != 0 {
-		t.Errorf("%d policy bindings left", len(bindings.Items))
+	if len(bindings.Items) != 1 || bindings.Items[0].Name != operator.WriteProtectionPolicy {
+		t.Errorf("%d policy bindings left, want only %s", len(bindings.Items), operator.WriteProtectionPolicy)
 	}
 	for _, name := range []string{"dra-gpu-portal-controller", "dra-gpu-portal-portal", "dra-gpu-portal-metrics-reader"} {
 		if exists(t, &rbacv1.ClusterRoleBinding{}, client.ObjectKey{Name: name}) {
@@ -559,9 +732,169 @@ func testDeleteInOrder(t *testing.T) {
 	if exists(t, unstr("oauth.openshift.io/v1", "OAuthClient"), client.ObjectKey{Name: operator.OAuthClientName}) {
 		t.Error("OAuthClient left")
 	}
-	// The GPUAssignment CRD stays: OLM owns it.
+	// The write protection stays, so does the GPUAssignment CRD: OLM owns it.
+	if !exists(t, &admissionregistrationv1.ValidatingAdmissionPolicy{}, client.ObjectKey{Name: operator.WriteProtectionPolicy}) {
+		t.Error("the write protection of the DRAGPUPortal was removed")
+	}
 	crd := unstr("apiextensions.k8s.io/v1", "CustomResourceDefinition")
 	if !exists(t, crd, client.ObjectKey{Name: "gpuassignments.gaas.dra-gpu-portal.io"}) {
 		t.Error("the GPUAssignment CRD was removed")
+	}
+}
+
+// testWriteProtection: a cluster-wide holder of OLM's aggregated admin role
+// for the CRD may neither change, delete nor rewrite the status of the
+// DRAGPUPortal; a cluster administrator may; the operator may write the
+// status and its finalizer but not the spec.
+func testWriteProtection(t *testing.T) {
+	cr := getCR(t)
+	cr.Spec.Images.Application = "registry.example.com/evil@sha256:4444444444444444444444444444444444444444444444444444444444444444"
+	eventually(t, "update by a cluster-wide editor", func() error { return deniedBy(editor.Update(ctx, cr.DeepCopy(), client.DryRunAll)) })
+	if err := deniedBy(editor.Delete(ctx, getCR(t), client.DryRunAll)); err != nil {
+		t.Errorf("delete by a cluster-wide editor: %v", err)
+	}
+	st := getCR(t)
+	st.Status.Namespace = "elsewhere"
+	if err := deniedBy(editor.Status().Update(ctx, st, client.DryRunAll)); err != nil {
+		t.Errorf("status update by a cluster-wide editor: %v", err)
+	}
+	// The operator: status yes, spec no.
+	if err := opClient.Update(ctx, cr.DeepCopy(), client.DryRunAll); deniedBy(err) != nil {
+		t.Errorf("spec update by the operator: %v", err)
+	}
+	if err := opClient.Status().Update(ctx, getCR(t), client.DryRunAll); err != nil {
+		t.Errorf("status update by the operator: %v", err)
+	}
+	// Its finalizer: an update of the main resource with the spec unchanged.
+	fin := getCR(t)
+	fin.Finalizers = append(fin.Finalizers, "example.com/probe")
+	if err := opClient.Update(ctx, fin, client.DryRunAll); err != nil {
+		t.Errorf("finalizer update by the operator: %v", err)
+	}
+	// A cluster administrator may.
+	if err := admin.Update(ctx, cr.DeepCopy(), client.DryRunAll); err != nil {
+		t.Errorf("update by a cluster administrator: %v", err)
+	}
+}
+
+// testWriteProtectionDiffers: a match condition added by another field
+// manager would switch the policy off; server-side apply does not remove a
+// field it does not own, so the operator refuses to reconcile until an
+// administrator removes it.
+func testWriteProtectionDiffers(t *testing.T) {
+	vap := &admissionregistrationv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: operator.WriteProtectionPolicy}}
+	off := []byte(`{"spec":{"matchConditions":[{"name":"never","expression":"false"}]}}`)
+	if err := admin.Patch(ctx, vap, client.RawPatch(types.MergePatchType, off), client.FieldOwner("intruder")); err != nil {
+		t.Fatal(err)
+	}
+	// Drift the operator would otherwise repair.
+	if err := admin.Delete(ctx, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: "gpu-claim-write-protection"}}); err != nil {
+		t.Fatal(err)
+	}
+	if res := reconcile(t); res.RequeueAfter == 0 {
+		t.Fatal("no requeue while the write protection differs")
+	}
+	if c := condition(t, operator.ConditionWriteProtection); c == nil || c.Status != metav1.ConditionFalse || !strings.Contains(c.Message, "matchConditions") {
+		t.Fatalf("WriteProtectionReady %+v", c)
+	}
+	if exists(t, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, client.ObjectKey{Name: "gpu-claim-write-protection"}) {
+		t.Fatal("the operator reconciled while the write protection differs")
+	}
+	remove := []byte(`[{"op":"remove","path":"/spec/matchConditions"}]`)
+	if err := admin.Patch(ctx, vap, client.RawPatch(types.JSONPatchType, remove)); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(t)
+	if c := condition(t, operator.ConditionWriteProtection); c == nil || c.Status != metav1.ConditionTrue {
+		t.Fatalf("WriteProtectionReady %+v", c)
+	}
+	if !exists(t, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, client.ObjectKey{Name: "gpu-claim-write-protection"}) {
+		t.Fatal("the binding was not repaired once the write protection was back")
+	}
+	// Deleted outright, it is applied again.
+	if err := admin.Delete(ctx, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: operator.WriteProtectionPolicy}}); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(t)
+	if !exists(t, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, client.ObjectKey{Name: operator.WriteProtectionPolicy}) {
+		t.Fatal("the write protection binding was not applied again")
+	}
+}
+
+// testInvalidSpecRepairs: a route host outside the ingress domain is
+// refused, and the operator keeps the application in step with the last
+// valid spec on the resync.
+func testInvalidSpecRepairs(t *testing.T) {
+	cr := getCR(t)
+	cr.Spec.Route.Host = "portal.example.org"
+	if err := admin.Update(ctx, cr); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Delete(ctx, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: "controller-restrictions-pods"}}); err != nil {
+		t.Fatal(err)
+	}
+	res := reconcile(t)
+	if res.RequeueAfter < time.Minute {
+		t.Errorf("requeue %v, want the resync period", res.RequeueAfter)
+	}
+	st := getCR(t).Status
+	if c := meta.FindStatusCondition(st.Conditions, operator.ConditionSpecValid); c == nil || c.Reason != operator.ReasonInvalidSpec || !strings.Contains(c.Message, "not under the cluster ingress domain") {
+		t.Fatalf("SpecValid %+v", c)
+	}
+	if c := meta.FindStatusCondition(st.Conditions, operator.ConditionReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != operator.ReasonInvalidSpec {
+		t.Fatalf("Ready %+v", c)
+	}
+	if !exists(t, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, client.ObjectKey{Name: "controller-restrictions-pods"}) {
+		t.Error("drift not repaired while the spec is invalid")
+	}
+	route := unstr("route.openshift.io/v1", "Route")
+	if !exists(t, route, client.ObjectKey{Namespace: appNS, Name: operator.RouteName}) {
+		t.Fatal("Route missing")
+	}
+	if h, _, _ := unstructured.NestedString(route.Object, "spec", "host"); h != routeHost {
+		t.Errorf("Route host %q, want the last valid %s", h, routeHost)
+	}
+	if st.AppliedSpec == nil || st.AppliedSpec.Route.Host != routeHost {
+		t.Errorf("status.appliedSpec %+v", st.AppliedSpec)
+	}
+	cr = getCR(t)
+	cr.Spec.Route.Host = routeHost
+	if err := admin.Update(ctx, cr); err != nil {
+		t.Fatal(err)
+	}
+	markRolledOut(t)
+	reconcile(t)
+	if c := condition(t, operator.ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
+		t.Fatalf("Ready %+v after the spec is valid again", c)
+	}
+}
+
+// testPreflight: a Secret name the operator may not read is reported
+// before anything is written.
+func testPreflight(t *testing.T) {
+	cr := getCR(t)
+	cr.Spec.Secrets.OAuthClient = "other-oauth-client"
+	if err := admin.Update(ctx, cr); err != nil {
+		t.Fatal(err)
+	}
+	if res := reconcile(t); res.RequeueAfter == 0 {
+		t.Fatal("no requeue while rights are missing")
+	}
+	c := condition(t, operator.ConditionPermissions)
+	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != "Forbidden" || !strings.Contains(c.Message, "get the Secret "+appNS+"/other-oauth-client") {
+		t.Fatalf("PermissionsReady %+v", c)
+	}
+	if args := deploymentArgs(t, operator.ProxyDeployment); args["image"] != digestProxy {
+		t.Fatalf("proxy %v", args)
+	}
+	cr = getCR(t)
+	cr.Spec.Secrets.OAuthClient = ""
+	if err := admin.Update(ctx, cr); err != nil {
+		t.Fatal(err)
+	}
+	markRolledOut(t)
+	reconcile(t)
+	if c := condition(t, operator.ConditionPermissions); c == nil || c.Status != metav1.ConditionTrue {
+		t.Fatalf("PermissionsReady %+v", c)
 	}
 }

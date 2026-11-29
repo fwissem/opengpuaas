@@ -180,6 +180,10 @@ bundle-final: manifests operator-manifests ## Generate the bundle, refusing plac
 bundle-image: bundle-final ## Build the bundle image.
 	$(CONTAINER_TOOL) build --file bundle/bundle.Dockerfile --tag $(BUNDLE_IMG) bundle
 
+.PHONY: catalog-final
+catalog-final: ## Refuse a catalog whose base image or bundle reference is not pinned by digest (release).
+	go run ./hack/bundlegen -check-catalog
+
 .PHONY: catalog-image
-catalog-image: ## Build the catalog image from catalog/ (after opm render and opm validate).
+catalog-image: catalog-final ## Build the catalog image from catalog/ (after opm render and opm validate).
 	$(CONTAINER_TOOL) build --file catalog/Containerfile --tag $(CATALOG_IMG) catalog

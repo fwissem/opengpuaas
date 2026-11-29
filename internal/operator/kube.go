@@ -24,9 +24,12 @@ type Kube interface {
 	// Apply applies the object with server-side apply as FieldManager,
 	// taking over the fields it sets from any other manager.
 	Apply(ctx context.Context, obj *unstructured.Unstructured) error
+	// Create creates the object (a namespace that must not exist yet, a
+	// SelfSubjectAccessReview).
+	Create(ctx context.Context, obj client.Object) error
 	// Delete deletes the object; an object or kind that does not exist is
 	// not an error.
-	Delete(ctx context.Context, obj client.Object) error
+	Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error
 }
 
 // NewKube returns a Kube that writes with c and reads with reader (the
@@ -54,8 +57,12 @@ func (k *kube) Apply(ctx context.Context, obj *unstructured.Unstructured) error 
 	return k.c.Apply(ctx, client.ApplyConfigurationFromUnstructured(obj.DeepCopy()), client.FieldOwner(FieldManager), client.ForceOwnership)
 }
 
-func (k *kube) Delete(ctx context.Context, obj client.Object) error {
-	err := k.c.Delete(ctx, obj, client.PropagationPolicy("Background"))
+func (k *kube) Create(ctx context.Context, obj client.Object) error {
+	return k.c.Create(ctx, obj, client.FieldOwner(FieldManager))
+}
+
+func (k *kube) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	err := k.c.Delete(ctx, obj, append([]client.DeleteOption{client.PropagationPolicy("Background")}, opts...)...)
 	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
 		return nil
 	}

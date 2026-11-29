@@ -202,7 +202,7 @@ The order matters for the controller's identity. The policy bindings and Cluster
 
 **Status:** the operator, its bundle and catalog are in the repository and tested (unit tests, an envtest suite, server-side dry runs), but no catalog has yet been installed through a `Subscription` on a cluster. The Kustomize install above remains the verified path. The design and the operator's rights are in [olm-packaging.md](olm-packaging.md).
 
-With OLM, the operator renders the same `deploy/base` with the values of one cluster-scoped `DRAGPUPortal` named `cluster`, instead of a private overlay. It creates what `oc apply -k` and `install.sh` create (RBAC, admission policies, Deployments, Route, the OAuthClient with its client secret, the public URL ConfigMap), in the same order, and removes them in the order of the uninstall script when the `DRAGPUPortal` is deleted. You still create the namespace and the two Secrets, and grant the portal administrators.
+With OLM, the operator renders the same `deploy/base` with the values of one cluster-scoped `DRAGPUPortal` named `cluster`, instead of a private overlay. It creates what `oc apply -k` and `install.sh` create (RBAC, admission policies, Deployments, Route, the OAuthClient with its client secret, the public URL ConfigMap), in the same order, and removes them in the order of the uninstall script when the `DRAGPUPortal` is deleted. You still create (and label) the namespace and the two Secrets, and grant the portal administrators.
 
 **Images.** The catalog `quay.io/fer_wissem/dra-gpu-portal-catalog`, the bundle `quay.io/fer_wissem/dra-gpu-portal-bundle`, the operator and application image `quay.io/fer_wissem/dra-gpu-portal` (one image, three entry points), the Red Hat oauth-proxy and UBI micro. All are pinned by digest; the bundle lists them in `relatedImages`.
 
@@ -281,21 +281,28 @@ oc -n dra-gpu-portal-operator patch installplan <name> --type merge -p '{"spec":
 oc -n dra-gpu-portal-operator get csv -w     # PHASE Succeeded
 ```
 
-Installing the operator installs nothing of the application yet.
+Installing the operator installs nothing of the application yet. On start the operator applies the ValidatingAdmissionPolicy and binding `dragpuportal-write-protection`, and it does nothing while they are missing or changed (condition `WriteProtectionReady`).
+
+**Who may write the `DRAGPUPortal`.** Writing it is equivalent to cluster administration: it chooses the images that run with the controller's cluster-wide rights, the allocation pod image the policies admit, the node placement, and the route host that becomes the OAuth redirect URI, and deleting it removes the admission policies. Classic OLM generates, for every CRD a bundle owns, the ClusterRoles `<plural>.<group>-<version>-admin`, `-edit` and `-view` and aggregates them into the cluster's `admin`, `edit` and `view` roles (labels `rbac.authorization.k8s.io/aggregate-to-admin` and so on; the same on 4.21 and 5.x). For the `DRAGPUPortal`, which is cluster-scoped, that gives every verb to whoever holds `admin` through a ClusterRoleBinding, and create, update, patch and delete to whoever holds `edit` cluster-wide; RBAC cannot take that back. `dragpuportal-write-protection` therefore admits a create, update or delete of the `DRAGPUPortal`, status included, only from a cluster administrator (someone who may `escalate` ClusterRoles) and from the operator's ServiceAccount, which may write the status and its finalizer but not the spec. Holders of a namespace-scoped `admin` or `edit` binding were never concerned: the resource is cluster-scoped. Removing the operator leaves the policy in place, protecting the resource for as long as it exists; delete the policy and its binding by hand after the CRDs.
+
+**What OLM's roles add for `GPUAssignment`.** The bundle must own the `GPUAssignment` CRD too: OLM installs and upgrades only CRDs its CSV owns, and declaring it `required` would make OLM look for another operator that provides it, which does not exist, so the install would never resolve. OLM therefore also aggregates `gpuassignments.gaas.dra-gpu-portal.io-v1alpha1-admin` (verb `*` on `gpuassignments`), `-edit` (create, update, patch, delete) and `-view` (get, list, watch) into `admin`, `edit` and `view`. Compared with the project's own aggregated roles (`dra-gpu-portal-gpuassignments-edit`: get, list, watch, create, update, patch, delete for `edit` and `admin`; `-view` for `view`), `edit` and `view` gain nothing; `admin`, in each namespace where it is bound, gains `deletecollection` and any custom verb on the main resource. `deletecollection` deletes each assignment through the same admission as a single delete (`gpuassignment-policy` runs per object, and the controller's release finalizer still holds each one), and no shipped check asks for a custom verb on `gpuassignments` itself. No role gains anything on `gpuassignments/status`, `gpuassignments/finalizers` or the admin marker `gpuassignments/admin`: RBAC rules on `gpuassignments` do not cover its subresources. The portal administrator role `gaas-admin` is unaffected.
 
 ### 3. The namespace and the two Secrets, first
 
-The operator copies the OAuth client secret from a Secret and never generates one. Create the application namespace and both Secrets before the `DRAGPUPortal` (bash; no secret on a command line):
+The operator copies the OAuth client secret from a Secret and never generates one. Create the application namespace and both Secrets before the `DRAGPUPortal` (bash; no secret on a command line). The operator takes a namespace that exists already only when it carries the label `gaas.dra-gpu-portal.io/application-namespace=true`, which only a cluster administrator can set, and only while it holds no RoleBinding but the operator's own and OpenShift's defaults (`system:deployers`, `system:image-builders`, `system:image-pullers`, unchanged); any other is listed in `status.unexpectedRoleBindings` and the operator installs nothing until it is removed. Use `oc create namespace`, not `oc new-project`, which binds `admin` to the requester: whoever administers the namespace could mint tokens of the controller's ServiceAccount.
 
 ```sh
 oc create namespace dra-gpu-portal
+oc label namespace dra-gpu-portal gaas.dra-gpu-portal.io/application-namespace=true
 head -c 24 /dev/urandom | base64 | tr -d '\n' | oc -n dra-gpu-portal \
   create secret generic dra-gpu-portal-portal-session --from-file=session_secret=/dev/stdin
 head -c 32 /dev/urandom | base64 | tr -d '/+=\n' | oc -n dra-gpu-portal \
   create secret generic dra-gpu-portal-portal-oauth-client --from-file=client_secret=/dev/stdin
 ```
 
-The operator's rights name this namespace and the OAuth client Secret. If you choose other names (`spec.namespace`, `spec.secrets.oauthClient`), also grant its ServiceAccount (`system:serviceaccount:dra-gpu-portal-operator:dra-gpu-portal-operator`) `get` on that Secret and `delete` on that namespace; until then the `DRAGPUPortal` reports the forbidden step in its conditions.
+#### Another namespace or Secret name
+
+The operator's rights name this namespace and the OAuth client Secret. With install mode AllNamespaces a name in a rule applies in every namespace: the operator may read a Secret named `dra-gpu-portal-portal-oauth-client` in any namespace, and delete a namespace named `dra-gpu-portal`. If you choose other names (`spec.namespace`, `spec.secrets.oauthClient`), also grant its ServiceAccount (`system:serviceaccount:dra-gpu-portal-operator:dra-gpu-portal-operator`) `get` on that Secret and `delete` on that namespace. Before writing anything the operator asks the API server (SelfSubjectAccessReview) whether it holds both rights; until it does, the condition `PermissionsReady` is false with reason `Forbidden`, names the missing right, and nothing is installed.
 
 ### 4. The `DRAGPUPortal`
 
@@ -312,17 +319,17 @@ spec:
     product: productName
     card: parentUUID
   route:
-    host: gpu-portal.apps.example.com    # optional
+    host: gpu-portal.apps.example.com    # optional; under the cluster ingress domain
 ```
 
-Every value of the private overlay table above has its field; see [olm-packaging.md](olm-packaging.md), "Configuration". Images default to the bundle's `relatedImages`; `spec.images` overrides them, by digest. The operator validates the spec before applying anything and reports problems in the condition `SpecValid`. Then:
+Every value of the private overlay table above has its field; see [olm-packaging.md](olm-packaging.md), "Configuration". Images default to the bundle's `relatedImages`; `spec.images` overrides them, by digest. `route.host`, which becomes the OAuth redirect URI, must be under the cluster ingress domain (`oc get ingresses.config.openshift.io cluster -o jsonpath='{.spec.domain}'`); leave it empty to let the router choose. The operator validates the spec before applying anything and reports problems in the condition `SpecValid`. A spec that is refused later, after an install, is not applied: the operator keeps the application in step with the last valid spec (`status.appliedSpec`) on every resync and reports `Ready` false with reason `InvalidSpec`. Then:
 
 ```sh
 oc get dragpuportal cluster -w     # READY True
 oc get dragpuportal cluster -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'
 ```
 
-Each part has its condition (`NamespaceReady`, `RBACReady`, `PoliciesReady`, `ConfigurationReady`, `NetworkReady`, `MonitoringReady`, `RouteReady`, `OAuthClientReady`, `DeploymentsReady`); `PoolsAvailable` is false when a pool has no DeviceClass. The portal URL is `https://` followed by `status.routeHost`.
+Each part has its condition (`NamespaceReady`, `PoliciesReady`, `RBACReady`, `ConfigurationReady`, `NetworkReady`, `MonitoringReady`, `RouteReady`, `OAuthClientReady`, `DeploymentsReady`), besides `WriteProtectionReady`, `SpecValid` and `PermissionsReady`; `PoolsAvailable` is false when a pool has no DeviceClass. The portal URL is `https://` followed by `status.routeHost`.
 
 ### 5. Administrators, namespaces, quotas
 
@@ -330,10 +337,10 @@ As with the Kustomize install: `scripts/grant-admin.sh` for the portal administr
 
 ### Changes, upgrade, removal
 
-- **Change a setting** by editing the `DRAGPUPortal` (`oc edit dragpuportal cluster`). A change of pools reaches the arguments, the parameter ConfigMap and the policies in one reconcile, with the policies loosened first and tightened once the Deployments are rolled out. The pools page of the Admin view shows overlay patches; with the operator, change `spec.pools` instead. `spec.namespace` cannot change.
+- **Change a setting** by editing the `DRAGPUPortal` (`oc edit dragpuportal cluster`; a cluster administrator). A change of pools takes at least two reconciles: the first loosens the policies and the parameter ConfigMap to every pool of both lists and gives the Deployments the new arguments, the one after the rollout tightens them to the new list. The pools page of the Admin view shows overlay patches; with the operator, change `spec.pools` instead. `spec.namespace` cannot change.
 - **Upgrade** through the `Subscription` (approve the new install plan). OLM updates the CRDs; assignments are untouched.
-- **Remove the application** by deleting the `DRAGPUPortal`. It is refused while any `GPUAssignment` exists, and the condition `Deleting` gives the count (`oc get gpuassignments.gaas.dra-gpu-portal.io -A` lists them). The operator then deletes the policy bindings and ClusterRoleBindings, the namespace with the Secrets, then the policies, the OAuthClient and the ClusterRoles. The CRDs stay.
-- **Remove the operator** afterwards: delete the `Subscription`, the CSV (`oc -n dra-gpu-portal-operator delete csv <name>`), the OperatorGroup, the CatalogSource and the namespace `dra-gpu-portal-operator`. Removing the operator first leaves the application and its protections running, unmanaged. Delete the CRDs last, by hand, and only when no assignment is left.
+- **Remove the application** by deleting the `DRAGPUPortal`. It is refused while any `GPUAssignment` exists, and the condition `Deleting` gives the count (`oc get gpuassignments.gaas.dra-gpu-portal.io -A` lists them); the count is taken again on every pass until the bindings are gone. The operator then deletes the policy bindings and ClusterRoleBindings, the namespace with the Secrets, then the policies, the OAuthClient and the ClusterRoles, each only if it carries the label `app.kubernetes.io/managed-by=dra-gpu-portal-operator`, and only in the namespace recorded in `status.namespace` (when it is empty, nothing was installed and nothing is deleted). The CRDs and `dragpuportal-write-protection` stay.
+- **Remove the operator** afterwards: delete the `Subscription`, the CSV (`oc -n dra-gpu-portal-operator delete csv <name>`), the OperatorGroup, the CatalogSource and the namespace `dra-gpu-portal-operator`. Removing the operator first leaves the application and its protections running, unmanaged. Delete the CRDs last, by hand, and only when no assignment is left; then the ValidatingAdmissionPolicyBinding and ValidatingAdmissionPolicy `dragpuportal-write-protection`.
 
 ## Known limitations
 

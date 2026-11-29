@@ -169,13 +169,18 @@ Dynamic Resource Allocation: users request a GPUAssignment, from the portal or
 as a manifest, and the controller reserves a device of the chosen pool for the
 assignment's duration.
 
-Install: create the namespace and the two Secrets of the login proxy
-(docs/install.md), then the DRAGPUPortal named cluster with your pools. The
-operator renders the application from the same manifests as the Kustomize
-install, applies the admission policies before the Deployments, and reports
-each part in the status. Deleting the DRAGPUPortal removes the application in
-the documented order, and is refused while any GPUAssignment exists. Removing
-the operator alone leaves the application, and its protections, in place.`
+Install: create the namespace, label it
+gaas.dra-gpu-portal.io/application-namespace=true, and create the two Secrets
+of the login proxy (docs/install.md), then the DRAGPUPortal named cluster with
+your pools. The operator renders the application from the same manifests as
+the Kustomize install, applies the admission policies before any role or
+Deployment, and reports each part in the status. Only cluster administrators
+may write the DRAGPUPortal: the operator guards it with the admission policy
+dragpuportal-write-protection, since OLM aggregates the CRD's roles into the
+cluster's admin and edit roles. Deleting the DRAGPUPortal removes the
+application in the documented order, and is refused while any GPUAssignment
+exists. Removing the operator alone leaves the application, and its
+protections, in place.`
 
 func clusterServiceVersion(r Release) ([]byte, error) {
 	rules, err := operator.OperatorRules()
@@ -381,3 +386,61 @@ func operatorDeployment(r Release) appsv1.DeploymentSpec {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// fromLine is a FROM instruction of a Containerfile.
+var fromLine = regexp.MustCompile(`(?m)^FROM\s+(\S+)`)
+
+// CheckCatalog refuses a catalog that is not fit to publish: the base image
+// of catalog/Containerfile must be pinned by a digest that is not the
+// placeholder, and every olm.bundle of the file-based catalog must name its
+// bundle image by digest, not by tag (make catalog-final, which make
+// catalog-image runs). root is the repository root.
+func CheckCatalog(root string) error {
+	var errs []string
+	cf, err := os.ReadFile(filepath.Join(root, "catalog", "Containerfile"))
+	if err != nil {
+		return err
+	}
+	froms := fromLine.FindAllSubmatch(cf, -1)
+	if len(froms) == 0 {
+		errs = append(errs, "catalog/Containerfile has no FROM")
+	}
+	for _, m := range froms {
+		ref := string(m[1])
+		switch {
+		case !digested.MatchString(ref):
+			errs = append(errs, fmt.Sprintf("catalog/Containerfile: base image %s is not pinned by digest", ref))
+		case strings.HasSuffix(ref, placeholder):
+			errs = append(errs, fmt.Sprintf("catalog/Containerfile: base image %s carries the placeholder digest (oc image info <image> on a machine logged in to the registry)", ref))
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(root, "catalog", Package, "catalog.yaml"))
+	if err != nil {
+		return err
+	}
+	bundles := 0
+	for _, doc := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n---\n") {
+		var d struct {
+			Schema string `json:"schema"`
+			Name   string `json:"name"`
+			Image  string `json:"image"`
+		}
+		if err := yaml.Unmarshal([]byte(doc), &d); err != nil {
+			return fmt.Errorf("catalog.yaml: %w", err)
+		}
+		if d.Schema != "olm.bundle" {
+			continue
+		}
+		bundles++
+		if !digested.MatchString(d.Image) || strings.HasSuffix(d.Image, placeholder) {
+			errs = append(errs, fmt.Sprintf("catalog.yaml: bundle %s names its image %q by tag, not by digest (replace the stub with opm render <bundle image>@sha256:<digest>)", d.Name, d.Image))
+		}
+	}
+	if bundles == 0 {
+		errs = append(errs, "catalog.yaml has no olm.bundle")
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("catalog: %s", strings.Join(errs, "; "))
+	}
+	return nil
+}

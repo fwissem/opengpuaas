@@ -27,9 +27,10 @@ type Part string
 
 // The parts, in install order.
 const (
+	// PartNamespace is the namespace and the ServiceAccounts.
 	PartNamespace     Part = "Namespace"
-	PartRBAC          Part = "RBAC"
 	PartPolicies      Part = "Policies"
+	PartRBAC          Part = "RBAC"
 	PartConfiguration Part = "Configuration"
 	PartNetwork       Part = "Network"
 	PartMonitoring    Part = "Monitoring"
@@ -39,10 +40,12 @@ const (
 )
 
 // InstallOrder lists the parts in the order they are applied on install:
-// the admission policies before any Deployment, so that the controller
-// never runs unfenced.
+// the namespace and the ServiceAccounts, then the admission policies and
+// their bindings, and only then the Roles, ClusterRoles and their bindings,
+// so that no identity of the application holds a right before the policies
+// that fence it are in place; the Deployments come last.
 var InstallOrder = []Part{
-	PartNamespace, PartRBAC, PartPolicies, PartConfiguration, PartNetwork,
+	PartNamespace, PartPolicies, PartRBAC, PartConfiguration, PartNetwork,
 	PartMonitoring, PartRoute, PartOAuthClient, PartDeployments,
 }
 
@@ -62,7 +65,9 @@ const (
 	AdminRole              = "gaas-admin"
 	PublicURLAnnotation    = "gaas.dra-gpu-portal.io/public-url"
 	policyParamsProtection = "policy-params-protection"
-	paramsPolicyBinding    = "gpuassignment-policy"
+	paramsPolicyBinding    = ParamsPolicy
+	// ParamsPolicy is the policy that reads the parameter ConfigMap.
+	ParamsPolicy = "gpuassignment-policy"
 )
 
 // partOf maps each kind of deploy/base to its part. A kind that is not
@@ -70,7 +75,7 @@ const (
 // The CRD is left out: OLM installs and upgrades it from the bundle.
 var partOf = map[string]Part{
 	"Namespace":                        PartNamespace,
-	"ServiceAccount":                   PartRBAC,
+	"ServiceAccount":                   PartNamespace,
 	"Role":                             PartRBAC,
 	"RoleBinding":                      PartRBAC,
 	"ClusterRole":                      PartRBAC,
@@ -182,8 +187,22 @@ func PublicURLConfig(namespace, publicURL string) *unstructured.Unstructured {
 		},
 		"data": map[string]any{"publicURL": publicURL},
 	}}
+	setManaged(u)
 	return u
 }
+
+// setManaged adds the operator's managed-by label.
+func setManaged(u *unstructured.Unstructured) {
+	labels := u.GetLabels()
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	labels[ManagedByLabel] = ManagedByValue
+	u.SetLabels(labels)
+}
+
+// IsManaged tells whether an object carries the operator's managed-by label.
+func IsManaged(labels map[string]string) bool { return labels[ManagedByLabel] == ManagedByValue }
 
 func serviceAccount(ns, name string) string { return "system:serviceaccount:" + ns + ":" + name }
 
@@ -204,9 +223,13 @@ func transform(u *unstructured.Unstructured, s Settings) error {
 	} else {
 		u.SetNamespace(s.Namespace)
 	}
+	setManaged(u)
 	switch kind {
 	case "Namespace":
 		u.SetName(s.Namespace)
+		labels := u.GetLabels()
+		labels[ApplicationNamespaceLabel] = "true"
+		u.SetLabels(labels)
 	case "RoleBinding", "ClusterRoleBinding":
 		return setSubjects(u, s.Namespace)
 	case "ConfigMap":
@@ -333,24 +356,34 @@ func setPolicy(u *unstructured.Unstructured, s Settings) error {
 // isLiteral tells whether a CEL expression is a string literal or a list of
 // string literals, as the overlay-patched settings are.
 func isLiteral(expr string) bool {
+	_, ok := celStrings(expr)
+	return ok
+}
+
+// celStrings returns the strings of a CEL string literal (one) or list of
+// string literals, and whether expr is one.
+func celStrings(expr string) ([]string, bool) {
 	e := strings.TrimSpace(expr)
 	if strings.HasPrefix(e, `"`) && strings.HasSuffix(e, `"`) {
-		_, err := strconv.Unquote(e)
-		return err == nil
+		v, err := strconv.Unquote(e)
+		return []string{v}, err == nil
 	}
 	if !strings.HasPrefix(e, "[") || !strings.HasSuffix(e, "]") {
-		return false
+		return nil, false
 	}
 	inner := strings.TrimSpace(e[1 : len(e)-1])
 	if inner == "" {
-		return true
+		return []string{}, true
 	}
+	var out []string
 	for _, item := range strings.Split(inner, ",") {
-		if _, err := strconv.Unquote(strings.TrimSpace(item)); err != nil {
-			return false
+		v, err := strconv.Unquote(strings.TrimSpace(item))
+		if err != nil {
+			return nil, false
 		}
+		out = append(out, v)
 	}
-	return true
+	return out, true
 }
 
 func setServerName(u *unstructured.Unstructured, ns string) error {

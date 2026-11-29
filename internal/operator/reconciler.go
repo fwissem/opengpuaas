@@ -4,17 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -31,10 +35,19 @@ const Finalizer = "gaas.dra-gpu-portal.io/uninstall"
 
 // Condition types besides the <Part>Ready conditions.
 const (
-	ConditionSpecValid      = "SpecValid"
-	ConditionPoolsAvailable = "PoolsAvailable"
-	ConditionReady          = "Ready"
-	ConditionDeleting       = "Deleting"
+	ConditionWriteProtection = "WriteProtectionReady"
+	ConditionSpecValid       = "SpecValid"
+	ConditionPermissions     = "PermissionsReady"
+	ConditionPoolsAvailable  = "PoolsAvailable"
+	ConditionReady           = "Ready"
+	ConditionDeleting        = "Deleting"
+)
+
+// Reasons of the SpecValid condition that leave the application running
+// with the last valid spec.
+const (
+	ReasonInvalidSpec      = "InvalidSpec"
+	ReasonNamespaceChanged = "NamespaceChanged"
 )
 
 // ConditionFor is the condition type that reports a part.
@@ -48,7 +61,15 @@ const (
 	waitAssignment = 30 * time.Second
 )
 
-var routeGVK = schema.GroupVersionKind{Group: "route.openshift.io", Version: "v1", Kind: "Route"}
+var (
+	routeGVK   = schema.GroupVersionKind{Group: "route.openshift.io", Version: "v1", Kind: "Route"}
+	ingressGVK = schema.GroupVersionKind{Group: "config.openshift.io", Version: "v1", Kind: "Ingress"}
+	vapGVK     = schema.GroupVersionKind{Group: "admissionregistration.k8s.io", Version: "v1", Kind: "ValidatingAdmissionPolicy"}
+)
+
+// IngressConfigName is the cluster's ingress configuration, whose
+// spec.domain bounds the route host.
+const IngressConfigName = "cluster"
 
 // Reconciler reconciles the DRAGPUPortal named cluster into the application.
 type Reconciler struct {
@@ -58,7 +79,9 @@ type Reconciler struct {
 	Kube Kube
 	// Images are the default images.
 	Images Images
-	// OperatorNamespace is the operator's own namespace.
+	// OperatorNamespace is the operator's own namespace; with
+	// OperatorServiceAccountName it gives the user name the write
+	// protection admits.
 	OperatorNamespace string
 }
 
@@ -83,6 +106,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// The CRD refuses any other name; nothing to do.
 		return ctrl.Result{}, nil
 	}
+	// Nothing is done while the DRAGPUPortal is not protected: whoever
+	// could write it could choose what the operator runs and removes.
+	if err := r.ensureWriteProtection(ctx); err != nil {
+		msg := "the operator does not reconcile until the ValidatingAdmissionPolicy and binding " + WriteProtectionPolicy + " guard this resource: " + err.Error()
+		setCondition(&cr, ConditionWriteProtection, false, "NotInPlace", msg)
+		notReady(&cr, "WriteProtectionNotInPlace", msg)
+		return ctrl.Result{RequeueAfter: waitAssignment}, r.updateStatus(ctx, &cr)
+	}
+	setCondition(&cr, ConditionWriteProtection, true, "InPlace", "only cluster administrators and the operator may write this resource")
 	if !cr.DeletionTimestamp.IsZero() {
 		res, err := r.uninstall(ctx, &cr)
 		if errors.Is(err, errFinalizerRemoved) {
@@ -99,6 +131,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	res, err := r.install(ctx, &cr)
 	cr.Status.ObservedGeneration = cr.Generation
 	return res, errors.Join(err, r.updateStatus(ctx, &cr))
+}
+
+// ensureWriteProtection checks the policy guarding the DRAGPUPortal and
+// applies it again when it is missing or differs.
+func (r *Reconciler) ensureWriteProtection(ctx context.Context) error {
+	user := OperatorUser(r.OperatorNamespace)
+	err := CheckWriteProtection(ctx, r.Kube, user)
+	if err == nil {
+		return nil
+	}
+	ctrl.LoggerFrom(ctx).Info("repairing the write protection of the DRAGPUPortal", "problem", err.Error())
+	return EnsureWriteProtection(ctx, r.Kube, user)
 }
 
 func (r *Reconciler) updateStatus(ctx context.Context, cr *v1alpha1.DRAGPUPortal) error {
@@ -141,26 +185,56 @@ func (r *Reconciler) applyPart(ctx context.Context, cr *v1alpha1.DRAGPUPortal, p
 	return nil
 }
 
+// install validates the spec and applies it. An invalid spec, or one that
+// names another namespace than the one installed into, is not applied:
+// the operator keeps repairing drift with the last valid spec
+// (status.appliedSpec) on every resync and reports why the current one is
+// refused.
 func (r *Reconciler) install(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (ctrl.Result, error) {
+	st := &cr.Status
+	domain, domainErr := r.ingressDomain(ctx)
+	check := func(s Settings) (string, string) {
+		if err := s.Validate(r.OperatorNamespace, domain); err != nil {
+			msg := err.Error()
+			if domainErr != nil && s.RouteHost != "" {
+				msg += " (reading ingresses.config.openshift.io/" + IngressConfigName + ": " + string(apierrors.ReasonForError(domainErr)) + ")"
+			}
+			return ReasonInvalidSpec, msg
+		}
+		if st.Namespace != "" && st.Namespace != s.Namespace {
+			return ReasonNamespaceChanged, fmt.Sprintf("the application is installed in %s; delete this DRAGPUPortal and create it again to move it", st.Namespace)
+		}
+		return "", ""
+	}
+	s := FromSpec(cr.Spec, r.Images)
+	refused, refusal := check(s)
+	if refused == "" {
+		setCondition(cr, ConditionSpecValid, true, "Valid", "the spec is valid")
+		st.AppliedSpec = cr.Spec.DeepCopy()
+		return r.apply(ctx, cr, s)
+	}
+	setCondition(cr, ConditionSpecValid, false, refused, refusal)
+	if st.AppliedSpec == nil {
+		notReady(cr, refused, "the spec is refused and no earlier spec was applied; nothing was applied")
+		return ctrl.Result{RequeueAfter: resyncPeriod}, nil
+	}
+	last := FromSpec(*st.AppliedSpec, r.Images)
+	if again, why := check(last); again != "" {
+		notReady(cr, refused, "the spec is refused and the last applied spec is no longer valid ("+why+"); nothing was applied")
+		return ctrl.Result{RequeueAfter: resyncPeriod}, nil
+	}
+	res, err := r.apply(ctx, cr, last)
+	notReady(cr, refused, "the spec is refused; the application is kept in step with the last valid spec")
+	if err == nil && (res.RequeueAfter == 0 || res.RequeueAfter > resyncPeriod) {
+		res = ctrl.Result{RequeueAfter: resyncPeriod}
+	}
+	return res, err
+}
+
+// apply applies valid settings, in the order of InstallOrder.
+func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Settings) (ctrl.Result, error) {
 	log := ctrl.LoggerFrom(ctx)
 	st := &cr.Status
-	s := FromSpec(cr.Spec, r.Images)
-	if err := s.Validate(r.OperatorNamespace); err != nil {
-		setCondition(cr, ConditionSpecValid, false, "InvalidSpec", err.Error())
-		notReady(cr, "InvalidSpec", "the spec is invalid; nothing was applied")
-		return ctrl.Result{}, nil
-	}
-	if st.Namespace != "" && st.Namespace != s.Namespace {
-		msg := fmt.Sprintf("the application is installed in %s; delete this DRAGPUPortal and create it again to move it", st.Namespace)
-		setCondition(cr, ConditionSpecValid, false, "NamespaceChanged", msg)
-		notReady(cr, "NamespaceChanged", msg)
-		return ctrl.Result{}, nil
-	}
-	setCondition(cr, ConditionSpecValid, true, "Valid", "the spec is valid")
-
-	desired := s.PolicySettings()
-	transitional := TransitionalPolicySettings(st.PolicySettings, desired)
-	inTransition := !SamePolicySettings(transitional, desired)
 
 	host := st.RouteHost
 	if s.RouteHost != "" {
@@ -173,21 +247,37 @@ func (r *Reconciler) install(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (ct
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+
+	// Before anything is written: the rights uninstall will need, and a
+	// namespace the application may take.
+	if ok, err := r.preflight(ctx, cr, s); !ok || err != nil {
+		return ctrl.Result{RequeueAfter: waitAssignment}, err
+	}
+	if ok, res, err := r.acceptNamespace(ctx, cr, s.Namespace, want); !ok || err != nil {
+		return res, err
+	}
+
+	// The settings the policies carry are read from the live policies.
+	desired := s.PolicySettings()
+	live, err := r.livePolicies(ctx, want)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	transitional := TransitionalPolicySettings(CarriedPolicySettings(live), desired)
+	inTransition := !SamePolicySettings(transitional, desired)
 	trans, err := Render(s.WithPolicySettings(transitional))
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	// 1-2. Namespace and RBAC.
+	// 1. The namespace and the ServiceAccounts.
 	if err := r.applyPart(ctx, cr, PartNamespace, want[PartNamespace]); err != nil {
 		return ctrl.Result{}, err
 	}
 	st.Namespace = s.Namespace
-	if err := r.applyPart(ctx, cr, PartRBAC, want[PartRBAC]); err != nil {
-		return ctrl.Result{}, err
-	}
-	// 3-4. Policies and the parameter ConfigMap, loosened first: they carry
-	// the transitional settings until the Deployments carry the new ones.
+	// 2. The policies and their bindings, loosened first: they carry the
+	// transitional settings until the Deployments carry the new ones. No
+	// role or binding of the application exists before them.
 	if err := r.applyPart(ctx, cr, PartPolicies, trans[PartPolicies]); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -197,6 +287,11 @@ func (r *Reconciler) install(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (ct
 		setCondition(cr, ConditionFor(PartPolicies), false, "Transitional",
 			fmt.Sprintf("the policies carry pools %s and opt-in label %s until the Deployments are rolled out", strings.Join(transitional.Pools, ","), transitional.OptInLabel))
 	}
+	// 3. Roles, ClusterRoles and their bindings.
+	if err := r.applyPart(ctx, cr, PartRBAC, want[PartRBAC]); err != nil {
+		return ctrl.Result{}, err
+	}
+	// 4. The parameter ConfigMap, with the transitional settings.
 	if err := r.applyPart(ctx, cr, PartConfiguration, trans[PartConfiguration]); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -265,6 +360,187 @@ func (r *Reconciler) install(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (ct
 	}
 	setCondition(cr, ConditionReady, true, "Ready", "the application is installed and rolled out")
 	return ctrl.Result{RequeueAfter: resyncPeriod}, nil
+}
+
+// ingressDomain returns spec.domain of the cluster's ingress configuration.
+func (r *Reconciler) ingressDomain(ctx context.Context) (string, error) {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(ingressGVK)
+	if err := r.Kube.Get(ctx, client.ObjectKey{Name: IngressConfigName}, u); err != nil {
+		return "", err
+	}
+	domain, _, _ := unstructured.NestedString(u.Object, "spec", "domain")
+	if domain == "" {
+		return "", errors.New("spec.domain is empty")
+	}
+	return domain, nil
+}
+
+// preflight asks the API server, before anything is written, whether the
+// operator may do what uninstall will need: delete the namespace and read
+// the OAuth client Secret. Its ClusterRole names the default namespace and
+// Secret only; a site that chooses others grants those rights by hand.
+func (r *Reconciler) preflight(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Settings) (bool, error) {
+	checks := []struct {
+		what  string
+		attrs authorizationv1.ResourceAttributes
+	}{
+		{"delete the namespace " + s.Namespace, authorizationv1.ResourceAttributes{Verb: "delete", Version: "v1", Resource: "namespaces", Namespace: s.Namespace, Name: s.Namespace}},
+		{"get the Secret " + s.Namespace + "/" + s.OAuthClientSecret, authorizationv1.ResourceAttributes{Verb: "get", Version: "v1", Resource: "secrets", Namespace: s.Namespace, Name: s.OAuthClientSecret}},
+	}
+	var missing []string
+	for _, c := range checks {
+		attrs := c.attrs
+		review := &authorizationv1.SelfSubjectAccessReview{Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &attrs}}
+		if err := r.Kube.Create(ctx, review); err != nil {
+			setCondition(cr, ConditionPermissions, false, "ReviewFailed", "cannot ask the API server for the operator's rights: "+string(apierrors.ReasonForError(err)))
+			notReady(cr, "PermissionsUnknown", "cannot ask the API server for the operator's rights")
+			return false, err
+		}
+		if !review.Status.Allowed {
+			missing = append(missing, c.what)
+		}
+	}
+	if len(missing) > 0 {
+		msg := "the operator may not " + strings.Join(missing, " nor ") + ": grant these rights to its ServiceAccount (docs/install.md, \"Another namespace or Secret name\"); nothing is installed until then"
+		setCondition(cr, ConditionPermissions, false, "Forbidden", msg)
+		notReady(cr, "PermissionsMissing", msg)
+		return false, nil
+	}
+	setCondition(cr, ConditionPermissions, true, "Granted", "the operator may delete the namespace and read the OAuth client Secret")
+	return true, nil
+}
+
+// acceptNamespace makes sure the application may take its namespace: one
+// that does not exist yet is created by the operator; one that exists must
+// carry ApplicationNamespaceLabel=true, which only a cluster administrator
+// can set, and hold no RoleBinding the operator did not render but
+// OpenShift's defaults. Otherwise the operator would take over a namespace
+// whose administrators could mint tokens of the controller's ServiceAccount.
+func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.DRAGPUPortal, ns string, want Rendered) (bool, ctrl.Result, error) {
+	cond := ConditionFor(PartNamespace)
+	var cur corev1.Namespace
+	err := r.Kube.Get(ctx, client.ObjectKey{Name: ns}, &cur)
+	if apierrors.IsNotFound(err) {
+		obj := want.Find("Namespace", ns)
+		if obj == nil {
+			return false, ctrl.Result{}, fmt.Errorf("the render has no namespace %s", ns)
+		}
+		if err := r.Kube.Create(ctx, obj.DeepCopy()); err != nil {
+			if apierrors.IsAlreadyExists(err) {
+				return false, ctrl.Result{RequeueAfter: time.Second}, nil // check it again
+			}
+			setCondition(cr, cond, false, "CreateFailed", fmt.Sprintf("cannot create the namespace %s: %s", ns, apierrors.ReasonForError(err)))
+			return false, ctrl.Result{}, err
+		}
+		cr.Status.UnexpectedRoleBindings = nil
+		return true, ctrl.Result{}, nil
+	}
+	if err != nil {
+		return false, ctrl.Result{}, err
+	}
+	if !cur.DeletionTimestamp.IsZero() {
+		msg := "the namespace " + ns + " is being deleted"
+		setCondition(cr, cond, false, "NamespaceTerminating", msg)
+		notReady(cr, "NamespaceTerminating", msg)
+		return false, ctrl.Result{RequeueAfter: waitShort}, nil
+	}
+	if cur.Labels[ApplicationNamespaceLabel] != "true" {
+		msg := fmt.Sprintf("the namespace %s exists and is not marked for the application: a cluster administrator labels it %s=true, or the spec names a namespace that does not exist yet", ns, ApplicationNamespaceLabel)
+		setCondition(cr, cond, false, "NamespaceNotAccepted", msg)
+		notReady(cr, "NamespaceNotAccepted", msg)
+		return false, ctrl.Result{RequeueAfter: waitAssignment}, nil
+	}
+	unexpected, err := r.unexpectedRoleBindings(ctx, ns, want)
+	if err != nil {
+		setCondition(cr, cond, false, "ListFailed", "cannot list the RoleBindings of "+ns+": "+string(apierrors.ReasonForError(err)))
+		return false, ctrl.Result{}, err
+	}
+	cr.Status.UnexpectedRoleBindings = unexpected
+	if len(unexpected) > 0 {
+		msg := fmt.Sprintf("the namespace %s holds RoleBindings the operator did not render: %s. Only cluster administrators may hold rights in the application namespace: remove them", ns, strings.Join(unexpected, ", "))
+		setCondition(cr, cond, false, "UnexpectedRoleBindings", msg)
+		notReady(cr, "UnexpectedRoleBindings", msg)
+		return false, ctrl.Result{RequeueAfter: waitAssignment}, nil
+	}
+	return true, ctrl.Result{}, nil
+}
+
+// unexpectedRoleBindings returns the names of the RoleBindings of ns that
+// are neither rendered by the operator (same role and subjects) nor one of
+// the bindings OpenShift creates in every namespace.
+func (r *Reconciler) unexpectedRoleBindings(ctx context.Context, ns string, want Rendered) ([]string, error) {
+	var list rbacv1.RoleBindingList
+	if err := r.Kube.List(ctx, &list, client.InNamespace(ns)); err != nil {
+		return nil, err
+	}
+	rendered := map[string]rbacv1.RoleBinding{}
+	for _, u := range want[PartRBAC] {
+		if u.GetKind() != "RoleBinding" {
+			continue
+		}
+		var rb rbacv1.RoleBinding
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, &rb); err != nil {
+			return nil, err
+		}
+		rendered[rb.Name] = rb
+	}
+	var out []string
+	for _, rb := range list.Items {
+		if w, ok := rendered[rb.Name]; ok && w.RoleRef == rb.RoleRef && reflect.DeepEqual(w.Subjects, rb.Subjects) {
+			continue
+		}
+		if IsOpenShiftDefaultRoleBinding(rb) {
+			continue
+		}
+		out = append(out, rb.Name)
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// IsOpenShiftDefaultRoleBinding tells whether rb is one of the bindings
+// OpenShift's controllers create in every namespace, unchanged: the
+// deployer and builder ServiceAccounts' and the image pullers' (older
+// releases). Their subjects are identities of the namespace itself.
+func IsOpenShiftDefaultRoleBinding(rb rbacv1.RoleBinding) bool {
+	ns := rb.Namespace
+	defaults := map[string]struct {
+		role    string
+		subject rbacv1.Subject
+	}{
+		"system:deployers":      {"system:deployer", rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: "deployer", Namespace: ns}},
+		"system:image-builders": {"system:image-builder", rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: "builder", Namespace: ns}},
+		"system:image-pullers":  {"system:image-puller", rbacv1.Subject{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: "system:serviceaccounts:" + ns}},
+	}
+	d, ok := defaults[rb.Name]
+	if !ok || rb.RoleRef != (rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: d.role}) {
+		return false
+	}
+	for _, sub := range rb.Subjects {
+		if sub != d.subject {
+			return false
+		}
+	}
+	return true
+}
+
+// livePolicies returns the application's admission policies that exist, in
+// render order.
+func (r *Reconciler) livePolicies(ctx context.Context, want Rendered) ([]*unstructured.Unstructured, error) {
+	var out []*unstructured.Unstructured
+	for _, name := range want.Names("ValidatingAdmissionPolicy") {
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(vapGVK)
+		if err := r.Kube.Get(ctx, client.ObjectKey{Name: name}, u); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return nil, fmt.Errorf("get ValidatingAdmissionPolicy %s: %w", name, err)
+		}
+		out = append(out, u)
+	}
+	return out, nil
 }
 
 func (r *Reconciler) routeHost(ctx context.Context, ns string) (string, error) {

@@ -45,53 +45,23 @@ spec:
     as a manifest, and the controller reserves a device of the chosen pool for the
     assignment's duration.
 
-    Install: create the namespace and the two Secrets of the login proxy
-    (docs/install.md), then the DRAGPUPortal named cluster with your pools. The
-    operator renders the application from the same manifests as the Kustomize
-    install, applies the admission policies before the Deployments, and reports
-    each part in the status. Deleting the DRAGPUPortal removes the application in
-    the documented order, and is refused while any GPUAssignment exists. Removing
-    the operator alone leaves the application, and its protections, in place.
+    Install: create the namespace, label it
+    gaas.dra-gpu-portal.io/application-namespace=true, and create the two Secrets
+    of the login proxy (docs/install.md), then the DRAGPUPortal named cluster with
+    your pools. The operator renders the application from the same manifests as
+    the Kustomize install, applies the admission policies before any role or
+    Deployment, and reports each part in the status. Only cluster administrators
+    may write the DRAGPUPortal: the operator guards it with the admission policy
+    dragpuportal-write-protection, since OLM aggregates the CRD's roles into the
+    cluster's admin and edit roles. Deleting the DRAGPUPortal removes the
+    application in the documented order, and is refused while any GPUAssignment
+    exists. Removing the operator alone leaves the application, and its
+    protections, in place.
   displayName: DRA GPU Portal
   install:
     spec:
       clusterPermissions:
       - rules:
-        - apiGroups:
-          - gaas.dra-gpu-portal.io
-          resources:
-          - dragpuportals
-          verbs:
-          - list
-          - watch
-        - apiGroups:
-          - gaas.dra-gpu-portal.io
-          resourceNames:
-          - cluster
-          resources:
-          - dragpuportals
-          verbs:
-          - get
-          - update
-          - patch
-        - apiGroups:
-          - gaas.dra-gpu-portal.io
-          resourceNames:
-          - cluster
-          resources:
-          - dragpuportals/status
-          verbs:
-          - get
-          - update
-          - patch
-        - apiGroups:
-          - gaas.dra-gpu-portal.io
-          resourceNames:
-          - cluster
-          resources:
-          - dragpuportals/finalizers
-          verbs:
-          - update
         - apiGroups:
           - gaas.dra-gpu-portal.io
           resources:
@@ -232,10 +202,43 @@ spec:
           - get
           - create
           - update
+        - apiGroups:
+          - ""
+          resourceNames:
+          - dra-gpu-portal-policy-params
+          resources:
+          - configmaps
+          verbs:
+          - get
+          - patch
         - nonResourceURLs:
           - /metrics
           verbs:
           - get
+        - apiGroups:
+          - gaas.dra-gpu-portal.io
+          resources:
+          - dragpuportals
+          verbs:
+          - list
+          - watch
+        - apiGroups:
+          - gaas.dra-gpu-portal.io
+          resourceNames:
+          - cluster
+          resources:
+          - dragpuportals
+          verbs:
+          - get
+          - update
+        - apiGroups:
+          - gaas.dra-gpu-portal.io
+          resourceNames:
+          - cluster
+          resources:
+          - dragpuportals/status
+          verbs:
+          - update
         - apiGroups:
           - ""
           resources:
@@ -262,7 +265,6 @@ spec:
           resources:
           - serviceaccounts
           verbs:
-          - get
           - patch
         - apiGroups:
           - ""
@@ -278,7 +280,6 @@ spec:
         - apiGroups:
           - ""
           resourceNames:
-          - dra-gpu-portal-policy-params
           - dra-gpu-portal-portal-config
           resources:
           - configmaps
@@ -296,6 +297,26 @@ spec:
           - dra-gpu-portal-portal-oauth-client
           resources:
           - secrets
+          verbs:
+          - get
+        - apiGroups:
+          - rbac.authorization.k8s.io
+          resources:
+          - rolebindings
+          verbs:
+          - list
+        - apiGroups:
+          - authorization.k8s.io
+          resources:
+          - selfsubjectaccessreviews
+          verbs:
+          - create
+        - apiGroups:
+          - config.openshift.io
+          resourceNames:
+          - cluster
+          resources:
+          - ingresses
           verbs:
           - get
         - apiGroups:
@@ -332,7 +353,6 @@ spec:
           resources:
           - networkpolicies
           verbs:
-          - get
           - patch
         - apiGroups:
           - monitoring.coreos.com
@@ -348,7 +368,6 @@ spec:
           resources:
           - servicemonitors
           verbs:
-          - get
           - patch
         - apiGroups:
           - route.openshift.io
@@ -391,7 +410,6 @@ spec:
           resources:
           - roles
           verbs:
-          - get
           - patch
         - apiGroups:
           - rbac.authorization.k8s.io
@@ -403,7 +421,6 @@ spec:
           resources:
           - rolebindings
           verbs:
-          - get
           - patch
         - apiGroups:
           - rbac.authorization.k8s.io
@@ -463,12 +480,6 @@ spec:
           - delete
         - apiGroups:
           - admissionregistration.k8s.io
-          resources:
-          - validatingadmissionpolicies
-          verbs:
-          - update
-        - apiGroups:
-          - admissionregistration.k8s.io
           resourceNames:
           - allocation-pod-write-protection
           - controller-restrictions-assignments
@@ -488,6 +499,24 @@ spec:
           - get
           - patch
           - delete
+        - apiGroups:
+          - admissionregistration.k8s.io
+          resourceNames:
+          - gpuassignment-policy
+          resources:
+          - validatingadmissionpolicies
+          verbs:
+          - update
+        - apiGroups:
+          - admissionregistration.k8s.io
+          resourceNames:
+          - dragpuportal-write-protection
+          resources:
+          - validatingadmissionpolicies
+          - validatingadmissionpolicybindings
+          verbs:
+          - get
+          - patch
         - apiGroups:
           - oauth.openshift.io
           resources:

@@ -2247,7 +2247,10 @@ spec:
       resources:
       - configmaps
   validations:
-  - expression: (variables.isController && variables.onlySizesChanged) || authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies").check("update").allowed()
+  - expression: |-
+      (variables.isController && variables.onlySizesChanged) || authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
+
+        .name("gpuassignment-policy").check("update").allowed()
     message: the GPU portal policy parameters may be changed only by whoever may change
       the policies themselves
     messageExpression: 'variables.isController ? "the GPU portal controller may change
