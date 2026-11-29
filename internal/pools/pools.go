@@ -107,11 +107,14 @@ func PoolDrivers(classes []resourcev1.DeviceClass, pools []string) (drivers, unk
 // AnchoredPins returns the drivers a CEL expression is pinned to: those of
 // its top-level && conjuncts that are exactly device.driver == "<driver>"
 // (either quote style, operands in either order), the whole expression
-// being one conjunct when it has no top-level &&. An expression with a
-// backslash or a triple quote, or with ||, ?, // or unbalanced brackets
-// outside its string literals, has none: a device may then match it
-// without matching the comparison. The scan is plain enough for awk to
-// repeat it (scripts/preflight.sh).
+// being one conjunct when it has no top-level &&. A top-level conjunct
+// constrains every match whatever the others hold, so || and ? inside
+// brackets (device.driver == "x" && (a || b)) leave the pin in force. An
+// expression with a backslash or a triple quote, with || or ? at the top
+// level, or with // or unbalanced brackets outside its string literals,
+// has none: a device may then match it without matching the comparison. A
+// comparison inside brackets or negated is no pin. The scan is plain
+// enough for awk to repeat it (scripts/preflight.sh).
 func AnchoredPins(expr string) []string {
 	if strings.Contains(expr, `\`) || strings.Contains(expr, `"""`) || strings.Contains(expr, `'''`) {
 		return nil
@@ -134,7 +137,7 @@ func AnchoredPins(expr string) []string {
 		switch {
 		case c == '"' || c == '\'':
 			quote = c
-		case c == '?', c == '|' && next == '|', c == '/' && next == '/':
+		case depth == 0 && (c == '?' || c == '|' && next == '|'), c == '/' && next == '/':
 			return nil
 		case c == '(' || c == '[' || c == '{':
 			depth++

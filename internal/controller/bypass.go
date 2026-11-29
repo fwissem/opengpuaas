@@ -27,7 +27,11 @@ func (r *GPUAssignmentReconciler) warnBypassingClasses(ctx context.Context) erro
 	warn := slog.New(logr.ToSlogHandler(log))
 	drivers, unknown := pools.PoolDrivers(list.Items, r.cfg.Pools)
 	for _, c := range unknown {
-		warn.WarnContext(ctx, `the driver of a pool's DeviceClass cannot be determined: give it a selector device.driver == "<driver>"; until then the classes that bypass its pool cannot be found`, "deviceClass", c)
+		warn.WarnContext(ctx, `the driver of a pool's DeviceClass cannot be determined: give it a selector device.driver == "<driver>"; until then the classes that bypass the pools cannot be found`, "deviceClass", c)
+	}
+	if len(unknown) > 0 {
+		// Without every pool driver the bypass check means nothing.
+		return nil
 	}
 	for _, b := range pools.Bypassing(list.Items, r.cfg.Pools, drivers) {
 		warn.WarnContext(ctx, b.Message(), "deviceClass", b.Class, "driver", b.Driver)

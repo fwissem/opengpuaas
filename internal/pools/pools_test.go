@@ -150,6 +150,14 @@ var anchoredCases = []struct {
 	{`device.driver.matches("^a$")`, nil},
 	{`device.attributes["a"].model == "X"`, nil},
 	{`device.driver == "a" || true`, nil},
+	{`device.driver == "a" && (device.attributes["a"].productName == "A100" || device.attributes["a"].productName == "H100")`, []string{"a"}},
+	{`device.driver == "a" && (device.attributes["a"].big ? true : false)`, []string{"a"}},
+	{`device.driver == "a" && device.attributes[?"a"].x.orValue(1) == 1`, []string{"a"}},
+	{`true || device.driver == "a" && device.attributes["a"].x == 1`, nil},
+	{`device.driver == "a" && true ? true : false`, nil},
+	{`(device.driver == "a" || true) && true`, nil},
+	{`device.driver == "a" && (true // x
+)`, nil},
 	{`true || device.driver == "a"`, nil},
 	{`!(device.driver == "a")`, nil},
 	{`!(true && device.driver == "a" && true)`, nil},
@@ -267,6 +275,10 @@ func fixtures() []fixture {
 		{name: "mixed without pools", classes: mixed},
 		{name: "nvidia defaults", classes: nvidia, pools: []string{"a100-80gb"}},
 		{name: "nvidia defaults as pools", classes: nvidia, pools: []string{"a100-80gb", "gpu.nvidia.com", "mig.nvidia.com"}},
+		// One pool of two products: the || is inside brackets, the pin holds.
+		{name: "nvidia pool of two products", classes: append([]resourcev1.DeviceClass{
+			class("a100-or-h100", `device.driver == "gpu.nvidia.com" && (device.attributes["gpu.nvidia.com"].productName == "A100" || device.attributes["gpu.nvidia.com"].productName == "H100")`),
+		}, nvidia[1:]...), pools: []string{"a100-or-h100"}},
 		{name: "nvidia pool without class", classes: nvidia, pools: []string{"missing.example.com"}},
 		{name: "unpinned pool", classes: unpinnedPool, pools: []string{"gpu-a.example.com", "gpu-b.example.com"}},
 		{name: "no classes", pools: []string{"gpu-a.example.com"}},
@@ -318,8 +330,9 @@ func TestBypassing(t *testing.T) {
 			{"negated", ""},
 			{"nil-only", ""},
 		},
-		"nvidia defaults":          {{"gpu.nvidia.com", "gpu.nvidia.com"}, {"mig.nvidia.com", "gpu.nvidia.com"}},
-		"nvidia defaults as pools": nil,
+		"nvidia defaults":             {{"gpu.nvidia.com", "gpu.nvidia.com"}, {"mig.nvidia.com", "gpu.nvidia.com"}},
+		"nvidia defaults as pools":    nil,
+		"nvidia pool of two products": {{"gpu.nvidia.com", "gpu.nvidia.com"}, {"mig.nvidia.com", "gpu.nvidia.com"}},
 		// A pool without a DeviceClass has no driver, so it names none.
 		"nvidia pool without class": nil,
 		// The unpinned pool adds no driver; the callers refuse it first.

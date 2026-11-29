@@ -337,6 +337,21 @@ func TransitionalPolicySettings(carried *v1alpha1.DRAGPUPortalSettings, desired 
 			t.AllocationPodTolerationKeys = append(t.AllocationPodTolerationKeys, k)
 		}
 	}
+	return WithFallbacks(t, desired)
+}
+
+// WithFallbacks returns carried with the values the live policies did not
+// yield (no valid opt-in label, allocation pod image or pool) taken from
+// desired, so that a malformed or hand-edited policy never makes the
+// operator write an empty literal. TransitionalPolicySettings and the
+// drift repair while the DeviceClass gate holds both render through it.
+func WithFallbacks(carried, desired v1alpha1.DRAGPUPortalSettings) v1alpha1.DRAGPUPortalSettings {
+	t := carried
+	t.Pools = slices.Clone(carried.Pools)
+	t.AllocationPodTolerationKeys = slices.Clone(carried.AllocationPodTolerationKeys)
+	if len(t.Pools) == 0 {
+		t.Pools = slices.Clone(desired.Pools)
+	}
 	if t.OptInLabel == "" {
 		t.OptInLabel = desired.OptInLabel
 	}

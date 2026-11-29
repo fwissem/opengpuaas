@@ -1110,7 +1110,7 @@ func testPoolChange(t *testing.T) {
 	if res := reconcile(t); res.RequeueAfter == 0 {
 		t.Fatal("no requeue while the removal is held")
 	}
-	if c := condition(t, operator.ConditionPoolsAvailable); c == nil || c.Reason != operator.ReasonDeviceClassMissing ||
+	if c := condition(t, operator.ConditionPoolsAvailable); c == nil || c.Reason != operator.ReasonDeviceClassMissingUnprotected ||
 		!strings.Contains(c.Message, "delete or disable the DeviceClass "+poolB+" first (or list it as a pool)") {
 		t.Fatalf("PoolsAvailable %+v", c)
 	}

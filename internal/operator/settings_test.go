@@ -172,12 +172,59 @@ func TestCarriedPolicySettings(t *testing.T) {
 func TestTransitionalMessage(t *testing.T) {
 	desired := v1alpha1.DRAGPUPortalSettings{Pools: []string{"b"}, OptInLabel: "l", AllocationPodTolerationKeys: []string{"k2"}}
 	same := TransitionalPolicySettings(&v1alpha1.DRAGPUPortalSettings{Pools: []string{"a"}, OptInLabel: "l", AllocationPodTolerationKeys: []string{"k2"}}, desired)
-	if got := transitionalMessage(same, desired); got != "the policies carry pools b,a and opt-in label l until the Deployments are rolled out" {
+	if got := transitionalMessage(same, desired); got != "the policies carry pools b,a until the Deployments are rolled out" {
 		t.Errorf("pools only: %q", got)
 	}
 	keys := TransitionalPolicySettings(&v1alpha1.DRAGPUPortalSettings{Pools: []string{"b"}, OptInLabel: "l", AllocationPodTolerationKeys: []string{"k1"}}, desired)
 	if got := transitionalMessage(keys, desired); !strings.Contains(got, "allocation pod toleration keys k2,k1") {
 		t.Errorf("toleration keys: %q", got)
+	}
+}
+
+func TestSettingsDescription(t *testing.T) {
+	desired := v1alpha1.DRAGPUPortalSettings{Pools: []string{"b"}, OptInLabel: "l", AllocationPodImage: "i", AllocationPodTolerationKeys: []string{"k"}}
+	all := v1alpha1.DRAGPUPortalSettings{Pools: []string{"b", "a"}, OptInLabel: "old", AllocationPodImage: "i0", AllocationPodTolerationKeys: []string{"k", "k0"}}
+	if got, want := settingsDescription(all, desired), "pools b,a, opt-in label old, allocation pod image i0 and allocation pod toleration keys k,k0"; got != want {
+		t.Errorf("settingsDescription = %q, want %q", got, want)
+	}
+	if got := settingsDescription(desired, desired); got != "the settings of the spec" {
+		t.Errorf("same settings: %q", got)
+	}
+}
+
+// TestWithFallbacks: a live policy whose opt-in label literal cannot be
+// read yields no label; the held render takes the spec's, never "".
+func TestWithFallbacks(t *testing.T) {
+	s := FromSpec(customSpec(), Images{})
+	r, err := Render(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := r[PartPolicies]
+	for _, u := range live {
+		vars, _, _ := unstructured.NestedSlice(u.Object, "spec", "variables")
+		for _, v := range vars {
+			if m := v.(map[string]any); m["name"] == "optInLabel" {
+				m["expression"] = `"not a label!"`
+			}
+		}
+		if err := unstructured.SetNestedSlice(u.Object, vars, "spec", "variables"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	carried := CarriedPolicySettings(live)
+	if carried == nil || carried.OptInLabel != "" {
+		t.Fatalf("carried %+v, want no opt-in label", carried)
+	}
+	desired := s.PolicySettings()
+	got := WithFallbacks(*carried, desired)
+	if got.OptInLabel != desired.OptInLabel || got.AllocationPodImage != desired.AllocationPodImage || !slices.Equal(got.Pools, desired.Pools) {
+		t.Errorf("WithFallbacks = %+v, want the spec's label, image and pools", got)
+	}
+	if empty := WithFallbacks(v1alpha1.DRAGPUPortalSettings{}, desired); !SamePolicySettings(empty, v1alpha1.DRAGPUPortalSettings{
+		Pools: desired.Pools, OptInLabel: desired.OptInLabel, AllocationPodImage: desired.AllocationPodImage,
+	}) {
+		t.Errorf("nothing carried: %+v", empty)
 	}
 }
 

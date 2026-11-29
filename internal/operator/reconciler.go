@@ -68,9 +68,13 @@ const (
 	// ReasonDeviceClassesUnknown is the reason of Ready on a first install
 	// while the DeviceClasses cannot be listed.
 	ReasonDeviceClassesUnknown = "DeviceClassesUnknown"
-	// ReasonDeviceClassMissing: a pool has no DeviceClass yet; the install
-	// goes on.
+	// ReasonDeviceClassMissing: a pool has no DeviceClass yet and no other
+	// class could reach its unknown driver; the install goes on.
 	ReasonDeviceClassMissing = "DeviceClassMissing"
+	// ReasonDeviceClassMissingUnprotected: a pool has no DeviceClass yet,
+	// so its drivers are unknown, and DeviceClasses outside the pools that
+	// are not acknowledged exist; the install is held.
+	ReasonDeviceClassMissingUnprotected = "DeviceClassMissingUnprotected"
 )
 
 // ConditionFor is the condition type that reports a part.
@@ -551,18 +555,18 @@ func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Set
 	}
 
 	desired := s.PolicySettings()
-	transitional := TransitionalPolicySettings(carriedLive, desired)
-	inTransition := !SamePolicySettings(transitional, desired)
-	trans, err := Render(s.WithPolicySettings(transitional))
-	if err != nil {
-		return ctrl.Result{}, err
-	}
 	if !poolsOK {
 		res, err := r.repairGated(ctx, cr, s, want, carriedLive, desired)
 		if listErr != nil {
 			return ctrl.Result{}, errors.Join(err, listErr)
 		}
 		return res, err
+	}
+	transitional := TransitionalPolicySettings(carriedLive, desired)
+	inTransition := !SamePolicySettings(transitional, desired)
+	trans, err := Render(s.WithPolicySettings(transitional))
+	if err != nil {
+		return ctrl.Result{}, err
 	}
 
 	// 1. The namespace and the ServiceAccounts.
@@ -695,8 +699,10 @@ func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Set
 // the DeviceClasses are fixed.
 func (r *Reconciler) repairGated(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Settings, want Rendered, carried *v1alpha1.DRAGPUPortalSettings, desired v1alpha1.DRAGPUPortalSettings) (ctrl.Result, error) {
 	applied, kept := want, desired
-	if carried != nil && !SamePolicySettings(*carried, desired) {
-		kept = *carried
+	if carried != nil {
+		kept = WithFallbacks(*carried, desired)
+	}
+	if !SamePolicySettings(kept, desired) {
 		var err error
 		if applied, err = Render(s.WithPolicySettings(kept)); err != nil {
 			return ctrl.Result{}, err
@@ -711,7 +717,7 @@ func (r *Reconciler) repairGated(ctx context.Context, cr *v1alpha1.DRAGPUPortal,
 	cr.Status.PolicySettings = &kept
 	if !SamePolicySettings(kept, desired) {
 		setCondition(cr, ConditionFor(PartPolicies), false, "Held",
-			fmt.Sprintf("the policies keep pools %s and opt-in label %s until the DeviceClasses let the change go on (PoolsAvailable)", strings.Join(kept.Pools, ","), kept.OptInLabel))
+			"the policies keep "+settingsDescription(kept, desired)+" until the DeviceClasses let the change go on (PoolsAvailable)")
 	}
 	if err := r.applyPart(ctx, cr, PartRBAC, want[PartRBAC]); err != nil {
 		return ctrl.Result{}, err
@@ -728,14 +734,35 @@ func (r *Reconciler) repairGated(ctx context.Context, cr *v1alpha1.DRAGPUPortal,
 }
 
 // transitionalMessage says what the policies carry during a change of
-// their settings: the pools and the opt-in label always, the allocation
-// pod's toleration keys when they change.
+// their settings.
 func transitionalMessage(transitional, desired v1alpha1.DRAGPUPortalSettings) string {
-	msg := fmt.Sprintf("the policies carry pools %s and opt-in label %s", strings.Join(transitional.Pools, ","), transitional.OptInLabel)
-	if !slices.Equal(transitional.AllocationPodTolerationKeys, desired.AllocationPodTolerationKeys) {
-		msg += " and allocation pod toleration keys " + strings.Join(transitional.AllocationPodTolerationKeys, ",")
+	return "the policies carry " + settingsDescription(transitional, desired) + " until the Deployments are rolled out"
+}
+
+// settingsDescription names the policy settings of carried that differ
+// from desired: pools, opt-in label, allocation pod image and toleration
+// keys.
+func settingsDescription(carried, desired v1alpha1.DRAGPUPortalSettings) string {
+	var parts []string
+	if !slices.Equal(carried.Pools, desired.Pools) {
+		parts = append(parts, "pools "+strings.Join(carried.Pools, ","))
 	}
-	return msg + " until the Deployments are rolled out"
+	if carried.OptInLabel != desired.OptInLabel {
+		parts = append(parts, "opt-in label "+carried.OptInLabel)
+	}
+	if carried.AllocationPodImage != desired.AllocationPodImage {
+		parts = append(parts, "allocation pod image "+carried.AllocationPodImage)
+	}
+	if !slices.Equal(carried.AllocationPodTolerationKeys, desired.AllocationPodTolerationKeys) {
+		parts = append(parts, "allocation pod toleration keys "+strings.Join(carried.AllocationPodTolerationKeys, ","))
+	}
+	switch len(parts) {
+	case 0:
+		return "the settings of the spec"
+	case 1:
+		return parts[0]
+	}
+	return strings.Join(parts[:len(parts)-1], ", ") + " and " + parts[len(parts)-1]
 }
 
 // ingressDomain returns spec.domain of the cluster's ingress configuration.
@@ -1289,7 +1316,7 @@ func DeploymentRolledOut(d *appsv1.Deployment) bool {
 //     class pinned to no driver (UnprotectedDeviceClasses);
 //   - a pool has no DeviceClass yet, so its drivers are unknown, and a
 //     class outside the pools exists that is not acknowledged
-//     (DeviceClassMissing). Without any such class a missing pool is only
+//     (DeviceClassMissingUnprotected). Without any such class a missing pool is only
 //     reported (status.missingPools; the controller refuses assignments
 //     for it).
 //
@@ -1375,7 +1402,7 @@ func (r *Reconciler) checkPools(ctx context.Context, cr *v1alpha1.DRAGPUPortal, 
 	}
 	if len(missing) > 0 {
 		if outside := pools.Outside(classes.Items, poolNames, ack); len(outside) > 0 {
-			return hold(ReasonDeviceClassMissing, fmt.Sprintf("no DeviceClass for the pools %s: their drivers are unknown, so the bypass check is incomplete and the DeviceClasses %s cannot be proved safe; "+
+			return hold(ReasonDeviceClassMissingUnprotected, fmt.Sprintf("no DeviceClass for the pools %s: their drivers are unknown, so the bypass check is incomplete and the DeviceClasses %s cannot be proved safe; "+
 				"create the pools' DeviceClasses (or acknowledge those classes in spec.acknowledgedDeviceClasses); nothing is applied until then%s",
 				strings.Join(missing, ", "), strings.Join(outside, ", "), removal(outside)+notes))
 		}

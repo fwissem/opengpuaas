@@ -427,173 +427,10 @@ else
   fi
 fi
 
-# 14. Every DeviceClass outside the pools is proved not to select a pool
-# driver's devices. The write protection covers the pools only (--pools,
-# and the policies' pools literals), so a DeviceClass outside them that can
-# select the same driver's devices (the NVIDIA DRA driver ships
-# gpu.nvidia.com and mig.nvidia.com) lets anyone with edit in a namespace
-# claim a GPU with no quota, expiry or portal. The rule is that of
-# internal/pools (PoolDrivers, AnchoredPins, Bypassing), which the operator
-# applies and the controller warns with; keep them equal (a Go test,
-# internal/pools TestPreflightParity, runs this program on the Go tests'
-# cases). A class is pinned to a driver when one of its selectors is: the
-# whole expression, or a top-level && conjunct of it, is exactly
-# device.driver == "<driver>" (either quote style, operands in either
-# order), and the expression has no ||, ?, // or backslash. The pool
-# drivers are the pins of the pool classes; a pool class without one FAILs,
-# since the drivers it reaches cannot be told. A class outside the pools is
-# safe only when it is pinned to a driver that is not a pool driver. Every
-# other class FAILs (no selector, true, !=, startsWith, attributes only),
-# unless it is pinned to no driver and listed in
-# PREFLIGHT_ACKNOWLEDGED_CLASSES; the PASS line names the acknowledged
-# classes that would otherwise fail. While a pool has no DeviceClass its
-# drivers are unknown: the check FAILs if any class outside the pools is
-# not acknowledged, and only WARNs when there is none.
-IFS= read -r -d '' pc_awk <<'AWK' || true
-function trim(s) { sub(/^[ \t\r\n]+/, "", s); sub(/[ \t\r\n]+$/, "", s); return s }
-# poolpins(c): adds the drivers pool class c is pinned to (anchored, over
-# all its selectors) to drv and dl, and returns how many pins it has.
-function poolpins(c,   j, k, n) {
-  n = 0
-  for (j = 1; j <= nsel[c]; j++) {
-    if (expr[c, j] == "") continue
-    anchored(expr[c, j])
-    for (k = 1; k <= napin; k++) {
-      if (!(apin[k] in drv)) { drv[apin[k]] = 1; dl[++ndrv] = apin[k] }
-      n++
-    }
-  }
-  return n
-}
-# pinned(c): how many pins the selectors of class c have.
-function pinned(c,   j, n) {
-  n = 0
-  for (j = 1; j <= nsel[c]; j++) if (expr[c, j] != "") { anchored(expr[c, j]); n += napin }
-  return n
-}
-# anchored(e): sets apin[1..napin] to the drivers e is pinned to.
-function anchored(e,   i, n, ch, nx, qc, depth, start, p, part) {
-  napin = 0
-  if (index(e, "\\") || index(e, dq dq dq) || index(e, sq sq sq)) return
-  qc = ""; depth = 0; start = 1; n = 0
-  for (i = 1; i <= length(e); i++) {
-    ch = substr(e, i, 1)
-    if (qc != "") { if (ch == qc) qc = ""; continue }
-    nx = substr(e, i + 1, 1)
-    if (ch == dq || ch == sq) qc = ch
-    else if (ch == "?" || (ch == "|" && nx == "|") || (ch == "/" && nx == "/")) return
-    else if (ch == "(" || ch == "[" || ch == "{") depth++
-    else if (ch == ")" || ch == "]" || ch == "}") { depth--; if (depth < 0) return }
-    else if (ch == "&" && nx == "&" && depth == 0) { part[++n] = substr(e, start, i - start); i++; start = i + 1 }
-  }
-  if (qc != "" || depth != 0) return
-  part[++n] = substr(e, start)
-  for (i = 1; i <= n; i++) {
-    p = trim(part[i])
-    if (p ~ fwd) { sub(/^device\.driver[ \t\r\n]*==[ \t\r\n]*/, "", p); apin[++napin] = substr(p, 2, length(p) - 2) }
-    else if (p ~ rev) { sub(/[ \t\r\n]*==[ \t\r\n]*device\.driver$/, "", p); apin[++napin] = substr(p, 2, length(p) - 2) }
-  }
-}
-BEGIN {
-  sq = sprintf("%c", 39); dq = "\""
-  fwd = "^device\\.driver[ \t\r\n]*==[ \t\r\n]*(" dq "[^" dq "]+" dq "|" sq "[^" sq "]+" sq ")$"
-  rev = "^(" dq "[^" dq "]+" dq "|" sq "[^" sq "]+" sq ")[ \t\r\n]*==[ \t\r\n]*device\\.driver$"
-  np = split(pools, pl, ",")
-  for (i = 1; i <= np; i++) ispool[pl[i]] = 1
-  na = split(ack, al, ",")
-  for (i = 1; i <= na; i++) isack[al[i]] = 1
-  nc = 0; ndrv = 0
-}
-/^@@class / { nc++; name[nc] = substr($0, 9); nsel[nc] = 0; next }
-/^@@sel$/ && nc > 0 { nsel[nc]++; k = nc SUBSEP nsel[nc]; expr[k] = ""; started[k] = 0; next }
-nc > 0 && nsel[nc] > 0 {
-  k = nc SUBSEP nsel[nc]
-  expr[k] = started[k] ? expr[k] "\n" $0 : $0
-  started[k] = 1
-}
-END {
-  for (c = 1; c <= nc; c++) if (name[c] in ispool) { found[name[c]] = 1; if (poolpins(c) == 0) print "@@unknown " name[c] }
-  for (i = 1; i <= np; i++) if (!(pl[i] in found)) print "@@missing " pl[i]
-  # The drivers, sorted (bytewise: the script runs awk with LC_ALL=C).
-  for (i = 2; i <= ndrv; i++) { t = dl[i]; for (j = i - 1; j >= 1 && dl[j] > t; j--) dl[j + 1] = dl[j]; dl[j + 1] = t }
-  out = ""
-  for (i = 1; i <= ndrv; i++) out = out (i > 1 ? "," : "") dl[i]
-  print "@@drivers " out
-  # The classes neither pools nor acknowledged pin-less classes: none is
-  # proved safe while a pool has no DeviceClass, since its drivers are
-  # unknown (a pinned class may be pinned to them).
-  no = 0
-  for (c = 1; c <= nc; c++) if (!(name[c] in ispool) && !((name[c] in isack) && pinned(c) == 0)) no++
-  print "@@outside " no
-  for (c = 1; c <= nc; c++) {
-    if (name[c] in ispool) continue
-    safe = 0; first = ""
-    for (j = 1; j <= nsel[c]; j++) {
-      if (expr[c, j] == "") continue
-      anchored(expr[c, j])
-      for (k = 1; k <= napin; k++) { if (first == "") first = apin[k]; if (!(apin[k] in drv)) safe = 1 }
-    }
-    # An acknowledgement covers only a class pinned to no driver.
-    if (!safe) print ((name[c] in isack) && first == "" ? "@@acknowledged " name[c] : "@@bypass " name[c] " " (first == "" ? "-" : first))
-  }
-}
-AWK
-if [ "$dra_ok" -ne 1 ]; then
-  warn "DeviceClasses outside the pools not checked (DRA API not served)"
-elif [ -z "$rendered" ]; then
-  warn "DeviceClasses outside the pools not checked (the overlay does not build)"
-else
-  pc_pools="$(printf '%s\n' "$rendered" | sed -n 's/^[[:space:]]*-[[:space:]]*"\{0,1\}--pools=\([^"]*\)"\{0,1\}[[:space:]]*$/\1/p' |
-    tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | awk 'NF' | sort -u | tr '\n' ',' | sed 's/,$//')"
-  pc_ack="$(printf '%s\n' "${PREFLIGHT_ACKNOWLEDGED_CLASSES:-}" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | awk 'NF' | sort -u | tr '\n' ',' | sed 's/,$//')"
-  case "$pc_ack" in
-    *[!a-z0-9.,-]*) pc_ack_ok=0 ;;
-    *) pc_ack_ok=1 ;;
-  esac
-  if [ -z "$pc_pools" ]; then
-    fail "cannot read --pools from the rendered overlay to check the DeviceClasses outside the pools"
-  elif [ "$pc_ack_ok" -ne 1 ]; then
-    fail "PREFLIGHT_ACKNOWLEDGED_CLASSES ($pc_ack) is not a comma-separated list of DeviceClass names"
-  elif ! pc_list="$(oc get deviceclasses.resource.k8s.io -o 'jsonpath={range .items[*]}{"@@class "}{.metadata.name}{"\n"}{range .spec.selectors[*]}{"@@sel\n"}{.cel.expression}{"\n"}{end}{end}' 2>/dev/null)"; then
-    fail "cannot list the DeviceClasses to check the classes outside the pools"
-  else
-    pc_out="$(printf '%s\n' "$pc_list" | tr -d '\r' | LC_ALL=C awk -v pools="$pc_pools" -v ack="$pc_ack" "$pc_awk")"
-    pc_missing="$(printf '%s\n' "$pc_out" | sed -n 's/^@@missing //p' | tr '\n' ' ' | sed 's/ $//')"
-    pc_unknown="$(printf '%s\n' "$pc_out" | sed -n 's/^@@unknown //p' | tr '\n' ' ' | sed 's/ $//; s/ /, /g')"
-    pc_drivers="$(printf '%s\n' "$pc_out" | sed -n 's/^@@drivers //p')"
-    pc_acked="$(printf '%s\n' "$pc_out" | sed -n 's/^@@acknowledged //p' | tr '\n' ' ' | sed 's/ $//; s/ /, /g')"
-    pc_outside="$(printf '%s\n' "$pc_out" | sed -n 's/^@@outside //p')"
-    pc_bad="$(printf '%s\n' "$pc_out" | sed -n 's/^@@bypass //p' | awk -v ack=",$pc_ack," 'NF == 2 {
-      n = $1 " (" ($2 == "-" ? "pinned to no driver" : "pool driver " $2)
-      if ($2 != "-" && index(ack, "," $1 ",")) n = n ", acknowledgement ignored"
-      print n ")"}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
-    pc_ok=1
-    if [ -n "$pc_missing" ] && [ "${pc_outside:-0}" -gt 0 ]; then
-      fail "pools without a DeviceClass ($pc_missing): their drivers are unknown, so the check of the other $pc_outside DeviceClasses (not acknowledged) is incomplete; create the pools' DeviceClasses (install the driver's classes) before installing"
-      pc_ok=0
-    elif [ -n "$pc_missing" ]; then
-      warn "pools without a DeviceClass ($pc_missing): no other DeviceClass that is not acknowledged exists; run preflight again once the driver creates them"
-    fi
-    if [ -n "$pc_unknown" ]; then
-      fail "pool DeviceClasses without a driver pin ($pc_unknown): the driver of their devices cannot be determined, so the classes that bypass them cannot be found; give each a selector device.driver == \"<driver>\""
-      pc_ok=0
-    fi
-    if [ -n "$pc_bad" ]; then
-      fail "DeviceClasses outside the pools not pinned to another driver: $pc_bad. Claims through them may bypass the GPU portal's write protection, quotas and expiry: list them as pools (--pools of the controller and the portal, the policies' pools literals and the parameter ConfigMap), disable them in the driver's installation, pin them with a selector device.driver == \"<driver>\" to a driver that is not a pool driver, or, if they are pinned to no driver and harmless, acknowledge them in PREFLIGHT_ACKNOWLEDGED_CLASSES (the operator: spec.acknowledgedDeviceClasses; a class pinned to a pool driver cannot be acknowledged)"
-    elif [ "$pc_ok" -eq 1 ]; then
-      pass "every DeviceClass outside the pools is pinned to a driver that is not a pool driver (pools: $pc_pools; pool drivers: ${pc_drivers:-none}; acknowledged: ${pc_acked:-none})"
-    fi
-  fi
-fi
-
-# 15. The pools and the allocation pod's toleration keys agree. The
-# controller's and the portal's --pools, the pools literal of every policy
-# that has one, and the parameter ConfigMap's pools key must name the same
-# DeviceClasses, or a pool is offered but not protected (or protected but
-# not offered); and the policy literal allocationPodTolerationKeys must be
-# a list of quoted strings equal to the controller's
-# --allocation-pod-tolerations ([] for none), or the allocation pods are
-# refused. Lists are compared sorted.
+# The settings of the rendered overlay, for checks 14 and 15: one record
+# per value, "deploy <component> pools|tolerations <sorted list>",
+# "policy <name> pools|tolerations <sorted list or BAD>", "configmap <name>
+# pools <sorted list>"; "-" is an empty list, ABSENT a missing argument.
 IFS= read -r -d '' ag_awk <<'AWK' || true
 function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
 function sorted(n, a,   i, j, t, out) {
@@ -677,10 +514,180 @@ top == "spec:" && /^[ ]*- "?--allocation-pod-tolerations=/ {
 }
 END { flushdoc() }
 AWK
+ag_out=""
+[ -n "$rendered" ] && ag_out="$(printf '%s\n' "$rendered" | tr -d '\r' | awk "$ag_awk")"
+
+# 14. Every DeviceClass outside the pools is proved not to select a pool
+# driver's devices. The write protection covers the pools only (--pools,
+# and the policies' pools literals), so a DeviceClass outside them that can
+# select the same driver's devices (the NVIDIA DRA driver ships
+# gpu.nvidia.com and mig.nvidia.com) lets anyone with edit in a namespace
+# claim a GPU with no quota, expiry or portal. The rule is that of
+# internal/pools (PoolDrivers, AnchoredPins, Bypassing), which the operator
+# applies and the controller warns with; keep them equal (a Go test,
+# internal/pools TestPreflightParity, runs this program on the Go tests'
+# cases). A class is pinned to a driver when one of its selectors is: the
+# whole expression, or a top-level && conjunct of it, is exactly
+# device.driver == "<driver>" (either quote style, operands in either
+# order), and the expression has no || or ? at the top level and no // or
+# backslash (device.driver == "x" && (a || b) is pinned to x). The pool
+# drivers are the pins of the pool classes; a pool class without one FAILs,
+# since the drivers it reaches cannot be told. A class outside the pools is
+# safe only when it is pinned to a driver that is not a pool driver. Every
+# other class FAILs (no selector, true, !=, startsWith, attributes only),
+# unless it is pinned to no driver and listed in
+# PREFLIGHT_ACKNOWLEDGED_CLASSES; the PASS line names the acknowledged
+# classes that would otherwise fail. While a pool has no DeviceClass its
+# drivers are unknown: the check FAILs if any class outside the pools is
+# not acknowledged, and only WARNs when there is none.
+IFS= read -r -d '' pc_awk <<'AWK' || true
+function trim(s) { sub(/^[ \t\r\n]+/, "", s); sub(/[ \t\r\n]+$/, "", s); return s }
+# poolpins(c): adds the drivers pool class c is pinned to (anchored, over
+# all its selectors) to drv and dl, and returns how many pins it has.
+function poolpins(c,   j, k, n) {
+  n = 0
+  for (j = 1; j <= nsel[c]; j++) {
+    if (expr[c, j] == "") continue
+    anchored(expr[c, j])
+    for (k = 1; k <= napin; k++) {
+      if (!(apin[k] in drv)) { drv[apin[k]] = 1; dl[++ndrv] = apin[k] }
+      n++
+    }
+  }
+  return n
+}
+# pinned(c): how many pins the selectors of class c have.
+function pinned(c,   j, n) {
+  n = 0
+  for (j = 1; j <= nsel[c]; j++) if (expr[c, j] != "") { anchored(expr[c, j]); n += napin }
+  return n
+}
+# anchored(e): sets apin[1..napin] to the drivers e is pinned to.
+function anchored(e,   i, n, ch, nx, qc, depth, start, p, part) {
+  napin = 0
+  if (index(e, "\\") || index(e, dq dq dq) || index(e, sq sq sq)) return
+  qc = ""; depth = 0; start = 1; n = 0
+  for (i = 1; i <= length(e); i++) {
+    ch = substr(e, i, 1)
+    if (qc != "") { if (ch == qc) qc = ""; continue }
+    nx = substr(e, i + 1, 1)
+    if (ch == dq || ch == sq) qc = ch
+    else if ((depth == 0 && (ch == "?" || (ch == "|" && nx == "|"))) || (ch == "/" && nx == "/")) return
+    else if (ch == "(" || ch == "[" || ch == "{") depth++
+    else if (ch == ")" || ch == "]" || ch == "}") { depth--; if (depth < 0) return }
+    else if (ch == "&" && nx == "&" && depth == 0) { part[++n] = substr(e, start, i - start); i++; start = i + 1 }
+  }
+  if (qc != "" || depth != 0) return
+  part[++n] = substr(e, start)
+  for (i = 1; i <= n; i++) {
+    p = trim(part[i])
+    if (p ~ fwd) { sub(/^device\.driver[ \t\r\n]*==[ \t\r\n]*/, "", p); apin[++napin] = substr(p, 2, length(p) - 2) }
+    else if (p ~ rev) { sub(/[ \t\r\n]*==[ \t\r\n]*device\.driver$/, "", p); apin[++napin] = substr(p, 2, length(p) - 2) }
+  }
+}
+BEGIN {
+  sq = sprintf("%c", 39); dq = "\""
+  fwd = "^device\\.driver[ \t\r\n]*==[ \t\r\n]*(" dq "[^" dq "]+" dq "|" sq "[^" sq "]+" sq ")$"
+  rev = "^(" dq "[^" dq "]+" dq "|" sq "[^" sq "]+" sq ")[ \t\r\n]*==[ \t\r\n]*device\\.driver$"
+  np = split(pools, pl, ",")
+  for (i = 1; i <= np; i++) ispool[pl[i]] = 1
+  na = split(ack, al, ",")
+  for (i = 1; i <= na; i++) isack[al[i]] = 1
+  nc = 0; ndrv = 0
+}
+/^@@class / { nc++; name[nc] = substr($0, 9); nsel[nc] = 0; next }
+/^@@sel$/ && nc > 0 { nsel[nc]++; k = nc SUBSEP nsel[nc]; expr[k] = ""; started[k] = 0; next }
+nc > 0 && nsel[nc] > 0 {
+  k = nc SUBSEP nsel[nc]
+  expr[k] = started[k] ? expr[k] "\n" $0 : $0
+  started[k] = 1
+}
+END {
+  for (c = 1; c <= nc; c++) if (name[c] in ispool) { found[name[c]] = 1; if (poolpins(c) == 0) print "@@unknown " name[c] }
+  for (i = 1; i <= np; i++) if (!(pl[i] in found)) print "@@missing " pl[i]
+  # The drivers, sorted (bytewise: the script runs awk with LC_ALL=C).
+  for (i = 2; i <= ndrv; i++) { t = dl[i]; for (j = i - 1; j >= 1 && dl[j] > t; j--) dl[j + 1] = dl[j]; dl[j + 1] = t }
+  out = ""
+  for (i = 1; i <= ndrv; i++) out = out (i > 1 ? "," : "") dl[i]
+  print "@@drivers " out
+  # The classes neither pools nor acknowledged pin-less classes: none is
+  # proved safe while a pool has no DeviceClass, since its drivers are
+  # unknown (a pinned class may be pinned to them).
+  no = 0
+  for (c = 1; c <= nc; c++) if (!(name[c] in ispool) && !((name[c] in isack) && pinned(c) == 0)) no++
+  print "@@outside " no
+  for (c = 1; c <= nc; c++) {
+    if (name[c] in ispool) continue
+    safe = 0; first = ""
+    for (j = 1; j <= nsel[c]; j++) {
+      if (expr[c, j] == "") continue
+      anchored(expr[c, j])
+      for (k = 1; k <= napin; k++) { if (first == "") first = apin[k]; if (!(apin[k] in drv)) safe = 1 }
+    }
+    # An acknowledgement covers only a class pinned to no driver.
+    if (!safe) print ((name[c] in isack) && first == "" ? "@@acknowledged " name[c] : "@@bypass " name[c] " " (first == "" ? "-" : first))
+  }
+}
+AWK
+if [ "$dra_ok" -ne 1 ]; then
+  warn "DeviceClasses outside the pools not checked (DRA API not served)"
+elif [ -z "$rendered" ]; then
+  warn "DeviceClasses outside the pools not checked (the overlay does not build)"
+else
+  # The controller's --pools (check 15 compares it with the others).
+  pc_pools="$(printf '%s\n' "$ag_out" | awk '$1 == "deploy" && $2 == "controller" && $3 == "pools" && $4 != "-" {print $4; exit}')"
+  pc_ack="$(printf '%s\n' "${PREFLIGHT_ACKNOWLEDGED_CLASSES:-}" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | awk 'NF' | sort -u | tr '\n' ',' | sed 's/,$//')"
+  case "$pc_ack" in
+    *[!a-z0-9.,-]*) pc_ack_ok=0 ;;
+    *) pc_ack_ok=1 ;;
+  esac
+  if [ -z "$pc_pools" ]; then
+    fail "cannot read the controller's --pools (Deployment labelled app.kubernetes.io/component: controller) from the rendered overlay to check the DeviceClasses outside the pools"
+  elif [ "$pc_ack_ok" -ne 1 ]; then
+    fail "PREFLIGHT_ACKNOWLEDGED_CLASSES ($pc_ack) is not a comma-separated list of DeviceClass names"
+  elif ! pc_list="$(oc get deviceclasses.resource.k8s.io -o 'jsonpath={range .items[*]}{"@@class "}{.metadata.name}{"\n"}{range .spec.selectors[*]}{"@@sel\n"}{.cel.expression}{"\n"}{end}{end}' 2>/dev/null)"; then
+    fail "cannot list the DeviceClasses to check the classes outside the pools"
+  else
+    pc_out="$(printf '%s\n' "$pc_list" | tr -d '\r' | LC_ALL=C awk -v pools="$pc_pools" -v ack="$pc_ack" "$pc_awk")"
+    pc_missing="$(printf '%s\n' "$pc_out" | sed -n 's/^@@missing //p' | tr '\n' ' ' | sed 's/ $//')"
+    pc_unknown="$(printf '%s\n' "$pc_out" | sed -n 's/^@@unknown //p' | tr '\n' ' ' | sed 's/ $//; s/ /, /g')"
+    pc_drivers="$(printf '%s\n' "$pc_out" | sed -n 's/^@@drivers //p')"
+    pc_acked="$(printf '%s\n' "$pc_out" | sed -n 's/^@@acknowledged //p' | tr '\n' ' ' | sed 's/ $//; s/ /, /g')"
+    pc_outside="$(printf '%s\n' "$pc_out" | sed -n 's/^@@outside //p')"
+    pc_bad="$(printf '%s\n' "$pc_out" | sed -n 's/^@@bypass //p' | awk -v ack=",$pc_ack," 'NF == 2 {
+      n = $1 " (" ($2 == "-" ? "pinned to no driver" : "pool driver " $2)
+      if ($2 != "-" && index(ack, "," $1 ",")) n = n ", acknowledgement ignored"
+      print n ")"}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+    pc_ok=1
+    if [ -n "$pc_missing" ] && [ "${pc_outside:-0}" -gt 0 ]; then
+      fail "pools without a DeviceClass ($pc_missing): their drivers are unknown, so the check of the other $pc_outside DeviceClasses (not acknowledged) is incomplete; create the pools' DeviceClasses (install the driver's classes) before installing"
+      pc_ok=0
+    elif [ -n "$pc_missing" ]; then
+      warn "pools without a DeviceClass ($pc_missing): no other DeviceClass that is not acknowledged exists; run preflight again once the driver creates them"
+    fi
+    if [ -n "$pc_unknown" ]; then
+      fail "pool DeviceClasses without a driver pin ($pc_unknown): the driver of their devices cannot be determined, so the classes that bypass them cannot be found; give each a selector device.driver == \"<driver>\""
+      pc_ok=0
+    fi
+    if [ -n "$pc_bad" ]; then
+      fail "DeviceClasses outside the pools not pinned to another driver: $pc_bad. Claims through them may bypass the GPU portal's write protection, quotas and expiry: list them as pools (--pools of the controller and the portal, the policies' pools literals and the parameter ConfigMap), disable them in the driver's installation, pin them with a selector device.driver == \"<driver>\" to a driver that is not a pool driver, or, if they are pinned to no driver and harmless, acknowledge them in PREFLIGHT_ACKNOWLEDGED_CLASSES (the operator: spec.acknowledgedDeviceClasses; a class pinned to a pool driver cannot be acknowledged)"
+    elif [ "$pc_ok" -eq 1 ]; then
+      pass "every DeviceClass outside the pools is pinned to a driver that is not a pool driver (pools: $pc_pools; pool drivers: ${pc_drivers:-none}; acknowledged: ${pc_acked:-none})"
+    fi
+  fi
+fi
+
+# 15. The pools and the allocation pod's toleration keys agree. The
+# controller's and the portal's --pools, the pools literal of every policy
+# that has one, and the parameter ConfigMap's pools key must name the same
+# DeviceClasses, or a pool is offered but not protected (or protected but
+# not offered); and the policy literal allocationPodTolerationKeys must be
+# a list of quoted strings equal to the controller's
+# --allocation-pod-tolerations ([] for none), or the allocation pods are
+# refused. Lists are compared sorted.
 if [ -z "$rendered" ]; then
   warn "pools and toleration keys not compared (the overlay does not build)"
 else
-  ag_out="$(printf '%s\n' "$rendered" | tr -d '\r' | awk "$ag_awk")"
   ag_pools="$(printf '%s\n' "$ag_out" | awk 'NF == 4 && $3 == "pools"')"
   ag_missing=""
   for ag_want in "deploy controller" "deploy portal" "policy" "configmap"; do

@@ -161,10 +161,10 @@ func TestCheckPools(t *testing.T) {
 			t.Fatalf("checkPools = %v, %v, want the install held", ok, err)
 		}
 		c := reason(cr, ConditionPoolsAvailable)
-		if c == nil || c.Reason != ReasonDeviceClassMissing || !strings.Contains(c.Message, "incomplete") || !strings.Contains(c.Message, nic.Name) {
+		if c == nil || c.Reason != ReasonDeviceClassMissingUnprotected || !strings.Contains(c.Message, "incomplete") || !strings.Contains(c.Message, nic.Name) {
 			t.Errorf("PoolsAvailable %+v", c)
 		}
-		if c := reason(cr, ConditionReady); c == nil || c.Reason != ReasonDeviceClassMissing {
+		if c := reason(cr, ConditionReady); c == nil || c.Reason != ReasonDeviceClassMissingUnprotected {
 			t.Errorf("Ready %+v", c)
 		}
 		// A pinned class may be pinned to the unknown driver: its
