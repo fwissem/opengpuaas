@@ -15,6 +15,7 @@ func (c *fakeClock) Advance(d time.Duration) { c.t = c.t.Add(d) }
 func newFakeClock() *fakeClock { return &fakeClock{t: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)} }
 
 func TestCacheTTL(t *testing.T) {
+	t.Parallel()
 	clk := newFakeClock()
 	c := NewCache[int](time.Minute, 10, clk.Now)
 	c.Set("a", 1)
@@ -35,6 +36,7 @@ func TestCacheTTL(t *testing.T) {
 }
 
 func TestCacheEvictsLeastRecentlyUsed(t *testing.T) {
+	t.Parallel()
 	c := NewCache[int](time.Hour, 3, newFakeClock().Now)
 	for i := range 3 {
 		c.Set(strconv.Itoa(i), i)
@@ -55,6 +57,7 @@ func TestCacheEvictsLeastRecentlyUsed(t *testing.T) {
 }
 
 func TestCacheDefaultBound(t *testing.T) {
+	t.Parallel()
 	c := NewCache[int](time.Hour, 0, newFakeClock().Now)
 	for i := range DefaultCacheSize + 5 {
 		c.Set(strconv.Itoa(i), i)

@@ -51,6 +51,7 @@ func post(cookie *http.Cookie, field string, header map[string]string) *http.Req
 }
 
 func TestCSRFIssue(t *testing.T) {
+	t.Parallel()
 	c := newCSRF(t)
 	token, ck := issue(t, c, alice)
 	if ck.Name != CSRFCookieName || ck.Value != token || !ck.Secure || !ck.HttpOnly || ck.Path != "/" ||
@@ -77,6 +78,7 @@ func TestCSRFIssue(t *testing.T) {
 }
 
 func TestCSRFVerify(t *testing.T) {
+	t.Parallel()
 	c := newCSRF(t)
 	token, ck := issue(t, c, alice)
 	other, otherCk := issue(t, c, alice)
@@ -113,6 +115,7 @@ func TestCSRFVerify(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			if err := c.Verify(tt.r, tt.id); !errors.Is(err, tt.want) {
 				t.Fatalf("err = %v, want %v", err, tt.want)
 			}
