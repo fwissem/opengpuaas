@@ -2,11 +2,13 @@ package portal
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -226,5 +228,97 @@ func TestEveryWriteRouteIsWrapped(t *testing.T) {
 	s.srv.writes["POST /api/v1/bad"] = http.NotFoundHandler()
 	if _, ok := s.srv.writes["POST /api/v1/bad"].(*mutatingHandler); ok {
 		t.Fatal("an unwrapped handler passed the check")
+	}
+}
+
+// TestRefusedWriteLogsIdentity checks that a cross-origin or unauthenticated
+// write is logged with who it claims to be: the authenticated user on an
+// admin route, the claimed (never trusted) user and a token hash prefix on a
+// user route, and never the token itself.
+func TestRefusedWriteLogsIdentity(t *testing.T) {
+	const secret = tokenAlice
+	wantHash := auth.TokenKey(secret)[:8]
+
+	for _, tt := range []struct {
+		name    string
+		admin   bool
+		token   string
+		claimed string
+		origin  string
+		bearer  bool              // the token travels as "Authorization: Bearer"
+		dupUser bool              // the user header is given twice
+		want    map[string]string // attribute -> value; "" means absent
+	}{
+		{"user route, cross-origin", false, secret, "alice", "https://evil.example", false, false,
+			map[string]string{"claimedUser": "alice", "tokenHash": wantHash, "user": ""}},
+		{"user route, no token", false, "", "mallory", testPublicURL, false, false,
+			map[string]string{"claimedUser": "mallory", "tokenHash": ""}},
+		{"user route, hostile value", false, secret, "a\nb\x1b[31m" + strings.Repeat("x", 100), "https://evil.example", false, false,
+			map[string]string{"claimedUser": "a?b?[31m" + strings.Repeat("x", 64-8), "tokenHash": wantHash}},
+		{"user route, bearer fallback", false, "", "alice", "https://evil.example", true, false,
+			map[string]string{"claimedUser": "alice", "tokenHash": wantHash}},
+		{"user route, user header twice", false, secret, "alice", "https://evil.example", false, true,
+			map[string]string{"claimedUser": "alice", "claimedUserCount": "2"}},
+		{"user route, bidi override", false, secret, "ali\xe2\x80\xaece\xe2\x80\x8b", "https://evil.example", false, false,
+			map[string]string{"claimedUser": "ali?ce?"}},
+		{"user route, character straddling the limit", false, secret, strings.Repeat("x", 63) + "\xc3\xa9y", "https://evil.example", false, false,
+			map[string]string{"claimedUser": strings.Repeat("x", 63)}},
+		{"admin route, cross-origin", true, tokenRoot, "root", "https://evil.example", false, false,
+			map[string]string{"user": "root", "claimedUser": "", "tokenHash": ""}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newTestServer(t)
+			h := func(w http.ResponseWriter, _ *http.Request, _ auth.Identity, _ FreshChecker) {
+				w.WriteHeader(http.StatusNoContent)
+			}
+			if tt.admin {
+				s.srv.writes["POST "+testWritePath] = s.srv.mutatingAdmin(h)
+			} else {
+				s.srv.writes["POST "+testWritePath] = s.srv.mutating(h)
+			}
+			r := httptest.NewRequest("POST", testWritePath, strings.NewReader(""))
+			r.Header.Set("Origin", tt.origin)
+			r.Header.Set(auth.DefaultUserHeader, tt.claimed)
+			if tt.dupUser {
+				r.Header.Add(auth.DefaultUserHeader, "bob")
+			}
+			switch {
+			case tt.bearer:
+				s.srv.cfg.AcceptBearer = true
+				r.Header.Set("Authorization", "Bearer "+secret)
+			case tt.token != "":
+				r.Header.Set(auth.DefaultTokenHeader, tt.token)
+			}
+			r.AddCookie(&http.Cookie{Name: "_oauth2_proxy", Value: "cookie-secret"})
+			s.handler.ServeHTTP(httptest.NewRecorder(), r)
+
+			out := s.logs.String()
+			for _, banned := range []string{tt.token, secret, "cookie-secret"} {
+				if banned != "" && strings.Contains(out, banned) {
+					t.Fatalf("log carries %q: %s", banned, out)
+				}
+			}
+			var rec map[string]any
+			for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+				var m map[string]any
+				if json.Unmarshal([]byte(line), &m) == nil && m["path"] == testWritePath && m["msg"] != "request" {
+					rec = m
+				}
+			}
+			if rec == nil {
+				t.Fatalf("no refusal logged: %s", out)
+			}
+			for attr, want := range tt.want {
+				got, present := rec[attr].(string)
+				if f, ok := rec[attr].(float64); ok {
+					got, present = strconv.Itoa(int(f)), true
+				}
+				if want == "" && present {
+					t.Errorf("%s = %q, want absent", attr, got)
+				} else if want != "" && got != want {
+					t.Errorf("%s = %q, want %q", attr, got, want)
+				}
+			}
+		})
 	}
 }

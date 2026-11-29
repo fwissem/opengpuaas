@@ -988,13 +988,15 @@ func TestAssignmentRenewNamespaceBound(t *testing.T) {
 	})
 	waitForEvent(t, ga, corev1.EventTypeNormal, v1alpha1.ReasonRenewed)
 	// Stable: the bound read on every change gives the same expiry.
-	time.Sleep(time.Second)
-	if got, err := getAssignment(testCtx(t), ga); err != nil || !got.Status.ExpiresAt.Time.Equal(want) {
-		t.Fatalf("expiresAt moved: %v %v", got.Status.ExpiresAt, err)
-	}
-	if n := countEvents(t, ga, corev1.EventTypeNormal, v1alpha1.ReasonRenewed); n != 1 {
-		t.Errorf("Renewed events = %d, want 1", n)
-	}
+	consistently(t, time.Second, "expiresAt stable", func(ctx context.Context) string {
+		if got, err := getAssignment(ctx, ga); err != nil || got.Status.ExpiresAt == nil || !got.Status.ExpiresAt.Time.Equal(want) {
+			return fmt.Sprintf("expiresAt moved: %v %v", got.Status.ExpiresAt, err)
+		}
+		if n, err := eventCount(ctx, ga, corev1.EventTypeNormal, v1alpha1.ReasonRenewed); err != nil || n != 1 {
+			return fmt.Sprintf("Renewed events = %d (err %v), want 1", n, err)
+		}
+		return ""
+	})
 }
 
 // TestExpiredAssignmentRenewed checks that renewing an expired assignment

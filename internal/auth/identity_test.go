@@ -278,6 +278,46 @@ func TestSharedReviewSurvivesCancelledWaiter(t *testing.T) {
 	}
 }
 
+// A caller that missed the cache while another review was finishing must
+// not review again once that review has stored its result.
+func TestLateWaiterDoesNotReviewAgain(t *testing.T) {
+	inner := newReviewer()
+	a := NewAuthenticator(inner, AuthenticatorOptions{CacheTTL: time.Minute})
+	var once sync.Once
+	a.beforeFlight = func() {
+		// The cache is empty here: another request's review completes now.
+		once.Do(func() { a.cache.Set(TokenKey(aliceToken), Identity{User: "alice"}) })
+	}
+	id, err := a.Authenticate(tokenRequest(DefaultTokenHeader, aliceToken))
+	if err != nil || id.User != "alice" || inner.count() != 0 {
+		t.Fatalf("id %+v, err %v, reviews %d; want alice from the cache, no review", id, err, inner.count())
+	}
+}
+
+func TestLateWaiterHonoursRefusalAndRevocation(t *testing.T) {
+	inner := newReviewer()
+	a := NewAuthenticator(inner, AuthenticatorOptions{CacheTTL: time.Minute})
+	var onceA sync.Once
+	a.beforeFlight = func() {
+		onceA.Do(func() { a.refused.Set(TokenKey(aliceToken), struct{}{}) })
+	}
+	if _, err := a.Authenticate(tokenRequest(DefaultTokenHeader, aliceToken)); !errors.Is(err, ErrUnauthenticated) || inner.count() != 0 {
+		t.Fatalf("refused meanwhile: err %v, reviews %d", err, inner.count())
+	}
+
+	b := NewAuthenticator(newReviewer(), AuthenticatorOptions{CacheTTL: time.Minute})
+	var onceB sync.Once
+	b.beforeFlight = func() {
+		onceB.Do(func() {
+			b.cache.Set(TokenKey(aliceToken), Identity{User: "alice"})
+			b.revoked.add(TokenKey(aliceToken), "alice", time.Now().Add(time.Hour))
+		})
+	}
+	if _, err := b.Authenticate(tokenRequest(DefaultTokenHeader, aliceToken)); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("revoked meanwhile: err %v", err)
+	}
+}
+
 func TestRequiredScopes(t *testing.T) {
 	tests := []struct {
 		name   string

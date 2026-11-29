@@ -143,3 +143,41 @@ func TestInventorySharesConcurrentBuilds(t *testing.T) {
 		t.Errorf("%d LISTs for 20 concurrent requests", n)
 	}
 }
+
+// A caller that passed the gate while another build was finishing must find
+// that build's view, or its remembered failure, instead of building again.
+func TestInventoryLateWaiterDoesNotBuildAgain(t *testing.T) {
+	t.Run("view", func(t *testing.T) {
+		r := newInvReader()
+		inv, clk := newInventory(t, r)
+		view := &InventoryView{GeneratedAt: clk.Now(), Pools: []PoolView{}}
+		var once sync.Once
+		inv.beforeFlight = func() {
+			once.Do(func() {
+				inv.mu.Lock()
+				inv.view, inv.built = view, clk.Now()
+				inv.mu.Unlock()
+			})
+		}
+		got, err := inv.View(context.Background(), false)
+		if err != nil || got != view || r.listCount() != 0 {
+			t.Fatalf("view %p (want %p), err %v, lists %d", got, view, err, r.listCount())
+		}
+	})
+	t.Run("remembered failure", func(t *testing.T) {
+		r := newInvReader()
+		inv, clk := newInventory(t, r)
+		down := errors.New("api down")
+		var once sync.Once
+		inv.beforeFlight = func() {
+			once.Do(func() {
+				inv.mu.Lock()
+				inv.lastErr, inv.attempt = down, clk.Now()
+				inv.mu.Unlock()
+			})
+		}
+		if _, err := inv.View(context.Background(), false); !errors.Is(err, down) || r.listCount() != 0 {
+			t.Fatalf("err %v, lists %d; want the remembered error and no list", err, r.listCount())
+		}
+	})
+}

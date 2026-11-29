@@ -161,6 +161,22 @@ type Authenticator struct {
 	revoked *revokedSet
 	expiry  *Cache[time.Time]
 	flight  singleflight.Group
+	// beforeFlight, nil in production, runs between the cache miss and the
+	// start of the shared review; tests use it to force that interleaving.
+	// It is read without synchronisation: set it before the first
+	// Authenticate and never change it afterwards, least of all from inside
+	// the hook.
+	beforeFlight func()
+}
+
+// lookup applies the refused and cache gates: a recently refused token
+// fails with ErrUnauthenticated, a cached one returns its identity.
+func (a *Authenticator) lookup(key string) (Identity, bool, error) {
+	if _, refused := a.refused.Get(key); refused {
+		return Identity{}, false, fmt.Errorf("%w: token refused recently", ErrUnauthenticated)
+	}
+	id, ok := a.cache.Get(key)
+	return id, ok, nil
 }
 
 // NewAuthenticator returns an authenticator using reviewer.
@@ -213,16 +229,16 @@ func (a *Authenticator) authenticate(r *http.Request, fresh bool) (Identity, err
 		return Identity{}, fmt.Errorf("%w: user header given %d times", ErrUnauthenticated, len(users))
 	}
 
-	key := tokenKey(token)
+	key := TokenKey(token)
 	if a.revoked.has(key) {
 		return Identity{}, errRevoked
 	}
 	id, ok := Identity{}, false
 	if !fresh {
-		if _, refused := a.refused.Get(key); refused {
-			return Identity{}, fmt.Errorf("%w: token refused recently", ErrUnauthenticated)
+		var err error
+		if id, ok, err = a.lookup(key); err != nil {
+			return Identity{}, err
 		}
-		id, ok = a.cache.Get(key)
 	}
 	if !ok {
 		ctx := r.Context()
@@ -236,16 +252,37 @@ func (a *Authenticator) authenticate(r *http.Request, fresh bool) (Identity, err
 		// The shared review runs detached from the first caller's
 		// cancellation, under its own timeout; each caller waits on its own
 		// ctx.
+		if a.beforeFlight != nil {
+			a.beforeFlight()
+		}
 		ch := a.flight.DoChan(flightKey, func() (any, error) {
+			// A caller can miss the cache just before another flight
+			// stores its result and start a new flight just after that
+			// one is forgotten. Look again inside the flight: a successful
+			// review stored in the cache is not repeated by a waiter that
+			// joined late. Revocation is checked again too, so a token
+			// already signed out is not returned from the cache.
+			if !fresh {
+				if a.revoked.has(key) {
+					return Identity{}, errRevoked
+				}
+				if cached, hit, err := a.lookup(key); err != nil || hit {
+					return cached, err
+				}
+			}
 			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.opts.Timeout)
 			defer cancel()
 			id, exp, err := a.review(rctx, token)
 			switch {
 			case err == nil:
 				a.refused.Delete(key)
-				a.cache.Set(key, id)
-				if !exp.IsZero() {
-					a.expiry.Set(key, exp)
+				// A Revoke that landed during the review must not be
+				// undone by caching the identity it signed out.
+				if !a.revoked.has(key) {
+					a.cache.Set(key, id)
+					if !exp.IsZero() {
+						a.expiry.Set(key, exp)
+					}
 				}
 			case errors.Is(err, ErrUnauthenticated):
 				a.cache.Delete(key)
