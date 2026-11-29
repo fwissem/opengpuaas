@@ -436,6 +436,7 @@ func TestOperatorLifecycle(t *testing.T) {
 		{"a spec written while the write protection was missing is not trusted", testUntrustedSpec},
 		{"an invalid spec keeps the last valid one in force", testInvalidSpecRepairs},
 		{"preflight reports rights the operator lacks", testPreflight},
+		{"a DeviceClass of a pool driver outside the pools stops the apply", testUnprotectedDeviceClasses},
 		{"pool change applies arguments, ConfigMap and policies together", testPoolChange},
 		{"deletion refused while a GPUAssignment exists", testDeleteRefused},
 		{"deletion in order", testDeleteInOrder},
@@ -1354,5 +1355,66 @@ func testPreflight(t *testing.T) {
 	reconcile(t)
 	if c := condition(t, operator.ConditionPermissions); c == nil || c.Status != metav1.ConditionTrue {
 		t.Fatalf("PermissionsReady %+v", c)
+	}
+}
+
+// testUnprotectedDeviceClasses: a DeviceClass that is not a pool but can
+// select a pool driver's devices (here one without a selector, which
+// selects every device) stops the operator before it writes anything, on
+// every reconcile, and the install resumes once the class is gone. A class
+// of another driver does not.
+func testUnprotectedDeviceClasses(t *testing.T) {
+	broad := &resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: "every-device.example.com"}}
+	other := &resourcev1.DeviceClass{
+		ObjectMeta: metav1.ObjectMeta{Name: "nic.example.com"},
+		Spec: resourcev1.DeviceClassSpec{Selectors: []resourcev1.DeviceSelector{{
+			CEL: &resourcev1.CELDeviceSelector{Expression: `device.driver == "nic.example.com"`},
+		}}},
+	}
+	for _, dc := range []*resourcev1.DeviceClass{broad, other} {
+		if err := admin.Create(ctx, dc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, dc := range []*resourcev1.DeviceClass{broad, other} {
+			_ = admin.Delete(ctx, dc)
+		}
+	})
+	// Drift the operator would repair: it must not while the class exists.
+	binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: "controller-restrictions-pods"}}
+	if err := admin.Delete(ctx, binding); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if res := reconcile(t); res.RequeueAfter == 0 {
+			t.Fatal("no requeue while an unprotected DeviceClass exists")
+		}
+		st := getCR(t).Status
+		c := meta.FindStatusCondition(st.Conditions, operator.ConditionPoolsAvailable)
+		if c == nil || c.Status != metav1.ConditionFalse || c.Reason != operator.ReasonUnprotectedDeviceClasses ||
+			!strings.Contains(c.Message, broad.Name) || strings.Contains(c.Message, other.Name) {
+			t.Fatalf("PoolsAvailable %+v", c)
+		}
+		if c := meta.FindStatusCondition(st.Conditions, operator.ConditionReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != operator.ReasonUnprotectedDeviceClasses {
+			t.Fatalf("Ready %+v", c)
+		}
+		if exists(t, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, client.ObjectKey{Name: binding.Name}) {
+			t.Fatal("the operator applied while an unprotected DeviceClass exists")
+		}
+	}
+	if err := admin.Delete(ctx, broad); err != nil {
+		t.Fatal(err)
+	}
+	markRolledOut(t)
+	reconcile(t)
+	if !exists(t, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, client.ObjectKey{Name: binding.Name}) {
+		t.Error("the binding was not repaired once the class was removed")
+	}
+	if c := condition(t, operator.ConditionPoolsAvailable); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("PoolsAvailable %+v with only a class of another driver left", c)
+	}
+	if c := condition(t, operator.ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("Ready %+v", c)
 	}
 }

@@ -21,7 +21,7 @@ The application reads devices and sizes from `ResourceSlice` objects and hardcod
 Milestone 2 (see [CHANGELOG.md](CHANGELOG.md)). It runs on OpenShift only. It is verified end to end on a development cluster with the simulated DRA driver in `hack/sim-driver` only. It has not run on real GPUs. Before relying on it with real hardware, re-check the following on the NVIDIA DRA driver (architecture, section 5, "Verified on the simulated driver only"):
 
 - the product-name and parent-card attributes, and that every device of a card carries the card attribute;
-- the driver's default DeviceClasses, which must be listed as pools or disabled;
+- the driver's default DeviceClasses, which must be listed as pools or disabled (the preflight and the operator refuse to install while a class of a pool's driver is not a pool; check that their string match sees the real classes' selectors);
 - the real MIG shapes and counters, including whether a device lists each counter set once;
 - the position attribute, and whether the "leaves the most large shapes" rule holds on overlapping MIG placements, before `--position-preference` is turned on;
 - the selector forms with a real scheduler (presence guards, per-type exclusion lists, the three-alternative shape);

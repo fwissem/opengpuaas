@@ -68,39 +68,6 @@ func TestClaimAndPodNames(t *testing.T) {
 	}
 }
 
-func TestDriverName(t *testing.T) {
-	class := func(name string, exprs ...string) *resourcev1.DeviceClass {
-		dc := &resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: name}}
-		for _, e := range exprs {
-			dc.Spec.Selectors = append(dc.Spec.Selectors, resourcev1.DeviceSelector{CEL: &resourcev1.CELDeviceSelector{Expression: e}})
-		}
-		return dc
-	}
-	tests := []struct {
-		name  string
-		class *resourcev1.DeviceClass
-		want  string
-	}{
-		{"double quotes", class("gpu.example.com", `device.driver == "gpu.nvidia.com"`), "gpu.nvidia.com"},
-		{"single quotes", class("gpu.example.com", `device.driver == 'sim.example.com'`), "sim.example.com"},
-		{"no spaces", class("c", `device.driver=="d.example.com"`), "d.example.com"},
-		{"inside a conjunction", class("c", `device.attributes["x"].a == 1 && device.driver == "d.example.com"`), "d.example.com"},
-		{"second selector", class("c", `device.attributes["x"].a == 1`, `device.driver == "d.example.com"`), "d.example.com"},
-		{"no selector", class("gpu.example.com"), "gpu.example.com"},
-		{"selector without driver", class("gpu.example.com", `device.attributes["x"].a == 1`), "gpu.example.com"},
-		{"not equals is ignored", class("gpu.example.com", `device.driver != "other"`), "gpu.example.com"},
-		{"other field ending in driver", class("gpu.example.com", `my.device.driver == "other"`), "gpu.example.com"},
-		{"nil cel", &resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: "n"}, Spec: resourcev1.DeviceClassSpec{Selectors: []resourcev1.DeviceSelector{{}}}}, "n"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := DriverName(tt.class); got != tt.want {
-				t.Errorf("DriverName = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
 func TestCELSelector(t *testing.T) {
 	tests := []struct {
 		driver, memory, want string
@@ -587,41 +554,6 @@ func TestFindDevice(t *testing.T) {
 		if got := model(findDevice(all, tt.driver, tt.pool, tt.device)); got != tt.want {
 			t.Errorf("findDevice(%s, %s, %s) = %s, want %s", tt.driver, tt.pool, tt.device, got, tt.want)
 		}
-	}
-}
-
-func TestBypassingClasses(t *testing.T) {
-	class := func(name string, exprs ...string) resourcev1.DeviceClass {
-		dc := resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: name}}
-		for _, e := range exprs {
-			dc.Spec.Selectors = append(dc.Spec.Selectors, resourcev1.DeviceSelector{CEL: &resourcev1.CELDeviceSelector{Expression: e}})
-		}
-		return dc
-	}
-	classes := []resourcev1.DeviceClass{
-		class("gpu-a.example.com", `device.driver == "gpu-a.example.com"`),
-		class("gpu-b.example.com", `device.driver == "drv-b.example.com"`),
-		class("raw-a", `device.driver == 'gpu-a.example.com'`),
-		class("by-attribute", `device.attributes["drv-b.example.com"].model == "X"`),
-		class("by-qualified-name", `device.attributes["drv-b.example.com/model"] == "X"`),
-		class("everything"),
-		class("other-driver", `device.driver == "nic.example.com"`),
-		class("prefix-only", `device.driver == "gpu-a.example.com.evil"`),
-	}
-	got := bypassingClasses(classes, []string{"gpu-a.example.com", "gpu-b.example.com"})
-	want := []classBypass{
-		{"raw-a", "gpu-a.example.com"},
-		{"by-attribute", "drv-b.example.com"},
-		{"by-qualified-name", "drv-b.example.com"},
-		{"everything", "drv-b.example.com"},
-		{"everything", "gpu-a.example.com"},
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("bypassingClasses = %v, want %v", got, want)
-	}
-	wantMsg := "DeviceClass raw-a selects devices of pool driver gpu-a.example.com but is not a pool; claims through it bypass the GPU portal"
-	if len(got) > 0 && got[0].message() != wantMsg {
-		t.Errorf("message = %q, want %q", got[0].message(), wantMsg)
 	}
 }
 

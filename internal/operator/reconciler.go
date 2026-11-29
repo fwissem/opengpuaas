@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/dra-gpu-portal/internal/pools"
 )
 
 // Finalizer holds the DRAGPUPortal until the application is removed in the
@@ -52,6 +53,11 @@ const (
 	ReasonInvalidSpec      = "InvalidSpec"
 	ReasonNamespaceChanged = "NamespaceChanged"
 )
+
+// ReasonUnprotectedDeviceClasses is the reason of the PoolsAvailable and
+// Ready conditions while a DeviceClass outside the pools selects a pool
+// driver's devices; nothing is applied while it holds.
+const ReasonUnprotectedDeviceClasses = "UnprotectedDeviceClasses"
 
 // ConditionFor is the condition type that reports a part.
 func ConditionFor(p Part) string { return string(p) + "Ready" }
@@ -497,6 +503,12 @@ func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Set
 	if ok, err := r.preflight(ctx, cr, s); !ok || err != nil {
 		return ctrl.Result{RequeueAfter: waitAssignment}, err
 	}
+	// Nor while a DeviceClass outside the pools selects a pool driver's
+	// devices: the write protection covers the pools only, so claims
+	// through such a class would hold GPUs outside the rules.
+	if ok, err := r.checkPools(ctx, cr, s.Pools); !ok || err != nil {
+		return ctrl.Result{RequeueAfter: waitAssignment}, err
+	}
 	if ok, res, err := r.acceptNamespace(ctx, cr, s.Namespace, want); !ok || err != nil {
 		return res, err
 	}
@@ -628,8 +640,6 @@ func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Set
 		}
 		log.Info("policy settings changed", "pools", desired.Pools, "optInLabel", desired.OptInLabel)
 	}
-	// 12. Report pools without a DeviceClass.
-	r.checkPools(ctx, cr, s.Pools)
 	if !oauthOK {
 		return ctrl.Result{RequeueAfter: waitAssignment}, nil
 	}
@@ -1168,22 +1178,42 @@ func DeploymentRolledOut(d *appsv1.Deployment) bool {
 		st.Replicas == want && st.AvailableReplicas == want && st.UnavailableReplicas == 0
 }
 
-func (r *Reconciler) checkPools(ctx context.Context, cr *v1alpha1.DRAGPUPortal, pools []string) {
+// checkPools reads the DeviceClasses before anything is written. It reports
+// the pools without a DeviceClass (status.missingPools; the install goes
+// on, the controller refuses assignments for them), and refuses the
+// install, returning false, while a DeviceClass that is not a pool selects
+// the devices of a pool's driver (pools.Bypassing): the write protection
+// covers the pools only, so a claim through such a class (the NVIDIA
+// driver's default gpu.nvidia.com and mig.nvidia.com, for instance) would
+// hold a GPU with no quota, expiry or portal. It runs on every reconcile, so
+// the install resumes once the classes are pools or removed.
+func (r *Reconciler) checkPools(ctx context.Context, cr *v1alpha1.DRAGPUPortal, poolNames []string) (bool, error) {
 	var classes resourcev1.DeviceClassList
 	if err := r.Kube.List(ctx, &classes); err != nil {
-		setCondition(cr, ConditionPoolsAvailable, false, "ListFailed", "cannot list DeviceClasses: "+string(apierrors.ReasonForError(err)))
-		return
+		msg := "cannot list DeviceClasses: " + string(apierrors.ReasonForError(err))
+		setCondition(cr, ConditionPoolsAvailable, false, "ListFailed", msg)
+		notReady(cr, "DeviceClassesUnknown", msg+"; nothing is applied until they can be checked")
+		return false, err
 	}
 	var missing []string
-	for _, p := range pools {
+	for _, p := range poolNames {
 		if !slices.ContainsFunc(classes.Items, func(c resourcev1.DeviceClass) bool { return c.Name == p }) {
 			missing = append(missing, p)
 		}
 	}
 	cr.Status.MissingPools = missing
+	if bypass := pools.Bypassing(classes.Items, poolNames); len(bypass) > 0 {
+		msg := fmt.Sprintf("the DeviceClasses %s select devices of a pool's driver but are not pools, so claims through them bypass the GPU portal's write protection, quotas and expiry: "+
+			"list them in spec.pools or disable them in the driver's installation (docs/architecture.md, section 5); nothing is applied until then",
+			strings.Join(pools.Classes(bypass), ", "))
+		setCondition(cr, ConditionPoolsAvailable, false, ReasonUnprotectedDeviceClasses, msg)
+		notReady(cr, ReasonUnprotectedDeviceClasses, msg)
+		return false, nil
+	}
 	if len(missing) > 0 {
 		setCondition(cr, ConditionPoolsAvailable, false, "DeviceClassMissing", "no DeviceClass for the pools "+strings.Join(missing, ", "))
-		return
+		return true, nil
 	}
 	setCondition(cr, ConditionPoolsAvailable, true, "Found", "every pool has a DeviceClass")
+	return true, nil
 }

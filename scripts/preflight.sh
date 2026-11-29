@@ -421,5 +421,93 @@ else
   fi
 fi
 
+# 14. Every DeviceClass of a pool's driver is a pool. The write protection
+# covers the pools only (--pools, and the policies' pools literals), so a
+# DeviceClass outside them that selects the same driver's devices (the
+# NVIDIA DRA driver ships gpu.nvidia.com and mig.nvidia.com) lets anyone
+# with edit in a namespace claim a GPU with no quota, expiry or portal. The
+# rule is that of internal/pools (Bypassing), which the operator applies
+# and the controller warns with: the drivers are those the pools' classes
+# select (the first selector that compares device.driver with a string
+# literal, else the class name); a class that is not a pool bypasses when
+# one of its selectors names such a driver as a string literal or as the
+# domain of a qualified name ("<driver>/..."), or when it has no selector
+# at all (it selects every device). A string match, like the Go code.
+pc_awk="$(cat <<'AWK'
+function driver(c,   j, e, off, s, pre, lit) {
+  for (j = 1; j <= nsel[c]; j++) {
+    e = expr[c, j]; off = 0
+    while (match(substr(e, off + 1), re)) {
+      s = off + RSTART
+      pre = (s > 1) ? substr(e, s - 1, 1) : ""
+      if (pre == "" || pre !~ /[A-Za-z0-9_.]/) {
+        lit = substr(e, s, RLENGTH)
+        sub(/^device\.driver[ \t\n\f\r]*==[ \t\n\f\r]*/, "", lit)
+        return substr(lit, 2, length(lit) - 2)
+      }
+      off = s
+    }
+  }
+  return name[c]
+}
+function mentions(e, d) {
+  return index(e, dq d dq) || index(e, dq d "/") || index(e, q d q) || index(e, q d "/")
+}
+BEGIN {
+  q = sprintf("%c", 39); dq = "\""
+  re = "device\\.driver[ \t\n\f\r]*==[ \t\n\f\r]*(" dq "[^" dq "\\\\]+" dq "|" q "[^" q "\\\\]+" q ")"
+  np = split(pools, pl, ",")
+  for (i = 1; i <= np; i++) ispool[pl[i]] = 1
+  nc = 0
+}
+/^@@class / { nc++; name[nc] = substr($0, 9); nsel[nc] = 0; next }
+/^@@sel$/ && nc > 0 { nsel[nc]++; k = nc SUBSEP nsel[nc]; expr[k] = ""; started[k] = 0; next }
+nc > 0 && nsel[nc] > 0 {
+  k = nc SUBSEP nsel[nc]
+  expr[k] = started[k] ? expr[k] "\n" $0 : $0
+  started[k] = 1
+}
+END {
+  for (c = 1; c <= nc; c++) if (name[c] in ispool) { drv[driver(c)] = 1; found[name[c]] = 1 }
+  for (i = 1; i <= np; i++) if (!(pl[i] in found)) print "@@missing " pl[i]
+  for (c = 1; c <= nc; c++) {
+    if (name[c] in ispool) continue
+    ne = 0
+    for (j = 1; j <= nsel[c]; j++) if (expr[c, j] != "") ne++
+    hit = ""
+    for (d in drv) {
+      m = (ne == 0)
+      for (j = 1; !m && j <= nsel[c]; j++) if (expr[c, j] != "" && mentions(expr[c, j], d)) m = 1
+      if (m) hit = hit (hit == "" ? "" : ", ") d
+    }
+    if (hit != "") print name[c] " (driver " hit ")"
+  }
+}
+AWK
+)"
+if [ "$dra_ok" -ne 1 ]; then
+  warn "DeviceClasses of the pools' drivers not checked (DRA API not served)"
+elif [ -z "$rendered" ]; then
+  warn "DeviceClasses of the pools' drivers not checked (the overlay does not build)"
+else
+  pc_pools="$(printf '%s\n' "$rendered" | sed -n 's/^[[:space:]]*-[[:space:]]*"\{0,1\}--pools=\([^"]*\)"\{0,1\}[[:space:]]*$/\1/p' |
+    tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | awk 'NF' | sort -u | tr '\n' ',' | sed 's/,$//')"
+  if [ -z "$pc_pools" ]; then
+    fail "cannot read --pools from the rendered overlay to check the DeviceClasses of the pools' drivers"
+  elif ! pc_list="$(oc get deviceclasses.resource.k8s.io -o 'jsonpath={range .items[*]}{"@@class "}{.metadata.name}{"\n"}{range .spec.selectors[*]}{"@@sel\n"}{.cel.expression}{"\n"}{end}{end}' 2>/dev/null)"; then
+    fail "cannot list the DeviceClasses to check that every class of a pool's driver is a pool"
+  else
+    pc_out="$(printf '%s\n' "$pc_list" | tr -d '\r' | awk -v pools="$pc_pools" "$pc_awk")"
+    pc_missing="$(printf '%s\n' "$pc_out" | sed -n 's/^@@missing //p' | tr '\n' ' ' | sed 's/ $//')"
+    pc_bad="$(printf '%s\n' "$pc_out" | grep -v '^@@missing ' | awk 'NF' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+    [ -n "$pc_missing" ] && warn "pools without a DeviceClass ($pc_missing): the classes of their drivers cannot be checked until the driver creates them; run preflight again then"
+    if [ -n "$pc_bad" ]; then
+      fail "DeviceClasses that select a pool driver's devices but are not pools: $pc_bad. Claims through them bypass the GPU portal's write protection, quotas and expiry: list them as pools (--pools of the controller and the portal, the policies' pools literals and the parameter ConfigMap) or disable them in the driver's installation"
+    else
+      pass "every DeviceClass that selects a pool driver's devices is a pool (pools: $pc_pools)"
+    fi
+  fi
+fi
+
 echo "Result: $fails failed, $warns warnings"
 [ "$fails" -eq 0 ]
