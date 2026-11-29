@@ -206,7 +206,7 @@ The order matters for the controller's identity. The policy bindings and Cluster
 
 ## Install through OLM
 
-**Status:** the operator, its bundle and catalog are in the repository and tested (unit tests, an envtest suite, server-side dry runs), but no catalog has yet been installed through a `Subscription` on a cluster. The Kustomize install above remains the verified path. The design and the operator's rights are in [olm-packaging.md](olm-packaging.md).
+**Status: experimental.** The operator, its bundle and catalog are in the repository and tested (unit tests, an envtest suite, server-side dry runs), but no catalog has ever been installed through a `Subscription` on a cluster, and no operator, bundle or catalog image is published for 0.1.0, so the steps below cannot be followed yet. The Kustomize install above is the verified path. The design and the operator's rights are in [olm-packaging.md](olm-packaging.md).
 
 With OLM, the operator renders the same `deploy/base` with the values of one cluster-scoped `DRAGPUPortal` named `cluster`, instead of a private overlay. It creates what `oc apply -k` and `install.sh` create (RBAC, admission policies, Deployments, Route, the OAuthClient with its client secret, the public URL ConfigMap), in the same order, and removes them in the order of the uninstall script when the `DRAGPUPortal` is deleted. You still create (and label) the namespace and the two Secrets, and grant the portal administrators.
 
@@ -378,4 +378,4 @@ As with the Kustomize install: `scripts/grant-admin.sh` for the portal administr
 - The portal keeps no state outside its memory and runs one replica; its write rate limiter (10 writes per identity per minute) is per process.
 - The portal refuses a signed-out token until the token expires, from a list kept in memory: each replica holds its own, and a restart empties it.
 - Renaming the namespace or ServiceAccounts means patching every policy variable and ConfigMap key that carries them.
-- The OLM install is implemented but has not yet been run through a `Subscription` on a cluster; see "Install through OLM" and [olm-packaging.md](olm-packaging.md).
+- The OLM install is experimental: implemented and tested, but never run through a `Subscription` on a cluster, and its images are not published for 0.1.0; see "Install through OLM" and [olm-packaging.md](olm-packaging.md).
