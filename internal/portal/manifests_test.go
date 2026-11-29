@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/fwissem/dra-gpu-portal/internal/controller"
+	"github.com/fwissem/dra-gpu-portal/internal/sysns"
 )
 
 // These tests read the raw files of deploy/base, which are the source of
@@ -1170,7 +1171,7 @@ func TestQuotaFenceDenialMatchesPolicy(t *testing.T) {
 // the handlers rely on in portal-namespace-protection: its settings are the
 // portal's identity and the --opt-in-label of the portal's Deployment, the
 // probes' denials are the messages of its system namespace and label rules,
-// and it refuses the same system namespaces as isSystemNamespace.
+// and it refuses the same system namespaces as sysns.IsSystem.
 func TestNamespaceFenceMatchesPolicy(t *testing.T) {
 	docs := manifestDocs(t, "policies/portal-namespace-protection.yaml")
 	if len(docs) != 2 {
@@ -1215,13 +1216,20 @@ func TestNamespaceFenceMatchesPolicy(t *testing.T) {
 			system = x.Expression
 		}
 	}
-	for _, want := range []string{`request.name == "default"`, `request.name == "openshift"`, `request.name.startsWith("openshift-")`, `request.name.startsWith("kube-")`} {
+	var wantRules []string
+	for _, n := range sysns.Names() {
+		wantRules = append(wantRules, "request.name == "+strconv.Quote(n))
+	}
+	for _, pre := range sysns.Prefixes() {
+		wantRules = append(wantRules, "request.name.startsWith("+strconv.Quote(pre)+")")
+	}
+	for _, want := range wantRules {
 		if !strings.Contains(system, want) {
-			t.Errorf("isSystem %q lacks %s, which isSystemNamespace refuses", system, want)
+			t.Errorf("isSystem %q lacks %s, which sysns.IsSystem refuses", system, want)
 		}
 	}
-	if strings.Count(system, "request.name") != 4 {
-		t.Errorf("isSystem %q: want exactly the four rules of isSystemNamespace", system)
+	if strings.Count(system, "request.name") != len(wantRules) {
+		t.Errorf("isSystem %q: want exactly the %d rules of sysns.IsSystem", system, len(wantRules))
 	}
 	val := p.Spec.Validations
 	if len(val) != 7 {
@@ -1263,5 +1271,43 @@ func TestPortalAdminHasNoNamespaceOrQuotaRights(t *testing.T) {
 				t.Errorf("gaas-admin rule %+v grants %s", r, res)
 			}
 		}
+	}
+}
+
+// TestControllerRestrictionsSystemNamespaceMatchesRule pins the
+// systemNamespace variable of controller-restrictions-pods to the rule of
+// sysns.IsSystem.
+func TestControllerRestrictionsSystemNamespaceMatchesRule(t *testing.T) {
+	docs := manifestDocs(t, "policies/controller-restrictions-pods.yaml")
+	var system string
+	for _, d := range docs {
+		var p admissionregistrationv1.ValidatingAdmissionPolicy
+		if err := yaml.Unmarshal(d, &p); err != nil || p.Kind != "ValidatingAdmissionPolicy" {
+			continue
+		}
+		for _, x := range p.Spec.Variables {
+			if x.Name == "systemNamespace" {
+				system = x.Expression
+			}
+		}
+	}
+	if system == "" {
+		t.Fatal("controller-restrictions-pods has no systemNamespace variable")
+	}
+	quoted := make([]string, 0, len(sysns.Names()))
+	for _, n := range sysns.Names() {
+		quoted = append(quoted, strconv.Quote(n))
+	}
+	wantRules := []string{"request.namespace in [" + strings.Join(quoted, ", ") + "]"}
+	for _, pre := range sysns.Prefixes() {
+		wantRules = append(wantRules, "request.namespace.startsWith("+strconv.Quote(pre)+")")
+	}
+	for _, want := range wantRules {
+		if !strings.Contains(system, want) {
+			t.Errorf("systemNamespace %q lacks %s, which sysns.IsSystem refuses", system, want)
+		}
+	}
+	if strings.Count(system, "request.namespace") != len(wantRules) {
+		t.Errorf("systemNamespace %q: want exactly the %d rules of sysns.IsSystem", system, len(wantRules))
 	}
 }

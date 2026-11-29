@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/dra-gpu-portal/internal/sysns"
 )
 
 // The GPU quotas the portal manages: one ResourceQuota per namespace and
@@ -157,7 +158,7 @@ func (s *Server) handleAdminQuotasPage(w http.ResponseWriter, r *http.Request) {
 	slices.SortFunc(nsList.Items, func(a, b corev1.Namespace) int { return strings.Compare(a.Name, b.Name) })
 	for i := range nsList.Items {
 		n := &nsList.Items[i]
-		v := adminNamespaceQuotas{Name: n.Name, OptedIn: n.Labels[s.cfg.OptInLabel] == OptInValue, System: isSystemNamespace(n.Name),
+		v := adminNamespaceQuotas{Name: n.Name, OptedIn: n.Labels[s.cfg.OptInLabel] == OptInValue, System: sysns.IsSystem(n.Name),
 			Annotation: n.Annotations[AnnotationMaxDuration]}
 		anyGPU := false
 		for _, pool := range s.cfg.Pools {

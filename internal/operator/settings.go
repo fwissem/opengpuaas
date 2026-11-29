@@ -13,8 +13,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
-	"github.com/fwissem/dra-gpu-portal/internal/names"
 	"github.com/fwissem/dra-gpu-portal/internal/pools"
+	"github.com/fwissem/dra-gpu-portal/internal/sysns"
 )
 
 // Defaults of the settings, equal to the values deploy/base carries and to
@@ -184,7 +184,7 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	if msgs := validation.IsDNS1123Label(s.Namespace); len(msgs) > 0 {
 		add("namespace %q: %s", s.Namespace, strings.Join(msgs, "; "))
 	}
-	if names.IsSystemNamespace(s.Namespace) {
+	if sysns.IsSystem(s.Namespace) {
 		add("namespace %q is a system namespace", s.Namespace)
 	}
 	if operatorNamespace != "" && s.Namespace == operatorNamespace {

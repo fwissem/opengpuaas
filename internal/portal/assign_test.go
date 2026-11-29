@@ -27,6 +27,7 @@ import (
 
 	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
 	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/dra-gpu-portal/internal/sysns"
 )
 
 var gaResource = schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "gpuassignments"}
@@ -1254,7 +1255,7 @@ func (k *fakeKube) patchNamespace(n *corev1.Namespace, patch client.Patch, opts 
 			return k.nsFenceErr
 		case k.nsFenceAdmits:
 			return nil
-		case isSystemNamespace(n.Name):
+		case sysns.IsSystem(n.Name):
 			return denied(nsFenceDenialSystem + " default, openshift, openshift-* and kube-*")
 		}
 		for key := range p.Metadata.Labels {
