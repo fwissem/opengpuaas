@@ -94,6 +94,15 @@ type DRAGPUPortalSpec struct {
 	// NodePlacement applies to the three Deployments.
 	// +optional
 	NodePlacement DRAGPUPortalNodePlacement `json:"nodePlacement,omitempty"`
+
+	// Reviewed has no effect on the application. A cluster administrator
+	// changes it (to a date, a ticket, a name) after reviewing a spec the
+	// operator reports as untrusted (condition SpecUntrusted): any spec
+	// change increases metadata.generation, and an annotation change does
+	// not.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	Reviewed string `json:"reviewed,omitempty"`
 }
 
 // DRAGPUPortalImages are the application's images, by digest.
@@ -224,11 +233,11 @@ type DRAGPUPortalStatus struct {
 	// ObservedGeneration is the generation of the spec last reconciled.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
-	// Conditions report each part: WriteProtectionReady, SpecValid,
-	// PermissionsReady, NamespaceReady, PoliciesReady, RBACReady,
+	// Conditions report each part: WriteProtectionReady, SpecUntrusted,
+	// SpecValid, PermissionsReady, NamespaceReady, PoliciesReady, RBACReady,
 	// ConfigurationReady, NetworkReady, MonitoringReady, RouteReady,
-	// OAuthClientReady, DeploymentsReady, PoolsAvailable, Ready, and Deleting
-	// during removal.
+	// RouteAdmitted, OAuthClientReady, DeploymentsReady, PoolsAvailable,
+	// Ready, and Deleting during removal.
 	// +optional
 	// +listType=map
 	// +listMapKey=type
@@ -265,6 +274,23 @@ type DRAGPUPortalStatus struct {
 	// +optional
 	// +listType=atomic
 	UnexpectedRoleBindings []string `json:"unexpectedRoleBindings,omitempty"`
+	// UnexpectedServiceAccountUse lists, in an application namespace that
+	// existed before the operator took it, the ServiceAccounts with the
+	// application's names that the operator did not create
+	// (ServiceAccount/<name>) and the Pods that run as one of those names
+	// (Pod/<name>); the operator does not install into the namespace while
+	// any exists.
+	// +optional
+	// +listType=atomic
+	UnexpectedServiceAccountUse []string `json:"unexpectedServiceAccountUse,omitempty"`
+	// UntrustedGeneration reports the generation up to which the spec is
+	// untrusted, because it may have been written while the write
+	// protection was missing or loosened (the record itself is kept on the
+	// policy dragpuportal-write-protection, which only cluster
+	// administrators and the operator may write). The operator installs,
+	// changes and removes nothing until metadata.generation is greater.
+	// +optional
+	UntrustedGeneration int64 `json:"untrustedGeneration,omitempty"`
 }
 
 // DRAGPUPortal configures the DRA GPU Portal application on the cluster. The

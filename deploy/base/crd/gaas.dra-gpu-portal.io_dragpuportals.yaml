@@ -425,6 +425,15 @@ spec:
                         type: object
                     type: object
                 type: object
+              reviewed:
+                description: |-
+                  Reviewed has no effect on the application. A cluster administrator
+                  changes it (to a date, a ticket, a name) after reviewing a spec the
+                  operator reports as untrusted (condition SpecUntrusted): any spec
+                  change increases metadata.generation, and an annotation change does
+                  not.
+                maxLength: 253
+                type: string
               route:
                 description: Route configures the portal's Route.
                 properties:
@@ -840,6 +849,15 @@ spec:
                             type: object
                         type: object
                     type: object
+                  reviewed:
+                    description: |-
+                      Reviewed has no effect on the application. A cluster administrator
+                      changes it (to a date, a ticket, a name) after reviewing a spec the
+                      operator reports as untrusted (condition SpecUntrusted): any spec
+                      change increases metadata.generation, and an annotation change does
+                      not.
+                    maxLength: 253
+                    type: string
                   route:
                     description: Route configures the portal's Route.
                     properties:
@@ -877,11 +895,11 @@ spec:
                 type: object
               conditions:
                 description: |-
-                  Conditions report each part: WriteProtectionReady, SpecValid,
-                  PermissionsReady, NamespaceReady, PoliciesReady, RBACReady,
+                  Conditions report each part: WriteProtectionReady, SpecUntrusted,
+                  SpecValid, PermissionsReady, NamespaceReady, PoliciesReady, RBACReady,
                   ConfigurationReady, NetworkReady, MonitoringReady, RouteReady,
-                  OAuthClientReady, DeploymentsReady, PoolsAvailable, Ready, and Deleting
-                  during removal.
+                  RouteAdmitted, OAuthClientReady, DeploymentsReady, PoolsAvailable,
+                  Ready, and Deleting during removal.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -994,6 +1012,28 @@ spec:
                   type: string
                 type: array
                 x-kubernetes-list-type: atomic
+              unexpectedServiceAccountUse:
+                description: |-
+                  UnexpectedServiceAccountUse lists, in an application namespace that
+                  existed before the operator took it, the ServiceAccounts with the
+                  application's names that the operator did not create
+                  (ServiceAccount/<name>) and the Pods that run as one of those names
+                  (Pod/<name>); the operator does not install into the namespace while
+                  any exists.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: atomic
+              untrustedGeneration:
+                description: |-
+                  UntrustedGeneration reports the generation up to which the spec is
+                  untrusted, because it may have been written while the write
+                  protection was missing or loosened (the record itself is kept on the
+                  policy dragpuportal-write-protection, which only cluster
+                  administrators and the operator may write). The operator installs,
+                  changes and removes nothing until metadata.generation is greater.
+                format: int64
+                type: integer
             type: object
         required:
         - spec

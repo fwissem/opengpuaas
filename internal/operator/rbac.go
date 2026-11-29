@@ -13,7 +13,7 @@ import (
 // ClusterServiceVersion asks OLM to grant the operator.
 const OperatorClusterRoleName = "dra-gpu-portal-operator"
 
-// / OperatorRules are the operator's rights, written into the
+// OperatorRules are the operator's rights, written into the
 // ClusterServiceVersion as they are: GrantedRules followed by OwnRules.
 // Kubernetes lets the operator create a ClusterRole or Role only if it holds
 // every right in it (RBAC escalation prevention; the operator has neither
@@ -108,7 +108,9 @@ func OwnRules() ([]rbacv1.PolicyRule, error) {
 		// operator reads the object.
 		rule("", strs("namespaces", "serviceaccounts", "services", "configmaps"), strs("create")),
 		rule("", strs("namespaces"), strs("delete"), DefaultNamespace),
-		rule("", strs("serviceaccounts"), strs("patch"), names("ServiceAccount")...),
+		// get: in an existing namespace, a ServiceAccount with one of these
+		// names that the operator did not create stops the install.
+		rule("", strs("serviceaccounts"), strs("get", "patch"), names("ServiceAccount")...),
 		rule("", strs("services"), strs("patch"), names("Service")...),
 		rule("", strs("configmaps"), strs("patch"), PublicURLConfigMap),
 		// A ValidatingAdmissionPolicy with a paramKind (gpuassignment-policy
@@ -159,6 +161,16 @@ func OwnRules() ([]rbacv1.PolicyRule, error) {
 		rule("oauth.openshift.io", strs("oauthclients"), strs("create")),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("get", "patch", "delete"), names("OAuthClient")...),
 	}, nil
+}
+
+// OperatorNamespaceRules are the operator's rights in its own namespace,
+// which the ClusterServiceVersion asks OLM to grant through a Role there
+// (install.spec.permissions): its own ServiceAccount, whose UID the write
+// protection admits.
+func OperatorNamespaceRules() []rbacv1.PolicyRule {
+	return []rbacv1.PolicyRule{
+		rule("", strs("serviceaccounts"), strs("get"), OperatorServiceAccountName),
+	}
 }
 
 // baseSpec is the spec that renders deploy/base unchanged but for its images.

@@ -70,6 +70,7 @@ const (
 var (
 	admin     client.Client
 	opClient  client.Client
+	sameName  client.Client
 	editor    client.Client
 	clientset *kubernetes.Clientset
 	rec       *operator.Reconciler
@@ -126,6 +127,14 @@ func setup(cfg *rest.Config) error {
 	}
 	for _, obj := range []client.Object{
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: operatorNS}},
+		&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: operatorNS, Name: operator.OperatorServiceAccountName}},
+		// The CSV's permissions: a Role in the operator's namespace.
+		&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: operatorNS, Name: operator.OperatorClusterRoleName}, Rules: operator.OperatorNamespaceRules()},
+		&rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Namespace: operatorNS, Name: operator.OperatorClusterRoleName},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: operator.OperatorClusterRoleName},
+			Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: operatorUser}},
+		},
 		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: operator.OperatorClusterRoleName}, Rules: rules},
 		&rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: operator.OperatorClusterRoleName},
@@ -161,13 +170,32 @@ func setup(cfg *rest.Config) error {
 	if editor, err = client.New(edCfg, client.Options{Scheme: scheme}); err != nil {
 		return err
 	}
+	// The operator's requests carry its ServiceAccount's UID, as a token
+	// of that ServiceAccount would.
+	var sa corev1.ServiceAccount
+	if err := admin.Get(ctx, client.ObjectKey{Namespace: operatorNS, Name: operator.OperatorServiceAccountName}, &sa); err != nil {
+		return err
+	}
 	opCfg := rest.CopyConfig(cfg)
 	opCfg.Impersonate = rest.ImpersonationConfig{
 		UserName: operatorUser,
+		UID:      string(sa.UID),
 		Groups:   []string{"system:serviceaccounts", "system:serviceaccounts:" + operatorNS, "system:authenticated"},
 	}
 	if opClient, err = client.New(opCfg, client.Options{Scheme: scheme}); err != nil {
 		return err
+	}
+	// The same name without the UID: a ServiceAccount created again under
+	// that name after the operator namespace was deleted.
+	impCfg := rest.CopyConfig(opCfg)
+	impCfg.Impersonate.UID = "00000000-0000-0000-0000-000000000000"
+	if sameName, err = client.New(impCfg, client.Options{Scheme: scheme}); err != nil {
+		return err
+	}
+	// What cmd/operator reads at start, with the operator's own rights.
+	var own corev1.ServiceAccount
+	if err := opClient.Get(ctx, client.ObjectKey{Namespace: operatorNS, Name: operator.OperatorServiceAccountName}, &own); err != nil {
+		return fmt.Errorf("the operator reads its own ServiceAccount: %w", err)
 	}
 	ctrl.SetLogger(logr.Discard())
 	rec = &operator.Reconciler{
@@ -175,10 +203,18 @@ func setup(cfg *rest.Config) error {
 		Kube:              operator.NewKube(opClient, opClient),
 		Images:            operator.Images{Application: digestApp, OAuthProxy: digestProxy, AllocationPod: digestAlloc},
 		OperatorNamespace: operatorNS,
+		OperatorUID:       string(own.UID),
+		// The API server of envtest enforces a policy within the
+		// eventually() below; the tests wait for it explicitly.
+		FenceSettle: time.Millisecond,
 	}
-	// What cmd/operator does before it starts the manager.
-	if err := operator.EnsureWriteProtection(ctx, rec.Kube, operatorUser); err != nil {
+	// What cmd/operator does before it starts the manager: no
+	// DRAGPUPortal exists yet, so nothing is untrusted once settled.
+	if _, err := rec.Protect(ctx); err != nil {
 		return fmt.Errorf("write protection: %w", err)
+	}
+	if err := rec.SettleFence(ctx); err != nil {
+		return err
 	}
 	return nil
 }
@@ -243,6 +279,43 @@ func getCR(t *testing.T) *v1alpha1.DRAGPUPortal {
 func condition(t *testing.T, typ string) *metav1.Condition {
 	t.Helper()
 	return meta.FindStatusCondition(getCR(t).Status.Conditions, typ)
+}
+
+// setRouteStatus writes status.ingress of the portal's Route, as a router
+// would.
+func setRouteStatus(t *testing.T, entries ...any) {
+	t.Helper()
+	route := unstr("route.openshift.io/v1", "Route")
+	if err := admin.Get(ctx, client.ObjectKey{Namespace: appNS, Name: operator.RouteName}, route); err != nil {
+		t.Fatal(err)
+	}
+	route.Object["status"] = map[string]any{"ingress": entries}
+	if err := admin.Update(ctx, route); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func admittedEntry(router, host, status, reason, message string) any {
+	cond := map[string]any{"type": "Admitted", "status": status}
+	if reason != "" {
+		cond["reason"], cond["message"] = reason, message
+	}
+	return map[string]any{"routerName": router, "host": host, "conditions": []any{cond}}
+}
+
+// review is a cluster administrator's change of the spec after reviewing
+// it: spec.reviewed has no effect on the application but increases
+// metadata.generation.
+func review(t *testing.T, change func(*v1alpha1.DRAGPUPortal)) {
+	t.Helper()
+	cr := getCR(t)
+	cr.Spec.Reviewed = "reviewed " + strconv.FormatInt(cr.Generation, 10)
+	if change != nil {
+		change(cr)
+	}
+	if err := admin.Update(ctx, cr); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // markRolledOut does what the Deployment controller would.
@@ -344,6 +417,7 @@ func TestOperatorLifecycle(t *testing.T) {
 		{"install", testInstall},
 		{"write protection admits only cluster administrators and the operator", testWriteProtection},
 		{"no reconcile while the write protection differs", testWriteProtectionDiffers},
+		{"a spec written while the write protection was missing is not trusted", testUntrustedSpec},
 		{"an invalid spec keeps the last valid one in force", testInvalidSpecRepairs},
 		{"preflight reports rights the operator lacks", testPreflight},
 		{"pool change applies arguments, ConfigMap and policies together", testPoolChange},
@@ -433,6 +507,51 @@ func testNamespaceAcceptance(t *testing.T) {
 	if err := admin.Delete(ctx, &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: "intruder"}}); err != nil {
 		t.Fatal(err)
 	}
+
+	// A ServiceAccount with the controller's name that the operator did not
+	// create, and a Pod running as it: refused, and both reported.
+	foreignSA := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: operator.ControllerSA}}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: "token-holder"},
+		Spec: corev1.PodSpec{
+			ServiceAccountName: operator.ControllerSA,
+			Containers:         []corev1.Container{{Name: "c", Image: digestAlloc}},
+		},
+	}
+	for _, obj := range []client.Object{foreignSA, pod} {
+		if err := admin.Create(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reconcile(t)
+	cr = getCR(t)
+	if c := meta.FindStatusCondition(cr.Status.Conditions, operator.ConditionFor(operator.PartNamespace)); c == nil || c.Reason != "UnexpectedServiceAccounts" {
+		t.Fatalf("Namespace condition %+v", c)
+	}
+	if want := []string{"Pod/token-holder", "ServiceAccount/" + operator.ControllerSA}; !slices.Equal(cr.Status.UnexpectedServiceAccountUse, want) {
+		t.Fatalf("status.unexpectedServiceAccountUse %v, want %v", cr.Status.UnexpectedServiceAccountUse, want)
+	}
+	// The ServiceAccount removed, the Pod still runs under its name: the
+	// operator's ServiceAccount of that name would serve it tokens.
+	if err := admin.Delete(ctx, foreignSA); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(t)
+	if got := getCR(t).Status.UnexpectedServiceAccountUse; !slices.Equal(got, []string{"Pod/token-holder"}) {
+		t.Fatalf("status.unexpectedServiceAccountUse %v after the ServiceAccount is deleted", got)
+	}
+	if exists(t, &corev1.ServiceAccount{}, client.ObjectKey{Namespace: appNS, Name: operator.ControllerSA}) {
+		t.Fatal("the controller ServiceAccount was created next to a Pod running under its name")
+	}
+	if err := admin.Delete(ctx, pod, client.GracePeriodSeconds(0)); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the pod is gone", func() error {
+		if exists(t, &corev1.Pod{}, client.ObjectKeyFromObject(pod)) {
+			return errors.New("still there")
+		}
+		return nil
+	})
 }
 
 // testPolicyFailureLeavesNoBinding: the policies are applied before any
@@ -470,8 +589,46 @@ func testPolicyFailureLeavesNoBinding(t *testing.T) {
 }
 
 func testInstall(t *testing.T) {
+	// No router has admitted the Route yet: no redirect URI, no public URL,
+	// nothing after them.
 	if res := reconcile(t); res.RequeueAfter == 0 {
-		t.Fatalf("first reconcile did not wait for the rollout: %+v", res)
+		t.Fatalf("first reconcile did not wait for the Route: %+v", res)
+	}
+	if c := condition(t, operator.ConditionRouteAdmitted); c == nil || c.Status != metav1.ConditionFalse || c.Reason != operator.ReasonRouteNotYetAdmitted {
+		t.Fatalf("RouteAdmitted %+v", c)
+	}
+	noRedirect := func(when string) {
+		t.Helper()
+		oc := unstr("oauth.openshift.io/v1", "OAuthClient")
+		if exists(t, oc, client.ObjectKey{Name: operator.OAuthClientName}) {
+			if uris, _, _ := unstructured.NestedStringSlice(oc.Object, "redirectURIs"); len(uris) > 0 {
+				t.Fatalf("%s: OAuthClient redirectURIs %v", when, uris)
+			}
+		}
+		if exists(t, &corev1.ConfigMap{}, client.ObjectKey{Namespace: appNS, Name: operator.PublicURLConfigMap}) {
+			t.Fatalf("%s: the public URL was written", when)
+		}
+		if exists(t, &appsv1.Deployment{}, client.ObjectKey{Namespace: appNS, Name: operator.PortalDeployment}) {
+			t.Fatalf("%s: the portal Deployment was written", when)
+		}
+	}
+	noRedirect("before admission")
+	// Another Route claimed the host first (oldest claim wins).
+	setRouteStatus(t, admittedEntry("default", routeHost, "False", "HostAlreadyClaimed", "route squatter/portal already exposes "+routeHost+" and is older"))
+	if res := reconcile(t); res.RequeueAfter == 0 {
+		t.Fatal("no requeue while the host is claimed by another Route")
+	}
+	if ra := condition(t, operator.ConditionRouteAdmitted); ra == nil || ra.Status != metav1.ConditionFalse || ra.Reason != "HostAlreadyClaimed" || !strings.Contains(ra.Message, "squatter/portal") {
+		t.Fatalf("RouteAdmitted %+v", ra)
+	}
+	if r := condition(t, operator.ConditionReady); r == nil || r.Reason != "RouteNotAdmitted" {
+		t.Fatalf("Ready %+v", r)
+	}
+	noRedirect("host claimed by another Route")
+	// Admitted by the router for the host.
+	setRouteStatus(t, admittedEntry("default", routeHost, "True", "", ""))
+	if res := reconcile(t); res.RequeueAfter == 0 {
+		t.Fatalf("reconcile after admission did not wait for the rollout: %+v", res)
 	}
 	if c := condition(t, operator.ConditionFor(operator.PartDeployments)); c == nil || c.Reason != "RollingOut" {
 		t.Fatalf("Deployments condition %+v", c)
@@ -577,6 +734,31 @@ func testInstall(t *testing.T) {
 	sm := unstr("monitoring.coreos.com/v1", "ServiceMonitor")
 	if !exists(t, sm, client.ObjectKey{Namespace: appNS, Name: "dra-gpu-portal-controller"}) {
 		t.Error("ServiceMonitor missing")
+	}
+
+	// The router no longer admits the Route for its host: the redirect URI
+	// is withdrawn until it does again.
+	setRouteStatus(t, admittedEntry("default", routeHost, "False", "HostAlreadyClaimed", "route squatter/portal already exposes "+routeHost+" and is older"))
+	reconcile(t)
+	if !exists(t, oc, client.ObjectKey{Name: operator.OAuthClientName}) {
+		t.Fatal("OAuthClient missing")
+	}
+	if uris, _, _ := unstructured.NestedStringSlice(oc.Object, "redirectURIs"); len(uris) > 0 || oc.Object["secret"] != clientSecret {
+		t.Errorf("redirectURIs %v while the Route is not admitted (secret kept: %v)", uris, oc.Object["secret"] == clientSecret)
+	}
+	if c := condition(t, operator.ConditionFor(operator.PartOAuthClient)); c == nil || c.Reason != "RedirectWithdrawn" {
+		t.Errorf("OAuthClientReady %+v", c)
+	}
+	setRouteStatus(t, admittedEntry("default", routeHost, "True", "", ""))
+	reconcile(t)
+	if !exists(t, oc, client.ObjectKey{Name: operator.OAuthClientName}) {
+		t.Fatal("OAuthClient missing")
+	}
+	if uris, _, _ := unstructured.NestedStringSlice(oc.Object, "redirectURIs"); !slices.Equal(uris, []string{"https://" + routeHost + "/oauth/callback"}) {
+		t.Errorf("redirectURIs %v once admitted again", uris)
+	}
+	if c := condition(t, operator.ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("Ready %+v once admitted again", c)
 	}
 }
 
@@ -808,8 +990,20 @@ func testWriteProtectionDiffers(t *testing.T) {
 	if c := condition(t, operator.ConditionWriteProtection); c == nil || c.Status != metav1.ConditionTrue {
 		t.Fatalf("WriteProtectionReady %+v", c)
 	}
+	// The spec may have been written while the policy was switched off.
+	if c := condition(t, operator.ConditionSpecUntrusted); c == nil || c.Status != metav1.ConditionTrue {
+		t.Fatalf("SpecUntrusted %+v", c)
+	}
+	if exists(t, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, client.ObjectKey{Name: "gpu-claim-write-protection"}) {
+		t.Fatal("the operator reconciled a spec written while the write protection was off")
+	}
+	review(t, nil)
+	reconcile(t)
+	if c := condition(t, operator.ConditionSpecUntrusted); c == nil || c.Status != metav1.ConditionFalse {
+		t.Fatalf("SpecUntrusted %+v after the review", c)
+	}
 	if !exists(t, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, client.ObjectKey{Name: "gpu-claim-write-protection"}) {
-		t.Fatal("the binding was not repaired once the write protection was back")
+		t.Fatal("the binding was not repaired once the write protection was back and the spec reviewed")
 	}
 	// Deleted outright, it is applied again.
 	if err := admin.Delete(ctx, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: operator.WriteProtectionPolicy}}); err != nil {
@@ -818,6 +1012,96 @@ func testWriteProtectionDiffers(t *testing.T) {
 	reconcile(t)
 	if !exists(t, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, client.ObjectKey{Name: operator.WriteProtectionPolicy}) {
 		t.Fatal("the write protection binding was not applied again")
+	}
+	review(t, nil)
+	reconcile(t)
+	if c := condition(t, operator.ConditionSpecUntrusted); c == nil || c.Status != metav1.ConditionFalse {
+		t.Fatalf("SpecUntrusted %+v after the review", c)
+	}
+}
+
+// testUntrustedSpec: while the write protection is missing, a cluster-wide
+// editor changes the spec; once the operator puts the protection back it
+// applies nothing, an annotation change does not count as a review, and a
+// cluster administrator's change of the spec does.
+func testUntrustedSpec(t *testing.T) {
+	for _, obj := range []client.Object{
+		&admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: operator.WriteProtectionPolicy}},
+		&admissionregistrationv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: operator.WriteProtectionPolicy}},
+	} {
+		if err := admin.Delete(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	evil := "registry.example.com/evil@sha256:5555555555555555555555555555555555555555555555555555555555555555"
+	eventually(t, "the editor writes the spec once the policy is unloaded", func() error {
+		cr := getCR(t)
+		cr.Spec.Images.Application = evil
+		return editor.Update(ctx, cr)
+	})
+	edited := getCR(t)
+	// Drift the operator would otherwise repair.
+	if err := admin.Delete(ctx, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: "gpu-claim-write-protection"}}); err != nil {
+		t.Fatal(err)
+	}
+	if res := reconcile(t); res.RequeueAfter == 0 {
+		t.Fatal("no requeue while the spec is untrusted")
+	}
+	untrusted := func(when string) {
+		t.Helper()
+		cr := getCR(t)
+		c := meta.FindStatusCondition(cr.Status.Conditions, operator.ConditionSpecUntrusted)
+		if c == nil || c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "spec.reviewed") {
+			t.Fatalf("%s: SpecUntrusted %+v", when, c)
+		}
+		if cr.Status.UntrustedGeneration < edited.Generation {
+			t.Fatalf("%s: status.untrustedGeneration %d, want at least %d", when, cr.Status.UntrustedGeneration, edited.Generation)
+		}
+		if img := deploymentArgs(t, operator.ControllerDeployment)["image"]; img != digestApp {
+			t.Fatalf("%s: the controller runs %s", when, img)
+		}
+		if exists(t, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, client.ObjectKey{Name: "gpu-claim-write-protection"}) {
+			t.Fatalf("%s: the operator applied an untrusted spec", when)
+		}
+	}
+	untrusted("after the repair")
+	var vap admissionregistrationv1.ValidatingAdmissionPolicy
+	if !exists(t, &vap, client.ObjectKey{Name: operator.WriteProtectionPolicy}) || vap.Annotations[operator.AnnotationUntrustedGeneration] != strconv.FormatInt(edited.Generation, 10) {
+		t.Fatalf("the policy records %v, want generation %d", vap.Annotations, edited.Generation)
+	}
+	// The protection is enforced again: the editor is refused, and so is a
+	// ServiceAccount of the operator's name with another UID.
+	eventually(t, "update by a cluster-wide editor", func() error { return deniedBy(editor.Update(ctx, getCR(t), client.DryRunAll)) })
+	if err := deniedBy(sameName.Status().Update(ctx, getCR(t), client.DryRunAll)); err != nil {
+		t.Errorf("status update by the operator's name with another UID: %v", err)
+	}
+	if err := opClient.Status().Update(ctx, getCR(t), client.DryRunAll); err != nil {
+		t.Errorf("status update by the operator: %v", err)
+	}
+	// An annotation does not increase the generation.
+	cr := getCR(t)
+	cr.Annotations = map[string]string{"example.com/reviewed": "yes"}
+	if err := admin.Update(ctx, cr); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(t)
+	untrusted("after an annotation change")
+	// A cluster administrator reviews: the image goes back to the default.
+	review(t, func(cr *v1alpha1.DRAGPUPortal) { cr.Spec.Images.Application = "" })
+	reconcile(t)
+	if c := condition(t, operator.ConditionSpecUntrusted); c == nil || c.Status != metav1.ConditionFalse {
+		t.Fatalf("SpecUntrusted %+v after the review", c)
+	}
+	if !exists(t, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, client.ObjectKey{Name: "gpu-claim-write-protection"}) {
+		t.Fatal("drift not repaired after the review")
+	}
+	if img := deploymentArgs(t, operator.ControllerDeployment)["image"]; img != digestApp {
+		t.Fatalf("the controller runs %s after the review", img)
+	}
+	markRolledOut(t)
+	reconcile(t)
+	if c := condition(t, operator.ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
+		t.Fatalf("Ready %+v after the review", c)
 	}
 }
 

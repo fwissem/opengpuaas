@@ -45,12 +45,14 @@ var UninstallSteps = [][]string{
 
 // uninstall removes the application of a DRAGPUPortal being deleted.
 //
-// Progress is read from the cluster, never from the status: until every
-// binding of the application is gone, each pass counts the GPUAssignments
-// and refuses while any exists; once the bindings are gone, removal goes on
-// (stopping half-way would leave the cluster with some protections gone).
-// Only status.namespace says where the application is, and only objects
-// that carry the operator's managed-by label are deleted.
+// Progress is read from the cluster, never from the status: until the
+// deletion of the application namespace has started (the namespace carries
+// a deletionTimestamp or is gone), every pass counts the GPUAssignments and
+// refuses while any exists, whatever is left of the bindings: they may have
+// been removed by an earlier pass or by someone else. The Deleting condition
+// only reports progress. Only status.namespace says where the application
+// is, and only objects that carry the operator's managed-by label are
+// deleted.
 func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (ctrl.Result, error) {
 	log := ctrl.LoggerFrom(ctx)
 	if !controllerutil.ContainsFinalizer(cr, Finalizer) {
@@ -84,13 +86,16 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (
 		return out
 	}
 
-	// 1. Policy bindings and ClusterRoleBindings, after a fresh count of
-	// the GPUAssignments while any of them is left.
-	bindings, err := r.liveManaged(ctx, objectsOf(UninstallSteps[0]...))
-	if err != nil {
+	// The namespace: whether its deletion has started decides whether the
+	// GPUAssignments are counted.
+	var current corev1.Namespace
+	err = r.Kube.Get(ctx, client.ObjectKey{Name: ns}, &current)
+	if err != nil && !apierrors.IsNotFound(err) {
 		return ctrl.Result{}, err
 	}
-	if len(bindings) > 0 {
+	nsGone := apierrors.IsNotFound(err)
+	if !nsGone && current.DeletionTimestamp.IsZero() {
+		// A fresh count on every pass until the namespace deletion started.
 		n, err := r.countAssignments(ctx)
 		if err != nil {
 			setCondition(cr, ConditionDeleting, false, "CountFailed", "cannot count the GPUAssignments: "+string(apierrors.ReasonForError(err)))
@@ -103,6 +108,14 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (
 			notReady(cr, ReasonAssignmentsExist, msg)
 			return ctrl.Result{RequeueAfter: waitAssignment}, nil
 		}
+	}
+
+	// 1. Policy bindings and ClusterRoleBindings.
+	bindings, err := r.liveManaged(ctx, objectsOf(UninstallSteps[0]...))
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if len(bindings) > 0 {
 		setCondition(cr, ConditionDeleting, false, ReasonRemovingBindings, "removing the policy bindings and ClusterRoleBindings")
 		if err := r.deleteLive(ctx, bindings); err != nil {
 			return ctrl.Result{}, err
@@ -114,10 +127,9 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (
 
 	// 2. The namespace, when the operator manages it, and wait until it is
 	// gone.
-	var current corev1.Namespace
-	err = r.Kube.Get(ctx, client.ObjectKey{Name: ns}, &current)
 	switch {
-	case err == nil && IsManaged(current.Labels):
+	case nsGone:
+	case IsManaged(current.Labels):
 		if current.DeletionTimestamp.IsZero() {
 			uid := current.UID
 			if err := r.Kube.Delete(ctx, &current, client.Preconditions{UID: &uid}); err != nil {
@@ -127,10 +139,8 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (
 		}
 		setCondition(cr, ConditionDeleting, false, ReasonNamespaceTerminating, "waiting for the namespace "+ns+" to be removed")
 		return ctrl.Result{RequeueAfter: waitShort}, nil
-	case err == nil:
+	default:
 		log.Info("the namespace does not carry the operator's label and is left in place", "namespace", ns, "label", ManagedByLabel+"="+ManagedByValue)
-	case !apierrors.IsNotFound(err):
-		return ctrl.Result{}, err
 	}
 
 	// 3. The remaining cluster-scoped objects.

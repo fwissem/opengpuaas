@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -36,7 +37,9 @@ const Finalizer = "gaas.dra-gpu-portal.io/uninstall"
 // Condition types besides the <Part>Ready conditions.
 const (
 	ConditionWriteProtection = "WriteProtectionReady"
+	ConditionSpecUntrusted   = "SpecUntrusted"
 	ConditionSpecValid       = "SpecValid"
+	ConditionRouteAdmitted   = "RouteAdmitted"
 	ConditionPermissions     = "PermissionsReady"
 	ConditionPoolsAvailable  = "PoolsAvailable"
 	ConditionReady           = "Ready"
@@ -61,6 +64,12 @@ const (
 	waitAssignment = 30 * time.Second
 )
 
+// DefaultFenceSettle is how long after creating or repairing the write
+// protection the operator still counts every generation of the
+// DRAGPUPortal it sees as untrusted: the API server enforces a new policy a
+// moment after it is written.
+const DefaultFenceSettle = 30 * time.Second
+
 var (
 	routeGVK   = schema.GroupVersionKind{Group: "route.openshift.io", Version: "v1", Kind: "Route"}
 	ingressGVK = schema.GroupVersionKind{Group: "config.openshift.io", Version: "v1", Kind: "Ingress"}
@@ -83,6 +92,29 @@ type Reconciler struct {
 	// OperatorServiceAccountName it gives the user name the write
 	// protection admits.
 	OperatorNamespace string
+	// OperatorUID is the UID of the operator's ServiceAccount, read at
+	// start, which the write protection admits with the user name.
+	OperatorUID string
+	// FenceSettle overrides DefaultFenceSettle (tests).
+	FenceSettle time.Duration
+	// Now overrides time.Now (tests).
+	Now func() time.Time
+}
+
+func (r *Reconciler) identity() Identity { return OperatorIdentity(r.OperatorNamespace, r.OperatorUID) }
+
+func (r *Reconciler) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
+func (r *Reconciler) fenceSettle() time.Duration {
+	if r.FenceSettle > 0 {
+		return r.FenceSettle
+	}
+	return DefaultFenceSettle
 }
 
 // SetupWithManager registers the reconciler. Only the DRAGPUPortal is
@@ -108,13 +140,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	// Nothing is done while the DRAGPUPortal is not protected: whoever
 	// could write it could choose what the operator runs and removes.
-	if err := r.ensureWriteProtection(ctx); err != nil {
+	record, err := r.Protect(ctx)
+	if err != nil {
 		msg := "the operator does not reconcile until the ValidatingAdmissionPolicy and binding " + WriteProtectionPolicy + " guard this resource: " + err.Error()
 		setCondition(&cr, ConditionWriteProtection, false, "NotInPlace", msg)
 		notReady(&cr, "WriteProtectionNotInPlace", msg)
 		return ctrl.Result{RequeueAfter: waitAssignment}, r.updateStatus(ctx, &cr)
 	}
 	setCondition(&cr, ConditionWriteProtection, true, "InPlace", "only cluster administrators and the operator may write this resource")
+	// Nor while the spec may have been written when it was not protected.
+	if res, untrusted := r.checkTrust(&cr, record); untrusted {
+		return res, r.updateStatus(ctx, &cr)
+	}
 	if !cr.DeletionTimestamp.IsZero() {
 		res, err := r.uninstall(ctx, &cr)
 		if errors.Is(err, errFinalizerRemoved) {
@@ -133,16 +170,101 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	return res, errors.Join(err, r.updateStatus(ctx, &cr))
 }
 
-// ensureWriteProtection checks the policy guarding the DRAGPUPortal and
-// applies it again when it is missing or differs.
-func (r *Reconciler) ensureWriteProtection(ctx context.Context) error {
-	user := OperatorUser(r.OperatorNamespace)
-	err := CheckWriteProtection(ctx, r.Kube, user)
-	if err == nil {
-		return nil
+// Protect checks the policy guarding the DRAGPUPortal and applies it again
+// when it is missing or differs, recording the generation of the
+// DRAGPUPortal at that moment as untrusted; until the record is settled it
+// adds every newer generation it reads. It returns the record in force (nil:
+// nothing is untrusted). cmd/operator calls it before the first reconcile,
+// and the reconciler on every reconcile.
+func (r *Reconciler) Protect(ctx context.Context) (*FenceRecord, error) {
+	record, repaired, err := EnsureWriteProtection(ctx, r.Kube, r.identity(), r.liveGeneration, r.now())
+	if repaired && err == nil {
+		ctrl.LoggerFrom(ctx).Info("applied the write protection of the DRAGPUPortal; the generation of the DRAGPUPortal is untrusted until a cluster administrator changes the spec",
+			"policy", WriteProtectionPolicy, "untrustedGeneration", record.UntrustedGeneration)
 	}
-	ctrl.LoggerFrom(ctx).Info("repairing the write protection of the DRAGPUPortal", "problem", err.Error())
-	return EnsureWriteProtection(ctx, r.Kube, user)
+	if err != nil {
+		return nil, err
+	}
+	if record == nil || record.Settled {
+		return record, nil
+	}
+	// The time is taken before the read: a record settled at or after its
+	// due time holds every generation written before then.
+	now := r.now()
+	gen, err := r.liveGeneration(ctx)
+	if err != nil {
+		return nil, err
+	}
+	next := *record
+	next.UntrustedGeneration = max(next.UntrustedGeneration, gen)
+	next.Settled = next.Due(now, r.fenceSettle())
+	if next != *record {
+		if err := ApplyWriteProtection(ctx, r.Kube, r.identity(), &next); err != nil {
+			return nil, err
+		}
+	}
+	return &next, nil
+}
+
+// SettleFence calls Protect until the record is settled or ctx ends: with
+// no DRAGPUPortal there is no reconcile to settle a record made at start.
+func (r *Reconciler) SettleFence(ctx context.Context) error {
+	for {
+		record, err := r.Protect(ctx)
+		wait := waitShort
+		if err == nil {
+			if record == nil || record.Settled {
+				return nil
+			}
+			wait = max(time.Second, time.Until(record.RepairedAt.Add(r.fenceSettle())))
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(wait):
+		}
+	}
+}
+
+// liveGeneration reads the generation of the DRAGPUPortal from the API
+// server (not the cache); 0 when there is none.
+func (r *Reconciler) liveGeneration(ctx context.Context) (int64, error) {
+	var cr v1alpha1.DRAGPUPortal
+	if err := r.Kube.Get(ctx, client.ObjectKey{Name: v1alpha1.DRAGPUPortalName}, &cr); err != nil {
+		if apierrors.IsNotFound(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	return cr.Generation, nil
+}
+
+// checkTrust reports whether the spec is untrusted: its generation is not
+// greater than the untrusted generation the write protection records, or
+// the record is not settled yet. Then nothing is installed, changed or
+// removed.
+func (r *Reconciler) checkTrust(cr *v1alpha1.DRAGPUPortal, record *FenceRecord) (ctrl.Result, bool) {
+	var untrusted int64
+	if record != nil {
+		untrusted = record.UntrustedGeneration
+	}
+	cr.Status.UntrustedGeneration = untrusted
+	if record == nil || (record.Settled && cr.Generation > untrusted) {
+		setCondition(cr, ConditionSpecUntrusted, false, "Trusted", "the spec was written while the write protection was in place")
+		return ctrl.Result{}, false
+	}
+	msg := fmt.Sprintf("the write protection %s was missing or loosened until %s: generation %d of this resource may have been written by someone who is not a cluster administrator, so the operator installs, changes and removes nothing. "+
+		"A cluster administrator reviews the spec (oc get dragpuportal cluster -o yaml) and then changes it, for example spec.reviewed "+
+		`(oc patch dragpuportal cluster --type=merge -p '{"spec":{"reviewed":"<date>"}}'); an annotation change does not increase metadata.generation and does not count`,
+		WriteProtectionPolicy, record.RepairedAt.UTC().Format(time.RFC3339), untrusted)
+	res := ctrl.Result{RequeueAfter: resyncPeriod}
+	if !record.Settled {
+		msg += "; a change made within " + r.fenceSettle().String() + " of the repair is untrusted as well"
+		res.RequeueAfter = max(time.Second, record.RepairedAt.Add(r.fenceSettle()).Sub(r.now()))
+	}
+	setCondition(cr, ConditionSpecUntrusted, true, "WriteProtectionRepaired", msg)
+	notReady(cr, "SpecUntrusted", msg)
+	return res, true
 }
 
 func (r *Reconciler) updateStatus(ctx context.Context, cr *v1alpha1.DRAGPUPortal) error {
@@ -306,10 +428,11 @@ func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Set
 	if err := r.applyPart(ctx, cr, PartRoute, want[PartRoute]); err != nil {
 		return ctrl.Result{}, err
 	}
-	actual, err := r.routeHost(ctx, s.Namespace)
+	route, err := r.route(ctx, s.Namespace)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	actual := routeHost(route)
 	if actual == "" {
 		setCondition(cr, ConditionFor(PartRoute), false, "WaitingForHost", "the Route has no host yet")
 		notReady(cr, "WaitingForHost", "the Route has no host yet")
@@ -321,12 +444,25 @@ func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Set
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 	st.RouteHost = actual
+	// The redirect URI and the public URL only for a host the router
+	// admitted this Route for: another Route may have claimed it first.
+	if ok, reason, msg := RouteAdmission(route, actual); !ok {
+		setCondition(cr, ConditionRouteAdmitted, false, reason, msg)
+		r.withdrawRedirect(ctx, cr, want)
+		notReady(cr, "RouteNotAdmitted", msg)
+		wait := waitShort
+		if reason != ReasonRouteNotYetAdmitted {
+			wait = waitAssignment
+		}
+		return ctrl.Result{RequeueAfter: wait}, nil
+	}
+	setCondition(cr, ConditionRouteAdmitted, true, "Admitted", "the router admitted the Route for "+actual)
 	// 7. The public URL ConfigMap.
 	if err := r.applyPart(ctx, cr, PartConfiguration, append(trans[PartConfiguration], PublicURLConfig(s.Namespace, s.PublicURL))); err != nil {
 		return ctrl.Result{}, err
 	}
 	// 8. The OAuthClient with the client secret.
-	oauthOK := r.applyOAuthClient(ctx, cr, s, want)
+	oauthOK := r.applyOAuthClient(ctx, cr, s, want, actual)
 	// 9. The Deployments, with the new settings.
 	if err := r.applyPart(ctx, cr, PartDeployments, want[PartDeployments]); err != nil {
 		return ctrl.Result{}, err
@@ -434,6 +570,7 @@ func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.DRAGPUPor
 			return false, ctrl.Result{}, err
 		}
 		cr.Status.UnexpectedRoleBindings = nil
+		cr.Status.UnexpectedServiceAccountUse = nil
 		return true, ctrl.Result{}, nil
 	}
 	if err != nil {
@@ -463,7 +600,59 @@ func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.DRAGPUPor
 		notReady(cr, "UnexpectedRoleBindings", msg)
 		return false, ctrl.Result{RequeueAfter: waitAssignment}, nil
 	}
+	use, err := r.unexpectedServiceAccountUse(ctx, ns, cr.Status.Namespace == ns, want)
+	if err != nil {
+		setCondition(cr, cond, false, "ListFailed", "cannot read the ServiceAccounts or Pods of "+ns+": "+string(apierrors.ReasonForError(err)))
+		return false, ctrl.Result{}, err
+	}
+	cr.Status.UnexpectedServiceAccountUse = use
+	if len(use) > 0 {
+		msg := fmt.Sprintf("the namespace %s holds ServiceAccounts with the application's names that the operator did not create, or Pods that run as those names: %s. "+
+			"Their tokens would carry the controller's or the portal's rights: a cluster administrator deletes them, and any Secret of type kubernetes.io/service-account-token for those names", ns, strings.Join(use, ", "))
+		setCondition(cr, cond, false, "UnexpectedServiceAccounts", msg)
+		notReady(cr, "UnexpectedServiceAccounts", msg)
+		return false, ctrl.Result{RequeueAfter: waitAssignment}, nil
+	}
 	return true, ctrl.Result{}, nil
+}
+
+// unexpectedServiceAccountUse returns, for an existing namespace, the
+// ServiceAccounts with the rendered names that exist without the operator's
+// label (ServiceAccount/<name>) and, until the operator has installed into
+// the namespace, the Pods that run as a rendered name the operator has not
+// created yet (Pod/<name>): the kubelet would obtain tokens for such a Pod
+// from the ServiceAccount the operator creates under that name. Legacy token
+// Secrets are not looked for, which would need list on every Secret of the
+// cluster: the install guide requires that none exist for these names.
+func (r *Reconciler) unexpectedServiceAccountUse(ctx context.Context, ns string, installed bool, want Rendered) ([]string, error) {
+	var out []string
+	notOurs := map[string]bool{}
+	for _, name := range want.Names("ServiceAccount") {
+		var sa corev1.ServiceAccount
+		err := r.Kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &sa)
+		switch {
+		case apierrors.IsNotFound(err):
+			notOurs[name] = true
+		case err != nil:
+			return nil, err
+		case !IsManaged(sa.Labels):
+			notOurs[name] = true
+			out = append(out, "ServiceAccount/"+name)
+		}
+	}
+	if len(notOurs) > 0 && !installed {
+		var pods corev1.PodList
+		if err := r.Kube.List(ctx, &pods, client.InNamespace(ns)); err != nil {
+			return nil, err
+		}
+		for _, p := range pods.Items {
+			if notOurs[p.Spec.ServiceAccountName] {
+				out = append(out, "Pod/"+p.Name)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out, nil
 }
 
 // unexpectedRoleBindings returns the names of the RoleBindings of ns that
@@ -543,28 +732,124 @@ func (r *Reconciler) livePolicies(ctx context.Context, want Rendered) ([]*unstru
 	return out, nil
 }
 
-func (r *Reconciler) routeHost(ctx context.Context, ns string) (string, error) {
+// route returns the portal's Route, or nil when it does not exist.
+func (r *Reconciler) route(ctx context.Context, ns string) (*unstructured.Unstructured, error) {
 	route := &unstructured.Unstructured{}
 	route.SetGroupVersionKind(routeGVK)
 	if err := r.Kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: RouteName}, route); err != nil {
-		return "", client.IgnoreNotFound(err)
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return route, nil
+}
+
+// routeHost returns spec.host of the Route, or the host a router reports
+// when spec.host is empty.
+func routeHost(route *unstructured.Unstructured) string {
+	if route == nil {
+		return ""
 	}
 	if h, _, _ := unstructured.NestedString(route.Object, "spec", "host"); h != "" {
-		return h, nil
+		return h
 	}
 	ingress, _, _ := unstructured.NestedSlice(route.Object, "status", "ingress")
 	for _, in := range ingress {
-		if h, _ := in.(map[string]any)["host"].(string); h != "" {
-			return h, nil
+		if m, ok := in.(map[string]any); ok {
+			if h, _ := m["host"].(string); h != "" {
+				return h
+			}
 		}
 	}
-	return "", nil
+	return ""
+}
+
+// ReasonRouteNotYetAdmitted is the reason of RouteAdmitted=False while no
+// router has admitted the Route for its host and none has refused it.
+const ReasonRouteNotYetAdmitted = "NotYetAdmitted"
+
+// conditionReason matches the reasons metav1.Condition accepts.
+var conditionReason = regexp.MustCompile(`^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$`)
+
+// RouteAdmission tells whether the routers admitted the Route for host: at
+// least one entry of status.ingress for that host has Admitted=True and
+// none has Admitted=False. On OpenShift a router refuses a host that a Route
+// with an older claim holds (reason HostAlreadyClaimed), and that other
+// Route receives the host's traffic. Otherwise it returns the router's
+// reason and a message.
+func RouteAdmission(route *unstructured.Unstructured, host string) (bool, string, string) {
+	if route == nil || host == "" {
+		return false, ReasonRouteNotYetAdmitted, "the Route has no host yet"
+	}
+	admitted := false
+	ingress, _, _ := unstructured.NestedSlice(route.Object, "status", "ingress")
+	for _, in := range ingress {
+		m, ok := in.(map[string]any)
+		if !ok || m["host"] != host {
+			continue
+		}
+		conds, _ := m["conditions"].([]any)
+		for _, c := range conds {
+			cm, ok := c.(map[string]any)
+			if !ok || cm["type"] != "Admitted" {
+				continue
+			}
+			if cm["status"] == "True" {
+				admitted = true
+				continue
+			}
+			reason, _ := cm["reason"].(string)
+			message, _ := cm["message"].(string)
+			router, _ := m["routerName"].(string)
+			if !conditionReason.MatchString(reason) {
+				reason = "NotAdmitted"
+			}
+			return false, reason, fmt.Sprintf("the router %q did not admit the Route for the host %s (%s: %s), so no OAuth redirect URI or public URL is written for it; choose a host nobody has claimed (spec.route.host)", router, host, reason, message)
+		}
+	}
+	if !admitted {
+		return false, ReasonRouteNotYetAdmitted, "no router has admitted the Route for the host " + host + " yet"
+	}
+	return true, "Admitted", ""
+}
+
+// withdrawRedirect empties the redirect URIs of an existing OAuthClient
+// while the Route is not admitted for its host: the URI it holds may name a
+// host the portal no longer has, free for another Route to claim.
+func (r *Reconciler) withdrawRedirect(ctx context.Context, cr *v1alpha1.DRAGPUPortal, want Rendered) {
+	if len(want[PartOAuthClient]) == 0 {
+		return
+	}
+	oc := &unstructured.Unstructured{}
+	oc.SetGroupVersionKind(want[PartOAuthClient][0].GroupVersionKind())
+	if err := r.Kube.Get(ctx, client.ObjectKey{Name: OAuthClientName}, oc); err != nil {
+		return
+	}
+	if uris, _, _ := unstructured.NestedSlice(oc.Object, "redirectURIs"); len(uris) == 0 {
+		return
+	}
+	// The client secret the OAuthClient holds is applied again as it is
+	// (leaving it out would remove the field the operator owns), so the
+	// withdrawal does not depend on the Secret being readable.
+	objs := make([]*unstructured.Unstructured, 0, len(want[PartOAuthClient]))
+	for _, u := range want[PartOAuthClient] {
+		c := u.DeepCopy()
+		if secret, ok := oc.Object["secret"]; ok {
+			c.Object["secret"] = secret
+		}
+		c.Object["redirectURIs"] = []any{}
+		objs = append(objs, c)
+	}
+	if r.applyPart(ctx, cr, PartOAuthClient, objs) == nil {
+		setCondition(cr, ConditionFor(PartOAuthClient), false, "RedirectWithdrawn", "the redirect URI is removed until the router admits the Route")
+	}
 }
 
 // applyOAuthClient copies the client secret from the Secret the spec names
-// into the OAuthClient, with the redirect URI of the Route. The secret is
-// never logged or put in a condition.
-func (r *Reconciler) applyOAuthClient(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Settings, want Rendered) bool {
+// into the OAuthClient, with the redirect URI of host, which a router has
+// admitted the Route for. The secret is never logged or put in a condition.
+func (r *Reconciler) applyOAuthClient(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Settings, want Rendered, host string) bool {
 	p := PartOAuthClient
 	var sec corev1.Secret
 	err := r.Kube.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: s.OAuthClientSecret}, &sec)
@@ -585,7 +870,7 @@ func (r *Reconciler) applyOAuthClient(ctx context.Context, cr *v1alpha1.DRAGPUPo
 	for _, u := range want[p] {
 		c := u.DeepCopy()
 		c.Object["secret"] = value
-		c.Object["redirectURIs"] = []any{"https://" + cr.Status.RouteHost + "/oauth/callback"}
+		c.Object["redirectURIs"] = []any{"https://" + host + "/oauth/callback"}
 		objs = append(objs, c)
 	}
 	value = ""

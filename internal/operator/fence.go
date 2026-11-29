@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -33,6 +36,23 @@ func OperatorUser(operatorNamespace string) string {
 	return serviceAccount(operatorNamespace, OperatorServiceAccountName)
 }
 
+// Identity is who the write protection admits as the operator: the user
+// name of its ServiceAccount and that ServiceAccount's UID, which the API
+// server puts in request.userInfo.uid of every request made with one of its
+// tokens. The UID tells the operator's ServiceAccount from one created later
+// with the same name, after the operator namespace was deleted and created
+// again.
+type Identity struct {
+	User string
+	UID  string
+}
+
+// OperatorIdentity is the identity of the operator's ServiceAccount, whose
+// UID the operator reads at start.
+func OperatorIdentity(operatorNamespace, uid string) Identity {
+	return Identity{User: OperatorUser(operatorNamespace), UID: uid}
+}
+
 // WriteProtectionPolicy names the ValidatingAdmissionPolicy and binding
 // that guard the DRAGPUPortal. Writing the DRAGPUPortal is equivalent to
 // cluster administration: it chooses the images run with the controller's
@@ -43,6 +63,12 @@ func OperatorUser(operatorNamespace string) string {
 // (dragpuportals.gaas.dra-gpu-portal.io-v1alpha1-admin and -edit), so RBAC
 // alone would let every holder of a cluster-wide admin or edit binding write
 // it; this policy admits only cluster administrators and the operator.
+//
+// A holder of a cluster-wide edit or admin binding may also impersonate any
+// ServiceAccount (both roles grant impersonate on serviceaccounts) and run
+// pods as any of them, the operator's included, and is already equivalent to
+// a cluster administrator: the policy is defence in depth against everyone
+// else, not a boundary against them.
 const WriteProtectionPolicy = "dragpuportal-write-protection"
 
 // writeProtectionValidation admits a write of a DRAGPUPortal (any operation,
@@ -55,6 +81,75 @@ const writeProtectionValidation = `variables.isClusterAdmin || (variables.isOper
 
 const writeProtectionMessage = "the DRAGPUPortal may be written only by cluster administrators (who may escalate ClusterRoles) and by the DRA GPU Portal operator"
 
+// isOperatorExpression admits the operator's ServiceAccount by user name
+// and UID.
+const isOperatorExpression = `request.userInfo.username == variables.operatorServiceAccount && request.userInfo.uid == variables.operatorServiceAccountUID`
+
+// Annotations of the write protection policy that record what the operator
+// may not trust (FenceRecord). Only cluster administrators and the operator
+// may write a ValidatingAdmissionPolicy; the DRAGPUPortal's status, by
+// contrast, could have been rewritten by whoever wrote the spec while the
+// policy was missing.
+const (
+	AnnotationUntrustedGeneration = "gaas.dra-gpu-portal.io/untrusted-generation"
+	AnnotationRepairedAt          = "gaas.dra-gpu-portal.io/repaired-at"
+	AnnotationSettled             = "gaas.dra-gpu-portal.io/settled"
+)
+
+// FenceRecord is what the operator records on the write protection policy
+// when it creates or repairs it. A DRAGPUPortal written while the policy
+// was missing or loosened may have been written by anyone the aggregated
+// roles let write it: every metadata.generation up to UntrustedGeneration
+// is untrusted, and the operator installs, changes and removes nothing until
+// a cluster administrator, having reviewed the spec, writes a newer one.
+//
+// The API server enforces a new policy a moment after it is written, so a
+// write may still slip in just after the repair: until Settled, every
+// generation the operator sees is added to the untrusted ones. The record is
+// settled by the first read of the DRAGPUPortal from the API server at
+// least the settle period after RepairedAt.
+type FenceRecord struct {
+	UntrustedGeneration int64
+	RepairedAt          time.Time
+	Settled             bool
+}
+
+// Due tells whether the record may be settled at now.
+func (f FenceRecord) Due(now time.Time, settle time.Duration) bool {
+	return !now.Before(f.RepairedAt.Add(settle))
+}
+
+func (f FenceRecord) annotations() map[string]any {
+	return map[string]any{
+		AnnotationUntrustedGeneration: strconv.FormatInt(f.UntrustedGeneration, 10),
+		AnnotationRepairedAt:          f.RepairedAt.UTC().Format(time.RFC3339Nano),
+		AnnotationSettled:             strconv.FormatBool(f.Settled),
+	}
+}
+
+// recordFrom reads the record of a live policy: nil when it carries none (a
+// policy a cluster administrator cleared of its record, or written by an
+// operator release that kept none), in which case nothing is untrusted.
+func recordFrom(annotations map[string]string) (*FenceRecord, error) {
+	g, ok := annotations[AnnotationUntrustedGeneration]
+	if !ok {
+		return nil, nil
+	}
+	gen, err := strconv.ParseInt(g, 10, 64)
+	if err != nil {
+		return nil, fmt.Errorf("annotation %s: %w", AnnotationUntrustedGeneration, err)
+	}
+	at, err := time.Parse(time.RFC3339Nano, annotations[AnnotationRepairedAt])
+	if err != nil {
+		return nil, fmt.Errorf("annotation %s: %w", AnnotationRepairedAt, err)
+	}
+	settled, err := strconv.ParseBool(annotations[AnnotationSettled])
+	if err != nil {
+		return nil, fmt.Errorf("annotation %s: %w", AnnotationSettled, err)
+	}
+	return &FenceRecord{UntrustedGeneration: gen, RepairedAt: at, Settled: settled}, nil
+}
+
 func managedLabels(component string) map[string]any {
 	return map[string]any{
 		ManagedByLabel:                ManagedByValue,
@@ -65,17 +160,21 @@ func managedLabels(component string) map[string]any {
 }
 
 // WriteProtection returns the policy and the binding that guard the
-// DRAGPUPortal, for the operator's user name. Every default the API server
-// would fill in is written out, so that the live objects can be compared
-// with these field by field.
-func WriteProtection(operatorUser string) []*unstructured.Unstructured {
+// DRAGPUPortal, for the operator's identity; the policy carries record when
+// it is not nil. Every default the API server would fill in is written out,
+// so that the live objects can be compared with these field by field.
+func WriteProtection(id Identity, record *FenceRecord) []*unstructured.Unstructured {
+	meta := map[string]any{
+		"name":   WriteProtectionPolicy,
+		"labels": managedLabels("operator"),
+	}
+	if record != nil {
+		meta["annotations"] = record.annotations()
+	}
 	policy := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "admissionregistration.k8s.io/v1",
 		"kind":       "ValidatingAdmissionPolicy",
-		"metadata": map[string]any{
-			"name":   WriteProtectionPolicy,
-			"labels": managedLabels("operator"),
-		},
+		"metadata":   meta,
 		"spec": map[string]any{
 			"failurePolicy": "Fail",
 			"matchConstraints": map[string]any{
@@ -91,8 +190,9 @@ func WriteProtection(operatorUser string) []*unstructured.Unstructured {
 				}},
 			},
 			"variables": []any{
-				map[string]any{"name": "operatorServiceAccount", "expression": celString(operatorUser)},
-				map[string]any{"name": "isOperator", "expression": "request.userInfo.username == variables.operatorServiceAccount"},
+				map[string]any{"name": "operatorServiceAccount", "expression": celString(id.User)},
+				map[string]any{"name": "operatorServiceAccountUID", "expression": celString(id.UID)},
+				map[string]any{"name": "isOperator", "expression": isOperatorExpression},
 				map[string]any{"name": "isClusterAdmin", "expression": `authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()`},
 				// The request of the main resource carries no subResource.
 				map[string]any{"name": "subResource", "expression": `has(request.subResource) ? request.subResource : ""`},
@@ -119,30 +219,64 @@ func WriteProtection(operatorUser string) []*unstructured.Unstructured {
 	return []*unstructured.Unstructured{policy, binding}
 }
 
-// EnsureWriteProtection applies the policy and binding that guard the
-// DRAGPUPortal, then checks the live objects. The operator calls it at
-// start-up, before its first reconcile, and on every reconcile.
-func EnsureWriteProtection(ctx context.Context, kube Kube, operatorUser string) error {
+// ApplyWriteProtection applies the policy, carrying record, and the binding.
+func ApplyWriteProtection(ctx context.Context, kube Kube, id Identity, record *FenceRecord) error {
 	var errs []error
-	for _, u := range WriteProtection(operatorUser) {
+	for _, u := range WriteProtection(id, record) {
 		if err := kube.Apply(ctx, u); err != nil {
 			errs = append(errs, fmt.Errorf("apply %s %s: %w", u.GetKind(), u.GetName(), err))
 		}
 	}
-	if err := errors.Join(errs...); err != nil {
-		return err
-	}
-	return CheckWriteProtection(ctx, kube, operatorUser)
+	return errors.Join(errs...)
 }
 
+// EnsureWriteProtection checks the policy and binding that guard the
+// DRAGPUPortal and, when they are missing or differ, applies them again
+// with a new FenceRecord: the generation of the DRAGPUPortal that
+// generation returns (0 when there is none) is untrusted from then on. It
+// returns the record in force (nil: none) and whether it applied the
+// objects. The operator calls it at start-up, before its first reconcile,
+// and on every reconcile.
+func EnsureWriteProtection(ctx context.Context, kube Kube, id Identity, generation func(context.Context) (int64, error), now time.Time) (*FenceRecord, bool, error) {
+	record, err := CheckWriteProtection(ctx, kube, id)
+	if err == nil {
+		return record, false, nil
+	}
+	var notGuarding *NotGuardingError
+	if !errors.As(err, &notGuarding) {
+		return nil, false, err
+	}
+	gen, err := generation(ctx)
+	if err != nil {
+		return nil, false, fmt.Errorf("read the DRAGPUPortal before repairing its write protection: %w", err)
+	}
+	record = &FenceRecord{UntrustedGeneration: gen, RepairedAt: now}
+	if err := ApplyWriteProtection(ctx, kube, id, record); err != nil {
+		return nil, true, err
+	}
+	if _, err := CheckWriteProtection(ctx, kube, id); err != nil {
+		return nil, true, err
+	}
+	return record, true, nil
+}
+
+// NotGuardingError tells why the live write protection does not guard the
+// DRAGPUPortal.
+type NotGuardingError struct{ Problems []string }
+
+func (e *NotGuardingError) Error() string { return strings.Join(e.Problems, "; ") }
+
 // CheckWriteProtection returns why the live policy or binding does not guard
-// the DRAGPUPortal as WriteProtection renders it, or nil. Every field the
-// operator sets must hold its value; fields that could narrow what the
-// policy applies to (match conditions, exclusions, selectors, parameters)
-// must be absent, so that another field manager cannot loosen it.
-func CheckWriteProtection(ctx context.Context, kube Kube, operatorUser string) error {
+// the DRAGPUPortal as WriteProtection renders it (a *NotGuardingError), or
+// the record the policy carries. Every field the operator sets must hold its
+// value; fields that could narrow what the policy applies to (match
+// conditions, exclusions, selectors, resource names, parameters, the
+// binding's match resources) must be absent, so that another field manager
+// cannot loosen it.
+func CheckWriteProtection(ctx context.Context, kube Kube, id Identity) (*FenceRecord, error) {
 	var problems []string
-	for _, want := range WriteProtection(operatorUser) {
+	var record *FenceRecord
+	for _, want := range WriteProtection(id, nil) {
 		live := &unstructured.Unstructured{}
 		live.SetGroupVersionKind(want.GroupVersionKind())
 		if err := kube.Get(ctx, client.ObjectKey{Name: want.GetName()}, live); err != nil {
@@ -150,7 +284,7 @@ func CheckWriteProtection(ctx context.Context, kube Kube, operatorUser string) e
 				problems = append(problems, fmt.Sprintf("%s %s is missing", want.GetKind(), want.GetName()))
 				continue
 			}
-			return fmt.Errorf("get %s %s: %w", want.GetKind(), want.GetName(), err)
+			return nil, fmt.Errorf("get %s %s: %w", want.GetKind(), want.GetName(), err)
 		}
 		if !live.GetDeletionTimestamp().IsZero() {
 			problems = append(problems, fmt.Sprintf("%s %s is being deleted", want.GetKind(), want.GetName()))
@@ -161,24 +295,66 @@ func CheckWriteProtection(ctx context.Context, kube Kube, operatorUser string) e
 		if !fieldsMatch(wantSpec, liveSpec) {
 			problems = append(problems, fmt.Sprintf("%s %s differs from what the operator applies", want.GetKind(), want.GetName()))
 		}
-		var mustBeEmpty [][]string
-		if want.GetKind() == "ValidatingAdmissionPolicy" {
-			mustBeEmpty = [][]string{{"matchConditions"}, {"paramKind"}, {"matchConstraints", "excludeResourceRules"}}
-		} else {
-			mustBeEmpty = [][]string{{"paramRef"}, {"matchResources", "resourceRules"}, {"matchResources", "excludeResourceRules"},
-				{"matchResources", "namespaceSelector", "matchLabels"}, {"matchResources", "namespaceSelector", "matchExpressions"},
-				{"matchResources", "objectSelector", "matchLabels"}, {"matchResources", "objectSelector", "matchExpressions"}}
+		for _, p := range looseFields(want.GetKind(), liveSpec) {
+			problems = append(problems, fmt.Sprintf("%s %s sets spec.%s", want.GetKind(), want.GetName(), p))
 		}
-		for _, path := range mustBeEmpty {
-			if !emptyAt(liveSpec, path...) {
-				problems = append(problems, fmt.Sprintf("%s %s sets spec.%s", want.GetKind(), want.GetName(), strings.Join(path, ".")))
+		if want.GetKind() == "ValidatingAdmissionPolicy" {
+			r, err := recordFrom(live.GetAnnotations())
+			if err != nil {
+				problems = append(problems, fmt.Sprintf("%s %s: %v", want.GetKind(), want.GetName(), err))
 			}
+			record = r
 		}
 	}
 	if len(problems) > 0 {
-		return errors.New(strings.Join(problems, "; "))
+		return nil, &NotGuardingError{Problems: problems}
 	}
-	return nil
+	return record, nil
+}
+
+// looseFields returns the fields of a live write protection spec, beyond
+// what the operator renders, that could narrow what it applies to or what it
+// does with a denial.
+func looseFields(kind string, spec map[string]any) []string {
+	var out []string
+	var mustBeEmpty [][]string
+	if kind == "ValidatingAdmissionPolicy" {
+		mustBeEmpty = [][]string{
+			{"matchConditions"}, {"paramKind"},
+			{"matchConstraints", "excludeResourceRules"},
+			{"matchConstraints", "namespaceSelector", "matchLabels"}, {"matchConstraints", "namespaceSelector", "matchExpressions"},
+			{"matchConstraints", "objectSelector", "matchLabels"}, {"matchConstraints", "objectSelector", "matchExpressions"},
+		}
+		rules, _, _ := unstructured.NestedSlice(spec, "matchConstraints", "resourceRules")
+		for i, r := range rules {
+			if m, ok := r.(map[string]any); ok && !emptyAt(m, "resourceNames") {
+				out = append(out, fmt.Sprintf("matchConstraints.resourceRules[%d].resourceNames", i))
+			}
+		}
+	} else {
+		mustBeEmpty = [][]string{{"paramRef"}}
+		// The binding narrows nothing: its matchResources holds at most the
+		// defaults the API server fills in.
+		mr, _, _ := unstructured.NestedMap(spec, "matchResources")
+		for k, v := range mr {
+			switch {
+			case (k == "namespaceSelector" || k == "objectSelector") && emptyAt(mr, k):
+			case k == "matchPolicy" && (v == nil || v == "Equivalent"):
+			default:
+				out = append(out, "matchResources."+k)
+			}
+		}
+		if actions, _, _ := unstructured.NestedSlice(spec, "validationActions"); !reflect.DeepEqual(actions, []any{"Deny"}) {
+			out = append(out, "validationActions other than exactly [Deny]")
+		}
+	}
+	for _, path := range mustBeEmpty {
+		if !emptyAt(spec, path...) {
+			out = append(out, strings.Join(path, "."))
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // fieldsMatch tells whether every field of want is in got with the same

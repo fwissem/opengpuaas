@@ -265,6 +265,7 @@ spec:
           resources:
           - serviceaccounts
           verbs:
+          - get
           - patch
         - apiGroups:
           - ""
@@ -607,6 +608,17 @@ spec:
                   type: RuntimeDefault
               serviceAccountName: dra-gpu-portal-operator
               terminationGracePeriodSeconds: 10
+      permissions:
+      - rules:
+        - apiGroups:
+          - ""
+          resourceNames:
+          - dra-gpu-portal-operator
+          resources:
+          - serviceaccounts
+          verbs:
+          - get
+        serviceAccountName: dra-gpu-portal-operator
     strategy: deployment
   installModes:
   - supported: false

@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -160,4 +161,67 @@ func grantedVerb(r rbacv1.PolicyRule) bool {
 		}
 	}
 	return true
+}
+
+// TestOwnRulesGolden pins OwnRules: a right added to the operator, or
+// widened, fails here and must be reviewed (and the list updated) on
+// purpose. The names are written out, not taken from the render.
+func TestOwnRulesGolden(t *testing.T) {
+	policies := strs("allocation-pod-write-protection", "controller-restrictions-assignments", "controller-restrictions-claims", "controller-restrictions-pods",
+		"gpu-claim-template-write-protection", "gpu-claim-write-protection", "gpu-extended-resource-protection", "gpuassignment-policy",
+		"pod-access-protection", "policy-params-protection", "portal-namespace-protection", "portal-quota-protection")
+	want := []rbacv1.PolicyRule{
+		rule("gaas.dra-gpu-portal.io", strs("dragpuportals"), strs("list", "watch")),
+		rule("gaas.dra-gpu-portal.io", strs("dragpuportals"), strs("get", "update"), "cluster"),
+		rule("gaas.dra-gpu-portal.io", strs("dragpuportals/status"), strs("update"), "cluster"),
+		rule("", strs("namespaces", "serviceaccounts", "services", "configmaps"), strs("create")),
+		rule("", strs("namespaces"), strs("delete"), "dra-gpu-portal"),
+		rule("", strs("serviceaccounts"), strs("get", "patch"), "dra-gpu-portal-controller", "dra-gpu-portal-portal", "dra-gpu-portal-proxy"),
+		rule("", strs("services"), strs("patch"), "dra-gpu-portal", "dra-gpu-portal-controller-metrics", "dra-gpu-portal-portal", "dra-gpu-portal-portal-metrics"),
+		rule("", strs("configmaps"), strs("patch"), "dra-gpu-portal-portal-config"),
+		rule("", strs("configmaps"), strs("get")),
+		rule("", strs("secrets"), strs("get"), "dra-gpu-portal-portal-oauth-client"),
+		rule("rbac.authorization.k8s.io", strs("rolebindings"), strs("list")),
+		rule("authorization.k8s.io", strs("selfsubjectaccessreviews"), strs("create")),
+		rule("config.openshift.io", strs("ingresses"), strs("get"), "cluster"),
+		rule("apps", strs("deployments"), strs("create")),
+		rule("apps", strs("deployments"), strs("get", "patch"), "dra-gpu-portal-controller", "dra-gpu-portal-portal", "dra-gpu-portal-proxy"),
+		rule("networking.k8s.io", strs("networkpolicies"), strs("create")),
+		rule("networking.k8s.io", strs("networkpolicies"), strs("patch"), "dra-gpu-portal-controller-metrics", "dra-gpu-portal-default-deny", "dra-gpu-portal-portal", "dra-gpu-portal-portal-metrics", "dra-gpu-portal-proxy"),
+		rule("monitoring.coreos.com", strs("servicemonitors"), strs("create")),
+		rule("monitoring.coreos.com", strs("servicemonitors"), strs("patch"), "dra-gpu-portal-controller", "dra-gpu-portal-portal"),
+		rule("route.openshift.io", strs("routes"), strs("create")),
+		rule("route.openshift.io", strs("routes"), strs("get", "patch"), "dra-gpu-portal"),
+		rule("route.openshift.io", strs("routes/custom-host"), strs("create", "update")),
+		rule("rbac.authorization.k8s.io", strs("roles", "rolebindings", "clusterroles", "clusterrolebindings"), strs("create")),
+		rule("rbac.authorization.k8s.io", strs("roles"), strs("patch"), "dra-gpu-portal-controller-leader-election", "dra-gpu-portal-controller-policy-params", "dra-gpu-portal-portal-params", "prometheus-k8s"),
+		rule("rbac.authorization.k8s.io", strs("rolebindings"), strs("patch"), "dra-gpu-portal-controller-leader-election", "dra-gpu-portal-controller-policy-params", "dra-gpu-portal-portal-params", "prometheus-k8s"),
+		rule("rbac.authorization.k8s.io", strs("clusterroles"), strs("get", "patch", "delete"), "dra-gpu-portal-controller", "dra-gpu-portal-gpuassignments-edit", "dra-gpu-portal-gpuassignments-view", "dra-gpu-portal-metrics-reader", "dra-gpu-portal-portal", "gaas-admin"),
+		rule("rbac.authorization.k8s.io", strs("clusterrolebindings"), strs("get", "patch", "delete"), "dra-gpu-portal-admins", "dra-gpu-portal-controller", "dra-gpu-portal-metrics-reader", "dra-gpu-portal-portal"),
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("create")),
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies"), strs("get", "patch", "delete"), policies...),
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicybindings"), strs("get", "patch", "delete"), policies...),
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies"), strs("update"), "gpuassignment-policy"),
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), "dragpuportal-write-protection"),
+		rule("oauth.openshift.io", strs("oauthclients"), strs("create")),
+		rule("oauth.openshift.io", strs("oauthclients"), strs("get", "patch", "delete"), "dra-gpu-portal"),
+	}
+	got, err := OwnRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(want) {
+		t.Errorf("OwnRules has %d rules, the golden list %d", len(got), len(want))
+	}
+	for i := range min(len(got), len(want)) {
+		if !reflect.DeepEqual(got[i], want[i]) {
+			t.Errorf("OwnRules[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	for i := len(want); i < len(got); i++ {
+		t.Errorf("OwnRules[%d] = %+v is not in the golden list", i, got[i])
+	}
+	if ns := OperatorNamespaceRules(); !reflect.DeepEqual(ns, []rbacv1.PolicyRule{rule("", strs("serviceaccounts"), strs("get"), OperatorServiceAccountName)}) {
+		t.Errorf("OperatorNamespaceRules = %+v", ns)
+	}
 }

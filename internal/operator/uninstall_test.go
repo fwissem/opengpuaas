@@ -27,6 +27,8 @@ type fakeKube struct {
 	objects     map[string]bool
 	// keepNamespace makes the namespace outlive its delete (terminating).
 	keepNamespace bool
+	// terminating holds the namespaces deleted but kept.
+	terminating   map[string]bool
 	adminsRoleRef string
 	deleted       []string
 	// applyErr fails Apply of the kinds it names.
@@ -42,6 +44,10 @@ func (f *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 			o.Name = key.Name
 			if labelled {
 				o.Labels = managed
+			}
+			if f.terminating[key.Name] {
+				now := metav1.Now()
+				o.DeletionTimestamp = &now
 			}
 			return nil
 		}
@@ -89,6 +95,11 @@ func (f *fakeKube) Delete(_ context.Context, obj client.Object, opts ...client.D
 		kind = "Namespace"
 		if !f.keepNamespace {
 			delete(f.objects, "Namespace/"+obj.GetName())
+		} else {
+			if f.terminating == nil {
+				f.terminating = map[string]bool{}
+			}
+			f.terminating[obj.GetName()] = true
 		}
 	case *rbacv1.ClusterRoleBinding:
 		kind = "ClusterRoleBinding"
@@ -160,7 +171,7 @@ func TestUninstallRefusedWhileAssignmentsExist(t *testing.T) {
 }
 
 // TestUninstallIgnoresForgedStatus: a status that claims removal has
-// started does not skip the count while the bindings exist.
+// started does not skip the count.
 func TestUninstallIgnoresForgedStatus(t *testing.T) {
 	kube := &fakeKube{assignments: 1, objects: installed("gpu-apps")}
 	c := &crClient{}
@@ -197,8 +208,18 @@ func TestUninstallOrder(t *testing.T) {
 	}
 
 	// A GPUAssignment created meanwhile does not stop a removal under way:
-	// the bindings are gone.
+	// the namespace deletion has started.
 	kube.assignments = 1
+	deletedSoFar := len(kube.deleted)
+	if res, err := r.uninstall(ctx, cr); err != nil || res.RequeueAfter == 0 {
+		t.Fatalf("pass while the namespace terminates = %v, %v", res, err)
+	}
+	if cond := meta.FindStatusCondition(cr.Status.Conditions, ConditionDeleting); cond == nil || cond.Reason != ReasonNamespaceTerminating {
+		t.Fatalf("condition %+v while the namespace terminates", cond)
+	}
+	if len(kube.deleted) != deletedSoFar {
+		t.Fatalf("deleted %v again while the namespace terminates", kube.deleted[deletedSoFar:])
+	}
 	kube.keepNamespace = false
 	delete(kube.objects, "Namespace/gpu-apps")
 	if _, err := r.uninstall(ctx, cr); err != errFinalizerRemoved {
@@ -243,6 +264,36 @@ func TestUninstallOrder(t *testing.T) {
 		if strings.HasPrefix(d, "CustomResourceDefinition/") || strings.Contains(d, WriteProtectionPolicy) {
 			t.Errorf("%s deleted: OLM owns the CRDs and the write protection stays", d)
 		}
+	}
+}
+
+// TestUninstallCountsWithoutBindings: the GPUAssignments are counted on
+// every pass until the namespace deletion has started, even when the
+// bindings are already gone (an earlier pass, or someone else, removed
+// them).
+func TestUninstallCountsWithoutBindings(t *testing.T) {
+	objs := installed("gpu-apps")
+	for k := range objs {
+		if strings.HasPrefix(k, "ValidatingAdmissionPolicyBinding/") || strings.HasPrefix(k, "ClusterRoleBinding/") {
+			delete(objs, k)
+		}
+	}
+	kube := &fakeKube{assignments: 2, objects: objs}
+	c := &crClient{}
+	r := &Reconciler{Client: c, Kube: kube}
+	cr := deletingCR()
+	res, err := r.uninstall(context.Background(), cr)
+	if err != nil || res.RequeueAfter == 0 {
+		t.Fatalf("uninstall = %v, %v; want a requeue", res, err)
+	}
+	if len(kube.deleted) > 0 || c.updates > 0 || cr.Status.RemainingAssignments != 2 {
+		t.Fatalf("deleted %v, %d updates, remaining %d: the count was skipped without bindings", kube.deleted, c.updates, cr.Status.RemainingAssignments)
+	}
+	// A namespace left in place (not the operator's) never starts its
+	// deletion: the count holds on every pass.
+	objs["Namespace/gpu-apps"] = false
+	if _, err := r.uninstall(context.Background(), cr); err != nil || len(kube.deleted) > 0 {
+		t.Fatalf("uninstall with a foreign namespace = %v; deleted %v", err, kube.deleted)
 	}
 }
 

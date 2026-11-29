@@ -87,7 +87,10 @@ type csvDoc struct {
 					ServiceAccountName string              `json:"serviceAccountName"`
 					Rules              []rbacv1.PolicyRule `json:"rules"`
 				} `json:"clusterPermissions"`
-				Permissions []any `json:"permissions"`
+				Permissions []struct {
+					ServiceAccountName string              `json:"serviceAccountName"`
+					Rules              []rbacv1.PolicyRule `json:"rules"`
+				} `json:"permissions"`
 				Deployments []struct {
 					Name string                `json:"name"`
 					Spec appsv1.DeploymentSpec `json:"spec"`
@@ -102,8 +105,9 @@ type csvDoc struct {
 }
 
 // TestClusterServiceVersion checks what the security review relies on: the
-// operator's ClusterRole is exactly operator.OperatorRules, with no
-// namespaced permissions besides; only AllNamespaces; every image the
+// operator's ClusterRole is exactly operator.OperatorRules, and its Role in
+// its own namespace exactly operator.OperatorNamespaceRules; only
+// AllNamespaces; every image the
 // operator renders is in relatedImages and is the default it runs with.
 func TestClusterServiceVersion(t *testing.T) {
 	r, files := generate(t)
@@ -127,8 +131,9 @@ func TestClusterServiceVersion(t *testing.T) {
 	if len(perms) != 1 || perms[0].ServiceAccountName != OperatorServiceAccount || !reflect.DeepEqual(perms[0].Rules, rules) {
 		t.Errorf("clusterPermissions are not exactly operator.OperatorRules")
 	}
-	if len(csv.Spec.Install.Spec.Permissions) != 0 {
-		t.Errorf("namespaced permissions in the CSV: %v", csv.Spec.Install.Spec.Permissions)
+	ns := csv.Spec.Install.Spec.Permissions
+	if len(ns) != 1 || ns[0].ServiceAccountName != OperatorServiceAccount || !reflect.DeepEqual(ns[0].Rules, operator.OperatorNamespaceRules()) {
+		t.Errorf("permissions are not exactly operator.OperatorNamespaceRules: %+v", ns)
 	}
 	images := map[string]string{}
 	for _, ri := range csv.Spec.RelatedImages {
@@ -247,5 +252,11 @@ func TestCheckCatalog(t *testing.T) {
 	write(filepath.Join("catalog", "Containerfile"), "FROM registry.redhat.io/openshift4/ose-operator-registry-rhel9:v4.21\n")
 	if err := CheckCatalog(dir); err == nil || !strings.Contains(err.Error(), "not pinned") {
 		t.Errorf("tagged base accepted: %v", err)
+	}
+	// A JSON catalog file is refused, not left unchecked.
+	write(filepath.Join("catalog", "Containerfile"), cf)
+	write(filepath.Join("catalog", Package, "extra.json"), `{"schema":"olm.bundle","name":"x","image":"quay.io/x:latest"}`)
+	if err := CheckCatalog(dir); err == nil || !strings.Contains(err.Error(), "only YAML is checked") {
+		t.Errorf("JSON catalog file accepted: %v", err)
 	}
 }

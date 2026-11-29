@@ -209,6 +209,10 @@ func clusterServiceVersion(r Release) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	nsRulesMap, err := toMap(operator.OperatorNamespaceRules())
+	if err != nil {
+		return nil, err
+	}
 	annotations := map[string]any{
 		"alm-examples":   string(examples),
 		"capabilities":   "Basic Install",
@@ -267,6 +271,7 @@ func clusterServiceVersion(r Release) ([]byte, error) {
 			"strategy": "deployment",
 			"spec": map[string]any{
 				"clusterPermissions": []any{map[string]any{"serviceAccountName": OperatorServiceAccount, "rules": rulesMap}},
+				"permissions":        []any{map[string]any{"serviceAccountName": OperatorServiceAccount, "rules": nsRulesMap}},
 				"deployments": []any{map[string]any{
 					"name":  OperatorName,
 					"label": map[string]any{"app.kubernetes.io/name": OperatorName},
@@ -395,8 +400,23 @@ var fromLine = regexp.MustCompile(`(?m)^FROM\s+(\S+)`)
 // placeholder, and every olm.bundle of the file-based catalog must name its
 // bundle image by digest, not by tag (make catalog-final, which make
 // catalog-image runs). root is the repository root.
+//
+// It reads the file-based catalog as YAML only, from
+// catalog/<package>/catalog.yaml with documents separated by "---" lines: a
+// JSON file in that directory (opm accepts both) is refused rather than
+// left unchecked.
 func CheckCatalog(root string) error {
 	var errs []string
+	pkgDir := filepath.Join(root, "catalog", Package)
+	entries, err := os.ReadDir(pkgDir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if strings.EqualFold(filepath.Ext(e.Name()), ".json") {
+			errs = append(errs, fmt.Sprintf("catalog/%s/%s: only YAML is checked; write the catalog as catalog.yaml (opm render -o yaml)", Package, e.Name()))
+		}
+	}
 	cf, err := os.ReadFile(filepath.Join(root, "catalog", "Containerfile"))
 	if err != nil {
 		return err
@@ -414,7 +434,7 @@ func CheckCatalog(root string) error {
 			errs = append(errs, fmt.Sprintf("catalog/Containerfile: base image %s carries the placeholder digest (oc image info <image> on a machine logged in to the registry)", ref))
 		}
 	}
-	data, err := os.ReadFile(filepath.Join(root, "catalog", Package, "catalog.yaml"))
+	data, err := os.ReadFile(filepath.Join(pkgDir, "catalog.yaml"))
 	if err != nil {
 		return err
 	}
