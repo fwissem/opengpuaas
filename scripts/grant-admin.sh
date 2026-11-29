@@ -103,7 +103,9 @@ others_query='{range .items[?(@.roleRef.name=="'"$role"'")]}{.metadata.name}{":"
 
 if [ "$remove" -eq 1 ]; then
   verb=remove
+  # shellcheck disable=SC2100 # a literal oc subcommand name; the hyphens are not arithmetic
   user_cmd=remove-cluster-role-from-user
+  # shellcheck disable=SC2100 # same: a literal oc subcommand name
   group_cmd=remove-cluster-role-from-group
   cond="only if it is a subject of $binding"
 else

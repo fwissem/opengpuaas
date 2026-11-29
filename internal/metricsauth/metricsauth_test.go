@@ -93,7 +93,7 @@ func (c *clock) now() time.Time { return c.t }
 
 func newGuard(f *fakeReviews, c *clock) http.Handler {
 	g := New(tokenReviews{f}, accessReviews{f}, Options{
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Logger: slog.New(slog.DiscardHandler),
 		Now:    c.now,
 	})
 	return g.Wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -218,7 +218,7 @@ func TestGuardUnavailable(t *testing.T) {
 func TestCacheTTLCapped(t *testing.T) {
 	f := newFake()
 	c := &clock{time.Unix(0, 0)}
-	g := New(tokenReviews{f}, accessReviews{f}, Options{CacheTTL: time.Hour, Now: c.now, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	g := New(tokenReviews{f}, accessReviews{f}, Options{CacheTTL: time.Hour, Now: c.now, Logger: slog.New(slog.DiscardHandler)})
 	h := g.Wrap(http.NotFoundHandler())
 	do(h, http.MethodGet, metricsPath, "Bearer "+readerToken)
 	c.t = c.t.Add(MaxCacheTTL)

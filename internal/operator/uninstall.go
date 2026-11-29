@@ -210,7 +210,7 @@ func (r *Reconciler) countAssignments(ctx context.Context) (int32, error) {
 		}
 		return 0, err
 	}
-	return int32(len(list.Items)), nil
+	return int32(len(list.Items)), nil //nolint:gosec // G115: the count of the GPUAssignments of one cluster, far below MaxInt32
 }
 
 // deleteAdminsBinding removes the portal administrators' binding that

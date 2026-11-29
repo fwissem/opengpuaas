@@ -596,7 +596,7 @@ func (r *GPUAssignmentReconciler) admit(ctx context.Context, ga *v1alpha1.GPUAss
 		return v1alpha1.ReasonRejected, fmt.Sprintf("namespace %s is not opted in: it needs the label %s=true", ga.Namespace, r.cfg.OptInLabel), nil
 	}
 	if err := ValidateDuration(ga.Spec.Duration.Duration, r.cfg.MaxDuration); err != nil {
-		return v1alpha1.ReasonRejected, err.Error(), nil
+		return v1alpha1.ReasonRejected, err.Error(), nil //nolint:nilerr // the validation error is the rejection reason shown to the user, not a failure of this call
 	}
 	if !r.cfg.offersPool(ga.Spec.Pool) {
 		return v1alpha1.ReasonUnknownPool, unknownPoolMessage(ga.Spec.Pool, r.cfg.Pools), nil
@@ -1420,7 +1420,7 @@ func (r *GPUAssignmentReconciler) namespaceMaxDuration(ctx context.Context, ns *
 	}
 	d, err := time.ParseDuration(strings.TrimSpace(limit))
 	if err != nil || d <= 0 {
-		return 0, nil
+		return 0, nil //nolint:nilerr // an unparsable or non-positive limit means "no limit", by design
 	}
 	return d, nil
 }

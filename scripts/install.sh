@@ -52,6 +52,7 @@
 # Secrets are generated here, passed to oc through a pipe or a private file
 # (mode 0600, removed on exit) and never printed or put on a command line.
 
+# shellcheck disable=SC2154 # collect() assigns policies, refs, *_stream and the like by name with printf -v, which ShellCheck cannot follow
 set -u
 
 usage() {

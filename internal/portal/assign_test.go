@@ -1073,18 +1073,18 @@ func TestWritesNeedTheExactRight(t *testing.T) {
 	}
 	for name, tt := range map[string]struct {
 		setup func(testServer)
-		post  func(testServer, *testing.T) *httptest.ResponseRecorder
+		post  func(*testing.T, testServer) *httptest.ResponseRecorder
 	}{
-		"assign with create pods but not create gpuassignments": {podsOnly, func(s testServer, t *testing.T) *httptest.ResponseRecorder {
+		"assign with create pods but not create gpuassignments": {podsOnly, func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 			return s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", "x"), true)
 		}},
-		"assign with create gpuassignments but not create pods": {assignmentsOnly, func(s testServer, t *testing.T) *httptest.ResponseRecorder {
+		"assign with create gpuassignments but not create pods": {assignmentsOnly, func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 			return s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", "x"), true)
 		}},
-		"release without delete gpuassignments": {podsOnly, func(s testServer, t *testing.T) *httptest.ResponseRecorder {
+		"release without delete gpuassignments": {podsOnly, func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 			return s.postForm(t, "/namespaces/team-b/assignments/long/release", "alice", releaseForm(s.kube.get("team-b", "long")), true)
 		}},
-		"renew without patch gpuassignments": {podsOnly, func(s testServer, t *testing.T) *httptest.ResponseRecorder {
+		"renew without patch gpuassignments": {podsOnly, func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 			return s.postForm(t, "/namespaces/team-b/assignments/long/renew", "alice", renewForm(s.kube.get("team-b", "long"), "48h"), true)
 		}},
 	} {
@@ -1092,7 +1092,7 @@ func TestWritesNeedTheExactRight(t *testing.T) {
 			s := newTestServer(t)
 			idleAssignment(s, "team-b", "long")
 			tt.setup(s)
-			if rec := tt.post(s, t); rec.Code != http.StatusForbidden {
+			if rec := tt.post(t, s); rec.Code != http.StatusForbidden {
 				t.Fatalf("code %d, want 403: %s", rec.Code, rec.Body.String())
 			}
 			if len(s.kube.created)+len(s.kube.deleted)+len(s.kube.patches) != 0 {

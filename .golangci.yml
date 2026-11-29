@@ -1,7 +1,6 @@
-# golangci-lint v2 configuration. `make lint` runs it (and a second time for
-# the e2e build tag). staticcheck is enabled here as well as in `make
-# staticcheck`; the two share the same checks, the standalone target stays as
-# the fast path.
+# golangci-lint v2 configuration. `make lint` runs it twice: once for the
+# default build and once with the e2e build tag over ./test/e2e/... .
+# `make staticcheck` stays as the fast standalone check.
 version: "2"
 
 run:
@@ -10,30 +9,77 @@ run:
   modules-download-mode: vendor
 
 linters:
-  # The v2 default set (errcheck, govet, ineffassign, staticcheck, unused) is
-  # kept; these are added on top.
+  # The v2 default set (errcheck, govet, ineffassign, staticcheck, unused),
+  # plus the linters the audit asked for.
   default: standard
   enable:
-    - errcheck
-    - staticcheck
-    - nilerr
     - bodyclose
-    - noctx
     - contextcheck
-    - gosec
     - copyloopvar
-    - thelper
-    - sloglint
     - durationcheck
+    - errcheck
+    - gosec
+    - nilerr
+    - noctx
+    - sloglint
+    - staticcheck
+    - thelper
+  settings:
+    staticcheck:
+      # Same checks as the standalone staticcheck that `make staticcheck` runs
+      # (its default set), so the two never disagree. The QF checks are code
+      # rewrite suggestions meant for an editor, not defects.
+      checks: ["all", "-ST1000", "-ST1003", "-ST1016", "-ST1020", "-ST1021", "-ST1022", "-QF*"]
+    thelper:
+      test:
+        # t_begin is off: it cannot tell a helper from a subtest body or a
+        # table closure that happens to take a *testing.T, and flags both.
+        begin: false
   exclusions:
     generated: lax
     presets:
       - comments
       - std-error-handling
     rules:
-      # Tests build throwaway fixtures: file modes, temp paths and test-only
-      # HTTP calls are not attack surface.
+      # gosec G101 matches on names: these constants are HTTP header names and
+      # the names of Secrets, not credential values.
+      - path: internal/auth/identity\.go
+        linters: [gosec]
+        text: "G101"
+      - path: internal/operator/settings\.go
+        linters: [gosec]
+        text: "G101"
+      # The bundle generator and the bundle reader are build-time tools: the
+      # paths come from the command line of the person running them, and the
+      # generated files are published, so they are meant to be world-readable.
+      - path: hack/bundlegen/
+        linters: [gosec]
+        text: "G301|G306|G304"
+      - path: internal/operator/bundle/
+        linters: [gosec]
+        text: "G304"
+      # contextcheck cannot see that this context is derived from r.Context()
+      # one line above (auth.WithIdentity wraps it).
+      - path: internal/portal/server\.go
+        linters: [contextcheck]
+      # The deliberate wipe of a local copy of a generated secret value once
+      # it has been placed into the objects; the assignment is the point.
+      - path: internal/operator/reconciler\.go
+        linters: [ineffassign]
+        text: "value"
+      # GetEventRecorderFor is deprecated in controller-runtime in favour of
+      # the new events API. The migration changes the Event objects the
+      # controller emits; tracked as a follow-up, not a lint fix.
+      - path: internal/controller/gpuassignment_controller\.go
+        linters: [staticcheck]
+        text: "SA1019: .*GetEventRecorderFor"
+      # Tests build throwaway fixtures: file modes and local paths are not an
+      # attack surface, and a test request or listener on loopback needs no
+      # cancellation context (httptest.NewRequest has no context variant that
+      # adds anything; the test's own timeout bounds it).
       - path: _test\.go
-        linters:
-          - gosec
-          - noctx
+        linters: [gosec, noctx]
+      # The e2e tests close every response body through readBody
+      # (test/e2e/portal_test.go), which bodyclose cannot follow.
+      - path: test/e2e/
+        linters: [bodyclose]
