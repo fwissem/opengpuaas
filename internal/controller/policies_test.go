@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/retry"
@@ -598,11 +599,9 @@ func TestPolicyUserCannotTouchAllocationPod(t *testing.T) {
 func TestPolicyParamsProtection(t *testing.T) {
 	ctx := testCtx(t)
 	key := client.ObjectKey{Namespace: "dra-gpu-portal", Name: policyParamsName}
-	// update sends a dry-run change of maxDuration as c from the latest version
-	// of the ConfigMap, reading again on a conflict: the sizes publisher patches
-	// the same object, and a 409 is answered before the policy runs.
+	// update: dry-run update of the parameter ConfigMap as c, retried on a conflict.
 	update := func(ctx context.Context, c client.Client) error {
-		return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		return retry.RetryOnConflict(conflictBackoff, func() error {
 			var cm corev1.ConfigMap
 			if err := adminClient.Get(ctx, key, &cm); err != nil {
 				return err
@@ -611,13 +610,11 @@ func TestPolicyParamsProtection(t *testing.T) {
 			return c.Update(ctx, &cm, client.DryRunAll)
 		})
 	}
-	var cm corev1.ConfigMap
-	if err := adminClient.Get(ctx, key, &cm); err != nil {
-		t.Fatal(err)
-	}
 	editor := clientAs(t, paramsEditorIdentity)
 	wantDenied(t, "update by a ConfigMap editor", update(ctx, editor), paramsDenial)
-	wantDenied(t, "delete by a ConfigMap editor", editor.Delete(ctx, cm.DeepCopy(), client.DryRunAll), paramsDenial)
+	wantDenied(t, "delete by a ConfigMap editor", editor.Delete(ctx, &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name},
+	}, client.DryRunAll), paramsDenial)
 	policyAdmin := clientAs(t, policyAdminIdentity)
 	eventually(t, waitTimeout, "update by a policy administrator", func(ctx context.Context) (bool, string) {
 		err := update(ctx, policyAdmin)
@@ -993,9 +990,7 @@ func TestPolicyControllerAssignmentUpdate(t *testing.T) {
 	ga := plainAssignment(ns, "owned", time.Hour)
 	createWithFinalizer(t, alice, ga)
 
-	// update applies mutate to the latest version and sends it as c, as a dry
-	// run, reading again on a conflict: the controller updates the object too
-	// (its finalizer, its status), and a 409 would never reach the policy.
+	// dry-run updateAs of ga
 	update := func(c client.Client, mutate func(*v1alpha1.GPUAssignment)) error {
 		return updateAs(testCtx(t), c, ga, mutate, client.DryRunAll)
 	}
@@ -1741,13 +1736,22 @@ func TestPolicyGPUAssignmentDurationShape(t *testing.T) {
 	}
 }
 
+// conflictBackoff is how long a test keeps retrying a 409 conflict: 12 attempts
+// over about 3.4 s in all (retry.DefaultBackoff gives up after about 310 ms).
+// Right after createWithFinalizer the controller still writes the object in
+// quick succession, and a dry-run update must get past the resourceVersion
+// check to reach the policy.
+var conflictBackoff = wait.Backoff{Duration: 20 * time.Millisecond, Factor: 1.5, Jitter: 0.1, Steps: 12}
+
 // updateAs applies mutate to the latest version of ga and updates it as c,
 // with opts (for example client.DryRunAll). On a conflict it reads the object
 // again and retries, because the controller updates it concurrently (its
-// finalizer, its status) and a 409 is answered before admission runs: a test
-// that wants the policy's verdict must get the request past the version check.
+// finalizer, its status). The resourceVersion check happens before validating
+// admission, so a conflicting dry-run update never reaches the
+// ValidatingAdmissionPolicy: a test that wants the policy's verdict must get
+// the request past that check.
 func updateAs(ctx context.Context, c client.Client, ga *v1alpha1.GPUAssignment, mutate func(*v1alpha1.GPUAssignment), opts ...client.UpdateOption) error {
-	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+	return retry.RetryOnConflict(conflictBackoff, func() error {
 		cur := &v1alpha1.GPUAssignment{}
 		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), cur); err != nil {
 			return err
@@ -1816,9 +1820,7 @@ func TestPolicyReleaseFinalizer(t *testing.T) {
 	ga := plainAssignment(ns, "held", time.Hour)
 	createWithFinalizer(t, alice, ga)
 
-	// update applies mutate to the latest version and sends it as c, as a dry
-	// run, reading again on a conflict: the controller updates the object too
-	// (its finalizer, its status), and a 409 would never reach the policy.
+	// dry-run updateAs of ga
 	update := func(c client.Client, mutate func(*v1alpha1.GPUAssignment)) error {
 		return updateAs(testCtx(t), c, ga, mutate, client.DryRunAll)
 	}
