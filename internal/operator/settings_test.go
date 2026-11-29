@@ -51,6 +51,18 @@ func TestValidate(t *testing.T) {
 		"taint key twice": {func(s *v1alpha1.DRAGPUPortalSpec) {
 			s.AllocationPod.TolerationKeys = []string{"nvidia.com/gpu", "nvidia.com/gpu"}
 		}, "listed twice"},
+		"platform taint key": {func(s *v1alpha1.DRAGPUPortalSpec) {
+			s.AllocationPod.TolerationKeys = []string{"node.kubernetes.io/not-ready"}
+		}, "platform's prefix"},
+		"node role taint key": {func(s *v1alpha1.DRAGPUPortalSpec) {
+			s.AllocationPod.TolerationKeys = []string{"node-role.kubernetes.io/infra"}
+		}, "platform's prefix"},
+		"bad acknowledged class": {func(s *v1alpha1.DRAGPUPortalSpec) {
+			s.AcknowledgedDeviceClasses = []string{"Not_A_Class"}
+		}, "acknowledgedDeviceClasses"},
+		"acknowledged class twice": {func(s *v1alpha1.DRAGPUPortalSpec) {
+			s.AcknowledgedDeviceClasses = []string{"nic.example.com", "nic.example.com"}
+		}, "listed twice"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -118,6 +130,54 @@ func TestCarriedPolicySettings(t *testing.T) {
 	tr := TransitionalPolicySettings(got, s.PolicySettings())
 	if !slices.Contains(tr.Pools, "gpu-old.example.com") {
 		t.Errorf("transitional pools %v lost the pool the live policies carry", tr.Pools)
+	}
+
+	// The allocation pod's toleration keys: every valid key of every
+	// policy, each once; a value that is not a list, and a key that is
+	// not a taint key, are ignored.
+	pods := r.Find("ValidatingAdmissionPolicy", "controller-restrictions-pods")
+	if pods == nil {
+		t.Fatal("no policy controller-restrictions-pods in the render")
+	}
+	withKeys := func(expr string) *unstructured.Unstructured {
+		u := pods.DeepCopy()
+		vars, _, err := unstructured.NestedSlice(u.Object, "spec", "variables")
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, v := range vars {
+			if m := v.(map[string]any); m["name"] == "allocationPodTolerationKeys" {
+				m["expression"], found = expr, true
+			}
+		}
+		if !found {
+			t.Fatal("controller-restrictions-pods has no variable allocationPodTolerationKeys")
+		}
+		if err := unstructured.SetNestedSlice(u.Object, vars, "spec", "variables"); err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	got = CarriedPolicySettings([]*unstructured.Unstructured{
+		withKeys(`"example.com/not-a-list"`),
+		withKeys(`["nvidia.com/gpu", "not a key", "example.com/b"]`),
+		withKeys(`["example.com/b", "example.com/c"]`),
+	})
+	if want := []string{"nvidia.com/gpu", "example.com/b", "example.com/c"}; got == nil || !slices.Equal(got.AllocationPodTolerationKeys, want) {
+		t.Errorf("carried toleration keys %+v, want %q", got, want)
+	}
+}
+
+func TestTransitionalMessage(t *testing.T) {
+	desired := v1alpha1.DRAGPUPortalSettings{Pools: []string{"b"}, OptInLabel: "l", AllocationPodTolerationKeys: []string{"k2"}}
+	same := TransitionalPolicySettings(&v1alpha1.DRAGPUPortalSettings{Pools: []string{"a"}, OptInLabel: "l", AllocationPodTolerationKeys: []string{"k2"}}, desired)
+	if got := transitionalMessage(same, desired); got != "the policies carry pools b,a and opt-in label l until the Deployments are rolled out" {
+		t.Errorf("pools only: %q", got)
+	}
+	keys := TransitionalPolicySettings(&v1alpha1.DRAGPUPortalSettings{Pools: []string{"b"}, OptInLabel: "l", AllocationPodTolerationKeys: []string{"k1"}}, desired)
+	if got := transitionalMessage(keys, desired); !strings.Contains(got, "allocation pod toleration keys k2,k1") {
+		t.Errorf("toleration keys: %q", got)
 	}
 }
 

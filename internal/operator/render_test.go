@@ -281,14 +281,14 @@ func TestRenderAppliesSettings(t *testing.T) {
 
 	// The literals of every policy agree with the arguments and the ConfigMap.
 	want := map[string]string{
-		"controllerServiceAccount": strconv.Quote(cm.Data["controllerServiceAccount"]),
-		"portalServiceAccount":     strconv.Quote(cm.Data["portalServiceAccount"]),
-		"optInLabel":               strconv.Quote(c["--opt-in-label"]),
-		"pools":                    celList(strings.Split(c["--pools"], ",")),
-		"allocationPodImage":       strconv.Quote(c["--allocation-pod-image"]),
-		"extendedResourceNames":    `["example.com/gpu"]`,
+		"controllerServiceAccount":    strconv.Quote(cm.Data["controllerServiceAccount"]),
+		"portalServiceAccount":        strconv.Quote(cm.Data["portalServiceAccount"]),
+		"optInLabel":                  strconv.Quote(c["--opt-in-label"]),
+		"pools":                       celList(strings.Split(c["--pools"], ",")),
+		"allocationPodImage":          strconv.Quote(c["--allocation-pod-image"]),
+		"extendedResourceNames":       `["example.com/gpu"]`,
+		"allocationPodTolerationKeys": celList(strings.Split(c["--allocation-pod-tolerations"], ",")),
 	}
-	want["allocationPodTolerationKeys"] = celList(strings.Split(c["--allocation-pod-tolerations"], ","))
 	seen := map[string]int{}
 	for _, name := range r.Names("ValidatingAdmissionPolicy") {
 		vap := decode[admissionregistrationv1.ValidatingAdmissionPolicy](t, r.Find("ValidatingAdmissionPolicy", name))

@@ -288,6 +288,11 @@ func (in *DRAGPUPortalSpec) DeepCopyInto(out *DRAGPUPortalSpec) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.AcknowledgedDeviceClasses != nil {
+		in, out := &in.AcknowledgedDeviceClasses, &out.AcknowledgedDeviceClasses
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.ExtendedResourceNames != nil {
 		in, out := &in.ExtendedResourceNames, &out.ExtendedResourceNames
 		*out = make([]string, len(*in))

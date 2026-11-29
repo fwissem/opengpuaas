@@ -43,6 +43,19 @@ type DRAGPUPortalSpec struct {
 	// +listType=set
 	Pools []string `json:"pools"`
 
+	// AcknowledgedDeviceClasses are DeviceClasses outside the pools that
+	// the operator does not count as bypassing them: classes an
+	// administrator knows cannot select a pool driver's devices although
+	// no selector pins them to another driver (another vendor's class, for
+	// instance). Without them, such a class stops the install
+	// (PoolsAvailable, reason UnprotectedDeviceClasses).
+	// +optional
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:MaxLength=253
+	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	// +listType=set
+	AcknowledgedDeviceClasses []string `json:"acknowledgedDeviceClasses,omitempty"`
+
 	// ExtendedResourceNames are the extended resource names the pools'
 	// DeviceClasses publish (spec.extendedResourceName), refused in pod
 	// resources by gpu-extended-resource-protection.
@@ -229,9 +242,11 @@ type DRAGPUPortalAllocationPod struct {
 	// The claim's device is on one node, so on tainted GPU nodes no claim
 	// is allocated without them. The operator writes them into the
 	// controller's --allocation-pod-tolerations and into the policy
-	// controller-restrictions-pods, which admits no other toleration.
+	// controller-restrictions-pods, which admits no other toleration. Keys
+	// under node.kubernetes.io/ and node-role.kubernetes.io/ are refused.
 	// +optional
 	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:XValidation:rule="self.all(k, !k.startsWith('node.kubernetes.io/') && !k.startsWith('node-role.kubernetes.io/'))",message="the platform's taint keys (node.kubernetes.io/, node-role.kubernetes.io/) cannot be tolerated"
 	// +kubebuilder:validation:items:MaxLength=317
 	// +kubebuilder:validation:items:Pattern=`^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$`
 	// +listType=set

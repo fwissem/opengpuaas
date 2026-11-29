@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/dra-gpu-portal/internal/pools"
 )
 
 // Defaults of the settings, equal to the values deploy/base carries and to
@@ -33,7 +34,6 @@ const (
 	DefaultOAuthClientSecret  = "dra-gpu-portal-portal-oauth-client"
 	maxExpiryGrace            = 720 * time.Hour
 	maxPools                  = 32
-	maxTolerationKeys         = 16
 	defaultSerializePerPool   = true
 	defaultPositionPreference = false
 )
@@ -76,13 +76,15 @@ type Settings struct {
 	ProxyResources         *corev1.ResourceRequirements
 	NodeSelector           map[string]string
 	Tolerations            []corev1.Toleration
-	// PublicURL is https://<route host>, known once the Route has a host.
-	PublicURL string
-
 	// AllocationPodTolerationKeys are the taint keys the allocation pod
 	// tolerates: --allocation-pod-tolerations and the policy literal
 	// allocationPodTolerationKeys.
 	AllocationPodTolerationKeys []string
+	// AcknowledgedDeviceClasses are the DeviceClasses outside the pools
+	// that the bypass check skips (spec.acknowledgedDeviceClasses).
+	AcknowledgedDeviceClasses []string
+	// PublicURL is https://<route host>, known once the Route has a host.
+	PublicURL string
 }
 
 // FromSpec returns the settings of a DRAGPUPortal spec: empty fields take
@@ -114,8 +116,10 @@ func FromSpec(spec v1alpha1.DRAGPUPortalSpec, images Images) Settings {
 		ProxyResources:        spec.Resources.Proxy,
 		NodeSelector:          spec.NodePlacement.NodeSelector,
 		Tolerations:           spec.NodePlacement.Tolerations,
+
+		AllocationPodTolerationKeys: slices.Clone(spec.AllocationPod.TolerationKeys),
+		AcknowledgedDeviceClasses:   slices.Clone(spec.AcknowledgedDeviceClasses),
 	}
-	s.AllocationPodTolerationKeys = slices.Clone(spec.AllocationPod.TolerationKeys)
 	if spec.Attributes.Position != nil {
 		s.PositionAttribute = *spec.Attributes.Position
 	}
@@ -233,18 +237,21 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 		}
 		seen[n] = true
 	}
-	if len(s.AllocationPodTolerationKeys) > maxTolerationKeys {
-		add("allocationPod.tolerationKeys: at most %d keys", maxTolerationKeys)
+	if err := pools.ValidateTolerationKeys(s.AllocationPodTolerationKeys); err != nil {
+		add("allocationPod.tolerationKeys: %v", err)
+	}
+	if len(s.AcknowledgedDeviceClasses) > maxPools {
+		add("acknowledgedDeviceClasses: at most %d classes", maxPools)
 	}
 	seen = map[string]bool{}
-	for _, k := range s.AllocationPodTolerationKeys {
-		if msgs := validation.IsQualifiedName(k); len(msgs) > 0 {
-			add("allocationPod.tolerationKeys: %q is not a taint key: %s", k, strings.Join(msgs, "; "))
+	for _, c := range s.AcknowledgedDeviceClasses {
+		if msgs := validation.IsDNS1123Subdomain(c); len(msgs) > 0 {
+			add("acknowledgedDeviceClasses: %q is not a DeviceClass name: %s", c, strings.Join(msgs, "; "))
 		}
-		if seen[k] {
-			add("allocationPod.tolerationKeys: %q is listed twice", k)
+		if seen[c] {
+			add("acknowledgedDeviceClasses: %q is listed twice", c)
 		}
-		seen[k] = true
+		seen[c] = true
 	}
 	for name, v := range map[string]string{"attributes.product": s.ProductAttribute, "attributes.card": s.CardAttribute} {
 		if !attributeName.MatchString(v) {

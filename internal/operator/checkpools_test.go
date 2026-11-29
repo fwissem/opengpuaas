@@ -1,0 +1,147 @@
+package operator
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+)
+
+// classKube serves a list of DeviceClasses, or fails the list with err.
+type classKube struct {
+	classes []resourcev1.DeviceClass
+	err     error
+}
+
+func (k *classKube) Get(context.Context, client.ObjectKey, client.Object) error { return nil }
+
+func (k *classKube) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+	if k.err != nil {
+		return k.err
+	}
+	if l, ok := list.(*resourcev1.DeviceClassList); ok {
+		l.Items = append(l.Items, k.classes...)
+	}
+	return nil
+}
+
+func (k *classKube) Apply(context.Context, *unstructured.Unstructured) error             { return nil }
+func (k *classKube) Create(context.Context, client.Object) error                         { return nil }
+func (k *classKube) Delete(context.Context, client.Object, ...client.DeleteOption) error { return nil }
+
+func deviceClass(name, expr string) resourcev1.DeviceClass {
+	dc := resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	if expr != "" {
+		dc.Spec.Selectors = []resourcev1.DeviceSelector{{CEL: &resourcev1.CELDeviceSelector{Expression: expr}}}
+	}
+	return dc
+}
+
+// TestCheckPools: the gate on the DeviceClasses, with the pools of one
+// driver (a real GPU driver serves every pool).
+func TestCheckPools(t *testing.T) {
+	const pin = `device.driver == "gpu.example.com" && device.attributes["gpu.example.com"].model == "%s"`
+	a100 := deviceClass("a100", strings.Replace(pin, "%s", "A100", 1))
+	h100 := deviceClass("h100", strings.Replace(pin, "%s", "H100", 1))
+	nic := deviceClass("nic.example.com", `device.driver == "nic.example.com"`)
+	broad := deviceClass("broad.example.com", "")
+	unpinned := deviceClass("l40", `device.attributes["gpu.example.com"].model == "L40"`)
+
+	run := func(t *testing.T, kube *classKube, s Settings, status v1alpha1.DRAGPUPortalStatus) (*v1alpha1.DRAGPUPortal, bool, error) {
+		t.Helper()
+		cr := &v1alpha1.DRAGPUPortal{Status: status}
+		ok, err := (&Reconciler{Kube: kube}).checkPools(context.Background(), cr, s)
+		return cr, ok, err
+	}
+	reason := func(cr *v1alpha1.DRAGPUPortal, typ string) *metav1.Condition {
+		return meta.FindStatusCondition(cr.Status.Conditions, typ)
+	}
+	installed := v1alpha1.DRAGPUPortalStatus{Namespace: DefaultNamespace, PolicySettings: &v1alpha1.DRAGPUPortalSettings{Pools: []string{"a100", "h100"}}}
+
+	t.Run("pools of one driver", func(t *testing.T) {
+		cr, ok, err := run(t, &classKube{classes: []resourcev1.DeviceClass{a100, h100, nic}}, Settings{Pools: []string{"a100", "h100"}}, installed)
+		if !ok || err != nil {
+			t.Fatalf("checkPools = %v, %v; PoolsAvailable %+v", ok, err, reason(cr, ConditionPoolsAvailable))
+		}
+		if c := reason(cr, ConditionPoolsAvailable); c == nil || c.Status != metav1.ConditionTrue {
+			t.Errorf("PoolsAvailable %+v", c)
+		}
+	})
+	t.Run("a pool removed during the change still counts", func(t *testing.T) {
+		cr, ok, err := run(t, &classKube{classes: []resourcev1.DeviceClass{a100, h100}}, Settings{Pools: []string{"a100"}}, installed)
+		if !ok || err != nil {
+			t.Fatalf("checkPools = %v, %v; PoolsAvailable %+v", ok, err, reason(cr, ConditionPoolsAvailable))
+		}
+	})
+	t.Run("the removed pool's class bypasses once the change is complete", func(t *testing.T) {
+		done := v1alpha1.DRAGPUPortalStatus{Namespace: DefaultNamespace, PolicySettings: &v1alpha1.DRAGPUPortalSettings{Pools: []string{"a100"}}}
+		cr, ok, err := run(t, &classKube{classes: []resourcev1.DeviceClass{a100, h100}}, Settings{Pools: []string{"a100"}}, done)
+		if ok || err != nil {
+			t.Fatalf("checkPools = %v, %v", ok, err)
+		}
+		c := reason(cr, ConditionPoolsAvailable)
+		if c == nil || c.Reason != ReasonUnprotectedDeviceClasses || !strings.Contains(c.Message, "h100") || !strings.Contains(c.Message, "spec.acknowledgedDeviceClasses") {
+			t.Errorf("PoolsAvailable %+v", c)
+		}
+		if c := reason(cr, ConditionReady); c == nil || c.Reason != ReasonUnprotectedDeviceClasses {
+			t.Errorf("Ready %+v", c)
+		}
+	})
+	t.Run("an acknowledged class does not count", func(t *testing.T) {
+		_, ok, err := run(t, &classKube{classes: []resourcev1.DeviceClass{a100, broad}}, Settings{Pools: []string{"a100"}, AcknowledgedDeviceClasses: []string{broad.Name}}, v1alpha1.DRAGPUPortalStatus{})
+		if !ok || err != nil {
+			t.Fatalf("checkPools = %v, %v", ok, err)
+		}
+		_, ok, _ = run(t, &classKube{classes: []resourcev1.DeviceClass{a100, broad}}, Settings{Pools: []string{"a100"}}, v1alpha1.DRAGPUPortalStatus{})
+		if ok {
+			t.Error("a class without a selector passed without an acknowledgement")
+		}
+	})
+	t.Run("a pool class without a driver pin", func(t *testing.T) {
+		cr, ok, err := run(t, &classKube{classes: []resourcev1.DeviceClass{a100, unpinned}}, Settings{Pools: []string{"a100", "l40"}}, v1alpha1.DRAGPUPortalStatus{})
+		if ok || err != nil {
+			t.Fatalf("checkPools = %v, %v", ok, err)
+		}
+		c := reason(cr, ConditionPoolsAvailable)
+		if c == nil || c.Reason != ReasonPoolDriverUnknown || !strings.Contains(c.Message, "l40") || !strings.Contains(c.Message, `device.driver == "<driver>"`) {
+			t.Errorf("PoolsAvailable %+v", c)
+		}
+	})
+	t.Run("a pool without a class", func(t *testing.T) {
+		cr, ok, err := run(t, &classKube{classes: []resourcev1.DeviceClass{a100}}, Settings{Pools: []string{"a100", "h100"}}, v1alpha1.DRAGPUPortalStatus{})
+		if !ok || err != nil {
+			t.Fatalf("checkPools = %v, %v", ok, err)
+		}
+		if c := reason(cr, ConditionPoolsAvailable); c == nil || c.Reason != ReasonDeviceClassMissing {
+			t.Errorf("PoolsAvailable %+v", c)
+		}
+	})
+	t.Run("list failure", func(t *testing.T) {
+		boom := errors.New("boom")
+		cr, ok, err := run(t, &classKube{err: boom}, Settings{Pools: []string{"a100"}}, v1alpha1.DRAGPUPortalStatus{})
+		if ok || !errors.Is(err, boom) || !strings.HasPrefix(err.Error(), "list DeviceClasses: ") {
+			t.Fatalf("first install: checkPools = %v, %v", ok, err)
+		}
+		if c := reason(cr, ConditionPoolsAvailable); c == nil || c.Reason != ReasonListFailed {
+			t.Errorf("PoolsAvailable %+v", c)
+		}
+		if c := reason(cr, ConditionReady); c == nil || c.Reason != ReasonDeviceClassesUnknown {
+			t.Errorf("first install: Ready %+v", c)
+		}
+		cr, ok, err = run(t, &classKube{err: boom}, Settings{Pools: []string{"a100"}}, installed)
+		if ok || !errors.Is(err, boom) {
+			t.Fatalf("installed: checkPools = %v, %v", ok, err)
+		}
+		if c := reason(cr, ConditionReady); c != nil {
+			t.Errorf("installed: Ready changed to %+v", c)
+		}
+	})
+}
