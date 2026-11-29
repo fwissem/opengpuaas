@@ -308,6 +308,7 @@ func setPolicy(u *unstructured.Unstructured, s Settings) error {
 		"allocationPodImage":       celString(s.AllocationPodImage),
 		"extendedResourceNames":    celList(s.ExtendedResourceNames),
 	}
+	literals["allocationPodTolerationKeys"] = celList(s.AllocationPodTolerationKeys)
 	vars, _, err := unstructured.NestedSlice(u.Object, "spec", "variables")
 	if err != nil {
 		return err
@@ -438,6 +439,7 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 			"--move-unused-reservations": boolArg(s.MoveUnusedReservations),
 			"--move-interval":            formatDuration(s.MoveInterval),
 		}
+		args["--allocation-pod-tolerations"] = strings.Join(s.AllocationPodTolerationKeys, ",")
 	case PortalDeployment:
 		image, resources = s.ApplicationImage, s.PortalResources
 		args = map[string]string{

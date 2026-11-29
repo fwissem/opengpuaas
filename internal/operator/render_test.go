@@ -139,6 +139,7 @@ func customSpec() v1alpha1.DRAGPUPortalSpec {
 		Resources: v1alpha1.DRAGPUPortalResources{Controller: &corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")},
 		}},
+		AllocationPod: v1alpha1.DRAGPUPortalAllocationPod{TolerationKeys: []string{"nvidia.com/gpu", "example.com/dedicated"}},
 		NodePlacement: v1alpha1.DRAGPUPortalNodePlacement{
 			NodeSelector: map[string]string{"node-role.kubernetes.io/infra": ""},
 			Tolerations:  []corev1.Toleration{{Key: "node-role.kubernetes.io/infra", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}},
@@ -222,6 +223,7 @@ func TestRenderAppliesSettings(t *testing.T) {
 		"--product-attribute": "productName", "--card-attribute": "parentUUID", "--policy-params": "gpu-apps/dra-gpu-portal-policy-params",
 		"--packing": "none", "--serialize-per-pool": "false", "--serialize-timeout": "10m", "--position-attribute": "slot",
 		"--position-preference": "true", "--move-unused-reservations": "true", "--move-interval": "1h30m", "--expiry-grace": "48h",
+		"--allocation-pod-tolerations": "nvidia.com/gpu,example.com/dedicated",
 	} {
 		if c[k] != v {
 			t.Errorf("controller %s=%q, want %q", k, c[k], v)
@@ -286,6 +288,7 @@ func TestRenderAppliesSettings(t *testing.T) {
 		"allocationPodImage":       strconv.Quote(c["--allocation-pod-image"]),
 		"extendedResourceNames":    `["example.com/gpu"]`,
 	}
+	want["allocationPodTolerationKeys"] = celList(strings.Split(c["--allocation-pod-tolerations"], ","))
 	seen := map[string]int{}
 	for _, name := range r.Names("ValidatingAdmissionPolicy") {
 		vap := decode[admissionregistrationv1.ValidatingAdmissionPolicy](t, r.Find("ValidatingAdmissionPolicy", name))

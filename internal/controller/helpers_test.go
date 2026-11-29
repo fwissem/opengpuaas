@@ -494,6 +494,29 @@ func TestConfigValidatePools(t *testing.T) {
 	}
 }
 
+func TestConfigValidateTolerationKeys(t *testing.T) {
+	valid := func() Config {
+		return Config{Pools: []string{"a"}, AllocationPodImage: "img", OptInLabel: "l", MaxDuration: time.Hour}
+	}
+	for _, keys := range [][]string{nil, {"nvidia.com/gpu"}, {"nvidia.com/gpu", "dedicated"}} {
+		c := valid()
+		c.AllocationPodTolerationKeys = keys
+		if err := c.Validate(); err != nil {
+			t.Errorf("keys %q: %v", keys, err)
+		}
+	}
+	for name, keys := range map[string][]string{"duplicate": {"nvidia.com/gpu", "nvidia.com/gpu"}, "blank": {""}, "value": {"nvidia.com/gpu=present"}, "quote": {`a"b`}} {
+		c := valid()
+		c.AllocationPodTolerationKeys = keys
+		if err := c.Validate(); err == nil {
+			t.Errorf("keys %s %q: no error", name, keys)
+		}
+	}
+	if got := ParseTolerationKeys(" nvidia.com/gpu , ,example.com/x"); !slices.Equal(got, []string{"nvidia.com/gpu", "example.com/x"}) {
+		t.Errorf("ParseTolerationKeys = %q", got)
+	}
+}
+
 func TestAttributeString(t *testing.T) {
 	attrs := map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{
 		"model":               {StringValue: ptr.To("SIM-A")},

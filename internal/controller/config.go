@@ -86,6 +86,13 @@ type Config struct {
 	CardAttribute string
 	// AllocationPodImage is the image of the allocation pod.
 	AllocationPodImage string
+	// AllocationPodTolerationKeys are taint keys the allocation pod
+	// tolerates, each with operator Exists, no value and no effect, so that
+	// it tolerates every effect of the key (--allocation-pod-tolerations).
+	// The claim's device is on one node, so the pod must be able to land on
+	// a tainted GPU node. controller-restrictions-pods admits exactly these
+	// keys (variable allocationPodTolerationKeys). Empty: no toleration.
+	AllocationPodTolerationKeys []string
 	// OptInLabel is the namespace label that must be "true".
 	OptInLabel string
 	// MaxDuration is the longest duration an assignment may request.
@@ -171,6 +178,10 @@ const (
 	PackingNone = "none"
 )
 
+// ParseTolerationKeys splits the comma-separated taint keys of
+// --allocation-pod-tolerations, dropping blanks.
+func ParseTolerationKeys(s string) []string { return ParsePools(s) }
+
 // ParsePools splits a comma-separated list of pools, dropping blanks.
 func ParsePools(s string) []string {
 	var pools []string
@@ -241,6 +252,16 @@ func (c *Config) Validate() error {
 	}
 	if c.AllocationPodImage == "" {
 		errs = append(errs, errors.New("allocation pod image must be set"))
+	}
+	seenKeys := map[string]bool{}
+	for _, k := range c.AllocationPodTolerationKeys {
+		// A taint key has the syntax of a label key.
+		if bad := validation.IsQualifiedName(k); len(bad) > 0 {
+			errs = append(errs, fmt.Errorf("allocation pod toleration key %q is not a taint key: %s", k, strings.Join(bad, "; ")))
+		} else if seenKeys[k] {
+			errs = append(errs, fmt.Errorf("allocation pod toleration key %s is listed twice", k))
+		}
+		seenKeys[k] = true
 	}
 	if c.OptInLabel == "" {
 		errs = append(errs, errors.New("opt-in label must be set"))

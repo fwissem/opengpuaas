@@ -45,6 +45,12 @@ func TestValidate(t *testing.T) {
 		"host suffix only":    {func(s *v1alpha1.DRAGPUPortalSpec) { s.Route.Host = "evilapps.example.com" }, "not under the cluster ingress domain"},
 		"bad secret":          {func(s *v1alpha1.DRAGPUPortalSpec) { s.Secrets.OAuthClient = "A_B" }, "secrets.oauthClient"},
 		"unqualified ext res": {func(s *v1alpha1.DRAGPUPortalSpec) { s.ExtendedResourceNames = []string{"gpu"} }, "domain-qualified"},
+		"bad taint key": {func(s *v1alpha1.DRAGPUPortalSpec) {
+			s.AllocationPod.TolerationKeys = []string{"nvidia.com/gpu=present"}
+		}, "allocationPod.tolerationKeys"},
+		"taint key twice": {func(s *v1alpha1.DRAGPUPortalSpec) {
+			s.AllocationPod.TolerationKeys = []string{"nvidia.com/gpu", "nvidia.com/gpu"}
+		}, "listed twice"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -116,14 +122,15 @@ func TestCarriedPolicySettings(t *testing.T) {
 }
 
 func TestTransitionalPolicySettings(t *testing.T) {
-	desired := v1alpha1.DRAGPUPortalSettings{Pools: []string{"b", "c"}, OptInLabel: "new", AllocationPodImage: "img2"}
+	desired := v1alpha1.DRAGPUPortalSettings{Pools: []string{"b", "c"}, OptInLabel: "new", AllocationPodImage: "img2", AllocationPodTolerationKeys: []string{"k2"}}
 	if got := TransitionalPolicySettings(nil, desired); !SamePolicySettings(got, desired) {
 		t.Errorf("first install: %v, want the desired settings", got)
 	}
-	carried := &v1alpha1.DRAGPUPortalSettings{Pools: []string{"a", "b"}, OptInLabel: "old", AllocationPodImage: "img1"}
+	carried := &v1alpha1.DRAGPUPortalSettings{Pools: []string{"a", "b"}, OptInLabel: "old", AllocationPodImage: "img1", AllocationPodTolerationKeys: []string{"k1"}}
 	got := TransitionalPolicySettings(carried, desired)
-	if !slices.Equal(got.Pools, []string{"b", "c", "a"}) || got.OptInLabel != "old" || got.AllocationPodImage != "img1" {
-		t.Errorf("transition: %+v, want every pool of both and the carried label and image", got)
+	if !slices.Equal(got.Pools, []string{"b", "c", "a"}) || got.OptInLabel != "old" || got.AllocationPodImage != "img1" ||
+		!slices.Equal(got.AllocationPodTolerationKeys, []string{"k2", "k1"}) {
+		t.Errorf("transition: %+v, want every pool and toleration key of both and the carried label and image", got)
 	}
 	if again := TransitionalPolicySettings(&got, desired); !SamePolicySettings(again, got) {
 		t.Errorf("transition is not stable across reconciles: %+v then %+v", got, again)

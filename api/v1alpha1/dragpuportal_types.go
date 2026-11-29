@@ -95,6 +95,11 @@ type DRAGPUPortalSpec struct {
 	// +optional
 	NodePlacement DRAGPUPortalNodePlacement `json:"nodePlacement,omitempty"`
 
+	// AllocationPod configures the short-lived allocation pod the
+	// controller creates in a user namespace.
+	// +optional
+	AllocationPod DRAGPUPortalAllocationPod `json:"allocationPod,omitempty"`
+
 	// Reviewed has no effect on the application. A cluster administrator
 	// changes it (to a date, a ticket, a name) after reviewing a spec the
 	// operator reports as untrusted (condition SpecUntrusted): any spec
@@ -216,6 +221,23 @@ type DRAGPUPortalNodePlacement struct {
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
 }
 
+// DRAGPUPortalAllocationPod configures the allocation pod.
+type DRAGPUPortalAllocationPod struct {
+	// TolerationKeys are the taint keys of the GPU nodes the allocation pod
+	// tolerates, such as nvidia.com/gpu: each becomes a toleration with
+	// operator Exists, no value and no effect (every effect of the key).
+	// The claim's device is on one node, so on tainted GPU nodes no claim
+	// is allocated without them. The operator writes them into the
+	// controller's --allocation-pod-tolerations and into the policy
+	// controller-restrictions-pods, which admits no other toleration.
+	// +optional
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:MaxLength=317
+	// +kubebuilder:validation:items:Pattern=`^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$`
+	// +listType=set
+	TolerationKeys []string `json:"tolerationKeys,omitempty"`
+}
+
 // DRAGPUPortalSettings are the settings the admission policies currently
 // carry, recorded so that a change is applied in a safe order.
 type DRAGPUPortalSettings struct {
@@ -226,6 +248,9 @@ type DRAGPUPortalSettings struct {
 	OptInLabel string `json:"optInLabel,omitempty"`
 	// +optional
 	AllocationPodImage string `json:"allocationPodImage,omitempty"`
+	// +optional
+	// +listType=atomic
+	AllocationPodTolerationKeys []string `json:"allocationPodTolerationKeys,omitempty"`
 }
 
 // DRAGPUPortalStatus is the observed state of the application.

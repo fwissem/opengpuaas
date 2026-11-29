@@ -57,6 +57,28 @@ spec:
               installs. Each field maps to a value of the private Kustomize overlay; the
               operator renders deploy/base with these values.
             properties:
+              allocationPod:
+                description: |-
+                  AllocationPod configures the short-lived allocation pod the
+                  controller creates in a user namespace.
+                properties:
+                  tolerationKeys:
+                    description: |-
+                      TolerationKeys are the taint keys of the GPU nodes the allocation pod
+                      tolerates, such as nvidia.com/gpu: each becomes a toleration with
+                      operator Exists, no value and no effect (every effect of the key).
+                      The claim's device is on one node, so on tainted GPU nodes no claim
+                      is allocated without them. The operator writes them into the
+                      controller's --allocation-pod-tolerations and into the policy
+                      controller-restrictions-pods, which admits no other toleration.
+                    items:
+                      maxLength: 317
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
+                      type: string
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-type: set
+                type: object
               attributes:
                 description: Attributes name the device attributes the controller
                   and the portal read.
@@ -477,6 +499,28 @@ spec:
                   AppliedSpec is the last spec that passed validation. While the
                   current spec is invalid, the operator keeps repairing drift with it.
                 properties:
+                  allocationPod:
+                    description: |-
+                      AllocationPod configures the short-lived allocation pod the
+                      controller creates in a user namespace.
+                    properties:
+                      tolerationKeys:
+                        description: |-
+                          TolerationKeys are the taint keys of the GPU nodes the allocation pod
+                          tolerates, such as nvidia.com/gpu: each becomes a toleration with
+                          operator Exists, no value and no effect (every effect of the key).
+                          The claim's device is on one node, so on tainted GPU nodes no claim
+                          is allocated without them. The operator writes them into the
+                          controller's --allocation-pod-tolerations and into the policy
+                          controller-restrictions-pods, which admits no other toleration.
+                        items:
+                          maxLength: 317
+                          pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
+                          type: string
+                        maxItems: 16
+                        type: array
+                        x-kubernetes-list-type: set
+                    type: object
                   attributes:
                     description: Attributes name the device attributes the controller
                       and the portal read.
@@ -985,6 +1029,11 @@ spec:
                 properties:
                   allocationPodImage:
                     type: string
+                  allocationPodTolerationKeys:
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: atomic
                   optInLabel:
                     type: string
                   pools:

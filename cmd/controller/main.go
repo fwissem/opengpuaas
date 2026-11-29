@@ -33,6 +33,7 @@ func main() {
 		leaderElect    bool
 		leaderElectNS  string
 		pools          string
+		tolerations    string
 		policyParams   string
 		expiryGrace    time.Duration
 		cfg            controller.Config
@@ -47,6 +48,8 @@ func main() {
 	flag.StringVar(&cfg.ProductAttribute, "product-attribute", controller.DefaultProductAttribute, "Device attribute holding the product name, recorded in status.model.")
 	flag.StringVar(&cfg.CardAttribute, "card-attribute", controller.DefaultCardAttribute, "Device attribute identifying the parent card, recorded in status.card.")
 	flag.StringVar(&cfg.AllocationPodImage, "allocation-pod-image", defaultAllocationPodImage, "Image of the short-lived pod that makes the scheduler allocate a claim.")
+	flag.StringVar(&tolerations, "allocation-pod-tolerations", "",
+		"Comma-separated taint keys the allocation pod tolerates (operator Exists, every effect), for GPU nodes that are tainted, such as nvidia.com/gpu. The policy controller-restrictions-pods must list the same keys (variable allocationPodTolerationKeys). Empty: no toleration.")
 	flag.StringVar(&cfg.OptInLabel, "opt-in-label", "gaas/enabled", `Namespace label that must be "true" for assignments in the namespace to be reconciled.`)
 	flag.DurationVar(&cfg.MaxDuration, "max-duration", 168*time.Hour, "Longest duration an assignment may request.")
 	flag.StringVar(&policyParams, "policy-params", controller.DefaultPolicyParams,
@@ -69,6 +72,7 @@ func main() {
 		"How long after its expiry an assignment is deleted, from 0 (at expiry) to 720h. At that time the controller stops the pods that still use its claim, releases the claim and deletes the assignment; until then it can be renewed.")
 	flag.Parse()
 	cfg.Pools = controller.ParsePools(pools)
+	cfg.AllocationPodTolerationKeys = controller.ParseTolerationKeys(tolerations)
 	cfg.ExpiryGrace = &expiryGrace
 
 	handler := slog.NewJSONHandler(os.Stderr, nil)
@@ -87,7 +91,7 @@ func main() {
 
 	logger.Info("starting controller", "version", version.String(),
 		"pools", cfg.Pools, "policyParams", cfg.PolicyParams.String(), "productAttribute", cfg.ProductAttribute, "cardAttribute", cfg.CardAttribute,
-		"allocationPodImage", cfg.AllocationPodImage, "packing", cfg.Packing, "serializePerPool", cfg.SerializePerPool, "serializeTimeout", cfg.SerializeTimeout.String(),
+		"allocationPodImage", cfg.AllocationPodImage, "allocationPodTolerationKeys", cfg.AllocationPodTolerationKeys, "packing", cfg.Packing, "serializePerPool", cfg.SerializePerPool, "serializeTimeout", cfg.SerializeTimeout.String(),
 		"positionAttribute", cfg.PositionAttribute, "positionPreference", cfg.PositionPreferenceOn(),
 		"moveUnusedReservations", cfg.MoveUnusedReservations, "moveInterval", cfg.MoveInterval.String(),
 		"optInLabel", cfg.OptInLabel, "maxDuration", cfg.MaxDuration.String(), "expiryGrace", expiryGrace.String(),

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -618,7 +619,7 @@ func TestPolicyParamsProtection(t *testing.T) {
 func conformingPod(t *testing.T, ns string) *corev1.Pod {
 	t.Helper()
 	ga := fakeAssignment(t, ns)
-	pod := buildAllocationPod(ga, ClaimName(ga.Name), testImage)
+	pod := buildAllocationPod(ga, ClaimName(ga.Name), testImage, nil)
 	if err := controllerutil.SetControllerReference(ga, pod, testScheme); err != nil {
 		t.Fatal(err)
 	}
@@ -666,6 +667,17 @@ func TestPolicyControllerPodCreate(t *testing.T) {
 	openshift.Spec.PreemptionPolicy = ptr.To(corev1.PreemptLowerPriority)
 	openshift.Spec.DNSPolicy = corev1.DNSClusterFirst
 	wantAllowed(t, "allocation pod as OpenShift's admission leaves it", controller.Create(ctx, openshift, client.DryRunAll))
+	// A tainted GPU node: the pod as the controller builds it with
+	// --allocation-pod-tolerations naming a key the policy lists, alone and
+	// next to the platform's tolerations.
+	ga := fakeAssignment(t, on)
+	tolerating := buildAllocationPod(ga, ClaimName(ga.Name), testImage, []string{testTaintKey})
+	if err := controllerutil.SetControllerReference(ga, tolerating, testScheme); err != nil {
+		t.Fatal(err)
+	}
+	wantAllowed(t, "allocation pod tolerating a listed taint key", controller.Create(ctx, tolerating, client.DryRunAll))
+	tolerating.Spec.Tolerations = append(slices.Clone(openshift.Spec.Tolerations), tolerating.Spec.Tolerations...)
+	wantAllowed(t, "allocation pod tolerating a listed taint key and the platform's taints", controller.Create(ctx, tolerating, client.DryRunAll))
 
 	cases := []struct {
 		name   string
@@ -761,6 +773,24 @@ func TestPolicyControllerPodCreate(t *testing.T) {
 		}, "must not set tolerations"},
 		{"toleration without effect", func(p *corev1.Pod) {
 			p.Spec.Tolerations = []corev1.Toleration{{Key: "node.kubernetes.io/unschedulable", Operator: corev1.TolerationOpExists}}
+		}, "must not set tolerations"},
+		{"toleration of an unlisted taint key", func(p *corev1.Pod) {
+			p.Spec.Tolerations = []corev1.Toleration{{Key: "example.com/dedicated", Operator: corev1.TolerationOpExists}}
+		}, "must not set tolerations"},
+		{"listed taint key with a value", func(p *corev1.Pod) {
+			p.Spec.Tolerations = []corev1.Toleration{{Key: testTaintKey, Operator: corev1.TolerationOpEqual, Value: "present"}}
+		}, "must not set tolerations"},
+		{"listed taint key with operator Equal", func(p *corev1.Pod) {
+			p.Spec.Tolerations = []corev1.Toleration{{Key: testTaintKey, Operator: corev1.TolerationOpEqual}}
+		}, "must not set tolerations"},
+		{"listed taint key with an effect", func(p *corev1.Pod) {
+			p.Spec.Tolerations = []corev1.Toleration{{Key: testTaintKey, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}}
+		}, "must not set tolerations"},
+		{"listed taint key next to an unlisted one", func(p *corev1.Pod) {
+			p.Spec.Tolerations = []corev1.Toleration{
+				{Key: testTaintKey, Operator: corev1.TolerationOpExists},
+				{Key: "node-role.kubernetes.io/control-plane", Operator: corev1.TolerationOpExists},
+			}
 		}, "must not set tolerations"},
 		{"lifecycle hook", func(p *corev1.Pod) {
 			p.Spec.Containers[0].Lifecycle = &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Exec: &corev1.ExecAction{Command: []string{"true"}}}}

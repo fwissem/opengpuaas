@@ -33,6 +33,7 @@ const (
 	DefaultOAuthClientSecret  = "dra-gpu-portal-portal-oauth-client"
 	maxExpiryGrace            = 720 * time.Hour
 	maxPools                  = 32
+	maxTolerationKeys         = 16
 	defaultSerializePerPool   = true
 	defaultPositionPreference = false
 )
@@ -77,6 +78,11 @@ type Settings struct {
 	Tolerations            []corev1.Toleration
 	// PublicURL is https://<route host>, known once the Route has a host.
 	PublicURL string
+
+	// AllocationPodTolerationKeys are the taint keys the allocation pod
+	// tolerates: --allocation-pod-tolerations and the policy literal
+	// allocationPodTolerationKeys.
+	AllocationPodTolerationKeys []string
 }
 
 // FromSpec returns the settings of a DRAGPUPortal spec: empty fields take
@@ -109,6 +115,7 @@ func FromSpec(spec v1alpha1.DRAGPUPortalSpec, images Images) Settings {
 		NodeSelector:          spec.NodePlacement.NodeSelector,
 		Tolerations:           spec.NodePlacement.Tolerations,
 	}
+	s.AllocationPodTolerationKeys = slices.Clone(spec.AllocationPod.TolerationKeys)
 	if spec.Attributes.Position != nil {
 		s.PositionAttribute = *spec.Attributes.Position
 	}
@@ -226,6 +233,19 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 		}
 		seen[n] = true
 	}
+	if len(s.AllocationPodTolerationKeys) > maxTolerationKeys {
+		add("allocationPod.tolerationKeys: at most %d keys", maxTolerationKeys)
+	}
+	seen = map[string]bool{}
+	for _, k := range s.AllocationPodTolerationKeys {
+		if msgs := validation.IsQualifiedName(k); len(msgs) > 0 {
+			add("allocationPod.tolerationKeys: %q is not a taint key: %s", k, strings.Join(msgs, "; "))
+		}
+		if seen[k] {
+			add("allocationPod.tolerationKeys: %q is listed twice", k)
+		}
+		seen[k] = true
+	}
 	for name, v := range map[string]string{"attributes.product": s.ProductAttribute, "attributes.card": s.CardAttribute} {
 		if !attributeName.MatchString(v) {
 			add("%s %q is not a device attribute name", name, v)
@@ -271,7 +291,10 @@ func isSystemNamespace(ns string) bool {
 
 // PolicySettings returns the settings the admission policies carry.
 func (s Settings) PolicySettings() v1alpha1.DRAGPUPortalSettings {
-	return v1alpha1.DRAGPUPortalSettings{Pools: slices.Clone(s.Pools), OptInLabel: s.OptInLabel, AllocationPodImage: s.AllocationPodImage}
+	return v1alpha1.DRAGPUPortalSettings{
+		Pools: slices.Clone(s.Pools), OptInLabel: s.OptInLabel, AllocationPodImage: s.AllocationPodImage,
+		AllocationPodTolerationKeys: slices.Clone(s.AllocationPodTolerationKeys),
+	}
 }
 
 // WithPolicySettings returns a copy whose policy settings are p.
@@ -279,6 +302,7 @@ func (s Settings) WithPolicySettings(p v1alpha1.DRAGPUPortalSettings) Settings {
 	s.Pools = slices.Clone(p.Pools)
 	s.OptInLabel = p.OptInLabel
 	s.AllocationPodImage = p.AllocationPodImage
+	s.AllocationPodTolerationKeys = slices.Clone(p.AllocationPodTolerationKeys)
 	return s
 }
 
@@ -288,7 +312,9 @@ func (s Settings) WithPolicySettings(p v1alpha1.DRAGPUPortalSettings) Settings {
 // the controller in between: every pool of either list (the controller may
 // use both, the users' claims of both stay protected), and the opt-in label
 // and allocation pod image the policies carry now, which change only once
-// the Deployments carry the new values (a single literal cannot hold two).
+// the Deployments carry the new values (a single literal cannot hold two);
+// and the allocation pod's toleration keys of both lists, so that the
+// policy admits the pods of the old and the new controller.
 func TransitionalPolicySettings(carried *v1alpha1.DRAGPUPortalSettings, desired v1alpha1.DRAGPUPortalSettings) v1alpha1.DRAGPUPortalSettings {
 	if carried == nil {
 		return desired
@@ -303,6 +329,12 @@ func TransitionalPolicySettings(carried *v1alpha1.DRAGPUPortalSettings, desired 
 			t.Pools = append(t.Pools, p)
 		}
 	}
+	t.AllocationPodTolerationKeys = slices.Clone(desired.AllocationPodTolerationKeys)
+	for _, k := range carried.AllocationPodTolerationKeys {
+		if !slices.Contains(t.AllocationPodTolerationKeys, k) {
+			t.AllocationPodTolerationKeys = append(t.AllocationPodTolerationKeys, k)
+		}
+	}
 	if t.OptInLabel == "" {
 		t.OptInLabel = desired.OptInLabel
 	}
@@ -314,9 +346,9 @@ func TransitionalPolicySettings(carried *v1alpha1.DRAGPUPortalSettings, desired 
 
 // CarriedPolicySettings returns the settings the live admission policies
 // carry, read from their literal variables, or nil when none of the
-// policies exists (a first install). Every pool of every policy counts, so
-// that a policy left loosened by an interrupted change stays covered until
-// the next tightening; the opt-in label and the allocation pod image are
+// policies exists (a first install). Every pool and every toleration key of
+// every policy counts, so that a policy left loosened by an interrupted
+// change stays covered until the next tightening; the opt-in label and the allocation pod image are
 // those of the first policy, in render order, that carries a valid one.
 // Values that are not well formed are ignored. The operator derives the
 // transitional settings from these, never from its status, which records
@@ -345,6 +377,14 @@ func CarriedPolicySettings(live []*unstructured.Unstructured) *v1alpha1.DRAGPUPo
 						}
 					}
 				}
+			case "allocationPodTolerationKeys":
+				if strings.HasPrefix(strings.TrimSpace(expr), "[") {
+					for _, k := range values {
+						if len(validation.IsQualifiedName(k)) == 0 && !slices.Contains(c.AllocationPodTolerationKeys, k) {
+							c.AllocationPodTolerationKeys = append(c.AllocationPodTolerationKeys, k)
+						}
+					}
+				}
 			case "optInLabel":
 				if c.OptInLabel == "" && len(values) == 1 && len(validation.IsQualifiedName(values[0])) == 0 {
 					c.OptInLabel = values[0]
@@ -361,7 +401,8 @@ func CarriedPolicySettings(live []*unstructured.Unstructured) *v1alpha1.DRAGPUPo
 
 // SamePolicySettings tells whether two policy settings are equal.
 func SamePolicySettings(a, b v1alpha1.DRAGPUPortalSettings) bool {
-	return slices.Equal(a.Pools, b.Pools) && a.OptInLabel == b.OptInLabel && a.AllocationPodImage == b.AllocationPodImage
+	return slices.Equal(a.Pools, b.Pools) && a.OptInLabel == b.OptInLabel && a.AllocationPodImage == b.AllocationPodImage &&
+		slices.Equal(a.AllocationPodTolerationKeys, b.AllocationPodTolerationKeys)
 }
 
 // formatDuration writes a duration the way deploy/base does: 168h, 5m,
