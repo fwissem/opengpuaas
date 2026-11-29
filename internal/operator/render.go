@@ -301,12 +301,13 @@ func setParams(u *unstructured.Unstructured, s Settings) error {
 // setPolicy sets the literal variables of a policy by name.
 func setPolicy(u *unstructured.Unstructured, s Settings) error {
 	literals := map[string]string{
-		"controllerServiceAccount": celString(serviceAccount(s.Namespace, ControllerSA)),
-		"portalServiceAccount":     celString(serviceAccount(s.Namespace, PortalSA)),
-		"optInLabel":               celString(s.OptInLabel),
-		"pools":                    celList(s.Pools),
-		"allocationPodImage":       celString(s.AllocationPodImage),
-		"extendedResourceNames":    celList(s.ExtendedResourceNames),
+		"controllerServiceAccount":    celString(serviceAccount(s.Namespace, ControllerSA)),
+		"portalServiceAccount":        celString(serviceAccount(s.Namespace, PortalSA)),
+		"optInLabel":                  celString(s.OptInLabel),
+		"pools":                       celList(s.Pools),
+		"allocationPodImage":          celString(s.AllocationPodImage),
+		"extendedResourceNames":       celList(s.ExtendedResourceNames),
+		"allocationPodTolerationKeys": celList(s.AllocationPodTolerationKeys),
 	}
 	vars, _, err := unstructured.NestedSlice(u.Object, "spec", "variables")
 	if err != nil {
@@ -423,20 +424,21 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 	case ControllerDeployment:
 		image, resources = s.ApplicationImage, s.ControllerResources
 		args = map[string]string{
-			"--pools":                    strings.Join(s.Pools, ","),
-			"--allocation-pod-image":     s.AllocationPodImage,
-			"--opt-in-label":             s.OptInLabel,
-			"--max-duration":             formatDuration(s.MaxDuration),
-			"--product-attribute":        s.ProductAttribute,
-			"--card-attribute":           s.CardAttribute,
-			"--policy-params":            s.Namespace + "/" + PolicyParamsConfigMap,
-			"--packing":                  s.Packing,
-			"--serialize-per-pool":       boolArg(s.SerializePerPool),
-			"--serialize-timeout":        formatDuration(s.SerializeTimeout),
-			"--position-attribute":       s.PositionAttribute,
-			"--position-preference":      boolArg(s.PositionPreference),
-			"--move-unused-reservations": boolArg(s.MoveUnusedReservations),
-			"--move-interval":            formatDuration(s.MoveInterval),
+			"--pools":                      strings.Join(s.Pools, ","),
+			"--allocation-pod-image":       s.AllocationPodImage,
+			"--opt-in-label":               s.OptInLabel,
+			"--max-duration":               formatDuration(s.MaxDuration),
+			"--product-attribute":          s.ProductAttribute,
+			"--card-attribute":             s.CardAttribute,
+			"--policy-params":              s.Namespace + "/" + PolicyParamsConfigMap,
+			"--packing":                    s.Packing,
+			"--serialize-per-pool":         boolArg(s.SerializePerPool),
+			"--serialize-timeout":          formatDuration(s.SerializeTimeout),
+			"--position-attribute":         s.PositionAttribute,
+			"--position-preference":        boolArg(s.PositionPreference),
+			"--move-unused-reservations":   boolArg(s.MoveUnusedReservations),
+			"--move-interval":              formatDuration(s.MoveInterval),
+			"--allocation-pod-tolerations": strings.Join(s.AllocationPodTolerationKeys, ","),
 		}
 	case PortalDeployment:
 		image, resources = s.ApplicationImage, s.PortalResources

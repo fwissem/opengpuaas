@@ -43,6 +43,22 @@ type DRAGPUPortalSpec struct {
 	// +listType=set
 	Pools []string `json:"pools"`
 
+	// AcknowledgedDeviceClasses are DeviceClasses outside the pools that
+	// the operator does not count as bypassing them: classes an
+	// administrator knows cannot select a pool driver's devices although
+	// no selector pins them to a driver (another vendor's class, for
+	// instance). Without them, such a class stops the install
+	// (PoolsAvailable, reason UnprotectedDeviceClasses). A class whose
+	// selector pins it to a pool driver cannot be acknowledged: it is
+	// still refused, and the condition names it. The acknowledged classes
+	// in force are named in the condition too.
+	// +optional
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:MaxLength=253
+	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	// +listType=set
+	AcknowledgedDeviceClasses []string `json:"acknowledgedDeviceClasses,omitempty"`
+
 	// ExtendedResourceNames are the extended resource names the pools'
 	// DeviceClasses publish (spec.extendedResourceName), refused in pod
 	// resources by gpu-extended-resource-protection.
@@ -94,6 +110,11 @@ type DRAGPUPortalSpec struct {
 	// NodePlacement applies to the three Deployments.
 	// +optional
 	NodePlacement DRAGPUPortalNodePlacement `json:"nodePlacement,omitempty"`
+
+	// AllocationPod configures the short-lived allocation pod the
+	// controller creates in a user namespace.
+	// +optional
+	AllocationPod DRAGPUPortalAllocationPod `json:"allocationPod,omitempty"`
 
 	// Reviewed has no effect on the application. A cluster administrator
 	// changes it (to a date, a ticket, a name) after reviewing a spec the
@@ -216,6 +237,25 @@ type DRAGPUPortalNodePlacement struct {
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
 }
 
+// DRAGPUPortalAllocationPod configures the allocation pod.
+type DRAGPUPortalAllocationPod struct {
+	// TolerationKeys are the taint keys of the GPU nodes the allocation pod
+	// tolerates, such as nvidia.com/gpu: each becomes a toleration with
+	// operator Exists, no value and no effect (every effect of the key).
+	// The claim's device is on one node, so on tainted GPU nodes no claim
+	// is allocated without them. The operator writes them into the
+	// controller's --allocation-pod-tolerations and into the policy
+	// controller-restrictions-pods, which admits no other toleration. Keys
+	// under node.kubernetes.io/ and node-role.kubernetes.io/ are refused.
+	// +optional
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:XValidation:rule="self.all(k, !k.startsWith('node.kubernetes.io/') && !k.startsWith('node-role.kubernetes.io/'))",message="the platform's taint keys (node.kubernetes.io/, node-role.kubernetes.io/) cannot be tolerated"
+	// +kubebuilder:validation:items:MaxLength=317
+	// +kubebuilder:validation:items:Pattern=`^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$`
+	// +listType=set
+	TolerationKeys []string `json:"tolerationKeys,omitempty"`
+}
+
 // DRAGPUPortalSettings are the settings the admission policies currently
 // carry, recorded so that a change is applied in a safe order.
 type DRAGPUPortalSettings struct {
@@ -226,6 +266,9 @@ type DRAGPUPortalSettings struct {
 	OptInLabel string `json:"optInLabel,omitempty"`
 	// +optional
 	AllocationPodImage string `json:"allocationPodImage,omitempty"`
+	// +optional
+	// +listType=atomic
+	AllocationPodTolerationKeys []string `json:"allocationPodTolerationKeys,omitempty"`
 }
 
 // DRAGPUPortalStatus is the observed state of the application.
@@ -234,10 +277,10 @@ type DRAGPUPortalStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 	// Conditions report each part: WriteProtectionReady, SpecUntrusted,
-	// SpecValid, PermissionsReady, NamespaceReady, PoliciesReady, RBACReady,
-	// ConfigurationReady, NetworkReady, MonitoringReady, RouteReady,
-	// RouteAdmitted, OAuthClientReady, DeploymentsReady, PoolsAvailable,
-	// Ready, and Deleting during removal.
+	// SpecValid, PermissionsReady, NamespaceReady, PoliciesReady,
+	// PoliciesTypeChecked, RBACReady, ConfigurationReady, NetworkReady,
+	// MonitoringReady, RouteReady, RouteAdmitted, OAuthClientReady,
+	// DeploymentsReady, PoolsAvailable, Ready, and Deleting during removal.
 	// +optional
 	// +listType=map
 	// +listMapKey=type

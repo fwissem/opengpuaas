@@ -217,15 +217,19 @@ func TestReservationMove(t *testing.T) {
 
 	// Off: an explicit "false" with a short interval moves nothing.
 	setMoveParams(t, "false", "1s")
-	time.Sleep(2500 * time.Millisecond)
+	notMoved := func(ctx context.Context) string {
+		if c, err := getClaim(ctx, a); err != nil || c.UID != aClaim.UID {
+			return fmt.Sprintf("with the setting off, A's claim: %v (UID %s, want %s)", err, c.UID, aClaim.UID)
+		}
+		if g, err := getAssignment(ctx, a); err != nil || movingCondition(g) != nil {
+			return fmt.Sprintf("with the setting off, A has a Moving condition: %v %s", err, describe(g))
+		}
+		return ""
+	}
+	// Same total window as the former 2.5 s + poke + 0.5 s sleeps.
+	consistently(t, 2500*time.Millisecond, "A not moved", notMoved)
 	pokeMoves()
-	time.Sleep(500 * time.Millisecond)
-	if c, err := getClaim(ctx, a); err != nil || c.UID != aClaim.UID {
-		t.Fatalf("with the setting off, A's claim: %v (UID %s, want %s)", err, c.UID, aClaim.UID)
-	}
-	if g, _ := getAssignment(ctx, a); movingCondition(g) != nil {
-		t.Fatalf("with the setting off, A has a Moving condition: %s", describe(g))
-	}
+	consistently(t, 500*time.Millisecond, "A not moved after a poke", notMoved)
 
 	// On.
 	setMoveParams(t, "true", "1s")
@@ -306,13 +310,15 @@ func TestReservationMove(t *testing.T) {
 	})
 
 	// B never moves; nothing else moves either (GPU-B-0 is empty, GPU-B-1 full).
-	time.Sleep(2500 * time.Millisecond)
-	if c, err := getClaim(ctx, b); err != nil || c.UID != bClaim.UID {
-		t.Errorf("B's claim: %v (UID %s, want %s)", err, c.UID, bClaim.UID)
-	}
-	if g, _ := getAssignment(ctx, b); movingCondition(g) != nil || g.Status.Device != "gpu-1-partition-0" {
-		t.Errorf("B: %s, want no move", describe(g))
-	}
+	consistently(t, 2500*time.Millisecond, "B never moves", func(ctx context.Context) string {
+		if c, err := getClaim(ctx, b); err != nil || c.UID != bClaim.UID {
+			return fmt.Sprintf("B's claim: %v (UID %s, want %s)", err, c.UID, bClaim.UID)
+		}
+		if g, err := getAssignment(ctx, b); err != nil || movingCondition(g) != nil || g.Status.Device != "gpu-1-partition-0" {
+			return fmt.Sprintf("B: %v %s, want no move", err, describe(g))
+		}
+		return ""
+	})
 	if c, err := getClaim(ctx, a); err != nil || c.UID != newClaim.UID {
 		t.Errorf("A's claim after the move: %v (UID %s, want %s)", err, c.UID, newClaim.UID)
 	}
@@ -366,13 +372,15 @@ func TestReservationMoveAbandoned(t *testing.T) {
 	waitForAssignment(t, a, "A with its consumer", func(g *v1alpha1.GPUAssignment) bool {
 		return len(g.Status.Consumers) == 1 && g.Status.Consumers[0] == "late"
 	})
-	time.Sleep(2500 * time.Millisecond)
-	if c, err := getClaim(ctx, a); err != nil || c.UID != aClaim.UID {
-		t.Errorf("A's claim later: %v (UID %s, want %s)", err, c.UID, aClaim.UID)
-	}
-	if n := moveCount(t, testPoolB, moveAbandoned); n != abandoned+1 {
-		t.Errorf("abandoned counter %v, want %v", n, abandoned+1)
-	}
+	consistently(t, 2500*time.Millisecond, "A never picked again", func(ctx context.Context) string {
+		if c, err := getClaim(ctx, a); err != nil || c.UID != aClaim.UID {
+			return fmt.Sprintf("A's claim later: %v (UID %s, want %s)", err, c.UID, aClaim.UID)
+		}
+		if n := moveCount(t, testPoolB, moveAbandoned); n != abandoned+1 {
+			return fmt.Sprintf("abandoned counter %v, want %v", n, abandoned+1)
+		}
+		return ""
+	})
 }
 
 // staleClaimClient answers a Get of one claim with a stale copy, as a
@@ -457,15 +465,19 @@ func TestReservationMoveOptedOut(t *testing.T) {
 	})
 	t.Cleanup(func() { setMoveParams(t, "", "") })
 	setMoveParams(t, "true", "1s")
-	time.Sleep(2500 * time.Millisecond)
+	notMoved := func(ctx context.Context) string {
+		if c, err := getClaim(ctx, a); err != nil || c.UID != aClaim.UID {
+			return fmt.Sprintf("A's claim in the opted-out namespace: %v (UID %s, want %s)", err, c.UID, aClaim.UID)
+		}
+		if g, err := getAssignment(ctx, a); err != nil || movingCondition(g) != nil {
+			return fmt.Sprintf("A in the opted-out namespace has a Moving condition: %v %s", err, describe(g))
+		}
+		return ""
+	}
+	// Same total window as the former 2.5 s + poke + 0.5 s sleeps.
+	consistently(t, 2500*time.Millisecond, "A not moved", notMoved)
 	pokeMoves()
-	time.Sleep(500 * time.Millisecond)
-	if c, err := getClaim(ctx, a); err != nil || c.UID != aClaim.UID {
-		t.Errorf("A's claim in the opted-out namespace: %v (UID %s, want %s)", err, c.UID, aClaim.UID)
-	}
-	if g, _ := getAssignment(ctx, a); movingCondition(g) != nil {
-		t.Errorf("A in the opted-out namespace has a Moving condition: %s", describe(g))
-	}
+	consistently(t, 500*time.Millisecond, "A not moved after a poke", notMoved)
 }
 
 // TestReservationMoveAbandonedOnClaimEdit: a change of the claim that does
@@ -663,11 +675,12 @@ func testReservationMoveFailed(t *testing.T, device string, corrected bool) {
 	}
 	if !corrected {
 		// Nothing corrects it later either.
-		for deadline := time.Now().Add(1500 * time.Millisecond); time.Now().Before(deadline); time.Sleep(pollEvery) {
+		consistentlyEvery(t, 1500*time.Millisecond, 500*time.Millisecond, "nothing corrects it later", func(context.Context) string {
 			if n := moveCount(t, testPoolB, moveMoved); n != moved {
-				t.Fatalf("moved counter %v after a reservation on the source card, want %v", n, moved)
+				return fmt.Sprintf("moved counter %v after a reservation on the source card, want %v", n, moved)
 			}
-		}
+			return ""
+		})
 		if g, err := getAssignment(testCtx(t), a); err != nil || movingCondition(g).Reason != v1alpha1.ReasonMoveFailed {
 			t.Errorf("later: %v %s, want MoveFailed kept", err, describe(g))
 		}
@@ -710,27 +723,35 @@ func TestReservationMoveHoldBound(t *testing.T) {
 	}
 	started := movingSince(g)
 	bound := testReconciler.moveDecisionCap() + testReconciler.queues.timeout()
-	inFlight := func() bool {
-		q := testReconciler.queues.pool(testPoolB)
-		q.mu.Lock()
-		defer q.mu.Unlock()
-		v, err := testReconciler.readQueue(c, &v1alpha1.GPUAssignment{}, testPoolB, q, testReconciler.queueLimit(time.Now()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return slices.Contains(names(v.InFlight), a.Name)
+	inFlight := func(ctx context.Context) (bool, error) {
+		v, err := queueSnapshot(ctx, testPoolB)
+		return slices.Contains(names(v.InFlight), a.Name), err
 	}
 	// Past the serialize timeout, within the bound: held.
-	time.Sleep(time.Until(started.Add(testReconciler.queues.timeout() + 500*time.Millisecond)))
-	if time.Since(started) < bound-500*time.Millisecond && !inFlight() {
-		t.Fatalf("%s after the start (bound %s): A does not hold the pool", time.Since(started), bound)
+	// The window runs until half a second before the bound; the pool must
+	// be held at every poll from half a second after the serialize timeout.
+	heldFrom := testReconciler.queues.timeout() + 500*time.Millisecond
+	checked := 0
+	consistentlyEvery(t, time.Until(started.Add(bound-500*time.Millisecond)), 500*time.Millisecond, "A holds the pool", func(ctx context.Context) string {
+		since := time.Since(started)
+		if since < heldFrom || since >= bound-500*time.Millisecond {
+			return ""
+		}
+		checked++
+		if held, err := inFlight(ctx); err != nil || !held {
+			return fmt.Sprintf("%s after the start (bound %s): A does not hold the pool (err %v)", since, bound, err)
+		}
+		return ""
+	})
+	if checked == 0 {
+		t.Fatalf("no poll fell inside the held window [%s, %s) after the start: the test reached it too late to check anything", heldFrom, bound-500*time.Millisecond)
 	}
 	// Past the bound (one second for the second resolution of the start):
 	// released, although Moving is still true.
-	time.Sleep(time.Until(started.Add(bound + time.Second)))
-	if inFlight() {
-		t.Fatalf("%s after the start (bound %s): A still holds the pool", time.Since(started), bound)
-	}
+	eventually(t, max(time.Until(started.Add(bound+time.Second)), time.Millisecond), "A released from the pool", func(ctx context.Context) (bool, string) {
+		held, err := inFlight(ctx)
+		return err == nil && !held, fmt.Sprintf("%s after the start (bound %s): A still holds the pool (err %v)", time.Since(started), bound, err)
+	})
 	if g, err := getAssignment(c, a); err != nil || !isMoving(g) {
 		t.Fatalf("A while its reconcile fails: %v %s, want still moving", err, describe(g))
 	}
@@ -788,25 +809,23 @@ func TestReservationMoveStaleAllocationPod(t *testing.T) {
 		n, err := eventCount(ctx, a, corev1.EventTypeWarning, eventUnschedulable)
 		return err == nil && n > unschedulableBefore, fmt.Sprintf("%d events, err %v", n, err)
 	})
-	for range 2 {
+	// Held at every poll for two serialize timeouts (plus half a second
+	// each), the window of the former two-pass loop of sleeps.
+	consistentlyEvery(t, 2*(testReconciler.queues.timeout()+500*time.Millisecond), 500*time.Millisecond, "the old allocation pod present", func(ctx context.Context) string {
 		g, err := getAssignment(ctx, a)
 		if err != nil || !isMoving(g) || g.Status.Phase != v1alpha1.PhaseReserved || g.Status.ResourcePool != testSlicePool {
-			t.Fatalf("with the old allocation pod present: %v %s, want still moving and Reserved", err, describe(g))
+			return fmt.Sprintf("%v %s, want still moving and Reserved", err, describe(g))
 		}
 		if n := moveCount(t, testPoolB, moveFailed); n != failed {
-			t.Fatalf("failed counter %v, want %v: the old pod is not the new claim's", n, failed)
+			return fmt.Sprintf("failed counter %v, want %v: the old pod is not the new claim's", n, failed)
 		}
-		q := testReconciler.queues.pool(testPoolB)
-		q.mu.Lock()
-		v, err := testReconciler.readQueue(ctx, &v1alpha1.GPUAssignment{}, testPoolB, q, testReconciler.queueLimit(time.Now()))
-		q.mu.Unlock()
+		v, err := queueSnapshot(ctx, testPoolB)
 		if err != nil || !slices.Contains(names(v.InFlight), a.Name) {
-			t.Fatalf("the pool's gate: %v, in flight %v (stuck %v, timed out %v, waiting %v), want %s holding the pool",
+			return fmt.Sprintf("the pool's gate: %v, in flight %v (stuck %v, timed out %v, waiting %v), want %s holding the pool",
 				err, names(v.InFlight), names(v.Stuck), names(v.TimedOut), names(v.Waiting), a.Name)
 		}
-		// Again past the serialize timeout.
-		time.Sleep(testReconciler.queues.timeout() + 500*time.Millisecond)
-	}
+		return ""
+	})
 
 	releasePod(t, held)
 	var pod corev1.Pod

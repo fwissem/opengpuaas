@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -307,5 +308,23 @@ func TestSharedCheckSurvivesCancelledCaller(t *testing.T) {
 	case <-g.calls:
 		t.Fatal("review sent for a cancelled context")
 	default:
+	}
+}
+
+// A caller that missed the cache while another review was finishing must not
+// review again once that review has stored its answer.
+func TestLateCheckDoesNotReviewAgain(t *testing.T) {
+	f := &fakeSAR{answer: func(authorizationv1.SubjectAccessReviewSpec) (bool, error) { return false, nil }}
+	c := NewChecker(f, time.Minute, time.Second, newFakeClock().Now)
+	var once sync.Once
+	c.beforeFlight = func() {
+		once.Do(func() {
+			key := alice.Key() + "\x00" + strings.Join([]string{"get", "", "pods", "", "ns", ""}, "\x00")
+			c.cache.Set(key, true)
+		})
+	}
+	allowed, err := c.Can(context.Background(), alice, "get", "", "pods", "ns", "")
+	if err != nil || !allowed || f.count() != 0 {
+		t.Fatalf("allowed %v, err %v, reviews %d; want the cached true and no review", allowed, err, f.count())
 	}
 }

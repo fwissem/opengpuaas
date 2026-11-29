@@ -40,6 +40,11 @@ const (
 	// sizesResync republishes now and then, which repairs a key edited by
 	// hand without a slice changing.
 	sizesResync = 10 * time.Minute
+	// sizesStartupGrace is how long after the first publication a
+	// configured pool never seen with sizes keeps its published key: a
+	// pool whose slices vanished while the controller was down still loses
+	// it, without waiting for the resync.
+	sizesStartupGrace = 2 * time.Minute
 	// sizesRetryMax bounds the delay between retries after a failure.
 	sizesRetryMax = time.Minute
 	// sizesTimeout bounds one publication.
@@ -148,6 +153,21 @@ type SizesPublisher struct {
 	// paramsMissing is set while the ConfigMap is not found, so that its
 	// absence is logged at error level once, not on every retry.
 	paramsMissing bool
+	// seen holds the configured pools of which this process has computed an
+	// inventory with at least one size. Until a pool is seen, and for
+	// startupGrace after the first publication, its sizes key is not
+	// removed and its metrics are left alone: the driver may republish its
+	// slices after the controller starts, and an empty inventory then does
+	// not mean the pool is gone (see protected in publish). now is the clock of the grace.
+	seen         map[string]bool
+	started      time.Time
+	startupGrace time.Duration
+	now          func() time.Time
+	// armGrace arms the one-shot refresh at the end of the grace and
+	// returns its stop function: without it a stale key would wait for the
+	// next unrelated event or the resync. A seam for tests.
+	armGrace  func(d time.Duration, f func()) (stop func())
+	stopGrace func()
 	// unknownLogged is, by pool, the reserved card identities matching no
 	// card that were last logged, so the same list is not logged on every
 	// refresh.
@@ -183,6 +203,13 @@ func NewSizesPublisher(c cache.Cache, apiReader client.Reader, writer client.Cli
 		trigger:   make(chan struct{}, 1),
 
 		unknownLogged: map[string]string{},
+		seen:          map[string]bool{},
+		startupGrace:  sizesStartupGrace,
+		now:           time.Now,
+		armGrace: func(d time.Duration, f func()) func() {
+			t := time.AfterFunc(d, f)
+			return func() { t.Stop() }
+		},
 	}
 }
 
@@ -291,6 +318,11 @@ func (p *SizesPublisher) Start(ctx context.Context) error {
 	}
 	resync := time.NewTicker(p.resync)
 	defer resync.Stop()
+	defer func() {
+		if p.stopGrace != nil {
+			p.stopGrace()
+		}
+	}()
 	runDebounced(ctx, p.trigger, resync.C, p.debounce, p.retryMax, p.publish)
 	return nil
 }
@@ -383,7 +415,25 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if p.started.IsZero() {
+		p.started = p.now()
+		p.stopGrace = p.armGrace(p.startupGrace, p.Notify)
+	}
+	inGrace := p.now().Sub(p.started) < p.startupGrace
+	// protected are the pools whose DeviceClass exists but which have shown
+	// no size yet, inside the grace: an empty inventory is no evidence there.
+	// A missing DeviceClass is evidence, and a pool outside the
+	// configuration is not in pools at all.
+	protected := map[string]bool{}
 	for name, pool := range pools {
+		if pool != nil && len(pool.Sizes) > 0 {
+			p.seen[name] = true
+		}
+		if pool != nil && !p.seen[name] && inGrace {
+			protected[name] = true
+			// Keep its series.
+			continue
+		}
 		if pool == nil {
 			forgetPool(name)
 		} else {
@@ -417,6 +467,12 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 		return cmErr
 	}
 	changes := diffSizes(cm.Data, desiredSizes(pools))
+	// A pool that was never seen with sizes, within the grace, is not
+	// taken for gone: its key stays. Keys of pools that left the
+	// configuration are removed at once.
+	changes = slices.DeleteFunc(changes, func(c sizesChange) bool {
+		return c.Removed && protected[strings.TrimPrefix(c.Key, SizesKeyPrefix)]
+	})
 	if len(changes) == 0 {
 		return nil
 	}

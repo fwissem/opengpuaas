@@ -3,37 +3,18 @@ package controller
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"time"
 
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/fwissem/dra-gpu-portal/internal/pools"
 )
 
-// driverSelector matches `device.driver == "<x>"` or `device.driver == '<x>'`
-// inside a CEL expression. The regexp is never modified after compilation.
-var driverSelector = regexp.MustCompile(`(?:^|[^\w.])device\.driver\s*==\s*(?:"([^"\\]+)"|'([^'\\]+)')`)
-
-// DriverName returns the DRA driver a DeviceClass selects. It is read from the
-// first CEL selector that compares device.driver with a string literal; when
-// there is none, the class name is used (the simulated and the NVIDIA drivers
-// use the same string for both).
-func DriverName(class *resourcev1.DeviceClass) string {
-	for _, sel := range class.Spec.Selectors {
-		if sel.CEL == nil {
-			continue
-		}
-		if m := driverSelector.FindStringSubmatch(sel.CEL.Expression); m != nil {
-			if m[1] != "" {
-				return m[1]
-			}
-			return m[2]
-		}
-	}
-	return class.Name
-}
+// DriverName returns the DRA driver a DeviceClass selects (pools.DriverName).
+func DriverName(class *resourcev1.DeviceClass) string { return pools.DriverName(class) }
 
 // CELSelector returns the CEL expression that selects a device of the given
 // driver with exactly the given memory capacity.

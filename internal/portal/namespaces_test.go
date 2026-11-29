@@ -218,3 +218,19 @@ func TestFindStopsWhenContextEnds(t *testing.T) {
 		t.Fatalf("reviews sent after the context ended: %d", sar.count())
 	}
 }
+
+// A caller that missed the cache while another listing was finishing must
+// not list again once that listing has stored its answer.
+func TestLateNamespacesWaiterDoesNotListAgain(t *testing.T) {
+	reader, sar := fixture()
+	clk := newFakeClock()
+	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), DefaultOptInLabel, 2, time.Minute, time.Second, clk.Now)
+	var once sync.Once
+	n.beforeFlight = func() {
+		once.Do(func() { n.cache.Set(alice.Key(), []Namespace{{Name: "team-z"}}) })
+	}
+	got, err := n.UserNamespaces(context.Background(), alice)
+	if err != nil || len(got) != 1 || got[0].Name != "team-z" || reader.lists != 0 {
+		t.Fatalf("got %+v, err %v, lists %d; want the cached answer and no list", got, err, reader.lists)
+	}
+}

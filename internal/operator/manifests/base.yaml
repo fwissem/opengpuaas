@@ -931,6 +931,7 @@ spec:
         - --move-unused-reservations=false
         - --move-interval=5m
         - --metrics-cert-dir=/etc/metrics/tls
+        - --allocation-pod-tolerations=
         image: example.invalid/dra-gpu-portal:latest
         imagePullPolicy: IfNotPresent
         livenessProbe:
@@ -1756,12 +1757,16 @@ spec:
   - expression: |-
       !variables.checkCreate || !has(object.spec.tolerations) || object.spec.tolerations.all(t,
 
-        has(t.key) && t.key.startsWith("node.kubernetes.io/") &&
-        has(t.operator) && t.operator == "Exists" &&
+        has(t.key) && has(t.operator) && t.operator == "Exists" &&
         (!has(t.value) || t.value == "") &&
-        has(t.effect) && t.effect in ["NoExecute", "NoSchedule"])
+        ((t.key.startsWith("node.kubernetes.io/") &&
+          has(t.effect) && t.effect in ["NoExecute", "NoSchedule"]) ||
+         (t.key in variables.allocationPodTolerationKeys &&
+          (!has(t.effect) || t.effect == ""))))
     message: a pod created by the GPU portal controller must not set tolerations (only
-      the platform's node.kubernetes.io/ Exists tolerations are accepted)
+      the platform's node.kubernetes.io/ Exists tolerations, and Exists tolerations
+      without value or effect of the taint keys in allocationPodTolerationKeys, are
+      accepted)
     reason: Forbidden
   - expression: '!variables.checkDelete || variables.isAllocationPod || variables.usesProjectClaim'
     message: the GPU portal controller may delete only allocation pods (label gaas.dra-gpu-portal.io/role=allocation
@@ -1788,6 +1793,8 @@ spec:
     name: optInLabel
   - expression: '"registry.access.redhat.com/ubi9/ubi-micro@sha256:dbd325b96bcd432dd42816d31412bdf1dc0fb973b79ed310344bc23c76c068db"'
     name: allocationPodImage
+  - expression: '[]'
+    name: allocationPodTolerationKeys
   - expression: request.userInfo.username == variables.controllerServiceAccount
     name: isController
   - expression: variables.isController && request.operation == "CREATE"
