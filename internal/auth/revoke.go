@@ -124,7 +124,9 @@ func (s *revokedSet) len() int {
 	return s.order.Len()
 }
 
-func tokenKey(token string) string {
+// TokenKey is the key of a token in the identity cache and the revocation
+// set: the full SHA-256 of the token, in hex. The token itself is never kept.
+func TokenKey(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
 }
@@ -139,7 +141,7 @@ func (a *Authenticator) Revoke(r *http.Request, id Identity) error {
 	if err != nil {
 		return err
 	}
-	key := tokenKey(token)
+	key := TokenKey(token)
 	now := a.now()
 	until := now.Add(RevokedUnknownExpiry)
 	if exp, ok := a.expiry.Get(key); ok && exp.After(now) {
