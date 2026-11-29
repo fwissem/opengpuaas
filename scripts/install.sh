@@ -19,10 +19,13 @@
 # administrator (the install creates cluster-scoped objects).
 #
 # Steps:
-#   1. in two passes. Pass 1: the overlay's CustomResourceDefinition (wait
-#      until Established), then shadow copies of its ValidatingAdmissionPolicies
-#      (<name>-typecheck, bound by nothing) and a wait of up to 60 s for the
-#      API server's type check of each; the shadows are deleted again, and
+#   1. in two passes, after checking that oc reads as many policies and
+#      bindings in the overlay as this script does. Pass 1: the overlay's
+#      CustomResourceDefinition (wait until Established), then shadow copies
+#      of its ValidatingAdmissionPolicies (<name>-typecheck, labelled
+#      gaas.dra-gpu-portal.io/typecheck-shadow=true, bound by nothing) and a
+#      wait of up to 60 s for the API server's type check of each; the
+#      shadows are deleted again (also when the run is interrupted), and
 #      the script stops, with no real policy touched, when an expression does
 #      not compile (a bound policy that fails closed would deny every pod or
 #      namespace write it matches, cluster-wide) or the result does not
@@ -110,8 +113,20 @@ session_secret_name=dra-gpu-portal-portal-session
 client_secret_name=dra-gpu-portal-portal-oauth-client
 config_name=dra-gpu-portal-portal-config
 patchfile=""
-cleanup() { [ -n "$patchfile" ] && rm -f "$patchfile"; }
+# shadows_applied is set once pass 1 of step 1 starts applying the shadow
+# policies, until they are deleted again: an interrupted run deletes them
+# here, best effort (a leftover one is harmless and the next run deletes it).
+shadows_applied=0
+cleanup() {
+  [ -n "$patchfile" ] && rm -f "$patchfile"
+  if [ "$shadows_applied" -eq 1 ]; then
+    remove_shadows
+  fi
+  return 0
+}
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # ---------------------------------------------------------------- step 1
 step "1. Apply the overlay (namespace, CRD, RBAC, policies, controller, portal)"
@@ -126,90 +141,165 @@ step "1. Apply the overlay (namespace, CRD, RBAC, policies, controller, portal)"
 # would put it in force at once.
 #
 # Pass 1 therefore type-checks SHADOW copies: each ValidatingAdmissionPolicy
-# of the rendered overlay with its name changed to <name>-typecheck and
-# nothing else changed. No binding names a shadow, so a shadow denies
-# nothing, and the real policies are not touched. The CRD comes first: the
-# type checker silently skips a matched kind whose schema it cannot resolve,
-# so without the GPUAssignment schema the policies that match GPUAssignments
-# would type-check vacuously. The OpenAPI aggregation may still lag a few
-# seconds behind Established; the post-install e2e test
-# TestPoliciesTypeChecked, which reads the real policies, is the backstop.
-# Pass 2, only when every shadow type-checked without a warning: the real
-# policies and their bindings, then the whole rendered overlay.
+# of the rendered overlay with its name changed to <name>-typecheck and the
+# label gaas.dra-gpu-portal.io/typecheck-shadow=true added, nothing else
+# changed. No binding names a shadow, so a shadow denies nothing, and the
+# real policies are not touched. The CRD comes first: the type checker
+# silently skips a matched kind whose schema it cannot resolve, so without
+# the GPUAssignment schema the policies that match GPUAssignments would
+# type-check vacuously. The OpenAPI aggregation may still lag a few seconds
+# behind Established; the post-install e2e test TestPoliciesTypeChecked,
+# which reads the real policies, is the backstop. On an upgrade the new CRD
+# is therefore live before the new policies, for up to two minutes (the two
+# waits below). Pass 2, only when every shadow type-checked without a
+# warning: the real policies and their bindings, then the whole rendered
+# overlay.
 #
 # docs_of MODE KIND...: the documents of the rendered overlay of these
-# kinds. MODE docs prints them, shadow prints them with metadata.name
-# renamed to <name>-typecheck, names prints their metadata.name and refs
-# their spec.policyName. Every pass reads the overlay rendered once above
-# ($rendered), never the overlay again.
+# kinds. MODE docs prints them, shadow prints them renamed and labelled as
+# above, names prints their metadata.name and refs their spec.policyName.
+# A document it cannot read (no "  name:" line under a block metadata, no
+# "  policyName:" line under spec, flow-style labels) makes it print a line
+# "DOCS_OF_ERROR <why>" and exit 1: collect stops the install then. Every
+# pass reads the overlay rendered once above ($rendered), never the overlay
+# again.
+shadow_label=gaas.dra-gpu-portal.io/typecheck-shadow
 docs_of() {
   docs_mode="$1"
   shift
-  printf '%s\n' "$rendered" | tr -d '\r' | awk -v mode="$docs_mode" -v kinds=" $* " '
+  printf '%s\n' "$rendered" | tr -d '\r' | awk -v mode="$docs_mode" -v kinds=" $* " -v label="$shadow_label" '
+    function fail(why) { print "DOCS_OF_ERROR " why; bad = 1 }
     function flush(   i) {
       if (n > 0 && index(kinds, " " kind " ") > 0) {
-        if (mode == "names") print name
+        if (mode != "docs" && name == "") fail(kind " document without a recognised \"  name:\" line under metadata")
+        else if (mode == "refs" && ref == "") fail(kind " " name " without a recognised \"  policyName:\" line under spec")
+        else if (mode == "shadow" && badlabels) fail(kind " " name ": metadata.labels is not a block mapping")
+        else if (mode == "names") print name
         else if (mode == "refs") print ref
         else {
           print "---"
           for (i = 1; i <= n; i++) {
             if (mode == "shadow" && i == nameline) print "  name: " name "-typecheck"
             else print line[i]
+            if (mode == "shadow" && i == labelsline) print "    " label ": \"true\""
+            if (mode == "shadow" && i == metaline && labelsline == 0) { print "  labels:"; print "    " label ": \"true\"" }
           }
         }
       }
-      n = 0; kind = ""; name = ""; nameline = 0; ref = ""; top = ""
+      n = 0; kind = ""; name = ""; nameline = 0; ref = ""; top = ""; metaline = 0; labelsline = 0; badlabels = 0
     }
     /^---$/ { flush(); next }
     {
       line[++n] = $0
       if (/^[^ #]/) { top = $0; sub(/:.*/, "", top) }
       if (/^kind: /) kind = substr($0, 7)
+      else if ($0 == "metadata:") metaline = n
       else if (top == "metadata" && name == "" && /^  name: /) { name = substr($0, 9); nameline = n }
+      else if (top == "metadata" && $0 == "  labels:") labelsline = n
+      else if (top == "metadata" && /^  labels:/) badlabels = 1
       else if (top == "spec" && ref == "" && /^  policyName: /) ref = substr($0, 15)
     }
-    END { flush() }'
+    END { flush(); exit bad }'
 }
-policies="$(docs_of names ValidatingAdmissionPolicy)"
+# collect VAR MODE KIND...: docs_of MODE KIND... into VAR; an unreadable
+# document stops the install here, before anything changes.
+collect() {
+  collect_var="$1"
+  shift
+  if ! collect_out="$(docs_of "$@")"; then
+    printf '%s\n' "$collect_out" | sed -n 's/^DOCS_OF_ERROR /cannot read the rendered overlay: /p' >&2
+    echo "nothing was changed. Write the overlay's policies and bindings in block style, as in deploy/base." >&2
+    exit 1
+  fi
+  printf -v "$collect_var" '%s' "$collect_out"
+}
+collect policies names ValidatingAdmissionPolicy
 [ -n "$policies" ] || { echo "no ValidatingAdmissionPolicy in the rendered output" >&2; exit 1; }
-crds="$(docs_of names CustomResourceDefinition)"
+collect crds names CustomResourceDefinition
+collect refs refs ValidatingAdmissionPolicyBinding
+collect shadow_stream shadow ValidatingAdmissionPolicy
+collect crd_stream docs CustomResourceDefinition
+collect policy_stream docs ValidatingAdmissionPolicy ValidatingAdmissionPolicyBinding
 policy_list=" $(printf '%s ' $policies)"
 shadows=""
-for p in $policies; do shadows="$shadows $p-typecheck"; done
+for p in $policies; do
+  case "$p" in
+    *-typecheck) echo "the overlay has a ValidatingAdmissionPolicy named $p: the suffix -typecheck is reserved for the shadow copies this script creates and deletes; nothing was changed. Rename it." >&2; exit 1 ;;
+  esac
+  shadows="$shadows $p-typecheck"
+done
 # Every binding must name a policy that is type-checked here: a binding of a
 # policy this script did not recognise would bind it unchecked.
-for ref in $(docs_of refs ValidatingAdmissionPolicyBinding); do
+for ref in $refs; do
   case "$policy_list" in
     *" $ref "*) ;;
     *) echo "a ValidatingAdmissionPolicyBinding of the overlay binds $ref, which is not among the ValidatingAdmissionPolicies type-checked here; nothing was changed. Check the overlay." >&2; exit 1 ;;
   esac
 done
-# Delete the shadow copies (idempotent). $shadows is split into one
-# argument per name on purpose.
+# oc reads the streams too, so that no document the awk program missed (or
+# misread) slips through: oc must see as many policies and bindings in the
+# rendered overlay as the awk program found, and only <name>-typecheck
+# policies, as many, in the shadow stream.
+show "oc kustomize $overlay | oc apply --dry-run=client -o name -f -   (count the policies and bindings)"
+show "<the shadow stream> | oc apply --dry-run=client -o name -f -   (only <name>-typecheck policies, as many as the overlay's policies)"
+if [ "$print_only" -eq 0 ]; then
+  count() { printf '%s\n' "$1" | tr -d '\r' | grep -c -E "$2"; }
+  all_objs="$(printf '%s\n' "$rendered" | oc apply --dry-run=client -o name -f -)" ||
+    { echo "oc cannot read the rendered overlay (above); nothing was changed." >&2; exit 1; }
+  shadow_objs="$(printf '%s\n' "$shadow_stream" | oc apply --dry-run=client -o name -f -)" ||
+    { echo "oc cannot read the shadow copies (above); nothing was changed." >&2; exit 1; }
+  vap_re='^validatingadmissionpolicy\.admissionregistration\.k8s\.io/'
+  vapb_re='^validatingadmissionpolicybinding\.admissionregistration\.k8s\.io/'
+  n_policies="$(count "$policies" .)"
+  n_refs="$(count "$refs" .)"
+  n_vap="$(count "$all_objs" "$vap_re")"
+  n_vapb="$(count "$all_objs" "$vapb_re")"
+  n_shadow_lines="$(count "$shadow_objs" .)"
+  n_shadow="$(count "$shadow_objs" "$vap_re.*-typecheck\$")"
+  if [ "$n_vap" != "$n_policies" ] || [ "$n_vapb" != "$n_refs" ] || [ "$n_shadow" != "$n_policies" ] || [ "$n_shadow_lines" != "$n_shadow" ]; then
+    echo "the overlay was not read consistently: oc sees $n_vap policies and $n_vapb bindings, this script read $n_policies policies and $n_refs bindings, and the shadow stream holds $n_shadow_lines objects of which $n_shadow are <name>-typecheck policies. Nothing was changed. Write the overlay's policies and bindings in block style, as in deploy/base." >&2
+    exit 1
+  fi
+fi
+# The partial state an abort after the CRD apply leaves.
+after_crd="The CustomResourceDefinition was applied (on an upgrade its new version is live now); no policy or binding was touched."
+# Delete the shadow copies: those carrying the label, and by name those an
+# earlier version of this script left without it. $shadows is split into
+# one argument per name on purpose.
+delete_shadows() {
+  oc delete validatingadmissionpolicy -l "$shadow_label=true" --ignore-not-found >/dev/null &&
+    oc delete validatingadmissionpolicy $shadows --ignore-not-found >/dev/null
+}
 remove_shadows() {
-  oc delete validatingadmissionpolicy $shadows --ignore-not-found >/dev/null ||
+  shadows_applied=0
+  delete_shadows ||
     echo "warning: could not delete the shadow policies$shadows (bound by nothing, they deny nothing; the next run deletes them)" >&2
 }
 # 1a. The CRD, and wait until it is Established.
 if [ -n "$crds" ]; then
   show "oc kustomize $overlay | <only the CustomResourceDefinition documents> | oc apply -f -   (pass 1: the CRD first, so that the type check resolves its schema)"
   if [ "$print_only" -eq 0 ]; then
-    docs_of docs CustomResourceDefinition | oc apply -f - ||
-      { echo "could not apply the CustomResourceDefinition; no policy was touched. Fix it and run again." >&2; exit 1; }
+    printf '%s\n' "$crd_stream" | oc apply -f - ||
+      { echo "could not apply the CustomResourceDefinition; no policy or binding was touched. Fix it and run again." >&2; exit 1; }
   fi
   for c in $crds; do
     run oc wait --for=condition=Established --timeout=60s "customresourcedefinition/$c" ||
-      { echo "the CustomResourceDefinition $c is not Established after 60 s; no policy was touched. Run again." >&2; exit 1; }
+      { echo "the CustomResourceDefinition $c is not Established after 60 s. $after_crd Run again." >&2; exit 1; }
   done
 fi
 # 1b. The shadows, after deleting any left by an aborted earlier run.
-run oc delete validatingadmissionpolicy $shadows --ignore-not-found ||
-  { echo "could not delete leftover shadow policies; the real policies were not touched. Run again." >&2; exit 1; }
-show "oc kustomize $overlay | <only the ValidatingAdmissionPolicy documents, each renamed <name>-typecheck> | oc apply -f -   (pass 1: shadow copies, bound by nothing)"
+show "oc delete validatingadmissionpolicy -l $shadow_label=true --ignore-not-found; oc delete validatingadmissionpolicy$shadows --ignore-not-found   (leftovers, with the label or left without it by an earlier version of this script)"
 if [ "$print_only" -eq 0 ]; then
-  if ! docs_of shadow ValidatingAdmissionPolicy | oc apply -f -; then
+  delete_shadows || { echo "could not delete leftover shadow policies. $after_crd Run again." >&2; exit 1; }
+fi
+show "oc kustomize $overlay | <only the ValidatingAdmissionPolicy documents, each renamed <name>-typecheck and labelled $shadow_label=true> | oc apply -f -   (pass 1: shadow copies, bound by nothing)"
+if [ "$print_only" -eq 0 ]; then
+  # Set before the apply: a run interrupted during it deletes what it wrote.
+  shadows_applied=1
+  if ! printf '%s
+' "$shadow_stream" | oc apply -f -; then
     remove_shadows
-    echo "the API server refused a policy (above, under its <name>-typecheck shadow name: an expression that does not parse, or a literal of the wrong type). The real policies were NOT touched: nothing changed for an existing install, and nothing was bound. Fix the overlay and run again." >&2
+    echo "the API server refused a policy (above, under its <name>-typecheck shadow name: an expression that does not parse, or a literal of the wrong type). $after_crd Fix the overlay and run again." >&2
     exit 1
   fi
 fi
@@ -220,7 +310,7 @@ tc_query='{.metadata.generation}{"|"}{.status.observedGeneration}{"|"}{.status.t
 warn_query='{range .status.typeChecking.expressionWarnings[*]}{.fieldRef}{": "}{.warning}{"\n"}{end}'
 show "oc get validatingadmissionpolicy <name>-typecheck -o 'jsonpath=$tc_query'   (each shadow; wait up to 60 s for observedGeneration = generation and typeChecking present; stop at the first warning)"
 show "oc get validatingadmissionpolicy <name>-typecheck -o 'jsonpath=$warn_query'   (on a warning: print it and stop, touching no real policy)"
-show "oc delete validatingadmissionpolicy$shadows --ignore-not-found   (in every case, once the check is over)"
+show "oc delete validatingadmissionpolicy -l $shadow_label=true --ignore-not-found; oc delete validatingadmissionpolicy$shadows --ignore-not-found   (in every case once the check is over, and on exit if the run is interrupted)"
 if [ "$print_only" -eq 0 ]; then
   pending="$shadows"
   broken=""
@@ -260,14 +350,14 @@ if [ "$print_only" -eq 0 ]; then
       oc get validatingadmissionpolicy "$s" -o "jsonpath=$warn_query" 2>&1 | tr -d '\r' | sed 's/^/    /' >&2
     done
     remove_shadows
-    echo "Most likely a literal patched in the overlay has the wrong type for the field it is compared with (a list where a string is expected, or the reverse: pools and other lists are [\"a\", \"b\"], an identity, an image or a label key is \"...\"), or a patch replaced the wrong variable (they are addressed by index). The shadow copies were deleted and the real policies were NOT touched: nothing changed for an existing install, and nothing was bound. Fix the policy's variables in $overlay (docs/install.md, \"The private overlay\") and run again." >&2
+    echo "Most likely a literal patched in the overlay has the wrong type for the field it is compared with (a list where a string is expected, or the reverse: pools and other lists are [\"a\", \"b\"], an identity, an image or a label key is \"...\"), or a patch replaced the wrong variable (they are addressed by index). The shadow copies were deleted. $after_crd Fix the policy's variables in $overlay (docs/install.md, \"The private overlay\") and run again." >&2
     exit 1
   fi
   if [ -n "$pending" ]; then
     remove_shadows
     echo "the API server did not type-check these shadow policies within 60 s:$pending (oc get validatingadmissionpolicy <name> -o yaml shows status.observedGeneration and status.typeChecking)." >&2
     [ -z "$last_err" ] || echo "    last oc get error: $last_err" >&2
-    echo "The shadow copies were deleted and the real policies were NOT touched: nothing changed for an existing install, and nothing was bound. Run again." >&2
+    echo "The shadow copies were deleted. $after_crd Run again." >&2
     exit 1
   fi
   remove_shadows
@@ -281,7 +371,8 @@ fi
 # in uninstall.sh.
 show "oc kustomize $overlay | <only the ValidatingAdmissionPolicy and ValidatingAdmissionPolicyBinding documents> | oc apply -f -   (pass 2: the policies, then their bindings)"
 if [ "$print_only" -eq 0 ]; then
-  docs_of docs ValidatingAdmissionPolicy ValidatingAdmissionPolicyBinding | oc apply -f - ||
+  printf '%s
+' "$policy_stream" | oc apply -f - ||
     { echo "could not apply the policies and their bindings" >&2; exit 1; }
 fi
 show "oc kustomize $overlay | oc apply -f -   (pass 2: the whole overlay, rendered once above)"
