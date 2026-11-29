@@ -23,6 +23,7 @@ Milestone 2 (see [CHANGELOG.md](CHANGELOG.md)). It runs on OpenShift only. It is
 - the product-name and parent-card attributes, and that every device of a card carries the card attribute;
 - the driver's default DeviceClasses, which must be listed as pools or disabled (the preflight and the operator refuse to install while a class of a pool's driver is not a pool; check that their string match sees the real classes' selectors);
 - the GPU nodes' taints, whose keys `--allocation-pod-tolerations` must name or the allocation pod is never scheduled;
+- preflight checks 14 and 15 (a driver class that is not a pool; the pools and the allocation pod's toleration keys agree): confirm they pass on the real driver's classes and taints;
 - the real MIG shapes and counters, including whether a device lists each counter set once;
 - the position attribute, and whether the "leaves the most large shapes" rule holds on overlapping MIG placements, before `--position-preference` is turned on;
 - the selector forms with a real scheduler (presence guards, per-type exclusion lists, the three-alternative shape);
