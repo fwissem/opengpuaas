@@ -4,6 +4,8 @@ package e2e
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"testing"
@@ -151,8 +153,8 @@ func TestPoliciesTypeChecked(t *testing.T) {
 			if err := k8sClient.Get(ctx, client.ObjectKey{Name: name}, &p); err != nil {
 				return false, err.Error()
 			}
-			return p.Status.ObservedGeneration == p.Generation,
-				fmt.Sprintf("observedGeneration=%d generation=%d", p.Status.ObservedGeneration, p.Generation)
+			return p.Status.ObservedGeneration == p.Generation && p.Status.TypeChecking != nil,
+				fmt.Sprintf("observedGeneration=%d generation=%d typeChecking=%v", p.Status.ObservedGeneration, p.Generation, p.Status.TypeChecking != nil)
 		})
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		var p admissionregistrationv1.ValidatingAdmissionPolicy
@@ -173,6 +175,63 @@ func TestPoliciesTypeChecked(t *testing.T) {
 		if err != nil {
 			t.Errorf("binding %s: %v", name, err)
 		}
+	}
+}
+
+// TestTypeCheckDetectsSchemaErrors proves what scripts/install.sh and the
+// operator rely on before they bind the policies: the API server stores a
+// policy whose expression parses but names a field the matched kind does not
+// have, and reports it only afterwards in status.typeChecking. The policy is
+// never bound (and matches only ConfigMaps in namespaces carrying a label
+// nobody sets), so it denies nothing.
+func TestTypeCheckDetectsSchemaErrors(t *testing.T) {
+	suffix := make([]byte, 4)
+	if _, err := rand.Read(suffix); err != nil {
+		t.Fatalf("random suffix: %v", err)
+	}
+	name := "e2e-typecheck-" + hex.EncodeToString(suffix)
+	fail := admissionregistrationv1.Fail
+	p := &admissionregistrationv1.ValidatingAdmissionPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{"dra-gpu-portal/test": "true"}},
+		Spec: admissionregistrationv1.ValidatingAdmissionPolicySpec{
+			FailurePolicy: &fail,
+			MatchConstraints: &admissionregistrationv1.MatchResources{
+				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"dra-gpu-portal/" + name: "never"}},
+				ResourceRules: []admissionregistrationv1.NamedRuleWithOperations{{RuleWithOperations: admissionregistrationv1.RuleWithOperations{
+					Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
+					Rule:       admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"configmaps"}},
+				}}},
+			},
+			Validations: []admissionregistrationv1.Validation{{Expression: `object.metadata.nonexistentField == "x"`}},
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	err := k8sClient.Create(ctx, p)
+	cancel()
+	if err != nil {
+		t.Fatalf("the API server refused a policy that parses (it should store it and report the error in status.typeChecking): %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := k8sClient.Delete(ctx, p); err != nil && !apierrors.IsNotFound(err) {
+			t.Errorf("delete policy %s: %v", name, err)
+		}
+	})
+	var got admissionregistrationv1.ValidatingAdmissionPolicy
+	poll(t, 2*time.Minute, "policy "+name+" type-checked", func(ctx context.Context) (bool, string) {
+		if err := k8sClient.Get(ctx, client.ObjectKey{Name: name}, &got); err != nil {
+			return false, err.Error()
+		}
+		return got.Status.ObservedGeneration == got.Generation && got.Status.TypeChecking != nil,
+			fmt.Sprintf("observedGeneration=%d generation=%d typeChecking=%v", got.Status.ObservedGeneration, got.Generation, got.Status.TypeChecking != nil)
+	})
+	warnings := got.Status.TypeChecking.ExpressionWarnings
+	if len(warnings) == 0 {
+		t.Fatalf("policy %s: no expression warning for an undefined field: scripts/install.sh and the operator would bind a broken policy", name)
+	}
+	if warnings[0].FieldRef != "spec.validations[0].expression" || !strings.Contains(warnings[0].Warning, "nonexistentField") {
+		t.Errorf("policy %s: warnings %+v, want one at spec.validations[0].expression naming nonexistentField", name, warnings)
 	}
 }
 
