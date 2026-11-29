@@ -234,10 +234,10 @@ type DRAGPUPortalStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 	// Conditions report each part: WriteProtectionReady, SpecUntrusted,
-	// SpecValid, PermissionsReady, NamespaceReady, PoliciesReady, RBACReady,
-	// ConfigurationReady, NetworkReady, MonitoringReady, RouteReady,
-	// RouteAdmitted, OAuthClientReady, DeploymentsReady, PoolsAvailable,
-	// Ready, and Deleting during removal.
+	// SpecValid, PermissionsReady, NamespaceReady, PoliciesReady,
+	// PoliciesTypeChecked, RBACReady, ConfigurationReady, NetworkReady,
+	// MonitoringReady, RouteReady, RouteAdmitted, OAuthClientReady,
+	// DeploymentsReady, PoolsAvailable, Ready, and Deleting during removal.
 	// +optional
 	// +listType=map
 	// +listMapKey=type

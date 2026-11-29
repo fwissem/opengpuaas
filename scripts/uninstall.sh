@@ -25,7 +25,8 @@
 #   1. ValidatingAdmissionPolicyBinding, ClusterRoleBinding (those of the
 #      overlay and dra-gpu-portal-admins)
 #   2. Namespace (deletes every namespaced object, Deployments included)
-#   3. ValidatingAdmissionPolicy, OAuthClient, ClusterRole, CRD
+#   3. ValidatingAdmissionPolicy (and the <name>-typecheck shadow copies an
+#      interrupted install.sh may leave), OAuthClient, ClusterRole, CRD
 # Needs only oc, logged in as a cluster administrator.
 
 set -u
@@ -126,6 +127,20 @@ oc delete namespace "$ns" --ignore-not-found --wait=true --timeout=300s || rc=1
 
 echo; echo "== 3. Remaining cluster-scoped objects"
 del ValidatingAdmissionPolicy
+# The shadow copies install.sh type-checks (<name>-typecheck, labelled
+# gaas.dra-gpu-portal.io/typecheck-shadow=true, bound by nothing), in case an
+# interrupted install left one; by name too for those an earlier
+# install.sh left without the label.
+printf '+ oc delete validatingadmissionpolicy -l gaas.dra-gpu-portal.io/typecheck-shadow=true --ignore-not-found
+'
+oc delete validatingadmissionpolicy -l gaas.dra-gpu-portal.io/typecheck-shadow=true --ignore-not-found || rc=1
+shadows="$(names_of ValidatingAdmissionPolicy | sed 's/$/-typecheck/' | tr '
+' ' ')"
+if [ -n "$shadows" ]; then
+  printf '+ oc delete validatingadmissionpolicy %s--ignore-not-found
+' "$shadows"
+  oc delete validatingadmissionpolicy $shadows --ignore-not-found || rc=1
+fi
 del OAuthClient
 del ClusterRole
 for n in $(names_of CustomResourceDefinition); do
