@@ -2,6 +2,9 @@ package portal
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -226,5 +229,78 @@ func TestEveryWriteRouteIsWrapped(t *testing.T) {
 	s.srv.writes["POST /api/v1/bad"] = http.NotFoundHandler()
 	if _, ok := s.srv.writes["POST /api/v1/bad"].(*mutatingHandler); ok {
 		t.Fatal("an unwrapped handler passed the check")
+	}
+}
+
+// TestRefusedWriteLogsIdentity checks that a cross-origin or unauthenticated
+// write is logged with who it claims to be: the authenticated user on an
+// admin route, the claimed (never trusted) user and a token hash prefix on a
+// user route, and never the token itself.
+func TestRefusedWriteLogsIdentity(t *testing.T) {
+	const secret = tokenAlice
+	sum := sha256.Sum256([]byte(secret))
+	wantHash := hex.EncodeToString(sum[:])[:8]
+
+	for _, tt := range []struct {
+		name    string
+		admin   bool
+		token   string
+		claimed string
+		origin  string
+		want    map[string]string // attribute -> value; "" means absent
+	}{
+		{"user route, cross-origin", false, secret, "alice", "https://evil.example",
+			map[string]string{"claimedUser": "alice", "tokenHash": wantHash, "user": ""}},
+		{"user route, no token", false, "", "mallory", testPublicURL,
+			map[string]string{"claimedUser": "mallory", "tokenHash": ""}},
+		{"user route, hostile value", false, secret, "a\nb\x1b[31m" + strings.Repeat("x", 100), "https://evil.example",
+			map[string]string{"claimedUser": "a?b?[31m" + strings.Repeat("x", 64-8), "tokenHash": wantHash}},
+		{"admin route, cross-origin", true, tokenRoot, "root", "https://evil.example",
+			map[string]string{"user": "root", "claimedUser": "", "tokenHash": ""}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newTestServer(t)
+			h := func(w http.ResponseWriter, _ *http.Request, _ auth.Identity, _ FreshChecker) {
+				w.WriteHeader(http.StatusNoContent)
+			}
+			if tt.admin {
+				s.srv.writes["POST "+testWritePath] = s.srv.mutatingAdmin(h)
+			} else {
+				s.srv.writes["POST "+testWritePath] = s.srv.mutating(h)
+			}
+			r := httptest.NewRequest("POST", testWritePath, strings.NewReader(""))
+			r.Header.Set("Origin", tt.origin)
+			r.Header.Set(auth.DefaultUserHeader, tt.claimed)
+			if tt.token != "" {
+				r.Header.Set(auth.DefaultTokenHeader, tt.token)
+			}
+			r.AddCookie(&http.Cookie{Name: "_oauth2_proxy", Value: "cookie-secret"})
+			s.handler.ServeHTTP(httptest.NewRecorder(), r)
+
+			out := s.logs.String()
+			for _, banned := range []string{tt.token, "cookie-secret"} {
+				if banned != "" && strings.Contains(out, banned) {
+					t.Fatalf("log carries %q: %s", banned, out)
+				}
+			}
+			var rec map[string]any
+			for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+				var m map[string]any
+				if json.Unmarshal([]byte(line), &m) == nil && m["path"] == testWritePath && m["msg"] != "request" {
+					rec = m
+				}
+			}
+			if rec == nil {
+				t.Fatalf("no refusal logged: %s", out)
+			}
+			for attr, want := range tt.want {
+				got, present := rec[attr].(string)
+				if want == "" && present {
+					t.Errorf("%s = %q, want absent", attr, got)
+				} else if want != "" && got != want {
+					t.Errorf("%s = %q, want %q", attr, got, want)
+				}
+			}
+		})
 	}
 }

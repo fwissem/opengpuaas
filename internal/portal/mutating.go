@@ -2,6 +2,8 @@ package portal
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -104,7 +106,7 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	authenticate := func() (auth.Identity, bool) {
 		id, err := s.authn.AuthenticateFresh(r)
 		if err != nil {
-			s.log.Info("authentication refused", "path", r.URL.Path, "reason", err.Error())
+			s.log.Info("authentication refused", append([]any{"path", r.URL.Path, "reason", err.Error()}, s.claimedAttrs(r)...)...)
 			s.refuseAuth(w, r, err)
 			return auth.Identity{}, false
 		}
@@ -128,8 +130,15 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !fromPublicOrigin(r, s.publicOrigin) {
-		s.log.Info("cross-origin write refused", "path", r.URL.Path,
-			"origin", len(r.Header.Values("Origin")) > 0, "referer", len(r.Header.Values("Referer")) > 0)
+		attrs := []any{"path", r.URL.Path,
+			"origin", len(r.Header.Values("Origin")) > 0, "referer", len(r.Header.Values("Referer")) > 0}
+		if m.admin {
+			// The administrator was authenticated before the origin check.
+			attrs = append(attrs, "user", id.User)
+		} else {
+			attrs = append(attrs, s.claimedAttrs(r)...)
+		}
+		s.log.Info("cross-origin write refused", attrs...)
 		s.refuseStale(w, r.WithContext(auth.WithIdentity(r.Context(), id)))
 		return
 	}
@@ -145,6 +154,48 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m.h(w, r.WithContext(auth.WithIdentity(r.Context(), id)), id, freshView{checker: s.checker, namespaces: s.namespaces})
+}
+
+// maxClaimedUserLog bounds the claimed user name written to a log line.
+const maxClaimedUserLog = 64
+
+// claimedAttrs returns the log attributes that say who a request claims to
+// be, for a refusal that happens before the identity is authenticated:
+// claimedUser is the proxy's user header, never trusted and only logged
+// (truncated, control characters replaced), and tokenHash is the first 8 hex
+// characters of the SHA-256 of the token header, never the token. An absent
+// header adds no attribute.
+func (s *Server) claimedAttrs(r *http.Request) []any {
+	var attrs []any
+	if s.cfg.UserHeader != "" {
+		if u := r.Header.Get(s.cfg.UserHeader); u != "" {
+			attrs = append(attrs, "claimedUser", sanitizeForLog(u, maxClaimedUserLog))
+		}
+	}
+	name := s.cfg.TokenHeader
+	if name == "" {
+		name = auth.DefaultTokenHeader
+	}
+	if t := r.Header.Get(name); t != "" {
+		sum := sha256.Sum256([]byte(t))
+		attrs = append(attrs, "tokenHash", hex.EncodeToString(sum[:])[:8])
+	}
+	return attrs
+}
+
+// sanitizeForLog cuts an attacker-controlled value to at most max bytes (on a
+// character boundary) and replaces control characters and invalid UTF-8 by
+// "?".
+func sanitizeForLog(v string, max int) string {
+	if len(v) > max {
+		v = v[:max]
+	}
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == 0xfffd || r == 0x2028 || r == 0x2029 {
+			return '?'
+		}
+		return r
+	}, v)
 }
 
 // writesDisabledText is what a write answers, and what every page shows,
