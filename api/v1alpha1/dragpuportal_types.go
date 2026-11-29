@@ -46,9 +46,12 @@ type DRAGPUPortalSpec struct {
 	// AcknowledgedDeviceClasses are DeviceClasses outside the pools that
 	// the operator does not count as bypassing them: classes an
 	// administrator knows cannot select a pool driver's devices although
-	// no selector pins them to another driver (another vendor's class, for
+	// no selector pins them to a driver (another vendor's class, for
 	// instance). Without them, such a class stops the install
-	// (PoolsAvailable, reason UnprotectedDeviceClasses).
+	// (PoolsAvailable, reason UnprotectedDeviceClasses). A class whose
+	// selector pins it to a pool driver cannot be acknowledged: it is
+	// still refused, and the condition names it. The acknowledged classes
+	// in force are named in the condition too.
 	// +optional
 	// +kubebuilder:validation:MaxItems=32
 	// +kubebuilder:validation:items:MaxLength=253

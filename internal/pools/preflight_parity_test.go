@@ -2,6 +2,7 @@ package pools
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -66,9 +67,9 @@ func goPreflight(f fixture) []string {
 			out = append(out, "@@missing "+p)
 		}
 	}
-	out = append(out, "@@drivers "+strings.Join(drivers, ","))
-	for _, b := range Bypassing(f.classes, f.pools) {
-		if slices.Contains(f.acknowledged, b.Class) {
+	out = append(out, "@@drivers "+strings.Join(drivers, ","), fmt.Sprintf("@@outside %d", len(Outside(f.classes, f.pools, f.acknowledged))))
+	for _, b := range Bypassing(f.classes, f.pools, drivers) {
+		if b.Driver == "" && slices.Contains(f.acknowledged, b.Class) {
 			out = append(out, "@@acknowledged "+b.Class)
 			continue
 		}

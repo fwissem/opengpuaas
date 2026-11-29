@@ -268,7 +268,9 @@ func TestBypassing(t *testing.T) {
 			{"several-bypass", "gpu-a.example.com"},
 			{"nil-only", ""},
 		},
+		// raw-a is pinned to a pool driver: its acknowledgement is ignored.
 		"mixed acknowledged": {
+			{"raw-a", "gpu-a.example.com"},
 			{"reversed-b", "drv-b.example.com"},
 			{"everything", ""},
 			{"not-equal", ""},
@@ -322,7 +324,8 @@ func TestBypassing(t *testing.T) {
 			if !ok {
 				t.Fatalf("no expected result for fixture %q", f.name)
 			}
-			if got := Unacknowledged(Bypassing(f.classes, f.pools), f.acknowledged); !slices.Equal(got, w) {
+			drivers, _ := PoolDrivers(f.classes, f.pools)
+			if got := Unacknowledged(Bypassing(f.classes, f.pools, drivers), f.acknowledged); !slices.Equal(got, w) {
 				t.Errorf("Bypassing = %v,\nwant %v", got, w)
 			}
 		})
@@ -368,18 +371,32 @@ func TestPoolDriversFromTables(t *testing.T) {
 
 func TestAcknowledged(t *testing.T) {
 	bs := []Bypass{{"c", ""}, {"a", "d"}, {"b", ""}}
-	if got := Acknowledged(bs, []string{"b", "a", "absent"}); !slices.Equal(got, []string{"a", "b"}) {
+	// a is pinned to a pool driver: its acknowledgement is ignored.
+	if got := Acknowledged(bs, []string{"b", "a", "absent"}); !slices.Equal(got, []string{"b"}) {
 		t.Errorf("Acknowledged = %q", got)
+	}
+	if got := AcknowledgementIgnored(bs, []string{"b", "a", "absent"}); !slices.Equal(got, []string{"a"}) {
+		t.Errorf("AcknowledgementIgnored = %q", got)
 	}
 	if got := Acknowledged(bs, nil); got != nil {
 		t.Errorf("nothing acknowledged: %q", got)
 	}
 }
 
+func TestOutside(t *testing.T) {
+	classes := []resourcev1.DeviceClass{class("p"), class("x", `device.driver == "x"`), class("y"), class("z")}
+	if got := Outside(classes, []string{"p"}, []string{"y"}); !slices.Equal(got, []string{"x", "z"}) {
+		t.Errorf("Outside = %q", got)
+	}
+	if got := Outside(classes, []string{"p", "x", "y", "z"}, nil); got != nil {
+		t.Errorf("all pools: %q", got)
+	}
+}
+
 func TestUnacknowledged(t *testing.T) {
 	bs := []Bypass{{"a", ""}, {"b", "d"}, {"c", ""}}
-	if got := Unacknowledged(bs, []string{"b", "z"}); !slices.Equal(got, []Bypass{{"a", ""}, {"c", ""}}) {
-		t.Errorf("Unacknowledged = %v", got)
+	if got := Unacknowledged(bs, []string{"a", "b", "z"}); !slices.Equal(got, []Bypass{{"b", "d"}, {"c", ""}}) {
+		t.Errorf("Unacknowledged = %v, want b kept (pinned to a pool driver)", got)
 	}
 	if !slices.Equal(bs, []Bypass{{"a", ""}, {"b", "d"}, {"c", ""}}) {
 		t.Errorf("Unacknowledged changed its argument: %v", bs)

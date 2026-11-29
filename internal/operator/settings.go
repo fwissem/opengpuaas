@@ -34,6 +34,7 @@ const (
 	DefaultOAuthClientSecret  = "dra-gpu-portal-portal-oauth-client"
 	maxExpiryGrace            = 720 * time.Hour
 	maxPools                  = 32
+	maxAcknowledgedClasses    = 32 // the CRD's MaxItems
 	defaultSerializePerPool   = true
 	defaultPositionPreference = false
 )
@@ -240,8 +241,8 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	if err := pools.ValidateTolerationKeys(s.AllocationPodTolerationKeys); err != nil {
 		add("allocationPod.tolerationKeys: %v", err)
 	}
-	if len(s.AcknowledgedDeviceClasses) > maxPools {
-		add("acknowledgedDeviceClasses: at most %d classes", maxPools)
+	if len(s.AcknowledgedDeviceClasses) > maxAcknowledgedClasses {
+		add("acknowledgedDeviceClasses: at most %d classes", maxAcknowledgedClasses)
 	}
 	seen = map[string]bool{}
 	for _, c := range s.AcknowledgedDeviceClasses {

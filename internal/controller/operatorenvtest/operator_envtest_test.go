@@ -261,6 +261,18 @@ func (f failingKube) Apply(ctx context.Context, u *unstructured.Unstructured) er
 	return f.Kube.Apply(ctx, u)
 }
 
+// failingListKube fails the list of DeviceClasses.
+type failingListKube struct {
+	operator.Kube
+}
+
+func (f failingListKube) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*resourcev1.DeviceClassList); ok {
+		return apierrors.NewServiceUnavailable("injected failure")
+	}
+	return f.Kube.List(ctx, list, opts...)
+}
+
 // eventually retries fn until it returns nil or ten seconds have passed,
 // for admission policies, which the API server loads a moment after they
 // are written.
@@ -1381,6 +1393,27 @@ func testPreflight(t *testing.T) {
 // class without a driver pin stops it too. A class pinned to another
 // driver does not.
 func testUnprotectedDeviceClasses(t *testing.T) {
+	binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: "controller-restrictions-pods"}}
+	// The DeviceClasses cannot be listed: the error is returned, Ready is
+	// kept, and the fences are still repaired.
+	if err := admin.Delete(ctx, binding); err != nil {
+		t.Fatal(err)
+	}
+	listFailing := *rec
+	listFailing.Kube = failingListKube{Kube: rec.Kube}
+	if _, err := listFailing.Reconcile(ctx, ctrl.Request{NamespacedName: crKey}); err == nil || !strings.Contains(err.Error(), "list DeviceClasses") {
+		t.Fatalf("reconcile with the DeviceClass list failing: %v", err)
+	}
+	if c := condition(t, operator.ConditionPoolsAvailable); c == nil || c.Reason != operator.ReasonListFailed {
+		t.Fatalf("PoolsAvailable %+v", c)
+	}
+	if c := condition(t, operator.ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
+		t.Fatalf("Ready %+v changed by a list failure on an installed system", c)
+	}
+	if !exists(t, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, client.ObjectKey{Name: binding.Name}) {
+		t.Fatal("the deleted policy binding was not repaired while the DeviceClasses could not be listed")
+	}
+
 	broad := &resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: "every-device.example.com"}}
 	other := &resourcev1.DeviceClass{
 		ObjectMeta: metav1.ObjectMeta{Name: "nic.example.com"},
@@ -1398,10 +1431,13 @@ func testUnprotectedDeviceClasses(t *testing.T) {
 			_ = admin.Delete(ctx, dc)
 		}
 	})
-	// Drift: a fence binding the operator repairs while the gate holds,
-	// and a Deployment it must not touch until then.
-	binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: "controller-restrictions-pods"}}
+	// Drift: a fence binding and the parameter ConfigMap the operator
+	// repairs while the gate holds, and a Deployment it must not touch
+	// until then.
 	if err := admin.Delete(ctx, binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: operator.PolicyParamsConfigMap}}); err != nil {
 		t.Fatal(err)
 	}
 	proxy := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: operator.ProxyDeployment}}
@@ -1423,6 +1459,9 @@ func testUnprotectedDeviceClasses(t *testing.T) {
 		}
 		if !exists(t, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, client.ObjectKey{Name: binding.Name}) {
 			t.Fatal("the deleted policy binding was not repaired while the gate holds on an installed system")
+		}
+		if !exists(t, &corev1.ConfigMap{}, client.ObjectKey{Namespace: appNS, Name: operator.PolicyParamsConfigMap}) {
+			t.Fatal("the deleted parameter ConfigMap was not repaired while the gate holds on an installed system")
 		}
 		if exists(t, &appsv1.Deployment{}, client.ObjectKey{Namespace: appNS, Name: operator.ProxyDeployment}) {
 			t.Fatal("the operator applied a Deployment while an unprotected DeviceClass exists")

@@ -444,8 +444,11 @@ fi
 # since the drivers it reaches cannot be told. A class outside the pools is
 # safe only when it is pinned to a driver that is not a pool driver. Every
 # other class FAILs (no selector, true, !=, startsWith, attributes only),
-# unless it is listed in PREFLIGHT_ACKNOWLEDGED_CLASSES; the PASS line names
-# the acknowledged classes that would otherwise fail.
+# unless it is pinned to no driver and listed in
+# PREFLIGHT_ACKNOWLEDGED_CLASSES; the PASS line names the acknowledged
+# classes that would otherwise fail. While a pool has no DeviceClass its
+# drivers are unknown: the check FAILs if any class outside the pools is
+# not acknowledged, and only WARNs when there is none.
 IFS= read -r -d '' pc_awk <<'AWK' || true
 function trim(s) { sub(/^[ \t\r\n]+/, "", s); sub(/[ \t\r\n]+$/, "", s); return s }
 # poolpins(c): adds the drivers pool class c is pinned to (anchored, over
@@ -510,6 +513,11 @@ END {
   out = ""
   for (i = 1; i <= ndrv; i++) out = out (i > 1 ? "," : "") dl[i]
   print "@@drivers " out
+  # The classes neither pools nor acknowledged: none is proved safe while
+  # a pool has no DeviceClass, since its drivers are unknown.
+  no = 0
+  for (c = 1; c <= nc; c++) if (!(name[c] in ispool) && !(name[c] in isack)) no++
+  print "@@outside " no
   for (c = 1; c <= nc; c++) {
     if (name[c] in ispool) continue
     safe = 0; first = ""
@@ -518,7 +526,8 @@ END {
       anchored(expr[c, j])
       for (k = 1; k <= napin; k++) { if (first == "") first = apin[k]; if (!(apin[k] in drv)) safe = 1 }
     }
-    if (!safe) print ((name[c] in isack) ? "@@acknowledged " name[c] : "@@bypass " name[c] " " (first == "" ? "-" : first))
+    # An acknowledgement covers only a class pinned to no driver.
+    if (!safe) print ((name[c] in isack) && first == "" ? "@@acknowledged " name[c] : "@@bypass " name[c] " " (first == "" ? "-" : first))
   }
 }
 AWK
@@ -546,14 +555,25 @@ else
     pc_unknown="$(printf '%s\n' "$pc_out" | sed -n 's/^@@unknown //p' | tr '\n' ' ' | sed 's/ $//; s/ /, /g')"
     pc_drivers="$(printf '%s\n' "$pc_out" | sed -n 's/^@@drivers //p')"
     pc_acked="$(printf '%s\n' "$pc_out" | sed -n 's/^@@acknowledged //p' | tr '\n' ' ' | sed 's/ $//; s/ /, /g')"
-    pc_bad="$(printf '%s\n' "$pc_out" | sed -n 's/^@@bypass //p' | awk 'NF == 2 {print $1 " (" ($2 == "-" ? "pinned to no driver" : "pool driver " $2) ")"}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
-    [ -n "$pc_missing" ] && warn "pools without a DeviceClass ($pc_missing): the classes of their drivers cannot be checked until the driver creates them; run preflight again then"
+    pc_outside="$(printf '%s\n' "$pc_out" | sed -n 's/^@@outside //p')"
+    pc_bad="$(printf '%s\n' "$pc_out" | sed -n 's/^@@bypass //p' | awk -v ack=",$pc_ack," 'NF == 2 {
+      n = $1 " (" ($2 == "-" ? "pinned to no driver" : "pool driver " $2)
+      if ($2 != "-" && index(ack, "," $1 ",")) n = n ", acknowledgement ignored"
+      print n ")"}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+    pc_ok=1
+    if [ -n "$pc_missing" ] && [ "${pc_outside:-0}" -gt 0 ]; then
+      fail "pools without a DeviceClass ($pc_missing): their drivers are unknown, so the check of the other $pc_outside DeviceClasses (not acknowledged) is incomplete; create the pools' DeviceClasses (install the driver's classes) before installing"
+      pc_ok=0
+    elif [ -n "$pc_missing" ]; then
+      warn "pools without a DeviceClass ($pc_missing): no other DeviceClass that is not acknowledged exists; run preflight again once the driver creates them"
+    fi
     if [ -n "$pc_unknown" ]; then
       fail "pool DeviceClasses without a driver pin ($pc_unknown): the driver of their devices cannot be determined, so the classes that bypass them cannot be found; give each a selector device.driver == \"<driver>\""
+      pc_ok=0
     fi
     if [ -n "$pc_bad" ]; then
-      fail "DeviceClasses outside the pools not pinned to another driver: $pc_bad. Claims through them may bypass the GPU portal's write protection, quotas and expiry: list them as pools (--pools of the controller and the portal, the policies' pools literals and the parameter ConfigMap), disable them in the driver's installation, pin them with a selector device.driver == \"<driver>\" to a driver that is not a pool driver, or, if they are harmless, acknowledge them in PREFLIGHT_ACKNOWLEDGED_CLASSES (the operator: spec.acknowledgedDeviceClasses)"
-    elif [ -z "$pc_unknown" ]; then
+      fail "DeviceClasses outside the pools not pinned to another driver: $pc_bad. Claims through them may bypass the GPU portal's write protection, quotas and expiry: list them as pools (--pools of the controller and the portal, the policies' pools literals and the parameter ConfigMap), disable them in the driver's installation, pin them with a selector device.driver == \"<driver>\" to a driver that is not a pool driver, or, if they are pinned to no driver and harmless, acknowledge them in PREFLIGHT_ACKNOWLEDGED_CLASSES (the operator: spec.acknowledgedDeviceClasses; a class pinned to a pool driver cannot be acknowledged)"
+    elif [ "$pc_ok" -eq 1 ]; then
       pass "every DeviceClass outside the pools is pinned to a driver that is not a pool driver (pools: $pc_pools; pool drivers: ${pc_drivers:-none}; acknowledged: ${pc_acked:-none})"
     fi
   fi

@@ -58,7 +58,9 @@ func TestCheckPools(t *testing.T) {
 	run := func(t *testing.T, kube *classKube, s Settings, status v1alpha1.DRAGPUPortalStatus) (*v1alpha1.DRAGPUPortal, bool, error) {
 		t.Helper()
 		cr := &v1alpha1.DRAGPUPortal{Status: status}
-		ok, err := (&Reconciler{Kube: kube}).checkPools(context.Background(), cr, s)
+		// The carried pools are those of the live policies; here the
+		// status stands for them.
+		ok, err := (&Reconciler{Kube: kube}).checkPools(context.Background(), cr, s, status.PolicySettings)
 		return cr, ok, err
 	}
 	reason := func(cr *v1alpha1.DRAGPUPortal, typ string) *metav1.Condition {
@@ -123,6 +125,36 @@ func TestCheckPools(t *testing.T) {
 		c := reason(cr, ConditionPoolsAvailable)
 		if c == nil || c.Reason != ReasonPoolDriverUnknown || !strings.Contains(c.Message, "l40") || !strings.Contains(c.Message, `device.driver == "<driver>"`) {
 			t.Errorf("PoolsAvailable %+v", c)
+		}
+	})
+	t.Run("an acknowledged class pinned to a pool driver", func(t *testing.T) {
+		raw := deviceClass("raw-gpu", `device.driver == "gpu.example.com"`)
+		cr, ok, err := run(t, &classKube{classes: []resourcev1.DeviceClass{a100, raw, broad}}, Settings{Pools: []string{"a100"}, AcknowledgedDeviceClasses: []string{raw.Name, broad.Name}}, v1alpha1.DRAGPUPortalStatus{})
+		if ok || err != nil {
+			t.Fatalf("checkPools = %v, %v, want the class refused", ok, err)
+		}
+		c := reason(cr, ConditionPoolsAvailable)
+		if c == nil || c.Reason != ReasonUnprotectedDeviceClasses || !strings.Contains(c.Message, "the DeviceClasses raw-gpu are not pools") ||
+			!strings.Contains(c.Message, "; acknowledged: "+broad.Name) || !strings.Contains(c.Message, "acknowledgement ignored, pinned to a pool driver: raw-gpu") {
+			t.Errorf("PoolsAvailable %+v", c)
+		}
+	})
+	t.Run("a missing pool class with other classes holds the install", func(t *testing.T) {
+		cr, ok, err := run(t, &classKube{classes: []resourcev1.DeviceClass{a100, nic}}, Settings{Pools: []string{"a100", "h100"}}, v1alpha1.DRAGPUPortalStatus{})
+		if ok || err != nil {
+			t.Fatalf("checkPools = %v, %v, want the install held", ok, err)
+		}
+		c := reason(cr, ConditionPoolsAvailable)
+		if c == nil || c.Reason != ReasonDeviceClassMissing || !strings.Contains(c.Message, "incomplete") || !strings.Contains(c.Message, nic.Name) {
+			t.Errorf("PoolsAvailable %+v", c)
+		}
+		if c := reason(cr, ConditionReady); c == nil || c.Reason != ReasonDeviceClassMissing {
+			t.Errorf("Ready %+v", c)
+		}
+		// Acknowledged, the other class no longer holds it.
+		_, ok, _ = run(t, &classKube{classes: []resourcev1.DeviceClass{a100, nic}}, Settings{Pools: []string{"a100", "h100"}, AcknowledgedDeviceClasses: []string{nic.Name}}, v1alpha1.DRAGPUPortalStatus{})
+		if !ok {
+			t.Error("an acknowledged class held the install while a pool class is missing")
 		}
 	})
 	t.Run("a pool without a class", func(t *testing.T) {

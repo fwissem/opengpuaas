@@ -180,15 +180,14 @@ func (b Bypass) Message() string {
 }
 
 // Bypassing returns the classes, in the order of classes, that are not
-// pools and that no CEL selector proves to be outside the pools' drivers
-// (PoolDrivers). The only proof is a selector pinned (AnchoredPins) to a
+// pools and that no CEL selector proves to be outside the pool drivers
+// (drivers, from PoolDrivers). The only proof is a selector pinned (AnchoredPins) to a
 // driver that is not a pool driver; every other class bypasses, among them
 // a class without selectors, a selector of true, device.driver != "x",
 // startsWith or matches, and selectors on attributes only. A pool class
 // that pins no driver adds no driver: callers refuse it first.
 // scripts/preflight.sh ports the same rule to awk; keep them equal.
-func Bypassing(classes []resourcev1.DeviceClass, pools []string) []Bypass {
-	drivers, _ := PoolDrivers(classes, pools)
+func Bypassing(classes []resourcev1.DeviceClass, pools, drivers []string) []Bypass {
 	var found []Bypass
 	for i := range classes {
 		c := &classes[i]
@@ -210,15 +209,37 @@ func Bypassing(classes []resourcev1.DeviceClass, pools []string) []Bypass {
 
 // Unacknowledged returns bs without the classes an administrator listed as
 // harmless (spec.acknowledgedDeviceClasses of the operator,
-// PREFLIGHT_ACKNOWLEDGED_CLASSES of the preflight).
+// PREFLIGHT_ACKNOWLEDGED_CLASSES of the preflight). An acknowledgement
+// covers only a class the rule cannot prove either way (Driver empty): a
+// class pinned to a pool driver selects pool devices and stays.
 func Unacknowledged(bs []Bypass, acknowledged []string) []Bypass {
-	return slices.DeleteFunc(slices.Clone(bs), func(b Bypass) bool { return slices.Contains(acknowledged, b.Class) })
+	return slices.DeleteFunc(slices.Clone(bs), func(b Bypass) bool { return b.Driver == "" && slices.Contains(acknowledged, b.Class) })
 }
 
-// Acknowledged returns the classes of bs an administrator listed as
-// harmless, sorted, each once: the exemptions in force, to be reported.
+// Acknowledged returns the classes of bs whose acknowledgement is in
+// force, sorted, each once: the exemptions, to be reported.
 func Acknowledged(bs []Bypass, acknowledged []string) []string {
-	return Classes(slices.DeleteFunc(slices.Clone(bs), func(b Bypass) bool { return !slices.Contains(acknowledged, b.Class) }))
+	return Classes(slices.DeleteFunc(slices.Clone(bs), func(b Bypass) bool { return b.Driver != "" || !slices.Contains(acknowledged, b.Class) }))
+}
+
+// AcknowledgementIgnored returns the acknowledged classes of bs that are
+// pinned to a pool driver, sorted, each once: their acknowledgement is
+// ignored.
+func AcknowledgementIgnored(bs []Bypass, acknowledged []string) []string {
+	return Classes(slices.DeleteFunc(slices.Clone(bs), func(b Bypass) bool { return b.Driver == "" || !slices.Contains(acknowledged, b.Class) }))
+}
+
+// Outside returns the classes, in the order of classes, that are neither
+// pools nor acknowledged. While a pool has no DeviceClass its drivers are
+// unknown, so none of them can be proved safe.
+func Outside(classes []resourcev1.DeviceClass, pools, acknowledged []string) []string {
+	var names []string
+	for _, c := range classes {
+		if !slices.Contains(pools, c.Name) && !slices.Contains(acknowledged, c.Name) {
+			names = append(names, c.Name)
+		}
+	}
+	return names
 }
 
 // Classes returns the names of the classes of bs, sorted, each once.
