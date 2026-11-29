@@ -206,6 +206,20 @@ func (i *Inventory) View(ctx context.Context, refresh bool) (*InventoryView, err
 	i.mu.Unlock()
 
 	ch := i.group.DoChan("build", func() (any, error) {
+		// Look again: see Authenticator.authenticate in internal/auth/identity.go.
+		i.mu.Lock()
+		if i.view != nil {
+			limit := InventoryCacheTTL
+			if refresh {
+				limit = inventoryMinRefresh
+			}
+			if age := i.now().Sub(i.built); age >= 0 && age < limit {
+				v := i.view
+				i.mu.Unlock()
+				return v, nil
+			}
+		}
+		i.mu.Unlock()
 		bctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), i.timeout)
 		defer cancel()
 		v, err := i.build(bctx)

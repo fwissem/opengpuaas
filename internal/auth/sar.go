@@ -141,6 +141,12 @@ func (c *Checker) check(ctx context.Context, id Identity, verb, group, resource,
 		return allowed, nil
 	}
 	ch := c.flight.DoChan(flightKey, func() (any, error) {
+		// Look again: see Authenticator.authenticate in identity.go.
+		if !fresh {
+			if allowed, ok := c.cache.Get(key); ok {
+				return allowed, nil
+			}
+		}
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.timeout)
 		defer cancel()
 		review, err := c.client.Create(rctx, &authorizationv1.SubjectAccessReview{

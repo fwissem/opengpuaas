@@ -92,6 +92,12 @@ func (n *Namespaces) get(ctx context.Context, id auth.Identity, fresh bool) ([]N
 	// The shared listing runs detached from the first caller's
 	// cancellation, under its own timeout; each caller waits on its own ctx.
 	ch := n.flight.DoChan(flightKey, func() (any, error) {
+		// Look again: see Authenticator.authenticate in internal/auth/identity.go.
+		if !fresh {
+			if list, ok := n.cache.Get(key); ok {
+				return list, nil
+			}
+		}
 		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), n.timeout)
 		defer cancel()
 		return n.find(fctx, id, key, fresh)
