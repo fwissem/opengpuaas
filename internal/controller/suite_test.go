@@ -51,6 +51,10 @@ const (
 	testOptInLabel  = "gaas/enabled"
 	testMaxDuration = 168 * time.Hour
 	testImage       = "registry.example.com/ubi-micro:test"
+	// testTaintKey is the taint key the suite's controller-restrictions-pods
+	// lets allocation pods tolerate, as an overlay sets it for tainted GPU
+	// nodes (--allocation-pod-tolerations); the suite's controller sets none.
+	testTaintKey = "nvidia.com/gpu"
 	// The device attributes of the suite's ResourceSlices, named as the
 	// simulated driver names them.
 	testProductAttribute = "model"
@@ -542,6 +546,9 @@ func installPolicies() error {
 				// As an overlay does: the test image in place of the real one.
 				if o.Name == "controller-restrictions-pods" {
 					if err := setVariable(o, "allocationPodImage", strconv.Quote(testImage)); err != nil {
+						return err
+					}
+					if err := setVariable(o, "allocationPodTolerationKeys", "["+strconv.Quote(testTaintKey)+"]"); err != nil {
 						return err
 					}
 				}

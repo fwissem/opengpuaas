@@ -19,6 +19,7 @@ Source: the independent release audit of 29 Nov 2026 (Medium and Low findings) a
 
 ## Low
 
+- **The controller warns about acknowledged DeviceClasses at start.** It has no flag for `spec.acknowledgedDeviceClasses`, so a class the operator and the preflight accept as acknowledged still logs a bypass warning at every controller start.
 - **`oc get gpua` prints `<invalid>` in the EXPIRES column for every live assignment.** The printer column for `.status.expiresAt` has `type: date`, which kubectl renders as an age and shows `<invalid>` for a future time. Fix: `type=string` on the marker in `api/v1alpha1/gpuassignment_types.go`, then `make manifests`.
 - **The documentation set is smaller than first planned.** No `concepts.md`, no generated `GPUAssignment` field reference checked by `make verify`, no `reference/configuration.md`, `troubleshooting.md` or `development.md`; the field reference is a hand-written table in [user-guide.md](user-guide.md) and can drift, and the example manifests in the guides are not applied by a test. The architecture's documentation section (section 7) lists the smaller set; by the project's rule the architecture is the source of truth, so that set is the one 0.1.0 ships with.
 - **`TestUserCannotTouchAllocationPod` is a permanently skipped end-to-end function** (`test/e2e/policies_test.go`): the allocation pod lives only seconds, and the envtest suite covers the case. Delete it rather than keep a skipped scenario.

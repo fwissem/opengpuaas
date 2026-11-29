@@ -206,8 +206,12 @@ func setup(cfg *rest.Config) error {
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: operator.OperatorClusterRoleName},
 			Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: operatorUser}},
 		},
-		&resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: poolA}},
-		&resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: poolB}},
+		// Each pool class selects its own driver, as the simulated driver's
+		// do: a class without a selector selects every device, and the
+		// operator refuses one that is not a pool (testPoolChange drops
+		// poolB from the pools).
+		poolClass(poolA),
+		poolClass(poolB),
 		// What OLM generates for an owned CRD and aggregates into the
 		// cluster's admin role, bound cluster-wide.
 		&rbacv1.ClusterRole{
@@ -299,6 +303,16 @@ func setup(cfg *rest.Config) error {
 	return nil
 }
 
+// poolClass is the DeviceClass of a pool whose driver has the pool's name.
+func poolClass(name string) *resourcev1.DeviceClass {
+	return &resourcev1.DeviceClass{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: resourcev1.DeviceClassSpec{Selectors: []resourcev1.DeviceSelector{{
+			CEL: &resourcev1.CELDeviceSelector{Expression: fmt.Sprintf("device.driver == %q", name)},
+		}}},
+	}
+}
+
 // failingKube fails the apply of every application policy, as a
 // forbidden field or an unreachable webhook would.
 type failingKube struct {
@@ -310,6 +324,18 @@ func (f failingKube) Apply(ctx context.Context, u *unstructured.Unstructured) er
 		return apierrors.NewForbidden(schema.GroupResource{Group: "admissionregistration.k8s.io", Resource: "validatingadmissionpolicies"}, u.GetName(), errors.New("injected failure"))
 	}
 	return f.Kube.Apply(ctx, u)
+}
+
+// failingListKube fails the list of DeviceClasses.
+type failingListKube struct {
+	operator.Kube
+}
+
+func (f failingListKube) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*resourcev1.DeviceClassList); ok {
+		return apierrors.NewServiceUnavailable("injected failure")
+	}
+	return f.Kube.List(ctx, list, opts...)
 }
 
 // typeErrorKube applies the policy gpu-extended-resource-protection with an
@@ -544,6 +570,8 @@ func TestOperatorLifecycle(t *testing.T) {
 		{"a spec written while the write protection was missing is not trusted", testUntrustedSpec},
 		{"an invalid spec keeps the last valid one in force", testInvalidSpecRepairs},
 		{"preflight reports rights the operator lacks", testPreflight},
+		{"a DeviceClass of a pool driver outside the pools stops the apply", testUnprotectedDeviceClasses},
+		{"toleration keys reach the controller and the policy together", testTolerationKeysChange},
 		{"pool change applies arguments, ConfigMap and policies together", testPoolChange},
 		{"deletion refused while a GPUAssignment exists", testDeleteRefused},
 		{"deletion in order", testDeleteInOrder},
@@ -1076,6 +1104,26 @@ func testPoolChange(t *testing.T) {
 	if err := admin.Update(ctx, cr); err != nil {
 		t.Fatal(err)
 	}
+	// Held before anything is loosened: the removed pool's DeviceClass is
+	// now outside the pools, and the new pool has no DeviceClass, so its
+	// driver, and whether the old class reaches it, is unknown.
+	if res := reconcile(t); res.RequeueAfter == 0 {
+		t.Fatal("no requeue while the removal is held")
+	}
+	if c := condition(t, operator.ConditionPoolsAvailable); c == nil || c.Reason != operator.ReasonDeviceClassMissingUnprotected ||
+		!strings.Contains(c.Message, "delete or disable the DeviceClass "+poolB+" first (or list it as a pool)") {
+		t.Fatalf("PoolsAvailable %+v", c)
+	}
+	if got := policyLiteral(t, "gpu-claim-write-protection", "pools"); got != celList(poolA, poolB) {
+		t.Fatalf("while the removal is held gpu-claim-write-protection pools = %s, want the old pools", got)
+	}
+	if got := deploymentArgs(t, operator.ControllerDeployment)["--pools"]; got != poolA+","+poolB {
+		t.Fatalf("while the removal is held controller --pools=%s", got)
+	}
+	// As the message asks: the removed pool's DeviceClass is deleted.
+	if err := admin.Delete(ctx, &resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: poolB}}); err != nil {
+		t.Fatal(err)
+	}
 	if res := reconcile(t); res.RequeueAfter == 0 {
 		t.Fatal("did not wait for the rollout")
 	}
@@ -1511,5 +1559,217 @@ func testPreflight(t *testing.T) {
 	reconcile(t)
 	if c := condition(t, operator.ConditionPermissions); c == nil || c.Status != metav1.ConditionTrue {
 		t.Fatalf("PermissionsReady %+v", c)
+	}
+}
+
+// testUnprotectedDeviceClasses: a DeviceClass that is not a pool and that
+// no selector pins to another driver (here one without a selector, which
+// selects every device) stops the install on every reconcile: an installed
+// system keeps its policies and roles repaired, but its Deployments are
+// not touched. The install resumes once the class is acknowledged; a pool
+// class without a driver pin stops it too. A class pinned to another
+// driver does not.
+func testUnprotectedDeviceClasses(t *testing.T) {
+	binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: "controller-restrictions-pods"}}
+	// The DeviceClasses cannot be listed: the error is returned, Ready is
+	// kept, and the fences are still repaired.
+	if err := admin.Delete(ctx, binding); err != nil {
+		t.Fatal(err)
+	}
+	listFailing := *rec
+	listFailing.Kube = failingListKube{Kube: rec.Kube}
+	if _, err := listFailing.Reconcile(ctx, ctrl.Request{NamespacedName: crKey}); err == nil || !strings.Contains(err.Error(), "list DeviceClasses") {
+		t.Fatalf("reconcile with the DeviceClass list failing: %v", err)
+	}
+	if c := condition(t, operator.ConditionPoolsAvailable); c == nil || c.Reason != operator.ReasonListFailed {
+		t.Fatalf("PoolsAvailable %+v", c)
+	}
+	if c := condition(t, operator.ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
+		t.Fatalf("Ready %+v changed by a list failure on an installed system", c)
+	}
+	if !exists(t, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, client.ObjectKey{Name: binding.Name}) {
+		t.Fatal("the deleted policy binding was not repaired while the DeviceClasses could not be listed")
+	}
+
+	broad := &resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: "every-device.example.com"}}
+	other := &resourcev1.DeviceClass{
+		ObjectMeta: metav1.ObjectMeta{Name: "nic.example.com"},
+		Spec: resourcev1.DeviceClassSpec{Selectors: []resourcev1.DeviceSelector{{
+			CEL: &resourcev1.CELDeviceSelector{Expression: `device.driver == "nic.example.com"`},
+		}}},
+	}
+	for _, dc := range []*resourcev1.DeviceClass{broad, other} {
+		if err := admin.Create(ctx, dc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, dc := range []*resourcev1.DeviceClass{broad, other} {
+			_ = admin.Delete(ctx, dc)
+		}
+	})
+	// Drift: a fence binding and the parameter ConfigMap the operator
+	// repairs while the gate holds, and a Deployment it must not touch
+	// until then.
+	if err := admin.Delete(ctx, binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: operator.PolicyParamsConfigMap}}); err != nil {
+		t.Fatal(err)
+	}
+	proxy := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: operator.ProxyDeployment}}
+	if err := admin.Delete(ctx, proxy); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if res := reconcile(t); res.RequeueAfter == 0 {
+			t.Fatal("no requeue while an unprotected DeviceClass exists")
+		}
+		st := getCR(t).Status
+		c := meta.FindStatusCondition(st.Conditions, operator.ConditionPoolsAvailable)
+		if c == nil || c.Status != metav1.ConditionFalse || c.Reason != operator.ReasonUnprotectedDeviceClasses ||
+			!strings.Contains(c.Message, broad.Name) || strings.Contains(c.Message, other.Name) || !strings.Contains(c.Message, "spec.acknowledgedDeviceClasses") {
+			t.Fatalf("PoolsAvailable %+v", c)
+		}
+		if c := meta.FindStatusCondition(st.Conditions, operator.ConditionReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != operator.ReasonUnprotectedDeviceClasses {
+			t.Fatalf("Ready %+v", c)
+		}
+		if !exists(t, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, client.ObjectKey{Name: binding.Name}) {
+			t.Fatal("the deleted policy binding was not repaired while the gate holds on an installed system")
+		}
+		if !exists(t, &corev1.ConfigMap{}, client.ObjectKey{Namespace: appNS, Name: operator.PolicyParamsConfigMap}) {
+			t.Fatal("the deleted parameter ConfigMap was not repaired while the gate holds on an installed system")
+		}
+		if exists(t, &appsv1.Deployment{}, client.ObjectKey{Namespace: appNS, Name: operator.ProxyDeployment}) {
+			t.Fatal("the operator applied a Deployment while an unprotected DeviceClass exists")
+		}
+	}
+
+	// A pool class without a driver pin: its driver cannot be told.
+	var pool resourcev1.DeviceClass
+	if err := admin.Get(ctx, client.ObjectKey{Name: poolB}, &pool); err != nil {
+		t.Fatal(err)
+	}
+	pinned := pool.Spec.Selectors
+	restorePool := func() error {
+		var dc resourcev1.DeviceClass
+		if err := admin.Get(ctx, client.ObjectKey{Name: poolB}, &dc); err != nil {
+			return err
+		}
+		dc.Spec.Selectors = pinned
+		return admin.Update(ctx, &dc)
+	}
+	pool.Spec.Selectors = []resourcev1.DeviceSelector{{CEL: &resourcev1.CELDeviceSelector{Expression: `device.attributes["gpu-b.example.com"].model == "B"`}}}
+	if err := admin.Update(ctx, &pool); err != nil {
+		t.Fatal(err)
+	}
+	// A failure below must not leave the next steps an unpinned pool.
+	t.Cleanup(func() {
+		if err := restorePool(); err != nil {
+			t.Errorf("restore the selectors of %s: %v", poolB, err)
+		}
+	})
+	reconcile(t)
+	if c := condition(t, operator.ConditionPoolsAvailable); c == nil || c.Reason != operator.ReasonPoolDriverUnknown || !strings.Contains(c.Message, poolB) {
+		t.Fatalf("PoolsAvailable %+v with a pool class without a driver pin", c)
+	}
+	if err := restorePool(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Acknowledged, the class no longer stops the install.
+	setAcknowledged := func(names []string) error {
+		cr := getCR(t)
+		cr.Spec.AcknowledgedDeviceClasses = names
+		return admin.Update(ctx, cr)
+	}
+	if err := setAcknowledged([]string{broad.Name}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := setAcknowledged(nil); err != nil {
+			t.Errorf("clear spec.acknowledgedDeviceClasses: %v", err)
+		}
+	})
+	reconcile(t)
+	if !exists(t, &appsv1.Deployment{}, client.ObjectKey{Namespace: appNS, Name: operator.ProxyDeployment}) {
+		t.Fatal("the proxy Deployment was not repaired once the class was acknowledged")
+	}
+	if c := condition(t, operator.ConditionPoolsAvailable); c == nil || c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "acknowledged: "+broad.Name) {
+		t.Errorf("PoolsAvailable %+v with the class acknowledged and a class of another driver left", c)
+	}
+	markRolledOut(t)
+	reconcile(t)
+	if c := condition(t, operator.ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("Ready %+v", c)
+	}
+	if err := admin.Delete(ctx, broad); err != nil {
+		t.Fatal(err)
+	}
+	if err := setAcknowledged(nil); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(t)
+	if c := condition(t, operator.ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("Ready %+v once the class is gone", c)
+	}
+}
+
+// testTolerationKeysChange: spec.allocationPod.tolerationKeys reaches the
+// controller's argument and the policy literal; during the rollout the
+// policy admits the old and the new keys together, and only the new ones
+// once the Deployments run.
+func testTolerationKeysChange(t *testing.T) {
+	const literal, arg = "allocationPodTolerationKeys", "--allocation-pod-tolerations"
+	set := func(keys ...string) {
+		t.Helper()
+		cr := getCR(t)
+		cr.Spec.AllocationPod.TolerationKeys = keys
+		if err := admin.Update(ctx, cr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set("nvidia.com/gpu")
+	reconcile(t)
+	markRolledOut(t)
+	reconcile(t)
+	if got := deploymentArgs(t, operator.ControllerDeployment)[arg]; got != "nvidia.com/gpu" {
+		t.Fatalf("controller %s=%q", arg, got)
+	}
+	if got := policyLiteral(t, "controller-restrictions-pods", literal); got != celList("nvidia.com/gpu") {
+		t.Fatalf("%s = %s", literal, got)
+	}
+
+	set("example.com/dedicated")
+	if res := reconcile(t); res.RequeueAfter == 0 {
+		t.Fatal("did not wait for the rollout")
+	}
+	if got := deploymentArgs(t, operator.ControllerDeployment)[arg]; got != "example.com/dedicated" {
+		t.Errorf("during the rollout controller %s=%q, want the new key", arg, got)
+	}
+	if got := policyLiteral(t, "controller-restrictions-pods", literal); got != celList("example.com/dedicated", "nvidia.com/gpu") {
+		t.Errorf("during the rollout %s = %s, want the new and the old key", literal, got)
+	}
+	if c := condition(t, operator.ConditionFor(operator.PartPolicies)); c == nil || c.Reason != "Transitional" || !strings.Contains(c.Message, "toleration keys example.com/dedicated,nvidia.com/gpu") {
+		t.Errorf("Policies condition %+v", c)
+	}
+	markRolledOut(t)
+	reconcile(t)
+	if got := policyLiteral(t, "controller-restrictions-pods", literal); got != celList("example.com/dedicated") {
+		t.Errorf("after the rollout %s = %s", literal, got)
+	}
+
+	set()
+	reconcile(t)
+	markRolledOut(t)
+	reconcile(t)
+	if got := deploymentArgs(t, operator.ControllerDeployment)[arg]; got != "" {
+		t.Errorf("controller %s=%q, want none", arg, got)
+	}
+	if got := policyLiteral(t, "controller-restrictions-pods", literal); got != "[]" {
+		t.Errorf("%s = %s, want []", literal, got)
+	}
+	if c := condition(t, operator.ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("Ready %+v", c)
 	}
 }
