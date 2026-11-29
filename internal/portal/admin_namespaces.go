@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/dra-gpu-portal/internal/names"
 )
 
 // The namespace writes of the Admin view, on the namespaces and quotas page:
@@ -58,9 +59,7 @@ const (
 
 // isSystemNamespace tells whether the portal must never write namespace
 // name: the names portal-namespace-protection refuses.
-func isSystemNamespace(name string) bool {
-	return name == "default" || name == "openshift" || strings.HasPrefix(name, "openshift-") || strings.HasPrefix(name, "kube-")
-}
+var isSystemNamespace = names.IsSystemNamespace
 
 // namespaceFlow is the flow of the namespace writes of namespace ns.
 func namespaceFlow(ns string) assignmentFlow {

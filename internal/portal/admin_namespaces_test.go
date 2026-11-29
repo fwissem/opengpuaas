@@ -295,14 +295,3 @@ func TestNamespaceFenceBeforeTheFirstCheck(t *testing.T) {
 		t.Errorf("before the first check: %q", srv.namespaceWritesDisabled())
 	}
 }
-
-func TestIsSystemNamespace(t *testing.T) {
-	for name, want := range map[string]bool{
-		"default": true, "openshift": true, "openshift-config": true, "kube-system": true, "kube-public": true, "kube-node-lease": true,
-		"team-a": false, "dra-gpu-portal": false, "defaults": false, "openshiftx": false, "kubernetes": false, "my-kube-system": false,
-	} {
-		if got := isSystemNamespace(name); got != want {
-			t.Errorf("isSystemNamespace(%q) = %v, want %v", name, got, want)
-		}
-	}
-}
