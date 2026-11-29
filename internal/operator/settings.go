@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/dra-gpu-portal/internal/pools"
 )
 
 // Defaults of the settings, equal to the values deploy/base carries and to
@@ -33,6 +34,7 @@ const (
 	DefaultOAuthClientSecret  = "dra-gpu-portal-portal-oauth-client"
 	maxExpiryGrace            = 720 * time.Hour
 	maxPools                  = 32
+	maxAcknowledgedClasses    = 32 // the CRD's MaxItems
 	defaultSerializePerPool   = true
 	defaultPositionPreference = false
 )
@@ -75,6 +77,13 @@ type Settings struct {
 	ProxyResources         *corev1.ResourceRequirements
 	NodeSelector           map[string]string
 	Tolerations            []corev1.Toleration
+	// AllocationPodTolerationKeys are the taint keys the allocation pod
+	// tolerates: --allocation-pod-tolerations and the policy literal
+	// allocationPodTolerationKeys.
+	AllocationPodTolerationKeys []string
+	// AcknowledgedDeviceClasses are the DeviceClasses outside the pools
+	// that the bypass check skips (spec.acknowledgedDeviceClasses).
+	AcknowledgedDeviceClasses []string
 	// PublicURL is https://<route host>, known once the Route has a host.
 	PublicURL string
 }
@@ -108,6 +117,9 @@ func FromSpec(spec v1alpha1.DRAGPUPortalSpec, images Images) Settings {
 		ProxyResources:        spec.Resources.Proxy,
 		NodeSelector:          spec.NodePlacement.NodeSelector,
 		Tolerations:           spec.NodePlacement.Tolerations,
+
+		AllocationPodTolerationKeys: slices.Clone(spec.AllocationPod.TolerationKeys),
+		AcknowledgedDeviceClasses:   slices.Clone(spec.AcknowledgedDeviceClasses),
 	}
 	if spec.Attributes.Position != nil {
 		s.PositionAttribute = *spec.Attributes.Position
@@ -203,20 +215,9 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	if len(s.Pools) == 0 {
 		add("pools: at least one pool is required")
 	}
-	if len(s.Pools) > maxPools {
-		add("pools: at most %d pools", maxPools)
-	}
+	validateNameList(add, "pools", s.Pools, maxPools)
+	validateNameList(add, "acknowledgedDeviceClasses", s.AcknowledgedDeviceClasses, maxAcknowledgedClasses)
 	seen := map[string]bool{}
-	for _, p := range s.Pools {
-		if msgs := validation.IsDNS1123Subdomain(p); len(msgs) > 0 {
-			add("pool %q is not a DNS subdomain: %s", p, strings.Join(msgs, "; "))
-		}
-		if seen[p] {
-			add("pool %q is listed twice", p)
-		}
-		seen[p] = true
-	}
-	seen = map[string]bool{}
 	for _, n := range s.ExtendedResourceNames {
 		if msgs := validation.IsQualifiedName(n); len(msgs) > 0 || !strings.Contains(n, "/") {
 			add("extendedResourceNames: %q is not a domain-qualified resource name", n)
@@ -225,6 +226,9 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 			add("extendedResourceNames: %q is listed twice", n)
 		}
 		seen[n] = true
+	}
+	if err := pools.ValidateTolerationKeys(s.AllocationPodTolerationKeys); err != nil {
+		add("allocationPod.tolerationKeys: %v", err)
 	}
 	for name, v := range map[string]string{"attributes.product": s.ProductAttribute, "attributes.card": s.CardAttribute} {
 		if !attributeName.MatchString(v) {
@@ -269,9 +273,30 @@ func isSystemNamespace(ns string) bool {
 	return ns == "default" || ns == "openshift" || strings.HasPrefix(ns, "openshift-") || strings.HasPrefix(ns, "kube-")
 }
 
+// validateNameList checks a list of DeviceClass names of the spec field
+// field: at most max, each a DNS subdomain, none twice.
+func validateNameList(add func(string, ...any), field string, names []string, maxNames int) {
+	if len(names) > maxNames {
+		add("%s: at most %d names", field, maxNames)
+	}
+	seen := make(map[string]bool, len(names))
+	for _, n := range names {
+		if msgs := validation.IsDNS1123Subdomain(n); len(msgs) > 0 {
+			add("%s: %q is not a DNS subdomain: %s", field, n, strings.Join(msgs, "; "))
+		}
+		if seen[n] {
+			add("%s: %q is listed twice", field, n)
+		}
+		seen[n] = true
+	}
+}
+
 // PolicySettings returns the settings the admission policies carry.
 func (s Settings) PolicySettings() v1alpha1.DRAGPUPortalSettings {
-	return v1alpha1.DRAGPUPortalSettings{Pools: slices.Clone(s.Pools), OptInLabel: s.OptInLabel, AllocationPodImage: s.AllocationPodImage}
+	return v1alpha1.DRAGPUPortalSettings{
+		Pools: slices.Clone(s.Pools), OptInLabel: s.OptInLabel, AllocationPodImage: s.AllocationPodImage,
+		AllocationPodTolerationKeys: slices.Clone(s.AllocationPodTolerationKeys),
+	}
 }
 
 // WithPolicySettings returns a copy whose policy settings are p.
@@ -279,6 +304,7 @@ func (s Settings) WithPolicySettings(p v1alpha1.DRAGPUPortalSettings) Settings {
 	s.Pools = slices.Clone(p.Pools)
 	s.OptInLabel = p.OptInLabel
 	s.AllocationPodImage = p.AllocationPodImage
+	s.AllocationPodTolerationKeys = slices.Clone(p.AllocationPodTolerationKeys)
 	return s
 }
 
@@ -288,7 +314,9 @@ func (s Settings) WithPolicySettings(p v1alpha1.DRAGPUPortalSettings) Settings {
 // the controller in between: every pool of either list (the controller may
 // use both, the users' claims of both stay protected), and the opt-in label
 // and allocation pod image the policies carry now, which change only once
-// the Deployments carry the new values (a single literal cannot hold two).
+// the Deployments carry the new values (a single literal cannot hold two);
+// and the allocation pod's toleration keys of both lists, so that the
+// policy admits the pods of the old and the new controller.
 func TransitionalPolicySettings(carried *v1alpha1.DRAGPUPortalSettings, desired v1alpha1.DRAGPUPortalSettings) v1alpha1.DRAGPUPortalSettings {
 	if carried == nil {
 		return desired
@@ -303,6 +331,27 @@ func TransitionalPolicySettings(carried *v1alpha1.DRAGPUPortalSettings, desired 
 			t.Pools = append(t.Pools, p)
 		}
 	}
+	t.AllocationPodTolerationKeys = slices.Clone(desired.AllocationPodTolerationKeys)
+	for _, k := range carried.AllocationPodTolerationKeys {
+		if !slices.Contains(t.AllocationPodTolerationKeys, k) {
+			t.AllocationPodTolerationKeys = append(t.AllocationPodTolerationKeys, k)
+		}
+	}
+	return WithFallbacks(t, desired)
+}
+
+// WithFallbacks returns carried with the values the live policies did not
+// yield (no valid opt-in label, allocation pod image or pool) taken from
+// desired, so that a malformed or hand-edited policy never makes the
+// operator write an empty literal. TransitionalPolicySettings and the
+// drift repair while the DeviceClass gate holds both render through it.
+func WithFallbacks(carried, desired v1alpha1.DRAGPUPortalSettings) v1alpha1.DRAGPUPortalSettings {
+	t := carried
+	t.Pools = slices.Clone(carried.Pools)
+	t.AllocationPodTolerationKeys = slices.Clone(carried.AllocationPodTolerationKeys)
+	if len(t.Pools) == 0 {
+		t.Pools = slices.Clone(desired.Pools)
+	}
 	if t.OptInLabel == "" {
 		t.OptInLabel = desired.OptInLabel
 	}
@@ -314,9 +363,9 @@ func TransitionalPolicySettings(carried *v1alpha1.DRAGPUPortalSettings, desired 
 
 // CarriedPolicySettings returns the settings the live admission policies
 // carry, read from their literal variables, or nil when none of the
-// policies exists (a first install). Every pool of every policy counts, so
-// that a policy left loosened by an interrupted change stays covered until
-// the next tightening; the opt-in label and the allocation pod image are
+// policies exists (a first install). Every pool and every toleration key of
+// every policy counts, so that a policy left loosened by an interrupted
+// change stays covered until the next tightening; the opt-in label and the allocation pod image are
 // those of the first policy, in render order, that carries a valid one.
 // Values that are not well formed are ignored. The operator derives the
 // transitional settings from these, never from its status, which records
@@ -345,6 +394,15 @@ func CarriedPolicySettings(live []*unstructured.Unstructured) *v1alpha1.DRAGPUPo
 						}
 					}
 				}
+			case "allocationPodTolerationKeys":
+				if strings.HasPrefix(strings.TrimSpace(expr), "[") {
+					for _, k := range values {
+						// The rules of the spec field, platform prefixes included.
+						if pools.ValidateTolerationKeys([]string{k}) == nil && !slices.Contains(c.AllocationPodTolerationKeys, k) {
+							c.AllocationPodTolerationKeys = append(c.AllocationPodTolerationKeys, k)
+						}
+					}
+				}
 			case "optInLabel":
 				if c.OptInLabel == "" && len(values) == 1 && len(validation.IsQualifiedName(values[0])) == 0 {
 					c.OptInLabel = values[0]
@@ -361,7 +419,8 @@ func CarriedPolicySettings(live []*unstructured.Unstructured) *v1alpha1.DRAGPUPo
 
 // SamePolicySettings tells whether two policy settings are equal.
 func SamePolicySettings(a, b v1alpha1.DRAGPUPortalSettings) bool {
-	return slices.Equal(a.Pools, b.Pools) && a.OptInLabel == b.OptInLabel && a.AllocationPodImage == b.AllocationPodImage
+	return slices.Equal(a.Pools, b.Pools) && a.OptInLabel == b.OptInLabel && a.AllocationPodImage == b.AllocationPodImage &&
+		slices.Equal(a.AllocationPodTolerationKeys, b.AllocationPodTolerationKeys)
 }
 
 // formatDuration writes a duration the way deploy/base does: 168h, 5m,

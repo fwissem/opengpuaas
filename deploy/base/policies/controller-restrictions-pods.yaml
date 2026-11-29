@@ -62,6 +62,10 @@ spec:
       expression: '"gaas/enabled"'
     - name: allocationPodImage
       expression: '"registry.access.redhat.com/ubi9/ubi-micro@sha256:dbd325b96bcd432dd42816d31412bdf1dc0fb973b79ed310344bc23c76c068db"'
+    # The taint keys of --allocation-pod-tolerations, as a list of strings in
+    # the same order (["nvidia.com/gpu"] for the GPU Operator's taint).
+    - name: allocationPodTolerationKeys
+      expression: "[]"
     # Which request this is.
     - name: isController
       expression: request.userInfo.username == variables.controllerServiceAccount
@@ -274,19 +278,26 @@ spec:
          (!has(object.spec.schedulingGates) || size(object.spec.schedulingGates) == 0))
       message: "a pod created by the GPU portal controller must not set nodeName, priorityClassName, runtimeClassName, affinity, hostAliases or schedulingGates"
       reason: Forbidden
-    # Only tolerations the platform injects: DefaultTolerationSeconds adds
-    # not-ready and unreachable (NoExecute), and on OpenShift a Burstable pod
-    # also gets memory-pressure (NoSchedule). All are "Exists" tolerations of
-    # node.kubernetes.io/ taints without a value; a custom key or an Equal
-    # toleration is the shape a pod would use to reach dedicated nodes.
+    # Only tolerations the platform injects, and those of the GPU nodes'
+    # taints the controller is configured with. DefaultTolerationSeconds
+    # adds not-ready and unreachable (NoExecute), and on OpenShift a
+    # Burstable pod also gets memory-pressure (NoSchedule): all are "Exists"
+    # tolerations of node.kubernetes.io/ taints without a value. The keys of
+    # allocationPodTolerationKeys (--allocation-pod-tolerations) are
+    # admitted in the one shape the controller builds: operator Exists, no
+    # value, no effect (every effect of that key). Any other key, an Equal
+    # toleration or a value is the shape a pod would use to reach other
+    # dedicated nodes.
     - expression: >-
         !variables.checkCreate || !has(object.spec.tolerations) ||
         object.spec.tolerations.all(t,
-          has(t.key) && t.key.startsWith("node.kubernetes.io/") &&
-          has(t.operator) && t.operator == "Exists" &&
+          has(t.key) && has(t.operator) && t.operator == "Exists" &&
           (!has(t.value) || t.value == "") &&
-          has(t.effect) && t.effect in ["NoExecute", "NoSchedule"])
-      message: "a pod created by the GPU portal controller must not set tolerations (only the platform's node.kubernetes.io/ Exists tolerations are accepted)"
+          ((t.key.startsWith("node.kubernetes.io/") &&
+            has(t.effect) && t.effect in ["NoExecute", "NoSchedule"]) ||
+           (t.key in variables.allocationPodTolerationKeys &&
+            (!has(t.effect) || t.effect == ""))))
+      message: "a pod created by the GPU portal controller must not set tolerations (only the platform's node.kubernetes.io/ Exists tolerations, and Exists tolerations without value or effect of the taint keys in allocationPodTolerationKeys, are accepted)"
       reason: Forbidden
     # Deletion: allocation pods, in any namespace. A pod controlled by a
     # GPUAssignment counts too, so the controller can still remove an
