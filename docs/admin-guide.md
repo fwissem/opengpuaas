@@ -53,7 +53,7 @@ A marked card offers only its full-card size. It is excluded from the inventory'
 
 ## Packing and position preference
 
-The position preference is **experimental**: off in the base, and its effect cannot be observed on the simulated driver (see the caveat below). Packing itself is on by default and verified end to end.
+The position preference is **experimental**: off in the base, and its effect on placement cannot be observed on the simulated driver (only the ordering and the fallback are; see the caveat below). Packing itself is on by default and verified end to end.
 
 Settings (controller arguments; defaults in the flag table):
 
