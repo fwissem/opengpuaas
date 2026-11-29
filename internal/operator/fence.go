@@ -94,6 +94,14 @@ const (
 	AnnotationUntrustedGeneration = "gaas.dra-gpu-portal.io/untrusted-generation"
 	AnnotationRepairedAt          = "gaas.dra-gpu-portal.io/repaired-at"
 	AnnotationSettled             = "gaas.dra-gpu-portal.io/settled"
+	// AnnotationUntrustedUID is the UID of the DRAGPUPortal the untrusted
+	// generation belongs to ("" when there was none).
+	AnnotationUntrustedUID = "gaas.dra-gpu-portal.io/untrusted-uid"
+	// AnnotationAppliedPolicy and AnnotationAppliedBinding are the UID and
+	// metadata.generation (<uid>/<generation>) of the policy and of the
+	// binding as the operator last applied them.
+	AnnotationAppliedPolicy  = "gaas.dra-gpu-portal.io/applied-policy"
+	AnnotationAppliedBinding = "gaas.dra-gpu-portal.io/applied-binding"
 )
 
 // FenceRecord is what the operator records on the write protection policy
@@ -108,10 +116,49 @@ const (
 // generation the operator sees is added to the untrusted ones. The record is
 // settled by the first read of the DRAGPUPortal from the API server at
 // least the settle period after RepairedAt.
+//
+// UntrustedUID is the UID of the DRAGPUPortal that the last of those reads
+// found ("" when there was none): a DRAGPUPortal with another UID, read once
+// the record is settled, was created while the policy was enforced, which
+// only a cluster administrator could do, and is trusted.
+//
+// Policy and Binding are the UID and metadata.generation of the two objects
+// as the operator last applied them. A policy or binding deleted and created
+// again, or whose spec was changed (even back to what the operator renders)
+// since, may have let anyone write the DRAGPUPortal meanwhile: the operator
+// repairs it as if it had found it missing.
 type FenceRecord struct {
 	UntrustedGeneration int64
+	UntrustedUID        string
 	RepairedAt          time.Time
 	Settled             bool
+	Policy, Binding     AppliedObject
+}
+
+// AppliedObject identifies one state of an object: its UID and its
+// metadata.generation, which the API server increases on every change of
+// the spec.
+type AppliedObject struct {
+	UID        string
+	Generation int64
+}
+
+func (a AppliedObject) String() string { return a.UID + "/" + strconv.FormatInt(a.Generation, 10) }
+
+func parseApplied(s string) (AppliedObject, error) {
+	uid, gen, ok := strings.Cut(s, "/")
+	if !ok {
+		return AppliedObject{}, errors.New("want <uid>/<generation>")
+	}
+	g, err := strconv.ParseInt(gen, 10, 64)
+	if err != nil {
+		return AppliedObject{}, err
+	}
+	return AppliedObject{UID: uid, Generation: g}, nil
+}
+
+func appliedOf(u *unstructured.Unstructured) AppliedObject {
+	return AppliedObject{UID: string(u.GetUID()), Generation: u.GetGeneration()}
 }
 
 // Due tells whether the record may be settled at now.
@@ -124,6 +171,9 @@ func (f FenceRecord) annotations() map[string]any {
 		AnnotationUntrustedGeneration: strconv.FormatInt(f.UntrustedGeneration, 10),
 		AnnotationRepairedAt:          f.RepairedAt.UTC().Format(time.RFC3339Nano),
 		AnnotationSettled:             strconv.FormatBool(f.Settled),
+		AnnotationUntrustedUID:        f.UntrustedUID,
+		AnnotationAppliedPolicy:       f.Policy.String(),
+		AnnotationAppliedBinding:      f.Binding.String(),
 	}
 }
 
@@ -147,7 +197,18 @@ func recordFrom(annotations map[string]string) (*FenceRecord, error) {
 	if err != nil {
 		return nil, fmt.Errorf("annotation %s: %w", AnnotationSettled, err)
 	}
-	return &FenceRecord{UntrustedGeneration: gen, RepairedAt: at, Settled: settled}, nil
+	uid, ok := annotations[AnnotationUntrustedUID]
+	if !ok {
+		return nil, fmt.Errorf("annotation %s is missing", AnnotationUntrustedUID)
+	}
+	record := &FenceRecord{UntrustedGeneration: gen, UntrustedUID: uid, RepairedAt: at, Settled: settled}
+	if record.Policy, err = parseApplied(annotations[AnnotationAppliedPolicy]); err != nil {
+		return nil, fmt.Errorf("annotation %s: %w", AnnotationAppliedPolicy, err)
+	}
+	if record.Binding, err = parseApplied(annotations[AnnotationAppliedBinding]); err != nil {
+		return nil, fmt.Errorf("annotation %s: %w", AnnotationAppliedBinding, err)
+	}
+	return record, nil
 }
 
 func managedLabels(component string) map[string]any {
@@ -230,27 +291,59 @@ func ApplyWriteProtection(ctx context.Context, kube Kube, id Identity, record *F
 	return errors.Join(errs...)
 }
 
+// CRIdentity reads the DRAGPUPortal from the API server: its generation and
+// UID (0 and "" when there is none).
+type CRIdentity func(context.Context) (int64, string, error)
+
 // EnsureWriteProtection checks the policy and binding that guard the
-// DRAGPUPortal and, when they are missing or differ, applies them again
-// with a new FenceRecord: the generation of the DRAGPUPortal that
-// generation returns (0 when there is none) is untrusted from then on. It
-// returns the record in force (nil: none) and whether it applied the
-// objects. The operator calls it at start-up, before its first reconcile,
-// and on every reconcile.
-func EnsureWriteProtection(ctx context.Context, kube Kube, id Identity, generation func(context.Context) (int64, error), now time.Time) (*FenceRecord, bool, error) {
+// DRAGPUPortal and, when they are missing, differ, or were changed since
+// the operator applied them, applies them again with a new FenceRecord. The
+// objects are applied first with an unsettled record at generation 0, so
+// that a DRAGPUPortal that cannot be read does not keep the protection away;
+// the generation and UID identify returns are then recorded when it can be
+// read, and the settle loop (Reconciler.Protect) adds every generation it
+// reads until the record settles. It returns the record in force (nil:
+// none) and whether it applied the objects. The operator calls it at
+// start-up, before its first reconcile, and on every reconcile.
+func EnsureWriteProtection(ctx context.Context, kube Kube, id Identity, identify CRIdentity, now time.Time) (*FenceRecord, bool, error) {
 	record, err := CheckWriteProtection(ctx, kube, id)
+	if err == nil && record != nil {
+		return record, false, nil
+	}
 	if err == nil {
+		// A policy without a record (a cluster administrator cleared it):
+		// nothing is untrusted, but what the objects are now is recorded,
+		// so that a later change is seen.
+		_, live, err := inspectWriteProtection(ctx, kube, id)
+		if err != nil {
+			return nil, false, err
+		}
+		record = &FenceRecord{RepairedAt: now, Settled: true, Policy: live.policy, Binding: live.binding}
+		if err := ApplyWriteProtection(ctx, kube, id, record); err != nil {
+			return nil, false, err
+		}
 		return record, false, nil
 	}
 	var notGuarding *NotGuardingError
 	if !errors.As(err, &notGuarding) {
 		return nil, false, err
 	}
-	gen, err := generation(ctx)
-	if err != nil {
-		return nil, false, fmt.Errorf("read the DRAGPUPortal before repairing its write protection: %w", err)
+	record = &FenceRecord{RepairedAt: now}
+	if err := ApplyWriteProtection(ctx, kube, id, record); err != nil {
+		return nil, true, err
 	}
-	record = &FenceRecord{UntrustedGeneration: gen, RepairedAt: now}
+	// What the API server made of them: their UIDs and generations.
+	_, live, err := inspectWriteProtection(ctx, kube, id)
+	if err != nil {
+		return nil, true, err
+	}
+	record.Policy, record.Binding = live.policy, live.binding
+	// A failed read leaves the record at generation 0; the settle loop reads
+	// again before the record settles.
+	if gen, uid, err := identify(ctx); err == nil {
+		record.UntrustedGeneration, record.UntrustedUID = gen, uid
+	}
+	// Only the annotations change: the generations stay as recorded.
 	if err := ApplyWriteProtection(ctx, kube, id, record); err != nil {
 		return nil, true, err
 	}
@@ -272,10 +365,37 @@ func (e *NotGuardingError) Error() string { return strings.Join(e.Problems, "; "
 // value; fields that could narrow what the policy applies to (match
 // conditions, exclusions, selectors, resource names, parameters, the
 // binding's match resources) must be absent, so that another field manager
-// cannot loosen it.
+// cannot loosen it; and both must have the UID and generation the record
+// holds, so that a change undone before the operator looked again is seen
+// too.
 func CheckWriteProtection(ctx context.Context, kube Kube, id Identity) (*FenceRecord, error) {
+	record, live, err := inspectWriteProtection(ctx, kube, id)
+	if err != nil || record == nil {
+		return record, err
+	}
+	var problems []string
+	for _, c := range []struct {
+		kind           string
+		recorded, live AppliedObject
+	}{{"ValidatingAdmissionPolicy", record.Policy, live.policy}, {"ValidatingAdmissionPolicyBinding", record.Binding, live.binding}} {
+		if c.recorded != c.live {
+			problems = append(problems, fmt.Sprintf("%s %s was created again or changed since the operator applied it (UID/generation %s, recorded %s)", c.kind, WriteProtectionPolicy, c.live, c.recorded))
+		}
+	}
+	if len(problems) > 0 {
+		return nil, &NotGuardingError{Problems: problems}
+	}
+	return record, nil
+}
+
+type liveWriteProtection struct{ policy, binding AppliedObject }
+
+// inspectWriteProtection is CheckWriteProtection without the comparison
+// with the UIDs and generations the record holds, which it returns besides.
+func inspectWriteProtection(ctx context.Context, kube Kube, id Identity) (*FenceRecord, liveWriteProtection, error) {
 	var problems []string
 	var record *FenceRecord
+	var applied liveWriteProtection
 	for _, want := range WriteProtection(id, nil) {
 		live := &unstructured.Unstructured{}
 		live.SetGroupVersionKind(want.GroupVersionKind())
@@ -284,7 +404,7 @@ func CheckWriteProtection(ctx context.Context, kube Kube, id Identity) (*FenceRe
 				problems = append(problems, fmt.Sprintf("%s %s is missing", want.GetKind(), want.GetName()))
 				continue
 			}
-			return nil, fmt.Errorf("get %s %s: %w", want.GetKind(), want.GetName(), err)
+			return nil, applied, fmt.Errorf("get %s %s: %w", want.GetKind(), want.GetName(), err)
 		}
 		if !live.GetDeletionTimestamp().IsZero() {
 			problems = append(problems, fmt.Sprintf("%s %s is being deleted", want.GetKind(), want.GetName()))
@@ -299,17 +419,20 @@ func CheckWriteProtection(ctx context.Context, kube Kube, id Identity) (*FenceRe
 			problems = append(problems, fmt.Sprintf("%s %s sets spec.%s", want.GetKind(), want.GetName(), p))
 		}
 		if want.GetKind() == "ValidatingAdmissionPolicy" {
+			applied.policy = appliedOf(live)
 			r, err := recordFrom(live.GetAnnotations())
 			if err != nil {
 				problems = append(problems, fmt.Sprintf("%s %s: %v", want.GetKind(), want.GetName(), err))
 			}
 			record = r
+		} else {
+			applied.binding = appliedOf(live)
 		}
 	}
 	if len(problems) > 0 {
-		return nil, &NotGuardingError{Problems: problems}
+		return nil, applied, &NotGuardingError{Problems: problems}
 	}
-	return record, nil
+	return record, applied, nil
 }
 
 // looseFields returns the fields of a live write protection spec, beyond

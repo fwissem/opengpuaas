@@ -127,6 +127,21 @@ func OwnRules() ([]rbacv1.PolicyRule, error) {
 		// operator installs into it. RBAC cannot narrow list by namespace
 		// in a ClusterRole.
 		rule("rbac.authorization.k8s.io", strs("rolebindings"), strs("list")),
+		// The workload controllers of a namespace that exists before the
+		// operator installs into it, which must hold none (nor any Pod,
+		// whose list is granted above): their Pods would receive tokens of
+		// the ServiceAccounts the operator creates. Metadata only; a kind
+		// the cluster does not serve is skipped.
+		rule("apps", strs("deployments", "replicasets", "statefulsets", "daemonsets"), strs("list")),
+		rule("batch", strs("jobs", "cronjobs"), strs("list")),
+		rule("apps.openshift.io", strs("deploymentconfigs"), strs("list")),
+		// The IngressController of each router that admitted the Route, in
+		// openshift-ingress-operator: the redirect URI is written only when
+		// none lets Routes of other namespaces claim the host. A
+		// ClusterServiceVersion grants Roles only in the operator's own
+		// namespace, and the routers' names are the site's, so this is a
+		// cluster-wide get; IngressControllers hold no secret.
+		rule("operator.openshift.io", strs("ingresscontrollers"), strs("get")),
 		// Asks the API server, before installing, whether it may delete the
 		// namespace and read the Secret that the spec names.
 		rule("authorization.k8s.io", strs("selfsubjectaccessreviews"), strs("create")),

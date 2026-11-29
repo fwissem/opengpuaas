@@ -165,6 +165,18 @@ func setup(cfg *rest.Config) error {
 	if err := admin.Create(ctx, ingress); err != nil {
 		return fmt.Errorf("create the ingress configuration: %w", err)
 	}
+	// The default router's IngressController, with the default route
+	// admission (Strict).
+	if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: operator.IngressOperatorNamespace}}); err != nil {
+		return err
+	}
+	ic := unstr("operator.openshift.io/v1", "IngressController")
+	ic.SetNamespace(operator.IngressOperatorNamespace)
+	ic.SetName("default")
+	ic.Object["spec"] = map[string]any{}
+	if err := admin.Create(ctx, ic); err != nil {
+		return fmt.Errorf("create the default IngressController: %w", err)
+	}
 	edCfg := rest.CopyConfig(cfg)
 	edCfg.Impersonate = rest.ImpersonationConfig{UserName: editorUser, Groups: []string{"system:authenticated"}}
 	if editor, err = client.New(edCfg, client.Options{Scheme: scheme}); err != nil {
@@ -509,7 +521,8 @@ func testNamespaceAcceptance(t *testing.T) {
 	}
 
 	// A ServiceAccount with the controller's name that the operator did not
-	// create, and a Pod running as it: refused, and both reported.
+	// create, a Pod running as it, and a leftover Deployment whose Pods
+	// would run as the portal's: refused, and all three reported.
 	foreignSA := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: operator.ControllerSA}}
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: "token-holder"},
@@ -518,17 +531,33 @@ func testNamespaceAcceptance(t *testing.T) {
 			Containers:         []corev1.Container{{Name: "c", Image: digestAlloc}},
 		},
 	}
-	for _, obj := range []client.Object{foreignSA, pod} {
+	leftoverLabels := map[string]string{"app": "leftover"}
+	leftover := &appsv1.Deployment{
+		// The operator's label does not make it the operator's: it renders
+		// no Deployment of this name.
+		ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: "leftover", Labels: map[string]string{operator.ManagedByLabel: operator.ManagedByValue}},
+		Spec: appsv1.DeploymentSpec{
+			Selector: &metav1.LabelSelector{MatchLabels: leftoverLabels},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: leftoverLabels},
+				Spec: corev1.PodSpec{
+					ServiceAccountName: operator.PortalSA,
+					Containers:         []corev1.Container{{Name: "c", Image: digestAlloc}},
+				},
+			},
+		},
+	}
+	for _, obj := range []client.Object{foreignSA, pod, leftover} {
 		if err := admin.Create(ctx, obj); err != nil {
 			t.Fatal(err)
 		}
 	}
 	reconcile(t)
 	cr = getCR(t)
-	if c := meta.FindStatusCondition(cr.Status.Conditions, operator.ConditionFor(operator.PartNamespace)); c == nil || c.Reason != "UnexpectedServiceAccounts" {
+	if c := meta.FindStatusCondition(cr.Status.Conditions, operator.ConditionFor(operator.PartNamespace)); c == nil || c.Reason != "UnexpectedServiceAccounts" || !strings.Contains(c.Message, "Deployment/leftover") {
 		t.Fatalf("Namespace condition %+v", c)
 	}
-	if want := []string{"Pod/token-holder", "ServiceAccount/" + operator.ControllerSA}; !slices.Equal(cr.Status.UnexpectedServiceAccountUse, want) {
+	if want := []string{"Deployment/leftover", "Pod/token-holder", "ServiceAccount/" + operator.ControllerSA}; !slices.Equal(cr.Status.UnexpectedServiceAccountUse, want) {
 		t.Fatalf("status.unexpectedServiceAccountUse %v, want %v", cr.Status.UnexpectedServiceAccountUse, want)
 	}
 	// The ServiceAccount removed, the Pod still runs under its name: the
@@ -537,7 +566,7 @@ func testNamespaceAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcile(t)
-	if got := getCR(t).Status.UnexpectedServiceAccountUse; !slices.Equal(got, []string{"Pod/token-holder"}) {
+	if got := getCR(t).Status.UnexpectedServiceAccountUse; !slices.Equal(got, []string{"Deployment/leftover", "Pod/token-holder"}) {
 		t.Fatalf("status.unexpectedServiceAccountUse %v after the ServiceAccount is deleted", got)
 	}
 	if exists(t, &corev1.ServiceAccount{}, client.ObjectKey{Namespace: appNS, Name: operator.ControllerSA}) {
@@ -552,6 +581,17 @@ func testNamespaceAcceptance(t *testing.T) {
 		}
 		return nil
 	})
+	// The Deployment alone still stops the install.
+	reconcile(t)
+	if got := getCR(t).Status.UnexpectedServiceAccountUse; !slices.Equal(got, []string{"Deployment/leftover"}) {
+		t.Fatalf("status.unexpectedServiceAccountUse %v with only the Deployment left", got)
+	}
+	if exists(t, &corev1.ServiceAccount{}, client.ObjectKey{Namespace: appNS, Name: operator.PortalSA}) {
+		t.Fatal("the portal ServiceAccount was created next to a Deployment whose Pods run under its name")
+	}
+	if err := admin.Delete(ctx, leftover); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // testPolicyFailureLeavesNoBinding: the policies are applied before any
@@ -759,6 +799,48 @@ func testInstall(t *testing.T) {
 	}
 	if c := condition(t, operator.ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
 		t.Errorf("Ready %+v once admitted again", c)
+	}
+
+	// The router lets Routes of other namespaces claim paths under the
+	// host: the redirect URI and the public URL are withdrawn.
+	ownership := func(value any) {
+		t.Helper()
+		ic := unstr("operator.openshift.io/v1", "IngressController")
+		if err := admin.Get(ctx, client.ObjectKey{Namespace: operator.IngressOperatorNamespace, Name: "default"}, ic); err != nil {
+			t.Fatal(err)
+		}
+		ic.Object["spec"] = map[string]any{"routeAdmission": map[string]any{"namespaceOwnership": value}}
+		if err := admin.Update(ctx, ic); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ownership("InterNamespaceAllowed")
+	reconcile(t)
+	if c := condition(t, operator.ConditionRouteAdmitted); c == nil || c.Status != metav1.ConditionFalse || c.Reason != operator.ReasonInterNamespaceAllowed {
+		t.Fatalf("RouteAdmitted %+v with InterNamespaceAllowed", c)
+	}
+	if !exists(t, oc, client.ObjectKey{Name: operator.OAuthClientName}) {
+		t.Fatal("OAuthClient missing")
+	}
+	if uris, _, _ := unstructured.NestedStringSlice(oc.Object, "redirectURIs"); len(uris) > 0 {
+		t.Errorf("redirectURIs %v with InterNamespaceAllowed", uris)
+	}
+	if !exists(t, &pub, client.ObjectKey{Namespace: appNS, Name: operator.PublicURLConfigMap}) || pub.Data["publicURL"] != "" {
+		t.Errorf("public URL %v with InterNamespaceAllowed", pub.Data)
+	}
+	ownership("Strict")
+	reconcile(t)
+	if !exists(t, oc, client.ObjectKey{Name: operator.OAuthClientName}) {
+		t.Fatal("OAuthClient missing")
+	}
+	if uris, _, _ := unstructured.NestedStringSlice(oc.Object, "redirectURIs"); !slices.Equal(uris, []string{"https://" + routeHost + "/oauth/callback"}) {
+		t.Errorf("redirectURIs %v with Strict", uris)
+	}
+	if !exists(t, &pub, client.ObjectKey{Namespace: appNS, Name: operator.PublicURLConfigMap}) || pub.Data["publicURL"] != "https://"+routeHost {
+		t.Errorf("public URL %v with Strict", pub.Data)
+	}
+	if c := condition(t, operator.ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("Ready %+v with Strict", c)
 	}
 }
 
@@ -1012,6 +1094,25 @@ func testWriteProtectionDiffers(t *testing.T) {
 	reconcile(t)
 	if !exists(t, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, client.ObjectKey{Name: operator.WriteProtectionPolicy}) {
 		t.Fatal("the write protection binding was not applied again")
+	}
+	review(t, nil)
+	reconcile(t)
+	if c := condition(t, operator.ConditionSpecUntrusted); c == nil || c.Status != metav1.ConditionFalse {
+		t.Fatalf("SpecUntrusted %+v after the review", c)
+	}
+	// Loosened and put back between two reconciles: the spec is what the
+	// operator renders, but its generation tells it changed.
+	before := getCR(t).Status.UntrustedGeneration
+	for _, fp := range []string{"Ignore", "Fail"} {
+		patch := []byte(`{"spec":{"failurePolicy":"` + fp + `"}}`)
+		if err := admin.Patch(ctx, vap, client.RawPatch(types.MergePatchType, patch)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reconcile(t)
+	cr := getCR(t)
+	if c := meta.FindStatusCondition(cr.Status.Conditions, operator.ConditionSpecUntrusted); c == nil || c.Status != metav1.ConditionTrue || cr.Status.UntrustedGeneration <= before {
+		t.Fatalf("SpecUntrusted %+v, untrusted generation %d (was %d) after the policy was changed and changed back", c, cr.Status.UntrustedGeneration, before)
 	}
 	review(t, nil)
 	reconcile(t)

@@ -74,6 +74,8 @@ var (
 	routeGVK   = schema.GroupVersionKind{Group: "route.openshift.io", Version: "v1", Kind: "Route"}
 	ingressGVK = schema.GroupVersionKind{Group: "config.openshift.io", Version: "v1", Kind: "Ingress"}
 	vapGVK     = schema.GroupVersionKind{Group: "admissionregistration.k8s.io", Version: "v1", Kind: "ValidatingAdmissionPolicy"}
+
+	ingressControllerGVK = schema.GroupVersionKind{Group: "operator.openshift.io", Version: "v1", Kind: "IngressController"}
 )
 
 // IngressConfigName is the cluster's ingress configuration, whose
@@ -147,6 +149,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		notReady(&cr, "WriteProtectionNotInPlace", msg)
 		return ctrl.Result{RequeueAfter: waitAssignment}, r.updateStatus(ctx, &cr)
 	}
+	// Trust is decided on the DRAGPUPortal as the API server holds it after
+	// the record was read, not on the cache: a record settled with no
+	// DRAGPUPortal trusts any that appears later, which a stale copy of one
+	// that existed during the repair must not pass for.
+	if err := r.Kube.Get(ctx, req.NamespacedName, &cr); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
 	setCondition(&cr, ConditionWriteProtection, true, "InPlace", "only cluster administrators and the operator may write this resource")
 	// Nor while the spec may have been written when it was not protected.
 	if res, untrusted := r.checkTrust(&cr, record); untrusted {
@@ -177,7 +186,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 // nothing is untrusted). cmd/operator calls it before the first reconcile,
 // and the reconciler on every reconcile.
 func (r *Reconciler) Protect(ctx context.Context) (*FenceRecord, error) {
-	record, repaired, err := EnsureWriteProtection(ctx, r.Kube, r.identity(), r.liveGeneration, r.now())
+	record, repaired, err := EnsureWriteProtection(ctx, r.Kube, r.identity(), r.liveIdentity, r.now())
 	if repaired && err == nil {
 		ctrl.LoggerFrom(ctx).Info("applied the write protection of the DRAGPUPortal; the generation of the DRAGPUPortal is untrusted until a cluster administrator changes the spec",
 			"policy", WriteProtectionPolicy, "untrustedGeneration", record.UntrustedGeneration)
@@ -191,12 +200,15 @@ func (r *Reconciler) Protect(ctx context.Context) (*FenceRecord, error) {
 	// The time is taken before the read: a record settled at or after its
 	// due time holds every generation written before then.
 	now := r.now()
-	gen, err := r.liveGeneration(ctx)
+	gen, uid, err := r.liveIdentity(ctx)
 	if err != nil {
 		return nil, err
 	}
 	next := *record
 	next.UntrustedGeneration = max(next.UntrustedGeneration, gen)
+	// The DRAGPUPortal found last: one created again within the settle
+	// period keeps the highest generation seen as its untrusted one.
+	next.UntrustedUID = uid
 	next.Settled = next.Due(now, r.fenceSettle())
 	if next != *record {
 		if err := ApplyWriteProtection(ctx, r.Kube, r.identity(), &next); err != nil {
@@ -226,32 +238,55 @@ func (r *Reconciler) SettleFence(ctx context.Context) error {
 	}
 }
 
-// liveGeneration reads the generation of the DRAGPUPortal from the API
-// server (not the cache); 0 when there is none.
-func (r *Reconciler) liveGeneration(ctx context.Context) (int64, error) {
+// liveIdentity reads the generation and UID of the DRAGPUPortal from the
+// API server (not the cache); 0 and "" when there is none.
+func (r *Reconciler) liveIdentity(ctx context.Context) (int64, string, error) {
 	var cr v1alpha1.DRAGPUPortal
 	if err := r.Kube.Get(ctx, client.ObjectKey{Name: v1alpha1.DRAGPUPortalName}, &cr); err != nil {
 		if apierrors.IsNotFound(err) {
-			return 0, nil
+			return 0, "", nil
 		}
-		return 0, err
+		return 0, "", err
 	}
-	return cr.Generation, nil
+	return cr.Generation, string(cr.UID), nil
 }
 
-// checkTrust reports whether the spec is untrusted: its generation is not
-// greater than the untrusted generation the write protection records, or
-// the record is not settled yet. Then nothing is installed, changed or
-// removed.
+// checkTrust reports whether the spec is untrusted: the record is not
+// settled yet, or the DRAGPUPortal is the one the record names (same UID)
+// and its generation is not greater than the untrusted one. A DRAGPUPortal
+// with another UID was created after the record settled, by a cluster
+// administrator. Then nothing is installed, changed or removed.
+//
+// A deletion increases the generation too, so a DRAGPUPortal deleted after
+// the record settled must be one generation further, a change of the spec
+// made after the review (spec.reviewed), before the operator removes the
+// application: its status, which decides what is removed, may have been
+// rewritten while the protection was missing.
 func (r *Reconciler) checkTrust(cr *v1alpha1.DRAGPUPortal, record *FenceRecord) (ctrl.Result, bool) {
 	var untrusted int64
 	if record != nil {
 		untrusted = record.UntrustedGeneration
 	}
 	cr.Status.UntrustedGeneration = untrusted
-	if record == nil || (record.Settled && cr.Generation > untrusted) {
+	if record == nil || (record.Settled && string(cr.UID) != record.UntrustedUID) {
 		setCondition(cr, ConditionSpecUntrusted, false, "Trusted", "the spec was written while the write protection was in place")
 		return ctrl.Result{}, false
+	}
+	if record.Settled && cr.Generation > untrusted {
+		// The deletion timestamp has a resolution of a second: a deletion
+		// within a second of the due time counts as made after it.
+		deletedAfter := !cr.DeletionTimestamp.IsZero() && !cr.DeletionTimestamp.Time.Before(record.RepairedAt.Add(r.fenceSettle()-time.Second))
+		if !deletedAfter || cr.Generation > untrusted+1 {
+			setCondition(cr, ConditionSpecUntrusted, false, "Trusted", "the spec was written while the write protection was in place")
+			return ctrl.Result{}, false
+		}
+		msg := fmt.Sprintf("this resource was deleted without a review since the write protection %s was repaired (%s): its status, which says what the operator removes, may have been rewritten by someone who is not a cluster administrator, so nothing is removed. "+
+			"A cluster administrator reviews it (oc get dragpuportal cluster -o yaml: status.namespace above all) and then changes the spec, for example spec.reviewed "+
+			`(oc patch dragpuportal cluster --type=merge -p '{"spec":{"reviewed":"<date>"}}'); the removal then proceeds`,
+			WriteProtectionPolicy, record.RepairedAt.UTC().Format(time.RFC3339))
+		setCondition(cr, ConditionSpecUntrusted, true, "DeletedUnreviewed", msg)
+		notReady(cr, "SpecUntrusted", msg)
+		return ctrl.Result{RequeueAfter: resyncPeriod}, true
 	}
 	msg := fmt.Sprintf("the write protection %s was missing or loosened until %s: generation %d of this resource may have been written by someone who is not a cluster administrator, so the operator installs, changes and removes nothing. "+
 		"A cluster administrator reviews the spec (oc get dragpuportal cluster -o yaml) and then changes it, for example spec.reviewed "+
@@ -435,6 +470,7 @@ func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Set
 	actual := routeHost(route)
 	if actual == "" {
 		setCondition(cr, ConditionFor(PartRoute), false, "WaitingForHost", "the Route has no host yet")
+		r.withdrawRedirect(ctx, cr, want, s.Namespace)
 		notReady(cr, "WaitingForHost", "the Route has no host yet")
 		return ctrl.Result{RequeueAfter: waitShort}, nil
 	}
@@ -448,13 +484,21 @@ func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Set
 	// admitted this Route for: another Route may have claimed it first.
 	if ok, reason, msg := RouteAdmission(route, actual); !ok {
 		setCondition(cr, ConditionRouteAdmitted, false, reason, msg)
-		r.withdrawRedirect(ctx, cr, want)
+		r.withdrawRedirect(ctx, cr, want, s.Namespace)
 		notReady(cr, "RouteNotAdmitted", msg)
 		wait := waitShort
 		if reason != ReasonRouteNotYetAdmitted {
 			wait = waitAssignment
 		}
 		return ctrl.Result{RequeueAfter: wait}, nil
+	}
+	// Nor through a router that lets a Route of another namespace claim a
+	// path under the same host (/oauth/callback included).
+	if ok, reason, msg := RouterOwnership(route, actual, r.ingressController(ctx)); !ok {
+		setCondition(cr, ConditionRouteAdmitted, false, reason, msg)
+		r.withdrawRedirect(ctx, cr, want, s.Namespace)
+		notReady(cr, "RouteNotAdmitted", msg)
+		return ctrl.Result{RequeueAfter: waitAssignment}, nil
 	}
 	setCondition(cr, ConditionRouteAdmitted, true, "Admitted", "the router admitted the Route for "+actual)
 	// 7. The public URL ConfigMap.
@@ -607,8 +651,9 @@ func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.DRAGPUPor
 	}
 	cr.Status.UnexpectedServiceAccountUse = use
 	if len(use) > 0 {
-		msg := fmt.Sprintf("the namespace %s holds ServiceAccounts with the application's names that the operator did not create, or Pods that run as those names: %s. "+
-			"Their tokens would carry the controller's or the portal's rights: a cluster administrator deletes them, and any Secret of type kubernetes.io/service-account-token for those names", ns, strings.Join(use, ", "))
+		msg := fmt.Sprintf("the namespace %s holds ServiceAccounts with the application's names that the operator did not create, or Pods or workload controllers the operator did not create before its first install there: %s. "+
+			"A Pod, or a Pod a controller creates, that names one of the application's ServiceAccounts would receive tokens with the controller's or the portal's rights: "+
+			"a cluster administrator deletes them, and any Secret of type kubernetes.io/service-account-token for those names, or names a namespace that does not exist yet", ns, strings.Join(use, ", "))
 		setCondition(cr, cond, false, "UnexpectedServiceAccounts", msg)
 		notReady(cr, "UnexpectedServiceAccounts", msg)
 		return false, ctrl.Result{RequeueAfter: waitAssignment}, nil
@@ -619,39 +664,74 @@ func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.DRAGPUPor
 // unexpectedServiceAccountUse returns, for an existing namespace, the
 // ServiceAccounts with the rendered names that exist without the operator's
 // label (ServiceAccount/<name>) and, until the operator has installed into
-// the namespace, the Pods that run as a rendered name the operator has not
-// created yet (Pod/<name>): the kubelet would obtain tokens for such a Pod
-// from the ServiceAccount the operator creates under that name. Legacy token
-// Secrets are not looked for, which would need list on every Secret of the
-// cluster: the install guide requires that none exist for these names.
+// the namespace, every Pod and workload controller in it that the operator
+// did not render (<Kind>/<name>, WorkloadKinds): a Pod that names a
+// ServiceAccount the operator creates later is refused until it exists and
+// then receives its tokens, and so do the Pods a controller keeps creating
+// from its template. Legacy token Secrets are not looked for, which would
+// need list on every Secret of the cluster: the install guide requires that
+// none exist for these names.
 func (r *Reconciler) unexpectedServiceAccountUse(ctx context.Context, ns string, installed bool, want Rendered) ([]string, error) {
 	var out []string
-	notOurs := map[string]bool{}
 	for _, name := range want.Names("ServiceAccount") {
 		var sa corev1.ServiceAccount
 		err := r.Kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &sa)
 		switch {
 		case apierrors.IsNotFound(err):
-			notOurs[name] = true
 		case err != nil:
 			return nil, err
 		case !IsManaged(sa.Labels):
-			notOurs[name] = true
 			out = append(out, "ServiceAccount/"+name)
 		}
 	}
-	if len(notOurs) > 0 && !installed {
-		var pods corev1.PodList
-		if err := r.Kube.List(ctx, &pods, client.InNamespace(ns)); err != nil {
+	if !installed {
+		found, err := r.foreignWorkloads(ctx, ns, want)
+		if err != nil {
 			return nil, err
 		}
-		for _, p := range pods.Items {
-			if notOurs[p.Spec.ServiceAccountName] {
-				out = append(out, "Pod/"+p.Name)
-			}
-		}
+		out = append(out, found...)
 	}
 	slices.Sort(out)
+	return out, nil
+}
+
+// WorkloadKinds are the kinds that run Pods, or create what does, which
+// must not exist in a namespace the operator has not installed into yet.
+// A kind the cluster does not serve (DeploymentConfig outside OpenShift) is
+// skipped.
+var WorkloadKinds = []schema.GroupVersionKind{
+	{Version: "v1", Kind: "Pod"},
+	{Group: "apps", Version: "v1", Kind: "Deployment"},
+	{Group: "apps", Version: "v1", Kind: "ReplicaSet"},
+	{Group: "apps", Version: "v1", Kind: "StatefulSet"},
+	{Group: "apps", Version: "v1", Kind: "DaemonSet"},
+	{Group: "batch", Version: "v1", Kind: "Job"},
+	{Group: "batch", Version: "v1", Kind: "CronJob"},
+	{Group: "apps.openshift.io", Version: "v1", Kind: "DeploymentConfig"},
+}
+
+// foreignWorkloads returns the objects of WorkloadKinds in ns that are not
+// rendered by the operator: only a Deployment of a rendered name that
+// carries the operator's label is, and the operator's apply takes over its
+// template. Only metadata is read.
+func (r *Reconciler) foreignWorkloads(ctx context.Context, ns string, want Rendered) ([]string, error) {
+	var out []string
+	for _, gvk := range WorkloadKinds {
+		list := &metav1.PartialObjectMetadataList{}
+		list.SetGroupVersionKind(gvk.GroupVersion().WithKind(gvk.Kind + "List"))
+		if err := r.Kube.List(ctx, list, client.InNamespace(ns)); err != nil {
+			if meta.IsNoMatchError(err) || apierrors.IsNotFound(err) {
+				continue // not served here
+			}
+			return nil, fmt.Errorf("list %s in %s: %w", gvk.Kind, ns, err)
+		}
+		for _, o := range list.Items {
+			if IsManaged(o.Labels) && want.Find(gvk.Kind, o.Name) != nil {
+				continue
+			}
+			out = append(out, gvk.Kind+"/"+o.Name)
+		}
+	}
 	return out, nil
 }
 
@@ -814,10 +894,90 @@ func RouteAdmission(route *unstructured.Unstructured, host string) (bool, string
 	return true, "Admitted", ""
 }
 
-// withdrawRedirect empties the redirect URIs of an existing OAuthClient
-// while the Route is not admitted for its host: the URI it holds may name a
-// host the portal no longer has, free for another Route to claim.
-func (r *Reconciler) withdrawRedirect(ctx context.Context, cr *v1alpha1.DRAGPUPortal, want Rendered) {
+// IngressOperatorNamespace holds the IngressControllers, one per router.
+const IngressOperatorNamespace = "openshift-ingress-operator"
+
+// ReasonRouterUnverified and ReasonInterNamespaceAllowed are reasons of
+// RouteAdmitted=False for a Route admitted by a router whose route
+// admission the operator could not read, or which lets Routes of other
+// namespaces claim the host.
+const (
+	ReasonRouterUnverified      = "RouterUnverified"
+	ReasonInterNamespaceAllowed = "InterNamespaceAllowed"
+)
+
+// AdmittingRouters returns the routerName of every entry of status.ingress
+// for host whose Admitted condition is True.
+func AdmittingRouters(route *unstructured.Unstructured, host string) []string {
+	var out []string
+	ingress, _, _ := unstructured.NestedSlice(route.Object, "status", "ingress")
+	for _, in := range ingress {
+		m, ok := in.(map[string]any)
+		if !ok || m["host"] != host {
+			continue
+		}
+		conds, _ := m["conditions"].([]any)
+		for _, c := range conds {
+			if cm, ok := c.(map[string]any); ok && cm["type"] == "Admitted" && cm["status"] == "True" {
+				router, _ := m["routerName"].(string)
+				out = append(out, router)
+			}
+		}
+	}
+	return out
+}
+
+// RouterOwnership tells whether every router that admitted the Route for
+// host keeps a host to the namespace that claimed it first: the
+// IngressController of that name (get) leaves
+// spec.routeAdmission.namespaceOwnership unset or Strict. With
+// InterNamespaceAllowed, a Route of another namespace may claim the same
+// host with a longer path, /oauth/callback for one, and receive the OAuth
+// redirects. A router whose IngressController cannot be read is not
+// trusted either. Otherwise it returns a reason and a message.
+func RouterOwnership(route *unstructured.Unstructured, host string, get func(name string) (*unstructured.Unstructured, error)) (bool, string, string) {
+	for _, name := range AdmittingRouters(route, host) {
+		ic, err := get(name)
+		if err != nil {
+			return false, ReasonRouterUnverified, fmt.Sprintf("cannot read the IngressController %s/%s of the router %q that admitted the Route (%s), so no OAuth redirect URI or public URL is written: the operator cannot tell whether Routes of other namespaces may claim paths under %s",
+				IngressOperatorNamespace, name, name, apierrors.ReasonForError(err), host)
+		}
+		if own, _, _ := unstructured.NestedString(ic.Object, "spec", "routeAdmission", "namespaceOwnership"); own != "" && own != "Strict" {
+			return false, ReasonInterNamespaceAllowed, fmt.Sprintf("the IngressController %s/%s sets spec.routeAdmission.namespaceOwnership to %s: a Route of another namespace may claim a path under %s, such as /oauth/callback, so no OAuth redirect URI or public URL is written. "+
+				"Set it to Strict, or serve the portal through a router that does (spec.route.host on a shard with Strict)", IngressOperatorNamespace, name, own, host)
+		}
+	}
+	return true, "Admitted", ""
+}
+
+// ingressController reads the IngressController of a router.
+func (r *Reconciler) ingressController(ctx context.Context) func(string) (*unstructured.Unstructured, error) {
+	return func(name string) (*unstructured.Unstructured, error) {
+		if name == "" {
+			return nil, apierrors.NewBadRequest("the status.ingress entry names no router")
+		}
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(ingressControllerGVK)
+		if err := r.Kube.Get(ctx, client.ObjectKey{Namespace: IngressOperatorNamespace, Name: name}, u); err != nil {
+			return nil, err
+		}
+		return u, nil
+	}
+}
+
+// withdrawRedirect empties the redirect URIs of an existing OAuthClient,
+// and the public URL of the portal, while the Route is not admitted for its
+// host through routers the operator trusts: the URI it holds may name a
+// host the portal no longer has, free for another Route to claim. The
+// running portal keeps the public URL it read at start; it is reached only
+// through the Route.
+func (r *Reconciler) withdrawRedirect(ctx context.Context, cr *v1alpha1.DRAGPUPortal, want Rendered, ns string) {
+	var pub corev1.ConfigMap
+	if err := r.Kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: PublicURLConfigMap}, &pub); err == nil && pub.Data["publicURL"] != "" {
+		if err := r.Kube.Apply(ctx, PublicURLConfig(ns, "")); err != nil {
+			setCondition(cr, ConditionFor(PartConfiguration), false, "ApplyFailed", fmt.Sprintf("ConfigMap %s: %v", PublicURLConfigMap, err))
+		}
+	}
 	if len(want[PartOAuthClient]) == 0 {
 		return
 	}

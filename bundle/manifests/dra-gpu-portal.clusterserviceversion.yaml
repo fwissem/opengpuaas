@@ -307,6 +307,34 @@ spec:
           verbs:
           - list
         - apiGroups:
+          - apps
+          resources:
+          - deployments
+          - replicasets
+          - statefulsets
+          - daemonsets
+          verbs:
+          - list
+        - apiGroups:
+          - batch
+          resources:
+          - jobs
+          - cronjobs
+          verbs:
+          - list
+        - apiGroups:
+          - apps.openshift.io
+          resources:
+          - deploymentconfigs
+          verbs:
+          - list
+        - apiGroups:
+          - operator.openshift.io
+          resources:
+          - ingresscontrollers
+          verbs:
+          - get
+        - apiGroups:
           - authorization.k8s.io
           resources:
           - selfsubjectaccessreviews

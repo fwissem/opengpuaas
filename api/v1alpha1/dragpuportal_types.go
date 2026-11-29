@@ -277,9 +277,10 @@ type DRAGPUPortalStatus struct {
 	// UnexpectedServiceAccountUse lists, in an application namespace that
 	// existed before the operator took it, the ServiceAccounts with the
 	// application's names that the operator did not create
-	// (ServiceAccount/<name>) and the Pods that run as one of those names
-	// (Pod/<name>); the operator does not install into the namespace while
-	// any exists.
+	// (ServiceAccount/<name>) and, before the operator's first install
+	// there, every Pod, Deployment, ReplicaSet, StatefulSet, DaemonSet, Job,
+	// CronJob and DeploymentConfig it did not create (<Kind>/<name>); the
+	// operator does not install into the namespace while any exists.
 	// +optional
 	// +listType=atomic
 	UnexpectedServiceAccountUse []string `json:"unexpectedServiceAccountUse,omitempty"`
