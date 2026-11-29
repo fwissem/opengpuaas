@@ -358,11 +358,12 @@ func TestProbeAndMetricsHandlers(t *testing.T) {
 		t.Fatal(err)
 	}
 	httpRequestsTotal.WithLabelValues(routeMe, "200")
+	httpRequestDuration.WithLabelValues(routeMe).Observe(0)
 	metrics := MetricsHandler(reg)
 	rec := httptest.NewRecorder()
 	metrics.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
 	body, _ := io.ReadAll(rec.Body)
-	for _, name := range []string{"portal_http_requests_total", "portal_sar_total"} {
+	for _, name := range []string{"portal_http_requests_total", "portal_http_request_duration_seconds_bucket", "portal_sar_total"} {
 		if !strings.Contains(string(body), name) {
 			t.Errorf("metrics lack %s", name)
 		}

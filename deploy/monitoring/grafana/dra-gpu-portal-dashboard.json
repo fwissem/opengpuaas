@@ -1372,7 +1372,7 @@
     {
       "type": "timeseries",
       "title": "Request latency p95 by route",
-      "description": "95th percentile of portal_http_request_duration_seconds on the user listener, by route. A slow Admin page shows here.",
+      "description": "95th percentile of portal_http_request_duration_seconds on the user listener, by route. A slow Admin page shows here. The value is bucket-quantised: it is the next bucket edge, so 2.5 s means between 1 and 2.5 s.",
       "id": 26,
       "datasource": {
         "type": "prometheus",

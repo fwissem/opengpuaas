@@ -43,7 +43,7 @@ const (
 // served from the cache are not counted.
 //
 // PromQL: sum by (result) (rate(portal_sar_total[5m]))
-// Alert idea: errors are most of the reviews for 10 minutes (the API server
+// Alert idea: more than a tenth of the reviews are errors for 10 minutes (the API server
 // or its RBAC is failing, and users get 503), for example
 // sum(rate(portal_sar_total{result="error"}[5m])) > 0.1 * sum(rate(portal_sar_total[5m])).
 var sarTotal = prometheus.NewCounterVec(prometheus.CounterOpts{

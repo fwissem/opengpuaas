@@ -490,7 +490,8 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 		if rec.code == 0 {
 			rec.code = http.StatusOK
 		}
-		route, elapsed := s.routeName(r.URL.Path), time.Since(start)
+		elapsed := time.Since(start)
+		route := s.routeName(r.URL.Path)
 		httpRequestsTotal.WithLabelValues(route, strconv.Itoa(rec.code)).Inc()
 		httpRequestDuration.WithLabelValues(route).Observe(elapsed.Seconds())
 		s.log.Info("request", "method", r.Method, "path", r.URL.Path, "status", rec.code,
