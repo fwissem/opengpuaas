@@ -37,6 +37,7 @@ func (metricsSAR) Create(_ context.Context, sar *authorizationv1.SubjectAccessRe
 // with --metrics-tls-cert-file: TLS with the certificate, and a bearer token
 // allowed to get /metrics on every request.
 func TestSecureMetricsListener(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	certPath, keyPath := filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")
 	writeCert(t, certPath, keyPath, 7)

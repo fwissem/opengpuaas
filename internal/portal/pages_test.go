@@ -13,6 +13,7 @@ import (
 )
 
 func TestInventoryPage(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	rec := s.do("GET", "/inventory", "alice")
 	if rec.Code != 200 {
@@ -56,6 +57,7 @@ func TestInventoryPage(t *testing.T) {
 }
 
 func TestInventoryPageAdminBadge(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	body := s.do("GET", "/inventory", "root").Body.String()
 	if !strings.Contains(body, `<span class="label label-blue">Admin</span>`) {
@@ -64,6 +66,7 @@ func TestInventoryPageAdminBadge(t *testing.T) {
 }
 
 func TestInventoryPageEscapes(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	body := s.do("GET", "/inventory", "alice").Body.String()
 	if strings.Contains(body, "<script>alert(1)</script>") {
@@ -75,6 +78,7 @@ func TestInventoryPageEscapes(t *testing.T) {
 }
 
 func TestInventoryPageMarkingUnknown(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	if strings.Contains(s.do("GET", "/inventory", "alice").Body.String(), "cannot be read") {
 		t.Error("warning shown although the marking is known")
@@ -82,6 +86,7 @@ func TestInventoryPageMarkingUnknown(t *testing.T) {
 }
 
 func TestInventoryAPI(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	rec := s.do("GET", "/api/v1/inventory", "alice")
 	if rec.Code != 200 {
@@ -106,6 +111,7 @@ func TestInventoryAPI(t *testing.T) {
 }
 
 func TestInventoryFailure(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	s.srv.inventory.reader.(*invReader).listErr = errTest
 	for _, path := range []string{"/inventory", "/api/v1/inventory"} {
@@ -117,6 +123,7 @@ func TestInventoryFailure(t *testing.T) {
 }
 
 func TestInventoryRefresh(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	r := s.srv.inventory.reader.(*invReader)
 	s.do("GET", "/inventory", "alice")
@@ -140,6 +147,7 @@ func TestInventoryRefresh(t *testing.T) {
 }
 
 func TestRootRedirect(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	rec := s.do("GET", "/", "alice")
 	if rec.Code != 303 || rec.Header().Get("Location") != "/inventory" {
@@ -149,6 +157,7 @@ func TestRootRedirect(t *testing.T) {
 }
 
 func TestStatic(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	// No identity is needed.
 	rec := s.do("GET", "/static/portal.css", "")
@@ -197,6 +206,7 @@ func TestStatic(t *testing.T) {
 }
 
 func TestTemplatesParseOnce(t *testing.T) {
+	t.Parallel()
 	// The embedded templates parse, and a broken one is an error, not a
 	// panic or a page at request time.
 	if _, err := parsePages(ui.Templates()); err != nil {
@@ -218,6 +228,7 @@ func TestTemplatesParseOnce(t *testing.T) {
 var eventAttr = regexp.MustCompile(`(?i)<[^>]*\son[a-z]+\s*=`)
 
 func TestEmbeddedFilesOnly(t *testing.T) {
+	t.Parallel()
 	for _, s := range []string{`<a href="/" onclick="x()">`, `<body
  onload = "x()">`, `<img src=x ONerror=y>`} {
 		if !eventAttr.MatchString(s) {

@@ -129,6 +129,7 @@ func wantLocation(t *testing.T, rec *httptest.ResponseRecorder, want string) {
 }
 
 func TestRefusedPageRedirectsToSignOut(t *testing.T) {
+	t.Parallel()
 	s := newStrictServer(t)
 	// The strict server accepts tokenAlice.
 	if rec := s.do(http.MethodGet, "/inventory", "alice"); rec.Code != http.StatusOK {
@@ -136,6 +137,7 @@ func TestRefusedPageRedirectsToSignOut(t *testing.T) {
 	}
 	for name, req := range refusedRequests() {
 		t.Run(name, func(t *testing.T) {
+			// serial: one server with identity and relogin caches shared by the rows
 			rec := serve(s, req())
 			if rec.Code != http.StatusFound {
 				t.Fatalf("code %d, want 302; body %q", rec.Code, rec.Body.String())
@@ -194,6 +196,7 @@ func TestRefusedPageRedirectsToSignOut(t *testing.T) {
 }
 
 func TestRefusedRequestKinds(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	for _, tt := range []struct {
 		name, method, path, accept string
@@ -211,6 +214,7 @@ func TestRefusedRequestKinds(t *testing.T) {
 		{"DELETE", http.MethodDelete, "/inventory", "", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			// serial: one server with identity and relogin caches shared by the rows
 			for _, cookie := range []bool{false, true} {
 				r := httptest.NewRequest(tt.method, tt.path, nil)
 				r.Header.Set(auth.DefaultTokenHeader, "sha256~unknown-0123456789")
@@ -252,6 +256,7 @@ func TestRefusedRequestKinds(t *testing.T) {
 }
 
 func TestRefusedWriteUnchanged(t *testing.T) {
+	t.Parallel()
 	// A write keeps its own guard: a refused identity is a 401 (here after
 	// the origin check), the page that asks to reload, never a redirect.
 	s := newTestServer(t)
@@ -275,6 +280,7 @@ func TestRefusedWriteUnchanged(t *testing.T) {
 }
 
 func TestUnavailableIdentityPageIs503(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	s.tokens.mu.Lock()
 	s.tokens.err = errors.New("timeout")
@@ -306,6 +312,7 @@ func (failingTokenObjects) Get(context.Context, client.ObjectKey, client.Object,
 // TestTokenObjectFailureIsNotARefusal: a failed read of the token's record is
 // an outage, so a page answers 503 and the user's session is not signed out.
 func TestTokenObjectFailureIsNotARefusal(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	s.srv.authn = auth.NewAuthenticator(strictReviewer{}, auth.AuthenticatorOptions{
 		UserHeader: auth.DefaultUserHeader, CacheTTL: time.Minute, Timeout: time.Second,
@@ -325,6 +332,7 @@ func TestTokenObjectFailureIsNotARefusal(t *testing.T) {
 }
 
 func TestAcceptedIdentityClearsRelogin(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	for _, path := range []string{"/inventory", "/api/v1/me"} {
 		r := httptest.NewRequest(http.MethodGet, path, nil)
@@ -348,6 +356,7 @@ func TestAcceptedIdentityClearsRelogin(t *testing.T) {
 }
 
 func TestStaticNeedsNoIdentity(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	r := httptest.NewRequest(http.MethodGet, "/static/portal.css", nil)
 	r.Header.Set(auth.DefaultTokenHeader, "sha256~unknown-0123456789")
@@ -360,6 +369,7 @@ func TestStaticNeedsNoIdentity(t *testing.T) {
 }
 
 func TestReloginIgnoresRedirectParameters(t *testing.T) {
+	t.Parallel()
 	// No value of the request reaches the Location: no open redirect.
 	s := newTestServer(t)
 	for _, target := range []string{"/inventory?rd=https://evil.example.com", "/namespaces?next=//evil.example.com", "/assign?rd=%2F%2Fevil.example.com"} {

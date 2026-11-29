@@ -65,6 +65,7 @@ func isNotFoundPage(rec *httptest.ResponseRecorder) bool {
 // router: the status code is the one the portal always gave, the body is
 // the message page with its sentence and way back.
 func TestRefusalPages(t *testing.T) {
+	t.Parallel()
 	timeout := apierrors.NewTimeoutError("the server was too slow", 1)
 	for _, tt := range []struct {
 		name  string
@@ -278,6 +279,7 @@ func TestRefusalPages(t *testing.T) {
 			}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			s := newAdminServer(t)
 			if tt.setup != nil {
 				// One goroutine: the fakes need no lock here.
@@ -321,6 +323,7 @@ func TestRefusalPages(t *testing.T) {
 // TestRefusalCausesLogged: the page does not tell the causes of a stale
 // form apart; the log does.
 func TestRefusalCausesLogged(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), false)
 	s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true, "Origin", "https://evil.example.com")
@@ -334,6 +337,7 @@ func TestRefusalCausesLogged(t *testing.T) {
 // TestNotFoundPagesIdentical: a 404 is the same page whether the object is
 // missing, hidden from the user, or the path is no route at all.
 func TestNotFoundPagesIdentical(t *testing.T) {
+	t.Parallel()
 	s := newAdminServer(t)
 	idleAssignment(s, "team-a", "gpu-x")
 	cookie, _ := csrfFor(t, s, tokenAlice)
@@ -361,6 +365,7 @@ func TestNotFoundPagesIdentical(t *testing.T) {
 // TestAPIRefusalsStayPlain: under /api/ the refusals keep their short
 // plain bodies.
 func TestAPIRefusalsStayPlain(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	for _, tt := range []struct {
 		name string
@@ -374,6 +379,7 @@ func TestAPIRefusalsStayPlain(t *testing.T) {
 		{"identity refused", s.do(http.MethodGet, "/api/v1/me", "", auth.DefaultTokenHeader, "sha256~unknown-0123456789"), 401, "unauthorized\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			if tt.rec.Code != tt.code || tt.rec.Body.String() != tt.body || !strings.HasPrefix(tt.rec.Header().Get("Content-Type"), "text/plain") {
 				t.Fatalf("code %d type %q body %q, want %d %q", tt.rec.Code, tt.rec.Header().Get("Content-Type"), tt.rec.Body.String(), tt.code, tt.body)
 			}
@@ -393,6 +399,7 @@ func TestAPIRefusalsStayPlain(t *testing.T) {
 // TestRefusalHelpers covers the refusals no fake can provoke through the
 // router (a failing random source or template), on a page and on the API.
 func TestRefusalHelpers(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	for _, tt := range []struct {
 		name   string
@@ -409,6 +416,7 @@ func TestRefusalHelpers(t *testing.T) {
 		{"not enabled", func(w http.ResponseWriter, r *http.Request) { s.srv.refuseNotEnabled(w, r, "team-x") }, 403, textNotEnabled("team-x"), "forbidden\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			// serial: one server and its log buffer shared by the rows
 			rec := httptest.NewRecorder()
 			securityHeaders(http.HandlerFunc(tt.refuse)).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/namespaces", nil))
 			wantRefusalPage(t, rec, tt.code, tt.text)

@@ -73,6 +73,7 @@ func postWrite(s testServer, token string, cookie *http.Cookie, csrf, body strin
 }
 
 func TestMutatingRoute(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	p := withWriteRoute(s)
 	cookie, tok := csrfFor(t, s, tokenAlice)
@@ -117,6 +118,7 @@ func TestMutatingRoute(t *testing.T) {
 }
 
 func TestMutatingRouteRefusals(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	p := withWriteRoute(s)
 	cookie, tok := csrfFor(t, s, tokenAlice)
@@ -133,6 +135,7 @@ func TestMutatingRouteRefusals(t *testing.T) {
 		"no identity":               {postWrite(s, "", cookie, tok, ""), http.StatusUnauthorized},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if tt.rec.Code != tt.code {
 				t.Fatalf("code = %d, want %d", tt.rec.Code, tt.code)
 			}
@@ -168,6 +171,7 @@ func TestMutatingRouteRefusals(t *testing.T) {
 }
 
 func TestMutatingBodyLimit(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	cookie, tok := csrfFor(t, s, tokenAlice)
 	var readErr error
@@ -187,6 +191,7 @@ func TestMutatingBodyLimit(t *testing.T) {
 }
 
 func TestMethodsOnWritePath(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	withWriteRoute(s)
 	rec := s.do("GET", testWritePath, "alice")
@@ -202,6 +207,7 @@ func TestMethodsOnWritePath(t *testing.T) {
 // TestEveryWriteRouteIsWrapped checks the route table: every non-GET route
 // goes through mutating, and the form routes are there.
 func TestEveryWriteRouteIsWrapped(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	for _, want := range []string{"POST " + routeAssign, "POST " + routeRelease, "POST " + routeRenew,
 		"POST " + routeAdminRenew, "POST " + routeAdminDelete, "POST " + routeAdminQuotaCreate, "POST " + routeAdminQuotaUpdate,
@@ -236,6 +242,7 @@ func TestEveryWriteRouteIsWrapped(t *testing.T) {
 // admin route, the claimed (never trusted) user and a token hash prefix on a
 // user route, and never the token itself.
 func TestRefusedWriteLogsIdentity(t *testing.T) {
+	t.Parallel()
 	const secret = tokenAlice
 	wantHash := auth.TokenKey(secret)[:8]
 
@@ -267,6 +274,7 @@ func TestRefusedWriteLogsIdentity(t *testing.T) {
 			map[string]string{"user": "root", "claimedUser": "", "tokenHash": ""}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			s := newTestServer(t)
 			h := func(w http.ResponseWriter, _ *http.Request, _ auth.Identity, _ FreshChecker) {
 				w.WriteHeader(http.StatusNoContent)

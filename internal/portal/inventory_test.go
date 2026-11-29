@@ -247,6 +247,7 @@ func sizeOf(t *testing.T, sizes []SizeView, memory string) SizeView {
 }
 
 func TestInventoryView(t *testing.T) {
+	t.Parallel()
 	inv, _ := newInventory(t, newInvReader())
 	v, err := inv.View(context.Background(), false)
 	if err != nil {
@@ -305,6 +306,7 @@ func TestInventoryView(t *testing.T) {
 }
 
 func TestInventoryNoAssignments(t *testing.T) {
+	t.Parallel()
 	r := newInvReader()
 	r.assignments = nil
 	r.params = nil // no ConfigMap: nothing reserved
@@ -323,6 +325,7 @@ func TestInventoryNoAssignments(t *testing.T) {
 }
 
 func TestInventoryMarkingUnreadable(t *testing.T) {
+	t.Parallel()
 	r := newInvReader()
 	r.paramsErr = apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, "p", errors.New("no"))
 	inv, _ := newInventory(t, r)
@@ -339,6 +342,7 @@ func TestInventoryMarkingUnreadable(t *testing.T) {
 }
 
 func TestInventoryMarkingOff(t *testing.T) {
+	t.Parallel()
 	r := newInvReader()
 	r.paramsErr = errors.New("must not be read")
 	cfg := testConfig()
@@ -351,6 +355,7 @@ func TestInventoryMarkingOff(t *testing.T) {
 }
 
 func TestInventoryMissingClass(t *testing.T) {
+	t.Parallel()
 	r := newInvReader()
 	delete(r.classes, "pool-b")
 	inv, _ := newInventory(t, r)
@@ -367,6 +372,7 @@ func TestInventoryMissingClass(t *testing.T) {
 }
 
 func TestInventoryErrors(t *testing.T) {
+	t.Parallel()
 	r := newInvReader()
 	r.listErr = errors.New("api down")
 	inv, clk := newInventory(t, r)
@@ -382,6 +388,7 @@ func TestInventoryErrors(t *testing.T) {
 }
 
 func TestInventoryCache(t *testing.T) {
+	t.Parallel()
 	r := newInvReader()
 	inv, clk := newInventory(t, r)
 	ctx := context.Background()

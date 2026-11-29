@@ -40,6 +40,7 @@ func (k *fakeKube) apiCalls() (lists, gets int) {
 }
 
 func TestAdminPageLoadBounded(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name                string
 		namespaces, perNS   int
@@ -50,6 +51,7 @@ func TestAdminPageLoadBounded(t *testing.T) {
 		{name: "many", namespaces: 100, perNS: 20, events: 5000, wantRows: adminTableCap, wantTotal: 2000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			s := newAdminServer(t)
 			now := s.clk.Now()
 			s.kube.mu.Lock()
@@ -133,6 +135,7 @@ func TestAdminPageLoadBounded(t *testing.T) {
 }
 
 func TestAdminPageFiltersPastTheCap(t *testing.T) {
+	t.Parallel()
 	s := newAdminServer(t)
 	now := s.clk.Now()
 	for i := range adminTableCap + 10 {
@@ -153,6 +156,7 @@ func TestAdminPageFiltersPastTheCap(t *testing.T) {
 }
 
 func TestAdminHistoryCached(t *testing.T) {
+	t.Parallel()
 	s := newAdminServer(t)
 	now := s.clk.Now()
 	s.kube.events = append(s.kube.events, assignmentEvent("team-a", "x", "First", "m", now))
@@ -188,6 +192,7 @@ func TestAdminHistoryCached(t *testing.T) {
 }
 
 func TestFavicon(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	for _, method := range []string{"GET", "HEAD"} {
 		rec := s.do(method, "/favicon.ico", "")
