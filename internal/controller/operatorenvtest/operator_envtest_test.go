@@ -105,9 +105,17 @@ func run(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "setup: %v\n", err)
 		return 1
 	}
+	// The stand-in stops, and is awaited, before envtest stops.
 	checkCtx, stop := context.WithCancel(ctx)
-	defer stop()
-	go typeCheckPolicies(checkCtx)
+	checked := make(chan struct{})
+	go func() {
+		defer close(checked)
+		typeCheckPolicies(checkCtx)
+	}()
+	defer func() {
+		stop()
+		<-checked
+	}()
 	return m.Run()
 }
 
@@ -120,8 +128,9 @@ const envtestTypeError = "envtestTypeError"
 // controller of kube-controller-manager does, which envtest does not run (a
 // policy's status.typeChecking stays empty there): for every policy whose
 // current generation has no result, it writes status.observedGeneration and
-// status.typeChecking, with a warning for each variable or validation
-// expression that carries envtestTypeError.
+// status.typeChecking, with a warning for each expression (match
+// condition, variable, validation, message, audit annotation) that carries
+// envtestTypeError.
 func typeCheckPolicies(ctx context.Context) {
 	for ctx.Err() == nil {
 		var list admissionregistrationv1.ValidatingAdmissionPolicyList
@@ -137,12 +146,18 @@ func typeCheckPolicies(ctx context.Context) {
 						tc.ExpressionWarnings = append(tc.ExpressionWarnings, admissionregistrationv1.ExpressionWarning{FieldRef: ref, Warning: "undeclared reference to '" + envtestTypeError + "'"})
 					}
 				}
+				for j, c := range p.Spec.MatchConditions {
+					warn(fmt.Sprintf("spec.matchConditions[%d].expression", j), c.Expression)
+				}
 				for j, v := range p.Spec.Variables {
 					warn(fmt.Sprintf("spec.variables[%d].expression", j), v.Expression)
 				}
 				for j, v := range p.Spec.Validations {
 					warn(fmt.Sprintf("spec.validations[%d].expression", j), v.Expression)
 					warn(fmt.Sprintf("spec.validations[%d].messageExpression", j), v.MessageExpression)
+				}
+				for j, a := range p.Spec.AuditAnnotations {
+					warn(fmt.Sprintf("spec.auditAnnotations[%d].valueExpression", j), a.ValueExpression)
 				}
 				p.Status.ObservedGeneration = p.Generation
 				p.Status.TypeChecking = tc
@@ -317,8 +332,17 @@ const (
 func (k typeErrorKube) Apply(ctx context.Context, u *unstructured.Unstructured) error {
 	if u.GetKind() == "ValidatingAdmissionPolicy" && u.GetName() == typeErrorPolicy {
 		u = u.DeepCopy()
-		vars, _, _ := unstructured.NestedSlice(u.Object, "spec", "variables")
-		v := vars[typeErrorVariable].(map[string]any)
+		vars, _, err := unstructured.NestedSlice(u.Object, "spec", "variables")
+		if err != nil {
+			return fmt.Errorf("variables of %s: %w", typeErrorPolicy, err)
+		}
+		if len(vars) <= typeErrorVariable {
+			return fmt.Errorf("%s has %d variables, no variable %d", typeErrorPolicy, len(vars), typeErrorVariable)
+		}
+		v, ok := vars[typeErrorVariable].(map[string]any)
+		if !ok {
+			return fmt.Errorf("variable %d of %s is a %T, not an object", typeErrorVariable, typeErrorPolicy, vars[typeErrorVariable])
+		}
 		if v["name"] != "containers" {
 			return fmt.Errorf("variable %d of %s is %v, not containers", typeErrorVariable, typeErrorPolicy, v["name"])
 		}
@@ -742,6 +766,9 @@ func testTypeErrorLeavesNoBinding(t *testing.T) {
 		}
 		if r := condition(t, operator.ConditionReady); r == nil || r.Status != metav1.ConditionFalse || r.Reason != operator.ReasonExpressionError {
 			t.Fatalf("Ready %+v", r)
+		}
+		if r := condition(t, operator.ConditionFor(operator.PartPolicies)); r == nil || r.Status != metav1.ConditionFalse || r.Reason != operator.ReasonExpressionError {
+			t.Fatalf("%s %+v", operator.ConditionFor(operator.PartPolicies), r)
 		}
 	}
 	if !exists(t, &admissionregistrationv1.ValidatingAdmissionPolicy{}, client.ObjectKey{Name: typeErrorPolicy}) {

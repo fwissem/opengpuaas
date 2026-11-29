@@ -218,13 +218,19 @@ func TestTypeCheckDetectsSchemaErrors(t *testing.T) {
 			t.Errorf("delete policy %s: %v", name, err)
 		}
 	})
+	// Decoded afresh on every read (a decode into a reused object keeps
+	// fields the response omits); the last complete result is copied out.
 	var got admissionregistrationv1.ValidatingAdmissionPolicy
 	poll(t, 2*time.Minute, "policy "+name+" type-checked", func(ctx context.Context) (bool, string) {
-		if err := k8sClient.Get(ctx, client.ObjectKey{Name: name}, &got); err != nil {
+		var cur admissionregistrationv1.ValidatingAdmissionPolicy
+		if err := k8sClient.Get(ctx, client.ObjectKey{Name: name}, &cur); err != nil {
 			return false, err.Error()
 		}
-		return got.Status.ObservedGeneration == got.Generation && got.Status.TypeChecking != nil,
-			fmt.Sprintf("observedGeneration=%d generation=%d typeChecking=%v", got.Status.ObservedGeneration, got.Generation, got.Status.TypeChecking != nil)
+		done := cur.Status.ObservedGeneration == cur.Generation && cur.Status.TypeChecking != nil
+		if done {
+			got = cur
+		}
+		return done, fmt.Sprintf("observedGeneration=%d generation=%d typeChecking=%v", cur.Status.ObservedGeneration, cur.Generation, cur.Status.TypeChecking != nil)
 	})
 	warnings := got.Status.TypeChecking.ExpressionWarnings
 	if len(warnings) == 0 {
