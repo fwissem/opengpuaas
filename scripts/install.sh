@@ -19,7 +19,12 @@
 # administrator (the install creates cluster-scoped objects).
 #
 # Steps:
-#   1. oc apply -k <overlay>, then label the namespace
+#   1. in two passes: first the overlay's ValidatingAdmissionPolicies alone,
+#      without their bindings, then a wait of up to 60 s for the API
+#      server's type check of each, stopping with nothing bound when an
+#      expression does not compile (a bound policy that fails closed would
+#      deny every pod or namespace write it matches, cluster-wide); then
+#      oc apply -k <overlay>, and label the namespace
 #      openshift.io/cluster-monitoring=true so that the platform Prometheus
 #      scrapes the controller and the portal (idempotent)
 #   2. bind the given administrators to the ClusterRole gaas-admin with
@@ -107,8 +112,96 @@ trap cleanup EXIT
 
 # ---------------------------------------------------------------- step 1
 step "1. Apply the overlay (namespace, CRD, RBAC, policies, controller, portal)"
-# One pass is enough: oc applies the Namespace before the objects in it, and
-# this overlay has been applied in one pass many times on the development
+# Pass 1: the ValidatingAdmissionPolicies alone, no binding and nothing else.
+# Several policies match every pod write (or every namespace write) in the
+# cluster with failurePolicy Fail, and their settings are CEL literals the
+# overlay patches. The API server refuses an expression that does not parse
+# or whose literals do not type-check, but checks the expressions against the
+# schema of the matched kinds only after storing the policy, asynchronously
+# (status.typeChecking.expressionWarnings): once bound, such a policy denies
+# every request it matches, system pods included. So the policies are applied
+# first, unbound and harmless, and the bindings only once the API server has
+# type-checked the current generation of each without a warning. On an
+# upgrade the bindings already exist; the check still stops before anything
+# else changes and says what to undo.
+# Prints the ValidatingAdmissionPolicy documents of the rendered overlay
+# (with -n: their names only).
+policy_docs() {
+  printf '%s\n' "$rendered" | tr -d '\r' | awk -v names="${1:-}" '
+    function flush() {
+      if (keep) { if (names == "-n") print name; else printf "---\n%s", doc }
+      doc = ""; keep = 0; meta = 0; name = ""
+    }
+    /^---$/ { flush(); next }
+    {
+      doc = doc $0 "\n"
+      if ($0 == "kind: ValidatingAdmissionPolicy") keep = 1
+      if ($0 == "metadata:") { meta = 1; next }
+      if (meta && name == "" && /^  name: /) name = $2
+      if (/^[^ ]/) meta = 0
+    }
+    END { flush() }'
+}
+policies="$(policy_docs -n)"
+[ -n "$policies" ] || { echo "no ValidatingAdmissionPolicy in the rendered output" >&2; exit 1; }
+show "oc kustomize $overlay | <only the ValidatingAdmissionPolicy documents> | oc apply -f -   (pass 1: the policies, no binding)"
+printf '%s\n' "$policies" | sed 's/^/    /'
+if [ "$print_only" -eq 0 ]; then
+  policy_docs | oc apply -f - ||
+    { echo "the API server refused a policy (above: an expression that does not parse, or a literal of the wrong type); no binding was applied and nothing else was changed. Fix the overlay and run again." >&2; exit 1; }
+fi
+# One line per policy: generation|observedGeneration|typeChecking. The type
+# check is done for the current generation when the two numbers agree and
+# typeChecking is present (an earlier generation's result does not count).
+tc_query='{.metadata.generation}{"|"}{.status.observedGeneration}{"|"}{.status.typeChecking}'
+warn_query='{range .status.typeChecking.expressionWarnings[*]}{.fieldRef}{": "}{.warning}{"\n"}{end}'
+show "oc get validatingadmissionpolicy <name> -o 'jsonpath=$tc_query'   (each policy; wait up to 60 s for observedGeneration = generation and typeChecking present)"
+show "oc get validatingadmissionpolicy <name> -o 'jsonpath=$warn_query'   (stop, binding nothing, if any policy has an expression warning)"
+if [ "$print_only" -eq 0 ]; then
+  pending="$policies"
+  broken=""
+  i=0
+  while [ -n "$pending" ] && [ "$i" -lt 30 ]; do
+    still=""
+    for p in $pending; do
+      line="$( (oc get validatingadmissionpolicy "$p" -o "jsonpath=$tc_query" 2>/dev/null || true) | tr -d '\r' | head -n 1)"
+      gen="${line%%|*}"
+      rest="${line#*|}"
+      obs="${rest%%|*}"
+      tc="${rest#*|}"
+      if [ -n "$gen" ] && [ "$gen" = "$obs" ] && [ -n "$tc" ] && [ "$line" != "$rest" ]; then
+        case "$tc" in *expressionWarnings*) broken="$broken $p" ;; esac
+      else
+        still="$still $p"
+      fi
+    done
+    pending="$still"
+    [ -n "$pending" ] || break
+    i=$((i + 1))
+    sleep 2
+  done
+  if [ -n "$broken" ]; then
+    for p in $broken; do
+      echo "ValidatingAdmissionPolicy $p: an expression does not compile:" >&2
+      oc get validatingadmissionpolicy "$p" -o "jsonpath=$warn_query" 2>&1 | tr -d '\r' | sed 's/^/    /' >&2
+      bound="$(oc get validatingadmissionpolicybindings -o "jsonpath={range .items[?(@.spec.policyName==\"$p\")]}{.metadata.name}{\" \"}{end}" 2>/dev/null | tr -d '\r')"
+      bound="${bound% }"
+      if [ -n "$bound" ]; then
+        echo "    It is ALREADY BOUND from an earlier install ($bound): it denies every request it matches now. Apply the previous overlay again, or delete the binding (oc delete validatingadmissionpolicybinding $bound), at once." >&2
+      fi
+    done
+    echo "Most likely a literal patched in the overlay has the wrong type for the field it is compared with (a list where a string is expected, or the reverse: pools and other lists are [\"a\", \"b\"], an identity, an image or a label key is \"...\"), or a patch replaced the wrong variable (they are addressed by index). No binding was applied and nothing else was changed. Fix the policy's variables in $overlay (docs/install.md, \"The private overlay\"), check with: oc get validatingadmissionpolicy <name> -o jsonpath='{.status.typeChecking}', and run again." >&2
+    exit 1
+  fi
+  if [ -n "$pending" ]; then
+    echo "the API server did not type-check these policies within 60 s:$pending. No binding was applied and nothing else was changed: a policy is not bound before its type check is known (oc get validatingadmissionpolicy <name> -o yaml shows status.observedGeneration and status.typeChecking). Run again." >&2
+    exit 1
+  fi
+  echo "the API server type-checked the $(printf '%s\n' "$policies" | wc -l | tr -d ' ') policies without warnings"
+fi
+# Pass 2: the whole overlay, policies again (unchanged), their bindings and
+# the rest. oc applies the Namespace before the objects in it, and this
+# overlay has been applied in one pass many times on the development
 # cluster. The order that matters is on uninstall (see uninstall.sh).
 run oc apply -k "$overlay" || { echo "apply failed" >&2; exit 1; }
 # The platform Prometheus (openshift-monitoring) reads the ServiceMonitors of
