@@ -981,15 +981,11 @@ func TestPolicyControllerAssignmentUpdate(t *testing.T) {
 	ga := plainAssignment(ns, "owned", time.Hour)
 	createWithFinalizer(t, alice, ga)
 
-	// update applies mutate to the latest version and sends it as c, as a dry run.
+	// update applies mutate to the latest version and sends it as c, as a dry
+	// run, reading again on a conflict: the controller updates the object too
+	// (its finalizer, its status), and a 409 would never reach the policy.
 	update := func(c client.Client, mutate func(*v1alpha1.GPUAssignment)) error {
-		ctx := testCtx(t)
-		cur, err := getAssignment(ctx, ga)
-		if err != nil {
-			t.Fatal(err)
-		}
-		mutate(cur)
-		return c.Update(ctx, cur, client.DryRunAll)
+		return updateAs(testCtx(t), c, ga, mutate, client.DryRunAll)
 	}
 	owner := fakeAssignment(t, ns)
 	addOwner := func(g *v1alpha1.GPUAssignment) {
@@ -1733,15 +1729,19 @@ func TestPolicyGPUAssignmentDurationShape(t *testing.T) {
 	}
 }
 
-// updateAs applies mutate to the latest version of ga and updates it as c.
-func updateAs(ctx context.Context, c client.Client, ga *v1alpha1.GPUAssignment, mutate func(*v1alpha1.GPUAssignment)) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+// updateAs applies mutate to the latest version of ga and updates it as c,
+// with opts (for example client.DryRunAll). On a conflict it reads the object
+// again and retries, because the controller updates it concurrently (its
+// finalizer, its status) and a 409 is answered before admission runs: a test
+// that wants the policy's verdict must get the request past the version check.
+func updateAs(ctx context.Context, c client.Client, ga *v1alpha1.GPUAssignment, mutate func(*v1alpha1.GPUAssignment), opts ...client.UpdateOption) error {
+	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		cur := &v1alpha1.GPUAssignment{}
 		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), cur); err != nil {
 			return err
 		}
 		mutate(cur)
-		return c.Update(ctx, cur)
+		return c.Update(ctx, cur, opts...)
 	})
 }
 
@@ -1804,15 +1804,11 @@ func TestPolicyReleaseFinalizer(t *testing.T) {
 	ga := plainAssignment(ns, "held", time.Hour)
 	createWithFinalizer(t, alice, ga)
 
-	// update applies mutate to the latest version and sends it as c, as a dry run.
+	// update applies mutate to the latest version and sends it as c, as a dry
+	// run, reading again on a conflict: the controller updates the object too
+	// (its finalizer, its status), and a 409 would never reach the policy.
 	update := func(c client.Client, mutate func(*v1alpha1.GPUAssignment)) error {
-		ctx := testCtx(t)
-		cur, err := getAssignment(ctx, ga)
-		if err != nil {
-			t.Fatal(err)
-		}
-		mutate(cur)
-		return c.Update(ctx, cur, client.DryRunAll)
+		return updateAs(testCtx(t), c, ga, mutate, client.DryRunAll)
 	}
 	const denial = "the finalizer gaas.dra-gpu-portal.io/release is managed by the GPU portal controller and cannot be removed"
 	wantDenied(t, "user removes the release finalizer", update(alice, func(g *v1alpha1.GPUAssignment) {
