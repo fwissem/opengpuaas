@@ -148,6 +148,10 @@ type SizesPublisher struct {
 	// paramsMissing is set while the ConfigMap is not found, so that its
 	// absence is logged at error level once, not on every retry.
 	paramsMissing bool
+	// synced is set once the cache has reported its informers synced, and
+	// published once a first publication ran to the end: until then no
+	// sizes key of a configured pool is removed (see publish).
+	synced, published bool
 	// unknownLogged is, by pool, the reserved card identities matching no
 	// card that were last logged, so the same list is not logged on every
 	// refresh.
@@ -365,6 +369,14 @@ func runDebounced(ctx context.Context, trigger <-chan struct{}, resync <-chan ti
 func (p *SizesPublisher) publish(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, sizesTimeout)
 	defer cancel()
+	// A cold cache lists no slices: the inventories would be empty and the
+	// published sizes removed, until the next refresh writes them back.
+	if p.cache != nil && !p.synced {
+		if !p.cache.WaitForCacheSync(ctx) {
+			return fmt.Errorf("the cache is not synced yet: %w", errReported)
+		}
+		p.synced = true
+	}
 	var cm *corev1.ConfigMap
 	var cmErr error
 	if p.params.Name != "" {
@@ -417,6 +429,16 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 		return cmErr
 	}
 	changes := diffSizes(cm.Data, desiredSizes(pools))
+	if !p.published {
+		// Second line of defence for the first publication of this
+		// process: an empty inventory of a configured pool is not taken
+		// for the pool having vanished. Its key stays until a later
+		// publication confirms it.
+		changes = slices.DeleteFunc(changes, func(c sizesChange) bool {
+			return c.Removed && slices.Contains(p.pools, strings.TrimPrefix(c.Key, SizesKeyPrefix))
+		})
+	}
+	p.published = true
 	if len(changes) == 0 {
 		return nil
 	}
