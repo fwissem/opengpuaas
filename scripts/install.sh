@@ -192,7 +192,7 @@ docs_of() {
     {
       line[++n] = $0
       if (/^[^ #]/) { top = $0; sub(/:.*/, "", top) }
-      if (/^kind: /) kind = substr($0, 7)
+      if (/^kind:/) { kind = $0; sub(/^kind:[[:space:]]*/, "", kind); sub(/[[:space:]]*#.*$/, "", kind); sub(/[[:space:]]+$/, "", kind) }
       else if ($0 == "metadata:") metaline = n
       else if (top == "metadata" && name == "" && /^  name: /) { name = substr($0, 9); nameline = n }
       else if (top == "metadata" && $0 == "  labels:") labelsline = n
@@ -217,6 +217,14 @@ collect policies names ValidatingAdmissionPolicy
 [ -n "$policies" ] || { echo "no ValidatingAdmissionPolicy in the rendered output" >&2; exit 1; }
 collect crds names CustomResourceDefinition
 collect refs refs ValidatingAdmissionPolicyBinding
+# The shadows are deleted by their label, so no real policy may carry it
+# (an overlay's common labels could add it): step 1b would delete it.
+collect real_policy_stream docs ValidatingAdmissionPolicy
+if printf '%s
+' "$real_policy_stream" | grep -q "$shadow_label"; then
+  echo "a ValidatingAdmissionPolicy of the overlay carries the label $shadow_label, which marks the shadow copies this script deletes; nothing was changed. Remove it from the overlay (common labels included)." >&2
+  exit 1
+fi
 collect shadow_stream shadow ValidatingAdmissionPolicy
 collect crd_stream docs CustomResourceDefinition
 collect policy_stream docs ValidatingAdmissionPolicy ValidatingAdmissionPolicyBinding
@@ -241,15 +249,17 @@ done
 # many documents whose top-level kind is ValidatingAdmissionPolicy, and
 # ValidatingAdmissionPolicyBinding, as the awk program read, and the shadow
 # stream as many <name>-typecheck documents. A kind the awk program does not
-# recognise (quoted, for one) shows up as a mismatch and stops the install.
-show "oc kustomize $overlay | grep -c -E '^kind: *ValidatingAdmissionPolicy\$'  (and ...Binding; quoted kinds counted too)   (must equal the policies and bindings read; the shadow stream as many <name>-typecheck documents)"
+# recognise (quoted, for one) shows up as a mismatch and stops the install;
+# a trailing comment or space after the kind is tolerated by both.
+show "oc kustomize $overlay | grep -c -E '^kind:[[:space:]]*ValidatingAdmissionPolicy([[:space:]]|#|\$)'  (and ...Binding; quoted kinds and trailing comments counted too)   (must equal the policies and bindings read; the shadow stream as many <name>-typecheck documents)"
 count() { printf '%s\n' "$1" | tr -d '\r' | grep -c -E "$2"; }
 q="[\"']?"
+end='([[:space:]]|#|$)'
 n_policies="$(count "$policies" .)"
 n_refs="$(count "$refs" .)"
-n_vap="$(count "$rendered" "^kind: *${q}ValidatingAdmissionPolicy${q}\$")"
-n_vapb="$(count "$rendered" "^kind: *${q}ValidatingAdmissionPolicyBinding${q}\$")"
-n_shadow_docs="$(count "$shadow_stream" "^kind: *${q}ValidatingAdmissionPolicy${q}\$")"
+n_vap="$(count "$rendered" "^kind:[[:space:]]*${q}ValidatingAdmissionPolicy${q}${end}")"
+n_vapb="$(count "$rendered" "^kind:[[:space:]]*${q}ValidatingAdmissionPolicyBinding${q}${end}")"
+n_shadow_docs="$(count "$shadow_stream" "^kind:[[:space:]]*${q}ValidatingAdmissionPolicy${q}${end}")"
 n_shadow="$(count "$shadow_stream" '^  name: .*-typecheck$')"
 if [ "$n_vap" != "$n_policies" ] || [ "$n_vapb" != "$n_refs" ] || [ "$n_shadow" != "$n_policies" ] || [ "$n_shadow_docs" != "$n_policies" ]; then
   echo "the overlay was not read consistently: the rendered text holds $n_vap policies and $n_vapb bindings, this script read $n_policies policies and $n_refs bindings, and the shadow stream holds $n_shadow_docs policies of which $n_shadow are named <name>-typecheck. Nothing was changed. Write the overlay's policies and bindings in block style with plain kind values, as in deploy/base." >&2
