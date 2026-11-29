@@ -4,7 +4,7 @@ All notable changes to DRA GPU Portal. Versions follow the OLM bundle version in
 
 ## 0.1.0 - Unreleased
 
-The first release: milestone 1 (the proof of concept) and milestone 2. OpenShift 4.21 or later, or 5.x. Verified on a development cluster with the simulated DRA driver only; see the README for what to re-check on real GPUs.
+The first release: milestone 1 (the proof of concept) and milestone 2. OpenShift 4.21 or later, or 5.x. Verified on a development cluster with the simulated DRA driver only, and the OLM packaging is experimental and has not been installed on any cluster; see the README for what to re-check on real GPUs.
 
 ### Milestone 1
 
@@ -27,7 +27,7 @@ The first release: milestone 1 (the proof of concept) and milestone 2. OpenShift
 - An example Grafana dashboard built on these metrics only, in `deploy/monitoring/grafana` (not installed).
 - The preflight checks that the cluster itself can pull every configured image, with a short-lived Pod per image (`--skip-pull-check`, `--pull-timeout`).
 - Deletion after expiry: an expired assignment is deleted at its deletion date, the expiry plus `--expiry-grace` (72h by default, 0 to 720h); the controller first stops, gracefully, the pods that still use its claim. A released assignment whose pods keep using the claim is handled the same way at its stop date.
-- The OLM operator (`cmd/operator`), configured by a cluster-scoped `DRAGPUPortal` named `cluster`, with its bundle and file-based catalog. **Experimental**: it is tested with unit tests, envtest and dry runs, but it has never been installed through OLM on a cluster, and no operator, bundle or catalog image has been built or pushed for this release; the Kustomize install is the verified path.
+- The OLM operator (`cmd/operator`), configured by a cluster-scoped `DRAGPUPortal` named `cluster`, with its bundle and file-based catalog. **Experimental**: it is tested with unit tests, envtest and dry runs, but it has never been installed through OLM on a cluster, and no bundle or catalog image has been built or pushed for this release (the operator binary is part of the application image); the Kustomize install is the verified path.
 
 ### Changed in milestone 2
 
