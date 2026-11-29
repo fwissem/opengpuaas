@@ -273,15 +273,6 @@ func TestGPUAssignmentPolicy(t *testing.T) {
 	t.Logf("assignment of %s reserved claim %s, device %s", testUser, got.Status.ClaimName, got.Status.Device)
 }
 
-// TestUserCannotTouchAllocationPod would edit or delete the allocation pod as
-// a user, but the pod lives only for the seconds between the claim's creation
-// and its allocation, so the test could not catch it reliably. The envtest
-// suite covers the policy with a pod created for the purpose
-// (TestPolicyUserCannotTouchAllocationPod).
-func TestUserCannotTouchAllocationPod(t *testing.T) {
-	t.Skip("the allocation pod lives only seconds; covered by the envtest suite (TestPolicyUserCannotTouchAllocationPod)")
-}
-
 // paramPools returns the pools of the policy parameters (key pools,
 // comma-separated, as --pools).
 func paramPools(t *testing.T, params map[string]string) []string {

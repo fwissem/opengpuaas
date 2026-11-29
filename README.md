@@ -52,6 +52,7 @@ The full steps are in [docs/install.md](docs/install.md).
 | [docs/architecture.md](docs/architecture.md) | Design source of truth and decisions log |
 | [deploy/monitoring/grafana/README.md](deploy/monitoring/grafana/README.md) | The example Grafana dashboard and how to import it |
 | [CHANGELOG.md](CHANGELOG.md) | What each release changed |
+| [docs/follow-ups.md](docs/follow-ups.md) | Known gaps recorded for after 0.1.0, and the decisions still open |
 | `hack/sim-driver/README.md` | The simulated driver for clusters without GPUs |
 
 ## Development
