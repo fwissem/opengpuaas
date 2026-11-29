@@ -598,20 +598,32 @@ func TestPolicyUserCannotTouchAllocationPod(t *testing.T) {
 func TestPolicyParamsProtection(t *testing.T) {
 	ctx := testCtx(t)
 	key := client.ObjectKey{Namespace: "dra-gpu-portal", Name: policyParamsName}
+	// update sends a dry-run change of maxDuration as c from the latest version
+	// of the ConfigMap, reading again on a conflict: the sizes publisher patches
+	// the same object, and a 409 is answered before the policy runs.
+	update := func(ctx context.Context, c client.Client) error {
+		return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+			var cm corev1.ConfigMap
+			if err := adminClient.Get(ctx, key, &cm); err != nil {
+				return err
+			}
+			cm.Data["maxDuration"] = "8760h"
+			return c.Update(ctx, &cm, client.DryRunAll)
+		})
+	}
 	var cm corev1.ConfigMap
 	if err := adminClient.Get(ctx, key, &cm); err != nil {
 		t.Fatal(err)
 	}
-	cm.Data["maxDuration"] = "8760h"
 	editor := clientAs(t, paramsEditorIdentity)
-	wantDenied(t, "update by a ConfigMap editor", editor.Update(ctx, cm.DeepCopy(), client.DryRunAll), paramsDenial)
+	wantDenied(t, "update by a ConfigMap editor", update(ctx, editor), paramsDenial)
 	wantDenied(t, "delete by a ConfigMap editor", editor.Delete(ctx, cm.DeepCopy(), client.DryRunAll), paramsDenial)
 	policyAdmin := clientAs(t, policyAdminIdentity)
 	eventually(t, waitTimeout, "update by a policy administrator", func(ctx context.Context) (bool, string) {
-		err := policyAdmin.Update(ctx, cm.DeepCopy(), client.DryRunAll)
+		err := update(ctx, policyAdmin)
 		return err == nil, fmt.Sprint(err)
 	})
-	wantAllowed(t, "update by a cluster admin", adminClient.Update(ctx, cm.DeepCopy(), client.DryRunAll))
+	wantAllowed(t, "update by a cluster admin", update(ctx, adminClient))
 }
 
 // conformingPod is an allocation pod as the controller builds it.
