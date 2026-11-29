@@ -172,7 +172,7 @@ Practices applied: `controller-runtime` for the controller, with leader election
 - Build image: Red Hat UBI Go toolset. Runtime image: UBI micro. Proxy: Red Hat's oauth-proxy image.
 - Go dependencies vendored in the repository, so a build needs no internet.
 - Every image reference goes through one registry prefix variable and is pinned by digest, so pointing at the internal mirror is a one-line change.
-- Builds run in-cluster (binary build from the local folder), so no Docker is needed on the workstation.
+- Images are built outside the cluster with podman from the vendored module (`make image`), so no Docker is needed on the workstation. An in-cluster build *(not built)* is not part of the project.
 - Known exception: the simulated driver used on the development cluster is an upstream Kubernetes project, not a Red Hat image. It is rebuilt from source on UBI and is for development only. On a GPU cluster the NVIDIA driver comes through the certified operator.
 
 **Packaging (decided 27 Nov 2026): an OLM operator.** The controller and the portal are intended to ship as an Operator Lifecycle Manager bundle (the future release path; for 0.1.0 the verified and supported install is the Kustomize base): a ClusterServiceVersion that carries the CRD, the RBAC, both Deployments and the admission policies, published in a file-based catalog image. This is the standard way operators are installed, upgraded and mirrored on OpenShift (`oc-mirror` handles catalogs on disconnected sites), and OLM manages the RBAC and ServiceAccounts rather than a hand-applied manifest. The Kustomize base stays as the source the bundle is generated from and as the development install. Settled on 29 Nov 2026 (decisions log): the classic Subscription path with install mode AllNamespaces, `ClusterExtension` later; an operator configured by a cluster-scoped `DRAGPUPortal` named `cluster`; the bundle and the file-based catalog built outside the cluster and pinned by digest. The bundle carries the CRDs and the operator; the operator renders the RBAC, Deployments, admission policies, Route and OAuthClient from the embedded `deploy/base`, because OLM does not ship policies, Routes or OAuthClients as bundle manifests. Experimental: implemented and tested, never installed through OLM on a cluster, no bundle or catalog image published for 0.1.0 ([olm-packaging.md](olm-packaging.md)).
@@ -245,7 +245,7 @@ Checked on the development cluster (OpenShift 5.0.1, Kubernetes 1.36.5) on 27 No
 |---|---|
 | OpenShift older than 4.21 | Not supported: DRA is generally available from 4.21. |
 | Cluster already uses the GPU Operator's device-plugin mode with static MIG | DRA mode replaces it for the whole cluster. Existing GPU workloads must move from device-plugin requests to claims. Plan it as a migration. |
-| Disconnected cluster with a mirror registry | Red Hat images, vendored modules, one registry prefix setting. If in-cluster builds are not allowed, build outside and push to the mirror. |
+| Disconnected cluster with a mirror registry | Red Hat images, vendored modules, one registry prefix setting. Images are built outside the cluster and pushed to the mirror; an in-cluster build *(not built)* does not exist. |
 | Zones or nodes that must not run workloads | Placement rules are a Kustomize patch in the overlay. |
 | GitOps | Kustomize base plus overlays, usable from Argo CD as is. |
 | Namespaces carry ownership labels | The admin page can group assignments by label keys given in configuration *(not built)*. |
@@ -298,10 +298,10 @@ The installer copies `deploy/overlays/example` to a private overlay and edits on
 
 **Two ways to get the application image**
 
-- A. Build in the cluster from the downloaded source, using the Red Hat Go toolset image from the site's mirror. Needs the cluster's internal registry and builds to be enabled.
-- B. Use the pre-built image attached to each release as an archive file, and push it to the site's registry with `skopeo` or `podman`. Needs no build and no registry proxying.
+- A. *(not built)* Build in the cluster from the downloaded source, using the Red Hat Go toolset image from the site's mirror. Needs the cluster's internal registry and builds to be enabled.
+- B. *(not built)* Use a pre-built image attached to each release as an archive file, and push it to the site's registry with `skopeo` or `podman`. Needs no build and no registry proxying.
 
-The other images (login proxy, allocation pod; notebook *(not built)*) are Red Hat images pulled through the site's mirror.
+What exists today: build the image outside the cluster with `make image` (podman, from the vendored module) and push it to the site's registry. The other images (login proxy, allocation pod; notebook *(not built)*) are Red Hat images pulled through the site's mirror.
 
 **Preflight before anything is created**
 
