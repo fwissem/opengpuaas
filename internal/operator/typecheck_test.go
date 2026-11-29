@@ -57,11 +57,13 @@ func TestTypeCheckResult(t *testing.T) {
 }
 
 // policyKube serves the policies it applied with the status the test
-// chooses, as the API server's type checker would write it.
+// chooses, as the API server's type checker would write it, and the
+// bindings named in bound, as they exist after an install.
 type policyKube struct {
 	Kube
 	applied []string
 	status  map[string]map[string]any
+	bound   map[string]bool
 }
 
 func (k *policyKube) Apply(_ context.Context, u *unstructured.Unstructured) error {
@@ -71,6 +73,10 @@ func (k *policyKube) Apply(_ context.Context, u *unstructured.Unstructured) erro
 
 func (k *policyKube) Get(_ context.Context, key client.ObjectKey, obj client.Object) error {
 	u, ok := obj.(*unstructured.Unstructured)
+	if ok && u.GetKind() == "ValidatingAdmissionPolicyBinding" && k.bound[key.Name] {
+		u.SetName(key.Name)
+		return nil
+	}
 	if !ok || u.GetKind() != "ValidatingAdmissionPolicy" {
 		return apierrors.NewNotFound(schema.GroupResource{}, key.Name)
 	}
@@ -145,8 +151,71 @@ func TestApplyPoliciesBindsOnlyTypeCheckedPolicies(t *testing.T) {
 		if ready := meta.FindStatusCondition(cr.Status.Conditions, ConditionReady); ready == nil || ready.Status != metav1.ConditionFalse {
 			t.Errorf("%s: Ready %+v", tc.name, ready)
 		}
+		if pr := meta.FindStatusCondition(cr.Status.Conditions, ConditionFor(PartPolicies)); pr == nil || pr.Status != metav1.ConditionFalse || pr.Reason != tc.reason {
+			t.Errorf("%s: %s %+v, want False %s: nothing is bound", tc.name, ConditionFor(PartPolicies), pr, tc.reason)
+		}
 		if tc.reason == ReasonExpressionError && (!strings.Contains(c.Message, broken) || !strings.Contains(c.Message, "spec.validations[0].expression") || !strings.Contains(c.Message, "no matching overload")) {
 			t.Errorf("%s: message %q names neither the policy nor the warning", tc.name, c.Message)
 		}
+		if tc.reason == ReasonExpressionError && (!strings.Contains(c.Message, "not applied") || strings.Contains(c.Message, "already bound")) {
+			t.Errorf("%s: message %q, want that the bindings are not applied", tc.name, c.Message)
+		}
+	}
+}
+
+// TestApplyPoliciesTightenBound is the tightening step (and step 2 on an
+// upgrade): the bindings exist already, so a policy that does not
+// type-check is denying requests as soon as it is applied. The message
+// says so instead of "not applied", and nothing after the policies is
+// applied.
+func TestApplyPoliciesTightenBound(t *testing.T) {
+	r, err := Render(FromSpec(baseSpec(), Images{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	objs := r[PartPolicies]
+	policies, bindings := splitPolicies(objs)
+	broken := "gpu-extended-resource-protection"
+	bound := map[string]bool{}
+	for _, b := range bindings {
+		bound[b.GetName()] = true
+	}
+	k := &policyKube{bound: bound, status: map[string]map[string]any{broken: {"observedGeneration": int64(3), "typeChecking": map[string]any{"expressionWarnings": []any{
+		map[string]any{"fieldRef": "spec.variables[0].expression", "warning": "undefined field 'nope'"},
+	}}}}}
+	rec := &Reconciler{Kube: k, TypeCheckWait: 50 * time.Millisecond}
+	cr := &v1alpha1.DRAGPUPortal{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DRAGPUPortalName, Generation: 2}}
+	ok, res, err := rec.applyPolicies(context.Background(), cr, objs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok || res.RequeueAfter == 0 {
+		t.Fatalf("ok %v, requeue %v: want stop and requeue", ok, res.RequeueAfter)
+	}
+	if len(k.applied) != len(policies) {
+		t.Errorf("applied %v, want the policies only", k.applied)
+	}
+	for _, typ := range []string{ConditionPoliciesTypeChecked, ConditionFor(PartPolicies), ConditionReady} {
+		c := meta.FindStatusCondition(cr.Status.Conditions, typ)
+		if c == nil || c.Status != metav1.ConditionFalse || c.Reason != ReasonExpressionError {
+			t.Fatalf("%s %+v", typ, c)
+		}
+		if !strings.Contains(c.Message, broken) || !strings.Contains(c.Message, "already bound and denies every request it matches") || strings.Contains(c.Message, "not applied") {
+			t.Errorf("%s message %q", typ, c.Message)
+		}
+	}
+}
+
+// TestTypeCheckStandingClock: a Reconciler clock that stands still does not
+// keep typeCheck waiting past its bounded number of reads.
+func TestTypeCheckStandingClock(t *testing.T) {
+	t0 := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+	k := &policyKube{status: map[string]map[string]any{"p": {"observedGeneration": int64(2)}}}
+	rec := &Reconciler{Kube: k, TypeCheckWait: 50 * time.Millisecond, Now: func() time.Time { return t0 }}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	pending, warnings, err := rec.typeCheck(ctx, []string{"p"})
+	if err != nil || len(warnings) != 0 || len(pending) != 1 {
+		t.Fatalf("pending %v, warnings %v, err %v; want p pending", pending, warnings, err)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -25,8 +26,12 @@ const (
 )
 
 // DefaultTypeCheckWait is how long a reconcile waits for the API server to
-// type-check the policies it has just applied before it requeues.
-const DefaultTypeCheckWait = 10 * time.Second
+// type-check the policies it has just applied before it requeues (after
+// waitShort): short, so that the reconcile worker is not held.
+const DefaultTypeCheckWait = 2 * time.Second
+
+// typeCheckPoll is how often typeCheck reads the policies while it waits.
+const typeCheckPoll = 250 * time.Millisecond
 
 // ExpressionWarning is one entry of status.typeChecking.expressionWarnings
 // of a ValidatingAdmissionPolicy.
@@ -76,10 +81,14 @@ func (r *Reconciler) typeCheckWait() time.Duration {
 
 // typeCheck waits, up to typeCheckWait, until the API server has
 // type-checked the current generation of every named policy, and returns
-// the policies still pending and the warnings found.
+// the policies still pending and the warnings found. It stops at the first
+// read that finds a warning. The deadline is taken from the Reconciler's
+// clock, and the number of reads is bounded as well, so that a test clock
+// that stands still cannot keep it waiting.
 func (r *Reconciler) typeCheck(ctx context.Context, names []string) (pending []string, warnings []ExpressionWarning, err error) {
-	deadline := time.Now().Add(r.typeCheckWait())
-	for {
+	wait := r.typeCheckWait()
+	deadline := r.now().Add(wait)
+	for reads := int64(wait/typeCheckPoll) + 1; ; reads-- {
 		pending, warnings = nil, nil
 		for _, name := range names {
 			u := &unstructured.Unstructured{}
@@ -93,15 +102,39 @@ func (r *Reconciler) typeCheck(ctx context.Context, names []string) (pending []s
 			}
 			warnings = append(warnings, w...)
 		}
-		if len(warnings) > 0 || len(pending) == 0 || time.Now().After(deadline) {
+		if len(warnings) > 0 || len(pending) == 0 || reads <= 1 || !r.now().Before(deadline) {
 			return pending, warnings, nil
 		}
+		timer := time.NewTimer(typeCheckPoll)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return pending, warnings, ctx.Err()
-		case <-time.After(250 * time.Millisecond):
+		case <-timer.C:
 		}
 	}
+}
+
+// policyBound reports whether a binding of the named policy exists: on an
+// upgrade, a change of the settings and at the tightening step the
+// bindings are live, and a policy that does not type-check denies every
+// request it matches as soon as it is applied.
+func (r *Reconciler) policyBound(ctx context.Context, policy string, bindings []*unstructured.Unstructured) (bool, error) {
+	for _, b := range bindings {
+		if name, _, _ := unstructured.NestedString(b.Object, "spec", "policyName"); name != policy {
+			continue
+		}
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(b.GroupVersionKind())
+		err := r.Kube.Get(ctx, client.ObjectKey{Name: b.GetName()}, u)
+		if err == nil {
+			return true, nil
+		}
+		if !apierrors.IsNotFound(err) {
+			return false, fmt.Errorf("get ValidatingAdmissionPolicyBinding %s: %w", b.GetName(), err)
+		}
+	}
+	return false, nil
 }
 
 // splitPolicies separates the policies of a part from their bindings.
@@ -136,15 +169,25 @@ func (r *Reconciler) applyPolicies(ctx context.Context, cr *v1alpha1.DRAGPUPorta
 		return false, ctrl.Result{}, err
 	}
 	if len(warnings) > 0 {
-		msg := fmt.Sprintf("%s does not compile (%d expression warnings in all); the policy bindings, the roles and everything after them are not applied, since a bound policy that fails closed would deny every request it matches. "+
-			"Fix the expression (oc get validatingadmissionpolicy %s -o jsonpath='{.status.typeChecking}')", warnings[0], len(warnings), warnings[0].Policy)
+		bound, err := r.policyBound(ctx, warnings[0].Policy, bindings)
+		if err != nil {
+			return false, ctrl.Result{}, err
+		}
+		consequence := "the policy bindings, the roles and everything after them are not applied, since a bound policy that fails closed would deny every request it matches"
+		if bound {
+			consequence = "the policy is already bound and denies every request it matches; fix the spec. Nothing after the policies is applied"
+		}
+		msg := fmt.Sprintf("%s does not compile (%d expression warnings in all); %s. "+
+			"Check with: oc get validatingadmissionpolicy %s -o jsonpath='{.status.typeChecking}'", warnings[0], len(warnings), consequence, warnings[0].Policy)
 		setCondition(cr, ConditionPoliciesTypeChecked, false, ReasonExpressionError, msg)
+		setCondition(cr, ConditionFor(PartPolicies), false, ReasonExpressionError, msg)
 		notReady(cr, ReasonExpressionError, msg)
 		return false, ctrl.Result{RequeueAfter: waitAssignment}, nil
 	}
 	if len(pending) > 0 {
 		msg := "the API server has not type-checked the current generation of " + strings.Join(pending, ", ") + " yet; the policy bindings and everything after them wait for it"
 		setCondition(cr, ConditionPoliciesTypeChecked, false, ReasonTypeCheckPending, msg)
+		setCondition(cr, ConditionFor(PartPolicies), false, ReasonTypeCheckPending, msg)
 		notReady(cr, ReasonTypeCheckPending, msg)
 		return false, ctrl.Result{RequeueAfter: waitShort}, nil
 	}
