@@ -1,0 +1,36 @@
+# Follow-ups
+
+Known gaps and improvements recorded for after release 0.1.0. None of them is started. Each entry says where the gap is and what the smallest fix would be. Items that need an owner decision say so. The OLM-specific follow-ups stay in [olm-packaging.md](olm-packaging.md).
+
+Source: the independent release audit of 29 Nov 2026 (Medium and Low findings) and the release checks of the same day.
+
+## Medium
+
+- **Renaming the application namespace in a plain overlay breaks two policies.** Kustomize rewrites neither `spec.paramRef.namespace` of the `gpuassignment-policy` binding (`deploy/base/policies/gpuassignment-policy.yaml`) nor the `request.namespace == "dra-gpu-portal"` match condition of `policy-params-protection.yaml`. With `parameterNotFoundAction: Deny`, every `GPUAssignment` create and update is then refused, the controller's own finalizer removal included, and the parameter ConfigMap in the new namespace is unguarded. The operator path handles both. Fix: list both fields in the overlay table of [install.md](install.md) and in the example overlay, and add a test that renders a renamed overlay and asserts that `dra-gpu-portal` survives only in image names.
+- **Deletion after expiry is proven on the cluster only with a one-minute grace.** `TestExpiryDeletion` (`test/e2e/expiry_test.go`) skips unless the deployed `--expiry-grace` is at most two minutes, so a full run on the default deployment leaves it out. Fix: let the suite fail instead of skip when an environment variable such as `E2E_REQUIRE_EXPIRY=1` is set, and set it in every release run; or let the test patch the controller's grace itself and restore it.
+- **The namespace label `openshift.io/cluster-monitoring=true` is reserved by Red Hat for platform namespaces.** It is what lets the platform Prometheus scrape the controller and the portal ([install.md](install.md), "Monitoring"), and it makes that Prometheus load any ServiceMonitor or PrometheusRule created in the namespace. Owner decision: keep it with the documented risk, or move to user workload monitoring with a token Secret (user workload monitoring refuses `bearerTokenFile`). Confirm the support position with Red Hat.
+- **The sizes publisher removes and re-adds the `sizes.*` keys at every controller start.** `internal/controller/sizes_publisher.go` publishes before the ResourceSlice cache is warm, computes empty inventories, patches the keys away and writes them back about two seconds later. During the gap the `GPUAssignment` policy admits any size (the controller still refuses it, so nothing is lost), and every restart writes the ConfigMap twice. Fix: do not diff until the caches are synced, or never remove the key of a pool still listed in `--pools` when its inventory is empty.
+- **`install.sh`, `uninstall.sh` and the preflight pull check have no automated test.** They were run by hand on the development cluster. Minimum: `bash -n` and ShellCheck in `make verify`, and an end-to-end scenario that runs `scripts/install.sh --print` against the test overlay.
+- **The end-to-end admin scenarios rely on a hand-made ClusterRoleBinding on the development cluster** (`gaas-admin` bound to `gpu-admin` outside `dra-gpu-portal-admins`). Deleting it without `scripts/grant-admin.sh --user gpu-admin` fails several portal scenarios. A release-checklist note, not a defect.
+- **`scripts/install.sh` cannot create the two Secrets when run with the Windows `oc.exe`**: `--from-file=...=/dev/stdin` fails with "error reading /proc/self/fd/0". The scripts are written for Linux, where it works; a developer on Windows creates the Secrets from private files, as the install guide's plain commands show. Fix: write the generated value to a `0600` temporary file and pass that file, which works with every `oc`.
+
+## Low
+
+- **`oc get gpua` prints `<invalid>` in the EXPIRES column for every live assignment.** The printer column for `.status.expiresAt` has `type: date`, which kubectl renders as an age and shows `<invalid>` for a future time. Fix: `type=string` on the marker in `api/v1alpha1/gpuassignment_types.go`, then `make manifests`.
+- **The documentation set is smaller than first planned.** No `concepts.md`, no generated `GPUAssignment` field reference checked by `make verify`, no `reference/configuration.md`, `troubleshooting.md` or `development.md`; the field reference is a hand-written table in [user-guide.md](user-guide.md) and can drift, and the example manifests in the guides are not applied by a test. The architecture (section 7) records the smaller set as the agreed one for 0.1.0.
+- **`TestUserCannotTouchAllocationPod` is a permanently skipped end-to-end function** (`test/e2e/policies_test.go`): the allocation pod lives only seconds, and the envtest suite covers the case. Delete it rather than keep a skipped scenario.
+- **Architecture section 14 still describes an in-cluster build path and a release archive that do not exist** (and section 8 says builds run in-cluster) without the *(not built)* mark. Fix the text before the first public release.
+- **Duplicated helpers**: `isSystemNamespace` in `internal/portal/admin_namespaces.go` and `internal/operator/settings.go` (and as CEL in two policies); `formatDuration` in `internal/portal/assignments.go` and `internal/operator/settings.go`. Share them.
+- **The project is tied to one personal Quay account** (`quay.io/fer_wissem/...` in the README, Makefile, CSV, catalog, release file and three guides). Allowed by the repository rules, since it is the project's own repository. Owner decision: a project-named organisation before or after 0.1.0.
+- **Architecture section 10 names the AI tooling used to build the project.** Not a secret; unusual in a public design document. Owner decision.
+- **Sign-out and re-login were never checked in a real browser.** The end-to-end client does not enforce the Content Security Policy. A manual check in Chrome: Sign out, the "Signed out" page, the OpenShift login, no CSP error in the console.
+- **Removing a pool from the allowlist leaves that pool's live claims unprotected.** Once `gpu-claim-write-protection` no longer lists the pool, a namespace `edit` user may edit or delete the existing claims of that pool (the scheduler's delete-protection finalizer still holds a reserved claim until its `reservedFor` is empty, so the device is not freed under a running pod). Until the controller handles it: release the pool's assignments before removing the pool.
+
+## Simplicity (owner decisions)
+
+The audit measured the code. Two features are large for what they give on the simulated driver, where their effect cannot be observed, and both are off by default:
+
+- **Moving unused reservations** (`internal/controller/move.go`, about 1,500 lines plus 1,800 lines of tests, and hooks in the serialisation and the reconciler). Marked experimental in the admin guide. It is the one feature that could be cut without touching the others; keep or cut is the owner's call.
+- **Position preference** (about 350 lines plus 750 lines of tests, and a third claim shape the policy must admit). Marked experimental; keep it off until verified on MIG.
+
+Everything else was judged proportionate: no dead code (`staticcheck` clean), no TODO or FIXME.
