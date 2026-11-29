@@ -505,7 +505,8 @@ func TestConfigValidateTolerationKeys(t *testing.T) {
 			t.Errorf("keys %q: %v", keys, err)
 		}
 	}
-	for name, keys := range map[string][]string{"duplicate": {"nvidia.com/gpu", "nvidia.com/gpu"}, "blank": {""}, "value": {"nvidia.com/gpu=present"}, "quote": {`a"b`}} {
+	for name, keys := range map[string][]string{"duplicate": {"nvidia.com/gpu", "nvidia.com/gpu"}, "blank": {""}, "value": {"nvidia.com/gpu=present"}, "quote": {`a"b`},
+		"node prefix": {"node.kubernetes.io/unreachable"}, "node-role prefix": {"node-role.kubernetes.io/control-plane"}} {
 		c := valid()
 		c.AllocationPodTolerationKeys = keys
 		if err := c.Validate(); err == nil {

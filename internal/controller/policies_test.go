@@ -801,6 +801,17 @@ func TestPolicyControllerPodCreate(t *testing.T) {
 				{Key: "node-role.kubernetes.io/control-plane", Operator: corev1.TolerationOpExists},
 			}
 		}, "must not set tolerations"},
+		{"wildcard toleration (no key)", func(p *corev1.Pod) {
+			p.Spec.Tolerations = []corev1.Toleration{{Operator: corev1.TolerationOpExists}}
+		}, "must not set tolerations"},
+		{"PreferNoSchedule on a node.kubernetes.io/ key", func(p *corev1.Pod) {
+			p.Spec.Tolerations = []corev1.Toleration{{Key: "node.kubernetes.io/memory-pressure", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectPreferNoSchedule}}
+		}, "must not set tolerations"},
+		// tolerationSeconds needs the effect NoExecute, which a listed key
+		// may not carry.
+		{"listed taint key with tolerationSeconds", func(p *corev1.Pod) {
+			p.Spec.Tolerations = []corev1.Toleration{{Key: testTaintKey, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: ptr.To[int64](60)}}
+		}, "must not set tolerations"},
 		{"lifecycle hook", func(p *corev1.Pod) {
 			p.Spec.Containers[0].Lifecycle = &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Exec: &corev1.ExecAction{Command: []string{"true"}}}}
 		}, "must not have lifecycle hooks, probes or ports"},

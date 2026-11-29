@@ -17,6 +17,8 @@ import (
 	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/dra-gpu-portal/internal/pools"
 )
 
 const (
@@ -253,15 +255,8 @@ func (c *Config) Validate() error {
 	if c.AllocationPodImage == "" {
 		errs = append(errs, errors.New("allocation pod image must be set"))
 	}
-	seenKeys := map[string]bool{}
-	for _, k := range c.AllocationPodTolerationKeys {
-		// A taint key has the syntax of a label key.
-		if bad := validation.IsQualifiedName(k); len(bad) > 0 {
-			errs = append(errs, fmt.Errorf("allocation pod toleration key %q is not a taint key: %s", k, strings.Join(bad, "; ")))
-		} else if seenKeys[k] {
-			errs = append(errs, fmt.Errorf("allocation pod toleration key %s is listed twice", k))
-		}
-		seenKeys[k] = true
+	if err := pools.ValidateTolerationKeys(c.AllocationPodTolerationKeys); err != nil {
+		errs = append(errs, fmt.Errorf("allocation pod tolerations: %w", err))
 	}
 	if c.OptInLabel == "" {
 		errs = append(errs, errors.New("opt-in label must be set"))

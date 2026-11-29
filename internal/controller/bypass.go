@@ -13,7 +13,8 @@ import (
 
 // warnBypassingClasses runs once when the manager starts and logs a warning
 // for every DeviceClass that lets claims reach a pool's devices around the
-// portal (pools.Bypassing). It never fails the start: the preflight and the
+// portal (pools.Bypassing), and for every pool class whose driver cannot
+// be determined (pools.PoolDrivers). It never fails the start: the preflight and the
 // operator refuse such a cluster before the install, and a controller that
 // crash-looped at run time would stop releasing and expiring assignments.
 func (r *GPUAssignmentReconciler) warnBypassingClasses(ctx context.Context) error {
@@ -24,6 +25,10 @@ func (r *GPUAssignmentReconciler) warnBypassingClasses(ctx context.Context) erro
 		return nil
 	}
 	warn := slog.New(logr.ToSlogHandler(log))
+	_, unknown := pools.PoolDrivers(list.Items, r.cfg.Pools)
+	for _, c := range unknown {
+		warn.WarnContext(ctx, `the driver of a pool's DeviceClass cannot be determined: give it a selector device.driver == "<driver>"; until then the classes that bypass its pool cannot be found`, "deviceClass", c)
+	}
 	for _, b := range pools.Bypassing(list.Items, r.cfg.Pools) {
 		warn.WarnContext(ctx, b.Message(), "deviceClass", b.Class, "driver", b.Driver)
 	}
