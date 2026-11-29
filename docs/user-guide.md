@@ -26,6 +26,10 @@ To sign out, press **Sign out** next to your name in the page header. The portal
 - **Help** (`/help`): a one-screen summary of how GPU access works: who enables a namespace, quotas per pool, requesting, using the claim, renewing and releasing, and whom to ask. When the administrator sets `--docs-url` it links to the full guide; otherwise the guide ships with the release as `docs/user-guide.md`.
 - **Admin** (`/admin` and the pages under it): only for holders of the `gaas-admin` role. Everyone else gets "not found". See the admin guide.
 
+## When the portal refuses
+
+A page or form the portal refuses shows a page with a short title, one sentence that says why and what to do, and a link back. For example: you may not do this in the namespace; the namespace is not enabled for GPU assignments; the page was open too long or your session changed (reload and try again); too many changes in a short time (wait a minute); the cluster did not answer (try again in a moment). "There is nothing here, or you may not see it" is the same page whether the object does not exist or is hidden from you. Programs calling `/api/` get the same status code with a short plain body.
+
 ## Request a slice
 
 On Assign, choose:

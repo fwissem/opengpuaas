@@ -116,6 +116,8 @@ If the namespace is renamed, patch the `serverName` of both ServiceMonitors (`<s
 
 Check the scrape within a few minutes of the install, in the console (Observe, Targets, filter on the namespace) or with the query `up{namespace="dra-gpu-portal"}`; both targets must be `1`.
 
+An example Grafana dashboard built on the project's metrics is in `deploy/monitoring/grafana`. The install does not apply it; its README says how to import it into a Grafana of your own.
+
 ## Portal administrators
 
 Portal administrators are the holders of the ClusterRole `gaas-admin`. The install binds it only to the users and groups given with `--admin-user` and `--admin-group`. Add or remove administrators at any time, as a cluster administrator, with:
