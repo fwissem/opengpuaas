@@ -29,7 +29,7 @@ spec:
             # (deploy/base/monitoring): a bearer token allowed to get the
             # non-resource URL /metrics, checked with a TokenReview and a
             # SubjectAccessReview; the certificate is the service-serving
-            # one of --metrics-cert-dir (the last entry).
+            # one of --metrics-cert-dir (index 17).
             - --metrics-bind-address=:8443
             - --health-probe-bind-address=:8081
             # GPU pools the portal offers: DeviceClass names, one per card model.
@@ -91,6 +91,15 @@ spec:
             # on the Service dra-gpu-portal-controller-metrics (reloaded when
             # renewed). --metrics-secure is on by default.
             - --metrics-cert-dir=/etc/metrics/tls
+            # Taint keys the allocation pod tolerates (comma-separated; each an
+            # Exists toleration of every effect), for tainted GPU nodes such as
+            # those the NVIDIA GPU Operator taints with nvidia.com/gpu. The claim's
+            # device is on one node, so without this the pod can never be placed
+            # there. Empty here: the development cluster's nodes are not tainted.
+            # The policy controller-restrictions-pods lists the same keys
+            # (variable allocationPodTolerationKeys). Keep this entry last, at
+            # index 18: the example overlay patches it by position.
+            - --allocation-pod-tolerations=
           ports:
             - name: metrics
               containerPort: 8443
