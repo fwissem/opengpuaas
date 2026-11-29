@@ -189,7 +189,16 @@ The portal serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8444` in 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
 | `portal_http_requests_total` | counter | `route`, `code` | Requests on the user listener. |
+| `portal_http_request_duration_seconds` | histogram | `route` | Request duration on the user listener, buckets 5 ms to 10 s. |
 | `portal_sar_total` | counter | `result` | SubjectAccessReviews sent (`allowed`, `denied`, `error`); cached answers are not counted. |
+
+The 95th percentile of the Admin view's latency:
+
+```
+histogram_quantile(0.95, sum by (le) (rate(portal_http_request_duration_seconds_bucket{route="/admin"}[5m])))
+```
+
+An alert worth having: that value above 2 s for 10 minutes.
 
 ### Example dashboard
 
