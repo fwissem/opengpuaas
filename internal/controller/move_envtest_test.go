@@ -675,11 +675,12 @@ func testReservationMoveFailed(t *testing.T, device string, corrected bool) {
 	}
 	if !corrected {
 		// Nothing corrects it later either.
-		for deadline := time.Now().Add(1500 * time.Millisecond); time.Now().Before(deadline); time.Sleep(pollEvery) {
+		consistentlyEvery(t, 1500*time.Millisecond, 500*time.Millisecond, "nothing corrects it later", func(context.Context) string {
 			if n := moveCount(t, testPoolB, moveMoved); n != moved {
-				t.Fatalf("moved counter %v after a reservation on the source card, want %v", n, moved)
+				return fmt.Sprintf("moved counter %v after a reservation on the source card, want %v", n, moved)
 			}
-		}
+			return ""
+		})
 		if g, err := getAssignment(testCtx(t), a); err != nil || movingCondition(g).Reason != v1alpha1.ReasonMoveFailed {
 			t.Errorf("later: %v %s, want MoveFailed kept", err, describe(g))
 		}
@@ -722,30 +723,34 @@ func TestReservationMoveHoldBound(t *testing.T) {
 	}
 	started := movingSince(g)
 	bound := testReconciler.moveDecisionCap() + testReconciler.queues.timeout()
-	inFlight := func() bool {
-		q := testReconciler.queues.pool(testPoolB)
-		q.mu.Lock()
-		defer q.mu.Unlock()
-		v, err := testReconciler.readQueue(c, &v1alpha1.GPUAssignment{}, testPoolB, q, testReconciler.queueLimit(time.Now()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return slices.Contains(names(v.InFlight), a.Name)
+	inFlight := func(ctx context.Context) (bool, error) {
+		v, err := queueSnapshot(ctx, testPoolB)
+		return slices.Contains(names(v.InFlight), a.Name), err
 	}
 	// Past the serialize timeout, within the bound: held.
 	// The window runs until half a second before the bound; the pool must
 	// be held at every poll from half a second after the serialize timeout.
 	heldFrom := testReconciler.queues.timeout() + 500*time.Millisecond
-	consistently(t, time.Until(started.Add(bound-500*time.Millisecond)), "A holds the pool", func(context.Context) string {
-		if since := time.Since(started); since >= heldFrom && since < bound-500*time.Millisecond && !inFlight() {
-			return fmt.Sprintf("%s after the start (bound %s): A does not hold the pool", since, bound)
+	checked := 0
+	consistentlyEvery(t, time.Until(started.Add(bound-500*time.Millisecond)), 500*time.Millisecond, "A holds the pool", func(ctx context.Context) string {
+		since := time.Since(started)
+		if since < heldFrom || since >= bound-500*time.Millisecond {
+			return ""
+		}
+		checked++
+		if held, err := inFlight(ctx); err != nil || !held {
+			return fmt.Sprintf("%s after the start (bound %s): A does not hold the pool (err %v)", since, bound, err)
 		}
 		return ""
 	})
+	if checked == 0 {
+		t.Fatalf("no poll fell inside the held window [%s, %s) after the start: the test reached it too late to check anything", heldFrom, bound-500*time.Millisecond)
+	}
 	// Past the bound (one second for the second resolution of the start):
 	// released, although Moving is still true.
-	eventually(t, max(time.Until(started.Add(bound+time.Second)), time.Millisecond), "A released from the pool", func(context.Context) (bool, string) {
-		return !inFlight(), fmt.Sprintf("%s after the start (bound %s): A still holds the pool", time.Since(started), bound)
+	eventually(t, max(time.Until(started.Add(bound+time.Second)), time.Millisecond), "A released from the pool", func(ctx context.Context) (bool, string) {
+		held, err := inFlight(ctx)
+		return err == nil && !held, fmt.Sprintf("%s after the start (bound %s): A still holds the pool (err %v)", time.Since(started), bound, err)
 	})
 	if g, err := getAssignment(c, a); err != nil || !isMoving(g) {
 		t.Fatalf("A while its reconcile fails: %v %s, want still moving", err, describe(g))
@@ -806,7 +811,7 @@ func TestReservationMoveStaleAllocationPod(t *testing.T) {
 	})
 	// Held at every poll for two serialize timeouts (plus half a second
 	// each), the window of the former two-pass loop of sleeps.
-	consistently(t, 2*(testReconciler.queues.timeout()+500*time.Millisecond), "the old allocation pod present", func(ctx context.Context) string {
+	consistentlyEvery(t, 2*(testReconciler.queues.timeout()+500*time.Millisecond), 500*time.Millisecond, "the old allocation pod present", func(ctx context.Context) string {
 		g, err := getAssignment(ctx, a)
 		if err != nil || !isMoving(g) || g.Status.Phase != v1alpha1.PhaseReserved || g.Status.ResourcePool != testSlicePool {
 			return fmt.Sprintf("%v %s, want still moving and Reserved", err, describe(g))
@@ -814,10 +819,7 @@ func TestReservationMoveStaleAllocationPod(t *testing.T) {
 		if n := moveCount(t, testPoolB, moveFailed); n != failed {
 			return fmt.Sprintf("failed counter %v, want %v: the old pod is not the new claim's", n, failed)
 		}
-		q := testReconciler.queues.pool(testPoolB)
-		q.mu.Lock()
-		v, err := testReconciler.readQueue(ctx, &v1alpha1.GPUAssignment{}, testPoolB, q, testReconciler.queueLimit(time.Now()))
-		q.mu.Unlock()
+		v, err := queueSnapshot(ctx, testPoolB)
 		if err != nil || !slices.Contains(names(v.InFlight), a.Name) {
 			return fmt.Sprintf("the pool's gate: %v, in flight %v (stuck %v, timed out %v, waiting %v), want %s holding the pool",
 				err, names(v.InFlight), names(v.Stuck), names(v.TimedOut), names(v.Waiting), a.Name)

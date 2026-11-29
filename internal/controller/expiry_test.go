@@ -500,11 +500,8 @@ func poke(t *testing.T, ga *v1alpha1.GPUAssignment) {
 // assertUntouched fails for each pod that is gone or terminating.
 func assertUntouched(t *testing.T, what string, pods ...*corev1.Pod) {
 	t.Helper()
-	for _, p := range pods {
-		var cur corev1.Pod
-		if err := k8sClient.Get(testCtx(t), client.ObjectKeyFromObject(p), &cur); err != nil || !cur.DeletionTimestamp.IsZero() {
-			t.Errorf("%s: pod %s/%s: %v, deletion %v", what, p.Namespace, p.Name, err, cur.DeletionTimestamp)
-		}
+	if c := podsUntouched(testCtx(t), pods...); c != "" {
+		t.Errorf("%s: %s", what, c)
 	}
 }
 

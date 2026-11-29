@@ -992,8 +992,8 @@ func TestAssignmentRenewNamespaceBound(t *testing.T) {
 		if got, err := getAssignment(ctx, ga); err != nil || got.Status.ExpiresAt == nil || !got.Status.ExpiresAt.Time.Equal(want) {
 			return fmt.Sprintf("expiresAt moved: %v %v", got.Status.ExpiresAt, err)
 		}
-		if n := countEvents(t, ga, corev1.EventTypeNormal, v1alpha1.ReasonRenewed); n != 1 {
-			return fmt.Sprintf("Renewed events = %d, want 1", n)
+		if n, err := eventCount(ctx, ga, corev1.EventTypeNormal, v1alpha1.ReasonRenewed); err != nil || n != 1 {
+			return fmt.Sprintf("Renewed events = %d (err %v), want 1", n, err)
 		}
 		return ""
 	})
