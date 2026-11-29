@@ -1,19 +1,28 @@
 package pools
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	resourcev1 "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// class returns a DeviceClass with one CEL selector per expression.
 func class(name string, exprs ...string) resourcev1.DeviceClass {
 	dc := resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: name}}
 	for _, e := range exprs {
 		dc.Spec.Selectors = append(dc.Spec.Selectors, resourcev1.DeviceSelector{CEL: &resourcev1.CELDeviceSelector{Expression: e}})
 	}
 	return dc
+}
+
+// withNilSelector returns c with a selector without CEL in front.
+func withNilSelector(c resourcev1.DeviceClass) resourcev1.DeviceClass {
+	c.Spec.Selectors = append([]resourcev1.DeviceSelector{{}}, c.Spec.Selectors...)
+	return c
 }
 
 func classPtr(name string, exprs ...string) *resourcev1.DeviceClass {
@@ -47,55 +56,295 @@ func TestDriverName(t *testing.T) {
 	}
 }
 
-func TestBypassing(t *testing.T) {
+func TestPins(t *testing.T) {
+	nilAndPin := withNilSelector(class("c", `device.driver == "d.example.com"`))
+	tests := []struct {
+		name  string
+		class *resourcev1.DeviceClass
+		want  []string
+	}{
+		{"double quotes", classPtr("c", `device.driver == "a.example.com"`), []string{"a.example.com"}},
+		{"single quotes", classPtr("c", `device.driver == 'a.example.com'`), []string{"a.example.com"}},
+		{"every pin of one selector", classPtr("c", `device.driver == "a" && device.driver == "b"`), []string{"a", "b"}},
+		{"every selector", classPtr("c", `device.driver == "a"`, `device.attributes["x"].y == 1`, `(device.driver == "b")`), []string{"a", "b"}},
+		{"each once", classPtr("c", `device.driver == "a"`, `device.driver == 'a'`), []string{"a"}},
+		{"nil cel among others", &nilAndPin, []string{"d.example.com"}},
+		{"no selector", classPtr("gpu.example.com"), nil},
+		{"attributes only", classPtr("gpu.example.com", `device.attributes["gpu.example.com"].model == "X"`), nil},
+		{"not equals", classPtr("c", `device.driver != "a"`), nil},
+		{"other field ending in driver", classPtr("c", `my.device.driver == "a"`), nil},
+		{"concatenated literal", classPtr("c", `device.driver == "a" + "b"`), nil},
+		{"reversed operands are not read", classPtr("c", `"a" == device.driver`), nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Pins(tt.class); !slices.Equal(got, tt.want) {
+				t.Errorf("Pins = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPoolDrivers(t *testing.T) {
 	classes := []resourcev1.DeviceClass{
+		class("p1", `device.driver == "b.example.com" && device.attributes["b.example.com"].model == "X"`),
+		class("p2", `device.attributes["x"].y == 1`, `device.driver == 'a.example.com' && device.driver == "c.example.com"`),
+		class("p3", `device.attributes["a.example.com"].model == "Y"`),
+		class("other", `device.driver == "z.example.com"`),
+	}
+	drivers, unknown := PoolDrivers(classes, []string{"p1", "p2", "p3", "missing"})
+	if !slices.Equal(drivers, []string{"a.example.com", "b.example.com", "c.example.com"}) {
+		t.Errorf("drivers = %q", drivers)
+	}
+	if !slices.Equal(unknown, []string{"p3"}) {
+		t.Errorf("unknown = %q, want the pool class without a driver pin", unknown)
+	}
+	if d, u := PoolDrivers(nil, []string{"p1"}); d != nil || u != nil {
+		t.Errorf("no classes: %q %q, want none", d, u)
+	}
+}
+
+// anchoredCases are CEL expressions and the drivers they are pinned to.
+var anchoredCases = []struct {
+	expr string
+	want []string
+}{
+	{`device.driver == "a"`, []string{"a"}},
+	{`device.driver=='a'`, []string{"a"}},
+	{`"a" == device.driver`, []string{"a"}},
+	{`'a'==device.driver`, []string{"a"}},
+	{`device.driver == "a" && device.attributes["a"].x == 1`, []string{"a"}},
+	{`device.attributes["a"].x == 1 && "a" == device.driver`, []string{"a"}},
+	{"device.driver == \"a\"\n  && device.attributes[\"a\"].x == 1\n", []string{"a"}},
+	{`device.driver == "a" && device.attributes["a"].s == "x||y?"`, []string{"a"}},
+	{`device.driver == "a" && device.attributes["a"].s == 'it("s")'`, []string{"a"}},
+	{`device.driver == "a" && device.driver == "b"`, []string{"a", "b"}},
+	{`device.driver == "a&&b"`, []string{"a&&b"}},
+	{`true`, nil},
+	{``, nil},
+	{`device.driver != "a"`, nil},
+	{`device.driver.startsWith("a")`, nil},
+	{`device.driver.matches("^a$")`, nil},
+	{`device.attributes["a"].model == "X"`, nil},
+	{`device.driver == "a" || true`, nil},
+	{`true || device.driver == "a"`, nil},
+	{`!(device.driver == "a")`, nil},
+	{`!(true && device.driver == "a" && true)`, nil},
+	{`(device.driver == "a")`, nil},
+	{`device.driver == "a" ? true : true`, nil},
+	{`device.driver == "a" == false`, nil},
+	{`device.driver == "a" + "b"`, nil},
+	{`my.device.driver == "a"`, nil},
+	{`device.driver != "b" // && device.driver == "a"`, nil},
+	{`device.driver == "a\"" && true`, nil},
+	{`device.driver == """a"""`, nil},
+	{`device.driver == "a" && (true`, nil},
+	{`device.driver == "a" && true)`, nil},
+	{`device.driver == "a`, nil},
+}
+
+func TestAnchoredPins(t *testing.T) {
+	for _, tt := range anchoredCases {
+		t.Run(tt.expr, func(t *testing.T) {
+			if got := AnchoredPins(tt.expr); !slices.Equal(got, tt.want) {
+				t.Errorf("AnchoredPins(%q) = %q, want %q", tt.expr, got, tt.want)
+			}
+		})
+	}
+}
+
+// fixture is a cluster's DeviceClasses with the pools and the acknowledged
+// classes; TestBypassing and TestPreflightParity both read them.
+type fixture struct {
+	name                string
+	classes             []resourcev1.DeviceClass
+	pools, acknowledged []string
+}
+
+func fixtures() []fixture {
+	mixed := []resourcev1.DeviceClass{
 		class("gpu-a.example.com", `device.driver == "gpu-a.example.com"`),
-		class("gpu-b.example.com", `device.driver == "drv-b.example.com"`),
+		class("gpu-b.example.com", `device.attributes["drv-b.example.com"].model == "B"`, `device.driver == "drv-b.example.com"`),
 		class("raw-a", `device.driver == 'gpu-a.example.com'`),
+		class("reversed-b", `"drv-b.example.com" == device.driver && device.attributes["drv-b.example.com"].model == "B"`),
+		class("everything"),
+		class("true", `true`),
+		class("not-equal", `device.driver != "nic.example.com"`),
+		class("starts-with", `device.driver.startsWith("nic")`),
+		class("matches", `device.driver.matches("^nic[.]example[.]com$")`),
 		class("by-attribute", `device.attributes["drv-b.example.com"].model == "X"`),
 		class("by-qualified-name", `device.attributes["drv-b.example.com/model"] == "X"`),
-		class("everything"),
+		class("or", `device.driver == "nic.example.com" || device.driver == "gpu-a.example.com"`),
+		class("negated", `!(device.driver == "nic.example.com")`),
+		class("several-safe", `device.attributes["x"].a == 1`, `device.driver == "nic.example.com"`),
+		class("several-bypass", `true`, `device.driver == "gpu-a.example.com"`),
+		withNilSelector(class("nil-and-pin", `device.driver == "nic.example.com"`)),
+		withNilSelector(class("nil-only")),
 		class("other-driver", `device.driver == "nic.example.com"`),
+		class("other-reversed", `'nic.example.com' == device.driver && device.attributes["nic.example.com"].x == 1`),
 		class("prefix-only", `device.driver == "gpu-a.example.com.evil"`),
+		class("multi-line", "device.driver == \"nic.example.com\"\n  && device.attributes[\"nic.example.com\"].x == 1\n"),
 	}
-	got := Bypassing(classes, []string{"gpu-a.example.com", "gpu-b.example.com"})
-	want := []Bypass{
-		{"raw-a", "gpu-a.example.com"},
-		{"by-attribute", "drv-b.example.com"},
-		{"by-qualified-name", "drv-b.example.com"},
-		{"everything", "drv-b.example.com"},
-		{"everything", "gpu-a.example.com"},
+	nvidia := []resourcev1.DeviceClass{
+		class("a100-80gb", `device.driver == "gpu.nvidia.com" && device.attributes["gpu.nvidia.com"].productName == "A100-80GB"`),
+		class("compute-domain.example.com", `device.driver == "compute-domain.example.com"`),
+		class("gpu.nvidia.com", `device.driver == 'gpu.nvidia.com' && device.attributes['gpu.nvidia.com'].type == 'gpu'`),
+		class("mig.nvidia.com", `device.driver == 'gpu.nvidia.com' && device.attributes['gpu.nvidia.com'].type == 'mig'`),
 	}
-	if !slices.Equal(got, want) {
-		t.Errorf("Bypassing = %v, want %v", got, want)
+	unpinnedPool := []resourcev1.DeviceClass{
+		class("gpu-a.example.com"),
+		class("gpu-b.example.com", `device.driver == "gpu-b.example.com"`),
+		class("raw-b", `device.driver == "gpu-b.example.com"`),
 	}
-	wantMsg := "DeviceClass raw-a selects devices of pool driver gpu-a.example.com but is not a pool; claims through it bypass the GPU portal"
-	if len(got) > 0 && got[0].Message() != wantMsg {
-		t.Errorf("message = %q, want %q", got[0].Message(), wantMsg)
+	// One class per anchoredCases expression, next to a pool of driver a.
+	anchored := []resourcev1.DeviceClass{class("pool", `device.driver == "a"`)}
+	for i, c := range anchoredCases {
+		anchored = append(anchored, class(fmt.Sprintf("case-%02d", i), c.expr))
 	}
-	if names := Classes(got); !slices.Equal(names, []string{"by-attribute", "by-qualified-name", "everything", "raw-a"}) {
+	return []fixture{
+		{name: "anchored cases", classes: anchored, pools: []string{"pool"}},
+		{name: "mixed", classes: mixed, pools: []string{"gpu-a.example.com", "gpu-b.example.com"}},
+		{name: "mixed acknowledged", classes: mixed, pools: []string{"gpu-a.example.com", "gpu-b.example.com"}, acknowledged: []string{"true", "raw-a", "absent"}},
+		{name: "mixed without pools", classes: mixed},
+		{name: "nvidia defaults", classes: nvidia, pools: []string{"a100-80gb"}},
+		{name: "nvidia defaults as pools", classes: nvidia, pools: []string{"a100-80gb", "gpu.nvidia.com", "mig.nvidia.com"}},
+		{name: "nvidia pool without class", classes: nvidia, pools: []string{"missing.example.com"}},
+		{name: "unpinned pool", classes: unpinnedPool, pools: []string{"gpu-a.example.com", "gpu-b.example.com"}},
+		{name: "no classes", pools: []string{"gpu-a.example.com"}},
+	}
+}
+
+func TestBypassing(t *testing.T) {
+	want := map[string][]Bypass{
+		"mixed": {
+			{"raw-a", "gpu-a.example.com"},
+			{"reversed-b", "drv-b.example.com"},
+			{"everything", ""},
+			{"true", ""},
+			{"not-equal", ""},
+			{"starts-with", ""},
+			{"matches", ""},
+			{"by-attribute", ""},
+			{"by-qualified-name", ""},
+			{"or", ""},
+			{"negated", ""},
+			{"several-bypass", "gpu-a.example.com"},
+			{"nil-only", ""},
+		},
+		"mixed acknowledged": {
+			{"reversed-b", "drv-b.example.com"},
+			{"everything", ""},
+			{"not-equal", ""},
+			{"starts-with", ""},
+			{"matches", ""},
+			{"by-attribute", ""},
+			{"by-qualified-name", ""},
+			{"or", ""},
+			{"negated", ""},
+			{"several-bypass", "gpu-a.example.com"},
+			{"nil-only", ""},
+		},
+		// No pool driver: every class pinned to a driver is safe.
+		"mixed without pools": {
+			{"everything", ""},
+			{"true", ""},
+			{"not-equal", ""},
+			{"starts-with", ""},
+			{"matches", ""},
+			{"by-attribute", ""},
+			{"by-qualified-name", ""},
+			{"or", ""},
+			{"negated", ""},
+			{"nil-only", ""},
+		},
+		"nvidia defaults":          {{"gpu.nvidia.com", "gpu.nvidia.com"}, {"mig.nvidia.com", "gpu.nvidia.com"}},
+		"nvidia defaults as pools": nil,
+		// A pool without a DeviceClass has no driver, so it names none.
+		"nvidia pool without class": nil,
+		// The unpinned pool adds no driver; the callers refuse it first.
+		"unpinned pool": {{"raw-b", "gpu-b.example.com"}},
+		"no classes":    nil,
+	}
+	// A case pinned to a only, or to no driver, bypasses the pool of a.
+	for i, c := range anchoredCases {
+		if !slices.ContainsFunc(c.want, func(d string) bool { return d != "a" }) {
+			b := Bypass{Class: fmt.Sprintf("case-%02d", i)}
+			if len(c.want) > 0 {
+				b.Driver = c.want[0]
+			}
+			want["anchored cases"] = append(want["anchored cases"], b)
+		}
+	}
+	for _, f := range fixtures() {
+		t.Run(f.name, func(t *testing.T) {
+			w, ok := want[f.name]
+			if !ok {
+				t.Fatalf("no expected result for fixture %q", f.name)
+			}
+			if got := Unacknowledged(Bypassing(f.classes, f.pools), f.acknowledged); !slices.Equal(got, w) {
+				t.Errorf("Bypassing = %v,\nwant %v", got, w)
+			}
+		})
+	}
+}
+
+func TestBypassMessages(t *testing.T) {
+	pinned := Bypass{Class: "raw-a", Driver: "gpu-a.example.com"}
+	if got, want := pinned.Message(), "DeviceClass raw-a selects devices of pool driver gpu-a.example.com but is not a pool; claims through it bypass the GPU portal"; got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+	unpinned := Bypass{Class: "everything"}
+	if got := unpinned.Message(); !strings.Contains(got, "DeviceClass everything is not a pool") || !strings.Contains(got, `device.driver == "<driver>"`) {
+		t.Errorf("message = %q", got)
+	}
+	if names := Classes([]Bypass{{"b", "x"}, {"a", ""}, {"b", "y"}}); !slices.Equal(names, []string{"a", "b"}) {
 		t.Errorf("Classes = %v", names)
 	}
 }
 
-// TestBypassingDefaultClasses: default classes of a GPU driver next to a
-// pool that selects one product of the same driver.
-func TestBypassingDefaultClasses(t *testing.T) {
-	classes := []resourcev1.DeviceClass{
-		class("a100-80gb", `device.driver == "gpu.nvidia.com" && device.attributes["gpu.nvidia.com"].productName == "A100-80GB"`),
-		class("gpu.nvidia.com", `device.driver == 'gpu.nvidia.com' && device.attributes['gpu.nvidia.com'].type == 'gpu'`),
-		class("mig.nvidia.com", `device.driver == 'gpu.nvidia.com' && device.attributes['gpu.nvidia.com'].type == 'mig'`),
-		class("compute-domain.example.com", `device.driver == "compute-domain.example.com"`),
+func TestUnacknowledged(t *testing.T) {
+	bs := []Bypass{{"a", ""}, {"b", "d"}, {"c", ""}}
+	if got := Unacknowledged(bs, []string{"b", "z"}); !slices.Equal(got, []Bypass{{"a", ""}, {"c", ""}}) {
+		t.Errorf("Unacknowledged = %v", got)
 	}
-	if got := Classes(Bypassing(classes, []string{"a100-80gb"})); !slices.Equal(got, []string{"gpu.nvidia.com", "mig.nvidia.com"}) {
-		t.Errorf("Classes = %v, want the two default GPU classes", got)
+	if !slices.Equal(bs, []Bypass{{"a", ""}, {"b", "d"}, {"c", ""}}) {
+		t.Errorf("Unacknowledged changed its argument: %v", bs)
 	}
-	// Once they are pools, nothing bypasses.
-	if got := Bypassing(classes, []string{"a100-80gb", "gpu.nvidia.com", "mig.nvidia.com"}); len(got) != 0 {
-		t.Errorf("Bypassing = %v, want none", got)
+	if got := Unacknowledged(bs, nil); !slices.Equal(got, bs) {
+		t.Errorf("nothing acknowledged: %v", got)
 	}
-	// A pool without a DeviceClass has no driver, so it names none.
-	if got := Bypassing(classes, []string{"missing.example.com"}); len(got) != 0 {
-		t.Errorf("Bypassing = %v with no pool class, want none", got)
+}
+
+func TestValidateTolerationKeys(t *testing.T) {
+	tooMany := make([]string, MaxTolerationKeys+1)
+	for i := range tooMany {
+		tooMany[i] = "example.com/k" + strings.Repeat("x", i)
+	}
+	tests := []struct {
+		name string
+		keys []string
+		want string
+	}{
+		{"none", nil, ""},
+		{"valid", []string{"nvidia.com/gpu", "dedicated"}, ""},
+		{"at the limit", tooMany[:MaxTolerationKeys], ""},
+		{"too many", tooMany, "at most 16"},
+		{"not a key", []string{"nvidia.com/gpu=present"}, "is not a taint key"},
+		{"empty key", []string{""}, "is not a taint key"},
+		{"twice", []string{"nvidia.com/gpu", "nvidia.com/gpu"}, "listed twice"},
+		{"node prefix", []string{"node.kubernetes.io/unschedulable"}, "platform's prefix node.kubernetes.io/"},
+		{"node-role prefix", []string{"node-role.kubernetes.io/master"}, "platform's prefix node-role.kubernetes.io/"},
+		{"similar but allowed", []string{"example.node.kubernetes.io/x", "node.kubernetes.io.example.com/x"}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateTolerationKeys(tt.keys)
+			switch {
+			case tt.want == "" && err != nil:
+				t.Errorf("unexpected error: %v", err)
+			case tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)):
+				t.Errorf("error = %v, want one containing %q", err, tt.want)
+			}
+		})
 	}
 }
