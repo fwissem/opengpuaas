@@ -3,6 +3,8 @@
 MODULE := github.com/fwissem/dra-gpu-portal
 
 STATICCHECK_VERSION ?= v0.8.2
+GOLANGCI_LINT_VERSION ?= v2.15.0
+SHELLCHECK_VERSION ?= v0.11.0
 GOVULNCHECK_VERSION ?= v1.10.0
 SETUP_ENVTEST_VERSION ?= v0.24.1
 ENVTEST_K8S_VERSION ?= 1.36.2
@@ -11,8 +13,12 @@ CONTROLLER_GEN_VERSION ?= v0.23.0
 GOEXE := $(shell go env GOEXE)
 GOOS := $(shell go env GOOS)
 LOCALBIN ?= $(CURDIR)/bin
+# Parallelism of golangci-lint: the machines running it are shared.
+LINT_PROCS ?= 2
 
 STATICCHECK := $(LOCALBIN)/staticcheck$(GOEXE)
+GOLANGCI_LINT := $(LOCALBIN)/golangci-lint$(GOEXE)
+SHELLCHECK := $(LOCALBIN)/shellcheck
 GOVULNCHECK := $(LOCALBIN)/govulncheck$(GOEXE)
 SETUP_ENVTEST := $(LOCALBIN)/setup-envtest$(GOEXE)
 CONTROLLER_GEN := $(LOCALBIN)/controller-gen$(GOEXE)
@@ -38,7 +44,7 @@ help: ## Show this help.
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
 
 .PHONY: verify
-verify: fmt-check generate-check vet staticcheck govulncheck test-unit test-envtest ## Run every check (needs make tools first).
+verify: fmt-check generate-check vet staticcheck lint scripts-check govulncheck test-unit test-envtest ## Run every check (needs make tools first).
 
 .PHONY: fmt-check
 fmt-check: ## Fail if gofmt would change any file.
@@ -77,6 +83,22 @@ vet: ## Run go vet, including the e2e package.
 staticcheck: ## Run staticcheck.
 	$(STATICCHECK) ./...
 	$(STATICCHECK) -tags e2e ./test/e2e/...
+
+.PHONY: lint
+lint: ## Run golangci-lint (.golangci.yml), including the e2e package.
+	GOMAXPROCS=$(LINT_PROCS) $(GOLANGCI_LINT) run --concurrency $(LINT_PROCS) ./...
+	GOMAXPROCS=$(LINT_PROCS) $(GOLANGCI_LINT) run --concurrency $(LINT_PROCS) --build-tags e2e ./test/e2e/...
+
+# Every script must parse, and ShellCheck (installed by make tools on Linux
+# amd64) must report no warning. A missing ShellCheck fails, it never skips.
+.PHONY: scripts-check
+scripts-check: ## Run bash -n and ShellCheck on scripts/*.sh.
+	@for f in scripts/*.sh; do bash -n "$$f" || exit 1; done
+	@sc="$(SHELLCHECK)"; [ -x "$$sc" ] || sc="$$(command -v shellcheck)"; \
+	if [ -z "$$sc" ]; then \
+		echo "shellcheck not found: make tools installs it on Linux amd64; elsewhere install it and put it on PATH (apt install shellcheck, brew install shellcheck, winget install koalaman.shellcheck)"; exit 1; \
+	fi; \
+	"$$sc" -S warning scripts/*.sh
 
 .PHONY: govulncheck
 govulncheck: ## Scan dependencies and code for known vulnerabilities.
@@ -121,6 +143,17 @@ tools: ## Install pinned developer tools into ./bin.
 	GOFLAGS=-mod=mod GOBIN=$(LOCALBIN) go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 	GOFLAGS=-mod=mod GOBIN=$(LOCALBIN) go install sigs.k8s.io/controller-runtime/tools/setup-envtest@$(SETUP_ENVTEST_VERSION)
 	GOFLAGS=-mod=mod GOBIN=$(LOCALBIN) go install sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_GEN_VERSION)
+	GOFLAGS=-mod=mod GOBIN=$(LOCALBIN) go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+	@$(MAKE) --no-print-directory shellcheck-install
+
+# ShellCheck is not a Go program: fetched from the official release tarball,
+# Linux amd64 only (CI). Elsewhere install it from the system package manager.
+.PHONY: shellcheck-install
+shellcheck-install:
+	@if [ "$$(uname -s)-$$(uname -m)" = "Linux-x86_64" ]; then \
+		mkdir -p $(LOCALBIN) && curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/$(SHELLCHECK_VERSION)/shellcheck-$(SHELLCHECK_VERSION).linux.x86_64.tar.xz" \
+			| tar -xJ --strip-components=1 -C $(LOCALBIN) shellcheck-$(SHELLCHECK_VERSION)/shellcheck; \
+	else echo "notice: not Linux amd64, ShellCheck not installed (make scripts-check explains how)"; fi
 
 .PHONY: vendor
 vendor: ## Tidy go.mod and refresh vendor/.

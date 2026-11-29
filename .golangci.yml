@@ -1,0 +1,39 @@
+# golangci-lint v2 configuration. `make lint` runs it (and a second time for
+# the e2e build tag). staticcheck is enabled here as well as in `make
+# staticcheck`; the two share the same checks, the standalone target stays as
+# the fast path.
+version: "2"
+
+run:
+  go: "1.27"
+  tests: true
+  modules-download-mode: vendor
+
+linters:
+  # The v2 default set (errcheck, govet, ineffassign, staticcheck, unused) is
+  # kept; these are added on top.
+  default: standard
+  enable:
+    - errcheck
+    - staticcheck
+    - nilerr
+    - bodyclose
+    - noctx
+    - contextcheck
+    - gosec
+    - copyloopvar
+    - thelper
+    - sloglint
+    - durationcheck
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - std-error-handling
+    rules:
+      # Tests build throwaway fixtures: file modes, temp paths and test-only
+      # HTTP calls are not attack surface.
+      - path: _test\.go
+        linters:
+          - gosec
+          - noctx
