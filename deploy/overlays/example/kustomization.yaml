@@ -65,6 +65,25 @@ images:
 #       - op: replace
 #         path: /spec/endpoints/0/tlsConfig/serverName
 #         value: dra-gpu-portal-portal-metrics.my-namespace.svc
+# Renaming the namespace: these two patches are mandatory. Kustomize rewrites
+# neither field. Without the first, every GPUAssignment create and update is
+# refused (parameterNotFoundAction: Deny); without the second, the parameter
+# ConfigMap in the new namespace is unguarded.
+# patches:
+#   - target:
+#       kind: ValidatingAdmissionPolicyBinding
+#       name: gpuassignment-policy
+#     patch: |-
+#       - op: replace
+#         path: /spec/paramRef/namespace
+#         value: my-namespace
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: policy-params-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/matchConditions/0/expression
+#         value: request.namespace == "my-namespace" && request.name == "dra-gpu-portal-policy-params"
 # Example: give the portal's Route a fixed host instead of the generated one.
 # patches:
 #   - target:
