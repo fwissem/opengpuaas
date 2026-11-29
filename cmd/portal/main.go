@@ -195,7 +195,7 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 	}
 	listeners := make([]net.Listener, 0, len(servers))
 	for _, s := range servers {
-		l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", s.Addr)
+		l, err := net.Listen("tcp", s.Addr) //nolint:noctx // the signal context must not abort the bind; Shutdown handles termination
 		if err != nil {
 			for _, open := range listeners {
 				_ = open.Close()

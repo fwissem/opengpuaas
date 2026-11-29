@@ -58,15 +58,17 @@ linters:
       - path: internal/operator/bundle/
         linters: [gosec]
         text: "G304"
-      # contextcheck cannot see that this context is derived from r.Context()
+      # Becomes a line-level //nolint:contextcheck once this file is free of
+      # other changes. contextcheck cannot see that this context is derived from r.Context()
       # one line above (auth.WithIdentity wraps it).
       - path: internal/portal/server\.go
         linters: [contextcheck]
-      # The deliberate wipe of a local copy of a generated secret value once
-      # it has been placed into the objects; the assignment is the point.
+      # `value = ""` after the secret is placed into the objects is a no-op
+      # (a local string going out of scope): delete the line once this file is
+      # free of other changes (docs/follow-ups.md), then drop this rule.
       - path: internal/operator/reconciler\.go
         linters: [ineffassign]
-        text: "value"
+        text: "ineffectual assignment to value"
       # GetEventRecorderFor is deprecated in controller-runtime in favour of
       # the new events API. The migration changes the Event objects the
       # controller emits; tracked as a follow-up, not a lint fix.
@@ -79,7 +81,8 @@ linters:
       # adds anything; the test's own timeout bounds it).
       - path: _test\.go
         linters: [gosec, noctx]
-      # The e2e tests close every response body through readBody
-      # (test/e2e/portal_test.go), which bodyclose cannot follow.
-      - path: test/e2e/
+      # These two files send their requests through readBody
+      # (test/e2e/portal_test.go), which closes the body but which bodyclose
+      # cannot follow. Other e2e files are still checked.
+      - path: test/e2e/portal(_assign|_signout)?_test\.go
         linters: [bodyclose]

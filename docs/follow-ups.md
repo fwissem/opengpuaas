@@ -41,3 +41,4 @@ The audit measured the code. Two features are large for what they give on the si
 - **Position preference** (about 350 lines plus 750 lines of tests, and a third claim shape the policy must admit). Marked experimental; keep it off until verified on MIG.
 
 Everything else was judged proportionate: no dead code (`staticcheck` clean), no TODO or FIXME.
+- **Two lint exclusions wait for files with open changes.** `.golangci.yml` excludes the no-op `value = ""` line in `internal/operator/reconciler.go` (ineffassign) and a contextcheck false positive in `internal/portal/server.go`. Delete the line and turn the second into a line-level `//nolint:contextcheck`, then drop both rules. `make scripts-check` also excludes ShellCheck SC2181 for the three `$?` checks in `scripts/preflight.sh`; rewrite them and drop the `-e SC2181`.
