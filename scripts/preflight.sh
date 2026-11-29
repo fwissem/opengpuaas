@@ -622,7 +622,7 @@ function flushitem(   v) {
 }
 function flushdoc(   i, r, who) {
   flushitem()
-  if (kind == "Deployment" && comp == "controller" && !sawtol) rec[++nr] = "deploy @N tolerations -"
+  if (kind == "Deployment" && comp == "controller" && !sawtol) rec[++nr] = "deploy @N tolerations ABSENT"
   who = (kind == "Deployment" && comp != "") ? comp : name
   for (i = 1; i <= nr; i++) {
     r = rec[i]
@@ -676,12 +676,16 @@ else
   ag_tol="$(printf '%s\n' "$ag_out" | awk 'NF == 4 && $3 == "tolerations"')"
   ag_ctl="$(printf '%s\n' "$ag_tol" | awk '$1 == "deploy" && $2 == "controller" {print $4}')"
   ag_lit="$(printf '%s\n' "$ag_tol" | awk '$1 == "policy" {print $4}' | sort -u)"
+  # No argument and a literal: the controller tolerates nothing.
+  if [ "$ag_ctl" = ABSENT ] && [ -n "$ag_lit" ]; then ag_ctl=-; fi
   if [ -z "$ag_ctl" ]; then
     fail "cannot find the controller Deployment (label app.kubernetes.io/component: controller) in the rendered overlay"
+  elif [ "$ag_ctl" = ABSENT ]; then
+    warn "the overlay's base has no allocation pod toleration keys (no --allocation-pod-tolerations, no literal allocationPodTolerationKeys): a release older than this script; tainted GPU nodes cannot be used"
   elif [ -z "$ag_lit" ]; then
-    fail "no policy carries the literal allocationPodTolerationKeys (controller-restrictions-pods): the overlay's base is older than this script"
+    fail "no policy carries the literal allocationPodTolerationKeys (controller-restrictions-pods), but the controller has --allocation-pod-tolerations: the policy refuses its allocation pods"
   elif [ "$ag_lit" != "$ag_ctl" ]; then
-    fail "the policy literal allocationPodTolerationKeys ($(printf '%s\n' "$ag_tol" | awk '$1 == "policy" {print $2 "=" ($4 == "BAD" ? "(not a list of quoted strings)" : $4)}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')) must be a list of quoted strings equal to the controller's --allocation-pod-tolerations ($ag_ctl; - is none, written []), or the allocation pods are refused"
+    fail "the policy literal allocationPodTolerationKeys ($(printf '%s\n' "$ag_tol" | awk '$1 == "policy" {print $2 "=" ($4 == "BAD" ? "(not a list of quoted strings)" : ($4 == "-" ? "[]" : $4))}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')) must be a list of quoted strings equal to the controller's --allocation-pod-tolerations ($([ "$ag_ctl" = - ] && echo empty || echo "$ag_ctl"); empty is written []), or the allocation pods are refused"
   else
     pass "the allocation pod's toleration keys agree in the controller and the policy ($([ "$ag_ctl" = - ] && echo none || echo "$ag_ctl"))"
   fi
