@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 
 	"github.com/fwissem/dra-gpu-portal/internal/controller"
 )
@@ -61,7 +62,6 @@ var (
 	promIdentifier = regexp.MustCompile(`[A-Za-z_:][A-Za-z0-9_:]*(\s*\()?`)
 	labelValues    = regexp.MustCompile(`^label_values\(\s*([A-Za-z_:][A-Za-z0-9_:]*)\s*,\s*[A-Za-z_][A-Za-z0-9_]*\s*\)$`)
 	upSelector     = regexp.MustCompile(`\bup\{([^}]*)\}`)
-	descFQName     = regexp.MustCompile(`fqName: "([^"]+)"`)
 )
 
 // promKeywords are the PromQL words that are neither functions nor metrics.
@@ -107,21 +107,20 @@ func registeredNames(t *testing.T) []string {
 	if err := RegisterMetrics(reg); err != nil {
 		t.Fatalf("register the portal's metrics: %v", err)
 	}
+	// A vector without a series is not gathered: observe one sample on each.
+	httpRequestsTotal.WithLabelValues(routeMe, "200").Add(0)
+	httpRequestDuration.WithLabelValues(routeMe).Observe(0)
 	families, err := reg.Gather()
 	if err != nil {
 		t.Fatalf("gather: %v", err)
 	}
 	for _, f := range families {
 		names = append(names, f.GetName())
-	}
-	// A vector without series is not gathered: describe the portal's
-	// collectors as well.
-	ch := make(chan *prometheus.Desc, 16)
-	httpRequestsTotal.Describe(ch)
-	close(ch)
-	for d := range ch {
-		if m := descFQName.FindStringSubmatch(d.String()); m != nil {
-			names = append(names, m[1])
+		if f.GetType() == dto.MetricType_HISTOGRAM {
+			// A histogram is queried by its series.
+			for _, suffix := range []string{"_bucket", "_sum", "_count"} {
+				names = append(names, f.GetName()+suffix)
+			}
 		}
 	}
 	return names
