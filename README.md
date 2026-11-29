@@ -25,7 +25,7 @@ Milestone 1 (proof of concept). It is verified end to end on a development clust
 - the selector forms with a real scheduler (presence guards, per-type exclusion lists, the three-alternative shape);
 - how the driver behaves when a reservation is released and the claim is made again under the same name (moving unused reservations).
 
-The portal, including the Admin view, is built and merged. Not in milestone 1: deleting an assignment three days after expiry and stopping the pods that still use its claim (built since, see `--expiry-grace` in the admin guide; a release before that date still waits for its pods), "Reclaim now" and the list of disabled namespaces that still hold GPUs, the notebook example, an expiry metric, setting a namespace's duration limit from the portal (the Admin view shows it read-only; set it with `oc`), a move-candidate hint on the fragmentation page, creating a DeviceClass from the portal (the page hands you the manifest instead), and packaging through the Operator Lifecycle Manager ([design only](docs/olm-packaging.md)).
+The portal, including the Admin view, is built and merged. Not in milestone 1: deleting an assignment three days after expiry and stopping the pods that still use its claim (built since, see `--expiry-grace` in the admin guide; a release before that date still waits for its pods), "Reclaim now" and the list of disabled namespaces that still hold GPUs, the notebook example, an expiry metric, setting a namespace's duration limit from the portal (the Admin view shows it read-only; set it with `oc`), a move-candidate hint on the fragmentation page, creating a DeviceClass from the portal (the page hands you the manifest instead), and packaging through the Operator Lifecycle Manager (built since, not yet installed through OLM on a cluster: [olm-packaging.md](docs/olm-packaging.md)).
 
 ## Quick start
 
@@ -44,7 +44,7 @@ The full steps are in [docs/install.md](docs/install.md).
 | [docs/install.md](docs/install.md) | Cluster administrators: prerequisites, install, upgrade, uninstall |
 | [docs/user-guide.md](docs/user-guide.md) | Namespace users: requesting, using, renewing and releasing a GPU slice |
 | [docs/admin-guide.md](docs/admin-guide.md) | Administrators: pools, sizes, quotas, the Admin view, packing, metrics, flags, security |
-| [docs/olm-packaging.md](docs/olm-packaging.md) | Design (not implemented) for delivery through OLM |
+| [docs/olm-packaging.md](docs/olm-packaging.md) | Delivery through OLM: the operator, its rights, the bundle and catalog (implemented, not yet installed through OLM on a cluster) |
 | [docs/architecture.md](docs/architecture.md) | Design source of truth and decisions log |
 | `hack/sim-driver/README.md` | The simulated driver for clusters without GPUs |
 

@@ -1,7 +1,11 @@
 # The parameters of gpuassignment-policy are as sensitive as the policy: whoever
 # could edit them could raise the maximum duration, offer another device class
 # or make any identity the portal or the controller. So only whoever may update
-# ValidatingAdmissionPolicies may create, update or delete the ConfigMap.
+# the policy that reads them, gpuassignment-policy, may create, update or
+# delete the ConfigMap. The check names that policy, so that the right it
+# asks for can be granted by name (the operator holds update on
+# gpuassignment-policy only, not on every ValidatingAdmissionPolicy); a
+# cluster administrator, or anyone who may update every policy, passes too.
 #
 # One exception: the controller publishes the sizes each pool offers in the
 # keys sizes.<pool> (rule f of gpuassignment-policy reads them). Its
@@ -73,7 +77,8 @@ spec:
   validations:
     - expression: >-
         (variables.isController && variables.onlySizesChanged) ||
-        authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies").check("update").allowed()
+        authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
+          .name("gpuassignment-policy").check("update").allowed()
       message: "the GPU portal policy parameters may be changed only by whoever may change the policies themselves"
       messageExpression: >-
         variables.isController

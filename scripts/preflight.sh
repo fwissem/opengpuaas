@@ -405,5 +405,21 @@ if [ -n "$ns" ] && oc get namespace "$ns" >/dev/null 2>&1; then
   fi
 fi
 
+# 13. Route admission of the routers. An IngressController with
+# spec.routeAdmission.namespaceOwnership InterNamespaceAllowed lets a Route
+# of another namespace claim a longer path under the portal's host, such as
+# /oauth/callback, and receive the OAuth redirects; install.sh and the
+# operator then refuse to write the redirect URI.
+if ! ics="$(oc -n openshift-ingress-operator get ingresscontrollers -o 'jsonpath={range .items[*]}{.metadata.name}{"="}{.spec.routeAdmission.namespaceOwnership}{"\n"}{end}' 2>/dev/null)"; then
+  warn "cannot list the IngressControllers of openshift-ingress-operator to check their route admission"
+else
+  shared="$(printf '%s\n' "$ics" | tr -d '\r' | awk -F= 'NF == 2 && $2 != "" && $2 != "Strict" {print $1 "=" $2}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+  if [ -n "$shared" ]; then
+    warn "IngressControllers that let Routes of other namespaces claim a host (namespaceOwnership: $shared): the portal's Route must be admitted only by routers with Strict, or install.sh and the operator refuse to write the OAuth redirect URI"
+  else
+    pass "every IngressController keeps a host to one namespace (routeAdmission.namespaceOwnership Strict)"
+  fi
+fi
+
 echo "Result: $fails failed, $warns warnings"
 [ "$fails" -eq 0 ]

@@ -150,3 +150,40 @@ image: ## Build the application image with podman from the vendored module (no n
 push: ## Push the application image and print its digest.
 	$(CONTAINER_TOOL) push --digestfile $(LOCALBIN)/image-digest $(IMG)
 	@echo "pushed $(IMG) digest $$(cat $(LOCALBIN)/image-digest)"
+
+# ---------------------------------------------------------------- OLM
+# The operator renders the application from deploy/base, embedded as rendered
+# by kustomize (kubectl and oc both include it). The OLM bundle is generated
+# from hack/bundlegen/release.yaml; tests fail when either copy is stale.
+KUSTOMIZE ?= kubectl kustomize
+BUNDLE_VERSION ?= $(shell awk '/^version:/ {print $$2}' hack/bundlegen/release.yaml)
+BUNDLE_IMG ?= quay.io/fer_wissem/dra-gpu-portal-bundle:v$(BUNDLE_VERSION)
+CATALOG_IMG ?= quay.io/fer_wissem/dra-gpu-portal-catalog:v$(BUNDLE_VERSION)
+
+.PHONY: build-operator
+build-operator: ## Build the operator binary into bin/.
+	go build -trimpath -ldflags "$(LDFLAGS)" -o $(LOCALBIN)/operator$(GOEXE) ./cmd/operator
+
+.PHONY: operator-manifests
+operator-manifests: ## Render deploy/base into the operator's embedded copy.
+	$(KUSTOMIZE) deploy/base > internal/operator/manifests/base.yaml
+
+.PHONY: bundle
+bundle: manifests operator-manifests ## Generate the OLM bundle into bundle/.
+	go run ./hack/bundlegen
+
+.PHONY: bundle-final
+bundle-final: manifests operator-manifests ## Generate the bundle, refusing placeholder digests (release).
+	go run ./hack/bundlegen -final
+
+.PHONY: bundle-image
+bundle-image: bundle-final ## Build the bundle image.
+	$(CONTAINER_TOOL) build --file bundle/bundle.Dockerfile --tag $(BUNDLE_IMG) bundle
+
+.PHONY: catalog-final
+catalog-final: ## Refuse a catalog whose base image or bundle reference is not pinned by digest (release).
+	go run ./hack/bundlegen -check-catalog
+
+.PHONY: catalog-image
+catalog-image: catalog-final ## Build the catalog image from catalog/ (after opm render and opm validate).
+	$(CONTAINER_TOOL) build --file catalog/Containerfile --tag $(CATALOG_IMG) catalog

@@ -1,0 +1,258 @@
+package operator
+
+import (
+	"fmt"
+	"slices"
+
+	rbacv1 "k8s.io/api/rbac/v1"
+
+	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+)
+
+// OperatorClusterRoleName is the ClusterRole the bundle's
+// ClusterServiceVersion asks OLM to grant the operator.
+const OperatorClusterRoleName = "dra-gpu-portal-operator"
+
+// OperatorRules are the operator's rights, written into the
+// ClusterServiceVersion as they are: GrantedRules followed by OwnRules.
+// Kubernetes lets the operator create a ClusterRole or Role only if it holds
+// every right in it (RBAC escalation prevention; the operator has neither
+// escalate nor bind), so it holds the union of what the application's roles
+// grant (TestOperatorHoldsEveryGrantedRight), and each of those rights is
+// granted by a rendered role (TestGrantedRulesAreGranted); everything else
+// is in OwnRules, each rule with the reason the operator needs it.
+func OperatorRules() ([]rbacv1.PolicyRule, error) {
+	own, err := OwnRules()
+	if err != nil {
+		return nil, err
+	}
+	return append(GrantedRules(), own...), nil
+}
+
+func rule(group string, resources []string, verbs []string, resourceNames ...string) rbacv1.PolicyRule {
+	return rbacv1.PolicyRule{APIGroups: []string{group}, Resources: resources, Verbs: verbs, ResourceNames: resourceNames}
+}
+
+func strs(v ...string) []string { return v }
+
+const gaasGroup = "gaas.dra-gpu-portal.io"
+
+// GrantedRules are the rights the operator holds because the roles it
+// renders grant them (the controller's and the portal's ClusterRoles,
+// gaas-admin, the aggregated edit and view roles, the metrics reader, and
+// the Roles of the application namespace). Some also serve the operator
+// itself, as noted.
+func GrantedRules() []rbacv1.PolicyRule {
+	return []rbacv1.PolicyRule{
+		// gaas-admin grants the verb * on gpuassignments, the only wildcard;
+		// the operator also lists them to refuse an uninstall while any
+		// exists.
+		rule(gaasGroup, strs("gpuassignments"), strs("*")),
+		// gaas-admin: get, list, watch; the controller: get, patch.
+		rule(gaasGroup, strs("gpuassignments/status"), strs("get", "list", "watch", "patch")),
+		rule(gaasGroup, strs("gpuassignments/finalizers"), strs("update")),
+		rule(gaasGroup, strs("gpuassignments/admin"), strs("administer")),
+		rule("resource.k8s.io", strs("resourceclaims"), strs("get", "list", "watch", "create", "delete")),
+		rule("resource.k8s.io", strs("resourceclaims/status"), strs("get", "patch")),
+		rule("resource.k8s.io", strs("resourceclaims/binding"), strs("patch")),
+		// The operator also lists DeviceClasses to report missing pools.
+		rule("resource.k8s.io", strs("deviceclasses", "resourceslices"), strs("get", "list", "watch")),
+		rule("", strs("pods"), strs("get", "list", "watch", "create", "delete")),
+		// The Role prometheus-k8s.
+		rule("", strs("services", "endpoints"), strs("get", "list", "watch")),
+		rule("discovery.k8s.io", strs("endpointslices"), strs("get", "list", "watch")),
+		// The operator also reads namespaces and applies its own.
+		rule("", strs("namespaces"), strs("get", "list", "watch", "patch")),
+		rule("", strs("resourcequotas"), strs("get", "list", "watch", "create", "patch", "delete")),
+		// The operator's leader election also records events.
+		rule("", strs("events"), strs("list", "create", "patch")),
+		rule("authentication.k8s.io", strs("tokenreviews"), strs("create")),
+		rule("authorization.k8s.io", strs("subjectaccessreviews"), strs("create")),
+		// The portal resolves the user's OAuth token.
+		rule("oauth.openshift.io", strs("oauthaccesstokens"), strs("get")),
+		// The controller's leader election Role; the operator's own leader
+		// election uses the same verbs in its namespace.
+		rule("coordination.k8s.io", strs("leases"), strs("get", "create", "update")),
+		// The Roles of the controller and the portal on the parameters; the
+		// operator also applies this ConfigMap.
+		rule("", strs("configmaps"), strs("get", "patch"), PolicyParamsConfigMap),
+		{NonResourceURLs: []string{"/metrics"}, Verbs: []string{"get"}},
+	}
+}
+
+// OwnRules are the rights the operator needs for its own work, which no
+// rendered role grants. Create cannot be narrowed by name in RBAC; get,
+// patch and delete are, where the names are fixed.
+func OwnRules() ([]rbacv1.PolicyRule, error) {
+	r, err := Render(FromSpec(baseSpec(), Images{}))
+	if err != nil {
+		return nil, err
+	}
+	names := func(kind string, extra ...string) []string {
+		n := append(r.Names(kind), extra...)
+		slices.Sort(n)
+		return slices.Compact(n)
+	}
+	return []rbacv1.PolicyRule{
+		// Its configuration: list and watch for the cache, get for direct
+		// reads, update to add and remove its finalizer, and its status.
+		// The finalizer is written through the main resource and the
+		// operator sets no owner reference, so dragpuportals/finalizers is
+		// not needed; nor is patch.
+		rule(gaasGroup, strs("dragpuportals"), strs("list", "watch")),
+		rule(gaasGroup, strs("dragpuportals"), strs("get", "update"), v1alpha1.DRAGPUPortalName),
+		rule(gaasGroup, strs("dragpuportals/status"), strs("update"), v1alpha1.DRAGPUPortalName),
+
+		// To create the application. Server-side apply needs create for a
+		// new object and patch for an existing one; get only where the
+		// operator reads the object.
+		rule("", strs("namespaces", "serviceaccounts", "services", "configmaps"), strs("create")),
+		rule("", strs("namespaces"), strs("delete"), DefaultNamespace),
+		// get: in an existing namespace, a ServiceAccount with one of these
+		// names that the operator did not create stops the install.
+		rule("", strs("serviceaccounts"), strs("get", "patch"), names("ServiceAccount")...),
+		rule("", strs("services"), strs("patch"), names("Service")...),
+		rule("", strs("configmaps"), strs("patch"), PublicURLConfigMap),
+		// A ValidatingAdmissionPolicy with a paramKind (gpuassignment-policy
+		// reads ConfigMaps) may be written only by whoever may get every
+		// object of that kind: the API server checks it, so this cannot be
+		// narrowed by name or namespace. The operator thus reads every
+		// ConfigMap of the cluster.
+		rule("", strs("configmaps"), strs("get")),
+		// The OAuth client Secret, copied into the OAuthClient (never the
+		// session secret). Named, read without a cache: no list or watch.
+		rule("", strs("secrets"), strs("get"), DefaultOAuthClientSecret),
+		// The RoleBindings of the application namespace, which must hold
+		// only the operator's own and OpenShift's defaults before the
+		// operator installs into it. RBAC cannot narrow list by namespace
+		// in a ClusterRole.
+		rule("rbac.authorization.k8s.io", strs("rolebindings"), strs("list")),
+		// The workload controllers of a namespace that exists before the
+		// operator installs into it (before it carries the install marker),
+		// which must hold none (nor any Pod, whose list is granted above):
+		// their Pods would receive tokens of the ServiceAccounts the
+		// operator creates. Metadata only; a kind the cluster does not serve
+		// is skipped. The install marker is written with the patch on
+		// namespaces granted above.
+		rule("", strs("replicationcontrollers"), strs("list")),
+		rule("apps", strs("deployments", "replicasets", "statefulsets", "daemonsets"), strs("list")),
+		rule("batch", strs("jobs", "cronjobs"), strs("list")),
+		rule("apps.openshift.io", strs("deploymentconfigs"), strs("list")),
+		// The IngressController of each router that admitted the Route, in
+		// openshift-ingress-operator: the redirect URI is written only when
+		// none lets Routes of other namespaces claim the host. A
+		// ClusterServiceVersion grants Roles only in the operator's own
+		// namespace, and the routers' names are the site's, so this is a
+		// cluster-wide get; IngressControllers hold no secret.
+		rule("operator.openshift.io", strs("ingresscontrollers"), strs("get")),
+		// Asks the API server, before installing, whether it may delete the
+		// namespace and read the Secret that the spec names.
+		rule("authorization.k8s.io", strs("selfsubjectaccessreviews"), strs("create")),
+		// The cluster ingress domain, which a route host must be under.
+		rule("config.openshift.io", strs("ingresses"), strs("get"), IngressConfigName),
+		rule("apps", strs("deployments"), strs("create")),
+		rule("apps", strs("deployments"), strs("get", "patch"), names("Deployment")...),
+		rule("networking.k8s.io", strs("networkpolicies"), strs("create")),
+		rule("networking.k8s.io", strs("networkpolicies"), strs("patch"), names("NetworkPolicy")...),
+		rule("monitoring.coreos.com", strs("servicemonitors"), strs("create")),
+		rule("monitoring.coreos.com", strs("servicemonitors"), strs("patch"), names("ServiceMonitor")...),
+		rule("route.openshift.io", strs("routes"), strs("create")),
+		rule("route.openshift.io", strs("routes"), strs("get", "patch"), names("Route")...),
+		// Setting spec.host of a Route needs these on OpenShift.
+		rule("route.openshift.io", strs("routes/custom-host"), strs("create", "update")),
+		rule("rbac.authorization.k8s.io", strs("roles", "rolebindings", "clusterroles", "clusterrolebindings"), strs("create")),
+		rule("rbac.authorization.k8s.io", strs("roles"), strs("patch"), names("Role")...),
+		rule("rbac.authorization.k8s.io", strs("rolebindings"), strs("patch"), names("RoleBinding")...),
+		// get: uninstall deletes only what carries the operator's label.
+		rule("rbac.authorization.k8s.io", strs("clusterroles"), strs("get", "patch", "delete"), names("ClusterRole")...),
+		rule("rbac.authorization.k8s.io", strs("clusterrolebindings"), strs("get", "patch", "delete"), names("ClusterRoleBinding", AdminsBinding)...),
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("create")),
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies"), strs("get", "patch", "delete"), names("ValidatingAdmissionPolicy")...),
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicybindings"), strs("get", "patch", "delete"), names("ValidatingAdmissionPolicyBinding")...),
+		// policy-params-protection admits a write of the parameter
+		// ConfigMap from whoever may update gpuassignment-policy, the
+		// policy that reads it.
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies"), strs("update"), ParamsPolicy),
+		// The write protection of the DRAGPUPortal, applied and checked at
+		// start-up and on every reconcile; never deleted by the operator.
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), WriteProtectionPolicy),
+		rule("oauth.openshift.io", strs("oauthclients"), strs("create")),
+		rule("oauth.openshift.io", strs("oauthclients"), strs("get", "patch", "delete"), names("OAuthClient")...),
+	}, nil
+}
+
+// OperatorNamespaceRules are the operator's rights in its own namespace,
+// which the ClusterServiceVersion asks OLM to grant through a Role there
+// (install.spec.permissions): its own ServiceAccount, whose UID the write
+// protection admits.
+func OperatorNamespaceRules() []rbacv1.PolicyRule {
+	return []rbacv1.PolicyRule{
+		rule("", strs("serviceaccounts"), strs("get"), OperatorServiceAccountName),
+	}
+}
+
+// baseSpec is the spec that renders deploy/base unchanged but for its images.
+func baseSpec() v1alpha1.DRAGPUPortalSpec {
+	return v1alpha1.DRAGPUPortalSpec{Pools: []string{"gpu-a.example.com", "gpu-b.example.com"}}
+}
+
+// atom is one right: a verb on a resource of a group, possibly of one name,
+// or a verb on a non-resource URL.
+type atom struct {
+	group, resource, name, url, verb string
+}
+
+func atoms(r rbacv1.PolicyRule) []atom {
+	var out []atom
+	for _, v := range r.Verbs {
+		for _, u := range r.NonResourceURLs {
+			out = append(out, atom{url: u, verb: v})
+		}
+		for _, g := range r.APIGroups {
+			for _, res := range r.Resources {
+				if len(r.ResourceNames) == 0 {
+					out = append(out, atom{group: g, resource: res, verb: v})
+				}
+				for _, n := range r.ResourceNames {
+					out = append(out, atom{group: g, resource: res, name: n, verb: v})
+				}
+			}
+		}
+	}
+	return out
+}
+
+func has(list []string, v string) bool { return slices.Contains(list, v) || slices.Contains(list, "*") }
+
+// covers tells whether a rule of the holder allows the right a, the way
+// RBAC escalation prevention compares them: a rule restricted to names
+// covers only rights restricted to one of those names.
+func covers(r rbacv1.PolicyRule, a atom) bool {
+	if !has(r.Verbs, a.verb) {
+		return false
+	}
+	if a.url != "" {
+		return has(r.NonResourceURLs, a.url)
+	}
+	if !has(r.APIGroups, a.group) || !has(r.Resources, a.resource) {
+		return false
+	}
+	return len(r.ResourceNames) == 0 || (a.name != "" && slices.Contains(r.ResourceNames, a.name))
+}
+
+// Uncovered returns the rights of granted that no rule of holder allows.
+func Uncovered(holder []rbacv1.PolicyRule, granted []rbacv1.PolicyRule) []string {
+	var missing []string
+	for _, g := range granted {
+		for _, a := range atoms(g) {
+			if !slices.ContainsFunc(holder, func(r rbacv1.PolicyRule) bool { return covers(r, a) }) {
+				if a.url != "" {
+					missing = append(missing, fmt.Sprintf("%s %s", a.verb, a.url))
+				} else {
+					missing = append(missing, fmt.Sprintf("%s %s/%s %s", a.verb, a.group, a.resource, a.name))
+				}
+			}
+		}
+	}
+	return missing
+}

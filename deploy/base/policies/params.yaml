@@ -3,7 +3,7 @@
 # deploy/base/controller/deployment.yaml and with the literal variables of
 # the other policies: an overlay that changes --pools, --opt-in-label
 # or --max-duration must patch the same value here and there.
-# policy-params-protection lets only whoever may change the policies change
+# policy-params-protection lets only whoever may update gpuassignment-policy change
 # this ConfigMap.
 #
 # The keys sizes.<pool> (for example sizes.gpu-b.example.com: 40Gi,80Gi) are

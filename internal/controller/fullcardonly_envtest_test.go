@@ -21,7 +21,7 @@ import (
 
 // setFullCardOnly sets, or removes when value is empty, the key
 // fullCardOnly.<pool> of the parameter ConfigMap, as a cluster administrator
-// does: policy-params-protection lets whoever may update the policies change
+// does: policy-params-protection lets whoever may update gpuassignment-policy change
 // it.
 func setFullCardOnly(t *testing.T, pool, value string) {
 	t.Helper()

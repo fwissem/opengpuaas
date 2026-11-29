@@ -11,8 +11,9 @@
 #   --admin-user NAME   make this user a portal administrator (repeatable)
 #   --admin-group NAME  make this group's members portal administrators
 #                       (repeatable)
-#   route host          use this host for the OAuth redirect and the public
-#                       URL instead of waiting for the Route's host
+#   route host          the host the Route carries (spec.host), when it is
+#                       known beforehand, instead of reading it from the Route;
+#                       it must be the Route's host either way
 #
 # Run scripts/preflight.sh first. Needs only oc, logged in as a cluster
 # administrator (the install creates cluster-scoped objects).
@@ -24,7 +25,12 @@
 #   2. bind the given administrators to the ClusterRole gaas-admin with
 #      scripts/grant-admin.sh (ClusterRoleBinding dra-gpu-portal-admins)
 #   3. create the two Secrets (session key, OAuth client secret) if missing
-#   4. point the OAuthClient at the Route and give it the client secret
+#   4. wait until a router admitted the Route for its host, failing when a
+#      router refuses it (another Route claimed the host first) or when a
+#      router that admitted it lets Routes of other namespaces claim the
+#      host (IngressController routeAdmission.namespaceOwnership other than
+#      Strict), and then clearing the OAuthClient's redirect URIs; otherwise
+#      point the OAuthClient at the Route and give it the client secret
 #   5. write the portal's public URL (https://<route host>) into the
 #      ConfigMap dra-gpu-portal-portal-config and restart the portal
 #   6. make sure the service CA issued the four serving certificates
@@ -156,29 +162,137 @@ else
 fi
 
 # ---------------------------------------------------------------- step 4
-step "4. Point the OAuthClient at the Route"
+step "4. Point the OAuthClient at the Route, once a router admitted it"
 host="$host_arg"
-if [ -z "$host" ]; then
-  show "oc -n $ns get route dra-gpu-portal -o jsonpath='{.spec.host}'   (wait up to 60 s)"
-  if [ "$print_only" -eq 0 ]; then
-    i=0
-    while [ "$i" -lt 30 ]; do
-      host="$(oc -n "$ns" get route dra-gpu-portal -o jsonpath='{.spec.host}' 2>/dev/null)"
-      [ -n "$host" ] && break
-      i=$((i + 1))
-      sleep 2
-    done
-    if [ -z "$host" ]; then
-      echo "the Route has no host after 60 s; pass the host as the second argument" >&2
-      exit 1
-    fi
-  else
-    host="<route host>"
+route_host=""
+# Called whenever this step refuses: an OAuthClient left with an earlier
+# redirect URI would keep sending authorization codes to a host this Route
+# may no longer hold.
+withdraw_redirect() {
+  if ! oc_err="$(oc get oauthclient dra-gpu-portal -o name 2>&1 >/dev/null)"; then
+    # Not found: no redirect URI to clear. Any other failure (no right, the
+    # API server unreachable) leaves whatever redirect URI it holds.
+    case "$oc_err" in
+      *NotFound* | *"not found"*) ;;
+      *) echo "warning: cannot read the OAuthClient dra-gpu-portal, so its redirect URIs were not cleared: check it and clear them by hand (oc patch oauthclient dra-gpu-portal --type=merge -p '{\"redirectURIs\":[]}')" >&2 ;;
+    esac
+    return 0
   fi
-fi
+  printf '+ %s\n' "oc patch oauthclient dra-gpu-portal --type=merge -p '{\"redirectURIs\":[]}'"
+  oc patch oauthclient dra-gpu-portal --type=merge -p '{"redirectURIs":[]}' >/dev/null ||
+    echo "could not clear the redirect URIs of the OAuthClient dra-gpu-portal: clear them by hand" >&2
+}
+show "oc -n $ns get route dra-gpu-portal -o jsonpath='{.spec.host}'   (wait up to 60 s)"
 if [ "$print_only" -eq 0 ]; then
+  i=0
+  while [ "$i" -lt 30 ]; do
+    route_host="$(oc -n "$ns" get route dra-gpu-portal -o jsonpath='{.spec.host}' 2>/dev/null)"
+    [ -n "$route_host" ] && break
+    i=$((i + 1))
+    sleep 2
+  done
+  if [ -z "$route_host" ]; then
+    echo "the Route has no host after 60 s" >&2
+    withdraw_redirect
+    exit 1
+  fi
+  if [ -n "$host" ] && [ "$host" != "$route_host" ]; then
+    echo "the Route's host is $route_host, not $host: set the host in the overlay (the Route's spec.host) and run again" >&2
+    exit 1
+  fi
+  host="$route_host"
   case "$host" in
     *[!A-Za-z0-9.-]* | "") echo "invalid route host" >&2; exit 1 ;;
+  esac
+else
+  [ -n "$host" ] || host="<route host>"
+fi
+# The redirect URI and the public URL are written only for a host a router
+# admitted this Route for. On OpenShift the oldest claim of a host wins: if
+# another Route claimed it first, the router refuses this one
+# (HostAlreadyClaimed) and sends the host's traffic, OAuth redirects
+# included, to that other Route. One line per router: name|host|status|reason.
+admission_query='{range .status.ingress[*]}{.routerName}{"|"}{.host}{"|"}{range .conditions[?(@.type=="Admitted")]}{.status}{"|"}{.reason}{end}{"\n"}{end}'
+show "oc -n $ns get route dra-gpu-portal -o 'jsonpath=$admission_query'   (wait up to 60 s for Admitted=True on host $host; stop if a router refuses it)"
+admission=pending
+refusal=""
+admitted_routers=""
+check_admission() {
+  admission=pending
+  refusal=""
+  admitted=0
+  admitted_routers=""
+  # A failed read (API server busy, a moment without a connection) is no
+  # answer: the loop below keeps waiting.
+  lines="$( (oc -n "$ns" get route dra-gpu-portal -o "jsonpath=$admission_query" 2>/dev/null || true) | tr -d '\r')"
+  while IFS='|' read -r router h st reason; do
+    [ "$h" = "$host" ] || continue
+    case "$st" in
+      True) admitted=1; admitted_routers="$admitted_routers $router" ;;
+      False) refusal="router ${router:-(unnamed)}: ${reason:-NotAdmitted}" ;;
+    esac
+  done <<EOA
+$lines
+EOA
+  if [ -n "$refusal" ]; then
+    admission=refused
+  elif [ "$admitted" -eq 1 ]; then
+    admission=admitted
+  fi
+}
+# Every router that admitted the Route must keep a host to the namespace
+# that claimed it first (spec.routeAdmission.namespaceOwnership unset or
+# Strict on its IngressController): with InterNamespaceAllowed a Route of
+# another namespace may claim a longer path under the same host, such as
+# /oauth/callback, and receive the OAuth redirects.
+show "oc -n openshift-ingress-operator get ingresscontroller <router> -o jsonpath='{.spec.routeAdmission.namespaceOwnership}'   (for each router that admitted the Route: empty or Strict)"
+ownership_refusal=""
+check_ownership() {
+  ownership_refusal=""
+  for router in $admitted_routers; do
+    if ! own="$(oc -n openshift-ingress-operator get ingresscontroller "$router" -o jsonpath='{.spec.routeAdmission.namespaceOwnership}' 2>/dev/null)"; then
+      ownership_refusal="cannot read the IngressController openshift-ingress-operator/$router of the router that admitted the Route"
+      return
+    fi
+    own="$(printf '%s' "$own" | tr -d '\r')"
+    case "$own" in
+      "" | Strict) ;;
+      *) ownership_refusal="the IngressController openshift-ingress-operator/$router sets spec.routeAdmission.namespaceOwnership=$own: a Route of another namespace may claim a path under $host such as /oauth/callback"; return ;;
+    esac
+  done
+}
+if [ "$print_only" -eq 0 ]; then
+  i=0
+  while [ "$i" -lt 30 ]; do
+    check_admission
+    [ "$admission" = pending ] || break
+    i=$((i + 1))
+    sleep 2
+  done
+  case "$admission" in
+    admitted)
+      check_ownership
+      if [ -n "$ownership_refusal" ]; then
+        echo "the Route is admitted for $host, but $ownership_refusal." >&2
+        withdraw_redirect
+        echo "No redirect URI was written to the OAuthClient. Set namespaceOwnership to Strict on that IngressController, or serve the portal through a router that has it (docs/install.md, \"The private overlay\"), and run again." >&2
+        exit 1
+      fi
+      echo "the router admitted the Route for $host (route admission Strict:$admitted_routers)"
+      ;;
+    refused)
+      echo "the Route is not admitted for $host ($refusal): another Route most likely claimed this host first." >&2
+      withdraw_redirect
+      echo "No redirect URI was written to the OAuthClient. Choose a host nobody has claimed (docs/install.md, \"The private overlay\"), set it in the overlay and run again." >&2
+      oc -n "$ns" get route dra-gpu-portal -o jsonpath='{range .status.ingress[*]}{range .conditions[*]}{.message}{"\n"}{end}{end}' >&2 2>/dev/null
+      exit 1
+      ;;
+    *)
+      echo "no router admitted the Route for $host within 60 s" >&2
+      withdraw_redirect
+      echo "No redirect URI was written to the OAuthClient (oc -n $ns describe route dra-gpu-portal)" >&2
+      exit 1
+      ;;
   esac
 fi
 show "patch=\"\$(umask 077; mktemp)\""

@@ -1,0 +1,79 @@
+# Minimal stand-ins for the OpenShift and monitoring types the operator
+# writes or reads, for envtest only: on OpenShift, Route, OAuthClient, the
+# cluster Ingress configuration and IngressController are served by the
+# OpenShift API servers and ServiceMonitor by the monitoring stack. The
+# schemas keep every field; they check nothing.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: routes.route.openshift.io
+spec:
+  group: route.openshift.io
+  scope: Namespaced
+  names: {kind: Route, listKind: RouteList, plural: routes, singular: route}
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: oauthclients.oauth.openshift.io
+spec:
+  group: oauth.openshift.io
+  scope: Cluster
+  names: {kind: OAuthClient, listKind: OAuthClientList, plural: oauthclients, singular: oauthclient}
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: servicemonitors.monitoring.coreos.com
+spec:
+  group: monitoring.coreos.com
+  scope: Namespaced
+  names: {kind: ServiceMonitor, listKind: ServiceMonitorList, plural: servicemonitors, singular: servicemonitor}
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: ingresses.config.openshift.io
+spec:
+  group: config.openshift.io
+  scope: Cluster
+  names: {kind: Ingress, listKind: IngressList, plural: ingresses, singular: ingress}
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: ingresscontrollers.operator.openshift.io
+spec:
+  group: operator.openshift.io
+  scope: Namespaced
+  names: {kind: IngressController, listKind: IngressControllerList, plural: ingresscontrollers, singular: ingresscontroller}
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}
