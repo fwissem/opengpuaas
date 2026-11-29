@@ -8,7 +8,9 @@
 // create every role of the application. Route, OAuthClient and
 // ServiceMonitor are served by minimal CRDs (testdata), since envtest has no
 // OpenShift API server; there is no kube-controller-manager either, so the
-// tests mark the Deployments rolled out and finalize the namespace.
+// tests mark the Deployments rolled out and finalize the namespace, and
+// typeCheckPolicies stands in for its ValidatingAdmissionPolicy status
+// controller, which writes status.typeChecking.
 package operatorenvtest
 
 import (
@@ -103,7 +105,70 @@ func run(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "setup: %v\n", err)
 		return 1
 	}
+	// The stand-in stops, and is awaited, before envtest stops.
+	checkCtx, stop := context.WithCancel(ctx)
+	checked := make(chan struct{})
+	go func() {
+		defer close(checked)
+		typeCheckPolicies(checkCtx)
+	}()
+	defer func() {
+		stop()
+		<-checked
+	}()
 	return m.Run()
+}
+
+// envtestTypeError marks an expression typeCheckPolicies reports, as the
+// API server's type checker reports one that names a field the matched
+// kind does not have.
+const envtestTypeError = "envtestTypeError"
+
+// typeCheckPolicies does what the ValidatingAdmissionPolicy status
+// controller of kube-controller-manager does, which envtest does not run (a
+// policy's status.typeChecking stays empty there): for every policy whose
+// current generation has no result, it writes status.observedGeneration and
+// status.typeChecking, with a warning for each expression (match
+// condition, variable, validation, message, audit annotation) that carries
+// envtestTypeError.
+func typeCheckPolicies(ctx context.Context) {
+	for ctx.Err() == nil {
+		var list admissionregistrationv1.ValidatingAdmissionPolicyList
+		if err := admin.List(ctx, &list); err == nil {
+			for i := range list.Items {
+				p := &list.Items[i]
+				if p.Status.TypeChecking != nil && p.Status.ObservedGeneration == p.Generation {
+					continue
+				}
+				tc := &admissionregistrationv1.TypeChecking{}
+				warn := func(ref, expr string) {
+					if strings.Contains(expr, envtestTypeError) {
+						tc.ExpressionWarnings = append(tc.ExpressionWarnings, admissionregistrationv1.ExpressionWarning{FieldRef: ref, Warning: "undeclared reference to '" + envtestTypeError + "'"})
+					}
+				}
+				for j, c := range p.Spec.MatchConditions {
+					warn(fmt.Sprintf("spec.matchConditions[%d].expression", j), c.Expression)
+				}
+				for j, v := range p.Spec.Variables {
+					warn(fmt.Sprintf("spec.variables[%d].expression", j), v.Expression)
+				}
+				for j, v := range p.Spec.Validations {
+					warn(fmt.Sprintf("spec.validations[%d].expression", j), v.Expression)
+					warn(fmt.Sprintf("spec.validations[%d].messageExpression", j), v.MessageExpression)
+				}
+				for j, a := range p.Spec.AuditAnnotations {
+					warn(fmt.Sprintf("spec.auditAnnotations[%d].valueExpression", j), a.ValueExpression)
+				}
+				p.Status.ObservedGeneration = p.Generation
+				p.Status.TypeChecking = tc
+				_ = admin.Status().Update(ctx, p) // a conflict is retried on the next pass
+			}
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 func setup(cfg *rest.Config) error {
@@ -271,6 +336,48 @@ func (f failingListKube) List(ctx context.Context, list client.ObjectList, opts 
 		return apierrors.NewServiceUnavailable("injected failure")
 	}
 	return f.Kube.List(ctx, list, opts...)
+}
+
+// typeErrorKube applies the policy gpu-extended-resource-protection with an
+// expression that names a field the Pod schema does not have. The API server
+// refuses, when the policy is written, an expression that does not parse or
+// whose literals do not type-check (a pools list patched into a string), but
+// checks the expressions against the schema of the matched kinds only
+// afterwards, in status.typeChecking: such a policy is stored, and once
+// bound it denies every pod creation.
+type typeErrorKube struct {
+	operator.Kube
+}
+
+const (
+	typeErrorPolicy = "gpu-extended-resource-protection"
+	// typeErrorVariable is the index of its variable containers.
+	typeErrorVariable = 3
+)
+
+func (k typeErrorKube) Apply(ctx context.Context, u *unstructured.Unstructured) error {
+	if u.GetKind() == "ValidatingAdmissionPolicy" && u.GetName() == typeErrorPolicy {
+		u = u.DeepCopy()
+		vars, _, err := unstructured.NestedSlice(u.Object, "spec", "variables")
+		if err != nil {
+			return fmt.Errorf("variables of %s: %w", typeErrorPolicy, err)
+		}
+		if len(vars) <= typeErrorVariable {
+			return fmt.Errorf("%s has %d variables, no variable %d", typeErrorPolicy, len(vars), typeErrorVariable)
+		}
+		v, ok := vars[typeErrorVariable].(map[string]any)
+		if !ok {
+			return fmt.Errorf("variable %d of %s is a %T, not an object", typeErrorVariable, typeErrorPolicy, vars[typeErrorVariable])
+		}
+		if v["name"] != "containers" {
+			return fmt.Errorf("variable %d of %s is %v, not containers", typeErrorVariable, typeErrorPolicy, v["name"])
+		}
+		v["expression"] = "object.spec." + envtestTypeError
+		if err := unstructured.SetNestedSlice(u.Object, vars, "spec", "variables"); err != nil {
+			return err
+		}
+	}
+	return k.Kube.Apply(ctx, u)
 }
 
 // eventually retries fn until it returns nil or ten seconds have passed,
@@ -455,6 +562,7 @@ func TestOperatorLifecycle(t *testing.T) {
 	}{
 		{"namespace taken only when marked and free of foreign RoleBindings", testNamespaceAcceptance},
 		{"a failed policy apply leaves no role binding", testPolicyFailureLeavesNoBinding},
+		{"a policy that does not type-check is not bound", testTypeErrorLeavesNoBinding},
 		{"install", testInstall},
 		{"the operator's own ReplicaSets and Pods do not stop it once the namespace is marked", testOwnWorkloads},
 		{"write protection admits only cluster administrators and the operator", testWriteProtection},
@@ -664,6 +772,52 @@ func testPolicyFailureLeavesNoBinding(t *testing.T) {
 	}
 }
 
+// testTypeErrorLeavesNoBinding: a policy whose expression does not
+// type-check would deny everything it matches once bound, so the operator
+// binds no policy, applies no role and nothing after them, reports the
+// policy, and keeps checking on every reconcile.
+func testTypeErrorLeavesNoBinding(t *testing.T) {
+	broken := *rec
+	broken.Kube = typeErrorKube{Kube: rec.Kube}
+	for range 2 {
+		res, err := broken.Reconcile(ctx, ctrl.Request{NamespacedName: crKey})
+		if err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+		if res.RequeueAfter == 0 {
+			t.Fatal("no requeue while a policy does not type-check")
+		}
+		c := condition(t, operator.ConditionPoliciesTypeChecked)
+		if c == nil || c.Status != metav1.ConditionFalse || c.Reason != operator.ReasonExpressionError ||
+			!strings.Contains(c.Message, typeErrorPolicy) || !strings.Contains(c.Message, fmt.Sprintf("spec.variables[%d].expression", typeErrorVariable)) {
+			t.Fatalf("PoliciesTypeChecked %+v", c)
+		}
+		if r := condition(t, operator.ConditionReady); r == nil || r.Status != metav1.ConditionFalse || r.Reason != operator.ReasonExpressionError {
+			t.Fatalf("Ready %+v", r)
+		}
+		if r := condition(t, operator.ConditionFor(operator.PartPolicies)); r == nil || r.Status != metav1.ConditionFalse || r.Reason != operator.ReasonExpressionError {
+			t.Fatalf("%s %+v", operator.ConditionFor(operator.PartPolicies), r)
+		}
+	}
+	if !exists(t, &admissionregistrationv1.ValidatingAdmissionPolicy{}, client.ObjectKey{Name: typeErrorPolicy}) {
+		t.Fatal("the policies are applied for the API server to type-check them")
+	}
+	var bindings admissionregistrationv1.ValidatingAdmissionPolicyBindingList
+	if err := admin.List(ctx, &bindings); err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range bindings.Items {
+		if b.Name != operator.WriteProtectionPolicy {
+			t.Errorf("ValidatingAdmissionPolicyBinding %s exists although %s does not type-check", b.Name, typeErrorPolicy)
+		}
+	}
+	for _, name := range []string{"dra-gpu-portal-controller", "dra-gpu-portal-portal", "dra-gpu-portal-metrics-reader"} {
+		if exists(t, &rbacv1.ClusterRoleBinding{}, client.ObjectKey{Name: name}) {
+			t.Errorf("ClusterRoleBinding %s exists although a policy does not type-check", name)
+		}
+	}
+}
+
 func testInstall(t *testing.T) {
 	// No router has admitted the Route yet: no redirect URI, no public URL,
 	// nothing after them.
@@ -736,6 +890,9 @@ func testInstall(t *testing.T) {
 		if c := meta.FindStatusCondition(cr.Status.Conditions, operator.ConditionFor(p)); c == nil || c.Status != metav1.ConditionTrue {
 			t.Errorf("%s: %+v", p, c)
 		}
+	}
+	if c := meta.FindStatusCondition(cr.Status.Conditions, operator.ConditionPoliciesTypeChecked); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("PoliciesTypeChecked %+v", c)
 	}
 	if cr.Status.Namespace != appNS || cr.Status.RouteHost != routeHost || !slices.Equal(cr.Status.ObservedPools, []string{poolA, poolB}) {
 		t.Errorf("status %+v", cr.Status)
