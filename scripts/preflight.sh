@@ -20,7 +20,13 @@
 #   --print              show what the check would do; create nothing
 #   --skip-pull-check    skip it (a WARN line); use when those rights are missing
 #   --pull-timeout N     seconds to wait per image (default 120)
-# Needs only oc, logged in to the target cluster.
+# Environment:
+#   PREFLIGHT_ACKNOWLEDGED_CLASSES  comma-separated DeviceClass names that
+#     check 14 does not report: classes outside the pools an administrator
+#     knows cannot select a pool driver's devices (another vendor's class,
+#     for instance). The operator's equivalent is
+#     spec.acknowledgedDeviceClasses.
+# Needs only oc (and bash and awk), logged in to the target cluster.
 
 set -u
 
@@ -421,44 +427,80 @@ else
   fi
 fi
 
-# 14. Every DeviceClass of a pool's driver is a pool. The write protection
-# covers the pools only (--pools, and the policies' pools literals), so a
-# DeviceClass outside them that selects the same driver's devices (the
-# NVIDIA DRA driver ships gpu.nvidia.com and mig.nvidia.com) lets anyone
-# with edit in a namespace claim a GPU with no quota, expiry or portal. The
-# rule is that of internal/pools (Bypassing), which the operator applies
-# and the controller warns with: the drivers are those the pools' classes
-# select (the first selector that compares device.driver with a string
-# literal, else the class name); a class that is not a pool bypasses when
-# one of its selectors names such a driver as a string literal or as the
-# domain of a qualified name ("<driver>/..."), or when it has no selector
-# at all (it selects every device). A string match, like the Go code.
-pc_awk="$(cat <<'AWK'
-function driver(c,   j, e, off, s, pre, lit) {
+# 14. Every DeviceClass outside the pools is proved not to select a pool
+# driver's devices. The write protection covers the pools only (--pools,
+# and the policies' pools literals), so a DeviceClass outside them that can
+# select the same driver's devices (the NVIDIA DRA driver ships
+# gpu.nvidia.com and mig.nvidia.com) lets anyone with edit in a namespace
+# claim a GPU with no quota, expiry or portal. The rule is that of
+# internal/pools (PoolDrivers, AnchoredPins, Bypassing), which the operator
+# applies and the controller warns with; keep them equal (a Go test,
+# internal/pools TestPreflightParity, runs this program on the Go tests'
+# cases). The pool drivers are every device.driver == "<driver>" of the
+# pool classes' selectors; a pool class without one FAILs, its driver
+# cannot be told. A class outside the pools is safe only when one of its
+# selectors is pinned to a driver that is not a pool driver: the whole
+# expression, or a top-level && conjunct of it, is exactly
+# device.driver == "<driver>" (either quote style, operands in either
+# order), and the expression has no ||, ?, // or backslash. Every other
+# class FAILs (no selector, true, !=, startsWith, attributes only), unless
+# it is listed in PREFLIGHT_ACKNOWLEDGED_CLASSES.
+IFS= read -r -d '' pc_awk <<'AWK' || true
+function trim(s) { sub(/^[ \t\r\n]+/, "", s); sub(/[ \t\r\n]+$/, "", s); return s }
+# poolpins(c): adds the drivers of the pins of pool class c to drv and dl,
+# and returns how many pins it has.
+function poolpins(c,   j, e, off, s, pre, rest, lit, n) {
+  n = 0
   for (j = 1; j <= nsel[c]; j++) {
     e = expr[c, j]; off = 0
-    while (match(substr(e, off + 1), re)) {
+    while (match(substr(e, off + 1), pinre)) {
       s = off + RSTART
+      off = s + RLENGTH - 1
       pre = (s > 1) ? substr(e, s - 1, 1) : ""
-      if (pre == "" || pre !~ /[A-Za-z0-9_.]/) {
-        lit = substr(e, s, RLENGTH)
-        sub(/^device\.driver[ \t\n\f\r]*==[ \t\n\f\r]*/, "", lit)
-        return substr(lit, 2, length(lit) - 2)
-      }
-      off = s
+      if (pre ~ /[A-Za-z0-9_.]/) continue
+      rest = substr(e, off + 1); sub(/^[ \t\r\n]+/, "", rest)
+      if (rest != "" && rest !~ /^[]&|),]/) continue
+      lit = substr(e, s, RLENGTH); sub(/^device\.driver[ \t\r\n]*==[ \t\r\n]*/, "", lit)
+      lit = substr(lit, 2, length(lit) - 2)
+      if (!(lit in drv)) { drv[lit] = 1; dl[++ndrv] = lit }
+      n++
     }
   }
-  return name[c]
+  return n
 }
-function mentions(e, d) {
-  return index(e, dq d dq) || index(e, dq d "/") || index(e, q d q) || index(e, q d "/")
+# anchored(e): sets apin[1..napin] to the drivers e is pinned to.
+function anchored(e,   i, n, ch, nx, qc, depth, start, p, part) {
+  napin = 0
+  if (index(e, "\\") || index(e, dq dq dq) || index(e, sq sq sq)) return
+  qc = ""; depth = 0; start = 1; n = 0
+  for (i = 1; i <= length(e); i++) {
+    ch = substr(e, i, 1)
+    if (qc != "") { if (ch == qc) qc = ""; continue }
+    nx = substr(e, i + 1, 1)
+    if (ch == dq || ch == sq) qc = ch
+    else if (ch == "?" || (ch == "|" && nx == "|") || (ch == "/" && nx == "/")) return
+    else if (ch == "(" || ch == "[" || ch == "{") depth++
+    else if (ch == ")" || ch == "]" || ch == "}") { depth--; if (depth < 0) return }
+    else if (ch == "&" && nx == "&" && depth == 0) { part[++n] = substr(e, start, i - start); i++; start = i + 1 }
+  }
+  if (qc != "" || depth != 0) return
+  part[++n] = substr(e, start)
+  for (i = 1; i <= n; i++) {
+    p = trim(part[i])
+    if (p ~ fwd) { sub(/^device\.driver[ \t\r\n]*==[ \t\r\n]*/, "", p); apin[++napin] = substr(p, 2, length(p) - 2) }
+    else if (p ~ rev) { sub(/[ \t\r\n]*==[ \t\r\n]*device\.driver$/, "", p); apin[++napin] = substr(p, 2, length(p) - 2) }
+  }
 }
 BEGIN {
-  q = sprintf("%c", 39); dq = "\""
-  re = "device\\.driver[ \t\n\f\r]*==[ \t\n\f\r]*(" dq "[^" dq "\\\\]+" dq "|" q "[^" q "\\\\]+" q ")"
+  sq = sprintf("%c", 39); dq = "\""
+  pinre = "device\\.driver[ \t\r\n]*==[ \t\r\n]*(" dq "[^" dq "\\\\]+" dq "|" sq "[^" sq "\\\\]+" sq ")"
+  fwd = "^device\\.driver[ \t\r\n]*==[ \t\r\n]*(" dq "[^" dq "]+" dq "|" sq "[^" sq "]+" sq ")$"
+  rev = "^(" dq "[^" dq "]+" dq "|" sq "[^" sq "]+" sq ")[ \t\r\n]*==[ \t\r\n]*device\\.driver$"
   np = split(pools, pl, ",")
   for (i = 1; i <= np; i++) ispool[pl[i]] = 1
-  nc = 0
+  na = split(ack, al, ",")
+  for (i = 1; i <= na; i++) isack[al[i]] = 1
+  nc = 0; ndrv = 0
 }
 /^@@class / { nc++; name[nc] = substr($0, 9); nsel[nc] = 0; next }
 /^@@sel$/ && nc > 0 { nsel[nc]++; k = nc SUBSEP nsel[nc]; expr[k] = ""; started[k] = 0; next }
@@ -468,44 +510,180 @@ nc > 0 && nsel[nc] > 0 {
   started[k] = 1
 }
 END {
-  for (c = 1; c <= nc; c++) if (name[c] in ispool) { drv[driver(c)] = 1; found[name[c]] = 1 }
+  for (c = 1; c <= nc; c++) if (name[c] in ispool) { found[name[c]] = 1; if (poolpins(c) == 0) print "@@unknown " name[c] }
   for (i = 1; i <= np; i++) if (!(pl[i] in found)) print "@@missing " pl[i]
+  # The drivers, sorted: the order of for (d in drv) is unspecified.
+  for (i = 2; i <= ndrv; i++) { t = dl[i]; for (j = i - 1; j >= 1 && dl[j] > t; j--) dl[j + 1] = dl[j]; dl[j + 1] = t }
+  out = ""
+  for (i = 1; i <= ndrv; i++) out = out (i > 1 ? "," : "") dl[i]
+  print "@@drivers " out
   for (c = 1; c <= nc; c++) {
-    if (name[c] in ispool) continue
-    ne = 0
-    for (j = 1; j <= nsel[c]; j++) if (expr[c, j] != "") ne++
-    hit = ""
-    for (d in drv) {
-      m = (ne == 0)
-      for (j = 1; !m && j <= nsel[c]; j++) if (expr[c, j] != "" && mentions(expr[c, j], d)) m = 1
-      if (m) hit = hit (hit == "" ? "" : ", ") d
+    if ((name[c] in ispool) || (name[c] in isack)) continue
+    safe = 0; first = ""
+    for (j = 1; j <= nsel[c]; j++) {
+      if (expr[c, j] == "") continue
+      anchored(expr[c, j])
+      for (k = 1; k <= napin; k++) { if (first == "") first = apin[k]; if (!(apin[k] in drv)) safe = 1 }
     }
-    if (hit != "") print name[c] " (driver " hit ")"
+    if (!safe) print "@@bypass " name[c] " " (first == "" ? "-" : first)
   }
 }
 AWK
-)"
 if [ "$dra_ok" -ne 1 ]; then
-  warn "DeviceClasses of the pools' drivers not checked (DRA API not served)"
+  warn "DeviceClasses outside the pools not checked (DRA API not served)"
 elif [ -z "$rendered" ]; then
-  warn "DeviceClasses of the pools' drivers not checked (the overlay does not build)"
+  warn "DeviceClasses outside the pools not checked (the overlay does not build)"
 else
   pc_pools="$(printf '%s\n' "$rendered" | sed -n 's/^[[:space:]]*-[[:space:]]*"\{0,1\}--pools=\([^"]*\)"\{0,1\}[[:space:]]*$/\1/p' |
     tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | awk 'NF' | sort -u | tr '\n' ',' | sed 's/,$//')"
+  pc_ack="$(printf '%s\n' "${PREFLIGHT_ACKNOWLEDGED_CLASSES:-}" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | awk 'NF' | sort -u | tr '\n' ',' | sed 's/,$//')"
+  case "$pc_ack" in
+    *[!a-z0-9.,-]*) pc_ack_ok=0 ;;
+    *) pc_ack_ok=1 ;;
+  esac
   if [ -z "$pc_pools" ]; then
-    fail "cannot read --pools from the rendered overlay to check the DeviceClasses of the pools' drivers"
+    fail "cannot read --pools from the rendered overlay to check the DeviceClasses outside the pools"
+  elif [ "$pc_ack_ok" -ne 1 ]; then
+    fail "PREFLIGHT_ACKNOWLEDGED_CLASSES ($pc_ack) is not a comma-separated list of DeviceClass names"
   elif ! pc_list="$(oc get deviceclasses.resource.k8s.io -o 'jsonpath={range .items[*]}{"@@class "}{.metadata.name}{"\n"}{range .spec.selectors[*]}{"@@sel\n"}{.cel.expression}{"\n"}{end}{end}' 2>/dev/null)"; then
-    fail "cannot list the DeviceClasses to check that every class of a pool's driver is a pool"
+    fail "cannot list the DeviceClasses to check the classes outside the pools"
   else
-    pc_out="$(printf '%s\n' "$pc_list" | tr -d '\r' | awk -v pools="$pc_pools" "$pc_awk")"
+    pc_out="$(printf '%s\n' "$pc_list" | tr -d '\r' | awk -v pools="$pc_pools" -v ack="$pc_ack" "$pc_awk")"
     pc_missing="$(printf '%s\n' "$pc_out" | sed -n 's/^@@missing //p' | tr '\n' ' ' | sed 's/ $//')"
-    pc_bad="$(printf '%s\n' "$pc_out" | grep -v '^@@missing ' | awk 'NF' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+    pc_unknown="$(printf '%s\n' "$pc_out" | sed -n 's/^@@unknown //p' | tr '\n' ' ' | sed 's/ $//; s/ /, /g')"
+    pc_drivers="$(printf '%s\n' "$pc_out" | sed -n 's/^@@drivers //p')"
+    pc_bad="$(printf '%s\n' "$pc_out" | sed -n 's/^@@bypass //p' | awk 'NF == 2 {print $1 " (" ($2 == "-" ? "pinned to no driver" : "pool driver " $2) ")"}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
     [ -n "$pc_missing" ] && warn "pools without a DeviceClass ($pc_missing): the classes of their drivers cannot be checked until the driver creates them; run preflight again then"
-    if [ -n "$pc_bad" ]; then
-      fail "DeviceClasses that select a pool driver's devices but are not pools: $pc_bad. Claims through them bypass the GPU portal's write protection, quotas and expiry: list them as pools (--pools of the controller and the portal, the policies' pools literals and the parameter ConfigMap) or disable them in the driver's installation"
-    else
-      pass "every DeviceClass that selects a pool driver's devices is a pool (pools: $pc_pools)"
+    if [ -n "$pc_unknown" ]; then
+      fail "pool DeviceClasses without a driver pin ($pc_unknown): the driver of their devices cannot be determined, so the classes that bypass them cannot be found; give each a selector device.driver == \"<driver>\""
     fi
+    if [ -n "$pc_bad" ]; then
+      fail "DeviceClasses outside the pools not pinned to another driver: $pc_bad. Claims through them may bypass the GPU portal's write protection, quotas and expiry: list them as pools (--pools of the controller and the portal, the policies' pools literals and the parameter ConfigMap), disable them in the driver's installation, pin them with a selector device.driver == \"<driver>\" to a driver that is not a pool driver, or, if they are harmless, acknowledge them in PREFLIGHT_ACKNOWLEDGED_CLASSES (the operator: spec.acknowledgedDeviceClasses)"
+    elif [ -z "$pc_unknown" ]; then
+      pass "every DeviceClass outside the pools is pinned to a driver that is not a pool driver (pools: $pc_pools; pool drivers: ${pc_drivers:-none}; acknowledged: ${pc_ack:-none})"
+    fi
+  fi
+fi
+
+# 15. The pools and the allocation pod's toleration keys agree. The
+# controller's and the portal's --pools, the pools literal of every policy
+# that has one, and the parameter ConfigMap's pools key must name the same
+# DeviceClasses, or a pool is offered but not protected (or protected but
+# not offered); and the policy literal allocationPodTolerationKeys must be
+# a list of quoted strings equal to the controller's
+# --allocation-pod-tolerations ([] for none), or the allocation pods are
+# refused. Lists are compared sorted.
+IFS= read -r -d '' ag_awk <<'AWK' || true
+function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+function sorted(n, a,   i, j, t, out) {
+  for (i = 2; i <= n; i++) { t = a[i]; for (j = i - 1; j >= 1 && a[j] > t; j--) a[j + 1] = a[j]; a[j + 1] = t }
+  out = ""
+  for (i = 1; i <= n; i++) out = out (i > 1 ? "," : "") a[i]
+  return n ? out : "-"
+}
+# csv(s): the comma-separated list s, sorted.
+function csv(s,   n, a, b, i, m) {
+  n = split(s, a, ","); m = 0
+  for (i = 1; i <= n; i++) { a[i] = trim(a[i]); if (a[i] != "") b[++m] = a[i] }
+  return sorted(m, b)
+}
+# cel(v): the CEL list of string literals v, sorted, or BAD.
+function cel(v,   n, a, b, i, m, e, q) {
+  v = trim(v)
+  if (v !~ /^\[.*\]$/) return "BAD"
+  v = trim(substr(v, 2, length(v) - 2))
+  if (v == "") return "-"
+  n = split(v, a, ","); m = 0
+  for (i = 1; i <= n; i++) {
+    e = trim(a[i]); q = substr(e, 1, 1)
+    if (length(e) < 3 || (q != dq && q != sq) || substr(e, length(e), 1) != q) return "BAD"
+    e = substr(e, 2, length(e) - 2)
+    if (index(e, q) || index(e, "\\") || e ~ /[ \t]/) return "BAD"
+    b[++m] = e
+  }
+  return sorted(m, b)
+}
+# yaml(v): the scalar of the YAML value v.
+function yaml(v) {
+  v = trim(v)
+  if (v ~ /^'.*'$/) { v = substr(v, 2, length(v) - 2); gsub(/''/, sq, v); return v }
+  if (v ~ /^".*"$/) { v = substr(v, 2, length(v) - 2); gsub(/\\"/, dq, v); return v }
+  if (v ~ /^[|>]/) { sub(/^[|>][-+0-9]*/, "", v); return trim(v) }
+  return v
+}
+function flushitem(   v) {
+  if (iname == "pools") {
+    v = yaml(iexpr)
+    if (v ~ /^\[/) rec[++nr] = "policy @N pools " cel(v)
+  } else if (iname == "allocationPodTolerationKeys") {
+    rec[++nr] = "policy @N tolerations " cel(yaml(iexpr))
+  }
+  iname = ""; iexpr = ""; initem = 0; lastkey = ""
+}
+function flushdoc(   i, r, who) {
+  flushitem()
+  if (kind == "Deployment" && comp == "controller" && !sawtol) rec[++nr] = "deploy @N tolerations -"
+  who = (kind == "Deployment" && comp != "") ? comp : name
+  for (i = 1; i <= nr; i++) {
+    r = rec[i]
+    if ((kind == "Deployment" && r ~ /^deploy /) || (kind == "ValidatingAdmissionPolicy" && r ~ /^policy /) || (kind == "ConfigMap" && r ~ /^configmap /)) {
+      sub(/@N/, who, r); print r
+    }
+  }
+  nr = 0; kind = ""; name = ""; comp = ""; top = ""; sect = ""; sawtol = 0
+}
+BEGIN { sq = sprintf("%c", 39); dq = "\"" }
+/^---/ { flushdoc(); next }
+/^[A-Za-z]/ { flushitem(); top = $1; sect = ""; if ($1 == "kind:") kind = $2; next }
+top == "metadata:" && /^  name: / { name = $2 }
+top == "metadata:" && /^    app\.kubernetes\.io\/component: / { comp = $2 }
+top == "data:" && /^  pools:/ { rec[++nr] = "configmap @N pools " csv(yaml(substr($0, 9))) }
+top == "spec:" && /^  [A-Za-z]+:/ { flushitem(); sect = $1; next }
+top == "spec:" && sect == "variables:" {
+  if ($0 ~ /^  - /) { flushitem(); initem = 1; line = substr($0, 5) }
+  else if ($0 ~ /^    [A-Za-z]+:/) line = substr($0, 5)
+  else { if (initem && lastkey == "expression") iexpr = iexpr " " trim($0); next }
+  if (line ~ /^expression:/) { lastkey = "expression"; iexpr = substr(line, 12) }
+  else if (line ~ /^name:/) { lastkey = "name"; iname = trim(substr(line, 6)) }
+  else lastkey = ""
+  next
+}
+top == "spec:" && /^[ ]*- "?--pools=/ {
+  v = $0; sub(/^[ ]*- "?--pools=/, "", v); sub(/"?[ \t]*$/, "", v); rec[++nr] = "deploy @N pools " csv(v)
+}
+top == "spec:" && /^[ ]*- "?--allocation-pod-tolerations=/ {
+  v = $0; sub(/^[ ]*- "?--allocation-pod-tolerations=/, "", v); sub(/"?[ \t]*$/, "", v); rec[++nr] = "deploy @N tolerations " csv(v); sawtol = 1
+}
+END { flushdoc() }
+AWK
+if [ -z "$rendered" ]; then
+  warn "pools and toleration keys not compared (the overlay does not build)"
+else
+  ag_out="$(printf '%s\n' "$rendered" | tr -d '\r' | awk "$ag_awk")"
+  ag_pools="$(printf '%s\n' "$ag_out" | awk 'NF == 4 && $3 == "pools"')"
+  ag_missing=""
+  for ag_want in "deploy controller" "deploy portal" "policy" "configmap"; do
+    printf '%s\n' "$ag_pools" | grep -q "^$ag_want " || ag_missing="$ag_missing${ag_missing:+, }$ag_want"
+  done
+  ag_values="$(printf '%s\n' "$ag_pools" | awk '{print $4}' | sort -u)"
+  if [ -n "$ag_missing" ]; then
+    fail "cannot find the pools of: $ag_missing in the rendered overlay"
+  elif [ "$(printf '%s\n' "$ag_values" | wc -l | tr -d ' ')" -ne 1 ] || [ "$ag_values" = BAD ] || [ "$ag_values" = - ]; then
+    fail "the pools disagree: $(printf '%s\n' "$ag_pools" | awk '{print $1 " " $2 "=" ($4 == "BAD" ? "(not a list of quoted strings)" : $4)}' | tr '\n' ';' | sed 's/;$//; s/;/; /g'). The controller's and the portal's --pools, the policies' pools literals and the parameter ConfigMap's pools key must list the same DeviceClasses"
+  else
+    pass "the pools agree in the controller, the portal, $(printf '%s\n' "$ag_pools" | grep -c '^policy ') policies and the parameter ConfigMap ($ag_values)"
+  fi
+  ag_tol="$(printf '%s\n' "$ag_out" | awk 'NF == 4 && $3 == "tolerations"')"
+  ag_ctl="$(printf '%s\n' "$ag_tol" | awk '$1 == "deploy" && $2 == "controller" {print $4}')"
+  ag_lit="$(printf '%s\n' "$ag_tol" | awk '$1 == "policy" {print $4}' | sort -u)"
+  if [ -z "$ag_ctl" ]; then
+    fail "cannot find the controller Deployment (label app.kubernetes.io/component: controller) in the rendered overlay"
+  elif [ -z "$ag_lit" ]; then
+    fail "no policy carries the literal allocationPodTolerationKeys (controller-restrictions-pods): the overlay's base is older than this script"
+  elif [ "$ag_lit" != "$ag_ctl" ]; then
+    fail "the policy literal allocationPodTolerationKeys ($(printf '%s\n' "$ag_tol" | awk '$1 == "policy" {print $2 "=" ($4 == "BAD" ? "(not a list of quoted strings)" : $4)}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')) must be a list of quoted strings equal to the controller's --allocation-pod-tolerations ($ag_ctl; - is none, written []), or the allocation pods are refused"
+  else
+    pass "the allocation pod's toleration keys agree in the controller and the policy ($([ "$ag_ctl" = - ] && echo none || echo "$ag_ctl"))"
   fi
 fi
 
