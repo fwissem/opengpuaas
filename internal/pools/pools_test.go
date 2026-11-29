@@ -25,31 +25,36 @@ func withNilSelector(c resourcev1.DeviceClass) resourcev1.DeviceClass {
 	return c
 }
 
-func classPtr(name string, exprs ...string) *resourcev1.DeviceClass {
-	c := class(name, exprs...)
-	return &c
+// driverNameCases are DeviceClasses and the driver DriverName reads.
+func driverNameCases() []struct {
+	name  string
+	class resourcev1.DeviceClass
+	want  string
+} {
+	return []struct {
+		name  string
+		class resourcev1.DeviceClass
+		want  string
+	}{
+		{"double quotes", class("gpu.example.com", `device.driver == "gpu.nvidia.com"`), "gpu.nvidia.com"},
+		{"single quotes", class("gpu.example.com", `device.driver == 'sim.example.com'`), "sim.example.com"},
+		{"no spaces", class("c", `device.driver=="d.example.com"`), "d.example.com"},
+		{"inside a conjunction", class("c", `device.attributes["x"].a == 1 && device.driver == "d.example.com"`), "d.example.com"},
+		{"second selector", class("c", `device.attributes["x"].a == 1`, `device.driver == "d.example.com"`), "d.example.com"},
+		{"the pin before a loose comparison", class("c", `!(device.driver == "x") && device.driver == "y"`), "y"},
+		{"loose comparison without a pin", class("c", `(device.driver == "d.example.com")`), "d.example.com"},
+		{"no selector", class("gpu.example.com"), "gpu.example.com"},
+		{"selector without driver", class("gpu.example.com", `device.attributes["x"].a == 1`), "gpu.example.com"},
+		{"not equals is ignored", class("gpu.example.com", `device.driver != "other"`), "gpu.example.com"},
+		{"other field ending in driver", class("gpu.example.com", `my.device.driver == "other"`), "gpu.example.com"},
+		{"nil cel", withNilSelector(class("n")), "n"},
+	}
 }
 
 func TestDriverName(t *testing.T) {
-	tests := []struct {
-		name  string
-		class *resourcev1.DeviceClass
-		want  string
-	}{
-		{"double quotes", classPtr("gpu.example.com", `device.driver == "gpu.nvidia.com"`), "gpu.nvidia.com"},
-		{"single quotes", classPtr("gpu.example.com", `device.driver == 'sim.example.com'`), "sim.example.com"},
-		{"no spaces", classPtr("c", `device.driver=="d.example.com"`), "d.example.com"},
-		{"inside a conjunction", classPtr("c", `device.attributes["x"].a == 1 && device.driver == "d.example.com"`), "d.example.com"},
-		{"second selector", classPtr("c", `device.attributes["x"].a == 1`, `device.driver == "d.example.com"`), "d.example.com"},
-		{"no selector", classPtr("gpu.example.com"), "gpu.example.com"},
-		{"selector without driver", classPtr("gpu.example.com", `device.attributes["x"].a == 1`), "gpu.example.com"},
-		{"not equals is ignored", classPtr("gpu.example.com", `device.driver != "other"`), "gpu.example.com"},
-		{"other field ending in driver", classPtr("gpu.example.com", `my.device.driver == "other"`), "gpu.example.com"},
-		{"nil cel", &resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: "n"}, Spec: resourcev1.DeviceClassSpec{Selectors: []resourcev1.DeviceSelector{{}}}}, "n"},
-	}
-	for _, tt := range tests {
+	for _, tt := range driverNameCases() {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := DriverName(tt.class); got != tt.want {
+			if got := DriverName(&tt.class); got != tt.want {
 				t.Errorf("DriverName = %q, want %q", got, tt.want)
 			}
 		})
@@ -96,15 +101,21 @@ func TestPins(t *testing.T) {
 	}
 }
 
-func TestPoolDrivers(t *testing.T) {
-	classes := []resourcev1.DeviceClass{
+// poolDriverClasses and poolDriverPools are the case of TestPoolDrivers.
+var poolDriverPools = []string{"p1", "p2", "p3", "p4", "missing"}
+
+func poolDriverClasses() []resourcev1.DeviceClass {
+	return []resourcev1.DeviceClass{
 		class("p1", `device.driver == "b.example.com" && device.attributes["b.example.com"].model == "X"`),
 		class("p2", `device.attributes["x"].y == 1`, `device.driver == 'a.example.com' && device.driver == "c.example.com"`),
 		class("p3", `device.attributes["a.example.com"].model == "Y"`),
 		class("p4", `device.driver == "d.example.com" || device.driver.startsWith("e")`),
 		class("other", `device.driver == "z.example.com"`),
 	}
-	drivers, unknown := PoolDrivers(classes, []string{"p1", "p2", "p3", "p4", "missing"})
+}
+
+func TestPoolDrivers(t *testing.T) {
+	drivers, unknown := PoolDrivers(poolDriverClasses(), poolDriverPools)
 	if !slices.Equal(drivers, []string{"a.example.com", "b.example.com", "c.example.com"}) {
 		t.Errorf("drivers = %q", drivers)
 	}
@@ -235,7 +246,18 @@ func fixtures() []fixture {
 		class("under", `device.driver == "_x.example.com"`),
 		class("raw", `device.driver == "B.example.com" && true`),
 	}
+	// Every DriverName case as a pool class.
+	var namePools []resourcev1.DeviceClass
+	var nameNames []string
+	for i, c := range driverNameCases() {
+		c.class.Name = fmt.Sprintf("name-%02d", i)
+		namePools = append(namePools, c.class)
+		nameNames = append(nameNames, c.class.Name)
+	}
 	return []fixture{
+		{name: "driver name cases as pools", classes: append(namePools, pinnedAB...), pools: nameNames},
+		{name: "pool drivers case", classes: poolDriverClasses(), pools: poolDriverPools},
+		{name: "outside case", classes: outsideClasses(), pools: []string{"p", "missing"}, acknowledged: []string{"x", "y"}},
 		{name: "anchored cases", classes: anchored, pools: []string{"pool"}},
 		{name: "anchored cases as pools", classes: append(anchoredPools, pinnedAB...), pools: anchoredNames},
 		{name: "pin cases as pools", classes: append(pinPools, pinnedAB...), pools: pinNames},
@@ -316,7 +338,7 @@ func TestBypassing(t *testing.T) {
 	}
 	want["bytewise order"] = []Bypass{{"raw", "B.example.com"}}
 	for _, f := range fixtures() {
-		if f.name == "anchored cases as pools" || f.name == "pin cases as pools" {
+		if strings.HasSuffix(f.name, " as pools") || strings.HasSuffix(f.name, " case") {
 			continue // compared with awk only (TestPreflightParity)
 		}
 		t.Run(f.name, func(t *testing.T) {
@@ -325,7 +347,7 @@ func TestBypassing(t *testing.T) {
 				t.Fatalf("no expected result for fixture %q", f.name)
 			}
 			drivers, _ := PoolDrivers(f.classes, f.pools)
-			if got := Unacknowledged(Bypassing(f.classes, f.pools, drivers), f.acknowledged); !slices.Equal(got, w) {
+			if got, _, _ := Partition(Bypassing(f.classes, f.pools, drivers), f.acknowledged); !slices.Equal(got, w) {
 				t.Errorf("Bypassing = %v,\nwant %v", got, w)
 			}
 		})
@@ -369,40 +391,34 @@ func TestPoolDriversFromTables(t *testing.T) {
 	}
 }
 
-func TestAcknowledged(t *testing.T) {
-	bs := []Bypass{{"c", ""}, {"a", "d"}, {"b", ""}}
+func TestPartition(t *testing.T) {
+	bs := []Bypass{{"c", ""}, {"a", "d"}, {"b", ""}, {"e", ""}}
 	// a is pinned to a pool driver: its acknowledgement is ignored.
-	if got := Acknowledged(bs, []string{"b", "a", "absent"}); !slices.Equal(got, []string{"b"}) {
-		t.Errorf("Acknowledged = %q", got)
+	kept, acked, ignored := Partition(bs, []string{"b", "a", "e", "absent"})
+	if !slices.Equal(kept, []Bypass{{"c", ""}, {"a", "d"}}) || !slices.Equal(acked, []string{"b", "e"}) || !slices.Equal(ignored, []string{"a"}) {
+		t.Errorf("Partition = %v, %q, %q", kept, acked, ignored)
 	}
-	if got := AcknowledgementIgnored(bs, []string{"b", "a", "absent"}); !slices.Equal(got, []string{"a"}) {
-		t.Errorf("AcknowledgementIgnored = %q", got)
+	if !slices.Equal(bs, []Bypass{{"c", ""}, {"a", "d"}, {"b", ""}, {"e", ""}}) {
+		t.Errorf("Partition changed its argument: %v", bs)
 	}
-	if got := Acknowledged(bs, nil); got != nil {
-		t.Errorf("nothing acknowledged: %q", got)
+	if kept, acked, ignored := Partition(bs, nil); !slices.Equal(kept, bs) || acked != nil || ignored != nil {
+		t.Errorf("nothing acknowledged: %v, %q, %q", kept, acked, ignored)
 	}
+}
+
+// outsideClasses is the case of TestOutside: pools p, acknowledged x and y.
+func outsideClasses() []resourcev1.DeviceClass {
+	return []resourcev1.DeviceClass{class("p", `device.driver == "p"`), class("x", `device.driver == "x"`), class("y"), class("z")}
 }
 
 func TestOutside(t *testing.T) {
-	classes := []resourcev1.DeviceClass{class("p"), class("x", `device.driver == "x"`), class("y"), class("z")}
-	if got := Outside(classes, []string{"p"}, []string{"y"}); !slices.Equal(got, []string{"x", "z"}) {
+	// x is pinned, perhaps to the driver of a pool without a class: its
+	// acknowledgement does not count.
+	if got := Outside(outsideClasses(), []string{"p"}, []string{"x", "y"}); !slices.Equal(got, []string{"x", "z"}) {
 		t.Errorf("Outside = %q", got)
 	}
-	if got := Outside(classes, []string{"p", "x", "y", "z"}, nil); got != nil {
+	if got := Outside(outsideClasses(), []string{"p", "x", "y", "z"}, nil); got != nil {
 		t.Errorf("all pools: %q", got)
-	}
-}
-
-func TestUnacknowledged(t *testing.T) {
-	bs := []Bypass{{"a", ""}, {"b", "d"}, {"c", ""}}
-	if got := Unacknowledged(bs, []string{"a", "b", "z"}); !slices.Equal(got, []Bypass{{"b", "d"}, {"c", ""}}) {
-		t.Errorf("Unacknowledged = %v, want b kept (pinned to a pool driver)", got)
-	}
-	if !slices.Equal(bs, []Bypass{{"a", ""}, {"b", "d"}, {"c", ""}}) {
-		t.Errorf("Unacknowledged changed its argument: %v", bs)
-	}
-	if got := Unacknowledged(bs, nil); !slices.Equal(got, bs) {
-		t.Errorf("nothing acknowledged: %v", got)
 	}
 }
 

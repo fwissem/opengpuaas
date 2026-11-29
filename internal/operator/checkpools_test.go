@@ -77,10 +77,26 @@ func TestCheckPools(t *testing.T) {
 			t.Errorf("PoolsAvailable %+v", c)
 		}
 	})
-	t.Run("a pool removed during the change still counts", func(t *testing.T) {
+	// Removing h100 while its class exists: the change is held before
+	// anything is loosened, the class being judged outside the pools.
+	t.Run("removing a pool whose class still exists is held", func(t *testing.T) {
 		cr, ok, err := run(t, &classKube{classes: []resourcev1.DeviceClass{a100, h100}}, Settings{Pools: []string{"a100"}}, installed)
-		if !ok || err != nil {
-			t.Fatalf("checkPools = %v, %v; PoolsAvailable %+v", ok, err, reason(cr, ConditionPoolsAvailable))
+		if ok || err != nil {
+			t.Fatalf("checkPools = %v, %v, want the removal held", ok, err)
+		}
+		c := reason(cr, ConditionPoolsAvailable)
+		if c == nil || c.Reason != ReasonUnprotectedDeviceClasses || !strings.Contains(c.Message, "delete or disable the DeviceClass h100 first (or list it as a pool)") {
+			t.Errorf("PoolsAvailable %+v", c)
+		}
+	})
+	t.Run("a pool being removed is not refused for its driver pin", func(t *testing.T) {
+		carriedOnly := v1alpha1.DRAGPUPortalStatus{Namespace: DefaultNamespace, PolicySettings: &v1alpha1.DRAGPUPortalSettings{Pools: []string{"a100", "l40"}}}
+		cr, ok, err := run(t, &classKube{classes: []resourcev1.DeviceClass{a100, unpinned}}, Settings{Pools: []string{"a100"}}, carriedOnly)
+		if ok || err != nil {
+			t.Fatalf("checkPools = %v, %v", ok, err)
+		}
+		if c := reason(cr, ConditionPoolsAvailable); c == nil || c.Reason != ReasonUnprotectedDeviceClasses || !strings.Contains(c.Message, "DeviceClass l40 first") {
+			t.Errorf("PoolsAvailable %+v, want l40 judged outside the pools, not PoolDriverUnknown", c)
 		}
 	})
 	t.Run("the removed pool's class bypasses once the change is complete", func(t *testing.T) {
@@ -151,10 +167,16 @@ func TestCheckPools(t *testing.T) {
 		if c := reason(cr, ConditionReady); c == nil || c.Reason != ReasonDeviceClassMissing {
 			t.Errorf("Ready %+v", c)
 		}
-		// Acknowledged, the other class no longer holds it.
+		// A pinned class may be pinned to the unknown driver: its
+		// acknowledgement does not lift the hold.
 		_, ok, _ = run(t, &classKube{classes: []resourcev1.DeviceClass{a100, nic}}, Settings{Pools: []string{"a100", "h100"}, AcknowledgedDeviceClasses: []string{nic.Name}}, v1alpha1.DRAGPUPortalStatus{})
+		if ok {
+			t.Error("an acknowledged pinned class lifted the hold while a pool class is missing")
+		}
+		// An acknowledged class pinned to no driver does not hold it.
+		_, ok, _ = run(t, &classKube{classes: []resourcev1.DeviceClass{a100, broad}}, Settings{Pools: []string{"a100", "h100"}, AcknowledgedDeviceClasses: []string{broad.Name}}, v1alpha1.DRAGPUPortalStatus{})
 		if !ok {
-			t.Error("an acknowledged class held the install while a pool class is missing")
+			t.Error("an acknowledged pin-less class held the install while a pool class is missing")
 		}
 	})
 	t.Run("a pool without a class", func(t *testing.T) {

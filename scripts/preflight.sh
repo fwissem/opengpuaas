@@ -465,6 +465,12 @@ function poolpins(c,   j, k, n) {
   }
   return n
 }
+# pinned(c): how many pins the selectors of class c have.
+function pinned(c,   j, n) {
+  n = 0
+  for (j = 1; j <= nsel[c]; j++) if (expr[c, j] != "") { anchored(expr[c, j]); n += napin }
+  return n
+}
 # anchored(e): sets apin[1..napin] to the drivers e is pinned to.
 function anchored(e,   i, n, ch, nx, qc, depth, start, p, part) {
   napin = 0
@@ -513,10 +519,11 @@ END {
   out = ""
   for (i = 1; i <= ndrv; i++) out = out (i > 1 ? "," : "") dl[i]
   print "@@drivers " out
-  # The classes neither pools nor acknowledged: none is proved safe while
-  # a pool has no DeviceClass, since its drivers are unknown.
+  # The classes neither pools nor acknowledged pin-less classes: none is
+  # proved safe while a pool has no DeviceClass, since its drivers are
+  # unknown (a pinned class may be pinned to them).
   no = 0
-  for (c = 1; c <= nc; c++) if (!(name[c] in ispool) && !(name[c] in isack)) no++
+  for (c = 1; c <= nc; c++) if (!(name[c] in ispool) && !((name[c] in isack) && pinned(c) == 0)) no++
   print "@@outside " no
   for (c = 1; c <= nc; c++) {
     if (name[c] in ispool) continue

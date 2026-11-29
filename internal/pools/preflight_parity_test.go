@@ -68,8 +68,10 @@ func goPreflight(f fixture) []string {
 		}
 	}
 	out = append(out, "@@drivers "+strings.Join(drivers, ","), fmt.Sprintf("@@outside %d", len(Outside(f.classes, f.pools, f.acknowledged))))
-	for _, b := range Bypassing(f.classes, f.pools, drivers) {
-		if b.Driver == "" && slices.Contains(f.acknowledged, b.Class) {
+	all := Bypassing(f.classes, f.pools, drivers)
+	_, acked, _ := Partition(all, f.acknowledged)
+	for _, b := range all {
+		if slices.Contains(acked, b.Class) {
 			out = append(out, "@@acknowledged "+b.Class)
 			continue
 		}

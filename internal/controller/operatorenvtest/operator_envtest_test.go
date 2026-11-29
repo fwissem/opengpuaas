@@ -1104,6 +1104,26 @@ func testPoolChange(t *testing.T) {
 	if err := admin.Update(ctx, cr); err != nil {
 		t.Fatal(err)
 	}
+	// Held before anything is loosened: the removed pool's DeviceClass is
+	// now outside the pools, and the new pool has no DeviceClass, so its
+	// driver, and whether the old class reaches it, is unknown.
+	if res := reconcile(t); res.RequeueAfter == 0 {
+		t.Fatal("no requeue while the removal is held")
+	}
+	if c := condition(t, operator.ConditionPoolsAvailable); c == nil || c.Reason != operator.ReasonDeviceClassMissing ||
+		!strings.Contains(c.Message, "delete or disable the DeviceClass "+poolB+" first (or list it as a pool)") {
+		t.Fatalf("PoolsAvailable %+v", c)
+	}
+	if got := policyLiteral(t, "gpu-claim-write-protection", "pools"); got != celList(poolA, poolB) {
+		t.Fatalf("while the removal is held gpu-claim-write-protection pools = %s, want the old pools", got)
+	}
+	if got := deploymentArgs(t, operator.ControllerDeployment)["--pools"]; got != poolA+","+poolB {
+		t.Fatalf("while the removal is held controller --pools=%s", got)
+	}
+	// As the message asks: the removed pool's DeviceClass is deleted.
+	if err := admin.Delete(ctx, &resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: poolB}}); err != nil {
+		t.Fatal(err)
+	}
 	if res := reconcile(t); res.RequeueAfter == 0 {
 		t.Fatal("did not wait for the rollout")
 	}

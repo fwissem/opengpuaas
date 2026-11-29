@@ -215,20 +215,9 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	if len(s.Pools) == 0 {
 		add("pools: at least one pool is required")
 	}
-	if len(s.Pools) > maxPools {
-		add("pools: at most %d pools", maxPools)
-	}
+	validateNameList(add, "pools", s.Pools, maxPools)
+	validateNameList(add, "acknowledgedDeviceClasses", s.AcknowledgedDeviceClasses, maxAcknowledgedClasses)
 	seen := map[string]bool{}
-	for _, p := range s.Pools {
-		if msgs := validation.IsDNS1123Subdomain(p); len(msgs) > 0 {
-			add("pool %q is not a DNS subdomain: %s", p, strings.Join(msgs, "; "))
-		}
-		if seen[p] {
-			add("pool %q is listed twice", p)
-		}
-		seen[p] = true
-	}
-	seen = map[string]bool{}
 	for _, n := range s.ExtendedResourceNames {
 		if msgs := validation.IsQualifiedName(n); len(msgs) > 0 || !strings.Contains(n, "/") {
 			add("extendedResourceNames: %q is not a domain-qualified resource name", n)
@@ -240,19 +229,6 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	}
 	if err := pools.ValidateTolerationKeys(s.AllocationPodTolerationKeys); err != nil {
 		add("allocationPod.tolerationKeys: %v", err)
-	}
-	if len(s.AcknowledgedDeviceClasses) > maxAcknowledgedClasses {
-		add("acknowledgedDeviceClasses: at most %d classes", maxAcknowledgedClasses)
-	}
-	seen = map[string]bool{}
-	for _, c := range s.AcknowledgedDeviceClasses {
-		if msgs := validation.IsDNS1123Subdomain(c); len(msgs) > 0 {
-			add("acknowledgedDeviceClasses: %q is not a DeviceClass name: %s", c, strings.Join(msgs, "; "))
-		}
-		if seen[c] {
-			add("acknowledgedDeviceClasses: %q is listed twice", c)
-		}
-		seen[c] = true
 	}
 	for name, v := range map[string]string{"attributes.product": s.ProductAttribute, "attributes.card": s.CardAttribute} {
 		if !attributeName.MatchString(v) {
@@ -295,6 +271,24 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 // isSystemNamespace tells the namespaces the application may never use.
 func isSystemNamespace(ns string) bool {
 	return ns == "default" || ns == "openshift" || strings.HasPrefix(ns, "openshift-") || strings.HasPrefix(ns, "kube-")
+}
+
+// validateNameList checks a list of DeviceClass names of the spec field
+// field: at most max, each a DNS subdomain, none twice.
+func validateNameList(add func(string, ...any), field string, names []string, maxNames int) {
+	if len(names) > maxNames {
+		add("%s: at most %d names", field, maxNames)
+	}
+	seen := make(map[string]bool, len(names))
+	for _, n := range names {
+		if msgs := validation.IsDNS1123Subdomain(n); len(msgs) > 0 {
+			add("%s: %q is not a DNS subdomain: %s", field, n, strings.Join(msgs, "; "))
+		}
+		if seen[n] {
+			add("%s: %q is listed twice", field, n)
+		}
+		seen[n] = true
+	}
 }
 
 // PolicySettings returns the settings the admission policies carry.

@@ -22,12 +22,16 @@ import (
 var driverSelector = regexp.MustCompile(`(?:^|[^\w.])device\.driver\s*==\s*(?:"([^"\\]+)"|'([^'\\]+)')`)
 
 // DriverName returns the DRA driver a DeviceClass selects, for building
-// claims and reading inventories. It is read from the first CEL selector
-// that compares device.driver with a string literal; when there is none,
-// the class name is used (the simulated and the NVIDIA drivers use the same
-// string for both). The bypass check never uses that fallback: it reads
-// the pins of PoolDrivers, and refuses a pool class without any.
+// claims and reading inventories: its first pin (Pins), the driver the
+// bypass check uses too. A class without a pin falls back to the first
+// selector that compares device.driver with a string literal anywhere,
+// then to the class name (the simulated and the NVIDIA drivers use the
+// same string for both). The bypass check never uses those fallbacks: it
+// refuses a pool class without a pin.
 func DriverName(class *resourcev1.DeviceClass) string {
+	if pins := Pins(class); len(pins) > 0 {
+		return pins[0]
+	}
 	for _, sel := range class.Spec.Selectors {
 		if sel.CEL == nil {
 			continue
@@ -207,37 +211,43 @@ func Bypassing(classes []resourcev1.DeviceClass, pools, drivers []string) []Bypa
 	return found
 }
 
-// Unacknowledged returns bs without the classes an administrator listed as
-// harmless (spec.acknowledgedDeviceClasses of the operator,
-// PREFLIGHT_ACKNOWLEDGED_CLASSES of the preflight). An acknowledgement
-// covers only a class the rule cannot prove either way (Driver empty): a
-// class pinned to a pool driver selects pool devices and stays.
-func Unacknowledged(bs []Bypass, acknowledged []string) []Bypass {
-	return slices.DeleteFunc(slices.Clone(bs), func(b Bypass) bool { return b.Driver == "" && slices.Contains(acknowledged, b.Class) })
+// Partition splits bs by the classes an administrator listed as harmless
+// (spec.acknowledgedDeviceClasses of the operator,
+// PREFLIGHT_ACKNOWLEDGED_CLASSES of the preflight): kept are those that
+// still bypass, in order; acknowledged the classes whose acknowledgement is
+// in force and ignored those whose acknowledgement is not, both sorted. An
+// acknowledgement covers only a class pinned to no driver (Driver empty):
+// a class pinned to a pool driver selects pool devices and is kept.
+func Partition(bs []Bypass, ack []string) (kept []Bypass, acknowledged, ignored []string) {
+	for _, b := range bs {
+		switch {
+		case !slices.Contains(ack, b.Class):
+			kept = append(kept, b)
+		case b.Driver == "":
+			acknowledged = append(acknowledged, b.Class)
+		default:
+			kept = append(kept, b)
+			ignored = append(ignored, b.Class)
+		}
+	}
+	slices.Sort(acknowledged)
+	slices.Sort(ignored)
+	return kept, slices.Compact(acknowledged), slices.Compact(ignored)
 }
 
-// Acknowledged returns the classes of bs whose acknowledgement is in
-// force, sorted, each once: the exemptions, to be reported.
-func Acknowledged(bs []Bypass, acknowledged []string) []string {
-	return Classes(slices.DeleteFunc(slices.Clone(bs), func(b Bypass) bool { return b.Driver != "" || !slices.Contains(acknowledged, b.Class) }))
-}
-
-// AcknowledgementIgnored returns the acknowledged classes of bs that are
-// pinned to a pool driver, sorted, each once: their acknowledgement is
-// ignored.
-func AcknowledgementIgnored(bs []Bypass, acknowledged []string) []string {
-	return Classes(slices.DeleteFunc(slices.Clone(bs), func(b Bypass) bool { return b.Driver == "" || !slices.Contains(acknowledged, b.Class) }))
-}
-
-// Outside returns the classes, in the order of classes, that are neither
-// pools nor acknowledged. While a pool has no DeviceClass its drivers are
-// unknown, so none of them can be proved safe.
+// Outside returns the classes, in the order of classes, that are not pools
+// and not acknowledged pin-less classes. While a pool has no DeviceClass
+// its drivers are unknown, so none of them can be proved safe; an
+// acknowledgement covers only a class pinned to no driver, as in
+// Partition, since a pinned class may be pinned to that unknown driver.
 func Outside(classes []resourcev1.DeviceClass, pools, acknowledged []string) []string {
 	var names []string
-	for _, c := range classes {
-		if !slices.Contains(pools, c.Name) && !slices.Contains(acknowledged, c.Name) {
-			names = append(names, c.Name)
+	for i := range classes {
+		c := &classes[i]
+		if slices.Contains(pools, c.Name) || (slices.Contains(acknowledged, c.Name) && len(Pins(c)) == 0) {
+			continue
 		}
+		names = append(names, c.Name)
 	}
 	return names
 }
