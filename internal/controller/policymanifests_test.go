@@ -29,7 +29,7 @@ var policySettings = map[string][]string{
 	"allocation-pod-write-protection":     {"controllerServiceAccount"},
 	"pod-access-protection":               {"controllerServiceAccount"},
 	"gpuassignment-policy":                nil,
-	"controller-restrictions-pods":        {"controllerServiceAccount", "optInLabel", "allocationPodImage"},
+	"controller-restrictions-pods":        {"controllerServiceAccount", "optInLabel", "allocationPodImage", "allocationPodTolerationKeys"},
 	"controller-restrictions-claims":      {"controllerServiceAccount", "optInLabel", "pools"},
 	"controller-restrictions-assignments": {"controllerServiceAccount"},
 	"portal-quota-protection":             {"portalServiceAccount"},
@@ -111,6 +111,18 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 	if d, err := time.ParseDuration(args["move-interval"]); err != nil || d != DefaultMoveInterval {
 		t.Errorf("the Deployment's --move-interval=%q (%v), want the default %s", args["move-interval"], err, DefaultMoveInterval)
 	}
+	// --allocation-pod-tolerations: present, empty in base (the development
+	// cluster's nodes are not tainted), and valid.
+	tolerationArg, hasTolerations := args["allocation-pod-tolerations"]
+	tolerationKeys := ParseTolerationKeys(tolerationArg)
+	if !hasTolerations {
+		t.Error("no --allocation-pod-tolerations in the Deployment's args (an overlay patches it by index)")
+	} else if len(tolerationKeys) != 0 {
+		t.Errorf("the Deployment's --allocation-pod-tolerations=%q, want empty: base tolerates no taint", tolerationArg)
+	}
+	if err := (&Config{Pools: pools, AllocationPodImage: "x", OptInLabel: "x", MaxDuration: 1, AllocationPodTolerationKeys: tolerationKeys}).Validate(); err != nil {
+		t.Errorf("the Deployment's --allocation-pod-tolerations=%q: %v", tolerationArg, err)
+	}
 	if !slices.Equal(pools, testPools) {
 		t.Errorf("the Deployment offers pools %v, the suite's controller %v", pools, testPools)
 	}
@@ -120,8 +132,10 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		"controllerServiceAccount": strconv.Quote("system:serviceaccount:dra-gpu-portal:" + dep.Spec.Template.Spec.ServiceAccountName),
 		"pools":                    celStringList(pools),
 		"allocationPodImage":       strconv.Quote(args["allocation-pod-image"]),
-		"optInLabel":               strconv.Quote(args["opt-in-label"]),
-		"portalServiceAccount":     strconv.Quote(portalServiceAccount(t, base)),
+		// The keys of --allocation-pod-tolerations, in the same order.
+		"allocationPodTolerationKeys": celStringList(tolerationKeys),
+		"optInLabel":                  strconv.Quote(args["opt-in-label"]),
+		"portalServiceAccount":        strconv.Quote(portalServiceAccount(t, base)),
 	}
 	// The values the parameter ConfigMap must have.
 	param := map[string]string{
@@ -206,7 +220,8 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 
 // argPositions are the args the example overlay patches by index.
 var argPositions = map[string]int{"--pools=": 3, "--packing=": 10, "--serialize-per-pool=": 11, "--serialize-timeout=": 12,
-	"--position-attribute=": 13, "--position-preference=": 14, "--move-unused-reservations=": 15, "--move-interval=": 16}
+	"--position-attribute=": 13, "--position-preference=": 14, "--move-unused-reservations=": 15, "--move-interval=": 16,
+	"--allocation-pod-tolerations=": 18}
 
 // checkArgPositions checks that the args the example overlay patches by
 // index are where it expects them.

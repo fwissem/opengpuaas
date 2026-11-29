@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/dra-gpu-portal/internal/pools"
 )
 
 // Finalizer holds the DRAGPUPortal until the application is removed in the
@@ -51,6 +52,29 @@ const (
 const (
 	ReasonInvalidSpec      = "InvalidSpec"
 	ReasonNamespaceChanged = "NamespaceChanged"
+)
+
+// Reasons of the PoolsAvailable condition (and of Ready, for those that
+// stop the install).
+const (
+	// ReasonUnprotectedDeviceClasses: a DeviceClass outside the pools may
+	// select a pool driver's devices (pools.Bypassing).
+	ReasonUnprotectedDeviceClasses = "UnprotectedDeviceClasses"
+	// ReasonPoolDriverUnknown: a pool's DeviceClass pins no driver, so the
+	// classes that bypass the pool cannot be found (pools.PoolDrivers).
+	ReasonPoolDriverUnknown = "PoolDriverUnknown"
+	// ReasonListFailed: the DeviceClasses cannot be listed.
+	ReasonListFailed = "ListFailed"
+	// ReasonDeviceClassesUnknown is the reason of Ready on a first install
+	// while the DeviceClasses cannot be listed.
+	ReasonDeviceClassesUnknown = "DeviceClassesUnknown"
+	// ReasonDeviceClassMissing: a pool has no DeviceClass yet and no other
+	// class could reach its unknown driver; the install goes on.
+	ReasonDeviceClassMissing = "DeviceClassMissing"
+	// ReasonDeviceClassMissingUnprotected: a pool has no DeviceClass yet,
+	// so its drivers are unknown, and DeviceClasses outside the pools that
+	// are not acknowledged exist; the install is held.
+	ReasonDeviceClassMissingUnprotected = "DeviceClassMissingUnprotected"
 )
 
 // ConditionFor is the condition type that reports a part.
@@ -499,6 +523,25 @@ func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Set
 	if ok, err := r.preflight(ctx, cr, s); !ok || err != nil {
 		return ctrl.Result{RequeueAfter: waitAssignment}, err
 	}
+	// The settings the policies carry are read from the live policies.
+	live, err := r.livePolicies(ctx, want)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	carriedLive := CarriedPolicySettings(live)
+	// Nor while a DeviceClass outside the pools may select a pool driver's
+	// devices, or the pool drivers are unknown: the write protection covers
+	// the pools only, so claims through such a class would hold GPUs
+	// outside the rules. An installed system keeps its fences, roles and
+	// parameters repaired (repairGated), also when the DeviceClasses cannot
+	// be listed; a first install stops here.
+	poolsOK, listErr := r.checkPools(ctx, cr, s, carriedLive)
+	if !poolsOK && st.Namespace == "" {
+		if listErr != nil {
+			return ctrl.Result{}, listErr
+		}
+		return ctrl.Result{RequeueAfter: waitAssignment}, nil
+	}
 	if ok, res, err := r.acceptNamespace(ctx, cr, s.Namespace, want); !ok || err != nil {
 		return res, err
 	}
@@ -511,13 +554,15 @@ func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Set
 		return ctrl.Result{}, errors.New(msg)
 	}
 
-	// The settings the policies carry are read from the live policies.
 	desired := s.PolicySettings()
-	live, err := r.livePolicies(ctx, want)
-	if err != nil {
-		return ctrl.Result{}, err
+	if !poolsOK {
+		res, err := r.repairGated(ctx, cr, s, want, carriedLive, desired)
+		if listErr != nil {
+			return ctrl.Result{}, errors.Join(err, listErr)
+		}
+		return res, err
 	}
-	transitional := TransitionalPolicySettings(CarriedPolicySettings(live), desired)
+	transitional := TransitionalPolicySettings(carriedLive, desired)
 	inTransition := !SamePolicySettings(transitional, desired)
 	trans, err := Render(s.WithPolicySettings(transitional))
 	if err != nil {
@@ -540,8 +585,7 @@ func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Set
 	carried := transitional
 	st.PolicySettings = &carried
 	if inTransition {
-		setCondition(cr, ConditionFor(PartPolicies), false, "Transitional",
-			fmt.Sprintf("the policies carry pools %s and opt-in label %s until the Deployments are rolled out", strings.Join(transitional.Pools, ","), transitional.OptInLabel))
+		setCondition(cr, ConditionFor(PartPolicies), false, "Transitional", transitionalMessage(transitional, desired))
 	}
 	// 3. Roles, ClusterRoles and their bindings.
 	if err := r.applyPart(ctx, cr, PartRBAC, want[PartRBAC]); err != nil {
@@ -632,13 +676,93 @@ func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Set
 		}
 		log.Info("policy settings changed", "pools", desired.Pools, "optInLabel", desired.OptInLabel)
 	}
-	// 12. Report pools without a DeviceClass.
-	r.checkPools(ctx, cr, s.Pools)
 	if !oauthOK {
 		return ctrl.Result{RequeueAfter: waitAssignment}, nil
 	}
 	setCondition(cr, ConditionReady, true, "Ready", "the application is installed and rolled out")
 	return ctrl.Result{RequeueAfter: resyncPeriod}, nil
+}
+
+// repairGated runs while checkPools holds the install of an installed
+// system. It applies what the normal flow applies before the Route and the
+// Deployments, so that nothing of it drifts during the hold: the namespace
+// with its install marker and the ServiceAccounts; the policies with the
+// settings the live policies carry (carried), so that a change of the
+// settings neither loosens nor tightens anything while it is held, and
+// their bindings only once the API server has type-checked them; the
+// roles; the parameter ConfigMap with the same settings (read by
+// gpuassignment-policy, which denies without it, and by the controller,
+// whose Deployment is not changed either); and the public URL
+// ConfigMap, but only for the host the router admitted earlier
+// (status.routeHost with RouteAdmitted true), since the Route is not
+// checked during the hold. The Deployments and the OAuthClient wait until
+// the DeviceClasses are fixed.
+func (r *Reconciler) repairGated(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Settings, want Rendered, carried *v1alpha1.DRAGPUPortalSettings, desired v1alpha1.DRAGPUPortalSettings) (ctrl.Result, error) {
+	applied, kept := want, desired
+	if carried != nil {
+		kept = WithFallbacks(*carried, desired)
+	}
+	if !SamePolicySettings(kept, desired) {
+		var err error
+		if applied, err = Render(s.WithPolicySettings(kept)); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	if err := r.applyPart(ctx, cr, PartNamespace, want[PartNamespace]); err != nil {
+		return ctrl.Result{}, err
+	}
+	if ok, res, err := r.applyPolicies(ctx, cr, applied[PartPolicies]); err != nil || !ok {
+		return res, err
+	}
+	cr.Status.PolicySettings = &kept
+	if !SamePolicySettings(kept, desired) {
+		setCondition(cr, ConditionFor(PartPolicies), false, "Held",
+			"the policies keep "+settingsDescription(kept, desired)+" until the DeviceClasses let the change go on (PoolsAvailable)")
+	}
+	if err := r.applyPart(ctx, cr, PartRBAC, want[PartRBAC]); err != nil {
+		return ctrl.Result{}, err
+	}
+	config := applied[PartConfiguration]
+	st := &cr.Status
+	if st.RouteHost != "" && (s.RouteHost == "" || s.RouteHost == st.RouteHost) && meta.IsStatusConditionTrue(st.Conditions, ConditionRouteAdmitted) {
+		config = append(slices.Clone(config), PublicURLConfig(s.Namespace, "https://"+st.RouteHost))
+	}
+	if err := r.applyPart(ctx, cr, PartConfiguration, config); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: waitAssignment}, nil
+}
+
+// transitionalMessage says what the policies carry during a change of
+// their settings.
+func transitionalMessage(transitional, desired v1alpha1.DRAGPUPortalSettings) string {
+	return "the policies carry " + settingsDescription(transitional, desired) + " until the Deployments are rolled out"
+}
+
+// settingsDescription names the policy settings of carried that differ
+// from desired: pools, opt-in label, allocation pod image and toleration
+// keys.
+func settingsDescription(carried, desired v1alpha1.DRAGPUPortalSettings) string {
+	var parts []string
+	if !slices.Equal(carried.Pools, desired.Pools) {
+		parts = append(parts, "pools "+strings.Join(carried.Pools, ","))
+	}
+	if carried.OptInLabel != desired.OptInLabel {
+		parts = append(parts, "opt-in label "+carried.OptInLabel)
+	}
+	if carried.AllocationPodImage != desired.AllocationPodImage {
+		parts = append(parts, "allocation pod image "+carried.AllocationPodImage)
+	}
+	if !slices.Equal(carried.AllocationPodTolerationKeys, desired.AllocationPodTolerationKeys) {
+		parts = append(parts, "allocation pod toleration keys "+strings.Join(carried.AllocationPodTolerationKeys, ","))
+	}
+	switch len(parts) {
+	case 0:
+		return "the settings of the spec"
+	case 1:
+		return parts[0]
+	}
+	return strings.Join(parts[:len(parts)-1], ", ") + " and " + parts[len(parts)-1]
 }
 
 // ingressDomain returns spec.domain of the cluster's ingress configuration.
@@ -1182,22 +1306,109 @@ func DeploymentRolledOut(d *appsv1.Deployment) bool {
 		st.Replicas == want && st.AvailableReplicas == want && st.UnavailableReplicas == 0
 }
 
-func (r *Reconciler) checkPools(ctx context.Context, cr *v1alpha1.DRAGPUPortal, pools []string) {
+// checkPools reads the DeviceClasses before anything is written, and
+// returns false while the pools are not protected:
+//   - a pool's DeviceClass pins no driver (pools.PoolDrivers), so the
+//     classes that bypass it cannot be found (PoolDriverUnknown);
+//   - a DeviceClass outside the pools may select the devices of a pool's
+//     driver (pools.Bypassing) and is not acknowledged in
+//     spec.acknowledgedDeviceClasses; an acknowledgement covers only a
+//     class pinned to no driver (UnprotectedDeviceClasses);
+//   - a pool has no DeviceClass yet, so its drivers are unknown, and a
+//     class outside the pools exists that is not acknowledged
+//     (DeviceClassMissingUnprotected). Without any such class a missing pool is only
+//     reported (status.missingPools; the controller refuses assignments
+//     for it).
+//
+// The write protection covers the pools only, so a claim through such a
+// class (the NVIDIA driver's default gpu.nvidia.com and mig.nvidia.com,
+// for instance) would hold a GPU with no quota, expiry or portal. Only the
+// desired pools count: a pool being removed (in carried, the live
+// policies, but no longer in the spec) is judged as a class outside the
+// pools, so the removal is held before anything is loosened while its
+// DeviceClass could bypass the remaining pools, and the message asks to
+// delete or disable it first. It runs on every
+// reconcile, so the install resumes once the classes are fixed. A list
+// error is returned with false, and sets Ready only on a first install.
+func (r *Reconciler) checkPools(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Settings, carried *v1alpha1.DRAGPUPortalSettings) (bool, error) {
 	var classes resourcev1.DeviceClassList
 	if err := r.Kube.List(ctx, &classes); err != nil {
-		setCondition(cr, ConditionPoolsAvailable, false, "ListFailed", "cannot list DeviceClasses: "+string(apierrors.ReasonForError(err)))
-		return
+		msg := "cannot list DeviceClasses: " + string(apierrors.ReasonForError(err))
+		setCondition(cr, ConditionPoolsAvailable, false, ReasonListFailed, msg)
+		if cr.Status.Namespace == "" {
+			notReady(cr, ReasonDeviceClassesUnknown, msg+"; nothing is applied until they can be checked")
+		}
+		return false, fmt.Errorf("list DeviceClasses: %w", err)
 	}
 	var missing []string
-	for _, p := range pools {
+	for _, p := range s.Pools {
 		if !slices.ContainsFunc(classes.Items, func(c resourcev1.DeviceClass) bool { return c.Name == p }) {
 			missing = append(missing, p)
 		}
 	}
 	cr.Status.MissingPools = missing
-	if len(missing) > 0 {
-		setCondition(cr, ConditionPoolsAvailable, false, "DeviceClassMissing", "no DeviceClass for the pools "+strings.Join(missing, ", "))
-		return
+	// The desired pools only: a pool the live policies still carry but the
+	// spec no longer lists is judged as a class outside the pools, so its
+	// removal is held before anything is loosened while its DeviceClass
+	// could bypass the remaining pools.
+	poolNames := s.Pools
+	var removing []string
+	if carried != nil {
+		for _, p := range carried.Pools {
+			if !slices.Contains(poolNames, p) {
+				removing = append(removing, p)
+			}
+		}
 	}
-	setCondition(cr, ConditionPoolsAvailable, true, "Found", "every pool has a DeviceClass")
+	// removal names the classes of removed pools among names.
+	removal := func(names []string) string {
+		var r []string
+		for _, n := range names {
+			if slices.Contains(removing, n) {
+				r = append(r, n)
+			}
+		}
+		if len(r) == 0 {
+			return ""
+		}
+		return fmt.Sprintf("; the pools %s are being removed: delete or disable the DeviceClass %s first (or list it as a pool)", strings.Join(r, ", "), strings.Join(r, ", "))
+	}
+	hold := func(reason, msg string) (bool, error) {
+		setCondition(cr, ConditionPoolsAvailable, false, reason, msg)
+		notReady(cr, reason, msg)
+		return false, nil
+	}
+	drivers, unknown := pools.PoolDrivers(classes.Items, poolNames)
+	if len(unknown) > 0 {
+		return hold(ReasonPoolDriverUnknown, fmt.Sprintf("the driver of the pool DeviceClasses %s cannot be determined, so the classes that bypass their pools cannot be found: "+
+			"give each a selector device.driver == \"<driver>\"; nothing is applied until then", strings.Join(unknown, ", ")))
+	}
+	all := pools.Bypassing(classes.Items, poolNames, drivers)
+	ack := s.AcknowledgedDeviceClasses
+	bypass, acked, ignored := pools.Partition(all, ack)
+	// The exemptions in force, and those refused, stay visible.
+	var notes string
+	if len(acked) > 0 {
+		notes += "; acknowledged: " + strings.Join(acked, ", ")
+	}
+	if len(ignored) > 0 {
+		notes += "; acknowledgement ignored, pinned to a pool driver: " + strings.Join(ignored, ", ")
+	}
+	if len(bypass) > 0 {
+		return hold(ReasonUnprotectedDeviceClasses, fmt.Sprintf("the DeviceClasses %s are not pools and no selector pins them to a driver other than the pools' drivers, so claims through them may bypass the GPU portal's write protection, quotas and expiry: "+
+			"list them in spec.pools, disable them in the driver's installation, pin them with a selector device.driver == \"<driver>\" to another driver, "+
+			"or, if they are pinned to no driver and cannot select a pool driver's devices, list them in spec.acknowledgedDeviceClasses (docs/architecture.md, section 5); nothing is applied until then%s",
+			strings.Join(pools.Classes(bypass), ", "), removal(pools.Classes(bypass))+notes))
+	}
+	if len(missing) > 0 {
+		if outside := pools.Outside(classes.Items, poolNames, ack); len(outside) > 0 {
+			return hold(ReasonDeviceClassMissingUnprotected, fmt.Sprintf("no DeviceClass for the pools %s: their drivers are unknown, so the bypass check is incomplete and the DeviceClasses %s cannot be proved safe; "+
+				"create the pools' DeviceClasses (or acknowledge those classes in spec.acknowledgedDeviceClasses); nothing is applied until then%s",
+				strings.Join(missing, ", "), strings.Join(outside, ", "), removal(outside)+notes))
+		}
+		setCondition(cr, ConditionPoolsAvailable, false, ReasonDeviceClassMissing, "no DeviceClass for the pools "+strings.Join(missing, ", ")+notes)
+		return true, nil
+	}
+	setCondition(cr, ConditionPoolsAvailable, true, "Found", "every pool has a DeviceClass"+notes)
+	return true, nil
 }

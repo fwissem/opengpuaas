@@ -27,10 +27,18 @@ const allocationPodDeadline int64 = 300
 // buildAllocationPod returns the allocation pod of an assignment, without
 // owner reference. It lists the claim in spec.resourceClaims only: no
 // container gets the device (phase 0, check 11), the pod only makes the
-// scheduler allocate the claim.
-func buildAllocationPod(ga *v1alpha1.GPUAssignment, claimName, image string) *corev1.Pod {
+// scheduler allocate the claim. Each of tolerationKeys becomes a toleration
+// with operator Exists, no value and no effect, which tolerates every
+// effect of that taint key: the claim's device is on one node, and a GPU
+// node is often tainted. controller-restrictions-pods admits exactly this
+// shape for the keys it lists.
+func buildAllocationPod(ga *v1alpha1.GPUAssignment, claimName, image string, tolerationKeys []string) *corev1.Pod {
 	podLabels := objectLabels(ga)
 	podLabels[LabelRole] = RoleAllocation
+	var tolerations []corev1.Toleration
+	for _, k := range tolerationKeys {
+		tolerations = append(tolerations, corev1.Toleration{Key: k, Operator: corev1.TolerationOpExists})
+	}
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      AllocationPodName(ga.Name),
@@ -43,6 +51,7 @@ func buildAllocationPod(ga *v1alpha1.GPUAssignment, claimName, image string) *co
 			ActiveDeadlineSeconds:         ptr.To(allocationPodDeadline),
 			AutomountServiceAccountToken:  ptr.To(false),
 			EnableServiceLinks:            ptr.To(false),
+			Tolerations:                   tolerations,
 			ResourceClaims: []corev1.PodResourceClaim{{
 				Name:              allocationClaimRef,
 				ResourceClaimName: ptr.To(claimName),

@@ -1256,7 +1256,7 @@ func (r *GPUAssignmentReconciler) allocate(ctx context.Context, ga *v1alpha1.GPU
 			r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, "the assignment expired before a device was allocated")
 			return 0, nil
 		}
-		newPod := buildAllocationPod(ga, claim.Name, r.cfg.AllocationPodImage)
+		newPod := buildAllocationPod(ga, claim.Name, r.cfg.AllocationPodImage, r.cfg.AllocationPodTolerationKeys)
 		if err := controllerutil.SetControllerReference(ga, newPod, r.client.Scheme()); err != nil {
 			return 0, fmt.Errorf("set owner of pod %s: %w", newPod.Name, err)
 		}
