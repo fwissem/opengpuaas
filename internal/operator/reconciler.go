@@ -1272,7 +1272,6 @@ func (r *Reconciler) applyOAuthClient(ctx context.Context, cr *v1alpha1.DRAGPUPo
 		c.Object["redirectURIs"] = []any{"https://" + host + "/oauth/callback"}
 		objs = append(objs, c)
 	}
-	value = ""
 	return r.applyPart(ctx, cr, p, objs) == nil
 }
 

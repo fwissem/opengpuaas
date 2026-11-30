@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/dra-gpu-portal/internal/sysns"
 )
 
 // The namespace writes of the Admin view, on the namespaces and quotas page:
@@ -55,12 +56,6 @@ const (
 
 	textSystemNamespace = "The portal does not change system namespaces (default, openshift, openshift-* and kube-*). A cluster administrator does that with oc."
 )
-
-// isSystemNamespace tells whether the portal must never write namespace
-// name: the names portal-namespace-protection refuses.
-func isSystemNamespace(name string) bool {
-	return name == "default" || name == "openshift" || strings.HasPrefix(name, "openshift-") || strings.HasPrefix(name, "kube-")
-}
 
 // namespaceFlow is the flow of the namespace writes of namespace ns.
 func namespaceFlow(ns string) assignmentFlow {
@@ -181,7 +176,7 @@ func (s *Server) writeNamespace(w http.ResponseWriter, r *http.Request, id auth.
 		return
 	}
 	f := namespaceFlow(ns)
-	if isSystemNamespace(ns) {
+	if sysns.IsSystem(ns) {
 		s.log.Info("admin namespace write refused: a system namespace", "user", id.User, "namespace", ns, "write", c.what)
 		s.writeRefusedIn(w, r, id, f, http.StatusForbidden, "Namespace refused", textSystemNamespace)
 		return
