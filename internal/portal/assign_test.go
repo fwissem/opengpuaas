@@ -27,6 +27,7 @@ import (
 
 	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
 	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/dra-gpu-portal/internal/sysns"
 )
 
 var gaResource = schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "gpuassignments"}
@@ -445,6 +446,7 @@ func assignForm(ns, pool, size, duration, name string) url.Values {
 }
 
 func TestAssignFormQuotaGating(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	rec := s.do("GET", "/assign", "alice")
 	if rec.Code != 200 {
@@ -500,6 +502,7 @@ func TestAssignFormQuotaGating(t *testing.T) {
 }
 
 func TestAssignCreates(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20480Mi", "2h", "my-gpu"), true)
 	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/namespaces#team-b/my-gpu" {
@@ -532,6 +535,7 @@ func TestAssignCreates(t *testing.T) {
 }
 
 func TestAssignRefusals(t *testing.T) {
+	t.Parallel()
 	for name, tt := range map[string]struct {
 		form   url.Values
 		csrf   bool
@@ -555,6 +559,7 @@ func TestAssignRefusals(t *testing.T) {
 		"hostile name":                                 {assignForm("team-b", "pool-a", "20Gi", "1h", "<script>x</script>"), true, nil, 422, `value="&lt;script&gt;x&lt;/script&gt;"`},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			s := newTestServer(t)
 			rec := s.postForm(t, routeAssign, "alice", tt.form, tt.csrf, tt.extra...)
 			if rec.Code != tt.code || !strings.Contains(rec.Body.String(), tt.inBody) {
@@ -572,6 +577,7 @@ func TestAssignRefusals(t *testing.T) {
 }
 
 func TestAssignNamespaceMaximum(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	s.kube.namespaces["team-b"].Annotations = map[string]string{AnnotationMaxDuration: "12h"}
 	body := s.do("GET", "/assign", "alice").Body.String()
@@ -585,6 +591,7 @@ func TestAssignNamespaceMaximum(t *testing.T) {
 }
 
 func TestAssignAPIRefusalShown(t *testing.T) {
+	t.Parallel()
 	hostile := `pool pool-a does not offer 20Gi <script>alert(1)</script>`
 	for name, tt := range map[string]struct {
 		err  error
@@ -595,6 +602,7 @@ func TestAssignAPIRefusalShown(t *testing.T) {
 		"name taken":    {apierrors.NewAlreadyExists(gaResource, "x"), 409},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			s := newTestServer(t)
 			s.kube.createErr = tt.err
 			rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", "x"), true)
@@ -639,6 +647,7 @@ func reservedAssignment(ns, name string, created, expires time.Time) *v1alpha1.G
 }
 
 func TestNamespacesPage(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	now := s.clk.Now()
 	s.kube.put(reservedAssignment("team-b", "long", now.Add(-time.Hour), now.Add(23*time.Hour)))
@@ -714,6 +723,7 @@ func TestNamespacesPage(t *testing.T) {
 }
 
 func TestAssignmentsAPI(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	now := s.clk.Now()
 	s.kube.put(reservedAssignment("team-b", "long", now.Add(-time.Hour), now.Add(23*time.Hour)))
@@ -766,6 +776,7 @@ func renewForm(a *v1alpha1.GPUAssignment, d string) url.Values {
 }
 
 func TestRelease(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	long := idleAssignment(s, "team-b", "long")
 	theirs := idleAssignment(s, "team-c", "theirs")
@@ -783,6 +794,7 @@ func TestRelease(t *testing.T) {
 		"malformed uid":       {"/namespaces/team-b/assignments/long/release", url.Values{fieldUID: {"uid-long"}}, true, 422},
 	} {
 		t.Run(name, func(t *testing.T) {
+			// serial: one server mutated by the rows, checked after them
 			if rec := s.postForm(t, tt.path, "alice", tt.form, tt.csrf); rec.Code != tt.code {
 				t.Errorf("code %d, want %d: %s", rec.Code, tt.code, rec.Body.String())
 			}
@@ -817,6 +829,7 @@ func TestRelease(t *testing.T) {
 // page is refused and deletes nothing, whether the new object is there
 // when the handler reads it or appears between its read and the delete.
 func TestReleaseOfAnotherVersion(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	seen := idleAssignment(s, "team-b", "long")
 	s.kube.mu.Lock()
@@ -854,6 +867,7 @@ func TestReleaseOfAnotherVersion(t *testing.T) {
 // pressed Release, one started before the delete: the resourceVersion
 // precondition stops the delete and the confirmation is shown.
 func TestReleaseOfAnAssignmentThatGotAPod(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	idle := idleAssignment(s, "team-b", "long")
 	s.kube.mu.Lock()
@@ -872,6 +886,7 @@ func TestReleaseOfAnAssignmentThatGotAPod(t *testing.T) {
 }
 
 func TestReleaseConfirmation(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	now := s.clk.Now()
 	s.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(23*time.Hour)))
@@ -928,6 +943,7 @@ func TestReleaseConfirmation(t *testing.T) {
 }
 
 func TestRenew(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	long := idleAssignment(s, "team-b", "long")
 	failed := reservedAssignment("team-b", "failed", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(23*time.Hour))
@@ -951,6 +967,7 @@ func TestRenew(t *testing.T) {
 		"missing":              {"/namespaces/team-b/assignments/nope/renew", renewForm(long, "48h"), 404},
 	} {
 		t.Run(name, func(t *testing.T) {
+			// serial: one server mutated by the rows, checked after them
 			if rec := s.postForm(t, tt.path, "alice", tt.form, true); rec.Code != tt.code {
 				t.Errorf("code %d, want %d: %s", rec.Code, tt.code, rec.Body.String())
 			}
@@ -984,6 +1001,7 @@ func TestRenew(t *testing.T) {
 // page was shown (resourceVersion moved, generation not): the renewal goes
 // through, with the optimistic lock on the version read.
 func TestRenewAfterAStatusWrite(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	seen := idleAssignment(s, "team-b", "long")
 	status := seen.DeepCopy()
@@ -1000,6 +1018,7 @@ func TestRenewAfterAStatusWrite(t *testing.T) {
 // it, or between the handler's read and its patch; the renewal is refused
 // and patches nothing.
 func TestRenewOfAnotherVersion(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	seen := idleAssignment(s, "team-b", "long")
 	changed := seen.DeepCopy()
@@ -1036,6 +1055,7 @@ func TestRenewOfAnotherVersion(t *testing.T) {
 // TestNamedRightAndFreshReviews: a delete right on another object name does
 // not allow releasing this one, and every write asks again.
 func TestNamedRightAndFreshReviews(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	long := idleAssignment(s, "team-b", "long")
 	otherOne := idleAssignment(s, "team-b", "other-one")
@@ -1063,6 +1083,7 @@ func TestNamedRightAndFreshReviews(t *testing.T) {
 // TestWritesNeedTheExactRight: create pods alone, or the GPUAssignment
 // right alone, is not enough.
 func TestWritesNeedTheExactRight(t *testing.T) {
+	t.Parallel()
 	podsOnly := func(s testServer) {
 		for _, verb := range []string{"create", "patch", "delete"} {
 			s.sar.revoke(rule{"group:team-b-devs", verb, auth.APIGroup, "gpuassignments", "", "team-b"})
@@ -1073,26 +1094,27 @@ func TestWritesNeedTheExactRight(t *testing.T) {
 	}
 	for name, tt := range map[string]struct {
 		setup func(testServer)
-		post  func(testServer, *testing.T) *httptest.ResponseRecorder
+		post  func(*testing.T, testServer) *httptest.ResponseRecorder
 	}{
-		"assign with create pods but not create gpuassignments": {podsOnly, func(s testServer, t *testing.T) *httptest.ResponseRecorder {
+		"assign with create pods but not create gpuassignments": {podsOnly, func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 			return s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", "x"), true)
 		}},
-		"assign with create gpuassignments but not create pods": {assignmentsOnly, func(s testServer, t *testing.T) *httptest.ResponseRecorder {
+		"assign with create gpuassignments but not create pods": {assignmentsOnly, func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 			return s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", "x"), true)
 		}},
-		"release without delete gpuassignments": {podsOnly, func(s testServer, t *testing.T) *httptest.ResponseRecorder {
+		"release without delete gpuassignments": {podsOnly, func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 			return s.postForm(t, "/namespaces/team-b/assignments/long/release", "alice", releaseForm(s.kube.get("team-b", "long")), true)
 		}},
-		"renew without patch gpuassignments": {podsOnly, func(s testServer, t *testing.T) *httptest.ResponseRecorder {
+		"renew without patch gpuassignments": {podsOnly, func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 			return s.postForm(t, "/namespaces/team-b/assignments/long/renew", "alice", renewForm(s.kube.get("team-b", "long"), "48h"), true)
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			s := newTestServer(t)
 			idleAssignment(s, "team-b", "long")
 			tt.setup(s)
-			if rec := tt.post(s, t); rec.Code != http.StatusForbidden {
+			if rec := tt.post(t, s); rec.Code != http.StatusForbidden {
 				t.Fatalf("code %d, want 403: %s", rec.Code, rec.Body.String())
 			}
 			if len(s.kube.created)+len(s.kube.deleted)+len(s.kube.patches) != 0 {
@@ -1113,6 +1135,7 @@ func TestWritesNeedTheExactRight(t *testing.T) {
 // TestAssignmentListNeedsListRight: where alice may create pods but not
 // list GPUAssignments, only the quota is shown.
 func TestAssignmentListNeedsListRight(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	idleAssignment(s, "team-b", "secret-one")
 	s.sar.revoke(rule{"group:team-b-devs", "list", auth.APIGroup, "gpuassignments", "", "team-b"})
@@ -1132,6 +1155,7 @@ func TestAssignmentListNeedsListRight(t *testing.T) {
 }
 
 func TestRateLimiterEvictsOldest(t *testing.T) {
+	t.Parallel()
 	clk := newFakeClock()
 	l := newRateLimiter(1, time.Hour, clk.Now)
 	for i := range maxRateBuckets {
@@ -1150,6 +1174,7 @@ func TestRateLimiterEvictsOldest(t *testing.T) {
 }
 
 func TestWriteRateLimit(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	path := "/namespaces/team-b/assignments/nope/release"
 	for i := range WriteRateLimit {
@@ -1176,6 +1201,7 @@ func TestWriteRateLimit(t *testing.T) {
 }
 
 func TestFormRoutes(t *testing.T) {
+	t.Parallel()
 	s := newTestServer(t)
 	for _, tt := range []struct {
 		method, path string
@@ -1203,6 +1229,7 @@ func TestFormRoutes(t *testing.T) {
 }
 
 func TestMatchRoute(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		pattern, path string
 		ok            bool
@@ -1254,7 +1281,7 @@ func (k *fakeKube) patchNamespace(n *corev1.Namespace, patch client.Patch, opts 
 			return k.nsFenceErr
 		case k.nsFenceAdmits:
 			return nil
-		case isSystemNamespace(n.Name):
+		case sysns.IsSystem(n.Name):
 			return denied(nsFenceDenialSystem + " default, openshift, openshift-* and kube-*")
 		}
 		for key := range p.Metadata.Labels {

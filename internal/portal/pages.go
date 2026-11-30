@@ -180,7 +180,7 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", staticMaxAge)
-	http.ServeFileFS(w, r, s.static, name)
+	http.ServeFileFS(w, r, s.static, name) //nolint:gosec // G703: name passed fs.ValidPath and path.Clean above and is served from the embedded fs, not the disk
 }
 
 // faviconMaxAge is how long browsers keep the answer to /favicon.ico.

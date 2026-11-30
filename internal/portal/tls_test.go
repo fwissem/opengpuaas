@@ -69,6 +69,7 @@ func servedSerial(addr string, maxVersion uint16) (int64, error) {
 // --tls-cert-file: TLS 1.1 is refused, TLS 1.2 is served, and a renewed
 // certificate is picked up without a restart.
 func TestUserListenerTLS(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	certPath, keyPath := filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")
 	writeCert(t, certPath, keyPath, 1)
@@ -115,6 +116,7 @@ func TestUserListenerTLS(t *testing.T) {
 }
 
 func TestTLSConfig(t *testing.T) {
+	t.Parallel()
 	cfg := TLSConfig(nil)
 	if cfg.MinVersion != tls.VersionTLS12 {
 		t.Errorf("MinVersion %x, want TLS 1.2", cfg.MinVersion)

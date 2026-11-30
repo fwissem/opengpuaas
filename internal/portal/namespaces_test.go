@@ -16,6 +16,7 @@ import (
 )
 
 func TestUserNamespaces(t *testing.T) {
+	t.Parallel()
 	reader, sar := fixture()
 	clk := newFakeClock()
 	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), DefaultOptInLabel, 2, time.Minute, time.Second, clk.Now)
@@ -37,6 +38,7 @@ func TestUserNamespaces(t *testing.T) {
 }
 
 func TestUserNamespacesCache(t *testing.T) {
+	t.Parallel()
 	reader, sar := fixture()
 	clk := newFakeClock()
 	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), DefaultOptInLabel, 4, time.Minute, time.Second, clk.Now)
@@ -62,6 +64,7 @@ func TestUserNamespacesCache(t *testing.T) {
 }
 
 func TestUserNamespacesReviewErrors(t *testing.T) {
+	t.Parallel()
 	reader, sar := fixture()
 	sar.failNamespaces = []string{"team-b"}
 	clk := newFakeClock()
@@ -78,6 +81,7 @@ func TestUserNamespacesReviewErrors(t *testing.T) {
 }
 
 func TestUserNamespacesFresh(t *testing.T) {
+	t.Parallel()
 	reader, sar := fixture()
 	clk := newFakeClock()
 	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), DefaultOptInLabel, 8, time.Minute, time.Second, clk.Now)
@@ -101,6 +105,7 @@ func TestUserNamespacesFresh(t *testing.T) {
 }
 
 func TestUserNamespacesListError(t *testing.T) {
+	t.Parallel()
 	reader, sar := fixture()
 	reader.err = errors.New("forbidden")
 	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, nil), DefaultOptInLabel, 8, time.Minute, time.Second, nil)
@@ -135,6 +140,7 @@ func (g *gatedSAR) Create(_ context.Context, sar *authorizationv1.SubjectAccessR
 }
 
 func TestUserNamespacesBoundedConcurrency(t *testing.T) {
+	t.Parallel()
 	const limit, total = 3, 10
 	reader := &fakeReader{}
 	for i := range total {
@@ -163,6 +169,7 @@ func TestUserNamespacesBoundedConcurrency(t *testing.T) {
 }
 
 func TestUserNamespacesCancelledCaller(t *testing.T) {
+	t.Parallel()
 	const total = 4
 	reader := &fakeReader{}
 	for i := range total {
@@ -207,6 +214,7 @@ func TestUserNamespacesCancelledCaller(t *testing.T) {
 }
 
 func TestFindStopsWhenContextEnds(t *testing.T) {
+	t.Parallel()
 	reader, sar := fixture()
 	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, nil), DefaultOptInLabel, 1, time.Minute, time.Second, nil)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -222,6 +230,7 @@ func TestFindStopsWhenContextEnds(t *testing.T) {
 // A caller that missed the cache while another listing was finishing must
 // not list again once that listing has stored its answer.
 func TestLateNamespacesWaiterDoesNotListAgain(t *testing.T) {
+	t.Parallel()
 	reader, sar := fixture()
 	clk := newFakeClock()
 	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), DefaultOptInLabel, 2, time.Minute, time.Second, clk.Now)

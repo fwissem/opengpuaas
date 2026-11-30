@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/fwissem/dra-gpu-portal/internal/controller"
+	"github.com/fwissem/dra-gpu-portal/internal/sysns"
 )
 
 // These tests read the raw files of deploy/base, which are the source of
@@ -47,6 +48,7 @@ const (
 // ConfigMap of the public URL: applying the base again must never overwrite
 // the value the install step wrote.
 func TestBaseShipsNoPublicURL(t *testing.T) {
+	t.Parallel()
 	err := filepath.WalkDir(baseDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".yaml") {
 			return err
@@ -246,6 +248,7 @@ func volume(dep *appsv1.Deployment, name string) corev1.Volume {
 // certificate, takes the identity only from the token the proxy forwards,
 // and holds the portal's ServiceAccount.
 func TestPortalDeployment(t *testing.T) {
+	t.Parallel()
 	dep := portalDeployment(t)
 	portal := onlyContainer(t, &dep, portalContainer, portalSA)
 	if !slices.Equal(portal.Command, []string{"/usr/local/bin/portal"}) {
@@ -405,6 +408,7 @@ func TestPortalDeployment(t *testing.T) {
 // over verified TLS to the portal, and runs with a ServiceAccount that holds
 // no role.
 func TestProxyDeployment(t *testing.T) {
+	t.Parallel()
 	dep := proxyDeployment(t)
 	proxy := onlyContainer(t, &dep, proxyContainer, proxySA)
 	xf := parseArgs(t, proxyContainer, proxy.Args)
@@ -556,6 +560,7 @@ func reachesProxy(s rbacv1.Subject) bool {
 // proxy's ServiceAccount, and that the portal's ClusterRole is bound to the
 // portal's ServiceAccount only.
 func TestProxyHoldsNoRole(t *testing.T) {
+	t.Parallel()
 	n := 0
 	err := filepath.WalkDir(filepath.Join(baseDir, ".."), func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || (filepath.Ext(path) != ".yaml" && filepath.Ext(path) != ".yml") {
@@ -605,6 +610,7 @@ func TestProxyHoldsNoRole(t *testing.T) {
 // TestPortalSecurityContext checks the restricted-v2 settings, resources
 // and probes of both Deployments.
 func TestPortalSecurityContext(t *testing.T) {
+	t.Parallel()
 	for _, dep := range []appsv1.Deployment{portalDeployment(t), proxyDeployment(t)} {
 		if dep.Spec.Replicas == nil || *dep.Spec.Replicas != 1 {
 			t.Errorf("Deployment %s: want one replica", dep.Name)
@@ -654,6 +660,7 @@ func TestPortalSecurityContext(t *testing.T) {
 // granted without a prompt, and without a secret or redirect URIs in the
 // repository.
 func TestPortalOAuthClient(t *testing.T) {
+	t.Parallel()
 	docs := manifestDocs(t, "portal/oauthclient.yaml")
 	if len(docs) != 1 {
 		t.Fatalf("oauthclient.yaml holds %d objects, want 1", len(docs))
@@ -738,6 +745,7 @@ func checkService(t *testing.T, file string, port int32, secret string, dep apps
 // Service, re-encrypts, redirects plain HTTP and sets HSTS, and that the
 // portal's Service carries its own serving certificate.
 func TestPortalServicesAndRoute(t *testing.T) {
+	t.Parallel()
 	proxySvc := checkService(t, "portal/service.yaml", 443, "dra-gpu-portal-proxy-tls", proxyDeployment(t))
 	checkService(t, "portal/portal-service.yaml", 8443, "dra-gpu-portal-portal-tls", portalDeployment(t))
 
@@ -797,6 +805,7 @@ func TestPortalServicesAndRoute(t *testing.T) {
 // that the proxy accepts it only from the router and the portal only from
 // the proxy, each on port 8443.
 func TestNetworkPolicies(t *testing.T) {
+	t.Parallel()
 	var deny networkingv1.NetworkPolicy
 	decodeOne(t, "network/default-deny.yaml", &deny)
 	if deny.Name != "dra-gpu-portal-default-deny" || len(deny.Spec.PodSelector.MatchLabels) > 0 || len(deny.Spec.PodSelector.MatchExpressions) > 0 ||
@@ -875,6 +884,7 @@ func TestNetworkPolicies(t *testing.T) {
 // source of truth for the tests above: no kustomization under deploy/base
 // patches, replaces, generates or rewrites images.
 func TestBaseKustomizationsHaveNoPatches(t *testing.T) {
+	t.Parallel()
 	n := 0
 	err := filepath.WalkDir(baseDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || d.Name() != "kustomization.yaml" {
@@ -927,6 +937,7 @@ func TestBaseKustomizationsHaveNoPatches(t *testing.T) {
 // docs/architecture.md, section 4, never pods, secrets, configmaps, claims
 // or a wildcard; its only namespaced Role reads one named ConfigMap.
 func TestPortalRole(t *testing.T) {
+	t.Parallel()
 	var role rbacv1.ClusterRole
 	decodeOne(t, "portal/clusterrole.yaml", &role)
 	if role.Name != portalSA || role.AggregationRule != nil {
@@ -1056,6 +1067,7 @@ func TestPortalRole(t *testing.T) {
 // read only: the portal creates no pool. Namespaces get patch only: no
 // update (a full object), create or delete.
 func TestPortalRoleAdminAdditions(t *testing.T) {
+	t.Parallel()
 	var role rbacv1.ClusterRole
 	decodeOne(t, "portal/clusterrole.yaml", &role)
 	want := []rbacv1.PolicyRule{
@@ -1097,6 +1109,7 @@ func TestPortalRoleAdminAdditions(t *testing.T) {
 // variable at the index the page patches, and no
 // other policy has one.
 func TestPoolsLiteralsMatchPolicies(t *testing.T) {
+	t.Parallel()
 	files, err := filepath.Glob(filepath.Join(baseDir, "policies", "*.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -1131,6 +1144,7 @@ func TestPoolsLiteralsMatchPolicies(t *testing.T) {
 // TestPoolsArgIndices checks that the --pools args the pools page patches
 // are where it patches them, in the controller and the portal Deployments.
 func TestPoolsArgIndices(t *testing.T) {
+	t.Parallel()
 	var ctrl appsv1.Deployment
 	decodeOne(t, "controller/deployment.yaml", &ctrl)
 	portal := portalDeployment(t)
@@ -1150,6 +1164,7 @@ func TestPoolsArgIndices(t *testing.T) {
 // check waits for is the message of portal-quota-protection's first
 // validation, the rule the probe (no label) breaks first.
 func TestQuotaFenceDenialMatchesPolicy(t *testing.T) {
+	t.Parallel()
 	docs := manifestDocs(t, "policies/portal-quota-protection.yaml")
 	var p admissionregistrationv1.ValidatingAdmissionPolicy
 	if err := yaml.Unmarshal(docs[0], &p); err != nil {
@@ -1170,8 +1185,9 @@ func TestQuotaFenceDenialMatchesPolicy(t *testing.T) {
 // the handlers rely on in portal-namespace-protection: its settings are the
 // portal's identity and the --opt-in-label of the portal's Deployment, the
 // probes' denials are the messages of its system namespace and label rules,
-// and it refuses the same system namespaces as isSystemNamespace.
+// and it refuses the same system namespaces as sysns.IsSystem.
 func TestNamespaceFenceMatchesPolicy(t *testing.T) {
+	t.Parallel()
 	docs := manifestDocs(t, "policies/portal-namespace-protection.yaml")
 	if len(docs) != 2 {
 		t.Fatalf("the policy file holds %d objects, want the policy and its binding", len(docs))
@@ -1215,13 +1231,20 @@ func TestNamespaceFenceMatchesPolicy(t *testing.T) {
 			system = x.Expression
 		}
 	}
-	for _, want := range []string{`request.name == "default"`, `request.name == "openshift"`, `request.name.startsWith("openshift-")`, `request.name.startsWith("kube-")`} {
+	var wantRules []string
+	for _, n := range sysns.Names() {
+		wantRules = append(wantRules, "request.name == "+strconv.Quote(n))
+	}
+	for _, pre := range sysns.Prefixes() {
+		wantRules = append(wantRules, "request.name.startsWith("+strconv.Quote(pre)+")")
+	}
+	for _, want := range wantRules {
 		if !strings.Contains(system, want) {
-			t.Errorf("isSystem %q lacks %s, which isSystemNamespace refuses", system, want)
+			t.Errorf("isSystem %q lacks %s, which sysns.IsSystem refuses", system, want)
 		}
 	}
-	if strings.Count(system, "request.name") != 4 {
-		t.Errorf("isSystem %q: want exactly the four rules of isSystemNamespace", system)
+	if strings.Count(system, "request.name") != len(wantRules) {
+		t.Errorf("isSystem %q: want exactly the %d rules of sysns.IsSystem", system, len(wantRules))
 	}
 	val := p.Spec.Validations
 	if len(val) != 7 {
@@ -1246,6 +1269,7 @@ func TestNamespaceFenceMatchesPolicy(t *testing.T) {
 // are checked, logged and recorded as events. With oc, only a cluster admin
 // labels or annotates a namespace.
 func TestPortalAdminHasNoNamespaceOrQuotaRights(t *testing.T) {
+	t.Parallel()
 	var role rbacv1.ClusterRole
 	decodeOne(t, "rbac/gaas-admin.yaml", &role)
 	if role.Name != "gaas-admin" || role.AggregationRule != nil {
@@ -1263,5 +1287,43 @@ func TestPortalAdminHasNoNamespaceOrQuotaRights(t *testing.T) {
 				t.Errorf("gaas-admin rule %+v grants %s", r, res)
 			}
 		}
+	}
+}
+
+// TestControllerRestrictionsSystemNamespaceMatchesRule pins the
+// systemNamespace variable of controller-restrictions-pods to the rule of
+// sysns.IsSystem.
+func TestControllerRestrictionsSystemNamespaceMatchesRule(t *testing.T) {
+	docs := manifestDocs(t, "policies/controller-restrictions-pods.yaml")
+	var system string
+	for _, d := range docs {
+		var p admissionregistrationv1.ValidatingAdmissionPolicy
+		if err := yaml.Unmarshal(d, &p); err != nil || p.Kind != "ValidatingAdmissionPolicy" {
+			continue
+		}
+		for _, x := range p.Spec.Variables {
+			if x.Name == "systemNamespace" {
+				system = x.Expression
+			}
+		}
+	}
+	if system == "" {
+		t.Fatal("controller-restrictions-pods has no systemNamespace variable")
+	}
+	quoted := make([]string, 0, len(sysns.Names()))
+	for _, n := range sysns.Names() {
+		quoted = append(quoted, strconv.Quote(n))
+	}
+	wantRules := []string{"request.namespace in [" + strings.Join(quoted, ", ") + "]"}
+	for _, pre := range sysns.Prefixes() {
+		wantRules = append(wantRules, "request.namespace.startsWith("+strconv.Quote(pre)+")")
+	}
+	for _, want := range wantRules {
+		if !strings.Contains(system, want) {
+			t.Errorf("systemNamespace %q lacks %s, which sysns.IsSystem refuses", system, want)
+		}
+	}
+	if strings.Count(system, "request.namespace") != len(wantRules) {
+		t.Errorf("systemNamespace %q: want exactly the %d rules of sysns.IsSystem", system, len(wantRules))
 	}
 }

@@ -213,6 +213,9 @@ collect() {
   fi
   printf -v "$collect_var" '%s' "$collect_out"
 }
+# collect() fills these by name with printf -v; declaring them here lets
+# ShellCheck (and a reader) see where they come from.
+policies="" crds="" refs="" real_policy_stream="" shadow_stream="" crd_stream="" policy_stream=""
 collect policies names ValidatingAdmissionPolicy
 [ -n "$policies" ] || { echo "no ValidatingAdmissionPolicy in the rendered output" >&2; exit 1; }
 collect crds names CustomResourceDefinition
@@ -228,6 +231,7 @@ fi
 collect shadow_stream shadow ValidatingAdmissionPolicy
 collect crd_stream docs CustomResourceDefinition
 collect policy_stream docs ValidatingAdmissionPolicy ValidatingAdmissionPolicyBinding
+# shellcheck disable=SC2086 # $policies is a newline-separated list of object names, split on purpose
 policy_list=" $(printf '%s ' $policies)"
 shadows=""
 for p in $policies; do
@@ -271,6 +275,7 @@ after_crd="The CustomResourceDefinition was applied (on an upgrade its new versi
 # earlier version of this script left without it. $shadows is split into
 # one argument per name on purpose.
 delete_shadows() {
+  # shellcheck disable=SC2086 # $shadows is a list of names, split on purpose
   oc delete validatingadmissionpolicy -l "$shadow_label=true" --ignore-not-found >/dev/null &&
     oc delete validatingadmissionpolicy $shadows --ignore-not-found >/dev/null
 }

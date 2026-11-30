@@ -93,6 +93,7 @@ func aggregated(labels map[string]string) bool {
 // TestOnlyAdminRoleGrantsMarker scans every role under deploy/: only
 // gaas-admin may grant the admin marker.
 func TestOnlyAdminRoleGrantsMarker(t *testing.T) {
+	t.Parallel()
 	for _, role := range loadRoles(t) {
 		if role.kind == "ClusterRole" && role.name == adminRoleName {
 			continue
@@ -108,6 +109,7 @@ func TestOnlyAdminRoleGrantsMarker(t *testing.T) {
 // TestAdminRole checks that gaas-admin exists, is not aggregated into any
 // default role, and grants the marker with exactly one dedicated rule.
 func TestAdminRole(t *testing.T) {
+	t.Parallel()
 	marker := rbacv1.PolicyRule{APIGroups: []string{APIGroup}, Resources: []string{AdminResource}, Verbs: []string{AdminVerb}}
 	found := 0
 	for _, role := range loadRoles(t) {
@@ -141,6 +143,7 @@ func TestAdminRole(t *testing.T) {
 // view, edit and admin roles explicit, so that no namespace editor becomes a
 // portal administrator.
 func TestAggregatedRolesExplicit(t *testing.T) {
+	t.Parallel()
 	n := 0
 	for _, role := range loadRoles(t) {
 		if !aggregated(role.labels) {
@@ -174,6 +177,7 @@ func TestAggregatedRolesExplicit(t *testing.T) {
 }
 
 func TestGrantsMarker(t *testing.T) {
+	t.Parallel()
 	marker := rbacv1.PolicyRule{APIGroups: []string{APIGroup}, Resources: []string{AdminResource}, Verbs: []string{AdminVerb}}
 	if !grantsMarker(marker) {
 		t.Fatal("the gaas-admin rule must match the marker")
@@ -196,6 +200,7 @@ func TestGrantsMarker(t *testing.T) {
 // administrator, together with the allowlists of the write-protection
 // policies, never by the portal or the controller.
 func TestNoShippedRoleWritesDeviceClasses(t *testing.T) {
+	t.Parallel()
 	for _, r := range loadRoles(t) {
 		for _, rule := range r.rules {
 			groups := slices.ContainsFunc(rule.APIGroups, func(g string) bool { return g == "resource.k8s.io" || g == "*" })
@@ -220,6 +225,7 @@ func TestNoShippedRoleWritesDeviceClasses(t *testing.T) {
 // grant-admin.sh, and uninstall.sh deletes the binding by name, since it is
 // not in the rendered overlay.
 func TestAdminBindingScripts(t *testing.T) {
+	t.Parallel()
 	const binding = "dra-gpu-portal-admins"
 	scriptsDir := filepath.Join("..", "..", "scripts")
 	read := func(name string) string {

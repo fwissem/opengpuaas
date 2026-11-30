@@ -58,6 +58,7 @@ func sarCount(t *testing.T, result string) float64 {
 var alice = Identity{User: "alice", Groups: []string{"system:authenticated", "team-a"}}
 
 func TestCheckerResults(t *testing.T) {
+	// serial: portal_sar_total package counter delta
 	boom := errors.New("api down")
 	f := &fakeSAR{answer: func(s authorizationv1.SubjectAccessReviewSpec) (bool, error) {
 		switch s.ResourceAttributes.Namespace {
@@ -103,6 +104,7 @@ func TestCheckerResults(t *testing.T) {
 }
 
 func TestCheckerCache(t *testing.T) {
+	t.Parallel()
 	clk := newFakeClock()
 	allowed := true
 	f := &fakeSAR{answer: func(authorizationv1.SubjectAccessReviewSpec) (bool, error) { return allowed, nil }}
@@ -144,6 +146,7 @@ func TestCheckerCache(t *testing.T) {
 }
 
 func TestCheckerErrorsNotCached(t *testing.T) {
+	t.Parallel()
 	fail := true
 	f := &fakeSAR{answer: func(authorizationv1.SubjectAccessReviewSpec) (bool, error) {
 		if fail {
@@ -179,6 +182,7 @@ func (r rbacRule) allows(spec authorizationv1.SubjectAccessReviewSpec) bool {
 }
 
 func TestIsAdmin(t *testing.T) {
+	t.Parallel()
 	rules := []rbacRule{
 		// The gaas-admin rule, as P5 ships it.
 		{group: "portal-admins", verbs: []string{AdminVerb}, groups: []string{APIGroup}, resources: []string{AdminResource}},
@@ -214,6 +218,7 @@ func TestIsAdmin(t *testing.T) {
 }
 
 func TestCheckerSendsUIDAndExtraWithoutScopes(t *testing.T) {
+	t.Parallel()
 	f := &fakeSAR{answer: func(authorizationv1.SubjectAccessReviewSpec) (bool, error) { return true, nil }}
 	c := NewChecker(f, time.Minute, time.Second, nil)
 	id := Identity{User: "alice", UID: "u1", Groups: []string{"system:authenticated"},
@@ -228,6 +233,7 @@ func TestCheckerSendsUIDAndExtraWithoutScopes(t *testing.T) {
 }
 
 func TestCanFresh(t *testing.T) {
+	t.Parallel()
 	allowed := true
 	f := &fakeSAR{answer: func(authorizationv1.SubjectAccessReviewSpec) (bool, error) { return allowed, nil }}
 	c := NewChecker(f, time.Minute, time.Second, newFakeClock().Now)
@@ -268,6 +274,7 @@ func (g *gatedSAR) Create(ctx context.Context, sar *authorizationv1.SubjectAcces
 }
 
 func TestSharedCheckSurvivesCancelledCaller(t *testing.T) {
+	t.Parallel()
 	g := &gatedSAR{started: make(chan struct{}, 1), release: make(chan struct{}), calls: make(chan context.Context, 1)}
 	c := NewChecker(g, time.Minute, time.Minute, nil)
 
@@ -314,6 +321,7 @@ func TestSharedCheckSurvivesCancelledCaller(t *testing.T) {
 // A caller that missed the cache while another review was finishing must not
 // review again once that review has stored its answer.
 func TestLateCheckDoesNotReviewAgain(t *testing.T) {
+	t.Parallel()
 	f := &fakeSAR{answer: func(authorizationv1.SubjectAccessReviewSpec) (bool, error) { return false, nil }}
 	c := NewChecker(f, time.Minute, time.Second, newFakeClock().Now)
 	var once sync.Once

@@ -80,7 +80,7 @@ func TestPortalAdminPagesLoadQuickly(t *testing.T) {
 	}
 	// The admin marker is granted asynchronously: wait for /admin first.
 	poll(t, 2*time.Minute, "/admin answers 200 to "+adminTestUser, func(context.Context) (bool, string) {
-		code, _, _, d, err := timedGet(admin, host, "/admin")
+		code, _, _, d, err := timedGet(admin, host, "/admin") //nolint:contextcheck // timedGet bounds the request with its own timeout (2*pageLoadBound)
 		if err != nil {
 			return false, err.Error()
 		}

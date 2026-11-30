@@ -88,6 +88,7 @@ func overlappingDevices() []resourcev1.Device {
 // to position 0, which keeps the 20Gi device on slots 2 and 3 available;
 // positions 2 and 3 would block it.
 func TestChoosePositionKeepsLargeShapes(t *testing.T) {
+	t.Parallel()
 	card := positionCard(t, 4, overlappingDevices(), "small-1")
 	got, ok := ChoosePosition(card, q("10Gi"))
 	if !ok {
@@ -126,6 +127,7 @@ func TestChoosePositionKeepsLargeShapes(t *testing.T) {
 // value (2 before 10), strings by text, integers before strings. A device
 // without the position attribute, or not free, is no candidate.
 func TestChoosePositionTieBreak(t *testing.T) {
+	t.Parallel()
 	disjoint := func(positions ...*resourcev1.DeviceAttribute) []resourcev1.Device {
 		var devs []resourcev1.Device
 		for i, p := range positions {
@@ -156,6 +158,7 @@ func TestChoosePositionTieBreak(t *testing.T) {
 		{"full device without a position", disjoint(intPos(0), intPos(1)), 2, nil, "80Gi", "", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			card := positionCard(t, tt.slots, tt.devs, tt.taken...)
 			got, ok := ChoosePosition(card, q(tt.size))
 			if tt.want == "" {

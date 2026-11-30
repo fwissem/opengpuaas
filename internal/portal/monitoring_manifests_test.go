@@ -121,6 +121,7 @@ func matches(sel, labels map[string]string) bool {
 // certificate into a Secret the container mounts and serves; metrics are
 // served securely.
 func TestMetricsServices(t *testing.T) {
+	t.Parallel()
 	for _, mt := range metricsTargets {
 		dep := mt.deployment(t)
 		c := dep.Spec.Template.Spec.Containers[0]
@@ -193,6 +194,7 @@ func mergeLabels(l map[string]string, k, v string) map[string]string {
 // Service and no other, and scrapes it over verified HTTPS with the
 // scraper's own token.
 func TestServiceMonitors(t *testing.T) {
+	t.Parallel()
 	monitors := map[string]serviceMonitor{}
 	for _, doc := range manifestDocs(t, "monitoring/servicemonitors.yaml") {
 		var sm serviceMonitor
@@ -263,6 +265,7 @@ func basePolicies(t *testing.T) []networkingv1.NetworkPolicy {
 // platform Prometheus pods, and that the portal's user listener still
 // admits only the proxy whatever the other policies say.
 func TestMetricsNetworkPolicies(t *testing.T) {
+	t.Parallel()
 	policies := map[string]networkingv1.NetworkPolicy{}
 	for _, doc := range manifestDocs(t, "monitoring/networkpolicy.yaml") {
 		var np networkingv1.NetworkPolicy
@@ -339,6 +342,7 @@ func TestMetricsNetworkPolicies(t *testing.T) {
 // nothing else), its binding to the platform Prometheus, and the rights the
 // two ServiceAccounts need to check the scraper's token.
 func TestMetricsReaderRole(t *testing.T) {
+	t.Parallel()
 	docs := manifestDocs(t, "monitoring/metrics-reader.yaml")
 	if len(docs) != 2 {
 		t.Fatalf("monitoring/metrics-reader.yaml holds %d objects, want 2", len(docs))
@@ -399,6 +403,7 @@ func TestMetricsReaderRole(t *testing.T) {
 // only (Red Hat's pattern for a namespace labelled
 // openshift.io/cluster-monitoring=true).
 func TestPrometheusDiscoveryRole(t *testing.T) {
+	t.Parallel()
 	docs := manifestDocs(t, "monitoring/prometheus-rbac.yaml")
 	if len(docs) != 2 {
 		t.Fatalf("monitoring/prometheus-rbac.yaml holds %d objects, want 2", len(docs))
@@ -431,6 +436,7 @@ func TestPrometheusDiscoveryRole(t *testing.T) {
 // directory and that the namespace carries the label the platform
 // Prometheus selects ServiceMonitors by.
 func TestMonitoringWiring(t *testing.T) {
+	t.Parallel()
 	var base struct {
 		Resources []string `json:"resources"`
 	}
