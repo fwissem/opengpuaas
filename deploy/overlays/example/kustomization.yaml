@@ -65,6 +65,23 @@ images:
 #       - op: replace
 #         path: /spec/endpoints/0/tlsConfig/serverName
 #         value: dra-gpu-portal-portal-metrics.my-namespace.svc
+#   # Namespace rename, mandatory (Kustomize does not rewrite it; without it every
+#   # GPUAssignment write is refused): the binding reads the parameters here.
+#   - target:
+#       kind: ValidatingAdmissionPolicyBinding
+#       name: gpuassignment-policy
+#     patch: |-
+#       - op: replace
+#         path: /spec/paramRef/namespace
+#         value: my-namespace
+#   # Namespace rename, mandatory (without it the parameter ConfigMap is unguarded): the guard of the parameter ConfigMap.
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: policy-params-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/matchConditions/0/expression
+#         value: request.namespace == "my-namespace" && request.name == "dra-gpu-portal-policy-params"
 # Example: give the portal's Route a fixed host instead of the generated one.
 # patches:
 #   - target:

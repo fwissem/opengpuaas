@@ -12,6 +12,7 @@ A pool groups every card of one model in the cluster, whatever node it is on. A 
 - List the pool names in `--pools` on both the controller and the portal (comma-separated DeviceClass names, in the same order), in the ConfigMap key `pools`, and in the policy variables that carry pools (see the install guide). The controller accepts only these pools and never an arbitrary class named in a request. A `GPUAssignment` naming another pool gets reason `UnknownPool`.
 - The allowlist is a flag, so adding a pool needs a rollout of the controller and the portal and the matching policy patches.
 - Every DeviceClass of the GPU driver must be a pool, or be disabled in the driver's installation. The write protection covers only the pools in the list, so a broad driver class such as `gpu.nvidia.com` that is not a pool would let a user claim a GPU outside the rules. The controller logs a warning at start for any class that selects a pool driver's devices without being a pool.
+- **Removing a pool.** In this order: (1) release the pool's assignments, or let them expire. Once `gpu-claim-write-protection` no longer lists the pool, a namespace editor may edit or delete the pool's existing claims, so none may be left. (2) Prepare the overlay with the pool removed from the controller's and the portal's `--pools`, the pool lists of the policies and the ConfigMap key `pools`. (3) Delete or disable the pool's DeviceClass in the driver and apply the overlay back to back. Between the two, a request for the pool gets `Pending` with reason `DeviceClassNotFound` (its `sizes.<pool>` key is dropped at once), then `UnknownPool` once the new flags are in force. Run preflight after both: check 14 fails while the class still exists and is pinned to a pool driver, check 15 while the lists disagree. The operator holds the change until the class is gone (`docs/olm-packaging.md`).
 - Device attributes: `--product-attribute` (default `productName`, recorded in `status.model`) and `--card-attribute` (default `parentUUID`, identifies the parent card, recorded in `status.card`). The attribute names are written into claim selectors, so each must be a valid DRA attribute name (an optional DNS subdomain and `/`, then a C identifier of at most 32 characters). The shipped base sets `model` and `uuid` for the simulated driver. Every device of a card must carry the card attribute: the selectors guard on its presence, and a card can be marked whole-card only if all its devices carry it.
 
 ## Sizes
@@ -21,6 +22,7 @@ Sizes are never configured. The controller reads each pool's devices, capacities
 - Admission compares a request's `spec.memory`, as a quantity, against the published sizes and refuses a size the pool does not offer, naming the sizes and the nearest larger one. When no sizes are published for a pool, admission lets the request through and the controller decides.
 - The controller checks again and sets reason `UnknownSize` for a size no device has. A size that exists but is not free waits with reason `NoCapacity`.
 - Fit is read from counters and placement rules, never from free memory alone, because MIG placement makes free memory misleading.
+- After a controller restart, a configured pool's `sizes.<pool>` key and its metrics are kept until the controller has seen the pool offer a size, or until 2 minutes after the first publication, so a slow driver does not empty the allowlist. A pool whose DeviceClass is missing, or that is no longer in `--pools`, loses its key at once.
 - Do not edit `sizes.*` keys by hand; the controller overwrites them, and the policy lets only the controller's ServiceAccount change them. Re-applying the ConfigMap with `oc apply` keeps them.
 
 ## Quotas and pool access
@@ -187,7 +189,16 @@ The portal serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8444` in 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
 | `portal_http_requests_total` | counter | `route`, `code` | Requests on the user listener. |
+| `portal_http_request_duration_seconds` | histogram | `route` | Request duration on the user listener, buckets 5 ms to 10 s. |
 | `portal_sar_total` | counter | `result` | SubjectAccessReviews sent (`allowed`, `denied`, `error`); cached answers are not counted. |
+
+The 95th percentile of the Admin view's latency:
+
+```
+histogram_quantile(0.95, sum by (le) (rate(portal_http_request_duration_seconds_bucket{route="/admin"}[5m])))
+```
+
+An alert worth having: that value above 2 s for 10 minutes.
 
 ### Example dashboard
 
@@ -232,6 +243,8 @@ Portal events (Normal; source component `dra-gpu-portal-portal`): on a `GPUAssig
 Controller events on the `GPUAssignment` (Normal unless noted): `Reserved`, `Released`, `Expired`, `DeletedAfterExpiry`, `PodStopped` (also recorded on the stopped pod), `Renewed`, `Shortened`, `Queued`, `NamespaceEnabled`, `ClaimRecreated`, `ReservationMoving`, `ReservationMoved`, `MoveAbandoned`, `PlacementFallback`, `PositionFallback`; Warning: `Rejected`, `QuotaExceeded`, `NoCapacity`, `MarkingTooLarge`, `Unschedulable`, `PodRejected`, `NameConflict`, `ClaimInUse`, `NamespaceDisabled`, `MoveFailed`, `AllocationLost`, `ClaimDeleted`.
 
 Controller log lines per placement: `placement decision` (with pool, size, the chosen `card` and `cardID`, `reason`, `candidates`, `excludedCards`, and, with position preference, `position` and `positionReason`), `placement result` (`position`, `preferred`, `fallback`), `created claim`, `created allocation pod`, `reserved claim`, `removed reservation`, `deleted claim`, `assignment state changed` (assignment, namespace, phase, claim, device, requester), `deleted expired assignment`, `deleted claim before stopping its pods`, `stopped pod using the claim of a deleted assignment past its stop date` (pod, namespace, claim, assignment, deleteAfter, owner), `assignment released`, and the `reservation move ...` lines. Portal log lines per action: `assignment created` (user, namespace, name, pool, memory, duration), `assignment renewed`, `assignment released`, `admin write` (administrator, verb, resource, object, namespace), a warning when the quota or namespace writes are disabled and an info line when they are enabled again, refusals (`write refused: ...`, `assignment refused by the API`, `write rate limit exceeded`) and one `request` line per HTTP request.
+
+When the portal refuses a state-changing request (a cross-origin POST, a public-URL refusal or a failed authentication), the log line names who sent it. On administrator routes it carries `user`. On user routes it carries `claimedUser`, the proxy's user header, which is never trusted, only logged, cut to 64 bytes with control and invisible characters replaced by `?`; `claimedUserCount` when the header was given more than once; and `tokenHash`, the first 8 hex characters of the SHA-256 of the access token, which is the prefix of the key of the revocation set. The token itself is never logged.
 
 ## Security model
 
