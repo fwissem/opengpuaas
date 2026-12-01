@@ -658,7 +658,7 @@ func checkTypeChecking(ctx context.Context) error {
 // The API server loads policies, bindings and parameters asynchronously, so
 // a stored policy is not necessarily in force yet. The probes are dry
 // runs and leave nothing behind.
-func waitForEnforcement(ctx context.Context) error {
+func waitForEnforcement(ctx context.Context) (err error) {
 	on := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-on", Labels: map[string]string{testOptInLabel: "true", policyTestLabel: "true"}}}
 	off := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-off", Labels: map[string]string{policyTestLabel: "true"}}}
 	for _, ns := range []*corev1.Namespace{on, off} {
@@ -701,12 +701,17 @@ func waitForEnforcement(ctx context.Context) error {
 	labelledPod := plainPod(on.Name, "probe")
 	labelledPod.Labels = map[string]string{LabelRole: RoleAllocation}
 	// Pool b switched off, for which gpureservation-pool-policy refuses a
-	// request. It is deleted once every policy is enforced: the controller,
+	// request. It is deleted on return, whatever the outcome: the controller,
 	// started later, creates the pool's GPUPool with the defaults.
 	offPool := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: testPoolB}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: testPoolB}}
 	if err := adminClient.Create(ctx, offPool); err != nil {
 		return fmt.Errorf("create the probe GPUPool: %w", err)
 	}
+	defer func() {
+		if derr := adminClient.Delete(context.Background(), offPool); derr != nil {
+			err = errors.Join(err, fmt.Errorf("delete the probe GPUPool: %w", derr))
+		}
+	}()
 	offPoolRequest := plainAssignment(on.Name, "probe-pool", time.Hour)
 	offPoolRequest.Spec.Pool, offPoolRequest.Spec.Memory = testPoolB, resource.MustParse("40Gi")
 	create := func(c client.Client, obj client.Object) func(context.Context) error {
@@ -766,9 +771,6 @@ func waitForEnforcement(ctx context.Context) error {
 			case <-time.After(100 * time.Millisecond):
 			}
 		}
-	}
-	if err := adminClient.Delete(ctx, offPool); err != nil {
-		return fmt.Errorf("delete the probe GPUPool: %w", err)
 	}
 	return nil
 }
