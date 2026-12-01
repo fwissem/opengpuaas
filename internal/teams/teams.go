@@ -1,0 +1,156 @@
+// Package teams resolves the team and the organisation of namespaces from
+// their labels. A team is every namespace that carries the team label key
+// with the same value; an organisation is the value of an optional second key.
+//
+// The package is pure: it reads the labels it is given and calls no API. The
+// controller and the portal feed it from their caches.
+//
+// Rules, kept here so that no caller repeats them:
+//   - the match on a label value is exact and case-sensitive;
+//   - an empty value is the same as no label: the namespace has no team;
+//   - organisations never appear when the organisation key is off (empty);
+//   - a team whose namespaces carry several organisation values belongs to
+//     each of them.
+package teams
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
+)
+
+// Keys are the label keys of the team and of the organisation.
+type Keys struct {
+	// Team is the team label key.
+	Team string
+	// Org is the organisation label key; empty means organisations are off.
+	Org string
+}
+
+// ParseKeys validates the two settings: both are qualified label keys
+// (prefix/name), the team key is required, the organisation key is optional,
+// and they differ.
+func ParseKeys(team, org string) (Keys, error) {
+	if err := checkKey("team label", team); err != nil {
+		return Keys{}, err
+	}
+	if org != "" {
+		if err := checkKey("organisation label", org); err != nil {
+			return Keys{}, err
+		}
+		if org == team {
+			return Keys{}, fmt.Errorf("the organisation label and the team label are both %q: they must differ", team)
+		}
+	}
+	return Keys{Team: team, Org: org}, nil
+}
+
+func checkKey(what, key string) error {
+	if key == "" {
+		return fmt.Errorf("%s is required", what)
+	}
+	if msgs := validation.IsQualifiedName(key); len(msgs) > 0 {
+		return fmt.Errorf("%s %q is not a label key: %s", what, key, strings.Join(msgs, "; "))
+	}
+	if !strings.Contains(key, "/") {
+		return fmt.Errorf("%s %q must be qualified (prefix/name), so that it cannot clash with another label", what, key)
+	}
+	return nil
+}
+
+// TeamOf returns the team of a namespace with these labels: "" when the label
+// is absent or its value is empty.
+func (k Keys) TeamOf(labels map[string]string) string { return labels[k.Team] }
+
+// OrgOf returns the organisation of a namespace with these labels: always ""
+// when the organisation key is off.
+func (k Keys) OrgOf(labels map[string]string) string {
+	if k.Org == "" {
+		return ""
+	}
+	return labels[k.Org]
+}
+
+// Member is the team and organisation of one namespace. The zero Member is
+// "no team".
+type Member struct{ Team, Org string }
+
+// Teams is an immutable snapshot of the teams of a set of namespaces. The
+// zero value and a nil pointer are empty.
+type Teams struct {
+	members map[string]Member
+	byTeam  map[string][]string // sorted namespaces
+	orgs    map[string][]string // sorted distinct organisations
+	names   []string            // sorted team values
+	orgsOn  bool
+}
+
+// Resolve builds the snapshot. Namespaces without a team are not in it.
+func Resolve(k Keys, nss []metav1.ObjectMeta) *Teams {
+	t := &Teams{
+		members: make(map[string]Member, len(nss)),
+		byTeam:  map[string][]string{},
+		orgs:    map[string][]string{},
+		orgsOn:  k.Org != "",
+	}
+	for _, n := range nss {
+		team := k.TeamOf(n.Labels)
+		if team == "" {
+			continue
+		}
+		org := k.OrgOf(n.Labels)
+		t.members[n.Name] = Member{Team: team, Org: org}
+		t.byTeam[team] = append(t.byTeam[team], n.Name)
+		if org != "" {
+			t.orgs[team] = append(t.orgs[team], org)
+		}
+	}
+	for team, list := range t.byTeam {
+		slices.Sort(list)
+		t.names = append(t.names, team)
+		o := t.orgs[team]
+		slices.Sort(o)
+		t.orgs[team] = slices.Compact(o)
+	}
+	slices.Sort(t.names)
+	return t
+}
+
+// Of returns the team and organisation of a namespace; false when it has no
+// team label or is unknown.
+func (t *Teams) Of(ns string) (Member, bool) {
+	if t == nil {
+		return Member{}, false
+	}
+	m, ok := t.members[ns]
+	return m, ok
+}
+
+// Namespaces returns the namespaces of a team, sorted. The slice is shared:
+// callers must not change it.
+func (t *Teams) Namespaces(team string) []string {
+	if t == nil {
+		return nil
+	}
+	return t.byTeam[team]
+}
+
+// Orgs returns the distinct organisations of a team's namespaces, sorted; nil
+// when the organisation key is off or the team has none.
+func (t *Teams) Orgs(team string) []string {
+	if t == nil || !t.orgsOn || len(t.orgs[team]) == 0 {
+		return nil
+	}
+	return t.orgs[team]
+}
+
+// Names returns the team values, sorted.
+func (t *Teams) Names() []string {
+	if t == nil {
+		return nil
+	}
+	return t.names
+}
