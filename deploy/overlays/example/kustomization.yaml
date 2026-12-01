@@ -99,10 +99,8 @@ images:
 # deploy/base/controller/deployment.yaml, the index 10 that of --packing,
 # the index 11 that of --serialize-per-pool, the index 12 that of
 # --serialize-timeout, the index 13 that of --position-attribute, the
-# index 14 that of --position-preference, the index 15 that of
-# --move-unused-reservations and the index 16 that of --move-interval (the
-# metrics certificate directory follows it, then
-# --allocation-pod-tolerations at index 18, below).
+# index 14 that of --position-preference (the metrics certificate directory
+# follows it, then --allocation-pod-tolerations at index 16, below).
 # --packing=least-remaining, the default, makes each claim prefer the card
 # with the least remaining capacity that can take it, then any card;
 # --packing=none lets the scheduler pick any card. The admission policies
@@ -124,14 +122,6 @@ images:
 # across cards through the scheduler's fallback. --serialize-timeout (default
 # 5m) is the longest one request may hold its pool without a reservation;
 # after it the next requests go ahead, so a pool is never blocked for good.
-# --move-unused-reservations=true lets the controller re-point a reservation
-# that no pod uses to a fuller card when that frees a card or leaves fewer
-# partly used cards, at most one move per pool per --move-interval (default
-# 5m); a reservation with a consumer is never moved. Off in deploy/base. The
-# keys moveUnusedReservations ("true"/"false") and moveInterval of the
-# parameter ConfigMap override both without a rollout (see below). How the
-# NVIDIA driver behaves when a reservation is re-pointed is to be verified on
-# real GPUs.
 # patches:
 #   - target:
 #       kind: Deployment
@@ -152,20 +142,14 @@ images:
 #       - op: replace
 #         path: /spec/template/spec/containers/0/args/14
 #         value: --position-preference=true
-#       - op: replace
-#         path: /spec/template/spec/containers/0/args/15
-#         value: --move-unused-reservations=true
-#       - op: replace
-#         path: /spec/template/spec/containers/0/args/16
-#         value: --move-interval=10m
 #   # GPU nodes with a taint (the NVIDIA GPU Operator's practice is
 #   # nvidia.com/gpu=present:NoSchedule): the allocation pod must land on
 #   # the node of the claim's device, so it tolerates these taint keys
-#   # (comma-separated; each an Exists toleration of every effect). Index 18
+#   # (comma-separated; each an Exists toleration of every effect). Index 16
 #   # is --allocation-pod-tolerations; the policy controller-restrictions-pods
 #   # must list the same keys in variables[3] (below), or it refuses the pod.
 #       - op: replace
-#         path: /spec/template/spec/containers/0/args/18
+#         path: /spec/template/spec/containers/0/args/16
 #         value: --allocation-pod-tolerations=nvidia.com/gpu
 #   # The portal shows the same pools and attributes. Index 10 is --pools in
 #   # the args of deploy/base/portal/deployment.yaml, 11 --product-attribute
@@ -207,16 +191,6 @@ images:
 #       - op: add
 #         path: /data/fullCardOnly.gpu-b.example.com
 #         value: GPU-B-1
-#       # Optional: moving unused reservations, overriding
-#       # --move-unused-reservations and --move-interval. The controller
-#       # reads these keys and never writes them; an invalid value is logged
-#       # and ignored.
-#       - op: add
-#         path: /data/moveUnusedReservations
-#         value: "true"
-#       - op: add
-#         path: /data/moveInterval
-#         value: 10m
 #   # variables[0] controllerServiceAccount: the only identity that may
 #   # change the sizes.* keys of the parameters
 #   - target:

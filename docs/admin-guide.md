@@ -1,6 +1,6 @@
 # Administrator guide
 
-This guide is for the people who run DRA GPU Portal and decide who gets which GPUs: pools, sizes, quotas, enabling namespaces, whole-card marking, packing, moving unused reservations, duration limits, deletion after expiry, the Admin pages, metrics and the example dashboard, events and logs, the security model, and the flags of the two binaries. For installation see [install.md](install.md); for the design see [architecture.md](architecture.md).
+This guide is for the people who run DRA GPU Portal and decide who gets which GPUs: pools, sizes, quotas, enabling namespaces, whole-card marking, packing, duration limits, deletion after expiry, the Admin pages, metrics and the example dashboard, events and logs, the security model, and the flags of the two binaries. For installation see [install.md](install.md); for the design see [architecture.md](architecture.md).
 
 Settings live in three places that must agree: the controller's arguments, the portal's arguments, and the admission policies (a ConfigMap and literal CEL variables). An overlay patches them together; see the install guide.
 
@@ -71,34 +71,7 @@ Caveat for real GPUs: the position rule is proven on a synthetic overlapping mod
 
 ## One placement at a time per pool
 
-`--serialize-per-pool` (default true): an assignment whose claim exists but is not yet reserved holds its pool; later requests of the same pool wait with reason `Queued` (and event `Queued`, with their position) in creation order, so each placement sees the previous one. Different pools are independent. An assignment stops holding the pool when its allocation pod is unschedulable or refused, or after `--serialize-timeout` (default 5m), so a pool is never blocked for good. With the setting off, requests are placed at once and may spread across cards through the scheduler's fallback. `--move-unused-reservations` needs it on.
-
-## Moving unused reservations
-
-**Experimental.** Off by default, and verified on the simulated driver only: how the NVIDIA driver behaves when a reservation is released and the claim is made again under the same name is not known yet (README, "Status"). Keep it off on real GPUs until that is verified. When on, the controller may re-point a reservation that no pod uses to a fuller card, so that a whole card becomes free for large requests.
-
-Configuration, in the controller arguments `--move-unused-reservations` and `--move-interval` (default 5m), overridden without a rollout by two keys of the policy parameter ConfigMap, which the controller reads and never writes:
-
-```yaml
-data:
-  moveUnusedReservations: "true"
-  moveInterval: 10m
-```
-
-An invalid value is logged and ignored.
-
-Two more settings of moves, `MoveQuotaGrace` (how long a new claim refused by the quota, an allocation pod refused or no capacity counts as waiting rather than as a failed move; default 2 minutes) and `MoveCorrectionWindow` (how long after a `MoveFailed` verdict a reservation found on the target card still corrects it to `ReservationMoved`; default the serialize timeout), are fields of the controller's configuration with defaults and are not command-line flags.
-
-What a move does: it releases the reservation and deletes the claim under preconditions on its UID and resource version, then creates the claim again under the same name through the normal placement path. The assignment keeps its name, phase and expiry and shows the condition `Moving` while the claim is remade; the event `ReservationMoved` records the old and the new card.
-
-What a move never does:
-- It never touches an assignment that has a consumer, and re-checks for consumers just before moving; a consumer that appears makes the precondition fail and the move is abandoned with the assignment unchanged.
-- It never moves a running slice.
-- It never moves unless the move strictly reduces the number of partly used cards (a lone reservation is never shuffled onto an empty card).
-- It moves at most one per pool at a time and one per pool per interval.
-- It moves only where the new claim can certainly be made: the namespace is still opted in, the pool quota leaves room for one device once the old claim is gone, and serialisation is on.
-
-Outcomes appear as the reasons `ReservationMoving`, `ReservationMoved`, `MoveAbandoned` and `MoveFailed` (a warning event; the assignment then follows the normal pending path) and in the metric `gpuportal_reservation_moves_total`. The decision is bounded in time, and the pool is never held for good. How the NVIDIA driver behaves when a reservation is released and made again under the same name is to be verified on real GPUs.
+`--serialize-per-pool` (default true): an assignment whose claim exists but is not yet reserved holds its pool; later requests of the same pool wait with reason `Queued` (and event `Queued`, with their position) in creation order, so each placement sees the previous one. Different pools are independent. An assignment stops holding the pool when its allocation pod is unschedulable or refused, or after `--serialize-timeout` (default 5m), so a pool is never blocked for good. With the setting off, requests are placed at once and may spread across cards through the scheduler's fallback.
 
 ## Duration limits
 
@@ -147,7 +120,7 @@ Only holders of the `gaas-admin` role see these pages. A fresh install has none 
 
 ### `/admin/fragmentation`
 
-Per pool and card: whether the card is whole, partly used or full, devices and memory in use, the remaining shapes with their free devices (and the devices held back on whole-card cards), and the assignments that hold devices of the card, each with its pods; a holder that no pod uses on a partly used card is marked. The inventory behind it is at most a few seconds old; the assignments are read at once. The page marks no move candidate: the controller's move rule is not exported to the portal. With `--move-unused-reservations` on, the controller decides by itself.
+Per pool and card: whether the card is whole, partly used or full, devices and memory in use, the remaining shapes with their free devices (and the devices held back on whole-card cards), and the assignments that hold devices of the card, each with its pods; a holder that no pod uses on a partly used card is marked. The inventory behind it is at most a few seconds old; the assignments are read at once.
 
 ### `/admin/pools`: models without a pool
 
@@ -170,7 +143,6 @@ The controller serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8443`
 | `gpuportal_requests_rejected_total` | counter | `reason` | Refused or held back, by reason (`UnknownPool`, `UnknownSize`, `NoCapacity`, `NoPoolAccess`, `QuotaExceeded`, `Rejected`, `MarkingTooLarge`), counted when first reported. |
 | `gpuportal_queue_length` | gauge | `pool` | Assignments queued (reason `Queued`). |
 | `gpuportal_full_card_only_cards` | gauge | `pool` | Cards reserved for whole-card use that the pool has. |
-| `gpuportal_reservation_moves_total` | counter | `pool`, `result` | `moved`, `abandoned` or `failed`. |
 | `gpuportal_assignments` | gauge | `phase`, `pool`, `size`, `namespace` | GPUAssignments by phase (`Pending`, `Reserved`, `Expired`, `Releasing`, `Failed`, or `None` before the first reconcile), pool, size and namespace. `size` is the size as the pool publishes it in `sizes.<pool>` (`20Gi`, whatever the assignment wrote, for example `20480Mi`); a size the pool does not publish, and a pool not in `--pools`, are `unknown`. |
 | `gpuportal_assignments_expiring` | gauge | `pool`, `namespace` | Assignments that end within 3 days: `status.expiresAt` is later than now and at most 72 hours away. Failed and deleted assignments are not counted. |
 | `gpuportal_assignments_expired` | gauge | `pool`, `namespace` | Assignments whose `status.expiresAt` has passed and that are not deleted yet. Failed assignments are not counted. |
@@ -202,7 +174,7 @@ An alert worth having: that value above 2 s for 10 minutes.
 
 ### Example dashboard
 
-`deploy/monitoring/grafana/dra-gpu-portal-dashboard.json` is an example Grafana dashboard built only on these metrics and on `up` of the two scrape jobs (`dra-gpu-portal-controller-metrics`, `dra-gpu-portal-portal-metrics`). It shows assignments by phase, pool and namespace, expiring and expired assignments, quota hard and used, pool devices and card use, placements, rejections, the queue, time to reserved (p50, p90, p99), moves, whole-card cards, expiry actions and the portal's requests. It is not installed: OpenShift's console has no Grafana. Import it into a Grafana of your own, with the Thanos querier as data source and a token of a ServiceAccount bound to `cluster-monitoring-view`; see `deploy/monitoring/grafana/README.md`. A test checks that its queries use only metric names the code registers.
+`deploy/monitoring/grafana/dra-gpu-portal-dashboard.json` is an example Grafana dashboard built only on these metrics and on `up` of the two scrape jobs (`dra-gpu-portal-controller-metrics`, `dra-gpu-portal-portal-metrics`). It shows assignments by phase, pool and namespace, expiring and expired assignments, quota hard and used, pool devices and card use, placements, rejections, the queue, time to reserved (p50, p90, p99), whole-card cards, expiry actions and the portal's requests. It is not installed: OpenShift's console has no Grafana. Import it into a Grafana of your own, with the Thanos querier as data source and a token of a ServiceAccount bound to `cluster-monitoring-view`; see `deploy/monitoring/grafana/README.md`. A test checks that its queries use only metric names the code registers.
 
 ### Scraping and access
 
@@ -240,9 +212,9 @@ Both binaries log JSON to stderr (`log/slog`). Collect it with the cluster's log
 
 Portal events (Normal; source component `dra-gpu-portal-portal`): on a `GPUAssignment`, `PortalRenewed` and `PortalReleased` for a user's action, `AdminRenewed` and `AdminDeleted` for an administrator's; on a ResourceQuota, `AdminQuotaCreated`, `AdminQuotaUpdated` and `AdminQuotaDeleted`; on a Namespace, `AdminNamespaceEnabled`, `AdminNamespaceDisabled` and `AdminMaxDurationSet`. The message names the person. A failed event is logged and the write stands.
 
-Controller events on the `GPUAssignment` (Normal unless noted): `Reserved`, `Released`, `Expired`, `DeletedAfterExpiry`, `PodStopped` (also recorded on the stopped pod), `Renewed`, `Shortened`, `Queued`, `NamespaceEnabled`, `ClaimRecreated`, `ReservationMoving`, `ReservationMoved`, `MoveAbandoned`, `PlacementFallback`, `PositionFallback`; Warning: `Rejected`, `QuotaExceeded`, `NoCapacity`, `MarkingTooLarge`, `Unschedulable`, `PodRejected`, `NameConflict`, `ClaimInUse`, `NamespaceDisabled`, `MoveFailed`, `AllocationLost`, `ClaimDeleted`.
+Controller events on the `GPUAssignment` (Normal unless noted): `Reserved`, `Released`, `Expired`, `DeletedAfterExpiry`, `PodStopped` (also recorded on the stopped pod), `Renewed`, `Shortened`, `Queued`, `NamespaceEnabled`, `ClaimRecreated`, `PlacementFallback`, `PositionFallback`; Warning: `Rejected`, `QuotaExceeded`, `NoCapacity`, `MarkingTooLarge`, `Unschedulable`, `PodRejected`, `NameConflict`, `ClaimInUse`, `NamespaceDisabled`, `AllocationLost`, `ClaimDeleted`.
 
-Controller log lines per placement: `placement decision` (with pool, size, the chosen `card` and `cardID`, `reason`, `candidates`, `excludedCards`, and, with position preference, `position` and `positionReason`), `placement result` (`position`, `preferred`, `fallback`), `created claim`, `created allocation pod`, `reserved claim`, `removed reservation`, `deleted claim`, `assignment state changed` (assignment, namespace, phase, claim, device, requester), `deleted expired assignment`, `deleted claim before stopping its pods`, `stopped pod using the claim of a deleted assignment past its stop date` (pod, namespace, claim, assignment, deleteAfter, owner), `assignment released`, and the `reservation move ...` lines. Portal log lines per action: `assignment created` (user, namespace, name, pool, memory, duration), `assignment renewed`, `assignment released`, `admin write` (administrator, verb, resource, object, namespace), a warning when the quota or namespace writes are disabled and an info line when they are enabled again, refusals (`write refused: ...`, `assignment refused by the API`, `write rate limit exceeded`) and one `request` line per HTTP request.
+Controller log lines per placement: `placement decision` (with pool, size, the chosen `card` and `cardID`, `reason`, `candidates`, `excludedCards`, and, with position preference, `position` and `positionReason`), `placement result` (`position`, `preferred`, `fallback`), `created claim`, `created allocation pod`, `reserved claim`, `removed reservation`, `deleted claim`, `assignment state changed` (assignment, namespace, phase, claim, device, requester), `deleted expired assignment`, `deleted claim before stopping its pods`, `stopped pod using the claim of a deleted assignment past its stop date` (pod, namespace, claim, assignment, deleteAfter, owner) and `assignment released`. Portal log lines per action: `assignment created` (user, namespace, name, pool, memory, duration), `assignment renewed`, `assignment released`, `admin write` (administrator, verb, resource, object, namespace), a warning when the quota or namespace writes are disabled and an info line when they are enabled again, refusals (`write refused: ...`, `assignment refused by the API`, `write rate limit exceeded`) and one `request` line per HTTP request.
 
 When the portal refuses a state-changing request (a cross-origin POST, a public-URL refusal or a failed authentication), the log line names who sent it. On administrator routes it carries `user`. On user routes it carries `claimedUser`, the proxy's user header, which is never trusted, only logged, cut to 64 bytes with control and invisible characters replaced by `?`; `claimedUserCount` when the header was given more than once; and `tokenHash`, the first 8 hex characters of the SHA-256 of the access token, which is the prefix of the key of the revocation set. The token itself is never logged.
 
@@ -289,8 +261,6 @@ Break-glass: a cluster administrator holding `update` on `gpuassignments/finaliz
 | `--serialize-timeout` | `5m` | Longest a request holds its pool. |
 | `--position-attribute` | empty (base: `partition`) | Position-on-card attribute. |
 | `--position-preference` | on if the attribute is set (base: `false`) | Prefer the position that keeps larger shapes. |
-| `--move-unused-reservations` | `false` | Move unused reservations to fuller cards; the ConfigMap key overrides it. |
-| `--move-interval` | `5m` | Shortest time between two moves of a pool; the ConfigMap key overrides it. |
 | `--expiry-grace` | `72h` | Time from an assignment's expiry to its deletion, `0` to `720h`, and the minimum notice between a published date and the date; at that date the pods still using its claim are stopped. Changing it moves published dates only later (see "Deletion after expiry"). |
 
 ### Portal flags (`cmd/portal`)

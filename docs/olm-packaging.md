@@ -70,7 +70,7 @@ it applies, in this order:
 
 Every object it renders carries `app.kubernetes.io/managed-by=dra-gpu-portal-operator`. The envtest suite makes the policy apply fail and checks that no Role, ClusterRole or binding of the controller or the portal exists.
 
-Everything is written with server-side apply, field manager `dra-gpu-portal-operator`, forcing ownership of the fields it sets. On the parameter ConfigMap it applies only `pools`, `optInLabel`, `maxDuration`, `controllerServiceAccount` and `portalServiceAccount`; the controller's `sizes.*` keys and the administrators' `fullCardOnly.*`, `moveUnusedReservations` and `moveInterval` keys are never in what it applies, so they stay with their managers (`TestConfigMapsCarryOnlyOperatorKeys`, and the envtest suite on a real API server). The ConfigMap is guarded by `policy-params-protection`, which admits whoever may update `gpuassignment-policy`, the policy that reads it: the check names that policy, so the operator holds `update` on it by name only.
+Everything is written with server-side apply, field manager `dra-gpu-portal-operator`, forcing ownership of the fields it sets. On the parameter ConfigMap it applies only `pools`, `optInLabel`, `maxDuration`, `controllerServiceAccount` and `portalServiceAccount`; the controller's `sizes.*` keys and the administrators' `fullCardOnly.*` keys are never in what it applies, so they stay with their managers (`TestConfigMapsCarryOnlyOperatorKeys`, and the envtest suite on a real API server). The ConfigMap is guarded by `policy-params-protection`, which admits whoever may update `gpuassignment-policy`, the policy that reads it: the check names that policy, so the operator holds `update` on it by name only.
 
 **Changes of pools, opt-in label, allocation pod image or allocation pod toleration keys** follow "policies loosened first, tightened last". The operator reads what the policies carry from the live policies' literal variables (every pool of every policy; the opt-in label and allocation image of the first that carries a valid one), never from its status, which records them (`status.policySettings`) only for people to read. While the Deployments move to new settings the policies and the parameter ConfigMap carry the transitional settings: every pool of the old and the new list (the controller may use both, and users' claims of both stay protected), every allocation pod toleration key of both lists, with the opt-in label and allocation image they carried. Once the controller, portal and proxy Deployments are rolled out (observed generation, updated, available), the policies and the ConfigMap take the new settings: a change takes at least two reconciles, the first that loosens and rolls out, and the one after the rollout that tightens. A pool change therefore never leaves a policy refusing the controller. A single literal cannot hold two values, so for a change of the opt-in label or the allocation pod image there is a window of one rollout in which the controller's writes with the new value are refused and retried (the assignments report it), and in which the portal's namespace-fence check may fail and disable the Admin view's namespace writes until its next check (ten minutes).
 
@@ -163,8 +163,6 @@ spec:
     serializePerPool: true
     serializeTimeout: 5m
     positionPreference: false
-    moveUnusedReservations: false
-    moveInterval: 5m
   secrets:
     session: dra-gpu-portal-portal-session
     oauthClient: dra-gpu-portal-portal-oauth-client
@@ -176,8 +174,6 @@ spec:
 ```
 
 `acknowledgedDeviceClasses` (at most 32 names) lists DeviceClasses outside the pools that the DeviceClass check skips; list only classes pinned to no driver that cannot select a pool driver's devices (a class pinned to a pool driver is refused anyway). `allocationPod.tolerationKeys` (at most 16 taint keys, none under `node.kubernetes.io/` or `node-role.kubernetes.io/`) sets the controller's `--allocation-pod-tolerations` and the literal `allocationPodTolerationKeys` of `controller-restrictions-pods` together; on tainted GPU nodes no claim is allocated without it. A change follows "policies loosened first, tightened last": while the Deployments roll out, the policy admits the keys of the old and the new list (`status.policySettings.allocationPodTolerationKeys`), and the `PoliciesReady` condition (reason `Transitional`) names them.
-
-`placement.moveUnusedReservations` and `moveInterval` set the controller's arguments; the ConfigMap keys of the same name stay the administrator's override.
 
 ## The operator's rights
 
@@ -204,7 +200,7 @@ The operator's ClusterRole is therefore among the most sensitive objects of the 
 - **The two Secrets** (`session_secret`, `client_secret`). No secret ships in any bundle or catalog. The administrator creates them once in the application namespace, with the commands of `scripts/install.sh --print` or of [install.md](install.md), "Install through OLM", before creating the `DRAGPUPortal`. The operator does not generate them, and it can read only the OAuth client Secret, by name.
 - **The grants to people:** `gaas-admin` bindings (`scripts/grant-admin.sh`), the opt-in label on namespaces, the per-pool `ResourceQuota` objects. On removal the operator deletes the binding `dra-gpu-portal-admins` if it binds `gaas-admin`, as `uninstall.sh` does.
 - **The DRA driver and its DeviceClasses.** The operator only reports pools without a DeviceClass.
-- **Per-site parameters in the ConfigMap** that the application owns or administrators set (`sizes.*`, `fullCardOnly.*`, move keys).
+- **Per-site parameters in the ConfigMap** that the application owns or administrators set (`sizes.*`, `fullCardOnly.*`).
 
 ## Catalog and mirroring
 

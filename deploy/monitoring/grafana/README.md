@@ -37,7 +37,7 @@ Variables:
 - Health: `up` of the jobs `dra-gpu-portal-controller-metrics` and `dra-gpu-portal-portal-metrics` (the names of the metrics Services). Rename them if your overlay renames the Services.
 - Assignments: by phase, by pool and phase, per namespace; expiring within 3 days and expired, per namespace. These series exist only while assignments exist.
 - Quotas: hard and used devices per namespace and pool, and used over hard.
-- Pools and placement: devices per pool, size and state; what remains of each card; placements and rejections per second; the queue length; time to reserved (p50, p90 and p99 over one hour); reservation moves and expiry actions per hour; cards reserved for whole-card use.
+- Pools and placement: devices per pool, size and state; what remains of each card; placements and rejections per second; the queue length; time to reserved (p50, p90 and p99 over one hour); expiry actions per hour; cards reserved for whole-card use.
 - Expiry: pods stopped and assignments deleted at the deletion date.
 - Portal: requests by status code, write requests by route and code, SubjectAccessReviews by result.
 

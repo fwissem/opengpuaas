@@ -54,9 +54,9 @@ Each assignment shows a **phase** and, in the status line, the **reason** of its
 | `Releasing` | The assignment is deleted and its claim is being released. |
 | `Failed` | The controller refused the request (reasons `Rejected`, `UnknownPool`, `UnknownSize`, `NoPoolAccess`, `NameConflict`). |
 
-Reasons you may see, and what to do (details in "Troubleshooting"): `Allocated`, `Reserved`, `WaitingForAllocation`, `Queued`, `NoCapacity`, `QuotaExceeded`, `NoPoolAccess`, `UnknownPool`, `UnknownSize`, `Unschedulable`, `Rejected`, `NamespaceDisabled`, `MarkingTooLarge`, `DeviceClassNotFound`, `NameConflict`, `PodRejected`, `ClaimInUse`, `StoppingPods`, `WaitingForClaimDeletion`, and the moving outcomes `ReservationMoving`, `ReservationMoved`, `MoveAbandoned`, `MoveFailed`.
+Reasons you may see, and what to do (details in "Troubleshooting"): `Allocated`, `Reserved`, `WaitingForAllocation`, `Queued`, `NoCapacity`, `QuotaExceeded`, `NoPoolAccess`, `UnknownPool`, `UnknownSize`, `Unschedulable`, `Rejected`, `NamespaceDisabled`, `MarkingTooLarge`, `DeviceClassNotFound`, `NameConflict`, `PodRejected`, `ClaimInUse`, `StoppingPods`, `WaitingForClaimDeletion`.
 
-The status also records `status.consumers` (pods using the claim), `status.deleteAfter` (the deletion date of an expired assignment, or the stop date of a released one whose pods still use its claim) and the conditions `Reserved`, `Expired`, `Released`, `NamespaceEnabled` and `Moving`.
+The status also records `status.consumers` (pods using the claim), `status.deleteAfter` (the deletion date of an expired assignment, or the stop date of a released one whose pods still use its claim) and the conditions `Reserved`, `Expired`, `Released` and `NamespaceEnabled`.
 
 ## Use the slice from a pod
 
@@ -172,9 +172,4 @@ Look at the reason first: `oc get gpua <name> -o jsonpath='{.status.conditions}'
 | `NameConflict` | An object with the claim or allocation pod name exists and is not controlled by the assignment (for example a claim you made earlier). Rename the assignment or remove the other object. |
 | `ClaimInUse` | The assignment is deleted but pods still use its claim. Stop those pods. The message gives the stop date (`status.deleteAfter`, "Pods stopped on" in the portal): if they still run then, the controller stops them itself. |
 | `StoppingPods` | The assignment's deletion or stop date has passed and the controller is stopping the pods that use its claim (each within its own termination grace period). The message lists them. Nothing to do; the release finishes once they are gone. |
-| `ReservationMoving` | The controller is moving a reservation that no pod uses to a fuller card, to free whole cards. The claim is deleted and made again under the same name; the phase stays `Reserved`. Do not start pods that use it meanwhile. |
-| `ReservationMoved` | The last move ended with the reservation on the new card. Nothing to do. |
-| `MoveAbandoned` | The move was given up before the claim was released, for example because a pod started to use it. The reservation is untouched. |
-| `MoveFailed` | The claim was released for a move but the new claim could not be reserved. The assignment follows the normal path and its `Reserved` condition says why it waits. A warning event is recorded. |
 
-A moving reservation has no consumers by definition: the controller moves a reservation only when no pod uses it, and checks again just before the move. A pod that starts to use the claim makes the move fail safely and leaves the claim alone.

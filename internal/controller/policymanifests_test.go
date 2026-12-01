@@ -104,13 +104,6 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 	if v := args["position-preference"]; v != "false" {
 		t.Errorf("the Deployment's --position-preference=%q, want false: base must not turn the unverified preference on", v)
 	}
-	// Moving unused reservations: off in base, at the default interval.
-	if v := args["move-unused-reservations"]; v != "false" {
-		t.Errorf("the Deployment's --move-unused-reservations=%q, want false: moves are off by default", v)
-	}
-	if d, err := time.ParseDuration(args["move-interval"]); err != nil || d != DefaultMoveInterval {
-		t.Errorf("the Deployment's --move-interval=%q (%v), want the default %s", args["move-interval"], err, DefaultMoveInterval)
-	}
 	// --allocation-pod-tolerations: present, empty in base (the development
 	// cluster's nodes are not tainted), and valid.
 	tolerationArg, hasTolerations := args["allocation-pod-tolerations"]
@@ -220,8 +213,8 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 
 // argPositions are the args the example overlay patches by index.
 var argPositions = map[string]int{"--pools=": 3, "--packing=": 10, "--serialize-per-pool=": 11, "--serialize-timeout=": 12,
-	"--position-attribute=": 13, "--position-preference=": 14, "--move-unused-reservations=": 15, "--move-interval=": 16,
-	"--allocation-pod-tolerations=": 18}
+	"--position-attribute=": 13, "--position-preference=": 14,
+	"--allocation-pod-tolerations=": 16}
 
 // checkArgPositions checks that the args the example overlay patches by
 // index are where it expects them.

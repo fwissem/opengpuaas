@@ -928,8 +928,6 @@ spec:
         - --serialize-timeout=5m
         - --position-attribute=partition
         - --position-preference=false
-        - --move-unused-reservations=false
-        - --move-interval=5m
         - --metrics-cert-dir=/etc/metrics/tls
         - --allocation-pod-tolerations=
         image: example.invalid/dra-gpu-portal:latest

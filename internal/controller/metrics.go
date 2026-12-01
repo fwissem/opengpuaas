@@ -23,7 +23,6 @@ const (
 	metricRequestsRejected   = "gpuportal_requests_rejected_total"
 	metricQueueLength        = "gpuportal_queue_length"
 	metricFullCardOnlyCards  = "gpuportal_full_card_only_cards"
-	metricReservationMoves   = "gpuportal_reservation_moves_total"
 	metricExpiryPodsStopped  = "gpuportal_expiry_pods_stopped_total"
 	metricExpiryDeleted      = "gpuportal_expiry_assignments_deleted_total"
 
@@ -37,11 +36,6 @@ const (
 	placementPreferred = "preferred"
 	placementFallback  = "fallback"
 	placementNone      = "none"
-
-	// Values of the result label of metricReservationMoves.
-	moveMoved     = "moved"
-	moveAbandoned = "abandoned"
-	moveFailed    = "failed"
 )
 
 var (
@@ -65,10 +59,6 @@ var (
 		Name: metricQueueLength,
 		Help: "Assignments of a GPU pool waiting for the placement of another request of the pool to finish (reason Queued, --serialize-per-pool).",
 	}, []string{"pool"})
-	reservationMoves = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: metricReservationMoves,
-		Help: "Moves of unused reservations to a fuller card (--move-unused-reservations): reserved again on the new card (moved), given up before the claim was released or because a pod started to use it (abandoned), or released but not reserved again (failed).",
-	}, []string{"pool", "result"})
 	expiryPodsStopped = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: metricExpiryPodsStopped,
 		Help: "Pods the controller deleted because they still used the claim of an assignment past its deletion date (expiry plus --expiry-grace).",
@@ -90,7 +80,7 @@ var rejectionReasons = []string{
 }
 
 func init() {
-	metrics.Registry.MustRegister(poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength, fullCardOnlyCards, reservationMoves,
+	metrics.Registry.MustRegister(poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength, fullCardOnlyCards,
 		expiryPodsStopped, expiryDeleted)
 	// Every reason starts at zero, so a rate is defined before the first refusal.
 	for _, r := range rejectionReasons {
@@ -151,15 +141,6 @@ func recordQueueLength(pool string, n int) {
 	queueLength.WithLabelValues(pool).Set(float64(n))
 }
 
-// initMoveMetrics starts every result of every pool at zero.
-func initMoveMetrics(pools []string) {
-	for _, p := range pools {
-		for _, r := range []string{moveMoved, moveAbandoned, moveFailed} {
-			reservationMoves.WithLabelValues(p, r)
-		}
-	}
-}
-
 // initExpiryMetrics starts the expiry counters of every pool at zero.
 func initExpiryMetrics(pools []string) {
 	for _, p := range pools {
@@ -168,21 +149,10 @@ func initExpiryMetrics(pools []string) {
 	}
 }
 
-// countMove counts the outcome of a reservation move of the pool.
-func countMove(pool, result string) {
-	reservationMoves.WithLabelValues(pool, result).Inc()
-}
-
 // countPlacement counts a placement result of the pool.
 func countPlacement(pool, result string) {
 	placements.WithLabelValues(pool, result).Inc()
 }
-
-// afterCommit runs f once the reconcile's status is written, with its
-// events and metric updates, so that in-memory state follows only the
-// status that was stored: a reconcile that started from a stale cache and
-// lost its write changes nothing. Outside a reconcile it runs f at once.
-func (r *GPUAssignmentReconciler) afterCommit(f func()) { r.count(f) }
 
 // count applies a metric update once the reconcile's status is written, as
 // its events are; outside a reconcile it applies it at once.
@@ -201,7 +171,7 @@ func (r *GPUAssignmentReconciler) count(f func()) {
 func MetricNames() []string {
 	return []string{
 		metricPoolDevices, metricCardRemainingRatio, metricPlacements, metricRequestsRejected, metricQueueLength,
-		metricFullCardOnlyCards, metricReservationMoves, metricExpiryPodsStopped, metricExpiryDeleted,
+		metricFullCardOnlyCards, metricExpiryPodsStopped, metricExpiryDeleted,
 		metricAssignments, metricAssignmentsExpiring, metricAssignmentsExpired, metricQuotaHard, metricQuotaUsed,
 		metricTimeToReserved + "_bucket", metricTimeToReserved + "_sum", metricTimeToReserved + "_count",
 	}

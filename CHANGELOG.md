@@ -2,7 +2,13 @@
 
 All notable changes to DRA GPU Portal. Versions follow the OLM bundle version in `hack/bundlegen/release.yaml`.
 
-## 0.1.0 - Unreleased
+## Unreleased
+
+### Removed
+
+- Moving unused reservations: the `--move-unused-reservations` and `--move-interval` controller arguments, the `moveUnusedReservations` and `moveInterval` settings (policy parameter keys and `DRAGPUPortal` `spec.placement`), the `Moving` condition and its reasons, and the metric `gpuportal_reservation_moves_total`. Position preference stays, off by default and experimental.
+
+## 0.1.0 - 2026-12-01
 
 The first release: milestone 1 (the proof of concept) and milestone 2. OpenShift 4.21 or later, or 5.x. Verified on a development cluster with the simulated DRA driver only, and the OLM packaging is experimental and has not been installed on any cluster; see the README for what to re-check on real GPUs.
 

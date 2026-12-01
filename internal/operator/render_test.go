@@ -133,7 +133,7 @@ func customSpec() v1alpha1.DRAGPUPortalSpec {
 		ExpiryGrace:           &grace,
 		Placement: v1alpha1.DRAGPUPortalPlacement{
 			Packing: "none", SerializePerPool: ptr(false), SerializeTimeout: &metav1.Duration{Duration: 10 * time.Minute},
-			PositionPreference: ptr(true), MoveUnusedReservations: ptr(true), MoveInterval: &metav1.Duration{Duration: 90 * time.Minute},
+			PositionPreference: ptr(true),
 		},
 		Secrets: v1alpha1.DRAGPUPortalSecrets{Session: "my-session", OAuthClient: "my-oauth"},
 		Resources: v1alpha1.DRAGPUPortalResources{Controller: &corev1.ResourceRequirements{
@@ -222,7 +222,7 @@ func TestRenderAppliesSettings(t *testing.T) {
 		"--pools": pools, "--allocation-pod-image": digestC, "--opt-in-label": s.OptInLabel, "--max-duration": "72h",
 		"--product-attribute": "productName", "--card-attribute": "parentUUID", "--policy-params": "gpu-apps/dra-gpu-portal-policy-params",
 		"--packing": "none", "--serialize-per-pool": "false", "--serialize-timeout": "10m", "--position-attribute": "slot",
-		"--position-preference": "true", "--move-unused-reservations": "true", "--move-interval": "1h30m", "--expiry-grace": "48h",
+		"--position-preference": "true", "--expiry-grace": "48h",
 		"--allocation-pod-tolerations": "nvidia.com/gpu,example.com/dedicated",
 	} {
 		if c[k] != v {
@@ -342,7 +342,7 @@ func TestRenderAppliesSettings(t *testing.T) {
 // TestConfigMapsCarryOnlyOperatorKeys checks the field-manager boundary:
 // the operator applies only its five parameter keys and the public URL, so
 // server-side apply never takes the controller's sizes.* keys or the
-// administrators' fullCardOnly.* and move keys.
+// administrators' fullCardOnly.* keys.
 func TestConfigMapsCarryOnlyOperatorKeys(t *testing.T) {
 	_, r := renderCustom(t)
 	for _, u := range r[PartConfiguration] {
@@ -357,7 +357,7 @@ func TestConfigMapsCarryOnlyOperatorKeys(t *testing.T) {
 			t.Errorf("ConfigMap %s applies keys %v, want %v", u.GetName(), keys, want)
 		}
 		for _, k := range keys {
-			for _, foreign := range []string{"sizes.", "fullCardOnly.", "moveUnusedReservations", "moveInterval"} {
+			for _, foreign := range []string{"sizes.", "fullCardOnly."} {
 				if strings.HasPrefix(k, foreign) {
 					t.Errorf("ConfigMap %s applies %s", u.GetName(), k)
 				}

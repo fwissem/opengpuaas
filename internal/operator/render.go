@@ -273,7 +273,7 @@ func setSubjects(u *unstructured.Unstructured, ns string) error {
 }
 
 // setParams writes the five keys the operator owns into the parameter
-// ConfigMap. Its other keys (sizes.*, fullCardOnly.*, the move keys) are
+// ConfigMap. Its other keys (sizes.*, fullCardOnly.*) are
 // never in the applied object, so server-side apply leaves them to the
 // controller and the administrators.
 func setParams(u *unstructured.Unstructured, s Settings) error {
@@ -436,8 +436,6 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 			"--serialize-timeout":          formatDuration(s.SerializeTimeout),
 			"--position-attribute":         s.PositionAttribute,
 			"--position-preference":        boolArg(s.PositionPreference),
-			"--move-unused-reservations":   boolArg(s.MoveUnusedReservations),
-			"--move-interval":              formatDuration(s.MoveInterval),
 			"--allocation-pod-tolerations": strings.Join(s.AllocationPodTolerationKeys, ","),
 		}
 	case PortalDeployment:

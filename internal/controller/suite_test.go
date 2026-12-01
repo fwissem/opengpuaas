@@ -197,9 +197,6 @@ func run(m *testing.M) int {
 		return 1
 	}
 
-	// Moves are tested with a one second interval.
-	minMoveInterval = time.Second
-
 	// The controller acts as its ServiceAccount, as it does in a cluster, so
 	// its ClusterRole and the controller-restrictions policies apply to it.
 	stop, err := startManager(impersonating(cfg, controllerIdentity), scheme)
@@ -246,9 +243,6 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 		// it on (setPositionPreference).
 		PositionAttribute:  testPositionAttribute,
 		PositionPreference: ptr.To(false),
-		// Long, so the correction of a MoveFailed verdict does not race
-		// the clock of a slow runner (TestReservationMoveFailed).
-		MoveCorrectionWindow: time.Minute,
 	})
 	if err != nil {
 		return nil, err

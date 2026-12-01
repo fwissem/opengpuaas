@@ -756,7 +756,7 @@ func TestAdminFragmentationPage(t *testing.T) {
 	body := rec.Body.String()
 	for _, want := range []string{
 		"2 partly used cards", "<code>team-a/frag-one</code>", "20Gi on card-0-part-0, 1 pod", "<code>team-a/frag-two</code>",
-		"<code>team-a/frag-three</code>", "no pod uses it", "Partly used", "20Gi &times;", "No move candidate is marked",
+		"<code>team-a/frag-three</code>", "no pod uses it", "Partly used", "20Gi &times;",
 		"&lt;script&gt;", `class="subnav-current" aria-current="page">Fragmentation</a>`,
 	} {
 		if !strings.Contains(body, want) {

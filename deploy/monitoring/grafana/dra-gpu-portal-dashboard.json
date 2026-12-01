@@ -986,64 +986,6 @@
     },
     {
       "type": "timeseries",
-      "title": "Reservation moves",
-      "description": "Increase of gpuportal_reservation_moves_total over the last hour, by pool and result (moved, abandoned, failed).",
-      "id": 18,
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 8,
-        "y": 48
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "refId": "A",
-          "editorMode": "code",
-          "range": true,
-          "expr": "sum by (pool, result) (increase(gpuportal_reservation_moves_total{pool=~\"$pool\"}[1h]))",
-          "legendFormat": "{{pool}} {{result}}"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 0,
-            "stacking": {
-              "mode": "none",
-              "group": "A"
-            }
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "right",
-          "showLegend": true,
-          "calcs": [
-            "lastNotNull"
-          ]
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      }
-    },
-    {
-      "type": "timeseries",
       "title": "Full-card-only cards",
       "description": "gpuportal_full_card_only_cards: cards of the pool reserved for whole-card use.",
       "id": 19,
@@ -1053,8 +995,8 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 16,
+        "w": 16,
+        "x": 8,
         "y": 48
       },
       "targets": [

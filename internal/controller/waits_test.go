@@ -3,17 +3,11 @@ package controller
 import (
 	"context"
 	"fmt"
-	"maps"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	resourcev1 "k8s.io/api/resource/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
 )
 
 // consistently is the negative counterpart of eventually: it polls check
@@ -46,55 +40,6 @@ func consistentlyEvery(t *testing.T, window, every time.Duration, what string, c
 		}
 		time.Sleep(every)
 	}
-}
-
-// queueSnapshot is readQueue without its side effects: it copies the pool's
-// moving and created maps under the lock and prunes nothing, so a test can
-// poll the gate without doing the controller's bookkeeping for it.
-func queueSnapshot(ctx context.Context, pool string) (queueView, error) {
-	q := testReconciler.queues.pool(pool)
-	q.mu.Lock()
-	snap := &poolQueue{moving: maps.Clone(q.moving), created: maps.Clone(q.created)}
-	q.mu.Unlock()
-	var list v1alpha1.GPUAssignmentList
-	if err := k8sClient.List(ctx, &list); err != nil {
-		return queueView{}, err
-	}
-	claims := map[types.NamespacedName]*resourcev1.ResourceClaim{}
-	live := map[types.NamespacedName]types.UID{}
-	for i := range list.Items {
-		a := &list.Items[i]
-		if a.Spec.Pool != pool || !a.DeletionTimestamp.IsZero() {
-			continue
-		}
-		live[client.ObjectKeyFromObject(a)] = a.UID
-		key := types.NamespacedName{Namespace: a.Namespace, Name: assignmentClaimName(a)}
-		var c resourcev1.ResourceClaim
-		switch err := k8sClient.Get(ctx, key, &c); {
-		case err == nil:
-			claims[key] = &c
-		case !apierrors.IsNotFound(err):
-			return queueView{}, err
-		}
-	}
-	lim := testReconciler.queueLimit(time.Now())
-	created := map[types.NamespacedName]createdClaim{}
-	for key, c := range snap.created {
-		_, seen := claims[types.NamespacedName{Namespace: key.Namespace, Name: ClaimName(key.Name)}]
-		if seen || live[key] != c.uid || lim.Now.Sub(c.at) > createdClaimTTL {
-			continue
-		}
-		created[key] = c
-	}
-	for key, e := range snap.moving {
-		if live[key] != e.uid {
-			delete(snap.moving, key)
-		}
-	}
-	ga := &v1alpha1.GPUAssignment{}
-	v := buildQueueView(ga, pool, list.Items, claims, created, lim)
-	addMoving(&v, snap, list.Items, ga.UID, lim)
-	return v, nil
 }
 
 // podsUntouched returns a complaint when one of the pods is gone or

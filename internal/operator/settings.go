@@ -30,7 +30,6 @@ const (
 	DefaultPositionAttribute  = "partition"
 	DefaultPacking            = "least-remaining"
 	DefaultSerializeTimeout   = 5 * time.Minute
-	DefaultMoveInterval       = 5 * time.Minute
 	DefaultSessionSecret      = "dra-gpu-portal-portal-session"
 	DefaultOAuthClientSecret  = "dra-gpu-portal-portal-oauth-client"
 	maxExpiryGrace            = 720 * time.Hour
@@ -64,20 +63,18 @@ type Settings struct {
 	MaxDuration           time.Duration
 	DefaultDuration       time.Duration
 	// ExpiryGrace nil leaves the controller's default (no argument).
-	ExpiryGrace            *time.Duration
-	Packing                string
-	SerializePerPool       bool
-	SerializeTimeout       time.Duration
-	PositionPreference     bool
-	MoveUnusedReservations bool
-	MoveInterval           time.Duration
-	SessionSecret          string
-	OAuthClientSecret      string
-	ControllerResources    *corev1.ResourceRequirements
-	PortalResources        *corev1.ResourceRequirements
-	ProxyResources         *corev1.ResourceRequirements
-	NodeSelector           map[string]string
-	Tolerations            []corev1.Toleration
+	ExpiryGrace         *time.Duration
+	Packing             string
+	SerializePerPool    bool
+	SerializeTimeout    time.Duration
+	PositionPreference  bool
+	SessionSecret       string
+	OAuthClientSecret   string
+	ControllerResources *corev1.ResourceRequirements
+	PortalResources     *corev1.ResourceRequirements
+	ProxyResources      *corev1.ResourceRequirements
+	NodeSelector        map[string]string
+	Tolerations         []corev1.Toleration
 	// AllocationPodTolerationKeys are the taint keys the allocation pod
 	// tolerates: --allocation-pod-tolerations and the policy literal
 	// allocationPodTolerationKeys.
@@ -110,7 +107,6 @@ func FromSpec(spec v1alpha1.DRAGPUPortalSpec, images Images) Settings {
 		SerializePerPool:      defaultSerializePerPool,
 		SerializeTimeout:      DefaultSerializeTimeout,
 		PositionPreference:    defaultPositionPreference,
-		MoveInterval:          DefaultMoveInterval,
 		SessionSecret:         or(spec.Secrets.Session, DefaultSessionSecret),
 		OAuthClientSecret:     or(spec.Secrets.OAuthClient, DefaultOAuthClientSecret),
 		ControllerResources:   spec.Resources.Controller,
@@ -144,12 +140,6 @@ func FromSpec(spec v1alpha1.DRAGPUPortalSpec, images Images) Settings {
 	}
 	if p.PositionPreference != nil {
 		s.PositionPreference = *p.PositionPreference
-	}
-	if p.MoveUnusedReservations != nil {
-		s.MoveUnusedReservations = *p.MoveUnusedReservations
-	}
-	if p.MoveInterval != nil {
-		s.MoveInterval = p.MoveInterval.Duration
 	}
 	return s
 }
@@ -256,9 +246,6 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	}
 	if s.SerializeTimeout <= 0 {
 		add("placement.serializeTimeout must be positive")
-	}
-	if s.MoveInterval <= 0 {
-		add("placement.moveInterval must be positive")
 	}
 	for name, v := range map[string]string{"secrets.session": s.SessionSecret, "secrets.oauthClient": s.OAuthClientSecret} {
 		if msgs := validation.IsDNS1123Subdomain(v); len(msgs) > 0 {
