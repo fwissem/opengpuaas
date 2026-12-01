@@ -19,6 +19,7 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/teams"
@@ -451,4 +452,23 @@ func TestTeamKeyChangeRequeuesReservations(t *testing.T) {
 	if got.Status.Team != ns {
 		t.Errorf("status.team = %q, want %q kept", got.Status.Team, ns)
 	}
+}
+
+// TestAssignmentsOfTeamByIndex: the GPUTeam mapper reads the reservations of
+// one team through the status.team index of the cache, not every
+// reservation.
+func TestAssignmentsOfTeamByIndex(t *testing.T) {
+	mine, other := newNamespace(t, true), newNamespace(t, true)
+	ga := createAssignment(t, mine, "by-index", time.Hour)
+	createAssignment(t, other, "by-index", time.Hour)
+	waitForAssignment(t, ga, "status.team recorded", func(g *v1alpha1.GPUReservation) bool { return g.Status.Team == mine })
+	want := []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: mine, Name: "by-index"}}}
+	eventually(t, waitTimeout, "the index answers", func(ctx context.Context) (bool, string) {
+		var list v1alpha1.GPUReservationList
+		if err := testReconciler.client.List(ctx, &list, client.MatchingFields{gpuReservationTeamField: mine}); err != nil {
+			return false, err.Error()
+		}
+		got := testReconciler.assignmentsOfTeam(ctx, &v1alpha1.GPUTeam{Spec: v1alpha1.GPUTeamSpec{Team: mine}})
+		return len(list.Items) == 1 && slices.Equal(got, want), fmt.Sprintf("index %d items, mapper %v", len(list.Items), got)
+	})
 }

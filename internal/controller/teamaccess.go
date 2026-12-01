@@ -21,6 +21,10 @@ import (
 // that a reconcile reads the objects of one team.
 const gpuTeamTeamField = "spec.team"
 
+// gpuReservationTeamField indexes GPUReservations by status.team, so that a
+// GPUTeam change maps to the reservations of its team only.
+const gpuReservationTeamField = "status.team"
+
 // teamAccessState is what the team label and the GPUTeams say of an
 // assignment: the TeamAccess condition it gets, and the namespace's team now.
 type teamAccessState struct {
@@ -163,24 +167,24 @@ func (r *GPUReservationReconciler) applyTeamState(ga *v1alpha1.GPUReservation, s
 }
 
 // assignmentsOfTeam maps a GPUTeam to the assignments admitted in its team
-// (status.team), so that switching a team off or on re-evaluates them.
+// (status.team, through the cache index), so that switching a team off or on
+// re-evaluates them. A failed list, a timeout included, is logged: those
+// assignments see the change on their next reconcile.
 func (r *GPUReservationReconciler) assignmentsOfTeam(ctx context.Context, obj client.Object) []reconcile.Request {
 	gt, ok := obj.(*v1alpha1.GPUTeam)
-	if !ok {
+	if !ok || gt.Spec.Team == "" {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, mapTimeout)
 	defer cancel()
 	var list v1alpha1.GPUReservationList
-	if err := r.client.List(ctx, &list); err != nil {
-		logf.FromContext(ctx).Error(err, "list assignments", "team", gt.Spec.Team)
+	if err := r.client.List(ctx, &list, client.MatchingFields{gpuReservationTeamField: gt.Spec.Team}); err != nil {
+		logf.FromContext(ctx).Error(err, "list the assignments of a team: a GPUTeam change is not applied to them until their next reconcile", "team", gt.Spec.Team)
 		return nil
 	}
-	var reqs []reconcile.Request
+	reqs := make([]reconcile.Request, 0, len(list.Items))
 	for _, ga := range list.Items {
-		if ga.Status.Team == gt.Spec.Team {
-			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ga.Namespace, Name: ga.Name}})
-		}
+		reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ga.Namespace, Name: ga.Name}})
 	}
 	return reqs
 }

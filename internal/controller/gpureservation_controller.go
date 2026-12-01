@@ -164,6 +164,14 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}); err != nil {
 		return fmt.Errorf("index GPUTeams by team: %w", err)
 	}
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1alpha1.GPUReservation{}, gpuReservationTeamField, func(o client.Object) []string {
+		if ga, ok := o.(*v1alpha1.GPUReservation); ok && ga.Status.Team != "" {
+			return []string{ga.Status.Team}
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("index GPUReservations by team: %w", err)
+	}
 	err := ctrl.NewControllerManagedBy(mgr).
 		Named(ControllerName).
 		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles}).
