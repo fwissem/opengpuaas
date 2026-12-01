@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strconv"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 
@@ -100,7 +101,7 @@ func cardNumbers(cards []inventory.Card) map[string]int {
 		order[i] = &cards[i]
 	}
 	slices.SortFunc(order, func(a, b *inventory.Card) int {
-		return cmp.Or(cmp.Compare(resourcePoolOf(a), resourcePoolOf(b)), cmp.Compare(a.Attribute, b.Attribute), cmp.Compare(a.ID, b.ID))
+		return cmp.Or(cmp.Compare(resourcePoolOf(a), resourcePoolOf(b)), compareAttribute(a, b), cmp.Compare(a.ID, b.ID))
 	})
 	numbers := make(map[string]int, len(order))
 	for i, c := range order {
@@ -126,27 +127,50 @@ func (c *Catalog) Pool(name string) (Pool, bool) {
 }
 
 // DeviceName is the name of a device of a pool: "<short> #<n>, <size> slice",
-// or "<short> #<n>, whole card" for a device of the card's full size. The
-// device is found by its driver's resource pool and name; an empty resource
-// pool (a reservation made before it was recorded) matches by name alone. ok
-// is false when the pool or the device is not known. A nil catalog knows none.
+// or "<short> #<n>, whole card" for a device of the card's full size on a card
+// with a counter set (or a single sized device). The device is found by its
+// driver's resource pool and name; an empty resource pool (a reservation made
+// before it was recorded) matches by name alone, and is refused when more than
+// one card has a device of that name. ok is false when the pool or the device
+// is not known. A nil catalog knows none.
 func (c *Catalog) DeviceName(pool, resourcePool, device string) (string, bool) {
 	p, ok := c.Pool(pool)
 	if !ok || p.Inventory == nil {
 		return "", false
 	}
+	var found *inventory.Card
+	var size resource.Quantity
 	for i := range p.Inventory.Cards {
 		card := &p.Inventory.Cards[i]
 		for _, m := range card.Members {
 			if m.Name != device || (resourcePool != "" && m.Pool != resourcePool) {
 				continue
 			}
-			what := MemoryLabel(m.Memory) + " slice"
-			if m.Memory.Cmp(card.FullSize) == 0 {
-				what = "whole card"
+			if found != nil {
+				return "", false
 			}
-			return fmt.Sprintf("%s #%d, %s", p.short, p.CardNumber(card), what), true
+			found, size = card, m.Memory
 		}
 	}
-	return "", false
+	if found == nil {
+		return "", false
+	}
+	what := MemoryLabel(size) + " slice"
+	if size.Cmp(found.FullSize) == 0 && (found.Capacity != nil || len(found.Members) == 1) {
+		what = "whole card"
+	}
+	return fmt.Sprintf("%s #%d, %s", p.short, p.CardNumber(found), what), true
+}
+
+// compareAttribute orders cards by their card attribute: as numbers when the
+// inventory marks it an integer (10 after 2), as text otherwise.
+func compareAttribute(a, b *inventory.Card) int {
+	if a.AttributeInt && b.AttributeInt {
+		x, errx := strconv.ParseInt(a.Attribute, 10, 64)
+		y, erry := strconv.ParseInt(b.Attribute, 10, 64)
+		if errx == nil && erry == nil {
+			return cmp.Compare(x, y)
+		}
+	}
+	return cmp.Compare(a.Attribute, b.Attribute)
 }

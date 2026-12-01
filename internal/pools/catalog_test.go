@@ -39,9 +39,11 @@ func card(rp, set, attr, full string, devices map[string]string) inventory.Card 
 }
 
 func slicedCard(rp, set, attr string) inventory.Card {
-	return card(rp, set, attr, "80Gi", map[string]string{
+	c := card(rp, set, attr, "80Gi", map[string]string{
 		set + "-full": "80Gi", set + "-p0": "20Gi", set + "-p1": "20Gi",
 	})
+	c.Capacity = map[string]resource.Quantity{"memory": resource.MustParse("80Gi")} // a counter set
+	return c
 }
 
 func poolOf(model string, cards ...inventory.Card) *inventory.Pool {
@@ -193,5 +195,49 @@ func TestDeviceName(t *testing.T) {
 	noModel := NewCatalog([]string{name}, nil, map[string]*inventory.Pool{name: poolOf("", slicedCard("node-1", "gpu-0", "u0"))})
 	if got, _ := noModel.DeviceName(name, "node-1", "gpu-0-p0"); got != fmt.Sprintf("%s #1, 20 GB slice", name) {
 		t.Errorf("without a model: %q", got)
+	}
+}
+
+func TestCardNumbersIntegerAttribute(t *testing.T) {
+	const name = "gpu-a.example.com"
+	var cards []inventory.Card
+	for i := 11; i >= 0; i-- { // text order would put 10 and 11 before 2
+		c := slicedCard("node-1", fmt.Sprintf("gpu-%d", i), fmt.Sprint(i))
+		c.AttributeInt = true
+		cards = append(cards, c)
+	}
+	p := one(t, []string{name}, nil, map[string]*inventory.Pool{name: poolOf("M", cards...)}, name)
+	for i := range p.Inventory.Cards {
+		c := &p.Inventory.Cards[i]
+		if got, want := p.CardNumber(c), 12-i; got != want {
+			t.Errorf("card %s = %d, want %d", c.Attribute, got, want)
+		}
+	}
+}
+
+func TestDeviceNameWithoutCounters(t *testing.T) {
+	const name = "gpu-a.example.com"
+	devs := map[string]string{"d0": "20Gi", "d1": "20Gi", "d2": "20Gi", "d3": "20Gi"}
+	cat := NewCatalog([]string{name}, nil, map[string]*inventory.Pool{name: poolOf("M", card("n1", "gpu-0", "u0", "20Gi", devs))})
+	for d := range devs {
+		if got, _ := cat.DeviceName(name, "n1", d); got != "M #1, 20 GB slice" {
+			t.Errorf("%s = %q, want a slice", d, got)
+		}
+	}
+	single := NewCatalog([]string{name}, nil, map[string]*inventory.Pool{name: poolOf("M", card("n1", "gpu-0", "u0", "20Gi", map[string]string{"d0": "20Gi"}))})
+	if got, _ := single.DeviceName(name, "n1", "d0"); got != "M #1, whole card" {
+		t.Errorf("a single device = %q, want whole card", got)
+	}
+}
+
+func TestDeviceNameAmbiguousWithoutResourcePool(t *testing.T) {
+	const name = "gpu-a.example.com"
+	inv := poolOf("M", slicedCard("node-1", "gpu-0", "u0"), slicedCard("node-2", "gpu-0", "u1"))
+	cat := NewCatalog([]string{name}, nil, map[string]*inventory.Pool{name: inv})
+	if got, ok := cat.DeviceName(name, "", "gpu-0-p0"); ok {
+		t.Errorf("two nodes publish the name, got %q", got)
+	}
+	if got, ok := cat.DeviceName(name, "node-2", "gpu-0-p0"); !ok || got != "M #2, 20 GB slice" {
+		t.Errorf("with the resource pool: %q, %v", got, ok)
 	}
 }
