@@ -1,0 +1,291 @@
+package portal
+
+import (
+	"fmt"
+	"html"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/teams"
+)
+
+const (
+	squadKey    = "example.com/squad"
+	divisionKey = "example.com/division"
+)
+
+// labelNamespace sets labels on the namespace of the fake API, making it.
+func labelNamespace(s testServer, name string, kv ...string) {
+	ns := s.kube.namespaces[name]
+	if ns == nil {
+		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		s.kube.namespaces[name] = ns
+	}
+	if ns.Labels == nil {
+		ns.Labels = map[string]string{}
+	}
+	for i := 0; i+1 < len(kv); i += 2 {
+		ns.Labels[kv[i]] = kv[i+1]
+	}
+}
+
+// admittedIn puts a reserved assignment admitted in team.
+func admittedIn(s testServer, ns, name, team string) {
+	ga := reservedAssignment(ns, name, s.clk.Now().Add(-time.Hour), s.clk.Now().Add(23*time.Hour))
+	ga.Status.Team = team
+	s.kube.put(ga)
+}
+
+// previewFixture is the fake cluster of the preview tests. Under the default
+// key: team-a, team-b, team-c are teams of their own, other and plain-ns have
+// none. Under the candidate key squad (and division):
+//   - team-a is in team alpha (moves),
+//   - team-c has no squad (loses its team),
+//   - other is in newteam (gains a team),
+//   - team-b is still team-b, in organisation acme (organisation changes).
+func previewFixture(t *testing.T) testServer {
+	t.Helper()
+	s := newAdminServer(t)
+	labelNamespace(s, "team-a", squadKey, "alpha")
+	labelNamespace(s, "other", squadKey, "newteam")
+	labelNamespace(s, "team-b", squadKey, "team-b", divisionKey, "acme")
+	admittedIn(s, "team-a", "res-a", "team-a")
+	admittedIn(s, "team-b", "res-b", "team-b")
+	admittedIn(s, "team-c", "res-c", "team-c")
+	s.kube.gpuTeams = []v1alpha1.GPUTeam{
+		{ObjectMeta: metav1.ObjectMeta{Name: "t-b"}, Spec: v1alpha1.GPUTeamSpec{Team: "team-b", Enabled: true}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "t-c"}, Spec: v1alpha1.GPUTeamSpec{Team: "team-c", Enabled: true}},
+	}
+	return s
+}
+
+func previewURL(team, org string) string {
+	return "/admin/settings/preview?" + url.Values{"team": {team}, "org": {org}}.Encode()
+}
+
+// section returns the HTML of the section with this id, or fails.
+func section(t *testing.T, body, id string) string {
+	t.Helper()
+	m := regexp.MustCompile(`(?s)<section[^>]* id="` + id + `".*?</section>`).FindString(body)
+	if m == "" {
+		t.Fatalf("no section %q in the page", id)
+	}
+	return html.UnescapeString(m)
+}
+
+func TestSettingsPageShowsKeysAndCounts(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	rec := s.do("GET", "/admin/settings", "root")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /admin/settings: %d %s", rec.Code, rec.Body.String())
+	}
+	body := html.UnescapeString(rec.Body.String())
+	for _, want := range []string{teams.DefaultTeamKey, "organisations: off"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+	// team-a, team-b, team-c are one team each; other has an empty value.
+	for label, n := range map[string]int{"Teams": 3, "Namespaces with a team": 3, "Namespaces without a team": 1} {
+		if !regexp.MustCompile(`<dt>` + label + `</dt>\s*<dd>` + fmt.Sprint(n) + `</dd>`).MatchString(body) {
+			t.Errorf("no %q = %d in %s", label, n, body)
+		}
+	}
+	for _, want := range []string{`href="/admin/settings"`, `action="/admin/settings/preview"`, `name="team"`, `name="org"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page lacks %s", want)
+		}
+	}
+}
+
+func TestSettingsPageShowsOrganisationKey(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	s.kube.params.Data[teams.ParamOrgLabel] = divisionKey
+	body := html.UnescapeString(s.do("GET", "/admin/settings", "root").Body.String())
+	if !strings.Contains(body, divisionKey) || strings.Contains(body, "organisations: off") {
+		t.Errorf("the organisation key in force is not shown: %s", body)
+	}
+}
+
+func TestSettingsIsAdminOnly(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	for _, user := range []string{"alice", "mallory"} {
+		for _, p := range []string{"/admin/settings", previewURL(squadKey, "")} {
+			if rec := s.do("GET", p, user); rec.Code != http.StatusNotFound {
+				t.Errorf("GET %s as %s: %d, want 404", p, user, rec.Code)
+			}
+		}
+	}
+	if body := s.do("GET", "/inventory", "alice").Body.String(); strings.Contains(body, `/admin/settings`) {
+		t.Error("a user's page links to the Settings page")
+	}
+	if body := s.do("GET", "/admin/pools", "root").Body.String(); !strings.Contains(body, `href="/admin/settings"`) {
+		t.Error("the Admin navigation has no Settings entry")
+	}
+}
+
+func TestSettingsPreviewTables(t *testing.T) {
+	t.Parallel()
+	s := previewFixture(t)
+	rec := s.do("GET", previewURL(squadKey, divisionKey), "root")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview: %d %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for id, tc := range map[string]struct{ want, notWant []string }{
+		"moved":      {[]string{"team-a", "alpha"}, []string{"team-b", "team-c", "other"}},
+		"lost":       {[]string{"team-c"}, []string{"team-a", "team-b", "other"}},
+		"gained":     {[]string{"other", "newteam"}, []string{"team-a", "team-b", "team-c"}},
+		"org-change": {[]string{"team-b", "team-b / acme"}, []string{"team-a", "team-c", "other"}},
+	} {
+		sec := section(t, body, id)
+		for _, w := range tc.want {
+			if !strings.Contains(sec, w) {
+				t.Errorf("section %s lacks %q: %s", id, w, sec)
+			}
+		}
+		for _, w := range tc.notWant {
+			if strings.Contains(sec, w) {
+				t.Errorf("section %s holds %q: %s", id, w, sec)
+			}
+		}
+	}
+	// GPUTeam t-c (team-c) would match no namespace; t-b (team-b) still does.
+	orphans := section(t, body, "orphans")
+	if !strings.Contains(orphans, "t-c") || strings.Contains(orphans, "t-b") {
+		t.Errorf("GPUTeams matching no namespace: %s", orphans)
+	}
+	// res-a (team-a -> alpha) and res-c (team-c -> none) would turn
+	// TeamAccess False; res-b stays in team-b.
+	flagged := section(t, body, "flagged")
+	for _, want := range []string{"res-a", "TeamChanged", "res-c", "NoTeamLabel"} {
+		if !strings.Contains(flagged, want) {
+			t.Errorf("flagged reservations lack %q: %s", want, flagged)
+		}
+	}
+	if strings.Contains(flagged, "res-b") {
+		t.Errorf("res-b is flagged though its team stays: %s", flagged)
+	}
+	// The exact change, for the operator install and for a Kustomize overlay.
+	text := html.UnescapeString(body)
+	patch := `oc patch opengpuaas cluster --type merge -p '{"spec":{"teamLabel":"example.com/squad","organisationLabel":"example.com/division"}}'`
+	for _, want := range []string{patch, "teamLabel: example.com/squad", "organisationLabel: example.com/division"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the page lacks the change %q", want)
+		}
+	}
+	if len(s.kube.patches) != 0 || len(s.kube.created) != 0 || len(s.kube.namespacePatches()) != 0 {
+		t.Error("the preview wrote")
+	}
+}
+
+func TestSettingsPreviewOrganisationOffCommand(t *testing.T) {
+	t.Parallel()
+	s := previewFixture(t)
+	text := html.UnescapeString(s.do("GET", previewURL(squadKey, ""), "root").Body.String())
+	patch := `oc patch opengpuaas cluster --type merge -p '{"spec":{"teamLabel":"example.com/squad","organisationLabel":""}}'`
+	if !strings.Contains(text, patch) || !strings.Contains(text, "teamLabel: example.com/squad") {
+		t.Errorf("the change with organisations off is not shown: %s", text)
+	}
+	if strings.Contains(text, "organisationLabel: example.com") {
+		t.Error("an overlay line for an organisation key that is off")
+	}
+}
+
+func TestSettingsPreviewRefusesInvalidKeys(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	tests := map[string]struct{ team, org, reason string }{
+		"not a label key":   {"bad key!", "", "is not a label key"},
+		"no team key":       {"", "", "is required"},
+		"same key twice":    {squadKey, squadKey, "must differ"},
+		"reserved prefix":   {"kubernetes.io/team", "", "reserves"},
+		"bad organisation":  {squadKey, "not ok!", "organisation label"},
+		"team key too long": {strings.Repeat("a", 300), "", "is not a label key"},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			rec := s.do("GET", previewURL(tc.team, tc.org), "root")
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status %d, want 400: %s", rec.Code, rec.Body.String())
+			}
+			if body := html.UnescapeString(rec.Body.String()); !strings.Contains(body, tc.reason) || strings.Contains(body, `id="moved"`) {
+				t.Errorf("the page does not say why (%q) or shows a preview: %s", tc.reason, body)
+			}
+		})
+	}
+}
+
+func TestSettingsPreviewRowsAreBounded(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	for i := range settingsRowCap + 1 {
+		labelNamespace(s, fmt.Sprintf("bulk-%03d", i), squadKey, "bulk")
+	}
+	body := s.do("GET", previewURL(squadKey, ""), "root").Body.String()
+	gained := section(t, body, "gained")
+	if got := strings.Count(gained, "bulk-"); got != settingsRowCap {
+		t.Errorf("%d rows, want %d", got, settingsRowCap)
+	}
+	if !strings.Contains(gained, "bulk-499") || strings.Contains(gained, "bulk-500") {
+		t.Error("the rows are not the first 500 by name")
+	}
+	if !strings.Contains(gained, "Showing the first 500 of 501") {
+		t.Errorf("the full count is not shown: %s", gained[:min(len(gained), 400)])
+	}
+}
+
+// TestSettingsHasNoApplyControl: decision 19, the portal never writes its own
+// configuration: the pages hold no form that writes, and no Apply, Save or
+// Confirm button.
+func TestSettingsHasNoApplyControl(t *testing.T) {
+	t.Parallel()
+	s := previewFixture(t)
+	forms := regexp.MustCompile(`(?i)<form[^>]*>`)
+	buttons := regexp.MustCompile(`(?is)<button[^>]*>(.*?)</button>`)
+	for _, p := range []string{"/admin/settings", previewURL(squadKey, divisionKey)} {
+		body := s.do("GET", p, "root").Body.String()
+		for _, f := range forms.FindAllString(body, -1) {
+			// The header's Sign out form is the only form that posts.
+			if strings.Contains(f, "/sign-out") {
+				continue
+			}
+			if !strings.Contains(strings.ToLower(f), `method="get"`) || !strings.Contains(f, "/admin/settings") {
+				t.Errorf("%s: unexpected form %s", p, f)
+			}
+		}
+		for _, b := range buttons.FindAllStringSubmatch(body, -1) {
+			if text := strings.TrimSpace(b[1]); regexp.MustCompile(`(?i)apply|save|confirm`).MatchString(text) {
+				t.Errorf("%s: a %q button", p, text)
+			}
+		}
+	}
+	// And no write route under /admin/settings.
+	for _, method := range []string{"POST", "PUT", "PATCH", "DELETE"} {
+		if rec := s.do(method, "/admin/settings", "root"); rec.Code != http.StatusMethodNotAllowed && rec.Code != http.StatusNotFound {
+			t.Errorf("%s /admin/settings: %d", method, rec.Code)
+		}
+	}
+}
+
+func TestSettingsKeysUnreadableIs503(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	s.kube.params = nil
+	for _, p := range []string{"/admin/settings", previewURL(squadKey, "")} {
+		if rec := s.do("GET", p, "root"); rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("GET %s with no parameters: %d, want 503", p, rec.Code)
+		}
+	}
+}
