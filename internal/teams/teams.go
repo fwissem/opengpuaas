@@ -22,6 +22,15 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
+const (
+	// DefaultTeamKey is the team label key when a site sets none.
+	DefaultTeamKey = "opengpuaas.io/team"
+	// ParamTeamLabel and ParamOrgLabel are the keys of the policy parameter
+	// ConfigMap that hold the two label keys.
+	ParamTeamLabel = "teamLabel"
+	ParamOrgLabel  = "organisationLabel"
+)
+
 // Keys are the label keys of the team and of the organisation.
 type Keys struct {
 	// Team is the team label key.

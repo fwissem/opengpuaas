@@ -18,6 +18,14 @@ rules:
   - apiGroups: ["opengpuaas.io"]
     resources: ["gpureservations/status"]
     verbs: ["get", "patch"]
+  # Read the GPUTeams and write only their status (namespaces, count,
+  # organisations, conditions). The controller creates none.
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gputeams"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gputeams/status"]
+    verbs: ["update", "patch"]
   # Create the claim that backs an assignment and delete it on release. The
   # claim spec is immutable, so no update or patch on the main resource.
   - apiGroups: ["resource.k8s.io"]
