@@ -23,7 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // Unit tests of the deletion after expiry (expiry.go).
@@ -76,7 +76,7 @@ func TestPodConsumers(t *testing.T) {
 	alloc := types.UID("alloc")
 	reservedFor := []resourcev1.ResourceClaimConsumerReference{
 		{APIGroup: ReservationAPIGroup, Resource: ReservationResource, Name: "ga", UID: "ga-uid"},
-		podEntry("gpua-ga-alloc", alloc),
+		podEntry("gpur-ga-alloc", alloc),
 		podEntry("web-1", "w1"),
 		{APIGroup: "example.com", Resource: "pods", Name: "not-a-pod", UID: "x"},
 		podEntry("web-2", "w2"),
@@ -93,14 +93,14 @@ func TestPodConsumers(t *testing.T) {
 
 func TestPodUsesClaimAndOwnerNote(t *testing.T) {
 	pod := &corev1.Pod{Spec: corev1.PodSpec{ResourceClaims: []corev1.PodResourceClaim{
-		{Name: "tpl", ResourceClaimTemplateName: ptr.To("gpua-x")},
-		{Name: "gpu", ResourceClaimName: ptr.To("gpua-x")},
+		{Name: "tpl", ResourceClaimTemplateName: ptr.To("gpur-x")},
+		{Name: "gpu", ResourceClaimName: ptr.To("gpur-x")},
 	}}}
-	if !podUsesClaim(pod, "gpua-x") || podUsesClaim(pod, "gpua-y") {
+	if !podUsesClaim(pod, "gpur-x") || podUsesClaim(pod, "gpur-y") {
 		t.Error("podUsesClaim: want the claim referenced by name only")
 	}
 	pod.Spec.ResourceClaims = pod.Spec.ResourceClaims[:1]
-	if podUsesClaim(pod, "gpua-x") {
+	if podUsesClaim(pod, "gpur-x") {
 		t.Error("podUsesClaim: a template of the same name is not the claim")
 	}
 	if note := ownerNote(pod); note != "" {
@@ -114,7 +114,7 @@ func TestPodUsesClaimAndOwnerNote(t *testing.T) {
 
 func TestStopRequeue(t *testing.T) {
 	at := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
-	ga := &v1alpha1.GPUAssignment{}
+	ga := &v1alpha1.GPUReservation{}
 	for _, tc := range []struct {
 		since time.Duration
 		want  time.Duration
@@ -194,13 +194,13 @@ func TestNextDeleteAfter(t *testing.T) {
 	}
 }
 
-func expiredAssignment(exp time.Time) *v1alpha1.GPUAssignment {
+func expiredAssignment(exp time.Time) *v1alpha1.GPUReservation {
 	e := metav1.NewTime(exp.Truncate(time.Second))
-	return &v1alpha1.GPUAssignment{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Status: v1alpha1.GPUAssignmentStatus{ExpiresAt: &e, Phase: v1alpha1.PhaseReserved}}
+	return &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Status: v1alpha1.GPUReservationStatus{ExpiresAt: &e, Phase: v1alpha1.PhaseReserved}}
 }
 
-func newGraceReconciler(grace time.Duration) *GPUAssignmentReconciler {
-	r := &GPUAssignmentReconciler{recorder: record.NewFakeRecorder(16), grace: &atomic.Int64{}}
+func newGraceReconciler(grace time.Duration) *GPUReservationReconciler {
+	r := &GPUReservationReconciler{recorder: record.NewFakeRecorder(16), grace: &atomic.Int64{}}
 	r.setExpiryGrace(grace)
 	return r
 }
@@ -221,7 +221,7 @@ func TestApplyExpirySetsDeleteAfter(t *testing.T) {
 	date := ga.Status.DeleteAfter.Time
 	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionExpired)
 	if c == nil || !strings.Contains(c.Message, "it will be deleted at "+date.UTC().Format(time.RFC3339)) ||
-		!strings.Contains(c.Message, "pods still using claim gpua-a are stopped then") {
+		!strings.Contains(c.Message, "pods still using claim gpur-a are stopped then") {
 		t.Errorf("Expired condition = %+v", c)
 	}
 	// Set by this reconcile: never acted on in it, even once passed.
@@ -322,7 +322,7 @@ func TestUpgradeGivesNotice(t *testing.T) {
 // plus the grace and at least the notice from now, and requeues at it.
 func TestReleaseClaimStopDate(t *testing.T) {
 	claim := &resourcev1.ResourceClaim{
-		ObjectMeta: metav1.ObjectMeta{Name: "gpua-a", Namespace: "ns"},
+		ObjectMeta: metav1.ObjectMeta{Name: "gpur-a", Namespace: "ns"},
 		Status: resourcev1.ResourceClaimStatus{
 			Allocation:  &resourcev1.AllocationResult{},
 			ReservedFor: []resourcev1.ResourceClaimConsumerReference{podEntry("web", "w")},
@@ -470,7 +470,7 @@ func podEvents(ctx context.Context, pod *corev1.Pod, reason string) (int, error)
 
 // setDeleteAfter stores a deletion or stop date as an administrator would:
 // the controller treats the stored date as authoritative.
-func setDeleteAfter(t *testing.T, ga *v1alpha1.GPUAssignment, at time.Time) {
+func setDeleteAfter(t *testing.T, ga *v1alpha1.GPUReservation, at time.Time) {
 	t.Helper()
 	ctx := testCtx(t)
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -488,9 +488,9 @@ func setDeleteAfter(t *testing.T, ga *v1alpha1.GPUAssignment, at time.Time) {
 
 // poke changes an annotation of the assignment, which makes the controller
 // reconcile it.
-func poke(t *testing.T, ga *v1alpha1.GPUAssignment) {
+func poke(t *testing.T, ga *v1alpha1.GPUReservation) {
 	t.Helper()
-	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUAssignment) {
+	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
 		metav1.SetMetaDataAnnotation(&g.ObjectMeta, "test/poke", randomSuffix(t))
 	}); err != nil {
 		t.Fatal(err)
@@ -545,11 +545,11 @@ func TestExpiryDeletion(t *testing.T) {
 	})
 
 	// Expire it: the duration shortened to one second.
-	if err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUAssignment) { g.Spec.Duration = metav1.Duration{Duration: time.Second} }); err != nil {
+	if err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = metav1.Duration{Duration: time.Second} }); err != nil {
 		t.Fatal(err)
 	}
 	published := time.Now()
-	expired := waitForAssignment(t, ga, "phase Expired with a deletion date", func(g *v1alpha1.GPUAssignment) bool {
+	expired := waitForAssignment(t, ga, "phase Expired with a deletion date", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseExpired && g.Status.DeleteAfter != nil
 	})
 	// The minimum notice is the grace: an hour from the publication.
@@ -576,7 +576,7 @@ func TestExpiryDeletion(t *testing.T) {
 	// Raising it moves the date later.
 	testReconciler.setExpiryGrace(48 * time.Hour)
 	poke(t, ga)
-	waitForAssignment(t, ga, "a later deletion date", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, "a later deletion date", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.DeleteAfter != nil && g.Status.DeleteAfter.After(first.Add(23*time.Hour))
 	})
 
@@ -593,7 +593,7 @@ func TestExpiryDeletion(t *testing.T) {
 		return !cur.DeletionTimestamp.IsZero() && cur.DeletionGracePeriodSeconds != nil && *cur.DeletionGracePeriodSeconds == 17,
 			fmt.Sprintf("deletion=%v grace=%v", cur.DeletionTimestamp, cur.DeletionGracePeriodSeconds)
 	})
-	stopping := waitForAssignment(t, ga, "Released false, StoppingPods", func(g *v1alpha1.GPUAssignment) bool {
+	stopping := waitForAssignment(t, ga, "Released false, StoppingPods", func(g *v1alpha1.GPUReservation) bool {
 		return hasCondition(g, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonStoppingPods)
 	})
 	if msg := meta.FindStatusCondition(stopping.Status.Conditions, v1alpha1.ConditionReleased).Message; !strings.Contains(msg, "user") {
@@ -716,10 +716,10 @@ func TestExpiryLimitLoweredGivesNotice(t *testing.T) {
 	published := time.Now()
 	// The controller reads the namespace's maximum when the expiry may
 	// change: a renewal under the lowered limit expires the assignment.
-	if err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUAssignment) { g.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour} }); err != nil {
+	if err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour} }); err != nil {
 		t.Fatal(err)
 	}
-	expired := waitForAssignment(t, ga, "phase Expired with a deletion date", func(g *v1alpha1.GPUAssignment) bool {
+	expired := waitForAssignment(t, ga, "phase Expired with a deletion date", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseExpired && g.Status.DeleteAfter != nil
 	})
 	if min := published.Add(MinNotice(time.Hour)).Add(-time.Second); expired.Status.DeleteAfter.Before(&metav1.Time{Time: min}) {
@@ -740,10 +740,10 @@ func TestDeleteExpiredLosesToRenewal(t *testing.T) {
 	ctx := testCtx(t)
 	ns := newNamespace(t, true)
 	ga := createAssignment(t, ns, "renewed", time.Second)
-	stale := waitForAssignment(t, ga, "phase Expired with a deletion date", func(g *v1alpha1.GPUAssignment) bool {
+	stale := waitForAssignment(t, ga, "phase Expired with a deletion date", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseExpired && g.Status.DeleteAfter != nil
 	})
-	if err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUAssignment) { g.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour} }); err != nil {
+	if err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour} }); err != nil {
 		t.Fatal(err)
 	}
 	before := countEvents(t, ga, corev1.EventTypeNormal, eventDeletedAfterExpiry)
@@ -757,7 +757,7 @@ func TestDeleteExpiredLosesToRenewal(t *testing.T) {
 	if n := countEvents(t, ga, corev1.EventTypeNormal, eventDeletedAfterExpiry); n != before {
 		t.Errorf("%s events went from %d to %d", eventDeletedAfterExpiry, before, n)
 	}
-	waitForAssignment(t, ga, "renewed: Expired false, no deletion date", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, "renewed: Expired false, no deletion date", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.DeleteAfter == nil && hasCondition(g, v1alpha1.ConditionExpired, metav1.ConditionFalse, v1alpha1.ReasonRenewed)
 	})
 }
@@ -782,7 +782,7 @@ func TestReleaseBeforeExpiryStopsPods(t *testing.T) {
 	if err := k8sClient.Delete(ctx, ga.DeepCopy()); err != nil {
 		t.Fatal(err)
 	}
-	waiting := waitForAssignment(t, ga, "ClaimInUse with a stop date", func(g *v1alpha1.GPUAssignment) bool {
+	waiting := waitForAssignment(t, ga, "ClaimInUse with a stop date", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.DeleteAfter != nil && hasCondition(g, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimInUse)
 	})
 	date := waiting.Status.DeleteAfter.Time
@@ -793,7 +793,7 @@ func TestReleaseBeforeExpiryStopsPods(t *testing.T) {
 		t.Errorf("ClaimInUse message %q lacks the stop date", msg)
 	}
 	// L4: a terminating assignment's date does not follow its spec.
-	if err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUAssignment) { g.Spec.Duration = metav1.Duration{Duration: time.Second} }); err != nil {
+	if err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = metav1.Duration{Duration: time.Second} }); err != nil {
 		t.Fatal(err)
 	}
 	consistently(t, time.Second, "after a spec change", func(ctx context.Context) string {
@@ -824,7 +824,7 @@ func TestReleaseBeforeExpiryStopsPods(t *testing.T) {
 	if late := stopped.Sub(date); late < -time.Second || late > inUseRequeue/2 {
 		t.Errorf("stopped %s after the stop date, want within %s", late, inUseRequeue/2)
 	}
-	waitForAssignment(t, ga, "StoppingPods", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, "StoppingPods", func(g *v1alpha1.GPUReservation) bool {
 		return hasCondition(g, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonStoppingPods)
 	})
 	if claim, err := getClaim(ctx, ga); err != nil || !claim.DeletionTimestamp.IsZero() || claim.Status.Allocation == nil {

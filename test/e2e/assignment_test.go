@@ -20,19 +20,19 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // These scenarios need the controller installed from deploy/ and the
 // simulated DRA driver (or a real one) offering a 20Gi device.
 
 const (
-	optInLabel    = "gaas/enabled"
+	optInLabel    = "opengpuaas/enabled"
 	consumerImage = "registry.access.redhat.com/ubi9/ubi-minimal:latest"
 	pollInterval  = 2 * time.Second
 )
 
-// requireAssignmentAPI fails fast when the GPUAssignment CRD is not served.
+// requireAssignmentAPI fails fast when the GPUReservation CRD is not served.
 func requireAssignmentAPI(t *testing.T) {
 	t.Helper()
 	gv := v1alpha1.GroupVersion.String()
@@ -41,11 +41,11 @@ func requireAssignmentAPI(t *testing.T) {
 		t.Fatalf("%s is not served (install the controller from deploy/ first): %v", gv, err)
 	}
 	for _, r := range list.APIResources {
-		if r.Name == "gpuassignments" {
+		if r.Name == "gpureservations" {
 			return
 		}
 	}
-	t.Fatalf("%s is served but has no gpuassignments resource (install the CRD from deploy/base/crd)", gv)
+	t.Fatalf("%s is served but has no gpureservations resource (install the CRD from deploy/base/crd)", gv)
 }
 
 // optIn labels the namespace so the controller reconciles assignments in it.
@@ -93,20 +93,20 @@ func poll(t *testing.T, timeout time.Duration, what string, cond func(ctx contex
 }
 
 // newAssignment asks for 20Gi of the first pool, the one the policies know.
-func newAssignment(ns, name string) *v1alpha1.GPUAssignment {
-	return &v1alpha1.GPUAssignment{
+func newAssignment(ns, name string) *v1alpha1.GPUReservation {
+	return &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
-		Spec: v1alpha1.GPUAssignmentSpec{
+		Spec: v1alpha1.GPUReservationSpec{
 			Pool:     firstPool(),
 			Memory:   resource.MustParse("20Gi"),
 			Duration: metav1.Duration{Duration: time.Hour},
-			// No requester: gpuassignment-policy accepts only the caller's own user
+			// No requester: gpureservation-policy accepts only the caller's own user
 			// name there, and the kubeconfig user varies between clusters.
 		},
 	}
 }
 
-func createAssignment(t *testing.T, ga *v1alpha1.GPUAssignment) {
+func createAssignment(t *testing.T, ga *v1alpha1.GPUReservation) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -123,9 +123,9 @@ func createAssignment(t *testing.T, ga *v1alpha1.GPUAssignment) {
 }
 
 // waitForAssignment polls the assignment until check accepts it.
-func waitForAssignment(t *testing.T, ga *v1alpha1.GPUAssignment, timeout time.Duration, what string, check func(*v1alpha1.GPUAssignment) bool) *v1alpha1.GPUAssignment {
+func waitForAssignment(t *testing.T, ga *v1alpha1.GPUReservation, timeout time.Duration, what string, check func(*v1alpha1.GPUReservation) bool) *v1alpha1.GPUReservation {
 	t.Helper()
-	got := &v1alpha1.GPUAssignment{}
+	got := &v1alpha1.GPUReservation{}
 	poll(t, timeout, what, func(ctx context.Context) (bool, string) {
 		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), got); err != nil {
 			return false, err.Error()
@@ -147,7 +147,7 @@ func consumerPod(ns, name, claim string) *corev1.Pod {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
 			Namespace: ns,
-			Labels:    map[string]string{"dra-gpu-portal/test": "true"},
+			Labels:    map[string]string{"opengpuaas/test": "true"},
 		},
 		Spec: corev1.PodSpec{
 			TerminationGracePeriodSeconds: ptr.To[int64](2),
@@ -196,7 +196,7 @@ func TestAssignmentReservesClaim(t *testing.T) {
 
 	ga := newAssignment(ns, "e2e")
 	createAssignment(t, ga)
-	got := waitForAssignment(t, ga, 3*time.Minute, "phase Reserved with claim and device", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, 3*time.Minute, "phase Reserved with claim and device", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.ClaimName != "" && g.Status.Device != ""
 	})
 	claimName, device := got.Status.ClaimName, got.Status.Device
@@ -205,7 +205,7 @@ func TestAssignmentReservesClaim(t *testing.T) {
 	// The allocation pod is gone once the reservation is in place.
 	poll(t, time.Minute, "allocation pod deleted", func(ctx context.Context) (bool, string) {
 		var pods corev1.PodList
-		err := k8sClient.List(ctx, &pods, client.InNamespace(ns), client.MatchingLabels{"gaas.dra-gpu-portal.io/role": "allocation"})
+		err := k8sClient.List(ctx, &pods, client.InNamespace(ns), client.MatchingLabels{"opengpuaas.io/role": "allocation"})
 		return err == nil && len(pods.Items) == 0, fmt.Sprintf("err=%v pods=%d", err, len(pods.Items))
 	})
 
@@ -232,7 +232,7 @@ func TestAssignmentReservesClaim(t *testing.T) {
 		return strings.Contains(string(raw), "GPU_DEVICE_"), string(raw)
 	})
 
-	waitForAssignment(t, ga, time.Minute, "consumers list the pod", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, time.Minute, "consumers list the pod", func(g *v1alpha1.GPUReservation) bool {
 		return slices.Contains(g.Status.Consumers, pod.Name)
 	})
 
@@ -243,7 +243,7 @@ func TestAssignmentReservesClaim(t *testing.T) {
 		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &corev1.Pod{})
 		return apierrors.IsNotFound(err), fmt.Sprint(err)
 	})
-	waitForAssignment(t, ga, time.Minute, "still Reserved without consumers", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, time.Minute, "still Reserved without consumers", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && len(g.Status.Consumers) == 0
 	})
 
@@ -254,7 +254,7 @@ func TestAssignmentReservesClaim(t *testing.T) {
 	}
 	poll(t, 2*time.Minute, "claim and assignment gone", func(ctx context.Context) (bool, string) {
 		cerr := k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: claimName}, &resourcev1.ResourceClaim{})
-		gerr := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &v1alpha1.GPUAssignment{})
+		gerr := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &v1alpha1.GPUReservation{})
 		return apierrors.IsNotFound(cerr) && apierrors.IsNotFound(gerr), fmt.Sprintf("claim: %v, assignment: %v", cerr, gerr)
 	})
 }
@@ -263,17 +263,17 @@ func TestAssignmentRejectedOutsideOptIn(t *testing.T) {
 	requireAssignmentAPI(t)
 	ns := newTestNamespace(t, "reject")
 
-	// gpuassignment-policy refuses the assignment at admission; the
+	// gpureservation-policy refuses the assignment at admission; the
 	// controller's own rejection (phase Failed, reason Rejected) is the
 	// fallback and is covered by the envtest suite.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	err := k8sClient.Create(ctx, newAssignment(ns, "e2e-rejected"))
 	if err == nil {
-		t.Fatal("assignment in a namespace not opted in was admitted, want it denied by gpuassignment-policy")
+		t.Fatal("assignment in a namespace not opted in was admitted, want it denied by gpureservation-policy")
 	}
 	if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "is not enabled for GPU assignments") {
-		t.Fatalf("create in a namespace not opted in: got %v, want the gpuassignment-policy denial", err)
+		t.Fatalf("create in a namespace not opted in: got %v, want the gpureservation-policy denial", err)
 	}
 	t.Logf("denied: %v", err)
 

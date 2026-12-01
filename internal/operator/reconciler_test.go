@@ -13,7 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 func routeWith(host string, ingress ...any) *unstructured.Unstructured {
@@ -152,8 +152,8 @@ func (k *nsKube) Create(context.Context, client.Object) error                   
 func (k *nsKube) Delete(context.Context, client.Object, ...client.DeleteOption) error { return nil }
 
 // TestInstallMarker: once the namespace carries the install marker of this
-// DRAGPUPortal, the operator's own ReplicaSet and Pod do not stop the
-// install; without it, or with the marker of another DRAGPUPortal, any
+// OpenGPUaaS, the operator's own ReplicaSet and Pod do not stop the
+// install; without it, or with the marker of another OpenGPUaaS, any
 // workload does, a Deployment with the operator's label and a rendered name
 // included.
 func TestInstallMarker(t *testing.T) {
@@ -164,7 +164,7 @@ func TestInstallMarker(t *testing.T) {
 	}
 	managed := map[string]string{ManagedByLabel: ManagedByValue}
 	ns := corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: DefaultNamespace, Labels: map[string]string{ApplicationNamespaceLabel: "true"}}}
-	cr := &v1alpha1.DRAGPUPortal{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DRAGPUPortalName, UID: "cr-uid"}}
+	cr := &v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName, UID: "cr-uid"}}
 	accept := func(marker string, workloads map[string]map[string]string) (bool, []string) {
 		t.Helper()
 		n := *ns.DeepCopy()
@@ -182,7 +182,7 @@ func TestInstallMarker(t *testing.T) {
 	own := map[string]map[string]string{
 		"Deployment/" + PortalDeployment:                managed,
 		"ReplicaSet/" + PortalDeployment + "-7d9f8b6c5": managed,
-		"Pod/" + PortalDeployment + "-7d9f8b6c5-x2k4q":  {"app": "dra-gpu-portal-portal"},
+		"Pod/" + PortalDeployment + "-7d9f8b6c5-x2k4q":  {"app": "opengpuaas-portal"},
 	}
 	if ok, use := accept("cr-uid", own); !ok || len(use) != 0 {
 		t.Errorf("with the marker, the operator's own workloads stop the install: %v", use)
@@ -192,7 +192,7 @@ func TestInstallMarker(t *testing.T) {
 		t.Errorf("without the marker, a labelled Deployment with a rendered name: accepted %v, %v", ok, use)
 	}
 	if ok, use := accept("another-uid", planted); ok || !slices.Equal(use, []string{"Deployment/" + PortalDeployment}) {
-		t.Errorf("with another DRAGPUPortal's marker: accepted %v, %v", ok, use)
+		t.Errorf("with another OpenGPUaaS's marker: accepted %v, %v", ok, use)
 	}
 	rc := map[string]map[string]string{"ReplicationController/old": nil}
 	if ok, use := accept("", rc); ok || !slices.Equal(use, []string{"ReplicationController/old"}) {

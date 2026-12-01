@@ -19,7 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // Deletion after expiry (docs/architecture.md, section 5, "Duration, expiry
@@ -108,8 +108,8 @@ func NextDeleteAfter(prev *metav1.Time, publishedAt, expiresAt time.Time, grace 
 }
 
 // expiryGrace returns --expiry-grace. A reconciler built without
-// NewGPUAssignmentReconciler (unit tests) has the default.
-func (r *GPUAssignmentReconciler) expiryGrace() time.Duration {
+// NewGPUReservationReconciler (unit tests) has the default.
+func (r *GPUReservationReconciler) expiryGrace() time.Duration {
 	if r.grace == nil {
 		return DefaultExpiryGrace
 	}
@@ -118,14 +118,14 @@ func (r *GPUAssignmentReconciler) expiryGrace() time.Duration {
 
 // setExpiryGrace changes --expiry-grace at run time. The suite uses it to
 // test deletions without waiting three days.
-func (r *GPUAssignmentReconciler) setExpiryGrace(d time.Duration) {
+func (r *GPUReservationReconciler) setExpiryGrace(d time.Duration) {
 	r.grace.Store(int64(d))
 }
 
 // nextDeleteAfter is the deletion date of an expired assignment
 // (NextDeleteAfter). Its previous date was first published when its Expired
 // condition turned true, in the same status write.
-func (r *GPUAssignmentReconciler) nextDeleteAfter(ga *v1alpha1.GPUAssignment, now time.Time) time.Time {
+func (r *GPUReservationReconciler) nextDeleteAfter(ga *v1alpha1.GPUReservation, now time.Time) time.Time {
 	var publishedAt time.Time
 	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionExpired); c != nil && c.Status == metav1.ConditionTrue {
 		// As the API stores it, so the date read back does not move.
@@ -137,7 +137,7 @@ func (r *GPUAssignmentReconciler) nextDeleteAfter(ga *v1alpha1.GPUAssignment, no
 // releaseStopDate is the stop date of a deleted assignment whose claim pods
 // still use, set when its release starts waiting for them: the expiry plus
 // the grace, and at least the minimum notice from now.
-func (r *GPUAssignmentReconciler) releaseStopDate(ga *v1alpha1.GPUAssignment, now time.Time) time.Time {
+func (r *GPUReservationReconciler) releaseStopDate(ga *v1alpha1.GPUReservation, now time.Time) time.Time {
 	expiresAt := now
 	if ga.Status.ExpiresAt != nil {
 		expiresAt = ga.Status.ExpiresAt.Time
@@ -149,7 +149,7 @@ func (r *GPUAssignmentReconciler) releaseStopDate(ga *v1alpha1.GPUAssignment, no
 // read it (orig) when this reconcile leaves it unchanged (ga), and whether
 // it has passed at now. A date this reconcile set or moved, or none, is not
 // returned: it is acted on only once read back.
-func publishedDate(orig, ga *v1alpha1.GPUAssignment, now time.Time) (time.Time, bool) {
+func publishedDate(orig, ga *v1alpha1.GPUReservation, now time.Time) (time.Time, bool) {
 	stored, cur := orig.Status.DeleteAfter, ga.Status.DeleteAfter
 	if stored == nil || cur == nil || !stored.Equal(cur) {
 		return time.Time{}, false
@@ -160,7 +160,7 @@ func publishedDate(orig, ga *v1alpha1.GPUAssignment, now time.Time) (time.Time, 
 // dueForDeletion reports whether the controller deletes the assignment now:
 // it is flagged Expired and the deletion date it had when this reconcile
 // read it, unchanged by this reconcile, has passed.
-func dueForDeletion(orig, ga *v1alpha1.GPUAssignment, now time.Time) bool {
+func dueForDeletion(orig, ga *v1alpha1.GPUReservation, now time.Time) bool {
 	if ga.Status.Phase != v1alpha1.PhaseExpired || !meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionExpired) {
 		return false
 	}
@@ -171,7 +171,7 @@ func dueForDeletion(orig, ga *v1alpha1.GPUAssignment, now time.Time) bool {
 // deletionRequeue is when to look again at an expired assignment for its
 // deletion date: at the date, or shortly when this reconcile published a
 // date that has already passed. Zero when there is none to wait for.
-func deletionRequeue(orig, ga *v1alpha1.GPUAssignment, now time.Time) time.Duration {
+func deletionRequeue(orig, ga *v1alpha1.GPUReservation, now time.Time) time.Duration {
 	if ga.Status.DeleteAfter == nil || ga.Status.Phase != v1alpha1.PhaseExpired {
 		return 0
 	}
@@ -190,7 +190,7 @@ func deletionRequeue(orig, ga *v1alpha1.GPUAssignment, now time.Time) time.Durat
 // the version, the delete fails, and the next reconcile looks again.
 // controller-restrictions-assignments admits the delete only for an
 // assignment stored as Expired with a deletion date.
-func (r *GPUAssignmentReconciler) deleteExpired(ctx context.Context, ga *v1alpha1.GPUAssignment) (ctrl.Result, error) {
+func (r *GPUReservationReconciler) deleteExpired(ctx context.Context, ga *v1alpha1.GPUReservation) (ctrl.Result, error) {
 	uid, rv := ga.UID, ga.ResourceVersion
 	err := r.client.Delete(ctx, ga, client.Preconditions{UID: &uid, ResourceVersion: &rv})
 	switch {
@@ -213,7 +213,7 @@ func (r *GPUAssignmentReconciler) deleteExpired(ctx context.Context, ga *v1alpha
 
 // actionEvent records an event of an action already taken: it is emitted
 // even when the status write of the reconcile fails (eventBuffer.actionf).
-func (r *GPUAssignmentReconciler) actionEvent(obj runtime.Object, eventType, reason, format string, args ...any) {
+func (r *GPUReservationReconciler) actionEvent(obj runtime.Object, eventType, reason, format string, args ...any) {
 	if r.events == nil {
 		r.recorder.Eventf(obj, eventType, reason, format, args...)
 		return
@@ -276,7 +276,7 @@ func ownerNote(pod *corev1.Pod) string {
 // deleted on the strength of its predecessor's entry. Owners (ReplicaSets,
 // Jobs, StatefulSets) are not touched: they make a replacement, which waits
 // for a claim that is being deleted, then gone.
-func (r *GPUAssignmentReconciler) stopConsumers(ctx context.Context, ga *v1alpha1.GPUAssignment, claim *resourcev1.ResourceClaim, allocUID types.UID, consumers []string, at time.Time) (ctrl.Result, bool, error) {
+func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim, allocUID types.UID, consumers []string, at time.Time) (ctrl.Result, bool, error) {
 	if ga.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, false, nil
 	}
@@ -355,7 +355,7 @@ func (r *GPUAssignmentReconciler) stopConsumers(ctx context.Context, ga *v1alpha
 }
 
 // endedNote says how the assignment ended, for the event on a stopped pod.
-func endedNote(ga *v1alpha1.GPUAssignment) string {
+func endedNote(ga *v1alpha1.GPUReservation) string {
 	if ga.Status.ExpiresAt != nil && !ga.Status.ExpiresAt.After(ga.DeletionTimestamp.Time) {
 		return "expired at " + ga.Status.ExpiresAt.UTC().Format(time.RFC3339) + " and was deleted"
 	}
@@ -365,7 +365,7 @@ func endedNote(ga *v1alpha1.GPUAssignment) string {
 // stopRequeue backs off while stopped pods terminate: a quarter of the time
 // since the stop began (the later of the deletion date and the
 // assignment's deletion), between minStopRequeue and maxStopRequeue.
-func stopRequeue(ga *v1alpha1.GPUAssignment, at, now time.Time) time.Duration {
+func stopRequeue(ga *v1alpha1.GPUReservation, at, now time.Time) time.Duration {
 	start := at
 	if ga.DeletionTimestamp != nil && ga.DeletionTimestamp.After(start) {
 		start = ga.DeletionTimestamp.Time

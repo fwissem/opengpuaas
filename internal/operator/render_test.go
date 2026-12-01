@@ -20,18 +20,18 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/yaml"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // baseImages are the images deploy/base carries.
 var baseImages = Images{
-	Application:   "example.invalid/dra-gpu-portal:latest",
+	Application:   "example.invalid/opengpuaas:latest",
 	OAuthProxy:    "example.invalid/oauth-proxy:latest",
 	AllocationPod: "registry.access.redhat.com/ubi9/ubi-micro@sha256:dbd325b96bcd432dd42816d31412bdf1dc0fb973b79ed310344bc23c76c068db",
 }
 
 const (
-	digestA = "registry.example.com/dra-gpu-portal@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	digestA = "registry.example.com/opengpuaas@sha256:1111111111111111111111111111111111111111111111111111111111111111"
 	digestB = "registry.example.com/ose-oauth-proxy-rhel9@sha256:2222222222222222222222222222222222222222222222222222222222222222"
 	digestC = "registry.example.com/ubi9/ubi-micro@sha256:3333333333333333333333333333333333333333333333333333333333333333"
 )
@@ -117,30 +117,30 @@ func TestRenderBaseSettingsReproducesBase(t *testing.T) {
 	}
 }
 
-func customSpec() v1alpha1.DRAGPUPortalSpec {
+func customSpec() v1alpha1.OpenGPUaaSSpec {
 	pos := "slot"
 	grace := metav1.Duration{Duration: 48 * time.Hour}
-	return v1alpha1.DRAGPUPortalSpec{
+	return v1alpha1.OpenGPUaaSSpec{
 		Namespace:             "gpu-apps",
-		Images:                v1alpha1.DRAGPUPortalImages{Application: digestA, OAuthProxy: digestB, AllocationPod: digestC},
-		Route:                 v1alpha1.DRAGPUPortalRoute{Host: "gpu-portal.apps.example.com"},
+		Images:                v1alpha1.OpenGPUaaSImages{Application: digestA, OAuthProxy: digestB, AllocationPod: digestC},
+		Route:                 v1alpha1.OpenGPUaaSRoute{Host: "gpu-portal.apps.example.com"},
 		Pools:                 []string{"gpu-x.example.com", "gpu-y.example.com", "gpu-z.example.com"},
 		ExtendedResourceNames: []string{"example.com/gpu"},
-		Attributes:            v1alpha1.DRAGPUPortalAttributes{Product: "productName", Card: "parentUUID", Position: &pos},
+		Attributes:            v1alpha1.OpenGPUaaSAttributes{Product: "productName", Card: "parentUUID", Position: &pos},
 		OptInLabel:            "example.com/gpu-enabled",
 		MaxDuration:           &metav1.Duration{Duration: 72 * time.Hour},
 		DefaultDuration:       &metav1.Duration{Duration: 8 * time.Hour},
 		ExpiryGrace:           &grace,
-		Placement: v1alpha1.DRAGPUPortalPlacement{
+		Placement: v1alpha1.OpenGPUaaSPlacement{
 			Packing: "none", SerializePerPool: ptr(false), SerializeTimeout: &metav1.Duration{Duration: 10 * time.Minute},
 			PositionPreference: ptr(true),
 		},
-		Secrets: v1alpha1.DRAGPUPortalSecrets{Session: "my-session", OAuthClient: "my-oauth"},
-		Resources: v1alpha1.DRAGPUPortalResources{Controller: &corev1.ResourceRequirements{
+		Secrets: v1alpha1.OpenGPUaaSSecrets{Session: "my-session", OAuthClient: "my-oauth"},
+		Resources: v1alpha1.OpenGPUaaSResources{Controller: &corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")},
 		}},
-		AllocationPod: v1alpha1.DRAGPUPortalAllocationPod{TolerationKeys: []string{"nvidia.com/gpu", "example.com/dedicated"}},
-		NodePlacement: v1alpha1.DRAGPUPortalNodePlacement{
+		AllocationPod: v1alpha1.OpenGPUaaSAllocationPod{TolerationKeys: []string{"nvidia.com/gpu", "example.com/dedicated"}},
+		NodePlacement: v1alpha1.OpenGPUaaSNodePlacement{
 			NodeSelector: map[string]string{"node-role.kubernetes.io/infra": ""},
 			Tolerations:  []corev1.Toleration{{Key: "node-role.kubernetes.io/infra", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}},
 		},
@@ -153,7 +153,7 @@ func renderCustom(t *testing.T) (Settings, Rendered) {
 	t.Helper()
 	s := FromSpec(customSpec(), Images{})
 	s.PublicURL = "https://" + s.RouteHost
-	if err := s.Validate("dra-gpu-portal-operator", "apps.example.com"); err != nil {
+	if err := s.Validate("opengpuaas-operator", "apps.example.com"); err != nil {
 		t.Fatal(err)
 	}
 	r, err := Render(s)
@@ -213,14 +213,14 @@ func TestRenderAppliesSettings(t *testing.T) {
 		}
 	}
 
-	ctrlSA := "system:serviceaccount:gpu-apps:dra-gpu-portal-controller"
-	portalSA := "system:serviceaccount:gpu-apps:dra-gpu-portal-portal"
+	ctrlSA := "system:serviceaccount:gpu-apps:opengpuaas-controller"
+	portalSA := "system:serviceaccount:gpu-apps:opengpuaas-portal"
 	pools := strings.Join(s.Pools, ",")
 
 	c := argsOf(t, r, ControllerDeployment)
 	for k, v := range map[string]string{
 		"--pools": pools, "--allocation-pod-image": digestC, "--opt-in-label": s.OptInLabel, "--max-duration": "72h",
-		"--product-attribute": "productName", "--card-attribute": "parentUUID", "--policy-params": "gpu-apps/dra-gpu-portal-policy-params",
+		"--product-attribute": "productName", "--card-attribute": "parentUUID", "--policy-params": "gpu-apps/opengpuaas-policy-params",
 		"--packing": "none", "--serialize-per-pool": "false", "--serialize-timeout": "10m", "--position-attribute": "slot",
 		"--position-preference": "true", "--expiry-grace": "48h",
 		"--allocation-pod-tolerations": "nvidia.com/gpu,example.com/dedicated",
@@ -238,7 +238,7 @@ func TestRenderAppliesSettings(t *testing.T) {
 			t.Errorf("portal %s=%q, want %q", k, p[k], v)
 		}
 	}
-	if got := argsOf(t, r, ProxyDeployment)["--upstream"]; got != "https://dra-gpu-portal-portal.gpu-apps.svc:8443" {
+	if got := argsOf(t, r, ProxyDeployment)["--upstream"]; got != "https://opengpuaas-portal.gpu-apps.svc:8443" {
 		t.Errorf("proxy --upstream=%s", got)
 	}
 	for name, img := range map[string]string{ControllerDeployment: digestA, PortalDeployment: digestA, ProxyDeployment: digestB} {
@@ -311,7 +311,7 @@ func TestRenderAppliesSettings(t *testing.T) {
 	}
 	b := decode[admissionregistrationv1.ValidatingAdmissionPolicyBinding](t, r.Find("ValidatingAdmissionPolicyBinding", paramsPolicyBinding))
 	if b.Spec.ParamRef.Namespace != "gpu-apps" {
-		t.Errorf("gpuassignment-policy binding reads parameters from %s", b.Spec.ParamRef.Namespace)
+		t.Errorf("gpureservation-policy binding reads parameters from %s", b.Spec.ParamRef.Namespace)
 	}
 
 	route := r.Find("Route", RouteName)
@@ -330,7 +330,7 @@ func TestRenderAppliesSettings(t *testing.T) {
 	for _, objs := range r {
 		for _, u := range objs {
 			data, _ := yaml.Marshal(u.Object)
-			for _, leftover := range []string{":dra-gpu-portal:", ".dra-gpu-portal.svc", "namespace: dra-gpu-portal\n", "dra-gpu-portal/dra-gpu-portal-policy-params", `request.namespace == "dra-gpu-portal"`} {
+			for _, leftover := range []string{":opengpuaas:", ".opengpuaas.svc", "namespace: opengpuaas\n", "opengpuaas/opengpuaas-policy-params", `request.namespace == "opengpuaas"`} {
 				if bytes.Contains(data, []byte(leftover)) {
 					t.Errorf("%s %s still contains %q", u.GetKind(), u.GetName(), leftover)
 				}

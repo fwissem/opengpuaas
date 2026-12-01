@@ -10,12 +10,12 @@ metadata:
   name: dra-sim-driver-b
   labels:
     app.kubernetes.io/component: kubeletplugin
-    dra-gpu-portal/pool: b
+    opengpuaas/pool: b
 spec:
   selector:
     matchLabels:
       app.kubernetes.io/component: kubeletplugin
-      dra-gpu-portal/pool: b
+      opengpuaas/pool: b
   updateStrategy:
     type: RollingUpdate
     rollingUpdate:
@@ -25,7 +25,7 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/component: kubeletplugin
-        dra-gpu-portal/pool: b
+        opengpuaas/pool: b
     spec:
       serviceAccountName: dra-sim-driver-b # pool
       terminationGracePeriodSeconds: 15

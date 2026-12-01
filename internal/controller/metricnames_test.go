@@ -41,12 +41,12 @@ func TestMetricNames(t *testing.T) {
 		t.Errorf("MetricNames() = %v, want %v", got, want)
 	}
 
-	// Every gpuportal_ family the registry serves is listed.
+	// Every opengpuaas_ family the registry serves is listed.
 	for name, f := range gather(t) {
 		if f.GetType() == dto.MetricType_HISTOGRAM {
 			name += "_bucket"
 		}
-		if strings.HasPrefix(name, "gpuportal_") && !slices.Contains(got, name) {
+		if strings.HasPrefix(name, "opengpuaas_") && !slices.Contains(got, name) {
 			t.Errorf("registered metric %s is not in MetricNames", name)
 		}
 	}

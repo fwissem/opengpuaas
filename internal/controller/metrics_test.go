@@ -9,7 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
-	"github.com/fwissem/dra-gpu-portal/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
 // gather returns the metric families of the controller-runtime registry by name.

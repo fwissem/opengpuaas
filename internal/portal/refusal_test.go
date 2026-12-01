@@ -11,7 +11,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/auth"
 )
 
 // wantRefusalPage checks that rec is the message page of a refusal: code,

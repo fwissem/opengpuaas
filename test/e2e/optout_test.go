@@ -16,7 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // optOut removes the opt-in label of the namespace, as a cluster admin does.
@@ -30,7 +30,7 @@ func optOut(t *testing.T, ns string) {
 	}
 }
 
-func namespaceCondition(g *v1alpha1.GPUAssignment, status metav1.ConditionStatus, reason string) bool {
+func namespaceCondition(g *v1alpha1.GPUReservation, status metav1.ConditionStatus, reason string) bool {
 	c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionNamespaceEnabled)
 	return c != nil && c.Status == status && c.Reason == reason
 }
@@ -54,10 +54,10 @@ func TestOptOutKeepsRunningAssignments(t *testing.T) {
 	ga := newAssignment(ns, "running")
 	ga.Spec.Requester = testUser
 	if err := alice.Create(opCtx(), ga); err != nil {
-		t.Fatalf("create a GPUAssignment as %s: %v", testUser, err)
+		t.Fatalf("create a GPUReservation as %s: %v", testUser, err)
 	}
 	t.Cleanup(func() { deleteAssignment(t, ga) })
-	got := waitForAssignment(t, ga, 3*time.Minute, "phase Reserved, NamespaceEnabled=True", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, 3*time.Minute, "phase Reserved, NamespaceEnabled=True", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.ClaimName != "" &&
 			namespaceCondition(g, metav1.ConditionTrue, v1alpha1.ReasonNamespaceEnabled)
 	})
@@ -86,7 +86,7 @@ func TestOptOutKeepsRunningAssignments(t *testing.T) {
 	poll(t, 3*time.Minute, "consumer pod Running", podRunning)
 
 	optOut(t, ns)
-	got = waitForAssignment(t, ga, 90*time.Second, "NamespaceEnabled=False after opt-out", func(g *v1alpha1.GPUAssignment) bool {
+	got = waitForAssignment(t, ga, 90*time.Second, "NamespaceEnabled=False after opt-out", func(g *v1alpha1.GPUReservation) bool {
 		return namespaceCondition(g, metav1.ConditionFalse, v1alpha1.ReasonNamespaceDisabled)
 	})
 	msg := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionNamespaceEnabled).Message
@@ -111,7 +111,7 @@ func TestOptOutKeepsRunningAssignments(t *testing.T) {
 	wantPolicyDenial(t, "new assignment after opt-out", err, "is not enabled for GPU assignments")
 
 	optInOnly(t, ns)
-	got = waitForAssignment(t, ga, 90*time.Second, "NamespaceEnabled=True after re-enabling", func(g *v1alpha1.GPUAssignment) bool {
+	got = waitForAssignment(t, ga, 90*time.Second, "NamespaceEnabled=True after re-enabling", func(g *v1alpha1.GPUReservation) bool {
 		return namespaceCondition(g, metav1.ConditionTrue, v1alpha1.ReasonNamespaceEnabled)
 	})
 	if got.Status.Phase != v1alpha1.PhaseReserved {
@@ -130,7 +130,7 @@ func TestOptOutKeepsRunningAssignments(t *testing.T) {
 		t.Fatalf("delete assignment: %v", err)
 	}
 	poll(t, 2*time.Minute, "assignment gone", func(ctx context.Context) (bool, string) {
-		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &v1alpha1.GPUAssignment{})
+		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &v1alpha1.GPUReservation{})
 		return apierrors.IsNotFound(err), fmt.Sprint(err)
 	})
 }

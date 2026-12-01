@@ -14,7 +14,7 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // Card packing on the first pool, which the simulated driver publishes as two
@@ -27,9 +27,9 @@ import (
 // "gpu/preferred", whichever the setting.
 const (
 	// preferredCardAnnotation records the card a packed claim prefers.
-	preferredCardAnnotation = "gaas.dra-gpu-portal.io/preferred-card"
+	preferredCardAnnotation = "opengpuaas.io/preferred-card"
 	// preferredPositionAnnotation records the position a claim prefers.
-	preferredPositionAnnotation = "gaas.dra-gpu-portal.io/preferred-position"
+	preferredPositionAnnotation = "opengpuaas.io/preferred-position"
 	requestPreferred            = "gpu/preferred"
 	requestPosition             = "gpu/position"
 	// partitionsPerCard is the simulated first pool's 20Gi partitions per card.
@@ -40,7 +40,7 @@ const (
 // claims, as "namespace/claim=device".
 func poolAllocations(ctx context.Context, driver string) ([]string, error) {
 	var claims resourcev1.ResourceClaimList
-	if err := k8sClient.List(ctx, &claims, client.MatchingLabels{"app.kubernetes.io/part-of": "dra-gpu-portal"}); err != nil {
+	if err := k8sClient.List(ctx, &claims, client.MatchingLabels{"app.kubernetes.io/part-of": "opengpuaas"}); err != nil {
 		return nil, err
 	}
 	var held []string
@@ -78,11 +78,11 @@ func waitFirstPoolFree(t *testing.T) string {
 
 // reserveOne creates a 20Gi assignment on the first pool and waits until it
 // is reserved with a card.
-func reserveOne(t *testing.T, ns, name string) *v1alpha1.GPUAssignment {
+func reserveOne(t *testing.T, ns, name string) *v1alpha1.GPUReservation {
 	t.Helper()
 	ga := newAssignment(ns, name)
 	createAssignment(t, ga)
-	return waitForAssignment(t, ga, 3*time.Minute, "phase Reserved with a card", func(g *v1alpha1.GPUAssignment) bool {
+	return waitForAssignment(t, ga, 3*time.Minute, "phase Reserved with a card", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.Card != ""
 	})
 }
@@ -90,7 +90,7 @@ func reserveOne(t *testing.T, ns, name string) *v1alpha1.GPUAssignment {
 // allocationRequest returns the request of the claim's first allocation
 // result ("gpu/preferred" or "gpu/any" for a packed claim) and the card the
 // claim prefers.
-func allocationRequest(t *testing.T, ga *v1alpha1.GPUAssignment) (request, preferred string) {
+func allocationRequest(t *testing.T, ga *v1alpha1.GPUReservation) (request, preferred string) {
 	t.Helper()
 	claim := getClaim(t, ga.Namespace, ga.Status.ClaimName)
 	if claim.Status.Allocation == nil || len(claim.Status.Allocation.Devices.Results) == 0 {
@@ -107,7 +107,7 @@ func onPreferredCard(request string) bool {
 
 // wantPreferredOn checks that the assignment's claim was allocated through
 // its position or preferred alternative on the card.
-func wantPreferredOn(t *testing.T, ga *v1alpha1.GPUAssignment, card string) {
+func wantPreferredOn(t *testing.T, ga *v1alpha1.GPUReservation, card string) {
 	t.Helper()
 	request, preferred := allocationRequest(t, ga)
 	if ga.Status.Card != card {
@@ -201,14 +201,14 @@ func TestPackingManyAtOnce(t *testing.T) {
 	card := first.Status.Card
 	t.Logf("first slice on card %s, device %s", card, first.Status.Device)
 
-	var batch []*v1alpha1.GPUAssignment
+	var batch []*v1alpha1.GPUReservation
 	for i := 1; i < partitionsPerCard; i++ {
 		ga := newAssignment(ns, fmt.Sprintf("e2e-many-%d", i))
 		createAssignment(t, ga)
 		batch = append(batch, ga)
 	}
 	for _, ga := range batch {
-		got := waitForAssignment(t, ga, 3*time.Minute, "phase Reserved with a card", func(g *v1alpha1.GPUAssignment) bool {
+		got := waitForAssignment(t, ga, 3*time.Minute, "phase Reserved with a card", func(g *v1alpha1.GPUReservation) bool {
 			return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.Card != ""
 		})
 		request, preferred := allocationRequest(t, got)
@@ -237,7 +237,7 @@ func TestQueuedThenReserved(t *testing.T) {
 
 	// Poll fast: the wait lasts as long as one allocation.
 	sawQueued := ""
-	got := &v1alpha1.GPUAssignment{}
+	got := &v1alpha1.GPUReservation{}
 	deadline := time.Now().Add(3 * time.Minute)
 	for {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -267,7 +267,7 @@ func TestQueuedThenReserved(t *testing.T) {
 		t.Logf("%s was not seen queued: the first was placed before the controller looked at it (events: %v)",
 			second.Name, eventsWithReason(t, ns, "Queued"))
 	}
-	firstGot := waitForAssignment(t, first, 3*time.Minute, "phase Reserved with a card", func(g *v1alpha1.GPUAssignment) bool {
+	firstGot := waitForAssignment(t, first, 3*time.Minute, "phase Reserved with a card", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.Card != ""
 	})
 	t.Logf("first on card %s, second on card %s", firstGot.Status.Card, got.Status.Card)

@@ -8,12 +8,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/auth"
 )
 
 // serviceHost is the Host the portal sees behind the oauth-proxy: its own
 // Service, never the Route's host.
-const serviceHost = "dra-gpu-portal-portal.dra-gpu-portal.svc:8443"
+const serviceHost = "opengpuaas-portal.opengpuaas.svc:8443"
 
 // newTestServerPublicURL is newTestServer with another public URL.
 func newTestServerPublicURL(t *testing.T, publicURL string) testServer {

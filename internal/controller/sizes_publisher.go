@@ -19,12 +19,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
-	"github.com/fwissem/dra-gpu-portal/internal/inventory"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
 // The sizes each pool offers are published in the parameter ConfigMap of
-// gpuassignment-policy, so that an assignment for a size the pool does not
+// gpureservation-policy, so that an assignment for a size the pool does not
 // offer is refused at admission (docs/architecture.md, section 5). The
 // controller's own UnknownSize check stays as the second line of defence.
 const (
@@ -33,7 +33,7 @@ const (
 	// the pool offers, smallest first, as canonical quantities.
 	SizesKeyPrefix = "sizes."
 	// DefaultPolicyParams is the parameter ConfigMap, namespace/name.
-	DefaultPolicyParams = "dra-gpu-portal/dra-gpu-portal-policy-params"
+	DefaultPolicyParams = "opengpuaas/opengpuaas-policy-params"
 
 	// sizesDebounce is the shortest time between two publications.
 	sizesDebounce = 2 * time.Second
@@ -270,7 +270,7 @@ func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) error {
 	// queue refreshes it from the cache, which the gate alone cannot keep
 	// exact (it does not run when a queued assignment goes away).
 	queued := func(o any) bool {
-		ga, ok := o.(*v1alpha1.GPUAssignment)
+		ga, ok := o.(*v1alpha1.GPUReservation)
 		return ok && waitsForPool(ga, v1alpha1.ReasonQueued)
 	}
 	assignments := toolscache.ResourceEventHandlerFuncs{
@@ -286,7 +286,7 @@ func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) error {
 		},
 		DeleteFunc: func(any) { p.Notify() },
 	}
-	inf, err = c.GetInformer(ctx, &v1alpha1.GPUAssignment{})
+	inf, err = c.GetInformer(ctx, &v1alpha1.GPUReservation{})
 	if err != nil {
 		return fmt.Errorf("informer for assignments: %w", err)
 	}
@@ -417,7 +417,7 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 	}
 	// The queue gauge follows the gate; this refresh corrects it after a
 	// queued assignment went away without passing the gate again.
-	var assignments v1alpha1.GPUAssignmentList
+	var assignments v1alpha1.GPUReservationList
 	if err := p.reader.List(ctx, &assignments); err != nil {
 		logf.FromContext(ctx).Error(err, "list assignments for the queue length metric")
 	} else {

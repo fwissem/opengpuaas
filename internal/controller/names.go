@@ -11,7 +11,7 @@ import (
 const maxNameLength = 63
 
 // namePrefix starts the name of every object the controller creates.
-const namePrefix = "gpua-"
+const namePrefix = "gpur-"
 
 // boundedName returns base+suffix when it fits in maxNameLength. Otherwise it
 // truncates base and appends a hash of the full base, so that two long names

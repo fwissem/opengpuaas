@@ -25,12 +25,12 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
-	"github.com/fwissem/dra-gpu-portal/internal/sysns"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/sysns"
 )
 
-var gaResource = schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "gpuassignments"}
+var gaResource = schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "gpureservations"}
 
 // fakeKube is the API behind the pages: namespaces, quotas, assignments and
 // the policy parameters, with the writes recorded and errors injectable.
@@ -38,19 +38,19 @@ type fakeKube struct {
 	mu          sync.Mutex
 	namespaces  map[string]*corev1.Namespace
 	quotas      []corev1.ResourceQuota
-	assignments map[string]*v1alpha1.GPUAssignment
+	assignments map[string]*v1alpha1.GPUReservation
 	params      *corev1.ConfigMap
 	createErr   error
 	deleteErr   error
 	patchErr    error
-	created     []*v1alpha1.GPUAssignment
+	created     []*v1alpha1.GPUReservation
 	deleted     []client.DeleteOptions
 	patches     []string
 	uids        int
 	// afterGet, when set, runs once after a Get of an assignment, with the
 	// lock held: it stands for a change made between the handler's read and
 	// its write.
-	afterGet func(stored *v1alpha1.GPUAssignment)
+	afterGet func(stored *v1alpha1.GPUReservation)
 
 	// For the Admin view (admin_test.go). clusterWide allows listing the
 	// assignments of every namespace, which only the Admin view does.
@@ -92,7 +92,7 @@ func (k *fakeKube) newUID() types.UID {
 }
 
 // get returns the stored assignment, or nil.
-func (k *fakeKube) get(ns, name string) *v1alpha1.GPUAssignment {
+func (k *fakeKube) get(ns, name string) *v1alpha1.GPUReservation {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if a, ok := k.assignments[ns+"/"+name]; ok {
@@ -119,7 +119,7 @@ func quota(ns, name string, hard map[string]int64, used map[string]int64) corev1
 // quota of 2 devices of pool-a (one used), none of pool-b; team-c a quota
 // of pool-b; the controller published 20Gi and 80Gi for pool-a.
 func newFakeKube() *fakeKube {
-	k := &fakeKube{namespaces: map[string]*corev1.Namespace{}, assignments: map[string]*v1alpha1.GPUAssignment{}}
+	k := &fakeKube{namespaces: map[string]*corev1.Namespace{}, assignments: map[string]*v1alpha1.GPUReservation{}}
 	for _, n := range []string{"team-a", "team-b", "team-c"} {
 		k.namespaces[n] = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: n, Labels: map[string]string{DefaultOptInLabel: "true"}}}
 	}
@@ -132,13 +132,13 @@ func newFakeKube() *fakeKube {
 		quota("team-c", "gpus", map[string]int64{"pool-b": 1}, nil),
 	}
 	k.params = &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "dra-gpu-portal", Name: "dra-gpu-portal-policy-params"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "opengpuaas", Name: "opengpuaas-policy-params"},
 		Data:       map[string]string{"sizes.pool-a": "20Gi,80Gi", "maxDuration": "168h", "pools": "pool-a,pool-b"},
 	}
 	return k
 }
 
-func (k *fakeKube) put(a *v1alpha1.GPUAssignment) {
+func (k *fakeKube) put(a *v1alpha1.GPUReservation) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if a.UID == "" {
@@ -169,7 +169,7 @@ func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 			return apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, key.Name)
 		}
 		*o = *k.params.DeepCopy()
-	case *v1alpha1.GPUAssignment:
+	case *v1alpha1.GPUReservation:
 		a, ok := k.assignments[key.Namespace+"/"+key.Name]
 		if !ok {
 			return apierrors.NewNotFound(gaResource, key.Name)
@@ -214,7 +214,7 @@ func (k *fakeKube) List(_ context.Context, list client.ObjectList, opts ...clien
 				l.Items = append(l.Items, *q.DeepCopy())
 			}
 		}
-	case *v1alpha1.GPUAssignmentList:
+	case *v1alpha1.GPUReservationList:
 		if o.Namespace == "" && !k.clusterWide {
 			return errors.New("the portal lists assignments per namespace only")
 		}
@@ -271,7 +271,7 @@ func (k *fakeKube) Create(_ context.Context, obj client.Object, opts ...client.C
 			return k.fenceErr
 		}
 		return apierrors.NewForbidden(schema.GroupResource{Resource: "resourcequotas"}, obj.GetName(),
-			errors.New("ValidatingAdmissionPolicy 'portal-quota-protection' with binding 'portal-quota-protection' denied request: the GPU portal may write only the quotas it manages, labelled app.kubernetes.io/managed-by=dra-gpu-portal"))
+			errors.New("ValidatingAdmissionPolicy 'portal-quota-protection' with binding 'portal-quota-protection' denied request: the GPU portal may write only the quotas it manages, labelled app.kubernetes.io/managed-by=opengpuaas"))
 	}
 	if k.createErr != nil {
 		return k.createErr
@@ -285,7 +285,7 @@ func (k *fakeKube) Create(_ context.Context, obj client.Object, opts ...client.C
 		k.quotas = append(k.quotas, *o.DeepCopy())
 		return nil
 	}
-	a, ok := obj.(*v1alpha1.GPUAssignment)
+	a, ok := obj.(*v1alpha1.GPUReservation)
 	if !ok {
 		return fmt.Errorf("unexpected create of %T", obj)
 	}
@@ -373,7 +373,7 @@ func (k *fakeKube) Patch(_ context.Context, obj client.Object, patch client.Patc
 		k.quotas[i] = *next
 		return nil
 	}
-	a, ok := obj.(*v1alpha1.GPUAssignment)
+	a, ok := obj.(*v1alpha1.GPUReservation)
 	if !ok {
 		return fmt.Errorf("unexpected patch of %T", obj)
 	}
@@ -516,7 +516,7 @@ func TestAssignCreates(t *testing.T) {
 		ga.Spec.Duration.Duration != 2*time.Hour || ga.Spec.Requester != "alice" {
 		t.Errorf("created %+v", ga)
 	}
-	if ga.Labels[LabelManagedBy] != "dra-gpu-portal" || ga.Annotations[AnnotationRequestedBy] != "alice" || len(ga.Labels) != 1 || len(ga.Annotations) != 1 {
+	if ga.Labels[LabelManagedBy] != "opengpuaas" || ga.Annotations[AnnotationRequestedBy] != "alice" || len(ga.Labels) != 1 || len(ga.Annotations) != 1 {
 		t.Errorf("labels %v annotations %v", ga.Labels, ga.Annotations)
 	}
 
@@ -597,8 +597,8 @@ func TestAssignAPIRefusalShown(t *testing.T) {
 		err  error
 		code int
 	}{
-		"admission 403": {apierrors.NewForbidden(gaResource, "x", errors.New("ValidatingAdmissionPolicy 'gpuassignment-policy' with binding 'b' denied request: "+hostile)), 403},
-		"invalid 422":   {apierrors.NewInvalid(schema.GroupKind{Group: gaResource.Group, Kind: "GPUAssignment"}, "x", field.ErrorList{field.Invalid(field.NewPath("spec", "memory"), "20Gi", hostile)}), 422},
+		"admission 403": {apierrors.NewForbidden(gaResource, "x", errors.New("ValidatingAdmissionPolicy 'gpureservation-policy' with binding 'b' denied request: "+hostile)), 403},
+		"invalid 422":   {apierrors.NewInvalid(schema.GroupKind{Group: gaResource.Group, Kind: "GPUReservation"}, "x", field.ErrorList{field.Invalid(field.NewPath("spec", "memory"), "20Gi", hostile)}), 422},
 		"name taken":    {apierrors.NewAlreadyExists(gaResource, "x"), 409},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -633,12 +633,12 @@ func TestAssignAPIRefusalShown(t *testing.T) {
 	}
 }
 
-func reservedAssignment(ns, name string, created, expires time.Time) *v1alpha1.GPUAssignment {
+func reservedAssignment(ns, name string, created, expires time.Time) *v1alpha1.GPUReservation {
 	at := metav1.NewTime(expires)
-	return &v1alpha1.GPUAssignment{
+	return &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, CreationTimestamp: metav1.NewTime(created)},
-		Spec:       v1alpha1.GPUAssignmentSpec{Pool: "pool-a", Memory: qty("20Gi"), Duration: metav1.Duration{Duration: expires.Sub(created)}, Requester: "alice"},
-		Status: v1alpha1.GPUAssignmentStatus{
+		Spec:       v1alpha1.GPUReservationSpec{Pool: "pool-a", Memory: qty("20Gi"), Duration: metav1.Duration{Duration: expires.Sub(created)}, Requester: "alice"},
+		Status: v1alpha1.GPUReservationStatus{
 			Phase: v1alpha1.PhaseReserved, ClaimName: name + "-gpu", Device: "card-0-part-1", Card: "GPU-0", Model: "SIM-A-80GB",
 			ExpiresAt: &at, Consumers: []string{"pod-1", "pod-2"},
 			Conditions: []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: "True", Reason: v1alpha1.ReasonReserved, Message: "claim is reserved <b>x</b>"}},
@@ -668,7 +668,7 @@ func TestNamespacesPage(t *testing.T) {
 	// controller stored when it stops the pod.
 	released := reservedAssignment("team-b", "released", now.Add(-time.Hour), now.Add(5*time.Hour))
 	released.DeletionTimestamp = &metav1.Time{Time: now}
-	released.Finalizers = []string{"gaas.dra-gpu-portal.io/release"}
+	released.Finalizers = []string{"opengpuaas.io/release"}
 	released.Status.Phase = v1alpha1.PhaseReleasing
 	stopAt := metav1.NewTime(now.Add(77 * time.Hour))
 	released.Status.DeleteAfter = &stopAt
@@ -759,7 +759,7 @@ func TestAssignmentsAPI(t *testing.T) {
 }
 
 // idleAssignment is a reserved assignment no pod uses.
-func idleAssignment(s testServer, ns, name string) *v1alpha1.GPUAssignment {
+func idleAssignment(s testServer, ns, name string) *v1alpha1.GPUReservation {
 	now := s.clk.Now()
 	a := reservedAssignment(ns, name, now.Add(-time.Hour), now.Add(23*time.Hour))
 	a.Status.Consumers = nil
@@ -767,11 +767,11 @@ func idleAssignment(s testServer, ns, name string) *v1alpha1.GPUAssignment {
 	return s.kube.get(ns, name)
 }
 
-func releaseForm(a *v1alpha1.GPUAssignment) url.Values {
+func releaseForm(a *v1alpha1.GPUReservation) url.Values {
 	return url.Values{fieldUID: {string(a.UID)}}
 }
 
-func renewForm(a *v1alpha1.GPUAssignment, d string) url.Values {
+func renewForm(a *v1alpha1.GPUReservation, d string) url.Values {
 	return url.Values{fieldUID: {string(a.UID)}, fieldGeneration: {strconv.FormatInt(a.Generation, 10)}, fieldDuration: {d}}
 }
 
@@ -812,7 +812,7 @@ func TestRelease(t *testing.T) {
 	}
 	// The exact right, on the object.
 	if !s.sar.asked("delete", "team-b", "long") {
-		t.Error("no access review of delete gpuassignments named long")
+		t.Error("no access review of delete gpureservations named long")
 	}
 
 	// An API refusal is shown, escaped.
@@ -850,7 +850,7 @@ func TestReleaseOfAnotherVersion(t *testing.T) {
 	// Recreated after the handler read it: the UID precondition stops it.
 	current := s.kube.get("team-b", "long")
 	s.kube.mu.Lock()
-	s.kube.afterGet = func(stored *v1alpha1.GPUAssignment) {
+	s.kube.afterGet = func(stored *v1alpha1.GPUReservation) {
 		stored.UID, stored.ResourceVersion = s.kube.newUID(), "7"
 	}
 	s.kube.mu.Unlock()
@@ -871,7 +871,7 @@ func TestReleaseOfAnAssignmentThatGotAPod(t *testing.T) {
 	s := newTestServer(t)
 	idle := idleAssignment(s, "team-b", "long")
 	s.kube.mu.Lock()
-	s.kube.afterGet = func(stored *v1alpha1.GPUAssignment) {
+	s.kube.afterGet = func(stored *v1alpha1.GPUReservation) {
 		stored.ResourceVersion = "2"
 		stored.Status.Consumers = []string{"late-pod"}
 	}
@@ -923,12 +923,12 @@ func TestReleaseConfirmation(t *testing.T) {
 	// Without get on the object, the portal does not read it for the user.
 	s2 := newTestServer(t)
 	s2.kube.put(busy.DeepCopy())
-	s2.sar.revoke(rule{"group:team-b-devs", "get", auth.APIGroup, "gpuassignments", "", "team-b"})
+	s2.sar.revoke(rule{"group:team-b-devs", "get", auth.APIGroup, "gpureservations", "", "team-b"})
 	if rec := s2.do("GET", "/namespaces/team-b/assignments/busy/release?uid="+string(busy.UID), "alice"); rec.Code != 404 || strings.Contains(rec.Body.String(), "pod-1") {
 		t.Errorf("confirmation without get: %d", rec.Code)
 	}
 	if !s2.sar.asked("get", "team-b", "busy") {
-		t.Error("no access review of get gpuassignments named busy")
+		t.Error("no access review of get gpureservations named busy")
 	}
 	// A POST without the confirmation answers with the confirmation.
 	rec = s.postForm(t, "/namespaces/team-b/assignments/busy/release", "alice", releaseForm(busy), true)
@@ -987,7 +987,7 @@ func TestRenew(t *testing.T) {
 		t.Errorf("the patch changes more than the duration: %s", s.kube.patches[0])
 	}
 	if !s.sar.asked("patch", "team-b", "long") {
-		t.Error("no access review of patch gpuassignments named long")
+		t.Error("no access review of patch gpureservations named long")
 	}
 	// An admission refusal is shown.
 	s.kube.patchErr = apierrors.NewForbidden(gaResource, "long", errors.New("denied request: spec.duration 72h exceeds the maximum of 48h"))
@@ -1038,7 +1038,7 @@ func TestRenewOfAnotherVersion(t *testing.T) {
 	// Changed between the handler's read and its patch.
 	current := s.kube.get("team-b", "long")
 	s.kube.mu.Lock()
-	s.kube.afterGet = func(stored *v1alpha1.GPUAssignment) {
+	s.kube.afterGet = func(stored *v1alpha1.GPUReservation) {
 		stored.ResourceVersion, stored.Generation = "9", 3
 		stored.Spec.Duration = metav1.Duration{Duration: 20 * time.Hour}
 	}
@@ -1059,8 +1059,8 @@ func TestNamedRightAndFreshReviews(t *testing.T) {
 	s := newTestServer(t)
 	long := idleAssignment(s, "team-b", "long")
 	otherOne := idleAssignment(s, "team-b", "other-one")
-	s.sar.revoke(rule{"group:team-b-devs", "delete", auth.APIGroup, "gpuassignments", "", "team-b"})
-	s.sar.grantNamed(rule{"group:team-b-devs", "delete", auth.APIGroup, "gpuassignments", "", "team-b"}, "other-one")
+	s.sar.revoke(rule{"group:team-b-devs", "delete", auth.APIGroup, "gpureservations", "", "team-b"})
+	s.sar.grantNamed(rule{"group:team-b-devs", "delete", auth.APIGroup, "gpureservations", "", "team-b"}, "other-one")
 	if rec := s.postForm(t, "/namespaces/team-b/assignments/long/release", "alice", releaseForm(long), true); rec.Code != http.StatusForbidden {
 		t.Fatalf("release with a right on another name: %d", rec.Code)
 	}
@@ -1080,13 +1080,13 @@ func TestNamedRightAndFreshReviews(t *testing.T) {
 	}
 }
 
-// TestWritesNeedTheExactRight: create pods alone, or the GPUAssignment
+// TestWritesNeedTheExactRight: create pods alone, or the GPUReservation
 // right alone, is not enough.
 func TestWritesNeedTheExactRight(t *testing.T) {
 	t.Parallel()
 	podsOnly := func(s testServer) {
 		for _, verb := range []string{"create", "patch", "delete"} {
-			s.sar.revoke(rule{"group:team-b-devs", verb, auth.APIGroup, "gpuassignments", "", "team-b"})
+			s.sar.revoke(rule{"group:team-b-devs", verb, auth.APIGroup, "gpureservations", "", "team-b"})
 		}
 	}
 	assignmentsOnly := func(s testServer) {
@@ -1096,16 +1096,16 @@ func TestWritesNeedTheExactRight(t *testing.T) {
 		setup func(testServer)
 		post  func(*testing.T, testServer) *httptest.ResponseRecorder
 	}{
-		"assign with create pods but not create gpuassignments": {podsOnly, func(t *testing.T, s testServer) *httptest.ResponseRecorder {
+		"assign with create pods but not create gpureservations": {podsOnly, func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 			return s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", "x"), true)
 		}},
-		"assign with create gpuassignments but not create pods": {assignmentsOnly, func(t *testing.T, s testServer) *httptest.ResponseRecorder {
+		"assign with create gpureservations but not create pods": {assignmentsOnly, func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 			return s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", "x"), true)
 		}},
-		"release without delete gpuassignments": {podsOnly, func(t *testing.T, s testServer) *httptest.ResponseRecorder {
+		"release without delete gpureservations": {podsOnly, func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 			return s.postForm(t, "/namespaces/team-b/assignments/long/release", "alice", releaseForm(s.kube.get("team-b", "long")), true)
 		}},
-		"renew without patch gpuassignments": {podsOnly, func(t *testing.T, s testServer) *httptest.ResponseRecorder {
+		"renew without patch gpureservations": {podsOnly, func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 			return s.postForm(t, "/namespaces/team-b/assignments/long/renew", "alice", renewForm(s.kube.get("team-b", "long"), "48h"), true)
 		}},
 	} {
@@ -1122,23 +1122,23 @@ func TestWritesNeedTheExactRight(t *testing.T) {
 			}
 		})
 	}
-	// Assign asks create gpuassignments in the namespace.
+	// Assign asks create gpureservations in the namespace.
 	s := newTestServer(t)
 	if rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", "x"), true); rec.Code != http.StatusSeeOther {
 		t.Fatalf("assign: %d", rec.Code)
 	}
 	if !s.sar.asked("create", "team-b", "") {
-		t.Error("no access review of create gpuassignments")
+		t.Error("no access review of create gpureservations")
 	}
 }
 
 // TestAssignmentListNeedsListRight: where alice may create pods but not
-// list GPUAssignments, only the quota is shown.
+// list GPUReservations, only the quota is shown.
 func TestAssignmentListNeedsListRight(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	idleAssignment(s, "team-b", "secret-one")
-	s.sar.revoke(rule{"group:team-b-devs", "list", auth.APIGroup, "gpuassignments", "", "team-b"})
+	s.sar.revoke(rule{"group:team-b-devs", "list", auth.APIGroup, "gpureservations", "", "team-b"})
 	body := s.do("GET", "/namespaces", "alice").Body.String()
 	if strings.Contains(body, "secret-one") || !strings.Contains(body, "You may not list the GPU assignments of this namespace") ||
 		!strings.Contains(body, "Granted") {

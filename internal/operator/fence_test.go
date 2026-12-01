@@ -17,21 +17,21 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // memKube keeps applied unstructured objects by kind and name, and serves
-// the DRAGPUPortal cr when it is set.
+// the OpenGPUaaS cr when it is set.
 type memKube struct {
 	objs     map[string]*unstructured.Unstructured
-	cr       *v1alpha1.DRAGPUPortal
+	cr       *v1alpha1.OpenGPUaaS
 	applyErr error
 	applies  int
 	uids     int
 }
 
 func (m *memKube) Get(_ context.Context, key client.ObjectKey, obj client.Object) error {
-	if c, ok := obj.(*v1alpha1.DRAGPUPortal); ok {
+	if c, ok := obj.(*v1alpha1.OpenGPUaaS); ok {
 		if m.cr == nil {
 			return apierrors.NewNotFound(schema.GroupResource{}, key.Name)
 		}
@@ -80,7 +80,7 @@ func (m *memKube) Create(context.Context, client.Object) error { return nil }
 
 func (m *memKube) Delete(context.Context, client.Object, ...client.DeleteOption) error { return nil }
 
-const testOperatorUser = "system:serviceaccount:dra-gpu-portal-operator:dra-gpu-portal-operator"
+const testOperatorUser = "system:serviceaccount:opengpuaas-operator:opengpuaas-operator"
 
 var testID = Identity{User: testOperatorUser, UID: "0b5c6a8e-7f1d-4c2a-9e3b-2d4f6a8c0e1f"}
 
@@ -97,7 +97,7 @@ func TestWriteProtectionPolicy(t *testing.T) {
 	}
 	rules, _, _ := unstructured.NestedSlice(policy.Object, "spec", "matchConstraints", "resourceRules")
 	rule := rules[0].(map[string]any)
-	if !fieldsMatch([]any{"CREATE", "UPDATE", "DELETE"}, rule["operations"]) || !fieldsMatch([]any{"dragpuportals", "dragpuportals/*"}, rule["resources"]) {
+	if !fieldsMatch([]any{"CREATE", "UPDATE", "DELETE"}, rule["operations"]) || !fieldsMatch([]any{"opengpuaas", "opengpuaas/*"}, rule["resources"]) {
 		t.Errorf("resource rule %v", rule)
 	}
 	vars, _, _ := unstructured.NestedSlice(policy.Object, "spec", "variables")
@@ -232,7 +232,7 @@ func TestCheckWriteProtection(t *testing.T) {
 }
 
 // TestEnsureWriteProtectionRecordsUntrusted: creating or repairing the
-// write protection records the generation of the DRAGPUPortal on the
+// write protection records the generation of the OpenGPUaaS on the
 // policy; a check that passes changes nothing.
 func TestEnsureWriteProtectionRecordsUntrusted(t *testing.T) {
 	ctx := context.Background()
@@ -257,23 +257,23 @@ func TestEnsureWriteProtectionRecordsUntrusted(t *testing.T) {
 	if err != nil || repaired || again == nil || *again != *record || kube.applies != applies {
 		t.Fatalf("second ensure = %+v, %v, %v (%d applies)", again, repaired, err, kube.applies-applies)
 	}
-	// Without a DRAGPUPortal there is nothing untrusted, but the record is
+	// Without a OpenGPUaaS there is nothing untrusted, but the record is
 	// still made, to be settled.
 	kube = &memKube{objs: map[string]*unstructured.Unstructured{}}
 	if record, _, err := EnsureWriteProtection(ctx, kube, testID, noCR, t0); err != nil || record.UntrustedGeneration != 0 || record.Settled {
-		t.Fatalf("without a DRAGPUPortal: %+v, %v", record, err)
+		t.Fatalf("without a OpenGPUaaS: %+v, %v", record, err)
 	}
 	// A record a cluster administrator mangled is a problem, repaired.
 	kube.objs["ValidatingAdmissionPolicy/"+WriteProtectionPolicy].SetAnnotations(map[string]string{AnnotationUntrustedGeneration: "x"})
 	if _, err := CheckWriteProtection(ctx, kube, testID); err == nil {
 		t.Error("a mangled record accepted")
 	}
-	// The DRAGPUPortal cannot be read: the protection is applied all the
+	// The OpenGPUaaS cannot be read: the protection is applied all the
 	// same, nothing recorded as untrusted yet and the record unsettled.
 	kube = &memKube{objs: map[string]*unstructured.Unstructured{}}
 	failing := func(context.Context) (int64, string, error) { return 0, "", errors.New("unavailable") }
 	if record, repaired, err := EnsureWriteProtection(ctx, kube, testID, failing, t0); err != nil || !repaired || record.UntrustedGeneration != 0 || record.Settled {
-		t.Fatalf("with the DRAGPUPortal unreadable: %+v, %v, %v", record, repaired, err)
+		t.Fatalf("with the OpenGPUaaS unreadable: %+v, %v, %v", record, repaired, err)
 	}
 	if _, err := CheckWriteProtection(ctx, kube, testID); err != nil {
 		t.Fatalf("not in place after a failed read: %v", err)
@@ -282,7 +282,7 @@ func TestEnsureWriteProtectionRecordsUntrusted(t *testing.T) {
 
 // TestWriteProtectionChangedSinceApplied: a policy or binding whose spec
 // changed since the operator applied it, even back to what the operator
-// renders, or that was created again, is repaired and the DRAGPUPortal
+// renders, or that was created again, is repaired and the OpenGPUaaS
 // untrusted; a policy without a record is recorded as it is.
 func TestWriteProtectionChangedSinceApplied(t *testing.T) {
 	ctx := context.Background()
@@ -333,7 +333,7 @@ func TestWriteProtectionChangedSinceApplied(t *testing.T) {
 	}
 }
 
-// TestCheckTrustIdentityAndDeletion: once settled, a DRAGPUPortal with
+// TestCheckTrustIdentityAndDeletion: once settled, a OpenGPUaaS with
 // another UID than the record's is trusted when it was created more than a
 // settle period after the due time; the one the record names is trusted
 // past the untrusted generation, but deleted after the settling read it
@@ -374,8 +374,8 @@ func TestCheckTrustIdentityAndDeletion(t *testing.T) {
 		"another UID, deleted, created after":      {settled, "new", 2, time.Hour, at(time.Hour), true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			cr := &v1alpha1.DRAGPUPortal{ObjectMeta: metav1.ObjectMeta{
-				Name: v1alpha1.DRAGPUPortalName, UID: types.UID(c.uid), Generation: c.gen,
+			cr := &v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{
+				Name: v1alpha1.OpenGPUaaSName, UID: types.UID(c.uid), Generation: c.gen,
 				CreationTimestamp: *at(c.created), DeletionTimestamp: c.deleted,
 			}}
 			_, untrusted := r.checkTrust(cr, c.record)
@@ -407,8 +407,8 @@ func TestProtectSettles(t *testing.T) {
 	ctx := context.Background()
 	t0 := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
 	now := t0
-	kube := &memKube{objs: map[string]*unstructured.Unstructured{}, cr: &v1alpha1.DRAGPUPortal{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DRAGPUPortalName, Generation: 3}}}
-	r := &Reconciler{Kube: kube, OperatorNamespace: "dra-gpu-portal-operator", OperatorUID: testID.UID, FenceSettle: 30 * time.Second, Now: func() time.Time { return now }}
+	kube := &memKube{objs: map[string]*unstructured.Unstructured{}, cr: &v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName, Generation: 3}}}
+	r := &Reconciler{Kube: kube, OperatorNamespace: "opengpuaas-operator", OperatorUID: testID.UID, FenceSettle: 30 * time.Second, Now: func() time.Time { return now }}
 	trusted := func(gen int64) bool {
 		t.Helper()
 		record, err := r.Protect(ctx)
@@ -473,7 +473,7 @@ func TestIsOpenShiftDefaultRoleBinding(t *testing.T) {
 }
 
 // TestProtectRecordsDeletion: the settling read records whether the
-// DRAGPUPortal was already deleted, so that its deletion is counted in the
+// OpenGPUaaS was already deleted, so that its deletion is counted in the
 // untrusted generation and a review after it is trusted.
 func TestProtectRecordsDeletion(t *testing.T) {
 	ctx := context.Background()
@@ -482,8 +482,8 @@ func TestProtectRecordsDeletion(t *testing.T) {
 	// The deletionTimestamp is far behind the operator's clock: it plays no
 	// part.
 	deleted := metav1.NewTime(t0.Add(-24 * time.Hour))
-	kube := &memKube{objs: map[string]*unstructured.Unstructured{}, cr: &v1alpha1.DRAGPUPortal{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DRAGPUPortalName, UID: "cr-uid", Generation: 4, DeletionTimestamp: &deleted}}}
-	r := &Reconciler{Kube: kube, OperatorNamespace: "dra-gpu-portal-operator", OperatorUID: testID.UID, FenceSettle: 30 * time.Second, Now: func() time.Time { return now }}
+	kube := &memKube{objs: map[string]*unstructured.Unstructured{}, cr: &v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName, UID: "cr-uid", Generation: 4, DeletionTimestamp: &deleted}}}
+	r := &Reconciler{Kube: kube, OperatorNamespace: "opengpuaas-operator", OperatorUID: testID.UID, FenceSettle: 30 * time.Second, Now: func() time.Time { return now }}
 	if _, err := r.Protect(ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -8,7 +8,7 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/fwissem/dra-gpu-portal/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // warnBypassingClasses runs once when the manager starts and logs a warning
@@ -17,7 +17,7 @@ import (
 // be determined (pools.PoolDrivers). It never fails the start: the preflight and the
 // operator refuse such a cluster before the install, and a controller that
 // crash-looped at run time would stop releasing and expiring assignments.
-func (r *GPUAssignmentReconciler) warnBypassingClasses(ctx context.Context) error {
+func (r *GPUReservationReconciler) warnBypassingClasses(ctx context.Context) error {
 	log := logf.FromContext(ctx).WithName("deviceclass-check")
 	var list resourcev1.DeviceClassList
 	if err := r.apiReader.List(ctx, &list); err != nil {

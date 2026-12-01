@@ -18,8 +18,8 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
-	"github.com/fwissem/dra-gpu-portal/internal/inventory"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
 func TestParseCardList(t *testing.T) {
@@ -118,9 +118,9 @@ func TestExclusionSelector(t *testing.T) {
 // "preferred" does not, and without excluded cards the claim is the same as
 // buildClaim's.
 func TestClaimWithExclusion(t *testing.T) {
-	ga := &v1alpha1.GPUAssignment{
+	ga := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
-		Spec:       v1alpha1.GPUAssignmentSpec{Memory: resource.MustParse("20Gi")},
+		Spec:       v1alpha1.GPUReservationSpec{Memory: resource.MustParse("20Gi")},
 	}
 	const driver = "gpu.example.com"
 	size := CELSelector(driver, ga.Spec.Memory)
@@ -154,9 +154,9 @@ func TestClaimWithExclusion(t *testing.T) {
 // it lists (the marking may have changed since the claim was made), and
 // rejects any other text.
 func TestClaimMismatchExclusion(t *testing.T) {
-	ga := &v1alpha1.GPUAssignment{
+	ga := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
-		Spec:       v1alpha1.GPUAssignmentSpec{Memory: resource.MustParse("20Gi")},
+		Spec:       v1alpha1.GPUReservationSpec{Memory: resource.MustParse("20Gi")},
 	}
 	const driver, attr = "gpu.example.com", "uuid"
 	want := buildClaim(ga, "pool.example.com", driver, nil)
@@ -235,9 +235,9 @@ func TestClaimMismatchExclusion(t *testing.T) {
 // claim (packing none) and on "any" (packing), prefers no reserved card for
 // a smaller size, and keeps want itself when nothing is reserved.
 func TestPlaceExcludesReservedCards(t *testing.T) {
-	ga := &v1alpha1.GPUAssignment{
+	ga := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
-		Spec:       v1alpha1.GPUAssignmentSpec{Pool: testPoolB, Memory: resource.MustParse("40Gi")},
+		Spec:       v1alpha1.GPUReservationSpec{Pool: testPoolB, Memory: resource.MustParse("40Gi")},
 	}
 	class := &resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: testPoolB}}
 	card := func(id, attr string, reserved bool) inventory.Card {
@@ -257,13 +257,13 @@ func TestPlaceExcludesReservedCards(t *testing.T) {
 	size := CELSelector(testDriverB, ga.Spec.Memory)
 	ctx := context.Background()
 
-	off := &GPUAssignmentReconciler{cfg: Config{Packing: PackingNone, CardAttribute: testCardAttribute}}
+	off := &GPUReservationReconciler{cfg: Config{Packing: PackingNone, CardAttribute: testCardAttribute}}
 	got, preferred := off.place(ctx, ga, class, pool, want)
 	if preferred != "" || got.Spec.Devices.Requests[0].Exactly.Selectors[0].CEL.Expression != size+tail || len(got.OwnerReferences) != 1 {
 		t.Errorf("packing none: %+v %q, want the exact claim excluding %s with its owner", got.Spec, preferred, testCardB1)
 	}
 
-	on := &GPUAssignmentReconciler{cfg: Config{Packing: PackingLeastRemaining, CardAttribute: testCardAttribute}}
+	on := &GPUReservationReconciler{cfg: Config{Packing: PackingLeastRemaining, CardAttribute: testCardAttribute}}
 	got, preferred = on.place(ctx, ga, class, pool, want)
 	if preferred != testCardB || got.Spec.Devices.Requests[0].FirstAvailable[1].Selectors[0].CEL.Expression != size+tail {
 		t.Errorf("packing: %+v %q, want preferring %s, any excluding %s", got.Spec, preferred, testCardB, testCardB1)
@@ -382,9 +382,9 @@ func TestExclusionMixedTypes(t *testing.T) {
 // card the current marking reserves is unsafe; one that excludes as much or
 // more is safe.
 func TestUnsafeUnderMarking(t *testing.T) {
-	ga := &v1alpha1.GPUAssignment{
+	ga := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
-		Spec:       v1alpha1.GPUAssignmentSpec{Memory: resource.MustParse("20Gi")},
+		Spec:       v1alpha1.GPUReservationSpec{Memory: resource.MustParse("20Gi")},
 	}
 	const driver, attr = "gpu.example.com", "uuid"
 	size := CELSelector(driver, ga.Spec.Memory)
@@ -449,8 +449,8 @@ func TestMarkingTooLarge(t *testing.T) {
 	}
 
 	rec := record.NewFakeRecorder(4)
-	r := &GPUAssignmentReconciler{recorder: rec}
-	ga := &v1alpha1.GPUAssignment{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"}}
+	r := &GPUReservationReconciler{recorder: rec}
+	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"}}
 	r.markingTooLarge(ga, testPoolB, 200)
 	r.markingTooLarge(ga, testPoolB, 200)
 	c := reservedCondition(ga)

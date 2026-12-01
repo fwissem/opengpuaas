@@ -20,11 +20,11 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // The OLM install test installs the operator from a catalog image and the
-// application through the DRAGPUPortal, then removes both. It needs a fresh
+// application through the OpenGPUaaS, then removes both. It needs a fresh
 // environment and is skipped unless E2E_OLM=1:
 //
 //	E2E_OLM=1                       run it
@@ -32,16 +32,16 @@ import (
 //	E2E_OLM_POOLS=<a,b>             DeviceClasses to offer (required, must exist)
 //	E2E_OLM_CHANNEL=<channel>       subscription channel (default stable)
 //
-// Fresh means: no namespace dra-gpu-portal or dra-gpu-portal-operator, no
-// DRAGPUPortal, no other install of the application (the Kustomize one
-// included) and no GPUAssignment. Everything lives in the namespace
-// dra-gpu-portal-operator (CatalogSource, OperatorGroup, Subscription) and the
+// Fresh means: no namespace opengpuaas or opengpuaas-operator, no
+// OpenGPUaaS, no other install of the application (the Kustomize one
+// included) and no GPUReservation. Everything lives in the namespace
+// opengpuaas-operator (CatalogSource, OperatorGroup, Subscription) and the
 // application namespace; nothing is created in an openshift-* namespace.
 const (
-	olmOperatorNS = "dra-gpu-portal-operator"
-	olmAppNS      = "dra-gpu-portal"
-	olmPackage    = "dra-gpu-portal"
-	olmCatalog    = "dra-gpu-portal-catalog"
+	olmOperatorNS = "opengpuaas-operator"
+	olmAppNS      = "opengpuaas"
+	olmPackage    = "opengpuaas"
+	olmCatalog    = "opengpuaas-catalog"
 )
 
 var digestRef = regexp.MustCompile(`^[^@\s]+@sha256:[a-f0-9]{64}$`)
@@ -147,7 +147,7 @@ func TestOLMInstall(t *testing.T) {
 		"spec": map[string]any{
 			"sourceType":    "grpc",
 			"image":         catalog,
-			"displayName":   "DRA GPU Portal",
+			"displayName":   "OpenGPUaaS",
 			"grpcPodConfig": map[string]any{"securityContextConfig": "restricted"},
 		},
 	}))
@@ -187,17 +187,17 @@ func TestOLMInstall(t *testing.T) {
 	t.Logf("operator installed: %s", csvName)
 
 	// 2. The application: namespace and the two Secrets first, then the
-	// DRAGPUPortal. The operator takes an existing namespace only when a
+	// OpenGPUaaS. The operator takes an existing namespace only when a
 	// cluster administrator has marked it.
 	create(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: olmAppNS,
-		Labels: map[string]string{"gaas.dra-gpu-portal.io/application-namespace": "true"}}})
-	create(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: olmAppNS, Name: "dra-gpu-portal-portal-session"},
+		Labels: map[string]string{"opengpuaas.io/application-namespace": "true"}}})
+	create(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: olmAppNS, Name: "opengpuaas-portal-session"},
 		StringData: map[string]string{"session_secret": randomSecret(t, 24)}})
-	create(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: olmAppNS, Name: "dra-gpu-portal-portal-oauth-client"},
+	create(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: olmAppNS, Name: "opengpuaas-portal-oauth-client"},
 		StringData: map[string]string{"client_secret": randomSecret(t, 32)}})
-	cr := &v1alpha1.DRAGPUPortal{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DRAGPUPortalName}, Spec: v1alpha1.DRAGPUPortalSpec{Pools: pools}}
+	cr := &v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName}, Spec: v1alpha1.OpenGPUaaSSpec{Pools: pools}}
 	create(cr)
-	// Removal order on the way out: the DRAGPUPortal (the operator removes the
+	// Removal order on the way out: the OpenGPUaaS (the operator removes the
 	// application), then the operator (registered first, so it runs last).
 	t.Cleanup(func() {
 		deleteAndWait(olmObject("operators.coreos.com/v1alpha1", "Subscription", olmOperatorNS, olmPackage, nil))
@@ -208,21 +208,21 @@ func TestOLMInstall(t *testing.T) {
 		deleteAndWait(olmObject("operators.coreos.com/v1alpha1", "CatalogSource", olmOperatorNS, olmCatalog, nil))
 	})
 	t.Cleanup(func() {
-		deleteAndWait(&v1alpha1.DRAGPUPortal{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DRAGPUPortalName}})
+		deleteAndWait(&v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName}})
 	})
 
-	waitFor(t, 10*time.Minute, "the DRAGPUPortal to be Ready", func() (bool, error) {
-		var got v1alpha1.DRAGPUPortal
-		if err := k8sClient.Get(ctx, client.ObjectKey{Name: v1alpha1.DRAGPUPortalName}, &got); err != nil {
+	waitFor(t, 10*time.Minute, "the OpenGPUaaS to be Ready", func() (bool, error) {
+		var got v1alpha1.OpenGPUaaS
+		if err := k8sClient.Get(ctx, client.ObjectKey{Name: v1alpha1.OpenGPUaaSName}, &got); err != nil {
 			return false, err
 		}
 		c := meta.FindStatusCondition(got.Status.Conditions, "Ready")
 		if c != nil && c.Status == metav1.ConditionFalse && c.Reason == "InvalidSpec" {
-			t.Fatalf("DRAGPUPortal refused: %s", c.Message)
+			t.Fatalf("OpenGPUaaS refused: %s", c.Message)
 		}
 		return c != nil && c.Status == metav1.ConditionTrue, nil
 	})
-	for _, name := range []string{"dra-gpu-portal-controller", "dra-gpu-portal-portal", "dra-gpu-portal-proxy"} {
+	for _, name := range []string{"opengpuaas-controller", "opengpuaas-portal", "opengpuaas-proxy"} {
 		var d appsv1.Deployment
 		if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: olmAppNS, Name: name}, &d); err != nil {
 			t.Fatal(err)

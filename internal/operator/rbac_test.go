@@ -46,16 +46,16 @@ func TestOperatorHoldsEveryGrantedRight(t *testing.T) {
 			t.Errorf("%s grants rights the operator does not hold: %s", role, strings.Join(missing, "; "))
 		}
 	}
-	// The check is not vacuous: without the verb * on gpuassignments,
-	// gaas-admin is not covered.
+	// The check is not vacuous: without the verb * on gpureservations,
+	// opengpuaas-admin is not covered.
 	var without []rbacv1.PolicyRule
 	for _, r := range rules {
-		if !slices.Contains(r.Resources, "gpuassignments") {
+		if !slices.Contains(r.Resources, "gpureservations") {
 			without = append(without, r)
 		}
 	}
-	if missing := Uncovered(without, grantedRules(t)["ClusterRole/gaas-admin"]); !slices.Contains(missing, "* gaas.dra-gpu-portal.io/gpuassignments ") {
-		t.Errorf("gaas-admin covered without the gpuassignments rule: %v", missing)
+	if missing := Uncovered(without, grantedRules(t)["ClusterRole/opengpuaas-admin"]); !slices.Contains(missing, "* opengpuaas.io/gpureservations ") {
+		t.Errorf("opengpuaas-admin covered without the gpureservations rule: %v", missing)
 	}
 }
 
@@ -89,12 +89,12 @@ func TestGrantedRulesAreGranted(t *testing.T) {
 		atom  atom
 		held  bool
 	}{
-		{all, atom{group: "oauth.openshift.io", resource: "oauthaccesstokens", verb: "get"}, true}, // the portal's
-		{all, atom{group: gaasGroup, resource: "gpuassignments/status", verb: "list"}, true},       // gaas-admin's
-		{all, atom{group: "coordination.k8s.io", resource: "leases", verb: "update"}, true},        // leader election
-		{all, atom{group: gaasGroup, resource: "dragpuportals", name: "cluster", verb: "patch"}, false},
-		{all, atom{group: gaasGroup, resource: "dragpuportals/status", name: "cluster", verb: "patch"}, false},
-		{all, atom{group: gaasGroup, resource: "dragpuportals/finalizers", name: "cluster", verb: "update"}, false},
+		{all, atom{group: "oauth.openshift.io", resource: "oauthaccesstokens", verb: "get"}, true},  // the portal's
+		{all, atom{group: opengpuaasGroup, resource: "gpureservations/status", verb: "list"}, true}, // opengpuaas-admin's
+		{all, atom{group: "coordination.k8s.io", resource: "leases", verb: "update"}, true},         // leader election
+		{all, atom{group: opengpuaasGroup, resource: "opengpuaas", name: "cluster", verb: "patch"}, false},
+		{all, atom{group: opengpuaasGroup, resource: "opengpuaas/status", name: "cluster", verb: "patch"}, false},
+		{all, atom{group: opengpuaasGroup, resource: "opengpuaas/finalizers", name: "cluster", verb: "update"}, false},
 		{all, atom{group: "admissionregistration.k8s.io", resource: "validatingadmissionpolicies", verb: "update"}, false},
 		{all, atom{group: "admissionregistration.k8s.io", resource: "validatingadmissionpolicies", name: ParamsPolicy, verb: "update"}, true},
 		{all, atom{group: "admissionregistration.k8s.io", resource: "validatingadmissionpolicies", name: WriteProtectionPolicy, verb: "delete"}, false},
@@ -109,7 +109,7 @@ func TestGrantedRulesAreGranted(t *testing.T) {
 }
 
 // TestOperatorRulesAreNarrow pins what the operator may not hold: no
-// wildcard but the verb * on gpuassignments, no escalate, bind or
+// wildcard but the verb * on gpureservations, no escalate, bind or
 // impersonate, Secrets only by name and only get, no CRD rights (OLM owns
 // the CRDs), no deletecollection.
 func TestOperatorRulesAreNarrow(t *testing.T) {
@@ -123,8 +123,8 @@ func TestOperatorRulesAreNarrow(t *testing.T) {
 				t.Errorf("wildcard in %+v", r)
 			}
 		}
-		if slices.Contains(r.Verbs, "*") && !slices.Equal(r.Resources, []string{"gpuassignments"}) {
-			t.Errorf("verb * outside gpuassignments: %+v", r)
+		if slices.Contains(r.Verbs, "*") && !slices.Equal(r.Resources, []string{"gpureservations"}) {
+			t.Errorf("verb * outside gpureservations: %+v", r)
 		}
 		for _, v := range []string{"escalate", "bind", "impersonate", "deletecollection"} {
 			if slices.Contains(r.Verbs, v) {
@@ -154,8 +154,8 @@ func TestOperatorRulesAreNarrow(t *testing.T) {
 func grantedVerb(r rbacv1.PolicyRule) bool {
 	for _, res := range r.Resources {
 		switch res {
-		case "gpuassignments", "gpuassignments/status", "resourceclaims", "resourceclaims/status", "resourceclaims/binding",
-			"gpuassignments/finalizers", "pods", "namespaces", "resourcequotas", "events", "leases":
+		case "gpureservations", "gpureservations/status", "resourceclaims", "resourceclaims/status", "resourceclaims/binding",
+			"gpureservations/finalizers", "pods", "namespaces", "resourcequotas", "events", "leases":
 		default:
 			return false
 		}
@@ -168,19 +168,19 @@ func grantedVerb(r rbacv1.PolicyRule) bool {
 // purpose. The names are written out, not taken from the render.
 func TestOwnRulesGolden(t *testing.T) {
 	policies := strs("allocation-pod-write-protection", "controller-restrictions-assignments", "controller-restrictions-claims", "controller-restrictions-pods",
-		"gpu-claim-template-write-protection", "gpu-claim-write-protection", "gpu-extended-resource-protection", "gpuassignment-policy",
+		"gpu-claim-template-write-protection", "gpu-claim-write-protection", "gpu-extended-resource-protection", "gpureservation-policy",
 		"pod-access-protection", "policy-params-protection", "portal-namespace-protection", "portal-quota-protection")
 	want := []rbacv1.PolicyRule{
-		rule("gaas.dra-gpu-portal.io", strs("dragpuportals"), strs("list", "watch")),
-		rule("gaas.dra-gpu-portal.io", strs("dragpuportals"), strs("get", "update"), "cluster"),
-		rule("gaas.dra-gpu-portal.io", strs("dragpuportals/status"), strs("update"), "cluster"),
+		rule("opengpuaas.io", strs("opengpuaas"), strs("list", "watch")),
+		rule("opengpuaas.io", strs("opengpuaas"), strs("get", "update"), "cluster"),
+		rule("opengpuaas.io", strs("opengpuaas/status"), strs("update"), "cluster"),
 		rule("", strs("namespaces", "serviceaccounts", "services", "configmaps"), strs("create")),
-		rule("", strs("namespaces"), strs("delete"), "dra-gpu-portal"),
-		rule("", strs("serviceaccounts"), strs("get", "patch"), "dra-gpu-portal-controller", "dra-gpu-portal-portal", "dra-gpu-portal-proxy"),
-		rule("", strs("services"), strs("patch"), "dra-gpu-portal", "dra-gpu-portal-controller-metrics", "dra-gpu-portal-portal", "dra-gpu-portal-portal-metrics"),
-		rule("", strs("configmaps"), strs("patch"), "dra-gpu-portal-portal-config"),
+		rule("", strs("namespaces"), strs("delete"), "opengpuaas"),
+		rule("", strs("serviceaccounts"), strs("get", "patch"), "opengpuaas-controller", "opengpuaas-portal", "opengpuaas-proxy"),
+		rule("", strs("services"), strs("patch"), "opengpuaas", "opengpuaas-controller-metrics", "opengpuaas-portal", "opengpuaas-portal-metrics"),
+		rule("", strs("configmaps"), strs("patch"), "opengpuaas-portal-config"),
 		rule("", strs("configmaps"), strs("get")),
-		rule("", strs("secrets"), strs("get"), "dra-gpu-portal-portal-oauth-client"),
+		rule("", strs("secrets"), strs("get"), "opengpuaas-portal-oauth-client"),
 		rule("rbac.authorization.k8s.io", strs("rolebindings"), strs("list")),
 		rule("", strs("replicationcontrollers"), strs("list")),
 		rule("apps", strs("deployments", "replicasets", "statefulsets", "daemonsets"), strs("list")),
@@ -190,26 +190,26 @@ func TestOwnRulesGolden(t *testing.T) {
 		rule("authorization.k8s.io", strs("selfsubjectaccessreviews"), strs("create")),
 		rule("config.openshift.io", strs("ingresses"), strs("get"), "cluster"),
 		rule("apps", strs("deployments"), strs("create")),
-		rule("apps", strs("deployments"), strs("get", "patch"), "dra-gpu-portal-controller", "dra-gpu-portal-portal", "dra-gpu-portal-proxy"),
+		rule("apps", strs("deployments"), strs("get", "patch"), "opengpuaas-controller", "opengpuaas-portal", "opengpuaas-proxy"),
 		rule("networking.k8s.io", strs("networkpolicies"), strs("create")),
-		rule("networking.k8s.io", strs("networkpolicies"), strs("patch"), "dra-gpu-portal-controller-metrics", "dra-gpu-portal-default-deny", "dra-gpu-portal-portal", "dra-gpu-portal-portal-metrics", "dra-gpu-portal-proxy"),
+		rule("networking.k8s.io", strs("networkpolicies"), strs("patch"), "opengpuaas-controller-metrics", "opengpuaas-default-deny", "opengpuaas-portal", "opengpuaas-portal-metrics", "opengpuaas-proxy"),
 		rule("monitoring.coreos.com", strs("servicemonitors"), strs("create")),
-		rule("monitoring.coreos.com", strs("servicemonitors"), strs("patch"), "dra-gpu-portal-controller", "dra-gpu-portal-portal"),
+		rule("monitoring.coreos.com", strs("servicemonitors"), strs("patch"), "opengpuaas-controller", "opengpuaas-portal"),
 		rule("route.openshift.io", strs("routes"), strs("create")),
-		rule("route.openshift.io", strs("routes"), strs("get", "patch"), "dra-gpu-portal"),
+		rule("route.openshift.io", strs("routes"), strs("get", "patch"), "opengpuaas"),
 		rule("route.openshift.io", strs("routes/custom-host"), strs("create", "update")),
 		rule("rbac.authorization.k8s.io", strs("roles", "rolebindings", "clusterroles", "clusterrolebindings"), strs("create")),
-		rule("rbac.authorization.k8s.io", strs("roles"), strs("patch"), "dra-gpu-portal-controller-leader-election", "dra-gpu-portal-controller-policy-params", "dra-gpu-portal-portal-params", "prometheus-k8s"),
-		rule("rbac.authorization.k8s.io", strs("rolebindings"), strs("patch"), "dra-gpu-portal-controller-leader-election", "dra-gpu-portal-controller-policy-params", "dra-gpu-portal-portal-params", "prometheus-k8s"),
-		rule("rbac.authorization.k8s.io", strs("clusterroles"), strs("get", "patch", "delete"), "dra-gpu-portal-controller", "dra-gpu-portal-gpuassignments-edit", "dra-gpu-portal-gpuassignments-view", "dra-gpu-portal-metrics-reader", "dra-gpu-portal-portal", "gaas-admin"),
-		rule("rbac.authorization.k8s.io", strs("clusterrolebindings"), strs("get", "patch", "delete"), "dra-gpu-portal-admins", "dra-gpu-portal-controller", "dra-gpu-portal-metrics-reader", "dra-gpu-portal-portal"),
+		rule("rbac.authorization.k8s.io", strs("roles"), strs("patch"), "opengpuaas-controller-leader-election", "opengpuaas-controller-policy-params", "opengpuaas-portal-params", "prometheus-k8s"),
+		rule("rbac.authorization.k8s.io", strs("rolebindings"), strs("patch"), "opengpuaas-controller-leader-election", "opengpuaas-controller-policy-params", "opengpuaas-portal-params", "prometheus-k8s"),
+		rule("rbac.authorization.k8s.io", strs("clusterroles"), strs("get", "patch", "delete"), "opengpuaas-admin", "opengpuaas-controller", "opengpuaas-gpureservations-edit", "opengpuaas-gpureservations-view", "opengpuaas-metrics-reader", "opengpuaas-portal"),
+		rule("rbac.authorization.k8s.io", strs("clusterrolebindings"), strs("get", "patch", "delete"), "opengpuaas-admins", "opengpuaas-controller", "opengpuaas-metrics-reader", "opengpuaas-portal"),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("create")),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies"), strs("get", "patch", "delete"), policies...),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicybindings"), strs("get", "patch", "delete"), policies...),
-		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies"), strs("update"), "gpuassignment-policy"),
-		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), "dragpuportal-write-protection"),
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies"), strs("update"), "gpureservation-policy"),
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), "opengpuaas-write-protection"),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("create")),
-		rule("oauth.openshift.io", strs("oauthclients"), strs("get", "patch", "delete"), "dra-gpu-portal"),
+		rule("oauth.openshift.io", strs("oauthclients"), strs("get", "patch", "delete"), "opengpuaas"),
 	}
 	got, err := OwnRules()
 	if err != nil {

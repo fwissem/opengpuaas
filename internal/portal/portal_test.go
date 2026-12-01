@@ -13,7 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/auth"
 )
 
 // fakeReader lists namespaces, honouring the label selector.
@@ -95,14 +95,14 @@ func (f *fakeSAR) grantNamed(r rule, name string) {
 	f.named = append(f.named, namedRule{r, name})
 }
 
-// count returns how many reviews of verb on gpuassignments named name in
+// count returns how many reviews of verb on gpureservations named name in
 // ns were made.
 func (f *fakeSAR) countReviews(verb, ns, name string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	n := 0
 	for _, ra := range f.reviews {
-		if ra.Verb == verb && ra.Group == auth.APIGroup && ra.Resource == "gpuassignments" && ra.Namespace == ns && ra.Name == name {
+		if ra.Verb == verb && ra.Group == auth.APIGroup && ra.Resource == "gpureservations" && ra.Namespace == ns && ra.Name == name {
 			n++
 		}
 	}
@@ -116,13 +116,13 @@ func (f *fakeSAR) revoke(r rule) {
 	f.rules = slices.DeleteFunc(f.rules, func(x rule) bool { return x == r })
 }
 
-// asked reports whether a review of verb on gpuassignments named name in ns
+// asked reports whether a review of verb on gpureservations named name in ns
 // was made.
 func (f *fakeSAR) asked(verb, ns, name string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.ContainsFunc(f.reviews, func(ra authorizationv1.ResourceAttributes) bool {
-		return ra.Verb == verb && ra.Group == auth.APIGroup && ra.Resource == "gpuassignments" && ra.Namespace == ns && ra.Name == name
+		return ra.Verb == verb && ra.Group == auth.APIGroup && ra.Resource == "gpureservations" && ra.Namespace == ns && ra.Name == name
 	})
 }
 
@@ -184,7 +184,7 @@ var (
 // through her group team-b-devs and
 // list pods in team-c herself; the group portal-admins holds the admin
 // marker. As the aggregated edit and view roles give them, team-b-devs may
-// create, patch, delete, get and list GPUAssignments in team-b, and alice list
+// create, patch, delete, get and list GPUReservations in team-b, and alice list
 // them in team-c.
 func fixture() (*fakeReader, *fakeSAR) {
 	reader := &fakeReader{namespaces: []corev1.Namespace{
@@ -198,14 +198,14 @@ func fixture() (*fakeReader, *fakeSAR) {
 		{"group:team-b-devs", "create", "", "pods", "", "team-b"},
 		{"alice", "list", "", "pods", "", "team-c"},
 		{"alice", "create", "", "pods", "", "other"},
-		{"group:portal-admins", auth.AdminVerb, auth.APIGroup, "gpuassignments", "admin", ""},
-		{"group:team-b-devs", "create", auth.APIGroup, "gpuassignments", "", "team-b"},
-		{"group:team-b-devs", "patch", auth.APIGroup, "gpuassignments", "", "team-b"},
-		{"group:team-b-devs", "delete", auth.APIGroup, "gpuassignments", "", "team-b"},
-		{"group:team-b-devs", "list", auth.APIGroup, "gpuassignments", "", "team-b"},
-		{"group:team-b-devs", "get", auth.APIGroup, "gpuassignments", "", "team-b"},
-		{"alice", "list", auth.APIGroup, "gpuassignments", "", "team-c"},
-		{"alice", "create", auth.APIGroup, "gpuassignments", "", "other"},
+		{"group:portal-admins", auth.AdminVerb, auth.APIGroup, "gpureservations", "admin", ""},
+		{"group:team-b-devs", "create", auth.APIGroup, "gpureservations", "", "team-b"},
+		{"group:team-b-devs", "patch", auth.APIGroup, "gpureservations", "", "team-b"},
+		{"group:team-b-devs", "delete", auth.APIGroup, "gpureservations", "", "team-b"},
+		{"group:team-b-devs", "list", auth.APIGroup, "gpureservations", "", "team-b"},
+		{"group:team-b-devs", "get", auth.APIGroup, "gpureservations", "", "team-b"},
+		{"alice", "list", auth.APIGroup, "gpureservations", "", "team-c"},
+		{"alice", "create", auth.APIGroup, "gpureservations", "", "other"},
 	}}
 	return reader, sar
 }

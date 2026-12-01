@@ -2,7 +2,7 @@
 # feature, a pod that requests a pool's DeviceClass as an extended resource, under
 # the implicit name deviceclass.resource.kubernetes.io/<class> or under the
 # class's spec.extendedResourceName, makes the scheduler create a claim for it
-# itself, with no GPUAssignment, no expiry and no quota check of ours
+# itself, with no GPUReservation, no expiry and no quota check of ours
 # (docs/architecture.md, section 9). gpu-claim-write-protection refuses that
 # claim from the scheduler; this policy refuses the pod up front, so the user
 # gets a clear message instead of a pod that never schedules.
@@ -57,9 +57,9 @@ spec:
            (has(c.resources.limits) && c.resources.limits.exists(k, k in variables.gpuResourceNames)))))
   validations:
     - expression: "!variables.requestsGPU"
-      message: "GPUs are requested through a GPUAssignment, not through pod resources"
+      message: "GPUs are requested through a GPUReservation, not through pod resources"
       messageExpression: >-
-        "GPUs are requested through a GPUAssignment, not through pod resources (GPU pools: " +
+        "GPUs are requested through a GPUReservation, not through pod resources (GPU pools: " +
         variables.pools.join(", ") + ")"
       reason: Forbidden
 ---

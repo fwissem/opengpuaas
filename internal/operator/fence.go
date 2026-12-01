@@ -20,25 +20,25 @@ const (
 	// ManagedByLabel marks every object the operator renders. Uninstall
 	// deletes only objects that carry it with ManagedByValue.
 	ManagedByLabel = "app.kubernetes.io/managed-by"
-	ManagedByValue = "dra-gpu-portal-operator"
+	ManagedByValue = "opengpuaas-operator"
 	// ApplicationNamespaceLabel, set to "true" by a cluster administrator,
 	// lets the operator install into a namespace that exists already. The
 	// operator sets it on the namespace it creates.
-	ApplicationNamespaceLabel = "gaas.dra-gpu-portal.io/application-namespace"
+	ApplicationNamespaceLabel = "opengpuaas.io/application-namespace"
 )
 
 // InstallMarkerAnnotation, on the application namespace, holds the UID of
-// the DRAGPUPortal that installed into it. The operator writes it once the
+// the OpenGPUaaS that installed into it. The operator writes it once the
 // namespace is accepted and before it applies anything else, and counts the
-// namespace as installed only when it holds the UID of the DRAGPUPortal it
+// namespace as installed only when it holds the UID of the OpenGPUaaS it
 // reconciles: until then any Pod or workload controller in the namespace
 // stops the install. Namespace administrators cannot write the Namespace
 // object on OpenShift; only cluster administrators and the operator can.
-const InstallMarkerAnnotation = "gaas.dra-gpu-portal.io/installed-by"
+const InstallMarkerAnnotation = "opengpuaas.io/installed-by"
 
 // OperatorServiceAccountName is the operator's ServiceAccount in its own
 // namespace, as the ClusterServiceVersion names it.
-const OperatorServiceAccountName = "dra-gpu-portal-operator"
+const OperatorServiceAccountName = "opengpuaas-operator"
 
 // OperatorUser is the user name of the operator's ServiceAccount.
 func OperatorUser(operatorNamespace string) string {
@@ -63,13 +63,13 @@ func OperatorIdentity(operatorNamespace, uid string) Identity {
 }
 
 // WriteProtectionPolicy names the ValidatingAdmissionPolicy and binding
-// that guard the DRAGPUPortal. Writing the DRAGPUPortal is equivalent to
+// that guard the OpenGPUaaS. Writing the OpenGPUaaS is equivalent to
 // cluster administration: it chooses the images run with the controller's
 // cluster-wide rights, the allocation pod image the policies admit, the
 // tolerations, the Route host that becomes the OAuth redirect URI, and its
 // deletion removes the admission policies. Classic OLM aggregates roles for
 // every owned CRD into the cluster's admin and edit roles
-// (dragpuportals.gaas.dra-gpu-portal.io-v1alpha1-admin and -edit), so RBAC
+// (opengpuaas.opengpuaas.io-v1alpha1-admin and -edit), so RBAC
 // alone would let every holder of a cluster-wide admin or edit binding write
 // it; this policy admits only cluster administrators and the operator.
 //
@@ -78,9 +78,9 @@ func OperatorIdentity(operatorNamespace, uid string) Identity {
 // pods as any of them, the operator's included, and is already equivalent to
 // a cluster administrator: the policy is defence in depth against everyone
 // else, not a boundary against them.
-const WriteProtectionPolicy = "dragpuportal-write-protection"
+const WriteProtectionPolicy = "opengpuaas-write-protection"
 
-// writeProtectionValidation admits a write of a DRAGPUPortal (any operation,
+// writeProtectionValidation admits a write of a OpenGPUaaS (any operation,
 // main resource or subresource) from a cluster administrator, recognised as
 // whoever may escalate ClusterRoles (holding that right already grants every
 // other), and from the operator's ServiceAccount for what the operator
@@ -88,7 +88,7 @@ const WriteProtectionPolicy = "dragpuportal-write-protection"
 // spec unchanged (its finalizer).
 const writeProtectionValidation = `variables.isClusterAdmin || (variables.isOperator && (variables.subResource == "status" || (variables.subResource == "" && request.operation == "UPDATE" && object.spec == oldObject.spec)))`
 
-const writeProtectionMessage = "the DRAGPUPortal may be written only by cluster administrators (who may escalate ClusterRoles) and by the DRA GPU Portal operator"
+const writeProtectionMessage = "the OpenGPUaaS may be written only by cluster administrators (who may escalate ClusterRoles) and by the OpenGPUaaS operator"
 
 // isOperatorExpression admits the operator's ServiceAccount by user name
 // and UID.
@@ -96,28 +96,28 @@ const isOperatorExpression = `request.userInfo.username == variables.operatorSer
 
 // Annotations of the write protection policy that record what the operator
 // may not trust (FenceRecord). Only cluster administrators and the operator
-// may write a ValidatingAdmissionPolicy; the DRAGPUPortal's status, by
+// may write a ValidatingAdmissionPolicy; the OpenGPUaaS's status, by
 // contrast, could have been rewritten by whoever wrote the spec while the
 // policy was missing.
 const (
-	AnnotationUntrustedGeneration = "gaas.dra-gpu-portal.io/untrusted-generation"
-	AnnotationRepairedAt          = "gaas.dra-gpu-portal.io/repaired-at"
-	AnnotationSettled             = "gaas.dra-gpu-portal.io/settled"
-	// AnnotationUntrustedUID is the UID of the DRAGPUPortal the untrusted
+	AnnotationUntrustedGeneration = "opengpuaas.io/untrusted-generation"
+	AnnotationRepairedAt          = "opengpuaas.io/repaired-at"
+	AnnotationSettled             = "opengpuaas.io/settled"
+	// AnnotationUntrustedUID is the UID of the OpenGPUaaS the untrusted
 	// generation belongs to ("" when there was none).
-	AnnotationUntrustedUID = "gaas.dra-gpu-portal.io/untrusted-uid"
-	// AnnotationUntrustedDeleted tells whether that DRAGPUPortal already
+	AnnotationUntrustedUID = "opengpuaas.io/untrusted-uid"
+	// AnnotationUntrustedDeleted tells whether that OpenGPUaaS already
 	// carried a deletionTimestamp when the record was settled.
-	AnnotationUntrustedDeleted = "gaas.dra-gpu-portal.io/untrusted-deleted"
+	AnnotationUntrustedDeleted = "opengpuaas.io/untrusted-deleted"
 	// AnnotationAppliedPolicy and AnnotationAppliedBinding are the UID and
 	// metadata.generation (<uid>/<generation>) of the policy and of the
 	// binding as the operator last applied them.
-	AnnotationAppliedPolicy  = "gaas.dra-gpu-portal.io/applied-policy"
-	AnnotationAppliedBinding = "gaas.dra-gpu-portal.io/applied-binding"
+	AnnotationAppliedPolicy  = "opengpuaas.io/applied-policy"
+	AnnotationAppliedBinding = "opengpuaas.io/applied-binding"
 )
 
 // FenceRecord is what the operator records on the write protection policy
-// when it creates or repairs it. A DRAGPUPortal written while the policy
+// when it creates or repairs it. A OpenGPUaaS written while the policy
 // was missing or loosened may have been written by anyone the aggregated
 // roles let write it: every metadata.generation up to UntrustedGeneration
 // is untrusted, and the operator installs, changes and removes nothing until
@@ -126,11 +126,11 @@ const (
 // The API server enforces a new policy a moment after it is written, so a
 // write may still slip in just after the repair: until Settled, every
 // generation the operator sees is added to the untrusted ones. The record is
-// settled by the first read of the DRAGPUPortal from the API server at
+// settled by the first read of the OpenGPUaaS from the API server at
 // least the settle period after RepairedAt.
 //
-// UntrustedUID is the UID of the DRAGPUPortal that the last of those reads
-// found ("" when there was none): a DRAGPUPortal with another UID, read once
+// UntrustedUID is the UID of the OpenGPUaaS that the last of those reads
+// found ("" when there was none): a OpenGPUaaS with another UID, read once
 // the record is settled, was created while the policy was enforced, which
 // only a cluster administrator could do, and is trusted if it was created
 // after the settle margin (Reconciler.checkTrust). UntrustedDeleted tells
@@ -140,7 +140,7 @@ const (
 // Policy and Binding are the UID and metadata.generation of the two objects
 // as the operator last applied them. A policy or binding deleted and created
 // again, or whose spec was changed (even back to what the operator renders)
-// since, may have let anyone write the DRAGPUPortal meanwhile: the operator
+// since, may have let anyone write the OpenGPUaaS meanwhile: the operator
 // repairs it as if it had found it missing.
 type FenceRecord struct {
 	UntrustedGeneration int64
@@ -235,14 +235,14 @@ func recordFrom(annotations map[string]string) (*FenceRecord, error) {
 func managedLabels(component string) map[string]any {
 	return map[string]any{
 		ManagedByLabel:                ManagedByValue,
-		"app.kubernetes.io/name":      "dra-gpu-portal",
-		"app.kubernetes.io/part-of":   "dra-gpu-portal",
+		"app.kubernetes.io/name":      "opengpuaas",
+		"app.kubernetes.io/part-of":   "opengpuaas",
 		"app.kubernetes.io/component": component,
 	}
 }
 
 // WriteProtection returns the policy and the binding that guard the
-// DRAGPUPortal, for the operator's identity; the policy carries record when
+// OpenGPUaaS, for the operator's identity; the policy carries record when
 // it is not nil. Every default the API server would fill in is written out,
 // so that the live objects can be compared with these field by field.
 func WriteProtection(id Identity, record *FenceRecord) []*unstructured.Unstructured {
@@ -264,10 +264,10 @@ func WriteProtection(id Identity, record *FenceRecord) []*unstructured.Unstructu
 				"namespaceSelector": map[string]any{},
 				"objectSelector":    map[string]any{},
 				"resourceRules": []any{map[string]any{
-					"apiGroups":   []any{"gaas.dra-gpu-portal.io"},
+					"apiGroups":   []any{"opengpuaas.io"},
 					"apiVersions": []any{"*"},
 					"operations":  []any{"CREATE", "UPDATE", "DELETE"},
-					"resources":   []any{"dragpuportals", "dragpuportals/*"},
+					"resources":   []any{"opengpuaas", "opengpuaas/*"},
 					"scope":       "*",
 				}},
 			},
@@ -312,15 +312,15 @@ func ApplyWriteProtection(ctx context.Context, kube Kube, id Identity, record *F
 	return errors.Join(errs...)
 }
 
-// CRIdentity reads the DRAGPUPortal from the API server: its generation and
+// CRIdentity reads the OpenGPUaaS from the API server: its generation and
 // UID (0 and "" when there is none).
 type CRIdentity func(context.Context) (int64, string, error)
 
 // EnsureWriteProtection checks the policy and binding that guard the
-// DRAGPUPortal and, when they are missing, differ, or were changed since
+// OpenGPUaaS and, when they are missing, differ, or were changed since
 // the operator applied them, applies them again with a new FenceRecord. The
 // objects are applied first with an unsettled record at generation 0, so
-// that a DRAGPUPortal that cannot be read does not keep the protection away;
+// that a OpenGPUaaS that cannot be read does not keep the protection away;
 // the generation and UID identify returns are then recorded when it can be
 // read, and the settle loop (Reconciler.Protect) adds every generation it
 // reads until the record settles. It returns the record in force (nil:
@@ -335,7 +335,7 @@ func EnsureWriteProtection(ctx context.Context, kube Kube, id Identity, identify
 		// A policy without a record (a cluster administrator cleared it):
 		// nothing is untrusted, but what the objects are now is recorded,
 		// so that a later change is seen. The record has no repair time
-		// (the zero time), so that a DRAGPUPortal created at any time is
+		// (the zero time), so that a OpenGPUaaS created at any time is
 		// trusted.
 		_, live, err := inspectWriteProtection(ctx, kube, id)
 		if err != nil {
@@ -377,13 +377,13 @@ func EnsureWriteProtection(ctx context.Context, kube Kube, id Identity, identify
 }
 
 // NotGuardingError tells why the live write protection does not guard the
-// DRAGPUPortal.
+// OpenGPUaaS.
 type NotGuardingError struct{ Problems []string }
 
 func (e *NotGuardingError) Error() string { return strings.Join(e.Problems, "; ") }
 
 // CheckWriteProtection returns why the live policy or binding does not guard
-// the DRAGPUPortal as WriteProtection renders it (a *NotGuardingError), or
+// the OpenGPUaaS as WriteProtection renders it (a *NotGuardingError), or
 // the record the policy carries. Every field the operator sets must hold its
 // value; fields that could narrow what the policy applies to (match
 // conditions, exclusions, selectors, resource names, parameters, the

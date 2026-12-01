@@ -15,7 +15,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // One placement at a time per pool (--serialize-per-pool). The unit tests
@@ -24,14 +24,14 @@ import (
 
 // queueAssignment is an assignment of pool p created at second sec, with the
 // given phase and Reserved reason ("" for no condition).
-func queueAssignment(name, pool string, sec int, phase v1alpha1.GPUAssignmentPhase, reason string) v1alpha1.GPUAssignment {
-	ga := v1alpha1.GPUAssignment{
+func queueAssignment(name, pool string, sec int, phase v1alpha1.GPUReservationPhase, reason string) v1alpha1.GPUReservation {
+	ga := v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: name, Namespace: "ns", UID: types.UID("uid-" + name),
 			CreationTimestamp: metav1.NewTime(time.Unix(int64(1_800_000_000+sec), 0)),
 		},
-		Spec:   v1alpha1.GPUAssignmentSpec{Pool: pool},
-		Status: v1alpha1.GPUAssignmentStatus{Phase: phase},
+		Spec:   v1alpha1.GPUReservationSpec{Pool: pool},
+		Status: v1alpha1.GPUReservationStatus{Phase: phase},
 	}
 	if reason != "" {
 		status := metav1.ConditionFalse
@@ -45,11 +45,11 @@ func queueAssignment(name, pool string, sec int, phase v1alpha1.GPUAssignmentPha
 
 // queueClaim is the claim of the assignment, controlled by it, reserved for
 // it when reserved is true.
-func queueClaim(ga *v1alpha1.GPUAssignment, reserved bool) *resourcev1.ResourceClaim {
+func queueClaim(ga *v1alpha1.GPUReservation, reserved bool) *resourcev1.ResourceClaim {
 	c := &resourcev1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{
 		Name: ClaimName(ga.Name), Namespace: ga.Namespace,
 		OwnerReferences: []metav1.OwnerReference{{
-			APIVersion: v1alpha1.GroupVersion.String(), Kind: "GPUAssignment", Name: ga.Name, UID: ga.UID, Controller: ptr.To(true),
+			APIVersion: v1alpha1.GroupVersion.String(), Kind: "GPUReservation", Name: ga.Name, UID: ga.UID, Controller: ptr.To(true),
 		}},
 	}}
 	if reserved {
@@ -58,7 +58,7 @@ func queueClaim(ga *v1alpha1.GPUAssignment, reserved bool) *resourcev1.ResourceC
 	return c
 }
 
-func names(l []*v1alpha1.GPUAssignment) []string {
+func names(l []*v1alpha1.GPUReservation) []string {
 	out := make([]string, 0, len(l))
 	for _, a := range l {
 		out = append(out, a.Name)
@@ -73,7 +73,7 @@ func names(l []*v1alpha1.GPUAssignment) []string {
 func TestBuildQueueView(t *testing.T) {
 	const pool, other = "pool.example.com", "other.example.com"
 	pending := v1alpha1.PhasePending
-	all := []v1alpha1.GPUAssignment{
+	all := []v1alpha1.GPUReservation{
 		queueAssignment("self", pool, 5, pending, ""),
 		queueAssignment("in-flight-late", pool, 3, pending, v1alpha1.ReasonWaitingForAllocation),
 		queueAssignment("in-flight", pool, 1, pending, v1alpha1.ReasonWaitingForAllocation),
@@ -92,7 +92,7 @@ func TestBuildQueueView(t *testing.T) {
 		queueAssignment("fresh", pool, 6, "", ""),
 		queueAssignment("no-capacity", pool, 0, pending, v1alpha1.ReasonNoCapacity),
 	}
-	byName := map[string]*v1alpha1.GPUAssignment{}
+	byName := map[string]*v1alpha1.GPUReservation{}
 	for i := range all {
 		byName[all[i].Name] = &all[i]
 	}
@@ -144,7 +144,7 @@ func TestBuildQueueView(t *testing.T) {
 // namespace, then name.
 func TestDecideQueue(t *testing.T) {
 	const pool = "pool.example.com"
-	mk := func(name string, sec int) *v1alpha1.GPUAssignment {
+	mk := func(name string, sec int) *v1alpha1.GPUReservation {
 		ga := queueAssignment(name, pool, sec, v1alpha1.PhasePending, v1alpha1.ReasonQueued)
 		return &ga
 	}
@@ -160,12 +160,12 @@ func TestDecideQueue(t *testing.T) {
 		ahead    string
 		position int
 	}{
-		{"nothing in flight, nobody earlier", queueView{Waiting: []*v1alpha1.GPUAssignment{late}}, true, false, "", 1},
-		{"in flight", queueView{InFlight: []*v1alpha1.GPUAssignment{flight}}, true, true, "flight", 1},
-		{"in flight and earlier waiting", queueView{InFlight: []*v1alpha1.GPUAssignment{flight}, Waiting: []*v1alpha1.GPUAssignment{early, tie, late}}, true, true, "flight", 3},
-		{"earlier waiting only", queueView{Waiting: []*v1alpha1.GPUAssignment{early, late}}, true, true, "early", 2},
-		{"stuck only", queueView{Stuck: []*v1alpha1.GPUAssignment{flight}}, true, false, "", 1},
-		{"off", queueView{InFlight: []*v1alpha1.GPUAssignment{flight}, Waiting: []*v1alpha1.GPUAssignment{early}}, false, false, "", 0},
+		{"nothing in flight, nobody earlier", queueView{Waiting: []*v1alpha1.GPUReservation{late}}, true, false, "", 1},
+		{"in flight", queueView{InFlight: []*v1alpha1.GPUReservation{flight}}, true, true, "flight", 1},
+		{"in flight and earlier waiting", queueView{InFlight: []*v1alpha1.GPUReservation{flight}, Waiting: []*v1alpha1.GPUReservation{early, tie, late}}, true, true, "flight", 3},
+		{"earlier waiting only", queueView{Waiting: []*v1alpha1.GPUReservation{early, late}}, true, true, "early", 2},
+		{"stuck only", queueView{Stuck: []*v1alpha1.GPUReservation{flight}}, true, false, "", 1},
+		{"off", queueView{InFlight: []*v1alpha1.GPUReservation{flight}, Waiting: []*v1alpha1.GPUReservation{early}}, false, false, "", 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -180,7 +180,7 @@ func TestDecideQueue(t *testing.T) {
 		})
 	}
 
-	d := decideQueue(self, queueView{InFlight: []*v1alpha1.GPUAssignment{flight}, Waiting: []*v1alpha1.GPUAssignment{early}}, true, queueLimit{})
+	d := decideQueue(self, queueView{InFlight: []*v1alpha1.GPUReservation{flight}, Waiting: []*v1alpha1.GPUReservation{early}}, true, queueLimit{})
 	if got, want := queuedMessage(pool, d), "waiting for the placement of ns/flight in pool pool.example.com to finish (position 2)"; got != want {
 		t.Errorf("message = %q, want %q", got, want)
 	}
@@ -195,7 +195,7 @@ func TestQueueTimeoutCap(t *testing.T) {
 	now := time.Unix(1_800_001_000, 0)
 	lim := queueLimit{Now: now, Timeout: 5 * time.Minute}
 	pending := v1alpha1.PhasePending
-	all := []v1alpha1.GPUAssignment{
+	all := []v1alpha1.GPUReservation{
 		queueAssignment("self", pool, 900, pending, ""),
 		queueAssignment("old", pool, 1, pending, v1alpha1.ReasonWaitingForAllocation),
 		queueAssignment("recent", pool, 2, pending, v1alpha1.ReasonWaitingForAllocation),
@@ -245,20 +245,20 @@ func TestQueueTimeoutCap(t *testing.T) {
 	self := queueAssignment("self", pool, 1000, pending, "")
 	head := queueAssignment("head", pool, 1, pending, v1alpha1.ReasonQueued)
 	lim = queueLimit{Now: now, Timeout: 5 * time.Minute}
-	d = decideQueue(&self, queueView{Waiting: []*v1alpha1.GPUAssignment{&head}}, true, lim)
+	d = decideQueue(&self, queueView{Waiting: []*v1alpha1.GPUReservation{&head}}, true, lim)
 	if d.Wait || len(d.SkippedHeads) != 1 {
 		t.Errorf("stuck head: %+v, want to go past it", d)
 	}
 	head.CreationTimestamp = metav1.NewTime(now.Add(-time.Minute))
-	d = decideQueue(&self, queueView{Waiting: []*v1alpha1.GPUAssignment{&head}}, true, lim)
+	d = decideQueue(&self, queueView{Waiting: []*v1alpha1.GPUReservation{&head}}, true, lim)
 	if !d.Wait || d.Ahead.Name != "head" || d.Recheck != 4*time.Minute+10*time.Millisecond {
 		t.Errorf("recent head: %+v, want to wait for it, recheck in 4m", d)
 	}
 	// While something is in flight the head keeps its place, however old.
 	head.CreationTimestamp = metav1.NewTime(now.Add(-time.Hour))
 	flight := queueAssignment("flight", pool, 0, pending, v1alpha1.ReasonWaitingForAllocation)
-	d = decideQueue(&self, queueView{InFlight: []*v1alpha1.GPUAssignment{&flight}, Since: map[types.UID]time.Time{flight.UID: now.Add(-time.Second)},
-		Waiting: []*v1alpha1.GPUAssignment{&head}}, true, lim)
+	d = decideQueue(&self, queueView{InFlight: []*v1alpha1.GPUReservation{&flight}, Since: map[types.UID]time.Time{flight.UID: now.Add(-time.Second)},
+		Waiting: []*v1alpha1.GPUReservation{&head}}, true, lim)
 	if !d.Wait || d.Position != 2 || len(d.SkippedHeads) != 0 {
 		t.Errorf("old head behind a claim in flight: %+v, want position 2", d)
 	}
@@ -282,7 +282,7 @@ func TestQueuePredicates(t *testing.T) {
 	p := queueReleasePredicate()
 	for _, tt := range []struct {
 		name string
-		n    *v1alpha1.GPUAssignment
+		n    *v1alpha1.GPUReservation
 		want bool
 	}{{"message only", same, false}, {"reserved", reserved, true}, {"unschedulable", unschedulable, true}, {"deletion", deleting, true}} {
 		if got := p.Update(event.UpdateEvent{ObjectOld: &ga, ObjectNew: tt.n}); got != tt.want {
@@ -314,7 +314,7 @@ func TestQueuePredicates(t *testing.T) {
 func TestQueueLengths(t *testing.T) {
 	deleting := queueAssignment("d", "a", 0, v1alpha1.PhasePending, v1alpha1.ReasonQueued)
 	deleting.DeletionTimestamp = ptr.To(metav1.Now())
-	got := queueLengths([]string{"a", "b"}, []v1alpha1.GPUAssignment{
+	got := queueLengths([]string{"a", "b"}, []v1alpha1.GPUReservation{
 		queueAssignment("1", "a", 0, v1alpha1.PhasePending, v1alpha1.ReasonQueued),
 		queueAssignment("2", "a", 0, v1alpha1.PhasePending, v1alpha1.ReasonQueued),
 		queueAssignment("3", "a", 0, v1alpha1.PhasePending, v1alpha1.ReasonWaitingForAllocation),
@@ -326,7 +326,7 @@ func TestQueueLengths(t *testing.T) {
 	}
 }
 
-// queueLengthValue returns gpuportal_queue_length of the pool.
+// queueLengthValue returns opengpuaas_queue_length of the pool.
 func queueLengthValue(t *testing.T, pool string) float64 {
 	t.Helper()
 	f := gather(t)[metricQueueLength]
@@ -343,10 +343,10 @@ func queueLengthValue(t *testing.T, pool string) float64 {
 
 // waitQueued waits until the assignment is Pending, Queued behind ahead at
 // the position, and checks that it has no claim.
-func waitQueued(t *testing.T, ga, ahead *v1alpha1.GPUAssignment, position int) {
+func waitQueued(t *testing.T, ga, ahead *v1alpha1.GPUReservation, position int) {
 	t.Helper()
 	want := fmt.Sprintf("waiting for the placement of %s/%s in pool %s to finish (position %d)", ahead.Namespace, ahead.Name, testPoolB, position)
-	waitForAssignment(t, ga, "Queued: "+want, func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, "Queued: "+want, func(g *v1alpha1.GPUReservation) bool {
 		c := reservedCondition(g)
 		return g.Status.Phase == v1alpha1.PhasePending && c != nil && c.Reason == v1alpha1.ReasonQueued && c.Message == want
 	})
@@ -357,9 +357,9 @@ func waitQueued(t *testing.T, ga, ahead *v1alpha1.GPUAssignment, position int) {
 
 // waitClaimed waits for the assignment's claim and returns the card it
 // prefers.
-func waitClaimed(t *testing.T, ga *v1alpha1.GPUAssignment) string {
+func waitClaimed(t *testing.T, ga *v1alpha1.GPUReservation) string {
 	t.Helper()
-	waitForAssignment(t, ga, "phase Pending with a claim", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, "phase Pending with a claim", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhasePending && hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForAllocation)
 	})
 	claim, err := getClaim(testCtx(t), ga)
@@ -375,14 +375,14 @@ func waitClaimed(t *testing.T, ga *v1alpha1.GPUAssignment) string {
 // queueOnPoolB creates 40Gi assignments of pool b, in the order of names,
 // released when the test ends. Creation times have a resolution of one
 // second and ties go by name, so the names must sort in creation order.
-func queueOnPoolB(t *testing.T, names ...string) []*v1alpha1.GPUAssignment {
+func queueOnPoolB(t *testing.T, names ...string) []*v1alpha1.GPUReservation {
 	t.Helper()
 	if !slices.IsSorted(names) {
 		t.Fatalf("names %v do not sort in creation order", names)
 	}
 	requirePoolBFree(t)
 	ns := newNamespace(t, true)
-	var out []*v1alpha1.GPUAssignment
+	var out []*v1alpha1.GPUReservation
 	for _, n := range names {
 		ga := createAssignment(t, ns, n, time.Hour, onPool(testPoolB, "40Gi"))
 		// Released even when the test fails: the next tests need pool b free.
@@ -459,7 +459,7 @@ func TestQueueReleasedByUnschedulable(t *testing.T) {
 		t.Fatalf("update pod status: %v", err)
 	}
 	// The suite's UnschedulableAfter is one second.
-	waitForAssignment(t, gas[0], "reason Unschedulable", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, gas[0], "reason Unschedulable", func(g *v1alpha1.GPUReservation) bool {
 		return hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonUnschedulable)
 	})
 	waitClaimed(t, gas[1])

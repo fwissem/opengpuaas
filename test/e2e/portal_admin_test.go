@@ -17,7 +17,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // adminForm returns the form of body that posts to action with a CSRF token
@@ -75,7 +75,7 @@ func postQuotaForm(t *testing.T, admin *http.Client, host, action string, set ur
 	})
 }
 
-// TestPortalAdminPages walks gpu-admin, bound to gaas-admin for the time of
+// TestPortalAdminPages walks gpu-admin, bound to opengpuaas-admin for the time of
 // the test, through the Admin view as a browser without JavaScript, every
 // write through the Route with the browser's Origin and Referer: alice's
 // assignment is listed; a quota created through the page gives a fresh
@@ -100,7 +100,7 @@ func TestPortalAdminPages(t *testing.T) {
 	grantPool(t, mine, pool)
 	ga := newAssignment(mine, "admin-view")
 	createAs(t, alice, ga)
-	waitForAssignment(t, ga, 3*time.Minute, "alice's assignment Reserved", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, 3*time.Minute, "alice's assignment Reserved", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved
 	})
 
@@ -148,7 +148,7 @@ func TestPortalAdminPages(t *testing.T) {
 		if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: fresh, Name: quotaName}, &q); err != nil {
 			return false, err.Error()
 		}
-		if q.Labels["app.kubernetes.io/managed-by"] != "dra-gpu-portal" {
+		if q.Labels["app.kubernetes.io/managed-by"] != "opengpuaas" {
 			t.Fatalf("quota %s/%s labels %v", fresh, quotaName, q.Labels)
 		}
 		_, ok := q.Status.Hard[res]
@@ -157,7 +157,7 @@ func TestPortalAdminPages(t *testing.T) {
 	// alice may now assign there through the API.
 	there := newAssignment(fresh, "after-quota")
 	createAs(t, alice, there)
-	waitForAssignment(t, there, 3*time.Minute, "alice's assignment in "+fresh+" Reserved", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, there, 3*time.Minute, "alice's assignment in "+fresh+" Reserved", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved
 	})
 
@@ -177,7 +177,7 @@ func TestPortalAdminPages(t *testing.T) {
 	if code, loc, resp, err := portalPost(admin, host, renewPath, renew.fields); err != nil || code != http.StatusSeeOther || loc != "/admin#"+fresh+"/"+there.Name {
 		t.Fatalf("POST %s: %d Location %q (%v); body %.500s", renewPath, code, loc, err, resp)
 	}
-	waitForAssignment(t, there, time.Minute, "expiresAt of "+there.Name+" moved to creation + 2h", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, there, time.Minute, "expiresAt of "+there.Name+" moved to creation + 2h", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(g.CreationTimestamp.Add(2*time.Hour)) && g.Status.Phase == v1alpha1.PhaseReserved
 	})
 
@@ -208,7 +208,7 @@ func TestPortalAdminPages(t *testing.T) {
 		t.Fatalf("POST %s: %d Location %q (%v); body %.500s", deletePath, code, loc, err, resp)
 	}
 	poll(t, 2*time.Minute, "the deleted assignment is gone", func(ctx context.Context) (bool, string) {
-		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &v1alpha1.GPUAssignment{})
+		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &v1alpha1.GPUReservation{})
 		return apierrors.IsNotFound(err), fmt.Sprintf("get: %v", err)
 	})
 
@@ -261,13 +261,13 @@ func TestPortalAdminPages(t *testing.T) {
 			t.Errorf("POST %s as %s: %d (%v), want 404", p, testUser, code, err)
 		}
 	}
-	if err := k8sClient.Get(context.Background(), client.ObjectKeyFromObject(there), &v1alpha1.GPUAssignment{}); err != nil {
+	if err := k8sClient.Get(context.Background(), client.ObjectKeyFromObject(there), &v1alpha1.GPUReservation{}); err != nil {
 		t.Errorf("alice's refused admin writes changed %s: %v", there.Name, err)
 	}
 }
 
 // createAs creates ga with c (a user's client), deleted at the end.
-func createAs(t *testing.T, c client.Client, ga *v1alpha1.GPUAssignment) {
+func createAs(t *testing.T, c client.Client, ga *v1alpha1.GPUReservation) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

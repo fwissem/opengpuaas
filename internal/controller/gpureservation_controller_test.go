@@ -23,7 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // The envtest control plane has no scheduler, kubelet or kube-controller-manager.
@@ -35,7 +35,7 @@ const (
 	pollEvery   = 100 * time.Millisecond
 	// testHoldFinalizer stands in for resource.kubernetes.io/delete-protection,
 	// so a deleted claim stays visible until the test lets it go.
-	testHoldFinalizer = "test.dra-gpu-portal.io/hold"
+	testHoldFinalizer = "test.opengpuaas.io/hold"
 )
 
 // eventually polls cond until it returns true or timeout passes. cond returns
@@ -109,7 +109,7 @@ func newNamespaceWithoutPools(t *testing.T, optIn bool) string {
 func deleteAssignments(ns string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_ = k8sClient.DeleteAllOf(ctx, &v1alpha1.GPUAssignment{}, client.InNamespace(ns))
+	_ = k8sClient.DeleteAllOf(ctx, &v1alpha1.GPUReservation{}, client.InNamespace(ns))
 }
 
 // grantPool gives the namespace access to the pool: a quota of hard devices,
@@ -125,11 +125,11 @@ func grantPool(t *testing.T, ns, pool string, hard int64) *corev1.ResourceQuota 
 	return createQuota(t, ns, "access-"+randomSuffix(t), spec, &status)
 }
 
-func createAssignment(t *testing.T, ns, name string, d time.Duration, mutate ...func(*v1alpha1.GPUAssignment)) *v1alpha1.GPUAssignment {
+func createAssignment(t *testing.T, ns, name string, d time.Duration, mutate ...func(*v1alpha1.GPUReservation)) *v1alpha1.GPUReservation {
 	t.Helper()
-	ga := &v1alpha1.GPUAssignment{
+	ga := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
-		Spec: v1alpha1.GPUAssignmentSpec{
+		Spec: v1alpha1.GPUReservationSpec{
 			Pool:      testDeviceClass,
 			Memory:    resource.MustParse("20Gi"),
 			Duration:  metav1.Duration{Duration: d},
@@ -145,13 +145,13 @@ func createAssignment(t *testing.T, ns, name string, d time.Duration, mutate ...
 	return ga
 }
 
-func getAssignment(ctx context.Context, ga *v1alpha1.GPUAssignment) (*v1alpha1.GPUAssignment, error) {
-	var got v1alpha1.GPUAssignment
+func getAssignment(ctx context.Context, ga *v1alpha1.GPUReservation) (*v1alpha1.GPUReservation, error) {
+	var got v1alpha1.GPUReservation
 	err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &got)
 	return &got, err
 }
 
-func describe(ga *v1alpha1.GPUAssignment) string {
+func describe(ga *v1alpha1.GPUReservation) string {
 	var conds []string
 	for _, c := range ga.Status.Conditions {
 		conds = append(conds, fmt.Sprintf("%s=%s/%s(%s)", c.Type, c.Status, c.Reason, c.Message))
@@ -161,9 +161,9 @@ func describe(ga *v1alpha1.GPUAssignment) string {
 }
 
 // waitForAssignment waits until check accepts the assignment.
-func waitForAssignment(t *testing.T, ga *v1alpha1.GPUAssignment, what string, check func(*v1alpha1.GPUAssignment) bool) *v1alpha1.GPUAssignment {
+func waitForAssignment(t *testing.T, ga *v1alpha1.GPUReservation, what string, check func(*v1alpha1.GPUReservation) bool) *v1alpha1.GPUReservation {
 	t.Helper()
-	var got *v1alpha1.GPUAssignment
+	var got *v1alpha1.GPUReservation
 	eventually(t, waitTimeout, what, func(ctx context.Context) (bool, string) {
 		cur, err := getAssignment(ctx, ga)
 		if err != nil {
@@ -175,26 +175,26 @@ func waitForAssignment(t *testing.T, ga *v1alpha1.GPUAssignment, what string, ch
 	return got
 }
 
-func hasCondition(ga *v1alpha1.GPUAssignment, condType string, status metav1.ConditionStatus, reason string) bool {
+func hasCondition(ga *v1alpha1.GPUReservation, condType string, status metav1.ConditionStatus, reason string) bool {
 	c := meta.FindStatusCondition(ga.Status.Conditions, condType)
 	return c != nil && c.Status == status && c.Reason == reason
 }
 
-func claimKey(ga *v1alpha1.GPUAssignment) client.ObjectKey {
+func claimKey(ga *v1alpha1.GPUReservation) client.ObjectKey {
 	return client.ObjectKey{Namespace: ga.Namespace, Name: ClaimName(ga.Name)}
 }
 
-func podKey(ga *v1alpha1.GPUAssignment) client.ObjectKey {
+func podKey(ga *v1alpha1.GPUReservation) client.ObjectKey {
 	return client.ObjectKey{Namespace: ga.Namespace, Name: AllocationPodName(ga.Name)}
 }
 
-func getClaim(ctx context.Context, ga *v1alpha1.GPUAssignment) (*resourcev1.ResourceClaim, error) {
+func getClaim(ctx context.Context, ga *v1alpha1.GPUReservation) (*resourcev1.ResourceClaim, error) {
 	var claim resourcev1.ResourceClaim
 	err := k8sClient.Get(ctx, claimKey(ga), &claim)
 	return &claim, err
 }
 
-func waitForPod(t *testing.T, ga *v1alpha1.GPUAssignment) *corev1.Pod {
+func waitForPod(t *testing.T, ga *v1alpha1.GPUReservation) *corev1.Pod {
 	t.Helper()
 	var pod corev1.Pod
 	eventually(t, waitTimeout, "allocation pod created", func(ctx context.Context) (bool, string) {
@@ -204,7 +204,7 @@ func waitForPod(t *testing.T, ga *v1alpha1.GPUAssignment) *corev1.Pod {
 	return &pod
 }
 
-func waitForPodGone(t *testing.T, ga *v1alpha1.GPUAssignment) {
+func waitForPodGone(t *testing.T, ga *v1alpha1.GPUReservation) {
 	t.Helper()
 	eventually(t, waitTimeout, "allocation pod deleted", func(ctx context.Context) (bool, string) {
 		err := k8sClient.Get(ctx, podKey(ga), &corev1.Pod{})
@@ -213,7 +213,7 @@ func waitForPodGone(t *testing.T, ga *v1alpha1.GPUAssignment) {
 }
 
 // updateClaimStatus applies mutate to the latest claim and writes its status.
-func updateClaimStatus(t *testing.T, ga *v1alpha1.GPUAssignment, mutate func(*resourcev1.ResourceClaim)) {
+func updateClaimStatus(t *testing.T, ga *v1alpha1.GPUReservation, mutate func(*resourcev1.ResourceClaim)) {
 	t.Helper()
 	ctx := testCtx(t)
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -229,7 +229,7 @@ func updateClaimStatus(t *testing.T, ga *v1alpha1.GPUAssignment, mutate func(*re
 	}
 }
 
-func updateClaim(t *testing.T, ga *v1alpha1.GPUAssignment, mutate func(*resourcev1.ResourceClaim)) {
+func updateClaim(t *testing.T, ga *v1alpha1.GPUReservation, mutate func(*resourcev1.ResourceClaim)) {
 	t.Helper()
 	ctx := testCtx(t)
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -249,7 +249,7 @@ func podEntry(name string, uid types.UID) resourcev1.ResourceClaimConsumerRefere
 	return resourcev1.ResourceClaimConsumerReference{Resource: "pods", Name: name, UID: uid}
 }
 
-func removeEntry(t *testing.T, ga *v1alpha1.GPUAssignment, uid types.UID) {
+func removeEntry(t *testing.T, ga *v1alpha1.GPUReservation, uid types.UID) {
 	t.Helper()
 	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
 		c.Status.ReservedFor = slices.DeleteFunc(c.Status.ReservedFor, func(r resourcev1.ResourceClaimConsumerReference) bool {
@@ -259,7 +259,7 @@ func removeEntry(t *testing.T, ga *v1alpha1.GPUAssignment, uid types.UID) {
 }
 
 // allocate plays the scheduler: it allocates the claim for the allocation pod.
-func allocate(t *testing.T, ga *v1alpha1.GPUAssignment, pod *corev1.Pod) {
+func allocate(t *testing.T, ga *v1alpha1.GPUReservation, pod *corev1.Pod) {
 	t.Helper()
 	allocateDevice(t, ga, pod, testDriver, testSlicePool, "gpu-0-partition-0")
 }
@@ -267,14 +267,14 @@ func allocate(t *testing.T, ga *v1alpha1.GPUAssignment, pod *corev1.Pod) {
 // allocateDevice allocates the given device of a driver's pool. For a claim
 // with alternatives it names the alternative the scheduler would use:
 // preferred when the device is on the claim's preferred card, else any.
-func allocateDevice(t *testing.T, ga *v1alpha1.GPUAssignment, pod *corev1.Pod, driver, pool, device string) {
+func allocateDevice(t *testing.T, ga *v1alpha1.GPUReservation, pod *corev1.Pod, driver, pool, device string) {
 	t.Helper()
 	allocateThrough(t, ga, pod, driver, pool, device, "")
 }
 
 // allocateThrough allocates the device through the named alternative ("" to
 // let allocateDevice's rule decide).
-func allocateThrough(t *testing.T, ga *v1alpha1.GPUAssignment, pod *corev1.Pod, driver, pool, device, alternative string) {
+func allocateThrough(t *testing.T, ga *v1alpha1.GPUReservation, pod *corev1.Pod, driver, pool, device, alternative string) {
 	t.Helper()
 	card := deviceCard(t, driver, pool, device)
 	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
@@ -344,19 +344,19 @@ func deviceCard(t *testing.T, driver, pool, device string) string {
 
 // reserve takes an assignment from creation to Reserved, playing the
 // scheduler and the resourceclaim controller.
-func reserve(t *testing.T, ga *v1alpha1.GPUAssignment) *v1alpha1.GPUAssignment {
+func reserve(t *testing.T, ga *v1alpha1.GPUReservation) *v1alpha1.GPUReservation {
 	t.Helper()
 	pod := waitForPod(t, ga)
 	allocate(t, ga, pod)
 	waitForPodGone(t, ga)
 	// The resourceclaim controller drops the entry of a pod that is gone.
 	removeEntry(t, ga, pod.UID)
-	return waitForAssignment(t, ga, "phase Reserved without consumers", func(g *v1alpha1.GPUAssignment) bool {
+	return waitForAssignment(t, ga, "phase Reserved without consumers", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && len(g.Status.Consumers) == 0
 	})
 }
 
-func ourEntry(claim *resourcev1.ResourceClaim, ga *v1alpha1.GPUAssignment) *resourcev1.ResourceClaimConsumerReference {
+func ourEntry(claim *resourcev1.ResourceClaim, ga *v1alpha1.GPUReservation) *resourcev1.ResourceClaimConsumerReference {
 	for i := range claim.Status.ReservedFor {
 		if claim.Status.ReservedFor[i].UID == ga.UID {
 			return &claim.Status.ReservedFor[i]
@@ -365,7 +365,7 @@ func ourEntry(claim *resourcev1.ResourceClaim, ga *v1alpha1.GPUAssignment) *reso
 	return nil
 }
 
-func assertNoClaim(t *testing.T, ga *v1alpha1.GPUAssignment) {
+func assertNoClaim(t *testing.T, ga *v1alpha1.GPUReservation) {
 	t.Helper()
 	ctx := testCtx(t)
 	if _, err := getClaim(ctx, ga); !apierrors.IsNotFound(err) {
@@ -380,7 +380,7 @@ func TestAssignmentRejectedOutsideOptIn(t *testing.T) {
 	ns := newNamespace(t, false)
 	ga := createAssignment(t, ns, "rejected", time.Hour)
 
-	got := waitForAssignment(t, ga, "phase Failed, reason Rejected", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, "phase Failed, reason Rejected", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseFailed &&
 			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonRejected)
 	})
@@ -408,7 +408,7 @@ func TestAssignmentRejectedOutsideOptIn(t *testing.T) {
 	if err := k8sClient.Update(ctx, &nsObj); err != nil {
 		t.Fatalf("label namespace: %v", err)
 	}
-	waitForAssignment(t, ga, "phase Pending after opt-in", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, "phase Pending after opt-in", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhasePending && g.Status.ClaimName != ""
 	})
 	waitForPod(t, ga)
@@ -418,7 +418,7 @@ func TestAssignmentRejectedDurationAboveMax(t *testing.T) {
 	ns := newNamespace(t, true)
 	ga := createAssignment(t, ns, "too-long", testMaxDuration+time.Hour)
 
-	got := waitForAssignment(t, ga, "phase Failed, reason Rejected", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, "phase Failed, reason Rejected", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseFailed &&
 			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonRejected)
 	})
@@ -428,12 +428,12 @@ func TestAssignmentRejectedDurationAboveMax(t *testing.T) {
 	assertNoClaim(t, ga)
 
 	// Fixing the spec recovers.
-	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUAssignment) {
+	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
 		g.Spec.Duration = metav1.Duration{Duration: time.Hour}
 	}); err != nil {
 		t.Fatalf("shorten duration: %v", err)
 	}
-	waitForAssignment(t, ga, "phase Pending after the fix", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, "phase Pending after the fix", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhasePending && g.Status.ObservedGeneration == g.Generation
 	})
 }
@@ -442,12 +442,12 @@ func TestAssignmentPendingToReserved(t *testing.T) {
 	ns := newNamespace(t, true)
 	ga := createAssignment(t, ns, "reserve-me", 72*time.Hour)
 
-	pending := waitForAssignment(t, ga, "phase Pending", func(g *v1alpha1.GPUAssignment) bool {
+	pending := waitForAssignment(t, ga, "phase Pending", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhasePending &&
 			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForAllocation)
 	})
-	if pending.Status.ClaimName != "gpua-reserve-me" {
-		t.Errorf("claimName = %q, want gpua-reserve-me", pending.Status.ClaimName)
+	if pending.Status.ClaimName != "gpur-reserve-me" {
+		t.Errorf("claimName = %q, want gpur-reserve-me", pending.Status.ClaimName)
 	}
 	wantExpiry := pending.CreationTimestamp.Add(72 * time.Hour)
 	if pending.Status.ExpiresAt == nil || !pending.Status.ExpiresAt.Time.Equal(wantExpiry) {
@@ -500,7 +500,7 @@ func TestAssignmentPendingToReserved(t *testing.T) {
 	// controller cannot tell it from a user pod of the same name, so it may
 	// list it as a consumer. Play the resourceclaim controller.
 	removeEntry(t, ga, pod.UID)
-	reserved := waitForAssignment(t, ga, "phase Reserved without consumers", func(g *v1alpha1.GPUAssignment) bool {
+	reserved := waitForAssignment(t, ga, "phase Reserved without consumers", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && len(g.Status.Consumers) == 0 &&
 			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved)
 	})
@@ -537,12 +537,12 @@ func TestAssignmentConsumers(t *testing.T) {
 	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
 		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry("user-pod", uid))
 	})
-	waitForAssignment(t, ga, "consumers list the user pod", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, "consumers list the user pod", func(g *v1alpha1.GPUReservation) bool {
 		return slices.Equal(g.Status.Consumers, []string{"user-pod"})
 	})
 
 	removeEntry(t, ga, uid)
-	got := waitForAssignment(t, ga, "consumers empty again", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, "consumers empty again", func(g *v1alpha1.GPUReservation) bool {
 		return len(g.Status.Consumers) == 0
 	})
 	if got.Status.Phase != v1alpha1.PhaseReserved {
@@ -558,7 +558,7 @@ func TestAssignmentExpires(t *testing.T) {
 
 	// Nothing changes once the reservation is in place, so reaching Expired
 	// relies on the controller's own requeue at expiresAt.
-	got := waitForAssignment(t, ga, "phase Expired", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, "phase Expired", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseExpired &&
 			hasCondition(g, v1alpha1.ConditionExpired, metav1.ConditionTrue, v1alpha1.ReasonDurationElapsed) &&
 			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved)
@@ -598,7 +598,7 @@ func TestAssignmentDeletionWithoutConsumers(t *testing.T) {
 		return !claim.DeletionTimestamp.IsZero() && len(claim.Status.ReservedFor) == 0 && claim.Status.Allocation == nil,
 			fmt.Sprintf("deletion=%v reservedFor=%v allocated=%v", claim.DeletionTimestamp, claim.Status.ReservedFor, claim.Status.Allocation != nil)
 	})
-	waitForAssignment(t, ga, "phase Releasing with the finalizer", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, "phase Releasing with the finalizer", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReleasing && controllerutil.ContainsFinalizer(g, Finalizer)
 	})
 
@@ -622,14 +622,14 @@ func TestAssignmentDeletionWithConsumer(t *testing.T) {
 	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
 		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry("user-pod", uid))
 	})
-	waitForAssignment(t, ga, "consumers list the user pod", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, "consumers list the user pod", func(g *v1alpha1.GPUReservation) bool {
 		return slices.Equal(g.Status.Consumers, []string{"user-pod"})
 	})
 	if err := k8sClient.Delete(testCtx(t), ga); err != nil {
 		t.Fatalf("delete assignment: %v", err)
 	}
 
-	got := waitForAssignment(t, ga, "phase Releasing, reason ClaimInUse", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, "phase Releasing, reason ClaimInUse", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReleasing &&
 			hasCondition(g, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimInUse)
 	})
@@ -659,7 +659,7 @@ func TestAssignmentClaimNameTruncation(t *testing.T) {
 	name := "a-rather-long-assignment-name-" + strings.Repeat("x", 40)
 	ga := createAssignment(t, ns, name, time.Hour)
 
-	got := waitForAssignment(t, ga, "claim name set", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, "claim name set", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ClaimName != ""
 	})
 	if got.Status.ClaimName != ClaimName(name) || len(got.Status.ClaimName) > maxNameLength {
@@ -682,10 +682,10 @@ func TestAssignmentClaimNameTruncation(t *testing.T) {
 // reason UnknownPool and a message listing the pools, and nothing is created.
 func TestAssignmentRejectsUnknownPool(t *testing.T) {
 	ns := newNamespace(t, true)
-	ga := createAssignment(t, ns, "other-pool", time.Hour, func(g *v1alpha1.GPUAssignment) {
+	ga := createAssignment(t, ns, "other-pool", time.Hour, func(g *v1alpha1.GPUReservation) {
 		g.Spec.Pool = "other.example.com"
 	})
-	got := waitForAssignment(t, ga, "phase Failed, reason UnknownPool", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, "phase Failed, reason UnknownPool", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseFailed &&
 			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonUnknownPool)
 	})
@@ -706,11 +706,11 @@ func TestAssignmentRejectsUnknownPool(t *testing.T) {
 func TestAssignmentSecondPool(t *testing.T) {
 	requirePoolBFree(t)
 	ns := newNamespace(t, true)
-	ga := createAssignment(t, ns, "pool-b", time.Hour, func(g *v1alpha1.GPUAssignment) {
+	ga := createAssignment(t, ns, "pool-b", time.Hour, func(g *v1alpha1.GPUReservation) {
 		g.Spec.Pool = testPoolB
 		g.Spec.Memory = resource.MustParse("40Gi")
 	})
-	waitForAssignment(t, ga, "phase Pending", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, "phase Pending", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhasePending && g.Status.ClaimName != ""
 	})
 	claim, err := getClaim(testCtx(t), ga)
@@ -724,7 +724,7 @@ func TestAssignmentSecondPool(t *testing.T) {
 	allocateDevice(t, ga, pod, testDriverB, testSlicePool, "gpu-0-partition-1")
 	waitForPodGone(t, ga)
 	removeEntry(t, ga, pod.UID)
-	got := waitForAssignment(t, ga, "phase Reserved with model and card", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, "phase Reserved with model and card", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.Model != ""
 	})
 	if got.Status.Device != "gpu-0-partition-1" || got.Status.Model != testModelB || got.Status.Card != testCardB {
@@ -747,7 +747,7 @@ func TestAssignmentModelFromLateSlice(t *testing.T) {
 	allocateDevice(t, ga, pod, testDriver, pool, "gpu-7-partition-0")
 	waitForPodGone(t, ga)
 	removeEntry(t, ga, pod.UID)
-	got := waitForAssignment(t, ga, "phase Reserved", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, "phase Reserved", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved
 	})
 	if got.Status.Model != "" || got.Status.Card != "" {
@@ -761,7 +761,7 @@ func TestAssignmentModelFromLateSlice(t *testing.T) {
 		t.Fatalf("create slice: %v", err)
 	}
 	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), slice) })
-	got = waitForAssignment(t, ga, "model and card from the new slice", func(g *v1alpha1.GPUAssignment) bool {
+	got = waitForAssignment(t, ga, "model and card from the new slice", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Model != ""
 	})
 	if got.Status.Model != testModelA || got.Status.Card != "7" {
@@ -778,7 +778,7 @@ func TestAdmittedAssignmentSurvivesOptOut(t *testing.T) {
 	reserved := reserve(t, ga)
 
 	enabledMsg := fmt.Sprintf("namespace %s is enabled for GPU assignments", ns)
-	got := waitForAssignment(t, ga, "NamespaceEnabled=True", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, "NamespaceEnabled=True", func(g *v1alpha1.GPUReservation) bool {
 		return hasCondition(g, v1alpha1.ConditionNamespaceEnabled, metav1.ConditionTrue, v1alpha1.ReasonNamespaceEnabled)
 	})
 	if msg := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionNamespaceEnabled).Message; msg != enabledMsg {
@@ -794,7 +794,7 @@ func TestAdmittedAssignmentSurvivesOptOut(t *testing.T) {
 	setOptIn(t, ns, false)
 	disabledMsg := fmt.Sprintf("namespace %s is no longer enabled for GPU assignments: this assignment keeps running until it expires at %s; "+
 		"it cannot be renewed and new assignments are refused", ns, reserved.Status.ExpiresAt.UTC().Format(time.RFC3339))
-	got = waitForAssignment(t, ga, "NamespaceEnabled=False after opt-out", func(g *v1alpha1.GPUAssignment) bool {
+	got = waitForAssignment(t, ga, "NamespaceEnabled=False after opt-out", func(g *v1alpha1.GPUReservation) bool {
 		return hasCondition(g, v1alpha1.ConditionNamespaceEnabled, metav1.ConditionFalse, v1alpha1.ReasonNamespaceDisabled)
 	})
 	if msg := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionNamespaceEnabled).Message; msg != disabledMsg {
@@ -813,12 +813,12 @@ func TestAdmittedAssignmentSurvivesOptOut(t *testing.T) {
 	// An opted-out namespace's assignment cannot be renewed: a longer
 	// duration (admission would refuse it; the suite binds the policy to
 	// other namespaces) leaves the expiry where it was.
-	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUAssignment) {
+	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
 		g.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour}
 	}); err != nil {
 		t.Fatalf("edit duration: %v", err)
 	}
-	got = waitForAssignment(t, ga, "duration edit observed, renewal pending", func(g *v1alpha1.GPUAssignment) bool {
+	got = waitForAssignment(t, ga, "duration edit observed, renewal pending", func(g *v1alpha1.GPUReservation) bool {
 		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionNamespaceEnabled)
 		return g.Generation > reserved.Generation && g.Status.ObservedGeneration == g.Generation &&
 			c != nil && strings.Contains(c.Message, "renewal pending: namespace disabled")
@@ -836,7 +836,7 @@ func TestAdmittedAssignmentSurvivesOptOut(t *testing.T) {
 	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
 		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry("user-pod", uid))
 	})
-	got = waitForAssignment(t, ga, "consumer listed after opt-out", func(g *v1alpha1.GPUAssignment) bool {
+	got = waitForAssignment(t, ga, "consumer listed after opt-out", func(g *v1alpha1.GPUReservation) bool {
 		return slices.Equal(g.Status.Consumers, []string{"user-pod"})
 	})
 	if got.Status.Phase != v1alpha1.PhaseReserved ||
@@ -850,7 +850,7 @@ func TestAdmittedAssignmentSurvivesOptOut(t *testing.T) {
 	}
 
 	setOptIn(t, ns, true)
-	got = waitForAssignment(t, ga, "NamespaceEnabled=True after re-enabling", func(g *v1alpha1.GPUAssignment) bool {
+	got = waitForAssignment(t, ga, "NamespaceEnabled=True after re-enabling", func(g *v1alpha1.GPUReservation) bool {
 		return hasCondition(g, v1alpha1.ConditionNamespaceEnabled, metav1.ConditionTrue, v1alpha1.ReasonNamespaceEnabled)
 	})
 	if msg := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionNamespaceEnabled).Message; msg != enabledMsg {
@@ -861,7 +861,7 @@ func TestAdmittedAssignmentSurvivesOptOut(t *testing.T) {
 	}
 	// Once enabled again, the renewal applies.
 	renewed := reserved.CreationTimestamp.Add(2 * time.Hour)
-	waitForAssignment(t, ga, "renewal applied after re-enabling", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, "renewal applied after re-enabling", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(renewed)
 	})
 	waitForEvent(t, reserved, corev1.EventTypeNormal, eventNsEnabled)
@@ -872,7 +872,7 @@ func TestAdmittedAssignmentSurvivesOptOut(t *testing.T) {
 
 // countEvents returns how many times the controller recorded an event of the
 // given type and reason for the assignment, counting aggregated repeats.
-func countEvents(t *testing.T, ga *v1alpha1.GPUAssignment, eventType, reason string) int {
+func countEvents(t *testing.T, ga *v1alpha1.GPUReservation, eventType, reason string) int {
 	t.Helper()
 	n, err := eventCount(testCtx(t), ga, eventType, reason)
 	if err != nil {
@@ -881,7 +881,7 @@ func countEvents(t *testing.T, ga *v1alpha1.GPUAssignment, eventType, reason str
 	return n
 }
 
-func eventCount(ctx context.Context, ga *v1alpha1.GPUAssignment, eventType, reason string) (int, error) {
+func eventCount(ctx context.Context, ga *v1alpha1.GPUReservation, eventType, reason string) (int, error) {
 	var list corev1.EventList
 	if err := k8sClient.List(ctx, &list, client.InNamespace(ga.Namespace)); err != nil {
 		return 0, err
@@ -896,7 +896,7 @@ func eventCount(ctx context.Context, ga *v1alpha1.GPUAssignment, eventType, reas
 }
 
 // waitForEvent waits until the controller has recorded such an event.
-func waitForEvent(t *testing.T, ga *v1alpha1.GPUAssignment, eventType, reason string) {
+func waitForEvent(t *testing.T, ga *v1alpha1.GPUReservation, eventType, reason string) {
 	t.Helper()
 	eventually(t, waitTimeout, fmt.Sprintf("%s event %s", eventType, reason), func(ctx context.Context) (bool, string) {
 		n, err := eventCount(ctx, ga, eventType, reason)
@@ -917,13 +917,13 @@ func TestAssignmentRenewAndShorten(t *testing.T) {
 		d      time.Duration
 		reason string
 	}{{3 * time.Hour, v1alpha1.ReasonRenewed}, {30 * time.Minute, v1alpha1.ReasonShortened}} {
-		if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUAssignment) {
+		if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
 			g.Spec.Duration = metav1.Duration{Duration: step.d}
 		}); err != nil {
 			t.Fatalf("set duration %s: %v", step.d, err)
 		}
 		want := created.Add(step.d)
-		got := waitForAssignment(t, ga, fmt.Sprintf("expiresAt at creation + %s", step.d), func(g *v1alpha1.GPUAssignment) bool {
+		got := waitForAssignment(t, ga, fmt.Sprintf("expiresAt at creation + %s", step.d), func(g *v1alpha1.GPUReservation) bool {
 			return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(want)
 		})
 		waitForEvent(t, ga, corev1.EventTypeNormal, step.reason)
@@ -945,13 +945,13 @@ func TestAssignmentRenewBound(t *testing.T) {
 	ga := createAssignment(t, ns, "edit-duration", time.Hour)
 	before := reserve(t, ga)
 
-	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUAssignment) {
+	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
 		g.Spec.Duration = metav1.Duration{Duration: testMaxDuration * 2}
 	}); err != nil {
 		t.Fatalf("edit duration: %v", err)
 	}
 	want := before.CreationTimestamp.Add(testMaxDuration)
-	got := waitForAssignment(t, ga, "expiresAt at the bound", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, "expiresAt at the bound", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ObservedGeneration == g.Generation && g.Generation > before.Generation &&
 			g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(want)
 	})
@@ -977,13 +977,13 @@ func TestAssignmentRenewNamespaceBound(t *testing.T) {
 	ga := createAssignment(t, ns, "ns-bound", time.Hour)
 	before := reserve(t, ga)
 
-	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUAssignment) {
+	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
 		g.Spec.Duration = metav1.Duration{Duration: 10 * time.Hour}
 	}); err != nil {
 		t.Fatalf("edit duration: %v", err)
 	}
 	want := before.CreationTimestamp.Add(3 * time.Hour)
-	waitForAssignment(t, ga, "expiresAt at the namespace bound", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, "expiresAt at the namespace bound", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(want)
 	})
 	waitForEvent(t, ga, corev1.EventTypeNormal, v1alpha1.ReasonRenewed)
@@ -1007,7 +1007,7 @@ func TestExpiredAssignmentRenewed(t *testing.T) {
 	ga := createAssignment(t, ns, "revive", 2*time.Second)
 	pod := waitForPod(t, ga)
 	allocate(t, ga, pod)
-	expired := waitForAssignment(t, ga, "phase Expired", func(g *v1alpha1.GPUAssignment) bool {
+	expired := waitForAssignment(t, ga, "phase Expired", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseExpired &&
 			hasCondition(g, v1alpha1.ConditionExpired, metav1.ConditionTrue, v1alpha1.ReasonDurationElapsed)
 	})
@@ -1016,13 +1016,13 @@ func TestExpiredAssignmentRenewed(t *testing.T) {
 		t.Fatalf("get claim: %v", err)
 	}
 
-	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUAssignment) {
+	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
 		g.Spec.Duration = metav1.Duration{Duration: time.Hour}
 	}); err != nil {
 		t.Fatalf("renew: %v", err)
 	}
 	want := expired.CreationTimestamp.Add(time.Hour)
-	got := waitForAssignment(t, ga, "renewed to Reserved", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, "renewed to Reserved", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved &&
 			hasCondition(g, v1alpha1.ConditionExpired, metav1.ConditionFalse, v1alpha1.ReasonRenewed) &&
 			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved) &&
@@ -1042,12 +1042,12 @@ func TestExpiredAssignmentRenewed(t *testing.T) {
 	}
 
 	// Shortened to an expiry already past: expired again at once.
-	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUAssignment) {
+	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
 		g.Spec.Duration = metav1.Duration{Duration: time.Second}
 	}); err != nil {
 		t.Fatalf("shorten: %v", err)
 	}
-	waitForAssignment(t, ga, "expired again", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, "expired again", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseExpired &&
 			hasCondition(g, v1alpha1.ConditionExpired, metav1.ConditionTrue, v1alpha1.ReasonDurationElapsed)
 	})
@@ -1056,11 +1056,11 @@ func TestExpiredAssignmentRenewed(t *testing.T) {
 
 // admitLater creates an assignment in a namespace that is not opted in yet,
 // so the test can prepare objects before the controller acts on it.
-func admitLater(t *testing.T, name string) (*v1alpha1.GPUAssignment, func()) {
+func admitLater(t *testing.T, name string) (*v1alpha1.GPUReservation, func()) {
 	t.Helper()
 	ns := newNamespace(t, false)
 	ga := createAssignment(t, ns, name, time.Hour)
-	waitForAssignment(t, ga, "rejected while not opted in", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, "rejected while not opted in", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseFailed
 	})
 	cur, err := getAssignment(testCtx(t), ga)
@@ -1080,9 +1080,9 @@ func admitLater(t *testing.T, name string) (*v1alpha1.GPUAssignment, func()) {
 	}
 }
 
-func waitForConflict(t *testing.T, ga *v1alpha1.GPUAssignment, contains string) {
+func waitForConflict(t *testing.T, ga *v1alpha1.GPUReservation, contains string) {
 	t.Helper()
-	got := waitForAssignment(t, ga, "phase Failed, reason NameConflict", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, "phase Failed, reason NameConflict", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseFailed &&
 			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonNameConflict)
 	})
@@ -1165,7 +1165,7 @@ func TestAssignmentDeletesUnlabelledAllocationPod(t *testing.T) {
 	}
 	allocate(t, ga, pod)
 	waitForPodGone(t, ga)
-	waitForAssignment(t, ga, "phase Reserved", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, "phase Reserved", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved
 	})
 }
@@ -1192,7 +1192,7 @@ func TestAssignmentPodRejectedByQuota(t *testing.T) {
 	}
 
 	ga := createAssignment(t, ns, "over-quota", time.Hour)
-	got := waitForAssignment(t, ga, "phase Pending, reason PodRejected", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, "phase Pending, reason PodRejected", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhasePending &&
 			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonPodRejected)
 	})
@@ -1234,7 +1234,7 @@ func TestAssignmentQuotaExceeded(t *testing.T) {
 	quota := setDeviceQuota(t, ns, testDeviceClass, 1, 1)
 
 	ga := createAssignment(t, ns, "waits-for-quota", time.Hour)
-	got := waitForAssignment(t, ga, "phase Pending, reason QuotaExceeded", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, "phase Pending, reason QuotaExceeded", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhasePending &&
 			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonQuotaExceeded)
 	})
@@ -1282,7 +1282,7 @@ func TestAssignmentUnschedulable(t *testing.T) {
 		t.Fatalf("update pod status: %v", err)
 	}
 
-	got := waitForAssignment(t, ga, "reason Unschedulable", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, "reason Unschedulable", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhasePending &&
 			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonUnschedulable)
 	})
@@ -1296,7 +1296,7 @@ func TestAssignmentUnschedulable(t *testing.T) {
 func TestReservePatchRejectsStaleClaim(t *testing.T) {
 	ctx := testCtx(t)
 	ns := newNamespace(t, false)
-	ga := &v1alpha1.GPUAssignment{ObjectMeta: metav1.ObjectMeta{Name: "patch", Namespace: ns, UID: "11111111-2222-3333-4444-555555555555"}}
+	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "patch", Namespace: ns, UID: "11111111-2222-3333-4444-555555555555"}}
 	claim := buildClaim(ga, testDeviceClass, testDriver, nil)
 	if err := k8sClient.Create(ctx, claim); err != nil {
 		t.Fatalf("create claim: %v", err)
@@ -1387,17 +1387,17 @@ func TestApplyDurationBounds(t *testing.T) {
 		"params unreadable (initial expiry)": {failingReader{}, "", 300 * time.Hour, clusterMax},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := &GPUAssignmentReconciler{apiReader: tt.reader, recorder: record.NewFakeRecorder(4), cfg: Config{
+			r := &GPUReservationReconciler{apiReader: tt.reader, recorder: record.NewFakeRecorder(4), cfg: Config{
 				MaxDuration: clusterMax, OptInLabel: testOptInLabel,
-				PolicyParams: types.NamespacedName{Namespace: "dra-gpu-portal", Name: "params"},
+				PolicyParams: types.NamespacedName{Namespace: "opengpuaas", Name: "params"},
 			}}
 			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{testOptInLabel: "true"}}}
 			if tt.annotation != "" {
 				ns.Annotations = map[string]string{MaxDurationAnnotation: tt.annotation}
 			}
-			ga := &v1alpha1.GPUAssignment{
+			ga := &v1alpha1.GPUReservation{
 				ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", CreationTimestamp: metav1.NewTime(created)},
-				Spec:       v1alpha1.GPUAssignmentSpec{Duration: metav1.Duration{Duration: tt.spec}},
+				Spec:       v1alpha1.GPUReservationSpec{Duration: metav1.Duration{Duration: tt.spec}},
 			}
 			if pending := r.applyDuration(context.Background(), ga, ns); pending != nil {
 				t.Fatalf("pending renewal %s", pending)
@@ -1409,14 +1409,14 @@ func TestApplyDurationBounds(t *testing.T) {
 	}
 
 	// Unreadable parameters leave a stored expiry alone.
-	r := &GPUAssignmentReconciler{apiReader: failingReader{}, recorder: record.NewFakeRecorder(4), cfg: Config{
+	r := &GPUReservationReconciler{apiReader: failingReader{}, recorder: record.NewFakeRecorder(4), cfg: Config{
 		MaxDuration: clusterMax, OptInLabel: testOptInLabel, PolicyParams: types.NamespacedName{Namespace: "x", Name: "params"},
 	}}
 	at := metav1.NewTime(created.Add(time.Hour))
-	ga := &v1alpha1.GPUAssignment{
+	ga := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", CreationTimestamp: metav1.NewTime(created)},
-		Spec:       v1alpha1.GPUAssignmentSpec{Duration: metav1.Duration{Duration: 5 * time.Hour}},
-		Status:     v1alpha1.GPUAssignmentStatus{ExpiresAt: &at},
+		Spec:       v1alpha1.GPUReservationSpec{Duration: metav1.Duration{Duration: 5 * time.Hour}},
+		Status:     v1alpha1.GPUReservationStatus{ExpiresAt: &at},
 	}
 	r.applyDuration(context.Background(), ga, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{testOptInLabel: "true"}}})
 	if !ga.Status.ExpiresAt.Time.Equal(at.Time) {

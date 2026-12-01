@@ -11,7 +11,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // ConditionPoliciesTypeChecked reports the API server's type check of the
@@ -154,7 +154,7 @@ func splitPolicies(objs []*unstructured.Unstructured) (policies, bindings []*uns
 // fails the API server's type check denies everything it matches (every pod write in the
 // cluster for several of them) once it is bound. ok is false when nothing
 // after the policies may be applied; the caller then returns res.
-func (r *Reconciler) applyPolicies(ctx context.Context, cr *v1alpha1.DRAGPUPortal, objs []*unstructured.Unstructured) (ok bool, res ctrl.Result, err error) {
+func (r *Reconciler) applyPolicies(ctx context.Context, cr *v1alpha1.OpenGPUaaS, objs []*unstructured.Unstructured) (ok bool, res ctrl.Result, err error) {
 	policies, bindings := splitPolicies(objs)
 	if err := r.applyPart(ctx, cr, PartPolicies, policies); err != nil {
 		return false, ctrl.Result{}, err

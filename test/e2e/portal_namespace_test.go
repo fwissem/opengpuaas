@@ -16,7 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // The messages of portal-namespace-protection's rules.
@@ -27,7 +27,7 @@ const (
 	namespaceFenceSystem = "the GPU portal may not write the system namespaces"
 )
 
-// TestPortalAdminEnablesNamespace walks gpu-admin, bound to gaas-admin for
+// TestPortalAdminEnablesNamespace walks gpu-admin, bound to opengpuaas-admin for
 // the time of the test, through the namespace actions of the Admin view as a
 // browser without JavaScript, every write through the Route with the
 // browser's Origin and Referer: a fresh namespace is enabled and given a
@@ -119,7 +119,7 @@ func TestPortalAdminEnablesNamespace(t *testing.T) {
 		}
 		seen := map[string]bool{}
 		for _, e := range list.Items {
-			if e.InvolvedObject.Kind == "Namespace" && e.InvolvedObject.Name == fresh && e.Source.Component == "dra-gpu-portal-portal" &&
+			if e.InvolvedObject.Kind == "Namespace" && e.InvolvedObject.Name == fresh && e.Source.Component == "opengpuaas-portal" &&
 				strings.Contains(e.Message, adminTestUser) {
 				seen[e.Reason] = true
 			}
@@ -131,7 +131,7 @@ func TestPortalAdminEnablesNamespace(t *testing.T) {
 	within := newAssignment(fresh, "within-limit")
 	within.Spec.Duration = metav1.Duration{Duration: time.Hour}
 	createAs(t, alice, within)
-	waitForAssignment(t, within, 3*time.Minute, "alice's assignment in "+fresh+" Reserved", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, within, 3*time.Minute, "alice's assignment in "+fresh+" Reserved", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved
 	})
 	func() {
@@ -154,7 +154,7 @@ func TestPortalAdminEnablesNamespace(t *testing.T) {
 		wantPolicyDenial(t, "an assignment after Disable namespace", alice.Create(ctx, newAssignment(fresh, "after-disable"), client.DryRunAll),
 			"is not enabled for GPU assignments")
 	}()
-	waitForAssignment(t, within, 2*time.Minute, "the assignment kept Reserved, NamespaceEnabled False", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, within, 2*time.Minute, "the assignment kept Reserved, NamespaceEnabled False", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && meta.IsStatusConditionFalse(g.Status.Conditions, v1alpha1.ConditionNamespaceEnabled)
 	})
 
@@ -189,7 +189,7 @@ func TestPortalAdminEnablesNamespace(t *testing.T) {
 			return sa.Patch(ctx, namespaceRef(fresh), metadataPatch("labels", "example.com/other", "x"), dry)
 		}, refusal{policy: namespaceFence, messages: []string{namespaceFenceLabel}}},
 		{"remove a label", func(ctx context.Context) error {
-			return sa.Patch(ctx, namespaceRef(fresh), metadataPatch("labels", "dra-gpu-portal/test", ""), dry)
+			return sa.Patch(ctx, namespaceRef(fresh), metadataPatch("labels", "opengpuaas/test", ""), dry)
 		}, refusal{policy: namespaceFence, messages: []string{namespaceFenceLabel}}},
 		{"another annotation", func(ctx context.Context) error {
 			return sa.Patch(ctx, namespaceRef(fresh), metadataPatch("annotations", "example.com/other", "x"), dry)

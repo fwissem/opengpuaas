@@ -4,14 +4,14 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.23.0
-  name: dragpuportals.gaas.dra-gpu-portal.io
+  name: opengpuaas.opengpuaas.io
 spec:
-  group: gaas.dra-gpu-portal.io
+  group: opengpuaas.io
   names:
-    kind: DRAGPUPortal
-    listKind: DRAGPUPortalList
-    plural: dragpuportals
-    singular: dragpuportal
+    kind: OpenGPUaaS
+    listKind: OpenGPUaaSList
+    plural: opengpuaas
+    singular: opengpuaas
   scope: Cluster
   versions:
   - additionalPrinterColumns:
@@ -31,7 +31,7 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          DRAGPUPortal configures the DRA GPU Portal application on the cluster. The
+          OpenGPUaaS configures the OpenGPUaaS application on the cluster. The
           operator reconciles the one instance, named cluster.
         properties:
           apiVersion:
@@ -53,7 +53,7 @@ spec:
             type: object
           spec:
             description: |-
-              DRAGPUPortalSpec is the configuration of the application the operator
+              OpenGPUaaSSpec is the configuration of the application the operator
               installs. Each field maps to a value of the private Kustomize overlay; the
               operator renders deploy/base with these values.
             properties:
@@ -173,11 +173,11 @@ spec:
                   request.
                 type: string
               namespace:
-                default: dra-gpu-portal
+                default: opengpuaas
                 description: |-
                   Namespace is the application's namespace. It cannot be changed after
                   creation and may not be a system namespace. It must not exist yet, or
-                  carry the label gaas.dra-gpu-portal.io/application-namespace=true set
+                  carry the label opengpuaas.io/application-namespace=true set
                   by a cluster administrator, and hold no RoleBinding but the
                   operator's own and OpenShift's defaults.
                 maxLength: 63
@@ -235,7 +235,7 @@ spec:
                     x-kubernetes-list-type: atomic
                 type: object
               optInLabel:
-                default: gaas/enabled
+                default: opengpuaas/enabled
                 description: |-
                   OptInLabel is the namespace label key that must be "true" for a
                   namespace to request GPUs.
@@ -487,15 +487,15 @@ spec:
                   application namespace before creating this resource.
                 properties:
                   oauthClient:
-                    default: dra-gpu-portal-portal-oauth-client
+                    default: opengpuaas-portal-oauth-client
                     description: |-
                       OAuthClient names the Secret with the key client_secret, which the
-                      operator writes into the OAuthClient dra-gpu-portal.
+                      operator writes into the OAuthClient opengpuaas.
                     maxLength: 253
                     pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                     type: string
                   session:
-                    default: dra-gpu-portal-portal-session
+                    default: opengpuaas-portal-session
                     description: Session names the Secret with the key session_secret.
                     maxLength: 253
                     pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
@@ -505,7 +505,7 @@ spec:
             - pools
             type: object
           status:
-            description: DRAGPUPortalStatus is the observed state of the application.
+            description: OpenGPUaaSStatus is the observed state of the application.
             properties:
               appliedSpec:
                 description: |-
@@ -632,11 +632,11 @@ spec:
                       may request.
                     type: string
                   namespace:
-                    default: dra-gpu-portal
+                    default: opengpuaas
                     description: |-
                       Namespace is the application's namespace. It cannot be changed after
                       creation and may not be a system namespace. It must not exist yet, or
-                      carry the label gaas.dra-gpu-portal.io/application-namespace=true set
+                      carry the label opengpuaas.io/application-namespace=true set
                       by a cluster administrator, and hold no RoleBinding but the
                       operator's own and OpenShift's defaults.
                     maxLength: 63
@@ -694,7 +694,7 @@ spec:
                         x-kubernetes-list-type: atomic
                     type: object
                   optInLabel:
-                    default: gaas/enabled
+                    default: opengpuaas/enabled
                     description: |-
                       OptInLabel is the namespace label key that must be "true" for a
                       namespace to request GPUs.
@@ -947,15 +947,15 @@ spec:
                       application namespace before creating this resource.
                     properties:
                       oauthClient:
-                        default: dra-gpu-portal-portal-oauth-client
+                        default: opengpuaas-portal-oauth-client
                         description: |-
                           OAuthClient names the Secret with the key client_secret, which the
-                          operator writes into the OAuthClient dra-gpu-portal.
+                          operator writes into the OAuthClient opengpuaas.
                         maxLength: 253
                         pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                         type: string
                       session:
-                        default: dra-gpu-portal-portal-session
+                        default: opengpuaas-portal-session
                         description: Session names the Secret with the key session_secret.
                         maxLength: 253
                         pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
@@ -1071,7 +1071,7 @@ spec:
                 type: object
               remainingAssignments:
                 description: |-
-                  RemainingAssignments is the number of GPUAssignments that block the
+                  RemainingAssignments is the number of GPUReservations that block the
                   removal of the application.
                 format: int32
                 type: integer
@@ -1106,7 +1106,7 @@ spec:
                   UntrustedGeneration reports the generation up to which the spec is
                   untrusted, because it may have been written while the write
                   protection was missing or loosened (the record itself is kept on the
-                  policy dragpuportal-write-protection, which only cluster
+                  policy opengpuaas-write-protection, which only cluster
                   administrators and the operator may write). The operator installs,
                   changes and removes nothing until metadata.generation is greater.
                 format: int64
@@ -1116,7 +1116,7 @@ spec:
         - spec
         type: object
         x-kubernetes-validations:
-        - message: there is one DRAGPUPortal, named cluster
+        - message: there is one OpenGPUaaS, named cluster
           rule: self.metadata.name == 'cluster'
     served: true
     storage: true

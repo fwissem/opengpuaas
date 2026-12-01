@@ -19,14 +19,14 @@ import (
 // These tests check how the platform Prometheus scrapes the controller and
 // the portal (deploy/base/monitoring and the two metrics Services): HTTPS
 // with service-serving certificates, a bearer token checked against
-// dra-gpu-portal-metrics-reader, and network access from the platform
+// opengpuaas-metrics-reader, and network access from the platform
 // Prometheus pods to the metrics ports only.
 
 const (
-	appNamespace        = "dra-gpu-portal"
+	appNamespace        = "opengpuaas"
 	monitoringNamespace = "openshift-monitoring"
 	prometheusSA        = "prometheus-k8s"
-	metricsReaderRole   = "dra-gpu-portal-metrics-reader"
+	metricsReaderRole   = "opengpuaas-metrics-reader"
 	saTokenFile         = "/var/run/secrets/kubernetes.io/serviceaccount/token"
 	serviceCAConfigMap  = "openshift-service-ca.crt"
 	serviceCAKey        = "service-ca.crt"
@@ -85,10 +85,10 @@ func controllerDeployment(t *testing.T) appsv1.Deployment {
 }
 
 var metricsTargets = []metricsTarget{
-	{"controller", controllerDeployment, "controller/service.yaml", "dra-gpu-portal-controller-metrics",
-		"dra-gpu-portal-controller", "dra-gpu-portal-controller-metrics", 8443, "dra-gpu-portal-controller-metrics-tls"},
-	{"portal", portalDeployment, "portal/metrics-service.yaml", "dra-gpu-portal-portal-metrics",
-		"dra-gpu-portal-portal", "dra-gpu-portal-portal-metrics", 8444, "dra-gpu-portal-portal-metrics-tls"},
+	{"controller", controllerDeployment, "controller/service.yaml", "opengpuaas-controller-metrics",
+		"opengpuaas-controller", "opengpuaas-controller-metrics", 8443, "opengpuaas-controller-metrics-tls"},
+	{"portal", portalDeployment, "portal/metrics-service.yaml", "opengpuaas-portal-metrics",
+		"opengpuaas-portal", "opengpuaas-portal-metrics", 8444, "opengpuaas-portal-metrics-tls"},
 }
 
 // allServices returns every Service under deploy/base.
@@ -140,7 +140,7 @@ func TestMetricsServices(t *testing.T) {
 			svc.Spec.Ports[0].TargetPort.String() != "metrics" || svc.Spec.Ports[0].Protocol != corev1.ProtocolTCP {
 			t.Errorf("%s: Service ports %+v, want only metrics %d to the metrics port", mt.who, svc.Spec.Ports, mt.port)
 		}
-		if !matches(svc.Spec.Selector, dep.Spec.Template.Labels) && !matches(svc.Spec.Selector, mergeLabels(dep.Spec.Template.Labels, "app.kubernetes.io/name", "dra-gpu-portal")) {
+		if !matches(svc.Spec.Selector, dep.Spec.Template.Labels) && !matches(svc.Spec.Selector, mergeLabels(dep.Spec.Template.Labels, "app.kubernetes.io/name", "opengpuaas")) {
 			t.Errorf("%s: Service selector %v does not select the pods of %s", mt.who, svc.Spec.Selector, dep.Name)
 		}
 
@@ -219,7 +219,7 @@ func TestServiceMonitors(t *testing.T) {
 		// every object's labels.
 		var selected []string
 		for _, svc := range services {
-			labels := mergeLabels(svc.Labels, "app.kubernetes.io/name", "dra-gpu-portal")
+			labels := mergeLabels(svc.Labels, "app.kubernetes.io/name", "opengpuaas")
 			if matches(sm.Spec.Selector.MatchLabels, labels) {
 				selected = append(selected, svc.Name)
 			}
@@ -287,7 +287,7 @@ func TestMetricsNetworkPolicies(t *testing.T) {
 			t.Fatalf("no NetworkPolicy %s", mt.policy)
 		}
 		dep := mt.deployment(t)
-		labels := mergeLabels(dep.Spec.Template.Labels, "app.kubernetes.io/name", "dra-gpu-portal")
+		labels := mergeLabels(dep.Spec.Template.Labels, "app.kubernetes.io/name", "opengpuaas")
 		if len(np.Spec.PodSelector.MatchExpressions) > 0 || !matches(np.Spec.PodSelector.MatchLabels, labels) {
 			t.Errorf("%s selects %v, not the pods of %s", mt.policy, np.Spec.PodSelector, dep.Name)
 		}
@@ -311,7 +311,7 @@ func TestMetricsNetworkPolicies(t *testing.T) {
 	// the portal's pods, only the proxy's pods are admitted to it.
 	portal := portalDeployment(t)
 	portalLabels := portal.Spec.Template.Labels
-	proxyOnly := &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": "dra-gpu-portal", "app.kubernetes.io/component": "proxy"}}
+	proxyOnly := &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": "opengpuaas", "app.kubernetes.io/component": "proxy"}}
 	for _, np := range basePolicies(t) {
 		if len(np.Spec.PodSelector.MatchLabels) > 0 && !matches(np.Spec.PodSelector.MatchLabels, portalLabels) {
 			continue

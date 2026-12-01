@@ -184,14 +184,14 @@ func (r rbacRule) allows(spec authorizationv1.SubjectAccessReviewSpec) bool {
 func TestIsAdmin(t *testing.T) {
 	t.Parallel()
 	rules := []rbacRule{
-		// The gaas-admin rule, as P5 ships it.
+		// The opengpuaas-admin rule, as P5 ships it.
 		{group: "portal-admins", verbs: []string{AdminVerb}, groups: []string{APIGroup}, resources: []string{AdminResource}},
 		// cluster-admin.
 		{group: "cluster-admins", verbs: []string{"*"}, groups: []string{"*"}, resources: []string{"*"}},
 		// A read-only wildcard role.
 		{group: "auditors", verbs: []string{"get", "list", "watch"}, groups: []string{"*"}, resources: []string{"*"}},
 		// Full rights on the main resource only.
-		{group: "editors", verbs: []string{"*"}, groups: []string{APIGroup}, resources: []string{"gpuassignments"}},
+		{group: "editors", verbs: []string{"*"}, groups: []string{APIGroup}, resources: []string{"gpureservations"}},
 	}
 	f := &fakeSAR{answer: func(s authorizationv1.SubjectAccessReviewSpec) (bool, error) {
 		if s.ResourceAttributes.Namespace != "" || s.ResourceAttributes.Name != "" {
@@ -212,7 +212,7 @@ func TestIsAdmin(t *testing.T) {
 		}
 	}
 	ra := f.calls[0].ResourceAttributes
-	if ra.Verb != "administer" || ra.Group != APIGroup || ra.Resource != "gpuassignments" || ra.Subresource != "admin" {
+	if ra.Verb != "administer" || ra.Group != APIGroup || ra.Resource != "gpureservations" || ra.Subresource != "admin" {
 		t.Fatalf("marker attributes = %+v", *ra)
 	}
 }

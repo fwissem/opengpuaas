@@ -15,23 +15,23 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // Metrics of the assignments and quotas (docs/architecture.md, section 5,
 // "Observability"). The gauges are computed when the endpoint is scraped,
 // from the manager's cache: nothing is counted per reconcile, so they cannot
 // drift from the objects. Their labels are bounded: phases are the fixed set
-// of GPUAssignmentPhase, pools come from --pools, sizes from the sizes the
+// of GPUReservationPhase, pools come from --pools, sizes from the sizes the
 // pools publish, and namespaces are the opted-in ones and those that still
 // hold admitted assignments. Anything else is labelled labelUnknown.
 const (
-	metricAssignments         = "gpuportal_assignments"
-	metricAssignmentsExpiring = "gpuportal_assignments_expiring"
-	metricAssignmentsExpired  = "gpuportal_assignments_expired"
-	metricQuotaHard           = "gpuportal_quota_hard_devices"
-	metricQuotaUsed           = "gpuportal_quota_used_devices"
-	metricTimeToReserved      = "gpuportal_time_to_reserved_seconds"
+	metricAssignments         = "opengpuaas_assignments"
+	metricAssignmentsExpiring = "opengpuaas_assignments_expiring"
+	metricAssignmentsExpired  = "opengpuaas_assignments_expired"
+	metricQuotaHard           = "opengpuaas_quota_hard_devices"
+	metricQuotaUsed           = "opengpuaas_quota_used_devices"
+	metricTimeToReserved      = "opengpuaas_time_to_reserved_seconds"
 
 	// ExpiringWindow is how close to its end an assignment counts as
 	// expiring (metricAssignmentsExpiring).
@@ -49,24 +49,24 @@ const (
 
 var (
 	assignmentsDesc = prometheus.NewDesc(metricAssignments,
-		"GPUAssignments by phase, pool, size (one of the sizes the pool publishes, or unknown) and namespace. Phase None is an assignment not reconciled yet.",
+		"GPUReservations by phase, pool, size (one of the sizes the pool publishes, or unknown) and namespace. Phase None is an assignment not reconciled yet.",
 		[]string{"phase", "pool", "size", "namespace"}, nil)
 	expiringDesc = prometheus.NewDesc(metricAssignmentsExpiring,
-		"GPUAssignments of a pool and namespace that end within 3 days: status.expiresAt is after now and at most 72h away. Failed and deleted assignments are not counted.",
+		"GPUReservations of a pool and namespace that end within 3 days: status.expiresAt is after now and at most 72h away. Failed and deleted assignments are not counted.",
 		[]string{"pool", "namespace"}, nil)
 	expiredDesc = prometheus.NewDesc(metricAssignmentsExpired,
-		"GPUAssignments of a pool and namespace whose status.expiresAt has passed. Failed and deleted assignments are not counted.",
+		"GPUReservations of a pool and namespace whose status.expiresAt has passed. Failed and deleted assignments are not counted.",
 		[]string{"pool", "namespace"}, nil)
 	quotaHardDesc = prometheus.NewDesc(metricQuotaHard,
 		"The device limit of a pool in a namespace: the smallest hard limit of <pool>.deviceclass.resource.k8s.io/devices among the unscoped ResourceQuotas of the namespace.",
 		[]string{"namespace", "pool"}, nil)
 	quotaUsedDesc = prometheus.NewDesc(metricQuotaUsed,
-		"The devices of a pool a namespace uses, as counted by the ResourceQuota whose limit gpuportal_quota_hard_devices reports.",
+		"The devices of a pool a namespace uses, as counted by the ResourceQuota whose limit opengpuaas_quota_hard_devices reports.",
 		[]string{"namespace", "pool"}, nil)
 
 	timeToReserved = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name: metricTimeToReserved,
-		Help: "Time from the creation of a GPUAssignment to its Reserved condition becoming true, by pool, observed when the controller writes that transition.",
+		Help: "Time from the creation of a GPUReservation to its Reserved condition becoming true, by pool, observed when the controller writes that transition.",
 		// Seconds through a day: reserved at once, after waiting for
 		// capacity or a quota, or after hours in the queue.
 		Buckets: []float64{1, 2, 5, 10, 30, 60, 120, 300, 600, 1800, 3600, 7200, 14400, 28800, 86400},
@@ -193,7 +193,7 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 	for _, ns := range nsList.Items {
 		namespaces[ns.Name] = true
 	}
-	var gas v1alpha1.GPUAssignmentList
+	var gas v1alpha1.GPUReservationList
 	if err := src.reader.List(ctx, &gas); err != nil {
 		return err
 	}
@@ -302,7 +302,7 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 // the condition true and observes nothing; the observation itself is applied
 // only once the status is written (count). The time is the condition's
 // lastTransitionTime minus the creation time.
-func reservedAfter(ga *v1alpha1.GPUAssignment, wasReserved bool) (time.Duration, bool) {
+func reservedAfter(ga *v1alpha1.GPUReservation, wasReserved bool) (time.Duration, bool) {
 	if wasReserved {
 		return 0, false
 	}

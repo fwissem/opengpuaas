@@ -7,9 +7,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
-	"github.com/fwissem/dra-gpu-portal/internal/inventory"
-	"github.com/fwissem/dra-gpu-portal/internal/placement"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/placement"
 )
 
 // Metrics of the pools and of placement (docs/architecture.md, section 5,
@@ -17,14 +17,14 @@ import (
 // are bounded: pools come from --pools, sizes and cards from the driver's
 // ResourceSlices, reasons and results from the fixed sets below.
 const (
-	metricPoolDevices        = "gpuportal_pool_devices"
-	metricCardRemainingRatio = "gpuportal_card_remaining_ratio"
-	metricPlacements         = "gpuportal_placements_total"
-	metricRequestsRejected   = "gpuportal_requests_rejected_total"
-	metricQueueLength        = "gpuportal_queue_length"
-	metricFullCardOnlyCards  = "gpuportal_full_card_only_cards"
-	metricExpiryPodsStopped  = "gpuportal_expiry_pods_stopped_total"
-	metricExpiryDeleted      = "gpuportal_expiry_assignments_deleted_total"
+	metricPoolDevices        = "opengpuaas_pool_devices"
+	metricCardRemainingRatio = "opengpuaas_card_remaining_ratio"
+	metricPlacements         = "opengpuaas_placements_total"
+	metricRequestsRejected   = "opengpuaas_requests_rejected_total"
+	metricQueueLength        = "opengpuaas_queue_length"
+	metricFullCardOnlyCards  = "opengpuaas_full_card_only_cards"
+	metricExpiryPodsStopped  = "opengpuaas_expiry_pods_stopped_total"
+	metricExpiryDeleted      = "opengpuaas_expiry_assignments_deleted_total"
 
 	// Values of the state label of metricPoolDevices.
 	stateTotal = "total"
@@ -156,7 +156,7 @@ func countPlacement(pool, result string) {
 
 // count applies a metric update once the reconcile's status is written, as
 // its events are; outside a reconcile it applies it at once.
-func (r *GPUAssignmentReconciler) count(f func()) {
+func (r *GPUReservationReconciler) count(f func()) {
 	if r.events == nil {
 		f()
 		return

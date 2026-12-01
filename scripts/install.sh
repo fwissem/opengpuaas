@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# install.sh - install DRA GPU Portal from a private overlay. Idempotent:
+# install.sh - install OpenGPUaaS from a private overlay. Idempotent:
 # running it again repairs what is missing and never resets a secret.
 #
 # Usage: scripts/install.sh [--print] [--admin-user NAME]... [--admin-group NAME]...
@@ -23,7 +23,7 @@
 #      policies and bindings as this script read. Pass 1: the overlay's
 #      CustomResourceDefinition (wait until Established), then shadow copies
 #      of its ValidatingAdmissionPolicies (<name>-typecheck, labelled
-#      gaas.dra-gpu-portal.io/typecheck-shadow=true, bound by nothing) and a
+#      opengpuaas.io/typecheck-shadow=true, bound by nothing) and a
 #      wait of up to 60 s for the API server's type check of each; the
 #      shadows are deleted again (also when the run is interrupted), and
 #      the script stops, with no real policy touched, when an expression
@@ -33,8 +33,8 @@
 #      bindings, then the whole rendered overlay; and label the namespace
 #      openshift.io/cluster-monitoring=true so that the platform Prometheus
 #      scrapes the controller and the portal (idempotent)
-#   2. bind the given administrators to the ClusterRole gaas-admin with
-#      scripts/grant-admin.sh (ClusterRoleBinding dra-gpu-portal-admins)
+#   2. bind the given administrators to the ClusterRole opengpuaas-admin with
+#      scripts/grant-admin.sh (ClusterRoleBinding opengpuaas-admins)
 #   3. create the two Secrets (session key, OAuth client secret) if missing
 #   4. wait until a router admitted the Route for its host, failing when a
 #      router refuses it (another Route claimed the host first) or when a
@@ -43,11 +43,11 @@
 #      Strict), and then clearing the OAuthClient's redirect URIs; otherwise
 #      point the OAuthClient at the Route and give it the client secret
 #   5. write the portal's public URL (https://<route host>) into the
-#      ConfigMap dra-gpu-portal-portal-config and restart the portal
+#      ConfigMap opengpuaas-portal-config and restart the portal
 #   6. make sure the service CA issued the four serving certificates
 #   7. wait for the three Deployments
 #   8. print the portal URL and the next steps, and a WARNING when no
-#      ClusterRoleBinding grants gaas-admin to anyone
+#      ClusterRoleBinding grants opengpuaas-admin to anyone
 #
 # Secrets are generated here, passed to oc through a pipe or a private file
 # (mode 0600, removed on exit) and never printed or put on a command line.
@@ -109,9 +109,9 @@ if [ -z "$ns" ]; then
   exit 1
 fi
 
-session_secret_name=dra-gpu-portal-portal-session
-client_secret_name=dra-gpu-portal-portal-oauth-client
-config_name=dra-gpu-portal-portal-config
+session_secret_name=opengpuaas-portal-session
+client_secret_name=opengpuaas-portal-oauth-client
+config_name=opengpuaas-portal-config
 patchfile=""
 # shadows_applied is set once pass 1 of step 1 starts applying the shadow
 # policies, until they are deleted again: an interrupted run deletes them
@@ -142,11 +142,11 @@ step "1. Apply the overlay (namespace, CRD, RBAC, policies, controller, portal)"
 #
 # Pass 1 therefore type-checks SHADOW copies: each ValidatingAdmissionPolicy
 # of the rendered overlay with its name changed to <name>-typecheck and the
-# label gaas.dra-gpu-portal.io/typecheck-shadow=true added, nothing else
+# label opengpuaas.io/typecheck-shadow=true added, nothing else
 # changed. No binding names a shadow, so a shadow denies nothing, and the
 # real policies are not touched. The CRD comes first: the type checker
 # silently skips a matched kind whose schema it cannot resolve, so without
-# the GPUAssignment schema the policies that match GPUAssignments would
+# the GPUReservation schema the policies that match GPUReservations would
 # type-check vacuously. The OpenAPI aggregation may still lag a few seconds
 # behind Established; the post-install e2e test TestPoliciesTypeChecked,
 # which reads the real policies, is the backstop. On an upgrade the new CRD
@@ -163,7 +163,7 @@ step "1. Apply the overlay (namespace, CRD, RBAC, policies, controller, portal)"
 # "DOCS_OF_ERROR <why>" and exit 1: collect stops the install then. Every
 # pass reads the overlay rendered once above ($rendered), never the overlay
 # again.
-shadow_label=gaas.dra-gpu-portal.io/typecheck-shadow
+shadow_label=opengpuaas.io/typecheck-shadow
 docs_of() {
   docs_mode="$1"
   shift
@@ -396,9 +396,9 @@ run oc label namespace "$ns" openshift.io/cluster-monitoring=true --overwrite ||
   { echo "could not label namespace $ns for the platform monitoring" >&2; exit 1; }
 
 # ---------------------------------------------------------------- step 2
-step "2. Portal administrators (ClusterRole gaas-admin)"
+step "2. Portal administrators (ClusterRole opengpuaas-admin)"
 # The overlay ships the role but binds it to nobody. grant-admin.sh adds the
-# given users and groups to the ClusterRoleBinding dra-gpu-portal-admins and
+# given users and groups to the ClusterRoleBinding opengpuaas-admins and
 # keeps the subjects already there.
 if [ "${#admin_args[@]}" -gt 0 ]; then
   if [ "$print_only" -eq 1 ]; then
@@ -446,24 +446,24 @@ route_host=""
 # redirect URI would keep sending authorization codes to a host this Route
 # may no longer hold.
 withdraw_redirect() {
-  if ! oc_err="$(oc get oauthclient dra-gpu-portal -o name 2>&1 >/dev/null)"; then
+  if ! oc_err="$(oc get oauthclient opengpuaas -o name 2>&1 >/dev/null)"; then
     # Not found: no redirect URI to clear. Any other failure (no right, the
     # API server unreachable) leaves whatever redirect URI it holds.
     case "$oc_err" in
       *NotFound* | *"not found"*) ;;
-      *) echo "warning: cannot read the OAuthClient dra-gpu-portal, so its redirect URIs were not cleared: check it and clear them by hand (oc patch oauthclient dra-gpu-portal --type=merge -p '{\"redirectURIs\":[]}')" >&2 ;;
+      *) echo "warning: cannot read the OAuthClient opengpuaas, so its redirect URIs were not cleared: check it and clear them by hand (oc patch oauthclient opengpuaas --type=merge -p '{\"redirectURIs\":[]}')" >&2 ;;
     esac
     return 0
   fi
-  printf '+ %s\n' "oc patch oauthclient dra-gpu-portal --type=merge -p '{\"redirectURIs\":[]}'"
-  oc patch oauthclient dra-gpu-portal --type=merge -p '{"redirectURIs":[]}' >/dev/null ||
-    echo "could not clear the redirect URIs of the OAuthClient dra-gpu-portal: clear them by hand" >&2
+  printf '+ %s\n' "oc patch oauthclient opengpuaas --type=merge -p '{\"redirectURIs\":[]}'"
+  oc patch oauthclient opengpuaas --type=merge -p '{"redirectURIs":[]}' >/dev/null ||
+    echo "could not clear the redirect URIs of the OAuthClient opengpuaas: clear them by hand" >&2
 }
-show "oc -n $ns get route dra-gpu-portal -o jsonpath='{.spec.host}'   (wait up to 60 s)"
+show "oc -n $ns get route opengpuaas -o jsonpath='{.spec.host}'   (wait up to 60 s)"
 if [ "$print_only" -eq 0 ]; then
   i=0
   while [ "$i" -lt 30 ]; do
-    route_host="$(oc -n "$ns" get route dra-gpu-portal -o jsonpath='{.spec.host}' 2>/dev/null)"
+    route_host="$(oc -n "$ns" get route opengpuaas -o jsonpath='{.spec.host}' 2>/dev/null)"
     [ -n "$route_host" ] && break
     i=$((i + 1))
     sleep 2
@@ -490,7 +490,7 @@ fi
 # (HostAlreadyClaimed) and sends the host's traffic, OAuth redirects
 # included, to that other Route. One line per router: name|host|status|reason.
 admission_query='{range .status.ingress[*]}{.routerName}{"|"}{.host}{"|"}{range .conditions[?(@.type=="Admitted")]}{.status}{"|"}{.reason}{end}{"\n"}{end}'
-show "oc -n $ns get route dra-gpu-portal -o 'jsonpath=$admission_query'   (wait up to 60 s for Admitted=True on host $host; stop if a router refuses it)"
+show "oc -n $ns get route opengpuaas -o 'jsonpath=$admission_query'   (wait up to 60 s for Admitted=True on host $host; stop if a router refuses it)"
 admission=pending
 refusal=""
 admitted_routers=""
@@ -501,7 +501,7 @@ check_admission() {
   admitted_routers=""
   # A failed read (API server busy, a moment without a connection) is no
   # answer: the loop below keeps waiting.
-  lines="$( (oc -n "$ns" get route dra-gpu-portal -o "jsonpath=$admission_query" 2>/dev/null || true) | tr -d '\r')"
+  lines="$( (oc -n "$ns" get route opengpuaas -o "jsonpath=$admission_query" 2>/dev/null || true) | tr -d '\r')"
   while IFS='|' read -r router h st reason; do
     [ "$h" = "$host" ] || continue
     case "$st" in
@@ -561,20 +561,20 @@ if [ "$print_only" -eq 0 ]; then
       echo "the Route is not admitted for $host ($refusal): another Route most likely claimed this host first." >&2
       withdraw_redirect
       echo "No redirect URI was written to the OAuthClient. Choose a host nobody has claimed (docs/install.md, \"The private overlay\"), set it in the overlay and run again." >&2
-      oc -n "$ns" get route dra-gpu-portal -o jsonpath='{range .status.ingress[*]}{range .conditions[*]}{.message}{"\n"}{end}{end}' >&2 2>/dev/null
+      oc -n "$ns" get route opengpuaas -o jsonpath='{range .status.ingress[*]}{range .conditions[*]}{.message}{"\n"}{end}{end}' >&2 2>/dev/null
       exit 1
       ;;
     *)
       echo "no router admitted the Route for $host within 60 s" >&2
       withdraw_redirect
-      echo "No redirect URI was written to the OAuthClient (oc -n $ns describe route dra-gpu-portal)" >&2
+      echo "No redirect URI was written to the OAuthClient (oc -n $ns describe route opengpuaas)" >&2
       exit 1
       ;;
   esac
 fi
 show "patch=\"\$(umask 077; mktemp)\""
 show "printf '{\"secret\":\"%s\",\"redirectURIs\":[\"https://%s/oauth/callback\"]}' \"\$secret\" \"$host\" > \"\$patch\""
-show "oc patch oauthclient dra-gpu-portal --type=merge --patch-file=\"\$patch\"; rm -f \"\$patch\""
+show "oc patch oauthclient opengpuaas --type=merge --patch-file=\"\$patch\"; rm -f \"\$patch\""
 if [ "$print_only" -eq 0 ]; then
   # The secret is read back from the Secret, so a second run keeps the value
   # the proxy already uses.
@@ -583,7 +583,7 @@ if [ "$print_only" -eq 0 ]; then
   patchfile="$(umask 077; mktemp)" || exit 1
   printf '{"secret":"%s","redirectURIs":["https://%s/oauth/callback"]}' "$secret" "$host" > "$patchfile"
   secret=""
-  oc patch oauthclient dra-gpu-portal --type=merge --patch-file="$patchfile" ||
+  oc patch oauthclient opengpuaas --type=merge --patch-file="$patchfile" ||
     { echo "could not patch the OAuthClient" >&2; exit 1; }
   rm -f "$patchfile"
   patchfile=""
@@ -601,7 +601,7 @@ if [ "$print_only" -eq 0 ]; then
   oc -n "$ns" create configmap "$config_name" --from-literal=publicURL="$public_url" --dry-run=client -o yaml |
     oc -n "$ns" apply -f - || { echo "could not write the ConfigMap $config_name" >&2; exit 1; }
 fi
-run oc -n "$ns" rollout restart deployment/dra-gpu-portal-portal ||
+run oc -n "$ns" rollout restart deployment/opengpuaas-portal ||
   { echo "could not restart the portal" >&2; exit 1; }
 
 # ---------------------------------------------------------------- step 6
@@ -610,10 +610,10 @@ step "6. Serving certificates"
 # never deleted here. If a Secret with that name is owned by another Service,
 # the service CA records an error annotation on the Service and gives up
 # after a few attempts; clearing the annotations makes it try again.
-certs="dra-gpu-portal:dra-gpu-portal-proxy-tls dra-gpu-portal-portal:dra-gpu-portal-portal-tls"
-certs="$certs dra-gpu-portal-controller-metrics:dra-gpu-portal-controller-metrics-tls"
-certs="$certs dra-gpu-portal-portal-metrics:dra-gpu-portal-portal-metrics-tls"
-show "oc -n $ns get secret dra-gpu-portal-proxy-tls dra-gpu-portal-portal-tls dra-gpu-portal-controller-metrics-tls dra-gpu-portal-portal-metrics-tls   (wait up to 30 s)"
+certs="opengpuaas:opengpuaas-proxy-tls opengpuaas-portal:opengpuaas-portal-tls"
+certs="$certs opengpuaas-controller-metrics:opengpuaas-controller-metrics-tls"
+certs="$certs opengpuaas-portal-metrics:opengpuaas-portal-metrics-tls"
+show "oc -n $ns get secret opengpuaas-proxy-tls opengpuaas-portal-tls opengpuaas-controller-metrics-tls opengpuaas-portal-metrics-tls   (wait up to 30 s)"
 show "oc -n $ns get service <name> -o jsonpath='{.metadata.annotations}'   (look for serving-cert-generation-error)"
 show "oc -n $ns annotate service <name> service.beta.openshift.io/serving-cert-generation-error- service.beta.openshift.io/serving-cert-generation-error-num-"
 missing=""
@@ -655,7 +655,7 @@ fi
 # ---------------------------------------------------------------- step 7
 step "7. Wait for the Deployments"
 failed=0
-for d in dra-gpu-portal-controller dra-gpu-portal-portal dra-gpu-portal-proxy; do
+for d in opengpuaas-controller opengpuaas-portal opengpuaas-proxy; do
   if ! run oc -n "$ns" rollout status "deployment/$d" --timeout=180s; then
     failed=1
     echo "Deployment $d did not become ready. Pods:"
@@ -677,16 +677,16 @@ Next steps for the cluster administrator:
        scripts/grant-admin.sh --user <user> --group <group>
        scripts/grant-admin.sh --remove --user <user>
   2. Opt in each namespace whose users may request GPUs, with the label key
-     set in your overlay (gaas/enabled unless you changed it):
-       oc label namespace <namespace> gaas/enabled=true
+     set in your overlay (opengpuaas/enabled unless you changed it):
+       oc label namespace <namespace> opengpuaas/enabled=true
   3. Metrics: the platform Prometheus scrapes the controller and the portal
      within a few minutes; check in the console (Observe, Targets) or with
        up{namespace="$ns"}
 EON
 
-# The WARNING when no ClusterRoleBinding to gaas-admin (dra-gpu-portal-admins
+# The WARNING when no ClusterRoleBinding to opengpuaas-admin (opengpuaas-admins
 # or one made by hand) has a subject.
-admin_query='{range .items[?(@.roleRef.name=="gaas-admin")]}{.metadata.name}{":"}{range .subjects[*]}{" "}{.kind}{"/"}{.name}{end}{"\n"}{end}'
+admin_query='{range .items[?(@.roleRef.name=="opengpuaas-admin")]}{.metadata.name}{":"}{range .subjects[*]}{" "}{.kind}{"/"}{.name}{end}{"\n"}{end}'
 no_admin_warning() {
   cat <<EOW
 
@@ -697,12 +697,12 @@ WARNING ================================================================
 EOW
 }
 echo
-show "oc get clusterrolebindings -o 'jsonpath=$admin_query'   (does a binding to gaas-admin have a subject?)"
+show "oc get clusterrolebindings -o 'jsonpath=$admin_query'   (does a binding to opengpuaas-admin have a subject?)"
 if [ "$print_only" -eq 0 ]; then
   if grants="$(oc get clusterrolebindings -o "jsonpath=$admin_query")"; then
     holders="$(printf '%s\n' "$grants" | tr -d '\r' | awk 'NF > 1')"
     if [ -n "$holders" ]; then
-      echo "Portal administrators (ClusterRoleBindings to gaas-admin):"
+      echo "Portal administrators (ClusterRoleBindings to opengpuaas-admin):"
       printf '%s\n' "$holders" | sed 's/^/  /'
     else
       no_admin_warning

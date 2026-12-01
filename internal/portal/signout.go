@@ -3,7 +3,7 @@ package portal
 import (
 	"net/http"
 
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/auth"
 )
 
 // Sign-out, from the header's Sign out control:

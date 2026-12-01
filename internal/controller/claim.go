@@ -11,11 +11,11 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // objectLabels are the labels of the claim and the allocation pod.
-func objectLabels(ga *v1alpha1.GPUAssignment) map[string]string {
+func objectLabels(ga *v1alpha1.GPUReservation) map[string]string {
 	return map[string]string{
 		LabelPartOf:     PartOfValue,
 		LabelAssignment: assignmentLabelValue(ga.Name),
@@ -65,7 +65,7 @@ type cardExclusion struct {
 
 // buildClaim returns the ResourceClaim of an assignment, without owner
 // reference and without excluded cards (buildClaimExcluding).
-func buildClaim(ga *v1alpha1.GPUAssignment, deviceClass, driver string, pref *cardPreference) *resourcev1.ResourceClaim {
+func buildClaim(ga *v1alpha1.GPUReservation, deviceClass, driver string, pref *cardPreference) *resourcev1.ResourceClaim {
 	return buildClaimExcluding(ga, deviceClass, driver, pref, nil)
 }
 
@@ -87,7 +87,7 @@ func buildClaim(ga *v1alpha1.GPUAssignment, deviceClass, driver string, pref *ca
 // the scheduler cannot place the claim there; "preferred" and "position"
 // name a card that is never excluded. Without any, the claim is byte for
 // byte buildClaim's.
-func buildClaimExcluding(ga *v1alpha1.GPUAssignment, deviceClass, driver string, pref *cardPreference, excl *cardExclusion) *resourcev1.ResourceClaim {
+func buildClaimExcluding(ga *v1alpha1.GPUReservation, deviceClass, driver string, pref *cardPreference, excl *cardExclusion) *resourcev1.ResourceClaim {
 	size := CELSelector(driver, ga.Spec.Memory)
 	anyCard := size
 	if excl != nil {
@@ -419,7 +419,7 @@ func usedFallback(res resourcev1.DeviceRequestAllocationResult) (fallback, packe
 
 // reservationEntry is the reservedFor entry that makes the assignment a
 // consumer of its claim.
-func reservationEntry(ga *v1alpha1.GPUAssignment) resourcev1.ResourceClaimConsumerReference {
+func reservationEntry(ga *v1alpha1.GPUReservation) resourcev1.ResourceClaimConsumerReference {
 	return resourcev1.ResourceClaimConsumerReference{
 		APIGroup: ReservationAPIGroup,
 		Resource: ReservationResource,

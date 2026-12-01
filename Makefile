@@ -1,6 +1,6 @@
-# DRA GPU Portal build and verification entry points. Run `make help`.
+# OpenGPUaaS build and verification entry points. Run `make help`.
 
-MODULE := github.com/fwissem/dra-gpu-portal
+MODULE := github.com/fwissem/opengpuaas
 
 STATICCHECK_VERSION ?= v0.8.2
 GOLANGCI_LINT_VERSION ?= v2.15.0
@@ -181,8 +181,8 @@ secret-scan: ## Scan the working tree with gitleaks if installed.
 		echo "gitleaks not installed, skipping (CI runs it through its action)"; \
 	fi
 
-# Image reference used by the image and push targets. Override it: make image IMG=registry.example.com/dra-gpu-portal:dev
-IMG ?= quay.io/example/dra-gpu-portal:dev
+# Image reference used by the image and push targets. Override it: make image IMG=registry.example.com/opengpuaas:dev
+IMG ?= quay.io/example/opengpuaas:dev
 CONTAINER_TOOL ?= podman
 
 .PHONY: image
@@ -203,8 +203,8 @@ push: ## Push the application image and print its digest.
 # from hack/bundlegen/release.yaml; tests fail when either copy is stale.
 KUSTOMIZE ?= kubectl kustomize
 BUNDLE_VERSION ?= $(shell awk '/^version:/ {print $$2}' hack/bundlegen/release.yaml)
-BUNDLE_IMG ?= quay.io/fer_wissem/dra-gpu-portal-bundle:v$(BUNDLE_VERSION)
-CATALOG_IMG ?= quay.io/fer_wissem/dra-gpu-portal-catalog:v$(BUNDLE_VERSION)
+BUNDLE_IMG ?= quay.io/fer_wissem/opengpuaas-bundle:v$(BUNDLE_VERSION)
+CATALOG_IMG ?= quay.io/fer_wissem/opengpuaas-catalog:v$(BUNDLE_VERSION)
 
 .PHONY: build-operator
 build-operator: ## Build the operator binary into bin/.

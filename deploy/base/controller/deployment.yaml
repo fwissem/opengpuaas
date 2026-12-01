@@ -1,7 +1,7 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: dra-gpu-portal-controller
+  name: opengpuaas-controller
   labels:
     app.kubernetes.io/component: controller
 spec:
@@ -14,14 +14,14 @@ spec:
       labels:
         app.kubernetes.io/component: controller
     spec:
-      serviceAccountName: dra-gpu-portal-controller
+      serviceAccountName: opengpuaas-controller
       # The controller talks to the API server with this token, so it is mounted.
       automountServiceAccountToken: true
       terminationGracePeriodSeconds: 10
       containers:
         - name: controller
           # Placeholder. The overlay pins the real image by digest.
-          image: example.invalid/dra-gpu-portal:latest
+          image: example.invalid/opengpuaas:latest
           imagePullPolicy: IfNotPresent
           args:
             - --leader-elect=true
@@ -40,7 +40,7 @@ spec:
             # It is a Red Hat UBI micro image pinned by digest.
             - --allocation-pod-image=registry.access.redhat.com/ubi9/ubi-micro@sha256:dbd325b96bcd432dd42816d31412bdf1dc0fb973b79ed310344bc23c76c068db
             # Namespaces are considered only when they carry this label set to "true".
-            - --opt-in-label=gaas/enabled
+            - --opt-in-label=opengpuaas/enabled
             # Longest duration an assignment may request (7 days).
             - --max-duration=168h
             # Device attributes holding the product name and the parent card. The
@@ -48,10 +48,10 @@ spec:
             # driver; the simulated driver publishes model and uuid.
             - --product-attribute=model
             - --card-attribute=uuid
-            # The parameter ConfigMap of gpuassignment-policy, into which the
+            # The parameter ConfigMap of gpureservation-policy, into which the
             # controller publishes the sizes each pool offers (keys sizes.<pool>).
             # The Role in policy-params-role.yaml grants access to this one only.
-            - --policy-params=dra-gpu-portal/dra-gpu-portal-policy-params
+            - --policy-params=opengpuaas/opengpuaas-policy-params
             # Card packing: least-remaining prefers, among the cards that can take
             # a request, the one with the least remaining capacity (the claim lists
             # that card first, then any card); none leaves the card to the scheduler.
@@ -76,8 +76,8 @@ spec:
             # argument it would default to on, since --position-attribute is set.
             - --position-preference=false
             # The metrics certificate, which the service CA writes into the
-            # Secret dra-gpu-portal-controller-metrics-tls from the annotation
-            # on the Service dra-gpu-portal-controller-metrics (reloaded when
+            # Secret opengpuaas-controller-metrics-tls from the annotation
+            # on the Service opengpuaas-controller-metrics (reloaded when
             # renewed). --metrics-secure is on by default.
             - --metrics-cert-dir=/etc/metrics/tls
             # Taint keys the allocation pod tolerates (comma-separated; each an
@@ -136,7 +136,7 @@ spec:
       volumes:
         - name: metrics-tls
           secret:
-            secretName: dra-gpu-portal-controller-metrics-tls
+            secretName: opengpuaas-controller-metrics-tls
             defaultMode: 0440
         - name: tmp
           emptyDir:

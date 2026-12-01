@@ -10,7 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // Position preference on pool b, whose cards GPU-B-0 and GPU-B-1 each hold
@@ -29,9 +29,9 @@ func usePositionPreference(t *testing.T) {
 // waitPositionClaim waits for the assignment's claim and checks that it has
 // the alternatives position (the card and the partition), preferred (the
 // card) and any, and the annotations of both.
-func waitPositionClaim(t *testing.T, ga *v1alpha1.GPUAssignment, card string, partition string) *resourcev1.ResourceClaim {
+func waitPositionClaim(t *testing.T, ga *v1alpha1.GPUReservation, card string, partition string) *resourcev1.ResourceClaim {
 	t.Helper()
-	waitForAssignment(t, ga, "phase Pending with a claim", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, "phase Pending with a claim", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhasePending && hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForAllocation)
 	})
 	claim, err := getClaim(testCtx(t), ga)
@@ -95,7 +95,7 @@ func TestPositionPreference(t *testing.T) {
 	t.Cleanup(func() { releaseAssignment(t, second) })
 	waitPositionClaim(t, second, testCardB, "1")
 	reserveThrough(t, second, "gpu-0-partition-1", SubRequestPosition)
-	for _, ga := range []*v1alpha1.GPUAssignment{first, second} {
+	for _, ga := range []*v1alpha1.GPUReservation{first, second} {
 		for _, reason := range []string{eventPositionFallback, eventPlacementFallback} {
 			if n, err := eventCount(testCtx(t), ga, corev1.EventTypeNormal, reason); err != nil || n != 0 {
 				t.Errorf("%s: %s events = %d (%v), want none", ga.Name, reason, n, err)

@@ -9,8 +9,8 @@
 #    openshift- or kube-;
 #  - changes no label but the opt-in label (variables[1]), whose value may
 #    only be "true" or absent;
-#  - changes no annotation but gaas.dra-gpu-portal.io/max-duration, whose
-#    value may only be a positive duration in the format gpuassignment-policy
+#  - changes no annotation but opengpuaas.io/max-duration, whose
+#    value may only be a positive duration in the format gpureservation-policy
 #    reads, or absent;
 #  - leaves spec, finalizers and ownerReferences as they are.
 # Every other label and annotation is compared between the object and the
@@ -44,11 +44,11 @@ spec:
     # Settings: overlays patch these variables (keep them first, in this
     # order).
     - name: portalServiceAccount
-      expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-portal"'
+      expression: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
     - name: optInLabel
-      expression: '"gaas/enabled"'
+      expression: '"opengpuaas/enabled"'
     - name: maxDurationAnnotation
-      expression: '"gaas.dra-gpu-portal.io/max-duration"'
+      expression: '"opengpuaas.io/max-duration"'
     - name: isPortal
       expression: request.userInfo.username == variables.portalServiceAccount
     - name: isUpdate
@@ -101,10 +101,10 @@ spec:
          (!has(oldObject.metadata.annotations) ||
           oldObject.metadata.annotations.all(k, k == variables.maxDurationAnnotation ||
             (has(object.metadata.annotations) && k in object.metadata.annotations))))
-      message: "the GPU portal may change no annotation of a namespace other than gaas.dra-gpu-portal.io/max-duration"
+      message: "the GPU portal may change no annotation of a namespace other than opengpuaas.io/max-duration"
       reason: Forbidden
     # (f) The maximum duration is absent or a positive duration in the
-    # format gpuassignment-policy reads (its variable maxDurationValid), at
+    # format gpureservation-policy reads (its variable maxDurationValid), at
     # most 32 characters. duration() of a value too large for a duration
     # fails, which denies too (failurePolicy Fail).
     - expression: >-
@@ -113,7 +113,7 @@ spec:
         (size(object.metadata.annotations[variables.maxDurationAnnotation]) <= 32 &&
          object.metadata.annotations[variables.maxDurationAnnotation].matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$') &&
          duration(object.metadata.annotations[variables.maxDurationAnnotation]) > duration('0s'))
-      message: "the GPU portal may set gaas.dra-gpu-portal.io/max-duration only to a positive duration such as 72h, or remove it"
+      message: "the GPU portal may set opengpuaas.io/max-duration only to a positive duration such as 72h, or remove it"
       reason: Forbidden
     # (g) spec, finalizers and ownerReferences are unchanged.
     - expression: >-

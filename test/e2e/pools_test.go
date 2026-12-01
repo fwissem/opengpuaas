@@ -16,11 +16,11 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 const (
-	controllerDeployment = "dra-gpu-portal-controller"
+	controllerDeployment = "opengpuaas-controller"
 	// secondPool and secondPoolModel are the simulated driver's second card
 	// model, which offers 40Gi slices.
 	secondPool      = "gpu-b.example.com"
@@ -33,7 +33,7 @@ var (
 )
 
 // firstPool is the first pool the policies offer: the first entry of the
-// pools parameter of gpuassignment-policy, which equals the controller's
+// pools parameter of gpureservation-policy, which equals the controller's
 // --pools. It is read once; "" when the parameters cannot be
 // read, which makes the API server refuse the assignment with a clear error.
 func firstPool() string {
@@ -91,7 +91,7 @@ func TestSecondPoolReserves(t *testing.T) {
 	ga.Spec.Pool = secondPool
 	ga.Spec.Memory = resource.MustParse("40Gi")
 	createAssignment(t, ga)
-	got := waitForAssignment(t, ga, 3*time.Minute, "phase Reserved with a model", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, 3*time.Minute, "phase Reserved with a model", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.Model != ""
 	})
 	if got.Status.Model != secondPoolModel {
@@ -104,7 +104,7 @@ func TestSecondPoolReserves(t *testing.T) {
 }
 
 // TestUnknownPoolRejected checks that a pool the controller does not offer is
-// refused at admission by gpuassignment-policy, with the pools that exist.
+// refused at admission by gpureservation-policy, with the pools that exist.
 // The controller refuses it as well (phase Failed, reason UnknownPool) when
 // admission is bypassed; the envtest suite covers that
 // (TestAssignmentRejectsUnknownPool).
@@ -121,7 +121,7 @@ func TestUnknownPoolRejected(t *testing.T) {
 	err := k8sClient.Create(ctx, ga)
 	if err == nil {
 		t.Cleanup(func() { deleteAssignment(t, ga) })
-		t.Fatal("an assignment for a pool not offered was admitted, want it denied by gpuassignment-policy")
+		t.Fatal("an assignment for a pool not offered was admitted, want it denied by gpureservation-policy")
 	}
 	want := "spec.pool not-offered.example.com is not offered; pools: " + strings.Join(pools, ", ")
 	if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), want) {

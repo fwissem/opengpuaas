@@ -15,7 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/utils/ptr"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 func TestClaimAndPodNames(t *testing.T) {
@@ -24,8 +24,8 @@ func TestClaimAndPodNames(t *testing.T) {
 	tests := []struct {
 		name, assignment, wantClaim, wantPod string
 	}{
-		{name: "short", assignment: "demo", wantClaim: "gpua-demo", wantPod: "gpua-demo-alloc"},
-		{name: "claim fits exactly", assignment: strings.Repeat("x", 58), wantClaim: "gpua-" + strings.Repeat("x", 58)},
+		{name: "short", assignment: "demo", wantClaim: "gpur-demo", wantPod: "gpur-demo-alloc"},
+		{name: "claim fits exactly", assignment: strings.Repeat("x", 58), wantClaim: "gpur-" + strings.Repeat("x", 58)},
 		{name: "long", assignment: long},
 		{name: "long with dots at the cut", assignment: longDots},
 	}
@@ -145,9 +145,9 @@ func TestConsumers(t *testing.T) {
 	}{
 		{"none", nil, allocUID, nil},
 		{"only the assignment", []resourcev1.ResourceClaimConsumerReference{ours}, allocUID, nil},
-		{"allocation pod left out by UID", []resourcev1.ResourceClaimConsumerReference{pod("gpua-a-alloc", allocUID), ours}, allocUID, nil},
-		{"same name, other UID is a consumer", []resourcev1.ResourceClaimConsumerReference{pod("gpua-a-alloc", "impostor"), ours}, allocUID, []string{"gpua-a-alloc"}},
-		{"unknown allocation pod UID drops nothing", []resourcev1.ResourceClaimConsumerReference{pod("gpua-a-alloc", allocUID)}, "", []string{"gpua-a-alloc"}},
+		{"allocation pod left out by UID", []resourcev1.ResourceClaimConsumerReference{pod("gpur-a-alloc", allocUID), ours}, allocUID, nil},
+		{"same name, other UID is a consumer", []resourcev1.ResourceClaimConsumerReference{pod("gpur-a-alloc", "impostor"), ours}, allocUID, []string{"gpur-a-alloc"}},
+		{"unknown allocation pod UID drops nothing", []resourcev1.ResourceClaimConsumerReference{pod("gpur-a-alloc", allocUID)}, "", []string{"gpur-a-alloc"}},
 		{"user pods sorted", []resourcev1.ResourceClaimConsumerReference{ours, pod("zeta", "1"), pod("alpha", "2")}, allocUID, []string{"alpha", "zeta"}},
 		{"other group is not a pod", []resourcev1.ResourceClaimConsumerReference{{APIGroup: "x.example.com", Resource: "pods", Name: "p", UID: "1"}}, allocUID, nil},
 	}
@@ -161,9 +161,9 @@ func TestConsumers(t *testing.T) {
 }
 
 func TestClaimMismatch(t *testing.T) {
-	ga := &v1alpha1.GPUAssignment{
+	ga := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
-		Spec:       v1alpha1.GPUAssignmentSpec{Memory: resource.MustParse("20Gi")},
+		Spec:       v1alpha1.GPUReservationSpec{Memory: resource.MustParse("20Gi")},
 	}
 	want := buildClaim(ga, "gpu.example.com", "gpu.example.com", nil)
 	tests := []struct {
@@ -226,9 +226,9 @@ func TestClaimMismatch(t *testing.T) {
 // without a preferred card (--packing=none, or no card to prefer), and the
 // alternatives preferred then any with one.
 func TestClaimShapes(t *testing.T) {
-	ga := &v1alpha1.GPUAssignment{
+	ga := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
-		Spec:       v1alpha1.GPUAssignmentSpec{Memory: resource.MustParse("20Gi")},
+		Spec:       v1alpha1.GPUReservationSpec{Memory: resource.MustParse("20Gi")},
 	}
 	const size = `device.capacity["gpu.example.com"].memory == quantity("20Gi")`
 
@@ -280,9 +280,9 @@ func TestClaimShapes(t *testing.T) {
 // controller builds matches, whatever card it prefers, and that anything
 // else does not.
 func TestClaimMismatchPacked(t *testing.T) {
-	ga := &v1alpha1.GPUAssignment{
+	ga := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
-		Spec:       v1alpha1.GPUAssignmentSpec{Memory: resource.MustParse("20Gi")},
+		Spec:       v1alpha1.GPUReservationSpec{Memory: resource.MustParse("20Gi")},
 	}
 	const driver, attr = "gpu.example.com", "uuid"
 	want := buildClaim(ga, "pool.example.com", driver, nil)

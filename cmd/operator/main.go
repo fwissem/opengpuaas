@@ -1,5 +1,5 @@
-// Command operator installs and keeps in step the DRA GPU Portal from the
-// cluster-scoped DRAGPUPortal resource named cluster. It runs from the same
+// Command operator installs and keeps in step the OpenGPUaaS from the
+// cluster-scoped OpenGPUaaS resource named cluster. It runs from the same
 // image as the controller and the portal, deployed by OLM from the bundle.
 package main
 
@@ -21,9 +21,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
-	"github.com/fwissem/dra-gpu-portal/internal/operator"
-	"github.com/fwissem/dra-gpu-portal/internal/version"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/operator"
+	"github.com/fwissem/opengpuaas/internal/version"
 )
 
 // Environment of the operator Deployment, set by the ClusterServiceVersion.
@@ -58,7 +58,7 @@ func main() {
 	logger.Info("starting operator", "version", version.String(), "namespace", ns,
 		"applicationImage", images.Application, "oauthProxyImage", images.OAuthProxy, "allocationPodImage", images.AllocationPod)
 	if ns == "" {
-		// The write protection of the DRAGPUPortal admits the operator by
+		// The write protection of the OpenGPUaaS admits the operator by
 		// the user name and UID of its ServiceAccount, in this namespace.
 		logger.Error(envOperatorNamespace + " is required")
 		os.Exit(1)
@@ -74,12 +74,12 @@ func main() {
 
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme: scheme,
-		// No metrics endpoint: the operator's state is in the DRAGPUPortal
+		// No metrics endpoint: the operator's state is in the OpenGPUaaS
 		// status, and an endpoint would need its own certificate and auth.
 		Metrics:                       metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress:        probeAddr,
 		LeaderElection:                leaderElect,
-		LeaderElectionID:              "dra-gpu-portal-operator-leader",
+		LeaderElectionID:              "opengpuaas-operator-leader",
 		LeaderElectionNamespace:       ns,
 		LeaderElectionReleaseOnCancel: true,
 	})
@@ -94,7 +94,7 @@ func main() {
 	// another UID.
 	var sa corev1.ServiceAccount
 	if err := mgr.GetAPIReader().Get(ctx, client.ObjectKey{Namespace: ns, Name: operator.OperatorServiceAccountName}, &sa); err != nil || sa.UID == "" {
-		logger.Error("unable to read the operator's ServiceAccount, whose UID the write protection of the DRAGPUPortal admits", "serviceAccount", operator.OperatorServiceAccountName, "error", err)
+		logger.Error("unable to read the operator's ServiceAccount, whose UID the write protection of the OpenGPUaaS admits", "serviceAccount", operator.OperatorServiceAccountName, "error", err)
 		os.Exit(1)
 	}
 	r := &operator.Reconciler{
@@ -105,21 +105,21 @@ func main() {
 		OperatorUID:       string(sa.UID),
 	}
 	// Before any reconcile: the policy that lets only cluster
-	// administrators and the operator write the DRAGPUPortal. The
+	// administrators and the operator write the OpenGPUaaS. The
 	// reconciler checks it again each time and does nothing while it is
 	// not in place, so a failure here is not fatal. When it creates or
-	// repairs the policy, the DRAGPUPortal that exists is untrusted until a
+	// repairs the policy, the OpenGPUaaS that exists is untrusted until a
 	// cluster administrator changes it.
 	if record, err := r.Protect(ctx); err != nil {
-		logger.Error("unable to apply the write protection of the DRAGPUPortal; reconciles wait for it", "error", err)
+		logger.Error("unable to apply the write protection of the OpenGPUaaS; reconciles wait for it", "error", err)
 	} else {
-		logger.Info("write protection of the DRAGPUPortal in place", "policy", operator.WriteProtectionPolicy, "record", record)
+		logger.Info("write protection of the OpenGPUaaS in place", "policy", operator.WriteProtectionPolicy, "record", record)
 	}
 	if err := r.SetupWithManager(mgr); err != nil {
 		logger.Error("unable to set up reconciler", "error", err)
 		os.Exit(1)
 	}
-	// Settles a record made at start, when no DRAGPUPortal exists to be
+	// Settles a record made at start, when no OpenGPUaaS exists to be
 	// reconciled; leader elected, like the reconciler.
 	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error { return r.SettleFence(ctx) })); err != nil {
 		logger.Error("unable to add the write protection settler", "error", err)

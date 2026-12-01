@@ -13,7 +13,7 @@ import (
 // owns only the fields the operator renders; fields other managers set (the
 // controller's sizes.* keys, the administrators' fullCardOnly.* keys
 // of the parameter ConfigMap) stay theirs.
-const FieldManager = "dra-gpu-portal-operator"
+const FieldManager = "opengpuaas-operator"
 
 // Kube is what the operator needs from the API server. Reads go to the API
 // server directly, not through a cache: a cache would need list and watch

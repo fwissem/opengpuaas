@@ -16,7 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // TestNamespaceQuotaLimitsAssignments checks that a namespace quota of one
@@ -58,7 +58,7 @@ func TestNamespaceQuotaLimitsAssignments(t *testing.T) {
 
 	first := newAssignment(ns, "first")
 	createAssignment(t, first)
-	waitForAssignment(t, first, 3*time.Minute, "first assignment Reserved", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, first, 3*time.Minute, "first assignment Reserved", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved
 	})
 
@@ -67,7 +67,7 @@ func TestNamespaceQuotaLimitsAssignments(t *testing.T) {
 	// The first look may come before the quota controller counted the first
 	// claim, so wait for the message that names the usage.
 	want := "(1 of 1 devices of class " + class + ")"
-	waitForAssignment(t, second, 90*time.Second, "second assignment Pending with QuotaExceeded naming 1 of 1", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, second, 90*time.Second, "second assignment Pending with QuotaExceeded naming 1 of 1", func(g *v1alpha1.GPUReservation) bool {
 		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionReserved)
 		return g.Status.Phase == v1alpha1.PhasePending && c != nil && c.Status == metav1.ConditionFalse &&
 			c.Reason == v1alpha1.ReasonQuotaExceeded && strings.Contains(c.Message, want)
@@ -79,10 +79,10 @@ func TestNamespaceQuotaLimitsAssignments(t *testing.T) {
 		t.Fatalf("delete first assignment: %v", err)
 	}
 	poll(t, 3*time.Minute, "first assignment gone", func(ctx context.Context) (bool, string) {
-		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(first), &v1alpha1.GPUAssignment{})
+		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(first), &v1alpha1.GPUReservation{})
 		return apierrors.IsNotFound(err), fmt.Sprintf("err=%v", err)
 	})
-	waitForAssignment(t, second, 3*time.Minute, "second assignment Reserved", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, second, 3*time.Minute, "second assignment Reserved", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved
 	})
 }

@@ -19,8 +19,8 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
-	"github.com/fwissem/dra-gpu-portal/internal/controller"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/controller"
 )
 
 const (
@@ -38,7 +38,7 @@ const testPublicURL = "https://portal.apps.example.com"
 func testConfig() Config {
 	c := DefaultConfig()
 	c.Pools = []string{"pool-a", "pool-b"}
-	c.Namespace = "dra-gpu-portal"
+	c.Namespace = "opengpuaas"
 	c.PublicURL = testPublicURL
 	return c
 }
@@ -47,7 +47,7 @@ func testConfig() Config {
 type invReader struct {
 	mu          sync.Mutex
 	slices      []resourcev1.ResourceSlice
-	assignments []v1alpha1.GPUAssignment
+	assignments []v1alpha1.GPUReservation
 	classes     map[string]*resourcev1.DeviceClass
 	params      *corev1.ConfigMap
 	paramsErr   error
@@ -89,7 +89,7 @@ func (f *invReader) List(_ context.Context, list client.ObjectList, _ ...client.
 	switch l := list.(type) {
 	case *resourcev1.ResourceSliceList:
 		l.Items = f.slices
-	case *v1alpha1.GPUAssignmentList:
+	case *v1alpha1.GPUReservationList:
 		l.Items = f.assignments
 	case *resourcev1.DeviceClassList:
 		l.Items = nil
@@ -165,11 +165,11 @@ func class(name, driver string) *resourcev1.DeviceClass {
 
 // assignment holds device on the node (the driver's resource pool); an empty
 // node makes it one reserved before status.resourcePool existed.
-func assignment(name, pool, node, device string, phase v1alpha1.GPUAssignmentPhase) v1alpha1.GPUAssignment {
-	return v1alpha1.GPUAssignment{
+func assignment(name, pool, node, device string, phase v1alpha1.GPUReservationPhase) v1alpha1.GPUReservation {
+	return v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "team-a"},
-		Spec:       v1alpha1.GPUAssignmentSpec{Pool: pool, Memory: qty("20Gi")},
-		Status:     v1alpha1.GPUAssignmentStatus{Phase: phase, Device: device, ResourcePool: node},
+		Spec:       v1alpha1.GPUReservationSpec{Pool: pool, Memory: qty("20Gi")},
+		Status:     v1alpha1.GPUReservationStatus{Phase: phase, Device: device, ResourcePool: node},
 	}
 }
 
@@ -184,7 +184,7 @@ func newInvReader() *invReader {
 	return &invReader{
 		slices:  sl,
 		classes: map[string]*resourcev1.DeviceClass{"pool-a": class("pool-a", driverA), "pool-b": class("pool-b", driverB)},
-		assignments: []v1alpha1.GPUAssignment{
+		assignments: []v1alpha1.GPUReservation{
 			assignment("one", "pool-a", "node-a", "card-0-part-0", v1alpha1.PhaseReserved),
 			assignment("two", "pool-a", "node-a", "card-1-part-0", v1alpha1.PhaseReserved),
 			assignment("three", "pool-a", "node-a", "card-1-part-1", v1alpha1.PhaseReleasing),
@@ -194,7 +194,7 @@ func newInvReader() *invReader {
 			assignment("other-pool", "pool-b", "node-b", "card-0-part-2", v1alpha1.PhaseReserved),
 		},
 		params: &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "dra-gpu-portal", Name: "dra-gpu-portal-policy-params"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: "opengpuaas", Name: "opengpuaas-policy-params"},
 			Data:       map[string]string{controller.FullCardOnlyKeyPrefix + "pool-a": "GPU-1, GPU-9", "sizes.pool-a": "20Gi,80Gi"},
 		},
 	}

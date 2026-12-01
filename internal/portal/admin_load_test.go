@@ -25,7 +25,7 @@ func (k *fakeKube) eventLists() int {
 	defer k.mu.Unlock()
 	n := 0
 	for _, o := range k.listOpts {
-		if o.FieldSelector != nil && o.FieldSelector.String() == "involvedObject.kind=GPUAssignment" {
+		if o.FieldSelector != nil && o.FieldSelector.String() == "involvedObject.kind=GPUReservation" {
 			n++
 		}
 	}
@@ -182,7 +182,7 @@ func TestAdminHistoryCached(t *testing.T) {
 		t.Errorf("the history was not read again after %v (%d lists)", historyCacheTTL, s.kube.eventLists())
 	}
 	// An event the portal records drops the cache at once.
-	if err := s.srv.recordEvent(context.Background(), &corev1.ObjectReference{Kind: kindGPUAssignment, Namespace: "team-a", Name: "x"}, "R", "m"); err != nil {
+	if err := s.srv.recordEvent(context.Background(), &corev1.ObjectReference{Kind: kindGPUReservation, Namespace: "team-a", Name: "x"}, "R", "m"); err != nil {
 		t.Fatal(err)
 	}
 	s.do("GET", "/admin", "root")

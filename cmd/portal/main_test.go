@@ -12,7 +12,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/fwissem/dra-gpu-portal/internal/portal"
+	"github.com/fwissem/opengpuaas/internal/portal"
 )
 
 // parse reads the flags, with a pool unless args name some.
@@ -38,19 +38,19 @@ func TestFlagDefaults(t *testing.T) {
 		Listen:               "127.0.0.1:8080",
 		ProbeAddr:            ":8081",
 		MetricsAddr:          "127.0.0.1:8082",
-		OptInLabel:           "gaas/enabled",
+		OptInLabel:           "opengpuaas/enabled",
 		UserHeader:           "X-Forwarded-User",
 		TokenHeader:          "X-Forwarded-Access-Token",
 		RequiredScopes:       []string{"user:info", "user:check-access"},
 		IdentityCacheTTL:     60 * time.Second,
-		AdminClusterRole:     "gaas-admin",
-		OAuthClient:          "dra-gpu-portal",
+		AdminClusterRole:     "opengpuaas-admin",
+		OAuthClient:          "opengpuaas",
 		SARCacheTTL:          30 * time.Second,
 		NamespaceConcurrency: 8,
 		RequestTimeout:       15 * time.Second,
 		ProductAttribute:     "productName",
 		CardAttribute:        "parentUUID",
-		PolicyParams:         types.NamespacedName{Namespace: "dra-gpu-portal", Name: "dra-gpu-portal-policy-params"},
+		PolicyParams:         types.NamespacedName{Namespace: "opengpuaas", Name: "opengpuaas-policy-params"},
 		DefaultDuration:      24 * time.Hour,
 		MaxDuration:          168 * time.Hour,
 	}

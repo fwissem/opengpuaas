@@ -14,7 +14,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	"sigs.k8s.io/yaml"
 
-	"github.com/fwissem/dra-gpu-portal/internal/operator"
+	"github.com/fwissem/opengpuaas/internal/operator"
 )
 
 var (
@@ -238,7 +238,7 @@ func TestCheckCatalog(t *testing.T) {
 	}
 	digest := "@sha256:" + strings.Repeat("ab", 32)
 	cf := "FROM registry.redhat.io/openshift4/ose-operator-registry-rhel9:v4.21" + digest + "\n"
-	cat := "schema: olm.package\nname: " + Package + "\n---\nschema: olm.bundle\nname: " + CSVName("0.1.0") + "\nimage: quay.io/fer_wissem/dra-gpu-portal-bundle" + digest + "\n"
+	cat := "schema: olm.package\nname: " + Package + "\n---\nschema: olm.bundle\nname: " + CSVName("0.1.0") + "\nimage: quay.io/fer_wissem/opengpuaas-bundle" + digest + "\n"
 	write := func(rel, content string) {
 		if err := os.WriteFile(filepath.Join(dir, rel), []byte(content), 0o644); err != nil {
 			t.Fatal(err)

@@ -1,8 +1,12 @@
 # Changelog
 
-All notable changes to DRA GPU Portal. Versions follow the OLM bundle version in `hack/bundlegen/release.yaml`.
+All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `hack/bundlegen/release.yaml`.
 
 ## Unreleased
+
+### Changed
+
+- Renamed to OpenGPUaaS: Go module `github.com/fwissem/opengpuaas`, API group `opengpuaas.io`, kinds `GPUReservation` (was `GPUAssignment`) and `OpenGPUaaS` (was `DRAGPUPortal`), namespace, roles, labels, metrics prefix `opengpuaas_` and image names. No migration: 0.1.0 was never installed outside the development cluster.
 
 ### Removed
 

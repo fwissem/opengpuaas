@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/auth"
 )
 
 const testWritePath = "/api/v1/test-write"

@@ -2,7 +2,7 @@
 # controller. These requests carry an Eviction, PodExecOptions or
 # PodAttachOptions object, not the pod, so its label is not available and an
 # objectSelector cannot find the allocation pod. Its name can: the controller
-# names it "gpua-" + the assignment name + "-alloc" (internal/controller/names.go;
+# names it "gpur-" + the assignment name + "-alloc" (internal/controller/names.go;
 # a long name is truncated and hashed in the middle, the prefix and suffix
 # stay). A user pod given such a name is protected too; that is harmless.
 #
@@ -36,12 +36,12 @@ spec:
     # the controller is), go further.
     - name: allocation-pod-or-service-account
       expression: >-
-        request.name.matches(r'^gpua-.*-alloc$') ||
+        request.name.matches(r'^gpur-.*-alloc$') ||
         request.userInfo.username.startsWith("system:serviceaccount:")
   variables:
     # Settings: overlays patch these variables.
     - name: controllerServiceAccount
-      expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+      expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     - name: isKubernetesWriter
       expression: >-
         request.userInfo.username in [
@@ -56,7 +56,7 @@ spec:
     - expression: request.userInfo.username != variables.controllerServiceAccount
       message: "the GPU portal controller never evicts, execs into or attaches to pods"
       reason: Forbidden
-    - expression: variables.isKubernetesWriter || !request.name.matches(r'^gpua-.*-alloc$')
+    - expression: variables.isKubernetesWriter || !request.name.matches(r'^gpur-.*-alloc$')
       message: "GPU claims and their reservations are managed by the GPU portal controller"
       reason: Forbidden
 ---

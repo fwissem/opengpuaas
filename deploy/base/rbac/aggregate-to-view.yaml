@@ -1,13 +1,13 @@
-# Lets whoever can view a namespace see its GPUAssignments, status included
+# Lets whoever can view a namespace see its GPUReservations, status included
 # (get on the main resource returns the status).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: dra-gpu-portal-gpuassignments-view
+  name: opengpuaas-gpureservations-view
   labels:
     app.kubernetes.io/component: rbac
     rbac.authorization.k8s.io/aggregate-to-view: "true"
 rules:
-  - apiGroups: ["gaas.dra-gpu-portal.io"]
-    resources: ["gpuassignments"]
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpureservations"]
     verbs: ["get", "list", "watch"]

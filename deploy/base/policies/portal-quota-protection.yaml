@@ -4,7 +4,7 @@
 # quotas page; RBAC cannot narrow that to the quotas the portal manages, so
 # this policy does. A quota the portal creates, changes or deletes must be
 # one of its own GPU quotas:
-#  - labelled app.kubernetes.io/managed-by: dra-gpu-portal,
+#  - labelled app.kubernetes.io/managed-by: opengpuaas,
 #  - named gpu-<pool>,
 #  - without scopes or a scope selector,
 #  - with only GPU device counts in spec.hard (keys ending in
@@ -37,7 +37,7 @@ spec:
   variables:
     # Settings: overlays patch this variable (keep it first).
     - name: portalServiceAccount
-      expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-portal"'
+      expression: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
     - name: isPortal
       expression: request.userInfo.username == variables.portalServiceAccount
     # The quotas to check: the new one on CREATE, the old one on DELETE,
@@ -52,8 +52,8 @@ spec:
         variables.quotas.all(q,
           has(q.metadata.labels) &&
           "app.kubernetes.io/managed-by" in q.metadata.labels &&
-          q.metadata.labels["app.kubernetes.io/managed-by"] == "dra-gpu-portal")
-      message: "the GPU portal may write only the quotas it manages, labelled app.kubernetes.io/managed-by=dra-gpu-portal"
+          q.metadata.labels["app.kubernetes.io/managed-by"] == "opengpuaas")
+      message: "the GPU portal may write only the quotas it manages, labelled app.kubernetes.io/managed-by=opengpuaas"
       reason: Forbidden
     - expression: >-
         !variables.isPortal ||

@@ -7,9 +7,9 @@
 # release was tested with (oc image info
 # registry.redhat.io/openshift4/ose-oauth-proxy-rhel9:v4.21 on a machine
 # logged in to registry.redhat.io); a site may override it in the
-# DRAGPUPortal (spec.images.oauthProxy).
+# OpenGPUaaS (spec.images.oauthProxy).
 version: 0.1.0
-# replaces: dra-gpu-portal.v0.0.9
+# replaces: opengpuaas.v0.0.9
 # skipRange: ">=0.0.1 <0.1.0"
 channels:
   - stable
@@ -20,7 +20,7 @@ minKubeVersion: 1.34.0
 # 4.21 and later, 5.x included; no olm.maxOpenShiftVersion is set.
 openshiftVersions: v4.21
 images:
-  operator: quay.io/fer_wissem/dra-gpu-portal@sha256:0000000000000000000000000000000000000000000000000000000000000000
-  application: quay.io/fer_wissem/dra-gpu-portal@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  operator: quay.io/fer_wissem/opengpuaas@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  application: quay.io/fer_wissem/opengpuaas@sha256:0000000000000000000000000000000000000000000000000000000000000000
   oauthProxy: registry.redhat.io/openshift4/ose-oauth-proxy-rhel9@sha256:0000000000000000000000000000000000000000000000000000000000000000
   allocationPod: registry.access.redhat.com/ubi9/ubi-micro@sha256:dbd325b96bcd432dd42816d31412bdf1dc0fb973b79ed310344bc23c76c068db

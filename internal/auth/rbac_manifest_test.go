@@ -18,7 +18,7 @@ var deployDir = filepath.Join("..", "..", "deploy")
 
 // adminRoleName is the default --admin-cluster-role, the only role that may
 // grant the admin marker.
-const adminRoleName = "gaas-admin"
+const adminRoleName = "opengpuaas-admin"
 
 // shippedRole is a Role or ClusterRole found under deploy/.
 type shippedRole struct {
@@ -76,7 +76,7 @@ func grantsMarker(rule rbacv1.PolicyRule) bool {
 		return slices.Contains(list, rbacv1.VerbAll) || slices.Contains(list, v)
 	}
 	resourceMatch := slices.ContainsFunc(rule.Resources, func(r string) bool {
-		return r == rbacv1.ResourceAll || r == AdminResource || r == "gpuassignments/*" || r == "*/admin"
+		return r == rbacv1.ResourceAll || r == AdminResource || r == "gpureservations/*" || r == "*/admin"
 	})
 	return match(rule.Verbs, AdminVerb) && match(rule.APIGroups, APIGroup) && resourceMatch
 }
@@ -91,7 +91,7 @@ func aggregated(labels map[string]string) bool {
 }
 
 // TestOnlyAdminRoleGrantsMarker scans every role under deploy/: only
-// gaas-admin may grant the admin marker.
+// opengpuaas-admin may grant the admin marker.
 func TestOnlyAdminRoleGrantsMarker(t *testing.T) {
 	t.Parallel()
 	for _, role := range loadRoles(t) {
@@ -106,7 +106,7 @@ func TestOnlyAdminRoleGrantsMarker(t *testing.T) {
 	}
 }
 
-// TestAdminRole checks that gaas-admin exists, is not aggregated into any
+// TestAdminRole checks that opengpuaas-admin exists, is not aggregated into any
 // default role, and grants the marker with exactly one dedicated rule.
 func TestAdminRole(t *testing.T) {
 	t.Parallel()
@@ -180,10 +180,10 @@ func TestGrantsMarker(t *testing.T) {
 	t.Parallel()
 	marker := rbacv1.PolicyRule{APIGroups: []string{APIGroup}, Resources: []string{AdminResource}, Verbs: []string{AdminVerb}}
 	if !grantsMarker(marker) {
-		t.Fatal("the gaas-admin rule must match the marker")
+		t.Fatal("the opengpuaas-admin rule must match the marker")
 	}
 	for _, r := range []rbacv1.PolicyRule{
-		{APIGroups: []string{APIGroup}, Resources: []string{"gpuassignments"}, Verbs: []string{"*"}},
+		{APIGroups: []string{APIGroup}, Resources: []string{"gpureservations"}, Verbs: []string{"*"}},
 		{APIGroups: []string{"*"}, Resources: []string{"*"}, Verbs: []string{"get", "list", "watch"}},
 	} {
 		if grantsMarker(r) {
@@ -219,14 +219,14 @@ func TestNoShippedRoleWritesDeviceClasses(t *testing.T) {
 
 // TestAdminBindingScripts checks that the scripts that grant the portal
 // administrator role agree with the manifests: grant-admin.sh binds
-// gaas-admin through the ClusterRoleBinding dra-gpu-portal-admins, which no
+// opengpuaas-admin through the ClusterRoleBinding opengpuaas-admins, which no
 // manifest ships (a fresh install has no administrator until one is given,
 // and re-applying the overlay never resets the subjects), install.sh calls
 // grant-admin.sh, and uninstall.sh deletes the binding by name, since it is
 // not in the rendered overlay.
 func TestAdminBindingScripts(t *testing.T) {
 	t.Parallel()
-	const binding = "dra-gpu-portal-admins"
+	const binding = "opengpuaas-admins"
 	scriptsDir := filepath.Join("..", "..", "scripts")
 	read := func(name string) string {
 		data, err := os.ReadFile(filepath.Join(scriptsDir, name))

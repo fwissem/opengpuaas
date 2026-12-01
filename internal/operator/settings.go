@@ -12,17 +12,17 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/validation"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
-	"github.com/fwissem/dra-gpu-portal/internal/pools"
-	"github.com/fwissem/dra-gpu-portal/internal/sysns"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/sysns"
 )
 
 // Defaults of the settings, equal to the values deploy/base carries and to
-// the defaults of the DRAGPUPortal CRD (TestRenderBaseSettingsReproducesBase
+// the defaults of the OpenGPUaaS CRD (TestRenderBaseSettingsReproducesBase
 // keeps them equal to the base).
 const (
-	DefaultNamespace          = "dra-gpu-portal"
-	DefaultOptInLabel         = "gaas/enabled"
+	DefaultNamespace          = "opengpuaas"
+	DefaultOptInLabel         = "opengpuaas/enabled"
 	DefaultMaxDuration        = 168 * time.Hour
 	DefaultDefaultDuration    = 24 * time.Hour
 	DefaultProductAttribute   = "model"
@@ -30,8 +30,8 @@ const (
 	DefaultPositionAttribute  = "partition"
 	DefaultPacking            = "least-remaining"
 	DefaultSerializeTimeout   = 5 * time.Minute
-	DefaultSessionSecret      = "dra-gpu-portal-portal-session"
-	DefaultOAuthClientSecret  = "dra-gpu-portal-portal-oauth-client"
+	DefaultSessionSecret      = "opengpuaas-portal-session"
+	DefaultOAuthClientSecret  = "opengpuaas-portal-oauth-client"
 	maxExpiryGrace            = 720 * time.Hour
 	maxPools                  = 32
 	maxAcknowledgedClasses    = 32 // the CRD's MaxItems
@@ -86,9 +86,9 @@ type Settings struct {
 	PublicURL string
 }
 
-// FromSpec returns the settings of a DRAGPUPortal spec: empty fields take
+// FromSpec returns the settings of a OpenGPUaaS spec: empty fields take
 // the defaults, images take those of the operator.
-func FromSpec(spec v1alpha1.DRAGPUPortalSpec, images Images) Settings {
+func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 	s := Settings{
 		Namespace:             or(spec.Namespace, DefaultNamespace),
 		ApplicationImage:      or(spec.Images.Application, images.Application),
@@ -275,15 +275,15 @@ func validateNameList(add func(string, ...any), field string, names []string, ma
 }
 
 // PolicySettings returns the settings the admission policies carry.
-func (s Settings) PolicySettings() v1alpha1.DRAGPUPortalSettings {
-	return v1alpha1.DRAGPUPortalSettings{
+func (s Settings) PolicySettings() v1alpha1.OpenGPUaaSSettings {
+	return v1alpha1.OpenGPUaaSSettings{
 		Pools: slices.Clone(s.Pools), OptInLabel: s.OptInLabel, AllocationPodImage: s.AllocationPodImage,
 		AllocationPodTolerationKeys: slices.Clone(s.AllocationPodTolerationKeys),
 	}
 }
 
 // WithPolicySettings returns a copy whose policy settings are p.
-func (s Settings) WithPolicySettings(p v1alpha1.DRAGPUPortalSettings) Settings {
+func (s Settings) WithPolicySettings(p v1alpha1.OpenGPUaaSSettings) Settings {
 	s.Pools = slices.Clone(p.Pools)
 	s.OptInLabel = p.OptInLabel
 	s.AllocationPodImage = p.AllocationPodImage
@@ -300,11 +300,11 @@ func (s Settings) WithPolicySettings(p v1alpha1.DRAGPUPortalSettings) Settings {
 // the Deployments carry the new values (a single literal cannot hold two);
 // and the allocation pod's toleration keys of both lists, so that the
 // policy admits the pods of the old and the new controller.
-func TransitionalPolicySettings(carried *v1alpha1.DRAGPUPortalSettings, desired v1alpha1.DRAGPUPortalSettings) v1alpha1.DRAGPUPortalSettings {
+func TransitionalPolicySettings(carried *v1alpha1.OpenGPUaaSSettings, desired v1alpha1.OpenGPUaaSSettings) v1alpha1.OpenGPUaaSSettings {
 	if carried == nil {
 		return desired
 	}
-	t := v1alpha1.DRAGPUPortalSettings{
+	t := v1alpha1.OpenGPUaaSSettings{
 		Pools:              slices.Clone(desired.Pools),
 		OptInLabel:         carried.OptInLabel,
 		AllocationPodImage: carried.AllocationPodImage,
@@ -328,7 +328,7 @@ func TransitionalPolicySettings(carried *v1alpha1.DRAGPUPortalSettings, desired 
 // desired, so that a malformed or hand-edited policy never makes the
 // operator write an empty literal. TransitionalPolicySettings and the
 // drift repair while the DeviceClass gate holds both render through it.
-func WithFallbacks(carried, desired v1alpha1.DRAGPUPortalSettings) v1alpha1.DRAGPUPortalSettings {
+func WithFallbacks(carried, desired v1alpha1.OpenGPUaaSSettings) v1alpha1.OpenGPUaaSSettings {
 	t := carried
 	t.Pools = slices.Clone(carried.Pools)
 	t.AllocationPodTolerationKeys = slices.Clone(carried.AllocationPodTolerationKeys)
@@ -353,11 +353,11 @@ func WithFallbacks(carried, desired v1alpha1.DRAGPUPortalSettings) v1alpha1.DRAG
 // Values that are not well formed are ignored. The operator derives the
 // transitional settings from these, never from its status, which records
 // them only for people to read.
-func CarriedPolicySettings(live []*unstructured.Unstructured) *v1alpha1.DRAGPUPortalSettings {
+func CarriedPolicySettings(live []*unstructured.Unstructured) *v1alpha1.OpenGPUaaSSettings {
 	if len(live) == 0 {
 		return nil
 	}
-	c := &v1alpha1.DRAGPUPortalSettings{}
+	c := &v1alpha1.OpenGPUaaSSettings{}
 	for _, u := range live {
 		vars, _, _ := unstructured.NestedSlice(u.Object, "spec", "variables")
 		for _, v := range vars {
@@ -401,7 +401,7 @@ func CarriedPolicySettings(live []*unstructured.Unstructured) *v1alpha1.DRAGPUPo
 }
 
 // SamePolicySettings tells whether two policy settings are equal.
-func SamePolicySettings(a, b v1alpha1.DRAGPUPortalSettings) bool {
+func SamePolicySettings(a, b v1alpha1.OpenGPUaaSSettings) bool {
 	return slices.Equal(a.Pools, b.Pools) && a.OptInLabel == b.OptInLabel && a.AllocationPodImage == b.AllocationPodImage &&
 		slices.Equal(a.AllocationPodTolerationKeys, b.AllocationPodTolerationKeys)
 }

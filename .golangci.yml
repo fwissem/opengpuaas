@@ -72,7 +72,7 @@ linters:
       # GetEventRecorderFor is deprecated in controller-runtime in favour of
       # the new events API. The migration changes the Event objects the
       # controller emits; tracked as a follow-up, not a lint fix.
-      - path: internal/controller/gpuassignment_controller\.go
+      - path: internal/controller/gpureservation_controller\.go
         linters: [staticcheck]
         text: "SA1019: .*GetEventRecorderFor"
       # Tests build throwaway fixtures: file modes and local paths are not an

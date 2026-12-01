@@ -21,13 +21,13 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
-	"github.com/fwissem/dra-gpu-portal/internal/inventory"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
 // newAdminServer is newTestServer where root, the administrator, also holds
-// the gaas-admin rights on GPUAssignments in each namespace (the fake SAR
+// the opengpuaas-admin rights on GPUReservations in each namespace (the fake SAR
 // matches rules by namespace), and assignments may be listed cluster-wide.
 func newAdminServer(t *testing.T) testServer {
 	t.Helper()
@@ -36,7 +36,7 @@ func newAdminServer(t *testing.T) testServer {
 	s.sar.mu.Lock()
 	for _, ns := range []string{"team-a", "team-b", "team-c", "other"} {
 		for _, verb := range []string{"get", "list", "patch", "delete"} {
-			s.sar.rules = append(s.sar.rules, rule{"group:portal-admins", verb, auth.APIGroup, "gpuassignments", "", ns})
+			s.sar.rules = append(s.sar.rules, rule{"group:portal-admins", verb, auth.APIGroup, "gpureservations", "", ns})
 		}
 	}
 	s.sar.mu.Unlock()
@@ -65,7 +65,7 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
 	ga := idleAssignment(s, "team-b", "gpu-x")
-	s.kube.put(&v1alpha1.GPUAssignment{ObjectMeta: metav1.ObjectMeta{Namespace: "team-b", Name: "busy"}})
+	s.kube.put(&v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Namespace: "team-b", Name: "busy"}})
 	s.kube.quotas = append(s.kube.quotas, managedQuota("team-b", "pool-b", 1))
 	reads, writes := adminRoutePaths(s)
 	if len(reads) != 5 || len(writes) != 8 {
@@ -121,7 +121,7 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 		t.Errorf("PUT /admin as root: %d", rec.Code)
 	}
 	// Each request asked afresh: a revoked administrator gets 404 at once.
-	s.sar.revoke(rule{"group:portal-admins", auth.AdminVerb, auth.APIGroup, "gpuassignments", "admin", ""})
+	s.sar.revoke(rule{"group:portal-admins", auth.AdminVerb, auth.APIGroup, "gpureservations", "admin", ""})
 	if rec := s.do("GET", "/admin", "root"); rec.Code != http.StatusNotFound {
 		t.Errorf("GET /admin after the revocation: %d, want 404", rec.Code)
 	}
@@ -196,7 +196,7 @@ func TestAdminAssignmentsPage(t *testing.T) {
 	s.kube.put(gone)
 	released := reservedAssignment("team-a", "released", now.Add(-time.Hour), now.Add(5*time.Hour))
 	released.DeletionTimestamp = &metav1.Time{Time: now}
-	released.Finalizers = []string{"gaas.dra-gpu-portal.io/release"}
+	released.Finalizers = []string{"opengpuaas.io/release"}
 	released.Status.Phase = v1alpha1.PhaseReleasing
 	stopAt := metav1.NewTime(now.Add(77 * time.Hour))
 	released.Status.DeleteAfter = &stopAt
@@ -242,7 +242,7 @@ func TestAdminAssignmentsPage(t *testing.T) {
 	}
 	sawSelector := false
 	for _, o := range s.kube.listOpts {
-		if o.FieldSelector != nil && o.FieldSelector.String() == "involvedObject.kind=GPUAssignment" && o.Limit == eventPageSize {
+		if o.FieldSelector != nil && o.FieldSelector.String() == "involvedObject.kind=GPUReservation" && o.Limit == eventPageSize {
 			sawSelector = true
 		}
 	}
@@ -297,7 +297,7 @@ func TestAdminHistoryCapped(t *testing.T) {
 func assignmentEvent(ns, name, reason, msg string, at time.Time) corev1.Event {
 	return corev1.Event{
 		ObjectMeta:     metav1.ObjectMeta{Namespace: ns, Name: name + "." + reason},
-		InvolvedObject: corev1.ObjectReference{Kind: "GPUAssignment", APIVersion: v1alpha1.GroupVersion.String(), Namespace: ns, Name: name},
+		InvolvedObject: corev1.ObjectReference{Kind: "GPUReservation", APIVersion: v1alpha1.GroupVersion.String(), Namespace: ns, Name: name},
 		Reason:         reason, Message: msg, Type: corev1.EventTypeNormal, LastTimestamp: metav1.NewTime(at), Count: 1,
 	}
 }
@@ -342,13 +342,13 @@ func TestAdminRenew(t *testing.T) {
 		t.Fatalf("events recorded: %d", len(s.kube.recorded))
 	}
 	ev := s.kube.recorded[0]
-	if ev.Namespace != "team-a" || ev.Reason != reasonAdminRenewed || ev.Type != corev1.EventTypeNormal || ev.InvolvedObject.Kind != "GPUAssignment" ||
+	if ev.Namespace != "team-a" || ev.Reason != reasonAdminRenewed || ev.Type != corev1.EventTypeNormal || ev.InvolvedObject.Kind != "GPUReservation" ||
 		ev.InvolvedObject.Name != "first" || ev.InvolvedObject.UID != ga.UID || !strings.Contains(ev.Message, "48h") || !strings.Contains(ev.Message, "root") ||
 		len(validation.IsDNS1123Subdomain(ev.Name)) > 0 {
 		t.Errorf("event %+v", ev)
 	}
 	lines := auditLines(t, s)
-	if len(lines) != 1 || lines[0]["admin"] != "root" || lines[0]["verb"] != "patch" || lines[0]["object"] != "first" || lines[0]["namespace"] != "team-a" || lines[0]["resource"] != "gpuassignments" {
+	if len(lines) != 1 || lines[0]["admin"] != "root" || lines[0]["verb"] != "patch" || lines[0]["object"] != "first" || lines[0]["namespace"] != "team-a" || lines[0]["resource"] != "gpureservations" {
 		t.Errorf("audit lines %v", lines)
 	}
 	// The same form again: the spec changed (generation), 409.
@@ -366,7 +366,7 @@ func TestAdminRenew(t *testing.T) {
 		t.Errorf("renew in an opted-out namespace: %d %s", rec.Code, rec.Body.String())
 	}
 	// Without the exact right, refused although an administrator.
-	s.sar.revoke(rule{"group:portal-admins", "patch", auth.APIGroup, "gpuassignments", "", "team-a"})
+	s.sar.revoke(rule{"group:portal-admins", "patch", auth.APIGroup, "gpureservations", "", "team-a"})
 	if rec := s.adminPost(t, path, "root", renewForm(s.kube.get("team-a", "first"), "24h"), true); rec.Code != http.StatusForbidden {
 		t.Errorf("renew without patch: %d", rec.Code)
 	}
@@ -425,7 +425,7 @@ func TestAdminDelete(t *testing.T) {
 		t.Errorf("delete in an opted-out namespace: %d", rec.Code)
 	}
 	// Without the exact right, refused.
-	s.sar.revoke(rule{"group:portal-admins", "delete", auth.APIGroup, "gpuassignments", "", "team-c"})
+	s.sar.revoke(rule{"group:portal-admins", "delete", auth.APIGroup, "gpureservations", "", "team-c"})
 	x := idleAssignment(s, "team-c", "kept")
 	if rec := s.adminPost(t, "/admin/assignments/team-c/kept/delete", "root", releaseForm(x), true); rec.Code != http.StatusForbidden || s.kube.get("team-c", "kept") == nil {
 		t.Errorf("delete without the right: %d", rec.Code)
@@ -469,7 +469,7 @@ func TestAdminQuotasPage(t *testing.T) {
 		`<section class="card" id="team-a">`, `<section class="card" id="team-b">`, `<section class="card" id="team-c">`,
 		// team-a: no quota, create forms for both pools; its own maximum.
 		`action="/admin/quotas/team-a/create"`, `name="pool" value="pool-a"`, "Create gpu-pool-a", "Create gpu-pool-b",
-		"Longest duration: 72h (annotation gaas.dra-gpu-portal.io/max-duration=72h)",
+		"Longest duration: 72h (annotation opengpuaas.io/max-duration=72h)",
 		// team-b: a quota the portal does not manage, read-only.
 		"<code>gpus</code>: 1 of 2",
 		// team-c: the managed quota is editable.
@@ -646,16 +646,16 @@ func TestAdminPoolsPage(t *testing.T) {
 	for _, want := range []string{
 		"<h2>SIM-C-40GB</h2>", "5 of 5 devices in no pool", "The portal creates no DeviceClass",
 		esc("  name: sim-c-40gb.gpu-a.example.com\n"),
-		esc("    app.kubernetes.io/part-of: dra-gpu-portal\n    app.kubernetes.io/managed-by: dra-gpu-portal\n"),
+		esc("    app.kubernetes.io/part-of: opengpuaas\n    app.kubernetes.io/managed-by: opengpuaas\n"),
 		esc(`        expression: 'device.driver == "gpu-a.example.com" && device.attributes["gpu-a.example.com"].productName == "SIM-C-40GB"'`),
 		"--pools=pool-a,pool-b,sim-c-40gb.gpu-a.example.com",
-		esc("      name: dra-gpu-portal-policy-params\n    patch: |-\n      - op: replace\n        path: /data/pools\n        value: pool-a,pool-b,sim-c-40gb.gpu-a.example.com\n"),
+		esc("      name: opengpuaas-policy-params\n    patch: |-\n      - op: replace\n        path: /data/pools\n        value: pool-a,pool-b,sim-c-40gb.gpu-a.example.com\n"),
 		esc("      name: gpu-claim-write-protection\n    patch: |-\n      - op: replace\n        path: /spec/variables/1/expression\n        value: '" + pools + "'\n"),
 		esc("      name: gpu-claim-template-write-protection\n    patch: |-\n      - op: replace\n        path: /spec/variables/1/expression\n        value: '" + pools + "'\n"),
 		esc("      name: gpu-extended-resource-protection\n    patch: |-\n      - op: replace\n        path: /spec/variables/0/expression\n        value: '" + pools + "'\n"),
 		esc("      name: controller-restrictions-claims\n    patch: |-\n      - op: replace\n        path: /spec/variables/2/expression\n        value: '" + pools + "'\n"),
-		esc("      name: dra-gpu-portal-controller\n    patch: |-\n      - op: replace\n        path: /spec/template/spec/containers/0/args/3\n        value: --pools=pool-a,pool-b,sim-c-40gb.gpu-a.example.com\n"),
-		esc("      name: dra-gpu-portal-portal\n    patch: |-\n      - op: replace\n        path: /spec/template/spec/containers/0/args/10\n        value: --pools=pool-a,pool-b,sim-c-40gb.gpu-a.example.com\n"),
+		esc("      name: opengpuaas-controller\n    patch: |-\n      - op: replace\n        path: /spec/template/spec/containers/0/args/3\n        value: --pools=pool-a,pool-b,sim-c-40gb.gpu-a.example.com\n"),
+		esc("      name: opengpuaas-portal\n    patch: |-\n      - op: replace\n        path: /spec/template/spec/containers/0/args/10\n        value: --pools=pool-a,pool-b,sim-c-40gb.gpu-a.example.com\n"),
 		// Selected by a class that is not a pool: add that class instead.
 		"<h2>SIM-D</h2>", "add that class to the pools instead", "<code>other-d</code>",
 		// A model the page does not write into a selector, escaped.
@@ -915,13 +915,13 @@ func TestAdminHistorySources(t *testing.T) {
 	portal := assignmentEvent("team-a", "x", "PortalRenewed", "Renewed by alice", now.Add(3*time.Minute))
 	portal.Source.Component = eventComponent
 	ctrl := assignmentEvent("team-a", "x", "Reserved", "reserved", now.Add(2*time.Minute))
-	ctrl.ReportingController = "gpuassignment-controller"
+	ctrl.ReportingController = "gpureservation-controller"
 	forged := assignmentEvent("team-a", "x", "AdminDeleted", "Deleted by administrator root", now.Add(time.Minute))
 	forged.Source.Component = "<b>someone</b>"
 	s.kube.events = append(s.kube.events, portal, ctrl, forged)
 	body := s.do("GET", "/admin", "root").Body.String()
 	for _, want := range []string{
-		"<code>dra-gpu-portal-portal</code></td>", "<code>gpuassignment-controller</code></td>",
+		"<code>opengpuaas-portal</code></td>", "<code>gpureservation-controller</code></td>",
 		`<code>&lt;b&gt;someone&lt;/b&gt;</code> <span class="label label-orange">other source</span>`,
 		"The history is best effort", "the source is claimed by the writer and can be forged", "The audit record is the portal's log.",
 	} {

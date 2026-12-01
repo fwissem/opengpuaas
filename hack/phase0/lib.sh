@@ -16,7 +16,7 @@ DEVICE_CLASS="${DEVICE_CLASS:-gpu.example.com}"
 # The simulated driver uses the same string for driver name, attribute domain
 # and DeviceClass name. Kept separate so another driver can be plugged in.
 DRIVER_NAME="${DRIVER_NAME:-$DEVICE_CLASS}"
-TEST_LABEL_KEY="dra-gpu-portal/test"
+TEST_LABEL_KEY="opengpuaas/test"
 TEST_IMAGE="${TEST_IMAGE:-registry.access.redhat.com/ubi9/ubi-minimal:latest}"
 
 FAILED=0
@@ -194,7 +194,7 @@ cleanup_ns() {
 }
 
 # create_ns <ns> [key=value ...]: (re)create a test namespace with
-# dra-gpu-portal/test=true plus the given labels.
+# opengpuaas/test=true plus the given labels.
 create_ns() {
   local ns="$1"; shift
   cleanup_ns "$ns"

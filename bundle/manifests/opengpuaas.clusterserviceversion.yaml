@@ -3,10 +3,10 @@ apiVersion: operators.coreos.com/v1alpha1
 kind: ClusterServiceVersion
 metadata:
   annotations:
-    alm-examples: '[{"apiVersion":"gaas.dra-gpu-portal.io/v1alpha1","kind":"DRAGPUPortal","metadata":{"name":"cluster"},"spec":{"namespace":"dra-gpu-portal","optInLabel":"gaas/enabled","pools":["gpu-a.example.com","gpu-b.example.com"]}}]'
+    alm-examples: '[{"apiVersion":"opengpuaas.io/v1alpha1","kind":"OpenGPUaaS","metadata":{"name":"cluster"},"spec":{"namespace":"opengpuaas","optInLabel":"opengpuaas/enabled","pools":["gpu-a.example.com","gpu-b.example.com"]}}]'
     capabilities: Basic Install
     categories: AI/Machine Learning
-    containerImage: quay.io/fer_wissem/dra-gpu-portal@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    containerImage: quay.io/fer_wissem/opengpuaas@sha256:0000000000000000000000000000000000000000000000000000000000000000
     description: Self-service GPU slices for namespaces through Dynamic Resource Allocation.
     features.operators.openshift.io/cnf: "false"
     features.operators.openshift.io/cni: "false"
@@ -18,75 +18,75 @@ metadata:
     features.operators.openshift.io/token-auth-aws: "false"
     features.operators.openshift.io/token-auth-azure: "false"
     features.operators.openshift.io/token-auth-gcp: "false"
-    operatorframework.io/suggested-namespace: dra-gpu-portal-operator
+    operatorframework.io/suggested-namespace: opengpuaas-operator
     operators.openshift.io/infrastructure-features: '["disconnected"]'
     operators.operatorframework.io/uninstall-message: Removing the operator leaves
-      the application installed. Delete the DRAGPUPortal named cluster first to remove
-      the application (refused while GPUAssignments exist).
-    repository: https://github.com/fwissem/dra-gpu-portal
+      the application installed. Delete the OpenGPUaaS named cluster first to remove
+      the application (refused while GPUReservations exist).
+    repository: https://github.com/fwissem/opengpuaas
     support: Community
-  name: dra-gpu-portal.v0.1.0
+  name: opengpuaas.v0.1.0
 spec:
   customresourcedefinitions:
     owned:
     - description: 'Configuration of the application: one instance, named cluster.'
-      displayName: DRA GPU Portal
-      kind: DRAGPUPortal
-      name: dragpuportals.gaas.dra-gpu-portal.io
+      displayName: OpenGPUaaS
+      kind: OpenGPUaaS
+      name: opengpuaas.opengpuaas.io
       version: v1alpha1
     - description: A GPU slice of a pool reserved for a namespace for a duration.
       displayName: GPU Assignment
-      kind: GPUAssignment
-      name: gpuassignments.gaas.dra-gpu-portal.io
+      kind: GPUReservation
+      name: gpureservations.opengpuaas.io
       version: v1alpha1
   description: |-
-    DRA GPU Portal assigns slices of GPUs to namespaces through Kubernetes
-    Dynamic Resource Allocation: users request a GPUAssignment, from the portal or
+    OpenGPUaaS assigns slices of GPUs to namespaces through Kubernetes
+    Dynamic Resource Allocation: users request a GPUReservation, from the portal or
     as a manifest, and the controller reserves a device of the chosen pool for the
     assignment's duration.
 
     Install: create the namespace, label it
-    gaas.dra-gpu-portal.io/application-namespace=true, and create the two Secrets
-    of the login proxy (docs/install.md), then the DRAGPUPortal named cluster with
+    opengpuaas.io/application-namespace=true, and create the two Secrets
+    of the login proxy (docs/install.md), then the OpenGPUaaS named cluster with
     your pools. The operator renders the application from the same manifests as
     the Kustomize install, applies the admission policies before any role or
     Deployment, and reports each part in the status. Only cluster administrators
-    may write the DRAGPUPortal: the operator guards it with the admission policy
-    dragpuportal-write-protection, since OLM aggregates the CRD's roles into the
-    cluster's admin and edit roles. Deleting the DRAGPUPortal removes the
-    application in the documented order, and is refused while any GPUAssignment
+    may write the OpenGPUaaS: the operator guards it with the admission policy
+    opengpuaas-write-protection, since OLM aggregates the CRD's roles into the
+    cluster's admin and edit roles. Deleting the OpenGPUaaS removes the
+    application in the documented order, and is refused while any GPUReservation
     exists. Removing the operator alone leaves the application, and its
     protections, in place.
-  displayName: DRA GPU Portal
+  displayName: OpenGPUaaS
   install:
     spec:
       clusterPermissions:
       - rules:
         - apiGroups:
-          - gaas.dra-gpu-portal.io
+          - opengpuaas.io
           resources:
-          - gpuassignments
+          - gpureservations
           verbs:
           - '*'
         - apiGroups:
-          - gaas.dra-gpu-portal.io
+          - opengpuaas.io
           resources:
-          - gpuassignments/status
+          - gpureservations/status
           verbs:
           - get
           - list
           - watch
           - patch
         - apiGroups:
-          - gaas.dra-gpu-portal.io
+          - opengpuaas.io
           resources:
-          - gpuassignments/finalizers
+          - gpureservations/finalizers
           verbs:
           - update
         - apiGroups:
-          - gaas.dra-gpu-portal.io
+          - opengpuaas.io
           resources:
-          - gpuassignments/admin
+          - gpureservations/admin
           verbs:
           - administer
         - apiGroups:
@@ -205,7 +205,7 @@ spec:
         - apiGroups:
           - ""
           resourceNames:
-          - dra-gpu-portal-policy-params
+          - opengpuaas-policy-params
           resources:
           - configmaps
           verbs:
@@ -216,27 +216,27 @@ spec:
           verbs:
           - get
         - apiGroups:
-          - gaas.dra-gpu-portal.io
+          - opengpuaas.io
           resources:
-          - dragpuportals
+          - opengpuaas
           verbs:
           - list
           - watch
         - apiGroups:
-          - gaas.dra-gpu-portal.io
+          - opengpuaas.io
           resourceNames:
           - cluster
           resources:
-          - dragpuportals
+          - opengpuaas
           verbs:
           - get
           - update
         - apiGroups:
-          - gaas.dra-gpu-portal.io
+          - opengpuaas.io
           resourceNames:
           - cluster
           resources:
-          - dragpuportals/status
+          - opengpuaas/status
           verbs:
           - update
         - apiGroups:
@@ -251,7 +251,7 @@ spec:
         - apiGroups:
           - ""
           resourceNames:
-          - dra-gpu-portal
+          - opengpuaas
           resources:
           - namespaces
           verbs:
@@ -259,9 +259,9 @@ spec:
         - apiGroups:
           - ""
           resourceNames:
-          - dra-gpu-portal-controller
-          - dra-gpu-portal-portal
-          - dra-gpu-portal-proxy
+          - opengpuaas-controller
+          - opengpuaas-portal
+          - opengpuaas-proxy
           resources:
           - serviceaccounts
           verbs:
@@ -270,10 +270,10 @@ spec:
         - apiGroups:
           - ""
           resourceNames:
-          - dra-gpu-portal
-          - dra-gpu-portal-controller-metrics
-          - dra-gpu-portal-portal
-          - dra-gpu-portal-portal-metrics
+          - opengpuaas
+          - opengpuaas-controller-metrics
+          - opengpuaas-portal
+          - opengpuaas-portal-metrics
           resources:
           - services
           verbs:
@@ -281,7 +281,7 @@ spec:
         - apiGroups:
           - ""
           resourceNames:
-          - dra-gpu-portal-portal-config
+          - opengpuaas-portal-config
           resources:
           - configmaps
           verbs:
@@ -295,7 +295,7 @@ spec:
         - apiGroups:
           - ""
           resourceNames:
-          - dra-gpu-portal-portal-oauth-client
+          - opengpuaas-portal-oauth-client
           resources:
           - secrets
           verbs:
@@ -363,9 +363,9 @@ spec:
         - apiGroups:
           - apps
           resourceNames:
-          - dra-gpu-portal-controller
-          - dra-gpu-portal-portal
-          - dra-gpu-portal-proxy
+          - opengpuaas-controller
+          - opengpuaas-portal
+          - opengpuaas-proxy
           resources:
           - deployments
           verbs:
@@ -380,11 +380,11 @@ spec:
         - apiGroups:
           - networking.k8s.io
           resourceNames:
-          - dra-gpu-portal-controller-metrics
-          - dra-gpu-portal-default-deny
-          - dra-gpu-portal-portal
-          - dra-gpu-portal-portal-metrics
-          - dra-gpu-portal-proxy
+          - opengpuaas-controller-metrics
+          - opengpuaas-default-deny
+          - opengpuaas-portal
+          - opengpuaas-portal-metrics
+          - opengpuaas-proxy
           resources:
           - networkpolicies
           verbs:
@@ -398,8 +398,8 @@ spec:
         - apiGroups:
           - monitoring.coreos.com
           resourceNames:
-          - dra-gpu-portal-controller
-          - dra-gpu-portal-portal
+          - opengpuaas-controller
+          - opengpuaas-portal
           resources:
           - servicemonitors
           verbs:
@@ -413,7 +413,7 @@ spec:
         - apiGroups:
           - route.openshift.io
           resourceNames:
-          - dra-gpu-portal
+          - opengpuaas
           resources:
           - routes
           verbs:
@@ -438,9 +438,9 @@ spec:
         - apiGroups:
           - rbac.authorization.k8s.io
           resourceNames:
-          - dra-gpu-portal-controller-leader-election
-          - dra-gpu-portal-controller-policy-params
-          - dra-gpu-portal-portal-params
+          - opengpuaas-controller-leader-election
+          - opengpuaas-controller-policy-params
+          - opengpuaas-portal-params
           - prometheus-k8s
           resources:
           - roles
@@ -449,9 +449,9 @@ spec:
         - apiGroups:
           - rbac.authorization.k8s.io
           resourceNames:
-          - dra-gpu-portal-controller-leader-election
-          - dra-gpu-portal-controller-policy-params
-          - dra-gpu-portal-portal-params
+          - opengpuaas-controller-leader-election
+          - opengpuaas-controller-policy-params
+          - opengpuaas-portal-params
           - prometheus-k8s
           resources:
           - rolebindings
@@ -460,12 +460,12 @@ spec:
         - apiGroups:
           - rbac.authorization.k8s.io
           resourceNames:
-          - dra-gpu-portal-controller
-          - dra-gpu-portal-gpuassignments-edit
-          - dra-gpu-portal-gpuassignments-view
-          - dra-gpu-portal-metrics-reader
-          - dra-gpu-portal-portal
-          - gaas-admin
+          - opengpuaas-admin
+          - opengpuaas-controller
+          - opengpuaas-gpureservations-edit
+          - opengpuaas-gpureservations-view
+          - opengpuaas-metrics-reader
+          - opengpuaas-portal
           resources:
           - clusterroles
           verbs:
@@ -475,10 +475,10 @@ spec:
         - apiGroups:
           - rbac.authorization.k8s.io
           resourceNames:
-          - dra-gpu-portal-admins
-          - dra-gpu-portal-controller
-          - dra-gpu-portal-metrics-reader
-          - dra-gpu-portal-portal
+          - opengpuaas-admins
+          - opengpuaas-controller
+          - opengpuaas-metrics-reader
+          - opengpuaas-portal
           resources:
           - clusterrolebindings
           verbs:
@@ -502,7 +502,7 @@ spec:
           - gpu-claim-template-write-protection
           - gpu-claim-write-protection
           - gpu-extended-resource-protection
-          - gpuassignment-policy
+          - gpureservation-policy
           - pod-access-protection
           - policy-params-protection
           - portal-namespace-protection
@@ -523,7 +523,7 @@ spec:
           - gpu-claim-template-write-protection
           - gpu-claim-write-protection
           - gpu-extended-resource-protection
-          - gpuassignment-policy
+          - gpureservation-policy
           - pod-access-protection
           - policy-params-protection
           - portal-namespace-protection
@@ -537,7 +537,7 @@ spec:
         - apiGroups:
           - admissionregistration.k8s.io
           resourceNames:
-          - gpuassignment-policy
+          - gpureservation-policy
           resources:
           - validatingadmissionpolicies
           verbs:
@@ -545,7 +545,7 @@ spec:
         - apiGroups:
           - admissionregistration.k8s.io
           resourceNames:
-          - dragpuportal-write-protection
+          - opengpuaas-write-protection
           resources:
           - validatingadmissionpolicies
           - validatingadmissionpolicybindings
@@ -561,29 +561,29 @@ spec:
         - apiGroups:
           - oauth.openshift.io
           resourceNames:
-          - dra-gpu-portal
+          - opengpuaas
           resources:
           - oauthclients
           verbs:
           - get
           - patch
           - delete
-        serviceAccountName: dra-gpu-portal-operator
+        serviceAccountName: opengpuaas-operator
       deployments:
       - label:
-          app.kubernetes.io/name: dra-gpu-portal-operator
-        name: dra-gpu-portal-operator
+          app.kubernetes.io/name: opengpuaas-operator
+        name: opengpuaas-operator
         spec:
           replicas: 1
           selector:
             matchLabels:
-              app.kubernetes.io/name: dra-gpu-portal-operator
+              app.kubernetes.io/name: opengpuaas-operator
           strategy: {}
           template:
             metadata:
               labels:
-                app.kubernetes.io/name: dra-gpu-portal-operator
-                app.kubernetes.io/part-of: dra-gpu-portal
+                app.kubernetes.io/name: opengpuaas-operator
+                app.kubernetes.io/part-of: opengpuaas
             spec:
               containers:
               - args:
@@ -593,7 +593,7 @@ spec:
                 - /usr/local/bin/operator
                 env:
                 - name: RELATED_IMAGE_APPLICATION
-                  value: quay.io/fer_wissem/dra-gpu-portal@sha256:0000000000000000000000000000000000000000000000000000000000000000
+                  value: quay.io/fer_wissem/opengpuaas@sha256:0000000000000000000000000000000000000000000000000000000000000000
                 - name: RELATED_IMAGE_OAUTH_PROXY
                   value: registry.redhat.io/openshift4/ose-oauth-proxy-rhel9@sha256:0000000000000000000000000000000000000000000000000000000000000000
                 - name: RELATED_IMAGE_ALLOCATION_POD
@@ -602,7 +602,7 @@ spec:
                   valueFrom:
                     fieldRef:
                       fieldPath: metadata.namespace
-                image: quay.io/fer_wissem/dra-gpu-portal@sha256:0000000000000000000000000000000000000000000000000000000000000000
+                image: quay.io/fer_wissem/opengpuaas@sha256:0000000000000000000000000000000000000000000000000000000000000000
                 livenessProbe:
                   httpGet:
                     path: /healthz
@@ -640,19 +640,19 @@ spec:
                 runAsNonRoot: true
                 seccompProfile:
                   type: RuntimeDefault
-              serviceAccountName: dra-gpu-portal-operator
+              serviceAccountName: opengpuaas-operator
               terminationGracePeriodSeconds: 10
       permissions:
       - rules:
         - apiGroups:
           - ""
           resourceNames:
-          - dra-gpu-portal-operator
+          - opengpuaas-operator
           resources:
           - serviceaccounts
           verbs:
           - get
-        serviceAccountName: dra-gpu-portal-operator
+        serviceAccountName: opengpuaas-operator
     strategy: deployment
   installModes:
   - supported: false
@@ -670,15 +670,15 @@ spec:
   - self-service
   links:
   - name: Source
-    url: https://github.com/fwissem/dra-gpu-portal
+    url: https://github.com/fwissem/opengpuaas
   maturity: alpha
   minKubeVersion: 1.34.0
   provider:
-    name: DRA GPU Portal project
+    name: OpenGPUaaS project
   relatedImages:
-  - image: quay.io/fer_wissem/dra-gpu-portal@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  - image: quay.io/fer_wissem/opengpuaas@sha256:0000000000000000000000000000000000000000000000000000000000000000
     name: operator
-  - image: quay.io/fer_wissem/dra-gpu-portal@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  - image: quay.io/fer_wissem/opengpuaas@sha256:0000000000000000000000000000000000000000000000000000000000000000
     name: application
   - image: registry.redhat.io/openshift4/ose-oauth-proxy-rhel9@sha256:0000000000000000000000000000000000000000000000000000000000000000
     name: oauth-proxy

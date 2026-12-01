@@ -4,8 +4,8 @@ namespace: dra-sim-driver
 labels:
   - pairs:
       app.kubernetes.io/name: dra-example-driver
-      app.kubernetes.io/part-of: dra-gpu-portal
-      dra-gpu-portal/component: sim-driver
+      app.kubernetes.io/part-of: opengpuaas
+      opengpuaas/component: sim-driver
     includeSelectors: true
 resources:
   - namespace.yaml

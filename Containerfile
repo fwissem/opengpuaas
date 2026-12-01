@@ -1,4 +1,4 @@
-# Image for the three binaries of dra-gpu-portal: the controller, the portal and
+# Image for the three binaries of opengpuaas: the controller, the portal and
 # the operator (installed by OLM, docs/olm-packaging.md).
 # Build with: podman build --build-arg APP_VERSION=<v> --build-arg APP_COMMIT=<sha> -f Containerfile .
 # The build runs offline: Go modules are vendored and -mod=vendor is set.
@@ -25,13 +25,13 @@ COPY --chown=1001:0 . .
 RUN set -eu; \
     mkdir -p /opt/app-root/src/out; \
     CGO_ENABLED=0 GOOS=linux GOFLAGS=-mod=vendor go build -trimpath \
-      -ldflags "-s -w -X github.com/fwissem/dra-gpu-portal/internal/version.Version=${APP_VERSION} -X github.com/fwissem/dra-gpu-portal/internal/version.Commit=${APP_COMMIT}" \
+      -ldflags "-s -w -X github.com/fwissem/opengpuaas/internal/version.Version=${APP_VERSION} -X github.com/fwissem/opengpuaas/internal/version.Commit=${APP_COMMIT}" \
       -o /opt/app-root/src/out/controller ./cmd/controller; \
     CGO_ENABLED=0 GOOS=linux GOFLAGS=-mod=vendor go build -trimpath \
-      -ldflags "-s -w -X github.com/fwissem/dra-gpu-portal/internal/version.Version=${APP_VERSION} -X github.com/fwissem/dra-gpu-portal/internal/version.Commit=${APP_COMMIT}" \
+      -ldflags "-s -w -X github.com/fwissem/opengpuaas/internal/version.Version=${APP_VERSION} -X github.com/fwissem/opengpuaas/internal/version.Commit=${APP_COMMIT}" \
       -o /opt/app-root/src/out/portal ./cmd/portal; \
     CGO_ENABLED=0 GOOS=linux GOFLAGS=-mod=vendor go build -trimpath \
-      -ldflags "-s -w -X github.com/fwissem/dra-gpu-portal/internal/version.Version=${APP_VERSION} -X github.com/fwissem/dra-gpu-portal/internal/version.Commit=${APP_COMMIT}" \
+      -ldflags "-s -w -X github.com/fwissem/opengpuaas/internal/version.Version=${APP_VERSION} -X github.com/fwissem/opengpuaas/internal/version.Commit=${APP_COMMIT}" \
       -o /opt/app-root/src/out/operator ./cmd/operator
 
 # Stage 2: runtime image with no shell and no package manager.
@@ -47,9 +47,9 @@ COPY --from=build --chmod=0755 /opt/app-root/src/out/controller /usr/local/bin/c
 COPY --from=build --chmod=0755 /opt/app-root/src/out/portal /usr/local/bin/portal
 COPY --from=build --chmod=0755 /opt/app-root/src/out/operator /usr/local/bin/operator
 
-LABEL org.opencontainers.image.source="https://github.com/fwissem/dra-gpu-portal" \
+LABEL org.opencontainers.image.source="https://github.com/fwissem/opengpuaas" \
       org.opencontainers.image.version="${APP_VERSION}" \
-      org.opencontainers.image.description="DRA GPU Portal: GPUAssignment controller and self-service portal for GPU slices via Dynamic Resource Allocation" \
+      org.opencontainers.image.description="OpenGPUaaS: GPUReservation controller and self-service portal for GPU slices via Dynamic Resource Allocation" \
       org.opencontainers.image.licenses="Apache-2.0"
 
 USER 1001

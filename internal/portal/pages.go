@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"path"
 
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/auth"
 )
 
 // Routes of the pages and of the static files.

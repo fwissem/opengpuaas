@@ -12,7 +12,7 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/utils/ptr"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // twoNodes is a pool of two nodes whose devices have the same names, as a
@@ -28,7 +28,7 @@ func twoNodes(node string) *invReader {
 	return &invReader{
 		slices:      sl,
 		classes:     map[string]*resourcev1.DeviceClass{"pool-a": class("pool-a", driverA)},
-		assignments: []v1alpha1.GPUAssignment{assignment("one", "pool-a", node, "card-0-part-0", v1alpha1.PhaseReserved)},
+		assignments: []v1alpha1.GPUReservation{assignment("one", "pool-a", node, "card-0-part-0", v1alpha1.PhaseReserved)},
 	}
 }
 

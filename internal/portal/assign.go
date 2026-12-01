@@ -20,8 +20,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/auth"
 )
 
 // Form fields of Assign, Renew and Release.
@@ -45,7 +45,7 @@ const (
 // The exact rights the writes check, fresh, beside create pods in the
 // namespace: the portal makes no write the user could not make.
 const (
-	resourceAssignments = "gpuassignments"
+	resourceAssignments = "gpureservations"
 	verbCreate          = "create"
 	verbPatch           = "patch"
 	verbDelete          = "delete"
@@ -297,7 +297,7 @@ func (s *Server) allowWrite(w http.ResponseWriter, r *http.Request, id auth.Iden
 
 // checkNamespace is the fresh check of every write: ns is a namespace name,
 // opted in, the user may create pods there (the design's "may request a GPU
-// here") and may do verb on the GPUAssignment name (empty: any) there, the
+// here") and may do verb on the GPUReservation name (empty: any) there, the
 // exact right the write uses. It writes the refusal and returns false
 // otherwise. The rights are checked first: a user who may not use ns is
 // told only that, whether ns exists or not. A namespace the user may use
@@ -319,7 +319,7 @@ func (s *Server) checkNamespace(w http.ResponseWriter, r *http.Request, id auth.
 		return false
 	}
 	if !ok {
-		s.log.Info("write refused: the user lacks create pods or "+verb+" gpuassignments in the namespace", "path", r.URL.Path, "user", id.User, "namespace", ns)
+		s.log.Info("write refused: the user lacks create pods or "+verb+" gpureservations in the namespace", "path", r.URL.Path, "user", id.User, "namespace", ns)
 		s.refuseNotAllowed(w, r, ns)
 		return false
 	}
@@ -442,14 +442,14 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		fail(http.StatusUnprocessableEntity, "The name must be a DNS label: at most 63 lower-case letters, digits and '-', starting and ending with a letter or digit.")
 		return
 	}
-	ga := &v1alpha1.GPUAssignment{
+	ga := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        name,
 			Namespace:   in.namespace,
 			Labels:      map[string]string{LabelManagedBy: ManagedByValue},
 			Annotations: map[string]string{AnnotationRequestedBy: id.User},
 		},
-		Spec: v1alpha1.GPUAssignmentSpec{
+		Spec: v1alpha1.GPUReservationSpec{
 			Pool:      page.Pool,
 			Memory:    size.quantity.DeepCopy(),
 			Duration:  metav1.Duration{Duration: d},
@@ -498,7 +498,7 @@ func generatedName() (string, error) {
 // assignmentTarget reads the assignment a release (verb delete) or a
 // renewal (verb patch) names, after the fresh checks of the exact right on
 // that object. It writes the response and returns nil when it cannot go on.
-func (s *Server) assignmentTarget(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker, verb string, requireOptIn bool) *v1alpha1.GPUAssignment {
+func (s *Server) assignmentTarget(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker, verb string, requireOptIn bool) *v1alpha1.GPUReservation {
 	if !s.allowWrite(w, r, id) {
 		return nil
 	}
@@ -514,8 +514,8 @@ func (s *Server) assignmentTarget(w http.ResponseWriter, r *http.Request, id aut
 }
 
 // getAssignment reads ns/name, or writes 404 or 503.
-func (s *Server) getAssignment(w http.ResponseWriter, r *http.Request, ns, name string) *v1alpha1.GPUAssignment {
-	var ga v1alpha1.GPUAssignment
+func (s *Server) getAssignment(w http.ResponseWriter, r *http.Request, ns, name string) *v1alpha1.GPUReservation {
+	var ga v1alpha1.GPUReservation
 	if err := s.kube.Get(r.Context(), client.ObjectKey{Namespace: ns, Name: name}, &ga); err != nil {
 		if apierrors.IsNotFound(err) {
 			s.refuseNotFound(w, r)
@@ -544,7 +544,7 @@ type assignmentFlow struct {
 }
 
 // userFlow is the flow of My namespaces for ga.
-func userFlow(ga *v1alpha1.GPUAssignment) assignmentFlow {
+func userFlow(ga *v1alpha1.GPUReservation) assignmentFlow {
 	return assignmentFlow{
 		back: routeNamespacesPage + "#" + ga.Namespace + "/" + ga.Name, backText: "Back to My namespaces",
 		action: "/namespaces/" + ga.Namespace + "/assignments/" + ga.Name + "/release", verb: "Release",
@@ -553,7 +553,7 @@ func userFlow(ga *v1alpha1.GPUAssignment) assignmentFlow {
 }
 
 // writeRefused shows the message of a refused release or renewal.
-func (s *Server) writeRefused(w http.ResponseWriter, r *http.Request, id auth.Identity, code int, title, msg string, ga *v1alpha1.GPUAssignment) {
+func (s *Server) writeRefused(w http.ResponseWriter, r *http.Request, id auth.Identity, code int, title, msg string, ga *v1alpha1.GPUReservation) {
 	s.writeRefusedIn(w, r, id, userFlow(ga), code, title, msg)
 }
 
@@ -582,14 +582,14 @@ type confirmPage struct {
 
 // renderConfirm shows the confirmation of a release: a form with the same
 // hidden fields and confirm=yes.
-func (s *Server) renderConfirm(w http.ResponseWriter, r *http.Request, id auth.Identity, admin bool, ga *v1alpha1.GPUAssignment) {
+func (s *Server) renderConfirm(w http.ResponseWriter, r *http.Request, id auth.Identity, admin bool, ga *v1alpha1.GPUReservation) {
 	f := userFlow(ga)
 	f.admin = admin
 	s.renderConfirmIn(w, r, id, f, ga)
 }
 
 // renderConfirmIn is renderConfirm for flow f.
-func (s *Server) renderConfirmIn(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUAssignment) {
+func (s *Server) renderConfirmIn(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUReservation) {
 	tok, err := s.csrf.Token(w, r, id)
 	if err != nil {
 		s.log.Error("issuing a CSRF token failed", "error", err)
@@ -652,7 +652,7 @@ func (s *Server) handleRelease(w http.ResponseWriter, r *http.Request, id auth.I
 // The controller then releases the claim once no pod uses it; pods that
 // still use it at the stop date it stores when the release starts waiting
 // (or at an expired assignment's deletion date) it stops.
-func (s *Server) releaseAssignment(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUAssignment) {
+func (s *Server) releaseAssignment(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUReservation) {
 	uid := r.PostFormValue(fieldUID)
 	if !uidPattern.MatchString(uid) {
 		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, f.verb+" refused",
@@ -690,7 +690,7 @@ func (s *Server) releaseAssignment(w http.ResponseWriter, r *http.Request, id au
 	switch {
 	case err == nil || apierrors.IsNotFound(err):
 	case apierrors.IsConflict(err):
-		var cur v1alpha1.GPUAssignment
+		var cur v1alpha1.GPUReservation
 		if !confirmed && s.kube.Get(r.Context(), client.ObjectKeyFromObject(ga), &cur) == nil && cur.UID == formUID {
 			s.renderConfirmIn(w, r, id, f, &cur)
 			return
@@ -728,7 +728,7 @@ func (s *Server) handleRenew(w http.ResponseWriter, r *http.Request, id auth.Ide
 // renewAssignment sets the duration of ga, read after the checks of the
 // write, as the form asks: on the object and the spec it names (uid and
 // generation), within the namespace's maximum.
-func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUAssignment) {
+func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUReservation) {
 	uid, gen := r.PostFormValue(fieldUID), r.PostFormValue(fieldGeneration)
 	if !uidPattern.MatchString(uid) || !generationPattern.MatchString(gen) {
 		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, "Renewal refused", "The form does not say which version of the assignment to renew; open the page again.")

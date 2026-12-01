@@ -91,12 +91,12 @@ func TestAuthenticateOAuthClient(t *testing.T) {
 		want    error
 	}{
 		{name: "token of the portal's client", token: aliceToken,
-			objects: map[string]map[string]any{objectName(t, aliceToken): {"clientName": "dra-gpu-portal", "userName": "alice"}}},
+			objects: map[string]map[string]any{objectName(t, aliceToken): {"clientName": "opengpuaas", "userName": "alice"}}},
 		{name: "token of another client", token: aliceToken,
 			objects: map[string]map[string]any{objectName(t, aliceToken): {"clientName": "openshift-challenging-client", "userName": "alice"}},
 			want:    ErrUnauthenticated},
 		{name: "object names another user", token: aliceToken,
-			objects: map[string]map[string]any{objectName(t, aliceToken): {"clientName": "dra-gpu-portal", "userName": "bob"}},
+			objects: map[string]map[string]any{objectName(t, aliceToken): {"clientName": "opengpuaas", "userName": "bob"}},
 			want:    ErrUnauthenticated},
 		{name: "object without client", token: aliceToken,
 			objects: map[string]map[string]any{objectName(t, aliceToken): {"userName": "alice"}},
@@ -112,7 +112,7 @@ func TestAuthenticateOAuthClient(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			objs := &fakeTokenObjects{objects: tt.objects, err: tt.err}
-			a := NewAuthenticator(reviewer(), AuthenticatorOptions{CacheTTL: time.Minute, OAuthClient: "dra-gpu-portal", Tokens: objs, Now: newFakeClock().Now})
+			a := NewAuthenticator(reviewer(), AuthenticatorOptions{CacheTTL: time.Minute, OAuthClient: "opengpuaas", Tokens: objs, Now: newFakeClock().Now})
 			id, err := a.Authenticate(tokenRequest(DefaultTokenHeader, tt.token))
 			if tt.want == nil {
 				if err != nil || id.User != "alice" {
@@ -135,8 +135,8 @@ func TestAuthenticateOAuthClient(t *testing.T) {
 // with the identity, and repeated for a fresh authentication.
 func TestAuthenticateOAuthClientCached(t *testing.T) {
 	t.Parallel()
-	objs := &fakeTokenObjects{objects: map[string]map[string]any{objectName(t, aliceToken): {"clientName": "dra-gpu-portal", "userName": "alice"}}}
-	a := NewAuthenticator(newReviewer(), AuthenticatorOptions{CacheTTL: time.Minute, OAuthClient: "dra-gpu-portal", Tokens: objs, Now: newFakeClock().Now})
+	objs := &fakeTokenObjects{objects: map[string]map[string]any{objectName(t, aliceToken): {"clientName": "opengpuaas", "userName": "alice"}}}
+	a := NewAuthenticator(newReviewer(), AuthenticatorOptions{CacheTTL: time.Minute, OAuthClient: "opengpuaas", Tokens: objs, Now: newFakeClock().Now})
 	for range 3 {
 		if _, err := a.Authenticate(tokenRequest(DefaultTokenHeader, aliceToken)); err != nil {
 			t.Fatal(err)
@@ -163,7 +163,7 @@ func TestAuthenticateOAuthClientCached(t *testing.T) {
 
 func TestAuthenticateOAuthClientWithoutReader(t *testing.T) {
 	t.Parallel()
-	a := NewAuthenticator(newReviewer(), AuthenticatorOptions{CacheTTL: time.Minute, OAuthClient: "dra-gpu-portal"})
+	a := NewAuthenticator(newReviewer(), AuthenticatorOptions{CacheTTL: time.Minute, OAuthClient: "opengpuaas"})
 	if _, err := a.Authenticate(tokenRequest(DefaultTokenHeader, aliceToken)); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("err = %v, want ErrUnavailable without a reader", err)
 	}

@@ -20,15 +20,15 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
-	"github.com/fwissem/dra-gpu-portal/internal/inventory"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
 // listReader is a cache that holds fixed lists of namespaces, assignments
 // and quotas.
 type listReader struct {
 	namespaces  []corev1.Namespace
-	assignments []v1alpha1.GPUAssignment
+	assignments []v1alpha1.GPUReservation
 	quotas      []corev1.ResourceQuota
 }
 
@@ -50,7 +50,7 @@ func (r *listReader) List(_ context.Context, list client.ObjectList, opts ...cli
 				l.Items = append(l.Items, ns)
 			}
 		}
-	case *v1alpha1.GPUAssignmentList:
+	case *v1alpha1.GPUReservationList:
 		l.Items = append(l.Items, r.assignments...)
 	case *corev1.ResourceQuotaList:
 		l.Items = append(l.Items, r.quotas...)
@@ -108,11 +108,11 @@ func stateNamespace(name string, optIn bool) corev1.Namespace {
 
 // stateAssignment is an admitted assignment of the pool and memory, in the
 // phase, ending at expires (none when zero).
-func stateAssignment(ns, name, pool, memory string, phase v1alpha1.GPUAssignmentPhase, expires time.Time) v1alpha1.GPUAssignment {
-	ga := v1alpha1.GPUAssignment{
+func stateAssignment(ns, name, pool, memory string, phase v1alpha1.GPUReservationPhase, expires time.Time) v1alpha1.GPUReservation {
+	ga := v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Finalizers: []string{Finalizer}},
-		Spec:       v1alpha1.GPUAssignmentSpec{Pool: pool, Memory: resource.MustParse(memory)},
-		Status:     v1alpha1.GPUAssignmentStatus{Phase: phase},
+		Spec:       v1alpha1.GPUReservationSpec{Pool: pool, Memory: resource.MustParse(memory)},
+		Status:     v1alpha1.GPUReservationStatus{Phase: phase},
 	}
 	if !expires.IsZero() {
 		ga.Status.ExpiresAt = &metav1.Time{Time: expires}
@@ -161,7 +161,7 @@ func TestStateCollector(t *testing.T) {
 			stateNamespace("opted-out", false),
 			stateNamespace("outside", false),
 		},
-		assignments: []v1alpha1.GPUAssignment{
+		assignments: []v1alpha1.GPUReservation{
 			// Ends in exactly three days: expiring.
 			stateAssignment("team-x", "a", stateTestPool, "20Gi", v1alpha1.PhaseReserved, now.Add(ExpiringWindow)),
 			// A second later than that: not expiring yet.
@@ -251,7 +251,7 @@ func TestStateCollector(t *testing.T) {
 func TestStateCollectorWaitsForLeadership(t *testing.T) {
 	reader := &listReader{
 		namespaces:  []corev1.Namespace{stateNamespace("team-x", true)},
-		assignments: []v1alpha1.GPUAssignment{stateAssignment("team-x", "a", stateTestPool, "20Gi", v1alpha1.PhasePending, time.Time{})},
+		assignments: []v1alpha1.GPUReservation{stateAssignment("team-x", "a", stateTestPool, "20Gi", v1alpha1.PhasePending, time.Time{})},
 	}
 	elected := make(chan struct{})
 	c := &stateCollector{now: time.Now}
@@ -293,7 +293,7 @@ func TestRecordPoolPublishesSizes(t *testing.T) {
 // and only once the status is written.
 func TestReservedAfter(t *testing.T) {
 	created := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
-	ga := &v1alpha1.GPUAssignment{ObjectMeta: metav1.ObjectMeta{CreationTimestamp: metav1.Time{Time: created}}}
+	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{CreationTimestamp: metav1.Time{Time: created}}}
 	meta.SetStatusCondition(&ga.Status.Conditions, metav1.Condition{
 		Type: v1alpha1.ConditionReserved, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonWaitingForAllocation,
 		LastTransitionTime: metav1.Time{Time: created.Add(time.Second)},
@@ -334,7 +334,7 @@ func TestReservedAfter(t *testing.T) {
 		want    uint64
 	}{{true, 0}, {false, 1}} {
 		buf := &eventBuffer{target: nil}
-		r := &GPUAssignmentReconciler{events: buf}
+		r := &GPUReservationReconciler{events: buf}
 		r.count(func() { observeTimeToReserved(pool, 90*time.Second) })
 		buf.committed, buf.dropped = !write.dropped, write.dropped
 		buf.flush(nil)
@@ -377,19 +377,19 @@ func TestTimeToReservedObservedOnce(t *testing.T) {
 	})
 
 	// A later reconcile: the renewal is written, the count stays.
-	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUAssignment) {
+	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
 		g.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour}
 	}); err != nil {
 		t.Fatalf("renew: %v", err)
 	}
-	waitForAssignment(t, ga, "renewed", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, "renewed", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ObservedGeneration == g.Generation && g.Status.ExpiresAt != nil &&
 			g.Status.ExpiresAt.Time.Equal(reserved.CreationTimestamp.Add(2*time.Hour))
 	})
 
 	// A restarted controller: a reconciler with nothing in memory.
 	cfg := testReconciler.cfg
-	fresh := &GPUAssignmentReconciler{
+	fresh := &GPUReservationReconciler{
 		client:    testReconciler.client,
 		apiReader: testReconciler.apiReader,
 		recorder:  record.NewFakeRecorder(16),

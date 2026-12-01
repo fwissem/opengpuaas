@@ -1,17 +1,17 @@
-# DRA GPU Portal
+# OpenGPUaaS
 
-DRA GPU Portal lets users of an OpenShift cluster claim GPU slices through Kubernetes Dynamic Resource Allocation (DRA). A namespaced `GPUAssignment` custom resource states the request (pool, slice size, duration). A controller turns it into a reserved `ResourceClaim`, and a web portal behind the OpenShift login offers the same actions in a browser. This page describes the project, its status and where to read next.
+OpenGPUaaS lets users of an OpenShift cluster claim GPU slices through Kubernetes Dynamic Resource Allocation (DRA). A namespaced `GPUReservation` custom resource states the request (pool, slice size, duration). A controller turns it into a reserved `ResourceClaim`, and a web portal behind the OpenShift login offers the same actions in a browser. This page describes the project, its status and where to read next.
 
 ## What it does
 
-- A user asks for a slice of a given size from a pool (one pool per card model) for a limited time, either in the portal or with a `GPUAssignment` manifest.
+- A user asks for a slice of a given size from a pool (one pool per card model) for a limited time, either in the portal or with a `GPUReservation` manifest.
 - The controller creates a named `ResourceClaim` in the user's namespace and keeps it reserved for the whole assignment, so the slice stays allocated while pods come and go. User pods reference the claim by name.
-- OpenShift decides who may do what: the portal resolves the user's identity from the OpenShift access token (a TokenReview) and asks the API server what the user may do. Administrators hold the `gaas-admin` cluster role.
+- OpenShift decides who may do what: the portal resolves the user's identity from the OpenShift access token (a TokenReview) and asks the API server what the user may do. Administrators hold the `opengpuaas-admin` cluster role.
 - Admission policies keep GPU claims under the control of the controller, so users cannot hold GPUs outside the rules (quota per pool, duration limits, opt-in namespaces).
 - Cards are filled so that whole cards stay free for large requests (packing), and cards can be reserved for whole-card use.
 - Users renew and release their assignments in the portal; the portal checks the same rights `oc` would and asks for a confirmation before it releases a slice that pods use. Every page has Sign out, a refused request gets a page that says why and what to do, and a Help page explains how GPU access works.
 - An expired assignment is deleted three days after its expiry by default (`--expiry-grace`); the controller first stops, gracefully, the pods that still use its claim.
-- Administrators (role `gaas-admin`, granted at install with `--admin-user` or `--admin-group`, or later with `scripts/grant-admin.sh`) get an Admin view: all assignments with renew and delete and an event history, enabling and disabling namespaces and their maximum duration, the GPU quota of each namespace and pool (the portal's quota and namespace writes are fenced by admission policies), the fragmentation of each card, and the card models that no pool selects, with the manifest and overlay patches to apply for a new pool.
+- Administrators (role `opengpuaas-admin`, granted at install with `--admin-user` or `--admin-group`, or later with `scripts/grant-admin.sh`) get an Admin view: all assignments with renew and delete and an event history, enabling and disabling namespaces and their maximum duration, the GPU quota of each namespace and pool (the portal's quota and namespace writes are fenced by admission policies), the fragmentation of each card, and the card models that no pool selects, with the manifest and overlay patches to apply for a new pool.
 - The controller and the portal serve metrics over TLS with a token check, scraped by the platform Prometheus through ServiceMonitors. An example Grafana dashboard is in `deploy/monitoring/grafana`.
 
 The application reads devices and sizes from `ResourceSlice` objects and hardcodes no vendor profile. The design is in [docs/architecture.md](docs/architecture.md).
@@ -37,7 +37,7 @@ You need an OpenShift cluster (4.21 or later, or 5.x) that serves `resource.k8s.
 
 1. Copy `deploy/overlays/example` to a private location and fill in the image digests, pools and attributes.
 2. Run `scripts/preflight.sh <overlay>`, then `scripts/install.sh --admin-user <name> <overlay>` to make that user a portal administrator.
-3. Open the portal URL the installer prints. As the administrator, enable a namespace and give it a GPU quota for a pool on the Admin page "Namespaces and quotas" (or label it `gaas/enabled=true` and create the quota with `oc`).
+3. Open the portal URL the installer prints. As the administrator, enable a namespace and give it a GPU quota for a pool on the Admin page "Namespaces and quotas" (or label it `opengpuaas/enabled=true` and create the quota with `oc`).
 
 The full steps are in [docs/install.md](docs/install.md).
 
@@ -69,7 +69,7 @@ make build-operator # build bin/operator
 make e2e       # end-to-end tests against the cluster in KUBECONFIG
 ```
 
-`make help` lists all targets. The image repository used by the project is `quay.io/fer_wissem/dra-gpu-portal`.
+`make help` lists all targets. The image repository used by the project is `quay.io/fer_wissem/opengpuaas`.
 
 ## Licence
 

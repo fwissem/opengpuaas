@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	maxDurationAnnotation = "gaas.dra-gpu-portal.io/max-duration"
+	maxDurationAnnotation = "opengpuaas.io/max-duration"
 	// projectImmutable is what the OpenShift Project API answers to a change
 	// of a namespace's labels or annotations (other than the display name and
 	// description) made through a Project.
@@ -110,7 +110,7 @@ func gpuClaimSpec(pool string) resourcev1.ResourceClaimSpec {
 
 // TestNamespaceAdminCannotEnableGPUs checks that a user holding the default
 // admin role on namespaces cannot give a namespace GPU access, or a GPU,
-// other than through an administrator and a GPUAssignment. Every request is
+// other than through an administrator and a GPUReservation. Every request is
 // a server-side dry run made as alice through impersonation, as oc --as
 // does; nothing is stored.
 //
@@ -166,7 +166,7 @@ func TestNamespaceAdminCannotEnableGPUs(t *testing.T) {
 		}
 		// The declared way to a GPU, where an administrator enabled it.
 		if err := alice.Create(ctx, newAssignment(enabled, "by-the-book"), dry); err != nil {
-			t.Errorf("create a GPUAssignment in %s: %v", enabled, err)
+			t.Errorf("create a GPUReservation in %s: %v", enabled, err)
 		}
 	})
 	if t.Failed() {
@@ -292,14 +292,14 @@ func TestNamespaceAdminCannotEnableGPUs(t *testing.T) {
 				}
 				return alice.Create(ctx, pod, dry)
 			},
-			want: refusal{policy: "gpu-extended-resource-protection", messages: []string{"GPUs are requested through a GPUAssignment, not through pod resources"}},
+			want: refusal{policy: "gpu-extended-resource-protection", messages: []string{"GPUs are requested through a GPUReservation, not through pod resources"}},
 		},
 		{
-			name: "create a GPUAssignment in its own namespace, not opted in",
+			name: "create a GPUReservation in its own namespace, not opted in",
 			do: func(ctx context.Context) error {
 				return alice.Create(ctx, newAssignment(own, "self-service"), dry)
 			},
-			want: refusal{policy: "gpuassignment-policy", messages: []string{"is not enabled for GPU assignments"}},
+			want: refusal{policy: "gpureservation-policy", messages: []string{"is not enabled for GPU assignments"}},
 		},
 		{
 			name: "bind the GPU portal administrator role in its own namespace",
