@@ -1,6 +1,6 @@
 # Install guide
 
-This guide takes a cluster administrator from an empty cluster to a working OpenGPUaaS: prerequisites, the private overlay, preflight checks, install, granting the portal administrator role, opting namespaces in, creating GPU quotas, verifying, upgrading and uninstalling. It is written for a reader who knows OpenShift but not this project. Only `oc` is needed on the install machine.
+This guide takes a cluster administrator from an empty cluster to a working OpenGPUaaS: prerequisites, the private overlay, preflight checks, install, granting the portal administrator role, giving namespaces a team, creating GPU quotas, verifying, upgrading and uninstalling. It is written for a reader who knows OpenShift but not this project. Only `oc` is needed on the install machine.
 
 ## Prerequisites
 
@@ -35,7 +35,7 @@ Edit `kustomization.yaml` in the copy. The `resources` entry must point at the b
 | Extended resource names | policy `gpu-extended-resource-protection`, variable 1 | The `spec.extendedResourceName` values of the pool classes, if they set one. |
 | Product and card attributes | controller and portal args `--product-attribute`, `--card-attribute` | `deploy/base` sets `model` and `uuid` (the simulated driver). For the NVIDIA driver use `productName` and `parentUUID`; these are the binaries' defaults, so the arguments may be dropped. |
 | Position attribute | controller arg `--position-attribute` | `deploy/base` sets `partition` (simulated driver). Keep `--position-preference=false` on real GPUs until verified. |
-| Opt-in label key | controller and portal `--opt-in-label`, ConfigMap key `optInLabel`, variable 1 of `controller-restrictions-pods`, `controller-restrictions-claims` | Default `opengpuaas/enabled`. |
+| Team label key | ConfigMap key `teamLabel` of `opengpuaas-policy-params` (the example overlay's replacements copy it into the variable `teamLabel` of `controller-restrictions-pods`, `controller-restrictions-claims` and `gpureservation-team-policy`) | Default `opengpuaas.io/team`. A namespace without it, or with an empty value, gets no GPU. |
 | Maximum duration | controller and portal `--max-duration`, ConfigMap key `maxDuration` | Default 168h. |
 | Controller identity | ConfigMap key `controllerServiceAccount`, variable 0 of every policy that has one | Changes only if you rename the namespace or ServiceAccount (`system:serviceaccount:opengpuaas:opengpuaas-controller`). |
 | Portal identity | ConfigMap key `portalServiceAccount`, and variable 0 of the policy `portal-quota-protection` | `system:serviceaccount:opengpuaas:opengpuaas-portal`. If the policy names another identity, the portal's fence check fails and the Admin view's quota writes stay disabled (admin guide). |
@@ -160,7 +160,7 @@ To see who is an administrator: `oc get clusterrolebindings -o wide | grep openg
 Opt a namespace in. Only labelled namespaces are considered:
 
 ```sh
-oc label namespace <namespace> opengpuaas/enabled=true
+oc label namespace <namespace> opengpuaas.io/team=<team>
 ```
 
 Anyone who can create pods in an opted-in namespace can request a GPU for it: the shipped aggregated roles add `GPUReservation` rights to `edit` and `admin`, and read rights to `view`.
@@ -373,7 +373,7 @@ The record also names the `OpenGPUaaS` by its UID (annotation `opengpuaas.io/unt
 
 ### 5. Administrators, namespaces, quotas
 
-As with the Kustomize install: `scripts/grant-admin.sh` for the portal administrators, the opt-in label on namespaces and the per-pool quotas ("Portal administrators" and "After install" above). The operator grants nothing to people.
+As with the Kustomize install: `scripts/grant-admin.sh` for the portal administrators, the team label on namespaces and the per-pool quotas ("Portal administrators" and "After install" above). The operator grants nothing to people.
 
 ### Changes, upgrade, removal
 

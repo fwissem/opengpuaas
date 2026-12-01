@@ -58,8 +58,8 @@ spec:
             - --metrics-bind-address=:8444
             # The longest duration the Assign form asks for, the same as the
             # controller's --max-duration (a namespace's own shorter maximum
-            # applies instead). At index 6, where --opt-in-label was: the
-            # entries the example overlay patches by position keep theirs.
+            # applies instead). At index 6: the entries the example overlay
+            # patches by position keep their places.
             - --max-duration=168h
             # What the proxy sets with --pass-access-token and
             # --pass-user-headers. No --accept-bearer: the Authorization

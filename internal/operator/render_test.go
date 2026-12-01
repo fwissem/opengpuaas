@@ -310,14 +310,9 @@ func TestRenderAppliesSettings(t *testing.T) {
 		}
 	}
 	// The team label literal of controller-restrictions-pods and -claims and
-	// of gpureservation-team-policy; no opt-in argument or literal is left.
+	// of gpureservation-team-policy.
 	if seen["teamLabel"] != 3 {
 		t.Errorf("%d policies carry the teamLabel literal, want 3", seen["teamLabel"])
-	}
-	for name, args := range map[string]map[string]string{"controller": c, "portal": p} {
-		if _, has := args["--opt-in-label"]; has {
-			t.Errorf("the %s still gets --opt-in-label", name)
-		}
 	}
 	b := decode[admissionregistrationv1.ValidatingAdmissionPolicyBinding](t, r.Find("ValidatingAdmissionPolicyBinding", paramsPolicyBinding))
 	if b.Spec.ParamRef.Namespace != "gpu-apps" {

@@ -45,9 +45,8 @@ spec:
             # The metrics certificate, which the service CA writes into the
             # Secret opengpuaas-controller-metrics-tls from the annotation
             # on the Service opengpuaas-controller-metrics (reloaded when
-            # renewed). --metrics-secure is on by default. (At index 5, where
-            # --opt-in-label was: the entries the example overlay patches by
-            # position keep theirs.)
+            # renewed). --metrics-secure is on by default. (At index 5: the entries the example
+            # overlay patches by position keep their places.)
             - --metrics-cert-dir=/etc/metrics/tls
             # Longest duration an assignment may request (7 days).
             - --max-duration=168h

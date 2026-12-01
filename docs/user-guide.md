@@ -4,7 +4,7 @@ This guide is for people who deploy workloads in an OpenShift namespace and want
 
 ## Before you start
 
-- Your namespace must be opted in by a portal administrator or a cluster administrator (it carries the label `opengpuaas/enabled=true`), and it needs a GPU quota for the pool you want. Without a quota the pool is not available to the namespace (reason `NoPoolAccess`).
+- Your namespace must have a team: a cluster administrator sets its team label (by default `opengpuaas.io/team`; a namespace without it gets no GPU, and the portal says so), and it needs a GPU quota for the pool you want. Without a quota the pool is not available to the namespace (reason `NoPoolAccess`).
 - You need the right to create pods in the namespace. Anyone with the `edit` or `admin` role there can request a GPU; the `view` role can see assignments but not change them.
 - A slice belongs to the namespace, not to you. Every pod in the namespace can use it, and two pods that reference the same claim share the same slice.
 
@@ -54,9 +54,9 @@ Each assignment shows a **phase** and, in the status line, the **reason** of its
 | `Releasing` | The assignment is deleted and its claim is being released. |
 | `Failed` | The controller refused the request (reasons `Rejected`, `UnknownPool`, `UnknownSize`, `NoPoolAccess`, `NameConflict`). |
 
-Reasons you may see, and what to do (details in "Troubleshooting"): `Allocated`, `Reserved`, `WaitingForAllocation`, `Queued`, `NoCapacity`, `QuotaExceeded`, `NoPoolAccess`, `UnknownPool`, `UnknownSize`, `Unschedulable`, `Rejected`, `NamespaceDisabled`, `MarkingTooLarge`, `DeviceClassNotFound`, `NameConflict`, `PodRejected`, `ClaimInUse`, `StoppingPods`, `WaitingForClaimDeletion`.
+Reasons you may see, and what to do (details in "Troubleshooting"): `Allocated`, `Reserved`, `WaitingForAllocation`, `Queued`, `NoCapacity`, `QuotaExceeded`, `NoPoolAccess`, `UnknownPool`, `UnknownSize`, `Unschedulable`, `Rejected`, `NoTeamLabel`, `TeamDisabled`, `SettingsUnreadable`, `MarkingTooLarge`, `DeviceClassNotFound`, `NameConflict`, `PodRejected`, `ClaimInUse`, `StoppingPods`, `WaitingForClaimDeletion`.
 
-The status also records `status.consumers` (pods using the claim), `status.deleteAfter` (the deletion date of an expired assignment, or the stop date of a released one whose pods still use its claim) and the conditions `Reserved`, `Expired`, `Released` and `NamespaceEnabled`.
+The status also records `status.consumers` (pods using the claim), `status.deleteAfter` (the deletion date of an expired assignment, or the stop date of a released one whose pods still use its claim) and the team it was admitted in (`status.team`) and the conditions `Reserved`, `Expired`, `Released`, `PoolEnabled` and `TeamAccess`.
 
 ## Use the slice from a pod
 
@@ -111,7 +111,7 @@ The expiry date is `creation time + spec.duration`, bounded by the cluster maxim
 
 Do not rely on an expired assignment lasting; renew it or release it before its deletion date.
 
-If the namespace is opted out while you hold assignments, they keep running until they expire and cannot be renewed (condition `NamespaceEnabled` false, reason `NamespaceDisabled`); you can still release them. They are deleted at their deletion date like any other, and their pods stopped.
+If the namespace loses its team label, moves to another team or its team is switched off while you hold assignments, they keep running until they expire and cannot be renewed (condition `TeamAccess` false, reason `NoTeamLabel`, `TeamChanged` or `TeamDisabled`; the portal shows "GPU access withdrawn"); you can still release them. They are deleted at their deletion date like any other, and their pods stopped.
 
 ## Use `oc` instead of the portal
 
@@ -166,7 +166,7 @@ Look at the reason first: `oc get gpur <name> -o jsonpath='{.status.conditions}'
 | `Unschedulable` | No device matches, or the short-lived allocation pod could not be scheduled for about two minutes. Check that the pool has free capacity and that nodes are healthy; tell an administrator if it persists. |
 | `PodRejected` | The API server refused the allocation pod, often because the namespace's CPU or memory quota or LimitRange refuses a small pod. Leave room for a pod of a few MB, or ask an administrator. |
 | `Rejected` | The controller refused the request: the namespace is not opted in, or the duration is above the cluster maximum. The message says which. |
-| `NamespaceDisabled` | The namespace lost its opt-in label. Existing assignments run to expiry and cannot be renewed; new ones are refused. Ask an administrator to re-enable it. |
+| `TeamAccess` False | The namespace lost its team label (`NoTeamLabel`), moved to another team (`TeamChanged`) or its team was switched off (`TeamDisabled`). Existing assignments run to expiry and cannot be renewed; new ones are refused (or wait, for a team switched off). Ask a cluster administrator. |
 | `MarkingTooLarge` | The cards reserved for whole-card use are too many to exclude in one claim, so no claim is created. An administrator must shorten the list. |
 | `DeviceClassNotFound` | The pool's DeviceClass does not exist. An administrator must fix the pool. |
 | `NameConflict` | An object with the claim or allocation pod name exists and is not controlled by the assignment (for example a claim you made earlier). Rename the assignment or remove the other object. |

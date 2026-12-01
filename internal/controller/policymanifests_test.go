@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -186,11 +187,6 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 				if want := map[string]string{"gpureservation-policy": "ConfigMap", "gpureservation-pool-policy": "GPUPool", "gpureservation-team-policy": "GPUTeam"}[o.Name]; gotKind != want {
 					t.Errorf("policy %s: paramKind %q, want %q; only the three GPUReservation policies take parameters", o.Name, gotKind, want)
 				}
-				for _, v := range o.Spec.Variables {
-					if v.Name == "optInLabel" {
-						t.Errorf("policy %s still has the variable optInLabel; the team label replaces it", o.Name)
-					}
-				}
 				for i, name := range settings {
 					if i >= len(o.Spec.Variables) || o.Spec.Variables[i].Name != name {
 						t.Errorf("policy %s: variables[%d] must be %s", o.Name, i, name)
@@ -215,8 +211,11 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 				if _, stale := o.Data["deviceClass"]; stale {
 					t.Errorf("ConfigMap %s still has the key deviceClass; the pools replace it", o.Name)
 				}
-				if _, stale := o.Data["optInLabel"]; stale {
-					t.Errorf("ConfigMap %s still has the key optInLabel; the team label replaces it", o.Name)
+				// Exactly these keys: a key left behind (the 0.1 opt-out
+				// label's among them) or one added without a check fails.
+				wantKeys := append(slices.Collect(maps.Keys(param)), teams.ParamOrgLabel)
+				if got := slices.Sorted(maps.Keys(o.Data)); !slices.Equal(got, slices.Sorted(slices.Values(wantKeys))) {
+					t.Errorf("ConfigMap %s has the keys %v, want %v", o.Name, got, slices.Sorted(slices.Values(wantKeys)))
 				}
 			}
 		}
