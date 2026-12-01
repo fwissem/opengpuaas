@@ -59,7 +59,7 @@ func obj(name, display string, enabled bool) v1alpha1.GPUPool {
 
 func one(t *testing.T, listed []string, objs []v1alpha1.GPUPool, invs map[string]*inventory.Pool, name string) Pool {
 	t.Helper()
-	p, ok := NewCatalog(listed, objs, invs).Pool(name)
+	p, ok := NewCatalog(listed, objs, invs, CatalogOptions{NewPoolsDefault: true}).Pool(name)
 	if !ok {
 		t.Fatalf("pool %s not in the catalog", name)
 	}
@@ -102,7 +102,7 @@ func TestTitle(t *testing.T) {
 func TestMissingAndUnlistedObjects(t *testing.T) {
 	const a, b = "gpu-a.example.com", "gpu-b.example.com"
 	inv := map[string]*inventory.Pool{a: poolOf("SIM-A-80GB", slicedCard("n1", "gpu-0", "u0"))}
-	c := NewCatalog([]string{a, b}, []v1alpha1.GPUPool{obj("gpu-z.example.com", "Unlisted", false), obj(b, "B", false)}, inv)
+	c := NewCatalog([]string{a, b}, []v1alpha1.GPUPool{obj("gpu-z.example.com", "Unlisted", false), obj(b, "B", false)}, inv, CatalogOptions{NewPoolsDefault: true})
 	ps := c.Pools()
 	if len(ps) != 2 || ps[0].Name != a || ps[1].Name != b {
 		t.Fatalf("pools %+v, want %s and %s in list order", ps, a, b)
@@ -168,7 +168,7 @@ func TestDeviceName(t *testing.T) {
 	const name = "gpu-a.example.com"
 	inv := poolOf("SIM-A-80GB", slicedCard("node-1", "gpu-0", "u0"), slicedCard("node-1", "gpu-1", "u1"))
 	cat := func(display string) *Catalog {
-		return NewCatalog([]string{name}, []v1alpha1.GPUPool{obj(name, display, true)}, map[string]*inventory.Pool{name: inv})
+		return NewCatalog([]string{name}, []v1alpha1.GPUPool{obj(name, display, true)}, map[string]*inventory.Pool{name: inv}, CatalogOptions{NewPoolsDefault: true})
 	}
 	for _, tt := range []struct {
 		display, pool, rp, dev, want string
@@ -192,7 +192,7 @@ func TestDeviceName(t *testing.T) {
 		t.Error("a nil catalog names a device")
 	}
 	// With no model the short name is the pool name.
-	noModel := NewCatalog([]string{name}, nil, map[string]*inventory.Pool{name: poolOf("", slicedCard("node-1", "gpu-0", "u0"))})
+	noModel := NewCatalog([]string{name}, nil, map[string]*inventory.Pool{name: poolOf("", slicedCard("node-1", "gpu-0", "u0"))}, CatalogOptions{NewPoolsDefault: true})
 	if got, _ := noModel.DeviceName(name, "node-1", "gpu-0-p0"); got != fmt.Sprintf("%s #1, 20 GB slice", name) {
 		t.Errorf("without a model: %q", got)
 	}
@@ -218,13 +218,13 @@ func TestCardNumbersIntegerAttribute(t *testing.T) {
 func TestDeviceNameWithoutCounters(t *testing.T) {
 	const name = "gpu-a.example.com"
 	devs := map[string]string{"d0": "20Gi", "d1": "20Gi", "d2": "20Gi", "d3": "20Gi"}
-	cat := NewCatalog([]string{name}, nil, map[string]*inventory.Pool{name: poolOf("M", card("n1", "gpu-0", "u0", "20Gi", devs))})
+	cat := NewCatalog([]string{name}, nil, map[string]*inventory.Pool{name: poolOf("M", card("n1", "gpu-0", "u0", "20Gi", devs))}, CatalogOptions{NewPoolsDefault: true})
 	for d := range devs {
 		if got, _ := cat.DeviceName(name, "n1", d); got != "M #1, 20 GB slice" {
 			t.Errorf("%s = %q, want a slice", d, got)
 		}
 	}
-	single := NewCatalog([]string{name}, nil, map[string]*inventory.Pool{name: poolOf("M", card("n1", "gpu-0", "u0", "20Gi", map[string]string{"d0": "20Gi"}))})
+	single := NewCatalog([]string{name}, nil, map[string]*inventory.Pool{name: poolOf("M", card("n1", "gpu-0", "u0", "20Gi", map[string]string{"d0": "20Gi"}))}, CatalogOptions{NewPoolsDefault: true})
 	if got, _ := single.DeviceName(name, "n1", "d0"); got != "M #1, whole card" {
 		t.Errorf("a single device = %q, want whole card", got)
 	}
@@ -233,7 +233,7 @@ func TestDeviceNameWithoutCounters(t *testing.T) {
 func TestDeviceNameAmbiguousWithoutResourcePool(t *testing.T) {
 	const name = "gpu-a.example.com"
 	inv := poolOf("M", slicedCard("node-1", "gpu-0", "u0"), slicedCard("node-2", "gpu-0", "u1"))
-	cat := NewCatalog([]string{name}, nil, map[string]*inventory.Pool{name: inv})
+	cat := NewCatalog([]string{name}, nil, map[string]*inventory.Pool{name: inv}, CatalogOptions{NewPoolsDefault: true})
 	if got, ok := cat.DeviceName(name, "", "gpu-0-p0"); ok {
 		t.Errorf("two nodes publish the name, got %q", got)
 	}

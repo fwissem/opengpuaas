@@ -13,8 +13,8 @@ import (
 )
 
 // Pool is a listed pool as people see it: the figures of its inventory with
-// the settings of its GPUPool, or the defaults (enabled, no display name)
-// when the object is missing.
+// the settings of its GPUPool, or the defaults (enabled, default as
+// CatalogOptions says, no display name) when the object is missing.
 type Pool struct {
 	// Name is the DeviceClass name, the pool's identity everywhere.
 	Name string
@@ -28,6 +28,10 @@ type Pool struct {
 	Sizes   []resource.Quantity
 	Cards   int
 	Enabled bool
+	// Default opens the pool to every team that has not switched it off.
+	Default bool
+	// TeamQuota is the memory each team may hold; nil: no limit.
+	TeamQuota *resource.Quantity
 	// Inventory is the pool's inventory; nil when its DeviceClass is missing
 	// or cannot be evaluated.
 	Inventory *inventory.Pool
@@ -54,13 +58,19 @@ type Catalog struct {
 	pools []Pool
 }
 
+// CatalogOptions are the settings a catalog needs besides what it reads.
+type CatalogOptions struct {
+	// NewPoolsDefault is the default of a listed pool that has no object.
+	NewPoolsDefault bool
+}
+
 // NewCatalog builds the catalog of the listed pools, in list order. objs are
 // the GPUPool objects (those of unlisted pools are ignored) and invs the
 // inventories by pool name (a missing or nil one is a missing DeviceClass).
-func NewCatalog(listed []string, objs []v1alpha1.GPUPool, invs map[string]*inventory.Pool) *Catalog {
+func NewCatalog(listed []string, objs []v1alpha1.GPUPool, invs map[string]*inventory.Pool, o CatalogOptions) *Catalog {
 	c := &Catalog{pools: make([]Pool, 0, len(listed))}
 	for _, name := range listed {
-		spec := v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true}
+		spec := v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true, Default: o.NewPoolsDefault}
 		if i := slices.IndexFunc(objs, func(o v1alpha1.GPUPool) bool { return o.Name == name }); i >= 0 {
 			spec = objs[i].Spec
 		}
@@ -70,7 +80,11 @@ func NewCatalog(listed []string, objs []v1alpha1.GPUPool, invs map[string]*inven
 }
 
 func newPool(name string, spec v1alpha1.GPUPoolSpec, inv *inventory.Pool) Pool {
-	p := Pool{Name: name, Enabled: spec.Enabled, Inventory: inv}
+	p := Pool{Name: name, Enabled: spec.Enabled, Default: spec.Default, Inventory: inv}
+	if spec.TeamQuota != nil {
+		q := spec.TeamQuota.DeepCopy()
+		p.TeamQuota = &q
+	}
 	if inv != nil {
 		p.Model, p.Cards = inv.Model, len(inv.Cards)
 		for _, s := range inv.Sizes {
