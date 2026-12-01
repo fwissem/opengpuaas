@@ -3,13 +3,10 @@ loaded from anywhere else.
 
 PatternFly 6.7.0 (patternfly/patternfly.min.css, patternfly/assets/pficon)
   Licence: MIT. Source: https://github.com/patternfly/patternfly
-  Licence text: https://github.com/patternfly/patternfly/blob/main/LICENSE
-  The vendored package.json names the licence (MIT) but carries no
-  copyright line, and no licence file was in the vendored folder, so the
-  text is referenced here, not reproduced.
+  Licence text: patternfly/LICENSE.txt (copyright 2019 Red Hat, Inc.).
 
 Red Hat Display, Red Hat Text, Red Hat Mono (patternfly/assets/fonts)
   Licence: SIL Open Font License 1.1. Source: https://github.com/RedHatOfficial/RedHatFont
-  Licence text: https://openfontlicense.org/open-font-license-official-text/
-  Shipped as the variable woff2 files PatternFly 6.7.0 refers to; the
-  licence text was not in the vendored folder, so it is referenced here.
+  Licence text: patternfly/assets/fonts/LICENSE (copyright 2021 Red Hat, Inc.,
+  Reserved Font Name Red Hat). Shipped as the variable woff2 files
+  PatternFly 6.7.0 refers to.
