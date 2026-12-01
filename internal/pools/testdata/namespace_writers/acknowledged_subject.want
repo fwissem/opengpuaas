@@ -1,3 +1,3 @@
 @@report user bob (update, cluster-wide)
 @@ignored 0 0
-@@acknowledged serviceaccount openshift-gitops/argocd-application-controller, group ops
+@@acknowledged serviceaccount gitops/argocd-application-controller, group ops

@@ -90,9 +90,12 @@ fi
 # is not a platform namespace (a RoleBinding in N can grant patch on the
 # Namespace N), and drops, by rule: the cluster administrators (who can
 # escalate clusterroles, and system:masters); system:* identities other than
-# ServiceAccounts; ServiceAccounts of kube-system, kube-public,
-# kube-node-lease and of namespaces annotated include.release.openshift.io/*
-# (the release payload's). system:authenticated, system:unauthenticated,
+# ServiceAccounts; ServiceAccounts of a system namespace by the rule of
+# internal/sysns that every policy of the project uses (default, openshift,
+# openshift-*, kube-*), except openshift-operators, where third parties
+# install. (The release annotation include.release.openshift.io is not used:
+# it is missing from openshift-infra and present on openshift-operators.)
+# system:authenticated, system:unauthenticated,
 # system:anonymous and system:serviceaccounts are never dropped or
 # acknowledged. PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS (comma-separated
 # user:x, group:x, serviceaccount:ns/name) lists trusted provisioning
@@ -117,25 +120,32 @@ END {
 }
 AWK
 IFS= read -r -d '' nw_filter_awk <<'AWK' || true
-# Input: "@@platform ns", "@@admin kind name", "@@who verb scope kind name"
-# (scope - is cluster-wide). Output: "@@report ..." lines, "@@ignored
+# Input: "@@ns name", "@@admin kind name", "@@who verb scope kind name"
+# (scope - is cluster-wide). Output for @@ns: "@@other name" for a namespace
+# that is not a platform namespace; else "@@report ..." lines, "@@ignored
 # <platform ServiceAccounts> <component identities>", "@@acknowledged ...".
+# The project's system-namespace rule (internal/sysns), with one named
+# exception: third parties install into openshift-operators.
+function isplat(ns) {
+  if (ns == "openshift-operators") return 0
+  return ns == "default" || ns == "openshift" || ns ~ /^openshift-/ || ns ~ /^kube-/
+}
 function classify(kind, name,   p, ns) {
   cres = "report"
   if (kind == "user" && name ~ /^system:serviceaccount:[^:]+:[^:]+$/) {
     split(name, p, ":"); ns = p[3]
     ckey = "serviceaccount:" ns "/" p[4]; cdisp = "serviceaccount " ns "/" p[4]
-    if (ns in plat) cres = "platform"
+    if (isplat(ns)) cres = "platform"
     return
   }
   ckey = kind ":" name; cdisp = kind " " name
   if (name == "system:authenticated" || name == "system:unauthenticated" || name == "system:anonymous" || name == "system:serviceaccounts") { cres = "never"; return }
-  if (kind == "group" && name ~ /^system:serviceaccounts:[^:]+$/) { if (substr(name, 24) in plat) cres = "platform"; return }
+  if (kind == "group" && name ~ /^system:serviceaccounts:[^:]+$/) { if (isplat(substr(name, 24))) cres = "platform"; return }
   if (name ~ /^system:serviceaccount/) return
   if (name ~ /^system:/) cres = "component"
 }
 BEGIN { n = split(ack, al, ","); for (i = 1; i <= n; i++) isack[al[i]] = 1 }
-$1 == "@@platform" { plat[$2] = 1; next }
+$1 == "@@ns" { if (!isplat($2)) print "@@other " $2; next }
 $1 == "@@admin" { adm[$2 SUBSEP $3] = 1; next }
 $1 == "@@who" { nr++; verb[nr] = $2; scope[nr] = $3; kind[nr] = $4; name[nr] = $5 }
 END {
@@ -206,12 +216,12 @@ check_namespace_writers() {
   nw_err=""
   if [ -n "$nw_badack" ]; then
     fail "PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS: $(printf '%s' "$nw_badack" | head -n 1) is not user:<name>, group:<name> or serviceaccount:<namespace>/<name>"
-  elif ! nw_nsl="$(oc get namespaces -o 'jsonpath={range .items[*]}{.metadata.name}{" "}{.metadata.annotations}{"\n"}{end}' 2>&1)"; then
+  elif ! nw_nsl="$(oc get namespaces -o 'jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}' 2>&1)"; then
     fail "namespace labels: cannot list the namespaces: $(printf '%s' "$nw_nsl" | head -n 1)"
   else
-    nw_nsl="$(printf '%s\n' "$nw_nsl" | tr -d '\r' | awk 'NF {print (($1 ~ /^(kube-system|kube-public|kube-node-lease)$/ || index($0, "include.release.openshift.io/")) ? "@@platform " : "@@other ") $1}')"
-    nw_in="$(printf '%s\n' "$nw_nsl" | grep '^@@platform ')
-@@admin group system:masters"
+    # The namespaces that are not platform namespaces, by the filter's rule.
+    nw_nsl="$(printf '%s\n' "$nw_nsl" | tr -d '\r' | awk 'NF {print "@@ns " $1}' | awk "$nw_filter_awk" | grep '^@@other ')"
+    nw_in="@@admin group system:masters"
     nw_add escalate - clusterroles.rbac.authorization.k8s.io admin
     nw_add create - namespaces
     for nw_verb in update patch; do
