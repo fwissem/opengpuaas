@@ -1,0 +1,15 @@
+# ack=
+@@admin user kube:admin
+@@admin group system:masters
+@@admin user system:serviceaccount:ops:installer
+@@who create - user kube:admin
+@@who patch - group system:masters
+@@who patch - user system:serviceaccount:ops:installer
+@@who patch team-a user alice
+@@who patch team-b user alice
+@@who patch team-c user alice
+@@who patch team-d user alice
+@@who patch team-a user carol
+@@who patch - user carol
+@@who update team-a user system:serviceaccount:tools:labeler
+@@who update team-a user system:serviceaccount:system:x:y

@@ -937,24 +937,30 @@ const (
 	bashEnv      = "E2E_BASH"
 )
 
+// toolPath finds the executable named by the environment variable env, else
+// def, on PATH, as a slash path; it skips the test, saying why the tool is
+// needed, when it is missing.
+func toolPath(t *testing.T, env, def, why string) string {
+	t.Helper()
+	name := os.Getenv(env)
+	if name == "" {
+		name = def
+	}
+	p, err := exec.LookPath(name)
+	if err != nil {
+		t.Skipf("%s (%s, or set %s) not found: %s: %v", def, name, env, why, err)
+	}
+	return filepath.ToSlash(p)
+}
+
 // grantAdminScript runs scripts/grant-admin.sh with args, through bash with
 // OC set from E2E_OC (default oc), and returns its output. It skips the test
 // when bash or oc is missing.
 func grantAdminScript(t *testing.T, args ...string) (string, error) {
 	t.Helper()
-	tool := func(env, def string) string {
-		name := os.Getenv(env)
-		if name == "" {
-			name = def
-		}
-		p, err := exec.LookPath(name)
-		if err != nil {
-			t.Skipf("%s (%s, or set %s) not found: the admin scenarios grant opengpuaas-admin with scripts/grant-admin.sh: %v", def, name, env, err)
-		}
-		return filepath.ToSlash(p)
-	}
-	bash := tool(bashEnv, "bash")
-	oc := tool(ocEnv, "oc")
+	const why = "the admin scenarios grant opengpuaas-admin with scripts/grant-admin.sh"
+	bash := toolPath(t, bashEnv, "bash", why)
+	oc := toolPath(t, ocEnv, "oc", why)
 	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "grant-admin.sh"))
 	if err != nil {
 		t.Fatal(err)

@@ -8,6 +8,7 @@ All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `ha
 
 - `GPUPool` (short name `gpup`, cluster-scoped, named after its DeviceClass): the controller creates one per listed pool and mirrors the driver in its status (sizes, cards, model, card memory, conditions `DeviceClassFound`, `SlicesSeen`, `Listed`); administrators edit `spec.displayName` and `spec.enabled` (not enforced yet). The ConfigMap sizes keys stay until admission reads the new objects.
 - `GPUTeam` (short name `gput`) and the team settings, the first step of teams: `spec.team` holds the exact value of the team label, `status` lists the namespaces of the team (with the true count, the organisations when an organisation key is set, and the conditions `NamespacesFound`, `Unique`, `NamespacesTruncated` and `OrganisationsTruncated`). The controller writes the status of the `GPUTeam` objects an administrator creates and creates none. `OpenGPUaaS` gains `spec.teamLabel` and `spec.organisationLabel`, the policy parameters gain `teamLabel` and `organisationLabel`, read live by the controller. Nothing reads them for access yet.
+- Preflight check 16, who can change namespaces: fails when a subject other than a cluster administrator can create, update or patch namespaces (platform ServiceAccounts ignored by rule, trusted identities acknowledged in `PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS`) and when the project request template sets the team or organisation label from a parameter. `scripts/preflight.sh --check namespace-writers` runs it alone.
 
 ### Changed
 
