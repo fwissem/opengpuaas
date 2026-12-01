@@ -232,19 +232,6 @@ images:
 #       - op: replace
 #         path: /spec/variables/0/expression
 #         value: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
-#   # variables[0] portalServiceAccount, [1] optInLabel: the identity whose
-#   # namespace writes this policy constrains, and the one label it may change
-#   # (--opt-in-label). The portal checks this fence at start too.
-#   - target:
-#       kind: ValidatingAdmissionPolicy
-#       name: portal-namespace-protection
-#     patch: |-
-#       - op: replace
-#         path: /spec/variables/0/expression
-#         value: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
-#       - op: replace
-#         path: /spec/variables/1/expression
-#         value: '"opengpuaas/enabled"'
 #   # variables[0] pools, [1] extendedResourceNames (the class's
 #   # spec.extendedResourceName, if it sets one)
 #   - target:

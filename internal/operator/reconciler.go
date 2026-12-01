@@ -582,6 +582,9 @@ func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s Setti
 	if ok, res, err := r.applyPolicies(ctx, cr, trans[PartPolicies]); err != nil || !ok {
 		return res, err
 	}
+	if err := r.pruneObsoletePolicy(ctx); err != nil {
+		return ctrl.Result{}, err
+	}
 	carried := transitional
 	st.PolicySettings = &carried
 	if inTransition {

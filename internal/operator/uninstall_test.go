@@ -380,3 +380,31 @@ func TestUninstallKeepsNamespaceOfAnotherMarker(t *testing.T) {
 		t.Errorf("cluster-scoped objects not removed: %v", kube.deleted)
 	}
 }
+
+// TestPruneObsoletePolicy: 0.1's portal-namespace-protection and its binding
+// are deleted (binding first) when they carry the operator's label, and
+// never when they do not.
+func TestPruneObsoletePolicy(t *testing.T) {
+	for name, labelled := range map[string]bool{"managed": true, "foreign": false} {
+		t.Run(name, func(t *testing.T) {
+			kube := &fakeKube{objects: map[string]bool{
+				"ValidatingAdmissionPolicy/" + ObsoletePolicy:        labelled,
+				"ValidatingAdmissionPolicyBinding/" + ObsoletePolicy: labelled,
+				"ValidatingAdmissionPolicy/portal-quota-protection":  true,
+			}}
+			r := &Reconciler{Kube: kube}
+			for range 2 { // idempotent: the second run finds nothing
+				if err := r.pruneObsoletePolicy(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := []string(nil)
+			if labelled {
+				want = []string{"ValidatingAdmissionPolicyBinding/" + ObsoletePolicy, "ValidatingAdmissionPolicy/" + ObsoletePolicy}
+			}
+			if !slices.Equal(kube.deleted, want) {
+				t.Errorf("deleted %v, want %v", kube.deleted, want)
+			}
+		})
+	}
+}
