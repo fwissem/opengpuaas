@@ -92,6 +92,9 @@ func NewTeamPublisher(c cache.Cache, writer client.Client, params types.Namespac
 // Keys returns the keys in force: the last valid ones read from the
 // parameter ConfigMap. False: none has been read yet, or none was ever valid.
 func (p *TeamPublisher) Keys() (teams.Keys, bool) {
+	if p == nil {
+		return teams.Keys{}, false // no publisher: no keys, so nothing is admitted or renewed
+	}
 	if k := p.keys.Load(); k != nil {
 		return *k, true
 	}
