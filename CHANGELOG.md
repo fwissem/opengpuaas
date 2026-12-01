@@ -6,7 +6,8 @@ All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `ha
 
 ### Changed
 
-- The final stage of the application and simulated-driver images moves from UBI micro to Red Hat Hardened Images (hi/static), pinned by index digest, and the Go toolset build stages move to the newest digests; the allocation pod image stays on UBI micro.
+- The allocation pod runs the application image with its own `hold` process instead of `ubi9/ubi-micro`'s `sleep`; `images.allocationPod` and `RELATED_IMAGE_ALLOCATION_POD` are gone, the overlay's single image entry drives every pod the product starts.
+- The final stage of the application and simulated-driver images moves from UBI micro to Red Hat Hardened Images (hi/static), pinned by index digest, and the Go toolset build stages move to the newest digests.
 - Renamed to OpenGPUaaS: Go module `github.com/fwissem/opengpuaas`, API group `opengpuaas.io`, kinds `GPUReservation` (was `GPUAssignment`) and `OpenGPUaaS` (was `DRAGPUPortal`), namespace, roles, labels, metrics prefix `opengpuaas_` and image names. No migration: 0.1.0 was never installed outside the development cluster.
 
 ### Removed
