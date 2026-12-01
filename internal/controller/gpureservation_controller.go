@@ -197,13 +197,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return fmt.Errorf("add the sizes publisher: %w", err)
 	}
 	// The status of every GPUTeam, and the team label keys, read live.
-	if err := indexTeams(context.Background(), mgr.GetFieldIndexer()); err != nil {
-		return fmt.Errorf("index GPUTeams: %w", err)
-	}
-	tp, err := NewTeamPublisher(mgr.GetConfig(), mgr.GetScheme(), mgr.GetCache(), r.client, r.cfg.PolicyParams)
-	if err != nil {
-		return err
-	}
+	tp := NewTeamPublisher(mgr.GetCache(), r.client, r.cfg.PolicyParams)
 	if err := mgr.Add(tp); err != nil {
 		return fmt.Errorf("add the team publisher: %w", err)
 	}

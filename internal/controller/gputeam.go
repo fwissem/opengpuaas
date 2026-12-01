@@ -14,10 +14,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/fields"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/rest"
 	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -27,11 +24,9 @@ import (
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
-// TeamIndexField indexes GPUTeams by spec.team in the manager's cache.
-const TeamIndexField = "spec.team"
-
-// maxTeamOrganisations bounds status.organisations (the CRD's MaxItems).
-const maxTeamOrganisations = 64
+// informerTimeout bounds the wait for one informer to sync; a Role or
+// ClusterRole that is missing then shows in the log instead of hanging Start.
+const informerTimeout = 2 * time.Minute
 
 // TeamPublisher writes the status of every existing GPUTeam: the namespaces
 // of the team, their true count, the organisations and the conditions. It
@@ -41,23 +36,24 @@ const maxTeamOrganisations = 64
 // spec.
 //
 // It also owns the team and organisation keys, read live from the parameter
-// ConfigMap through a cache of its own that holds that one object (the
-// controller's Role allows list and watch on that name only). A value that is
-// not valid keeps the last valid keys.
+// ConfigMap through the manager's cache (CacheOptions holds that one object;
+// the controller's Role allows list and watch on that name only). A value
+// that is not valid keeps the last valid keys. With --policy-params set there
+// is no default: until a valid value has been read, Keys reports false and
+// nothing is published.
 type TeamPublisher struct {
-	reader client.Reader // the manager's cache: Namespaces and GPUTeams
+	reader client.Reader // the manager's cache: Namespaces, GPUTeams and the parameter ConfigMap
 	writer client.Client
 	cache  cache.Cache // the manager's cache, for the event handlers
-	// paramsCache holds the parameter ConfigMap and nothing else; nil when
-	// there is no ConfigMap (--policy-params empty), when the keys stay at
-	// their defaults.
-	paramsCache cache.Cache
-	params      types.NamespacedName
+	// params is the parameter ConfigMap; the zero name (no --policy-params)
+	// keeps the default keys.
+	params types.NamespacedName
 
+	// keys is nil until valid keys have been read (never with no ConfigMap).
 	keys atomic.Pointer[teams.Keys]
-	// limit is how many namespaces status.namespaces lists; a variable so
-	// that a test need not create 1024 namespaces.
-	limit atomic.Int32
+	// limit and orgLimit are how many namespaces and organisations the status
+	// lists; variables so that a test need not create 1024 namespaces.
+	limit, orgLimit atomic.Int32
 	// badKeys is the last invalid value logged, so it is logged once.
 	badKeys string
 
@@ -65,9 +61,9 @@ type TeamPublisher struct {
 	trigger                    chan struct{}
 }
 
-// NewTeamPublisher builds the publisher. params is the parameter ConfigMap
-// (the zero name: no ConfigMap, default keys).
-func NewTeamPublisher(cfg *rest.Config, scheme *runtime.Scheme, c cache.Cache, writer client.Client, params types.NamespacedName) (*TeamPublisher, error) {
+// NewTeamPublisher builds the publisher. c must cache the parameter ConfigMap
+// (CacheOptions with the same params).
+func NewTeamPublisher(c cache.Cache, writer client.Client, params types.NamespacedName) *TeamPublisher {
 	p := &TeamPublisher{
 		reader:   c,
 		cache:    c,
@@ -79,25 +75,21 @@ func NewTeamPublisher(cfg *rest.Config, scheme *runtime.Scheme, c cache.Cache, w
 		trigger:  make(chan struct{}, 1),
 	}
 	p.limit.Store(v1alpha1.MaxTeamNamespaces)
-	p.keys.Store(&teams.Keys{Team: teams.DefaultTeamKey})
-	if params.Name != "" {
-		pc, err := cache.New(cfg, cache.Options{
-			Scheme: scheme,
-			ByObject: map[client.Object]cache.ByObject{&corev1.ConfigMap{}: {Namespaces: map[string]cache.Config{
-				params.Namespace: {FieldSelector: fields.OneTermEqualSelector("metadata.name", params.Name)},
-			}}},
-		})
-		if err != nil {
-			return nil, fmt.Errorf("cache of the policy parameters: %w", err)
-		}
-		p.paramsCache = pc
+	p.orgLimit.Store(v1alpha1.MaxTeamOrganisations)
+	if params.Name == "" {
+		p.keys.Store(&teams.Keys{Team: teams.DefaultTeamKey})
 	}
-	return p, nil
+	return p
 }
 
 // Keys returns the keys in force: the last valid ones read from the
-// parameter ConfigMap.
-func (p *TeamPublisher) Keys() teams.Keys { return *p.keys.Load() }
+// parameter ConfigMap. False: none has been read yet, or none was ever valid.
+func (p *TeamPublisher) Keys() (teams.Keys, bool) {
+	if k := p.keys.Load(); k != nil {
+		return *k, true
+	}
+	return teams.Keys{}, false
+}
 
 // Notify asks for a publication; requests made while one is pending merge.
 func (p *TeamPublisher) Notify() {
@@ -107,52 +99,48 @@ func (p *TeamPublisher) Notify() {
 	}
 }
 
-// indexTeams registers the spec.team index.
-func indexTeams(ctx context.Context, idx client.FieldIndexer) error {
-	return idx.IndexField(ctx, &v1alpha1.GPUTeam{}, TeamIndexField, func(o client.Object) []string {
-		return []string{o.(*v1alpha1.GPUTeam).Spec.Team}
-	})
-}
-
 // watch makes the changes that can change a status trigger a publication: a
 // namespace's labels, a GPUTeam's spec (not its status, which this publisher
 // writes) and the parameter ConfigMap.
-func (p *TeamPublisher) watch(ctx context.Context) error {
+func (p *TeamPublisher) watch(ctx context.Context) {
+	log := logf.FromContext(ctx)
 	notify := func(any) { p.Notify() }
-	add := func(c cache.Cache, obj client.Object, h toolscache.ResourceEventHandler) error {
-		inf, err := c.GetInformer(ctx, obj)
+	add := func(obj client.Object, role string, h toolscache.ResourceEventHandler) {
+		kind := fmt.Sprintf("%T", obj)
+		warn := time.AfterFunc(time.Minute, func() {
+			log.Info("still waiting for an informer to sync; check the rights of the controller", "kind", kind, "role", role)
+		})
+		defer warn.Stop()
+		ictx, cancel := context.WithTimeout(ctx, informerTimeout)
+		defer cancel()
+		inf, err := p.cache.GetInformer(ictx, obj)
+		if err == nil {
+			_, err = inf.AddEventHandler(h)
+		}
 		if err != nil {
-			return fmt.Errorf("informer for %T: %w", obj, err)
+			log.Error(err, "cannot watch; statuses follow the resync only; check the rights of the controller", "kind", kind, "role", role, "resync", p.resync.String())
 		}
-		if _, err := inf.AddEventHandler(h); err != nil {
-			return fmt.Errorf("watch %T: %w", obj, err)
-		}
-		return nil
 	}
-	if err := add(p.cache, &corev1.Namespace{}, toolscache.ResourceEventHandlerFuncs{
+	add(&corev1.Namespace{}, "ClusterRole opengpuaas-controller", toolscache.ResourceEventHandlerFuncs{
 		AddFunc: notify, DeleteFunc: notify,
 		UpdateFunc: func(o, n any) {
 			if !equality.Semantic.DeepEqual(o.(*corev1.Namespace).Labels, n.(*corev1.Namespace).Labels) {
 				p.Notify()
 			}
 		},
-	}); err != nil {
-		return err
-	}
-	if err := add(p.cache, &v1alpha1.GPUTeam{}, toolscache.ResourceEventHandlerFuncs{
+	})
+	add(&v1alpha1.GPUTeam{}, "ClusterRole opengpuaas-controller", toolscache.ResourceEventHandlerFuncs{
 		AddFunc: notify, DeleteFunc: notify,
 		UpdateFunc: func(o, n any) {
 			if o.(*v1alpha1.GPUTeam).Generation != n.(*v1alpha1.GPUTeam).Generation {
 				p.Notify()
 			}
 		},
-	}); err != nil {
-		return err
+	})
+	if p.params.Name == "" {
+		return
 	}
-	if p.paramsCache == nil {
-		return nil
-	}
-	return add(p.paramsCache, &corev1.ConfigMap{}, toolscache.ResourceEventHandlerFuncs{
+	add(&corev1.ConfigMap{}, "Role opengpuaas-controller-policy-params", toolscache.ResourceEventHandlerFuncs{
 		AddFunc: notify, DeleteFunc: notify,
 		UpdateFunc: func(o, n any) {
 			if !equality.Semantic.DeepEqual(o.(*corev1.ConfigMap).Data, n.(*corev1.ConfigMap).Data) {
@@ -167,49 +155,45 @@ func (p *TeamPublisher) watch(ctx context.Context) error {
 func (p *TeamPublisher) Start(ctx context.Context) error {
 	log := logf.FromContext(ctx).WithName("team-publisher")
 	ctx = logf.IntoContext(ctx, log)
-	if p.paramsCache != nil {
-		go func() {
-			if err := p.paramsCache.Start(ctx); err != nil {
-				log.Error(err, "policy parameters cache stopped")
-			}
-		}()
-		if !p.paramsCache.WaitForCacheSync(ctx) {
-			return nil
-		}
+	p.watch(ctx)
+	// The keys are read before the first publication: no default stands in.
+	rctx, cancel := context.WithTimeout(ctx, sizesTimeout)
+	if p.readKeys(rctx) {
+		k, _ := p.Keys()
+		log.Info("publishing the status of GPUTeams", "keys", k)
 	}
-	if err := p.watch(ctx); err != nil {
-		log.Error(err, "watch namespaces, teams and parameters; statuses follow the resync only", "resync", p.resync.String())
-	}
-	log.Info("publishing the status of GPUTeams", "keys", p.Keys())
+	cancel()
 	p.Notify()
 	resync := time.NewTicker(p.resync)
 	defer resync.Stop()
-	runDebounced(ctx, p.trigger, resync.C, p.debounce, p.retryMax, p.publish)
+	runDebounced(ctx, "GPUTeam statuses", p.trigger, resync.C, p.debounce, p.retryMax, p.publish)
 	return nil
 }
 
-// readKeys refreshes the keys from the parameter ConfigMap. Absent or
-// invalid, the last valid keys stay and the problem is logged once.
-func (p *TeamPublisher) readKeys(ctx context.Context) {
-	if p.paramsCache == nil {
-		return
+// readKeys refreshes the keys from the parameter ConfigMap and reports
+// whether valid keys are in force. Absent or invalid, the last valid keys
+// stay (none at first) and the problem is logged once.
+func (p *TeamPublisher) readKeys(ctx context.Context) bool {
+	if p.params.Name == "" {
+		return true
 	}
 	var cm corev1.ConfigMap
-	if err := p.paramsCache.Get(ctx, p.params, &cm); err != nil {
+	if err := p.reader.Get(ctx, p.params, &cm); err != nil {
 		p.logBadKeys(ctx, "policy parameters: "+err.Error(), err)
-		return
+		return p.keys.Load() != nil
 	}
 	k, err := teams.ParseKeys(cm.Data[teams.ParamTeamLabel], cm.Data[teams.ParamOrgLabel])
 	if err != nil {
 		p.logBadKeys(ctx, cm.Data[teams.ParamTeamLabel]+"|"+cm.Data[teams.ParamOrgLabel], err)
-		return
+		return p.keys.Load() != nil
 	}
 	p.badKeys = ""
-	if old := p.Keys(); old != k {
+	if old, had := p.Keys(); !had || old != k {
 		p.keys.Store(&k)
 		// HOOK step 5c: requeue every GPUReservation here.
 		logf.FromContext(ctx).Info("team label keys changed", "team", k.Team, "organisation", k.Org, "previousTeam", old.Team, "previousOrganisation", old.Org)
 	}
+	return true
 }
 
 func (p *TeamPublisher) logBadKeys(ctx context.Context, what string, err error) {
@@ -217,7 +201,12 @@ func (p *TeamPublisher) logBadKeys(ctx context.Context, what string, err error) 
 		return
 	}
 	p.badKeys = what
-	logf.FromContext(ctx).Error(err, "the team label keys cannot be read; keeping the last valid ones", "keys", p.Keys())
+	k, had := p.Keys()
+	if !had {
+		logf.FromContext(ctx).Error(err, "the team label keys cannot be read and none was ever valid; no GPUTeam status is written until they are")
+		return
+	}
+	logf.FromContext(ctx).Error(err, "the team label keys cannot be read; keeping the last valid ones", "keys", k)
 }
 
 // publish resolves the teams from the cached namespaces and writes the status
@@ -225,7 +214,10 @@ func (p *TeamPublisher) logBadKeys(ctx context.Context, what string, err error) 
 func (p *TeamPublisher) publish(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, sizesTimeout)
 	defer cancel()
-	p.readKeys(ctx)
+	if !p.readKeys(ctx) {
+		return nil // no valid keys yet: a status computed without them would be wrong; the next event or resync retries
+	}
+	keys, _ := p.Keys()
 
 	var nss corev1.NamespaceList
 	if err := p.reader.List(ctx, &nss); err != nil {
@@ -235,7 +227,7 @@ func (p *TeamPublisher) publish(ctx context.Context) error {
 	for i := range nss.Items {
 		metas[i] = nss.Items[i].ObjectMeta
 	}
-	resolved := teams.Resolve(p.Keys(), metas)
+	resolved := teams.Resolve(keys, metas)
 
 	var objs v1alpha1.GPUTeamList
 	if err := p.reader.List(ctx, &objs); err != nil {
@@ -270,9 +262,11 @@ func (p *TeamPublisher) status(gt *v1alpha1.GPUTeam, resolved *teams.Teams, all 
 	if len(listed) > 0 {
 		st.Namespaces = slices.Clone(listed)
 	}
-	// shortcut: past 64 organisations the list is cut, not reported, until something shows it.
-	if orgs := resolved.Orgs(gt.Spec.Team); len(orgs) > 0 {
-		st.Organisations = slices.Clone(orgs[:min(len(orgs), maxTeamOrganisations)])
+	orgs := resolved.Orgs(gt.Spec.Team)
+	listedOrgs := orgs[:min(len(orgs), int(p.orgLimit.Load()))]
+	if len(orgs) > 0 {
+		st.Organisations = slices.Clone(listedOrgs)
+		st.OrganisationCount = int32(len(orgs)) //nolint:gosec // bounded by the namespaces of one cluster
 	}
 
 	set := func(typ string, ok bool, reason, msg string) {
@@ -307,6 +301,12 @@ func (p *TeamPublisher) status(gt *v1alpha1.GPUTeam, resolved *teams.Teams, all 
 			fmt.Sprintf("%d namespaces; status.namespaces lists the first %d", len(members), len(listed)))
 	} else {
 		set(v1alpha1.GPUTeamNamespacesTruncated, false, "Complete", "")
+	}
+	if len(orgs) > len(listedOrgs) {
+		set(v1alpha1.GPUTeamOrganisationsTruncated, true, v1alpha1.ReasonTooManyOrganisations,
+			fmt.Sprintf("%d organisations; status.organisations lists the first %d", len(orgs), len(listedOrgs)))
+	} else {
+		set(v1alpha1.GPUTeamOrganisationsTruncated, false, "Complete", "")
 	}
 	return st
 }
