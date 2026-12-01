@@ -1,0 +1,75 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: dra-gpu-portal-controller
+  labels:
+    app.kubernetes.io/component: controller
+rules:
+  # Reconcile GPUAssignment objects. Finalizers are updated to hold an assignment
+  # until its claim and pods are cleaned up. Delete an expired assignment at its
+  # deletion date (expiry plus --expiry-grace).
+  - apiGroups: ["gaas.dra-gpu-portal.io"]
+    resources: ["gpuassignments"]
+    verbs: ["get", "list", "watch", "update", "patch", "delete"]
+  - apiGroups: ["gaas.dra-gpu-portal.io"]
+    resources: ["gpuassignments/finalizers"]
+    verbs: ["update"]
+  # Write the phase, expiry, claim name and conditions of each assignment.
+  - apiGroups: ["gaas.dra-gpu-portal.io"]
+    resources: ["gpuassignments/status"]
+    verbs: ["get", "patch"]
+  # Create the claim that backs an assignment and delete it on release. The
+  # claim spec is immutable, so no update or patch on the main resource.
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["resourceclaims"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+  # Add and remove the reservedFor entry for the GPUAssignment, and clear
+  # status.allocation on release (the resourceclaim controller does not do this
+  # for non-pod entries). Kubernetes 1.36 additionally authorises changes to
+  # status.allocation and status.reservedFor through the virtual subresource
+  # resourceclaims/binding (phase 0 ran as cluster-admin and did not see this).
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["resourceclaims/status"]
+    verbs: ["get", "patch"]
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["resourceclaims/binding"]
+    verbs: ["patch"]
+  # Read the device classes a claim may use, to find the driver name. Read only.
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["deviceclasses"]
+    verbs: ["get", "list", "watch"]
+  # Read the ResourceSlices the DRA drivers publish, to record the model and
+  # the parent card of the allocated device in the assignment status. Read only;
+  # the slices are few and are cached.
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["resourceslices"]
+    verbs: ["get", "list", "watch"]
+  # Create the short-lived allocation pod that makes the scheduler allocate the
+  # claim. Delete it once the reservation is in place. Also stop the pods that
+  # still use the claim of an assignment past its deletion date, so the claim
+  # can be released. RBAC cannot narrow this to labelled namespaces or to pods
+  # that use a GPU claim; controller-restrictions-pods does.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+  # Read namespaces to find those carrying the opt-in label (gaas/enabled=true).
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "watch"]
+  # List and watch the resource quotas of a namespace, to refuse a request with
+  # a clear message when the GPU quota is used up, before the API server would.
+  - apiGroups: [""]
+    resources: ["resourcequotas"]
+    verbs: ["list", "watch"]
+  # Record events on assignments, for example when one is flagged as expired.
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+  # Guard /metrics: turn the scraper's bearer token into an identity, then
+  # ask whether it may get the non-resource URL /metrics.
+  - apiGroups: ["authentication.k8s.io"]
+    resources: ["tokenreviews"]
+    verbs: ["create"]
+  - apiGroups: ["authorization.k8s.io"]
+    resources: ["subjectaccessreviews"]
+    verbs: ["create"]

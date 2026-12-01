@@ -1,0 +1,495 @@
+package portal
+
+import (
+	"cmp"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/dra-gpu-portal/internal/controller"
+)
+
+// Routes of the Admin view (docs/architecture.md, sections 5 and 6). Every
+// one answers 404 to a user who is not an administrator (IsAdminFresh on
+// every request, never a cached answer), so the surface is not advertised.
+const (
+	routeAdmin              = "/admin"
+	routeAdminRenew         = "/admin/assignments/{namespace}/{name}/renew"
+	routeAdminDelete        = "/admin/assignments/{namespace}/{name}/delete"
+	routeAdminQuotas        = "/admin/quotas"
+	routeAdminQuotaCreate   = "/admin/quotas/{namespace}/create"
+	routeAdminQuotaUpdate   = "/admin/quotas/{namespace}/{name}/update"
+	routeAdminQuotaDelete   = "/admin/quotas/{namespace}/{name}/delete"
+	routeAdminFragmentation = "/admin/fragmentation"
+	routeAdminPools         = "/admin/pools"
+)
+
+// Events the Admin view records, and what it reads of the history.
+const (
+	reasonAdminDeleted      = "AdminDeleted"
+	reasonAdminRenewed      = "AdminRenewed"
+	reasonAdminQuotaCreated = "AdminQuotaCreated"
+	reasonAdminQuotaUpdated = "AdminQuotaUpdated"
+	reasonAdminQuotaDeleted = "AdminQuotaDeleted"
+	// reasonPortalRenewed and reasonPortalReleased record a user's renewal
+	// and release through the portal.
+	reasonPortalRenewed  = "PortalRenewed"
+	reasonPortalReleased = "PortalReleased"
+	// eventComponent is the source of the events the portal records.
+	eventComponent = "dra-gpu-portal-portal"
+	// kindGPUAssignment is the involvedObject.kind of an assignment's events.
+	kindGPUAssignment = "GPUAssignment"
+	// historySize is the number of events the history shows.
+	historySize = 50
+	// eventPageSize bounds the events read for the history: one list call
+	// of at most this many, so the page costs one bounded API call however
+	// busy the cluster is. Events live for an hour or a few by default, so
+	// the bound is reached only on a very busy cluster, and the page then
+	// says so.
+	eventPageSize = 500
+	// historyCacheTTL is how long the history read is reused, for every
+	// administrator (each still passes the fresh admin check first); an
+	// event the portal records drops it at once.
+	historyCacheTTL = 10 * time.Second
+	// adminTableCap is the most assignments the table shows: the page stays
+	// small and quick to render however many there are, and says how many
+	// it leaves out (the filters narrow it).
+	adminTableCap = 200
+	// namespaceGetMax is the most namespaces read one by one for the
+	// table's rows; above it, the namespaces are listed in one call.
+	namespaceGetMax = 8
+	// Query parameters of the assignments page.
+	queryNamespace = "namespace"
+	queryPhase     = "phase"
+	timeFormat     = "2006-01-02 15:04 UTC"
+)
+
+// adminPhases are the phases the assignments page filters on.
+var adminPhases = []string{
+	string(v1alpha1.PhasePending), string(v1alpha1.PhaseReserved), string(v1alpha1.PhaseExpired),
+	string(v1alpha1.PhaseReleasing), string(v1alpha1.PhaseFailed),
+}
+
+// isAdminPath tells whether path belongs to the Admin view.
+func isAdminPath(path string) bool {
+	return path == routeAdmin || strings.HasPrefix(path, routeAdmin+"/")
+}
+
+// requireAdmin asks, without the cache, whether id is an administrator. It
+// writes 404 when not (503 when the review fails) and returns false.
+func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request, id auth.Identity) bool {
+	ok, err := s.checker.IsAdminFresh(r.Context(), id)
+	if err != nil {
+		s.log.Error("admin check failed", "path", r.URL.Path, "user", id.User, "error", err)
+		s.refuseUnavailable(w, r)
+		return false
+	}
+	if !ok {
+		s.log.Info("admin route refused: not an administrator", "path", r.URL.Path, "user", id.User)
+		s.refuseNotFound(w, r)
+		return false
+	}
+	return true
+}
+
+// adminAudit logs one line for an administrator's write, with attrs (key,
+// value pairs) after the fixed ones, and, when ref is set, records a Normal
+// event on that object. A failed event is logged; the write stands.
+func (s *Server) adminAudit(ctx context.Context, id auth.Identity, verb, resource, ns, name string, ref *corev1.ObjectReference, reason, msg string, attrs ...any) {
+	s.log.Info("admin write", append([]any{"admin", id.User, "verb", verb, "resource", resource, "object", name, "namespace", ns}, attrs...)...)
+	if ref == nil || ref.Namespace == "" {
+		return
+	}
+	if err := s.recordEvent(ctx, ref, reason, msg); err != nil {
+		s.log.Warn("recording an event failed", "namespace", ref.Namespace, "object", ref.Name, "reason", reason, "error", err)
+	}
+}
+
+// recordEvent creates a Normal core event on the namespaced object ref.
+func (s *Server) recordEvent(ctx context.Context, ref *corev1.ObjectReference, reason, msg string) error {
+	suffix := make([]byte, 4)
+	if _, err := rand.Read(suffix); err != nil {
+		return err
+	}
+	now := metav1.NewTime(s.now())
+	base := ref.Name
+	if len(base) > 200 {
+		base = base[:200]
+	}
+	ev := &corev1.Event{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      base + "." + strconv.FormatInt(now.UnixNano(), 16) + hex.EncodeToString(suffix),
+			Namespace: ref.Namespace,
+		},
+		InvolvedObject: *ref,
+		Reason:         reason,
+		Message:        truncateMessage(msg),
+		Type:           corev1.EventTypeNormal,
+		Source:         corev1.EventSource{Component: eventComponent},
+		FirstTimestamp: now,
+		LastTimestamp:  now,
+		Count:          1,
+	}
+	if err := s.kube.Create(ctx, ev); err != nil {
+		return err
+	}
+	s.dropHistory()
+	return nil
+}
+
+// assignmentRef is the event reference of ga.
+func assignmentRef(ga *v1alpha1.GPUAssignment) *corev1.ObjectReference {
+	return &corev1.ObjectReference{
+		Kind: kindGPUAssignment, APIVersion: v1alpha1.GroupVersion.String(),
+		Namespace: ga.Namespace, Name: ga.Name, UID: ga.UID,
+	}
+}
+
+// adminFlow is the flow of the Admin view's assignments page for ga.
+func adminFlow(ga *v1alpha1.GPUAssignment) assignmentFlow {
+	return assignmentFlow{
+		back: routeAdmin + "#" + ga.Namespace + "/" + ga.Name, backText: "Back to the Admin view",
+		action: "/admin/assignments/" + ga.Namespace + "/" + ga.Name + "/delete", verb: "Delete",
+		active: "admin", admin: true,
+	}
+}
+
+// adminPage is the page data of an Admin view page, for an administrator.
+func (s *Server) adminPage(w http.ResponseWriter, r *http.Request, id auth.Identity, section string) (pageData, bool) {
+	tok, err := s.csrf.Token(w, r, id)
+	if err != nil {
+		s.log.Error("issuing a CSRF token failed", "error", err)
+		s.refuseInternal(w, r)
+		return pageData{}, false
+	}
+	return pageData{User: id.User, Admin: true, Active: "admin", AdminSection: section, CSRF: tok,
+		CacheSeconds: int(InventoryCacheTTL.Seconds())}, true
+}
+
+// eventView is one event of the history.
+type eventView struct {
+	Type, Reason, Message, Namespace, Name, When string
+	// Source is the reporting controller or source component the event
+	// claims (the writer sets it, so it can be forged);
+	// Unverified tells that it claims neither the portal nor the controller;
+	// an unmarked row is not thereby authentic.
+	// Best effort: whoever may create events in a namespace may name any
+	// source.
+	Source     string
+	Unverified bool
+	Count      int32
+	when       time.Time
+}
+
+// adminAssignmentsPage is the data of the Admin view's assignments page.
+type adminAssignmentsPage struct {
+	// Namespace and Phase are the filters applied ("" for all).
+	Namespace, Phase string
+	Phases           []string
+	// Namespaces are the namespaces that hold assignments, for the filter.
+	Namespaces []string
+	// Assignments are the rows shown: the first TableCap of those that
+	// match the filters, by namespace and name.
+	Assignments []AssignmentView
+	// Total is the number of assignments before the filters, Matching the
+	// number that match them; Capped tells that rows were left out.
+	Total, Matching int
+	Capped          bool
+	TableCap        int
+	Problem         string
+	// Events are the history, newest first.
+	Events        []eventView
+	EventsProblem string
+	// EventsCapped tells that more events exist than were read; EventsRead
+	// is the most events read.
+	EventsCapped bool
+	EventsRead   int
+	// HistorySeconds is the longest age of the history shown.
+	HistorySeconds int
+}
+
+func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
+	id, _ := auth.FromContext(r.Context())
+	ctx := r.Context()
+	q := r.URL.Query()
+	page := &adminAssignmentsPage{Phases: adminPhases, Assignments: []AssignmentView{}, Events: []eventView{},
+		TableCap: adminTableCap, EventsRead: eventPageSize, HistorySeconds: int(historyCacheTTL.Seconds())}
+	if ns := q.Get(queryNamespace); ns != "" {
+		if len(validation.IsDNS1123Label(ns)) > 0 {
+			page.Problem = "The namespace filter is not a namespace name; it is ignored."
+		} else {
+			page.Namespace = ns
+		}
+	}
+	if ph := q.Get(queryPhase); ph != "" {
+		if slices.Contains(adminPhases, ph) {
+			page.Phase = ph
+		} else {
+			page.Problem = "The phase filter is not a phase; it is ignored."
+		}
+	}
+	var list v1alpha1.GPUAssignmentList
+	if err := s.kube.List(ctx, &list); err != nil {
+		s.log.Error("listing the assignments failed", "error", err)
+		s.refuseUnavailable(w, r)
+		return
+	}
+	seen := map[string]bool{}
+	var matching []*v1alpha1.GPUAssignment
+	for i := range list.Items {
+		a := &list.Items[i]
+		if !seen[a.Namespace] {
+			seen[a.Namespace] = true
+			page.Namespaces = append(page.Namespaces, a.Namespace)
+		}
+		if (page.Namespace != "" && a.Namespace != page.Namespace) || (page.Phase != "" && string(a.Status.Phase) != page.Phase) {
+			continue
+		}
+		matching = append(matching, a)
+	}
+	page.Total, page.Matching = len(list.Items), len(matching)
+	slices.Sort(page.Namespaces)
+	slices.SortFunc(matching, func(a, b *v1alpha1.GPUAssignment) int {
+		return cmp.Or(strings.Compare(a.Namespace, b.Namespace), strings.Compare(a.Name, b.Name))
+	})
+	if len(matching) > adminTableCap {
+		matching, page.Capped = matching[:adminTableCap], true
+	}
+	infos := s.adminNamespaceInfos(ctx, matching)
+	now := s.now()
+	for _, a := range matching {
+		info := infos[a.Namespace]
+		v := s.assignmentView(a, true, info.maxD, now)
+		// An opted-out namespace's assignments cannot be renewed; they
+		// end at their expiry (section 5).
+		v.CanRenew = v.CanRenew && info.optedIn
+		page.Assignments = append(page.Assignments, v)
+	}
+	events, capped, err := s.assignmentEvents(ctx)
+	if err != nil {
+		s.log.Error("listing the assignment events failed", "error", err)
+		page.EventsProblem = "The history cannot be read now."
+	} else {
+		page.Events, page.EventsCapped = events, capped
+	}
+	data, ok := s.adminPage(w, r, id, "assignments")
+	if !ok {
+		return
+	}
+	data.AdminA = page
+	s.render(w, r, "admin", data)
+}
+
+// adminNamespaceInfo is what the table needs of an assignment's namespace.
+type adminNamespaceInfo struct {
+	optedIn bool
+	maxD    time.Duration
+}
+
+// adminNamespaceInfos reads the namespaces of rows once each: a get per
+// namespace when they are few, else one list of every namespace, so the API
+// calls of the page do not grow with its rows. An unreadable namespace is
+// not opted in (renewal is not offered) and keeps --max-duration; admission
+// still applies the real limit.
+func (s *Server) adminNamespaceInfos(ctx context.Context, rows []*v1alpha1.GPUAssignment) map[string]adminNamespaceInfo {
+	var names []string
+	for _, a := range rows {
+		if !slices.Contains(names, a.Namespace) {
+			names = append(names, a.Namespace)
+			if len(names) > namespaceGetMax {
+				break
+			}
+		}
+	}
+	objs := map[string]*corev1.Namespace{}
+	if len(names) > namespaceGetMax {
+		var list corev1.NamespaceList
+		if err := s.kube.List(ctx, &list); err != nil {
+			s.log.Warn("listing the namespaces failed", "error", err)
+		}
+		for i := range list.Items {
+			objs[list.Items[i].Name] = &list.Items[i]
+		}
+	} else {
+		for _, n := range names {
+			var obj corev1.Namespace
+			if err := s.kube.Get(ctx, client.ObjectKey{Name: n}, &obj); err == nil {
+				objs[n] = &obj
+			}
+		}
+	}
+	params := s.policyParams(ctx)
+	infos := map[string]adminNamespaceInfo{}
+	for _, a := range rows {
+		if _, ok := infos[a.Namespace]; ok {
+			continue
+		}
+		obj := objs[a.Namespace]
+		infos[a.Namespace] = adminNamespaceInfo{
+			optedIn: obj != nil && obj.Labels[s.cfg.OptInLabel] == OptInValue,
+			maxD:    s.maxDurationOf(obj, params),
+		}
+	}
+	return infos
+}
+
+// historyCache holds the last history read, shared by the administrators'
+// requests (each passes its own fresh admin check first): a burst of loads
+// of /admin costs one list call, and a cold cache is filled by one request
+// at a time.
+type historyCache struct {
+	mu     sync.Mutex
+	at     time.Time
+	valid  bool
+	events []eventView
+	capped bool
+}
+
+// dropHistory forgets the cached history, after the portal recorded an
+// event, so the next page shows it.
+func (s *Server) dropHistory() {
+	s.history.mu.Lock()
+	s.history.valid = false
+	s.history.mu.Unlock()
+}
+
+// assignmentEvents returns the last historySize events of GPUAssignments in
+// every namespace, newest first, and whether more were left unread: one list
+// call of at most eventPageSize events, reused for historyCacheTTL. A failed
+// read is not cached.
+func (s *Server) assignmentEvents(ctx context.Context) ([]eventView, bool, error) {
+	c := &s.history
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if now := s.now(); c.valid && !now.Before(c.at) && now.Sub(c.at) < historyCacheTTL {
+		return c.events, c.capped, nil
+	}
+	var list corev1.EventList
+	if err := s.kube.List(ctx, &list, client.MatchingFields{"involvedObject.kind": kindGPUAssignment}, client.Limit(eventPageSize)); err != nil {
+		return nil, false, err
+	}
+	out := make([]eventView, 0, min(len(list.Items), eventPageSize))
+	for i := range list.Items {
+		e := &list.Items[i]
+		if e.InvolvedObject.Kind != kindGPUAssignment || !strings.HasPrefix(e.InvolvedObject.APIVersion, v1alpha1.GroupVersion.Group+"/") {
+			continue
+		}
+		when := e.LastTimestamp.Time
+		if when.IsZero() {
+			when = e.EventTime.Time
+		}
+		if when.IsZero() {
+			when = e.CreationTimestamp.Time
+		}
+		source := e.ReportingController
+		if source == "" {
+			source = e.Source.Component
+		}
+		out = append(out, eventView{
+			Type: e.Type, Reason: e.Reason, Message: truncateMessage(e.Message),
+			Namespace: e.InvolvedObject.Namespace, Name: e.InvolvedObject.Name,
+			When: when.UTC().Format("2006-01-02 15:04:05 UTC"), Count: max(e.Count, 1), when: when,
+			Source: source, Unverified: source != eventComponent && source != controller.ControllerName,
+		})
+	}
+	slices.SortStableFunc(out, func(a, b eventView) int { return b.when.Compare(a.when) })
+	if len(out) > historySize {
+		out = slices.Clip(out[:historySize])
+	}
+	c.at, c.valid, c.events, c.capped = s.now(), true, out, list.Continue != ""
+	return out, c.capped, nil
+}
+
+// adminAssignmentTarget reads the assignment an administrator's write names,
+// after the fresh check of the exact right on that object (the gaas-admin
+// role grants it everywhere): the portal makes no write the administrator
+// could not make with oc. It writes the response and returns nil when it
+// cannot go on.
+func (s *Server) adminAssignmentTarget(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker, verb string) *v1alpha1.GPUAssignment {
+	if !s.allowWrite(w, r, id) {
+		return nil
+	}
+	ns, name := r.PathValue("namespace"), r.PathValue("name")
+	if len(validation.IsDNS1123Label(ns)) > 0 || len(validation.IsDNS1123Subdomain(name)) > 0 {
+		s.refuseNotFound(w, r)
+		return nil
+	}
+	ok, err := fresh.CanFresh(r.Context(), id, verb, auth.APIGroup, resourceAssignments, ns, name)
+	if err != nil {
+		s.log.Error("access review failed", "user", id.User, "namespace", ns, "error", err)
+		s.refuseUnavailable(w, r)
+		return nil
+	}
+	if !ok {
+		s.log.Info("admin write refused: the administrator lacks "+verb+" on the gpuassignment", "path", r.URL.Path, "user", id.User, "namespace", ns)
+		s.refuseNotAllowed(w, r, ns)
+		return nil
+	}
+	return s.getAssignment(w, r, ns, name)
+}
+
+func (s *Server) handleAdminRenew(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker) {
+	ga := s.adminAssignmentTarget(w, r, id, fresh, verbPatch)
+	if ga == nil {
+		return
+	}
+	f := adminFlow(ga)
+	var obj corev1.Namespace
+	if err := s.kube.Get(r.Context(), client.ObjectKey{Name: ga.Namespace}, &obj); err != nil || obj.Labels[s.cfg.OptInLabel] != OptInValue {
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Renewal refused",
+			"Namespace "+ga.Namespace+" is not enabled for GPUs (any more): its assignments cannot be renewed and end at their expiry.")
+		return
+	}
+	s.renewAssignment(w, r, id, f, ga)
+}
+
+func (s *Server) handleAdminDelete(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker) {
+	ga := s.adminAssignmentTarget(w, r, id, fresh, verbDelete)
+	if ga == nil {
+		return
+	}
+	s.releaseAssignment(w, r, id, adminFlow(ga), ga)
+}
+
+// handleAdminDeleteConfirm is GET on the delete route: the confirmation of
+// the delete of an assignment pods use, for the version (uid) the page
+// showed. It writes nothing.
+func (s *Server) handleAdminDeleteConfirm(w http.ResponseWriter, r *http.Request) {
+	id, _ := auth.FromContext(r.Context())
+	ns, name := r.PathValue("namespace"), r.PathValue("name")
+	if len(validation.IsDNS1123Label(ns)) > 0 || len(validation.IsDNS1123Subdomain(name)) > 0 {
+		s.refuseNotFound(w, r)
+		return
+	}
+	ga := s.getAssignment(w, r, ns, name)
+	if ga == nil {
+		return
+	}
+	f := adminFlow(ga)
+	if uid := r.URL.Query().Get(fieldUID); uid != string(ga.UID) {
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
+		return
+	}
+	s.renderConfirmIn(w, r, id, f, ga)
+}
+
+// userEvent records a Normal event on ga for a user's write through the
+// portal; a failure is logged, the write stands.
+func (s *Server) userEvent(ctx context.Context, ga *v1alpha1.GPUAssignment, reason, msg string) {
+	if err := s.recordEvent(ctx, assignmentRef(ga), reason, msg); err != nil {
+		s.log.Warn("recording an event failed", "namespace", ga.Namespace, "object", ga.Name, "reason", reason, "error", err)
+	}
+}

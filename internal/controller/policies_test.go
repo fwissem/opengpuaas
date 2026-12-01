@@ -1,0 +1,2027 @@
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	authorizationv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
+	nodev1 "k8s.io/api/node/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+)
+
+// These tests exercise the admission policies and roles of deploy/base,
+// which installPolicies puts in place before the suite starts.
+
+const (
+	// testWorkloadsRole grants what the default edit role grants on claims,
+	// templates and pods (phase 0, check 4), so a denial in these tests comes
+	// from the admission policies and not from RBAC.
+	testWorkloadsRole = "envtest-workloads"
+	// gpuAssignmentsEditRole is the role aggregated into edit and admin.
+	gpuAssignmentsEditRole = "dra-gpu-portal-gpuassignments-edit"
+)
+
+var (
+	aliceIdentity  = rest.ImpersonationConfig{UserName: "alice", Groups: []string{"system:authenticated"}}
+	portalIdentity = rest.ImpersonationConfig{
+		UserName: portalSA,
+		Groups:   []string{"system:serviceaccounts", "system:serviceaccounts:dra-gpu-portal"},
+	}
+)
+
+// Test identities with RBAC from createTestRoles.
+var (
+	// policyAdminIdentity may update ValidatingAdmissionPolicies and
+	// ConfigMaps, without being a cluster admin.
+	policyAdminIdentity = rest.ImpersonationConfig{UserName: "policy-admin", Groups: []string{"system:authenticated"}}
+	// breakGlassIdentity may update gpuassignments/finalizers.
+	breakGlassIdentity = rest.ImpersonationConfig{UserName: "break-glass", Groups: []string{"system:authenticated"}}
+)
+
+// createTestRoles creates testWorkloadsRole and the rights of
+// paramsEditorIdentity, policyAdminIdentity and breakGlassIdentity.
+func createTestRoles(ctx context.Context) error {
+	objs := []client.Object{
+		&rbacv1.ClusterRole{
+			ObjectMeta: metav1.ObjectMeta{Name: testWorkloadsRole},
+			Rules: []rbacv1.PolicyRule{
+				{APIGroups: []string{"resource.k8s.io"}, Resources: []string{"resourceclaims", "resourceclaimtemplates"}, Verbs: []string{"*"}},
+				{APIGroups: []string{""}, Resources: []string{"pods", "pods/eviction", "pods/exec", "pods/attach", "pods/ephemeralcontainers"}, Verbs: []string{"*"}},
+			},
+		},
+		&rbacv1.Role{
+			ObjectMeta: metav1.ObjectMeta{Name: "params-editor", Namespace: "dra-gpu-portal"},
+			Rules:      []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"get", "update", "patch", "delete"}}},
+		},
+		&rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "params-editor", Namespace: "dra-gpu-portal"},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "params-editor"},
+			Subjects:   []rbacv1.Subject{userSubject(paramsEditorIdentity.UserName), userSubject(policyAdminIdentity.UserName)},
+		},
+		&rbacv1.ClusterRole{
+			ObjectMeta: metav1.ObjectMeta{Name: "envtest-policy-admin"},
+			Rules: []rbacv1.PolicyRule{{APIGroups: []string{"admissionregistration.k8s.io"},
+				Resources: []string{"validatingadmissionpolicies"}, Verbs: []string{"get", "update"}}},
+		},
+		&rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "envtest-policy-admin"},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "envtest-policy-admin"},
+			Subjects:   []rbacv1.Subject{userSubject(policyAdminIdentity.UserName)},
+		},
+		&rbacv1.ClusterRole{
+			ObjectMeta: metav1.ObjectMeta{Name: "envtest-break-glass"},
+			Rules: []rbacv1.PolicyRule{
+				{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"gpuassignments"}, Verbs: []string{"get", "update"}},
+				{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"gpuassignments/finalizers"}, Verbs: []string{"update"}},
+			},
+		},
+		&rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "envtest-break-glass"},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "envtest-break-glass"},
+			Subjects:   []rbacv1.Subject{userSubject(breakGlassIdentity.UserName)},
+		},
+		// The Admin view's writes of the portal (deploy/base/portal/
+		// clusterrole.yaml), plus get and update, and on namespaces every
+		// verb and subresource, so that a denial of the portal in these
+		// tests comes from portal-quota-protection or
+		// portal-namespace-protection, not from RBAC. otherSAIdentity holds
+		// the same rights, to show that the policies leave it alone.
+		&rbacv1.ClusterRole{
+			ObjectMeta: metav1.ObjectMeta{Name: "envtest-portal-admin-writes"},
+			Rules: []rbacv1.PolicyRule{
+				{APIGroups: []string{""}, Resources: []string{"resourcequotas"}, Verbs: []string{"get", "create", "update", "patch", "delete"}},
+				{APIGroups: []string{""}, Resources: []string{"namespaces", "namespaces/status", "namespaces/finalize"},
+					Verbs: []string{"get", "create", "update", "patch", "delete"}},
+			},
+		},
+		&rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "envtest-portal-admin-writes"},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "envtest-portal-admin-writes"},
+			Subjects:   []rbacv1.Subject{portalSubject, otherSASubject},
+		},
+	}
+	for _, obj := range objs {
+		if err := adminClient.Create(ctx, obj); err != nil {
+			return fmt.Errorf("create %T %s: %w", obj, obj.GetName(), err)
+		}
+	}
+	return nil
+}
+
+func clientAs(t *testing.T, id rest.ImpersonationConfig) client.Client {
+	t.Helper()
+	c, err := impersonatingClient(id)
+	if err != nil {
+		t.Fatalf("client for %s: %v", id.UserName, err)
+	}
+	return c
+}
+
+func userSubject(name string) rbacv1.Subject {
+	return rbacv1.Subject{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: name}
+}
+
+var portalSubject = rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: "dra-gpu-portal-portal", Namespace: "dra-gpu-portal"}
+
+// bindClusterRole binds a ClusterRole to subject in namespace ns.
+func bindClusterRole(t *testing.T, ns, role string, subject rbacv1.Subject) {
+	t.Helper()
+	rb := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{GenerateName: role + "-", Namespace: ns},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role},
+		Subjects:   []rbacv1.Subject{subject},
+	}
+	if err := adminClient.Create(testCtx(t), rb); err != nil {
+		t.Fatalf("bind %s in %s: %v", role, ns, err)
+	}
+}
+
+// canI asks the API server whether user may do verb on GPUAssignments (or
+// another resource of group) in ns.
+func canI(ctx context.Context, user, ns, verb, group, res, sub string) (bool, error) {
+	sar := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
+		User:   user,
+		Groups: []string{"system:authenticated"},
+		ResourceAttributes: &authorizationv1.ResourceAttributes{
+			Namespace: ns, Verb: verb, Group: group, Resource: res, Subresource: sub,
+		},
+	}}
+	if strings.HasPrefix(user, "system:serviceaccount:") {
+		sar.Spec.Groups = append(sar.Spec.Groups, "system:serviceaccounts", "system:serviceaccounts:dra-gpu-portal")
+	}
+	if err := adminClient.Create(ctx, sar); err != nil {
+		return false, err
+	}
+	return sar.Status.Allowed, nil
+}
+
+// waitForAccess waits until new RBAC bindings are in effect.
+func waitForAccess(t *testing.T, user, ns, verb, group, res string) {
+	t.Helper()
+	eventually(t, waitTimeout, fmt.Sprintf("%s may %s %s in %s", user, verb, res, ns), func(ctx context.Context) (bool, string) {
+		ok, err := canI(ctx, user, ns, verb, group, res, "")
+		return ok, fmt.Sprintf("allowed=%v err=%v", ok, err)
+	})
+}
+
+// policyNamespace creates a namespace the gpuassignment-policy binding
+// applies to, opted in when optIn, where alice has the edit role's rights on
+// claims, pods and GPUAssignments and the portal may write GPUAssignments.
+func policyNamespace(t *testing.T, optIn bool, annotations map[string]string) string {
+	t.Helper()
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+		Name:        "pol-" + randomSuffix(t),
+		Labels:      map[string]string{policyTestLabel: "true"},
+		Annotations: annotations,
+	}}
+	if optIn {
+		ns.Labels[testOptInLabel] = "true"
+	}
+	if err := adminClient.Create(testCtx(t), ns); err != nil {
+		t.Fatalf("create namespace: %v", err)
+	}
+	bindClusterRole(t, ns.Name, testWorkloadsRole, userSubject("alice"))
+	bindClusterRole(t, ns.Name, gpuAssignmentsEditRole, userSubject("alice"))
+	bindClusterRole(t, ns.Name, gpuAssignmentsEditRole, portalSubject)
+	waitForAccess(t, "alice", ns.Name, "create", "resource.k8s.io", "resourceclaims")
+	waitForAccess(t, "alice", ns.Name, "create", v1alpha1.GroupVersion.Group, "gpuassignments")
+	waitForAccess(t, portalSA, ns.Name, "update", v1alpha1.GroupVersion.Group, "gpuassignments")
+	return ns.Name
+}
+
+func setOptIn(t *testing.T, ns string, optIn bool) {
+	t.Helper()
+	ctx := testCtx(t)
+	var obj corev1.Namespace
+	if err := adminClient.Get(ctx, client.ObjectKey{Name: ns}, &obj); err != nil {
+		t.Fatal(err)
+	}
+	if optIn {
+		obj.Labels[testOptInLabel] = "true"
+	} else {
+		delete(obj.Labels, testOptInLabel)
+	}
+	if err := adminClient.Update(ctx, &obj); err != nil {
+		t.Fatalf("change opt-in of %s: %v", ns, err)
+	}
+}
+
+func claimSpec() resourcev1.ResourceClaimSpec {
+	return resourcev1.ResourceClaimSpec{Devices: resourcev1.DeviceClaim{Requests: []resourcev1.DeviceRequest{{
+		Name:    RequestName,
+		Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: testDeviceClass},
+	}}}}
+}
+
+// plainClaim is a claim nobody in particular made: no labels, no owner.
+func plainClaim(ns, name string) *resourcev1.ResourceClaim {
+	return &resourcev1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Spec: claimSpec()}
+}
+
+func plainTemplate(ns, name string) *resourcev1.ResourceClaimTemplate {
+	return &resourcev1.ResourceClaimTemplate{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+		Spec:       resourcev1.ResourceClaimTemplateSpec{Spec: claimSpec()},
+	}
+}
+
+func plainPod(ns, name string) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: testImage}}},
+	}
+}
+
+func plainAssignment(ns, name string, d time.Duration) *v1alpha1.GPUAssignment {
+	return &v1alpha1.GPUAssignment{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+		Spec: v1alpha1.GPUAssignmentSpec{
+			Pool:     testDeviceClass,
+			Memory:   resource.MustParse("20Gi"),
+			Duration: metav1.Duration{Duration: d},
+		},
+	}
+}
+
+// fakeAssignment is an owner for objects the controller would create. It is
+// never stored, so the running controller has nothing to reconcile.
+func fakeAssignment(t *testing.T, ns string) *v1alpha1.GPUAssignment {
+	t.Helper()
+	return &v1alpha1.GPUAssignment{
+		TypeMeta:   metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "GPUAssignment"},
+		ObjectMeta: metav1.ObjectMeta{Name: "owner-" + randomSuffix(t), Namespace: ns, UID: types.UID("00000000-0000-0000-0000-" + randomSuffix(t) + "0000")},
+	}
+}
+
+// wantDenied checks that err is an admission denial carrying want.
+func wantDenied(t *testing.T, what string, err error, want string) {
+	t.Helper()
+	switch {
+	case err == nil:
+		t.Errorf("%s: allowed, want denied with %q", what, want)
+	case !apierrors.IsForbidden(err) && !apierrors.IsInvalid(err):
+		t.Errorf("%s: got %v, want a forbidden error with %q", what, err, want)
+	case !strings.Contains(err.Error(), want):
+		t.Errorf("%s: got %q, want it to contain %q", what, err.Error(), want)
+	}
+}
+
+func wantAllowed(t *testing.T, what string, err error) {
+	t.Helper()
+	if err != nil {
+		t.Errorf("%s: %v, want allowed", what, err)
+	}
+}
+
+// otherClassClaim requests another device class, which the policies leave alone.
+func otherClassClaim(ns, name string) *resourcev1.ResourceClaim {
+	c := plainClaim(ns, name)
+	c.Spec.Devices.Requests[0].Exactly.DeviceClassName = "other.example.com"
+	return c
+}
+
+// poolBClaim requests the second pool.
+func poolBClaim(ns, name string) *resourcev1.ResourceClaim {
+	c := plainClaim(ns, name)
+	c.Spec.Devices.Requests[0].Exactly.DeviceClassName = testPoolB
+	return c
+}
+
+// firstAvailableClaim asks for the GPU class as the second choice.
+func firstAvailableClaim(ns, name string) *resourcev1.ResourceClaim {
+	c := plainClaim(ns, name)
+	c.Spec.Devices.Requests[0].Exactly = nil
+	c.Spec.Devices.Requests[0].FirstAvailable = []resourcev1.DeviceSubRequest{
+		{Name: "other", DeviceClassName: "other.example.com", AllocationMode: resourcev1.DeviceAllocationModeExactCount, Count: 1},
+		{Name: "gpu", DeviceClassName: testDeviceClass, AllocationMode: resourcev1.DeviceAllocationModeExactCount, Count: 1},
+	}
+	return c
+}
+
+func templateOf(c *resourcev1.ResourceClaim) *resourcev1.ResourceClaimTemplate {
+	return &resourcev1.ResourceClaimTemplate{
+		ObjectMeta: metav1.ObjectMeta{Name: c.Name, Namespace: c.Namespace},
+		Spec:       resourcev1.ResourceClaimTemplateSpec{Spec: c.Spec},
+	}
+}
+
+func TestPolicyUserCannotWriteGPUClaims(t *testing.T) {
+	ctx := testCtx(t)
+	alice := clientAs(t, aliceIdentity)
+	on := policyNamespace(t, true, nil)
+	off := policyNamespace(t, false, nil)
+
+	// GPU claims and templates are protected in every namespace, opted in or not.
+	for _, ns := range []string{on, off} {
+		for _, obj := range []client.Object{
+			plainClaim(ns, "mine"), templateOf(plainClaim(ns, "mine")),
+			poolBClaim(ns, "mine-b"), templateOf(poolBClaim(ns, "mine-b")),
+			firstAvailableClaim(ns, "second-choice"), templateOf(firstAvailableClaim(ns, "second-choice")),
+		} {
+			wantDenied(t, fmt.Sprintf("%T %s create in %s", obj, obj.GetName(), ns), alice.Create(ctx, obj), denyMessage)
+		}
+
+		// Objects that exist already, made by an allowed writer.
+		claim, tmpl := plainClaim(ns, "existing"), plainTemplate(ns, "existing")
+		for _, obj := range []client.Object{claim, tmpl} {
+			if err := k8sClient.Create(ctx, obj); err != nil {
+				t.Fatalf("create %T: %v", obj, err)
+			}
+			edited := obj.DeepCopyObject().(client.Object)
+			edited.SetLabels(map[string]string{"edited": "true"})
+			wantDenied(t, fmt.Sprintf("%T update in %s", obj, ns), alice.Update(ctx, edited), denyMessage)
+			wantDenied(t, fmt.Sprintf("%T delete in %s", obj, ns), alice.Delete(ctx, obj), denyMessage)
+		}
+
+		// Claims for other device classes are the user's own business.
+		for _, obj := range []client.Object{otherClassClaim(ns, "other"), templateOf(otherClassClaim(ns, "other"))} {
+			wantAllowed(t, fmt.Sprintf("%T create for another class in %s", obj, ns), alice.Create(ctx, obj))
+			obj.SetLabels(map[string]string{"edited": "true"})
+			wantAllowed(t, fmt.Sprintf("%T update for another class in %s", obj, ns), alice.Update(ctx, obj))
+			wantAllowed(t, fmt.Sprintf("%T delete for another class in %s", obj, ns), alice.Delete(ctx, obj))
+		}
+
+		// A claim of two alternatives where only the second names a pool, as
+		// the controller's packed claims would look to a user: neither
+		// creating, editing nor turning a claim of another class into one
+		// is allowed.
+		twoAlt := func(name string) *resourcev1.ResourceClaim {
+			c := plainClaim(ns, name)
+			c.Spec.Devices.Requests[0].Exactly = nil
+			c.Spec.Devices.Requests[0].FirstAvailable = []resourcev1.DeviceSubRequest{
+				{Name: SubRequestPreferred, DeviceClassName: "other.example.com", AllocationMode: resourcev1.DeviceAllocationModeExactCount, Count: 1},
+				{Name: SubRequestAny, DeviceClassName: testDeviceClass, AllocationMode: resourcev1.DeviceAllocationModeExactCount, Count: 1},
+			}
+			return c
+		}
+		wantDenied(t, "two-alternative claim create in "+ns, alice.Create(ctx, twoAlt("two-alt")), denyMessage)
+		// The controller's three-alternative claim (position preference),
+		// as it builds it and with only the last alternative on a pool.
+		threeAlt := positionClaim(t, ns, testDeviceClass, testDriver)
+		threeAlt.OwnerReferences = nil
+		wantDenied(t, "three-alternative claim create in "+ns, alice.Create(ctx, threeAlt), denyMessage)
+		wantDenied(t, "three-alternative claim template create in "+ns, alice.Create(ctx, templateOf(threeAlt)), denyMessage)
+		lastOnPool := positionClaim(t, ns, testDeviceClass, testDriver)
+		lastOnPool.OwnerReferences = nil
+		lastOnPool.Name = "three-alt-last"
+		lastOnPool.Spec.Devices.Requests[0].FirstAvailable[0].DeviceClassName = "other.example.com"
+		lastOnPool.Spec.Devices.Requests[0].FirstAvailable[1].DeviceClassName = "other.example.com"
+		wantDenied(t, "three-alternative claim with only any on a pool, create in "+ns, alice.Create(ctx, lastOnPool), denyMessage)
+		existing := twoAlt("two-alt-existing")
+		if err := k8sClient.Create(ctx, existing); err != nil {
+			t.Fatalf("create two-alternative claim: %v", err)
+		}
+		edited := existing.DeepCopy()
+		edited.Labels = map[string]string{"edited": "true"}
+		wantDenied(t, "two-alternative claim update in "+ns, alice.Update(ctx, edited), denyMessage)
+		// Claim specs are immutable, so a claim of another class cannot be
+		// turned into a GPU one; the API server refuses that first.
+		mine := otherClassClaim(ns, "becomes-gpu")
+		if err := alice.Create(ctx, mine); err != nil {
+			t.Fatalf("create claim of another class: %v", err)
+		}
+		turned := twoAlt("becomes-gpu")
+		turned.ResourceVersion = mine.ResourceVersion
+		if err := alice.Update(ctx, turned); err == nil {
+			t.Errorf("turning a claim of another class into a two-alternative GPU claim in %s: allowed, want denied", ns)
+		}
+	}
+}
+
+// TestPolicyExemptWriters checks each exempt Kubernetes identity by its exact
+// name, and near misses, so a typo in an exemption fails here.
+func TestPolicyExemptWriters(t *testing.T) {
+	ns := policyNamespace(t, false, nil)
+	ctx := testCtx(t)
+	claim, tmpl := plainClaim(ns, "gpu"), plainTemplate(ns, "gpu")
+	// Labelled, so the controller's own restrictions let it delete the claim too.
+	claim.Labels = map[string]string{LabelPartOf: PartOfValue}
+	pod := plainPod(ns, "alloc")
+	pod.Labels = map[string]string{LabelRole: RoleAllocation}
+	for _, obj := range []client.Object{claim, tmpl, pod} {
+		if err := k8sClient.Create(ctx, obj); err != nil {
+			t.Fatalf("create %T: %v", obj, err)
+		}
+	}
+	as := func(user string) client.Client {
+		return clientAs(t, rest.ImpersonationConfig{UserName: user, Groups: []string{"system:masters"}})
+	}
+	kubeSystem := func(name string) string { return "system:serviceaccount:kube-system:" + name }
+	editedClaim := func() *resourcev1.ResourceClaim {
+		c := claim.DeepCopy()
+		c.Labels["edited"] = "true"
+		return c
+	}
+	editedPod := func() *corev1.Pod {
+		p := pod.DeepCopy()
+		p.Labels["edited"] = "true"
+		return p
+	}
+
+	// Claims and templates: every operation.
+	for _, user := range []string{kubeSystem("resource-claim-controller"), kubeSystem("generic-garbage-collector"),
+		kubeSystem("namespace-controller"), controllerSA} {
+		c := as(user)
+		wantAllowed(t, user+" deletes a GPU claim", c.Delete(ctx, claim, client.DryRunAll))
+		wantAllowed(t, user+" deletes a GPU claim template", c.Delete(ctx, tmpl, client.DryRunAll))
+	}
+	// The scheduler: claim UPDATE only (the finalizer). Creating a claim
+	// itself is the extended-resource path to a GPU.
+	scheduler := as("system:kube-scheduler")
+	wantAllowed(t, "scheduler updates a GPU claim", scheduler.Update(ctx, editedClaim(), client.DryRunAll))
+	wantDenied(t, "scheduler creates a GPU claim", scheduler.Create(ctx, plainClaim(ns, "scheduled"), client.DryRunAll), denyMessage)
+	wantDenied(t, "scheduler deletes a GPU claim", scheduler.Delete(ctx, claim, client.DryRunAll), denyMessage)
+	wantDenied(t, "scheduler creates a GPU claim template", scheduler.Create(ctx, plainTemplate(ns, "scheduled"), client.DryRunAll), denyMessage)
+
+	// Allocation pods: every operation.
+	for _, user := range []string{kubeSystem("resource-claim-controller"), kubeSystem("generic-garbage-collector"),
+		kubeSystem("namespace-controller"), kubeSystem("pod-garbage-collector"), "system:kube-scheduler"} {
+		c := as(user)
+		wantAllowed(t, user+" updates an allocation pod", c.Update(ctx, editedPod(), client.DryRunAll))
+		wantAllowed(t, user+" deletes an allocation pod", c.Delete(ctx, pod, client.DryRunAll))
+	}
+	// Allocation pods: DELETE only.
+	for _, user := range []string{"system:node:worker-1", kubeSystem("taint-eviction-controller")} {
+		c := as(user)
+		wantAllowed(t, user+" deletes an allocation pod", c.Delete(ctx, pod, client.DryRunAll))
+		wantDenied(t, user+" updates an allocation pod", c.Update(ctx, editedPod(), client.DryRunAll), denyMessage)
+	}
+	// Nodes and the pod garbage collector write pods, never claims.
+	wantDenied(t, "a node deletes a GPU claim", as("system:node:worker-1").Delete(ctx, claim, client.DryRunAll), denyMessage)
+	wantDenied(t, "the pod garbage collector deletes a GPU claim",
+		as(kubeSystem("pod-garbage-collector")).Delete(ctx, claim, client.DryRunAll), denyMessage)
+	for _, user := range []string{kubeSystem("replicaset-controller"), kubeSystem("resource-claim-controller-x"),
+		"system:kube-scheduler-x", "system:admin", "alice"} {
+		c := as(user)
+		wantDenied(t, user+" deletes a GPU claim", c.Delete(ctx, claim, client.DryRunAll), denyMessage)
+		wantDenied(t, user+" deletes an allocation pod", c.Delete(ctx, pod, client.DryRunAll), denyMessage)
+	}
+	// The real thing, with the node stand-in: a kubelet deleting the pod.
+	wantAllowed(t, "node deletes the allocation pod", clientAs(t, nodeIdentity).Delete(ctx, pod))
+}
+
+// TestPolicyNoGPUThroughPodResources: a pod may not request the GPU class as
+// an extended resource, which would make the scheduler create a claim for it.
+func TestPolicyNoGPUThroughPodResources(t *testing.T) {
+	alice := clientAs(t, aliceIdentity)
+	ns := policyNamespace(t, false, nil)
+	const denial = "GPUs are requested through a GPUAssignment, not through pod resources"
+	gpu := corev1.ResourceName("deviceclass.resource.kubernetes.io/" + testDeviceClass)
+
+	// withResource gives the main or the init container one unit of res.
+	withResource := func(name string, init bool, res corev1.ResourceName) *corev1.Pod {
+		p := plainPod(ns, name)
+		qty := corev1.ResourceList{res: resource.MustParse("1")}
+		c := corev1.Container{Name: "c", Image: testImage, Resources: corev1.ResourceRequirements{Requests: qty, Limits: qty}}
+		if init {
+			p.Spec.InitContainers = []corev1.Container{c}
+			p.Spec.InitContainers[0].Name = "init"
+		} else {
+			p.Spec.Containers = []corev1.Container{c}
+		}
+		return p
+	}
+	cases := []struct {
+		name string
+		pod  *corev1.Pod
+		want string
+	}{
+		{"GPU class in a container", withResource("gpu", false, gpu), denial},
+		{"second pool in a container", withResource("gpu-b", false, corev1.ResourceName("deviceclass.resource.kubernetes.io/"+testPoolB)), denial},
+		{"GPU class in an init container", withResource("gpu-init", true, gpu), denial},
+		{"ordinary resources", withResource("cpu", false, corev1.ResourceCPU), ""},
+		{"another extended resource", withResource("fpga", false, "example.com/fpga"), ""},
+		{"another device class", withResource("other", false, "deviceclass.resource.kubernetes.io/other.example.com"), ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := alice.Create(testCtx(t), tc.pod, client.DryRunAll)
+			if tc.want == "" {
+				wantAllowed(t, tc.name, err)
+			} else {
+				wantDenied(t, tc.name, err, tc.want)
+			}
+		})
+	}
+}
+
+// connect sends a CONNECT request for pods/<sub> (exec or attach) as id. The
+// policies decide before the API server looks for a running container, so a
+// request they let through fails later for another reason.
+func connect(ctx context.Context, t *testing.T, id rest.ImpersonationConfig, ns, pod, sub string) error {
+	t.Helper()
+	cs, err := kubernetes.NewForConfig(impersonating(testCfg, id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := cs.CoreV1().RESTClient().Post().Namespace(ns).Resource("pods").Name(pod).SubResource(sub).
+		Param("container", "c").Param("stdout", "true")
+	if sub == "exec" {
+		req = req.Param("command", "true")
+	}
+	return req.Do(ctx).Error()
+}
+
+// wantNotDeniedByPolicy checks that a request that cannot succeed in envtest
+// was not refused by an admission policy.
+func wantNotDeniedByPolicy(t *testing.T, what string, err error) {
+	t.Helper()
+	if err != nil && strings.Contains(err.Error(), "ValidatingAdmissionPolicy") {
+		t.Errorf("%s: denied by a policy: %v", what, err)
+	}
+}
+
+func TestPolicyUserCannotTouchAllocationPod(t *testing.T) {
+	ctx := testCtx(t)
+	alice := clientAs(t, aliceIdentity)
+
+	on := policyNamespace(t, true, nil)
+
+	// Created by the control-plane stand-in (nodes may only delete pods).
+	pod := plainPod(on, AllocationPodName("touch"))
+	pod.Labels = map[string]string{LabelRole: RoleAllocation}
+	if err := k8sClient.Create(ctx, pod); err != nil {
+		t.Fatalf("create allocation pod: %v", err)
+	}
+
+	edited := pod.DeepCopy()
+	edited.Labels["edited"] = "true"
+	wantDenied(t, "edit of an allocation pod", alice.Update(ctx, edited), denyMessage)
+	unlabelled := pod.DeepCopy()
+	delete(unlabelled.Labels, LabelRole)
+	wantDenied(t, "removing the allocation label", alice.Update(ctx, unlabelled), denyMessage)
+	debug := pod.DeepCopy()
+	debug.Spec.EphemeralContainers = []corev1.EphemeralContainer{{EphemeralContainerCommon: corev1.EphemeralContainerCommon{
+		Name: "debug", Image: testImage, TerminationMessagePolicy: corev1.TerminationMessageReadFile, ImagePullPolicy: corev1.PullIfNotPresent,
+	}}}
+	wantDenied(t, "adding an ephemeral container", alice.SubResource("ephemeralcontainers").Update(ctx, debug), denyMessage)
+	wantDenied(t, "eviction of an allocation pod", evict(ctx, alice, pod), denyMessage)
+	wantDenied(t, "exec into an allocation pod", connect(ctx, t, aliceIdentity, on, pod.Name, "exec"), denyMessage)
+	wantDenied(t, "attach to an allocation pod", connect(ctx, t, aliceIdentity, on, pod.Name, "attach"), denyMessage)
+	wantDenied(t, "delete of an allocation pod", alice.Delete(ctx, pod), denyMessage)
+
+	own := plainPod(on, "own")
+	own.Labels = map[string]string{LabelRole: RoleAllocation}
+	wantDenied(t, "create of a pod with the allocation label", alice.Create(ctx, own, client.DryRunAll), denyMessage)
+
+	// An ordinary pod is not the policies' business.
+	own = plainPod(on, "own")
+	wantAllowed(t, "create of an ordinary pod", alice.Create(ctx, own))
+	wantAllowed(t, "eviction of an ordinary pod", evict(ctx, alice, own))
+	wantNotDeniedByPolicy(t, "exec into an ordinary pod", connect(ctx, t, aliceIdentity, on, own.Name, "exec"))
+	own.Labels = map[string]string{LabelRole: RoleAllocation}
+	wantDenied(t, "adding the allocation label", alice.Update(ctx, own), denyMessage)
+	wantAllowed(t, "delete of an ordinary pod", alice.Delete(ctx, plainPod(on, "own")))
+}
+
+func TestPolicyParamsProtection(t *testing.T) {
+	ctx := testCtx(t)
+	key := client.ObjectKey{Namespace: "dra-gpu-portal", Name: policyParamsName}
+	// update: dry-run update of the parameter ConfigMap as c, retried on a conflict.
+	update := func(ctx context.Context, c client.Client) error {
+		return retry.RetryOnConflict(conflictBackoff, func() error {
+			var cm corev1.ConfigMap
+			if err := adminClient.Get(ctx, key, &cm); err != nil {
+				return err
+			}
+			cm.Data["maxDuration"] = "8760h"
+			return c.Update(ctx, &cm, client.DryRunAll)
+		})
+	}
+	editor := clientAs(t, paramsEditorIdentity)
+	wantDenied(t, "update by a ConfigMap editor", update(ctx, editor), paramsDenial)
+	wantDenied(t, "delete by a ConfigMap editor", editor.Delete(ctx, &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name},
+	}, client.DryRunAll), paramsDenial)
+	policyAdmin := clientAs(t, policyAdminIdentity)
+	eventually(t, waitTimeout, "update by a policy administrator", func(ctx context.Context) (bool, string) {
+		err := update(ctx, policyAdmin)
+		return err == nil, fmt.Sprint(err)
+	})
+	wantAllowed(t, "update by a cluster admin", update(ctx, adminClient))
+}
+
+// conformingPod is an allocation pod as the controller builds it.
+func conformingPod(t *testing.T, ns string) *corev1.Pod {
+	t.Helper()
+	ga := fakeAssignment(t, ns)
+	pod := buildAllocationPod(ga, ClaimName(ga.Name), testImage, nil)
+	if err := controllerutil.SetControllerReference(ga, pod, testScheme); err != nil {
+		t.Fatal(err)
+	}
+	return pod
+}
+
+func TestPolicyControllerPodCreate(t *testing.T) {
+	ctx := testCtx(t)
+	controller := clientAs(t, controllerIdentity)
+	on := policyNamespace(t, true, nil)
+	off := policyNamespace(t, false, nil)
+
+	// The RuntimeClass admission plugin refuses an unknown class before the
+	// policies run, so the class the test names exists.
+	rc := &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: "kata-" + randomSuffix(t)}, Handler: "kata"}
+	if err := adminClient.Create(ctx, rc); err != nil {
+
+		t.Fatal(err)
+	}
+	wantAllowed(t, "conforming allocation pod", controller.Create(ctx, conformingPod(t, on), client.DryRunAll))
+	// The API server's DefaultTolerationSeconds plugin adds these to every pod;
+	// a pod that already carries them is accepted the same.
+	withDefaults := conformingPod(t, on)
+	withDefaults.Spec.Tolerations = []corev1.Toleration{
+		{Key: "node.kubernetes.io/not-ready", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: ptr.To[int64](300)},
+		{Key: "node.kubernetes.io/unreachable", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: ptr.To[int64](300)},
+	}
+	wantAllowed(t, "conforming allocation pod with the default tolerations", controller.Create(ctx, withDefaults, client.DryRunAll))
+	// What OpenShift's admission adds before the policy sees the pod (seen on
+	// the development cluster): the memory-pressure toleration for a
+	// Burstable pod, the restricted-v2 SCC's pod and container security
+	// context, the default ServiceAccount, priority and scheduling defaults.
+	openshift := conformingPod(t, on)
+	openshift.Spec.Tolerations = []corev1.Toleration{
+		{Key: "node.kubernetes.io/not-ready", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: ptr.To[int64](300)},
+		{Key: "node.kubernetes.io/unreachable", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: ptr.To[int64](300)},
+		{Key: "node.kubernetes.io/memory-pressure", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule},
+	}
+	openshift.Spec.SecurityContext.FSGroup = ptr.To[int64](1000680000)
+	openshift.Spec.SecurityContext.SELinuxOptions = &corev1.SELinuxOptions{Level: "s0:c26,c15"}
+	openshift.Spec.Containers[0].SecurityContext.RunAsUser = ptr.To[int64](1000680000)
+	openshift.Spec.ServiceAccountName = "default"
+	openshift.Spec.Priority = ptr.To[int32](0)
+	openshift.Spec.SchedulerName = corev1.DefaultSchedulerName
+	openshift.Spec.PreemptionPolicy = ptr.To(corev1.PreemptLowerPriority)
+	openshift.Spec.DNSPolicy = corev1.DNSClusterFirst
+	wantAllowed(t, "allocation pod as OpenShift's admission leaves it", controller.Create(ctx, openshift, client.DryRunAll))
+	// A tainted GPU node: the pod as the controller builds it with
+	// --allocation-pod-tolerations naming a key the policy lists, alone and
+	// next to the platform's tolerations.
+	ga := fakeAssignment(t, on)
+	tolerating := buildAllocationPod(ga, ClaimName(ga.Name), testImage, []string{testTaintKey})
+	if err := controllerutil.SetControllerReference(ga, tolerating, testScheme); err != nil {
+		t.Fatal(err)
+	}
+	wantAllowed(t, "allocation pod tolerating a listed taint key", controller.Create(ctx, tolerating, client.DryRunAll))
+	tolerating.Spec.Tolerations = append(slices.Clone(openshift.Spec.Tolerations), tolerating.Spec.Tolerations...)
+	wantAllowed(t, "allocation pod tolerating a listed taint key and the platform's taints", controller.Create(ctx, tolerating, client.DryRunAll))
+
+	cases := []struct {
+		name   string
+		mutate func(*corev1.Pod)
+		want   string
+	}{
+		{"namespace not opted in", func(p *corev1.Pod) { p.Namespace = off }, "may create pods only in namespaces labelled gaas/enabled=true, and " + off + " is not"},
+		{"no allocation label", func(p *corev1.Pod) { delete(p.Labels, LabelRole) }, "must carry the label gaas.dra-gpu-portal.io/role=allocation"},
+		{"no owner reference", func(p *corev1.Pod) { p.OwnerReferences = nil }, "exactly one owner reference"},
+		{"second owner reference", func(p *corev1.Pod) {
+			p.OwnerReferences = append(p.OwnerReferences, metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: "x", UID: "11111111-0000-0000-0000-000000000000"})
+		}, "exactly one owner reference"},
+		{"owner not a GPUAssignment", func(p *corev1.Pod) {
+			p.OwnerReferences[0].Kind = "ReplicaSet"
+			p.OwnerReferences[0].APIVersion = "apps/v1"
+		}, "exactly one owner reference"},
+		{"owner reference not a controller", func(p *corev1.Pod) { p.OwnerReferences[0].Controller = ptr.To(false) }, "exactly one owner reference"},
+		{"wrong image", func(p *corev1.Pod) { p.Spec.Containers[0].Image = "registry.example.com/other:latest" }, "single container running " + testImage},
+		{"second container", func(p *corev1.Pod) {
+			p.Spec.Containers = append(p.Spec.Containers, corev1.Container{Name: "extra", Image: testImage})
+		}, "single container running"},
+		{"init container", func(p *corev1.Pod) {
+			p.Spec.InitContainers = []corev1.Container{{Name: "init", Image: "registry.example.com/other:latest"}}
+		}, "must not have init or ephemeral containers"},
+		{"volume", func(p *corev1.Pod) {
+			p.Spec.Volumes = []corev1.Volume{{Name: "v", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+		}, "must not have volumes"},
+		{"host network", func(p *corev1.Pod) { p.Spec.HostNetwork = true }, "must not use the host network"},
+		{"host PID", func(p *corev1.Pod) { p.Spec.HostPID = true }, "must not use the host network, PID or IPC"},
+		{"host IPC", func(p *corev1.Pod) { p.Spec.HostIPC = true }, "must not use the host network, PID or IPC"},
+		{"token mounted", func(p *corev1.Pod) { p.Spec.AutomountServiceAccountToken = ptr.To(true) }, "automountServiceAccountToken to false"},
+		{"token default", func(p *corev1.Pod) { p.Spec.AutomountServiceAccountToken = nil }, "automountServiceAccountToken to false"},
+		{"other service account", func(p *corev1.Pod) { p.Spec.ServiceAccountName = "builder" }, "default ServiceAccount"},
+		{"restart policy", func(p *corev1.Pod) { p.Spec.RestartPolicy = corev1.RestartPolicyAlways }, "restartPolicy Never"},
+		{"other command", func(p *corev1.Pod) { p.Spec.Containers[0].Command = []string{"/bin/sh", "-c", "curl evil"} }, "must run /usr/bin/sleep infinity"},
+		{"arguments", func(p *corev1.Pod) { p.Spec.Containers[0].Args = []string{"extra"} }, "must run /usr/bin/sleep infinity"},
+		{"env", func(p *corev1.Pod) { p.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "A", Value: "b"}} }, "must not set environment variables"},
+		{"envFrom", func(p *corev1.Pod) {
+			p.Spec.Containers[0].EnvFrom = []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "s"}}}}
+		}, "must not set environment variables"},
+		{"no security context", func(p *corev1.Pod) { p.Spec.Containers[0].SecurityContext = nil }, "must drop all capabilities"},
+		{"privileged", func(p *corev1.Pod) {
+			p.Spec.Containers[0].SecurityContext.Privileged = ptr.To(true)
+			p.Spec.Containers[0].SecurityContext.AllowPrivilegeEscalation = nil
+		}, "must drop all capabilities, add none, and not be privileged"},
+		{"privilege escalation", func(p *corev1.Pod) { p.Spec.Containers[0].SecurityContext.AllowPrivilegeEscalation = ptr.To(true) }, "not be privileged or allow privilege escalation"},
+		{"capabilities kept", func(p *corev1.Pod) {
+			p.Spec.Containers[0].SecurityContext.Capabilities.Drop = []corev1.Capability{"NET_RAW"}
+		}, "must drop all capabilities"},
+		{"capability added", func(p *corev1.Pod) {
+			p.Spec.Containers[0].SecurityContext.Capabilities.Add = []corev1.Capability{"SYS_ADMIN"}
+		}, "must drop all capabilities, add none"},
+		{"writable root filesystem", func(p *corev1.Pod) { p.Spec.Containers[0].SecurityContext.ReadOnlyRootFilesystem = ptr.To(false) }, "read-only root filesystem"},
+		{"root allowed", func(p *corev1.Pod) { p.Spec.Containers[0].SecurityContext.RunAsNonRoot = nil }, "must run as non-root"},
+		{"more cpu", func(p *corev1.Pod) {
+			p.Spec.Containers[0].Resources.Requests[corev1.ResourceCPU] = resource.MustParse("6m")
+		}, "must request cpu 5m and memory 8Mi"},
+		{"higher memory limit", func(p *corev1.Pod) {
+			p.Spec.Containers[0].Resources.Limits[corev1.ResourceMemory] = resource.MustParse("1Gi")
+		}, "limit them to 50m and 32Mi"},
+		{"no limits", func(p *corev1.Pod) { p.Spec.Containers[0].Resources.Limits = nil }, "limit them to 50m and 32Mi"},
+		{"extended resource", func(p *corev1.Pod) {
+			p.Spec.Containers[0].Resources.Requests["example.com/gpu"] = resource.MustParse("1")
+			p.Spec.Containers[0].Resources.Limits["example.com/gpu"] = resource.MustParse("1")
+		}, "must request cpu 5m and memory 8Mi"},
+		{"device attached to the container", func(p *corev1.Pod) {
+			p.Spec.Containers[0].Resources.Claims = []corev1.ResourceClaim{{Name: allocationClaimRef}}
+		}, "attach no device to its container"},
+		{"claim template", func(p *corev1.Pod) {
+			p.Spec.ResourceClaims[0].ResourceClaimName = nil
+			p.Spec.ResourceClaims[0].ResourceClaimTemplateName = ptr.To("tmpl")
+		}, "exactly one claim by name, and no claim template"},
+		{"second claim", func(p *corev1.Pod) {
+			p.Spec.ResourceClaims = append(p.Spec.ResourceClaims, corev1.PodResourceClaim{Name: "other", ResourceClaimName: ptr.To("other")})
+		}, "exactly one claim by name"},
+		{"node name", func(p *corev1.Pod) { p.Spec.NodeName = "worker-1" }, "must not set nodeName"},
+		{"priority class", func(p *corev1.Pod) { p.Spec.PriorityClassName = "system-node-critical" }, "must not set nodeName, priorityClassName"},
+		{"runtime class", func(p *corev1.Pod) { p.Spec.RuntimeClassName = ptr.To(rc.Name) }, "runtimeClassName"},
+		{"affinity", func(p *corev1.Pod) {
+			p.Spec.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+				NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "k", Operator: corev1.NodeSelectorOpExists}}}},
+			}}}
+		}, "affinity"},
+		{"host aliases", func(p *corev1.Pod) {
+			p.Spec.HostAliases = []corev1.HostAlias{{IP: "10.0.0.1", Hostnames: []string{"api"}}}
+		}, "hostAliases"},
+		{"scheduling gate", func(p *corev1.Pod) { p.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: "example.com/hold"}} }, "schedulingGates"},
+		{"toleration", func(p *corev1.Pod) {
+			p.Spec.Tolerations = []corev1.Toleration{{Key: "node-role.kubernetes.io/control-plane", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}}
+		}, "must not set tolerations"},
+		{"equal toleration on a node taint", func(p *corev1.Pod) {
+			p.Spec.Tolerations = []corev1.Toleration{{Key: "node.kubernetes.io/memory-pressure", Operator: corev1.TolerationOpEqual, Value: "x", Effect: corev1.TaintEffectNoSchedule}}
+		}, "must not set tolerations"},
+		{"toleration without effect", func(p *corev1.Pod) {
+			p.Spec.Tolerations = []corev1.Toleration{{Key: "node.kubernetes.io/unschedulable", Operator: corev1.TolerationOpExists}}
+		}, "must not set tolerations"},
+		{"toleration of an unlisted taint key", func(p *corev1.Pod) {
+			p.Spec.Tolerations = []corev1.Toleration{{Key: "example.com/dedicated", Operator: corev1.TolerationOpExists}}
+		}, "must not set tolerations"},
+		{"listed taint key with a value", func(p *corev1.Pod) {
+			p.Spec.Tolerations = []corev1.Toleration{{Key: testTaintKey, Operator: corev1.TolerationOpEqual, Value: "present"}}
+		}, "must not set tolerations"},
+		{"listed taint key with operator Equal", func(p *corev1.Pod) {
+			p.Spec.Tolerations = []corev1.Toleration{{Key: testTaintKey, Operator: corev1.TolerationOpEqual}}
+		}, "must not set tolerations"},
+		{"listed taint key with an effect", func(p *corev1.Pod) {
+			p.Spec.Tolerations = []corev1.Toleration{{Key: testTaintKey, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}}
+		}, "must not set tolerations"},
+		{"listed taint key next to an unlisted one", func(p *corev1.Pod) {
+			p.Spec.Tolerations = []corev1.Toleration{
+				{Key: testTaintKey, Operator: corev1.TolerationOpExists},
+				{Key: "node-role.kubernetes.io/control-plane", Operator: corev1.TolerationOpExists},
+			}
+		}, "must not set tolerations"},
+		{"wildcard toleration (no key)", func(p *corev1.Pod) {
+			p.Spec.Tolerations = []corev1.Toleration{{Operator: corev1.TolerationOpExists}}
+		}, "must not set tolerations"},
+		{"PreferNoSchedule on a node.kubernetes.io/ key", func(p *corev1.Pod) {
+			p.Spec.Tolerations = []corev1.Toleration{{Key: "node.kubernetes.io/memory-pressure", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectPreferNoSchedule}}
+		}, "must not set tolerations"},
+		// tolerationSeconds needs the effect NoExecute, which a listed key
+		// may not carry.
+		{"listed taint key with tolerationSeconds", func(p *corev1.Pod) {
+			p.Spec.Tolerations = []corev1.Toleration{{Key: testTaintKey, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: ptr.To[int64](60)}}
+		}, "must not set tolerations"},
+		{"lifecycle hook", func(p *corev1.Pod) {
+			p.Spec.Containers[0].Lifecycle = &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Exec: &corev1.ExecAction{Command: []string{"true"}}}}
+		}, "must not have lifecycle hooks, probes or ports"},
+		{"liveness probe", func(p *corev1.Pod) {
+			p.Spec.Containers[0].LivenessProbe = &corev1.Probe{ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"true"}}}}
+		}, "must not have lifecycle hooks, probes or ports"},
+		{"readiness probe", func(p *corev1.Pod) {
+			p.Spec.Containers[0].ReadinessProbe = &corev1.Probe{ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"true"}}}}
+		}, "must not have lifecycle hooks, probes or ports"},
+		{"startup probe", func(p *corev1.Pod) {
+			p.Spec.Containers[0].StartupProbe = &corev1.Probe{ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"true"}}}}
+		}, "must not have lifecycle hooks, probes or ports"},
+		{"port", func(p *corev1.Pod) {
+			p.Spec.Containers[0].Ports = []corev1.ContainerPort{{ContainerPort: 8080, Protocol: corev1.ProtocolTCP}}
+		}, "must not have lifecycle hooks, probes or ports"},
+		{"node selector", func(p *corev1.Pod) { p.Spec.NodeSelector = map[string]string{"gpu": "big"} }, "must not set a nodeSelector"},
+		{"claim of another name", func(p *corev1.Pod) { p.Spec.ResourceClaims[0].ResourceClaimName = ptr.To("someone-elses") },
+			"must reference a claim named gpua-*"},
+		{"no deadline", func(p *corev1.Pod) { p.Spec.ActiveDeadlineSeconds = nil }, "must set activeDeadlineSeconds to at most 300 seconds"},
+		{"long deadline", func(p *corev1.Pod) { p.Spec.ActiveDeadlineSeconds = ptr.To[int64](3600) }, "must set activeDeadlineSeconds to at most 300 seconds"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := conformingPod(t, on)
+			tc.mutate(pod)
+			wantDenied(t, tc.name, controller.Create(testCtx(t), pod, client.DryRunAll), tc.want)
+		})
+	}
+}
+
+func TestPolicyControllerPodDelete(t *testing.T) {
+	ctx := testCtx(t)
+	controller := clientAs(t, controllerIdentity)
+	on := policyNamespace(t, true, nil)
+	off := policyNamespace(t, false, nil)
+
+	labelled := plainPod(on, "labelled")
+	labelled.Labels = map[string]string{LabelRole: RoleAllocation}
+	owned := plainPod(on, "owned")
+	ga := fakeAssignment(t, on)
+	if err := controllerutil.SetControllerReference(ga, owned, testScheme); err != nil {
+		t.Fatal(err)
+	}
+	other := plainPod(on, "other")
+	// The same three in a namespace that is not (or no longer) opted in.
+	labelledOff := labelled.DeepCopy()
+	labelledOff.Namespace = off
+	ownedOff := plainPod(off, "owned")
+	if err := controllerutil.SetControllerReference(fakeAssignment(t, off), ownedOff, testScheme); err != nil {
+		t.Fatal(err)
+	}
+	otherOff := plainPod(off, "other")
+	for _, p := range []*corev1.Pod{labelled, owned, other, labelledOff, ownedOff, otherOff} {
+		if err := k8sClient.Create(ctx, p); err != nil {
+			t.Fatalf("create pod %s/%s: %v", p.Namespace, p.Name, err)
+		}
+	}
+
+	wantAllowed(t, "delete of a labelled allocation pod", controller.Delete(ctx, labelled, client.DryRunAll))
+	wantAllowed(t, "delete of an unlabelled pod controlled by a GPUAssignment", controller.Delete(ctx, owned, client.DryRunAll))
+	wantDenied(t, "delete of another pod", controller.Delete(ctx, other, client.DryRunAll), "may delete only allocation pods")
+	// Deletion does not depend on the opt-in, so a release still works after
+	// the namespace was opted out; the label check still applies.
+	wantAllowed(t, "delete of a labelled allocation pod, not opted in", controller.Delete(ctx, labelledOff, client.DryRunAll))
+	wantAllowed(t, "delete of a pod controlled by a GPUAssignment, not opted in", controller.Delete(ctx, ownedOff, client.DryRunAll))
+	wantDenied(t, "delete of another pod, not opted in", controller.Delete(ctx, otherOff, client.DryRunAll), "may delete only allocation pods")
+}
+
+// TestPolicyControllerStopsGPUPods: besides allocation pods, the controller
+// may delete a pod that references a GPU claim (gpua-*) by name, in any
+// namespace but a system one that is not opted in, and only gracefully.
+func TestPolicyControllerStopsGPUPods(t *testing.T) {
+	ctx := testCtx(t)
+	controller := clientAs(t, controllerIdentity)
+	on := policyNamespace(t, true, nil)
+	off := policyNamespace(t, false, nil)
+	system := func(prefix string, optIn bool) string {
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: prefix + randomSuffix(t), Labels: map[string]string{policyTestLabel: "true"}}}
+		if optIn {
+			ns.Labels[testOptInLabel] = "true"
+		}
+		if err := adminClient.Create(ctx, ns); err != nil {
+			t.Fatal(err)
+		}
+		return ns.Name
+	}
+	sysOff, sysOn := system("kube-pol-", false), system("kube-pol-", true)
+	osOff := system("openshift-pol-", false)
+	// The namespaces named exactly: default exists; openshift is made here
+	// and, as envtest deletes no namespace, may exist from an earlier run.
+	if err := adminClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "openshift"}}); err != nil && !apierrors.IsAlreadyExists(err) {
+		t.Fatal(err)
+	}
+	gpuPod := func(ns, name, claim string) *corev1.Pod {
+		p := plainPod(ns, name)
+		p.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: ptr.To(claim)}}
+		return p
+	}
+	scheduled := gpuPod(on, "scheduled", "gpua-team-job")
+	scheduled.Spec.NodeName = "envtest-node"
+	scheduled.Spec.TerminationGracePeriodSeconds = ptr.To[int64](20)
+	template := plainPod(on, "template")
+	template.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimTemplateName: ptr.To("gpua-team-job")}}
+	pods := map[string]*corev1.Pod{
+		"opted in":             gpuPod(on, "uses-gpu", "gpua-team-job"),
+		"opted out":            gpuPod(off, "uses-gpu", "gpua-team-job"),
+		"system, opted in":     gpuPod(sysOn, "uses-gpu", "gpua-team-job"),
+		"system, not opted in": gpuPod(sysOff, "uses-gpu", "gpua-team-job"),
+		"openshift-*":          gpuPod(osOff, "uses-gpu", "gpua-team-job"),
+		"openshift":            gpuPod("openshift", "uses-gpu-"+randomSuffix(t), "gpua-team-job"),
+		"default":              gpuPod("default", "uses-gpu-"+randomSuffix(t), "gpua-team-job"),
+		"another claim":        gpuPod(on, "other-claim", "team-claim"),
+		"claim by template":    template,
+		"scheduled":            scheduled,
+		"long gpua- name":      gpuPod(on, "long", "gpua-"+strings.Repeat("x", 60)),
+		"second claim of the pod": func() *corev1.Pod {
+			p := gpuPod(on, "second", "team-claim")
+			p.Spec.ResourceClaims = append(p.Spec.ResourceClaims, corev1.PodResourceClaim{Name: "g2", ResourceClaimName: ptr.To("gpua-a.b")})
+			return p
+		}(),
+	}
+	for _, p := range pods {
+		if err := k8sClient.Create(ctx, p); err != nil {
+			t.Fatalf("create pod %s/%s: %v", p.Namespace, p.Name, err)
+		}
+	}
+	// default and openshift outlive the test.
+	t.Cleanup(func() {
+		for _, k := range []string{"openshift", "default"} {
+			_ = k8sClient.Delete(context.Background(), pods[k], client.GracePeriodSeconds(0))
+		}
+	})
+	const notGPU = "and pods that use a GPU claim"
+	wantAllowed(t, "a pod using a GPU claim", controller.Delete(ctx, pods["opted in"], client.DryRunAll))
+	// An opted-out namespace's assignments still expire and are deleted.
+	wantAllowed(t, "a pod using a GPU claim, namespace opted out", controller.Delete(ctx, pods["opted out"], client.DryRunAll))
+	wantAllowed(t, "a pod using a GPU claim, system namespace opted in", controller.Delete(ctx, pods["system, opted in"], client.DryRunAll))
+	wantAllowed(t, "a pod whose second claim is a GPU claim", controller.Delete(ctx, pods["second claim of the pod"], client.DryRunAll))
+	wantDenied(t, "a pod using a GPU claim, system namespace", controller.Delete(ctx, pods["system, not opted in"], client.DryRunAll),
+		"may stop pods in the system namespace "+sysOff+" only if it is labelled "+testOptInLabel+"=true")
+	for _, k := range []string{"openshift-*", "openshift", "default"} {
+		wantDenied(t, "a pod using a GPU claim, system namespace "+k, controller.Delete(ctx, pods[k], client.DryRunAll),
+			"may stop pods in the system namespace "+pods[k].Namespace+" only if it is labelled "+testOptInLabel+"=true")
+	}
+	wantDenied(t, "a pod using another claim", controller.Delete(ctx, pods["another claim"], client.DryRunAll), notGPU)
+	wantDenied(t, "a pod using a claim template", controller.Delete(ctx, pods["claim by template"], client.DryRunAll), notGPU)
+	wantDenied(t, "a pod using a claim name longer than a GPU claim's", controller.Delete(ctx, pods["long gpua- name"], client.DryRunAll), notGPU)
+
+	// Gracefully: never shorter than the pod's own grace period.
+	const graceful = "must stop a pod gracefully"
+	wantAllowed(t, "a scheduled pod with its own grace period", controller.Delete(ctx, scheduled, client.DryRunAll))
+	wantAllowed(t, "a scheduled pod with a longer grace period", controller.Delete(ctx, scheduled, client.DryRunAll, client.GracePeriodSeconds(60)))
+	wantDenied(t, "a scheduled pod forced", controller.Delete(ctx, scheduled, client.DryRunAll, client.GracePeriodSeconds(0)), graceful)
+	wantDenied(t, "a scheduled pod with a shorter grace period", controller.Delete(ctx, scheduled, client.DryRunAll, client.GracePeriodSeconds(5)), graceful)
+	// A negative grace period: the API server turns it into 1 second before
+	// admission (the pod strategy's CheckGracefulDelete), so the policy sees
+	// 1, not "none given". This pins that ordering: were the policy to see
+	// -1 it would take it for the pod's own grace and admit a near-forced
+	// stop.
+	wantDenied(t, "a scheduled pod with a negative grace period", controller.Delete(ctx, scheduled, client.DryRunAll, client.GracePeriodSeconds(-1)), graceful)
+	// A pod on no node is deleted at once whatever is asked.
+	wantAllowed(t, "an unscheduled pod with grace 0", controller.Delete(ctx, pods["opted in"], client.DryRunAll, client.GracePeriodSeconds(0)))
+	// The allocation pod is deleted as before.
+	labelled := plainPod(off, "alloc")
+	labelled.Labels = map[string]string{LabelRole: RoleAllocation}
+	labelled.Spec.NodeName = "envtest-node"
+	if err := k8sClient.Create(ctx, labelled); err != nil {
+		t.Fatal(err)
+	}
+	wantAllowed(t, "a scheduled allocation pod", controller.Delete(ctx, labelled, client.DryRunAll))
+}
+
+// TestPolicyControllerAssignmentDelete: controller-restrictions-assignments
+// lets the controller delete only a GPUAssignment stored as Expired, with
+// its Expired condition True and a published deletion date; anyone else's
+// delete is not its concern.
+func TestPolicyControllerAssignmentDelete(t *testing.T) {
+	ctx := testCtx(t)
+	controller := clientAs(t, controllerIdentity)
+	ns := newNamespace(t, true)
+
+	// Expired at once; with the default grace the deletion date is days
+	// away, so the controller leaves it as it is.
+	expired := createAssignment(t, ns, "expired", time.Second)
+	waitForAssignment(t, expired, "phase Expired with a deletion date", func(g *v1alpha1.GPUAssignment) bool {
+		return g.Status.Phase == v1alpha1.PhaseExpired && g.Status.DeleteAfter != nil &&
+			meta.IsStatusConditionTrue(g.Status.Conditions, v1alpha1.ConditionExpired)
+	})
+	reserved := createAssignment(t, ns, "reserved", time.Hour)
+	reserve(t, reserved)
+
+	const refused = "may delete only an expired GPUAssignment"
+	wantAllowed(t, "delete of an expired assignment with a deletion date", controller.Delete(ctx, expired.DeepCopy(), client.DryRunAll))
+	wantDenied(t, "delete of a Reserved assignment", controller.Delete(ctx, reserved.DeepCopy(), client.DryRunAll), refused)
+	// The policy reads the stored object, not the one the request carries.
+	forged := reserved.DeepCopy()
+	forged.Status.Phase = v1alpha1.PhaseExpired
+	wantDenied(t, "delete of a Reserved assignment sent as Expired", controller.Delete(ctx, forged, client.DryRunAll), refused)
+	// Other identities are not restricted by it.
+	wantAllowed(t, "an administrator's delete of a Reserved assignment", adminClient.Delete(ctx, reserved.DeepCopy(), client.DryRunAll))
+	for _, ga := range []*v1alpha1.GPUAssignment{expired, reserved} {
+		if g, err := getAssignment(ctx, ga); err != nil || !g.DeletionTimestamp.IsZero() {
+			t.Errorf("assignment %s after the dry runs: %v, deletion %v", ga.Name, err, g.DeletionTimestamp)
+		}
+	}
+}
+
+// TestPolicyControllerAssignmentUpdate: controller-restrictions-assignments
+// lets the controller's updates of a GPUAssignment change neither the spec
+// nor the owner references, so a stolen token cannot hand an assignment to
+// the garbage collector through a dangling owner; its finalizer stays its
+// own to add and remove. Other identities are not restricted by it.
+func TestPolicyControllerAssignmentUpdate(t *testing.T) {
+	alice := clientAs(t, aliceIdentity)
+	controller := clientAs(t, controllerIdentity)
+	ns := policyNamespace(t, true, nil)
+	ga := plainAssignment(ns, "owned", time.Hour)
+	createWithFinalizer(t, alice, ga)
+
+	// dry-run updateAs of ga
+	update := func(c client.Client, mutate func(*v1alpha1.GPUAssignment)) error {
+		return updateAs(testCtx(t), c, ga, mutate, client.DryRunAll)
+	}
+	owner := fakeAssignment(t, ns)
+	addOwner := func(g *v1alpha1.GPUAssignment) {
+		g.OwnerReferences = append(g.OwnerReferences, metav1.OwnerReference{
+			APIVersion: owner.APIVersion, Kind: owner.Kind, Name: owner.Name, UID: owner.UID,
+		})
+	}
+	const ownersRefused = "may not change the owner references of a GPUAssignment"
+	const specRefused = "may not change the spec of a GPUAssignment"
+
+	wantDenied(t, "controller adds an owner reference", update(controller, addOwner), ownersRefused)
+	ctx := testCtx(t)
+	patch := fmt.Sprintf(`{"metadata":{"ownerReferences":[{"apiVersion":%q,"kind":%q,"name":%q,"uid":%q}]}}`,
+		owner.APIVersion, owner.Kind, owner.Name, owner.UID)
+	wantDenied(t, "controller patches in an owner reference",
+		controller.Patch(ctx, ga.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(patch)), client.DryRunAll), ownersRefused)
+	wantDenied(t, "controller changes the duration", update(controller, func(g *v1alpha1.GPUAssignment) {
+		g.Spec.Duration.Duration = 2 * time.Hour
+	}), specRefused)
+	wantAllowed(t, "controller removes its finalizer", update(controller, func(g *v1alpha1.GPUAssignment) {
+		controllerutil.RemoveFinalizer(g, Finalizer)
+	}))
+	wantAllowed(t, "an administrator adds an owner reference", update(adminClient, addOwner))
+
+	// An assignment created with an owner: the controller may not drop it,
+	// and adds its finalizer (the running controller does) without touching it.
+	held := plainAssignment(ns, "held-by-owner", time.Hour)
+	addOwner(held)
+	createWithFinalizer(t, alice, held)
+	ga = held
+	wantDenied(t, "controller removes an owner reference", update(controller, func(g *v1alpha1.GPUAssignment) {
+		g.OwnerReferences = nil
+	}), ownersRefused)
+	wantAllowed(t, "controller removes its finalizer from an owned assignment", update(controller, func(g *v1alpha1.GPUAssignment) {
+		controllerutil.RemoveFinalizer(g, Finalizer)
+	}))
+	wantAllowed(t, "the user changes the duration", update(alice, func(g *v1alpha1.GPUAssignment) {
+		g.Spec.Duration.Duration = 2 * time.Hour
+	}))
+}
+
+// grantController gives the controller, in ns only, rights its ClusterRole
+// lacks, so that a request reaches the admission policies instead of being
+// refused by RBAC first.
+func grantController(t *testing.T, ns string, rules ...rbacv1.PolicyRule) {
+	t.Helper()
+	ctx := testCtx(t)
+	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{GenerateName: "controller-extra-", Namespace: ns}, Rules: rules}
+	if err := adminClient.Create(ctx, role); err != nil {
+		t.Fatal(err)
+	}
+	rb := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: role.Name, Namespace: ns},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.Name},
+		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: "dra-gpu-portal-controller", Namespace: "dra-gpu-portal"}},
+	}
+	if err := adminClient.Create(ctx, rb); err != nil {
+		t.Fatal(err)
+	}
+	r := rules[0]
+	waitForAccess(t, controllerSA, ns, r.Verbs[0], r.APIGroups[0], r.Resources[0])
+}
+
+// TestPolicyControllerPodUpdateAndAccess: the controller never updates,
+// debugs, evicts, execs into or attaches to a pod. Its ClusterRole grants
+// none of it, so the test grants it in one namespace to reach the policies.
+func TestPolicyControllerPodUpdateAndAccess(t *testing.T) {
+	ctx := testCtx(t)
+	controller := clientAs(t, controllerIdentity)
+	on := policyNamespace(t, true, nil)
+	pod := plainPod(on, AllocationPodName("update"))
+	pod.Labels = map[string]string{LabelRole: RoleAllocation}
+	if err := k8sClient.Create(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+	grantController(t, on,
+		rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"pods", "pods/ephemeralcontainers"}, Verbs: []string{"update", "patch"}},
+		rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"pods/eviction", "pods/exec", "pods/attach"}, Verbs: []string{"create", "get"}},
+	)
+
+	edited := pod.DeepCopy()
+	edited.Labels["edited"] = "true"
+	wantDenied(t, "pod update", controller.Update(ctx, edited, client.DryRunAll), "the GPU portal controller never updates pods")
+	debug := pod.DeepCopy()
+	debug.Spec.EphemeralContainers = []corev1.EphemeralContainer{{EphemeralContainerCommon: corev1.EphemeralContainerCommon{
+		Name: "debug", Image: testImage, TerminationMessagePolicy: corev1.TerminationMessageReadFile, ImagePullPolicy: corev1.PullIfNotPresent,
+	}}}
+	wantDenied(t, "ephemeral container", controller.SubResource("ephemeralcontainers").Update(ctx, debug, client.DryRunAll),
+		"the GPU portal controller never updates pods")
+	const never = "the GPU portal controller never evicts, execs into or attaches to pods"
+	wantDenied(t, "eviction", evict(ctx, controller, pod), never)
+	wantDenied(t, "exec", connect(ctx, t, controllerIdentity, on, pod.Name, "exec"), never)
+	wantDenied(t, "attach", connect(ctx, t, controllerIdentity, on, pod.Name, "attach"), never)
+	// Also on a pod that is not an allocation pod.
+	other := plainPod(on, "other")
+	if err := k8sClient.Create(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	wantDenied(t, "exec into another pod", connect(ctx, t, controllerIdentity, on, other.Name, "exec"), never)
+}
+
+// conformingClaim is a claim as the controller builds it.
+func conformingClaim(t *testing.T, ns string) *resourcev1.ResourceClaim {
+	t.Helper()
+	ga := fakeAssignment(t, ns)
+	claim := buildClaim(ga, testDeviceClass, testDriver, nil)
+	if err := controllerutil.SetControllerReference(ga, claim, testScheme); err != nil {
+		t.Fatal(err)
+	}
+	return claim
+}
+
+func TestPolicyControllerClaimCreateDelete(t *testing.T) {
+	ctx := testCtx(t)
+	controller := clientAs(t, controllerIdentity)
+	on := policyNamespace(t, true, nil)
+	off := policyNamespace(t, false, nil)
+
+	wantAllowed(t, "create of a conforming claim", controller.Create(ctx, conformingClaim(t, on), client.DryRunAll))
+	gaB := fakeAssignment(t, on)
+	claimB := buildClaim(gaB, testPoolB, testDriverB, nil)
+	if err := controllerutil.SetControllerReference(gaB, claimB, testScheme); err != nil {
+		t.Fatal(err)
+	}
+	wantAllowed(t, "create of a conforming claim for the second pool", controller.Create(ctx, claimB, client.DryRunAll))
+
+	exact := func(c *resourcev1.ResourceClaim) *resourcev1.ExactDeviceRequest {
+		return c.Spec.Devices.Requests[0].Exactly
+	}
+	cases := []struct {
+		name   string
+		mutate func(*resourcev1.ResourceClaim)
+		want   string
+	}{
+		{"namespace not opted in", func(c *resourcev1.ResourceClaim) { c.Namespace = off },
+			"may create claims only in namespaces labelled gaas/enabled=true, and " + off + " is not"},
+		{"no project label", func(c *resourcev1.ResourceClaim) { c.Labels = nil },
+			"may create and delete only claims labelled app.kubernetes.io/part-of=dra-gpu-portal"},
+		{"a class that is not a pool", func(c *resourcev1.ResourceClaim) { exact(c).DeviceClassName = "other.example.com" },
+			"must request one of the pools " + testDeviceClass + ", " + testPoolB},
+		{"two devices", func(c *resourcev1.ResourceClaim) { exact(c).Count = 2 }, "for exactly one device"},
+		{"all devices", func(c *resourcev1.ResourceClaim) {
+			exact(c).AllocationMode = resourcev1.DeviceAllocationModeAll
+			exact(c).Count = 0
+		}, "for exactly one device"},
+		{"request not named gpu", func(c *resourcev1.ResourceClaim) { c.Spec.Devices.Requests[0].Name = "other" }, "named gpu"},
+		{"second request", func(c *resourcev1.ResourceClaim) {
+			second := c.Spec.Devices.Requests[0]
+			second.Name = "second"
+			c.Spec.Devices.Requests = append(c.Spec.Devices.Requests, second)
+		}, "exactly one request"},
+		{"one alternative", func(c *resourcev1.ResourceClaim) {
+			c.Spec.Devices.Requests[0].Exactly = nil
+			c.Spec.Devices.Requests[0].FirstAvailable = []resourcev1.DeviceSubRequest{
+				{Name: "a", DeviceClassName: testDeviceClass, AllocationMode: resourcev1.DeviceAllocationModeExactCount, Count: 1,
+					Selectors: []resourcev1.DeviceSelector{{CEL: &resourcev1.CELDeviceSelector{Expression: "true"}}}},
+			}
+		}, "must be exactly two, named preferred then any"},
+		{"configuration", func(c *resourcev1.ResourceClaim) {
+			c.Spec.Devices.Config = []resourcev1.DeviceClaimConfiguration{{
+				Requests: []string{RequestName},
+				DeviceConfiguration: resourcev1.DeviceConfiguration{Opaque: &resourcev1.OpaqueDeviceConfiguration{
+					Driver: testDriver, Parameters: runtime.RawExtension{Raw: []byte(`{"mode":"exclusive"}`)},
+				}},
+			}}
+		}, "must have no configuration, constraints, tolerations or capacity request, and exactly one CEL selector"},
+		{"constraint", func(c *resourcev1.ResourceClaim) {
+			c.Spec.Devices.Constraints = []resourcev1.DeviceConstraint{{
+				Requests: []string{RequestName}, MatchAttribute: ptr.To(resourcev1.FullyQualifiedName(testDriver + "/model")),
+			}}
+		}, "must have no configuration, constraints"},
+		{"toleration", func(c *resourcev1.ResourceClaim) {
+			exact(c).Tolerations = []resourcev1.DeviceToleration{{Key: "example.com/dedicated", Operator: resourcev1.DeviceTolerationOpExists}}
+		}, "must have no configuration, constraints, tolerations"},
+		{"second selector", func(c *resourcev1.ResourceClaim) {
+			exact(c).Selectors = append(exact(c).Selectors, resourcev1.DeviceSelector{CEL: &resourcev1.CELDeviceSelector{Expression: "true"}})
+		}, "exactly one CEL selector"},
+		{"no selector", func(c *resourcev1.ResourceClaim) { exact(c).Selectors = nil }, "exactly one CEL selector"},
+		{"no owner", func(c *resourcev1.ResourceClaim) { c.OwnerReferences = nil }, "exactly one owner reference"},
+		{"owner of another group", func(c *resourcev1.ResourceClaim) { c.OwnerReferences[0].APIVersion = "evil.example.com/v1alpha1" },
+			"exactly one owner reference"},
+		{"second owner", func(c *resourcev1.ResourceClaim) {
+			c.OwnerReferences = append(c.OwnerReferences, metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: "x", UID: "11111111-0000-0000-0000-000000000000"})
+		}, "exactly one owner reference"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := conformingClaim(t, on)
+			tc.mutate(c)
+			wantDenied(t, tc.name, controller.Create(testCtx(t), c, client.DryRunAll), tc.want)
+		})
+	}
+
+	testPolicyControllerPackedClaim(t, controller, on)
+	testPolicyControllerPositionClaim(t, controller, on)
+
+	// Admin access needs the namespace label resource.kubernetes.io/admin-access;
+	// without it the API server refuses the claim before admission. With it,
+	// the policy refuses.
+	t.Run("admin access", func(t *testing.T) {
+		c := conformingClaim(t, on)
+		exact(c).AdminAccess = ptr.To(true)
+		err := controller.Create(testCtx(t), c, client.DryRunAll)
+		if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "resource.kubernetes.io/admin-access") {
+			t.Errorf("admin access in an unlabelled namespace: got %v, want the API server's refusal", err)
+		}
+		adminNS := policyNamespace(t, true, nil)
+		var nsObj corev1.Namespace
+		if err := adminClient.Get(testCtx(t), client.ObjectKey{Name: adminNS}, &nsObj); err != nil {
+			t.Fatal(err)
+		}
+		nsObj.Labels["resource.kubernetes.io/admin-access"] = "true"
+		if err := adminClient.Update(testCtx(t), &nsObj); err != nil {
+			t.Fatal(err)
+		}
+		c = conformingClaim(t, adminNS)
+		exact(c).AdminAccess = ptr.To(true)
+		wantDenied(t, "admin access", controller.Create(testCtx(t), c, client.DryRunAll), "without admin access")
+	})
+
+	// Deletion: labelled claims, in any namespace.
+	labelled := plainClaim(on, "labelled")
+	labelled.Labels = map[string]string{LabelPartOf: PartOfValue}
+	labelledOff := labelled.DeepCopy()
+	labelledOff.Namespace = off
+	plain := plainClaim(on, "plain")
+	plainOff := plainClaim(off, "plain")
+	for _, c := range []*resourcev1.ResourceClaim{labelled, plain, labelledOff, plainOff} {
+		if err := k8sClient.Create(ctx, c); err != nil {
+			t.Fatalf("create claim %s/%s: %v", c.Namespace, c.Name, err)
+		}
+	}
+	wantAllowed(t, "delete of a labelled claim", controller.Delete(ctx, labelled, client.DryRunAll))
+	wantDenied(t, "delete of an unlabelled claim", controller.Delete(ctx, plain, client.DryRunAll), "only claims labelled")
+	wantAllowed(t, "delete of a labelled claim, not opted in", controller.Delete(ctx, labelledOff, client.DryRunAll))
+	wantDenied(t, "delete of an unlabelled claim, not opted in", controller.Delete(ctx, plainOff, client.DryRunAll), "only claims labelled")
+
+	// Update of the main resource: never.
+	grantController(t, on, rbacv1.PolicyRule{APIGroups: []string{"resource.k8s.io"}, Resources: []string{"resourceclaims"}, Verbs: []string{"update"}})
+	edited := labelled.DeepCopy()
+	edited.Labels["edited"] = "true"
+	wantDenied(t, "update of a claim", controller.Update(ctx, edited, client.DryRunAll), "the GPU portal controller never updates claims")
+}
+
+// packedClaim is a claim as the controller builds it with card packing.
+func packedClaim(t *testing.T, ns, class, driver string) *resourcev1.ResourceClaim {
+	t.Helper()
+	ga := fakeAssignment(t, ns)
+	claim := buildClaim(ga, class, driver, &cardPreference{Attribute: testCardAttribute, Value: "GPU-X"})
+	if err := controllerutil.SetControllerReference(ga, claim, testScheme); err != nil {
+		t.Fatal(err)
+	}
+	return claim
+}
+
+// positionClaim is a claim as the controller builds it with card packing and
+// the position preference: alternatives position, preferred and any.
+func positionClaim(t *testing.T, ns, class, driver string) *resourcev1.ResourceClaim {
+	t.Helper()
+	ga := fakeAssignment(t, ns)
+	claim := buildClaim(ga, class, driver, &cardPreference{Attribute: testCardAttribute, Value: "GPU-X",
+		Position: &positionPreference{Attribute: testPositionAttribute, Value: "0", Int: true}})
+	if err := controllerutil.SetControllerReference(ga, claim, testScheme); err != nil {
+		t.Fatal(err)
+	}
+	return claim
+}
+
+// testPolicyControllerPositionClaim: controller-restrictions-claims admits
+// the controller's claim with the alternatives position, preferred and any,
+// on either pool, and nothing that departs from that shape.
+func testPolicyControllerPositionClaim(t *testing.T, controller client.Client, on string) {
+	t.Helper()
+	wantAllowed(t, "create of a position claim", controller.Create(testCtx(t), positionClaim(t, on, testDeviceClass, testDriver), client.DryRunAll))
+	wantAllowed(t, "create of a position claim for the second pool", controller.Create(testCtx(t), positionClaim(t, on, testPoolB, testDriverB), client.DryRunAll))
+	alt := func(c *resourcev1.ResourceClaim) []resourcev1.DeviceSubRequest {
+		return c.Spec.Devices.Requests[0].FirstAvailable
+	}
+	const shape = "must be exactly two, named preferred then any, or exactly three, named position, preferred then any, each for exactly one device"
+	cases := []struct {
+		name   string
+		mutate func(*resourcev1.ResourceClaim)
+		want   string
+	}{
+		{"position and preferred swapped", func(c *resourcev1.ResourceClaim) {
+			a := alt(c)
+			a[0], a[1] = a[1], a[0]
+		}, shape},
+		{"position last", func(c *resourcev1.ResourceClaim) {
+			a := alt(c)
+			a[0], a[1], a[2] = a[1], a[2], a[0]
+		}, shape},
+		{"fourth alternative", func(c *resourcev1.ResourceClaim) {
+			r := &c.Spec.Devices.Requests[0]
+			extra := *r.FirstAvailable[2].DeepCopy()
+			extra.Name = "more"
+			r.FirstAvailable = append(r.FirstAvailable, extra)
+		}, shape},
+		{"position without preferred", func(c *resourcev1.ResourceClaim) {
+			r := &c.Spec.Devices.Requests[0]
+			r.FirstAvailable = []resourcev1.DeviceSubRequest{r.FirstAvailable[0], r.FirstAvailable[2]}
+		}, shape},
+		{"unknown first name", func(c *resourcev1.ResourceClaim) { alt(c)[0].Name = "exact" }, shape},
+		{"position for two devices", func(c *resourcev1.ResourceClaim) { alt(c)[0].Count = 2 }, shape},
+		{"position on another pool", func(c *resourcev1.ResourceClaim) { alt(c)[0].DeviceClassName = testPoolB },
+			"the same one in every alternative"},
+		{"position on a class that is not a pool", func(c *resourcev1.ResourceClaim) { alt(c)[0].DeviceClassName = "other.example.com" },
+			"must request one of the pools " + testDeviceClass + ", " + testPoolB + ", the same one in every alternative"},
+		{"any on another pool", func(c *resourcev1.ResourceClaim) { alt(c)[2].DeviceClassName = testPoolB },
+			"the same one in every alternative"},
+		{"position with a second selector", func(c *resourcev1.ResourceClaim) {
+			alt(c)[0].Selectors = append(alt(c)[0].Selectors, resourcev1.DeviceSelector{CEL: &resourcev1.CELDeviceSelector{Expression: "true"}})
+		}, "exactly one CEL selector in its exact request or in each alternative"},
+		{"position without a selector", func(c *resourcev1.ResourceClaim) { alt(c)[0].Selectors = nil }, "exactly one CEL selector"},
+		{"position with a toleration", func(c *resourcev1.ResourceClaim) {
+			alt(c)[0].Tolerations = []resourcev1.DeviceToleration{{Key: "example.com/dedicated", Operator: resourcev1.DeviceTolerationOpExists}}
+		}, "must have no configuration, constraints, tolerations"},
+		{"configuration", func(c *resourcev1.ResourceClaim) {
+			c.Spec.Devices.Config = []resourcev1.DeviceClaimConfiguration{{
+				Requests: []string{RequestName},
+				DeviceConfiguration: resourcev1.DeviceConfiguration{Opaque: &resourcev1.OpaqueDeviceConfiguration{
+					Driver: testDriver, Parameters: runtime.RawExtension{Raw: []byte(`{"mode":"exclusive"}`)},
+				}},
+			}}
+		}, "must have no configuration"},
+	}
+	for _, tc := range cases {
+		t.Run("position "+tc.name, func(t *testing.T) {
+			c := positionClaim(t, on, testDeviceClass, testDriver)
+			tc.mutate(c)
+			wantDenied(t, tc.name, controller.Create(testCtx(t), c, client.DryRunAll), tc.want)
+		})
+	}
+}
+
+// testPolicyControllerPackedClaim: controller-restrictions-claims admits the
+// controller's claim with the alternatives preferred and any, on either pool,
+// and nothing that departs from that shape.
+func testPolicyControllerPackedClaim(t *testing.T, controller client.Client, on string) {
+	t.Helper()
+	wantAllowed(t, "create of a packed claim", controller.Create(testCtx(t), packedClaim(t, on, testDeviceClass, testDriver), client.DryRunAll))
+	wantAllowed(t, "create of a packed claim for the second pool", controller.Create(testCtx(t), packedClaim(t, on, testPoolB, testDriverB), client.DryRunAll))
+	// An integer card attribute compares as a number.
+	intCard := packedClaim(t, on, testDeviceClass, testDriver)
+	intCard.Spec.Devices.Requests[0].FirstAvailable[0].Selectors[0].CEL.Expression =
+		preferredSelector(testDriver, &cardPreference{Attribute: "index", Value: "3", Int: true}, CELSelector(testDriver, resource.MustParse("20Gi")))
+	wantAllowed(t, "create of a packed claim on an integer card attribute", controller.Create(testCtx(t), intCard, client.DryRunAll))
+
+	alt := func(c *resourcev1.ResourceClaim) []resourcev1.DeviceSubRequest {
+		return c.Spec.Devices.Requests[0].FirstAvailable
+	}
+	const shape = "must be exactly two, named preferred then any, or exactly three, named position, preferred then any, each for exactly one device"
+	cases := []struct {
+		name   string
+		mutate func(*resourcev1.ResourceClaim)
+		want   string
+	}{
+		{"third alternative", func(c *resourcev1.ResourceClaim) {
+			r := &c.Spec.Devices.Requests[0]
+			extra := *r.FirstAvailable[1].DeepCopy()
+			extra.Name = "more"
+			r.FirstAvailable = append(r.FirstAvailable, extra)
+		}, shape},
+		{"unknown alternative name", func(c *resourcev1.ResourceClaim) { alt(c)[1].Name = "other" }, shape},
+		{"alternatives swapped", func(c *resourcev1.ResourceClaim) {
+			a := alt(c)
+			a[0], a[1] = a[1], a[0]
+		}, shape},
+		{"two devices", func(c *resourcev1.ResourceClaim) { alt(c)[1].Count = 2 }, shape},
+		{"all devices", func(c *resourcev1.ResourceClaim) {
+			alt(c)[0].AllocationMode = resourcev1.DeviceAllocationModeAll
+			alt(c)[0].Count = 0
+		}, shape},
+		{"any on a class that is not a pool", func(c *resourcev1.ResourceClaim) { alt(c)[1].DeviceClassName = "other.example.com" },
+			"must request one of the pools " + testDeviceClass + ", " + testPoolB + ", the same one in every alternative"},
+		{"alternatives on two pools", func(c *resourcev1.ResourceClaim) { alt(c)[1].DeviceClassName = testPoolB },
+			"the same one in every alternative"},
+		{"preferred on a class that is not a pool, any on a pool", func(c *resourcev1.ResourceClaim) { alt(c)[0].DeviceClassName = "other.example.com" },
+			"must request one of the pools " + testDeviceClass + ", " + testPoolB + ", the same one in every alternative"},
+		{"configuration", func(c *resourcev1.ResourceClaim) {
+			c.Spec.Devices.Config = []resourcev1.DeviceClaimConfiguration{{
+				Requests: []string{RequestName},
+				DeviceConfiguration: resourcev1.DeviceConfiguration{Opaque: &resourcev1.OpaqueDeviceConfiguration{
+					Driver: testDriver, Parameters: runtime.RawExtension{Raw: []byte(`{"mode":"exclusive"}`)},
+				}},
+			}}
+		}, "must have no configuration"},
+		{"second selector", func(c *resourcev1.ResourceClaim) {
+			alt(c)[0].Selectors = append(alt(c)[0].Selectors, resourcev1.DeviceSelector{CEL: &resourcev1.CELDeviceSelector{Expression: "true"}})
+		}, "exactly one CEL selector in its exact request or in each alternative"},
+		{"no selector", func(c *resourcev1.ResourceClaim) { alt(c)[1].Selectors = nil }, "exactly one CEL selector"},
+		{"toleration", func(c *resourcev1.ResourceClaim) {
+			alt(c)[1].Tolerations = []resourcev1.DeviceToleration{{Key: "example.com/dedicated", Operator: resourcev1.DeviceTolerationOpExists}}
+		}, "must have no configuration, constraints, tolerations"},
+		{"capacity", func(c *resourcev1.ResourceClaim) {
+			alt(c)[0].Capacity = &resourcev1.CapacityRequirements{Requests: map[resourcev1.QualifiedName]resource.Quantity{"memory": resource.MustParse("1Gi")}}
+		}, "capacity request"},
+		{"constraint", func(c *resourcev1.ResourceClaim) {
+			c.Spec.Devices.Constraints = []resourcev1.DeviceConstraint{{
+				Requests: []string{RequestName}, MatchAttribute: ptr.To(resourcev1.FullyQualifiedName(testDriver + "/model")),
+			}}
+		}, "must have no configuration, constraints"},
+		{"request not named gpu", func(c *resourcev1.ResourceClaim) { c.Spec.Devices.Requests[0].Name = "other" }, "named gpu"},
+		{"no owner", func(c *resourcev1.ResourceClaim) { c.OwnerReferences = nil }, "exactly one owner reference"},
+	}
+	for _, tc := range cases {
+		t.Run("packed "+tc.name, func(t *testing.T) {
+			c := packedClaim(t, on, testDeviceClass, testDriver)
+			tc.mutate(c)
+			wantDenied(t, tc.name, controller.Create(testCtx(t), c, client.DryRunAll), tc.want)
+		})
+	}
+}
+
+// statusPatch applies a JSON patch to the claim's status as c, guarded by the
+// claim's resourceVersion.
+func statusPatch(ctx context.Context, c client.Client, claim *resourcev1.ResourceClaim, opts []client.SubResourcePatchOption, ops ...jsonPatchOp) error {
+	data, err := json.Marshal(append([]jsonPatchOp{testVersion(claim)}, ops...))
+	if err != nil {
+		return err
+	}
+	return c.Status().Patch(ctx, claim, client.RawPatch(types.JSONPatchType, data), opts...)
+}
+
+func TestPolicyControllerClaimStatus(t *testing.T) {
+	controller := clientAs(t, controllerIdentity)
+	on := policyNamespace(t, true, nil)
+	ga := fakeAssignment(t, on)
+
+	// The claim is unlabelled, so it stays out of the controller's cache; the
+	// policy does not look at the label for status writes.
+	claim := buildClaim(ga, testDeviceClass, testDriver, nil)
+	claim.Labels = nil
+	if err := controllerutil.SetControllerReference(ga, claim, testScheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8sClient.Create(testCtx(t), claim); err != nil {
+		t.Fatalf("create claim: %v", err)
+	}
+	podUID := types.UID("22222222-0000-0000-0000-" + randomSuffix(t) + "0000")
+	allocate(t, ga, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "allocation", UID: podUID}})
+
+	fresh := func(t *testing.T) *resourcev1.ResourceClaim {
+		t.Helper()
+		c, err := getClaim(testCtx(t), ga)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+
+	t.Run("add its own entry", func(t *testing.T) {
+		c := fresh(t)
+		data, err := reservePatch(c, reservationEntry(ga))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantAllowed(t, "reservation", controller.Status().Patch(testCtx(t), c, client.RawPatch(types.JSONPatchType, data)))
+	})
+
+	t.Run("remove another assignment's entry", func(t *testing.T) {
+		stranger := fakeAssignment(t, on)
+		updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
+			c.Status.ReservedFor = append(c.Status.ReservedFor, reservationEntry(stranger))
+		})
+		c := fresh(t)
+		idx := reservationIndex(c.Status.ReservedFor, stranger.UID)
+		wantDenied(t, "removal of another assignment's entry", statusPatch(testCtx(t), controller, c, nil,
+			jsonPatchOp{Op: "remove", Path: fmt.Sprintf("/status/reservedFor/%d", idx)}),
+			"may remove from status.reservedFor only the entry of the GPUAssignment that controls the claim")
+		removeEntry(t, ga, stranger.UID)
+	})
+
+	// Claims a GPUAssignment does not control, or whose controller only
+	// looks like one, are out of bounds for status writes.
+	for name, owner := range map[string]func(*resourcev1.ResourceClaim, *v1alpha1.GPUAssignment){
+		"no owner": func(*resourcev1.ResourceClaim, *v1alpha1.GPUAssignment) {},
+		"owner of another group": func(c *resourcev1.ResourceClaim, g *v1alpha1.GPUAssignment) {
+			c.OwnerReferences = []metav1.OwnerReference{{APIVersion: "evil.example.com/v1", Kind: "GPUAssignment",
+				Name: g.Name, UID: g.UID, Controller: ptr.To(true)}}
+		},
+	} {
+		t.Run("status of a claim with "+name, func(t *testing.T) {
+			g := fakeAssignment(t, on)
+			c := buildClaim(g, testDeviceClass, testDriver, nil)
+			c.Labels = nil
+			owner(c, g)
+			if err := k8sClient.Create(testCtx(t), c); err != nil {
+				t.Fatalf("create claim: %v", err)
+			}
+			allocate(t, g, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", UID: podUID}})
+			c, err := getClaim(testCtx(t), g)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := reservePatch(c, reservationEntry(g))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantDenied(t, "reservation", controller.Status().Patch(testCtx(t), c, client.RawPatch(types.JSONPatchType, data)),
+				"may write the status only of claims controlled by a GPUAssignment")
+		})
+	}
+
+	other := fakeAssignment(t, on)
+	devices := []jsonPatchOp{{Op: "add", Path: "/status/devices", Value: []resourcev1.AllocatedDeviceStatus{{
+		Driver: testDriver, Pool: "node-a", Device: "gpu-0-partition-0",
+	}}}}
+	denied := []struct {
+		name string
+		ops  []jsonPatchOp
+		want string
+	}{
+		{"add a pod entry", []jsonPatchOp{{Op: "add", Path: "/status/reservedFor/-", Value: podEntry("intruder", "33333333-0000-0000-0000-000000000000")}},
+			"may add only GPUAssignment entries to status.reservedFor"},
+		{"add another assignment's entry", []jsonPatchOp{{Op: "add", Path: "/status/reservedFor/-", Value: reservationEntry(other)}},
+			"only the GPUAssignment that controls the claim"},
+		{"remove the pod entry", []jsonPatchOp{{Op: "remove", Path: "/status/reservedFor/0"}},
+			"may remove only GPUAssignment entries from status.reservedFor"},
+		// The API server refuses these two itself, before admission, so the
+		// policy's rules for them are a second line that this request cannot
+		// reach: an allocation is immutable once set, and reservedFor needs one.
+		{"change status.allocation", []jsonPatchOp{{Op: "replace", Path: "/status/allocation/devices/results/0/device", Value: "gpu-1-partition-0"}},
+			"status.allocation: Invalid value"},
+		{"clear status.allocation with entries left", []jsonPatchOp{{Op: "remove", Path: "/status/allocation"}},
+			"may not be specified when `allocated` is not set"},
+		// Without the driver's permission the API server refuses this one
+		// before admission as well; "change status.devices with the driver's
+		// permission" below reaches the policy.
+		{"change status.devices", devices, `requires resource="resourceclaims/driver"`},
+	}
+	for _, tc := range denied {
+		t.Run(tc.name, func(t *testing.T) {
+			c := fresh(t)
+			if c.Status.ReservedFor[0].UID != podUID {
+				t.Fatalf("reservedFor = %+v, want the pod entry first", c.Status.ReservedFor)
+			}
+			wantDenied(t, tc.name, statusPatch(testCtx(t), controller, c, nil, tc.ops...), tc.want)
+		})
+	}
+
+	t.Run("change status.devices with the driver's permission", func(t *testing.T) {
+		// The change itself is valid: the control plane may make it.
+		wantAllowed(t, "devices change by the control plane", statusPatch(testCtx(t), k8sClient, fresh(t),
+			[]client.SubResourcePatchOption{client.DryRunAll}, devices...))
+		// Grant the controller what a DRA driver has, in this namespace only.
+		driverRole := &rbacv1.Role{
+			ObjectMeta: metav1.ObjectMeta{Name: "driver", Namespace: on},
+			Rules: []rbacv1.PolicyRule{{APIGroups: []string{"resource.k8s.io"}, Resources: []string{"resourceclaims/driver"},
+				Verbs: []string{"arbitrary-node:patch", "arbitrary-node:update"}}},
+		}
+		if err := adminClient.Create(testCtx(t), driverRole); err != nil {
+			t.Fatal(err)
+		}
+		rb := &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "driver", Namespace: on},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "driver"},
+			Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: "dra-gpu-portal-controller", Namespace: "dra-gpu-portal"}},
+		}
+		if err := adminClient.Create(testCtx(t), rb); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, waitTimeout, "devices change reaches the policy", func(ctx context.Context) (bool, string) {
+			err := statusPatch(ctx, controller, fresh(t), nil, devices...)
+			return err != nil && strings.Contains(err.Error(), "may not change status.devices"), fmt.Sprint(err)
+		})
+	})
+
+	t.Run("set status.allocation", func(t *testing.T) {
+		unallocated := buildClaim(other, testDeviceClass, testDriver, nil)
+		unallocated.Labels = nil
+		if err := controllerutil.SetControllerReference(other, unallocated, testScheme); err != nil {
+			t.Fatal(err)
+		}
+		if err := k8sClient.Create(testCtx(t), unallocated); err != nil {
+			t.Fatalf("create claim: %v", err)
+		}
+		alloc := resourcev1.AllocationResult{Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{{
+			Request: RequestName, Driver: testDriver, Pool: "node-a", Device: "gpu-0-partition-1",
+		}}}}
+		wantDenied(t, "allocating a claim", statusPatch(testCtx(t), controller, unallocated, nil,
+			jsonPatchOp{Op: "add", Path: "/status", Value: resourcev1.ResourceClaimStatus{Allocation: &alloc}}),
+			"may not set or change status.allocation, only clear it")
+		// The same request is valid for the scheduler.
+		wantAllowed(t, "allocation by the control plane", statusPatch(testCtx(t), k8sClient, unallocated,
+			[]client.SubResourcePatchOption{client.DryRunAll},
+			jsonPatchOp{Op: "add", Path: "/status", Value: resourcev1.ResourceClaimStatus{Allocation: &alloc}}))
+	})
+
+	// The resourceclaim controller drops the pod entry; the controller then
+	// removes its own entry and, being the last, the allocation.
+	removeEntry(t, ga, podUID)
+	// The DRA driver reports the allocated device in status.devices, as the
+	// simulated and the NVIDIA drivers do.
+	driverReportsDevice(t, ga)
+	t.Run("change reported devices with the allocation kept", func(t *testing.T) {
+		// The driver role bound above lets the request reach the policy.
+		wantDenied(t, "rewrite of status.devices", statusPatch(testCtx(t), controller, fresh(t), nil,
+			jsonPatchOp{Op: "replace", Path: "/status/devices/0/data", Value: map[string]string{"uuid": "forged"}}),
+			"may not change status.devices")
+		wantDenied(t, "removal of status.devices", statusPatch(testCtx(t), controller, fresh(t), nil,
+			jsonPatchOp{Op: "remove", Path: "/status/devices"}),
+			"may not change status.devices")
+	})
+	t.Run("release", func(t *testing.T) {
+		c := fresh(t)
+		idx := reservationIndex(c.Status.ReservedFor, ga.UID)
+		if idx < 0 || len(c.Status.ReservedFor) != 1 {
+			t.Fatalf("reservedFor = %+v, want only the assignment", c.Status.ReservedFor)
+		}
+		data, err := releasePatch(c, idx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantAllowed(t, "release", controller.Status().Patch(testCtx(t), c, client.RawPatch(types.JSONPatchType, data)))
+		if c.Status.Allocation != nil || len(c.Status.ReservedFor) != 0 || len(c.Status.Devices) != 0 {
+			t.Errorf("after release: allocation=%v reservedFor=%v devices=%v", c.Status.Allocation != nil, c.Status.ReservedFor, c.Status.Devices)
+		}
+	})
+}
+
+// driverReportsDevice plays the DRA driver: it writes status.devices for the
+// claim's allocated device, with driver data, and checks the API kept it.
+func driverReportsDevice(t *testing.T, ga *v1alpha1.GPUAssignment) {
+	t.Helper()
+	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
+		r := c.Status.Allocation.Devices.Results[0]
+		c.Status.Devices = []resourcev1.AllocatedDeviceStatus{{
+			Driver: r.Driver, Pool: r.Pool, Device: r.Device,
+			Data: &runtime.RawExtension{Raw: []byte(`{"uuid":"GPU-` + randomSuffix(t) + `","model":"simulated"}`)},
+		}}
+	})
+	c, err := getClaim(testCtx(t), ga)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Status.Devices) != 1 {
+		t.Fatalf("status.devices = %+v, want the reported device", c.Status.Devices)
+	}
+}
+
+// TestPolicyControllerReleaseOutsideOptIn: the claim status rules do not
+// depend on the opt-in, so the controller can release a claim after its
+// namespace was opted out.
+func TestPolicyControllerReleaseOutsideOptIn(t *testing.T) {
+	controller := clientAs(t, controllerIdentity)
+	off := policyNamespace(t, false, nil)
+	ga := fakeAssignment(t, off)
+	claim := buildClaim(ga, testDeviceClass, testDriver, nil)
+	claim.Labels = nil
+	if err := controllerutil.SetControllerReference(ga, claim, testScheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8sClient.Create(testCtx(t), claim); err != nil {
+		t.Fatalf("create claim: %v", err)
+	}
+	// Allocated and reserved for the assignment, as before the opt-out.
+	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
+		c.Status.Allocation = &resourcev1.AllocationResult{Devices: resourcev1.DeviceAllocationResult{
+			Results: []resourcev1.DeviceRequestAllocationResult{{Request: RequestName, Driver: testDriver, Pool: "node-a", Device: "gpu-0-partition-0"}},
+		}}
+		c.Status.ReservedFor = []resourcev1.ResourceClaimConsumerReference{reservationEntry(ga)}
+	})
+	driverReportsDevice(t, ga)
+	c, err := getClaim(testCtx(t), ga)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := releasePatch(c, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAllowed(t, "release in a namespace not opted in", controller.Status().Patch(testCtx(t), c, client.RawPatch(types.JSONPatchType, data)))
+	if c.Status.Allocation != nil || len(c.Status.ReservedFor) != 0 || len(c.Status.Devices) != 0 {
+		t.Errorf("after release: allocation=%v reservedFor=%v devices=%v", c.Status.Allocation != nil, c.Status.ReservedFor, c.Status.Devices)
+	}
+}
+
+func TestPolicyGPUAssignmentCreate(t *testing.T) {
+	alice := clientAs(t, aliceIdentity)
+	portal := clientAs(t, portalIdentity)
+	plain := policyNamespace(t, true, nil)
+	limited := policyNamespace(t, true, map[string]string{"gaas.dra-gpu-portal.io/max-duration": "24h"})
+	broken := policyNamespace(t, true, map[string]string{"gaas.dra-gpu-portal.io/max-duration": "a week"})
+	off := policyNamespace(t, false, nil)
+
+	cases := []struct {
+		name   string
+		c      client.Client
+		ns     string
+		mutate func(*v1alpha1.GPUAssignment)
+		want   string // empty: allowed
+	}{
+		{"namespace not opted in", alice, off, nil,
+			"namespace " + off + " is not enabled for GPU assignments: ask an administrator to label it gaas/enabled=true"},
+		{"above the namespace maximum", alice, limited, func(g *v1alpha1.GPUAssignment) { g.Spec.Duration.Duration = 25 * time.Hour },
+			"spec.duration 25h0m0s exceeds the maximum of 24h allowed in namespace " + limited + ": request a shorter duration"},
+		{"at the namespace maximum", alice, limited, func(g *v1alpha1.GPUAssignment) { g.Spec.Duration.Duration = 24 * time.Hour }, ""},
+		{"above the default maximum", alice, plain, func(g *v1alpha1.GPUAssignment) { g.Spec.Duration.Duration = testMaxDuration + time.Hour },
+			"spec.duration 169h0m0s exceeds the maximum of 168h"},
+		{"at the default maximum", alice, plain, func(g *v1alpha1.GPUAssignment) { g.Spec.Duration.Duration = testMaxDuration }, ""},
+		{"malformed namespace maximum", alice, broken, nil, "(a week) is not a valid duration such as 72h"},
+		{"a pool not offered", alice, plain, func(g *v1alpha1.GPUAssignment) { g.Spec.Pool = "other.example.com" },
+			"spec.pool other.example.com is not offered; pools: " + testDeviceClass + ", " + testPoolB},
+		{"the first pool", alice, plain, func(g *v1alpha1.GPUAssignment) { g.Spec.Pool = testDeviceClass }, ""},
+		{"the second pool", alice, plain, func(g *v1alpha1.GPUAssignment) {
+			g.Spec.Pool, g.Spec.Memory = testPoolB, resource.MustParse("40Gi")
+		}, ""},
+		{"another requester", alice, plain, func(g *v1alpha1.GPUAssignment) { g.Spec.Requester = "bob" },
+			"spec.requester must be your own user name (alice) or be left empty, not bob"},
+		{"own requester", alice, plain, func(g *v1alpha1.GPUAssignment) { g.Spec.Requester = "alice" }, ""},
+		{"no requester", alice, plain, nil, ""},
+		{"requester set by the portal", portal, plain, func(g *v1alpha1.GPUAssignment) { g.Spec.Requester = "bob" }, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ga := plainAssignment(tc.ns, "ga", time.Hour)
+			if tc.mutate != nil {
+				tc.mutate(ga)
+			}
+			err := tc.c.Create(testCtx(t), ga, client.DryRunAll)
+			if tc.want == "" {
+				wantAllowed(t, tc.name, err)
+			} else {
+				wantDenied(t, tc.name, err, tc.want)
+			}
+		})
+	}
+}
+
+// TestPolicyGPUAssignmentDurationShape: the policy's own check that
+// spec.duration is a positive duration cannot be reached through the API, as
+// the CRD's validation refuses such a value first; this pins that layer.
+func TestPolicyGPUAssignmentDurationShape(t *testing.T) {
+	alice := clientAs(t, aliceIdentity)
+	ns := policyNamespace(t, true, nil)
+	ga := plainAssignment(ns, "zero", 0)
+	err := alice.Create(testCtx(t), ga, client.DryRunAll)
+	if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "duration must be positive") {
+		t.Errorf("zero duration: got %v, want the CRD's validation error", err)
+	}
+}
+
+// conflictBackoff is how long a test keeps retrying a 409 conflict: 12 attempts
+// over about 3.4 s in all (retry.DefaultBackoff gives up after about 310 ms).
+// Right after createWithFinalizer the controller still writes the object in
+// quick succession, and a dry-run update must get past the resourceVersion
+// check to reach the policy.
+var conflictBackoff = wait.Backoff{Duration: 20 * time.Millisecond, Factor: 1.5, Jitter: 0.1, Steps: 12}
+
+// updateAs applies mutate to the latest version of ga and updates it as c,
+// with opts (for example client.DryRunAll). On a conflict it reads the object
+// again and retries, because the controller updates it concurrently (its
+// finalizer, its status). The resourceVersion check happens before validating
+// admission, so a conflicting dry-run update never reaches the
+// ValidatingAdmissionPolicy: a test that wants the policy's verdict must get
+// the request past that check.
+func updateAs(ctx context.Context, c client.Client, ga *v1alpha1.GPUAssignment, mutate func(*v1alpha1.GPUAssignment), opts ...client.UpdateOption) error {
+	return retry.RetryOnConflict(conflictBackoff, func() error {
+		cur := &v1alpha1.GPUAssignment{}
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), cur); err != nil {
+			return err
+		}
+		mutate(cur)
+		return c.Update(ctx, cur, opts...)
+	})
+}
+
+// createWithFinalizer creates ga as c and waits for the controller's
+// finalizer, which the controller adds with a metadata-only update.
+func createWithFinalizer(t *testing.T, c client.Client, ga *v1alpha1.GPUAssignment) {
+	t.Helper()
+	if err := c.Create(testCtx(t), ga); err != nil {
+		t.Fatalf("create assignment: %v", err)
+	}
+	waitForAssignment(t, ga, "controller's finalizer added", func(g *v1alpha1.GPUAssignment) bool {
+		return controllerutil.ContainsFinalizer(g, Finalizer)
+	})
+}
+
+func TestPolicyGPUAssignmentUpdate(t *testing.T) {
+	alice := clientAs(t, aliceIdentity)
+	portal := clientAs(t, portalIdentity)
+	ns := policyNamespace(t, true, nil)
+	ga := plainAssignment(ns, "renew", time.Hour)
+	ga.Spec.Requester = "alice"
+	createWithFinalizer(t, alice, ga)
+
+	ctx := testCtx(t)
+	wantDenied(t, "requester change by the user", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUAssignment) { g.Spec.Requester = "bob" }),
+		`spec.requester cannot be changed: keep it as "alice"`)
+	wantDenied(t, "renewal above the maximum", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUAssignment) {
+		g.Spec.Duration.Duration = testMaxDuration + time.Hour
+	}), "exceeds the maximum of 168h")
+	wantAllowed(t, "renewal within the maximum", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUAssignment) { g.Spec.Duration.Duration = 2 * time.Hour }))
+	wantAllowed(t, "requester change by the portal", updateAs(ctx, portal, ga, func(g *v1alpha1.GPUAssignment) { g.Spec.Requester = "bob" }))
+}
+
+// TestPolicyGPUAssignmentAfterOptOut: once the namespace is opted out, the
+// spec of an admitted assignment can no longer change, but metadata can, so
+// the controller can still add and remove its finalizer.
+func TestPolicyGPUAssignmentAfterOptOut(t *testing.T) {
+	alice := clientAs(t, aliceIdentity)
+	ns := policyNamespace(t, true, nil)
+	ga := plainAssignment(ns, "opted-out", time.Hour)
+	createWithFinalizer(t, alice, ga)
+	setOptIn(t, ns, false)
+
+	ctx := testCtx(t)
+	eventually(t, waitTimeout, "renewal denied after opt-out", func(ctx context.Context) (bool, string) {
+		err := updateAs(ctx, alice, ga, func(g *v1alpha1.GPUAssignment) { g.Spec.Duration.Duration = 2 * time.Hour })
+		return err != nil && strings.Contains(err.Error(), "is not enabled for GPU assignments"), fmt.Sprint(err)
+	})
+	wantAllowed(t, "metadata change after opt-out", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUAssignment) {
+		g.Labels = map[string]string{"team": "a"}
+	}))
+}
+
+// TestPolicyReleaseFinalizer: only the controller removes the release
+// finalizer, so a user cannot delete an assignment past its release.
+func TestPolicyReleaseFinalizer(t *testing.T) {
+	alice := clientAs(t, aliceIdentity)
+	controller := clientAs(t, controllerIdentity)
+	ns := policyNamespace(t, true, nil)
+	ga := plainAssignment(ns, "held", time.Hour)
+	createWithFinalizer(t, alice, ga)
+
+	// dry-run updateAs of ga
+	update := func(c client.Client, mutate func(*v1alpha1.GPUAssignment)) error {
+		return updateAs(testCtx(t), c, ga, mutate, client.DryRunAll)
+	}
+	const denial = "the finalizer gaas.dra-gpu-portal.io/release is managed by the GPU portal controller and cannot be removed"
+	wantDenied(t, "user removes the release finalizer", update(alice, func(g *v1alpha1.GPUAssignment) {
+		controllerutil.RemoveFinalizer(g, Finalizer)
+	}), denial)
+	wantDenied(t, "user clears all finalizers", update(alice, func(g *v1alpha1.GPUAssignment) {
+		g.Finalizers = nil
+	}), denial)
+	wantAllowed(t, "user adds another finalizer", update(alice, func(g *v1alpha1.GPUAssignment) {
+		controllerutil.AddFinalizer(g, "example.com/other")
+	}))
+	wantAllowed(t, "controller removes the release finalizer", update(controller, func(g *v1alpha1.GPUAssignment) {
+		controllerutil.RemoveFinalizer(g, Finalizer)
+	}))
+	// Break-glass: update on gpuassignments/finalizers, which cluster-admin
+	// has and edit, admin and gaas-admin have not.
+	waitForAccess(t, breakGlassIdentity.UserName, ns, "update", v1alpha1.GroupVersion.Group, "gpuassignments")
+	wantAllowed(t, "break-glass identity removes the release finalizer", update(clientAs(t, breakGlassIdentity), func(g *v1alpha1.GPUAssignment) {
+		controllerutil.RemoveFinalizer(g, Finalizer)
+	}))
+	crb := &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{GenerateName: "gaas-admin-"},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "gaas-admin"},
+		Subjects:   []rbacv1.Subject{userSubject("gina")},
+	}
+	if err := adminClient.Create(testCtx(t), crb); err != nil {
+		t.Fatal(err)
+	}
+	waitForAccess(t, "gina", ns, "update", v1alpha1.GroupVersion.Group, "gpuassignments")
+	gina := clientAs(t, rest.ImpersonationConfig{UserName: "gina", Groups: []string{"system:authenticated"}})
+	wantDenied(t, "gaas-admin removes the release finalizer", update(gina, func(g *v1alpha1.GPUAssignment) {
+		controllerutil.RemoveFinalizer(g, Finalizer)
+	}), denial)
+
+	// The real release: the user deletes, the controller cleans up and lets go.
+	if err := alice.Delete(testCtx(t), ga); err != nil {
+		t.Fatalf("delete assignment: %v", err)
+	}
+	eventually(t, waitTimeout, "assignment released and gone", func(ctx context.Context) (bool, string) {
+		_, err := getAssignment(ctx, ga)
+		return apierrors.IsNotFound(err), fmt.Sprint(err)
+	})
+}
+
+// aggregateRole does what the clusterrole-aggregation controller of
+// kube-controller-manager does, which envtest does not run: it sets the
+// rules of an aggregated ClusterRole to those of the roles its selectors pick.
+func aggregateRole(t *testing.T, name string) {
+	t.Helper()
+	ctx := testCtx(t)
+	var role rbacv1.ClusterRole
+	if err := adminClient.Get(ctx, client.ObjectKey{Name: name}, &role); err != nil {
+		t.Fatalf("get ClusterRole %s: %v", name, err)
+	}
+	if role.AggregationRule == nil {
+		t.Fatalf("ClusterRole %s has no aggregation rule", name)
+	}
+	var all rbacv1.ClusterRoleList
+	if err := adminClient.List(ctx, &all); err != nil {
+		t.Fatal(err)
+	}
+	var rules []rbacv1.PolicyRule
+	for _, sel := range role.AggregationRule.ClusterRoleSelectors {
+		s, err := metav1.LabelSelectorAsSelector(&sel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, cr := range all.Items {
+			if cr.Name != name && s.Matches(labels.Set(cr.Labels)) {
+				rules = append(rules, cr.Rules...)
+			}
+		}
+	}
+	role.Rules = rules
+	if err := adminClient.Update(ctx, &role); err != nil {
+		t.Fatalf("aggregate ClusterRole %s: %v", name, err)
+	}
+}
+
+type access struct {
+	verb, sub string
+	want      bool
+}
+
+func checkAccess(t *testing.T, user, ns string, checks []access) {
+	t.Helper()
+	for _, c := range checks {
+		got, err := canI(testCtx(t), user, ns, c.verb, v1alpha1.GroupVersion.Group, "gpuassignments", c.sub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != c.want {
+			t.Errorf("%s may %s gpuassignments %s in %q: got %v, want %v", user, c.verb, c.sub, ns, got, c.want)
+		}
+	}
+}
+
+// TestEditRoleGrantsGPUAssignments binds alice to the default edit role and
+// checks that the aggregated rules let her create an assignment but not
+// write its status. envtest runs the API server with the RBAC authorizer.
+func TestEditRoleGrantsGPUAssignments(t *testing.T) {
+	aggregateRole(t, "edit")
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+		Name:   "edit-" + randomSuffix(t),
+		Labels: map[string]string{policyTestLabel: "true", testOptInLabel: "true"},
+	}}
+	if err := adminClient.Create(testCtx(t), ns); err != nil {
+		t.Fatal(err)
+	}
+	bindClusterRole(t, ns.Name, "edit", userSubject("alice"))
+	waitForAccess(t, "alice", ns.Name, "create", v1alpha1.GroupVersion.Group, "gpuassignments")
+
+	alice := clientAs(t, aliceIdentity)
+	ga := plainAssignment(ns.Name, "with-edit", time.Hour)
+	createWithFinalizer(t, alice, ga)
+
+	ctx := testCtx(t)
+	patch := client.RawPatch(types.MergePatchType, []byte(`{"status":{"phase":"Expired"}}`))
+	err := alice.Status().Patch(ctx, ga, patch)
+	if !apierrors.IsForbidden(err) {
+		t.Errorf("status patch with the edit role: got %v, want forbidden", err)
+	} else if strings.Contains(err.Error(), "ValidatingAdmissionPolicy") {
+		t.Errorf("status patch denied by a policy, want RBAC: %v", err)
+	}
+	checkAccess(t, "alice", ns.Name, []access{
+		{"update", "", true}, {"patch", "", true}, {"delete", "", true},
+		{"update", "status", false}, {"patch", "status", false},
+		{"update", "finalizers", false}, {"patch", "finalizers", false},
+	})
+}
+
+func TestViewAndAdminRoles(t *testing.T) {
+	aggregateRole(t, "view")
+	ns := "roles-" + randomSuffix(t)
+	if err := adminClient.Create(testCtx(t), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
+		t.Fatal(err)
+	}
+	bindClusterRole(t, ns, "view", userSubject("victor"))
+	crb := &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{GenerateName: "gaas-admin-"},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "gaas-admin"},
+		Subjects:   []rbacv1.Subject{userSubject("gwen")},
+	}
+	if err := adminClient.Create(testCtx(t), crb); err != nil {
+		t.Fatal(err)
+	}
+	waitForAccess(t, "victor", ns, "list", v1alpha1.GroupVersion.Group, "gpuassignments")
+	waitForAccess(t, "gwen", "", "list", v1alpha1.GroupVersion.Group, "gpuassignments")
+
+	checkAccess(t, "victor", ns, []access{
+		{"get", "", true}, {"list", "", true}, {"watch", "", true},
+		{"create", "", false}, {"update", "", false}, {"delete", "", false},
+	})
+	for _, where := range []string{ns, "default", ""} {
+		checkAccess(t, "gwen", where, []access{
+			{"create", "", true}, {"update", "", true}, {"delete", "", true}, {"deletecollection", "", true},
+			{"get", "status", true}, {"update", "status", false}, {"patch", "status", false},
+			{"update", "finalizers", false},
+		})
+	}
+}

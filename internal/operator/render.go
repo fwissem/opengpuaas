@@ -1,0 +1,570 @@
+package operator
+
+import (
+	"bytes"
+	_ "embed"
+	"fmt"
+	"strconv"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/yaml"
+)
+
+// baseYAML is deploy/base rendered by kustomize (make operator-manifests).
+// The operator renders the application from it, so the Kustomize install
+// and the operator install come from the same manifests;
+// TestEmbeddedBaseIsCurrent fails when it no longer equals
+// `kubectl kustomize deploy/base`.
+//
+//go:embed manifests/base.yaml
+var baseYAML []byte
+
+// Part is a group of objects applied, and reported, together.
+type Part string
+
+// The parts, in install order.
+const (
+	// PartNamespace is the namespace and the ServiceAccounts.
+	PartNamespace     Part = "Namespace"
+	PartPolicies      Part = "Policies"
+	PartRBAC          Part = "RBAC"
+	PartConfiguration Part = "Configuration"
+	PartNetwork       Part = "Network"
+	PartMonitoring    Part = "Monitoring"
+	PartRoute         Part = "Route"
+	PartOAuthClient   Part = "OAuthClient"
+	PartDeployments   Part = "Deployments"
+)
+
+// InstallOrder lists the parts in the order they are applied on install:
+// the namespace and the ServiceAccounts, then the admission policies and
+// their bindings, and only then the Roles, ClusterRoles and their bindings,
+// so that no identity of the application holds a right before the policies
+// that fence it are in place; the Deployments come last.
+var InstallOrder = []Part{
+	PartNamespace, PartPolicies, PartRBAC, PartConfiguration, PartNetwork,
+	PartMonitoring, PartRoute, PartOAuthClient, PartDeployments,
+}
+
+// Fixed names of deploy/base the operator works with.
+const (
+	baseNamespace          = "dra-gpu-portal"
+	ControllerDeployment   = "dra-gpu-portal-controller"
+	PortalDeployment       = "dra-gpu-portal-portal"
+	ProxyDeployment        = "dra-gpu-portal-proxy"
+	ControllerSA           = "dra-gpu-portal-controller"
+	PortalSA               = "dra-gpu-portal-portal"
+	PolicyParamsConfigMap  = "dra-gpu-portal-policy-params"
+	PublicURLConfigMap     = "dra-gpu-portal-portal-config"
+	OAuthClientName        = "dra-gpu-portal"
+	RouteName              = "dra-gpu-portal"
+	AdminsBinding          = "dra-gpu-portal-admins"
+	AdminRole              = "gaas-admin"
+	PublicURLAnnotation    = "gaas.dra-gpu-portal.io/public-url"
+	policyParamsProtection = "policy-params-protection"
+	paramsPolicyBinding    = ParamsPolicy
+	// ParamsPolicy is the policy that reads the parameter ConfigMap.
+	ParamsPolicy = "gpuassignment-policy"
+)
+
+// partOf maps each kind of deploy/base to its part. A kind that is not
+// listed fails the render, so a new kind in the base needs a decision here.
+// The CRD is left out: OLM installs and upgrades it from the bundle.
+var partOf = map[string]Part{
+	"Namespace":                        PartNamespace,
+	"ServiceAccount":                   PartNamespace,
+	"Role":                             PartRBAC,
+	"RoleBinding":                      PartRBAC,
+	"ClusterRole":                      PartRBAC,
+	"ClusterRoleBinding":               PartRBAC,
+	"ValidatingAdmissionPolicy":        PartPolicies,
+	"ValidatingAdmissionPolicyBinding": PartPolicies,
+	"ConfigMap":                        PartConfiguration,
+	"Service":                          PartNetwork,
+	"NetworkPolicy":                    PartNetwork,
+	"ServiceMonitor":                   PartMonitoring,
+	"Route":                            PartRoute,
+	"OAuthClient":                      PartOAuthClient,
+	"Deployment":                       PartDeployments,
+	"CustomResourceDefinition":         "",
+}
+
+// clusterScoped lists the cluster-scoped kinds of deploy/base. kustomize
+// writes the namespace on those it does not know (the policies, the
+// OAuthClient); the operator removes it.
+var clusterScoped = map[string]bool{
+	"Namespace": true, "ClusterRole": true, "ClusterRoleBinding": true,
+	"ValidatingAdmissionPolicy": true, "ValidatingAdmissionPolicyBinding": true,
+	"OAuthClient": true, "CustomResourceDefinition": true,
+}
+
+// Rendered holds the objects of each part.
+type Rendered map[Part][]*unstructured.Unstructured
+
+// baseObjects decodes the embedded render.
+func baseObjects() ([]*unstructured.Unstructured, error) {
+	var out []*unstructured.Unstructured
+	for i, doc := range bytes.Split(bytes.ReplaceAll(baseYAML, []byte("\r\n"), []byte("\n")), []byte("\n---\n")) {
+		var m map[string]any
+		if err := yaml.Unmarshal(doc, &m); err != nil {
+			return nil, fmt.Errorf("embedded base, document %d: %w", i, err)
+		}
+		if len(m) == 0 {
+			continue
+		}
+		out = append(out, &unstructured.Unstructured{Object: m})
+	}
+	return out, nil
+}
+
+// Render renders deploy/base with the settings. It does not validate them
+// (Validate does); it fails when the base no longer has a field it sets.
+func Render(s Settings) (Rendered, error) {
+	objs, err := baseObjects()
+	if err != nil {
+		return nil, err
+	}
+	r := Rendered{}
+	for _, u := range objs {
+		kind := u.GetKind()
+		part, known := partOf[kind]
+		if !known {
+			return nil, fmt.Errorf("deploy/base has a %s (%s) the operator does not know", kind, u.GetName())
+		}
+		if part == "" {
+			continue
+		}
+		if err := transform(u, s); err != nil {
+			return nil, fmt.Errorf("%s %s: %w", kind, u.GetName(), err)
+		}
+		r[part] = append(r[part], u)
+	}
+	return r, nil
+}
+
+// Find returns the object of a kind and name, or nil.
+func (r Rendered) Find(kind, name string) *unstructured.Unstructured {
+	for _, objs := range r {
+		for _, u := range objs {
+			if u.GetKind() == kind && u.GetName() == name {
+				return u
+			}
+		}
+	}
+	return nil
+}
+
+// Names returns the names of the objects of a kind, in render order.
+func (r Rendered) Names(kind string) []string {
+	var names []string
+	for _, p := range InstallOrder {
+		for _, u := range r[p] {
+			if u.GetKind() == kind {
+				names = append(names, u.GetName())
+			}
+		}
+	}
+	return names
+}
+
+// PublicURLConfig returns the ConfigMap holding the portal's public URL,
+// which install.sh writes and deploy/base leaves out.
+func PublicURLConfig(namespace, publicURL string) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1",
+		"kind":       "ConfigMap",
+		"metadata": map[string]any{
+			"name":      PublicURLConfigMap,
+			"namespace": namespace,
+			"labels": map[string]any{
+				"app.kubernetes.io/component": "portal",
+				"app.kubernetes.io/name":      "dra-gpu-portal",
+				"app.kubernetes.io/part-of":   "dra-gpu-portal",
+			},
+		},
+		"data": map[string]any{"publicURL": publicURL},
+	}}
+	setManaged(u)
+	return u
+}
+
+// setManaged adds the operator's managed-by label.
+func setManaged(u *unstructured.Unstructured) {
+	labels := u.GetLabels()
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	labels[ManagedByLabel] = ManagedByValue
+	u.SetLabels(labels)
+}
+
+// IsManaged tells whether an object carries the operator's managed-by label.
+func IsManaged(labels map[string]string) bool { return labels[ManagedByLabel] == ManagedByValue }
+
+func serviceAccount(ns, name string) string { return "system:serviceaccount:" + ns + ":" + name }
+
+func celString(s string) string { return strconv.Quote(s) }
+
+func celList(items []string) string {
+	q := make([]string, len(items))
+	for i, s := range items {
+		q[i] = strconv.Quote(s)
+	}
+	return "[" + strings.Join(q, ", ") + "]"
+}
+
+func transform(u *unstructured.Unstructured, s Settings) error {
+	kind := u.GetKind()
+	if clusterScoped[kind] {
+		unstructured.RemoveNestedField(u.Object, "metadata", "namespace")
+	} else {
+		u.SetNamespace(s.Namespace)
+	}
+	setManaged(u)
+	switch kind {
+	case "Namespace":
+		u.SetName(s.Namespace)
+		labels := u.GetLabels()
+		labels[ApplicationNamespaceLabel] = "true"
+		u.SetLabels(labels)
+	case "RoleBinding", "ClusterRoleBinding":
+		return setSubjects(u, s.Namespace)
+	case "ConfigMap":
+		if u.GetName() == PolicyParamsConfigMap {
+			return setParams(u, s)
+		}
+	case "ValidatingAdmissionPolicy":
+		return setPolicy(u, s)
+	case "ValidatingAdmissionPolicyBinding":
+		if u.GetName() == paramsPolicyBinding {
+			return unstructured.SetNestedField(u.Object, s.Namespace, "spec", "paramRef", "namespace")
+		}
+	case "ServiceMonitor":
+		return setServerName(u, s.Namespace)
+	case "Route":
+		if s.RouteHost != "" {
+			return unstructured.SetNestedField(u.Object, s.RouteHost, "spec", "host")
+		}
+	case "OAuthClient":
+		if s.RouteHost != "" {
+			return unstructured.SetNestedStringSlice(u.Object, []string{"https://" + s.RouteHost + "/oauth/callback"}, "redirectURIs")
+		}
+	case "Deployment":
+		return setDeployment(u, s)
+	}
+	return nil
+}
+
+func setSubjects(u *unstructured.Unstructured, ns string) error {
+	subjects, _, err := unstructured.NestedSlice(u.Object, "subjects")
+	if err != nil {
+		return err
+	}
+	for _, sub := range subjects {
+		m := sub.(map[string]any)
+		if m["kind"] == "ServiceAccount" && m["namespace"] == baseNamespace {
+			m["namespace"] = ns
+		}
+	}
+	return unstructured.SetNestedSlice(u.Object, subjects, "subjects")
+}
+
+// setParams writes the five keys the operator owns into the parameter
+// ConfigMap. Its other keys (sizes.*, fullCardOnly.*, the move keys) are
+// never in the applied object, so server-side apply leaves them to the
+// controller and the administrators.
+func setParams(u *unstructured.Unstructured, s Settings) error {
+	data := map[string]any{
+		"pools":                    strings.Join(s.Pools, ","),
+		"optInLabel":               s.OptInLabel,
+		"maxDuration":              formatDuration(s.MaxDuration),
+		"controllerServiceAccount": serviceAccount(s.Namespace, ControllerSA),
+		"portalServiceAccount":     serviceAccount(s.Namespace, PortalSA),
+	}
+	old, _, _ := unstructured.NestedMap(u.Object, "data")
+	for k := range old {
+		if _, ok := data[k]; !ok {
+			return fmt.Errorf("deploy/base sets the key %s, which the operator does not own", k)
+		}
+	}
+	for k := range data {
+		if _, ok := old[k]; !ok {
+			return fmt.Errorf("deploy/base no longer sets the key %s", k)
+		}
+	}
+	return unstructured.SetNestedMap(u.Object, data, "data")
+}
+
+// setPolicy sets the literal variables of a policy by name.
+func setPolicy(u *unstructured.Unstructured, s Settings) error {
+	literals := map[string]string{
+		"controllerServiceAccount":    celString(serviceAccount(s.Namespace, ControllerSA)),
+		"portalServiceAccount":        celString(serviceAccount(s.Namespace, PortalSA)),
+		"optInLabel":                  celString(s.OptInLabel),
+		"pools":                       celList(s.Pools),
+		"allocationPodImage":          celString(s.AllocationPodImage),
+		"extendedResourceNames":       celList(s.ExtendedResourceNames),
+		"allocationPodTolerationKeys": celList(s.AllocationPodTolerationKeys),
+	}
+	vars, _, err := unstructured.NestedSlice(u.Object, "spec", "variables")
+	if err != nil {
+		return err
+	}
+	for _, v := range vars {
+		m := v.(map[string]any)
+		name, _ := m["name"].(string)
+		expr, _ := m["expression"].(string)
+		lit, ok := literals[name]
+		if !ok {
+			continue
+		}
+		// pools in gpuassignment-policy is computed from the parameters; only
+		// a literal is replaced.
+		if !isLiteral(expr) {
+			continue
+		}
+		m["expression"] = lit
+	}
+	if err := unstructured.SetNestedSlice(u.Object, vars, "spec", "variables"); err != nil {
+		return err
+	}
+	if u.GetName() == policyParamsProtection {
+		conds, _, err := unstructured.NestedSlice(u.Object, "spec", "matchConditions")
+		if err != nil {
+			return err
+		}
+		old := `request.namespace == ` + celString(baseNamespace)
+		found := false
+		for _, c := range conds {
+			m := c.(map[string]any)
+			expr, _ := m["expression"].(string)
+			if strings.Contains(expr, old) {
+				m["expression"] = strings.Replace(expr, old, `request.namespace == `+celString(s.Namespace), 1)
+				found = true
+			}
+		}
+		if !found {
+			return fmt.Errorf("no match condition compares request.namespace with %q", baseNamespace)
+		}
+		return unstructured.SetNestedSlice(u.Object, conds, "spec", "matchConditions")
+	}
+	return nil
+}
+
+// isLiteral tells whether a CEL expression is a string literal or a list of
+// string literals, as the overlay-patched settings are.
+func isLiteral(expr string) bool {
+	_, ok := celStrings(expr)
+	return ok
+}
+
+// celStrings returns the strings of a CEL string literal (one) or list of
+// string literals, and whether expr is one.
+func celStrings(expr string) ([]string, bool) {
+	e := strings.TrimSpace(expr)
+	if strings.HasPrefix(e, `"`) && strings.HasSuffix(e, `"`) {
+		v, err := strconv.Unquote(e)
+		return []string{v}, err == nil
+	}
+	if !strings.HasPrefix(e, "[") || !strings.HasSuffix(e, "]") {
+		return nil, false
+	}
+	inner := strings.TrimSpace(e[1 : len(e)-1])
+	if inner == "" {
+		return []string{}, true
+	}
+	var out []string
+	for _, item := range strings.Split(inner, ",") {
+		v, err := strconv.Unquote(strings.TrimSpace(item))
+		if err != nil {
+			return nil, false
+		}
+		out = append(out, v)
+	}
+	return out, true
+}
+
+func setServerName(u *unstructured.Unstructured, ns string) error {
+	eps, _, err := unstructured.NestedSlice(u.Object, "spec", "endpoints")
+	if err != nil {
+		return err
+	}
+	suffix := "." + baseNamespace + ".svc"
+	for _, ep := range eps {
+		m := ep.(map[string]any)
+		name, _, _ := unstructured.NestedString(m, "tlsConfig", "serverName")
+		if !strings.HasSuffix(name, suffix) {
+			return fmt.Errorf("serverName %q does not end in %s", name, suffix)
+		}
+		if err := unstructured.SetNestedField(m, strings.TrimSuffix(name, suffix)+"."+ns+".svc", "tlsConfig", "serverName"); err != nil {
+			return err
+		}
+	}
+	return unstructured.SetNestedSlice(u.Object, eps, "spec", "endpoints")
+}
+
+func boolArg(b bool) string { return strconv.FormatBool(b) }
+
+func setDeployment(u *unstructured.Unstructured, s Settings) error {
+	containers, _, err := unstructured.NestedSlice(u.Object, "spec", "template", "spec", "containers")
+	if err != nil {
+		return err
+	}
+	if len(containers) != 1 {
+		return fmt.Errorf("has %d containers, want 1", len(containers))
+	}
+	c := containers[0].(map[string]any)
+	var args map[string]string
+	var resources *corev1.ResourceRequirements
+	var image string
+	switch u.GetName() {
+	case ControllerDeployment:
+		image, resources = s.ApplicationImage, s.ControllerResources
+		args = map[string]string{
+			"--pools":                      strings.Join(s.Pools, ","),
+			"--allocation-pod-image":       s.AllocationPodImage,
+			"--opt-in-label":               s.OptInLabel,
+			"--max-duration":               formatDuration(s.MaxDuration),
+			"--product-attribute":          s.ProductAttribute,
+			"--card-attribute":             s.CardAttribute,
+			"--policy-params":              s.Namespace + "/" + PolicyParamsConfigMap,
+			"--packing":                    s.Packing,
+			"--serialize-per-pool":         boolArg(s.SerializePerPool),
+			"--serialize-timeout":          formatDuration(s.SerializeTimeout),
+			"--position-attribute":         s.PositionAttribute,
+			"--position-preference":        boolArg(s.PositionPreference),
+			"--move-unused-reservations":   boolArg(s.MoveUnusedReservations),
+			"--move-interval":              formatDuration(s.MoveInterval),
+			"--allocation-pod-tolerations": strings.Join(s.AllocationPodTolerationKeys, ","),
+		}
+	case PortalDeployment:
+		image, resources = s.ApplicationImage, s.PortalResources
+		args = map[string]string{
+			"--opt-in-label":      s.OptInLabel,
+			"--pools":             strings.Join(s.Pools, ","),
+			"--product-attribute": s.ProductAttribute,
+			"--card-attribute":    s.CardAttribute,
+			"--default-duration":  formatDuration(s.DefaultDuration),
+			"--max-duration":      formatDuration(s.MaxDuration),
+		}
+		if s.PublicURL != "" {
+			// The portal reads its public URL at start: a change rolls it.
+			if err := unstructured.SetNestedField(u.Object, s.PublicURL, "spec", "template", "metadata", "annotations", PublicURLAnnotation); err != nil {
+				return err
+			}
+		}
+	case ProxyDeployment:
+		image, resources = s.OAuthProxyImage, s.ProxyResources
+		args = map[string]string{
+			"--upstream": "https://" + PortalDeployment + "." + s.Namespace + ".svc:8443",
+		}
+		if err := setProxySecrets(u, s); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("unknown Deployment")
+	}
+	argList, _, _ := unstructured.NestedStringSlice(c, "args")
+	for flag, value := range args {
+		i := argIndex(argList, flag)
+		if i < 0 {
+			return fmt.Errorf("deploy/base no longer passes %s", flag)
+		}
+		argList[i] = flag + "=" + value
+	}
+	if u.GetName() == ControllerDeployment && s.ExpiryGrace != nil {
+		arg := "--expiry-grace=" + formatDuration(*s.ExpiryGrace)
+		if i := argIndex(argList, "--expiry-grace"); i >= 0 {
+			argList[i] = arg
+		} else {
+			argList = append(argList, arg)
+		}
+	}
+	if err := unstructured.SetNestedStringSlice(c, argList, "args"); err != nil {
+		return err
+	}
+	c["image"] = image
+	if resources != nil {
+		m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(resources)
+		if err != nil {
+			return err
+		}
+		c["resources"] = m
+	}
+	containers[0] = c
+	if err := unstructured.SetNestedSlice(u.Object, containers, "spec", "template", "spec", "containers"); err != nil {
+		return err
+	}
+	if len(s.NodeSelector) > 0 {
+		if err := unstructured.SetNestedStringMap(u.Object, s.NodeSelector, "spec", "template", "spec", "nodeSelector"); err != nil {
+			return err
+		}
+	}
+	if len(s.Tolerations) > 0 {
+		tols := make([]any, len(s.Tolerations))
+		for i := range s.Tolerations {
+			m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&s.Tolerations[i])
+			if err != nil {
+				return err
+			}
+			tols[i] = m
+		}
+		if err := unstructured.SetNestedSlice(u.Object, tols, "spec", "template", "spec", "tolerations"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func argIndex(args []string, flag string) int {
+	for i, a := range args {
+		if a == flag || strings.HasPrefix(a, flag+"=") {
+			return i
+		}
+	}
+	return -1
+}
+
+// setProxySecrets names the two Secrets in the proxy's projected volume.
+func setProxySecrets(u *unstructured.Unstructured, s Settings) error {
+	vols, _, err := unstructured.NestedSlice(u.Object, "spec", "template", "spec", "volumes")
+	if err != nil {
+		return err
+	}
+	set := 0
+	for _, v := range vols {
+		sources, _, _ := unstructured.NestedSlice(v.(map[string]any), "projected", "sources")
+		for _, src := range sources {
+			sec, ok := src.(map[string]any)["secret"].(map[string]any)
+			if !ok {
+				continue
+			}
+			items, _ := sec["items"].([]any)
+			if len(items) != 1 {
+				continue
+			}
+			switch items[0].(map[string]any)["key"] {
+			case "session_secret":
+				sec["name"] = s.SessionSecret
+				set++
+			case "client_secret":
+				sec["name"] = s.OAuthClientSecret
+				set++
+			}
+		}
+		if sources == nil {
+			continue
+		}
+		// NestedSlice returns a copy: write the changed sources back.
+		if err := unstructured.SetNestedSlice(v.(map[string]any), sources, "projected", "sources"); err != nil {
+			return err
+		}
+	}
+	if set != 2 {
+		return fmt.Errorf("found %d of the 2 proxy Secrets in the volumes", set)
+	}
+	return unstructured.SetNestedSlice(u.Object, vols, "spec", "template", "spec", "volumes")
+}

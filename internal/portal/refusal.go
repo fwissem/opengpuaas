@@ -1,0 +1,249 @@
+package portal
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/util/validation"
+
+	"github.com/fwissem/dra-gpu-portal/internal/auth"
+)
+
+// Refusals. A refused request outside /api/ (a page, or a form's POST) gets
+// the message page: a short title, one sentence that says why in plain
+// language, what to do, and a way back. A request under /api/ keeps its
+// short plain body. The status code is the same either way.
+//
+// A refusal page never shows the Admin marker: it may come from a write
+// handler, which reads no cached right. The pages of a 404 and of a 500
+// show no user either, so that a 404 is the same page whether the object is
+// missing or hidden from the user (and whatever the path), and a 500 does
+// not depend on what failed.
+
+// The sentences of the refusals.
+const (
+	textNotFound     = "There is nothing here, or you may not see it."
+	textUnavailable  = "The cluster did not answer. Try again in a moment."
+	textInternal     = "Something went wrong on the portal. Try again; if it keeps happening, tell an administrator."
+	textStale        = "This page was open too long, or your session changed. Reload the page and try again."
+	textTooMany      = "Too many changes in a short time. Wait a minute and try again."
+	textMethod       = "This address does not take that kind of request. Go back and use the page's own links and buttons."
+	textSignInAgain  = "Your session could not be used for this. Reload the page to sign in again, then try again."
+	textNoNamespace  = "The form names no namespace. Go back, choose one and try again."
+	textBadNamespace = "That is not a valid namespace name. Go back, choose a namespace from the list and try again."
+	textWriteFailEnd = ". Try again; if it keeps happening, tell an administrator."
+)
+
+// textNotAllowed is the refusal of a fresh access check in namespace ns.
+func textNotAllowed(ns string) string {
+	return "You are not allowed to do this in namespace " + ns + "."
+}
+
+// textNotEnabled is the refusal of a write in a namespace not opted in.
+func textNotEnabled(ns string) string {
+	return "Namespace " + ns + " is not enabled for GPU assignments. An administrator must enable it."
+}
+
+// isAPIPath tells whether r is under /api/, whose refusals stay plain.
+func isAPIPath(r *http.Request) bool {
+	return strings.HasPrefix(r.URL.Path, "/api/")
+}
+
+// refusal is one refused request.
+type refusal struct {
+	code int
+	// plain is the body of the refusal on an API path.
+	plain string
+	// title and text are those of the page.
+	title, text string
+	// back and backText, when back is set, are the way back; otherwise
+	// backFor finds it.
+	back, backText string
+	// anonymous leaves the user out of the page.
+	anonymous bool
+}
+
+// refuse answers r with f: the plain body on an API path, else the message
+// page.
+func (s *Server) refuse(w http.ResponseWriter, r *http.Request, f refusal) {
+	if isAPIPath(r) {
+		plain(w, f.code, f.plain)
+		return
+	}
+	back, backText := f.back, f.backText
+	if back == "" {
+		back, backText = s.backFor(r)
+	}
+	data := pageData{Message: &messagePage{Title: f.title, Text: f.text, Back: back, BackText: backText}}
+	if !f.anonymous {
+		if id, ok := auth.FromContext(r.Context()); ok {
+			data.User = id.User
+		}
+	}
+	// No identity for renderStatus: a refusal sets no cookie (no CSRF token
+	// is issued for the header's Sign out, which is then the link to GET
+	// /sign-out).
+	s.renderStatus(w, r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{})), f.code, "message", data)
+}
+
+// refuseNotFound answers 404. The page is the same for every 404: it shows
+// no user and leads to the inventory.
+func (s *Server) refuseNotFound(w http.ResponseWriter, r *http.Request) {
+	s.refuse(w, r, refusal{code: http.StatusNotFound, plain: "not found", title: "Not found", text: textNotFound,
+		back: routeInventory, backText: "Back to the inventory", anonymous: true})
+}
+
+// refuseUnavailable answers 503: an access review, the identity or the
+// cluster's API did not answer.
+func (s *Server) refuseUnavailable(w http.ResponseWriter, r *http.Request) {
+	s.refuse(w, r, refusal{code: http.StatusServiceUnavailable, plain: "service unavailable", title: "No answer from the cluster", text: textUnavailable})
+}
+
+// refuseInternal answers 500; the caller logs the error.
+func (s *Server) refuseInternal(w http.ResponseWriter, r *http.Request) {
+	s.refuse(w, r, refusal{code: http.StatusInternalServerError, plain: "internal error", title: "Something went wrong", text: textInternal, anonymous: true})
+}
+
+// refuseNotAllowed answers 403 for a fresh access check that denied the
+// user in namespace ns, a name the user gave.
+func (s *Server) refuseNotAllowed(w http.ResponseWriter, r *http.Request, ns string) {
+	text := textNotAllowed(ns)
+	switch {
+	case ns == "":
+		text = textNoNamespace
+	case len(validation.IsDNS1123Label(ns)) > 0:
+		// Never echo a name that is not a valid label: it is free text.
+		text = textBadNamespace
+	}
+	s.refuse(w, r, refusal{code: http.StatusForbidden, plain: "forbidden", title: "Not allowed", text: text})
+}
+
+// refuseNotEnabled answers 403 for a write in a namespace not opted in.
+func (s *Server) refuseNotEnabled(w http.ResponseWriter, r *http.Request, ns string) {
+	s.refuse(w, r, refusal{code: http.StatusForbidden, plain: "forbidden", title: "Namespace not enabled", text: textNotEnabled(ns)})
+}
+
+// refuseStale answers 403 for a write whose CSRF token is missing, stale
+// or another session's, or that comes from another site or origin. The
+// user is not told which: the caller logs the cause.
+func (s *Server) refuseStale(w http.ResponseWriter, r *http.Request) {
+	s.refuse(w, r, refusal{code: http.StatusForbidden, plain: "forbidden", title: "Reload the page", text: textStale})
+}
+
+// refuseTooMany answers 429; the caller sets Retry-After.
+func (s *Server) refuseTooMany(w http.ResponseWriter, r *http.Request) {
+	s.refuse(w, r, refusal{code: http.StatusTooManyRequests, plain: "too many requests", title: "Too many changes", text: textTooMany})
+}
+
+// refuseMethod answers 405; the caller sets Allow.
+func (s *Server) refuseMethod(w http.ResponseWriter, r *http.Request) {
+	s.refuse(w, r, refusal{code: http.StatusMethodNotAllowed, plain: "method not allowed", title: "Not possible here", text: textMethod})
+}
+
+// refuseWriteFailed answers 502 for a write the API failed for another
+// reason than a refusal: plainMsg is the API body, err the failure (its
+// detail is logged by the caller, never shown).
+func (s *Server) refuseWriteFailed(w http.ResponseWriter, r *http.Request, plainMsg string, err error) {
+	s.refuse(w, r, refusal{code: http.StatusBadGateway, plain: plainMsg, title: "Change not made",
+		text: "The change could not be made: " + writeFailReason(err) + textWriteFailEnd})
+}
+
+// writeFailReason says in a few words, without internal detail, why a
+// write failed.
+func writeFailReason(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), apierrors.IsTimeout(err), apierrors.IsServerTimeout(err):
+		return "the cluster did not answer in time"
+	case apierrors.IsTooManyRequests(err):
+		return "the cluster is busy"
+	case apierrors.IsServiceUnavailable(err):
+		return "the cluster's API is not available"
+	case apierrors.IsInternalError(err):
+		return "the cluster reported an internal error"
+	default:
+		return "the cluster did not accept it"
+	}
+}
+
+// refuseAuth answers a refused identity: auth.WriteAuthError on an API
+// path; else the page of a 503 when the identity could not be established,
+// or a 401 page that asks to reload (a page request, on reload, starts a
+// new login: refuseIdentity).
+func (s *Server) refuseAuth(w http.ResponseWriter, r *http.Request, err error) {
+	if isAPIPath(r) {
+		auth.WriteAuthError(w, err)
+		return
+	}
+	if errors.Is(err, auth.ErrUnavailable) {
+		s.refuseUnavailable(w, r)
+		return
+	}
+	s.refuse(w, r, refusal{code: http.StatusUnauthorized, plain: "unauthorized", title: "Sign in again", text: textSignInAgain, anonymous: true})
+}
+
+// backFor is the way back of a refusal: the form's page for a write, else
+// the portal page the browser came from (its Referer, from the public
+// origin), else the root.
+func (s *Server) backFor(r *http.Request) (string, string) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if p, text := formPage(r); p != "" {
+			return p, text
+		}
+	}
+	if p := s.refererPage(r); p != "" {
+		return p, "Back to the page you came from"
+	}
+	return routeRoot, "Back to the portal"
+}
+
+// formPage is the page holding the form of the write r, or "".
+func formPage(r *http.Request) (string, string) {
+	p := r.URL.Path
+	switch {
+	case p == routeAssign:
+		// The namespace of the form, when already read (formPage parses no
+		// body) and a valid name.
+		if ns := strings.TrimSpace(r.PostForm.Get(fieldNamespace)); ns != "" && len(validation.IsDNS1123Label(ns)) == 0 {
+			return routeAssign + "?" + url.Values{fieldNamespace: {ns}}.Encode(), "Back to the Assign form"
+		}
+		return routeAssign, "Back to the Assign form"
+	case strings.HasPrefix(p, routeNamespacesPage+"/"):
+		return routeNamespacesPage, "Back to My namespaces"
+	case p == routeAdminQuotas || strings.HasPrefix(p, routeAdminQuotas+"/") || strings.HasPrefix(p, routeAdminNamespaces+"/"):
+		return routeAdminQuotas, "Back to namespaces and quotas"
+	case isAdminPath(p):
+		return routeAdmin, "Back to the Admin view"
+	}
+	return "", ""
+}
+
+// refererPage is the path and query of the request's Referer when it is a
+// page of the portal at its public origin, or "".
+func (s *Server) refererPage(r *http.Request) string {
+	vs := r.Header.Values("Referer")
+	if s.publicOrigin == "" || len(vs) != 1 {
+		return ""
+	}
+	u, err := url.Parse(vs[0])
+	if err != nil || !u.IsAbs() || u.Opaque != "" || u.User != nil {
+		return ""
+	}
+	if origin, ok := canonicalOrigin(u.Scheme, u.Host); !ok || origin != s.publicOrigin {
+		return ""
+	}
+	if !strings.HasPrefix(u.Path, "/") || strings.HasPrefix(u.Path, "//") || strings.HasPrefix(u.Path, "/api/") {
+		return ""
+	}
+	if _, _, _, ok := lookupRoute(s.api, "", u.Path); !ok {
+		return ""
+	}
+	p := u.EscapedPath()
+	if u.RawQuery != "" {
+		p += "?" + u.RawQuery
+	}
+	return p
+}

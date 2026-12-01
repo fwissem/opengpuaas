@@ -1,0 +1,38 @@
+{{define "title"}}Admin: pools - GPU portal{{end}}
+{{define "content"}}
+<div class="page-header">
+  <h1>Admin view</h1>
+  <p class="muted">Card models of the pools' drivers that the ResourceSlices list and that no configured pool selects. A pool is a DeviceClass that selects one product name.</p>
+</div>
+{{template "adminnav" .AdminSection}}
+{{with .AdminP}}
+<p>Configured pools: {{range $i, $p := .Pools}}{{if $i}}, {{end}}<code>{{$p}}</code>{{end}}.</p>
+<p class="muted">A catch-all pool for every card is out of scope here: each pool selects one model.</p>
+<div class="alert alert-warning" role="status">The portal creates no DeviceClass. A cluster administrator applies the DeviceClass, the --pools of the controller and the portal and the allowlists of the write-protection policies together, so that the new pool is protected from its first second.</div>
+{{if .PoolsProblem}}<div class="alert alert-danger" role="alert">{{.PoolsProblem}}</div>{{end}}
+{{range .Models}}
+<section class="card">
+  <div class="card-title">
+    <h2>{{if .Model}}{{.Model}}{{else}}<span class="muted">no product name</span>{{end}}</h2>
+    <span class="label">{{.Driver}}</span>
+    <span class="muted">{{.Unpooled}} of {{.Devices}} device{{if ne .Devices 1}}s{{end}} in no pool</span>
+  </div>
+  {{if .Reason}}
+  <p class="muted">{{.Reason}}{{range .Classes}} <code>{{.}}</code>{{end}}</p>
+  {{else}}
+  <h3>1. The DeviceClass</h3>
+  <pre class="snippet">{{.Manifest}}</pre>
+  {{if .PoolsArg}}
+  <h3>2. The pools of the controller and the portal</h3>
+  <pre class="snippet">{{.PoolsArg}}</pre>
+  <h3>3. The overlay patches, every allowlist at once</h3>
+  <pre class="snippet">{{.Overlay}}</pre>
+  <p class="muted">Each patch replaces the whole list: the existing pools are those the portal and the controller run with now. The Deployment arg indices are the positions in deploy/base; check them against your overlay.</p>
+  {{else}}<p class="muted">No allowlist is shown: see above.</p>{{end}}
+  {{end}}
+</section>
+{{else}}
+<p class="muted">Every card model has a pool.</p>
+{{end}}
+{{end}}
+{{end}}

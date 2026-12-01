@@ -1,0 +1,397 @@
+# Install guide
+
+This guide takes a cluster administrator from an empty cluster to a working DRA GPU Portal: prerequisites, the private overlay, preflight checks, install, granting the portal administrator role, opting namespaces in, creating GPU quotas, verifying, upgrading and uninstalling. It is written for a reader who knows OpenShift but not this project. Only `oc` is needed on the install machine.
+
+## Prerequisites
+
+- OpenShift 4.21 or later, or 5.x. DRA is generally available from 4.21; older releases are not supported. `scripts/preflight.sh` checks the version and that `resource.k8s.io` serves `resourceslices` and `deviceclasses`.
+- A DRA GPU driver that publishes `ResourceSlice` objects, with one `DeviceClass` per card model. Each such class is a pool. On a cluster without GPUs, the simulated driver in `hack/sim-driver` stands in; it is for development only and must not run next to the NVIDIA driver.
+- Every pool DeviceClass carries a selector `device.driver == "<driver>"`, alone or joined to the rest by a top-level `&&`, with no `||` or `?` at the top level (`device.driver == "<driver>" && (a || b)` is fine) (the simulated driver's classes do), so that its driver is known.
+- Every other DeviceClass must be a pool, be disabled in the driver's installation, or be pinned by a selector `device.driver == "<driver>"` to a driver that is not a pool driver. The NVIDIA driver ships broad default classes (such as `gpu.nvidia.com` and `mig.nvidia.com`). A class outside the pool list could let a user claim a GPU outside the rules. `scripts/preflight.sh` fails while such a class exists, the operator installs nothing while one exists (`PoolsAvailable` false, reason `UnprotectedDeviceClasses`), and the controller warns at start. A class pinned to no driver that you know to be harmless can be acknowledged: `PREFLIGHT_ACKNOWLEDGED_CLASSES=a,b scripts/preflight.sh ...`, and `spec.acknowledgedDeviceClasses` with the operator; a class pinned to a pool driver cannot.
+- Create the pools' DeviceClasses before installing. While a pool has no DeviceClass its drivers are unknown, so no other class can be proved safe: the preflight fails and the operator holds the install (`PoolsAvailable` false, reason `DeviceClassMissingUnprotected`) as long as any other DeviceClass that is not acknowledged exists.
+- `oc`, logged in as a cluster administrator. The install creates cluster-scoped objects (CRD, ClusterRoles and bindings, admission policies and bindings, an OAuthClient) and a namespace.
+- The container images, reachable from the cluster: the project image (built from this repository; the project's repository is `quay.io/fer_wissem/dra-gpu-portal`, or build your own), the Red Hat `oauth-proxy` image, and the allocation pod image (UBI micro). On a disconnected site, point all three at your mirror.
+- The OpenShift platform monitoring stack (`openshift-monitoring`, present on every OpenShift cluster), which scrapes the metrics of the controller and the portal. User workload monitoring is not needed. See "Monitoring" below.
+
+## The private overlay
+
+Copy the example overlay to a location outside the repository and edit the copy. Keep real registry hosts, digests, pool names and the route host out of the public repository.
+
+```sh
+cp -r deploy/overlays/example ../my-overlay
+```
+
+Edit `kustomization.yaml` in the copy. The `resources` entry must point at the base (`../../base` in the example; change the relative path to wherever the copy lives, or use an absolute path). The `images` entries and the patches are yours to fill in. The values:
+
+| Value | Where | Notes |
+|---|---|---|
+| Project image | `images`, name `example.invalid/dra-gpu-portal` | `newName` is your registry path, `digest` the digest of the built image. The controller and the portal use the same image. |
+| oauth-proxy image | `images`, name `example.invalid/oauth-proxy` | Default `registry.redhat.io/openshift4/ose-oauth-proxy-rhel9`. Pin the digest with `oc image info <image>:<tag>`. |
+| Allocation pod image | controller arg `--allocation-pod-image`, and variable 2 of policy `controller-restrictions-pods` | A UBI micro image by digest. Change both together, or the policy refuses the controller's pods. |
+| GPU node taints | controller arg `--allocation-pod-tolerations` (index 18), and variable 3 (`allocationPodTolerationKeys`) of policy `controller-restrictions-pods` | Needed when the GPU nodes are tainted (the NVIDIA GPU Operator's practice is `nvidia.com/gpu=present:NoSchedule`): the claim's device is on one node, so the allocation pod must be able to land there, or every assignment ends `Unschedulable`. Comma-separated taint keys in the argument, a CEL list of the same keys in the policy (`["nvidia.com/gpu"]`); each becomes an `Exists` toleration of every effect of the key, and the policy admits no other. Empty in `deploy/base`. Change both together, or the policy refuses the controller's pods. |
+| Namespace in the parameter binding | `spec.paramRef.namespace` of the `ValidatingAdmissionPolicyBinding` `gpuassignment-policy` (`/spec/paramRef/namespace`) | Mandatory when the namespace is renamed. Kustomize does not rewrite it; with `parameterNotFoundAction: Deny` every GPUAssignment create and update is then refused, the controller's finalizer removal included. |
+| Namespace in the parameter guard | match condition 0 (`is-the-policy-parameters`) of `policy-params-protection` (`/spec/matchConditions/0/expression`): `request.namespace == "dra-gpu-portal" && request.name == "dra-gpu-portal-policy-params"` | Mandatory when the namespace is renamed. Kustomize does not rewrite it; the parameter ConfigMap in the new namespace is then unguarded. |
+| Pools | controller arg `--pools` (index 3), portal arg `--pools` (index 10), ConfigMap key `pools`, and the pool lists of the policies `gpu-claim-write-protection`, `gpu-claim-template-write-protection`, `gpu-extended-resource-protection` and `controller-restrictions-claims` | DeviceClass names, comma-separated, in the same order everywhere. |
+| Extended resource names | policy `gpu-extended-resource-protection`, variable 1 | The `spec.extendedResourceName` values of the pool classes, if they set one. |
+| Product and card attributes | controller and portal args `--product-attribute`, `--card-attribute` | `deploy/base` sets `model` and `uuid` (the simulated driver). For the NVIDIA driver use `productName` and `parentUUID`; these are the binaries' defaults, so the arguments may be dropped. |
+| Position attribute | controller arg `--position-attribute` | `deploy/base` sets `partition` (simulated driver). Keep `--position-preference=false` on real GPUs until verified. |
+| Opt-in label key | controller and portal `--opt-in-label`, ConfigMap key `optInLabel`, variable 1 of `controller-restrictions-pods`, `controller-restrictions-claims` and `portal-namespace-protection` | Default `gaas/enabled`. If `portal-namespace-protection` names another key, the portal's namespace-fence check fails and the Admin view's namespace writes stay disabled. |
+| Maximum duration | controller and portal `--max-duration`, ConfigMap key `maxDuration` | Default 168h. |
+| Controller identity | ConfigMap key `controllerServiceAccount`, variable 0 of every policy that has one | Changes only if you rename the namespace or ServiceAccount (`system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller`). |
+| Portal identity | ConfigMap key `portalServiceAccount`, and variable 0 of the policies `portal-quota-protection` and `portal-namespace-protection` | `system:serviceaccount:dra-gpu-portal:dra-gpu-portal-portal`. If a policy names another identity, the portal's fence check for it fails and the Admin view's quota or namespace writes stay disabled (admin guide). |
+| Portal namespace | portal arg `--namespace` | Default: the namespace the pod runs in (read from its ServiceAccount mount). The base does not set it; set it only if the mount is unavailable. |
+| Route host | a patch adding `/spec/host` to the Route `dra-gpu-portal` | Optional. Without it OpenShift generates a host under the ingress domain. Choose a host nobody has claimed (below). |
+| Packing, serialisation, moves | controller args 10 to 16 | See the admin guide. |
+
+The commented patches in the example overlay show each entry. Argument patches address the `args` list by index, so apply them against the `deploy/base/*/deployment.yaml` of the same version. The controller's arguments, the ConfigMap and the policy literals must agree: if they do not, the policies refuse the controller's allocation pods or claims, or the users' requests. The test suite checks the base for this; check your overlay by rendering it:
+
+```sh
+oc kustomize ../my-overlay | less
+```
+
+The example overlay holds placeholder digests (all zeros) and the placeholder registry `example.invalid`; preflight refuses both.
+
+**A policy literal of the wrong type fails closed for everything the policy matches.** Several policies match every pod write in the cluster (`gpu-extended-resource-protection`, `controller-restrictions-pods`, `allocation-pod-write-protection`, `pod-access-protection`) or every namespace write (`portal-namespace-protection`, deletions included), with `failurePolicy: Fail`. The API server refuses an expression that does not parse, such as a missing quote, when the policy is applied. But it checks the expressions against the schema of the objects they match only afterwards, and only records the result in the policy's `status.typeChecking.expressionWarnings`: a literal of the wrong type for the field it is compared with (a list where a string is expected, or the reverse) or a patch on the wrong variable index is stored, and once the policy is bound every request it matches is denied, system pods included, until a cluster administrator deletes the binding. `oc kustomize` and `oc apply` both succeed. `scripts/install.sh` therefore type-checks shadow copies first ("Install", step 1): each policy of the overlay renamed `<name>-typecheck` and labelled `gaas.dra-gpu-portal.io/typecheck-shadow=true`, nothing else changed. A policy of your own named `*-typecheck` is refused, and so is an overlay the script cannot read consistently (it counts the policy and binding documents in the rendered text, quoted kinds included, and compares the count with what it read; write policies and bindings in block style with plain `kind:` values). No binding names a shadow, so it denies nothing, and the real policies are not touched until every shadow is clean; the script deletes the shadows again in every case. A shadow left behind by an interrupted run is harmless and the next run deletes it. The CRD is applied before the shadows, because the type checker skips a kind whose schema it cannot resolve (the policies that match `GPUAssignment` would pass unchecked). To read the type check by hand:
+
+```sh
+oc get validatingadmissionpolicy <name> -o jsonpath='{.metadata.generation} {.status.observedGeneration} {.status.typeChecking}{"\n"}'
+```
+
+The result is for the current policy when the two numbers agree; `{}` means no warning, and each warning names the field (`spec.variables[2].expression`) and the error.
+
+**Choose a route host nobody has claimed.** The host becomes the OAuth redirect URI. On OpenShift the oldest Route that claims a host keeps it (namespace ownership is strict by default): if any other Route, in any namespace, claimed the host first, the router refuses the portal's Route (`Admitted=False`, reason `HostAlreadyClaimed`) and sends the host's traffic, OAuth redirects and their codes included, to that other Route. Check before you choose (`oc get routes -A -o jsonpath='{range .items[*]}{.spec.host}{"\n"}{end}' | grep -x <host>` prints nothing for a free host), and prefer a name users cannot predict and claim in advance. `scripts/install.sh` writes the redirect URI and the public URL only once a router has admitted the portal's Route for its host, waiting up to 60 seconds, and stops without writing them when a router refuses it; the operator does the same (condition `RouteAdmitted`).
+
+**Serve the portal through routers with strict namespace ownership.** An IngressController with `spec.routeAdmission.namespaceOwnership: InterNamespaceAllowed` lets a Route in any other namespace claim the portal's host with a longer path, `/oauth/callback` for one, and receive the OAuth redirects and their codes. `scripts/install.sh` and the operator read the IngressController (namespace `openshift-ingress-operator`) of every router that admitted the portal's Route, and write no redirect URI and no public URL unless each leaves `namespaceOwnership` unset or `Strict` (reason `InterNamespaceAllowed`, or `RouterUnverified` when it cannot be read); when they refuse they clear any redirect URI written earlier. The preflight warns about IngressControllers that allow it.
+
+## Preflight
+
+```sh
+scripts/preflight.sh [--print] [--skip-pull-check] [--pull-timeout SECONDS] <overlay dir>
+```
+
+It prints one `PASS`, `WARN` or `FAIL` line per check and exits non-zero if any check fails. Apart from the image pull check it is read-only: it runs only `oc get`, `oc api-resources`, `oc auth can-i`, `oc whoami` and `oc kustomize`. The checks: `oc` present and logged in; OpenShift 4.21 or later; the DRA API served; a DRA driver present (a DeviceClass and a ResourceSlice; a warning only); the overlay builds; every image is a digest reference, not under `example.invalid` and not the all-zero placeholder; every image can be pulled by the cluster (see below); the installer's permissions; the namespace holds no conflicting install; a portal administrator (a ClusterRoleBinding to `gaas-admin` with a subject; a warning only, and always on a first install, since the role does not exist yet); the platform monitoring stack: the ServiceMonitor API served and the Prometheus `openshift-monitoring/k8s` present (a warning only); if the namespace exists, no RoleBinding in it grants the ClusterRole `admin` or `edit` to anyone (a warning only, see "Monitoring"); every IngressController keeps a host to one namespace (a warning only); every pool DeviceClass has a driver pin and every other DeviceClass is pinned to another driver (a `FAIL` naming the others, unless listed in `PREFLIGHT_ACKNOWLEDGED_CLASSES`; a warning for a pool that has no DeviceClass yet); the pools agree everywhere (the controller's and the portal's `--pools`, every policy's `pools` literal and the parameter ConfigMap's `pools` key), and the policy literal `allocationPodTolerationKeys` is a list of quoted strings equal to the controller's `--allocation-pod-tolerations` (`[]` for none). The DeviceClass check reads the pools from the overlay's `--pools` and applies the operator's rule (see `docs/architecture.md`, section 5).
+
+**The image pull check.** A pull from your own machine would not prove the cluster can pull, because the cluster may use a mirror (ImageContentSourcePolicy or ImageDigestMirrorSet), a pull secret or a proxy that your machine does not. So preflight creates one short-lived Pod per image, with `imagePullPolicy: Always`, a restricted security context, no service account token and a command that does not exist, then watches the container state: running, terminated or any waiting reason other than a pull error counts as pulled (it never runs the image), while `ErrImagePull` or `ImagePullBackOff` is a `FAIL` with the registry's message. A disconnected cluster pulling through its mirrors is exercised exactly as at run time. The Pods go in the overlay's namespace if it exists (using the pull secrets the overlay names), otherwise in a temporary namespace labelled `app.kubernetes.io/part-of=dra-gpu-portal` and `dra-gpu-portal/preflight=true`; Pods carry the second label too, and everything is deleted when the script exits. The person running it needs `create` and `delete` on `pods` in that namespace, or `create` and `delete` on `namespaces` when it does not exist yet (cluster administrators have both). Options: `--pull-timeout SECONDS` (default 120, per image), `--skip-pull-check` (a `WARN` line; use it when those rights are missing), and `--print`, which shows what the check would do and creates nothing.
+
+## Install
+
+```sh
+scripts/install.sh [--print] [--admin-user NAME]... [--admin-group NAME]... <overlay dir> [route host]
+```
+
+Run it as a cluster administrator. It is idempotent: running it again repairs what is missing and never resets a secret. `--print` prints the plain `oc` commands of each step and changes nothing (the overlay is still rendered locally). The optional `route host` must be the host the Route carries; the script stops if it differs.
+
+**Give at least one portal administrator.** The overlay ships the `gaas-admin` role but binds it to nobody, so a fresh install has no administrator and nobody can use the Admin view. `--admin-user NAME` and `--admin-group NAME` (each repeatable) make those OpenShift users, or the members of those groups, portal administrators:
+
+```sh
+scripts/install.sh --admin-user jane --admin-group gpu-operators ../my-overlay
+```
+
+Without either flag the install still completes, and at the end, if no ClusterRoleBinding grants `gaas-admin` to anyone, it prints:
+
+```text
+WARNING  No portal administrator: nobody can use the Admin view.
+WARNING  Run scripts/grant-admin.sh --user <name> (or --group <name>).
+```
+
+Names are checked before anything changes; see "Portal administrators" below for what is refused.
+
+The steps, which you can also run by hand:
+
+1. Pass 1: apply the overlay's CustomResourceDefinition and wait until it is Established; delete any shadow policy left by an earlier run, then apply shadow copies of the overlay's ValidatingAdmissionPolicies (`<name>-typecheck`, bound by nothing; see "The private overlay") and wait up to 60 seconds until the API server has type-checked each (`status.observedGeneration` equal to `metadata.generation`, `status.typeChecking` present). The shadows are deleted again in every case. If any has an expression warning, the script prints the real policy's name, the field and the warning, and stops; it stops too when the result does not arrive within 60 seconds. The real policies are then not touched, so nothing changes for an existing install either. Fix the variable in the overlay ("The private overlay" above) and run again. Pass 2: the real policies and their bindings first, then the whole rendered overlay (`oc kustomize <overlay> | oc apply -f -`, rendered once): the namespace `dra-gpu-portal` (restricted Pod Security, label `openshift.io/cluster-monitoring=true`), the CRD, RBAC, admission policies and bindings (among them `portal-quota-protection` and `portal-namespace-protection`, which fence the portal's quota and namespace writes), network policies, the controller, the portal and the proxy, and the monitoring objects (see "Monitoring"). The bindings go first because Kustomize renders the Deployments before the policies: a failure midway must not leave the controller running unfenced. Then `oc label namespace <namespace> openshift.io/cluster-monitoring=true --overwrite` on whatever namespace the overlay names, idempotent, for a namespace that existed before. The namespace must be dedicated to the portal (see "Monitoring"). Nothing else is created by hand: the Admin view needs no further object or flag, only an administrator (step 2).
+2. Run `scripts/grant-admin.sh` with the users and groups of `--admin-user` and `--admin-group`, if any: they become subjects of the ClusterRoleBinding `dra-gpu-portal-admins` to `gaas-admin` (see "Portal administrators"). Without them this step grants nothing.
+3. Create the two Secrets in the namespace, if missing. Neither is in any repository:
+   - `dra-gpu-portal-portal-session`, key `session_secret`: 24 random bytes, base64. It is the proxy's cookie key.
+   - `dra-gpu-portal-portal-oauth-client`, key `client_secret`: 32 random bytes, base64 with `/+=` removed.
+4. Wait, up to 60 seconds, until a router has admitted the Route for its host (`status.ingress` has an entry for that host with `Admitted=True`); stop when a router refuses it (`HostAlreadyClaimed`: another Route claimed the host first; choose a host nobody has claimed, "The private overlay" above), when none admits it in time, or when a router that admitted it has an IngressController whose `routeAdmission.namespaceOwnership` is not `Strict`; in each case the OAuthClient's redirect URIs are cleared and nothing else is written. Then patch the cluster-scoped `OAuthClient` named `dra-gpu-portal` with the same client secret and the redirect URI `https://<route host>/oauth/callback`. The client is restricted to the scopes `user:info` and `user:check-access`, and its tokens live 8 hours at most. The base ships it without secret and redirect URI so that re-applying never resets them.
+5. Tell the portal its public URL: write `https://<route host>` into the ConfigMap `dra-gpu-portal-portal-config` (key `publicURL`) and restart the portal. The portal accepts a write only from this origin; without it every write is refused with a banner saying so. **Whenever the Route host changes, run the install again or repeat this step**: the portal keeps trusting the old host until then, and a freed host name could be claimed by another route.
+6. Wait for the service CA to issue the four serving certificate Secrets (`dra-gpu-portal-proxy-tls`, `dra-gpu-portal-portal-tls`, and for the metrics endpoints `dra-gpu-portal-controller-metrics-tls`, `dra-gpu-portal-portal-metrics-tls`).
+7. Wait for the Deployments `dra-gpu-portal-controller`, `dra-gpu-portal-portal` and `dra-gpu-portal-proxy` (180 seconds each). On failure it prints the pods and the last log lines, hiding lines that mention a secret or a token.
+8. Print the portal URL, the next steps and the ClusterRoleBindings that grant `gaas-admin`, or the WARNING above when none has a subject.
+
+Secrets pass through pipes or a private file (mode 0600, removed on exit); they never appear on a command line or in output. Run `scripts/install.sh --print <overlay>` to see the exact commands.
+
+## Monitoring
+
+The platform Prometheus (`prometheus-k8s` in `openshift-monitoring`) scrapes the controller and the portal. Everything it needs is in the overlay, including the Role that lets it find its targets in the namespace (it must not rely on cluster-wide reads that some clusters grant it and others do not), plus the namespace label; the install step applies both. The label puts a condition on who may write in the namespace (below). The objects:
+
+- the namespace label `openshift.io/cluster-monitoring=true`: the platform Prometheus reads ServiceMonitors only in namespaces that carry it. The install step labels whatever namespace the overlay names (the `Namespace` object of the rendered overlay), whether it creates the namespace or it existed before;
+- the ServiceMonitors `dra-gpu-portal-controller` and `dra-gpu-portal-portal` in the namespace, which scrape the Services `dra-gpu-portal-controller-metrics` (port 8443) and `dra-gpu-portal-portal-metrics` (port 8444) over HTTPS, verifying their service-serving certificates against the service CA, with Prometheus' own ServiceAccount token;
+- the Role `prometheus-k8s` in the namespace (`get`, `list` and `watch` on `services`, `endpoints`, `pods` and `endpointslices.discovery.k8s.io`, nothing else) and the RoleBinding of the same name to `openshift-monitoring/prometheus-k8s`: the platform Prometheus needs these reads to find the targets of the ServiceMonitors. This is Red Hat's documented pattern for a namespace labelled `openshift.io/cluster-monitoring=true`; some clusters already grant `prometheus-k8s` these reads cluster-wide, others do not;
+- the ClusterRole `dra-gpu-portal-metrics-reader` (`get` on the non-resource URL `/metrics`, nothing else) and the ClusterRoleBinding of the same name to `openshift-monitoring/prometheus-k8s`: each endpoint checks every scrape's token with a TokenReview and a SubjectAccessReview for that right;
+- the NetworkPolicies `dra-gpu-portal-controller-metrics` and `dra-gpu-portal-portal-metrics`, which admit the metrics ports only from the `prometheus-k8s` pods of `openshift-monitoring` (labels `app.kubernetes.io/name=prometheus` and `app.kubernetes.io/instance=k8s`).
+
+The objects specific to the platform stack are in `deploy/base/monitoring`.
+
+**The namespace must be dedicated to DRA GPU Portal, and only cluster administrators may hold `admin` or `edit` in it.** With the label, the platform Prometheus loads every ServiceMonitor, PodMonitor and PrometheusRule in the namespace, not only the shipped ones. Anyone who can create those there (the standard `admin` and `edit` roles may) can point a ServiceMonitor at a target they control and make the platform Prometheus send its own ServiceAccount token to it, a token with broad read rights across the cluster. Do not install into a namespace shared with other workloads, and do not grant `admin` or `edit` in it to project users; the preflight warns about RoleBindings that grant either. Note also that `oc port-forward` (the `pods/portforward` right, which `admin` and `edit` hold) reaches a pod without passing the NetworkPolicies, so for such a user the token check is the only barrier in front of the metrics ports.
+
+If the namespace is renamed, patch the `serverName` of both ServiceMonitors (`<service>.<namespace>.svc`; the example overlay shows how). To scrape with user workload monitoring or another Prometheus instead, remove `openshift.io/cluster-monitoring` from the namespace and replace `deploy/base/monitoring` in your overlay: a ServiceMonitor that authenticates with a token from a Secret (user workload monitoring refuses `bearerTokenFile`), a ClusterRoleBinding of `dra-gpu-portal-metrics-reader` to that scraper's identity, and NetworkPolicies that admit its pods. The endpoints themselves do not change.
+
+**The namespace label is Red Hat's, and the project keeps it.** `openshift.io/cluster-monitoring=true` is reserved by Red Hat for platform namespaces, so a cluster's support position on a labelled application namespace is a risk you accept with this setup. The alternative is user workload monitoring: set `enableUserWorkload: true` in the `cluster-monitoring-config` ConfigMap (namespace `openshift-monitoring`, key `config.yaml`), remove the label from the namespace, and keep the ServiceMonitors; the user-workload Prometheus then scrapes them from the namespace. It refuses `bearerTokenFile`, so the ServiceMonitors need a token from a Secret (see the previous paragraph for the other objects that change). The project ships and tests the platform-monitoring variant only. Confirm the support position with Red Hat before you rely on either.
+
+Check the scrape within a few minutes of the install, in the console (Observe, Targets, filter on the namespace) or with the query `up{namespace="dra-gpu-portal"}`; both targets must be `1`.
+
+An example Grafana dashboard built on the project's metrics is in `deploy/monitoring/grafana`. The install does not apply it; its README says how to import it into a Grafana of your own.
+
+## Portal administrators
+
+Portal administrators are the holders of the ClusterRole `gaas-admin`. The install binds it only to the users and groups given with `--admin-user` and `--admin-group`. Add or remove administrators at any time, as a cluster administrator, with:
+
+```sh
+scripts/grant-admin.sh [--print] [--remove] [--user NAME]... [--group NAME]...
+```
+
+```sh
+scripts/grant-admin.sh --user jane --group gpu-operators   # add
+scripts/grant-admin.sh --remove --user jane                # remove
+scripts/grant-admin.sh --print --user jane                 # show the commands, change nothing
+```
+
+The script keeps all administrators in one ClusterRoleBinding, `dra-gpu-portal-admins`, labelled `app.kubernetes.io/part-of: dra-gpu-portal`. It adds the given subjects and keeps those already there; adding a subject twice or removing one that is absent changes nothing. It uses `oc adm policy add-cluster-role-to-user` (or `-to-group`, `remove-cluster-role-from-user`, `remove-cluster-role-from-group`) with `--rolebinding-name=dra-gpu-portal-admins`, which reads the binding and writes it back conditioned on its version, so a concurrent change makes the script fail instead of losing a subject; when the last subject is removed, `oc` deletes the binding (a binding left without subjects would grant nothing either). It refuses a binding of that name to another role. It prints what it did, the subjects left, and any other ClusterRoleBinding to `gaas-admin` (made by hand, for example with `oc adm policy add-cluster-role-to-user gaas-admin <user>`, which creates one named `gaas-admin`); it never changes those, so removing a user here does not withdraw a grant made elsewhere. It takes `oc` from `$OC` or `PATH` and exits non-zero on any failure.
+
+It refuses any user or group name starting with `system:`, and names `system:authenticated`, `system:authenticated:oauth` and `system:serviceaccounts` explicitly in its message: those would grant the role to service accounts or to every logged-in user, not to people. It also refuses names holding spaces, control characters, `/` or `%`, or starting with `-`.
+
+To see who is an administrator: `oc get clusterrolebindings -o wide | grep gaas-admin`. A user given the role sees `admin` true in `/api/v1/me` (see "Verify").
+
+`gaas-admin` gives write access to `GPUAssignment` objects in every namespace and the marker permission (verb `administer` on `gpuassignments/admin`) that the portal checks, on every request, to show the Admin pages (`/admin`, `/admin/quotas`, `/admin/fragmentation`, `/admin/pools`; anyone else gets "not found"). Holders need not be cluster administrators. The role grants no right on quotas or events: the portal writes those with its own ServiceAccount, on the strength of the marker, within the fence described in the admin guide.
+
+## After install
+
+Opt a namespace in. Only labelled namespaces are considered:
+
+```sh
+oc label namespace <namespace> gaas/enabled=true
+```
+
+Anyone who can create pods in an opted-in namespace can request a GPU for it: the shipped aggregated roles add `GPUAssignment` rights to `edit` and `admin`, and read rights to `view`.
+
+Give the namespace a GPU quota for each pool it may use. Pool access is the quota: no quota for a pool means the namespace cannot use it (reason `NoPoolAccess`). The quota resource name is `<pool>.deviceclass.resource.k8s.io/devices`, and it counts devices of that pool whatever their size:
+
+```yaml
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: gpu-gpu-a-example-com
+  namespace: my-namespace
+spec:
+  hard:
+    gpu-a.example.com.deviceclass.resource.k8s.io/devices: "2"
+```
+
+The quota must have no scopes. The object name is free. You can also manage quotas on the Admin page `/admin/quotas`: it creates, edits and deletes quotas named `gpu-<pool as a DNS label>` that carry the label `app.kubernetes.io/managed-by: dra-gpu-portal`, only in opted-in namespaces for creation, and shows any other quota read-only. The quota is charged when a claim is created, so a namespace whose quota is used up waits with reason `QuotaExceeded`.
+
+Optionally set a per-namespace duration limit with an annotation (a portal administrator can also set it, and enable the namespace, on the Admin view's namespaces and quotas page):
+
+```sh
+oc annotate namespace my-namespace gaas.dra-gpu-portal.io/max-duration=48h
+```
+
+## Verify
+
+1. `oc -n dra-gpu-portal get pods` shows the controller, portal and proxy pods ready.
+2. Open the portal URL (`oc -n dra-gpu-portal get route dra-gpu-portal -o jsonpath='{.spec.host}'`) and log in with an OpenShift account. The Inventory page lists the pools and cards.
+3. After logging in, open `/api/v1/me` on the same host. It returns your user name, your groups and `admin` as true or false; log in as a user given with `--admin-user` (or a member of an `--admin-group`) and it must say `admin` true. As a `gaas-admin` holder, open `/admin/quotas`: it must show neither the red "Quota writes are disabled" banner nor "Namespace writes are disabled". If it does, a fence check failed; the banner and the portal log (`oc -n dra-gpu-portal logs deployment/dra-gpu-portal-portal`) give the reason, usually a missing `portal-quota-protection` or `portal-namespace-protection` policy, a portal identity that does not match its first variable, or an opt-in label that does not match the second variable of `portal-namespace-protection`.
+4. Create an assignment from the portal or with `oc` (see the user guide). `oc get gpuassignments.gaas.dra-gpu-portal.io -A` (short name `gpua`) shows the phase; `Reserved` means a device is allocated.
+5. `oc -n dra-gpu-portal logs deployment/dra-gpu-portal-controller` shows one JSON line per placement decision.
+6. In the console, Observe, Targets shows the two targets of the namespace up (or query `up{namespace="dra-gpu-portal"}`).
+
+## Upgrade
+
+Build or obtain the new image, put its digest in your private overlay, then run `scripts/preflight.sh` and `scripts/install.sh` again with the same overlay. The Secrets and the OAuthClient settings are kept. If the arguments of the Deployments or the policy variables changed between versions, re-base your index-addressed patches onto the new base first. The CRD is applied first, before the policies are type-checked and applied (install step 1), so during an upgrade a new CRD field is live for up to two minutes before the new policies; a field a policy guards must therefore also be checked by the controller. If the script stops after the CRD, its message says so: the CRD is new, no policy or binding was touched. Assignments are untouched.
+
+Serving certificate pitfalls (from the install script): the service CA writes each certificate Secret from an annotation on its Service. If a Secret of that name already exists and belongs to another Service, the service CA records `service.beta.openshift.io/serving-cert-generation-error` on the Service and gives up after a few attempts. The script never deletes a certificate Secret. When a Secret is missing after 30 seconds it clears the error annotations so that the service CA tries again, and you can do the same by hand:
+
+```sh
+oc -n dra-gpu-portal annotate service <name> \
+  service.beta.openshift.io/serving-cert-generation-error- \
+  service.beta.openshift.io/serving-cert-generation-error-num-
+```
+
+The four Services are `dra-gpu-portal` (Secret `dra-gpu-portal-proxy-tls`), `dra-gpu-portal-portal` (Secret `dra-gpu-portal-portal-tls`), `dra-gpu-portal-controller-metrics` (Secret `dra-gpu-portal-controller-metrics-tls`) and `dra-gpu-portal-portal-metrics` (Secret `dra-gpu-portal-portal-metrics-tls`). The controller and the portal reload their certificate files when they change.
+
+## Uninstall
+
+```sh
+scripts/uninstall.sh [--yes] [--force] <overlay dir>
+```
+
+It removes only the objects named in the rendered overlay, and the ClusterRoleBinding `dra-gpu-portal-admins` that the install and `scripts/grant-admin.sh` manage (it is not in the overlay). It lists any other ClusterRoleBinding to `gaas-admin` and leaves it: a later install would recreate the role and so grant it again to their subjects, so delete those by hand if that is not wanted. It stops while any `GPUAssignment` exists, because deleting the CRD would delete them before the controller releases their claims. List them with `oc get gpuassignments.gaas.dra-gpu-portal.io -A`, delete them and let the controller release them, or pass `--force` to continue anyway. Without `--yes` it asks you to type the namespace name.
+
+The order matters for the controller's identity. The policy bindings and ClusterRoleBindings (`dra-gpu-portal-admins` included) go first, then the namespace (with everything in it, the two Secrets included), then the remaining cluster-scoped objects (policies, OAuthClient, ClusterRoles, CRD). Nobody can then recreate the namespace and ServiceAccount and inherit the controller's rights and exemptions. Claims left behind are deleted by an administrator, since users cannot delete them while the policies exist.
+
+## Install through OLM
+
+**Status: experimental.** The operator, its bundle and catalog are in the repository and tested (unit tests, an envtest suite, server-side dry runs), but no catalog has ever been installed through a `Subscription` on a cluster. No bundle or catalog image has been built or pushed for 0.1.0; the operator binary is part of the application image. A site that builds its own bundle and catalog images ([olm-packaging.md](olm-packaging.md)) can follow the steps below against its own registry; this path has not been exercised on a cluster. The Kustomize install above is the verified path. The design and the operator's rights are in [olm-packaging.md](olm-packaging.md).
+
+With OLM, the operator renders the same `deploy/base` with the values of one cluster-scoped `DRAGPUPortal` named `cluster`, instead of a private overlay. It creates what `oc apply -k` and `install.sh` create (RBAC, admission policies, Deployments, Route, the OAuthClient with its client secret, the public URL ConfigMap), in the same order, and removes them in the order of the uninstall script when the `DRAGPUPortal` is deleted. You still create (and label) the namespace and the two Secrets, and grant the portal administrators.
+
+**Images.** The catalog `quay.io/fer_wissem/dra-gpu-portal-catalog`, the bundle `quay.io/fer_wissem/dra-gpu-portal-bundle`, the operator and application image `quay.io/fer_wissem/dra-gpu-portal` (one image, three entry points), the Red Hat oauth-proxy and UBI micro. Each is pinned by digest once a release fills the placeholders: the bundle lists them in `relatedImages`, and until then the committed bundle carries all-zero placeholder digests (`make bundle-final` and `make catalog-final` refuse them).
+
+### 1. Mirror (disconnected sites)
+
+`oc-mirror` (v2) mirrors the catalog, the bundle and every related image. An `ImageSetConfiguration`, with the catalog by the digest of the release you install:
+
+```yaml
+apiVersion: mirror.openshift.io/v2alpha1
+kind: ImageSetConfiguration
+mirror:
+  operators:
+    - catalog: quay.io/fer_wissem/dra-gpu-portal-catalog@sha256:<digest>
+      packages:
+        - name: dra-gpu-portal
+          channels:
+            - name: stable
+```
+
+On a machine with access to the registries, then on the disconnected side:
+
+```sh
+oc mirror -c imageset-config.yaml file://<archive dir> --v2
+oc mirror -c imageset-config.yaml --from file://<archive dir> docker://<mirror registry> --v2
+```
+
+Apply the `ImageDigestMirrorSet` and `CatalogSource` that `oc-mirror` writes under `<archive dir>/working-dir/cluster-resources/`. Use that `CatalogSource` in step 2 instead of the one shown, and point the `Subscription`'s `source` and `sourceNamespace` at it.
+
+### 2. The operator
+
+As a cluster administrator. The operator has a namespace of its own, separate from the application's; only cluster administrators may hold rights in it, since its ServiceAccount holds the operator's broad rights.
+
+```yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dra-gpu-portal-operator
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: CatalogSource
+metadata:
+  name: dra-gpu-portal-catalog
+  namespace: dra-gpu-portal-operator
+spec:
+  sourceType: grpc
+  image: quay.io/fer_wissem/dra-gpu-portal-catalog@sha256:<digest>
+  displayName: DRA GPU Portal
+  grpcPodConfig:
+    securityContextConfig: restricted
+---
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: dra-gpu-portal-operator
+  namespace: dra-gpu-portal-operator
+spec: {}                     # all namespaces: the only install mode
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: dra-gpu-portal
+  namespace: dra-gpu-portal-operator
+spec:
+  name: dra-gpu-portal
+  channel: stable            # or fast
+  source: dra-gpu-portal-catalog
+  sourceNamespace: dra-gpu-portal-operator
+  installPlanApproval: Manual
+```
+
+With `Manual` approval, read the install plan, then approve it:
+
+```sh
+oc -n dra-gpu-portal-operator get installplan
+oc -n dra-gpu-portal-operator patch installplan <name> --type merge -p '{"spec":{"approved":true}}'
+oc -n dra-gpu-portal-operator get csv -w     # PHASE Succeeded
+```
+
+Installing the operator installs nothing of the application yet. On start the operator reads the UID of its own ServiceAccount (the CSV grants `get` on it, by name, in the operator's namespace), applies the ValidatingAdmissionPolicy and binding `dragpuportal-write-protection`, and does nothing while they are missing or changed (condition `WriteProtectionReady`). Create the `DRAGPUPortal` once the CSV reports `Succeeded` and the operator has run for a minute: one written before the operator applied the policy, or within 30 seconds after, is untrusted until a cluster administrator changes it, and one created within 60 seconds after is untrusted until it is created again (step 4, "Check an existing `DRAGPUPortal`").
+
+**Who may write the `DRAGPUPortal`.** Writing it is equivalent to cluster administration: it chooses the images that run with the controller's cluster-wide rights, the allocation pod image the policies admit, the node placement, and the route host that becomes the OAuth redirect URI, and deleting it removes the admission policies. Classic OLM generates, for every CRD a bundle owns, the ClusterRoles `<plural>.<group>-<version>-admin`, `-edit` and `-view` and aggregates them into the cluster's `admin`, `edit` and `view` roles (labels `rbac.authorization.k8s.io/aggregate-to-admin` and so on; the same on 4.21 and 5.x). For the `DRAGPUPortal`, which is cluster-scoped, that gives every verb to whoever holds `admin` through a ClusterRoleBinding, and create, update, patch and delete to whoever holds `edit` cluster-wide; RBAC cannot take that back. `dragpuportal-write-protection` therefore admits a create, update or delete of the `DRAGPUPortal`, status included, only from a cluster administrator (someone who may `escalate` ClusterRoles) and from the operator's ServiceAccount, recognised by its user name and its UID, which may write the status and its finalizer but not the spec. Holders of a namespace-scoped `admin` or `edit` binding were never concerned: the resource is cluster-scoped. A holder of a cluster-wide `edit` or `admin` binding is already equivalent to a cluster administrator: both roles grant `impersonate` on ServiceAccounts and the creation of pods that run as any ServiceAccount, the operator's included, in every namespace. The write protection is defence in depth against everyone else, not a boundary against them; grant `edit` and `admin` cluster-wide only to people you would make cluster administrators. Removing the operator leaves the policy in place, protecting the resource for as long as it exists. When you remove the operator, a cluster administrator deletes the policy and its binding (after the CRDs), or keeps the operator's namespace. The policy admits the operator by the UID of its ServiceAccount, so a ServiceAccount created again under the same name, in a namespace deleted and created again, gains no write access either way.
+
+**What OLM's roles add for `GPUAssignment`.** The bundle must own the `GPUAssignment` CRD too: OLM installs and upgrades only CRDs its CSV owns, and declaring it `required` would make OLM look for another operator that provides it, which does not exist, so the install would never resolve. OLM therefore also aggregates `gpuassignments.gaas.dra-gpu-portal.io-v1alpha1-admin` (verb `*` on `gpuassignments`), `-edit` (create, update, patch, delete) and `-view` (get, list, watch) into `admin`, `edit` and `view`. Compared with the project's own aggregated roles (`dra-gpu-portal-gpuassignments-edit`: get, list, watch, create, update, patch, delete for `edit` and `admin`; `-view` for `view`), `edit` and `view` gain nothing; `admin`, in each namespace where it is bound, gains `deletecollection` and any custom verb on the main resource. `deletecollection` deletes each assignment through the same admission as a single delete (`gpuassignment-policy` runs per object, and the controller's release finalizer still holds each one), and no shipped check asks for a custom verb on `gpuassignments` itself. No role gains anything on `gpuassignments/status`, `gpuassignments/finalizers` or the admin marker `gpuassignments/admin`: RBAC rules on `gpuassignments` do not cover its subresources. The portal administrator role `gaas-admin` is unaffected.
+
+### 3. The namespace and the two Secrets, first
+
+The operator copies the OAuth client secret from a Secret and never generates one. Create the application namespace and both Secrets before the `DRAGPUPortal` (bash; no secret on a command line). The operator takes a namespace that exists already only when it carries the label `gaas.dra-gpu-portal.io/application-namespace=true`, which only a cluster administrator can set, and only while it holds no RoleBinding but the operator's own and OpenShift's defaults (`system:deployers`, `system:image-builders`, `system:image-pullers`, unchanged); any other is listed in `status.unexpectedRoleBindings` and the operator installs nothing until it is removed. Nor does it install while a ServiceAccount named like one of the application's (`dra-gpu-portal-controller`, `dra-gpu-portal-portal`, `dra-gpu-portal-proxy`) exists without the operator's label, or, until the namespace carries the operator's install marker, while it holds any Pod or any ReplicationController, Deployment, ReplicaSet, StatefulSet, DaemonSet, Job, CronJob or DeploymentConfig (when served), whatever its name and labels: all are listed in `status.unexpectedServiceAccountUse` (`ServiceAccount/<name>`, `Pod/<name>`, `Deployment/<name>` and so on). A Pod that names one of those ServiceAccounts is refused until the operator creates it and then receives its tokens, and a controller keeps creating such Pods from its template. A Deployment that carries the operator's label and the name of one of its Deployments is no exception: the operator's server-side apply takes over only the fields it sets, and would keep, say, extra init containers and volumes. Before the first install the namespace holds nothing but the two Secrets. The install marker is the annotation `gaas.dra-gpu-portal.io/installed-by` on the Namespace object, holding the UID of the `DRAGPUPortal`: the operator writes it once it has accepted the namespace (or creates the namespace with it) and before it applies anything else, and from then on its own ReplicaSets and Pods do not stop it. Namespace administrators cannot write the Namespace object on OpenShift. A marker with another UID, left by an earlier `DRAGPUPortal`, does not count: a `DRAGPUPortal` created again finds that namespace as if never installed, and the workloads of the earlier install must be deleted first (or the namespace with them). The operator does not look for Secrets of type `kubernetes.io/service-account-token` (that would need `list` on every Secret of the cluster): make sure none exists in the namespace for those names (`oc -n dra-gpu-portal get secrets --field-selector type=kubernetes.io/service-account-token`). Use `oc create namespace`, not `oc new-project`, which binds `admin` to the requester: whoever administers the namespace could mint tokens of the controller's ServiceAccount.
+
+```sh
+oc create namespace dra-gpu-portal
+oc label namespace dra-gpu-portal gaas.dra-gpu-portal.io/application-namespace=true
+head -c 24 /dev/urandom | base64 | tr -d '\n' | oc -n dra-gpu-portal \
+  create secret generic dra-gpu-portal-portal-session --from-file=session_secret=/dev/stdin
+head -c 32 /dev/urandom | base64 | tr -d '/+=\n' | oc -n dra-gpu-portal \
+  create secret generic dra-gpu-portal-portal-oauth-client --from-file=client_secret=/dev/stdin
+```
+
+#### Another namespace or Secret name
+
+The operator's rights name this namespace and the OAuth client Secret. With install mode AllNamespaces a name in a rule applies in every namespace: the operator may read a Secret named `dra-gpu-portal-portal-oauth-client` in any namespace, and delete a namespace named `dra-gpu-portal`. If you choose other names (`spec.namespace`, `spec.secrets.oauthClient`), also grant its ServiceAccount (`system:serviceaccount:dra-gpu-portal-operator:dra-gpu-portal-operator`) `get` on that Secret and `delete` on that namespace. Before writing anything the operator asks the API server (SelfSubjectAccessReview) whether it holds both rights; until it does, the condition `PermissionsReady` is false with reason `Forbidden`, names the missing right, and nothing is installed.
+
+### 4. The `DRAGPUPortal`
+
+```yaml
+apiVersion: gaas.dra-gpu-portal.io/v1alpha1
+kind: DRAGPUPortal
+metadata:
+  name: cluster              # the only name accepted
+spec:
+  pools:                     # your DeviceClass names, in order
+    - gpu-a.example.com
+    - gpu-b.example.com
+  attributes:                # NVIDIA driver; the defaults suit the simulated driver
+    product: productName
+    card: parentUUID
+  route:
+    host: gpu-portal.apps.example.com    # optional; under the cluster ingress domain
+```
+
+Every value of the private overlay table above has its field; see [olm-packaging.md](olm-packaging.md), "Configuration". Images default to the bundle's `relatedImages`; `spec.images` overrides them, by digest. `route.host`, which becomes the OAuth redirect URI, must be under the cluster ingress domain (`oc get ingresses.config.openshift.io cluster -o jsonpath='{.spec.domain}'`); leave it empty to let the router choose. The operator validates the spec before applying anything and reports problems in the condition `SpecValid`. A spec that is refused later, after an install, is not applied: the operator keeps the application in step with the last valid spec (`status.appliedSpec`) on every resync and reports `Ready` false with reason `InvalidSpec`. Then:
+
+```sh
+oc get dragpuportal cluster -w     # READY True
+oc get dragpuportal cluster -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'
+```
+
+Each part has its condition (`NamespaceReady`, `PoliciesReady`, `RBACReady`, `ConfigurationReady`, `NetworkReady`, `MonitoringReady`, `RouteReady`, `OAuthClientReady`, `DeploymentsReady`), besides `WriteProtectionReady`, `SpecUntrusted`, `SpecValid`, `PermissionsReady` and `RouteAdmitted`; `PoolsAvailable` is false when a pool has no DeviceClass (reason `DeviceClassMissing`; the install goes on), false with reason `PoolDriverUnknown` while a pool's DeviceClass has no `device.driver == "<driver>"` selector, and false with reason `UnprotectedDeviceClasses` while a DeviceClass outside the pools is not pinned to another driver: the message names the classes, `Ready` is false with the same reason, and only the namespace, policies, roles, parameter ConfigMap and public URL are repaired (with the settings the live policies carry) until the classes are listed in `spec.pools`, disabled in the driver's installation, pinned to another driver, or (if pinned to no driver) listed in `spec.acknowledgedDeviceClasses`. A missing pool class holds the install the same way (reason `DeviceClassMissingUnprotected`) while any other DeviceClass that is not acknowledged exists. The operator checks this on every reconcile, so the install resumes within 30 seconds once they are. The portal URL is `https://` followed by `status.routeHost`.
+
+The operator writes the OAuth redirect URI and the public URL only once a router has admitted the portal's Route for its host (`status.ingress` holds an entry for `spec.host` with `Admitted=True`, and none refuses it) and every router that admitted it keeps a host to one namespace (its IngressController leaves `spec.routeAdmission.namespaceOwnership` unset or `Strict`). Until then `RouteAdmitted` is false with the router's reason (`HostAlreadyClaimed` when another Route claimed the host first, `InterNamespaceAllowed`, or `RouterUnverified` when the operator cannot read the IngressController), the Deployments are not rolled out, and a redirect URI and a public URL written earlier are removed (the ConfigMap `dra-gpu-portal-portal-config` keeps an empty `publicURL`; a portal restarted then accepts no write). The same holds while the Route has no host. Choose a host nobody has claimed ("The private overlay", above). The operator does not watch IngressControllers: it reads them on every reconcile, so a router switched to `InterNamespaceAllowed` after the install is noticed at the next resync, within 10 minutes, and the redirect URI and the public URL stay in place until then. Change `spec.reviewed` to make it reconcile at once.
+
+#### Check an existing `DRAGPUPortal`
+
+Whoever could write the `DRAGPUPortal` while `dragpuportal-write-protection` was missing could have chosen what the operator runs: the window before the operator first applies the policy, or the time between someone deleting or loosening the policy and the operator's next repair. So whenever the operator creates or repairs the policy, it records the current `metadata.generation` of the `DRAGPUPortal` as untrusted (on the policy itself, annotation `gaas.dra-gpu-portal.io/untrusted-generation`, which only cluster administrators and the operator may write; `status.untrustedGeneration` repeats it), adds every generation it sees in the 30 seconds after (the API server enforces a new policy a moment after it is written), and installs, changes and removes nothing, deletion included, while `metadata.generation` is not greater: the condition `SpecUntrusted` is true and `Ready` false with reason `SpecUntrusted`. With no `DRAGPUPortal` at the first start there is nothing to record.
+
+A cluster administrator then reviews the whole resource, the spec and the status (`oc get dragpuportal cluster -o yaml`: images, `nodePlacement`, `route.host`, `secrets`, `namespace`, `status.namespace`), corrects what they did not choose, and changes the spec, which increases `metadata.generation`; `spec.reviewed` exists for that and has no other effect:
+
+```sh
+oc patch dragpuportal cluster --type=merge -p '{"spec":{"reviewed":"2026-11-29 reviewed by <name>"}}'
+oc get dragpuportal cluster -o jsonpath='{.metadata.generation} {.status.untrustedGeneration}{"\n"}'
+```
+
+An annotation or label change does not increase the generation and does not count; `oc edit` of any spec field does. A change made in the 30 seconds after the repair is untrusted too: change it again after them.
+
+The record also names the `DRAGPUPortal` by its UID (annotation `gaas.dra-gpu-portal.io/untrusted-uid`): one created after the record settled, with another UID, could only have been created by a cluster administrator and is trusted whatever its generation, provided its `creationTimestamp` is more than 60 seconds after the repair (the 30 seconds plus a margin of 30 more, against a policy enforced late or a skew between the operator's clock and the API server's). One created earlier is untrusted (`SpecUntrusted` true, reason `CreatedDuringRepair`): review it, delete it and create it again. The 30 seconds are load-bearing: the operator assumes every API server enforces the policy within them and that the clocks differ by less; keep the cluster's clocks synchronized. And it holds the UID and `metadata.generation` of the policy and of its binding as the operator applied them (annotations `gaas.dra-gpu-portal.io/applied-policy` and `-binding`): a policy or binding created again, or changed even if changed back before the operator looked, counts as a repair, and the `DRAGPUPortal` is untrusted again.
+
+**Deleting an untrusted `DRAGPUPortal`.** The deletion increases `metadata.generation` too, but it is not a review: the status, whose `status.namespace` says which namespace uninstall deletes, may have been rewritten while the protection was missing. So when the `DRAGPUPortal` the record names is deleted after the record settled without a review first, the operator removes nothing (`SpecUntrusted` true, reason `DeletedUnreviewed`). Whether it was deleted after is told by the read that settled the record, which notes whether the `DRAGPUPortal` already carried a `deletionTimestamp` (annotation `gaas.dra-gpu-portal.io/untrusted-deleted`), not by comparing clocks. Review the status, correct it if needed, and change `spec.reviewed`, as above; the removal then proceeds. Reviewing before you delete saves that step.
+
+### 5. Administrators, namespaces, quotas
+
+As with the Kustomize install: `scripts/grant-admin.sh` for the portal administrators, the opt-in label on namespaces and the per-pool quotas ("Portal administrators" and "After install" above). The operator grants nothing to people.
+
+### Changes, upgrade, removal
+
+- **Change a setting** by editing the `DRAGPUPortal` (`oc edit dragpuportal cluster`; a cluster administrator). A change of pools takes at least two reconciles: the first loosens the policies and the parameter ConfigMap to every pool of both lists and gives the Deployments the new arguments, the one after the rollout tightens them to the new list. The pools page of the Admin view shows overlay patches; with the operator, change `spec.pools` instead. `spec.namespace` cannot change.
+- **Upgrade** through the `Subscription` (approve the new install plan). OLM updates the CRDs; assignments are untouched. When the new release renders `dragpuportal-write-protection` differently (or records more on it), the new operator finds the live policy differing, applies its own and treats the `DRAGPUPortal` as untrusted, as after any repair: after the upgrade, check `SpecUntrusted` and, if it is true, review the resource and change `spec.reviewed` ("Check an existing `DRAGPUPortal`").
+- **Remove the application** by deleting the `DRAGPUPortal`. It is refused while any `GPUAssignment` exists, and the condition `Deleting` gives the count (`oc get gpuassignments.gaas.dra-gpu-portal.io -A` lists them); the count is taken again on every pass until the deletion of the application namespace has started (the namespace is terminating or gone), whatever is left of the bindings. The condition only reports progress; the operator reads it from the cluster. The operator then deletes the policy bindings and ClusterRoleBindings, the namespace with the Secrets, then the policies, the OAuthClient and the ClusterRoles, each only if it carries the label `app.kubernetes.io/managed-by=dra-gpu-portal-operator`, the namespace only if it also carries the install marker of this `DRAGPUPortal` (which goes with it; a marker with another UID leaves the namespace in place), and only in the namespace recorded in `status.namespace` (when it is empty, nothing was installed and nothing is deleted). The CRDs and `dragpuportal-write-protection` stay.
+- **Remove the operator** afterwards: delete the `Subscription`, the CSV (`oc -n dra-gpu-portal-operator delete csv <name>`), the OperatorGroup, the CatalogSource and the namespace `dra-gpu-portal-operator`. Removing the operator first leaves the application and its protections running, unmanaged. Delete the CRDs last, by hand, and only when no assignment is left; then the ValidatingAdmissionPolicyBinding and ValidatingAdmissionPolicy `dragpuportal-write-protection` (or keep the namespace `dra-gpu-portal-operator`; see step 2). A reinstalled operator applies the policy again for its own ServiceAccount and treats a `DRAGPUPortal` that exists then as untrusted.
+
+## Known limitations
+
+- Verified on the simulated driver only; see the README for what to re-check on real GPUs.
+- Tainted GPU nodes need `--allocation-pod-tolerations` and the matching `allocationPodTolerationKeys` of `controller-restrictions-pods` (overlay table), or `spec.allocationPod.tolerationKeys` with the operator; without them no claim is ever allocated on those nodes and every assignment ends `Unschedulable`. The allocation pod tolerates every effect of a listed key, including `NoExecute`, and nothing else; it sets no node selector or affinity, since the claim's device decides the node.
+- The base sets `--position-attribute=partition` and `--position-preference=false`. The NVIDIA driver's placement attribute is unconfirmed.
+- An expired assignment is deleted at its deletion date, the expiry plus `--expiry-grace` (72h unless set), and the pods still using its claim are stopped then; see the user guide and the admin guide, "Deletion after expiry".
+- The metrics are scraped by the platform monitoring stack only as shipped; another stack needs the overlay changes described in "Monitoring".
+- The Admin view's quota writes stay disabled until the portal's quota fence check passes (at start, then every 10 minutes), and its namespace writes until the namespace fence check passes; they need the policies `portal-quota-protection` and `portal-namespace-protection` and the portal's own namespace.
+- The Admin view does not create DeviceClasses or list disabled namespaces that still hold GPUs.
+- The portal keeps no state outside its memory and runs one replica; its write rate limiter (10 writes per identity per minute) is per process.
+- The portal refuses a signed-out token until the token expires, from a list kept in memory: each replica holds its own, and a restart empties it.
+- Renaming the namespace or ServiceAccounts means patching every policy variable and ConfigMap key that carries them. Two patches are mandatory in a plain overlay: `spec.paramRef.namespace` of the `gpuassignment-policy` binding and the namespace in the first match condition of `policy-params-protection` (table above, example overlay). Without the first, every GPUAssignment write is refused; without the second, the parameter ConfigMap is unguarded.
+- The OLM install is experimental: implemented and tested, but never run through a `Subscription` on a cluster, and no bundle or catalog image is built or pushed for 0.1.0; see "Install through OLM" and [olm-packaging.md](olm-packaging.md).

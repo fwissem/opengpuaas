@@ -1,0 +1,235 @@
+# DRA GPU Portal build and verification entry points. Run `make help`.
+
+MODULE := github.com/fwissem/dra-gpu-portal
+
+STATICCHECK_VERSION ?= v0.8.2
+GOLANGCI_LINT_VERSION ?= v2.15.0
+SHELLCHECK_VERSION ?= v0.11.0
+# sha256 of the Linux amd64 tarball of that release (the GitHub release asset digest for v0.11.0); see shellcheck-install.
+SHELLCHECK_SHA256 ?= 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+GOVULNCHECK_VERSION ?= v1.10.0
+SETUP_ENVTEST_VERSION ?= v0.24.1
+ENVTEST_K8S_VERSION ?= 1.36.2
+CONTROLLER_GEN_VERSION ?= v0.23.0
+
+GOEXE := $(shell go env GOEXE)
+GOOS := $(shell go env GOOS)
+LOCALBIN ?= $(CURDIR)/bin
+# Parallelism of golangci-lint: the machines running it are shared.
+LINT_PROCS ?= 2
+
+STATICCHECK := $(LOCALBIN)/staticcheck$(GOEXE)
+GOLANGCI_LINT := $(LOCALBIN)/golangci-lint$(GOEXE)
+SHELLCHECK := $(LOCALBIN)/shellcheck
+GOVULNCHECK := $(LOCALBIN)/govulncheck$(GOEXE)
+SETUP_ENVTEST := $(LOCALBIN)/setup-envtest$(GOEXE)
+CONTROLLER_GEN := $(LOCALBIN)/controller-gen$(GOEXE)
+
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+LDFLAGS := -s -w -X $(MODULE)/internal/version.Version=$(VERSION) -X $(MODULE)/internal/version.Commit=$(COMMIT)
+
+# The race detector needs cgo, which is not available on a plain Windows setup.
+ifeq ($(GOOS),windows)
+RACE :=
+else
+RACE := -race
+endif
+
+# Dependencies are vendored. Only the tools and vendor targets override this.
+export GOFLAGS := -mod=vendor
+
+.DEFAULT_GOAL := help
+
+.PHONY: help
+help: ## Show this help.
+	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
+
+.PHONY: verify
+verify: fmt-check generate-check vet lint govulncheck test-unit test-envtest scripts-check ## Run every check (needs make tools first).
+
+.PHONY: fmt-check
+fmt-check: ## Fail if gofmt would change any file.
+	@out="$$(gofmt -l api cmd internal test)"; \
+	if [ -n "$$out" ]; then echo "gofmt needed for:"; echo "$$out"; exit 1; fi
+
+# controller-gen only loads this module's own packages. It works with the
+# vendored dependencies (the default GOFLAGS=-mod=vendor), so generating needs
+# no network access.
+.PHONY: generate
+generate: ## Generate deepcopy code for the API types.
+	$(CONTROLLER_GEN) object paths=./api/v1alpha1/...
+
+.PHONY: manifests
+manifests: ## Generate the CRD manifests into deploy/base/crd.
+	$(CONTROLLER_GEN) crd paths=./api/v1alpha1/... output:crd:artifacts:config=deploy/base/crd
+
+# Compares file contents before and after generating, so it also works on a
+# working tree with uncommitted changes (a plain git status check would not).
+.PHONY: generate-check
+generate-check: ## Fail if generated code or CRDs are stale.
+	@before="$$(find api deploy/base/crd -type f | sort | xargs cksum)"; \
+	$(MAKE) --no-print-directory generate manifests >/dev/null; \
+	after="$$(find api deploy/base/crd -type f | sort | xargs cksum)"; \
+	if [ "$$before" != "$$after" ]; then \
+		echo "generated files are stale, run make generate manifests:"; \
+		git status --porcelain -- api deploy/base/crd; exit 1; \
+	fi
+
+.PHONY: vet
+vet: ## Run go vet, including the e2e package.
+	go vet ./...
+	go vet -tags e2e ./test/e2e/...
+
+.PHONY: staticcheck
+staticcheck: ## Run staticcheck alone (fast local loop; make lint runs the same checks).
+	$(STATICCHECK) ./...
+	$(STATICCHECK) -tags e2e ./test/e2e/...
+
+.PHONY: lint
+lint: ## Run golangci-lint (.golangci.yml), including the e2e package.
+	GOMAXPROCS=$(LINT_PROCS) $(GOLANGCI_LINT) run --concurrency $(LINT_PROCS) ./...
+	GOMAXPROCS=$(LINT_PROCS) $(GOLANGCI_LINT) run --concurrency $(LINT_PROCS) --build-tags e2e ./test/e2e/...
+
+# Every script must parse, and ShellCheck (installed by make tools on Linux
+# amd64) must report nothing at style level. SC2181 (check $$? indirectly) is
+# excluded: preflight.sh uses it in three places and is owned elsewhere; drop
+# the exclusion once they are rewritten. A missing ShellCheck fails, it never skips.
+.PHONY: scripts-check
+scripts-check: ## Run bash -n and ShellCheck on scripts/*.sh.
+	@for f in scripts/*.sh; do bash -n "$$f" || exit 1; done
+	@sc="$(SHELLCHECK)"; [ -x "$$sc" ] || sc="$$(command -v shellcheck)"; \
+	if [ -z "$$sc" ]; then \
+		echo "shellcheck not found: make tools installs it on Linux amd64; elsewhere install it and put it on PATH (apt install shellcheck, brew install shellcheck, winget install koalaman.shellcheck)"; exit 1; \
+	fi; \
+	"$$sc" -S style -e SC2181 scripts/*.sh
+
+.PHONY: govulncheck
+govulncheck: ## Scan dependencies and code for known vulnerabilities.
+	$(GOVULNCHECK) ./...
+
+.PHONY: test-unit
+test-unit: ## Run unit tests (envtest and e2e packages are excluded).
+ifeq ($(GOOS),windows)
+	@echo "notice: GOOS=windows, running without -race (needs cgo)"
+endif
+	go test $(RACE) -count=1 $$(go list ./... | grep -v -e /test/e2e -e /internal/controller)
+
+.PHONY: test-envtest
+test-envtest: ## Run the envtest suite against a local kube-apiserver and etcd.
+ifeq ($(GOOS),windows)
+	@echo "notice: GOOS=windows, running without -race (needs cgo)"
+endif
+	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN)/k8s -p path)" \
+		go test $(RACE) -count=1 ./internal/controller/...; rc=$$?; $(MAKE) --no-print-directory envtest-cleanup; exit $$rc
+
+# envtest stops its kube-apiserver and etcd with a signal that Windows does not
+# deliver, so every run leaves the two processes behind (118 of them once held
+# 7.6 GB). On Windows, stop the ones started from this checkout's bin/k8s.
+.PHONY: envtest-cleanup
+envtest-cleanup: ## Stop envtest binaries left running (Windows only).
+ifeq ($(GOOS),windows)
+	@powershell -NoProfile -Command 'Get-Process -Name kube-apiserver,etcd -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like "*\bin\k8s\*" } | Stop-Process -Force -ErrorAction SilentlyContinue; exit 0'
+endif
+
+.PHONY: e2e
+e2e: ## Run end-to-end tests against the cluster in KUBECONFIG.
+	go test -tags e2e -count=1 -v ./test/e2e/... -timeout 30m
+
+.PHONY: build
+build: ## Build the controller and portal binaries into bin/.
+	go build -trimpath -ldflags "$(LDFLAGS)" -o $(LOCALBIN)/controller$(GOEXE) ./cmd/controller
+	go build -trimpath -ldflags "$(LDFLAGS)" -o $(LOCALBIN)/portal$(GOEXE) ./cmd/portal
+
+.PHONY: tools
+tools: ## Install pinned developer tools into ./bin.
+	GOFLAGS=-mod=mod GOBIN=$(LOCALBIN) go install honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION)
+	GOFLAGS=-mod=mod GOBIN=$(LOCALBIN) go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
+	GOFLAGS=-mod=mod GOBIN=$(LOCALBIN) go install sigs.k8s.io/controller-runtime/tools/setup-envtest@$(SETUP_ENVTEST_VERSION)
+	GOFLAGS=-mod=mod GOBIN=$(LOCALBIN) go install sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_GEN_VERSION)
+	GOFLAGS=-mod=mod GOBIN=$(LOCALBIN) go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+	@$(MAKE) --no-print-directory shellcheck-install
+
+# ShellCheck is not a Go program: fetched from the official release tarball,
+# Linux amd64 only (CI), and checked against SHELLCHECK_SHA256 before it is
+# unpacked. SHELLCHECK_SHA256 is the sha256 of that tarball from the checksum
+# list published with the SHELLCHECK_VERSION release: update both together.
+# Other platforms install ShellCheck from their package manager (winget
+# install koalaman.shellcheck, brew install shellcheck, apt install
+# shellcheck) or put the binary into ./bin.
+SHELLCHECK_TARBALL = $(LOCALBIN)/shellcheck-$(SHELLCHECK_VERSION).linux.x86_64.tar.xz
+.PHONY: shellcheck-install
+shellcheck-install:
+	@if [ "$$(uname -s)-$$(uname -m)" = "Linux-x86_64" ]; then \
+		if [ -z "$(SHELLCHECK_SHA256)" ]; then echo "SHELLCHECK_SHA256 is not set: pin the tarball's sha256 in the Makefile"; exit 1; fi; \
+		mkdir -p $(LOCALBIN) && \
+		curl -fsSL -o "$(SHELLCHECK_TARBALL)" "https://github.com/koalaman/shellcheck/releases/download/$(SHELLCHECK_VERSION)/shellcheck-$(SHELLCHECK_VERSION).linux.x86_64.tar.xz" && \
+		echo "$(SHELLCHECK_SHA256)  $(SHELLCHECK_TARBALL)" | sha256sum -c - && \
+		tar -xJf "$(SHELLCHECK_TARBALL)" --strip-components=1 -C $(LOCALBIN) shellcheck-$(SHELLCHECK_VERSION)/shellcheck; \
+	else echo "notice: ShellCheck is only fetched on Linux amd64; install it with winget (koalaman.shellcheck), brew or apt, or put the binary in $(LOCALBIN)"; fi
+
+.PHONY: vendor
+vendor: ## Tidy go.mod and refresh vendor/.
+	GOFLAGS=-mod=mod go mod tidy
+	GOFLAGS=-mod=mod go mod vendor
+
+.PHONY: secret-scan
+secret-scan: ## Scan the working tree with gitleaks if installed.
+	@if command -v gitleaks >/dev/null 2>&1; then \
+		gitleaks detect --no-git --redact -v --source .; \
+	else \
+		echo "gitleaks not installed, skipping (CI runs it through its action)"; \
+	fi
+
+# Image reference used by the image and push targets. Override it: make image IMG=registry.example.com/dra-gpu-portal:dev
+IMG ?= quay.io/example/dra-gpu-portal:dev
+CONTAINER_TOOL ?= podman
+
+.PHONY: image
+BUILD_JOBS ?=
+# Memory limit for the build container (for example 1800m); empty means no limit.
+BUILD_MEMORY ?=
+image: ## Build the application image with podman from the vendored module (no network needed).
+	$(CONTAINER_TOOL) build --file Containerfile --build-arg APP_VERSION=$(VERSION) --build-arg APP_COMMIT=$(COMMIT) --build-arg BUILD_JOBS=$(BUILD_JOBS) $(if $(BUILD_MEMORY),--memory=$(BUILD_MEMORY) --memory-swap=$(BUILD_MEMORY)) --tag $(IMG) .
+
+.PHONY: push
+push: ## Push the application image and print its digest.
+	$(CONTAINER_TOOL) push --digestfile $(LOCALBIN)/image-digest $(IMG)
+	@echo "pushed $(IMG) digest $$(cat $(LOCALBIN)/image-digest)"
+
+# ---------------------------------------------------------------- OLM
+# The operator renders the application from deploy/base, embedded as rendered
+# by kustomize (kubectl and oc both include it). The OLM bundle is generated
+# from hack/bundlegen/release.yaml; tests fail when either copy is stale.
+KUSTOMIZE ?= kubectl kustomize
+BUNDLE_VERSION ?= $(shell awk '/^version:/ {print $$2}' hack/bundlegen/release.yaml)
+BUNDLE_IMG ?= quay.io/fer_wissem/dra-gpu-portal-bundle:v$(BUNDLE_VERSION)
+CATALOG_IMG ?= quay.io/fer_wissem/dra-gpu-portal-catalog:v$(BUNDLE_VERSION)
+
+.PHONY: build-operator
+build-operator: ## Build the operator binary into bin/.
+	go build -trimpath -ldflags "$(LDFLAGS)" -o $(LOCALBIN)/operator$(GOEXE) ./cmd/operator
+
+.PHONY: operator-manifests
+operator-manifests: ## Render deploy/base into the operator's embedded copy.
+	$(KUSTOMIZE) deploy/base > internal/operator/manifests/base.yaml
+
+.PHONY: bundle
+bundle: manifests operator-manifests ## Generate the OLM bundle into bundle/.
+	go run ./hack/bundlegen
+
+.PHONY: bundle-final
+bundle-final: manifests operator-manifests ## Generate the bundle, refusing placeholder digests (release).
+	go run ./hack/bundlegen -final
+
+.PHONY: bundle-image
+bundle-image: bundle-final ## Build the bundle image.
+	$(CONTAINER_TOOL) build --file bundle/bundle.Dockerfile --tag $(BUNDLE_IMG) bundle
+
+.PHONY: catalog-final
+catalog-final: ## Refuse a catalog whose base image or bundle reference is not pinned by digest (release).
+	go run ./hack/bundlegen -check-catalog
+
+.PHONY: catalog-image
+catalog-image: catalog-final ## Build the catalog image from catalog/ (after opm render and opm validate).
+	$(CONTAINER_TOOL) build --file catalog/Containerfile --tag $(CATALOG_IMG) catalog

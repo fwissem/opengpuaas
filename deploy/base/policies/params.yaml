@@ -1,0 +1,36 @@
+# Parameters of gpuassignment-policy, the only policy that reads parameters.
+# Keep them in step with the controller's arguments in
+# deploy/base/controller/deployment.yaml and with the literal variables of
+# the other policies: an overlay that changes --pools, --opt-in-label
+# or --max-duration must patch the same value here and there.
+# policy-params-protection lets only whoever may update gpuassignment-policy change
+# this ConfigMap.
+#
+# The keys sizes.<pool> (for example sizes.gpu-b.example.com: 40Gi,80Gi) are
+# written by the controller from the ResourceSlices of each pool in --pools,
+# and removed for pools no longer listed; policy-params-protection lets the
+# controller change those keys and nothing else. Do not set them here or by
+# hand: the controller overwrites them, and a pool without the key is left to
+# the controller's own check. Applying this file again (oc apply) keeps them,
+# since they are not part of it.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dra-gpu-portal-policy-params
+  namespace: dra-gpu-portal
+  labels:
+    app.kubernetes.io/component: admission-policies
+data:
+  # Namespace label that must be "true" for a GPUAssignment to be admitted.
+  optInLabel: gaas/enabled
+  # The controller's ServiceAccount: the only identity that removes the
+  # release finalizer.
+  controllerServiceAccount: system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller
+  # The portal's ServiceAccount. It may set spec.requester on behalf of a user.
+  portalServiceAccount: system:serviceaccount:dra-gpu-portal:dra-gpu-portal-portal
+  # The pools a GPUAssignment may name in spec.pool, comma-separated: the
+  # controller's --pools.
+  pools: gpu-a.example.com,gpu-b.example.com
+  # Longest spec.duration, unless the namespace annotation
+  # gaas.dra-gpu-portal.io/max-duration sets another one.
+  maxDuration: 168h

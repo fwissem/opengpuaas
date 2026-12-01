@@ -1,0 +1,53 @@
+package controller
+
+import (
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
+)
+
+var descName = regexp.MustCompile(`fqName: "([^"]+)"`)
+
+// TestMetricNames checks that MetricNames lists exactly the series of the
+// metrics the controller registers, so that the dashboard check
+// (internal/portal) sees every name and no other.
+func TestMetricNames(t *testing.T) {
+	collectors := []prometheus.Collector{poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength,
+		fullCardOnlyCards, reservationMoves, expiryPodsStopped, expiryDeleted, stateMetrics}
+	var want []string
+	for _, c := range collectors {
+		ch := make(chan *prometheus.Desc, 16)
+		c.Describe(ch)
+		close(ch)
+		for d := range ch {
+			m := descName.FindStringSubmatch(d.String())
+			if m == nil {
+				t.Fatalf("no name in %s", d)
+			}
+			want = append(want, m[1])
+		}
+	}
+	for _, s := range []string{"_bucket", "_sum", "_count"} {
+		want = append(want, metricTimeToReserved+s)
+	}
+	got := MetricNames()
+	slices.Sort(want)
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("MetricNames() = %v, want %v", got, want)
+	}
+
+	// Every gpuportal_ family the registry serves is listed.
+	for name, f := range gather(t) {
+		if f.GetType() == dto.MetricType_HISTOGRAM {
+			name += "_bucket"
+		}
+		if strings.HasPrefix(name, "gpuportal_") && !slices.Contains(got, name) {
+			t.Errorf("registered metric %s is not in MetricNames", name)
+		}
+	}
+}

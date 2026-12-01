@@ -1,0 +1,245 @@
+package portal
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	authorizationv1 "k8s.io/api/authorization/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/fwissem/dra-gpu-portal/internal/auth"
+)
+
+func TestUserNamespaces(t *testing.T) {
+	t.Parallel()
+	reader, sar := fixture()
+	clk := newFakeClock()
+	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), DefaultOptInLabel, 2, time.Minute, time.Second, clk.Now)
+
+	got, err := n.UserNamespaces(context.Background(), alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Namespace{{Name: "team-b", Writable: true}, {Name: "team-c", Writable: false}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("namespaces = %+v, want %+v", got, want)
+	}
+
+	// Someone with no rights sees nothing, not even the opted-in names.
+	none, err := n.UserNamespaces(context.Background(), auth.Identity{User: "mallory", Groups: []string{"system:authenticated"}})
+	if err != nil || len(none) != 0 {
+		t.Fatalf("namespaces of a user without rights = %+v, %v", none, err)
+	}
+}
+
+func TestUserNamespacesCache(t *testing.T) {
+	t.Parallel()
+	reader, sar := fixture()
+	clk := newFakeClock()
+	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), DefaultOptInLabel, 4, time.Minute, time.Second, clk.Now)
+	ctx := context.Background()
+
+	first, _ := n.UserNamespaces(ctx, alice)
+	first[0].Name = "mutated"
+	second, _ := n.UserNamespaces(ctx, alice)
+	if reader.lists != 1 {
+		t.Fatalf("lists = %d, want 1 (cached)", reader.lists)
+	}
+	if second[0].Name != "team-b" {
+		t.Fatal("caller mutated the cached list")
+	}
+
+	reader.namespaces = append(reader.namespaces, namespace("team-d", optedIn))
+	sar.rules = append(sar.rules, rule{"alice", "create", "", "pods", "", "team-d"})
+	clk.Advance(time.Minute)
+	third, _ := n.UserNamespaces(ctx, alice)
+	if reader.lists != 2 || len(third) != 3 || third[2].Name != "team-d" {
+		t.Fatalf("after TTL: lists %d, namespaces %+v", reader.lists, third)
+	}
+}
+
+func TestUserNamespacesReviewErrors(t *testing.T) {
+	t.Parallel()
+	reader, sar := fixture()
+	sar.failNamespaces = []string{"team-b"}
+	clk := newFakeClock()
+	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), DefaultOptInLabel, 8, time.Minute, time.Second, clk.Now)
+
+	if got, err := n.UserNamespaces(context.Background(), alice); !errors.Is(err, ErrIncomplete) || got != nil {
+		t.Fatalf("a failed review must fail the listing: %+v, %v", got, err)
+	}
+	sar.failNamespaces = nil
+	got, err := n.UserNamespaces(context.Background(), alice)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("after recovery: %+v, %v", got, err)
+	}
+}
+
+func TestUserNamespacesFresh(t *testing.T) {
+	t.Parallel()
+	reader, sar := fixture()
+	clk := newFakeClock()
+	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), DefaultOptInLabel, 8, time.Minute, time.Second, clk.Now)
+	ctx := context.Background()
+	if got, _ := n.UserNamespaces(ctx, alice); len(got) != 2 || !got[0].Writable {
+		t.Fatalf("namespaces = %+v", got)
+	}
+	// Revoke alice's write right on team-b.
+	sar.rules = slices.DeleteFunc(sar.rules, func(r rule) bool { return r.namespace == "team-b" })
+	if got, _ := n.UserNamespaces(ctx, alice); len(got) != 2 {
+		t.Fatal("cached listing not used")
+	}
+	got, err := n.UserNamespacesFresh(ctx, alice)
+	if err != nil || !slices.Equal(got, []Namespace{{Name: "team-c"}}) {
+		t.Fatalf("fresh listing = %+v, %v", got, err)
+	}
+	// The fresh answer replaces the cached one.
+	if got, _ := n.UserNamespaces(ctx, alice); len(got) != 1 {
+		t.Fatalf("fresh answer not stored: %+v", got)
+	}
+}
+
+func TestUserNamespacesListError(t *testing.T) {
+	t.Parallel()
+	reader, sar := fixture()
+	reader.err = errors.New("forbidden")
+	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, nil), DefaultOptInLabel, 8, time.Minute, time.Second, nil)
+	if _, err := n.UserNamespaces(context.Background(), alice); err == nil {
+		t.Fatal("want the list error")
+	}
+}
+
+// gatedSAR allows everything, holding each review until release is closed,
+// and records the largest number of reviews in flight.
+type gatedSAR struct {
+	mu       sync.Mutex
+	inFlight int
+	peak     int
+	started  chan struct{}
+	release  chan struct{}
+}
+
+func (g *gatedSAR) Create(_ context.Context, sar *authorizationv1.SubjectAccessReview, _ metav1.CreateOptions) (*authorizationv1.SubjectAccessReview, error) {
+	g.mu.Lock()
+	g.inFlight++
+	g.peak = max(g.peak, g.inFlight)
+	g.mu.Unlock()
+	g.started <- struct{}{}
+	<-g.release
+	g.mu.Lock()
+	g.inFlight--
+	g.mu.Unlock()
+	out := sar.DeepCopy()
+	out.Status.Allowed = true
+	return out, nil
+}
+
+func TestUserNamespacesBoundedConcurrency(t *testing.T) {
+	t.Parallel()
+	const limit, total = 3, 10
+	reader := &fakeReader{}
+	for i := range total {
+		reader.namespaces = append(reader.namespaces, namespace(fmt.Sprintf("ns-%02d", i), optedIn))
+	}
+	gate := &gatedSAR{started: make(chan struct{}, total), release: make(chan struct{})}
+	n := NewNamespaces(reader, auth.NewChecker(gate, time.Minute, time.Second, nil), DefaultOptInLabel, limit, time.Minute, time.Second, nil)
+
+	done := make(chan []Namespace)
+	go func() {
+		list, _ := n.UserNamespaces(context.Background(), alice)
+		done <- list
+	}()
+	// Wait until the limit is reached while every review is held, then let
+	// them all go.
+	for range limit {
+		<-gate.started
+	}
+	close(gate.release)
+	if list := <-done; len(list) != total {
+		t.Fatalf("namespaces = %d, want %d", len(list), total)
+	}
+	if gate.peak != limit {
+		t.Fatalf("peak reviews in flight = %d, want %d", gate.peak, limit)
+	}
+}
+
+func TestUserNamespacesCancelledCaller(t *testing.T) {
+	t.Parallel()
+	const total = 4
+	reader := &fakeReader{}
+	for i := range total {
+		reader.namespaces = append(reader.namespaces, namespace(fmt.Sprintf("ns-%d", i), optedIn))
+	}
+	gate := &gatedSAR{started: make(chan struct{}, 2*total), release: make(chan struct{})}
+	n := NewNamespaces(reader, auth.NewChecker(gate, time.Minute, time.Minute, nil), DefaultOptInLabel, 1, time.Minute, time.Minute, nil)
+
+	first, cancel := context.WithCancel(context.Background())
+	firstErr := make(chan error)
+	go func() {
+		_, err := n.UserNamespaces(first, alice)
+		firstErr <- err
+	}()
+	<-gate.started
+	second := make(chan []Namespace)
+	go func() {
+		list, _ := n.UserNamespaces(context.Background(), alice)
+		second <- list
+	}()
+	cancel()
+	if err := <-firstErr; !errors.Is(err, ErrIncomplete) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled caller: err = %v", err)
+	}
+	close(gate.release)
+	if list := <-second; len(list) != total {
+		t.Fatalf("the shared listing did not survive its first caller: %+v", list)
+	}
+
+	// An already cancelled context lists nothing.
+	reader.lists = 0
+	done, cancelDone := context.WithCancel(context.Background())
+	cancelDone()
+	if _, err := n.UserNamespacesFresh(done, auth.Identity{User: "bob"}); !errors.Is(err, ErrIncomplete) {
+		t.Fatalf("err = %v", err)
+	}
+	reader.mu.Lock()
+	defer reader.mu.Unlock()
+	if reader.lists != 0 {
+		t.Fatalf("namespaces listed for a cancelled context: %d", reader.lists)
+	}
+}
+
+func TestFindStopsWhenContextEnds(t *testing.T) {
+	t.Parallel()
+	reader, sar := fixture()
+	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, nil), DefaultOptInLabel, 1, time.Minute, time.Second, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := n.find(ctx, alice, alice.Key(), false); !errors.Is(err, ErrIncomplete) {
+		t.Fatalf("err = %v", err)
+	}
+	if sar.count() != 0 {
+		t.Fatalf("reviews sent after the context ended: %d", sar.count())
+	}
+}
+
+// A caller that missed the cache while another listing was finishing must
+// not list again once that listing has stored its answer.
+func TestLateNamespacesWaiterDoesNotListAgain(t *testing.T) {
+	t.Parallel()
+	reader, sar := fixture()
+	clk := newFakeClock()
+	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), DefaultOptInLabel, 2, time.Minute, time.Second, clk.Now)
+	var once sync.Once
+	n.beforeFlight = func() {
+		once.Do(func() { n.cache.Set(alice.Key(), []Namespace{{Name: "team-z"}}) })
+	}
+	got, err := n.UserNamespaces(context.Background(), alice)
+	if err != nil || len(got) != 1 || got[0].Name != "team-z" || reader.lists != 0 {
+		t.Fatalf("got %+v, err %v, lists %d; want the cached answer and no list", got, err, reader.lists)
+	}
+}

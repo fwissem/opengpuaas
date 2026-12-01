@@ -1,0 +1,29 @@
+# GPU portal administrators (docs/architecture.md, section 5, Administration):
+# renew or delete any assignment in any namespace. A cluster admin binds this
+# role to people or groups with a ClusterRoleBinding; none is shipped.
+#
+# Status and finalizers stay read-only here as well, for the same reason as in
+# the edit role: the expiry and the release are the controller's to record.
+# An admin shortens or renews an assignment through spec.duration and
+# releases it by deleting it.
+#
+# The last rule is the portal's admin marker: the custom verb administer on
+# the virtual subresource gpuassignments/admin, which the portal asks about
+# to decide who sees the Admin view. No other shipped role grants it, and
+# read-only wildcard roles never contain the custom verb.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: gaas-admin
+  labels:
+    app.kubernetes.io/component: rbac
+rules:
+  - apiGroups: ["gaas.dra-gpu-portal.io"]
+    resources: ["gpuassignments"]
+    verbs: ["*"]
+  - apiGroups: ["gaas.dra-gpu-portal.io"]
+    resources: ["gpuassignments/status"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["gaas.dra-gpu-portal.io"]
+    resources: ["gpuassignments/admin"]
+    verbs: ["administer"]

@@ -1,0 +1,78 @@
+package portal
+
+import (
+	"net/http"
+
+	"github.com/fwissem/dra-gpu-portal/internal/auth"
+)
+
+// Sign-out, from the header's Sign out control:
+//
+//  1. POST /sign-out is a write like any other (s.mutating: public origin,
+//     fresh token review, CSRF token), so that another site cannot sign a
+//     user out through the portal. It clears the portal's CSRF and relogin
+//     cookies and puts the forwarded token in the authenticator's deny set
+//     (auth.Authenticator.Revoke) until its expiry: a copy of the proxy's
+//     session cookie then is refused by this replica (the deny set is per
+//     process; each replica holds its own).
+//  2. It answers 200 with the "Signed out" page, which moves on to
+//     signOutPath, the oauth-proxy's sign-out, by a meta refresh and a link,
+//     not by a redirect: browsers apply the submitting page's form-action
+//     'self' to every redirect of a form's navigation, and the proxy's chain
+//     ends at the OAuth server, another origin. The proxy clears its cookie
+//     and redirects to /; without a session it sends the browser to the
+//     OpenShift OAuth server with approval_prompt=force, so the login page
+//     asks for the password again even while the OAuth server's own session
+//     lasts: that session needs no ending of its own.
+//
+// GET /sign-out, the header's link when the page has no CSRF token, shows a
+// page holding the POST form; it revokes nothing. While writes are disabled
+// (no public URL), every POST is refused, and GET /sign-out answers 303 to
+// signOutPath instead: that grants no power a cross-site page lacks, since
+// GET signOutPath, the proxy's, needs no token either.
+//
+// Every target is fixed; nothing is read from the request.
+const routeSignOut = "/sign-out"
+
+// signOutPage is the data of the sign-out pages.
+type signOutPage struct {
+	// Done: the portal's part is done (POST); else the page asks to confirm
+	// with the POST form (GET).
+	Done bool
+}
+
+// handleSignOut is POST /sign-out (see the comment at the top of this file).
+func (s *Server) handleSignOut(w http.ResponseWriter, r *http.Request, id auth.Identity, _ FreshChecker) {
+	auth.ClearCSRFCookie(w)
+	setReloginCookie(w, -1)
+	if err := s.authn.Revoke(r, id); err != nil {
+		// The token was just reviewed, so this does not happen.
+		s.log.Error("signing out: the token could not be revoked", "user", id.User, "error", err)
+	}
+	s.log.Info("signed out", "user", id.User)
+	// No user: the page shows nobody signed in and offers no form.
+	s.render(w, r, "signout", pageData{SignOut: &signOutPage{Done: true}})
+}
+
+// handleSignOutPage is GET /sign-out: the page holding the POST form, or,
+// while writes are disabled, the proxy's sign-out at once. It clears and
+// revokes nothing.
+func (s *Server) handleSignOutPage(w http.ResponseWriter, r *http.Request) {
+	if s.publicOrigin == "" {
+		w.Header().Set("Location", signOutPath)
+		w.WriteHeader(http.StatusSeeOther)
+		return
+	}
+	id, _ := auth.FromContext(r.Context())
+	admin, err := s.checker.IsAdmin(r.Context(), id)
+	if err != nil {
+		s.log.Warn("admin check failed", "user", id.User, "error", err)
+	}
+	tok, err := s.csrf.Token(w, r, id)
+	if err != nil {
+		s.log.Error("issuing a CSRF token failed", "error", err)
+		s.refuseInternal(w, r)
+		return
+	}
+	s.render(w, r, "signout", pageData{User: id.User, Admin: admin, CSRF: tok, SignOut: &signOutPage{}})
+}

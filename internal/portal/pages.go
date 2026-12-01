@@ -1,0 +1,200 @@
+package portal
+
+import (
+	"bytes"
+	"fmt"
+	"html/template"
+	"io/fs"
+	"net/http"
+	"path"
+
+	"github.com/fwissem/dra-gpu-portal/internal/auth"
+)
+
+// Routes of the pages and of the static files.
+const (
+	routeRoot         = "/"
+	routeInventory    = "/inventory"
+	routeAPIInventory = "/api/v1/inventory"
+	routeStatic       = "/static/"
+)
+
+// staticMaxAge is how long browsers keep a static file.
+const staticMaxAge = "public, max-age=3600"
+
+// pageData is what every page template gets.
+type pageData struct {
+	User   string
+	Admin  bool
+	Active string
+	// CacheSeconds is the longest age of the inventory shown.
+	CacheSeconds int
+	Inv          *InventoryView
+	// CSRF is the token the page's forms send back.
+	CSRF string
+	// CSRFField is the name of the form field that carries CSRF.
+	CSRFField string
+	NS        *namespacesPage
+	Assign    *assignPage
+	Message   *messagePage
+	Confirm   *confirmPage
+	// AdminSection is the Admin view's section shown (adminnav); the
+	// Admin* fields are the data of its pages.
+	AdminSection string
+	AdminA       *adminAssignmentsPage
+	AdminQ       *adminQuotasPage
+	AdminF       *adminFragmentationPage
+	AdminP       *adminPoolsPage
+	// WritesDisabled, set by renderStatus, is the banner shown while the
+	// public URL is not configured.
+	WritesDisabled string
+	// SignOutLink, set by renderStatus while writes are disabled (POST
+	// /sign-out, a write, would be refused) or when the page has no CSRF
+	// token, makes the header's Sign out a link to GET /sign-out.
+	SignOutLink bool
+	// SignOut is the data of the sign-out pages.
+	SignOut *signOutPage
+	// Help is the data of the Help page.
+	Help *helpPage
+}
+
+// parsePages parses the page templates, each with the base layout. The
+// templates are parsed once, at start; an error is fatal to the caller.
+// html/template escapes every value for its context, so device attributes
+// are shown as text.
+func parsePages(files fs.FS) (map[string]*template.Template, error) {
+	pages := map[string]*template.Template{}
+	for _, name := range []string{"inventory", "namespaces", "assign", "message", "confirm", "admin", "admin_quotas", "admin_fragmentation", "admin_pools", "relogin", "signout", "help"} {
+		t, err := template.ParseFS(files, "base.html", name+".html")
+		if err != nil {
+			return nil, fmt.Errorf("parse template %s: %w", name, err)
+		}
+		pages[name] = t
+	}
+	return pages, nil
+}
+
+// render writes a page, after rendering it completely: a template error
+// gives a 500 and no partial page.
+func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, data pageData) {
+	s.renderStatus(w, r, http.StatusOK, name, data)
+}
+
+// renderStatus is render with the status code code.
+func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, code int, name string, data pageData) {
+	data.CSRFField = auth.CSRFFieldName
+	// The banner, except on the page that already says it and on the page
+	// of a refused identity, which offers nothing to write.
+	if s.publicOrigin == "" && name != "relogin" && (data.Message == nil || data.Message.Text != writesDisabledText) {
+		data.WritesDisabled = writesDisabledText
+	}
+	// The header's Sign out form, on every page that shows a user: it needs
+	// the user's CSRF token, which only some pages ask for themselves.
+	if data.User != "" {
+		data.SignOutLink = s.publicOrigin == ""
+		if data.CSRF == "" && !data.SignOutLink {
+			if id, ok := auth.FromContext(r.Context()); ok && id.User == data.User {
+				tok, err := s.csrf.Token(w, r, id)
+				if err != nil {
+					s.log.Error("issuing a CSRF token failed", "error", err)
+					plain(w, http.StatusInternalServerError, "internal error")
+					return
+				}
+				data.CSRF = tok
+			}
+		}
+		// No token (no identity in the request): an empty form would only be
+		// refused; the link leads to a page that has one.
+		if data.CSRF == "" {
+			data.SignOutLink = true
+		}
+	}
+	var buf bytes.Buffer
+	if err := s.pages[name].ExecuteTemplate(&buf, "base.html", data); err != nil {
+		s.log.Error("rendering a page failed", "page", name, "error", err)
+		plain(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(code)
+	_, _ = w.Write(buf.Bytes())
+}
+
+// handleRoot sends the root to the inventory.
+func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, routeInventory, http.StatusSeeOther)
+}
+
+// inventoryView returns the view, or writes the error response.
+func (s *Server) inventoryView(w http.ResponseWriter, r *http.Request) (*InventoryView, bool) {
+	v, err := s.inventory.View(r.Context(), r.URL.Query().Get("refresh") != "")
+	if err != nil {
+		s.log.Error("inventory failed", "error", err)
+		if r.Context().Err() != nil {
+			s.refuseUnavailable(w, r)
+			return nil, false
+		}
+		s.refuseInternal(w, r)
+		return nil, false
+	}
+	return v, true
+}
+
+func (s *Server) handleInventoryPage(w http.ResponseWriter, r *http.Request) {
+	v, ok := s.inventoryView(w, r)
+	if !ok {
+		return
+	}
+	id, _ := auth.FromContext(r.Context())
+	admin, err := s.checker.IsAdmin(r.Context(), id)
+	if err != nil {
+		// Treated as not an administrator.
+		s.log.Warn("admin check failed", "user", id.User, "error", err)
+	}
+	s.render(w, r, "inventory", pageData{User: id.User, Admin: admin, Active: "inventory", CacheSeconds: int(InventoryCacheTTL.Seconds()), Inv: v})
+}
+
+func (s *Server) handleInventoryAPI(w http.ResponseWriter, r *http.Request) {
+	if v, ok := s.inventoryView(w, r); ok {
+		writeJSON(w, v)
+	}
+}
+
+// handleStatic serves the embedded static files. It needs no identity, so
+// that the assets of a page load before and after a login; they hold nothing
+// of the cluster. Only GET and HEAD, only regular files: no directory
+// listing.
+func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		plain(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	name := r.URL.Path[len(routeStatic):]
+	if name == "" || !fs.ValidPath(name) || path.Clean(name) != name {
+		plain(w, http.StatusNotFound, "not found")
+		return
+	}
+	if info, err := fs.Stat(s.static, name); err != nil || !info.Mode().IsRegular() {
+		plain(w, http.StatusNotFound, "not found")
+		return
+	}
+	w.Header().Set("Cache-Control", staticMaxAge)
+	http.ServeFileFS(w, r, s.static, name) //nolint:gosec // G703: name passed fs.ValidPath and path.Clean above and is served from the embedded fs, not the disk
+}
+
+// faviconMaxAge is how long browsers keep the answer to /favicon.ico.
+const faviconMaxAge = "public, max-age=86400"
+
+// handleFavicon answers the /favicon.ico browsers ask for by themselves
+// (the pages name /static/favicon.svg): 204, at once, with no identity and
+// nothing of the cluster, kept for a day, instead of a 404 page.
+func (s *Server) handleFavicon(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		plain(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	w.Header().Set("Cache-Control", faviconMaxAge)
+	w.WriteHeader(http.StatusNoContent)
+}

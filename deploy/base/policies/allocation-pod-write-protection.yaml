@@ -1,0 +1,72 @@
+# Users never create, edit or delete the controller's short-lived allocation
+# pod (docs/architecture.md, sections 5 and 9). Deleting it before the
+# reservation is in place, or editing it, would interfere with the allocation.
+#
+# The objectSelector does the cheap filtering: only pods labelled
+# gaas.dra-gpu-portal.io/role=allocation reach the policy. For an UPDATE the
+# selector matches when the old or the new object carries the label, so
+# neither adding nor removing it escapes the policy; for a DELETE it is
+# evaluated against the pod being deleted; for pods/ephemeralcontainers the
+# object is the pod. Applies in every namespace.
+#
+# Allowed writers. The fixed Kubernetes identities are excluded by the match
+# condition: the resourceclaim controller, the garbage collector (it deletes
+# the pod of a deleted GPUAssignment), the namespace controller, the pod
+# garbage collector and system:kube-scheduler (preemption); for DELETE only,
+# the nodes (a kubelet deletes a pod once it has terminated) and the taint
+# eviction controller (NoExecute taints). The controller's ServiceAccount, which
+# an overlay may rename, is a variable checked in the validation. Status
+# writes use pods/status and are not matched. Eviction, exec and attach are
+# covered by pod-access-protection.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: allocation-pod-write-protection
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    objectSelector:
+      matchLabels:
+        gaas.dra-gpu-portal.io/role: allocation
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["pods"]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["pods/ephemeralcontainers"]
+  matchConditions:
+    - name: not-a-kubernetes-writer
+      expression: >-
+        !(request.userInfo.username in [
+            "system:serviceaccount:kube-system:resource-claim-controller",
+            "system:serviceaccount:kube-system:generic-garbage-collector",
+            "system:serviceaccount:kube-system:namespace-controller",
+            "system:serviceaccount:kube-system:pod-garbage-collector",
+            "system:kube-scheduler"
+          ] ||
+          ((request.userInfo.username.startsWith("system:node:") ||
+            request.userInfo.username == "system:serviceaccount:kube-system:taint-eviction-controller") &&
+           request.operation == "DELETE"))
+  variables:
+    # Settings: overlays patch these variables.
+    - name: controllerServiceAccount
+      expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+  validations:
+    - expression: request.userInfo.username == variables.controllerServiceAccount
+      message: "GPU claims and their reservations are managed by the GPU portal controller"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: allocation-pod-write-protection
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: allocation-pod-write-protection
+  validationActions: ["Deny"]

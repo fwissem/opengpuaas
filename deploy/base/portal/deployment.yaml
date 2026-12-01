@@ -1,0 +1,161 @@
+# The portal (docs/architecture.md, sections 3, 4 and 9), behind the
+# oauth-proxy of proxy-deployment.yaml. The proxy forwards each request over
+# TLS to this Deployment's Service dra-gpu-portal-portal, with the user's
+# access token in X-Forwarded-Access-Token and the user name in
+# X-Forwarded-User. The portal never takes the identity from a header: it
+# resolves the token with a TokenReview and refuses a request whose user
+# header disagrees with the token. TLS (the service-serving certificate in
+# the Secret dra-gpu-portal-portal-tls, created by the service CA from the
+# annotation on the Service) and the NetworkPolicy dra-gpu-portal-portal,
+# which admits only the proxy's pods, keep the tokens private on the way.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dra-gpu-portal-portal
+  labels:
+    app.kubernetes.io/component: portal
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dra-gpu-portal
+      app.kubernetes.io/component: portal
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dra-gpu-portal
+        app.kubernetes.io/component: portal
+    spec:
+      serviceAccountName: dra-gpu-portal-portal
+      # The portal calls the API server (TokenReview, SubjectAccessReview,
+      # reads, GPUAssignment writes) with this token.
+      automountServiceAccountToken: true
+      terminationGracePeriodSeconds: 10
+      containers:
+        - name: portal
+          # Placeholder, the same image as the controller. The overlay pins
+          # the real image by digest.
+          image: example.invalid/dra-gpu-portal:latest
+          imagePullPolicy: IfNotPresent
+          command:
+            - /usr/local/bin/portal
+          args:
+            # The user listener, for the proxy only: TLS 1.2 or later with
+            # the service-serving certificate (reloaded when the service CA
+            # renews it), on every interface, which --allow-non-loopback
+            # permits only together with TLS.
+            - --listen=:8443
+            - --allow-non-loopback
+            - --tls-cert-file=/etc/tls/private/tls.crt
+            - --tls-key-file=/etc/tls/private/tls.key
+            # /healthz and /readyz only, plain, for the kubelet.
+            - --health-probe-bind-address=:8081
+            # /metrics only, on its own port, never the user listener's:
+            # HTTPS with the certificate of --metrics-tls-cert-file and
+            # --metrics-tls-key-file (the last two entries), and a bearer
+            # token allowed to get the non-resource URL /metrics on every
+            # request, for the platform Prometheus (deploy/base/monitoring).
+            - --metrics-bind-address=:8444
+            - --opt-in-label=gaas/enabled
+            # What the proxy sets with --pass-access-token and
+            # --pass-user-headers. No --accept-bearer: the Authorization
+            # header is never an identity.
+            - --token-header=X-Forwarded-Access-Token
+            - --user-header=X-Forwarded-User
+            # Only tokens minted for the proxy's OAuth client are accepted.
+            - --oauth-client=dra-gpu-portal
+            # The pools and device attributes shown by the Inventory page: the
+            # same as the controller's --pools, --product-attribute and
+            # --card-attribute (the simulated driver's values; the defaults
+            # productName and parentUUID are the NVIDIA driver's). Keep --pools
+            # at index 10, the example overlay patches it by position.
+            - --pools=gpu-a.example.com,gpu-b.example.com
+            - --product-attribute=model
+            - --card-attribute=uuid
+            # The Assign form: the duration it proposes, and the longest it
+            # asks for, the same as the controller's --max-duration (a
+            # namespace's own shorter maximum applies instead).
+            - --default-duration=24h
+            - --max-duration=168h
+            # The metrics certificate, which the service CA writes into the
+            # Secret dra-gpu-portal-portal-metrics-tls from the annotation on
+            # the Service dra-gpu-portal-portal-metrics (reloaded when renewed).
+            - --metrics-tls-cert-file=/etc/metrics/tls/tls.crt
+            - --metrics-tls-key-file=/etc/metrics/tls/tls.key
+          env:
+            # The portal's public URL, https://<route host>: writes are
+            # accepted only from this origin (it is never taken from the
+            # request). scripts/install.sh writes it into the ConfigMap
+            # dra-gpu-portal-portal-config, key publicURL, once it knows the
+            # Route host; deploy/base does not ship that ConfigMap, so
+            # applying an overlay again never overwrites it. While it is
+            # missing the portal starts, reads work and writes answer 503.
+            # A change takes effect at the next start of the pod.
+            - name: PORTAL_PUBLIC_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: dra-gpu-portal-portal-config
+                  key: publicURL
+                  optional: true
+          ports:
+            - name: https
+              containerPort: 8443
+              protocol: TCP
+            - name: health
+              containerPort: 8081
+              protocol: TCP
+            - name: metrics
+              containerPort: 8444
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          # Restricted SCC: no privilege escalation, no capabilities,
+          # read-only root, non-root and RuntimeDefault seccomp. runAsUser is
+          # not set, so OpenShift assigns the uid.
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/tls/private
+              readOnly: true
+            - name: metrics-tls
+              mountPath: /etc/metrics/tls
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tls
+          secret:
+            secretName: dra-gpu-portal-portal-tls
+            defaultMode: 0440
+        - name: metrics-tls
+          secret:
+            secretName: dra-gpu-portal-portal-metrics-tls
+            defaultMode: 0440
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi

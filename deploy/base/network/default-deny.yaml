@@ -1,0 +1,15 @@
+# Default deny (docs/architecture.md, section 9): no pod of the application's
+# namespace accepts traffic unless another policy allows it. Kubelet probes
+# are not subject to NetworkPolicy. Egress is not restricted. The controller
+# has no webhook; the metrics ports of the controller and the portal are
+# admitted only from the platform Prometheus (deploy/base/monitoring).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dra-gpu-portal-default-deny
+  labels:
+    app.kubernetes.io/component: network
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress

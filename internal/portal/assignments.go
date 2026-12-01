@@ -1,0 +1,476 @@
+package portal
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/dra-gpu-portal/internal/auth"
+)
+
+// Routes of My namespaces, Assign and their writes.
+const (
+	routeNamespacesPage = "/namespaces"
+	routeAssign         = "/assign"
+	routeRelease        = "/namespaces/{namespace}/assignments/{name}/release"
+	routeRenew          = "/namespaces/{namespace}/assignments/{name}/renew"
+	routeAPIAssignments = "/api/v1/namespaces/{namespace}/assignments"
+)
+
+// What the portal writes on the GPUAssignments it creates, and what it reads.
+const (
+	// LabelManagedBy and ManagedByValue mark the assignments the portal
+	// created.
+	LabelManagedBy = "app.kubernetes.io/managed-by"
+	ManagedByValue = "dra-gpu-portal"
+	// AnnotationRequestedBy names the user the portal created the assignment
+	// for, beside spec.requester.
+	AnnotationRequestedBy = "gaas.dra-gpu-portal.io/requested-by"
+	// AnnotationMaxDuration on a namespace replaces the policy parameters'
+	// maxDuration for it, as gpuassignment-policy reads it.
+	AnnotationMaxDuration = "gaas.dra-gpu-portal.io/max-duration"
+	// paramsMaxDuration is the policy parameters' default maximum.
+	paramsMaxDuration = "maxDuration"
+	// sizesKeyPrefix starts the keys of the sizes the controller publishes
+	// in the policy parameters (controller.SizesKeyPrefix).
+	sizesKeyPrefix = "sizes."
+	// expiringWithin is when an assignment is badged "expiring".
+	expiringWithin = time.Hour
+	// maxMessageLength bounds a status or API message shown on a page.
+	maxMessageLength = 1024
+)
+
+// QuotaView is a namespace's GPU quota of one pool.
+type QuotaView struct {
+	Pool string `json:"pool"`
+	// Access tells whether a quota names the pool: no quota, no access.
+	Access bool `json:"access"`
+	// Used and Hard are those of the tightest quota; Used is empty while
+	// the quota controller has not computed it.
+	Used string `json:"used,omitempty"`
+	Hard string `json:"hard,omitempty"`
+}
+
+// AssignmentView is one GPUAssignment as the pages and the API show it.
+type AssignmentView struct {
+	Name      string `json:"name"`
+	Namespace string `json:"namespace"`
+	Pool      string `json:"pool"`
+	Memory    string `json:"memory"`
+	Duration  string `json:"duration"`
+	Phase     string `json:"phase,omitempty"`
+	// Reason and Message are those of the condition that explains the
+	// phase: Expired when expired, else Reserved.
+	Reason    string     `json:"reason,omitempty"`
+	Message   string     `json:"message,omitempty"`
+	Device    string     `json:"device,omitempty"`
+	Card      string     `json:"card,omitempty"`
+	Model     string     `json:"model,omitempty"`
+	Consumers int        `json:"consumers"`
+	Requester string     `json:"requester,omitempty"`
+	CreatedAt time.Time  `json:"createdAt"`
+	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+	// DeleteAfter is status.deleteAfter: for an expired assignment its
+	// deletion date, when the controller stops the pods that still use the
+	// claim and deletes the assignment; for one being released while pods
+	// use its claim, when the controller stops those pods.
+	DeleteAfter *time.Time `json:"deleteAfter,omitempty"`
+	Expiring    bool       `json:"expiring"`
+	Expired     bool       `json:"expired"`
+	Deleting    bool       `json:"deleting"`
+	ClaimName   string     `json:"claimName,omitempty"`
+	// Notice is the NamespaceEnabled condition's message while the
+	// namespace is opted out (it says when a renewal is pending).
+	Notice string `json:"notice,omitempty"`
+	// UID and Generation are the object and the spec shown: Release
+	// applies to that object only, Renew to that object and spec only.
+	UID        string `json:"uid"`
+	Generation int64  `json:"generation"`
+
+	// For the page only.
+	Anchor       string `json:"-"`
+	ExpiresText  string `json:"-"`
+	DeleteText   string `json:"-"`
+	StopText     string `json:"-"`
+	CreatedText  string `json:"-"`
+	Manifest     string `json:"-"`
+	CanRenew     bool   `json:"-"`
+	CanRelease   bool   `json:"-"`
+	RenewDefault string `json:"-"`
+}
+
+// NamespaceView is one of the user's namespaces on My namespaces.
+type NamespaceView struct {
+	Name     string `json:"name"`
+	Writable bool   `json:"writable"`
+	// Problem is set when the namespace's assignments or quota could not be
+	// read.
+	Problem string `json:"problem,omitempty"`
+	// AssignmentsHidden tells that the user may not list the namespace's
+	// GPUAssignments: only the quota is shown.
+	AssignmentsHidden bool             `json:"assignmentsHidden"`
+	Quotas            []QuotaView      `json:"quotas"`
+	Assignments       []AssignmentView `json:"assignments"`
+	MaxDuration       string           `json:"maxDuration"`
+}
+
+// quotaResourceName is the name under which a ResourceQuota counts the
+// devices of a pool's DeviceClass, as the controller and the quota
+// controller use it.
+func quotaResourceName(pool string) corev1.ResourceName {
+	return corev1.ResourceName(pool + ".deviceclass.resource.k8s.io/devices")
+}
+
+// quotas returns the namespace's GPU quota of every pool. As the controller
+// decides access: a ResourceQuota without scopes whose spec or status hard
+// limits name the pool's resource gives access.
+func (s *Server) quotas(ctx context.Context, ns string) ([]QuotaView, error) {
+	var list corev1.ResourceQuotaList
+	if err := s.kube.List(ctx, &list, client.InNamespace(ns)); err != nil {
+		return nil, fmt.Errorf("list resource quotas of %s: %w", ns, err)
+	}
+	out := make([]QuotaView, 0, len(s.cfg.Pools))
+	for _, pool := range s.cfg.Pools {
+		name := quotaResourceName(pool)
+		v := QuotaView{Pool: pool}
+		var hard *resource.Quantity
+		for i := range list.Items {
+			q := &list.Items[i]
+			if len(q.Spec.Scopes) > 0 || q.Spec.ScopeSelector != nil {
+				continue
+			}
+			h, ok := q.Status.Hard[name]
+			if !ok {
+				if h, ok = q.Spec.Hard[name]; !ok {
+					continue
+				}
+			}
+			v.Access = true
+			if hard == nil || h.Cmp(*hard) < 0 {
+				hard = &h
+				v.Hard = h.String()
+				v.Used = ""
+				if u, ok := q.Status.Used[name]; ok {
+					v.Used = u.String()
+				}
+			}
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// policyParams returns the data of the policy parameters, nil when they are
+// not configured, missing or unreadable (admission still applies them).
+func (s *Server) policyParams(ctx context.Context) map[string]string {
+	if s.cfg.PolicyParams.Name == "" {
+		return nil
+	}
+	var cm corev1.ConfigMap
+	if err := s.kube.Get(ctx, s.cfg.PolicyParams, &cm); err != nil {
+		if !apierrors.IsNotFound(err) {
+			s.log.Warn("the policy parameters cannot be read; the published sizes and the default maximum duration are not known", "error", err)
+		}
+		return nil
+	}
+	return cm.Data
+}
+
+// maxDuration is the longest duration the portal asks for in ns: the
+// --max-duration, or the namespace's own maximum when shorter (its
+// annotation, else the policy parameters' maxDuration, as admission reads
+// them). An unreadable namespace or maximum leaves --max-duration; admission
+// still refuses what is above the real limit, with its message.
+func (s *Server) maxDuration(ctx context.Context, ns string, params map[string]string) time.Duration {
+	var obj corev1.Namespace
+	if err := s.kube.Get(ctx, client.ObjectKey{Name: ns}, &obj); err != nil {
+		return s.maxDurationOf(nil, params)
+	}
+	return s.maxDurationOf(&obj, params)
+}
+
+// maxDurationOf is maxDuration for the namespace obj already read (nil when
+// it cannot be read).
+func (s *Server) maxDurationOf(obj *corev1.Namespace, params map[string]string) time.Duration {
+	limit := params[paramsMaxDuration]
+	if obj != nil {
+		if v, ok := obj.Annotations[AnnotationMaxDuration]; ok {
+			limit = v
+		}
+	}
+	maxD := s.cfg.MaxDuration
+	if d, err := time.ParseDuration(strings.TrimSpace(limit)); err == nil && d > 0 && d < maxD {
+		maxD = d
+	}
+	return maxD
+}
+
+// formatDuration writes a duration as a user types it: 24h, 90m, 1h30m.
+func formatDuration(d time.Duration) string {
+	switch {
+	case d%time.Hour == 0:
+		return fmt.Sprintf("%dh", d/time.Hour)
+	case d%time.Minute == 0:
+		if d < time.Hour {
+			return fmt.Sprintf("%dm", d/time.Minute)
+		}
+		return fmt.Sprintf("%dh%dm", d/time.Hour, (d%time.Hour)/time.Minute)
+	}
+	return d.String()
+}
+
+// parseDuration reads a duration typed in a form: positive, whole seconds.
+func parseDuration(s string) (time.Duration, error) {
+	s = strings.TrimSpace(s)
+	if s == "" || len(s) > 32 {
+		return 0, fmt.Errorf("enter a duration such as 24h or 90m")
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("enter a positive duration such as 24h or 90m")
+	}
+	if d%time.Second != 0 {
+		return 0, fmt.Errorf("enter a duration in whole seconds")
+	}
+	return d, nil
+}
+
+func truncateMessage(s string) string {
+	if len(s) <= maxMessageLength {
+		return s
+	}
+	// Cut on a rune boundary.
+	cut := maxMessageLength
+	for cut > 0 && !utf8Start(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "..."
+}
+
+func utf8Start(b byte) bool { return b&0xC0 != 0x80 }
+
+// assignmentView builds the view of a; writable tells whether the user may
+// act on the namespace's assignments.
+func (s *Server) assignmentView(a *v1alpha1.GPUAssignment, writable bool, maxD time.Duration, now time.Time) AssignmentView {
+	st := &a.Status
+	v := AssignmentView{
+		Name:      a.Name,
+		Namespace: a.Namespace,
+		Pool:      a.Spec.Pool,
+		Memory:    a.Spec.Memory.String(),
+		Duration:  formatDuration(a.Spec.Duration.Duration),
+		Phase:     string(st.Phase),
+		Device:    st.Device,
+		Card:      st.Card,
+		Model:     st.Model,
+		Consumers: len(st.Consumers),
+		Requester: a.Spec.Requester,
+		CreatedAt: a.CreationTimestamp.UTC(),
+		Deleting:  !a.DeletionTimestamp.IsZero(),
+		ClaimName: st.ClaimName,
+		Anchor:    a.Namespace + "/" + a.Name,
+		UID:       string(a.UID),
+
+		Generation: a.Generation,
+	}
+	if c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionNamespaceEnabled); c != nil && c.Status == "False" {
+		v.Notice = truncateMessage(c.Message)
+	}
+	v.CreatedText = v.CreatedAt.Format("2006-01-02 15:04 UTC")
+	cond := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionReserved)
+	if c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionExpired); c != nil && c.Status == "True" {
+		cond = c
+	}
+	if cond != nil {
+		v.Reason, v.Message = cond.Reason, truncateMessage(cond.Message)
+	}
+	if st.ExpiresAt != nil {
+		t := st.ExpiresAt.UTC()
+		v.ExpiresAt = &t
+		v.ExpiresText = t.Format("2006-01-02 15:04 UTC")
+		v.Expired = !now.Before(t)
+		v.Expiring = !v.Expired && t.Sub(now) < expiringWithin
+	}
+	if st.Phase == v1alpha1.PhaseExpired {
+		v.Expired, v.Expiring = true, false
+	}
+	if st.DeleteAfter != nil && (v.Expired || v.Deleting) {
+		t := st.DeleteAfter.UTC()
+		v.DeleteAfter = &t
+		if v.Deleting {
+			// Released: the date is when the pods still using the claim
+			// are stopped.
+			v.StopText = t.Format("2006-01-02 15:04 UTC")
+		} else {
+			v.DeleteText = t.Format("2006-01-02 15:04 UTC")
+		}
+	}
+	if v.ClaimName != "" {
+		v.Manifest = podManifest(a.Namespace, v.ClaimName)
+	}
+	v.CanRelease = writable && !v.Deleting
+	// A refused assignment is never admitted, so a renewal changes nothing;
+	// an expired one may be renewed (the flag is cleared).
+	v.CanRenew = writable && !v.Deleting && st.Phase != v1alpha1.PhaseFailed
+	// The proposal: the default duration from now, as a duration counted
+	// from creation, rounded up to the hour, within the maximum.
+	proposal := now.Sub(a.CreationTimestamp.Time) + s.cfg.DefaultDuration
+	if r := proposal % time.Hour; r != 0 {
+		proposal += time.Hour - r
+	}
+	v.RenewDefault = formatDuration(min(max(proposal, time.Hour), maxD))
+	return v
+}
+
+// podManifest is the snippet of a Pod that uses the claim: the claim is
+// referenced by name, as every consumer must.
+func podManifest(ns, claim string) string {
+	return `apiVersion: v1
+kind: Pod
+metadata:
+  name: gpu-workload
+  namespace: ` + ns + `
+spec:
+  resourceClaims:
+    - name: gpu
+      resourceClaimName: ` + claim + `
+  containers:
+    - name: main
+      image: <your image>
+      resources:
+        claims:
+          - name: gpu
+`
+}
+
+// namespaceView reads the quota of one of the user's namespaces (one
+// UserNamespaces lists, so the user may at least list pods there) and,
+// when canList (the user may list GPUAssignments there), its assignments.
+func (s *Server) namespaceView(ctx context.Context, n Namespace, canList bool, params map[string]string) NamespaceView {
+	maxD := s.maxDuration(ctx, n.Name, params)
+	v := NamespaceView{Name: n.Name, Writable: n.Writable, Quotas: []QuotaView{}, Assignments: []AssignmentView{}, MaxDuration: formatDuration(maxD)}
+	q, err := s.quotas(ctx, n.Name)
+	if err != nil {
+		s.log.Error("reading a namespace's quota failed", "namespace", n.Name, "error", err)
+		v.Problem = "The GPU quota of this namespace cannot be read now."
+	} else {
+		v.Quotas = q
+	}
+	if !canList {
+		v.AssignmentsHidden = true
+		return v
+	}
+	var list v1alpha1.GPUAssignmentList
+	if err := s.kube.List(ctx, &list, client.InNamespace(n.Name)); err != nil {
+		s.log.Error("listing a namespace's assignments failed", "namespace", n.Name, "error", err)
+		v.Problem = "The assignments of this namespace cannot be read now."
+		return v
+	}
+	now := s.now()
+	for i := range list.Items {
+		if list.Items[i].Namespace != n.Name {
+			continue // a reader that ignores the namespace
+		}
+		v.Assignments = append(v.Assignments, s.assignmentView(&list.Items[i], n.Writable, maxD, now))
+	}
+	slices.SortFunc(v.Assignments, func(a, b AssignmentView) int { return strings.Compare(a.Name, b.Name) })
+	return v
+}
+
+// userNamespaces returns the user's namespaces for a read page, or writes
+// the error response.
+func (s *Server) userNamespaces(w http.ResponseWriter, r *http.Request, id auth.Identity) ([]Namespace, bool) {
+	list, err := s.namespaces.UserNamespaces(r.Context(), id)
+	if err != nil {
+		s.log.Error("namespace listing failed", "user", id.User, "error", err)
+		s.refuseUnavailable(w, r)
+		return nil, false
+	}
+	return list, true
+}
+
+// namespacesPage is the data of My namespaces.
+type namespacesPage struct {
+	Namespaces []NamespaceView
+	// AnyWritable tells whether the user may request a GPU somewhere.
+	AnyWritable bool
+}
+
+func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
+	id, _ := auth.FromContext(r.Context())
+	list, ok := s.userNamespaces(w, r, id)
+	if !ok {
+		return
+	}
+	params := s.policyParams(r.Context())
+	page := &namespacesPage{Namespaces: []NamespaceView{}}
+	for _, n := range list {
+		page.Namespaces = append(page.Namespaces, s.namespaceView(r.Context(), n, s.canListAssignments(r, id, n.Name), params))
+		page.AnyWritable = page.AnyWritable || n.Writable
+	}
+	data := s.basePage(r, id, "namespaces")
+	if page.AnyWritable {
+		tok, err := s.csrf.Token(w, r, id)
+		if err != nil {
+			s.log.Error("issuing a CSRF token failed", "error", err)
+			s.refuseInternal(w, r)
+			return
+		}
+		data.CSRF = tok
+	}
+	data.NS = page
+	s.render(w, r, "namespaces", data)
+}
+
+// assignmentsResponse is GET /api/v1/namespaces/{namespace}/assignments.
+type assignmentsResponse = NamespaceView
+
+func (s *Server) handleAssignmentsAPI(w http.ResponseWriter, r *http.Request) {
+	id, _ := auth.FromContext(r.Context())
+	ns := r.PathValue("namespace")
+	list, ok := s.userNamespaces(w, r, id)
+	if !ok {
+		return
+	}
+	// A namespace the user has no access to is not found: its name is not
+	// confirmed.
+	i := slices.IndexFunc(list, func(n Namespace) bool { return n.Name == ns })
+	if len(validation.IsDNS1123Label(ns)) > 0 || i < 0 {
+		s.refuseNotFound(w, r)
+		return
+	}
+	v := s.namespaceView(r.Context(), list[i], s.canListAssignments(r, id, ns), s.policyParams(r.Context()))
+	writeJSON(w, assignmentsResponse(v))
+}
+
+// canListAssignments reports whether the user may list the GPUAssignments
+// of ns (cached access review: a read page). A failed review counts as no.
+func (s *Server) canListAssignments(r *http.Request, id auth.Identity, ns string) bool {
+	ok, err := s.checker.Can(r.Context(), id, verbList, auth.APIGroup, resourceAssignments, ns, "")
+	if err != nil {
+		s.log.Warn("access review failed; the assignments are not shown", "user", id.User, "namespace", ns, "error", err)
+		return false
+	}
+	return ok
+}
+
+// basePage is the page data every page shares.
+func (s *Server) basePage(r *http.Request, id auth.Identity, active string) pageData {
+	admin, err := s.checker.IsAdmin(r.Context(), id)
+	if err != nil {
+		// Treated as not an administrator.
+		s.log.Warn("admin check failed", "user", id.User, "error", err)
+	}
+	return pageData{User: id.User, Admin: admin, Active: active, CacheSeconds: int(InventoryCacheTTL.Seconds())}
+}

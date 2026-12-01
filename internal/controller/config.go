@@ -1,0 +1,360 @@
+package controller
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
+	toolscache "k8s.io/client-go/tools/cache"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/dra-gpu-portal/internal/pools"
+)
+
+const (
+	// Finalizer holds a deleted assignment until its claim is released.
+	Finalizer = "gaas.dra-gpu-portal.io/release"
+
+	// LabelPartOf marks every object the controller creates.
+	LabelPartOf = "app.kubernetes.io/part-of"
+	// PartOfValue is the value of LabelPartOf.
+	PartOfValue = "dra-gpu-portal"
+	// LabelAssignment names the assignment an object belongs to.
+	LabelAssignment = "gaas.dra-gpu-portal.io/assignment"
+	// LabelRole tells what an object is for.
+	LabelRole = "gaas.dra-gpu-portal.io/role"
+	// RoleAllocation is the LabelRole value of allocation pods.
+	RoleAllocation = "allocation"
+
+	// RequestName is the name of the single device request of a claim.
+	RequestName = "gpu"
+	// SubRequestPreferred and SubRequestAny name the two alternatives of a
+	// packed claim's request, in order: one device on the preferred card,
+	// then one device on any card. An allocation result names the one used
+	// as "gpu/preferred" or "gpu/any". With a position preference
+	// (--position-preference), SubRequestPosition comes first: the device at
+	// the preferred position of the preferred card ("gpu/position").
+	SubRequestPosition  = "position"
+	SubRequestPreferred = "preferred"
+	SubRequestAny       = "any"
+	// AnnotationPreferredCard records on a packed claim the card attribute
+	// value of the card it prefers, for diagnosis and for checking a claim
+	// found by name.
+	AnnotationPreferredCard = "gaas.dra-gpu-portal.io/preferred-card"
+	// AnnotationPreferredPosition records, on a claim with the position
+	// alternative, the position attribute value of the device it prefers.
+	AnnotationPreferredPosition = "gaas.dra-gpu-portal.io/preferred-position"
+
+	// ReservationAPIGroup and ReservationResource identify a GPUAssignment in
+	// a claim's status.reservedFor.
+	ReservationAPIGroup = "gaas.dra-gpu-portal.io"
+	ReservationResource = "gpuassignments"
+
+	// ControllerName names the controller, its logger and its event source.
+	ControllerName = "gpuassignment-controller"
+
+	defaultUnschedulableAfter = 2 * time.Minute
+	// DefaultMoveQuotaGrace is the default of Config.MoveQuotaGrace.
+	DefaultMoveQuotaGrace = 2 * time.Minute
+	// DefaultSerializeTimeout is the default of --serialize-timeout.
+	DefaultSerializeTimeout = 5 * time.Minute
+	// DefaultExpiryGrace is the default of --expiry-grace: an expired
+	// assignment is deleted three days after its expiry.
+	DefaultExpiryGrace = 72 * time.Hour
+	// MaxExpiryGrace bounds --expiry-grace.
+	MaxExpiryGrace = 30 * 24 * time.Hour
+)
+
+// Config is the controller's configuration, set from the command line.
+type Config struct {
+	// Pools are the DeviceClasses an assignment may name in spec.pool, in the
+	// order the operator listed them. At least one is needed.
+	Pools []string
+	// ProductAttribute is the device attribute that holds the product name
+	// (status.model). Empty means DefaultProductAttribute.
+	ProductAttribute string
+	// CardAttribute is the device attribute that identifies the parent card
+	// (status.card). Empty means DefaultCardAttribute.
+	CardAttribute string
+	// AllocationPodImage is the image of the allocation pod.
+	AllocationPodImage string
+	// AllocationPodTolerationKeys are taint keys the allocation pod
+	// tolerates, each with operator Exists, no value and no effect, so that
+	// it tolerates every effect of the key (--allocation-pod-tolerations).
+	// The claim's device is on one node, so the pod must be able to land on
+	// a tainted GPU node. controller-restrictions-pods admits exactly these
+	// keys (variable allocationPodTolerationKeys). Empty: no toleration.
+	AllocationPodTolerationKeys []string
+	// OptInLabel is the namespace label that must be "true".
+	OptInLabel string
+	// MaxDuration is the longest duration an assignment may request.
+	MaxDuration time.Duration
+	// PolicyParams is the parameter ConfigMap of gpuassignment-policy, into
+	// which the controller publishes the sizes each pool offers (keys
+	// SizesKeyPrefix + pool). The zero name publishes nothing.
+	PolicyParams types.NamespacedName
+	// UnschedulableAfter is how long an allocation pod may stay unschedulable
+	// before the assignment reports it. Zero means two minutes.
+	UnschedulableAfter time.Duration
+	// Packing is how a claim steers the scheduler towards a card:
+	// PackingLeastRemaining (the default when empty) or PackingNone.
+	Packing string
+	// SerializePerPool places the requests of a pool one at a time: a claim
+	// is created only when no other claim of the pool is waiting for the
+	// scheduler, so each placement sees the previous one. main sets it from
+	// --serialize-per-pool, which defaults to true; the zero Config leaves it
+	// off, as feature 5 behaved.
+	SerializePerPool bool
+	// SerializeTimeout caps how long one assignment holds its pool: an
+	// assignment whose claim has waited for a reservation for longer no
+	// longer counts as in flight, so a pool is never blocked for good.
+	// Zero means DefaultSerializeTimeout.
+	SerializeTimeout time.Duration
+	// PositionAttribute is the device attribute that gives a device's
+	// position on its card (the simulated driver's partition). Empty: no
+	// position preference is possible.
+	PositionAttribute string
+	// PositionPreference makes a packed claim prefer, before its preferred
+	// card, the device of that card that leaves the most larger shapes
+	// available (the "position" alternative). Nil means the default: on
+	// when PositionAttribute is set, off otherwise; Validate resolves it.
+	PositionPreference *bool
+	// MoveUnusedReservations lets the controller move a reservation that no
+	// pod uses to a fuller card, one per pool per MoveInterval (move.go).
+	// The policy parameter keys moveUnusedReservations and moveInterval,
+	// when set and valid, override both.
+	MoveUnusedReservations bool
+	// MoveInterval is the shortest time between two moves of a pool. Zero
+	// means DefaultMoveInterval.
+	MoveInterval time.Duration
+	// MoveQuotaGrace is how long, during a move, a new claim refused by the
+	// namespace's quota, a refused allocation pod or no capacity count as
+	// waiting rather than as a failed move: the quota's usage drops only
+	// once the quota controller has seen the old claim go. Zero means
+	// DefaultMoveQuotaGrace.
+	MoveQuotaGrace time.Duration
+	// MoveCorrectionWindow is how long after a MoveFailed verdict a
+	// reservation on the move's target card still corrects it to
+	// ReservationMoved. Zero means the serialize timeout, or the move's
+	// decision cap when that is longer.
+	MoveCorrectionWindow time.Duration
+	// ExpiryGrace is how long after its expiry an assignment is deleted,
+	// once the pods that still use its claim are stopped (--expiry-grace).
+	// Nil means DefaultExpiryGrace; zero deletes at expiry. Validate
+	// resolves it and bounds it to [0, MaxExpiryGrace].
+	ExpiryGrace *time.Duration
+}
+
+// PositionPreferenceOn reports whether the position preference is on, the
+// default applied: on when PositionAttribute is set.
+func (c *Config) PositionPreferenceOn() bool {
+	if c.PositionPreference == nil {
+		return c.PositionAttribute != ""
+	}
+	return *c.PositionPreference
+}
+
+// Default device attribute names, as the NVIDIA DRA driver publishes them.
+const (
+	DefaultProductAttribute = "productName"
+	DefaultCardAttribute    = "parentUUID"
+)
+
+// Packing modes (--packing).
+const (
+	// PackingLeastRemaining prefers, among the cards that can take the
+	// request, the one with the least remaining capacity, and lets the
+	// scheduler fall back to any card.
+	PackingLeastRemaining = "least-remaining"
+	// PackingNone leaves the choice of the card to the scheduler.
+	PackingNone = "none"
+)
+
+// ParseTolerationKeys splits the comma-separated taint keys of
+// --allocation-pod-tolerations, dropping blanks.
+func ParseTolerationKeys(s string) []string { return ParsePools(s) }
+
+// ParsePools splits a comma-separated list of pools, dropping blanks.
+func ParsePools(s string) []string {
+	var pools []string
+	for p := range strings.SplitSeq(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			pools = append(pools, p)
+		}
+	}
+	return pools
+}
+
+// attributeIdentifier is a DRA attribute name without its domain: a C
+// identifier of at most 32 characters.
+var attributeIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,31}$`)
+
+// validateAttributeName checks a device attribute name as DRA defines it:
+// an optional DNS subdomain and "/", then a C identifier of at most 32
+// characters.
+func validateAttributeName(name string) error {
+	ident := name
+	if domain, id, ok := strings.Cut(name, "/"); ok {
+		if bad := validation.IsDNS1123Subdomain(domain); len(bad) > 0 {
+			return fmt.Errorf("domain %q: %s", domain, strings.Join(bad, "; "))
+		}
+		ident = id
+	}
+	if !attributeIdentifier.MatchString(ident) {
+		return fmt.Errorf("%q is not a C identifier of at most 32 characters", ident)
+	}
+	return nil
+}
+
+// offersPool reports whether pool is one of the configured pools.
+func (c *Config) offersPool(pool string) bool {
+	return slices.Contains(c.Pools, pool)
+}
+
+// Validate checks the configuration and fills in defaults.
+func (c *Config) Validate() error {
+	var errs []error
+	if len(c.Pools) == 0 {
+		errs = append(errs, errors.New("at least one pool must be set"))
+	}
+	seen := map[string]bool{}
+	for _, p := range c.Pools {
+		// A DeviceClass name is a DNS subdomain, as spec.pool's pattern requires.
+		bad := validation.IsDNS1123Subdomain(p)
+		switch {
+		case len(bad) > 0:
+			errs = append(errs, fmt.Errorf("pool %q is not a DeviceClass name: %s", p, strings.Join(bad, "; ")))
+		case seen[p]:
+			errs = append(errs, fmt.Errorf("pool %s is listed twice", p))
+		}
+		seen[p] = true
+	}
+	if c.ProductAttribute == "" {
+		c.ProductAttribute = DefaultProductAttribute
+	}
+	if c.CardAttribute == "" {
+		c.CardAttribute = DefaultCardAttribute
+	}
+	// The card attribute is written into the claim's CEL selector, so it
+	// must be a valid attribute name, not an expression.
+	for flag, name := range map[string]string{"product attribute": c.ProductAttribute, "card attribute": c.CardAttribute} {
+		if err := validateAttributeName(name); err != nil {
+			errs = append(errs, fmt.Errorf("%s %q: %w", flag, name, err))
+		}
+	}
+	if c.AllocationPodImage == "" {
+		errs = append(errs, errors.New("allocation pod image must be set"))
+	}
+	if err := pools.ValidateTolerationKeys(c.AllocationPodTolerationKeys); err != nil {
+		errs = append(errs, fmt.Errorf("allocation pod tolerations: %w", err))
+	}
+	if c.OptInLabel == "" {
+		errs = append(errs, errors.New("opt-in label must be set"))
+	}
+	if c.MaxDuration <= 0 {
+		errs = append(errs, fmt.Errorf("max duration must be positive, got %s", c.MaxDuration))
+	}
+	if c.UnschedulableAfter < 0 {
+		errs = append(errs, fmt.Errorf("unschedulable delay must not be negative, got %s", c.UnschedulableAfter))
+	}
+	if c.UnschedulableAfter == 0 {
+		c.UnschedulableAfter = defaultUnschedulableAfter
+	}
+	if c.SerializeTimeout < 0 {
+		errs = append(errs, fmt.Errorf("serialize timeout must not be negative, got %s", c.SerializeTimeout))
+	}
+	if c.SerializeTimeout == 0 {
+		c.SerializeTimeout = DefaultSerializeTimeout
+	}
+	if c.MoveInterval < 0 {
+		errs = append(errs, fmt.Errorf("move interval must not be negative, got %s", c.MoveInterval))
+	}
+	if c.MoveInterval == 0 {
+		c.MoveInterval = DefaultMoveInterval
+	}
+	if c.MoveQuotaGrace < 0 {
+		errs = append(errs, fmt.Errorf("move quota grace must be positive, got %s", c.MoveQuotaGrace))
+	}
+	if c.MoveQuotaGrace == 0 {
+		c.MoveQuotaGrace = DefaultMoveQuotaGrace
+	}
+	if c.MoveCorrectionWindow < 0 {
+		errs = append(errs, fmt.Errorf("move correction window must not be negative, got %s", c.MoveCorrectionWindow))
+	}
+	if c.MoveUnusedReservations && !c.SerializePerPool {
+		// A move counts on the gate: no other placement of the pool may
+		// race the claim being made again.
+		errs = append(errs, errors.New("moving unused reservations needs --serialize-per-pool=true"))
+	}
+	if c.PositionAttribute != "" {
+		// Written into the claim's CEL selector, as the card attribute.
+		if err := validateAttributeName(c.PositionAttribute); err != nil {
+			errs = append(errs, fmt.Errorf("position attribute %q: %w", c.PositionAttribute, err))
+		}
+	}
+	grace := DefaultExpiryGrace
+	if c.ExpiryGrace != nil {
+		grace = *c.ExpiryGrace
+	}
+	if err := ValidateExpiryGrace(grace); err != nil {
+		errs = append(errs, err)
+	}
+	c.ExpiryGrace = &grace
+	on := c.PositionPreferenceOn()
+	if on && c.PositionAttribute == "" {
+		errs = append(errs, errors.New("position preference needs a position attribute"))
+	}
+	c.PositionPreference = &on
+	switch c.Packing {
+	case "":
+		c.Packing = PackingLeastRemaining
+	case PackingLeastRemaining, PackingNone:
+	default:
+		errs = append(errs, fmt.Errorf("packing %q: want %s or %s", c.Packing, PackingLeastRemaining, PackingNone))
+	}
+	return errors.Join(errs...)
+}
+
+// ValidateExpiryGrace checks --expiry-grace: from zero (delete at expiry)
+// to MaxExpiryGrace.
+func ValidateExpiryGrace(d time.Duration) error {
+	if d < 0 || d > MaxExpiryGrace {
+		return fmt.Errorf("expiry grace must be between 0 and %s, got %s", MaxExpiryGrace, d)
+	}
+	return nil
+}
+
+// CacheOptions limits the manager's caches to the objects the controller
+// creates: allocation pods and claims labelled as part of the portal. The
+// controller falls back to an uncached read where an object it owns may have
+// lost its label.
+func CacheOptions() cache.Options {
+	return cache.Options{
+		ByObject: map[client.Object]cache.ByObject{
+			&corev1.Pod{}:               {Label: labels.SelectorFromSet(labels.Set{LabelRole: RoleAllocation})},
+			&resourcev1.ResourceClaim{}: {Label: labels.SelectorFromSet(labels.Set{LabelPartOf: PartOfValue})},
+			&corev1.ResourceQuota{}:     {Transform: stripQuota()},
+		},
+	}
+}
+
+// stripQuota drops what the controller never reads from the cached quotas.
+func stripQuota() toolscache.TransformFunc {
+	strip := cache.TransformStripManagedFields()
+	return func(obj any) (any, error) {
+		if o, ok := obj.(metav1.Object); ok {
+			o.SetAnnotations(nil)
+		}
+		return strip(obj)
+	}
+}

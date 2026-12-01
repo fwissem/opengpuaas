@@ -32,3 +32,36 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# --- Project rules ---
+# Local, never committed
+.local/
+*.log
+
+# Credentials and cluster access
+secrets/
+kubeconfig
+*.kubeconfig
+*.pem
+*.key
+.env
+
+# Private environment overlays (real registry names, hosts)
+deploy/overlays/*
+!deploy/overlays/example/
+!deploy/overlays/dev/
+!deploy/overlays/gpu/
+
+# Build output
+/bin/
+/dist/
+*.exe
+*.test
+coverage.out
+
+# Editors
+.vscode/
+.idea/
+
+# Claude Code local settings and agent worktrees
+.claude/

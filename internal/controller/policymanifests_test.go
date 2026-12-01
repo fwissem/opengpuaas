@@ -1,0 +1,364 @@
+package controller
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/yaml"
+)
+
+// policySettings lists, per policy in deploy/base/policies, the literal
+// variables it must start with, in this order: the example overlay patches
+// them by index. A policy with none reads its settings from the parameter
+// ConfigMap or needs none.
+var policySettings = map[string][]string{
+	"policy-params-protection":            {"controllerServiceAccount"},
+	"gpu-claim-write-protection":          {"controllerServiceAccount", "pools"},
+	"gpu-claim-template-write-protection": {"controllerServiceAccount", "pools"},
+	"gpu-extended-resource-protection":    {"pools"},
+	"allocation-pod-write-protection":     {"controllerServiceAccount"},
+	"pod-access-protection":               {"controllerServiceAccount"},
+	"gpuassignment-policy":                nil,
+	"controller-restrictions-pods":        {"controllerServiceAccount", "optInLabel", "allocationPodImage", "allocationPodTolerationKeys"},
+	"controller-restrictions-claims":      {"controllerServiceAccount", "optInLabel", "pools"},
+	"controller-restrictions-assignments": {"controllerServiceAccount"},
+	"portal-quota-protection":             {"portalServiceAccount"},
+	"portal-namespace-protection":         {"portalServiceAccount", "optInLabel"},
+}
+
+// celStringList is how the policies write a list of strings: ["a", "b"].
+func celStringList(items []string) string {
+	quoted := make([]string, len(items))
+	for i, s := range items {
+		quoted[i] = strconv.Quote(s)
+	}
+	return "[" + strings.Join(quoted, ", ") + "]"
+}
+
+// TestPolicyManifestsAgreeWithDeployment checks that the settings written
+// into the policies, as literal variables and in the parameter ConfigMap,
+// are those the controller runs with in deploy/base/controller: a renamed
+// ServiceAccount, a changed pool list or image, or a variable moved out of
+// its place fails here instead of on a cluster.
+func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
+	base := filepath.Join("..", "..", "deploy", "base")
+	objs, err := decodeManifests(filepath.Join(base, "controller", "deployment.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(objs) != 1 {
+		t.Fatalf("deployment.yaml has %d objects, want 1", len(objs))
+	}
+	dep, ok := objs[0].(*appsv1.Deployment)
+	if !ok {
+		t.Fatalf("deployment.yaml holds a %T", objs[0])
+	}
+	args := map[string]string{}
+	for _, a := range dep.Spec.Template.Spec.Containers[0].Args {
+		if k, v, found := strings.Cut(strings.TrimPrefix(a, "--"), "="); found {
+			args[k] = v
+		}
+	}
+	pools := ParsePools(args["pools"])
+	if len(pools) == 0 {
+		t.Fatalf("no --pools in the Deployment's args %v", dep.Spec.Template.Spec.Containers[0].Args)
+	}
+	checkArgPositions(t, dep.Spec.Template.Spec.Containers[0].Args)
+	// --packing: a valid mode, the default; the claim shapes of both modes
+	// are what controller-restrictions-claims admits.
+	cfg := Config{Pools: pools, AllocationPodImage: "x", OptInLabel: "x", MaxDuration: 1, Packing: args["packing"]}
+	if args["packing"] == "" {
+		t.Error("no --packing in the Deployment's args")
+	} else if err := cfg.Validate(); err != nil {
+		t.Errorf("the Deployment's --packing=%s: %v", args["packing"], err)
+	} else if args["packing"] != PackingLeastRemaining {
+		t.Errorf("the Deployment's --packing=%s, want the default %s", args["packing"], PackingLeastRemaining)
+	}
+	// --serialize-per-pool: on, the default.
+	if v := args["serialize-per-pool"]; v != "true" {
+		t.Errorf("the Deployment's --serialize-per-pool=%q, want the default true", v)
+	}
+	if d, err := time.ParseDuration(args["serialize-timeout"]); err != nil || d != DefaultSerializeTimeout {
+		t.Errorf("the Deployment's --serialize-timeout=%q (%v), want the default %s", args["serialize-timeout"], err, DefaultSerializeTimeout)
+	}
+	// --position-attribute and --position-preference: the simulated
+	// driver's partition, which the suite's controller reads too, and off,
+	// as the preference is verified on the simulated driver only (an
+	// overlay turns it on; controller-restrictions-claims admits the
+	// three-alternative shape either way).
+	if v := args["position-attribute"]; v != testPositionAttribute {
+		t.Errorf("the Deployment's --position-attribute=%q, want %s (the suite's)", v, testPositionAttribute)
+	} else if err := validateAttributeName(v); err != nil {
+		t.Errorf("the Deployment's --position-attribute=%s: %v", v, err)
+	}
+	if v := args["position-preference"]; v != "false" {
+		t.Errorf("the Deployment's --position-preference=%q, want false: base must not turn the unverified preference on", v)
+	}
+	// Moving unused reservations: off in base, at the default interval.
+	if v := args["move-unused-reservations"]; v != "false" {
+		t.Errorf("the Deployment's --move-unused-reservations=%q, want false: moves are off by default", v)
+	}
+	if d, err := time.ParseDuration(args["move-interval"]); err != nil || d != DefaultMoveInterval {
+		t.Errorf("the Deployment's --move-interval=%q (%v), want the default %s", args["move-interval"], err, DefaultMoveInterval)
+	}
+	// --allocation-pod-tolerations: present, empty in base (the development
+	// cluster's nodes are not tainted), and valid.
+	tolerationArg, hasTolerations := args["allocation-pod-tolerations"]
+	tolerationKeys := ParseTolerationKeys(tolerationArg)
+	if !hasTolerations {
+		t.Error("no --allocation-pod-tolerations in the Deployment's args (an overlay patches it by index)")
+	} else if len(tolerationKeys) != 0 {
+		t.Errorf("the Deployment's --allocation-pod-tolerations=%q, want empty: base tolerates no taint", tolerationArg)
+	}
+	if err := (&Config{Pools: pools, AllocationPodImage: "x", OptInLabel: "x", MaxDuration: 1, AllocationPodTolerationKeys: tolerationKeys}).Validate(); err != nil {
+		t.Errorf("the Deployment's --allocation-pod-tolerations=%q: %v", tolerationArg, err)
+	}
+	if !slices.Equal(pools, testPools) {
+		t.Errorf("the Deployment offers pools %v, the suite's controller %v", pools, testPools)
+	}
+	// The literal each variable must have. The kustomization puts the
+	// controller in namespace dra-gpu-portal.
+	literal := map[string]string{
+		"controllerServiceAccount": strconv.Quote("system:serviceaccount:dra-gpu-portal:" + dep.Spec.Template.Spec.ServiceAccountName),
+		"pools":                    celStringList(pools),
+		"allocationPodImage":       strconv.Quote(args["allocation-pod-image"]),
+		// The keys of --allocation-pod-tolerations, in the same order.
+		"allocationPodTolerationKeys": celStringList(tolerationKeys),
+		"optInLabel":                  strconv.Quote(args["opt-in-label"]),
+		"portalServiceAccount":        strconv.Quote(portalServiceAccount(t, base)),
+	}
+	// The values the parameter ConfigMap must have.
+	param := map[string]string{
+		"controllerServiceAccount": "system:serviceaccount:dra-gpu-portal:" + dep.Spec.Template.Spec.ServiceAccountName,
+		"pools":                    args["pools"],
+		"optInLabel":               args["opt-in-label"],
+		"maxDuration":              args["max-duration"],
+		"portalServiceAccount":     portalServiceAccount(t, base),
+	}
+	if param["controllerServiceAccount"] != controllerSA {
+		t.Errorf("the Deployment runs as %s, the suite impersonates %s", param["controllerServiceAccount"], controllerSA)
+	}
+	for k, v := range param {
+		if v == "" {
+			t.Fatalf("no value for %s in the Deployment's args %v", k, dep.Spec.Template.Spec.Containers[0].Args)
+		}
+	}
+
+	files, err := filepath.Glob(filepath.Join(base, "policies", "*.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	var params *corev1.ConfigMap
+	for _, f := range files {
+		if filepath.Base(f) == "kustomization.yaml" {
+			continue
+		}
+		objs, err := decodeManifests(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, obj := range objs {
+			switch o := obj.(type) {
+			case *admissionregistrationv1.ValidatingAdmissionPolicy:
+				seen[o.Name] = true
+				settings, known := policySettings[o.Name]
+				if !known {
+					t.Errorf("policy %s is not listed in policySettings", o.Name)
+					continue
+				}
+				if (o.Spec.ParamKind != nil) != (o.Name == "gpuassignment-policy") {
+					t.Errorf("policy %s: paramKind %v; only gpuassignment-policy may take parameters", o.Name, o.Spec.ParamKind)
+				}
+				for i, name := range settings {
+					if i >= len(o.Spec.Variables) || o.Spec.Variables[i].Name != name {
+						t.Errorf("policy %s: variables[%d] must be %s", o.Name, i, name)
+						continue
+					}
+					if got, want := o.Spec.Variables[i].Expression, literal[name]; got != want {
+						t.Errorf("policy %s: variable %s = %s, want %s", o.Name, name, got, want)
+					}
+				}
+			case *corev1.ConfigMap:
+				params = o
+				for k := range o.Data {
+					if strings.HasPrefix(k, SizesKeyPrefix) {
+						t.Errorf("ConfigMap %s sets %s; the sizes.* keys are written by the controller only", o.Name, k)
+					}
+				}
+				for k, want := range param {
+					if o.Data[k] != want {
+						t.Errorf("ConfigMap %s: %s = %q, want %q", o.Name, k, o.Data[k], want)
+					}
+				}
+				if _, stale := o.Data["deviceClass"]; stale {
+					t.Errorf("ConfigMap %s still has the key deviceClass; the pools replace it", o.Name)
+				}
+			}
+		}
+	}
+	for name := range policySettings {
+		if !seen[name] {
+			t.Errorf("policy %s is listed in policySettings but not in deploy/base/policies", name)
+		}
+	}
+	if params == nil {
+		t.Fatal("no parameter ConfigMap in deploy/base/policies")
+	}
+	checkSizesPublisherTarget(t, base, dep, args["policy-params"], params)
+}
+
+// argPositions are the args the example overlay patches by index.
+var argPositions = map[string]int{"--pools=": 3, "--packing=": 10, "--serialize-per-pool=": 11, "--serialize-timeout=": 12,
+	"--position-attribute=": 13, "--position-preference=": 14, "--move-unused-reservations=": 15, "--move-interval=": 16,
+	"--allocation-pod-tolerations=": 18}
+
+// checkArgPositions checks that the args the example overlay patches by
+// index are where it expects them.
+func checkArgPositions(t *testing.T, args []string) {
+	t.Helper()
+	for prefix, i := range argPositions {
+		if i >= len(args) || !strings.HasPrefix(args[i], prefix) {
+			t.Errorf("args[%d] must start with %s (deploy/overlays/example patches it by index), args are %v", i, prefix, args)
+		}
+	}
+}
+
+// checkSizesPublisherTarget checks that the controller publishes the sizes
+// into the parameter ConfigMap, that the suite's controller does too, and
+// that its Role grants get and patch on that ConfigMap only.
+func checkSizesPublisherTarget(t *testing.T, base string, dep *appsv1.Deployment, flag string, params *corev1.ConfigMap) {
+	t.Helper()
+	target, err := ParsePolicyParams(flag)
+	if err != nil || flag == "" {
+		t.Fatalf("the Deployment's --policy-params=%q: %v", flag, err)
+	}
+	if want := (types.NamespacedName{Namespace: params.Namespace, Name: params.Name}); target != want || policyParamsKey != want {
+		t.Errorf("the controller publishes into %s (suite: %s), the parameter ConfigMap is %s", target, policyParamsKey, want)
+	}
+	if flag != DefaultPolicyParams {
+		t.Errorf("--policy-params=%s in the Deployment, default %s: keep them equal", flag, DefaultPolicyParams)
+	}
+
+	objs, err := decodeManifests(filepath.Join(base, "controller", "policy-params-role.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var role *rbacv1.Role
+	var binding *rbacv1.RoleBinding
+	for _, obj := range objs {
+		switch o := obj.(type) {
+		case *rbacv1.Role:
+			role = o
+		case *rbacv1.RoleBinding:
+			binding = o
+		}
+	}
+	if role == nil || binding == nil {
+		t.Fatalf("policy-params-role.yaml must hold a Role and a RoleBinding, got %d objects", len(objs))
+	}
+	if len(role.Rules) != 1 {
+		t.Fatalf("Role %s has %d rules, want 1", role.Name, len(role.Rules))
+	}
+	r := role.Rules[0]
+	if !slices.Equal(r.APIGroups, []string{""}) || !slices.Equal(r.Resources, []string{"configmaps"}) ||
+		!slices.Equal(r.ResourceNames, []string{params.Name}) {
+		t.Errorf("Role %s rule = %+v, want configmaps with resourceNames [%s]", role.Name, r, params.Name)
+	}
+	if got := slices.Sorted(slices.Values(r.Verbs)); !slices.Equal(got, []string{"get", "patch"}) {
+		t.Errorf("Role %s verbs = %v, want get, patch (the publisher writes with a merge patch)", role.Name, r.Verbs)
+	}
+	if binding.RoleRef.Kind != "Role" || binding.RoleRef.Name != role.Name {
+		t.Errorf("RoleBinding %s refers to %s %s, want Role %s", binding.Name, binding.RoleRef.Kind, binding.RoleRef.Name, role.Name)
+	}
+	sa := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: dep.Spec.Template.Spec.ServiceAccountName, Namespace: params.Namespace}
+	if !slices.Equal(binding.Subjects, []rbacv1.Subject{sa}) {
+		t.Errorf("RoleBinding %s subjects = %+v, want only %+v", binding.Name, binding.Subjects, sa)
+	}
+}
+
+// portalServiceAccount is the identity the portal runs as once deploy/base
+// is rendered: system:serviceaccount:<the namespace deploy/base/
+// kustomization.yaml sets on every object>:<the ServiceAccount of the
+// portal's Deployment>, which must be the ServiceAccount portal/
+// serviceaccount.yaml defines. portal-quota-protection must name exactly
+// it, or the fence would constrain an identity nobody runs as.
+func portalServiceAccount(t *testing.T, base string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(base, "kustomization.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kust struct {
+		Namespace string `json:"namespace"`
+	}
+	if err := yaml.Unmarshal(data, &kust); err != nil || kust.Namespace == "" {
+		t.Fatalf("deploy/base/kustomization.yaml sets no namespace (%v)", err)
+	}
+	objs, err := decodeManifests(filepath.Join(base, "portal", "deployment.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(objs) != 1 {
+		t.Fatalf("portal/deployment.yaml has %d objects, want 1", len(objs))
+	}
+	dep, ok := objs[0].(*appsv1.Deployment)
+	if !ok {
+		t.Fatalf("portal/deployment.yaml holds a %T", objs[0])
+	}
+	saObjs, err := decodeManifests(filepath.Join(base, "portal", "serviceaccount.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := dep.Spec.Template.Spec.ServiceAccountName
+	if len(saObjs) != 1 || saObjs[0].GetName() != name {
+		t.Errorf("the portal Deployment runs as ServiceAccount %q, which portal/serviceaccount.yaml does not define", name)
+	}
+	sa := "system:serviceaccount:" + kust.Namespace + ":" + name
+	if sa != portalSA {
+		t.Errorf("the portal runs as %s, the suite impersonates %s", sa, portalSA)
+	}
+	return sa
+}
+
+// TestControllerClusterRoleHasNoDeleteCollection: the controller deletes
+// assignments, claims and pods one by one, each with preconditions, and
+// controller-restrictions-assignments and controller-restrictions-pods
+// judge each object. Its ClusterRole grants no deletecollection and no
+// wildcard verb, so a stolen token cannot delete a whole namespace's worth
+// in one request.
+func TestControllerClusterRoleHasNoDeleteCollection(t *testing.T) {
+	objs, err := decodeManifests(filepath.Join("..", "..", "deploy", "base", "controller", "clusterrole.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(objs) != 1 {
+		t.Fatalf("clusterrole.yaml has %d objects, want 1", len(objs))
+	}
+	role, ok := objs[0].(*rbacv1.ClusterRole)
+	if !ok {
+		t.Fatalf("clusterrole.yaml holds a %T", objs[0])
+	}
+	deletesAssignments := false
+	for _, r := range role.Rules {
+		if slices.Contains(r.Verbs, "deletecollection") || slices.Contains(r.Verbs, "*") {
+			t.Errorf("ClusterRole %s grants %v on %v: no deletecollection or wildcard verb", role.Name, r.Verbs, r.Resources)
+		}
+		if slices.Contains(r.Resources, "gpuassignments") && slices.Contains(r.Verbs, "delete") {
+			deletesAssignments = true
+		}
+	}
+	if !deletesAssignments {
+		t.Errorf("ClusterRole %s does not grant delete on gpuassignments (deletion after expiry)", role.Name)
+	}
+}

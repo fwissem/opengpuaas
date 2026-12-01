@@ -1,0 +1,154 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dra-gpu-portal-controller
+  labels:
+    app.kubernetes.io/component: controller
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: controller
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: controller
+    spec:
+      serviceAccountName: dra-gpu-portal-controller
+      # The controller talks to the API server with this token, so it is mounted.
+      automountServiceAccountToken: true
+      terminationGracePeriodSeconds: 10
+      containers:
+        - name: controller
+          # Placeholder. The overlay pins the real image by digest.
+          image: example.invalid/dra-gpu-portal:latest
+          imagePullPolicy: IfNotPresent
+          args:
+            - --leader-elect=true
+            # /metrics over HTTPS on 8443, for the platform Prometheus only
+            # (deploy/base/monitoring): a bearer token allowed to get the
+            # non-resource URL /metrics, checked with a TokenReview and a
+            # SubjectAccessReview; the certificate is the service-serving
+            # one of --metrics-cert-dir (index 17).
+            - --metrics-bind-address=:8443
+            - --health-probe-bind-address=:8081
+            # GPU pools the portal offers: DeviceClass names, one per card model.
+            # The values are those of the simulated driver; keep this entry at
+            # index 3, the example overlay patches it by position.
+            - --pools=gpu-a.example.com,gpu-b.example.com
+            # Image for the short-lived pod that makes the scheduler allocate a claim.
+            # It is a Red Hat UBI micro image pinned by digest.
+            - --allocation-pod-image=registry.access.redhat.com/ubi9/ubi-micro@sha256:dbd325b96bcd432dd42816d31412bdf1dc0fb973b79ed310344bc23c76c068db
+            # Namespaces are considered only when they carry this label set to "true".
+            - --opt-in-label=gaas/enabled
+            # Longest duration an assignment may request (7 days).
+            - --max-duration=168h
+            # Device attributes holding the product name and the parent card. The
+            # defaults (productName, parentUUID) are those of the NVIDIA DRA
+            # driver; the simulated driver publishes model and uuid.
+            - --product-attribute=model
+            - --card-attribute=uuid
+            # The parameter ConfigMap of gpuassignment-policy, into which the
+            # controller publishes the sizes each pool offers (keys sizes.<pool>).
+            # The Role in policy-params-role.yaml grants access to this one only.
+            - --policy-params=dra-gpu-portal/dra-gpu-portal-policy-params
+            # Card packing: least-remaining prefers, among the cards that can take
+            # a request, the one with the least remaining capacity (the claim lists
+            # that card first, then any card); none leaves the card to the scheduler.
+            - --packing=least-remaining
+            # One placement at a time per pool: a request waits (reason Queued) while
+            # another request of the same pool waits for the scheduler, so each
+            # placement sees the previous one. Pools stay independent.
+            - --serialize-per-pool=true
+            # Longest time one request may hold its pool while its claim waits for a
+            # reservation (no scheduler verdict, a failing reservation); after it the
+            # next requests of the pool go ahead, so a pool is never blocked for good.
+            - --serialize-timeout=5m
+            # Device attribute giving a device's position on its card. The simulated
+            # driver publishes partition (0..N-1 on its partitions); the NVIDIA
+            # driver's placement attribute is to be confirmed on real GPUs.
+            - --position-attribute=partition
+            # Position inside a card: a packed claim first prefers the free device of
+            # its preferred card that leaves the most larger shapes available, then
+            # the lowest position ("position", then "preferred", then "any"). Off
+            # here: it is verified on the simulated driver only (an overlay turns it
+            # on); keep it off on real GPUs until verified there. Without this
+            # argument it would default to on, since --position-attribute is set.
+            - --position-preference=false
+            # Moving unused reservations: a reservation that no pod uses may be
+            # re-pointed to a fuller card when that frees a card or leaves fewer
+            # partly used cards (the claim is released, deleted and made again
+            # under the same name; a reservation with a consumer is never moved).
+            # Off here. The policy parameter keys moveUnusedReservations ("true"
+            # or "false") and moveInterval, set by an administrator, override
+            # these two arguments without a rollout.
+            - --move-unused-reservations=false
+            # Shortest time between two moves of a pool, and how often moves are
+            # evaluated while the setting is on.
+            - --move-interval=5m
+            # The metrics certificate, which the service CA writes into the
+            # Secret dra-gpu-portal-controller-metrics-tls from the annotation
+            # on the Service dra-gpu-portal-controller-metrics (reloaded when
+            # renewed). --metrics-secure is on by default.
+            - --metrics-cert-dir=/etc/metrics/tls
+            # Taint keys the allocation pod tolerates (comma-separated; each an
+            # Exists toleration of every effect), for tainted GPU nodes such as
+            # those the NVIDIA GPU Operator taints with nvidia.com/gpu. The claim's
+            # device is on one node, so without this the pod can never be placed
+            # there. Empty here: the development cluster's nodes are not tainted.
+            # The policy controller-restrictions-pods lists the same keys
+            # (variable allocationPodTolerationKeys). Keep this entry last, at
+            # index 18: the example overlay patches it by position.
+            - --allocation-pod-tolerations=
+          ports:
+            - name: metrics
+              containerPort: 8443
+              protocol: TCP
+            - name: health
+              containerPort: 8081
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          # Restricted SCC: no privilege escalation, no capabilities, read-only root,
+          # non-root and RuntimeDefault seccomp. runAsUser is not set, so OpenShift
+          # assigns the uid.
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: metrics-tls
+              mountPath: /etc/metrics/tls
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: metrics-tls
+          secret:
+            secretName: dra-gpu-portal-controller-metrics-tls
+            defaultMode: 0440
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi

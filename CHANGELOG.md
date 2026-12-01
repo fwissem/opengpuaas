@@ -1,0 +1,42 @@
+# Changelog
+
+All notable changes to DRA GPU Portal. Versions follow the OLM bundle version in `hack/bundlegen/release.yaml`.
+
+## 0.1.0 - Unreleased
+
+The first release: milestone 1 (the proof of concept) and milestone 2. OpenShift 4.21 or later, or 5.x. Verified on a development cluster with the simulated DRA driver only, and the OLM packaging is experimental and has not been installed on any cluster; see the README for what to re-check on real GPUs.
+
+### Milestone 1
+
+- The `GPUAssignment` resource and its controller: a named, reserved `ResourceClaim` per assignment, held without a holder pod, with duration, expiry and renewal.
+- GPU pools: one DeviceClass per card model, sizes read from the driver's ResourceSlices, pool access through the per-pool quota, card packing, one placement at a time per pool, cards reserved for whole-card use, position preference, and moving unused reservations (off by default).
+- Admission policies that keep GPU claims, templates and allocation pods under the controller's control, and bound the controller's own writes.
+- The portal behind the OpenShift login: Inventory, My namespaces, Assign, renew and release, and the Admin view (assignments, history, quotas, fragmentation, card models without a pool).
+- `scripts/preflight.sh`, `scripts/install.sh` and `scripts/uninstall.sh`.
+
+### Added in milestone 2
+
+- Sign out on every page. A browser session the portal cannot use is sent to a fresh login, once within two minutes; after that a page explains it.
+- A page for every refused browser request, saying why and what to do. `/api/` keeps plain answers.
+- A Help page, linked to the full user guide when the portal's `--docs-url` is set.
+- My namespaces and Assign say what must happen when the user has no enabled namespace.
+- Portal administrators named at install (`scripts/install.sh --admin-user`, `--admin-group`) and managed with `scripts/grant-admin.sh`, in the ClusterRoleBinding `dra-gpu-portal-admins`. The install and the preflight warn when nobody holds `gaas-admin`.
+- Enable namespace, Disable namespace and the maximum duration on the Admin page "Namespaces and quotas", written by the portal within the admission policy `portal-namespace-protection`, which the portal checks with dry runs at start and every 10 minutes.
+- Metrics served over TLS on their own port, readable only with a token allowed to get `/metrics` (role `dra-gpu-portal-metrics-reader`), and scraped by the platform Prometheus through ServiceMonitors in `deploy/base/monitoring`. The namespace is labelled `openshift.io/cluster-monitoring=true` and must be dedicated to the project.
+- Metrics of assignments by phase, pool, size and namespace, assignments expiring within 3 days and expired, quota hard and used per namespace and pool, time to reserved, and the expiry actions.
+- An example Grafana dashboard built on these metrics only, in `deploy/monitoring/grafana` (not installed).
+- The preflight checks that the cluster itself can pull every configured image, with a short-lived Pod per image (`--skip-pull-check`, `--pull-timeout`).
+- Deletion after expiry: an expired assignment is deleted at its deletion date, the expiry plus `--expiry-grace` (72h by default, 0 to 720h); the controller first stops, gracefully, the pods that still use its claim. A released assignment whose pods keep using the claim is handled the same way at its stop date.
+- The OLM operator (`cmd/operator`), configured by a cluster-scoped `DRAGPUPortal` named `cluster`, with its bundle and file-based catalog. **Experimental**: it is tested with unit tests, envtest and dry runs, but it has never been installed through OLM on a cluster, and no bundle or catalog image has been built or pushed for this release (the operator binary is part of the application image); the Kustomize install is the verified path.
+
+### Changed in milestone 2
+
+- The portal checks the origin of every write against the configured public URL (`--public-url`, or the `publicURL` key written by the install), not the request's host.
+- The Admin page's assignment table shows at most 200 rows, so that it renders quickly; filter to see the others.
+
+### Not built
+
+- "Reclaim now" and the list of disabled namespaces that still hold GPUs.
+- The notebook example.
+- A move-candidate hint on the fragmentation page, and creating a DeviceClass from the portal.
+- Support for OKD and plain Kubernetes (planned in `docs/architecture.md`, section 12).

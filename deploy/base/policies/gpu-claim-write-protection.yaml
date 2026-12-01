@@ -1,0 +1,85 @@
+# Users never write ResourceClaims that request a GPU pool (a DeviceClass in
+# the pools list), in any
+# namespace (docs/architecture.md, section 9; phase 0, checks 4 and 10). The
+# default edit and admin roles grant these writes and RBAC has no deny rule,
+# so this policy is what stops a user from holding a GPU outside a
+# GPUAssignment.
+# Claims for other device classes are not this policy's business.
+#
+# Only v1 is matched: a request through another served version is converted
+# to v1 first (matchPolicy Equivalent), so the device class is always found
+# in the same fields.
+#
+# Allowed writers. The fixed Kubernetes identities are excluded by the match
+# condition (kube-controller-manager runs with use-service-account-credentials,
+# so each controller has its own ServiceAccount):
+#  - the resourceclaim controller (claims from templates, finalizer removal);
+#  - the garbage collector and the namespace controller (deletion);
+#  - system:kube-scheduler, for UPDATE only: it adds the claim finalizer with a
+#    normal update. Its CREATE and DELETE are refused like a user's: with
+#    DRAExtendedResource the scheduler creates a claim itself for a pod that
+#    requests the class as an extended resource, which would hand a user a
+#    GPU (gpu-extended-resource-protection refuses such pods as well).
+# The controller's ServiceAccount, which an overlay may rename, is a variable
+# and is checked in the validation, since match conditions cannot read
+# variables. Status writes go through the status subresource, which a rule on
+# "resourceclaims" does not match.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gpu-claim-write-protection
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    resourceRules:
+      - apiGroups: ["resource.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["resourceclaims"]
+  matchConditions:
+    - name: not-a-kubernetes-writer
+      expression: >-
+        !(request.userInfo.username in [
+            "system:serviceaccount:kube-system:resource-claim-controller",
+            "system:serviceaccount:kube-system:generic-garbage-collector",
+            "system:serviceaccount:kube-system:namespace-controller"
+          ] ||
+          (request.userInfo.username == "system:kube-scheduler" && request.operation == "UPDATE"))
+  variables:
+    # Settings: overlays patch these variables.
+    - name: controllerServiceAccount
+      expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+    - name: pools
+      expression: '["gpu-a.example.com", "gpu-b.example.com"]'
+    # The objects to look at: the new one, the deleted one, or both on UPDATE.
+    - name: targets
+      expression: >-
+        request.operation == "CREATE" ? [object] :
+        request.operation == "DELETE" ? [oldObject] : [object, oldObject]
+    - name: requestsGPU
+      expression: >-
+        variables.targets.exists(t,
+          has(t.spec.devices) && has(t.spec.devices.requests) &&
+          t.spec.devices.requests.exists(r,
+            (has(r.exactly) && r.exactly.deviceClassName in variables.pools) ||
+            (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.pools))))
+  validations:
+    - expression: request.userInfo.username == variables.controllerServiceAccount || !variables.requestsGPU
+      message: "GPU claims and their reservations are managed by the GPU portal controller"
+      messageExpression: >-
+        "GPU claims and their reservations are managed by the GPU portal controller (GPU pools: " +
+        variables.pools.join(", ") + "); request a GPU with a GPUAssignment"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gpu-claim-write-protection
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: gpu-claim-write-protection
+  validationActions: ["Deny"]

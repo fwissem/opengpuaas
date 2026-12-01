@@ -1,0 +1,57 @@
+# Simulated DRA driver (kubernetes-sigs/dra-example-driver) rebuilt on Red Hat UBI.
+# Development tooling only: it publishes fake GPU inventory, not real devices.
+
+# Stage 1: build the kubelet plugin from the upstream source tarball.
+# Base: registry.access.redhat.com/ubi9/go-toolset:latest, resolved on 2026-11-27.
+FROM registry.access.redhat.com/ubi9/go-toolset@sha256:23c7cb17e9c53a65f9ab01f2edf1a4e07c9a9dc2258ed63d69e06925e7cea381 AS build
+
+ARG DRIVER_VERSION=v0.5.0
+# SHA-256 of the upstream archive for DRIVER_VERSION=v0.5.0. Override both
+# arguments together when building another version.
+ARG DRIVER_SHA256=1392edcf3abf7f364debec7580f8461987e7d8ae82848ce0526987e698b82b24
+
+# The go-toolset image runs as uid 1001 with HOME=/opt/app-root/src (writable).
+WORKDIR /opt/app-root/src
+RUN set -eu; \
+    curl -fsSL -o driver.tar.gz \
+      "https://github.com/kubernetes-sigs/dra-example-driver/archive/refs/tags/${DRIVER_VERSION}.tar.gz"; \
+    echo "${DRIVER_SHA256}  driver.tar.gz" | sha256sum -c -; \
+    mkdir src; \
+    tar -xzf driver.tar.gz -C src --strip-components=1; \
+    rm driver.tar.gz
+
+WORKDIR /opt/app-root/src/src
+
+# Local patches (see patches/): configurable GPU model and memory, so one image
+# can publish several card models. `patch` is in the go-toolset image (checked in
+# the Red Hat catalog rpm manifest); --fuzz=0 fails the build if upstream drifts,
+# --forward and --batch make an already-applied or reversed hunk fail instead of
+# prompting or reverting.
+COPY patches/ /patches/
+RUN set -eu; \
+    for p in /patches/*.patch; do patch -p1 --forward --batch --fuzz=0 -i "$p"; done
+
+# Static build: upstream has no cgo code of its own; the Makefile's
+# CGO_LDFLAGS_ALLOW only tolerates unresolved symbols in cgo object files.
+RUN set -eu; \
+    mkdir -p /opt/app-root/src/out; \
+    CGO_ENABLED=0 GOOS=linux GOFLAGS=-mod=mod \
+    go build -trimpath \
+      -ldflags "-s -w -X main.version=${DRIVER_VERSION}" \
+      -o /opt/app-root/src/out/dra-example-kubeletplugin \
+      ./cmd/dra-example-kubeletplugin
+
+# Stage 2: minimal runtime image (no shell).
+# Base: registry.access.redhat.com/ubi9/ubi-micro:latest, resolved on 2026-11-27.
+FROM registry.access.redhat.com/ubi9/ubi-micro@sha256:dbd325b96bcd432dd42816d31412bdf1dc0fb973b79ed310344bc23c76c068db
+
+ARG DRIVER_VERSION=v0.5.0
+
+LABEL org.opencontainers.image.source="https://github.com/kubernetes-sigs/dra-example-driver" \
+      org.opencontainers.image.version="${DRIVER_VERSION}" \
+      org.opencontainers.image.description="Simulated DRA kubelet plugin (dra-example-driver) rebuilt on UBI, for development clusters only"
+
+COPY --from=build /opt/app-root/src/out/dra-example-kubeletplugin /usr/bin/dra-example-kubeletplugin
+
+# No USER: the DaemonSet runs this privileged to reach the kubelet plugin and CDI directories.
+ENTRYPOINT ["/usr/bin/dra-example-kubeletplugin"]

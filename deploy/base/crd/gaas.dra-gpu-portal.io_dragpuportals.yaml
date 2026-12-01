@@ -1,0 +1,1144 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: dragpuportals.gaas.dra-gpu-portal.io
+spec:
+  group: gaas.dra-gpu-portal.io
+  names:
+    kind: DRAGPUPortal
+    listKind: DRAGPUPortalList
+    plural: dragpuportals
+    singular: dragpuportal
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.namespace
+      name: Namespace
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .status.routeHost
+      name: Host
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          DRAGPUPortal configures the DRA GPU Portal application on the cluster. The
+          operator reconciles the one instance, named cluster.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              DRAGPUPortalSpec is the configuration of the application the operator
+              installs. Each field maps to a value of the private Kustomize overlay; the
+              operator renders deploy/base with these values.
+            properties:
+              acknowledgedDeviceClasses:
+                description: |-
+                  AcknowledgedDeviceClasses are DeviceClasses outside the pools that
+                  the operator does not count as bypassing them: classes an
+                  administrator knows cannot select a pool driver's devices although
+                  no selector pins them to a driver (another vendor's class, for
+                  instance). Without them, such a class stops the install
+                  (PoolsAvailable, reason UnprotectedDeviceClasses). A class whose
+                  selector pins it to a pool driver cannot be acknowledged: it is
+                  still refused, and the condition names it. The acknowledged classes
+                  in force are named in the condition too.
+                items:
+                  maxLength: 253
+                  pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                  type: string
+                maxItems: 32
+                type: array
+                x-kubernetes-list-type: set
+              allocationPod:
+                description: |-
+                  AllocationPod configures the short-lived allocation pod the
+                  controller creates in a user namespace.
+                properties:
+                  tolerationKeys:
+                    description: |-
+                      TolerationKeys are the taint keys of the GPU nodes the allocation pod
+                      tolerates, such as nvidia.com/gpu: each becomes a toleration with
+                      operator Exists, no value and no effect (every effect of the key).
+                      The claim's device is on one node, so on tainted GPU nodes no claim
+                      is allocated without them. The operator writes them into the
+                      controller's --allocation-pod-tolerations and into the policy
+                      controller-restrictions-pods, which admits no other toleration. Keys
+                      under node.kubernetes.io/ and node-role.kubernetes.io/ are refused.
+                    items:
+                      maxLength: 317
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
+                      type: string
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-type: set
+                    x-kubernetes-validations:
+                    - message: the platform's taint keys (node.kubernetes.io/, node-role.kubernetes.io/)
+                        cannot be tolerated
+                      rule: self.all(k, !k.startsWith('node.kubernetes.io/') && !k.startsWith('node-role.kubernetes.io/'))
+                type: object
+              attributes:
+                description: Attributes name the device attributes the controller
+                  and the portal read.
+                properties:
+                  card:
+                    default: uuid
+                    description: Card is the attribute identifying the parent card.
+                    maxLength: 128
+                    type: string
+                  position:
+                    description: |-
+                      Position is the attribute giving a device's position on its card.
+                      Unset: partition; empty: no position attribute.
+                    maxLength: 128
+                    type: string
+                  product:
+                    default: model
+                    description: Product is the attribute holding the product name.
+                    maxLength: 128
+                    type: string
+                type: object
+              defaultDuration:
+                default: 24h
+                description: DefaultDuration is the duration the portal proposes.
+                type: string
+              expiryGrace:
+                description: |-
+                  ExpiryGrace is how long after its expiry an assignment is deleted, from
+                  0 to 720h. Empty: the controller's default (72h).
+                type: string
+              extendedResourceNames:
+                description: |-
+                  ExtendedResourceNames are the extended resource names the pools'
+                  DeviceClasses publish (spec.extendedResourceName), refused in pod
+                  resources by gpu-extended-resource-protection.
+                items:
+                  maxLength: 253
+                  type: string
+                maxItems: 32
+                type: array
+                x-kubernetes-list-type: set
+              images:
+                description: |-
+                  Images are the images the application runs, each pinned by digest.
+                  Empty fields take the operator's defaults (the relatedImages of its
+                  ClusterServiceVersion).
+                properties:
+                  allocationPod:
+                    description: AllocationPod is the image of the short-lived allocation
+                      pod.
+                    maxLength: 512
+                    pattern: ^[^@\s]+@sha256:[a-f0-9]{64}$
+                    type: string
+                  application:
+                    description: Application is the image of the controller and the
+                      portal.
+                    maxLength: 512
+                    pattern: ^[^@\s]+@sha256:[a-f0-9]{64}$
+                    type: string
+                  oauthProxy:
+                    description: OAuthProxy is the image of the portal's login proxy.
+                    maxLength: 512
+                    pattern: ^[^@\s]+@sha256:[a-f0-9]{64}$
+                    type: string
+                type: object
+              maxDuration:
+                default: 168h
+                description: MaxDuration is the longest duration an assignment may
+                  request.
+                type: string
+              namespace:
+                default: dra-gpu-portal
+                description: |-
+                  Namespace is the application's namespace. It cannot be changed after
+                  creation and may not be a system namespace. It must not exist yet, or
+                  carry the label gaas.dra-gpu-portal.io/application-namespace=true set
+                  by a cluster administrator, and hold no RoleBinding but the
+                  operator's own and OpenShift's defaults.
+                maxLength: 63
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                type: string
+                x-kubernetes-validations:
+                - message: namespace is immutable
+                  rule: self == oldSelf
+              nodePlacement:
+                description: NodePlacement applies to the three Deployments.
+                properties:
+                  nodeSelector:
+                    additionalProperties:
+                      type: string
+                    type: object
+                  tolerations:
+                    items:
+                      description: |-
+                        The pod this Toleration is attached to tolerates any taint that matches
+                        the triple <key,value,effect> using the matching operator <operator>.
+                      properties:
+                        effect:
+                          description: |-
+                            Effect indicates the taint effect to match. Empty means match all taint effects.
+                            When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                          type: string
+                        key:
+                          description: |-
+                            Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                            If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                          type: string
+                        operator:
+                          description: |-
+                            Operator represents a key's relationship to the value.
+                            Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
+                            Exists is equivalent to wildcard for value, so that a pod can
+                            tolerate all taints of a particular category.
+                            Lt and Gt perform numeric comparisons (requires feature gate TaintTolerationComparisonOperators).
+                          type: string
+                        tolerationSeconds:
+                          description: |-
+                            TolerationSeconds represents the period of time the toleration (which must be
+                            of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                            it is not set, which means tolerate the taint forever (do not evict). Zero and
+                            negative values will be treated as 0 (evict immediately) by the system.
+                          format: int64
+                          type: integer
+                        value:
+                          description: |-
+                            Value is the taint value the toleration matches to.
+                            If the operator is Exists, the value should be empty, otherwise just a regular string.
+                          type: string
+                      type: object
+                    type: array
+                    x-kubernetes-list-type: atomic
+                type: object
+              optInLabel:
+                default: gaas/enabled
+                description: |-
+                  OptInLabel is the namespace label key that must be "true" for a
+                  namespace to request GPUs.
+                maxLength: 317
+                type: string
+              placement:
+                description: Placement sets how the controller places requests on
+                  cards.
+                properties:
+                  moveInterval:
+                    description: MoveInterval is the shortest time between two moves
+                      of a pool.
+                    type: string
+                  moveUnusedReservations:
+                    description: |-
+                      MoveUnusedReservations lets the controller move unused reservations
+                      to fuller cards. The ConfigMap key of the same name stays the
+                      administrator's override.
+                    type: boolean
+                  packing:
+                    default: least-remaining
+                    description: Packing is least-remaining or none.
+                    enum:
+                    - least-remaining
+                    - none
+                    type: string
+                  positionPreference:
+                    description: PositionPreference turns the position preference
+                      on.
+                    type: boolean
+                  serializePerPool:
+                    description: SerializePerPool places the requests of a pool one
+                      at a time.
+                    type: boolean
+                  serializeTimeout:
+                    description: SerializeTimeout is the longest time one request
+                      may hold its pool.
+                    type: string
+                type: object
+              pools:
+                description: Pools are the DeviceClass names the controller offers,
+                  in order.
+                items:
+                  maxLength: 253
+                  pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                  type: string
+                maxItems: 32
+                minItems: 1
+                type: array
+                x-kubernetes-list-type: set
+              resources:
+                description: Resources override the requests and limits of each component.
+                properties:
+                  controller:
+                    description: ResourceRequirements describes the compute resource
+                      requirements.
+                    properties:
+                      claims:
+                        description: |-
+                          Claims lists the names of resources, defined in spec.resourceClaims,
+                          that are used by this container.
+
+                          This field depends on the
+                          DynamicResourceAllocation feature gate.
+
+                          This field is immutable. It can only be set for containers.
+                        items:
+                          description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                          properties:
+                            name:
+                              description: |-
+                                Name must match the name of one entry in pod.spec.resourceClaims of
+                                the Pod where this field is used. It makes that resource available
+                                inside a container.
+                              type: string
+                            request:
+                              description: |-
+                                Request is the name chosen for a request in the referenced claim.
+                                If empty, everything from the claim is made available, otherwise
+                                only the result of this request.
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        type: array
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
+                      limits:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Limits describes the maximum amount of compute resources allowed.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                      requests:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Requests describes the minimum amount of compute resources required.
+                          If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                          otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                    type: object
+                  portal:
+                    description: ResourceRequirements describes the compute resource
+                      requirements.
+                    properties:
+                      claims:
+                        description: |-
+                          Claims lists the names of resources, defined in spec.resourceClaims,
+                          that are used by this container.
+
+                          This field depends on the
+                          DynamicResourceAllocation feature gate.
+
+                          This field is immutable. It can only be set for containers.
+                        items:
+                          description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                          properties:
+                            name:
+                              description: |-
+                                Name must match the name of one entry in pod.spec.resourceClaims of
+                                the Pod where this field is used. It makes that resource available
+                                inside a container.
+                              type: string
+                            request:
+                              description: |-
+                                Request is the name chosen for a request in the referenced claim.
+                                If empty, everything from the claim is made available, otherwise
+                                only the result of this request.
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        type: array
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
+                      limits:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Limits describes the maximum amount of compute resources allowed.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                      requests:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Requests describes the minimum amount of compute resources required.
+                          If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                          otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                    type: object
+                  proxy:
+                    description: ResourceRequirements describes the compute resource
+                      requirements.
+                    properties:
+                      claims:
+                        description: |-
+                          Claims lists the names of resources, defined in spec.resourceClaims,
+                          that are used by this container.
+
+                          This field depends on the
+                          DynamicResourceAllocation feature gate.
+
+                          This field is immutable. It can only be set for containers.
+                        items:
+                          description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                          properties:
+                            name:
+                              description: |-
+                                Name must match the name of one entry in pod.spec.resourceClaims of
+                                the Pod where this field is used. It makes that resource available
+                                inside a container.
+                              type: string
+                            request:
+                              description: |-
+                                Request is the name chosen for a request in the referenced claim.
+                                If empty, everything from the claim is made available, otherwise
+                                only the result of this request.
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        type: array
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
+                      limits:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Limits describes the maximum amount of compute resources allowed.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                      requests:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Requests describes the minimum amount of compute resources required.
+                          If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                          otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                    type: object
+                type: object
+              reviewed:
+                description: |-
+                  Reviewed has no effect on the application. A cluster administrator
+                  changes it (to a date, a ticket, a name) after reviewing a spec the
+                  operator reports as untrusted (condition SpecUntrusted): any spec
+                  change increases metadata.generation, and an annotation change does
+                  not.
+                maxLength: 253
+                type: string
+              route:
+                description: Route configures the portal's Route.
+                properties:
+                  host:
+                    description: |-
+                      Host is the Route's host, which must be under the cluster ingress
+                      domain (ingresses.config.openshift.io/cluster, spec.domain): it is
+                      also the OAuth redirect URI. Empty: the router assigns one.
+                    maxLength: 253
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                    type: string
+                type: object
+              secrets:
+                description: |-
+                  Secrets name the two Secrets the administrator creates in the
+                  application namespace before creating this resource.
+                properties:
+                  oauthClient:
+                    default: dra-gpu-portal-portal-oauth-client
+                    description: |-
+                      OAuthClient names the Secret with the key client_secret, which the
+                      operator writes into the OAuthClient dra-gpu-portal.
+                    maxLength: 253
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                    type: string
+                  session:
+                    default: dra-gpu-portal-portal-session
+                    description: Session names the Secret with the key session_secret.
+                    maxLength: 253
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                    type: string
+                type: object
+            required:
+            - pools
+            type: object
+          status:
+            description: DRAGPUPortalStatus is the observed state of the application.
+            properties:
+              appliedSpec:
+                description: |-
+                  AppliedSpec is the last spec that passed validation. While the
+                  current spec is invalid, the operator keeps repairing drift with it.
+                properties:
+                  acknowledgedDeviceClasses:
+                    description: |-
+                      AcknowledgedDeviceClasses are DeviceClasses outside the pools that
+                      the operator does not count as bypassing them: classes an
+                      administrator knows cannot select a pool driver's devices although
+                      no selector pins them to a driver (another vendor's class, for
+                      instance). Without them, such a class stops the install
+                      (PoolsAvailable, reason UnprotectedDeviceClasses). A class whose
+                      selector pins it to a pool driver cannot be acknowledged: it is
+                      still refused, and the condition names it. The acknowledged classes
+                      in force are named in the condition too.
+                    items:
+                      maxLength: 253
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                      type: string
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-type: set
+                  allocationPod:
+                    description: |-
+                      AllocationPod configures the short-lived allocation pod the
+                      controller creates in a user namespace.
+                    properties:
+                      tolerationKeys:
+                        description: |-
+                          TolerationKeys are the taint keys of the GPU nodes the allocation pod
+                          tolerates, such as nvidia.com/gpu: each becomes a toleration with
+                          operator Exists, no value and no effect (every effect of the key).
+                          The claim's device is on one node, so on tainted GPU nodes no claim
+                          is allocated without them. The operator writes them into the
+                          controller's --allocation-pod-tolerations and into the policy
+                          controller-restrictions-pods, which admits no other toleration. Keys
+                          under node.kubernetes.io/ and node-role.kubernetes.io/ are refused.
+                        items:
+                          maxLength: 317
+                          pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
+                          type: string
+                        maxItems: 16
+                        type: array
+                        x-kubernetes-list-type: set
+                        x-kubernetes-validations:
+                        - message: the platform's taint keys (node.kubernetes.io/,
+                            node-role.kubernetes.io/) cannot be tolerated
+                          rule: self.all(k, !k.startsWith('node.kubernetes.io/') &&
+                            !k.startsWith('node-role.kubernetes.io/'))
+                    type: object
+                  attributes:
+                    description: Attributes name the device attributes the controller
+                      and the portal read.
+                    properties:
+                      card:
+                        default: uuid
+                        description: Card is the attribute identifying the parent
+                          card.
+                        maxLength: 128
+                        type: string
+                      position:
+                        description: |-
+                          Position is the attribute giving a device's position on its card.
+                          Unset: partition; empty: no position attribute.
+                        maxLength: 128
+                        type: string
+                      product:
+                        default: model
+                        description: Product is the attribute holding the product
+                          name.
+                        maxLength: 128
+                        type: string
+                    type: object
+                  defaultDuration:
+                    default: 24h
+                    description: DefaultDuration is the duration the portal proposes.
+                    type: string
+                  expiryGrace:
+                    description: |-
+                      ExpiryGrace is how long after its expiry an assignment is deleted, from
+                      0 to 720h. Empty: the controller's default (72h).
+                    type: string
+                  extendedResourceNames:
+                    description: |-
+                      ExtendedResourceNames are the extended resource names the pools'
+                      DeviceClasses publish (spec.extendedResourceName), refused in pod
+                      resources by gpu-extended-resource-protection.
+                    items:
+                      maxLength: 253
+                      type: string
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-type: set
+                  images:
+                    description: |-
+                      Images are the images the application runs, each pinned by digest.
+                      Empty fields take the operator's defaults (the relatedImages of its
+                      ClusterServiceVersion).
+                    properties:
+                      allocationPod:
+                        description: AllocationPod is the image of the short-lived
+                          allocation pod.
+                        maxLength: 512
+                        pattern: ^[^@\s]+@sha256:[a-f0-9]{64}$
+                        type: string
+                      application:
+                        description: Application is the image of the controller and
+                          the portal.
+                        maxLength: 512
+                        pattern: ^[^@\s]+@sha256:[a-f0-9]{64}$
+                        type: string
+                      oauthProxy:
+                        description: OAuthProxy is the image of the portal's login
+                          proxy.
+                        maxLength: 512
+                        pattern: ^[^@\s]+@sha256:[a-f0-9]{64}$
+                        type: string
+                    type: object
+                  maxDuration:
+                    default: 168h
+                    description: MaxDuration is the longest duration an assignment
+                      may request.
+                    type: string
+                  namespace:
+                    default: dra-gpu-portal
+                    description: |-
+                      Namespace is the application's namespace. It cannot be changed after
+                      creation and may not be a system namespace. It must not exist yet, or
+                      carry the label gaas.dra-gpu-portal.io/application-namespace=true set
+                      by a cluster administrator, and hold no RoleBinding but the
+                      operator's own and OpenShift's defaults.
+                    maxLength: 63
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                    type: string
+                    x-kubernetes-validations:
+                    - message: namespace is immutable
+                      rule: self == oldSelf
+                  nodePlacement:
+                    description: NodePlacement applies to the three Deployments.
+                    properties:
+                      nodeSelector:
+                        additionalProperties:
+                          type: string
+                        type: object
+                      tolerations:
+                        items:
+                          description: |-
+                            The pod this Toleration is attached to tolerates any taint that matches
+                            the triple <key,value,effect> using the matching operator <operator>.
+                          properties:
+                            effect:
+                              description: |-
+                                Effect indicates the taint effect to match. Empty means match all taint effects.
+                                When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                              type: string
+                            key:
+                              description: |-
+                                Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                                If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                              type: string
+                            operator:
+                              description: |-
+                                Operator represents a key's relationship to the value.
+                                Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
+                                Exists is equivalent to wildcard for value, so that a pod can
+                                tolerate all taints of a particular category.
+                                Lt and Gt perform numeric comparisons (requires feature gate TaintTolerationComparisonOperators).
+                              type: string
+                            tolerationSeconds:
+                              description: |-
+                                TolerationSeconds represents the period of time the toleration (which must be
+                                of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                                it is not set, which means tolerate the taint forever (do not evict). Zero and
+                                negative values will be treated as 0 (evict immediately) by the system.
+                              format: int64
+                              type: integer
+                            value:
+                              description: |-
+                                Value is the taint value the toleration matches to.
+                                If the operator is Exists, the value should be empty, otherwise just a regular string.
+                              type: string
+                          type: object
+                        type: array
+                        x-kubernetes-list-type: atomic
+                    type: object
+                  optInLabel:
+                    default: gaas/enabled
+                    description: |-
+                      OptInLabel is the namespace label key that must be "true" for a
+                      namespace to request GPUs.
+                    maxLength: 317
+                    type: string
+                  placement:
+                    description: Placement sets how the controller places requests
+                      on cards.
+                    properties:
+                      moveInterval:
+                        description: MoveInterval is the shortest time between two
+                          moves of a pool.
+                        type: string
+                      moveUnusedReservations:
+                        description: |-
+                          MoveUnusedReservations lets the controller move unused reservations
+                          to fuller cards. The ConfigMap key of the same name stays the
+                          administrator's override.
+                        type: boolean
+                      packing:
+                        default: least-remaining
+                        description: Packing is least-remaining or none.
+                        enum:
+                        - least-remaining
+                        - none
+                        type: string
+                      positionPreference:
+                        description: PositionPreference turns the position preference
+                          on.
+                        type: boolean
+                      serializePerPool:
+                        description: SerializePerPool places the requests of a pool
+                          one at a time.
+                        type: boolean
+                      serializeTimeout:
+                        description: SerializeTimeout is the longest time one request
+                          may hold its pool.
+                        type: string
+                    type: object
+                  pools:
+                    description: Pools are the DeviceClass names the controller offers,
+                      in order.
+                    items:
+                      maxLength: 253
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                      type: string
+                    maxItems: 32
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: set
+                  resources:
+                    description: Resources override the requests and limits of each
+                      component.
+                    properties:
+                      controller:
+                        description: ResourceRequirements describes the compute resource
+                          requirements.
+                        properties:
+                          claims:
+                            description: |-
+                              Claims lists the names of resources, defined in spec.resourceClaims,
+                              that are used by this container.
+
+                              This field depends on the
+                              DynamicResourceAllocation feature gate.
+
+                              This field is immutable. It can only be set for containers.
+                            items:
+                              description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                              properties:
+                                name:
+                                  description: |-
+                                    Name must match the name of one entry in pod.spec.resourceClaims of
+                                    the Pod where this field is used. It makes that resource available
+                                    inside a container.
+                                  type: string
+                                request:
+                                  description: |-
+                                    Request is the name chosen for a request in the referenced claim.
+                                    If empty, everything from the claim is made available, otherwise
+                                    only the result of this request.
+                                  type: string
+                              required:
+                              - name
+                              type: object
+                            type: array
+                            x-kubernetes-list-map-keys:
+                            - name
+                            x-kubernetes-list-type: map
+                          limits:
+                            additionalProperties:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            description: |-
+                              Limits describes the maximum amount of compute resources allowed.
+                              More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                            type: object
+                          requests:
+                            additionalProperties:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            description: |-
+                              Requests describes the minimum amount of compute resources required.
+                              If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                              otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                              More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                            type: object
+                        type: object
+                      portal:
+                        description: ResourceRequirements describes the compute resource
+                          requirements.
+                        properties:
+                          claims:
+                            description: |-
+                              Claims lists the names of resources, defined in spec.resourceClaims,
+                              that are used by this container.
+
+                              This field depends on the
+                              DynamicResourceAllocation feature gate.
+
+                              This field is immutable. It can only be set for containers.
+                            items:
+                              description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                              properties:
+                                name:
+                                  description: |-
+                                    Name must match the name of one entry in pod.spec.resourceClaims of
+                                    the Pod where this field is used. It makes that resource available
+                                    inside a container.
+                                  type: string
+                                request:
+                                  description: |-
+                                    Request is the name chosen for a request in the referenced claim.
+                                    If empty, everything from the claim is made available, otherwise
+                                    only the result of this request.
+                                  type: string
+                              required:
+                              - name
+                              type: object
+                            type: array
+                            x-kubernetes-list-map-keys:
+                            - name
+                            x-kubernetes-list-type: map
+                          limits:
+                            additionalProperties:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            description: |-
+                              Limits describes the maximum amount of compute resources allowed.
+                              More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                            type: object
+                          requests:
+                            additionalProperties:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            description: |-
+                              Requests describes the minimum amount of compute resources required.
+                              If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                              otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                              More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                            type: object
+                        type: object
+                      proxy:
+                        description: ResourceRequirements describes the compute resource
+                          requirements.
+                        properties:
+                          claims:
+                            description: |-
+                              Claims lists the names of resources, defined in spec.resourceClaims,
+                              that are used by this container.
+
+                              This field depends on the
+                              DynamicResourceAllocation feature gate.
+
+                              This field is immutable. It can only be set for containers.
+                            items:
+                              description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                              properties:
+                                name:
+                                  description: |-
+                                    Name must match the name of one entry in pod.spec.resourceClaims of
+                                    the Pod where this field is used. It makes that resource available
+                                    inside a container.
+                                  type: string
+                                request:
+                                  description: |-
+                                    Request is the name chosen for a request in the referenced claim.
+                                    If empty, everything from the claim is made available, otherwise
+                                    only the result of this request.
+                                  type: string
+                              required:
+                              - name
+                              type: object
+                            type: array
+                            x-kubernetes-list-map-keys:
+                            - name
+                            x-kubernetes-list-type: map
+                          limits:
+                            additionalProperties:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            description: |-
+                              Limits describes the maximum amount of compute resources allowed.
+                              More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                            type: object
+                          requests:
+                            additionalProperties:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            description: |-
+                              Requests describes the minimum amount of compute resources required.
+                              If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                              otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                              More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                            type: object
+                        type: object
+                    type: object
+                  reviewed:
+                    description: |-
+                      Reviewed has no effect on the application. A cluster administrator
+                      changes it (to a date, a ticket, a name) after reviewing a spec the
+                      operator reports as untrusted (condition SpecUntrusted): any spec
+                      change increases metadata.generation, and an annotation change does
+                      not.
+                    maxLength: 253
+                    type: string
+                  route:
+                    description: Route configures the portal's Route.
+                    properties:
+                      host:
+                        description: |-
+                          Host is the Route's host, which must be under the cluster ingress
+                          domain (ingresses.config.openshift.io/cluster, spec.domain): it is
+                          also the OAuth redirect URI. Empty: the router assigns one.
+                        maxLength: 253
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                        type: string
+                    type: object
+                  secrets:
+                    description: |-
+                      Secrets name the two Secrets the administrator creates in the
+                      application namespace before creating this resource.
+                    properties:
+                      oauthClient:
+                        default: dra-gpu-portal-portal-oauth-client
+                        description: |-
+                          OAuthClient names the Secret with the key client_secret, which the
+                          operator writes into the OAuthClient dra-gpu-portal.
+                        maxLength: 253
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                        type: string
+                      session:
+                        default: dra-gpu-portal-portal-session
+                        description: Session names the Secret with the key session_secret.
+                        maxLength: 253
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                        type: string
+                    type: object
+                required:
+                - pools
+                type: object
+              conditions:
+                description: |-
+                  Conditions report each part: WriteProtectionReady, SpecUntrusted,
+                  SpecValid, PermissionsReady, NamespaceReady, PoliciesReady,
+                  PoliciesTypeChecked, RBACReady, ConfigurationReady, NetworkReady,
+                  MonitoringReady, RouteReady, RouteAdmitted, OAuthClientReady,
+                  DeploymentsReady, PoolsAvailable, Ready, and Deleting during removal.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              missingPools:
+                description: MissingPools are pools that have no DeviceClass.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: atomic
+              namespace:
+                description: Namespace is the namespace the application was installed
+                  into.
+                type: string
+              observedGeneration:
+                description: ObservedGeneration is the generation of the spec last
+                  reconciled.
+                format: int64
+                type: integer
+              observedPools:
+                description: ObservedPools are the pools the running Deployments offer.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: atomic
+              policySettings:
+                description: PolicySettings are the settings the admission policies
+                  carry.
+                properties:
+                  allocationPodImage:
+                    type: string
+                  allocationPodTolerationKeys:
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  optInLabel:
+                    type: string
+                  pools:
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: atomic
+                type: object
+              remainingAssignments:
+                description: |-
+                  RemainingAssignments is the number of GPUAssignments that block the
+                  removal of the application.
+                format: int32
+                type: integer
+              routeHost:
+                description: RouteHost is the portal's host.
+                type: string
+              unexpectedRoleBindings:
+                description: |-
+                  UnexpectedRoleBindings are the RoleBindings of the application
+                  namespace that the operator did not render and that are not one of
+                  OpenShift's default bindings; the operator does not install into the
+                  namespace while any exists.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: atomic
+              unexpectedServiceAccountUse:
+                description: |-
+                  UnexpectedServiceAccountUse lists, in an application namespace that
+                  existed before the operator took it, the ServiceAccounts with the
+                  application's names that the operator did not create
+                  (ServiceAccount/<name>) and, before the operator's first install
+                  there, every Pod, Deployment, ReplicaSet, StatefulSet, DaemonSet, Job,
+                  CronJob and DeploymentConfig it did not create (<Kind>/<name>); the
+                  operator does not install into the namespace while any exists.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: atomic
+              untrustedGeneration:
+                description: |-
+                  UntrustedGeneration reports the generation up to which the spec is
+                  untrusted, because it may have been written while the write
+                  protection was missing or loosened (the record itself is kept on the
+                  policy dragpuportal-write-protection, which only cluster
+                  administrators and the operator may write). The operator installs,
+                  changes and removes nothing until metadata.generation is greater.
+                format: int64
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: there is one DRAGPUPortal, named cluster
+          rule: self.metadata.name == 'cluster'
+    served: true
+    storage: true
+    subresources:
+      status: {}

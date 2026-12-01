@@ -1,0 +1,115 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/discovery"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/clientcmd"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+)
+
+var (
+	k8sClient client.Client
+	discover  discovery.DiscoveryInterface
+)
+
+func TestMain(m *testing.M) {
+	os.Exit(run(m))
+}
+
+func run(m *testing.M) int {
+	// The default loading rules honour the KUBECONFIG environment variable.
+	rules := clientcmd.NewDefaultClientConfigLoadingRules()
+	cc := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{})
+	restConfig, err := cc.ClientConfig()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "e2e: cannot load kubeconfig (set KUBECONFIG): %v\n", err)
+		return 1
+	}
+	restConfig.Timeout = 30 * time.Second
+
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, resourcev1.AddToScheme, v1alpha1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			fmt.Fprintf(os.Stderr, "e2e: build scheme: %v\n", err)
+			return 1
+		}
+	}
+
+	k8sClient, err = client.New(restConfig, client.Options{Scheme: scheme})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "e2e: build client: %v\n", err)
+		return 1
+	}
+	discover, err = discovery.NewDiscoveryClientForConfig(restConfig)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "e2e: build discovery client: %v\n", err)
+		return 1
+	}
+
+	if _, err := discover.ServerVersion(); err != nil {
+		fmt.Fprintf(os.Stderr, "e2e: cluster unreachable, check KUBECONFIG: %v\n", err)
+		return 1
+	}
+
+	return m.Run()
+}
+
+// newTestNamespace creates a uniquely named, labelled namespace and deletes it
+// again, waiting for the deletion to finish, when the test ends.
+func newTestNamespace(t *testing.T, prefix string) string {
+	t.Helper()
+
+	suffix := make([]byte, 4)
+	if _, err := rand.Read(suffix); err != nil {
+		t.Fatalf("random suffix: %v", err)
+	}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+		Name: prefix + "-" + hex.EncodeToString(suffix),
+		Labels: map[string]string{
+			"app.kubernetes.io/part-of": "dra-gpu-portal",
+			"dra-gpu-portal/test":       "true",
+		},
+	}}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := k8sClient.Create(ctx, ns); err != nil {
+		t.Fatalf("create namespace %s: %v", ns.Name, err)
+	}
+
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		if err := k8sClient.Delete(ctx, ns); err != nil && !apierrors.IsNotFound(err) {
+			t.Errorf("delete namespace %s: %v", ns.Name, err)
+			return
+		}
+		for ctx.Err() == nil {
+			err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ns), &corev1.Namespace{})
+			if apierrors.IsNotFound(err) {
+				return
+			}
+			time.Sleep(time.Second)
+		}
+		t.Errorf("namespace %s not deleted in time", ns.Name)
+	})
+
+	return ns.Name
+}

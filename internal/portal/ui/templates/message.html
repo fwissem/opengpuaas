@@ -1,0 +1,9 @@
+{{define "title"}}{{.Message.Title}} - GPU portal{{end}}
+{{define "content"}}
+<div class="page-header">
+  <h1>{{.Message.Title}}</h1>
+</div>
+<div class="alert {{if .Message.Done}}alert-success{{else}}alert-danger{{end}}" role="{{if .Message.Done}}status{{else}}alert{{end}}">{{.Message.Text}}</div>
+{{if .Message.Code}}<pre class="snippet">{{.Message.Code}}</pre>{{end}}
+<p><a href="{{.Message.Back}}">{{if .Message.BackText}}{{.Message.BackText}}{{else}}Back to My namespaces{{end}}</a></p>
+{{end}}

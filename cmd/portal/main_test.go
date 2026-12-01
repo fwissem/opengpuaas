@@ -1,0 +1,267 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"io"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/fwissem/dra-gpu-portal/internal/portal"
+)
+
+// parse reads the flags, with a pool unless args name some.
+func parse(t *testing.T, args ...string) portal.Config {
+	t.Helper()
+	return parseRaw(t, append([]string{"--pools", "gpu-pool"}, args...)...)
+}
+
+func parseRaw(t *testing.T, args ...string) portal.Config {
+	t.Helper()
+	fs := flag.NewFlagSet("portal", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	cfg, err := parseFlags(fs, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func TestFlagDefaults(t *testing.T) {
+	cfg := parseRaw(t)
+	want := portal.Config{
+		Listen:               "127.0.0.1:8080",
+		ProbeAddr:            ":8081",
+		MetricsAddr:          "127.0.0.1:8082",
+		OptInLabel:           "gaas/enabled",
+		UserHeader:           "X-Forwarded-User",
+		TokenHeader:          "X-Forwarded-Access-Token",
+		RequiredScopes:       []string{"user:info", "user:check-access"},
+		IdentityCacheTTL:     60 * time.Second,
+		AdminClusterRole:     "gaas-admin",
+		OAuthClient:          "dra-gpu-portal",
+		SARCacheTTL:          30 * time.Second,
+		NamespaceConcurrency: 8,
+		RequestTimeout:       15 * time.Second,
+		ProductAttribute:     "productName",
+		CardAttribute:        "parentUUID",
+		PolicyParams:         types.NamespacedName{Namespace: "dra-gpu-portal", Name: "dra-gpu-portal-policy-params"},
+		DefaultDuration:      24 * time.Hour,
+		MaxDuration:          168 * time.Hour,
+	}
+	if !reflect.DeepEqual(cfg, want) {
+		t.Fatalf("defaults = %+v, want %+v", cfg, want)
+	}
+	// The pools have no default: they are the allowlist.
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "--pools") {
+		t.Fatalf("defaults without pools accepted: %v", err)
+	}
+	cfg.Pools = []string{"gpu-pool"}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("defaults invalid: %v", err)
+	}
+}
+
+func TestInventoryFlags(t *testing.T) {
+	cfg := parse(t, "--pools", "pool-a, pool-b,,", "--product-attribute", "model", "--card-attribute", "uuid", "--policy-params", "ns/params")
+	if !reflect.DeepEqual(cfg.Pools, []string{"pool-a", "pool-b"}) || cfg.ProductAttribute != "model" || cfg.CardAttribute != "uuid" ||
+		cfg.PolicyParams != (types.NamespacedName{Namespace: "ns", Name: "params"}) {
+		t.Fatalf("config = %+v", cfg)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg := parse(t, "--pools", "a", "--policy-params", ""); cfg.PolicyParams.Name != "" || cfg.Validate() != nil {
+		t.Fatalf("empty --policy-params: %+v", cfg.PolicyParams)
+	}
+	fs := flag.NewFlagSet("portal", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	if _, err := parseFlags(fs, []string{"--policy-params", "no-slash"}); err == nil {
+		t.Fatal("a policy parameter name without a namespace accepted")
+	}
+	for _, args := range [][]string{{"--pools", "Bad_Name"}, {"--pools", "a,a"}, {"--pools", "a", "--card-attribute", "x y"}} {
+		if cfg := parse(t, args...); cfg.Validate() == nil {
+			t.Errorf("%v accepted", args)
+		}
+	}
+}
+
+func TestNonLoopbackListen(t *testing.T) {
+	cfg := parse(t, "--listen", ":8080")
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "--allow-non-loopback") {
+		t.Fatalf("non-loopback listen accepted without the flag: %v", err)
+	}
+	cfg = parse(t, "--listen", ":8080", "--allow-non-loopback")
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "TLS") {
+		t.Fatalf("non-loopback listen accepted without TLS: %v", err)
+	}
+	cfg = parse(t, "--listen", ":8080", "--allow-non-loopback", "--tls-cert-file", "/tls/tls.crt", "--tls-key-file", "/tls/tls.key")
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("non-loopback listen with the flag and TLS refused: %v", err)
+	}
+	if cfg.TLSCertFile != "/tls/tls.crt" || cfg.TLSKeyFile != "/tls/tls.key" {
+		t.Fatalf("TLS files %q %q", cfg.TLSCertFile, cfg.TLSKeyFile)
+	}
+}
+
+func TestMetricsFlags(t *testing.T) {
+	cfg := parse(t, "--metrics-bind-address", ":8444")
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "metrics TLS") {
+		t.Fatalf("non-loopback metrics accepted without TLS: %v", err)
+	}
+	cfg = parse(t, "--metrics-bind-address", ":8444", "--metrics-tls-cert-file", "/m/tls.crt", "--metrics-tls-key-file", "/m/tls.key")
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("non-loopback metrics with TLS refused: %v", err)
+	}
+	if cfg.MetricsAddr != ":8444" || cfg.MetricsTLSCertFile != "/m/tls.crt" || cfg.MetricsTLSKeyFile != "/m/tls.key" {
+		t.Fatalf("metrics settings %q %q %q", cfg.MetricsAddr, cfg.MetricsTLSCertFile, cfg.MetricsTLSKeyFile)
+	}
+	// Local use: plain on loopback, the default.
+	if cfg := parse(t, "--metrics-bind-address", "127.0.0.1:9090"); cfg.Validate() != nil || cfg.MetricsTLSCertFile != "" {
+		t.Fatalf("loopback metrics without TLS refused: %+v", cfg)
+	}
+}
+
+func TestIdentityFlags(t *testing.T) {
+	cfg := parse(t, "--token-header", "X-Token", "--accept-bearer", "--user-header", "", "--identity-cache-ttl", "2m")
+	if cfg.TokenHeader != "X-Token" || !cfg.AcceptBearer || cfg.UserHeader != "" || cfg.IdentityCacheTTL != 2*time.Minute {
+		t.Fatalf("config = %+v", cfg)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	fs := flag.NewFlagSet("portal", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	if _, err := parseFlags(fs, []string{"--groups-header", "X"}); err == nil {
+		t.Fatal("--groups-header still exists")
+	}
+	if long := parse(t, "--identity-cache-ttl", "10m"); long.Validate() == nil {
+		t.Fatal("identity cache TTL above the cap accepted")
+	}
+}
+
+func TestOAuthClientFlag(t *testing.T) {
+	if cfg := parse(t, "--oauth-client", "other"); cfg.OAuthClient != "other" || cfg.Validate() != nil {
+		t.Fatalf("--oauth-client=other: %+v, %v", cfg.OAuthClient, cfg.Validate())
+	}
+	cfg := parse(t, "--oauth-client", "")
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "--accept-bearer") {
+		t.Fatalf("empty --oauth-client without --accept-bearer accepted: %v", err)
+	}
+	cfg = parse(t, "--oauth-client", "", "--accept-bearer")
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("empty --oauth-client with --accept-bearer refused: %v", err)
+	}
+}
+
+func TestDurationFlags(t *testing.T) {
+	cfg := parse(t, "--default-duration", "2h", "--max-duration", "72h")
+	if cfg.DefaultDuration != 2*time.Hour || cfg.MaxDuration != 72*time.Hour || cfg.Validate() != nil {
+		t.Fatalf("durations %s %s: %v", cfg.DefaultDuration, cfg.MaxDuration, cfg.Validate())
+	}
+	for _, args := range [][]string{{"--default-duration", "0s"}, {"--max-duration", "0s"}, {"--default-duration", "200h"}} {
+		if cfg := parse(t, args...); cfg.Validate() == nil {
+			t.Errorf("%v accepted", args)
+		}
+	}
+}
+
+func TestNamespaceFlag(t *testing.T) {
+	if got := parse(t, "--namespace", "gpu-portal").Namespace; got != "gpu-portal" {
+		t.Fatalf("--namespace: %q", got)
+	}
+	cfg := parse(t, "--namespace", "Bad_NS")
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "namespace") {
+		t.Fatalf("a bad --namespace accepted: %v", err)
+	}
+}
+
+func TestPublicURLFlagAndEnv(t *testing.T) {
+	env := func(v string) func(string) string {
+		return func(name string) string {
+			if name != portal.PublicURLEnv {
+				t.Errorf("read the environment variable %s, want %s", name, portal.PublicURLEnv)
+			}
+			return v
+		}
+	}
+	if cfg := parse(t); cfg.PublicURL != "" {
+		t.Errorf("--public-url default %q, want empty", cfg.PublicURL)
+	}
+	flagValue := parse(t, "--public-url", "https://portal.apps.example.com").PublicURL
+	for _, tt := range []struct{ flag, env, want string }{
+		{flagValue, "https://other.apps.example.com", "https://portal.apps.example.com"},
+		{"", "https://other.apps.example.com", "https://other.apps.example.com"},
+		{"  ", " https://other.apps.example.com\n", "https://other.apps.example.com"},
+		{"https://portal.apps.example.com", "", "https://portal.apps.example.com"},
+		{"", "", ""},
+	} {
+		if got := publicURL(tt.flag, env(tt.env)); got != tt.want {
+			t.Errorf("publicURL(%q, env %q) = %q, want %q", tt.flag, tt.env, got, tt.want)
+		}
+	}
+	// An invalid value does not make the configuration invalid: the portal
+	// starts with writes disabled.
+	cfg := parse(t, "--public-url", "http://portal.apps.example.com")
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("an invalid public URL stops the portal: %v", err)
+	}
+	if _, err := portal.ParsePublicURL(cfg.PublicURL); err == nil {
+		t.Error("http public URL accepted")
+	}
+}
+
+func TestDocsURLFlag(t *testing.T) {
+	if got := parse(t).DocsURL; got != "" {
+		t.Errorf("default docs URL = %q", got)
+	}
+	cfg := parse(t, "--docs-url", "https://docs.example.com/guide")
+	if err := cfg.Validate(); err != nil || cfg.DocsURL != "https://docs.example.com/guide" {
+		t.Errorf("https docs URL: %q, %v", cfg.DocsURL, err)
+	}
+	for _, bad := range []string{"http://docs.example.com", "https://user:pw@docs.example.com"} {
+		cfg := parse(t, "--docs-url", bad)
+		if cfg.Validate() == nil {
+			t.Errorf("--docs-url %q accepted", bad)
+		}
+	}
+}
+
+func TestWatchCertificate(t *testing.T) {
+	failed := errors.New("inotify: too many watches")
+	live := context.Background()
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tc := range []struct {
+		name     string
+		ctx      context.Context
+		startErr error
+		wantErr  bool
+	}{
+		// The watcher stops while the portal runs: the portal must exit.
+		{"fails while running", live, failed, true},
+		// The portal is stopping: the watcher's error is not a failure.
+		{"fails on shutdown", cancelled, failed, false},
+		{"stops cleanly", cancelled, nil, false},
+	} {
+		errs := make(chan error, 1)
+		watchCertificate(tc.ctx, "metrics TLS", func(context.Context) error { return tc.startErr }, errs)
+		select {
+		case err := <-errs:
+			if !tc.wantErr {
+				t.Errorf("%s: reported %v", tc.name, err)
+			} else if !errors.Is(err, failed) || !strings.Contains(err.Error(), "metrics TLS certificate") {
+				t.Errorf("%s: error %v", tc.name, err)
+			}
+		default:
+			if tc.wantErr {
+				t.Errorf("%s: failure not reported", tc.name)
+			}
+		}
+	}
+}

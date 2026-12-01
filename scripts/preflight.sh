@@ -1,0 +1,723 @@
+#!/usr/bin/env bash
+# preflight.sh - checks before installing DRA GPU Portal.
+#
+# Usage: scripts/preflight.sh [--print] [--skip-pull-check] [--pull-timeout SECONDS] <overlay dir>
+#
+# Prints one line per check (PASS, WARN or FAIL, then a short reason) and
+# exits non-zero when any check fails. Apart from the image pull check it
+# is read-only: it only runs "oc get", "oc api-resources", "oc auth can-i",
+# "oc whoami" and "oc kustomize" (which renders locally).
+#
+# Image pull check (7): proves the CLUSTER can pull every image of the
+# overlay, which a pull from this machine would not (mirrors, pull secrets,
+# proxies). It creates one short-lived Pod per image (imagePullPolicy Always,
+# restricted security context, a command that does not exist, so nothing runs)
+# in the overlay's namespace if it exists, else in a temporary namespace, and
+# deletes them on exit. A disconnected cluster pulling through an
+# ImageContentSourcePolicy or ImageDigestMirrorSet is exercised as it will be
+# at run time. Needs: create and delete on pods in that namespace, or create
+# and delete on namespaces (and pods) when it does not exist yet.
+#   --print              show what the check would do; create nothing
+#   --skip-pull-check    skip it (a WARN line); use when those rights are missing
+#   --pull-timeout N     seconds to wait per image (default 120)
+# Environment:
+#   PREFLIGHT_ACKNOWLEDGED_CLASSES  comma-separated DeviceClass names that
+#     check 14 does not report: classes outside the pools an administrator
+#     knows cannot select a pool driver's devices (another vendor's class,
+#     for instance). The operator's equivalent is
+#     spec.acknowledgedDeviceClasses.
+# Needs only oc (and bash and awk), logged in to the target cluster.
+
+set -u
+
+print_only=0
+skip_pull=0
+pull_timeout=120
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --print) print_only=1; shift ;;
+    --skip-pull-check) skip_pull=1; shift ;;
+    --pull-timeout)
+      case "${2:-}" in ''|*[!0-9]*) echo "usage: --pull-timeout needs a number of seconds" >&2; exit 2 ;; esac
+      pull_timeout="$2"; shift 2 ;;
+    --*) echo "unknown option: $1" >&2; exit 2 ;;
+    *) break ;;
+  esac
+done
+if [ $# -ne 1 ] || [ ! -d "$1" ]; then
+  echo "usage: $0 [--print] [--skip-pull-check] [--pull-timeout SECONDS] <overlay dir>" >&2
+  exit 2
+fi
+overlay="$1"
+trap 'exit 130' INT TERM
+
+fails=0
+warns=0
+pass() { printf 'PASS  %s\n' "$1"; }
+warn() { printf 'WARN  %s\n' "$1"; warns=$((warns + 1)); }
+fail() { printf 'FAIL  %s\n' "$1"; fails=$((fails + 1)); }
+
+# 1. oc present and logged in.
+if ! command -v oc >/dev/null 2>&1; then
+  fail "oc not found in PATH"
+  echo "Result: 1 failed (nothing else can be checked without oc)"
+  exit 1
+fi
+if oc whoami >/dev/null 2>&1; then
+  pass "oc is logged in"
+else
+  fail "oc is not logged in to a cluster (oc whoami failed)"
+  echo "Result: 1 failed (nothing else can be checked without a login)"
+  exit 1
+fi
+
+# 2. OpenShift version: 4.21 or later, or 5.x.
+ver="$(oc get clusterversion version -o jsonpath='{.status.desired.version}' 2>/dev/null)"
+if [ -z "$ver" ]; then
+  fail "cannot read the OpenShift version (oc get clusterversion)"
+else
+  major="${ver%%.*}"
+  rest="${ver#*.}"
+  minor="${rest%%.*}"
+  case "$major$minor" in
+    *[!0-9]* | "") fail "unrecognised OpenShift version '$ver'" ;;
+    *)
+      if [ "$major" -ge 5 ] || { [ "$major" -eq 4 ] && [ "$minor" -ge 21 ]; }; then
+        pass "OpenShift $ver (4.21 or later required)"
+      else
+        fail "OpenShift $ver is older than 4.21"
+      fi
+      ;;
+  esac
+fi
+
+# 3. DRA API served.
+res="$(oc api-resources --api-group=resource.k8s.io -o name 2>/dev/null)"
+dra_ok=1
+for r in resourceslices deviceclasses; do
+  if ! printf '%s\n' "$res" | grep -q "^$r\."; then
+    dra_ok=0
+    fail "DRA API: $r.resource.k8s.io is not served"
+  fi
+done
+[ "$dra_ok" -eq 1 ] && pass "DRA API served (resourceslices, deviceclasses)"
+
+# 4. A GPU driver: at least one DeviceClass and one ResourceSlice.
+if [ "$dra_ok" -eq 1 ]; then
+  dc="$(oc get deviceclasses.resource.k8s.io -o name 2>/dev/null | wc -l | tr -d ' ')"
+  rs="$(oc get resourceslices.resource.k8s.io -o name 2>/dev/null | wc -l | tr -d ' ')"
+  if [ "$dc" -gt 0 ] && [ "$rs" -gt 0 ]; then
+    pass "GPU driver present ($dc DeviceClass, $rs ResourceSlice)"
+  else
+    warn "no GPU driver detected ($dc DeviceClass, $rs ResourceSlice)"
+  fi
+else
+  warn "no GPU driver detected (DRA API not served)"
+fi
+
+# 5. The overlay builds.
+rendered="$(oc kustomize "$overlay" 2>&1)"
+if [ $? -ne 0 ] || [ -z "$rendered" ]; then
+  fail "overlay does not build: $(printf '%s' "$rendered" | head -n 1)"
+  rendered=""
+else
+  pass "overlay builds ($overlay)"
+fi
+
+# 6. Every image is a digest reference, none under example.invalid.
+if [ -n "$rendered" ]; then
+  images="$(printf '%s\n' "$rendered" | sed -n 's/^[[:space:]]*-\{0,1\}[[:space:]]*image:[[:space:]]*//p' | tr -d '"' | sort -u)"
+  if [ -z "$images" ]; then
+    fail "no image found in the rendered output"
+  else
+    bad=0
+    while IFS= read -r img; do
+      case "$img" in
+        example.invalid/*) fail "image still a placeholder: $img"; bad=1 ;;
+        *@sha256:????????????????????????????????????????????????????????????????) ;;
+        *) fail "image is not a digest reference: $img"; bad=1 ;;
+      esac
+    done <<EOT
+$images
+EOT
+    [ "$bad" -eq 0 ] && pass "all images are digest references"
+  fi
+  if printf '%s\n' "$rendered" | grep -q 'example\.invalid'; then
+    fail "the rendered output still mentions example.invalid"
+  fi
+  # Digests of only zeros are the example's placeholder.
+  if printf '%s\n' "$rendered" | grep -q '@sha256:0\{64\}'; then
+    fail "an image uses the placeholder digest (all zeros)"
+  fi
+fi
+
+# 7. Every image can be pulled by the cluster. "oc image info" run here would
+# only show that this machine reaches the registry; the cluster may differ
+# (a mirror, ImageContentSourcePolicy or ImageDigestMirrorSet, a pull secret,
+# a proxy). So one short-lived Pod per image is created, with
+# imagePullPolicy Always and a command that does not exist: the kubelet pulls
+# the image (through the cluster's mirrors) and only then fails to start it.
+# A container that is running, terminated, or waiting for any reason other
+# than a pull problem proves the pull worked. The Pods carry the label
+# dra-gpu-portal/preflight=true, run in the target namespace when it exists
+# (else in a temporary namespace) and are always deleted on exit.
+pf_label='dra-gpu-portal/preflight=true'
+pf_created_ns=""
+pf_ns=""
+pf_cleanup() {
+  [ -z "$pf_ns" ] && return 0
+  if [ -n "$pf_created_ns" ]; then
+    oc delete namespace "$pf_created_ns" --wait=false >/dev/null 2>&1
+  else
+    oc -n "$pf_ns" delete pods -l "$pf_label" --wait=false >/dev/null 2>&1
+  fi
+}
+trap pf_cleanup EXIT
+
+pf_manifest() { # name image pull-secret-names...
+  pm_name="$1"; pm_img="$2"; shift 2
+  cat <<EOP
+apiVersion: v1
+kind: Pod
+metadata:
+  name: $pm_name
+  labels:
+    app.kubernetes.io/part-of: dra-gpu-portal
+    dra-gpu-portal/preflight: "true"
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: $((pull_timeout + 60))
+  automountServiceAccountToken: false
+EOP
+  if [ $# -gt 0 ]; then
+    echo "  imagePullSecrets:"
+    for pm_s in "$@"; do echo "  - name: $pm_s"; done
+  fi
+  cat <<EOP
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+  - name: pull
+    image: $pm_img
+    imagePullPolicy: Always
+    command: ["/preflight-no-such-command"]
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: ["ALL"]
+    resources:
+      requests: {cpu: 1m, memory: 4Mi}
+      limits: {cpu: 10m, memory: 16Mi}
+EOP
+}
+
+# Prints "pass", "fail <message>" or "wait" for a Pod.
+pf_state() {
+  ps_out="$(oc -n "$pf_ns" get pod "$1" -o 'jsonpath={.status.containerStatuses[0].state.waiting.reason}|{.status.containerStatuses[0].state.running.startedAt}|{.status.containerStatuses[0].state.terminated.reason}|{.status.containerStatuses[0].state.waiting.message}' 2>/dev/null)" || { echo wait; return; }
+  ps_wait="${ps_out%%|*}"; ps_rest="${ps_out#*|}"
+  ps_run="${ps_rest%%|*}"; ps_rest="${ps_rest#*|}"
+  ps_term="${ps_rest%%|*}"; ps_msg="${ps_rest#*|}"
+  if [ -n "$ps_run" ] || [ -n "$ps_term" ]; then echo pass; return; fi
+  case "$ps_wait" in
+    ErrImagePull|ImagePullBackOff|InvalidImageName|ErrImageNeverPull|RegistryUnavailable) echo "fail $ps_wait: $ps_msg" ;;
+    ""|ContainerCreating|PodInitializing) echo wait ;;
+    *) echo pass ;;
+  esac
+}
+
+if [ "$skip_pull" -eq 1 ]; then
+  warn "image pull check skipped (--skip-pull-check): not verified that the cluster can pull the images"
+elif [ -z "${images:-}" ]; then
+  warn "image pull check skipped: no images to test"
+else
+  pf_ns="$(printf '%s\n' "${rendered:-}" | awk '
+    /^kind: Namespace$/ {k=1; next}
+    k && /^  name:/ {print $2; exit}')"
+  pf_secrets="$(printf '%s\n' "$rendered" | awk '
+    /^[[:space:]]*imagePullSecrets:/ {s=1; next}
+    s && /^[[:space:]]*-[[:space:]]*name:/ {print $NF; next}
+    {s=0}' | tr -d '"' | sort -u | tr '\n' ' ')"
+  pf_ns_exists=0
+  if [ -n "$pf_ns" ] && oc get namespace "$pf_ns" >/dev/null 2>&1; then pf_ns_exists=1; fi
+  if [ "$pf_ns_exists" -eq 0 ]; then
+    pf_created_ns="dra-gpu-portal-preflight-$$"
+    pf_target="$pf_created_ns"
+  else
+    pf_target="$pf_ns"
+  fi
+  if [ "$pf_ns_exists" -eq 0 ] && [ -n "$pf_secrets" ]; then
+    warn "the overlay names pull secrets ($pf_secrets) that cannot exist before the install: images needing them may fail the pull check"
+    pf_secrets=""
+  fi
+  if [ "$print_only" -eq 1 ]; then
+    echo "      --print: nothing is created. Per image, preflight would run (timeout ${pull_timeout}s each):"
+    [ "$pf_ns_exists" -eq 0 ] && echo "      oc create namespace $pf_created_ns   # label app.kubernetes.io/part-of=dra-gpu-portal, $pf_label"
+    n=0
+    while IFS= read -r img; do
+      n=$((n + 1))
+      echo "      oc -n $pf_target create -f - <<< Pod pf-$n (imagePullPolicy Always, restricted, no-op command) image=$img${pf_secrets:+ pullSecrets=$pf_secrets}"
+      echo "      oc -n $pf_target get pod pf-$n -o jsonpath=<container state>   # until pulled or ErrImagePull/ImagePullBackOff"
+    done <<EOT
+$images
+EOT
+    if [ "$pf_ns_exists" -eq 0 ]; then
+      echo "      oc delete namespace $pf_created_ns   # on exit"
+    else
+      echo "      oc -n $pf_target delete pods -l $pf_label   # on exit"
+    fi
+    pf_ns=""; pf_created_ns=""
+    pass "image pull check: commands shown, nothing created"
+  else
+    pf_ok=1
+    if [ "$pf_ns_exists" -eq 1 ]; then
+      [ "$(oc auth can-i create pods -n "$pf_target" 2>/dev/null)" = "yes" ] || pf_ok=0
+    else
+      [ "$(oc auth can-i create namespaces 2>/dev/null)" = "yes" ] || pf_ok=0
+    fi
+    if [ "$pf_ok" -eq 0 ]; then
+      fail "image pull check: not allowed to create pods in $pf_target (or namespaces); grant it or pass --skip-pull-check"
+      pf_ns=""
+    else
+      if [ "$pf_ns_exists" -eq 0 ]; then
+        pf_ns="$pf_created_ns"
+        if ! { oc create namespace "$pf_ns" >/dev/null 2>&1 &&
+          oc label namespace "$pf_ns" app.kubernetes.io/part-of=dra-gpu-portal dra-gpu-portal/preflight=true --overwrite >/dev/null 2>&1; }; then
+          fail "image pull check: cannot create the temporary namespace $pf_ns"
+          pf_ok=0
+        fi
+      else
+        pf_ns="$pf_target"
+      fi
+    fi
+    if [ "$pf_ok" -eq 1 ]; then
+      n=0
+      while IFS= read -r img; do
+        n=$((n + 1))
+        # shellcheck disable=SC2086
+        if ! pf_manifest "pf-$n" "$img" $pf_secrets | oc -n "$pf_ns" create -f - >/dev/null 2>&1; then
+          fail "image pull check: cannot create the test Pod for $img"
+        fi
+      done <<EOT
+$images
+EOT
+      n=0
+      while IFS= read -r img; do
+        n=$((n + 1))
+        deadline=$(( $(date +%s) + pull_timeout ))
+        res="wait"
+        while :; do
+          res="$(pf_state "pf-$n")"
+          [ "$res" != "wait" ] && break
+          [ "$(date +%s)" -ge "$deadline" ] && break
+          sleep 3
+        done
+        case "$res" in
+          pass) pass "cluster pulled $img" ;;
+          fail*) fail "cluster cannot pull $img: ${res#fail }" ;;
+          *) fail "cluster did not pull $img within ${pull_timeout}s" ;;
+        esac
+      done <<EOT
+$images
+EOT
+    fi
+  fi
+fi
+
+# 8. The installer's permissions.
+for what in "create clusterrole" "create validatingadmissionpolicy" \
+  "create oauthclient" "create customresourcedefinition"; do
+  # shellcheck disable=SC2086
+  if [ "$(oc auth can-i $what 2>/dev/null)" = "yes" ]; then
+    pass "permission: $what"
+  else
+    fail "missing permission: $what"
+  fi
+done
+
+# 9. The namespace does not already hold a conflicting install.
+ns=""
+if [ -n "$rendered" ]; then
+  ns="$(printf '%s\n' "$rendered" | awk '
+    /^kind: Namespace$/ {k=1; next}
+    k && /^  name:/ {print $2; exit}')"
+fi
+if [ -n "$ns" ]; then
+  if oc get namespace "$ns" >/dev/null 2>&1; then
+    found="$(oc -n "$ns" get deployments -o name 2>/dev/null | tr '\n' ' ')"
+    if [ -n "$found" ]; then
+      warn "namespace $ns already has workloads ($found); install will update them"
+    else
+      pass "namespace $ns exists and holds no deployments"
+    fi
+  else
+    pass "namespace $ns does not exist yet"
+  fi
+  if oc get customresourcedefinition gpuassignments.gaas.dra-gpu-portal.io >/dev/null 2>&1; then
+    warn "CRD gpuassignments.gaas.dra-gpu-portal.io already exists"
+  fi
+else
+  warn "could not read the namespace from the rendered output"
+fi
+
+# 10. A portal administrator: a ClusterRoleBinding to gaas-admin with a
+# subject. On a first install the role does not exist yet, so this warns
+# unless install.sh is given --admin-user or --admin-group.
+grants="$(oc get clusterrolebindings -o 'jsonpath={range .items[?(@.roleRef.name=="gaas-admin")]}{.metadata.name}{":"}{range .subjects[*]}{" "}{.kind}{"/"}{.name}{end}{"\n"}{end}' 2>/dev/null)"
+if [ $? -ne 0 ]; then
+  warn "cannot list ClusterRoleBindings to look for a portal administrator"
+else
+  holders="$(printf '%s\n' "$grants" | tr -d '\r' | awk 'NF > 1' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+  if [ -n "$holders" ]; then
+    pass "portal administrators (gaas-admin): $holders"
+  else
+    warn "no ClusterRoleBinding grants gaas-admin: nobody can use the Admin view; pass --admin-user or --admin-group to install.sh, or run scripts/grant-admin.sh"
+  fi
+fi
+
+# 11. The platform monitoring stack, which scrapes the controller and the
+# portal (deploy/base/monitoring): the ServiceMonitor API served and the
+# platform Prometheus prometheus-k8s in openshift-monitoring. A warning only:
+# without it the install works, nothing is scraped, and the overlay's
+# ServiceMonitors fail to apply if their API is missing.
+mon_api="$(oc api-resources --api-group=monitoring.coreos.com -o name 2>/dev/null)"
+if ! printf '%s\n' "$mon_api" | grep -q '^servicemonitors\.'; then
+  warn "the ServiceMonitor API (monitoring.coreos.com) is not served: no monitoring stack; the overlay's ServiceMonitors will not apply, remove deploy/base/monitoring from it"
+elif oc -n openshift-monitoring get prometheus k8s -o name >/dev/null 2>&1; then
+  pass "platform monitoring present (Prometheus openshift-monitoring/k8s); it scrapes the controller and the portal"
+else
+  warn "no platform Prometheus openshift-monitoring/k8s found (or not readable): the metrics will not be scraped"
+fi
+
+# 12. Who may write monitoring objects in the namespace. The label
+# openshift.io/cluster-monitoring=true makes the platform Prometheus load
+# ServiceMonitors, PodMonitors and PrometheusRules from it, and the
+# ClusterRoles admin and edit may create those: whoever holds them there can
+# make the platform Prometheus send its ServiceAccount token to a target of
+# their choosing. Only cluster administrators may hold them in it.
+if [ -n "$ns" ] && oc get namespace "$ns" >/dev/null 2>&1; then
+  rb="$(oc -n "$ns" get rolebindings -o 'jsonpath={range .items[?(@.roleRef.kind=="ClusterRole")]}{.roleRef.name}{" "}{.metadata.name}{":"}{range .subjects[*]}{" "}{.kind}{"/"}{.name}{end}{"\n"}{end}' 2>/dev/null)"
+  if [ $? -ne 0 ]; then
+    warn "cannot list the RoleBindings of namespace $ns to check who holds admin or edit in it"
+  else
+    writers="$(printf '%s\n' "$rb" | tr -d '\r' | awk '($1 == "admin" || $1 == "edit") && NF > 2 {$1 = $1 " via"; print}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+    if [ -n "$writers" ]; then
+      warn "namespace $ns grants admin or edit ($writers): the cluster-monitoring label lets them make the platform Prometheus send its token to a target they choose; keep the namespace dedicated and these roles with cluster administrators"
+    else
+      pass "no RoleBinding grants admin or edit in namespace $ns"
+    fi
+  fi
+fi
+
+# 13. Route admission of the routers. An IngressController with
+# spec.routeAdmission.namespaceOwnership InterNamespaceAllowed lets a Route
+# of another namespace claim a longer path under the portal's host, such as
+# /oauth/callback, and receive the OAuth redirects; install.sh and the
+# operator then refuse to write the redirect URI.
+if ! ics="$(oc -n openshift-ingress-operator get ingresscontrollers -o 'jsonpath={range .items[*]}{.metadata.name}{"="}{.spec.routeAdmission.namespaceOwnership}{"\n"}{end}' 2>/dev/null)"; then
+  warn "cannot list the IngressControllers of openshift-ingress-operator to check their route admission"
+else
+  shared="$(printf '%s\n' "$ics" | tr -d '\r' | awk -F= 'NF == 2 && $2 != "" && $2 != "Strict" {print $1 "=" $2}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+  if [ -n "$shared" ]; then
+    warn "IngressControllers that let Routes of other namespaces claim a host (namespaceOwnership: $shared): the portal's Route must be admitted only by routers with Strict, or install.sh and the operator refuse to write the OAuth redirect URI"
+  else
+    pass "every IngressController keeps a host to one namespace (routeAdmission.namespaceOwnership Strict)"
+  fi
+fi
+
+# The settings of the rendered overlay, for checks 14 and 15: one record
+# per value, "deploy <component> pools|tolerations <sorted list>",
+# "policy <name> pools|tolerations <sorted list or BAD>", "configmap <name>
+# pools <sorted list>"; "-" is an empty list, ABSENT a missing argument.
+IFS= read -r -d '' ag_awk <<'AWK' || true
+function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+function sorted(n, a,   i, j, t, out) {
+  for (i = 2; i <= n; i++) { t = a[i]; for (j = i - 1; j >= 1 && a[j] > t; j--) a[j + 1] = a[j]; a[j + 1] = t }
+  out = ""
+  for (i = 1; i <= n; i++) out = out (i > 1 ? "," : "") a[i]
+  return n ? out : "-"
+}
+# csv(s): the comma-separated list s, sorted.
+function csv(s,   n, a, b, i, m) {
+  n = split(s, a, ","); m = 0
+  for (i = 1; i <= n; i++) { a[i] = trim(a[i]); if (a[i] != "") b[++m] = a[i] }
+  return sorted(m, b)
+}
+# cel(v): the CEL list of string literals v, sorted, or BAD.
+function cel(v,   n, a, b, i, m, e, q) {
+  v = trim(v)
+  if (v !~ /^\[.*\]$/) return "BAD"
+  v = trim(substr(v, 2, length(v) - 2))
+  if (v == "") return "-"
+  n = split(v, a, ","); m = 0
+  for (i = 1; i <= n; i++) {
+    e = trim(a[i]); q = substr(e, 1, 1)
+    if (length(e) < 3 || (q != dq && q != sq) || substr(e, length(e), 1) != q) return "BAD"
+    e = substr(e, 2, length(e) - 2)
+    if (index(e, q) || index(e, "\\") || e ~ /[ \t]/) return "BAD"
+    b[++m] = e
+  }
+  return sorted(m, b)
+}
+# yaml(v): the scalar of the YAML value v.
+function yaml(v) {
+  v = trim(v)
+  if (v ~ /^'.*'$/) { v = substr(v, 2, length(v) - 2); gsub(/''/, sq, v); return v }
+  if (v ~ /^".*"$/) { v = substr(v, 2, length(v) - 2); gsub(/\\"/, dq, v); return v }
+  if (v ~ /^[|>]/) { sub(/^[|>][-+0-9]*/, "", v); return trim(v) }
+  return v
+}
+function flushitem(   v) {
+  if (iname == "pools") {
+    v = yaml(iexpr)
+    if (v ~ /^\[/) rec[++nr] = "policy @N pools " cel(v)
+  } else if (iname == "allocationPodTolerationKeys") {
+    rec[++nr] = "policy @N tolerations " cel(yaml(iexpr))
+  }
+  iname = ""; iexpr = ""; initem = 0; lastkey = ""
+}
+function flushdoc(   i, r, who) {
+  flushitem()
+  if (kind == "Deployment" && comp == "controller" && !sawtol) rec[++nr] = "deploy @N tolerations ABSENT"
+  who = (kind == "Deployment" && comp != "") ? comp : name
+  for (i = 1; i <= nr; i++) {
+    r = rec[i]
+    if ((kind == "Deployment" && r ~ /^deploy /) || (kind == "ValidatingAdmissionPolicy" && r ~ /^policy /) || (kind == "ConfigMap" && r ~ /^configmap /)) {
+      sub(/@N/, who, r); print r
+    }
+  }
+  nr = 0; kind = ""; name = ""; comp = ""; top = ""; sect = ""; sawtol = 0
+}
+BEGIN { sq = sprintf("%c", 39); dq = "\"" }
+/^---/ { flushdoc(); next }
+/^[A-Za-z]/ { flushitem(); top = $1; sect = ""; if ($1 == "kind:") kind = $2; next }
+top == "metadata:" && /^  name: / { name = $2 }
+top == "metadata:" && /^    app\.kubernetes\.io\/component: / { comp = $2 }
+top == "data:" && /^  pools:/ { rec[++nr] = "configmap @N pools " csv(yaml(substr($0, 9))) }
+top == "spec:" && /^  [A-Za-z]+:/ { flushitem(); sect = $1; next }
+top == "spec:" && sect == "variables:" {
+  if ($0 ~ /^  - /) { flushitem(); initem = 1; line = substr($0, 5) }
+  else if ($0 ~ /^    [A-Za-z]+:/) line = substr($0, 5)
+  else { if (initem && lastkey == "expression") iexpr = iexpr " " trim($0); next }
+  if (line ~ /^expression:/) { lastkey = "expression"; iexpr = substr(line, 12) }
+  else if (line ~ /^name:/) { lastkey = "name"; iname = trim(substr(line, 6)) }
+  else lastkey = ""
+  next
+}
+top == "spec:" && /^[ ]*- "?--pools=/ {
+  v = $0; sub(/^[ ]*- "?--pools=/, "", v); sub(/"?[ \t]*$/, "", v); rec[++nr] = "deploy @N pools " csv(v)
+}
+top == "spec:" && /^[ ]*- "?--allocation-pod-tolerations=/ {
+  v = $0; sub(/^[ ]*- "?--allocation-pod-tolerations=/, "", v); sub(/"?[ \t]*$/, "", v); rec[++nr] = "deploy @N tolerations " csv(v); sawtol = 1
+}
+END { flushdoc() }
+AWK
+ag_out=""
+[ -n "$rendered" ] && ag_out="$(printf '%s\n' "$rendered" | tr -d '\r' | awk "$ag_awk")"
+
+# 14. Every DeviceClass outside the pools is proved not to select a pool
+# driver's devices. The write protection covers the pools only (--pools,
+# and the policies' pools literals), so a DeviceClass outside them that can
+# select the same driver's devices (the NVIDIA DRA driver ships
+# gpu.nvidia.com and mig.nvidia.com) lets anyone with edit in a namespace
+# claim a GPU with no quota, expiry or portal. The rule is that of
+# internal/pools (PoolDrivers, AnchoredPins, Bypassing), which the operator
+# applies and the controller warns with; keep them equal (a Go test,
+# internal/pools TestPreflightParity, runs this program on the Go tests'
+# cases). A class is pinned to a driver when one of its selectors is: the
+# whole expression, or a top-level && conjunct of it, is exactly
+# device.driver == "<driver>" (either quote style, operands in either
+# order), and the expression has no || or ? at the top level and no // or
+# backslash (device.driver == "x" && (a || b) is pinned to x). The pool
+# drivers are the pins of the pool classes; a pool class without one FAILs,
+# since the drivers it reaches cannot be told. A class outside the pools is
+# safe only when it is pinned to a driver that is not a pool driver. Every
+# other class FAILs (no selector, true, !=, startsWith, attributes only),
+# unless it is pinned to no driver and listed in
+# PREFLIGHT_ACKNOWLEDGED_CLASSES; the PASS line names the acknowledged
+# classes that would otherwise fail. While a pool has no DeviceClass its
+# drivers are unknown: the check FAILs if any class outside the pools is
+# not acknowledged, and only WARNs when there is none.
+IFS= read -r -d '' pc_awk <<'AWK' || true
+function trim(s) { sub(/^[ \t\r\n]+/, "", s); sub(/[ \t\r\n]+$/, "", s); return s }
+# poolpins(c): adds the drivers pool class c is pinned to (anchored, over
+# all its selectors) to drv and dl, and returns how many pins it has.
+function poolpins(c,   j, k, n) {
+  n = 0
+  for (j = 1; j <= nsel[c]; j++) {
+    if (expr[c, j] == "") continue
+    anchored(expr[c, j])
+    for (k = 1; k <= napin; k++) {
+      if (!(apin[k] in drv)) { drv[apin[k]] = 1; dl[++ndrv] = apin[k] }
+      n++
+    }
+  }
+  return n
+}
+# pinned(c): how many pins the selectors of class c have.
+function pinned(c,   j, n) {
+  n = 0
+  for (j = 1; j <= nsel[c]; j++) if (expr[c, j] != "") { anchored(expr[c, j]); n += napin }
+  return n
+}
+# anchored(e): sets apin[1..napin] to the drivers e is pinned to.
+function anchored(e,   i, n, ch, nx, qc, depth, start, p, part) {
+  napin = 0
+  if (index(e, "\\") || index(e, dq dq dq) || index(e, sq sq sq)) return
+  qc = ""; depth = 0; start = 1; n = 0
+  for (i = 1; i <= length(e); i++) {
+    ch = substr(e, i, 1)
+    if (qc != "") { if (ch == qc) qc = ""; continue }
+    nx = substr(e, i + 1, 1)
+    if (ch == dq || ch == sq) qc = ch
+    else if ((depth == 0 && (ch == "?" || (ch == "|" && nx == "|"))) || (ch == "/" && nx == "/")) return
+    else if (ch == "(" || ch == "[" || ch == "{") depth++
+    else if (ch == ")" || ch == "]" || ch == "}") { depth--; if (depth < 0) return }
+    else if (ch == "&" && nx == "&" && depth == 0) { part[++n] = substr(e, start, i - start); i++; start = i + 1 }
+  }
+  if (qc != "" || depth != 0) return
+  part[++n] = substr(e, start)
+  for (i = 1; i <= n; i++) {
+    p = trim(part[i])
+    if (p ~ fwd) { sub(/^device\.driver[ \t\r\n]*==[ \t\r\n]*/, "", p); apin[++napin] = substr(p, 2, length(p) - 2) }
+    else if (p ~ rev) { sub(/[ \t\r\n]*==[ \t\r\n]*device\.driver$/, "", p); apin[++napin] = substr(p, 2, length(p) - 2) }
+  }
+}
+BEGIN {
+  sq = sprintf("%c", 39); dq = "\""
+  fwd = "^device\\.driver[ \t\r\n]*==[ \t\r\n]*(" dq "[^" dq "]+" dq "|" sq "[^" sq "]+" sq ")$"
+  rev = "^(" dq "[^" dq "]+" dq "|" sq "[^" sq "]+" sq ")[ \t\r\n]*==[ \t\r\n]*device\\.driver$"
+  np = split(pools, pl, ",")
+  for (i = 1; i <= np; i++) ispool[pl[i]] = 1
+  na = split(ack, al, ",")
+  for (i = 1; i <= na; i++) isack[al[i]] = 1
+  nc = 0; ndrv = 0
+}
+/^@@class / { nc++; name[nc] = substr($0, 9); nsel[nc] = 0; next }
+/^@@sel$/ && nc > 0 { nsel[nc]++; k = nc SUBSEP nsel[nc]; expr[k] = ""; started[k] = 0; next }
+nc > 0 && nsel[nc] > 0 {
+  k = nc SUBSEP nsel[nc]
+  expr[k] = started[k] ? expr[k] "\n" $0 : $0
+  started[k] = 1
+}
+END {
+  for (c = 1; c <= nc; c++) if (name[c] in ispool) { found[name[c]] = 1; if (poolpins(c) == 0) print "@@unknown " name[c] }
+  for (i = 1; i <= np; i++) if (!(pl[i] in found)) print "@@missing " pl[i]
+  # The drivers, sorted (bytewise: the script runs awk with LC_ALL=C).
+  for (i = 2; i <= ndrv; i++) { t = dl[i]; for (j = i - 1; j >= 1 && dl[j] > t; j--) dl[j + 1] = dl[j]; dl[j + 1] = t }
+  out = ""
+  for (i = 1; i <= ndrv; i++) out = out (i > 1 ? "," : "") dl[i]
+  print "@@drivers " out
+  # The classes neither pools nor acknowledged pin-less classes: none is
+  # proved safe while a pool has no DeviceClass, since its drivers are
+  # unknown (a pinned class may be pinned to them).
+  no = 0
+  for (c = 1; c <= nc; c++) if (!(name[c] in ispool) && !((name[c] in isack) && pinned(c) == 0)) no++
+  print "@@outside " no
+  for (c = 1; c <= nc; c++) {
+    if (name[c] in ispool) continue
+    safe = 0; first = ""
+    for (j = 1; j <= nsel[c]; j++) {
+      if (expr[c, j] == "") continue
+      anchored(expr[c, j])
+      for (k = 1; k <= napin; k++) { if (first == "") first = apin[k]; if (!(apin[k] in drv)) safe = 1 }
+    }
+    # An acknowledgement covers only a class pinned to no driver.
+    if (!safe) print ((name[c] in isack) && first == "" ? "@@acknowledged " name[c] : "@@bypass " name[c] " " (first == "" ? "-" : first))
+  }
+}
+AWK
+if [ "$dra_ok" -ne 1 ]; then
+  warn "DeviceClasses outside the pools not checked (DRA API not served)"
+elif [ -z "$rendered" ]; then
+  warn "DeviceClasses outside the pools not checked (the overlay does not build)"
+else
+  # The controller's --pools (check 15 compares it with the others).
+  pc_pools="$(printf '%s\n' "$ag_out" | awk '$1 == "deploy" && $2 == "controller" && $3 == "pools" && $4 != "-" {print $4; exit}')"
+  pc_ack="$(printf '%s\n' "${PREFLIGHT_ACKNOWLEDGED_CLASSES:-}" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | awk 'NF' | sort -u | tr '\n' ',' | sed 's/,$//')"
+  case "$pc_ack" in
+    *[!a-z0-9.,-]*) pc_ack_ok=0 ;;
+    *) pc_ack_ok=1 ;;
+  esac
+  if [ -z "$pc_pools" ]; then
+    fail "cannot read the controller's --pools (Deployment labelled app.kubernetes.io/component: controller) from the rendered overlay to check the DeviceClasses outside the pools"
+  elif [ "$pc_ack_ok" -ne 1 ]; then
+    fail "PREFLIGHT_ACKNOWLEDGED_CLASSES ($pc_ack) is not a comma-separated list of DeviceClass names"
+  elif ! pc_list="$(oc get deviceclasses.resource.k8s.io -o 'jsonpath={range .items[*]}{"@@class "}{.metadata.name}{"\n"}{range .spec.selectors[*]}{"@@sel\n"}{.cel.expression}{"\n"}{end}{end}' 2>/dev/null)"; then
+    fail "cannot list the DeviceClasses to check the classes outside the pools"
+  else
+    pc_out="$(printf '%s\n' "$pc_list" | tr -d '\r' | LC_ALL=C awk -v pools="$pc_pools" -v ack="$pc_ack" "$pc_awk")"
+    pc_missing="$(printf '%s\n' "$pc_out" | sed -n 's/^@@missing //p' | tr '\n' ' ' | sed 's/ $//')"
+    pc_unknown="$(printf '%s\n' "$pc_out" | sed -n 's/^@@unknown //p' | tr '\n' ' ' | sed 's/ $//; s/ /, /g')"
+    pc_drivers="$(printf '%s\n' "$pc_out" | sed -n 's/^@@drivers //p')"
+    pc_acked="$(printf '%s\n' "$pc_out" | sed -n 's/^@@acknowledged //p' | tr '\n' ' ' | sed 's/ $//; s/ /, /g')"
+    pc_outside="$(printf '%s\n' "$pc_out" | sed -n 's/^@@outside //p')"
+    pc_bad="$(printf '%s\n' "$pc_out" | sed -n 's/^@@bypass //p' | awk -v ack=",$pc_ack," 'NF == 2 {
+      n = $1 " (" ($2 == "-" ? "pinned to no driver" : "pool driver " $2)
+      if ($2 != "-" && index(ack, "," $1 ",")) n = n ", acknowledgement ignored"
+      print n ")"}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+    pc_ok=1
+    if [ -n "$pc_missing" ] && [ "${pc_outside:-0}" -gt 0 ]; then
+      fail "pools without a DeviceClass ($pc_missing): their drivers are unknown, so the check of the other $pc_outside DeviceClasses (not acknowledged) is incomplete; create the pools' DeviceClasses (install the driver's classes) before installing"
+      pc_ok=0
+    elif [ -n "$pc_missing" ]; then
+      warn "pools without a DeviceClass ($pc_missing): no other DeviceClass that is not acknowledged exists; run preflight again once the driver creates them"
+    fi
+    if [ -n "$pc_unknown" ]; then
+      fail "pool DeviceClasses without a driver pin ($pc_unknown): the driver of their devices cannot be determined, so the classes that bypass them cannot be found; give each a selector device.driver == \"<driver>\""
+      pc_ok=0
+    fi
+    if [ -n "$pc_bad" ]; then
+      fail "DeviceClasses outside the pools not pinned to another driver: $pc_bad. Claims through them may bypass the GPU portal's write protection, quotas and expiry: list them as pools (--pools of the controller and the portal, the policies' pools literals and the parameter ConfigMap), disable them in the driver's installation, pin them with a selector device.driver == \"<driver>\" to a driver that is not a pool driver, or, if they are pinned to no driver and harmless, acknowledge them in PREFLIGHT_ACKNOWLEDGED_CLASSES (the operator: spec.acknowledgedDeviceClasses; a class pinned to a pool driver cannot be acknowledged)"
+    elif [ "$pc_ok" -eq 1 ]; then
+      pass "every DeviceClass outside the pools is pinned to a driver that is not a pool driver (pools: $pc_pools; pool drivers: ${pc_drivers:-none}; acknowledged: ${pc_acked:-none})"
+    fi
+  fi
+fi
+
+# 15. The pools and the allocation pod's toleration keys agree. The
+# controller's and the portal's --pools, the pools literal of every policy
+# that has one, and the parameter ConfigMap's pools key must name the same
+# DeviceClasses, or a pool is offered but not protected (or protected but
+# not offered); and the policy literal allocationPodTolerationKeys must be
+# a list of quoted strings equal to the controller's
+# --allocation-pod-tolerations ([] for none), or the allocation pods are
+# refused. Lists are compared sorted.
+if [ -z "$rendered" ]; then
+  warn "pools and toleration keys not compared (the overlay does not build)"
+else
+  ag_pools="$(printf '%s\n' "$ag_out" | awk 'NF == 4 && $3 == "pools"')"
+  ag_missing=""
+  for ag_want in "deploy controller" "deploy portal" "policy" "configmap"; do
+    printf '%s\n' "$ag_pools" | grep -q "^$ag_want " || ag_missing="$ag_missing${ag_missing:+, }$ag_want"
+  done
+  ag_values="$(printf '%s\n' "$ag_pools" | awk '{print $4}' | sort -u)"
+  if [ -n "$ag_missing" ]; then
+    fail "cannot find the pools of: $ag_missing in the rendered overlay"
+  elif [ "$(printf '%s\n' "$ag_values" | wc -l | tr -d ' ')" -ne 1 ] || [ "$ag_values" = BAD ] || [ "$ag_values" = - ]; then
+    fail "the pools disagree: $(printf '%s\n' "$ag_pools" | awk '{print $1 " " $2 "=" ($4 == "BAD" ? "(not a list of quoted strings)" : $4)}' | tr '\n' ';' | sed 's/;$//; s/;/; /g'). The controller's and the portal's --pools, the policies' pools literals and the parameter ConfigMap's pools key must list the same DeviceClasses"
+  else
+    pass "the pools agree in the controller, the portal, $(printf '%s\n' "$ag_pools" | grep -c '^policy ') policies and the parameter ConfigMap ($ag_values)"
+  fi
+  ag_tol="$(printf '%s\n' "$ag_out" | awk 'NF == 4 && $3 == "tolerations"')"
+  ag_ctl="$(printf '%s\n' "$ag_tol" | awk '$1 == "deploy" && $2 == "controller" {print $4}')"
+  ag_lit="$(printf '%s\n' "$ag_tol" | awk '$1 == "policy" {print $4}' | sort -u)"
+  # No argument and a literal: the controller tolerates nothing.
+  if [ "$ag_ctl" = ABSENT ] && [ -n "$ag_lit" ]; then ag_ctl=-; fi
+  if [ -z "$ag_ctl" ]; then
+    fail "cannot find the controller Deployment (label app.kubernetes.io/component: controller) in the rendered overlay"
+  elif [ "$ag_ctl" = ABSENT ]; then
+    warn "the overlay's base has no allocation pod toleration keys (no --allocation-pod-tolerations, no literal allocationPodTolerationKeys): a release older than this script; tainted GPU nodes cannot be used"
+  elif [ -z "$ag_lit" ]; then
+    fail "no policy carries the literal allocationPodTolerationKeys (controller-restrictions-pods), but the controller has --allocation-pod-tolerations: the policy refuses its allocation pods"
+  elif [ "$ag_lit" != "$ag_ctl" ]; then
+    fail "the policy literal allocationPodTolerationKeys ($(printf '%s\n' "$ag_tol" | awk '$1 == "policy" {print $2 "=" ($4 == "BAD" ? "(not a list of quoted strings)" : ($4 == "-" ? "[]" : $4))}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')) must be a list of quoted strings equal to the controller's --allocation-pod-tolerations ($([ "$ag_ctl" = - ] && echo empty || echo "$ag_ctl"); empty is written []), or the allocation pods are refused"
+  else
+    pass "the allocation pod's toleration keys agree in the controller and the policy ($([ "$ag_ctl" = - ] && echo none || echo "$ag_ctl"))"
+  fi
+fi
+
+echo "Result: $fails failed, $warns warnings"
+[ "$fails" -eq 0 ]

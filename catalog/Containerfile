@@ -1,0 +1,17 @@
+# Catalog image of the dra-gpu-portal package (make catalog-image), built
+# from this directory. The base image is pinned by digest. The digest below
+# is a placeholder that make catalog-final (run by make catalog-image)
+# refuses: at release, on a machine logged in to registry.redhat.io, take
+# the digest from
+#   oc image info registry.redhat.io/openshift4/ose-operator-registry-rhel9:v4.21 --filter-by-os=linux/amd64
+# and write it here. make catalog-final also refuses an olm.bundle of
+# dra-gpu-portal/catalog.yaml that names its bundle image by tag.
+FROM registry.redhat.io/openshift4/ose-operator-registry-rhel9:v4.21@sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+ENTRYPOINT ["/bin/opm"]
+CMD ["serve", "/configs", "--cache-dir=/tmp/cache"]
+
+ADD dra-gpu-portal /configs/dra-gpu-portal
+RUN ["/bin/opm", "serve", "/configs", "--cache-dir=/tmp/cache", "--cache-only"]
+
+LABEL operators.operatorframework.io.index.configs.v1=/configs

@@ -1,0 +1,805 @@
+package portal
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/dra-gpu-portal/internal/auth"
+)
+
+// Form fields of Assign, Renew and Release.
+const (
+	fieldNamespace = "namespace"
+	fieldPool      = "pool"
+	fieldSize      = "size"
+	fieldDuration  = "duration"
+	fieldName      = "name"
+	// fieldUID and fieldGeneration carry the assignment the page showed: a
+	// release applies to that object (UID) only, a renewal to that object
+	// with the spec the page showed (metadata.generation, which the
+	// controller's status writes do not change).
+	fieldUID        = "uid"
+	fieldGeneration = "generation"
+	// fieldConfirm confirms the release of an assignment pods use.
+	fieldConfirm = "confirm"
+	confirmYes   = "yes"
+)
+
+// The exact rights the writes check, fresh, beside create pods in the
+// namespace: the portal makes no write the user could not make.
+const (
+	resourceAssignments = "gpuassignments"
+	verbCreate          = "create"
+	verbPatch           = "patch"
+	verbDelete          = "delete"
+	verbList            = "list"
+	verbGet             = "get"
+)
+
+var (
+	// uidPattern is the form of an object UID (a UUID as the API server
+	// generates them).
+	uidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	// generationPattern is the form of metadata.generation: digits.
+	generationPattern = regexp.MustCompile(`^[0-9]{1,19}$`)
+)
+
+// changedMessage answers a write on a version the user did not see.
+const changedMessage = "The assignment changed since you looked at it (it was modified, or released and requested again under the same name). Nothing was done; look at it again."
+
+// generatedNameChars are the characters of a generated name's suffix.
+const generatedNameChars = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+// PoolOption is a pool on the Assign form.
+type PoolOption struct {
+	Name     string
+	Access   bool
+	Selected bool
+	// Reason and Message say why a pool without access is disabled.
+	Reason  string
+	Message string
+	Used    string
+	Hard    string
+}
+
+// SizeOption is a size on the Assign form: one the pool's published sizes
+// list, with the free count of the inventory when it has the size.
+type SizeOption struct {
+	Memory    string
+	Free      int
+	Total     int
+	Known     bool
+	Selected  bool
+	quantity  resource.Quantity
+	published bool
+}
+
+// assignPage is the data of the Assign form.
+type assignPage struct {
+	// Namespaces are the writable namespaces offered.
+	Namespaces []string
+	Namespace  string
+	Pools      []PoolOption
+	Pool       string
+	Sizes      []SizeOption
+	// SizesPublished is false when the controller has not published the
+	// pool's sizes: the inventory's sizes are offered and the controller
+	// decides.
+	SizesPublished  bool
+	Size            string
+	Duration        string
+	MaxDuration     string
+	DefaultDuration string
+	Name            string
+	// Ready tells that a namespace and a pool it has access to are chosen:
+	// the request form is shown.
+	Ready bool
+	// Error is shown above the form, escaped.
+	Error string
+}
+
+// assignInput is what a request names.
+type assignInput struct {
+	namespace, pool, size, duration, name string
+}
+
+// buildAssignPage fills the form for in. namespaces are the writable
+// namespaces to offer; in.namespace must be one of them to go further.
+func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in assignInput) (*assignPage, error) {
+	p := &assignPage{Namespaces: namespaces, Pools: []PoolOption{}, Sizes: []SizeOption{}, Name: in.name, Duration: in.duration, Size: in.size}
+	if in.namespace == "" && len(namespaces) == 1 {
+		in.namespace = namespaces[0]
+	}
+	if !slices.Contains(namespaces, in.namespace) {
+		if in.namespace != "" {
+			p.Error = "Choose one of your namespaces."
+		}
+		p.Duration = formatDuration(min(s.cfg.DefaultDuration, s.cfg.MaxDuration))
+		return p, nil
+	}
+	p.Namespace = in.namespace
+	params := s.policyParams(ctx)
+	maxD := s.maxDuration(ctx, in.namespace, params)
+	p.MaxDuration = formatDuration(maxD)
+	p.DefaultDuration = formatDuration(min(s.cfg.DefaultDuration, maxD))
+	if p.Duration == "" {
+		p.Duration = p.DefaultDuration
+	}
+	quotas, err := s.quotas(ctx, in.namespace)
+	if err != nil {
+		return nil, err
+	}
+	accessible := []string{}
+	for _, q := range quotas {
+		o := PoolOption{Name: q.Pool, Access: q.Access, Used: q.Used, Hard: q.Hard}
+		if !q.Access {
+			o.Reason = v1alpha1.ReasonNoPoolAccess
+			o.Message = fmt.Sprintf("namespace %s has no GPU quota for pool %s; ask an administrator to grant access by creating a ResourceQuota with %s",
+				in.namespace, q.Pool, quotaResourceName(q.Pool))
+		} else {
+			accessible = append(accessible, q.Pool)
+		}
+		p.Pools = append(p.Pools, o)
+	}
+	if in.pool == "" && len(accessible) == 1 {
+		in.pool = accessible[0]
+	}
+	for i := range p.Pools {
+		if p.Pools[i].Name != in.pool {
+			continue
+		}
+		p.Pools[i].Selected = true
+		p.Pool = in.pool
+		if !p.Pools[i].Access {
+			p.Error = p.Pools[i].Message
+			return p, nil
+		}
+		p.Ready = true
+	}
+	if in.pool != "" && p.Pool == "" {
+		p.Error = "Choose one of the pools listed."
+	}
+	if !p.Ready {
+		return p, nil
+	}
+	p.Sizes, p.SizesPublished = s.poolSizes(ctx, params, p.Pool)
+	selected := false
+	if q, err := resource.ParseQuantity(strings.TrimSpace(in.size)); err == nil {
+		for i := range p.Sizes {
+			if p.Sizes[i].quantity.Cmp(q) == 0 {
+				p.Sizes[i].Selected, selected = true, true
+			}
+		}
+	}
+	if !selected {
+		// The smallest size with a free device, else the smallest.
+		for i := range p.Sizes {
+			if p.Sizes[i].Free > 0 {
+				p.Sizes[i].Selected, selected = true, true
+				break
+			}
+		}
+		if !selected && len(p.Sizes) > 0 {
+			p.Sizes[0].Selected = true
+		}
+	}
+	return p, nil
+}
+
+// poolSizes returns the sizes a request may name in pool: those the
+// controller published (sizes.<pool>, what admission accepts), or, when
+// none are published, the inventory's. Free counts come from the inventory.
+func (s *Server) poolSizes(ctx context.Context, params map[string]string, pool string) ([]SizeOption, bool) {
+	var inv []SizeView
+	if v, err := s.inventory.View(ctx, false); err == nil {
+		for _, pv := range v.Pools {
+			if pv.Name == pool {
+				inv = pv.Sizes
+			}
+		}
+	} else {
+		s.log.Warn("inventory unavailable for the Assign form", "error", err)
+	}
+	var out []SizeOption
+	published := false
+	for item := range strings.SplitSeq(params[sizesKeyPrefix+pool], ",") {
+		q, err := resource.ParseQuantity(strings.TrimSpace(item))
+		if err != nil || q.Sign() <= 0 {
+			continue
+		}
+		published = true
+		if slices.ContainsFunc(out, func(o SizeOption) bool { return o.quantity.Cmp(q) == 0 }) {
+			continue
+		}
+		out = append(out, SizeOption{Memory: q.String(), quantity: q, published: true})
+	}
+	if !published {
+		for _, sv := range inv {
+			if q, err := resource.ParseQuantity(sv.Memory); err == nil {
+				out = append(out, SizeOption{Memory: q.String(), quantity: q})
+			}
+		}
+	}
+	for i := range out {
+		for _, sv := range inv {
+			if q, err := resource.ParseQuantity(sv.Memory); err == nil && q.Cmp(out[i].quantity) == 0 {
+				out[i].Free, out[i].Total, out[i].Known = sv.Free, sv.Total, true
+			}
+		}
+	}
+	return out, published
+}
+
+// writableNamespaces returns the names of the writable namespaces of list.
+func writableNamespaces(list []Namespace) []string {
+	var out []string
+	for _, n := range list {
+		if n.Writable {
+			out = append(out, n.Name)
+		}
+	}
+	return out
+}
+
+func (s *Server) handleAssignPage(w http.ResponseWriter, r *http.Request) {
+	id, _ := auth.FromContext(r.Context())
+	list, ok := s.userNamespaces(w, r, id)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	page, err := s.buildAssignPage(r.Context(), writableNamespaces(list), assignInput{
+		namespace: q.Get(fieldNamespace), pool: q.Get(fieldPool), size: q.Get(fieldSize), duration: q.Get(fieldDuration), name: q.Get(fieldName),
+	})
+	if err != nil {
+		s.log.Error("building the Assign form failed", "user", id.User, "error", err)
+		s.refuseUnavailable(w, r)
+		return
+	}
+	data := s.basePage(r, id, "assign")
+	if data.CSRF, err = s.csrf.Token(w, r, id); err != nil {
+		s.log.Error("issuing a CSRF token failed", "error", err)
+		s.refuseInternal(w, r)
+		return
+	}
+	data.Assign = page
+	s.render(w, r, "assign", data)
+}
+
+// allowWrite applies the per-identity rate limit, writing 429 when it is
+// exceeded.
+func (s *Server) allowWrite(w http.ResponseWriter, r *http.Request, id auth.Identity) bool {
+	if s.limiter.allow(id.Key()) {
+		return true
+	}
+	s.log.Info("write rate limit exceeded", "path", r.URL.Path, "user", id.User)
+	w.Header().Set("Retry-After", strconv.Itoa(int(WriteRateWindow/WriteRateLimit/time.Second)))
+	s.refuseTooMany(w, r)
+	return false
+}
+
+// checkNamespace is the fresh check of every write: ns is a namespace name,
+// opted in, the user may create pods there (the design's "may request a GPU
+// here") and may do verb on the GPUAssignment name (empty: any) there, the
+// exact right the write uses. It writes the refusal and returns false
+// otherwise. The rights are checked first: a user who may not use ns is
+// told only that, whether ns exists or not. A namespace the user may use
+// that is not opted in, or does not exist, is "not enabled" (true of both).
+// requireOptIn is false for a release, which stays possible after an
+// opt-out.
+func (s *Server) checkNamespace(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker, ns, verb, name string, requireOptIn bool) bool {
+	if len(validation.IsDNS1123Label(ns)) > 0 {
+		s.refuseNotAllowed(w, r, ns)
+		return false
+	}
+	ok, err := fresh.CanCreatePodsFresh(r.Context(), id, ns)
+	if err == nil && ok {
+		ok, err = fresh.CanFresh(r.Context(), id, verb, auth.APIGroup, resourceAssignments, ns, name)
+	}
+	if err != nil {
+		s.log.Error("access review failed", "user", id.User, "namespace", ns, "error", err)
+		s.refuseUnavailable(w, r)
+		return false
+	}
+	if !ok {
+		s.log.Info("write refused: the user lacks create pods or "+verb+" gpuassignments in the namespace", "path", r.URL.Path, "user", id.User, "namespace", ns)
+		s.refuseNotAllowed(w, r, ns)
+		return false
+	}
+	if !requireOptIn {
+		return true
+	}
+	var obj corev1.Namespace
+	if err := s.kube.Get(r.Context(), client.ObjectKey{Name: ns}, &obj); err != nil {
+		if apierrors.IsNotFound(err) {
+			s.refuseNotEnabled(w, r, ns)
+			return false
+		}
+		s.log.Error("reading a namespace failed", "namespace", ns, "error", err)
+		s.refuseUnavailable(w, r)
+		return false
+	}
+	if obj.Labels[s.cfg.OptInLabel] != OptInValue {
+		s.log.Info("write refused: the namespace is not opted in", "path", r.URL.Path, "user", id.User, "namespace", ns)
+		s.refuseNotEnabled(w, r, ns)
+		return false
+	}
+	return true
+}
+
+// apiRefusal maps an API refusal of a write to the status and message to
+// show: 403 (an admission policy or RBAC), 422 (validation), 409 (a name
+// taken or a conflict). ok is false for any other error.
+func apiRefusal(err error) (code int, msg string, ok bool) {
+	var st apierrors.APIStatus
+	if !errors.As(err, &st) {
+		return 0, "", false
+	}
+	switch {
+	case apierrors.IsForbidden(err):
+		code = http.StatusForbidden
+	case apierrors.IsInvalid(err):
+		code = http.StatusUnprocessableEntity
+	case apierrors.IsAlreadyExists(err), apierrors.IsConflict(err):
+		code = http.StatusConflict
+	default:
+		return 0, "", false
+	}
+	msg = st.Status().Message
+	// An admission policy's message follows this prefix; the rest names
+	// the policy and its binding.
+	if _, after, found := strings.Cut(msg, "denied request: "); found {
+		msg = after
+	}
+	return code, truncateMessage(msg), true
+}
+
+func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker) {
+	if !s.allowWrite(w, r, id) {
+		return
+	}
+	in := assignInput{
+		namespace: strings.TrimSpace(r.PostFormValue(fieldNamespace)),
+		pool:      strings.TrimSpace(r.PostFormValue(fieldPool)),
+		size:      strings.TrimSpace(r.PostFormValue(fieldSize)),
+		duration:  strings.TrimSpace(r.PostFormValue(fieldDuration)),
+		name:      strings.TrimSpace(r.PostFormValue(fieldName)),
+	}
+	if !s.checkNamespace(w, r, id, fresh, in.namespace, verbCreate, "", true) {
+		return
+	}
+	ctx := r.Context()
+	// The form shown again on a refusal offers only the namespace just
+	// checked: a write handler reads no cached right.
+	page, err := s.buildAssignPage(ctx, []string{in.namespace}, in)
+	if err != nil {
+		s.log.Error("building the Assign form failed", "user", id.User, "namespace", in.namespace, "error", err)
+		s.refuseUnavailable(w, r)
+		return
+	}
+	fail := func(code int, msg string) {
+		page.Error = msg
+		s.renderAssignForm(w, r, id, code, page)
+	}
+	if !page.Ready {
+		if page.Error == "" {
+			page.Error = "Choose a pool."
+		}
+		fail(http.StatusUnprocessableEntity, page.Error)
+		return
+	}
+	var size *SizeOption
+	if q, err := resource.ParseQuantity(in.size); err == nil {
+		for i := range page.Sizes {
+			if page.Sizes[i].quantity.Cmp(q) == 0 {
+				size = &page.Sizes[i]
+			}
+		}
+	}
+	if size == nil {
+		var names []string
+		for _, o := range page.Sizes {
+			names = append(names, o.Memory)
+		}
+		fail(http.StatusUnprocessableEntity, fmt.Sprintf("Choose a size pool %s offers: %s.", page.Pool, strings.Join(names, ", ")))
+		return
+	}
+	d, err := parseDuration(in.duration)
+	if err != nil {
+		fail(http.StatusUnprocessableEntity, err.Error()+".")
+		return
+	}
+	maxD := s.maxDuration(ctx, in.namespace, s.policyParams(ctx))
+	if d > maxD {
+		fail(http.StatusUnprocessableEntity, fmt.Sprintf("The duration %s exceeds the maximum of %s allowed in namespace %s.", formatDuration(d), formatDuration(maxD), in.namespace))
+		return
+	}
+	name := in.name
+	if name == "" {
+		if name, err = generatedName(); err != nil {
+			s.log.Error("generating a name failed", "error", err)
+			s.refuseInternal(w, r)
+			return
+		}
+	} else if bad := validation.IsDNS1123Label(name); len(bad) > 0 {
+		fail(http.StatusUnprocessableEntity, "The name must be a DNS label: at most 63 lower-case letters, digits and '-', starting and ending with a letter or digit.")
+		return
+	}
+	ga := &v1alpha1.GPUAssignment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        name,
+			Namespace:   in.namespace,
+			Labels:      map[string]string{LabelManagedBy: ManagedByValue},
+			Annotations: map[string]string{AnnotationRequestedBy: id.User},
+		},
+		Spec: v1alpha1.GPUAssignmentSpec{
+			Pool:      page.Pool,
+			Memory:    size.quantity.DeepCopy(),
+			Duration:  metav1.Duration{Duration: d},
+			Requester: id.User,
+		},
+	}
+	if err := s.kube.Create(ctx, ga); err != nil {
+		if code, msg, ok := apiRefusal(err); ok {
+			s.log.Info("assignment refused by the API", "user", id.User, "namespace", in.namespace, "name", name, "status", code)
+			fail(code, msg)
+			return
+		}
+		s.log.Error("creating an assignment failed", "user", id.User, "namespace", in.namespace, "name", name, "error", err)
+		s.refuseWriteFailed(w, r, "the assignment could not be created", err)
+		return
+	}
+	s.log.Info("assignment created", "user", id.User, "namespace", in.namespace, "name", name, "pool", page.Pool, "memory", size.Memory, "duration", d.String())
+	http.Redirect(w, r, routeNamespacesPage+"#"+in.namespace+"/"+name, http.StatusSeeOther)
+}
+
+// renderAssignForm shows the Assign form again with its error.
+func (s *Server) renderAssignForm(w http.ResponseWriter, r *http.Request, id auth.Identity, code int, page *assignPage) {
+	tok, err := s.csrf.Token(w, r, id)
+	if err != nil {
+		s.log.Error("issuing a CSRF token failed", "error", err)
+		s.refuseInternal(w, r)
+		return
+	}
+	// No cached admin check from a write handler: the marker is left out.
+	data := pageData{User: id.User, Active: "assign", CSRF: tok, Assign: page}
+	s.renderStatus(w, r, code, "assign", data)
+}
+
+// generatedName returns gpu- and eight random characters.
+func generatedName() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	for i := range b {
+		b[i] = generatedNameChars[int(b[i])%len(generatedNameChars)]
+	}
+	return "gpu-" + string(b), nil
+}
+
+// assignmentTarget reads the assignment a release (verb delete) or a
+// renewal (verb patch) names, after the fresh checks of the exact right on
+// that object. It writes the response and returns nil when it cannot go on.
+func (s *Server) assignmentTarget(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker, verb string, requireOptIn bool) *v1alpha1.GPUAssignment {
+	if !s.allowWrite(w, r, id) {
+		return nil
+	}
+	ns, name := r.PathValue("namespace"), r.PathValue("name")
+	if len(validation.IsDNS1123Subdomain(name)) > 0 {
+		s.refuseNotFound(w, r)
+		return nil
+	}
+	if !s.checkNamespace(w, r, id, fresh, ns, verb, name, requireOptIn) {
+		return nil
+	}
+	return s.getAssignment(w, r, ns, name)
+}
+
+// getAssignment reads ns/name, or writes 404 or 503.
+func (s *Server) getAssignment(w http.ResponseWriter, r *http.Request, ns, name string) *v1alpha1.GPUAssignment {
+	var ga v1alpha1.GPUAssignment
+	if err := s.kube.Get(r.Context(), client.ObjectKey{Namespace: ns, Name: name}, &ga); err != nil {
+		if apierrors.IsNotFound(err) {
+			s.refuseNotFound(w, r)
+			return nil
+		}
+		s.log.Error("reading an assignment failed", "namespace", ns, "name", name, "error", err)
+		s.refuseUnavailable(w, r)
+		return nil
+	}
+	return &ga
+}
+
+// assignmentFlow is where a release (or an administrator's delete) and a
+// renewal come from, and so where their pages lead back to.
+type assignmentFlow struct {
+	// back is the page to return to, backText its link's text.
+	back, backText string
+	// action is the route the confirmation page's form posts to, verb its
+	// button's verb (Release or Delete).
+	action, verb string
+	// active is the navigation entry of the pages shown.
+	active string
+	// admin is set for the Admin view: each write is audited (adminAudit)
+	// and the pages show the administrator.
+	admin bool
+}
+
+// userFlow is the flow of My namespaces for ga.
+func userFlow(ga *v1alpha1.GPUAssignment) assignmentFlow {
+	return assignmentFlow{
+		back: routeNamespacesPage + "#" + ga.Namespace + "/" + ga.Name, backText: "Back to My namespaces",
+		action: "/namespaces/" + ga.Namespace + "/assignments/" + ga.Name + "/release", verb: "Release",
+		active: "namespaces",
+	}
+}
+
+// writeRefused shows the message of a refused release or renewal.
+func (s *Server) writeRefused(w http.ResponseWriter, r *http.Request, id auth.Identity, code int, title, msg string, ga *v1alpha1.GPUAssignment) {
+	s.writeRefusedIn(w, r, id, userFlow(ga), code, title, msg)
+}
+
+// writeRefusedIn shows the message of a refused write of flow f.
+func (s *Server) writeRefusedIn(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, code int, title, msg string) {
+	data := pageData{User: id.User, Admin: f.admin, Active: f.active, Message: &messagePage{
+		Title: title, Text: msg, Back: f.back, BackText: f.backText,
+	}}
+	s.renderStatus(w, r, code, "message", data)
+}
+
+// confirmPage is the data of the page that confirms the release of an
+// assignment pods use.
+type confirmPage struct {
+	Namespace, Name, UID string
+	Consumers            []string
+	Device               string
+	// StopText is the stored deletion date of an expired assignment, when
+	// the controller would stop the pods after a release; empty when the
+	// release sets it.
+	StopText string
+	// Action is the route the confirmed form posts to, Back the page to
+	// return to, Verb the button's verb.
+	Action, Back, Verb string
+}
+
+// renderConfirm shows the confirmation of a release: a form with the same
+// hidden fields and confirm=yes.
+func (s *Server) renderConfirm(w http.ResponseWriter, r *http.Request, id auth.Identity, admin bool, ga *v1alpha1.GPUAssignment) {
+	f := userFlow(ga)
+	f.admin = admin
+	s.renderConfirmIn(w, r, id, f, ga)
+}
+
+// renderConfirmIn is renderConfirm for flow f.
+func (s *Server) renderConfirmIn(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUAssignment) {
+	tok, err := s.csrf.Token(w, r, id)
+	if err != nil {
+		s.log.Error("issuing a CSRF token failed", "error", err)
+		s.refuseInternal(w, r)
+		return
+	}
+	data := pageData{User: id.User, Admin: f.admin, Active: f.active, CSRF: tok, Confirm: &confirmPage{
+		Namespace: ga.Namespace, Name: ga.Name, UID: string(ga.UID), Consumers: ga.Status.Consumers, Device: ga.Status.Device,
+		Action: f.action, Back: f.back, Verb: f.verb,
+	}}
+	if ga.Status.DeleteAfter != nil {
+		data.Confirm.StopText = ga.Status.DeleteAfter.UTC().Format("2006-01-02 15:04 UTC")
+	}
+	s.render(w, r, "confirm", data)
+}
+
+// handleReleaseConfirm is GET on the release route: the confirmation page of
+// the release of an assignment pods use, for the version (uid) the page
+// showed. It writes nothing; the POST it leads to checks everything again.
+func (s *Server) handleReleaseConfirm(w http.ResponseWriter, r *http.Request) {
+	id, _ := auth.FromContext(r.Context())
+	ns, name := r.PathValue("namespace"), r.PathValue("name")
+	list, ok := s.userNamespaces(w, r, id)
+	if !ok {
+		return
+	}
+	if !slices.ContainsFunc(list, func(n Namespace) bool { return n.Name == ns && n.Writable }) || len(validation.IsDNS1123Subdomain(name)) > 0 {
+		s.refuseNotFound(w, r)
+		return
+	}
+	// The portal reads the object only for a user who may read it.
+	if ok, err := s.checker.Can(r.Context(), id, verbGet, auth.APIGroup, resourceAssignments, ns, name); err != nil || !ok {
+		if err != nil {
+			s.log.Warn("access review failed", "user", id.User, "namespace", ns, "error", err)
+		}
+		s.refuseNotFound(w, r)
+		return
+	}
+	ga := s.getAssignment(w, r, ns, name)
+	if ga == nil {
+		return
+	}
+	if uid := r.URL.Query().Get(fieldUID); uid != string(ga.UID) {
+		s.writeRefused(w, r, id, http.StatusConflict, "Changed since you looked", changedMessage, ga)
+		return
+	}
+	s.renderConfirm(w, r, id, s.basePage(r, id, "").Admin, ga)
+}
+
+func (s *Server) handleRelease(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker) {
+	ga := s.assignmentTarget(w, r, id, fresh, verbDelete, false)
+	if ga == nil {
+		return
+	}
+	s.releaseAssignment(w, r, id, userFlow(ga), ga)
+}
+
+// releaseAssignment deletes ga, read after the checks of the write, as the
+// form asks: the object it names (uid), confirmed first when pods use it.
+// The controller then releases the claim once no pod uses it; pods that
+// still use it at the stop date it stores when the release starts waiting
+// (or at an expired assignment's deletion date) it stops.
+func (s *Server) releaseAssignment(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUAssignment) {
+	uid := r.PostFormValue(fieldUID)
+	if !uidPattern.MatchString(uid) {
+		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, f.verb+" refused",
+			"The form does not say which assignment to "+strings.ToLower(f.verb)+"; open the page again.")
+		return
+	}
+	// The assignment the page showed, not one requested again under its
+	// name since.
+	if types.UID(uid) != ga.UID {
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
+		return
+	}
+	if !ga.DeletionTimestamp.IsZero() {
+		http.Redirect(w, r, f.back, http.StatusSeeOther)
+		return
+	}
+	// Pods use it: the release stops their GPU, so it is confirmed first.
+	if len(ga.Status.Consumers) > 0 && r.PostFormValue(fieldConfirm) != confirmYes {
+		s.renderConfirmIn(w, r, id, f, ga)
+		return
+	}
+	// The UID of the form is the precondition: the API refuses the delete
+	// if the object under that name is another one by then. Without a
+	// confirmation, the version just read is one too: a pod that started to
+	// use the GPU since changed the status, and the release is then
+	// confirmed first.
+	formUID := types.UID(uid)
+	pre := client.Preconditions{UID: &formUID}
+	confirmed := r.PostFormValue(fieldConfirm) == confirmYes
+	if !confirmed {
+		rv := ga.ResourceVersion
+		pre.ResourceVersion = &rv
+	}
+	err := s.kube.Delete(r.Context(), ga, pre)
+	switch {
+	case err == nil || apierrors.IsNotFound(err):
+	case apierrors.IsConflict(err):
+		var cur v1alpha1.GPUAssignment
+		if !confirmed && s.kube.Get(r.Context(), client.ObjectKeyFromObject(ga), &cur) == nil && cur.UID == formUID {
+			s.renderConfirmIn(w, r, id, f, &cur)
+			return
+		}
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
+		return
+	default:
+		if code, msg, ok := apiRefusal(err); ok {
+			s.log.Info("release refused by the API", "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "status", code)
+			s.writeRefusedIn(w, r, id, f, code, f.verb+" refused", msg)
+			return
+		}
+		s.log.Error("releasing an assignment failed", "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "error", err)
+		s.refuseWriteFailed(w, r, "the assignment could not be released", err)
+		return
+	}
+	if f.admin {
+		s.adminAudit(r.Context(), id, verbDelete, resourceAssignments, ga.Namespace, ga.Name, assignmentRef(ga),
+			reasonAdminDeleted, "Deleted by administrator "+id.User+" through the portal")
+	} else {
+		s.log.Info("assignment released", "user", id.User, "namespace", ga.Namespace, "name", ga.Name)
+		s.userEvent(r.Context(), ga, reasonPortalReleased, "Released by "+id.User+" through the portal")
+	}
+	http.Redirect(w, r, f.back, http.StatusSeeOther)
+}
+
+func (s *Server) handleRenew(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker) {
+	ga := s.assignmentTarget(w, r, id, fresh, verbPatch, true)
+	if ga == nil {
+		return
+	}
+	s.renewAssignment(w, r, id, userFlow(ga), ga)
+}
+
+// renewAssignment sets the duration of ga, read after the checks of the
+// write, as the form asks: on the object and the spec it names (uid and
+// generation), within the namespace's maximum.
+func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUAssignment) {
+	uid, gen := r.PostFormValue(fieldUID), r.PostFormValue(fieldGeneration)
+	if !uidPattern.MatchString(uid) || !generationPattern.MatchString(gen) {
+		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, "Renewal refused", "The form does not say which version of the assignment to renew; open the page again.")
+		return
+	}
+	// The object and the spec the page showed; the controller's status
+	// writes change neither.
+	if types.UID(uid) != ga.UID || gen != strconv.FormatInt(ga.Generation, 10) {
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
+		return
+	}
+	switch {
+	case !ga.DeletionTimestamp.IsZero():
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Renewal refused", "The assignment is being released.")
+		return
+	case ga.Status.Phase == v1alpha1.PhaseFailed:
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Renewal refused", "The assignment was refused; a renewal would change nothing. Release it and request a new one.")
+		return
+	}
+	d, err := parseDuration(r.PostFormValue(fieldDuration))
+	if err != nil {
+		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, "Renewal refused", err.Error()+".")
+		return
+	}
+	maxD := s.maxDuration(r.Context(), ga.Namespace, s.policyParams(r.Context()))
+	if d > maxD {
+		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, "Renewal refused",
+			fmt.Sprintf("The duration %s exceeds the maximum of %s allowed in namespace %s.", formatDuration(d), formatDuration(maxD), ga.Namespace))
+		return
+	}
+	before := ga.DeepCopy()
+	// The optimistic lock on the version just read: a change between this
+	// read and the patch is refused (409), not overwritten.
+	ga.Spec.Duration = metav1.Duration{Duration: d}
+	err = s.kube.Patch(r.Context(), ga, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	if err != nil {
+		if apierrors.IsConflict(err) {
+			s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
+			return
+		}
+		if code, msg, ok := apiRefusal(err); ok {
+			s.log.Info("renewal refused by the API", "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "status", code)
+			s.writeRefusedIn(w, r, id, f, code, "Renewal refused", msg)
+			return
+		}
+		if apierrors.IsNotFound(err) {
+			s.refuseNotFound(w, r)
+			return
+		}
+		s.log.Error("renewing an assignment failed", "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "error", err)
+		s.refuseWriteFailed(w, r, "the assignment could not be renewed", err)
+		return
+	}
+	if f.admin {
+		s.adminAudit(r.Context(), id, verbPatch, resourceAssignments, ga.Namespace, ga.Name, assignmentRef(ga),
+			reasonAdminRenewed, "Duration set to "+formatDuration(d)+" by administrator "+id.User+" through the portal")
+	} else {
+		s.log.Info("assignment renewed", "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "duration", d.String())
+		s.userEvent(r.Context(), ga, reasonPortalRenewed, "Renewed by "+id.User+" through the portal: duration "+formatDuration(d))
+	}
+	http.Redirect(w, r, f.back, http.StatusSeeOther)
+}
+
+// messagePage is the data of a page that only says something.
+type messagePage struct {
+	Title, Text, Back string
+	// BackText is the text of the link to Back ("Back to My namespaces"
+	// when empty).
+	BackText string
+	// Done tells that the page reports a success, not a refusal.
+	Done bool
+	// Code, when set, is shown as a block to copy.
+	Code string
+}

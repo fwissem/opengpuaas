@@ -1,0 +1,7 @@
+# Vendored third-party code is not ours to scan; everything else uses the default rules.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "vendored dependencies"
+paths = ['''^vendor/''']

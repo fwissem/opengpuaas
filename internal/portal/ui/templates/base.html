@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{block "title" .}}GPU portal{{end}}</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/portal.css">
+{{block "head" .}}{{end}}
+</head>
+<body>
+<header class="masthead">
+  <span class="brand">GPU portal</span>
+  <nav class="nav" aria-label="Main">
+    <a href="/inventory"{{if eq .Active "inventory"}} class="nav-link nav-current" aria-current="page"{{else}} class="nav-link"{{end}}>Inventory</a>
+    <a href="/namespaces"{{if eq .Active "namespaces"}} class="nav-link nav-current" aria-current="page"{{else}} class="nav-link"{{end}}>My namespaces</a>
+    <a href="/assign"{{if eq .Active "assign"}} class="nav-link nav-current" aria-current="page"{{else}} class="nav-link"{{end}}>Assign</a>
+    <a href="/help"{{if eq .Active "help"}} class="nav-link nav-current" aria-current="page"{{else}} class="nav-link"{{end}}>Help</a>
+    {{if .Admin}}<a href="/admin"{{if eq .Active "admin"}} class="nav-link nav-current" aria-current="page"{{else}} class="nav-link"{{end}}>Admin</a>{{else}}<span class="nav-link nav-disabled" aria-disabled="true">Admin</span>{{end}}
+  </nav>
+  <div class="user">
+    <span class="user-name">{{.User}}</span>
+    {{if .Admin}}<span class="label label-blue">Admin</span>{{end}}
+    {{if .User}}{{if .SignOutLink}}<a href="/sign-out" class="sign-out">Sign out</a>{{else}}<form method="post" action="/sign-out" class="inline-form sign-out">
+      <input type="hidden" name="{{.CSRFField}}" value="{{.CSRF}}">
+      <button type="submit" class="btn btn-secondary">Sign out</button>
+    </form>{{end}}{{end}}
+  </div>
+</header>
+<main class="page">
+{{if .WritesDisabled}}<div class="alert alert-danger" role="alert">{{.WritesDisabled}}</div>{{end}}
+{{block "content" .}}{{end}}
+</main>
+</body>
+</html>
+{{define "adminnav"}}
+<nav class="subnav" aria-label="Admin view">
+  <a href="/admin"{{if eq . "assignments"}} class="subnav-current" aria-current="page"{{end}}>Assignments</a>
+  <a href="/admin/quotas"{{if eq . "quotas"}} class="subnav-current" aria-current="page"{{end}}>Namespaces and quotas</a>
+  <a href="/admin/fragmentation"{{if eq . "fragmentation"}} class="subnav-current" aria-current="page"{{end}}>Fragmentation</a>
+  <a href="/admin/pools"{{if eq . "pools"}} class="subnav-current" aria-current="page"{{end}}>Pools</a>
+</nav>
+{{end}}
+{{define "nonamespace"}}
+<section class="card">
+  <h2>No namespace is enabled for you</h2>
+  <p>No namespace you can deploy to is enabled for GPU assignments yet.</p>
+  <p>A portal administrator or cluster administrator must enable the namespace for GPU assignments and give it a GPU quota for at least one pool (portal administrators do both from the Admin view).</p>
+  <p>Meanwhile, see which pools and slice sizes the cluster offers in the <a href="/inventory">Inventory</a>. <a href="/help">How to get GPU access</a></p>
+</section>
+{{end}}

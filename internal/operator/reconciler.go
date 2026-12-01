@@ -1,0 +1,1413 @@
+package operator
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+
+	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/dra-gpu-portal/internal/pools"
+)
+
+// Finalizer holds the DRAGPUPortal until the application is removed in the
+// order of docs/architecture.md, section 9.
+const Finalizer = "gaas.dra-gpu-portal.io/uninstall"
+
+// Condition types besides the <Part>Ready conditions.
+const (
+	ConditionWriteProtection = "WriteProtectionReady"
+	ConditionSpecUntrusted   = "SpecUntrusted"
+	ConditionSpecValid       = "SpecValid"
+	ConditionRouteAdmitted   = "RouteAdmitted"
+	ConditionPermissions     = "PermissionsReady"
+	ConditionPoolsAvailable  = "PoolsAvailable"
+	ConditionReady           = "Ready"
+	ConditionDeleting        = "Deleting"
+)
+
+// Reasons of the SpecValid condition that leave the application running
+// with the last valid spec.
+const (
+	ReasonInvalidSpec      = "InvalidSpec"
+	ReasonNamespaceChanged = "NamespaceChanged"
+)
+
+// Reasons of the PoolsAvailable condition (and of Ready, for those that
+// stop the install).
+const (
+	// ReasonUnprotectedDeviceClasses: a DeviceClass outside the pools may
+	// select a pool driver's devices (pools.Bypassing).
+	ReasonUnprotectedDeviceClasses = "UnprotectedDeviceClasses"
+	// ReasonPoolDriverUnknown: a pool's DeviceClass pins no driver, so the
+	// classes that bypass the pool cannot be found (pools.PoolDrivers).
+	ReasonPoolDriverUnknown = "PoolDriverUnknown"
+	// ReasonListFailed: the DeviceClasses cannot be listed.
+	ReasonListFailed = "ListFailed"
+	// ReasonDeviceClassesUnknown is the reason of Ready on a first install
+	// while the DeviceClasses cannot be listed.
+	ReasonDeviceClassesUnknown = "DeviceClassesUnknown"
+	// ReasonDeviceClassMissing: a pool has no DeviceClass yet and no other
+	// class could reach its unknown driver; the install goes on.
+	ReasonDeviceClassMissing = "DeviceClassMissing"
+	// ReasonDeviceClassMissingUnprotected: a pool has no DeviceClass yet,
+	// so its drivers are unknown, and DeviceClasses outside the pools that
+	// are not acknowledged exist; the install is held.
+	ReasonDeviceClassMissingUnprotected = "DeviceClassMissingUnprotected"
+)
+
+// ConditionFor is the condition type that reports a part.
+func ConditionFor(p Part) string { return string(p) + "Ready" }
+
+// Requeue intervals.
+const (
+	resyncPeriod   = 10 * time.Minute
+	waitShort      = 5 * time.Second
+	waitRollout    = 10 * time.Second
+	waitAssignment = 30 * time.Second
+)
+
+// DefaultFenceSettle is how long after creating or repairing the write
+// protection the operator still counts every generation of the
+// DRAGPUPortal it sees as untrusted: the API server enforces a new policy a
+// moment after it is written.
+//
+// The settle period is load-bearing: the operator assumes that every API
+// server enforces the policy within it, and that the clocks of the operator
+// and the API server differ by less than it. A DRAGPUPortal with a new UID
+// is trusted only when created more than one further settle period after
+// the record's due time (checkTrust); a shorter period, or a larger clock
+// skew, would let a write made before the policy was enforced pass for a
+// cluster administrator's.
+const DefaultFenceSettle = 30 * time.Second
+
+var (
+	routeGVK   = schema.GroupVersionKind{Group: "route.openshift.io", Version: "v1", Kind: "Route"}
+	ingressGVK = schema.GroupVersionKind{Group: "config.openshift.io", Version: "v1", Kind: "Ingress"}
+	vapGVK     = schema.GroupVersionKind{Group: "admissionregistration.k8s.io", Version: "v1", Kind: "ValidatingAdmissionPolicy"}
+
+	ingressControllerGVK = schema.GroupVersionKind{Group: "operator.openshift.io", Version: "v1", Kind: "IngressController"}
+)
+
+// IngressConfigName is the cluster's ingress configuration, whose
+// spec.domain bounds the route host.
+const IngressConfigName = "cluster"
+
+// Reconciler reconciles the DRAGPUPortal named cluster into the application.
+type Reconciler struct {
+	// Client reads the DRAGPUPortal from the cache and writes it.
+	Client client.Client
+	// Kube applies and reads the application's objects.
+	Kube Kube
+	// Images are the default images.
+	Images Images
+	// OperatorNamespace is the operator's own namespace; with
+	// OperatorServiceAccountName it gives the user name the write
+	// protection admits.
+	OperatorNamespace string
+	// OperatorUID is the UID of the operator's ServiceAccount, read at
+	// start, which the write protection admits with the user name.
+	OperatorUID string
+	// FenceSettle overrides DefaultFenceSettle (tests).
+	FenceSettle time.Duration
+	// TypeCheckWait overrides DefaultTypeCheckWait (tests).
+	TypeCheckWait time.Duration
+	// Now overrides time.Now (tests).
+	Now func() time.Time
+}
+
+func (r *Reconciler) identity() Identity { return OperatorIdentity(r.OperatorNamespace, r.OperatorUID) }
+
+func (r *Reconciler) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
+func (r *Reconciler) fenceSettle() time.Duration {
+	if r.FenceSettle > 0 {
+		return r.FenceSettle
+	}
+	return DefaultFenceSettle
+}
+
+// SetupWithManager registers the reconciler. Only the DRAGPUPortal is
+// watched; the application's objects are repaired on every resync.
+func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).
+		Named("dragpuportal").
+		// Deletion bumps the generation too; the operator's own status
+		// writes do not trigger a reconcile.
+		For(&v1alpha1.DRAGPUPortal{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Complete(r)
+}
+
+// Reconcile implements reconcile.Reconciler.
+func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	var cr v1alpha1.DRAGPUPortal
+	if err := r.Client.Get(ctx, req.NamespacedName, &cr); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if cr.Name != v1alpha1.DRAGPUPortalName {
+		// The CRD refuses any other name; nothing to do.
+		return ctrl.Result{}, nil
+	}
+	// Nothing is done while the DRAGPUPortal is not protected: whoever
+	// could write it could choose what the operator runs and removes.
+	record, err := r.Protect(ctx)
+	if err != nil {
+		msg := "the operator does not reconcile until the ValidatingAdmissionPolicy and binding " + WriteProtectionPolicy + " guard this resource: " + err.Error()
+		setCondition(&cr, ConditionWriteProtection, false, "NotInPlace", msg)
+		notReady(&cr, "WriteProtectionNotInPlace", msg)
+		return ctrl.Result{RequeueAfter: waitAssignment}, r.updateStatus(ctx, &cr)
+	}
+	// Trust is decided on the DRAGPUPortal as the API server holds it after
+	// the record was read, not on the cache: a record settled with no
+	// DRAGPUPortal trusts any that appears later, which a stale copy of one
+	// that existed during the repair must not pass for.
+	if err := r.Kube.Get(ctx, req.NamespacedName, &cr); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	setCondition(&cr, ConditionWriteProtection, true, "InPlace", "only cluster administrators and the operator may write this resource")
+	// Nor while the spec may have been written when it was not protected.
+	if res, untrusted := r.checkTrust(&cr, record); untrusted {
+		return res, r.updateStatus(ctx, &cr)
+	}
+	if !cr.DeletionTimestamp.IsZero() {
+		res, err := r.uninstall(ctx, &cr)
+		if errors.Is(err, errFinalizerRemoved) {
+			return ctrl.Result{}, nil
+		}
+		return res, errors.Join(err, r.updateStatus(ctx, &cr))
+	}
+	if !controllerutil.ContainsFinalizer(&cr, Finalizer) {
+		if err := r.setFinalizer(ctx, &cr, true); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	res, err := r.install(ctx, &cr)
+	cr.Status.ObservedGeneration = cr.Generation
+	return res, errors.Join(err, r.updateStatus(ctx, &cr))
+}
+
+// Protect checks the policy guarding the DRAGPUPortal and applies it again
+// when it is missing or differs, recording the generation of the
+// DRAGPUPortal at that moment as untrusted; until the record is settled it
+// adds every newer generation it reads. It returns the record in force (nil:
+// nothing is untrusted). cmd/operator calls it before the first reconcile,
+// and the reconciler on every reconcile.
+func (r *Reconciler) Protect(ctx context.Context) (*FenceRecord, error) {
+	record, repaired, err := EnsureWriteProtection(ctx, r.Kube, r.identity(), r.liveIdentity, r.now())
+	if repaired && err == nil {
+		ctrl.LoggerFrom(ctx).Info("applied the write protection of the DRAGPUPortal; the generation of the DRAGPUPortal is untrusted until a cluster administrator changes the spec",
+			"policy", WriteProtectionPolicy, "untrustedGeneration", record.UntrustedGeneration)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if record == nil || record.Settled {
+		return record, nil
+	}
+	// The time is taken before the read: a record settled at or after its
+	// due time holds every generation written before then.
+	now := r.now()
+	live, err := r.liveCR(ctx)
+	if err != nil {
+		return nil, err
+	}
+	next := *record
+	next.UntrustedGeneration = max(next.UntrustedGeneration, live.generation)
+	// The DRAGPUPortal found last: one created again within the settle
+	// period keeps the highest generation seen as its untrusted one. Whether
+	// it was already deleted is recorded from the same read, so that the
+	// deletion is judged without comparing the API server's clock with the
+	// operator's.
+	next.UntrustedUID = live.uid
+	next.UntrustedDeleted = live.deleting
+	next.Settled = next.Due(now, r.fenceSettle())
+	if next != *record {
+		if err := ApplyWriteProtection(ctx, r.Kube, r.identity(), &next); err != nil {
+			return nil, err
+		}
+	}
+	return &next, nil
+}
+
+// SettleFence calls Protect until the record is settled or ctx ends: with
+// no DRAGPUPortal there is no reconcile to settle a record made at start.
+func (r *Reconciler) SettleFence(ctx context.Context) error {
+	for {
+		record, err := r.Protect(ctx)
+		wait := waitShort
+		if err == nil {
+			if record == nil || record.Settled {
+				return nil
+			}
+			wait = max(time.Second, time.Until(record.RepairedAt.Add(r.fenceSettle())))
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(wait):
+		}
+	}
+}
+
+// liveIdentity reads the generation and UID of the DRAGPUPortal from the
+// API server (not the cache); 0 and "" when there is none.
+func (r *Reconciler) liveIdentity(ctx context.Context) (int64, string, error) {
+	live, err := r.liveCR(ctx)
+	return live.generation, live.uid, err
+}
+
+// liveState is what a settle read records of the DRAGPUPortal.
+type liveState struct {
+	generation int64
+	uid        string
+	deleting   bool
+}
+
+// liveCR reads the DRAGPUPortal from the API server (not the cache); the
+// zero liveState when there is none.
+func (r *Reconciler) liveCR(ctx context.Context) (liveState, error) {
+	var cr v1alpha1.DRAGPUPortal
+	if err := r.Kube.Get(ctx, client.ObjectKey{Name: v1alpha1.DRAGPUPortalName}, &cr); err != nil {
+		if apierrors.IsNotFound(err) {
+			return liveState{}, nil
+		}
+		return liveState{}, err
+	}
+	return liveState{generation: cr.Generation, uid: string(cr.UID), deleting: !cr.DeletionTimestamp.IsZero()}, nil
+}
+
+// checkTrust reports whether the spec is untrusted: the record is not
+// settled yet, or the DRAGPUPortal is the one the record names (same UID)
+// and its generation is not greater than the untrusted one. A DRAGPUPortal
+// with another UID was created after the settling read, while the policy
+// was enforced, by a cluster administrator; it is trusted only when its
+// creationTimestamp (the API server's clock, to the second) is after the
+// record's due time plus a margin of one more settle period, against a
+// policy enforced late or a skew between the clocks. One created within
+// the margin stays untrusted: a cluster administrator deletes it and
+// creates it again. Then nothing is installed, changed or removed.
+//
+// A deletion increases the generation too, so a DRAGPUPortal deleted after
+// the record settled must be one generation further, a change of the spec
+// made after the review (spec.reviewed), before the operator removes the
+// application: its status, which decides what is removed, may have been
+// rewritten while the protection was missing. Whether the deletion came
+// after the settling read is told by that read (UntrustedDeleted), not by
+// comparing the deletionTimestamp with the operator's clock.
+func (r *Reconciler) checkTrust(cr *v1alpha1.DRAGPUPortal, record *FenceRecord) (ctrl.Result, bool) {
+	var untrusted int64
+	if record != nil {
+		untrusted = record.UntrustedGeneration
+	}
+	cr.Status.UntrustedGeneration = untrusted
+	if record == nil {
+		setCondition(cr, ConditionSpecUntrusted, false, "Trusted", "the spec was written while the write protection was in place")
+		return ctrl.Result{}, false
+	}
+	if record.Settled && string(cr.UID) != record.UntrustedUID {
+		trustedAfter := record.RepairedAt.Add(2 * r.fenceSettle())
+		if cr.CreationTimestamp.Time.After(trustedAfter) {
+			setCondition(cr, ConditionSpecUntrusted, false, "Trusted", "the spec was written while the write protection was in place")
+			return ctrl.Result{}, false
+		}
+		msg := fmt.Sprintf("this resource was created at %s, within %s of the repair of the write protection %s (%s): it may have been created before the API server enforced the policy, by someone who is not a cluster administrator, so the operator installs, changes and removes nothing. "+
+			"A cluster administrator reviews it, deletes it (removing its finalizers if needed) and creates it again after %s",
+			cr.CreationTimestamp.UTC().Format(time.RFC3339), 2*r.fenceSettle(), WriteProtectionPolicy, record.RepairedAt.UTC().Format(time.RFC3339), trustedAfter.UTC().Format(time.RFC3339))
+		setCondition(cr, ConditionSpecUntrusted, true, "CreatedDuringRepair", msg)
+		notReady(cr, "SpecUntrusted", msg)
+		return ctrl.Result{RequeueAfter: resyncPeriod}, true
+	}
+	if record.Settled && cr.Generation > untrusted {
+		deletedAfter := !cr.DeletionTimestamp.IsZero() && !record.UntrustedDeleted
+		if !deletedAfter || cr.Generation > untrusted+1 {
+			setCondition(cr, ConditionSpecUntrusted, false, "Trusted", "the spec was written while the write protection was in place")
+			return ctrl.Result{}, false
+		}
+		msg := fmt.Sprintf("this resource was deleted without a review since the write protection %s was repaired (%s): its status, which says what the operator removes, may have been rewritten by someone who is not a cluster administrator, so nothing is removed. "+
+			"A cluster administrator reviews it (oc get dragpuportal cluster -o yaml: status.namespace above all) and then changes the spec, for example spec.reviewed "+
+			`(oc patch dragpuportal cluster --type=merge -p '{"spec":{"reviewed":"<date>"}}'); the removal then proceeds`,
+			WriteProtectionPolicy, record.RepairedAt.UTC().Format(time.RFC3339))
+		setCondition(cr, ConditionSpecUntrusted, true, "DeletedUnreviewed", msg)
+		notReady(cr, "SpecUntrusted", msg)
+		return ctrl.Result{RequeueAfter: resyncPeriod}, true
+	}
+	msg := fmt.Sprintf("the write protection %s was missing or loosened until %s: generation %d of this resource may have been written by someone who is not a cluster administrator, so the operator installs, changes and removes nothing. "+
+		"A cluster administrator reviews the spec (oc get dragpuportal cluster -o yaml) and then changes it, for example spec.reviewed "+
+		`(oc patch dragpuportal cluster --type=merge -p '{"spec":{"reviewed":"<date>"}}'); an annotation change does not increase metadata.generation and does not count`,
+		WriteProtectionPolicy, record.RepairedAt.UTC().Format(time.RFC3339), untrusted)
+	res := ctrl.Result{RequeueAfter: resyncPeriod}
+	if !record.Settled {
+		msg += "; a change made within " + r.fenceSettle().String() + " of the repair is untrusted as well"
+		res.RequeueAfter = max(time.Second, record.RepairedAt.Add(r.fenceSettle()).Sub(r.now()))
+	}
+	setCondition(cr, ConditionSpecUntrusted, true, "WriteProtectionRepaired", msg)
+	notReady(cr, "SpecUntrusted", msg)
+	return res, true
+}
+
+func (r *Reconciler) updateStatus(ctx context.Context, cr *v1alpha1.DRAGPUPortal) error {
+	err := r.Client.Status().Update(ctx, cr)
+	if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+		return nil // reconciled again on the next event or resync
+	}
+	return err
+}
+
+// setFinalizer adds or removes the operator's finalizer. The update is made
+// on the DRAGPUPortal as the API server holds it (unstructured), at the
+// resourceVersion of cr: a typed round trip rewrites spec values (a
+// duration "168h" comes back as "168h0m0s"), and the write protection
+// admits the operator's update of the main resource only when the spec is
+// unchanged.
+func (r *Reconciler) setFinalizer(ctx context.Context, cr *v1alpha1.DRAGPUPortal, present bool) error {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("DRAGPUPortal"))
+	if err := r.Kube.Get(ctx, client.ObjectKeyFromObject(cr), u); err != nil {
+		return err
+	}
+	if u.GetUID() != cr.UID {
+		return apierrors.NewConflict(v1alpha1.GroupVersion.WithResource("dragpuportals").GroupResource(), cr.Name, errors.New("the DRAGPUPortal was created again"))
+	}
+	u.SetResourceVersion(cr.ResourceVersion)
+	if present {
+		controllerutil.AddFinalizer(u, Finalizer)
+	} else {
+		controllerutil.RemoveFinalizer(u, Finalizer)
+	}
+	if err := r.Client.Update(ctx, u); err != nil {
+		return err
+	}
+	cr.Finalizers = u.GetFinalizers()
+	cr.ResourceVersion = u.GetResourceVersion()
+	return nil
+}
+
+func setCondition(cr *v1alpha1.DRAGPUPortal, typ string, ok bool, reason, msg string) {
+	status := metav1.ConditionFalse
+	if ok {
+		status = metav1.ConditionTrue
+	}
+	meta.SetStatusCondition(&cr.Status.Conditions, metav1.Condition{
+		Type: typ, Status: status, Reason: reason, Message: msg, ObservedGeneration: cr.Generation,
+	})
+}
+
+func notReady(cr *v1alpha1.DRAGPUPortal, reason, msg string) {
+	setCondition(cr, ConditionReady, false, reason, msg)
+}
+
+// applyPart applies objects in order and reports the part.
+func (r *Reconciler) applyPart(ctx context.Context, cr *v1alpha1.DRAGPUPortal, p Part, objs []*unstructured.Unstructured) error {
+	for _, u := range objs {
+		if err := r.Kube.Apply(ctx, u); err != nil {
+			msg := fmt.Sprintf("%s %s: %v", u.GetKind(), u.GetName(), err)
+			if u.GetKind() == "OAuthClient" {
+				// The object carries the client secret: report the reason only.
+				msg = fmt.Sprintf("OAuthClient %s: %s", u.GetName(), apierrors.ReasonForError(err))
+			}
+			setCondition(cr, ConditionFor(p), false, "ApplyFailed", msg)
+			notReady(cr, "ApplyFailed", string(p)+": "+msg)
+			return errors.New(msg)
+		}
+	}
+	setCondition(cr, ConditionFor(p), true, "Applied", fmt.Sprintf("%d objects applied", len(objs)))
+	return nil
+}
+
+// install validates the spec and applies it. An invalid spec, or one that
+// names another namespace than the one installed into, is not applied:
+// the operator keeps repairing drift with the last valid spec
+// (status.appliedSpec) on every resync and reports why the current one is
+// refused.
+func (r *Reconciler) install(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (ctrl.Result, error) {
+	st := &cr.Status
+	domain, domainErr := r.ingressDomain(ctx)
+	check := func(s Settings) (string, string) {
+		if err := s.Validate(r.OperatorNamespace, domain); err != nil {
+			msg := err.Error()
+			if domainErr != nil && s.RouteHost != "" {
+				msg += " (reading ingresses.config.openshift.io/" + IngressConfigName + ": " + string(apierrors.ReasonForError(domainErr)) + ")"
+			}
+			return ReasonInvalidSpec, msg
+		}
+		if st.Namespace != "" && st.Namespace != s.Namespace {
+			return ReasonNamespaceChanged, fmt.Sprintf("the application is installed in %s; delete this DRAGPUPortal and create it again to move it", st.Namespace)
+		}
+		return "", ""
+	}
+	s := FromSpec(cr.Spec, r.Images)
+	refused, refusal := check(s)
+	if refused == "" {
+		setCondition(cr, ConditionSpecValid, true, "Valid", "the spec is valid")
+		st.AppliedSpec = cr.Spec.DeepCopy()
+		return r.apply(ctx, cr, s)
+	}
+	setCondition(cr, ConditionSpecValid, false, refused, refusal)
+	if st.AppliedSpec == nil {
+		notReady(cr, refused, "the spec is refused and no earlier spec was applied; nothing was applied")
+		return ctrl.Result{RequeueAfter: resyncPeriod}, nil
+	}
+	last := FromSpec(*st.AppliedSpec, r.Images)
+	if again, why := check(last); again != "" {
+		notReady(cr, refused, "the spec is refused and the last applied spec is no longer valid ("+why+"); nothing was applied")
+		return ctrl.Result{RequeueAfter: resyncPeriod}, nil
+	}
+	res, err := r.apply(ctx, cr, last)
+	notReady(cr, refused, "the spec is refused; the application is kept in step with the last valid spec")
+	if err == nil && (res.RequeueAfter == 0 || res.RequeueAfter > resyncPeriod) {
+		res = ctrl.Result{RequeueAfter: resyncPeriod}
+	}
+	return res, err
+}
+
+// apply applies valid settings, in the order of InstallOrder.
+func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Settings) (ctrl.Result, error) {
+	log := ctrl.LoggerFrom(ctx)
+	st := &cr.Status
+
+	host := st.RouteHost
+	if s.RouteHost != "" {
+		host = s.RouteHost
+	}
+	if host != "" {
+		s.PublicURL = "https://" + host
+	}
+	want, err := Render(s)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	// The namespace carries the install marker whenever it is applied:
+	// server-side apply would otherwise remove it.
+	nsObj := want.Find("Namespace", s.Namespace)
+	if nsObj == nil {
+		return ctrl.Result{}, fmt.Errorf("the render has no namespace %s", s.Namespace)
+	}
+	if cr.UID == "" {
+		return ctrl.Result{}, errors.New("the DRAGPUPortal has no UID")
+	}
+	annotations := nsObj.GetAnnotations()
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	annotations[InstallMarkerAnnotation] = string(cr.UID)
+	nsObj.SetAnnotations(annotations)
+
+	// Before anything is written: the rights uninstall will need, and a
+	// namespace the application may take.
+	if ok, err := r.preflight(ctx, cr, s); !ok || err != nil {
+		return ctrl.Result{RequeueAfter: waitAssignment}, err
+	}
+	// The settings the policies carry are read from the live policies.
+	live, err := r.livePolicies(ctx, want)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	carriedLive := CarriedPolicySettings(live)
+	// Nor while a DeviceClass outside the pools may select a pool driver's
+	// devices, or the pool drivers are unknown: the write protection covers
+	// the pools only, so claims through such a class would hold GPUs
+	// outside the rules. An installed system keeps its fences, roles and
+	// parameters repaired (repairGated), also when the DeviceClasses cannot
+	// be listed; a first install stops here.
+	poolsOK, listErr := r.checkPools(ctx, cr, s, carriedLive)
+	if !poolsOK && st.Namespace == "" {
+		if listErr != nil {
+			return ctrl.Result{}, listErr
+		}
+		return ctrl.Result{RequeueAfter: waitAssignment}, nil
+	}
+	if ok, res, err := r.acceptNamespace(ctx, cr, s.Namespace, want); !ok || err != nil {
+		return res, err
+	}
+	// 0. The install marker, before anything else: from now on the
+	// operator's own ReplicaSets and Pods do not stop the install.
+	if err := r.Kube.Apply(ctx, nsObj); err != nil {
+		msg := fmt.Sprintf("cannot write the install marker on the namespace %s: %v", s.Namespace, err)
+		setCondition(cr, ConditionFor(PartNamespace), false, "MarkFailed", msg)
+		notReady(cr, "ApplyFailed", string(PartNamespace)+": "+msg)
+		return ctrl.Result{}, errors.New(msg)
+	}
+
+	desired := s.PolicySettings()
+	if !poolsOK {
+		res, err := r.repairGated(ctx, cr, s, want, carriedLive, desired)
+		if listErr != nil {
+			return ctrl.Result{}, errors.Join(err, listErr)
+		}
+		return res, err
+	}
+	transitional := TransitionalPolicySettings(carriedLive, desired)
+	inTransition := !SamePolicySettings(transitional, desired)
+	trans, err := Render(s.WithPolicySettings(transitional))
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	// 1. The namespace and the ServiceAccounts.
+	if err := r.applyPart(ctx, cr, PartNamespace, want[PartNamespace]); err != nil {
+		return ctrl.Result{}, err
+	}
+	st.Namespace = s.Namespace
+	// 2. The policies and their bindings, loosened first: they carry the
+	// transitional settings until the Deployments carry the new ones. No
+	// role or binding of the application exists before them. The bindings
+	// only once the API server has type-checked every policy without a
+	// warning (applyPolicies), and nothing after them otherwise.
+	if ok, res, err := r.applyPolicies(ctx, cr, trans[PartPolicies]); err != nil || !ok {
+		return res, err
+	}
+	carried := transitional
+	st.PolicySettings = &carried
+	if inTransition {
+		setCondition(cr, ConditionFor(PartPolicies), false, "Transitional", transitionalMessage(transitional, desired))
+	}
+	// 3. Roles, ClusterRoles and their bindings.
+	if err := r.applyPart(ctx, cr, PartRBAC, want[PartRBAC]); err != nil {
+		return ctrl.Result{}, err
+	}
+	// 4. The parameter ConfigMap, with the transitional settings.
+	if err := r.applyPart(ctx, cr, PartConfiguration, trans[PartConfiguration]); err != nil {
+		return ctrl.Result{}, err
+	}
+	// 5. Services, NetworkPolicies, ServiceMonitors.
+	if err := r.applyPart(ctx, cr, PartNetwork, want[PartNetwork]); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.applyPart(ctx, cr, PartMonitoring, want[PartMonitoring]); err != nil {
+		return ctrl.Result{}, err
+	}
+	// 6. The Route, and its host.
+	if err := r.applyPart(ctx, cr, PartRoute, want[PartRoute]); err != nil {
+		return ctrl.Result{}, err
+	}
+	route, err := r.route(ctx, s.Namespace)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	actual := routeHost(route)
+	if actual == "" {
+		setCondition(cr, ConditionFor(PartRoute), false, "WaitingForHost", "the Route has no host yet")
+		r.withdrawRedirect(ctx, cr, want, s.Namespace)
+		notReady(cr, "WaitingForHost", "the Route has no host yet")
+		return ctrl.Result{RequeueAfter: waitShort}, nil
+	}
+	if actual != host {
+		// Render again with the host the router assigned.
+		st.RouteHost = actual
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
+	st.RouteHost = actual
+	// The redirect URI and the public URL only for a host the router
+	// admitted this Route for: another Route may have claimed it first.
+	if ok, reason, msg := RouteAdmission(route, actual); !ok {
+		setCondition(cr, ConditionRouteAdmitted, false, reason, msg)
+		r.withdrawRedirect(ctx, cr, want, s.Namespace)
+		notReady(cr, "RouteNotAdmitted", msg)
+		wait := waitShort
+		if reason != ReasonRouteNotYetAdmitted {
+			wait = waitAssignment
+		}
+		return ctrl.Result{RequeueAfter: wait}, nil
+	}
+	// Nor through a router that lets a Route of another namespace claim a
+	// path under the same host (/oauth/callback included).
+	if ok, reason, msg := RouterOwnership(route, actual, r.ingressController(ctx)); !ok {
+		setCondition(cr, ConditionRouteAdmitted, false, reason, msg)
+		r.withdrawRedirect(ctx, cr, want, s.Namespace)
+		notReady(cr, "RouteNotAdmitted", msg)
+		return ctrl.Result{RequeueAfter: waitAssignment}, nil
+	}
+	setCondition(cr, ConditionRouteAdmitted, true, "Admitted", "the router admitted the Route for "+actual)
+	// 7. The public URL ConfigMap.
+	if err := r.applyPart(ctx, cr, PartConfiguration, append(trans[PartConfiguration], PublicURLConfig(s.Namespace, s.PublicURL))); err != nil {
+		return ctrl.Result{}, err
+	}
+	// 8. The OAuthClient with the client secret.
+	oauthOK := r.applyOAuthClient(ctx, cr, s, want, actual)
+	// 9. The Deployments, with the new settings.
+	if err := r.applyPart(ctx, cr, PartDeployments, want[PartDeployments]); err != nil {
+		return ctrl.Result{}, err
+	}
+	// 10. Wait for the rollout before tightening the policies.
+	if msg, err := r.rolledOut(ctx, s.Namespace); err != nil {
+		return ctrl.Result{}, err
+	} else if msg != "" {
+		setCondition(cr, ConditionFor(PartDeployments), false, "RollingOut", msg)
+		notReady(cr, "RollingOut", msg)
+		return ctrl.Result{RequeueAfter: waitRollout}, nil
+	}
+	st.ObservedPools = slices.Clone(s.Pools)
+	setCondition(cr, ConditionFor(PartDeployments), true, "Available", "the three Deployments are rolled out")
+	// 11. Tighten: the policies and the ConfigMap take the new settings.
+	if inTransition {
+		if ok, res, err := r.applyPolicies(ctx, cr, want[PartPolicies]); err != nil || !ok {
+			return res, err
+		}
+		carried = desired
+		st.PolicySettings = &carried
+		if err := r.applyPart(ctx, cr, PartConfiguration, append(want[PartConfiguration], PublicURLConfig(s.Namespace, s.PublicURL))); err != nil {
+			return ctrl.Result{}, err
+		}
+		log.Info("policy settings changed", "pools", desired.Pools, "optInLabel", desired.OptInLabel)
+	}
+	if !oauthOK {
+		return ctrl.Result{RequeueAfter: waitAssignment}, nil
+	}
+	setCondition(cr, ConditionReady, true, "Ready", "the application is installed and rolled out")
+	return ctrl.Result{RequeueAfter: resyncPeriod}, nil
+}
+
+// repairGated runs while checkPools holds the install of an installed
+// system. It applies what the normal flow applies before the Route and the
+// Deployments, so that nothing of it drifts during the hold: the namespace
+// with its install marker and the ServiceAccounts; the policies with the
+// settings the live policies carry (carried), so that a change of the
+// settings neither loosens nor tightens anything while it is held, and
+// their bindings only once the API server has type-checked them; the
+// roles; the parameter ConfigMap with the same settings (read by
+// gpuassignment-policy, which denies without it, and by the controller,
+// whose Deployment is not changed either); and the public URL
+// ConfigMap, but only for the host the router admitted earlier
+// (status.routeHost with RouteAdmitted true), since the Route is not
+// checked during the hold. The Deployments and the OAuthClient wait until
+// the DeviceClasses are fixed.
+func (r *Reconciler) repairGated(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Settings, want Rendered, carried *v1alpha1.DRAGPUPortalSettings, desired v1alpha1.DRAGPUPortalSettings) (ctrl.Result, error) {
+	applied, kept := want, desired
+	if carried != nil {
+		kept = WithFallbacks(*carried, desired)
+	}
+	if !SamePolicySettings(kept, desired) {
+		var err error
+		if applied, err = Render(s.WithPolicySettings(kept)); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	if err := r.applyPart(ctx, cr, PartNamespace, want[PartNamespace]); err != nil {
+		return ctrl.Result{}, err
+	}
+	if ok, res, err := r.applyPolicies(ctx, cr, applied[PartPolicies]); err != nil || !ok {
+		return res, err
+	}
+	cr.Status.PolicySettings = &kept
+	if !SamePolicySettings(kept, desired) {
+		setCondition(cr, ConditionFor(PartPolicies), false, "Held",
+			"the policies keep "+settingsDescription(kept, desired)+" until the DeviceClasses let the change go on (PoolsAvailable)")
+	}
+	if err := r.applyPart(ctx, cr, PartRBAC, want[PartRBAC]); err != nil {
+		return ctrl.Result{}, err
+	}
+	config := applied[PartConfiguration]
+	st := &cr.Status
+	if st.RouteHost != "" && (s.RouteHost == "" || s.RouteHost == st.RouteHost) && meta.IsStatusConditionTrue(st.Conditions, ConditionRouteAdmitted) {
+		config = append(slices.Clone(config), PublicURLConfig(s.Namespace, "https://"+st.RouteHost))
+	}
+	if err := r.applyPart(ctx, cr, PartConfiguration, config); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: waitAssignment}, nil
+}
+
+// transitionalMessage says what the policies carry during a change of
+// their settings.
+func transitionalMessage(transitional, desired v1alpha1.DRAGPUPortalSettings) string {
+	return "the policies carry " + settingsDescription(transitional, desired) + " until the Deployments are rolled out"
+}
+
+// settingsDescription names the policy settings of carried that differ
+// from desired: pools, opt-in label, allocation pod image and toleration
+// keys.
+func settingsDescription(carried, desired v1alpha1.DRAGPUPortalSettings) string {
+	var parts []string
+	if !slices.Equal(carried.Pools, desired.Pools) {
+		parts = append(parts, "pools "+strings.Join(carried.Pools, ","))
+	}
+	if carried.OptInLabel != desired.OptInLabel {
+		parts = append(parts, "opt-in label "+carried.OptInLabel)
+	}
+	if carried.AllocationPodImage != desired.AllocationPodImage {
+		parts = append(parts, "allocation pod image "+carried.AllocationPodImage)
+	}
+	if !slices.Equal(carried.AllocationPodTolerationKeys, desired.AllocationPodTolerationKeys) {
+		parts = append(parts, "allocation pod toleration keys "+strings.Join(carried.AllocationPodTolerationKeys, ","))
+	}
+	switch len(parts) {
+	case 0:
+		return "the settings of the spec"
+	case 1:
+		return parts[0]
+	}
+	return strings.Join(parts[:len(parts)-1], ", ") + " and " + parts[len(parts)-1]
+}
+
+// ingressDomain returns spec.domain of the cluster's ingress configuration.
+func (r *Reconciler) ingressDomain(ctx context.Context) (string, error) {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(ingressGVK)
+	if err := r.Kube.Get(ctx, client.ObjectKey{Name: IngressConfigName}, u); err != nil {
+		return "", err
+	}
+	domain, _, _ := unstructured.NestedString(u.Object, "spec", "domain")
+	if domain == "" {
+		return "", errors.New("spec.domain is empty")
+	}
+	return domain, nil
+}
+
+// preflight asks the API server, before anything is written, whether the
+// operator may do what uninstall will need: delete the namespace and read
+// the OAuth client Secret. Its ClusterRole names the default namespace and
+// Secret only; a site that chooses others grants those rights by hand.
+func (r *Reconciler) preflight(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Settings) (bool, error) {
+	checks := []struct {
+		what  string
+		attrs authorizationv1.ResourceAttributes
+	}{
+		{"delete the namespace " + s.Namespace, authorizationv1.ResourceAttributes{Verb: "delete", Version: "v1", Resource: "namespaces", Namespace: s.Namespace, Name: s.Namespace}},
+		{"get the Secret " + s.Namespace + "/" + s.OAuthClientSecret, authorizationv1.ResourceAttributes{Verb: "get", Version: "v1", Resource: "secrets", Namespace: s.Namespace, Name: s.OAuthClientSecret}},
+	}
+	var missing []string
+	for _, c := range checks {
+		attrs := c.attrs
+		review := &authorizationv1.SelfSubjectAccessReview{Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &attrs}}
+		if err := r.Kube.Create(ctx, review); err != nil {
+			setCondition(cr, ConditionPermissions, false, "ReviewFailed", "cannot ask the API server for the operator's rights: "+string(apierrors.ReasonForError(err)))
+			notReady(cr, "PermissionsUnknown", "cannot ask the API server for the operator's rights")
+			return false, err
+		}
+		if !review.Status.Allowed {
+			missing = append(missing, c.what)
+		}
+	}
+	if len(missing) > 0 {
+		msg := "the operator may not " + strings.Join(missing, " nor ") + ": grant these rights to its ServiceAccount (docs/install.md, \"Another namespace or Secret name\"); nothing is installed until then"
+		setCondition(cr, ConditionPermissions, false, "Forbidden", msg)
+		notReady(cr, "PermissionsMissing", msg)
+		return false, nil
+	}
+	setCondition(cr, ConditionPermissions, true, "Granted", "the operator may delete the namespace and read the OAuth client Secret")
+	return true, nil
+}
+
+// acceptNamespace makes sure the application may take its namespace: one
+// that does not exist yet is created by the operator; one that exists must
+// carry ApplicationNamespaceLabel=true, which only a cluster administrator
+// can set, and hold no RoleBinding the operator did not render but
+// OpenShift's defaults, and, until it carries this DRAGPUPortal's install
+// marker, no Pod or workload controller at all. Otherwise the operator would
+// take over a namespace whose administrators could mint tokens of the
+// controller's ServiceAccount. A namespace it creates carries the marker
+// from the start; apply writes it on an accepted one before anything else.
+func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.DRAGPUPortal, ns string, want Rendered) (bool, ctrl.Result, error) {
+	cond := ConditionFor(PartNamespace)
+	var cur corev1.Namespace
+	err := r.Kube.Get(ctx, client.ObjectKey{Name: ns}, &cur)
+	if apierrors.IsNotFound(err) {
+		obj := want.Find("Namespace", ns)
+		if obj == nil {
+			return false, ctrl.Result{}, fmt.Errorf("the render has no namespace %s", ns)
+		}
+		if err := r.Kube.Create(ctx, obj.DeepCopy()); err != nil {
+			if apierrors.IsAlreadyExists(err) {
+				return false, ctrl.Result{RequeueAfter: time.Second}, nil // check it again
+			}
+			setCondition(cr, cond, false, "CreateFailed", fmt.Sprintf("cannot create the namespace %s: %s", ns, apierrors.ReasonForError(err)))
+			return false, ctrl.Result{}, err
+		}
+		cr.Status.UnexpectedRoleBindings = nil
+		cr.Status.UnexpectedServiceAccountUse = nil
+		return true, ctrl.Result{}, nil
+	}
+	if err != nil {
+		return false, ctrl.Result{}, err
+	}
+	if !cur.DeletionTimestamp.IsZero() {
+		msg := "the namespace " + ns + " is being deleted"
+		setCondition(cr, cond, false, "NamespaceTerminating", msg)
+		notReady(cr, "NamespaceTerminating", msg)
+		return false, ctrl.Result{RequeueAfter: waitShort}, nil
+	}
+	if cur.Labels[ApplicationNamespaceLabel] != "true" {
+		msg := fmt.Sprintf("the namespace %s exists and is not marked for the application: a cluster administrator labels it %s=true, or the spec names a namespace that does not exist yet", ns, ApplicationNamespaceLabel)
+		setCondition(cr, cond, false, "NamespaceNotAccepted", msg)
+		notReady(cr, "NamespaceNotAccepted", msg)
+		return false, ctrl.Result{RequeueAfter: waitAssignment}, nil
+	}
+	unexpected, err := r.unexpectedRoleBindings(ctx, ns, want)
+	if err != nil {
+		setCondition(cr, cond, false, "ListFailed", "cannot list the RoleBindings of "+ns+": "+string(apierrors.ReasonForError(err)))
+		return false, ctrl.Result{}, err
+	}
+	cr.Status.UnexpectedRoleBindings = unexpected
+	if len(unexpected) > 0 {
+		msg := fmt.Sprintf("the namespace %s holds RoleBindings the operator did not render: %s. Only cluster administrators may hold rights in the application namespace: remove them", ns, strings.Join(unexpected, ", "))
+		setCondition(cr, cond, false, "UnexpectedRoleBindings", msg)
+		notReady(cr, "UnexpectedRoleBindings", msg)
+		return false, ctrl.Result{RequeueAfter: waitAssignment}, nil
+	}
+	// Installed only by this DRAGPUPortal's marker, never by its status:
+	// the status is written after the Deployments may exist, and a marker
+	// of another UID was left by another DRAGPUPortal.
+	installed := cr.UID != "" && cur.Annotations[InstallMarkerAnnotation] == string(cr.UID)
+	use, err := r.unexpectedServiceAccountUse(ctx, ns, installed, want)
+	if err != nil {
+		setCondition(cr, cond, false, "ListFailed", "cannot read the ServiceAccounts or Pods of "+ns+": "+string(apierrors.ReasonForError(err)))
+		return false, ctrl.Result{}, err
+	}
+	cr.Status.UnexpectedServiceAccountUse = use
+	if len(use) > 0 {
+		msg := fmt.Sprintf("the namespace %s holds ServiceAccounts with the application's names that the operator did not create, or, before it carries this resource's install marker (annotation %s), Pods or workload controllers: %s. "+
+			"A Pod, or a Pod a controller creates, that names one of the application's ServiceAccounts would receive tokens with the controller's or the portal's rights: "+
+			"a cluster administrator deletes them, and any Secret of type kubernetes.io/service-account-token for those names, or names a namespace that does not exist yet", ns, InstallMarkerAnnotation, strings.Join(use, ", "))
+		setCondition(cr, cond, false, "UnexpectedServiceAccounts", msg)
+		notReady(cr, "UnexpectedServiceAccounts", msg)
+		return false, ctrl.Result{RequeueAfter: waitAssignment}, nil
+	}
+	return true, ctrl.Result{}, nil
+}
+
+// unexpectedServiceAccountUse returns, for an existing namespace, the
+// ServiceAccounts with the rendered names that exist without the operator's
+// label (ServiceAccount/<name>) and, until the namespace carries the install
+// marker of this DRAGPUPortal (installed), every Pod and workload controller
+// in it (<Kind>/<name>, WorkloadKinds), whatever its labels and name: a Pod
+// that names a ServiceAccount the operator creates later is refused until it
+// exists and then receives its tokens, and so do the Pods a controller keeps
+// creating from its template. A Deployment that looks like the operator's
+// is no exception: server-side apply takes over only the fields the
+// operator sets, and would leave, say, its init containers and volumes.
+// Legacy token Secrets are not looked for, which would need list on every
+// Secret of the cluster: the install guide requires that none exist for
+// these names.
+func (r *Reconciler) unexpectedServiceAccountUse(ctx context.Context, ns string, installed bool, want Rendered) ([]string, error) {
+	var out []string
+	for _, name := range want.Names("ServiceAccount") {
+		var sa corev1.ServiceAccount
+		err := r.Kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &sa)
+		switch {
+		case apierrors.IsNotFound(err):
+		case err != nil:
+			return nil, err
+		case !IsManaged(sa.Labels):
+			out = append(out, "ServiceAccount/"+name)
+		}
+	}
+	if !installed {
+		found, err := r.workloads(ctx, ns)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, found...)
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// WorkloadKinds are the kinds that run Pods, or create what does, which
+// must not exist in a namespace the operator has not installed into yet.
+// A kind the cluster does not serve (DeploymentConfig outside OpenShift) is
+// skipped.
+var WorkloadKinds = []schema.GroupVersionKind{
+	{Version: "v1", Kind: "Pod"},
+	{Version: "v1", Kind: "ReplicationController"},
+	{Group: "apps", Version: "v1", Kind: "Deployment"},
+	{Group: "apps", Version: "v1", Kind: "ReplicaSet"},
+	{Group: "apps", Version: "v1", Kind: "StatefulSet"},
+	{Group: "apps", Version: "v1", Kind: "DaemonSet"},
+	{Group: "batch", Version: "v1", Kind: "Job"},
+	{Group: "batch", Version: "v1", Kind: "CronJob"},
+	{Group: "apps.openshift.io", Version: "v1", Kind: "DeploymentConfig"},
+}
+
+// workloads returns every object of WorkloadKinds in ns. Only metadata is
+// read.
+func (r *Reconciler) workloads(ctx context.Context, ns string) ([]string, error) {
+	var out []string
+	for _, gvk := range WorkloadKinds {
+		list := &metav1.PartialObjectMetadataList{}
+		list.SetGroupVersionKind(gvk.GroupVersion().WithKind(gvk.Kind + "List"))
+		if err := r.Kube.List(ctx, list, client.InNamespace(ns)); err != nil {
+			if meta.IsNoMatchError(err) || apierrors.IsNotFound(err) {
+				continue // not served here
+			}
+			return nil, fmt.Errorf("list %s in %s: %w", gvk.Kind, ns, err)
+		}
+		for _, o := range list.Items {
+			out = append(out, gvk.Kind+"/"+o.Name)
+		}
+	}
+	return out, nil
+}
+
+// unexpectedRoleBindings returns the names of the RoleBindings of ns that
+// are neither rendered by the operator (same role and subjects) nor one of
+// the bindings OpenShift creates in every namespace.
+func (r *Reconciler) unexpectedRoleBindings(ctx context.Context, ns string, want Rendered) ([]string, error) {
+	var list rbacv1.RoleBindingList
+	if err := r.Kube.List(ctx, &list, client.InNamespace(ns)); err != nil {
+		return nil, err
+	}
+	rendered := map[string]rbacv1.RoleBinding{}
+	for _, u := range want[PartRBAC] {
+		if u.GetKind() != "RoleBinding" {
+			continue
+		}
+		var rb rbacv1.RoleBinding
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, &rb); err != nil {
+			return nil, err
+		}
+		rendered[rb.Name] = rb
+	}
+	var out []string
+	for _, rb := range list.Items {
+		if w, ok := rendered[rb.Name]; ok && w.RoleRef == rb.RoleRef && reflect.DeepEqual(w.Subjects, rb.Subjects) {
+			continue
+		}
+		if IsOpenShiftDefaultRoleBinding(rb) {
+			continue
+		}
+		out = append(out, rb.Name)
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// IsOpenShiftDefaultRoleBinding tells whether rb is one of the bindings
+// OpenShift's controllers create in every namespace, unchanged: the
+// deployer and builder ServiceAccounts' and the image pullers' (older
+// releases). Their subjects are identities of the namespace itself.
+func IsOpenShiftDefaultRoleBinding(rb rbacv1.RoleBinding) bool {
+	ns := rb.Namespace
+	defaults := map[string]struct {
+		role    string
+		subject rbacv1.Subject
+	}{
+		"system:deployers":      {"system:deployer", rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: "deployer", Namespace: ns}},
+		"system:image-builders": {"system:image-builder", rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: "builder", Namespace: ns}},
+		"system:image-pullers":  {"system:image-puller", rbacv1.Subject{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: "system:serviceaccounts:" + ns}},
+	}
+	d, ok := defaults[rb.Name]
+	if !ok || rb.RoleRef != (rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: d.role}) {
+		return false
+	}
+	for _, sub := range rb.Subjects {
+		if sub != d.subject {
+			return false
+		}
+	}
+	return true
+}
+
+// livePolicies returns the application's admission policies that exist, in
+// render order.
+func (r *Reconciler) livePolicies(ctx context.Context, want Rendered) ([]*unstructured.Unstructured, error) {
+	var out []*unstructured.Unstructured
+	for _, name := range want.Names("ValidatingAdmissionPolicy") {
+		u, err := r.getPolicy(ctx, name)
+		if err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, nil
+}
+
+// getPolicy reads the live ValidatingAdmissionPolicy name. The error wraps
+// the API error, so apierrors.IsNotFound sees through it.
+func (r *Reconciler) getPolicy(ctx context.Context, name string) (*unstructured.Unstructured, error) {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(vapGVK)
+	if err := r.Kube.Get(ctx, client.ObjectKey{Name: name}, u); err != nil {
+		return nil, fmt.Errorf("get ValidatingAdmissionPolicy %s: %w", name, err)
+	}
+	return u, nil
+}
+
+// route returns the portal's Route, or nil when it does not exist.
+func (r *Reconciler) route(ctx context.Context, ns string) (*unstructured.Unstructured, error) {
+	route := &unstructured.Unstructured{}
+	route.SetGroupVersionKind(routeGVK)
+	if err := r.Kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: RouteName}, route); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return route, nil
+}
+
+// routeHost returns spec.host of the Route, or the host a router reports
+// when spec.host is empty.
+func routeHost(route *unstructured.Unstructured) string {
+	if route == nil {
+		return ""
+	}
+	if h, _, _ := unstructured.NestedString(route.Object, "spec", "host"); h != "" {
+		return h
+	}
+	ingress, _, _ := unstructured.NestedSlice(route.Object, "status", "ingress")
+	for _, in := range ingress {
+		if m, ok := in.(map[string]any); ok {
+			if h, _ := m["host"].(string); h != "" {
+				return h
+			}
+		}
+	}
+	return ""
+}
+
+// ReasonRouteNotYetAdmitted is the reason of RouteAdmitted=False while no
+// router has admitted the Route for its host and none has refused it.
+const ReasonRouteNotYetAdmitted = "NotYetAdmitted"
+
+// conditionReason matches the reasons metav1.Condition accepts.
+var conditionReason = regexp.MustCompile(`^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$`)
+
+// RouteAdmission tells whether the routers admitted the Route for host: at
+// least one entry of status.ingress for that host has Admitted=True and
+// none has Admitted=False. On OpenShift a router refuses a host that a Route
+// with an older claim holds (reason HostAlreadyClaimed), and that other
+// Route receives the host's traffic. Otherwise it returns the router's
+// reason and a message.
+func RouteAdmission(route *unstructured.Unstructured, host string) (bool, string, string) {
+	if route == nil || host == "" {
+		return false, ReasonRouteNotYetAdmitted, "the Route has no host yet"
+	}
+	admitted := false
+	ingress, _, _ := unstructured.NestedSlice(route.Object, "status", "ingress")
+	for _, in := range ingress {
+		m, ok := in.(map[string]any)
+		if !ok || m["host"] != host {
+			continue
+		}
+		conds, _ := m["conditions"].([]any)
+		for _, c := range conds {
+			cm, ok := c.(map[string]any)
+			if !ok || cm["type"] != "Admitted" {
+				continue
+			}
+			if cm["status"] == "True" {
+				admitted = true
+				continue
+			}
+			reason, _ := cm["reason"].(string)
+			message, _ := cm["message"].(string)
+			router, _ := m["routerName"].(string)
+			if !conditionReason.MatchString(reason) {
+				reason = "NotAdmitted"
+			}
+			return false, reason, fmt.Sprintf("the router %q did not admit the Route for the host %s (%s: %s), so no OAuth redirect URI or public URL is written for it; choose a host nobody has claimed (spec.route.host)", router, host, reason, message)
+		}
+	}
+	if !admitted {
+		return false, ReasonRouteNotYetAdmitted, "no router has admitted the Route for the host " + host + " yet"
+	}
+	return true, "Admitted", ""
+}
+
+// IngressOperatorNamespace holds the IngressControllers, one per router.
+const IngressOperatorNamespace = "openshift-ingress-operator"
+
+// ReasonRouterUnverified and ReasonInterNamespaceAllowed are reasons of
+// RouteAdmitted=False for a Route admitted by a router whose route
+// admission the operator could not read, or which lets Routes of other
+// namespaces claim the host.
+const (
+	ReasonRouterUnverified      = "RouterUnverified"
+	ReasonInterNamespaceAllowed = "InterNamespaceAllowed"
+)
+
+// AdmittingRouters returns the routerName of every entry of status.ingress
+// for host whose Admitted condition is True.
+func AdmittingRouters(route *unstructured.Unstructured, host string) []string {
+	var out []string
+	ingress, _, _ := unstructured.NestedSlice(route.Object, "status", "ingress")
+	for _, in := range ingress {
+		m, ok := in.(map[string]any)
+		if !ok || m["host"] != host {
+			continue
+		}
+		conds, _ := m["conditions"].([]any)
+		for _, c := range conds {
+			if cm, ok := c.(map[string]any); ok && cm["type"] == "Admitted" && cm["status"] == "True" {
+				router, _ := m["routerName"].(string)
+				out = append(out, router)
+			}
+		}
+	}
+	return out
+}
+
+// RouterOwnership tells whether every router that admitted the Route for
+// host keeps a host to the namespace that claimed it first: the
+// IngressController of that name (get) leaves
+// spec.routeAdmission.namespaceOwnership unset or Strict. With
+// InterNamespaceAllowed, a Route of another namespace may claim the same
+// host with a longer path, /oauth/callback for one, and receive the OAuth
+// redirects. A router whose IngressController cannot be read is not
+// trusted either. Otherwise it returns a reason and a message.
+func RouterOwnership(route *unstructured.Unstructured, host string, get func(name string) (*unstructured.Unstructured, error)) (bool, string, string) {
+	for _, name := range AdmittingRouters(route, host) {
+		ic, err := get(name)
+		if err != nil {
+			return false, ReasonRouterUnverified, fmt.Sprintf("cannot read the IngressController %s/%s of the router %q that admitted the Route (%s), so no OAuth redirect URI or public URL is written: the operator cannot tell whether Routes of other namespaces may claim paths under %s",
+				IngressOperatorNamespace, name, name, apierrors.ReasonForError(err), host)
+		}
+		if own, _, _ := unstructured.NestedString(ic.Object, "spec", "routeAdmission", "namespaceOwnership"); own != "" && own != "Strict" {
+			return false, ReasonInterNamespaceAllowed, fmt.Sprintf("the IngressController %s/%s sets spec.routeAdmission.namespaceOwnership to %s: a Route of another namespace may claim a path under %s, such as /oauth/callback, so no OAuth redirect URI or public URL is written. "+
+				"Set it to Strict, or serve the portal through a router that does (spec.route.host on a shard with Strict)", IngressOperatorNamespace, name, own, host)
+		}
+	}
+	return true, "Admitted", ""
+}
+
+// ingressController reads the IngressController of a router.
+func (r *Reconciler) ingressController(ctx context.Context) func(string) (*unstructured.Unstructured, error) {
+	return func(name string) (*unstructured.Unstructured, error) {
+		if name == "" {
+			return nil, apierrors.NewBadRequest("the status.ingress entry names no router")
+		}
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(ingressControllerGVK)
+		if err := r.Kube.Get(ctx, client.ObjectKey{Namespace: IngressOperatorNamespace, Name: name}, u); err != nil {
+			return nil, err
+		}
+		return u, nil
+	}
+}
+
+// withdrawRedirect empties the redirect URIs of an existing OAuthClient,
+// and the public URL of the portal, while the Route is not admitted for its
+// host through routers the operator trusts: the URI it holds may name a
+// host the portal no longer has, free for another Route to claim. The
+// running portal keeps the public URL it read at start; it is reached only
+// through the Route.
+func (r *Reconciler) withdrawRedirect(ctx context.Context, cr *v1alpha1.DRAGPUPortal, want Rendered, ns string) {
+	var pub corev1.ConfigMap
+	if err := r.Kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: PublicURLConfigMap}, &pub); err == nil && pub.Data["publicURL"] != "" {
+		if err := r.Kube.Apply(ctx, PublicURLConfig(ns, "")); err != nil {
+			setCondition(cr, ConditionFor(PartConfiguration), false, "ApplyFailed", fmt.Sprintf("ConfigMap %s: %v", PublicURLConfigMap, err))
+		}
+	}
+	if len(want[PartOAuthClient]) == 0 {
+		return
+	}
+	oc := &unstructured.Unstructured{}
+	oc.SetGroupVersionKind(want[PartOAuthClient][0].GroupVersionKind())
+	if err := r.Kube.Get(ctx, client.ObjectKey{Name: OAuthClientName}, oc); err != nil {
+		return
+	}
+	if uris, _, _ := unstructured.NestedSlice(oc.Object, "redirectURIs"); len(uris) == 0 {
+		return
+	}
+	// The client secret the OAuthClient holds is applied again as it is
+	// (leaving it out would remove the field the operator owns), so the
+	// withdrawal does not depend on the Secret being readable.
+	objs := make([]*unstructured.Unstructured, 0, len(want[PartOAuthClient]))
+	for _, u := range want[PartOAuthClient] {
+		c := u.DeepCopy()
+		if secret, ok := oc.Object["secret"]; ok {
+			c.Object["secret"] = secret
+		}
+		c.Object["redirectURIs"] = []any{}
+		objs = append(objs, c)
+	}
+	if r.applyPart(ctx, cr, PartOAuthClient, objs) == nil {
+		setCondition(cr, ConditionFor(PartOAuthClient), false, "RedirectWithdrawn", "the redirect URI is removed until the router admits the Route")
+	}
+}
+
+// applyOAuthClient copies the client secret from the Secret the spec names
+// into the OAuthClient, with the redirect URI of host, which a router has
+// admitted the Route for. The secret is never logged or put in a condition.
+func (r *Reconciler) applyOAuthClient(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Settings, want Rendered, host string) bool {
+	p := PartOAuthClient
+	var sec corev1.Secret
+	err := r.Kube.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: s.OAuthClientSecret}, &sec)
+	var value string
+	if err == nil {
+		value = string(sec.Data["client_secret"])
+	}
+	if err != nil || value == "" {
+		reason, msg := "SecretMissing", fmt.Sprintf("create the Secret %s in %s with the key client_secret (docs/install.md)", s.OAuthClientSecret, s.Namespace)
+		if err != nil && !apierrors.IsNotFound(err) {
+			reason, msg = "SecretUnreadable", fmt.Sprintf("cannot read the Secret %s in %s: %s", s.OAuthClientSecret, s.Namespace, apierrors.ReasonForError(err))
+		}
+		setCondition(cr, ConditionFor(p), false, reason, msg)
+		notReady(cr, reason, msg)
+		return false
+	}
+	objs := make([]*unstructured.Unstructured, 0, len(want[p]))
+	for _, u := range want[p] {
+		c := u.DeepCopy()
+		c.Object["secret"] = value
+		c.Object["redirectURIs"] = []any{"https://" + host + "/oauth/callback"}
+		objs = append(objs, c)
+	}
+	return r.applyPart(ctx, cr, p, objs) == nil
+}
+
+// rolledOut returns why a Deployment is not rolled out yet, or "".
+func (r *Reconciler) rolledOut(ctx context.Context, ns string) (string, error) {
+	var waiting []string
+	for _, name := range []string{ControllerDeployment, PortalDeployment, ProxyDeployment} {
+		var d appsv1.Deployment
+		if err := r.Kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &d); err != nil {
+			return "", err
+		}
+		if !DeploymentRolledOut(&d) {
+			waiting = append(waiting, name)
+		}
+	}
+	if len(waiting) == 0 {
+		return "", nil
+	}
+	return "waiting for the rollout of " + strings.Join(waiting, ", "), nil
+}
+
+// DeploymentRolledOut tells whether every replica runs the current template
+// and is available.
+func DeploymentRolledOut(d *appsv1.Deployment) bool {
+	want := int32(1)
+	if d.Spec.Replicas != nil {
+		want = *d.Spec.Replicas
+	}
+	st := d.Status
+	return st.ObservedGeneration >= d.Generation && st.UpdatedReplicas == want &&
+		st.Replicas == want && st.AvailableReplicas == want && st.UnavailableReplicas == 0
+}
+
+// checkPools reads the DeviceClasses before anything is written, and
+// returns false while the pools are not protected:
+//   - a pool's DeviceClass pins no driver (pools.PoolDrivers), so the
+//     classes that bypass it cannot be found (PoolDriverUnknown);
+//   - a DeviceClass outside the pools may select the devices of a pool's
+//     driver (pools.Bypassing) and is not acknowledged in
+//     spec.acknowledgedDeviceClasses; an acknowledgement covers only a
+//     class pinned to no driver (UnprotectedDeviceClasses);
+//   - a pool has no DeviceClass yet, so its drivers are unknown, and a
+//     class outside the pools exists that is not acknowledged
+//     (DeviceClassMissingUnprotected). Without any such class a missing pool is only
+//     reported (status.missingPools; the controller refuses assignments
+//     for it).
+//
+// The write protection covers the pools only, so a claim through such a
+// class (the NVIDIA driver's default gpu.nvidia.com and mig.nvidia.com,
+// for instance) would hold a GPU with no quota, expiry or portal. Only the
+// desired pools count: a pool being removed (in carried, the live
+// policies, but no longer in the spec) is judged as a class outside the
+// pools, so the removal is held before anything is loosened while its
+// DeviceClass could bypass the remaining pools, and the message asks to
+// delete or disable it first. It runs on every
+// reconcile, so the install resumes once the classes are fixed. A list
+// error is returned with false, and sets Ready only on a first install.
+func (r *Reconciler) checkPools(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Settings, carried *v1alpha1.DRAGPUPortalSettings) (bool, error) {
+	var classes resourcev1.DeviceClassList
+	if err := r.Kube.List(ctx, &classes); err != nil {
+		msg := "cannot list DeviceClasses: " + string(apierrors.ReasonForError(err))
+		setCondition(cr, ConditionPoolsAvailable, false, ReasonListFailed, msg)
+		if cr.Status.Namespace == "" {
+			notReady(cr, ReasonDeviceClassesUnknown, msg+"; nothing is applied until they can be checked")
+		}
+		return false, fmt.Errorf("list DeviceClasses: %w", err)
+	}
+	var missing []string
+	for _, p := range s.Pools {
+		if !slices.ContainsFunc(classes.Items, func(c resourcev1.DeviceClass) bool { return c.Name == p }) {
+			missing = append(missing, p)
+		}
+	}
+	cr.Status.MissingPools = missing
+	// The desired pools only: a pool the live policies still carry but the
+	// spec no longer lists is judged as a class outside the pools, so its
+	// removal is held before anything is loosened while its DeviceClass
+	// could bypass the remaining pools.
+	poolNames := s.Pools
+	var removing []string
+	if carried != nil {
+		for _, p := range carried.Pools {
+			if !slices.Contains(poolNames, p) {
+				removing = append(removing, p)
+			}
+		}
+	}
+	// removal names the classes of removed pools among names.
+	removal := func(names []string) string {
+		var r []string
+		for _, n := range names {
+			if slices.Contains(removing, n) {
+				r = append(r, n)
+			}
+		}
+		if len(r) == 0 {
+			return ""
+		}
+		return fmt.Sprintf("; the pools %s are being removed: delete or disable the DeviceClass %s first (or list it as a pool)", strings.Join(r, ", "), strings.Join(r, ", "))
+	}
+	hold := func(reason, msg string) (bool, error) {
+		setCondition(cr, ConditionPoolsAvailable, false, reason, msg)
+		notReady(cr, reason, msg)
+		return false, nil
+	}
+	drivers, unknown := pools.PoolDrivers(classes.Items, poolNames)
+	if len(unknown) > 0 {
+		return hold(ReasonPoolDriverUnknown, fmt.Sprintf("the driver of the pool DeviceClasses %s cannot be determined, so the classes that bypass their pools cannot be found: "+
+			"give each a selector device.driver == \"<driver>\"; nothing is applied until then", strings.Join(unknown, ", ")))
+	}
+	all := pools.Bypassing(classes.Items, poolNames, drivers)
+	ack := s.AcknowledgedDeviceClasses
+	bypass, acked, ignored := pools.Partition(all, ack)
+	// The exemptions in force, and those refused, stay visible.
+	var notes string
+	if len(acked) > 0 {
+		notes += "; acknowledged: " + strings.Join(acked, ", ")
+	}
+	if len(ignored) > 0 {
+		notes += "; acknowledgement ignored, pinned to a pool driver: " + strings.Join(ignored, ", ")
+	}
+	if len(bypass) > 0 {
+		return hold(ReasonUnprotectedDeviceClasses, fmt.Sprintf("the DeviceClasses %s are not pools and no selector pins them to a driver other than the pools' drivers, so claims through them may bypass the GPU portal's write protection, quotas and expiry: "+
+			"list them in spec.pools, disable them in the driver's installation, pin them with a selector device.driver == \"<driver>\" to another driver, "+
+			"or, if they are pinned to no driver and cannot select a pool driver's devices, list them in spec.acknowledgedDeviceClasses (docs/architecture.md, section 5); nothing is applied until then%s",
+			strings.Join(pools.Classes(bypass), ", "), removal(pools.Classes(bypass))+notes))
+	}
+	if len(missing) > 0 {
+		if outside := pools.Outside(classes.Items, poolNames, ack); len(outside) > 0 {
+			return hold(ReasonDeviceClassMissingUnprotected, fmt.Sprintf("no DeviceClass for the pools %s: their drivers are unknown, so the bypass check is incomplete and the DeviceClasses %s cannot be proved safe; "+
+				"create the pools' DeviceClasses (or acknowledge those classes in spec.acknowledgedDeviceClasses); nothing is applied until then%s",
+				strings.Join(missing, ", "), strings.Join(outside, ", "), removal(outside)+notes))
+		}
+		setCondition(cr, ConditionPoolsAvailable, false, ReasonDeviceClassMissing, "no DeviceClass for the pools "+strings.Join(missing, ", ")+notes)
+		return true, nil
+	}
+	setCondition(cr, ConditionPoolsAvailable, true, "Found", "every pool has a DeviceClass"+notes)
+	return true, nil
+}

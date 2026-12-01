@@ -1,0 +1,51 @@
+# Pool A (DeviceClass gpu-a.example.com). For pool B replace gpu-a.example.com with gpu-b.example.com throughout.
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaim
+metadata:
+  name: gpu-slice
+  namespace: my-namespace
+spec:
+  devices:
+    requests:
+      - name: gpu
+        exactly:
+          deviceClassName: gpu-a.example.com
+          allocationMode: ExactCount
+          count: 1
+          selectors:
+            # A partition carries "partitionable" but not "full" (upstream gpu.go).
+            - cel:
+                expression: >-
+                  device.attributes["gpu-a.example.com"].partitionable == true &&
+                  !has(device.attributes["gpu-a.example.com"].full)
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: gpu-consumer
+  namespace: my-namespace
+spec:
+  restartPolicy: Never
+  resourceClaims:
+    - name: gpu
+      resourceClaimName: gpu-slice
+  containers:
+    - name: ctr
+      image: registry.access.redhat.com/ubi9/ubi-minimal:latest
+      command: ["sh", "-c", "env | grep -E '^(GPU_DEVICE|DRA_)' ; sleep infinity"]
+      resources:
+        requests:
+          cpu: 5m
+          memory: 8Mi
+        limits:
+          cpu: 50m
+          memory: 32Mi
+        claims:
+          - name: gpu
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault

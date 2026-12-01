@@ -1,0 +1,25 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: dra-sim-driver-a-pods
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: dra-sim-driver-pods
+subjects:
+  - kind: ServiceAccount
+    name: dra-sim-driver-a
+    namespace: dra-sim-driver
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: dra-sim-driver-b-pods
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: dra-sim-driver-pods
+subjects:
+  - kind: ServiceAccount
+    name: dra-sim-driver-b
+    namespace: dra-sim-driver

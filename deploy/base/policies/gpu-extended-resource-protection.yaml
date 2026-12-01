@@ -1,0 +1,74 @@
+# Users never get a GPU through a pod's resources. With the DRAExtendedResource
+# feature, a pod that requests a pool's DeviceClass as an extended resource, under
+# the implicit name deviceclass.resource.kubernetes.io/<class> or under the
+# class's spec.extendedResourceName, makes the scheduler create a claim for it
+# itself, with no GPUAssignment, no expiry and no quota check of ours
+# (docs/architecture.md, section 9). gpu-claim-write-protection refuses that
+# claim from the scheduler; this policy refuses the pod up front, so the user
+# gets a clear message instead of a pod that never schedules.
+#
+# Every pod CREATE in every namespace is checked, by any writer: workload
+# controllers (ReplicaSets, Jobs) create pods for users, and none of the
+# exempt Kubernetes identities creates pods with such resources. Ephemeral
+# containers cannot have resources, and they are added through
+# pods/ephemeralcontainers, which this policy does not match.
+#
+# The policy takes no parameters (a missing ConfigMap must not block pod
+# creation cluster-wide). Its settings are the first variables, which
+# overlays patch.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gpu-extended-resource-protection
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  variables:
+    # Settings: overlays patch these variables (keep them first, the example
+    # overlay addresses them by index).
+    - name: pools
+      expression: '["gpu-a.example.com", "gpu-b.example.com"]'
+    # The DeviceClass's spec.extendedResourceName, if it sets one, for
+    # example '["example.com/gpu"]'.
+    - name: extendedResourceNames
+      expression: "[]"
+    - name: gpuResourceNames
+      expression: >-
+        variables.pools.map(p, "deviceclass.resource.kubernetes.io/" + p) + variables.extendedResourceNames
+    # Containers and init containers share a type; ephemeral containers are
+    # looked at separately.
+    - name: containers
+      expression: >-
+        object.spec.containers + (has(object.spec.initContainers) ? object.spec.initContainers : [])
+    - name: requestsGPU
+      expression: >-
+        variables.containers.exists(c, has(c.resources) &&
+          ((has(c.resources.requests) && c.resources.requests.exists(k, k in variables.gpuResourceNames)) ||
+           (has(c.resources.limits) && c.resources.limits.exists(k, k in variables.gpuResourceNames)))) ||
+        (has(object.spec.ephemeralContainers) && object.spec.ephemeralContainers.exists(c, has(c.resources) &&
+          ((has(c.resources.requests) && c.resources.requests.exists(k, k in variables.gpuResourceNames)) ||
+           (has(c.resources.limits) && c.resources.limits.exists(k, k in variables.gpuResourceNames)))))
+  validations:
+    - expression: "!variables.requestsGPU"
+      message: "GPUs are requested through a GPUAssignment, not through pod resources"
+      messageExpression: >-
+        "GPUs are requested through a GPUAssignment, not through pod resources (GPU pools: " +
+        variables.pools.join(", ") + ")"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gpu-extended-resource-protection
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: gpu-extended-resource-protection
+  validationActions: ["Deny"]

@@ -1,0 +1,30 @@
+# Who may read /metrics. The controller and the portal check every scrape
+# with a TokenReview and a SubjectAccessReview for get on the non-resource
+# URL /metrics; this role grants exactly that and nothing else, and the
+# binding gives it to the platform Prometheus' ServiceAccount. Bind it to
+# another subject (a test ServiceAccount, another scraper) with a
+# ClusterRoleBinding of your own.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: dra-gpu-portal-metrics-reader
+  labels:
+    app.kubernetes.io/component: monitoring
+rules:
+  - nonResourceURLs: ["/metrics"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: dra-gpu-portal-metrics-reader
+  labels:
+    app.kubernetes.io/component: monitoring
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: dra-gpu-portal-metrics-reader
+subjects:
+  - kind: ServiceAccount
+    name: prometheus-k8s
+    namespace: openshift-monitoring

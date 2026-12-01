@@ -1,0 +1,23 @@
+# Component: the GPUAssignment controller.
+# The parent deploy/base/kustomization.yaml must list `controller` under resources
+# and set `namespace: dra-gpu-portal` (the orchestrator wires it). This file does
+# not set a namespace, so the Namespace object here defines it and the parent
+# sets it on the namespaced objects.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+labels:
+  - pairs:
+      app.kubernetes.io/name: dra-gpu-portal
+      app.kubernetes.io/part-of: dra-gpu-portal
+    includeSelectors: true
+    includeTemplates: true
+resources:
+  - namespace.yaml
+  - serviceaccount.yaml
+  - clusterrole.yaml
+  - clusterrolebinding.yaml
+  - role.yaml
+  - rolebinding.yaml
+  - policy-params-role.yaml
+  - deployment.yaml
+  - service.yaml

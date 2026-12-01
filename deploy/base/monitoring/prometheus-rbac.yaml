@@ -1,0 +1,34 @@
+# What the platform Prometheus needs in this namespace to find the targets
+# of the ServiceMonitors: read the Services, Endpoints, EndpointSlices and
+# Pods, nothing else. This is Red Hat's documented pattern for a namespace
+# labelled openshift.io/cluster-monitoring=true. Some clusters already
+# grant prometheus-k8s these reads cluster-wide; this Role makes the
+# install independent of that. The namespace comes from the kustomization.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: prometheus-k8s
+  labels:
+    app.kubernetes.io/component: monitoring
+rules:
+  - apiGroups: [""]
+    resources: ["services", "endpoints", "pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: prometheus-k8s
+  labels:
+    app.kubernetes.io/component: monitoring
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: prometheus-k8s
+subjects:
+  - kind: ServiceAccount
+    name: prometheus-k8s
+    namespace: openshift-monitoring

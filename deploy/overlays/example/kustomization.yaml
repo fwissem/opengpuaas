@@ -1,0 +1,342 @@
+# Example overlay: copy this directory to a private location, replace the
+# placeholders, then: oc apply -k <your-overlay>
+# Keep real registry hosts, digests and device class names out of the repository.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+images:
+  - name: example.invalid/dra-gpu-portal
+    newName: registry.example.com/dra-gpu-portal
+    # Placeholder digest. Replace with the digest of the built image.
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  # The portal's login proxy: the Red Hat oauth-proxy image, or its copy in
+  # the site's mirror. A tag such as v4.21 (newTag: v4.21 instead of digest)
+  # follows updates; pin the digest the installing machine resolves, e.g.
+  #   oc image info registry.redhat.io/openshift4/ose-oauth-proxy-rhel9:v4.21
+  - name: example.invalid/oauth-proxy
+    newName: registry.redhat.io/openshift4/ose-oauth-proxy-rhel9
+    # Placeholder digest. Replace with the digest of the tag you install.
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+# The portal's two Secrets are not part of any overlay (no secret in a
+# repository, public or private). Create them once, in the application's
+# namespace, and give the OAuth client dra-gpu-portal the same client secret
+# and the Route's callback (after the first apply, once the Route has a host):
+# (bash; no secret appears on a command line: the values go through pipes
+# and a private file, and printf is a shell builtin)
+#   head -c 24 /dev/urandom | base64 | tr -d '\n' | oc -n dra-gpu-portal \
+#     create secret generic dra-gpu-portal-portal-session --from-file=session_secret=/dev/stdin
+#   secret="$(head -c 32 /dev/urandom | base64 | tr -d '/+=\n')"
+#   printf '%s' "$secret" | oc -n dra-gpu-portal \
+#     create secret generic dra-gpu-portal-portal-oauth-client --from-file=client_secret=/dev/stdin
+#   host="$(oc -n dra-gpu-portal get route dra-gpu-portal -o jsonpath='{.spec.host}')"
+#   patch="$(umask 077; mktemp)"
+#   printf '{"secret":"%s","redirectURIs":["https://%s/oauth/callback"]}' "$secret" "$host" > "$patch"
+#   oc patch oauthclient dra-gpu-portal --type=merge --patch-file="$patch"; rm -f "$patch"
+# The portal's public URL is not part of any overlay either: the portal
+# accepts a write only from the origin of its Route, read from the ConfigMap
+# dra-gpu-portal-portal-config (key publicURL, https://<route host>, no
+# path), which scripts/install.sh writes. Keep it out of the overlay, so that
+# applying the overlay again never overwrites it. Without it the portal
+# serves its pages but refuses every write (503). To set it by hand, with
+# the host read above, then restart the portal, which reads it at start:
+#   oc -n dra-gpu-portal create configmap dra-gpu-portal-portal-config \
+#     --from-literal=publicURL="https://$host" --dry-run=client -o yaml | oc -n dra-gpu-portal apply -f -
+#   oc -n dra-gpu-portal rollout restart deployment/dra-gpu-portal-portal
+# Monitoring: deploy/base ships the ServiceMonitors, the reader role bound
+# to the platform Prometheus (openshift-monitoring/prometheus-k8s) and the
+# NetworkPolicies that admit it to the metrics ports (deploy/base/monitoring),
+# and labels the namespace openshift.io/cluster-monitoring=true. When the
+# namespace is renamed, patch the serverName of both ServiceMonitors
+# (<service>.<namespace>.svc), as below; to scrape with another stack,
+# replace those objects here (docs/install.md, "Monitoring").
+# patches:
+#   - target:
+#       kind: ServiceMonitor
+#       name: dra-gpu-portal-controller
+#     patch: |-
+#       - op: replace
+#         path: /spec/endpoints/0/tlsConfig/serverName
+#         value: dra-gpu-portal-controller-metrics.my-namespace.svc
+#   - target:
+#       kind: ServiceMonitor
+#       name: dra-gpu-portal-portal
+#     patch: |-
+#       - op: replace
+#         path: /spec/endpoints/0/tlsConfig/serverName
+#         value: dra-gpu-portal-portal-metrics.my-namespace.svc
+#   # Namespace rename, mandatory (Kustomize does not rewrite it; without it every
+#   # GPUAssignment write is refused): the binding reads the parameters here.
+#   - target:
+#       kind: ValidatingAdmissionPolicyBinding
+#       name: gpuassignment-policy
+#     patch: |-
+#       - op: replace
+#         path: /spec/paramRef/namespace
+#         value: my-namespace
+#   # Namespace rename, mandatory (without it the parameter ConfigMap is unguarded): the guard of the parameter ConfigMap.
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: policy-params-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/matchConditions/0/expression
+#         value: request.namespace == "my-namespace" && request.name == "dra-gpu-portal-policy-params"
+# Example: give the portal's Route a fixed host instead of the generated one.
+# patches:
+#   - target:
+#       kind: Route
+#       name: dra-gpu-portal
+#     patch: |-
+#       - op: add
+#         path: /spec/host
+#         value: gpu-portal.apps.example.com
+# (and set the public URL to https://gpu-portal.apps.example.com, as above)
+# Example: change the GPU pools the controller offers (DeviceClass names, one
+# per card model), turn card packing off, let requests of a pool be placed
+# concurrently and turn the position preference on. The index 3 is the
+# position of --pools in the args list of
+# deploy/base/controller/deployment.yaml, the index 10 that of --packing,
+# the index 11 that of --serialize-per-pool, the index 12 that of
+# --serialize-timeout, the index 13 that of --position-attribute, the
+# index 14 that of --position-preference, the index 15 that of
+# --move-unused-reservations and the index 16 that of --move-interval (the
+# metrics certificate directory follows it, then
+# --allocation-pod-tolerations at index 18, below).
+# --packing=least-remaining, the default, makes each claim prefer the card
+# with the least remaining capacity that can take it, then any card;
+# --packing=none lets the scheduler pick any card. The admission policies
+# admit every claim shape the controller builds, so they need no change.
+# --position-attribute names the device attribute that gives a device's
+# position on its card (partition on the simulated driver; on NVIDIA MIG the
+# attribute is to be confirmed on real GPUs, so set it with care);
+# --position-preference=true makes a packed claim prefer first the free
+# device of its preferred card that leaves the most larger shapes available,
+# then the lowest position (alternatives position, preferred, any); false,
+# what deploy/base sets, keeps the two alternatives preferred and any. It is
+# verified on the simulated driver only: keep it off on real GPUs until
+# verified there. (Without the argument it defaults to on whenever
+# --position-attribute is set.)
+# --serialize-per-pool=true,
+# the default, places the requests of a pool one at a time (a request waits
+# with reason Queued while another of the pool waits for the scheduler);
+# false places them at once, and requests submitted together may then spread
+# across cards through the scheduler's fallback. --serialize-timeout (default
+# 5m) is the longest one request may hold its pool without a reservation;
+# after it the next requests go ahead, so a pool is never blocked for good.
+# --move-unused-reservations=true lets the controller re-point a reservation
+# that no pod uses to a fuller card when that frees a card or leaves fewer
+# partly used cards, at most one move per pool per --move-interval (default
+# 5m); a reservation with a consumer is never moved. Off in deploy/base. The
+# keys moveUnusedReservations ("true"/"false") and moveInterval of the
+# parameter ConfigMap override both without a rollout (see below). How the
+# NVIDIA driver behaves when a reservation is re-pointed is to be verified on
+# real GPUs.
+# patches:
+#   - target:
+#       kind: Deployment
+#       name: dra-gpu-portal-controller
+#     patch: |-
+#       - op: replace
+#         path: /spec/template/spec/containers/0/args/3
+#         value: --pools=gpu-a.example.com,gpu-b.example.com
+#       - op: replace
+#         path: /spec/template/spec/containers/0/args/10
+#         value: --packing=none
+#       - op: replace
+#         path: /spec/template/spec/containers/0/args/11
+#         value: --serialize-per-pool=false
+#       - op: replace
+#         path: /spec/template/spec/containers/0/args/12
+#         value: --serialize-timeout=10m
+#       - op: replace
+#         path: /spec/template/spec/containers/0/args/14
+#         value: --position-preference=true
+#       - op: replace
+#         path: /spec/template/spec/containers/0/args/15
+#         value: --move-unused-reservations=true
+#       - op: replace
+#         path: /spec/template/spec/containers/0/args/16
+#         value: --move-interval=10m
+#   # GPU nodes with a taint (the NVIDIA GPU Operator's practice is
+#   # nvidia.com/gpu=present:NoSchedule): the allocation pod must land on
+#   # the node of the claim's device, so it tolerates these taint keys
+#   # (comma-separated; each an Exists toleration of every effect). Index 18
+#   # is --allocation-pod-tolerations; the policy controller-restrictions-pods
+#   # must list the same keys in variables[3] (below), or it refuses the pod.
+#       - op: replace
+#         path: /spec/template/spec/containers/0/args/18
+#         value: --allocation-pod-tolerations=nvidia.com/gpu
+#   # The portal shows the same pools and attributes. Index 10 is --pools in
+#   # the args of deploy/base/portal/deployment.yaml, 11 --product-attribute
+#   # and 12 --card-attribute; for the NVIDIA driver use productName and
+#   # parentUUID (the portal's defaults, so the two entries may be dropped).
+#   - target:
+#       kind: Deployment
+#       name: dra-gpu-portal-portal
+#     patch: |-
+#       - op: replace
+#         path: /spec/template/spec/containers/0/args/10
+#         value: --pools=gpu-a.example.com,gpu-b.example.com
+#
+# The admission policies carry the same settings, and overlays that change the
+# controller's args must change them there too, or the policies refuse the
+# controller's allocation pods and claims, or the users' requests:
+#  - gpuassignment-policy reads the ConfigMap dra-gpu-portal-policy-params
+#    (deploy/base/policies/params.yaml): pools (comma-separated), optInLabel, maxDuration,
+#    controllerServiceAccount, portalServiceAccount. The controller adds the
+#    keys sizes.<pool> itself (do not patch them);
+#  - the other policies take no parameters (a broken ConfigMap must not block
+#    pod and claim writes cluster-wide); their settings are literal CEL
+#    variables, the first entries of spec.variables, patched by index.
+# Uncomment and edit what applies (string literals keep their double quotes;
+# pools is a CEL list of strings, in the order of --pools):
+# patches:
+#   - target:
+#       kind: ConfigMap
+#       name: dra-gpu-portal-policy-params
+#     patch: |-
+#       - op: replace
+#         path: /data/pools
+#         value: gpu-a.example.com,gpu-b.example.com
+#       # Optional: cards reserved for whole-card use, per pool, as the
+#       # comma-separated values of the card attribute (--card-attribute) of
+#       # the cards. They take only requests of their full size; smaller
+#       # requests never land on them. The controller reads these keys and
+#       # never writes them; identities that match no card are ignored.
+#       - op: add
+#         path: /data/fullCardOnly.gpu-b.example.com
+#         value: GPU-B-1
+#       # Optional: moving unused reservations, overriding
+#       # --move-unused-reservations and --move-interval. The controller
+#       # reads these keys and never writes them; an invalid value is logged
+#       # and ignored.
+#       - op: add
+#         path: /data/moveUnusedReservations
+#         value: "true"
+#       - op: add
+#         path: /data/moveInterval
+#         value: 10m
+#   # variables[0] controllerServiceAccount: the only identity that may
+#   # change the sizes.* keys of the parameters
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: policy-params-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+#   # variables[0] controllerServiceAccount, [1] pools
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: gpu-claim-write-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+#       - op: replace
+#         path: /spec/variables/1/expression
+#         value: '["gpu-a.example.com", "gpu-b.example.com"]'
+#   # variables[0] controllerServiceAccount, [1] pools
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: gpu-claim-template-write-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+#       - op: replace
+#         path: /spec/variables/1/expression
+#         value: '["gpu-a.example.com", "gpu-b.example.com"]'
+#   # variables[0] portalServiceAccount: the only identity whose ResourceQuota writes
+#   # this policy constrains (the portal's own namespace and ServiceAccount name
+#   # when the namespace is renamed). The portal checks the fence at start.
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: portal-quota-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-portal"'
+#   # variables[0] portalServiceAccount, [1] optInLabel: the identity whose
+#   # namespace writes this policy constrains, and the one label it may change
+#   # (--opt-in-label). The portal checks this fence at start too.
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: portal-namespace-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-portal"'
+#       - op: replace
+#         path: /spec/variables/1/expression
+#         value: '"gaas/enabled"'
+#   # variables[0] pools, [1] extendedResourceNames (the class's
+#   # spec.extendedResourceName, if it sets one)
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: gpu-extended-resource-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '["gpu-a.example.com", "gpu-b.example.com"]'
+#       - op: replace
+#         path: /spec/variables/1/expression
+#         value: '["example.com/gpu"]'
+#   # variables[0] controllerServiceAccount
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: allocation-pod-write-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+#   # variables[0] controllerServiceAccount
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: pod-access-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+#   # variables[0] controllerServiceAccount, [1] optInLabel, [2] allocationPodImage,
+#   # [3] allocationPodTolerationKeys (the keys of --allocation-pod-tolerations,
+#   # a CEL list of strings in the same order; [] in deploy/base)
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: controller-restrictions-pods
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+#       - op: replace
+#         path: /spec/variables/1/expression
+#         value: '"gaas/enabled"'
+#       - op: replace
+#         path: /spec/variables/2/expression
+#         value: '"registry.example.com/ubi9/ubi-micro@sha256:0000000000000000000000000000000000000000000000000000000000000000"'
+#       - op: replace
+#         path: /spec/variables/3/expression
+#         value: '["nvidia.com/gpu"]'
+#   # variables[0] controllerServiceAccount, [1] optInLabel, [2] pools
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: controller-restrictions-claims
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+#       - op: replace
+#         path: /spec/variables/1/expression
+#         value: '"gaas/enabled"'
+#       - op: replace
+#         path: /spec/variables/2/expression
+#         value: '["gpu-a.example.com", "gpu-b.example.com"]'
+#   # variables[0] controllerServiceAccount
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: controller-restrictions-assignments
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'

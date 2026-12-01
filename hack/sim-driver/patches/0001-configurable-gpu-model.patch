@@ -1,0 +1,91 @@
+Make the GPU model name configurable (development-only simulated DRA driver).
+
+Applies to kubernetes-sigs/dra-example-driver v0.5.0 with `patch -p1`.
+
+Upstream hardcodes the "model" device attribute to "LATEST-GPU-MODEL". The
+GPU-pools tests need two card models published side by side, so this adds
+--gpu-model (env GPU_MODEL, default LATEST-GPU-MODEL) next to the existing
+--gpu-partitions flag. The profile gets a WithModel option instead of a new
+NewProfile parameter, so upstream tests that call NewProfile still compile.
+
+--- a/cmd/dra-example-kubeletplugin/main.go
++++ b/cmd/dra-example-kubeletplugin/main.go
+@@ -64,6 +64,7 @@
+ 	deviceHealth                  bool
+ 	simulateHealthChanges         bool
+ 	gpuPartitions                 int
++	gpuModel                      string
+ 	gpuDeviceStatus               bool
+ 	bindingConditions             bool
+ 	gpuAllowMultipleAllocations   bool
+@@ -84,7 +85,7 @@
+ 
+ var validProfiles = map[string]func(flags Flags) profiles.Profile{
+ 	gpu.ProfileName: func(flags Flags) profiles.Profile {
+-		return gpu.NewProfile(flags.nodeName, flags.numDevices, flags.gpuPartitions, flags.gpuDeviceStatus, flags.bindingConditions, flags.gpuAllowMultipleAllocations, flags.gpuPublishPCIeRoot, helpers.ParsePCIeRoots(flags.pcieRoots))
++		return gpu.NewProfile(flags.nodeName, flags.numDevices, flags.gpuPartitions, flags.gpuDeviceStatus, flags.bindingConditions, flags.gpuAllowMultipleAllocations, flags.gpuPublishPCIeRoot, helpers.ParsePCIeRoots(flags.pcieRoots)).WithModel(flags.gpuModel)
+ 	},
+ 	cpu.ProfileName: func(flags Flags) profiles.Profile {
+ 		return cpu.NewProfile(flags.nodeName, flags.driverName, flags.cpuNUMANodes, flags.cpusPerNUMANode)
+@@ -218,6 +219,13 @@
+ 			Destination: &flags.gpuPartitions,
+ 			EnvVars:     []string{"GPU_PARTITIONS"},
+ 		},
++		&cli.StringFlag{
++			Name:        "gpu-model",
++			Usage:       "Product name published as the \"model\" attribute of every GPU device. Lets several driver instances publish distinct card models.",
++			Value:       gpu.DefaultModel,
++			Destination: &flags.gpuModel,
++			EnvVars:     []string{"GPU_MODEL"},
++		},
+ 		&cli.BoolFlag{
+ 			Name:        "gpu-device-status",
+ 			Usage:       "Enable adding allocated device attributes (e.g., model, uuid, driverVersion) into ResourceClaim.status.devices[].data. Disabled by default.",
+--- a/internal/profiles/gpu/gpu.go
++++ b/internal/profiles/gpu/gpu.go
+@@ -43,6 +43,8 @@
+ 	ProfileName              = "gpu"
+ 	BindingConditions        = "BindingConditions"
+ 	BindingFailureConditions = "BindingFailureConditions"
++	// DefaultModel is the "model" attribute published when no model is configured.
++	DefaultModel = "LATEST-GPU-MODEL"
+ )
+ 
+ type Profile struct {
+@@ -54,6 +56,7 @@
+ 	allowMultipleAllocations bool
+ 	publishPCIeRoot          bool
+ 	pcieRoots                []string
++	model                    string
+ }
+ 
+ func NewProfile(nodeName string, numGPUs int, partitionsPerGPU int, enableDeviceStatus bool, bindingConditions bool, allowMultipleAllocations bool, publishPCIeRoot bool, pcieRoots []string) Profile {
+@@ -66,9 +69,19 @@
+ 		allowMultipleAllocations: allowMultipleAllocations,
+ 		publishPCIeRoot:          publishPCIeRoot,
+ 		pcieRoots:                pcieRoots,
++		model:                    DefaultModel,
+ 	}
+ }
+ 
++// WithModel returns a copy of the profile that publishes model as the "model"
++// attribute of every device. An empty model keeps DefaultModel.
++func (p Profile) WithModel(model string) Profile {
++	if model != "" {
++		p.model = model
++	}
++	return p
++}
++
+ func (p Profile) EnumerateDevices() (resourceslice.DriverResources, error) {
+ 	var pcieRoots []string
+ 	if p.publishPCIeRoot {
+@@ -99,7 +112,7 @@
+ 				StringValue: ptr.To(uuid),
+ 			},
+ 			"model": {
+-				StringValue: ptr.To("LATEST-GPU-MODEL"),
++				StringValue: ptr.To(p.model),
+ 			},
+ 			"driverVersion": {
+ 				VersionValue: ptr.To("1.0.0"),

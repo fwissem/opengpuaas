@@ -1,0 +1,12 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: dra-gpu-portal-controller-leader-election
+  labels:
+    app.kubernetes.io/component: controller
+rules:
+  # controller-runtime leader election: a single Lease holds the lock, so only one
+  # controller replica acts at a time.
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "create", "update"]

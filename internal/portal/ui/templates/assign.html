@@ -1,0 +1,70 @@
+{{define "title"}}Assign a GPU - GPU portal{{end}}
+{{define "content"}}
+<div class="page-header">
+  <h1>Assign a GPU</h1>
+  <p class="muted">Request a GPU slice for one of your namespaces. Choose the namespace and the pool, then the size and the duration.</p>
+</div>
+{{with .Assign}}
+{{if .Error}}<div class="alert alert-danger" role="alert">{{.Error}}</div>{{end}}
+{{if not .Namespaces}}
+{{template "nonamespace"}}
+{{else}}
+<section class="card">
+  <h2>Namespace and pool</h2>
+  <form method="get" action="/assign" class="form">
+    <div class="field">
+      <label for="namespace">Namespace</label>
+      <select id="namespace" name="namespace">
+        {{if not .Namespace}}<option value="">Choose a namespace</option>{{end}}
+        {{range .Namespaces}}<option value="{{.}}"{{if eq . $.Assign.Namespace}} selected{{end}}>{{.}}</option>{{end}}
+      </select>
+    </div>
+    {{if .Pools}}
+    <fieldset class="field">
+      <legend>Pool</legend>
+      {{range .Pools}}
+      <div class="choice">
+        <input type="radio" id="pool-{{.Name}}" name="pool" value="{{.Name}}"{{if .Selected}} checked{{end}}{{if not .Access}} disabled{{end}}>
+        <label for="pool-{{.Name}}">{{.Name}}</label>
+        {{if .Access}}<span class="muted">quota {{if .Used}}{{.Used}}{{else}}?{{end}} of {{.Hard}} devices used</span>
+        {{else}}<span class="label">{{.Reason}}</span> <span class="muted">{{.Message}}</span>{{end}}
+      </div>
+      {{end}}
+    </fieldset>
+    {{end}}
+    <button type="submit" class="btn btn-secondary">{{if .Pools}}Show sizes{{else}}Show pools{{end}}</button>
+  </form>
+</section>
+{{if .Ready}}
+<section class="card">
+  <h2>Request</h2>
+  <form method="post" action="/assign" class="form">
+    <input type="hidden" name="{{$.CSRFField}}" value="{{$.CSRF}}">
+    <input type="hidden" name="namespace" value="{{.Namespace}}">
+    <input type="hidden" name="pool" value="{{.Pool}}">
+    <p class="muted">Namespace {{.Namespace}}, pool {{.Pool}}.</p>
+    <div class="field">
+      <label for="size">Size</label>
+      <select id="size" name="size">
+        {{range .Sizes}}<option value="{{.Memory}}"{{if .Selected}} selected{{end}}>{{.Memory}}{{if .Known}} ({{.Free}} of {{.Total}} free){{end}}</option>{{end}}
+      </select>
+      {{if not .SizesPublished}}<p class="muted">The pool's sizes are not published yet: these come from the inventory, and the controller checks the size.</p>{{end}}
+      <p class="muted">A size with no free device waits until one is released.</p>
+    </div>
+    <div class="field">
+      <label for="duration">Duration</label>
+      <input type="text" id="duration" name="duration" value="{{.Duration}}" size="10" maxlength="32" required>
+      <span class="muted">for example 24h or 90m; at most {{.MaxDuration}}</span>
+    </div>
+    <div class="field">
+      <label for="name">Name (optional)</label>
+      <input type="text" id="name" name="name" value="{{.Name}}" size="30" maxlength="63" pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?">
+      <span class="muted">lower-case letters, digits and '-'; generated when empty</span>
+    </div>
+    <button type="submit" class="btn btn-primary">Assign GPU</button>
+  </form>
+</section>
+{{end}}
+{{end}}
+{{end}}
+{{end}}

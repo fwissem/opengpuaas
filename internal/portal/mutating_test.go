@@ -1,0 +1,332 @@
+package portal
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/fwissem/dra-gpu-portal/internal/auth"
+)
+
+const testWritePath = "/api/v1/test-write"
+
+// writeProbe records what a handler registered through mutating saw.
+type writeProbe struct {
+	called bool
+	id     auth.Identity
+	fresh  FreshChecker
+}
+
+// withWriteRoute registers a fake POST route through mutating.
+func withWriteRoute(s testServer) *writeProbe {
+	p := &writeProbe{}
+	s.srv.writes["POST "+testWritePath] = s.srv.mutating(func(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker) {
+		p.called, p.id, p.fresh = true, id, fresh
+
+		w.WriteHeader(http.StatusNoContent)
+	})
+	return p
+}
+
+// csrfFor returns a cookie and token issued to the identity of token.
+func csrfFor(t *testing.T, s testServer, token string) (*http.Cookie, string) {
+	t.Helper()
+	r := httptest.NewRequest("GET", "/", nil)
+	r.Header.Set(auth.DefaultTokenHeader, token)
+	id, err := s.srv.authn.Authenticate(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	tok, err := s.srv.csrf.Issue(rec, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec.Result().Cookies()[0], tok
+}
+
+func postWrite(s testServer, token string, cookie *http.Cookie, csrf, body string) *httptest.ResponseRecorder {
+	form := url.Values{}
+	if csrf != "" {
+		form.Set(auth.CSRFFieldName, csrf)
+	}
+	payload := form.Encode() + body
+	r := httptest.NewRequest("POST", testWritePath, strings.NewReader(payload))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", testPublicURL)
+	if token != "" {
+		r.Header.Set(auth.DefaultTokenHeader, token)
+	}
+	if cookie != nil {
+		r.AddCookie(cookie)
+	}
+	rec := httptest.NewRecorder()
+	s.handler.ServeHTTP(rec, r)
+	return rec
+}
+
+func TestMutatingRoute(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	p := withWriteRoute(s)
+	cookie, tok := csrfFor(t, s, tokenAlice)
+
+	rec := postWrite(s, tokenAlice, cookie, tok, "")
+	if rec.Code != http.StatusNoContent || !p.called || p.id.User != "alice" {
+		t.Fatalf("code %d, called %v, user %q", rec.Code, p.called, p.id.User)
+	}
+	checkSecurityHeaders(t, rec.Header())
+
+	// The handler sees only the fresh methods.
+	if _, ok := p.fresh.(interface {
+		Can(context.Context, auth.Identity, string, string, string, string, string) (bool, error)
+	}); ok {
+		t.Error("cached Can reachable from a write handler")
+	}
+	if _, ok := p.fresh.(interface {
+		CanCreatePods(context.Context, auth.Identity, string) (bool, error)
+	}); ok {
+		t.Error("cached CanCreatePods reachable from a write handler")
+	}
+	if _, ok := p.fresh.(interface {
+		IsAdmin(context.Context, auth.Identity) (bool, error)
+	}); ok {
+		t.Error("cached IsAdmin reachable from a write handler")
+	}
+	if _, ok := p.fresh.(interface {
+		UserNamespaces(context.Context, auth.Identity) ([]Namespace, error)
+	}); ok {
+		t.Error("cached UserNamespaces reachable from a write handler")
+	}
+	// The fresh view works.
+	if ok, err := p.fresh.CanCreatePodsFresh(context.Background(), p.id, "team-b"); !ok || err != nil {
+		t.Errorf("CanCreatePodsFresh = %v, %v", ok, err)
+	}
+	if list, err := p.fresh.UserNamespacesFresh(context.Background(), p.id); err != nil || len(list) != 2 {
+		t.Errorf("UserNamespacesFresh = %+v, %v", list, err)
+	}
+	if ok, _ := p.fresh.IsAdminFresh(context.Background(), p.id); ok {
+		t.Error("alice is not an admin")
+	}
+}
+
+func TestMutatingRouteRefusals(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	p := withWriteRoute(s)
+	cookie, tok := csrfFor(t, s, tokenAlice)
+	_, rootTok := csrfFor(t, s, tokenRoot)
+	rootCookie, _ := csrfFor(t, s, tokenRoot)
+
+	for name, tt := range map[string]struct {
+		rec  *httptest.ResponseRecorder
+		code int
+	}{
+		"missing CSRF token":        {postWrite(s, tokenAlice, cookie, "", ""), http.StatusForbidden},
+		"missing CSRF cookie":       {postWrite(s, tokenAlice, nil, tok, ""), http.StatusForbidden},
+		"another user's CSRF token": {postWrite(s, tokenAlice, rootCookie, rootTok, ""), http.StatusForbidden},
+		"no identity":               {postWrite(s, "", cookie, tok, ""), http.StatusUnauthorized},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// serial: rows read prebuilt recorders; checks follow the loop
+			if tt.rec.Code != tt.code {
+				t.Fatalf("code = %d, want %d", tt.rec.Code, tt.code)
+			}
+			checkSecurityHeaders(t, tt.rec.Header())
+		})
+	}
+	if p.called {
+		t.Fatal("handler reached by a refused request")
+	}
+
+	// A token revoked after being cached is refused on writes at once.
+	if rec := s.do("GET", "/api/v1/me", "alice"); rec.Code != 200 {
+		t.Fatal(rec.Code)
+	}
+	s.tokens.mu.Lock()
+	s.tokens.revoked[tokenAlice] = true
+	s.tokens.mu.Unlock()
+	if rec := s.do("GET", "/api/v1/me", "alice"); rec.Code != 200 {
+		t.Fatal("read route should still use the cached identity")
+	}
+	if rec := postWrite(s, tokenAlice, cookie, tok, ""); rec.Code != http.StatusUnauthorized || p.called {
+		t.Fatalf("write with a revoked token: %d", rec.Code)
+	}
+
+	// A failing token review is 503.
+	s.tokens.mu.Lock()
+	s.tokens.revoked[tokenAlice] = false
+	s.tokens.err = errors.New("api down")
+	s.tokens.mu.Unlock()
+	if rec := postWrite(s, tokenAlice, cookie, tok, ""); rec.Code != http.StatusServiceUnavailable || p.called {
+		t.Fatalf("write during a review outage: %d", rec.Code)
+	}
+}
+
+func TestMutatingBodyLimit(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	cookie, tok := csrfFor(t, s, tokenAlice)
+	var readErr error
+	s.srv.writes["POST "+testWritePath] = s.srv.mutating(func(_ http.ResponseWriter, r *http.Request, _ auth.Identity, _ FreshChecker) {
+		_, readErr = io.Copy(io.Discard, r.Body)
+	})
+	r := httptest.NewRequest("POST", testWritePath, strings.NewReader(strings.Repeat("a", MaxWriteBodyBytes+1)))
+	r.Header.Set(auth.DefaultTokenHeader, tokenAlice)
+	r.Header.Set(auth.CSRFHeaderName, tok)
+	r.Header.Set("Origin", testPublicURL)
+	r.AddCookie(cookie)
+	s.handler.ServeHTTP(httptest.NewRecorder(), r)
+	var maxErr *http.MaxBytesError
+	if !errors.As(readErr, &maxErr) {
+		t.Fatalf("body not limited to %d bytes: %v", MaxWriteBodyBytes, readErr)
+	}
+}
+
+func TestMethodsOnWritePath(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	withWriteRoute(s)
+	rec := s.do("GET", testWritePath, "alice")
+	if rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != "POST" {
+		t.Fatalf("GET on a write path: %d, Allow %q", rec.Code, rec.Header().Get("Allow"))
+	}
+	rec = s.do("PUT", "/api/v1/me", "alice")
+	if rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != "GET, HEAD" {
+		t.Fatalf("PUT on a read path: %d, Allow %q", rec.Code, rec.Header().Get("Allow"))
+	}
+}
+
+// TestEveryWriteRouteIsWrapped checks the route table: every non-GET route
+// goes through mutating, and the form routes are there.
+func TestEveryWriteRouteIsWrapped(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	for _, want := range []string{"POST " + routeAssign, "POST " + routeRelease, "POST " + routeRenew,
+		"POST " + routeAdminRenew, "POST " + routeAdminDelete, "POST " + routeAdminQuotaCreate, "POST " + routeAdminQuotaUpdate,
+		"POST " + routeAdminQuotaDelete} {
+		if _, ok := s.srv.writes[want]; !ok {
+			t.Errorf("write route %q is missing", want)
+		}
+	}
+	for key, h := range s.srv.writes {
+		method, path, ok := strings.Cut(key, " ")
+		if !ok || method == http.MethodGet || method == http.MethodHead || !strings.HasPrefix(path, "/") {
+			t.Errorf("write route %q: want \"METHOD /path\" with a method other than GET or HEAD", key)
+		}
+		if _, ok := h.(*mutatingHandler); !ok {
+			t.Errorf("write route %q is not registered through mutating", key)
+		}
+	}
+	for path := range s.srv.api {
+		if _, ok := s.srv.writes["POST "+path]; ok {
+			t.Logf("path %s has both read and write routes", path)
+		}
+	}
+	// The check itself catches an unwrapped route.
+	s.srv.writes["POST /api/v1/bad"] = http.NotFoundHandler()
+	if _, ok := s.srv.writes["POST /api/v1/bad"].(*mutatingHandler); ok {
+		t.Fatal("an unwrapped handler passed the check")
+	}
+}
+
+// TestRefusedWriteLogsIdentity checks that a cross-origin or unauthenticated
+// write is logged with who it claims to be: the authenticated user on an
+// admin route, the claimed (never trusted) user and a token hash prefix on a
+// user route, and never the token itself.
+func TestRefusedWriteLogsIdentity(t *testing.T) {
+	t.Parallel()
+	const secret = tokenAlice
+	wantHash := auth.TokenKey(secret)[:8]
+
+	for _, tt := range []struct {
+		name    string
+		admin   bool
+		token   string
+		claimed string
+		origin  string
+		bearer  bool              // the token travels as "Authorization: Bearer"
+		dupUser bool              // the user header is given twice
+		want    map[string]string // attribute -> value; "" means absent
+	}{
+		{"user route, cross-origin", false, secret, "alice", "https://evil.example", false, false,
+			map[string]string{"claimedUser": "alice", "tokenHash": wantHash, "user": ""}},
+		{"user route, no token", false, "", "mallory", testPublicURL, false, false,
+			map[string]string{"claimedUser": "mallory", "tokenHash": ""}},
+		{"user route, hostile value", false, secret, "a\nb\x1b[31m" + strings.Repeat("x", 100), "https://evil.example", false, false,
+			map[string]string{"claimedUser": "a?b?[31m" + strings.Repeat("x", 64-8), "tokenHash": wantHash}},
+		{"user route, bearer fallback", false, "", "alice", "https://evil.example", true, false,
+			map[string]string{"claimedUser": "alice", "tokenHash": wantHash}},
+		{"user route, user header twice", false, secret, "alice", "https://evil.example", false, true,
+			map[string]string{"claimedUser": "alice", "claimedUserCount": "2"}},
+		{"user route, bidi override", false, secret, "ali\xe2\x80\xaece\xe2\x80\x8b", "https://evil.example", false, false,
+			map[string]string{"claimedUser": "ali?ce?"}},
+		{"user route, character straddling the limit", false, secret, strings.Repeat("x", 63) + "\xc3\xa9y", "https://evil.example", false, false,
+			map[string]string{"claimedUser": strings.Repeat("x", 63)}},
+		{"admin route, cross-origin", true, tokenRoot, "root", "https://evil.example", false, false,
+			map[string]string{"user": "root", "claimedUser": "", "tokenHash": ""}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			h := func(w http.ResponseWriter, _ *http.Request, _ auth.Identity, _ FreshChecker) {
+				w.WriteHeader(http.StatusNoContent)
+			}
+			if tt.admin {
+				s.srv.writes["POST "+testWritePath] = s.srv.mutatingAdmin(h)
+			} else {
+				s.srv.writes["POST "+testWritePath] = s.srv.mutating(h)
+			}
+			r := httptest.NewRequest("POST", testWritePath, strings.NewReader(""))
+			r.Header.Set("Origin", tt.origin)
+			r.Header.Set(auth.DefaultUserHeader, tt.claimed)
+			if tt.dupUser {
+				r.Header.Add(auth.DefaultUserHeader, "bob")
+			}
+			switch {
+			case tt.bearer:
+				s.srv.cfg.AcceptBearer = true
+				r.Header.Set("Authorization", "Bearer "+secret)
+			case tt.token != "":
+				r.Header.Set(auth.DefaultTokenHeader, tt.token)
+			}
+			r.AddCookie(&http.Cookie{Name: "_oauth2_proxy", Value: "cookie-secret"})
+			s.handler.ServeHTTP(httptest.NewRecorder(), r)
+
+			out := s.logs.String()
+			for _, banned := range []string{tt.token, secret, "cookie-secret"} {
+				if banned != "" && strings.Contains(out, banned) {
+					t.Fatalf("log carries %q: %s", banned, out)
+				}
+			}
+			var rec map[string]any
+			for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+				var m map[string]any
+				if json.Unmarshal([]byte(line), &m) == nil && m["path"] == testWritePath && m["msg"] != "request" {
+					rec = m
+				}
+			}
+			if rec == nil {
+				t.Fatalf("no refusal logged: %s", out)
+			}
+			for attr, want := range tt.want {
+				got, present := rec[attr].(string)
+				if f, ok := rec[attr].(float64); ok {
+					got, present = strconv.Itoa(int(f)), true
+				}
+				if want == "" && present {
+					t.Errorf("%s = %q, want absent", attr, got)
+				} else if want != "" && got != want {
+					t.Errorf("%s = %q, want %q", attr, got, want)
+				}
+			}
+		})
+	}
+}

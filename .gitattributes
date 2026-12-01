@@ -1,0 +1,17 @@
+# Store text with LF in the repository and check it out with LF everywhere,
+# so shell scripts and manifests run on Linux even when edited on Windows.
+* text=auto eol=lf
+
+# Windows scripts keep Windows line endings.
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# Never touch binary assets.
+*.png binary
+*.jpg binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+*.tar binary
+*.gz binary
