@@ -2657,11 +2657,13 @@ spec:
     name: maxDuration
   - expression: variables.maxDuration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
     name: maxDurationValid
-  - expression: object.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
+  - expression: has(object.spec.duration) && object.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
       && duration(object.spec.duration) > duration('0s')
     name: durationValid
+  - expression: '!variables.isCreate && has(oldObject.spec.duration) && oldObject.spec.duration.matches(r''^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$'')'
+    name: oldDurationValid
   - expression: '!variables.isCreate && variables.durationChanged && variables.durationValid
-      && duration(object.spec.duration) > duration(oldObject.spec.duration)'
+      && variables.oldDurationValid && duration(object.spec.duration) > duration(oldObject.spec.duration)'
     name: renewal
   - expression: '!variables.isCreate && has(oldObject.status) && has(oldObject.status.team)
       ? oldObject.status.team : ""'
@@ -2741,7 +2743,12 @@ spec:
     name: thisPool
   - expression: request.operation == "CREATE"
     name: isCreate
-  - expression: '!variables.isCreate && duration(object.spec.duration) > duration(oldObject.spec.duration)'
+  - expression: has(object.spec.duration) && object.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
+    name: durationValid
+  - expression: '!variables.isCreate && has(oldObject.spec.duration) && oldObject.spec.duration.matches(r''^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$'')'
+    name: oldDurationValid
+  - expression: '!variables.isCreate && variables.durationValid && variables.oldDurationValid
+      && duration(object.spec.duration) > duration(oldObject.spec.duration)'
     name: renewal
   - expression: 'has(object.spec.memory) ? string(object.spec.memory) : ""'
     name: memory
@@ -2799,7 +2806,12 @@ spec:
     name: thisTeam
   - expression: request.operation == "CREATE"
     name: isCreate
-  - expression: '!variables.isCreate && duration(object.spec.duration) > duration(oldObject.spec.duration)'
+  - expression: has(object.spec.duration) && object.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
+    name: durationValid
+  - expression: '!variables.isCreate && has(oldObject.spec.duration) && oldObject.spec.duration.matches(r''^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$'')'
+    name: oldDurationValid
+  - expression: '!variables.isCreate && variables.durationValid && variables.oldDurationValid
+      && duration(object.spec.duration) > duration(oldObject.spec.duration)'
     name: renewal
 ---
 apiVersion: admissionregistration.k8s.io/v1
