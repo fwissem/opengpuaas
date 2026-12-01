@@ -1139,12 +1139,6 @@ rules:
   - create
   - patch
   - delete
-- apiGroups:
-  - ""
-  resources:
-  - namespaces
-  verbs:
-  - patch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -2774,107 +2768,6 @@ metadata:
     app.kubernetes.io/component: admission-policies
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
-  name: portal-namespace-protection
-  namespace: opengpuaas
-spec:
-  failurePolicy: Fail
-  matchConditions:
-  - expression: request.userInfo.username.startsWith("system:serviceaccount:")
-    name: is-a-service-account
-  matchConstraints:
-    resourceRules:
-    - apiGroups:
-      - ""
-      apiVersions:
-      - v1
-      operations:
-      - CREATE
-      - UPDATE
-      - DELETE
-      resources:
-      - namespaces
-      - namespaces/*
-  validations:
-  - expression: '!variables.isPortal || variables.isUpdate'
-    message: 'the GPU portal may only patch a namespace: it may not create or delete
-      one, or write a subresource'
-    reason: Forbidden
-  - expression: '!variables.isPortal || !variables.isSystem'
-    message: the GPU portal may not write the system namespaces default, openshift,
-      openshift-* and kube-*
-    reason: Forbidden
-  - expression: |-
-      !variables.isPortal || !variables.isUpdate || ((!has(object.metadata.labels) ||
-
-        object.metadata.labels.all(k, k == variables.optInLabel ||
-          (has(oldObject.metadata.labels) && k in oldObject.metadata.labels &&
-           oldObject.metadata.labels[k] == object.metadata.labels[k]))) &&
-       (!has(oldObject.metadata.labels) ||
-        oldObject.metadata.labels.all(k, k == variables.optInLabel ||
-          (has(object.metadata.labels) && k in object.metadata.labels))))
-    message: the GPU portal may change no label of a namespace other than the opt-in
-      label
-    messageExpression: '"the GPU portal may change no label of a namespace other than
-      the opt-in label " + variables.optInLabel'
-    reason: Forbidden
-  - expression: '!variables.isPortal || !variables.isUpdate || !has(object.metadata.labels)
-      || !(variables.optInLabel in object.metadata.labels) || object.metadata.labels[variables.optInLabel]
-      == "true"'
-    message: the GPU portal may set the opt-in label of a namespace only to true,
-      or remove it
-    reason: Forbidden
-  - expression: |-
-      !variables.isPortal || !variables.isUpdate || ((!has(object.metadata.annotations) ||
-
-        object.metadata.annotations.all(k, k == variables.maxDurationAnnotation ||
-          (has(oldObject.metadata.annotations) && k in oldObject.metadata.annotations &&
-           oldObject.metadata.annotations[k] == object.metadata.annotations[k]))) &&
-       (!has(oldObject.metadata.annotations) ||
-        oldObject.metadata.annotations.all(k, k == variables.maxDurationAnnotation ||
-          (has(object.metadata.annotations) && k in object.metadata.annotations))))
-    message: the GPU portal may change no annotation of a namespace other than opengpuaas.io/max-duration
-    reason: Forbidden
-  - expression: |-
-      !variables.isPortal || !variables.isUpdate || !has(object.metadata.annotations) || !(variables.maxDurationAnnotation in object.metadata.annotations) || (size(object.metadata.annotations[variables.maxDurationAnnotation]) <= 32 &&
-
-       object.metadata.annotations[variables.maxDurationAnnotation].matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$') &&
-       duration(object.metadata.annotations[variables.maxDurationAnnotation]) > duration('0s'))
-    message: the GPU portal may set opengpuaas.io/max-duration only to a positive
-      duration such as 72h, or remove it
-    reason: Forbidden
-  - expression: |-
-      !variables.isPortal || !variables.isUpdate || (has(object.spec) == has(oldObject.spec) && (!has(object.spec) || object.spec == oldObject.spec) &&
-
-       has(object.metadata.finalizers) == has(oldObject.metadata.finalizers) &&
-       (!has(object.metadata.finalizers) || object.metadata.finalizers == oldObject.metadata.finalizers) &&
-       has(object.metadata.ownerReferences) == has(oldObject.metadata.ownerReferences) &&
-       (!has(object.metadata.ownerReferences) || object.metadata.ownerReferences == oldObject.metadata.ownerReferences))
-    message: the GPU portal may not change the spec, finalizers or owner references
-      of a namespace
-    reason: Forbidden
-  variables:
-  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
-    name: portalServiceAccount
-  - expression: '"opengpuaas/enabled"'
-    name: optInLabel
-  - expression: '"opengpuaas.io/max-duration"'
-    name: maxDurationAnnotation
-  - expression: request.userInfo.username == variables.portalServiceAccount
-    name: isPortal
-  - expression: request.operation == "UPDATE" && (!has(request.subResource) || request.subResource
-      == "")
-    name: isUpdate
-  - expression: request.name == "default" || request.name == "openshift" || request.name.startsWith("openshift-")
-      || request.name.startsWith("kube-")
-    name: isSystem
----
-apiVersion: admissionregistration.k8s.io/v1
-kind: ValidatingAdmissionPolicy
-metadata:
-  labels:
-    app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: opengpuaas
-    app.kubernetes.io/part-of: opengpuaas
   name: portal-quota-protection
   namespace: opengpuaas
 spec:
@@ -3070,20 +2963,6 @@ metadata:
   namespace: opengpuaas
 spec:
   policyName: policy-params-protection
-  validationActions:
-  - Deny
----
-apiVersion: admissionregistration.k8s.io/v1
-kind: ValidatingAdmissionPolicyBinding
-metadata:
-  labels:
-    app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: opengpuaas
-    app.kubernetes.io/part-of: opengpuaas
-  name: portal-namespace-protection
-  namespace: opengpuaas
-spec:
-  policyName: portal-namespace-protection
   validationActions:
   - Deny
 ---

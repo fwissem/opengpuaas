@@ -70,14 +70,3 @@ rules:
   - apiGroups: [""]
     resources: ["resourcequotas"]
     verbs: ["create", "patch", "delete"]
-  # Admin view, /admin/quotas (Enable namespace, Disable namespace, maximum
-  # duration): patch a namespace's opt-in label and its annotation
-  # opengpuaas.io/max-duration, for administrators only
-  # (IsAdminFresh on every write). No update, create or delete. RBAC cannot
-  # narrow this to two keys; the admission policy portal-namespace-protection
-  # (deploy/base/policies) enforces it for the portal's ServiceAccount: every
-  # other label and annotation, the spec, and the system namespaces stay as
-  # they are. get is in the read rule above.
-  - apiGroups: [""]
-    resources: ["namespaces"]
-    verbs: ["patch"]

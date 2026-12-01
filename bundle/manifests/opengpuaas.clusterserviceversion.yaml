@@ -198,7 +198,6 @@ spec:
           - get
           - list
           - watch
-          - patch
         - apiGroups:
           - ""
           resources:
@@ -300,6 +299,12 @@ spec:
           - namespaces
           verbs:
           - delete
+        - apiGroups:
+          - ""
+          resources:
+          - namespaces
+          verbs:
+          - patch
         - apiGroups:
           - ""
           resourceNames:
@@ -549,7 +554,6 @@ spec:
           - gpureservation-policy
           - pod-access-protection
           - policy-params-protection
-          - portal-namespace-protection
           - portal-quota-protection
           resources:
           - validatingadmissionpolicies
@@ -570,7 +574,6 @@ spec:
           - gpureservation-policy
           - pod-access-protection
           - policy-params-protection
-          - portal-namespace-protection
           - portal-quota-protection
           resources:
           - validatingadmissionpolicybindings
@@ -596,6 +599,16 @@ spec:
           verbs:
           - get
           - patch
+        - apiGroups:
+          - admissionregistration.k8s.io
+          resourceNames:
+          - portal-namespace-protection
+          resources:
+          - validatingadmissionpolicies
+          - validatingadmissionpolicybindings
+          verbs:
+          - get
+          - delete
         - apiGroups:
           - oauth.openshift.io
           resources:

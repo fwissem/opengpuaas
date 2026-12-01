@@ -118,9 +118,8 @@ type Server struct {
 	// writes are accepted from; empty when the URL is missing or invalid,
 	// and writes then answer 503 (mutating.go).
 	publicOrigin string
-	// fence and nsFence are the states of the quota fence check and of the
-	// namespace fence check (admin_fence.go).
-	fence, nsFence fenceState
+	// fence is the state of the quota fence check (admin_fence.go).
+	fence fenceState
 	// history is the cache of the Admin view's history (admin.go).
 	history historyCache
 	now     func() time.Time
@@ -145,7 +144,6 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		now: time.Now, pages: pages, static: ui.Static(), log: log}
 	s.publicOrigin, _ = ParsePublicURL(cfg.PublicURL)
 	s.fence.reason = fenceNotChecked
-	s.nsFence.reason = nsFenceNotChecked
 	s.limiter = newRateLimiter(WriteRateLimit, WriteRateWindow, func() time.Time { return s.now() })
 	s.api = map[string]http.HandlerFunc{
 		routeMe:             s.handleMe,
@@ -178,10 +176,6 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		http.MethodPost + " " + routeAdminQuotaCreate: s.mutatingAdmin(s.handleAdminQuotaCreate),
 		http.MethodPost + " " + routeAdminQuotaUpdate: s.mutatingAdmin(s.handleAdminQuotaUpdate),
 		http.MethodPost + " " + routeAdminQuotaDelete: s.mutatingAdmin(s.handleAdminQuotaDelete),
-		// The namespace writes (admin_namespaces.go).
-		http.MethodPost + " " + routeAdminNamespaceEnable:      s.mutatingAdmin(s.handleAdminNamespaceEnable),
-		http.MethodPost + " " + routeAdminNamespaceDisable:     s.mutatingAdmin(s.handleAdminNamespaceDisable),
-		http.MethodPost + " " + routeAdminNamespaceMaxDuration: s.mutatingAdmin(s.handleAdminNamespaceMaxDuration),
 	}
 	return s, nil
 }

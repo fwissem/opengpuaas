@@ -460,7 +460,6 @@ var policyNames = []string{
 	"controller-restrictions-claims",
 	"controller-restrictions-assignments",
 	"portal-quota-protection",
-	"portal-namespace-protection",
 }
 
 // policyParamsKey is the ConfigMap of policyParamsName, where the suite's
@@ -728,10 +727,6 @@ func waitForEnforcement(ctx context.Context) error {
 			ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: on.Name},
 			Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}},
 		}), "the GPU portal may write only the quotas it manages"},
-		{"portal-namespace-protection", func(ctx context.Context) error {
-			return portal.Patch(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: on.Name}},
-				client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"probe":"x"}}}`)), client.DryRunAll)
-		}, namespaceDenialLabel},
 	}
 	if len(probes) != len(policyNames) {
 		return fmt.Errorf("%d probes for %d policies", len(probes), len(policyNames))

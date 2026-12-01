@@ -27,7 +27,6 @@ func newTestServerPublicURL(t *testing.T, publicURL string) testServer {
 	}
 	srv.now = s.clk.Now
 	srv.CheckQuotaFence(context.Background())
-	srv.CheckNamespaceFence(context.Background())
 	s.srv, s.handler = srv, srv.Handler()
 	return s
 }
@@ -210,8 +209,8 @@ func TestWritesDisabledWithoutPublicURL(t *testing.T) {
 				checkSecurityHeaders(t, rec.Header())
 				n++
 			}
-			if n != 12 {
-				t.Errorf("%d write routes checked, want 12", n)
+			if n != 9 {
+				t.Errorf("%d write routes checked, want 9", n)
 			}
 			if s.kube.get("team-b", "gpu-x") == nil || len(s.kube.created) != 0 || len(s.kube.patches) != 0 ||
 				len(s.kube.quotas) != quotas || len(s.kube.quotaPatches) != 0 || len(s.kube.recorded) != 0 ||
