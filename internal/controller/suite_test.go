@@ -727,7 +727,7 @@ func waitForEnforcement(ctx context.Context) (err error) {
 		return fmt.Errorf("create the probe GPUTeam: %w", err)
 	}
 	defer func() {
-		if derr := adminClient.Delete(context.Background(), offTeam); derr != nil {
+		if derr := adminClient.Delete(context.WithoutCancel(ctx), offTeam); derr != nil {
 			err = errors.Join(err, fmt.Errorf("delete the probe GPUTeam: %w", derr))
 		}
 	}()
