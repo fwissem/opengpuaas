@@ -8,7 +8,13 @@ import (
 	"unicode/utf8"
 
 	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
 // maxDisplayLength bounds status.model and status.card (the CRD allows 64):
@@ -58,6 +64,40 @@ func (r *GPUReservationReconciler) deviceInfo(ctx context.Context, res resourcev
 	}
 	d.model, d.card = truncate(d.model, maxDisplayLength), truncate(d.card, maxDisplayLength)
 	return d, true, nil
+}
+
+// readableDevice names the allocated device as the portal does (pools.Catalog),
+// from the pool's GPUPool (a missing one has the defaults) and the pool's
+// current inventory. When the device cannot be named now (the class or the
+// device left the slices, or a read failed) prev is kept: the name is display
+// data and never blocks a reservation.
+func (r *GPUReservationReconciler) readableDevice(ctx context.Context, pool string, res resourcev1.DeviceRequestAllocationResult, prev string) string {
+	name, err := r.deviceName(ctx, pool, res)
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "name the allocated device; keeping the previous readable name", "pool", pool, "device", res.Device)
+		return prev
+	}
+	if name == "" {
+		return prev
+	}
+	return truncate(name, maxReadableLength)
+}
+
+func (r *GPUReservationReconciler) deviceName(ctx context.Context, pool string, res resourcev1.DeviceRequestAllocationResult) (string, error) {
+	var class resourcev1.DeviceClass
+	if err := r.client.Get(ctx, client.ObjectKey{Name: pool}, &class); err != nil {
+		return "", client.IgnoreNotFound(err)
+	}
+	inv, err := inventory.Read(ctx, r.client, &class, DriverName(&class), r.inventoryOptions())
+	if err != nil {
+		return "", fmt.Errorf("read the inventory of pool %s: %w", pool, err)
+	}
+	obj := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: pool}, Spec: v1alpha1.GPUPoolSpec{Enabled: true}}
+	if err := r.client.Get(ctx, client.ObjectKey{Name: pool}, obj); err != nil && !apierrors.IsNotFound(err) {
+		return "", fmt.Errorf("get GPUPool %s: %w", pool, err)
+	}
+	name, _ := catalogOf(obj, inv).DeviceName(pool, res.Pool, res.Device)
+	return name, nil
 }
 
 // warnMissingAttribute logs, once per device and attribute, that the device

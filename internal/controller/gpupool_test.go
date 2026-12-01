@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,7 +74,7 @@ func TestListedPoolStatus(t *testing.T) {
 	if st.Cards != 1 || st.Model != testModelA || st.CardMemory == nil || st.CardMemory.Cmp(cardMemory80) != 0 {
 		t.Errorf("figures %+v", st)
 	}
-	if st.ReadableName != "pool-x" || st.ObservedGeneration != 3 {
+	if st.ReadableName != testModelA+" 80 GB" || st.ObservedGeneration != 3 {
 		t.Errorf("readableName %q, observedGeneration %d", st.ReadableName, st.ObservedGeneration)
 	}
 	condition(t, st, v1alpha1.PoolConditionDeviceClassFound, metav1.ConditionTrue, v1alpha1.PoolReasonDeviceClassFound)
@@ -95,6 +96,18 @@ func TestListedPoolStatus(t *testing.T) {
 	}
 	if st := listedStatus(gpuPool("pool-x", "Sim A", 1), one); st.ReadableName != "Sim A" {
 		t.Errorf("display name: readableName %q", st.ReadableName)
+	}
+	// Cards that differ give the model alone; no model gives the pool name.
+	if st := listedStatus(gpuPool("pool-x", "", 1), fakePool(t, testDevice("a-0", testModelA, "GPU-0", "80Gi"), testDevice("b-0", testModelA, "GPU-1", "40Gi"))); st.ReadableName != testModelA {
+		t.Errorf("cards that differ: readableName %q", st.ReadableName)
+	}
+	if st := listedStatus(gpuPool("pool-x", "", 1), fakePool(t)); st.ReadableName != "pool-x" {
+		t.Errorf("no devices: readableName %q", st.ReadableName)
+	}
+	// A model longer than the CRD allows is cut, and so is the name made of it.
+	long := strings.Repeat("m", 100)
+	if st := listedStatus(gpuPool("pool-x", "", 1), fakePool(t, testDevice("a-0", long, "GPU-0", "80Gi"))); len(st.Model) != 64 || len(st.ReadableName) > 128 {
+		t.Errorf("long model: model %d bytes, readableName %d bytes", len(st.Model), len(st.ReadableName))
 	}
 
 	// The class exists and the driver publishes nothing.
@@ -174,6 +187,12 @@ func TestProtectedPoolStatus(t *testing.T) {
 	if st.ReadableName != "Renamed" || st.ObservedGeneration != 2 {
 		t.Errorf("readableName %q, observedGeneration %d, want Renamed and 2", st.ReadableName, st.ObservedGeneration)
 	}
+	// Without a display name the kept model and card memory name the pool.
+	obj.Spec.DisplayName = ""
+	if st := protectedStatus(obj, fakePool(t)); st.ReadableName != testModelA+" 80 GB" {
+		t.Errorf("readableName %q, want the kept model and memory", st.ReadableName)
+	}
+	obj.Spec.DisplayName = "Renamed"
 	condition(t, st, v1alpha1.PoolConditionSlicesSeen, metav1.ConditionTrue, v1alpha1.PoolReasonSlicesSeen)
 	condition(t, st, v1alpha1.PoolConditionDeviceClassFound, metav1.ConditionTrue, v1alpha1.PoolReasonDeviceClassFound)
 	condition(t, st, v1alpha1.PoolConditionListed, metav1.ConditionTrue, v1alpha1.PoolReasonInPoolList)

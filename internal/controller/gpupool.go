@@ -15,12 +15,22 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // The publisher also keeps one GPUPool per listed pool: it creates the
 // missing ones and writes the status of all of them from the inventories it
 // has just built (Rule 2: the figures come only from inventory.Build). It
 // never writes a spec; a deleted object is recreated with the defaults.
+
+// maxReadableLength bounds status.readableName and the info metric's name.
+const maxReadableLength = 128
+
+// catalogOf is the one-pool catalog of a GPUPool object and its inventory
+// (nil when its DeviceClass is missing), which names the pool and its devices.
+func catalogOf(obj *v1alpha1.GPUPool, inv *inventory.Pool) *pools.Catalog {
+	return pools.NewCatalog([]string{obj.Name}, []v1alpha1.GPUPool{*obj}, map[string]*inventory.Pool{obj.Name: inv})
+}
 
 // poolCondition is a status condition of a GPUPool at the object's generation.
 func poolCondition(typ string, ok bool, reasonTrue, reasonFalse, message string, generation int64) metav1.Condition {
@@ -58,30 +68,32 @@ func protectedStatus(obj *v1alpha1.GPUPool, pool *inventory.Pool) v1alpha1.GPUPo
 	return buildListedStatus(obj, pool, true)
 }
 
-func buildListedStatus(obj *v1alpha1.GPUPool, pool *inventory.Pool, keepFigures bool) v1alpha1.GPUPoolStatus {
+func buildListedStatus(obj *v1alpha1.GPUPool, inv *inventory.Pool, keepFigures bool) v1alpha1.GPUPoolStatus {
 	gen := obj.Generation
-	st := v1alpha1.GPUPoolStatus{ObservedGeneration: gen, ReadableName: obj.Spec.DisplayName}
-	if st.ReadableName == "" {
-		st.ReadableName = obj.Name
-	}
+	st := v1alpha1.GPUPoolStatus{ObservedGeneration: gen}
 	if keepFigures {
 		old := obj.Status
 		st.Model, st.Cards, st.CardMemory, st.Sizes = old.Model, old.Cards, old.CardMemory, old.Sizes
-	} else if pool != nil {
-		st.Model = pool.Model
-		st.Cards = int32(len(pool.Cards)) //nolint:gosec // G115: the cards of one pool, far below MaxInt32
-		for _, s := range pool.Sizes {
-			st.Sizes = append(st.Sizes, s.Memory.DeepCopy())
-		}
-		// shortcut: the readable name of 4a is the display name or the object name; model and memory come in 4c.
-		if len(pool.Cards) > 0 && !pool.Cards[0].FullSize.IsZero() &&
-			!slices.ContainsFunc(pool.Cards, func(c inventory.Card) bool { return c.FullSize.Cmp(pool.Cards[0].FullSize) != 0 }) {
-			m := pool.Cards[0].FullSize.DeepCopy()
-			st.CardMemory = &m
+		st.ReadableName = pools.Title(obj.Spec.DisplayName, obj.Name, st.Model, st.CardMemory)
+	} else {
+		p, _ := catalogOf(obj, inv).Pool(obj.Name)
+		st.ReadableName = p.Title
+		if inv != nil {
+			st.Model = p.Model
+			st.Cards = int32(p.Cards) //nolint:gosec // G115: the cards of one pool, far below MaxInt32
+			for _, s := range p.Sizes {
+				st.Sizes = append(st.Sizes, s.DeepCopy())
+			}
+			if !p.CardMemory.IsZero() {
+				m := p.CardMemory.DeepCopy()
+				st.CardMemory = &m
+			}
 		}
 	}
+	// The status holds what its CRD allows: the driver supplies the model.
+	st.Model, st.ReadableName = truncate(st.Model, maxDisplayLength), truncate(st.ReadableName, maxReadableLength)
 	st.Conditions = withConditions(obj.Status.Conditions,
-		poolCondition(v1alpha1.PoolConditionDeviceClassFound, pool != nil,
+		poolCondition(v1alpha1.PoolConditionDeviceClassFound, inv != nil,
 			v1alpha1.PoolReasonDeviceClassFound, v1alpha1.PoolReasonDeviceClassNotFound, "the DeviceClass does not exist", gen),
 		poolCondition(v1alpha1.PoolConditionSlicesSeen, len(st.Sizes) > 0,
 			v1alpha1.PoolReasonSlicesSeen, v1alpha1.PoolReasonNoDevices, "the driver publishes no device with a size for the pool", gen),
@@ -101,7 +113,7 @@ func unlistedStatus(obj *v1alpha1.GPUPool) v1alpha1.GPUPoolStatus {
 // status of every GPUPool. A listed pool in protected (its class exists but
 // the driver has shown nothing yet, inside the start-up grace) keeps its
 // figures. Failures are joined; one object failing does not stop the others.
-func (p *SizesPublisher) syncGPUPools(ctx context.Context, pools map[string]*inventory.Pool, protected map[string]bool) error {
+func (p *SizesPublisher) syncGPUPools(ctx context.Context, invs map[string]*inventory.Pool, protected map[string]bool) error {
 	var list v1alpha1.GPUPoolList
 	if err := p.reader.List(ctx, &list); err != nil {
 		return fmt.Errorf("list GPUPools: %w", err)
@@ -131,7 +143,9 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, pools map[string]*inv
 		if protected[name] {
 			want = protectedStatus
 		}
-		errs = append(errs, p.writePoolStatus(ctx, obj, want(obj, pools[name])))
+		st := want(obj, invs[name])
+		recordPoolInfo(name, st.ReadableName, st.Model)
+		errs = append(errs, p.writePoolStatus(ctx, obj, st))
 	}
 	for name, obj := range have {
 		if !slices.Contains(p.pools, name) {

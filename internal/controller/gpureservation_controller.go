@@ -889,7 +889,7 @@ func (r *GPUReservationReconciler) noPoolAccess(ga *v1alpha1.GPUReservation, poo
 	r.reject(ga, v1alpha1.ReasonNoPoolAccess, fmt.Sprintf(
 		"namespace %s has no GPU quota for pool %s; ask an administrator to grant access by creating a ResourceQuota with %s",
 		ga.Namespace, pool, quotaResource(pool)))
-	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model, ga.Status.Card = "", "", "", ""
+	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model, ga.Status.Card, ga.Status.ReadableDevice = "", "", "", "", ""
 	ga.Status.Consumers = nil
 }
 
@@ -1127,7 +1127,7 @@ func unknownSizeMessage(pool *inventory.Pool, size resource.Quantity) string {
 // publish recovers it.
 func (r *GPUReservationReconciler) unknownSize(ga *v1alpha1.GPUReservation, pool *inventory.Pool) {
 	r.reject(ga, v1alpha1.ReasonUnknownSize, unknownSizeMessage(pool, ga.Spec.Memory))
-	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model, ga.Status.Card = "", "", "", ""
+	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model, ga.Status.Card, ga.Status.ReadableDevice = "", "", "", "", ""
 	ga.Status.Consumers = nil
 }
 
@@ -1239,14 +1239,14 @@ func (r *GPUReservationReconciler) conflict(ga *v1alpha1.GPUReservation, msg str
 		r.recorder.Event(ga, corev1.EventTypeWarning, eventNameConflict, msg)
 	}
 	ga.Status.Phase = v1alpha1.PhaseFailed
-	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model, ga.Status.Card = "", "", "", ""
+	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model, ga.Status.Card, ga.Status.ReadableDevice = "", "", "", "", ""
 	ga.Status.Consumers = nil
 	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonNameConflict, msg)
 }
 
 func (r *GPUReservationReconciler) setPending(ga *v1alpha1.GPUReservation, reason, msg string) {
 	ga.Status.Phase = v1alpha1.PhasePending
-	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model, ga.Status.Card = "", "", "", ""
+	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model, ga.Status.Card, ga.Status.ReadableDevice = "", "", "", "", ""
 	ga.Status.Consumers = nil
 	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, reason, msg)
 }
@@ -1369,8 +1369,13 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 		if found || st.Device != prevDevice {
 			st.Model, st.Card = info.model, info.card
 		}
+		prevName := st.ReadableDevice
+		if st.Device != prevDevice {
+			prevName = "" // the name of another device
+		}
+		st.ReadableDevice = r.readableDevice(ctx, ga.Spec.Pool, results[0], prevName)
 	} else {
-		st.Model, st.Card = "", ""
+		st.Model, st.Card, st.ReadableDevice = "", "", ""
 	}
 	st.Consumers = Consumers(claim.Status.ReservedFor, allocUID)
 	st.Phase = v1alpha1.PhaseReserved
