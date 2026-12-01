@@ -22,18 +22,8 @@ import (
 // and whether it failed. It skips the test when bash or oc is missing.
 func namespaceWritersCheck(t *testing.T) (string, bool) {
 	t.Helper()
-	path := func(env, def string) string {
-		name := os.Getenv(env)
-		if name == "" {
-			name = def
-		}
-		p, err := exec.LookPath(name)
-		if err != nil {
-			t.Skipf("%s (%s, or set %s) not found: the preflight needs both: %v", def, name, env, err)
-		}
-		return filepath.ToSlash(p)
-	}
-	bash, oc := path(bashEnv, "bash"), path(ocEnv, "oc")
+	const why = "the preflight needs both"
+	bash, oc := toolPath(t, bashEnv, "bash", why), toolPath(t, ocEnv, "oc", why)
 	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "preflight.sh"))
 	if err != nil {
 		t.Fatal(err)
@@ -96,8 +86,13 @@ func TestPreflightFailsOnNamespaceWriter(t *testing.T) {
 	})
 
 	remove()
-	poll(t, time.Minute, "check 16 no longer names e2e-labeler", func(context.Context) (bool, string) {
-		out, _ := namespaceWritersCheck(t)
-		return !namesLabeler(out) && !strings.Contains(out, "cannot ask who can change namespaces"), out
+	// A clean cluster passes: the portal no longer patches namespaces, the
+	// operator's own ServiceAccount is ignored by rule, and the installer's
+	// leftovers of the development environment are acknowledged through
+	// PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS, which the script inherits from
+	// this process's environment.
+	poll(t, time.Minute, "check 16 passes and names no subject", func(context.Context) (bool, string) {
+		out, failed := namespaceWritersCheck(t)
+		return !failed && !strings.Contains(out, "FAIL") && strings.Contains(out, "PASS  namespace labels: only cluster administrators"), out
 	})
 }
