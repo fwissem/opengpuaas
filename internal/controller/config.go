@@ -64,8 +64,6 @@ const (
 	ControllerName = "gpuassignment-controller"
 
 	defaultUnschedulableAfter = 2 * time.Minute
-	// DefaultMoveQuotaGrace is the default of Config.MoveQuotaGrace.
-	DefaultMoveQuotaGrace = 2 * time.Minute
 	// DefaultSerializeTimeout is the default of --serialize-timeout.
 	DefaultSerializeTimeout = 5 * time.Minute
 	// DefaultExpiryGrace is the default of --expiry-grace: an expired
@@ -129,25 +127,6 @@ type Config struct {
 	// available (the "position" alternative). Nil means the default: on
 	// when PositionAttribute is set, off otherwise; Validate resolves it.
 	PositionPreference *bool
-	// MoveUnusedReservations lets the controller move a reservation that no
-	// pod uses to a fuller card, one per pool per MoveInterval (move.go).
-	// The policy parameter keys moveUnusedReservations and moveInterval,
-	// when set and valid, override both.
-	MoveUnusedReservations bool
-	// MoveInterval is the shortest time between two moves of a pool. Zero
-	// means DefaultMoveInterval.
-	MoveInterval time.Duration
-	// MoveQuotaGrace is how long, during a move, a new claim refused by the
-	// namespace's quota, a refused allocation pod or no capacity count as
-	// waiting rather than as a failed move: the quota's usage drops only
-	// once the quota controller has seen the old claim go. Zero means
-	// DefaultMoveQuotaGrace.
-	MoveQuotaGrace time.Duration
-	// MoveCorrectionWindow is how long after a MoveFailed verdict a
-	// reservation on the move's target card still corrects it to
-	// ReservationMoved. Zero means the serialize timeout, or the move's
-	// decision cap when that is longer.
-	MoveCorrectionWindow time.Duration
 	// ExpiryGrace is how long after its expiry an assignment is deleted,
 	// once the pods that still use its claim are stopped (--expiry-grace).
 	// Nil means DefaultExpiryGrace; zero deletes at expiry. Validate
@@ -275,26 +254,6 @@ func (c *Config) Validate() error {
 	}
 	if c.SerializeTimeout == 0 {
 		c.SerializeTimeout = DefaultSerializeTimeout
-	}
-	if c.MoveInterval < 0 {
-		errs = append(errs, fmt.Errorf("move interval must not be negative, got %s", c.MoveInterval))
-	}
-	if c.MoveInterval == 0 {
-		c.MoveInterval = DefaultMoveInterval
-	}
-	if c.MoveQuotaGrace < 0 {
-		errs = append(errs, fmt.Errorf("move quota grace must be positive, got %s", c.MoveQuotaGrace))
-	}
-	if c.MoveQuotaGrace == 0 {
-		c.MoveQuotaGrace = DefaultMoveQuotaGrace
-	}
-	if c.MoveCorrectionWindow < 0 {
-		errs = append(errs, fmt.Errorf("move correction window must not be negative, got %s", c.MoveCorrectionWindow))
-	}
-	if c.MoveUnusedReservations && !c.SerializePerPool {
-		// A move counts on the gate: no other placement of the pool may
-		// race the claim being made again.
-		errs = append(errs, errors.New("moving unused reservations needs --serialize-per-pool=true"))
 	}
 	if c.PositionAttribute != "" {
 		// Written into the claim's CEL selector, as the card attribute.

@@ -191,14 +191,6 @@ type DRAGPUPortalPlacement struct {
 	// PositionPreference turns the position preference on.
 	// +optional
 	PositionPreference *bool `json:"positionPreference,omitempty"`
-	// MoveUnusedReservations lets the controller move unused reservations
-	// to fuller cards. The ConfigMap key of the same name stays the
-	// administrator's override.
-	// +optional
-	MoveUnusedReservations *bool `json:"moveUnusedReservations,omitempty"`
-	// MoveInterval is the shortest time between two moves of a pool.
-	// +optional
-	MoveInterval *metav1.Duration `json:"moveInterval,omitempty"`
 }
 
 // DRAGPUPortalSecrets name the Secrets of the login proxy.

@@ -397,7 +397,6 @@ func TestTimeToReservedObservedOnce(t *testing.T) {
 		warned:    &sync.Map{},
 		queues:    newPoolQueues(cfg.SerializePerPool, cfg.SerializeTimeout),
 		position:  &atomic.Bool{},
-		moves:     newMoveState(false, cfg.MoveInterval, cfg.MoveQuotaGrace),
 	}
 	if _, err := fresh.Reconcile(testCtx(t), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ga)}); err != nil {
 		t.Fatalf("reconcile after a restart: %v", err)

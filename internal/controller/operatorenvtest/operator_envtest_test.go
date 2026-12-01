@@ -1092,8 +1092,8 @@ func testOwnWorkloads(t *testing.T) {
 
 func testPoolChange(t *testing.T) {
 	// Keys other managers own: the controller's sizes, the administrators'
-	// whole-card marking and move interval.
-	patch := []byte(`{"data":{"sizes.gpu-a.example.com":"10Gi","fullCardOnly.gpu-b.example.com":"GPU-B-1","moveInterval":"10m"}}`)
+	// whole-card marking.
+	patch := []byte(`{"data":{"sizes.gpu-a.example.com":"10Gi","fullCardOnly.gpu-b.example.com":"GPU-B-1"}}`)
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: operator.PolicyParamsConfigMap}}
 	if err := admin.Patch(ctx, cm, client.RawPatch(types.MergePatchType, patch), client.FieldOwner("administrator")); err != nil {
 		t.Fatal(err)
@@ -1159,7 +1159,7 @@ func testPoolChange(t *testing.T) {
 	if data["pools"] != poolA+","+poolC {
 		t.Errorf("parameter pools = %s", data["pools"])
 	}
-	for k, v := range map[string]string{"sizes.gpu-a.example.com": "10Gi", "fullCardOnly.gpu-b.example.com": "GPU-B-1", "moveInterval": "10m"} {
+	for k, v := range map[string]string{"sizes.gpu-a.example.com": "10Gi", "fullCardOnly.gpu-b.example.com": "GPU-B-1"} {
 		if data[k] != v {
 			t.Errorf("the operator changed %s: %q, want %q", k, data[k], v)
 		}

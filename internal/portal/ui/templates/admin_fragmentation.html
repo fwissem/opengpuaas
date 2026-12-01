@@ -5,7 +5,6 @@
   <p class="muted">Per pool and card: the devices in use, the shapes left, and the assignments that keep a partly used card from being whole. Inventory built {{.AdminF.GeneratedAt}}, at most {{.CacheSeconds}} seconds old; assignments read now.</p>
 </div>
 {{template "adminnav" .AdminSection}}
-<p class="muted">No move candidate is marked: the controller's move rule is not exported to the portal. With --move-unused-reservations on, the controller itself moves an assignment that no pod uses when that leaves fewer partly used cards.</p>
 {{range .AdminF.Pools}}
 <section class="card">
   <div class="card-title">
