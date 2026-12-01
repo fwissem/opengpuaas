@@ -245,16 +245,6 @@ spec:
                 description: Placement sets how the controller places requests on
                   cards.
                 properties:
-                  moveInterval:
-                    description: MoveInterval is the shortest time between two moves
-                      of a pool.
-                    type: string
-                  moveUnusedReservations:
-                    description: |-
-                      MoveUnusedReservations lets the controller move unused reservations
-                      to fuller cards. The ConfigMap key of the same name stays the
-                      administrator's override.
-                    type: boolean
                   packing:
                     default: least-remaining
                     description: Packing is least-remaining or none.
@@ -714,16 +704,6 @@ spec:
                     description: Placement sets how the controller places requests
                       on cards.
                     properties:
-                      moveInterval:
-                        description: MoveInterval is the shortest time between two
-                          moves of a pool.
-                        type: string
-                      moveUnusedReservations:
-                        description: |-
-                          MoveUnusedReservations lets the controller move unused reservations
-                          to fuller cards. The ConfigMap key of the same name stays the
-                          administrator's override.
-                        type: boolean
                       packing:
                         default: least-remaining
                         description: Packing is least-remaining or none.
