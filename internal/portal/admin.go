@@ -464,18 +464,10 @@ func (s *Server) handleAdminRenew(w http.ResponseWriter, r *http.Request, id aut
 	if ga == nil {
 		return
 	}
-	f := adminFlow(ga)
-	// An assignment that lost its team access, or whose namespace has no team,
-	// cannot be renewed: it ends at its expiry (admission refuses too).
-	if why := accessWithdrawn(ga, ""); why != "" {
-		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Renewal refused",
-			"Assignment "+ga.Namespace+"/"+ga.Name+" lost its GPU access ("+why+"): it cannot be renewed and ends at its expiry.")
-		return
-	}
 	if !s.checkTeam(w, r, id, ga.Namespace) {
 		return
 	}
-	s.renewAssignment(w, r, id, f, ga)
+	s.renewAssignment(w, r, id, adminFlow(ga), ga)
 }
 
 func (s *Server) handleAdminDelete(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker) {

@@ -777,6 +777,13 @@ func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth
 		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Renewal refused", "The assignment was refused; a renewal would change nothing. Release it and request a new one.")
 		return
 	}
+	// An assignment that lost its team access cannot be renewed: it ends at
+	// its expiry (admission refuses too).
+	if why := accessWithdrawn(ga, ""); why != "" {
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Renewal refused",
+			"Assignment "+ga.Namespace+"/"+ga.Name+" lost its GPU access ("+why+"): it cannot be renewed and ends at its expiry.")
+		return
+	}
 	d, err := parseDuration(r.PostFormValue(fieldDuration))
 	if err != nil {
 		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, "Renewal refused", err.Error()+".")

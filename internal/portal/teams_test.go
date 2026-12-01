@@ -326,3 +326,25 @@ func TestAdminQuotasKeysUnreadable(t *testing.T) {
 		}
 	}
 }
+
+// TestRenewRefusedAfterTeamChanged: a user's Renew of an assignment moved to
+// another (enabled) team gets the portal's refusal, as the Admin view's
+// does, not a write the API refuses.
+func TestRenewRefusedAfterTeamChanged(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	moved := reservedAssignment("team-b", "moved", now.Add(-time.Hour), now.Add(5*time.Hour))
+	moved.Status.Consumers = nil
+	moved.Status.Team = "team-x"
+	moved.Status.Conditions = append(moved.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionTeamAccess, Status: "False",
+		Reason: v1alpha1.ReasonTeamChanged, Message: "moved"})
+	s.kube.put(moved)
+	rec := s.postForm(t, "/namespaces/team-b/assignments/moved/renew", "alice", renewForm(s.kube.get("team-b", "moved"), "24h"), true)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "lost its GPU access (moved from team team-x to another team)") {
+		t.Errorf("renew after a move: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(s.kube.patches) != 0 {
+		t.Fatalf("a refused renewal was written: %v", s.kube.patches)
+	}
+}
