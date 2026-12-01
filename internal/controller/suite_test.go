@@ -707,7 +707,8 @@ func waitForEnforcement(ctx context.Context) (err error) {
 		return fmt.Errorf("create the probe GPUPool: %w", err)
 	}
 	defer func() {
-		if derr := adminClient.Delete(context.Background(), offPool); derr != nil {
+		// The cleanup runs whatever the outcome, cancellation included.
+		if derr := adminClient.Delete(context.WithoutCancel(ctx), offPool); derr != nil {
 			err = errors.Join(err, fmt.Errorf("delete the probe GPUPool: %w", derr))
 		}
 	}()
