@@ -41,12 +41,12 @@ func TestHelpPage(t *testing.T) {
 		}
 		checkSecurityHeaders(t, rec.Header())
 		body := rec.Body.String()
-		for _, want := range []string{"How to get GPU access", "cluster administrator enables", "resourceClaimName", "docs/user-guide.md", `href="/help" class="nav-link nav-current" aria-current="page"`} {
+		for _, want := range []string{"How to get GPU access", "cluster administrator enables", "resourceClaimName", "docs/user-guide.md", `href="/help" aria-current="page"`} {
 			if !strings.Contains(body, want) {
 				t.Errorf("%s: /help lacks %q", user, want)
 			}
 		}
-		if strings.Contains(body, "<script") || regexp.MustCompile(`(?i)\son[a-z]+=`).MatchString(body) {
+		if strings.Contains(noPortalScript(body), "<script") || regexp.MustCompile(`(?i)\son[a-z]+=`).MatchString(body) {
 			t.Errorf("%s: /help holds script", user)
 		}
 		if strings.Contains(body, "Full user guide") {
@@ -57,7 +57,7 @@ func TestHelpPage(t *testing.T) {
 		t.Error("/help answers without an identity")
 	}
 	// The header link is on every page.
-	if body := s.do("GET", "/inventory", "alice").Body.String(); !strings.Contains(body, `<a href="/help" class="nav-link">Help</a>`) {
+	if body := s.do("GET", "/inventory", "alice").Body.String(); !strings.Contains(body, `href="/help" class="pf-v6-c-nav__link"`) {
 		t.Error("the header has no Help link")
 	}
 }

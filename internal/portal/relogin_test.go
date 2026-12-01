@@ -170,7 +170,7 @@ func TestRefusedPageRedirectsToSignOut(t *testing.T) {
 					t.Fatalf("second refusal: page lacks %q:\n%s", want, body)
 				}
 			}
-			if strings.Contains(body, "<script") || strings.Contains(body, "alice") || strings.Contains(body, `class="label label-blue"`) {
+			if strings.Contains(noPortalScript(body), "<script") || strings.Contains(body, "alice") || strings.Contains(body, `pf-m-blue`) {
 				t.Fatalf("second refusal: page holds a script or user data:\n%s", body)
 			}
 			if ct := rec.Header().Get("Content-Type"); ct != "text/html; charset=utf-8" {

@@ -48,6 +48,8 @@ type pageData struct {
 	// WritesDisabled, set by renderStatus, is the banner shown while the
 	// public URL is not configured.
 	WritesDisabled string
+	// Flash is the result of the write that led here (flashTexts).
+	Flash string
 	// SignOutLink, set by renderStatus while writes are disabled (POST
 	// /sign-out, a write, would be refused) or when the page has no CSRF
 	// token, makes the header's Sign out a link to GET /sign-out.
@@ -83,6 +85,9 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, dat
 // renderStatus is render with the status code code.
 func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, code int, name string, data pageData) {
 	data.CSRFField = auth.CSRFFieldName
+	if code == http.StatusOK {
+		data.Flash = takeFlash(w, r)
+	}
 	// The banner, except on the page that already says it and on the page
 	// of a refused identity, which offers nothing to write.
 	if s.publicOrigin == "" && name != "relogin" && (data.Message == nil || data.Message.Text != writesDisabledText) {
@@ -197,4 +202,36 @@ func (s *Server) handleFavicon(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", faviconMaxAge)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// flashCookie carries the result of a write across the redirect that follows
+// it. It holds a key of flashTexts, never text: a forged value shows nothing.
+const flashCookie = "opengpuaas_flash"
+
+// flashTexts are the results the pages announce (a message and, with script,
+// a toast) after a successful write.
+var flashTexts = map[string]string{
+	"assigned":        "Assignment requested.",
+	"renewed":         "Assignment renewed.",
+	"released":        "Assignment released.",
+	"quota-saved":     "Quota saved.",
+	"quota-removed":   "Quota removed.",
+	"namespace-saved": "Namespace updated.",
+}
+
+// redirectDone redirects to the page to after a successful write and has that
+// page announce the result key.
+func redirectDone(w http.ResponseWriter, r *http.Request, to, key string) {
+	http.SetCookie(w, &http.Cookie{Name: flashCookie, Value: key, Path: "/", MaxAge: 60, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	http.Redirect(w, r, to, http.StatusSeeOther)
+}
+
+// takeFlash returns the result announced by the previous write and clears it.
+func takeFlash(w http.ResponseWriter, r *http.Request) string {
+	c, err := r.Cookie(flashCookie)
+	if err != nil {
+		return ""
+	}
+	http.SetCookie(w, &http.Cookie{Name: flashCookie, Value: "", Path: "/", MaxAge: -1, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	return flashTexts[c.Value]
 }

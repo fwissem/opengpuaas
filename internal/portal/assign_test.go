@@ -481,7 +481,7 @@ func TestAssignFormQuotaGating(t *testing.T) {
 			t.Errorf("form lacks %q", want)
 		}
 	}
-	if strings.Contains(body, "<script") {
+	if strings.Contains(noPortalScript(body), "<script") {
 		t.Error("the form has a script")
 	}
 	if len(rec.Result().Cookies()) == 0 {
@@ -681,7 +681,7 @@ func TestNamespacesPage(t *testing.T) {
 	checkSecurityHeaders(t, rec.Header())
 	body := rec.Body.String()
 	for _, want := range []string{
-		"<title>My namespaces - GPU portal</title>",
+		"<title>My namespaces - OpenGPUaaS</title>",
 		`<section class="card" id="team-b">`, `<section class="card" id="team-c">`,
 		`id="team-b/long"`, "card-0-part-1", "GPU-0", "Reserved", "<dt>Pods using it</dt><dd>2</dd>",
 		"long-gpu", "resourceClaimName: long-gpu", "<pre class=\"snippet\">",
@@ -699,7 +699,7 @@ func TestNamespacesPage(t *testing.T) {
 		"claim is reserved &lt;b&gt;x&lt;/b&gt;",
 		"pool-a", "Granted", "No quota (NoPoolAccess)",
 		`name="csrf_token" value="`,
-		`aria-current="page">My namespaces</a>`,
+		`href="/namespaces" aria-current="page"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
@@ -716,7 +716,7 @@ func TestNamespacesPage(t *testing.T) {
 		t.Error("a namespace alice has no access to is shown")
 	}
 	for _, bad := range []string{"<script", " style=", "http://", "https://"} {
-		if strings.Contains(body, bad) {
+		if strings.Contains(noPortalScript(body), bad) {
 			t.Errorf("page contains %q", bad)
 		}
 	}

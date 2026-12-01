@@ -218,7 +218,7 @@ func TestAdminAssignmentsPage(t *testing.T) {
 		`&lt;b&gt;bob&lt;/b&gt;`, "card-0-part-1", "GPU-0", "Reserved: claim is reserved &lt;b&gt;x&lt;/b&gt;",
 		`action="/admin/assignments/team-a/first/renew"`, `href="/admin/assignments/team-a/first/delete?uid=`,
 		`action="/admin/assignments/team-b/second/delete"`, `name="csrf_token" value="`,
-		"Reason59", "message &lt;i&gt;59&lt;/i&gt;", "Showing 4 of 4", `class="nav-link nav-current" aria-current="page">Admin</a>`,
+		"Reason59", "message &lt;i&gt;59&lt;/i&gt;", "Showing 4 of 4", `href="/admin" aria-current="page" class="pf-v6-c-nav__link pf-m-current"`,
 		`class="subnav-current" aria-current="page">Assignments</a>`,
 		`<th scope="col">Deleted on / pods stopped on</th>`, "<td>" + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + "</td>",
 		"<td>pods stopped on " + stopAt.UTC().Format("2006-01-02 15:04 UTC") + "</td>",
@@ -778,10 +778,10 @@ func TestAdminFragmentationPage(t *testing.T) {
 func TestAdminNavigation(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
-	if body := s.do("GET", "/inventory", "root").Body.String(); !strings.Contains(body, `<a href="/admin" class="nav-link">Admin</a>`) {
+	if body := s.do("GET", "/inventory", "root").Body.String(); !strings.Contains(body, `href="/admin" class="pf-v6-c-nav__link"`) {
 		t.Error("an administrator has no Admin link")
 	}
-	if body := s.do("GET", "/inventory", "alice").Body.String(); strings.Contains(body, `href="/admin"`) || !strings.Contains(body, `nav-disabled`) {
+	if body := s.do("GET", "/inventory", "alice").Body.String(); strings.Contains(body, `href="/admin"`) {
 		t.Error("a user has an Admin link")
 	}
 }
