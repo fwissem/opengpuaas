@@ -278,6 +278,17 @@ replacements:
 #       - op: replace
 #         path: /spec/variables/1/expression
 #         value: '["example.com/gpu"]'
+#   # variables[0] controllerServiceAccount, [1] pools
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: gpupool-write-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+#       - op: replace
+#         path: /spec/variables/1/expression
+#         value: '["gpu-a.example.com", "gpu-b.example.com"]'
 #   # variables[0] controllerServiceAccount
 #   - target:
 #       kind: ValidatingAdmissionPolicy

@@ -168,7 +168,7 @@ func grantedVerb(r rbacv1.PolicyRule) bool {
 // purpose. The names are written out, not taken from the render.
 func TestOwnRulesGolden(t *testing.T) {
 	policies := strs("allocation-pod-write-protection", "controller-restrictions-assignments", "controller-restrictions-claims", "controller-restrictions-pods",
-		"gpu-claim-template-write-protection", "gpu-claim-write-protection", "gpu-extended-resource-protection", "gpureservation-policy", "gpureservation-pool-policy",
+		"gpu-claim-template-write-protection", "gpu-claim-write-protection", "gpu-extended-resource-protection", "gpupool-write-protection", "gpureservation-policy", "gpureservation-pool-policy",
 		"pod-access-protection", "policy-params-protection", "portal-namespace-protection", "portal-quota-protection")
 	want := []rbacv1.PolicyRule{
 		rule("opengpuaas.io", strs("opengpuaas"), strs("list", "watch")),

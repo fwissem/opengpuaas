@@ -983,8 +983,8 @@ func testInstall(t *testing.T) {
 	if err := admin.List(ctx, &bindings); err != nil {
 		t.Fatal(err)
 	}
-	if len(vaps.Items) != 13 || len(bindings.Items) != 13 {
-		t.Errorf("%d policies and %d bindings, want 13 of each (12 and the write protection)", len(vaps.Items), len(bindings.Items))
+	if len(vaps.Items) != 15 || len(bindings.Items) != 15 {
+		t.Errorf("%d policies and %d bindings, want 15 of each (14 and the write protection)", len(vaps.Items), len(bindings.Items))
 	}
 	for _, b := range bindings.Items {
 		if !operator.IsManaged(b.Labels) {

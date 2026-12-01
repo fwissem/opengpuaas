@@ -2277,6 +2277,56 @@ metadata:
     app.kubernetes.io/component: admission-policies
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: gpupool-write-protection
+  namespace: opengpuaas
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - opengpuaas.io
+      apiVersions:
+      - '*'
+      operations:
+      - CREATE
+      resources:
+      - gpupools
+    - apiGroups:
+      - opengpuaas.io
+      apiVersions:
+      - '*'
+      operations:
+      - UPDATE
+      resources:
+      - gpupools/status
+  validations:
+  - expression: '!variables.isStatus || variables.isController || authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()'
+    message: the status of a GPUPool is written only by the GPU portal controller
+      and cluster administrators
+    reason: Forbidden
+  - expression: '!variables.isController || variables.isStatus || (object.metadata.name
+      in variables.pools && object.spec.enabled == true && (!has(object.spec.displayName)
+      || object.spec.displayName == ""))'
+    message: the GPU portal controller may create a GPUPool only for a pool it offers,
+      switched on and without a display name
+    reason: Forbidden
+  variables:
+  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+    name: controllerServiceAccount
+  - expression: '["gpu-a.example.com", "gpu-b.example.com"]'
+    name: pools
+  - expression: request.userInfo.username == variables.controllerServiceAccount
+    name: isController
+  - expression: has(request.subResource) && request.subResource == "status"
+    name: isStatus
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: gpureservation-policy
   namespace: opengpuaas
 spec:
@@ -2806,6 +2856,20 @@ metadata:
   namespace: opengpuaas
 spec:
   policyName: gpu-extended-resource-protection
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: gpupool-write-protection
+  namespace: opengpuaas
+spec:
+  policyName: gpupool-write-protection
   validationActions:
   - Deny
 ---

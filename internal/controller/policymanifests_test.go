@@ -30,6 +30,7 @@ var policySettings = map[string][]string{
 	"pod-access-protection":               {"controllerServiceAccount"},
 	"gpureservation-policy":               nil,
 	"gpureservation-pool-policy":          nil,
+	"gpupool-write-protection":            {"controllerServiceAccount", "pools"},
 	"controller-restrictions-pods":        {"controllerServiceAccount", "optInLabel", "allocationPodImage", "allocationPodTolerationKeys"},
 	"controller-restrictions-claims":      {"controllerServiceAccount", "optInLabel", "pools"},
 	"controller-restrictions-assignments": {"controllerServiceAccount"},

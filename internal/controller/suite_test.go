@@ -458,6 +458,7 @@ var policyNames = []string{
 	"pod-access-protection",
 	"gpureservation-policy",
 	"gpureservation-pool-policy",
+	"gpupool-write-protection",
 	"controller-restrictions-pods",
 	"controller-restrictions-claims",
 	"controller-restrictions-assignments",
@@ -732,6 +733,10 @@ func waitForEnforcement(ctx context.Context) error {
 		}, paramsDenial},
 		{"gpureservation-policy", create(adminClient, plainAssignment(off.Name, "probe", time.Hour)), "is not enabled for GPU assignments"},
 		{"gpureservation-pool-policy", create(adminClient, offPoolRequest), "is switched off by an administrator"},
+		{"gpupool-write-protection", create(controller, &v1alpha1.GPUPool{
+			ObjectMeta: metav1.ObjectMeta{Name: "gpu-probe.example.com"},
+			Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: "gpu-probe.example.com", Enabled: true},
+		}), "may create a GPUPool only"},
 		{"controller-restrictions-pods", create(controller, plainPod(off.Name, "probe")), "may create pods only"},
 		{"controller-restrictions-claims", create(controller, plainClaim(on.Name, "probe")), "only claims labelled"},
 		{"controller-restrictions-assignments", func(ctx context.Context) error {

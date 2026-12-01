@@ -1,0 +1,69 @@
+# Who may write a GPUPool (docs/architecture.md, section 9). Admission reads
+# GPUPool.status.sizes and spec.enabled (gpureservation-pool-policy), so they
+# are security inputs:
+#  - the status is written by the controller, from the ResourceSlices, and by
+#    cluster administrators (recognised, as by opengpuaas-write-protection,
+#    as whoever may escalate ClusterRoles). A role that grants
+#    gpupools/status to anyone else does not make them a writer;
+#  - the controller creates the GPUPool of a pool it offers, with the
+#    defaults only: a name in its pool list, switched on, no display name.
+#    It cannot prepare the spec of a pool it would adopt later (it may not
+#    update or delete a GPUPool at all: its ClusterRole grants neither).
+# Cluster administrators keep full control: they create GPUPools and edit
+# their spec.
+#
+# The policy matches GPUPool writes only and takes no parameters, so it
+# never blocks anything else. Its settings are the first variables, which
+# overlays patch.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gpupool-write-protection
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["opengpuaas.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE"]
+        resources: ["gpupools"]
+      - apiGroups: ["opengpuaas.io"]
+        apiVersions: ["*"]
+        operations: ["UPDATE"]
+        resources: ["gpupools/status"]
+  variables:
+    # Settings: overlays patch these variables (keep them first, the example
+    # overlay addresses them by index).
+    - name: controllerServiceAccount
+      expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+    - name: pools
+      expression: '["gpu-a.example.com", "gpu-b.example.com"]'
+    # Which request this is.
+    - name: isController
+      expression: request.userInfo.username == variables.controllerServiceAccount
+    - name: isStatus
+      expression: has(request.subResource) && request.subResource == "status"
+  validations:
+    - expression: >-
+        !variables.isStatus || variables.isController ||
+        authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()
+      message: "the status of a GPUPool is written only by the GPU portal controller and cluster administrators"
+      reason: Forbidden
+    - expression: >-
+        !variables.isController || variables.isStatus ||
+        (object.metadata.name in variables.pools && object.spec.enabled == true &&
+        (!has(object.spec.displayName) || object.spec.displayName == ""))
+      message: "the GPU portal controller may create a GPUPool only for a pool it offers, switched on and without a display name"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gpupool-write-protection
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: gpupool-write-protection
+  validationActions: ["Deny"]

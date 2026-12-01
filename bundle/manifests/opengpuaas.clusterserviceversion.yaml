@@ -524,6 +524,7 @@ spec:
           - gpu-claim-template-write-protection
           - gpu-claim-write-protection
           - gpu-extended-resource-protection
+          - gpupool-write-protection
           - gpureservation-policy
           - gpureservation-pool-policy
           - pod-access-protection
@@ -546,6 +547,7 @@ spec:
           - gpu-claim-template-write-protection
           - gpu-claim-write-protection
           - gpu-extended-resource-protection
+          - gpupool-write-protection
           - gpureservation-policy
           - gpureservation-pool-policy
           - pod-access-protection

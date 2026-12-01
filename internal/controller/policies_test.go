@@ -2029,3 +2029,67 @@ func TestViewAndAdminRoles(t *testing.T) {
 		})
 	}
 }
+
+// gpupoolStatusDenial and gpupoolCreateDenial are the refusals of
+// gpupool-write-protection.
+const (
+	gpupoolStatusDenial = "the status of a GPUPool is written only by the GPU portal controller and cluster administrators"
+	gpupoolCreateDenial = "the GPU portal controller may create a GPUPool only for a pool it offers, switched on and without a display name"
+)
+
+// TestPolicyGPUPoolWrites: admission reads GPUPool.status (sizes) and
+// spec.enabled, so who writes them matters. Only the controller and cluster
+// administrators (who may escalate ClusterRoles) write the status, whatever
+// another role grants; the controller creates a GPUPool only for a pool in
+// its list, switched on and without a display name, so that it cannot
+// prepare the spec of a pool it will adopt.
+func TestPolicyGPUPoolWrites(t *testing.T) {
+	waitPoolSizes(t)
+	ctx := testCtx(t)
+	controller := clientAs(t, controllerIdentity)
+	dry := client.DryRunAll
+	newPool := func(name string, enabled bool, displayName string) *v1alpha1.GPUPool {
+		return &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: enabled, DisplayName: displayName}}
+	}
+	// The listed pools exist already: admitted, then refused as existing.
+	err := controller.Create(ctx, newPool(testPoolB, true, ""), dry)
+	if !apierrors.IsAlreadyExists(err) {
+		t.Errorf("controller creates the GPUPool of a listed pool with the defaults: got %v, want admitted (AlreadyExists)", err)
+	}
+	wantDeniedWith(t, "controller creates the GPUPool of a pool it does not offer",
+		controller.Create(ctx, newPool("gpu-other.example.com", true, ""), dry), gpupoolCreateDenial)
+	wantDeniedWith(t, "controller creates a GPUPool switched off",
+		controller.Create(ctx, newPool(testPoolB, false, ""), dry), gpupoolCreateDenial)
+	wantDeniedWith(t, "controller creates a GPUPool with a display name",
+		controller.Create(ctx, newPool(testPoolB, true, "Mine"), dry), gpupoolCreateDenial)
+	wantAllowed(t, "a cluster administrator creates any GPUPool", adminClient.Create(ctx, newPool("gpu-admin.example.com", false, "Theirs"), dry))
+
+	// A role that grants gpupools/status does not make its holder a writer.
+	const writer = "pool-status-writer"
+	role := &rbacv1.ClusterRole{
+		ObjectMeta: metav1.ObjectMeta{Name: "envtest-" + writer},
+		Rules: []rbacv1.PolicyRule{{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"gpupools", "gpupools/status"},
+			Verbs: []string{"get", "patch", "update"}}},
+	}
+	binding := &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "envtest-" + writer},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role.Name},
+		Subjects:   []rbacv1.Subject{userSubject(writer)},
+	}
+	for _, obj := range []client.Object{role, binding} {
+		if err := adminClient.Create(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = adminClient.Delete(context.Background(), obj) })
+	}
+	waitForAccess(t, writer, "", "patch", v1alpha1.GroupVersion.Group, "gpupools")
+	patchStatus := func(c client.Client) error {
+		body := mustJSON(map[string]any{"status": map[string]any{"sizes": []string{"1Gi"}}})
+		return c.Status().Patch(ctx, &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: testPoolB}}, client.RawPatch(types.MergePatchType, body), client.DryRunAll)
+	}
+	wantDeniedWith(t, "a role holder writes the status", patchStatus(clientAs(t, rest.ImpersonationConfig{UserName: writer, Groups: []string{"system:authenticated"}})),
+		gpupoolStatusDenial)
+	wantAllowed(t, "the controller writes the status", patchStatus(controller))
+	wantAllowed(t, "a cluster administrator writes the status", patchStatus(adminClient))
+}
