@@ -80,7 +80,7 @@ func (s testServer) do(method, path, user string, extra ...string) *httptest.Res
 func checkSecurityHeaders(t *testing.T, h http.Header) {
 	t.Helper()
 	want := map[string]string{
-		"Content-Security-Policy": "default-src 'self'; script-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+		"Content-Security-Policy": wantCSP,
 		"X-Content-Type-Options":  "nosniff",
 		"Referrer-Policy":         "same-origin",
 		"Cache-Control":           "no-store",
@@ -413,5 +413,27 @@ func TestTokenReviewOutageIs503(t *testing.T) {
 	s.tokens.mu.Unlock()
 	if rec := s.do("GET", "/api/v1/me", "nobody"); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("code = %d, want 401", rec.Code)
+	}
+}
+
+// wantCSP is the policy decided for the interface (owner's design pass of
+// 30 Nov 2026): own scripts, styles, fonts and images only.
+const wantCSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+
+func TestCSPOnEveryKindOfResponse(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	for _, tt := range []struct{ method, path, user string }{
+		{"GET", "/inventory", "alice"},
+		{"GET", "/static/portal.css", ""},
+		{"GET", "/static/nope.css", ""},
+		{"GET", "/nope", "alice"},
+		{"GET", "/inventory", ""},
+		{"POST", "/assign", "alice"},
+		{"GET", "/api/v1/me", "alice"},
+	} {
+		if got := s.do(tt.method, tt.path, tt.user).Header().Get("Content-Security-Policy"); got != wantCSP {
+			t.Errorf("%s %s: CSP = %q", tt.method, tt.path, got)
+		}
 	}
 }

@@ -15,13 +15,13 @@ import (
 // mainContent is the part of a page after its header, which holds the Sign
 // out form on every page that shows a user.
 func mainContent(body string) string {
-	if _, after, ok := strings.Cut(body, `<main class="page">`); ok {
+	if _, after, ok := strings.Cut(body, `<main class="pf-v6-c-page__main" id="main" tabindex="-1">`); ok {
 		return after
 	}
 	return body
 }
 
-var signOutForm = regexp.MustCompile(`<form method="post" action="/sign-out" class="inline-form sign-out">\s*<input type="hidden" name="csrf_token" value="([^"]*)">\s*<button type="submit" class="btn btn-secondary">Sign out</button>\s*</form>`)
+var signOutForm = regexp.MustCompile(`<form method="post" action="/sign-out" class="inline-form sign-out">\s*<input type="hidden" name="csrf_token" value="([^"]*)">\s*<button type="submit" class="pf-v6-c-button pf-m-secondary pf-m-small"><span class="pf-v6-c-button__text">Sign out</span></button>\s*</form>`)
 
 // signOutToken returns the CSRF token of the page's Sign out form, which
 // must be in the header, once.
@@ -269,7 +269,7 @@ func TestSignOutLinkWhileWritesDisabled(t *testing.T) {
 	s := newTestServerPublicURL(t, "")
 	rec := s.do(http.MethodGet, "/inventory", "alice")
 	header, _, _ := strings.Cut(rec.Body.String(), "</header>")
-	if !strings.Contains(header, `<a href="/sign-out" class="sign-out">Sign out</a>`) || strings.Contains(header, `action="/sign-out"`) {
+	if !strings.Contains(header, `<a href="/sign-out" class="pf-v6-c-button pf-m-secondary pf-m-small">`) || strings.Contains(header, `action="/sign-out"`) {
 		t.Errorf("header without a public URL:\n%s", header)
 	}
 	rec = s.do(http.MethodGet, routeSignOut+"?rd=https://evil.example.com/", "alice")
@@ -351,7 +351,7 @@ func TestSignOutOnRefusedWritePage(t *testing.T) {
 	page := httptest.NewRecorder()
 	s.srv.renderStatus(page, httptest.NewRequest(http.MethodPost, "/x", nil), http.StatusConflict, "message", pageData{User: "alice", Message: &messagePage{Title: "t", Text: "x", Back: routeInventory}})
 	header, _, _ := strings.Cut(page.Body.String(), "</header>")
-	if !strings.Contains(header, `<a href="/sign-out" class="sign-out">Sign out</a>`) || strings.Contains(header, `<form`) {
+	if !strings.Contains(header, `<a href="/sign-out" class="pf-v6-c-button pf-m-secondary pf-m-small">`) || strings.Contains(header, `<form`) {
 		t.Errorf("a page without a token:\n%s", header)
 	}
 }
