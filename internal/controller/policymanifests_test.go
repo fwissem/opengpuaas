@@ -22,13 +22,14 @@ import (
 // them by index. A policy with none reads its settings from the parameter
 // ConfigMap or needs none.
 var policySettings = map[string][]string{
-	"policy-params-protection":            {"controllerServiceAccount"},
+	"policy-params-protection":            nil,
 	"gpu-claim-write-protection":          {"controllerServiceAccount", "pools"},
 	"gpu-claim-template-write-protection": {"controllerServiceAccount", "pools"},
 	"gpu-extended-resource-protection":    {"pools"},
 	"allocation-pod-write-protection":     {"controllerServiceAccount"},
 	"pod-access-protection":               {"controllerServiceAccount"},
 	"gpureservation-policy":               nil,
+	"gpureservation-pool-policy":          nil,
 	"controller-restrictions-pods":        {"controllerServiceAccount", "optInLabel", "allocationPodImage", "allocationPodTolerationKeys"},
 	"controller-restrictions-claims":      {"controllerServiceAccount", "optInLabel", "pools"},
 	"controller-restrictions-assignments": {"controllerServiceAccount"},
@@ -175,8 +176,12 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 					t.Errorf("policy %s is not listed in policySettings", o.Name)
 					continue
 				}
-				if (o.Spec.ParamKind != nil) != (o.Name == "gpureservation-policy") {
-					t.Errorf("policy %s: paramKind %v; only gpureservation-policy may take parameters", o.Name, o.Spec.ParamKind)
+				var gotKind string
+				if o.Spec.ParamKind != nil {
+					gotKind = o.Spec.ParamKind.Kind
+				}
+				if want := map[string]string{"gpureservation-policy": "ConfigMap", "gpureservation-pool-policy": "GPUPool"}[o.Name]; gotKind != want {
+					t.Errorf("policy %s: paramKind %q, want %q; only the two GPUReservation policies take parameters", o.Name, gotKind, want)
 				}
 				for i, name := range settings {
 					if i >= len(o.Spec.Variables) || o.Spec.Variables[i].Name != name {
@@ -190,8 +195,8 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 			case *corev1.ConfigMap:
 				params = o
 				for k := range o.Data {
-					if strings.HasPrefix(k, SizesKeyPrefix) {
-						t.Errorf("ConfigMap %s sets %s; the sizes.* keys are written by the controller only", o.Name, k)
+					if strings.HasPrefix(k, "sizes.") {
+						t.Errorf("ConfigMap %s sets %s; sizes are published in GPUPool.status", o.Name, k)
 					}
 				}
 				for k, want := range param {
@@ -232,9 +237,9 @@ func checkArgPositions(t *testing.T, args []string) {
 	}
 }
 
-// checkSizesPublisherTarget checks that the controller publishes the sizes
-// into the parameter ConfigMap, that the suite's controller does too, and
-// that its Role grants get and patch on that ConfigMap only.
+// checkSizesPublisherTarget checks that the controller reads the parameter
+// ConfigMap, that the suite's controller does too, and that its Role grants
+// get on that ConfigMap only.
 func checkSizesPublisherTarget(t *testing.T, base string, dep *appsv1.Deployment, flag string, params *corev1.ConfigMap) {
 	t.Helper()
 	target, err := ParsePolicyParams(flag)
@@ -242,7 +247,7 @@ func checkSizesPublisherTarget(t *testing.T, base string, dep *appsv1.Deployment
 		t.Fatalf("the Deployment's --policy-params=%q: %v", flag, err)
 	}
 	if want := (types.NamespacedName{Namespace: params.Namespace, Name: params.Name}); target != want || policyParamsKey != want {
-		t.Errorf("the controller publishes into %s (suite: %s), the parameter ConfigMap is %s", target, policyParamsKey, want)
+		t.Errorf("the controller reads %s (suite: %s), the parameter ConfigMap is %s", target, policyParamsKey, want)
 	}
 	if flag != DefaultPolicyParams {
 		t.Errorf("--policy-params=%s in the Deployment, default %s: keep them equal", flag, DefaultPolicyParams)
@@ -273,8 +278,8 @@ func checkSizesPublisherTarget(t *testing.T, base string, dep *appsv1.Deployment
 		!slices.Equal(r.ResourceNames, []string{params.Name}) {
 		t.Errorf("Role %s rule = %+v, want configmaps with resourceNames [%s]", role.Name, r, params.Name)
 	}
-	if got := slices.Sorted(slices.Values(r.Verbs)); !slices.Equal(got, []string{"get", "patch"}) {
-		t.Errorf("Role %s verbs = %v, want get, patch (the publisher writes with a merge patch)", role.Name, r.Verbs)
+	if !slices.Equal(r.Verbs, []string{"get"}) {
+		t.Errorf("Role %s verbs = %v, want get only (the controller reads the whole-card marking and writes nothing)", role.Name, r.Verbs)
 	}
 	if binding.RoleRef.Kind != "Role" || binding.RoleRef.Name != role.Name {
 		t.Errorf("RoleBinding %s refers to %s %s, want Role %s", binding.Name, binding.RoleRef.Kind, binding.RoleRef.Name, role.Name)

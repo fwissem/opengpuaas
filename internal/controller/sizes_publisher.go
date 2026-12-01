@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -23,27 +22,25 @@ import (
 	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
-// The sizes each pool offers are published in the parameter ConfigMap of
-// gpureservation-policy, so that an assignment for a size the pool does not
-// offer is refused at admission (docs/architecture.md, section 5). The
-// controller's own UnknownSize check stays as the second line of defence.
+// The sizes each pool offers are published in the status of the pool's
+// GPUPool (gpupool.go), which gpureservation-pool-policy reads, so that an
+// assignment for a size the pool does not offer is refused at admission
+// (docs/architecture.md, section 5). The controller's own UnknownSize check
+// stays as the second line of defence. The parameter ConfigMap is only read,
+// for the cards reserved for whole-card use.
 const (
-	// SizesKeyPrefix starts the ConfigMap keys the controller writes: one
-	// key per pool, "sizes.<pool>", whose value is the comma-separated sizes
-	// the pool offers, smallest first, as canonical quantities.
-	SizesKeyPrefix = "sizes."
 	// DefaultPolicyParams is the parameter ConfigMap, namespace/name.
 	DefaultPolicyParams = "opengpuaas/opengpuaas-policy-params"
 
 	// sizesDebounce is the shortest time between two publications.
 	sizesDebounce = 2 * time.Second
-	// sizesResync republishes now and then, which repairs a key edited by
-	// hand without a slice changing.
+	// sizesResync republishes now and then, which repairs a status edited
+	// by hand without a slice changing.
 	sizesResync = 10 * time.Minute
 	// sizesStartupGrace is how long after the first publication a
-	// configured pool never seen with sizes keeps its published key: a
+	// configured pool never seen with sizes keeps its published figures: a
 	// pool whose slices vanished while the controller was down still loses
-	// it, without waiting for the resync.
+	// them, without waiting for the resync.
 	sizesStartupGrace = 2 * time.Minute
 	// sizesRetryMax bounds the delay between retries after a failure.
 	sizesRetryMax = time.Minute
@@ -52,7 +49,7 @@ const (
 )
 
 // ParsePolicyParams parses "namespace/name". The empty string is the zero
-// name, which turns publication off.
+// name: no card is then reserved for whole-card use.
 func ParsePolicyParams(s string) (types.NamespacedName, error) {
 	if s == "" {
 		return types.NamespacedName{}, nil
@@ -64,75 +61,8 @@ func ParsePolicyParams(s string) (types.NamespacedName, error) {
 	return types.NamespacedName{Namespace: ns, Name: name}, nil
 }
 
-// sizesKey is the ConfigMap key of a pool's sizes.
-func sizesKey(pool string) string { return SizesKeyPrefix + pool }
-
-// sizesValue renders a pool's sizes as the ConfigMap holds them.
-func sizesValue(p *inventory.Pool) string { return strings.Join(p.SizeNames(), ",") }
-
-// desiredSizes returns the sizes keys the ConfigMap must hold: one per pool
-// that offers at least one size. A pool whose DeviceClass is missing or whose
-// driver publishes no sizes yet gets no key, so admission lets its requests
-// through and the controller decides (DeviceClassNotFound, or UnknownSize,
-// which recovers once the driver publishes): an empty list would refuse
-// every request for good.
-func desiredSizes(pools map[string]*inventory.Pool) map[string]string {
-	want := map[string]string{}
-	for name, p := range pools {
-		if p != nil && len(p.Sizes) > 0 {
-			want[sizesKey(name)] = sizesValue(p)
-		}
-	}
-	return want
-}
-
-// sizesChange is the change of one sizes key.
-type sizesChange struct {
-	Key, Old, New string
-	// Removed is true when the key goes away.
-	Removed bool
-}
-
-// diffSizes compares the sizes keys of data with want. Keys that do not
-// start with SizesKeyPrefix are never looked at. The changes are sorted by
-// key.
-func diffSizes(data, want map[string]string) []sizesChange {
-	var changes []sizesChange
-	for k, v := range want {
-		if old, ok := data[k]; !ok || old != v {
-			changes = append(changes, sizesChange{Key: k, Old: old, New: v})
-		}
-	}
-	for k, old := range data {
-		if _, keep := want[k]; strings.HasPrefix(k, SizesKeyPrefix) && !keep {
-			changes = append(changes, sizesChange{Key: k, Old: old, Removed: true})
-		}
-	}
-	slices.SortFunc(changes, func(a, b sizesChange) int { return strings.Compare(a.Key, b.Key) })
-	return changes
-}
-
-// sizesPatch is the JSON merge patch that applies the changes and nothing
-// else: it names only the changed sizes keys (null removes one) and carries
-// the resourceVersion that was read, so a concurrent edit makes it fail with
-// a conflict instead of being overwritten.
-func sizesPatch(resourceVersion string, changes []sizesChange) ([]byte, error) {
-	data := make(map[string]any, len(changes))
-	for _, c := range changes {
-		if c.Removed {
-			data[c.Key] = nil
-		} else {
-			data[c.Key] = c.New
-		}
-	}
-	return json.Marshal(map[string]any{
-		"metadata": map[string]any{"resourceVersion": resourceVersion},
-		"data":     data,
-	})
-}
-
-// SizesPublisher writes the sizes each pool offers into the parameter
-// ConfigMap: at start, after a ResourceSlice or DeviceClass changes (at most
+// SizesPublisher writes the sizes each pool offers into the status of its
+// GPUPool, with the pool metrics: at start, after a ResourceSlice or DeviceClass changes (at most
 // once per debounce interval), and every resync interval. It runs on the
 // leader only. Failures are logged and retried; they never stop the
 // controller.
@@ -155,8 +85,8 @@ type SizesPublisher struct {
 	paramsMissing bool
 	// seen holds the configured pools of which this process has computed an
 	// inventory with at least one size. Until a pool is seen, and for
-	// startupGrace after the first publication, its sizes key is not
-	// removed and its metrics are left alone: the driver may republish its
+	// startupGrace after the first publication, its published figures are
+	// kept and its metrics are left alone: the driver may republish its
 	// slices after the controller starts, and an empty inventory then does
 	// not mean the pool is gone (see protected in publish). now is the clock of the grace.
 	seen         map[string]bool
@@ -164,7 +94,7 @@ type SizesPublisher struct {
 	startupGrace time.Duration
 	now          func() time.Time
 	// armGrace arms the one-shot refresh at the end of the grace and
-	// returns its stop function: without it a stale key would wait for the
+	// returns its stop function: without it stale figures would wait for the
 	// next unrelated event or the resync. A seam for tests.
 	armGrace  func(d time.Duration, f func()) (stop func())
 	stopGrace func()
@@ -173,14 +103,6 @@ type SizesPublisher struct {
 	// refresh.
 	unknownLogged map[string]string
 }
-
-// errReported marks an error publish has already logged; runDebounced
-// retries it without logging it again.
-var errReported = errors.New("already reported")
-
-// errParamsMissing is the error of readParams when the ConfigMap does not
-// exist: no card is then reserved, which the metrics may show.
-var errParamsMissing = errors.New("not found")
 
 // NewSizesPublisher builds the publisher for the reconciler's pools.
 func NewSizesPublisher(c cache.Cache, apiReader client.Reader, writer client.Client, params types.NamespacedName, cfg Config) *SizesPublisher {
@@ -294,10 +216,10 @@ func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) error {
 	if _, err := inf.AddEventHandler(assignments); err != nil {
 		return fmt.Errorf("watch assignments: %w", err)
 	}
-	// The GPUPool watch comes last and never fails the others: the sizes of
-	// the ConfigMap must not depend on the CRD being established or on the
-	// right to read it (Rule 1). Without it the resync still mirrors the
-	// pools, and the informer does not hold Start back while it syncs.
+	// The GPUPool watch comes last and never fails the others: the pool
+	// metrics must not depend on the CRD being established or on the right
+	// to read it (Rule 1). Without it the resync still mirrors the pools,
+	// and the informer does not hold Start back while it syncs.
 	pools := toolscache.ResourceEventHandlerFuncs{
 		AddFunc: func(any) { p.Notify() },
 		// Every update, status included, so that a foreign write of the
@@ -322,7 +244,7 @@ func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) error {
 func (p *SizesPublisher) Start(ctx context.Context) error {
 	log := logf.FromContext(ctx).WithName("sizes-publisher").WithValues("configMap", p.params.String())
 	ctx = logf.IntoContext(ctx, log)
-	log.Info("publishing pool sizes and metrics", "pools", p.pools, "publishSizes", p.params.Name != "")
+	log.Info("publishing pool sizes and metrics", "pools", p.pools)
 	// The informers are the manager's, started and synced before a leader
 	// runnable starts. Without the watch the resync still publishes.
 	if err := p.Watch(ctx, p.cache); err != nil {
@@ -370,11 +292,7 @@ func runDebounced(ctx context.Context, trigger <-chan struct{}, resync <-chan ti
 		}
 		last = time.Now()
 		if err := fn(ctx); err != nil {
-			if errors.Is(err, errReported) {
-				logf.FromContext(ctx).V(1).Info("publish pool sizes; retrying", "error", err.Error(), "retryIn", retry.String())
-			} else {
-				logf.FromContext(ctx).Error(err, "publish pool sizes; retrying", "retryIn", retry.String())
-			}
+			logf.FromContext(ctx).Error(err, "publish pool sizes; retrying", "retryIn", retry.String())
 			retryC = time.After(retry)
 			retry = min(2*retry, retryMax)
 			continue
@@ -383,27 +301,26 @@ func runDebounced(ctx context.Context, trigger <-chan struct{}, resync <-chan ti
 	}
 }
 
-// publish computes every pool's sizes and patches the changed sizes keys.
-// It reads the parameter ConfigMap first, for the cards reserved for
-// whole-card use (fullCardOnly.<pool>), which the pool metrics reflect. The
-// metrics are refreshed when the ConfigMap does not exist (no card is
-// reserved then), not when it cannot be read: the marking is then unknown.
+// publish computes every pool's inventory and writes the GPUPool statuses
+// and the pool metrics from it. It reads the parameter ConfigMap first, for
+// the cards reserved for whole-card use (fullCardOnly.<pool>), which the
+// pool metrics reflect. A ConfigMap that does not exist reserves no card;
+// one that cannot be read leaves everything as it is: the marking is then
+// unknown.
 func (p *SizesPublisher) publish(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, sizesTimeout)
 	defer cancel()
-	var cm *corev1.ConfigMap
-	var cmErr error
-	if p.params.Name != "" {
-		cm, cmErr = p.readParams(ctx)
-		if cmErr != nil && !errors.Is(cmErr, errParamsMissing) {
-			// The marking is unknown: gauges computed without it would
-			// pretend that no card is reserved. Keep the last ones.
-			return cmErr
-		}
-	}
 	var reserved map[string][]string
-	if cm != nil {
-		reserved = fullCardOnlyFrom(cm.Data, p.pools)
+	if p.params.Name != "" {
+		cm, err := p.readParams(ctx)
+		if err != nil {
+			// Gauges computed without the marking would pretend that no
+			// card is reserved. Keep the last ones.
+			return err
+		}
+		if cm != nil {
+			reserved = fullCardOnlyFrom(cm.Data, p.pools)
+		}
 	}
 	pools, err := p.inventories(ctx, reserved)
 	if err != nil {
@@ -446,70 +363,26 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 			recordQueueLength(pool, n)
 		}
 	}
-	// The ConfigMap first: admission reads it, and a slow GPUPool list must
-	// not eat its deadline. The GPUPool objects mirror the same inventories;
-	// a failure of either does not hold back the other.
-	sizesErr := p.publishSizes(ctx, cm, cmErr, pools, protected)
-	return errors.Join(sizesErr, p.syncGPUPools(ctx, pools, protected))
+	return p.syncGPUPools(ctx, pools, protected)
 }
 
-// publishSizes patches the changed sizes keys of the parameter ConfigMap cm.
-func (p *SizesPublisher) publishSizes(ctx context.Context, cm *corev1.ConfigMap, cmErr error, pools map[string]*inventory.Pool, protected map[string]bool) error {
-	if p.params.Name == "" {
-		// Metrics only: --policy-params is empty.
-		return nil
-	}
-	if cmErr != nil {
-		return cmErr
-	}
-	changes := diffSizes(cm.Data, desiredSizes(pools))
-	// A pool that was never seen with sizes, within the grace, is not
-	// taken for gone: its key stays. Keys of pools that left the
-	// configuration are removed at once.
-	changes = slices.DeleteFunc(changes, func(c sizesChange) bool {
-		return c.Removed && protected[strings.TrimPrefix(c.Key, SizesKeyPrefix)]
-	})
-	if len(changes) == 0 {
-		return nil
-	}
-	body, err := sizesPatch(cm.ResourceVersion, changes)
-	if err != nil {
-		return err
-	}
-	if err := p.writer.Patch(ctx, cm, client.RawPatch(types.MergePatchType, body)); err != nil {
-		return fmt.Errorf("patch the sizes of the policy parameters: %w", err)
-	}
-	log := logf.FromContext(ctx)
-	for _, c := range changes {
-		pool := strings.TrimPrefix(c.Key, SizesKeyPrefix)
-		if c.Removed {
-			log.Info("pool sizes removed from the policy parameters", "pool", pool, "key", c.Key, "previous", c.Old)
-		} else {
-			log.Info("pool sizes published", "pool", pool, "key", c.Key, "sizes", c.New, "previous", c.Old)
-		}
-	}
-	return nil
-}
-
-// readParams reads the parameter ConfigMap, uncached. Its absence is logged
-// at error level once; the retries until it reappears are logged at debug
-// level only.
+// readParams reads the parameter ConfigMap, uncached; nil when it does not
+// exist, which is logged at error level once, not on every publication.
 func (p *SizesPublisher) readParams(ctx context.Context) (*corev1.ConfigMap, error) {
 	var cm corev1.ConfigMap
 	if err := p.apiReader.Get(ctx, p.params, &cm); err != nil {
 		if !apierrors.IsNotFound(err) {
 			return nil, fmt.Errorf("get the policy parameters: %w", err)
 		}
-		if p.paramsMissing {
-			return nil, fmt.Errorf("the policy parameters do not exist: %w (%w)", errParamsMissing, errReported)
+		if !p.paramsMissing {
+			p.paramsMissing = true
+			logf.FromContext(ctx).Error(err, "the policy parameters do not exist; no card is reserved for whole-card use until an administrator creates them")
 		}
-		p.paramsMissing = true
-		logf.FromContext(ctx).Error(err, "the policy parameters do not exist; pool sizes are not published until an administrator creates them")
-		return nil, fmt.Errorf("the policy parameters do not exist: %w (%w)", errParamsMissing, errReported)
+		return nil, nil
 	}
 	if p.paramsMissing {
 		p.paramsMissing = false
-		logf.FromContext(ctx).Info("the policy parameters exist again; publishing pool sizes")
+		logf.FromContext(ctx).Info("the policy parameters exist again")
 	}
 	return &cm, nil
 }

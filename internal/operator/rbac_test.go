@@ -168,7 +168,7 @@ func grantedVerb(r rbacv1.PolicyRule) bool {
 // purpose. The names are written out, not taken from the render.
 func TestOwnRulesGolden(t *testing.T) {
 	policies := strs("allocation-pod-write-protection", "controller-restrictions-assignments", "controller-restrictions-claims", "controller-restrictions-pods",
-		"gpu-claim-template-write-protection", "gpu-claim-write-protection", "gpu-extended-resource-protection", "gpureservation-policy",
+		"gpu-claim-template-write-protection", "gpu-claim-write-protection", "gpu-extended-resource-protection", "gpureservation-policy", "gpureservation-pool-policy",
 		"pod-access-protection", "policy-params-protection", "portal-namespace-protection", "portal-quota-protection")
 	want := []rbacv1.PolicyRule{
 		rule("opengpuaas.io", strs("opengpuaas"), strs("list", "watch")),
@@ -178,7 +178,7 @@ func TestOwnRulesGolden(t *testing.T) {
 		rule("", strs("namespaces"), strs("delete"), "opengpuaas"),
 		rule("", strs("serviceaccounts"), strs("get", "patch"), "opengpuaas-controller", "opengpuaas-portal", "opengpuaas-proxy"),
 		rule("", strs("services"), strs("patch"), "opengpuaas", "opengpuaas-controller-metrics", "opengpuaas-portal", "opengpuaas-portal-metrics"),
-		rule("", strs("configmaps"), strs("patch"), "opengpuaas-portal-config"),
+		rule("", strs("configmaps"), strs("patch"), "opengpuaas-policy-params", "opengpuaas-portal-config"),
 		rule("", strs("configmaps"), strs("get")),
 		rule("", strs("secrets"), strs("get"), "opengpuaas-portal-oauth-client"),
 		rule("rbac.authorization.k8s.io", strs("rolebindings"), strs("list")),

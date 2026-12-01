@@ -169,7 +169,7 @@ func TestGPUPoolUnlistedHasNoFigures(t *testing.T) {
 // A listed pool whose DeviceClass does not exist: no sizes, no cards.
 func TestGPUPoolMissingClass(t *testing.T) {
 	const missing = "missing-class.example.com"
-	f := newStartFixture(t, publishedWith(nil))
+	f := newStartFixture(t, map[string]string{})
 	f.p.pools = append(slices.Clone(testPools), missing)
 	rec := &statusRecorder{Client: adminClient}
 	f.p.writer = rec
@@ -198,9 +198,9 @@ func TestGPUPoolMissingClass(t *testing.T) {
 }
 
 // The sizes of a pool whose slices vanish are kept during the start-up grace
-// and cleared after it, as the ConfigMap keys are.
+// and cleared after it.
 func TestGPUPoolSizesClearedAfterGrace(t *testing.T) {
-	f := newStartFixture(t, publishedWith(nil))
+	f := newStartFixture(t, map[string]string{})
 	rec := &statusRecorder{Client: adminClient}
 	f.p.writer = rec
 	ctx := testCtx(t)

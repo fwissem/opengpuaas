@@ -12,8 +12,8 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -21,7 +21,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
-	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
 // Unit tests of the publisher's computation.
@@ -38,77 +37,6 @@ func TestParsePolicyParams(t *testing.T) {
 		if _, err := ParsePolicyParams(bad); err == nil {
 			t.Errorf("ParsePolicyParams(%q) accepted", bad)
 		}
-	}
-}
-
-// TestDesiredSizes builds pools from slices whose devices give the same
-// sizes in other spellings and orders: the values are canonical and
-// ascending, and a pool without sizes or without a DeviceClass has no key.
-func TestDesiredSizes(t *testing.T) {
-	class := &resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: "pool-x"}}
-	sl := testSlice("x.example.com", "node-x",
-		testDevice("d-0", "m", "c", "81920Mi"),
-		testDevice("d-1", "m", "c", "20480Mi"),
-		testDevice("d-2", "m", "c", "40Gi"),
-		testDevice("d-3", "m", "c", "42949672960"), // 40Gi again, in bytes: one size
-		testDevice("d-4", "m", "c", "20Gi"))
-	x, err := inventory.Build(context.Background(), class, "x.example.com", []resourcev1.ResourceSlice{*sl}, nil, inventory.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	empty, err := inventory.Build(context.Background(), class, "none.example.com", []resourcev1.ResourceSlice{*sl}, nil, inventory.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := desiredSizes(map[string]*inventory.Pool{"x.example.com": x, "empty.example.com": empty, "noclass.example.com": nil})
-	want := map[string]string{"sizes.x.example.com": "20Gi,40Gi,80Gi"}
-	if !maps.Equal(got, want) {
-		t.Errorf("desiredSizes = %v, want %v", got, want)
-	}
-}
-
-func TestDiffSizes(t *testing.T) {
-	data := map[string]string{
-		"pools":                     "a.example.com,b.example.com",
-		"maxDuration":               "168h",
-		"sizes.a.example.com":       "20Gi,80Gi",
-		"sizes.b.example.com":       "40Gi",
-		"sizes.removed.example.com": "10Gi",
-	}
-	want := map[string]string{
-		"sizes.a.example.com": "20Gi,80Gi", // unchanged
-		"sizes.b.example.com": "40Gi,80Gi", // changed
-		"sizes.c.example.com": "10Gi",      // new
-	}
-	got := diffSizes(data, want)
-	wantChanges := []sizesChange{
-		{Key: "sizes.b.example.com", Old: "40Gi", New: "40Gi,80Gi"},
-		{Key: "sizes.c.example.com", New: "10Gi"},
-		{Key: "sizes.removed.example.com", Old: "10Gi", Removed: true},
-	}
-	if fmt.Sprint(got) != fmt.Sprint(wantChanges) {
-		t.Errorf("diffSizes = %+v, want %+v", got, wantChanges)
-	}
-	if got := diffSizes(want, want); len(got) != 0 {
-		t.Errorf("no change expected, got %+v", got)
-	}
-	// Other keys are never removed, even with nothing to publish.
-	if got := diffSizes(map[string]string{"pools": "a", "sizes.": "x"}, nil); fmt.Sprint(got) != fmt.Sprint([]sizesChange{{Key: "sizes.", Old: "x", Removed: true}}) {
-		t.Errorf("diffSizes with nothing wanted = %+v", got)
-	}
-}
-
-func TestSizesPatch(t *testing.T) {
-	body, err := sizesPatch("42", []sizesChange{
-		{Key: "sizes.b.example.com", Old: "40Gi", New: "40Gi,80Gi"},
-		{Key: "sizes.old.example.com", Old: "10Gi", Removed: true},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := `{"data":{"sizes.b.example.com":"40Gi,80Gi","sizes.old.example.com":null},"metadata":{"resourceVersion":"42"}}`
-	if string(body) != want {
-		t.Errorf("patch = %s, want %s", body, want)
 	}
 }
 
@@ -198,39 +126,34 @@ func TestRunDebounced(t *testing.T) {
 	<-done
 }
 
-// Envtest: the controller publishes the sizes of the suite's pools, and
-// gpureservation-policy refuses a size the pool does not offer.
+// Envtest: the controller publishes the sizes of the suite's pools in the
+// status of their GPUPool, never in the parameter ConfigMap, and
+// gpureservation-pool-policy refuses a size the pool does not offer and any
+// new request or renewal on a pool switched off.
 
-// publishedSizes are the sizes keys the suite's pools must have (see
-// createDeviceClasses).
-var publishedSizes = map[string]string{
-	"sizes." + testDeviceClass: "20Gi,80Gi",
-	"sizes." + testPoolB:       "40Gi,80Gi",
+// poolPolicy is the policy that reads GPUPool.
+const poolPolicy = "gpureservation-pool-policy"
+
+// poolOffDenial is its refusal for a pool switched off.
+func poolOffDenial(pool string) string {
+	return "pool " + pool + " is switched off by an administrator"
 }
 
-func sizesKeys(data map[string]string) map[string]string {
-	out := map[string]string{}
-	for k, v := range data {
-		if strings.HasPrefix(k, SizesKeyPrefix) {
-			out[k] = v
-		}
-	}
-	return out
-}
-
-// waitForPublishedSizes waits until the parameter ConfigMap holds exactly
-// publishedSizes as sizes keys, and its other keys as installed.
-func waitForPublishedSizes(t *testing.T) {
+// waitPoolSizes waits until the GPUPool of each suite pool carries the sizes
+// the driver publishes for it (see createDeviceClasses).
+func waitPoolSizes(t *testing.T) {
 	t.Helper()
-	eventually(t, waitTimeout, "sizes published", func(ctx context.Context) (bool, string) {
-		var cm corev1.ConfigMap
-		if err := adminClient.Get(ctx, policyParamsKey, &cm); err != nil {
-			return false, err.Error()
-		}
-		others := maps.Clone(cm.Data)
-		maps.DeleteFunc(others, func(k, _ string) bool { return strings.HasPrefix(k, SizesKeyPrefix) })
-		return maps.Equal(sizesKeys(cm.Data), publishedSizes) && maps.Equal(others, initialParams), fmt.Sprint(cm.Data)
-	})
+	for pool, sizes := range map[string][]string{testDeviceClass: {"20Gi", "80Gi"}, testPoolB: {"40Gi", "80Gi"}} {
+		waitGPUPool(t, pool, "sizes of "+pool+" published", func(gp *v1alpha1.GPUPool) bool { return sizesAre(gp, sizes...) })
+	}
+}
+
+// setPoolEnabled switches the pool as an administrator does; the cleanup
+// switches it back on.
+func setPoolEnabled(t *testing.T, pool string, enabled bool) {
+	t.Helper()
+	t.Cleanup(func() { patchPoolSpec(t, pool, map[string]any{"enabled": true}) })
+	patchPoolSpec(t, pool, map[string]any{"enabled": enabled})
 }
 
 // patchParams merge-patches the parameter ConfigMap's data as c.
@@ -262,11 +185,33 @@ func wantDeniedWith(t *testing.T, what string, err error, want string) {
 	}
 }
 
-func TestSizesPublished(t *testing.T) {
-	if got := sizesKeys(initialParams); len(got) != 0 {
-		t.Errorf("the ConfigMap of deploy/base has sizes keys %v; only the controller writes them", got)
+// wantPoolPolicyDenial checks that err is gpureservation-pool-policy
+// refusing with exactly want.
+func wantPoolPolicyDenial(t *testing.T, what string, err error, want string) {
+	t.Helper()
+	wantDeniedWith(t, what, err, want)
+	if err != nil && !strings.Contains(err.Error(), "ValidatingAdmissionPolicy '"+poolPolicy+"'") {
+		t.Errorf("%s: denied by %q, want %s", what, err.Error(), poolPolicy)
 	}
-	waitForPublishedSizes(t)
+}
+
+// TestSizesNotInParams: the sizes are published in the GPUPool status only;
+// the parameter ConfigMap keeps what was installed, without sizes.* keys.
+func TestSizesNotInParams(t *testing.T) {
+	for k := range initialParams {
+		if strings.HasPrefix(k, "sizes.") {
+			t.Errorf("the ConfigMap of deploy/base has the key %s; sizes are published in GPUPool.status", k)
+		}
+	}
+	waitPoolSizes(t)
+	publishOnce(t)
+	params, err := readPolicyParams()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(params, initialParams) {
+		t.Errorf("parameters after a publication = %v, want them as installed %v", params, initialParams)
+	}
 }
 
 // unstructuredAssignment is an assignment whose spec.memory is sent as
@@ -281,7 +226,7 @@ func unstructuredAssignment(ns, name, pool string, memory any) *unstructured.Uns
 }
 
 func TestPolicyGPUReservationSizes(t *testing.T) {
-	waitForPublishedSizes(t)
+	waitPoolSizes(t)
 	alice := clientAs(t, aliceIdentity)
 	ns := policyNamespace(t, true, nil)
 	create := func(pool, memory string) error {
@@ -313,7 +258,7 @@ func TestPolicyGPUReservationSizes(t *testing.T) {
 			if tc.want == "" {
 				wantAllowed(t, tc.memory+" on "+tc.pool, err)
 			} else {
-				wantDeniedWith(t, tc.memory+" on "+tc.pool, err, tc.want)
+				wantPoolPolicyDenial(t, tc.memory+" on "+tc.pool, err, tc.want)
 			}
 		})
 	}
@@ -323,7 +268,7 @@ func TestPolicyGPUReservationSizes(t *testing.T) {
 		ctx := testCtx(t)
 		wantAllowed(t, "40Gi as an integer",
 			alice.Create(ctx, unstructuredAssignment(ns, "int-40gi", testPoolB, int64(42949672960)), client.DryRunAll))
-		wantDeniedWith(t, "1Gi as an integer",
+		wantPoolPolicyDenial(t, "1Gi as an integer",
 			alice.Create(ctx, unstructuredAssignment(ns, "int-1gi", testPoolB, int64(1073741824)), client.DryRunAll),
 			"pool "+testPoolB+" does not offer 1073741824; sizes: 40Gi, 80Gi (nearest larger: 40Gi)")
 	})
@@ -333,107 +278,94 @@ func TestPolicyGPUReservationSizes(t *testing.T) {
 	wantDeniedWith(t, "pool not offered", err, "spec.pool other.example.com is not offered; pools: "+testDeviceClass+", "+testPoolB)
 }
 
-// TestPolicySizesMissingKeyLeftToController: without the pool's sizes key
-// (not published yet) admission lets an unknown size through, and the
-// controller refuses it with UnknownSize, the second line of defence.
-func TestPolicySizesMissingKeyLeftToController(t *testing.T) {
-	waitForPublishedSizes(t)
+// TestPoolPolicyUnpublishedSizes: a pool the parameters list whose GPUPool
+// has no sizes, or that has no GPUPool at all, is left to the controller
+// (UnknownSize, TestAssignmentUnknownSize): admission lets any size through.
+// The pool is listed in the parameters only, not in the controller's
+// --pools, so the controller keeps its GPUPool without figures.
+func TestPoolPolicyUnpublishedSizes(t *testing.T) {
+	const extra = "gpu-extra.example.com"
 	alice := clientAs(t, aliceIdentity)
 	ns := policyNamespace(t, true, nil)
-	grantPool(t, ns, testPoolB, 10)
-	key := "sizes." + testPoolB
-	removeKey := func(ctx context.Context) error {
-		return patchParams(ctx, k8sClient, map[string]any{key: nil})
-	}
+	ctx := testCtx(t)
 	t.Cleanup(func() {
-		// Put the key back as the controller wrote it; the controller
-		// publishes again only when a slice changes or on its resync.
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if err := patchParams(ctx, k8sClient, map[string]any{key: publishedSizes[key]}); err != nil {
-			t.Errorf("restore %s: %v", key, err)
+		if err := patchParams(ctx, k8sClient, map[string]any{"pools": initialParams["pools"]}); err != nil {
+			t.Errorf("restore pools: %v", err)
 		}
+	})
+	if err := patchParams(ctx, k8sClient, map[string]any{"pools": initialParams["pools"] + "," + extra}); err != nil {
+		t.Fatal(err)
+	}
+	ga := plainAssignment(ns, "unpublished", time.Hour)
+	ga.Spec.Pool, ga.Spec.Memory = extra, resource.MustParse("30Gi")
+	eventually(t, waitTimeout, "30Gi on a pool without a GPUPool admitted", func(ctx context.Context) (bool, string) {
+		err := alice.Create(ctx, ga.DeepCopy(), client.DryRunAll)
+		return err == nil, fmt.Sprint(err)
 	})
 
-	ga := plainAssignment(ns, "unpublished", time.Hour)
-	ga.Spec.Pool, ga.Spec.Memory = testPoolB, resource.MustParse("30Gi")
-	eventually(t, waitTimeout, "30Gi on pool b admitted without its sizes key", func(ctx context.Context) (bool, string) {
-		// Removed again each time, in case the publisher has just put it back.
-		if err := removeKey(ctx); err != nil {
-			return false, err.Error()
-		}
-		// A create that timed out on the client may have been stored.
-		err := alice.Create(ctx, ga.DeepCopy())
-		return err == nil || apierrors.IsAlreadyExists(err), fmt.Sprint(err)
-	})
-	got := waitForAssignment(t, ga, "phase Failed, reason UnknownSize", func(g *v1alpha1.GPUReservation) bool {
-		return g.Status.Phase == v1alpha1.PhaseFailed &&
-			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonUnknownSize)
-	})
-	want := "pool " + testPoolB + " does not offer 30Gi; sizes: 40Gi, 80Gi (nearest larger: 40Gi)"
-	if msg := reservedCondition(got).Message; msg != want {
-		t.Errorf("UnknownSize message = %q, want %q", msg, want)
+	gp := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: extra}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: extra, Enabled: true}}
+	if err := adminClient.Create(ctx, gp); err != nil {
+		t.Fatal(err)
 	}
-	assertNoClaim(t, ga)
-	releaseAssignment(t, ga)
+	t.Cleanup(func() { _ = adminClient.Delete(context.Background(), gp) })
+	waitGPUPool(t, extra, "the unlisted GPUPool marked", func(gp *v1alpha1.GPUPool) bool {
+		return meta.IsStatusConditionFalse(gp.Status.Conditions, v1alpha1.PoolConditionListed)
+	})
+	wantAllowed(t, "30Gi on a GPUPool without sizes", alice.Create(ctx, ga.DeepCopy(), client.DryRunAll))
+
+	// Switched off, it is refused like any pool (the controller never
+	// writes a spec, so this stays).
+	patchPoolSpec(t, extra, map[string]any{"enabled": false})
+	eventually(t, waitTimeout, "the pool switched off refused", func(ctx context.Context) (bool, string) {
+		err := alice.Create(ctx, ga.DeepCopy(), client.DryRunAll)
+		return err != nil && strings.HasSuffix(err.Error(), poolOffDenial(extra)), fmt.Sprint(err)
+	})
 }
 
-// TestPolicyParamsSizesWriters: the controller's ServiceAccount may change
-// the sizes.* keys and nothing else of the parameters, and no other
-// ConfigMap; everyone else is as before.
-func TestPolicyParamsSizesWriters(t *testing.T) {
-	waitForPublishedSizes(t)
+// TestPoolPolicyUnlistedPoolNotAdmitted: a GPUPool alone offers nothing. A
+// pool missing from the install list is refused by rule (c) whatever its
+// GPUPool says, and the controller writes no figure on it
+// (TestGPUPoolUnlistedHasNoFigures).
+func TestPoolPolicyUnlistedPoolNotAdmitted(t *testing.T) {
+	const name = "gpu-unlisted.example.com"
+	alice := clientAs(t, aliceIdentity)
+	ns := policyNamespace(t, true, nil)
+	ctx := testCtx(t)
+	gp := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true}}
+	if err := adminClient.Create(ctx, gp); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = adminClient.Delete(context.Background(), gp) })
+	ga := plainAssignment(ns, "unlisted", time.Hour)
+	ga.Spec.Pool, ga.Spec.Memory = name, resource.MustParse("20Gi")
+	wantDeniedWith(t, "a pool with a GPUPool but not listed", alice.Create(ctx, ga, client.DryRunAll),
+		"spec.pool "+name+" is not offered; pools: "+testDeviceClass+", "+testPoolB)
+}
+
+// TestPolicyParamsControllerReadOnly: the controller's ServiceAccount may
+// read the parameters (whole-card marking) and write nothing in them: its
+// Role grants get only, and policy-params-protection no longer makes an
+// exception for it. Until the sizes moved to GPUPool.status it could patch
+// the sizes.* keys; that right is removed, which this test pins.
+func TestPolicyParamsControllerReadOnly(t *testing.T) {
 	ctx := testCtx(t)
 	controller := clientAs(t, controllerIdentity)
-	controllerDenial := "the GPU portal controller may change only the sizes.* keys of the policy parameters"
-
 	var cm corev1.ConfigMap
 	wantAllowed(t, "get by the controller", controller.Get(ctx, policyParamsKey, &cm))
 
+	rbacRefusal := func(what string, err error) {
+		t.Helper()
+		if !apierrors.IsForbidden(err) || strings.Contains(err.Error(), "denied request") {
+			t.Errorf("%s: got %v, want an RBAC refusal", what, err)
+		}
+	}
 	dry := client.DryRunAll
-	wantAllowed(t, "controller changes a sizes key",
-		patchParams(ctx, controller, map[string]any{"sizes." + testPoolB: "40Gi,80Gi,160Gi"}, dry))
-	wantAllowed(t, "controller adds a sizes key",
-		patchParams(ctx, controller, map[string]any{"sizes.new.example.com": "10Gi"}, dry))
-	wantAllowed(t, "controller removes a sizes key",
-		patchParams(ctx, controller, map[string]any{"sizes." + testDeviceClass: nil}, dry))
-	// The publisher patches; its Role grants no update.
-	edited := cm.DeepCopy()
-	edited.Data["sizes."+testPoolB] = "80Gi"
-	if err := controller.Update(ctx, edited, dry); !apierrors.IsForbidden(err) || strings.Contains(err.Error(), "denied request") {
-		t.Errorf("update by the controller: got %v, want an RBAC refusal", err)
-	}
-
-	for _, tc := range []struct {
-		what string
-		data map[string]any
-	}{
-		{"pools", map[string]any{"pools": testDeviceClass + ",evil.example.com"}},
-		{"maxDuration", map[string]any{"maxDuration": "8760h"}},
-		{"a new key", map[string]any{"extra": "x"}},
-		{"removing a key", map[string]any{"optInLabel": nil}},
-		{"pools along with sizes", map[string]any{"pools": testDeviceClass, "sizes." + testPoolB: "80Gi"}},
-	} {
-		wantDeniedWith(t, "controller changes "+tc.what, patchParams(ctx, controller, tc.data, dry), controllerDenial)
-	}
-	binary := map[string]any{"binaryData": map[string]any{"blob": "eA=="}}
-	err := controller.Patch(ctx, cm.DeepCopy(), client.RawPatch(types.MergePatchType, mustJSON(binary)), dry)
-	wantDeniedWith(t, "controller adds binaryData", err, controllerDenial)
-	err = controller.Patch(ctx, cm.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"immutable":true}`)), dry)
-	wantDeniedWith(t, "controller makes the ConfigMap immutable", err, controllerDenial)
-	for what, patch := range map[string]string{
-		"adds a label":             `{"metadata":{"labels":{"x":"y"}}}`,
-		"adds an annotation":       `{"metadata":{"annotations":{"x":"y"}}}`,
-		"adds a finalizer":         `{"metadata":{"finalizers":["example.com/hold"]}}`,
-		"adds an owner reference":  `{"metadata":{"ownerReferences":[{"apiVersion":"v1","kind":"Namespace","name":"default","uid":"00000000-0000-0000-0000-000000000001"}]}}`,
-		"adds a label with a size": `{"metadata":{"labels":{"x":"y"}},"data":{"sizes.gpu-b.example.com":"80Gi"}}`,
-	} {
-		err := controller.Patch(ctx, cm.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(patch)), dry)
-		wantDeniedWith(t, "controller "+what, err, controllerDenial)
-	}
-	if err := controller.Delete(ctx, cm.DeepCopy(), dry); !apierrors.IsForbidden(err) {
-		t.Errorf("delete by the controller: got %v, want forbidden", err)
-	}
+	rbacRefusal("controller patches a sizes key", patchParams(ctx, controller, map[string]any{"sizes." + testPoolB: "40Gi,80Gi"}, dry))
+	rbacRefusal("controller patches pools", patchParams(ctx, controller, map[string]any{"pools": testDeviceClass}, dry))
+	rbacRefusal("controller updates the ConfigMap", controller.Update(ctx, cm.DeepCopy(), dry))
+	rbacRefusal("controller deletes the ConfigMap", controller.Delete(ctx, cm.DeepCopy(), dry))
 
 	// RBAC: no other ConfigMap, even in the namespace.
 	other := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "opengpuaas", Name: "other-" + randomSuffix(t)}, Data: map[string]string{"k": "v"}}
@@ -441,62 +373,56 @@ func TestPolicyParamsSizesWriters(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = adminClient.Delete(context.Background(), other) })
-	err = controller.Patch(ctx, other, client.RawPatch(types.MergePatchType, []byte(`{"data":{"k":"w"}}`)), dry)
-	if !apierrors.IsForbidden(err) || strings.Contains(err.Error(), "denied request") {
-		t.Errorf("controller patches another ConfigMap: got %v, want an RBAC refusal", err)
-	}
+	rbacRefusal("controller patches another ConfigMap",
+		controller.Patch(ctx, other, client.RawPatch(types.MergePatchType, []byte(`{"data":{"k":"w"}}`)), dry))
 	if err := controller.Get(ctx, client.ObjectKeyFromObject(other), &corev1.ConfigMap{}); !apierrors.IsForbidden(err) {
 		t.Errorf("controller reads another ConfigMap: got %v, want forbidden", err)
 	}
 
-	// A ConfigMap editor may not touch the sizes keys either, and alice has
-	// no access at all.
+	// A ConfigMap editor may not touch a sizes key either, and alice has no
+	// access at all.
 	editor := clientAs(t, paramsEditorIdentity)
 	wantDeniedWith(t, "editor changes a sizes key",
 		patchParams(ctx, editor, map[string]any{"sizes." + testPoolB: "1Gi"}, dry), paramsDenial)
 	alice := clientAs(t, aliceIdentity)
-	if err := patchParams(ctx, alice, map[string]any{"sizes." + testPoolB: "1Gi"}, dry); !apierrors.IsForbidden(err) {
-		t.Errorf("alice changes a sizes key: got %v, want forbidden", err)
-	}
 	if err := patchParams(ctx, alice, map[string]any{"maxDuration": "8760h"}, dry); !apierrors.IsForbidden(err) {
 		t.Errorf("alice changes maxDuration: got %v, want forbidden", err)
 	}
 }
 
 // TestSizesPublisherMissingParams runs a publisher against a ConfigMap that
-// does not exist yet: it fails without publishing, reports the absence once
-// (later attempts return errReported, which runDebounced logs at debug
-// level only), and publishes once the ConfigMap exists, touching no other
-// key.
+// does not exist yet: the ConfigMap only marks cards for whole-card use, so
+// its absence means none is marked; the publication goes on, the absence is
+// logged once, and the ConfigMap, once created, is read and never written.
 func TestSizesPublisherMissingParams(t *testing.T) {
 	ctx := testCtx(t)
 	f := newStartFixture(t, nil)
 	for i := range 2 {
-		err := f.p.publish(ctx)
-		if !errors.Is(err, errReported) || !f.p.paramsMissing {
-			t.Fatalf("attempt %d without the ConfigMap: err=%v missing=%v, want errReported and missing", i, err, f.p.paramsMissing)
+		if err := f.p.publish(ctx); err != nil || !f.p.paramsMissing {
+			t.Fatalf("attempt %d without the ConfigMap: err=%v missing=%v, want no error and missing", i, err, f.p.paramsMissing)
 		}
 	}
-	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: f.key.Namespace, Name: f.key.Name},
-		Data: map[string]string{"pools": "kept", "sizes.gone.example.com": "1Gi"}}
+	data := map[string]string{"pools": "kept", "sizes.gone.example.com": "1Gi"}
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: f.key.Namespace, Name: f.key.Name}, Data: data}
 	if err := adminClient.Create(ctx, cm); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.p.publish(ctx); err != nil || f.p.paramsMissing {
 		t.Fatalf("with the ConfigMap: err=%v missing=%v", err, f.p.paramsMissing)
 	}
-	requireData(t, "published", f.data(t), publishedWith(map[string]string{"pools": "kept"}))
+	if got := f.data(t); !maps.Equal(got, data) {
+		t.Errorf("after a publication: data = %v, want it untouched %v", got, data)
+	}
 }
 
-// TestPolicyGPUReservationSizeUpdates covers rule (f) on UPDATE. The CRD
-// makes spec.memory and spec.pool immutable, so a changed size or pool is
-// refused by the schema before admission: rule (f) only has to never refuse
-// an UPDATE that keeps them. The case that matters: once an assignment is
-// reserved, its size may disappear from sizes.<pool> (the driver changed);
-// a user's metadata-only update and the controller removing its release
-// finalizer must still pass, so the release never hangs.
+// TestPolicyGPUReservationSizeUpdates covers the pool policy on UPDATE. The
+// CRD makes spec.memory and spec.pool immutable, so a changed size or pool is
+// refused by the schema before admission. Once an assignment is reserved, its
+// pool may be switched off: a new request and a renewal are refused, while a
+// user's metadata-only update and the controller removing its release
+// finalizer still pass, so the release never hangs.
 func TestPolicyGPUReservationSizeUpdates(t *testing.T) {
-	waitForPublishedSizes(t)
+	waitPoolSizes(t)
 	requirePoolBFree(t)
 	alice := clientAs(t, aliceIdentity)
 	ns := policyNamespace(t, true, nil)
@@ -532,30 +458,21 @@ func TestPolicyGPUReservationSizeUpdates(t *testing.T) {
 
 	reserveOn(t, ga, "gpu-0-partition-0")
 
-	// The driver no longer lists 40Gi for pool b: narrowed by a policy
-	// administrator, as the publisher would after a slice change.
-	key := "sizes." + testPoolB
-	policyAdmin := clientAs(t, policyAdminIdentity)
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := patchParams(ctx, policyAdmin, map[string]any{key: publishedSizes[key]}); err != nil {
-			t.Errorf("restore %s: %v", key, err)
-		}
-	})
+	// An administrator switches pool b off.
+	setPoolEnabled(t, testPoolB, false)
 	probe := plainAssignment(ns, "probe", time.Hour)
 	probe.Spec.Pool, probe.Spec.Memory = testPoolB, resource.MustParse("40Gi")
-	eventually(t, waitTimeout, "admission sees the narrowed sizes", func(ctx context.Context) (bool, string) {
-		// Narrowed again each time, in case the publisher has just put
-		// the sizes back.
-		if err := patchParams(ctx, policyAdmin, map[string]any{key: "80Gi"}); err != nil {
-			return false, err.Error()
-		}
+	eventually(t, waitTimeout, "admission sees the pool switched off", func(ctx context.Context) (bool, string) {
 		err := alice.Create(ctx, probe.DeepCopy(), client.DryRunAll)
-		return err != nil && strings.HasSuffix(err.Error(), "pool "+testPoolB+" does not offer 40Gi; sizes: 80Gi (nearest larger: 80Gi)"), fmt.Sprint(err)
+		return err != nil && strings.HasSuffix(err.Error(), poolOffDenial(testPoolB)), fmt.Sprint(err)
 	})
+	wantPoolPolicyDenial(t, "new request on the pool switched off", alice.Create(ctx, probe.DeepCopy(), client.DryRunAll), poolOffDenial(testPoolB))
+	wantPoolPolicyDenial(t, "renewal on the pool switched off",
+		updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour} }),
+		poolOffDenial(testPoolB))
+	wantAllowed(t, "a request on another pool", alice.Create(ctx, plainAssignment(ns, "other-pool", time.Hour), client.DryRunAll))
 
-	wantAllowed(t, "user adds a label to an assignment whose size is no longer listed",
+	wantAllowed(t, "user adds a label to an assignment of the pool switched off",
 		updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) {
 			if g.Labels == nil {
 				g.Labels = map[string]string{}
@@ -564,41 +481,30 @@ func TestPolicyGPUReservationSizeUpdates(t *testing.T) {
 		}))
 
 	// Release: the controller removes its finalizer with a metadata-only
-	// UPDATE, which rule (f) must let through.
+	// UPDATE, which the pool policy must let through.
 	if err := alice.Delete(ctx, ga); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 	releaseAssignment(t, ga)
 }
 
-// TestPolicySizesTooMany: a sizes key with more than 64 sizes is refused
-// with a message naming the key, which bounds the work of rule (f).
-func TestPolicySizesTooMany(t *testing.T) {
-	waitForPublishedSizes(t)
-	alice := clientAs(t, aliceIdentity)
-	policyAdmin := clientAs(t, policyAdminIdentity)
-	ns := policyNamespace(t, true, nil)
-	key := "sizes." + testPoolB
+// TestGPUPoolSizesBounded: a GPUPool lists at most 64 sizes (CRD), which
+// bounds the work of the pool policy per request (it refuses more anyway).
+func TestGPUPoolSizesBounded(t *testing.T) {
+	const name = "gpu-many.example.com"
+	ctx := testCtx(t)
+	gp := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true}}
+	if err := adminClient.Create(ctx, gp); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = adminClient.Delete(context.Background(), gp) })
 	var many []string
 	for i := 1; i <= 65; i++ {
 		many = append(many, fmt.Sprintf("%dGi", i))
 	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := patchParams(ctx, policyAdmin, map[string]any{key: publishedSizes[key]}); err != nil {
-			t.Errorf("restore %s: %v", key, err)
-		}
-	})
-	ga := plainAssignment(ns, "many", time.Hour)
-	ga.Spec.Pool, ga.Spec.Memory = testPoolB, resource.MustParse("40Gi")
-	want := "the policy parameters list 65 sizes for pool " + testPoolB + ", more than 64: ask an administrator to check the key " +
-		key + " of the policy parameters"
-	eventually(t, waitTimeout, "65 sizes refused", func(ctx context.Context) (bool, string) {
-		if err := patchParams(ctx, policyAdmin, map[string]any{key: strings.Join(many, ",")}); err != nil {
-			return false, err.Error()
-		}
-		err := alice.Create(ctx, ga.DeepCopy(), client.DryRunAll)
-		return err != nil && strings.HasSuffix(err.Error(), "denied request: "+want), fmt.Sprint(err)
-	})
+	body := mustJSON(map[string]any{"status": map[string]any{"sizes": many}})
+	err := adminClient.Status().Patch(ctx, gp, client.RawPatch(types.MergePatchType, body))
+	if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "sizes") {
+		t.Errorf("65 sizes in the status: got %v, want the CRD's refusal", err)
+	}
 }

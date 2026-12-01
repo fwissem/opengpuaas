@@ -79,9 +79,8 @@ func GrantedRules() []rbacv1.PolicyRule {
 		// The controller's leader election Role; the operator's own leader
 		// election uses the same verbs in its namespace.
 		rule("coordination.k8s.io", strs("leases"), strs("get", "create", "update")),
-		// The Roles of the controller and the portal on the parameters; the
-		// operator also applies this ConfigMap.
-		rule("", strs("configmaps"), strs("get", "patch"), PolicyParamsConfigMap),
+		// The Roles of the controller and the portal on the parameters.
+		rule("", strs("configmaps"), strs("get"), PolicyParamsConfigMap),
 		{NonResourceURLs: []string{"/metrics"}, Verbs: []string{"get"}},
 	}
 }
@@ -118,7 +117,9 @@ func OwnRules() ([]rbacv1.PolicyRule, error) {
 		// names that the operator did not create stops the install.
 		rule("", strs("serviceaccounts"), strs("get", "patch"), names("ServiceAccount")...),
 		rule("", strs("services"), strs("patch"), names("Service")...),
-		rule("", strs("configmaps"), strs("patch"), PublicURLConfigMap),
+		// The parameters (no role of the application writes them) and the
+		// portal's public URL.
+		rule("", strs("configmaps"), strs("patch"), PolicyParamsConfigMap, PublicURLConfigMap),
 		// A ValidatingAdmissionPolicy with a paramKind (gpureservation-policy
 		// reads ConfigMaps) may be written only by whoever may get every
 		// object of that kind: the API server checks it, so this cannot be

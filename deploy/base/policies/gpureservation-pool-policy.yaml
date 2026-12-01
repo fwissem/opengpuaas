@@ -1,0 +1,109 @@
+# What a GPUReservation may ask of its pool's GPUPool (docs/architecture.md,
+# sections 5 and 9): the pool must be switched on, and the size must be one
+# the pool offers. gpureservation-policy, which reads the ConfigMap, checks
+# everything else (opt-in, duration, the pools list, requester, finalizer); a
+# policy has one paramKind, so the rules that read GPUPool are here.
+#
+# The binding selects every GPUPool (selector {}): the policy is evaluated
+# once per GPUPool, and only the one named by spec.pool counts (thisPool).
+# With no GPUPool at all the request is allowed (parameterNotFoundAction
+# Allow): a missing object counts as enabled with no published sizes, and the
+# controller decides. The policy matches GPUReservation writes only, so it
+# never touches pods or claims. The pools list stays authoritative: a GPUPool
+# whose pool is not listed is refused by rule (c) of gpureservation-policy,
+# and the controller writes no figures on it.
+#
+# Both rules run only when the spec changes (CREATE, or an UPDATE of the
+# spec, such as a renewal). A metadata-only UPDATE, such as the controller
+# removing its release finalizer, and a DELETE always pass, so a release
+# never hangs on a pool switched off or on sizes that changed.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gpureservation-pool-policy
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: opengpuaas.io/v1alpha1
+    kind: GPUPool
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["opengpuaas.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["gpureservations"]
+  variables:
+    - name: thisPool
+      expression: has(object.spec.pool) && params.metadata.name == object.spec.pool
+    - name: isCreate
+      expression: request.operation == "CREATE"
+    - name: specChanged
+      expression: variables.isCreate || object.spec != oldObject.spec
+    # spec.memory is an int-or-string: string() gives the string as written,
+    # or the integer's digits, which quantity() reads the same.
+    - name: memory
+      expression: 'has(object.spec.memory) ? string(object.spec.memory) : ""'
+    - name: memoryChanged
+      expression: >-
+        variables.isCreate ||
+        variables.memory != (has(oldObject.spec.memory) ? string(oldObject.spec.memory) : "")
+    - name: memoryValid
+      expression: isQuantity(variables.memory)
+    # The sizes the controller published from the pool's ResourceSlices
+    # (Rule 2), canonical quantities, smallest first. None: not published,
+    # and the controller decides (UnknownSize).
+    - name: sizes
+      expression: >-
+        (has(params.status) && has(params.status.sizes) ? params.status.sizes.map(s, string(s)) : [])
+        .filter(s, isQuantity(s))
+    # The listed sizes larger than the request, smallest first (CEL cannot
+    # sort): the first one is the nearest larger size.
+    - name: largerSizes
+      expression: >-
+        variables.sizes.filter(s, variables.memoryValid && quantity(s).isGreaterThan(quantity(variables.memory)))
+    # Bounds the work per request; the CRD allows no more sizes than this.
+    - name: maxSizes
+      expression: "64"
+  validations:
+    # A pool switched off takes no new reservation and no renewal; nothing
+    # running is stopped.
+    - expression: >-
+        !variables.thisPool || !variables.specChanged || !has(params.spec.enabled) || params.spec.enabled
+      message: "the pool is switched off by an administrator"
+      messageExpression: >-
+        "pool " + object.spec.pool + " is switched off by an administrator"
+      reason: Forbidden
+    # Only a size the pool offers, compared as quantities (40960Mi is 40Gi),
+    # when the size is set or changes. The CRD makes spec.memory and
+    # spec.pool immutable, so in practice on CREATE only.
+    - expression: >-
+        !variables.thisPool || !variables.memoryChanged || variables.sizes.size() <= variables.maxSizes
+      message: "the sizes published for the pool are too many to check: ask an administrator to check the GPUPool"
+      messageExpression: >-
+        "the GPUPool " + object.spec.pool + " lists " + string(variables.sizes.size()) + " sizes, more than " +
+        string(variables.maxSizes) + ": ask an administrator to check its status"
+      reason: Forbidden
+    - expression: >-
+        !variables.thisPool || !variables.memoryChanged || variables.sizes.size() == 0 ||
+        variables.sizes.size() > variables.maxSizes || !variables.memoryValid ||
+        variables.sizes.exists(s, quantity(s).compareTo(quantity(variables.memory)) == 0)
+      message: "spec.memory is not a size the pool offers"
+      messageExpression: >-
+        "pool " + object.spec.pool + " does not offer " + variables.memory + "; sizes: " + variables.sizes.join(", ") +
+        (variables.largerSizes.size() > 0 ? " (nearest larger: " + variables.largerSizes[0] + ")" : "")
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gpureservation-pool-policy
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: gpureservation-pool-policy
+  paramRef:
+    selector: {}
+    parameterNotFoundAction: Allow
+  validationActions: ["Deny"]

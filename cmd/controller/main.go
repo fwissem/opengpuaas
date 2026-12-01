@@ -50,7 +50,7 @@ func main() {
 	flag.StringVar(&cfg.OptInLabel, "opt-in-label", "opengpuaas/enabled", `Namespace label that must be "true" for assignments in the namespace to be reconciled.`)
 	flag.DurationVar(&cfg.MaxDuration, "max-duration", 168*time.Hour, "Longest duration an assignment may request.")
 	flag.StringVar(&policyParams, "policy-params", controller.DefaultPolicyParams,
-		"ConfigMap (namespace/name) of the gpureservation-policy parameters, into which the controller publishes each pool's sizes (keys sizes.<pool>) and from which it reads the cards reserved for whole-card use (keys fullCardOnly.<pool>, comma-separated card attribute values). Empty: publish nothing, reserve no card.")
+		"ConfigMap (namespace/name) of the gpureservation-policy parameters, from which the controller reads the cards reserved for whole-card use (keys fullCardOnly.<pool>, comma-separated card attribute values). Empty: reserve no card.")
 	flag.StringVar(&cfg.Packing, "packing", controller.PackingLeastRemaining,
 		"How a claim steers the scheduler to a card: least-remaining (prefer the card with the least remaining capacity that can take the request, then any card) or none (any card).")
 	flag.BoolVar(&cfg.SerializePerPool, "serialize-per-pool", true,

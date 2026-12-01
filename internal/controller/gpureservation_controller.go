@@ -187,9 +187,9 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := mgr.Add(manager.RunnableFunc(r.warnBypassingClasses)); err != nil {
 		return fmt.Errorf("add the device class check: %w", err)
 	}
-	// The sizes each pool offers, for gpureservation-policy to refuse an
-	// unknown size at admission (when --policy-params names the ConfigMap),
-	// and the pool metrics, refreshed on the same triggers.
+	// The GPUPool of each pool, whose status sizes gpureservation-pool-policy
+	// reads to refuse an unknown size at admission, and the pool metrics,
+	// refreshed on the same triggers.
 	p := NewSizesPublisher(mgr.GetCache(), r.apiReader, r.client, r.cfg.PolicyParams, r.cfg)
 	if err := mgr.Add(p); err != nil {
 		return fmt.Errorf("add the sizes publisher: %w", err)

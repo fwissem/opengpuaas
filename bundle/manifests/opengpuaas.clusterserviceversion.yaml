@@ -232,7 +232,6 @@ spec:
           - configmaps
           verbs:
           - get
-          - patch
         - nonResourceURLs:
           - /metrics
           verbs:
@@ -303,6 +302,7 @@ spec:
         - apiGroups:
           - ""
           resourceNames:
+          - opengpuaas-policy-params
           - opengpuaas-portal-config
           resources:
           - configmaps
@@ -525,6 +525,7 @@ spec:
           - gpu-claim-write-protection
           - gpu-extended-resource-protection
           - gpureservation-policy
+          - gpureservation-pool-policy
           - pod-access-protection
           - policy-params-protection
           - portal-namespace-protection
@@ -546,6 +547,7 @@ spec:
           - gpu-claim-write-protection
           - gpu-extended-resource-protection
           - gpureservation-policy
+          - gpureservation-pool-policy
           - pod-access-protection
           - policy-params-protection
           - portal-namespace-protection

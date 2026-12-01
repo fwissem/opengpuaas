@@ -20,9 +20,9 @@ import (
 // ConfigMap (--policy-params), under "fullCardOnly.<pool>", as the
 // comma-separated values of the card attribute (--card-attribute) of the
 // cards. Such a card takes only requests of its full size; smaller requests
-// never land on it. The controller only reads these keys:
-// policy-params-protection lets its ServiceAccount change nothing but the
-// sizes.* keys, and only whoever may change the policies may change these.
+// never land on it. The controller only reads these keys (its Role grants get
+// only), and only whoever may change the policies may change them
+// (policy-params-protection).
 // A card node label cannot be used: the driver puts several cards on one
 // node and publishes no per-card label.
 
