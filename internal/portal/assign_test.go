@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1327,4 +1328,108 @@ func (k *fakeKube) namespacePatches() []string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.nsPatches
+}
+
+// teammateFixture adds to the fake cluster: team-b2 and team-b3 in team
+// team-b (alice may not touch them), team-c2 in team-c (alice may only view
+// team-c). team-b2 holds two devices, team-c2 one, team-b3 none.
+func teammateFixture(t *testing.T) testServer {
+	t.Helper()
+	s := newTestServer(t)
+	s.kube.clusterWide = true
+	reader := s.srv.namespaces.reader.(*fakeReader)
+	for ns, team := range map[string]string{"team-b2": "team-b", "team-b3": "team-b", "team-c2": "team-c"} {
+		labelNamespace(s, ns, teams.DefaultTeamKey, team)
+		reader.namespaces = append(reader.namespaces, namespace(ns, teamed(team)))
+	}
+	now := s.clk.Now()
+	for name, mem := range map[string]string{"secret-job-1": "20Gi", "secret-job-2": "40Gi"} {
+		ga := reservedAssignment("team-b2", name, now.Add(-time.Hour), now.Add(5*time.Hour))
+		ga.Spec.Memory, ga.Spec.Requester = qty(mem), "carol"
+		s.kube.put(ga)
+	}
+	// Not holding a device: a pending reservation counts for nothing.
+	pending := reservedAssignment("team-b2", "waiting-job", now, now.Add(time.Hour))
+	pending.Status.Phase, pending.Status.Device = v1alpha1.PhasePending, ""
+	s.kube.put(pending)
+	s.kube.put(reservedAssignment("team-c2", "viewer-secret", now.Add(-time.Hour), now.Add(5*time.Hour)))
+	return s
+}
+
+// TestTeammatesSeeNameAndAmount: where alice may deploy (team-b) the page
+// shows the team's other namespaces by name and the GPU they hold, and
+// nothing else of their reservations.
+func TestTeammatesSeeNameAndAmount(t *testing.T) {
+	t.Parallel()
+	s := teammateFixture(t)
+	rec := s.do("GET", "/namespaces", "alice")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /namespaces: %d", rec.Code)
+	}
+	body := rec.Body.String()
+	mates := teammatesOf(t, body, "team-b")
+	for _, want := range []string{"team-b2", "2 devices", "60Gi", "team-b3", "0 devices"} {
+		if !strings.Contains(mates, want) {
+			t.Errorf("the team view lacks %q: %s", want, mates)
+		}
+	}
+	if !strings.Contains(mates, "team-b") || strings.Contains(mates, "team-a") {
+		t.Errorf("the team view is not team-b's: %s", mates)
+	}
+	for _, secret := range []string{"secret-job-1", "secret-job-2", "waiting-job", "carol"} {
+		if strings.Contains(body, secret) {
+			t.Errorf("the page shows %q of a teammate's namespace", secret)
+		}
+	}
+}
+
+// TestTeammatesOnlyForWritableNamespaces: a namespace the user may only view
+// shows its own reservations, and no view of its team.
+func TestTeammatesOnlyForWritableNamespaces(t *testing.T) {
+	t.Parallel()
+	s := teammateFixture(t)
+	body := s.do("GET", "/namespaces", "alice").Body.String()
+	for _, hidden := range []string{"team-c2", "viewer-secret"} {
+		if strings.Contains(body, hidden) {
+			t.Errorf("the read-only namespace team-c shows %q", hidden)
+		}
+	}
+	if section := teammatesOf(t, body, "team-c"); section != "" {
+		t.Errorf("a team view in a read-only namespace: %s", section)
+	}
+}
+
+// TestTeammatesOrganisation: the organisation shows beside the team only
+// when the organisation key is set, and never otherwise.
+func TestTeammatesOrganisation(t *testing.T) {
+	t.Parallel()
+	s := teammateFixture(t)
+	if body := strings.ToLower(s.do("GET", "/namespaces", "alice").Body.String()); strings.Contains(body, "organisation") {
+		t.Error("the page mentions organisations while the key is off")
+	}
+	// The key on: team-b carries an organisation (also where the key is off,
+	// the label is not read).
+	s.kube.params.Data[teams.ParamOrgLabel] = divisionKey
+	labelNamespace(s, "team-b", divisionKey, "acme")
+	reader := s.srv.namespaces.reader.(*fakeReader)
+	for i := range reader.namespaces {
+		if reader.namespaces[i].Name == "team-b" {
+			reader.namespaces[i].Labels[divisionKey] = "acme"
+		}
+	}
+	body := s.do("GET", "/namespaces", "alice").Body.String()
+	if !strings.Contains(teammatesOf(t, body, "team-b"), "acme") {
+		t.Errorf("the organisation is not shown beside the team: %s", teammatesOf(t, body, "team-b"))
+	}
+}
+
+// teammatesOf returns the team block of the namespace card ns, or "" when
+// it has none.
+func teammatesOf(t *testing.T, body, ns string) string {
+	t.Helper()
+	card := regexp.MustCompile(`(?s)<section class="card" id="` + ns + `">.*?</section>`).FindString(body)
+	if card == "" {
+		t.Fatalf("no card for %s", ns)
+	}
+	return html.UnescapeString(regexp.MustCompile(`(?s)<div class="team" .*?</div>`).FindString(card))
 }

@@ -13,12 +13,14 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // Routes of My namespaces, Assign and their writes.
@@ -139,6 +141,25 @@ type NamespaceView struct {
 	Quotas            []QuotaView      `json:"quotas"`
 	Assignments       []AssignmentView `json:"assignments"`
 	MaxDuration       string           `json:"maxDuration"`
+
+	// Team and Organisation are the namespace's, for My namespaces only (not
+	// in the API): the organisation only when the organisation key is set.
+	// NoTeam is the text for a namespace that has none. Teammates are the
+	// team's other namespaces, by name and the GPU they hold, set only for a
+	// namespace the user may write.
+	Team, Organisation, NoTeam string         `json:"-"`
+	Teammates                  []TeammateView `json:"-"`
+	TeammatesProblem           string         `json:"-"`
+}
+
+// TeammateView is a namespace of the user's team that they do not see
+// otherwise: its name and the GPU it holds, nothing about the reservations.
+type TeammateView struct {
+	Namespace string
+	// Devices is the number of reservations that hold a device, Memory their
+	// total memory.
+	Devices int
+	Memory  string
 }
 
 // catalog is the names of the pools and devices as the cached inventory last
@@ -482,6 +503,9 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 		page.Namespaces = append(page.Namespaces, s.namespaceView(r.Context(), n, s.canListAssignments(r, id, n.Name), params, cat))
 		page.AnyWritable = page.AnyWritable || n.Writable
 	}
+	if page.AnyWritable {
+		s.addTeams(r.Context(), page.Namespaces)
+	}
 	data := s.basePage(r, id, "namespaces")
 	if page.AnyWritable {
 		tok, err := s.csrf.Token(w, r, id)
@@ -494,6 +518,101 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 	}
 	data.NS = page
 	s.render(w, r, "namespaces", data)
+}
+
+// holding is the GPU a namespace holds: the reservations that hold a device
+// and their total memory.
+type holding struct {
+	devices int
+	memory  resource.Quantity
+}
+
+// holdings sums, per namespace, the reservations that hold a device, from
+// the cluster-wide list the portal's own ServiceAccount may read.
+func (s *Server) holdings(ctx context.Context) (map[string]*holding, error) {
+	var list v1alpha1.GPUReservationList
+	if err := s.kube.List(ctx, &list); err != nil {
+		return nil, fmt.Errorf("list GPUReservations: %w", err)
+	}
+	held := map[string]*holding{}
+	for i := range list.Items {
+		a := &list.Items[i]
+		if !holdsDevice(a) {
+			continue
+		}
+		h := held[a.Namespace]
+		if h == nil {
+			h = &holding{}
+			held[a.Namespace] = h
+		}
+		h.devices++
+		h.memory.Add(a.Spec.Memory)
+	}
+	return held, nil
+}
+
+// addTeams sets the team of each namespace the user may write and, for that
+// team's other namespaces (those the user does not see otherwise), the name
+// and the GPU held: no reservation name, requester or size. Membership is
+// "may write" (the user may act there); a read-only namespace gets no team
+// view. It makes no access review of the other namespaces and discloses only
+// what is stated above. A failure leaves the views without it.
+func (s *Server) addTeams(ctx context.Context, views []NamespaceView) {
+	keys, err := s.teamKeys(ctx)
+	if err != nil {
+		s.log.Warn("the team label key cannot be read; the team view is not shown", "error", err)
+		return
+	}
+	var nss corev1.NamespaceList
+	if err := s.kube.List(ctx, &nss, client.HasLabels{keys.Team}); err != nil {
+		s.log.Warn("listing the namespaces failed; the team view is not shown", "error", err)
+		return
+	}
+	metas := make([]metav1.ObjectMeta, len(nss.Items))
+	for i := range nss.Items {
+		metas[i] = nss.Items[i].ObjectMeta
+	}
+	snap := teams.Resolve(keys, metas)
+	seen := make(map[string]bool, len(views))
+	for _, v := range views {
+		seen[v.Name] = true
+	}
+	var held map[string]*holding
+	var heldErr error
+	loaded := false
+	for i := range views {
+		v := &views[i]
+		if !v.Writable {
+			continue
+		}
+		m, ok := snap.Of(v.Name)
+		if !ok {
+			v.NoTeam = textNoTeam(v.Name, keys.Team)
+			continue
+		}
+		v.Team, v.Organisation = m.Team, m.Org
+		for _, ns := range snap.Namespaces(m.Team) {
+			if seen[ns] {
+				continue
+			}
+			if !loaded {
+				held, heldErr = s.holdings(ctx)
+				loaded = true
+				if heldErr != nil {
+					s.log.Warn("the GPU held by teammates cannot be read", "error", heldErr)
+				}
+			}
+			if heldErr != nil {
+				v.Teammates, v.TeammatesProblem = nil, "The GPU held by the team's other namespaces cannot be read now."
+				break
+			}
+			t := TeammateView{Namespace: ns, Memory: "0"}
+			if h := held[ns]; h != nil {
+				t.Devices, t.Memory = h.devices, h.memory.String()
+			}
+			v.Teammates = append(v.Teammates, t)
+		}
+	}
 }
 
 // assignmentsResponse is GET /api/v1/namespaces/{namespace}/assignments.
