@@ -4,6 +4,10 @@ All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `ha
 
 ## Unreleased
 
+### Added
+
+- `GPUPool` (short name `gpup`, cluster-scoped, named after its DeviceClass): the controller creates one per listed pool and mirrors the driver in its status (sizes, cards, model, card memory, conditions `DeviceClassFound`, `SlicesSeen`, `Listed`); administrators edit `spec.displayName` and `spec.enabled` (not enforced yet). The ConfigMap sizes keys stay until admission reads the new objects.
+
 ### Changed
 
 - New interface shell: the vendored PatternFly 6.7.0 masthead and navigation, the product name OpenGPUaaS, no Admin entry for users who are not administrators, the signed-out and sign-in-again pages without a menu, and a toast after a successful write (with a message on the page when script does not run). The Content-Security-Policy now allows own scripts and styles (`script-src 'self'`, `style-src 'self'`); nothing is loaded from outside the binary.

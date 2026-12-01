@@ -564,6 +564,7 @@ func TestOperatorLifecycle(t *testing.T) {
 		{"a failed policy apply leaves no role binding", testPolicyFailureLeavesNoBinding},
 		{"a policy that does not type-check is not bound", testTypeErrorLeavesNoBinding},
 		{"install", testInstall},
+		{"the GPUPool rights are rendered and the operator may read every GPUPool", testGPUPoolRights},
 		{"the operator's own ReplicaSets and Pods do not stop it once the namespace is marked", testOwnWorkloads},
 		{"write protection admits only cluster administrators and the operator", testWriteProtection},
 		{"no reconcile while the write protection differs", testWriteProtectionDiffers},
@@ -582,6 +583,63 @@ func TestOperatorLifecycle(t *testing.T) {
 			t.Fatalf("step %q failed; later steps depend on it", s.name)
 		}
 		t.Logf("%s: %s", s.name, time.Since(start).Round(time.Millisecond))
+	}
+}
+
+// testGPUPoolRights: the roles the install created hold the GPUPool rights
+// (the API server let the operator create them, so it holds each one), the
+// operator may get any GPUPool (the API server asks it of whoever writes a
+// policy that reads them) but not change one, and it cannot grant what it
+// does not hold.
+func testGPUPoolRights(t *testing.T) {
+	hasRule := func(role, resource, verb string) bool {
+		var cr rbacv1.ClusterRole
+		if err := admin.Get(ctx, client.ObjectKey{Name: role}, &cr); err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(cr.Rules, func(r rbacv1.PolicyRule) bool {
+			return slices.Contains(r.APIGroups, "opengpuaas.io") && slices.Contains(r.Resources, resource) && slices.Contains(r.Verbs, verb)
+		})
+	}
+	for _, c := range []struct {
+		role, resource, verb string
+		want                 bool
+	}{
+		{"opengpuaas-controller", "gpupools", "create", true},
+		{"opengpuaas-controller", "gpupools/status", "patch", true},
+		{"opengpuaas-controller", "gpupools", "update", false},
+		{"opengpuaas-portal", "gpupools", "list", true},
+		{"opengpuaas-portal", "gpupools", "create", false},
+		{"opengpuaas-admin", "gpupools", "watch", true},
+		{"opengpuaas-admin", "gpupools", "update", false},
+	} {
+		if got := hasRule(c.role, c.resource, c.verb); got != c.want {
+			t.Errorf("ClusterRole %s: %s %s = %v, want %v", c.role, c.verb, c.resource, got, c.want)
+		}
+	}
+	pool := &v1alpha1.GPUPool{
+		ObjectMeta: metav1.ObjectMeta{Name: poolA},
+		Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: poolA, Enabled: true},
+	}
+	if err := admin.Create(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Delete(ctx, pool) })
+	var got v1alpha1.GPUPool
+	if err := opClient.Get(ctx, client.ObjectKey{Name: poolA}, &got); err != nil {
+		t.Errorf("the operator cannot get a GPUPool: %v", err)
+	}
+	got.Spec.Enabled = false
+	if err := opClient.Update(ctx, &got); !apierrors.IsForbidden(err) {
+		t.Errorf("the operator's update of a GPUPool: %v, want forbidden", err)
+	}
+	// Not vacuous: a role granting a right the operator does not hold is refused.
+	escalate := &rbacv1.ClusterRole{
+		ObjectMeta: metav1.ObjectMeta{Name: "envtest-gpupool-escalation"},
+		Rules:      []rbacv1.PolicyRule{{APIGroups: []string{"opengpuaas.io"}, Resources: []string{"gpupools"}, Verbs: []string{"update"}}},
+	}
+	if err := opClient.Create(ctx, escalate); !apierrors.IsForbidden(err) {
+		t.Errorf("a role granting update on gpupools: %v, want forbidden", err)
 	}
 }
 

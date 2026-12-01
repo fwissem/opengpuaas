@@ -1,0 +1,143 @@
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
+)
+
+// The publisher also keeps one GPUPool per listed pool: it creates the
+// missing ones and writes the status of all of them from the inventories it
+// has just built (Rule 2: the figures come only from inventory.Build). It
+// never writes a spec; a deleted object is recreated with the defaults.
+
+// poolCondition is a status condition of a GPUPool at the object's generation.
+func poolCondition(typ string, ok bool, reasonTrue, reasonFalse, message string, generation int64) metav1.Condition {
+	c := metav1.Condition{Type: typ, Status: metav1.ConditionTrue, Reason: reasonTrue, ObservedGeneration: generation}
+	if !ok {
+		c.Status, c.Reason, c.Message = metav1.ConditionFalse, reasonFalse, message
+	}
+	return c
+}
+
+// withConditions returns the old conditions with each new one set, so that a
+// condition whose status is unchanged keeps its transition time.
+func withConditions(old []metav1.Condition, set ...metav1.Condition) []metav1.Condition {
+	out := slices.Clone(old)
+	for _, c := range set {
+		meta.SetStatusCondition(&out, c)
+	}
+	return out
+}
+
+// listedStatus is the status a listed pool's GPUPool must hold. pool is the
+// pool's inventory, nil when its DeviceClass does not exist.
+func listedStatus(obj *v1alpha1.GPUPool, pool *inventory.Pool) v1alpha1.GPUPoolStatus {
+	gen := obj.Generation
+	st := v1alpha1.GPUPoolStatus{ObservedGeneration: gen, ReadableName: obj.Spec.DisplayName}
+	if st.ReadableName == "" {
+		st.ReadableName = obj.Name
+	}
+	if pool != nil {
+		st.Model = pool.Model
+		st.Cards = int32(len(pool.Cards)) //nolint:gosec // G115: the cards of one pool, far below MaxInt32
+		for _, s := range pool.Sizes {
+			st.Sizes = append(st.Sizes, s.Memory.DeepCopy())
+		}
+		// shortcut: the readable name of 4a is the display name or the object name; model and memory come in 4c.
+		if len(pool.Cards) > 0 && !pool.Cards[0].FullSize.IsZero() &&
+			!slices.ContainsFunc(pool.Cards, func(c inventory.Card) bool { return c.FullSize.Cmp(pool.Cards[0].FullSize) != 0 }) {
+			m := pool.Cards[0].FullSize.DeepCopy()
+			st.CardMemory = &m
+		}
+	}
+	st.Conditions = withConditions(obj.Status.Conditions,
+		poolCondition(v1alpha1.PoolConditionDeviceClassFound, pool != nil,
+			v1alpha1.PoolReasonDeviceClassFound, v1alpha1.PoolReasonDeviceClassNotFound, "the DeviceClass does not exist", gen),
+		poolCondition(v1alpha1.PoolConditionSlicesSeen, len(st.Sizes) > 0,
+			v1alpha1.PoolReasonSlicesSeen, v1alpha1.PoolReasonNoDevices, "the driver publishes no device with a size for the pool", gen),
+		poolCondition(v1alpha1.PoolConditionListed, true, v1alpha1.PoolReasonInPoolList, "", "", gen))
+	return st
+}
+
+// unlistedStatus is the status of a GPUPool whose pool is not in the install
+// list: no figures, only the condition that says why.
+func unlistedStatus(obj *v1alpha1.GPUPool) v1alpha1.GPUPoolStatus {
+	cond := poolCondition(v1alpha1.PoolConditionListed, false, "", v1alpha1.PoolReasonNotInPoolList,
+		"the pool is not in the install pool list; the object is ignored", obj.Generation)
+	var old []metav1.Condition
+	if c := meta.FindStatusCondition(obj.Status.Conditions, v1alpha1.PoolConditionListed); c != nil {
+		old = []metav1.Condition{*c}
+	}
+	return v1alpha1.GPUPoolStatus{ObservedGeneration: obj.Generation, Conditions: withConditions(old, cond)}
+}
+
+// syncGPUPools creates the missing GPUPool of each listed pool and writes the
+// status of every GPUPool. A listed pool in protected (its class exists but
+// the driver has shown nothing yet, inside the start-up grace) keeps its
+// status. Failures are joined; one object failing does not stop the others.
+func (p *SizesPublisher) syncGPUPools(ctx context.Context, pools map[string]*inventory.Pool, protected map[string]bool) error {
+	var list v1alpha1.GPUPoolList
+	if err := p.reader.List(ctx, &list); err != nil {
+		return fmt.Errorf("list GPUPools: %w", err)
+	}
+	have := make(map[string]*v1alpha1.GPUPool, len(list.Items))
+	for i := range list.Items {
+		have[list.Items[i].Name] = &list.Items[i]
+	}
+	var errs []error
+	for _, name := range p.pools {
+		obj := have[name]
+		if obj == nil {
+			obj = &v1alpha1.GPUPool{
+				ObjectMeta: metav1.ObjectMeta{Name: name},
+				Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true},
+			}
+			if err := p.writer.Create(ctx, obj); err != nil {
+				// AlreadyExists: the cache is behind; its event triggers the next run.
+				if !apierrors.IsAlreadyExists(err) {
+					errs = append(errs, fmt.Errorf("create GPUPool %s: %w", name, err))
+				}
+				continue
+			}
+			logf.FromContext(ctx).Info("GPUPool created", "pool", name)
+		}
+		if protected[name] {
+			continue
+		}
+		errs = append(errs, p.writePoolStatus(ctx, obj, listedStatus(obj, pools[name])))
+	}
+	for name, obj := range have {
+		if !slices.Contains(p.pools, name) {
+			errs = append(errs, p.writePoolStatus(ctx, obj, unlistedStatus(obj)))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// writePoolStatus patches the status of obj to want, unless it already is.
+func (p *SizesPublisher) writePoolStatus(ctx context.Context, obj *v1alpha1.GPUPool, want v1alpha1.GPUPoolStatus) error {
+	if equality.Semantic.DeepEqual(obj.Status, want) {
+		return nil
+	}
+	upd := obj.DeepCopy()
+	upd.Status = want
+	if err := p.writer.Status().Patch(ctx, upd, client.MergeFrom(obj)); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil // deleted meanwhile; recreated by the next run
+		}
+		return fmt.Errorf("write the status of GPUPool %s: %w", obj.Name, err)
+	}
+	return nil
+}

@@ -232,6 +232,26 @@ func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) error {
 		},
 		DeleteFunc: func(any) { p.Notify() },
 	}
+	pools := toolscache.ResourceEventHandlerFuncs{
+		AddFunc: func(any) { p.Notify() },
+		// Only a spec change: the status is the publisher's own write.
+		UpdateFunc: func(o, n any) {
+			oldPool, ook := o.(*v1alpha1.GPUPool)
+			newPool, nok := n.(*v1alpha1.GPUPool)
+			if ook && nok && oldPool.Generation == newPool.Generation {
+				return
+			}
+			p.Notify()
+		},
+		DeleteFunc: func(any) { p.Notify() },
+	}
+	inf, err := c.GetInformer(ctx, &v1alpha1.GPUPool{})
+	if err != nil {
+		return fmt.Errorf("informer for GPUPools: %w", err)
+	}
+	if _, err := inf.AddEventHandler(pools); err != nil {
+		return fmt.Errorf("watch GPUPools: %w", err)
+	}
 	for _, obj := range []client.Object{&resourcev1.ResourceSlice{}, &resourcev1.DeviceClass{}} {
 		inf, err := c.GetInformer(ctx, obj)
 		if err != nil {
@@ -259,7 +279,7 @@ func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) error {
 		},
 		DeleteFunc: func(any) { p.Notify() },
 	}
-	inf, err := c.GetInformer(ctx, &resourcev1.ResourceClaim{})
+	inf, err = c.GetInformer(ctx, &resourcev1.ResourceClaim{})
 	if err != nil {
 		return fmt.Errorf("informer for claims: %w", err)
 	}
@@ -425,6 +445,14 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 			recordQueueLength(pool, n)
 		}
 	}
+	// The GPUPool objects mirror the same inventories; a failure there must
+	// not hold back the ConfigMap, nor the reverse.
+	poolErr := p.syncGPUPools(ctx, pools, protected)
+	return errors.Join(p.publishSizes(ctx, cm, cmErr, pools, protected), poolErr)
+}
+
+// publishSizes patches the changed sizes keys of the parameter ConfigMap cm.
+func (p *SizesPublisher) publishSizes(ctx context.Context, cm *corev1.ConfigMap, cmErr error, pools map[string]*inventory.Pool, protected map[string]bool) error {
 	if p.params.Name == "" {
 		// Metrics only: --policy-params is empty.
 		return nil
