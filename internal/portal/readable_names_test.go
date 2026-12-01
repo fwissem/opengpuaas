@@ -120,6 +120,7 @@ func TestNamespacesPageReadableNames(t *testing.T) {
 	containsAll(t, "My namespaces", body,
 		"SIM-A-80GB #1, 20 GB slice", "SIM-A-80GB 80 GB",
 		"<details>", "<code>card-0-part-1</code>", "<code>GPU-0</code>", "<code>pool-a</code>",
+		"<dt>Model</dt><dd><code>SIM-A-80GB</code></dd>",
 	)
 	if strings.Contains(body, "node-a") {
 		t.Error("My namespaces names the node")

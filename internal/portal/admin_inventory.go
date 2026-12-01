@@ -74,6 +74,7 @@ func (s *Server) handleAdminFragmentationPage(w http.ResponseWriter, r *http.Req
 	page := &adminFragmentationPage{GeneratedAt: inv.GeneratedAt.UTC().Format("2006-01-02 15:04:05 UTC"), Pools: []fragPool{}}
 	for _, pv := range inv.Pools {
 		fp := fragPool{Name: pv.Name, Title: pv.ReadableName, Model: pv.Model, Problem: pv.Problem, Cards: []fragCard{}}
+		cp, _ := inv.catalog.Pool(pv.Name)
 		for _, c := range pv.Cards {
 			fc := fragCard{Card: c, PartlyUsed: c.BusyDevices > 0 && c.FreeDevices > 0, Shapes: c.Sizes, Holders: []fragHolder{}}
 			for i := range list.Items {
@@ -81,10 +82,7 @@ func (s *Server) handleAdminFragmentationPage(w http.ResponseWriter, r *http.Req
 				if a.Spec.Pool != pv.Name || !holdsDevice(a) || !cardHolds(c, a.Status.ResourcePool, a.Status.Device) {
 					continue
 				}
-				readable, ok := inv.catalog.DeviceName(pv.Name, a.Status.ResourcePool, a.Status.Device)
-				if !ok {
-					readable = a.Status.Device
-				}
+				readable := cp.SliceName(c.Number, a.Spec.Memory)
 				fc.Holders = append(fc.Holders, fragHolder{Namespace: a.Namespace, Name: a.Name, Device: a.Status.Device,
 					ReadableDevice: readable, Memory: a.Spec.Memory.String(), Consumers: len(a.Status.Consumers)})
 			}
