@@ -176,6 +176,7 @@ var poolsLiterals = []poolsLiteral{
 	{"gpu-claim-template-write-protection", 1},
 	{"gpu-extended-resource-protection", 0},
 	{"controller-restrictions-claims", 2},
+	{"gpupool-write-protection", 1},
 }
 
 // Deployments whose --pools arg an overlay patches, and the index of that
