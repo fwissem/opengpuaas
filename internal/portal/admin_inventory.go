@@ -29,7 +29,10 @@ var safeModel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._+:()/-]{0,63}$`)
 // fragHolder is an assignment that holds a device of a card.
 type fragHolder struct {
 	Namespace, Name, Device, Memory string
-	Consumers                       int
+	// ReadableDevice names the device as the inventory does, the raw
+	// Device when it cannot.
+	ReadableDevice string
+	Consumers      int
 }
 
 // fragCard is a card on the fragmentation page.
@@ -45,9 +48,9 @@ type fragCard struct {
 
 // fragPool is a pool on the fragmentation page.
 type fragPool struct {
-	Name, Model, Problem string
-	PartlyUsed           int
-	Cards                []fragCard
+	Name, Title, Model, Problem string
+	PartlyUsed                  int
+	Cards                       []fragCard
 }
 
 // adminFragmentationPage is the data of the fragmentation page.
@@ -70,7 +73,8 @@ func (s *Server) handleAdminFragmentationPage(w http.ResponseWriter, r *http.Req
 	}
 	page := &adminFragmentationPage{GeneratedAt: inv.GeneratedAt.UTC().Format("2006-01-02 15:04:05 UTC"), Pools: []fragPool{}}
 	for _, pv := range inv.Pools {
-		fp := fragPool{Name: pv.Name, Model: pv.Model, Problem: pv.Problem, Cards: []fragCard{}}
+		fp := fragPool{Name: pv.Name, Title: pv.ReadableName, Model: pv.Model, Problem: pv.Problem, Cards: []fragCard{}}
+		cp, _ := inv.catalog.Pool(pv.Name)
 		for _, c := range pv.Cards {
 			fc := fragCard{Card: c, PartlyUsed: c.BusyDevices > 0 && c.FreeDevices > 0, Shapes: c.Sizes, Holders: []fragHolder{}}
 			for i := range list.Items {
@@ -78,8 +82,9 @@ func (s *Server) handleAdminFragmentationPage(w http.ResponseWriter, r *http.Req
 				if a.Spec.Pool != pv.Name || !holdsDevice(a) || !cardHolds(c, a.Status.ResourcePool, a.Status.Device) {
 					continue
 				}
+				readable := cp.DeviceLabel(c.card, a.Spec.Memory)
 				fc.Holders = append(fc.Holders, fragHolder{Namespace: a.Namespace, Name: a.Name, Device: a.Status.Device,
-					Memory: a.Spec.Memory.String(), Consumers: len(a.Status.Consumers)})
+					ReadableDevice: readable, Memory: a.Spec.Memory.String(), Consumers: len(a.Status.Consumers)})
 			}
 			slices.SortFunc(fc.Holders, func(a, b fragHolder) int {
 				return strings.Compare(a.Namespace+"/"+a.Name, b.Namespace+"/"+b.Name)

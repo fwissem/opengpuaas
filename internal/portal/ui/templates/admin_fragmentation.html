@@ -8,10 +8,13 @@
 {{range .AdminF.Pools}}
 <section class="card">
   <div class="card-title">
-    <h2>{{.Name}}</h2>
-    {{if .Model}}<span class="label">{{.Model}}</span>{{end}}
+    <h2>{{.Title}}</h2>
     {{if .PartlyUsed}}<span class="label label-orange">{{.PartlyUsed}} partly used card{{if ne .PartlyUsed 1}}s{{end}}</span>{{end}}
   </div>
+  <details>
+    <summary>Raw names</summary>
+    <dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Name}}</code></dd>{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}</dl>
+  </details>
   {{if .Problem}}
   <div class="alert alert-danger" role="status">{{.Problem}}</div>
   {{else}}
@@ -20,13 +23,15 @@
     <tbody>
     {{range .Cards}}
       <tr>
-        <th scope="row">{{with .Card}}{{if .Attribute}}{{.Attribute}}{{else}}{{.ID}}{{end}}{{end}}
+        <th scope="row">Card #{{.Card.Number}}
+          <details><summary>Identity</summary><code>{{with .Card}}{{if .Attribute}}{{.Attribute}}{{else}}{{.ID}}{{end}}{{end}}</code></details>
           {{if .PartlyUsed}}<br><span class="label label-orange">Partly used</span>{{else if not .Card.BusyDevices}}<br><span class="label label-green">Whole</span>{{else}}<br><span class="label">Full</span>{{end}}
           {{if .Card.FullCardOnly}}<span class="label label-purple">Whole card only</span>{{end}}</th>
         <td class="num">{{.Card.BusyDevices}} of {{.Card.TotalDevices}}</td>
         <td>{{if .Card.TotalMemory}}{{.Card.UsedMemory}} of {{.Card.TotalMemory}}{{else}}<span class="muted">-</span>{{end}}</td>
         <td>{{range $i, $s := .Shapes}}{{if $i}}, {{end}}{{$s.Memory}} &times;{{$s.Free}}{{if $s.Held}} <span class="muted">(+{{$s.Held}} held)</span>{{end}}{{else}}<span class="muted">none</span>{{end}}</td>
-        <td>{{$partly := .PartlyUsed}}{{range .Holders}}<div><code>{{.Namespace}}/{{.Name}}</code> <span class="muted">{{.Memory}} on {{.Device}}, {{.Consumers}} pod{{if ne .Consumers 1}}s{{end}}</span>{{if and $partly (not .Consumers)}} <span class="label">no pod uses it</span>{{end}}</div>{{else}}<span class="muted">-</span>{{end}}</td>
+        <td>{{$partly := .PartlyUsed}}{{range .Holders}}<div><code>{{.Namespace}}/{{.Name}}</code> <span class="muted">{{.Memory}} on {{.ReadableDevice}}, {{.Consumers}} pod{{if ne .Consumers 1}}s{{end}}</span>{{if and $partly (not .Consumers)}} <span class="label">no pod uses it</span>{{end}}
+          <details><summary>Raw device</summary><code>{{.Device}}</code></details></div>{{else}}<span class="muted">-</span>{{end}}</td>
       </tr>
     {{else}}
       <tr><td colspan="5" class="muted">No card found.</td></tr>

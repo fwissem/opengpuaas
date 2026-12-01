@@ -8,7 +8,13 @@ import (
 	"unicode/utf8"
 
 	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
 // maxDisplayLength bounds status.model and status.card (the CRD allows 64):
@@ -39,14 +45,10 @@ type deviceDetails struct {
 // when no slice lists the device (yet). An attribute the device lacks is left
 // empty and logged once per device and attribute. Both values are cut to
 // maxDisplayLength.
-func (r *GPUReservationReconciler) deviceInfo(ctx context.Context, res resourcev1.DeviceRequestAllocationResult) (deviceDetails, bool, error) {
-	var slices resourcev1.ResourceSliceList
-	if err := r.client.List(ctx, &slices); err != nil {
-		return deviceDetails{}, false, fmt.Errorf("list resource slices: %w", err)
-	}
-	dev := findDevice(slices.Items, res.Driver, res.Pool, res.Device)
+func (r *GPUReservationReconciler) deviceInfo(ctx context.Context, slices []resourcev1.ResourceSlice, res resourcev1.DeviceRequestAllocationResult) (deviceDetails, bool) {
+	dev := findDevice(slices, res.Driver, res.Pool, res.Device)
 	if dev == nil {
-		return deviceDetails{}, false, nil
+		return deviceDetails{}, false
 	}
 	var d deviceDetails
 	var ok bool
@@ -57,7 +59,61 @@ func (r *GPUReservationReconciler) deviceInfo(ctx context.Context, res resourcev
 		r.warnMissingAttribute(ctx, res, r.cfg.CardAttribute)
 	}
 	d.model, d.card = truncate(d.model, maxDisplayLength), truncate(d.card, maxDisplayLength)
-	return d, true, nil
+	return d, true
+}
+
+// readableDevice names the allocated device as the portal does (pools.Catalog),
+// from the pool's GPUPool (a missing one has the defaults) and the pool's
+// slices, which the caller has already listed. The name is kept without
+// building the inventory when prev (empty when the device changed) still
+// starts with the pool's current short name (readableCurrent): only a changed
+// device or display name recomputes it, and a card renumbered by a new card
+// shows after the next such change. When the device cannot be named now (the
+// class or the device left the slices, or a build failed) prev is kept: the
+// name is display data and never blocks a reservation.
+func (r *GPUReservationReconciler) readableDevice(ctx context.Context, slices []resourcev1.ResourceSlice, pool, model string, res resourcev1.DeviceRequestAllocationResult, prev string) string {
+	name, err := r.deviceName(ctx, slices, pool, model, res, prev)
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "name the allocated device; keeping the previous readable name", "pool", pool, "device", res.Device)
+		return prev
+	}
+	if name == "" {
+		return prev
+	}
+	return truncate(name, maxReadableLength)
+}
+
+// readableCurrent tells that a stored device name still carries the pool's
+// short name: the display name, else the model, else the pool name.
+func readableCurrent(prev, displayName, model, pool string) bool {
+	if prev == "" {
+		return false
+	}
+	if displayName != "" {
+		return strings.HasPrefix(prev, displayName+" #")
+	}
+	return strings.HasPrefix(prev, model+" #") || strings.HasPrefix(prev, pool+" #")
+}
+
+func (r *GPUReservationReconciler) deviceName(ctx context.Context, slices []resourcev1.ResourceSlice, pool, model string, res resourcev1.DeviceRequestAllocationResult, prev string) (string, error) {
+	obj := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: pool}, Spec: v1alpha1.GPUPoolSpec{Enabled: true}}
+	if err := r.client.Get(ctx, client.ObjectKey{Name: pool}, obj); err != nil && !apierrors.IsNotFound(err) {
+		return "", fmt.Errorf("get GPUPool %s: %w", pool, err)
+	}
+	if readableCurrent(prev, obj.Spec.DisplayName, model, pool) {
+		return prev, nil
+	}
+	var class resourcev1.DeviceClass
+	if err := r.client.Get(ctx, client.ObjectKey{Name: pool}, &class); err != nil {
+		return "", client.IgnoreNotFound(err)
+	}
+	// Claims only change the free counts, which a name does not use.
+	inv, err := inventory.Build(ctx, &class, DriverName(&class), slices, nil, r.inventoryOptions())
+	if err != nil {
+		return "", fmt.Errorf("build the inventory of pool %s: %w", pool, err)
+	}
+	name, _ := catalogOf(obj, inv).DeviceName(pool, res.Pool, res.Device)
+	return name, nil
 }
 
 // warnMissingAttribute logs, once per device and attribute, that the device

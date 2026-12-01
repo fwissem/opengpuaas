@@ -478,6 +478,15 @@ func TestAssignmentPendingToReserved(t *testing.T) {
 	if reserved.Status.Model != testModelA || reserved.Status.Card != testCardA {
 		t.Errorf("model, card = %q, %q, want %q, %q", reserved.Status.Model, reserved.Status.Card, testModelA, testCardA)
 	}
+	if want := testModelA + " #1, 20 GB slice"; reserved.Status.ReadableDevice != want {
+		t.Errorf("readableDevice = %q, want %q", reserved.Status.ReadableDevice, want)
+	}
+	// A display name edit renames the device on the next reconcile.
+	t.Cleanup(func() { patchPoolSpec(t, testDeviceClass, map[string]any{"displayName": nil}) })
+	patchPoolSpec(t, testDeviceClass, map[string]any{"displayName": "Sim A"})
+	waitForAssignment(t, ga, "readableDevice follows the display name", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.ReadableDevice == "Sim A #1, 20 GB slice"
+	})
 	if reserved.Status.ObservedGeneration != reserved.Generation {
 		t.Errorf("observedGeneration = %d, want %d", reserved.Status.ObservedGeneration, reserved.Generation)
 	}

@@ -25,6 +25,7 @@ const (
 	metricFullCardOnlyCards  = "opengpuaas_full_card_only_cards"
 	metricExpiryPodsStopped  = "opengpuaas_expiry_pods_stopped_total"
 	metricExpiryDeleted      = "opengpuaas_expiry_assignments_deleted_total"
+	metricPoolInfo           = "opengpuaas_pool_info"
 
 	// Values of the state label of metricPoolDevices.
 	stateTotal = "total"
@@ -67,6 +68,13 @@ var (
 		Name: metricExpiryDeleted,
 		Help: "Assignments the controller deleted at their deletion date (expiry plus --expiry-grace).",
 	}, []string{"pool"})
+	// The readable name is a label of this one gauge only, so that a join
+	// can show it; no other series carries a name, a device name or a card
+	// number, which change when cards are added.
+	poolInfo = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: metricPoolInfo,
+		Help: "One series per listed GPU pool, always 1, carrying its readable name (status.readableName of its GPUPool) and its model, for joins with the metrics labelled by pool.",
+	}, []string{"pool", "name", "model"})
 	fullCardOnlyCards = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: metricFullCardOnlyCards,
 		Help: "Cards of a GPU pool reserved for whole-card use (fullCardOnly.<pool> of the policy parameters) that the pool has: they take requests of their full size only.",
@@ -81,7 +89,7 @@ var rejectionReasons = []string{
 
 func init() {
 	metrics.Registry.MustRegister(poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength, fullCardOnlyCards,
-		expiryPodsStopped, expiryDeleted)
+		expiryPodsStopped, expiryDeleted, poolInfo)
 	// Every reason starts at zero, so a rate is defined before the first refusal.
 	for _, r := range rejectionReasons {
 		requestsRejected.WithLabelValues(r)
@@ -123,6 +131,16 @@ func forgetPool(name string) {
 	cardRemainingRatio.DeletePartialMatch(prometheus.Labels{"pool": name})
 	fullCardOnlyCards.DeleteLabelValues(name)
 	setPublishedSizes(name, nil)
+}
+
+// recordPoolInfo sets the info series of a listed pool, replacing the one it
+// had under another name or model. name and model are as the status holds
+// them: at most 128 and 64 bytes.
+func recordPoolInfo(pool, name, model string) {
+	poolMetricsMu.Lock()
+	defer poolMetricsMu.Unlock()
+	poolInfo.DeletePartialMatch(prometheus.Labels{"pool": pool})
+	poolInfo.WithLabelValues(pool, name, model).Set(1)
 }
 
 // recordFullCardOnly sets the number of the pool's cards reserved for
@@ -171,7 +189,7 @@ func (r *GPUReservationReconciler) count(f func()) {
 func MetricNames() []string {
 	return []string{
 		metricPoolDevices, metricCardRemainingRatio, metricPlacements, metricRequestsRejected, metricQueueLength,
-		metricFullCardOnlyCards, metricExpiryPodsStopped, metricExpiryDeleted,
+		metricFullCardOnlyCards, metricExpiryPodsStopped, metricExpiryDeleted, metricPoolInfo,
 		metricAssignments, metricAssignmentsExpiring, metricAssignmentsExpired, metricQuotaHard, metricQuotaUsed,
 		metricTimeToReserved + "_bucket", metricTimeToReserved + "_sum", metricTimeToReserved + "_count",
 	}

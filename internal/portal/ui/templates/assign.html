@@ -25,7 +25,8 @@
       {{range .Pools}}
       <div class="choice">
         <input type="radio" id="pool-{{.Name}}" name="pool" value="{{.Name}}"{{if .Selected}} checked{{end}}{{if not .Access}} disabled{{end}}>
-        <label for="pool-{{.Name}}">{{.Name}}</label>
+        <label for="pool-{{.Name}}">{{.Title}}</label>
+        <details><summary>Raw name</summary><code>{{.Name}}</code></details>
         {{if .Access}}<span class="muted">quota {{if .Used}}{{.Used}}{{else}}?{{end}} of {{.Hard}} devices used</span>
         {{else}}<span class="label">{{.Reason}}</span> <span class="muted">{{.Message}}</span>{{end}}
       </div>
@@ -42,7 +43,7 @@
     <input type="hidden" name="{{$.CSRFField}}" value="{{$.CSRF}}">
     <input type="hidden" name="namespace" value="{{.Namespace}}">
     <input type="hidden" name="pool" value="{{.Pool}}">
-    <p class="muted">Namespace {{.Namespace}}, pool {{.Pool}}.</p>
+    <p class="muted">Namespace {{.Namespace}}, pool {{.PoolTitle}}.</p>
     <div class="field">
       <label for="size">Size</label>
       <select id="size" name="size">

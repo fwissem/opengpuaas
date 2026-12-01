@@ -18,6 +18,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // Routes of My namespaces, Assign and their writes.
@@ -52,6 +53,8 @@ const (
 // QuotaView is a namespace's GPU quota of one pool.
 type QuotaView struct {
 	Pool string `json:"pool"`
+	// Title is the pool's readable name, for the page.
+	Title string `json:"-"`
 	// Access tells whether a quota names the pool: no quota, no access.
 	Access bool `json:"access"`
 	// Used and Hard are those of the tightest quota; Used is empty while
@@ -70,15 +73,19 @@ type AssignmentView struct {
 	Phase     string `json:"phase,omitempty"`
 	// Reason and Message are those of the condition that explains the
 	// phase: Expired when expired, else Reserved.
-	Reason    string     `json:"reason,omitempty"`
-	Message   string     `json:"message,omitempty"`
-	Device    string     `json:"device,omitempty"`
-	Card      string     `json:"card,omitempty"`
-	Model     string     `json:"model,omitempty"`
-	Consumers int        `json:"consumers"`
-	Requester string     `json:"requester,omitempty"`
-	CreatedAt time.Time  `json:"createdAt"`
-	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+	Message string `json:"message,omitempty"`
+	Device  string `json:"device,omitempty"`
+	// ReadableDevice names the device as the inventory page does (card
+	// number and size), from the pool's current catalog, else from
+	// status.readableDevice.
+	ReadableDevice string     `json:"readableDevice,omitempty"`
+	Card           string     `json:"card,omitempty"`
+	Model          string     `json:"model,omitempty"`
+	Consumers      int        `json:"consumers"`
+	Requester      string     `json:"requester,omitempty"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	ExpiresAt      *time.Time `json:"expiresAt,omitempty"`
 	// DeleteAfter is status.deleteAfter: for an expired assignment its
 	// deletion date, when the controller stops the pods that still use the
 	// claim and deletes the assignment; for one being released while pods
@@ -104,7 +111,10 @@ type AssignmentView struct {
 	UID        string `json:"uid"`
 	Generation int64  `json:"generation"`
 
-	// For the page only.
+	// For the page only. ResourcePool names the node for a node-local
+	// driver: the Admin page shows it, My namespaces does not.
+	PoolTitle    string `json:"-"`
+	ResourcePool string `json:"-"`
 	Anchor       string `json:"-"`
 	ExpiresText  string `json:"-"`
 	DeleteText   string `json:"-"`
@@ -131,6 +141,26 @@ type NamespaceView struct {
 	MaxDuration       string           `json:"maxDuration"`
 }
 
+// catalog is the names of the pools and devices as the cached inventory last
+// built them; nil when it cannot be built now, and the pages then show the
+// raw names.
+func (s *Server) catalog(ctx context.Context) *pools.Catalog {
+	v, err := s.inventory.View(ctx, false)
+	if err != nil {
+		s.log.Warn("inventory unavailable; pools and devices are shown by their raw names", "error", err)
+		return nil
+	}
+	return v.catalog
+}
+
+// poolTitle is the readable name of a pool, its own name when unknown.
+func poolTitle(cat *pools.Catalog, pool string) string {
+	if p, ok := cat.Pool(pool); ok {
+		return p.Title
+	}
+	return pool
+}
+
 // quotaResourceName is the name under which a ResourceQuota counts the
 // devices of a pool's DeviceClass, as the controller and the quota
 // controller use it.
@@ -141,7 +171,7 @@ func quotaResourceName(pool string) corev1.ResourceName {
 // quotas returns the namespace's GPU quota of every pool. As the controller
 // decides access: a ResourceQuota without scopes whose spec or status hard
 // limits name the pool's resource gives access.
-func (s *Server) quotas(ctx context.Context, ns string) ([]QuotaView, error) {
+func (s *Server) quotas(ctx context.Context, ns string, cat *pools.Catalog) ([]QuotaView, error) {
 	var list corev1.ResourceQuotaList
 	if err := s.kube.List(ctx, &list, client.InNamespace(ns)); err != nil {
 		return nil, fmt.Errorf("list resource quotas of %s: %w", ns, err)
@@ -149,7 +179,7 @@ func (s *Server) quotas(ctx context.Context, ns string) ([]QuotaView, error) {
 	out := make([]QuotaView, 0, len(s.cfg.Pools))
 	for _, pool := range s.cfg.Pools {
 		name := quotaResourceName(pool)
-		v := QuotaView{Pool: pool}
+		v := QuotaView{Pool: pool, Title: poolTitle(cat, pool)}
 		var hard *resource.Quantity
 		for i := range list.Items {
 			q := &list.Items[i]
@@ -283,27 +313,33 @@ func utf8Start(b byte) bool { return b&0xC0 != 0x80 }
 
 // assignmentView builds the view of a; writable tells whether the user may
 // act on the namespace's assignments.
-func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, maxD time.Duration, now time.Time) AssignmentView {
+func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, maxD time.Duration, now time.Time, cat *pools.Catalog) AssignmentView {
 	st := &a.Status
 	v := AssignmentView{
-		Name:      a.Name,
-		Namespace: a.Namespace,
-		Pool:      a.Spec.Pool,
-		Memory:    a.Spec.Memory.String(),
-		Duration:  formatDuration(a.Spec.Duration.Duration),
-		Phase:     string(st.Phase),
-		Device:    st.Device,
-		Card:      st.Card,
-		Model:     st.Model,
-		Consumers: len(st.Consumers),
-		Requester: a.Spec.Requester,
-		CreatedAt: a.CreationTimestamp.UTC(),
-		Deleting:  !a.DeletionTimestamp.IsZero(),
-		ClaimName: st.ClaimName,
-		Anchor:    a.Namespace + "/" + a.Name,
-		UID:       string(a.UID),
+		Name:           a.Name,
+		Namespace:      a.Namespace,
+		Pool:           a.Spec.Pool,
+		Memory:         a.Spec.Memory.String(),
+		Duration:       formatDuration(a.Spec.Duration.Duration),
+		Phase:          string(st.Phase),
+		Device:         st.Device,
+		PoolTitle:      poolTitle(cat, a.Spec.Pool),
+		ResourcePool:   st.ResourcePool,
+		ReadableDevice: st.ReadableDevice,
+		Card:           st.Card,
+		Model:          st.Model,
+		Consumers:      len(st.Consumers),
+		Requester:      a.Spec.Requester,
+		CreatedAt:      a.CreationTimestamp.UTC(),
+		Deleting:       !a.DeletionTimestamp.IsZero(),
+		ClaimName:      st.ClaimName,
+		Anchor:         a.Namespace + "/" + a.Name,
+		UID:            string(a.UID),
 
 		Generation: a.Generation,
+	}
+	if name, ok := cat.DeviceName(a.Spec.Pool, st.ResourcePool, st.Device); ok {
+		v.ReadableDevice = name
 	}
 	v.CreatedText = v.CreatedAt.Format("2006-01-02 15:04 UTC")
 	cond := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionReserved)
@@ -379,10 +415,11 @@ spec:
 // namespaceView reads the quota of one of the user's namespaces (one
 // UserNamespaces lists, so the user may at least list pods there) and,
 // when canList (the user may list GPUReservations there), its assignments.
-func (s *Server) namespaceView(ctx context.Context, n Namespace, canList bool, params map[string]string) NamespaceView {
+// cat names the pools and devices; the caller builds it once per request.
+func (s *Server) namespaceView(ctx context.Context, n Namespace, canList bool, params map[string]string, cat *pools.Catalog) NamespaceView {
 	maxD := s.maxDuration(ctx, n.Name, params)
 	v := NamespaceView{Name: n.Name, Writable: n.Writable, Quotas: []QuotaView{}, Assignments: []AssignmentView{}, MaxDuration: formatDuration(maxD)}
-	q, err := s.quotas(ctx, n.Name)
+	q, err := s.quotas(ctx, n.Name, cat)
 	if err != nil {
 		s.log.Error("reading a namespace's quota failed", "namespace", n.Name, "error", err)
 		v.Problem = "The GPU quota of this namespace cannot be read now."
@@ -404,7 +441,7 @@ func (s *Server) namespaceView(ctx context.Context, n Namespace, canList bool, p
 		if list.Items[i].Namespace != n.Name {
 			continue // a reader that ignores the namespace
 		}
-		v.Assignments = append(v.Assignments, s.assignmentView(&list.Items[i], n.Writable, maxD, now))
+		v.Assignments = append(v.Assignments, s.assignmentView(&list.Items[i], n.Writable, maxD, now, cat))
 	}
 	slices.SortFunc(v.Assignments, func(a, b AssignmentView) int { return strings.Compare(a.Name, b.Name) })
 	return v
@@ -436,9 +473,10 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	params := s.policyParams(r.Context())
+	cat := s.catalog(r.Context())
 	page := &namespacesPage{Namespaces: []NamespaceView{}}
 	for _, n := range list {
-		page.Namespaces = append(page.Namespaces, s.namespaceView(r.Context(), n, s.canListAssignments(r, id, n.Name), params))
+		page.Namespaces = append(page.Namespaces, s.namespaceView(r.Context(), n, s.canListAssignments(r, id, n.Name), params, cat))
 		page.AnyWritable = page.AnyWritable || n.Writable
 	}
 	data := s.basePage(r, id, "namespaces")
@@ -472,7 +510,7 @@ func (s *Server) handleAssignmentsAPI(w http.ResponseWriter, r *http.Request) {
 		s.refuseNotFound(w, r)
 		return
 	}
-	v := s.namespaceView(r.Context(), list[i], s.canListAssignments(r, id, ns), s.policyParams(r.Context()))
+	v := s.namespaceView(r.Context(), list[i], s.canListAssignments(r, id, ns), s.policyParams(r.Context()), s.catalog(r.Context()))
 	writeJSON(w, assignmentsResponse(v))
 }
 

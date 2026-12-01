@@ -425,6 +425,8 @@ func TestControllerMetricsShowAssignments(t *testing.T) {
 		{"opengpuaas_assignments_expiring", map[string]string{"pool": gpuPool, "namespace": ns}},
 		{"opengpuaas_assignments_expired", map[string]string{"pool": gpuPool, "namespace": ns}},
 		{"opengpuaas_quota_hard_devices", map[string]string{"pool": gpuPool, "namespace": ns}},
+		// The readable name of gpu-a, for joins; one series per listed pool.
+		{"opengpuaas_pool_info", map[string]string{"pool": "gpu-a.example.com", "name": "SIM-A-80GB 80 GB", "model": "SIM-A-80GB"}},
 	}
 	start := time.Now()
 	poll(t, 2*time.Minute, "the assignment and quota series of "+ns, func(context.Context) (bool, string) {
@@ -442,7 +444,7 @@ func TestControllerMetricsShowAssignments(t *testing.T) {
 			if m == nil {
 				return false, fmt.Sprintf("no %s%v", w.name, w.labels)
 			}
-			if w.name == "opengpuaas_assignments" && m.GetGauge().GetValue() != 1 {
+			if (w.name == "opengpuaas_assignments" || w.name == "opengpuaas_pool_info") && m.GetGauge().GetValue() != 1 {
 				return false, fmt.Sprintf("%s%v = %g, want 1", w.name, w.labels, m.GetGauge().GetValue())
 			}
 		}

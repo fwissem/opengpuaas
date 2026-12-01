@@ -283,10 +283,11 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	}
 	page.TeamLabel = keys.Team
 	infos := s.adminNamespaceInfos(ctx, matching, keys, s.paramsOrNil(params, perr))
+	cat := s.catalog(ctx)
 	now := s.now()
 	for _, a := range matching {
 		info := infos[a.Namespace]
-		v := s.assignmentView(a, true, info.maxD, now)
+		v := s.assignmentView(a, true, info.maxD, now, cat)
 		// An assignment that lost its team access cannot be renewed
 		// (assignmentView); the reason names the namespace's team now.
 		v.AccessWithdrawn = accessWithdrawn(a, info.team)

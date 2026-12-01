@@ -69,7 +69,9 @@ const generatedNameChars = "abcdefghijklmnopqrstuvwxyz0123456789"
 
 // PoolOption is a pool on the Assign form.
 type PoolOption struct {
-	Name     string
+	Name string
+	// Title is the readable name, shown for Name.
+	Title    string
 	Access   bool
 	Selected bool
 	// Access false: the pool cannot be chosen, because the namespace has no
@@ -100,6 +102,7 @@ type assignPage struct {
 	Namespace  string
 	Pools      []PoolOption
 	Pool       string
+	PoolTitle  string
 	Sizes      []SizeOption
 	// SizesPublished is false when the controller has not published the
 	// pool's sizes: the inventory's sizes are offered and the controller
@@ -144,7 +147,8 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 	if p.Duration == "" {
 		p.Duration = p.DefaultDuration
 	}
-	quotas, err := s.quotas(ctx, in.namespace)
+	cat := s.catalog(ctx)
+	quotas, err := s.quotas(ctx, in.namespace, cat)
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +165,7 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 	}
 	accessible := []string{}
 	for _, q := range quotas {
-		o := PoolOption{Name: q.Pool, Access: q.Access, Used: q.Used, Hard: q.Hard}
+		o := PoolOption{Name: q.Pool, Title: q.Title, Access: q.Access, Used: q.Used, Hard: q.Hard}
 		// The switch comes before access, as in the controller (ensureClaim).
 		if pools[q.Pool].off {
 			o.Access, o.Reason, o.Message = false, v1alpha1.ReasonPoolDisabled, fmt.Sprintf(v1alpha1.PoolDisabledMessage, q.Pool)
@@ -182,7 +186,7 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 			continue
 		}
 		p.Pools[i].Selected = true
-		p.Pool = in.pool
+		p.Pool, p.PoolTitle = in.pool, p.Pools[i].Title
 		if !p.Pools[i].Access {
 			p.Error = p.Pools[i].Message
 			return p, nil
