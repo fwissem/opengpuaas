@@ -917,7 +917,7 @@ spec:
         - --metrics-bind-address=:8443
         - --health-probe-bind-address=:8081
         - --pools=gpu-a.example.com,gpu-b.example.com
-        - --allocation-pod-image=registry.access.redhat.com/ubi9/ubi-micro@sha256:dbd325b96bcd432dd42816d31412bdf1dc0fb973b79ed310344bc23c76c068db
+        - --allocation-pod-image=example.invalid/opengpuaas:latest
         - --opt-in-label=opengpuaas/enabled
         - --max-duration=168h
         - --product-attribute=model
@@ -1629,10 +1629,10 @@ spec:
   - expression: |-
       !variables.checkCreate || (variables.singleContainer &&
 
-       has(variables.container.command) && variables.container.command == ["/usr/bin/sleep", "infinity"] &&
+       has(variables.container.command) && variables.container.command == ["/usr/local/bin/hold"] &&
        (!has(variables.container.args) || size(variables.container.args) == 0))
-    message: a pod created by the GPU portal controller must run /usr/bin/sleep infinity,
-      with no other arguments
+    message: a pod created by the GPU portal controller must run /usr/local/bin/hold,
+      with no arguments
     reason: Forbidden
   - expression: |-
       !variables.checkCreate || (variables.singleContainer &&
@@ -1789,7 +1789,7 @@ spec:
     name: controllerServiceAccount
   - expression: '"opengpuaas/enabled"'
     name: optInLabel
-  - expression: '"registry.access.redhat.com/ubi9/ubi-micro@sha256:dbd325b96bcd432dd42816d31412bdf1dc0fb973b79ed310344bc23c76c068db"'
+  - expression: '"example.invalid/opengpuaas:latest"'
     name: allocationPodImage
   - expression: '[]'
     name: allocationPodTolerationKeys
