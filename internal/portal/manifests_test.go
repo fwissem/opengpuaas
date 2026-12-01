@@ -17,7 +17,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
 
 	"github.com/fwissem/opengpuaas/internal/controller"
@@ -954,9 +953,8 @@ func TestPortalRole(t *testing.T) {
 		// Read only: the portal creates no DeviceClass (a pool is created by a
 		// cluster administrator with the allowlists).
 		"resource.k8s.io/deviceclasses": read,
-		// Admin view, /admin/quotas: the opt-in label and the max-duration
-		// annotation (portal-namespace-protection); no update.
-		"/namespaces": append(slices.Clone(read), "patch"),
+		// The portal reads namespaces and writes none (step 5b).
+		"/namespaces": read,
 		// Admin view, /admin/quotas: the quotas the portal manages; no update.
 		"/resourcequotas": append(slices.Clone(read), "create", "patch", "delete"),
 		// Admin view, /admin: the history, and the events of admin writes.
@@ -1063,9 +1061,8 @@ func TestPortalRole(t *testing.T) {
 // TestPortalRoleAdminAdditions checks the rules the Admin view added, each
 // its own rule with exactly its verbs and a comment naming its page: list
 // and create on core events (/admin), create, patch and delete on
-// resourcequotas and patch on namespaces (/admin/quotas). DeviceClasses stay
-// read only: the portal creates no pool. Namespaces get patch only: no
-// update (a full object), create or delete.
+// resourcequotas (/admin/quotas). DeviceClasses stay read only: the portal
+// creates no pool. Namespaces stay read only too (step 5b).
 func TestPortalRoleAdminAdditions(t *testing.T) {
 	t.Parallel()
 	var role rbacv1.ClusterRole
@@ -1073,7 +1070,6 @@ func TestPortalRoleAdminAdditions(t *testing.T) {
 	want := []rbacv1.PolicyRule{
 		{APIGroups: []string{""}, Resources: []string{"events"}, Verbs: []string{"list", "create"}},
 		{APIGroups: []string{""}, Resources: []string{"resourcequotas"}, Verbs: []string{"create", "patch", "delete"}},
-		{APIGroups: []string{""}, Resources: []string{"namespaces"}, Verbs: []string{"patch"}},
 	}
 	for _, w := range want {
 		if !slices.ContainsFunc(role.Rules, func(r rbacv1.PolicyRule) bool {
@@ -1087,15 +1083,15 @@ func TestPortalRoleAdminAdditions(t *testing.T) {
 		if slices.Contains(r.Resources, "deviceclasses") && !slices.Equal(r.Verbs, []string{"get", "list", "watch"}) {
 			t.Errorf("the portal role grants %v on %v, want read only", r.Verbs, r.Resources)
 		}
-		if slices.Contains(r.Resources, "namespaces") && !slices.Equal(r.Verbs, []string{"get", "list", "watch"}) && !slices.Equal(r.Verbs, []string{"patch"}) {
-			t.Errorf("the portal role grants %v on namespaces, want read, and patch in a rule of its own", r.Verbs)
+		if slices.Contains(r.Resources, "namespaces") && !slices.Equal(r.Verbs, []string{"get", "list", "watch"}) {
+			t.Errorf("the portal role grants %v on namespaces, want read only", r.Verbs)
 		}
 	}
 	data, err := os.ReadFile(filepath.Join(baseDir, "portal/clusterrole.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, page := range []string{"# Admin view, /admin (", "# Admin view, /admin/quotas:", "# Admin view, /admin/quotas (Enable namespace"} {
+	for _, page := range []string{"# Admin view, /admin (", "# Admin view, /admin/quotas:"} {
 		if !strings.Contains(string(data), page) {
 			t.Errorf("no rule comment names the page: %q", page)
 		}
@@ -1178,88 +1174,6 @@ func TestQuotaFenceDenialMatchesPolicy(t *testing.T) {
 	}
 	if !strings.Contains(p.Spec.Validations[0].Expression, "app.kubernetes.io/managed-by") {
 		t.Errorf("the first validation is not the label rule: %s", p.Spec.Validations[0].Expression)
-	}
-}
-
-// TestNamespaceFenceMatchesPolicy checks what the namespace fence check and
-// the handlers rely on in portal-namespace-protection: its settings are the
-// portal's identity and the --opt-in-label of the portal's Deployment, the
-// probes' denials are the messages of its system namespace and label rules,
-// and it refuses the same system namespaces as sysns.IsSystem.
-func TestNamespaceFenceMatchesPolicy(t *testing.T) {
-	t.Parallel()
-	docs := manifestDocs(t, "policies/portal-namespace-protection.yaml")
-	if len(docs) != 2 {
-		t.Fatalf("the policy file holds %d objects, want the policy and its binding", len(docs))
-	}
-	var p admissionregistrationv1.ValidatingAdmissionPolicy
-	if err := yaml.UnmarshalStrict(docs[0], &p); err != nil {
-		t.Fatal(err)
-	}
-	var b admissionregistrationv1.ValidatingAdmissionPolicyBinding
-	if err := yaml.UnmarshalStrict(docs[1], &b); err != nil {
-		t.Fatal(err)
-	}
-	if p.Name != "portal-namespace-protection" || b.Spec.PolicyName != p.Name ||
-		!slices.Equal(b.Spec.ValidationActions, []admissionregistrationv1.ValidationAction{admissionregistrationv1.Deny}) ||
-		b.Spec.ParamRef != nil || b.Spec.MatchResources != nil {
-		t.Fatalf("policy %s, binding %+v: want the binding to deny, unscoped, without parameters", p.Name, b.Spec)
-	}
-	if p.Spec.FailurePolicy == nil || *p.Spec.FailurePolicy != admissionregistrationv1.Fail || p.Spec.ParamKind != nil {
-		t.Errorf("failurePolicy %v, paramKind %v: want Fail and no parameters", p.Spec.FailurePolicy, p.Spec.ParamKind)
-	}
-	rules := p.Spec.MatchConstraints.ResourceRules
-	if len(rules) != 1 || !slices.Equal(rules[0].Resources, []string{"namespaces", "namespaces/*"}) ||
-		!slices.Equal(rules[0].Operations, []admissionregistrationv1.OperationType{"CREATE", "UPDATE", "DELETE"}) {
-		t.Errorf("match rules %+v: want CREATE, UPDATE and DELETE of namespaces and their subresources", rules)
-	}
-	optIn := DefaultOptInLabel
-	for _, a := range portalDeployment(t).Spec.Template.Spec.Containers[0].Args {
-		if v, ok := strings.CutPrefix(a, "--opt-in-label="); ok {
-			optIn = v
-		}
-	}
-	v := p.Spec.Variables
-	if len(v) < 3 || v[0].Name != "portalServiceAccount" || v[0].Expression != strconv.Quote("system:serviceaccount:opengpuaas:"+portalSA) ||
-		v[1].Name != "optInLabel" || v[1].Expression != strconv.Quote(optIn) ||
-		v[2].Name != "maxDurationAnnotation" || v[2].Expression != strconv.Quote(AnnotationMaxDuration) {
-		t.Errorf("variables %+v: want the portal's identity, --opt-in-label %s and %s first", v, optIn, AnnotationMaxDuration)
-	}
-	var system string
-	for _, x := range v {
-		if x.Name == "isSystem" {
-			system = x.Expression
-		}
-	}
-	var wantRules []string
-	for _, n := range sysns.Names() {
-		wantRules = append(wantRules, "request.name == "+strconv.Quote(n))
-	}
-	for _, pre := range sysns.Prefixes() {
-		wantRules = append(wantRules, "request.name.startsWith("+strconv.Quote(pre)+")")
-	}
-	for _, want := range wantRules {
-		if !strings.Contains(system, want) {
-			t.Errorf("isSystem %q lacks %s, which sysns.IsSystem refuses", system, want)
-		}
-	}
-	if strings.Count(system, "request.name") != len(wantRules) {
-		t.Errorf("isSystem %q: want exactly the %d rules of sysns.IsSystem", system, len(wantRules))
-	}
-	val := p.Spec.Validations
-	if len(val) != 7 {
-		t.Fatalf("%d validations, want 7", len(val))
-	}
-	if !strings.HasPrefix(val[1].Message, nsFenceDenialSystem) || !strings.Contains(val[1].Expression, "isSystem") {
-		t.Errorf("validation 1 %q: the fence check waits for %q", val[1].Message, nsFenceDenialSystem)
-	}
-	if !strings.HasPrefix(val[2].Message, nsFenceDenialLabel) || !strings.HasPrefix(val[2].MessageExpression, `"`+nsFenceDenialLabel) {
-		t.Errorf("validation 2 %q / %q: the fence check waits for %q", val[2].Message, val[2].MessageExpression, nsFenceDenialLabel)
-	}
-	for i, x := range val {
-		if x.Reason == nil || *x.Reason != metav1.StatusReasonForbidden {
-			t.Errorf("validation %d: reason %v, want Forbidden", i, x.Reason)
-		}
 	}
 }
 
