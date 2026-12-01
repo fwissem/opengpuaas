@@ -102,14 +102,18 @@ spec:
                           may hold in a pool.
                         properties:
                           memory:
+                            allOf:
+                            - pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            - pattern: ^\+?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                             anyOf:
                             - type: integer
                             - type: string
-                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            maxLength: 32
+                            type: string
                             x-kubernetes-int-or-string: true
                             x-kubernetes-validations:
                             - message: memory must be a non-negative quantity
-                              rule: 'type(self) == int ? self >= 0 : !self.startsWith(''-'')'
+                              rule: type(self) != int || self >= 0
                           namespace:
                             maxLength: 63
                             pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
@@ -129,16 +133,20 @@ spec:
                       pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                       type: string
                     quota:
+                      allOf:
+                      - pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      - pattern: ^\+?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                       anyOf:
                       - type: integer
                       - type: string
                       description: Quota overrides the teamQuota of the pool for this
                         team.
-                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      maxLength: 32
+                      type: string
                       x-kubernetes-int-or-string: true
                       x-kubernetes-validations:
                       - message: quota must be a non-negative quantity
-                        rule: 'type(self) == int ? self >= 0 : !self.startsWith(''-'')'
+                        rule: type(self) != int || self >= 0
                   required:
                   - pool
                   type: object
