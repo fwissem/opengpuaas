@@ -4,6 +4,10 @@ All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `ha
 
 ## Unreleased
 
+### Added
+
+- `GPUTeam` (short name `gput`) and the team settings, the first step of teams: `spec.team` holds the exact value of the team label, `status` lists the namespaces of the team (with the true count, the organisations when an organisation key is set, and the conditions `NamespacesFound`, `Unique` and `NamespacesTruncated`). The controller writes the status of the `GPUTeam` objects an administrator creates and creates none. `OpenGPUaaS` gains `spec.teamLabel` and `spec.organisationLabel`, the policy parameters gain `teamLabel` and `organisationLabel`, read live by the controller. Nothing reads them for access yet.
+
 ### Changed
 
 - New interface shell: the vendored PatternFly 6.7.0 masthead and navigation, the product name OpenGPUaaS, no Admin entry for users who are not administrators, the signed-out and sign-in-again pages without a menu, and a toast after a successful write (with a message on the page when script does not run). The Content-Security-Policy now allows own scripts and styles (`script-src 'self'`, `style-src 'self'`); nothing is loaded from outside the binary.
