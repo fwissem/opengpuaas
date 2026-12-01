@@ -7,6 +7,7 @@
 {{template "adminnav" .AdminSection}}
 {{$csrf := .CSRF}}{{$field := .CSRFField}}
 {{with .AdminQ}}{{$disabled := .WritesDisabled}}{{$key := .TeamLabel}}
+{{if .Problem}}<div class="alert alert-warning" role="status">{{.Problem}}</div>{{end}}
 {{if $disabled}}<div class="alert alert-danger" role="alert">Quota writes are disabled: {{$disabled}} They are checked again every 10 minutes.</div>{{end}}
 <p class="muted">Duration limits: at most {{.ClusterMax}} in the cluster (--max-duration){{if .ParamsMax}}, {{.ParamsMax}} by default in a namespace (policy parameters, maxDuration){{end}}; a cluster administrator's annotation opengpuaas.io/max-duration on a namespace replaces the default; it cannot exceed {{.ClusterMax}}.</p>
 <p class="muted">A cluster administrator sets or removes a namespace's team label with oc (the portal cannot). Removing it, or moving the namespace to another team, stops nothing: the assignments the controller has admitted keep their GPUs until they are released or deleted (on the Assignments page) or reach their deletion date after expiry, when the controller stops the pods that still use them; they cannot be renewed, and their condition TeamAccess turns False. Its GPU quotas stay.</p>
@@ -15,7 +16,7 @@
 <section class="card" id="{{.Name}}">
   <div class="card-title">
     <h2>{{.Name}}</h2>
-    {{if .HasTeam}}<span class="label label-green">Team {{.Team}}</span>{{else}}<span class="label">No team</span>{{end}}
+    {{if .HasTeam}}<span class="label label-green">Team {{.Team}}</span>{{else if $key}}<span class="label">No team</span>{{else}}<span class="label">Team unknown</span>{{end}}
     <span class="muted">Longest duration: {{.MaxDuration}} ({{.Limit}})</span>
   </div>
   {{if .System}}<p class="muted">System namespace: the portal does not change it.</p>

@@ -127,6 +127,9 @@ type adminQuotasPage struct {
 	// namespace its team (the portal writes no namespace); empty when it
 	// cannot be read.
 	TeamLabel string
+	// Problem says why the page is incomplete (the team label key cannot be
+	// read); empty when it is not.
+	Problem string
 }
 
 func (s *Server) handleAdminQuotasPage(w http.ResponseWriter, r *http.Request) {
@@ -136,7 +139,11 @@ func (s *Server) handleAdminQuotasPage(w http.ResponseWriter, r *http.Request) {
 	page.WritesDisabled = s.quotaWritesDisabled()
 	keys, err := s.teamKeys(ctx)
 	if err != nil {
+		// No namespace's team is known: every namespace is shown, none as
+		// without a team.
 		s.log.Warn("the team label key cannot be read", "error", err)
+		page.Problem = "The team label key cannot be read now: the namespaces' teams are not known, every namespace is shown, and no quota can be created."
+		page.All = true
 	}
 	page.TeamLabel = keys.Team
 	var nsList corev1.NamespaceList

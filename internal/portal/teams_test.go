@@ -306,3 +306,23 @@ func TestNamespacesCachedThroughKeyReadError(t *testing.T) {
 		t.Errorf("fresh listing with the keys unreadable: %v", err)
 	}
 }
+
+// TestAdminQuotasKeysUnreadable: when the team label key cannot be read the
+// quotas page says so, shows every namespace with its team unknown (not "No
+// team"), and offers no label hint.
+func TestAdminQuotasKeysUnreadable(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	s.kube.params = nil
+	body := s.do("GET", "/admin/quotas", "root").Body.String()
+	for _, want := range []string{"The team label key cannot be read now", "Team unknown", "Every namespace is shown", `id="team-a"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+	for _, bad := range []string{"No team", "oc label namespace"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("the page shows %q with the key unreadable", bad)
+		}
+	}
+}
