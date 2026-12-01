@@ -40,8 +40,10 @@ type Keys struct {
 }
 
 // ParseKeys validates the two settings: both are Kubernetes label keys, with or without a prefix
-// (CIA or opengpuaas.io/team), the team key is required, the organisation key is optional,
-// and they differ.
+// (squad or opengpuaas.io/team), the team key is required, the organisation key is optional,
+// and they differ. A key with a prefix of kubernetes.io, k8s.io or openshift.io
+// (or a subdomain of them) is refused: those are set by the platform on every
+// namespace, and such a key would make every namespace its own team.
 func ParseKeys(team, org string) (Keys, error) {
 	if err := checkKey("team label", team); err != nil {
 		return Keys{}, err
@@ -57,12 +59,21 @@ func ParseKeys(team, org string) (Keys, error) {
 	return Keys{Team: team, Org: org}, nil
 }
 
+var reservedPrefixes = []string{"kubernetes.io", "k8s.io", "openshift.io"}
+
 func checkKey(what, key string) error {
 	if key == "" {
 		return fmt.Errorf("%s is required", what)
 	}
 	if msgs := validation.IsQualifiedName(key); len(msgs) > 0 {
 		return fmt.Errorf("%s %q is not a label key: %s", what, key, strings.Join(msgs, "; "))
+	}
+	if prefix, _, ok := strings.Cut(key, "/"); ok {
+		for _, r := range reservedPrefixes {
+			if prefix == r || strings.HasSuffix(prefix, "."+r) {
+				return fmt.Errorf("%s %q uses the prefix %s, which the platform reserves", what, key, r)
+			}
+		}
 	}
 	return nil
 }
