@@ -24,6 +24,11 @@ rules:
   - apiGroups: ["opengpuaas.io"]
     resources: ["gpureservations/status"]
     verbs: ["get", "list", "watch"]
+  # Read the pools. Editing a GPUPool is for cluster administrators until the
+  # portal writes it.
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpupools"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["opengpuaas.io"]
     resources: ["gpureservations/admin"]
     verbs: ["administer"]
