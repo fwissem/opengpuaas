@@ -1,0 +1,3 @@
+@@who patch team-a user kube:admin
+@@who patch team-a user system:serviceaccount:tools:labeler
+@@who patch team-a group system:masters
