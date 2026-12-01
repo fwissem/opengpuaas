@@ -124,7 +124,10 @@ else
   pass "overlay builds ($overlay)"
 fi
 
-# 6. Every image is a digest reference, none under example.invalid.
+# 6. Every image is a digest reference, none under example.invalid. The
+# containers' images are all the images there are: the application image and
+# the oauth-proxy; the allocation pod runs the application image
+# (--allocation-pod-image), so the pull check covers it too.
 if [ -n "$rendered" ]; then
   images="$(printf '%s\n' "$rendered" | sed -n 's/^[[:space:]]*-\{0,1\}[[:space:]]*image:[[:space:]]*//p' | tr -d '"' | sort -u)"
   if [ -z "$images" ]; then
