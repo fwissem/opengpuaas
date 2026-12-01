@@ -65,10 +65,16 @@ func labelNS(t *testing.T, name string, labels map[string]string) {
 	if err := k8sClient.Get(ctx, client.ObjectKey{Name: name}, &ns); err != nil {
 		t.Fatal(err)
 	}
+	// A merge patch, not an update: the platform's controllers touch a new
+	// namespace within seconds, and an update would conflict.
+	before := ns.DeepCopy()
+	if ns.Labels == nil {
+		ns.Labels = map[string]string{}
+	}
 	for k, v := range labels {
 		ns.Labels[k] = v
 	}
-	if err := k8sClient.Update(ctx, &ns); err != nil {
+	if err := k8sClient.Patch(ctx, &ns, client.MergeFrom(before)); err != nil {
 		t.Fatalf("label namespace %s: %v", name, err)
 	}
 }
