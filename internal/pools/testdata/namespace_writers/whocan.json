@@ -1,0 +1,13 @@
+{
+    "kind": "ResourceAccessReviewResponse",
+    "apiVersion": "authorization.openshift.io/v1",
+    "namespace": "team-a",
+    "users": [
+        "kube:admin",
+        "system:serviceaccount:tools:labeler"
+    ],
+    "groups": [
+        "system:masters"
+    ],
+    "evaluationError": "no such \"thing\""
+}

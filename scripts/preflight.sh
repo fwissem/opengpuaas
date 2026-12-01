@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # preflight.sh - checks before installing OpenGPUaaS.
 #
-# Usage: scripts/preflight.sh [--print] [--skip-pull-check] [--pull-timeout SECONDS] <overlay dir>
+# Usage: scripts/preflight.sh [--print] [--skip-pull-check] [--pull-timeout SECONDS] [--check namespace-writers] <overlay dir>
 #
 # Prints one line per check (PASS, WARN or FAIL, then a short reason) and
 # exits non-zero when any check fails. Apart from the image pull check it
@@ -20,12 +20,18 @@
 #   --print              show what the check would do; create nothing
 #   --skip-pull-check    skip it (a WARN line); use when those rights are missing
 #   --pull-timeout N     seconds to wait per image (default 120)
+#   --check namespace-writers  run only check 16 (who can change namespaces); the
+#                        overlay dir is then optional (it names the team keys)
 # Environment:
 #   PREFLIGHT_ACKNOWLEDGED_CLASSES  comma-separated DeviceClass names that
 #     check 14 does not report: classes outside the pools an administrator
 #     knows cannot select a pool driver's devices (another vendor's class,
 #     for instance). The operator's equivalent is
 #     spec.acknowledgedDeviceClasses.
+#   PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS  comma-separated user:x, group:x,
+#     serviceaccount:ns/name that check 16 does not report: trusted
+#     provisioning identities. Check 16 only asks (oc adm policy who-can makes
+#     ResourceAccessReviews, which store nothing).
 # Needs only oc (and bash and awk), logged in to the target cluster.
 
 set -u
@@ -33,10 +39,14 @@ set -u
 print_only=0
 skip_pull=0
 pull_timeout=120
+only=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --print) print_only=1; shift ;;
     --skip-pull-check) skip_pull=1; shift ;;
+    --check)
+      [ "${2:-}" = namespace-writers ] || { echo "usage: --check namespace-writers" >&2; exit 2; }
+      only="$2"; shift 2 ;;
     --pull-timeout)
       case "${2:-}" in ''|*[!0-9]*) echo "usage: --pull-timeout needs a number of seconds" >&2; exit 2 ;; esac
       pull_timeout="$2"; shift 2 ;;
@@ -44,11 +54,11 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
-if [ $# -ne 1 ] || [ ! -d "$1" ]; then
-  echo "usage: $0 [--print] [--skip-pull-check] [--pull-timeout SECONDS] <overlay dir>" >&2
+if [ -z "$only" ] && [ $# -ne 1 ] || [ $# -gt 1 ] || { [ $# -eq 1 ] && [ ! -d "$1" ]; }; then
+  echo "usage: $0 [--print] [--skip-pull-check] [--pull-timeout SECONDS] [--check namespace-writers] <overlay dir>" >&2
   exit 2
 fi
-overlay="$1"
+overlay="${1:-}"
 trap 'exit 130' INT TERM
 
 fails=0
@@ -56,6 +66,8 @@ warns=0
 pass() { printf 'PASS  %s\n' "$1"; }
 warn() { printf 'WARN  %s\n' "$1"; warns=$((warns + 1)); }
 fail() { printf 'FAIL  %s\n' "$1"; fails=$((fails + 1)); }
+# normalise_list "a, b,a": the acknowledgement lists of checks 14 and 16 as sorted unique comma-separated items.
+normalise_list() { printf '%s\n' "$1" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | awk 'NF' | sort -u | tr '\n' ',' | sed 's/,$//'; }
 
 # 1. oc present and logged in.
 if ! command -v oc >/dev/null 2>&1; then
@@ -69,6 +81,236 @@ else
   fail "oc is not logged in to a cluster (oc whoami failed)"
   echo "Result: 1 failed (nothing else can be checked without a login)"
   exit 1
+fi
+
+# 16. Who can change namespaces (defined here, run last, or alone with
+# --check namespace-writers). The team label decides GPU access, so whoever
+# can create, update or patch namespaces can move a namespace into another
+# team. "oc adm policy who-can" creates a ResourceAccessReview, which stores
+# nothing: the check stays read-only. It reads who can create, update and
+# patch namespaces cluster-wide, and update and patch in every namespace that
+# is not a platform namespace (a RoleBinding in N can grant patch on the
+# Namespace N), and drops, by rule: the cluster administrators (who can
+# escalate clusterroles, and system:masters); system:* identities other than
+# ServiceAccounts; ServiceAccounts of a system namespace by the rule of
+# internal/sysns that every policy of the project uses (default, openshift,
+# openshift-*, kube-*), except openshift-operators, where third parties
+# install. (The release annotation include.release.openshift.io is not used:
+# it is missing from openshift-infra and present on openshift-operators.)
+# system:authenticated, system:unauthenticated,
+# system:anonymous and system:serviceaccounts are never dropped or
+# acknowledged. PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS (comma-separated
+# user:x, group:x, serviceaccount:ns/name) lists trusted provisioning
+# identities. Then the self-provisioned project template: a team or
+# organisation label set from a ${...} parameter FAILs, a constant WARNs.
+# The keys come from the params ConfigMap of the rendered overlay (teamLabel,
+# organisationLabel) when it has them, else opengpuaas.io/team.
+# nw_json_awk reads the JSON of who-can; nw_filter_awk is the filter, tested
+# against fixtures by internal/pools/preflight_writers_test.go; nw_label_awk
+# lists the labels of the template's Project as key and value.
+IFS= read -r -d '' nw_json_awk <<'AWK' || true
+# shortcut: names with escaped quotes are read raw; a user or group name has none.
+{ s = s $0 }
+END {
+  while (match(s, /"([^"\\]|\\.)*"|\[|\]/)) {
+    tok = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
+    if (tok == "[") mode = (prev == "\"users\"") ? "user" : (prev == "\"groups\"") ? "group" : ""
+    else if (tok == "]") mode = ""
+    else if (mode != "") print "@@who", verb, scope, mode, substr(tok, 2, length(tok) - 2)
+    else prev = tok
+  }
+}
+AWK
+IFS= read -r -d '' nw_filter_awk <<'AWK' || true
+# Input: "@@ns name", "@@admin kind name", "@@who verb scope kind name"
+# (scope - is cluster-wide). Output for @@ns: "@@other name" for a namespace
+# that is not a platform namespace; else "@@report ..." lines, "@@ignored
+# <platform ServiceAccounts> <component identities> <product>", "@@acknowledged ...".
+# The project's system-namespace rule (internal/sysns), with one named
+# exception: third parties install into openshift-operators.
+function isplat(ns) {
+  if (ns == "openshift-operators") return 0
+  return ns == "default" || ns == "openshift" || ns ~ /^openshift-/ || ns ~ /^kube-/
+}
+function classify(kind, name,   p, ns) {
+  cres = "report"
+  if (kind == "user" && name ~ /^system:serviceaccount:[^:]+:[^:]+$/) {
+    split(name, p, ":"); ns = p[3]
+    ckey = "serviceaccount:" ns "/" p[4]; cdisp = "serviceaccount " ns "/" p[4]
+    # The product's own operator is cluster-admin-equivalent by design. Only this
+    # exact namespace and name: a tenant cannot bind cluster rights to a lookalike.
+    if (ns == "openshift-operators" && p[4] == "opengpuaas-operator") cres = "product"
+    else if (isplat(ns)) cres = "platform"
+    return
+  }
+  ckey = kind ":" name; cdisp = kind " " name
+  if (name == "system:authenticated" || name == "system:unauthenticated" || name == "system:anonymous" || name == "system:serviceaccounts") { cres = "never"; return }
+  if (kind == "group" && name ~ /^system:serviceaccounts:[^:]+$/) { if (isplat(substr(name, 24))) cres = "platform"; return }
+  if (name ~ /^system:serviceaccount/) return
+  if (name ~ /^system:/) cres = "component"
+}
+BEGIN { n = split(ack, al, ","); for (i = 1; i <= n; i++) isack[al[i]] = 1 }
+$1 == "@@ns" { if (!isplat($2)) print "@@other " $2; next }
+$1 == "@@admin" { adm[$2 SUBSEP $3] = 1; next }
+$1 == "@@who" { nr++; verb[nr] = $2; scope[nr] = $3; kind[nr] = $4; name[nr] = $5 }
+END {
+  for (i = 1; i <= nr; i++) {
+    classify(kind[i], name[i])
+    # The never-rule comes before the administrators: an administrator entry for
+    # these identities must not hide them.
+    if (cres != "never" && (kind[i] SUBSEP name[i]) in adm) continue
+    if (cres == "platform") { if (!(ckey in seen)) { seen[ckey] = 1; np++ }; continue }
+    if (cres == "product") { if (!(ckey in seen)) { seen[ckey] = 1; npr++ }; continue }
+    if (cres == "component") { if (!(ckey in seen)) { seen[ckey] = 1; nc++ }; continue }
+    if (cres == "report" && (ckey in isack)) { if (!(ckey in acked)) { acked[ckey] = 1; al2 = al2 (al2 == "" ? "" : ", ") cdisp }; continue }
+    sv = ckey SUBSEP verb[i]
+    if (!(sv in disp)) { disp[sv] = cdisp; order[++no] = sv; vb[sv] = verb[i] }
+    if (scope[i] == "-") cw[sv] = 1
+    else { nn[sv]++; if (nn[sv] <= 3) nl[sv] = nl[sv] (nn[sv] > 1 ? ", " : "") scope[i] }
+  }
+  for (i = 1; i <= no; i++) {
+    sv = order[i]
+    if (sv in cw) where = "cluster-wide"
+    else if (nn[sv] == 1) where = "namespace " nl[sv]
+    else where = "namespaces " nl[sv] (nn[sv] > 3 ? " and " nn[sv] - 3 " more" : "")
+    print "@@report " disp[sv] " (" vb[sv] ", " where ")"
+  }
+  print "@@ignored " np + 0, nc + 0, npr + 0
+  if (al2 != "") print "@@acknowledged " al2
+}
+AWK
+IFS= read -r -d '' nw_label_awk <<'AWK' || true
+{ s = s $0 }
+END {
+  while (match(s, /"([^"\\]|\\.)*"/)) {
+    tok = substr(s, RSTART + 1, RLENGTH - 2); s = substr(s, RSTART + RLENGTH)
+    if (key == "") key = tok; else { print key "\t" tok; key = "" }
+  }
+}
+AWK
+
+nw_whocan() { # verb scope resource tag [admin]: runs in the background; writes the answer as @@who (or @@admin) lines, or one @@error line, to $nw_dir/o<tag>
+  if [ "$2" = - ]; then
+    nw_o="$(oc adm policy who-can "$1" "$3" --all-namespaces -o json 2>"$nw_dir/e$4")"
+  else
+    nw_o="$(oc adm policy who-can "$1" "$3" -n "$2" -o json 2>"$nw_dir/e$4")"
+  fi
+  nw_rc=$?
+  # stdout only is the answer: a warning on stderr must not reach the parser.
+  if [ "$nw_rc" -ne 0 ] || { [ -z "$nw_o" ] && [ -s "$nw_dir/e$4" ]; }; then
+    nw_m="$(head -n 1 "$nw_dir/e$4")"
+    printf '@@error oc adm policy who-can %s %s (scope %s): %s\n' "$1" "$3" "$2" "${nw_m:-exit status $nw_rc}" >"$nw_dir/o$4"
+    return 0
+  fi
+  printf '%s\n' "$nw_o" | awk -v verb="$1" -v scope="$2" "$nw_json_awk" >"$nw_dir/o$4"
+  if [ "${5:-}" = admin ]; then
+    sed 's/^@@who [^ ]* [^ ]* /@@admin /' "$nw_dir/o$4" >"$nw_dir/a$4" && mv "$nw_dir/a$4" "$nw_dir/o$4"
+  fi
+  return 0
+}
+nw_n=0
+nw_add() { # verb scope resource [admin]: starts the question, at most 8 at a time
+  nw_n=$((nw_n + 1))
+  nw_whocan "$1" "$2" "$3" "$(printf '%05d' "$nw_n")" "${4:-}" &
+  [ $((nw_n % 8)) -eq 0 ] && wait
+  return 0
+}
+
+check_namespace_writers() {
+  nw_team="opengpuaas.io/team"
+  nw_org=""
+  if [ -n "$rendered" ]; then
+    # The params ConfigMap is "data:" with "  teamLabel: <key>" and "  organisationLabel: <key>" (two or four spaces).
+    nw_v="$(printf '%s\n' "$rendered" | tr -d '\r' | sed -n 's/^[[:space:]][[:space:]]*teamLabel:[[:space:]]*//p' | head -n 1 | tr -d "\"'")"
+    [ -n "$nw_v" ] && nw_team="$nw_v"
+    nw_org="$(printf '%s\n' "$rendered" | tr -d '\r' | sed -n 's/^[[:space:]][[:space:]]*organisationLabel:[[:space:]]*//p' | head -n 1 | tr -d "\"'")"
+  fi
+
+  # The writers.
+  nw_ack="$(normalise_list "${PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS:-}")"
+  nw_badack="$(printf '%s\n' "$nw_ack" | tr ',' '\n' | awk 'NF && $0 !~ /^(user:.+|group:.+|serviceaccount:[^\/:]+\/[^\/:]+)$/')"
+  if [ -n "$nw_badack" ]; then
+    fail "PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS: $(printf '%s' "$nw_badack" | head -n 1) is not user:<name>, group:<name> or serviceaccount:<namespace>/<name>"
+  elif ! nw_nsl="$(oc get namespaces -o 'jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}' 2>&1)"; then
+    fail "namespace labels: cannot list the namespaces: $(printf '%s' "$nw_nsl" | head -n 1)"
+  else
+    # The namespaces that are not platform namespaces, by the filter's rule.
+    nw_nsl="$(printf '%s\n' "$nw_nsl" | tr -d '\r' | awk 'NF {print "@@ns " $1}' | awk "$nw_filter_awk" | grep '^@@other ')"
+    nw_dir="$(mktemp -d)"
+    nw_n=0
+    nw_add escalate - clusterroles.rbac.authorization.k8s.io admin
+    nw_add create - namespaces
+    for nw_verb in update patch; do
+      nw_add "$nw_verb" - namespaces
+      for nw_ns in $(printf '%s\n' "$nw_nsl" | sed -n 's/^@@other //p'); do
+        nw_add "$nw_verb" "$nw_ns" namespaces
+      done
+    done
+    wait
+    # Answers in the order the questions were asked, whatever finished first.
+    nw_in="@@admin group system:masters
+$(cat "$nw_dir"/o*)"
+    nw_err="$(printf '%s\n' "$nw_in" | sed -n 's/^@@error //p' | head -n 1)"
+    rm -rf "$nw_dir"
+    if [ -n "$nw_err" ]; then
+      fail "namespace labels: cannot ask who can change namespaces (needs a cluster administrator): $nw_err"
+    else
+      nw_out="$(printf '%s\n' "$nw_in" | tr -d '\r' | LC_ALL=C awk -v ack="$nw_ack" "$nw_filter_awk")"
+      nw_rep="$(printf '%s\n' "$nw_out" | sed -n 's/^@@report //p' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+      nw_ign="$(printf '%s\n' "$nw_out" | sed -n 's/^@@ignored //p')"
+      nw_acked="$(printf '%s\n' "$nw_out" | sed -n 's/^@@acknowledged //p')"
+      if [ -n "$nw_rep" ]; then
+        fail "namespace labels: subjects other than cluster administrators can change namespaces, so they could move a namespace into another team: $nw_rep. Remove the right, or list a trusted provisioning identity in PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS"
+      else
+        nw_ign_p="${nw_ign%% *}"; nw_ign_r="${nw_ign#* }"
+        pass "namespace labels: only cluster administrators and platform components can create, update or patch namespaces (ignored: $nw_ign_p platform ServiceAccounts, ${nw_ign_r% *} component identities, product: ${nw_ign_r#* }; acknowledged: ${nw_acked:-none})"
+      fi
+    fi
+  fi
+
+  # The self-provisioned project template.
+  if ! nw_tpl="$(oc get projects.config.openshift.io cluster -o 'jsonpath={.spec.projectRequestTemplate.name}' 2>&1)"; then
+    fail "namespace labels: cannot read the project configuration (projects.config.openshift.io cluster): $(printf '%s' "$nw_tpl" | head -n 1)"
+  elif [ -z "$nw_tpl" ]; then
+    pass "namespace labels: no project request template, so self-provisioned projects carry no team label"
+  elif ! nw_lab="$(oc -n openshift-config get templates.template.openshift.io "$nw_tpl" -o 'jsonpath={.objects[?(@.kind=="Project")].metadata.labels}{"\n"}{.objects[?(@.kind=="Namespace")].metadata.labels}' 2>&1)"; then
+    fail "namespace labels: cannot read the project request template $nw_tpl in openshift-config: $(printf '%s' "$nw_lab" | head -n 1)"
+  else
+    nw_pairs="$(printf '%s\n' "$nw_lab" | tr -d '\r' | awk "$nw_label_awk")"
+    nw_bad=0
+    # A key taken from request data is as bad as a value.
+    nw_ik="$(printf '%s\n' "$nw_pairs" | awk -F '\t' 'index($1, "${") {print $1; exit}')"
+    if [ -n "$nw_ik" ]; then
+      fail "namespace labels: the project request template $nw_tpl sets a label key from a parameter ($nw_ik): a requester could choose the team"
+      nw_bad=1
+    fi
+    for nw_k in "$nw_team" $nw_org; do
+      nw_val="$(printf '%s\n' "$nw_pairs" | awk -F '\t' -v k="$nw_k" '$1 == k {print $2; found = 1; exit} END {if (!found) exit 1}')" || continue
+      nw_bad=1
+      case "$nw_val" in
+        *\$\{*) fail "namespace labels: the project request template $nw_tpl sets $nw_k from $nw_val: a requester could choose the team" ;;
+        *) warn "namespace labels: the project request template $nw_tpl sets $nw_k to $nw_val on every self-provisioned project: they all join that value" ;;
+      esac
+    done
+    if [ "$nw_bad" -eq 0 ]; then pass "namespace labels: the project request template $nw_tpl sets neither $nw_team${nw_org:+ nor $nw_org}$([ -z "$rendered" ] && echo " (no rendered overlay: the default team key)")"; fi
+  fi
+}
+
+if [ -n "$only" ]; then
+  rendered=""
+  kfail=0
+  if [ -n "$overlay" ]; then
+    rendered="$(oc kustomize "$overlay" 2>&1)"
+    if [ $? -ne 0 ] || [ -z "$rendered" ]; then
+      fail "overlay does not build: $(printf '%s' "$rendered" | head -n 1)"
+      rendered=""
+      kfail=1
+    fi
+  fi
+  [ "$kfail" -eq 0 ] && check_namespace_writers
+  echo "Result: $fails failed, $warns warnings"
+  [ "$fails" -eq 0 ]
+  exit
 fi
 
 # 2. OpenShift version: 4.21 or later, or 5.x.
@@ -657,7 +899,7 @@ elif [ -z "$rendered" ]; then
 else
   # The controller's --pools (check 15 compares it with the others).
   pc_pools="$(printf '%s\n' "$ag_out" | awk '$1 == "deploy" && $2 == "controller" && $3 == "pools" && $4 != "-" {print $4; exit}')"
-  pc_ack="$(printf '%s\n' "${PREFLIGHT_ACKNOWLEDGED_CLASSES:-}" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | awk 'NF' | sort -u | tr '\n' ',' | sed 's/,$//')"
+  pc_ack="$(normalise_list "${PREFLIGHT_ACKNOWLEDGED_CLASSES:-}")"
   case "$pc_ack" in
     *[!a-z0-9.,-]*) pc_ack_ok=0 ;;
     *) pc_ack_ok=1 ;;
@@ -739,6 +981,8 @@ else
     pass "the allocation pod's toleration keys agree in the controller and the policy ($([ "$ag_ctl" = - ] && echo none || echo "$ag_ctl"))"
   fi
 fi
+
+check_namespace_writers
 
 echo "Result: $fails failed, $warns warnings"
 [ "$fails" -eq 0 ]

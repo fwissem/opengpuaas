@@ -1,0 +1,4 @@
+@@report serviceaccount openshift-operators/third-party (patch, cluster-wide)
+@@report serviceaccount opengpuaas/opengpuaas-portal (patch, cluster-wide)
+@@report serviceaccount my-openshift-x/y (patch, cluster-wide)
+@@ignored 5 0 0

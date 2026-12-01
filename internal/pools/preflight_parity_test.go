@@ -1,10 +1,8 @@
 package pools
 
 import (
-	"bytes"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,21 +19,11 @@ func preflightProgram(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("read the preflight script: %v", err)
 	}
-	const start = "IFS= read -r -d '' pc_awk <<'AWK' || true\n"
-	text := strings.ReplaceAll(string(script), "\r\n", "\n")
 	// The drivers are sorted bytewise, as in Go, only in the C locale.
-	if !strings.Contains(text, `| LC_ALL=C awk -v pools="$pc_pools" -v ack="$pc_ack" "$pc_awk"`) {
+	if !strings.Contains(strings.ReplaceAll(string(script), "\r\n", "\n"), `| LC_ALL=C awk -v pools="$pc_pools" -v ack="$pc_ack" "$pc_awk"`) {
 		t.Fatal("scripts/preflight.sh no longer runs the check 14 program with LC_ALL=C")
 	}
-	_, rest, ok := strings.Cut(text, start)
-	if !ok {
-		t.Fatalf("scripts/preflight.sh has no line %q", strings.TrimSpace(start))
-	}
-	program, _, ok := strings.Cut(rest, "\nAWK\n")
-	if !ok {
-		t.Fatal("the awk program of check 14 does not end with a line AWK")
-	}
-	return program
+	return awkProgram(t, "IFS= read -r -d '' pc_awk <<'AWK' || true")
 }
 
 // preflightInput is what check 14 reads from oc get deviceclasses with its
@@ -88,28 +76,11 @@ func goPreflight(f fixture) []string {
 // 14, on the fixtures and requires the results of the Go rule. awk is part
 // of the CI runner and of Git Bash: a missing awk fails the test.
 func TestPreflightParity(t *testing.T) {
-	awk, err := exec.LookPath("awk")
-	if err != nil {
-		t.Fatalf("awk is needed to compare scripts/preflight.sh with internal/pools: %v", err)
-	}
-	// The program goes through a file: a command line would carry its
-	// backslashes through the Windows quoting rules of Git Bash's awk.
-	program := filepath.Join(t.TempDir(), "check14.awk")
-	if err := os.WriteFile(program, []byte(preflightProgram(t)), 0o600); err != nil {
-		t.Fatalf("write the awk program: %v", err)
-	}
+	program := preflightProgram(t)
 	for _, f := range fixtures() {
 		t.Run(f.name, func(t *testing.T) {
-			cmd := exec.CommandContext(t.Context(), awk, "-v", "pools="+strings.Join(f.pools, ","), "-v", "ack="+strings.Join(f.acknowledged, ","), "-f", program)
-			cmd.Env = append(os.Environ(), "LC_ALL=C")
-			cmd.Stdin = strings.NewReader(preflightInput(f.classes))
-			var stderr bytes.Buffer
-			cmd.Stderr = &stderr
-			stdout, err := cmd.Output()
-			if err != nil {
-				t.Fatalf("awk: %v: %s", err, stderr.String())
-			}
-			got := strings.Split(strings.TrimRight(strings.ReplaceAll(string(stdout), "\r\n", "\n"), "\n"), "\n")
+			stdout := runAwk(t, program, preflightInput(f.classes), "pools="+strings.Join(f.pools, ","), "ack="+strings.Join(f.acknowledged, ","))
+			got := strings.Split(strings.TrimRight(stdout, "\n"), "\n")
 			if want := goPreflight(f); !slices.Equal(got, want) {
 				t.Errorf("awk printed\n%s\nthe Go rule gives\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 			}

@@ -1,0 +1,6 @@
+# ack=group:system:authenticated,group:system:serviceaccounts,user:system:anonymous
+@@who patch - group system:authenticated
+@@who create - group system:unauthenticated
+@@who update - group system:serviceaccounts
+@@who patch - user system:anonymous
+@@who patch - group system:serviceaccounts:tools

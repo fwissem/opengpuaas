@@ -1,0 +1,4 @@
+# ack=
+@@who patch - user system:kube-controller-manager
+@@who patch - user system:serviceaccount:kube-system:generic-garbage-collector
+@@who create - group system:cluster-admins
