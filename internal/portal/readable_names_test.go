@@ -179,3 +179,17 @@ func TestAssignPageReadableNames(t *testing.T) {
 		`id="pool-pool-a" name="pool" value="pool-a" checked>`, `<label for="pool-pool-a">SIM-A-80GB 80 GB</label>`,
 		"<code>pool-a</code>", "Namespace team-b, pool SIM-A-80GB 80 GB.")
 }
+
+// One request builds the catalog once: a failing inventory is warned about
+// once, however many namespaces the page shows.
+func TestNamespacesPageWarnsOnceWithoutInventory(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	s.srv.inventory.reader.(*invReader).listErr = errTest
+	if rec := s.do("GET", "/namespaces", "alice"); rec.Code != 200 {
+		t.Fatalf("GET /namespaces: %d", rec.Code)
+	}
+	if n := strings.Count(s.logs.String(), "inventory unavailable"); n != 1 {
+		t.Errorf("%d inventory warnings for one request, want 1\n%s", n, s.logs.String())
+	}
+}

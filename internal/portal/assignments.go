@@ -390,8 +390,8 @@ spec:
 // namespaceView reads the quota of one of the user's namespaces (one
 // UserNamespaces lists, so the user may at least list pods there) and,
 // when canList (the user may list GPUReservations there), its assignments.
-func (s *Server) namespaceView(ctx context.Context, n Namespace, canList bool, params map[string]string) NamespaceView {
-	cat := s.catalog(ctx)
+// cat names the pools and devices; the caller builds it once per request.
+func (s *Server) namespaceView(ctx context.Context, n Namespace, canList bool, params map[string]string, cat *pools.Catalog) NamespaceView {
 	maxD := s.maxDuration(ctx, n.Name, params)
 	v := NamespaceView{Name: n.Name, Writable: n.Writable, Quotas: []QuotaView{}, Assignments: []AssignmentView{}, MaxDuration: formatDuration(maxD)}
 	q, err := s.quotas(ctx, n.Name, cat)
@@ -448,9 +448,10 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	params := s.policyParams(r.Context())
+	cat := s.catalog(r.Context())
 	page := &namespacesPage{Namespaces: []NamespaceView{}}
 	for _, n := range list {
-		page.Namespaces = append(page.Namespaces, s.namespaceView(r.Context(), n, s.canListAssignments(r, id, n.Name), params))
+		page.Namespaces = append(page.Namespaces, s.namespaceView(r.Context(), n, s.canListAssignments(r, id, n.Name), params, cat))
 		page.AnyWritable = page.AnyWritable || n.Writable
 	}
 	data := s.basePage(r, id, "namespaces")
@@ -484,7 +485,7 @@ func (s *Server) handleAssignmentsAPI(w http.ResponseWriter, r *http.Request) {
 		s.refuseNotFound(w, r)
 		return
 	}
-	v := s.namespaceView(r.Context(), list[i], s.canListAssignments(r, id, ns), s.policyParams(r.Context()))
+	v := s.namespaceView(r.Context(), list[i], s.canListAssignments(r, id, ns), s.policyParams(r.Context()), s.catalog(r.Context()))
 	writeJSON(w, assignmentsResponse(v))
 }
 
