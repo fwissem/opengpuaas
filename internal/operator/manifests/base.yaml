@@ -268,8 +268,12 @@ spec:
       name: Model
       priority: 1
       type: string
+    - jsonPath: .status.readableDevice
+      name: GPU
+      type: string
     - jsonPath: .status.device
       name: Device
+      priority: 1
       type: string
     - jsonPath: .status.expiresAt
       name: Expires
@@ -466,6 +470,15 @@ spec:
                 - Expired
                 - Releasing
                 - Failed
+                type: string
+              readableDevice:
+                description: |-
+                  ReadableDevice names the allocated device the way the portal does, for
+                  example "SIM-A-80GB #1, 20 GB slice": the pool's display name or model,
+                  the card's number in the pool, and the size. It is recomputed on each
+                  reconcile while reserved, so a renumbering of the cards or a new
+                  display name shows after the next one.
+                maxLength: 128
                 type: string
               resourcePool:
                 description: |-

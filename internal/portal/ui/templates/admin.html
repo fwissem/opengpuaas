@@ -34,13 +34,16 @@
       <tr id="{{.Anchor}}">
         <th scope="row">{{.Namespace}}/{{.Name}}</th>
         <td>{{if .Requester}}{{.Requester}}{{else}}<span class="muted">-</span>{{end}}</td>
-        <td>{{.Pool}}, {{.Memory}}</td>
+        <td>{{.PoolTitle}}, {{.Memory}}</td>
         <td><span class="label label-blue">{{if .Phase}}{{.Phase}}{{else}}New{{end}}</span>
           {{if .Expired}}<span class="label label-red">expired</span>{{else if .Expiring}}<span class="label label-orange">expiring</span>{{end}}
           {{if .Deleting}}<span class="label">being released</span>{{end}}
           {{if .Reason}}<br><span class="muted">{{.Reason}}{{if .Message}}: {{.Message}}{{end}}</span>{{end}}
           {{if .Notice}}<br><span class="muted">{{.Notice}}</span>{{end}}</td>
-        <td>{{if .Device}}{{.Device}}{{else}}<span class="muted">none yet</span>{{end}}{{if .Card}}<br><span class="muted">{{.Card}}</span>{{end}}</td>
+        <td>{{if .ReadableDevice}}{{.ReadableDevice}}{{else if .Device}}{{.Device}}{{else}}<span class="muted">none yet</span>{{end}}
+          <details><summary>Raw names</summary>
+            <dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Pool}}</code></dd>{{if .Device}}<dt>Device</dt><dd><code>{{.Device}}</code></dd>{{end}}{{if .Card}}<dt>Card</dt><dd><code>{{.Card}}</code></dd>{{end}}{{if .ResourcePool}}<dt>Node</dt><dd><code>{{.ResourcePool}}</code></dd>{{end}}</dl>
+          </details></td>
         <td class="num">{{.Consumers}}</td>
         <td>{{if .ExpiresText}}{{.ExpiresText}}{{else}}<span class="muted">not set yet</span>{{end}}<br><span class="muted">duration {{.Duration}}</span></td>
         <td>{{if .StopText}}pods stopped on {{.StopText}}{{else if .DeleteText}}{{.DeleteText}}{{else}}<span class="muted">-</span>{{end}}</td>

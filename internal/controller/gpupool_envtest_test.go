@@ -90,7 +90,7 @@ func TestGPUPoolCreatedPerListedPool(t *testing.T) {
 		if gp.Status.CardMemory == nil || gp.Status.CardMemory.Cmp(resource.MustParse("80Gi")) != 0 {
 			t.Errorf("%s card memory %v, want 80Gi", c.pool, gp.Status.CardMemory)
 		}
-		if gp.Status.ReadableName != c.pool || gp.Status.ObservedGeneration != gp.Generation {
+		if gp.Status.ReadableName != c.model+" 80 GB" || gp.Status.ObservedGeneration != gp.Generation {
 			t.Errorf("%s readableName %q, observedGeneration %d of generation %d", c.pool, gp.Status.ReadableName, gp.Status.ObservedGeneration, gp.Generation)
 		}
 		for _, typ := range []string{v1alpha1.PoolConditionDeviceClassFound, v1alpha1.PoolConditionSlicesSeen, v1alpha1.PoolConditionListed} {

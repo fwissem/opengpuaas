@@ -20,6 +20,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/controller"
 	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // Cache times of the inventory view.
@@ -44,12 +45,17 @@ type InventoryView struct {
 	// are unreadable): the cards then show as not reserved.
 	MarkingKnown bool       `json:"markingKnown"`
 	Pools        []PoolView `json:"pools"`
+	// catalog names the pools and their devices; never serialised.
+	catalog *pools.Catalog
 }
 
 // PoolView is one GPU pool.
 type PoolView struct {
-	Name  string `json:"name"`
-	Model string `json:"model,omitempty"`
+	// Name is the DeviceClass name; ReadableName is what pages show for it
+	// (pools.Title): the display name, else model and card memory.
+	Name         string `json:"name"`
+	ReadableName string `json:"readableName"`
+	Model        string `json:"model,omitempty"`
 	// Problem is set instead of the rest when the pool cannot be shown: its
 	// DeviceClass does not exist, or its selectors do not compile.
 	Problem   string     `json:"problem,omitempty"`
@@ -79,6 +85,8 @@ type SizeView struct {
 
 // CardView is one physical card.
 type CardView struct {
+	// Number is the card's number in its pool, from 1 (pools.Pool.CardNumber).
+	Number int `json:"number"`
 	// ID is set only when the card has no Attribute: an opaque index, since
 	// the inventory's own identity embeds the node's name.
 	ID string `json:"id,omitempty"`
@@ -115,6 +123,8 @@ type CardView struct {
 	// page only: never serialised, since a resource pool usually names the
 	// node.
 	members []cardMember
+	// card is the inventory card, for naming holders on that page only.
+	card *inventory.Card
 }
 
 // cardMember is a device of a card: its driver's resource pool and name.
@@ -270,11 +280,13 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 	}
 	marked, known := i.marking(ctx)
 	view := &InventoryView{GeneratedAt: i.now(), MarkingKnown: known, Pools: []PoolView{}}
+	invs := make(map[string]*inventory.Pool, len(i.pools))
+	problems := map[string]string{}
 	for _, name := range i.pools {
 		var class resourcev1.DeviceClass
 		if err := i.reader.Get(ctx, client.ObjectKey{Name: name}, &class); err != nil {
 			if apierrors.IsNotFound(err) {
-				view.Pools = append(view.Pools, problemPool(name, "The device class does not exist."))
+				problems[name] = "The device class does not exist."
 				continue
 			}
 			return nil, fmt.Errorf("get device class %s: %w", name, err)
@@ -285,10 +297,19 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		pool, err := inventory.Build(ctx, &class, driver, slicesList.Items, i.claimsOf(name, driver, slicesList.Items, assignments.Items), opts)
 		if err != nil {
 			i.log.Warn("inventory of a pool failed", "pool", name, "error", err)
-			view.Pools = append(view.Pools, problemPool(name, "The pool's device class cannot be evaluated."))
+			problems[name] = "The pool's device class cannot be evaluated."
 			continue
 		}
-		view.Pools = append(view.Pools, poolView(pool))
+		invs[name] = pool
+	}
+	view.catalog = pools.NewCatalog(i.pools, gpuPools.Items, invs)
+	for _, name := range i.pools {
+		p, _ := view.catalog.Pool(name)
+		if p.Inventory == nil {
+			view.Pools = append(view.Pools, problemPool(p, problems[name]))
+		} else {
+			view.Pools = append(view.Pools, poolView(p))
+		}
 	}
 	for j := range view.Pools {
 		for _, gp := range gpuPools.Items {
@@ -300,8 +321,8 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 	return view, nil
 }
 
-func problemPool(name, problem string) PoolView {
-	return PoolView{Name: name, Problem: problem, Sizes: []SizeView{}, Cards: []CardView{}}
+func problemPool(p pools.Pool, problem string) PoolView {
+	return PoolView{Name: p.Name, ReadableName: p.Title, Problem: problem, Sizes: []SizeView{}, Cards: []CardView{}}
 }
 
 // marking reads the cards reserved for whole-card use, by pool, from the
@@ -398,10 +419,13 @@ func devicePools(driver string, all []resourcev1.ResourceSlice) map[string][]str
 	return byName
 }
 
-func poolView(p *inventory.Pool) PoolView {
-	v := PoolView{Name: p.Name, Model: p.Model, CardCount: len(p.Cards), Sizes: sizeViews(p.Sizes), Cards: []CardView{}}
+func poolView(cp pools.Pool) PoolView {
+	p := cp.Inventory
+	v := PoolView{Name: p.Name, ReadableName: cp.Title, Model: p.Model, CardCount: len(p.Cards), Sizes: sizeViews(p.Sizes), Cards: []CardView{}}
 	for j := range p.Cards {
 		c := cardView(&p.Cards[j])
+		c.card = &p.Cards[j]
+		c.Number = cp.CardNumber(&p.Cards[j])
 		if c.Attribute != "" {
 			c.ID = ""
 		} else {

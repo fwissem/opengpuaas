@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
@@ -126,4 +127,32 @@ func cardSeries(f *dto.MetricFamily, pool string) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// pool_info has one series per pool: a new name replaces the old one.
+func TestPoolInfo(t *testing.T) {
+	const pool = "info-pool.example.com"
+	t.Cleanup(func() { poolInfo.DeletePartialMatch(prometheus.Labels{"pool": pool}) })
+	series := func() []string {
+		f := gather(t)[metricPoolInfo]
+		if f == nil {
+			return nil
+		}
+		var out []string
+		for _, m := range f.GetMetric() {
+			s := labelSets(&dto.MetricFamily{Metric: []*dto.Metric{m}})[0]
+			if strings.Contains(s, "pool="+pool) && m.GetGauge().GetValue() == 1 {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	recordPoolInfo(pool, "SIM-A-80GB 80 GB", "SIM-A-80GB")
+	if want := []string{"model=SIM-A-80GB,name=SIM-A-80GB 80 GB,pool=" + pool}; !slices.Equal(series(), want) {
+		t.Fatalf("series = %v, want %v", series(), want)
+	}
+	recordPoolInfo(pool, "Sim A", "SIM-A-80GB")
+	if want := []string{"model=SIM-A-80GB,name=Sim A,pool=" + pool}; !slices.Equal(series(), want) {
+		t.Errorf("after a rename: series = %v, want %v", series(), want)
+	}
 }

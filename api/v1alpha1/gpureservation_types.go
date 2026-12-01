@@ -196,6 +196,15 @@ type GPUReservationStatus struct {
 	// +kubebuilder:validation:MaxLength=64
 	Card string `json:"card,omitempty"`
 
+	// ReadableDevice names the allocated device the way the portal does, for
+	// example "SIM-A-80GB #1, 20 GB slice": the pool's display name or model,
+	// the card's number in the pool, and the size. It is recomputed on each
+	// reconcile while reserved, so a renumbering of the cards or a new
+	// display name shows after the next one.
+	// +optional
+	// +kubebuilder:validation:MaxLength=128
+	ReadableDevice string `json:"readableDevice,omitempty"`
+
 	// ExpiresAt is when the assignment ends.
 	// +optional
 	ExpiresAt *metav1.Time `json:"expiresAt,omitempty"`
@@ -235,7 +244,8 @@ type GPUReservationStatus struct {
 // +kubebuilder:printcolumn:name="Pool",type=string,JSONPath=`.spec.pool`
 // +kubebuilder:printcolumn:name="Memory",type=string,JSONPath=`.spec.memory`
 // +kubebuilder:printcolumn:name="Model",type=string,JSONPath=`.status.model`,priority=1
-// +kubebuilder:printcolumn:name="Device",type=string,JSONPath=`.status.device`
+// +kubebuilder:printcolumn:name="GPU",type=string,JSONPath=`.status.readableDevice`
+// +kubebuilder:printcolumn:name="Device",type=string,JSONPath=`.status.device`,priority=1
 // +kubebuilder:printcolumn:name="Expires",type=string,JSONPath=`.status.expiresAt`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 type GPUReservation struct {

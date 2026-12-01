@@ -755,7 +755,7 @@ func TestAdminFragmentationPage(t *testing.T) {
 	}
 	body := rec.Body.String()
 	for _, want := range []string{
-		"2 partly used cards", "<code>team-a/frag-one</code>", "20Gi on card-0-part-0, 1 pod", "<code>team-a/frag-two</code>",
+		"2 partly used cards", "<code>team-a/frag-one</code>", "20Gi on SIM-A-80GB #1, 20 GB slice, 1 pod", "<code>card-0-part-0</code>", "<code>team-a/frag-two</code>",
 		"<code>team-a/frag-three</code>", "no pod uses it", "Partly used", "20Gi &times;",
 		"&lt;script&gt;", `class="subnav-current" aria-current="page">Fragmentation</a>`,
 	} {
@@ -770,7 +770,7 @@ func TestAdminFragmentationPage(t *testing.T) {
 			t.Errorf("the fragmentation page holds %q", bad)
 		}
 	}
-	if !regexp.MustCompile(`frag-other-pool</code> <span class="muted">20Gi on card-0-part-2`).MatchString(body) {
+	if !regexp.MustCompile(`(?s)frag-other-pool</code> <span class="muted">20Gi on &lt;script&gt;alert\(1\)&lt;/script&gt; #1, 20 GB slice, 0 pods</span>.*?<details><summary>Raw device</summary><code>card-0-part-2`).MatchString(body) {
 		t.Error("pool-b's assignment is not on its card")
 	}
 }

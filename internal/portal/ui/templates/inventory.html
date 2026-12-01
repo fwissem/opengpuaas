@@ -11,11 +11,14 @@
 {{range .Inv.Pools}}
 <section class="card">
   <div class="card-title">
-    <h2>{{.Name}}</h2>
-    {{if .Model}}<span class="label">{{.Model}}</span>{{end}}
+    <h2>{{.ReadableName}}</h2>
     {{if not .Problem}}<span class="muted">{{.CardCount}} card{{if ne .CardCount 1}}s{{end}}</span>{{end}}
     {{if .FragmentedCards}}<span class="label label-orange">{{.FragmentedCards}} with split free memory</span>{{end}}
   </div>
+  <details>
+    <summary>Raw names</summary>
+    <dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Name}}</code></dd>{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}</dl>
+  </details>
   {{if .Problem}}
   <div class="alert alert-danger" role="status">{{.Problem}}</div>
   {{else}}
@@ -36,7 +39,8 @@
     <tbody>
     {{range .Cards}}
       <tr>
-        <th scope="row">{{if .Attribute}}{{.Attribute}}{{else}}{{.ID}}{{end}}</th>
+        <th scope="row">Card #{{.Number}}
+          <details><summary>Identity</summary><code>{{if .Attribute}}{{.Attribute}}{{else}}{{.ID}}{{end}}</code></details></th>
         <td>{{if .TotalMemory}}<progress class="bar" max="100" value="{{.UsedPercent}}">{{.UsedPercent}}%</progress> <span class="muted">{{.UsedMemory}} of {{.TotalMemory}}</span>{{else}}<span class="muted">-</span>{{end}}</td>
         <td class="num">{{.BusyDevices}} of {{.TotalDevices}}</td>
         <td class="num">{{.FreeDevices}}</td>

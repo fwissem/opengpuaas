@@ -24,12 +24,13 @@ func TestInventoryPage(t *testing.T) {
 	for _, want := range []string{
 		"<title>Inventory - OpenGPUaaS</title>",
 		`href="/static/portal.css"`,
-		"<h2>pool-a</h2>",
-		"<h2>pool-b</h2>",
+		"<h2>SIM-A-80GB 80 GB</h2>",
+		"<code>pool-a</code>", // the raw name moved into the details element
+		"<code>pool-b</code>",
 		"SIM-A-80GB",
 		"2 cards",
-		">GPU-0</th>",
-		">GPU-1</th>",
+		"<code>GPU-0</code>",
+		"<code>GPU-1</code>",
 		"Whole card only",
 		"Split free memory",
 		"20Gi of 80Gi",
