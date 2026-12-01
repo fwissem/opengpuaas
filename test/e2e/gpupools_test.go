@@ -24,18 +24,22 @@ const tableAccept = "application/json;as=Table;v=v1;g=meta.k8s.io"
 // gpuPoolRow is one row of the gpupools Table, by column name.
 type gpuPoolRow map[string]any
 
-// gpuPoolTable reads the gpupools Table the way `oc get gpupools -o wide`
-// does and returns its rows by object name. Priority 1 columns are part of
-// the Table; the client decides to show them.
-func gpuPoolTable(ctx context.Context) (map[string]gpuPoolRow, error) {
-	raw, err := discover.RESTClient().Get().AbsPath("/apis/opengpuaas.io/v1alpha1/gpupools").
-		SetHeader("Accept", tableAccept).DoRaw(ctx)
+// tableRows reads the Table of a collection the way `oc get -o wide` does and
+// returns its rows by object name, each by column name, and the priority of
+// each column (0 shows by default). Priority 1 columns are part of the Table;
+// the client decides to show them.
+func tableRows(ctx context.Context, path string) (map[string]gpuPoolRow, map[string]int32, error) {
+	raw, err := discover.RESTClient().Get().AbsPath(path).SetHeader("Accept", tableAccept).DoRaw(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var table metav1.Table
 	if err := json.Unmarshal(raw, &table); err != nil {
-		return nil, fmt.Errorf("decode the Table: %w", err)
+		return nil, nil, fmt.Errorf("decode the Table: %w", err)
+	}
+	priority := map[string]int32{}
+	for _, col := range table.ColumnDefinitions {
+		priority[col.Name] = col.Priority
 	}
 	rows := map[string]gpuPoolRow{}
 	for _, r := range table.Rows {
@@ -48,7 +52,13 @@ func gpuPoolTable(ctx context.Context) (map[string]gpuPoolRow, error) {
 		name, _ := row["Name"].(string)
 		rows[name] = row
 	}
-	return rows, nil
+	return rows, priority, nil
+}
+
+// gpuPoolTable reads the gpupools Table (see tableRows) by object name.
+func gpuPoolTable(ctx context.Context) (map[string]gpuPoolRow, error) {
+	rows, _, err := tableRows(ctx, "/apis/opengpuaas.io/v1alpha1/gpupools")
+	return rows, err
 }
 
 // gpuPoolCardCount counts the cards of a pool from the driver's ResourceSlices, with
