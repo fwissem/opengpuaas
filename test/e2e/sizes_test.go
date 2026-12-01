@@ -4,17 +4,19 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -115,53 +117,99 @@ func assertNoClaim(t *testing.T, ga *v1alpha1.GPUReservation) {
 	}
 }
 
-// sizesKeyPrefix starts the keys in which the controller publishes the
-// sizes of each pool into the parameters of gpureservation-policy.
-const sizesKeyPrefix = "sizes."
+// poolPolicy is the policy that refuses a size a pool does not offer and any
+// request on a pool switched off, reading the pool's GPUPool.
+const poolPolicy = "gpureservation-pool-policy"
 
 // waitPublishedSizes waits until the controller has published the sizes of
-// every pool it offers in the policy parameters, and returns them by pool.
+// every pool it offers in the status of the pool's GPUPool, and returns them
+// by pool, comma-separated.
 func waitPublishedSizes(t *testing.T) map[string]string {
 	t.Helper()
 	pools := deployedPools(t)
 	var published map[string]string
-	poll(t, 2*time.Minute, "sizes of every pool published in "+policyParams, func(ctx context.Context) (bool, string) {
-		var cm corev1.ConfigMap
-		if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: policyNamespace, Name: policyParams}, &cm); err != nil {
-			return false, err.Error()
-		}
+	poll(t, 2*time.Minute, "sizes of every pool published in its GPUPool", func(ctx context.Context) (bool, string) {
 		published = map[string]string{}
 		var missing []string
 		for _, p := range pools {
-			if v, ok := cm.Data[sizesKeyPrefix+p]; ok && v != "" {
-				published[p] = v
-			} else {
+			var gp v1alpha1.GPUPool
+			if err := k8sClient.Get(ctx, client.ObjectKey{Name: p}, &gp); err != nil || len(gp.Status.Sizes) == 0 {
 				missing = append(missing, p)
+				continue
 			}
+			var sizes []string
+			for _, s := range gp.Status.Sizes {
+				sizes = append(sizes, s.String())
+			}
+			published[p] = strings.Join(sizes, ",")
 		}
 		return len(missing) == 0, fmt.Sprintf("published %v, missing %v", published, missing)
 	})
 	return published
 }
 
-// wantSizeDenial checks that err is gpureservation-policy refusing the size.
-func wantSizeDenial(t *testing.T, err error, want string) {
+// wantSizeDenial checks that err is the policy refusing with want.
+func wantSizeDenial(t *testing.T, err error, policy, want string) {
 	t.Helper()
 	switch {
 	case err == nil:
-		t.Errorf("admitted, want denied by gpureservation-policy with %q", want)
-	case !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "gpureservation-policy") ||
+		t.Errorf("admitted, want denied by %s with %q", policy, want)
+	case !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "ValidatingAdmissionPolicy '"+policy+"'") ||
 		!strings.HasSuffix(err.Error(), want):
-		t.Errorf("got %v, want the gpureservation-policy denial %q", err, want)
+		t.Errorf("got %v, want the %s denial %q", err, policy, want)
 	default:
 		t.Logf("denied: %v", err)
+	}
+}
+
+// setPoolSpec merge-patches the spec of the pool's GPUPool as the kubeconfig
+// user (a cluster administrator) does with oc, and restores the fields it
+// changed when the test ends.
+func setPoolSpec(t *testing.T, pool string, spec map[string]any) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var gp v1alpha1.GPUPool
+	if err := k8sClient.Get(ctx, client.ObjectKey{Name: pool}, &gp); err != nil {
+		t.Fatalf("get GPUPool %s: %v", pool, err)
+	}
+	restore := map[string]any{}
+	for k := range spec {
+		switch k {
+		case "enabled":
+			restore[k] = gp.Spec.Enabled
+		case "displayName":
+			restore[k] = gp.Spec.DisplayName
+			if gp.Spec.DisplayName == "" {
+				restore[k] = nil
+			}
+		default:
+			t.Fatalf("setPoolSpec: no restore for spec.%s", k)
+		}
+	}
+	patch := func(ctx context.Context, spec map[string]any) error {
+		body, err := json.Marshal(map[string]any{"spec": spec})
+		if err != nil {
+			return err
+		}
+		return k8sClient.Patch(ctx, &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: pool}}, client.RawPatch(types.MergePatchType, body))
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := patch(ctx, restore); err != nil {
+			t.Errorf("restore the spec of GPUPool %s: %v", pool, err)
+		}
+	})
+	if err := patch(ctx, spec); err != nil {
+		t.Fatalf("patch the spec of GPUPool %s: %v", pool, err)
 	}
 }
 
 // TestUnknownSizeRejectedAtApply checks that a size the second pool does not
 // offer is refused at admission, so that oc apply itself fails, with the
 // sizes the driver publishes and the nearest larger size. The controller
-// publishes the sizes in the policy parameters first.
+// publishes the sizes in the status of the pool's GPUPool first.
 func TestUnknownSizeRejectedAtApply(t *testing.T) {
 	requireAssignmentAPI(t)
 	published := waitPublishedSizes(t)
@@ -191,9 +239,62 @@ func TestUnknownSizeRejectedAtApply(t *testing.T) {
 			if tt.wantNearest != "" {
 				want += " (nearest larger: " + tt.wantNearest + ")"
 			}
-			wantSizeDenial(t, err, want)
+			wantSizeDenial(t, err, poolPolicy, want)
 		})
 	}
+}
+
+// TestPoolDisabled switches the second pool off as an administrator does
+// (oc patch gpupool ... enabled: false): a new request is refused at
+// admission naming the pool, an assignment already reserved keeps its device
+// with PoolEnabled=False, and its renewal is refused. Switched on again, a
+// request is admitted. The cleanup switches the pool on whatever happens.
+func TestPoolDisabled(t *testing.T) {
+	requireAssignmentAPI(t)
+	waitPublishedSizes(t)
+	waitPoolBFree(t)
+	ns := newTestNamespace(t, "pool-off")
+	optIn(t, ns)
+
+	held := poolBAssignment(ns, "e2e-pool-off-held", "40Gi")
+	createAssignment(t, held)
+	reserved := waitReserved(t, held)
+
+	setPoolSpec(t, secondPool, map[string]any{"enabled": false})
+	off := fmt.Sprintf("pool %s is switched off by an administrator", secondPool)
+	probe := poolBAssignment(ns, "e2e-pool-off-new", "40Gi")
+	poll(t, time.Minute, "a new request on "+secondPool+" refused", func(ctx context.Context) (bool, string) {
+		err := k8sClient.Create(ctx, probe.DeepCopy(), client.DryRunAll)
+		return err != nil && strings.HasSuffix(err.Error(), off), fmt.Sprint(err)
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	wantSizeDenial(t, k8sClient.Create(ctx, probe.DeepCopy()), poolPolicy, off)
+
+	got := waitForAssignment(t, held, time.Minute, "PoolEnabled=False", func(g *v1alpha1.GPUReservation) bool {
+		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionPoolEnabled)
+		return c != nil && c.Status == metav1.ConditionFalse && c.Reason == v1alpha1.ReasonPoolDisabled
+	})
+	if got.Status.Phase != v1alpha1.PhaseReserved || got.Status.Device != reserved.Status.Device {
+		t.Errorf("after the pool was switched off: phase %s device %s, want Reserved on %s", got.Status.Phase, got.Status.Device, reserved.Status.Device)
+	}
+
+	var cur v1alpha1.GPUReservation
+	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(held), &cur); err != nil {
+		t.Fatalf("get %s: %v", held.Name, err)
+	}
+	cur.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour}
+	wantSizeDenial(t, k8sClient.Update(ctx, &cur), poolPolicy, off)
+
+	setPoolSpec(t, secondPool, map[string]any{"enabled": true})
+	poll(t, time.Minute, "a request on "+secondPool+" admitted again", func(ctx context.Context) (bool, string) {
+		err := k8sClient.Create(ctx, probe.DeepCopy(), client.DryRunAll)
+		return err == nil, fmt.Sprint(err)
+	})
+	waitForAssignment(t, held, time.Minute, "PoolEnabled=True", func(g *v1alpha1.GPUReservation) bool {
+		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionPoolEnabled)
+		return c != nil && c.Status == metav1.ConditionTrue
+	})
 }
 
 // TestUnknownSizeRejected checks that a size the second pool does not offer
@@ -202,7 +303,7 @@ func TestUnknownSizeRejectedAtApply(t *testing.T) {
 // is admitted. The controller's own refusal (phase Failed, reason
 // UnknownSize), the second line of defence for sizes not yet published, can
 // be reached only by bypassing admission; the envtest suite covers it
-// (TestAssignmentUnknownSize, TestPolicySizesMissingKeyLeftToController).
+// (TestAssignmentUnknownSize, TestPoolPolicyUnpublishedSizes).
 func TestUnknownSizeRejected(t *testing.T) {
 	requireAssignmentAPI(t)
 	waitPublishedSizes(t)
@@ -216,7 +317,7 @@ func TestUnknownSizeRejected(t *testing.T) {
 	if err == nil {
 		t.Cleanup(func() { deleteAssignment(t, ga) })
 	}
-	wantSizeDenial(t, err, fmt.Sprintf("pool %s does not offer 10Gi; sizes: 40Gi, 80Gi (nearest larger: 40Gi)", secondPool))
+	wantSizeDenial(t, err, poolPolicy, fmt.Sprintf("pool %s does not offer 10Gi; sizes: 40Gi, 80Gi (nearest larger: 40Gi)", secondPool))
 	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &v1alpha1.GPUReservation{}); !apierrors.IsNotFound(err) {
 		t.Errorf("get the refused assignment: got %v, want not found", err)
 	}

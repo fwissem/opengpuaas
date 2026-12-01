@@ -98,7 +98,7 @@ func setPublishedSizes(pool string, sizes []resource.Quantity) {
 }
 
 // sizeLabel is the published size of the pool that equals memory, as the
-// sizes.<pool> key of the policy parameters writes it, or labelUnknown.
+// status of its GPUPool lists it, or labelUnknown.
 func sizeLabel(pool string, memory resource.Quantity) string {
 	poolSizesMu.RLock()
 	defer poolSizesMu.RUnlock()

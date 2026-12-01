@@ -1,8 +1,10 @@
 # Admission policies of the OpenGPUaaS (docs/architecture.md, section 9).
 #
-# Only gpureservation-policy reads parameters, from the ConfigMap in
-# params.yaml: it matches only the GPUReservation resource, so a missing or
-# broken ConfigMap blocks GPUReservation writes and nothing else. The policies
+# Two policies read parameters, and both match only the GPUReservation
+# resource: gpureservation-policy reads the ConfigMap in params.yaml, so a
+# missing or broken ConfigMap blocks GPUReservation writes and nothing else;
+# gpureservation-pool-policy reads the GPUPool objects and lets everything
+# through when there is none. The policies
 # that match pods, claims and ConfigMaps cluster-wide take no parameters: a
 # missing ConfigMap or a mistyped key, with failurePolicy Fail, would block
 # every pod or claim write in the cluster. Their settings are literal CEL
@@ -23,6 +25,8 @@ resources:
   - allocation-pod-write-protection.yaml
   - pod-access-protection.yaml
   - gpureservation-policy.yaml
+  - gpureservation-pool-policy.yaml
+  - gpupool-write-protection.yaml
   - controller-restrictions-pods.yaml
   - controller-restrictions-claims.yaml
   - controller-restrictions-assignments.yaml

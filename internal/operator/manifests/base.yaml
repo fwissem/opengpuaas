@@ -750,7 +750,6 @@ rules:
   - get
   - list
   - watch
-  - patch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -2508,6 +2507,57 @@ metadata:
     app.kubernetes.io/component: admission-policies
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: gpupool-write-protection
+  namespace: opengpuaas
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - opengpuaas.io
+      apiVersions:
+      - '*'
+      operations:
+      - CREATE
+      resources:
+      - gpupools
+    - apiGroups:
+      - opengpuaas.io
+      apiVersions:
+      - '*'
+      operations:
+      - UPDATE
+      resources:
+      - gpupools/status
+  validations:
+  - expression: '!variables.isStatus || variables.isController || authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()'
+    message: the status of a GPUPool is written only by the GPU portal controller
+      and cluster administrators
+    reason: Forbidden
+  - expression: '!variables.isController || variables.isStatus || (object.metadata.name
+      in variables.pools && object.spec.enabled == true && (!has(object.spec.displayName)
+      || object.spec.displayName == "") && !has(object.metadata.ownerReferences) &&
+      !has(object.metadata.finalizers))'
+    message: the GPU portal controller may create a GPUPool only for a pool it offers,
+      switched on, without a display name, owner or finalizer
+    reason: Forbidden
+  variables:
+  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+    name: controllerServiceAccount
+  - expression: '["gpu-a.example.com", "gpu-b.example.com"]'
+    name: pools
+  - expression: request.userInfo.username == variables.controllerServiceAccount
+    name: isController
+  - expression: has(request.subResource) && request.subResource == "status"
+    name: isStatus
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: gpureservation-policy
   namespace: opengpuaas
 spec:
@@ -2577,24 +2627,6 @@ spec:
     message: the finalizer opengpuaas.io/release is managed by the GPU portal controller
       and cannot be removed
     reason: Forbidden
-  - expression: '!variables.memoryChanged || !(variables.pool in variables.pools)
-      || variables.sizes.size() <= variables.maxSizes'
-    message: 'the sizes published for the pool are too many to check: ask an administrator
-      to check the policy parameters'
-    messageExpression: '"the policy parameters list " + string(variables.sizes.size())
-      + " sizes for pool " + variables.pool + ", more than " + string(variables.maxSizes)
-      + ": ask an administrator to check the key " + variables.sizesKey + " of the
-      policy parameters"'
-    reason: Forbidden
-  - expression: '!variables.memoryChanged || !(variables.pool in variables.pools)
-      || variables.sizes.size() == 0 || variables.sizes.size() > variables.maxSizes
-      || !variables.memoryValid || variables.sizes.exists(s, quantity(s).compareTo(quantity(variables.memory))
-      == 0)'
-    message: spec.memory is not a size the pool offers
-    messageExpression: '"pool " + variables.pool + " does not offer " + variables.memory
-      + "; sizes: " + variables.sizes.join(", ") + (variables.largerSizes.size() >
-      0 ? " (nearest larger: " + variables.largerSizes[0] + ")" : "")'
-    reason: Forbidden
   variables:
   - expression: request.operation == "CREATE"
     name: isCreate
@@ -2636,17 +2668,71 @@ spec:
     name: hadReleaseFinalizer
   - expression: has(object.metadata.finalizers) && "opengpuaas.io/release" in object.metadata.finalizers
     name: keepsReleaseFinalizer
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: gpureservation-pool-policy
+  namespace: opengpuaas
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - opengpuaas.io
+      apiVersions:
+      - '*'
+      operations:
+      - CREATE
+      - UPDATE
+      resources:
+      - gpureservations
+  paramKind:
+    apiVersion: opengpuaas.io/v1alpha1
+    kind: GPUPool
+  validations:
+  - expression: '!variables.thisPool || !(variables.isCreate || variables.renewal)
+      || !has(params.spec.enabled) || params.spec.enabled'
+    message: the pool is switched off by an administrator
+    messageExpression: '"pool " + object.spec.pool + " is switched off by an administrator"'
+    reason: Forbidden
+  - expression: '!variables.thisPool || !variables.memoryChanged || variables.sizes.size()
+      <= variables.maxSizes'
+    message: 'the sizes published for the pool are too many to check: ask an administrator
+      to check the GPUPool'
+    messageExpression: '"the GPUPool " + object.spec.pool + " lists " + string(variables.sizes.size())
+      + " sizes, more than " + string(variables.maxSizes) + ": ask an administrator
+      to check its status"'
+    reason: Forbidden
+  - expression: '!variables.thisPool || !variables.memoryChanged || variables.sizes.size()
+      == 0 || variables.sizes.size() > variables.maxSizes || !variables.memoryValid
+      || variables.sizes.exists(s, quantity(s).compareTo(quantity(variables.memory))
+      == 0)'
+    message: spec.memory is not a size the pool offers
+    messageExpression: '"pool " + object.spec.pool + " does not offer " + variables.memory
+      + "; sizes: " + variables.sizes.join(", ") + (variables.largerSizes.size() >
+      0 ? " (nearest larger: " + variables.largerSizes[0] + ")" : "")'
+    reason: Forbidden
+  variables:
+  - expression: has(object.spec.pool) && params.metadata.name == object.spec.pool
+    name: thisPool
+  - expression: request.operation == "CREATE"
+    name: isCreate
+  - expression: '!variables.isCreate && duration(object.spec.duration) > duration(oldObject.spec.duration)'
+    name: renewal
   - expression: 'has(object.spec.memory) ? string(object.spec.memory) : ""'
     name: memory
-  - expression: 'variables.isCreate || variables.poolChanged || variables.memory !=
-      (has(oldObject.spec.memory) ? string(oldObject.spec.memory) : "")'
+  - expression: 'variables.isCreate || variables.memory != (has(oldObject.spec.memory)
+      ? string(oldObject.spec.memory) : "")'
     name: memoryChanged
   - expression: isQuantity(variables.memory)
     name: memoryValid
-  - expression: '"sizes." + variables.pool'
-    name: sizesKey
-  - expression: '(variables.sizesKey in params.data ? params.data[variables.sizesKey]
-      : "") .split(",").map(s, s.trim()).filter(s, isQuantity(s))'
+  - expression: '(has(params.status) && has(params.status.sizes) ? params.status.sizes.map(s,
+      string(s)) : []) .filter(s, isQuantity(s))'
     name: sizes
   - expression: variables.sizes.filter(s, variables.memoryValid && quantity(s).isGreaterThan(quantity(variables.memory)))
     name: largerSizes
@@ -2737,29 +2823,12 @@ spec:
       - configmaps
   validations:
   - expression: |-
-      (variables.isController && variables.onlySizesChanged) || authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
+      authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
 
         .name("gpureservation-policy").check("update").allowed()
     message: the GPU portal policy parameters may be changed only by whoever may change
       the policies themselves
-    messageExpression: 'variables.isController ? "the GPU portal controller may change
-      only the sizes.* keys of the policy parameters" : "the GPU portal policy parameters
-      may be changed only by whoever may change the policies themselves"'
     reason: Forbidden
-  variables:
-  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
-    name: controllerServiceAccount
-  - expression: request.userInfo.username == variables.controllerServiceAccount
-    name: isController
-  - expression: |-
-      request.operation == "UPDATE" && (!has(object.data) || object.data.all(k, k.startsWith("sizes.") ||
-
-        (has(oldObject.data) && k in oldObject.data && oldObject.data[k] == object.data[k]))) &&
-      (!has(oldObject.data) || oldObject.data.all(k, k.startsWith("sizes.") ||
-
-        (has(object.data) && k in object.data))) &&
-      has(object.binaryData) == has(oldObject.binaryData) && (!has(object.binaryData) || object.binaryData == oldObject.binaryData) && has(object.immutable) == has(oldObject.immutable) && (!has(object.immutable) || object.immutable == oldObject.immutable) && has(object.metadata.labels) == has(oldObject.metadata.labels) && (!has(object.metadata.labels) || object.metadata.labels == oldObject.metadata.labels) && has(object.metadata.annotations) == has(oldObject.metadata.annotations) && (!has(object.metadata.annotations) || object.metadata.annotations == oldObject.metadata.annotations) && has(object.metadata.ownerReferences) == has(oldObject.metadata.ownerReferences) && (!has(object.metadata.ownerReferences) || object.metadata.ownerReferences == oldObject.metadata.ownerReferences) && has(object.metadata.finalizers) == has(oldObject.metadata.finalizers) && (!has(object.metadata.finalizers) || object.metadata.finalizers == oldObject.metadata.finalizers)
-    name: onlySizesChanged
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -2927,6 +2996,20 @@ metadata:
     app.kubernetes.io/component: admission-policies
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: gpupool-write-protection
+  namespace: opengpuaas
+spec:
+  policyName: gpupool-write-protection
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: gpureservation-policy
   namespace: opengpuaas
 spec:
@@ -2935,6 +3018,23 @@ spec:
     namespace: opengpuaas
     parameterNotFoundAction: Deny
   policyName: gpureservation-policy
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: gpureservation-pool-policy
+  namespace: opengpuaas
+spec:
+  paramRef:
+    parameterNotFoundAction: Allow
+    selector: {}
+  policyName: gpureservation-pool-policy
   validationActions:
   - Deny
 ---

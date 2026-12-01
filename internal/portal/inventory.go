@@ -60,6 +60,11 @@ type PoolView struct {
 	// device can take whole (the largest free device is smaller than what
 	// is free).
 	FragmentedCards int `json:"fragmentedCards"`
+	// published are the sizes the controller published in the pool's GPUPool
+	// status, what admission accepts (none: not published), and off tells
+	// that an administrator switched the pool off. For the Assign form only.
+	published []resource.Quantity
+	off       bool
 }
 
 // SizeView is one size and its counts.
@@ -256,6 +261,13 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 	if err := i.reader.List(ctx, &assignments); err != nil {
 		return nil, fmt.Errorf("list assignments: %w", err)
 	}
+	// One list of GPUPool per build. Only the listed pools are looked up in
+	// it: a GPUPool alone offers nothing. Unreadable, every pool counts as
+	// switched on with no published sizes, as admission does without one.
+	var gpuPools v1alpha1.GPUPoolList
+	if err := i.reader.List(ctx, &gpuPools); err != nil {
+		i.log.Warn("the GPUPools cannot be read; the published sizes and the pools switched off are not known", "error", err)
+	}
 	marked, known := i.marking(ctx)
 	view := &InventoryView{GeneratedAt: i.now(), MarkingKnown: known, Pools: []PoolView{}}
 	for _, name := range i.pools {
@@ -277,6 +289,13 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 			continue
 		}
 		view.Pools = append(view.Pools, poolView(pool))
+	}
+	for j := range view.Pools {
+		for _, gp := range gpuPools.Items {
+			if gp.Name == view.Pools[j].Name {
+				view.Pools[j].published, view.Pools[j].off = gp.Status.Sizes, !gp.Spec.Enabled
+			}
+		}
 	}
 	return view, nil
 }

@@ -46,6 +46,8 @@ var policyNames = []string{
 	"allocation-pod-write-protection",
 	"pod-access-protection",
 	"gpureservation-policy",
+	"gpureservation-pool-policy",
+	"gpupool-write-protection",
 	"controller-restrictions-pods",
 	"controller-restrictions-claims",
 	"controller-restrictions-assignments",

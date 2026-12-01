@@ -67,6 +67,11 @@ const (
 	// still opted in. It is set on admitted assignments only. An assignment
 	// whose namespace was opted out keeps running until it expires.
 	ConditionNamespaceEnabled = "NamespaceEnabled"
+	// ConditionPoolEnabled tells whether the assignment's pool is switched on
+	// (GPUPool spec.enabled; a missing GPUPool counts as on). It is set on
+	// admitted assignments only. An assignment of a pool switched off keeps
+	// running until it expires.
+	ConditionPoolEnabled = "PoolEnabled"
 )
 
 // Condition reasons of a GPUReservation.
@@ -128,6 +133,15 @@ const (
 	// ReasonNamespaceDisabled means the namespace no longer carries the opt-in
 	// label: the assignment runs until it expires and cannot be renewed.
 	ReasonNamespaceDisabled = "NamespaceDisabled"
+	// ReasonPoolEnabled means the assignment's pool is switched on.
+	ReasonPoolEnabled = "PoolEnabled"
+	// ReasonPoolDisabled means an administrator switched the pool off: a
+	// reserved assignment runs until it expires and cannot be renewed, and a
+	// pending one waits (condition Reserved) until the pool is switched on.
+	ReasonPoolDisabled = "PoolDisabled"
+	// ReasonPoolUnreadable means the pool's GPUPool cannot be read: whether
+	// the pool is switched on is not known, and a renewal is held until it is.
+	ReasonPoolUnreadable = "PoolUnreadable"
 	// ReasonRenewed is the reason of the Normal event recorded when a change
 	// of spec.duration moves the expiry later, and of the Expired condition
 	// turned False when an expired assignment is renewed.
@@ -140,6 +154,11 @@ const (
 	// (condition Released false), before it releases the claim.
 	ReasonStoppingPods = "StoppingPods"
 )
+
+// PoolDisabledMessage says that a pool is switched off; %s is the pool's
+// name. The controller and the portal give this reason in the same words
+// (gpureservation-pool-policy writes its own copy).
+const PoolDisabledMessage = "pool %s is switched off by an administrator"
 
 // GPUReservationStatus is the observed state of a GPUReservation.
 type GPUReservationStatus struct {

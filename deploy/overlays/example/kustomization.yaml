@@ -223,8 +223,9 @@ replacements:
 # controller's allocation pods and claims, or the users' requests:
 #  - gpureservation-policy reads the ConfigMap opengpuaas-policy-params
 #    (deploy/base/policies/params.yaml): pools (comma-separated), optInLabel, maxDuration,
-#    controllerServiceAccount, portalServiceAccount. The controller adds the
-#    keys sizes.<pool> itself (do not patch them);
+#    controllerServiceAccount, portalServiceAccount;
+#  - gpureservation-pool-policy reads the GPUPool objects, which the
+#    controller creates (one per pool in --pools); nothing to patch;
 #  - the other policies take no parameters (a broken ConfigMap must not block
 #    pod and claim writes cluster-wide); their settings are literal CEL
 #    variables, the first entries of spec.variables, patched by index.
@@ -246,15 +247,6 @@ replacements:
 #       - op: add
 #         path: /data/fullCardOnly.gpu-b.example.com
 #         value: GPU-B-1
-#   # variables[0] controllerServiceAccount: the only identity that may
-#   # change the sizes.* keys of the parameters
-#   - target:
-#       kind: ValidatingAdmissionPolicy
-#       name: policy-params-protection
-#     patch: |-
-#       - op: replace
-#         path: /spec/variables/0/expression
-#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
 #   # variables[0] controllerServiceAccount, [1] pools
 #   - target:
 #       kind: ValidatingAdmissionPolicy
@@ -299,6 +291,17 @@ replacements:
 #       - op: replace
 #         path: /spec/variables/1/expression
 #         value: '["example.com/gpu"]'
+#   # variables[0] controllerServiceAccount, [1] pools
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: gpupool-write-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+#       - op: replace
+#         path: /spec/variables/1/expression
+#         value: '["gpu-a.example.com", "gpu-b.example.com"]'
 #   # variables[0] controllerServiceAccount
 #   - target:
 #       kind: ValidatingAdmissionPolicy

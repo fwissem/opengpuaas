@@ -498,7 +498,7 @@ func TestPublishKeepsMetricsWhenParamsUnreadable(t *testing.T) {
 	recordFullCardOnly(pool, 3)
 	t.Cleanup(func() { forgetPool(pool) })
 	p := &SizesPublisher{apiReader: failingReader{}, reader: failingReader{}, params: policyParamsKey, pools: []string{pool}, unknownLogged: map[string]string{}}
-	if err := p.publish(context.Background()); err == nil || errors.Is(err, errParamsMissing) {
+	if err := p.publish(context.Background()); err == nil || !strings.Contains(err.Error(), "connection refused") {
 		t.Fatalf("publish = %v, want the read error", err)
 	}
 	if n := fullCardOnlyGauge(t, pool); n != 3 {

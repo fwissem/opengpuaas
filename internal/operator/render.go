@@ -273,9 +273,8 @@ func setSubjects(u *unstructured.Unstructured, ns string) error {
 }
 
 // setParams writes the seven keys the operator owns into the parameter
-// ConfigMap. Its other keys (sizes.*, fullCardOnly.*) are
-// never in the applied object, so server-side apply leaves them to the
-// controller and the administrators.
+// ConfigMap. Its other keys (fullCardOnly.*) are never in the applied
+// object, so server-side apply leaves them to the administrators.
 func setParams(u *unstructured.Unstructured, s Settings) error {
 	data := map[string]any{
 		"pools":                    strings.Join(s.Pools, ","),
@@ -312,7 +311,7 @@ func setPolicy(u *unstructured.Unstructured, s Settings) error {
 		"extendedResourceNames":       celList(s.ExtendedResourceNames),
 		"allocationPodTolerationKeys": celList(s.AllocationPodTolerationKeys),
 	}
-	vars, _, err := unstructured.NestedSlice(u.Object, "spec", "variables")
+	vars, hasVars, err := unstructured.NestedSlice(u.Object, "spec", "variables")
 	if err != nil {
 		return err
 	}
@@ -331,8 +330,10 @@ func setPolicy(u *unstructured.Unstructured, s Settings) error {
 		}
 		m["expression"] = lit
 	}
-	if err := unstructured.SetNestedSlice(u.Object, vars, "spec", "variables"); err != nil {
-		return err
+	if hasVars {
+		if err := unstructured.SetNestedSlice(u.Object, vars, "spec", "variables"); err != nil {
+			return err
+		}
 	}
 	if u.GetName() == policyParamsProtection {
 		conds, _, err := unstructured.NestedSlice(u.Object, "spec", "matchConditions")

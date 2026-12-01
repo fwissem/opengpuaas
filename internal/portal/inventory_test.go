@@ -48,6 +48,7 @@ type invReader struct {
 	mu          sync.Mutex
 	slices      []resourcev1.ResourceSlice
 	assignments []v1alpha1.GPUReservation
+	gpuPools    []v1alpha1.GPUPool
 	classes     map[string]*resourcev1.DeviceClass
 	params      *corev1.ConfigMap
 	paramsErr   error
@@ -91,6 +92,8 @@ func (f *invReader) List(_ context.Context, list client.ObjectList, _ ...client.
 		l.Items = f.slices
 	case *v1alpha1.GPUReservationList:
 		l.Items = f.assignments
+	case *v1alpha1.GPUPoolList:
+		l.Items = f.gpuPools
 	case *resourcev1.DeviceClassList:
 		l.Items = nil
 		for _, c := range f.classes {
@@ -195,9 +198,20 @@ func newInvReader() *invReader {
 		},
 		params: &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "opengpuaas", Name: "opengpuaas-policy-params"},
-			Data:       map[string]string{controller.FullCardOnlyKeyPrefix + "pool-a": "GPU-1, GPU-9", "sizes.pool-a": "20Gi,80Gi"},
+			Data:       map[string]string{controller.FullCardOnlyKeyPrefix + "pool-a": "GPU-1, GPU-9"},
 		},
+		gpuPools: []v1alpha1.GPUPool{gpuPool("pool-a", true, "20Gi", "80Gi")},
 	}
+}
+
+// gpuPool is the GPUPool of a pool as the controller keeps it: switched on
+// or off, with the sizes it publishes in the status.
+func gpuPool(name string, enabled bool, sizes ...string) v1alpha1.GPUPool {
+	gp := v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: enabled}}
+	for _, s := range sizes {
+		gp.Status.Sizes = append(gp.Status.Sizes, qty(s))
+	}
+	return gp
 }
 
 func quietLog() *slog.Logger { return slog.New(slog.DiscardHandler) }

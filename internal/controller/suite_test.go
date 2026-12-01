@@ -437,11 +437,12 @@ func TestEnvtestStarts(t *testing.T) {
 // Admission policies and RBAC of deploy/base, installed by installPolicies.
 const (
 	policyParamsName = "opengpuaas-policy-params"
-	// policyTestLabel marks the namespaces the gpureservation-policy binding
-	// applies to in this suite. The controller tests create assignments that
-	// the policy would refuse (outside opted-in namespaces, with another
-	// device class, above the maximum duration) to test the controller's own
-	// checks, which back the policy up; there the binding does not apply.
+	// policyTestLabel marks the namespaces the bindings of
+	// gpureservation-policy and gpureservation-pool-policy apply to in this
+	// suite. The controller tests create assignments that the policies would
+	// refuse (outside opted-in namespaces, with another device class, above
+	// the maximum duration, on a pool switched off) to test the controller's own
+	// checks, which back the policies up; there the bindings do not apply.
 	policyTestLabel = "envtest.opengpuaas.io/gpureservation-policy"
 	// denyMessage is the message of the write-protection policies.
 	denyMessage = "GPU claims and their reservations are managed by the GPU portal controller"
@@ -456,6 +457,8 @@ var policyNames = []string{
 	"allocation-pod-write-protection",
 	"pod-access-protection",
 	"gpureservation-policy",
+	"gpureservation-pool-policy",
+	"gpupool-write-protection",
 	"controller-restrictions-pods",
 	"controller-restrictions-claims",
 	"controller-restrictions-assignments",
@@ -488,10 +491,11 @@ const paramsDenial = "the GPU portal policy parameters may be changed only by wh
 // GPUReservation roles and the admission policies from deploy/base, as they
 // are in the repository except for what an overlay would change: the
 // allocation pod image variable of controller-restrictions-pods is the
-// suite's test image, and the gpureservation-policy binding is limited to
-// namespaces labelled policyTestLabel. The pools of the policies and of the
-// parameters are those of deploy/base, which the suite's controller uses too
-// (testPools; TestPolicyManifestsAgreeWithDeployment ties them to --pools).
+// suite's test image, and the bindings of gpureservation-policy and
+// gpureservation-pool-policy are limited to namespaces labelled
+// policyTestLabel. The pools of the policies and of the parameters are those
+// of deploy/base, which the suite's controller uses too (testPools;
+// TestPolicyManifestsAgreeWithDeployment ties them to --pools).
 // It returns once every policy is enforced, and fails when one has
 // type-checking warnings.
 func installPolicies() error {
@@ -529,7 +533,7 @@ func installPolicies() error {
 		for _, obj := range objs {
 			switch o := obj.(type) {
 			case *admissionregistrationv1.ValidatingAdmissionPolicyBinding:
-				if o.Name == "gpureservation-policy" {
+				if o.Name == "gpureservation-policy" || o.Name == "gpureservation-pool-policy" {
 					o.Spec.MatchResources = &admissionregistrationv1.MatchResources{
 						NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{policyTestLabel: "true"}},
 					}
@@ -653,7 +657,7 @@ func checkTypeChecking(ctx context.Context) error {
 // The API server loads policies, bindings and parameters asynchronously, so
 // a stored policy is not necessarily in force yet. The probes are dry
 // runs and leave nothing behind.
-func waitForEnforcement(ctx context.Context) error {
+func waitForEnforcement(ctx context.Context) (err error) {
 	on := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-on", Labels: map[string]string{testOptInLabel: "true", policyTestLabel: "true"}}}
 	off := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-off", Labels: map[string]string{policyTestLabel: "true"}}}
 	for _, ns := range []*corev1.Namespace{on, off} {
@@ -695,6 +699,21 @@ func waitForEnforcement(ctx context.Context) error {
 	extendedResourcePod.Spec.Containers[0].Resources = corev1.ResourceRequirements{Requests: gpuResource, Limits: gpuResource}
 	labelledPod := plainPod(on.Name, "probe")
 	labelledPod.Labels = map[string]string{LabelRole: RoleAllocation}
+	// Pool b switched off, for which gpureservation-pool-policy refuses a
+	// request. It is deleted on return, whatever the outcome: the controller,
+	// started later, creates the pool's GPUPool with the defaults.
+	offPool := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: testPoolB}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: testPoolB}}
+	if err := adminClient.Create(ctx, offPool); err != nil {
+		return fmt.Errorf("create the probe GPUPool: %w", err)
+	}
+	defer func() {
+		// The cleanup runs whatever the outcome, cancellation included.
+		if derr := adminClient.Delete(context.WithoutCancel(ctx), offPool); derr != nil {
+			err = errors.Join(err, fmt.Errorf("delete the probe GPUPool: %w", derr))
+		}
+	}()
+	offPoolRequest := plainAssignment(on.Name, "probe-pool", time.Hour)
+	offPoolRequest.Spec.Pool, offPoolRequest.Spec.Memory = testPoolB, resource.MustParse("40Gi")
 	create := func(c client.Client, obj client.Object) func(context.Context) error {
 		return func(ctx context.Context) error {
 			return c.Create(ctx, obj.DeepCopyObject().(client.Object), client.DryRunAll)
@@ -718,6 +737,11 @@ func waitForEnforcement(ctx context.Context) error {
 			return editor.Update(ctx, &cm, client.DryRunAll)
 		}, paramsDenial},
 		{"gpureservation-policy", create(adminClient, plainAssignment(off.Name, "probe", time.Hour)), "is not enabled for GPU assignments"},
+		{"gpureservation-pool-policy", create(adminClient, offPoolRequest), "is switched off by an administrator"},
+		{"gpupool-write-protection", create(controller, &v1alpha1.GPUPool{
+			ObjectMeta: metav1.ObjectMeta{Name: "gpu-probe.example.com"},
+			Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: "gpu-probe.example.com", Enabled: true},
+		}), "may create a GPUPool only"},
 		{"controller-restrictions-pods", create(controller, plainPod(off.Name, "probe")), "may create pods only"},
 		{"controller-restrictions-claims", create(controller, plainClaim(on.Name, "probe")), "only claims labelled"},
 		{"controller-restrictions-assignments", func(ctx context.Context) error {

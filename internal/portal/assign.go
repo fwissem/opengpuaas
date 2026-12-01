@@ -72,7 +72,9 @@ type PoolOption struct {
 	Name     string
 	Access   bool
 	Selected bool
-	// Reason and Message say why a pool without access is disabled.
+	// Access false: the pool cannot be chosen, because the namespace has no
+	// quota for it or an administrator switched it off. Reason and Message
+	// say which.
 	Reason  string
 	Message string
 	Used    string
@@ -146,10 +148,24 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 	if err != nil {
 		return nil, err
 	}
+	// The pools as the inventory last saw them: the sizes the controller
+	// published and the pools switched off. Unavailable: the sizes are left
+	// to the controller and admission refuses a pool switched off.
+	pools := map[string]PoolView{}
+	if v, err := s.inventory.View(ctx, false); err == nil {
+		for _, pv := range v.Pools {
+			pools[pv.Name] = pv
+		}
+	} else {
+		s.log.Warn("inventory unavailable for the Assign form", "error", err)
+	}
 	accessible := []string{}
 	for _, q := range quotas {
 		o := PoolOption{Name: q.Pool, Access: q.Access, Used: q.Used, Hard: q.Hard}
-		if !q.Access {
+		// The switch comes before access, as in the controller (ensureClaim).
+		if pools[q.Pool].off {
+			o.Access, o.Reason, o.Message = false, v1alpha1.ReasonPoolDisabled, fmt.Sprintf(v1alpha1.PoolDisabledMessage, q.Pool)
+		} else if !q.Access {
 			o.Reason = v1alpha1.ReasonNoPoolAccess
 			o.Message = fmt.Sprintf("namespace %s has no GPU quota for pool %s; ask an administrator to grant access by creating a ResourceQuota with %s",
 				in.namespace, q.Pool, quotaResourceName(q.Pool))
@@ -179,7 +195,7 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 	if !p.Ready {
 		return p, nil
 	}
-	p.Sizes, p.SizesPublished = s.poolSizes(ctx, params, p.Pool)
+	p.Sizes, p.SizesPublished = poolSizes(pools[p.Pool])
 	selected := false
 	if q, err := resource.ParseQuantity(strings.TrimSpace(in.size)); err == nil {
 		for i := range p.Sizes {
@@ -203,42 +219,27 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 	return p, nil
 }
 
-// poolSizes returns the sizes a request may name in pool: those the
-// controller published (sizes.<pool>, what admission accepts), or, when
-// none are published, the inventory's. Free counts come from the inventory.
-func (s *Server) poolSizes(ctx context.Context, params map[string]string, pool string) ([]SizeOption, bool) {
-	var inv []SizeView
-	if v, err := s.inventory.View(ctx, false); err == nil {
-		for _, pv := range v.Pools {
-			if pv.Name == pool {
-				inv = pv.Sizes
-			}
-		}
-	} else {
-		s.log.Warn("inventory unavailable for the Assign form", "error", err)
-	}
+// poolSizes returns the sizes a request may name in the pool: those the
+// controller published in its GPUPool status (what admission accepts), or,
+// when none are published, the inventory's. Free counts come from the
+// inventory.
+func poolSizes(pv PoolView) ([]SizeOption, bool) {
 	var out []SizeOption
-	published := false
-	for item := range strings.SplitSeq(params[sizesKeyPrefix+pool], ",") {
-		q, err := resource.ParseQuantity(strings.TrimSpace(item))
-		if err != nil || q.Sign() <= 0 {
-			continue
+	for _, q := range pv.published {
+		if q.Sign() > 0 && !slices.ContainsFunc(out, func(o SizeOption) bool { return o.quantity.Cmp(q) == 0 }) {
+			out = append(out, SizeOption{Memory: q.String(), quantity: q, published: true})
 		}
-		published = true
-		if slices.ContainsFunc(out, func(o SizeOption) bool { return o.quantity.Cmp(q) == 0 }) {
-			continue
-		}
-		out = append(out, SizeOption{Memory: q.String(), quantity: q, published: true})
 	}
+	published := len(out) > 0
 	if !published {
-		for _, sv := range inv {
+		for _, sv := range pv.Sizes {
 			if q, err := resource.ParseQuantity(sv.Memory); err == nil {
 				out = append(out, SizeOption{Memory: q.String(), quantity: q})
 			}
 		}
 	}
 	for i := range out {
-		for _, sv := range inv {
+		for _, sv := range pv.Sizes {
 			if q, err := resource.ParseQuantity(sv.Memory); err == nil && q.Cmp(out[i].quantity) == 0 {
 				out[i].Free, out[i].Total, out[i].Known = sv.Free, sv.Total, true
 			}
