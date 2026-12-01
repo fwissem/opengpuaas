@@ -983,8 +983,10 @@ func testInstall(t *testing.T) {
 	if err := admin.List(ctx, &bindings); err != nil {
 		t.Fatal(err)
 	}
-	if len(vaps.Items) != 13 || len(bindings.Items) != 13 {
-		t.Errorf("%d policies and %d bindings, want 13 of each (12 and the write protection)", len(vaps.Items), len(bindings.Items))
+	// 11 shipped policies (portal-namespace-protection went with the portal's
+	// namespace write, step 5b) and the write protection.
+	if len(vaps.Items) != 12 || len(bindings.Items) != 12 {
+		t.Errorf("%d policies and %d bindings, want 12 of each (11 and the write protection)", len(vaps.Items), len(bindings.Items))
 	}
 	for _, b := range bindings.Items {
 		if !operator.IsManaged(b.Labels) {
