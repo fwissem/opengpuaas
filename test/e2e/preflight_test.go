@@ -20,7 +20,7 @@ import (
 // namespaceWritersCheck runs check 16 of scripts/preflight.sh alone, through
 // bash with the oc of E2E_OC (see grantAdminScript), and returns its output
 // and whether it failed. It skips the test when bash or oc is missing.
-func namespaceWritersCheck(t *testing.T) (string, bool) {
+func namespaceWritersCheck(ctx context.Context, t *testing.T) (string, bool) {
 	t.Helper()
 	const why = "the preflight needs both"
 	bash, oc := toolPath(t, bashEnv, "bash", why), toolPath(t, ocEnv, "oc", why)
@@ -28,7 +28,7 @@ func namespaceWritersCheck(t *testing.T) (string, bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	// The script runs the oc of its PATH: put the chosen one first.
 	cmd := exec.CommandContext(ctx, bash, filepath.ToSlash(script), "--check", "namespace-writers")
@@ -80,8 +80,8 @@ func TestPreflightFailsOnNamespaceWriter(t *testing.T) {
 		}
 	}
 
-	poll(t, time.Minute, "check 16 names e2e-labeler", func(context.Context) (bool, string) {
-		out, failed := namespaceWritersCheck(t)
+	poll(t, time.Minute, "check 16 names e2e-labeler", func(ctx context.Context) (bool, string) {
+		out, failed := namespaceWritersCheck(ctx, t)
 		return failed && namesLabeler(out), out
 	})
 
@@ -91,8 +91,8 @@ func TestPreflightFailsOnNamespaceWriter(t *testing.T) {
 	// leftovers of the development environment are acknowledged through
 	// PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS, which the script inherits from
 	// this process's environment.
-	poll(t, time.Minute, "check 16 passes and names no subject", func(context.Context) (bool, string) {
-		out, failed := namespaceWritersCheck(t)
+	poll(t, time.Minute, "check 16 passes and names no subject", func(ctx context.Context) (bool, string) {
+		out, failed := namespaceWritersCheck(ctx, t)
 		return !failed && !strings.Contains(out, "FAIL") && strings.Contains(out, "PASS  namespace labels: only cluster administrators"), out
 	})
 }
