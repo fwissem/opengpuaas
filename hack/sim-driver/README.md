@@ -62,6 +62,8 @@ With no env set the image behaves exactly like upstream. The patches are
 written against `v0.5.0`; for another version rebase them (the build fails
 rather than guessing).
 
+After the patches the build raises `golang.org/x/net`, `go.opentelemetry.io/otel`, `go.opentelemetry.io/otel/trace` and `go.etcd.io/etcd/client/pkg/v3` to the smallest versions that fix the advisories the registry scan reported against upstream's module graph.
+
 ## Add a third pool
 
 1. Copy `deploy/base/daemonset-b.yaml` to `daemonset-c.yaml` and replace the
