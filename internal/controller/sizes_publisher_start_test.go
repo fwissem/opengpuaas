@@ -16,6 +16,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // Tests of the publisher at controller start, when the driver may not have
@@ -274,4 +276,31 @@ func TestSizesPublisherGraceEndTriggersPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireData(t, "at the grace end", f.data(t), map[string]string{sizesKey(poolA): publishedSizes[sizesKey(poolA)]})
+}
+
+// stuckPoolReader never answers a list of GPUPools before the context ends,
+// like a cache whose informer cannot sync (CRD missing, right missing).
+type stuckPoolReader struct{ client.Reader }
+
+func (r stuckPoolReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*v1alpha1.GPUPoolList); ok {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return r.Reader.List(ctx, list, opts...)
+}
+
+// The ConfigMap sizes do not depend on the GPUPool kind: a list of GPUPools
+// that never answers neither stops nor starves their publication.
+func TestSizesPublishedWhenGPUPoolListIsStuck(t *testing.T) {
+	f := newStartFixture(t, map[string]string{"pools": "kept"})
+	f.p.reader = stuckPoolReader{f.reader}
+	// The budget of one publication, shortened; the ConfigMap must be
+	// patched within it, before the GPUPool list eats it.
+	ctx, cancel := context.WithTimeout(testCtx(t), 3*time.Second)
+	defer cancel()
+	if err := f.p.publish(ctx); err == nil {
+		t.Error("publish returned no error for the failed GPUPool list")
+	}
+	requireData(t, "sizes with a stuck GPUPool list", f.data(t), publishedWith(map[string]string{"pools": "kept"}))
 }

@@ -25,7 +25,7 @@ var (
 
 // addKnownTypes registers the kinds of this package for GroupVersion.
 func addKnownTypes(s *runtime.Scheme) error {
-	s.AddKnownTypes(GroupVersion, &GPUReservation{}, &GPUReservationList{}, &OpenGPUaaS{}, &OpenGPUaaSList{})
+	s.AddKnownTypes(GroupVersion, &GPUReservation{}, &GPUReservationList{}, &OpenGPUaaS{}, &OpenGPUaaSList{}, &GPUPool{}, &GPUPoolList{})
 	metav1.AddToGroupVersion(s, GroupVersion)
 	return nil
 }

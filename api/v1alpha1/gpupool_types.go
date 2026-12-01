@@ -1,0 +1,125 @@
+package v1alpha1
+
+import (
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// Condition types of a GPUPool.
+const (
+	// PoolConditionDeviceClassFound is true while the pool's DeviceClass exists.
+	PoolConditionDeviceClassFound = "DeviceClassFound"
+	// PoolConditionSlicesSeen is true while the driver publishes at least
+	// one device with a size for the pool.
+	PoolConditionSlicesSeen = "SlicesSeen"
+	// PoolConditionListed is true while the pool is in the install pool list.
+	PoolConditionListed = "Listed"
+)
+
+// Condition reasons of a GPUPool.
+const (
+	PoolReasonDeviceClassFound    = "DeviceClassFound"
+	PoolReasonDeviceClassNotFound = "DeviceClassNotFound"
+	PoolReasonSlicesSeen          = "SlicesSeen"
+	PoolReasonNoDevices           = "NoDevices"
+	PoolReasonInPoolList          = "InPoolList"
+	PoolReasonNotInPoolList       = "NotInPoolList"
+)
+
+// GPUPoolSpec is written by administrators.
+type GPUPoolSpec struct {
+	// DeviceClassName is the DeviceClass that groups the cards of the pool.
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="deviceClassName is immutable"
+	DeviceClassName string `json:"deviceClassName"`
+
+	// DisplayName replaces the computed name everywhere a pool is named.
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^[^\x00-\x1f\x7f-\x9f\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}\x{FEFF}]*$`
+	DisplayName string `json:"displayName,omitempty"`
+
+	// Enabled false closes the pool to new reservations and renewals;
+	// nothing running is stopped. No omitempty: false must survive the default.
+	// +kubebuilder:default=true
+	Enabled bool `json:"enabled"`
+
+	// Hooks of later steps, not built:
+	// Default, TeamQuota (step 6); Mode, ProductionQuota, WholeCardOnlyCards
+	// (step 7); PriceWeights (step 8).
+}
+
+// GPUPoolStatus is written only by the controller, from the ResourceSlices
+// (Rule 2) and the spec.
+type GPUPoolStatus struct {
+	// ReadableName is the name the portal shows: spec.displayName, else
+	// metadata.name.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	ReadableName string `json:"readableName,omitempty"`
+
+	// Model is the product attribute as published; empty when devices disagree.
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	Model string `json:"model,omitempty"`
+
+	// CardMemory is the whole-card size shared by every card; absent when
+	// the cards differ.
+	// +optional
+	CardMemory *resource.Quantity `json:"cardMemory,omitempty"`
+
+	// Cards is the number of cards that hold the pool's devices.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	Cards int32 `json:"cards"`
+
+	// Sizes are the sizes the pool offers, smallest first, as canonical
+	// quantities. Empty: not published.
+	// +optional
+	// +kubebuilder:validation:MaxItems=64
+	// +listType=atomic
+	Sizes []resource.Quantity `json:"sizes,omitempty"`
+
+	// ObservedGeneration is the generation of the spec the status was computed from.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// Conditions: DeviceClassFound, SlicesSeen, Listed.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// GPUPool is the administrator's view of one pool of GPUs. Its name equals
+// the DeviceClass it describes.
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:scope=Cluster,shortName=gpup
+// +kubebuilder:validation:XValidation:rule="self.metadata.name == self.spec.deviceClassName",message="metadata.name must equal spec.deviceClassName"
+// +kubebuilder:printcolumn:name="Readable name",type=string,JSONPath=`.status.readableName`
+// +kubebuilder:printcolumn:name="Enabled",type=boolean,JSONPath=`.spec.enabled`
+// +kubebuilder:printcolumn:name="Cards",type=integer,JSONPath=`.status.cards`
+// +kubebuilder:printcolumn:name="Sizes",type=string,JSONPath=`.status.sizes`
+// +kubebuilder:printcolumn:name="Model",type=string,JSONPath=`.status.model`,priority=1
+// +kubebuilder:printcolumn:name="Card memory",type=string,JSONPath=`.status.cardMemory`,priority=1
+// +kubebuilder:printcolumn:name="DeviceClass",type=string,JSONPath=`.spec.deviceClassName`,priority=1
+// +kubebuilder:printcolumn:name="Slices",type=string,JSONPath=`.status.conditions[?(@.type=="SlicesSeen")].status`,priority=1
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+type GPUPool struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   GPUPoolSpec   `json:"spec"`
+	Status GPUPoolStatus `json:"status,omitempty"`
+}
+
+// GPUPoolList is a list of GPUPool.
+// +kubebuilder:object:root=true
+type GPUPoolList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []GPUPool `json:"items"`
+}

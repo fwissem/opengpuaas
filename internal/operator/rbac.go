@@ -52,6 +52,12 @@ func GrantedRules() []rbacv1.PolicyRule {
 		rule(opengpuaasGroup, strs("gpureservations/status"), strs("get", "list", "watch", "patch")),
 		rule(opengpuaasGroup, strs("gpureservations/finalizers"), strs("update")),
 		rule(opengpuaasGroup, strs("gpureservations/admin"), strs("administer")),
+		// The controller creates GPUPools and writes their status, never
+		// their spec; the portal and opengpuaas-admin read them.
+		// get also serves a policy that reads GPUPools (paramKind): whoever
+		// writes it must get every GPUPool, which the API server checks.
+		rule(opengpuaasGroup, strs("gpupools"), strs("get", "list", "watch", "create")),
+		rule(opengpuaasGroup, strs("gpupools/status"), strs("update", "patch")),
 		rule("resource.k8s.io", strs("resourceclaims"), strs("get", "list", "watch", "create", "delete")),
 		rule("resource.k8s.io", strs("resourceclaims/status"), strs("get", "patch")),
 		rule("resource.k8s.io", strs("resourceclaims/binding"), strs("patch")),
@@ -61,8 +67,8 @@ func GrantedRules() []rbacv1.PolicyRule {
 		// The Role prometheus-k8s.
 		rule("", strs("services", "endpoints"), strs("get", "list", "watch")),
 		rule("discovery.k8s.io", strs("endpointslices"), strs("get", "list", "watch")),
-		// The operator also reads namespaces and applies its own.
-		rule("", strs("namespaces"), strs("get", "list", "watch", "patch")),
+		// The operator also reads namespaces.
+		rule("", strs("namespaces"), strs("get", "list", "watch")),
 		rule("", strs("resourcequotas"), strs("get", "list", "watch", "create", "patch", "delete")),
 		// The operator's leader election also records events.
 		rule("", strs("events"), strs("list", "create", "patch")),
@@ -108,6 +114,11 @@ func OwnRules() ([]rbacv1.PolicyRule, error) {
 		// operator reads the object.
 		rule("", strs("namespaces", "serviceaccounts", "services", "configmaps"), strs("create")),
 		rule("", strs("namespaces"), strs("delete"), DefaultNamespace),
+		// The operator's own ClusterRole grants this, no other role does: it
+		// applies its own namespace and writes the install marker on it. The
+		// name is a setting, so the rule cannot be pinned by name; delete is
+		// pinned to the default name.
+		rule("", strs("namespaces"), strs("patch")),
 		// get: in an existing namespace, a ServiceAccount with one of these
 		// names that the operator did not create stops the install.
 		rule("", strs("serviceaccounts"), strs("get", "patch"), names("ServiceAccount")...),
@@ -176,6 +187,9 @@ func OwnRules() ([]rbacv1.PolicyRule, error) {
 		// The write protection of the OpenGPUaaS, applied and checked at
 		// start-up and on every reconcile; never deleted by the operator.
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), WriteProtectionPolicy),
+		// 0.1's portal-namespace-protection, deleted on upgrade
+		// (pruneObsoletePolicy) when it carries the operator's label.
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "delete"), ObsoletePolicy),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("create")),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("get", "patch", "delete"), names("OAuthClient")...),
 	}, nil

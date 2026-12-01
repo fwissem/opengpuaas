@@ -6,6 +6,7 @@ All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `ha
 
 ### Added
 
+- `GPUPool` (short name `gpup`, cluster-scoped, named after its DeviceClass): the controller creates one per listed pool and mirrors the driver in its status (sizes, cards, model, card memory, conditions `DeviceClassFound`, `SlicesSeen`, `Listed`); administrators edit `spec.displayName` and `spec.enabled` (not enforced yet). The ConfigMap sizes keys stay until admission reads the new objects.
 - Preflight check 16, who can change namespaces: fails when a subject other than a cluster administrator can create, update or patch namespaces (platform ServiceAccounts ignored by rule, trusted identities acknowledged in `PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS`) and when the project request template sets the team or organisation label from a parameter. `scripts/preflight.sh --check namespace-writers` runs it alone.
 
 ### Changed
@@ -18,6 +19,7 @@ All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `ha
 
 ### Removed
 
+- The portal's namespace writes: Enable namespace, Disable namespace and the maximum duration on the Admin page "Namespaces and quotas" (the page shows the `oc label namespace` command for a cluster administrator instead), the portal's `patch` right on namespaces, the admission policy `portal-namespace-protection` and the namespace half of the portal's start-up self-check. An upgrade deletes the obsolete policy and its binding (`scripts/install.sh`, and the operator when the policy carries its managed-by label). The tests of the removed right went with it.
 - Moving unused reservations: the `--move-unused-reservations` and `--move-interval` controller arguments, the `moveUnusedReservations` and `moveInterval` settings (policy parameter keys and `DRAGPUPortal` `spec.placement`), the `Moving` condition and its reasons, and the metric `gpuportal_reservation_moves_total`. Position preference stays, off by default and experimental.
 
 ## 0.1.0 - 2026-12-01

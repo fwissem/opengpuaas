@@ -217,8 +217,9 @@ func (p *SizesPublisher) Notify() {
 	}
 }
 
-// Watch makes changes of the ResourceSlices and DeviceClasses in the cache
-// trigger a publication. The informers are those the reconciler watches.
+// Watch makes changes of the ResourceSlices, DeviceClasses, claims,
+// assignments and GPUPools in the cache trigger a publication. The informers
+// are those the reconciler watches, except the GPUPool one.
 func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) error {
 	h := toolscache.ResourceEventHandlerFuncs{
 		AddFunc: func(any) { p.Notify() },
@@ -293,6 +294,26 @@ func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) error {
 	if _, err := inf.AddEventHandler(assignments); err != nil {
 		return fmt.Errorf("watch assignments: %w", err)
 	}
+	// The GPUPool watch comes last and never fails the others: the sizes of
+	// the ConfigMap must not depend on the CRD being established or on the
+	// right to read it (Rule 1). Without it the resync still mirrors the
+	// pools, and the informer does not hold Start back while it syncs.
+	pools := toolscache.ResourceEventHandlerFuncs{
+		AddFunc: func(any) { p.Notify() },
+		// Every update, status included, so that a foreign write of the
+		// status is repaired within the debounce. Our own write causes at
+		// most one more run, which writes nothing: publish compares the
+		// status with what it computes first.
+		UpdateFunc: func(any, any) { p.Notify() },
+		DeleteFunc: func(any) { p.Notify() },
+	}
+	poolInf, err := c.GetInformer(ctx, &v1alpha1.GPUPool{}, cache.BlockUntilSynced(false))
+	if err == nil {
+		_, err = poolInf.AddEventHandler(pools)
+	}
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "watch GPUPools; they follow the resync only", "resync", p.resync.String())
+	}
 	return nil
 }
 
@@ -305,7 +326,7 @@ func (p *SizesPublisher) Start(ctx context.Context) error {
 	// The informers are the manager's, started and synced before a leader
 	// runnable starts. Without the watch the resync still publishes.
 	if err := p.Watch(ctx, p.cache); err != nil {
-		log.Error(err, "watch slices and device classes; sizes follow the resync only", "resync", p.resync.String())
+		log.Error(err, "watch slices, device classes, claims and assignments; sizes follow the resync only", "resync", p.resync.String())
 	}
 	p.Notify()
 	resync := time.NewTicker(p.resync)
@@ -425,6 +446,15 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 			recordQueueLength(pool, n)
 		}
 	}
+	// The ConfigMap first: admission reads it, and a slow GPUPool list must
+	// not eat its deadline. The GPUPool objects mirror the same inventories;
+	// a failure of either does not hold back the other.
+	sizesErr := p.publishSizes(ctx, cm, cmErr, pools, protected)
+	return errors.Join(sizesErr, p.syncGPUPools(ctx, pools, protected))
+}
+
+// publishSizes patches the changed sizes keys of the parameter ConfigMap cm.
+func (p *SizesPublisher) publishSizes(ctx context.Context, cm *corev1.ConfigMap, cmErr error, pools map[string]*inventory.Pool, protected map[string]bool) error {
 	if p.params.Name == "" {
 		// Metrics only: --policy-params is empty.
 		return nil

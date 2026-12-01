@@ -27,4 +27,3 @@ resources:
   - controller-restrictions-claims.yaml
   - controller-restrictions-assignments.yaml
   - portal-quota-protection.yaml
-  - portal-namespace-protection.yaml
