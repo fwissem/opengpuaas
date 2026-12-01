@@ -9,9 +9,9 @@ import (
 	"testing"
 )
 
-// writersProgram returns the awk program that follows the line start in
-// scripts/preflight.sh (check 16, who can change namespaces).
-func writersProgram(t *testing.T, start string) string {
+// awkProgram returns the awk program that follows the line start in
+// scripts/preflight.sh (checks 14 and 16).
+func awkProgram(t *testing.T, start string) string {
 	t.Helper()
 	script, err := os.ReadFile(filepath.Join("..", "..", "scripts", "preflight.sh"))
 	if err != nil {
@@ -29,7 +29,7 @@ func writersProgram(t *testing.T, start string) string {
 }
 
 // runAwk runs program on stdin with the -v assignments and returns the
-// output lines.
+// output. awk is part of the CI runner and of Git Bash: a missing awk fails.
 func runAwk(t *testing.T, program, stdin string, assign ...string) string {
 	t.Helper()
 	awk, err := exec.LookPath("awk")
@@ -38,7 +38,7 @@ func runAwk(t *testing.T, program, stdin string, assign ...string) string {
 	}
 	// Through a file: a command line would carry the backslashes through the
 	// Windows quoting rules of Git Bash's awk.
-	file := filepath.Join(t.TempDir(), "check16.awk")
+	file := filepath.Join(t.TempDir(), "check.awk")
 	if err := os.WriteFile(file, []byte(program), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func readFixture(t *testing.T, name string) string {
 // fixtures: name.in is what the script feeds it (its first line "# ack=" is
 // PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS), name.want what it must print.
 func TestNamespaceWritersFilter(t *testing.T) {
-	program := writersProgram(t, "IFS= read -r -d '' nw_filter_awk <<'AWK' || true")
+	program := awkProgram(t, "IFS= read -r -d '' nw_filter_awk <<'AWK' || true")
 	files, err := filepath.Glob(filepath.Join("testdata", "namespace_writers", "*.in"))
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no fixtures: %v", err)
@@ -91,7 +91,7 @@ func TestNamespaceWritersFilter(t *testing.T) {
 // TestNamespaceWritersWhoCanJSON checks the reader of the JSON that oc adm
 // policy who-can -o json prints.
 func TestNamespaceWritersWhoCanJSON(t *testing.T) {
-	program := writersProgram(t, "IFS= read -r -d '' nw_json_awk <<'AWK' || true")
+	program := awkProgram(t, "IFS= read -r -d '' nw_json_awk <<'AWK' || true")
 	got := runAwk(t, program, readFixture(t, "whocan.json"), "verb=patch", "scope=team-a")
 	if want := readFixture(t, "whocan.want"); got != want {
 		t.Errorf("awk printed\n%s\nwant\n%s", got, want)
