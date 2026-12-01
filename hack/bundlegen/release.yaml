@@ -2,8 +2,8 @@
 # digests of the images it was built with, runs make bundle and commits the
 # result; make bundle-final refuses the placeholder digests below.
 #
-# operator and application are the same image (cmd/operator is its third
-# entry point). The oauth-proxy digest is that of the Red Hat image the
+# operator and application are the same image (cmd/operator is one of its
+# entry points; the allocation pod runs its /usr/local/bin/hold). The oauth-proxy digest is that of the Red Hat image the
 # release was tested with (oc image info
 # registry.redhat.io/openshift4/ose-oauth-proxy-rhel9:v4.21 on a machine
 # logged in to registry.redhat.io); a site may override it in the
@@ -23,4 +23,3 @@ images:
   operator: quay.io/fer_wissem/opengpuaas@sha256:0000000000000000000000000000000000000000000000000000000000000000
   application: quay.io/fer_wissem/opengpuaas@sha256:0000000000000000000000000000000000000000000000000000000000000000
   oauthProxy: registry.redhat.io/openshift4/ose-oauth-proxy-rhel9@sha256:0000000000000000000000000000000000000000000000000000000000000000
-  allocationPod: registry.access.redhat.com/ubi9/ubi-micro@sha256:dbd325b96bcd432dd42816d31412bdf1dc0fb973b79ed310344bc23c76c068db

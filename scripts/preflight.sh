@@ -124,7 +124,10 @@ else
   pass "overlay builds ($overlay)"
 fi
 
-# 6. Every image is a digest reference, none under example.invalid.
+# 6. Every image is a digest reference, none under example.invalid. The
+# containers' images are all the images there are: the application image and
+# the oauth-proxy; the allocation pod runs the application image
+# (--allocation-pod-image), so the pull check covers it too.
 if [ -n "$rendered" ]; then
   images="$(printf '%s\n' "$rendered" | sed -n 's/^[[:space:]]*-\{0,1\}[[:space:]]*image:[[:space:]]*//p' | tr -d '"' | sort -u)"
   if [ -z "$images" ]; then
@@ -148,6 +151,24 @@ EOT
   # Digests of only zeros are the example's placeholder.
   if printf '%s\n' "$rendered" | grep -q '@sha256:0\{64\}'; then
     fail "an image uses the placeholder digest (all zeros)"
+  fi
+  # The controller's image, its --allocation-pod-image and the policy literal
+  # allocationPodImage must be one string, or the policy refuses every
+  # allocation pod.
+  ai="$(printf '%s\n' "$rendered" | awk '
+    /^      - / { img = ""; arg = "" }
+    /^[ -]*image: /       { img = $0; sub(/^[ -]*image: */, "", img); gsub(/"/, "", img) }
+    /^[ -]*- --allocation-pod-image=/ { arg = $0; sub(/^[^=]*=/, "", arg); gsub(/"/, "", arg) }
+    /^        name: controller$/ { print "image " img; print "arg " arg }
+    /^  - expression: /  { lit = $0; sub(/^  - expression: */, "", lit); gsub(/[\047"]/, "", lit) }
+    /^    name: allocationPodImage$/ { print "policy " lit }')"
+  ai_img="$(printf '%s\n' "$ai" | sed -n 's/^image //p')"
+  ai_arg="$(printf '%s\n' "$ai" | sed -n 's/^arg //p')"
+  ai_pol="$(printf '%s\n' "$ai" | sed -n 's/^policy //p')"
+  if [ -n "$ai_img" ] && [ "$ai_img" = "$ai_arg" ] && [ "$ai_img" = "$ai_pol" ]; then
+    pass "the controller image, --allocation-pod-image and the policy's allocationPodImage agree"
+  else
+    fail "the controller image ($ai_img), --allocation-pod-image ($ai_arg) and the policy literal allocationPodImage ($ai_pol) must be the same string, or the allocation pods are refused"
   fi
 fi
 

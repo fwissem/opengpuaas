@@ -66,7 +66,7 @@ const (
 	poolC       = "gpu-c.example.com"
 	digestApp   = "registry.example.com/opengpuaas@sha256:1111111111111111111111111111111111111111111111111111111111111111"
 	digestProxy = "registry.example.com/ose-oauth-proxy-rhel9@sha256:2222222222222222222222222222222222222222222222222222222222222222"
-	digestAlloc = "registry.example.com/ubi9/ubi-micro@sha256:3333333333333333333333333333333333333333333333333333333333333333"
+	digestOther = "registry.example.com/other@sha256:3333333333333333333333333333333333333333333333333333333333333333"
 )
 
 var (
@@ -282,7 +282,7 @@ func setup(cfg *rest.Config) error {
 	rec = &operator.Reconciler{
 		Client:            opClient,
 		Kube:              operator.NewKube(opClient, opClient),
-		Images:            operator.Images{Application: digestApp, OAuthProxy: digestProxy, AllocationPod: digestAlloc},
+		Images:            operator.Images{Application: digestApp, OAuthProxy: digestProxy},
 		OperatorNamespace: operatorNS,
 		OperatorUID:       string(own.UID),
 		// The API server of envtest enforces a policy within the
@@ -726,7 +726,7 @@ func testNamespaceAcceptance(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: "token-holder"},
 		Spec: corev1.PodSpec{
 			ServiceAccountName: operator.ControllerSA,
-			Containers:         []corev1.Container{{Name: "c", Image: digestAlloc}},
+			Containers:         []corev1.Container{{Name: "c", Image: digestOther}},
 		},
 	}
 	leftoverLabels := map[string]string{"app": "leftover"}
@@ -743,8 +743,8 @@ func testNamespaceAcceptance(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Labels: leftoverLabels},
 				Spec: corev1.PodSpec{
 					ServiceAccountName: operator.PortalSA,
-					InitContainers:     []corev1.Container{{Name: "planted", Image: digestAlloc}},
-					Containers:         []corev1.Container{{Name: "c", Image: digestAlloc}},
+					InitContainers:     []corev1.Container{{Name: "planted", Image: digestOther}},
+					Containers:         []corev1.Container{{Name: "c", Image: digestOther}},
 				},
 			},
 		},
@@ -992,7 +992,7 @@ func testInstall(t *testing.T) {
 		}
 	}
 	c := deploymentArgs(t, operator.ControllerDeployment)
-	if c["--pools"] != poolA+","+poolB || c["image"] != digestApp || c["--allocation-pod-image"] != digestAlloc {
+	if c["--pools"] != poolA+","+poolB || c["image"] != digestApp || c["--allocation-pod-image"] != digestApp {
 		t.Errorf("controller args %v", c)
 	}
 	if p := deploymentArgs(t, operator.ProxyDeployment); p["image"] != digestProxy {

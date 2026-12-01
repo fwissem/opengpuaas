@@ -1,9 +1,10 @@
-# Image for the three binaries of opengpuaas: the controller, the portal and
-# the operator (installed by OLM, docs/olm-packaging.md).
+# Image for the four binaries of opengpuaas: the controller, the portal, the
+# operator (installed by OLM, docs/olm-packaging.md) and hold, the process of
+# the allocation pod (internal/controller/allocationpod.go).
 # Build with: podman build --build-arg APP_VERSION=<v> --build-arg APP_COMMIT=<sha> -f Containerfile .
 # The build runs offline: Go modules are vendored and -mod=vendor is set.
 
-# Stage 1: build the three binaries.
+# Stage 1: build the four binaries.
 # The build arguments are APP_VERSION and APP_COMMIT: the go-toolset image sets
 # an environment variable named VERSION (the Go version) that would shadow a
 # build argument of the same name.
@@ -32,7 +33,10 @@ RUN set -eu; \
       -o /opt/app-root/src/out/portal ./cmd/portal; \
     CGO_ENABLED=0 GOOS=linux GOFLAGS=-mod=vendor go build -trimpath \
       -ldflags "-s -w -X github.com/fwissem/opengpuaas/internal/version.Version=${APP_VERSION} -X github.com/fwissem/opengpuaas/internal/version.Commit=${APP_COMMIT}" \
-      -o /opt/app-root/src/out/operator ./cmd/operator
+      -o /opt/app-root/src/out/operator ./cmd/operator; \
+    CGO_ENABLED=0 GOOS=linux GOFLAGS=-mod=vendor go build -trimpath \
+      -ldflags "-s -w" \
+      -o /opt/app-root/src/out/hold ./cmd/hold
 
 # Stage 2: runtime image with no shell, no package manager and no C library.
 # Base: Red Hat Hardened Images static (CA certificates, timezone data, a non-root user), tag 1794255913, resolved 1 Dec 2026.
@@ -44,6 +48,7 @@ ARG APP_COMMIT=unknown
 COPY --from=build --chmod=0755 /opt/app-root/src/out/controller /usr/local/bin/controller
 COPY --from=build --chmod=0755 /opt/app-root/src/out/portal /usr/local/bin/portal
 COPY --from=build --chmod=0755 /opt/app-root/src/out/operator /usr/local/bin/operator
+COPY --from=build --chmod=0755 /opt/app-root/src/out/hold /usr/local/bin/hold
 
 LABEL org.opencontainers.image.source="https://github.com/fwissem/opengpuaas" \
       org.opencontainers.image.version="${APP_VERSION}" \
@@ -54,5 +59,6 @@ LABEL org.opencontainers.image.source="https://github.com/fwissem/opengpuaas" \
 USER 65532
 
 # The portal Deployment overrides the command to run /usr/local/bin/portal, the
-# operator Deployment of the bundle to run /usr/local/bin/operator.
+# operator Deployment of the bundle to run /usr/local/bin/operator, the
+# controller's allocation pods to run /usr/local/bin/hold.
 ENTRYPOINT ["/usr/local/bin/controller"]
