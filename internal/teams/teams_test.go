@@ -2,6 +2,7 @@ package teams
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -30,8 +31,11 @@ func TestParseKeys(t *testing.T) {
 		"team only":              {teamKey, "", true},
 		"team and organisation":  {teamKey, orgKey, true},
 		"empty team":             {"", "", false},
-		"unqualified team":       {"team", "", false},
-		"unqualified org":        {teamKey, "org", false},
+		"unqualified team":       {"CIA", "", true},
+		"qualified team":         {"opengpuaas.io/team", "", true},
+		"bad key":                {"bad key!", "", false},
+		"name of 64 characters":  {strings.Repeat("a", 64), "", false},
+		"unqualified org":        {teamKey, "org", true},
 		"organisation is team":   {teamKey, teamKey, false},
 		"not a label key":        {"example.com/not a key", "", false},
 		"team over 317 chars":    {"example.com/" + string(make([]byte, 400)), "", false},

@@ -227,9 +227,9 @@ func TestGPUTeamKeyChangeRepublishes(t *testing.T) {
 		t.Errorf("organisations %v", got.Status.Organisations)
 	}
 
-	// An unqualified key is refused: the last valid keys stay in force and
+	// An invalid key is refused: the last valid keys stay in force and
 	// the publisher keeps working.
-	if err := patchParams(ctx, adminClient, map[string]any{teams.ParamTeamLabel: "squad"}); err != nil {
+	if err := patchParams(ctx, adminClient, map[string]any{teams.ParamTeamLabel: "bad key!"}); err != nil {
 		t.Fatal(err)
 	}
 	c := teamNamespace(t, map[string]string{newKey: team})

@@ -39,8 +39,8 @@ type Keys struct {
 	Org string
 }
 
-// ParseKeys validates the two settings: both are qualified label keys
-// (prefix/name), the team key is required, the organisation key is optional,
+// ParseKeys validates the two settings: both are Kubernetes label keys, with or without a prefix
+// (CIA or opengpuaas.io/team), the team key is required, the organisation key is optional,
 // and they differ.
 func ParseKeys(team, org string) (Keys, error) {
 	if err := checkKey("team label", team); err != nil {
@@ -63,9 +63,6 @@ func checkKey(what, key string) error {
 	}
 	if msgs := validation.IsQualifiedName(key); len(msgs) > 0 {
 		return fmt.Errorf("%s %q is not a label key: %s", what, key, strings.Join(msgs, "; "))
-	}
-	if !strings.Contains(key, "/") {
-		return fmt.Errorf("%s %q must be qualified (prefix/name), so that it cannot clash with another label", what, key)
 	}
 	return nil
 }
