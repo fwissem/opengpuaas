@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -1482,6 +1483,11 @@ func TestPoolSwitchedOff(t *testing.T) {
 	if msg := reservedCondition(got).Message; msg != wantWait {
 		t.Errorf("PoolDisabled message = %q, want %q", msg, wantWait)
 	}
+	// It has nothing running to keep: PoolEnabled says it waits.
+	if c := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionPoolEnabled); c == nil ||
+		c.Status != metav1.ConditionFalse || c.Reason != v1alpha1.ReasonPoolDisabled || c.Message != wantWait {
+		t.Errorf("PoolEnabled of a waiting assignment = %+v, want False, PoolDisabled, %q", c, wantWait)
+	}
 	assertNoClaim(t, waiting)
 
 	patchPoolSpec(t, testDeviceClass, map[string]any{"enabled": true})
@@ -1495,4 +1501,51 @@ func TestPoolSwitchedOff(t *testing.T) {
 	}
 	waitForEvent(t, held, corev1.EventTypeNormal, eventPoolEnabled)
 	waitForPod(t, waiting)
+}
+
+// poolGetClient fails every Get with err.
+type poolGetClient struct {
+	client.Client
+	err error
+}
+
+func (c poolGetClient) Get(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error {
+	return c.err
+}
+
+// TestPoolEnabledReadErrors: a GPUPool kind the API server does not serve
+// counts as switched on, as a missing object does (the pool policy fails
+// open without GPUPools too); any other read error is returned.
+func TestPoolEnabledReadErrors(t *testing.T) {
+	noKind := &meta.NoKindMatchError{GroupKind: v1alpha1.GroupVersion.WithKind("GPUPool").GroupKind()}
+	for _, tt := range []struct {
+		err     error
+		on, bad bool
+	}{
+		{apierrors.NewNotFound(v1alpha1.GroupVersion.WithResource("gpupools").GroupResource(), "p"), true, false},
+		{noKind, true, false},
+		{errors.New("connection refused"), false, true},
+	} {
+		r := &GPUReservationReconciler{client: poolGetClient{err: tt.err}}
+		on, err := r.poolEnabled(context.Background(), "p")
+		if on != tt.on || (err != nil) != tt.bad {
+			t.Errorf("read error %v: on=%v err=%v, want on=%v error=%v", tt.err, on, err, tt.on, tt.bad)
+		}
+	}
+}
+
+// TestPoolStateUnreadable: while the GPUPool cannot be read, PoolEnabled is
+// Unknown (PoolUnreadable) and says that a renewal is held.
+func TestPoolStateUnreadable(t *testing.T) {
+	r := &GPUReservationReconciler{recorder: record.NewFakeRecorder(4)}
+	ga := &v1alpha1.GPUReservation{Spec: v1alpha1.GPUReservationSpec{Pool: "p"}}
+	setCondition(ga, v1alpha1.ConditionPoolEnabled, metav1.ConditionTrue, v1alpha1.ReasonPoolEnabled, "pool p is enabled")
+	pending := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	r.applyPoolState(ga, false, errors.New("connection refused"), &pending)
+	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionPoolEnabled)
+	if c == nil || c.Status != metav1.ConditionUnknown || c.Reason != v1alpha1.ReasonPoolUnreadable ||
+		!strings.Contains(c.Message, "connection refused") || !strings.Contains(c.Message, "renewal pending") ||
+		!strings.Contains(c.Message, pending.Format(time.RFC3339)) {
+		t.Errorf("PoolEnabled = %+v, want Unknown, PoolUnreadable, the error and the renewal held", c)
+	}
 }
