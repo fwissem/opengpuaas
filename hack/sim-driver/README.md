@@ -7,7 +7,7 @@ inventory that can be sliced. It is test tooling for development clusters. A
 real GPU cluster uses the NVIDIA DRA driver instead; do not run both.
 
 The image is rebuilt from the upstream source tarball (SHA-256 verified) with
-the UBI Go toolset and runs on UBI micro; both base images are pinned by digest
+the UBI Go toolset and runs on Red Hat Hardened Images (hi/static); both base images are pinned by digest
 in the `Containerfile`. Only the kubelet plugin is built. Two small local
 patches (see "Patches") make the card model and memory configurable.
 
@@ -61,6 +61,8 @@ the go-toolset image):
 With no env set the image behaves exactly like upstream. The patches are
 written against `v0.5.0`; for another version rebase them (the build fails
 rather than guessing).
+
+After the patches the build raises `golang.org/x/net`, `go.opentelemetry.io/otel`, `go.opentelemetry.io/otel/trace` and `go.etcd.io/etcd/client/pkg/v3` to the smallest versions that fix the advisories the registry scan reported against upstream's module graph.
 
 ## Add a third pool
 

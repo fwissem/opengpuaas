@@ -7,9 +7,9 @@
 # The build arguments are APP_VERSION and APP_COMMIT: the go-toolset image sets
 # an environment variable named VERSION (the Go version) that would shadow a
 # build argument of the same name.
-# Base: Red Hat UBI 10 Go toolset, Go 1.27.4, resolved 27 Nov 2026.
+# Base: Red Hat UBI 10 Go toolset 1.27.4-1796058447, Go 1.27.4, resolved 1 Dec 2026.
 # The toolset runs as uid 1001 with a writable /opt/app-root/src.
-FROM registry.access.redhat.com/ubi10/go-toolset@sha256:b9f867772f02ef0c8167b1ac327b615c9c6b06be16f5a42ea322597633d1d25e AS build
+FROM registry.access.redhat.com/ubi10/go-toolset@sha256:80fa11f02344ce2a0b46785cd8e78bdc92bf22311004874f36d5c5cd7b0fa0a4 AS build
 
 ARG APP_VERSION=dev
 ARG APP_COMMIT=unknown
@@ -34,15 +34,13 @@ RUN set -eu; \
       -ldflags "-s -w -X github.com/fwissem/opengpuaas/internal/version.Version=${APP_VERSION} -X github.com/fwissem/opengpuaas/internal/version.Commit=${APP_COMMIT}" \
       -o /opt/app-root/src/out/operator ./cmd/operator
 
-# Stage 2: runtime image with no shell and no package manager.
-# Base: Red Hat UBI 9 micro, resolved 27 Nov 2026.
-FROM registry.access.redhat.com/ubi9/ubi-micro@sha256:dbd325b96bcd432dd42816d31412bdf1dc0fb973b79ed310344bc23c76c068db
+# Stage 2: runtime image with no shell, no package manager and no C library.
+# Base: Red Hat Hardened Images static (CA certificates, timezone data, a non-root user), tag 1794255913, resolved 1 Dec 2026.
+FROM registry.access.redhat.com/hi/static@sha256:cac22d5a26d90c14801f8e48cc99dcb8a08f270cdc9ebaa205ac5b29f8a3d2fa
 
 ARG APP_VERSION=dev
 ARG APP_COMMIT=unknown
 
-# OpenShift assigns an arbitrary uid under the restricted SCC. USER 1001 is a
-# numeric non-root user, so runAsNonRoot can be verified by the kubelet.
 COPY --from=build --chmod=0755 /opt/app-root/src/out/controller /usr/local/bin/controller
 COPY --from=build --chmod=0755 /opt/app-root/src/out/portal /usr/local/bin/portal
 COPY --from=build --chmod=0755 /opt/app-root/src/out/operator /usr/local/bin/operator
@@ -52,7 +50,8 @@ LABEL org.opencontainers.image.source="https://github.com/fwissem/opengpuaas" \
       org.opencontainers.image.description="OpenGPUaaS: GPUReservation controller and self-service portal for GPU slices via Dynamic Resource Allocation" \
       org.opencontainers.image.licenses="Apache-2.0"
 
-USER 1001
+# The base runs as uid 65532; a numeric USER lets the kubelet verify runAsNonRoot (OpenShift assigns an arbitrary uid anyway).
+USER 65532
 
 # The portal Deployment overrides the command to run /usr/local/bin/portal, the
 # operator Deployment of the bundle to run /usr/local/bin/operator.
