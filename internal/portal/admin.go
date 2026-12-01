@@ -269,10 +269,11 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		matching, page.Capped = matching[:adminTableCap], true
 	}
 	infos := s.adminNamespaceInfos(ctx, matching)
+	cat := s.catalog(ctx)
 	now := s.now()
 	for _, a := range matching {
 		info := infos[a.Namespace]
-		v := s.assignmentView(a, true, info.maxD, now)
+		v := s.assignmentView(a, true, info.maxD, now, cat)
 		// An opted-out namespace's assignments cannot be renewed; they
 		// end at their expiry (section 5).
 		v.CanRenew = v.CanRenew && info.optedIn

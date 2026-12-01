@@ -21,7 +21,8 @@
     <tbody>
     {{range .Quotas}}
       <tr>
-        <th scope="row">{{.Pool}}</th>
+        <th scope="row">{{.Title}}
+          <details><summary>Raw name</summary><code>{{.Pool}}</code></details></th>
         <td>{{if .Access}}<span class="label label-green">Granted</span>{{else}}<span class="label">No quota (NoPoolAccess)</span>{{end}}</td>
         <td class="num">{{if .Used}}{{.Used}}{{else}}-{{end}}</td>
         <td class="num">{{if .Hard}}{{.Hard}}{{else}}-{{end}}</td>
@@ -45,10 +46,12 @@
     {{else if .Expired}}<div class="alert alert-warning" role="status">This assignment has expired. {{if .DeleteText}}Unless it is renewed, it will be deleted on {{.DeleteText}}{{else}}Unless it is renewed, it will be deleted when its grace period ends{{end}}: the controller then stops the pods that still use its claim and releases the GPU. Until then the workload keeps running.</div>{{end}}
     {{if .Notice}}<div class="alert alert-warning" role="status">{{.Notice}}</div>{{end}}
     <dl class="facts">
-      <dt>Pool and size</dt><dd>{{.Pool}}, {{.Memory}}</dd>
+      <dt>Pool and size</dt><dd>{{.PoolTitle}}, {{.Memory}}</dd>
       <dt>Status</dt><dd>{{if .Reason}}{{.Reason}}{{else}}-{{end}}{{if .Message}} <span class="muted">{{.Message}}</span>{{end}}</dd>
-      <dt>Device</dt><dd>{{if .Device}}{{.Device}}{{else}}<span class="muted">none yet</span>{{end}}{{if .Model}} <span class="muted">{{.Model}}</span>{{end}}</dd>
-      <dt>Card</dt><dd>{{if .Card}}{{.Card}}{{else}}<span class="muted">-</span>{{end}}</dd>
+      <dt>Device</dt><dd>{{if .ReadableDevice}}{{.ReadableDevice}}{{else if .Device}}{{.Device}}{{if .Model}} <span class="muted">{{.Model}}</span>{{end}}{{else}}<span class="muted">none yet</span>{{end}}
+        <details><summary>Raw names</summary>
+          <dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Pool}}</code></dd>{{if .Device}}<dt>Device</dt><dd><code>{{.Device}}</code></dd>{{end}}{{if .Card}}<dt>Card</dt><dd><code>{{.Card}}</code></dd>{{end}}</dl>
+        </details></dd>
       <dt>Pods using it</dt><dd>{{.Consumers}}</dd>
       <dt>Requested by</dt><dd>{{if .Requester}}{{.Requester}}{{else}}<span class="muted">-</span>{{end}}</dd>
       <dt>Created</dt><dd>{{.CreatedText}}, duration {{.Duration}}</dd>
