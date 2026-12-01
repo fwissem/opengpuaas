@@ -35,6 +35,8 @@ func TestValidate(t *testing.T) {
 		"kube namespace":      {func(s *v1alpha1.OpenGPUaaSSpec) { s.Namespace = "kube-system" }, "system namespace"},
 		"operator namespace":  {func(s *v1alpha1.OpenGPUaaSSpec) { s.Namespace = "opengpuaas-operator" }, "operator's own namespace"},
 		"bad label":           {func(s *v1alpha1.OpenGPUaaSSpec) { s.OptInLabel = "not a label" }, "not a label key"},
+		"unqualified team":    {func(s *v1alpha1.OpenGPUaaSSpec) { s.TeamLabel = "team" }, "must be qualified"},
+		"org is team":         {func(s *v1alpha1.OpenGPUaaSSpec) { s.TeamLabel, s.OrganisationLabel = "a.io/t", "a.io/t" }, "must differ"},
 		"default over max":    {func(s *v1alpha1.OpenGPUaaSSpec) { s.DefaultDuration = &metav1.Duration{Duration: 100 * time.Hour} }, "at most maxDuration"},
 		"grace too long":      {func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = &metav1.Duration{Duration: 721 * time.Hour} }, "expiryGrace"},
 		"bad packing":         {func(s *v1alpha1.OpenGPUaaSSpec) { s.Placement.Packing = "most" }, "packing"},
@@ -222,7 +224,7 @@ func TestWithFallbacks(t *testing.T) {
 		t.Errorf("WithFallbacks = %+v, want the spec's label, image and pools", got)
 	}
 	if empty := WithFallbacks(v1alpha1.OpenGPUaaSSettings{}, desired); !SamePolicySettings(empty, v1alpha1.OpenGPUaaSSettings{
-		Pools: desired.Pools, OptInLabel: desired.OptInLabel, AllocationPodImage: desired.AllocationPodImage,
+		Pools: desired.Pools, OptInLabel: desired.OptInLabel, TeamLabel: desired.TeamLabel, AllocationPodImage: desired.AllocationPodImage,
 	}) {
 		t.Errorf("nothing carried: %+v", empty)
 	}

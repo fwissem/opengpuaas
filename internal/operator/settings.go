@@ -15,6 +15,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/sysns"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // Defaults of the settings, equal to the values deploy/base carries and to
@@ -23,6 +24,7 @@ import (
 const (
 	DefaultNamespace          = "opengpuaas"
 	DefaultOptInLabel         = "opengpuaas/enabled"
+	DefaultTeamLabel          = teams.DefaultTeamKey
 	DefaultMaxDuration        = 168 * time.Hour
 	DefaultDefaultDuration    = 24 * time.Hour
 	DefaultProductAttribute   = "model"
@@ -60,6 +62,8 @@ type Settings struct {
 	CardAttribute         string
 	PositionAttribute     string
 	OptInLabel            string
+	TeamLabel             string
+	OrganisationLabel     string
 	MaxDuration           time.Duration
 	DefaultDuration       time.Duration
 	// ExpiryGrace nil leaves the controller's default (no argument).
@@ -101,6 +105,8 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 		CardAttribute:         or(spec.Attributes.Card, DefaultCardAttribute),
 		PositionAttribute:     DefaultPositionAttribute,
 		OptInLabel:            or(spec.OptInLabel, DefaultOptInLabel),
+		TeamLabel:             or(spec.TeamLabel, DefaultTeamLabel),
+		OrganisationLabel:     spec.OrganisationLabel,
 		MaxDuration:           DefaultMaxDuration,
 		DefaultDuration:       DefaultDefaultDuration,
 		Packing:               or(spec.Placement.Packing, DefaultPacking),
@@ -232,6 +238,9 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	if msgs := validation.IsQualifiedName(s.OptInLabel); len(msgs) > 0 {
 		add("optInLabel %q is not a label key: %s", s.OptInLabel, strings.Join(msgs, "; "))
 	}
+	if _, err := teams.ParseKeys(s.TeamLabel, s.OrganisationLabel); err != nil {
+		add("teamLabel, organisationLabel: %v", err)
+	}
 	if s.MaxDuration <= 0 {
 		add("maxDuration must be positive")
 	}
@@ -277,7 +286,7 @@ func validateNameList(add func(string, ...any), field string, names []string, ma
 // PolicySettings returns the settings the admission policies carry.
 func (s Settings) PolicySettings() v1alpha1.OpenGPUaaSSettings {
 	return v1alpha1.OpenGPUaaSSettings{
-		Pools: slices.Clone(s.Pools), OptInLabel: s.OptInLabel, AllocationPodImage: s.AllocationPodImage,
+		Pools: slices.Clone(s.Pools), OptInLabel: s.OptInLabel, TeamLabel: s.TeamLabel, AllocationPodImage: s.AllocationPodImage,
 		AllocationPodTolerationKeys: slices.Clone(s.AllocationPodTolerationKeys),
 	}
 }
@@ -286,6 +295,7 @@ func (s Settings) PolicySettings() v1alpha1.OpenGPUaaSSettings {
 func (s Settings) WithPolicySettings(p v1alpha1.OpenGPUaaSSettings) Settings {
 	s.Pools = slices.Clone(p.Pools)
 	s.OptInLabel = p.OptInLabel
+	s.TeamLabel = p.TeamLabel
 	s.AllocationPodImage = p.AllocationPodImage
 	s.AllocationPodTolerationKeys = slices.Clone(p.AllocationPodTolerationKeys)
 	return s
@@ -305,8 +315,10 @@ func TransitionalPolicySettings(carried *v1alpha1.OpenGPUaaSSettings, desired v1
 		return desired
 	}
 	t := v1alpha1.OpenGPUaaSSettings{
-		Pools:              slices.Clone(desired.Pools),
-		OptInLabel:         carried.OptInLabel,
+		Pools:      slices.Clone(desired.Pools),
+		OptInLabel: carried.OptInLabel,
+		// No Deployment carries the team label: the policies take the new one at once.
+		TeamLabel:          desired.TeamLabel,
 		AllocationPodImage: carried.AllocationPodImage,
 	}
 	for _, p := range carried.Pools {
@@ -337,6 +349,9 @@ func WithFallbacks(carried, desired v1alpha1.OpenGPUaaSSettings) v1alpha1.OpenGP
 	}
 	if t.OptInLabel == "" {
 		t.OptInLabel = desired.OptInLabel
+	}
+	if t.TeamLabel == "" {
+		t.TeamLabel = desired.TeamLabel
 	}
 	if t.AllocationPodImage == "" {
 		t.AllocationPodImage = desired.AllocationPodImage
@@ -390,6 +405,10 @@ func CarriedPolicySettings(live []*unstructured.Unstructured) *v1alpha1.OpenGPUa
 				if c.OptInLabel == "" && len(values) == 1 && len(validation.IsQualifiedName(values[0])) == 0 {
 					c.OptInLabel = values[0]
 				}
+			case "teamLabel":
+				if c.TeamLabel == "" && len(values) == 1 && len(validation.IsQualifiedName(values[0])) == 0 {
+					c.TeamLabel = values[0]
+				}
 			case "allocationPodImage":
 				if c.AllocationPodImage == "" && len(values) == 1 && digestRef.MatchString(values[0]) {
 					c.AllocationPodImage = values[0]
@@ -402,7 +421,7 @@ func CarriedPolicySettings(live []*unstructured.Unstructured) *v1alpha1.OpenGPUa
 
 // SamePolicySettings tells whether two policy settings are equal.
 func SamePolicySettings(a, b v1alpha1.OpenGPUaaSSettings) bool {
-	return slices.Equal(a.Pools, b.Pools) && a.OptInLabel == b.OptInLabel && a.AllocationPodImage == b.AllocationPodImage &&
+	return slices.Equal(a.Pools, b.Pools) && a.OptInLabel == b.OptInLabel && a.TeamLabel == b.TeamLabel && a.AllocationPodImage == b.AllocationPodImage &&
 		slices.Equal(a.AllocationPodTolerationKeys, b.AllocationPodTolerationKeys)
 }
 

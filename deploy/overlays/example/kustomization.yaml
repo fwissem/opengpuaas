@@ -18,6 +18,33 @@ images:
     newName: registry.redhat.io/openshift4/ose-oauth-proxy-rhel9
     # Placeholder digest. Replace with the digest of the tag you install.
     digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+# The team label key is one line: data.teamLabel of the ConfigMap
+# opengpuaas-policy-params (patch it below). Kustomize copies it into the
+# literal variable teamLabel of the cluster-wide policies, which cannot read a
+# parameter (a missing one must never block pod and claim writes).
+# organisationLabel is read live only and needs no copy.
+replacements:
+  - source:
+      kind: ConfigMap
+      name: opengpuaas-policy-params
+      fieldPath: data.teamLabel
+    targets:
+      - select:
+          kind: ValidatingAdmissionPolicy
+          name: controller-restrictions-pods
+        fieldPaths:
+          - spec.variables.[name=teamLabel].expression
+        options:
+          delimiter: '"'
+          index: 1
+      - select:
+          kind: ValidatingAdmissionPolicy
+          name: controller-restrictions-claims
+        fieldPaths:
+          - spec.variables.[name=teamLabel].expression
+        options:
+          delimiter: '"'
+          index: 1
 # The portal's two Secrets are not part of any overlay (no secret in a
 # repository, public or private). Create them once, in the application's
 # namespace, and give the OAuth client opengpuaas the same client secret

@@ -12,6 +12,7 @@ const OpenGPUaaSName = "cluster"
 // OpenGPUaaSSpec is the configuration of the application the operator
 // installs. Each field maps to a value of the private Kustomize overlay; the
 // operator renders deploy/base with these values.
+// +kubebuilder:validation:XValidation:rule="!has(self.organisationLabel) || size(self.organisationLabel) == 0 || self.organisationLabel != (has(self.teamLabel) ? self.teamLabel : 'opengpuaas.io/team')",message="organisationLabel must differ from teamLabel"
 type OpenGPUaaSSpec struct {
 	// Namespace is the application's namespace. It cannot be changed after
 	// creation and may not be a system namespace. It must not exist yet, or
@@ -78,6 +79,22 @@ type OpenGPUaaSSpec struct {
 	// +kubebuilder:default="opengpuaas/enabled"
 	// +kubebuilder:validation:MaxLength=317
 	OptInLabel string `json:"optInLabel,omitempty"`
+
+	// TeamLabel is the namespace label key whose value is the team of the
+	// namespace: a team is every namespace that carries the same value. A
+	// qualified key (prefix/name). The operator writes it into the policy
+	// parameters, which the controller and the portal read live.
+	// +optional
+	// +kubebuilder:default="opengpuaas.io/team"
+	// +kubebuilder:validation:MaxLength=317
+	TeamLabel string `json:"teamLabel,omitempty"`
+
+	// OrganisationLabel is the optional namespace label key that groups
+	// teams into organisations, for display and reports only. Empty: no
+	// organisations anywhere. It differs from the team label.
+	// +optional
+	// +kubebuilder:validation:MaxLength=317
+	OrganisationLabel string `json:"organisationLabel,omitempty"`
 
 	// MaxDuration is the longest duration an assignment may request.
 	// +optional
@@ -256,6 +273,8 @@ type OpenGPUaaSSettings struct {
 	Pools []string `json:"pools,omitempty"`
 	// +optional
 	OptInLabel string `json:"optInLabel,omitempty"`
+	// +optional
+	TeamLabel string `json:"teamLabel,omitempty"`
 	// +optional
 	AllocationPodImage string `json:"allocationPodImage,omitempty"`
 	// +optional

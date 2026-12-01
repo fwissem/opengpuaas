@@ -39,6 +39,11 @@ spec:
       kind: GPUReservation
       name: gpureservations.opengpuaas.io
       version: v1alpha1
+    - description: The settings of one team, and the namespaces that belong to it.
+      displayName: GPU Team
+      kind: GPUTeam
+      name: gputeams.opengpuaas.io
+      version: v1alpha1
   description: |-
     OpenGPUaaS assigns slices of GPUs to namespaces through Kubernetes
     Dynamic Resource Allocation: users request a GPUReservation, from the portal or
@@ -89,6 +94,21 @@ spec:
           - gpureservations/admin
           verbs:
           - administer
+        - apiGroups:
+          - opengpuaas.io
+          resources:
+          - gputeams
+          verbs:
+          - get
+          - list
+          - watch
+        - apiGroups:
+          - opengpuaas.io
+          resources:
+          - gputeams/status
+          verbs:
+          - update
+          - patch
         - apiGroups:
           - resource.k8s.io
           resources:
@@ -210,6 +230,8 @@ spec:
           - configmaps
           verbs:
           - get
+          - list
+          - watch
           - patch
         - nonResourceURLs:
           - /metrics

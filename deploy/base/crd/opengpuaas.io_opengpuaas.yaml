@@ -241,6 +241,13 @@ spec:
                   namespace to request GPUs.
                 maxLength: 317
                 type: string
+              organisationLabel:
+                description: |-
+                  OrganisationLabel is the optional namespace label key that groups
+                  teams into organisations, for display and reports only. Empty: no
+                  organisations anywhere. It differs from the team label.
+                maxLength: 317
+                type: string
               placement:
                 description: Placement sets how the controller places requests on
                   cards.
@@ -501,9 +508,23 @@ spec:
                     pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                     type: string
                 type: object
+              teamLabel:
+                default: opengpuaas.io/team
+                description: |-
+                  TeamLabel is the namespace label key whose value is the team of the
+                  namespace: a team is every namespace that carries the same value. A
+                  qualified key (prefix/name). The operator writes it into the policy
+                  parameters, which the controller and the portal read live.
+                maxLength: 317
+                type: string
             required:
             - pools
             type: object
+            x-kubernetes-validations:
+            - message: organisationLabel must differ from teamLabel
+              rule: '!has(self.organisationLabel) || size(self.organisationLabel)
+                == 0 || self.organisationLabel != (has(self.teamLabel) ? self.teamLabel
+                : ''opengpuaas.io/team'')'
           status:
             description: OpenGPUaaSStatus is the observed state of the application.
             properties:
@@ -698,6 +719,13 @@ spec:
                     description: |-
                       OptInLabel is the namespace label key that must be "true" for a
                       namespace to request GPUs.
+                    maxLength: 317
+                    type: string
+                  organisationLabel:
+                    description: |-
+                      OrganisationLabel is the optional namespace label key that groups
+                      teams into organisations, for display and reports only. Empty: no
+                      organisations anywhere. It differs from the team label.
                     maxLength: 317
                     type: string
                   placement:
@@ -961,9 +989,23 @@ spec:
                         pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                         type: string
                     type: object
+                  teamLabel:
+                    default: opengpuaas.io/team
+                    description: |-
+                      TeamLabel is the namespace label key whose value is the team of the
+                      namespace: a team is every namespace that carries the same value. A
+                      qualified key (prefix/name). The operator writes it into the policy
+                      parameters, which the controller and the portal read live.
+                    maxLength: 317
+                    type: string
                 required:
                 - pools
                 type: object
+                x-kubernetes-validations:
+                - message: organisationLabel must differ from teamLabel
+                  rule: '!has(self.organisationLabel) || size(self.organisationLabel)
+                    == 0 || self.organisationLabel != (has(self.teamLabel) ? self.teamLabel
+                    : ''opengpuaas.io/team'')'
               conditions:
                 description: |-
                   Conditions report each part: WriteProtectionReady, SpecUntrusted,
@@ -1068,6 +1110,8 @@ spec:
                       type: string
                     type: array
                     x-kubernetes-list-type: atomic
+                  teamLabel:
+                    type: string
                 type: object
               remainingAssignments:
                 description: |-
