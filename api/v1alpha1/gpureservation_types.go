@@ -67,7 +67,9 @@ const (
 	// gives it GPU access through its team: the namespace carries the team
 	// label with the value status.team, and the team is not switched off. It
 	// is set on admitted assignments only. An assignment that lost access
-	// keeps running until it expires and cannot be renewed.
+	// keeps running until it expires and cannot be renewed. Unknown
+	// (SettingsUnreadable, TeamUnreadable) while the key or the team's
+	// GPUTeams cannot be read.
 	ConditionTeamAccess = "TeamAccess"
 	// ConditionPoolEnabled tells whether the assignment's pool is switched on
 	// (GPUPool spec.enabled; a missing GPUPool counts as on). It is set on
@@ -153,6 +155,11 @@ const (
 	// (TeamAccess Unknown; condition Reserved of an assignment not yet
 	// admitted).
 	ReasonSettingsUnreadable = "SettingsUnreadable"
+	// ReasonTeamUnreadable means the key was read but the team's GPUTeams
+	// cannot be: whether the team is switched on is not known (TeamAccess
+	// Unknown). A renewal is held and a new placement waits (condition
+	// Reserved of an assignment not yet placed); nothing is flagged as broken.
+	ReasonTeamUnreadable = "TeamUnreadable"
 	// ReasonPoolEnabled means the assignment's pool is switched on.
 	ReasonPoolEnabled = "PoolEnabled"
 	// ReasonPoolDisabled means an administrator switched the pool off: a

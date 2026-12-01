@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -76,6 +77,50 @@ func TestTeamStateSettingsUnreadable(t *testing.T) {
 	select {
 	case e := <-r.recorder.(*record.FakeRecorder).Events:
 		t.Errorf("event %q for unreadable keys, want none (nothing is broken)", e)
+	default:
+	}
+}
+
+// gpuTeamsUnreadable is a client whose GPUTeam list fails and that has no
+// claim.
+type gpuTeamsUnreadable struct{ client.Client }
+
+func (gpuTeamsUnreadable) List(context.Context, client.ObjectList, ...client.ListOption) error {
+	return errors.New("the cache is not synced")
+}
+
+func (gpuTeamsUnreadable) Get(_ context.Context, key client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+	return apierrors.NewNotFound(resourcev1.Resource("resourceclaims"), key.Name)
+}
+
+// TestTeamStateTeamUnreadable: a failed GPUTeam read is Unknown/TeamUnreadable,
+// not SettingsUnreadable (the key was read), flags nothing, and a new
+// assignment says why it waits (condition Reserved) instead of waiting
+// silently.
+func TestTeamStateTeamUnreadable(t *testing.T) {
+	tp := NewTeamPublisher(nil, nil, policyParamsKey)
+	tp.keys.Store(&teams.Keys{Team: testTeamLabel})
+	r := &GPUReservationReconciler{client: gpuTeamsUnreadable{}, recorder: record.NewFakeRecorder(4), teamPublisher: tp}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{testTeamLabel: "vision"}}}
+	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"}, Status: v1alpha1.GPUReservationStatus{ClaimName: "gpur-a"}}
+	st := r.teamState(context.Background(), ga, ns)
+	if st.status != metav1.ConditionUnknown || st.reason != v1alpha1.ReasonTeamUnreadable || st.err == nil {
+		t.Fatalf("teamState = %+v, want Unknown/TeamUnreadable with the error", st)
+	}
+	r.applyTeamState(ga, st, nil)
+	if c := teamAccess(ga); c == nil || c.Status != metav1.ConditionUnknown || c.Reason != v1alpha1.ReasonTeamUnreadable {
+		t.Fatalf("TeamAccess = %+v, want Unknown/TeamUnreadable", c)
+	}
+	if claim, _, _, err := r.ensureClaim(context.Background(), ga, false, st, true, nil); claim != nil || err != nil {
+		t.Fatalf("ensureClaim = %v, %v; want no claim", claim, err)
+	}
+	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
+	if ga.Status.Phase != v1alpha1.PhasePending || c == nil || c.Reason != v1alpha1.ReasonTeamUnreadable || !strings.Contains(c.Message, "vision") {
+		t.Errorf("new assignment with its team unreadable: phase %q, Reserved %+v", ga.Status.Phase, c)
+	}
+	select {
+	case e := <-r.recorder.(*record.FakeRecorder).Events:
+		t.Errorf("event %q for an unreadable GPUTeam, want none", e)
 	default:
 	}
 }

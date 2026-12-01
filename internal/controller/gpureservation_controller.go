@@ -752,10 +752,11 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		}
 		// Without team access no new placement: a team switched off waits for
 		// the GPUTeam watch, a namespace without its team for the namespace
-		// watch, an unreadable key for the key change. A failed read (namespace,
-		// GPUTeam) holds it silently: the reconcile returns the error.
+		// watch, an unreadable key for the key change, unreadable GPUTeams
+		// for the retry of the error the reconcile returns. A failed read of
+		// the namespace holds it silently: the reconcile returns the error.
 		if !team.renewable() {
-			if team.err == nil {
+			if team.err == nil || team.reason == v1alpha1.ReasonTeamUnreadable {
 				r.setPending(ga, team.reason, teamPendingMessage(ga, team))
 			}
 			return nil, false, 0, nil

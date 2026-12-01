@@ -28,8 +28,8 @@ type teamAccessState struct {
 	reason  string
 	current string // the namespace's team now; "" for none
 	key     string // the team label key in force; "" when unreadable
-	// err is a failed read of a GPUTeam: the condition is Unknown and the
-	// reconcile returns it.
+	// err is a failed read (the namespace, or a GPUTeam: TeamUnreadable): the
+	// condition is Unknown and the reconcile returns it.
 	err error
 }
 
@@ -73,9 +73,7 @@ func (r *GPUReservationReconciler) teamState(ctx context.Context, ga *v1alpha1.G
 	if current != "" && current == ga.Status.Team {
 		var err error
 		if enabled, err = r.teamEnabled(ctx, current); err != nil {
-			st := judgeTeam(false, current, ga.Status.Team, true)
-			st.key, st.err = keys.Team, err
-			return st
+			return teamAccessState{status: metav1.ConditionUnknown, reason: v1alpha1.ReasonTeamUnreadable, current: current, key: keys.Team, err: err}
 		}
 	}
 	st := judgeTeam(true, current, ga.Status.Team, enabled)
@@ -108,9 +106,17 @@ func teamPendingMessage(ga *v1alpha1.GPUReservation, st teamAccessState) string 
 	case v1alpha1.ReasonTeamChanged:
 		return fmt.Sprintf("namespace %s moved from team %s to team %s: the request waits until it is back in team %s; request a new one",
 			ga.Namespace, ga.Status.Team, st.current, ga.Status.Team)
+	case v1alpha1.ReasonTeamUnreadable:
+		return teamUnreadableMessage(st) + ": the request waits until it can be read"
 	default:
 		return settingsUnreadableMessage
 	}
+}
+
+// teamUnreadableMessage says that the switch of the namespace's team is not
+// known.
+func teamUnreadableMessage(st teamAccessState) string {
+	return fmt.Sprintf("whether team %s is switched on is not known: %v", st.current, st.err)
 }
 
 const settingsUnreadableMessage = "the team label key cannot be read from the policy parameters: " +
@@ -119,8 +125,8 @@ const settingsUnreadableMessage = "the team label key cannot be read from the po
 // applyTeamState sets the TeamAccess condition of an admitted assignment
 // (applySwitch). Losing access stops nothing: the assignment keeps its phase,
 // claim and consumers. pending is the expiry of a renewal held back; the
-// condition says so while access is not True. Unknown (the key or a GPUTeam
-// cannot be read) flags nothing: no event.
+// condition says so while access is not True. Unknown (SettingsUnreadable:
+// the key; TeamUnreadable: the team's GPUTeams) flags nothing: no event.
 func (r *GPUReservationReconciler) applyTeamState(ga *v1alpha1.GPUReservation, st teamAccessState, pending *time.Time) {
 	held := ""
 	if pending != nil {
@@ -128,10 +134,10 @@ func (r *GPUReservationReconciler) applyTeamState(ga *v1alpha1.GPUReservation, s
 	}
 	if st.status == metav1.ConditionUnknown {
 		msg := settingsUnreadableMessage
-		if st.err != nil {
-			msg = fmt.Sprintf("whether team %s is switched on is not known: %v", st.current, st.err)
+		if st.reason == v1alpha1.ReasonTeamUnreadable {
+			msg = teamUnreadableMessage(st)
 		}
-		setCondition(ga, v1alpha1.ConditionTeamAccess, metav1.ConditionUnknown, v1alpha1.ReasonSettingsUnreadable, msg+held)
+		setCondition(ga, v1alpha1.ConditionTeamAccess, metav1.ConditionUnknown, st.reason, msg+held)
 		return
 	}
 	runs := fmt.Sprintf("this assignment keeps running until it expires at %s; it cannot be renewed", expiryText(ga))

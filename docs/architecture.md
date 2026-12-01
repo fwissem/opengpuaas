@@ -206,8 +206,9 @@ An administrator approves or rejects a pending production reservation in the Adm
 | False | `TeamChanged` | the label now holds another team than `status.team` (the message names both); clears if moved back |
 | False | `TeamDisabled` | a `GPUTeam` of the team has `enabled: false` (a new reservation waits, Pending with the same reason) |
 | Unknown | `SettingsUnreadable` | the controller cannot read the team label key; nothing is flagged as broken, renewals and new placements wait |
+| Unknown | `TeamUnreadable` | the key was read but the team's `GPUTeam`s cannot be; nothing is flagged as broken, renewals wait, a new reservation waits (Pending with the same reason) |
 
-A change of the key in the parameter ConfigMap re-evaluates every reservation. The portal lists only the namespaces with a team, refuses a request or a renewal without a team or in a team switched off with a page that names the key or the team, keeps the release possible, shows the banner on My namespaces and, in the Admin table, a `Team access` column with the reason, the end date and the `oc label` command a cluster administrator runs.
+A change of the key in the parameter ConfigMap re-evaluates every reservation. The portal lists only the namespaces with a team, refuses a request or a renewal without a team or in a team switched off with a page that names the key or the team, keeps the release possible, shows the banner on My namespaces and, in the Admin table, a `Team access` column with the reason, the end date and what gives access back (the `oc label` command a cluster administrator runs, or switching the `GPUTeam` on).
 
 ## 6. Web UI
 

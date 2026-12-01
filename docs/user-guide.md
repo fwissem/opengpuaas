@@ -54,7 +54,7 @@ Each assignment shows a **phase** and, in the status line, the **reason** of its
 | `Releasing` | The assignment is deleted and its claim is being released. |
 | `Failed` | The controller refused the request (reasons `Rejected`, `UnknownPool`, `UnknownSize`, `NoPoolAccess`, `NameConflict`). |
 
-Reasons you may see, and what to do (details in "Troubleshooting"): `Allocated`, `Reserved`, `WaitingForAllocation`, `Queued`, `NoCapacity`, `QuotaExceeded`, `NoPoolAccess`, `UnknownPool`, `UnknownSize`, `Unschedulable`, `Rejected`, `NoTeamLabel`, `TeamDisabled`, `SettingsUnreadable`, `MarkingTooLarge`, `DeviceClassNotFound`, `NameConflict`, `PodRejected`, `ClaimInUse`, `StoppingPods`, `WaitingForClaimDeletion`.
+Reasons you may see, and what to do (details in "Troubleshooting"): `Allocated`, `Reserved`, `WaitingForAllocation`, `Queued`, `NoCapacity`, `QuotaExceeded`, `NoPoolAccess`, `UnknownPool`, `UnknownSize`, `Unschedulable`, `Rejected`, `NoTeamLabel`, `TeamDisabled`, `SettingsUnreadable`, `TeamUnreadable`, `MarkingTooLarge`, `DeviceClassNotFound`, `NameConflict`, `PodRejected`, `ClaimInUse`, `StoppingPods`, `WaitingForClaimDeletion`.
 
 The status also records `status.consumers` (pods using the claim), `status.deleteAfter` (the deletion date of an expired assignment, or the stop date of a released one whose pods still use its claim) and the team it was admitted in (`status.team`) and the conditions `Reserved`, `Expired`, `Released`, `PoolEnabled` and `TeamAccess`.
 
