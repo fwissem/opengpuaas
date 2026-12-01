@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"runtime"
@@ -56,8 +57,12 @@ func TestHoldExitsZeroOnSIGTERM(t *testing.T) {
 	}
 	// The start line is written once the signal handler is in place.
 	if _, err := bufio.NewReader(stderr).ReadString('\n'); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
 		t.Fatalf("no start line: %v", err)
 	}
+	// Wait must not run before every read of the pipe is done.
+	go func() { _, _ = io.Copy(io.Discard, stderr) }()
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}

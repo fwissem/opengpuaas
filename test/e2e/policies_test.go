@@ -290,10 +290,14 @@ func TestUserCannotWriteGPUClaims(t *testing.T) {
 	}
 }
 
-// TestUserCannotCreateAllocationPod: a namespace editor cannot create a pod
-// that looks exactly like an allocation pod (the label, the project image,
-// /usr/local/bin/hold): allocation-pod-write-protection refuses it. It also
-// checks that the controller runs its allocation pods on its own image.
+// TestUserCannotCreateAllocationPod proves two things. (a) A namespace editor
+// cannot create a pod carrying the label opengpuaas.io/role=allocation,
+// whatever its image or command: allocation-pod-write-protection matches the
+// label only, and the pod below is a lookalike. (b) The deployed controller
+// passes its own image in --allocation-pod-image. The image and command
+// pinning of controller-restrictions-pods is not tested here; the envtest
+// policy tests cover it (TestPolicyControllerPodCreate in
+// internal/controller/policies_test.go).
 func TestUserCannotCreateAllocationPod(t *testing.T) {
 	ns := newTestNamespace(t, "policy-allocpod")
 	optIn(t, ns)
