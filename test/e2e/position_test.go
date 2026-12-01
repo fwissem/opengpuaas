@@ -20,7 +20,7 @@ func TestPositionOrder(t *testing.T) {
 	requireAssignmentAPI(t)
 	waitFirstPoolFree(t)
 	ns := newTestNamespace(t, "position")
-	optIn(t, ns)
+	joinTeam(t, ns)
 
 	card := ""
 	for i := range partitionsPerCard {
