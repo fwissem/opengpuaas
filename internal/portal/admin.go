@@ -279,7 +279,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	keys, err := s.keysOf(params, perr)
 	if err != nil {
 		s.log.Warn("the team label key cannot be read", "error", err)
-		page.Problem = "The team label key cannot be read now: the namespaces' current teams are not shown."
+		page.Problem = strings.TrimSpace(page.Problem + " The team label key cannot be read now: the namespaces' current teams are not shown.")
 	}
 	page.TeamLabel = keys.Team
 	infos := s.adminNamespaceInfos(ctx, matching, keys, s.paramsOrNil(params, perr))

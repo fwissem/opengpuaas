@@ -348,3 +348,17 @@ func TestRenewRefusedAfterTeamChanged(t *testing.T) {
 		t.Fatalf("a refused renewal was written: %v", s.kube.patches)
 	}
 }
+
+// TestAdminProblemsAdd: an unreadable key adds its message to a bad filter's,
+// it does not replace it.
+func TestAdminProblemsAdd(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	s.kube.params = nil
+	body := s.do("GET", "/admin?phase=Bogus", "root").Body.String()
+	for _, want := range []string{"The phase filter is not a phase; it is ignored.", "The team label key cannot be read now"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+}
