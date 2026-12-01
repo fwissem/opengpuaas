@@ -1,0 +1,197 @@
+package pools
+
+import (
+	"fmt"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
+)
+
+func TestMemoryLabel(t *testing.T) {
+	for _, tt := range []struct{ in, want string }{
+		{"80Gi", "80 GB"},
+		{"20Gi", "20 GB"},
+		{"4864Mi", "4.8 GB"},
+		{"40192Mi", "39 GB"},
+		{"10Gi", "10 GB"},
+		{"10239Mi", "10 GB"}, // 9.999 GiB: one decimal would read 10.0
+		{"5Gi", "5 GB"},
+		{"0", "0 GB"},
+	} {
+		if got := MemoryLabel(resource.MustParse(tt.in)); got != tt.want {
+			t.Errorf("MemoryLabel(%s) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+// card is a card of resource pool rp with the given attribute and devices
+// (name -> size); full is its whole-card size.
+func card(rp, set, attr, full string, devices map[string]string) inventory.Card {
+	c := inventory.Card{ID: rp + "/" + set, Attribute: attr, FullSize: resource.MustParse(full)}
+	for name, size := range devices {
+		c.Members = append(c.Members, inventory.Device{Name: name, Pool: rp, Memory: resource.MustParse(size)})
+	}
+	return c
+}
+
+func slicedCard(rp, set, attr string) inventory.Card {
+	return card(rp, set, attr, "80Gi", map[string]string{
+		set + "-full": "80Gi", set + "-p0": "20Gi", set + "-p1": "20Gi",
+	})
+}
+
+func poolOf(model string, cards ...inventory.Card) *inventory.Pool {
+	return &inventory.Pool{Name: "gpu-a.example.com", Model: model, Cards: cards}
+}
+
+func obj(name, display string, enabled bool) v1alpha1.GPUPool {
+	return v1alpha1.GPUPool{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: name, DisplayName: display, Enabled: enabled},
+	}
+}
+
+func one(t *testing.T, listed []string, objs []v1alpha1.GPUPool, invs map[string]*inventory.Pool, name string) Pool {
+	t.Helper()
+	p, ok := NewCatalog(listed, objs, invs).Pool(name)
+	if !ok {
+		t.Fatalf("pool %s not in the catalog", name)
+	}
+	return p
+}
+
+func TestTitle(t *testing.T) {
+	const name = "gpu-a.example.com"
+	same := poolOf("SIM-A-80GB", slicedCard("n1", "gpu-0", "u0"), slicedCard("n1", "gpu-1", "u1"))
+	differ := poolOf("SIM-A-80GB", slicedCard("n1", "gpu-0", "u0"), card("n1", "gpu-1", "u1", "40Gi", map[string]string{"x": "40Gi"}))
+	noModel := poolOf("", slicedCard("n1", "gpu-0", "u0"))
+	for _, tt := range []struct {
+		desc    string
+		display string
+		inv     *inventory.Pool
+		want    string
+	}{
+		{"model and card memory", "", same, "SIM-A-80GB 80 GB"},
+		{"the display name wins", "Sim A", same, "Sim A"},
+		{"cards that differ give the model alone", "", differ, "SIM-A-80GB"},
+		{"no model gives the name", "", noModel, name},
+		{"no inventory gives the name", "", nil, name},
+		{"no inventory, display name", "Sim A", nil, "Sim A"},
+	} {
+		t.Run(tt.desc, func(t *testing.T) {
+			p := one(t, []string{name}, []v1alpha1.GPUPool{obj(name, tt.display, true)}, map[string]*inventory.Pool{name: tt.inv}, name)
+			if p.Title != tt.want {
+				t.Errorf("Title = %q, want %q", p.Title, tt.want)
+			}
+		})
+	}
+	if p := one(t, []string{name}, nil, map[string]*inventory.Pool{name: same}, name); p.CardMemory.Cmp(resource.MustParse("80Gi")) != 0 || p.Cards != 2 || p.Model != "SIM-A-80GB" {
+		t.Errorf("figures %+v", p)
+	}
+	if p := one(t, []string{name}, nil, map[string]*inventory.Pool{name: differ}, name); !p.CardMemory.IsZero() {
+		t.Errorf("cards that differ have no card memory, got %s", p.CardMemory.String())
+	}
+}
+
+func TestMissingAndUnlistedObjects(t *testing.T) {
+	const a, b = "gpu-a.example.com", "gpu-b.example.com"
+	inv := map[string]*inventory.Pool{a: poolOf("SIM-A-80GB", slicedCard("n1", "gpu-0", "u0"))}
+	c := NewCatalog([]string{a, b}, []v1alpha1.GPUPool{obj("gpu-z.example.com", "Unlisted", false), obj(b, "B", false)}, inv)
+	ps := c.Pools()
+	if len(ps) != 2 || ps[0].Name != a || ps[1].Name != b {
+		t.Fatalf("pools %+v, want %s and %s in list order", ps, a, b)
+	}
+	if !ps[0].Enabled || ps[0].Title != "SIM-A-80GB 80 GB" {
+		t.Errorf("a missing object gives the defaults, got enabled=%v title=%q", ps[0].Enabled, ps[0].Title)
+	}
+	if ps[1].Enabled || ps[1].Title != "B" || ps[1].Inventory != nil {
+		t.Errorf("b: %+v", ps[1])
+	}
+	if _, ok := c.Pool("gpu-z.example.com"); ok {
+		t.Error("an unlisted object is in the catalog")
+	}
+}
+
+func numbers(p Pool) map[string]int {
+	out := map[string]int{}
+	for i := range p.Inventory.Cards {
+		out[p.Inventory.Cards[i].Attribute+p.Inventory.Cards[i].ID] = p.CardNumber(&p.Inventory.Cards[i])
+	}
+	return out
+}
+
+func TestCardNumbers(t *testing.T) {
+	const name = "gpu-a.example.com"
+	build := func(cards ...inventory.Card) Pool {
+		return one(t, []string{name}, nil, map[string]*inventory.Pool{name: poolOf("M", cards...)}, name)
+	}
+	// Uuids that disagree with the order of the nodes.
+	n1a, n1b := slicedCard("node-1", "gpu-0", "uuid-9"), slicedCard("node-1", "gpu-1", "uuid-3")
+	n2a, n2b := slicedCard("node-2", "gpu-0", "uuid-5"), slicedCard("node-2", "gpu-1", "uuid-1")
+	base := build(n1a, n1b, n2a, n2b)
+	want := map[string]int{"uuid-3node-1/gpu-1": 1, "uuid-9node-1/gpu-0": 2, "uuid-1node-2/gpu-1": 3, "uuid-5node-2/gpu-0": 4}
+	for k, v := range want {
+		if got := numbers(base)[k]; got != v {
+			t.Errorf("card %s = %d, want %d", k, got, v)
+		}
+	}
+	// The order the cards come in does not matter.
+	for k, v := range numbers(build(n2b, n1a, n2a, n1b)) {
+		if want[k] != v {
+			t.Errorf("shuffled: card %s = %d, want %d", k, v, want[k])
+		}
+	}
+	// A node that sorts later keeps the earlier numbers.
+	later := numbers(build(n1a, n1b, n2a, n2b, slicedCard("node-3", "gpu-0", "uuid-0")))
+	for k, v := range want {
+		if later[k] != v {
+			t.Errorf("a later node moved card %s from %d to %d", k, v, later[k])
+		}
+	}
+	// A missing attribute falls back to the card identity.
+	p := build(slicedCard("node-1", "gpu-1", ""), slicedCard("node-1", "gpu-0", ""))
+	if a, b := p.CardNumber(&p.Inventory.Cards[0]), p.CardNumber(&p.Inventory.Cards[1]); a != 2 || b != 1 {
+		t.Errorf("without the attribute the cards are %d and %d, want 2 and 1 (by ID)", a, b)
+	}
+	if got := p.CardNumber(&inventory.Card{ID: "unknown"}); got != 0 {
+		t.Errorf("an unknown card is %d, want 0", got)
+	}
+}
+
+func TestDeviceName(t *testing.T) {
+	const name = "gpu-a.example.com"
+	inv := poolOf("SIM-A-80GB", slicedCard("node-1", "gpu-0", "u0"), slicedCard("node-1", "gpu-1", "u1"))
+	cat := func(display string) *Catalog {
+		return NewCatalog([]string{name}, []v1alpha1.GPUPool{obj(name, display, true)}, map[string]*inventory.Pool{name: inv})
+	}
+	for _, tt := range []struct {
+		display, pool, rp, dev, want string
+		ok                           bool
+	}{
+		{"", name, "node-1", "gpu-1-p0", "SIM-A-80GB #2, 20 GB slice", true},
+		{"", name, "node-1", "gpu-0-full", "SIM-A-80GB #1, whole card", true},
+		{"Sim A", name, "node-1", "gpu-1-p1", "Sim A #2, 20 GB slice", true},
+		{"", name, "", "gpu-0-p0", "SIM-A-80GB #1, 20 GB slice", true}, // reserved before status.resourcePool existed
+		{"", name, "node-2", "gpu-0-p0", "", false},
+		{"", name, "node-1", "nope", "", false},
+		{"", "other.example.com", "node-1", "gpu-0-p0", "", false},
+	} {
+		got, ok := cat(tt.display).DeviceName(tt.pool, tt.rp, tt.dev)
+		if got != tt.want || ok != tt.ok {
+			t.Errorf("DeviceName(%s, %s, %s) with display %q = %q, %v; want %q, %v", tt.pool, tt.rp, tt.dev, tt.display, got, ok, tt.want, tt.ok)
+		}
+	}
+	var none *Catalog
+	if _, ok := none.DeviceName(name, "node-1", "gpu-0-p0"); ok {
+		t.Error("a nil catalog names a device")
+	}
+	// With no model the short name is the pool name.
+	noModel := NewCatalog([]string{name}, nil, map[string]*inventory.Pool{name: poolOf("", slicedCard("node-1", "gpu-0", "u0"))})
+	if got, _ := noModel.DeviceName(name, "node-1", "gpu-0-p0"); got != fmt.Sprintf("%s #1, 20 GB slice", name) {
+		t.Errorf("without a model: %q", got)
+	}
+}
