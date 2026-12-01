@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -135,6 +136,8 @@ type Reconciler struct {
 	TypeCheckWait time.Duration
 	// Now overrides time.Now (tests).
 	Now func() time.Time
+	// obsoletePruned is set once pruneObsoletePolicy has run in this process.
+	obsoletePruned atomic.Bool
 }
 
 func (r *Reconciler) identity() Identity { return OperatorIdentity(r.OperatorNamespace, r.OperatorUID) }
@@ -423,6 +426,22 @@ func notReady(cr *v1alpha1.OpenGPUaaS, reason, msg string) {
 }
 
 // applyPart applies objects in order and reports the part.
+// applyRBAC applies the roles, then deletes 0.1's fence: the portal's role must
+// have lost the right the fence guarded before the fence goes. Once per process.
+func (r *Reconciler) applyRBAC(ctx context.Context, cr *v1alpha1.OpenGPUaaS, objs []*unstructured.Unstructured) error {
+	if err := r.applyPart(ctx, cr, PartRBAC, objs); err != nil {
+		return err
+	}
+	if r.obsoletePruned.Load() {
+		return nil
+	}
+	if err := r.pruneObsoletePolicy(ctx); err != nil {
+		return err
+	}
+	r.obsoletePruned.Store(true)
+	return nil
+}
+
 func (r *Reconciler) applyPart(ctx context.Context, cr *v1alpha1.OpenGPUaaS, p Part, objs []*unstructured.Unstructured) error {
 	for _, u := range objs {
 		if err := r.Kube.Apply(ctx, u); err != nil {
@@ -582,16 +601,13 @@ func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s Setti
 	if ok, res, err := r.applyPolicies(ctx, cr, trans[PartPolicies]); err != nil || !ok {
 		return res, err
 	}
-	if err := r.pruneObsoletePolicy(ctx); err != nil {
-		return ctrl.Result{}, err
-	}
 	carried := transitional
 	st.PolicySettings = &carried
 	if inTransition {
 		setCondition(cr, ConditionFor(PartPolicies), false, "Transitional", transitionalMessage(transitional, desired))
 	}
 	// 3. Roles, ClusterRoles and their bindings.
-	if err := r.applyPart(ctx, cr, PartRBAC, want[PartRBAC]); err != nil {
+	if err := r.applyRBAC(ctx, cr, want[PartRBAC]); err != nil {
 		return ctrl.Result{}, err
 	}
 	// 4. The parameter ConfigMap, with the transitional settings.

@@ -2,6 +2,7 @@ package operator
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -34,6 +35,8 @@ type fakeKube struct {
 	// applyErr fails Apply of the kinds it names.
 	applyErr map[string]error
 	applied  []string
+	// order holds every apply (+) and delete (-) in the order made.
+	order []string
 	// marker is the install marker the namespaces carry; "" stands for
 	// testCRUID, the UID of deletingCR.
 	marker string
@@ -100,6 +103,7 @@ func (f *fakeKube) Apply(_ context.Context, u *unstructured.Unstructured) error 
 		return err
 	}
 	f.applied = append(f.applied, u.GetKind()+"/"+u.GetName())
+	f.order = append(f.order, "+"+u.GetKind()+"/"+u.GetName())
 	return nil
 }
 
@@ -130,6 +134,7 @@ func (f *fakeKube) Delete(_ context.Context, obj client.Object, opts ...client.D
 		delete(f.objects, kind+"/"+obj.GetName())
 	}
 	f.deleted = append(f.deleted, kind+"/"+obj.GetName())
+	f.order = append(f.order, "-"+kind+"/"+obj.GetName())
 	return nil
 }
 
@@ -406,5 +411,58 @@ func TestPruneObsoletePolicy(t *testing.T) {
 				t.Errorf("deleted %v, want %v", kube.deleted, want)
 			}
 		})
+	}
+}
+
+func obsoleteLive() map[string]bool {
+	return map[string]bool{
+		"ValidatingAdmissionPolicy/" + ObsoletePolicy:        true,
+		"ValidatingAdmissionPolicyBinding/" + ObsoletePolicy: true,
+	}
+}
+
+func roleObj() *unstructured.Unstructured {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(schema.GroupVersionKind{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "ClusterRole"})
+	u.SetName("opengpuaas-portal")
+	return u
+}
+
+// TestObsoletePolicyGoesAfterTheRoles: the portal's ClusterRole, without
+// the right the fence guarded, is applied before the fence goes; when the
+// roles fail to apply, the fence stays.
+func TestObsoletePolicyGoesAfterTheRoles(t *testing.T) {
+	kube := &fakeKube{objects: obsoleteLive()}
+	r := &Reconciler{Kube: kube}
+	if err := r.applyRBAC(context.Background(), &v1alpha1.OpenGPUaaS{}, []*unstructured.Unstructured{roleObj()}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"+ClusterRole/opengpuaas-portal", "-ValidatingAdmissionPolicyBinding/" + ObsoletePolicy, "-ValidatingAdmissionPolicy/" + ObsoletePolicy}
+	if !slices.Equal(kube.order, want) {
+		t.Errorf("order %v, want %v", kube.order, want)
+	}
+
+	kube = &fakeKube{objects: obsoleteLive(), applyErr: map[string]error{"ClusterRole": errors.New("refused")}}
+	r = &Reconciler{Kube: kube}
+	if err := r.applyRBAC(context.Background(), &v1alpha1.OpenGPUaaS{}, []*unstructured.Unstructured{roleObj()}); err == nil {
+		t.Fatal("want the apply error")
+	}
+	if len(kube.deleted) != 0 {
+		t.Errorf("deleted %v after the roles failed", kube.deleted)
+	}
+}
+
+// TestObsoletePolicyPrunedOncePerProcess: the second pass does nothing.
+func TestObsoletePolicyPrunedOncePerProcess(t *testing.T) {
+	kube := &fakeKube{objects: obsoleteLive()}
+	r := &Reconciler{Kube: kube}
+	for range 2 {
+		if err := r.applyRBAC(context.Background(), &v1alpha1.OpenGPUaaS{}, nil); err != nil {
+			t.Fatal(err)
+		}
+		kube.objects = obsoleteLive() // created again: a second pass must leave it
+	}
+	if len(kube.deleted) != 2 {
+		t.Errorf("deleted %v, want one pass only", kube.deleted)
 	}
 }

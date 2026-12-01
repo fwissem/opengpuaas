@@ -108,9 +108,10 @@ func OwnRules() ([]rbacv1.PolicyRule, error) {
 		// operator reads the object.
 		rule("", strs("namespaces", "serviceaccounts", "services", "configmaps"), strs("create")),
 		rule("", strs("namespaces"), strs("delete"), DefaultNamespace),
-		// The portal no longer patches namespaces, so no role grants this:
-		// the operator applies its own namespace and writes the install
-		// marker on it.
+		// The operator's own ClusterRole grants this, no other role does: it
+		// applies its own namespace and writes the install marker on it. The
+		// name is a setting, so the rule cannot be pinned by name; delete is
+		// pinned to the default name.
 		rule("", strs("namespaces"), strs("patch")),
 		// get: in an existing namespace, a ServiceAccount with one of these
 		// names that the operator did not create stops the install.
