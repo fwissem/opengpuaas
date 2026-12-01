@@ -235,8 +235,8 @@ func TestEmbeddedFilesOnly(t *testing.T) {
 		}
 	}
 	// Nothing in the templates or the static files reaches outside, and none
-	// holds a script or an event handler attribute (the policy, script-src
-	// 'none', would refuse them anyway).
+	// holds an inline script or an event handler attribute (the policy,
+	// script-src 'self', would refuse them anyway).
 	for name, fsys := range map[string]fs.FS{"templates": ui.Templates(), "static": ui.Static()} {
 		err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() {

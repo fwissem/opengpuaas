@@ -140,7 +140,7 @@ Pages: Inventory (cards, slices, free capacity), My namespaces (assignments, sta
 - Screens are drawn first in Claude Design, then implemented as Go `html/template` files.
 - Visual language: PatternFly, so it looks native next to the OpenShift console.
 - All CSS, JS and fonts are embedded in the binary. No CDN, no call outside the cluster.
-- Sign out is a POST through the write guard. It clears the portal's cookies, refuses the same token from then on until it expires (an in-memory list per replica, so a copied proxy cookie no longer reaches the portal), and sends the browser to the proxy's sign-out, which lands on the OpenShift login. The proxy asks the OAuth server with `approval_prompt=force`, so the login is asked for again even while the OAuth server's own session lives; this was verified on the cluster. The portal loads no script.
+- Sign out is a POST through the write guard. It clears the portal's cookies, refuses the same token from then on until it expires (an in-memory list per replica, so a copied proxy cookie no longer reaches the portal), and sends the browser to the proxy's sign-out, which lands on the OpenShift login. The proxy asks the OAuth server with `approval_prompt=force`, so the login is asked for again even while the OAuth server's own session lives; this was verified on the cluster. The portal loads only its own script (`script-src 'self'`), and sign-out is a plain form that works without it.
 
 ## 7. Application structure (Go)
 

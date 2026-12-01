@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/portal/ui"
 )
 
 // shellPages are pages every kind of user can open: the shell around each of
@@ -94,7 +96,7 @@ func TestResultOfAnActionIsShownOnceAsAnAlert(t *testing.T) {
 			flash = c
 		}
 	}
-	if flash == nil || !flash.HttpOnly || !flash.Secure || flash.MaxAge <= 0 || flash.MaxAge > 120 {
+	if flash == nil || flash.SameSite != http.SameSiteStrictMode || flash.Path != "/" || !flash.HttpOnly || !flash.Secure || flash.MaxAge <= 0 || flash.MaxAge > 120 {
 		t.Fatalf("flash cookie = %+v", flash)
 	}
 	r := httptest.NewRequest("GET", "/namespaces", nil)
@@ -223,6 +225,39 @@ func TestEveryAssetOfAPageIsServedFromTheBinary(t *testing.T) {
 	for _, p := range []string{"/static/vendor", "/static/vendor/", "/static/vendor/patternfly", "/static/vendor/patternfly/assets", "/static/vendor/../portal.css"} {
 		if got := s.do("GET", p, "").Code; got != 404 {
 			t.Errorf("GET %s = %d, want 404 (no directory listing)", p, got)
+		}
+	}
+}
+
+// The one script the portal ships is portal.js, and it makes no request,
+// evaluates no string and writes HTML only from the one constant it holds.
+func TestOnlyPortalScriptIsShippedAndItIsPlain(t *testing.T) {
+	t.Parallel()
+	var js []string
+	err := fs.WalkDir(ui.Static(), ".", func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && (strings.HasSuffix(p, ".js") || strings.HasSuffix(p, ".mjs")) {
+			js = append(js, p)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(js) != 1 || js[0] != "portal.js" {
+		t.Fatalf("script files = %v, want only portal.js", js)
+	}
+	src, err := fs.ReadFile(ui.Static(), "portal.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"fetch(", "XMLHttpRequest", "eval(", "Function("} {
+		if strings.Contains(string(src), bad) {
+			t.Errorf("portal.js contains %q", bad)
+		}
+	}
+	for _, m := range regexp.MustCompile(`innerHTML\s*=\s*([^;]*);`).FindAllStringSubmatch(string(src), -1) {
+		if rhs := strings.TrimSpace(m[1]); !strings.HasPrefix(rhs, "'") || !strings.HasSuffix(rhs, "'") || strings.Contains(rhs, "' +") || strings.Contains(rhs, "+ '") {
+			t.Errorf("portal.js sets innerHTML from %q, not a constant string", rhs)
 		}
 	}
 }
