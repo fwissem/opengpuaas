@@ -52,12 +52,24 @@ spec:
       expression: variables.team != "" && params.spec.team == variables.team
     - name: isCreate
       expression: request.operation == "CREATE"
+    # duration() fails on a malformed or missing string, and with failurePolicy
+    # Fail that would deny every UPDATE of the team's reservations, the release
+    # finalizer's removal included: both durations are checked first, as
+    # gpureservation-policy does (which refuses a malformed one with its
+    # message). The CRD requires a positive duration today.
+    - name: durationValid
+      expression: >-
+        has(object.spec.duration) && object.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
+    - name: oldDurationValid
+      expression: >-
+        !variables.isCreate &&
+        has(oldObject.spec.duration) && oldObject.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
     # The expiry is the creation time plus spec.duration: a longer duration
-    # renews. spec.duration is a required string that the CRD checks with
-    # duration().
+    # renews.
     - name: renewal
       expression: >-
-        !variables.isCreate && duration(object.spec.duration) > duration(oldObject.spec.duration)
+        !variables.isCreate && variables.durationValid && variables.oldDurationValid &&
+        duration(object.spec.duration) > duration(oldObject.spec.duration)
   validations:
     - expression: >-
         !variables.thisTeam || !(variables.isCreate || variables.renewal) || !has(params.spec.enabled) || params.spec.enabled

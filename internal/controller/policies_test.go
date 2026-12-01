@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // These tests exercise the admission policies and roles of deploy/base,
@@ -1970,6 +1971,34 @@ func TestPolicyGPUReservationTeamDisabled(t *testing.T) {
 			return err == nil, fmt.Sprint(err)
 		})
 	}
+}
+
+// TestPolicyGPUReservationTeamDurationGuards: in a team's namespace, with a
+// GPUTeam (so gpureservation-team-policy evaluates), an unparsable duration
+// gets a readable refusal and never an evaluation error of a policy; and the
+// release finalizer is removed although the parameter ConfigMap lacks
+// teamLabel, which rules (a) and (a2) read.
+func TestPolicyGPUReservationTeamDurationGuards(t *testing.T) {
+	alice := clientAs(t, aliceIdentity)
+	ns := policyNamespace(t, true, nil)
+	ga := plainAssignment(ns, "guards", 2*time.Hour)
+	createWithFinalizer(t, alice, ga)
+	newGPUTeam(t, ns, ns, true)
+	ctx := testCtx(t)
+
+	err := retry.RetryOnConflict(conflictBackoff, func() error {
+		return alice.Patch(ctx, ga.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"spec":{"duration":"soon"}}`)), client.DryRunAll)
+	})
+	if err == nil || !strings.Contains(err.Error(), "spec.duration") || strings.Contains(err.Error(), "evaluation") ||
+		strings.Contains(err.Error(), "ValidatingAdmissionPolicy") {
+		t.Errorf("unparsable duration: got %v, want a readable refusal of spec.duration", err)
+	}
+
+	restoreParams(t)
+	if err := patchParams(ctx, adminClient, map[string]any{teams.ParamTeamLabel: nil}); err != nil {
+		t.Fatal(err)
+	}
+	wantReleasable(t, alice, ga)
 }
 
 // wantReleasable checks that an assignment can still be released: the

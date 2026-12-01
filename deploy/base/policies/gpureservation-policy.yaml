@@ -55,18 +55,23 @@ spec:
     # evaluation error instead of a message, so the format is checked first.
     - name: maxDurationValid
       expression: variables.maxDuration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
-    # The same for spec.duration, which must also be positive. The CRD already
-    # requires a positive duration, so this only matters if the schema changes.
+    # The same for spec.duration, which must also be positive, and for the old
+    # one. The CRD already requires a positive duration, so this only matters
+    # if the schema changes (a duration made optional).
     - name: durationValid
       expression: >-
-        object.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$') &&
+        has(object.spec.duration) && object.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$') &&
         duration(object.spec.duration) > duration('0s')
+    - name: oldDurationValid
+      expression: >-
+        !variables.isCreate &&
+        has(oldObject.spec.duration) && oldObject.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
     # A renewal: an UPDATE whose spec.duration moves the expiry later (the
     # expiry is the creation time plus spec.duration), as
     # gpureservation-pool-policy reads it. A shortening is no renewal.
     - name: renewal
       expression: >-
-        !variables.isCreate && variables.durationChanged && variables.durationValid &&
+        !variables.isCreate && variables.durationChanged && variables.durationValid && variables.oldDurationValid &&
         duration(object.spec.duration) > duration(oldObject.spec.duration)
     # The team the controller recorded when it admitted the assignment; ""
     # before admission.

@@ -375,3 +375,35 @@ func TestControllerClusterRoleHasNoDeleteCollection(t *testing.T) {
 		t.Errorf("ClusterRole %s does not grant delete on gpureservations (deletion after expiry)", role.Name)
 	}
 }
+
+// TestPolicyRenewalGuardsDuration: the renewal of gpureservation-policy,
+// gpureservation-team-policy and gpureservation-pool-policy calls duration() only on durations checked first
+// (present and of the duration form, new and old), so an unparsable or
+// missing duration is no renewal rather than an evaluation error, which
+// failurePolicy Fail would turn into a denial of any update, the release
+// finalizer's removal included.
+func TestPolicyRenewalGuardsDuration(t *testing.T) {
+	const form = `matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')`
+	for _, name := range []string{"gpureservation-policy", "gpureservation-team-policy", "gpureservation-pool-policy"} {
+		objs, err := decodeManifests(filepath.Join("..", "..", "deploy", "base", "policies", name+".yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		vars := map[string]string{}
+		for _, o := range objs {
+			if p, ok := o.(*admissionregistrationv1.ValidatingAdmissionPolicy); ok {
+				for _, v := range p.Spec.Variables {
+					vars[v.Name] = v.Expression
+				}
+			}
+		}
+		if r := vars["renewal"]; !strings.Contains(r, "variables.durationValid && variables.oldDurationValid &&") {
+			t.Errorf("%s: renewal %q does not check both durations before duration()", name, r)
+		}
+		for v, field := range map[string]string{"durationValid": "object.spec.duration", "oldDurationValid": "oldObject.spec.duration"} {
+			if e := vars[v]; !strings.Contains(e, "has("+field+") && "+field+"."+form) {
+				t.Errorf("%s: %s = %q, want has(%s) and the duration form", name, v, e, field)
+			}
+		}
+	}
+}
