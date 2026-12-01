@@ -537,7 +537,7 @@ func TestAssignSizesFromGPUPool(t *testing.T) {
 func TestAssignPoolSwitchedOff(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
-	s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", false, "20Gi", "80Gi")}
+	s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", false, "20Gi", "80Gi"), gpuPool("pool-b", false)}
 	off := "pool pool-a is switched off by an administrator"
 	body := s.do("GET", "/assign?namespace=team-b", "alice").Body.String()
 	if !strings.Contains(body, `id="pool-pool-a" name="pool" value="pool-a" disabled>`) || !strings.Contains(body, v1alpha1.ReasonPoolDisabled) ||
@@ -550,6 +550,12 @@ func TestAssignPoolSwitchedOff(t *testing.T) {
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true)
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), off) {
 		t.Errorf("request on pool-a: %d\n%s", rec.Code, rec.Body.String())
+	}
+	// The switch comes before access, as in the controller: team-b has no
+	// quota for pool-b, and is told that pool-b is switched off.
+	rec = s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-b", "20Gi", "1h", ""), true)
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "pool pool-b is switched off by an administrator") {
+		t.Errorf("request on pool-b, switched off and without quota: %d\n%s", rec.Code, rec.Body.String())
 	}
 	if n := len(s.kube.created); n != 0 {
 		t.Errorf("%d assignments created on a pool switched off", n)

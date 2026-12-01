@@ -162,12 +162,13 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 	accessible := []string{}
 	for _, q := range quotas {
 		o := PoolOption{Name: q.Pool, Access: q.Access, Used: q.Used, Hard: q.Hard}
-		if !q.Access {
+		// The switch comes before access, as in the controller (ensureClaim).
+		if pools[q.Pool].off {
+			o.Access, o.Reason, o.Message = false, v1alpha1.ReasonPoolDisabled, fmt.Sprintf(v1alpha1.PoolDisabledMessage, q.Pool)
+		} else if !q.Access {
 			o.Reason = v1alpha1.ReasonNoPoolAccess
 			o.Message = fmt.Sprintf("namespace %s has no GPU quota for pool %s; ask an administrator to grant access by creating a ResourceQuota with %s",
 				in.namespace, q.Pool, quotaResourceName(q.Pool))
-		} else if pools[q.Pool].off {
-			o.Access, o.Reason, o.Message = false, v1alpha1.ReasonPoolDisabled, fmt.Sprintf("pool %s is switched off by an administrator", q.Pool)
 		} else {
 			accessible = append(accessible, q.Pool)
 		}
