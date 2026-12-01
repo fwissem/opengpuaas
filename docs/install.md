@@ -41,7 +41,7 @@ Edit `kustomization.yaml` in the copy. The `resources` entry must point at the b
 | Portal identity | ConfigMap key `portalServiceAccount`, and variable 0 of the policies `portal-quota-protection` and `portal-namespace-protection` | `system:serviceaccount:dra-gpu-portal:dra-gpu-portal-portal`. If a policy names another identity, the portal's fence check for it fails and the Admin view's quota or namespace writes stay disabled (admin guide). |
 | Portal namespace | portal arg `--namespace` | Default: the namespace the pod runs in (read from its ServiceAccount mount). The base does not set it; set it only if the mount is unavailable. |
 | Route host | a patch adding `/spec/host` to the Route `dra-gpu-portal` | Optional. Without it OpenShift generates a host under the ingress domain. Choose a host nobody has claimed (below). |
-| Packing, serialisation, moves | controller args 10 to 16 | See the admin guide. |
+| Packing, serialisation, position preference | controller args 10 to 14 | See the admin guide. |
 
 The commented patches in the example overlay show each entry. Argument patches address the `args` list by index, so apply them against the `deploy/base/*/deployment.yaml` of the same version. The controller's arguments, the ConfigMap and the policy literals must agree: if they do not, the policies refuse the controller's allocation pods or claims, or the users' requests. The test suite checks the base for this; check your overlay by rendering it:
 

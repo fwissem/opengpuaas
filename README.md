@@ -26,7 +26,6 @@ Milestone 2 (see [CHANGELOG.md](CHANGELOG.md)). It runs on OpenShift only. It is
 - the real MIG shapes and counters, including whether a device lists each counter set once;
 - the position attribute, and whether the "leaves the most large shapes" rule holds on overlapping MIG placements, before `--position-preference` is turned on;
 - the selector forms with a real scheduler (presence guards, per-type exclusion lists, the three-alternative shape);
-- how the driver behaves when a reservation is released and the claim is made again under the same name (moving unused reservations).
 
 Built: the controller, the portal with the Admin view, deletion after expiry, enabling namespaces and setting their duration limit from the portal, the metrics and their secure scraping, the preflight image pull check, and the OLM operator, bundle and catalog. **The OLM packaging is experimental**: the operator is tested with unit tests, envtest and dry runs, but it has never been installed through OLM on a cluster, and no bundle or catalog image has been built or pushed (the operator binary is part of the application image; [olm-packaging.md](docs/olm-packaging.md)). The Kustomize install is the verified path.
 
