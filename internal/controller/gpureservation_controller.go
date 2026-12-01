@@ -519,6 +519,13 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 		return r.finish(ctx, orig, &ga, res, err)
 	}
 
+	// At a start or a leader change, nothing is judged before the team label
+	// keys have been read once: no status, event or metric from a reconcile
+	// that only lacks them.
+	if !r.teamPublisher.Ready() {
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
+
 	// Admission runs until the assignment is admitted, which the finalizer
 	// records. An admitted assignment keeps its reservation when its spec is
 	// edited, and when its namespace loses its team, which the TeamAccess
@@ -531,7 +538,12 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 		if rejection != "" {
 			orig := ga.DeepCopy()
 			if reason == v1alpha1.ReasonSettingsUnreadable {
-				// Not a refusal: the key change requeues it (keysChanged).
+				// Not a refusal: the key change requeues it (keysChanged). A
+				// refused assignment keeps its refusal until then, so the
+				// same refusal is not counted twice.
+				if ga.Status.Phase == v1alpha1.PhaseFailed {
+					return ctrl.Result{}, nil
+				}
 				r.setPending(&ga, reason, rejection)
 			} else {
 				r.reject(&ga, reason, rejection)

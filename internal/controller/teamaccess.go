@@ -130,7 +130,10 @@ const settingsUnreadableMessage = "the team label key cannot be read from the po
 // (applySwitch). Losing access stops nothing: the assignment keeps its phase,
 // claim and consumers. pending is the expiry of a renewal held back; the
 // condition says so while access is not True. Unknown (SettingsUnreadable:
-// the key; TeamUnreadable: the team's GPUTeams) flags nothing: no event.
+// the key; TeamUnreadable: the team's GPUTeams) flags nothing: no event. A
+// condition already False keeps its status and reason (the last verdict)
+// and only says that it cannot be checked now, so that reading the same
+// verdict again is no transition and no second Warning.
 func (r *GPUReservationReconciler) applyTeamState(ga *v1alpha1.GPUReservation, st teamAccessState, pending *time.Time) {
 	held := ""
 	if pending != nil {
@@ -141,7 +144,11 @@ func (r *GPUReservationReconciler) applyTeamState(ga *v1alpha1.GPUReservation, s
 		if st.reason == v1alpha1.ReasonTeamUnreadable {
 			msg = teamUnreadableMessage(st)
 		}
-		setCondition(ga, v1alpha1.ConditionTeamAccess, metav1.ConditionUnknown, st.reason, msg+held)
+		status, reason := metav1.ConditionUnknown, st.reason
+		if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionTeamAccess); c != nil && c.Status == metav1.ConditionFalse {
+			status, reason = c.Status, c.Reason
+		}
+		setCondition(ga, v1alpha1.ConditionTeamAccess, status, reason, msg+held)
 		return
 	}
 	runs := fmt.Sprintf("this assignment keeps running until it expires at %s; it cannot be renewed", expiryText(ga))

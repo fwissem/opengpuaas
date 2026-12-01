@@ -64,6 +64,9 @@ type TeamPublisher struct {
 	// read included); the reconciler maps it to every GPUReservation. One
 	// pending event stands for any number of changes.
 	keysChanged chan event.GenericEvent
+	// ready is closed once the first read of the keys has been attempted;
+	// until then the reconciler leaves every GPUReservation as it is.
+	ready chan struct{}
 }
 
 // NewTeamPublisher builds the publisher. c must cache the parameter ConfigMap
@@ -80,6 +83,7 @@ func NewTeamPublisher(c cache.Cache, writer client.Client, params types.Namespac
 		trigger:  make(chan struct{}, 1),
 
 		keysChanged: make(chan event.GenericEvent, 1),
+		ready:       make(chan struct{}),
 	}
 	p.limit.Store(v1alpha1.MaxTeamNamespaces)
 	p.orgLimit.Store(v1alpha1.MaxTeamOrganisations)
@@ -99,6 +103,20 @@ func (p *TeamPublisher) Keys() (teams.Keys, bool) {
 		return *k, true
 	}
 	return teams.Keys{}, false
+}
+
+// Ready reports whether the first read of the keys has been attempted (Start).
+// No publisher has nothing to wait for.
+func (p *TeamPublisher) Ready() bool {
+	if p == nil {
+		return true
+	}
+	select {
+	case <-p.ready:
+		return true
+	default:
+		return false
+	}
 }
 
 // Notify asks for a publication; requests made while one is pending merge.
@@ -165,14 +183,17 @@ func (p *TeamPublisher) watch(ctx context.Context) {
 func (p *TeamPublisher) Start(ctx context.Context) error {
 	log := logf.FromContext(ctx).WithName("team-publisher")
 	ctx = logf.IntoContext(ctx, log)
-	p.watch(ctx)
-	// The keys are read before the first publication: no default stands in.
+	// The keys are read before the watches start and before the first
+	// publication: no default stands in, and the reconciler waits for this
+	// read (Ready) instead of judging assignments without keys.
 	rctx, cancel := context.WithTimeout(ctx, sizesTimeout)
 	if p.readKeys(rctx) {
 		k, _ := p.Keys()
 		log.Info("publishing the status of GPUTeams", "keys", k)
 	}
 	cancel()
+	close(p.ready)
+	p.watch(ctx)
 	p.Notify()
 	resync := time.NewTicker(p.resync)
 	defer resync.Stop()

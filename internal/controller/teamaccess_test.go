@@ -82,6 +82,36 @@ func TestTeamStateSettingsUnreadable(t *testing.T) {
 	}
 }
 
+// TestApplyTeamStateUnknownKeepsOff: access lost, then a reconcile that
+// cannot read the keys, then the same loss read again is one Warning: an
+// unreadable state keeps the last verdict (False, its reason), with a message
+// saying it cannot be checked now, so reading it again is no transition.
+func TestApplyTeamStateUnknownKeepsOff(t *testing.T) {
+	rec := record.NewFakeRecorder(4)
+	r := &GPUReservationReconciler{recorder: rec}
+	at := metav1.NewTime(time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC))
+	ga := &v1alpha1.GPUReservation{
+		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
+		Status:     v1alpha1.GPUReservationStatus{Team: "vision", ExpiresAt: &at},
+	}
+	off := judgeTeam(true, "", "vision", true)
+	off.key = testTeamLabel
+
+	r.applyTeamState(ga, off, nil)
+	r.applyTeamState(ga, judgeTeam(false, "", "vision", true), nil)
+	if c := teamAccess(ga); c == nil || c.Status != metav1.ConditionFalse || c.Reason != v1alpha1.ReasonNoTeamLabel ||
+		c.Message != settingsUnreadableMessage {
+		t.Errorf("TeamAccess while the keys cannot be read = %+v, want False/NoTeamLabel kept, saying the key cannot be read", c)
+	}
+	r.applyTeamState(ga, off, nil)
+	if c := teamAccess(ga); c == nil || c.Status != metav1.ConditionFalse || !strings.Contains(c.Message, "has no team") {
+		t.Errorf("TeamAccess once read again = %+v, want False/NoTeamLabel", c)
+	}
+	if n := len(rec.Events); n != 1 {
+		t.Errorf("%d events, want one Warning for the one loss of access", n)
+	}
+}
+
 // gpuTeamsUnreadable is a client whose GPUTeam list fails and that has no
 // claim.
 type gpuTeamsUnreadable struct{ client.Client }
@@ -471,4 +501,63 @@ func TestAssignmentsOfTeamByIndex(t *testing.T) {
 		got := testReconciler.assignmentsOfTeam(ctx, &v1alpha1.GPUTeam{Spec: v1alpha1.GPUTeamSpec{Team: mine}})
 		return len(list.Items) == 1 && slices.Equal(got, want), fmt.Sprintf("index %d items, mapper %v", len(list.Items), got)
 	})
+}
+
+// TestReconcileWaitsForTeamKeys: until the publisher has attempted its first
+// read of the keys (a start or a leader change), a reconcile leaves the
+// assignment as it is and comes back in a second: no status write, no event,
+// no metric. Once the read was attempted, a refusal is not repeated: with no
+// keys a Failed assignment keeps its refusal, and the same refusal under the
+// keys is no new event and no second count.
+func TestReconcileWaitsForTeamKeys(t *testing.T) {
+	ns := newNamespace(t, false)
+	ga := createAssignment(t, ns, "keys-wait", time.Hour)
+	failed := waitForAssignment(t, ga, "phase Failed, reason NoTeamLabel", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhaseFailed &&
+			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonNoTeamLabel)
+	})
+	rejected := counterValue(t, requestsRejected, v1alpha1.ReasonNoTeamLabel)
+
+	pub := NewTeamPublisher(nil, nil, policyParamsKey)
+	rec := record.NewFakeRecorder(8)
+	r := *testReconciler
+	r.teamPublisher, r.recorder = pub, rec
+	req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ga)}
+	unchanged := func(what string) {
+		t.Helper()
+		var got v1alpha1.GPUReservation
+		if err := k8sClient.Get(testCtx(t), req.NamespacedName, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.ResourceVersion != failed.ResourceVersion {
+			t.Errorf("%s: the assignment was written: %s", what, describe(&got))
+		}
+		select {
+		case e := <-rec.Events:
+			t.Errorf("%s: event %q, want none", what, e)
+		default:
+		}
+		if n := counterValue(t, requestsRejected, v1alpha1.ReasonNoTeamLabel); n != rejected {
+			t.Errorf("%s: %s{reason=NoTeamLabel} = %v, want %v", what, metricRequestsRejected, n, rejected)
+		}
+	}
+
+	res, err := r.Reconcile(testCtx(t), req)
+	if err != nil || res.RequeueAfter != time.Second {
+		t.Errorf("before the first read of the keys: Reconcile = %+v, %v; want a requeue after 1s", res, err)
+	}
+	unchanged("before the first read of the keys")
+
+	close(pub.ready) // the first read was attempted and found no valid keys
+	if _, err := r.Reconcile(testCtx(t), req); err != nil {
+		t.Fatal(err)
+	}
+	unchanged("with no valid keys")
+
+	keys, _ := testReconciler.teamPublisher.Keys()
+	pub.keys.Store(&keys)
+	if _, err := r.Reconcile(testCtx(t), req); err != nil {
+		t.Fatal(err)
+	}
+	unchanged("once the keys are read")
 }
