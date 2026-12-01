@@ -36,9 +36,12 @@ spec:
             # The values are those of the simulated driver; keep this entry at
             # index 3, the example overlay patches it by position.
             - --pools=gpu-a.example.com,gpu-b.example.com
-            # Image for the short-lived pod that makes the scheduler allocate a claim.
-            # It is a Red Hat UBI micro image pinned by digest.
-            - --allocation-pod-image=registry.access.redhat.com/ubi9/ubi-micro@sha256:dbd325b96bcd432dd42816d31412bdf1dc0fb973b79ed310344bc23c76c068db
+            # Image for the short-lived pod that makes the scheduler allocate a claim:
+            # the project image, the controller's own, running /usr/local/bin/hold.
+            # Keep it equal to the image above, as written here: an overlay's
+            # replacements copy the overlay's image into it by this exact value
+            # (deploy/overlays/example), and the operator sets it by name.
+            - --allocation-pod-image=example.invalid/opengpuaas:latest
             # Namespaces are considered only when they carry this label set to "true".
             - --opt-in-label=opengpuaas/enabled
             # Longest duration an assignment may request (7 days).

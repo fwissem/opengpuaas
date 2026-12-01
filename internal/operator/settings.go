@@ -42,16 +42,18 @@ const (
 // Images are the default images of the operator, from the environment of its
 // Deployment (the relatedImages of the ClusterServiceVersion).
 type Images struct {
-	Application   string
-	OAuthProxy    string
-	AllocationPod string
+	Application string
+	OAuthProxy  string
 }
 
 // Settings are the values the operator renders deploy/base with.
 type Settings struct {
-	Namespace             string
-	ApplicationImage      string
-	OAuthProxyImage       string
+	Namespace        string
+	ApplicationImage string
+	OAuthProxyImage  string
+	// AllocationPodImage is the application image (the allocation pod runs
+	// its /usr/local/bin/hold), held apart because the policy literal may
+	// carry the previous one while the Deployments change.
 	AllocationPodImage    string
 	RouteHost             string
 	Pools                 []string
@@ -93,7 +95,7 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 		Namespace:             or(spec.Namespace, DefaultNamespace),
 		ApplicationImage:      or(spec.Images.Application, images.Application),
 		OAuthProxyImage:       or(spec.Images.OAuthProxy, images.OAuthProxy),
-		AllocationPodImage:    or(spec.Images.AllocationPod, images.AllocationPod),
+		AllocationPodImage:    or(spec.Images.Application, images.Application),
 		RouteHost:             spec.Route.Host,
 		Pools:                 slices.Clone(spec.Pools),
 		ExtendedResourceNames: slices.Clone(spec.ExtendedResourceNames),
@@ -181,7 +183,7 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 		add("namespace %q is the operator's own namespace; the application needs a namespace of its own", s.Namespace)
 	}
 	for name, ref := range map[string]string{
-		"images.application": s.ApplicationImage, "images.oauthProxy": s.OAuthProxyImage, "images.allocationPod": s.AllocationPodImage,
+		"images.application": s.ApplicationImage, "images.oauthProxy": s.OAuthProxyImage,
 	} {
 		switch {
 		case ref == "":

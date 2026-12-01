@@ -18,8 +18,8 @@ const allocationClaimRef = "gpu"
 // allocationPodDeadline bounds how long an allocation pod may run. The
 // controller deletes the pod within seconds of the allocation; the deadline
 // only matters when the controller fails to, for example while it is down,
-// so that a pod running sleep infinity, whose eviction the admission policies
-// refuse, cannot hold up a node drain for long. A pod past the deadline
+// so that a pod that only waits to be stopped, whose eviction the admission
+// policies refuse, cannot hold up a node drain for long. A pod past the deadline
 // fails, and the controller deletes and recreates a failed allocation pod.
 // controller-restrictions-pods requires at most this value.
 const allocationPodDeadline int64 = 300
@@ -31,7 +31,9 @@ const allocationPodDeadline int64 = 300
 // with operator Exists, no value and no effect, which tolerates every
 // effect of that taint key: the claim's device is on one node, and a GPU
 // node is often tainted. controller-restrictions-pods admits exactly this
-// shape for the keys it lists.
+// shape for the keys it lists. The container runs /usr/local/bin/hold of the
+// project image (cmd/hold), which blocks until SIGTERM: the image has no
+// shell and no sleep.
 func buildAllocationPod(ga *v1alpha1.GPUReservation, claimName, image string, tolerationKeys []string) *corev1.Pod {
 	podLabels := objectLabels(ga)
 	podLabels[LabelRole] = RoleAllocation
@@ -63,7 +65,7 @@ func buildAllocationPod(ga *v1alpha1.GPUReservation, claimName, image string, to
 			Containers: []corev1.Container{{
 				Name:    "alloc",
 				Image:   image,
-				Command: []string{"/usr/bin/sleep", "infinity"},
+				Command: []string{"/usr/local/bin/hold"},
 				Resources: corev1.ResourceRequirements{
 					Requests: corev1.ResourceList{
 						corev1.ResourceCPU:    resource.MustParse("5m"),
