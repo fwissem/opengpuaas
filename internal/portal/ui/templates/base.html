@@ -3,34 +3,52 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{block "title" .}}GPU portal{{end}}</title>
+<title>{{block "title" .}}OpenGPUaaS{{end}}</title>
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/vendor/patternfly/patternfly.min.css">
 <link rel="stylesheet" href="/static/portal.css">
+<script src="/static/portal.js" defer></script>
 {{block "head" .}}{{end}}
 </head>
 <body>
-<header class="masthead">
-  <span class="brand">GPU portal</span>
-  <nav class="nav" aria-label="Main">
-    <a href="/inventory"{{if eq .Active "inventory"}} class="nav-link nav-current" aria-current="page"{{else}} class="nav-link"{{end}}>Inventory</a>
-    <a href="/namespaces"{{if eq .Active "namespaces"}} class="nav-link nav-current" aria-current="page"{{else}} class="nav-link"{{end}}>My namespaces</a>
-    <a href="/assign"{{if eq .Active "assign"}} class="nav-link nav-current" aria-current="page"{{else}} class="nav-link"{{end}}>Assign</a>
-    <a href="/help"{{if eq .Active "help"}} class="nav-link nav-current" aria-current="page"{{else}} class="nav-link"{{end}}>Help</a>
-    {{if .Admin}}<a href="/admin"{{if eq .Active "admin"}} class="nav-link nav-current" aria-current="page"{{else}} class="nav-link"{{end}}>Admin</a>{{else}}<span class="nav-link nav-disabled" aria-disabled="true">Admin</span>{{end}}
-  </nav>
-  <div class="user">
-    <span class="user-name">{{.User}}</span>
-    {{if .Admin}}<span class="label label-blue">Admin</span>{{end}}
-    {{if .User}}{{if .SignOutLink}}<a href="/sign-out" class="sign-out">Sign out</a>{{else}}<form method="post" action="/sign-out" class="inline-form sign-out">
-      <input type="hidden" name="{{.CSRFField}}" value="{{.CSRF}}">
-      <button type="submit" class="btn btn-secondary">Sign out</button>
-    </form>{{end}}{{end}}
-  </div>
+<div class="pf-v6-c-page shell">
+<a class="pf-v6-c-skip-to-content pf-v6-c-button pf-m-primary" href="#main">Skip to content</a>
+<header class="pf-v6-c-masthead pf-v6-theme-dark masthead">
+  <div class="pf-v6-c-masthead__main"><div class="pf-v6-c-masthead__brand"><span class="brand">OpenGPUaaS</span></div></div>
+  {{if .User}}<div class="pf-v6-c-masthead__content">
+    <nav class="pf-v6-c-nav pf-m-horizontal" aria-label="Main">
+      <ul class="pf-v6-c-nav__list" role="list">
+        <li class="pf-v6-c-nav__item"><a href="/inventory"{{if eq .Active "inventory"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="pf-v6-c-nav__link-text">Inventory</span></a></li>
+        <li class="pf-v6-c-nav__item"><a href="/namespaces"{{if eq .Active "namespaces"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="pf-v6-c-nav__link-text">My namespaces</span></a></li>
+        <li class="pf-v6-c-nav__item"><a href="/assign"{{if eq .Active "assign"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="pf-v6-c-nav__link-text">Assign</span></a></li>
+        <li class="pf-v6-c-nav__item"><a href="/help"{{if eq .Active "help"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="pf-v6-c-nav__link-text">Help</span></a></li>
+        {{if .Admin}}<li class="pf-v6-c-nav__item"><a href="/admin"{{if eq .Active "admin"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="pf-v6-c-nav__link-text">Admin</span></a></li>{{end}}
+      </ul>
+    </nav>
+    <div class="user">
+      <span class="user-name">{{.User}}</span>
+      {{if .Admin}}<span class="pf-v6-c-label pf-m-blue"><span class="pf-v6-c-label__content"><span class="pf-v6-c-label__text">Admin</span></span></span>{{end}}
+      {{if .SignOutLink}}<a href="/sign-out" class="pf-v6-c-button pf-m-secondary pf-m-small"><span class="pf-v6-c-button__text">Sign out</span></a>{{else}}<form method="post" action="/sign-out" class="inline-form sign-out">
+        <input type="hidden" name="{{.CSRFField}}" value="{{.CSRF}}">
+        <button type="submit" class="pf-v6-c-button pf-m-secondary pf-m-small"><span class="pf-v6-c-button__text">Sign out</span></button>
+      </form>{{end}}
+    </div>
+  </div>{{end}}
 </header>
-<main class="page">
+<div class="pf-v6-c-page__main-container">
+<main class="pf-v6-c-page__main" id="main" tabindex="-1">
+<section class="pf-v6-c-page__main-section"><div class="pf-v6-c-page__main-body">
 {{if .WritesDisabled}}<div class="alert alert-danger" role="alert">{{.WritesDisabled}}</div>{{end}}
+{{if .Flash}}<div class="pf-v6-c-alert pf-m-inline pf-m-success" role="status" data-toast>
+  <div class="pf-v6-c-alert__icon"><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm3.3 5.3-4 4a.75.75 0 0 1-1.06 0L4.7 8.77a.75.75 0 1 1 1.06-1.06l1 1 3.47-3.47a.75.75 0 1 1 1.06 1.06Z"/></svg></div>
+  <p class="pf-v6-c-alert__title"><span class="pf-v6-screen-reader">Success alert: </span>{{.Flash}}</p>
+</div>{{end}}
 {{block "content" .}}{{end}}
+</div></section>
 </main>
+</div>
+<ul class="pf-v6-c-alert-group pf-m-toast" role="list" aria-live="polite" id="toasts"></ul>
+</div>
 </body>
 </html>
 {{define "adminnav"}}

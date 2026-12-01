@@ -22,7 +22,7 @@ func TestInventoryPage(t *testing.T) {
 	checkSecurityHeaders(t, rec.Header())
 	body := rec.Body.String()
 	for _, want := range []string{
-		"<title>Inventory - GPU portal</title>",
+		"<title>Inventory - OpenGPUaaS</title>",
 		`href="/static/portal.css"`,
 		"<h2>pool-a</h2>",
 		"<h2>pool-b</h2>",
@@ -38,19 +38,18 @@ func TestInventoryPage(t *testing.T) {
 		">alice</span>",
 		"My namespaces",
 		"Assign",
-		"Admin",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
 		}
 	}
 	// A user without the admin marker gets no Admin badge.
-	if strings.Contains(body, "label-blue") {
+	if strings.Contains(body, "pf-m-blue") {
 		t.Error("an ordinary user sees the Admin badge")
 	}
 	// No inline script or style, no external origin.
 	for _, bad := range []string{"<script", "<style", " style=", " onclick=", "http://", "https://", "javascript:"} {
-		if strings.Contains(body, bad) {
+		if strings.Contains(noPortalScript(body), bad) {
 			t.Errorf("page contains %q", bad)
 		}
 	}
@@ -60,7 +59,7 @@ func TestInventoryPageAdminBadge(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	body := s.do("GET", "/inventory", "root").Body.String()
-	if !strings.Contains(body, `<span class="label label-blue">Admin</span>`) {
+	if !strings.Contains(body, `<span class="pf-v6-c-label__text">Admin</span>`) {
 		t.Error("an administrator does not see the Admin badge")
 	}
 }
@@ -236,8 +235,8 @@ func TestEmbeddedFilesOnly(t *testing.T) {
 		}
 	}
 	// Nothing in the templates or the static files reaches outside, and none
-	// holds a script or an event handler attribute (the policy, script-src
-	// 'none', would refuse them anyway).
+	// holds an inline script or an event handler attribute (the policy,
+	// script-src 'self', would refuse them anyway).
 	for name, fsys := range map[string]fs.FS{"templates": ui.Templates(), "static": ui.Static()} {
 		err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
@@ -248,6 +247,9 @@ func TestEmbeddedFilesOnly(t *testing.T) {
 				return err
 			}
 			for _, bad := range []string{"cdn.", "//fonts.", "<script", "@import"} {
+				if bad == "<script" && strings.Count(string(data), bad) == strings.Count(string(data), portalScript) {
+					continue
+				}
 				if strings.Contains(string(data), bad) {
 					t.Errorf("%s/%s contains %q", name, p, bad)
 				}

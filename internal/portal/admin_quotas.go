@@ -299,7 +299,7 @@ func (s *Server) handleAdminQuotaCreate(w http.ResponseWriter, r *http.Request, 
 	}
 	s.adminAudit(ctx, id, verbCreate, resourceQuotas, ns, q.Name, quotaRef(q), reasonAdminQuotaCreated,
 		fmt.Sprintf("GPU quota of pool %s set to %d devices by administrator %s through the portal", pool, n, id.User))
-	http.Redirect(w, r, f.back, http.StatusSeeOther)
+	redirectDone(w, r, f.back, "quota-saved")
 }
 
 // managedQuotaTarget reads the quota a write names, as the form showed it
@@ -368,7 +368,7 @@ func (s *Server) handleAdminQuotaUpdate(w http.ResponseWriter, r *http.Request, 
 	}
 	s.adminAudit(r.Context(), id, verbPatch, resourceQuotas, q.Namespace, q.Name, quotaRef(q), reasonAdminQuotaUpdated,
 		fmt.Sprintf("GPU quota of pool %s set to %d devices by administrator %s through the portal", pool, n, id.User))
-	http.Redirect(w, r, f.back, http.StatusSeeOther)
+	redirectDone(w, r, f.back, "quota-saved")
 }
 
 func (s *Server) handleAdminQuotaDelete(w http.ResponseWriter, r *http.Request, id auth.Identity, _ FreshChecker) {
@@ -387,7 +387,7 @@ func (s *Server) handleAdminQuotaDelete(w http.ResponseWriter, r *http.Request, 
 	}
 	s.adminAudit(r.Context(), id, verbDelete, resourceQuotas, q.Namespace, q.Name, quotaRef(q), reasonAdminQuotaDeleted,
 		fmt.Sprintf("GPU quota of pool %s deleted by administrator %s through the portal", pool, id.User))
-	http.Redirect(w, r, f.back, http.StatusSeeOther)
+	redirectDone(w, r, f.back, "quota-removed")
 }
 
 // quotaWritesEnabled answers 503 with the reason when the quota fence check

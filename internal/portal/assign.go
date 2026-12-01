@@ -467,7 +467,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		return
 	}
 	s.log.Info("assignment created", "user", id.User, "namespace", in.namespace, "name", name, "pool", page.Pool, "memory", size.Memory, "duration", d.String())
-	http.Redirect(w, r, routeNamespacesPage+"#"+in.namespace+"/"+name, http.StatusSeeOther)
+	redirectDone(w, r, routeNamespacesPage+"#"+in.namespace+"/"+name, "assigned")
 }
 
 // renderAssignForm shows the Assign form again with its error.
@@ -714,7 +714,7 @@ func (s *Server) releaseAssignment(w http.ResponseWriter, r *http.Request, id au
 		s.log.Info("assignment released", "user", id.User, "namespace", ga.Namespace, "name", ga.Name)
 		s.userEvent(r.Context(), ga, reasonPortalReleased, "Released by "+id.User+" through the portal")
 	}
-	http.Redirect(w, r, f.back, http.StatusSeeOther)
+	redirectDone(w, r, f.back, "released")
 }
 
 func (s *Server) handleRenew(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker) {
@@ -789,7 +789,7 @@ func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth
 		s.log.Info("assignment renewed", "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "duration", d.String())
 		s.userEvent(r.Context(), ga, reasonPortalRenewed, "Renewed by "+id.User+" through the portal: duration "+formatDuration(d))
 	}
-	http.Redirect(w, r, f.back, http.StatusSeeOther)
+	redirectDone(w, r, f.back, "renewed")
 }
 
 // messagePage is the data of a page that only says something.

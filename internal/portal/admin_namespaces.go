@@ -226,7 +226,7 @@ func (s *Server) writeNamespace(w http.ResponseWriter, r *http.Request, id auth.
 		}
 		s.adminAudit(ctx, id, verbPatch, resourceNamespaces, ns, ns, namespaceRef(&obj), c.reason, c.message,
 			"change", c.what, "field", c.field, "key", c.key, "value", value, "removed", c.value == nil)
-		http.Redirect(w, r, f.back, http.StatusSeeOther)
+		redirectDone(w, r, f.back, "namespace-saved")
 		return
 	}
 }

@@ -33,7 +33,7 @@ body {
   margin: 0;
   background: var(--pf-black-100);
   color: var(--pf-black-900);
-  font-family: var(--pf-font);
+  font-family: var(--pf-t--global--font--family--body, var(--pf-font));
   font-size: 14px;
   line-height: 1.5;
 }
@@ -47,33 +47,48 @@ h3 { font-size: 14px; font-weight: 600; margin: 16px 0 8px; }
 
 .muted { color: var(--pf-black-500); }
 
-/* Masthead and navigation */
+/* Shell: PatternFly masthead (a dark zone), horizontal nav, toasts. The dark
+   tokens exist only on :root.pf-v6-theme-dark, so the masthead maps the
+   semantic tokens it uses to the dark palette itself. */
+.shell { min-height: 100vh; grid-template-areas: "header" "main"; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+.shell .pf-v6-c-page__main-container { grid-area: main; --pf-v6-c-page__main-container--BackgroundColor: transparent; border: 0; border-radius: 0; box-shadow: none; margin: 0; max-height: none; }
+.shell .pf-v6-c-page__main { overflow: visible; }
+.shell .pf-v6-c-page__main-body { max-width: 75rem; margin: 0 auto; }
 .masthead {
-  display: flex;
-  align-items: center;
-  gap: 24px;
-  padding: 0 24px;
-  height: 56px;
-  background: var(--pf-dark);
-  color: var(--pf-white);
+  grid-area: header;
+  display: flex; align-items: stretch; gap: 2rem;
+  min-height: 3.5rem; padding: 0 1.5rem;
+  color-scheme: dark;
+  background-color: var(--pf-t--color--gray--90);
+  --pf-t--global--text--color--regular: var(--pf-t--color--white);
+  --pf-t--global--text--color--subtle: var(--pf-t--color--gray--30);
+  --pf-t--global--border--color--default: var(--pf-t--color--gray--70);
+  --pf-t--global--color--brand--default: var(--pf-t--color--blue--30);
+  --pf-t--global--color--brand--hover: var(--pf-t--color--blue--20);
+  --pf-t--global--color--brand--clicked: var(--pf-t--color--blue--20);
+  --pf-t--global--text--color--link--default: var(--pf-t--color--blue--30);
+  --pf-t--global--text--color--link--hover: var(--pf-t--color--blue--20);
+  --pf-t--global--background--color--action--plain--hover: var(--pf-t--color--gray--80);
+  color: var(--pf-t--color--white);
 }
-.brand { font-size: 16px; font-weight: 600; }
-.nav { display: flex; flex: 1; gap: 4px; height: 100%; }
-.nav-link {
-  display: flex;
-  align-items: center;
-  padding: 0 16px;
-  color: #c7c7c7;
-  border-bottom: 3px solid transparent;
-}
-a.nav-link:hover, a.nav-link:focus { color: var(--pf-white); text-decoration: none; }
-.nav-current { color: var(--pf-white); border-bottom-color: var(--pf-blue-300); }
-.nav-disabled { color: #8a8d90; cursor: not-allowed; }
-.user { display: flex; align-items: center; gap: 8px; }
-.sign-out .btn { padding: 2px 12px; }
+.masthead .pf-v6-c-masthead__main { display: flex; align-items: center; }
+.masthead .pf-v6-c-masthead__content { display: flex; flex-wrap: nowrap; align-items: stretch; flex: 1 1 auto; gap: 1rem; min-width: 0; }
+.masthead .pf-v6-c-nav { display: flex; flex: 1 1 auto; min-width: 0; align-items: stretch; margin: 0; padding: 0; overflow: visible; background: transparent; --pf-v6-c-nav--m-horizontal__item--accent--offset: 0px; }
+.masthead .pf-v6-c-nav__list { display: flex; flex: 1 1 auto; align-items: stretch; margin: 0; padding: 0; list-style: none; }
+.masthead .pf-v6-c-nav__item { display: flex; align-items: center; flex: none; }
+.masthead .pf-v6-c-nav__link { color: var(--pf-t--color--gray--30); }
+.masthead .pf-v6-c-nav__link:hover, .masthead .pf-v6-c-nav__link.pf-m-current { color: var(--pf-t--color--white); }
+.brand { font-family: var(--pf-t--global--font--family--heading); font-weight: 700; font-size: 1.125rem; letter-spacing: 0.01em; white-space: nowrap; }
+.user { display: flex; align-items: center; gap: 0.5rem; align-self: center; white-space: nowrap; }
+.sign-out { margin: 0; }
+.masthead a:hover, .masthead a:focus { text-decoration: none; }
+.pf-v6-c-skip-to-content { position: absolute; z-index: 1000; inset-block-start: 0.5rem; inset-inline-start: 0.5rem; transform: translateY(-300%); }
+.pf-v6-c-skip-to-content:focus { transform: none; }
+.pf-v6-c-alert-group.pf-m-toast:empty { display: none; }
+.pf-v6-c-alert-group__item + .pf-v6-c-alert-group__item { margin-block-start: 0.5rem; }
+.pf-v6-c-alert svg { vertical-align: -0.125em; }
 
 /* Page */
-.page { max-width: 1200px; margin: 0 auto; padding: 24px; }
 .page-header { margin-bottom: 16px; }
 
 /* Cards */
@@ -186,7 +201,5 @@ input[type="number"] { width: 6em; padding: 4px 8px; font: inherit; border: 1px 
 .bar::-moz-progress-bar { background: var(--pf-blue-300); }
 
 @media (max-width: 720px) {
-  .masthead { flex-wrap: wrap; height: auto; padding: 8px 16px; }
-  .page { padding: 16px; }
   .table { display: block; overflow-x: auto; }
 }

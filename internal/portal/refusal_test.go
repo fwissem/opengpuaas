@@ -35,7 +35,7 @@ func wantRefusalPage(t *testing.T, rec *httptest.ResponseRecorder, code int, sen
 	if !strings.Contains(body, "<p><a href=\"/") {
 		t.Fatalf("no way back:\n%s", body)
 	}
-	if strings.Contains(body, `label-blue">Admin`) {
+	if strings.Contains(body, `pf-m-blue`) {
 		t.Fatalf("a refusal shows the Admin marker:\n%s", body)
 	}
 	checkSecurityHeaders(t, rec.Header())
@@ -292,7 +292,7 @@ func TestRefusalPages(t *testing.T) {
 				body := rec.Body.String()
 				if rec.Code != tt.code || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") ||
 					!strings.Contains(body, html.EscapeString(tt.text)) || !strings.Contains(body, `class="alert alert-danger"`) ||
-					!strings.Contains(body, `name="csrf_token" value="`) || strings.Contains(body, `label-blue">Admin`) {
+					!strings.Contains(body, `name="csrf_token" value="`) || strings.Contains(body, `pf-m-blue`) {
 					t.Fatalf("code %d, want %d and the form with %q:\n%s", rec.Code, tt.code, tt.text, body)
 				}
 				checkSecurityHeaders(t, rec.Header())
