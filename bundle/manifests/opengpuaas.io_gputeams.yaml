@@ -84,7 +84,8 @@ spec:
               by the controller.
             properties:
               conditions:
-                description: 'Conditions: NamespacesFound, Unique, NamespacesTruncated.'
+                description: 'Conditions: NamespacesFound, Unique, NamespacesTruncated,
+                  OrganisationsTruncated.'
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -162,6 +163,12 @@ spec:
                   published for.
                 format: int64
                 type: integer
+              organisationCount:
+                description: |-
+                  OrganisationCount is the true number of organisations; the list is
+                  truncated past 64 (condition OrganisationsTruncated).
+                format: int32
+                type: integer
               organisations:
                 description: |-
                   Organisations are the organisation label values of the team's
@@ -177,9 +184,10 @@ spec:
         type: object
         x-kubernetes-validations:
         - message: metadata.name must equal spec.team when the team value is a valid
-            name
-          rule: '!self.spec.team.matches(''^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'') || self.metadata.name
-            == self.spec.team'
+            name, and must contain a dot otherwise (so that a free name never takes
+            the name another team is forced to use)
+          rule: 'self.spec.team.matches(''^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'') ? self.metadata.name
+            == self.spec.team : self.metadata.name.contains(''.'')'
     served: true
     storage: true
     subresources:

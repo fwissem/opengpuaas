@@ -17,18 +17,27 @@ const (
 	// team has more namespaces than status.namespaces can list;
 	// status.namespaceCount stays exact.
 	GPUTeamNamespacesTruncated = "NamespacesTruncated"
+	// GPUTeamOrganisationsTruncated is true (reason TooManyOrganisations)
+	// while the team has more organisations than status.organisations can
+	// list; status.organisationCount stays exact.
+	GPUTeamOrganisationsTruncated = "OrganisationsTruncated"
 )
 
 // Reasons of the GPUTeam conditions.
 const (
-	ReasonNoNamespaces      = "NoNamespaces"
-	ReasonDuplicateTeam     = "DuplicateTeam"
-	ReasonTooManyNamespaces = "TooManyNamespaces"
+	ReasonNoNamespaces         = "NoNamespaces"
+	ReasonDuplicateTeam        = "DuplicateTeam"
+	ReasonTooManyNamespaces    = "TooManyNamespaces"
+	ReasonTooManyOrganisations = "TooManyOrganisations"
 )
 
 // MaxTeamNamespaces bounds status.namespaces of a GPUTeam (the CRD's
 // MaxItems).
 const MaxTeamNamespaces = 1024
+
+// MaxTeamOrganisations bounds status.organisations of a GPUTeam (the CRD's
+// MaxItems).
+const MaxTeamOrganisations = 64
 
 // GPUTeamSpec is the desired state of a GPUTeam: the administrator's
 // settings for one team, which is every namespace that carries the team label
@@ -71,10 +80,14 @@ type GPUTeamStatus struct {
 	// +kubebuilder:validation:MaxItems=64
 	// +listType=set
 	Organisations []string `json:"organisations,omitempty"`
+	// OrganisationCount is the true number of organisations; the list is
+	// truncated past 64 (condition OrganisationsTruncated).
+	// +optional
+	OrganisationCount int32 `json:"organisationCount,omitempty"`
 	// ObservedGeneration is the generation of the spec last published for.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
-	// Conditions: NamespacesFound, Unique, NamespacesTruncated.
+	// Conditions: NamespacesFound, Unique, NamespacesTruncated, OrganisationsTruncated.
 	// +optional
 	// +listType=map
 	// +listMapKey=type
@@ -87,7 +100,7 @@ type GPUTeamStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster,shortName=gput
-// +kubebuilder:validation:XValidation:rule="!self.spec.team.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$') || self.metadata.name == self.spec.team",message="metadata.name must equal spec.team when the team value is a valid name"
+// +kubebuilder:validation:XValidation:rule="self.spec.team.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$') ? self.metadata.name == self.spec.team : self.metadata.name.contains('.')",message="metadata.name must equal spec.team when the team value is a valid name, and must contain a dot otherwise (so that a free name never takes the name another team is forced to use)"
 // +kubebuilder:printcolumn:name="Team",type=string,JSONPath=`.spec.team`
 // +kubebuilder:printcolumn:name="Enabled",type=boolean,JSONPath=`.spec.enabled`
 // +kubebuilder:printcolumn:name="Namespaces",type=integer,JSONPath=`.status.namespaceCount`

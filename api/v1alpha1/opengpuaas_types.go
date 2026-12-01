@@ -12,7 +12,7 @@ const OpenGPUaaSName = "cluster"
 // OpenGPUaaSSpec is the configuration of the application the operator
 // installs. Each field maps to a value of the private Kustomize overlay; the
 // operator renders deploy/base with these values.
-// +kubebuilder:validation:XValidation:rule="!has(self.organisationLabel) || size(self.organisationLabel) == 0 || self.organisationLabel != (has(self.teamLabel) ? self.teamLabel : 'opengpuaas.io/team')",message="organisationLabel must differ from teamLabel"
+// +kubebuilder:validation:XValidation:rule="!has(self.organisationLabel) || size(self.organisationLabel) == 0 || self.organisationLabel != ((!has(self.teamLabel) || size(self.teamLabel) == 0) ? 'opengpuaas.io/team' : self.teamLabel)",message="organisationLabel must differ from teamLabel"
 type OpenGPUaaSSpec struct {
 	// Namespace is the application's namespace. It cannot be changed after
 	// creation and may not be a system namespace. It must not exist yet, or
@@ -83,7 +83,9 @@ type OpenGPUaaSSpec struct {
 	// TeamLabel is the namespace label key whose value is the team of the
 	// namespace: a team is every namespace that carries the same value. A
 	// label key, with or without a prefix. The operator writes it into the policy
-	// parameters, which the controller and the portal read live.
+	// parameters, which the controller and the portal read live. A prefix of
+	// kubernetes.io, k8s.io or openshift.io (or a subdomain of them) is
+	// refused: the platform sets such labels on every namespace.
 	// +optional
 	// +kubebuilder:default="opengpuaas.io/team"
 	// +kubebuilder:validation:MaxLength=317
@@ -91,7 +93,8 @@ type OpenGPUaaSSpec struct {
 
 	// OrganisationLabel is the optional namespace label key that groups
 	// teams into organisations, for display and reports only. Empty: no
-	// organisations anywhere. It differs from the team label.
+	// organisations anywhere. It differs from the team label, and the
+	// reserved prefixes of the team label are refused here too.
 	// +optional
 	// +kubebuilder:validation:MaxLength=317
 	OrganisationLabel string `json:"organisationLabel,omitempty"`
