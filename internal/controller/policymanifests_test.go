@@ -74,6 +74,11 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		t.Fatalf("no --pools in the Deployment's args %v", dep.Spec.Template.Spec.Containers[0].Args)
 	}
 	checkArgPositions(t, dep.Spec.Template.Spec.Containers[0].Args)
+	// --allocation-pod-image: the controller's own image, as written, which
+	// the example overlay's replacements find by this value.
+	if img := dep.Spec.Template.Spec.Containers[0].Image; args["allocation-pod-image"] != img {
+		t.Errorf("the Deployment's --allocation-pod-image=%q, want the controller's image %q", args["allocation-pod-image"], img)
+	}
 	// --packing: a valid mode, the default; the claim shapes of both modes
 	// are what controller-restrictions-claims admits.
 	cfg := Config{Pools: pools, AllocationPodImage: "x", OptInLabel: "x", MaxDuration: 1, Packing: args["packing"]}

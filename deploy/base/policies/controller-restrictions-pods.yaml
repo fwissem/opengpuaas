@@ -60,8 +60,11 @@ spec:
       expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     - name: optInLabel
       expression: '"opengpuaas/enabled"'
+    # The project image, the controller's own (the allocation pod runs its
+    # /usr/local/bin/hold): an overlay's replacements copy the controller
+    # Deployment's image here (deploy/overlays/example), the operator sets it.
     - name: allocationPodImage
-      expression: '"registry.access.redhat.com/ubi9/ubi-micro@sha256:dbd325b96bcd432dd42816d31412bdf1dc0fb973b79ed310344bc23c76c068db"'
+      expression: '"example.invalid/opengpuaas:latest"'
     # The taint keys of --allocation-pod-tolerations, as a list of strings in
     # the same order (["nvidia.com/gpu"] for the GPU Operator's taint).
     - name: allocationPodTolerationKeys
@@ -163,9 +166,9 @@ spec:
     - expression: >-
         !variables.checkCreate ||
         (variables.singleContainer &&
-         has(variables.container.command) && variables.container.command == ["/usr/bin/sleep", "infinity"] &&
+         has(variables.container.command) && variables.container.command == ["/usr/local/bin/hold"] &&
          (!has(variables.container.args) || size(variables.container.args) == 0))
-      message: "a pod created by the GPU portal controller must run /usr/bin/sleep infinity, with no other arguments"
+      message: "a pod created by the GPU portal controller must run /usr/local/bin/hold, with no arguments"
       reason: Forbidden
     - expression: >-
         !variables.checkCreate ||
