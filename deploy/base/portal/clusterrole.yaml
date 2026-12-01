@@ -31,6 +31,10 @@ rules:
   - apiGroups: [""]
     resources: ["namespaces", "resourcequotas"]
     verbs: ["get", "list", "watch"]
+  # Read the GPUTeams (step 6 shows them). Read only.
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gputeams"]
+    verbs: ["get", "list", "watch"]
   # Resolve the forwarded access token into the user and groups.
   - apiGroups: ["authentication.k8s.io"]
     resources: ["tokenreviews"]

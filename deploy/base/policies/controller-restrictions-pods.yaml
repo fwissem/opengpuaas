@@ -69,6 +69,10 @@ spec:
     # the same order (["nvidia.com/gpu"] for the GPU Operator's taint).
     - name: allocationPodTolerationKeys
       expression: "[]"
+    # The team label key (unused until the team label replaces optInLabel);
+    # the example overlay copies params.yaml teamLabel here.
+    - name: teamLabel
+      expression: '"opengpuaas.io/team"'
     # Which request this is.
     - name: isController
       expression: request.userInfo.username == variables.controllerServiceAccount

@@ -126,6 +126,8 @@ func customSpec() v1alpha1.OpenGPUaaSSpec {
 		ExtendedResourceNames: []string{"example.com/gpu"},
 		Attributes:            v1alpha1.OpenGPUaaSAttributes{Product: "productName", Card: "parentUUID", Position: &pos},
 		OptInLabel:            "example.com/gpu-enabled",
+		TeamLabel:             "example.com/squad",
+		OrganisationLabel:     "example.com/division",
 		MaxDuration:           &metav1.Duration{Duration: 72 * time.Hour},
 		DefaultDuration:       &metav1.Duration{Duration: 8 * time.Hour},
 		ExpiryGrace:           &grace,
@@ -273,7 +275,7 @@ func TestRenderAppliesSettings(t *testing.T) {
 	}
 
 	cm := decode[corev1.ConfigMap](t, r.Find("ConfigMap", PolicyParamsConfigMap))
-	wantCM := map[string]string{"pools": pools, "optInLabel": s.OptInLabel, "maxDuration": "72h", "controllerServiceAccount": ctrlSA, "portalServiceAccount": portalSA}
+	wantCM := map[string]string{"pools": pools, "optInLabel": s.OptInLabel, "teamLabel": s.TeamLabel, "organisationLabel": s.OrganisationLabel, "maxDuration": "72h", "controllerServiceAccount": ctrlSA, "portalServiceAccount": portalSA}
 	if !reflect.DeepEqual(cm.Data, wantCM) {
 		t.Errorf("parameters %v, want %v", cm.Data, wantCM)
 	}
@@ -283,6 +285,7 @@ func TestRenderAppliesSettings(t *testing.T) {
 		"controllerServiceAccount":    strconv.Quote(cm.Data["controllerServiceAccount"]),
 		"portalServiceAccount":        strconv.Quote(cm.Data["portalServiceAccount"]),
 		"optInLabel":                  strconv.Quote(c["--opt-in-label"]),
+		"teamLabel":                   strconv.Quote(s.TeamLabel),
 		"pools":                       celList(strings.Split(c["--pools"], ",")),
 		"allocationPodImage":          strconv.Quote(c["--allocation-pod-image"]),
 		"extendedResourceNames":       `["example.com/gpu"]`,
@@ -339,7 +342,7 @@ func TestRenderAppliesSettings(t *testing.T) {
 }
 
 // TestConfigMapsCarryOnlyOperatorKeys checks the field-manager boundary:
-// the operator applies only its five parameter keys and the public URL, so
+// the operator applies only its seven parameter keys and the public URL, so
 // server-side apply never takes the controller's sizes.* keys or the
 // administrators' fullCardOnly.* keys.
 func TestConfigMapsCarryOnlyOperatorKeys(t *testing.T) {
@@ -351,7 +354,7 @@ func TestConfigMapsCarryOnlyOperatorKeys(t *testing.T) {
 			keys = append(keys, k)
 		}
 		slices.Sort(keys)
-		want := []string{"controllerServiceAccount", "maxDuration", "optInLabel", "pools", "portalServiceAccount"}
+		want := []string{"controllerServiceAccount", "maxDuration", "optInLabel", "organisationLabel", "pools", "portalServiceAccount", "teamLabel"}
 		if !slices.Equal(keys, want) {
 			t.Errorf("ConfigMap %s applies keys %v, want %v", u.GetName(), keys, want)
 		}
