@@ -13,10 +13,12 @@
 # whose pool is not listed is refused by rule (c) of gpureservation-policy,
 # and the controller writes no figures on it.
 #
-# Both rules run only when the spec changes (CREATE, or an UPDATE of the
-# spec, such as a renewal). A metadata-only UPDATE, such as the controller
-# removing its release finalizer, and a DELETE always pass, so a release
-# never hangs on a pool switched off or on sizes that changed.
+# The switch refuses a CREATE and a renewal only (a longer spec.duration,
+# which moves the expiry later, as the controller's applyDuration reads
+# it); a shortening passes. The size rule runs only when the size is set.
+# A metadata-only UPDATE, such as the controller removing its release
+# finalizer, and a DELETE always pass, so a release never hangs on a pool
+# switched off or on sizes that changed.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -39,8 +41,12 @@ spec:
       expression: has(object.spec.pool) && params.metadata.name == object.spec.pool
     - name: isCreate
       expression: request.operation == "CREATE"
-    - name: specChanged
-      expression: variables.isCreate || object.spec != oldObject.spec
+    # The expiry is the creation time plus spec.duration: a longer duration
+    # renews. spec.duration is a required string that the CRD checks with
+    # duration().
+    - name: renewal
+      expression: >-
+        !variables.isCreate && duration(object.spec.duration) > duration(oldObject.spec.duration)
     # spec.memory is an int-or-string: string() gives the string as written,
     # or the integer's digits, which quantity() reads the same.
     - name: memory
@@ -70,7 +76,7 @@ spec:
     # A pool switched off takes no new reservation and no renewal; nothing
     # running is stopped.
     - expression: >-
-        !variables.thisPool || !variables.specChanged || !has(params.spec.enabled) || params.spec.enabled
+        !variables.thisPool || !(variables.isCreate || variables.renewal) || !has(params.spec.enabled) || params.spec.enabled
       message: "the pool is switched off by an administrator"
       messageExpression: >-
         "pool " + object.spec.pool + " is switched off by an administrator"

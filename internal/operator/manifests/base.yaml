@@ -2306,9 +2306,10 @@ spec:
     reason: Forbidden
   - expression: '!variables.isController || variables.isStatus || (object.metadata.name
       in variables.pools && object.spec.enabled == true && (!has(object.spec.displayName)
-      || object.spec.displayName == ""))'
+      || object.spec.displayName == "") && !has(object.metadata.ownerReferences) &&
+      !has(object.metadata.finalizers))'
     message: the GPU portal controller may create a GPUPool only for a pool it offers,
-      switched on and without a display name
+      switched on, without a display name, owner or finalizer
     reason: Forbidden
   variables:
   - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
@@ -2464,8 +2465,8 @@ spec:
     apiVersion: opengpuaas.io/v1alpha1
     kind: GPUPool
   validations:
-  - expression: '!variables.thisPool || !variables.specChanged || !has(params.spec.enabled)
-      || params.spec.enabled'
+  - expression: '!variables.thisPool || !(variables.isCreate || variables.renewal)
+      || !has(params.spec.enabled) || params.spec.enabled'
     message: the pool is switched off by an administrator
     messageExpression: '"pool " + object.spec.pool + " is switched off by an administrator"'
     reason: Forbidden
@@ -2491,8 +2492,8 @@ spec:
     name: thisPool
   - expression: request.operation == "CREATE"
     name: isCreate
-  - expression: variables.isCreate || object.spec != oldObject.spec
-    name: specChanged
+  - expression: '!variables.isCreate && duration(object.spec.duration) > duration(oldObject.spec.duration)'
+    name: renewal
   - expression: 'has(object.spec.memory) ? string(object.spec.memory) : ""'
     name: memory
   - expression: 'variables.isCreate || variables.memory != (has(oldObject.spec.memory)

@@ -6,7 +6,9 @@
 #    as whoever may escalate ClusterRoles). A role that grants
 #    gpupools/status to anyone else does not make them a writer;
 #  - the controller creates the GPUPool of a pool it offers, with the
-#    defaults only: a name in its pool list, switched on, no display name.
+#    defaults only: a name in its pool list, switched on, no display name,
+#    no owner reference (the garbage collector would delete a pool switched
+#    off, which the controller recreates switched on) and no finalizer.
 #    It cannot prepare the spec of a pool it would adopt later (it may not
 #    update or delete a GPUPool at all: its ClusterRole grants neither).
 # Cluster administrators keep full control: they create GPUPools and edit
@@ -54,8 +56,9 @@ spec:
     - expression: >-
         !variables.isController || variables.isStatus ||
         (object.metadata.name in variables.pools && object.spec.enabled == true &&
-        (!has(object.spec.displayName) || object.spec.displayName == ""))
-      message: "the GPU portal controller may create a GPUPool only for a pool it offers, switched on and without a display name"
+        (!has(object.spec.displayName) || object.spec.displayName == "") &&
+        !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers))
+      message: "the GPU portal controller may create a GPUPool only for a pool it offers, switched on, without a display name, owner or finalizer"
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

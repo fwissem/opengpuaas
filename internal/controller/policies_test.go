@@ -2034,7 +2034,7 @@ func TestViewAndAdminRoles(t *testing.T) {
 // gpupool-write-protection.
 const (
 	gpupoolStatusDenial = "the status of a GPUPool is written only by the GPU portal controller and cluster administrators"
-	gpupoolCreateDenial = "the GPU portal controller may create a GPUPool only for a pool it offers, switched on and without a display name"
+	gpupoolCreateDenial = "the GPU portal controller may create a GPUPool only for a pool it offers, switched on, without a display name, owner or finalizer"
 )
 
 // TestPolicyGPUPoolWrites: admission reads GPUPool.status (sizes) and
@@ -2063,6 +2063,15 @@ func TestPolicyGPUPoolWrites(t *testing.T) {
 		controller.Create(ctx, newPool(testPoolB, false, ""), dry), gpupoolCreateDenial)
 	wantDeniedWith(t, "controller creates a GPUPool with a display name",
 		controller.Create(ctx, newPool(testPoolB, true, "Mine"), dry), gpupoolCreateDenial)
+	// An owner reference would let the garbage collector delete a pool an
+	// administrator switched off (the controller recreates it switched on);
+	// a finalizer would hang an administrator's delete.
+	owned := newPool(testPoolB, true, "")
+	owned.OwnerReferences = []metav1.OwnerReference{{APIVersion: "resource.k8s.io/v1", Kind: "DeviceClass", Name: testPoolB, UID: "1234"}}
+	wantDeniedWith(t, "controller creates a GPUPool with an owner reference", controller.Create(ctx, owned, dry), gpupoolCreateDenial)
+	finalized := newPool(testPoolB, true, "")
+	finalized.Finalizers = []string{"example.com/hold"}
+	wantDeniedWith(t, "controller creates a GPUPool with a finalizer", controller.Create(ctx, finalized, dry), gpupoolCreateDenial)
 	wantAllowed(t, "a cluster administrator creates any GPUPool", adminClient.Create(ctx, newPool("gpu-admin.example.com", false, "Theirs"), dry))
 
 	// A role that grants gpupools/status does not make its holder a writer.

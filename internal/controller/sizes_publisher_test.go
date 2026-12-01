@@ -12,6 +12,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -388,6 +389,37 @@ func TestPolicyParamsControllerReadOnly(t *testing.T) {
 	if err := patchParams(ctx, alice, map[string]any{"maxDuration": "8760h"}, dry); !apierrors.IsForbidden(err) {
 		t.Errorf("alice changes maxDuration: got %v, want forbidden", err)
 	}
+
+	// The policy, not only RBAC: with a Role that grants the controller
+	// patch on the parameters, policy-params-protection still refuses it.
+	role := &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{Namespace: policyParamsKey.Namespace, Name: "envtest-controller-params-patch"},
+		Rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"configmaps"},
+			ResourceNames: []string{policyParamsKey.Name}, Verbs: []string{"patch"}}},
+	}
+	binding := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Namespace: role.Namespace, Name: role.Name},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.Name},
+		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: "opengpuaas-controller", Namespace: "opengpuaas"}},
+	}
+	for _, obj := range []client.Object{role, binding} {
+		if err := adminClient.Create(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = adminClient.Delete(context.Background(), obj) })
+	}
+	sizesPatch := func(ctx context.Context) error {
+		return patchParams(ctx, controller, map[string]any{"sizes." + testPoolB: "40Gi,80Gi"}, dry)
+	}
+	eventually(t, waitTimeout, "the Role is in effect", func(ctx context.Context) (bool, string) {
+		err := sizesPatch(ctx)
+		return err == nil || strings.Contains(err.Error(), "denied request"), fmt.Sprint(err)
+	})
+	err := sizesPatch(ctx)
+	wantDeniedWith(t, "controller patches a sizes key with a Role that grants patch", err, paramsDenial)
+	if err != nil && !strings.Contains(err.Error(), "ValidatingAdmissionPolicy 'policy-params-protection'") {
+		t.Errorf("denied by %q, want policy-params-protection", err.Error())
+	}
 }
 
 // TestSizesPublisherMissingParams runs a publisher against a ConfigMap that
@@ -470,6 +502,10 @@ func TestPolicyGPUReservationSizeUpdates(t *testing.T) {
 	wantPoolPolicyDenial(t, "renewal on the pool switched off",
 		updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour} }),
 		poolOffDenial(testPoolB))
+	// A shortening moves the expiry earlier: it is not a renewal, and the
+	// controller applies it whatever the switch says.
+	wantAllowed(t, "shortening on the pool switched off",
+		updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = metav1.Duration{Duration: 30 * time.Minute} }, client.DryRunAll))
 	wantAllowed(t, "a request on another pool", alice.Create(ctx, plainAssignment(ns, "other-pool", time.Hour), client.DryRunAll))
 
 	wantAllowed(t, "user adds a label to an assignment of the pool switched off",
