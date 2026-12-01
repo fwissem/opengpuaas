@@ -38,7 +38,7 @@ type GPUPoolSpec struct {
 	// DisplayName replaces the computed name everywhere a pool is named.
 	// +optional
 	// +kubebuilder:validation:MaxLength=64
-	// +kubebuilder:validation:Pattern=`^[^\x00-\x1f\x7f]*$`
+	// +kubebuilder:validation:Pattern=`^[^\x00-\x1f\x7f-\x9f\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}\x{FEFF}]*$`
 	DisplayName string `json:"displayName,omitempty"`
 
 	// Enabled false closes the pool to new reservations and renewals;
@@ -57,7 +57,7 @@ type GPUPoolStatus struct {
 	// ReadableName is the name the portal shows: spec.displayName, else
 	// metadata.name.
 	// +optional
-	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:MaxLength=253
 	ReadableName string `json:"readableName,omitempty"`
 
 	// Model is the product attribute as published; empty when devices disagree.

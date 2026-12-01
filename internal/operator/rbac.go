@@ -54,6 +54,8 @@ func GrantedRules() []rbacv1.PolicyRule {
 		rule(opengpuaasGroup, strs("gpureservations/admin"), strs("administer")),
 		// The controller creates GPUPools and writes their status, never
 		// their spec; the portal and opengpuaas-admin read them.
+		// get also serves a policy that reads GPUPools (paramKind): whoever
+		// writes it must get every GPUPool, which the API server checks.
 		rule(opengpuaasGroup, strs("gpupools"), strs("get", "list", "watch", "create")),
 		rule(opengpuaasGroup, strs("gpupools/status"), strs("update", "patch")),
 		rule("resource.k8s.io", strs("resourceclaims"), strs("get", "list", "watch", "create", "delete")),
@@ -123,9 +125,6 @@ func OwnRules() ([]rbacv1.PolicyRule, error) {
 		// narrowed by name or namespace. The operator thus reads every
 		// ConfigMap of the cluster.
 		rule("", strs("configmaps"), strs("get")),
-		// The same for a policy that reads GPUPools (paramKind): whoever
-		// writes it must get every GPUPool.
-		rule(opengpuaasGroup, strs("gpupools"), strs("get")),
 		// The OAuth client Secret, copied into the OAuthClient (never the
 		// session secret). Named, read without a cache: no list or watch.
 		rule("", strs("secrets"), strs("get"), DefaultOAuthClientSecret),

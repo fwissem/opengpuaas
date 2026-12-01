@@ -102,7 +102,7 @@ spec:
                 description: DisplayName replaces the computed name everywhere a pool
                   is named.
                 maxLength: 64
-                pattern: ^[^\x00-\x1f\x7f]*$
+                pattern: ^[^\x00-\x1f\x7f-\x9f\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}\x{FEFF}]*$
                 type: string
               enabled:
                 default: true
@@ -207,7 +207,7 @@ spec:
                 description: |-
                   ReadableName is the name the portal shows: spec.displayName, else
                   metadata.name.
-                maxLength: 128
+                maxLength: 253
                 type: string
               sizes:
                 description: |-

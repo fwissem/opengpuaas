@@ -315,12 +315,6 @@ spec:
           verbs:
           - get
         - apiGroups:
-          - opengpuaas.io
-          resources:
-          - gpupools
-          verbs:
-          - get
-        - apiGroups:
           - ""
           resourceNames:
           - opengpuaas-portal-oauth-client

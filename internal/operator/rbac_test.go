@@ -180,7 +180,6 @@ func TestOwnRulesGolden(t *testing.T) {
 		rule("", strs("services"), strs("patch"), "opengpuaas", "opengpuaas-controller-metrics", "opengpuaas-portal", "opengpuaas-portal-metrics"),
 		rule("", strs("configmaps"), strs("patch"), "opengpuaas-portal-config"),
 		rule("", strs("configmaps"), strs("get")),
-		rule("opengpuaas.io", strs("gpupools"), strs("get")),
 		rule("", strs("secrets"), strs("get"), "opengpuaas-portal-oauth-client"),
 		rule("rbac.authorization.k8s.io", strs("rolebindings"), strs("list")),
 		rule("", strs("replicationcontrollers"), strs("list")),
