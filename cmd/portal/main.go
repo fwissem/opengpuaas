@@ -154,7 +154,7 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 		Timeout:        cfg.RequestTimeout,
 	})
 	checker := auth.NewChecker(authz.SubjectAccessReviews(), cfg.SARCacheTTL, cfg.RequestTimeout, nil)
-	namespaces := portal.NewNamespaces(reader, checker, portal.TeamKeys(reader, cfg.PolicyParams), cfg.NamespaceConcurrency, cfg.SARCacheTTL, cfg.RequestTimeout, nil)
+	namespaces := portal.NewNamespaces(reader, checker, nil, cfg.NamespaceConcurrency, cfg.SARCacheTTL, cfg.RequestTimeout, nil)
 	csrf, err := auth.NewCSRF()
 	if err != nil {
 		return fmt.Errorf("csrf key: %w", err)

@@ -113,9 +113,7 @@ type Server struct {
 	csrf       *auth.CSRF
 	inventory  *Inventory
 	kube       Kube
-	// teamKeys reads the team label keys in force (TeamKeys).
-	teamKeys KeysFunc
-	limiter  *rateLimiter
+	limiter    *rateLimiter
 	// publicOrigin is the canonical origin of cfg.PublicURL, the only one
 	// writes are accepted from; empty when the URL is missing or invalid,
 	// and writes then answer 503 (mutating.go).
@@ -144,7 +142,11 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 	}
 	s := &Server{cfg: cfg, authn: authn, checker: checker, namespaces: namespaces, csrf: csrf, inventory: inv, kube: kube,
 		now: time.Now, pages: pages, static: ui.Static(), log: log}
-	s.teamKeys = TeamKeys(kube, cfg.PolicyParams)
+	// One reader of the team label keys: a finder made without keys lists
+	// by the server's.
+	if namespaces != nil && namespaces.keys == nil {
+		namespaces.keys = s.teamKeys
+	}
 	s.publicOrigin, _ = ParsePublicURL(cfg.PublicURL)
 	s.fence.reason = fenceNotChecked
 	s.limiter = newRateLimiter(WriteRateLimit, WriteRateWindow, func() time.Time { return s.now() })

@@ -2,6 +2,7 @@ package portal
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -19,22 +20,23 @@ import (
 
 func TestTeamKeys(t *testing.T) {
 	t.Parallel()
-	params := types.NamespacedName{Namespace: "opengpuaas", Name: "opengpuaas-policy-params"}
-	k := newFakeKube()
-	if got, err := TeamKeys(k, types.NamespacedName{})(context.Background()); err != nil || got != (teams.Keys{Team: teams.DefaultTeamKey}) {
-		t.Errorf("no parameters: %+v %v, want the default key", got, err)
-	}
-	k.params.Data[teams.ParamTeamLabel], k.params.Data[teams.ParamOrgLabel] = "example.com/squad", "example.com/division"
-	if got, err := TeamKeys(k, params)(context.Background()); err != nil || got != (teams.Keys{Team: "example.com/squad", Org: "example.com/division"}) {
+	s := newTestServer(t)
+	ctx := context.Background()
+	s.kube.params.Data[teams.ParamTeamLabel], s.kube.params.Data[teams.ParamOrgLabel] = "example.com/squad", "example.com/division"
+	if got, err := s.srv.teamKeys(ctx); err != nil || got != (teams.Keys{Team: "example.com/squad", Org: "example.com/division"}) {
 		t.Errorf("from the parameters: %+v %v", got, err)
 	}
-	k.params.Data[teams.ParamTeamLabel] = "bad key!"
-	if got, err := TeamKeys(k, params)(context.Background()); err == nil {
+	s.kube.params.Data[teams.ParamTeamLabel] = "bad key!"
+	if got, err := s.srv.teamKeys(ctx); err == nil {
 		t.Errorf("an invalid key read as %+v", got)
 	}
-	k.params = nil
-	if got, err := TeamKeys(k, params)(context.Background()); err == nil {
+	s.kube.params = nil
+	if got, err := s.srv.teamKeys(ctx); err == nil {
 		t.Errorf("a missing ConfigMap read as %+v", got)
+	}
+	s.srv.cfg.PolicyParams = types.NamespacedName{}
+	if got, err := s.srv.teamKeys(ctx); err != nil || got != (teams.Keys{Team: teams.DefaultTeamKey}) {
+		t.Errorf("no parameters: %+v %v, want the default key", got, err)
 	}
 }
 
@@ -190,5 +192,117 @@ func TestAdminTeamAccessColumn(t *testing.T) {
 	}
 	if strings.Contains(body, `action="/admin/assignments/team-b/moved/renew"`) {
 		t.Error("Renew offered for an assignment without team access")
+	}
+}
+
+// TestAdminRenewTeamRefusals: the Admin view's Renew refuses as a user's
+// renewal does (checkNamespace): no team 403, team switched off 403,
+// unreadable key 503.
+func TestAdminRenewTeamRefusals(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-b", "first", now.Add(-time.Hour), now.Add(5*time.Hour)))
+	path := "/admin/assignments/team-b/first/renew"
+
+	s.kube.gpuTeams = []v1alpha1.GPUTeam{{ObjectMeta: metav1.ObjectMeta{Name: "team-b"}, Spec: v1alpha1.GPUTeamSpec{Team: "team-b", Enabled: false}}}
+	if rec := s.adminPost(t, path, "root", renewForm(s.kube.get("team-b", "first"), "24h"), true); rec.Code != http.StatusForbidden ||
+		!strings.Contains(rec.Body.String(), textTeamDisabled("team-b")) {
+		t.Errorf("renew with the team off: %d %s", rec.Code, rec.Body.String())
+	}
+	s.kube.gpuTeams = nil
+	s.kube.params = nil
+	if rec := s.adminPost(t, path, "root", renewForm(s.kube.get("team-b", "first"), "24h"), true); rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("renew with the key unreadable: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(s.kube.patches) != 0 {
+		t.Fatalf("a refused renewal was written: %v", s.kube.patches)
+	}
+}
+
+// TestAdminTeamDisabledHint: for a team switched off the Admin view says to
+// switch its GPUTeam on, not to label the namespace.
+func TestAdminTeamDisabledHint(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	off := reservedAssignment("team-b", "off", now.Add(-time.Hour), now.Add(5*time.Hour))
+	off.Status.Team = "team-b"
+	off.Status.Conditions = append(off.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionTeamAccess, Status: "False",
+		Reason: v1alpha1.ReasonTeamDisabled, Message: "off"})
+	s.kube.put(off)
+	body := s.do("GET", "/admin", "root").Body.String()
+	if !strings.Contains(body, "switches the GPUTeam of team team-b on") {
+		t.Error("no GPUTeam hint for a team switched off")
+	}
+	if strings.Contains(body, "oc label namespace team-b") {
+		t.Error("a label hint for a team switched off")
+	}
+}
+
+// TestAdminPageReadsParamsOnce: the Admin view reads the policy parameters
+// once per request, for the keys and the maximum durations alike.
+func TestAdminPageReadsParamsOnce(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-a", "first", now.Add(-time.Hour), now.Add(5*time.Hour)))
+	s.kube.mu.Lock()
+	s.kube.paramGets = 0
+	s.kube.mu.Unlock()
+	if rec := s.do("GET", "/admin", "root"); rec.Code != http.StatusOK {
+		t.Fatalf("GET /admin: %d", rec.Code)
+	}
+	s.kube.mu.Lock()
+	defer s.kube.mu.Unlock()
+	if s.kube.paramGets != 1 {
+		t.Errorf("the parameters were read %d times", s.kube.paramGets)
+	}
+}
+
+// TestServerGivesNamespacesItsKeys: a namespace finder made without keys
+// gets the server's, read from the policy parameters.
+func TestServerGivesNamespacesItsKeys(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	reader := &fakeReader{namespaces: []corev1.Namespace{
+		namespace("a", teamed("vision")),
+		namespace("c", map[string]string{"example.com/squad": "speech"}),
+	}}
+	sar := &fakeSAR{rules: []rule{{"alice", "create", "", "pods", "", "a"}, {"alice", "create", "", "pods", "", "c"}}}
+	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, nil), nil, 2, time.Minute, time.Second, nil)
+	s.kube.params.Data[teams.ParamTeamLabel] = "example.com/squad"
+	if _, err := NewServer(s.srv.cfg, s.srv.authn, s.srv.checker, n, s.srv.csrf, s.srv.inventory, s.kube, s.srv.log); err != nil {
+		t.Fatal(err)
+	}
+	list, err := n.UserNamespaces(context.Background(), alice)
+	if err != nil || len(list) != 1 || list[0].Name != "c" {
+		t.Errorf("listed %v %v, want [c]", list, err)
+	}
+}
+
+// TestNamespacesCachedThroughKeyReadError: a cached listing is still served
+// when the keys cannot be read a moment later; a fresh listing is not.
+func TestNamespacesCachedThroughKeyReadError(t *testing.T) {
+	t.Parallel()
+	reader, sar := fixture()
+	var broken bool
+	keys := func(context.Context) (teams.Keys, error) {
+		if broken {
+			return teams.Keys{}, context.DeadlineExceeded
+		}
+		return teams.Keys{Team: teams.DefaultTeamKey}, nil
+	}
+	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, nil), keys, 2, time.Minute, time.Second, nil)
+	first, err := n.UserNamespaces(context.Background(), alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken = true
+	if got, err := n.UserNamespaces(context.Background(), alice); err != nil || !slices.Equal(got, first) {
+		t.Errorf("cached listing with the keys unreadable: %v %v, want %v", got, err, first)
+	}
+	if _, err := n.UserNamespacesFresh(context.Background(), alice); !errors.Is(err, ErrIncomplete) {
+		t.Errorf("fresh listing with the keys unreadable: %v", err)
 	}
 }

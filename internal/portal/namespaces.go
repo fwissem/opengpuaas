@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -36,9 +37,12 @@ type Namespace struct {
 // Every state-changing route must use UserNamespacesFresh, which reads no
 // cache, so that a right revoked a moment ago no longer counts.
 type Namespaces struct {
-	reader      client.Reader
-	checker     *auth.Checker
-	keys        KeysFunc
+	reader  client.Reader
+	checker *auth.Checker
+	keys    KeysFunc
+	// lastKeys are the keys last read, to serve a cached listing while the
+	// keys cannot be read.
+	lastKeys    atomic.Pointer[teams.Keys]
 	concurrency int
 	timeout     time.Duration
 	cache       *auth.Cache[[]Namespace]
@@ -50,7 +54,7 @@ type Namespaces struct {
 
 // NewNamespaces returns a namespace finder that lists namespaces through
 // reader, keeps those with a team under the keys in force (read on every
-// call), runs at most concurrency
+// call by keys; nil: NewServer gives it the server's), runs at most concurrency
 // access reviews at once, bounds one listing by timeout, and caches each
 // user's answer for ttl (clock now, time.Now when nil).
 func NewNamespaces(reader client.Reader, checker *auth.Checker, keys KeysFunc, concurrency int, ttl, timeout time.Duration, now func() time.Time) *Namespaces {
@@ -87,12 +91,20 @@ func (n *Namespaces) get(ctx context.Context, id auth.Identity, fresh bool) ([]N
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrIncomplete, err)
 	}
-	keys, err := n.keys(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrIncomplete, err)
-	}
 	// The cache and the shared listing are per team key: a key change is a
 	// new listing.
+	keys, err := n.keys(ctx)
+	if err != nil {
+		// A key read that fails does not hide the listing cached under the
+		// keys last read; that listing expires with the cache.
+		if last := n.lastKeys.Load(); last != nil && !fresh {
+			if list, ok := n.cache.Get(last.Team + "\x00" + id.Key()); ok {
+				return slices.Clone(list), nil
+			}
+		}
+		return nil, fmt.Errorf("%w: %w", ErrIncomplete, err)
+	}
+	n.lastKeys.Store(&keys)
 	key := keys.Team + "\x00" + id.Key()
 	flightKey := "cached\x00" + key
 	if fresh {

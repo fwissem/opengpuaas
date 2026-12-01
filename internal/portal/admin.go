@@ -13,6 +13,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -273,13 +274,15 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	if len(matching) > adminTableCap {
 		matching, page.Capped = matching[:adminTableCap], true
 	}
-	keys, err := s.teamKeys(ctx)
+	// The policy parameters are read once: the keys and the maximum durations.
+	params, perr := s.readParams(ctx)
+	keys, err := s.keysOf(params, perr)
 	if err != nil {
 		s.log.Warn("the team label key cannot be read", "error", err)
 		page.Problem = "The team label key cannot be read now: the namespaces' current teams are not shown."
 	}
 	page.TeamLabel = keys.Team
-	infos := s.adminNamespaceInfos(ctx, matching, keys)
+	infos := s.adminNamespaceInfos(ctx, matching, keys, s.paramsOrNil(params, perr))
 	now := s.now()
 	for _, a := range matching {
 		info := infos[a.Namespace]
@@ -287,6 +290,9 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		// An assignment that lost its team access cannot be renewed
 		// (assignmentView); the reason names the namespace's team now.
 		v.AccessWithdrawn = accessWithdrawn(a, info.team)
+		if v.AccessWithdrawn != "" {
+			v.AccessReason = meta.FindStatusCondition(a.Status.Conditions, v1alpha1.ConditionTeamAccess).Reason
+		}
 		page.Assignments = append(page.Assignments, v)
 	}
 	events, capped, err := s.assignmentEvents(ctx)
@@ -315,7 +321,7 @@ type adminNamespaceInfo struct {
 // calls of the page do not grow with its rows. An unreadable namespace has
 // no known team and keeps --max-duration; admission still applies the real
 // limit.
-func (s *Server) adminNamespaceInfos(ctx context.Context, rows []*v1alpha1.GPUReservation, keys teams.Keys) map[string]adminNamespaceInfo {
+func (s *Server) adminNamespaceInfos(ctx context.Context, rows []*v1alpha1.GPUReservation, keys teams.Keys, params map[string]string) map[string]adminNamespaceInfo {
 	var names []string
 	for _, a := range rows {
 		if !slices.Contains(names, a.Namespace) {
@@ -342,7 +348,6 @@ func (s *Server) adminNamespaceInfos(ctx context.Context, rows []*v1alpha1.GPURe
 			}
 		}
 	}
-	params := s.policyParams(ctx)
 	infos := map[string]adminNamespaceInfo{}
 	for _, a := range rows {
 		if _, ok := infos[a.Namespace]; ok {
@@ -466,11 +471,7 @@ func (s *Server) handleAdminRenew(w http.ResponseWriter, r *http.Request, id aut
 			"Assignment "+ga.Namespace+"/"+ga.Name+" lost its GPU access ("+why+"): it cannot be renewed and ends at its expiry.")
 		return
 	}
-	keys, kerr := s.teamKeys(r.Context())
-	var obj corev1.Namespace
-	if err := s.kube.Get(r.Context(), client.ObjectKey{Name: ga.Namespace}, &obj); kerr != nil || err != nil || keys.TeamOf(obj.Labels) == "" {
-		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Renewal refused",
-			"Namespace "+ga.Namespace+" has no team (any more): its assignments cannot be renewed and end at their expiry.")
+	if !s.checkTeam(w, r, id, ga.Namespace) {
 		return
 	}
 	s.renewAssignment(w, r, id, f, ga)

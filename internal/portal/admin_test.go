@@ -369,8 +369,8 @@ func TestAdminRenew(t *testing.T) {
 	}
 	// Not in a namespace without a team.
 	s.kube.put(reservedAssignment("other", "gone", now.Add(-time.Hour), now.Add(5*time.Hour)))
-	if rec := s.adminPost(t, "/admin/assignments/other/gone/renew", "root", renewForm(s.kube.get("other", "gone"), "24h"), true); rec.Code != http.StatusConflict ||
-		!strings.Contains(rec.Body.String(), "cannot be renewed") {
+	if rec := s.adminPost(t, "/admin/assignments/other/gone/renew", "root", renewForm(s.kube.get("other", "gone"), "24h"), true); rec.Code != http.StatusForbidden ||
+		!strings.Contains(rec.Body.String(), textNoTeam("other", teams.DefaultTeamKey)) {
 		t.Errorf("renew in a namespace without a team: %d %s", rec.Code, rec.Body.String())
 	}
 	// Without the exact right, refused although an administrator.

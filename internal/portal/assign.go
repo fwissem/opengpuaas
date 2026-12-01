@@ -325,9 +325,14 @@ func (s *Server) checkNamespace(w http.ResponseWriter, r *http.Request, id auth.
 		s.refuseNotAllowed(w, r, ns)
 		return false
 	}
-	if !requireTeam {
-		return true
-	}
+	return !requireTeam || s.checkTeam(w, r, id, ns)
+}
+
+// checkTeam answers, and returns false, when ns may not take a new
+// assignment or a renewal: no team (or no namespace) 403, its team switched
+// off 403, the key, the namespace or the GPUTeams unreadable 503. A user's
+// write (checkNamespace) and the Admin view's Renew refuse alike.
+func (s *Server) checkTeam(w http.ResponseWriter, r *http.Request, id auth.Identity, ns string) bool {
 	keys, err := s.teamKeys(r.Context())
 	if err != nil {
 		s.log.Error("the team label key cannot be read", "error", err)

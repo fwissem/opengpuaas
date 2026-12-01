@@ -61,8 +61,10 @@ type fakeKube struct {
 	quotaPatches  []string
 	quotasDeleted []client.DeleteOptions
 	listOpts      []*client.ListOptions
-	// gets counts the Get calls, of any kind.
-	gets int
+	// gets counts the Get calls, of any kind; paramGets those of the
+	// policy parameters.
+	gets      int
+	paramGets int
 	// The quota fence probe (admin_fence.go): fenceAdmits makes the dry run
 	// pass, fenceErr makes it fail; fenceProbes counts them.
 	fenceAdmits bool
@@ -155,6 +157,7 @@ func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 		}
 		*o = *n.DeepCopy()
 	case *corev1.ConfigMap:
+		k.paramGets++
 		if k.params == nil || key.Name != k.params.Name || key.Namespace != k.params.Namespace {
 			return apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, key.Name)
 		}

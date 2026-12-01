@@ -96,6 +96,9 @@ type AssignmentView struct {
 	// words, and Team the team it was admitted in (status.team).
 	AccessWithdrawn string `json:"accessWithdrawn,omitempty"`
 	Team            string `json:"team,omitempty"`
+	// AccessReason is the reason of TeamAccess False, for the Admin view's
+	// hint.
+	AccessReason string `json:"-"`
 	// UID and Generation are the object and the spec shown: Release
 	// applies to that object only, Renew to that object and spec only.
 	UID        string `json:"uid"`
@@ -177,17 +180,32 @@ func (s *Server) quotas(ctx context.Context, ns string) ([]QuotaView, error) {
 // policyParams returns the data of the policy parameters, nil when they are
 // not configured, missing or unreadable (admission still applies them).
 func (s *Server) policyParams(ctx context.Context) map[string]string {
+	return s.paramsOrNil(s.readParams(ctx))
+}
+
+// readParams reads the data of the policy parameters: nil, and no error,
+// when they are not configured.
+func (s *Server) readParams(ctx context.Context) (map[string]string, error) {
 	if s.cfg.PolicyParams.Name == "" {
-		return nil
+		return nil, nil
 	}
 	var cm corev1.ConfigMap
 	if err := s.kube.Get(ctx, s.cfg.PolicyParams, &cm); err != nil {
+		return nil, err
+	}
+	return cm.Data, nil
+}
+
+// paramsOrNil is the data readParams returned, nil on an error, which it
+// logs unless the ConfigMap does not exist.
+func (s *Server) paramsOrNil(data map[string]string, err error) map[string]string {
+	if err != nil {
 		if !apierrors.IsNotFound(err) {
 			s.log.Warn("the policy parameters cannot be read; the default maximum duration is not known", "error", err)
 		}
 		return nil
 	}
-	return cm.Data
+	return data
 }
 
 // maxDuration is the longest duration the portal asks for in ns: the
