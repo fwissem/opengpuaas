@@ -56,16 +56,35 @@ func TestHoldExitsZeroOnSIGTERM(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The start line is written once the signal handler is in place.
-	if _, err := bufio.NewReader(stderr).ReadString('\n'); err != nil {
+	r := bufio.NewReader(stderr)
+	if _, err := r.ReadString('\n'); err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		t.Fatalf("no start line: %v", err)
 	}
-	// Wait must not run before every read of the pipe is done.
-	go func() { _, _ = io.Copy(io.Discard, stderr) }()
+	// The stop line proves hold reacted; the rest of the pipe is drained so
+	// that Wait never runs before every read of the pipe is done.
+	stopped := make(chan string, 1)
+	go func() {
+		line, _ := r.ReadString('\n')
+		stopped <- line
+		_, _ = io.Copy(io.Discard, r)
+	}()
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
+	select {
+	case line := <-stopped:
+		if !strings.Contains(line, "hold: stopped") {
+			t.Errorf("after SIGTERM got %q, want the stop line", line)
+		}
+	case <-time.After(time.Second):
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatal("hold did not react to SIGTERM within a second")
+	}
+	// The process itself exits a little later: the race detector's teardown
+	// takes about a second (measured on Linux), so the bound is generous.
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
 	select {
@@ -73,8 +92,8 @@ func TestHoldExitsZeroOnSIGTERM(t *testing.T) {
 		if err != nil {
 			t.Fatalf("want exit 0 on SIGTERM, got %v", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		_ = cmd.Process.Kill()
-		t.Fatal("did not exit within a second of SIGTERM")
+		t.Fatal("did not exit within ten seconds of SIGTERM")
 	}
 }
