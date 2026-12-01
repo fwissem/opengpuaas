@@ -94,6 +94,14 @@ type OpenGPUaaSSpec struct {
 	// +kubebuilder:validation:MaxLength=317
 	OrganisationLabel string `json:"organisationLabel,omitempty"`
 
+	// NewPoolsDefault is the default of a GPUPool the controller creates for
+	// a newly listed pool: true opens it to every team, false leaves it to be
+	// granted team by team. The operator writes it into the policy
+	// parameters, which the controller reads live.
+	// +optional
+	// +kubebuilder:default=true
+	NewPoolsDefault *bool `json:"newPoolsDefault,omitempty"`
+
 	// MaxDuration is the longest duration an assignment may request.
 	// +optional
 	// +kubebuilder:default="168h"

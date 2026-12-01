@@ -3,11 +3,25 @@ package teams
 import (
 	"slices"
 
+	"k8s.io/apimachinery/pkg/api/resource"
+
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
+// Access is a team's access setting for a pool: "", On or Off.
+type Access = v1alpha1.PoolAccess
+
+// PoolPolicy is the team's settings for one pool.
+type PoolPolicy struct {
+	// Access: On grants the pool, Off switches it off, "" follows the pool's default.
+	Access Access
+	// Quota overrides the pool's teamQuota; nil keeps it.
+	Quota *resource.Quantity
+	// Caps limit single namespaces, by namespace.
+	Caps map[string]resource.Quantity
+}
+
 // Policy is the administrator's setting for one team.
-// HOOK step 6: pools, quotas and caps.
 type Policy struct {
 	// Enabled is false when any GPUTeam of the team switches it off.
 	Enabled bool
@@ -15,6 +29,11 @@ type Policy struct {
 	Objects []string
 	// Conflict is true when several objects name the same team.
 	Conflict bool
+	// Pools are the settings per listed pool. Duplicate objects merge
+	// most-restrictively: Off over "" over On, the smallest quota, the
+	// smallest cap per namespace. An object that does not list a pool counts
+	// as "" for it.
+	Pools map[string]PoolPolicy
 }
 
 // Lookup returns the policy of a team from the GPUTeam objects. A team
@@ -22,15 +41,47 @@ type Policy struct {
 // resolve to the most restrictive reading, as admission does, which evaluates
 // every matching object. The match on spec.team is exact.
 func Lookup(objs []v1alpha1.GPUTeam, team string) Policy {
-	p := Policy{Enabled: true}
+	p := Policy{Enabled: true, Pools: map[string]PoolPolicy{}}
+	listed := map[string]int{}
 	for _, o := range objs {
 		if o.Spec.Team != team {
 			continue
 		}
 		p.Objects = append(p.Objects, o.Name)
 		p.Enabled = p.Enabled && o.Spec.Enabled
+		for _, tp := range o.Spec.Pools {
+			listed[tp.Pool]++
+			p.Pools[tp.Pool] = merge(p.Pools[tp.Pool], tp, listed[tp.Pool] == 1)
+		}
 	}
 	slices.Sort(p.Objects)
 	p.Conflict = len(p.Objects) > 1
+	for pool, n := range listed {
+		if pp := p.Pools[pool]; n < len(p.Objects) && pp.Access == v1alpha1.PoolAccessOn {
+			pp.Access = ""
+			p.Pools[pool] = pp
+		}
+	}
 	return p
+}
+
+func merge(cur PoolPolicy, tp v1alpha1.TeamPool, first bool) PoolPolicy {
+	if first {
+		cur.Access = tp.Access
+	} else if tp.Access == v1alpha1.PoolAccessOff || (tp.Access == "" && cur.Access != v1alpha1.PoolAccessOff) {
+		cur.Access = tp.Access
+	}
+	if tp.Quota != nil && (cur.Quota == nil || tp.Quota.Cmp(*cur.Quota) < 0) {
+		q := tp.Quota.DeepCopy()
+		cur.Quota = &q
+	}
+	for _, c := range tp.NamespaceCaps {
+		if cur.Caps == nil {
+			cur.Caps = map[string]resource.Quantity{}
+		}
+		if have, ok := cur.Caps[c.Namespace]; !ok || c.Memory.Cmp(have) < 0 {
+			cur.Caps[c.Namespace] = c.Memory.DeepCopy()
+		}
+	}
+	return cur
 }
