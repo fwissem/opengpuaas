@@ -19,7 +19,7 @@
     <span class="muted">Longest duration: {{.MaxDuration}} ({{.Limit}})</span>
   </div>
   {{if .System}}<p class="muted">System namespace: the portal does not change it.</p>
-  {{else if not .OptedIn}}<p class="muted">To enable it, a cluster administrator runs: <code>oc label namespace {{.Name}} {{$optIn}}=true</code></p>{{end}}
+  {{else if not .OptedIn}}<p class="muted">To enable it, a cluster administrator runs: <code>oc label --overwrite namespace {{.Name}} {{$optIn}}=true</code></p>{{end}}
   <table class="table table-compact">
     <thead><tr><th scope="col">Pool</th><th scope="col">Quota managed by the portal</th><th scope="col">Other quotas (read-only)</th></tr></thead>
     <tbody>

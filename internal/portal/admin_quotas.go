@@ -273,7 +273,7 @@ func (s *Server) handleAdminQuotaCreate(w http.ResponseWriter, r *http.Request, 
 	}
 	if obj.Labels[s.cfg.OptInLabel] != OptInValue {
 		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Quota refused",
-			"Namespace "+ns+" is not enabled for GPUs: enable it (label "+s.cfg.OptInLabel+"=true) before giving it a GPU quota.")
+			"Namespace "+ns+" is not enabled for GPUs: ask a cluster administrator to enable it (oc label --overwrite namespace "+ns+" "+s.cfg.OptInLabel+"=true) before giving it a GPU quota.")
 		return
 	}
 	q := &corev1.ResourceQuota{
