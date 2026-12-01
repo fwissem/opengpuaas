@@ -20,6 +20,9 @@ spec:
     - jsonPath: .status.phase
       name: Phase
       type: string
+    - jsonPath: .status.team
+      name: Team
+      type: string
     - jsonPath: .spec.pool
       name: Pool
       type: string
@@ -236,6 +239,14 @@ spec:
                   resource pool, so a node-local driver reuses them on every node.
                   On assignments reserved before the field existed it fills in on their
                   next reconcile while reserved, which sets it every time.
+                type: string
+              team:
+                description: |-
+                  Team is the value of the namespace's team label when the controller
+                  admitted the assignment. It is never changed afterwards: a namespace
+                  that moves to another team keeps its assignments bound to this one,
+                  and they can then no longer be renewed (condition TeamAccess).
+                maxLength: 63
                 type: string
             type: object
         required:

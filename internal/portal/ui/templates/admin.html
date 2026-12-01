@@ -6,7 +6,7 @@
 </div>
 {{template "adminnav" .AdminSection}}
 {{$csrf := .CSRF}}{{$field := .CSRFField}}
-{{with .AdminA}}
+{{with .AdminA}}{{$key := .TeamLabel}}
 {{if .Problem}}<div class="alert alert-warning" role="status">{{.Problem}}</div>{{end}}
 <section class="card">
   <div class="card-title">
@@ -28,7 +28,7 @@
     <button type="submit" class="btn btn-secondary">Filter</button>
   </form>
   <table class="table table-compact">
-    <thead><tr><th scope="col">Namespace / name</th><th scope="col">Requester</th><th scope="col">Pool and size</th><th scope="col">Phase</th><th scope="col">Device and card</th><th scope="col" class="num">Pods</th><th scope="col">Expires</th><th scope="col">Deleted on / pods stopped on</th><th scope="col">Actions</th></tr></thead>
+    <thead><tr><th scope="col">Namespace / name</th><th scope="col">Requester</th><th scope="col">Pool and size</th><th scope="col">Phase</th><th scope="col">Device and card</th><th scope="col" class="num">Pods</th><th scope="col">Expires</th><th scope="col">Deleted on / pods stopped on</th><th scope="col">Team access</th><th scope="col">Actions</th></tr></thead>
     <tbody>
     {{range .Assignments}}
       <tr id="{{.Anchor}}">
@@ -38,12 +38,12 @@
         <td><span class="label label-blue">{{if .Phase}}{{.Phase}}{{else}}New{{end}}</span>
           {{if .Expired}}<span class="label label-red">expired</span>{{else if .Expiring}}<span class="label label-orange">expiring</span>{{end}}
           {{if .Deleting}}<span class="label">being released</span>{{end}}
-          {{if .Reason}}<br><span class="muted">{{.Reason}}{{if .Message}}: {{.Message}}{{end}}</span>{{end}}
-          {{if .Notice}}<br><span class="muted">{{.Notice}}</span>{{end}}</td>
+          {{if .Reason}}<br><span class="muted">{{.Reason}}{{if .Message}}: {{.Message}}{{end}}</span>{{end}}</td>
         <td>{{if .Device}}{{.Device}}{{else}}<span class="muted">none yet</span>{{end}}{{if .Card}}<br><span class="muted">{{.Card}}</span>{{end}}</td>
         <td class="num">{{.Consumers}}</td>
         <td>{{if .ExpiresText}}{{.ExpiresText}}{{else}}<span class="muted">not set yet</span>{{end}}<br><span class="muted">duration {{.Duration}}</span></td>
         <td>{{if .StopText}}pods stopped on {{.StopText}}{{else if .DeleteText}}{{.DeleteText}}{{else}}<span class="muted">-</span>{{end}}</td>
+        <td>{{if .AccessWithdrawn}}<span class="label label-orange">{{.AccessWithdrawn}}, until {{if .ExpiresText}}{{.ExpiresText}}{{else}}its expiry{{end}}</span>{{if and $key .Team}}<br><span class="muted">To give it back, a cluster administrator runs: <code>oc label namespace {{.Namespace}} {{$key}}={{.Team}}</code></span>{{end}}{{else if .Team}}{{.Team}}{{else}}<span class="muted">-</span>{{end}}</td>
         <td>
           {{if .CanRenew}}
           <form method="post" action="/admin/assignments/{{.Namespace}}/{{.Name}}/renew" class="inline-form">
@@ -67,11 +67,11 @@
         </td>
       </tr>
     {{else}}
-      <tr><td colspan="9" class="muted">No assignment{{if or .Namespace .Phase}} matches the filters{{end}}.</td></tr>
+      <tr><td colspan="10" class="muted">No assignment{{if or .Namespace .Phase}} matches the filters{{end}}.</td></tr>
     {{end}}
     </tbody>
   </table>
-  <p class="muted">Deleting an assignment releases its GPU: the controller removes its claim once no pod uses it any more (while pods still use it, the assignment waits with ClaimInUse until the date shown as "pods stopped on", when the controller stops them: the assignment's deletion date if it had one, otherwise the later of its expiry plus the controller's grace, --expiry-grace, and the deletion plus that grace). An expired assignment is deleted by the controller on the date in the Deleted on column, set at its expiry and never moved earlier: the controller first stops the pods that still use its claim, then releases the claim. Renewing sets the duration counted from creation, within the namespace's maximum; an assignment of a namespace that is no longer enabled cannot be renewed.</p>
+  <p class="muted">Deleting an assignment releases its GPU: the controller removes its claim once no pod uses it any more (while pods still use it, the assignment waits with ClaimInUse until the date shown as "pods stopped on", when the controller stops them: the assignment's deletion date if it had one, otherwise the later of its expiry plus the controller's grace, --expiry-grace, and the deletion plus that grace). An expired assignment is deleted by the controller on the date in the Deleted on column, set at its expiry and never moved earlier: the controller first stops the pods that still use its claim, then releases the claim. Renewing sets the duration counted from creation, within the namespace's maximum; an assignment that lost its team access (its namespace has no team label any more, moved to another team, or its team is switched off) cannot be renewed and runs until its expiry; nothing is stopped.</p>
 </section>
 <section class="card">
   <div class="card-title">

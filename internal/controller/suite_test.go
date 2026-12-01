@@ -38,6 +38,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // Test configuration of the controller under test. The two pools stand for
@@ -48,7 +49,9 @@ const (
 	testDriver      = "gpu-a.example.com"
 	testPoolB       = "gpu-b.example.com"
 	testDriverB     = "gpu-b.example.com"
-	testOptInLabel  = "opengpuaas/enabled"
+	// testTeamLabel is the team label key of deploy/base (params.yaml
+	// teamLabel); the suite labels a namespace with its own name as the team.
+	testTeamLabel   = teams.DefaultTeamKey
 	testMaxDuration = 168 * time.Hour
 	testImage       = "registry.example.com/opengpuaas:test"
 	// testTaintKey is the taint key the suite's controller-restrictions-pods
@@ -230,7 +233,6 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 		ProductAttribute:   testProductAttribute,
 		CardAttribute:      testCardAttribute,
 		AllocationPodImage: testImage,
-		OptInLabel:         testOptInLabel,
 		MaxDuration:        testMaxDuration,
 		PolicyParams:       policyParamsKey,
 		UnschedulableAfter: time.Second,
@@ -438,9 +440,9 @@ func TestEnvtestStarts(t *testing.T) {
 const (
 	policyParamsName = "opengpuaas-policy-params"
 	// policyTestLabel marks the namespaces the bindings of
-	// gpureservation-policy and gpureservation-pool-policy apply to in this
+	// the three GPUReservation policies apply to in this
 	// suite. The controller tests create assignments that the policies would
-	// refuse (outside opted-in namespaces, with another device class, above
+	// refuse (in namespaces without a team, with another device class, above
 	// the maximum duration, on a pool switched off) to test the controller's own
 	// checks, which back the policies up; there the bindings do not apply.
 	policyTestLabel = "envtest.opengpuaas.io/gpureservation-policy"
@@ -458,6 +460,7 @@ var policyNames = []string{
 	"pod-access-protection",
 	"gpureservation-policy",
 	"gpureservation-pool-policy",
+	"gpureservation-team-policy",
 	"gpupool-write-protection",
 	"controller-restrictions-pods",
 	"controller-restrictions-claims",
@@ -533,7 +536,7 @@ func installPolicies() error {
 		for _, obj := range objs {
 			switch o := obj.(type) {
 			case *admissionregistrationv1.ValidatingAdmissionPolicyBinding:
-				if o.Name == "gpureservation-policy" || o.Name == "gpureservation-pool-policy" {
+				if o.Name == "gpureservation-policy" || o.Name == "gpureservation-pool-policy" || o.Name == "gpureservation-team-policy" {
 					o.Spec.MatchResources = &admissionregistrationv1.MatchResources{
 						NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{policyTestLabel: "true"}},
 					}
@@ -658,9 +661,12 @@ func checkTypeChecking(ctx context.Context) error {
 // a stored policy is not necessarily in force yet. The probes are dry
 // runs and leave nothing behind.
 func waitForEnforcement(ctx context.Context) (err error) {
-	on := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-on", Labels: map[string]string{testOptInLabel: "true", policyTestLabel: "true"}}}
+	on := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-on", Labels: map[string]string{testTeamLabel: "policy-probe-on", policyTestLabel: "true"}}}
 	off := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-off", Labels: map[string]string{policyTestLabel: "true"}}}
-	for _, ns := range []*corev1.Namespace{on, off} {
+	// A namespace of its own for the team switched off, so that no other probe
+	// meets gpureservation-team-policy.
+	teamOff := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-team", Labels: map[string]string{testTeamLabel: "policy-probe-team", policyTestLabel: "true"}}}
+	for _, ns := range []*corev1.Namespace{on, off, teamOff} {
 		if err := adminClient.Create(ctx, ns); err != nil {
 			return fmt.Errorf("create namespace %s: %w", ns.Name, err)
 		}
@@ -714,6 +720,17 @@ func waitForEnforcement(ctx context.Context) (err error) {
 	}()
 	offPoolRequest := plainAssignment(on.Name, "probe-pool", time.Hour)
 	offPoolRequest.Spec.Pool, offPoolRequest.Spec.Memory = testPoolB, resource.MustParse("40Gi")
+	// The team of teamOff switched off, for which
+	// gpureservation-team-policy refuses a request; deleted on return.
+	offTeam := &v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: teamOff.Name}, Spec: v1alpha1.GPUTeamSpec{Team: teamOff.Name}}
+	if err := adminClient.Create(ctx, offTeam); err != nil {
+		return fmt.Errorf("create the probe GPUTeam: %w", err)
+	}
+	defer func() {
+		if derr := adminClient.Delete(context.Background(), offTeam); derr != nil {
+			err = errors.Join(err, fmt.Errorf("delete the probe GPUTeam: %w", derr))
+		}
+	}()
 	create := func(c client.Client, obj client.Object) func(context.Context) error {
 		return func(ctx context.Context) error {
 			return c.Create(ctx, obj.DeepCopyObject().(client.Object), client.DryRunAll)
@@ -736,8 +753,9 @@ func waitForEnforcement(ctx context.Context) (err error) {
 			}
 			return editor.Update(ctx, &cm, client.DryRunAll)
 		}, paramsDenial},
-		{"gpureservation-policy", create(adminClient, plainAssignment(off.Name, "probe", time.Hour)), "is not enabled for GPU assignments"},
-		{"gpureservation-pool-policy", create(adminClient, offPoolRequest), "is switched off by an administrator"},
+		{"gpureservation-policy", create(adminClient, plainAssignment(off.Name, "probe", time.Hour)), "has no team"},
+		{"gpureservation-pool-policy", create(adminClient, offPoolRequest), "pool " + testPoolB + " is switched off by an administrator"},
+		{"gpureservation-team-policy", create(adminClient, plainAssignment(teamOff.Name, "probe", time.Hour)), "team " + teamOff.Name + " is switched off by an administrator"},
 		{"gpupool-write-protection", create(controller, &v1alpha1.GPUPool{
 			ObjectMeta: metav1.ObjectMeta{Name: "gpu-probe.example.com"},
 			Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: "gpu-probe.example.com", Enabled: true},

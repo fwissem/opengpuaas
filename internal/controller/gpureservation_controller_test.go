@@ -76,12 +76,13 @@ func randomSuffix(t *testing.T) string {
 	return hex.EncodeToString(b)
 }
 
-// newNamespace creates a namespace, opted in when optIn is true, with a quota
+// newNamespace creates a namespace, with a team when teamed (its own name as
+// the team), with a quota
 // of 100 devices for each pool (access is the quota). envtest has no namespace
 // controller, so namespaces are not deleted afterwards.
-func newNamespace(t *testing.T, optIn bool) string {
+func newNamespace(t *testing.T, teamed bool) string {
 	t.Helper()
-	ns := newNamespaceWithoutPools(t, optIn)
+	ns := newNamespaceWithoutPools(t, teamed)
 	grantPool(t, ns, testDeviceClass, 100)
 	grantPool(t, ns, testPoolB, 100)
 	return ns
@@ -89,11 +90,11 @@ func newNamespace(t *testing.T, optIn bool) string {
 
 // newNamespaceWithoutPools creates a namespace that has no quota, so no access
 // to any pool.
-func newNamespaceWithoutPools(t *testing.T, optIn bool) string {
+func newNamespaceWithoutPools(t *testing.T, teamed bool) string {
 	t.Helper()
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ga-" + randomSuffix(t)}}
-	if optIn {
-		ns.Labels = map[string]string{testOptInLabel: "true"}
+	if teamed {
+		ns.Labels = map[string]string{testTeamLabel: ns.Name}
 	}
 	if err := k8sClient.Create(testCtx(t), ns); err != nil {
 		t.Fatalf("create namespace: %v", err)
@@ -375,44 +376,6 @@ func assertNoClaim(t *testing.T, ga *v1alpha1.GPUReservation) {
 	if err := k8sClient.Get(ctx, podKey(ga), &corev1.Pod{}); !apierrors.IsNotFound(err) {
 		t.Errorf("allocation pod of a rejected assignment: got %v, want not found", err)
 	}
-}
-
-func TestAssignmentRejectedOutsideOptIn(t *testing.T) {
-	ns := newNamespace(t, false)
-	ga := createAssignment(t, ns, "rejected", time.Hour)
-
-	got := waitForAssignment(t, ga, "phase Failed, reason Rejected", func(g *v1alpha1.GPUReservation) bool {
-		return g.Status.Phase == v1alpha1.PhaseFailed &&
-			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonRejected)
-	})
-	if msg := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionReserved).Message; !strings.Contains(msg, testOptInLabel) {
-		t.Errorf("rejection message %q does not name the opt-in label", msg)
-	}
-	if controllerutil.ContainsFinalizer(got, Finalizer) {
-		t.Error("rejected assignment carries the finalizer")
-	}
-	if got.Status.ObservedGeneration != got.Generation {
-		t.Errorf("observedGeneration = %d, want %d", got.Status.ObservedGeneration, got.Generation)
-	}
-	if c := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionNamespaceEnabled); c != nil {
-		t.Errorf("rejected assignment has condition %s=%s, want none", c.Type, c.Status)
-	}
-	assertNoClaim(t, ga)
-
-	// Opting the namespace in re-evaluates the assignment through the namespace watch.
-	ctx := testCtx(t)
-	var nsObj corev1.Namespace
-	if err := k8sClient.Get(ctx, client.ObjectKey{Name: ns}, &nsObj); err != nil {
-		t.Fatal(err)
-	}
-	nsObj.Labels = map[string]string{testOptInLabel: "true"}
-	if err := k8sClient.Update(ctx, &nsObj); err != nil {
-		t.Fatalf("label namespace: %v", err)
-	}
-	waitForAssignment(t, ga, "phase Pending after opt-in", func(g *v1alpha1.GPUReservation) bool {
-		return g.Status.Phase == v1alpha1.PhasePending && g.Status.ClaimName != ""
-	})
-	waitForPod(t, ga)
 }
 
 func TestAssignmentRejectedDurationAboveMax(t *testing.T) {
@@ -770,107 +733,6 @@ func TestAssignmentModelFromLateSlice(t *testing.T) {
 	}
 }
 
-// TestAdmittedAssignmentSurvivesOptOut checks that admission is not re-run
-// once the assignment is admitted: removing the namespace label keeps it, and
-// the NamespaceEnabled condition and events report the change both ways.
-func TestAdmittedAssignmentSurvivesOptOut(t *testing.T) {
-	ns := newNamespace(t, true)
-	ga := createAssignment(t, ns, "opt-out", time.Hour)
-	reserved := reserve(t, ga)
-
-	enabledMsg := fmt.Sprintf("namespace %s is enabled for GPU assignments", ns)
-	got := waitForAssignment(t, ga, "NamespaceEnabled=True", func(g *v1alpha1.GPUReservation) bool {
-		return hasCondition(g, v1alpha1.ConditionNamespaceEnabled, metav1.ConditionTrue, v1alpha1.ReasonNamespaceEnabled)
-	})
-	if msg := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionNamespaceEnabled).Message; msg != enabledMsg {
-		t.Errorf("NamespaceEnabled message = %q, want %q", msg, enabledMsg)
-	}
-	// The recorder sends events in order: once Reserved is there, an event
-	// for the first NamespaceEnabled condition would be too.
-	waitForEvent(t, reserved, corev1.EventTypeNormal, eventReserved)
-	if n := countEvents(t, reserved, corev1.EventTypeNormal, eventNsEnabled); n != 0 {
-		t.Errorf("%d NamespaceEnabled events on the first reconcile, want none", n)
-	}
-
-	setOptIn(t, ns, false)
-	disabledMsg := fmt.Sprintf("namespace %s is no longer enabled for GPU assignments: this assignment keeps running until it expires at %s; "+
-		"it cannot be renewed and new assignments are refused", ns, reserved.Status.ExpiresAt.UTC().Format(time.RFC3339))
-	got = waitForAssignment(t, ga, "NamespaceEnabled=False after opt-out", func(g *v1alpha1.GPUReservation) bool {
-		return hasCondition(g, v1alpha1.ConditionNamespaceEnabled, metav1.ConditionFalse, v1alpha1.ReasonNamespaceDisabled)
-	})
-	if msg := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionNamespaceEnabled).Message; msg != disabledMsg {
-		t.Errorf("NamespaceDisabled message = %q, want %q", msg, disabledMsg)
-	}
-	if got.Status.Phase != v1alpha1.PhaseReserved ||
-		!hasCondition(got, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved) ||
-		got.Status.Device != reserved.Status.Device || !got.Status.ExpiresAt.Equal(reserved.Status.ExpiresAt) {
-		t.Errorf("after opt-out: %s, want Reserved as before", describe(got))
-	}
-	if !controllerutil.ContainsFinalizer(got, Finalizer) {
-		t.Error("after opt-out the assignment lost its finalizer")
-	}
-	waitForEvent(t, reserved, corev1.EventTypeWarning, eventNsDisabled)
-
-	// An opted-out namespace's assignment cannot be renewed: a longer
-	// duration (admission would refuse it; the suite binds the policy to
-	// other namespaces) leaves the expiry where it was.
-	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
-		g.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour}
-	}); err != nil {
-		t.Fatalf("edit duration: %v", err)
-	}
-	got = waitForAssignment(t, ga, "duration edit observed, renewal pending", func(g *v1alpha1.GPUReservation) bool {
-		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionNamespaceEnabled)
-		return g.Generation > reserved.Generation && g.Status.ObservedGeneration == g.Generation &&
-			c != nil && strings.Contains(c.Message, "renewal pending: namespace disabled")
-	})
-	if !got.Status.ExpiresAt.Equal(reserved.Status.ExpiresAt) {
-		t.Errorf("expiresAt = %s after a renewal in an opted-out namespace, want %s", got.Status.ExpiresAt, reserved.Status.ExpiresAt)
-	}
-	if n := countEvents(t, ga, corev1.EventTypeWarning, eventNsDisabled); n != 1 {
-		t.Errorf("%d NamespaceDisabled events after the pending renewal, want 1", n)
-	}
-
-	// A consumer appearing proves reconciles keep running after the label went.
-	ctx := testCtx(t)
-	uid := types.UID("user-pod-" + randomSuffix(t))
-	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
-		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry("user-pod", uid))
-	})
-	got = waitForAssignment(t, ga, "consumer listed after opt-out", func(g *v1alpha1.GPUReservation) bool {
-		return slices.Equal(g.Status.Consumers, []string{"user-pod"})
-	})
-	if got.Status.Phase != v1alpha1.PhaseReserved ||
-		!hasCondition(got, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved) ||
-		!hasCondition(got, v1alpha1.ConditionNamespaceEnabled, metav1.ConditionFalse, v1alpha1.ReasonNamespaceDisabled) {
-		t.Errorf("after opt-out: %s, want Reserved with NamespaceEnabled=False", describe(got))
-	}
-	claim, err := getClaim(ctx, ga)
-	if err != nil || ourEntry(claim, ga) == nil || claim.Status.Allocation == nil {
-		t.Errorf("after opt-out the reservation or allocation is gone: err=%v", err)
-	}
-
-	setOptIn(t, ns, true)
-	got = waitForAssignment(t, ga, "NamespaceEnabled=True after re-enabling", func(g *v1alpha1.GPUReservation) bool {
-		return hasCondition(g, v1alpha1.ConditionNamespaceEnabled, metav1.ConditionTrue, v1alpha1.ReasonNamespaceEnabled)
-	})
-	if msg := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionNamespaceEnabled).Message; msg != enabledMsg {
-		t.Errorf("NamespaceEnabled message = %q, want %q", msg, enabledMsg)
-	}
-	if got.Status.Phase != v1alpha1.PhaseReserved {
-		t.Errorf("after re-enabling: %s, want Reserved", describe(got))
-	}
-	// Once enabled again, the renewal applies.
-	renewed := reserved.CreationTimestamp.Add(2 * time.Hour)
-	waitForAssignment(t, ga, "renewal applied after re-enabling", func(g *v1alpha1.GPUReservation) bool {
-		return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(renewed)
-	})
-	waitForEvent(t, reserved, corev1.EventTypeNormal, eventNsEnabled)
-	if n := countEvents(t, reserved, corev1.EventTypeWarning, eventNsDisabled); n != 1 {
-		t.Errorf("%d NamespaceDisabled events, want exactly one", n)
-	}
-}
-
 // countEvents returns how many times the controller recorded an event of the
 // given type and reason for the assignment, counting aggregated repeats.
 func countEvents(t *testing.T, ga *v1alpha1.GPUReservation, eventType, reason string) int {
@@ -1055,13 +917,13 @@ func TestExpiredAssignmentRenewed(t *testing.T) {
 	waitForEvent(t, ga, corev1.EventTypeNormal, v1alpha1.ReasonShortened)
 }
 
-// admitLater creates an assignment in a namespace that is not opted in yet,
+// admitLater creates an assignment in a namespace that has no team yet,
 // so the test can prepare objects before the controller acts on it.
 func admitLater(t *testing.T, name string) (*v1alpha1.GPUReservation, func()) {
 	t.Helper()
 	ns := newNamespace(t, false)
 	ga := createAssignment(t, ns, name, time.Hour)
-	waitForAssignment(t, ga, "rejected while not opted in", func(g *v1alpha1.GPUReservation) bool {
+	waitForAssignment(t, ga, "rejected without a team", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseFailed
 	})
 	cur, err := getAssignment(testCtx(t), ga)
@@ -1074,9 +936,9 @@ func admitLater(t *testing.T, name string) (*v1alpha1.GPUReservation, func()) {
 		if err := k8sClient.Get(ctx, client.ObjectKey{Name: ns}, &obj); err != nil {
 			t.Fatal(err)
 		}
-		obj.Labels = map[string]string{testOptInLabel: "true"}
+		obj.Labels = map[string]string{testTeamLabel: ns}
 		if err := k8sClient.Update(ctx, &obj); err != nil {
-			t.Fatalf("opt namespace in: %v", err)
+			t.Fatalf("give the namespace a team: %v", err)
 		}
 	}
 }
@@ -1095,7 +957,7 @@ func waitForConflict(t *testing.T, ga *v1alpha1.GPUReservation, contains string)
 // TestAssignmentClaimSpecMismatch: a claim with our owner reference but a
 // different selector is neither allocated nor reserved.
 func TestAssignmentClaimSpecMismatch(t *testing.T) {
-	ga, optIn := admitLater(t, "mismatch")
+	ga, joinTeam := admitLater(t, "mismatch")
 	claim := buildClaim(ga, testDeviceClass, testDriver, nil)
 	claim.Spec.Devices.Requests[0].Exactly.Selectors[0].CEL.Expression = "true"
 	if err := controllerutil.SetControllerReference(ga, claim, k8sClient.Scheme()); err != nil {
@@ -1107,7 +969,7 @@ func TestAssignmentClaimSpecMismatch(t *testing.T) {
 	// Already allocated for some pod: the controller must still not reserve it.
 	allocate(t, ga, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "someone", UID: "12345678-0000-0000-0000-000000000001"}})
 
-	optIn()
+	joinTeam()
 	waitForConflict(t, ga, "selectors differ")
 	ctx := testCtx(t)
 	got, err := getClaim(ctx, ga)
@@ -1126,20 +988,20 @@ func TestAssignmentClaimSpecMismatch(t *testing.T) {
 // not owned, is outside the cache; the controller must report the conflict
 // instead of retrying the create.
 func TestAssignmentForeignClaim(t *testing.T) {
-	ga, optIn := admitLater(t, "foreign")
+	ga, joinTeam := admitLater(t, "foreign")
 	claim := buildClaim(ga, testDeviceClass, testDriver, nil)
 	claim.Labels = nil
 	if err := k8sClient.Create(testCtx(t), claim); err != nil {
 		t.Fatalf("create claim: %v", err)
 	}
-	optIn()
+	joinTeam()
 	waitForConflict(t, ga, "not controlled by this assignment")
 }
 
 // TestAssignmentForeignAllocationPod: a pod with the allocation pod's name
 // that the assignment does not control is reported and never deleted.
 func TestAssignmentForeignAllocationPod(t *testing.T) {
-	ga, optIn := admitLater(t, "foreign-pod")
+	ga, joinTeam := admitLater(t, "foreign-pod")
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: AllocationPodName(ga.Name), Namespace: ga.Namespace},
 		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: testImage}}},
@@ -1147,7 +1009,7 @@ func TestAssignmentForeignAllocationPod(t *testing.T) {
 	if err := k8sClient.Create(testCtx(t), pod); err != nil {
 		t.Fatalf("create pod: %v", err)
 	}
-	optIn()
+	joinTeam()
 	waitForConflict(t, ga, "not controlled by this assignment")
 	if err := k8sClient.Get(testCtx(t), client.ObjectKeyFromObject(pod), &corev1.Pod{}); err != nil {
 		t.Errorf("foreign pod: %v, want it untouched", err)
@@ -1389,10 +1251,10 @@ func TestApplyDurationBounds(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := &GPUReservationReconciler{apiReader: tt.reader, recorder: record.NewFakeRecorder(4), cfg: Config{
-				MaxDuration: clusterMax, OptInLabel: testOptInLabel,
+				MaxDuration:  clusterMax,
 				PolicyParams: types.NamespacedName{Namespace: "opengpuaas", Name: "params"},
 			}}
-			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{testOptInLabel: "true"}}}
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{testTeamLabel: "ns"}}}
 			if tt.annotation != "" {
 				ns.Annotations = map[string]string{MaxDurationAnnotation: tt.annotation}
 			}
@@ -1411,7 +1273,7 @@ func TestApplyDurationBounds(t *testing.T) {
 
 	// Unreadable parameters leave a stored expiry alone.
 	r := &GPUReservationReconciler{apiReader: failingReader{}, recorder: record.NewFakeRecorder(4), cfg: Config{
-		MaxDuration: clusterMax, OptInLabel: testOptInLabel, PolicyParams: types.NamespacedName{Namespace: "x", Name: "params"},
+		MaxDuration: clusterMax, PolicyParams: types.NamespacedName{Namespace: "x", Name: "params"},
 	}}
 	at := metav1.NewTime(created.Add(time.Hour))
 	ga := &v1alpha1.GPUReservation{
@@ -1419,7 +1281,7 @@ func TestApplyDurationBounds(t *testing.T) {
 		Spec:       v1alpha1.GPUReservationSpec{Duration: metav1.Duration{Duration: 5 * time.Hour}},
 		Status:     v1alpha1.GPUReservationStatus{ExpiresAt: &at},
 	}
-	r.applyDuration(context.Background(), ga, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{testOptInLabel: "true"}}}, true)
+	r.applyDuration(context.Background(), ga, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{testTeamLabel: "ns"}}}, true)
 	if !ga.Status.ExpiresAt.Time.Equal(at.Time) {
 		t.Errorf("expiry moved to %s with unreadable parameters", ga.Status.ExpiresAt)
 	}

@@ -47,8 +47,6 @@ func TestConfigValidate(t *testing.T) {
 		}, wantErr: "metrics listener must not share the user listener's port"},
 		{name: "probe on user port", change: func(c *Config) { c.ProbeAddr = ":8080" }, wantErr: "health probe listener"},
 		{name: "probe and metrics share", change: func(c *Config) { c.MetricsAddr = "127.0.0.1:8081" }, wantErr: "must not share a port"},
-		{name: "empty opt-in label", change: func(c *Config) { c.OptInLabel = "" }, wantErr: "opt-in label"},
-		{name: "invalid opt-in label", change: func(c *Config) { c.OptInLabel = "a b" }, wantErr: "opt-in label"},
 		{name: "invalid user header", change: func(c *Config) { c.UserHeader = "X User" }, wantErr: "user header"},
 		{name: "user header may be empty", change: func(c *Config) { c.UserHeader = "" }},
 		{name: "empty token header", change: func(c *Config) { c.TokenHeader = "" }, wantErr: "token header"},

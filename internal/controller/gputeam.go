@@ -18,6 +18,7 @@ import (
 	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -59,6 +60,10 @@ type TeamPublisher struct {
 
 	debounce, resync, retryMax time.Duration
 	trigger                    chan struct{}
+	// keysChanged receives an event when the keys change (the first valid
+	// read included); the reconciler maps it to every GPUReservation. One
+	// pending event stands for any number of changes.
+	keysChanged chan event.GenericEvent
 }
 
 // NewTeamPublisher builds the publisher. c must cache the parameter ConfigMap
@@ -73,6 +78,8 @@ func NewTeamPublisher(c cache.Cache, writer client.Client, params types.Namespac
 		resync:   sizesResync,
 		retryMax: sizesRetryMax,
 		trigger:  make(chan struct{}, 1),
+
+		keysChanged: make(chan event.GenericEvent, 1),
 	}
 	p.limit.Store(v1alpha1.MaxTeamNamespaces)
 	p.orgLimit.Store(v1alpha1.MaxTeamOrganisations)
@@ -190,7 +197,11 @@ func (p *TeamPublisher) readKeys(ctx context.Context) bool {
 	p.badKeys = ""
 	if old, had := p.Keys(); !had || old != k {
 		p.keys.Store(&k)
-		// HOOK step 5c: requeue every GPUReservation here.
+		// Every GPUReservation is judged again under the new keys.
+		select {
+		case p.keysChanged <- event.GenericEvent{Object: &v1alpha1.GPUReservation{}}:
+		default:
+		}
 		logf.FromContext(ctx).Info("team label keys changed", "team", k.Team, "organisation", k.Org, "previousTeam", old.Team, "previousOrganisation", old.Org)
 	}
 	return true

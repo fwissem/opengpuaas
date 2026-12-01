@@ -13,13 +13,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // ErrIncomplete is returned, wrapped, when a namespace listing could not
 // check every namespace: an access review failed or the time ran out.
 var ErrIncomplete = errors.New("namespace listing incomplete")
 
-// Namespace is an opted-in namespace the user has access to.
+// Namespace is a namespace with a team that the user has access to.
 type Namespace struct {
 	Name string `json:"name"`
 	// Writable tells whether the user may create pods there, and so request
@@ -27,17 +28,17 @@ type Namespace struct {
 	Writable bool `json:"writable"`
 }
 
-// Namespaces finds the namespaces of a user: the opted-in namespaces in
-// which the user may create pods (writable) or, failing that, list pods
-// (read only). Opted-in namespaces the user has no access to are left out,
-// so their names are not disclosed.
+// Namespaces finds the namespaces of a user: the namespaces with a team (the
+// team label key in force set, not empty) in which the user may create pods
+// (writable) or, failing that, list pods (read only). Namespaces the user has
+// no access to are left out, so their names are not disclosed.
 //
 // Every state-changing route must use UserNamespacesFresh, which reads no
 // cache, so that a right revoked a moment ago no longer counts.
 type Namespaces struct {
 	reader      client.Reader
 	checker     *auth.Checker
-	label       string
+	keys        KeysFunc
 	concurrency int
 	timeout     time.Duration
 	cache       *auth.Cache[[]Namespace]
@@ -48,10 +49,11 @@ type Namespaces struct {
 }
 
 // NewNamespaces returns a namespace finder that lists namespaces through
-// reader, keeps those labelled label=OptInValue, runs at most concurrency
+// reader, keeps those with a team under the keys in force (read on every
+// call), runs at most concurrency
 // access reviews at once, bounds one listing by timeout, and caches each
 // user's answer for ttl (clock now, time.Now when nil).
-func NewNamespaces(reader client.Reader, checker *auth.Checker, label string, concurrency int, ttl, timeout time.Duration, now func() time.Time) *Namespaces {
+func NewNamespaces(reader client.Reader, checker *auth.Checker, keys KeysFunc, concurrency int, ttl, timeout time.Duration, now func() time.Time) *Namespaces {
 	if concurrency < 1 {
 		concurrency = 1
 	}
@@ -61,7 +63,7 @@ func NewNamespaces(reader client.Reader, checker *auth.Checker, label string, co
 	return &Namespaces{
 		reader:      reader,
 		checker:     checker,
-		label:       label,
+		keys:        keys,
 		concurrency: concurrency,
 		timeout:     timeout,
 		cache:       auth.NewCache[[]Namespace](ttl, auth.DefaultCacheSize, now),
@@ -85,7 +87,13 @@ func (n *Namespaces) get(ctx context.Context, id auth.Identity, fresh bool) ([]N
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrIncomplete, err)
 	}
-	key := id.Key()
+	keys, err := n.keys(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrIncomplete, err)
+	}
+	// The cache and the shared listing are per team key: a key change is a
+	// new listing.
+	key := keys.Team + "\x00" + id.Key()
 	flightKey := "cached\x00" + key
 	if fresh {
 		flightKey = "fresh\x00" + key
@@ -106,7 +114,7 @@ func (n *Namespaces) get(ctx context.Context, id auth.Identity, fresh bool) ([]N
 		}
 		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), n.timeout)
 		defer cancel()
-		return n.find(fctx, id, key, fresh)
+		return n.find(fctx, id, keys, key, fresh)
 	})
 	select {
 	case r := <-ch:
@@ -119,16 +127,15 @@ func (n *Namespaces) get(ctx context.Context, id auth.Identity, fresh bool) ([]N
 	}
 }
 
-func (n *Namespaces) find(ctx context.Context, id auth.Identity, key string, fresh bool) ([]Namespace, error) {
+func (n *Namespaces) find(ctx context.Context, id auth.Identity, keys teams.Keys, key string, fresh bool) ([]Namespace, error) {
 	var list corev1.NamespaceList
-	if err := n.reader.List(ctx, &list, client.MatchingLabels{n.label: OptInValue}); err != nil {
+	if err := n.reader.List(ctx, &list, client.HasLabels{keys.Team}); err != nil {
 		return nil, fmt.Errorf("list namespaces: %w", err)
 	}
 	names := make([]string, 0, len(list.Items))
 	for i := range list.Items {
-		// The selector already filters; checking again guards against a
-		// reader that ignores it.
-		if list.Items[i].Labels[n.label] == OptInValue {
+		// The selector keeps the key; an empty value is no team.
+		if keys.TeamOf(list.Items[i].Labels) != "" {
 			names = append(names, list.Items[i].Name)
 		}
 	}

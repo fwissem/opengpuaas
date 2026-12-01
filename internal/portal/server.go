@@ -90,8 +90,8 @@ func RegisterMetrics(reg prometheus.Registerer) error {
 // writes it makes on a user's behalf after checking the user. A
 // controller-runtime client.Client is one.
 //
-// The Admin view also writes ResourceQuotas, Events, and the opt-in label
-// and max-duration annotation of Namespaces through it, after IsAdminFresh.
+// The Admin view also writes ResourceQuotas and Events through it, after
+// IsAdminFresh. It never writes a Namespace.
 type Kube interface {
 	client.Reader
 	Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error
@@ -113,7 +113,9 @@ type Server struct {
 	csrf       *auth.CSRF
 	inventory  *Inventory
 	kube       Kube
-	limiter    *rateLimiter
+	// teamKeys reads the team label keys in force (TeamKeys).
+	teamKeys KeysFunc
+	limiter  *rateLimiter
 	// publicOrigin is the canonical origin of cfg.PublicURL, the only one
 	// writes are accepted from; empty when the URL is missing or invalid,
 	// and writes then answer 503 (mutating.go).
@@ -142,6 +144,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 	}
 	s := &Server{cfg: cfg, authn: authn, checker: checker, namespaces: namespaces, csrf: csrf, inventory: inv, kube: kube,
 		now: time.Now, pages: pages, static: ui.Static(), log: log}
+	s.teamKeys = TeamKeys(kube, cfg.PolicyParams)
 	s.publicOrigin, _ = ParsePublicURL(cfg.PublicURL)
 	s.fence.reason = fenceNotChecked
 	s.limiter = newRateLimiter(WriteRateLimit, WriteRateWindow, func() time.Time { return s.now() })

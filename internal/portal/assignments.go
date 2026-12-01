@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -87,9 +88,14 @@ type AssignmentView struct {
 	Expired     bool       `json:"expired"`
 	Deleting    bool       `json:"deleting"`
 	ClaimName   string     `json:"claimName,omitempty"`
-	// Notice is the NamespaceEnabled condition's message while the
-	// namespace is opted out (it says when a renewal is pending).
+	// Notice says, while the assignment has lost its team access (condition
+	// TeamAccess False), why, until when it runs and that it cannot be
+	// renewed.
 	Notice string `json:"notice,omitempty"`
+	// AccessWithdrawn is why the assignment lost its team access, in a few
+	// words, and Team the team it was admitted in (status.team).
+	AccessWithdrawn string `json:"accessWithdrawn,omitempty"`
+	Team            string `json:"team,omitempty"`
 	// UID and Generation are the object and the spec shown: Release
 	// applies to that object only, Renew to that object and spec only.
 	UID        string `json:"uid"`
@@ -281,9 +287,6 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, maxD 
 
 		Generation: a.Generation,
 	}
-	if c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionNamespaceEnabled); c != nil && c.Status == "False" {
-		v.Notice = truncateMessage(c.Message)
-	}
 	v.CreatedText = v.CreatedAt.Format("2006-01-02 15:04 UTC")
 	cond := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionReserved)
 	if c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionExpired); c != nil && c.Status == "True" {
@@ -316,10 +319,14 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, maxD 
 	if v.ClaimName != "" {
 		v.Manifest = podManifest(a.Namespace, v.ClaimName)
 	}
+	v.Team = st.Team
+	if v.AccessWithdrawn = accessWithdrawn(a, ""); v.AccessWithdrawn != "" {
+		v.Notice = "GPU access withdrawn: " + v.AccessWithdrawn + "; runs until " + cmp.Or(v.ExpiresText, "its expiry") + ", cannot be renewed"
+	}
 	v.CanRelease = writable && !v.Deleting
 	// A refused assignment is never admitted, so a renewal changes nothing;
 	// an expired one may be renewed (the flag is cleared).
-	v.CanRenew = writable && !v.Deleting && st.Phase != v1alpha1.PhaseFailed
+	v.CanRenew = writable && !v.Deleting && st.Phase != v1alpha1.PhaseFailed && renewableByTeam(a)
 	// The proposal: the default duration from now, as a duration counted
 	// from creation, rounded up to the hour, within the maximum.
 	proposal := now.Sub(a.CreationTimestamp.Time) + s.cfg.DefaultDuration

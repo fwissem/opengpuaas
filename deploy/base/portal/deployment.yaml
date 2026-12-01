@@ -56,7 +56,11 @@ spec:
             # token allowed to get the non-resource URL /metrics on every
             # request, for the platform Prometheus (deploy/base/monitoring).
             - --metrics-bind-address=:8444
-            - --opt-in-label=opengpuaas/enabled
+            # The longest duration the Assign form asks for, the same as the
+            # controller's --max-duration (a namespace's own shorter maximum
+            # applies instead). At index 6, where --opt-in-label was: the
+            # entries the example overlay patches by position keep theirs.
+            - --max-duration=168h
             # What the proxy sets with --pass-access-token and
             # --pass-user-headers. No --accept-bearer: the Authorization
             # header is never an identity.
@@ -72,11 +76,8 @@ spec:
             - --pools=gpu-a.example.com,gpu-b.example.com
             - --product-attribute=model
             - --card-attribute=uuid
-            # The Assign form: the duration it proposes, and the longest it
-            # asks for, the same as the controller's --max-duration (a
-            # namespace's own shorter maximum applies instead).
+            # The duration the Assign form proposes.
             - --default-duration=24h
-            - --max-duration=168h
             # The metrics certificate, which the service CA writes into the
             # Secret opengpuaas-portal-metrics-tls from the annotation on
             # the Service opengpuaas-portal-metrics (reloaded when renewed).

@@ -1,7 +1,7 @@
 # What a GPUReservation may ask of its pool's GPUPool (docs/architecture.md,
 # sections 5 and 9): the pool must be switched on, and the size must be one
 # the pool offers. gpureservation-policy, which reads the ConfigMap, checks
-# everything else (opt-in, duration, the pools list, requester, finalizer); a
+# everything else (team label, duration, the pools list, requester, finalizer); a
 # policy has one paramKind, so the rules that read GPUPool are here.
 #
 # The binding selects every GPUPool (selector {}): the policy is evaluated

@@ -32,9 +32,10 @@ var policySettings = map[string][]string{
 	"pod-access-protection":               {"controllerServiceAccount"},
 	"gpureservation-policy":               nil,
 	"gpureservation-pool-policy":          nil,
+	"gpureservation-team-policy":          {"teamLabel"},
 	"gpupool-write-protection":            {"controllerServiceAccount", "pools"},
-	"controller-restrictions-pods":        {"controllerServiceAccount", "optInLabel", "allocationPodImage", "allocationPodTolerationKeys", "teamLabel"},
-	"controller-restrictions-claims":      {"controllerServiceAccount", "optInLabel", "pools", "teamLabel"},
+	"controller-restrictions-pods":        {"controllerServiceAccount", "teamLabel", "allocationPodImage", "allocationPodTolerationKeys"},
+	"controller-restrictions-claims":      {"controllerServiceAccount", "teamLabel", "pools"},
 	"controller-restrictions-assignments": {"controllerServiceAccount"},
 	"portal-quota-protection":             {"portalServiceAccount"},
 }
@@ -84,7 +85,7 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 	}
 	// --packing: a valid mode, the default; the claim shapes of both modes
 	// are what controller-restrictions-claims admits.
-	cfg := Config{Pools: pools, AllocationPodImage: "x", OptInLabel: "x", MaxDuration: 1, Packing: args["packing"]}
+	cfg := Config{Pools: pools, AllocationPodImage: "x", MaxDuration: 1, Packing: args["packing"]}
 	if args["packing"] == "" {
 		t.Error("no --packing in the Deployment's args")
 	} else if err := cfg.Validate(); err != nil {
@@ -121,7 +122,7 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 	} else if len(tolerationKeys) != 0 {
 		t.Errorf("the Deployment's --allocation-pod-tolerations=%q, want empty: base tolerates no taint", tolerationArg)
 	}
-	if err := (&Config{Pools: pools, AllocationPodImage: "x", OptInLabel: "x", MaxDuration: 1, AllocationPodTolerationKeys: tolerationKeys}).Validate(); err != nil {
+	if err := (&Config{Pools: pools, AllocationPodImage: "x", MaxDuration: 1, AllocationPodTolerationKeys: tolerationKeys}).Validate(); err != nil {
 		t.Errorf("the Deployment's --allocation-pod-tolerations=%q: %v", tolerationArg, err)
 	}
 	if !slices.Equal(pools, testPools) {
@@ -135,7 +136,6 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		"allocationPodImage":       strconv.Quote(args["allocation-pod-image"]),
 		// The keys of --allocation-pod-tolerations, in the same order.
 		"allocationPodTolerationKeys": celStringList(tolerationKeys),
-		"optInLabel":                  strconv.Quote(args["opt-in-label"]),
 		"teamLabel":                   strconv.Quote(teams.DefaultTeamKey),
 		"portalServiceAccount":        strconv.Quote(portalServiceAccount(t, base)),
 	}
@@ -143,7 +143,6 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 	param := map[string]string{
 		"controllerServiceAccount": "system:serviceaccount:opengpuaas:" + dep.Spec.Template.Spec.ServiceAccountName,
 		"pools":                    args["pools"],
-		"optInLabel":               args["opt-in-label"],
 		"teamLabel":                teams.DefaultTeamKey,
 		"maxDuration":              args["max-duration"],
 		"portalServiceAccount":     portalServiceAccount(t, base),
@@ -184,8 +183,13 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 				if o.Spec.ParamKind != nil {
 					gotKind = o.Spec.ParamKind.Kind
 				}
-				if want := map[string]string{"gpureservation-policy": "ConfigMap", "gpureservation-pool-policy": "GPUPool"}[o.Name]; gotKind != want {
-					t.Errorf("policy %s: paramKind %q, want %q; only the two GPUReservation policies take parameters", o.Name, gotKind, want)
+				if want := map[string]string{"gpureservation-policy": "ConfigMap", "gpureservation-pool-policy": "GPUPool", "gpureservation-team-policy": "GPUTeam"}[o.Name]; gotKind != want {
+					t.Errorf("policy %s: paramKind %q, want %q; only the three GPUReservation policies take parameters", o.Name, gotKind, want)
+				}
+				for _, v := range o.Spec.Variables {
+					if v.Name == "optInLabel" {
+						t.Errorf("policy %s still has the variable optInLabel; the team label replaces it", o.Name)
+					}
 				}
 				for i, name := range settings {
 					if i >= len(o.Spec.Variables) || o.Spec.Variables[i].Name != name {
@@ -211,6 +215,9 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 				if _, stale := o.Data["deviceClass"]; stale {
 					t.Errorf("ConfigMap %s still has the key deviceClass; the pools replace it", o.Name)
 				}
+				if _, stale := o.Data["optInLabel"]; stale {
+					t.Errorf("ConfigMap %s still has the key optInLabel; the team label replaces it", o.Name)
+				}
 			}
 		}
 	}
@@ -228,7 +235,7 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 // argPositions are the args the example overlay patches by index.
 var argPositions = map[string]int{"--pools=": 3, "--packing=": 10, "--serialize-per-pool=": 11, "--serialize-timeout=": 12,
 	"--position-attribute=": 13, "--position-preference=": 14,
-	"--allocation-pod-tolerations=": 16}
+	"--allocation-pod-tolerations=": 15}
 
 // checkArgPositions checks that the args the example overlay patches by
 // index are where it expects them.
