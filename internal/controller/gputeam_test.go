@@ -1,0 +1,499 @@
+package controller
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/teams"
+)
+
+// testTeamKey is the team label key the suite's parameter ConfigMap carries
+// (deploy/base/policies/params.yaml).
+const testTeamKey = teams.DefaultTeamKey
+
+func teamNamespace(t *testing.T, labels map[string]string) string {
+	t.Helper()
+	name := "team-ns-" + randomSuffix(t)
+	if err := adminClient.Create(testCtx(t), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}); err != nil {
+		t.Fatalf("create namespace: %v", err)
+	}
+	return name
+}
+
+func labelNamespace(t *testing.T, name string, labels map[string]string) {
+	t.Helper()
+	ctx := testCtx(t)
+	var ns corev1.Namespace
+	if err := adminClient.Get(ctx, client.ObjectKey{Name: name}, &ns); err != nil {
+		t.Fatal(err)
+	}
+	ns.Labels = labels
+	if err := adminClient.Update(ctx, &ns); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newGPUTeam(t *testing.T, name, team string, enabled bool) *v1alpha1.GPUTeam {
+	t.Helper()
+	gt := &v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUTeamSpec{Team: team, Enabled: enabled}}
+	if err := adminClient.Create(testCtx(t), gt); err != nil {
+		t.Fatalf("create GPUTeam: %v", err)
+	}
+	t.Cleanup(func() { _ = adminClient.Delete(context.Background(), gt) })
+	return gt
+}
+
+// waitForTeam waits until check holds for the GPUTeam and returns it.
+func waitForTeam(t *testing.T, name, what string, check func(*v1alpha1.GPUTeam) bool) *v1alpha1.GPUTeam {
+	t.Helper()
+	var got v1alpha1.GPUTeam
+	eventually(t, 3*waitTimeout, what, func(ctx context.Context) (bool, string) {
+		if err := adminClient.Get(ctx, client.ObjectKey{Name: name}, &got); err != nil {
+			return false, err.Error()
+		}
+		return check(&got), fmt.Sprintf("%+v", got.Status)
+	})
+	return &got
+}
+
+func listsExactly(want ...string) func(*v1alpha1.GPUTeam) bool {
+	slices.Sort(want)
+	return func(g *v1alpha1.GPUTeam) bool {
+		return slices.Equal(g.Status.Namespaces, want) && int(g.Status.NamespaceCount) == len(want)
+	}
+}
+
+func TestGPUTeamStatusListsNamespaces(t *testing.T) {
+	suffix := randomSuffix(t)
+	team, other := "vision-"+suffix, "other-"+suffix
+	a := teamNamespace(t, map[string]string{testTeamKey: team})
+	b := teamNamespace(t, map[string]string{testTeamKey: team})
+	teamNamespace(t, map[string]string{testTeamKey: strings.ToUpper(team)}) // case-sensitive: another team
+	teamNamespace(t, map[string]string{testTeamKey: ""})                    // empty value: no team
+	teamNamespace(t, map[string]string{testTeamKey: other})                 // a team with no object
+	newGPUTeam(t, team, team, true)
+
+	got := waitForTeam(t, team, "status lists the two namespaces", listsExactly(a, b))
+	for _, c := range []struct {
+		typ    string
+		status metav1.ConditionStatus
+	}{
+		{v1alpha1.GPUTeamNamespacesFound, metav1.ConditionTrue},
+		{v1alpha1.GPUTeamUnique, metav1.ConditionTrue},
+		{v1alpha1.GPUTeamNamespacesTruncated, metav1.ConditionFalse},
+	} {
+		if cond := meta.FindStatusCondition(got.Status.Conditions, c.typ); cond == nil || cond.Status != c.status {
+			t.Errorf("condition %s = %v, want %s", c.typ, cond, c.status)
+		}
+	}
+	if got.Status.ObservedGeneration != got.Generation {
+		t.Errorf("observedGeneration %d, generation %d", got.Status.ObservedGeneration, got.Generation)
+	}
+	if got.Status.Organisations != nil {
+		t.Errorf("organisations %v with the organisation key off", got.Status.Organisations)
+	}
+
+	// A namespace joining and one leaving republish.
+	c := teamNamespace(t, map[string]string{testTeamKey: team})
+	labelNamespace(t, a, nil)
+	waitForTeam(t, team, "status follows the labels", listsExactly(b, c))
+
+	// The controller creates no GPUTeam.
+	var all v1alpha1.GPUTeamList
+	if err := adminClient.List(testCtx(t), &all); err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range all.Items {
+		if o.Name == other || o.Name == strings.ToUpper(team) {
+			t.Errorf("the controller created GPUTeam %s", o.Name)
+		}
+	}
+}
+
+func TestGPUTeamStatusWithNoNamespaces(t *testing.T) {
+	team := "empty-" + randomSuffix(t)
+	newGPUTeam(t, team, team, true)
+	got := waitForTeam(t, team, "NamespacesFound false", func(g *v1alpha1.GPUTeam) bool {
+		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.GPUTeamNamespacesFound)
+		return c != nil && c.Status == metav1.ConditionFalse && c.Reason == v1alpha1.ReasonNoNamespaces
+	})
+	if got.Status.NamespaceCount != 0 || len(got.Status.Namespaces) != 0 {
+		t.Errorf("status %+v", got.Status)
+	}
+}
+
+// TestGPUTeamStatusTruncates lowers the publisher's limit (1024 namespaces
+// are too slow to create): the list is cut, the count stays true.
+func TestGPUTeamStatusTruncates(t *testing.T) {
+	pub := testReconciler.teamPublisher
+	pub.limit.Store(2)
+	t.Cleanup(func() { pub.limit.Store(v1alpha1.MaxTeamNamespaces); pub.Notify() })
+	team := "big-" + randomSuffix(t)
+	for range 3 {
+		teamNamespace(t, map[string]string{testTeamKey: team})
+	}
+	newGPUTeam(t, team, team, true)
+	got := waitForTeam(t, team, "list truncated, count true", func(g *v1alpha1.GPUTeam) bool {
+		return g.Status.NamespaceCount == 3 && len(g.Status.Namespaces) == 2
+	})
+	if c := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.GPUTeamNamespacesTruncated); c == nil || c.Status != metav1.ConditionTrue || c.Reason != v1alpha1.ReasonTooManyNamespaces {
+		t.Errorf("NamespacesTruncated = %v", c)
+	}
+}
+
+func TestGPUTeamUniqueIsFalseForDuplicates(t *testing.T) {
+	suffix := randomSuffix(t)
+	value := "Dup" + suffix // upper case: not a valid object name, so two objects may hold it
+	ns := teamNamespace(t, map[string]string{testTeamKey: value})
+	first, second := "dup1."+suffix, "dup2."+suffix
+	newGPUTeam(t, first, value, true)
+	newGPUTeam(t, second, value, false)
+	for _, name := range []string{first, second} {
+		got := waitForTeam(t, name, "Unique false on "+name, func(g *v1alpha1.GPUTeam) bool {
+			c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.GPUTeamUnique)
+			return c != nil && c.Status == metav1.ConditionFalse
+		})
+		c := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.GPUTeamUnique)
+		other := second
+		if name == second {
+			other = first
+		}
+		if c.Reason != v1alpha1.ReasonDuplicateTeam || !strings.Contains(c.Message, other) || strings.Contains(c.Message, name) {
+			t.Errorf("Unique on %s: %s: %s, want it to name %s only", name, c.Reason, c.Message, other)
+		}
+		if !slices.Equal(got.Status.Namespaces, []string{ns}) {
+			t.Errorf("namespaces of %s: %v", name, got.Status.Namespaces)
+		}
+	}
+}
+
+// restoreParams puts the team and organisation keys back when the test ends.
+func restoreParams(t *testing.T) {
+	t.Helper()
+	var cm corev1.ConfigMap
+	if err := adminClient.Get(testCtx(t), policyParamsKey, &cm); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{teams.ParamTeamLabel: cm.Data[teams.ParamTeamLabel], teams.ParamOrgLabel: cm.Data[teams.ParamOrgLabel]}
+	t.Cleanup(func() {
+		if err := patchParams(context.Background(), adminClient, want); err != nil {
+			t.Errorf("restore the parameters: %v", err)
+		}
+		testReconciler.teamPublisher.Notify()
+	})
+}
+
+// TestGPUTeamKeyChangeRepublishes: the keys are read live from the parameter
+// ConfigMap. A new team key regroups the namespaces, an organisation key adds
+// the organisations, an invalid key is ignored, and the old one stays.
+func TestGPUTeamKeyChangeRepublishes(t *testing.T) {
+	restoreParams(t)
+	suffix := randomSuffix(t)
+	team := "keys-" + suffix
+	newKey, orgKey := "example.com/squad", "example.com/division"
+	a := teamNamespace(t, map[string]string{testTeamKey: team, orgKey: "north"})
+	b := teamNamespace(t, map[string]string{newKey: team, orgKey: "south"})
+	newGPUTeam(t, team, team, true)
+	waitForTeam(t, team, "listed by the default key", listsExactly(a))
+
+	ctx := testCtx(t)
+	if err := patchParams(ctx, adminClient, map[string]any{teams.ParamOrgLabel: orgKey}); err != nil {
+		t.Fatal(err)
+	}
+	got := waitForTeam(t, team, "organisations listed", func(g *v1alpha1.GPUTeam) bool {
+		return slices.Equal(g.Status.Organisations, []string{"north"})
+	})
+	if !listsExactly(a)(got) {
+		t.Errorf("namespaces %v", got.Status.Namespaces)
+	}
+
+	if err := patchParams(ctx, adminClient, map[string]any{teams.ParamTeamLabel: newKey}); err != nil {
+		t.Fatal(err)
+	}
+	got = waitForTeam(t, team, "regrouped by the new key", listsExactly(b))
+	if !slices.Equal(got.Status.Organisations, []string{"south"}) {
+		t.Errorf("organisations %v", got.Status.Organisations)
+	}
+
+	// An invalid key is refused: the last valid keys stay in force and
+	// the publisher keeps working.
+	if err := patchParams(ctx, adminClient, map[string]any{teams.ParamTeamLabel: "bad key!"}); err != nil {
+		t.Fatal(err)
+	}
+	c := teamNamespace(t, map[string]string{newKey: team})
+	waitForTeam(t, team, "last valid keys kept", listsExactly(b, c))
+	if k, ok := testReconciler.teamPublisher.Keys(); !ok || k != (teams.Keys{Team: newKey, Org: orgKey}) {
+		t.Errorf("keys %+v", k)
+	}
+
+	if err := patchParams(ctx, adminClient, map[string]any{teams.ParamTeamLabel: newKey, teams.ParamOrgLabel: ""}); err != nil {
+		t.Fatal(err)
+	}
+	waitForTeam(t, team, "organisations gone with the key", func(g *v1alpha1.GPUTeam) bool { return g.Status.Organisations == nil })
+}
+
+// TestGPUTeamControllerRights: the controller reads GPUTeams and writes their
+// status, nothing else; and it lists the parameter ConfigMap by name only.
+func TestGPUTeamControllerRights(t *testing.T) {
+	team := "rights-" + randomSuffix(t)
+	gt := newGPUTeam(t, team, team, true)
+	ctrl := clientAs(t, controllerIdentity)
+	ctx := testCtx(t)
+	dry := client.DryRunAll
+	rbacRefused := func(what string, err error) {
+		t.Helper()
+		if !apierrors.IsForbidden(err) || strings.Contains(err.Error(), "denied request") {
+			t.Errorf("%s: got %v, want an RBAC refusal", what, err)
+		}
+	}
+
+	var got v1alpha1.GPUTeam
+	wantAllowed(t, "get", ctrl.Get(ctx, client.ObjectKeyFromObject(gt), &got))
+	var list v1alpha1.GPUTeamList
+	wantAllowed(t, "list", ctrl.List(ctx, &list))
+	wantAllowed(t, "status patch", ctrl.Status().Patch(ctx, got.DeepCopy(), client.MergeFrom(&got), dry))
+	rbacRefused("update of the spec", ctrl.Update(ctx, got.DeepCopy(), dry))
+	rbacRefused("patch of the spec", ctrl.Patch(ctx, got.DeepCopy(), client.MergeFrom(&got), dry))
+	rbacRefused("delete", ctrl.Delete(ctx, &got, dry))
+	rbacRefused("create", ctrl.Create(ctx, &v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: "made-by-controller"}, Spec: v1alpha1.GPUTeamSpec{Team: "made-by-controller", Enabled: true}}, dry))
+
+	var cms corev1.ConfigMapList
+	byName := &client.ListOptions{Namespace: policyParamsKey.Namespace, FieldSelector: fields.OneTermEqualSelector("metadata.name", policyParamsKey.Name)}
+	wantAllowed(t, "list of the parameters by name", ctrl.List(ctx, &cms, byName))
+	rbacRefused("list of every ConfigMap", ctrl.List(ctx, &cms, client.InNamespace(policyParamsKey.Namespace)))
+}
+
+// TestGPUTeamCRDRules pins the CRD's validation: the name equals the team
+// when the value is a valid name, an upper-case team gets a free name, the
+// team cannot change, the value has a pattern, and enabled defaults to true
+// while false survives.
+func TestGPUTeamCRDRules(t *testing.T) {
+	ctx := testCtx(t)
+	create := func(name, team string, enabled bool) error {
+		gt := &v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUTeamSpec{Team: team, Enabled: enabled}}
+		err := adminClient.Create(ctx, gt)
+		if err == nil {
+			t.Cleanup(func() { _ = adminClient.Delete(context.WithoutCancel(ctx), gt) })
+		}
+		return err
+	}
+	suffix := randomSuffix(t)
+	valid := "crd-" + suffix
+	if err := create(valid, valid, true); err != nil {
+		t.Errorf("name equal to team: %v", err)
+	}
+	err := create("crd-other-"+suffix, "crd-wrong-"+suffix, true)
+	if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "metadata.name must equal spec.team") {
+		t.Errorf("name different from a valid team: %v", err)
+	}
+	if err := create("crd-free."+suffix, "CRD_Free-"+suffix, true); err != nil {
+		t.Errorf("upper-case team with a name that has a dot: %v", err)
+	}
+	// A free name never takes the name a lower-case team is forced to use.
+	upper := "Vision" + suffix
+	err = create(strings.ToLower(upper), upper, true)
+	if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "must contain a dot") {
+		t.Errorf("upper-case team named like its lower-case form: %v", err)
+	}
+	if err := create("crd-free-"+suffix, upper, true); !apierrors.IsInvalid(err) {
+		t.Errorf("upper-case team with a name without a dot: %v", err)
+	}
+	for _, bad := range []string{"-lead", "trail-", "has space", "slash/ed", strings.Repeat("a", 64), ""} {
+		if err := create("crd-bad-"+suffix, bad, true); !apierrors.IsInvalid(err) {
+			t.Errorf("team %q: %v, want invalid", bad, err)
+		}
+	}
+
+	var gt v1alpha1.GPUTeam
+	if err := adminClient.Get(ctx, client.ObjectKey{Name: valid}, &gt); err != nil {
+		t.Fatal(err)
+	}
+	gt.Spec.Team = "crd-moved-" + suffix
+	if err := adminClient.Update(ctx, &gt); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "team is immutable") {
+		t.Errorf("change of spec.team: %v", err)
+	}
+
+	off := "crd-off-" + suffix
+	if err := create(off, off, false); err != nil {
+		t.Fatal(err)
+	}
+	var offGot v1alpha1.GPUTeam
+	if err := adminClient.Get(ctx, client.ObjectKey{Name: off}, &offGot); err != nil || offGot.Spec.Enabled {
+		t.Errorf("enabled false became %v (%v)", offGot.Spec.Enabled, err)
+	}
+}
+
+// TestGPUTeamEnabledDefaultsToTrue: a manifest that leaves enabled out is
+// enabled (the typed client always sends the field).
+func TestGPUTeamEnabledDefaultsToTrue(t *testing.T) {
+	name := "dflt-" + randomSuffix(t)
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": v1alpha1.GroupVersion.String(), "kind": "GPUTeam",
+		"metadata": map[string]any{"name": name}, "spec": map[string]any{"team": name},
+	}}
+	if err := adminClient.Create(testCtx(t), u); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = adminClient.Delete(context.Background(), u) })
+	var got v1alpha1.GPUTeam
+	if err := adminClient.Get(testCtx(t), client.ObjectKey{Name: name}, &got); err != nil || !got.Spec.Enabled {
+		t.Errorf("enabled = %v (%v), want the default true", got.Spec.Enabled, err)
+	}
+}
+
+// TestOpenGPUaaSOrganisationLabelDiffersFromTeamLabel pins the CRD rule, by
+// dry run so that no installation resource is left behind.
+func TestOpenGPUaaSOrganisationLabelDiffersFromTeamLabel(t *testing.T) {
+	ctx := testCtx(t)
+	mk := func(team, org string) *v1alpha1.OpenGPUaaS {
+		return &v1alpha1.OpenGPUaaS{
+			ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName},
+			Spec:       v1alpha1.OpenGPUaaSSpec{Pools: []string{testDeviceClass}, TeamLabel: team, OrganisationLabel: org},
+		}
+	}
+	dry := client.DryRunAll
+	for name, c := range map[string]struct {
+		team, org string
+		ok        bool
+	}{
+		"defaults":                {"", "", true},
+		"organisation set":        {"example.com/team", "example.com/org", true},
+		"organisation is team":    {"example.com/team", "example.com/team", false},
+		"organisation is default": {"", "opengpuaas.io/team", false},
+	} {
+		if c.team != "" {
+			continue
+		}
+		// An explicit empty team label is the default too (the typed client omits it).
+		u := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": v1alpha1.GroupVersion.String(), "kind": "OpenGPUaaS",
+			"metadata": map[string]any{"name": v1alpha1.OpenGPUaaSName},
+			"spec":     map[string]any{"pools": []any{testDeviceClass}, "teamLabel": "", "organisationLabel": c.org},
+		}}
+		if err := adminClient.Create(ctx, u, dry); c.ok && err != nil || !c.ok && !apierrors.IsInvalid(err) {
+			t.Errorf("%s with an explicit empty teamLabel: %v, want ok=%v", name, err, c.ok)
+		}
+	}
+	for name, c := range map[string]struct {
+		team, org string
+		ok        bool
+	}{
+		"defaults":                {"", "", true},
+		"organisation set":        {"example.com/team", "example.com/org", true},
+		"organisation is team":    {"example.com/team", "example.com/team", false},
+		"organisation is default": {"", "opengpuaas.io/team", false},
+	} {
+		err := adminClient.Create(ctx, mk(c.team, c.org), dry)
+		if c.ok && err != nil || !c.ok && !apierrors.IsInvalid(err) {
+			t.Errorf("%s: %v, want ok=%v", name, err, c.ok)
+		}
+	}
+}
+
+// TestGPUTeamPublisherWaitsForValidKeys: with a parameter ConfigMap, no
+// default key stands in. Unreadable keys (an invalid value, or no ConfigMap)
+// publish nothing and Keys reports false; once the value is fixed the
+// publisher publishes.
+func TestGPUTeamPublisherWaitsForValidKeys(t *testing.T) {
+	ctx := testCtx(t)
+	suffix := randomSuffix(t)
+	key := types.NamespacedName{Namespace: policyParamsKey.Namespace, Name: "teams-keys-" + suffix}
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name},
+		Data:       map[string]string{teams.ParamTeamLabel: "bad key!"},
+	}
+	// A publisher of its own, reading and writing as the administrator; the
+	// suite's publisher keeps running, so the GPUTeam below is not its to wait for.
+	p := NewTeamPublisher(nil, adminClient, key)
+	p.reader = adminClient
+
+	if err := p.publish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := p.Keys(); ok {
+		t.Fatal("keys readable with no ConfigMap")
+	}
+	if err := adminClient.Create(ctx, cm); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = adminClient.Delete(context.WithoutCancel(ctx), cm) })
+	if err := p.publish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if k, ok := p.Keys(); ok {
+		t.Fatalf("keys %+v readable from an invalid value", k)
+	}
+
+	// Nothing is published while unreadable: a team only this publisher
+	// could have written (its status is already right for the real keys, so
+	// it is made wrong by hand).
+	team := "wait-" + suffix
+	ns := teamNamespace(t, map[string]string{testTeamKey: team})
+	newGPUTeam(t, team, team, true)
+	waitForTeam(t, team, "the suite's publisher lists the namespace", listsExactly(ns))
+	var gt v1alpha1.GPUTeam
+	if err := adminClient.Get(ctx, client.ObjectKey{Name: team}, &gt); err != nil {
+		t.Fatal(err)
+	}
+	before := gt.DeepCopy()
+	gt.Status.NamespaceCount = 99
+	if err := adminClient.Status().Patch(ctx, &gt, client.MergeFrom(before)); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.publish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := adminClient.Get(ctx, client.ObjectKey{Name: team}, &gt); err != nil || gt.Status.NamespaceCount != 99 {
+		t.Errorf("an unreadable publisher wrote the status: %+v (%v)", gt.Status, err)
+	}
+
+	cm.Data[teams.ParamTeamLabel] = testTeamKey
+	if err := adminClient.Update(ctx, cm); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.publish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if k, ok := p.Keys(); !ok || k.Team != testTeamKey {
+		t.Fatalf("keys %+v, %v after the fix", k, ok)
+	}
+	if err := adminClient.Get(ctx, client.ObjectKey{Name: team}, &gt); err != nil || gt.Status.NamespaceCount != 1 {
+		t.Errorf("the fixed publisher did not publish: %+v (%v)", gt.Status, err)
+	}
+}
+
+// TestGPUTeamOrganisationsTruncates lowers the limit: the list is cut, the
+// count stays true and the condition says so.
+func TestGPUTeamOrganisationsTruncates(t *testing.T) {
+	restoreParams(t)
+	pub := testReconciler.teamPublisher
+	pub.orgLimit.Store(1)
+	t.Cleanup(func() { pub.orgLimit.Store(v1alpha1.MaxTeamOrganisations); pub.Notify() })
+	orgKey := "example.com/division"
+	team := "orgs-" + randomSuffix(t)
+	teamNamespace(t, map[string]string{testTeamKey: team, orgKey: "north"})
+	teamNamespace(t, map[string]string{testTeamKey: team, orgKey: "south"})
+	newGPUTeam(t, team, team, true)
+	if err := patchParams(testCtx(t), adminClient, map[string]any{teams.ParamOrgLabel: orgKey}); err != nil {
+		t.Fatal(err)
+	}
+	got := waitForTeam(t, team, "organisations truncated, count true", func(g *v1alpha1.GPUTeam) bool {
+		return g.Status.OrganisationCount == 2 && len(g.Status.Organisations) == 1
+	})
+	if c := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.GPUTeamOrganisationsTruncated); c == nil || c.Status != metav1.ConditionTrue || c.Reason != v1alpha1.ReasonTooManyOrganisations {
+		t.Errorf("OrganisationsTruncated = %v", c)
+	}
+}

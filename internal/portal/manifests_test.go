@@ -964,7 +964,9 @@ func TestPortalRole(t *testing.T) {
 		"authentication.k8s.io/tokenreviews":        {"create"},
 		"authorization.k8s.io/subjectaccessreviews": {"create"},
 		"opengpuaas.io/gpureservations":             {"get", "list", "watch", "create", "update", "patch", "delete"},
-		"oauth.openshift.io/oauthaccesstokens":      {"get"},
+		// Read only: the teams page of a later step shows them.
+		"opengpuaas.io/gputeams":               read,
+		"oauth.openshift.io/oauthaccesstokens": {"get"},
 	}
 	banned := []string{"pods", "secrets", "configmaps", "resourceclaims", "resourceclaimtemplates"}
 	got := map[string][]string{}

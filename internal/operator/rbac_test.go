@@ -155,7 +155,7 @@ func grantedVerb(r rbacv1.PolicyRule) bool {
 	for _, res := range r.Resources {
 		switch res {
 		case "gpureservations", "gpureservations/status", "resourceclaims", "resourceclaims/status", "resourceclaims/binding",
-			"gpureservations/finalizers", "gpupools/status", "pods", "namespaces", "resourcequotas", "events", "leases":
+			"gpureservations/finalizers", "gpupools/status", "gputeams/status", "pods", "namespaces", "resourcequotas", "events", "leases":
 		default:
 			return false
 		}

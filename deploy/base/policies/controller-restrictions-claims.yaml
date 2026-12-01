@@ -66,6 +66,9 @@ spec:
       expression: '"opengpuaas/enabled"'
     - name: pools
       expression: '["gpu-a.example.com", "gpu-b.example.com"]'
+    # The team label key (unused until the team label replaces optInLabel).
+    - name: teamLabel
+      expression: '"opengpuaas.io/team"'
     # Which request this is.
     - name: isController
       expression: request.userInfo.username == variables.controllerServiceAccount

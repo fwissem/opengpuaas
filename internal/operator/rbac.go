@@ -58,6 +58,11 @@ func GrantedRules() []rbacv1.PolicyRule {
 		// writes it must get every GPUPool, which the API server checks.
 		rule(opengpuaasGroup, strs("gpupools"), strs("get", "list", "watch", "create")),
 		rule(opengpuaasGroup, strs("gpupools/status"), strs("update", "patch")),
+		// The controller, the portal and opengpuaas-admin read GPUTeams (the
+		// operator also needs get on all of them, as the paramKind of a policy
+		// in a later step); the controller writes their status.
+		rule(opengpuaasGroup, strs("gputeams"), strs("get", "list", "watch")),
+		rule(opengpuaasGroup, strs("gputeams/status"), strs("update", "patch")),
 		rule("resource.k8s.io", strs("resourceclaims"), strs("get", "list", "watch", "create", "delete")),
 		rule("resource.k8s.io", strs("resourceclaims/status"), strs("get", "patch")),
 		rule("resource.k8s.io", strs("resourceclaims/binding"), strs("patch")),
@@ -81,7 +86,7 @@ func GrantedRules() []rbacv1.PolicyRule {
 		rule("coordination.k8s.io", strs("leases"), strs("get", "create", "update")),
 		// The Roles of the controller and the portal on the parameters; the
 		// operator also applies this ConfigMap.
-		rule("", strs("configmaps"), strs("get", "patch"), PolicyParamsConfigMap),
+		rule("", strs("configmaps"), strs("get", "list", "watch", "patch"), PolicyParamsConfigMap),
 		{NonResourceURLs: []string{"/metrics"}, Verbs: []string{"get"}},
 	}
 }

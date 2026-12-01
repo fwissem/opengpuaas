@@ -11,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -297,14 +298,20 @@ func ValidateExpiryGrace(d time.Duration) error {
 // creates: allocation pods and claims labelled as part of the portal. The
 // controller falls back to an uncached read where an object it owns may have
 // lost its label.
-func CacheOptions() cache.Options {
-	return cache.Options{
-		ByObject: map[client.Object]cache.ByObject{
-			&corev1.Pod{}:               {Label: labels.SelectorFromSet(labels.Set{LabelRole: RoleAllocation})},
-			&resourcev1.ResourceClaim{}: {Label: labels.SelectorFromSet(labels.Set{LabelPartOf: PartOfValue})},
-			&corev1.ResourceQuota{}:     {Transform: stripQuota()},
-		},
+func CacheOptions(params types.NamespacedName) cache.Options {
+	byObject := map[client.Object]cache.ByObject{
+		&corev1.Pod{}:               {Label: labels.SelectorFromSet(labels.Set{LabelRole: RoleAllocation})},
+		&resourcev1.ResourceClaim{}: {Label: labels.SelectorFromSet(labels.Set{LabelPartOf: PartOfValue})},
+		&corev1.ResourceQuota{}:     {Transform: stripQuota()},
 	}
+	if params.Name != "" {
+		// The one parameter ConfigMap, for the team publisher: the controller's
+		// Role allows list and watch on that name only.
+		byObject[&corev1.ConfigMap{}] = cache.ByObject{Namespaces: map[string]cache.Config{
+			params.Namespace: {FieldSelector: fields.OneTermEqualSelector("metadata.name", params.Name)},
+		}}
+	}
+	return cache.Options{ByObject: byObject}
 }
 
 // stripQuota drops what the controller never reads from the cached quotas.

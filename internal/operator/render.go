@@ -272,7 +272,7 @@ func setSubjects(u *unstructured.Unstructured, ns string) error {
 	return unstructured.SetNestedSlice(u.Object, subjects, "subjects")
 }
 
-// setParams writes the five keys the operator owns into the parameter
+// setParams writes the seven keys the operator owns into the parameter
 // ConfigMap. Its other keys (sizes.*, fullCardOnly.*) are
 // never in the applied object, so server-side apply leaves them to the
 // controller and the administrators.
@@ -280,6 +280,8 @@ func setParams(u *unstructured.Unstructured, s Settings) error {
 	data := map[string]any{
 		"pools":                    strings.Join(s.Pools, ","),
 		"optInLabel":               s.OptInLabel,
+		"teamLabel":                s.TeamLabel,
+		"organisationLabel":        s.OrganisationLabel,
 		"maxDuration":              formatDuration(s.MaxDuration),
 		"controllerServiceAccount": serviceAccount(s.Namespace, ControllerSA),
 		"portalServiceAccount":     serviceAccount(s.Namespace, PortalSA),
@@ -304,6 +306,7 @@ func setPolicy(u *unstructured.Unstructured, s Settings) error {
 		"controllerServiceAccount":    celString(serviceAccount(s.Namespace, ControllerSA)),
 		"portalServiceAccount":        celString(serviceAccount(s.Namespace, PortalSA)),
 		"optInLabel":                  celString(s.OptInLabel),
+		"teamLabel":                   celString(s.TeamLabel),
 		"pools":                       celList(s.Pools),
 		"allocationPodImage":          celString(s.AllocationPodImage),
 		"extendedResourceNames":       celList(s.ExtendedResourceNames),

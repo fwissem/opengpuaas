@@ -15,7 +15,8 @@
 # owner references, finalizers) stay as they are. It may not create
 # or delete the ConfigMap, nor change optInLabel, the identities, pools or
 # maxDuration. Its Role (deploy/base/controller/policy-params-role.yaml)
-# grants get and patch on this ConfigMap only.
+# grants get, list, watch (and patch until step 4b removes it) on this
+# ConfigMap only.
 #
 # metadata.managedFields is not compared: the API server rewrites it on every
 # write (the controller's own patch changes it), so a comparison would refuse
