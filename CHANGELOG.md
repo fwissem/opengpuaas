@@ -4,6 +4,10 @@ All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `ha
 
 ## Unreleased
 
+### Added
+
+- Preflight check 16, who can change namespaces: fails when a subject other than a cluster administrator can create, update or patch namespaces (platform ServiceAccounts ignored by rule, trusted identities acknowledged in `PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS`) and when the project request template sets the team or organisation label from a parameter. `scripts/preflight.sh --check namespace-writers` runs it alone.
+
 ### Changed
 
 - The allocation pod runs the application image with its own `hold` process instead of `ubi9/ubi-micro`'s `sleep`; `images.allocationPod` and `RELATED_IMAGE_ALLOCATION_POD` are gone, the overlay's single image entry drives every pod the product starts.
