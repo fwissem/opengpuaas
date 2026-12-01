@@ -117,7 +117,8 @@ func quota(ns, name string, hard map[string]int64, used map[string]int64) corev1
 
 // newFakeKube: team-a, team-b and team-c opted in, other not; team-b has a
 // quota of 2 devices of pool-a (one used), none of pool-b; team-c a quota
-// of pool-b; the controller published 20Gi and 80Gi for pool-a.
+// of pool-b. (The sizes the controller publishes for pool-a, 20Gi and 80Gi,
+// are in its GPUPool, which the inventory reads: newInvReader.)
 func newFakeKube() *fakeKube {
 	k := &fakeKube{namespaces: map[string]*corev1.Namespace{}, assignments: map[string]*v1alpha1.GPUReservation{}}
 	for _, n := range []string{"team-a", "team-b", "team-c"} {
@@ -133,7 +134,7 @@ func newFakeKube() *fakeKube {
 	}
 	k.params = &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "opengpuaas", Name: "opengpuaas-policy-params"},
-		Data:       map[string]string{"sizes.pool-a": "20Gi,80Gi", "maxDuration": "168h", "pools": "pool-a,pool-b"},
+		Data:       map[string]string{"maxDuration": "168h", "pools": "pool-a,pool-b"},
 	}
 	return k
 }
@@ -498,6 +499,60 @@ func TestAssignFormQuotaGating(t *testing.T) {
 	body = s.do("GET", "/assign?namespace=team-a", "alice").Body.String()
 	if !strings.Contains(body, "Choose one of your namespaces.") || strings.Contains(mainContent(body), `method="post"`) {
 		t.Errorf("team-a chosen:\n%s", body)
+	}
+}
+
+// TestAssignSizesFromGPUPool: the sizes offered are those of the pool's
+// GPUPool status, what admission accepts, with the inventory's free counts,
+// even when the inventory has more. A GPUPool whose pool is not in the
+// install list is never offered.
+func TestAssignSizesFromGPUPool(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", true, "80Gi"), gpuPool("pool-z", true, "10Gi")}
+	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
+	if !strings.Contains(body, `<option value="80Gi" selected>80Gi (`) || strings.Contains(body, `<option value="20Gi"`) {
+		t.Errorf("want 80Gi only, from the GPUPool status:\n%s", body)
+	}
+	if strings.Contains(body, "not published yet") {
+		t.Error("the sizes of the GPUPool status are shown as not published")
+	}
+	if strings.Contains(body, "pool-z") {
+		t.Error("a GPUPool whose pool is not listed is offered")
+	}
+	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true)
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "Choose a size pool pool-a offers: 80Gi.") {
+		t.Errorf("20Gi on pool-a: %d\n%s", rec.Code, rec.Body.String())
+	}
+	if n := len(s.kube.created); n != 0 {
+		t.Errorf("%d assignments created", n)
+	}
+	if v, err := s.srv.inventory.View(context.Background(), false); err != nil || len(v.Pools) != 2 {
+		t.Errorf("inventory = %+v, %v; want the two listed pools only", v, err)
+	}
+}
+
+// TestAssignPoolSwitchedOff: a pool switched off by an administrator is
+// listed, marked off with the reason, and cannot be chosen (O9).
+func TestAssignPoolSwitchedOff(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", false, "20Gi", "80Gi")}
+	off := "pool pool-a is switched off by an administrator"
+	body := s.do("GET", "/assign?namespace=team-b", "alice").Body.String()
+	if !strings.Contains(body, `id="pool-pool-a" name="pool" value="pool-a" disabled>`) || !strings.Contains(body, v1alpha1.ReasonPoolDisabled) ||
+		!strings.Contains(body, off) {
+		t.Errorf("pool-a not marked off:\n%s", body)
+	}
+	if strings.Contains(mainContent(body), `method="post"`) {
+		t.Error("a request form is offered for a pool switched off")
+	}
+	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true)
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), off) {
+		t.Errorf("request on pool-a: %d\n%s", rec.Code, rec.Body.String())
+	}
+	if n := len(s.kube.created); n != 0 {
+		t.Errorf("%d assignments created on a pool switched off", n)
 	}
 }
 

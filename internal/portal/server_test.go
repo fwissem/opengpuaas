@@ -28,6 +28,8 @@ type testServer struct {
 	logs    *bytes.Buffer
 	clk     *fakeClock
 	kube    *fakeKube
+	// invr is the cluster behind the inventory (newInvReader).
+	invr *invReader
 }
 
 func newTestServer(t *testing.T) testServer {
@@ -48,7 +50,8 @@ func newTestServer(t *testing.T) testServer {
 		t.Fatal(err)
 	}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
-	inv := NewInventory(newInvReader(), cfg, log, clk.Now)
+	invr := newInvReader()
+	inv := NewInventory(invr, cfg, log, clk.Now)
 	kube := newFakeKube()
 	srv, err := NewServer(cfg, authn, checker, ns, csrf, inv, kube, log)
 	if err != nil {
@@ -59,7 +62,7 @@ func newTestServer(t *testing.T) testServer {
 	// probe as portal-quota-protection does.
 	srv.CheckQuotaFence(context.Background())
 	srv.CheckNamespaceFence(context.Background())
-	return testServer{handler: srv.Handler(), srv: srv, tokens: tokens, sar: sar, logs: logs, clk: clk, kube: kube}
+	return testServer{handler: srv.Handler(), srv: srv, tokens: tokens, sar: sar, logs: logs, clk: clk, kube: kube, invr: invr}
 }
 
 func (s testServer) do(method, path, user string, extra ...string) *httptest.ResponseRecorder {

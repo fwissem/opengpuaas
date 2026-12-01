@@ -42,9 +42,6 @@ const (
 	AnnotationMaxDuration = "opengpuaas.io/max-duration"
 	// paramsMaxDuration is the policy parameters' default maximum.
 	paramsMaxDuration = "maxDuration"
-	// sizesKeyPrefix starts the keys of the sizes the controller publishes
-	// in the policy parameters (controller.SizesKeyPrefix).
-	sizesKeyPrefix = "sizes."
 	// expiringWithin is when an assignment is badged "expiring".
 	expiringWithin = time.Hour
 	// maxMessageLength bounds a status or API message shown on a page.
@@ -180,7 +177,7 @@ func (s *Server) policyParams(ctx context.Context) map[string]string {
 	var cm corev1.ConfigMap
 	if err := s.kube.Get(ctx, s.cfg.PolicyParams, &cm); err != nil {
 		if !apierrors.IsNotFound(err) {
-			s.log.Warn("the policy parameters cannot be read; the published sizes and the default maximum duration are not known", "error", err)
+			s.log.Warn("the policy parameters cannot be read; the default maximum duration is not known", "error", err)
 		}
 		return nil
 	}
