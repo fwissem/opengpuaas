@@ -250,7 +250,7 @@ func TestBuildCards(t *testing.T) {
 	for _, c := range p.Cards {
 		got = append(got, fmt.Sprintf("%s=%v remaining=%v", c.ID, c.Devices, c.Remaining != nil))
 	}
-	want := []string{"GPU-0=[d-0 d-1] remaining=false", "d-2=[d-2] remaining=false"}
+	want := []string{"GPU-0=[d-0 d-1] remaining=false", "node-a/d-2=[d-2] remaining=false"}
 	if !slices.Equal(got, want) {
 		t.Errorf("cards = %v, want %v", got, want)
 	}
@@ -545,5 +545,22 @@ func TestBuildNoCompleteGenerationIsAnError(t *testing.T) {
 	_, err := Build(context.Background(), simClass(), driver, sl, nil, opts)
 	if err == nil || !strings.Contains(err.Error(), node) {
 		t.Fatalf("Build error = %v, want one naming the resource pool %s", err, node)
+	}
+}
+
+// A node-local driver names its devices the same on every node: without
+// counters or a card attribute each node's device is a card of its own.
+func TestBuildSameDeviceNameOnTwoNodesIsTwoCards(t *testing.T) {
+	t.Parallel()
+	a := poolSlice("a", 1, 1, device("gpu-0", "40Gi", ""))
+	b := poolSlice("b", 1, 1, device("gpu-0", "40Gi", ""))
+	b.Spec.Pool.Name = "node-b"
+	p := build(t, simClass(), []resourcev1.ResourceSlice{a, b}, nil)
+	var got []string
+	for _, c := range p.Cards {
+		got = append(got, c.ID)
+	}
+	if want := []string{"node-a/gpu-0", "node-b/gpu-0"}; !slices.Equal(got, want) {
+		t.Errorf("cards = %v, want %v", got, want)
 	}
 }
