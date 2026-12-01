@@ -272,7 +272,7 @@ func setSubjects(u *unstructured.Unstructured, ns string) error {
 	return unstructured.SetNestedSlice(u.Object, subjects, "subjects")
 }
 
-// setParams writes the seven keys the operator owns into the parameter
+// setParams writes the keys the operator owns into the parameter
 // ConfigMap. Its other keys (fullCardOnly.*) are never in the applied
 // object, so server-side apply leaves them to the administrators.
 func setParams(u *unstructured.Unstructured, s Settings) error {
@@ -280,6 +280,7 @@ func setParams(u *unstructured.Unstructured, s Settings) error {
 		"pools":                    strings.Join(s.Pools, ","),
 		"teamLabel":                s.TeamLabel,
 		"organisationLabel":        s.OrganisationLabel,
+		"newPoolsDefault":          strconv.FormatBool(s.NewPoolsDefault),
 		"maxDuration":              formatDuration(s.MaxDuration),
 		"controllerServiceAccount": serviceAccount(s.Namespace, ControllerSA),
 		"portalServiceAccount":     serviceAccount(s.Namespace, PortalSA),

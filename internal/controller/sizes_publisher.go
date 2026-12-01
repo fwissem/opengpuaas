@@ -76,7 +76,10 @@ type SizesPublisher struct {
 	cache     cache.Cache
 	params    types.NamespacedName
 	pools     []string
-	opts      inventory.Options
+	// newPoolsDefault gives the default of a GPUPool created now (the setting
+	// newPoolsDefault, read from the TeamPublisher); nil: true.
+	newPoolsDefault func(context.Context) bool
+	opts            inventory.Options
 
 	debounce, resync, retryMax time.Duration
 	trigger                    chan struct{}

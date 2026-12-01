@@ -2192,15 +2192,15 @@ func TestViewAndAdminRoles(t *testing.T) {
 // gpupool-write-protection.
 const (
 	gpupoolStatusDenial = "the status of a GPUPool is written only by the GPU portal controller and cluster administrators"
-	gpupoolCreateDenial = "the GPU portal controller may create a GPUPool only for a pool it offers, switched on, without a display name, owner or finalizer"
+	gpupoolCreateDenial = "the GPU portal controller may create a GPUPool only for a pool it offers, switched on, without a display name, team quota, owner or finalizer"
 )
 
 // TestPolicyGPUPoolWrites: admission reads GPUPool.status (sizes) and
 // spec.enabled, so who writes them matters. Only the controller and cluster
 // administrators (who may escalate ClusterRoles) write the status, whatever
 // another role grants; the controller creates a GPUPool only for a pool in
-// its list, switched on and without a display name, so that it cannot
-// prepare the spec of a pool it will adopt.
+// its list, switched on and without a display name or team quota (default is
+// either value), so that it cannot prepare the spec of a pool it will adopt.
 func TestPolicyGPUPoolWrites(t *testing.T) {
 	waitPoolSizes(t)
 	ctx := testCtx(t)
@@ -2208,7 +2208,7 @@ func TestPolicyGPUPoolWrites(t *testing.T) {
 	dry := client.DryRunAll
 	newPool := func(name string, enabled bool, displayName string) *v1alpha1.GPUPool {
 		return &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name},
-			Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: enabled, DisplayName: displayName}}
+			Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: enabled, Default: true, DisplayName: displayName}}
 	}
 	// The listed pools exist already: admitted, then refused as existing.
 	err := controller.Create(ctx, newPool(testPoolB, true, ""), dry)
@@ -2219,6 +2219,15 @@ func TestPolicyGPUPoolWrites(t *testing.T) {
 		controller.Create(ctx, newPool("gpu-other.example.com", true, ""), dry), gpupoolCreateDenial)
 	wantDeniedWith(t, "controller creates a GPUPool switched off",
 		controller.Create(ctx, newPool(testPoolB, false, ""), dry), gpupoolCreateDenial)
+	notDefault := newPool(testPoolB, true, "")
+	notDefault.Spec.Default = false
+	err = controller.Create(ctx, notDefault, dry)
+	if !apierrors.IsAlreadyExists(err) {
+		t.Errorf("controller creates a GPUPool with default false: got %v, want admitted (AlreadyExists)", err)
+	}
+	quota := newPool(testPoolB, true, "")
+	quota.Spec.TeamQuota = resource.NewQuantity(0, resource.BinarySI)
+	wantDeniedWith(t, "controller creates a GPUPool with a team quota", controller.Create(ctx, quota, dry), gpupoolCreateDenial)
 	wantDeniedWith(t, "controller creates a GPUPool with a display name",
 		controller.Create(ctx, newPool(testPoolB, true, "Mine"), dry), gpupoolCreateDenial)
 	// An owner reference would let the garbage collector delete a pool an

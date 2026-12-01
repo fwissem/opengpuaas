@@ -247,3 +247,23 @@ func TestTransitionalPolicySettings(t *testing.T) {
 		t.Errorf("no change: %+v", same)
 	}
 }
+
+// TestNewPoolsDefaultSetting: absent in the spec is true; Validate accepts
+// either value; the parameter ConfigMap carries it as "true" or "false".
+func TestNewPoolsDefaultSetting(t *testing.T) {
+	spec := customSpec()
+	spec.NewPoolsDefault = nil
+	if s := FromSpec(spec, Images{}); !s.NewPoolsDefault {
+		t.Error("an absent spec.newPoolsDefault must be true")
+	}
+	for _, v := range []bool{true, false} {
+		spec.NewPoolsDefault = &v
+		s := FromSpec(spec, Images{})
+		if s.NewPoolsDefault != v {
+			t.Errorf("spec %v became %v", v, s.NewPoolsDefault)
+		}
+		if err := s.Validate("opengpuaas-operator", "apps.example.com"); err != nil {
+			t.Errorf("newPoolsDefault %v refused: %v", v, err)
+		}
+	}
+}

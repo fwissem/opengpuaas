@@ -225,6 +225,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// reads to refuse an unknown size at admission, and the pool metrics,
 	// refreshed on the same triggers.
 	p := NewSizesPublisher(mgr.GetCache(), r.apiReader, r.client, r.cfg.PolicyParams, r.cfg)
+	p.newPoolsDefault = tp.NewPoolsDefault
 	if err := mgr.Add(p); err != nil {
 		return fmt.Errorf("add the sizes publisher: %w", err)
 	}

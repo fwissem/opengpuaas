@@ -21,7 +21,8 @@ import (
 // The publisher also keeps one GPUPool per listed pool: it creates the
 // missing ones and writes the status of all of them from the inventories it
 // has just built (Rule 2: the figures come only from inventory.Build). It
-// never writes a spec; a deleted object is recreated with the defaults.
+// never writes a spec; a deleted object is recreated with the defaults, its
+// default taken from the newPoolsDefault setting.
 
 // maxReadableLength bounds status.readableName and the info metric's name.
 const maxReadableLength = 128
@@ -129,7 +130,7 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, invs map[string]*inve
 		if obj == nil {
 			obj = &v1alpha1.GPUPool{
 				ObjectMeta: metav1.ObjectMeta{Name: name},
-				Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true},
+				Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true, Default: p.newPoolsDefault == nil || p.newPoolsDefault(ctx)},
 			}
 			if err := p.writer.Create(ctx, obj); err != nil {
 				// AlreadyExists: the cache is behind; its event triggers the next run.
