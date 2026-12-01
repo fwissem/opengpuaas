@@ -7,7 +7,7 @@ inventory that can be sliced. It is test tooling for development clusters. A
 real GPU cluster uses the NVIDIA DRA driver instead; do not run both.
 
 The image is rebuilt from the upstream source tarball (SHA-256 verified) with
-the UBI Go toolset and runs on UBI micro; both base images are pinned by digest
+the UBI Go toolset and runs on Red Hat Hardened Images (hi/static); both base images are pinned by digest
 in the `Containerfile`. Only the kubelet plugin is built. Two small local
 patches (see "Patches") make the card model and memory configurable.
 
