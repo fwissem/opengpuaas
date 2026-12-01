@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -137,7 +136,7 @@ type Reconciler struct {
 	// Now overrides time.Now (tests).
 	Now func() time.Time
 	// obsoletePruned is set once pruneObsoletePolicy has run in this process.
-	obsoletePruned atomic.Bool
+	obsoletePruned bool // one reconcile at a time, so no lock
 }
 
 func (r *Reconciler) identity() Identity { return OperatorIdentity(r.OperatorNamespace, r.OperatorUID) }
@@ -432,13 +431,13 @@ func (r *Reconciler) applyRBAC(ctx context.Context, cr *v1alpha1.OpenGPUaaS, obj
 	if err := r.applyPart(ctx, cr, PartRBAC, objs); err != nil {
 		return err
 	}
-	if r.obsoletePruned.Load() {
+	if r.obsoletePruned {
 		return nil
 	}
 	if err := r.pruneObsoletePolicy(ctx); err != nil {
 		return err
 	}
-	r.obsoletePruned.Store(true)
+	r.obsoletePruned = true
 	return nil
 }
 
