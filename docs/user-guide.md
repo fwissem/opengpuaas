@@ -21,7 +21,7 @@ To sign out, press **Sign out** next to your name in the page header. The portal
 ## The pages
 
 - **Inventory** (`/inventory`): the pools, card models, slice sizes and how many are free, for every logged-in user. It never shows namespace or assignment names. The figures refresh every few seconds at most.
-- **My namespaces** (`/namespaces`): the opted-in namespaces where you can at least list pods. For each, the longest duration allowed, your GPU quota per pool (used and allowed), and the assignments with their status. A namespace where you may only list pods is read-only; a namespace where you may do neither is not shown.
+- **My namespaces** (`/namespaces`): the namespaces with a team where you can at least list pods. For each, the longest duration allowed, your GPU quota per pool (used and allowed), and the assignments with their status. A namespace where you may only list pods is read-only; a namespace where you may do neither is not shown.
 - **Assign** (`/assign`): the request form.
 - **Help** (`/help`): a one-screen summary of how GPU access works: who enables a namespace, quotas per pool, requesting, using the claim, renewing and releasing, and whom to ask. When the administrator sets `--docs-url` it links to the full guide; otherwise the guide ships with the release as `docs/user-guide.md`.
 - **Admin** (`/admin` and the pages under it): only for holders of the `opengpuaas-admin` role. Everyone else gets "not found". See the admin guide.
@@ -90,8 +90,8 @@ On My namespaces each assignment you may change has a Renew box and a Release bu
 
 | Action | Rights checked | Also |
 |---|---|---|
-| Request | create pods in the namespace, and create `GPUReservation` there | namespace opted in |
-| Renew | create pods in the namespace, and patch that assignment | namespace opted in |
+| Request | create pods in the namespace, and create `GPUReservation` there | namespace has a team, switched on |
+| Renew | create pods in the namespace, and patch that assignment | namespace has a team, switched on |
 | Release | create pods in the namespace, and delete that assignment | works after an opt-out |
 
 - **Renew**: enter a new duration (counted from the assignment's creation, not from now) and press Renew. It is limited by the same maximum as a new request. It is refused for an assignment that is being released, one that `Failed` (release it and request a new one), and one in a namespace that is no longer opted in. Renewing an expired assignment clears the expired flag. Renewal is also changing `spec.duration` with `oc`.
@@ -165,7 +165,7 @@ Look at the reason first: `oc get gpur <name> -o jsonpath='{.status.conditions}'
 | `WaitingForAllocation` | The claim exists and the scheduler has not allocated a device yet. Normally brief. |
 | `Unschedulable` | No device matches, or the short-lived allocation pod could not be scheduled for about two minutes. Check that the pool has free capacity and that nodes are healthy; tell an administrator if it persists. |
 | `PodRejected` | The API server refused the allocation pod, often because the namespace's CPU or memory quota or LimitRange refuses a small pod. Leave room for a pod of a few MB, or ask an administrator. |
-| `Rejected` | The controller refused the request: the namespace is not opted in, or the duration is above the cluster maximum. The message says which. |
+| `Rejected` | The controller refused the request: the namespace has no team (reason `NoTeamLabel`), or the duration is above the cluster maximum. The message says which. |
 | `TeamAccess` False | The namespace lost its team label (`NoTeamLabel`), moved to another team (`TeamChanged`) or its team was switched off (`TeamDisabled`). Existing assignments run to expiry and cannot be renewed; new ones are refused (or wait, for a team switched off). Ask a cluster administrator. |
 | `MarkingTooLarge` | The cards reserved for whole-card use are too many to exclude in one claim, so no claim is created. An administrator must shorten the list. |
 | `DeviceClassNotFound` | The pool's DeviceClass does not exist. An administrator must fix the pool. |

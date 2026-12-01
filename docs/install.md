@@ -163,7 +163,7 @@ Opt a namespace in. Only labelled namespaces are considered:
 oc label namespace <namespace> opengpuaas.io/team=<team>
 ```
 
-Anyone who can create pods in an opted-in namespace can request a GPU for it: the shipped aggregated roles add `GPUReservation` rights to `edit` and `admin`, and read rights to `view`.
+Anyone who can create pods in a namespace with a team can request a GPU for it: the shipped aggregated roles add `GPUReservation` rights to `edit` and `admin`, and read rights to `view`.
 
 Give the namespace a GPU quota for each pool it may use. Pool access is the quota: no quota for a pool means the namespace cannot use it (reason `NoPoolAccess`). The quota resource name is `<pool>.deviceclass.resource.k8s.io/devices`, and it counts devices of that pool whatever their size:
 
