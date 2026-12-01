@@ -258,7 +258,7 @@ func (p *SizesPublisher) Start(ctx context.Context) error {
 			p.stopGrace()
 		}
 	}()
-	runDebounced(ctx, p.trigger, resync.C, p.debounce, p.retryMax, p.publish)
+	runDebounced(ctx, "pool sizes", p.trigger, resync.C, p.debounce, p.retryMax, p.publish)
 	return nil
 }
 
@@ -266,7 +266,7 @@ func (p *SizesPublisher) Start(ctx context.Context) error {
 // the triggers that arrive meanwhile. A tick of resync triggers too. When fn
 // fails it is called again after a delay that doubles from interval up to
 // retryMax, unless a trigger comes first.
-func runDebounced(ctx context.Context, trigger <-chan struct{}, resync <-chan time.Time, interval, retryMax time.Duration, fn func(context.Context) error) {
+func runDebounced(ctx context.Context, what string, trigger <-chan struct{}, resync <-chan time.Time, interval, retryMax time.Duration, fn func(context.Context) error) {
 	var last time.Time
 	retry := interval
 	var retryC <-chan time.Time
@@ -292,7 +292,7 @@ func runDebounced(ctx context.Context, trigger <-chan struct{}, resync <-chan ti
 		}
 		last = time.Now()
 		if err := fn(ctx); err != nil {
-			logf.FromContext(ctx).Error(err, "publish pool sizes; retrying", "retryIn", retry.String())
+			logf.FromContext(ctx).Error(err, "publish "+what+"; retrying", "retryIn", retry.String())
 			retryC = time.After(retry)
 			retry = min(2*retry, retryMax)
 			continue

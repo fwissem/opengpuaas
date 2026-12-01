@@ -19,6 +19,12 @@ metadata:
 data:
   # Namespace label that must be "true" for a GPUReservation to be admitted.
   optInLabel: opengpuaas/enabled
+  # The team label key and the optional organisation label key (empty: no
+  # organisations). The controller reads them live; the example overlay copies
+  # teamLabel into the literal variable of the policies. optInLabel is replaced
+  # by teamLabel in a later step.
+  teamLabel: opengpuaas.io/team
+  organisationLabel: ""
   # The controller's ServiceAccount: the only identity that removes the
   # release finalizer.
   controllerServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-controller

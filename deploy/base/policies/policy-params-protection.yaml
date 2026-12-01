@@ -8,9 +8,10 @@
 # cluster administrator, or anyone who may update every policy, passes too.
 #
 # There is no exception: the controller only reads the ConfigMap (whole-card
-# marking); its Role (deploy/base/controller/policy-params-role.yaml) grants
-# get on it only. The sizes each pool offers are published in the status of
-# its GPUPool, which gpureservation-pool-policy reads.
+# marking, and the team and organisation label keys); its Role
+# (deploy/base/controller/policy-params-role.yaml) grants get, list and watch
+# on this ConfigMap only, no patch. The sizes each pool offers are published in
+# the status of its GPUPool, which gpureservation-pool-policy reads.
 #
 # The namespace controller is let through so that deleting the namespace
 # opengpuaas does not hang on the ConfigMap. The policy takes no

@@ -7,6 +7,7 @@ All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `ha
 ### Added
 
 - `GPUPool` (short name `gpup`, cluster-scoped, named after its DeviceClass): the controller creates one per listed pool and mirrors the driver in its status (sizes, cards, model, card memory, conditions `DeviceClassFound`, `SlicesSeen`, `Listed`); administrators edit `spec.displayName` and `spec.enabled`. A pool switched off (`enabled: false`) refuses new reservations and renewals at admission and in the controller (pending reason `PoolDisabled`, condition `PoolEnabled`), stops nothing that runs, and shows as off in Assign.
+- `GPUTeam` (short name `gput`) and the team settings, the first step of teams: `spec.team` holds the exact value of the team label, `status` lists the namespaces of the team (with the true count, the organisations when an organisation key is set, and the conditions `NamespacesFound`, `Unique`, `NamespacesTruncated` and `OrganisationsTruncated`). The controller writes the status of the `GPUTeam` objects an administrator creates and creates none. `OpenGPUaaS` gains `spec.teamLabel` and `spec.organisationLabel`, the policy parameters gain `teamLabel` and `organisationLabel`, read live by the controller. Nothing reads them for access yet.
 - `gpupool-write-protection`: only the controller and cluster administrators write the status of a `GPUPool`, and the controller creates one only for a listed pool with the defaults.
 
 ### Changed
@@ -20,7 +21,8 @@ All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `ha
 
 ### Removed
 
-- The `sizes.<pool>` keys of the policy parameter ConfigMap: the controller no longer writes them, `policy-params-protection` no longer lets it, and its Role `opengpuaas-controller-policy-params` keeps `get` only (no `patch`). Keys left on an installed cluster are not read; remove them by hand.
+- The portal's namespace writes: Enable namespace, Disable namespace and the maximum duration on the Admin page "Namespaces and quotas" (the page shows the `oc label namespace` command for a cluster administrator instead), the portal's `patch` right on namespaces, the admission policy `portal-namespace-protection` and the namespace half of the portal's start-up self-check. An upgrade deletes the obsolete policy and its binding (`scripts/install.sh`, and the operator when the policy carries its managed-by label). The tests of the removed right went with it.
+- The `sizes.<pool>` keys of the policy parameter ConfigMap: the controller no longer writes them, `policy-params-protection` no longer lets it, and its Role `opengpuaas-controller-policy-params` keeps `get`, `list` and `watch` (no `patch`). Keys left on an installed cluster are not read; remove them by hand.
 - Moving unused reservations: the `--move-unused-reservations` and `--move-interval` controller arguments, the `moveUnusedReservations` and `moveInterval` settings (policy parameter keys and `DRAGPUPortal` `spec.placement`), the `Moving` condition and its reasons, and the metric `gpuportal_reservation_moves_total`. Position preference stays, off by default and experimental.
 
 ## 0.1.0 - 2026-12-01

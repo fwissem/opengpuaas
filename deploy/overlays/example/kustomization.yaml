@@ -47,6 +47,32 @@ replacements:
         options:
           delimiter: '"'
           index: 1
+  # The team label key is one line: data.teamLabel of the ConfigMap
+  # opengpuaas-policy-params (patch it below). Kustomize copies it into the
+  # literal variable teamLabel of the cluster-wide policies, which cannot read a
+  # parameter (a missing one must never block pod and claim writes).
+  # organisationLabel is read live only and needs no copy.
+  - source:
+      kind: ConfigMap
+      name: opengpuaas-policy-params
+      fieldPath: data.teamLabel
+    targets:
+      - select:
+          kind: ValidatingAdmissionPolicy
+          name: controller-restrictions-pods
+        fieldPaths:
+          - spec.variables.[name=teamLabel].expression
+        options:
+          delimiter: '"'
+          index: 1
+      - select:
+          kind: ValidatingAdmissionPolicy
+          name: controller-restrictions-claims
+        fieldPaths:
+          - spec.variables.[name=teamLabel].expression
+        options:
+          delimiter: '"'
+          index: 1
 # The portal's two Secrets are not part of any overlay (no secret in a
 # repository, public or private). Create them once, in the application's
 # namespace, and give the OAuth client opengpuaas the same client secret
@@ -253,19 +279,6 @@ replacements:
 #       - op: replace
 #         path: /spec/variables/0/expression
 #         value: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
-#   # variables[0] portalServiceAccount, [1] optInLabel: the identity whose
-#   # namespace writes this policy constrains, and the one label it may change
-#   # (--opt-in-label). The portal checks this fence at start too.
-#   - target:
-#       kind: ValidatingAdmissionPolicy
-#       name: portal-namespace-protection
-#     patch: |-
-#       - op: replace
-#         path: /spec/variables/0/expression
-#         value: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
-#       - op: replace
-#         path: /spec/variables/1/expression
-#         value: '"opengpuaas/enabled"'
 #   # variables[0] pools, [1] extendedResourceNames (the class's
 #   # spec.extendedResourceName, if it sets one)
 #   - target:

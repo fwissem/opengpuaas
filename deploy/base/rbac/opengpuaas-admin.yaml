@@ -30,5 +30,8 @@ rules:
     resources: ["gpupools"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["opengpuaas.io"]
+    resources: ["gputeams"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["opengpuaas.io"]
     resources: ["gpureservations/admin"]
     verbs: ["administer"]

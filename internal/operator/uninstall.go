@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -186,6 +187,28 @@ func (r *Reconciler) liveManaged(ctx context.Context, objs []*unstructured.Unstr
 		}
 	}
 	return out, nil
+}
+
+// ObsoletePolicy is 0.1's fence on the portal's namespace writes. The portal
+// writes no namespace any more and the render no longer holds it, so an
+// upgrade deletes it, with its binding.
+const ObsoletePolicy = "portal-namespace-protection"
+
+// pruneObsoletePolicy deletes the obsolete policy and its binding (binding
+// first) when they carry the operator's label.
+func (r *Reconciler) pruneObsoletePolicy(ctx context.Context) error {
+	var stubs []*unstructured.Unstructured
+	for _, kind := range []string{"ValidatingAdmissionPolicyBinding", "ValidatingAdmissionPolicy"} {
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(schema.GroupVersionKind{Group: "admissionregistration.k8s.io", Version: "v1", Kind: kind})
+		u.SetName(ObsoletePolicy)
+		stubs = append(stubs, u)
+	}
+	live, err := r.liveManaged(ctx, stubs)
+	if err != nil {
+		return err
+	}
+	return r.deleteLive(ctx, live)
 }
 
 // deleteLive deletes live objects, each only as it was read.

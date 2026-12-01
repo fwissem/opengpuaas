@@ -61,7 +61,6 @@ func newTestServer(t *testing.T) testServer {
 	// The quota fence check, as main runs it at start: the fake denies the
 	// probe as portal-quota-protection does.
 	srv.CheckQuotaFence(context.Background())
-	srv.CheckNamespaceFence(context.Background())
 	return testServer{handler: srv.Handler(), srv: srv, tokens: tokens, sar: sar, logs: logs, clk: clk, kube: kube, invr: invr}
 }
 

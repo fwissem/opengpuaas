@@ -45,6 +45,11 @@ spec:
       kind: GPUPool
       name: gpupools.opengpuaas.io
       version: v1alpha1
+    - description: The settings of one team, and the namespaces that belong to it.
+      displayName: GPU Team
+      kind: GPUTeam
+      name: gputeams.opengpuaas.io
+      version: v1alpha1
   description: |-
     OpenGPUaaS assigns slices of GPUs to namespaces through Kubernetes
     Dynamic Resource Allocation: users request a GPUReservation, from the portal or
@@ -108,6 +113,21 @@ spec:
           - opengpuaas.io
           resources:
           - gpupools/status
+          verbs:
+          - update
+          - patch
+        - apiGroups:
+          - opengpuaas.io
+          resources:
+          - gputeams
+          verbs:
+          - get
+          - list
+          - watch
+        - apiGroups:
+          - opengpuaas.io
+          resources:
+          - gputeams/status
           verbs:
           - update
           - patch
@@ -178,7 +198,6 @@ spec:
           - get
           - list
           - watch
-          - patch
         - apiGroups:
           - ""
           resources:
@@ -232,6 +251,8 @@ spec:
           - configmaps
           verbs:
           - get
+          - list
+          - watch
         - nonResourceURLs:
           - /metrics
           verbs:
@@ -277,6 +298,12 @@ spec:
           - namespaces
           verbs:
           - delete
+        - apiGroups:
+          - ""
+          resources:
+          - namespaces
+          verbs:
+          - patch
         - apiGroups:
           - ""
           resourceNames:
@@ -529,7 +556,6 @@ spec:
           - gpureservation-pool-policy
           - pod-access-protection
           - policy-params-protection
-          - portal-namespace-protection
           - portal-quota-protection
           resources:
           - validatingadmissionpolicies
@@ -552,7 +578,6 @@ spec:
           - gpureservation-pool-policy
           - pod-access-protection
           - policy-params-protection
-          - portal-namespace-protection
           - portal-quota-protection
           resources:
           - validatingadmissionpolicybindings
@@ -578,6 +603,16 @@ spec:
           verbs:
           - get
           - patch
+        - apiGroups:
+          - admissionregistration.k8s.io
+          resourceNames:
+          - portal-namespace-protection
+          resources:
+          - validatingadmissionpolicies
+          - validatingadmissionpolicybindings
+          verbs:
+          - get
+          - delete
         - apiGroups:
           - oauth.openshift.io
           resources:

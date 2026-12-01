@@ -103,9 +103,6 @@ type adminNamespaceQuotas struct {
 	// MaxDuration is the longest duration the portal asks for there, Limit
 	// says where it comes from.
 	MaxDuration, Limit string
-	// Annotation is the value of AnnotationMaxDuration ("" when absent), the
-	// field of the maximum duration form and its version.
-	Annotation string
 	// System is a system namespace, which the portal never writes.
 	System bool
 }
@@ -123,9 +120,9 @@ type adminQuotasPage struct {
 	// WritesDisabled says why the quota writes are disabled (the quota fence
 	// check, admin_fence.go); empty when they are enabled.
 	WritesDisabled string
-	// NamespaceWritesDisabled says the same of the namespace writes (the
-	// namespace fence check).
-	NamespaceWritesDisabled string
+	// OptInLabel is the label a cluster administrator sets to enable a
+	// namespace (the portal writes no namespace).
+	OptInLabel string
 }
 
 func (s *Server) handleAdminQuotasPage(w http.ResponseWriter, r *http.Request) {
@@ -133,7 +130,7 @@ func (s *Server) handleAdminQuotasPage(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	page := &adminQuotasPage{All: r.URL.Query().Get(queryAll) != "", Namespaces: []adminNamespaceQuotas{}, ClusterMax: formatDuration(s.cfg.MaxDuration)}
 	page.WritesDisabled = s.quotaWritesDisabled()
-	page.NamespaceWritesDisabled = s.namespaceWritesDisabled()
+	page.OptInLabel = s.cfg.OptInLabel
 	var nsList corev1.NamespaceList
 	if err := s.kube.List(ctx, &nsList); err != nil {
 		s.log.Error("listing the namespaces failed", "error", err)
@@ -158,8 +155,7 @@ func (s *Server) handleAdminQuotasPage(w http.ResponseWriter, r *http.Request) {
 	slices.SortFunc(nsList.Items, func(a, b corev1.Namespace) int { return strings.Compare(a.Name, b.Name) })
 	for i := range nsList.Items {
 		n := &nsList.Items[i]
-		v := adminNamespaceQuotas{Name: n.Name, OptedIn: n.Labels[s.cfg.OptInLabel] == OptInValue, System: sysns.IsSystem(n.Name),
-			Annotation: n.Annotations[AnnotationMaxDuration]}
+		v := adminNamespaceQuotas{Name: n.Name, OptedIn: n.Labels[s.cfg.OptInLabel] == OptInValue, System: sysns.IsSystem(n.Name)}
 		anyGPU := false
 		for _, pool := range s.cfg.Pools {
 			pq := adminPoolQuota{Pool: pool, ManagedName: managedQuotaName(pool), Others: []quotaObject{}}
@@ -277,7 +273,7 @@ func (s *Server) handleAdminQuotaCreate(w http.ResponseWriter, r *http.Request, 
 	}
 	if obj.Labels[s.cfg.OptInLabel] != OptInValue {
 		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Quota refused",
-			"Namespace "+ns+" is not enabled for GPUs: enable it (label "+s.cfg.OptInLabel+"=true) before giving it a GPU quota.")
+			"Namespace "+ns+" is not enabled for GPUs: ask a cluster administrator to enable it (oc label --overwrite namespace "+ns+" "+s.cfg.OptInLabel+"=true) before giving it a GPU quota.")
 		return
 	}
 	q := &corev1.ResourceQuota{

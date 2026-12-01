@@ -121,6 +121,8 @@ type GPUReservationReconciler struct {
 	// grace is --expiry-grace in nanoseconds, resolved by Config.Validate;
 	// a pointer so the per-reconcile copies share it (setExpiryGrace).
 	grace *atomic.Int64
+	// teamPublisher publishes the GPUTeam statuses and holds the team keys.
+	teamPublisher *TeamPublisher
 }
 
 // NewGPUReservationReconciler builds the reconciler from the manager.
@@ -201,6 +203,12 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := mgr.Add(p); err != nil {
 		return fmt.Errorf("add the sizes publisher: %w", err)
 	}
+	// The status of every GPUTeam, and the team label keys, read live.
+	tp := NewTeamPublisher(mgr.GetCache(), r.client, r.cfg.PolicyParams)
+	if err := mgr.Add(tp); err != nil {
+		return fmt.Errorf("add the team publisher: %w", err)
+	}
+	r.teamPublisher = tp
 	return nil
 }
 

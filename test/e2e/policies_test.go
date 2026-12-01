@@ -52,7 +52,6 @@ var policyNames = []string{
 	"controller-restrictions-claims",
 	"controller-restrictions-assignments",
 	"portal-quota-protection",
-	"portal-namespace-protection",
 }
 
 // userClient acts as alice through impersonation.

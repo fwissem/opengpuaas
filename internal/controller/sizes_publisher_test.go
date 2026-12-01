@@ -78,7 +78,7 @@ func TestRunDebounced(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runDebounced(ctx, trigger, nil, interval, 4*interval, func(context.Context) error {
+		runDebounced(ctx, "test", trigger, nil, interval, 4*interval, func(context.Context) error {
 			calls.add()
 			select {
 			case f := <-fail:

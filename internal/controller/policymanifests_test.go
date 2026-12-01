@@ -15,6 +15,8 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/yaml"
+
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // policySettings lists, per policy in deploy/base/policies, the literal
@@ -31,11 +33,10 @@ var policySettings = map[string][]string{
 	"gpureservation-policy":               nil,
 	"gpureservation-pool-policy":          nil,
 	"gpupool-write-protection":            {"controllerServiceAccount", "pools"},
-	"controller-restrictions-pods":        {"controllerServiceAccount", "optInLabel", "allocationPodImage", "allocationPodTolerationKeys"},
-	"controller-restrictions-claims":      {"controllerServiceAccount", "optInLabel", "pools"},
+	"controller-restrictions-pods":        {"controllerServiceAccount", "optInLabel", "allocationPodImage", "allocationPodTolerationKeys", "teamLabel"},
+	"controller-restrictions-claims":      {"controllerServiceAccount", "optInLabel", "pools", "teamLabel"},
 	"controller-restrictions-assignments": {"controllerServiceAccount"},
 	"portal-quota-protection":             {"portalServiceAccount"},
-	"portal-namespace-protection":         {"portalServiceAccount", "optInLabel"},
 }
 
 // celStringList is how the policies write a list of strings: ["a", "b"].
@@ -135,6 +136,7 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		// The keys of --allocation-pod-tolerations, in the same order.
 		"allocationPodTolerationKeys": celStringList(tolerationKeys),
 		"optInLabel":                  strconv.Quote(args["opt-in-label"]),
+		"teamLabel":                   strconv.Quote(teams.DefaultTeamKey),
 		"portalServiceAccount":        strconv.Quote(portalServiceAccount(t, base)),
 	}
 	// The values the parameter ConfigMap must have.
@@ -142,6 +144,7 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		"controllerServiceAccount": "system:serviceaccount:opengpuaas:" + dep.Spec.Template.Spec.ServiceAccountName,
 		"pools":                    args["pools"],
 		"optInLabel":               args["opt-in-label"],
+		"teamLabel":                teams.DefaultTeamKey,
 		"maxDuration":              args["max-duration"],
 		"portalServiceAccount":     portalServiceAccount(t, base),
 	}
@@ -279,8 +282,8 @@ func checkSizesPublisherTarget(t *testing.T, base string, dep *appsv1.Deployment
 		!slices.Equal(r.ResourceNames, []string{params.Name}) {
 		t.Errorf("Role %s rule = %+v, want configmaps with resourceNames [%s]", role.Name, r, params.Name)
 	}
-	if !slices.Equal(r.Verbs, []string{"get"}) {
-		t.Errorf("Role %s verbs = %v, want get only (the controller reads the whole-card marking and writes nothing)", role.Name, r.Verbs)
+	if got := slices.Sorted(slices.Values(r.Verbs)); !slices.Equal(got, []string{"get", "list", "watch"}) {
+		t.Errorf("Role %s verbs = %v, want get, list, watch (the controller reads the whole-card marking, the team publisher watches; it writes nothing)", role.Name, r.Verbs)
 	}
 	if binding.RoleRef.Kind != "Role" || binding.RoleRef.Name != role.Name {
 		t.Errorf("RoleBinding %s refers to %s %s, want Role %s", binding.Name, binding.RoleRef.Kind, binding.RoleRef.Name, role.Name)
