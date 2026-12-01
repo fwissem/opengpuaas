@@ -68,11 +68,11 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 	s.kube.put(&v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Namespace: "team-b", Name: "busy"}})
 	s.kube.quotas = append(s.kube.quotas, managedQuota("team-b", "pool-b", 1))
 	reads, writes := adminRoutePaths(s)
-	if len(reads) != 5 || len(writes) != 8 {
+	if len(reads) != 5 || len(writes) != 5 {
 		t.Fatalf("admin routes: reads %v writes %v", reads, writes)
 	}
 	form := url.Values{fieldUID: {string(ga.UID)}, fieldGeneration: {"1"}, fieldDuration: {"2h"}, fieldConfirm: {confirmYes},
-		fieldPool: {"pool-a"}, fieldDevices: {"3"}, fieldResourceVersion: {"1"}, fieldMaxDuration: {"1h"}}
+		fieldPool: {"pool-a"}, fieldDevices: {"3"}, fieldResourceVersion: {"1"}}
 	for _, user := range []string{"alice", "mallory"} {
 		for _, p := range reads {
 			for _, method := range []string{"GET", "HEAD", "PUT", "DELETE", "POST"} {

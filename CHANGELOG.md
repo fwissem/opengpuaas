@@ -18,6 +18,7 @@ All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `ha
 
 ### Removed
 
+- The portal's namespace writes: Enable namespace, Disable namespace and the maximum duration on the Admin page "Namespaces and quotas" (the page shows the `oc label namespace` command for a cluster administrator instead), the portal's `patch` right on namespaces, the admission policy `portal-namespace-protection` and the namespace half of the portal's start-up self-check. An upgrade deletes the obsolete policy and its binding (`scripts/install.sh`, and the operator when the policy carries its managed-by label). The tests of the removed right went with it.
 - Moving unused reservations: the `--move-unused-reservations` and `--move-interval` controller arguments, the `moveUnusedReservations` and `moveInterval` settings (policy parameter keys and `DRAGPUPortal` `spec.placement`), the `Moving` condition and its reasons, and the metric `gpuportal_reservation_moves_total`. Position preference stays, off by default and experimental.
 
 ## 0.1.0 - 2026-12-01
