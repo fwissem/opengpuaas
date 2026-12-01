@@ -82,7 +82,7 @@ type OpenGPUaaSSpec struct {
 
 	// TeamLabel is the namespace label key whose value is the team of the
 	// namespace: a team is every namespace that carries the same value. A
-	// qualified key (prefix/name). The operator writes it into the policy
+	// label key, with or without a prefix. The operator writes it into the policy
 	// parameters, which the controller and the portal read live.
 	// +optional
 	// +kubebuilder:default="opengpuaas.io/team"
