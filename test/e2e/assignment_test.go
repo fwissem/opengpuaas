@@ -236,7 +236,7 @@ func TestAssignmentReservesClaim(t *testing.T) {
 		return slices.Contains(g.Status.Consumers, pod.Name)
 	})
 
-	if err := k8sClient.Delete(ctx, pod); err != nil {
+	if err := k8sClient.Delete(opContext(t), pod); err != nil {
 		t.Fatalf("delete consumer pod: %v", err)
 	}
 	poll(t, 2*time.Minute, "consumer pod gone", func(ctx context.Context) (bool, string) {
