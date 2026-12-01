@@ -155,10 +155,7 @@ func (c *Catalog) DeviceName(pool, resourcePool, device string) (string, bool) {
 	if found == nil {
 		return "", false
 	}
-	if size.Cmp(found.FullSize) == 0 && (found.Capacity != nil || len(found.Members) == 1) {
-		return fmt.Sprintf("%s #%d, whole card", p.short, p.CardNumber(found)), true
-	}
-	return p.SliceName(p.CardNumber(found), size), true
+	return p.DeviceLabel(found, size), true
 }
 
 // compareAttribute orders cards by their card attribute: as numbers when the
@@ -174,8 +171,13 @@ func compareAttribute(a, b *inventory.Card) int {
 	return cmp.Compare(a.Attribute, b.Attribute)
 }
 
-// SliceName names a slice of the given size on card number n: "<short> #<n>,
-// <size> slice". For a caller that has found the card already.
-func (p Pool) SliceName(n int, size resource.Quantity) string {
-	return fmt.Sprintf("%s #%d, %s slice", p.short, n, MemoryLabel(size))
+// DeviceLabel names a device of the given size on a card of the pool: "<short>
+// #<n>, whole card" when the size is the card's full size and the card has a
+// counter set (or a single sized device), else "<short> #<n>, <size> slice".
+func (p Pool) DeviceLabel(card *inventory.Card, size resource.Quantity) string {
+	what := MemoryLabel(size) + " slice"
+	if size.Cmp(card.FullSize) == 0 && (card.Capacity != nil || len(card.Members) == 1) {
+		what = "whole card"
+	}
+	return fmt.Sprintf("%s #%d, %s", p.short, p.CardNumber(card), what)
 }

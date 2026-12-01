@@ -82,7 +82,7 @@ func (s *Server) handleAdminFragmentationPage(w http.ResponseWriter, r *http.Req
 				if a.Spec.Pool != pv.Name || !holdsDevice(a) || !cardHolds(c, a.Status.ResourcePool, a.Status.Device) {
 					continue
 				}
-				readable := cp.SliceName(c.Number, a.Spec.Memory)
+				readable := cp.DeviceLabel(c.card, a.Spec.Memory)
 				fc.Holders = append(fc.Holders, fragHolder{Namespace: a.Namespace, Name: a.Name, Device: a.Status.Device,
 					ReadableDevice: readable, Memory: a.Spec.Memory.String(), Consumers: len(a.Status.Consumers)})
 			}

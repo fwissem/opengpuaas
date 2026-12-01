@@ -168,8 +168,11 @@ func TestAdminPagesReadableNames(t *testing.T) {
 		g.Name = "frag-" + g.Name
 		s.kube.put(&g)
 	}
+	whole := reservedAssignment("team-a", "whole", now.Add(-time.Hour), now.Add(5*time.Hour))
+	whole.Spec.Memory, whole.Status.Device, whole.Status.ResourcePool = qty("80Gi"), "card-1-full", "node-a"
+	s.kube.put(whole)
 	body = s.do("GET", "/admin/fragmentation", "root").Body.String()
-	containsAll(t, "the fragmentation page", body, "SIM-A-80GB 80 GB", "Card #1", "Card #2", "SIM-A-80GB #1, 20 GB slice", "<code>card-0-part-0</code>", "<code>pool-a</code>", "<code>GPU-0</code>")
+	containsAll(t, "the fragmentation page", body, "SIM-A-80GB 80 GB", "Card #1", "Card #2", "SIM-A-80GB #1, 20 GB slice", "SIM-A-80GB #2, whole card", "<code>card-0-part-0</code>", "<code>pool-a</code>", "<code>GPU-0</code>")
 }
 
 func TestAssignPageReadableNames(t *testing.T) {

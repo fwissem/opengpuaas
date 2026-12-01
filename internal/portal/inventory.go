@@ -123,6 +123,8 @@ type CardView struct {
 	// page only: never serialised, since a resource pool usually names the
 	// node.
 	members []cardMember
+	// card is the inventory card, for naming holders on that page only.
+	card *inventory.Card
 }
 
 // cardMember is a device of a card: its driver's resource pool and name.
@@ -422,6 +424,7 @@ func poolView(cp pools.Pool) PoolView {
 	v := PoolView{Name: p.Name, ReadableName: cp.Title, Model: p.Model, CardCount: len(p.Cards), Sizes: sizeViews(p.Sizes), Cards: []CardView{}}
 	for j := range p.Cards {
 		c := cardView(&p.Cards[j])
+		c.card = &p.Cards[j]
 		c.Number = cp.CardNumber(&p.Cards[j])
 		if c.Attribute != "" {
 			c.ID = ""
