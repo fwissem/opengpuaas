@@ -1399,7 +1399,7 @@ func TestApplyDurationBounds(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", CreationTimestamp: metav1.NewTime(created)},
 				Spec:       v1alpha1.GPUReservationSpec{Duration: metav1.Duration{Duration: tt.spec}},
 			}
-			if pending := r.applyDuration(context.Background(), ga, ns); pending != nil {
+			if pending := r.applyDuration(context.Background(), ga, ns, true); pending != nil {
 				t.Fatalf("pending renewal %s", pending)
 			}
 			if got := ga.Status.ExpiresAt.Time.Sub(created); got != tt.want {
@@ -1418,8 +1418,81 @@ func TestApplyDurationBounds(t *testing.T) {
 		Spec:       v1alpha1.GPUReservationSpec{Duration: metav1.Duration{Duration: 5 * time.Hour}},
 		Status:     v1alpha1.GPUReservationStatus{ExpiresAt: &at},
 	}
-	r.applyDuration(context.Background(), ga, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{testOptInLabel: "true"}}})
+	r.applyDuration(context.Background(), ga, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{testOptInLabel: "true"}}}, true)
 	if !ga.Status.ExpiresAt.Time.Equal(at.Time) {
 		t.Errorf("expiry moved to %s with unreadable parameters", ga.Status.ExpiresAt)
 	}
+}
+
+// TestPoolSwitchedOff: an administrator switches a pool off. An assignment
+// already reserved keeps its device, with PoolEnabled=False, and is not
+// renewed; a new one (admission would refuse it; the suite binds the policy
+// to other namespaces) waits with PoolDisabled and no claim. Switching the
+// pool on again clears the condition, applies the renewal and lets the
+// waiting one go on. Nothing running is stopped.
+func TestPoolSwitchedOff(t *testing.T) {
+	ns := newNamespace(t, true)
+	held := createAssignment(t, ns, "pool-off-held", time.Hour)
+	reserved := reserve(t, held)
+	enabledMsg := fmt.Sprintf("pool %s is enabled", testDeviceClass)
+	got := waitForAssignment(t, held, "PoolEnabled=True", func(g *v1alpha1.GPUReservation) bool {
+		return hasCondition(g, v1alpha1.ConditionPoolEnabled, metav1.ConditionTrue, v1alpha1.ReasonPoolEnabled)
+	})
+	if msg := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionPoolEnabled).Message; msg != enabledMsg {
+		t.Errorf("PoolEnabled message = %q, want %q", msg, enabledMsg)
+	}
+
+	setPoolEnabled(t, testDeviceClass, false)
+	disabledMsg := fmt.Sprintf("pool %s is switched off by an administrator: this assignment keeps running until it expires at %s; "+
+		"it cannot be renewed and new assignments wait", testDeviceClass, reserved.Status.ExpiresAt.UTC().Format(time.RFC3339))
+	got = waitForAssignment(t, held, "PoolEnabled=False", func(g *v1alpha1.GPUReservation) bool {
+		return hasCondition(g, v1alpha1.ConditionPoolEnabled, metav1.ConditionFalse, v1alpha1.ReasonPoolDisabled)
+	})
+	if msg := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionPoolEnabled).Message; msg != disabledMsg {
+		t.Errorf("PoolDisabled message = %q, want %q", msg, disabledMsg)
+	}
+	if got.Status.Phase != v1alpha1.PhaseReserved || got.Status.Device != reserved.Status.Device ||
+		!hasCondition(got, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved) {
+		t.Errorf("after the pool was switched off: %s, want Reserved as before", describe(got))
+	}
+	waitForEvent(t, held, corev1.EventTypeWarning, eventPoolDisabled)
+
+	// The renewal is held while the pool is off.
+	if err := updateAssignment(testCtx(t), held, func(g *v1alpha1.GPUReservation) {
+		g.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour}
+	}); err != nil {
+		t.Fatalf("edit duration: %v", err)
+	}
+	got = waitForAssignment(t, held, "duration edit observed, renewal pending", func(g *v1alpha1.GPUReservation) bool {
+		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionPoolEnabled)
+		return g.Status.ObservedGeneration == g.Generation && g.Generation > reserved.Generation &&
+			c != nil && strings.Contains(c.Message, "renewal pending: pool disabled")
+	})
+	if !got.Status.ExpiresAt.Equal(reserved.Status.ExpiresAt) {
+		t.Errorf("expiresAt = %s after a renewal on a pool switched off, want %s", got.Status.ExpiresAt, reserved.Status.ExpiresAt)
+	}
+
+	// A new assignment waits, without a claim.
+	waiting := createAssignment(t, ns, "pool-off-waiting", time.Hour)
+	got = waitForAssignment(t, waiting, "phase Pending, reason PoolDisabled", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhasePending &&
+			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonPoolDisabled)
+	})
+	wantWait := fmt.Sprintf("pool %s is switched off by an administrator: the request waits until it is switched on again", testDeviceClass)
+	if msg := reservedCondition(got).Message; msg != wantWait {
+		t.Errorf("PoolDisabled message = %q, want %q", msg, wantWait)
+	}
+	assertNoClaim(t, waiting)
+
+	patchPoolSpec(t, testDeviceClass, map[string]any{"enabled": true})
+	renewed := reserved.CreationTimestamp.Add(2 * time.Hour)
+	got = waitForAssignment(t, held, "PoolEnabled=True and the renewal applied", func(g *v1alpha1.GPUReservation) bool {
+		return hasCondition(g, v1alpha1.ConditionPoolEnabled, metav1.ConditionTrue, v1alpha1.ReasonPoolEnabled) &&
+			g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(renewed)
+	})
+	if got.Status.Phase != v1alpha1.PhaseReserved {
+		t.Errorf("after switching the pool on: %s, want Reserved", describe(got))
+	}
+	waitForEvent(t, held, corev1.EventTypeNormal, eventPoolEnabled)
+	waitForPod(t, waiting)
 }

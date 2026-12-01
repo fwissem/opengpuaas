@@ -67,6 +67,11 @@ const (
 	// still opted in. It is set on admitted assignments only. An assignment
 	// whose namespace was opted out keeps running until it expires.
 	ConditionNamespaceEnabled = "NamespaceEnabled"
+	// ConditionPoolEnabled tells whether the assignment's pool is switched on
+	// (GPUPool spec.enabled; a missing GPUPool counts as on). It is set on
+	// admitted assignments only. An assignment of a pool switched off keeps
+	// running until it expires.
+	ConditionPoolEnabled = "PoolEnabled"
 )
 
 // Condition reasons of a GPUReservation.
@@ -128,6 +133,12 @@ const (
 	// ReasonNamespaceDisabled means the namespace no longer carries the opt-in
 	// label: the assignment runs until it expires and cannot be renewed.
 	ReasonNamespaceDisabled = "NamespaceDisabled"
+	// ReasonPoolEnabled means the assignment's pool is switched on.
+	ReasonPoolEnabled = "PoolEnabled"
+	// ReasonPoolDisabled means an administrator switched the pool off: a
+	// reserved assignment runs until it expires and cannot be renewed, and a
+	// pending one waits (condition Reserved) until the pool is switched on.
+	ReasonPoolDisabled = "PoolDisabled"
 	// ReasonRenewed is the reason of the Normal event recorded when a change
 	// of spec.duration moves the expiry later, and of the Expired condition
 	// turned False when an expired assignment is renewed.

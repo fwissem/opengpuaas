@@ -83,6 +83,8 @@ const (
 	eventNoCapacity     = "NoCapacity"
 	eventNsDisabled     = "NamespaceDisabled"
 	eventNsEnabled      = "NamespaceEnabled"
+	eventPoolDisabled   = "PoolDisabled"
+	eventPoolEnabled    = "PoolEnabled"
 	// eventPlacementFallback: the scheduler allocated a packed claim through
 	// its "any" alternative, on another card than the preferred one.
 	eventPlacementFallback = "PlacementFallback"
@@ -177,6 +179,11 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&resourcev1.ResourceClaim{},
 			handler.EnqueueRequestsFromMapFunc(r.queuedForClaim),
 			builder.WithPredicates(claimReservationChangedPredicate())).
+		// An administrator switching a pool off or on (spec.enabled), or a
+		// GPUPool created or deleted, re-evaluates the pool's assignments.
+		Watches(&v1alpha1.GPUPool{},
+			handler.EnqueueRequestsFromMapFunc(r.assignmentsOfPool),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Complete(r)
 	if err != nil {
 		return fmt.Errorf("set up %s: %w", ControllerName, err)
@@ -280,6 +287,24 @@ func (r *GPUReservationReconciler) assignmentsForSlice(ctx context.Context, obj 
 			drivers[ga.Spec.Pool] = driver
 		}
 		if driver == "" || driver == slice.Spec.Driver {
+			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ga.Namespace, Name: ga.Name}})
+		}
+	}
+	return reqs
+}
+
+// assignmentsOfPool maps a GPUPool to the assignments of its pool.
+func (r *GPUReservationReconciler) assignmentsOfPool(ctx context.Context, obj client.Object) []reconcile.Request {
+	ctx, cancel := context.WithTimeout(ctx, mapTimeout)
+	defer cancel()
+	var list v1alpha1.GPUReservationList
+	if err := r.client.List(ctx, &list); err != nil {
+		logf.FromContext(ctx).Error(err, "list assignments", "pool", obj.GetName())
+		return nil
+	}
+	var reqs []reconcile.Request
+	for _, ga := range list.Items {
+		if ga.Spec.Pool == obj.GetName() {
 			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ga.Namespace, Name: ga.Name}})
 		}
 	}
@@ -496,12 +521,20 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	if nsErr != nil {
 		ns, nsErr = nil, fmt.Errorf("get namespace %s: %w", ga.Namespace, nsErr)
 	}
-	pending := r.applyDuration(ctx, &ga, ns)
+	// The pool's switch decides the renewal and the PoolEnabled condition in
+	// the same way; while it cannot be read, a renewal is held.
+	poolOn, poolErr := r.poolEnabled(ctx, ga.Spec.Pool)
+	pending := r.applyDuration(ctx, &ga, ns, poolErr == nil && poolOn)
 	res, err := r.reconcileActive(ctx, &ga)
 	if ns != nil {
 		r.applyNamespaceState(&ga, ns, pending)
 	} else {
 		err = errors.Join(err, nsErr)
+	}
+	if poolErr == nil {
+		r.applyPoolState(&ga, poolOn, pending)
+	} else {
+		err = errors.Join(err, poolErr)
 	}
 	res, err = r.finish(ctx, orig, &ga, res, err)
 	if err != nil || r.events.dropped {
@@ -677,6 +710,14 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		if expired {
 			// Do not take a device for an assignment that has already ended.
 			r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, "the assignment expired before a claim was created")
+			return nil, false, 0, nil
+		}
+		// A pool switched off takes no new reservation; the GPUPool watch
+		// requeues the assignment when it is switched on again.
+		if on, err := r.poolEnabled(ctx, ga.Spec.Pool); err != nil {
+			return nil, false, 0, err
+		} else if !on {
+			r.setPending(ga, v1alpha1.ReasonPoolDisabled, poolOffMessage(ga.Spec.Pool))
 			return nil, false, 0, nil
 		}
 		want, class, retry, err := r.desiredClaim(ctx, ga)
@@ -1385,12 +1426,13 @@ func (r *GPUReservationReconciler) namespaceMaxDuration(ctx context.Context, ns 
 //
 // ns is the namespace as this reconcile read it, nil when the read failed:
 // the expiry then changes only if it was not set. A renewal of an
-// assignment whose namespace is opted out is not applied (admission refuses
-// the edit first; this is the controller's own guard): it keeps running to
-// the expiry it had, and the deferred expiry is returned so that the
-// NamespaceEnabled condition says the renewal is pending. Shortening always
+// assignment whose namespace is opted out, or whose pool is not known to be
+// switched on (poolOn false), is not applied (admission refuses the edit
+// first; this is the controller's own guard): it keeps running to the expiry
+// it had, and the deferred expiry is returned so that the NamespaceEnabled
+// or PoolEnabled condition says the renewal is pending. Shortening always
 // applies.
-func (r *GPUReservationReconciler) applyDuration(ctx context.Context, ga *v1alpha1.GPUReservation, ns *corev1.Namespace) (pending *time.Time) {
+func (r *GPUReservationReconciler) applyDuration(ctx context.Context, ga *v1alpha1.GPUReservation, ns *corev1.Namespace, poolOn bool) (pending *time.Time) {
 	st := &ga.Status
 	expiry := func(bound time.Duration) metav1.Time {
 		return metav1.NewTime(ExpiresAt(ga.CreationTimestamp.Time, ga.Spec.Duration.Duration, bound).Truncate(time.Second))
@@ -1420,7 +1462,7 @@ func (r *GPUReservationReconciler) applyDuration(ctx context.Context, ga *v1alph
 		return nil
 	}
 	later := want.After(prev)
-	if later && ns.Labels[r.cfg.OptInLabel] != "true" {
+	if later && (ns.Labels[r.cfg.OptInLabel] != "true" || !poolOn) {
 		t := want.UTC()
 		return &t
 	}
@@ -1500,6 +1542,57 @@ func (r *GPUReservationReconciler) applyNamespaceState(ga *v1alpha1.GPUReservati
 	setCondition(ga, v1alpha1.ConditionNamespaceEnabled, metav1.ConditionFalse, v1alpha1.ReasonNamespaceDisabled, msg)
 	if prev != metav1.ConditionFalse {
 		r.recorder.Event(ga, corev1.EventTypeWarning, eventNsDisabled, msg)
+	}
+}
+
+// poolEnabled reads spec.enabled of the pool's GPUPool from the cache. A
+// missing GPUPool counts as switched on: it is never a reason to refuse.
+func (r *GPUReservationReconciler) poolEnabled(ctx context.Context, pool string) (bool, error) {
+	var gp v1alpha1.GPUPool
+	if err := r.client.Get(ctx, client.ObjectKey{Name: pool}, &gp); err != nil {
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		return false, fmt.Errorf("get GPUPool %s: %w", pool, err)
+	}
+	return gp.Spec.Enabled, nil
+}
+
+// poolOffMessage says that a pending assignment waits for its pool.
+func poolOffMessage(pool string) string {
+	return fmt.Sprintf("pool %s is switched off by an administrator: the request waits until it is switched on again", pool)
+}
+
+// applyPoolState sets the PoolEnabled condition of an admitted assignment,
+// as applyNamespaceState does for the namespace: switching a pool off stops
+// nothing, only the condition and an event say so. pending is the expiry of
+// a renewal held back; the condition says so while the pool is off.
+func (r *GPUReservationReconciler) applyPoolState(ga *v1alpha1.GPUReservation, on bool, pending *time.Time) {
+	var prev metav1.ConditionStatus
+	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionPoolEnabled); c != nil {
+		prev = c.Status
+	}
+	if on {
+		msg := fmt.Sprintf("pool %s is enabled", ga.Spec.Pool)
+		setCondition(ga, v1alpha1.ConditionPoolEnabled, metav1.ConditionTrue, v1alpha1.ReasonPoolEnabled, msg)
+		if prev != "" && prev != metav1.ConditionTrue {
+			r.recorder.Event(ga, corev1.EventTypeNormal, eventPoolEnabled, msg)
+		}
+		return
+	}
+	expiry := "its expiry"
+	if ga.Status.ExpiresAt != nil {
+		expiry = ga.Status.ExpiresAt.UTC().Format(time.RFC3339)
+	}
+	msg := fmt.Sprintf("pool %s is switched off by an administrator: this assignment keeps running until it expires at %s; "+
+		"it cannot be renewed and new assignments wait", ga.Spec.Pool, expiry)
+	if pending != nil {
+		msg += fmt.Sprintf("; renewal pending: pool disabled (spec.duration asks for an expiry at %s, applied once the pool is enabled again)",
+			pending.Format(time.RFC3339))
+	}
+	setCondition(ga, v1alpha1.ConditionPoolEnabled, metav1.ConditionFalse, v1alpha1.ReasonPoolDisabled, msg)
+	if prev != metav1.ConditionFalse {
+		r.recorder.Event(ga, corev1.EventTypeWarning, eventPoolDisabled, msg)
 	}
 }
 
