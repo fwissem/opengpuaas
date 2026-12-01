@@ -12,6 +12,7 @@ import (
 	"time"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	appsv1 "k8s.io/api/apps/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -21,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -286,6 +288,73 @@ func TestUserCannotWriteGPUClaims(t *testing.T) {
 	default:
 		t.Logf("status patch forbidden: %v", err)
 	}
+}
+
+// TestUserCannotCreateAllocationPod proves two things. (a) A namespace editor
+// cannot create a pod carrying the label opengpuaas.io/role=allocation,
+// whatever its image or command: allocation-pod-write-protection matches the
+// label only, and the pod below is a lookalike. (b) The deployed controller
+// passes its own image in --allocation-pod-image. The image and command
+// pinning of controller-restrictions-pods is not tested here; the envtest
+// policy tests cover it (TestPolicyControllerPodCreate in
+// internal/controller/policies_test.go).
+func TestUserCannotCreateAllocationPod(t *testing.T) {
+	ns := newTestNamespace(t, "policy-allocpod")
+	optIn(t, ns)
+	grantEdit(t, ns)
+	alice := userClient(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	var dep appsv1.Deployment
+	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: policyNamespace, Name: controllerDeployment}, &dep); err != nil {
+		t.Fatalf("read the controller Deployment %s/%s: %v", policyNamespace, controllerDeployment, err)
+	}
+	image := ""
+	for _, c := range dep.Spec.Template.Spec.Containers {
+		if c.Name != "controller" {
+			continue
+		}
+		image = c.Image
+		seen := false
+		for _, a := range c.Args {
+			if v, ok := strings.CutPrefix(a, "--allocation-pod-image="); ok {
+				seen = true
+				if v != image {
+					t.Errorf("--allocation-pod-image=%s, want the controller's own image %s", v, image)
+				}
+			}
+		}
+		if !seen {
+			t.Errorf("the controller container has no --allocation-pod-image= argument, want the controller's own image %s", image)
+		}
+	}
+	if image == "" {
+		t.Fatalf("no container named controller in %s/%s", policyNamespace, controllerDeployment)
+	}
+
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "alloc-lookalike", Namespace: ns, Labels: map[string]string{"opengpuaas.io/role": "allocation"}},
+		Spec: corev1.PodSpec{
+			RestartPolicy:                corev1.RestartPolicyNever,
+			AutomountServiceAccountToken: ptr.To(false),
+			SecurityContext: &corev1.PodSecurityContext{
+				RunAsNonRoot:   ptr.To(true),
+				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+			},
+			Containers: []corev1.Container{{
+				Name:    "alloc",
+				Image:   image,
+				Command: []string{"/usr/local/bin/hold"},
+				SecurityContext: &corev1.SecurityContext{
+					AllowPrivilegeEscalation: ptr.To(false),
+					Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+					ReadOnlyRootFilesystem:   ptr.To(true),
+				},
+			}},
+		},
+	}
+	wantPolicyDenial(t, "allocation pod lookalike created by "+testUser, alice.Create(ctx, pod, client.DryRunAll), claimDenial)
 }
 
 func deleteAssignment(t *testing.T, ga *v1alpha1.GPUReservation) {

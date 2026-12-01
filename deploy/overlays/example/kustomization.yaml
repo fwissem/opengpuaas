@@ -18,12 +18,40 @@ images:
     newName: registry.redhat.io/openshift4/ose-oauth-proxy-rhel9
     # Placeholder digest. Replace with the digest of the tag you install.
     digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
-# The team label key is one line: data.teamLabel of the ConfigMap
-# opengpuaas-policy-params (patch it below). Kustomize copies it into the
-# literal variable teamLabel of the cluster-wide policies, which cannot read a
-# parameter (a missing one must never block pod and claim writes).
-# organisationLabel is read live only and needs no copy.
+# Every pod the product starts runs the project image: the allocation pod
+# too (its /usr/local/bin/hold). These replacements copy the controller's
+# image, as set by images: above, into --allocation-pod-image and into the
+# variable allocationPodImage of controller-restrictions-pods, so the one
+# entry above configures all three. Keep them here, in the overlay that sets
+# images: (Kustomize applies a kustomization's images: before its
+# replacements, and the base's own transformations before both).
 replacements:
+  - source:
+      kind: Deployment
+      name: opengpuaas-controller
+      fieldPath: spec.template.spec.containers.[name=controller].image
+    targets:
+      - select:
+          kind: Deployment
+          name: opengpuaas-controller
+        fieldPaths:
+          - spec.template.spec.containers.[name=controller].args.[=--allocation-pod-image=example.invalid/opengpuaas:latest]
+        options:
+          delimiter: "="
+          index: 1
+      - select:
+          kind: ValidatingAdmissionPolicy
+          name: controller-restrictions-pods
+        fieldPaths:
+          - spec.variables.[name=allocationPodImage].expression
+        options:
+          delimiter: '"'
+          index: 1
+  # The team label key is one line: data.teamLabel of the ConfigMap
+  # opengpuaas-policy-params (patch it below). Kustomize copies it into the
+  # literal variable teamLabel of the cluster-wide policies, which cannot read a
+  # parameter (a missing one must never block pod and claim writes).
+  # organisationLabel is read live only and needs no copy.
   - source:
       kind: ConfigMap
       name: opengpuaas-policy-params
@@ -300,9 +328,10 @@ replacements:
 #       - op: replace
 #         path: /spec/variables/0/expression
 #         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
-#   # variables[0] controllerServiceAccount, [1] optInLabel, [2] allocationPodImage,
+#   # variables[0] controllerServiceAccount, [1] optInLabel,
 #   # [3] allocationPodTolerationKeys (the keys of --allocation-pod-tolerations,
-#   # a CEL list of strings in the same order; [] in deploy/base)
+#   # a CEL list of strings in the same order; [] in deploy/base). [2]
+#   # allocationPodImage is the project image: the replacements above set it.
 #   - target:
 #       kind: ValidatingAdmissionPolicy
 #       name: controller-restrictions-pods
@@ -313,9 +342,6 @@ replacements:
 #       - op: replace
 #         path: /spec/variables/1/expression
 #         value: '"opengpuaas/enabled"'
-#       - op: replace
-#         path: /spec/variables/2/expression
-#         value: '"registry.example.com/ubi9/ubi-micro@sha256:0000000000000000000000000000000000000000000000000000000000000000"'
 #       - op: replace
 #         path: /spec/variables/3/expression
 #         value: '["nvidia.com/gpu"]'

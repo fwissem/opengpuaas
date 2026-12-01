@@ -23,6 +23,10 @@ rules:
   - apiGroups: ["resource.k8s.io"]
     resources: ["resourceslices", "deviceclasses"]
     verbs: ["get", "list", "watch"]
+  # Show the pools' names and sizes the controller publishes. Read only.
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpupools"]
+    verbs: ["get", "list", "watch"]
   # Find the opted-in namespaces and show their GPU quota. Read only.
   - apiGroups: [""]
     resources: ["namespaces", "resourcequotas"]

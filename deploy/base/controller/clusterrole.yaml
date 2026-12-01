@@ -18,6 +18,15 @@ rules:
   - apiGroups: ["opengpuaas.io"]
     resources: ["gpureservations/status"]
     verbs: ["get", "patch"]
+  # Create the GPUPool of each listed pool and write its status, from the
+  # ResourceSlices. The spec belongs to the administrators: no update or patch
+  # on the main resource.
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpupools"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpupools/status"]
+    verbs: ["update", "patch"]
   # Read the GPUTeams and write only their status (namespaces, count,
   # organisations, conditions). The controller creates none.
   - apiGroups: ["opengpuaas.io"]

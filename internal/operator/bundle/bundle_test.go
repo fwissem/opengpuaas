@@ -139,7 +139,7 @@ func TestClusterServiceVersion(t *testing.T) {
 	for _, ri := range csv.Spec.RelatedImages {
 		images[ri.Name] = ri.Image
 	}
-	want := map[string]string{"operator": r.Images.Operator, "application": r.Images.Application, "oauth-proxy": r.Images.OAuthProxy, "allocation-pod": r.Images.AllocationPod}
+	want := map[string]string{"operator": r.Images.Operator, "application": r.Images.Application, "oauth-proxy": r.Images.OAuthProxy}
 	if !reflect.DeepEqual(images, want) {
 		t.Errorf("relatedImages %v, want %v", images, want)
 	}
@@ -152,10 +152,14 @@ func TestClusterServiceVersion(t *testing.T) {
 	for _, e := range c.Env {
 		env[e.Name] = e.Value
 	}
-	for name, img := range map[string]string{"RELATED_IMAGE_APPLICATION": r.Images.Application, "RELATED_IMAGE_OAUTH_PROXY": r.Images.OAuthProxy, "RELATED_IMAGE_ALLOCATION_POD": r.Images.AllocationPod} {
+	for name, img := range map[string]string{"RELATED_IMAGE_APPLICATION": r.Images.Application, "RELATED_IMAGE_OAUTH_PROXY": r.Images.OAuthProxy} {
 		if env[name] != img {
 			t.Errorf("operator env %s=%q, want %q", name, env[name], img)
 		}
+	}
+	// The allocation pod runs the application image: no image of its own.
+	if _, ok := env["RELATED_IMAGE_ALLOCATION_POD"]; ok {
+		t.Error("operator env still sets RELATED_IMAGE_ALLOCATION_POD")
 	}
 	if c.Image != r.Images.Operator || deps[0].Spec.Template.Spec.ServiceAccountName != OperatorServiceAccount {
 		t.Errorf("operator image %s, ServiceAccount %s", c.Image, deps[0].Spec.Template.Spec.ServiceAccountName)

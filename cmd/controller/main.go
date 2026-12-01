@@ -21,9 +21,6 @@ import (
 	"github.com/fwissem/opengpuaas/internal/version"
 )
 
-// defaultAllocationPodImage is the UBI micro image the Deployment passes.
-const defaultAllocationPodImage = "registry.access.redhat.com/ubi9/ubi-micro@sha256:dbd325b96bcd432dd42816d31412bdf1dc0fb973b79ed310344bc23c76c068db"
-
 func main() {
 	var (
 		metricsAddr    string
@@ -47,7 +44,7 @@ func main() {
 	flag.StringVar(&pools, "pools", "", "Comma-separated DeviceClass names an assignment may name in spec.pool (required).")
 	flag.StringVar(&cfg.ProductAttribute, "product-attribute", controller.DefaultProductAttribute, "Device attribute holding the product name, recorded in status.model.")
 	flag.StringVar(&cfg.CardAttribute, "card-attribute", controller.DefaultCardAttribute, "Device attribute identifying the parent card, recorded in status.card.")
-	flag.StringVar(&cfg.AllocationPodImage, "allocation-pod-image", defaultAllocationPodImage, "Image of the short-lived pod that makes the scheduler allocate a claim.")
+	flag.StringVar(&cfg.AllocationPodImage, "allocation-pod-image", "", "Image of the short-lived pod that makes the scheduler allocate a claim, which runs /usr/local/bin/hold: the project image, the controller's own (required; the manifests pass the controller's image).")
 	flag.StringVar(&tolerations, "allocation-pod-tolerations", "",
 		"Comma-separated taint keys the allocation pod tolerates (operator Exists, every effect), for GPU nodes that are tainted, such as nvidia.com/gpu. The policy controller-restrictions-pods must list the same keys (variable allocationPodTolerationKeys). Empty: no toleration.")
 	flag.StringVar(&cfg.OptInLabel, "opt-in-label", "opengpuaas/enabled", `Namespace label that must be "true" for assignments in the namespace to be reconciled.`)

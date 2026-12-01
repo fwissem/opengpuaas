@@ -32,7 +32,19 @@ func TestBuildAllocationPod(t *testing.T) {
 	if len(pod.Spec.NodeSelector) != 0 {
 		t.Errorf("nodeSelector = %v, want none", pod.Spec.NodeSelector)
 	}
+	if a := pod.Spec.AutomountServiceAccountToken; a == nil || *a {
+		t.Errorf("automountServiceAccountToken = %v, want false", a)
+	}
 	c := pod.Spec.Containers[0]
+	if c.Image != "registry.example.com/img:1" {
+		t.Errorf("image = %q, want the configured allocation pod image", c.Image)
+	}
+	if !reflect.DeepEqual(c.Command, []string{"/usr/local/bin/hold"}) || len(c.Args) != 0 {
+		t.Errorf("command = %q, args = %q, want [/usr/local/bin/hold] and no args", c.Command, c.Args)
+	}
+	if len(c.Env) != 0 || len(c.EnvFrom) != 0 {
+		t.Errorf("container sets environment variables: %+v %+v", c.Env, c.EnvFrom)
+	}
 	if c.Lifecycle != nil || c.LivenessProbe != nil || c.ReadinessProbe != nil || c.StartupProbe != nil || len(c.Ports) != 0 {
 		t.Errorf("container has lifecycle, probes or ports: %+v", c)
 	}

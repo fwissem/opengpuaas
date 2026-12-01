@@ -2,4 +2,5 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - opengpuaas.io_gpureservations.yaml
+  - opengpuaas.io_gpupools.yaml
   - opengpuaas.io_gputeams.yaml

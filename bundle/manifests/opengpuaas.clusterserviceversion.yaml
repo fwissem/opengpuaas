@@ -39,6 +39,12 @@ spec:
       kind: GPUReservation
       name: gpureservations.opengpuaas.io
       version: v1alpha1
+    - description: 'One pool of GPUs: its sizes mirror the driver, and an administrator
+        can name it or switch it off.'
+      displayName: GPU Pool
+      kind: GPUPool
+      name: gpupools.opengpuaas.io
+      version: v1alpha1
     - description: The settings of one team, and the namespaces that belong to it.
       displayName: GPU Team
       kind: GPUTeam
@@ -94,6 +100,22 @@ spec:
           - gpureservations/admin
           verbs:
           - administer
+        - apiGroups:
+          - opengpuaas.io
+          resources:
+          - gpupools
+          verbs:
+          - get
+          - list
+          - watch
+          - create
+        - apiGroups:
+          - opengpuaas.io
+          resources:
+          - gpupools/status
+          verbs:
+          - update
+          - patch
         - apiGroups:
           - opengpuaas.io
           resources:
@@ -618,8 +640,6 @@ spec:
                   value: quay.io/fer_wissem/opengpuaas@sha256:0000000000000000000000000000000000000000000000000000000000000000
                 - name: RELATED_IMAGE_OAUTH_PROXY
                   value: registry.redhat.io/openshift4/ose-oauth-proxy-rhel9@sha256:0000000000000000000000000000000000000000000000000000000000000000
-                - name: RELATED_IMAGE_ALLOCATION_POD
-                  value: registry.access.redhat.com/ubi9/ubi-micro@sha256:dbd325b96bcd432dd42816d31412bdf1dc0fb973b79ed310344bc23c76c068db
                 - name: OPERATOR_NAMESPACE
                   valueFrom:
                     fieldRef:
@@ -704,6 +724,4 @@ spec:
     name: application
   - image: registry.redhat.io/openshift4/ose-oauth-proxy-rhel9@sha256:0000000000000000000000000000000000000000000000000000000000000000
     name: oauth-proxy
-  - image: registry.access.redhat.com/ubi9/ubi-micro@sha256:dbd325b96bcd432dd42816d31412bdf1dc0fb973b79ed310344bc23c76c068db
-    name: allocation-pod
   version: 0.1.0

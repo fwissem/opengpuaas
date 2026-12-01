@@ -30,7 +30,7 @@ func TestValidate(t *testing.T) {
 		"placeholder digest": {func(s *v1alpha1.OpenGPUaaSSpec) {
 			s.Images.OAuthProxy = "registry.example.com/x@" + placeholderDigest
 		}, "placeholder digest"},
-		"no default image":    {func(s *v1alpha1.OpenGPUaaSSpec) { s.Images.AllocationPod = "" }, "has no default"},
+		"no default image":    {func(s *v1alpha1.OpenGPUaaSSpec) { s.Images.OAuthProxy = "" }, "has no default"},
 		"system namespace":    {func(s *v1alpha1.OpenGPUaaSSpec) { s.Namespace = "openshift-config" }, "system namespace"},
 		"kube namespace":      {func(s *v1alpha1.OpenGPUaaSSpec) { s.Namespace = "kube-system" }, "system namespace"},
 		"operator namespace":  {func(s *v1alpha1.OpenGPUaaSSpec) { s.Namespace = "opengpuaas-operator" }, "operator's own namespace"},
@@ -79,7 +79,7 @@ func TestValidate(t *testing.T) {
 	// Images fall back to the operator's defaults.
 	spec := valid()
 	spec.Images = v1alpha1.OpenGPUaaSImages{}
-	if err := FromSpec(spec, Images{Application: digestA, OAuthProxy: digestB, AllocationPod: digestC}).Validate("", domain); err != nil {
+	if err := FromSpec(spec, Images{Application: digestA, OAuthProxy: digestB}).Validate("", domain); err != nil {
 		t.Fatalf("default images refused: %v", err)
 	}
 	// A route host cannot be checked without the ingress domain; an empty

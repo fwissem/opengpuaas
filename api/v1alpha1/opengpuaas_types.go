@@ -148,7 +148,8 @@ type OpenGPUaaSSpec struct {
 
 // OpenGPUaaSImages are the application's images, by digest.
 type OpenGPUaaSImages struct {
-	// Application is the image of the controller and the portal.
+	// Application is the image of the controller, the portal and the
+	// short-lived allocation pod (its /usr/local/bin/hold).
 	// +optional
 	// +kubebuilder:validation:MaxLength=512
 	// +kubebuilder:validation:Pattern=`^[^@\s]+@sha256:[a-f0-9]{64}$`
@@ -158,11 +159,6 @@ type OpenGPUaaSImages struct {
 	// +kubebuilder:validation:MaxLength=512
 	// +kubebuilder:validation:Pattern=`^[^@\s]+@sha256:[a-f0-9]{64}$`
 	OAuthProxy string `json:"oauthProxy,omitempty"`
-	// AllocationPod is the image of the short-lived allocation pod.
-	// +optional
-	// +kubebuilder:validation:MaxLength=512
-	// +kubebuilder:validation:Pattern=`^[^@\s]+@sha256:[a-f0-9]{64}$`
-	AllocationPod string `json:"allocationPod,omitempty"`
 }
 
 // OpenGPUaaSRoute configures the portal's Route.

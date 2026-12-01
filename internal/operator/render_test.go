@@ -25,15 +25,13 @@ import (
 
 // baseImages are the images deploy/base carries.
 var baseImages = Images{
-	Application:   "example.invalid/opengpuaas:latest",
-	OAuthProxy:    "example.invalid/oauth-proxy:latest",
-	AllocationPod: "registry.access.redhat.com/ubi9/ubi-micro@sha256:dbd325b96bcd432dd42816d31412bdf1dc0fb973b79ed310344bc23c76c068db",
+	Application: "example.invalid/opengpuaas:latest",
+	OAuthProxy:  "example.invalid/oauth-proxy:latest",
 }
 
 const (
 	digestA = "registry.example.com/opengpuaas@sha256:1111111111111111111111111111111111111111111111111111111111111111"
 	digestB = "registry.example.com/ose-oauth-proxy-rhel9@sha256:2222222222222222222222222222222222222222222222222222222222222222"
-	digestC = "registry.example.com/ubi9/ubi-micro@sha256:3333333333333333333333333333333333333333333333333333333333333333"
 )
 
 // TestEmbeddedBaseIsCurrent checks that the embedded render equals what
@@ -122,7 +120,7 @@ func customSpec() v1alpha1.OpenGPUaaSSpec {
 	grace := metav1.Duration{Duration: 48 * time.Hour}
 	return v1alpha1.OpenGPUaaSSpec{
 		Namespace:             "gpu-apps",
-		Images:                v1alpha1.OpenGPUaaSImages{Application: digestA, OAuthProxy: digestB, AllocationPod: digestC},
+		Images:                v1alpha1.OpenGPUaaSImages{Application: digestA, OAuthProxy: digestB},
 		Route:                 v1alpha1.OpenGPUaaSRoute{Host: "gpu-portal.apps.example.com"},
 		Pools:                 []string{"gpu-x.example.com", "gpu-y.example.com", "gpu-z.example.com"},
 		ExtendedResourceNames: []string{"example.com/gpu"},
@@ -221,7 +219,8 @@ func TestRenderAppliesSettings(t *testing.T) {
 
 	c := argsOf(t, r, ControllerDeployment)
 	for k, v := range map[string]string{
-		"--pools": pools, "--allocation-pod-image": digestC, "--opt-in-label": s.OptInLabel, "--max-duration": "72h",
+		// The allocation pod runs the application image (its /usr/local/bin/hold).
+		"--pools": pools, "--allocation-pod-image": digestA, "--opt-in-label": s.OptInLabel, "--max-duration": "72h",
 		"--product-attribute": "productName", "--card-attribute": "parentUUID", "--policy-params": "gpu-apps/opengpuaas-policy-params",
 		"--packing": "none", "--serialize-per-pool": "false", "--serialize-timeout": "10m", "--position-attribute": "slot",
 		"--position-preference": "true", "--expiry-grace": "48h",

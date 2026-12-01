@@ -6,13 +6,15 @@ All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `ha
 
 ### Added
 
+- `GPUPool` (short name `gpup`, cluster-scoped, named after its DeviceClass): the controller creates one per listed pool and mirrors the driver in its status (sizes, cards, model, card memory, conditions `DeviceClassFound`, `SlicesSeen`, `Listed`); administrators edit `spec.displayName` and `spec.enabled` (not enforced yet). The ConfigMap sizes keys stay until admission reads the new objects.
 - `GPUTeam` (short name `gput`) and the team settings, the first step of teams: `spec.team` holds the exact value of the team label, `status` lists the namespaces of the team (with the true count, the organisations when an organisation key is set, and the conditions `NamespacesFound`, `Unique`, `NamespacesTruncated` and `OrganisationsTruncated`). The controller writes the status of the `GPUTeam` objects an administrator creates and creates none. `OpenGPUaaS` gains `spec.teamLabel` and `spec.organisationLabel`, the policy parameters gain `teamLabel` and `organisationLabel`, read live by the controller. Nothing reads them for access yet.
 
 ### Changed
 
+- The allocation pod runs the application image with its own `hold` process instead of `ubi9/ubi-micro`'s `sleep`; `images.allocationPod` and `RELATED_IMAGE_ALLOCATION_POD` are gone, the overlay's single image entry drives every pod the product starts.
 - New interface shell: the vendored PatternFly 6.7.0 masthead and navigation, the product name OpenGPUaaS, no Admin entry for users who are not administrators, the signed-out and sign-in-again pages without a menu, and a toast after a successful write (with a message on the page when script does not run). The Content-Security-Policy now allows own scripts and styles (`script-src 'self'`, `style-src 'self'`); nothing is loaded from outside the binary.
 - The simulated-driver image build raises `golang.org/x/net`, `go.opentelemetry.io/otel`, `go.opentelemetry.io/otel/trace` and `go.etcd.io/etcd/client/pkg/v3` to the smallest versions that fix the advisories reported against upstream's module graph.
-- The final stage of the application and simulated-driver images moves from UBI micro to Red Hat Hardened Images (hi/static), pinned by index digest, and the Go toolset build stages move to the newest digests; the allocation pod image stays on UBI micro.
+- The final stage of the application and simulated-driver images moves from UBI micro to Red Hat Hardened Images (hi/static), pinned by index digest, and the Go toolset build stages move to the newest digests.
 - Renamed to OpenGPUaaS: Go module `github.com/fwissem/opengpuaas`, API group `opengpuaas.io`, kinds `GPUReservation` (was `GPUAssignment`) and `OpenGPUaaS` (was `DRAGPUPortal`), namespace, roles, labels, metrics prefix `opengpuaas_` and image names. No migration: 0.1.0 was never installed outside the development cluster.
 
 ### Removed

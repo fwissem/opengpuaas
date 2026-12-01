@@ -149,15 +149,10 @@ spec:
                   Empty fields take the operator's defaults (the relatedImages of its
                   ClusterServiceVersion).
                 properties:
-                  allocationPod:
-                    description: AllocationPod is the image of the short-lived allocation
-                      pod.
-                    maxLength: 512
-                    pattern: ^[^@\s]+@sha256:[a-f0-9]{64}$
-                    type: string
                   application:
-                    description: Application is the image of the controller and the
-                      portal.
+                    description: |-
+                      Application is the image of the controller, the portal and the
+                      short-lived allocation pod (its /usr/local/bin/hold).
                     maxLength: 512
                     pattern: ^[^@\s]+@sha256:[a-f0-9]{64}$
                     type: string
@@ -631,15 +626,10 @@ spec:
                       Empty fields take the operator's defaults (the relatedImages of its
                       ClusterServiceVersion).
                     properties:
-                      allocationPod:
-                        description: AllocationPod is the image of the short-lived
-                          allocation pod.
-                        maxLength: 512
-                        pattern: ^[^@\s]+@sha256:[a-f0-9]{64}$
-                        type: string
                       application:
-                        description: Application is the image of the controller and
-                          the portal.
+                        description: |-
+                          Application is the image of the controller, the portal and the
+                          short-lived allocation pod (its /usr/local/bin/hold).
                         maxLength: 512
                         pattern: ^[^@\s]+@sha256:[a-f0-9]{64}$
                         type: string
