@@ -4,6 +4,10 @@ All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `ha
 
 ## Unreleased
 
+### Added
+
+- `GPUPool` (short name `gpup`, cluster-scoped, named after its DeviceClass): the controller creates one per listed pool and mirrors the driver in its status (sizes, cards, model, card memory, conditions `DeviceClassFound`, `SlicesSeen`, `Listed`); administrators edit `spec.displayName` and `spec.enabled` (not enforced yet). The ConfigMap sizes keys stay until admission reads the new objects.
+
 ### Changed
 
 - The allocation pod runs the application image with its own `hold` process instead of `ubi9/ubi-micro`'s `sleep`; `images.allocationPod` and `RELATED_IMAGE_ALLOCATION_POD` are gone, the overlay's single image entry drives every pod the product starts.

@@ -39,6 +39,12 @@ spec:
       kind: GPUReservation
       name: gpureservations.opengpuaas.io
       version: v1alpha1
+    - description: 'One pool of GPUs: its sizes mirror the driver, and an administrator
+        can name it or switch it off.'
+      displayName: GPU Pool
+      kind: GPUPool
+      name: gpupools.opengpuaas.io
+      version: v1alpha1
   description: |-
     OpenGPUaaS assigns slices of GPUs to namespaces through Kubernetes
     Dynamic Resource Allocation: users request a GPUReservation, from the portal or
@@ -89,6 +95,22 @@ spec:
           - gpureservations/admin
           verbs:
           - administer
+        - apiGroups:
+          - opengpuaas.io
+          resources:
+          - gpupools
+          verbs:
+          - get
+          - list
+          - watch
+          - create
+        - apiGroups:
+          - opengpuaas.io
+          resources:
+          - gpupools/status
+          verbs:
+          - update
+          - patch
         - apiGroups:
           - resource.k8s.io
           resources:

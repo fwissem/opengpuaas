@@ -155,7 +155,7 @@ func grantedVerb(r rbacv1.PolicyRule) bool {
 	for _, res := range r.Resources {
 		switch res {
 		case "gpureservations", "gpureservations/status", "resourceclaims", "resourceclaims/status", "resourceclaims/binding",
-			"gpureservations/finalizers", "pods", "namespaces", "resourcequotas", "events", "leases":
+			"gpureservations/finalizers", "gpupools/status", "pods", "namespaces", "resourcequotas", "events", "leases":
 		default:
 			return false
 		}
@@ -228,5 +228,78 @@ func TestOwnRulesGolden(t *testing.T) {
 	}
 	if ns := OperatorNamespaceRules(); !reflect.DeepEqual(ns, []rbacv1.PolicyRule{rule("", strs("serviceaccounts"), strs("get"), OperatorServiceAccountName)}) {
 		t.Errorf("OperatorNamespaceRules = %+v", ns)
+	}
+}
+
+// TestGPUPoolRights pins who may do what with GPUPool (docs/architecture.md,
+// step 4): the controller creates the objects and writes their status, never
+// their spec; the portal and the administrators' role only read; and the
+// operator may get any GPUPool, which the API server asks of whoever writes a
+// policy that reads them.
+func TestGPUPoolRights(t *testing.T) {
+	roles := grantedRules(t)
+	holds := func(rules []rbacv1.PolicyRule, res, verb string) bool {
+		return slices.ContainsFunc(rules, func(r rbacv1.PolicyRule) bool {
+			return covers(r, atom{group: opengpuaasGroup, resource: res, verb: verb})
+		})
+	}
+	for _, c := range []struct {
+		role, resource, verb string
+		want                 bool
+	}{
+		{"opengpuaas-controller", "gpupools", "create", true},
+		{"opengpuaas-controller", "gpupools", "get", true},
+		{"opengpuaas-controller", "gpupools", "list", true},
+		{"opengpuaas-controller", "gpupools", "watch", true},
+		{"opengpuaas-controller", "gpupools", "update", false},
+		{"opengpuaas-controller", "gpupools", "patch", false},
+		{"opengpuaas-controller", "gpupools", "delete", false},
+		{"opengpuaas-controller", "gpupools/status", "update", true},
+		{"opengpuaas-controller", "gpupools/status", "patch", true},
+		{"opengpuaas-portal", "gpupools", "get", true},
+		{"opengpuaas-portal", "gpupools", "list", true},
+		{"opengpuaas-portal", "gpupools", "watch", true},
+		{"opengpuaas-portal", "gpupools", "create", false},
+		{"opengpuaas-portal", "gpupools", "update", false},
+		{"opengpuaas-portal", "gpupools", "patch", false},
+		{"opengpuaas-portal", "gpupools/status", "patch", false},
+		{"opengpuaas-admin", "gpupools", "get", true},
+		{"opengpuaas-admin", "gpupools", "list", true},
+		{"opengpuaas-admin", "gpupools", "watch", true},
+		{"opengpuaas-admin", "gpupools", "update", false},
+		{"opengpuaas-admin", "gpupools", "patch", false},
+		{"opengpuaas-admin", "gpupools", "create", false},
+		{"opengpuaas-admin", "gpupools", "delete", false},
+	} {
+		rules, ok := roles["ClusterRole/"+c.role]
+		if !ok {
+			t.Fatalf("no ClusterRole %s in the render", c.role)
+		}
+		if got := holds(rules, c.resource, c.verb); got != c.want {
+			t.Errorf("%s: %s %s held %v, want %v", c.role, c.verb, c.resource, got, c.want)
+		}
+	}
+	all, err := OperatorRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"get", "list", "watch", "create"} {
+		if !holds(all, "gpupools", v) {
+			t.Errorf("the operator lacks %s on gpupools", v)
+		}
+	}
+	for _, v := range []string{"update", "patch"} {
+		if !holds(all, "gpupools/status", v) {
+			t.Errorf("the operator lacks %s on gpupools/status", v)
+		}
+		if holds(all, "gpupools", v) {
+			t.Errorf("the operator holds %s on gpupools itself", v)
+		}
+	}
+	// A named rule would not do: the API server checks get on every object.
+	if !slices.ContainsFunc(all, func(r rbacv1.PolicyRule) bool {
+		return len(r.ResourceNames) == 0 && slices.Contains(r.Resources, "gpupools") && slices.Contains(r.Verbs, "get")
+	}) {
+		t.Error("the operator has no unnamed get on gpupools")
 	}
 }
