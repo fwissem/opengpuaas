@@ -312,10 +312,17 @@ func TestUserCannotCreateAllocationPod(t *testing.T) {
 			continue
 		}
 		image = c.Image
+		seen := false
 		for _, a := range c.Args {
-			if v, ok := strings.CutPrefix(a, "--allocation-pod-image="); ok && v != image {
-				t.Errorf("--allocation-pod-image=%s, want the controller's own image %s", v, image)
+			if v, ok := strings.CutPrefix(a, "--allocation-pod-image="); ok {
+				seen = true
+				if v != image {
+					t.Errorf("--allocation-pod-image=%s, want the controller's own image %s", v, image)
+				}
 			}
+		}
+		if !seen {
+			t.Errorf("the controller container has no --allocation-pod-image= argument, want the controller's own image %s", image)
 		}
 	}
 	if image == "" {

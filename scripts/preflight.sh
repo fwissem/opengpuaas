@@ -152,6 +152,24 @@ EOT
   if printf '%s\n' "$rendered" | grep -q '@sha256:0\{64\}'; then
     fail "an image uses the placeholder digest (all zeros)"
   fi
+  # The controller's image, its --allocation-pod-image and the policy literal
+  # allocationPodImage must be one string, or the policy refuses every
+  # allocation pod.
+  ai="$(printf '%s\n' "$rendered" | awk '
+    /^      - / { img = ""; arg = "" }
+    /^[ -]*image: /       { img = $0; sub(/^[ -]*image: */, "", img); gsub(/"/, "", img) }
+    /^[ -]*- --allocation-pod-image=/ { arg = $0; sub(/^[^=]*=/, "", arg); gsub(/"/, "", arg) }
+    /^        name: controller$/ { print "image " img; print "arg " arg }
+    /^  - expression: /  { lit = $0; sub(/^  - expression: */, "", lit); gsub(/[\047"]/, "", lit) }
+    /^    name: allocationPodImage$/ { print "policy " lit }')"
+  ai_img="$(printf '%s\n' "$ai" | sed -n 's/^image //p')"
+  ai_arg="$(printf '%s\n' "$ai" | sed -n 's/^arg //p')"
+  ai_pol="$(printf '%s\n' "$ai" | sed -n 's/^policy //p')"
+  if [ -n "$ai_img" ] && [ "$ai_img" = "$ai_arg" ] && [ "$ai_img" = "$ai_pol" ]; then
+    pass "the controller image, --allocation-pod-image and the policy's allocationPodImage agree"
+  else
+    fail "the controller image ($ai_img), --allocation-pod-image ($ai_arg) and the policy literal allocationPodImage ($ai_pol) must be the same string, or the allocation pods are refused"
+  fi
 fi
 
 # 7. Every image can be pulled by the cluster. "oc image info" run here would
