@@ -137,8 +137,7 @@ spec:
                 x-kubernetes-int-or-string: true
                 x-kubernetes-validations:
                 - message: teamQuota must be a non-negative quantity
-                  rule: isQuantity(string(self)) && quantity(string(self)).sign()
-                    >= 0
+                  rule: 'type(self) == int ? self >= 0 : !self.startsWith(''-'')'
             required:
             - default
             - deviceClassName
@@ -651,8 +650,7 @@ spec:
                             x-kubernetes-int-or-string: true
                             x-kubernetes-validations:
                             - message: memory must be a non-negative quantity
-                              rule: isQuantity(string(self)) && quantity(string(self)).sign()
-                                >= 0
+                              rule: 'type(self) == int ? self >= 0 : !self.startsWith(''-'')'
                           namespace:
                             maxLength: 63
                             pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
@@ -681,8 +679,7 @@ spec:
                       x-kubernetes-int-or-string: true
                       x-kubernetes-validations:
                       - message: quota must be a non-negative quantity
-                        rule: isQuantity(string(self)) && quantity(string(self)).sign()
-                          >= 0
+                        rule: 'type(self) == int ? self >= 0 : !self.startsWith(''-'')'
                   required:
                   - pool
                   type: object

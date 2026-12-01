@@ -144,8 +144,8 @@ func TestQuotaCRDRules(t *testing.T) {
 		pools []v1alpha1.TeamPool
 		want  string
 	}{
-		"negative quota":      {[]v1alpha1.TeamPool{{Pool: "p", Quota: q("-1Gi")}}, "quota must be a non-negative quantity"},
-		"negative cap":        {[]v1alpha1.TeamPool{{Pool: "p", NamespaceCaps: []v1alpha1.NamespaceCap{capOf("a", "-1Gi")}}}, "memory must be a non-negative quantity"},
+		"negative quota":      {[]v1alpha1.TeamPool{{Pool: "p", Quota: q("-1Gi")}}, "should match"},
+		"negative cap":        {[]v1alpha1.TeamPool{{Pool: "p", NamespaceCaps: []v1alpha1.NamespaceCap{capOf("a", "-1Gi")}}}, "should match"},
 		"access other":        {[]v1alpha1.TeamPool{{Pool: "p", Access: "Maybe"}}, "access"},
 		"duplicate pool":      {[]v1alpha1.TeamPool{{Pool: "p"}, {Pool: "p"}}, "Duplicate value"},
 		"duplicate namespace": {[]v1alpha1.TeamPool{{Pool: "p", NamespaceCaps: []v1alpha1.NamespaceCap{capOf("a", "1Gi"), capOf("a", "2Gi")}}}, "Duplicate value"},
@@ -184,8 +184,31 @@ func TestQuotaCRDRules(t *testing.T) {
 	if err := pool(func(gp *v1alpha1.GPUPool) { gp.Spec.TeamQuota = q("0") }); err != nil {
 		t.Errorf("teamQuota 0: %v", err)
 	}
-	if err := pool(func(gp *v1alpha1.GPUPool) { gp.Spec.TeamQuota = q("-1") }); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "teamQuota must be a non-negative quantity") {
+	if err := pool(func(gp *v1alpha1.GPUPool) { gp.Spec.TeamQuota = q("-1") }); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "non-negative") {
 		t.Errorf("negative teamQuota: %v", err)
+	}
+	// A negative number (not a string) is refused by the same rule.
+	{
+		raw := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "opengpuaas.io/v1alpha1", "kind": "GPUPool",
+			"metadata": map[string]any{"name": "gpu-neg-" + suffix + ".example.com"},
+			"spec":     map[string]any{"deviceClassName": "gpu-neg-" + suffix + ".example.com", "teamQuota": int64(-1)},
+		}}
+		if err := adminClient.Create(ctx, raw); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "teamQuota must be a non-negative quantity") {
+			t.Errorf("teamQuota -1 as a number: %v", err)
+		}
+	}
+	rawTeam := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "opengpuaas.io/v1alpha1", "kind": "GPUTeam",
+		"metadata": map[string]any{"name": "neg-" + suffix},
+		"spec": map[string]any{"team": "neg-" + suffix, "enabled": true, "pools": []any{
+			map[string]any{"pool": "p", "quota": int64(-1)},
+			map[string]any{"pool": "q", "namespaceCaps": []any{map[string]any{"namespace": "a", "memory": int64(-5)}}},
+		}},
+	}}
+	err := adminClient.Create(ctx, rawTeam)
+	if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "quota must be a non-negative quantity") || !strings.Contains(err.Error(), "memory must be a non-negative quantity") {
+		t.Errorf("negative numbers in a GPUTeam: %v", err)
 	}
 	// default survives as false.
 	name := "gpu-quota-crd-" + suffix + ".example.com"

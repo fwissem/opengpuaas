@@ -58,7 +58,7 @@ type GPUPoolSpec struct {
 	// team (the capacity of the pool is the only bound). 0: the pool is open
 	// but nothing fits.
 	// +optional
-	// +kubebuilder:validation:XValidation:rule="isQuantity(string(self)) && quantity(string(self)).sign() >= 0",message="teamQuota must be a non-negative quantity"
+	// +kubebuilder:validation:XValidation:rule="type(self) == int ? self >= 0 : !self.startsWith('-')",message="teamQuota must be a non-negative quantity"
 	TeamQuota *resource.Quantity `json:"teamQuota,omitempty"`
 
 	// Hooks of later steps, not built: Mode, ProductionQuota,
