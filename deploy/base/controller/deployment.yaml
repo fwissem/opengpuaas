@@ -51,9 +51,9 @@ spec:
             # driver; the simulated driver publishes model and uuid.
             - --product-attribute=model
             - --card-attribute=uuid
-            # The parameter ConfigMap of gpureservation-policy, into which the
-            # controller publishes the sizes each pool offers (keys sizes.<pool>).
-            # The Role in policy-params-role.yaml grants access to this one only.
+            # The parameter ConfigMap of gpureservation-policy, which the
+            # controller reads (the cards reserved for whole-card use) and never
+            # writes. The Role in policy-params-role.yaml grants get on this one only.
             - --policy-params=opengpuaas/opengpuaas-policy-params
             # Card packing: least-remaining prefers, among the cards that can take
             # a request, the one with the least remaining capacity (the claim lists
