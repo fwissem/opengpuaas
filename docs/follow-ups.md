@@ -39,7 +39,7 @@ Source: the independent release audit of 29 Nov 2026 (Medium and Low findings) a
 
 ## Simplicity (owner decisions)
 
-The audit measured the code. Two features are large for what they give on the simulated driver, where their effect cannot be observed, and both are off by default:
+The audit measured the code. One feature is large for what it gives on the simulated driver, where its effect cannot be observed, and it is off by default:
 
 - **Position preference** (about 350 lines plus 750 lines of tests, and a third claim shape the policy must admit). Marked experimental; keep it off until verified on MIG.
 
