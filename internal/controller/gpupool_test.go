@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -153,5 +154,59 @@ func TestUnlistedPoolStatus(t *testing.T) {
 	}
 	if !equality.Semantic.DeepEqual(unlistedStatus(&v1alpha1.GPUPool{ObjectMeta: obj.ObjectMeta, Status: st}), st) {
 		t.Error("unlisted status is not stable")
+	}
+}
+
+// A listed pool inside the start-up grace keeps its figures and SlicesSeen,
+// but its names, generation and the other conditions are current.
+func TestProtectedPoolStatus(t *testing.T) {
+	obj := gpuPool("pool-x", "", 1)
+	obj.Status = listedStatus(obj, fakePool(t, testDevice("d-0", testModelA, "GPU-0", "20Gi"), testDevice("d-1", testModelA, "GPU-0", "80Gi")))
+	stored := obj.Status
+	obj.Generation = 2
+	obj.Spec.DisplayName = "Renamed"
+
+	// The driver shows nothing yet, and the class exists.
+	st := protectedStatus(obj, fakePool(t))
+	if got := sizeStrings(st); !slices.Equal(got, []string{"20Gi", "80Gi"}) || st.Cards != stored.Cards || st.Model != stored.Model || st.CardMemory == nil {
+		t.Errorf("figures not kept: %+v", st)
+	}
+	if st.ReadableName != "Renamed" || st.ObservedGeneration != 2 {
+		t.Errorf("readableName %q, observedGeneration %d, want Renamed and 2", st.ReadableName, st.ObservedGeneration)
+	}
+	condition(t, st, v1alpha1.PoolConditionSlicesSeen, metav1.ConditionTrue, v1alpha1.PoolReasonSlicesSeen)
+	condition(t, st, v1alpha1.PoolConditionDeviceClassFound, metav1.ConditionTrue, v1alpha1.PoolReasonDeviceClassFound)
+	condition(t, st, v1alpha1.PoolConditionListed, metav1.ConditionTrue, v1alpha1.PoolReasonInPoolList)
+
+	// The class vanished meanwhile: that is evidence, and says so.
+	st = protectedStatus(obj, nil)
+	condition(t, st, v1alpha1.PoolConditionDeviceClassFound, metav1.ConditionFalse, v1alpha1.PoolReasonDeviceClassNotFound)
+}
+
+// withConditions keeps the three known types and each one's transition time
+// while its status is unchanged; an unknown type is dropped.
+func TestWithConditionsKeepsKnownTypesOnly(t *testing.T) {
+	obj := gpuPool("pool-x", "", 1)
+	pool := fakePool(t, testDevice("d-0", testModelA, "GPU-0", "20Gi"))
+	obj.Status = listedStatus(obj, pool)
+	then := metav1.NewTime(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	for i := range obj.Status.Conditions {
+		obj.Status.Conditions[i].LastTransitionTime = then
+	}
+	obj.Status.Conditions = append(obj.Status.Conditions, metav1.Condition{Type: "Foreign", Status: metav1.ConditionTrue, Reason: "X"})
+
+	st := listedStatus(obj, pool)
+	if len(st.Conditions) != 3 || meta.FindStatusCondition(st.Conditions, "Foreign") != nil {
+		t.Fatalf("conditions %+v, want the three known types", st.Conditions)
+	}
+	for _, c := range st.Conditions {
+		if !c.LastTransitionTime.Equal(&then) {
+			t.Errorf("%s transition time changed with its status", c.Type)
+		}
+	}
+
+	obj.Status.Conditions = append(obj.Status.Conditions, metav1.Condition{Type: "Foreign", Status: metav1.ConditionTrue, Reason: "X"})
+	if st := unlistedStatus(obj); len(st.Conditions) != 1 || st.Conditions[0].Type != v1alpha1.PoolConditionListed {
+		t.Errorf("unlisted conditions %+v, want Listed only", st.Conditions)
 	}
 }

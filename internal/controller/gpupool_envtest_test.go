@@ -171,26 +171,29 @@ func TestGPUPoolMissingClass(t *testing.T) {
 	const missing = "missing-class.example.com"
 	f := newStartFixture(t, publishedWith(nil))
 	f.p.pools = append(slices.Clone(testPools), missing)
+	rec := &statusRecorder{Client: adminClient}
+	f.p.writer = rec
 	t.Cleanup(func() {
 		_ = adminClient.Delete(context.Background(), &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: missing}})
 	})
 	if err := f.p.publish(testCtx(t)); err != nil {
 		t.Fatal(err)
 	}
-	// Read at once: the running controller does not list this pool and
-	// would mark it unlisted at its next publication.
-	gp, err := getGPUPool(testCtx(t), missing)
-	if err != nil {
-		t.Fatal(err)
+	// The running controller does not list this pool and marks it unlisted
+	// at its next publication: judge what this publisher wrote, not what
+	// the cluster holds by the time it is read.
+	created, status := rec.created[missing], rec.status[missing]
+	if created == nil || status == nil {
+		t.Fatalf("created %v, status written %v", created, status)
 	}
-	if len(gp.Status.Sizes) != 0 || gp.Status.Cards != 0 {
-		t.Errorf("figures for a missing class: %+v", gp.Status)
+	if len(status.Sizes) != 0 || status.Cards != 0 {
+		t.Errorf("figures for a missing class: %+v", status)
 	}
-	if c := meta.FindStatusCondition(gp.Status.Conditions, v1alpha1.PoolConditionDeviceClassFound); c == nil || c.Status != metav1.ConditionFalse || c.Reason != v1alpha1.PoolReasonDeviceClassNotFound {
+	if c := meta.FindStatusCondition(status.Conditions, v1alpha1.PoolConditionDeviceClassFound); c == nil || c.Status != metav1.ConditionFalse || c.Reason != v1alpha1.PoolReasonDeviceClassNotFound {
 		t.Errorf("DeviceClassFound = %+v", c)
 	}
-	if !gp.Spec.Enabled {
-		t.Errorf("created with spec %+v, want enabled", gp.Spec)
+	if !created.Spec.Enabled {
+		t.Errorf("created with spec %+v, want enabled", created.Spec)
 	}
 }
 
@@ -198,28 +201,32 @@ func TestGPUPoolMissingClass(t *testing.T) {
 // and cleared after it, as the ConfigMap keys are.
 func TestGPUPoolSizesClearedAfterGrace(t *testing.T) {
 	f := newStartFixture(t, publishedWith(nil))
+	rec := &statusRecorder{Client: adminClient}
+	f.p.writer = rec
 	ctx := testCtx(t)
 	waitGPUPool(t, testPoolB, "GPUPool published", func(gp *v1alpha1.GPUPool) bool { return sizesAre(gp, "40Gi", "80Gi") })
 	f.hide(testPoolB)
 	f.p.startupGrace = time.Minute
+	// The running controller still sees the slices and restores the figures
+	// at its next publication: judge what this publisher wrote.
 	if err := f.p.publish(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if gp, err := getGPUPool(ctx, testPoolB); err != nil || !sizesAre(gp, "40Gi", "80Gi") {
-		t.Fatalf("within the grace: %v %+v", err, gp)
+	if st := rec.status[testPoolB]; st != nil {
+		t.Fatalf("within the grace the status was written: %+v", st)
 	}
 	f.now = f.now.Add(2 * time.Minute)
 	if err := f.p.publish(ctx); err != nil {
 		t.Fatal(err)
 	}
-	gp, err := getGPUPool(ctx, testPoolB)
-	if err != nil {
-		t.Fatal(err)
+	st := rec.status[testPoolB]
+	if st == nil {
+		t.Fatal("after the grace nothing was written")
 	}
-	if len(gp.Status.Sizes) != 0 || gp.Status.Cards != 0 {
-		t.Errorf("after the grace: %+v", gp.Status)
+	if len(st.Sizes) != 0 || st.Cards != 0 {
+		t.Errorf("after the grace: %+v", st)
 	}
-	if c := meta.FindStatusCondition(gp.Status.Conditions, v1alpha1.PoolConditionSlicesSeen); c == nil || c.Status != metav1.ConditionFalse || c.Reason != v1alpha1.PoolReasonNoDevices {
+	if c := meta.FindStatusCondition(st.Conditions, v1alpha1.PoolConditionSlicesSeen); c == nil || c.Status != metav1.ConditionFalse || c.Reason != v1alpha1.PoolReasonNoDevices {
 		t.Errorf("SlicesSeen = %+v", c)
 	}
 }
@@ -240,6 +247,66 @@ func TestGPUPoolNoWriteWhenUnchanged(t *testing.T) {
 	if before.ResourceVersion != after.ResourceVersion || !equality.Semantic.DeepEqual(before.Status, after.Status) {
 		t.Errorf("a publication with nothing new wrote: resourceVersion %s to %s", before.ResourceVersion, after.ResourceVersion)
 	}
+}
+
+// statusRecorder passes everything through and keeps the objects the publisher
+// created and the last status it wrote for each pool.
+type statusRecorder struct {
+	client.Client
+	created map[string]*v1alpha1.GPUPool
+	status  map[string]*v1alpha1.GPUPoolStatus
+}
+
+func (r *statusRecorder) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if err := r.Client.Create(ctx, obj, opts...); err != nil {
+		return err
+	}
+	if gp, ok := obj.(*v1alpha1.GPUPool); ok {
+		if r.created == nil {
+			r.created = map[string]*v1alpha1.GPUPool{}
+		}
+		r.created[gp.Name] = gp.DeepCopy()
+	}
+	return nil
+}
+
+func (r *statusRecorder) Status() client.SubResourceWriter {
+	return recordingStatus{r.Client.Status(), r}
+}
+
+type recordingStatus struct {
+	client.SubResourceWriter
+	r *statusRecorder
+}
+
+func (w recordingStatus) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+	if gp, ok := obj.(*v1alpha1.GPUPool); ok {
+		if w.r.status == nil {
+			w.r.status = map[string]*v1alpha1.GPUPoolStatus{}
+		}
+		st := gp.Status.DeepCopy()
+		w.r.status[gp.Name] = st
+	}
+	return w.SubResourceWriter.Patch(ctx, obj, patch, opts...)
+}
+
+// A status edited by someone else is repaired within the debounce, not at the
+// next resync.
+func TestGPUPoolForeignStatusEditIsRepaired(t *testing.T) {
+	waitGPUPool(t, testDeviceClass, "GPUPool published", func(gp *v1alpha1.GPUPool) bool { return sizesAre(gp, "20Gi", "80Gi") })
+	time.Sleep(3 * sizesDebounce) // let a publication in flight finish
+	body := mustJSON(map[string]any{"status": map[string]any{"sizes": []string{"1Gi"}}})
+	err := adminClient.Status().Patch(testCtx(t), &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: testDeviceClass}}, client.RawPatch(types.MergePatchType, body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 4*sizesDebounce+waitTimeout/4, "the foreign status restored", func(ctx context.Context) (bool, string) {
+		gp, err := getGPUPool(ctx, testDeviceClass)
+		if err != nil {
+			return false, err.Error()
+		}
+		return sizesAre(gp, "20Gi", "80Gi"), fmt.Sprintf("status %+v", gp.Status)
+	})
 }
 
 func TestGPUPoolCRDValidation(t *testing.T) {
@@ -270,6 +337,14 @@ func TestGPUPoolCRDValidation(t *testing.T) {
 		_, err = create("crd-ctrl.example.com", map[string]any{"deviceClassName": "crd-ctrl.example.com", "displayName": bad})
 		deny(fmt.Sprintf("displayName %q", bad), err, "displayName")
 	}
+	// The bytes of U+202E, U+2066, U+200B, U+FEFF, U+0085 and U+009F.
+	for _, bad := range []string{"a\xe2\x80\xaeb", "a\xe2\x81\xa6b", "a\xe2\x80\x8bb", "a\xef\xbb\xbfb", "a\xc2\x85b", "a\xc2\x9fb"} {
+		_, err = create("crd-ctrl.example.com", map[string]any{"deviceClassName": "crd-ctrl.example.com", "displayName": bad})
+		deny(fmt.Sprintf("displayName %q", bad), err, "displayName")
+	}
+	if _, err = create("crd-accent.example.com", map[string]any{"deviceClassName": "crd-accent.example.com", "displayName": "Beschleuniger Grün – 80 Gi, É"}); err != nil {
+		t.Errorf("an accented display name was refused: %v", err)
+	}
 	if _, err = create("Crd-Upper.example.com", map[string]any{"deviceClassName": "Crd-Upper.example.com"}); err == nil {
 		t.Error("an upper-case class name was accepted")
 	}
@@ -281,6 +356,12 @@ func TestGPUPoolCRDValidation(t *testing.T) {
 	}
 	if got, _, _ := unstructured.NestedBool(u.Object, "spec", "enabled"); !got {
 		t.Errorf("enabled defaulted to %v, want true", got)
+	}
+	// A readable name may be as long as a pool name (253), not only a display name.
+	long := strings.Repeat("n", 200)
+	longBody := mustJSON(map[string]any{"status": map[string]any{"readableName": long}})
+	if err := adminClient.Status().Patch(ctx, u, client.RawPatch(types.MergePatchType, longBody)); err != nil {
+		t.Errorf("a readable name of 200 characters was refused: %v", err)
 	}
 	u, err = create("crd-off.example.com", map[string]any{"deviceClassName": "crd-off.example.com", "enabled": false, "displayName": "Ok name"})
 	if err != nil {

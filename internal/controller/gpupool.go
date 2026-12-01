@@ -31,10 +31,13 @@ func poolCondition(typ string, ok bool, reasonTrue, reasonFalse, message string,
 	return c
 }
 
-// withConditions returns the old conditions with each new one set, so that a
-// condition whose status is unchanged keeps its transition time.
+// withConditions returns the conditions of the types in set, each one set, so
+// that a condition whose status is unchanged keeps its transition time. Any
+// other type in old is dropped: the status holds the known conditions only.
 func withConditions(old []metav1.Condition, set ...metav1.Condition) []metav1.Condition {
-	out := slices.Clone(old)
+	out := slices.DeleteFunc(slices.Clone(old), func(c metav1.Condition) bool {
+		return !slices.ContainsFunc(set, func(s metav1.Condition) bool { return s.Type == c.Type })
+	})
 	for _, c := range set {
 		meta.SetStatusCondition(&out, c)
 	}
@@ -44,12 +47,27 @@ func withConditions(old []metav1.Condition, set ...metav1.Condition) []metav1.Co
 // listedStatus is the status a listed pool's GPUPool must hold. pool is the
 // pool's inventory, nil when its DeviceClass does not exist.
 func listedStatus(obj *v1alpha1.GPUPool, pool *inventory.Pool) v1alpha1.GPUPoolStatus {
+	return buildListedStatus(obj, pool, false)
+}
+
+// protectedStatus is listedStatus for a pool inside the start-up grace, whose
+// driver has shown nothing yet: the names, generation and the DeviceClassFound
+// and Listed conditions are current, the figures and SlicesSeen keep what is
+// stored, as the ConfigMap keys do.
+func protectedStatus(obj *v1alpha1.GPUPool, pool *inventory.Pool) v1alpha1.GPUPoolStatus {
+	return buildListedStatus(obj, pool, true)
+}
+
+func buildListedStatus(obj *v1alpha1.GPUPool, pool *inventory.Pool, keepFigures bool) v1alpha1.GPUPoolStatus {
 	gen := obj.Generation
 	st := v1alpha1.GPUPoolStatus{ObservedGeneration: gen, ReadableName: obj.Spec.DisplayName}
 	if st.ReadableName == "" {
 		st.ReadableName = obj.Name
 	}
-	if pool != nil {
+	if keepFigures {
+		old := obj.Status
+		st.Model, st.Cards, st.CardMemory, st.Sizes = old.Model, old.Cards, old.CardMemory, old.Sizes
+	} else if pool != nil {
 		st.Model = pool.Model
 		st.Cards = int32(len(pool.Cards)) //nolint:gosec // G115: the cards of one pool, far below MaxInt32
 		for _, s := range pool.Sizes {
@@ -76,17 +94,13 @@ func listedStatus(obj *v1alpha1.GPUPool, pool *inventory.Pool) v1alpha1.GPUPoolS
 func unlistedStatus(obj *v1alpha1.GPUPool) v1alpha1.GPUPoolStatus {
 	cond := poolCondition(v1alpha1.PoolConditionListed, false, "", v1alpha1.PoolReasonNotInPoolList,
 		"the pool is not in the install pool list; the object is ignored", obj.Generation)
-	var old []metav1.Condition
-	if c := meta.FindStatusCondition(obj.Status.Conditions, v1alpha1.PoolConditionListed); c != nil {
-		old = []metav1.Condition{*c}
-	}
-	return v1alpha1.GPUPoolStatus{ObservedGeneration: obj.Generation, Conditions: withConditions(old, cond)}
+	return v1alpha1.GPUPoolStatus{ObservedGeneration: obj.Generation, Conditions: withConditions(obj.Status.Conditions, cond)}
 }
 
 // syncGPUPools creates the missing GPUPool of each listed pool and writes the
 // status of every GPUPool. A listed pool in protected (its class exists but
 // the driver has shown nothing yet, inside the start-up grace) keeps its
-// status. Failures are joined; one object failing does not stop the others.
+// figures. Failures are joined; one object failing does not stop the others.
 func (p *SizesPublisher) syncGPUPools(ctx context.Context, pools map[string]*inventory.Pool, protected map[string]bool) error {
 	var list v1alpha1.GPUPoolList
 	if err := p.reader.List(ctx, &list); err != nil {
@@ -113,10 +127,11 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, pools map[string]*inv
 			}
 			logf.FromContext(ctx).Info("GPUPool created", "pool", name)
 		}
+		want := listedStatus
 		if protected[name] {
-			continue
+			want = protectedStatus
 		}
-		errs = append(errs, p.writePoolStatus(ctx, obj, listedStatus(obj, pools[name])))
+		errs = append(errs, p.writePoolStatus(ctx, obj, want(obj, pools[name])))
 	}
 	for name, obj := range have {
 		if !slices.Contains(p.pools, name) {
