@@ -3,4 +3,4 @@
 @@report group system:serviceaccounts (update, cluster-wide)
 @@report user system:anonymous (patch, cluster-wide)
 @@report group system:serviceaccounts:tools (patch, cluster-wide)
-@@ignored 0 0
+@@ignored 0 0 0

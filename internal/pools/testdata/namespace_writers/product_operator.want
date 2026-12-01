@@ -1,0 +1,3 @@
+@@report serviceaccount openshift-operators/opengpuaas-operator-x (patch, cluster-wide)
+@@report serviceaccount team-a/opengpuaas-operator (patch, cluster-wide)
+@@ignored 0 0 1
