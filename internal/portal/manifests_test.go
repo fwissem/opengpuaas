@@ -953,6 +953,8 @@ func TestPortalRole(t *testing.T) {
 		// Read only: the portal creates no DeviceClass (a pool is created by a
 		// cluster administrator with the allowlists).
 		"resource.k8s.io/deviceclasses": read,
+		// The pools' names, sizes and switches the controller publishes (step 4).
+		"opengpuaas.io/gpupools": read,
 		// The portal reads namespaces and writes none (step 5b).
 		"/namespaces": read,
 		// Admin view, /admin/quotas: the quotas the portal manages; no update.

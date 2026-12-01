@@ -28,10 +28,9 @@ import (
 
 // Environment of the operator Deployment, set by the ClusterServiceVersion.
 const (
-	envApplicationImage   = "RELATED_IMAGE_APPLICATION"
-	envOAuthProxyImage    = "RELATED_IMAGE_OAUTH_PROXY"
-	envAllocationPodImage = "RELATED_IMAGE_ALLOCATION_POD"
-	envOperatorNamespace  = "OPERATOR_NAMESPACE"
+	envApplicationImage  = "RELATED_IMAGE_APPLICATION"
+	envOAuthProxyImage   = "RELATED_IMAGE_OAUTH_PROXY"
+	envOperatorNamespace = "OPERATOR_NAMESPACE"
 )
 
 func main() {
@@ -50,13 +49,12 @@ func main() {
 	klog.SetLogger(logrLogger)
 
 	images := operator.Images{
-		Application:   os.Getenv(envApplicationImage),
-		OAuthProxy:    os.Getenv(envOAuthProxyImage),
-		AllocationPod: os.Getenv(envAllocationPodImage),
+		Application: os.Getenv(envApplicationImage),
+		OAuthProxy:  os.Getenv(envOAuthProxyImage),
 	}
 	ns := os.Getenv(envOperatorNamespace)
 	logger.Info("starting operator", "version", version.String(), "namespace", ns,
-		"applicationImage", images.Application, "oauthProxyImage", images.OAuthProxy, "allocationPodImage", images.AllocationPod)
+		"applicationImage", images.Application, "oauthProxyImage", images.OAuthProxy)
 	if ns == "" {
 		// The write protection of the OpenGPUaaS admits the operator by
 		// the user name and UID of its ServiceAccount, in this namespace.

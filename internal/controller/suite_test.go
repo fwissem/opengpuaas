@@ -50,7 +50,7 @@ const (
 	testDriverB     = "gpu-b.example.com"
 	testOptInLabel  = "opengpuaas/enabled"
 	testMaxDuration = 168 * time.Hour
-	testImage       = "registry.example.com/ubi-micro:test"
+	testImage       = "registry.example.com/opengpuaas:test"
 	// testTaintKey is the taint key the suite's controller-restrictions-pods
 	// lets allocation pods tolerate, as an overlay sets it for tainted GPU
 	// nodes (--allocation-pod-tolerations); the suite's controller sets none.

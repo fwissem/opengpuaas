@@ -37,6 +37,7 @@ const (
 var CRDFiles = []string{
 	"opengpuaas.io_opengpuaas.yaml",
 	"opengpuaas.io_gpureservations.yaml",
+	"opengpuaas.io_gpupools.yaml",
 }
 
 // Release is the input of a bundle (hack/bundlegen/release.yaml).
@@ -52,10 +53,9 @@ type Release struct {
 	// the bundle never blocks a cluster upgrade.
 	OpenShiftVersions string `json:"openshiftVersions"`
 	Images            struct {
-		Operator      string `json:"operator"`
-		Application   string `json:"application"`
-		OAuthProxy    string `json:"oauthProxy"`
-		AllocationPod string `json:"allocationPod"`
+		Operator    string `json:"operator"`
+		Application string `json:"application"`
+		OAuthProxy  string `json:"oauthProxy"`
 	} `json:"images"`
 }
 
@@ -89,7 +89,7 @@ func (r Release) Check(final bool) error {
 	if len(r.Channels) == 0 || !contains(r.Channels, r.DefaultChannel) {
 		errs = append(errs, "defaultChannel must be one of channels")
 	}
-	for name, img := range map[string]string{"operator": r.Images.Operator, "application": r.Images.Application, "oauthProxy": r.Images.OAuthProxy, "allocationPod": r.Images.AllocationPod} {
+	for name, img := range map[string]string{"operator": r.Images.Operator, "application": r.Images.Application, "oauthProxy": r.Images.OAuthProxy} {
 		if !digested.MatchString(img) {
 			errs = append(errs, fmt.Sprintf("images.%s %q is not pinned by digest", name, img))
 		} else if final && strings.HasSuffix(img, placeholder) {
@@ -265,6 +265,11 @@ func clusterServiceVersion(r Release) ([]byte, error) {
 					"displayName": "GPU Assignment",
 					"description": "A GPU slice of a pool reserved for a namespace for a duration.",
 				},
+				map[string]any{
+					"name": "gpupools.opengpuaas.io", "version": "v1alpha1", "kind": "GPUPool",
+					"displayName": "GPU Pool",
+					"description": "One pool of GPUs: its sizes mirror the driver, and an administrator can name it or switch it off.",
+				},
 			},
 		},
 		"install": map[string]any{
@@ -283,7 +288,6 @@ func clusterServiceVersion(r Release) ([]byte, error) {
 			map[string]any{"name": "operator", "image": r.Images.Operator},
 			map[string]any{"name": "application", "image": r.Images.Application},
 			map[string]any{"name": "oauth-proxy", "image": r.Images.OAuthProxy},
-			map[string]any{"name": "allocation-pod", "image": r.Images.AllocationPod},
 		},
 	}
 	if r.Replaces != "" {
@@ -361,7 +365,6 @@ func operatorDeployment(r Release) appsv1.DeploymentSpec {
 					Env: []corev1.EnvVar{
 						{Name: "RELATED_IMAGE_APPLICATION", Value: r.Images.Application},
 						{Name: "RELATED_IMAGE_OAUTH_PROXY", Value: r.Images.OAuthProxy},
-						{Name: "RELATED_IMAGE_ALLOCATION_POD", Value: r.Images.AllocationPod},
 						{Name: "OPERATOR_NAMESPACE", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.namespace"}}},
 					},
 					Ports: []corev1.ContainerPort{{Name: "health", ContainerPort: 8081, Protocol: corev1.ProtocolTCP}},

@@ -717,8 +717,12 @@ func TestPolicyControllerPodCreate(t *testing.T) {
 		{"token default", func(p *corev1.Pod) { p.Spec.AutomountServiceAccountToken = nil }, "automountServiceAccountToken to false"},
 		{"other service account", func(p *corev1.Pod) { p.Spec.ServiceAccountName = "builder" }, "default ServiceAccount"},
 		{"restart policy", func(p *corev1.Pod) { p.Spec.RestartPolicy = corev1.RestartPolicyAlways }, "restartPolicy Never"},
-		{"other command", func(p *corev1.Pod) { p.Spec.Containers[0].Command = []string{"/bin/sh", "-c", "curl evil"} }, "must run /usr/bin/sleep infinity"},
-		{"arguments", func(p *corev1.Pod) { p.Spec.Containers[0].Args = []string{"extra"} }, "must run /usr/bin/sleep infinity"},
+		{"other command", func(p *corev1.Pod) { p.Spec.Containers[0].Command = []string{"/bin/sh", "-c", "curl evil"} }, "must run /usr/local/bin/hold"},
+		// The allocation pod runs the controller's own image: the controller
+		// binary itself, or any other binary of that image, is refused.
+		{"controller binary", func(p *corev1.Pod) { p.Spec.Containers[0].Command = []string{"/usr/local/bin/controller"} }, "must run /usr/local/bin/hold"},
+		{"no command (the image's entrypoint)", func(p *corev1.Pod) { p.Spec.Containers[0].Command = nil }, "must run /usr/local/bin/hold"},
+		{"arguments", func(p *corev1.Pod) { p.Spec.Containers[0].Args = []string{"extra"} }, "must run /usr/local/bin/hold"},
 		{"env", func(p *corev1.Pod) { p.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "A", Value: "b"}} }, "must not set environment variables"},
 		{"envFrom", func(p *corev1.Pod) {
 			p.Spec.Containers[0].EnvFrom = []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "s"}}}}
