@@ -12,12 +12,12 @@ func TestRevoke(t *testing.T) {
 	clk := newFakeClock()
 	created := clk.Now().Add(-time.Hour)
 	objs := &fakeTokenObjects{objects: map[string]map[string]any{
-		objectName(t, aliceToken): {"clientName": "dra-gpu-portal", "userName": "alice", "expiresIn": int64(3 * 3600),
+		objectName(t, aliceToken): {"clientName": "opengpuaas", "userName": "alice", "expiresIn": int64(3 * 3600),
 			"metadata": map[string]any{"name": objectName(t, aliceToken), "creationTimestamp": created.UTC().Format(time.RFC3339)}},
-		objectName(t, bobToken): {"clientName": "dra-gpu-portal", "userName": "bob"},
+		objectName(t, bobToken): {"clientName": "opengpuaas", "userName": "bob"},
 	}}
 	reviewer := newReviewer()
-	a := NewAuthenticator(reviewer, AuthenticatorOptions{CacheTTL: time.Minute, OAuthClient: "dra-gpu-portal", Tokens: objs, Now: clk.Now})
+	a := NewAuthenticator(reviewer, AuthenticatorOptions{CacheTTL: time.Minute, OAuthClient: "opengpuaas", Tokens: objs, Now: clk.Now})
 	ids := map[string]Identity{}
 	for _, tok := range []string{aliceToken, bobToken} {
 		id, err := a.AuthenticateFresh(tokenRequest(DefaultTokenHeader, tok))

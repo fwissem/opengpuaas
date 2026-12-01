@@ -7,12 +7,12 @@
 #  - redirectURIs and secret are deliberately absent, so that applying the
 #    base again never resets them. The install step sets redirectURIs to
 #    ["https://<route host>/oauth/callback"] and secret to the random value it
-#    also stores in the Secret dra-gpu-portal-portal-oauth-client (key
+#    also stores in the Secret opengpuaas-portal-oauth-client (key
 #    client_secret); see the comment at the top of proxy-deployment.yaml.
 apiVersion: oauth.openshift.io/v1
 kind: OAuthClient
 metadata:
-  name: dra-gpu-portal
+  name: opengpuaas
   labels:
     app.kubernetes.io/component: portal
 grantMethod: auto

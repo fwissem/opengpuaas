@@ -20,7 +20,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/certwatcher"
 
-	"github.com/fwissem/dra-gpu-portal/internal/metricsauth"
+	"github.com/fwissem/opengpuaas/internal/metricsauth"
 )
 
 // metricsSAR allows only root to get the non-resource URL /metrics.

@@ -1,4 +1,4 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-  - gaas.dra-gpu-portal.io_gpuassignments.yaml
+  - opengpuaas.io_gpureservations.yaml

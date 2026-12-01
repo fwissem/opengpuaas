@@ -1,18 +1,18 @@
 # The address the Route targets: the oauth-proxy, and only its HTTPS port.
-# The service CA signs a certificate for dra-gpu-portal.dra-gpu-portal.svc
+# The service CA signs a certificate for opengpuaas.opengpuaas.svc
 # into the Secret named below, which the proxy serves; the reencrypt Route
 # trusts the service CA.
 apiVersion: v1
 kind: Service
 metadata:
-  name: dra-gpu-portal
+  name: opengpuaas
   labels:
     app.kubernetes.io/component: proxy
   annotations:
-    service.beta.openshift.io/serving-cert-secret-name: dra-gpu-portal-proxy-tls
+    service.beta.openshift.io/serving-cert-secret-name: opengpuaas-proxy-tls
 spec:
   selector:
-    app.kubernetes.io/name: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/component: proxy
   ports:
     - name: https

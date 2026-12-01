@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# preflight.sh - checks before installing DRA GPU Portal.
+# preflight.sh - checks before installing OpenGPUaaS.
 #
 # Usage: scripts/preflight.sh [--print] [--skip-pull-check] [--pull-timeout SECONDS] <overlay dir>
 #
@@ -159,9 +159,9 @@ fi
 # the image (through the cluster's mirrors) and only then fails to start it.
 # A container that is running, terminated, or waiting for any reason other
 # than a pull problem proves the pull worked. The Pods carry the label
-# dra-gpu-portal/preflight=true, run in the target namespace when it exists
+# opengpuaas/preflight=true, run in the target namespace when it exists
 # (else in a temporary namespace) and are always deleted on exit.
-pf_label='dra-gpu-portal/preflight=true'
+pf_label='opengpuaas/preflight=true'
 pf_created_ns=""
 pf_ns=""
 pf_cleanup() {
@@ -182,8 +182,8 @@ kind: Pod
 metadata:
   name: $pm_name
   labels:
-    app.kubernetes.io/part-of: dra-gpu-portal
-    dra-gpu-portal/preflight: "true"
+    app.kubernetes.io/part-of: opengpuaas
+    opengpuaas/preflight: "true"
 spec:
   restartPolicy: Never
   activeDeadlineSeconds: $((pull_timeout + 60))
@@ -243,7 +243,7 @@ else
   pf_ns_exists=0
   if [ -n "$pf_ns" ] && oc get namespace "$pf_ns" >/dev/null 2>&1; then pf_ns_exists=1; fi
   if [ "$pf_ns_exists" -eq 0 ]; then
-    pf_created_ns="dra-gpu-portal-preflight-$$"
+    pf_created_ns="opengpuaas-preflight-$$"
     pf_target="$pf_created_ns"
   else
     pf_target="$pf_ns"
@@ -254,7 +254,7 @@ else
   fi
   if [ "$print_only" -eq 1 ]; then
     echo "      --print: nothing is created. Per image, preflight would run (timeout ${pull_timeout}s each):"
-    [ "$pf_ns_exists" -eq 0 ] && echo "      oc create namespace $pf_created_ns   # label app.kubernetes.io/part-of=dra-gpu-portal, $pf_label"
+    [ "$pf_ns_exists" -eq 0 ] && echo "      oc create namespace $pf_created_ns   # label app.kubernetes.io/part-of=opengpuaas, $pf_label"
     n=0
     while IFS= read -r img; do
       n=$((n + 1))
@@ -284,7 +284,7 @@ EOT
       if [ "$pf_ns_exists" -eq 0 ]; then
         pf_ns="$pf_created_ns"
         if ! { oc create namespace "$pf_ns" >/dev/null 2>&1 &&
-          oc label namespace "$pf_ns" app.kubernetes.io/part-of=dra-gpu-portal dra-gpu-portal/preflight=true --overwrite >/dev/null 2>&1; }; then
+          oc label namespace "$pf_ns" app.kubernetes.io/part-of=opengpuaas opengpuaas/preflight=true --overwrite >/dev/null 2>&1; }; then
           fail "image pull check: cannot create the temporary namespace $pf_ns"
           pf_ok=0
         fi
@@ -355,25 +355,25 @@ if [ -n "$ns" ]; then
   else
     pass "namespace $ns does not exist yet"
   fi
-  if oc get customresourcedefinition gpuassignments.gaas.dra-gpu-portal.io >/dev/null 2>&1; then
-    warn "CRD gpuassignments.gaas.dra-gpu-portal.io already exists"
+  if oc get customresourcedefinition gpureservations.opengpuaas.io >/dev/null 2>&1; then
+    warn "CRD gpureservations.opengpuaas.io already exists"
   fi
 else
   warn "could not read the namespace from the rendered output"
 fi
 
-# 10. A portal administrator: a ClusterRoleBinding to gaas-admin with a
+# 10. A portal administrator: a ClusterRoleBinding to opengpuaas-admin with a
 # subject. On a first install the role does not exist yet, so this warns
 # unless install.sh is given --admin-user or --admin-group.
-grants="$(oc get clusterrolebindings -o 'jsonpath={range .items[?(@.roleRef.name=="gaas-admin")]}{.metadata.name}{":"}{range .subjects[*]}{" "}{.kind}{"/"}{.name}{end}{"\n"}{end}' 2>/dev/null)"
+grants="$(oc get clusterrolebindings -o 'jsonpath={range .items[?(@.roleRef.name=="opengpuaas-admin")]}{.metadata.name}{":"}{range .subjects[*]}{" "}{.kind}{"/"}{.name}{end}{"\n"}{end}' 2>/dev/null)"
 if [ $? -ne 0 ]; then
   warn "cannot list ClusterRoleBindings to look for a portal administrator"
 else
   holders="$(printf '%s\n' "$grants" | tr -d '\r' | awk 'NF > 1' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
   if [ -n "$holders" ]; then
-    pass "portal administrators (gaas-admin): $holders"
+    pass "portal administrators (opengpuaas-admin): $holders"
   else
-    warn "no ClusterRoleBinding grants gaas-admin: nobody can use the Admin view; pass --admin-user or --admin-group to install.sh, or run scripts/grant-admin.sh"
+    warn "no ClusterRoleBinding grants opengpuaas-admin: nobody can use the Admin view; pass --admin-user or --admin-group to install.sh, or run scripts/grant-admin.sh"
   fi
 fi
 

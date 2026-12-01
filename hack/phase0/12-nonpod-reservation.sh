@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Check 12: can a claim stay reserved by a non-pod consumer (an entry for a
-# GPUAssignment in status.reservedFor) once no pod uses it?
+# GPUReservation in status.reservedFor) once no pod uses it?
 #
 # API validation, Kubernetes release-1.36, pkg/apis/resource/validation/validation.go:
 #   420-425 validateResourceClaimStatusUpdate:
@@ -50,8 +50,8 @@ if "$OC" get ns "$NS" >/dev/null 2>&1; then phase0_cleanup >&3 2>&1; fi
 
 create_ns "$NS"
 NS_UID="$("$OC" get ns "$NS" -o jsonpath='{.metadata.uid}')"
-entry() {  # entry <name> -> JSON consumer reference for a GPUAssignment
-  printf '{"apiGroup":"gaas.example.com","resource":"gpuassignments","name":"%s","uid":"%s"}' "$1" "$NS_UID"
+entry() {  # entry <name> -> JSON consumer reference for a GPUReservation
+  printf '{"apiGroup":"opengpuaas.example.com","resource":"gpureservations","name":"%s","uid":"%s"}' "$1" "$NS_UID"
 }
 has_our_entry() { claim_reserved_uids "$NS" "$1" | grep -qx "$NS_UID"; }
 only_our_entry() { claim_reserved_is "$NS" "$1" 1 && has_our_entry "$1"; }
@@ -70,7 +70,7 @@ out=""
 if capture out "$OC" patch resourceclaim "$CLAIM" -n "$NS" --subresource=status --type=json \
      -p "[{\"op\":\"add\",\"path\":\"/status/reservedFor/-\",\"value\":$(entry "$CLAIM")}]" \
    && has_our_entry "$CLAIM"; then
-  pass 12 "status patch adding a gpuassignments reservedFor entry accepted"
+  pass 12 "status patch adding a gpureservations reservedFor entry accepted"
 else
   fail 12 "status patch adding a non-pod reservedFor entry rejected"
   phase0_finish

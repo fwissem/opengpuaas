@@ -15,10 +15,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
-// errFinalizerRemoved ends the reconcile of a removed DRAGPUPortal: there
+// errFinalizerRemoved ends the reconcile of a removed OpenGPUaaS: there
 // is no status left to write.
 var errFinalizerRemoved = errors.New("finalizer removed")
 
@@ -35,28 +35,28 @@ const (
 // who recreates the namespace and the ServiceAccounts inherits the
 // controller's rights and exemptions; then the namespace with everything in
 // it, Secrets included; then the remaining cluster-scoped objects. The CRD
-// of GPUAssignment stays: OLM owns it, and deleting it would delete the
-// users' assignments. So does the write protection of the DRAGPUPortal.
+// of GPUReservation stays: OLM owns it, and deleting it would delete the
+// users' assignments. So does the write protection of the OpenGPUaaS.
 var UninstallSteps = [][]string{
 	{"ValidatingAdmissionPolicyBinding", "ClusterRoleBinding"},
 	{"Namespace"},
 	{"ValidatingAdmissionPolicy", "OAuthClient", "ClusterRole"},
 }
 
-// uninstall removes the application of a DRAGPUPortal being deleted.
+// uninstall removes the application of a OpenGPUaaS being deleted.
 //
 // Progress is read from the cluster, never from the status: until the
 // deletion of the application namespace has started (the namespace carries
-// a deletionTimestamp or is gone), every pass counts the GPUAssignments and
+// a deletionTimestamp or is gone), every pass counts the GPUReservations and
 // refuses while any exists, whatever is left of the bindings: they may have
 // been removed by an earlier pass or by someone else. The Deleting condition
 // only reports progress. Only status.namespace says where the application
 // is, and only objects that carry the operator's managed-by label are
-// deleted; the namespace only when it also carries this DRAGPUPortal's
+// deleted; the namespace only when it also carries this OpenGPUaaS's
 // install marker (InstallMarkerAnnotation), which goes with it. A marker
-// with another UID was written for another DRAGPUPortal and is not
+// with another UID was written for another OpenGPUaaS and is not
 // trusted: the namespace is left in place.
-func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (ctrl.Result, error) {
+func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ctrl.Result, error) {
 	log := ctrl.LoggerFrom(ctx)
 	if !controllerutil.ContainsFinalizer(cr, Finalizer) {
 		return ctrl.Result{}, errFinalizerRemoved
@@ -65,7 +65,7 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (
 	if ns == "" {
 		// status.namespace is recorded as soon as the namespace is applied:
 		// without it nothing was installed by this resource.
-		log.Info("nothing to remove: the application was never installed by this DRAGPUPortal")
+		log.Info("nothing to remove: the application was never installed by this OpenGPUaaS")
 		return r.removeFinalizer(ctx, cr)
 	}
 
@@ -90,7 +90,7 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (
 	}
 
 	// The namespace: whether its deletion has started decides whether the
-	// GPUAssignments are counted.
+	// GPUReservations are counted.
 	var current corev1.Namespace
 	err = r.Kube.Get(ctx, client.ObjectKey{Name: ns}, &current)
 	if err != nil && !apierrors.IsNotFound(err) {
@@ -101,12 +101,12 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (
 		// A fresh count on every pass until the namespace deletion started.
 		n, err := r.countAssignments(ctx)
 		if err != nil {
-			setCondition(cr, ConditionDeleting, false, "CountFailed", "cannot count the GPUAssignments: "+string(apierrors.ReasonForError(err)))
+			setCondition(cr, ConditionDeleting, false, "CountFailed", "cannot count the GPUReservations: "+string(apierrors.ReasonForError(err)))
 			return ctrl.Result{}, err
 		}
 		cr.Status.RemainingAssignments = n
 		if n > 0 {
-			msg := fmt.Sprintf("%d GPUAssignment(s) still exist: the application is not removed until they are deleted (oc get gpuassignments.gaas.dra-gpu-portal.io -A)", n)
+			msg := fmt.Sprintf("%d GPUReservation(s) still exist: the application is not removed until they are deleted (oc get gpureservations.opengpuaas.io -A)", n)
 			setCondition(cr, ConditionDeleting, false, ReasonAssignmentsExist, msg)
 			notReady(cr, ReasonAssignmentsExist, msg)
 			return ctrl.Result{RequeueAfter: waitAssignment}, nil
@@ -160,7 +160,7 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (
 	return r.removeFinalizer(ctx, cr)
 }
 
-func (r *Reconciler) removeFinalizer(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (ctrl.Result, error) {
+func (r *Reconciler) removeFinalizer(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ctrl.Result, error) {
 	if err := r.setFinalizer(ctx, cr, false); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -199,22 +199,22 @@ func (r *Reconciler) deleteLive(ctx context.Context, objs []*unstructured.Unstru
 	return nil
 }
 
-// countAssignments counts the GPUAssignments of every namespace; none when
+// countAssignments counts the GPUReservations of every namespace; none when
 // the CRD is not installed.
 func (r *Reconciler) countAssignments(ctx context.Context) (int32, error) {
 	list := &metav1.PartialObjectMetadataList{}
-	list.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("GPUAssignmentList"))
+	list.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("GPUReservationList"))
 	if err := r.Kube.List(ctx, list); err != nil {
 		if meta.IsNoMatchError(err) || apierrors.IsNotFound(err) {
 			return 0, nil
 		}
 		return 0, err
 	}
-	return int32(len(list.Items)), nil //nolint:gosec // G115: the count of the GPUAssignments of one cluster, far below MaxInt32
+	return int32(len(list.Items)), nil //nolint:gosec // G115: the count of the GPUReservations of one cluster, far below MaxInt32
 }
 
 // deleteAdminsBinding removes the portal administrators' binding that
-// scripts/grant-admin.sh manages, only when it binds gaas-admin: left
+// scripts/grant-admin.sh manages, only when it binds opengpuaas-admin: left
 // behind it would grant the role again on a reinstall. It is the one object
 // removed without the operator's label, since the script creates it.
 func (r *Reconciler) deleteAdminsBinding(ctx context.Context) error {

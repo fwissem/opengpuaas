@@ -15,19 +15,19 @@ import (
 
 const (
 	// APIGroup is the API group of the portal's resources.
-	APIGroup = "gaas.dra-gpu-portal.io"
+	APIGroup = "opengpuaas.io"
 
 	// AdminResource and AdminVerb form the marker permission that makes a
 	// user a portal administrator: verb "administer" on the virtual
-	// subresource gpuassignments/admin of APIGroup, at cluster scope. The
+	// subresource gpureservations/admin of APIGroup, at cluster scope. The
 	// subresource does not exist and the verb is custom; the authorizer
 	// evaluates RBAC rules on the strings alone, so a rule naming them is
 	// enough. A custom verb keeps read-only wildcard roles (resources "*"
 	// with verbs get, list, watch) from qualifying. The admin ClusterRole
-	// (--admin-cluster-role, gaas-admin by default) must grant exactly this
+	// (--admin-cluster-role, opengpuaas-admin by default) must grant exactly this
 	// rule and be bound with a ClusterRoleBinding. A holder of verb "*" on
 	// it, such as cluster-admin, is an administrator too.
-	AdminResource = "gpuassignments/admin"
+	AdminResource = "gpureservations/admin"
 	AdminVerb     = "administer"
 
 	// SAR results, the values of the result label of portal_sar_total.

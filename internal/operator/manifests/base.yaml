@@ -2,13 +2,13 @@ apiVersion: v1
 kind: Namespace
 metadata:
   labels:
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
     openshift.io/cluster-monitoring: "true"
     pod-security.kubernetes.io/audit: restricted
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/warn: restricted
-  name: dra-gpu-portal
+  name: opengpuaas
 ---
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
@@ -16,18 +16,18 @@ metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.23.0
   labels:
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: gpuassignments.gaas.dra-gpu-portal.io
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: gpureservations.opengpuaas.io
 spec:
-  group: gaas.dra-gpu-portal.io
+  group: opengpuaas.io
   names:
-    kind: GPUAssignment
-    listKind: GPUAssignmentList
-    plural: gpuassignments
+    kind: GPUReservation
+    listKind: GPUReservationList
+    plural: gpureservations
     shortNames:
-    - gpua
-    singular: gpuassignment
+    - gpur
+    singular: gpureservation
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
@@ -56,7 +56,7 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: GPUAssignment assigns a GPU slice to a namespace for a limited
+        description: GPUReservation assigns a GPU slice to a namespace for a limited
           time.
         properties:
           apiVersion:
@@ -77,7 +77,7 @@ spec:
           metadata:
             type: object
           spec:
-            description: GPUAssignmentSpec is the desired state of a GPUAssignment.
+            description: GPUReservationSpec is the desired state of a GPUReservation.
             properties:
               duration:
                 description: |-
@@ -124,7 +124,7 @@ spec:
             - pool
             type: object
           status:
-            description: GPUAssignmentStatus is the observed state of a GPUAssignment.
+            description: GPUReservationStatus is the observed state of a GPUReservation.
             properties:
               card:
                 description: |-
@@ -265,40 +265,40 @@ kind: ServiceAccount
 metadata:
   labels:
     app.kubernetes.io/component: controller
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-controller
-  namespace: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-controller
+  namespace: opengpuaas
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   labels:
     app.kubernetes.io/component: portal
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-portal
-  namespace: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-portal
+  namespace: opengpuaas
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   labels:
     app.kubernetes.io/component: proxy
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-proxy
-  namespace: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-proxy
+  namespace: opengpuaas
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   labels:
     app.kubernetes.io/component: controller
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-controller-leader-election
-  namespace: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-controller-leader-election
+  namespace: opengpuaas
 rules:
 - apiGroups:
   - coordination.k8s.io
@@ -314,15 +314,15 @@ kind: Role
 metadata:
   labels:
     app.kubernetes.io/component: controller
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-controller-policy-params
-  namespace: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-controller-policy-params
+  namespace: opengpuaas
 rules:
 - apiGroups:
   - ""
   resourceNames:
-  - dra-gpu-portal-policy-params
+  - opengpuaas-policy-params
   resources:
   - configmaps
   verbs:
@@ -334,15 +334,15 @@ kind: Role
 metadata:
   labels:
     app.kubernetes.io/component: portal
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-portal-params
-  namespace: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-portal-params
+  namespace: opengpuaas
 rules:
 - apiGroups:
   - ""
   resourceNames:
-  - dra-gpu-portal-policy-params
+  - opengpuaas-policy-params
   resources:
   - configmaps
   verbs:
@@ -353,10 +353,10 @@ kind: Role
 metadata:
   labels:
     app.kubernetes.io/component: monitoring
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: prometheus-k8s
-  namespace: dra-gpu-portal
+  namespace: opengpuaas
 rules:
 - apiGroups:
   - ""
@@ -381,15 +381,45 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   labels:
-    app.kubernetes.io/component: controller
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-controller
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-admin
 rules:
 - apiGroups:
-  - gaas.dra-gpu-portal.io
+  - opengpuaas.io
   resources:
-  - gpuassignments
+  - gpureservations
+  verbs:
+  - '*'
+- apiGroups:
+  - opengpuaas.io
+  resources:
+  - gpureservations/status
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - opengpuaas.io
+  resources:
+  - gpureservations/admin
+  verbs:
+  - administer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/component: controller
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-controller
+rules:
+- apiGroups:
+  - opengpuaas.io
+  resources:
+  - gpureservations
   verbs:
   - get
   - list
@@ -398,15 +428,15 @@ rules:
   - patch
   - delete
 - apiGroups:
-  - gaas.dra-gpu-portal.io
+  - opengpuaas.io
   resources:
-  - gpuassignments/finalizers
+  - gpureservations/finalizers
   verbs:
   - update
 - apiGroups:
-  - gaas.dra-gpu-portal.io
+  - opengpuaas.io
   resources:
-  - gpuassignments/status
+  - gpureservations/status
   verbs:
   - get
   - patch
@@ -499,16 +529,16 @@ kind: ClusterRole
 metadata:
   labels:
     app.kubernetes.io/component: rbac
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
     rbac.authorization.k8s.io/aggregate-to-admin: "true"
     rbac.authorization.k8s.io/aggregate-to-edit: "true"
-  name: dra-gpu-portal-gpuassignments-edit
+  name: opengpuaas-gpureservations-edit
 rules:
 - apiGroups:
-  - gaas.dra-gpu-portal.io
+  - opengpuaas.io
   resources:
-  - gpuassignments
+  - gpureservations
   verbs:
   - get
   - list
@@ -523,15 +553,15 @@ kind: ClusterRole
 metadata:
   labels:
     app.kubernetes.io/component: rbac
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
     rbac.authorization.k8s.io/aggregate-to-view: "true"
-  name: dra-gpu-portal-gpuassignments-view
+  name: opengpuaas-gpureservations-view
 rules:
 - apiGroups:
-  - gaas.dra-gpu-portal.io
+  - opengpuaas.io
   resources:
-  - gpuassignments
+  - gpureservations
   verbs:
   - get
   - list
@@ -542,9 +572,9 @@ kind: ClusterRole
 metadata:
   labels:
     app.kubernetes.io/component: monitoring
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-metrics-reader
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-metrics-reader
 rules:
 - nonResourceURLs:
   - /metrics
@@ -556,9 +586,9 @@ kind: ClusterRole
 metadata:
   labels:
     app.kubernetes.io/component: portal
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-portal
 rules:
 - apiGroups:
   - resource.k8s.io
@@ -597,9 +627,9 @@ rules:
   verbs:
   - get
 - apiGroups:
-  - gaas.dra-gpu-portal.io
+  - opengpuaas.io
   resources:
-  - gpuassignments
+  - gpureservations
   verbs:
   - get
   - list
@@ -631,98 +661,68 @@ rules:
   - patch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
+kind: RoleBinding
 metadata:
   labels:
-    app.kubernetes.io/component: rbac
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: gaas-admin
-rules:
-- apiGroups:
-  - gaas.dra-gpu-portal.io
-  resources:
-  - gpuassignments
-  verbs:
-  - '*'
-- apiGroups:
-  - gaas.dra-gpu-portal.io
-  resources:
-  - gpuassignments/status
-  verbs:
-  - get
-  - list
-  - watch
-- apiGroups:
-  - gaas.dra-gpu-portal.io
-  resources:
-  - gpuassignments/admin
-  verbs:
-  - administer
+    app.kubernetes.io/component: controller
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-controller-leader-election
+  namespace: opengpuaas
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: opengpuaas-controller-leader-election
+subjects:
+- kind: ServiceAccount
+  name: opengpuaas-controller
+  namespace: opengpuaas
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   labels:
     app.kubernetes.io/component: controller
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-controller-leader-election
-  namespace: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-controller-policy-params
+  namespace: opengpuaas
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: dra-gpu-portal-controller-leader-election
+  name: opengpuaas-controller-policy-params
 subjects:
 - kind: ServiceAccount
-  name: dra-gpu-portal-controller
-  namespace: dra-gpu-portal
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  labels:
-    app.kubernetes.io/component: controller
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-controller-policy-params
-  namespace: dra-gpu-portal
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: dra-gpu-portal-controller-policy-params
-subjects:
-- kind: ServiceAccount
-  name: dra-gpu-portal-controller
-  namespace: dra-gpu-portal
+  name: opengpuaas-controller
+  namespace: opengpuaas
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   labels:
     app.kubernetes.io/component: portal
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-portal-params
-  namespace: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-portal-params
+  namespace: opengpuaas
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: dra-gpu-portal-portal-params
+  name: opengpuaas-portal-params
 subjects:
 - kind: ServiceAccount
-  name: dra-gpu-portal-portal
-  namespace: dra-gpu-portal
+  name: opengpuaas-portal
+  namespace: opengpuaas
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   labels:
     app.kubernetes.io/component: monitoring
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: prometheus-k8s
-  namespace: dra-gpu-portal
+  namespace: opengpuaas
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -737,30 +737,30 @@ kind: ClusterRoleBinding
 metadata:
   labels:
     app.kubernetes.io/component: controller
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-controller
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-controller
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: dra-gpu-portal-controller
+  name: opengpuaas-controller
 subjects:
 - kind: ServiceAccount
-  name: dra-gpu-portal-controller
-  namespace: dra-gpu-portal
+  name: opengpuaas-controller
+  namespace: opengpuaas
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
   labels:
     app.kubernetes.io/component: monitoring
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-metrics-reader
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-metrics-reader
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: dra-gpu-portal-metrics-reader
+  name: opengpuaas-metrics-reader
 subjects:
 - kind: ServiceAccount
   name: prometheus-k8s
@@ -771,45 +771,45 @@ kind: ClusterRoleBinding
 metadata:
   labels:
     app.kubernetes.io/component: portal
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-portal
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: dra-gpu-portal-portal
+  name: opengpuaas-portal
 subjects:
 - kind: ServiceAccount
-  name: dra-gpu-portal-portal
-  namespace: dra-gpu-portal
+  name: opengpuaas-portal
+  namespace: opengpuaas
 ---
 apiVersion: v1
 data:
-  controllerServiceAccount: system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller
+  controllerServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-controller
   maxDuration: 168h
-  optInLabel: gaas/enabled
+  optInLabel: opengpuaas/enabled
   pools: gpu-a.example.com,gpu-b.example.com
-  portalServiceAccount: system:serviceaccount:dra-gpu-portal:dra-gpu-portal-portal
+  portalServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-portal
 kind: ConfigMap
 metadata:
   labels:
     app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-policy-params
-  namespace: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-policy-params
+  namespace: opengpuaas
 ---
 apiVersion: v1
 kind: Service
 metadata:
   annotations:
-    service.beta.openshift.io/serving-cert-secret-name: dra-gpu-portal-proxy-tls
+    service.beta.openshift.io/serving-cert-secret-name: opengpuaas-proxy-tls
   labels:
     app.kubernetes.io/component: proxy
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal
-  namespace: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas
+  namespace: opengpuaas
 spec:
   ports:
   - name: https
@@ -818,19 +818,19 @@ spec:
     targetPort: https
   selector:
     app.kubernetes.io/component: proxy
-    app.kubernetes.io/name: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
 ---
 apiVersion: v1
 kind: Service
 metadata:
   annotations:
-    service.beta.openshift.io/serving-cert-secret-name: dra-gpu-portal-controller-metrics-tls
+    service.beta.openshift.io/serving-cert-secret-name: opengpuaas-controller-metrics-tls
   labels:
     app.kubernetes.io/component: controller
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-controller-metrics
-  namespace: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-controller-metrics
+  namespace: opengpuaas
 spec:
   ports:
   - name: metrics
@@ -839,21 +839,21 @@ spec:
     targetPort: metrics
   selector:
     app.kubernetes.io/component: controller
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   type: ClusterIP
 ---
 apiVersion: v1
 kind: Service
 metadata:
   annotations:
-    service.beta.openshift.io/serving-cert-secret-name: dra-gpu-portal-portal-tls
+    service.beta.openshift.io/serving-cert-secret-name: opengpuaas-portal-tls
   labels:
     app.kubernetes.io/component: portal
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-portal
-  namespace: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-portal
+  namespace: opengpuaas
 spec:
   ports:
   - name: https
@@ -862,20 +862,20 @@ spec:
     targetPort: https
   selector:
     app.kubernetes.io/component: portal
-    app.kubernetes.io/name: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
   type: ClusterIP
 ---
 apiVersion: v1
 kind: Service
 metadata:
   annotations:
-    service.beta.openshift.io/serving-cert-secret-name: dra-gpu-portal-portal-metrics-tls
+    service.beta.openshift.io/serving-cert-secret-name: opengpuaas-portal-metrics-tls
   labels:
     app.kubernetes.io/component: portal-metrics
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-portal-metrics
-  namespace: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-portal-metrics
+  namespace: opengpuaas
 spec:
   ports:
   - name: metrics
@@ -884,7 +884,7 @@ spec:
     targetPort: metrics
   selector:
     app.kubernetes.io/component: portal
-    app.kubernetes.io/name: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
   type: ClusterIP
 ---
 apiVersion: apps/v1
@@ -892,23 +892,23 @@ kind: Deployment
 metadata:
   labels:
     app.kubernetes.io/component: controller
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-controller
-  namespace: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-controller
+  namespace: opengpuaas
 spec:
   replicas: 1
   selector:
     matchLabels:
       app.kubernetes.io/component: controller
-      app.kubernetes.io/name: dra-gpu-portal
-      app.kubernetes.io/part-of: dra-gpu-portal
+      app.kubernetes.io/name: opengpuaas
+      app.kubernetes.io/part-of: opengpuaas
   template:
     metadata:
       labels:
         app.kubernetes.io/component: controller
-        app.kubernetes.io/name: dra-gpu-portal
-        app.kubernetes.io/part-of: dra-gpu-portal
+        app.kubernetes.io/name: opengpuaas
+        app.kubernetes.io/part-of: opengpuaas
     spec:
       automountServiceAccountToken: true
       containers:
@@ -918,11 +918,11 @@ spec:
         - --health-probe-bind-address=:8081
         - --pools=gpu-a.example.com,gpu-b.example.com
         - --allocation-pod-image=registry.access.redhat.com/ubi9/ubi-micro@sha256:dbd325b96bcd432dd42816d31412bdf1dc0fb973b79ed310344bc23c76c068db
-        - --opt-in-label=gaas/enabled
+        - --opt-in-label=opengpuaas/enabled
         - --max-duration=168h
         - --product-attribute=model
         - --card-attribute=uuid
-        - --policy-params=dra-gpu-portal/dra-gpu-portal-policy-params
+        - --policy-params=opengpuaas/opengpuaas-policy-params
         - --packing=least-remaining
         - --serialize-per-pool=true
         - --serialize-timeout=5m
@@ -930,7 +930,7 @@ spec:
         - --position-preference=false
         - --metrics-cert-dir=/etc/metrics/tls
         - --allocation-pod-tolerations=
-        image: example.invalid/dra-gpu-portal:latest
+        image: example.invalid/opengpuaas:latest
         imagePullPolicy: IfNotPresent
         livenessProbe:
           httpGet:
@@ -974,13 +974,13 @@ spec:
           readOnly: true
         - mountPath: /tmp
           name: tmp
-      serviceAccountName: dra-gpu-portal-controller
+      serviceAccountName: opengpuaas-controller
       terminationGracePeriodSeconds: 10
       volumes:
       - name: metrics-tls
         secret:
           defaultMode: 288
-          secretName: dra-gpu-portal-controller-metrics-tls
+          secretName: opengpuaas-controller-metrics-tls
       - emptyDir:
           sizeLimit: 16Mi
         name: tmp
@@ -990,22 +990,22 @@ kind: Deployment
 metadata:
   labels:
     app.kubernetes.io/component: portal
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-portal
-  namespace: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-portal
+  namespace: opengpuaas
 spec:
   replicas: 1
   selector:
     matchLabels:
       app.kubernetes.io/component: portal
-      app.kubernetes.io/name: dra-gpu-portal
+      app.kubernetes.io/name: opengpuaas
   template:
     metadata:
       labels:
         app.kubernetes.io/component: portal
-        app.kubernetes.io/name: dra-gpu-portal
-        app.kubernetes.io/part-of: dra-gpu-portal
+        app.kubernetes.io/name: opengpuaas
+        app.kubernetes.io/part-of: opengpuaas
     spec:
       automountServiceAccountToken: true
       containers:
@@ -1016,10 +1016,10 @@ spec:
         - --tls-key-file=/etc/tls/private/tls.key
         - --health-probe-bind-address=:8081
         - --metrics-bind-address=:8444
-        - --opt-in-label=gaas/enabled
+        - --opt-in-label=opengpuaas/enabled
         - --token-header=X-Forwarded-Access-Token
         - --user-header=X-Forwarded-User
-        - --oauth-client=dra-gpu-portal
+        - --oauth-client=opengpuaas
         - --pools=gpu-a.example.com,gpu-b.example.com
         - --product-attribute=model
         - --card-attribute=uuid
@@ -1034,9 +1034,9 @@ spec:
           valueFrom:
             configMapKeyRef:
               key: publicURL
-              name: dra-gpu-portal-portal-config
+              name: opengpuaas-portal-config
               optional: true
-        image: example.invalid/dra-gpu-portal:latest
+        image: example.invalid/opengpuaas:latest
         imagePullPolicy: IfNotPresent
         livenessProbe:
           httpGet:
@@ -1086,17 +1086,17 @@ spec:
           readOnly: true
         - mountPath: /tmp
           name: tmp
-      serviceAccountName: dra-gpu-portal-portal
+      serviceAccountName: opengpuaas-portal
       terminationGracePeriodSeconds: 10
       volumes:
       - name: tls
         secret:
           defaultMode: 288
-          secretName: dra-gpu-portal-portal-tls
+          secretName: opengpuaas-portal-tls
       - name: metrics-tls
         secret:
           defaultMode: 288
-          secretName: dra-gpu-portal-portal-metrics-tls
+          secretName: opengpuaas-portal-metrics-tls
       - emptyDir:
           sizeLimit: 16Mi
         name: tmp
@@ -1106,22 +1106,22 @@ kind: Deployment
 metadata:
   labels:
     app.kubernetes.io/component: proxy
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-proxy
-  namespace: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-proxy
+  namespace: opengpuaas
 spec:
   replicas: 1
   selector:
     matchLabels:
       app.kubernetes.io/component: proxy
-      app.kubernetes.io/name: dra-gpu-portal
+      app.kubernetes.io/name: opengpuaas
   template:
     metadata:
       labels:
         app.kubernetes.io/component: proxy
-        app.kubernetes.io/name: dra-gpu-portal
-        app.kubernetes.io/part-of: dra-gpu-portal
+        app.kubernetes.io/name: opengpuaas
+        app.kubernetes.io/part-of: opengpuaas
     spec:
       automountServiceAccountToken: true
       containers:
@@ -1131,14 +1131,14 @@ spec:
         - --http-address=
         - --tls-cert=/etc/tls/private/tls.crt
         - --tls-key=/etc/tls/private/tls.key
-        - --upstream=https://dra-gpu-portal-portal.dra-gpu-portal.svc:8443
+        - --upstream=https://opengpuaas-portal.opengpuaas.svc:8443
         - --upstream-ca=/etc/proxy/upstream-ca/service-ca.crt
-        - --client-id=dra-gpu-portal
+        - --client-id=opengpuaas
         - --client-secret-file=/etc/proxy/secrets/client_secret
         - --scope=user:info user:check-access
         - --email-domain=*
         - --cookie-secret-file=/etc/proxy/secrets/session_secret
-        - --cookie-name=dra-gpu-portal
+        - --cookie-name=opengpuaas
         - --cookie-samesite=lax
         - --cookie-expire=8h
         - --pass-access-token
@@ -1194,13 +1194,13 @@ spec:
           readOnly: true
         - mountPath: /tmp
           name: tmp
-      serviceAccountName: dra-gpu-portal-proxy
+      serviceAccountName: opengpuaas-proxy
       terminationGracePeriodSeconds: 10
       volumes:
       - name: tls
         secret:
           defaultMode: 288
-          secretName: dra-gpu-portal-proxy-tls
+          secretName: opengpuaas-proxy-tls
       - name: proxy-secrets
         projected:
           defaultMode: 288
@@ -1209,12 +1209,12 @@ spec:
               items:
               - key: session_secret
                 path: session_secret
-              name: dra-gpu-portal-portal-session
+              name: opengpuaas-portal-session
           - secret:
               items:
               - key: client_secret
                 path: client_secret
-              name: dra-gpu-portal-portal-oauth-client
+              name: opengpuaas-portal-oauth-client
       - configMap:
           items:
           - key: service-ca.crt
@@ -1230,10 +1230,10 @@ kind: ValidatingAdmissionPolicy
 metadata:
   labels:
     app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: allocation-pod-write-protection
-  namespace: dra-gpu-portal
+  namespace: opengpuaas
 spec:
   failurePolicy: Fail
   matchConditions:
@@ -1253,7 +1253,7 @@ spec:
   matchConstraints:
     objectSelector:
       matchLabels:
-        gaas.dra-gpu-portal.io/role: allocation
+        opengpuaas.io/role: allocation
     resourceRules:
     - apiGroups:
       - ""
@@ -1278,7 +1278,7 @@ spec:
     message: GPU claims and their reservations are managed by the GPU portal controller
     reason: Forbidden
   variables:
-  - expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     name: controllerServiceAccount
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -1286,10 +1286,10 @@ kind: ValidatingAdmissionPolicy
 metadata:
   labels:
     app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: controller-restrictions-assignments
-  namespace: dra-gpu-portal
+  namespace: opengpuaas
 spec:
   failurePolicy: Fail
   matchConditions:
@@ -1298,31 +1298,31 @@ spec:
   matchConstraints:
     resourceRules:
     - apiGroups:
-      - gaas.dra-gpu-portal.io
+      - opengpuaas.io
       apiVersions:
       - '*'
       operations:
       - UPDATE
       - DELETE
       resources:
-      - gpuassignments
+      - gpureservations
   validations:
   - expression: '!variables.checkDelete || (variables.expiredPhase && variables.expiredCondition
       && variables.hasDeleteAfter)'
-    message: the GPU portal controller may delete only an expired GPUAssignment (phase
+    message: the GPU portal controller may delete only an expired GPUReservation (phase
       Expired, condition Expired True) with a published deletion date (status.deleteAfter)
     reason: Forbidden
   - expression: '!variables.checkUpdate || (has(object.metadata.ownerReferences) ==
       has(oldObject.metadata.ownerReferences) && (!has(object.metadata.ownerReferences)
       || object.metadata.ownerReferences == oldObject.metadata.ownerReferences))'
-    message: the GPU portal controller may not change the owner references of a GPUAssignment
+    message: the GPU portal controller may not change the owner references of a GPUReservation
     reason: Forbidden
   - expression: '!variables.checkUpdate || (has(object.spec) == has(oldObject.spec)
       && (!has(object.spec) || object.spec == oldObject.spec))'
-    message: the GPU portal controller may not change the spec of a GPUAssignment
+    message: the GPU portal controller may not change the spec of a GPUReservation
     reason: Forbidden
   variables:
-  - expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     name: controllerServiceAccount
   - expression: request.userInfo.username == variables.controllerServiceAccount
     name: isController
@@ -1345,10 +1345,10 @@ kind: ValidatingAdmissionPolicy
 metadata:
   labels:
     app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: controller-restrictions-claims
-  namespace: dra-gpu-portal
+  namespace: opengpuaas
 spec:
   failurePolicy: Fail
   matchConditions:
@@ -1388,7 +1388,7 @@ spec:
     reason: Forbidden
   - expression: '!variables.checkCreateOrDelete || variables.hasProjectLabel'
     message: the GPU portal controller may create and delete only claims labelled
-      app.kubernetes.io/part-of=dra-gpu-portal
+      app.kubernetes.io/part-of=opengpuaas
     reason: Forbidden
   - expression: |-
       !variables.checkCreate || (size(variables.requests) == 1 && variables.requests[0].name == "gpu" &&
@@ -1451,31 +1451,31 @@ spec:
   - expression: '!variables.checkCreate || (size(variables.ownerReferences) == 1 &&
       size(variables.assignmentControllerRefs) == 1)'
     message: a claim created by the GPU portal controller must have exactly one owner
-      reference, a controller reference to its GPUAssignment
+      reference, a controller reference to its GPUReservation
     reason: Forbidden
   - expression: '!variables.checkStatus || size(variables.claimControllerUIDs) ==
       1'
     message: the GPU portal controller may write the status only of claims controlled
-      by a GPUAssignment
+      by a GPUReservation
     reason: Forbidden
   - expression: '!variables.checkStatus || variables.addedEntries.all(e, has(e.apiGroup)
-      && e.apiGroup == "gaas.dra-gpu-portal.io" && e.resource == "gpuassignments")'
-    message: the GPU portal controller may add only GPUAssignment entries to status.reservedFor
+      && e.apiGroup == "opengpuaas.io" && e.resource == "gpureservations")'
+    message: the GPU portal controller may add only GPUReservation entries to status.reservedFor
     reason: Forbidden
   - expression: '!variables.checkStatus || variables.addedEntries.all(e, e.uid in
       variables.claimControllerUIDs)'
-    message: the GPU portal controller may add to status.reservedFor only the GPUAssignment
+    message: the GPU portal controller may add to status.reservedFor only the GPUReservation
       that controls the claim
     reason: Forbidden
   - expression: '!variables.checkStatus || variables.removedEntries.all(e, has(e.apiGroup)
-      && e.apiGroup == "gaas.dra-gpu-portal.io" && e.resource == "gpuassignments")'
-    message: the GPU portal controller may remove only GPUAssignment entries from
+      && e.apiGroup == "opengpuaas.io" && e.resource == "gpureservations")'
+    message: the GPU portal controller may remove only GPUReservation entries from
       status.reservedFor
     reason: Forbidden
   - expression: '!variables.checkStatus || variables.removedEntries.all(e, e.uid in
       variables.claimControllerUIDs)'
     message: the GPU portal controller may remove from status.reservedFor only the
-      entry of the GPUAssignment that controls the claim
+      entry of the GPUReservation that controls the claim
     reason: Forbidden
   - expression: '!variables.checkStatus || variables.allocationUnchanged || (variables.hadAllocation
       && !variables.hasAllocation)'
@@ -1495,9 +1495,9 @@ spec:
     message: the GPU portal controller may not change status.devices
     reason: Forbidden
   variables:
-  - expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     name: controllerServiceAccount
-  - expression: '"gaas/enabled"'
+  - expression: '"opengpuaas/enabled"'
     name: optInLabel
   - expression: '["gpu-a.example.com", "gpu-b.example.com"]'
     name: pools
@@ -1518,7 +1518,7 @@ spec:
     name: claim
   - expression: has(variables.claim.metadata.labels) && "app.kubernetes.io/part-of"
       in variables.claim.metadata.labels && variables.claim.metadata.labels["app.kubernetes.io/part-of"]
-      == "dra-gpu-portal"
+      == "opengpuaas"
     name: hasProjectLabel
   - expression: 'has(variables.claim.metadata.ownerReferences) ? variables.claim.metadata.ownerReferences
       : []'
@@ -1527,7 +1527,7 @@ spec:
       variables.ownerReferences.filter(o,
 
         has(o.controller) && o.controller &&
-        o.kind == "GPUAssignment" && o.apiVersion.startsWith("gaas.dra-gpu-portal.io/"))
+        o.kind == "GPUReservation" && o.apiVersion.startsWith("opengpuaas.io/"))
     name: assignmentControllerRefs
   - expression: variables.assignmentControllerRefs.map(o, o.uid)
     name: claimControllerUIDs
@@ -1572,10 +1572,10 @@ kind: ValidatingAdmissionPolicy
 metadata:
   labels:
     app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: controller-restrictions-pods
-  namespace: dra-gpu-portal
+  namespace: opengpuaas
 spec:
   failurePolicy: Fail
   matchConditions:
@@ -1612,12 +1612,12 @@ spec:
       not"'
     reason: Forbidden
   - expression: '!variables.checkCreate || variables.hasAllocationLabel'
-    message: a pod created by the GPU portal controller must carry the label gaas.dra-gpu-portal.io/role=allocation
+    message: a pod created by the GPU portal controller must carry the label opengpuaas.io/role=allocation
     reason: Forbidden
   - expression: '!variables.checkCreate || (size(variables.ownerReferences) == 1 &&
       size(variables.assignmentControllerRefs) == 1)'
     message: a pod created by the GPU portal controller must have exactly one owner
-      reference, a controller reference to its GPUAssignment
+      reference, a controller reference to its GPUReservation
     reason: Forbidden
   - expression: '!variables.checkCreate || (variables.singleContainer && variables.container.image
       == variables.allocationPodImage)'
@@ -1711,9 +1711,9 @@ spec:
       !variables.checkCreate || (has(object.spec.resourceClaims) && size(object.spec.resourceClaims) == 1 &&
 
        has(object.spec.resourceClaims[0].resourceClaimName) &&
-       object.spec.resourceClaims[0].resourceClaimName.startsWith("gpua-"))
+       object.spec.resourceClaims[0].resourceClaimName.startsWith("gpur-"))
     message: a pod created by the GPU portal controller must reference a claim named
-      gpua-*, the portal's claim
+      gpur-*, the portal's claim
     reason: Forbidden
   - expression: '!variables.checkCreate || !has(object.spec.nodeSelector) || size(object.spec.nodeSelector)
       == 0'
@@ -1767,9 +1767,9 @@ spec:
       accepted)
     reason: Forbidden
   - expression: '!variables.checkDelete || variables.isAllocationPod || variables.usesProjectClaim'
-    message: the GPU portal controller may delete only allocation pods (label gaas.dra-gpu-portal.io/role=allocation
-      or controlled by a GPUAssignment) and pods that use a GPU claim (spec.resourceClaims
-      names a claim gpua-*)
+    message: the GPU portal controller may delete only allocation pods (label opengpuaas.io/role=allocation
+      or controlled by a GPUReservation) and pods that use a GPU claim (spec.resourceClaims
+      names a claim gpur-*)
     reason: Forbidden
   - expression: '!variables.checkDelete || variables.isAllocationPod || variables.optedIn
       || !variables.systemNamespace'
@@ -1785,9 +1785,9 @@ spec:
       may not be shorter than the pod''s terminationGracePeriodSeconds'
     reason: Forbidden
   variables:
-  - expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     name: controllerServiceAccount
-  - expression: '"gaas/enabled"'
+  - expression: '"opengpuaas/enabled"'
     name: optInLabel
   - expression: '"registry.access.redhat.com/ubi9/ubi-micro@sha256:dbd325b96bcd432dd42816d31412bdf1dc0fb973b79ed310344bc23c76c068db"'
     name: allocationPodImage
@@ -1804,9 +1804,8 @@ spec:
     name: optedIn
   - expression: 'request.operation == "DELETE" ? oldObject : object'
     name: pod
-  - expression: has(variables.pod.metadata.labels) && "gaas.dra-gpu-portal.io/role"
-      in variables.pod.metadata.labels && variables.pod.metadata.labels["gaas.dra-gpu-portal.io/role"]
-      == "allocation"
+  - expression: has(variables.pod.metadata.labels) && "opengpuaas.io/role" in variables.pod.metadata.labels
+      && variables.pod.metadata.labels["opengpuaas.io/role"] == "allocation"
     name: hasAllocationLabel
   - expression: 'has(variables.pod.metadata.ownerReferences) ? variables.pod.metadata.ownerReferences
       : []'
@@ -1815,7 +1814,7 @@ spec:
       variables.ownerReferences.filter(o,
 
         has(o.controller) && o.controller &&
-        o.kind == "GPUAssignment" && o.apiVersion.startsWith("gaas.dra-gpu-portal.io/"))
+        o.kind == "GPUReservation" && o.apiVersion.startsWith("opengpuaas.io/"))
     name: assignmentControllerRefs
   - expression: variables.hasAllocationLabel || size(variables.assignmentControllerRefs)
       == 1
@@ -1824,7 +1823,7 @@ spec:
       has(variables.pod.spec.resourceClaims) && variables.pod.spec.resourceClaims.exists(c,
 
         has(c.resourceClaimName) && size(c.resourceClaimName) <= 63 &&
-        c.resourceClaimName.matches(r'^gpua-[a-z0-9]([-.a-z0-9]*[a-z0-9])?$'))
+        c.resourceClaimName.matches(r'^gpur-[a-z0-9]([-.a-z0-9]*[a-z0-9])?$'))
     name: usesProjectClaim
   - expression: request.namespace in ["default", "openshift"] || request.namespace.startsWith("openshift-")
       || request.namespace.startsWith("kube-")
@@ -1855,10 +1854,10 @@ kind: ValidatingAdmissionPolicy
 metadata:
   labels:
     app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: gpu-claim-template-write-protection
-  namespace: dra-gpu-portal
+  namespace: opengpuaas
 spec:
   failurePolicy: Fail
   matchConditions:
@@ -1889,10 +1888,10 @@ spec:
     message: GPU claims and their reservations are managed by the GPU portal controller
     messageExpression: '"GPU claims and their reservations are managed by the GPU
       portal controller (GPU pools: " + variables.pools.join(", ") + "); request a
-      GPU with a GPUAssignment"'
+      GPU with a GPUReservation"'
     reason: Forbidden
   variables:
-  - expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     name: controllerServiceAccount
   - expression: '["gpu-a.example.com", "gpu-b.example.com"]'
     name: pools
@@ -1913,10 +1912,10 @@ kind: ValidatingAdmissionPolicy
 metadata:
   labels:
     app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: gpu-claim-write-protection
-  namespace: dra-gpu-portal
+  namespace: opengpuaas
 spec:
   failurePolicy: Fail
   matchConditions:
@@ -1948,10 +1947,10 @@ spec:
     message: GPU claims and their reservations are managed by the GPU portal controller
     messageExpression: '"GPU claims and their reservations are managed by the GPU
       portal controller (GPU pools: " + variables.pools.join(", ") + "); request a
-      GPU with a GPUAssignment"'
+      GPU with a GPUReservation"'
     reason: Forbidden
   variables:
-  - expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     name: controllerServiceAccount
   - expression: '["gpu-a.example.com", "gpu-b.example.com"]'
     name: pools
@@ -1972,10 +1971,10 @@ kind: ValidatingAdmissionPolicy
 metadata:
   labels:
     app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: gpu-extended-resource-protection
-  namespace: dra-gpu-portal
+  namespace: opengpuaas
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -1990,9 +1989,9 @@ spec:
       - pods
   validations:
   - expression: '!variables.requestsGPU'
-    message: GPUs are requested through a GPUAssignment, not through pod resources
-    messageExpression: '"GPUs are requested through a GPUAssignment, not through pod
-      resources (GPU pools: " + variables.pools.join(", ") + ")"'
+    message: GPUs are requested through a GPUReservation, not through pod resources
+    messageExpression: '"GPUs are requested through a GPUReservation, not through
+      pod resources (GPU pools: " + variables.pools.join(", ") + ")"'
     reason: Forbidden
   variables:
   - expression: '["gpu-a.example.com", "gpu-b.example.com"]'
@@ -2021,23 +2020,23 @@ kind: ValidatingAdmissionPolicy
 metadata:
   labels:
     app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: gpuassignment-policy
-  namespace: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: gpureservation-policy
+  namespace: opengpuaas
 spec:
   failurePolicy: Fail
   matchConstraints:
     resourceRules:
     - apiGroups:
-      - gaas.dra-gpu-portal.io
+      - opengpuaas.io
       apiVersions:
       - '*'
       operations:
       - CREATE
       - UPDATE
       resources:
-      - gpuassignments
+      - gpureservations
   paramKind:
     apiVersion: v1
     kind: ConfigMap
@@ -2050,10 +2049,10 @@ spec:
     reason: Forbidden
   - expression: '!variables.durationChanged || variables.maxDurationValid'
     message: 'the maximum duration configured for this namespace is not a valid duration:
-      ask an administrator to fix the annotation gaas.dra-gpu-portal.io/max-duration'
+      ask an administrator to fix the annotation opengpuaas.io/max-duration'
     messageExpression: '"the maximum duration configured for namespace " + request.namespace
       + " (" + variables.maxDuration + ") is not a valid duration such as 72h: ask
-      an administrator to fix the annotation gaas.dra-gpu-portal.io/max-duration"'
+      an administrator to fix the annotation opengpuaas.io/max-duration"'
     reason: Forbidden
   - expression: '!variables.durationChanged || variables.durationValid'
     message: spec.duration must be a positive duration such as 72h
@@ -2086,11 +2085,11 @@ spec:
       + "\""'
     reason: Forbidden
   - expression: |-
-      !variables.hadReleaseFinalizer || variables.keepsReleaseFinalizer || variables.isController || authorizer.group("gaas.dra-gpu-portal.io").resource("gpuassignments").subresource("finalizers")
+      !variables.hadReleaseFinalizer || variables.keepsReleaseFinalizer || variables.isController || authorizer.group("opengpuaas.io").resource("gpureservations").subresource("finalizers")
 
         .namespace(request.namespace).name(request.name).check("update").allowed()
-    message: the finalizer gaas.dra-gpu-portal.io/release is managed by the GPU portal
-      controller and cannot be removed
+    message: the finalizer opengpuaas.io/release is managed by the GPU portal controller
+      and cannot be removed
     reason: Forbidden
   - expression: '!variables.memoryChanged || !(variables.pool in variables.pools)
       || variables.sizes.size() <= variables.maxSizes'
@@ -2121,8 +2120,8 @@ spec:
     name: specChanged
   - expression: variables.isCreate || object.spec.duration != oldObject.spec.duration
     name: durationChanged
-  - expression: 'has(namespaceObject.metadata.annotations) && "gaas.dra-gpu-portal.io/max-duration"
-      in namespaceObject.metadata.annotations ? namespaceObject.metadata.annotations["gaas.dra-gpu-portal.io/max-duration"]
+  - expression: 'has(namespaceObject.metadata.annotations) && "opengpuaas.io/max-duration"
+      in namespaceObject.metadata.annotations ? namespaceObject.metadata.annotations["opengpuaas.io/max-duration"]
       : params.data.maxDuration'
     name: maxDuration
   - expression: variables.maxDuration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
@@ -2146,11 +2145,10 @@ spec:
     name: isPortal
   - expression: request.userInfo.username == params.data.controllerServiceAccount
     name: isController
-  - expression: '!variables.isCreate && has(oldObject.metadata.finalizers) && "gaas.dra-gpu-portal.io/release"
+  - expression: '!variables.isCreate && has(oldObject.metadata.finalizers) && "opengpuaas.io/release"
       in oldObject.metadata.finalizers'
     name: hadReleaseFinalizer
-  - expression: has(object.metadata.finalizers) && "gaas.dra-gpu-portal.io/release"
-      in object.metadata.finalizers
+  - expression: has(object.metadata.finalizers) && "opengpuaas.io/release" in object.metadata.finalizers
     name: keepsReleaseFinalizer
   - expression: 'has(object.spec.memory) ? string(object.spec.memory) : ""'
     name: memory
@@ -2174,14 +2172,14 @@ kind: ValidatingAdmissionPolicy
 metadata:
   labels:
     app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: pod-access-protection
-  namespace: dra-gpu-portal
+  namespace: opengpuaas
 spec:
   failurePolicy: Fail
   matchConditions:
-  - expression: request.name.matches(r'^gpua-.*-alloc$') || request.userInfo.username.startsWith("system:serviceaccount:")
+  - expression: request.name.matches(r'^gpur-.*-alloc$') || request.userInfo.username.startsWith("system:serviceaccount:")
     name: allocation-pod-or-service-account
   matchConstraints:
     resourceRules:
@@ -2206,11 +2204,11 @@ spec:
   - expression: request.userInfo.username != variables.controllerServiceAccount
     message: the GPU portal controller never evicts, execs into or attaches to pods
     reason: Forbidden
-  - expression: variables.isKubernetesWriter || !request.name.matches(r'^gpua-.*-alloc$')
+  - expression: variables.isKubernetesWriter || !request.name.matches(r'^gpur-.*-alloc$')
     message: GPU claims and their reservations are managed by the GPU portal controller
     reason: Forbidden
   variables:
-  - expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     name: controllerServiceAccount
   - expression: |-
       request.userInfo.username in [
@@ -2228,14 +2226,14 @@ kind: ValidatingAdmissionPolicy
 metadata:
   labels:
     app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: policy-params-protection
-  namespace: dra-gpu-portal
+  namespace: opengpuaas
 spec:
   failurePolicy: Fail
   matchConditions:
-  - expression: request.namespace == "dra-gpu-portal" && request.name == "dra-gpu-portal-policy-params"
+  - expression: request.namespace == "opengpuaas" && request.name == "opengpuaas-policy-params"
     name: is-the-policy-parameters
   - expression: request.userInfo.username != "system:serviceaccount:kube-system:namespace-controller"
     name: not-the-namespace-controller
@@ -2255,7 +2253,7 @@ spec:
   - expression: |-
       (variables.isController && variables.onlySizesChanged) || authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
 
-        .name("gpuassignment-policy").check("update").allowed()
+        .name("gpureservation-policy").check("update").allowed()
     message: the GPU portal policy parameters may be changed only by whoever may change
       the policies themselves
     messageExpression: 'variables.isController ? "the GPU portal controller may change
@@ -2263,7 +2261,7 @@ spec:
       may be changed only by whoever may change the policies themselves"'
     reason: Forbidden
   variables:
-  - expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     name: controllerServiceAccount
   - expression: request.userInfo.username == variables.controllerServiceAccount
     name: isController
@@ -2282,10 +2280,10 @@ kind: ValidatingAdmissionPolicy
 metadata:
   labels:
     app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: portal-namespace-protection
-  namespace: dra-gpu-portal
+  namespace: opengpuaas
 spec:
   failurePolicy: Fail
   matchConditions:
@@ -2342,15 +2340,15 @@ spec:
        (!has(oldObject.metadata.annotations) ||
         oldObject.metadata.annotations.all(k, k == variables.maxDurationAnnotation ||
           (has(object.metadata.annotations) && k in object.metadata.annotations))))
-    message: the GPU portal may change no annotation of a namespace other than gaas.dra-gpu-portal.io/max-duration
+    message: the GPU portal may change no annotation of a namespace other than opengpuaas.io/max-duration
     reason: Forbidden
   - expression: |-
       !variables.isPortal || !variables.isUpdate || !has(object.metadata.annotations) || !(variables.maxDurationAnnotation in object.metadata.annotations) || (size(object.metadata.annotations[variables.maxDurationAnnotation]) <= 32 &&
 
        object.metadata.annotations[variables.maxDurationAnnotation].matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$') &&
        duration(object.metadata.annotations[variables.maxDurationAnnotation]) > duration('0s'))
-    message: the GPU portal may set gaas.dra-gpu-portal.io/max-duration only to a
-      positive duration such as 72h, or remove it
+    message: the GPU portal may set opengpuaas.io/max-duration only to a positive
+      duration such as 72h, or remove it
     reason: Forbidden
   - expression: |-
       !variables.isPortal || !variables.isUpdate || (has(object.spec) == has(oldObject.spec) && (!has(object.spec) || object.spec == oldObject.spec) &&
@@ -2363,11 +2361,11 @@ spec:
       of a namespace
     reason: Forbidden
   variables:
-  - expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-portal"'
+  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
     name: portalServiceAccount
-  - expression: '"gaas/enabled"'
+  - expression: '"opengpuaas/enabled"'
     name: optInLabel
-  - expression: '"gaas.dra-gpu-portal.io/max-duration"'
+  - expression: '"opengpuaas.io/max-duration"'
     name: maxDurationAnnotation
   - expression: request.userInfo.username == variables.portalServiceAccount
     name: isPortal
@@ -2383,10 +2381,10 @@ kind: ValidatingAdmissionPolicy
 metadata:
   labels:
     app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: portal-quota-protection
-  namespace: dra-gpu-portal
+  namespace: opengpuaas
 spec:
   failurePolicy: Fail
   matchConditions:
@@ -2410,8 +2408,8 @@ spec:
 
         has(q.metadata.labels) &&
         "app.kubernetes.io/managed-by" in q.metadata.labels &&
-        q.metadata.labels["app.kubernetes.io/managed-by"] == "dra-gpu-portal")
-    message: the GPU portal may write only the quotas it manages, labelled app.kubernetes.io/managed-by=dra-gpu-portal
+        q.metadata.labels["app.kubernetes.io/managed-by"] == "opengpuaas")
+    message: the GPU portal may write only the quotas it manages, labelled app.kubernetes.io/managed-by=opengpuaas
     reason: Forbidden
   - expression: '!variables.isPortal || variables.quotas.all(q, has(q.metadata.name)
       && q.metadata.name.startsWith("gpu-"))'
@@ -2431,7 +2429,7 @@ spec:
     message: a quota written by the GPU portal may limit only GPU device counts (<pool>.deviceclass.resource.k8s.io/devices)
     reason: Forbidden
   variables:
-  - expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-portal"'
+  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
     name: portalServiceAccount
   - expression: request.userInfo.username == variables.portalServiceAccount
     name: isPortal
@@ -2444,10 +2442,10 @@ kind: ValidatingAdmissionPolicyBinding
 metadata:
   labels:
     app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: allocation-pod-write-protection
-  namespace: dra-gpu-portal
+  namespace: opengpuaas
 spec:
   policyName: allocation-pod-write-protection
   validationActions:
@@ -2458,10 +2456,10 @@ kind: ValidatingAdmissionPolicyBinding
 metadata:
   labels:
     app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: controller-restrictions-assignments
-  namespace: dra-gpu-portal
+  namespace: opengpuaas
 spec:
   policyName: controller-restrictions-assignments
   validationActions:
@@ -2472,10 +2470,10 @@ kind: ValidatingAdmissionPolicyBinding
 metadata:
   labels:
     app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: controller-restrictions-claims
-  namespace: dra-gpu-portal
+  namespace: opengpuaas
 spec:
   policyName: controller-restrictions-claims
   validationActions:
@@ -2486,10 +2484,10 @@ kind: ValidatingAdmissionPolicyBinding
 metadata:
   labels:
     app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: controller-restrictions-pods
-  namespace: dra-gpu-portal
+  namespace: opengpuaas
 spec:
   policyName: controller-restrictions-pods
   validationActions:
@@ -2500,10 +2498,10 @@ kind: ValidatingAdmissionPolicyBinding
 metadata:
   labels:
     app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: gpu-claim-template-write-protection
-  namespace: dra-gpu-portal
+  namespace: opengpuaas
 spec:
   policyName: gpu-claim-template-write-protection
   validationActions:
@@ -2514,10 +2512,10 @@ kind: ValidatingAdmissionPolicyBinding
 metadata:
   labels:
     app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: gpu-claim-write-protection
-  namespace: dra-gpu-portal
+  namespace: opengpuaas
 spec:
   policyName: gpu-claim-write-protection
   validationActions:
@@ -2528,10 +2526,10 @@ kind: ValidatingAdmissionPolicyBinding
 metadata:
   labels:
     app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: gpu-extended-resource-protection
-  namespace: dra-gpu-portal
+  namespace: opengpuaas
 spec:
   policyName: gpu-extended-resource-protection
   validationActions:
@@ -2542,16 +2540,16 @@ kind: ValidatingAdmissionPolicyBinding
 metadata:
   labels:
     app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: gpuassignment-policy
-  namespace: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: gpureservation-policy
+  namespace: opengpuaas
 spec:
   paramRef:
-    name: dra-gpu-portal-policy-params
-    namespace: dra-gpu-portal
+    name: opengpuaas-policy-params
+    namespace: opengpuaas
     parameterNotFoundAction: Deny
-  policyName: gpuassignment-policy
+  policyName: gpureservation-policy
   validationActions:
   - Deny
 ---
@@ -2560,10 +2558,10 @@ kind: ValidatingAdmissionPolicyBinding
 metadata:
   labels:
     app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: pod-access-protection
-  namespace: dra-gpu-portal
+  namespace: opengpuaas
 spec:
   policyName: pod-access-protection
   validationActions:
@@ -2574,10 +2572,10 @@ kind: ValidatingAdmissionPolicyBinding
 metadata:
   labels:
     app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: policy-params-protection
-  namespace: dra-gpu-portal
+  namespace: opengpuaas
 spec:
   policyName: policy-params-protection
   validationActions:
@@ -2588,10 +2586,10 @@ kind: ValidatingAdmissionPolicyBinding
 metadata:
   labels:
     app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: portal-namespace-protection
-  namespace: dra-gpu-portal
+  namespace: opengpuaas
 spec:
   policyName: portal-namespace-protection
   validationActions:
@@ -2602,10 +2600,10 @@ kind: ValidatingAdmissionPolicyBinding
 metadata:
   labels:
     app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: portal-quota-protection
-  namespace: dra-gpu-portal
+  namespace: opengpuaas
 spec:
   policyName: portal-quota-protection
   validationActions:
@@ -2616,10 +2614,10 @@ kind: ServiceMonitor
 metadata:
   labels:
     app.kubernetes.io/component: controller
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-controller
-  namespace: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-controller
+  namespace: opengpuaas
 spec:
   endpoints:
   - bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
@@ -2632,21 +2630,21 @@ spec:
         configMap:
           key: service-ca.crt
           name: openshift-service-ca.crt
-      serverName: dra-gpu-portal-controller-metrics.dra-gpu-portal.svc
+      serverName: opengpuaas-controller-metrics.opengpuaas.svc
   selector:
     matchLabels:
       app.kubernetes.io/component: controller
-      app.kubernetes.io/name: dra-gpu-portal
+      app.kubernetes.io/name: opengpuaas
 ---
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
   labels:
     app.kubernetes.io/component: portal
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-portal
-  namespace: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-portal
+  namespace: opengpuaas
 spec:
   endpoints:
   - bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
@@ -2659,21 +2657,21 @@ spec:
         configMap:
           key: service-ca.crt
           name: openshift-service-ca.crt
-      serverName: dra-gpu-portal-portal-metrics.dra-gpu-portal.svc
+      serverName: opengpuaas-portal-metrics.opengpuaas.svc
   selector:
     matchLabels:
       app.kubernetes.io/component: portal-metrics
-      app.kubernetes.io/name: dra-gpu-portal
+      app.kubernetes.io/name: opengpuaas
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   labels:
     app.kubernetes.io/component: controller
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-controller-metrics
-  namespace: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-controller-metrics
+  namespace: opengpuaas
 spec:
   ingress:
   - from:
@@ -2690,7 +2688,7 @@ spec:
   podSelector:
     matchLabels:
       app.kubernetes.io/component: controller
-      app.kubernetes.io/name: dra-gpu-portal
+      app.kubernetes.io/name: opengpuaas
   policyTypes:
   - Ingress
 ---
@@ -2699,10 +2697,10 @@ kind: NetworkPolicy
 metadata:
   labels:
     app.kubernetes.io/component: network
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-default-deny
-  namespace: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-default-deny
+  namespace: opengpuaas
 spec:
   podSelector: {}
   policyTypes:
@@ -2713,24 +2711,24 @@ kind: NetworkPolicy
 metadata:
   labels:
     app.kubernetes.io/component: portal
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-portal
-  namespace: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-portal
+  namespace: opengpuaas
 spec:
   ingress:
   - from:
     - podSelector:
         matchLabels:
           app.kubernetes.io/component: proxy
-          app.kubernetes.io/name: dra-gpu-portal
+          app.kubernetes.io/name: opengpuaas
     ports:
     - port: 8443
       protocol: TCP
   podSelector:
     matchLabels:
       app.kubernetes.io/component: portal
-      app.kubernetes.io/name: dra-gpu-portal
+      app.kubernetes.io/name: opengpuaas
   policyTypes:
   - Ingress
 ---
@@ -2739,10 +2737,10 @@ kind: NetworkPolicy
 metadata:
   labels:
     app.kubernetes.io/component: portal
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-portal-metrics
-  namespace: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-portal-metrics
+  namespace: opengpuaas
 spec:
   ingress:
   - from:
@@ -2759,7 +2757,7 @@ spec:
   podSelector:
     matchLabels:
       app.kubernetes.io/component: portal
-      app.kubernetes.io/name: dra-gpu-portal
+      app.kubernetes.io/name: opengpuaas
   policyTypes:
   - Ingress
 ---
@@ -2768,10 +2766,10 @@ kind: NetworkPolicy
 metadata:
   labels:
     app.kubernetes.io/component: proxy
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal-proxy
-  namespace: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-proxy
+  namespace: opengpuaas
 spec:
   ingress:
   - from:
@@ -2784,7 +2782,7 @@ spec:
   podSelector:
     matchLabels:
       app.kubernetes.io/component: proxy
-      app.kubernetes.io/name: dra-gpu-portal
+      app.kubernetes.io/name: opengpuaas
   policyTypes:
   - Ingress
 ---
@@ -2795,10 +2793,10 @@ kind: OAuthClient
 metadata:
   labels:
     app.kubernetes.io/component: portal
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal
-  namespace: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas
+  namespace: opengpuaas
 scopeRestrictions:
 - literals:
   - user:info
@@ -2811,10 +2809,10 @@ metadata:
     haproxy.router.openshift.io/hsts_header: max-age=31536000;includeSubDomains
   labels:
     app.kubernetes.io/component: portal
-    app.kubernetes.io/name: dra-gpu-portal
-    app.kubernetes.io/part-of: dra-gpu-portal
-  name: dra-gpu-portal
-  namespace: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas
+  namespace: opengpuaas
 spec:
   port:
     targetPort: https
@@ -2823,6 +2821,6 @@ spec:
     termination: reencrypt
   to:
     kind: Service
-    name: dra-gpu-portal
+    name: opengpuaas
     weight: 100
   wildcardPolicy: None

@@ -23,7 +23,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // These scenarios need the admission policies and roles of deploy/base
@@ -31,8 +31,8 @@ import (
 
 const (
 	testUser        = "alice"
-	policyParams    = "dra-gpu-portal-policy-params"
-	policyNamespace = "dra-gpu-portal"
+	policyParams    = "opengpuaas-policy-params"
+	policyNamespace = "opengpuaas"
 	claimDenial     = "GPU claims and their reservations are managed by the GPU portal controller"
 )
 
@@ -43,7 +43,7 @@ var policyNames = []string{
 	"gpu-extended-resource-protection",
 	"allocation-pod-write-protection",
 	"pod-access-protection",
-	"gpuassignment-policy",
+	"gpureservation-policy",
 	"controller-restrictions-pods",
 	"controller-restrictions-claims",
 	"controller-restrictions-assignments",
@@ -88,21 +88,21 @@ func policyParameters(t *testing.T) map[string]string {
 }
 
 // grantEdit binds the default edit role to alice in ns and waits until the
-// aggregated GPUAssignment rights are in effect.
+// aggregated GPUReservation rights are in effect.
 func grantEdit(t *testing.T, ns string) {
 	t.Helper()
 	grantRole(t, ns, testUser, "edit")
 }
 
 // grantAdmin binds the default admin role to alice in ns and waits until the
-// aggregated GPUAssignment rights are in effect.
+// aggregated GPUReservation rights are in effect.
 func grantAdmin(t *testing.T, ns string) {
 	t.Helper()
 	grantRole(t, ns, testUser, "admin")
 }
 
 // grantRole binds the ClusterRole role to user in ns with a RoleBinding
-// (removed with the namespace) and waits until the aggregated GPUAssignment
+// (removed with the namespace) and waits until the aggregated GPUReservation
 // rights are in effect.
 func grantRole(t *testing.T, ns, user, role string) {
 	t.Helper()
@@ -116,12 +116,12 @@ func grantRole(t *testing.T, ns, user, role string) {
 	if err := k8sClient.Create(ctx, rb); err != nil {
 		t.Fatalf("bind %s to %s in %s: %v", role, user, ns, err)
 	}
-	poll(t, time.Minute, user+" may create gpuassignments", func(ctx context.Context) (bool, string) {
+	poll(t, time.Minute, user+" may create gpureservations", func(ctx context.Context) (bool, string) {
 		sar := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
 			User:   user,
 			Groups: []string{"system:authenticated"},
 			ResourceAttributes: &authorizationv1.ResourceAttributes{
-				Namespace: ns, Verb: "create", Group: v1alpha1.GroupVersion.Group, Resource: "gpuassignments",
+				Namespace: ns, Verb: "create", Group: v1alpha1.GroupVersion.Group, Resource: "gpureservations",
 			},
 		}}
 		if err := k8sClient.Create(ctx, sar); err != nil {
@@ -192,11 +192,11 @@ func TestTypeCheckDetectsSchemaErrors(t *testing.T) {
 	name := "e2e-typecheck-" + hex.EncodeToString(suffix)
 	fail := admissionregistrationv1.Fail
 	p := &admissionregistrationv1.ValidatingAdmissionPolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{"dra-gpu-portal/test": "true"}},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{"opengpuaas/test": "true"}},
 		Spec: admissionregistrationv1.ValidatingAdmissionPolicySpec{
 			FailurePolicy: &fail,
 			MatchConstraints: &admissionregistrationv1.MatchResources{
-				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"dra-gpu-portal/" + name: "never"}},
+				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"opengpuaas/" + name: "never"}},
 				ResourceRules: []admissionregistrationv1.NamedRuleWithOperations{{RuleWithOperations: admissionregistrationv1.RuleWithOperations{
 					Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
 					Rule:       admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"configmaps"}},
@@ -271,7 +271,7 @@ func TestUserCannotWriteGPUClaims(t *testing.T) {
 	// The edit role lets alice request a GPU the declarative way.
 	ga := newAssignment(ns, "alice-edit")
 	if err := alice.Create(ctx, ga); err != nil {
-		t.Fatalf("create GPUAssignment as %s with the edit role: %v", testUser, err)
+		t.Fatalf("create GPUReservation as %s with the edit role: %v", testUser, err)
 	}
 	t.Cleanup(func() { deleteAssignment(t, ga) })
 
@@ -288,7 +288,7 @@ func TestUserCannotWriteGPUClaims(t *testing.T) {
 	}
 }
 
-func deleteAssignment(t *testing.T, ga *v1alpha1.GPUAssignment) {
+func deleteAssignment(t *testing.T, ga *v1alpha1.GPUReservation) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -297,7 +297,7 @@ func deleteAssignment(t *testing.T, ga *v1alpha1.GPUAssignment) {
 	}
 }
 
-func TestGPUAssignmentPolicy(t *testing.T) {
+func TestGPUReservationPolicy(t *testing.T) {
 	requireAssignmentAPI(t)
 	params := policyParameters(t)
 	maxDuration, err := time.ParseDuration(params["maxDuration"])
@@ -329,10 +329,10 @@ func TestGPUAssignmentPolicy(t *testing.T) {
 	ga := newAssignment(ns, "conforming")
 	ga.Spec.Requester = testUser
 	if err := alice.Create(ctx, ga); err != nil {
-		t.Fatalf("create a conforming GPUAssignment as %s: %v", testUser, err)
+		t.Fatalf("create a conforming GPUReservation as %s: %v", testUser, err)
 	}
 	t.Cleanup(func() { deleteAssignment(t, ga) })
-	got := waitForAssignment(t, ga, 3*time.Minute, "phase Reserved", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, 3*time.Minute, "phase Reserved", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.ClaimName != ""
 	})
 	t.Logf("assignment of %s reserved claim %s, device %s", testUser, got.Status.ClaimName, got.Status.Device)

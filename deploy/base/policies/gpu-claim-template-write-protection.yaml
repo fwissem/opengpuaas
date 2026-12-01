@@ -47,7 +47,7 @@ spec:
   variables:
     # Settings: overlays patch these variables.
     - name: controllerServiceAccount
-      expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+      expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     - name: pools
       expression: '["gpu-a.example.com", "gpu-b.example.com"]'
     # The objects to look at: the new one, the deleted one, or both on UPDATE.
@@ -67,7 +67,7 @@ spec:
       message: "GPU claims and their reservations are managed by the GPU portal controller"
       messageExpression: >-
         "GPU claims and their reservations are managed by the GPU portal controller (GPU pools: " +
-        variables.pools.join(", ") + "); request a GPU with a GPUAssignment"
+        variables.pools.join(", ") + "); request a GPU with a GPUReservation"
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

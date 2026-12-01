@@ -29,7 +29,7 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/auth"
 )
 
 const (

@@ -38,7 +38,7 @@ func TestNamespaceHelper(t *testing.T) {
 	if err := k8sClient.Get(ctx, client.ObjectKey{Name: name}, &ns); err != nil {
 		t.Fatalf("get namespace %s: %v", name, err)
 	}
-	if ns.Labels["dra-gpu-portal/test"] != "true" {
+	if ns.Labels["opengpuaas/test"] != "true" {
 		t.Fatalf("namespace %s is missing the test label: %v", name, ns.Labels)
 	}
 }

@@ -3,7 +3,7 @@
 # namespace (docs/architecture.md, section 9; phase 0, checks 4 and 10). The
 # default edit and admin roles grant these writes and RBAC has no deny rule,
 # so this policy is what stops a user from holding a GPU outside a
-# GPUAssignment.
+# GPUReservation.
 # Claims for other device classes are not this policy's business.
 #
 # Only v1 is matched: a request through another served version is converted
@@ -51,7 +51,7 @@ spec:
   variables:
     # Settings: overlays patch these variables.
     - name: controllerServiceAccount
-      expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+      expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     - name: pools
       expression: '["gpu-a.example.com", "gpu-b.example.com"]'
     # The objects to look at: the new one, the deleted one, or both on UPDATE.
@@ -71,7 +71,7 @@ spec:
       message: "GPU claims and their reservations are managed by the GPU portal controller"
       messageExpression: >-
         "GPU claims and their reservations are managed by the GPU portal controller (GPU pools: " +
-        variables.pools.join(", ") + "); request a GPU with a GPUAssignment"
+        variables.pools.join(", ") + "); request a GPU with a GPUReservation"
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

@@ -12,7 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 var deviceQuotaName = quotaResource(testDeviceClass)
@@ -53,16 +53,16 @@ func deviceStatus(hard, used int64) corev1.ResourceQuotaStatus {
 	}
 }
 
-func reservedMessage(g *v1alpha1.GPUAssignment) string {
+func reservedMessage(g *v1alpha1.GPUReservation) string {
 	if c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionReserved); c != nil {
 		return c.Message
 	}
 	return ""
 }
 
-func waitQuotaExceeded(t *testing.T, ga *v1alpha1.GPUAssignment, messageContains string) {
+func waitQuotaExceeded(t *testing.T, ga *v1alpha1.GPUReservation, messageContains string) {
 	t.Helper()
-	waitForAssignment(t, ga, "QuotaExceeded with "+messageContains, func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, "QuotaExceeded with "+messageContains, func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhasePending &&
 			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonQuotaExceeded) &&
 			strings.Contains(reservedMessage(g), messageContains)
@@ -158,7 +158,7 @@ func ptrStatus(s corev1.ResourceQuotaStatus) *corev1.ResourceQuotaStatus { retur
 // TestQuotaMapperEnqueuesOnlyWaitingAssignments: a quota change requeues the
 // assignments the quota holds back, not those that already have a device.
 func TestQuotaMapperEnqueuesOnlyWaitingAssignments(t *testing.T) {
-	r := &GPUAssignmentReconciler{client: k8sClient}
+	r := &GPUReservationReconciler{client: k8sClient}
 
 	nsWait := newNamespace(t, true)
 	qWait := createQuota(t, nsWait, "gpus", deviceSpec(1), ptrStatus(deviceStatus(1, 1)))
@@ -232,9 +232,9 @@ func noPoolAccessMessage(ns, pool string) string {
 
 // waitNoPoolAccess waits for Failed with reason NoPoolAccess and the exact
 // message, and checks that no claim exists.
-func waitNoPoolAccess(t *testing.T, ga *v1alpha1.GPUAssignment, pool string) {
+func waitNoPoolAccess(t *testing.T, ga *v1alpha1.GPUReservation, pool string) {
 	t.Helper()
-	got := waitForAssignment(t, ga, "phase Failed, reason NoPoolAccess", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, "phase Failed, reason NoPoolAccess", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseFailed &&
 			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonNoPoolAccess)
 	})
@@ -271,7 +271,7 @@ func TestAssignmentPoolAccessPerPool(t *testing.T) {
 		Scopes: []corev1.ResourceQuotaScope{corev1.ResourceQuotaScopeNotTerminating},
 	}, nil)
 	a := createAssignment(t, ns, "pool-a", time.Hour)
-	b := createAssignment(t, ns, "pool-b", time.Hour, func(g *v1alpha1.GPUAssignment) { g.Spec.Pool = testPoolB })
+	b := createAssignment(t, ns, "pool-b", time.Hour, func(g *v1alpha1.GPUReservation) { g.Spec.Pool = testPoolB })
 	waitNoPoolAccess(t, b, testPoolB)
 	reserve(t, a)
 }

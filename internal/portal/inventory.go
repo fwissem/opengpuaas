@@ -17,9 +17,9 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
-	"github.com/fwissem/dra-gpu-portal/internal/controller"
-	"github.com/fwissem/dra-gpu-portal/internal/inventory"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/controller"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
 // Cache times of the inventory view.
@@ -121,7 +121,7 @@ type cardMember struct {
 //
 // It reads ResourceSlices and DeviceClasses. The portal's role does not
 // grant list on ResourceClaims, so the devices in use are taken from the
-// GPUAssignment objects' status instead (status.device of an assignment that
+// GPUReservation objects' status instead (status.device of an assignment that
 // holds its device): the assignments are exactly the claims the controller
 // owns.
 type Inventory struct {
@@ -252,7 +252,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 	if err := i.reader.List(ctx, &slicesList); err != nil {
 		return nil, fmt.Errorf("list resource slices: %w", err)
 	}
-	var assignments v1alpha1.GPUAssignmentList
+	var assignments v1alpha1.GPUReservationList
 	if err := i.reader.List(ctx, &assignments); err != nil {
 		return nil, fmt.Errorf("list assignments: %w", err)
 	}
@@ -317,7 +317,7 @@ func (i *Inventory) marking(ctx context.Context) (marked map[string]map[string]b
 
 // holdsDevice tells whether an assignment in this phase holds its device:
 // the claim stays allocated until the release has finished.
-func holdsDevice(a *v1alpha1.GPUAssignment) bool {
+func holdsDevice(a *v1alpha1.GPUReservation) bool {
 	switch a.Status.Phase {
 	case v1alpha1.PhaseReserved, v1alpha1.PhaseReleasing, v1alpha1.PhaseExpired:
 		return a.Status.Device != ""
@@ -332,7 +332,7 @@ func holdsDevice(a *v1alpha1.GPUAssignment) bool {
 // An assignment reserved before status.resourcePool existed has none; it is
 // matched by device name alone, which counts the device busy on every node of
 // the pool, and a line in the log says so.
-func (i *Inventory) claimsOf(pool, driver string, all []resourcev1.ResourceSlice, assignments []v1alpha1.GPUAssignment) []resourcev1.ResourceClaim {
+func (i *Inventory) claimsOf(pool, driver string, all []resourcev1.ResourceSlice, assignments []v1alpha1.GPUReservation) []resourcev1.ResourceClaim {
 	var byName map[string][]string
 	var claims []resourcev1.ResourceClaim
 	for j := range assignments {

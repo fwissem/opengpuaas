@@ -1,58 +1,58 @@
 # The oauth-proxy in front of the portal (docs/architecture.md, sections 3, 4
 # and 9). Users reach it only, through the Route; it logs them in with the
-# OpenShift OAuth server, as the OAuth client dra-gpu-portal
+# OpenShift OAuth server, as the OAuth client opengpuaas
 # (oauthclient.yaml), and forwards each request over TLS to the portal's
 # Service with the user's access token in X-Forwarded-Access-Token and the
 # user name in X-Forwarded-User.
 #
-# The proxy holds no cluster rights: its ServiceAccount dra-gpu-portal-proxy
+# The proxy holds no cluster rights: its ServiceAccount opengpuaas-proxy
 # has no role binding. The token is mounted only because the openshift
 # provider loads its in-cluster configuration from it (API server address and
 # CA bundle, which also holds the ingress CA of the OAuth server's route).
 #
 # Two Secrets are not shipped (the repository holds no secret); the install
 # step creates them once, before this Deployment starts:
-#  - dra-gpu-portal-portal-session, key session_secret: a random 32-byte
+#  - opengpuaas-portal-session, key session_secret: a random 32-byte
 #    value (24 random bytes in base64, 32 characters, which oauth-proxy takes
 #    as an AES key). The proxy encrypts its session cookie with it; replacing
 #    it logs every user out.
-#  - dra-gpu-portal-portal-oauth-client, key client_secret: a random value
-#    that the install step also writes into the OAuthClient dra-gpu-portal
+#  - opengpuaas-portal-oauth-client, key client_secret: a random value
+#    that the install step also writes into the OAuthClient opengpuaas
 #    (field secret), together with its redirectURIs.
 # For example, in bash (no secret appears on a command line: the values go
 # through pipes and a private file, and printf is a shell builtin):
-#   head -c 24 /dev/urandom | base64 | tr -d '\n' | oc -n dra-gpu-portal \
-#     create secret generic dra-gpu-portal-portal-session --from-file=session_secret=/dev/stdin
+#   head -c 24 /dev/urandom | base64 | tr -d '\n' | oc -n opengpuaas \
+#     create secret generic opengpuaas-portal-session --from-file=session_secret=/dev/stdin
 #   secret="$(head -c 32 /dev/urandom | base64 | tr -d '/+=\n')"
-#   printf '%s' "$secret" | oc -n dra-gpu-portal \
-#     create secret generic dra-gpu-portal-portal-oauth-client --from-file=client_secret=/dev/stdin
-#   host="$(oc -n dra-gpu-portal get route dra-gpu-portal -o jsonpath='{.spec.host}')"
+#   printf '%s' "$secret" | oc -n opengpuaas \
+#     create secret generic opengpuaas-portal-oauth-client --from-file=client_secret=/dev/stdin
+#   host="$(oc -n opengpuaas get route opengpuaas -o jsonpath='{.spec.host}')"
 #   patch="$(umask 077; mktemp)"
 #   printf '{"secret":"%s","redirectURIs":["https://%s/oauth/callback"]}' "$secret" "$host" > "$patch"
-#   oc patch oauthclient dra-gpu-portal --type=merge --patch-file="$patch"; rm -f "$patch"
-# The Secret dra-gpu-portal-proxy-tls is created by the service CA from the
-# annotation on the Service dra-gpu-portal. The ConfigMap
+#   oc patch oauthclient opengpuaas --type=merge --patch-file="$patch"; rm -f "$patch"
+# The Secret opengpuaas-proxy-tls is created by the service CA from the
+# annotation on the Service opengpuaas. The ConfigMap
 # openshift-service-ca.crt, which verifies the portal's certificate, is the
 # one OpenShift injects into every namespace.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: dra-gpu-portal-proxy
+  name: opengpuaas-proxy
   labels:
     app.kubernetes.io/component: proxy
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app.kubernetes.io/name: dra-gpu-portal
+      app.kubernetes.io/name: opengpuaas
       app.kubernetes.io/component: proxy
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: dra-gpu-portal
+        app.kubernetes.io/name: opengpuaas
         app.kubernetes.io/component: proxy
     spec:
-      serviceAccountName: dra-gpu-portal-proxy
+      serviceAccountName: opengpuaas-proxy
       automountServiceAccountToken: true
       terminationGracePeriodSeconds: 10
       containers:
@@ -72,11 +72,11 @@ spec:
             - --tls-cert=/etc/tls/private/tls.crt
             - --tls-key=/etc/tls/private/tls.key
             # The portal's TLS listener, verified against the service CA.
-            - --upstream=https://dra-gpu-portal-portal.dra-gpu-portal.svc:8443
+            - --upstream=https://opengpuaas-portal.opengpuaas.svc:8443
             - --upstream-ca=/etc/proxy/upstream-ca/service-ca.crt
             # The dedicated OAuth client (oauthclient.yaml), restricted to the
             # two scopes below.
-            - --client-id=dra-gpu-portal
+            - --client-id=opengpuaas
             - --client-secret-file=/etc/proxy/secrets/client_secret
             # The scopes the portal requires (--required-token-scopes): the
             # token can read the user's identity and check access, nothing
@@ -89,7 +89,7 @@ spec:
             # No __Host- prefix: this proxy sets the cookie's Domain, and
             # browsers drop a prefixed cookie that carries one. The portal's
             # CSRF token and origin check cover the writes instead.
-            - --cookie-name=dra-gpu-portal
+            - --cookie-name=opengpuaas
             - --cookie-samesite=lax
             - --cookie-expire=8h
             # Forward the session's access token (X-Forwarded-Access-Token)
@@ -154,7 +154,7 @@ spec:
       volumes:
         - name: tls
           secret:
-            secretName: dra-gpu-portal-proxy-tls
+            secretName: opengpuaas-proxy-tls
             defaultMode: 0440
         # The session key and the OAuth client secret, both created by the
         # install step.
@@ -163,12 +163,12 @@ spec:
             defaultMode: 0440
             sources:
               - secret:
-                  name: dra-gpu-portal-portal-session
+                  name: opengpuaas-portal-session
                   items:
                     - key: session_secret
                       path: session_secret
               - secret:
-                  name: dra-gpu-portal-portal-oauth-client
+                  name: opengpuaas-portal-oauth-client
                   items:
                     - key: client_secret
                       path: client_secret

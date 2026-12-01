@@ -19,7 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // Cards reserved for whole-card use: the key fullCardOnly.<pool> of the
@@ -139,7 +139,7 @@ func TestFullCardOnly(t *testing.T) {
 
 	fifth := newAssignment(ns, "e2e-fco-fifth")
 	createAssignment(t, fifth)
-	got := waitForAssignment(t, fifth, time.Minute, "phase Pending, reason NoCapacity", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, fifth, time.Minute, "phase Pending, reason NoCapacity", func(g *v1alpha1.GPUReservation) bool {
 		reason, _ := reservedReason(g)
 		return g.Status.Phase == v1alpha1.PhasePending && reason == v1alpha1.ReasonNoCapacity
 	})
@@ -151,7 +151,7 @@ func TestFullCardOnly(t *testing.T) {
 	whole := newAssignment(ns, "e2e-fco-whole")
 	whole.Spec.Memory = resource.MustParse("80Gi")
 	createAssignment(t, whole)
-	got = waitForAssignment(t, whole, 3*time.Minute, "phase Reserved with a card", func(g *v1alpha1.GPUAssignment) bool {
+	got = waitForAssignment(t, whole, 3*time.Minute, "phase Reserved with a card", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.Card != ""
 	})
 	if got.Status.Card != reserved {

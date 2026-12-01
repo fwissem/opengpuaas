@@ -17,7 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // The simulated driver's second pool (hack/sim-driver/deploy/base): one card
@@ -30,14 +30,14 @@ const (
 )
 
 // poolBAssignment asks for memory on the second pool.
-func poolBAssignment(ns, name, memory string) *v1alpha1.GPUAssignment {
+func poolBAssignment(ns, name, memory string) *v1alpha1.GPUReservation {
 	ga := newAssignment(ns, name)
 	ga.Spec.Pool = secondPool
 	ga.Spec.Memory = resource.MustParse(memory)
 	return ga
 }
 
-func reservedReason(g *v1alpha1.GPUAssignment) (string, string) {
+func reservedReason(g *v1alpha1.GPUReservation) (string, string) {
 	c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionReserved)
 	if c == nil {
 		return "", ""
@@ -49,7 +49,7 @@ func reservedReason(g *v1alpha1.GPUAssignment) (string, string) {
 // the portal's claims, as "namespace/claim=device".
 func poolBAllocations(ctx context.Context) ([]string, error) {
 	var claims resourcev1.ResourceClaimList
-	if err := k8sClient.List(ctx, &claims, client.MatchingLabels{"app.kubernetes.io/part-of": "dra-gpu-portal"}); err != nil {
+	if err := k8sClient.List(ctx, &claims, client.MatchingLabels{"app.kubernetes.io/part-of": "opengpuaas"}); err != nil {
 		return nil, err
 	}
 	var held []string
@@ -80,16 +80,16 @@ func waitPoolBFree(t *testing.T) {
 	})
 }
 
-func waitReserved(t *testing.T, ga *v1alpha1.GPUAssignment) *v1alpha1.GPUAssignment {
+func waitReserved(t *testing.T, ga *v1alpha1.GPUReservation) *v1alpha1.GPUReservation {
 	t.Helper()
-	return waitForAssignment(t, ga, 3*time.Minute, "phase Reserved", func(g *v1alpha1.GPUAssignment) bool {
+	return waitForAssignment(t, ga, 3*time.Minute, "phase Reserved", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved
 	})
 }
 
-func waitNoCapacity(t *testing.T, ga *v1alpha1.GPUAssignment) string {
+func waitNoCapacity(t *testing.T, ga *v1alpha1.GPUReservation) string {
 	t.Helper()
-	got := waitForAssignment(t, ga, time.Minute, "phase Pending, reason NoCapacity", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, time.Minute, "phase Pending, reason NoCapacity", func(g *v1alpha1.GPUReservation) bool {
 		reason, _ := reservedReason(g)
 		return g.Status.Phase == v1alpha1.PhasePending && reason == reasonNoCapacity
 	})
@@ -98,11 +98,11 @@ func waitNoCapacity(t *testing.T, ga *v1alpha1.GPUAssignment) string {
 }
 
 // assertNoClaim checks that the assignment's claim was not created.
-func assertNoClaim(t *testing.T, ga *v1alpha1.GPUAssignment) {
+func assertNoClaim(t *testing.T, ga *v1alpha1.GPUReservation) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	var cur v1alpha1.GPUAssignment
+	var cur v1alpha1.GPUReservation
 	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &cur); err != nil {
 		t.Fatalf("get assignment: %v", err)
 	}
@@ -116,7 +116,7 @@ func assertNoClaim(t *testing.T, ga *v1alpha1.GPUAssignment) {
 }
 
 // sizesKeyPrefix starts the keys in which the controller publishes the
-// sizes of each pool into the parameters of gpuassignment-policy.
+// sizes of each pool into the parameters of gpureservation-policy.
 const sizesKeyPrefix = "sizes."
 
 // waitPublishedSizes waits until the controller has published the sizes of
@@ -144,15 +144,15 @@ func waitPublishedSizes(t *testing.T) map[string]string {
 	return published
 }
 
-// wantSizeDenial checks that err is gpuassignment-policy refusing the size.
+// wantSizeDenial checks that err is gpureservation-policy refusing the size.
 func wantSizeDenial(t *testing.T, err error, want string) {
 	t.Helper()
 	switch {
 	case err == nil:
-		t.Errorf("admitted, want denied by gpuassignment-policy with %q", want)
-	case !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "gpuassignment-policy") ||
+		t.Errorf("admitted, want denied by gpureservation-policy with %q", want)
+	case !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "gpureservation-policy") ||
 		!strings.HasSuffix(err.Error(), want):
-		t.Errorf("got %v, want the gpuassignment-policy denial %q", err, want)
+		t.Errorf("got %v, want the gpureservation-policy denial %q", err, want)
 	default:
 		t.Logf("denied: %v", err)
 	}
@@ -217,7 +217,7 @@ func TestUnknownSizeRejected(t *testing.T) {
 		t.Cleanup(func() { deleteAssignment(t, ga) })
 	}
 	wantSizeDenial(t, err, fmt.Sprintf("pool %s does not offer 10Gi; sizes: 40Gi, 80Gi (nearest larger: 40Gi)", secondPool))
-	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &v1alpha1.GPUAssignment{}); !apierrors.IsNotFound(err) {
+	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &v1alpha1.GPUReservation{}); !apierrors.IsNotFound(err) {
 		t.Errorf("get the refused assignment: got %v, want not found", err)
 	}
 

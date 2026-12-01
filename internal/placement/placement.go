@@ -15,7 +15,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/resource"
 
-	"github.com/fwissem/dra-gpu-portal/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
 // MemoryCounter is the counter shown in a reason, when the card has it.

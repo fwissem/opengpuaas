@@ -15,8 +15,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/auth"
 )
 
 // Routes of My namespaces, Assign and their writes.
@@ -28,18 +28,18 @@ const (
 	routeAPIAssignments = "/api/v1/namespaces/{namespace}/assignments"
 )
 
-// What the portal writes on the GPUAssignments it creates, and what it reads.
+// What the portal writes on the GPUReservations it creates, and what it reads.
 const (
 	// LabelManagedBy and ManagedByValue mark the assignments the portal
 	// created.
 	LabelManagedBy = "app.kubernetes.io/managed-by"
-	ManagedByValue = "dra-gpu-portal"
+	ManagedByValue = "opengpuaas"
 	// AnnotationRequestedBy names the user the portal created the assignment
 	// for, beside spec.requester.
-	AnnotationRequestedBy = "gaas.dra-gpu-portal.io/requested-by"
+	AnnotationRequestedBy = "opengpuaas.io/requested-by"
 	// AnnotationMaxDuration on a namespace replaces the policy parameters'
-	// maxDuration for it, as gpuassignment-policy reads it.
-	AnnotationMaxDuration = "gaas.dra-gpu-portal.io/max-duration"
+	// maxDuration for it, as gpureservation-policy reads it.
+	AnnotationMaxDuration = "opengpuaas.io/max-duration"
 	// paramsMaxDuration is the policy parameters' default maximum.
 	paramsMaxDuration = "maxDuration"
 	// sizesKeyPrefix starts the keys of the sizes the controller publishes
@@ -62,7 +62,7 @@ type QuotaView struct {
 	Hard string `json:"hard,omitempty"`
 }
 
-// AssignmentView is one GPUAssignment as the pages and the API show it.
+// AssignmentView is one GPUReservation as the pages and the API show it.
 type AssignmentView struct {
 	Name      string `json:"name"`
 	Namespace string `json:"namespace"`
@@ -118,7 +118,7 @@ type NamespaceView struct {
 	// read.
 	Problem string `json:"problem,omitempty"`
 	// AssignmentsHidden tells that the user may not list the namespace's
-	// GPUAssignments: only the quota is shown.
+	// GPUReservations: only the quota is shown.
 	AssignmentsHidden bool             `json:"assignmentsHidden"`
 	Quotas            []QuotaView      `json:"quotas"`
 	Assignments       []AssignmentView `json:"assignments"`
@@ -262,7 +262,7 @@ func utf8Start(b byte) bool { return b&0xC0 != 0x80 }
 
 // assignmentView builds the view of a; writable tells whether the user may
 // act on the namespace's assignments.
-func (s *Server) assignmentView(a *v1alpha1.GPUAssignment, writable bool, maxD time.Duration, now time.Time) AssignmentView {
+func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, maxD time.Duration, now time.Time) AssignmentView {
 	st := &a.Status
 	v := AssignmentView{
 		Name:      a.Name,
@@ -356,7 +356,7 @@ spec:
 
 // namespaceView reads the quota of one of the user's namespaces (one
 // UserNamespaces lists, so the user may at least list pods there) and,
-// when canList (the user may list GPUAssignments there), its assignments.
+// when canList (the user may list GPUReservations there), its assignments.
 func (s *Server) namespaceView(ctx context.Context, n Namespace, canList bool, params map[string]string) NamespaceView {
 	maxD := s.maxDuration(ctx, n.Name, params)
 	v := NamespaceView{Name: n.Name, Writable: n.Writable, Quotas: []QuotaView{}, Assignments: []AssignmentView{}, MaxDuration: formatDuration(maxD)}
@@ -371,7 +371,7 @@ func (s *Server) namespaceView(ctx context.Context, n Namespace, canList bool, p
 		v.AssignmentsHidden = true
 		return v
 	}
-	var list v1alpha1.GPUAssignmentList
+	var list v1alpha1.GPUReservationList
 	if err := s.kube.List(ctx, &list, client.InNamespace(n.Name)); err != nil {
 		s.log.Error("listing a namespace's assignments failed", "namespace", n.Name, "error", err)
 		v.Problem = "The assignments of this namespace cannot be read now."
@@ -454,7 +454,7 @@ func (s *Server) handleAssignmentsAPI(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, assignmentsResponse(v))
 }
 
-// canListAssignments reports whether the user may list the GPUAssignments
+// canListAssignments reports whether the user may list the GPUReservations
 // of ns (cached access review: a read page). A failed review counts as no.
 func (s *Server) canListAssignments(r *http.Request, id auth.Identity, ns string) bool {
 	ok, err := s.checker.Can(r.Context(), id, verbList, auth.APIGroup, resourceAssignments, ns, "")

@@ -3,7 +3,7 @@
 # reservation is in place, or editing it, would interfere with the allocation.
 #
 # The objectSelector does the cheap filtering: only pods labelled
-# gaas.dra-gpu-portal.io/role=allocation reach the policy. For an UPDATE the
+# opengpuaas.io/role=allocation reach the policy. For an UPDATE the
 # selector matches when the old or the new object carries the label, so
 # neither adding nor removing it escapes the policy; for a DELETE it is
 # evaluated against the pod being deleted; for pods/ephemeralcontainers the
@@ -11,7 +11,7 @@
 #
 # Allowed writers. The fixed Kubernetes identities are excluded by the match
 # condition: the resourceclaim controller, the garbage collector (it deletes
-# the pod of a deleted GPUAssignment), the namespace controller, the pod
+# the pod of a deleted GPUReservation), the namespace controller, the pod
 # garbage collector and system:kube-scheduler (preemption); for DELETE only,
 # the nodes (a kubelet deletes a pod once it has terminated) and the taint
 # eviction controller (NoExecute taints). The controller's ServiceAccount, which
@@ -29,7 +29,7 @@ spec:
   matchConstraints:
     objectSelector:
       matchLabels:
-        gaas.dra-gpu-portal.io/role: allocation
+        opengpuaas.io/role: allocation
     resourceRules:
       - apiGroups: [""]
         apiVersions: ["v1"]
@@ -55,7 +55,7 @@ spec:
   variables:
     # Settings: overlays patch these variables.
     - name: controllerServiceAccount
-      expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+      expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
   validations:
     - expression: request.userInfo.username == variables.controllerServiceAccount
       message: "GPU claims and their reservations are managed by the GPU portal controller"

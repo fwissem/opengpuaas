@@ -1,5 +1,5 @@
 # The portal reads the cards reserved for whole-card use (keys
-# fullCardOnly.<pool>) from the parameter ConfigMap of gpuassignment-policy,
+# fullCardOnly.<pool>) from the parameter ConfigMap of gpureservation-policy,
 # to show them on the Inventory page. RBAC can restrict this only to the one
 # ConfigMap: get, by name, no list or watch, so it cannot read any other
 # ConfigMap of the namespace, and no write (the ClusterRole has no configmaps
@@ -7,28 +7,28 @@
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: dra-gpu-portal-portal-params
-  namespace: dra-gpu-portal
+  name: opengpuaas-portal-params
+  namespace: opengpuaas
   labels:
     app.kubernetes.io/component: portal
 rules:
   - apiGroups: [""]
     resources: ["configmaps"]
-    resourceNames: ["dra-gpu-portal-policy-params"]
+    resourceNames: ["opengpuaas-policy-params"]
     verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: dra-gpu-portal-portal-params
-  namespace: dra-gpu-portal
+  name: opengpuaas-portal-params
+  namespace: opengpuaas
   labels:
     app.kubernetes.io/component: portal
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: dra-gpu-portal-portal-params
+  name: opengpuaas-portal-params
 subjects:
   - kind: ServiceAccount
-    name: dra-gpu-portal-portal
-    namespace: dra-gpu-portal
+    name: opengpuaas-portal
+    namespace: opengpuaas

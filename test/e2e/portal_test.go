@@ -59,12 +59,12 @@ import (
 // skip when either is missing).
 
 const (
-	portalNamespace   = "dra-gpu-portal"
-	portalRouteName   = "dra-gpu-portal"
-	portalOAuthClient = "dra-gpu-portal"
+	portalNamespace   = "opengpuaas"
+	portalRouteName   = "opengpuaas"
+	portalOAuthClient = "opengpuaas"
 	challengingClient = "openshift-challenging-client"
 	adminTestUser     = "gpu-admin"
-	adminRole         = "gaas-admin"
+	adminRole         = "opengpuaas-admin"
 	passwordEnv       = "E2E_USER_PASSWORD"
 	identityEnv       = "E2E_IDENTITY_PROVIDER"
 	ingressAddrEnv    = "E2E_INGRESS_ADDR"
@@ -777,9 +777,9 @@ const (
 	// forwarded token it refuses; the proxy's sign-out drops the session.
 	proxySignOut = "/oauth/sign_out"
 	// reloginCookie is the portal's guard against a sign-out loop.
-	reloginCookie = "__Host-gaas-relogin"
+	reloginCookie = "__Host-opengpuaas-relogin"
 	// proxyCookie is the oauth-proxy's session cookie (--cookie-name).
-	proxyCookie = "dra-gpu-portal"
+	proxyCookie = "opengpuaas"
 )
 
 // TestPortalRefusedSessionSignsOut logs alice in, then deletes the session's
@@ -847,7 +847,7 @@ func TestPortalRefusedSessionSignsOut(t *testing.T) {
 	wantLoginRedirect(t, session, oauth, host, loc.Path, browserPage, "after the sign-out")
 }
 
-// TestPortalAdminThroughRoute grants gaas-admin to gpu-admin for the time of
+// TestPortalAdminThroughRoute grants opengpuaas-admin to gpu-admin for the time of
 // the test with scripts/grant-admin.sh, as the install does with
 // --admin-user, and checks that the portal reports gpu-admin as
 // administrator.
@@ -932,7 +932,7 @@ func chooseProvider(t *testing.T, page *url.URL, body string, oauth oauthServer)
 // that tell the test where bash and oc are (default: from PATH). On Windows
 // set E2E_BASH to Git Bash, because PATH may find the WSL launcher first.
 const (
-	adminBinding = "dra-gpu-portal-admins"
+	adminBinding = "opengpuaas-admins"
 	ocEnv        = "E2E_OC"
 	bashEnv      = "E2E_BASH"
 )
@@ -949,7 +949,7 @@ func grantAdminScript(t *testing.T, args ...string) (string, error) {
 		}
 		p, err := exec.LookPath(name)
 		if err != nil {
-			t.Skipf("%s (%s, or set %s) not found: the admin scenarios grant gaas-admin with scripts/grant-admin.sh: %v", def, name, env, err)
+			t.Skipf("%s (%s, or set %s) not found: the admin scenarios grant opengpuaas-admin with scripts/grant-admin.sh: %v", def, name, env, err)
 		}
 		return filepath.ToSlash(p)
 	}
@@ -1032,8 +1032,8 @@ func bindPortalAdmin(t *testing.T) {
 		t.Fatalf("ClusterRoleBinding %s refers to %s %s, want ClusterRole %s", adminBinding, crb.RoleRef.Kind, crb.RoleRef.Name, adminRole)
 	case !holdsAdminUser(crb):
 		t.Fatalf("ClusterRoleBinding %s subjects %v do not name user %s", adminBinding, crb.Subjects, adminTestUser)
-	case crb.Labels["app.kubernetes.io/part-of"] != "dra-gpu-portal":
-		t.Errorf("ClusterRoleBinding %s labels %v, want app.kubernetes.io/part-of=dra-gpu-portal", adminBinding, crb.Labels)
+	case crb.Labels["app.kubernetes.io/part-of"] != "opengpuaas":
+		t.Errorf("ClusterRoleBinding %s labels %v, want app.kubernetes.io/part-of=opengpuaas", adminBinding, crb.Labels)
 	}
 
 	poll(t, time.Minute, adminTestUser+" holds the admin marker", func(ctx context.Context) (bool, string) {
@@ -1041,7 +1041,7 @@ func bindPortalAdmin(t *testing.T) {
 			User:   adminTestUser,
 			Groups: []string{"system:authenticated"},
 			ResourceAttributes: &authorizationv1.ResourceAttributes{
-				Verb: "administer", Group: "gaas.dra-gpu-portal.io", Resource: "gpuassignments", Subresource: "admin",
+				Verb: "administer", Group: "opengpuaas.io", Resource: "gpureservations", Subresource: "admin",
 			},
 		}}
 		if err := k8sClient.Create(ctx, sar); err != nil {

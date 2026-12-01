@@ -35,12 +35,12 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // These scenarios need deploy/base installed as shipped: the metrics
 // Services, their serving certificates, the ClusterRole
-// dra-gpu-portal-metrics-reader and the ServiceMonitors. They reach each
+// opengpuaas-metrics-reader and the ServiceMonitors. They reach each
 // metrics Service through "oc port-forward" (E2E_OC, default oc from PATH;
 // skipped when missing), which enters the pod's network namespace and is
 // therefore not subject to the NetworkPolicies, so the token check is what
@@ -52,7 +52,7 @@ import (
 // the querier cannot be reached.
 
 const (
-	metricsReaderRole = "dra-gpu-portal-metrics-reader"
+	metricsReaderRole = "opengpuaas-metrics-reader"
 	// monitoringViewRole lets a ServiceAccount query the platform
 	// monitoring through the Thanos querier.
 	monitoringViewRole = "cluster-monitoring-view"
@@ -68,8 +68,8 @@ type metricsEndpoint struct {
 }
 
 var metricsEndpoints = []metricsEndpoint{
-	{"dra-gpu-portal-controller-metrics", 8443, []string{"gpuportal_", "controller_runtime_reconcile_total"}},
-	{"dra-gpu-portal-portal-metrics", 8444, []string{"portal_sar_total", "portal_http_requests_total"}},
+	{"opengpuaas-controller-metrics", 8443, []string{"opengpuaas_", "controller_runtime_reconcile_total"}},
+	{"opengpuaas-portal-metrics", 8444, []string{"portal_sar_total", "portal_http_requests_total"}},
 }
 
 // ocBinary returns the oc to run, or skips the test.
@@ -188,7 +188,7 @@ func bindClusterRole(t *testing.T, ns, sa, role string, access authorizationv1.S
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	crb := &rbacv1.ClusterRoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: "e2e-" + strings.TrimPrefix(role, "dra-gpu-portal-") + "-" + ns},
+		ObjectMeta: metav1.ObjectMeta{Name: "e2e-" + strings.TrimPrefix(role, "opengpuaas-") + "-" + ns},
 		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role},
 		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: sa, Namespace: ns}},
 	}
@@ -328,7 +328,7 @@ func TestPlatformPrometheusScrapes(t *testing.T) {
 		})
 	}
 	hc := &http.Client{Timeout: 30 * time.Second, Transport: ingressTransport(t, host, discoverOAuth(t))}
-	query := `up{job=~".*dra-gpu-portal.*"}`
+	query := `up{job=~".*opengpuaas.*"}`
 	u := "https://" + host + "/api/v1/query?query=" + url.QueryEscape(query)
 	ask := func() (thanosResult, error) {
 		var r thanosResult
@@ -410,7 +410,7 @@ func TestControllerMetricsShowAssignments(t *testing.T) {
 
 	ga := newAssignment(ns, "e2e-metrics")
 	createAssignment(t, ga)
-	waitForAssignment(t, ga, 3*time.Minute, "phase Reserved", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, 3*time.Minute, "phase Reserved", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved
 	})
 	gpuPool, size := ga.Spec.Pool, ga.Spec.Memory.String()
@@ -421,10 +421,10 @@ func TestControllerMetricsShowAssignments(t *testing.T) {
 		name   string
 		labels map[string]string
 	}{
-		{"gpuportal_assignments", map[string]string{"phase": "Reserved", "pool": gpuPool, "size": size, "namespace": ns}},
-		{"gpuportal_assignments_expiring", map[string]string{"pool": gpuPool, "namespace": ns}},
-		{"gpuportal_assignments_expired", map[string]string{"pool": gpuPool, "namespace": ns}},
-		{"gpuportal_quota_hard_devices", map[string]string{"pool": gpuPool, "namespace": ns}},
+		{"opengpuaas_assignments", map[string]string{"phase": "Reserved", "pool": gpuPool, "size": size, "namespace": ns}},
+		{"opengpuaas_assignments_expiring", map[string]string{"pool": gpuPool, "namespace": ns}},
+		{"opengpuaas_assignments_expired", map[string]string{"pool": gpuPool, "namespace": ns}},
+		{"opengpuaas_quota_hard_devices", map[string]string{"pool": gpuPool, "namespace": ns}},
 	}
 	start := time.Now()
 	poll(t, 2*time.Minute, "the assignment and quota series of "+ns, func(context.Context) (bool, string) {
@@ -442,13 +442,13 @@ func TestControllerMetricsShowAssignments(t *testing.T) {
 			if m == nil {
 				return false, fmt.Sprintf("no %s%v", w.name, w.labels)
 			}
-			if w.name == "gpuportal_assignments" && m.GetGauge().GetValue() != 1 {
+			if w.name == "opengpuaas_assignments" && m.GetGauge().GetValue() != 1 {
 				return false, fmt.Sprintf("%s%v = %g, want 1", w.name, w.labels, m.GetGauge().GetValue())
 			}
 		}
-		h := findSeries(families["gpuportal_time_to_reserved_seconds"], map[string]string{"pool": gpuPool})
+		h := findSeries(families["opengpuaas_time_to_reserved_seconds"], map[string]string{"pool": gpuPool})
 		if h == nil || h.GetHistogram().GetSampleCount() < 1 {
-			return false, "no observation of gpuportal_time_to_reserved_seconds for pool " + gpuPool
+			return false, "no observation of opengpuaas_time_to_reserved_seconds for pool " + gpuPool
 		}
 		return true, ""
 	})

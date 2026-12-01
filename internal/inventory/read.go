@@ -11,7 +11,7 @@ import (
 // Read lists the ResourceSlices and the ResourceClaims through reader and
 // builds the pool of class. With the controller's cache as reader the claims
 // are the controller's own: the manager caches only claims labelled
-// app.kubernetes.io/part-of=dra-gpu-portal (controller.CacheOptions), so a
+// app.kubernetes.io/part-of=opengpuaas (controller.CacheOptions), so a
 // claim of a pool made by anyone else is not counted and its device looks
 // free. In normal operation there is none: gpu-claim-write-protection lets
 // only the controller create claims of a pool, and the exempt kube-system

@@ -10,7 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/fwissem/dra-gpu-portal/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // DriverName returns the DRA driver a DeviceClass selects (pools.DriverName).

@@ -28,7 +28,7 @@ var policySettings = map[string][]string{
 	"gpu-extended-resource-protection":    {"pools"},
 	"allocation-pod-write-protection":     {"controllerServiceAccount"},
 	"pod-access-protection":               {"controllerServiceAccount"},
-	"gpuassignment-policy":                nil,
+	"gpureservation-policy":               nil,
 	"controller-restrictions-pods":        {"controllerServiceAccount", "optInLabel", "allocationPodImage", "allocationPodTolerationKeys"},
 	"controller-restrictions-claims":      {"controllerServiceAccount", "optInLabel", "pools"},
 	"controller-restrictions-assignments": {"controllerServiceAccount"},
@@ -120,9 +120,9 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		t.Errorf("the Deployment offers pools %v, the suite's controller %v", pools, testPools)
 	}
 	// The literal each variable must have. The kustomization puts the
-	// controller in namespace dra-gpu-portal.
+	// controller in namespace opengpuaas.
 	literal := map[string]string{
-		"controllerServiceAccount": strconv.Quote("system:serviceaccount:dra-gpu-portal:" + dep.Spec.Template.Spec.ServiceAccountName),
+		"controllerServiceAccount": strconv.Quote("system:serviceaccount:opengpuaas:" + dep.Spec.Template.Spec.ServiceAccountName),
 		"pools":                    celStringList(pools),
 		"allocationPodImage":       strconv.Quote(args["allocation-pod-image"]),
 		// The keys of --allocation-pod-tolerations, in the same order.
@@ -132,7 +132,7 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 	}
 	// The values the parameter ConfigMap must have.
 	param := map[string]string{
-		"controllerServiceAccount": "system:serviceaccount:dra-gpu-portal:" + dep.Spec.Template.Spec.ServiceAccountName,
+		"controllerServiceAccount": "system:serviceaccount:opengpuaas:" + dep.Spec.Template.Spec.ServiceAccountName,
 		"pools":                    args["pools"],
 		"optInLabel":               args["opt-in-label"],
 		"maxDuration":              args["max-duration"],
@@ -170,8 +170,8 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 					t.Errorf("policy %s is not listed in policySettings", o.Name)
 					continue
 				}
-				if (o.Spec.ParamKind != nil) != (o.Name == "gpuassignment-policy") {
-					t.Errorf("policy %s: paramKind %v; only gpuassignment-policy may take parameters", o.Name, o.Spec.ParamKind)
+				if (o.Spec.ParamKind != nil) != (o.Name == "gpureservation-policy") {
+					t.Errorf("policy %s: paramKind %v; only gpureservation-policy may take parameters", o.Name, o.Spec.ParamKind)
 				}
 				for i, name := range settings {
 					if i >= len(o.Spec.Variables) || o.Spec.Variables[i].Name != name {
@@ -347,11 +347,11 @@ func TestControllerClusterRoleHasNoDeleteCollection(t *testing.T) {
 		if slices.Contains(r.Verbs, "deletecollection") || slices.Contains(r.Verbs, "*") {
 			t.Errorf("ClusterRole %s grants %v on %v: no deletecollection or wildcard verb", role.Name, r.Verbs, r.Resources)
 		}
-		if slices.Contains(r.Resources, "gpuassignments") && slices.Contains(r.Verbs, "delete") {
+		if slices.Contains(r.Resources, "gpureservations") && slices.Contains(r.Verbs, "delete") {
 			deletesAssignments = true
 		}
 	}
 	if !deletesAssignments {
-		t.Errorf("ClusterRole %s does not grant delete on gpuassignments (deletion after expiry)", role.Name)
+		t.Errorf("ClusterRole %s does not grant delete on gpureservations (deletion after expiry)", role.Name)
 	}
 }

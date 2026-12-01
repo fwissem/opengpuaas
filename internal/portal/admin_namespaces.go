@@ -12,8 +12,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
-	"github.com/fwissem/dra-gpu-portal/internal/sysns"
+	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/sysns"
 )
 
 // The namespace writes of the Admin view, on the namespaces and quotas page:
@@ -27,7 +27,7 @@ import (
 // writes disabled until it has seen the policy do so. The handlers check
 // the same rules first, for a clear message.
 //
-// A portal administrator (gaas-admin) has no right on namespaces of their
+// A portal administrator (opengpuaas-admin) has no right on namespaces of their
 // own: these writes are the portal's, made after IsAdminFresh, the CSRF and
 // origin checks (mutatingAdmin), each logged and recorded as an event in the
 // namespace.
@@ -147,7 +147,7 @@ func (s *Server) handleAdminNamespaceMaxDuration(w http.ResponseWriter, r *http.
 			}
 			return
 		}
-		// A form gpuassignment-policy reads (its maxDurationValid) and
+		// A form gpureservation-policy reads (its maxDurationValid) and
 		// portal-namespace-protection admits: digits and units, whole
 		// seconds, positive, at most --max-duration.
 		value := formatDuration(d)

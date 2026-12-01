@@ -137,7 +137,7 @@ const (
 	nsFenceDenialLabel  = "the GPU portal may change no label of a namespace other than the opt-in label"
 	nsFenceDenialSystem = "the GPU portal may not write the system namespaces"
 	// nsFenceProbeLabel is the label of probe 1 (never stored).
-	nsFenceProbeLabel = "gaas.dra-gpu-portal.io/fence-check"
+	nsFenceProbeLabel = "opengpuaas.io/fence-check"
 	// nsFenceSystemProbe is the namespace of probe 2.
 	nsFenceSystemProbe = "default"
 	// nsFenceNotChecked is the reason before the first check.

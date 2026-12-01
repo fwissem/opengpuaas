@@ -13,15 +13,15 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 
-	"github.com/fwissem/dra-gpu-portal/internal/controller"
+	"github.com/fwissem/opengpuaas/internal/controller"
 )
 
 // The example Grafana dashboard (deploy/monitoring/grafana) is built only on
 // the project's metrics and on up of its two scrape jobs, whose names are
 // those of the metrics Services.
 var (
-	dashboardFile = filepath.Join("..", "..", "deploy", "monitoring", "grafana", "dra-gpu-portal-dashboard.json")
-	scrapeJobs    = []string{"dra-gpu-portal-controller-metrics", "dra-gpu-portal-portal-metrics"}
+	dashboardFile = filepath.Join("..", "..", "deploy", "monitoring", "grafana", "opengpuaas-dashboard.json")
+	scrapeJobs    = []string{"opengpuaas-controller-metrics", "opengpuaas-portal-metrics"}
 )
 
 type dashboardTarget struct {

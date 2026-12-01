@@ -20,15 +20,15 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
-	"github.com/fwissem/dra-gpu-portal/internal/inventory"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
 // Unit tests of the publisher's computation.
 
 func TestParsePolicyParams(t *testing.T) {
 	got, err := ParsePolicyParams(DefaultPolicyParams)
-	if err != nil || got != (types.NamespacedName{Namespace: "dra-gpu-portal", Name: "dra-gpu-portal-policy-params"}) {
+	if err != nil || got != (types.NamespacedName{Namespace: "opengpuaas", Name: "opengpuaas-policy-params"}) {
 		t.Errorf("ParsePolicyParams(default) = %v, %v", got, err)
 	}
 	if got, err := ParsePolicyParams(""); err != nil || got.Name != "" {
@@ -199,7 +199,7 @@ func TestRunDebounced(t *testing.T) {
 }
 
 // Envtest: the controller publishes the sizes of the suite's pools, and
-// gpuassignment-policy refuses a size the pool does not offer.
+// gpureservation-policy refuses a size the pool does not offer.
 
 // publishedSizes are the sizes keys the suite's pools must have (see
 // createDeviceClasses).
@@ -274,13 +274,13 @@ func TestSizesPublished(t *testing.T) {
 func unstructuredAssignment(ns, name, pool string, memory any) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": v1alpha1.GroupVersion.String(),
-		"kind":       "GPUAssignment",
+		"kind":       "GPUReservation",
 		"metadata":   map[string]any{"name": name, "namespace": ns},
 		"spec":       map[string]any{"pool": pool, "memory": memory, "duration": "1h"},
 	}}
 }
 
-func TestPolicyGPUAssignmentSizes(t *testing.T) {
+func TestPolicyGPUReservationSizes(t *testing.T) {
 	waitForPublishedSizes(t)
 	alice := clientAs(t, aliceIdentity)
 	ns := policyNamespace(t, true, nil)
@@ -366,7 +366,7 @@ func TestPolicySizesMissingKeyLeftToController(t *testing.T) {
 		err := alice.Create(ctx, ga.DeepCopy())
 		return err == nil || apierrors.IsAlreadyExists(err), fmt.Sprint(err)
 	})
-	got := waitForAssignment(t, ga, "phase Failed, reason UnknownSize", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, "phase Failed, reason UnknownSize", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseFailed &&
 			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonUnknownSize)
 	})
@@ -436,7 +436,7 @@ func TestPolicyParamsSizesWriters(t *testing.T) {
 	}
 
 	// RBAC: no other ConfigMap, even in the namespace.
-	other := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "dra-gpu-portal", Name: "other-" + randomSuffix(t)}, Data: map[string]string{"k": "v"}}
+	other := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "opengpuaas", Name: "other-" + randomSuffix(t)}, Data: map[string]string{"k": "v"}}
 	if err := adminClient.Create(ctx, other); err != nil {
 		t.Fatal(err)
 	}
@@ -488,14 +488,14 @@ func TestSizesPublisherMissingParams(t *testing.T) {
 	requireData(t, "published", f.data(t), publishedWith(map[string]string{"pools": "kept"}))
 }
 
-// TestPolicyGPUAssignmentSizeUpdates covers rule (f) on UPDATE. The CRD
+// TestPolicyGPUReservationSizeUpdates covers rule (f) on UPDATE. The CRD
 // makes spec.memory and spec.pool immutable, so a changed size or pool is
 // refused by the schema before admission: rule (f) only has to never refuse
 // an UPDATE that keeps them. The case that matters: once an assignment is
 // reserved, its size may disappear from sizes.<pool> (the driver changed);
 // a user's metadata-only update and the controller removing its release
 // finalizer must still pass, so the release never hangs.
-func TestPolicyGPUAssignmentSizeUpdates(t *testing.T) {
+func TestPolicyGPUReservationSizeUpdates(t *testing.T) {
 	waitForPublishedSizes(t)
 	requirePoolBFree(t)
 	alice := clientAs(t, aliceIdentity)
@@ -508,15 +508,15 @@ func TestPolicyGPUAssignmentSizeUpdates(t *testing.T) {
 	if err := alice.Create(ctx, ga); err != nil {
 		t.Fatalf("create 40Gi on pool b: %v", err)
 	}
-	waitForAssignment(t, ga, "finalizer added", func(g *v1alpha1.GPUAssignment) bool { return len(g.Finalizers) > 0 })
+	waitForAssignment(t, ga, "finalizer added", func(g *v1alpha1.GPUReservation) bool { return len(g.Finalizers) > 0 })
 
 	for _, tc := range []struct {
 		what   string
-		mutate func(*v1alpha1.GPUAssignment)
+		mutate func(*v1alpha1.GPUReservation)
 		want   string
 	}{
-		{"memory to a size not offered", func(g *v1alpha1.GPUAssignment) { g.Spec.Memory = resource.MustParse("30Gi") }, "memory is immutable"},
-		{"pool to one without the size", func(g *v1alpha1.GPUAssignment) { g.Spec.Pool = testDeviceClass }, "pool is immutable"},
+		{"memory to a size not offered", func(g *v1alpha1.GPUReservation) { g.Spec.Memory = resource.MustParse("30Gi") }, "memory is immutable"},
+		{"pool to one without the size", func(g *v1alpha1.GPUReservation) { g.Spec.Pool = testDeviceClass }, "pool is immutable"},
 	} {
 		err := updateAs(ctx, alice, ga, tc.mutate)
 		if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), tc.want) {
@@ -556,7 +556,7 @@ func TestPolicyGPUAssignmentSizeUpdates(t *testing.T) {
 	})
 
 	wantAllowed(t, "user adds a label to an assignment whose size is no longer listed",
-		updateAs(ctx, alice, ga, func(g *v1alpha1.GPUAssignment) {
+		updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) {
 			if g.Labels == nil {
 				g.Labels = map[string]string{}
 			}

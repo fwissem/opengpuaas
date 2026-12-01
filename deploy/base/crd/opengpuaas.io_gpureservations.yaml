@@ -4,16 +4,16 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.23.0
-  name: gpuassignments.gaas.dra-gpu-portal.io
+  name: gpureservations.opengpuaas.io
 spec:
-  group: gaas.dra-gpu-portal.io
+  group: opengpuaas.io
   names:
-    kind: GPUAssignment
-    listKind: GPUAssignmentList
-    plural: gpuassignments
+    kind: GPUReservation
+    listKind: GPUReservationList
+    plural: gpureservations
     shortNames:
-    - gpua
-    singular: gpuassignment
+    - gpur
+    singular: gpureservation
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
@@ -42,7 +42,7 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: GPUAssignment assigns a GPU slice to a namespace for a limited
+        description: GPUReservation assigns a GPU slice to a namespace for a limited
           time.
         properties:
           apiVersion:
@@ -63,7 +63,7 @@ spec:
           metadata:
             type: object
           spec:
-            description: GPUAssignmentSpec is the desired state of a GPUAssignment.
+            description: GPUReservationSpec is the desired state of a GPUReservation.
             properties:
               duration:
                 description: |-
@@ -110,7 +110,7 @@ spec:
             - pool
             type: object
           status:
-            description: GPUAssignmentStatus is the observed state of a GPUAssignment.
+            description: GPUReservationStatus is the observed state of a GPUReservation.
             properties:
               card:
                 description: |-

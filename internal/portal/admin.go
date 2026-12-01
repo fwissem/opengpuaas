@@ -17,9 +17,9 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
-	"github.com/fwissem/dra-gpu-portal/internal/controller"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/controller"
 )
 
 // Routes of the Admin view (docs/architecture.md, sections 5 and 6). Every
@@ -49,9 +49,9 @@ const (
 	reasonPortalRenewed  = "PortalRenewed"
 	reasonPortalReleased = "PortalReleased"
 	// eventComponent is the source of the events the portal records.
-	eventComponent = "dra-gpu-portal-portal"
-	// kindGPUAssignment is the involvedObject.kind of an assignment's events.
-	kindGPUAssignment = "GPUAssignment"
+	eventComponent = "opengpuaas-portal"
+	// kindGPUReservation is the involvedObject.kind of an assignment's events.
+	kindGPUReservation = "GPUReservation"
 	// historySize is the number of events the history shows.
 	historySize = 50
 	// eventPageSize bounds the events read for the history: one list call
@@ -151,15 +151,15 @@ func (s *Server) recordEvent(ctx context.Context, ref *corev1.ObjectReference, r
 }
 
 // assignmentRef is the event reference of ga.
-func assignmentRef(ga *v1alpha1.GPUAssignment) *corev1.ObjectReference {
+func assignmentRef(ga *v1alpha1.GPUReservation) *corev1.ObjectReference {
 	return &corev1.ObjectReference{
-		Kind: kindGPUAssignment, APIVersion: v1alpha1.GroupVersion.String(),
+		Kind: kindGPUReservation, APIVersion: v1alpha1.GroupVersion.String(),
 		Namespace: ga.Namespace, Name: ga.Name, UID: ga.UID,
 	}
 }
 
 // adminFlow is the flow of the Admin view's assignments page for ga.
-func adminFlow(ga *v1alpha1.GPUAssignment) assignmentFlow {
+func adminFlow(ga *v1alpha1.GPUReservation) assignmentFlow {
 	return assignmentFlow{
 		back: routeAdmin + "#" + ga.Namespace + "/" + ga.Name, backText: "Back to the Admin view",
 		action: "/admin/assignments/" + ga.Namespace + "/" + ga.Name + "/delete", verb: "Delete",
@@ -241,14 +241,14 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 			page.Problem = "The phase filter is not a phase; it is ignored."
 		}
 	}
-	var list v1alpha1.GPUAssignmentList
+	var list v1alpha1.GPUReservationList
 	if err := s.kube.List(ctx, &list); err != nil {
 		s.log.Error("listing the assignments failed", "error", err)
 		s.refuseUnavailable(w, r)
 		return
 	}
 	seen := map[string]bool{}
-	var matching []*v1alpha1.GPUAssignment
+	var matching []*v1alpha1.GPUReservation
 	for i := range list.Items {
 		a := &list.Items[i]
 		if !seen[a.Namespace] {
@@ -262,7 +262,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	}
 	page.Total, page.Matching = len(list.Items), len(matching)
 	slices.Sort(page.Namespaces)
-	slices.SortFunc(matching, func(a, b *v1alpha1.GPUAssignment) int {
+	slices.SortFunc(matching, func(a, b *v1alpha1.GPUReservation) int {
 		return cmp.Or(strings.Compare(a.Namespace, b.Namespace), strings.Compare(a.Name, b.Name))
 	})
 	if len(matching) > adminTableCap {
@@ -304,7 +304,7 @@ type adminNamespaceInfo struct {
 // calls of the page do not grow with its rows. An unreadable namespace is
 // not opted in (renewal is not offered) and keeps --max-duration; admission
 // still applies the real limit.
-func (s *Server) adminNamespaceInfos(ctx context.Context, rows []*v1alpha1.GPUAssignment) map[string]adminNamespaceInfo {
+func (s *Server) adminNamespaceInfos(ctx context.Context, rows []*v1alpha1.GPUReservation) map[string]adminNamespaceInfo {
 	var names []string
 	for _, a := range rows {
 		if !slices.Contains(names, a.Namespace) {
@@ -366,7 +366,7 @@ func (s *Server) dropHistory() {
 	s.history.mu.Unlock()
 }
 
-// assignmentEvents returns the last historySize events of GPUAssignments in
+// assignmentEvents returns the last historySize events of GPUReservations in
 // every namespace, newest first, and whether more were left unread: one list
 // call of at most eventPageSize events, reused for historyCacheTTL. A failed
 // read is not cached.
@@ -378,13 +378,13 @@ func (s *Server) assignmentEvents(ctx context.Context) ([]eventView, bool, error
 		return c.events, c.capped, nil
 	}
 	var list corev1.EventList
-	if err := s.kube.List(ctx, &list, client.MatchingFields{"involvedObject.kind": kindGPUAssignment}, client.Limit(eventPageSize)); err != nil {
+	if err := s.kube.List(ctx, &list, client.MatchingFields{"involvedObject.kind": kindGPUReservation}, client.Limit(eventPageSize)); err != nil {
 		return nil, false, err
 	}
 	out := make([]eventView, 0, min(len(list.Items), eventPageSize))
 	for i := range list.Items {
 		e := &list.Items[i]
-		if e.InvolvedObject.Kind != kindGPUAssignment || !strings.HasPrefix(e.InvolvedObject.APIVersion, v1alpha1.GroupVersion.Group+"/") {
+		if e.InvolvedObject.Kind != kindGPUReservation || !strings.HasPrefix(e.InvolvedObject.APIVersion, v1alpha1.GroupVersion.Group+"/") {
 			continue
 		}
 		when := e.LastTimestamp.Time
@@ -414,11 +414,11 @@ func (s *Server) assignmentEvents(ctx context.Context) ([]eventView, bool, error
 }
 
 // adminAssignmentTarget reads the assignment an administrator's write names,
-// after the fresh check of the exact right on that object (the gaas-admin
+// after the fresh check of the exact right on that object (the opengpuaas-admin
 // role grants it everywhere): the portal makes no write the administrator
 // could not make with oc. It writes the response and returns nil when it
 // cannot go on.
-func (s *Server) adminAssignmentTarget(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker, verb string) *v1alpha1.GPUAssignment {
+func (s *Server) adminAssignmentTarget(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker, verb string) *v1alpha1.GPUReservation {
 	if !s.allowWrite(w, r, id) {
 		return nil
 	}
@@ -434,7 +434,7 @@ func (s *Server) adminAssignmentTarget(w http.ResponseWriter, r *http.Request, i
 		return nil
 	}
 	if !ok {
-		s.log.Info("admin write refused: the administrator lacks "+verb+" on the gpuassignment", "path", r.URL.Path, "user", id.User, "namespace", ns)
+		s.log.Info("admin write refused: the administrator lacks "+verb+" on the gpureservation", "path", r.URL.Path, "user", id.User, "namespace", ns)
 		s.refuseNotAllowed(w, r, ns)
 		return nil
 	}
@@ -488,7 +488,7 @@ func (s *Server) handleAdminDeleteConfirm(w http.ResponseWriter, r *http.Request
 
 // userEvent records a Normal event on ga for a user's write through the
 // portal; a failure is logged, the write stands.
-func (s *Server) userEvent(ctx context.Context, ga *v1alpha1.GPUAssignment, reason, msg string) {
+func (s *Server) userEvent(ctx context.Context, ga *v1alpha1.GPUReservation, reason, msg string) {
 	if err := s.recordEvent(ctx, assignmentRef(ga), reason, msg); err != nil {
 		s.log.Warn("recording an event failed", "namespace", ga.Namespace, "object", ga.Name, "reason", reason, "error", err)
 	}

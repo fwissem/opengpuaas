@@ -20,9 +20,9 @@ const (
 	// token, origin).
 	portalSignOut = "/sign-out"
 	// csrfCookie is the portal's CSRF cookie.
-	csrfCookie = "__Host-gaas-csrf"
+	csrfCookie = "__Host-opengpuaas-csrf"
 	// portalDeployment is the portal's Deployment.
-	portalDeployment = "dra-gpu-portal-portal"
+	portalDeployment = "opengpuaas-portal"
 )
 
 // authorizeOutcome follows the OAuth server's answers to an authorization

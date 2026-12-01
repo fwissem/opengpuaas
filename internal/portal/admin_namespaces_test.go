@@ -46,7 +46,7 @@ func TestAdminNamespaceWrites(t *testing.T) {
 	if got := s.kube.namespace("other").Labels[DefaultOptInLabel]; got != OptInValue {
 		t.Fatalf("enabled namespace label %q", got)
 	}
-	if p := s.kube.namespacePatches(); len(p) != 1 || p[0] != `{"metadata":{"labels":{"gaas/enabled":"true"},"resourceVersion":"1"}}` {
+	if p := s.kube.namespacePatches(); len(p) != 1 || p[0] != `{"metadata":{"labels":{"opengpuaas/enabled":"true"},"resourceVersion":"1"}}` {
 		t.Fatalf("enable patch %v", p)
 	}
 	if len(s.kube.recorded) != 1 {
@@ -72,7 +72,7 @@ func TestAdminNamespaceWrites(t *testing.T) {
 	if rec.Code != http.StatusSeeOther || s.kube.namespace("other").Annotations[AnnotationMaxDuration] != "48h" {
 		t.Fatalf("set the maximum: %d %s", rec.Code, rec.Body.String())
 	}
-	if p := s.kube.namespacePatches(); p[1] != `{"metadata":{"annotations":{"gaas.dra-gpu-portal.io/max-duration":"48h"},"resourceVersion":"2"}}` {
+	if p := s.kube.namespacePatches(); p[1] != `{"metadata":{"annotations":{"opengpuaas.io/max-duration":"48h"},"resourceVersion":"2"}}` {
 		t.Errorf("maximum patch %s", p[1])
 	}
 	// 90m is written as the page shows it.
@@ -121,7 +121,7 @@ func TestAdminNamespaceWrites(t *testing.T) {
 	if _, has := s.kube.namespace("other").Annotations[AnnotationMaxDuration]; rec.Code != http.StatusSeeOther || has {
 		t.Fatalf("remove the maximum: %d %s", rec.Code, rec.Body.String())
 	}
-	if p := s.kube.namespacePatches(); p[3] != `{"metadata":{"annotations":{"gaas.dra-gpu-portal.io/max-duration":null},"resourceVersion":"4"}}` {
+	if p := s.kube.namespacePatches(); p[3] != `{"metadata":{"annotations":{"opengpuaas.io/max-duration":null},"resourceVersion":"4"}}` {
 		t.Errorf("removal patch %s", p[3])
 	}
 
@@ -130,7 +130,7 @@ func TestAdminNamespaceWrites(t *testing.T) {
 	if _, has := s.kube.namespace("other").Labels[DefaultOptInLabel]; rec.Code != http.StatusSeeOther || has {
 		t.Fatalf("disable: %d %s", rec.Code, rec.Body.String())
 	}
-	if p := s.kube.namespacePatches(); p[4] != `{"metadata":{"labels":{"gaas/enabled":null},"resourceVersion":"5"}}` {
+	if p := s.kube.namespacePatches(); p[4] != `{"metadata":{"labels":{"opengpuaas/enabled":null},"resourceVersion":"5"}}` {
 		t.Errorf("disable patch %s", p[4])
 	}
 	reasons := []string{}
@@ -244,7 +244,7 @@ func TestNamespaceFence(t *testing.T) {
 		"RBAC refuses the probes": {func() {
 			s.kube.nsFenceErr = apierrors.NewForbidden(schema.GroupResource{Resource: "namespaces"}, "x", errors.New("cannot patch resource"))
 		}, "cannot patch resource"},
-		"the opt-in label is refused": {func() { s.kube.nsFenceRefusesOptIn = true }, "refused the portal the opt-in label gaas/enabled"},
+		"the opt-in label is refused": {func() { s.kube.nsFenceRefusesOptIn = true }, "refused the portal the opt-in label opengpuaas/enabled"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			// serial: one server whose fence fakes the rows set

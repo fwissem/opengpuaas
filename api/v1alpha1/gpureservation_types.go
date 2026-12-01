@@ -5,8 +5,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// GPUAssignmentSpec is the desired state of a GPUAssignment.
-type GPUAssignmentSpec struct {
+// GPUReservationSpec is the desired state of a GPUReservation.
+type GPUReservationSpec struct {
 	// Pool is the GPU pool to assign from: the name of the DeviceClass that
 	// groups the cards of one model. The controller accepts only the pools it
 	// is configured to offer.
@@ -38,24 +38,24 @@ type GPUAssignmentSpec struct {
 	Requester string `json:"requester,omitempty"`
 }
 
-// GPUAssignmentPhase is the lifecycle phase of a GPUAssignment.
+// GPUReservationPhase is the lifecycle phase of a GPUReservation.
 // +kubebuilder:validation:Enum=Pending;Reserved;Expired;Releasing;Failed
-type GPUAssignmentPhase string
+type GPUReservationPhase string
 
 const (
 	// PhasePending means the claim has been created but no device is allocated yet.
-	PhasePending GPUAssignmentPhase = "Pending"
+	PhasePending GPUReservationPhase = "Pending"
 	// PhaseReserved means a device is allocated and reserved for the assignment.
-	PhaseReserved GPUAssignmentPhase = "Reserved"
+	PhaseReserved GPUReservationPhase = "Reserved"
 	// PhaseExpired means the duration has elapsed.
-	PhaseExpired GPUAssignmentPhase = "Expired"
+	PhaseExpired GPUReservationPhase = "Expired"
 	// PhaseReleasing means the claim is being released.
-	PhaseReleasing GPUAssignmentPhase = "Releasing"
+	PhaseReleasing GPUReservationPhase = "Releasing"
 	// PhaseFailed means the assignment cannot be fulfilled.
-	PhaseFailed GPUAssignmentPhase = "Failed"
+	PhaseFailed GPUReservationPhase = "Failed"
 )
 
-// Condition types of a GPUAssignment.
+// Condition types of a GPUReservation.
 const (
 	// ConditionReserved is true while a device is reserved for the assignment.
 	ConditionReserved = "Reserved"
@@ -69,7 +69,7 @@ const (
 	ConditionNamespaceEnabled = "NamespaceEnabled"
 )
 
-// Condition reasons of a GPUAssignment.
+// Condition reasons of a GPUReservation.
 const (
 	// ReasonAllocated means the claim has an allocated device.
 	ReasonAllocated = "Allocated"
@@ -141,11 +141,11 @@ const (
 	ReasonStoppingPods = "StoppingPods"
 )
 
-// GPUAssignmentStatus is the observed state of a GPUAssignment.
-type GPUAssignmentStatus struct {
+// GPUReservationStatus is the observed state of a GPUReservation.
+type GPUReservationStatus struct {
 	// Phase is the lifecycle phase.
 	// +optional
-	Phase GPUAssignmentPhase `json:"phase,omitempty"`
+	Phase GPUReservationPhase `json:"phase,omitempty"`
 
 	// ClaimName is the name of the ResourceClaim created for the assignment.
 	// +optional
@@ -208,10 +208,10 @@ type GPUAssignmentStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
-// GPUAssignment assigns a GPU slice to a namespace for a limited time.
+// GPUReservation assigns a GPU slice to a namespace for a limited time.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:resource:shortName=gpua
+// +kubebuilder:resource:shortName=gpur
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Pool",type=string,JSONPath=`.spec.pool`
 // +kubebuilder:printcolumn:name="Memory",type=string,JSONPath=`.spec.memory`
@@ -219,20 +219,20 @@ type GPUAssignmentStatus struct {
 // +kubebuilder:printcolumn:name="Device",type=string,JSONPath=`.status.device`
 // +kubebuilder:printcolumn:name="Expires",type=string,JSONPath=`.status.expiresAt`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
-type GPUAssignment struct {
+type GPUReservation struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	Spec   GPUAssignmentSpec   `json:"spec"`
-	Status GPUAssignmentStatus `json:"status,omitempty"`
+	Spec   GPUReservationSpec   `json:"spec"`
+	Status GPUReservationStatus `json:"status,omitempty"`
 }
 
-// GPUAssignmentList is a list of GPUAssignment.
+// GPUReservationList is a list of GPUReservation.
 // +kubebuilder:object:root=true
-type GPUAssignmentList struct {
+type GPUReservationList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
-	Items           []GPUAssignment `json:"items"`
+	Items           []GPUReservation `json:"items"`
 }
 
 func init() {

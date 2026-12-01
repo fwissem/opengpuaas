@@ -11,8 +11,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 
-	"github.com/fwissem/dra-gpu-portal/internal/inventory"
-	"github.com/fwissem/dra-gpu-portal/internal/placement"
+	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/placement"
 )
 
 // Cards reserved for whole-card use (docs/architecture.md, section 5,
@@ -146,7 +146,7 @@ func exclusionValues(excl *cardExclusion) []string {
 // controller may get only that one ConfigMap, so none is cached. Without
 // --policy-params, or while the ConfigMap does not exist, no card is
 // reserved.
-func (r *GPUAssignmentReconciler) fullCardOnly(ctx context.Context, pool string) (map[string]bool, error) {
+func (r *GPUReservationReconciler) fullCardOnly(ctx context.Context, pool string) (map[string]bool, error) {
 	if r.cfg.PolicyParams.Name == "" {
 		return nil, nil
 	}

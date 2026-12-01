@@ -17,9 +17,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
-	"github.com/fwissem/dra-gpu-portal/internal/metricsauth"
-	"github.com/fwissem/dra-gpu-portal/internal/portal/ui"
+	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/metricsauth"
+	"github.com/fwissem/opengpuaas/internal/portal/ui"
 )
 
 // Timeouts and limits of every listener.
@@ -86,7 +86,7 @@ func RegisterMetrics(reg prometheus.Registerer) error {
 	return auth.RegisterMetrics(reg)
 }
 
-// Kube is what the portal needs of the API: reads, and the GPUAssignment
+// Kube is what the portal needs of the API: reads, and the GPUReservation
 // writes it makes on a user's behalf after checking the user. A
 // controller-runtime client.Client is one.
 //
@@ -134,7 +134,7 @@ type Server struct {
 
 // NewServer returns a server for cfg, which must be valid.
 // A template that does not parse is an error the caller must treat as fatal.
-// kube reads the objects behind the pages and makes the GPUAssignment
+// kube reads the objects behind the pages and makes the GPUReservation
 // writes.
 func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, namespaces *Namespaces, csrf *auth.CSRF, inv *Inventory, kube Kube, log *slog.Logger) (*Server, error) {
 	pages, err := parsePages(ui.Templates())

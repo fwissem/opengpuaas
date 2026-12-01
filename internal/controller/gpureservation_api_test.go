@@ -13,13 +13,13 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
-func newAssignment(name string) *v1alpha1.GPUAssignment {
-	return &v1alpha1.GPUAssignment{
+func newAssignment(name string) *v1alpha1.GPUReservation {
+	return &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-		Spec: v1alpha1.GPUAssignmentSpec{
+		Spec: v1alpha1.GPUReservationSpec{
 			Pool:     testDeviceClass,
 			Memory:   resource.MustParse("20Gi"),
 			Duration: metav1.Duration{Duration: 72 * time.Hour},
@@ -29,7 +29,7 @@ func newAssignment(name string) *v1alpha1.GPUAssignment {
 
 // updateAssignment applies mutate to the latest version of ga and updates it,
 // retrying on conflicts with the controller's own writes.
-func updateAssignment(ctx context.Context, ga *v1alpha1.GPUAssignment, mutate func(*v1alpha1.GPUAssignment)) error {
+func updateAssignment(ctx context.Context, ga *v1alpha1.GPUReservation, mutate func(*v1alpha1.GPUReservation)) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), ga); err != nil {
 			return err
@@ -42,7 +42,7 @@ func updateAssignment(ctx context.Context, ga *v1alpha1.GPUAssignment, mutate fu
 // The assignments of these tests live in the default namespace, which is not
 // opted in: the controller marks them Failed and creates nothing.
 
-func TestGPUAssignmentCreateAndRead(t *testing.T) {
+func TestGPUReservationCreateAndRead(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -51,7 +51,7 @@ func TestGPUAssignmentCreateAndRead(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 
-	var got v1alpha1.GPUAssignment
+	var got v1alpha1.GPUReservation
 	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &got); err != nil {
 		t.Fatalf("get: %v", err)
 	}
@@ -63,13 +63,13 @@ func TestGPUAssignmentCreateAndRead(t *testing.T) {
 	}
 }
 
-func TestGPUAssignmentRejectsMissingMemory(t *testing.T) {
+func TestGPUReservationRejectsMissingMemory(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	ga := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": v1alpha1.GroupVersion.String(),
-		"kind":       "GPUAssignment",
+		"kind":       "GPUReservation",
 		"metadata":   map[string]any{"name": "no-memory", "namespace": "default"},
 		"spec":       map[string]any{"duration": "72h"},
 	}}
@@ -79,7 +79,7 @@ func TestGPUAssignmentRejectsMissingMemory(t *testing.T) {
 	}
 }
 
-func TestGPUAssignmentRejectsNonPositiveDuration(t *testing.T) {
+func TestGPUReservationRejectsNonPositiveDuration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -91,7 +91,7 @@ func TestGPUAssignmentRejectsNonPositiveDuration(t *testing.T) {
 	}
 }
 
-func TestGPUAssignmentMemoryIsImmutable(t *testing.T) {
+func TestGPUReservationMemoryIsImmutable(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -102,7 +102,7 @@ func TestGPUAssignmentMemoryIsImmutable(t *testing.T) {
 
 	// The controller writes the assignment concurrently, so update the
 	// latest version.
-	err := updateAssignment(ctx, ga, func(ga *v1alpha1.GPUAssignment) {
+	err := updateAssignment(ctx, ga, func(ga *v1alpha1.GPUReservation) {
 		ga.Spec.Memory = resource.MustParse("40Gi")
 	})
 	if !apierrors.IsInvalid(err) {
@@ -110,7 +110,7 @@ func TestGPUAssignmentMemoryIsImmutable(t *testing.T) {
 	}
 }
 
-func TestGPUAssignmentDurationIsMutable(t *testing.T) {
+func TestGPUReservationDurationIsMutable(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -119,14 +119,14 @@ func TestGPUAssignmentDurationIsMutable(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 
-	err := updateAssignment(ctx, ga, func(ga *v1alpha1.GPUAssignment) {
+	err := updateAssignment(ctx, ga, func(ga *v1alpha1.GPUReservation) {
 		ga.Spec.Duration = metav1.Duration{Duration: 96 * time.Hour}
 	})
 	if err != nil {
 		t.Fatalf("update of duration: %v", err)
 	}
 
-	var got v1alpha1.GPUAssignment
+	var got v1alpha1.GPUReservation
 	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &got); err != nil {
 		t.Fatalf("get: %v", err)
 	}
@@ -135,13 +135,13 @@ func TestGPUAssignmentDurationIsMutable(t *testing.T) {
 	}
 }
 
-func TestGPUAssignmentRejectsMissingPool(t *testing.T) {
+func TestGPUReservationRejectsMissingPool(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	ga := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": v1alpha1.GroupVersion.String(),
-		"kind":       "GPUAssignment",
+		"kind":       "GPUReservation",
 		"metadata":   map[string]any{"name": "no-pool", "namespace": "default"},
 		"spec":       map[string]any{"memory": "20Gi", "duration": "72h"},
 	}}
@@ -150,7 +150,7 @@ func TestGPUAssignmentRejectsMissingPool(t *testing.T) {
 	}
 }
 
-func TestGPUAssignmentPoolIsImmutable(t *testing.T) {
+func TestGPUReservationPoolIsImmutable(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -158,7 +158,7 @@ func TestGPUAssignmentPoolIsImmutable(t *testing.T) {
 	if err := k8sClient.Create(ctx, ga); err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	err := updateAssignment(ctx, ga, func(ga *v1alpha1.GPUAssignment) {
+	err := updateAssignment(ctx, ga, func(ga *v1alpha1.GPUReservation) {
 		ga.Spec.Pool = testPoolB
 	})
 	if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "pool is immutable") {

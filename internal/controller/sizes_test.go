@@ -18,28 +18,28 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
-	"github.com/fwissem/dra-gpu-portal/internal/inventory"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
 // The suite's pools (see createDeviceClasses): pool a offers 20Gi and 80Gi
 // without counters, pool b offers 40Gi and 80Gi on two cards whose full devices
 // and partitions share the counters of gpu-0-counters and gpu-1-counters.
 
-func onPool(pool, memory string) func(*v1alpha1.GPUAssignment) {
-	return func(g *v1alpha1.GPUAssignment) {
+func onPool(pool, memory string) func(*v1alpha1.GPUReservation) {
+	return func(g *v1alpha1.GPUReservation) {
 		g.Spec.Pool = pool
 		g.Spec.Memory = resource.MustParse(memory)
 	}
 }
 
-func reservedCondition(g *v1alpha1.GPUAssignment) *metav1.Condition {
+func reservedCondition(g *v1alpha1.GPUReservation) *metav1.Condition {
 	return meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionReserved)
 }
 
 // releaseAssignment deletes the assignment and waits until it and its claim
 // are gone, so the device is free for the next test.
-func releaseAssignment(t *testing.T, ga *v1alpha1.GPUAssignment) {
+func releaseAssignment(t *testing.T, ga *v1alpha1.GPUReservation) {
 	t.Helper()
 	if err := k8sClient.Delete(testCtx(t), ga); client.IgnoreNotFound(err) != nil {
 		t.Fatalf("delete assignment %s: %v", ga.Name, err)
@@ -116,9 +116,9 @@ func setBlockerAllocation(t *testing.T, c *resourcev1.ResourceClaim, device stri
 
 // waitNoCapacity waits for Pending with reason NoCapacity and checks that no
 // claim was created.
-func waitNoCapacity(t *testing.T, ga *v1alpha1.GPUAssignment, wantMsg string) {
+func waitNoCapacity(t *testing.T, ga *v1alpha1.GPUReservation, wantMsg string) {
 	t.Helper()
-	got := waitForAssignment(t, ga, "phase Pending, reason NoCapacity", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, "phase Pending, reason NoCapacity", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhasePending &&
 			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonNoCapacity)
 	})
@@ -134,13 +134,13 @@ func waitNoCapacity(t *testing.T, ga *v1alpha1.GPUAssignment, wantMsg string) {
 // reserveOn takes an assignment that has, or is about to get, a claim to
 // Reserved on the given device of pool b. The release must come from a watch,
 // not from noCapacityRequeue: waitTimeout is shorter.
-func reserveOn(t *testing.T, ga *v1alpha1.GPUAssignment, device string) {
+func reserveOn(t *testing.T, ga *v1alpha1.GPUReservation, device string) {
 	t.Helper()
 	pod := waitForPod(t, ga)
 	allocateDevice(t, ga, pod, testDriverB, testSlicePool, device)
 	waitForPodGone(t, ga)
 	removeEntry(t, ga, pod.UID)
-	got := waitForAssignment(t, ga, "phase Reserved", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, "phase Reserved", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved
 	})
 	if got.Status.Device != device {
@@ -164,14 +164,14 @@ func TestAssignmentUnknownSize(t *testing.T) {
 		{"30gi-b", testPoolB, "30Gi", "pool " + testPoolB + " does not offer 30Gi; sizes: 40Gi, 80Gi (nearest larger: 40Gi)"},
 		{"10gi-b", testPoolB, "10Gi", "pool " + testPoolB + " does not offer 10Gi; sizes: 40Gi, 80Gi (nearest larger: 40Gi)"},
 	}
-	var created []*v1alpha1.GPUAssignment
+	var created []*v1alpha1.GPUReservation
 	for _, tt := range tests {
 		created = append(created, createAssignment(t, ns, tt.name, time.Hour, onPool(tt.pool, tt.memory)))
 	}
 	for i, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ga := created[i]
-			got := waitForAssignment(t, ga, "phase Failed, reason UnknownSize", func(g *v1alpha1.GPUAssignment) bool {
+			got := waitForAssignment(t, ga, "phase Failed, reason UnknownSize", func(g *v1alpha1.GPUReservation) bool {
 				return g.Status.Phase == v1alpha1.PhaseFailed &&
 					hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonUnknownSize)
 			})
@@ -195,7 +195,7 @@ func TestAssignmentUnknownSize(t *testing.T) {
 func TestAssignmentUnknownSizeRecovers(t *testing.T) {
 	ns := newNamespace(t, true)
 	ga := createAssignment(t, ns, "size-later", time.Hour, onPool(testDeviceClass, "10Gi"))
-	waitForAssignment(t, ga, "phase Failed, reason UnknownSize", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, "phase Failed, reason UnknownSize", func(g *v1alpha1.GPUReservation) bool {
 		return hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonUnknownSize)
 	})
 
@@ -204,7 +204,7 @@ func TestAssignmentUnknownSizeRecovers(t *testing.T) {
 		t.Fatalf("create slice: %v", err)
 	}
 	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), slice) })
-	waitForAssignment(t, ga, "claim created once the size is offered", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, "claim created once the size is offered", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhasePending &&
 			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForAllocation)
 	})

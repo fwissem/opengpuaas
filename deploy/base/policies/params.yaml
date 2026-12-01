@@ -1,9 +1,9 @@
-# Parameters of gpuassignment-policy, the only policy that reads parameters.
+# Parameters of gpureservation-policy, the only policy that reads parameters.
 # Keep them in step with the controller's arguments in
 # deploy/base/controller/deployment.yaml and with the literal variables of
 # the other policies: an overlay that changes --pools, --opt-in-label
 # or --max-duration must patch the same value here and there.
-# policy-params-protection lets only whoever may update gpuassignment-policy change
+# policy-params-protection lets only whoever may update gpureservation-policy change
 # this ConfigMap.
 #
 # The keys sizes.<pool> (for example sizes.gpu-b.example.com: 40Gi,80Gi) are
@@ -16,21 +16,21 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: dra-gpu-portal-policy-params
-  namespace: dra-gpu-portal
+  name: opengpuaas-policy-params
+  namespace: opengpuaas
   labels:
     app.kubernetes.io/component: admission-policies
 data:
-  # Namespace label that must be "true" for a GPUAssignment to be admitted.
-  optInLabel: gaas/enabled
+  # Namespace label that must be "true" for a GPUReservation to be admitted.
+  optInLabel: opengpuaas/enabled
   # The controller's ServiceAccount: the only identity that removes the
   # release finalizer.
-  controllerServiceAccount: system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller
+  controllerServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-controller
   # The portal's ServiceAccount. It may set spec.requester on behalf of a user.
-  portalServiceAccount: system:serviceaccount:dra-gpu-portal:dra-gpu-portal-portal
-  # The pools a GPUAssignment may name in spec.pool, comma-separated: the
+  portalServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-portal
+  # The pools a GPUReservation may name in spec.pool, comma-separated: the
   # controller's --pools.
   pools: gpu-a.example.com,gpu-b.example.com
   # Longest spec.duration, unless the namespace annotation
-  # gaas.dra-gpu-portal.io/max-duration sets another one.
+  # opengpuaas.io/max-duration sets another one.
   maxDuration: 168h

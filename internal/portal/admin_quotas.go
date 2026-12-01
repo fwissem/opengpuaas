@@ -19,12 +19,12 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
-	"github.com/fwissem/dra-gpu-portal/internal/sysns"
+	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/sysns"
 )
 
 // The GPU quotas the portal manages: one ResourceQuota per namespace and
-// pool, named managedQuotaName(pool), labelled managed-by dra-gpu-portal,
+// pool, named managedQuotaName(pool), labelled managed-by opengpuaas,
 // with the pool's device count (quotaResourceName) as its only hard limit.
 // Other quotas that name a pool are shown and never written. The admission
 // policy portal-quota-protection (deploy/base/policies) holds the portal's
@@ -32,7 +32,7 @@ import (
 // isManagedQuota checks the same rules first, for a clear message.
 const (
 	// AnnotationPool names the pool of a quota the portal manages.
-	AnnotationPool = "gaas.dra-gpu-portal.io/pool"
+	AnnotationPool = "opengpuaas.io/pool"
 	// fieldDevices is the device count of a quota form, fieldResourceVersion
 	// the version of the quota the page showed.
 	fieldDevices         = "devices"

@@ -14,7 +14,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 const csrfField = "csrf_token"
@@ -179,7 +179,7 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 		if want := "namespace " + mine + " has no GPU quota for pool " + noQuota; !strings.Contains(resp, want) || !strings.Contains(resp, `class="alert alert-danger"`) {
 			t.Errorf("the refusal on pool %s does not say %q; body %.800s", noQuota, want, resp)
 		}
-		noQuotaGA := &v1alpha1.GPUAssignment{}
+		noQuotaGA := &v1alpha1.GPUReservation{}
 		if err := k8sClient.Get(context.Background(), client.ObjectKey{Namespace: mine, Name: "portal-noquota"}, noQuotaGA); !apierrors.IsNotFound(err) {
 			t.Fatalf("a refused POST /assign created portal-noquota: %v", err)
 		}
@@ -190,7 +190,7 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 	form.fields.Set("size", "20Gi")
 	form.fields.Set("duration", "1h")
 	form.fields.Set("name", name)
-	ga := &v1alpha1.GPUAssignment{}
+	ga := &v1alpha1.GPUReservation{}
 	ga.Namespace, ga.Name = mine, name
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -210,18 +210,18 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 			t.Fatalf("POST /assign %s: %d (%v), want 403", what, code, err)
 		}
 	}
-	if err := k8sClient.Get(context.Background(), client.ObjectKeyFromObject(ga), &v1alpha1.GPUAssignment{}); !apierrors.IsNotFound(err) {
+	if err := k8sClient.Get(context.Background(), client.ObjectKeyFromObject(ga), &v1alpha1.GPUReservation{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("a refused POST /assign created %s: %v", name, err)
 	}
 	code, loc, resp, err := portalPost(session, host, "/assign", form.fields)
 	if err != nil || code != http.StatusSeeOther || loc != "/namespaces#"+mine+"/"+name {
 		t.Fatalf("POST /assign: %d Location %q (%v); body %.500s", code, loc, err, resp)
 	}
-	reserved := waitForAssignment(t, ga, 3*time.Minute, "the portal's assignment Reserved", func(g *v1alpha1.GPUAssignment) bool {
+	reserved := waitForAssignment(t, ga, 3*time.Minute, "the portal's assignment Reserved", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.Device != "" && g.Status.ExpiresAt != nil
 	})
-	if reserved.Spec.Requester != testUser || reserved.Labels["app.kubernetes.io/managed-by"] != "dra-gpu-portal" ||
-		reserved.Annotations["gaas.dra-gpu-portal.io/requested-by"] != testUser {
+	if reserved.Spec.Requester != testUser || reserved.Labels["app.kubernetes.io/managed-by"] != "opengpuaas" ||
+		reserved.Annotations["opengpuaas.io/requested-by"] != testUser {
 		t.Errorf("the assignment does not record its requester: spec %+v labels %v annotations %v", reserved.Spec, reserved.Labels, reserved.Annotations)
 	}
 
@@ -254,7 +254,7 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 		t.Errorf("POST renew with a stale generation: %d (%v), want 409", code, err)
 	}
 	want := reserved.CreationTimestamp.Add(3 * time.Hour)
-	waitForAssignment(t, ga, time.Minute, "expiresAt moved to creation + 3h", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, time.Minute, "expiresAt moved to creation + 3h", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(want) && g.Status.Phase == v1alpha1.PhaseReserved
 	})
 
@@ -268,7 +268,7 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 		t.Fatalf("POST release: %d Location %q (%v); body %.500s", code, loc, err, resp)
 	}
 	poll(t, 2*time.Minute, "the released assignment is gone", func(ctx context.Context) (bool, string) {
-		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &v1alpha1.GPUAssignment{})
+		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &v1alpha1.GPUReservation{})
 		return apierrors.IsNotFound(err), fmt.Sprintf("get: %v", err)
 	})
 }

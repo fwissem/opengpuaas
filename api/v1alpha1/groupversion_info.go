@@ -1,7 +1,7 @@
-// Package v1alpha1 contains the API types of the gaas.dra-gpu-portal.io group.
+// Package v1alpha1 contains the API types of the opengpuaas.io group.
 //
 // +kubebuilder:object:generate=true
-// +groupName=gaas.dra-gpu-portal.io
+// +groupName=opengpuaas.io
 package v1alpha1
 
 import (
@@ -12,7 +12,7 @@ import (
 
 var (
 	// GroupVersion is the group and version used to register these objects.
-	GroupVersion = schema.GroupVersion{Group: "gaas.dra-gpu-portal.io", Version: "v1alpha1"}
+	GroupVersion = schema.GroupVersion{Group: "opengpuaas.io", Version: "v1alpha1"}
 
 	// SchemeBuilder collects the functions that add the types of this package
 	// to a scheme. It uses the apimachinery builder because the
@@ -25,7 +25,7 @@ var (
 
 // addKnownTypes registers the kinds of this package for GroupVersion.
 func addKnownTypes(s *runtime.Scheme) error {
-	s.AddKnownTypes(GroupVersion, &GPUAssignment{}, &GPUAssignmentList{}, &DRAGPUPortal{}, &DRAGPUPortalList{})
+	s.AddKnownTypes(GroupVersion, &GPUReservation{}, &GPUReservationList{}, &OpenGPUaaS{}, &OpenGPUaaSList{})
 	metav1.AddToGroupVersion(s, GroupVersion)
 	return nil
 }

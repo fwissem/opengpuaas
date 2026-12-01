@@ -9,7 +9,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // allocationClaimRef is the name of the claim in the allocation pod's spec.
@@ -32,7 +32,7 @@ const allocationPodDeadline int64 = 300
 // effect of that taint key: the claim's device is on one node, and a GPU
 // node is often tainted. controller-restrictions-pods admits exactly this
 // shape for the keys it lists.
-func buildAllocationPod(ga *v1alpha1.GPUAssignment, claimName, image string, tolerationKeys []string) *corev1.Pod {
+func buildAllocationPod(ga *v1alpha1.GPUReservation, claimName, image string, tolerationKeys []string) *corev1.Pod {
 	podLabels := objectLabels(ga)
 	podLabels[LabelRole] = RoleAllocation
 	var tolerations []corev1.Toleration

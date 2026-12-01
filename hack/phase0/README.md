@@ -40,7 +40,7 @@ fails, and ends with a table of PASS/FAIL/INFO/SKIP counts and log paths.
 Its exit code is 0 only if every script exited 0.
 
 Each script creates its own namespace `phase0-<name>`, labelled
-`dra-gpu-portal/test=true`. An EXIT trap deletes everything the script
+`opengpuaas/test=true`. An EXIT trap deletes everything the script
 created, including the cluster-scoped policy and binding of script 10. A
 script first removes leftovers from an aborted run, so you can simply run it
 again.
@@ -67,8 +67,8 @@ object dump.
 | `07-node-memory.sh` | 7 | The node has enough memory left for the test pods: it prints allocatable memory, the sum of requests and actual usage, and passes if allocatable minus requests is more than 256Mi. This script is read-only. |
 | `08-shared-claim-and-release.sh` | 8, 11 | [8] One claim can be shared by a holder pod and a client pod: both appear in `reservedFor`, the client gets the device as `GPU_DEVICE_*` env. Deleting the client keeps the claim allocated. Deleting the last pod deallocates it. [11] A pod that lists the claim only in `spec.resourceClaims` keeps it reserved but gets no device injected. |
 | `09-notebook-image.sh` | 9 | The RHOAI workbench image pulls and starts: pull time, image size, Jupyter ready line in the log, and memory use after 60s. |
-| `10-vap-write-protection.sh` | 10 | A ValidatingAdmissionPolicy on `resourceclaims` and `resourceclaimtemplates` (CREATE/UPDATE/DELETE, namespaces labelled `gaas/enabled=true`) denies users, cluster-admin included, and allows the portal controller's ServiceAccount. It does not break the scheduler, which adds a finalizer with a normal UPDATE. It does not break the resourceclaim controller, garbage collection or claim generation from templates. |
-| `12-nonpod-reservation.sh` | 12 | A claim can stay allocated with no pod when a non-pod consumer (a `gpuassignments.gaas.example.com` reference) is in `status.reservedFor`. Pods can still join and leave. [12-b] shows whether such an entry can be written before the claim is allocated. |
+| `10-vap-write-protection.sh` | 10 | A ValidatingAdmissionPolicy on `resourceclaims` and `resourceclaimtemplates` (CREATE/UPDATE/DELETE, namespaces labelled `opengpuaas/enabled=true`) denies users, cluster-admin included, and allows the portal controller's ServiceAccount. It does not break the scheduler, which adds a finalizer with a normal UPDATE. It does not break the resourceclaim controller, garbage collection or claim generation from templates. |
+| `12-nonpod-reservation.sh` | 12 | A claim can stay allocated with no pod when a non-pod consumer (a `gpureservations.opengpuaas.example.com` reference) is in `status.reservedFor`. Pods can still join and leave. [12-b] shows whether such an entry can be written before the claim is allocated. |
 
 ## Conclusions the orchestrator must draw
 

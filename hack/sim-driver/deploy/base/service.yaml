@@ -4,11 +4,11 @@ metadata:
   name: dra-sim-driver-a-metrics
   labels:
     app.kubernetes.io/component: kubeletplugin
-    dra-gpu-portal/pool: a
+    opengpuaas/pool: a
 spec:
   selector:
     app.kubernetes.io/component: kubeletplugin
-    dra-gpu-portal/pool: a
+    opengpuaas/pool: a
   ports:
     - name: metrics
       protocol: TCP
@@ -21,11 +21,11 @@ metadata:
   name: dra-sim-driver-b-metrics
   labels:
     app.kubernetes.io/component: kubeletplugin
-    dra-gpu-portal/pool: b
+    opengpuaas/pool: b
 spec:
   selector:
     app.kubernetes.io/component: kubeletplugin
-    dra-gpu-portal/pool: b
+    opengpuaas/pool: b
   ports:
     - name: metrics
       protocol: TCP

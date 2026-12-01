@@ -1,4 +1,4 @@
-module github.com/fwissem/dra-gpu-portal
+module github.com/fwissem/opengpuaas
 
 go 1.27.0
 

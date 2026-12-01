@@ -1,7 +1,7 @@
 # What the controller's ServiceAccount may delete or update among
-# GPUAssignments (docs/architecture.md, section 9, "Constraining the
+# GPUReservations (docs/architecture.md, section 9, "Constraining the
 # controller itself").
-# Its ClusterRole has delete on gpuassignments so that it can delete an
+# Its ClusterRole has delete on gpureservations so that it can delete an
 # expired assignment at its deletion date (internal/controller/expiry.go,
 # deleteExpired). RBAC cannot narrow that right to expired assignments; this
 # policy does: the controller may delete an assignment only when the stored
@@ -16,9 +16,9 @@
 # it could delete it. A deletecollection request is admitted object by object
 # as DELETE, and the ClusterRole does not grant it.
 #
-# The ClusterRole also has update and patch on gpuassignments, which the
+# The ClusterRole also has update and patch on gpureservations, which the
 # controller uses only to add and remove its release finalizer
-# (internal/controller/gpuassignment_controller.go). On the main resource
+# (internal/controller/gpureservation_controller.go). On the main resource
 # it may therefore change neither the spec nor metadata.ownerReferences: an
 # owner reference to a missing owner would let the garbage collector delete
 # a live assignment under its own identity, around the DELETE check above.
@@ -40,10 +40,10 @@ spec:
   failurePolicy: Fail
   matchConstraints:
     resourceRules:
-      - apiGroups: ["gaas.dra-gpu-portal.io"]
+      - apiGroups: ["opengpuaas.io"]
         apiVersions: ["*"]
         operations: ["UPDATE", "DELETE"]
-        resources: ["gpuassignments"]
+        resources: ["gpureservations"]
   matchConditions:
     - name: is-a-service-account
       expression: request.userInfo.username.startsWith("system:serviceaccount:")
@@ -51,7 +51,7 @@ spec:
     # Settings: overlays patch these variables (keep them first, the example
     # overlay addresses them by index).
     - name: controllerServiceAccount
-      expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+      expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     # Which request this is.
     - name: isController
       expression: request.userInfo.username == variables.controllerServiceAccount
@@ -76,18 +76,18 @@ spec:
     - expression: >-
         !variables.checkDelete ||
         (variables.expiredPhase && variables.expiredCondition && variables.hasDeleteAfter)
-      message: "the GPU portal controller may delete only an expired GPUAssignment (phase Expired, condition Expired True) with a published deletion date (status.deleteAfter)"
+      message: "the GPU portal controller may delete only an expired GPUReservation (phase Expired, condition Expired True) with a published deletion date (status.deleteAfter)"
       reason: Forbidden
     - expression: >-
         !variables.checkUpdate ||
         (has(object.metadata.ownerReferences) == has(oldObject.metadata.ownerReferences) &&
         (!has(object.metadata.ownerReferences) || object.metadata.ownerReferences == oldObject.metadata.ownerReferences))
-      message: "the GPU portal controller may not change the owner references of a GPUAssignment"
+      message: "the GPU portal controller may not change the owner references of a GPUReservation"
       reason: Forbidden
     - expression: >-
         !variables.checkUpdate ||
         (has(object.spec) == has(oldObject.spec) && (!has(object.spec) || object.spec == oldObject.spec))
-      message: "the GPU portal controller may not change the spec of a GPUAssignment"
+      message: "the GPU portal controller may not change the spec of a GPUReservation"
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

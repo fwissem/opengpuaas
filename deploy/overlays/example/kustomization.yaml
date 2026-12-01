@@ -6,8 +6,8 @@ kind: Kustomization
 resources:
   - ../../base
 images:
-  - name: example.invalid/dra-gpu-portal
-    newName: registry.example.com/dra-gpu-portal
+  - name: example.invalid/opengpuaas
+    newName: registry.example.com/opengpuaas
     # Placeholder digest. Replace with the digest of the built image.
     digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
   # The portal's login proxy: the Red Hat oauth-proxy image, or its copy in
@@ -20,29 +20,29 @@ images:
     digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
 # The portal's two Secrets are not part of any overlay (no secret in a
 # repository, public or private). Create them once, in the application's
-# namespace, and give the OAuth client dra-gpu-portal the same client secret
+# namespace, and give the OAuth client opengpuaas the same client secret
 # and the Route's callback (after the first apply, once the Route has a host):
 # (bash; no secret appears on a command line: the values go through pipes
 # and a private file, and printf is a shell builtin)
-#   head -c 24 /dev/urandom | base64 | tr -d '\n' | oc -n dra-gpu-portal \
-#     create secret generic dra-gpu-portal-portal-session --from-file=session_secret=/dev/stdin
+#   head -c 24 /dev/urandom | base64 | tr -d '\n' | oc -n opengpuaas \
+#     create secret generic opengpuaas-portal-session --from-file=session_secret=/dev/stdin
 #   secret="$(head -c 32 /dev/urandom | base64 | tr -d '/+=\n')"
-#   printf '%s' "$secret" | oc -n dra-gpu-portal \
-#     create secret generic dra-gpu-portal-portal-oauth-client --from-file=client_secret=/dev/stdin
-#   host="$(oc -n dra-gpu-portal get route dra-gpu-portal -o jsonpath='{.spec.host}')"
+#   printf '%s' "$secret" | oc -n opengpuaas \
+#     create secret generic opengpuaas-portal-oauth-client --from-file=client_secret=/dev/stdin
+#   host="$(oc -n opengpuaas get route opengpuaas -o jsonpath='{.spec.host}')"
 #   patch="$(umask 077; mktemp)"
 #   printf '{"secret":"%s","redirectURIs":["https://%s/oauth/callback"]}' "$secret" "$host" > "$patch"
-#   oc patch oauthclient dra-gpu-portal --type=merge --patch-file="$patch"; rm -f "$patch"
+#   oc patch oauthclient opengpuaas --type=merge --patch-file="$patch"; rm -f "$patch"
 # The portal's public URL is not part of any overlay either: the portal
 # accepts a write only from the origin of its Route, read from the ConfigMap
-# dra-gpu-portal-portal-config (key publicURL, https://<route host>, no
+# opengpuaas-portal-config (key publicURL, https://<route host>, no
 # path), which scripts/install.sh writes. Keep it out of the overlay, so that
 # applying the overlay again never overwrites it. Without it the portal
 # serves its pages but refuses every write (503). To set it by hand, with
 # the host read above, then restart the portal, which reads it at start:
-#   oc -n dra-gpu-portal create configmap dra-gpu-portal-portal-config \
-#     --from-literal=publicURL="https://$host" --dry-run=client -o yaml | oc -n dra-gpu-portal apply -f -
-#   oc -n dra-gpu-portal rollout restart deployment/dra-gpu-portal-portal
+#   oc -n opengpuaas create configmap opengpuaas-portal-config \
+#     --from-literal=publicURL="https://$host" --dry-run=client -o yaml | oc -n opengpuaas apply -f -
+#   oc -n opengpuaas rollout restart deployment/opengpuaas-portal
 # Monitoring: deploy/base ships the ServiceMonitors, the reader role bound
 # to the platform Prometheus (openshift-monitoring/prometheus-k8s) and the
 # NetworkPolicies that admit it to the metrics ports (deploy/base/monitoring),
@@ -53,23 +53,23 @@ images:
 # patches:
 #   - target:
 #       kind: ServiceMonitor
-#       name: dra-gpu-portal-controller
+#       name: opengpuaas-controller
 #     patch: |-
 #       - op: replace
 #         path: /spec/endpoints/0/tlsConfig/serverName
-#         value: dra-gpu-portal-controller-metrics.my-namespace.svc
+#         value: opengpuaas-controller-metrics.my-namespace.svc
 #   - target:
 #       kind: ServiceMonitor
-#       name: dra-gpu-portal-portal
+#       name: opengpuaas-portal
 #     patch: |-
 #       - op: replace
 #         path: /spec/endpoints/0/tlsConfig/serverName
-#         value: dra-gpu-portal-portal-metrics.my-namespace.svc
+#         value: opengpuaas-portal-metrics.my-namespace.svc
 #   # Namespace rename, mandatory (Kustomize does not rewrite it; without it every
-#   # GPUAssignment write is refused): the binding reads the parameters here.
+#   # GPUReservation write is refused): the binding reads the parameters here.
 #   - target:
 #       kind: ValidatingAdmissionPolicyBinding
-#       name: gpuassignment-policy
+#       name: gpureservation-policy
 #     patch: |-
 #       - op: replace
 #         path: /spec/paramRef/namespace
@@ -81,12 +81,12 @@ images:
 #     patch: |-
 #       - op: replace
 #         path: /spec/matchConditions/0/expression
-#         value: request.namespace == "my-namespace" && request.name == "dra-gpu-portal-policy-params"
+#         value: request.namespace == "my-namespace" && request.name == "opengpuaas-policy-params"
 # Example: give the portal's Route a fixed host instead of the generated one.
 # patches:
 #   - target:
 #       kind: Route
-#       name: dra-gpu-portal
+#       name: opengpuaas
 #     patch: |-
 #       - op: add
 #         path: /spec/host
@@ -125,7 +125,7 @@ images:
 # patches:
 #   - target:
 #       kind: Deployment
-#       name: dra-gpu-portal-controller
+#       name: opengpuaas-controller
 #     patch: |-
 #       - op: replace
 #         path: /spec/template/spec/containers/0/args/3
@@ -157,7 +157,7 @@ images:
 #   # parentUUID (the portal's defaults, so the two entries may be dropped).
 #   - target:
 #       kind: Deployment
-#       name: dra-gpu-portal-portal
+#       name: opengpuaas-portal
 #     patch: |-
 #       - op: replace
 #         path: /spec/template/spec/containers/0/args/10
@@ -166,7 +166,7 @@ images:
 # The admission policies carry the same settings, and overlays that change the
 # controller's args must change them there too, or the policies refuse the
 # controller's allocation pods and claims, or the users' requests:
-#  - gpuassignment-policy reads the ConfigMap dra-gpu-portal-policy-params
+#  - gpureservation-policy reads the ConfigMap opengpuaas-policy-params
 #    (deploy/base/policies/params.yaml): pools (comma-separated), optInLabel, maxDuration,
 #    controllerServiceAccount, portalServiceAccount. The controller adds the
 #    keys sizes.<pool> itself (do not patch them);
@@ -178,7 +178,7 @@ images:
 # patches:
 #   - target:
 #       kind: ConfigMap
-#       name: dra-gpu-portal-policy-params
+#       name: opengpuaas-policy-params
 #     patch: |-
 #       - op: replace
 #         path: /data/pools
@@ -199,7 +199,7 @@ images:
 #     patch: |-
 #       - op: replace
 #         path: /spec/variables/0/expression
-#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
 #   # variables[0] controllerServiceAccount, [1] pools
 #   - target:
 #       kind: ValidatingAdmissionPolicy
@@ -207,7 +207,7 @@ images:
 #     patch: |-
 #       - op: replace
 #         path: /spec/variables/0/expression
-#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
 #       - op: replace
 #         path: /spec/variables/1/expression
 #         value: '["gpu-a.example.com", "gpu-b.example.com"]'
@@ -218,7 +218,7 @@ images:
 #     patch: |-
 #       - op: replace
 #         path: /spec/variables/0/expression
-#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
 #       - op: replace
 #         path: /spec/variables/1/expression
 #         value: '["gpu-a.example.com", "gpu-b.example.com"]'
@@ -231,7 +231,7 @@ images:
 #     patch: |-
 #       - op: replace
 #         path: /spec/variables/0/expression
-#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-portal"'
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
 #   # variables[0] portalServiceAccount, [1] optInLabel: the identity whose
 #   # namespace writes this policy constrains, and the one label it may change
 #   # (--opt-in-label). The portal checks this fence at start too.
@@ -241,10 +241,10 @@ images:
 #     patch: |-
 #       - op: replace
 #         path: /spec/variables/0/expression
-#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-portal"'
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
 #       - op: replace
 #         path: /spec/variables/1/expression
-#         value: '"gaas/enabled"'
+#         value: '"opengpuaas/enabled"'
 #   # variables[0] pools, [1] extendedResourceNames (the class's
 #   # spec.extendedResourceName, if it sets one)
 #   - target:
@@ -264,7 +264,7 @@ images:
 #     patch: |-
 #       - op: replace
 #         path: /spec/variables/0/expression
-#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
 #   # variables[0] controllerServiceAccount
 #   - target:
 #       kind: ValidatingAdmissionPolicy
@@ -272,7 +272,7 @@ images:
 #     patch: |-
 #       - op: replace
 #         path: /spec/variables/0/expression
-#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
 #   # variables[0] controllerServiceAccount, [1] optInLabel, [2] allocationPodImage,
 #   # [3] allocationPodTolerationKeys (the keys of --allocation-pod-tolerations,
 #   # a CEL list of strings in the same order; [] in deploy/base)
@@ -282,10 +282,10 @@ images:
 #     patch: |-
 #       - op: replace
 #         path: /spec/variables/0/expression
-#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
 #       - op: replace
 #         path: /spec/variables/1/expression
-#         value: '"gaas/enabled"'
+#         value: '"opengpuaas/enabled"'
 #       - op: replace
 #         path: /spec/variables/2/expression
 #         value: '"registry.example.com/ubi9/ubi-micro@sha256:0000000000000000000000000000000000000000000000000000000000000000"'
@@ -299,10 +299,10 @@ images:
 #     patch: |-
 #       - op: replace
 #         path: /spec/variables/0/expression
-#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
 #       - op: replace
 #         path: /spec/variables/1/expression
-#         value: '"gaas/enabled"'
+#         value: '"opengpuaas/enabled"'
 #       - op: replace
 #         path: /spec/variables/2/expression
 #         value: '["gpu-a.example.com", "gpu-b.example.com"]'
@@ -313,4 +313,4 @@ images:
 #     patch: |-
 #       - op: replace
 #         path: /spec/variables/0/expression
-#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'

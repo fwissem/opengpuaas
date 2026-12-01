@@ -9,7 +9,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/fwissem/dra-gpu-portal/internal/portal/ui"
+	"github.com/fwissem/opengpuaas/internal/portal/ui"
 )
 
 func TestInventoryPage(t *testing.T) {

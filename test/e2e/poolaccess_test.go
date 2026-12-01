@@ -17,7 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // generousDevices is the quota the fixture grants for each pool: high enough
@@ -80,7 +80,7 @@ func TestNoPoolAccess(t *testing.T) {
 	createAssignment(t, denied)
 	want := "namespace " + ns + " has no GPU quota for pool " + b +
 		"; ask an administrator to grant access by creating a ResourceQuota with " + b + ".deviceclass.resource.k8s.io/devices"
-	waitForAssignment(t, denied, 2*time.Minute, "Failed with NoPoolAccess", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, denied, 2*time.Minute, "Failed with NoPoolAccess", func(g *v1alpha1.GPUReservation) bool {
 		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionReserved)
 		return g.Status.Phase == v1alpha1.PhaseFailed && c != nil && c.Status == metav1.ConditionFalse &&
 			c.Reason == v1alpha1.ReasonNoPoolAccess && c.Message == want
@@ -89,12 +89,12 @@ func TestNoPoolAccess(t *testing.T) {
 	granted := newAssignment(ns, "granted")
 	granted.Spec.Pool = a
 	createAssignment(t, granted)
-	waitForAssignment(t, granted, 3*time.Minute, "assignment on the granted pool Reserved", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, granted, 3*time.Minute, "assignment on the granted pool Reserved", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved
 	})
 
 	grantPool(t, ns, b)
-	waitForAssignment(t, denied, 3*time.Minute, "denied assignment Reserved after the quota", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, denied, 3*time.Minute, "denied assignment Reserved after the quota", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved
 	})
 }

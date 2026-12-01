@@ -1,4 +1,4 @@
-# What a GPUAssignment may ask for (docs/architecture.md, sections 4, 5 and 9).
+# What a GPUReservation may ask for (docs/architecture.md, sections 4, 5 and 9).
 # The controller checks the same limits and recomputes the expiry from the
 # creation time and the current duration on every reconcile, so a renewal
 # within the limits takes effect. This policy refuses a bad request up front
@@ -15,7 +15,7 @@
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: gpuassignment-policy
+  name: gpureservation-policy
   labels:
     app.kubernetes.io/component: admission-policies
 spec:
@@ -25,10 +25,10 @@ spec:
     kind: ConfigMap
   matchConstraints:
     resourceRules:
-      - apiGroups: ["gaas.dra-gpu-portal.io"]
+      - apiGroups: ["opengpuaas.io"]
         apiVersions: ["*"]
         operations: ["CREATE", "UPDATE"]
-        resources: ["gpuassignments"]
+        resources: ["gpureservations"]
   variables:
     - name: isCreate
       expression: request.operation == "CREATE"
@@ -45,8 +45,8 @@ spec:
     - name: maxDuration
       expression: >-
         has(namespaceObject.metadata.annotations) &&
-        "gaas.dra-gpu-portal.io/max-duration" in namespaceObject.metadata.annotations
-        ? namespaceObject.metadata.annotations["gaas.dra-gpu-portal.io/max-duration"]
+        "opengpuaas.io/max-duration" in namespaceObject.metadata.annotations
+        ? namespaceObject.metadata.annotations["opengpuaas.io/max-duration"]
         : params.data.maxDuration
     # duration() fails on a malformed string, which would deny with an
     # evaluation error instead of a message, so the format is checked first.
@@ -83,10 +83,10 @@ spec:
     - name: hadReleaseFinalizer
       expression: >-
         !variables.isCreate && has(oldObject.metadata.finalizers) &&
-        "gaas.dra-gpu-portal.io/release" in oldObject.metadata.finalizers
+        "opengpuaas.io/release" in oldObject.metadata.finalizers
     - name: keepsReleaseFinalizer
       expression: >-
-        has(object.metadata.finalizers) && "gaas.dra-gpu-portal.io/release" in object.metadata.finalizers
+        has(object.metadata.finalizers) && "opengpuaas.io/release" in object.metadata.finalizers
     # Rule (f). spec.memory is an int-or-string: string() gives the string
     # as written, or the integer's digits, which quantity() reads the same.
     - name: memory
@@ -127,10 +127,10 @@ spec:
       reason: Forbidden
     # (b) The duration limit itself must be readable.
     - expression: "!variables.durationChanged || variables.maxDurationValid"
-      message: "the maximum duration configured for this namespace is not a valid duration: ask an administrator to fix the annotation gaas.dra-gpu-portal.io/max-duration"
+      message: "the maximum duration configured for this namespace is not a valid duration: ask an administrator to fix the annotation opengpuaas.io/max-duration"
       messageExpression: >-
         "the maximum duration configured for namespace " + request.namespace + " (" + variables.maxDuration +
-        ") is not a valid duration such as 72h: ask an administrator to fix the annotation gaas.dra-gpu-portal.io/max-duration"
+        ") is not a valid duration such as 72h: ask an administrator to fix the annotation opengpuaas.io/max-duration"
       reason: Forbidden
     # (b) spec.duration itself must be a positive duration.
     - expression: "!variables.durationChanged || variables.durationValid"
@@ -174,14 +174,14 @@ spec:
     # assignment before its claim is released: the claim would stay behind on
     # its delete-protection finalizer with the assignment's reservedFor entry,
     # and the device would never return to the pool. Break-glass: whoever may
-    # update gpuassignments/finalizers (cluster-admin; not edit, admin or
-    # gaas-admin) may remove it too, for an assignment the controller cannot
+    # update gpureservations/finalizers (cluster-admin; not edit, admin or
+    # opengpuaas-admin) may remove it too, for an assignment the controller cannot
     # release.
     - expression: >-
         !variables.hadReleaseFinalizer || variables.keepsReleaseFinalizer || variables.isController ||
-        authorizer.group("gaas.dra-gpu-portal.io").resource("gpuassignments").subresource("finalizers")
+        authorizer.group("opengpuaas.io").resource("gpureservations").subresource("finalizers")
           .namespace(request.namespace).name(request.name).check("update").allowed()
-      message: "the finalizer gaas.dra-gpu-portal.io/release is managed by the GPU portal controller and cannot be removed"
+      message: "the finalizer opengpuaas.io/release is managed by the GPU portal controller and cannot be removed"
       reason: Forbidden
     # (f) Only a size the pool offers, compared as quantities (40960Mi is
     # 40Gi), when the size or the pool is set or changes. Checked only once
@@ -217,13 +217,13 @@ spec:
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  name: gpuassignment-policy
+  name: gpureservation-policy
   labels:
     app.kubernetes.io/component: admission-policies
 spec:
-  policyName: gpuassignment-policy
+  policyName: gpureservation-policy
   paramRef:
-    name: dra-gpu-portal-policy-params
-    namespace: dra-gpu-portal
+    name: opengpuaas-policy-params
+    namespace: opengpuaas
     parameterNotFoundAction: Deny
   validationActions: ["Deny"]

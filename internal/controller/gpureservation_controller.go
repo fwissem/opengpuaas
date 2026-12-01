@@ -31,9 +31,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
-	"github.com/fwissem/dra-gpu-portal/internal/inventory"
-	"github.com/fwissem/dra-gpu-portal/internal/placement"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/placement"
 )
 
 const (
@@ -99,9 +99,9 @@ const (
 	eventPositionFallback = "PositionFallback"
 )
 
-// GPUAssignmentReconciler turns a GPUAssignment into a ResourceClaim that is
+// GPUReservationReconciler turns a GPUReservation into a ResourceClaim that is
 // allocated and reserved for the assignment as long as it exists.
-type GPUAssignmentReconciler struct {
+type GPUReservationReconciler struct {
 	client    client.Client
 	apiReader client.Reader
 	recorder  record.EventRecorder
@@ -121,8 +121,8 @@ type GPUAssignmentReconciler struct {
 	grace *atomic.Int64
 }
 
-// NewGPUAssignmentReconciler builds the reconciler from the manager.
-func NewGPUAssignmentReconciler(mgr ctrl.Manager, cfg Config) (*GPUAssignmentReconciler, error) {
+// NewGPUReservationReconciler builds the reconciler from the manager.
+func NewGPUReservationReconciler(mgr ctrl.Manager, cfg Config) (*GPUReservationReconciler, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid controller configuration: %w", err)
 	}
@@ -132,7 +132,7 @@ func NewGPUAssignmentReconciler(mgr ctrl.Manager, cfg Config) (*GPUAssignmentRec
 	initExpiryMetrics(cfg.Pools)
 	grace := &atomic.Int64{}
 	grace.Store(int64(*cfg.ExpiryGrace))
-	return &GPUAssignmentReconciler{
+	return &GPUReservationReconciler{
 		position:  position,
 		grace:     grace,
 		client:    mgr.GetClient(),
@@ -148,11 +148,11 @@ func NewGPUAssignmentReconciler(mgr ctrl.Manager, cfg Config) (*GPUAssignmentRec
 }
 
 // SetupWithManager registers the reconciler and its watches.
-func (r *GPUAssignmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
+func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	err := ctrl.NewControllerManagedBy(mgr).
 		Named(ControllerName).
 		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles}).
-		For(&v1alpha1.GPUAssignment{}).
+		For(&v1alpha1.GPUReservation{}).
 		Owns(&resourcev1.ResourceClaim{}).
 		Owns(&corev1.Pod{}).
 		Watches(&corev1.Namespace{},
@@ -171,7 +171,7 @@ func (r *GPUAssignmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(claimReleasedPredicate())).
 		// One placement at a time per pool: a reservation, a failure or a
 		// deletion of an assignment releases the queued ones of its pool.
-		Watches(&v1alpha1.GPUAssignment{},
+		Watches(&v1alpha1.GPUReservation{},
 			handler.EnqueueRequestsFromMapFunc(r.queuedForAssignment),
 			builder.WithPredicates(queueReleasePredicate())).
 		Watches(&resourcev1.ResourceClaim{},
@@ -187,7 +187,7 @@ func (r *GPUAssignmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := mgr.Add(manager.RunnableFunc(r.warnBypassingClasses)); err != nil {
 		return fmt.Errorf("add the device class check: %w", err)
 	}
-	// The sizes each pool offers, for gpuassignment-policy to refuse an
+	// The sizes each pool offers, for gpureservation-policy to refuse an
 	// unknown size at admission (when --policy-params names the ConfigMap),
 	// and the pool metrics, refreshed on the same triggers.
 	p := NewSizesPublisher(mgr.GetCache(), r.apiReader, r.client, r.cfg.PolicyParams, r.cfg)
@@ -200,7 +200,7 @@ func (r *GPUAssignmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 // assignmentsInNamespace maps a namespace, or an object in a namespace such as
 // a ResourceQuota, to the assignments in it, so that opting a namespace in or
 // out, or a change of its quota, re-evaluates them.
-func (r *GPUAssignmentReconciler) assignmentsInNamespace(ctx context.Context, obj client.Object) []reconcile.Request {
+func (r *GPUReservationReconciler) assignmentsInNamespace(ctx context.Context, obj client.Object) []reconcile.Request {
 	ctx, cancel := context.WithTimeout(ctx, mapTimeout)
 	defer cancel()
 	ns := obj.GetNamespace()
@@ -210,7 +210,7 @@ func (r *GPUAssignmentReconciler) assignmentsInNamespace(ctx context.Context, ob
 	if ns == "" {
 		return nil
 	}
-	var list v1alpha1.GPUAssignmentList
+	var list v1alpha1.GPUReservationList
 	if err := r.client.List(ctx, &list, client.InNamespace(ns)); err != nil {
 		logf.FromContext(ctx).Error(err, "list assignments of namespace", "namespace", ns)
 		return nil
@@ -225,13 +225,13 @@ func (r *GPUAssignmentReconciler) assignmentsInNamespace(ctx context.Context, ob
 // waitingAssignmentsInNamespace maps a quota to the assignments of its
 // namespace that its change can affect: those held back by the quota and
 // those that have not got as far as a claim.
-func (r *GPUAssignmentReconciler) waitingAssignmentsInNamespace(ctx context.Context, obj client.Object) []reconcile.Request {
+func (r *GPUReservationReconciler) waitingAssignmentsInNamespace(ctx context.Context, obj client.Object) []reconcile.Request {
 	ctx, cancel := context.WithTimeout(ctx, mapTimeout)
 	defer cancel()
 	if obj.GetNamespace() == "" {
 		return nil
 	}
-	var list v1alpha1.GPUAssignmentList
+	var list v1alpha1.GPUReservationList
 	if err := r.client.List(ctx, &list, client.InNamespace(obj.GetNamespace())); err != nil {
 		logf.FromContext(ctx).Error(err, "list assignments of namespace", "namespace", obj.GetNamespace())
 		return nil
@@ -252,14 +252,14 @@ func (r *GPUAssignmentReconciler) waitingAssignmentsInNamespace(ctx context.Cont
 // may just have appeared), and assignments held back because the pool does
 // not offer their size (UnknownSize) or has none free (NoCapacity). An
 // assignment whose pool's DeviceClass cannot be read is requeued anyway.
-func (r *GPUAssignmentReconciler) assignmentsForSlice(ctx context.Context, obj client.Object) []reconcile.Request {
+func (r *GPUReservationReconciler) assignmentsForSlice(ctx context.Context, obj client.Object) []reconcile.Request {
 	slice, ok := obj.(*resourcev1.ResourceSlice)
 	if !ok {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, mapTimeout)
 	defer cancel()
-	var list v1alpha1.GPUAssignmentList
+	var list v1alpha1.GPUReservationList
 	if err := r.client.List(ctx, &list); err != nil {
 		logf.FromContext(ctx).Error(err, "list assignments")
 		return nil
@@ -288,7 +288,7 @@ func (r *GPUAssignmentReconciler) assignmentsForSlice(ctx context.Context, obj c
 
 // waitsForPool reports whether the assignment's Reserved condition is false
 // with one of the reasons.
-func waitsForPool(ga *v1alpha1.GPUAssignment, reasons ...string) bool {
+func waitsForPool(ga *v1alpha1.GPUReservation, reasons ...string) bool {
 	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
 	return c != nil && c.Status == metav1.ConditionFalse && slices.Contains(reasons, c.Reason)
 }
@@ -296,7 +296,7 @@ func waitsForPool(ga *v1alpha1.GPUAssignment, reasons ...string) bool {
 // noCapacityAssignmentsForClaim maps the release of one of the controller's
 // claims to the assignments waiting with NoCapacity on the claim's pool (its
 // device class).
-func (r *GPUAssignmentReconciler) noCapacityAssignmentsForClaim(ctx context.Context, obj client.Object) []reconcile.Request {
+func (r *GPUReservationReconciler) noCapacityAssignmentsForClaim(ctx context.Context, obj client.Object) []reconcile.Request {
 	claim, ok := obj.(*resourcev1.ResourceClaim)
 	if !ok {
 		return nil
@@ -304,7 +304,7 @@ func (r *GPUAssignmentReconciler) noCapacityAssignmentsForClaim(ctx context.Cont
 	pool := claimClass(claim)
 	ctx, cancel := context.WithTimeout(ctx, mapTimeout)
 	defer cancel()
-	var list v1alpha1.GPUAssignmentList
+	var list v1alpha1.GPUReservationList
 	if err := r.client.List(ctx, &list); err != nil {
 		logf.FromContext(ctx).Error(err, "list assignments")
 		return nil
@@ -434,7 +434,7 @@ func deviceQuotaPredicate(resourceNames ...corev1.ResourceName) predicate.Predic
 
 // Reconcile drives one assignment towards its desired state. The events it
 // wants to record are emitted once its status is written.
-func (r *GPUAssignmentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *GPUReservationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	buf := &eventBuffer{target: r.recorder}
 	rr := *r
 	rr.recorder, rr.events = buf, buf
@@ -443,11 +443,11 @@ func (r *GPUAssignmentReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	return res, err
 }
 
-func (r *GPUAssignmentReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, reconcileTimeout)
 	defer cancel()
 
-	var ga v1alpha1.GPUAssignment
+	var ga v1alpha1.GPUReservation
 	if err := r.client.Get(ctx, req.NamespacedName, &ga); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -522,7 +522,7 @@ func (r *GPUAssignmentReconciler) reconcile(ctx context.Context, req ctrl.Reques
 }
 
 // finish writes the status if it changed and logs phase changes.
-func (r *GPUAssignmentReconciler) finish(ctx context.Context, orig, ga *v1alpha1.GPUAssignment, res ctrl.Result, err error) (ctrl.Result, error) {
+func (r *GPUReservationReconciler) finish(ctx context.Context, orig, ga *v1alpha1.GPUReservation, res ctrl.Result, err error) (ctrl.Result, error) {
 	ga.Status.ObservedGeneration = ga.Generation
 	if equality.Semantic.DeepEqual(orig.Status, ga.Status) {
 		r.events.committed = true
@@ -544,7 +544,7 @@ func (r *GPUAssignmentReconciler) finish(ctx context.Context, orig, ga *v1alpha1
 	return res, err
 }
 
-func logStateChange(ctx context.Context, ga *v1alpha1.GPUAssignment) {
+func logStateChange(ctx context.Context, ga *v1alpha1.GPUReservation) {
 	logf.FromContext(ctx).Info("assignment state changed",
 		"assignment", ga.Name,
 		"namespace", ga.Namespace,
@@ -557,7 +557,7 @@ func logStateChange(ctx context.Context, ga *v1alpha1.GPUAssignment) {
 
 // admit returns the reason and a non-empty message when the controller
 // refuses the assignment.
-func (r *GPUAssignmentReconciler) admit(ctx context.Context, ga *v1alpha1.GPUAssignment) (string, string, error) {
+func (r *GPUReservationReconciler) admit(ctx context.Context, ga *v1alpha1.GPUReservation) (string, string, error) {
 	var ns corev1.Namespace
 	if err := r.client.Get(ctx, client.ObjectKey{Name: ga.Namespace}, &ns); err != nil {
 		return "", "", fmt.Errorf("get namespace %s: %w", ga.Namespace, err)
@@ -579,7 +579,7 @@ func unknownPoolMessage(pool string, pools []string) string {
 	return fmt.Sprintf("pool %s is not offered; pools: %s", pool, strings.Join(pools, ", "))
 }
 
-func (r *GPUAssignmentReconciler) reject(ga *v1alpha1.GPUAssignment, reason, msg string) {
+func (r *GPUReservationReconciler) reject(ga *v1alpha1.GPUReservation, reason, msg string) {
 	prev := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
 	if prev == nil || prev.Reason != reason || prev.Message != msg {
 		r.recorder.Event(ga, corev1.EventTypeWarning, eventRejected, msg)
@@ -591,7 +591,7 @@ func (r *GPUAssignmentReconciler) reject(ga *v1alpha1.GPUAssignment, reason, msg
 	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, reason, msg)
 }
 
-func setCondition(ga *v1alpha1.GPUAssignment, condType string, status metav1.ConditionStatus, reason, msg string) bool {
+func setCondition(ga *v1alpha1.GPUReservation, condType string, status metav1.ConditionStatus, reason, msg string) bool {
 	return meta.SetStatusCondition(&ga.Status.Conditions, metav1.Condition{
 		Type:               condType,
 		Status:             status,
@@ -603,7 +603,7 @@ func setCondition(ga *v1alpha1.GPUAssignment, condType string, status metav1.Con
 
 // reconcileActive handles an admitted assignment that is not being deleted.
 // It updates ga.Status in memory; the caller writes it.
-func (r *GPUAssignmentReconciler) reconcileActive(ctx context.Context, ga *v1alpha1.GPUAssignment) (ctrl.Result, error) {
+func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1alpha1.GPUReservation) (ctrl.Result, error) {
 	st := &ga.Status
 	now := time.Now()
 	st.ClaimName = ClaimName(ga.Name)
@@ -667,7 +667,7 @@ func (r *GPUAssignmentReconciler) reconcileActive(ctx context.Context, ga *v1alp
 // ensureClaim returns the assignment's claim, creating it when missing, and
 // whether this reconcile created it. A nil claim with a nil error means the
 // status says why and retry says when to look again (zero: on the next event).
-func (r *GPUAssignmentReconciler) ensureClaim(ctx context.Context, ga *v1alpha1.GPUAssignment, expired bool) (*resourcev1.ResourceClaim, bool, time.Duration, error) {
+func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1.GPUReservation, expired bool) (*resourcev1.ResourceClaim, bool, time.Duration, error) {
 	key := client.ObjectKey{Namespace: ga.Namespace, Name: ga.Status.ClaimName}
 	claim := &resourcev1.ResourceClaim{}
 	err := r.client.Get(ctx, key, claim)
@@ -813,7 +813,7 @@ func quotaResource(className string) corev1.ResourceName {
 // hasPoolAccess reports whether the namespace has a quota for the devices of
 // the pool: a ResourceQuota without scopes whose spec or status hard limits
 // name the pool's resource. Access is the quota; no quota, no access.
-func (r *GPUAssignmentReconciler) hasPoolAccess(ctx context.Context, reader client.Reader, namespace, className string) (bool, error) {
+func (r *GPUReservationReconciler) hasPoolAccess(ctx context.Context, reader client.Reader, namespace, className string) (bool, error) {
 	var quotas corev1.ResourceQuotaList
 	if err := reader.List(ctx, &quotas, client.InNamespace(namespace)); err != nil {
 		return false, fmt.Errorf("list resource quotas of namespace %s: %w", namespace, err)
@@ -835,7 +835,7 @@ func (r *GPUAssignmentReconciler) hasPoolAccess(ctx context.Context, reader clie
 // noPoolAccess refuses an assignment whose namespace has no quota for its
 // pool. It is a policy refusal an administrator fixes by creating the quota,
 // which the quota watch picks up.
-func (r *GPUAssignmentReconciler) noPoolAccess(ga *v1alpha1.GPUAssignment, pool string) {
+func (r *GPUReservationReconciler) noPoolAccess(ga *v1alpha1.GPUReservation, pool string) {
 	r.reject(ga, v1alpha1.ReasonNoPoolAccess, fmt.Sprintf(
 		"namespace %s has no GPU quota for pool %s; ask an administrator to grant access by creating a ResourceQuota with %s",
 		ga.Namespace, pool, quotaResource(pool)))
@@ -849,7 +849,7 @@ func (r *GPUAssignmentReconciler) noPoolAccess(ga *v1alpha1.GPUAssignment, pool 
 // scopes never charge claims and are skipped. It does not decide access: a
 // namespace without a quota for the class never gets here (hasPoolAccess),
 // and nil means no quota of the class is used up.
-func (r *GPUAssignmentReconciler) exhaustedQuota(ctx context.Context, reader client.Reader, namespace, className string) (*quotaUsage, error) {
+func (r *GPUReservationReconciler) exhaustedQuota(ctx context.Context, reader client.Reader, namespace, className string) (*quotaUsage, error) {
 	var quotas corev1.ResourceQuotaList
 	if err := reader.List(ctx, &quotas, client.InNamespace(namespace)); err != nil {
 		return nil, fmt.Errorf("list resource quotas of namespace %s: %w", namespace, err)
@@ -878,7 +878,7 @@ func (r *GPUAssignmentReconciler) exhaustedQuota(ctx context.Context, reader cli
 
 // quotaExceeded reports a quota that holds the assignment back. q is nil when
 // the quota refused the claim but no longer looks used up.
-func (r *GPUAssignmentReconciler) quotaExceeded(ga *v1alpha1.GPUAssignment, className string, q *quotaUsage) {
+func (r *GPUReservationReconciler) quotaExceeded(ga *v1alpha1.GPUReservation, className string, q *quotaUsage) {
 	var msg string
 	switch {
 	case q != nil && q.pending:
@@ -901,7 +901,7 @@ func (r *GPUAssignmentReconciler) quotaExceeded(ga *v1alpha1.GPUAssignment, clas
 // reference, and returns it with the pool's DeviceClass, read for the driver
 // name. A nil claim with a nil error means the status says why and retry
 // says when to look again.
-func (r *GPUAssignmentReconciler) desiredClaim(ctx context.Context, ga *v1alpha1.GPUAssignment) (*resourcev1.ResourceClaim, *resourcev1.DeviceClass, time.Duration, error) {
+func (r *GPUReservationReconciler) desiredClaim(ctx context.Context, ga *v1alpha1.GPUReservation) (*resourcev1.ResourceClaim, *resourcev1.DeviceClass, time.Duration, error) {
 	// The pool is the class. Admission checked that it is offered; check
 	// again in case the controller was restarted with fewer pools.
 	className := ga.Spec.Pool
@@ -940,7 +940,7 @@ func (r *GPUAssignmentReconciler) desiredClaim(ctx context.Context, ga *v1alpha1
 // Cards reserved for whole-card use for which the size is not the full size
 // are ruled out of the exact request and of "any" (buildClaimExcluding), in
 // every mode. With none to rule out, the exact claim is want itself.
-func (r *GPUAssignmentReconciler) place(ctx context.Context, ga *v1alpha1.GPUAssignment, class *resourcev1.DeviceClass, pool *inventory.Pool, want *resourcev1.ResourceClaim) (*resourcev1.ResourceClaim, string) {
+func (r *GPUReservationReconciler) place(ctx context.Context, ga *v1alpha1.GPUReservation, class *resourcev1.DeviceClass, pool *inventory.Pool, want *resourcev1.ResourceClaim) (*resourcev1.ResourceClaim, string) {
 	excl := exclusionFor(pool, ga.Spec.Memory, r.cfg.CardAttribute)
 	exact := want
 	if excl != nil {
@@ -987,13 +987,13 @@ func (r *GPUAssignmentReconciler) place(ctx context.Context, ga *v1alpha1.GPUAss
 }
 
 // positionPreference reports whether --position-preference is on.
-func (r *GPUAssignmentReconciler) positionPreference() bool {
+func (r *GPUReservationReconciler) positionPreference() bool {
 	return r.position != nil && r.position.Load() && r.cfg.PositionAttribute != ""
 }
 
 // setPositionPreference switches the position preference at run time. The
 // suite uses it to test both settings without a second manager.
-func (r *GPUAssignmentReconciler) setPositionPreference(on bool) {
+func (r *GPUReservationReconciler) setPositionPreference(on bool) {
 	r.position.Store(on)
 }
 
@@ -1002,7 +1002,7 @@ func (r *GPUAssignmentReconciler) setPositionPreference(on bool) {
 // was not the preferred card, and another when the claim asked for a
 // position and got another device of the preferred card. A claim without
 // alternatives was counted when it was created.
-func (r *GPUAssignmentReconciler) placementResult(ctx context.Context, ga *v1alpha1.GPUAssignment, claim *resourcev1.ResourceClaim, res resourcev1.DeviceRequestAllocationResult) {
+func (r *GPUReservationReconciler) placementResult(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim, res resourcev1.DeviceRequestAllocationResult) {
 	sub := allocatedAlternative(res)
 	if sub == "" {
 		return
@@ -1053,7 +1053,7 @@ func cardOrUnknown(card string) string {
 }
 
 // inventoryOptions are the device attributes the pool inventory reads.
-func (r *GPUAssignmentReconciler) inventoryOptions() inventory.Options {
+func (r *GPUReservationReconciler) inventoryOptions() inventory.Options {
 	return inventory.Options{ProductAttribute: r.cfg.ProductAttribute, CardAttribute: r.cfg.CardAttribute, PositionAttribute: r.cfg.PositionAttribute}
 }
 
@@ -1075,7 +1075,7 @@ func unknownSizeMessage(pool *inventory.Pool, size resource.Quantity) string {
 // claim is created. The check runs again on every reconcile, and a change of
 // the pool's slices requeues the assignment, so a size the driver starts to
 // publish recovers it.
-func (r *GPUAssignmentReconciler) unknownSize(ga *v1alpha1.GPUAssignment, pool *inventory.Pool) {
+func (r *GPUReservationReconciler) unknownSize(ga *v1alpha1.GPUReservation, pool *inventory.Pool) {
 	r.reject(ga, v1alpha1.ReasonUnknownSize, unknownSizeMessage(pool, ga.Spec.Memory))
 	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model, ga.Status.Card = "", "", "", ""
 	ga.Status.Consumers = nil
@@ -1100,7 +1100,7 @@ func noCapacityMessage(pool *inventory.Pool, size resource.Quantity) string {
 // noCapacity holds back an assignment whose size the pool offers but has no
 // device of free. The release of a claim of the pool, a change of its slices
 // or noCapacityRequeue re-evaluates it.
-func (r *GPUAssignmentReconciler) noCapacity(ga *v1alpha1.GPUAssignment, pool *inventory.Pool) {
+func (r *GPUReservationReconciler) noCapacity(ga *v1alpha1.GPUReservation, pool *inventory.Pool) {
 	msg := noCapacityMessage(pool, ga.Spec.Memory)
 	prev := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
 	if prev == nil || prev.Reason != v1alpha1.ReasonNoCapacity {
@@ -1112,7 +1112,7 @@ func (r *GPUAssignmentReconciler) noCapacity(ga *v1alpha1.GPUAssignment, pool *i
 
 // markingTooLarge holds back an assignment whose claim selector would have to
 // rule out more reserved cards than fit (exclusionTooLarge).
-func (r *GPUAssignmentReconciler) markingTooLarge(ga *v1alpha1.GPUAssignment, pool string, n int) {
+func (r *GPUReservationReconciler) markingTooLarge(ga *v1alpha1.GPUReservation, pool string, n int) {
 	msg := fmt.Sprintf("the whole-card marking of pool %s names too many cards (%d) for one claim selector; reduce the list", pool, n)
 	prev := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
 	if prev == nil || prev.Reason != v1alpha1.ReasonMarkingTooLarge {
@@ -1126,7 +1126,7 @@ func (r *GPUAssignmentReconciler) markingTooLarge(ga *v1alpha1.GPUAssignment, po
 // assignment, has the spec the controller would give it. On a mismatch the
 // assignment fails with NameConflict and the claim is neither allocated nor
 // reserved.
-func (r *GPUAssignmentReconciler) verifyClaim(ctx context.Context, ga *v1alpha1.GPUAssignment, claim *resourcev1.ResourceClaim) (bool, time.Duration, error) {
+func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim) (bool, time.Duration, error) {
 	want, class, retry, err := r.desiredClaim(ctx, ga)
 	if want == nil || err != nil {
 		return false, retry, err
@@ -1163,7 +1163,7 @@ func (r *GPUAssignmentReconciler) verifyClaim(ctx context.Context, ga *v1alpha1.
 // pod waiting for it, so that the next reconcile makes the claim again under
 // the same name. The claim's UID and resourceVersion are preconditions: a
 // claim the scheduler allocated meanwhile is left alone and looked at again.
-func (r *GPUAssignmentReconciler) recreateClaim(ctx context.Context, ga *v1alpha1.GPUAssignment, claim *resourcev1.ResourceClaim, why string) error {
+func (r *GPUReservationReconciler) recreateClaim(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim, why string) error {
 	uid, rv := claim.UID, claim.ResourceVersion
 	err := r.client.Delete(ctx, claim, client.Preconditions{UID: &uid, ResourceVersion: &rv})
 	switch {
@@ -1183,7 +1183,7 @@ func (r *GPUAssignmentReconciler) recreateClaim(ctx context.Context, ga *v1alpha
 	return nil
 }
 
-func (r *GPUAssignmentReconciler) conflict(ga *v1alpha1.GPUAssignment, msg string) {
+func (r *GPUReservationReconciler) conflict(ga *v1alpha1.GPUReservation, msg string) {
 	prev := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
 	if prev == nil || prev.Reason != v1alpha1.ReasonNameConflict || prev.Message != msg {
 		r.recorder.Event(ga, corev1.EventTypeWarning, eventNameConflict, msg)
@@ -1194,7 +1194,7 @@ func (r *GPUAssignmentReconciler) conflict(ga *v1alpha1.GPUAssignment, msg strin
 	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonNameConflict, msg)
 }
 
-func (r *GPUAssignmentReconciler) setPending(ga *v1alpha1.GPUAssignment, reason, msg string) {
+func (r *GPUReservationReconciler) setPending(ga *v1alpha1.GPUReservation, reason, msg string) {
 	ga.Status.Phase = v1alpha1.PhasePending
 	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model, ga.Status.Card = "", "", "", ""
 	ga.Status.Consumers = nil
@@ -1204,7 +1204,7 @@ func (r *GPUAssignmentReconciler) setPending(ga *v1alpha1.GPUAssignment, reason,
 // allocate makes sure the allocation pod exists while the claim is not
 // allocated, and reports a pod the scheduler cannot place. It returns when to
 // check again.
-func (r *GPUAssignmentReconciler) allocate(ctx context.Context, ga *v1alpha1.GPUAssignment, claim *resourcev1.ResourceClaim, now time.Time, expired bool) (time.Duration, error) {
+func (r *GPUReservationReconciler) allocate(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim, now time.Time, expired bool) (time.Duration, error) {
 	waiting := fmt.Sprintf("claim %s created, waiting for a device", claim.Name)
 	key := client.ObjectKey{Namespace: ga.Namespace, Name: AllocationPodName(ga.Name)}
 	var pod corev1.Pod
@@ -1275,7 +1275,7 @@ func (r *GPUAssignmentReconciler) allocate(ctx context.Context, ga *v1alpha1.GPU
 
 // reserve adds the assignment's entry to an allocated claim, removes the
 // allocation pod and records the reserved state.
-func (r *GPUAssignmentReconciler) reserve(ctx context.Context, ga *v1alpha1.GPUAssignment, claim *resourcev1.ResourceClaim) error {
+func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim) error {
 	if reservationIndex(claim.Status.ReservedFor, ga.UID) < 0 {
 		// Read the claim from the API server, not the cache, so the patch's
 		// test op does not fail on a stale copy.
@@ -1341,8 +1341,8 @@ func (r *GPUAssignmentReconciler) reserve(ctx context.Context, ga *v1alpha1.GPUA
 }
 
 // MaxDurationAnnotation on a namespace replaces, for it, the maxDuration of
-// the policy parameters, as gpuassignment-policy reads it.
-const MaxDurationAnnotation = "gaas.dra-gpu-portal.io/max-duration"
+// the policy parameters, as gpureservation-policy reads it.
+const MaxDurationAnnotation = "opengpuaas.io/max-duration"
 
 // paramsMaxDurationKey is the policy parameters' default maximum duration.
 const paramsMaxDurationKey = "maxDuration"
@@ -1352,7 +1352,7 @@ const paramsMaxDurationKey = "maxDuration"
 // maxDuration of the policy parameters. Zero means none is known (no
 // parameters, or a value that is not a positive duration, which admission
 // refuses edits under).
-func (r *GPUAssignmentReconciler) namespaceMaxDuration(ctx context.Context, ns *corev1.Namespace) (time.Duration, error) {
+func (r *GPUReservationReconciler) namespaceMaxDuration(ctx context.Context, ns *corev1.Namespace) (time.Duration, error) {
 	limit, ok := ns.Annotations[MaxDurationAnnotation]
 	if !ok {
 		if r.cfg.PolicyParams.Name == "" {
@@ -1390,7 +1390,7 @@ func (r *GPUAssignmentReconciler) namespaceMaxDuration(ctx context.Context, ns *
 // the expiry it had, and the deferred expiry is returned so that the
 // NamespaceEnabled condition says the renewal is pending. Shortening always
 // applies.
-func (r *GPUAssignmentReconciler) applyDuration(ctx context.Context, ga *v1alpha1.GPUAssignment, ns *corev1.Namespace) (pending *time.Time) {
+func (r *GPUReservationReconciler) applyDuration(ctx context.Context, ga *v1alpha1.GPUReservation, ns *corev1.Namespace) (pending *time.Time) {
 	st := &ga.Status
 	expiry := func(bound time.Duration) metav1.Time {
 		return metav1.NewTime(ExpiresAt(ga.CreationTimestamp.Time, ga.Spec.Duration.Duration, bound).Truncate(time.Second))
@@ -1444,7 +1444,7 @@ func (r *GPUAssignmentReconciler) applyDuration(ctx context.Context, ga *v1alpha
 // loses the flag and the date: its Expired condition turns False (reason
 // Renewed) and its phase is the one the reconcile computed from the claim
 // (Reserved while the claim is still reserved for it).
-func (r *GPUAssignmentReconciler) applyExpiry(ga *v1alpha1.GPUAssignment, expired bool) {
+func (r *GPUReservationReconciler) applyExpiry(ga *v1alpha1.GPUReservation, expired bool) {
 	if ga.Status.Phase == v1alpha1.PhaseFailed {
 		return
 	}
@@ -1473,7 +1473,7 @@ func (r *GPUAssignmentReconciler) applyExpiry(ga *v1alpha1.GPUAssignment, expire
 // condition is set no event is emitted for an enabled namespace. pending is
 // the expiry of a renewal held back because the namespace is opted out: the
 // condition's message says so.
-func (r *GPUAssignmentReconciler) applyNamespaceState(ga *v1alpha1.GPUAssignment, ns *corev1.Namespace, pending *time.Time) {
+func (r *GPUReservationReconciler) applyNamespaceState(ga *v1alpha1.GPUReservation, ns *corev1.Namespace, pending *time.Time) {
 	// Copy the previous status: setCondition changes the condition in place.
 	var prev metav1.ConditionStatus
 	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionNamespaceEnabled); c != nil {
@@ -1507,7 +1507,7 @@ func (r *GPUAssignmentReconciler) applyNamespaceState(ga *v1alpha1.GPUAssignment
 // controlled by the assignment, and returns its UID ("" when there is none or
 // it is not ours). It falls back to an uncached read, so a pod that lost its
 // label is still found.
-func (r *GPUAssignmentReconciler) removeAllocationPod(ctx context.Context, ga *v1alpha1.GPUAssignment) (types.UID, error) {
+func (r *GPUReservationReconciler) removeAllocationPod(ctx context.Context, ga *v1alpha1.GPUReservation) (types.UID, error) {
 	key := client.ObjectKey{Namespace: ga.Namespace, Name: AllocationPodName(ga.Name)}
 	var pod corev1.Pod
 	err := r.client.Get(ctx, key, &pod)
@@ -1527,7 +1527,7 @@ func (r *GPUAssignmentReconciler) removeAllocationPod(ctx context.Context, ga *v
 }
 
 // deleteAllocationPod deletes pod only when the assignment controls it.
-func (r *GPUAssignmentReconciler) deleteAllocationPod(ctx context.Context, ga *v1alpha1.GPUAssignment, pod *corev1.Pod) error {
+func (r *GPUReservationReconciler) deleteAllocationPod(ctx context.Context, ga *v1alpha1.GPUReservation, pod *corev1.Pod) error {
 	if !metav1.IsControlledBy(pod, ga) {
 		logf.FromContext(ctx).Info("not deleting a pod this assignment does not control", "pod", pod.Name, "namespace", pod.Namespace)
 		return nil
@@ -1549,7 +1549,7 @@ func (r *GPUAssignmentReconciler) deleteAllocationPod(ctx context.Context, ga *v
 
 // removeReservation removes the assignment's entry from the claim's
 // reservedFor, together with the allocation when no entry remains.
-func (r *GPUAssignmentReconciler) removeReservation(ctx context.Context, ga *v1alpha1.GPUAssignment, claim *resourcev1.ResourceClaim) error {
+func (r *GPUReservationReconciler) removeReservation(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim) error {
 	if reservationIndex(claim.Status.ReservedFor, ga.UID) < 0 {
 		return nil
 	}
@@ -1575,7 +1575,7 @@ func (r *GPUAssignmentReconciler) removeReservation(ctx context.Context, ga *v1a
 
 // release runs for a deleted assignment. done reports that the finalizer was
 // removed and the status must not be written any more.
-func (r *GPUAssignmentReconciler) release(ctx context.Context, ga *v1alpha1.GPUAssignment) (res ctrl.Result, done bool, err error) {
+func (r *GPUReservationReconciler) release(ctx context.Context, ga *v1alpha1.GPUReservation) (res ctrl.Result, done bool, err error) {
 	log := logf.FromContext(ctx)
 	allocUID, err := r.removeAllocationPod(ctx, ga)
 	if err != nil {
@@ -1618,7 +1618,7 @@ func (r *GPUAssignmentReconciler) release(ctx context.Context, ga *v1alpha1.GPUA
 
 // releaseClaim removes the reservation and deletes the claim, unless user pods
 // still use it.
-func (r *GPUAssignmentReconciler) releaseClaim(ctx context.Context, ga *v1alpha1.GPUAssignment, claim *resourcev1.ResourceClaim, allocUID types.UID) (ctrl.Result, bool, error) {
+func (r *GPUReservationReconciler) releaseClaim(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim, allocUID types.UID) (ctrl.Result, bool, error) {
 	ga.Status.Phase = v1alpha1.PhaseReleasing
 	// The entry of an allocation pod that is already gone counts as a consumer
 	// until the resourceclaim controller drops it, which takes seconds.

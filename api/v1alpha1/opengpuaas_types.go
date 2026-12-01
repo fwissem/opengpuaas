@@ -5,21 +5,21 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// DRAGPUPortalName is the only name a DRAGPUPortal may have: the resource is
+// OpenGPUaaSName is the only name a OpenGPUaaS may have: the resource is
 // a cluster-wide singleton, enforced by the CRD.
-const DRAGPUPortalName = "cluster"
+const OpenGPUaaSName = "cluster"
 
-// DRAGPUPortalSpec is the configuration of the application the operator
+// OpenGPUaaSSpec is the configuration of the application the operator
 // installs. Each field maps to a value of the private Kustomize overlay; the
 // operator renders deploy/base with these values.
-type DRAGPUPortalSpec struct {
+type OpenGPUaaSSpec struct {
 	// Namespace is the application's namespace. It cannot be changed after
 	// creation and may not be a system namespace. It must not exist yet, or
-	// carry the label gaas.dra-gpu-portal.io/application-namespace=true set
+	// carry the label opengpuaas.io/application-namespace=true set
 	// by a cluster administrator, and hold no RoleBinding but the
 	// operator's own and OpenShift's defaults.
 	// +optional
-	// +kubebuilder:default=dra-gpu-portal
+	// +kubebuilder:default=opengpuaas
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="namespace is immutable"
@@ -29,11 +29,11 @@ type DRAGPUPortalSpec struct {
 	// Empty fields take the operator's defaults (the relatedImages of its
 	// ClusterServiceVersion).
 	// +optional
-	Images DRAGPUPortalImages `json:"images,omitempty"`
+	Images OpenGPUaaSImages `json:"images,omitempty"`
 
 	// Route configures the portal's Route.
 	// +optional
-	Route DRAGPUPortalRoute `json:"route,omitempty"`
+	Route OpenGPUaaSRoute `json:"route,omitempty"`
 
 	// Pools are the DeviceClass names the controller offers, in order.
 	// +kubebuilder:validation:MinItems=1
@@ -70,12 +70,12 @@ type DRAGPUPortalSpec struct {
 
 	// Attributes name the device attributes the controller and the portal read.
 	// +optional
-	Attributes DRAGPUPortalAttributes `json:"attributes,omitempty"`
+	Attributes OpenGPUaaSAttributes `json:"attributes,omitempty"`
 
 	// OptInLabel is the namespace label key that must be "true" for a
 	// namespace to request GPUs.
 	// +optional
-	// +kubebuilder:default="gaas/enabled"
+	// +kubebuilder:default="opengpuaas/enabled"
 	// +kubebuilder:validation:MaxLength=317
 	OptInLabel string `json:"optInLabel,omitempty"`
 
@@ -96,25 +96,25 @@ type DRAGPUPortalSpec struct {
 
 	// Placement sets how the controller places requests on cards.
 	// +optional
-	Placement DRAGPUPortalPlacement `json:"placement,omitempty"`
+	Placement OpenGPUaaSPlacement `json:"placement,omitempty"`
 
 	// Secrets name the two Secrets the administrator creates in the
 	// application namespace before creating this resource.
 	// +optional
-	Secrets DRAGPUPortalSecrets `json:"secrets,omitempty"`
+	Secrets OpenGPUaaSSecrets `json:"secrets,omitempty"`
 
 	// Resources override the requests and limits of each component.
 	// +optional
-	Resources DRAGPUPortalResources `json:"resources,omitempty"`
+	Resources OpenGPUaaSResources `json:"resources,omitempty"`
 
 	// NodePlacement applies to the three Deployments.
 	// +optional
-	NodePlacement DRAGPUPortalNodePlacement `json:"nodePlacement,omitempty"`
+	NodePlacement OpenGPUaaSNodePlacement `json:"nodePlacement,omitempty"`
 
 	// AllocationPod configures the short-lived allocation pod the
 	// controller creates in a user namespace.
 	// +optional
-	AllocationPod DRAGPUPortalAllocationPod `json:"allocationPod,omitempty"`
+	AllocationPod OpenGPUaaSAllocationPod `json:"allocationPod,omitempty"`
 
 	// Reviewed has no effect on the application. A cluster administrator
 	// changes it (to a date, a ticket, a name) after reviewing a spec the
@@ -126,8 +126,8 @@ type DRAGPUPortalSpec struct {
 	Reviewed string `json:"reviewed,omitempty"`
 }
 
-// DRAGPUPortalImages are the application's images, by digest.
-type DRAGPUPortalImages struct {
+// OpenGPUaaSImages are the application's images, by digest.
+type OpenGPUaaSImages struct {
 	// Application is the image of the controller and the portal.
 	// +optional
 	// +kubebuilder:validation:MaxLength=512
@@ -145,8 +145,8 @@ type DRAGPUPortalImages struct {
 	AllocationPod string `json:"allocationPod,omitempty"`
 }
 
-// DRAGPUPortalRoute configures the portal's Route.
-type DRAGPUPortalRoute struct {
+// OpenGPUaaSRoute configures the portal's Route.
+type OpenGPUaaSRoute struct {
 	// Host is the Route's host, which must be under the cluster ingress
 	// domain (ingresses.config.openshift.io/cluster, spec.domain): it is
 	// also the OAuth redirect URI. Empty: the router assigns one.
@@ -156,8 +156,8 @@ type DRAGPUPortalRoute struct {
 	Host string `json:"host,omitempty"`
 }
 
-// DRAGPUPortalAttributes name device attributes of the DRA driver.
-type DRAGPUPortalAttributes struct {
+// OpenGPUaaSAttributes name device attributes of the DRA driver.
+type OpenGPUaaSAttributes struct {
 	// Product is the attribute holding the product name.
 	// +optional
 	// +kubebuilder:default=model
@@ -175,8 +175,8 @@ type DRAGPUPortalAttributes struct {
 	Position *string `json:"position,omitempty"`
 }
 
-// DRAGPUPortalPlacement mirrors the controller's placement arguments.
-type DRAGPUPortalPlacement struct {
+// OpenGPUaaSPlacement mirrors the controller's placement arguments.
+type OpenGPUaaSPlacement struct {
 	// Packing is least-remaining or none.
 	// +optional
 	// +kubebuilder:default=least-remaining
@@ -193,25 +193,25 @@ type DRAGPUPortalPlacement struct {
 	PositionPreference *bool `json:"positionPreference,omitempty"`
 }
 
-// DRAGPUPortalSecrets name the Secrets of the login proxy.
-type DRAGPUPortalSecrets struct {
+// OpenGPUaaSSecrets name the Secrets of the login proxy.
+type OpenGPUaaSSecrets struct {
 	// Session names the Secret with the key session_secret.
 	// +optional
-	// +kubebuilder:default=dra-gpu-portal-portal-session
+	// +kubebuilder:default=opengpuaas-portal-session
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	Session string `json:"session,omitempty"`
 	// OAuthClient names the Secret with the key client_secret, which the
-	// operator writes into the OAuthClient dra-gpu-portal.
+	// operator writes into the OAuthClient opengpuaas.
 	// +optional
-	// +kubebuilder:default=dra-gpu-portal-portal-oauth-client
+	// +kubebuilder:default=opengpuaas-portal-oauth-client
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	OAuthClient string `json:"oauthClient,omitempty"`
 }
 
-// DRAGPUPortalResources override the requests and limits per component.
-type DRAGPUPortalResources struct {
+// OpenGPUaaSResources override the requests and limits per component.
+type OpenGPUaaSResources struct {
 	// +optional
 	Controller *corev1.ResourceRequirements `json:"controller,omitempty"`
 	// +optional
@@ -220,8 +220,8 @@ type DRAGPUPortalResources struct {
 	Proxy *corev1.ResourceRequirements `json:"proxy,omitempty"`
 }
 
-// DRAGPUPortalNodePlacement places the application's pods.
-type DRAGPUPortalNodePlacement struct {
+// OpenGPUaaSNodePlacement places the application's pods.
+type OpenGPUaaSNodePlacement struct {
 	// +optional
 	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
 	// +optional
@@ -229,8 +229,8 @@ type DRAGPUPortalNodePlacement struct {
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
 }
 
-// DRAGPUPortalAllocationPod configures the allocation pod.
-type DRAGPUPortalAllocationPod struct {
+// OpenGPUaaSAllocationPod configures the allocation pod.
+type OpenGPUaaSAllocationPod struct {
 	// TolerationKeys are the taint keys of the GPU nodes the allocation pod
 	// tolerates, such as nvidia.com/gpu: each becomes a toleration with
 	// operator Exists, no value and no effect (every effect of the key).
@@ -248,9 +248,9 @@ type DRAGPUPortalAllocationPod struct {
 	TolerationKeys []string `json:"tolerationKeys,omitempty"`
 }
 
-// DRAGPUPortalSettings are the settings the admission policies currently
+// OpenGPUaaSSettings are the settings the admission policies currently
 // carry, recorded so that a change is applied in a safe order.
-type DRAGPUPortalSettings struct {
+type OpenGPUaaSSettings struct {
 	// +optional
 	// +listType=atomic
 	Pools []string `json:"pools,omitempty"`
@@ -263,8 +263,8 @@ type DRAGPUPortalSettings struct {
 	AllocationPodTolerationKeys []string `json:"allocationPodTolerationKeys,omitempty"`
 }
 
-// DRAGPUPortalStatus is the observed state of the application.
-type DRAGPUPortalStatus struct {
+// OpenGPUaaSStatus is the observed state of the application.
+type OpenGPUaaSStatus struct {
 	// ObservedGeneration is the generation of the spec last reconciled.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
@@ -282,7 +282,7 @@ type DRAGPUPortalStatus struct {
 	Namespace string `json:"namespace,omitempty"`
 	// PolicySettings are the settings the admission policies carry.
 	// +optional
-	PolicySettings *DRAGPUPortalSettings `json:"policySettings,omitempty"`
+	PolicySettings *OpenGPUaaSSettings `json:"policySettings,omitempty"`
 	// ObservedPools are the pools the running Deployments offer.
 	// +optional
 	// +listType=atomic
@@ -294,14 +294,14 @@ type DRAGPUPortalStatus struct {
 	// RouteHost is the portal's host.
 	// +optional
 	RouteHost string `json:"routeHost,omitempty"`
-	// RemainingAssignments is the number of GPUAssignments that block the
+	// RemainingAssignments is the number of GPUReservations that block the
 	// removal of the application.
 	// +optional
 	RemainingAssignments int32 `json:"remainingAssignments,omitempty"`
 	// AppliedSpec is the last spec that passed validation. While the
 	// current spec is invalid, the operator keeps repairing drift with it.
 	// +optional
-	AppliedSpec *DRAGPUPortalSpec `json:"appliedSpec,omitempty"`
+	AppliedSpec *OpenGPUaaSSpec `json:"appliedSpec,omitempty"`
 	// UnexpectedRoleBindings are the RoleBindings of the application
 	// namespace that the operator did not render and that are not one of
 	// OpenShift's default bindings; the operator does not install into the
@@ -322,35 +322,36 @@ type DRAGPUPortalStatus struct {
 	// UntrustedGeneration reports the generation up to which the spec is
 	// untrusted, because it may have been written while the write
 	// protection was missing or loosened (the record itself is kept on the
-	// policy dragpuportal-write-protection, which only cluster
+	// policy opengpuaas-write-protection, which only cluster
 	// administrators and the operator may write). The operator installs,
 	// changes and removes nothing until metadata.generation is greater.
 	// +optional
 	UntrustedGeneration int64 `json:"untrustedGeneration,omitempty"`
 }
 
-// DRAGPUPortal configures the DRA GPU Portal application on the cluster. The
+// OpenGPUaaS configures the OpenGPUaaS application on the cluster. The
 // operator reconciles the one instance, named cluster.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
+// +kubebuilder:resource:path=opengpuaas
 // +kubebuilder:resource:scope=Cluster
-// +kubebuilder:validation:XValidation:rule="self.metadata.name == 'cluster'",message="there is one DRAGPUPortal, named cluster"
+// +kubebuilder:validation:XValidation:rule="self.metadata.name == 'cluster'",message="there is one OpenGPUaaS, named cluster"
 // +kubebuilder:printcolumn:name="Namespace",type=string,JSONPath=`.status.namespace`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Host",type=string,JSONPath=`.status.routeHost`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
-type DRAGPUPortal struct {
+type OpenGPUaaS struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	Spec   DRAGPUPortalSpec   `json:"spec"`
-	Status DRAGPUPortalStatus `json:"status,omitempty"`
+	Spec   OpenGPUaaSSpec   `json:"spec"`
+	Status OpenGPUaaSStatus `json:"status,omitempty"`
 }
 
-// DRAGPUPortalList is a list of DRAGPUPortal.
+// OpenGPUaaSList is a list of OpenGPUaaS.
 // +kubebuilder:object:root=true
-type DRAGPUPortalList struct {
+type OpenGPUaaSList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
-	Items           []DRAGPUPortal `json:"items"`
+	Items           []OpenGPUaaS `json:"items"`
 }

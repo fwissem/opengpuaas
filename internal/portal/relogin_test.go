@@ -16,7 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/auth"
 )
 
 // Tokens of strictReviewer, beside tokenAlice.
@@ -51,7 +51,7 @@ func (strictReviewer) Create(_ context.Context, tr *authenticationv1.TokenReview
 type tokenObjects struct{}
 
 func (tokenObjects) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
-	clients := map[string]string{tokenAlice: "dra-gpu-portal", tokenWideScopes: "dra-gpu-portal", tokenOtherClient: "console"}
+	clients := map[string]string{tokenAlice: "opengpuaas", tokenWideScopes: "opengpuaas", tokenOtherClient: "console"}
 	for tok, c := range clients {
 		if name, _ := auth.AccessTokenObjectName(tok); name == key.Name {
 			u := obj.(*unstructured.Unstructured)
@@ -70,7 +70,7 @@ func newStrictServer(t *testing.T) testServer {
 	s := newTestServer(t)
 	s.srv.authn = auth.NewAuthenticator(strictReviewer{}, auth.AuthenticatorOptions{
 		UserHeader: auth.DefaultUserHeader, CacheTTL: time.Minute, Timeout: time.Second,
-		OAuthClient: "dra-gpu-portal", Tokens: tokenObjects{}, Now: s.clk.Now})
+		OAuthClient: "opengpuaas", Tokens: tokenObjects{}, Now: s.clk.Now})
 	return s
 }
 
@@ -316,7 +316,7 @@ func TestTokenObjectFailureIsNotARefusal(t *testing.T) {
 	s := newTestServer(t)
 	s.srv.authn = auth.NewAuthenticator(strictReviewer{}, auth.AuthenticatorOptions{
 		UserHeader: auth.DefaultUserHeader, CacheTTL: time.Minute, Timeout: time.Second,
-		OAuthClient: "dra-gpu-portal", Tokens: failingTokenObjects{}, Now: s.clk.Now})
+		OAuthClient: "opengpuaas", Tokens: failingTokenObjects{}, Now: s.clk.Now})
 	r := httptest.NewRequest(http.MethodGet, "/inventory", nil)
 	r.Header.Set("Accept", "text/html")
 	r.Header.Set(auth.DefaultTokenHeader, tokenAlice)

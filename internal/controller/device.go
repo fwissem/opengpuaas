@@ -39,7 +39,7 @@ type deviceDetails struct {
 // when no slice lists the device (yet). An attribute the device lacks is left
 // empty and logged once per device and attribute. Both values are cut to
 // maxDisplayLength.
-func (r *GPUAssignmentReconciler) deviceInfo(ctx context.Context, res resourcev1.DeviceRequestAllocationResult) (deviceDetails, bool, error) {
+func (r *GPUReservationReconciler) deviceInfo(ctx context.Context, res resourcev1.DeviceRequestAllocationResult) (deviceDetails, bool, error) {
 	var slices resourcev1.ResourceSliceList
 	if err := r.client.List(ctx, &slices); err != nil {
 		return deviceDetails{}, false, fmt.Errorf("list resource slices: %w", err)
@@ -62,7 +62,7 @@ func (r *GPUAssignmentReconciler) deviceInfo(ctx context.Context, res resourcev1
 
 // warnMissingAttribute logs, once per device and attribute, that the device
 // does not carry the attribute.
-func (r *GPUAssignmentReconciler) warnMissingAttribute(ctx context.Context, res resourcev1.DeviceRequestAllocationResult, attr string) {
+func (r *GPUReservationReconciler) warnMissingAttribute(ctx context.Context, res resourcev1.DeviceRequestAllocationResult, attr string) {
 	key := strings.Join([]string{res.Driver, res.Pool, res.Device, attr}, "/")
 	if _, seen := r.warned.LoadOrStore(key, struct{}{}); seen {
 		return

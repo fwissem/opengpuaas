@@ -14,10 +14,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
-	"github.com/fwissem/dra-gpu-portal/internal/controller"
-	"github.com/fwissem/dra-gpu-portal/internal/inventory"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/controller"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
 // safeModel is the form of a product name the pools page writes into a
@@ -62,7 +62,7 @@ func (s *Server) handleAdminFragmentationPage(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	var list v1alpha1.GPUAssignmentList
+	var list v1alpha1.GPUReservationList
 	if err := s.kube.List(r.Context(), &list); err != nil {
 		s.log.Error("listing the assignments failed", "error", err)
 		s.refuseUnavailable(w, r)
@@ -181,9 +181,9 @@ var poolsLiterals = []poolsLiteral{
 // Deployments whose --pools arg an overlay patches, and the index of that
 // arg in deploy/base (TestPoolsArgIndices checks them).
 const (
-	controllerDeploymentName = "dra-gpu-portal-controller"
+	controllerDeploymentName = "opengpuaas-controller"
 	controllerPoolsArgIndex  = 3
-	portalDeploymentName     = "dra-gpu-portal-portal"
+	portalDeploymentName     = "opengpuaas-portal"
 	portalPoolsArgIndex      = 10
 )
 
@@ -359,8 +359,8 @@ kind: DeviceClass
 metadata:
   name: ` + name + `
   labels:
-    app.kubernetes.io/part-of: dra-gpu-portal
-    app.kubernetes.io/managed-by: dra-gpu-portal
+    app.kubernetes.io/part-of: opengpuaas
+    app.kubernetes.io/managed-by: opengpuaas
 spec:
   selectors:
     - cel:
@@ -431,7 +431,7 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 		}
 		pools := append(slices.Clone(s.cfg.Pools), m.Proposed)
 		m.PoolsArg = "--pools=" + strings.Join(pools, ",")
-		m.Overlay = overlayPatches(cmp.Or(s.cfg.PolicyParams.Name, "dra-gpu-portal-policy-params"), pools)
+		m.Overlay = overlayPatches(cmp.Or(s.cfg.PolicyParams.Name, "opengpuaas-policy-params"), pools)
 	}
 	data, ok := s.adminPage(w, r, id, "pools")
 	if !ok {

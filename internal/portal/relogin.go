@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/auth"
 )
 
 // The way back to a usable login when the proxy holds a session whose
@@ -26,7 +26,7 @@ const (
 	// reloginCookie marks a browser just sent to sign out. When a page is
 	// refused again while it is set, the fresh login did not help, and the
 	// portal shows a page instead of redirecting again.
-	reloginCookie = "__Host-gaas-relogin"
+	reloginCookie = "__Host-opengpuaas-relogin"
 	// reloginMaxAge bounds, in seconds, the time a sign-out and a new login
 	// may take before another refusal counts as a new one.
 	reloginMaxAge = 120

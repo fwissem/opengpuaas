@@ -23,7 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // One placement at a time per pool (--serialize-per-pool, docs/architecture.md
@@ -99,7 +99,7 @@ type queueTurn struct{ q *poolQueue }
 
 // claimCreated records the assignment's new claim as in flight until the
 // cache shows it.
-func (t queueTurn) claimCreated(ga *v1alpha1.GPUAssignment) {
+func (t queueTurn) claimCreated(ga *v1alpha1.GPUReservation) {
 	if t.q != nil {
 		t.q.created[client.ObjectKeyFromObject(ga)] = createdClaim{uid: ga.UID, at: time.Now()}
 	}
@@ -130,20 +130,20 @@ func (l queueLimit) expired(since time.Time) bool {
 // being reconciled. Every list is in queue order.
 type queueView struct {
 	// InFlight are the assignments whose claim waits for the scheduler.
-	InFlight []*v1alpha1.GPUAssignment
+	InFlight []*v1alpha1.GPUReservation
 	// Since is when the claim of each in-flight or timed-out assignment
 	// was created, by UID.
 	Since map[types.UID]time.Time
 	// Stuck would be in flight, but the scheduler cannot place their claim
 	// (Unschedulable) or their allocation pod is refused (PodRejected):
 	// they do not hold the pool.
-	Stuck []*v1alpha1.GPUAssignment
+	Stuck []*v1alpha1.GPUReservation
 	// TimedOut would be in flight, but their claim has waited for a
 	// reservation for longer than the cap: they do not hold the pool.
-	TimedOut []*v1alpha1.GPUAssignment
+	TimedOut []*v1alpha1.GPUReservation
 	// Waiting are the assignments without a claim that wait for their turn:
 	// queued (reason Queued) or not evaluated yet (no Reserved condition).
-	Waiting []*v1alpha1.GPUAssignment
+	Waiting []*v1alpha1.GPUReservation
 	// Queued counts the Waiting ones with reason Queued.
 	Queued int
 }
@@ -153,7 +153,7 @@ type queueDecision struct {
 	Wait bool
 	// Ahead is the assignment named in the message: the first in flight,
 	// else the first waiting one created before this one.
-	Ahead *v1alpha1.GPUAssignment
+	Ahead *v1alpha1.GPUReservation
 	// Position is 1 for the next in line.
 	Position int
 	// Recheck is how soon the cap releases one of the assignments waited
@@ -162,15 +162,15 @@ type queueDecision struct {
 	// SkippedHeads are waiting assignments created before this one that it
 	// no longer waits for: nothing is in flight and they are older than the
 	// cap, so they are stuck before the gate.
-	SkippedHeads []*v1alpha1.GPUAssignment
+	SkippedHeads []*v1alpha1.GPUReservation
 }
 
 // queueBefore orders assignments by creation, then namespace and name.
-func queueBefore(a, b *v1alpha1.GPUAssignment) bool {
+func queueBefore(a, b *v1alpha1.GPUReservation) bool {
 	return queueCompare(a, b) < 0
 }
 
-func queueCompare(a, b *v1alpha1.GPUAssignment) int {
+func queueCompare(a, b *v1alpha1.GPUReservation) int {
 	if c := a.CreationTimestamp.Time.Compare(b.CreationTimestamp.Time); c != 0 {
 		return c
 	}
@@ -181,7 +181,7 @@ func queueCompare(a, b *v1alpha1.GPUAssignment) int {
 }
 
 // assignmentClaimName is the claim an assignment has or will have.
-func assignmentClaimName(ga *v1alpha1.GPUAssignment) string {
+func assignmentClaimName(ga *v1alpha1.GPUReservation) string {
 	if ga.Status.ClaimName != "" {
 		return ga.Status.ClaimName
 	}
@@ -191,10 +191,10 @@ func assignmentClaimName(ga *v1alpha1.GPUAssignment) string {
 // buildQueueView classifies the assignments of the pool other than self.
 // claims holds the claims found by assignmentClaimName (absent: none);
 // created the claims this process created that the cache does not show yet.
-func buildQueueView(self *v1alpha1.GPUAssignment, pool string, assignments []v1alpha1.GPUAssignment,
+func buildQueueView(self *v1alpha1.GPUReservation, pool string, assignments []v1alpha1.GPUReservation,
 	claims map[types.NamespacedName]*resourcev1.ResourceClaim, created map[types.NamespacedName]createdClaim, lim queueLimit) queueView {
 	v := queueView{Since: map[types.UID]time.Time{}}
-	inFlight := func(a *v1alpha1.GPUAssignment, since time.Time) {
+	inFlight := func(a *v1alpha1.GPUReservation, since time.Time) {
 		v.Since[a.UID] = since
 		if lim.expired(since) {
 			v.TimedOut = append(v.TimedOut, a)
@@ -237,7 +237,7 @@ func buildQueueView(self *v1alpha1.GPUAssignment, pool string, assignments []v1a
 			v.Queued++
 		}
 	}
-	for _, l := range [][]*v1alpha1.GPUAssignment{v.InFlight, v.Stuck, v.TimedOut, v.Waiting} {
+	for _, l := range [][]*v1alpha1.GPUReservation{v.InFlight, v.Stuck, v.TimedOut, v.Waiting} {
 		slices.SortFunc(l, queueCompare)
 	}
 	return v
@@ -248,12 +248,12 @@ func buildQueueView(self *v1alpha1.GPUAssignment, pool string, assignments []v1a
 // created before it waits for its turn. Once nothing is in flight, a waiting
 // assignment created longer than the cap ago is not waited for. Off, it
 // never waits.
-func decideQueue(self *v1alpha1.GPUAssignment, v queueView, enabled bool, lim queueLimit) queueDecision {
+func decideQueue(self *v1alpha1.GPUReservation, v queueView, enabled bool, lim queueLimit) queueDecision {
 	if !enabled {
 		return queueDecision{}
 	}
 	var d queueDecision
-	var earlier []*v1alpha1.GPUAssignment
+	var earlier []*v1alpha1.GPUReservation
 	for _, w := range v.Waiting {
 		if !queueBefore(w, self) {
 			continue
@@ -311,7 +311,7 @@ func queueRequeue(d queueDecision) time.Duration {
 // pool. When the assignment may go on, it returns the pool's turn, which the
 // caller holds until the claim is created and then gives back with done.
 // When it must wait, it sets the status and returns when to look again.
-func (r *GPUAssignmentReconciler) takeTurn(ctx context.Context, ga *v1alpha1.GPUAssignment, pool string) (queueTurn, time.Duration, error) {
+func (r *GPUReservationReconciler) takeTurn(ctx context.Context, ga *v1alpha1.GPUReservation, pool string) (queueTurn, time.Duration, error) {
 	if !r.queues.enabled() {
 		return queueTurn{}, 0, nil
 	}
@@ -356,15 +356,15 @@ func (r *GPUAssignmentReconciler) takeTurn(ctx context.Context, ga *v1alpha1.GPU
 }
 
 // queueLimit is the gate's clock and caps at now.
-func (r *GPUAssignmentReconciler) queueLimit(now time.Time) queueLimit {
+func (r *GPUReservationReconciler) queueLimit(now time.Time) queueLimit {
 	return queueLimit{Now: now, Timeout: r.queues.timeout()}
 }
 
 // readQueue builds the pool's view from the cache, with the claims q
 // recorded, and forgets the recorded claims the cache now shows. q.mu is
 // held.
-func (r *GPUAssignmentReconciler) readQueue(ctx context.Context, ga *v1alpha1.GPUAssignment, pool string, q *poolQueue, lim queueLimit) (queueView, error) {
-	var list v1alpha1.GPUAssignmentList
+func (r *GPUReservationReconciler) readQueue(ctx context.Context, ga *v1alpha1.GPUReservation, pool string, q *poolQueue, lim queueLimit) (queueView, error) {
+	var list v1alpha1.GPUReservationList
 	if err := r.client.List(ctx, &list); err != nil {
 		return queueView{}, fmt.Errorf("list assignments of pool %s: %w", pool, err)
 	}
@@ -399,7 +399,7 @@ func (r *GPUAssignmentReconciler) readQueue(ctx context.Context, ga *v1alpha1.GP
 }
 
 // warnOnce logs msg at warning level once per key.
-func (r *GPUAssignmentReconciler) warnOnce(ctx context.Context, key, msg string, kv ...any) {
+func (r *GPUReservationReconciler) warnOnce(ctx context.Context, key, msg string, kv ...any) {
 	if _, seen := r.warned.LoadOrStore(key, struct{}{}); seen {
 		return
 	}
@@ -408,7 +408,7 @@ func (r *GPUAssignmentReconciler) warnOnce(ctx context.Context, key, msg string,
 
 // warnStuck logs, once per assignment and reason, that an assignment whose
 // claim cannot be placed no longer holds its pool.
-func (r *GPUAssignmentReconciler) warnStuck(ctx context.Context, ga *v1alpha1.GPUAssignment, pool string) {
+func (r *GPUReservationReconciler) warnStuck(ctx context.Context, ga *v1alpha1.GPUReservation, pool string) {
 	reason := ""
 	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved); c != nil {
 		reason = c.Reason
@@ -424,13 +424,13 @@ func (r *GPUAssignmentReconciler) warnStuck(ctx context.Context, ga *v1alpha1.GP
 
 // queuedAssignmentsOfPool lists the queued assignments of the pool ("" for
 // every pool), except the one with UID except.
-func (r *GPUAssignmentReconciler) queuedAssignmentsOfPool(ctx context.Context, pool string, except types.UID) []reconcile.Request {
+func (r *GPUReservationReconciler) queuedAssignmentsOfPool(ctx context.Context, pool string, except types.UID) []reconcile.Request {
 	if !r.queues.enabled() {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, mapTimeout)
 	defer cancel()
-	var list v1alpha1.GPUAssignmentList
+	var list v1alpha1.GPUReservationList
 	if err := r.client.List(ctx, &list); err != nil {
 		logf.FromContext(ctx).Error(err, "list assignments")
 		return nil
@@ -446,8 +446,8 @@ func (r *GPUAssignmentReconciler) queuedAssignmentsOfPool(ctx context.Context, p
 
 // queuedForAssignment maps a change of an assignment that can release its
 // pool's gate to the queued assignments of the pool.
-func (r *GPUAssignmentReconciler) queuedForAssignment(ctx context.Context, obj client.Object) []reconcile.Request {
-	ga, ok := obj.(*v1alpha1.GPUAssignment)
+func (r *GPUReservationReconciler) queuedForAssignment(ctx context.Context, obj client.Object) []reconcile.Request {
+	ga, ok := obj.(*v1alpha1.GPUReservation)
 	if !ok {
 		return nil
 	}
@@ -456,7 +456,7 @@ func (r *GPUAssignmentReconciler) queuedForAssignment(ctx context.Context, obj c
 
 // queuedForClaim maps a change of a claim's reservations, or its deletion,
 // to the queued assignments of the claim's pool.
-func (r *GPUAssignmentReconciler) queuedForClaim(ctx context.Context, obj client.Object) []reconcile.Request {
+func (r *GPUReservationReconciler) queuedForClaim(ctx context.Context, obj client.Object) []reconcile.Request {
 	claim, ok := obj.(*resourcev1.ResourceClaim)
 	if !ok {
 		return nil
@@ -465,7 +465,7 @@ func (r *GPUAssignmentReconciler) queuedForClaim(ctx context.Context, obj client
 }
 
 // reservedReason is the reason of the Reserved condition, or "".
-func reservedReason(ga *v1alpha1.GPUAssignment) string {
+func reservedReason(ga *v1alpha1.GPUReservation) string {
 	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved); c != nil {
 		return c.Reason
 	}
@@ -482,8 +482,8 @@ func queueReleasePredicate() predicate.Predicate {
 		GenericFunc: func(event.GenericEvent) bool { return false },
 		DeleteFunc:  func(event.DeleteEvent) bool { return true },
 		UpdateFunc: func(e event.UpdateEvent) bool {
-			o, ook := e.ObjectOld.(*v1alpha1.GPUAssignment)
-			n, nok := e.ObjectNew.(*v1alpha1.GPUAssignment)
+			o, ook := e.ObjectOld.(*v1alpha1.GPUReservation)
+			n, nok := e.ObjectNew.(*v1alpha1.GPUReservation)
 			if !ook || !nok {
 				return false
 			}
@@ -514,7 +514,7 @@ func claimReservationChangedPredicate() predicate.Predicate {
 }
 
 // queueLengths counts the queued assignments of each pool, for the gauge.
-func queueLengths(pools []string, assignments []v1alpha1.GPUAssignment) map[string]int {
+func queueLengths(pools []string, assignments []v1alpha1.GPUReservation) map[string]int {
 	out := make(map[string]int, len(pools))
 	for _, p := range pools {
 		out[p] = 0
@@ -530,6 +530,6 @@ func queueLengths(pools []string, assignments []v1alpha1.GPUAssignment) map[stri
 
 // setSerializePerPool switches the gate at run time. The suite uses it to
 // test --serialize-per-pool=false without a second manager.
-func (r *GPUAssignmentReconciler) setSerializePerPool(on bool) {
+func (r *GPUReservationReconciler) setSerializePerPool(on bool) {
 	r.queues.on.Store(on)
 }

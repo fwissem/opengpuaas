@@ -15,8 +15,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
-	"github.com/fwissem/dra-gpu-portal/internal/controller"
+	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/controller"
 )
 
 // Defaults of the portal's settings.
@@ -24,9 +24,9 @@ const (
 	DefaultListen               = "127.0.0.1:8080"
 	DefaultProbeAddr            = ":8081"
 	DefaultMetricsAddr          = "127.0.0.1:8082"
-	DefaultOptInLabel           = "gaas/enabled"
-	DefaultAdminClusterRole     = "gaas-admin"
-	DefaultOAuthClient          = "dra-gpu-portal"
+	DefaultOptInLabel           = "opengpuaas/enabled"
+	DefaultAdminClusterRole     = "opengpuaas-admin"
+	DefaultOAuthClient          = "opengpuaas"
 	DefaultSARCacheTTL          = 30 * time.Second
 	DefaultIdentityCacheTTL     = 60 * time.Second
 	DefaultNamespaceConcurrency = 8
@@ -119,7 +119,7 @@ type Config struct {
 	// CardAttribute is the device attribute that identifies the parent card.
 	// Empty means controller.DefaultCardAttribute.
 	CardAttribute string
-	// PolicyParams is the parameter ConfigMap of gpuassignment-policy, read
+	// PolicyParams is the parameter ConfigMap of gpureservation-policy, read
 	// for the cards reserved for whole-card use (the portal never writes
 	// it). The zero name turns the reading off.
 	PolicyParams types.NamespacedName

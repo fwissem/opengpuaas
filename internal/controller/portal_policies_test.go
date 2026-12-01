@@ -26,7 +26,7 @@ const (
 // portalQuota is a quota as the portal's quotas page writes it.
 func portalQuota(ns, name string) *corev1.ResourceQuota {
 	return &corev1.ResourceQuota{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: map[string]string{"app.kubernetes.io/managed-by": "dra-gpu-portal"}},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: map[string]string{"app.kubernetes.io/managed-by": "opengpuaas"}},
 		Spec: corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{
 			corev1.ResourceName(testDeviceClass + ".deviceclass.resource.k8s.io/devices"): resource.MustParse("2"),
 		}},
@@ -80,7 +80,7 @@ func TestPolicyPortalQuotas(t *testing.T) {
 		t.Fatalf("create the foreign quota (as an administrator, unaffected): %v", err)
 	}
 	takeover := foreign.DeepCopy()
-	takeover.Labels = map[string]string{"app.kubernetes.io/managed-by": "dra-gpu-portal"}
+	takeover.Labels = map[string]string{"app.kubernetes.io/managed-by": "opengpuaas"}
 	takeover.Spec.Hard = portalQuota(ns, "x").Spec.Hard
 	wantDenied(t, "take over a foreign quota", portal.Update(ctx, takeover), quotaDenialLabel)
 	wantDenied(t, "patch a foreign quota", portal.Patch(ctx, takeover, client.MergeFrom(foreign)), quotaDenialLabel)

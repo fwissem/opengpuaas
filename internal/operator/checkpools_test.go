@@ -12,7 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // classKube serves a list of DeviceClasses, or fails the list with err.
@@ -55,18 +55,18 @@ func TestCheckPools(t *testing.T) {
 	broad := deviceClass("broad.example.com", "")
 	unpinned := deviceClass("l40", `device.attributes["gpu.example.com"].model == "L40"`)
 
-	run := func(t *testing.T, kube *classKube, s Settings, status v1alpha1.DRAGPUPortalStatus) (*v1alpha1.DRAGPUPortal, bool, error) {
+	run := func(t *testing.T, kube *classKube, s Settings, status v1alpha1.OpenGPUaaSStatus) (*v1alpha1.OpenGPUaaS, bool, error) {
 		t.Helper()
-		cr := &v1alpha1.DRAGPUPortal{Status: status}
+		cr := &v1alpha1.OpenGPUaaS{Status: status}
 		// The carried pools are those of the live policies; here the
 		// status stands for them.
 		ok, err := (&Reconciler{Kube: kube}).checkPools(context.Background(), cr, s, status.PolicySettings)
 		return cr, ok, err
 	}
-	reason := func(cr *v1alpha1.DRAGPUPortal, typ string) *metav1.Condition {
+	reason := func(cr *v1alpha1.OpenGPUaaS, typ string) *metav1.Condition {
 		return meta.FindStatusCondition(cr.Status.Conditions, typ)
 	}
-	installed := v1alpha1.DRAGPUPortalStatus{Namespace: DefaultNamespace, PolicySettings: &v1alpha1.DRAGPUPortalSettings{Pools: []string{"a100", "h100"}}}
+	installed := v1alpha1.OpenGPUaaSStatus{Namespace: DefaultNamespace, PolicySettings: &v1alpha1.OpenGPUaaSSettings{Pools: []string{"a100", "h100"}}}
 
 	t.Run("pools of one driver", func(t *testing.T) {
 		cr, ok, err := run(t, &classKube{classes: []resourcev1.DeviceClass{a100, h100, nic}}, Settings{Pools: []string{"a100", "h100"}}, installed)
@@ -90,7 +90,7 @@ func TestCheckPools(t *testing.T) {
 		}
 	})
 	t.Run("a pool being removed is not refused for its driver pin", func(t *testing.T) {
-		carriedOnly := v1alpha1.DRAGPUPortalStatus{Namespace: DefaultNamespace, PolicySettings: &v1alpha1.DRAGPUPortalSettings{Pools: []string{"a100", "l40"}}}
+		carriedOnly := v1alpha1.OpenGPUaaSStatus{Namespace: DefaultNamespace, PolicySettings: &v1alpha1.OpenGPUaaSSettings{Pools: []string{"a100", "l40"}}}
 		cr, ok, err := run(t, &classKube{classes: []resourcev1.DeviceClass{a100, unpinned}}, Settings{Pools: []string{"a100"}}, carriedOnly)
 		if ok || err != nil {
 			t.Fatalf("checkPools = %v, %v", ok, err)
@@ -100,7 +100,7 @@ func TestCheckPools(t *testing.T) {
 		}
 	})
 	t.Run("the removed pool's class bypasses once the change is complete", func(t *testing.T) {
-		done := v1alpha1.DRAGPUPortalStatus{Namespace: DefaultNamespace, PolicySettings: &v1alpha1.DRAGPUPortalSettings{Pools: []string{"a100"}}}
+		done := v1alpha1.OpenGPUaaSStatus{Namespace: DefaultNamespace, PolicySettings: &v1alpha1.OpenGPUaaSSettings{Pools: []string{"a100"}}}
 		cr, ok, err := run(t, &classKube{classes: []resourcev1.DeviceClass{a100, h100}}, Settings{Pools: []string{"a100"}}, done)
 		if ok || err != nil {
 			t.Fatalf("checkPools = %v, %v", ok, err)
@@ -114,27 +114,27 @@ func TestCheckPools(t *testing.T) {
 		}
 	})
 	t.Run("an acknowledged class does not count", func(t *testing.T) {
-		cr, ok, err := run(t, &classKube{classes: []resourcev1.DeviceClass{a100, broad}}, Settings{Pools: []string{"a100"}, AcknowledgedDeviceClasses: []string{broad.Name, "unused.example.com"}}, v1alpha1.DRAGPUPortalStatus{})
+		cr, ok, err := run(t, &classKube{classes: []resourcev1.DeviceClass{a100, broad}}, Settings{Pools: []string{"a100"}, AcknowledgedDeviceClasses: []string{broad.Name, "unused.example.com"}}, v1alpha1.OpenGPUaaSStatus{})
 		if !ok || err != nil {
 			t.Fatalf("checkPools = %v, %v", ok, err)
 		}
 		if c := reason(cr, ConditionPoolsAvailable); c == nil || c.Status != metav1.ConditionTrue || !strings.HasSuffix(c.Message, "; acknowledged: "+broad.Name) {
 			t.Errorf("PoolsAvailable %+v, want the acknowledged class named", c)
 		}
-		_, ok, _ = run(t, &classKube{classes: []resourcev1.DeviceClass{a100, broad}}, Settings{Pools: []string{"a100"}}, v1alpha1.DRAGPUPortalStatus{})
+		_, ok, _ = run(t, &classKube{classes: []resourcev1.DeviceClass{a100, broad}}, Settings{Pools: []string{"a100"}}, v1alpha1.OpenGPUaaSStatus{})
 		if ok {
 			t.Error("a class without a selector passed without an acknowledgement")
 		}
 	})
 	t.Run("a pool class pinned only through ||", func(t *testing.T) {
 		loose := deviceClass("loose", `device.driver == "gpu.example.com" || device.driver.startsWith("other")`)
-		_, ok, err := run(t, &classKube{classes: []resourcev1.DeviceClass{loose}}, Settings{Pools: []string{"loose"}}, v1alpha1.DRAGPUPortalStatus{})
+		_, ok, err := run(t, &classKube{classes: []resourcev1.DeviceClass{loose}}, Settings{Pools: []string{"loose"}}, v1alpha1.OpenGPUaaSStatus{})
 		if ok || err != nil {
 			t.Fatalf("checkPools = %v, %v, want the pool's driver unknown", ok, err)
 		}
 	})
 	t.Run("a pool class without a driver pin", func(t *testing.T) {
-		cr, ok, err := run(t, &classKube{classes: []resourcev1.DeviceClass{a100, unpinned}}, Settings{Pools: []string{"a100", "l40"}}, v1alpha1.DRAGPUPortalStatus{})
+		cr, ok, err := run(t, &classKube{classes: []resourcev1.DeviceClass{a100, unpinned}}, Settings{Pools: []string{"a100", "l40"}}, v1alpha1.OpenGPUaaSStatus{})
 		if ok || err != nil {
 			t.Fatalf("checkPools = %v, %v", ok, err)
 		}
@@ -145,7 +145,7 @@ func TestCheckPools(t *testing.T) {
 	})
 	t.Run("an acknowledged class pinned to a pool driver", func(t *testing.T) {
 		raw := deviceClass("raw-gpu", `device.driver == "gpu.example.com"`)
-		cr, ok, err := run(t, &classKube{classes: []resourcev1.DeviceClass{a100, raw, broad}}, Settings{Pools: []string{"a100"}, AcknowledgedDeviceClasses: []string{raw.Name, broad.Name}}, v1alpha1.DRAGPUPortalStatus{})
+		cr, ok, err := run(t, &classKube{classes: []resourcev1.DeviceClass{a100, raw, broad}}, Settings{Pools: []string{"a100"}, AcknowledgedDeviceClasses: []string{raw.Name, broad.Name}}, v1alpha1.OpenGPUaaSStatus{})
 		if ok || err != nil {
 			t.Fatalf("checkPools = %v, %v, want the class refused", ok, err)
 		}
@@ -156,7 +156,7 @@ func TestCheckPools(t *testing.T) {
 		}
 	})
 	t.Run("a missing pool class with other classes holds the install", func(t *testing.T) {
-		cr, ok, err := run(t, &classKube{classes: []resourcev1.DeviceClass{a100, nic}}, Settings{Pools: []string{"a100", "h100"}}, v1alpha1.DRAGPUPortalStatus{})
+		cr, ok, err := run(t, &classKube{classes: []resourcev1.DeviceClass{a100, nic}}, Settings{Pools: []string{"a100", "h100"}}, v1alpha1.OpenGPUaaSStatus{})
 		if ok || err != nil {
 			t.Fatalf("checkPools = %v, %v, want the install held", ok, err)
 		}
@@ -169,18 +169,18 @@ func TestCheckPools(t *testing.T) {
 		}
 		// A pinned class may be pinned to the unknown driver: its
 		// acknowledgement does not lift the hold.
-		_, ok, _ = run(t, &classKube{classes: []resourcev1.DeviceClass{a100, nic}}, Settings{Pools: []string{"a100", "h100"}, AcknowledgedDeviceClasses: []string{nic.Name}}, v1alpha1.DRAGPUPortalStatus{})
+		_, ok, _ = run(t, &classKube{classes: []resourcev1.DeviceClass{a100, nic}}, Settings{Pools: []string{"a100", "h100"}, AcknowledgedDeviceClasses: []string{nic.Name}}, v1alpha1.OpenGPUaaSStatus{})
 		if ok {
 			t.Error("an acknowledged pinned class lifted the hold while a pool class is missing")
 		}
 		// An acknowledged class pinned to no driver does not hold it.
-		_, ok, _ = run(t, &classKube{classes: []resourcev1.DeviceClass{a100, broad}}, Settings{Pools: []string{"a100", "h100"}, AcknowledgedDeviceClasses: []string{broad.Name}}, v1alpha1.DRAGPUPortalStatus{})
+		_, ok, _ = run(t, &classKube{classes: []resourcev1.DeviceClass{a100, broad}}, Settings{Pools: []string{"a100", "h100"}, AcknowledgedDeviceClasses: []string{broad.Name}}, v1alpha1.OpenGPUaaSStatus{})
 		if !ok {
 			t.Error("an acknowledged pin-less class held the install while a pool class is missing")
 		}
 	})
 	t.Run("a pool without a class", func(t *testing.T) {
-		cr, ok, err := run(t, &classKube{classes: []resourcev1.DeviceClass{a100}}, Settings{Pools: []string{"a100", "h100"}}, v1alpha1.DRAGPUPortalStatus{})
+		cr, ok, err := run(t, &classKube{classes: []resourcev1.DeviceClass{a100}}, Settings{Pools: []string{"a100", "h100"}}, v1alpha1.OpenGPUaaSStatus{})
 		if !ok || err != nil {
 			t.Fatalf("checkPools = %v, %v", ok, err)
 		}
@@ -190,7 +190,7 @@ func TestCheckPools(t *testing.T) {
 	})
 	t.Run("list failure", func(t *testing.T) {
 		boom := errors.New("boom")
-		cr, ok, err := run(t, &classKube{err: boom}, Settings{Pools: []string{"a100"}}, v1alpha1.DRAGPUPortalStatus{})
+		cr, ok, err := run(t, &classKube{err: boom}, Settings{Pools: []string{"a100"}}, v1alpha1.OpenGPUaaSStatus{})
 		if ok || !errors.Is(err, boom) || !strings.HasPrefix(err.Error(), "list DeviceClasses: ") {
 			t.Fatalf("first install: checkPools = %v, %v", ok, err)
 		}

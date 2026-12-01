@@ -51,23 +51,23 @@ var InstallOrder = []Part{
 
 // Fixed names of deploy/base the operator works with.
 const (
-	baseNamespace          = "dra-gpu-portal"
-	ControllerDeployment   = "dra-gpu-portal-controller"
-	PortalDeployment       = "dra-gpu-portal-portal"
-	ProxyDeployment        = "dra-gpu-portal-proxy"
-	ControllerSA           = "dra-gpu-portal-controller"
-	PortalSA               = "dra-gpu-portal-portal"
-	PolicyParamsConfigMap  = "dra-gpu-portal-policy-params"
-	PublicURLConfigMap     = "dra-gpu-portal-portal-config"
-	OAuthClientName        = "dra-gpu-portal"
-	RouteName              = "dra-gpu-portal"
-	AdminsBinding          = "dra-gpu-portal-admins"
-	AdminRole              = "gaas-admin"
-	PublicURLAnnotation    = "gaas.dra-gpu-portal.io/public-url"
+	baseNamespace          = "opengpuaas"
+	ControllerDeployment   = "opengpuaas-controller"
+	PortalDeployment       = "opengpuaas-portal"
+	ProxyDeployment        = "opengpuaas-proxy"
+	ControllerSA           = "opengpuaas-controller"
+	PortalSA               = "opengpuaas-portal"
+	PolicyParamsConfigMap  = "opengpuaas-policy-params"
+	PublicURLConfigMap     = "opengpuaas-portal-config"
+	OAuthClientName        = "opengpuaas"
+	RouteName              = "opengpuaas"
+	AdminsBinding          = "opengpuaas-admins"
+	AdminRole              = "opengpuaas-admin"
+	PublicURLAnnotation    = "opengpuaas.io/public-url"
 	policyParamsProtection = "policy-params-protection"
 	paramsPolicyBinding    = ParamsPolicy
 	// ParamsPolicy is the policy that reads the parameter ConfigMap.
-	ParamsPolicy = "gpuassignment-policy"
+	ParamsPolicy = "gpureservation-policy"
 )
 
 // partOf maps each kind of deploy/base to its part. A kind that is not
@@ -181,8 +181,8 @@ func PublicURLConfig(namespace, publicURL string) *unstructured.Unstructured {
 			"namespace": namespace,
 			"labels": map[string]any{
 				"app.kubernetes.io/component": "portal",
-				"app.kubernetes.io/name":      "dra-gpu-portal",
-				"app.kubernetes.io/part-of":   "dra-gpu-portal",
+				"app.kubernetes.io/name":      "opengpuaas",
+				"app.kubernetes.io/part-of":   "opengpuaas",
 			},
 		},
 		"data": map[string]any{"publicURL": publicURL},
@@ -321,7 +321,7 @@ func setPolicy(u *unstructured.Unstructured, s Settings) error {
 		if !ok {
 			continue
 		}
-		// pools in gpuassignment-policy is computed from the parameters; only
+		// pools in gpureservation-policy is computed from the parameters; only
 		// a literal is replaced.
 		if !isLiteral(expr) {
 			continue

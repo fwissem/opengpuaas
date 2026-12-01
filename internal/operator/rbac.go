@@ -6,12 +6,12 @@ import (
 
 	rbacv1 "k8s.io/api/rbac/v1"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // OperatorClusterRoleName is the ClusterRole the bundle's
 // ClusterServiceVersion asks OLM to grant the operator.
-const OperatorClusterRoleName = "dra-gpu-portal-operator"
+const OperatorClusterRoleName = "opengpuaas-operator"
 
 // OperatorRules are the operator's rights, written into the
 // ClusterServiceVersion as they are: GrantedRules followed by OwnRules.
@@ -35,23 +35,23 @@ func rule(group string, resources []string, verbs []string, resourceNames ...str
 
 func strs(v ...string) []string { return v }
 
-const gaasGroup = "gaas.dra-gpu-portal.io"
+const opengpuaasGroup = "opengpuaas.io"
 
 // GrantedRules are the rights the operator holds because the roles it
 // renders grant them (the controller's and the portal's ClusterRoles,
-// gaas-admin, the aggregated edit and view roles, the metrics reader, and
+// opengpuaas-admin, the aggregated edit and view roles, the metrics reader, and
 // the Roles of the application namespace). Some also serve the operator
 // itself, as noted.
 func GrantedRules() []rbacv1.PolicyRule {
 	return []rbacv1.PolicyRule{
-		// gaas-admin grants the verb * on gpuassignments, the only wildcard;
+		// opengpuaas-admin grants the verb * on gpureservations, the only wildcard;
 		// the operator also lists them to refuse an uninstall while any
 		// exists.
-		rule(gaasGroup, strs("gpuassignments"), strs("*")),
-		// gaas-admin: get, list, watch; the controller: get, patch.
-		rule(gaasGroup, strs("gpuassignments/status"), strs("get", "list", "watch", "patch")),
-		rule(gaasGroup, strs("gpuassignments/finalizers"), strs("update")),
-		rule(gaasGroup, strs("gpuassignments/admin"), strs("administer")),
+		rule(opengpuaasGroup, strs("gpureservations"), strs("*")),
+		// opengpuaas-admin: get, list, watch; the controller: get, patch.
+		rule(opengpuaasGroup, strs("gpureservations/status"), strs("get", "list", "watch", "patch")),
+		rule(opengpuaasGroup, strs("gpureservations/finalizers"), strs("update")),
+		rule(opengpuaasGroup, strs("gpureservations/admin"), strs("administer")),
 		rule("resource.k8s.io", strs("resourceclaims"), strs("get", "list", "watch", "create", "delete")),
 		rule("resource.k8s.io", strs("resourceclaims/status"), strs("get", "patch")),
 		rule("resource.k8s.io", strs("resourceclaims/binding"), strs("patch")),
@@ -97,11 +97,11 @@ func OwnRules() ([]rbacv1.PolicyRule, error) {
 		// Its configuration: list and watch for the cache, get for direct
 		// reads, update to add and remove its finalizer, and its status.
 		// The finalizer is written through the main resource and the
-		// operator sets no owner reference, so dragpuportals/finalizers is
+		// operator sets no owner reference, so opengpuaas/finalizers is
 		// not needed; nor is patch.
-		rule(gaasGroup, strs("dragpuportals"), strs("list", "watch")),
-		rule(gaasGroup, strs("dragpuportals"), strs("get", "update"), v1alpha1.DRAGPUPortalName),
-		rule(gaasGroup, strs("dragpuportals/status"), strs("update"), v1alpha1.DRAGPUPortalName),
+		rule(opengpuaasGroup, strs("opengpuaas"), strs("list", "watch")),
+		rule(opengpuaasGroup, strs("opengpuaas"), strs("get", "update"), v1alpha1.OpenGPUaaSName),
+		rule(opengpuaasGroup, strs("opengpuaas/status"), strs("update"), v1alpha1.OpenGPUaaSName),
 
 		// To create the application. Server-side apply needs create for a
 		// new object and patch for an existing one; get only where the
@@ -113,7 +113,7 @@ func OwnRules() ([]rbacv1.PolicyRule, error) {
 		rule("", strs("serviceaccounts"), strs("get", "patch"), names("ServiceAccount")...),
 		rule("", strs("services"), strs("patch"), names("Service")...),
 		rule("", strs("configmaps"), strs("patch"), PublicURLConfigMap),
-		// A ValidatingAdmissionPolicy with a paramKind (gpuassignment-policy
+		// A ValidatingAdmissionPolicy with a paramKind (gpureservation-policy
 		// reads ConfigMaps) may be written only by whoever may get every
 		// object of that kind: the API server checks it, so this cannot be
 		// narrowed by name or namespace. The operator thus reads every
@@ -170,10 +170,10 @@ func OwnRules() ([]rbacv1.PolicyRule, error) {
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies"), strs("get", "patch", "delete"), names("ValidatingAdmissionPolicy")...),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicybindings"), strs("get", "patch", "delete"), names("ValidatingAdmissionPolicyBinding")...),
 		// policy-params-protection admits a write of the parameter
-		// ConfigMap from whoever may update gpuassignment-policy, the
+		// ConfigMap from whoever may update gpureservation-policy, the
 		// policy that reads it.
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies"), strs("update"), ParamsPolicy),
-		// The write protection of the DRAGPUPortal, applied and checked at
+		// The write protection of the OpenGPUaaS, applied and checked at
 		// start-up and on every reconcile; never deleted by the operator.
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), WriteProtectionPolicy),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("create")),
@@ -192,8 +192,8 @@ func OperatorNamespaceRules() []rbacv1.PolicyRule {
 }
 
 // baseSpec is the spec that renders deploy/base unchanged but for its images.
-func baseSpec() v1alpha1.DRAGPUPortalSpec {
-	return v1alpha1.DRAGPUPortalSpec{Pools: []string{"gpu-a.example.com", "gpu-b.example.com"}}
+func baseSpec() v1alpha1.OpenGPUaaSSpec {
+	return v1alpha1.OpenGPUaaSSpec{Pools: []string{"gpu-a.example.com", "gpu-b.example.com"}}
 }
 
 // atom is one right: a verb on a resource of a group, possibly of one name,

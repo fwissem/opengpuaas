@@ -13,8 +13,8 @@ import (
 	dracel "k8s.io/dynamic-resource-allocation/cel"
 	"k8s.io/utils/ptr"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
-	"github.com/fwissem/dra-gpu-portal/internal/inventory"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
 // Position preference inside a card (--position-attribute,
@@ -25,10 +25,10 @@ const (
 	posAttr   = "partition"
 )
 
-func posAssignment() *v1alpha1.GPUAssignment {
-	return &v1alpha1.GPUAssignment{
+func posAssignment() *v1alpha1.GPUReservation {
+	return &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
-		Spec:       v1alpha1.GPUAssignmentSpec{Memory: resource.MustParse("20Gi")},
+		Spec:       v1alpha1.GPUReservationSpec{Memory: resource.MustParse("20Gi")},
 	}
 }
 
@@ -367,9 +367,9 @@ func TestPositionSettings(t *testing.T) {
 // attribute, the claim has the two alternatives of before.
 func TestPlacePosition(t *testing.T) {
 	ctx := context.Background()
-	ga := &v1alpha1.GPUAssignment{
+	ga := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
-		Spec:       v1alpha1.GPUAssignmentSpec{Pool: testPoolB, Memory: resource.MustParse("40Gi")},
+		Spec:       v1alpha1.GPUReservationSpec{Pool: testPoolB, Memory: resource.MustParse("40Gi")},
 	}
 	class := &resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: testPoolB}}
 	var slices []resourcev1.ResourceSlice
@@ -388,7 +388,7 @@ func TestPlacePosition(t *testing.T) {
 		return p
 	}
 	want := buildClaim(ga, testPoolB, testDriverB, nil)
-	r := &GPUAssignmentReconciler{cfg: Config{Packing: PackingLeastRemaining, CardAttribute: testCardAttribute, PositionAttribute: testPositionAttribute},
+	r := &GPUReservationReconciler{cfg: Config{Packing: PackingLeastRemaining, CardAttribute: testCardAttribute, PositionAttribute: testPositionAttribute},
 		position: &atomic.Bool{}}
 	r.setPositionPreference(true)
 

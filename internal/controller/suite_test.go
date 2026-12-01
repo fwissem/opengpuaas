@@ -37,7 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // Test configuration of the controller under test. The two pools stand for
@@ -48,7 +48,7 @@ const (
 	testDriver      = "gpu-a.example.com"
 	testPoolB       = "gpu-b.example.com"
 	testDriverB     = "gpu-b.example.com"
-	testOptInLabel  = "gaas/enabled"
+	testOptInLabel  = "opengpuaas/enabled"
 	testMaxDuration = 168 * time.Hour
 	testImage       = "registry.example.com/ubi-micro:test"
 	// testTaintKey is the taint key the suite's controller-restrictions-pods
@@ -83,7 +83,7 @@ var (
 	// testReconciler is the reconciler under test, for the tests that
 	// switch --serialize-per-pool (setSerializePerPool) or
 	// --position-preference (setPositionPreference).
-	testReconciler *GPUAssignmentReconciler
+	testReconciler *GPUReservationReconciler
 	// testCfg and testScheme build further clients for other identities.
 	testCfg    *rest.Config
 	testScheme *runtime.Scheme
@@ -91,8 +91,8 @@ var (
 
 // Identities of the suite.
 const (
-	controllerSA = "system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"
-	portalSA     = "system:serviceaccount:dra-gpu-portal:dra-gpu-portal-portal"
+	controllerSA = "system:serviceaccount:opengpuaas:opengpuaas-controller"
+	portalSA     = "system:serviceaccount:opengpuaas:opengpuaas-portal"
 )
 
 var (
@@ -100,7 +100,7 @@ var (
 	// the API server gives a ServiceAccount token.
 	controllerIdentity = rest.ImpersonationConfig{
 		UserName: controllerSA,
-		Groups:   []string{"system:serviceaccounts", "system:serviceaccounts:dra-gpu-portal"},
+		Groups:   []string{"system:serviceaccounts", "system:serviceaccounts:opengpuaas"},
 	}
 	// kubernetesIdentity stands for the control plane the envtest suite has
 	// not got: the scheduler, the kubelet and the kube-controller-manager. It
@@ -117,7 +117,7 @@ var (
 		UserName: "system:node:envtest-node",
 		Groups:   []string{"system:nodes", "system:masters"},
 	}
-	// paramsEditorIdentity may update ConfigMaps in dra-gpu-portal through
+	// paramsEditorIdentity may update ConfigMaps in opengpuaas through
 	// RBAC (see createTestRoles), but not the policies.
 	paramsEditorIdentity = rest.ImpersonationConfig{UserName: "params-editor", Groups: []string{"system:authenticated"}}
 )
@@ -225,7 +225,7 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 	if err != nil {
 		return nil, fmt.Errorf("new manager: %w", err)
 	}
-	r, err := NewGPUAssignmentReconciler(mgr, Config{
+	r, err := NewGPUReservationReconciler(mgr, Config{
 		Pools:              testPools,
 		ProductAttribute:   testProductAttribute,
 		CardAttribute:      testCardAttribute,
@@ -436,13 +436,13 @@ func TestEnvtestStarts(t *testing.T) {
 
 // Admission policies and RBAC of deploy/base, installed by installPolicies.
 const (
-	policyParamsName = "dra-gpu-portal-policy-params"
-	// policyTestLabel marks the namespaces the gpuassignment-policy binding
+	policyParamsName = "opengpuaas-policy-params"
+	// policyTestLabel marks the namespaces the gpureservation-policy binding
 	// applies to in this suite. The controller tests create assignments that
 	// the policy would refuse (outside opted-in namespaces, with another
 	// device class, above the maximum duration) to test the controller's own
 	// checks, which back the policy up; there the binding does not apply.
-	policyTestLabel = "envtest.dra-gpu-portal.io/gpuassignment-policy"
+	policyTestLabel = "envtest.opengpuaas.io/gpureservation-policy"
 	// denyMessage is the message of the write-protection policies.
 	denyMessage = "GPU claims and their reservations are managed by the GPU portal controller"
 )
@@ -455,7 +455,7 @@ var policyNames = []string{
 	"gpu-extended-resource-protection",
 	"allocation-pod-write-protection",
 	"pod-access-protection",
-	"gpuassignment-policy",
+	"gpureservation-policy",
 	"controller-restrictions-pods",
 	"controller-restrictions-claims",
 	"controller-restrictions-assignments",
@@ -465,7 +465,7 @@ var policyNames = []string{
 
 // policyParamsKey is the ConfigMap of policyParamsName, where the suite's
 // controller publishes the pools' sizes, as --policy-params says.
-var policyParamsKey = types.NamespacedName{Namespace: "dra-gpu-portal", Name: policyParamsName}
+var policyParamsKey = types.NamespacedName{Namespace: "opengpuaas", Name: policyParamsName}
 
 // initialParams is the data of the parameter ConfigMap as installed from
 // deploy/base, read before the manager starts.
@@ -486,10 +486,10 @@ func readPolicyParams() (map[string]string, error) {
 const paramsDenial = "the GPU portal policy parameters may be changed only by whoever may change the policies themselves"
 
 // installPolicies creates the controller's ClusterRole and binding, the
-// GPUAssignment roles and the admission policies from deploy/base, as they
+// GPUReservation roles and the admission policies from deploy/base, as they
 // are in the repository except for what an overlay would change: the
 // allocation pod image variable of controller-restrictions-pods is the
-// suite's test image, and the gpuassignment-policy binding is limited to
+// suite's test image, and the gpureservation-policy binding is limited to
 // namespaces labelled policyTestLabel. The pools of the policies and of the
 // parameters are those of deploy/base, which the suite's controller uses too
 // (testPools; TestPolicyManifestsAgreeWithDeployment ties them to --pools).
@@ -499,8 +499,8 @@ func installPolicies() error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
-	if err := adminClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "dra-gpu-portal"}}); err != nil {
-		return fmt.Errorf("create namespace dra-gpu-portal: %w", err)
+	if err := adminClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "opengpuaas"}}); err != nil {
+		return fmt.Errorf("create namespace opengpuaas: %w", err)
 	}
 
 	base := filepath.Join("..", "..", "deploy", "base")
@@ -530,7 +530,7 @@ func installPolicies() error {
 		for _, obj := range objs {
 			switch o := obj.(type) {
 			case *admissionregistrationv1.ValidatingAdmissionPolicyBinding:
-				if o.Name == "gpuassignment-policy" {
+				if o.Name == "gpureservation-policy" {
 					o.Spec.MatchResources = &admissionregistrationv1.MatchResources{
 						NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{policyTestLabel: "true"}},
 					}
@@ -551,7 +551,7 @@ func installPolicies() error {
 			switch obj.(type) {
 			case *rbacv1.Role, *rbacv1.RoleBinding:
 				if obj.GetNamespace() == "" {
-					obj.SetNamespace("dra-gpu-portal")
+					obj.SetNamespace("opengpuaas")
 				}
 			}
 			if err := adminClient.Create(ctx, obj); err != nil {
@@ -681,7 +681,7 @@ func waitForEnforcement(ctx context.Context) error {
 	}
 	// An assignment that has not expired, which the controller may not
 	// delete. Its namespace is neither opted in nor under the
-	// gpuassignment-policy binding: the controller only rejects it.
+	// gpureservation-policy binding: the controller only rejects it.
 	assignmentNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-assignments"}}
 	if err := adminClient.Create(ctx, assignmentNS); err != nil {
 		return fmt.Errorf("create namespace %s: %w", assignmentNS.Name, err)
@@ -708,22 +708,22 @@ func waitForEnforcement(ctx context.Context) error {
 	}{
 		{"gpu-claim-write-protection", create(adminClient, plainClaim(off.Name, "probe")), denyMessage},
 		{"gpu-claim-template-write-protection", create(adminClient, plainTemplate(off.Name, "probe")), denyMessage},
-		{"gpu-extended-resource-protection", create(adminClient, extendedResourcePod), "GPUs are requested through a GPUAssignment"},
+		{"gpu-extended-resource-protection", create(adminClient, extendedResourcePod), "GPUs are requested through a GPUReservation"},
 		{"allocation-pod-write-protection", create(adminClient, labelledPod), denyMessage},
 		{"pod-access-protection", func(ctx context.Context) error { return evict(ctx, adminClient, allocNamed) }, denyMessage},
 		{"policy-params-protection", func(ctx context.Context) error {
 			var cm corev1.ConfigMap
-			if err := adminClient.Get(ctx, client.ObjectKey{Namespace: "dra-gpu-portal", Name: policyParamsName}, &cm); err != nil {
+			if err := adminClient.Get(ctx, client.ObjectKey{Namespace: "opengpuaas", Name: policyParamsName}, &cm); err != nil {
 				return err
 			}
 			return editor.Update(ctx, &cm, client.DryRunAll)
 		}, paramsDenial},
-		{"gpuassignment-policy", create(adminClient, plainAssignment(off.Name, "probe", time.Hour)), "is not enabled for GPU assignments"},
+		{"gpureservation-policy", create(adminClient, plainAssignment(off.Name, "probe", time.Hour)), "is not enabled for GPU assignments"},
 		{"controller-restrictions-pods", create(controller, plainPod(off.Name, "probe")), "may create pods only"},
 		{"controller-restrictions-claims", create(controller, plainClaim(on.Name, "probe")), "only claims labelled"},
 		{"controller-restrictions-assignments", func(ctx context.Context) error {
 			return controller.Delete(ctx, probeAssignment.DeepCopy(), client.DryRunAll)
-		}, "may delete only an expired GPUAssignment"},
+		}, "may delete only an expired GPUReservation"},
 		{"portal-quota-protection", create(portal, &corev1.ResourceQuota{
 			ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: on.Name},
 			Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}},

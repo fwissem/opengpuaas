@@ -13,7 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 func policyWithStatus(name string, generation int64, status map[string]any) *unstructured.Unstructured {
@@ -115,7 +115,7 @@ func TestApplyPoliciesBindsOnlyTypeCheckedPolicies(t *testing.T) {
 	} {
 		k := &policyKube{status: tc.status}
 		rec := &Reconciler{Kube: k, TypeCheckWait: 50 * time.Millisecond}
-		cr := &v1alpha1.DRAGPUPortal{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DRAGPUPortalName, Generation: 1}}
+		cr := &v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName, Generation: 1}}
 		ok, res, err := rec.applyPolicies(context.Background(), cr, objs)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
@@ -210,7 +210,7 @@ func TestApplyPoliciesTightenBound(t *testing.T) {
 	} {
 		k := &policyKube{bound: tc.bound, status: tc.status}
 		rec := &Reconciler{Kube: k, TypeCheckWait: 50 * time.Millisecond}
-		cr := &v1alpha1.DRAGPUPortal{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DRAGPUPortalName, Generation: 2}}
+		cr := &v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName, Generation: 2}}
 		ok, res, err := rec.applyPolicies(context.Background(), cr, objs)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)

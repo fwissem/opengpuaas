@@ -4,7 +4,7 @@ This guide is for people who deploy workloads in an OpenShift namespace and want
 
 ## Before you start
 
-- Your namespace must be opted in by a portal administrator or a cluster administrator (it carries the label `gaas/enabled=true`), and it needs a GPU quota for the pool you want. Without a quota the pool is not available to the namespace (reason `NoPoolAccess`).
+- Your namespace must be opted in by a portal administrator or a cluster administrator (it carries the label `opengpuaas/enabled=true`), and it needs a GPU quota for the pool you want. Without a quota the pool is not available to the namespace (reason `NoPoolAccess`).
 - You need the right to create pods in the namespace. Anyone with the `edit` or `admin` role there can request a GPU; the `view` role can see assignments but not change them.
 - A slice belongs to the namespace, not to you. Every pod in the namespace can use it, and two pods that reference the same claim share the same slice.
 
@@ -24,7 +24,7 @@ To sign out, press **Sign out** next to your name in the page header. The portal
 - **My namespaces** (`/namespaces`): the opted-in namespaces where you can at least list pods. For each, the longest duration allowed, your GPU quota per pool (used and allowed), and the assignments with their status. A namespace where you may only list pods is read-only; a namespace where you may do neither is not shown.
 - **Assign** (`/assign`): the request form.
 - **Help** (`/help`): a one-screen summary of how GPU access works: who enables a namespace, quotas per pool, requesting, using the claim, renewing and releasing, and whom to ask. When the administrator sets `--docs-url` it links to the full guide; otherwise the guide ships with the release as `docs/user-guide.md`.
-- **Admin** (`/admin` and the pages under it): only for holders of the `gaas-admin` role. Everyone else gets "not found". See the admin guide.
+- **Admin** (`/admin` and the pages under it): only for holders of the `opengpuaas-admin` role. Everyone else gets "not found". See the admin guide.
 
 ## When the portal refuses
 
@@ -40,7 +40,7 @@ On Assign, choose:
 4. **Duration**: for example `24h` or `72h`. The form proposes a default and shows the longest the namespace allows (the cluster maximum, or the namespace's own shorter limit).
 5. **Name**: optional. If empty, the portal generates `gpu-` and eight characters.
 
-When you submit, the portal re-checks your rights without any cache: you must be able to create pods in the namespace and create `GPUAssignment` objects there, and the namespace must still be opted in. It then creates a `GPUAssignment` in the namespace, with your user name as requester, and shows My namespaces. It never touches claims or pods. A request is limited to 10 writes per minute per user (all writes together, including renew and release).
+When you submit, the portal re-checks your rights without any cache: you must be able to create pods in the namespace and create `GPUReservation` objects there, and the namespace must still be opted in. It then creates a `GPUReservation` in the namespace, with your user name as requester, and shows My namespaces. It never touches claims or pods. A request is limited to 10 writes per minute per user (all writes together, including renew and release).
 
 ## What the statuses mean
 
@@ -71,7 +71,7 @@ metadata:
 spec:
   resourceClaims:
     - name: gpu
-      resourceClaimName: gpua-my-assignment
+      resourceClaimName: gpur-my-assignment
   containers:
     - name: main
       image: <your image>
@@ -80,7 +80,7 @@ spec:
           - name: gpu
 ```
 
-The claim is named `gpua-<assignment name>` (shortened with a hash when long). It stays allocated for the whole assignment, so your pods can come and go without losing the slice. You cannot create GPU `ResourceClaim` or `ResourceClaimTemplate` objects yourself, and you cannot request a GPU as an extended resource: admission refuses them. Always go through a `GPUAssignment`.
+The claim is named `gpur-<assignment name>` (shortened with a hash when long). It stays allocated for the whole assignment, so your pods can come and go without losing the slice. You cannot create GPU `ResourceClaim` or `ResourceClaimTemplate` objects yourself, and you cannot request a GPU as an extended resource: admission refuses them. Always go through a `GPUReservation`.
 
 The claim must be allocated before the pod can run: wait for phase `Reserved`.
 
@@ -90,7 +90,7 @@ On My namespaces each assignment you may change has a Renew box and a Release bu
 
 | Action | Rights checked | Also |
 |---|---|---|
-| Request | create pods in the namespace, and create `GPUAssignment` there | namespace opted in |
+| Request | create pods in the namespace, and create `GPUReservation` there | namespace opted in |
 | Renew | create pods in the namespace, and patch that assignment | namespace opted in |
 | Release | create pods in the namespace, and delete that assignment | works after an opt-out |
 
@@ -115,11 +115,11 @@ If the namespace is opted out while you hold assignments, they keep running unti
 
 ## Use `oc` instead of the portal
 
-The `GPUAssignment` resource is `gpuassignments.gaas.dra-gpu-portal.io`, short name `gpua`. With `edit` or `admin` in the namespace you can create, change and delete it; with `view` you can read it. This suits GitOps.
+The `GPUReservation` resource is `gpureservations.opengpuaas.io`, short name `gpur`. With `edit` or `admin` in the namespace you can create, change and delete it; with `view` you can read it. This suits GitOps.
 
 ```yaml
-apiVersion: gaas.dra-gpu-portal.io/v1alpha1
-kind: GPUAssignment
+apiVersion: opengpuaas.io/v1alpha1
+kind: GPUReservation
 metadata:
   name: my-assignment
   namespace: my-namespace
@@ -137,22 +137,22 @@ spec:
 | `spec.duration` | Required. Positive. At most the namespace's maximum. May be edited to renew. |
 | `spec.requester` | Optional. Your own user name or empty; the portal sets it for portal requests. It cannot be changed afterwards. |
 
-You cannot write `status` (it belongs to the controller) or remove the controller's finalizer `gaas.dra-gpu-portal.io/release`.
+You cannot write `status` (it belongs to the controller) or remove the controller's finalizer `opengpuaas.io/release`.
 
 ```sh
 oc apply -f assignment.yaml
-oc -n my-namespace get gpua                       # phase, pool, memory, device, expiry
-oc -n my-namespace get gpua my-assignment -o yaml # conditions and reasons
+oc -n my-namespace get gpur                       # phase, pool, memory, device, expiry
+oc -n my-namespace get gpur my-assignment -o yaml # conditions and reasons
 oc -n my-namespace get events --field-selector involvedObject.name=my-assignment
-oc -n my-namespace patch gpua my-assignment --type=merge -p '{"spec":{"duration":"120h"}}'   # renew
-oc -n my-namespace delete gpua my-assignment      # release
+oc -n my-namespace patch gpur my-assignment --type=merge -p '{"spec":{"duration":"120h"}}'   # renew
+oc -n my-namespace delete gpur my-assignment      # release
 ```
 
 Admission gives a plain message when it refuses a request: the namespace is not enabled, the duration is invalid or too long, the pool is not offered, or the size is not one the pool offers (the message names the sizes and the nearest larger one).
 
 ## Troubleshooting
 
-Look at the reason first: `oc get gpua <name> -o jsonpath='{.status.conditions}'`, or the status line in the portal. Events (`Rejected`, `QuotaExceeded`, `NoCapacity`, `Unschedulable`, and so on) carry the same text.
+Look at the reason first: `oc get gpur <name> -o jsonpath='{.status.conditions}'`, or the status line in the portal. Events (`Rejected`, `QuotaExceeded`, `NoCapacity`, `Unschedulable`, and so on) carry the same text.
 
 | Reason | Meaning and what to do |
 |---|---|

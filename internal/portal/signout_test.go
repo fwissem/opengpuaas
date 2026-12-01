@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/auth"
 )
 
 // mainContent is the part of a page after its header, which holds the Sign

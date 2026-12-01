@@ -21,7 +21,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 var (
@@ -83,8 +83,8 @@ func newTestNamespace(t *testing.T, prefix string) string {
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
 		Name: prefix + "-" + hex.EncodeToString(suffix),
 		Labels: map[string]string{
-			"app.kubernetes.io/part-of": "dra-gpu-portal",
-			"dra-gpu-portal/test":       "true",
+			"app.kubernetes.io/part-of": "opengpuaas",
+			"opengpuaas/test":           "true",
 		},
 	}}
 

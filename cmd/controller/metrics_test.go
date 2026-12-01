@@ -27,7 +27,7 @@ import (
 	"k8s.io/client-go/rest"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	"github.com/fwissem/dra-gpu-portal/internal/metricsauth"
+	"github.com/fwissem/opengpuaas/internal/metricsauth"
 )
 
 const (

@@ -15,10 +15,10 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
-	"github.com/fwissem/dra-gpu-portal/internal/controller"
-	"github.com/fwissem/dra-gpu-portal/internal/metricsauth"
-	"github.com/fwissem/dra-gpu-portal/internal/version"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/controller"
+	"github.com/fwissem/opengpuaas/internal/metricsauth"
+	"github.com/fwissem/opengpuaas/internal/version"
 )
 
 // defaultAllocationPodImage is the UBI micro image the Deployment passes.
@@ -50,10 +50,10 @@ func main() {
 	flag.StringVar(&cfg.AllocationPodImage, "allocation-pod-image", defaultAllocationPodImage, "Image of the short-lived pod that makes the scheduler allocate a claim.")
 	flag.StringVar(&tolerations, "allocation-pod-tolerations", "",
 		"Comma-separated taint keys the allocation pod tolerates (operator Exists, every effect), for GPU nodes that are tainted, such as nvidia.com/gpu. The policy controller-restrictions-pods must list the same keys (variable allocationPodTolerationKeys). Empty: no toleration.")
-	flag.StringVar(&cfg.OptInLabel, "opt-in-label", "gaas/enabled", `Namespace label that must be "true" for assignments in the namespace to be reconciled.`)
+	flag.StringVar(&cfg.OptInLabel, "opt-in-label", "opengpuaas/enabled", `Namespace label that must be "true" for assignments in the namespace to be reconciled.`)
 	flag.DurationVar(&cfg.MaxDuration, "max-duration", 168*time.Hour, "Longest duration an assignment may request.")
 	flag.StringVar(&policyParams, "policy-params", controller.DefaultPolicyParams,
-		"ConfigMap (namespace/name) of the gpuassignment-policy parameters, into which the controller publishes each pool's sizes (keys sizes.<pool>) and from which it reads the cards reserved for whole-card use (keys fullCardOnly.<pool>, comma-separated card attribute values). Empty: publish nothing, reserve no card.")
+		"ConfigMap (namespace/name) of the gpureservation-policy parameters, into which the controller publishes each pool's sizes (keys sizes.<pool>) and from which it reads the cards reserved for whole-card use (keys fullCardOnly.<pool>, comma-separated card attribute values). Empty: publish nothing, reserve no card.")
 	flag.StringVar(&cfg.Packing, "packing", controller.PackingLeastRemaining,
 		"How a claim steers the scheduler to a card: least-remaining (prefer the card with the least remaining capacity that can take the request, then any card) or none (any card).")
 	flag.BoolVar(&cfg.SerializePerPool, "serialize-per-pool", true,
@@ -116,7 +116,7 @@ func main() {
 		Metrics:                       metricsOpts,
 		HealthProbeBindAddress:        probeAddr,
 		LeaderElection:                leaderElect,
-		LeaderElectionID:              "dra-gpu-portal-controller-leader",
+		LeaderElectionID:              "opengpuaas-controller-leader",
 		LeaderElectionNamespace:       leaderElectNS,
 		LeaderElectionReleaseOnCancel: true,
 	})
@@ -125,7 +125,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	reconciler, err := controller.NewGPUAssignmentReconciler(mgr, cfg)
+	reconciler, err := controller.NewGPUReservationReconciler(mgr, cfg)
 	if err != nil {
 		logger.Error("unable to create reconciler", "error", err)
 		os.Exit(1)

@@ -18,11 +18,11 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // controllerUser is the controller's ServiceAccount as the policies name it.
-const controllerUser = "system:serviceaccount:" + policyNamespace + ":dra-gpu-portal-controller"
+const controllerUser = "system:serviceaccount:" + policyNamespace + ":opengpuaas-controller"
 
 // maxE2EGrace is the longest deployed --expiry-grace TestExpiryDeletion
 // waits for.
@@ -52,7 +52,7 @@ func deployedExpiryGrace(t *testing.T) time.Duration {
 
 // TestControllerPodDeletePolicy checks controller-restrictions-pods as
 // installed, impersonating the controller's ServiceAccount with dry-run
-// deletes: a pod that uses a GPU claim (gpua-*) by name may be deleted, a pod
+// deletes: a pod that uses a GPU claim (gpur-*) by name may be deleted, a pod
 // that does not may not.
 func TestControllerPodDeletePolicy(t *testing.T) {
 	ns := newTestNamespace(t, "stop-policy")
@@ -60,8 +60,8 @@ func TestControllerPodDeletePolicy(t *testing.T) {
 	ctx := opContext(t)
 	// The claim need not exist: the policy reads only the pod. The pod waits
 	// for its claim and never runs.
-	gpu := consumerPod(ns, "uses-gpu", "gpua-e2e-policy")
-	plain := consumerPod(ns, "plain", "gpua-e2e-policy")
+	gpu := consumerPod(ns, "uses-gpu", "gpur-e2e-policy")
+	plain := consumerPod(ns, "plain", "gpur-e2e-policy")
 	plain.Spec.ResourceClaims = nil
 	plain.Spec.Containers[0].Resources.Claims = nil
 	other := consumerPod(ns, "other-claim", "team-claim")
@@ -119,13 +119,13 @@ func TestExpiryDeletion(t *testing.T) {
 		t.Fatalf("create deployment: %v", err)
 	}
 	t.Cleanup(func() { scaleToZero(t, dep, labels) })
-	waitForAssignment(t, ga, 3*time.Minute, "both consumers listed", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, 3*time.Minute, "both consumers listed", func(g *v1alpha1.GPUReservation) bool {
 		return len(g.Status.Consumers) == 2
 	})
 
 	// Expire it now.
 	poll(t, time.Minute, "duration shortened", func(ctx context.Context) (bool, string) {
-		var cur v1alpha1.GPUAssignment
+		var cur v1alpha1.GPUReservation
 		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &cur); err != nil {
 			return false, err.Error()
 		}
@@ -133,7 +133,7 @@ func TestExpiryDeletion(t *testing.T) {
 		err := k8sClient.Update(ctx, &cur)
 		return err == nil, fmt.Sprint(err)
 	})
-	expired := waitForAssignment(t, ga, time.Minute, "phase Expired with a deletion date", func(g *v1alpha1.GPUAssignment) bool {
+	expired := waitForAssignment(t, ga, time.Minute, "phase Expired with a deletion date", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseExpired && g.Status.DeleteAfter != nil
 	})
 	t.Logf("expired at %s, deletion date %s", expired.Status.ExpiresAt, expired.Status.DeleteAfter)
@@ -142,7 +142,7 @@ func TestExpiryDeletion(t *testing.T) {
 	// stopped, and the claim and the assignment go.
 	poll(t, grace+3*time.Minute, "claim and assignment gone", func(ctx context.Context) (bool, string) {
 		cerr := k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: claimName}, &resourcev1.ResourceClaim{})
-		gerr := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &v1alpha1.GPUAssignment{})
+		gerr := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &v1alpha1.GPUReservation{})
 		return apierrors.IsNotFound(cerr) && apierrors.IsNotFound(gerr), fmt.Sprintf("claim: %v, assignment: %v", cerr, gerr)
 	})
 	if err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(bare), &corev1.Pod{}); !apierrors.IsNotFound(err) {

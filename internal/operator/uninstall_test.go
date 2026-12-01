@@ -16,7 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // fakeKube records deletes and serves the reads uninstall makes. objects
@@ -68,8 +68,8 @@ func (f *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 			return nil
 		}
 	case *unstructured.Unstructured:
-		if o.GetKind() == "DRAGPUPortal" {
-			// What setFinalizer reads: the DRAGPUPortal of deletingCR.
+		if o.GetKind() == "OpenGPUaaS" {
+			// What setFinalizer reads: the OpenGPUaaS of deletingCR.
 			o.SetName(key.Name)
 			o.SetUID(testCRUID)
 			o.SetFinalizers([]string{Finalizer})
@@ -149,7 +149,7 @@ func installed(ns string) map[string]bool {
 }
 
 // crClient stands in for the manager's client: uninstall only updates the
-// DRAGPUPortal to remove its finalizer.
+// OpenGPUaaS to remove its finalizer.
 type crClient struct {
 	client.Client
 	updates int
@@ -160,12 +160,12 @@ func (c *crClient) Update(context.Context, client.Object, ...client.UpdateOption
 	return nil
 }
 
-func deletingCR() *v1alpha1.DRAGPUPortal {
+func deletingCR() *v1alpha1.OpenGPUaaS {
 	now := metav1.Now()
-	return &v1alpha1.DRAGPUPortal{
-		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DRAGPUPortalName, UID: testCRUID, DeletionTimestamp: &now, Finalizers: []string{Finalizer}},
-		Spec:       v1alpha1.DRAGPUPortalSpec{Pools: []string{"gpu-a.example.com"}},
-		Status:     v1alpha1.DRAGPUPortalStatus{Namespace: "gpu-apps"},
+	return &v1alpha1.OpenGPUaaS{
+		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName, UID: testCRUID, DeletionTimestamp: &now, Finalizers: []string{Finalizer}},
+		Spec:       v1alpha1.OpenGPUaaSSpec{Pools: []string{"gpu-a.example.com"}},
+		Status:     v1alpha1.OpenGPUaaSStatus{Namespace: "gpu-apps"},
 	}
 }
 
@@ -182,7 +182,7 @@ func TestUninstallRefusedWhileAssignmentsExist(t *testing.T) {
 		t.Fatalf("deleted %v and updated %d times while assignments exist", kube.deleted, c.updates)
 	}
 	cond := meta.FindStatusCondition(cr.Status.Conditions, ConditionDeleting)
-	if cond == nil || cond.Reason != ReasonAssignmentsExist || !strings.Contains(cond.Message, "3 GPUAssignment") || cr.Status.RemainingAssignments != 3 {
+	if cond == nil || cond.Reason != ReasonAssignmentsExist || !strings.Contains(cond.Message, "3 GPUReservation") || cr.Status.RemainingAssignments != 3 {
 		t.Fatalf("condition %+v, remaining %d", cond, cr.Status.RemainingAssignments)
 	}
 }
@@ -224,7 +224,7 @@ func TestUninstallOrder(t *testing.T) {
 		}
 	}
 
-	// A GPUAssignment created meanwhile does not stop a removal under way:
+	// A GPUReservation created meanwhile does not stop a removal under way:
 	// the namespace deletion has started.
 	kube.assignments = 1
 	deletedSoFar := len(kube.deleted)
@@ -284,7 +284,7 @@ func TestUninstallOrder(t *testing.T) {
 	}
 }
 
-// TestUninstallCountsWithoutBindings: the GPUAssignments are counted on
+// TestUninstallCountsWithoutBindings: the GPUReservations are counted on
 // every pass until the namespace deletion has started, even when the
 // bindings are already gone (an earlier pass, or someone else, removed
 // them).
@@ -318,7 +318,7 @@ func TestUninstallCountsWithoutBindings(t *testing.T) {
 // the namespace included, are left in place.
 func TestUninstallDeletesOnlyManaged(t *testing.T) {
 	objs := installed("gpu-apps")
-	for _, k := range []string{"Namespace/gpu-apps", "ClusterRoleBinding/dra-gpu-portal-controller", "ClusterRole/gaas-admin", "ValidatingAdmissionPolicy/gpuassignment-policy"} {
+	for _, k := range []string{"Namespace/gpu-apps", "ClusterRoleBinding/opengpuaas-controller", "ClusterRole/opengpuaas-admin", "ValidatingAdmissionPolicy/gpureservation-policy"} {
 		objs[k] = false
 	}
 	kube := &fakeKube{objects: objs}
@@ -326,12 +326,12 @@ func TestUninstallDeletesOnlyManaged(t *testing.T) {
 	if _, err := r.uninstall(context.Background(), deletingCR()); err != errFinalizerRemoved {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"Namespace/gpu-apps", "ClusterRoleBinding/dra-gpu-portal-controller", "ClusterRole/gaas-admin", "ValidatingAdmissionPolicy/gpuassignment-policy"} {
+	for _, k := range []string{"Namespace/gpu-apps", "ClusterRoleBinding/opengpuaas-controller", "ClusterRole/opengpuaas-admin", "ValidatingAdmissionPolicy/gpureservation-policy"} {
 		if slices.Contains(kube.deleted, k) {
 			t.Errorf("%s deleted without the operator's label", k)
 		}
 	}
-	if !slices.Contains(kube.deleted, "ClusterRoleBinding/dra-gpu-portal-portal") {
+	if !slices.Contains(kube.deleted, "ClusterRoleBinding/opengpuaas-portal") {
 		t.Errorf("labelled ClusterRoleBinding not deleted: %v", kube.deleted)
 	}
 }
@@ -360,12 +360,12 @@ func TestUninstallKeepsForeignAdminsBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	if slices.Contains(kube.deleted, "ClusterRoleBinding/"+AdminsBinding) {
-		t.Error("deleted a dra-gpu-portal-admins binding that does not bind gaas-admin")
+		t.Error("deleted a opengpuaas-admins binding that does not bind opengpuaas-admin")
 	}
 }
 
 // TestUninstallKeepsNamespaceOfAnotherMarker: a namespace with the
-// operator's label but the install marker of another DRAGPUPortal is left in
+// operator's label but the install marker of another OpenGPUaaS is left in
 // place; the cluster-scoped objects are removed.
 func TestUninstallKeepsNamespaceOfAnotherMarker(t *testing.T) {
 	kube := &fakeKube{objects: installed("gpu-apps"), marker: "another-uid"}
@@ -374,9 +374,9 @@ func TestUninstallKeepsNamespaceOfAnotherMarker(t *testing.T) {
 		t.Fatal(err)
 	}
 	if slices.Contains(kube.deleted, "Namespace/gpu-apps") {
-		t.Errorf("the namespace of another DRAGPUPortal was deleted: %v", kube.deleted)
+		t.Errorf("the namespace of another OpenGPUaaS was deleted: %v", kube.deleted)
 	}
-	if !slices.Contains(kube.deleted, "ClusterRole/gaas-admin") {
+	if !slices.Contains(kube.deleted, "ClusterRole/opengpuaas-admin") {
 		t.Errorf("cluster-scoped objects not removed: %v", kube.deleted)
 	}
 }

@@ -27,13 +27,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
-	"github.com/fwissem/dra-gpu-portal/internal/pools"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
-// Finalizer holds the DRAGPUPortal until the application is removed in the
+// Finalizer holds the OpenGPUaaS until the application is removed in the
 // order of docs/architecture.md, section 9.
-const Finalizer = "gaas.dra-gpu-portal.io/uninstall"
+const Finalizer = "opengpuaas.io/uninstall"
 
 // Condition types besides the <Part>Ready conditions.
 const (
@@ -90,12 +90,12 @@ const (
 
 // DefaultFenceSettle is how long after creating or repairing the write
 // protection the operator still counts every generation of the
-// DRAGPUPortal it sees as untrusted: the API server enforces a new policy a
+// OpenGPUaaS it sees as untrusted: the API server enforces a new policy a
 // moment after it is written.
 //
 // The settle period is load-bearing: the operator assumes that every API
 // server enforces the policy within it, and that the clocks of the operator
-// and the API server differ by less than it. A DRAGPUPortal with a new UID
+// and the API server differ by less than it. A OpenGPUaaS with a new UID
 // is trusted only when created more than one further settle period after
 // the record's due time (checkTrust); a shorter period, or a larger clock
 // skew, would let a write made before the policy was enforced pass for a
@@ -114,9 +114,9 @@ var (
 // spec.domain bounds the route host.
 const IngressConfigName = "cluster"
 
-// Reconciler reconciles the DRAGPUPortal named cluster into the application.
+// Reconciler reconciles the OpenGPUaaS named cluster into the application.
 type Reconciler struct {
-	// Client reads the DRAGPUPortal from the cache and writes it.
+	// Client reads the OpenGPUaaS from the cache and writes it.
 	Client client.Client
 	// Kube applies and reads the application's objects.
 	Kube Kube
@@ -153,28 +153,28 @@ func (r *Reconciler) fenceSettle() time.Duration {
 	return DefaultFenceSettle
 }
 
-// SetupWithManager registers the reconciler. Only the DRAGPUPortal is
+// SetupWithManager registers the reconciler. Only the OpenGPUaaS is
 // watched; the application's objects are repaired on every resync.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		Named("dragpuportal").
+		Named("opengpuaas").
 		// Deletion bumps the generation too; the operator's own status
 		// writes do not trigger a reconcile.
-		For(&v1alpha1.DRAGPUPortal{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		For(&v1alpha1.OpenGPUaaS{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Complete(r)
 }
 
 // Reconcile implements reconcile.Reconciler.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var cr v1alpha1.DRAGPUPortal
+	var cr v1alpha1.OpenGPUaaS
 	if err := r.Client.Get(ctx, req.NamespacedName, &cr); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if cr.Name != v1alpha1.DRAGPUPortalName {
+	if cr.Name != v1alpha1.OpenGPUaaSName {
 		// The CRD refuses any other name; nothing to do.
 		return ctrl.Result{}, nil
 	}
-	// Nothing is done while the DRAGPUPortal is not protected: whoever
+	// Nothing is done while the OpenGPUaaS is not protected: whoever
 	// could write it could choose what the operator runs and removes.
 	record, err := r.Protect(ctx)
 	if err != nil {
@@ -183,9 +183,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		notReady(&cr, "WriteProtectionNotInPlace", msg)
 		return ctrl.Result{RequeueAfter: waitAssignment}, r.updateStatus(ctx, &cr)
 	}
-	// Trust is decided on the DRAGPUPortal as the API server holds it after
+	// Trust is decided on the OpenGPUaaS as the API server holds it after
 	// the record was read, not on the cache: a record settled with no
-	// DRAGPUPortal trusts any that appears later, which a stale copy of one
+	// OpenGPUaaS trusts any that appears later, which a stale copy of one
 	// that existed during the repair must not pass for.
 	if err := r.Kube.Get(ctx, req.NamespacedName, &cr); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
@@ -212,16 +212,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	return res, errors.Join(err, r.updateStatus(ctx, &cr))
 }
 
-// Protect checks the policy guarding the DRAGPUPortal and applies it again
+// Protect checks the policy guarding the OpenGPUaaS and applies it again
 // when it is missing or differs, recording the generation of the
-// DRAGPUPortal at that moment as untrusted; until the record is settled it
+// OpenGPUaaS at that moment as untrusted; until the record is settled it
 // adds every newer generation it reads. It returns the record in force (nil:
 // nothing is untrusted). cmd/operator calls it before the first reconcile,
 // and the reconciler on every reconcile.
 func (r *Reconciler) Protect(ctx context.Context) (*FenceRecord, error) {
 	record, repaired, err := EnsureWriteProtection(ctx, r.Kube, r.identity(), r.liveIdentity, r.now())
 	if repaired && err == nil {
-		ctrl.LoggerFrom(ctx).Info("applied the write protection of the DRAGPUPortal; the generation of the DRAGPUPortal is untrusted until a cluster administrator changes the spec",
+		ctrl.LoggerFrom(ctx).Info("applied the write protection of the OpenGPUaaS; the generation of the OpenGPUaaS is untrusted until a cluster administrator changes the spec",
 			"policy", WriteProtectionPolicy, "untrustedGeneration", record.UntrustedGeneration)
 	}
 	if err != nil {
@@ -239,7 +239,7 @@ func (r *Reconciler) Protect(ctx context.Context) (*FenceRecord, error) {
 	}
 	next := *record
 	next.UntrustedGeneration = max(next.UntrustedGeneration, live.generation)
-	// The DRAGPUPortal found last: one created again within the settle
+	// The OpenGPUaaS found last: one created again within the settle
 	// period keeps the highest generation seen as its untrusted one. Whether
 	// it was already deleted is recorded from the same read, so that the
 	// deletion is judged without comparing the API server's clock with the
@@ -256,7 +256,7 @@ func (r *Reconciler) Protect(ctx context.Context) (*FenceRecord, error) {
 }
 
 // SettleFence calls Protect until the record is settled or ctx ends: with
-// no DRAGPUPortal there is no reconcile to settle a record made at start.
+// no OpenGPUaaS there is no reconcile to settle a record made at start.
 func (r *Reconciler) SettleFence(ctx context.Context) error {
 	for {
 		record, err := r.Protect(ctx)
@@ -275,25 +275,25 @@ func (r *Reconciler) SettleFence(ctx context.Context) error {
 	}
 }
 
-// liveIdentity reads the generation and UID of the DRAGPUPortal from the
+// liveIdentity reads the generation and UID of the OpenGPUaaS from the
 // API server (not the cache); 0 and "" when there is none.
 func (r *Reconciler) liveIdentity(ctx context.Context) (int64, string, error) {
 	live, err := r.liveCR(ctx)
 	return live.generation, live.uid, err
 }
 
-// liveState is what a settle read records of the DRAGPUPortal.
+// liveState is what a settle read records of the OpenGPUaaS.
 type liveState struct {
 	generation int64
 	uid        string
 	deleting   bool
 }
 
-// liveCR reads the DRAGPUPortal from the API server (not the cache); the
+// liveCR reads the OpenGPUaaS from the API server (not the cache); the
 // zero liveState when there is none.
 func (r *Reconciler) liveCR(ctx context.Context) (liveState, error) {
-	var cr v1alpha1.DRAGPUPortal
-	if err := r.Kube.Get(ctx, client.ObjectKey{Name: v1alpha1.DRAGPUPortalName}, &cr); err != nil {
+	var cr v1alpha1.OpenGPUaaS
+	if err := r.Kube.Get(ctx, client.ObjectKey{Name: v1alpha1.OpenGPUaaSName}, &cr); err != nil {
 		if apierrors.IsNotFound(err) {
 			return liveState{}, nil
 		}
@@ -303,8 +303,8 @@ func (r *Reconciler) liveCR(ctx context.Context) (liveState, error) {
 }
 
 // checkTrust reports whether the spec is untrusted: the record is not
-// settled yet, or the DRAGPUPortal is the one the record names (same UID)
-// and its generation is not greater than the untrusted one. A DRAGPUPortal
+// settled yet, or the OpenGPUaaS is the one the record names (same UID)
+// and its generation is not greater than the untrusted one. A OpenGPUaaS
 // with another UID was created after the settling read, while the policy
 // was enforced, by a cluster administrator; it is trusted only when its
 // creationTimestamp (the API server's clock, to the second) is after the
@@ -313,14 +313,14 @@ func (r *Reconciler) liveCR(ctx context.Context) (liveState, error) {
 // the margin stays untrusted: a cluster administrator deletes it and
 // creates it again. Then nothing is installed, changed or removed.
 //
-// A deletion increases the generation too, so a DRAGPUPortal deleted after
+// A deletion increases the generation too, so a OpenGPUaaS deleted after
 // the record settled must be one generation further, a change of the spec
 // made after the review (spec.reviewed), before the operator removes the
 // application: its status, which decides what is removed, may have been
 // rewritten while the protection was missing. Whether the deletion came
 // after the settling read is told by that read (UntrustedDeleted), not by
 // comparing the deletionTimestamp with the operator's clock.
-func (r *Reconciler) checkTrust(cr *v1alpha1.DRAGPUPortal, record *FenceRecord) (ctrl.Result, bool) {
+func (r *Reconciler) checkTrust(cr *v1alpha1.OpenGPUaaS, record *FenceRecord) (ctrl.Result, bool) {
 	var untrusted int64
 	if record != nil {
 		untrusted = record.UntrustedGeneration
@@ -350,16 +350,16 @@ func (r *Reconciler) checkTrust(cr *v1alpha1.DRAGPUPortal, record *FenceRecord) 
 			return ctrl.Result{}, false
 		}
 		msg := fmt.Sprintf("this resource was deleted without a review since the write protection %s was repaired (%s): its status, which says what the operator removes, may have been rewritten by someone who is not a cluster administrator, so nothing is removed. "+
-			"A cluster administrator reviews it (oc get dragpuportal cluster -o yaml: status.namespace above all) and then changes the spec, for example spec.reviewed "+
-			`(oc patch dragpuportal cluster --type=merge -p '{"spec":{"reviewed":"<date>"}}'); the removal then proceeds`,
+			"A cluster administrator reviews it (oc get opengpuaas cluster -o yaml: status.namespace above all) and then changes the spec, for example spec.reviewed "+
+			`(oc patch opengpuaas cluster --type=merge -p '{"spec":{"reviewed":"<date>"}}'); the removal then proceeds`,
 			WriteProtectionPolicy, record.RepairedAt.UTC().Format(time.RFC3339))
 		setCondition(cr, ConditionSpecUntrusted, true, "DeletedUnreviewed", msg)
 		notReady(cr, "SpecUntrusted", msg)
 		return ctrl.Result{RequeueAfter: resyncPeriod}, true
 	}
 	msg := fmt.Sprintf("the write protection %s was missing or loosened until %s: generation %d of this resource may have been written by someone who is not a cluster administrator, so the operator installs, changes and removes nothing. "+
-		"A cluster administrator reviews the spec (oc get dragpuportal cluster -o yaml) and then changes it, for example spec.reviewed "+
-		`(oc patch dragpuportal cluster --type=merge -p '{"spec":{"reviewed":"<date>"}}'); an annotation change does not increase metadata.generation and does not count`,
+		"A cluster administrator reviews the spec (oc get opengpuaas cluster -o yaml) and then changes it, for example spec.reviewed "+
+		`(oc patch opengpuaas cluster --type=merge -p '{"spec":{"reviewed":"<date>"}}'); an annotation change does not increase metadata.generation and does not count`,
 		WriteProtectionPolicy, record.RepairedAt.UTC().Format(time.RFC3339), untrusted)
 	res := ctrl.Result{RequeueAfter: resyncPeriod}
 	if !record.Settled {
@@ -371,7 +371,7 @@ func (r *Reconciler) checkTrust(cr *v1alpha1.DRAGPUPortal, record *FenceRecord) 
 	return res, true
 }
 
-func (r *Reconciler) updateStatus(ctx context.Context, cr *v1alpha1.DRAGPUPortal) error {
+func (r *Reconciler) updateStatus(ctx context.Context, cr *v1alpha1.OpenGPUaaS) error {
 	err := r.Client.Status().Update(ctx, cr)
 	if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
 		return nil // reconciled again on the next event or resync
@@ -380,19 +380,19 @@ func (r *Reconciler) updateStatus(ctx context.Context, cr *v1alpha1.DRAGPUPortal
 }
 
 // setFinalizer adds or removes the operator's finalizer. The update is made
-// on the DRAGPUPortal as the API server holds it (unstructured), at the
+// on the OpenGPUaaS as the API server holds it (unstructured), at the
 // resourceVersion of cr: a typed round trip rewrites spec values (a
 // duration "168h" comes back as "168h0m0s"), and the write protection
 // admits the operator's update of the main resource only when the spec is
 // unchanged.
-func (r *Reconciler) setFinalizer(ctx context.Context, cr *v1alpha1.DRAGPUPortal, present bool) error {
+func (r *Reconciler) setFinalizer(ctx context.Context, cr *v1alpha1.OpenGPUaaS, present bool) error {
 	u := &unstructured.Unstructured{}
-	u.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("DRAGPUPortal"))
+	u.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("OpenGPUaaS"))
 	if err := r.Kube.Get(ctx, client.ObjectKeyFromObject(cr), u); err != nil {
 		return err
 	}
 	if u.GetUID() != cr.UID {
-		return apierrors.NewConflict(v1alpha1.GroupVersion.WithResource("dragpuportals").GroupResource(), cr.Name, errors.New("the DRAGPUPortal was created again"))
+		return apierrors.NewConflict(v1alpha1.GroupVersion.WithResource("opengpuaas").GroupResource(), cr.Name, errors.New("the OpenGPUaaS was created again"))
 	}
 	u.SetResourceVersion(cr.ResourceVersion)
 	if present {
@@ -408,7 +408,7 @@ func (r *Reconciler) setFinalizer(ctx context.Context, cr *v1alpha1.DRAGPUPortal
 	return nil
 }
 
-func setCondition(cr *v1alpha1.DRAGPUPortal, typ string, ok bool, reason, msg string) {
+func setCondition(cr *v1alpha1.OpenGPUaaS, typ string, ok bool, reason, msg string) {
 	status := metav1.ConditionFalse
 	if ok {
 		status = metav1.ConditionTrue
@@ -418,12 +418,12 @@ func setCondition(cr *v1alpha1.DRAGPUPortal, typ string, ok bool, reason, msg st
 	})
 }
 
-func notReady(cr *v1alpha1.DRAGPUPortal, reason, msg string) {
+func notReady(cr *v1alpha1.OpenGPUaaS, reason, msg string) {
 	setCondition(cr, ConditionReady, false, reason, msg)
 }
 
 // applyPart applies objects in order and reports the part.
-func (r *Reconciler) applyPart(ctx context.Context, cr *v1alpha1.DRAGPUPortal, p Part, objs []*unstructured.Unstructured) error {
+func (r *Reconciler) applyPart(ctx context.Context, cr *v1alpha1.OpenGPUaaS, p Part, objs []*unstructured.Unstructured) error {
 	for _, u := range objs {
 		if err := r.Kube.Apply(ctx, u); err != nil {
 			msg := fmt.Sprintf("%s %s: %v", u.GetKind(), u.GetName(), err)
@@ -445,7 +445,7 @@ func (r *Reconciler) applyPart(ctx context.Context, cr *v1alpha1.DRAGPUPortal, p
 // the operator keeps repairing drift with the last valid spec
 // (status.appliedSpec) on every resync and reports why the current one is
 // refused.
-func (r *Reconciler) install(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (ctrl.Result, error) {
+func (r *Reconciler) install(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ctrl.Result, error) {
 	st := &cr.Status
 	domain, domainErr := r.ingressDomain(ctx)
 	check := func(s Settings) (string, string) {
@@ -457,7 +457,7 @@ func (r *Reconciler) install(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (ct
 			return ReasonInvalidSpec, msg
 		}
 		if st.Namespace != "" && st.Namespace != s.Namespace {
-			return ReasonNamespaceChanged, fmt.Sprintf("the application is installed in %s; delete this DRAGPUPortal and create it again to move it", st.Namespace)
+			return ReasonNamespaceChanged, fmt.Sprintf("the application is installed in %s; delete this OpenGPUaaS and create it again to move it", st.Namespace)
 		}
 		return "", ""
 	}
@@ -487,7 +487,7 @@ func (r *Reconciler) install(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (ct
 }
 
 // apply applies valid settings, in the order of InstallOrder.
-func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Settings) (ctrl.Result, error) {
+func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s Settings) (ctrl.Result, error) {
 	log := ctrl.LoggerFrom(ctx)
 	st := &cr.Status
 
@@ -509,7 +509,7 @@ func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Set
 		return ctrl.Result{}, fmt.Errorf("the render has no namespace %s", s.Namespace)
 	}
 	if cr.UID == "" {
-		return ctrl.Result{}, errors.New("the DRAGPUPortal has no UID")
+		return ctrl.Result{}, errors.New("the OpenGPUaaS has no UID")
 	}
 	annotations := nsObj.GetAnnotations()
 	if annotations == nil {
@@ -691,13 +691,13 @@ func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Set
 // settings neither loosens nor tightens anything while it is held, and
 // their bindings only once the API server has type-checked them; the
 // roles; the parameter ConfigMap with the same settings (read by
-// gpuassignment-policy, which denies without it, and by the controller,
+// gpureservation-policy, which denies without it, and by the controller,
 // whose Deployment is not changed either); and the public URL
 // ConfigMap, but only for the host the router admitted earlier
 // (status.routeHost with RouteAdmitted true), since the Route is not
 // checked during the hold. The Deployments and the OAuthClient wait until
 // the DeviceClasses are fixed.
-func (r *Reconciler) repairGated(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Settings, want Rendered, carried *v1alpha1.DRAGPUPortalSettings, desired v1alpha1.DRAGPUPortalSettings) (ctrl.Result, error) {
+func (r *Reconciler) repairGated(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s Settings, want Rendered, carried *v1alpha1.OpenGPUaaSSettings, desired v1alpha1.OpenGPUaaSSettings) (ctrl.Result, error) {
 	applied, kept := want, desired
 	if carried != nil {
 		kept = WithFallbacks(*carried, desired)
@@ -735,14 +735,14 @@ func (r *Reconciler) repairGated(ctx context.Context, cr *v1alpha1.DRAGPUPortal,
 
 // transitionalMessage says what the policies carry during a change of
 // their settings.
-func transitionalMessage(transitional, desired v1alpha1.DRAGPUPortalSettings) string {
+func transitionalMessage(transitional, desired v1alpha1.OpenGPUaaSSettings) string {
 	return "the policies carry " + settingsDescription(transitional, desired) + " until the Deployments are rolled out"
 }
 
 // settingsDescription names the policy settings of carried that differ
 // from desired: pools, opt-in label, allocation pod image and toleration
 // keys.
-func settingsDescription(carried, desired v1alpha1.DRAGPUPortalSettings) string {
+func settingsDescription(carried, desired v1alpha1.OpenGPUaaSSettings) string {
 	var parts []string
 	if !slices.Equal(carried.Pools, desired.Pools) {
 		parts = append(parts, "pools "+strings.Join(carried.Pools, ","))
@@ -783,7 +783,7 @@ func (r *Reconciler) ingressDomain(ctx context.Context) (string, error) {
 // operator may do what uninstall will need: delete the namespace and read
 // the OAuth client Secret. Its ClusterRole names the default namespace and
 // Secret only; a site that chooses others grants those rights by hand.
-func (r *Reconciler) preflight(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Settings) (bool, error) {
+func (r *Reconciler) preflight(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s Settings) (bool, error) {
 	checks := []struct {
 		what  string
 		attrs authorizationv1.ResourceAttributes
@@ -818,12 +818,12 @@ func (r *Reconciler) preflight(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s
 // that does not exist yet is created by the operator; one that exists must
 // carry ApplicationNamespaceLabel=true, which only a cluster administrator
 // can set, and hold no RoleBinding the operator did not render but
-// OpenShift's defaults, and, until it carries this DRAGPUPortal's install
+// OpenShift's defaults, and, until it carries this OpenGPUaaS's install
 // marker, no Pod or workload controller at all. Otherwise the operator would
 // take over a namespace whose administrators could mint tokens of the
 // controller's ServiceAccount. A namespace it creates carries the marker
 // from the start; apply writes it on an accepted one before anything else.
-func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.DRAGPUPortal, ns string, want Rendered) (bool, ctrl.Result, error) {
+func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.OpenGPUaaS, ns string, want Rendered) (bool, ctrl.Result, error) {
 	cond := ConditionFor(PartNamespace)
 	var cur corev1.Namespace
 	err := r.Kube.Get(ctx, client.ObjectKey{Name: ns}, &cur)
@@ -870,9 +870,9 @@ func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.DRAGPUPor
 		notReady(cr, "UnexpectedRoleBindings", msg)
 		return false, ctrl.Result{RequeueAfter: waitAssignment}, nil
 	}
-	// Installed only by this DRAGPUPortal's marker, never by its status:
+	// Installed only by this OpenGPUaaS's marker, never by its status:
 	// the status is written after the Deployments may exist, and a marker
-	// of another UID was left by another DRAGPUPortal.
+	// of another UID was left by another OpenGPUaaS.
 	installed := cr.UID != "" && cur.Annotations[InstallMarkerAnnotation] == string(cr.UID)
 	use, err := r.unexpectedServiceAccountUse(ctx, ns, installed, want)
 	if err != nil {
@@ -894,7 +894,7 @@ func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.DRAGPUPor
 // unexpectedServiceAccountUse returns, for an existing namespace, the
 // ServiceAccounts with the rendered names that exist without the operator's
 // label (ServiceAccount/<name>) and, until the namespace carries the install
-// marker of this DRAGPUPortal (installed), every Pod and workload controller
+// marker of this OpenGPUaaS (installed), every Pod and workload controller
 // in it (<Kind>/<name>, WorkloadKinds), whatever its labels and name: a Pod
 // that names a ServiceAccount the operator creates later is refused until it
 // exists and then receives its tokens, and so do the Pods a controller keeps
@@ -1210,7 +1210,7 @@ func (r *Reconciler) ingressController(ctx context.Context) func(string) (*unstr
 // host the portal no longer has, free for another Route to claim. The
 // running portal keeps the public URL it read at start; it is reached only
 // through the Route.
-func (r *Reconciler) withdrawRedirect(ctx context.Context, cr *v1alpha1.DRAGPUPortal, want Rendered, ns string) {
+func (r *Reconciler) withdrawRedirect(ctx context.Context, cr *v1alpha1.OpenGPUaaS, want Rendered, ns string) {
 	var pub corev1.ConfigMap
 	if err := r.Kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: PublicURLConfigMap}, &pub); err == nil && pub.Data["publicURL"] != "" {
 		if err := r.Kube.Apply(ctx, PublicURLConfig(ns, "")); err != nil {
@@ -1248,7 +1248,7 @@ func (r *Reconciler) withdrawRedirect(ctx context.Context, cr *v1alpha1.DRAGPUPo
 // applyOAuthClient copies the client secret from the Secret the spec names
 // into the OAuthClient, with the redirect URI of host, which a router has
 // admitted the Route for. The secret is never logged or put in a condition.
-func (r *Reconciler) applyOAuthClient(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Settings, want Rendered, host string) bool {
+func (r *Reconciler) applyOAuthClient(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s Settings, want Rendered, host string) bool {
 	p := PartOAuthClient
 	var sec corev1.Secret
 	err := r.Kube.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: s.OAuthClientSecret}, &sec)
@@ -1329,7 +1329,7 @@ func DeploymentRolledOut(d *appsv1.Deployment) bool {
 // delete or disable it first. It runs on every
 // reconcile, so the install resumes once the classes are fixed. A list
 // error is returned with false, and sets Ready only on a first install.
-func (r *Reconciler) checkPools(ctx context.Context, cr *v1alpha1.DRAGPUPortal, s Settings, carried *v1alpha1.DRAGPUPortalSettings) (bool, error) {
+func (r *Reconciler) checkPools(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s Settings, carried *v1alpha1.OpenGPUaaSSettings) (bool, error) {
 	var classes resourcev1.DeviceClassList
 	if err := r.Kube.List(ctx, &classes); err != nil {
 		msg := "cannot list DeviceClasses: " + string(apierrors.ReasonForError(err))

@@ -18,21 +18,21 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 const (
 	// Finalizer holds a deleted assignment until its claim is released.
-	Finalizer = "gaas.dra-gpu-portal.io/release"
+	Finalizer = "opengpuaas.io/release"
 
 	// LabelPartOf marks every object the controller creates.
 	LabelPartOf = "app.kubernetes.io/part-of"
 	// PartOfValue is the value of LabelPartOf.
-	PartOfValue = "dra-gpu-portal"
+	PartOfValue = "opengpuaas"
 	// LabelAssignment names the assignment an object belongs to.
-	LabelAssignment = "gaas.dra-gpu-portal.io/assignment"
+	LabelAssignment = "opengpuaas.io/assignment"
 	// LabelRole tells what an object is for.
-	LabelRole = "gaas.dra-gpu-portal.io/role"
+	LabelRole = "opengpuaas.io/role"
 	// RoleAllocation is the LabelRole value of allocation pods.
 	RoleAllocation = "allocation"
 
@@ -50,18 +50,18 @@ const (
 	// AnnotationPreferredCard records on a packed claim the card attribute
 	// value of the card it prefers, for diagnosis and for checking a claim
 	// found by name.
-	AnnotationPreferredCard = "gaas.dra-gpu-portal.io/preferred-card"
+	AnnotationPreferredCard = "opengpuaas.io/preferred-card"
 	// AnnotationPreferredPosition records, on a claim with the position
 	// alternative, the position attribute value of the device it prefers.
-	AnnotationPreferredPosition = "gaas.dra-gpu-portal.io/preferred-position"
+	AnnotationPreferredPosition = "opengpuaas.io/preferred-position"
 
-	// ReservationAPIGroup and ReservationResource identify a GPUAssignment in
+	// ReservationAPIGroup and ReservationResource identify a GPUReservation in
 	// a claim's status.reservedFor.
-	ReservationAPIGroup = "gaas.dra-gpu-portal.io"
-	ReservationResource = "gpuassignments"
+	ReservationAPIGroup = "opengpuaas.io"
+	ReservationResource = "gpureservations"
 
 	// ControllerName names the controller, its logger and its event source.
-	ControllerName = "gpuassignment-controller"
+	ControllerName = "gpureservation-controller"
 
 	defaultUnschedulableAfter = 2 * time.Minute
 	// DefaultSerializeTimeout is the default of --serialize-timeout.
@@ -97,7 +97,7 @@ type Config struct {
 	OptInLabel string
 	// MaxDuration is the longest duration an assignment may request.
 	MaxDuration time.Duration
-	// PolicyParams is the parameter ConfigMap of gpuassignment-policy, into
+	// PolicyParams is the parameter ConfigMap of gpureservation-policy, into
 	// which the controller publishes the sizes each pool offers (keys
 	// SizesKeyPrefix + pool). The zero name publishes nothing.
 	PolicyParams types.NamespacedName

@@ -54,7 +54,7 @@ spec:
   matchConstraints:
     namespaceSelector:
       matchLabels:
-        gaas/enabled: "true"
+        opengpuaas/enabled: "true"
     resourceRules:
     - apiGroups: ["resource.k8s.io"]
       apiVersions: ["*"]
@@ -130,7 +130,7 @@ phase0_cleanup() { delete_policy; cleanup_ns "$NS" "$NS_OFF"; }
 
 # Leftovers from an aborted run.
 delete_policy
-create_ns "$NS" gaas/enabled=true
+create_ns "$NS" opengpuaas/enabled=true
 create_ns "$NS_OFF"
 sa_rbac_manifest | apply_manifest
 

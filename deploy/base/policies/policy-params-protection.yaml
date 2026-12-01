@@ -1,14 +1,14 @@
-# The parameters of gpuassignment-policy are as sensitive as the policy: whoever
+# The parameters of gpureservation-policy are as sensitive as the policy: whoever
 # could edit them could raise the maximum duration, offer another device class
 # or make any identity the portal or the controller. So only whoever may update
-# the policy that reads them, gpuassignment-policy, may create, update or
+# the policy that reads them, gpureservation-policy, may create, update or
 # delete the ConfigMap. The check names that policy, so that the right it
 # asks for can be granted by name (the operator holds update on
-# gpuassignment-policy only, not on every ValidatingAdmissionPolicy); a
+# gpureservation-policy only, not on every ValidatingAdmissionPolicy); a
 # cluster administrator, or anyone who may update every policy, passes too.
 #
 # One exception: the controller publishes the sizes each pool offers in the
-# keys sizes.<pool> (rule f of gpuassignment-policy reads them). Its
+# keys sizes.<pool> (rule f of gpureservation-policy reads them). Its
 # ServiceAccount may UPDATE the ConfigMap when every key that differs between
 # the old and the new object, or exists in only one of them, starts with
 # "sizes.", and binaryData, immutable and the metadata (labels, annotations,
@@ -21,10 +21,10 @@
 # write (the controller's own patch changes it), so a comparison would refuse
 # the controller always. That is acceptable because managedFields only
 # records which field manager owns which field; it changes no value that
-# gpuassignment-policy reads, nor how the ConfigMap is kept or deleted.
+# gpureservation-policy reads, nor how the ConfigMap is kept or deleted.
 #
 # The namespace controller is let through so that deleting the namespace
-# dra-gpu-portal does not hang on the ConfigMap. The policy takes no
+# opengpuaas does not hang on the ConfigMap. The policy takes no
 # parameters: it protects them. Its setting, the controller's ServiceAccount,
 # is the literal variable controllerServiceAccount, which overlays patch.
 apiVersion: admissionregistration.k8s.io/v1
@@ -43,12 +43,12 @@ spec:
         resources: ["configmaps"]
   matchConditions:
     - name: is-the-policy-parameters
-      expression: request.namespace == "dra-gpu-portal" && request.name == "dra-gpu-portal-policy-params"
+      expression: request.namespace == "opengpuaas" && request.name == "opengpuaas-policy-params"
     - name: not-the-namespace-controller
       expression: request.userInfo.username != "system:serviceaccount:kube-system:namespace-controller"
   variables:
     - name: controllerServiceAccount
-      expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+      expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     - name: isController
       expression: request.userInfo.username == variables.controllerServiceAccount
     # On UPDATE: every key added or changed, and every key removed, starts
@@ -78,7 +78,7 @@ spec:
     - expression: >-
         (variables.isController && variables.onlySizesChanged) ||
         authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
-          .name("gpuassignment-policy").check("update").allowed()
+          .name("gpureservation-policy").check("update").allowed()
       message: "the GPU portal policy parameters may be changed only by whoever may change the policies themselves"
       messageExpression: >-
         variables.isController

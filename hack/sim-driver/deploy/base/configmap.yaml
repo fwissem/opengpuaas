@@ -6,7 +6,7 @@ kind: ConfigMap
 metadata:
   name: sim-driver-a-config
   labels:
-    dra-gpu-portal/pool: a
+    opengpuaas/pool: a
 data:
   NUM_DEVICES: "2"
   GPU_PARTITIONS: "4" # 4 x 20Gi per card
@@ -18,7 +18,7 @@ kind: ConfigMap
 metadata:
   name: sim-driver-b-config
   labels:
-    dra-gpu-portal/pool: b
+    opengpuaas/pool: b
 data:
   NUM_DEVICES: "1"
   GPU_PARTITIONS: "2" # 2 x 40Gi per card

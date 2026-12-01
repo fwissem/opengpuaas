@@ -1,7 +1,7 @@
 # The portal's rights (docs/architecture.md, section 4). It acts for users
 # only after checking them: a TokenReview turns the forwarded access token
 # into the user and groups, and a SubjectAccessReview per namespace decides
-# what the user may do there. The gpuassignment-policy admission policy keeps
+# what the user may do there. The gpureservation-policy admission policy keeps
 # its writes to opted-in namespaces and within each namespace's limits.
 #
 # Deliberately not granted here: pods, secrets, configmaps (the one ConfigMap
@@ -9,13 +9,13 @@
 # params-role.yaml), ResourceClaims and their templates, the status and finalizers of assignments, and any
 # wildcard. Only the portal's Deployment runs with this ServiceAccount. The
 # oauth-proxy runs in its own Deployment with the ServiceAccount
-# dra-gpu-portal-proxy, which nothing binds: it logs users in as the OAuth
-# client dra-gpu-portal (oauthclient.yaml) and calls the API only with the
+# opengpuaas-proxy, which nothing binds: it logs users in as the OAuth
+# client opengpuaas (oauthclient.yaml) and calls the API only with the
 # user's own token.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: dra-gpu-portal-portal
+  name: opengpuaas-portal
   labels:
     app.kubernetes.io/component: portal
 rules:
@@ -43,11 +43,11 @@ rules:
     resources: ["oauthaccesstokens"]
     verbs: ["get"]
   # Request, renew and release GPUs for users, after the checks above.
-  - apiGroups: ["gaas.dra-gpu-portal.io"]
-    resources: ["gpuassignments"]
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpureservations"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   # Admin view, /admin (assignments and history): list the events of
-  # GPUAssignments in every namespace for the history, and create the
+  # GPUReservations in every namespace for the history, and create the
   # Normal events that record an administrator's renew, delete and quota
   # writes on the object written. Core events only; no update or delete.
   - apiGroups: [""]
@@ -55,7 +55,7 @@ rules:
     verbs: ["list", "create"]
   # Admin view, /admin/quotas: create, edit and delete the GPU quotas the
   # portal manages (name gpu-<pool>, label app.kubernetes.io/managed-by:
-  # dra-gpu-portal), for administrators only (IsAdminFresh on every write);
+  # opengpuaas), for administrators only (IsAdminFresh on every write);
   # the portal never writes another quota. RBAC cannot narrow this to those
   # names; the admission policy portal-quota-protection (deploy/base/policies)
   # enforces it for the portal's ServiceAccount, old and new object alike.
@@ -64,7 +64,7 @@ rules:
     verbs: ["create", "patch", "delete"]
   # Admin view, /admin/quotas (Enable namespace, Disable namespace, maximum
   # duration): patch a namespace's opt-in label and its annotation
-  # gaas.dra-gpu-portal.io/max-duration, for administrators only
+  # opengpuaas.io/max-duration, for administrators only
   # (IsAdminFresh on every write). No update, create or delete. RBAC cannot
   # narrow this to two keys; the admission policy portal-namespace-protection
   # (deploy/base/policies) enforces it for the portal's ServiceAccount: every
