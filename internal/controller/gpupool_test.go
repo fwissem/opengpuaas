@@ -229,3 +229,22 @@ func TestWithConditionsKeepsKnownTypesOnly(t *testing.T) {
 		t.Errorf("unlisted conditions %+v, want Listed only", st.Conditions)
 	}
 }
+
+func TestReadableCurrent(t *testing.T) {
+	for _, tt := range []struct {
+		prev, display, model string
+		want                 bool
+	}{
+		{"", "", "M", false},
+		{"M #1, 20 GB slice", "", "M", true},
+		{"p #1, 20 GB slice", "", "M", true}, // the pool name, a pool with no model
+		{"Sim A #1, 20 GB slice", "Sim A", "M", true},
+		{"M #1, 20 GB slice", "Sim A", "M", false}, // display name set
+		{"Sim A #1, 20 GB slice", "", "M", false},  // display name removed
+		{"Sim A #1, 20 GB slice", "Sim B", "M", false},
+	} {
+		if got := readableCurrent(tt.prev, tt.display, tt.model, "p"); got != tt.want {
+			t.Errorf("readableCurrent(%q, %q, %q) = %v, want %v", tt.prev, tt.display, tt.model, got, tt.want)
+		}
+	}
+}

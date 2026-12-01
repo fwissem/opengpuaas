@@ -1361,10 +1361,11 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 	st.Device, st.ResourcePool = "", ""
 	if len(results) > 0 {
 		st.Device, st.ResourcePool = results[0].Device, results[0].Pool
-		info, found, err := r.deviceInfo(ctx, results[0])
-		if err != nil {
-			return err
+		var slices resourcev1.ResourceSliceList
+		if err := r.client.List(ctx, &slices); err != nil {
+			return fmt.Errorf("list resource slices: %w", err)
 		}
+		info, found := r.deviceInfo(ctx, slices.Items, results[0])
 		// A device that left the slices keeps what was read while it was there.
 		if found || st.Device != prevDevice {
 			st.Model, st.Card = info.model, info.card
@@ -1373,7 +1374,7 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 		if st.Device != prevDevice {
 			prevName = "" // the name of another device
 		}
-		st.ReadableDevice = r.readableDevice(ctx, ga.Spec.Pool, results[0], prevName)
+		st.ReadableDevice = r.readableDevice(ctx, slices.Items, ga.Spec.Pool, st.Model, results[0], prevName)
 	} else {
 		st.Model, st.Card, st.ReadableDevice = "", "", ""
 	}
