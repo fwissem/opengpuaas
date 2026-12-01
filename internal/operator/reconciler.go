@@ -692,7 +692,7 @@ func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s Setti
 		if err := r.applyPart(ctx, cr, PartConfiguration, append(want[PartConfiguration], PublicURLConfig(s.Namespace, s.PublicURL))); err != nil {
 			return ctrl.Result{}, err
 		}
-		log.Info("policy settings changed", "pools", desired.Pools, "optInLabel", desired.OptInLabel)
+		log.Info("policy settings changed", "pools", desired.Pools, "teamLabel", desired.TeamLabel)
 	}
 	if !oauthOK {
 		return ctrl.Result{RequeueAfter: waitAssignment}, nil
@@ -758,15 +758,12 @@ func transitionalMessage(transitional, desired v1alpha1.OpenGPUaaSSettings) stri
 }
 
 // settingsDescription names the policy settings of carried that differ
-// from desired: pools, opt-in label, allocation pod image and toleration
+// from desired: pools, allocation pod image and toleration
 // keys.
 func settingsDescription(carried, desired v1alpha1.OpenGPUaaSSettings) string {
 	var parts []string
 	if !slices.Equal(carried.Pools, desired.Pools) {
 		parts = append(parts, "pools "+strings.Join(carried.Pools, ","))
-	}
-	if carried.OptInLabel != desired.OptInLabel {
-		parts = append(parts, "opt-in label "+carried.OptInLabel)
 	}
 	if carried.AllocationPodImage != desired.AllocationPodImage {
 		parts = append(parts, "allocation pod image "+carried.AllocationPodImage)

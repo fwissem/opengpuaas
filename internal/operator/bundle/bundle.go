@@ -193,9 +193,9 @@ func clusterServiceVersion(r Release) ([]byte, error) {
 		"kind":       "OpenGPUaaS",
 		"metadata":   map[string]any{"name": "cluster"},
 		"spec": map[string]any{
-			"namespace":  operator.DefaultNamespace,
-			"pools":      []string{"gpu-a.example.com", "gpu-b.example.com"},
-			"optInLabel": operator.DefaultOptInLabel,
+			"namespace": operator.DefaultNamespace,
+			"pools":     []string{"gpu-a.example.com", "gpu-b.example.com"},
+			"teamLabel": operator.DefaultTeamLabel,
 		},
 	}}
 	examples, err := json.Marshal(sample)
