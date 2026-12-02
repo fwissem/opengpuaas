@@ -86,7 +86,8 @@ func TestWholeCardTooManyCards(t *testing.T) {
 func TestWholeCardNoCapacityWaits(t *testing.T) {
 	wholeCardPoolB(t)
 	ns := newNamespace(t, true)
-	first := createAssignment(t, ns, "one-card", time.Hour, cardsOnPoolB(0))
+	// spec.cards absent: one card.
+	first := createAssignment(t, ns, "one-card", time.Hour, cardsOnPoolB(1), func(g *v1alpha1.GPUReservation) { g.Spec.Cards = nil })
 	got := reserveCards(t, first, "gpu-0-full")
 	if !slices.Equal(got.Status.Devices, []string{"gpu-0-full"}) || got.Status.Device != "gpu-0-full" {
 		t.Errorf("one card: devices %v, device %q", got.Status.Devices, got.Status.Device)
