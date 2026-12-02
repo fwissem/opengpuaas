@@ -165,12 +165,15 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}); err != nil {
 		return fmt.Errorf("index GPUTeams by team: %w", err)
 	}
-	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1alpha1.GPUReservation{}, gpuReservationPoolField, func(o client.Object) []string {
+	byPool := func(o client.Object) []string {
 		if ga, ok := o.(*v1alpha1.GPUReservation); ok {
 			return []string{ga.Spec.Pool}
 		}
 		return nil
-	}); err != nil {
+	}
+	idx := mgr.GetFieldIndexer()
+	if err := idx.IndexField(context.Background(), &v1alpha1.GPUReservation{},
+		gpuReservationPoolField, byPool); err != nil {
 		return fmt.Errorf("index GPUReservations by pool: %w", err)
 	}
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1alpha1.GPUReservation{}, gpuReservationTeamField, func(o client.Object) []string {
@@ -228,8 +231,10 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return fmt.Errorf("set up %s: %w", ControllerName, err)
 	}
 	// The assignment and quota gauges, read from the cache at scrape time.
-	stateMetrics.setSource(&stateSource{reader: mgr.GetCache(), pools: r.cfg.Pools, keys: tp.Keys, elected: mgr.Elected(),
-		newPoolsDefault: func() bool { return tp.Settings().NewPoolsDefault }})
+	stateMetrics.setSource(&stateSource{
+		reader: mgr.GetCache(), pools: r.cfg.Pools, keys: tp.Keys, elected: mgr.Elected(),
+		newPoolsDefault: func() bool { return tp.Settings().NewPoolsDefault },
+	})
 	// Once at start: warn about DeviceClasses that reach the pools' devices.
 	if err := mgr.Add(manager.RunnableFunc(r.warnBypassingClasses)); err != nil {
 		return fmt.Errorf("add the device class check: %w", err)
@@ -782,7 +787,8 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		// 2. The team's quota, against what the team holds in the pool: a
 		// refusal is final, never queued.
 		req := quota.Request{Team: ga.Status.Team, Pool: className, Namespace: ga.Namespace, Memory: ga.Spec.Memory}
-		if d := quota.Check(req, quota.Limits{Team: access.Limit, Caps: access.Caps}, v.Held[ga.Status.Team]); !d.Allowed {
+		limits := quota.Limits{Team: access.Limit, Caps: access.Caps}
+		if d := quota.Check(req, limits, v.Held[ga.Status.Team]); !d.Allowed {
 			r.overQuota(ga, d.Message(req))
 			return nil, false, 0, nil
 		}

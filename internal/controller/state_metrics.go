@@ -68,16 +68,20 @@ var (
 	// no user, reservation or device is a label. Over quota is
 	// used > limit in PromQL.
 	teamQuotaLimitDesc = prometheus.NewDesc(metricTeamQuotaLimit,
-		"The GPU memory a team may hold in a pool, in bytes: its GPUTeam's quota for the pool, else the pool's teamQuota. No series: no limit.",
+		"The GPU memory a team may hold in a pool, in bytes: its GPUTeam's quota for the pool, "+
+			"else the pool's teamQuota. No series: no limit.",
 		[]string{"team", "pool"}, nil)
 	teamQuotaUsedDesc = prometheus.NewDesc(metricTeamQuotaUsed,
-		"The GPU memory a team holds in a pool, in bytes: the spec.memory of its reservations of the pool whose claim exists, counted against the current team of each namespace.",
+		"The GPU memory a team holds in a pool, in bytes: the spec.memory of its reservations of the pool "+
+			"whose claim exists, counted against the current team of each namespace.",
 		[]string{"team", "pool"}, nil)
 	teamPoolOpenDesc = prometheus.NewDesc(metricTeamPoolOpen,
-		"1 when a pool is open to a team (a default pool not switched off for it, or granted), else 0. The pool and team switches (spec.enabled) are not folded in.",
+		"1 when a pool is open to a team (a default pool not switched off for it, or granted), else 0. "+
+			"The pool and team switches (spec.enabled) are not folded in.",
 		[]string{"team", "pool"}, nil)
 	namespaceQuotaUsedDesc = prometheus.NewDesc(metricNamespaceQuotaUsed,
-		"The GPU memory a namespace with a team holds in a pool, in bytes, as counted against its team. Only namespaces that hold memory.",
+		"The GPU memory a namespace with a team holds in a pool, in bytes, as counted against its team. "+
+			"Only namespaces that hold memory.",
 		[]string{"namespace", "pool"}, nil)
 	namespaceCapDesc = prometheus.NewDesc(metricNamespaceCap,
 		"The cap a team's GPUTeam sets on one of its namespaces in a pool, in bytes. Only caps that are set.",
@@ -292,7 +296,8 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 
 // collectQuota serves the team quota gauges from the cache, with the
 // claim-based holdings the reconciler reads outside the pool's lock.
-func collectQuota(ctx context.Context, src *stateSource, keys teams.Keys, gas []v1alpha1.GPUReservation, ch chan<- prometheus.Metric) error {
+func collectQuota(ctx context.Context, src *stateSource, keys teams.Keys, gas []v1alpha1.GPUReservation,
+	ch chan<- prometheus.Metric) error {
 	var nsList corev1.NamespaceList
 	if err := src.reader.List(ctx, &nsList, client.HasLabels{keys.Team}); err != nil {
 		return err
@@ -321,24 +326,27 @@ func collectQuota(ctx context.Context, src *stateSource, keys teams.Keys, gas []
 		names[gt.Spec.Team] = true
 	}
 	bytes := func(q resource.Quantity) float64 { return q.AsApproximateFloat64() }
+	gauge := func(d *prometheus.Desc, v float64, labels ...string) {
+		ch <- prometheus.MustNewConstMetric(d, prometheus.GaugeValue, v, labels...)
+	}
 	for team := range names {
 		for _, a := range catalog.TeamPools(teams.Lookup(gts.Items, team)) {
 			used, _, by := quota.Usage(quota.Limits{Team: a.Limit, Caps: a.Caps}, held[a.Pool][team])
 			if a.Limit != nil {
-				ch <- prometheus.MustNewConstMetric(teamQuotaLimitDesc, prometheus.GaugeValue, bytes(*a.Limit), team, a.Pool)
+				gauge(teamQuotaLimitDesc, bytes(*a.Limit), team, a.Pool)
 			}
-			ch <- prometheus.MustNewConstMetric(teamQuotaUsedDesc, prometheus.GaugeValue, bytes(used), team, a.Pool)
+			gauge(teamQuotaUsedDesc, bytes(used), team, a.Pool)
 			open := 0.0
 			if a.Open {
 				open = 1
 			}
-			ch <- prometheus.MustNewConstMetric(teamPoolOpenDesc, prometheus.GaugeValue, open, team, a.Pool)
+			gauge(teamPoolOpenDesc, open, team, a.Pool)
 			for _, n := range by {
 				if !n.Used.IsZero() {
-					ch <- prometheus.MustNewConstMetric(namespaceQuotaUsedDesc, prometheus.GaugeValue, bytes(n.Used), n.Namespace, a.Pool)
+					gauge(namespaceQuotaUsedDesc, bytes(n.Used), n.Namespace, a.Pool)
 				}
 				if n.Cap != nil {
-					ch <- prometheus.MustNewConstMetric(namespaceCapDesc, prometheus.GaugeValue, bytes(*n.Cap), n.Namespace, a.Pool)
+					gauge(namespaceCapDesc, bytes(*n.Cap), n.Namespace, a.Pool)
 				}
 			}
 		}

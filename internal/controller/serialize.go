@@ -322,7 +322,8 @@ func queueRequeue(d queueDecision) time.Duration {
 // gives it back with done. Lock order: poolQueues.mu (map access only,
 // released at once), then the pool's mu; nothing under it calls the API
 // server but the claim's Create.
-func (r *GPUReservationReconciler) enterPool(ctx context.Context, ga *v1alpha1.GPUReservation, pool string) (queueTurn, queueView, error) {
+func (r *GPUReservationReconciler) enterPool(ctx context.Context, ga *v1alpha1.GPUReservation,
+	pool string) (queueTurn, queueView, error) {
 	q := r.queues.pool(pool)
 	q.mu.Lock()
 	v, err := r.readQueue(ctx, ga, pool, q, r.queueLimit(time.Now()))
@@ -338,7 +339,8 @@ func (r *GPUReservationReconciler) enterPool(ctx context.Context, ga *v1alpha1.G
 // pool waits for the scheduler. When it must wait, the status says so and
 // takeTurn returns when to look again; the caller still gives the turn back.
 // Off, it never waits.
-func (r *GPUReservationReconciler) takeTurn(ctx context.Context, ga *v1alpha1.GPUReservation, pool string, v queueView) time.Duration {
+func (r *GPUReservationReconciler) takeTurn(ctx context.Context, ga *v1alpha1.GPUReservation, pool string,
+	v queueView) time.Duration {
 	if !r.queues.enabled() {
 		return 0
 	}
@@ -420,13 +422,14 @@ func (r *GPUReservationReconciler) readQueue(ctx context.Context, ga *v1alpha1.G
 	if !known {
 		return v, nil // no team is known, so no request gets this far (ensureClaim)
 	}
-	held, err := holdings(ctx, r.client, keys, pool, list.Items, ga.UID, func(a *v1alpha1.GPUReservation) (bool, error) {
+	hasClaim := func(a *v1alpha1.GPUReservation) (bool, error) {
 		if c, ok := claims[types.NamespacedName{Namespace: a.Namespace, Name: assignmentClaimName(a)}]; ok {
 			return metav1.IsControlledBy(c, a), nil
 		}
 		rec, ok := created[client.ObjectKeyFromObject(a)]
 		return ok && rec.uid == a.UID, nil
-	})
+	}
+	held, err := holdings(ctx, r.client, keys, pool, list.Items, ga.UID, hasClaim)
 	if err != nil {
 		return queueView{}, err
 	}
@@ -442,7 +445,8 @@ func (r *GPUReservationReconciler) readQueue(ctx context.Context, ga *v1alpha1.G
 // the claim is gone. The memory is spec.memory, which admission and the
 // pool's inventory checked against the sizes the driver publishes (Rule 2).
 // An assignment whose namespace has no team holds for none.
-func holdings(ctx context.Context, rd client.Reader, keys teams.Keys, pool string, gas []v1alpha1.GPUReservation, except types.UID,
+func holdings(ctx context.Context, rd client.Reader, keys teams.Keys, pool string,
+	gas []v1alpha1.GPUReservation, except types.UID,
 	held func(*v1alpha1.GPUReservation) (bool, error)) (map[string]map[string][]quota.Holding, error) {
 	teamOf := map[string]string{}
 	out := map[string]map[string][]quota.Holding{}
@@ -475,7 +479,8 @@ func holdings(ctx context.Context, rd client.Reader, keys teams.Keys, pool strin
 		if out[a.Spec.Pool] == nil {
 			out[a.Spec.Pool] = map[string][]quota.Holding{}
 		}
-		out[a.Spec.Pool][team] = append(out[a.Spec.Pool][team], quota.Holding{Namespace: a.Namespace, Memory: a.Spec.Memory.DeepCopy()})
+		h := quota.Holding{Namespace: a.Namespace, Memory: a.Spec.Memory.DeepCopy()}
+		out[a.Spec.Pool][team] = append(out[a.Spec.Pool][team], h)
 	}
 	return out, nil
 }

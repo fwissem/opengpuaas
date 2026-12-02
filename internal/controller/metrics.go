@@ -84,7 +84,8 @@ var (
 // rejectionReasons are the values of the reason label of metricRequestsRejected.
 var rejectionReasons = []string{
 	v1alpha1.ReasonUnknownPool, v1alpha1.ReasonUnknownSize, v1alpha1.ReasonNoCapacity,
-	v1alpha1.ReasonOverQuota, v1alpha1.ReasonPoolNotOpen, v1alpha1.ReasonNamespaceResourceQuota, v1alpha1.ReasonRejected, v1alpha1.ReasonNoTeamLabel, v1alpha1.ReasonMarkingTooLarge,
+	v1alpha1.ReasonOverQuota, v1alpha1.ReasonPoolNotOpen, v1alpha1.ReasonNamespaceResourceQuota,
+	v1alpha1.ReasonRejected, v1alpha1.ReasonNoTeamLabel, v1alpha1.ReasonMarkingTooLarge,
 }
 
 func init() {

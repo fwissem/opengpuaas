@@ -210,8 +210,9 @@ func (p *TeamPublisher) watch(ctx context.Context) {
 	})
 	// The usage: reservations and claims coming and going, a pool's
 	// default or teamQuota changing.
-	add(&v1alpha1.GPUReservation{}, "ClusterRole opengpuaas-controller", toolscache.ResourceEventHandlerFuncs{AddFunc: notify, DeleteFunc: notify})
-	add(&resourcev1.ResourceClaim{}, "ClusterRole opengpuaas-controller", toolscache.ResourceEventHandlerFuncs{AddFunc: notify, DeleteFunc: notify})
+	comings := toolscache.ResourceEventHandlerFuncs{AddFunc: notify, DeleteFunc: notify}
+	add(&v1alpha1.GPUReservation{}, "ClusterRole opengpuaas-controller", comings)
+	add(&resourcev1.ResourceClaim{}, "ClusterRole opengpuaas-controller", comings)
 	add(&v1alpha1.GPUPool{}, "ClusterRole opengpuaas-controller", toolscache.ResourceEventHandlerFuncs{
 		AddFunc: notify, DeleteFunc: notify,
 		UpdateFunc: func(o, n any) {
@@ -418,7 +419,8 @@ func poolUsages(team string, policy teams.Policy, u teamUsage) ([]v1alpha1.PoolU
 			pu.Limit = &l
 		}
 		for _, n := range by[:min(len(by), v1alpha1.MaxTeamNamespaces)] {
-			pu.Namespaces = append(pu.Namespaces, v1alpha1.NamespaceUsage{Namespace: n.Namespace, Used: n.Used, Cap: n.Cap})
+			nu := v1alpha1.NamespaceUsage{Namespace: n.Namespace, Used: n.Used, Cap: n.Cap}
+			pu.Namespaces = append(pu.Namespaces, nu)
 		}
 		out = append(out, pu)
 		anyOver = anyOver || over
@@ -428,7 +430,8 @@ func poolUsages(team string, policy teams.Policy, u teamUsage) ([]v1alpha1.PoolU
 
 // status is the status a GPUTeam must have. Conditions keep their transition
 // time while their status does not change.
-func (p *TeamPublisher) status(gt *v1alpha1.GPUTeam, resolved *teams.Teams, all []v1alpha1.GPUTeam, u teamUsage) v1alpha1.GPUTeamStatus {
+func (p *TeamPublisher) status(gt *v1alpha1.GPUTeam, resolved *teams.Teams, all []v1alpha1.GPUTeam,
+	u teamUsage) v1alpha1.GPUTeamStatus {
 	members := resolved.Namespaces(gt.Spec.Team)
 	listed := members[:min(len(members), int(p.limit.Load()))]
 	st := v1alpha1.GPUTeamStatus{

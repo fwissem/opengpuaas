@@ -47,7 +47,8 @@ func (r *GPUReservationReconciler) poolAccess(ctx context.Context, pool, team st
 		return pools.Access{}, fmt.Errorf("list GPUPools: %w", err)
 	}
 	var gts v1alpha1.GPUTeamList
-	if err := r.client.List(ctx, &gts, client.MatchingFields{gpuTeamTeamField: team}); err != nil && !meta.IsNoMatchError(err) {
+	err := r.client.List(ctx, &gts, client.MatchingFields{gpuTeamTeamField: team})
+	if err != nil && !meta.IsNoMatchError(err) {
 		return pools.Access{}, fmt.Errorf("list the GPUTeams of team %s: %w", team, err)
 	}
 	opts := pools.CatalogOptions{NewPoolsDefault: r.teamPublisher.Settings().NewPoolsDefault}
@@ -80,14 +81,15 @@ func poolNotOpenMessage(ga *v1alpha1.GPUReservation, a pools.Access) string {
 // Failed, for good (no queue for quota).
 func (r *GPUReservationReconciler) overQuota(ga *v1alpha1.GPUReservation, msg string) {
 	r.reject(ga, v1alpha1.ReasonOverQuota, msg)
-	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model, ga.Status.Card, ga.Status.ReadableDevice = "", "", "", "", ""
-	ga.Status.Consumers = nil
+	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model = "", "", ""
+	ga.Status.Card, ga.Status.ReadableDevice, ga.Status.Consumers = "", "", nil
 }
 
 // namespaceResourceQuota holds back a request whose claim a site's own
 // ResourceQuota refused; it is retried after quotaRequeue.
 func (r *GPUReservationReconciler) namespaceResourceQuota(ga *v1alpha1.GPUReservation, apiMsg string) {
-	msg := fmt.Sprintf("a ResourceQuota of namespace %s refuses the claim: %s; the request waits and is retried", ga.Namespace, apiMsg)
+	msg := fmt.Sprintf("a ResourceQuota of namespace %s refuses the claim: %s; the request waits and is retried",
+		ga.Namespace, apiMsg)
 	if reservedReason(ga) != v1alpha1.ReasonNamespaceResourceQuota {
 		r.recorder.Event(ga, corev1.EventTypeWarning, v1alpha1.ReasonNamespaceResourceQuota, msg)
 		r.count(func() { countRejection(v1alpha1.ReasonNamespaceResourceQuota) })
@@ -120,7 +122,8 @@ func (s poolRulesState) renewable() bool {
 
 // poolRules reads the access of the namespace's current team to the pool
 // and the team's usage there (claim-based holdings, as under the lock).
-func (r *GPUReservationReconciler) poolRules(ctx context.Context, ga *v1alpha1.GPUReservation, team teamAccessState) poolRulesState {
+func (r *GPUReservationReconciler) poolRules(ctx context.Context, ga *v1alpha1.GPUReservation,
+	team teamAccessState) poolRulesState {
 	if team.current == "" || team.err != nil || ga.Status.Phase == v1alpha1.PhaseFailed {
 		return poolRulesState{skip: true}
 	}
@@ -135,7 +138,8 @@ func (r *GPUReservationReconciler) poolRules(ctx context.Context, ga *v1alpha1.G
 
 // overLimit says whether the team is over its limit in the pool, or the
 // namespace over its cap, with the figures.
-func (r *GPUReservationReconciler) overLimit(ctx context.Context, ga *v1alpha1.GPUReservation, team string, a pools.Access) (string, string, error) {
+func (r *GPUReservationReconciler) overLimit(ctx context.Context, ga *v1alpha1.GPUReservation, team string,
+	a pools.Access) (string, string, error) {
 	if a.Limit == nil && len(a.Caps) == 0 {
 		return "", "", nil
 	}
@@ -158,8 +162,9 @@ func (r *GPUReservationReconciler) overLimit(ctx context.Context, ga *v1alpha1.G
 	}
 	for _, n := range by {
 		if n.Namespace == ga.Namespace && n.Cap != nil && n.Used.Cmp(*n.Cap) > 0 {
-			return v1alpha1.ReasonOverNamespaceCap, fmt.Sprintf("namespace %s holds %s in pool %s, over its cap of %s set by team %s",
-				ga.Namespace, n.Used.String(), ga.Spec.Pool, n.Cap.String(), team), nil
+			msg := fmt.Sprintf("namespace %s holds %s in pool %s, over its cap of %s set by team %s",
+				ga.Namespace, n.Used.String(), ga.Spec.Pool, n.Cap.String(), team)
+			return v1alpha1.ReasonOverNamespaceCap, msg, nil
 		}
 	}
 	return "", "", nil
@@ -175,7 +180,8 @@ func (r *GPUReservationReconciler) applyPoolRules(ga *v1alpha1.GPUReservation, s
 	}
 	held := ""
 	if pending != nil {
-		held = fmt.Sprintf("; renewal pending: spec.duration asks for an expiry at %s, applied once the rule allows it", pending.Format(time.RFC3339))
+		held = fmt.Sprintf("; renewal pending: spec.duration asks for an expiry at %s, applied once the rule allows it",
+			pending.Format(time.RFC3339))
 	}
 	pool := ga.Spec.Pool
 	if s.accessErr != nil {
@@ -184,7 +190,8 @@ func (r *GPUReservationReconciler) applyPoolRules(ga *v1alpha1.GPUReservation, s
 		return
 	}
 	runs := fmt.Sprintf("this assignment keeps running until it expires at %s; it cannot be renewed", expiryText(ga))
-	off := fmt.Sprintf("pool %s is not open to team %s (%s): %s and new requests wait", pool, s.team, s.access.Why, runs)
+	off := fmt.Sprintf("pool %s is not open to team %s (%s): %s and new requests wait",
+		pool, s.team, s.access.Why, runs)
 	if reservedReason(ga) == v1alpha1.ReasonPoolNotOpen {
 		off = poolNotOpenMessage(ga, s.access)
 	}
