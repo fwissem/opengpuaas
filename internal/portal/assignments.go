@@ -422,7 +422,7 @@ type listedNamespace struct {
 // few, else one list of each kind for all of them (as the Admin view does, namespaceGetMax), so the API calls of the
 // page do not grow with the namespaces. A failure is logged here and shown on
 // each namespace it concerns through the error maps. An unreadable namespace
-// keeps --max-duration.
+// shows no known maximum duration.
 func (s *Server) readNamespaces(ctx context.Context, list []listedNamespace) *namespaceReads {
 	r := &namespaceReads{
 		namespaces:      map[string]*corev1.Namespace{},
@@ -490,7 +490,7 @@ func (s *Server) dropListings() {
 // clusterListings lists the namespaces and the
 // GPUReservations of the cluster, reused for the SAR cache TTL. A failure is
 // logged and returned in the error fields; an unreadable namespace list
-// leaves --max-duration.
+// leaves the maximum durations unknown.
 func (s *Server) clusterListings(ctx context.Context) clusterListings {
 	c := &s.listings
 	c.mu.Lock()
