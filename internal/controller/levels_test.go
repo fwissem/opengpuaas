@@ -7,14 +7,17 @@ import (
 	"testing"
 	"time"
 
+	dto "github.com/prometheus/client_model/go"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -333,6 +336,44 @@ func TestAdmitSettingsUnreadable(t *testing.T) {
 				t.Errorf("admit = %q, %q, %v; want %q", reason, msg, err, tc.reason)
 			}
 		})
+	}
+}
+
+// rejections is the count of opengpuaas_requests_rejected_total for the reason.
+func rejections(t *testing.T, reason string) float64 {
+	t.Helper()
+	var m dto.Metric
+	if err := requestsRejected.WithLabelValues(reason).Write(&m); err != nil {
+		t.Fatal(err)
+	}
+	return m.GetCounter().GetValue()
+}
+
+// TestPoolNotOpenCountsACauseChange: a request that waits for its pool is
+// announced and counted again when the cause changes (NotGranted, then
+// BelowLevel, then NoLevel), and not when the same cause is judged again.
+func TestPoolNotOpenCountsACauseChange(t *testing.T) {
+	rec := record.NewFakeRecorder(8)
+	r := &GPUReservationReconciler{recorder: rec}
+	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
+		Spec: v1alpha1.GPUReservationSpec{Pool: testPoolB}}
+	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonPoolNotOpen, "waits")
+	setCondition(ga, v1alpha1.ConditionPoolAccess, metav1.ConditionFalse, v1alpha1.UsageAccessNotGranted, "waits")
+	f := pools.LevelFacts{Namespace: "ns", Level: testLevel, PoolLevel: "gold", Key: testLevelLabel}
+	for _, why := range []string{v1alpha1.UsageAccessBelowLevel, v1alpha1.UsageAccessNoLevel} {
+		before, events := rejections(t, why), len(rec.Events)
+		r.poolNotOpen(ga, pools.Access{Why: why}, f)
+		if got := rejections(t, why); got != before+1 || len(rec.Events) != events+1 {
+			t.Errorf("cause %s: %g rejections (was %g), %d events (was %d); want one more of each", why, got, before,
+				len(rec.Events), events)
+		}
+		// The verdict as applyPoolRules writes it; the same cause again is no news.
+		setCondition(ga, v1alpha1.ConditionPoolAccess, metav1.ConditionFalse, why, "waits")
+		before, events = rejections(t, why), len(rec.Events)
+		r.poolNotOpen(ga, pools.Access{Why: why}, f)
+		if got := rejections(t, why); got != before || len(rec.Events) != events {
+			t.Errorf("cause %s again: counted or announced a second time", why)
+		}
 	}
 }
 
