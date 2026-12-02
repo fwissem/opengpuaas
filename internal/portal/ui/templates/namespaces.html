@@ -101,7 +101,7 @@
       <pre class="snippet">{{.Manifest}}</pre>
     </details>
     {{end}}
-    {{if or .CanExtend .CanRelease}}
+    {{if or .CanExtend .CanLifetime .CanRelease}}
     <div class="actions">
       {{if .CanExtend}}
       <form method="post" action="/namespaces/{{$ns.Name}}/assignments/{{.Name}}/extend" class="inline-form">
@@ -112,6 +112,15 @@
         <input type="number" id="extend-{{.Anchor}}" name="days" value="1" min="1" max="{{.ExtendMax}}" step="1" required>
         <button type="submit" class="btn btn-secondary">Extend</button>
         <span class="muted">{{.ExtendBound}}</span>
+      </form>
+      {{end}}
+      {{if .CanLifetime}}
+      <form method="post" action="/namespaces/{{$ns.Name}}/assignments/{{.Name}}/lifetime" class="inline-form">
+        <input type="hidden" name="{{$field}}" value="{{$csrf}}">
+        <input type="hidden" name="uid" value="{{.UID}}">
+        <input type="hidden" name="resourceVersion" value="{{.ResourceVersion}}">
+        <button type="submit" class="btn btn-secondary">Request Lifetime</button>
+        <span class="muted">never expires once an administrator approves it; runs as Timed until then</span>
       </form>
       {{end}}
       {{if .CanRelease}}{{if .Consumers}}

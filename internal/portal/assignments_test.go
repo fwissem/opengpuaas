@@ -79,7 +79,7 @@ func TestNamespacesLifetimeChips(t *testing.T) {
 			}
 		}
 	}
-	if block := assignmentOf(t, body, "team-b", "timed"); strings.Contains(block, "Lifetime") {
+	if block := assignmentOf(t, body, "team-b", "timed"); strings.Contains(block, `">Lifetime`) || strings.Contains(block, "Runs as Timed") {
 		t.Errorf("a Timed reservation shows a Lifetime chip:\n%s", block)
 	}
 }

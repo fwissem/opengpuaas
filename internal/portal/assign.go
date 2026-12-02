@@ -1024,8 +1024,75 @@ func (s *Server) handleExtend(w http.ResponseWriter, r *http.Request, id auth.Id
 	s.extendAssignment(w, r, id, userFlow(ga), ga)
 }
 
-// reasonPortalExtended records a user's extension on the reservation's events.
-const reasonPortalExtended = "PortalExtended"
+// reasonPortalExtended and reasonPortalLifetimeRequested record a user's
+// extension and Lifetime request on the reservation's events.
+const (
+	reasonPortalExtended          = "PortalExtended"
+	reasonPortalLifetimeRequested = "PortalLifetimeRequested"
+)
+
+func (s *Server) handleLifetime(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker) {
+	ga := s.assignmentTarget(w, r, id, fresh, verbUpdate, true)
+	if ga == nil {
+		return
+	}
+	s.requestLifetime(w, r, id, userFlow(ga), ga)
+}
+
+// requestLifetime turns the Timed reservation ga, read after the checks of
+// the write, into a Lifetime request: on the object and the version the form
+// names (uid and resourceVersion), an update that writes spec.kind Lifetime
+// and nothing else; spec.approval is an administrator's. Until approved it
+// runs as Timed with its duration.
+func (s *Server) requestLifetime(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUReservation) {
+	const title = "Lifetime request refused"
+	uid, rv := r.PostFormValue(fieldUID), r.PostFormValue(fieldResourceVersion)
+	// A resourceVersion is opaque, but the API server's are digits.
+	if !uidPattern.MatchString(uid) || !generationPattern.MatchString(rv) {
+		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, title, "The form does not say which version of the assignment the request is for; open the page again.")
+		return
+	}
+	if types.UID(uid) != ga.UID || rv != ga.ResourceVersion {
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
+		return
+	}
+	switch {
+	case !ga.DeletionTimestamp.IsZero():
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, title, "The assignment is being released.")
+		return
+	case ga.Status.Phase == v1alpha1.PhaseFailed:
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, title, "The assignment was refused. Release it and request a new one.")
+		return
+	case ga.Spec.Kind == v1alpha1.KindLifetime || ga.Spec.Approval != nil:
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, title, "A Lifetime is already requested for this assignment.")
+		return
+	}
+	if why := accessWithdrawn(ga, ""); why != "" {
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, title,
+			"Assignment "+ga.Namespace+"/"+ga.Name+" lost its GPU access ("+why+"): it ends at its expiry.")
+		return
+	}
+	// The update carries the version read: a change since is refused (409).
+	ga.Spec.Kind = v1alpha1.KindLifetime
+	if err := s.kube.Update(r.Context(), ga); err != nil {
+		switch code, msg, ok := apiRefusal(err); {
+		case apierrors.IsConflict(err):
+			s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
+		case apierrors.IsNotFound(err):
+			s.refuseNotFound(w, r)
+		case ok:
+			s.log.Info("Lifetime request refused by the API", "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "status", code)
+			s.writeRefusedIn(w, r, id, f, code, title, msg)
+		default:
+			s.log.Error("requesting a Lifetime failed", "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "error", err)
+			s.refuseWriteFailed(w, r, "the Lifetime could not be requested", err)
+		}
+		return
+	}
+	s.log.Info("Lifetime requested", "user", id.User, "namespace", ga.Namespace, "name", ga.Name)
+	s.userEvent(r.Context(), ga, reasonPortalLifetimeRequested, "Lifetime requested by "+id.User+" through the portal")
+	redirectDone(w, r, f.back, "lifetime")
+}
 
 // daysPattern is a number of whole days typed in a form.
 var daysPattern = regexp.MustCompile(`^[0-9]{1,4}$`)

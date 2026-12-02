@@ -131,6 +131,10 @@ type AssignmentView struct {
 	CanExtend   bool   `json:"-"`
 	ExtendMax   int    `json:"-"`
 	ExtendBound string `json:"-"`
+	// CanLifetime offers Request Lifetime on a Timed reservation, for the
+	// version ResourceVersion the page shows.
+	CanLifetime     bool   `json:"-"`
+	ResourceVersion string `json:"-"`
 }
 
 // NamespaceView is one of the user's namespaces on My namespaces.
@@ -446,6 +450,10 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 			" (" + daysText(timed.Maximum) + " in total at level " + level + ")"
 		v.CanExtend = v.ExtendMax >= 1
 	}
+	// Request Lifetime: a Timed reservation at a configured level.
+	v.ResourceVersion = a.ResourceVersion
+	v.CanLifetime = writable && !v.Deleting && st.Phase != v1alpha1.PhaseFailed && renewableByTeam(a) &&
+		v.AccessWithdrawn == "" && a.Spec.Kind != v1alpha1.KindLifetime && a.Spec.Approval == nil && timed.Maximum > 0
 	return v
 }
 
