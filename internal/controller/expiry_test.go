@@ -608,7 +608,7 @@ func TestExpiryDeletion(t *testing.T) {
 	})
 	// New pods are kept off: the claim is being deleted, still allocated
 	// and reserved while pods use it.
-	claim, err := getClaim(ctx, ga)
+	claim, err := getClaim(testCtx(t), ga)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -618,7 +618,7 @@ func TestExpiryDeletion(t *testing.T) {
 
 	// The kubelet ends the pod; the resourceclaim controller drops its entry.
 	kubelet := clientAs(t, nodeIdentity)
-	if err := kubelet.Delete(ctx, user, client.GracePeriodSeconds(0)); err != nil && !apierrors.IsNotFound(err) {
+	if err := kubelet.Delete(testCtx(t), user, client.GracePeriodSeconds(0)); err != nil && !apierrors.IsNotFound(err) {
 		t.Fatal(err)
 	}
 	removeEntry(t, ga, user.UID)
@@ -739,21 +739,20 @@ func TestExpiryLimitLoweredGivesNotice(t *testing.T) {
 // UID and version it read; a renewal written in between makes it fail with
 // a conflict and nothing is deleted.
 func TestDeleteExpiredLosesToRenewal(t *testing.T) {
-	ctx := testCtx(t)
 	ns := newNamespace(t, true)
 	ga := createAssignment(t, ns, "renewed", time.Second)
 	stale := waitForAssignment(t, ga, "phase Expired with a deletion date", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseExpired && g.Status.DeleteAfter != nil
 	})
-	if err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour} }); err != nil {
+	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour} }); err != nil {
 		t.Fatal(err)
 	}
 	before := countEvents(t, ga, corev1.EventTypeNormal, eventDeletedAfterExpiry)
-	res, err := testReconciler.deleteExpired(ctx, stale.DeepCopy())
+	res, err := testReconciler.deleteExpired(testCtx(t), stale.DeepCopy())
 	if err != nil || res.RequeueAfter != conflictRequeue {
 		t.Errorf("deleteExpired with a stale version: %v, %v; want a conflict requeue", res, err)
 	}
-	if g, err := getAssignment(ctx, ga); err != nil || !g.DeletionTimestamp.IsZero() {
+	if g, err := getAssignment(testCtx(t), ga); err != nil || !g.DeletionTimestamp.IsZero() {
 		t.Fatalf("assignment after the stale delete: %v, deletion %v", err, g.DeletionTimestamp)
 	}
 	if n := countEvents(t, ga, corev1.EventTypeNormal, eventDeletedAfterExpiry); n != before {
@@ -829,12 +828,12 @@ func TestReleaseBeforeExpiryStopsPods(t *testing.T) {
 	waitForAssignment(t, ga, "StoppingPods", func(g *v1alpha1.GPUReservation) bool {
 		return hasCondition(g, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonStoppingPods)
 	})
-	if claim, err := getClaim(ctx, ga); err != nil || !claim.DeletionTimestamp.IsZero() || claim.Status.Allocation == nil {
+	if claim, err := getClaim(testCtx(t), ga); err != nil || !claim.DeletionTimestamp.IsZero() || claim.Status.Allocation == nil {
 		t.Errorf("claim without the finalizer while its pod stops: %v, deletion %v, allocated %v", err, claim.DeletionTimestamp, claim.Status.Allocation != nil)
 	}
 
 	kubelet := clientAs(t, nodeIdentity)
-	if err := kubelet.Delete(ctx, user, client.GracePeriodSeconds(0)); err != nil && !apierrors.IsNotFound(err) {
+	if err := kubelet.Delete(testCtx(t), user, client.GracePeriodSeconds(0)); err != nil && !apierrors.IsNotFound(err) {
 		t.Fatal(err)
 	}
 	removeEntry(t, ga, user.UID)
