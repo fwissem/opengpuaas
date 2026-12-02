@@ -249,21 +249,29 @@ func TestGPUPoolNoWriteWhenUnchanged(t *testing.T) {
 // same for three debounce intervals: no publication of the manager's
 // publisher is in flight any more. Nothing else shows that a run that writes
 // nothing has finished, so the window is bounded by it and by waitTimeout.
+// It polls four times per debounce interval, not at pollEvery: the window is
+// seconds long and every poll is an API call.
 func settledGPUPool(t *testing.T, name string) *v1alpha1.GPUPool {
 	t.Helper()
 	var settled *v1alpha1.GPUPool
 	var since time.Time
-	eventually(t, waitTimeout, "the GPUPool settled", func(ctx context.Context) (bool, string) {
-		gp, err := getGPUPool(ctx, name)
+	deadline := time.Now().Add(waitTimeout)
+	for {
+		gp, err := getGPUPool(testCtx(t), name)
 		if err != nil {
-			return false, err.Error()
+			t.Fatalf("the GPUPool settled: %v", err)
 		}
 		if settled == nil || settled.ResourceVersion != gp.ResourceVersion {
 			settled, since = gp, time.Now()
 		}
-		return time.Since(since) >= 3*sizesDebounce, "resourceVersion " + gp.ResourceVersion
-	})
-	return settled
+		if time.Since(since) >= 3*sizesDebounce {
+			return settled
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the GPUPool did not settle within %s; resourceVersion %s", waitTimeout, gp.ResourceVersion)
+		}
+		time.Sleep(sizesDebounce / 4)
+	}
 }
 
 // statusRecorder passes everything through and keeps the objects the publisher
