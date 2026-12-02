@@ -1,0 +1,138 @@
+package controller
+
+import (
+	"context"
+	"fmt"
+
+	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
+)
+
+// Whole-card pools (docs/architecture.md section 5): a reservation asks for
+// N whole cards (spec.cards) and gets one claim with one exact request of N
+// devices of the card's full size. The scheduler allocates a claim for the
+// node of the pod that triggers it, node-local slices offer only that
+// node's devices and the result carries one node selector, so the N devices
+// are on one node. Fit is read from the slices (Rule 2): the cards each node
+// holds and how many of them are whole and free (inventory.WholeCards).
+
+// buildWholeCardClaim returns the claim of a reservation of whole cards,
+// without owner reference: one exact request "gpu" for N devices of the
+// class whose memory is the card memory (the size of a device that consumes
+// its whole card), no alternatives, constraints or configuration.
+func buildWholeCardClaim(ga *v1alpha1.GPUReservation, deviceClass, driver string, cardMemory resource.Quantity) *resourcev1.ResourceClaim {
+	n, _ := ga.Spec.WholeCards()
+	claim := &resourcev1.ResourceClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      ClaimName(ga.Name),
+			Namespace: ga.Namespace,
+			Labels:    objectLabels(ga),
+		},
+	}
+	claim.Spec.Devices.Requests = []resourcev1.DeviceRequest{{
+		Name: RequestName,
+		Exactly: &resourcev1.ExactDeviceRequest{
+			DeviceClassName: deviceClass,
+			AllocationMode:  resourcev1.DeviceAllocationModeExactCount,
+			Count:           int64(n),
+			Selectors:       celSelectors(CELSelector(driver, cardMemory)),
+		},
+	}}
+	return claim
+}
+
+// cardMemoryOf is the whole-card size every card of the pool shares, nil
+// when the cards differ or the pool has none.
+func cardMemoryOf(pool *inventory.Pool) *resource.Quantity {
+	if m, ok := pool.CardMemory(); ok {
+		return &m
+	}
+	return nil
+}
+
+// cardMemories are the card memories the GPUPools publish (status.cardMemory,
+// from the slices), by pool, for the holdings read outside the pool's lock.
+func cardMemories(gps []v1alpha1.GPUPool) map[string]*resource.Quantity {
+	out := make(map[string]*resource.Quantity, len(gps))
+	for i := range gps {
+		out[gps[i].Name] = gps[i].Status.CardMemory
+	}
+	return out
+}
+
+// poolMode reads spec.mode of the pool's GPUPool from the cache. A missing
+// GPUPool, or a kind the API server does not serve, is Sliced, as for
+// poolEnabled.
+func (r *GPUReservationReconciler) poolMode(ctx context.Context, pool string) (v1alpha1.PoolMode, error) {
+	var gp v1alpha1.GPUPool
+	if err := r.client.Get(ctx, client.ObjectKey{Name: pool}, &gp); err != nil {
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			return v1alpha1.PoolModeSliced, nil
+		}
+		return "", fmt.Errorf("get GPUPool %s: %w", pool, err)
+	}
+	if gp.Spec.WholeCard() {
+		return v1alpha1.PoolModeWholeCard, nil
+	}
+	return v1alpha1.PoolModeSliced, nil
+}
+
+// cardWord is "card" or "cards".
+func cardWord(n int) string {
+	if n == 1 {
+		return "card"
+	}
+	return "cards"
+}
+
+func tooManyCardsMessage(pool string, n int32, most int) string {
+	return fmt.Sprintf("pool %s has at most %d %s on one node; %d cannot be reserved together", pool, most, cardWord(most), n)
+}
+
+func wholeCardsNoCapacityMessage(pool string, n int32, best int) string {
+	return fmt.Sprintf("no node has %d free whole %s of pool %s now; the most free on one node is %d. The request waits until cards are released.",
+		n, cardWord(int(n)), pool, best)
+}
+
+// modeMismatchMessage says what a request must set on the pool:
+// wholeCardPool tells the pool's mode.
+func modeMismatchMessage(pool string, wholeCardPool bool) string {
+	if wholeCardPool {
+		return fmt.Sprintf("pool %s takes whole cards: set spec.cards (1 to %d), not spec.memory", pool, v1alpha1.MaxWholeCards)
+	}
+	return fmt.Sprintf("pool %s is sliced: set spec.memory to one of its sizes, not spec.cards", pool)
+}
+
+func cardMemoryUnknownMessage(pool string) string {
+	return fmt.Sprintf("the cards of pool %s differ in memory, so a request of whole cards cannot be counted against the quota; it waits until they agree",
+		pool)
+}
+
+// cardMemoryUnknown holds back a request of whole cards on a pool whose
+// cards differ in memory (O18). A change of the pool's slices requeues it.
+func (r *GPUReservationReconciler) cardMemoryUnknown(ga *v1alpha1.GPUReservation, pool string) {
+	msg := cardMemoryUnknownMessage(pool)
+	if reservedReason(ga) != v1alpha1.ReasonCardMemoryUnknown {
+		r.recorder.Event(ga, corev1.EventTypeWarning, v1alpha1.ReasonCardMemoryUnknown, msg)
+		r.count(func() { countRejection(v1alpha1.ReasonCardMemoryUnknown) })
+	}
+	r.setPending(ga, v1alpha1.ReasonCardMemoryUnknown, msg)
+}
+
+// refuseShape fails a request without a claim whose shape the pool cannot
+// take (PoolModeMismatch, TooManyCards); like UnknownSize it is judged again
+// on every reconcile, so a mode changed back or a node with more cards
+// recovers it.
+func (r *GPUReservationReconciler) refuseShape(ga *v1alpha1.GPUReservation, reason, msg string) {
+	r.reject(ga, reason, msg)
+	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model, ga.Status.Card, ga.Status.ReadableDevice = "", "", "", "", ""
+	ga.Status.Devices, ga.Status.Consumers = nil, nil
+}

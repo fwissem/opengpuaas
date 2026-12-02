@@ -96,9 +96,7 @@ func newPool(name string, spec v1alpha1.GPUPoolSpec, inv *inventory.Pool) Pool {
 		for _, s := range inv.Sizes {
 			p.Sizes = append(p.Sizes, s.Memory)
 		}
-		if len(inv.Cards) > 0 && !slices.ContainsFunc(inv.Cards, func(c inventory.Card) bool { return c.FullSize.Cmp(inv.Cards[0].FullSize) != 0 }) {
-			p.CardMemory = inv.Cards[0].FullSize.DeepCopy()
-		}
+		p.CardMemory, _ = inv.CardMemory()
 		p.numbers = cardNumbers(inv.Cards)
 	}
 	p.Title = Title(spec.DisplayName, name, p.Model, &p.CardMemory)

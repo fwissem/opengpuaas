@@ -340,9 +340,14 @@ func gpuCounters(memory string, compute int64) map[string]resourcev1.Counter {
 	}
 }
 
+// testNode is the node of pool b's slices.
+const testNode = "envtest-node"
+
 // poolBSlices are the counter slice and the device slice of pool b's
 // driver: two cards, each with two 40Gi partitions and the full 80Gi device
-// consuming the card's counter set.
+// consuming the card's counter set. They are node-local, as the simulated
+// driver publishes them, so pool b's two cards are on one node (the
+// whole-card tests).
 func poolBSlices() []*resourcev1.ResourceSlice {
 	device := func(name, card, set, memory string, compute int64) resourcev1.Device {
 		d := testDevice(name, testModelB, card, memory)
@@ -363,6 +368,9 @@ func poolBSlices() []*resourcev1.ResourceSlice {
 	counters.Spec.SharedCounters = []resourcev1.CounterSet{
 		{Name: testCounterSetB, Counters: gpuCounters("80Gi", 2)},
 		{Name: testCounterSetB1, Counters: gpuCounters("80Gi", 2)},
+	}
+	for _, s := range []*resourcev1.ResourceSlice{counters, devices} {
+		s.Spec.AllNodes, s.Spec.NodeName = nil, ptr.To(testNode)
 	}
 	return []*resourcev1.ResourceSlice{counters, devices}
 }

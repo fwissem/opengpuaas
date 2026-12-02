@@ -585,7 +585,7 @@ func TestQuotaGateConcurrent(t *testing.T) {
 			for i := range reader.assignments {
 				wg.Go(func() {
 					ga := &reader.assignments[i]
-					turn, v, err := r.enterPool(context.Background(), ga, pool)
+					turn, v, err := r.enterPool(context.Background(), ga, pool, nil)
 					if err != nil {
 						t.Errorf("enter the pool: %v", err)
 						return
@@ -636,7 +636,7 @@ func TestReadQueueListsThePoolOnly(t *testing.T) {
 		teamPublisher: NewTeamPublisher(nil, nil, types.NamespacedName{}),
 		warned:        &sync.Map{},
 	}
-	turn, _, err := r.enterPool(context.Background(), &ga, pool)
+	turn, _, err := r.enterPool(context.Background(), &ga, pool, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

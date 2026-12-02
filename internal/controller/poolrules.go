@@ -11,6 +11,7 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -157,7 +158,12 @@ func (r *GPUReservationReconciler) overLimit(ctx context.Context, ga *v1alpha1.G
 	if err := r.client.List(ctx, &list, client.MatchingFields{gpuReservationPoolField: ga.Spec.Pool}); err != nil {
 		return "", "", fmt.Errorf("list the reservations of pool %s: %w", ga.Spec.Pool, err)
 	}
-	held, err := holdings(namespaceTeams(ctx, r.client, keys), ga.Spec.Pool, list.Items, "", claimHeld(ctx, r.client))
+	var gps v1alpha1.GPUPoolList
+	if err := r.client.List(ctx, &gps); err != nil && !meta.IsNoMatchError(err) {
+		return "", "", fmt.Errorf("list GPUPools: %w", err)
+	}
+	held, err := holdings(namespaceTeams(ctx, r.client, keys), ga.Spec.Pool, list.Items, "", claimHeld(ctx, r.client),
+		cardMemories(gps.Items))
 	if err != nil {
 		return "", "", err
 	}
@@ -183,9 +189,9 @@ func overFrom(ga *v1alpha1.GPUReservation, team string, a pools.Access, held []q
 }
 
 // placed records the usage the pool's lock saw when this reconcile created
-// the reservation's claim: the team's other holdings and its own.
-func (s *poolRulesState) placed(ga *v1alpha1.GPUReservation, a pools.Access, others []quota.Holding) {
-	held := append(slices.Clone(others), quota.Holding{Namespace: ga.Namespace, Memory: ga.Spec.SliceSize()})
+// the reservation's claim: the team's other holdings and its own, memory.
+func (s *poolRulesState) placed(ga *v1alpha1.GPUReservation, a pools.Access, others []quota.Holding, memory resource.Quantity) {
+	held := append(slices.Clone(others), quota.Holding{Namespace: ga.Namespace, Memory: memory})
 	s.over, s.overMsg = overFrom(ga, s.team, a, held)
 	s.usageRead = true
 }

@@ -343,6 +343,15 @@ func (p *Pool) NearestLarger(memory resource.Quantity) (resource.Quantity, bool)
 	return resource.Quantity{}, false
 }
 
+// CardMemory is the whole-card size (Card.FullSize) every card of the pool
+// shares; ok is false when the cards differ or the pool has none.
+func (p *Pool) CardMemory() (resource.Quantity, bool) {
+	if len(p.Cards) == 0 || slices.ContainsFunc(p.Cards, func(c Card) bool { return c.FullSize.Cmp(p.Cards[0].FullSize) != 0 }) {
+		return resource.Quantity{}, false
+	}
+	return p.Cards[0].FullSize.DeepCopy(), true
+}
+
 // WholeCards counts, per node, the cards whose devices are all free, which
 // for a card with a counter set means its whole device fits. best is the
 // largest such count on one node, most the largest number of cards on one

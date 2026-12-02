@@ -247,6 +247,11 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 	for _, p := range src.pools {
 		offered[p] = true
 	}
+	var gps v1alpha1.GPUPoolList
+	if err := src.reader.List(ctx, &gps); err != nil {
+		return err
+	}
+	cardMemory := cardMemories(gps.Items)
 
 	counts := map[assignmentKey]int{}
 	expiring, expired := map[poolNamespace]int{}, map[poolNamespace]int{}
@@ -258,6 +263,10 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 		pool, size := labelUnknown, labelUnknown
 		if offered[ga.Spec.Pool] {
 			pool, size = ga.Spec.Pool, sizeLabel(ga.Spec.Pool, ga.Spec.SliceSize())
+			// Whole cards: the card memory, one of the pool's published sizes.
+			if _, whole := ga.Spec.WholeCards(); whole && cardMemory[ga.Spec.Pool] != nil {
+				size = sizeLabel(ga.Spec.Pool, *cardMemory[ga.Spec.Pool])
+			}
 		}
 		phase := string(ga.Status.Phase)
 		if phase == "" {
@@ -291,14 +300,15 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 	if !known {
 		return nil
 	}
-	return collectQuota(ctx, src, keys, nsList.Items, gas.Items, ch)
+	return collectQuota(ctx, src, keys, nsList.Items, gas.Items, gps.Items, ch)
 }
 
 // collectQuota serves the team quota gauges from the cache, with the
 // claim-based holdings the reconciler reads outside the pool's lock. nss
-// are the namespaces with the team label, as collectState listed them.
+// are the namespaces with the team label, as collectState listed them, and
+// gps the GPUPools.
 func collectQuota(ctx context.Context, src *stateSource, keys teams.Keys, nss []corev1.Namespace,
-	gas []v1alpha1.GPUReservation, ch chan<- prometheus.Metric) error {
+	gas []v1alpha1.GPUReservation, gps []v1alpha1.GPUPool, ch chan<- prometheus.Metric) error {
 	names := map[string]bool{}
 	teamOf := map[string]string{}
 	for _, ns := range nss {
@@ -311,17 +321,13 @@ func collectQuota(ctx context.Context, src *stateSource, keys teams.Keys, nss []
 	if err := src.reader.List(ctx, &gts); err != nil {
 		return err
 	}
-	var gps v1alpha1.GPUPoolList
-	if err := src.reader.List(ctx, &gps); err != nil {
-		return err
-	}
 	held, err := holdings(func(ns string) (string, error) { return teamOf[ns], nil }, "", gas, "",
-		claimHeld(ctx, src.reader))
+		claimHeld(ctx, src.reader), cardMemories(gps))
 	if err != nil {
 		return err
 	}
 	opts := pools.CatalogOptions{NewPoolsDefault: src.newPoolsDefault == nil || src.newPoolsDefault()}
-	catalog := pools.NewCatalog(src.pools, gps.Items, nil, opts)
+	catalog := pools.NewCatalog(src.pools, gps, nil, opts)
 	for _, gt := range gts.Items {
 		names[gt.Spec.Team] = true
 	}

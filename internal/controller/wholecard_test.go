@@ -1,0 +1,156 @@
+package controller
+
+import (
+	"context"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
+)
+
+// cardsAssignment asks for whole cards (n 0: spec.cards absent, one card).
+func cardsAssignment(n int32) *v1alpha1.GPUReservation {
+	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"}}
+	if n > 0 {
+		ga.Spec.Cards = &n
+	}
+	return ga
+}
+
+// TestWholeCardClaimShape: one exact request of N devices of the class,
+// selected on the card memory, with no alternatives, constraints,
+// configuration or annotations.
+func TestWholeCardClaimShape(t *testing.T) {
+	const driver = "gpu-c.example.com"
+	for _, tt := range []struct {
+		n    int32
+		want int64
+	}{{2, 2}, {0, 1}, {v1alpha1.MaxWholeCards, v1alpha1.MaxWholeCards}} {
+		claim := buildWholeCardClaim(cardsAssignment(tt.n), "pool-c", driver, resource.MustParse("80Gi"))
+		d := claim.Spec.Devices
+		if len(d.Requests) != 1 || len(d.Constraints) != 0 || len(d.Config) != 0 || len(claim.Annotations) != 0 {
+			t.Fatalf("cards %d: claim %+v, want one request and nothing else", tt.n, claim)
+		}
+		r := d.Requests[0]
+		ex := r.Exactly
+		if r.Name != RequestName || len(r.FirstAvailable) != 0 || ex == nil {
+			t.Fatalf("cards %d: request %+v, want the exact request %s", tt.n, r, RequestName)
+		}
+		if ex.DeviceClassName != "pool-c" || ex.AllocationMode != resourcev1.DeviceAllocationModeExactCount || ex.Count != tt.want ||
+			ex.AdminAccess != nil || len(ex.Selectors) != 1 ||
+			ex.Selectors[0].CEL.Expression != CELSelector(driver, resource.MustParse("80Gi")) {
+			t.Errorf("cards %d: exact request %+v, want ExactCount %d on the card memory", tt.n, ex, tt.want)
+		}
+		if claim.Name != ClaimName("a") || claim.Namespace != "ns" || !reflect.DeepEqual(claim.Labels, objectLabels(cardsAssignment(tt.n))) {
+			t.Errorf("cards %d: claim metadata %+v", tt.n, claim.ObjectMeta)
+		}
+	}
+}
+
+// TestClaimMismatchWholeCards: a claim matches only with the count and the
+// selector the reservation asks for.
+func TestClaimMismatchWholeCards(t *testing.T) {
+	const driver = "gpu-c.example.com"
+	want := buildWholeCardClaim(cardsAssignment(2), "pool-c", driver, resource.MustParse("80Gi"))
+	for _, tt := range []struct {
+		name     string
+		mutate   func(*resourcev1.ResourceClaim)
+		mismatch bool
+	}{
+		{"identical", func(*resourcev1.ResourceClaim) {}, false},
+		{"count one", func(c *resourcev1.ResourceClaim) { c.Spec.Devices.Requests[0].Exactly.Count = 1 }, true},
+		{"count three", func(c *resourcev1.ResourceClaim) { c.Spec.Devices.Requests[0].Exactly.Count = 3 }, true},
+		{"a slice size", func(c *resourcev1.ResourceClaim) {
+			c.Spec.Devices.Requests[0].Exactly.Selectors[0].CEL.Expression = CELSelector(driver, resource.MustParse("20Gi"))
+		}, true},
+		{"all devices", func(c *resourcev1.ResourceClaim) {
+			c.Spec.Devices.Requests[0].Exactly.AllocationMode = resourcev1.DeviceAllocationModeAll
+		}, true},
+		{"a constraint", func(c *resourcev1.ResourceClaim) {
+			c.Spec.Devices.Constraints = []resourcev1.DeviceConstraint{{Requests: []string{RequestName}}}
+		}, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			have := want.DeepCopy()
+			tt.mutate(have)
+			if diff := claimMismatch(have, want, driver, "uuid"); (diff != "") != tt.mismatch {
+				t.Errorf("claimMismatch = %q, want mismatch %v", diff, tt.mismatch)
+			}
+		})
+	}
+}
+
+// TestPlaceWholeCardsIgnoresPacking: packing and the position preference do
+// not apply to whole cards: the claim is created as built (O11).
+func TestPlaceWholeCardsIgnoresPacking(t *testing.T) {
+	ga := cardsAssignment(2)
+	want := buildWholeCardClaim(ga, testPoolB, testDriverB, resource.MustParse("80Gi"))
+	class := &resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: testPoolB}}
+	pool := &inventory.Pool{Name: testPoolB, Cards: []inventory.Card{{ID: "n/gpu-0", Attribute: testCardB, FullSize: resource.MustParse("80Gi"),
+		Sizes: []inventory.Size{{Memory: resource.MustParse("80Gi"), Total: 1, Free: 1}}}}}
+	r := &GPUReservationReconciler{cfg: Config{Packing: PackingLeastRemaining, CardAttribute: testCardAttribute, PositionAttribute: testPositionAttribute},
+		position: &atomic.Bool{}}
+	r.setPositionPreference(true)
+	got, preferred := r.place(context.Background(), ga, class, pool, want)
+	if got != want || preferred != "" {
+		t.Errorf("place = %+v, %q; want the whole-card claim unchanged and no preferred card", got.Spec, preferred)
+	}
+}
+
+// TestListedPoolStatusCardsPerNode: the GPUPool publishes the most cards one
+// node holds; cards published for all nodes are not counted; a protected
+// pool keeps the stored figure.
+func TestListedPoolStatusCardsPerNode(t *testing.T) {
+	class := &resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: "pool-x"}}
+	build := func(node string) *inventory.Pool {
+		sl := testSlice("x.example.com", "node-x",
+			testDevice("a-0", testModelB, "GPU-0", "80Gi"), testDevice("b-0", testModelB, "GPU-1", "80Gi"))
+		if node != "" {
+			sl.Spec.AllNodes, sl.Spec.NodeName = nil, &node
+		}
+		p, err := inventory.Build(context.Background(), class, "x.example.com", []resourcev1.ResourceSlice{*sl}, nil,
+			inventory.Options{ProductAttribute: testProductAttribute, CardAttribute: testCardAttribute})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	if st := listedStatus(gpuPool("pool-x", "", 1), build("node-x")); st.CardsPerNode != 2 {
+		t.Errorf("node-local: cardsPerNode %d, want 2", st.CardsPerNode)
+	}
+	if st := listedStatus(gpuPool("pool-x", "", 1), build("")); st.CardsPerNode != 0 {
+		t.Errorf("all nodes: cardsPerNode %d, want 0", st.CardsPerNode)
+	}
+	obj := gpuPool("pool-x", "", 1)
+	obj.Status.CardsPerNode = 4
+	if st := protectedStatus(obj, nil); st.CardsPerNode != 4 {
+		t.Errorf("protected: cardsPerNode %d, want the stored 4", st.CardsPerNode)
+	}
+}
+
+// TestWholeCardMessages: the words of the whole-card reasons.
+func TestWholeCardMessages(t *testing.T) {
+	for _, tt := range []struct{ got, want string }{
+		{tooManyCardsMessage("gpu-c", 3, 2), "pool gpu-c has at most 2 cards on one node; 3 cannot be reserved together"},
+		{wholeCardsNoCapacityMessage("gpu-c", 2, 1),
+			"no node has 2 free whole cards of pool gpu-c now; the most free on one node is 1. The request waits until cards are released."},
+		{wholeCardsNoCapacityMessage("gpu-c", 1, 0),
+			"no node has 1 free whole card of pool gpu-c now; the most free on one node is 0. The request waits until cards are released."},
+		{modeMismatchMessage("gpu-c", true), "pool gpu-c takes whole cards: set spec.cards (1 to 8), not spec.memory"},
+		{modeMismatchMessage("gpu-a", false), "pool gpu-a is sliced: set spec.memory to one of its sizes, not spec.cards"},
+	} {
+		if tt.got != tt.want {
+			t.Errorf("message %q, want %q", tt.got, tt.want)
+		}
+	}
+	if msg := cardMemoryUnknownMessage("gpu-c"); !strings.Contains(msg, "pool gpu-c") || !strings.Contains(msg, "waits") {
+		t.Errorf("CardMemoryUnknown message %q", msg)
+	}
+}

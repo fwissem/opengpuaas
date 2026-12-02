@@ -305,8 +305,10 @@ func (r *GPUReservationReconciler) assignmentsInNamespace(ctx context.Context, o
 // pool that uses the slice's driver and that the change can affect: reserved
 // assignments whose model is not known yet (the slice describing their device
 // may just have appeared), and assignments held back because the pool does
-// not offer their size (UnknownSize) or has none free (NoCapacity). An
-// assignment whose pool's DeviceClass cannot be read is requeued anyway.
+// not offer their size (UnknownSize) or has none free (NoCapacity), or for
+// whole cards because no node holds as many (TooManyCards) or the cards
+// differ in memory (CardMemoryUnknown). An assignment whose pool's
+// DeviceClass cannot be read is requeued anyway.
 func (r *GPUReservationReconciler) assignmentsForSlice(ctx context.Context, obj client.Object) []reconcile.Request {
 	slice, ok := obj.(*resourcev1.ResourceSlice)
 	if !ok {
@@ -323,7 +325,8 @@ func (r *GPUReservationReconciler) assignmentsForSlice(ctx context.Context, obj 
 	var reqs []reconcile.Request
 	for _, ga := range list.Items {
 		withoutModel := ga.Status.Phase == v1alpha1.PhaseReserved && ga.Status.Model == ""
-		if !withoutModel && !waitsForPool(&ga, v1alpha1.ReasonUnknownSize, v1alpha1.ReasonNoCapacity) {
+		if !withoutModel && !waitsForPool(&ga, v1alpha1.ReasonUnknownSize, v1alpha1.ReasonNoCapacity,
+			v1alpha1.ReasonCardMemoryUnknown, v1alpha1.ReasonTooManyCards) {
 			continue
 		}
 		driver, known := drivers[ga.Spec.Pool]
@@ -789,6 +792,18 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			r.poolNotOpen(ga, rules.access)
 			return nil, false, 0, nil
 		}
+		// The pool's mode decides the shape a new request must have: a
+		// size on a sliced pool, whole cards on a whole-card pool. Checked
+		// only before a claim exists: a mode change keeps what runs (O9).
+		mode, err := r.poolMode(ctx, ga.Spec.Pool)
+		if err != nil {
+			return nil, false, 0, err
+		}
+		cards, whole := ga.Spec.WholeCards()
+		if wholePool := mode == v1alpha1.PoolModeWholeCard; wholePool != whole {
+			r.refuseShape(ga, v1alpha1.ReasonPoolModeMismatch, modeMismatchMessage(ga.Spec.Pool, wholePool))
+			return nil, false, 0, nil
+		}
 		want, class, retry, err := r.desiredClaim(ctx, ga)
 		if want == nil || err != nil {
 			return nil, false, retry, err
@@ -796,7 +811,8 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		className := class.Name
 		// The pool's inventory, as the driver publishes it: a size the pool
 		// does not offer is refused. Cards reserved for whole-card use offer
-		// only their full size.
+		// only their full size. Whole cards need a card memory to be counted
+		// and a node that holds as many cards.
 		opts := r.inventoryOptions()
 		if opts.FullCardOnly, err = r.fullCardOnly(ctx, className); err != nil {
 			return nil, false, 0, err
@@ -806,7 +822,17 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			return nil, false, 0, fmt.Errorf("read the inventory of pool %s: %w", className, err)
 		}
 		recordPool(pool)
-		if !pool.Offers(ga.Spec.SliceSize()) {
+		cardMemory := cardMemoryOf(pool)
+		switch {
+		case whole && cardMemory == nil:
+			r.cardMemoryUnknown(ga, className)
+			return nil, false, 0, nil
+		case whole:
+			if _, most := pool.WholeCards(); int(cards) > most {
+				r.refuseShape(ga, v1alpha1.ReasonTooManyCards, tooManyCardsMessage(className, cards, most))
+				return nil, false, 0, nil
+			}
+		case !pool.Offers(ga.Spec.SliceSize()):
 			r.unknownSize(ga, pool)
 			return nil, false, 0, nil
 		}
@@ -814,7 +840,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		// the inventory and the claim's creation. Every claim of the pool is
 		// created under this lock, so two requests of a team cannot both see
 		// its old usage.
-		turn, v, err := r.enterPool(ctx, ga, className)
+		turn, v, err := r.enterPool(ctx, ga, className, cardMemory)
 		if err != nil {
 			return nil, false, 0, err
 		}
@@ -831,8 +857,10 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			return nil, false, 0, nil
 		}
 		// 2. The team's quota, against what the team holds in the pool: a
-		// refusal is final, never queued.
-		req := quota.Request{Team: ga.Status.Team, Pool: className, Namespace: ga.Namespace, Memory: ga.Spec.SliceSize()}
+		// refusal is final, never queued. Whole cards count cards times
+		// the card memory.
+		memory, _ := quota.MemoryOf(ga, cardMemory)
+		req := quota.Request{Team: ga.Status.Team, Pool: className, Namespace: ga.Namespace, Memory: memory}
 		limits := quota.Limits{Team: access.Limit, Caps: access.Caps}
 		if d := quota.Check(req, limits, v.Held[ga.Status.Team]); !d.Allowed {
 			r.overQuota(ga, d.Reason, d.Message(req))
@@ -851,13 +879,20 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			}
 			recordPool(pool)
 		}
-		if pool.FreeFor(ga.Spec.SliceSize()) == 0 {
-			r.noCapacity(ga, pool)
-			return nil, false, noCapacityRequeue, nil
-		}
-		if n, tooLarge := exclusionTooLarge(pool, ga.Spec.SliceSize(), DriverName(class), r.cfg.CardAttribute); tooLarge {
-			r.markingTooLarge(ga, className, n)
-			return nil, false, markingTooLargeRequeue, nil
+		if whole {
+			if best, _ := pool.WholeCards(); int(cards) > best {
+				r.waitNoCapacity(ga, wholeCardsNoCapacityMessage(className, cards, best))
+				return nil, false, noCapacityRequeue, nil
+			}
+		} else {
+			if pool.FreeFor(ga.Spec.SliceSize()) == 0 {
+				r.noCapacity(ga, pool)
+				return nil, false, noCapacityRequeue, nil
+			}
+			if n, tooLarge := exclusionTooLarge(pool, ga.Spec.SliceSize(), DriverName(class), r.cfg.CardAttribute); tooLarge {
+				r.markingTooLarge(ga, className, n)
+				return nil, false, markingTooLargeRequeue, nil
+			}
 		}
 		want, preferred := r.place(ctx, ga, class, pool, want)
 		err = r.client.Create(ctx, want)
@@ -866,7 +901,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			claim, created = want, true
 			turn.claimCreated(ga)
 			// The team's usage as the lock saw it, for WithinQuota.
-			rules.placed(ga, access, v.Held[ga.Status.Team])
+			rules.placed(ga, access, v.Held[ga.Status.Team], memory)
 			logf.FromContext(ctx).Info("created claim", "claim", want.Name, "namespace", want.Namespace,
 				"deviceClass", className, "preferredCard", preferred)
 			if preferred == "" {
@@ -928,6 +963,19 @@ func (r *GPUReservationReconciler) desiredClaim(ctx context.Context, ga *v1alpha
 		return nil, nil, 0, fmt.Errorf("get device class %s: %w", className, err)
 	}
 	want := buildClaim(ga, className, DriverName(&class), nil)
+	if _, whole := ga.Spec.WholeCards(); whole {
+		// Whole cards are selected by the card memory, read from the slices.
+		pool, err := inventory.Read(ctx, r.client, &class, DriverName(&class), r.inventoryOptions())
+		if err != nil {
+			return nil, nil, 0, fmt.Errorf("read the inventory of pool %s: %w", className, err)
+		}
+		cardMemory := cardMemoryOf(pool)
+		if cardMemory == nil {
+			r.cardMemoryUnknown(ga, className)
+			return nil, nil, 0, nil
+		}
+		want = buildWholeCardClaim(ga, className, DriverName(&class), *cardMemory)
+	}
 	if err := controllerutil.SetControllerReference(ga, want, r.client.Scheme()); err != nil {
 		return nil, nil, 0, fmt.Errorf("set owner of claim %s: %w", want.Name, err)
 	}
@@ -951,6 +999,14 @@ func (r *GPUReservationReconciler) desiredClaim(ctx context.Context, ga *v1alpha
 // are ruled out of the exact request and of "any" (buildClaimExcluding), in
 // every mode. With none to rule out, the exact claim is want itself.
 func (r *GPUReservationReconciler) place(ctx context.Context, ga *v1alpha1.GPUReservation, class *resourcev1.DeviceClass, pool *inventory.Pool, want *resourcev1.ResourceClaim) (*resourcev1.ResourceClaim, string) {
+	if _, whole := ga.Spec.WholeCards(); whole {
+		// A device selector cannot see the node, so the fullest node cannot
+		// be preferred: whole cards are never packed (O11).
+		logf.FromContext(ctx).Info("placement decision", "assignment", ga.Name, "namespace", ga.Namespace, "pool", pool.Name,
+			"size", requestText(ga), "card", "",
+			"reason", "whole cards on one node; --packing and --position-preference do not apply to whole-card pools")
+		return want, ""
+	}
 	excl := exclusionFor(pool, ga.Spec.SliceSize(), r.cfg.CardAttribute)
 	exact := want
 	if excl != nil {
@@ -1111,7 +1167,12 @@ func noCapacityMessage(pool *inventory.Pool, size resource.Quantity) string {
 // device of free. The release of a claim of the pool, a change of its slices
 // or noCapacityRequeue re-evaluates it.
 func (r *GPUReservationReconciler) noCapacity(ga *v1alpha1.GPUReservation, pool *inventory.Pool) {
-	msg := noCapacityMessage(pool, ga.Spec.SliceSize())
+	r.waitNoCapacity(ga, noCapacityMessage(pool, ga.Spec.SliceSize()))
+}
+
+// waitNoCapacity holds back an assignment with NoCapacity and msg: one
+// Warning event and one count when it starts to wait.
+func (r *GPUReservationReconciler) waitNoCapacity(ga *v1alpha1.GPUReservation, msg string) {
 	prev := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
 	if prev == nil || prev.Reason != v1alpha1.ReasonNoCapacity {
 		r.recorder.Event(ga, corev1.EventTypeWarning, eventNoCapacity, msg)
@@ -1145,8 +1206,9 @@ func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1
 		r.conflict(ga, fmt.Sprintf("claim %s does not match the assignment: %s", claim.Name, diff))
 		return false, 0, nil
 	}
-	if claim.Status.Allocation != nil {
+	if _, whole := ga.Spec.WholeCards(); whole || claim.Status.Allocation != nil {
 		// Allocated: whatever the marking says now, the device is taken.
+		// Whole cards take whole cards only: the marking does not apply.
 		return true, 0, nil
 	}
 	// Not allocated yet: if the whole-card marking changed since the claim
@@ -1317,10 +1379,17 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 
 	st := &ga.Status
 	results := claim.Status.Allocation.Devices.Results
-	prevDevice := st.Device
-	st.Device, st.ResourcePool = "", ""
+	prevDevice, prevDevices := st.Device, st.Devices
+	st.Device, st.ResourcePool, st.Devices = "", "", nil
 	if len(results) > 0 {
 		st.Device, st.ResourcePool = results[0].Device, results[0].Pool
+		if _, whole := ga.Spec.WholeCards(); whole {
+			// Every whole card; the API bounds the list (MaxWholeCards).
+			for _, res := range results[:min(len(results), v1alpha1.MaxWholeCards)] {
+				st.Devices = append(st.Devices, truncate(res.Device, maxReadableLength))
+			}
+		}
+		otherDevice := st.Device != prevDevice || !slices.Equal(st.Devices, prevDevices)
 		var slices resourcev1.ResourceSliceList
 		if err := r.client.List(ctx, &slices); err != nil {
 			return fmt.Errorf("list resource slices: %w", err)
@@ -1331,10 +1400,10 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 			st.Model, st.Card = info.model, info.card
 		}
 		prevName := st.ReadableDevice
-		if st.Device != prevDevice {
+		if otherDevice {
 			prevName = "" // the name of another device
 		}
-		st.ReadableDevice = r.readableDevice(ctx, slices.Items, ga.Spec.Pool, st.Model, results[0], prevName)
+		st.ReadableDevice = r.readableDevice(ctx, slices.Items, ga.Spec.Pool, st.Model, results[0], st.Devices, prevName)
 	} else {
 		st.Model, st.Card, st.ReadableDevice = "", "", ""
 	}
