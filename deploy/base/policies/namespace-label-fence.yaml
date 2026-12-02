@@ -1,0 +1,94 @@
+# Decision 24 (docs/architecture.md, sections 4 and 9). A portal
+# administrator who may already patch namespaces sets a namespace's team,
+# organisation and level labels from the portal's Namespaces page; the
+# portal sends the patch with the administrator's own forwarded token, whose
+# scopes include role:opengpuaas-namespace-labeler:* (get and patch on
+# namespaces, within the user's own rights). This policy bounds what such a
+# token can do, wherever it is used (a stolen token with oc included): it may
+# change only the three label keys and the trail annotation
+# opengpuaas.io/trail, nothing else of the namespace, and never a system
+# namespace's (default, openshift, openshift-*, kube-*: the rule of
+# internal/sysns).
+#
+# It matches only namespace updates whose token carries that scope (the
+# match condition), so every other request, a cluster administrator's
+# oc label included, never meets it and it cannot fail closed for them. The
+# subresources (namespaces/status, namespaces/finalize) and delete are
+# outside the role, so the scope refuses them already.
+#
+# The policy takes no parameters (a missing ConfigMap must not decide
+# namespace writes). Its settings are the first variables, the label keys,
+# which must equal the parameter ConfigMap's teamLabel, organisationLabel
+# (empty: organisations off) and levelLabel; the operator renders them, the
+# example overlay copies them, and preflight check 15 compares them.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: namespace-label-fence
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["namespaces"]
+  matchConditions:
+    - name: labeler-scope
+      expression: >-
+        "scopes.authorization.openshift.io" in request.userInfo.extra &&
+        request.userInfo.extra["scopes.authorization.openshift.io"].exists(s, s.startsWith("role:opengpuaas-namespace-labeler:"))
+  variables:
+    # Settings: overlays patch these variables (keep them first, the example
+    # overlay addresses them by name).
+    - name: teamLabel
+      expression: '"opengpuaas.io/team"'
+    - name: organisationLabel
+      expression: '""'
+    - name: levelLabel
+      expression: '"opengpuaas.io/level"'
+    - name: keys
+      expression: >-
+        [variables.teamLabel, variables.organisationLabel, variables.levelLabel].filter(k, k != "")
+    - name: newLabels
+      expression: "has(object.metadata.labels) ? object.metadata.labels : {}"
+    - name: oldLabels
+      expression: "has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}"
+    - name: newAnnotations
+      expression: "has(object.metadata.annotations) ? object.metadata.annotations : {}"
+    - name: oldAnnotations
+      expression: "has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}"
+  validations:
+    - expression: >-
+        !(object.metadata.name in ["default", "openshift"] ||
+        object.metadata.name.startsWith("openshift-") || object.metadata.name.startsWith("kube-"))
+      reason: Forbidden
+      message: "a system namespace's labels are not changed from the portal"
+    - expression: >-
+        variables.newLabels.all(k, k in variables.keys ||
+          (k in variables.oldLabels && variables.oldLabels[k] == variables.newLabels[k])) &&
+        variables.oldLabels.all(k, k in variables.keys || k in variables.newLabels)
+      message: "only the team, organisation and level labels may change with a portal token"
+    - expression: >-
+        variables.newAnnotations.all(k, k == "opengpuaas.io/trail" ||
+          (k in variables.oldAnnotations && variables.oldAnnotations[k] == variables.newAnnotations[k])) &&
+        variables.oldAnnotations.all(k, k == "opengpuaas.io/trail" || k in variables.newAnnotations)
+      message: "only the trail annotation may change with a portal token"
+    - expression: >-
+        (has(object.metadata.finalizers) ? object.metadata.finalizers : []) ==
+        (has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : []) &&
+        (has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []) ==
+        (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : [])
+      message: "nothing but labels and the trail may change with a portal token"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: namespace-label-fence
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: namespace-label-fence
+  validationActions: ["Deny"]

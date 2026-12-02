@@ -430,10 +430,10 @@ func TestProxyDeployment(t *testing.T) {
 		"tls-key":            "/etc/tls/private/tls.key",
 		// The scopes the portal requires (decision 24: the labeler role scope
 		// too), space-separated.
-		"scope":        strings.Join(auth.ParseScopes(auth.DefaultRequiredScopes), " "),
-		"email-domain": "*",
-		"cookie-name":        "opengpuaas",
-		"cookie-samesite":    "lax",
+		"scope":           strings.Join(auth.ParseScopes(auth.DefaultRequiredScopes), " "),
+		"email-domain":    "*",
+		"cookie-name":     "opengpuaas",
+		"cookie-samesite": "lax",
 	}
 	wantBools := map[string]bool{
 		"pass-access-token":    true,

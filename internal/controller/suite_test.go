@@ -495,6 +495,7 @@ var policyNames = []string{
 	"controller-restrictions-pods",
 	"controller-restrictions-claims",
 	"controller-restrictions-assignments",
+	"namespace-label-fence",
 }
 
 // policyParamsKey is the ConfigMap of policyParamsName, where the suite's
@@ -712,6 +713,10 @@ func waitForEnforcement(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	labeler, err := impersonatingClient(labelerIdentity)
+	if err != nil {
+		return err
+	}
 	// A pod with the allocation pod's name shape, to evict.
 	allocNamed := plainPod(on.Name, AllocationPodName("probe"))
 	if err := adminClient.Create(ctx, allocNamed); err != nil {
@@ -798,6 +803,9 @@ func waitForEnforcement(ctx context.Context) (err error) {
 		{"controller-restrictions-assignments", func(ctx context.Context) error {
 			return controller.Delete(ctx, probeAssignment.DeepCopy(), client.DryRunAll)
 		}, "may delete only an expired GPUReservation"},
+		{"namespace-label-fence", func(ctx context.Context) error {
+			return patchNamespace(ctx, labeler, off.Name, `{"metadata":{"labels":{"example.com/other":"x"}}}`, client.DryRunAll)
+		}, fenceLabelDenial},
 	}
 	if len(probes) != len(policyNames) {
 		return fmt.Errorf("%d probes for %d policies", len(probes), len(policyNames))

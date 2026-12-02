@@ -328,7 +328,8 @@ func setPolicy(u *unstructured.Unstructured, s Settings) error {
 		"controllerServiceAccount":    celString(serviceAccount(s.Namespace, ControllerSA)),
 		"portalServiceAccount":        celString(serviceAccount(s.Namespace, PortalSA)),
 		"teamLabel":                   celString(s.TeamLabel),
-		"levelLabel":                  celString(s.LevelLabel), // no base policy yet: the decision-24 fence (7k7)
+		"organisationLabel":           celString(s.OrganisationLabel), // namespace-label-fence only (decision 24)
+		"levelLabel":                  celString(s.LevelLabel),        // namespace-label-fence only (decision 24)
 		"pools":                       celList(s.Pools),
 		"allocationPodImage":          celString(s.AllocationPodImage),
 		"extendedResourceNames":       celList(s.ExtendedResourceNames),

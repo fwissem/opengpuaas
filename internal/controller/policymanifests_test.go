@@ -40,7 +40,13 @@ var policySettings = map[string][]string{
 	"controller-restrictions-pods":        {"controllerServiceAccount", "teamLabel", "allocationPodImage", "allocationPodTolerationKeys"},
 	"controller-restrictions-claims":      {"controllerServiceAccount", "teamLabel", "pools"},
 	"controller-restrictions-assignments": {"controllerServiceAccount"},
+	// Decision 24: the three label keys a portal token may change.
+	"namespace-label-fence": fenceKeys,
 }
+
+// fenceKeys are the literal label keys of namespace-label-fence, each named
+// as the parameter ConfigMap key it must equal.
+var fenceKeys = []string{teams.ParamTeamLabel, teams.ParamOrgLabel, teams.ParamLevelLabel}
 
 // celStringList is how the policies write a list of strings: ["a", "b"].
 func celStringList(items []string) string {
@@ -157,9 +163,12 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 	for _, l := range []string{"default", "gold", "premium"} {
 		param[reservation.DefaultKeyPrefix+l], param[reservation.MaximumKeyPrefix+l] = "72h", "720h"
 	}
-	// The level key literal of the policies that will carry one (the
-	// decision-24 fence, 7k7), as the operator renders it.
+	// The level and organisation key literals of the decision-24 fence, as
+	// the operator renders them (organisations are off in base).
 	literal["levelLabel"] = strconv.Quote(teams.DefaultLevelKey)
+	literal["organisationLabel"] = strconv.Quote("")
+	// The fence's literal keys, to compare with the parameter ConfigMap's.
+	fence := map[string]string{}
 	if param["controllerServiceAccount"] != controllerSA {
 		t.Errorf("the Deployment runs as %s, the suite impersonates %s", param["controllerServiceAccount"], controllerSA)
 	}
@@ -207,6 +216,9 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 					if got, want := o.Spec.Variables[i].Expression, literal[name]; got != want {
 						t.Errorf("policy %s: variable %s = %s, want %s", o.Name, name, got, want)
 					}
+					if o.Name == "namespace-label-fence" {
+						fence[name] = o.Spec.Variables[i].Expression
+					}
 				}
 			case *corev1.ConfigMap:
 				params = o
@@ -239,6 +251,14 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 	}
 	if params == nil {
 		t.Fatal("no parameter ConfigMap in deploy/base/policies")
+	}
+	// The fence's literal keys equal the parameter ConfigMap's keys: a
+	// portal token may change exactly the labels the controller and the
+	// portal read.
+	for _, k := range fenceKeys {
+		if got, want := fence[k], strconv.Quote(params.Data[k]); got != want {
+			t.Errorf("namespace-label-fence: literal %s = %s, the parameter ConfigMap's %s is %s", k, got, k, want)
+		}
 	}
 	checkSizesPublisherTarget(t, base, dep, args["policy-params"], params)
 }
