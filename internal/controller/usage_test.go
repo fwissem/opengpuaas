@@ -155,12 +155,14 @@ func ptrTo[T any](v T) *T { return &v }
 // after the threshold and False on activity, a restarted poller keeps the
 // idle clock from the status, and a failing source makes it Unknown.
 func TestUsage(t *testing.T) {
+	// A whole card of pool b (sizes 40Gi and 80Gi), so the hint has a
+	// smaller size to name; released at the end for the next tests.
+	requirePoolBFree(t)
 	ns := newNamespace(t, true)
-	ga := createAssignment(t, ns, "usage", time.Hour, func(g *v1alpha1.GPUReservation) {
-		g.Spec.Memory = resource.MustParse("80Gi")
-	})
+	ga := createAssignment(t, ns, "usage", time.Hour, onPool(testPoolB, "80Gi"))
+	t.Cleanup(func() { releaseAssignment(t, ga) })
 	pod := waitForPod(t, ga)
-	allocateDevice(t, ga, pod, testDriver, testSlicePool, "gpu-0-full")
+	allocateDevice(t, ga, pod, testDriverB, testSlicePool, "gpu-0-full")
 	waitForPodGone(t, ga)
 	removeEntry(t, ga, pod.UID)
 	got := waitForAssignment(t, ga, "phase Reserved", func(g *v1alpha1.GPUReservation) bool {
@@ -176,7 +178,7 @@ func TestUsage(t *testing.T) {
 	clock := &fakeClock{now: time.Now()}
 	p := attachUsage(t, src, clock)
 	// The full device carries no partition: a whole card.
-	card := usage.Device{UUID: testCardA}
+	card := usage.Device{UUID: testCardB}
 	active := func(pct float64) {
 		src.set(map[usage.Device]usage.Reading{card: {PeakPercent: pct, AvgPercent: pct, PeakMemory: 9 << 30}}, nil)
 	}
@@ -193,7 +195,7 @@ func TestUsage(t *testing.T) {
 		return u != nil && u.PeakGPUPercent != nil && *u.PeakGPUPercent == 35 &&
 			u.AverageGPUPercent != nil && *u.AverageGPUPercent == 35 &&
 			u.PeakMemory != nil && u.PeakMemory.Cmp(resource.MustParse("9Gi")) == 0 &&
-			u.SuggestedSize != nil && u.SuggestedSize.Cmp(resource.MustParse("20Gi")) == 0 &&
+			u.SuggestedSize != nil && u.SuggestedSize.Cmp(resource.MustParse("40Gi")) == 0 &&
 			u.LastActivity != nil && u.SampledAt != nil &&
 			hasCondition(g, v1alpha1.ConditionIdle, metav1.ConditionFalse, v1alpha1.ReasonActive)
 	})
