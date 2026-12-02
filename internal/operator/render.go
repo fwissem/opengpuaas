@@ -282,6 +282,7 @@ func paramsData(s Settings) map[string]any {
 		"teamLabel":                s.TeamLabel,
 		"organisationLabel":        s.OrganisationLabel,
 		"newPoolsDefault":          strconv.FormatBool(s.NewPoolsDefault),
+		"idleThreshold":            formatDuration(s.IdleThreshold),
 		"controllerServiceAccount": serviceAccount(s.Namespace, ControllerSA),
 		"portalServiceAccount":     serviceAccount(s.Namespace, PortalSA),
 		teams.ParamLevelLabel:      s.LevelLabel,

@@ -146,6 +146,23 @@ spec:
                 maxItems: 32
                 type: array
                 x-kubernetes-list-type: set
+              idle:
+                description: Idle sets when a reservation counts as idle.
+                properties:
+                  threshold:
+                    description: |-
+                      Threshold is how long a reservation's GPU must go without activity
+                      for the reservation to be flagged idle (condition Idle), from 1m to
+                      720h. Empty: 4h. The operator writes it into the policy parameters
+                      (key idleThreshold), which the controller reads live. It flags only:
+                      nothing is released.
+                    maxLength: 32
+                    type: string
+                    x-kubernetes-validations:
+                    - message: idle.threshold must be from 1m to 720h
+                      rule: duration(self) >= duration('1m') && duration(self) <=
+                        duration('720h')
+                type: object
               images:
                 description: |-
                   Images are the images the application runs, each pinned by digest.
@@ -710,6 +727,23 @@ spec:
                     maxItems: 32
                     type: array
                     x-kubernetes-list-type: set
+                  idle:
+                    description: Idle sets when a reservation counts as idle.
+                    properties:
+                      threshold:
+                        description: |-
+                          Threshold is how long a reservation's GPU must go without activity
+                          for the reservation to be flagged idle (condition Idle), from 1m to
+                          720h. Empty: 4h. The operator writes it into the policy parameters
+                          (key idleThreshold), which the controller reads live. It flags only:
+                          nothing is released.
+                        maxLength: 32
+                        type: string
+                        x-kubernetes-validations:
+                        - message: idle.threshold must be from 1m to 720h
+                          rule: duration(self) >= duration('1m') && duration(self)
+                            <= duration('720h')
+                    type: object
                   images:
                     description: |-
                       Images are the images the application runs, each pinned by digest.

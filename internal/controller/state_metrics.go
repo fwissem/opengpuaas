@@ -40,6 +40,10 @@ const (
 	metricNamespaceQuotaUsed  = "opengpuaas_namespace_quota_used_bytes"
 	metricNamespacesByLevel   = "opengpuaas_namespaces_by_level"
 	metricNamespaceCap        = "opengpuaas_namespace_cap_bytes"
+	// The usage gauges, read from the Idle condition and status.usage.
+	metricReservationsIdle      = "opengpuaas_reservations_idle"
+	metricReservationsUnknown   = "opengpuaas_reservations_usage_unknown"
+	metricReservationsOversized = "opengpuaas_reservations_oversized"
 
 	// ExpiringWindow is how close to its end an assignment counts as
 	// expiring (metricAssignmentsExpiring).
@@ -98,6 +102,19 @@ var (
 		"Namespaces with a team, by service level: one series per configured level, and <none> for a namespace "+
 			"with no level or one that is not configured, which gets no GPU.",
 		[]string{"level"}, nil)
+
+	// The usage of reservations (step 8): pools from --pools, teams as the
+	// quota gauges have them, sizes the pools publish. Only reservations
+	// with an Idle condition count: none without an activity source.
+	idleDesc = prometheus.NewDesc(metricReservationsIdle,
+		"GPUReservations of a pool and team whose GPU has had no activity for the idle threshold (condition Idle True).",
+		[]string{"pool", "team"}, nil)
+	unknownDesc = prometheus.NewDesc(metricReservationsUnknown,
+		"GPUReservations of a pool whose usage cannot be measured now (condition Idle Unknown): never idle while so.",
+		[]string{"pool"}, nil)
+	oversizedDesc = prometheus.NewDesc(metricReservationsOversized,
+		"GPUReservations of a pool and reserved size (one the pool publishes, or unknown) for which a smaller size would hold the peak memory used (status.usage.suggestedSize).",
+		[]string{"pool", "size"}, nil)
 
 	timeToReserved = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name: metricTimeToReserved,
@@ -197,7 +214,7 @@ func (c *stateCollector) setSource(src *stateSource) {
 func (c *stateCollector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{assignmentsDesc, expiringDesc, expiredDesc,
 		teamQuotaLimitDesc, teamQuotaUsedDesc, teamPoolOpenDesc, namespaceQuotaUsedDesc, namespaceCapDesc,
-		namespacesByLevelDesc} {
+		namespacesByLevelDesc, idleDesc, unknownDesc, oversizedDesc} {
 		ch <- d
 	}
 }
@@ -292,6 +309,8 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 
 	counts := map[assignmentKey]int{}
 	expiring, expired := map[poolNamespace]int{}, map[poolNamespace]int{}
+	// The usage gauges, keyed by [pool, team] and [pool, size].
+	idle, unknown, oversized := map[[2]string]int{}, map[string]int{}, map[[2]string]int{}
 	for i := range gas.Items {
 		ga := &gas.Items[i]
 		if !namespaces[ga.Namespace] {
@@ -310,6 +329,21 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 			phase = phaseNone
 		}
 		counts[assignmentKey{phase, pool, size, ga.Namespace}]++
+
+		if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionIdle); c != nil && ga.DeletionTimestamp.IsZero() {
+			k := [2]string{pool, ga.Status.Team}
+			idle[k] += 0
+			unknown[pool] += 0
+			switch c.Status {
+			case metav1.ConditionTrue:
+				idle[k]++
+			case metav1.ConditionUnknown:
+				unknown[pool]++
+			}
+			if ga.Status.Usage != nil && ga.Status.Usage.SuggestedSize != nil {
+				oversized[[2]string{pool, size}]++
+			}
+		}
 
 		// As applyExpiry: a failed assignment does not expire.
 		if ga.Status.ExpiresAt == nil || !ga.DeletionTimestamp.IsZero() || ga.Status.Phase == v1alpha1.PhaseFailed {
@@ -333,6 +367,15 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 	}
 	for k, n := range expired {
 		ch <- prometheus.MustNewConstMetric(expiredDesc, prometheus.GaugeValue, float64(n), k.pool, k.namespace)
+	}
+	for k, n := range idle {
+		ch <- prometheus.MustNewConstMetric(idleDesc, prometheus.GaugeValue, float64(n), k[0], k[1])
+	}
+	for pool, n := range unknown {
+		ch <- prometheus.MustNewConstMetric(unknownDesc, prometheus.GaugeValue, float64(n), pool)
+	}
+	for k, n := range oversized {
+		ch <- prometheus.MustNewConstMetric(oversizedDesc, prometheus.GaugeValue, float64(n), k[0], k[1])
 	}
 	if gpsErr != nil {
 		return fmt.Errorf("list GPUPools: %w", gpsErr)
