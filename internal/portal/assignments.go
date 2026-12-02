@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -123,6 +125,11 @@ type AssignmentView struct {
 	ChipClass string `json:"-"`
 	ChipNote  string `json:"-"`
 	ChipAlert bool   `json:"-"`
+	// CanExtend offers Extend: at most ExtendMax whole days, up to
+	// ExtendBound ("at most <date> (30 days in total at level default)").
+	CanExtend   bool   `json:"-"`
+	ExtendMax   int    `json:"-"`
+	ExtendBound string `json:"-"`
 }
 
 // NamespaceView is one of the user's namespaces on My namespaces.
@@ -408,6 +415,9 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	if timed.Maximum > 0 && current > timed.Maximum {
 		// Decision 20: it keeps its end date; an extension is refused.
 		v.Holds = append(v.Holds, fmt.Sprintf("The maximum of level %s was lowered: it keeps its end date and cannot be extended.", level))
+	} else if c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionDurationAllowed); c != nil && c.Status == metav1.ConditionFalse {
+		// The controller's verdict when the portal cannot see it (7k5).
+		v.Holds = append(v.Holds, "It cannot be extended: "+strings.TrimSuffix(truncateMessage(c.Message), ".")+".")
 	}
 	v.CanRelease = writable && !v.Deleting
 	// A refused assignment is never admitted, so a renewal changes nothing;
@@ -427,7 +437,30 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	}
 	v.RenewDefault = formatDuration(proposal)
 	v.lifetimeChip(a)
+	// Extend (My namespaces): whole days, up to the creation plus the level's
+	// maximum; none for an active Lifetime, which never expires.
+	if v.CanRenew && !v.Lifetime && timed.Maximum > 0 && current > 0 {
+		v.ExtendMax = int((timed.Maximum - current) / day)
+		v.ExtendBound = "at most " + a.CreationTimestamp.Add(timed.Maximum).UTC().Format("2006-01-02 15:04 UTC") +
+			" (" + daysText(timed.Maximum) + " in total at level " + level + ")"
+		v.CanExtend = v.ExtendMax >= 1
+	}
 	return v
+}
+
+// day is the unit of Extend and of the Assign form's duration.
+const day = 24 * time.Hour
+
+// daysText writes a duration in days when it is whole days ("30 days",
+// "1 day"), else as a duration.
+func daysText(d time.Duration) string {
+	switch {
+	case d == day:
+		return "1 day"
+	case d > 0 && d%day == 0:
+		return strconv.Itoa(int(d/day)) + " days"
+	}
+	return formatDuration(d)
 }
 
 // lifetimeChip sets the kind of a and, for a Lifetime request, the chip of

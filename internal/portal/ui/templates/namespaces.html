@@ -101,17 +101,17 @@
       <pre class="snippet">{{.Manifest}}</pre>
     </details>
     {{end}}
-    {{if or .CanRenew .CanRelease}}
+    {{if or .CanExtend .CanRelease}}
     <div class="actions">
-      {{if .CanRenew}}
-      <form method="post" action="/namespaces/{{$ns.Name}}/assignments/{{.Name}}/renew" class="inline-form">
+      {{if .CanExtend}}
+      <form method="post" action="/namespaces/{{$ns.Name}}/assignments/{{.Name}}/extend" class="inline-form">
         <input type="hidden" name="{{$field}}" value="{{$csrf}}">
         <input type="hidden" name="uid" value="{{.UID}}">
         <input type="hidden" name="generation" value="{{.Generation}}">
-        <label for="renew-{{.Anchor}}">Duration from creation</label>
-        <input type="text" id="renew-{{.Anchor}}" name="duration" value="{{.RenewDefault}}" size="8" maxlength="32" required>
-        <button type="submit" class="btn btn-secondary">Renew</button>
-        {{with $ns.MaxDuration}}<span class="muted">at most {{.}}</span>{{end}}
+        <label for="extend-{{.Anchor}}">Days to add</label>
+        <input type="number" id="extend-{{.Anchor}}" name="days" value="1" min="1" max="{{.ExtendMax}}" step="1" required>
+        <button type="submit" class="btn btn-secondary">Extend</button>
+        <span class="muted">{{.ExtendBound}}</span>
       </form>
       {{end}}
       {{if .CanRelease}}{{if .Consumers}}

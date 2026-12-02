@@ -14,6 +14,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -901,40 +902,61 @@ func (s *Server) handleRenew(w http.ResponseWriter, r *http.Request, id auth.Ide
 	s.renewAssignment(w, r, id, userFlow(ga), ga)
 }
 
-// renewAssignment sets the duration of ga, read after the checks of the
-// write, as the form asks: on the object and the spec it names (uid and
-// generation), within the namespace's maximum.
-func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUReservation) {
+// renewal names a change of the duration in a refusal: a Renew (the duration
+// from creation) or an Extend (days added).
+type renewal struct{ title, verb, noun string }
+
+var (
+	renewWords  = renewal{title: "Renewal refused", verb: "renew", noun: "a renewal"}
+	extendWords = renewal{title: "Extension refused", verb: "extend", noun: "an extension"}
+)
+
+// checkChangeable answers, and returns false, when the duration of ga, read
+// after the checks of the write, may not change as the form asks: the form
+// names another object or spec (uid and generation), ga is being released or
+// was refused, lost its team access, or the pool's access or the team's quota
+// holds its renewal back.
+func (s *Server) checkChangeable(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUReservation, words renewal) bool {
 	uid, gen := r.PostFormValue(fieldUID), r.PostFormValue(fieldGeneration)
 	if !uidPattern.MatchString(uid) || !generationPattern.MatchString(gen) {
-		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, "Renewal refused", "The form does not say which version of the assignment to renew; open the page again.")
-		return
+		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, words.title, "The form does not say which version of the assignment to "+words.verb+"; open the page again.")
+		return false
 	}
 	// The object and the spec the page showed; the controller's status
 	// writes change neither.
 	if types.UID(uid) != ga.UID || gen != strconv.FormatInt(ga.Generation, 10) {
 		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
-		return
+		return false
 	}
 	switch {
 	case !ga.DeletionTimestamp.IsZero():
-		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Renewal refused", "The assignment is being released.")
-		return
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, words.title, "The assignment is being released.")
+		return false
 	case ga.Status.Phase == v1alpha1.PhaseFailed:
-		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Renewal refused", "The assignment was refused; a renewal would change nothing. Release it and request a new one.")
-		return
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, words.title, "The assignment was refused; "+words.noun+" would change nothing. Release it and request a new one.")
+		return false
 	}
 	// An assignment that lost its team access cannot be renewed: it ends at
 	// its expiry (admission refuses too).
 	if why := accessWithdrawn(ga, ""); why != "" {
-		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Renewal refused",
-			"Assignment "+ga.Namespace+"/"+ga.Name+" lost its GPU access ("+why+"): it cannot be renewed and ends at its expiry.")
-		return
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, words.title,
+			"Assignment "+ga.Namespace+"/"+ga.Name+" lost its GPU access ("+why+"): it cannot be "+words.verb+"ed and ends at its expiry.")
+		return false
 	}
 	// Nor one the pool's access or the team's quota holds back (the
 	// controller would defer it, and the page would say it was renewed).
 	if holds := renewalHolds(ga, ""); len(holds) > 0 {
-		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Renewal refused", strings.Join(holds, " "))
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, words.title, strings.Join(holds, " "))
+		return false
+	}
+	return true
+}
+
+// renewAssignment sets the duration of ga, read after the checks of the
+// write, as the form asks: on the object and the spec it names (uid and
+// generation), within the namespace's maximum.
+func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUReservation) {
+	if !s.checkChangeable(w, r, id, f, ga, renewWords) {
 		return
 	}
 	d, err := parseDuration(r.PostFormValue(fieldDuration))
@@ -951,27 +973,7 @@ func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth
 			return
 		}
 	}
-	before := ga.DeepCopy()
-	// The optimistic lock on the version just read: a change between this
-	// read and the patch is refused (409), not overwritten.
-	ga.Spec.Duration = &metav1.Duration{Duration: d}
-	err = s.kube.Patch(r.Context(), ga, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
-	if err != nil {
-		if apierrors.IsConflict(err) {
-			s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
-			return
-		}
-		if code, msg, ok := apiRefusal(err); ok {
-			s.log.Info("renewal refused by the API", "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "status", code)
-			s.writeRefusedIn(w, r, id, f, code, "Renewal refused", msg)
-			return
-		}
-		if apierrors.IsNotFound(err) {
-			s.refuseNotFound(w, r)
-			return
-		}
-		s.log.Error("renewing an assignment failed", "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "error", err)
-		s.refuseWriteFailed(w, r, "the assignment could not be renewed", err)
+	if !s.patchDuration(w, r, id, f, ga, d, renewWords) {
 		return
 	}
 	if f.admin {
@@ -982,6 +984,88 @@ func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth
 		s.userEvent(r.Context(), ga, reasonPortalRenewed, "Renewed by "+id.User+" through the portal: duration "+formatDuration(d))
 	}
 	redirectDone(w, r, f.back, "renewed")
+}
+
+// patchDuration sets spec.duration of ga, read after the checks of the write,
+// to d with the optimistic lock on the version read: a change between that
+// read and the patch is refused (409), not overwritten. It answers, and
+// returns false, when the patch fails.
+func (s *Server) patchDuration(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUReservation, d time.Duration, words renewal) bool {
+	before := ga.DeepCopy()
+	ga.Spec.Duration = &metav1.Duration{Duration: d}
+	err := s.kube.Patch(r.Context(), ga, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	switch {
+	case err == nil:
+		return true
+	case apierrors.IsConflict(err):
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
+	case apierrors.IsNotFound(err):
+		s.refuseNotFound(w, r)
+	default:
+		if code, msg, ok := apiRefusal(err); ok {
+			s.log.Info("duration change refused by the API", "change", words.verb, "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "status", code)
+			s.writeRefusedIn(w, r, id, f, code, words.title, msg)
+			return false
+		}
+		s.log.Error("changing the duration of an assignment failed", "change", words.verb, "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "error", err)
+		s.refuseWriteFailed(w, r, "the assignment could not be "+words.verb+"ed", err)
+	}
+	return false
+}
+
+func (s *Server) handleExtend(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker) {
+	ga := s.assignmentTarget(w, r, id, fresh, verbPatch, true)
+	if ga == nil {
+		return
+	}
+	s.extendAssignment(w, r, id, userFlow(ga), ga)
+}
+
+// reasonPortalExtended records a user's extension on the reservation's events.
+const reasonPortalExtended = "PortalExtended"
+
+// daysPattern is a number of whole days typed in a form.
+var daysPattern = regexp.MustCompile(`^[0-9]{1,4}$`)
+
+// extendAssignment adds the form's whole days to the duration of ga, read
+// after the checks of the write, on the object and the spec the form names,
+// within the maximum of the namespace's level (reservation.Admit, the
+// policy's words). An active Lifetime never expires, and one whose
+// DurationAllowed is False keeps its end date: neither is extended.
+func (s *Server) extendAssignment(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUReservation) {
+	if !s.checkChangeable(w, r, id, f, ga, extendWords) {
+		return
+	}
+	if reservation.LifetimeActive(ga) {
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, extendWords.title, "This reservation is an active Lifetime: it never expires, so there is nothing to extend.")
+		return
+	}
+	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionDurationAllowed); c != nil && c.Status == metav1.ConditionFalse {
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, extendWords.title, "It cannot be extended: "+strings.TrimSuffix(truncateMessage(c.Message), ".")+".")
+		return
+	}
+	raw := strings.TrimSpace(r.PostFormValue(fieldDays))
+	days, err := strconv.Atoi(raw)
+	if !daysPattern.MatchString(raw) || err != nil || days < 1 {
+		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, extendWords.title, "Enter a whole number of days, at least 1.")
+		return
+	}
+	if ga.Spec.Duration == nil {
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, extendWords.title, "The assignment has no duration to extend.")
+		return
+	}
+	d := ga.Spec.Duration.Duration + time.Duration(days)*24*time.Hour
+	level, timed := s.timed(r.Context(), ga.Namespace, s.policyParams(r.Context()))
+	if err := (reservation.Settings{Timed: map[string]reservation.Timed{level: timed}}).Admit(level, &d); err != nil {
+		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, extendWords.title, err.Error()+".")
+		return
+	}
+	if !s.patchDuration(w, r, id, f, ga, d, extendWords) {
+		return
+	}
+	s.log.Info("assignment extended", "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "days", days, "duration", d.String())
+	s.userEvent(r.Context(), ga, reasonPortalExtended, fmt.Sprintf("Extended by %s through the portal: %d day(s), duration %s", id.User, days, formatDuration(d)))
+	redirectDone(w, r, f.back, "extended")
 }
 
 // messagePage is the data of a page that only says something.
