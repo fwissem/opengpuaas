@@ -123,6 +123,9 @@ func (f *invReader) listCount() int {
 
 func qty(s string) resource.Quantity { return resource.MustParse(s) }
 
+// sliceOf is a spec.memory of the given size.
+func sliceOf(s string) *resource.Quantity { return ptr.To(qty(s)) }
+
 func counters(memory string, compute int64) map[string]resourcev1.Counter {
 	return map[string]resourcev1.Counter{
 		"memory":  {Value: qty(memory)},
@@ -179,7 +182,7 @@ func class(name, driver string) *resourcev1.DeviceClass {
 func assignment(name, pool, node, device string, phase v1alpha1.GPUReservationPhase) v1alpha1.GPUReservation {
 	return v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "team-a"},
-		Spec:       v1alpha1.GPUReservationSpec{Pool: pool, Memory: qty("20Gi")},
+		Spec:       v1alpha1.GPUReservationSpec{Pool: pool, Memory: sliceOf("20Gi")},
 		Status:     v1alpha1.GPUReservationStatus{Phase: phase, Device: device, ResourcePool: node},
 	}
 }
@@ -323,6 +326,26 @@ func TestInventoryView(t *testing.T) {
 	cb := cardNamed(t, b, "GPU-0")
 	if cb.UsedMemory != "20Gi" {
 		t.Errorf("pool-b card = %+v", cb)
+	}
+}
+
+// TestHeldWholeCards: a reservation of whole cards holds its cards' devices
+// and cards times the charged card memory; without one known, the figures
+// shown count it 0 (the controller decides under its lock).
+func TestHeldWholeCards(t *testing.T) {
+	ga := assignment("two", "pool-a", "node-a", "card-0-full", v1alpha1.PhaseReserved)
+	two := int32(2)
+	ga.Spec.Memory, ga.Spec.Cards, ga.Status.Devices = nil, &two, []string{"card-0-full", "card-1-full"}
+	items := []v1alpha1.GPUReservation{ga}
+	known := map[string]*resource.Quantity{"pool-a": sliceOf("80Gi")}
+	if h := heldBy(items, known)["team-a"]; h.devices != 2 || h.memory != "160Gi" {
+		t.Errorf("heldBy = %+v, want 2 devices and 160Gi", h)
+	}
+	if q := quotaHeldBy(items, known)["pool-a"]; len(q) != 1 || q[0].Memory.String() != "160Gi" {
+		t.Errorf("quotaHeldBy = %+v, want one holding of 160Gi", q)
+	}
+	if q := quotaHeldBy(items, nil)["pool-a"]; len(q) != 1 || !q[0].Memory.IsZero() {
+		t.Errorf("quotaHeldBy without a card memory = %+v, want 0", q)
 	}
 }
 

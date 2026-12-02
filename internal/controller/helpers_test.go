@@ -163,7 +163,7 @@ func TestConsumers(t *testing.T) {
 func TestClaimMismatch(t *testing.T) {
 	ga := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
-		Spec:       v1alpha1.GPUReservationSpec{Memory: resource.MustParse("20Gi")},
+		Spec:       v1alpha1.GPUReservationSpec{Memory: sliceOf("20Gi")},
 	}
 	want := buildClaim(ga, "gpu.example.com", "gpu.example.com", nil)
 	tests := []struct {
@@ -228,7 +228,7 @@ func TestClaimMismatch(t *testing.T) {
 func TestClaimShapes(t *testing.T) {
 	ga := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
-		Spec:       v1alpha1.GPUReservationSpec{Memory: resource.MustParse("20Gi")},
+		Spec:       v1alpha1.GPUReservationSpec{Memory: sliceOf("20Gi")},
 	}
 	const size = `device.capacity["gpu.example.com"].memory == quantity("20Gi")`
 
@@ -282,7 +282,7 @@ func TestClaimShapes(t *testing.T) {
 func TestClaimMismatchPacked(t *testing.T) {
 	ga := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
-		Spec:       v1alpha1.GPUReservationSpec{Memory: resource.MustParse("20Gi")},
+		Spec:       v1alpha1.GPUReservationSpec{Memory: sliceOf("20Gi")},
 	}
 	const driver, attr = "gpu.example.com", "uuid"
 	want := buildClaim(ga, "pool.example.com", driver, nil)
@@ -300,7 +300,7 @@ func TestClaimMismatchPacked(t *testing.T) {
 		{"as built", packed, func(*resourcev1.ResourceClaim) {}, false},
 		{"integer card as built", intPacked, func(*resourcev1.ResourceClaim) {}, false},
 		{"integer card written as a string", intPacked, func(c *resourcev1.ResourceClaim) {
-			alt(c)[0].Selectors[0].CEL.Expression = preferredSelector(driver, &cardPreference{Attribute: attr, Value: "7"}, CELSelector(driver, ga.Spec.Memory))
+			alt(c)[0].Selectors[0].CEL.Expression = preferredSelector(driver, &cardPreference{Attribute: attr, Value: "7"}, CELSelector(driver, *ga.Spec.Memory))
 		}, false},
 		{"another card than the annotation", packed, func(c *resourcev1.ResourceClaim) { c.Annotations[AnnotationPreferredCard] = "GPU-2" }, true},
 		{"no annotation", packed, func(c *resourcev1.ResourceClaim) { c.Annotations = nil }, true},
@@ -322,7 +322,7 @@ func TestClaimMismatchPacked(t *testing.T) {
 		{"preferred on another class", packed, func(c *resourcev1.ResourceClaim) { alt(c)[0].DeviceClassName = "other.example.com" }, true},
 		{"any selects everything", packed, func(c *resourcev1.ResourceClaim) { alt(c)[1].Selectors[0].CEL.Expression = "true" }, true},
 		{"preferred without the presence guard", packed, func(c *resourcev1.ResourceClaim) {
-			alt(c)[0].Selectors[0].CEL.Expression = `device.attributes["gpu.example.com"].uuid == "GPU-1" && ` + CELSelector(driver, ga.Spec.Memory)
+			alt(c)[0].Selectors[0].CEL.Expression = `device.attributes["gpu.example.com"].uuid == "GPU-1" && ` + CELSelector(driver, *ga.Spec.Memory)
 		}, true},
 		{"preferred without the size", packed, func(c *resourcev1.ResourceClaim) {
 			alt(c)[0].Selectors[0].CEL.Expression = CardSelector(driver, attr, "GPU-1", false)

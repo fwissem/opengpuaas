@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -444,7 +443,7 @@ func sizeOption(t *testing.T, body, size string) string {
 // fixture's inventory.
 func (s testServer) teamHolds(ns, name, pool, memory string) {
 	ga := reservedAssignment(ns, name, s.clk.Now().Add(-time.Hour), s.clk.Now().Add(time.Hour))
-	ga.Spec.Pool, ga.Spec.Memory = pool, resource.MustParse(memory)
+	ga.Spec.Pool, ga.Spec.Memory = pool, sliceOf(memory)
 	s.invr.mu.Lock()
 	s.invr.assignments = append(s.invr.assignments, *ga)
 	s.invr.mu.Unlock()

@@ -576,7 +576,7 @@ func TestQuotaGateConcurrent(t *testing.T) {
 				ga := queueAssignment(fmt.Sprintf("req-%d", i), pool, i, v1alpha1.PhasePending,
 					v1alpha1.ReasonNoCapacity)
 				ga.Namespace = reader.namespaces[i%2].Name
-				ga.Spec.Memory = resource.MustParse("20Gi")
+				ga.Spec.Memory = sliceOf("20Gi")
 				reader.assignments = append(reader.assignments, ga)
 			}
 			r.client = reader
@@ -585,13 +585,13 @@ func TestQuotaGateConcurrent(t *testing.T) {
 			for i := range reader.assignments {
 				wg.Go(func() {
 					ga := &reader.assignments[i]
-					turn, v, err := r.enterPool(context.Background(), ga, pool)
+					turn, v, err := r.enterPool(context.Background(), ga, pool, nil)
 					if err != nil {
 						t.Errorf("enter the pool: %v", err)
 						return
 					}
 					defer turn.done()
-					req := quota.Request{Team: team, Pool: pool, Namespace: ga.Namespace, Memory: ga.Spec.Memory}
+					req := quota.Request{Team: team, Pool: pool, Namespace: ga.Namespace, Memory: *ga.Spec.Memory}
 					if quota.Check(req, quota.Limits{Team: &limit}, v.Held[team]).Allowed {
 						turn.claimCreated(ga)
 						passed.Add(1)
@@ -636,7 +636,7 @@ func TestReadQueueListsThePoolOnly(t *testing.T) {
 		teamPublisher: NewTeamPublisher(nil, nil, types.NamespacedName{}),
 		warned:        &sync.Map{},
 	}
-	turn, _, err := r.enterPool(context.Background(), &ga, pool)
+	turn, _, err := r.enterPool(context.Background(), &ga, pool, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
