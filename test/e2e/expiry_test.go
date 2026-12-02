@@ -94,7 +94,7 @@ func TestControllerPodDeletePolicy(t *testing.T) {
 func TestExpiryDeletion(t *testing.T) {
 	grace := deployedExpiryGrace(t)
 	if grace > maxE2EGrace {
-		t.Fatalf("the controller runs with --expiry-grace=%s, this test needs at most %s: the controller runs without --expiry-grace=1m, the suite's runner patches it; see run-e2e-full", grace, maxE2EGrace)
+		t.Fatalf("the controller runs with --expiry-grace=%s, this test needs at most %s: add --expiry-grace=1m to the controller's arguments (the development overlay or the suite's runner does)", grace, maxE2EGrace)
 	}
 	ns, ga := reservedAssignment(t, "expiry")
 	claimName := ga.Status.ClaimName
