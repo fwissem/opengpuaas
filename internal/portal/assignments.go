@@ -59,9 +59,9 @@ type AssignmentView struct {
 	Memory    string `json:"memory"`
 	// Cards is the number of whole cards of a request on a whole-card
 	// pool, where Memory is empty.
-	Cards int `json:"cards,omitempty"`
-	Duration  string `json:"duration"`
-	Phase     string `json:"phase,omitempty"`
+	Cards    int    `json:"cards,omitempty"`
+	Duration string `json:"duration"`
+	Phase    string `json:"phase,omitempty"`
 	// Reason and Message are those of the condition that explains the
 	// phase: Expired when expired, else Reserved.
 	Reason  string `json:"reason,omitempty"`

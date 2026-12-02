@@ -417,7 +417,7 @@ type poolAdmin struct {
 	WholeCard bool
 	Holding   int
 	Sizes     []SizeView
-	Cards            []CardView
+	Cards     []CardView
 	// Version is the resourceVersion the form was made from.
 	Version string
 	// Trail is the object's trail, newest first; Changed tells that the
