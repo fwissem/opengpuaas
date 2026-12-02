@@ -34,6 +34,9 @@ const (
 	fieldSize      = "size"
 	fieldDuration  = "duration"
 	fieldName      = "name"
+	// fieldDays is a number of whole days: the duration of Assign, the days
+	// Extend adds.
+	fieldDays = "days"
 	// fieldUID and fieldGeneration carry the assignment the page showed: a
 	// release applies to that object (UID) only, a renewal to that object
 	// with the spec the page showed (metadata.generation, which the

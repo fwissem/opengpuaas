@@ -110,19 +110,20 @@ func TestNamespacesLifetimeColumn(t *testing.T) {
 // proposes less than the current spec.duration, so submitting it as it is
 // never shortens a reservation (here a level without a default); when the
 // level's maximum was lowered below the current duration, Renew is not
-// offered and the page says why.
+// offered and the page says why. (7k5: Extend replaces Renew on My
+// namespaces; the Admin view keeps Renew, whose proposal is checked there.)
 func TestRenewProposalKeepsCurrentDuration(t *testing.T) {
 	t.Parallel()
 	t.Run("no default", func(t *testing.T) {
 		t.Parallel()
-		s := newTestServer(t)
+		s := newAdminServer(t)
 		now := s.clk.Now()
 		s.kube.mu.Lock()
 		delete(s.kube.params.Data, "timedDefault.default")
 		s.kube.mu.Unlock()
 		s.kube.put(reservedAssignment("team-b", "long", now.Add(-time.Hour), now.Add(47*time.Hour))) // 48h
-		body := s.do("GET", "/namespaces", "alice").Body.String()
-		if !strings.Contains(body, `action="/namespaces/team-b/assignments/long/renew"`) || !strings.Contains(body, `name="duration" value="48h"`) {
+		body := s.do("GET", "/admin", "root").Body.String()
+		if !strings.Contains(body, `action="/admin/assignments/team-b/long/renew"`) || !strings.Contains(body, `name="duration" value="48h"`) {
 			t.Errorf("the Renew form does not propose the current 48h:\n%s", body)
 		}
 	})
@@ -135,8 +136,8 @@ func TestRenewProposalKeepsCurrentDuration(t *testing.T) {
 		s.kube.mu.Unlock()
 		s.kube.put(reservedAssignment("team-b", "over", now.Add(-time.Hour), now.Add(19*time.Hour))) // 20h
 		body := s.do("GET", "/namespaces", "alice").Body.String()
-		if strings.Contains(body, `action="/namespaces/team-b/assignments/over/renew"`) {
-			t.Error("Renew is offered above the lowered maximum")
+		if strings.Contains(body, `action="/namespaces/team-b/assignments/over/extend"`) {
+			t.Error("Extend is offered above the lowered maximum")
 		}
 		if want := "The maximum of level gold was lowered: it keeps its end date and cannot be extended."; !strings.Contains(body, want) {
 			t.Errorf("the page lacks %q:\n%s", want, body)

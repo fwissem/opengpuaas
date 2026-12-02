@@ -209,7 +209,7 @@ func TestMethodsOnWritePath(t *testing.T) {
 func TestEveryWriteRouteIsWrapped(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
-	for _, want := range []string{"POST " + routeAssign, "POST " + routeRelease, "POST " + routeRenew,
+	for _, want := range []string{"POST " + routeAssign, "POST " + routeRelease, "POST " + routeRenew, "POST " + routeExtend,
 		"POST " + routeAdminRenew, "POST " + routeAdminDelete} {
 		if _, ok := s.srv.writes[want]; !ok {
 			t.Errorf("write route %q is missing", want)

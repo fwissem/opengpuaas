@@ -709,9 +709,9 @@ func TestNamespacesPage(t *testing.T) {
 		"Unless they stop first, the controller stops them on " + stopAt.UTC().Format("2006-01-02 15:04 UTC"),
 		"<dt>Pods stopped on</dt><dd>" + stopAt.UTC().Format("2006-01-02 15:04 UTC") + "</dd>",
 		`href="/namespaces/team-b/assignments/long/release?uid=` + string(s.kube.get("team-b", "long").UID) + `"`,
-		`action="/namespaces/team-b/assignments/long/renew"`, `name="generation" value="1"`,
+		`action="/namespaces/team-b/assignments/long/extend"`, `name="generation" value="1"`,
 		`action="/namespaces/team-b/assignments/idle/release"`, `name="uid" value="` + string(s.kube.get("team-b", "idle").UID) + `"`,
-		`action="/namespaces/team-b/assignments/old/renew"`,
+		`action="/namespaces/team-b/assignments/old/extend"`,
 		"GPU access withdrawn: no team label; runs until " + idle.Status.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC") + ", cannot be renewed",
 		"claim is reserved &lt;b&gt;x&lt;/b&gt;",
 		"pool-a", "open, default pool",
@@ -723,8 +723,8 @@ func TestNamespacesPage(t *testing.T) {
 		}
 	}
 	// No renewal without team access; the release stays.
-	if strings.Contains(body, `action="/namespaces/team-b/assignments/idle/renew"`) {
-		t.Error("Renew offered for an assignment that lost its team access")
+	if strings.Contains(body, `action="/namespaces/team-b/assignments/idle/extend"`) {
+		t.Error("Extend offered for an assignment that lost its team access")
 	}
 	// team-c is read only: its assignment has no button; team-a is not hers.
 	if strings.Contains(body, "/namespaces/team-c/assignments/theirs/") {
@@ -1018,6 +1018,106 @@ func TestRenew(t *testing.T) {
 	}
 }
 
+func extendForm(a *v1alpha1.GPUReservation, days string) url.Values {
+	return url.Values{fieldUID: {string(a.UID)}, fieldGeneration: {strconv.FormatInt(a.Generation, 10)}, fieldDays: {days}}
+}
+
+// TestExtendStopsAtMaximum (7k5): My namespaces offers Extend, whole days
+// added to the duration, bounded by the creation plus the level's maximum;
+// the server checks again with the policy's words (reservation.Admit), and
+// a stale version is refused.
+func TestExtendStopsAtMaximum(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	long := idleAssignment(s, "team-b", "long") // 24h of level default's 168h
+	block := assignmentOf(t, namespacesBody(t, s), "team-b", "long")
+	bound := long.CreationTimestamp.Add(168 * time.Hour).UTC().Format("2006-01-02 15:04 UTC")
+	for _, want := range []string{`action="/namespaces/team-b/assignments/long/extend"`, `name="days"`, `max="6"`,
+		"at most " + bound + " (7 days in total at level default)"} {
+		if !strings.Contains(block, want) {
+			t.Errorf("the Extend form lacks %q:\n%s", want, block)
+		}
+	}
+	if strings.Contains(block, "/renew") {
+		t.Error("My namespaces still offers Renew")
+	}
+	path := "/namespaces/team-b/assignments/long/extend"
+	for name, tt := range map[string]struct {
+		form url.Values
+		code int
+		text string
+	}{
+		"zero days":       {extendForm(long, "0"), 422, "Enter a whole number of days, at least 1."},
+		"not a number":    {extendForm(long, "two"), 422, "Enter a whole number of days, at least 1."},
+		"past the bound":  {extendForm(long, "7"), 422, "spec.duration 192h exceeds the maximum of level default (168h; the default is 24h): request at most 168h in total."},
+		"no version":      {url.Values{fieldDays: {"1"}}, 422, "open the page again"},
+		"stale version":   {extendForm(&v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{UID: long.UID, Generation: 9}}, "1"), 409, changedMessage},
+		"read-only space": {extendForm(long, "1"), 403, "not allowed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// serial: one server, checked after the rows
+			p := path
+			if name == "read-only space" {
+				p = "/namespaces/team-c/assignments/long/extend"
+			}
+			rec := s.postForm(t, p, "alice", tt.form, true)
+			if rec.Code != tt.code || !strings.Contains(html.UnescapeString(rec.Body.String()), tt.text) {
+				t.Errorf("code %d, want %d with %q: %s", rec.Code, tt.code, tt.text, textOf(rec.Body.String()))
+			}
+		})
+	}
+	if len(s.kube.patches) != 0 {
+		t.Fatalf("a refused extension patched: %v", s.kube.patches)
+	}
+	rec := s.postForm(t, path, "alice", extendForm(long, "2"), true)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/namespaces#team-b/long" {
+		t.Fatalf("extend: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(s.kube.patches) != 1 || !strings.Contains(s.kube.patches[0], `"duration":"72h0m0s"`) || !strings.Contains(s.kube.patches[0], `"resourceVersion":"1"`) ||
+		strings.Contains(s.kube.patches[0], "kind") || strings.Contains(s.kube.patches[0], "approval") {
+		t.Fatalf("patches %v", s.kube.patches)
+	}
+	if !s.sar.asked("patch", "team-b", "long") {
+		t.Error("no fresh access review of patch gpureservations named long")
+	}
+	// Now 72h: 4 more days reach the maximum, 5 pass it.
+	if block := assignmentOf(t, namespacesBody(t, s), "team-b", "long"); !strings.Contains(block, `max="4"`) {
+		t.Errorf("after 2 days the form does not stop at 4:\n%s", block)
+	}
+}
+
+// TestExtendHidden (7k5): no Extend for an active Lifetime (it never
+// expires) nor while DurationAllowed is False (its banner says why); a POST
+// by hand is refused.
+func TestExtendHidden(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	active := lifetimeRequest(s, "active", &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "admin"}, v1alpha1.ReasonLifetimeActive)
+	s.kube.put(active)
+	lowered := reservedAssignment("team-b", "lowered", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(23*time.Hour))
+	lowered.Status.Conditions = append(lowered.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionDurationAllowed, Status: metav1.ConditionFalse,
+		Reason: v1alpha1.ReasonMaximumLowered, Message: "keeps its end date; the maximum of level default is now 15 days, so it cannot be extended"})
+	s.kube.put(lowered)
+	body := namespacesBody(t, s)
+	for _, name := range []string{"active", "lowered"} {
+		if strings.Contains(assignmentOf(t, body, "team-b", name), "/extend") {
+			t.Errorf("Extend offered for %s", name)
+		}
+	}
+	if !strings.Contains(assignmentOf(t, body, "team-b", "lowered"), "the maximum of level default is now 15 days, so it cannot be extended") {
+		t.Error("no banner for DurationAllowed False")
+	}
+	for _, name := range []string{"active", "lowered"} {
+		rec := s.postForm(t, "/namespaces/team-b/assignments/"+name+"/extend", "alice", extendForm(s.kube.get("team-b", name), "1"), true)
+		if rec.Code != http.StatusConflict {
+			t.Errorf("POST extend %s: %d %s", name, rec.Code, textOf(rec.Body.String()))
+		}
+	}
+	if len(s.kube.patches) != 0 {
+		t.Fatalf("a refused extension patched: %v", s.kube.patches)
+	}
+}
+
 // TestRenewAfterAStatusWrite: the controller wrote the status since the
 // page was shown (resourceVersion moved, generation not): the renewal goes
 // through, with the optimistic lock on the version read.
@@ -1129,6 +1229,9 @@ func TestWritesNeedTheExactRight(t *testing.T) {
 		"renew without patch gpureservations": {podsOnly, func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 			return s.postForm(t, "/namespaces/team-b/assignments/long/renew", "alice", renewForm(s.kube.get("team-b", "long"), "48h"), true)
 		}},
+		"extend without patch gpureservations": {podsOnly, func(t *testing.T, s testServer) *httptest.ResponseRecorder {
+			return s.postForm(t, "/namespaces/team-b/assignments/long/extend", "alice", extendForm(s.kube.get("team-b", "long"), "1"), true)
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1231,6 +1334,7 @@ func TestFormRoutes(t *testing.T) {
 	}{
 		{"PUT", "/namespaces/team-b/assignments/x/release", 405, "GET, HEAD, POST"},
 		{"GET", "/namespaces/team-b/assignments/x/renew", 405, "POST"},
+		{"GET", "/namespaces/team-b/assignments/x/extend", 405, "POST"},
 		{"PUT", "/assign", 405, "GET, HEAD, POST"},
 		{"POST", "/namespaces", 405, "GET, HEAD"},
 		{"GET", "/namespaces/team-b/assignments//release", 404, ""},

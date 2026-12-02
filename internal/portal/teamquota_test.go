@@ -309,8 +309,8 @@ func TestNamespacesBannersForPoolAccessAndQuota(t *testing.T) {
 			if tc.cond.Status == "False" && !strings.Contains(text, "Runs until "+ga.Status.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC")+", "+tc.want) {
 				t.Errorf("the banner does not say until when it runs:\n%s", text)
 			}
-			if strings.Contains(body, `action="/namespaces/team-b/assignments/held/renew"`) {
-				t.Error("Renew offered while the renewal is held")
+			if strings.Contains(body, `action="/namespaces/team-b/assignments/held/extend"`) {
+				t.Error("Extend offered while the renewal is held")
 			}
 			if !strings.Contains(body, `action="/namespaces/team-b/assignments/held/release"`) {
 				t.Error("Release withdrawn")
@@ -328,7 +328,7 @@ func TestNamespacesBannersForPoolAccessAndQuota(t *testing.T) {
 			metav1.Condition{Type: v1alpha1.ConditionWithinQuota, Status: "True", Reason: v1alpha1.ReasonWithinQuota})
 		s.kube.put(ga)
 		body := namespacesBody(t, s)
-		if strings.Contains(textOf(cardOf(t, body, "team-b")), "cannot be renewed") || !strings.Contains(body, `action="/namespaces/team-b/assignments/fine/renew"`) {
+		if strings.Contains(textOf(cardOf(t, body, "team-b")), "cannot be renewed") || !strings.Contains(body, `action="/namespaces/team-b/assignments/fine/extend"`) {
 			t.Error("a reservation within its rules is held")
 		}
 	})
