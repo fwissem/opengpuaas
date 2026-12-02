@@ -182,6 +182,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// change of the keys re-evaluates every assignment (keysChanged).
 	tp := NewTeamPublisher(mgr.GetCache(), r.client, r.cfg.PolicyParams)
 	tp.pools = r.cfg.Pools
+	tp.measuresIdle = r.cfg.Activity.Source != ActivityNone
 	r.teamPublisher = tp
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1alpha1.GPUTeam{}, gpuTeamTeamField, func(o client.Object) []string {
 		if gt, ok := o.(*v1alpha1.GPUTeam); ok {

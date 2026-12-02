@@ -52,6 +52,9 @@ type TeamPublisher struct {
 	params types.NamespacedName
 	// pools are the listed pools (--pools), whose usage the status gives.
 	pools []string
+	// measuresIdle is true when an activity source reads idleThreshold;
+	// without one a bad value is not worth an error in the log.
+	measuresIdle bool
 
 	// settings is nil until valid keys have been read (never with no ConfigMap).
 	settings atomic.Pointer[Settings]
@@ -314,18 +317,28 @@ func (p *TeamPublisher) parseNewPoolsDefault(ctx context.Context, v string) bool
 
 // parseIdleThreshold reads the value of idleThreshold: absent or empty is
 // the default (4h); a value usage.ParseThreshold refuses keeps the last valid
-// one, logged once.
+// one (the default before any), logged once: as an error with an activity
+// source, at debug level without one, which reads nothing.
 func (p *TeamPublisher) parseIdleThreshold(ctx context.Context, v string) time.Duration {
 	d, err := usage.ParseThreshold(v)
 	if err == nil {
 		p.badIdle = ""
 		return d
 	}
+	keep := p.Settings().IdleThreshold
 	if p.badIdle != v {
 		p.badIdle = v
-		logf.FromContext(ctx).Error(err, "keeping the last valid value of idleThreshold")
+		log := logf.FromContext(ctx)
+		switch {
+		case !p.measuresIdle:
+			log.V(1).Info("idleThreshold is not valid; no activity source reads it", "error", err.Error())
+		case p.settings.Load() == nil:
+			log.Error(err, "using the default idleThreshold", "idleThreshold", keep.String())
+		default:
+			log.Error(err, "keeping the last valid value of idleThreshold", "idleThreshold", keep.String())
+		}
 	}
-	return p.Settings().IdleThreshold
+	return keep
 }
 
 func (p *TeamPublisher) logBadKeys(ctx context.Context, what string, err error) {
