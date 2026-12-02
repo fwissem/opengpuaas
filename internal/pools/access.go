@@ -1,7 +1,6 @@
 package pools
 
 import (
-	"cmp"
 	"fmt"
 	"maps"
 	"math"
@@ -83,11 +82,14 @@ func ForTeam(p Pool, t teams.Policy, nsRank int) Access {
 	if pp.Quota != nil {
 		a.Limit = copyQuantity(pp.Quota)
 	}
-	if l := cmp.Or(pp.LifetimeLimit, p.LifetimeLimit); l != nil {
-		a.LifetimeLimit = l.DeepCopy()
+	switch {
+	case pp.LifetimeLimit != nil:
+		a.LifetimeLimit = pp.LifetimeLimit.DeepCopy()
+	case p.LifetimeLimit != nil:
+		a.LifetimeLimit = p.LifetimeLimit.DeepCopy()
 	}
 	switch {
-	case nsRank < 0:
+	case nsRank <= teams.NoRank:
 		a.Why = v1alpha1.UsageAccessNoLevel
 	case pp.Access == v1alpha1.PoolAccessOff:
 		a.Why = v1alpha1.UsageAccessSwitchedOff
@@ -95,9 +97,9 @@ func ForTeam(p Pool, t teams.Policy, nsRank int) Access {
 		a.Open, a.Why = true, v1alpha1.UsageAccessGranted
 	case p.Default:
 		a.Open, a.Why = true, v1alpha1.UsageAccessDefault
-	case p.opensAt > 0 && nsRank >= p.opensAt-1:
+	case p.reachedBy(nsRank):
 		a.Open, a.Why = true, v1alpha1.UsageAccessLevel
-	case p.opensAt > 0:
+	case p.byLevel():
 		a.Why = v1alpha1.UsageAccessBelowLevel
 	default:
 		a.Why = v1alpha1.UsageAccessNotGranted

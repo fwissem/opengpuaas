@@ -42,8 +42,9 @@ type Pool struct {
 	// or cannot be evaluated.
 	Inventory *inventory.Pool
 
-	// opensAt is the rank of Level among the configured levels plus one; 0
-	// (the zero value): no level opens the pool, it is default or grant only.
+	// opensAt is the rank of Level among the configured levels plus one, so
+	// that the zero value (and teams.NoRank+1) means no level opens the pool:
+	// it is default or grant only. Read it through byLevel and reachedBy.
 	opensAt int
 
 	// short names the pool in a device name: the display name, else the
@@ -61,6 +62,13 @@ type Pool struct {
 func (p Pool) CardNumber(c *inventory.Card) int {
 	return p.numbers[c.ID]
 }
+
+// byLevel tells whether a configured level opens the pool.
+func (p Pool) byLevel() bool { return p.opensAt > 0 }
+
+// reachedBy tells whether a namespace of rank nsRank is at or above the level
+// that opens the pool.
+func (p Pool) reachedBy(nsRank int) bool { return p.byLevel() && nsRank >= p.opensAt-1 }
 
 // Catalog is the listed pools with their names, built once from one reading
 // of the cluster and never changed.
