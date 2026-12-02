@@ -73,7 +73,7 @@
     {{if .Notice}}<div class="alert alert-warning" role="status">{{.Notice}}</div>{{end}}
     {{range .Holds}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
     <dl class="facts">
-      <dt>Pool and size</dt><dd>{{.PoolTitle}}, {{.Memory}}</dd>
+      <dt>Pool and size</dt><dd>{{.PoolTitle}}, {{if .Cards}}{{.Cards}} whole card{{if ne .Cards 1}}s{{end}}{{else}}{{.Memory}}{{end}}</dd>
       <dt>Status</dt><dd>{{if .Reason}}{{.Reason}}{{else}}-{{end}}{{if .Message}} <span class="muted">{{.Message}}</span>{{end}}</dd>
       <dt>Device</dt><dd>{{if .ReadableDevice}}{{.ReadableDevice}}{{else if .Device}}{{.Device}}{{if .Model}} <span class="muted">{{.Model}}</span>{{end}}{{else}}<span class="muted">none yet</span>{{end}}
         <details><summary>Raw names</summary>

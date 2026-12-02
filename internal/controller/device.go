@@ -71,8 +71,11 @@ func (r *GPUReservationReconciler) deviceInfo(ctx context.Context, slices []reso
 // shows after the next such change. When the device cannot be named now (the
 // class or the device left the slices, or a build failed) prev is kept: the
 // name is display data and never blocks a reservation.
-func (r *GPUReservationReconciler) readableDevice(ctx context.Context, slices []resourcev1.ResourceSlice, pool, model string, res resourcev1.DeviceRequestAllocationResult, prev string) string {
-	name, err := r.deviceName(ctx, slices, pool, model, res, prev)
+// devices lists every device of a reservation of whole cards (nil: res
+// alone), named together.
+func (r *GPUReservationReconciler) readableDevice(ctx context.Context, slices []resourcev1.ResourceSlice, pool, model string,
+	res resourcev1.DeviceRequestAllocationResult, devices []string, prev string) string {
+	name, err := r.deviceName(ctx, slices, pool, model, res, devices, prev)
 	if err != nil {
 		logf.FromContext(ctx).Error(err, "name the allocated device; keeping the previous readable name", "pool", pool, "device", res.Device)
 		return prev
@@ -95,7 +98,8 @@ func readableCurrent(prev, displayName, model, pool string) bool {
 	return strings.HasPrefix(prev, model+" #") || strings.HasPrefix(prev, pool+" #")
 }
 
-func (r *GPUReservationReconciler) deviceName(ctx context.Context, slices []resourcev1.ResourceSlice, pool, model string, res resourcev1.DeviceRequestAllocationResult, prev string) (string, error) {
+func (r *GPUReservationReconciler) deviceName(ctx context.Context, slices []resourcev1.ResourceSlice, pool, model string,
+	res resourcev1.DeviceRequestAllocationResult, devices []string, prev string) (string, error) {
 	obj := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: pool}, Spec: v1alpha1.GPUPoolSpec{Enabled: true}}
 	if err := r.client.Get(ctx, client.ObjectKey{Name: pool}, obj); err != nil && !apierrors.IsNotFound(err) {
 		return "", fmt.Errorf("get GPUPool %s: %w", pool, err)
@@ -112,7 +116,10 @@ func (r *GPUReservationReconciler) deviceName(ctx context.Context, slices []reso
 	if err != nil {
 		return "", fmt.Errorf("build the inventory of pool %s: %w", pool, err)
 	}
-	name, _ := catalogOf(obj, inv).DeviceName(pool, res.Pool, res.Device)
+	if len(devices) == 0 {
+		devices = []string{res.Device}
+	}
+	name, _ := catalogOf(obj, inv).DevicesName(pool, res.Pool, devices)
 	return name, nil
 }
 

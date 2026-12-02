@@ -95,6 +95,8 @@ func newNamespace(t *testing.T, teamed bool, level ...string) string {
 // to any pool.
 func newNamespaceWithoutPools(t *testing.T, teamed bool, level ...string) string {
 	t.Helper()
+	// Every namespace has a level (the first unless one is given), so that a
+	// team label is all that admits it.
 	lvl := testLevel
 	if len(level) > 0 {
 		lvl = level[0]
@@ -140,7 +142,7 @@ func createAssignment(t *testing.T, ns, name string, d time.Duration, mutate ...
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 		Spec: v1alpha1.GPUReservationSpec{
 			Pool:      testDeviceClass,
-			Memory:    resource.MustParse("20Gi"),
+			Memory:    sliceOf("20Gi"),
 			Duration:  &metav1.Duration{Duration: d},
 			Requester: "tester",
 		},
@@ -459,11 +461,11 @@ func TestAdmitRefusesOverMaximum(t *testing.T) {
 // maximum it is admitted, above it refused (Rejected).
 func TestAdmitLevel(t *testing.T) {
 	ready := Settings{
-		Keys: teams.Keys{Team: testTeamKey}, NewPoolsDefault: true, LevelKey: testLevelLabel, Levels: teams.Levels{"default", "gold"},
+		Keys: teams.Keys{Team: testTeamKey, Level: testLevelLabel}, NewPoolsDefault: true, Levels: teams.Levels{"default", "gold"},
 		Reservation: reservation.Settings{Timed: map[string]reservation.Timed{"default": {Default: 72 * time.Hour, Maximum: testMaximum}, "gold": {Default: time.Hour}}},
 	}
 	noKey, noLevels := ready, ready
-	noKey.LevelKey = ""
+	noKey.Keys.Level = ""
 	noLevels.Levels, noLevels.Reservation = nil, reservation.Settings{}
 	for _, tt := range []struct {
 		name     string
@@ -476,10 +478,8 @@ func TestAdmitLevel(t *testing.T) {
 		{"within the maximum", ready, "default", time.Hour, "", ""},
 		{"above the maximum", ready, "default", testMaximum + time.Hour, v1alpha1.ReasonRejected,
 			"spec.duration 721h exceeds the maximum of level default (720h; the default is 72h): request at most 720h in total"},
-		{"no level", ready, "", time.Hour, v1alpha1.ReasonNoLevel,
-			"namespace ns has no GPU service level: ask an administrator to set the label " + testLevelLabel + " (levels: default, gold)"},
-		{"a level not configured", ready, "silver", time.Hour, v1alpha1.ReasonNoLevel,
-			"namespace ns is at level silver, which is not one of: default, gold: ask an administrator"},
+		{"no level", ready, "", time.Hour, v1alpha1.ReasonNoLevel, noLevelMessage("ns", "", testLevelLabel, teams.Levels{"default", "gold"})},
+		{"a level not configured", ready, "silver", time.Hour, v1alpha1.ReasonNoLevel, noLevelMessage("ns", "silver", testLevelLabel, teams.Levels{"default", "gold"})},
 		{"a level without a maximum", ready, "gold", time.Hour, v1alpha1.ReasonSettingsUnreadable,
 			"the Timed durations of level gold are not configured: new placements wait until an administrator sets timedMaximum.gold"},
 		{"no level key", noKey, "default", time.Hour, v1alpha1.ReasonSettingsUnreadable, levelsUnreadableMessage},
@@ -790,7 +790,7 @@ func TestAssignmentSecondPool(t *testing.T) {
 	ns := newNamespace(t, true)
 	ga := createAssignment(t, ns, "pool-b", time.Hour, func(g *v1alpha1.GPUReservation) {
 		g.Spec.Pool = testPoolB
-		g.Spec.Memory = resource.MustParse("40Gi")
+		g.Spec.Memory = sliceOf("40Gi")
 	})
 	waitForAssignment(t, ga, "phase Pending", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhasePending && g.Status.ClaimName != ""
@@ -1404,7 +1404,7 @@ func TestApplyDurationAllowed(t *testing.T) {
 	goldNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{testLevelLabel: "gold"}}}
 	noLevelNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns"}}
 	gold := func(maximum time.Duration) Settings {
-		return Settings{LevelKey: testLevelLabel, Levels: teams.Levels{"gold"},
+		return Settings{Keys: teams.Keys{Level: testLevelLabel}, Levels: teams.Levels{"gold"},
 			Reservation: reservation.Settings{Timed: map[string]reservation.Timed{"gold": {Maximum: maximum}}}}
 	}
 	check := func(what string, status metav1.ConditionStatus, reason, msg string, settled int64) {
@@ -1458,7 +1458,7 @@ func TestDurationAbsent(t *testing.T) {
 	ns := corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{testTeamKey: "ns", testLevelLabel: testLevel}}}
 	tp := NewTeamPublisher(nil, nil, types.NamespacedName{})
 	tp.settings.Store(&Settings{
-		Keys: teams.Keys{Team: testTeamKey}, NewPoolsDefault: true, LevelKey: testLevelLabel, Levels: teams.Levels{testLevel},
+		Keys: teams.Keys{Team: testTeamKey, Level: testLevelLabel}, NewPoolsDefault: true, Levels: teams.Levels{testLevel},
 		Reservation: reservation.Settings{Timed: map[string]reservation.Timed{testLevel: {Default: 72 * time.Hour, Maximum: testMaximum}}},
 	})
 	r := &GPUReservationReconciler{
@@ -1589,7 +1589,7 @@ func TestPoolEnabledReadErrors(t *testing.T) {
 		{errors.New("connection refused"), false, true},
 	} {
 		r := &GPUReservationReconciler{client: poolGetClient{err: tt.err}}
-		on, err := r.poolEnabled(context.Background(), "p")
+		on, _, err := r.poolEnabled(context.Background(), "p")
 		if on != tt.on || (err != nil) != tt.bad {
 			t.Errorf("read error %v: on=%v err=%v, want on=%v error=%v", tt.err, on, err, tt.on, tt.bad)
 		}

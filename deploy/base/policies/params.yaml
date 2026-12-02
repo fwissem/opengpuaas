@@ -42,8 +42,8 @@ data:
   # organisationLabel) and the levels, lowest first, comma-separated: the
   # first is where every namespace starts and opens the default pools; each
   # next one adds the pools whose GPUPool spec.level names it. Set by a
-  # trusted party, never by the user. Its Timed maximum applies; its pools
-  # are not enforced yet (step 7k1).
+  # trusted party, never by the user. A namespace without a configured level
+  # gets no GPU.
   levelLabel: opengpuaas.io/level
   levels: default,gold,premium
   # Per level, the duration the portal proposes for a Timed reservation and

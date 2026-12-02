@@ -27,7 +27,7 @@ const (
 func posAssignment() *v1alpha1.GPUReservation {
 	return &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
-		Spec:       v1alpha1.GPUReservationSpec{Memory: resource.MustParse("20Gi")},
+		Spec:       v1alpha1.GPUReservationSpec{Memory: sliceOf("20Gi")},
 	}
 }
 
@@ -368,7 +368,7 @@ func TestPlacePosition(t *testing.T) {
 	ctx := context.Background()
 	ga := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
-		Spec:       v1alpha1.GPUReservationSpec{Pool: testPoolB, Memory: resource.MustParse("40Gi")},
+		Spec:       v1alpha1.GPUReservationSpec{Pool: testPoolB, Memory: sliceOf("40Gi")},
 	}
 	class := &resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: testPoolB}}
 	var slices []resourcev1.ResourceSlice
@@ -407,7 +407,7 @@ func TestPlacePosition(t *testing.T) {
 				t.Fatalf("place = %+v (annotations %v), %q; want position %s on %s", got.Spec, got.Annotations, card, tt.wantAt, tt.card)
 			}
 			wantSel := positionSelector(testDriverB, &cardPreference{Attribute: testCardAttribute, Value: tt.card,
-				Position: &positionPreference{Attribute: testPositionAttribute, Value: tt.wantAt, Int: true}}, CELSelector(testDriverB, ga.Spec.Memory))
+				Position: &positionPreference{Attribute: testPositionAttribute, Value: tt.wantAt, Int: true}}, CELSelector(testDriverB, *ga.Spec.Memory))
 			if s := alts[0].Selectors[0].CEL.Expression; s != wantSel {
 				t.Errorf("position selector = %s, want %s", s, wantSel)
 			}

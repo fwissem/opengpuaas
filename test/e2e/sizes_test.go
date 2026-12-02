@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,7 +15,6 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -35,7 +35,7 @@ const (
 func poolBAssignment(ns, name, memory string) *v1alpha1.GPUReservation {
 	ga := newAssignment(ns, name)
 	ga.Spec.Pool = secondPool
-	ga.Spec.Memory = resource.MustParse(memory)
+	ga.Spec.Memory = sliceOf(memory)
 	return ga
 }
 
@@ -185,10 +185,17 @@ func setPoolSpec(t *testing.T, pool string, spec map[string]any) {
 			}
 		case "default":
 			restore[k] = gp.Spec.Default
+		case "mode":
+			restore[k] = string(cmp.Or(gp.Spec.Mode, v1alpha1.PoolModeSliced))
 		case "teamQuota":
 			restore[k] = nil
 			if gp.Spec.TeamQuota != nil {
 				restore[k] = gp.Spec.TeamQuota.String()
+			}
+		case "level":
+			restore[k] = nil
+			if gp.Spec.Level != "" {
+				restore[k] = gp.Spec.Level
 			}
 		default:
 			t.Fatalf("setPoolSpec: no restore for spec.%s", k)

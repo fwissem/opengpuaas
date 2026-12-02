@@ -4,6 +4,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,9 +15,11 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/yaml"
 
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
@@ -389,6 +392,62 @@ func TestControllerClusterRoleHasNoDeleteCollection(t *testing.T) {
 	}
 	if !deletesAssignments {
 		t.Errorf("ClusterRole %s does not grant delete on gpureservations (deletion after expiry)", role.Name)
+	}
+}
+
+// TestPolicyMaxWholeCardsPinned: v1alpha1.MaxWholeCards is the literal
+// maxWholeCards of controller-restrictions-claims and
+// gpureservation-pool-policy, every "1 to N" their messages write, and the
+// CRD's Maximum of spec.cards and MaxItems of status.devices.
+func TestPolicyMaxWholeCardsPinned(t *testing.T) {
+	want := strconv.Itoa(v1alpha1.MaxWholeCards)
+	ranges := regexp.MustCompile(`1 to ([0-9]+)`)
+	for _, name := range []string{"controller-restrictions-claims", "gpureservation-pool-policy"} {
+		objs, err := decodeManifests(filepath.Join("..", "..", "deploy", "base", "policies", name+".yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		for _, o := range objs {
+			p, ok := o.(*admissionregistrationv1.ValidatingAdmissionPolicy)
+			if !ok {
+				continue
+			}
+			for _, v := range p.Spec.Variables {
+				if v.Name == "maxWholeCards" {
+					got = v.Expression
+				}
+			}
+			for _, v := range p.Spec.Validations {
+				for _, m := range ranges.FindAllStringSubmatch(v.Message+" "+v.MessageExpression, -1) {
+					if m[1] != want {
+						t.Errorf("%s: a message says %q, want 1 to %s (v1alpha1.MaxWholeCards)", name, m[0], want)
+					}
+				}
+			}
+		}
+		if got != want {
+			t.Errorf("%s maxWholeCards = %q, want %s (v1alpha1.MaxWholeCards)", name, got, want)
+		}
+	}
+
+	raw, err := os.ReadFile(filepath.Join("..", "..", "deploy", "base", "crd", "opengpuaas.io_gpureservations.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var crd apiextensionsv1.CustomResourceDefinition
+	if err := yaml.Unmarshal(raw, &crd); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range crd.Spec.Versions {
+		root := v.Schema.OpenAPIV3Schema.Properties
+		cards, devices := root["spec"].Properties["cards"], root["status"].Properties["devices"]
+		if cards.Maximum == nil || strconv.Itoa(int(*cards.Maximum)) != want {
+			t.Errorf("CRD %s: spec.cards maximum %v, want %s (v1alpha1.MaxWholeCards)", v.Name, cards.Maximum, want)
+		}
+		if devices.MaxItems == nil || strconv.FormatInt(*devices.MaxItems, 10) != want {
+			t.Errorf("CRD %s: status.devices maxItems %v, want %s (v1alpha1.MaxWholeCards)", v.Name, devices.MaxItems, want)
+		}
 	}
 }
 

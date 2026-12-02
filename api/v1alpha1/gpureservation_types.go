@@ -5,6 +5,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// MaxWholeCards bounds spec.cards. The same literal is the maxWholeCards
+// variable of controller-restrictions-claims (a test pins them together);
+// the API's own ceiling on a claim's devices is 32.
+const MaxWholeCards = 8
+
 // ReservationKind says how a reservation ends: Timed runs to an end date the
 // user may extend up to his level's maximum; Lifetime never expires once an
 // administrator approved it (until then it runs as Timed with its duration).
@@ -49,6 +54,8 @@ type Approval struct {
 }
 
 // GPUReservationSpec is the desired state of a GPUReservation.
+// +kubebuilder:validation:XValidation:rule="!(has(self.memory) && has(self.cards))",message="set memory (a sliced pool) or cards (a whole-card pool), not both"
+// +kubebuilder:validation:XValidation:rule="has(self.memory) == has(oldSelf.memory) && has(self.cards) == has(oldSelf.cards)",message="memory and cards cannot be added or removed after creation"
 // +kubebuilder:validation:XValidation:rule="has(self.duration)",message="a reservation needs a duration; a Lifetime request runs as Timed with it until an administrator approves it"
 // +kubebuilder:validation:XValidation:rule="!has(self.approval) || self.kind == 'Lifetime'",message="only a Lifetime request is approved or refused"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.approval) || (has(self.approval) && self.approval == oldSelf.approval)",message="an approval decision is final: delete the reservation instead"
@@ -64,12 +71,22 @@ type GPUReservationSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="pool is immutable"
 	Pool string `json:"pool"`
 
-	// Memory is the size of the GPU slice, one of the sizes the pool offers,
-	// for example 20Gi. It is matched against the memory capacity the DRA
-	// driver advertises for the pool's devices.
-	// +kubebuilder:validation:Required
+	// Memory is the size of the GPU slice on a sliced pool, one of the sizes
+	// the pool offers, for example 20Gi. It is matched against the memory
+	// capacity the DRA driver advertises for the pool's devices. Required
+	// on a sliced pool (admission and the controller), absent on a
+	// whole-card pool. Immutable.
+	// +optional
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="memory is immutable"
-	Memory resource.Quantity `json:"memory"`
+	Memory *resource.Quantity `json:"memory,omitempty"`
+
+	// Cards is the number of whole cards on a whole-card pool, all on one
+	// node. Absent on a whole-card pool: one card. Immutable.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=8
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="cards is immutable"
+	Cards *int32 `json:"cards,omitempty"`
 
 	// Kind is Timed (the default) or Lifetime (a request until an
 	// administrator decides). It may change from Timed to Lifetime (a
@@ -98,6 +115,26 @@ type GPUReservationSpec struct {
 	// cluster administrators set it. It cannot change once set.
 	// +optional
 	Approval *Approval `json:"approval,omitempty"`
+}
+
+// WholeCards reports whether the reservation asks for whole cards (no
+// spec.memory) and how many: spec.cards, else one.
+func (s GPUReservationSpec) WholeCards() (int32, bool) {
+	switch {
+	case s.Memory != nil:
+		return 0, false
+	case s.Cards != nil:
+		return *s.Cards, true
+	}
+	return 1, true
+}
+
+// SliceSize is spec.memory, or zero on a request of whole cards.
+func (s GPUReservationSpec) SliceSize() resource.Quantity {
+	if s.Memory == nil {
+		return resource.Quantity{}
+	}
+	return s.Memory.DeepCopy()
 }
 
 // GPUReservationPhase is the lifecycle phase of a GPUReservation.
@@ -290,6 +327,18 @@ const (
 	// extension asks for more than the level's maximum allows and the
 	// expiry, already at that bound or later, does not move.
 	ReasonRenewalCapped = "RenewalCapped"
+	// ReasonTooManyCards is a terminal (Failed) reason of condition Reserved:
+	// no node of the whole-card pool holds spec.cards cards.
+	ReasonTooManyCards = "TooManyCards"
+	// ReasonPoolModeMismatch is a terminal (Failed) reason of condition
+	// Reserved for a reservation without a claim: it asks for a size on a
+	// whole-card pool, or for cards on a sliced pool (a pool whose mode
+	// changed, or a write admission did not see).
+	ReasonPoolModeMismatch = "PoolModeMismatch"
+	// ReasonCardMemoryUnknown is a pending reason of condition Reserved: the
+	// cards of the whole-card pool differ in memory, so what a request of
+	// whole cards counts against the quota is not known; it waits.
+	ReasonCardMemoryUnknown = "CardMemoryUnknown"
 	// ReasonNoLevel means the namespace carries no GPU service level, or one
 	// that is not configured: a new reservation is refused (condition
 	// Reserved, phase Failed); for an admitted one it is the PoolAccess False
@@ -355,6 +404,14 @@ type GPUReservationStatus struct {
 	// Device is the name of the allocated device. It is informational.
 	// +optional
 	Device string `json:"device,omitempty"`
+
+	// Devices are every allocated device, for a reservation of several
+	// whole cards; device, resourcePool, model and card keep the first one.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=8
+	// +kubebuilder:validation:items:MaxLength=128
+	Devices []string `json:"devices,omitempty"`
 
 	// ResourcePool is the driver's resource pool that holds the allocated
 	// device, usually the node. Device names are unique only within a
@@ -435,6 +492,7 @@ type GPUReservationStatus struct {
 // +kubebuilder:printcolumn:name="Approval",type=string,JSONPath=`.spec.approval.decision`,priority=1
 // +kubebuilder:printcolumn:name="Pool",type=string,JSONPath=`.spec.pool`
 // +kubebuilder:printcolumn:name="Memory",type=string,JSONPath=`.spec.memory`
+// +kubebuilder:printcolumn:name="Cards",type=integer,JSONPath=`.spec.cards`
 // +kubebuilder:printcolumn:name="Model",type=string,JSONPath=`.status.model`,priority=1
 // +kubebuilder:printcolumn:name="GPU",type=string,JSONPath=`.status.readableDevice`
 // +kubebuilder:printcolumn:name="Device",type=string,JSONPath=`.status.device`,priority=1

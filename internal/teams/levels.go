@@ -58,3 +58,16 @@ func (l Levels) Rank(name string) int {
 	}
 	return slices.Index(l, name) // -1 (NoRank) when absent
 }
+
+// HighestRank is the rank of a team-wide view (the GPUTeam status, the
+// metrics) of a team whose namespaces carry these levels: the highest rank
+// among them, and the first level's (0) when none has a configured level, so
+// that a team view never answers NoLevel, which is per namespace (the
+// reservation's PoolAccess).
+func (l Levels) HighestRank(levels ...string) int {
+	rank := 0
+	for _, name := range levels {
+		rank = max(rank, l.Rank(name))
+	}
+	return rank
+}

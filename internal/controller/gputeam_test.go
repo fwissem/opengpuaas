@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -30,10 +31,14 @@ import (
 // (deploy/base/policies/params.yaml).
 const testTeamKey = teams.DefaultTeamKey
 
+// teamNamespace creates a namespace with the labels and, unless they set
+// one, the first level.
 func teamNamespace(t *testing.T, labels map[string]string) string {
 	t.Helper()
 	name := "team-ns-" + randomSuffix(t)
-	if err := adminClient.Create(testCtx(t), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}); err != nil {
+	all := map[string]string{testLevelLabel: testLevel}
+	maps.Copy(all, labels)
+	if err := adminClient.Create(testCtx(t), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: all}}); err != nil {
 		t.Fatalf("create namespace: %v", err)
 	}
 	return name
@@ -241,7 +246,8 @@ func TestGPUTeamKeyChangeRepublishes(t *testing.T) {
 	}
 	c := teamNamespace(t, map[string]string{newKey: team})
 	waitForTeam(t, team, "last valid keys kept", listsExactly(b, c))
-	if k, ok := testReconciler.teamPublisher.Keys(); !ok || k != (teams.Keys{Team: newKey, Org: orgKey}) {
+	want := teams.Keys{Team: newKey, Org: orgKey, Level: testLevelLabel}
+	if k, ok := testReconciler.teamPublisher.Keys(); !ok || k != want {
 		t.Errorf("keys %+v", k)
 	}
 
@@ -575,26 +581,31 @@ func TestReadSettingsParsesLevels(t *testing.T) {
 	if got := p.Settings().Reservation.Timed["gold"]; got.Maximum != 1440*time.Hour {
 		t.Errorf("after an invalid duration: gold %+v", got)
 	}
-	// The level key is not one of the keys yet (7k1).
+	// The level key is one of the keys: one that is also the team key is
+	// refused, so the last valid level key stays.
+	r.data[teams.ParamLevelLabel] = testLevelLabel
+	if !p.readSettings(ctx) || p.Settings().Keys.Level != testLevelLabel {
+		t.Errorf("the level key was not read: %+v", p.Settings().Keys)
+	}
 	r.data[teams.ParamLevelLabel] = testTeamKey
-	if !p.readSettings(ctx) || p.Settings().Keys.Level != "" {
-		t.Errorf("the level key was read: %+v", p.Settings().Keys)
+	if !p.readSettings(ctx) || p.Settings().Keys.Level != testLevelLabel {
+		t.Errorf("a level key equal to the team key replaced the keys: %+v", p.Settings().Keys)
 	}
 
 	// The level key is read on its own (7k2): a valid one is in force, and
 	// an invalid one keeps the last valid level key without touching the
 	// team keys, so a typo there stops only what depends on the level.
 	r.data[teams.ParamLevelLabel] = teams.DefaultLevelKey
-	if !p.readSettings(ctx) || p.Settings().LevelKey != teams.DefaultLevelKey {
-		t.Errorf("level key %q, want %s", p.Settings().LevelKey, teams.DefaultLevelKey)
+	if !p.readSettings(ctx) || p.Settings().Keys.Level != teams.DefaultLevelKey {
+		t.Errorf("level key %q, want %s", p.Settings().Keys.Level, teams.DefaultLevelKey)
 	}
 	r.data[teams.ParamLevelLabel] = "bad key!"
 	r.data[teams.ParamOrgLabel] = "example.com/division"
 	if !p.readSettings(ctx) {
 		t.Fatal("an invalid level key made the settings unreadable")
 	}
-	if s := p.Settings(); s.LevelKey != teams.DefaultLevelKey || s.Keys.Org != "example.com/division" {
-		t.Errorf("after an invalid level key: level key %q, keys %+v; want the last level key and the new organisation key", s.LevelKey, s.Keys)
+	if s := p.Settings(); s.Keys.Level != teams.DefaultLevelKey || s.Keys.Org != "example.com/division" {
+		t.Errorf("after an invalid level key: keys %+v; want the last level key and the new organisation key", s.Keys)
 	}
 }
 
@@ -688,6 +699,29 @@ func TestGPUTeamStatusUsage(t *testing.T) {
 	})
 }
 
+// TestTeamRank: the rank of the team views (status, metrics) is the team's
+// highest namespace level, the first level when none has a configured one,
+// and AnyLevel for a team with no namespace: the team view judges the pools
+// and never answers NoLevel.
+func TestTeamRank(t *testing.T) {
+	levels := teams.Levels{"default", "gold", "premium"}
+	for _, tc := range []struct {
+		name   string
+		levels []string
+		want   int
+	}{
+		{"no namespace", nil, pools.AnyLevel},
+		{"namespaces without a configured level", []string{"", "silver"}, 0},
+		{"a gold namespace", []string{"default", "gold"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := teamRank(levels, tc.levels); got != tc.want {
+				t.Errorf("teamRank(%q) = %d, want %d", tc.levels, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestPoolUsagesListsOwnNamespacesOnly: a GPUTeam's cap on a namespace
 // outside its team is ignored, so the status lists only the team's own
 // namespaces.
@@ -700,7 +734,7 @@ func TestPoolUsagesListsOwnNamespacesOnly(t *testing.T) {
 	}}
 	u := teamUsage{catalog: pools.NewCatalog([]string{pool}, nil, nil, pools.CatalogOptions{NewPoolsDefault: true})}
 	member := func(ns string) bool { return ns == "own" }
-	usage, _ := poolUsages("alpha", teams.Lookup(objs, "alpha"), u, member)
+	usage, _ := poolUsages("alpha", teams.Lookup(objs, "alpha"), u, pools.AnyLevel, member)
 	if len(usage) != 1 || len(usage[0].Namespaces) != 1 || usage[0].Namespaces[0].Namespace != "own" {
 		t.Errorf("usage = %+v, want only namespace own listed", usage)
 	}

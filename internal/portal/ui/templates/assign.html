@@ -44,6 +44,15 @@
     <input type="hidden" name="namespace" value="{{.Namespace}}">
     <input type="hidden" name="pool" value="{{.Pool}}">
     <p class="muted">Namespace {{.Namespace}}, pool {{.PoolTitle}}.</p>
+    {{if .WholeCard}}
+    <div class="field">
+      <label for="cards">Cards</label>
+      <select id="cards" name="cards">
+        {{range .Cards}}<option value="{{.Count}}"{{if .Selected}} selected{{end}}{{if .Over}} disabled{{end}}>{{.Count}} card{{if ne .Count 1}}s{{end}}{{if .Over}} - {{.Over}}{{end}}</option>{{end}}
+      </select>
+      <p class="muted">{{.FreeTogether}} free together on one node now. The cards of one request are whole cards on one node; more than are free together wait until cards are released.</p>
+    </div>
+    {{else}}
     <div class="field">
       <label for="size">Size</label>
       <select id="size" name="size">
@@ -52,6 +61,7 @@
       {{if not .SizesPublished}}<p class="muted">The pool's sizes are not published yet: these come from the inventory, and the controller checks the size.</p>{{end}}
       <p class="muted">A size with no free device waits until one is released.</p>
     </div>
+    {{end}}
     <div class="field">
       <label for="duration">Duration</label>
       <input type="text" id="duration" name="duration" value="{{.Duration}}" size="10" maxlength="32" required>

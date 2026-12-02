@@ -203,6 +203,35 @@ func TestMessageBreakdownBoundedAtTen(t *testing.T) {
 	}
 }
 
+// TestMemoryOf: a slice counts its size; whole cards count cards (absent:
+// one) times the card memory, which must be known.
+func TestMemoryOf(t *testing.T) {
+	spec := func(memory *resource.Quantity, cards *int32) *v1alpha1.GPUReservation {
+		return &v1alpha1.GPUReservation{Spec: v1alpha1.GPUReservationSpec{Memory: memory, Cards: cards}}
+	}
+	two := int32(2)
+	for _, c := range []struct {
+		name       string
+		ga         *v1alpha1.GPUReservation
+		cardMemory *resource.Quantity
+		want       string
+		ok         bool
+	}{
+		{"slice", spec(qp("20Gi"), nil), qp("80Gi"), "20Gi", true},
+		{"slice, card memory unknown", spec(qp("20Gi"), nil), nil, "20Gi", true},
+		{"two cards", spec(nil, &two), qp("80Gi"), "160Gi", true},
+		{"cards absent: one", spec(nil, nil), qp("80Gi"), "80Gi", true},
+		{"cards, card memory unknown", spec(nil, &two), nil, "0", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := MemoryOf(c.ga, c.cardMemory)
+			if ok != c.ok || got.Cmp(q(c.want)) != 0 {
+				t.Errorf("MemoryOf = %s, %v; want %s, %v", got.String(), ok, c.want, c.ok)
+			}
+		})
+	}
+}
+
 func life(ns, mem string) Holding { return Holding{Namespace: ns, Memory: q(mem), Lifetime: true} }
 
 // TestLifetimeCheck: only the active Lifetime holdings count against the
@@ -260,17 +289,26 @@ func TestCheckCountsLifetimeHoldings(t *testing.T) {
 func TestHoldingOf(t *testing.T) {
 	ga := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns-a"},
-		Spec:       v1alpha1.GPUReservationSpec{Memory: q("20Gi")},
+		Spec:       v1alpha1.GPUReservationSpec{Memory: qp("20Gi")},
 	}
 	for _, lifetime := range []bool{false, true} {
-		h := HoldingOf(ga, lifetime)
-		if h.Namespace != "ns-a" || h.Memory.Cmp(q("20Gi")) != 0 || h.Lifetime != lifetime {
-			t.Errorf("HoldingOf(_, %v) = %+v", lifetime, h)
+		h, ok := HoldingOf(ga, lifetime, nil)
+		if !ok || h.Namespace != "ns-a" || h.Memory.Cmp(q("20Gi")) != 0 || h.Lifetime != lifetime {
+			t.Errorf("HoldingOf(_, %v) = %+v, %v", lifetime, h, ok)
 		}
 		h.Memory.Add(q("1Gi"))
 		if ga.Spec.Memory.Cmp(q("20Gi")) != 0 {
 			t.Error("HoldingOf shares the spec's quantity")
 		}
+	}
+	// Whole cards count cards times the card memory; unknown, not ok.
+	two := int32(2)
+	cards := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Namespace: "ns-a"}, Spec: v1alpha1.GPUReservationSpec{Cards: &two}}
+	if h, ok := HoldingOf(cards, false, qp("80Gi")); !ok || h.Memory.Cmp(q("160Gi")) != 0 {
+		t.Errorf("two whole cards of 80Gi: %+v, %v", h, ok)
+	}
+	if _, ok := HoldingOf(cards, false, nil); ok {
+		t.Error("whole cards without a card memory: ok, want not")
 	}
 }
 

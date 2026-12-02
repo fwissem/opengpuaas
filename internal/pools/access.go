@@ -32,8 +32,8 @@ type Access struct {
 }
 
 // AnyLevel is the namespace rank that opens what the highest level opens:
-// for the team-wide readers (the GPUTeam status, the metrics), and for every
-// caller until the levels are enforced.
+// for the portal until its views read the levels (7k5). The team-wide
+// readers (the GPUTeam status, the metrics) use teams.Levels.HighestRank.
 const AnyLevel = math.MaxInt
 
 // The words for a pool closed to a team, shared by the controller (its Pending
@@ -113,6 +113,38 @@ func (c *Catalog) TeamPools(t teams.Policy, nsRank int) []Access {
 	out := make([]Access, 0, len(c.pools))
 	for _, p := range c.pools {
 		out = append(out, ForTeam(p, t, nsRank))
+	}
+	return out
+}
+
+// CardMemories are the card memories the GPUPools publish
+// (status.cardMemory, from the slices), by pool; nil where the cards differ.
+// A quota charge uses ChargedCardMemories.
+func CardMemories(gps []v1alpha1.GPUPool) map[string]*resource.Quantity {
+	out := make(map[string]*resource.Quantity, len(gps))
+	for i := range gps {
+		out[gps[i].Name] = gps[i].Status.CardMemory
+	}
+	return out
+}
+
+// ChargedCardMemories are what one whole card is charged against a quota
+// where the pool's inventory is not read (renewals, usage, metrics, the
+// portal), by pool: the published card memory, else, when the cards differ,
+// the largest published size (a whole card is the largest device of its
+// card, so the charge is never below what any card holds), else nil (not
+// known: nothing is published).
+func ChargedCardMemories(gps []v1alpha1.GPUPool) map[string]*resource.Quantity {
+	out := CardMemories(gps)
+	for i := range gps {
+		if out[gps[i].Name] != nil {
+			continue
+		}
+		for j := range gps[i].Status.Sizes {
+			if s := &gps[i].Status.Sizes[j]; out[gps[i].Name] == nil || s.Cmp(*out[gps[i].Name]) > 0 {
+				out[gps[i].Name] = s
+			}
+		}
 	}
 	return out
 }
