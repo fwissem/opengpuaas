@@ -19,17 +19,18 @@ import (
 
 // namespaceWritersCheck runs check 16 of scripts/preflight.sh alone, through
 // bash with the oc of E2E_OC (see grantAdminScript), and returns its output
-// and whether it failed. It skips the test when bash or oc is missing.
+// and whether it failed. It fails the test when bash or oc is missing.
 func namespaceWritersCheck(ctx context.Context, t *testing.T) (string, bool) {
 	t.Helper()
-	return preflightRun(ctx, t, "--check", "namespace-writers")
+	return preflightRun(ctx, t, true, "--check", "namespace-writers")
 }
 
-// preflightRun runs scripts/preflight.sh with args, as namespaceWritersCheck says.
-func preflightRun(ctx context.Context, t *testing.T, args ...string) (string, bool) {
+// preflightRun runs scripts/preflight.sh with args, as namespaceWritersCheck
+// says. needsOC is false for a run that reads nothing from the cluster (a
+// dump): then only bash is needed.
+func preflightRun(ctx context.Context, t *testing.T, needsOC bool, args ...string) (string, bool) {
 	t.Helper()
-	const why = "the preflight needs both"
-	bash, oc := toolPath(t, bashEnv, "bash", why), toolPath(t, ocEnv, "oc", why)
+	bash := toolPath(t, bashEnv, "bash", "the preflight runs through bash")
 	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "preflight.sh"))
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +39,11 @@ func preflightRun(ctx context.Context, t *testing.T, args ...string) (string, bo
 	defer cancel()
 	// The script runs the oc of its PATH: put the chosen one first.
 	cmd := exec.CommandContext(ctx, bash, append([]string{filepath.ToSlash(script)}, args...)...)
-	cmd.Env = append(os.Environ(), "PATH="+filepath.ToSlash(filepath.Dir(oc))+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd.Env = os.Environ()
+	if needsOC {
+		oc := toolPath(t, ocEnv, "oc", "the preflight asks the cluster")
+		cmd.Env = append(cmd.Env, "PATH="+filepath.ToSlash(filepath.Dir(oc))+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
 	out, err := cmd.CombinedOutput()
 	return string(out), err != nil
 }
@@ -112,14 +117,15 @@ func sharingDump(config bool, allow string) string {
 	if config {
 		d += "@@config\n"
 	}
-	return d + "@@slices\n@@slice gpu-a.example.com\n@@dev gpu-0-full " + allow + "\n"
+	return d + "@@slices\n@@slice gpu-a.example.com node-a 1\n@@dev gpu-0-full " + allow + "\n"
 }
 
 // TestPreflightFailsOnSharedClass proves check 17 on a dump. A temporary
 // DeviceClass with a configuration for a listed pool cannot be created on the
 // live cluster without breaking the pool, and a device that allows multiple
 // allocations is the driver's to publish, so the check runs on dumps through
-// --check sharing --dump: a class with a configuration and a shared device
+// --check sharing --dump, which needs bash only (nothing is read from the
+// cluster): a class with a configuration and a shared device
 // each FAIL and name what they found; a clean dump, and one whose field is
 // explicitly false, PASS.
 func TestPreflightFailsOnSharedClass(t *testing.T) {
@@ -132,7 +138,7 @@ func TestPreflightFailsOnSharedClass(t *testing.T) {
 		want   string
 	}{
 		{"a class with a configuration", sharingDump(true, ""), true, "DeviceClasses with a device configuration: gpu-a.example.com"},
-		{"a device that allows multiple allocations", sharingDump(false, "true"), true, "gpu-a.example.com (1 device)"},
+		{"a device that allows multiple allocations", sharingDump(false, "true"), true, "the driver gpu-a.example.com publishes 1 device that allows multiple allocations"},
 		{"a clean cluster", sharingDump(false, ""), false, "PASS  pool sharing"},
 		{"the field set to false", sharingDump(false, "false"), false, "PASS  pool sharing"},
 	} {
@@ -141,7 +147,7 @@ func TestPreflightFailsOnSharedClass(t *testing.T) {
 			if err := os.WriteFile(file, []byte(c.dump), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			out, failed := preflightRun(ctx, t, "--check", "sharing", "--dump", filepath.ToSlash(file))
+			out, failed := preflightRun(ctx, t, false, "--check", "sharing", "--dump", filepath.ToSlash(file))
 			if failed != c.failed || !strings.Contains(out, c.want) {
 				t.Errorf("failed %v, want %v, and %q in:\n%s", failed, c.failed, c.want, out)
 			}

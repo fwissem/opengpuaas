@@ -82,18 +82,20 @@ fail() { printf 'FAIL  %s\n' "$1"; fails=$((fails + 1)); }
 # normalise_list "a, b,a": the acknowledgement lists of checks 14 and 16 as sorted unique comma-separated items.
 normalise_list() { printf '%s\n' "$1" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | awk 'NF' | sort -u | tr '\n' ',' | sed 's/,$//'; }
 
-# 1. oc present and logged in.
-if ! command -v oc >/dev/null 2>&1; then
-  fail "oc not found in PATH"
-  echo "Result: 1 failed (nothing else can be checked without oc)"
-  exit 1
-fi
-if oc whoami >/dev/null 2>&1; then
-  pass "oc is logged in"
-else
-  fail "oc is not logged in to a cluster (oc whoami failed)"
-  echo "Result: 1 failed (nothing else can be checked without a login)"
-  exit 1
+# 1. oc present and logged in (not for a dump of check 17, which reads nothing from the cluster).
+if [ -z "$sh_dump" ]; then
+  if ! command -v oc >/dev/null 2>&1; then
+    fail "oc not found in PATH"
+    echo "Result: 1 failed (nothing else can be checked without oc)"
+    exit 1
+  fi
+  if oc whoami >/dev/null 2>&1; then
+    pass "oc is logged in"
+  else
+    fail "oc is not logged in to a cluster (oc whoami failed)"
+    echo "Result: 1 failed (nothing else can be checked without a login)"
+    exit 1
+  fi
 fi
 
 # 16. Who can change namespaces (defined here, run last, or alone with
@@ -320,14 +322,17 @@ $(cat "$nw_dir"/o*)"
 # (Rule 2). It proves the state now; nothing is refused at run time, and a
 # pool driver that starts publishing such a device later shows in the GPUPool
 # condition SharingSafe, which uses the same rule (internal/inventory). The
-# devices count over the driver, whatever class selects them, and over every
-# generation of a resource pool (the inventory reads the newest only).
+# devices count over the driver, whatever class selects them, as the inventory
+# counts them: the newest generation of each resource pool, a device named
+# twice in it once (its first entry). A resource pool still being published
+# (fewer slices than it states) is not told apart here; the inventory then
+# reads nothing and the condition is not written.
 # check_sharing reads one dump, written from the cluster or by hand:
 #   @@pools a,b           the pool classes (the controller's --pools)
 #   @@drivers d1,d2       the drivers they pin (check 14)
 #   @@class NAME          each DeviceClass, then one @@config per configuration
-#   @@slices              then, per ResourceSlice, @@slice DRIVER and one
-#   @@dev NAME VALUE      per device, VALUE the allowMultipleAllocations or empty
+#   @@slices              then, per ResourceSlice, @@slice DRIVER POOL GENERATION
+#   @@dev NAME VALUE      and one per device, VALUE the allowMultipleAllocations or empty
 # A Go test (internal/pools TestPreflightSharingParity) runs this program on
 # the inventory's cases.
 IFS= read -r -d '' sh_awk <<'AWK' || true
@@ -335,9 +340,16 @@ IFS= read -r -d '' sh_awk <<'AWK' || true
 /^@@drivers/ { nd = split(substr($0, 11), dl, ","); for (i = 1; i <= nd; i++) isdrv[dl[i]] = 1; next }
 /^@@class / { cls = substr($0, 9); next }
 /^@@config$/ { cfg[cls] = 1; next }
-/^@@slice / { drv = substr($0, 9); next }
-/^@@dev / { if ($3 == "true" && (drv in isdrv)) shared[drv]++; next }
+/^@@slice / { drv = $2; rp = $3; gen = $4 + 0; k = drv SUBSEP rp; if (!(k in newest) || gen > newest[k]) newest[k] = gen; next }
+/^@@dev / { nv++; vdrv[nv] = drv; vpool[nv] = rp; vgen[nv] = gen; vname[nv] = $2; vallow[nv] = $3; next }
 END {
+  for (i = 1; i <= nv; i++) {
+    if (!(vdrv[i] in isdrv) || vgen[i] != newest[vdrv[i] SUBSEP vpool[i]]) continue
+    k = vdrv[i] SUBSEP vpool[i] SUBSEP vname[i]
+    if (k in seen) continue
+    seen[k] = 1
+    if (vallow[i] == "true") shared[vdrv[i]]++
+  }
   for (i = 1; i <= np; i++) if (pl[i] in cfg) print "@@config " pl[i]
   for (i = 1; i <= nd; i++) if (shared[dl[i]] > 0) print "@@shared " dl[i] " " shared[dl[i]]
 }
@@ -346,11 +358,11 @@ AWK
 check_sharing() { # pools drivers: the live check; with $sh_dump the dump replaces the cluster and the arguments
   if [ -n "$sh_dump" ]; then
     sh_in="$(tr -d '\r' <"$sh_dump")"
-  elif ! sh_cls="$(oc get deviceclasses.resource.k8s.io -o 'jsonpath={range .items[*]}{"@@class "}{.metadata.name}{"\n"}{range .spec.config[*]}{"@@config\n"}{end}{end}' 2>&1)"; then
-    fail "pool sharing: cannot list the DeviceClasses: $(printf '%s' "$sh_cls" | head -n 1)"
+  elif ! sh_cls="$(oc get deviceclasses.resource.k8s.io -o 'jsonpath={range .items[*]}{"@@class "}{.metadata.name}{"\n"}{range .spec.config[*]}{"@@config\n"}{end}{end}' 2>/dev/null)"; then
+    fail "pool sharing: cannot list the DeviceClasses (oc get deviceclasses.resource.k8s.io failed)"
     return 0
-  elif ! sh_sl="$(oc get resourceslices.resource.k8s.io -o 'jsonpath={range .items[*]}{"@@slice "}{.spec.driver}{"\n"}{range .spec.devices[*]}{"@@dev "}{.name}{" "}{.allowMultipleAllocations}{"\n"}{end}{end}' 2>&1)"; then
-    fail "pool sharing: cannot list the ResourceSlices: $(printf '%s' "$sh_sl" | head -n 1)"
+  elif ! sh_sl="$(oc get resourceslices.resource.k8s.io -o 'jsonpath={range .items[*]}{"@@slice "}{.spec.driver}{" "}{.spec.pool.name}{" "}{.spec.pool.generation}{"\n"}{range .spec.devices[*]}{"@@dev "}{.name}{" "}{.allowMultipleAllocations}{"\n"}{end}{end}' 2>/dev/null)"; then
+    fail "pool sharing: cannot list the ResourceSlices (oc get resourceslices.resource.k8s.io failed)"
     return 0
   else
     sh_in="$(printf '@@pools %s\n@@drivers %s\n%s\n@@slices\n%s\n' "$1" "$2" "$sh_cls" "$sh_sl" | tr -d '\r')"
@@ -359,16 +371,16 @@ check_sharing() { # pools drivers: the live check; with $sh_dump the dump replac
   sh_pools="$(printf '%s\n' "$sh_in" | sed -n 's/^@@pools //p' | head -n 1)"
   sh_drivers="$(printf '%s\n' "$sh_in" | sed -n 's/^@@drivers //p' | head -n 1)"
   sh_cfg="$(printf '%s\n' "$sh_out" | sed -n 's/^@@config //p' | tr '\n' ' ' | sed 's/ $//; s/ /, /g')"
-  sh_dev="$(printf '%s\n' "$sh_out" | sed -n 's/^@@shared //p' | awk 'NF == 2 {print $1 " (" $2 " device" ($2 == 1 ? "" : "s") ")"}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+  sh_dev="$(printf '%s\n' "$sh_out" | sed -n 's/^@@shared //p' | awk 'NF == 2 {print "the driver " $1 " publishes " $2 ($2 == 1 ? " device that allows" : " devices that allow") " multiple allocations"}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
   sh_why=""
   [ -n "$sh_cfg" ] && sh_why="DeviceClasses with a device configuration: $sh_cfg"
-  [ -n "$sh_dev" ] && sh_why="$sh_why${sh_why:+; }drivers with devices that allow multiple allocations: $sh_dev"
+  [ -n "$sh_dev" ] && sh_why="$sh_why${sh_why:+; }$sh_dev"
   if [ -n "$sh_why" ]; then
-    fail "pool sharing: $sh_why. Slices shared between teams must be MIG slices only, and time-slicing or MPS is never offered across teams: remove the configuration from the pool classes, and stop the driver from publishing devices that allow multiple allocations (or take their pools out of the pool list). Nothing is refused at run time; the GPUPool condition SharingSafe shows the same"
+    fail "pool sharing: $sh_why. Slices shared between teams must be MIG slices only, and time-slicing or MPS is never offered across teams: remove the configuration from the pool classes, and fix the driver's configuration or stop listing every pool of that driver. Nothing is refused at run time; the GPUPool condition SharingSafe shows the same"
   elif [ -z "$sh_drivers" ]; then
     warn "pool sharing: no pool DeviceClass carries a device configuration, but the pool drivers are unknown (check 14), so the devices were not checked"
   else
-    pass "pool sharing: no pool DeviceClass ($sh_pools) carries a device configuration and no device of the pool drivers ($sh_drivers) allows multiple allocations"
+    pass "pool sharing: no pool DeviceClass (${sh_pools:-none}) carries a device configuration and no device of the pool drivers (${sh_drivers:-none}) allows multiple allocations"
   fi
 }
 

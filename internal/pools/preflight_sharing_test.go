@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	resourcev1 "k8s.io/api/resource/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
 	"github.com/fwissem/opengpuaas/internal/inventory"
@@ -17,12 +16,25 @@ import (
 
 // sharingFixture is a cluster as check 17 of scripts/preflight.sh sees it:
 // the DeviceClasses (a configuration is an entry of Spec.Config) and, per
-// driver, the devices with their allowMultipleAllocations.
+// driver, its slices (resource pool, generation and devices with their
+// allowMultipleAllocations), in the order oc lists them.
 type sharingFixture struct {
 	name    string
 	pools   []string
 	classes []resourcev1.DeviceClass
-	devices map[string][]resourcev1.Device
+	slices  map[string][]resourcev1.ResourceSlice
+}
+
+// slice is one slice of resource pool pool at generation gen of count slices.
+func slice(pool string, gen, count int64, devs ...resourcev1.Device) resourcev1.ResourceSlice {
+	return resourcev1.ResourceSlice{Spec: resourcev1.ResourceSliceSpec{
+		Pool: resourcev1.ResourcePool{Name: pool, Generation: gen, ResourceSliceCount: count}, AllNodes: ptr.To(true), Devices: devs,
+	}}
+}
+
+// soleSlice is the only slice of a resource pool.
+func soleSlice(devs ...resourcev1.Device) []resourcev1.ResourceSlice {
+	return []resourcev1.ResourceSlice{slice("p", 1, 1, devs...)}
 }
 
 func withConfig(c resourcev1.DeviceClass) resourcev1.DeviceClass {
@@ -38,20 +50,36 @@ func sharingFixtures() []sharingFixture {
 	a, b := class("gpu-a.example.com", `device.driver == "gpu-a.example.com"`), class("gpu-b.example.com", `device.driver == "gpu-b.example.com"`)
 	other := class("other-vendor", `device.driver == "other.example.com"`)
 	return []sharingFixture{
-		{"clean", []string{a.Name}, []resourcev1.DeviceClass{a, other}, map[string][]resourcev1.Device{
-			"gpu-a.example.com": {dev("d-0", nil), dev("d-1", ptr.To(false))},
+		{"clean", []string{a.Name}, []resourcev1.DeviceClass{a, other}, map[string][]resourcev1.ResourceSlice{
+			"gpu-a.example.com": soleSlice(dev("d-0", nil), dev("d-1", ptr.To(false))),
 		}},
-		{"a class with config", []string{a.Name, b.Name}, []resourcev1.DeviceClass{a, withConfig(b)}, map[string][]resourcev1.Device{
-			"gpu-a.example.com": {dev("d-0", nil)}, "gpu-b.example.com": {dev("d-1", nil)},
+		{"a class with config", []string{a.Name, b.Name}, []resourcev1.DeviceClass{a, withConfig(b)}, map[string][]resourcev1.ResourceSlice{
+			"gpu-a.example.com": soleSlice(dev("d-0", nil)), "gpu-b.example.com": soleSlice(dev("d-1", nil)),
 		}},
-		{"a device with allowMultipleAllocations", []string{a.Name}, []resourcev1.DeviceClass{a}, map[string][]resourcev1.Device{
-			"gpu-a.example.com": {dev("d-0", ptr.To(true)), dev("d-1", nil), dev("d-2", ptr.To(true))},
+		{"a device with allowMultipleAllocations", []string{a.Name}, []resourcev1.DeviceClass{a}, map[string][]resourcev1.ResourceSlice{
+			"gpu-a.example.com": soleSlice(dev("d-0", ptr.To(true)), dev("d-1", nil), dev("d-2", ptr.To(true))),
 		}},
-		{"a class outside the pools with config, and shared devices of another driver", []string{a.Name}, []resourcev1.DeviceClass{a, withConfig(other)}, map[string][]resourcev1.Device{
-			"gpu-a.example.com": {dev("d-0", nil)}, "other.example.com": {dev("o-0", ptr.To(true))},
+		{"a class outside the pools with config, and shared devices of another driver", []string{a.Name}, []resourcev1.DeviceClass{a, withConfig(other)}, map[string][]resourcev1.ResourceSlice{
+			"gpu-a.example.com": soleSlice(dev("d-0", nil)), "other.example.com": soleSlice(dev("o-0", ptr.To(true))),
 		}},
-		{"both on two drivers", []string{a.Name, b.Name}, []resourcev1.DeviceClass{withConfig(a), b}, map[string][]resourcev1.Device{
-			"gpu-a.example.com": {dev("d-0", ptr.To(true))}, "gpu-b.example.com": {dev("d-1", ptr.To(true)), dev("d-2", ptr.To(true))},
+		{"both on two drivers", []string{a.Name, b.Name}, []resourcev1.DeviceClass{withConfig(a), b}, map[string][]resourcev1.ResourceSlice{
+			"gpu-a.example.com": soleSlice(dev("d-0", ptr.To(true))), "gpu-b.example.com": soleSlice(dev("d-1", ptr.To(true)), dev("d-2", ptr.To(true))),
+		}},
+		// The newest generation of a resource pool counts, and a device named
+		// twice in it once (the first); another resource pool is counted on its own.
+		{"two generations and a duplicate", []string{a.Name}, []resourcev1.DeviceClass{a}, map[string][]resourcev1.ResourceSlice{
+			"gpu-a.example.com": {
+				slice("p", 1, 1, dev("old-0", ptr.To(true)), dev("old-1", ptr.To(true))),
+				slice("p", 2, 2, dev("d-0", ptr.To(true)), dev("d-1", nil)),
+				slice("p", 2, 2, dev("d-0", ptr.To(true)), dev("d-2", ptr.To(true))),
+				slice("q", 1, 1, dev("d-0", ptr.To(true))),
+			},
+		}},
+		{"a shared device only in an older generation", []string{a.Name}, []resourcev1.DeviceClass{a}, map[string][]resourcev1.ResourceSlice{
+			"gpu-a.example.com": {slice("p", 1, 1, dev("d-0", ptr.To(true))), slice("p", 2, 1, dev("d-0", nil))},
+		}},
+		{"a duplicate whose first is not shared", []string{a.Name}, []resourcev1.DeviceClass{a}, map[string][]resourcev1.ResourceSlice{
+			"gpu-a.example.com": {slice("p", 1, 2, dev("d-0", nil)), slice("p", 1, 2, dev("d-0", ptr.To(true)))},
 		}},
 		{"a pool without a class and no slices", []string{a.Name, "missing"}, []resourcev1.DeviceClass{a}, nil},
 	}
@@ -70,15 +98,17 @@ func (f sharingFixture) dump() string {
 		}
 	}
 	b.WriteString("@@slices\n")
-	for _, d := range slices.Sorted(maps.Keys(f.devices)) {
-		b.WriteString("@@slice " + d + "\n")
-		for _, dv := range f.devices[d] {
-			// jsonpath prints a field that is absent as nothing.
-			allow := ""
-			if dv.AllowMultipleAllocations != nil {
-				allow = strconv.FormatBool(*dv.AllowMultipleAllocations)
+	for _, d := range slices.Sorted(maps.Keys(f.slices)) {
+		for _, s := range f.slices[d] {
+			fmt.Fprintf(&b, "@@slice %s %s %d\n", d, s.Spec.Pool.Name, s.Spec.Pool.Generation)
+			for _, dv := range s.Spec.Devices {
+				// jsonpath prints a field that is absent as nothing.
+				allow := ""
+				if dv.AllowMultipleAllocations != nil {
+					allow = strconv.FormatBool(*dv.AllowMultipleAllocations)
+				}
+				b.WriteString("@@dev " + dv.Name + " " + allow + "\n")
 			}
-			b.WriteString("@@dev " + dv.Name + " " + allow + "\n")
 		}
 	}
 	return b.String()
@@ -99,14 +129,13 @@ func (f sharingFixture) want(t *testing.T) []string {
 		if len(drivers) != 1 {
 			t.Fatalf("fixture %s: class %s must pin one driver", f.name, name)
 		}
-		sl := resourcev1.ResourceSlice{
-			ObjectMeta: metav1.ObjectMeta{Name: "s"},
-			Spec: resourcev1.ResourceSliceSpec{
-				Driver: drivers[0], Pool: resourcev1.ResourcePool{Name: "p", Generation: 1, ResourceSliceCount: 1},
-				AllNodes: ptr.To(true), Devices: f.devices[drivers[0]],
-			},
+		var sl []resourcev1.ResourceSlice
+		for j, s := range f.slices[drivers[0]] {
+			s = *s.DeepCopy()
+			s.Name, s.Spec.Driver = fmt.Sprintf("s%02d", j), drivers[0]
+			sl = append(sl, s)
 		}
-		p, err := inventory.Build(t.Context(), &f.classes[i], drivers[0], []resourcev1.ResourceSlice{sl}, nil, inventory.Options{})
+		p, err := inventory.Build(t.Context(), &f.classes[i], drivers[0], sl, nil, inventory.Options{})
 		if err != nil {
 			t.Fatalf("fixture %s: %v", f.name, err)
 		}
