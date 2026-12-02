@@ -1974,14 +1974,76 @@ func TestPolicyNoLevel(t *testing.T) {
 	ns := policyNamespace(t, true, nil)
 	ga := plainAssignment(ns, "level-removed", time.Hour)
 	createWithFinalizer(t, alice, ga)
+	lifetime := plainAssignment(ns, "lifetime-request", time.Hour)
+	lifetime.Spec.Kind = v1alpha1.KindLifetime
+	createWithFinalizer(t, alice, lifetime)
 	setLevel(t, ns, "")
 	eventually(t, waitTimeout, "extension refused after the level went", func(ctx context.Context) (bool, string) {
 		err := updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration.Duration = 2 * time.Hour }, dry)
 		return err != nil && strings.Contains(err.Error(), missing(ns)), fmt.Sprint(err)
 	})
+	// A shortening and an administrator's decision give no GPU: they pass,
+	// as a team move lets them pass (a2).
+	wantAllowed(t, "shortening without a level", updateAs(testCtx(t), alice, ga, func(g *v1alpha1.GPUReservation) {
+		g.Spec.Duration.Duration = 30 * time.Minute
+	}, dry))
+	const adminUser = "envtest-cluster-admin"
+	admin := clientAs(t, rest.ImpersonationConfig{UserName: adminUser, Groups: []string{"system:masters"}})
+	wantAllowed(t, "a decision without a level", updateAs(testCtx(t), admin, lifetime, func(g *v1alpha1.GPUReservation) {
+		g.Spec.Approval = &v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: adminUser, Reason: "no level"}
+	}, dry))
+	wantDenied(t, "a request for Lifetime without a level", updateAs(testCtx(t), alice, ga, func(g *v1alpha1.GPUReservation) {
+		g.Spec.Kind = v1alpha1.KindLifetime
+	}, dry), missing(ns))
 	wantAllowed(t, "metadata change without a level", updateAs(testCtx(t), alice, ga, func(g *v1alpha1.GPUReservation) {
 		g.Labels = map[string]string{"team": "a"}
 	}))
+	wantReleasable(t, alice, ga)
+}
+
+// TestPolicyLevelsParameter: rule (a3) fails closed on levels it cannot
+// trust. An invalid levels parameter (an empty item, a duplicate, more than
+// eight) admits no level, with a message that says so, where the controller
+// would keep its last valid list; missing levelLabel and levels keys refuse
+// a create while a release and a delete still pass.
+func TestPolicyLevelsParameter(t *testing.T) {
+	alice := clientAs(t, aliceIdentity)
+	dry := client.DryRunAll
+	var cm corev1.ConfigMap
+	if err := adminClient.Get(testCtx(t), policyParamsKey, &cm); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		restore := map[string]any{teams.ParamLevelLabel: cm.Data[teams.ParamLevelLabel], teams.ParamLevels: cm.Data[teams.ParamLevels]}
+		if err := patchParams(ctx, adminClient, restore); err != nil {
+			t.Errorf("restore the levels: %v", err)
+		}
+	})
+	gold := policyNamespace(t, true, nil)
+	setLevel(t, gold, "gold")
+	ga := plainAssignment(gold, "held", time.Hour)
+	createWithFinalizer(t, alice, ga)
+
+	const invalid = "the levels parameter is invalid: ask a cluster administrator"
+	for _, levels := range []string{"default,gold,premium,,silver", "default,gold,gold", "a,b,c,d,e,f,g,h,gold"} {
+		if err := patchParams(testCtx(t), adminClient, map[string]any{teams.ParamLevels: levels}); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, waitTimeout, "levels "+levels+" refused", func(ctx context.Context) (bool, string) {
+			err := alice.Create(ctx, plainAssignment(gold, "invalid-levels", time.Hour), dry)
+			return apierrors.IsForbidden(err) && strings.Contains(err.Error(), invalid), fmt.Sprint(err)
+		})
+	}
+
+	if err := patchParams(testCtx(t), adminClient, map[string]any{teams.ParamLevelLabel: nil, teams.ParamLevels: nil}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, waitTimeout, "a create refused without the level keys", func(ctx context.Context) (bool, string) {
+		err := alice.Create(ctx, plainAssignment(gold, "no-keys", time.Hour), dry)
+		return apierrors.IsForbidden(err) && strings.Contains(err.Error(), invalid), fmt.Sprint(err)
+	})
 	wantReleasable(t, alice, ga)
 }
 
