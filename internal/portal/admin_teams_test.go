@@ -3,8 +3,10 @@ package portal
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"strings"
@@ -650,5 +652,129 @@ func TestAdminTeamAccessRefusesAPoolWhoseDefaultFlipped(t *testing.T) {
 	}
 	if got := s.kube.team("team-a").Spec.Pools[0].Access; got != v1alpha1.PoolAccessOn {
 		t.Errorf("access %q, want On: granted on a pool that is not default", got)
+	}
+}
+
+// TestAdminTeamsListIsBounded: with more teams than the page shows, only the
+// first rows are built and the alerts stay few, however many teams are off.
+func TestAdminTeamsListIsBounded(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	for i := range settingsRowCap + 1 {
+		name := fmt.Sprintf("off-%04d", i)
+		s.kube.gpuTeams = append(s.kube.gpuTeams, teamObject(name, name, func(sp *v1alpha1.GPUTeamSpec) { sp.Enabled = false }))
+	}
+	body := s.do("GET", "/admin/teams", "root").Body.String()
+	if n := strings.Count(body, `<tr id="team-`); n != settingsRowCap {
+		t.Errorf("%d rows, want the first %d", n, settingsRowCap)
+	}
+	if !strings.Contains(body, fmt.Sprintf("Showing the first %d of %d", settingsRowCap, settingsRowCap+1+3)) {
+		t.Errorf("the page does not say it is capped")
+	}
+	if n := strings.Count(body, `alert alert-warning`); n > maxTeamAlerts+1 || !strings.Contains(body, "more teams") {
+		t.Errorf("%d warnings, want at most %d and a line for the rest", n, maxTeamAlerts+1)
+	}
+}
+
+// TestAdminWritesReportEveryFailureOfTheWritePath: the one write path answers
+// 404 for an object deleted between the read and the write, 502 with one log
+// line and none of the error's text for any other failure, 409 that says an
+// object appeared (not that it changed) for AlreadyExists, and 422 for a team
+// value that no valid object name can be made of.
+func TestAdminWritesReportEveryFailureOfTheWritePath(t *testing.T) {
+	t.Parallel()
+	save := func(s testServer, team string) *httptest.ResponseRecorder {
+		return s.adminPost(t, "/admin/teams/"+team+"/pools/pool-a", "root", teamSave("", "access", "on", "quota", "5"), true)
+	}
+	t.Run("deleted between the read and the write", func(t *testing.T) {
+		t.Parallel()
+		s := newWriteServer(t)
+		s.kube.gpuTeams = []v1alpha1.GPUTeam{teamObject("team-a", "team-a")}
+		s.kube.updateErr = apierrors.NewNotFound(gpuTeamResource, "team-a")
+		if rec := s.adminPost(t, "/admin/teams/team-a/pools/pool-a", "root", teamSave("3", "access", "on", "quota", "5"), true); !isNotFoundPage(rec) {
+			t.Errorf("an object deleted meanwhile: %d, want the 404 page", rec.Code)
+		}
+	})
+	t.Run("another failure", func(t *testing.T) {
+		t.Parallel()
+		s := newWriteServer(t)
+		s.kube.updateErr = errors.New("etcd member 10.1.2.3 lost quorum")
+		rec := save(s, "team-a")
+		if rec.Code != http.StatusBadGateway || strings.Contains(rec.Body.String(), "10.1.2.3") {
+			t.Errorf("a failed write: %d, want 502 without the error's text: %s", rec.Code, mainContent(rec.Body.String()))
+		}
+		if n := strings.Count(s.logs.String(), `"msg":"an admin write failed"`); n != 1 {
+			t.Errorf("%d log lines for the failure, want 1", n)
+		}
+	})
+	t.Run("an object appeared", func(t *testing.T) {
+		t.Parallel()
+		s := newWriteServer(t)
+		s.kube.updateErr = apierrors.NewAlreadyExists(gpuTeamResource, "team-a")
+		rec := save(s, "team-a")
+		body := rec.Body.String()
+		if rec.Code != http.StatusConflict || strings.Contains(body, "Changed since you looked") || !strings.Contains(body, "appeared") {
+			t.Errorf("AlreadyExists: %d %s", rec.Code, mainContent(body))
+		}
+	})
+	t.Run("a team value without a valid name", func(t *testing.T) {
+		t.Parallel()
+		s := newWriteServer(t)
+		labelNamespace(s, "team-c", teams.DefaultTeamKey, "a..b")
+		if rec := save(s, "a..b"); rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("team a..b: %d, want 422", rec.Code)
+		}
+		if len(s.kube.writes) != 0 {
+			t.Errorf("written: %v", s.kube.writes)
+		}
+	})
+}
+
+// TestAdminQuotaNotInWholeGBIsShownExactlyAndRefused: a quota set with oc in
+// units the page does not write (1500Mi) is shown as it is in the form and
+// refused when saved back, so a save never rounds it.
+func TestAdminQuotaNotInWholeGBIsShownExactlyAndRefused(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	q := resource.MustParse("1500Mi")
+	s.kube.gpuTeams = []v1alpha1.GPUTeam{teamObject("team-a", "team-a", func(sp *v1alpha1.GPUTeamSpec) {
+		sp.Pools = []v1alpha1.TeamPool{{Pool: "pool-a", Quota: &q}}
+	})}
+	s.kube.gpuPools[0].Spec.TeamQuota = &q
+	f := formTo(t, s.do("GET", "/admin/teams/team-a", "root").Body.String(), "/admin/teams/team-a/pools/pool-a")
+	if f.Fields.Get("quota") != "1500Mi" {
+		t.Fatalf("the quota field shows %q, want 1500Mi", f.Fields.Get("quota"))
+	}
+	if rec := s.adminPost(t, "/admin/teams/team-a/pools/pool-a", "root", f.Fields, true); rec.Code != http.StatusUnprocessableEntity {
+		t.Errorf("saving 1500Mi back: %d, want 422", rec.Code)
+	}
+	pf := formTo(t, s.do("GET", "/admin/pools", "root").Body.String(), "/admin/pools/pool-a")
+	if pf.Fields.Get("teamQuota") != "1500Mi" {
+		t.Fatalf("the pool's quota field shows %q, want 1500Mi", pf.Fields.Get("teamQuota"))
+	}
+	if rec := s.adminPost(t, "/admin/pools/pool-a", "root", pf.Fields, true); rec.Code != http.StatusUnprocessableEntity {
+		t.Errorf("saving 1500Mi back on the pool: %d, want 422", rec.Code)
+	}
+	if len(s.kube.writes) != 0 {
+		t.Errorf("written: %v", s.kube.writes)
+	}
+}
+
+// TestAdminTeamSaveWithCapsInAnotherOrderWritesNothing: oc may leave a
+// pool's caps in any order; a save of the values the page shows compares them
+// canonically and writes nothing.
+func TestAdminTeamSaveWithCapsInAnotherOrderWritesNothing(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	labelNamespace(s, "team-c", teams.DefaultTeamKey, "team-a")
+	five, seven := resource.MustParse("5Gi"), resource.MustParse("7Gi")
+	s.kube.gpuTeams = []v1alpha1.GPUTeam{teamObject("team-a", "team-a", func(sp *v1alpha1.GPUTeamSpec) {
+		sp.Pools = []v1alpha1.TeamPool{{Pool: "pool-a", NamespaceCaps: []v1alpha1.NamespaceCap{
+			{Namespace: "team-c", Memory: seven}, {Namespace: "team-a", Memory: five}}}}
+	})}
+	f := formTo(t, s.do("GET", "/admin/teams/team-a", "root").Body.String(), "/admin/teams/team-a/pools/pool-a")
+	rec := s.adminPost(t, "/admin/teams/team-a/pools/pool-a", "root", f.Fields, true)
+	if rec.Code != http.StatusSeeOther || len(s.kube.writes) != 0 {
+		t.Errorf("a save of what the page shows: %d, writes %v", rec.Code, s.kube.writes)
 	}
 }

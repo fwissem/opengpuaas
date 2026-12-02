@@ -116,7 +116,7 @@ func TestAdminPageLoadBounded(t *testing.T) {
 				if n := strings.Count(body, "<td>load-"); n != historySize {
 					t.Errorf("history rows %d, want %d", n, historySize)
 				}
-				if !strings.Contains(body, "There are more events than the portal reads at once (500)") {
+				if !strings.Contains(body, "There are more events than the portal reads at once (500 of each kind)") {
 					t.Error("a capped history is not reported")
 				}
 				// The rows of the history are the newest of the page read.

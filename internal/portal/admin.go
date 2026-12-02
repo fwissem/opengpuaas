@@ -319,7 +319,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		}
 		page.Assignments = append(page.Assignments, v)
 	}
-	events, capped, err := s.assignmentEvents(ctx)
+	events, capped, err := s.historyEvents(ctx)
 	if err != nil {
 		s.log.Error("listing the assignment events failed", "error", err)
 		page.EventsProblem = "The history cannot be read now."
@@ -407,11 +407,12 @@ func (s *Server) dropHistory() {
 	s.history.mu.Unlock()
 }
 
-// assignmentEvents returns the last historySize events of GPUReservations in
-// every namespace, newest first, and whether more were left unread: one list
-// call of at most eventPageSize events, reused for historyCacheTTL. A failed
+// historyEvents returns the last historySize events of GPUReservations (in
+// every namespace), GPUPools and GPUTeams (in the default namespace), newest
+// first, and whether more were left unread of any kind: one list call of at
+// most eventPageSize events per kind, reused for historyCacheTTL. A failed
 // read is not cached.
-func (s *Server) assignmentEvents(ctx context.Context) ([]eventView, bool, error) {
+func (s *Server) historyEvents(ctx context.Context) ([]eventView, bool, error) {
 	c := &s.history
 	c.mu.Lock()
 	defer c.mu.Unlock()

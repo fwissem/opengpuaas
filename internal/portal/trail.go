@@ -2,6 +2,7 @@ package portal
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -166,11 +167,15 @@ func (s *Server) commitAdmin(w http.ResponseWriter, r *http.Request, id auth.Ide
 	switch {
 	case err == nil:
 		return true
-	case apierrors.IsConflict(err), apierrors.IsAlreadyExists(err):
+	case apierrors.IsAlreadyExists(err):
+		s.adminRefuse(w, r, id, back, backText, http.StatusConflict, "Created meanwhile",
+			"An object of this name appeared since you opened the page. Nothing was done; reload the page: it shows the object.")
+	case apierrors.IsConflict(err):
 		s.adminRefuse(w, r, id, back, backText, http.StatusConflict, changedTitle, changedAdminText)
 	case apierrors.IsInvalid(err):
 		msg := err.Error()
-		if st, ok := err.(apierrors.APIStatus); ok {
+		var st apierrors.APIStatus
+		if errors.As(err, &st) {
 			msg = st.Status().Message
 		}
 		s.adminRefuse(w, r, id, back, backText, http.StatusUnprocessableEntity, invalidTitle, "The cluster did not accept the values: "+shorten(msg, maxInvalidMessage))

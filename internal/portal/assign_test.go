@@ -67,6 +67,8 @@ type fakeKube struct {
 	// policy parameters.
 	gets      int
 	paramGets int
+	// paramsFailFrom, when set, makes the Get of the policy parameters fail from the nth on.
+	paramsFailFrom int
 	// nsPatches are the namespace patches the portal made: it makes none.
 	nsPatches []string
 	// gpuTeams are the GPUTeam objects (none: every team switched on).
@@ -144,6 +146,9 @@ func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 		*o = *n.DeepCopy()
 	case *corev1.ConfigMap:
 		k.paramGets++
+		if k.paramsFailFrom > 0 && k.paramGets >= k.paramsFailFrom {
+			return errors.New("the policy parameters cannot be read")
+		}
 		if k.params == nil || key.Name != k.params.Name || key.Namespace != k.params.Namespace {
 			return apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, key.Name)
 		}

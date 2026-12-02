@@ -24,11 +24,13 @@
   </dl>
   {{else}}<p class="muted">The policy parameters cannot be read now, so the setting is not shown; a missing value means that new pools are default.</p>{{end}}
   <p class="muted">The portal never writes its own configuration: a cluster administrator changes this setting. It applies to pools the controller creates from now on; the Pools page changes a pool that exists.</p>
+  {{if .NewPoolsKnown}}
   <h3>Operator install</h3>
   <pre class="snippet">{{.NewPoolsPatch}}</pre>
   <h3>Kustomize install</h3>
   <p class="muted">In the data of the policy parameters ConfigMap in your overlay's patch, then apply the overlay:</p>
   <pre class="snippet">{{.NewPoolsOverlay}}</pre>
+  {{end}}
 </section>
 <section class="card" id="candidate">
   <div class="card-title"><h2>Preview other keys</h2></div>

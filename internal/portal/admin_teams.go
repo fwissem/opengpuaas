@@ -160,9 +160,26 @@ func (s *Server) handleAdminTeamsPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page := &adminTeamsPage{OrgOn: td.keys.Org != "", AsOf: inv.GeneratedAt.UTC().Format("2006-01-02 15:04:05") + " UTC"}
+	// Only the rows the page shows are built, each from the objects of its
+	// team, found in one pass over the GPUTeams.
+	names := td.names()
+	total := len(names)
+	names = names[:min(total, settingsRowCap)]
+	byTeam := map[string][]v1alpha1.GPUTeam{}
+	for i := range td.objs {
+		byTeam[td.objs[i].Spec.Team] = append(byTeam[td.objs[i].Spec.Team], td.objs[i])
+	}
 	var rows []teamRow
-	for _, team := range td.names() {
-		pol := teams.Lookup(td.objs, team)
+	alerts, moreAlerts := 0, 0
+	alert := func(format string, args ...any) {
+		if alerts++; alerts <= maxTeamAlerts {
+			page.Alerts = append(page.Alerts, fmt.Sprintf(format, args...))
+		} else {
+			moreAlerts++
+		}
+	}
+	for _, team := range names {
+		pol := teams.Lookup(byTeam[team], team)
 		row := teamRow{Name: team, Org: strings.Join(td.snap.Orgs(team), ", "), Namespaces: td.snap.Namespaces(team),
 			NoObject: len(pol.Objects) == 0, Off: !pol.Enabled}
 		row.NoNamespace = len(row.Namespaces) == 0
@@ -170,16 +187,21 @@ func (s *Server) handleAdminTeamsPage(w http.ResponseWriter, r *http.Request) {
 			row.Pools = append(row.Pools, p.cell())
 			if p.Over {
 				row.Over = true
-				page.Alerts = append(page.Alerts, fmt.Sprintf("Team %s is over its quota on %s: %s used, limit %s. Nothing running is stopped: new reservations and renewals of the team are refused until its usage is under the limit.",
-					team, p.Title, gbText(&p.Used), gbText(p.Access.Limit)))
+				alert("Team %s is over its quota on %s: %s used, limit %s. Nothing running is stopped: "+
+					"new reservations and renewals of the team are refused until its usage is under the limit.",
+					team, p.Title, gbText(&p.Used), gbText(p.Access.Limit))
 			}
 		}
 		if row.Off {
-			page.Alerts = append(page.Alerts, fmt.Sprintf("Team %s is switched off: its reservations keep running to their end and are flagged; new reservations and renewals are refused.", team))
+			alert("Team %s is switched off: its reservations keep running to their end and are flagged; "+
+				"new reservations and renewals are refused.", team)
 		}
 		rows = append(rows, row)
 	}
-	page.Rows = newBounded(rows)
+	if moreAlerts > 0 {
+		page.Alerts = append(page.Alerts, fmt.Sprintf("and %d more warnings, for more teams over quota or switched off: see the Status column.", moreAlerts))
+	}
+	page.Rows = bounded[teamRow]{Total: total, Rows: rows}
 	data, ok := s.adminPage(w, r, id, "teams")
 	if !ok {
 		return
@@ -187,6 +209,9 @@ func (s *Server) handleAdminTeamsPage(w http.ResponseWriter, r *http.Request) {
 	data.AdminT = page
 	s.render(w, r, "admin_teams", data)
 }
+
+// maxTeamAlerts is the most warnings the Teams list writes; the rest is counted.
+const maxTeamAlerts = 10
 
 // capField is the cap of a namespace of the team in a pool's form.
 type capField struct{ Namespace, Value string }
@@ -401,7 +426,7 @@ func (tw *teamWrite) setEntry(e v1alpha1.TeamPool) {
 func (tw *teamWrite) commit(ctx context.Context, what string) {
 	s, w, r, id := tw.s, tw.w, tw.r, tw.id
 	back, backText := tw.back()
-	if equality.Semantic.DeepEqual(tw.old, tw.spec) {
+	if equality.Semantic.DeepEqual(canonicalTeamSpec(tw.old), canonicalTeamSpec(tw.spec)) {
 		redirectDone(w, r, back, "no-change")
 		return
 	}
@@ -483,6 +508,16 @@ func (s *Server) handleAdminTeamPoolSave(w http.ResponseWriter, r *http.Request,
 	}
 	tw.setEntry(next)
 	tw.commit(r.Context(), teamPoolChange(tw.team, pool, old, next))
+}
+
+// canonicalTeamSpec is spec with the caps of every pool in order, so that two
+// specs that differ only in the order oc left the caps in are equal.
+func canonicalTeamSpec(spec v1alpha1.GPUTeamSpec) v1alpha1.GPUTeamSpec {
+	c := *spec.DeepCopy()
+	for i := range c.Pools {
+		slices.SortFunc(c.Pools[i].NamespaceCaps, func(a, b v1alpha1.NamespaceCap) int { return cmp.Compare(a.Namespace, b.Namespace) })
+	}
+	return c
 }
 
 // poolDefault reads whether pool is a default pool now, from its GPUPool

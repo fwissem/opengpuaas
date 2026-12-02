@@ -443,3 +443,19 @@ func TestSettingsShowsNewPoolsDefaultAndPostsNothing(t *testing.T) {
 		t.Errorf("the settings page wrote: %v %v", s.kube.writes, s.kube.patches)
 	}
 }
+
+// TestSettingsDoesNotOfferToFlipAnUnknownSetting: when the policy parameters
+// cannot be read the current value is unknown, so the page shows no command
+// that sets "the other" value.
+func TestSettingsDoesNotOfferToFlipAnUnknownSetting(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	s.kube.paramsFailFrom = 2 // the keys are read, the setting is not
+	body := html.UnescapeString(s.do("GET", "/admin/settings", "root").Body.String())
+	if strings.Contains(body, `"newPoolsDefault"`) || strings.Contains(body, `newPoolsDefault: "`) {
+		t.Error("the page shows a command that sets newPoolsDefault though its value is unknown")
+	}
+	if !strings.Contains(body, "cannot be read now") {
+		t.Error("the page does not say the setting cannot be read")
+	}
+}

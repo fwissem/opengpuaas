@@ -496,7 +496,7 @@ func validDisplayName(v string) error {
 		return errDisplayName
 	}
 	for _, r := range v {
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == ' ' || r == ' ' {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == 0x2028 || r == 0x2029 {
 			return errDisplayName
 		}
 	}
