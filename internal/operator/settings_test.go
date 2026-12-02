@@ -270,7 +270,7 @@ func TestTransitionalPolicySettings(t *testing.T) {
 // the user wrote is checked strictly, and the message names both values.
 func TestDefaultDurationFollowsMax(t *testing.T) {
 	const domain = "apps.example.com"
-	hours := func(h time.Duration) *metav1.Duration { return &metav1.Duration{Duration: h * time.Hour} }
+	hours := func(h int) *metav1.Duration { return &metav1.Duration{Duration: time.Duration(h) * time.Hour} }
 	for name, c := range map[string]struct {
 		max, def *metav1.Duration
 		want     time.Duration
