@@ -2,6 +2,7 @@
 # preflight.sh - checks before installing OpenGPUaaS.
 #
 # Usage: scripts/preflight.sh [--print] [--skip-pull-check] [--pull-timeout SECONDS] [--check namespace-writers] <overlay dir>
+#        scripts/preflight.sh --check sharing --dump FILE
 #
 # Prints one line per check (PASS, WARN or FAIL, then a short reason) and
 # exits non-zero when any check fails. Apart from the image pull check it
@@ -22,6 +23,10 @@
 #   --pull-timeout N     seconds to wait per image (default 120)
 #   --check namespace-writers  run only check 16 (who can change namespaces); the
 #                        overlay dir is then optional (it names the team keys)
+#   --check sharing --dump FILE  run only check 17 (the sharing policy) on a dump
+#                        instead of the cluster: the lines the check reads
+#                        (see check_sharing), for a test; nothing is read from
+#                        the cluster or an overlay
 # Environment:
 #   PREFLIGHT_ACKNOWLEDGED_CLASSES  comma-separated DeviceClass names that
 #     check 14 does not report: classes outside the pools an administrator
@@ -40,13 +45,17 @@ print_only=0
 skip_pull=0
 pull_timeout=120
 only=""
+sh_dump=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --print) print_only=1; shift ;;
     --skip-pull-check) skip_pull=1; shift ;;
     --check)
-      [ "${2:-}" = namespace-writers ] || { echo "usage: --check namespace-writers" >&2; exit 2; }
+      case "${2:-}" in namespace-writers|sharing) ;; *) echo "usage: --check namespace-writers|sharing" >&2; exit 2 ;; esac
       only="$2"; shift 2 ;;
+    --dump)
+      [ -n "${2:-}" ] && [ -f "$2" ] || { echo "usage: --dump needs a file" >&2; exit 2; }
+      sh_dump="$2"; shift 2 ;;
     --pull-timeout)
       case "${2:-}" in ''|*[!0-9]*) echo "usage: --pull-timeout needs a number of seconds" >&2; exit 2 ;; esac
       pull_timeout="$2"; shift 2 ;;
@@ -56,6 +65,10 @@ while [ $# -gt 0 ]; do
 done
 if [ -z "$only" ] && [ $# -ne 1 ] || [ $# -gt 1 ] || { [ $# -eq 1 ] && [ ! -d "$1" ]; }; then
   echo "usage: $0 [--print] [--skip-pull-check] [--pull-timeout SECONDS] [--check namespace-writers] <overlay dir>" >&2
+  exit 2
+fi
+if { [ "$only" = sharing ] && [ -z "$sh_dump" ]; } || { [ -n "$sh_dump" ] && [ "$only" != sharing ]; }; then
+  echo "usage: --check sharing needs --dump FILE, and --dump only goes with --check sharing (check 17 runs in every full run)" >&2
   exit 2
 fi
 overlay="${1:-}"
@@ -296,7 +309,76 @@ $(cat "$nw_dir"/o*)"
   fi
 }
 
+# 17. The sharing policy (decision 15: slices shared between teams are MIG
+# slices only; time-slicing and MPS are never offered across teams). Two ways
+# let two claims, possibly of two teams, get one device: a pool DeviceClass
+# that carries a device configuration (config), and a device of a pool driver
+# that the driver lets several requests allocate (allowMultipleAllocations,
+# behind the DRAConsumableCapacity feature gate: a cluster without it has no
+# such field, which passes). The controller's claims carry none (the claim
+# policy), so the check reads only what the driver and the classes publish
+# (Rule 2). It proves the state now; nothing is refused at run time, and a
+# pool driver that starts publishing such a device later shows in the GPUPool
+# condition SharingSafe, which uses the same rule (internal/inventory). The
+# devices count over the driver, whatever class selects them, and over every
+# generation of a resource pool (the inventory reads the newest only).
+# check_sharing reads one dump, written from the cluster or by hand:
+#   @@pools a,b           the pool classes (the controller's --pools)
+#   @@drivers d1,d2       the drivers they pin (check 14)
+#   @@class NAME          each DeviceClass, then one @@config per configuration
+#   @@slices              then, per ResourceSlice, @@slice DRIVER and one
+#   @@dev NAME VALUE      per device, VALUE the allowMultipleAllocations or empty
+# A Go test (internal/pools TestPreflightSharingParity) runs this program on
+# the inventory's cases.
+IFS= read -r -d '' sh_awk <<'AWK' || true
+/^@@pools/ { np = split(substr($0, 9), pl, ","); next }
+/^@@drivers/ { nd = split(substr($0, 11), dl, ","); for (i = 1; i <= nd; i++) isdrv[dl[i]] = 1; next }
+/^@@class / { cls = substr($0, 9); next }
+/^@@config$/ { cfg[cls] = 1; next }
+/^@@slice / { drv = substr($0, 9); next }
+/^@@dev / { if ($3 == "true" && (drv in isdrv)) shared[drv]++; next }
+END {
+  for (i = 1; i <= np; i++) if (pl[i] in cfg) print "@@config " pl[i]
+  for (i = 1; i <= nd; i++) if (shared[dl[i]] > 0) print "@@shared " dl[i] " " shared[dl[i]]
+}
+AWK
+
+check_sharing() { # pools drivers: the live check; with $sh_dump the dump replaces the cluster and the arguments
+  if [ -n "$sh_dump" ]; then
+    sh_in="$(tr -d '\r' <"$sh_dump")"
+  elif ! sh_cls="$(oc get deviceclasses.resource.k8s.io -o 'jsonpath={range .items[*]}{"@@class "}{.metadata.name}{"\n"}{range .spec.config[*]}{"@@config\n"}{end}{end}' 2>&1)"; then
+    fail "pool sharing: cannot list the DeviceClasses: $(printf '%s' "$sh_cls" | head -n 1)"
+    return 0
+  elif ! sh_sl="$(oc get resourceslices.resource.k8s.io -o 'jsonpath={range .items[*]}{"@@slice "}{.spec.driver}{"\n"}{range .spec.devices[*]}{"@@dev "}{.name}{" "}{.allowMultipleAllocations}{"\n"}{end}{end}' 2>&1)"; then
+    fail "pool sharing: cannot list the ResourceSlices: $(printf '%s' "$sh_sl" | head -n 1)"
+    return 0
+  else
+    sh_in="$(printf '@@pools %s\n@@drivers %s\n%s\n@@slices\n%s\n' "$1" "$2" "$sh_cls" "$sh_sl" | tr -d '\r')"
+  fi
+  sh_out="$(printf '%s\n' "$sh_in" | LC_ALL=C awk "$sh_awk")"
+  sh_pools="$(printf '%s\n' "$sh_in" | sed -n 's/^@@pools //p' | head -n 1)"
+  sh_drivers="$(printf '%s\n' "$sh_in" | sed -n 's/^@@drivers //p' | head -n 1)"
+  sh_cfg="$(printf '%s\n' "$sh_out" | sed -n 's/^@@config //p' | tr '\n' ' ' | sed 's/ $//; s/ /, /g')"
+  sh_dev="$(printf '%s\n' "$sh_out" | sed -n 's/^@@shared //p' | awk 'NF == 2 {print $1 " (" $2 " device" ($2 == 1 ? "" : "s") ")"}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+  sh_why=""
+  [ -n "$sh_cfg" ] && sh_why="DeviceClasses with a device configuration: $sh_cfg"
+  [ -n "$sh_dev" ] && sh_why="$sh_why${sh_why:+; }drivers with devices that allow multiple allocations: $sh_dev"
+  if [ -n "$sh_why" ]; then
+    fail "pool sharing: $sh_why. Slices shared between teams must be MIG slices only, and time-slicing or MPS is never offered across teams: remove the configuration from the pool classes, and stop the driver from publishing devices that allow multiple allocations (or take their pools out of the pool list). Nothing is refused at run time; the GPUPool condition SharingSafe shows the same"
+  elif [ -z "$sh_drivers" ]; then
+    warn "pool sharing: no pool DeviceClass carries a device configuration, but the pool drivers are unknown (check 14), so the devices were not checked"
+  else
+    pass "pool sharing: no pool DeviceClass ($sh_pools) carries a device configuration and no device of the pool drivers ($sh_drivers) allows multiple allocations"
+  fi
+}
+
 if [ -n "$only" ]; then
+  if [ "$only" = sharing ]; then
+    check_sharing "" ""
+    echo "Result: $fails failed, $warns warnings"
+    [ "$fails" -eq 0 ]
+    exit
+  fi
   rendered=""
   kfail=0
   if [ -n "$overlay" ]; then
@@ -906,6 +988,9 @@ END {
   }
 }
 AWK
+pc_pools=""
+pc_drivers=""
+pc_unknown=""
 if [ "$dra_ok" -ne 1 ]; then
   warn "DeviceClasses outside the pools not checked (DRA API not served)"
 elif [ -z "$rendered" ]; then
@@ -1063,6 +1148,15 @@ else
 fi
 
 check_namespace_writers
+
+# 17. The sharing policy, on the pools and drivers of check 14.
+if [ "$dra_ok" -ne 1 ]; then
+  warn "pool sharing not checked (DRA API not served)"
+elif [ -z "$pc_pools" ]; then
+  warn "pool sharing not checked (the pools were not read: see check 14)"
+else
+  check_sharing "$pc_pools" "$pc_drivers"
+fi
 
 echo "Result: $fails failed, $warns warnings"
 [ "$fails" -eq 0 ]
