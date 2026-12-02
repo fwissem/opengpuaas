@@ -27,7 +27,7 @@ func TestNamespaceQuotaLimitsAssignments(t *testing.T) {
 	// The first pool, which newAssignment requests.
 	class := paramPools(t, policyParameters(t))[0]
 	ns := newTestNamespace(t, "quota")
-	optIn(t, ns)
+	joinTeam(t, ns)
 
 	res := corev1.ResourceName(class + ".deviceclass.resource.k8s.io/devices")
 	quota := &corev1.ResourceQuota{

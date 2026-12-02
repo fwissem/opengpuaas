@@ -1,7 +1,7 @@
 # Adds GPUReservation rights to the default edit and admin ClusterRoles, so
 # whoever can deploy in a namespace can also request a GPU there with oc or
-# GitOps. The gpureservation-policy admission policy keeps this to opted-in
-# namespaces and to the namespace's limits.
+# GitOps. The gpureservation-policy admission policy keeps this to namespaces
+# with a team and to the namespace's limits.
 #
 # Deliberately not granted:
 #  - gpureservations/status: the controller owns the status. The expiry date,

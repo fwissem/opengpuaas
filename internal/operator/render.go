@@ -278,7 +278,6 @@ func setSubjects(u *unstructured.Unstructured, ns string) error {
 func setParams(u *unstructured.Unstructured, s Settings) error {
 	data := map[string]any{
 		"pools":                    strings.Join(s.Pools, ","),
-		"optInLabel":               s.OptInLabel,
 		"teamLabel":                s.TeamLabel,
 		"organisationLabel":        s.OrganisationLabel,
 		"maxDuration":              formatDuration(s.MaxDuration),
@@ -304,7 +303,6 @@ func setPolicy(u *unstructured.Unstructured, s Settings) error {
 	literals := map[string]string{
 		"controllerServiceAccount":    celString(serviceAccount(s.Namespace, ControllerSA)),
 		"portalServiceAccount":        celString(serviceAccount(s.Namespace, PortalSA)),
-		"optInLabel":                  celString(s.OptInLabel),
 		"teamLabel":                   celString(s.TeamLabel),
 		"pools":                       celList(s.Pools),
 		"allocationPodImage":          celString(s.AllocationPodImage),
@@ -430,7 +428,6 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 		args = map[string]string{
 			"--pools":                      strings.Join(s.Pools, ","),
 			"--allocation-pod-image":       s.AllocationPodImage,
-			"--opt-in-label":               s.OptInLabel,
 			"--max-duration":               formatDuration(s.MaxDuration),
 			"--product-attribute":          s.ProductAttribute,
 			"--card-attribute":             s.CardAttribute,
@@ -445,7 +442,6 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 	case PortalDeployment:
 		image, resources = s.ApplicationImage, s.PortalResources
 		args = map[string]string{
-			"--opt-in-label":      s.OptInLabel,
 			"--pools":             strings.Join(s.Pools, ","),
 			"--product-attribute": s.ProductAttribute,
 			"--card-attribute":    s.CardAttribute,

@@ -97,8 +97,11 @@ type adminPoolQuota struct {
 
 // adminNamespaceQuotas is a namespace on the quotas page.
 type adminNamespaceQuotas struct {
-	Name    string
-	OptedIn bool
+	Name string
+	// Team is the namespace's team under the keys in force; HasTeam that it
+	// has one (a quota still needs the team label until step 6).
+	Team    string
+	HasTeam bool
 	Pools   []adminPoolQuota
 	// MaxDuration is the longest duration the portal asks for there, Limit
 	// says where it comes from.
@@ -109,7 +112,7 @@ type adminNamespaceQuotas struct {
 
 // adminQuotasPage is the data of the quotas page.
 type adminQuotasPage struct {
-	// All shows every namespace; else the opted-in ones and those that
+	// All shows every namespace; else those with a team and those that
 	// hold a GPU quota.
 	All        bool
 	Hidden     int
@@ -120,9 +123,13 @@ type adminQuotasPage struct {
 	// WritesDisabled says why the quota writes are disabled (the quota fence
 	// check, admin_fence.go); empty when they are enabled.
 	WritesDisabled string
-	// OptInLabel is the label a cluster administrator sets to enable a
-	// namespace (the portal writes no namespace).
-	OptInLabel string
+	// TeamLabel is the team label key a cluster administrator sets to give a
+	// namespace its team (the portal writes no namespace); empty when it
+	// cannot be read.
+	TeamLabel string
+	// Problem says why the page is incomplete (the team label key cannot be
+	// read); empty when it is not.
+	Problem string
 }
 
 func (s *Server) handleAdminQuotasPage(w http.ResponseWriter, r *http.Request) {
@@ -130,7 +137,15 @@ func (s *Server) handleAdminQuotasPage(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	page := &adminQuotasPage{All: r.URL.Query().Get(queryAll) != "", Namespaces: []adminNamespaceQuotas{}, ClusterMax: formatDuration(s.cfg.MaxDuration)}
 	page.WritesDisabled = s.quotaWritesDisabled()
-	page.OptInLabel = s.cfg.OptInLabel
+	keys, err := s.teamKeys(ctx)
+	if err != nil {
+		// No namespace's team is known: every namespace is shown, none as
+		// without a team.
+		s.log.Warn("the team label key cannot be read", "error", err)
+		page.Problem = "The team label key cannot be read now: the namespaces' teams are not known, every namespace is shown, and no quota can be created."
+		page.All = true
+	}
+	page.TeamLabel = keys.Team
 	var nsList corev1.NamespaceList
 	if err := s.kube.List(ctx, &nsList); err != nil {
 		s.log.Error("listing the namespaces failed", "error", err)
@@ -155,7 +170,8 @@ func (s *Server) handleAdminQuotasPage(w http.ResponseWriter, r *http.Request) {
 	slices.SortFunc(nsList.Items, func(a, b corev1.Namespace) int { return strings.Compare(a.Name, b.Name) })
 	for i := range nsList.Items {
 		n := &nsList.Items[i]
-		v := adminNamespaceQuotas{Name: n.Name, OptedIn: n.Labels[s.cfg.OptInLabel] == OptInValue, System: sysns.IsSystem(n.Name)}
+		v := adminNamespaceQuotas{Name: n.Name, Team: keys.TeamOf(n.Labels), System: sysns.IsSystem(n.Name)}
+		v.HasTeam = v.Team != ""
 		anyGPU := false
 		for _, pool := range s.cfg.Pools {
 			pq := adminPoolQuota{Pool: pool, ManagedName: managedQuotaName(pool), Others: []quotaObject{}}
@@ -177,10 +193,10 @@ func (s *Server) handleAdminQuotasPage(w http.ResponseWriter, r *http.Request) {
 					pq.Others = append(pq.Others, o)
 				}
 			}
-			pq.CanCreate = pq.Managed == nil && v.OptedIn
+			pq.CanCreate = pq.Managed == nil && v.HasTeam
 			v.Pools = append(v.Pools, pq)
 		}
-		if !page.All && !v.OptedIn && !anyGPU {
+		if !page.All && !v.HasTeam && !anyGPU {
 			page.Hidden++
 			continue
 		}
@@ -271,9 +287,15 @@ func (s *Server) handleAdminQuotaCreate(w http.ResponseWriter, r *http.Request, 
 		s.refuseUnavailable(w, r)
 		return
 	}
-	if obj.Labels[s.cfg.OptInLabel] != OptInValue {
+	keys, err := s.teamKeys(ctx)
+	if err != nil {
+		s.log.Error("the team label key cannot be read", "error", err)
+		s.refuseUnavailable(w, r)
+		return
+	}
+	if keys.TeamOf(obj.Labels) == "" {
 		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Quota refused",
-			"Namespace "+ns+" is not enabled for GPUs: ask a cluster administrator to enable it (oc label --overwrite namespace "+ns+" "+s.cfg.OptInLabel+"=true) before giving it a GPU quota.")
+			"Namespace "+ns+" has no team: ask a cluster administrator to set the label "+keys.Team+" (oc label namespace "+ns+" "+keys.Team+"=<team>) before giving it a GPU quota.")
 		return
 	}
 	q := &corev1.ResourceQuota{

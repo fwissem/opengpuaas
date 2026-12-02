@@ -2,7 +2,8 @@
 # (docs/architecture.md, section 9, "Constraining the controller itself"):
 #  - create only the claim a GPUReservation needs, in one of the three shapes
 #    internal/controller/claim.go builds, controlled by the assignment,
-#    carrying the project label, in opted-in namespaces. The claim has one
+#    carrying the project label, in namespaces with a team (the team label
+#    set, not empty). The claim has one
 #    request "gpu", which is either
 #      * an exact request for one device of one of the GPU pools (--packing=none,
 #        or no card to prefer), or
@@ -17,7 +18,7 @@
 #    constraints, and the exact request no admin access (alternatives have no
 #    such field). Anything else is denied;
 #  - delete only claims carrying the project label, in any namespace (an
-#    assignment whose namespace was opted out must still be released);
+#    assignment whose namespace lost its team must still be released);
 #  - never update a claim's main resource;
 #  - on the status of a claim controlled by a GPUReservation, only add or
 #    remove the entry of that assignment in reservedFor, and clear the
@@ -62,13 +63,12 @@ spec:
     # overlay addresses them by index).
     - name: controllerServiceAccount
       expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
-    - name: optInLabel
-      expression: '"opengpuaas/enabled"'
-    - name: pools
-      expression: '["gpu-a.example.com", "gpu-b.example.com"]'
-    # The team label key (unused until the team label replaces optInLabel).
+    # The team label key: the example overlay's replacements copy
+    # data.teamLabel of the parameter ConfigMap here, the operator sets it.
     - name: teamLabel
       expression: '"opengpuaas.io/team"'
+    - name: pools
+      expression: '["gpu-a.example.com", "gpu-b.example.com"]'
     # Which request this is.
     - name: isController
       expression: request.userInfo.username == variables.controllerServiceAccount
@@ -80,11 +80,12 @@ spec:
       expression: variables.isController && request.operation in ["CREATE", "DELETE"]
     - name: checkStatus
       expression: variables.isController && variables.isStatus
-    - name: optedIn
+    # The namespace has a team: the team label set, not empty.
+    - name: teamed
       expression: >-
         has(namespaceObject.metadata.labels) &&
-        variables.optInLabel in namespaceObject.metadata.labels &&
-        namespaceObject.metadata.labels[variables.optInLabel] == "true"
+        variables.teamLabel in namespaceObject.metadata.labels &&
+        namespaceObject.metadata.labels[variables.teamLabel] != ""
     # The claim being created, deleted or whose status is written. For a
     # status write the stored object is authoritative for metadata.
     - name: claim
@@ -145,11 +146,11 @@ spec:
       message: "the GPU portal controller never updates claims; it creates and deletes them and writes their status"
       reason: Forbidden
     # Creation and deletion.
-    - expression: "!variables.checkCreate || variables.optedIn"
-      message: "the GPU portal controller may create claims only in opted-in namespaces"
+    - expression: "!variables.checkCreate || variables.teamed"
+      message: "the GPU portal controller may create claims only in namespaces with a team"
       messageExpression: >-
-        "the GPU portal controller may create claims only in namespaces labelled " +
-        variables.optInLabel + "=true, and " + request.namespace + " is not"
+        "the GPU portal controller may create claims only in namespaces with a team (label " +
+        variables.teamLabel + "), and " + request.namespace + " has none"
       reason: Forbidden
     - expression: "!variables.checkCreateOrDelete || variables.hasProjectLabel"
       message: "the GPU portal controller may create and delete only claims labelled app.kubernetes.io/part-of=opengpuaas"

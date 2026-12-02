@@ -57,7 +57,7 @@ func TestAdminPageLoadBounded(t *testing.T) {
 			s.kube.mu.Lock()
 			for i := range tc.namespaces {
 				ns := fmt.Sprintf("load-%03d", i)
-				s.kube.namespaces[ns] = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: map[string]string{DefaultOptInLabel: "true"}}}
+				s.kube.namespaces[ns] = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: teamed(ns)}}
 			}
 			for i := range tc.events {
 				s.kube.events = append(s.kube.events, assignmentEvent(fmt.Sprintf("load-%03d", i%max(tc.namespaces, 1)), fmt.Sprintf("gpu-%02d", i%20),
