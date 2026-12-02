@@ -1,8 +1,8 @@
 # Pool C driver instance: driver gpu-c.example.com, model SIM-C-80GB.
-# Pool A (daemonset-a.yaml) is identical apart from the names marked "pool". Both
-# use the same image; the kubelet plugin directory, registration socket, CDI
-# spec kind and checkpoint file are all derived from DRIVER_NAME, so the
-# instances coexist on a node. Health and metrics ports are pod ports (no
+# Pools A and B (daemonset-a.yaml, daemonset-b.yaml) are identical apart from the
+# names marked "pool". All three use the same image; the kubelet plugin directory,
+# registration socket, CDI spec kind and checkpoint file are all derived from
+# DRIVER_NAME, so the instances coexist on a node. Health and metrics ports are pod ports (no
 # hostNetwork), so they do not collide either.
 apiVersion: apps/v1
 kind: DaemonSet
