@@ -23,6 +23,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/quota"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -594,7 +595,7 @@ func quotaHeldBy(items []v1alpha1.GPUReservation, cardMemory map[string]*resourc
 		a := &items[i]
 		if quota.HeldByStatus(a) {
 			// Shown figures only: a card memory not known counts 0 here.
-			h, _ := quota.HoldingOf(a, false, cardMemory[a.Spec.Pool])
+			h, _ := quota.HoldingOf(a, reservation.LifetimeActive(a), cardMemory[a.Spec.Pool])
 			out[a.Spec.Pool] = append(out[a.Spec.Pool], h)
 		}
 	}

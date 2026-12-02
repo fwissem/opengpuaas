@@ -497,3 +497,32 @@ func TestInventoryCatalogFollowsNewPoolsDefault(t *testing.T) {
 		})
 	}
 }
+
+// TestQuotaHeldByFlagsActiveLifetime: the holdings judged from the status
+// mark an active Lifetime (approved, condition True), and only that one.
+func TestQuotaHeldByFlagsActiveLifetime(t *testing.T) {
+	t.Parallel()
+	held := func(name string, kind v1alpha1.ReservationKind, approved, active bool) v1alpha1.GPUReservation {
+		ga := v1alpha1.GPUReservation{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns"},
+			Spec:       v1alpha1.GPUReservationSpec{Pool: "pool-a", Memory: ptr.To(resource.MustParse("20Gi")), Kind: kind},
+			Status:     v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhaseReserved},
+		}
+		if approved {
+			ga.Spec.Approval = &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "admin"}
+		}
+		if active {
+			ga.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionLifetime, Status: metav1.ConditionTrue,
+				Reason: v1alpha1.ReasonLifetimeActive}}
+		}
+		return ga
+	}
+	got := quotaHeldBy([]v1alpha1.GPUReservation{
+		held("timed", v1alpha1.KindTimed, false, false),
+		held("requested", v1alpha1.KindLifetime, false, false),
+		held("active", v1alpha1.KindLifetime, true, true),
+	}, nil)["pool-a"]
+	if len(got) != 3 || got[0].Lifetime || got[1].Lifetime || !got[2].Lifetime {
+		t.Errorf("holdings %+v, want only the active Lifetime flagged", got)
+	}
+}

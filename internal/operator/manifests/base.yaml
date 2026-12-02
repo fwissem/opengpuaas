@@ -2279,6 +2279,10 @@ spec:
     message: the GPU portal controller may delete only an expired GPUReservation (phase
       Expired, condition Expired True) with a published deletion date (status.deleteAfter)
     reason: Forbidden
+  - expression: '!variables.checkDelete || !variables.lifetimeActive'
+    message: the GPU portal controller never deletes an active Lifetime reservation;
+      an administrator deletes it
+    reason: Forbidden
   - expression: '!variables.checkUpdate || (has(object.metadata.ownerReferences) ==
       has(oldObject.metadata.ownerReferences) && (!has(object.metadata.ownerReferences)
       || object.metadata.ownerReferences == oldObject.metadata.ownerReferences))'
@@ -2306,6 +2310,11 @@ spec:
     name: expiredCondition
   - expression: has(oldObject.status) && has(oldObject.status.deleteAfter)
     name: hasDeleteAfter
+  - expression: has(oldObject.spec.kind) && oldObject.spec.kind == "Lifetime" && has(oldObject.spec.approval)
+      && oldObject.spec.approval.decision == "Approved" && has(oldObject.status) &&
+      has(oldObject.status.conditions) && oldObject.status.conditions.exists(c, c.type
+      == "Lifetime" && c.status == "True")
+    name: lifetimeActive
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy

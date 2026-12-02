@@ -19,6 +19,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/quota"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -44,6 +45,16 @@ const (
 	metricReservationsIdle      = "opengpuaas_reservations_idle"
 	metricReservationsUnknown   = "opengpuaas_reservations_usage_unknown"
 	metricReservationsOversized = "opengpuaas_reservations_oversized"
+
+	metricAssignmentsByKind        = "opengpuaas_assignments_by_kind"
+	metricLifetimeAwaitingApproval = "opengpuaas_lifetime_awaiting_approval"
+	metricTeamLifetimeLimit        = "opengpuaas_team_lifetime_limit_bytes"
+	metricTeamLifetimeUsed         = "opengpuaas_team_lifetime_used_bytes"
+
+	// Values of the kind label of metricAssignmentsByKind: a Lifetime request
+	// not active (awaiting, refused or over the limit) and an active one.
+	kindLifetimeRequested = "Lifetime-requested"
+	kindLifetimeActive    = string(v1alpha1.KindLifetime)
 
 	// ExpiringWindow is how close to its end an assignment counts as
 	// expiring (metricAssignmentsExpiring).
@@ -96,6 +107,23 @@ var (
 	namespaceCapDesc = prometheus.NewDesc(metricNamespaceCap,
 		"The cap a team's GPUTeam sets on one of its namespaces in a pool, in bytes. Only caps that are set.",
 		[]string{"namespace", "pool"}, nil)
+	// The reservation kinds (step 7k3): kinds and phases are fixed sets,
+	// pools come from --pools.
+	assignmentsByKindDesc = prometheus.NewDesc(metricAssignmentsByKind,
+		"GPUReservations by kind (Timed; Lifetime-requested: a Lifetime request not active, awaiting a decision, "+
+			"refused or over its team's lifetime limit; Lifetime: active, it never expires), pool and phase.",
+		[]string{"kind", "pool", "phase"}, nil)
+	lifetimeAwaitingDesc = prometheus.NewDesc(metricLifetimeAwaitingApproval,
+		"Lifetime requests of a pool no administrator has decided on yet. Failed and deleted ones are not counted.",
+		[]string{"pool"}, nil)
+	teamLifetimeLimitDesc = prometheus.NewDesc(metricTeamLifetimeLimit,
+		"The GPU memory a team's active Lifetime reservations may hold in a pool, in bytes: its GPUTeam's "+
+			"lifetimeLimit for the pool, else the pool's, else 0. Counted inside the team quota.",
+		[]string{"team", "pool"}, nil)
+	teamLifetimeUsedDesc = prometheus.NewDesc(metricTeamLifetimeUsed,
+		"The GPU memory a team's active Lifetime reservations hold in a pool, in bytes, counted as the team quota is.",
+		[]string{"team", "pool"}, nil)
+
 	// The service levels (step 7k1): bounded by the configured levels (at
 	// most 8) plus <none>.
 	namespacesByLevelDesc = prometheus.NewDesc(metricNamespacesByLevel,
@@ -214,6 +242,7 @@ func (c *stateCollector) setSource(src *stateSource) {
 func (c *stateCollector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{assignmentsDesc, expiringDesc, expiredDesc,
 		teamQuotaLimitDesc, teamQuotaUsedDesc, teamPoolOpenDesc, namespaceQuotaUsedDesc, namespaceCapDesc,
+		assignmentsByKindDesc, lifetimeAwaitingDesc, teamLifetimeLimitDesc, teamLifetimeUsedDesc,
 		namespacesByLevelDesc, idleDesc, unknownDesc, oversizedDesc} {
 		ch <- d
 	}
@@ -309,6 +338,11 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 
 	counts := map[assignmentKey]int{}
 	expiring, expired := map[poolNamespace]int{}, map[poolNamespace]int{}
+	byKind := map[[3]string]int{}
+	awaiting := make(map[string]int, len(src.pools))
+	for _, p := range src.pools {
+		awaiting[p] = 0
+	}
 	// The usage gauges, keyed by [pool, team] and [pool, size].
 	idle, unknown, oversized := map[[2]string]int{}, map[string]int{}, map[[2]string]int{}
 	for i := range gas.Items {
@@ -329,6 +363,17 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 			phase = phaseNone
 		}
 		counts[assignmentKey{phase, pool, size, ga.Namespace}]++
+		kind := string(v1alpha1.KindTimed)
+		switch {
+		case reservation.LifetimeActive(ga):
+			kind = kindLifetimeActive
+		case ga.Spec.Kind == v1alpha1.KindLifetime:
+			kind = kindLifetimeRequested
+			if ga.Spec.Approval == nil && ga.DeletionTimestamp.IsZero() && ga.Status.Phase != v1alpha1.PhaseFailed {
+				awaiting[pool]++
+			}
+		}
+		byKind[[3]string{kind, pool, phase}]++
 
 		if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionIdle); c != nil && ga.DeletionTimestamp.IsZero() {
 			k := [2]string{pool, ga.Status.Team}
@@ -345,7 +390,8 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 			}
 		}
 
-		// As applyExpiry: a failed assignment does not expire.
+		// As applyExpiry: a failed assignment does not expire, and an active
+		// Lifetime has no expiry.
 		if ga.Status.ExpiresAt == nil || !ga.DeletionTimestamp.IsZero() || ga.Status.Phase == v1alpha1.PhaseFailed {
 			continue
 		}
@@ -367,6 +413,12 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 	}
 	for k, n := range expired {
 		ch <- prometheus.MustNewConstMetric(expiredDesc, prometheus.GaugeValue, float64(n), k.pool, k.namespace)
+	}
+	for k, n := range byKind {
+		ch <- prometheus.MustNewConstMetric(assignmentsByKindDesc, prometheus.GaugeValue, float64(n), k[0], k[1], k[2])
+	}
+	for p, n := range awaiting {
+		ch <- prometheus.MustNewConstMetric(lifetimeAwaitingDesc, prometheus.GaugeValue, float64(n), p)
 	}
 	for k, n := range idle {
 		ch <- prometheus.MustNewConstMetric(idleDesc, prometheus.GaugeValue, float64(n), k[0], k[1])
@@ -406,8 +458,13 @@ func collectQuota(ctx context.Context, src *stateSource, keys teams.Keys, nss []
 	if err := src.reader.List(ctx, &gts); err != nil {
 		return err
 	}
-	held, err := holdings(func(ns string) (string, error) { return teamOf[ns], nil }, "", gas, "",
-		claimHeld(ctx, src.reader), pools.ChargedCardMemories(gps), false)
+	teamOfNS := func(ns string) (string, error) { return teamOf[ns], nil }
+	cardMemories := pools.ChargedCardMemories(gps)
+	held, err := holdings(teamOfNS, "", gas, "", claimHeld(ctx, src.reader), cardMemories, false)
+	if err != nil {
+		return err
+	}
+	life, err := lifetimeHoldings(teamOfNS, gas, cardMemories, false)
 	if err != nil {
 		return err
 	}
@@ -432,6 +489,9 @@ func collectQuota(ctx context.Context, src *stateSource, keys teams.Keys, nss []
 				gauge(teamQuotaLimitDesc, bytes(*a.Limit), team, a.Pool)
 			}
 			gauge(teamQuotaUsedDesc, bytes(used), team, a.Pool)
+			lifeUsed, _, _ := quota.Usage(quota.Limits{}, life[a.Pool][team])
+			gauge(teamLifetimeLimitDesc, bytes(a.LifetimeLimit), team, a.Pool)
+			gauge(teamLifetimeUsedDesc, bytes(lifeUsed), team, a.Pool)
 			open := 0.0
 			if a.Open {
 				open = 1
