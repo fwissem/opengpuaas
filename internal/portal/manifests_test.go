@@ -955,8 +955,6 @@ func TestPortalRole(t *testing.T) {
 		"opengpuaas.io/gpupools": read,
 		// The portal reads namespaces and writes none (step 5b).
 		"/namespaces": read,
-		// Admin view, /admin/quotas: the quotas the portal manages; no update.
-		"/resourcequotas": append(slices.Clone(read), "create", "patch", "delete"),
 		// Admin view, /admin: the history, and the events of admin writes.
 		"/events":                                   {"list", "create"},
 		"authentication.k8s.io/tokenreviews":        {"create"},
@@ -966,7 +964,7 @@ func TestPortalRole(t *testing.T) {
 		"opengpuaas.io/gputeams":               read,
 		"oauth.openshift.io/oauthaccesstokens": {"get"},
 	}
-	banned := []string{"pods", "secrets", "configmaps", "resourceclaims", "resourceclaimtemplates"}
+	banned := []string{"pods", "secrets", "configmaps", "resourceclaims", "resourceclaimtemplates", "resourcequotas"}
 	got := map[string][]string{}
 	for _, rule := range role.Rules {
 		if len(rule.NonResourceURLs) > 0 || len(rule.ResourceNames) > 0 {
@@ -1062,16 +1060,15 @@ func TestPortalRole(t *testing.T) {
 
 // TestPortalRoleAdminAdditions checks the rules the Admin view added, each
 // its own rule with exactly its verbs and a comment naming its page: list
-// and create on core events (/admin), create, patch and delete on
-// resourcequotas (/admin/quotas). DeviceClasses stay read only: the portal
-// creates no pool. Namespaces stay read only too (step 5b).
+// and create on core events (/admin). DeviceClasses stay read only: the portal
+// creates no pool. Namespaces stay read only too (step 5b), and the portal has
+// no right on resourcequotas at all (step 6c).
 func TestPortalRoleAdminAdditions(t *testing.T) {
 	t.Parallel()
 	var role rbacv1.ClusterRole
 	decodeOne(t, "portal/clusterrole.yaml", &role)
 	want := []rbacv1.PolicyRule{
 		{APIGroups: []string{""}, Resources: []string{"events"}, Verbs: []string{"list", "create"}},
-		{APIGroups: []string{""}, Resources: []string{"resourcequotas"}, Verbs: []string{"create", "patch", "delete"}},
 	}
 	for _, w := range want {
 		if !slices.ContainsFunc(role.Rules, func(r rbacv1.PolicyRule) bool {
@@ -1093,7 +1090,7 @@ func TestPortalRoleAdminAdditions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, page := range []string{"# Admin view, /admin (", "# Admin view, /admin/quotas:"} {
+	for _, page := range []string{"# Admin view, /admin ("} {
 		if !strings.Contains(string(data), page) {
 			t.Errorf("no rule comment names the page: %q", page)
 		}
@@ -1158,24 +1155,29 @@ func TestPoolsArgIndices(t *testing.T) {
 	}
 }
 
-// TestQuotaFenceDenialMatchesPolicy checks that the denial the quota fence
-// check waits for is the message of portal-quota-protection's first
-// validation, the rule the probe (no label) breaks first.
-func TestQuotaFenceDenialMatchesPolicy(t *testing.T) {
+// TestPortalHasNoResourceQuotaRights: no rule of the portal's ClusterRole names
+// resourcequotas, and the policy that fenced the portal's quota writes is gone
+// from the base, its kustomization and the overlay example.
+func TestPortalHasNoResourceQuotaRights(t *testing.T) {
 	t.Parallel()
-	docs := manifestDocs(t, "policies/portal-quota-protection.yaml")
-	var p admissionregistrationv1.ValidatingAdmissionPolicy
-	if err := yaml.Unmarshal(docs[0], &p); err != nil {
-		t.Fatal(err)
+	var role rbacv1.ClusterRole
+	decodeOne(t, "portal/clusterrole.yaml", &role)
+	for _, r := range role.Rules {
+		if slices.Contains(r.Resources, "resourcequotas") {
+			t.Errorf("the portal role has the rule %+v on resourcequotas", r)
+		}
 	}
-	if p.Name != "portal-quota-protection" || len(p.Spec.Validations) == 0 {
-		t.Fatalf("policy %s with %d validations", p.Name, len(p.Spec.Validations))
+	if _, err := os.Stat(filepath.Join(baseDir, "policies/portal-quota-protection.yaml")); err == nil {
+		t.Error("policies/portal-quota-protection.yaml still exists")
 	}
-	if got := p.Spec.Validations[0].Message; !strings.HasPrefix(got, fenceDenial) {
-		t.Errorf("first validation message %q, the fence check waits for %q", got, fenceDenial)
-	}
-	if !strings.Contains(p.Spec.Validations[0].Expression, "app.kubernetes.io/managed-by") {
-		t.Errorf("the first validation is not the label rule: %s", p.Spec.Validations[0].Expression)
+	for _, f := range []string{"policies/kustomization.yaml", "../overlays/example/kustomization.yaml"} {
+		data, err := os.ReadFile(filepath.Join(baseDir, f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "portal-quota-protection") {
+			t.Errorf("%s still names portal-quota-protection", f)
+		}
 	}
 }
 

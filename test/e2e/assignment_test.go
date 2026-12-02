@@ -47,19 +47,17 @@ func requireAssignmentAPI(t *testing.T) {
 	t.Fatalf("%s is served but has no gpureservations resource (install the CRD from deploy/base/crd)", gv)
 }
 
-// joinTeam puts the namespace in a team and gives it access to every pool
-// (a generous quota for each), so the scenarios that do not test access keep
-// working. The team is the namespace's own name unless one is given, so that
-// team-wide settings (step 6 quotas) never couple two tests.
+// joinTeam puts the namespace in a team: the pools are default and carry no
+// limit, so the scenarios that do not test access keep working. The team is the
+// namespace's own name unless one is given, so that team-wide settings (step 6
+// quotas) never couple two tests.
 func joinTeam(t *testing.T, ns string, team ...string) {
 	t.Helper()
 	labelTeam(t, ns, team...)
-	grantPools(t, ns)
 }
 
 // labelTeam sets the namespace's team label, as a cluster administrator does,
-// and nothing else: without a quota for a pool it has no access to it. The
-// key is the one in force, read from the policy parameters; the team is the
+// and nothing else. The key is the one in force, read from the policy parameters; the team is the
 // namespace's own name unless one is given.
 func labelTeam(t *testing.T, ns string, team ...string) {
 	t.Helper()

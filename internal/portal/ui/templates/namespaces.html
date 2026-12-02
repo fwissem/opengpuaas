@@ -2,7 +2,7 @@
 {{define "content"}}
 <div class="page-header">
   <h1>My namespaces</h1>
-  <p class="muted">The GPU assignments and the GPU quota of the namespaces you can deploy to (or only view).
+  <p class="muted">The GPU assignments, and your team's GPU quota, of the namespaces you can deploy to (or only view).
     {{if .NS.AnyWritable}}<a href="/assign">Assign a GPU to a namespace</a>{{end}}</p>
 </div>
 {{$csrf := .CSRF}}{{$field := .CSRFField}}
@@ -33,24 +33,32 @@
     {{else}}<p class="muted">The team has no other namespace.</p>{{end}}
   </div>
   {{else if .NoTeam}}<p class="muted">{{.NoTeam}}</p>{{end}}
-  <h3>GPU quota</h3>
-  <table class="table">
-    <thead><tr><th scope="col">Pool</th><th scope="col">Access</th><th scope="col" class="num">Devices used</th><th scope="col" class="num">Devices allowed</th></tr></thead>
+  {{if .Team}}
+  <h3>GPU quota of team {{.Team}}</h3>
+  {{if .PoolsProblem}}<p class="muted">{{.PoolsProblem}}</p>
+  {{else}}
+  <p class="muted">Figures as of {{.PoolsAsOf}}. The controller decides; this page can trail it by a moment.</p>
+  <table class="table" id="quota-{{.Name}}">
+    <thead><tr><th scope="col">Pool</th><th scope="col">Access</th><th scope="col" class="num">Team used</th><th scope="col" class="num">Limit</th><th scope="col" class="num">Remaining</th></tr></thead>
     <tbody>
-    {{range .Quotas}}
-      <tr>
+    {{range .Pools}}
+      <tr id="quota-{{$ns.Name}}-{{.Pool}}">
         <th scope="row">{{.Title}}
-          <details><summary>Raw name</summary><code>{{.Pool}}</code></details></th>
-        <td>{{if .Access}}<span class="label label-green">Granted</span>{{else}}<span class="label">No quota (NoPoolAccess)</span>{{end}}</td>
-        <td class="num">{{if .Used}}{{.Used}}{{else}}-{{end}}</td>
-        <td class="num">{{if .Hard}}{{.Hard}}{{else}}-{{end}}</td>
+          <details><summary>Raw name</summary><code>{{.Pool}}</code></details>
+          {{if .Cap}}<p class="muted">{{.Cap}}</p>{{end}}</th>
+        <td>{{if .Open}}<span class="label label-green">{{.Access}}</span>{{else}}<span class="label">{{.Access}}</span>{{end}}</td>
+        <td class="num">{{.Used}}{{if .Bar}} <progress class="bar{{if .Over}} bar-over{{end}}" max="100" value="{{.Percent}}">{{.Percent}}%</progress>{{end}}</td>
+        <td class="num">{{.Limit}}</td>
+        <td class="num">{{.Remaining}}</td>
       </tr>
     {{end}}
     </tbody>
   </table>
+  {{end}}
+  {{end}}
   <h3>Assignments</h3>
   {{if .AssignmentsHidden}}
-  <p class="muted">You may not list the GPU assignments of this namespace; only its quota is shown.</p>
+  <p class="muted">You may not list the GPU assignments of this namespace.</p>
   {{else}}
   {{range .Assignments}}
   <div class="assignment" id="{{.Anchor}}">
@@ -63,6 +71,7 @@
     {{if .StopText}}<div class="alert alert-warning" role="status">This assignment is being released and pods still use its claim. Unless they stop first, the controller stops them on {{.StopText}}, each within its own termination grace period; the GPU then goes back to the pool.</div>
     {{else if .Expired}}<div class="alert alert-warning" role="status">This assignment has expired. {{if .DeleteText}}Unless it is renewed, it will be deleted on {{.DeleteText}}{{else}}Unless it is renewed, it will be deleted when its grace period ends{{end}}: the controller then stops the pods that still use its claim and releases the GPU. Until then the workload keeps running.</div>{{end}}
     {{if .Notice}}<div class="alert alert-warning" role="status">{{.Notice}}</div>{{end}}
+    {{range .Holds}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
     <dl class="facts">
       <dt>Pool and size</dt><dd>{{.PoolTitle}}, {{.Memory}}</dd>
       <dt>Status</dt><dd>{{if .Reason}}{{.Reason}}{{else}}-{{end}}{{if .Message}} <span class="muted">{{.Message}}</span>{{end}}</dd>

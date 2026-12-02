@@ -70,12 +70,7 @@ func (r *GPUReservationReconciler) poolNotOpen(ga *v1alpha1.GPUReservation, a po
 }
 
 func poolNotOpenMessage(ga *v1alpha1.GPUReservation, a pools.Access) string {
-	if a.Why == v1alpha1.UsageAccessSwitchedOff {
-		return fmt.Sprintf("pool %s is not open to team %s: an administrator switched it off for the team; "+
-			"the request waits until it is switched on again", ga.Spec.Pool, ga.Status.Team)
-	}
-	return fmt.Sprintf("pool %s is not open to team %s: it is not a default pool and not granted to the team; "+
-		"the request waits until an administrator grants it or marks it default", ga.Spec.Pool, ga.Status.Team)
+	return pools.NotOpenMessage(ga.Spec.Pool, ga.Status.Team, a.Why)
 }
 
 // overQuota refuses a request over its team's quota (ReasonOverQuota) or its

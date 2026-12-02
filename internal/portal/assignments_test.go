@@ -14,7 +14,7 @@ import (
 
 // TestNamespacesPageReadsOncePerRequest: the API calls of My namespaces do
 // not grow with the number of the user's namespaces, and every namespace is
-// still shown with its quota and its assignments.
+// still shown with its assignments.
 func TestNamespacesPageReadsOncePerRequest(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
@@ -28,7 +28,6 @@ func TestNamespacesPageReadsOncePerRequest(t *testing.T) {
 		reader.namespaces = append(reader.namespaces, namespace(ns, teamed(ns)))
 		s.kube.mu.Lock()
 		s.kube.namespaces[ns] = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: teamed(ns)}}
-		s.kube.quotas = append(s.kube.quotas, quota(ns, "gpus", map[string]int64{"pool-a": 1}, nil))
 		s.kube.mu.Unlock()
 		s.sar.rules = append(s.sar.rules,
 			rule{"alice", "list", "", "pods", "", ns},
@@ -62,8 +61,8 @@ func TestNamespacesPageReadsOncePerRequest(t *testing.T) {
 			}
 		}
 	}
-	// team-b is writable and has its quota: the page shows both.
-	if !strings.Contains(body, `id="team-b"`) || !strings.Contains(body, "Granted") {
+	// team-b is writable and has a team: the page shows both.
+	if !strings.Contains(body, `id="team-b"`) || !strings.Contains(body, "open, default pool") {
 		t.Error("the page lost team-b or its quota")
 	}
 	if !strings.Contains(body, "Longest duration: 1h30m") {
@@ -77,7 +76,7 @@ func TestNamespacesPageReadsOncePerRequest(t *testing.T) {
 	}
 	s.kube.mu.Unlock()
 	lists1, gets1 := s.kube.apiCalls()
-	// One list of the namespaces, one of the quotas, one of the assignments.
+	// One list of the namespaces, one of the assignments, one of the GPUTeams.
 	if lists := lists1 - lists0; lists > 3 {
 		t.Errorf("GET /namespaces made %d lists for %d namespaces, want at most 3", lists, extra+2)
 	}
@@ -90,8 +89,9 @@ func TestNamespacesPageReadsOncePerRequest(t *testing.T) {
 }
 
 // TestNamespacesPageFewNamespaces: a user with few namespaces costs one get
-// of each namespace and one list of its quotas and of its assignments, not
-// the cluster-wide lists; the single-namespace API costs one namespace.
+// of each namespace and one list of its assignments, not the cluster-wide
+// lists, and one list of the GPUTeams; the single-namespace API costs one
+// namespace.
 func TestNamespacesPageFewNamespaces(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
@@ -105,11 +105,11 @@ func TestNamespacesPageFewNamespaces(t *testing.T) {
 		lists, gets int
 	}{
 		// alice has team-b and team-c, and may list the assignments of both:
-		// the namespaces and the policy parameters, a quota list and an
-		// assignment list each.
-		{"/namespaces", 4, 3},
-		// The namespace, the policy parameters; its quota and assignments.
-		{"/api/v1/namespaces/team-b/assignments", 2, 2},
+		// the namespaces and the policy parameters, an assignment list each
+		// and the list of the GPUTeams.
+		{"/namespaces", 3, 3},
+		// The namespace, the policy parameters; its assignments.
+		{"/api/v1/namespaces/team-b/assignments", 1, 2},
 	} {
 		lists0, gets0 := s.kube.apiCalls()
 		if rec := s.do("GET", tc.path, "alice"); rec.Code != http.StatusOK {
@@ -122,8 +122,8 @@ func TestNamespacesPageFewNamespaces(t *testing.T) {
 	}
 }
 
-// addUserNamespaces gives alice n more namespaces, each with a team, a quota
-// and an assignment "res-NN"; alice may list the assignments in all but the
+// addUserNamespaces gives alice n more namespaces, each with a team and
+// an assignment "res-NN"; alice may list the assignments in all but the
 // first.
 func addUserNamespaces(s testServer, n int) (names []string) {
 	now := s.clk.Now()
@@ -138,7 +138,6 @@ func addUserNamespaces(s testServer, n int) (names []string) {
 		reader.namespaces = append(reader.namespaces, namespace(ns, teamed(ns)))
 		s.kube.mu.Lock()
 		s.kube.namespaces[ns] = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: teamed(ns)}}
-		s.kube.quotas = append(s.kube.quotas, quota(ns, "gpus", map[string]int64{"pool-a": 1}, nil))
 		s.kube.mu.Unlock()
 		s.sar.rules = append(s.sar.rules, rule{"alice", "list", "", "pods", "", ns})
 		if i > 0 {
@@ -149,27 +148,24 @@ func addUserNamespaces(s testServer, n int) (names []string) {
 	return names
 }
 
-// TestNamespacesPageListFailures: a failed quota list shows its problem on
-// every namespace, a failed assignment list on the namespaces whose
+// TestNamespacesPageListFailures: a failed assignment list shows its problem
+// on the namespaces whose
 // assignments the user may list only, and a namespace whose assignments the
 // user may not list shows none of them; with few namespaces and with many.
 func TestNamespacesPageListFailures(t *testing.T) {
 	t.Parallel()
 	const (
-		quotaProblem       = "The GPU quota of this namespace cannot be read now."
 		assignmentsProblem = "The assignments of this namespace cannot be read now."
 	)
 	for _, extra := range []int{2, 10} {
 		for _, tc := range []struct {
 			name                    string
-			quotaErr, reservedErr   error
-			wantQuotaProblems       int
+			reservedErr             error
 			wantAssignmentsProblems int
 		}{
 			// team-b and team-c, and the extra ones; the first extra one is
 			// not listable.
 			{name: "no failure"},
-			{name: "quota list fails", quotaErr: errors.New("quota boom"), wantQuotaProblems: extra + 2},
 			{name: "assignment list fails", reservedErr: errors.New("assignment boom"), wantAssignmentsProblems: extra + 1},
 		} {
 			t.Run(fmt.Sprintf("%d namespaces, %s", extra, tc.name), func(t *testing.T) {
@@ -177,16 +173,13 @@ func TestNamespacesPageListFailures(t *testing.T) {
 				s := newTestServer(t)
 				addUserNamespaces(s, extra)
 				s.kube.mu.Lock()
-				s.kube.quotasListErr, s.kube.reservationsListErr = tc.quotaErr, tc.reservedErr
+				s.kube.reservationsListErr = tc.reservedErr
 				s.kube.mu.Unlock()
 				rec := s.do("GET", "/namespaces", "alice")
 				if rec.Code != http.StatusOK {
 					t.Fatalf("GET /namespaces: %d", rec.Code)
 				}
 				body := rec.Body.String()
-				if n := strings.Count(body, quotaProblem); n != tc.wantQuotaProblems {
-					t.Errorf("%d quota problems, want %d", n, tc.wantQuotaProblems)
-				}
 				if n := strings.Count(body, assignmentsProblem); n != tc.wantAssignmentsProblems {
 					t.Errorf("%d assignment problems, want %d", n, tc.wantAssignmentsProblems)
 				}
@@ -220,8 +213,9 @@ func TestNamespacesPageManyReadsAreShared(t *testing.T) {
 	if n := load(); n != 3 {
 		t.Fatalf("the first load made %d lists, want 3", n)
 	}
-	if n := load(); n != 0 {
-		t.Errorf("a second load within the time made %d lists, want 0", n)
+	// The list of the GPUTeams is the one read of each page.
+	if n := load(); n != 1 {
+		t.Errorf("a second load within the time made %d lists, want 1", n)
 	}
 	s.clk.Advance(s.srv.cfg.SARCacheTTL + time.Second)
 	if n := load(); n != 3 {
@@ -240,7 +234,8 @@ func TestNamespacesPageManyReadsAreShared(t *testing.T) {
 }
 
 // TestAssignReadsPolicyParametersOnce: a write that shows the form again or
-// creates the assignment reads the parameters, and the namespace, once.
+// creates the assignment reads the parameters, the namespace and the GPUTeams
+// once: the fresh team check and the form share what it read.
 func TestAssignReadsPolicyParametersOnce(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
@@ -250,15 +245,18 @@ func TestAssignReadsPolicyParametersOnce(t *testing.T) {
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("POST /assign: %d %s", rec.Code, rec.Body.String())
 	}
-	// The fresh team check reads the team key from them once, the form once.
-	if n := s.kube.paramReads() - params0; n != 2 {
-		t.Errorf("POST /assign read the policy parameters %d times, want 2", n)
+	if n := s.kube.paramReads() - params0; n != 1 {
+		t.Errorf("POST /assign read the policy parameters %d times, want 1", n)
 	}
-	// The fresh team check (checkTeam: the team key and the namespace) and
-	// the form (the parameters and the namespace for the maximum): no other
-	// Get.
-	if _, gets1 := s.kube.apiCalls(); gets1-gets0 > 4 {
-		t.Errorf("POST /assign made %d gets, want at most 4", gets1-gets0)
+	// The parameters and the namespace: no other Get.
+	if _, gets1 := s.kube.apiCalls(); gets1-gets0 != 2 {
+		t.Errorf("POST /assign made %d gets, want 2", gets1-gets0)
+	}
+	s.kube.mu.Lock()
+	teamLists := s.kube.listKinds["*v1alpha1.GPUTeamList/"]
+	s.kube.mu.Unlock()
+	if teamLists != 1 {
+		t.Errorf("POST /assign listed the GPUTeams %d times, want 1", teamLists)
 	}
 }
 

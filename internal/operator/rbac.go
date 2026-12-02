@@ -74,7 +74,6 @@ func GrantedRules() []rbacv1.PolicyRule {
 		rule("discovery.k8s.io", strs("endpointslices"), strs("get", "list", "watch")),
 		// The operator also reads namespaces.
 		rule("", strs("namespaces"), strs("get", "list", "watch")),
-		rule("", strs("resourcequotas"), strs("get", "list", "watch", "create", "patch", "delete")),
 		// The operator's leader election also records events.
 		rule("", strs("events"), strs("list", "create", "patch")),
 		rule("authentication.k8s.io", strs("tokenreviews"), strs("create")),
@@ -193,9 +192,10 @@ func OwnRules() ([]rbacv1.PolicyRule, error) {
 		// The write protection of the OpenGPUaaS, applied and checked at
 		// start-up and on every reconcile; never deleted by the operator.
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), WriteProtectionPolicy),
-		// 0.1's portal-namespace-protection, deleted on upgrade
-		// (pruneObsoletePolicy) when it carries the operator's label.
-		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "delete"), ObsoletePolicy),
+		// 0.1's portal-namespace-protection and portal-quota-protection,
+		// deleted on upgrade (pruneObsoletePolicies) when they carry the
+		// operator's label.
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "delete"), slices.Clone(obsoletePolicies)...),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("create")),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("get", "patch", "delete"), names("OAuthClient")...),
 	}, nil

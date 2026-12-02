@@ -71,20 +71,6 @@ func (s *Server) keysOf(data map[string]string, err error) (teams.Keys, error) {
 	return k, nil
 }
 
-// teamEnabled reads whether a team is switched on from its GPUTeams, the
-// most restrictive reading (teams.Lookup), as admission and the controller
-// do. No GPUTeam, or a GPUTeam kind the API server does not serve, means on.
-func (s *Server) teamEnabled(ctx context.Context, team string) (bool, error) {
-	var list v1alpha1.GPUTeamList
-	if err := s.kube.List(ctx, &list); err != nil {
-		if meta.IsNoMatchError(err) {
-			return true, nil
-		}
-		return false, fmt.Errorf("list GPUTeams: %w", err)
-	}
-	return teams.Lookup(list.Items, team).Enabled, nil
-}
-
 // accessWithdrawn says, in a few words, why an assignment lost its team
 // access (condition TeamAccess False), or "" when it has not. current is the
 // namespace's team now, "" when not known.

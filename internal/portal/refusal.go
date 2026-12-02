@@ -226,8 +226,6 @@ func formPage(r *http.Request) (string, string) {
 		return routeAssign, "Back to the Assign form"
 	case strings.HasPrefix(p, routeNamespacesPage+"/"):
 		return routeNamespacesPage, "Back to My namespaces"
-	case p == routeAdminQuotas || strings.HasPrefix(p, routeAdminQuotas+"/"):
-		return routeAdminQuotas, "Back to namespaces and quotas"
 	case isAdminPath(p):
 		return routeAdmin, "Back to the Admin view"
 	}

@@ -154,7 +154,7 @@ func TestNoOrganisationTextWithKeyOff(t *testing.T) {
 	s.kube.put(gone)
 	for _, p := range []struct{ path, user string }{
 		{"/namespaces", "alice"}, {"/assign?namespace=team-b", "alice"}, {"/help", "alice"},
-		{"/admin", "root"}, {"/admin/quotas?all=1", "root"},
+		{"/admin", "root"}, {"/admin/pools", "root"},
 	} {
 		rec := s.do("GET", p.path, p.user)
 		if rec.Code != 200 {
@@ -304,26 +304,6 @@ func TestNamespacesCachedThroughKeyReadError(t *testing.T) {
 	}
 	if _, err := n.UserNamespacesFresh(context.Background(), alice); !errors.Is(err, ErrIncomplete) {
 		t.Errorf("fresh listing with the keys unreadable: %v", err)
-	}
-}
-
-// TestAdminQuotasKeysUnreadable: when the team label key cannot be read the
-// quotas page says so, shows every namespace with its team unknown (not "No
-// team"), and offers no label hint.
-func TestAdminQuotasKeysUnreadable(t *testing.T) {
-	t.Parallel()
-	s := newAdminServer(t)
-	s.kube.params = nil
-	body := s.do("GET", "/admin/quotas", "root").Body.String()
-	for _, want := range []string{"The team label key cannot be read now", "Team unknown", "Every namespace is shown", `id="team-a"`} {
-		if !strings.Contains(body, want) {
-			t.Errorf("the page lacks %q", want)
-		}
-	}
-	for _, bad := range []string{"No team", "oc label namespace"} {
-		if strings.Contains(body, bad) {
-			t.Errorf("the page shows %q with the key unreadable", bad)
-		}
 	}
 }
 

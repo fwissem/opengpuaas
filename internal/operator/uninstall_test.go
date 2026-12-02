@@ -386,26 +386,26 @@ func TestUninstallKeepsNamespaceOfAnotherMarker(t *testing.T) {
 	}
 }
 
-// TestPruneObsoletePolicy: 0.1's portal-namespace-protection and its binding
-// are deleted (binding first) when they carry the operator's label, and
-// never when they do not.
+// TestPruneObsoletePolicy: 0.1's portal-namespace-protection and
+// portal-quota-protection, each with its binding, are deleted (binding first)
+// when they carry the operator's label, and never when they do not.
 func TestPruneObsoletePolicy(t *testing.T) {
 	for name, labelled := range map[string]bool{"managed": true, "foreign": false} {
 		t.Run(name, func(t *testing.T) {
-			kube := &fakeKube{objects: map[string]bool{
-				"ValidatingAdmissionPolicy/" + ObsoletePolicy:        labelled,
-				"ValidatingAdmissionPolicyBinding/" + ObsoletePolicy: labelled,
-				"ValidatingAdmissionPolicy/portal-quota-protection":  true,
-			}}
+			kube := &fakeKube{objects: map[string]bool{"ValidatingAdmissionPolicy/gpureservation-policy": true}}
+			for _, p := range obsoletePolicies {
+				kube.objects["ValidatingAdmissionPolicy/"+p] = labelled
+				kube.objects["ValidatingAdmissionPolicyBinding/"+p] = labelled
+			}
 			r := &Reconciler{Kube: kube}
 			for range 2 { // idempotent: the second run finds nothing
-				if err := r.pruneObsoletePolicy(context.Background()); err != nil {
+				if err := r.pruneObsoletePolicies(context.Background()); err != nil {
 					t.Fatal(err)
 				}
 			}
 			want := []string(nil)
 			if labelled {
-				want = []string{"ValidatingAdmissionPolicyBinding/" + ObsoletePolicy, "ValidatingAdmissionPolicy/" + ObsoletePolicy}
+				want = obsoleteDeletions("")
 			}
 			if !slices.Equal(kube.deleted, want) {
 				t.Errorf("deleted %v, want %v", kube.deleted, want)
@@ -415,10 +415,23 @@ func TestPruneObsoletePolicy(t *testing.T) {
 }
 
 func obsoleteLive() map[string]bool {
-	return map[string]bool{
-		"ValidatingAdmissionPolicy/" + ObsoletePolicy:        true,
-		"ValidatingAdmissionPolicyBinding/" + ObsoletePolicy: true,
+	live := map[string]bool{}
+	for _, p := range obsoletePolicies {
+		live["ValidatingAdmissionPolicy/"+p] = true
+		live["ValidatingAdmissionPolicyBinding/"+p] = true
 	}
+	return live
+}
+
+// obsoleteDeletions are the deletions of the obsolete policies, each binding
+// before its policy, as the objects' keys in prefix's style ("" none, "-" the
+// order log's).
+func obsoleteDeletions(prefix string) []string {
+	var out []string
+	for _, p := range obsoletePolicies {
+		out = append(out, prefix+"ValidatingAdmissionPolicyBinding/"+p, prefix+"ValidatingAdmissionPolicy/"+p)
+	}
+	return out
 }
 
 func roleObj() *unstructured.Unstructured {
@@ -437,7 +450,7 @@ func TestObsoletePolicyGoesAfterTheRoles(t *testing.T) {
 	if err := r.applyRBAC(context.Background(), &v1alpha1.OpenGPUaaS{}, []*unstructured.Unstructured{roleObj()}); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"+ClusterRole/opengpuaas-portal", "-ValidatingAdmissionPolicyBinding/" + ObsoletePolicy, "-ValidatingAdmissionPolicy/" + ObsoletePolicy}
+	want := append([]string{"+ClusterRole/opengpuaas-portal"}, obsoleteDeletions("-")...)
 	if !slices.Equal(kube.order, want) {
 		t.Errorf("order %v, want %v", kube.order, want)
 	}
@@ -462,7 +475,7 @@ func TestObsoletePolicyPrunedOncePerProcess(t *testing.T) {
 		}
 		kube.objects = obsoleteLive() // created again: a second pass must leave it
 	}
-	if len(kube.deleted) != 2 {
+	if len(kube.deleted) != 2*len(obsoletePolicies) {
 		t.Errorf("deleted %v, want one pass only", kube.deleted)
 	}
 }

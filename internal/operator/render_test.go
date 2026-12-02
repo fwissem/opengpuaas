@@ -283,7 +283,6 @@ func TestRenderAppliesSettings(t *testing.T) {
 	// The literals of every policy agree with the arguments and the ConfigMap.
 	want := map[string]string{
 		"controllerServiceAccount":    strconv.Quote(cm.Data["controllerServiceAccount"]),
-		"portalServiceAccount":        strconv.Quote(cm.Data["portalServiceAccount"]),
 		"teamLabel":                   strconv.Quote(s.TeamLabel),
 		"pools":                       celList(strings.Split(c["--pools"], ",")),
 		"allocationPodImage":          strconv.Quote(c["--allocation-pod-image"]),

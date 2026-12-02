@@ -22,6 +22,8 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/quota"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // Form fields of Assign, Renew and Release.
@@ -74,23 +76,28 @@ type PoolOption struct {
 	Title    string
 	Access   bool
 	Selected bool
-	// Access false: the pool cannot be chosen, because the namespace has no
-	// quota for it or an administrator switched it off. Reason and Message
-	// say which.
+	// Access false: the pool cannot be chosen, because it is closed to the
+	// team or switched off. Reason and Message say which.
 	Reason  string
 	Message string
-	Used    string
-	Hard    string
+	// Remaining says what is left of the team's quota in an open pool.
+	Remaining string
 }
 
 // SizeOption is a size on the Assign form: one the pool's published sizes
 // list, with the free count of the inventory when it has the size.
 type SizeOption struct {
-	Memory    string
-	Free      int
-	Total     int
-	Known     bool
-	Selected  bool
+	Memory   string
+	Free     int
+	Total    int
+	Known    bool
+	Selected bool
+	// Over, when set, says why the team may not take the size: it is
+	// disabled.
+	Over string
+	// refusal is the controller's message for the request of this size, set
+	// with Over.
+	refusal   string
 	quantity  resource.Quantity
 	published bool
 }
@@ -121,11 +128,45 @@ type assignPage struct {
 	Ready bool
 	// Error is shown above the form, escaped.
 	Error string
+	// team is the namespace's team and standing the team's standing in the
+	// chosen pool, for the courtesy check of a write.
+	team     string
+	standing *poolStanding
+	// refused tells that Error is the quota check's refusal (409), not a
+	// form mistake (422).
+	refused bool
+}
+
+// request is a request for memory in the chosen pool, as the controller's
+// quota check takes it.
+func (p *assignPage) request(ns string, memory resource.Quantity) quota.Request {
+	return quota.Request{Team: p.team, Pool: p.Pool, Namespace: ns, Memory: memory}
+}
+
+// overText says why a size is over the team's quota.
+func overText(reason string) string {
+	if reason == v1alpha1.ReasonOverNamespaceCap {
+		return "over this namespace's cap"
+	}
+	return "over your team's remaining quota"
 }
 
 // assignInput is what a request names.
 type assignInput struct {
 	namespace, pool, size, duration, name string
+	// facts are what the fresh team check of a write already read, so that
+	// the form shown again or the request does not read it twice.
+	facts *teamFacts
+}
+
+// teamFacts is what checkTeam reads about a namespace's team: the policy
+// parameters and the team label key, the namespace and the GPUTeams.
+type teamFacts struct {
+	data     map[string]string
+	dataErr  error
+	keys     teams.Keys
+	ns       corev1.Namespace
+	gpuTeams []v1alpha1.GPUTeam
 }
 
 // buildAssignPage fills the form for in. namespaces are the writable
@@ -143,47 +184,88 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 		return p, nil
 	}
 	p.Namespace = in.namespace
-	params := s.policyParams(ctx)
-	maxD := s.maxDuration(ctx, in.namespace, params)
+	reads := teamReads{ctx: ctx, s: s}
+	// The parameters are read once: the maximum duration and the team label
+	// key come from them. A write has them from its fresh team check.
+	var data map[string]string
+	var perr error
+	var obj corev1.Namespace
+	nsObj := &obj
+	if f := in.facts; f != nil {
+		data, perr, obj = f.data, f.dataErr, f.ns
+		reads.gpuTeams, reads.teamsLoaded = f.gpuTeams, true
+	} else {
+		data, perr = s.readParams(ctx)
+		if err := s.kube.Get(ctx, client.ObjectKey{Name: in.namespace}, &obj); err != nil {
+			if !apierrors.IsNotFound(err) {
+				return nil, fmt.Errorf("read namespace %s: %w", in.namespace, err)
+			}
+			nsObj = nil
+		}
+	}
+	params := s.paramsOrNil(data, perr)
+	keys, err := s.keysOf(data, perr)
+	if err != nil {
+		return nil, err
+	}
+	maxD := s.maxDurationOf(nsObj, params)
 	p.maxD = maxD
 	p.MaxDuration = formatDuration(maxD)
 	p.DefaultDuration = formatDuration(min(s.cfg.DefaultDuration, maxD))
 	if p.Duration == "" {
 		p.Duration = p.DefaultDuration
 	}
-	cat := s.catalog(ctx)
-	quotas, err := s.quotas(ctx, in.namespace, cat)
+	if nsObj != nil {
+		p.team = keys.TeamOf(nsObj.Labels)
+	}
+	if p.team == "" {
+		p.Error = textNoTeam(in.namespace, keys.Team)
+		return p, nil
+	}
+	// The team's standing in every listed pool, from the inventory's cached
+	// snapshot and the GPUTeams (teamquota.go). Unreadable, no pool is
+	// offered on a guess.
+	metas, err := s.namespaces.TeamNamespaces(ctx, keys)
+	if err != nil {
+		return nil, fmt.Errorf("list the namespaces of team %s: %w", p.team, err)
+	}
+	standings, _, err := reads.standings(p.team, teams.Resolve(keys, metas))
 	if err != nil {
 		return nil, err
 	}
-	// The pools as the inventory last saw them: the sizes the controller
-	// published and the pools switched off. Unavailable: the sizes are left
-	// to the controller and admission refuses a pool switched off.
-	pools := map[string]PoolView{}
-	if v, err := s.inventory.View(ctx, false); err == nil {
-		for _, pv := range v.Pools {
-			pools[pv.Name] = pv
-		}
-	} else {
-		s.log.Warn("inventory unavailable for the Assign form", "error", err)
+	// The pools the inventory last saw: the sizes the controller published.
+	// Unavailable (the standings above would have failed too): none.
+	poolViews := map[string]PoolView{}
+	inv, _ := reads.inventory() // read by the standings above
+	for _, pv := range inv.Pools {
+		poolViews[pv.Name] = pv
 	}
-	accessible := []string{}
-	for _, q := range quotas {
-		o := PoolOption{Name: q.Pool, Title: q.Title, Access: q.Access, Used: q.Used, Hard: q.Hard}
-		// The switch comes before access, as in the controller (ensureClaim).
-		if pools[q.Pool].off {
-			o.Access, o.Reason, o.Message = false, v1alpha1.ReasonPoolDisabled, fmt.Sprintf(v1alpha1.PoolDisabledMessage, q.Pool)
-		} else if !q.Access {
-			o.Reason = v1alpha1.ReasonNoPoolAccess
-			o.Message = fmt.Sprintf("namespace %s has no GPU quota for pool %s; ask an administrator to grant access by creating a ResourceQuota with %s",
-				in.namespace, q.Pool, quotaResourceName(q.Pool))
-		} else {
-			accessible = append(accessible, q.Pool)
+	// With exactly one open pool it is the default; the pools are then listed
+	// open first, then the closed ones, each in list order.
+	var open []string
+	for i := range standings {
+		if standings[i].open() {
+			open = append(open, standings[i].Access.Pool)
 		}
-		p.Pools = append(p.Pools, o)
 	}
-	if in.pool == "" && len(accessible) == 1 {
-		in.pool = accessible[0]
+	if in.pool == "" && len(open) == 1 {
+		in.pool = open[0]
+	}
+	for _, pass := range []bool{true, false} {
+		for i := range standings {
+			st := &standings[i]
+			if st.open() != pass {
+				continue
+			}
+			o := PoolOption{Name: st.Access.Pool, Title: st.Title, Access: st.open(), Reason: st.Reason, Message: st.Message}
+			if st.open() {
+				o.Remaining = st.remainingText(p.team)
+			}
+			p.Pools = append(p.Pools, o)
+			if st.Access.Pool == in.pool {
+				p.standing = st
+			}
+		}
 	}
 	for i := range p.Pools {
 		if p.Pools[i].Name != in.pool {
@@ -203,25 +285,40 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 	if !p.Ready {
 		return p, nil
 	}
-	p.Sizes, p.SizesPublished = poolSizes(pools[p.Pool])
+	p.Sizes, p.SizesPublished = poolSizes(poolViews[p.Pool])
+	for i := range p.Sizes {
+		req := p.request(in.namespace, p.Sizes[i].quantity)
+		if d := quota.Check(req, p.standing.limits(), p.standing.Held); !d.Allowed {
+			p.Sizes[i].Over, p.Sizes[i].refusal = overText(d.Reason), d.Message(req)
+		}
+	}
+	// No size the team may take: no request form, and the page says why in the
+	// controller's words (those of the first size).
+	if len(p.Sizes) > 0 && !slices.ContainsFunc(p.Sizes, func(o SizeOption) bool { return o.Over == "" }) {
+		p.Ready, p.refused, p.Error = false, true, p.Sizes[0].refusal
+		return p, nil
+	}
 	selected := false
 	if q, err := resource.ParseQuantity(strings.TrimSpace(in.size)); err == nil {
 		for i := range p.Sizes {
-			if p.Sizes[i].quantity.Cmp(q) == 0 {
+			if p.Sizes[i].quantity.Cmp(q) == 0 && p.Sizes[i].Over == "" {
 				p.Sizes[i].Selected, selected = true, true
 			}
 		}
 	}
 	if !selected {
-		// The smallest size with a free device, else the smallest.
-		for i := range p.Sizes {
-			if p.Sizes[i].Free > 0 {
-				p.Sizes[i].Selected, selected = true, true
+		// The smallest size with a free device that the team may take, else
+		// the smallest it may take.
+		for _, needFree := range []bool{true, false} {
+			for i := range p.Sizes {
+				if p.Sizes[i].Over == "" && (!needFree || p.Sizes[i].Free > 0) {
+					p.Sizes[i].Selected, selected = true, true
+					break
+				}
+			}
+			if selected {
 				break
 			}
-		}
-		if !selected && len(p.Sizes) > 0 {
-			p.Sizes[0].Selected = true
 		}
 	}
 	return p, nil
@@ -315,9 +412,16 @@ func (s *Server) allowWrite(w http.ResponseWriter, r *http.Request, id auth.Iden
 // stays possible after the namespace lost its team or the team was switched
 // off.
 func (s *Server) checkNamespace(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker, ns, verb, name string, requireTeam bool) bool {
+	_, ok := s.checkNamespaceFacts(w, r, id, fresh, ns, verb, name, requireTeam)
+	return ok
+}
+
+// checkNamespaceFacts is checkNamespace that also returns what the team check
+// read (nil when requireTeam is false).
+func (s *Server) checkNamespaceFacts(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker, ns, verb, name string, requireTeam bool) (*teamFacts, bool) {
 	if len(validation.IsDNS1123Label(ns)) > 0 {
 		s.refuseNotAllowed(w, r, ns)
-		return false
+		return nil, false
 	}
 	ok, err := fresh.CanCreatePodsFresh(r.Context(), id, ns)
 	if err == nil && ok {
@@ -326,14 +430,17 @@ func (s *Server) checkNamespace(w http.ResponseWriter, r *http.Request, id auth.
 	if err != nil {
 		s.log.Error("access review failed", "user", id.User, "namespace", ns, "error", err)
 		s.refuseUnavailable(w, r)
-		return false
+		return nil, false
 	}
 	if !ok {
 		s.log.Info("write refused: the user lacks create pods or "+verb+" gpureservations in the namespace", "path", r.URL.Path, "user", id.User, "namespace", ns)
 		s.refuseNotAllowed(w, r, ns)
-		return false
+		return nil, false
 	}
-	return !requireTeam || s.checkTeam(w, r, id, ns)
+	if !requireTeam {
+		return nil, true
+	}
+	return s.checkTeamFacts(w, r, id, ns)
 }
 
 // checkTeam answers, and returns false, when ns may not take a new
@@ -341,40 +448,46 @@ func (s *Server) checkNamespace(w http.ResponseWriter, r *http.Request, id auth.
 // off 403, the key, the namespace or the GPUTeams unreadable 503. A user's
 // write (checkNamespace) and the Admin view's Renew refuse alike.
 func (s *Server) checkTeam(w http.ResponseWriter, r *http.Request, id auth.Identity, ns string) bool {
-	keys, err := s.teamKeys(r.Context())
-	if err != nil {
+	_, ok := s.checkTeamFacts(w, r, id, ns)
+	return ok
+}
+
+// checkTeamFacts is checkTeam that also returns what it read.
+func (s *Server) checkTeamFacts(w http.ResponseWriter, r *http.Request, id auth.Identity, ns string) (*teamFacts, bool) {
+	f := &teamFacts{}
+	f.data, f.dataErr = s.readParams(r.Context())
+	var err error
+	if f.keys, err = s.keysOf(f.data, f.dataErr); err != nil {
 		s.log.Error("the team label key cannot be read", "error", err)
 		s.refuseUnavailable(w, r)
-		return false
+		return nil, false
 	}
-	var obj corev1.Namespace
-	if err := s.kube.Get(r.Context(), client.ObjectKey{Name: ns}, &obj); err != nil {
+	if err := s.kube.Get(r.Context(), client.ObjectKey{Name: ns}, &f.ns); err != nil {
 		if apierrors.IsNotFound(err) {
-			s.refuseNoTeam(w, r, ns, keys.Team)
-			return false
+			s.refuseNoTeam(w, r, ns, f.keys.Team)
+			return nil, false
 		}
 		s.log.Error("reading a namespace failed", "namespace", ns, "error", err)
 		s.refuseUnavailable(w, r)
-		return false
+		return nil, false
 	}
-	team := keys.TeamOf(obj.Labels)
+	team := f.keys.TeamOf(f.ns.Labels)
 	if team == "" {
-		s.log.Info("write refused: the namespace has no team", "path", r.URL.Path, "user", id.User, "namespace", ns, "key", keys.Team)
-		s.refuseNoTeam(w, r, ns, keys.Team)
-		return false
+		s.log.Info("write refused: the namespace has no team", "path", r.URL.Path, "user", id.User, "namespace", ns, "key", f.keys.Team)
+		s.refuseNoTeam(w, r, ns, f.keys.Team)
+		return nil, false
 	}
-	on, err := s.teamEnabled(r.Context(), team)
-	if err != nil {
+	if f.gpuTeams, err = s.gpuTeams(r.Context()); err != nil {
 		s.log.Error("reading the GPUTeams failed", "team", team, "error", err)
 		s.refuseUnavailable(w, r)
-		return false
+		return nil, false
 	}
-	if !on {
+	if !teams.Lookup(f.gpuTeams, team).Enabled {
 		s.log.Info("write refused: the team is switched off", "path", r.URL.Path, "user", id.User, "namespace", ns, "team", team)
 		s.refuseTeamDisabled(w, r, team)
-		return false
+		return nil, false
 	}
-	return true
+	return f, true
 }
 
 // apiRefusal maps an API refusal of a write to the status and message to
@@ -415,9 +528,11 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		duration:  strings.TrimSpace(r.PostFormValue(fieldDuration)),
 		name:      strings.TrimSpace(r.PostFormValue(fieldName)),
 	}
-	if !s.checkNamespace(w, r, id, fresh, in.namespace, verbCreate, "", true) {
+	facts, ok := s.checkNamespaceFacts(w, r, id, fresh, in.namespace, verbCreate, "", true)
+	if !ok {
 		return
 	}
+	in.facts = facts
 	ctx := r.Context()
 	// The form shown again on a refusal offers only the namespace just
 	// checked: a write handler reads no cached right.
@@ -435,7 +550,11 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		if page.Error == "" {
 			page.Error = "Choose a pool."
 		}
-		fail(http.StatusUnprocessableEntity, page.Error)
+		code := http.StatusUnprocessableEntity
+		if page.refused {
+			code = http.StatusConflict
+		}
+		fail(code, page.Error)
 		return
 	}
 	var size *SizeOption
@@ -452,6 +571,10 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 			names = append(names, o.Memory)
 		}
 		fail(http.StatusUnprocessableEntity, fmt.Sprintf("Choose a size pool %s offers: %s.", page.Pool, strings.Join(names, ", ")))
+		return
+	}
+	if size.Over != "" {
+		fail(http.StatusConflict, size.refusal)
 		return
 	}
 	d, err := parseDuration(in.duration)
@@ -786,6 +909,12 @@ func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth
 	if why := accessWithdrawn(ga, ""); why != "" {
 		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Renewal refused",
 			"Assignment "+ga.Namespace+"/"+ga.Name+" lost its GPU access ("+why+"): it cannot be renewed and ends at its expiry.")
+		return
+	}
+	// Nor one the pool's access or the team's quota holds back (the
+	// controller would defer it, and the page would say it was renewed).
+	if holds := renewalHolds(ga, ""); len(holds) > 0 {
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Renewal refused", strings.Join(holds, " "))
 		return
 	}
 	d, err := parseDuration(r.PostFormValue(fieldDuration))

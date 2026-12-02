@@ -465,7 +465,6 @@ var policyNames = []string{
 	"controller-restrictions-pods",
 	"controller-restrictions-claims",
 	"controller-restrictions-assignments",
-	"portal-quota-protection",
 }
 
 // policyParamsKey is the ConfigMap of policyParamsName, where the suite's
@@ -679,10 +678,6 @@ func waitForEnforcement(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	portal, err := impersonatingClient(portalIdentity)
-	if err != nil {
-		return err
-	}
 	// A pod with the allocation pod's name shape, to evict.
 	allocNamed := plainPod(on.Name, AllocationPodName("probe"))
 	if err := adminClient.Create(ctx, allocNamed); err != nil {
@@ -765,10 +760,6 @@ func waitForEnforcement(ctx context.Context) (err error) {
 		{"controller-restrictions-assignments", func(ctx context.Context) error {
 			return controller.Delete(ctx, probeAssignment.DeepCopy(), client.DryRunAll)
 		}, "may delete only an expired GPUReservation"},
-		{"portal-quota-protection", create(portal, &corev1.ResourceQuota{
-			ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: on.Name},
-			Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}},
-		}), "the GPU portal may write only the quotas it manages"},
 	}
 	if len(probes) != len(policyNames) {
 		return fmt.Errorf("%d probes for %d policies", len(probes), len(policyNames))

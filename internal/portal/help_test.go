@@ -17,7 +17,7 @@ func TestEmptyStateExplainsWhatToDo(t *testing.T) {
 		body := rec.Body.String()
 		for _, want := range []string{
 			"No namespace you can deploy to has a team yet, so none can get GPUs.",
-			"A cluster administrator must give the namespace a team (its team label), and a portal administrator a GPU quota for at least one pool (from the Admin view).",
+			"A cluster administrator must give the namespace a team (its team label).",
 			`href="/inventory"`,
 			`<a href="/help">How to get GPU access</a>`,
 		} {

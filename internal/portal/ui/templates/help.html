@@ -7,7 +7,7 @@
 <section class="card">
   <ol>
     <li><strong>Namespace.</strong> A cluster administrator gives your namespace a team (its team label); a namespace without one gets no GPU. You also need the right to create pods in it.</li>
-    <li><strong>Quota.</strong> A portal administrator (Admin view) or a cluster administrator gives the namespace a GPU quota for each pool it may use. Without a quota the pool is unavailable to it.</li>
+    <li><strong>Pools and quota.</strong> Your team may use the pools an administrator marked as default and those granted to it, up to the quota set for the team; My namespaces shows what is left. A pool switched off for your team is listed but cannot be chosen.</li>
     <li><strong>Request.</strong> On <a href="/assign">Assign</a>, choose the namespace, the pool, a slice size and a duration. See what is free in the <a href="/inventory">Inventory</a>.</li>
     <li><strong>Use.</strong> When the assignment is Reserved, name its claim in your pod (the page shows a snippet with your values):
 <pre>spec:
@@ -20,7 +20,7 @@
         claims:
           - name: gpu</pre></li>
     <li><strong>Renew or release.</strong> On <a href="/namespaces">My namespaces</a>, renew before the duration ends or release the slice when you are done. An expired assignment keeps running until its deletion date, shown on the page (three days after the expiry unless the administrator set another grace); on that date the controller stops the pods that still use its claim and deletes the assignment, unless you renew it first.</li>
-    <li><strong>Who to ask.</strong> For a namespace or a quota, ask your portal or cluster administrator.</li>
+    <li><strong>Who to ask.</strong> For a namespace, ask your cluster administrator; for a pool or a quota, ask your portal administrator.</li>
   </ol>
   {{with .Help}}{{if .DocsURL}}<p><a href="{{.DocsURL}}">Full user guide</a></p>
   {{else}}<p class="muted">The full guide ships with the release under docs/user-guide.md.</p>{{end}}{{end}}

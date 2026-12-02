@@ -13,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -21,6 +22,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/controller"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/quota"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -51,6 +53,14 @@ type InventoryView struct {
 	// held is the GPU each namespace holds, from the reservations the build
 	// listed (heldBy); never serialised.
 	held map[string]holding
+	// quotaHeld are the holdings that count against a team's quota, by pool
+	// (quota.HeldByStatus); never serialised, and never changed: copy a
+	// Quantity before using it.
+	quotaHeld map[string][]quota.Holding
+	// poolsKnown is false when the GPUPools could not be read: the catalog
+	// then guesses every pool's switches and limit, so the team figures are
+	// not shown.
+	poolsKnown bool
 }
 
 // PoolView is one GPU pool.
@@ -71,10 +81,9 @@ type PoolView struct {
 	// is free).
 	FragmentedCards int `json:"fragmentedCards"`
 	// published are the sizes the controller published in the pool's GPUPool
-	// status, what admission accepts (none: not published), and off tells
-	// that an administrator switched the pool off. For the Assign form only.
+	// status, what admission accepts (none: not published). For the Assign
+	// form only.
 	published []resource.Quantity
-	off       bool
 }
 
 // SizeView is one size and its counts.
@@ -279,11 +288,13 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 	// it: a GPUPool alone offers nothing. Unreadable, every pool counts as
 	// switched on with no published sizes, as admission does without one.
 	var gpuPools v1alpha1.GPUPoolList
-	if err := i.reader.List(ctx, &gpuPools); err != nil {
+	poolsKnown := true
+	if err := i.reader.List(ctx, &gpuPools); err != nil && !meta.IsNoMatchError(err) {
+		poolsKnown = false
 		i.log.Warn("the GPUPools cannot be read; the published sizes and the pools switched off are not known", "error", err)
 	}
 	marked, known, newDefault := i.marking(ctx)
-	view := &InventoryView{GeneratedAt: i.now(), MarkingKnown: known, Pools: []PoolView{}, held: heldBy(assignments.Items)}
+	view := &InventoryView{GeneratedAt: i.now(), MarkingKnown: known, Pools: []PoolView{}, held: heldBy(assignments.Items), quotaHeld: quotaHeldBy(assignments.Items), poolsKnown: poolsKnown}
 	invs := make(map[string]*inventory.Pool, len(i.pools))
 	problems := map[string]string{}
 	for _, name := range i.pools {
@@ -318,7 +329,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 	for j := range view.Pools {
 		for _, gp := range gpuPools.Items {
 			if gp.Name == view.Pools[j].Name {
-				view.Pools[j].published, view.Pools[j].off = gp.Status.Sizes, !gp.Spec.Enabled
+				view.Pools[j].published = gp.Status.Sizes
 			}
 		}
 	}
@@ -548,4 +559,17 @@ func heldBy(items []v1alpha1.GPUReservation) map[string]holding {
 		held[ns] = holding{devices: s.devices, memory: s.memory.String()}
 	}
 	return held
+}
+
+// quotaHeldBy lists, by pool, the memory the reservations hold that counts
+// against a team's quota, judged from their status alone.
+func quotaHeldBy(items []v1alpha1.GPUReservation) map[string][]quota.Holding {
+	out := map[string][]quota.Holding{}
+	for i := range items {
+		a := &items[i]
+		if quota.HeldByStatus(a) {
+			out[a.Spec.Pool] = append(out[a.Spec.Pool], quota.Holding{Namespace: a.Namespace, Memory: a.Spec.Memory.DeepCopy()})
+		}
+	}
+	return out
 }

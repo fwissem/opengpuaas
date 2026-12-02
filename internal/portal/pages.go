@@ -42,7 +42,6 @@ type pageData struct {
 	// Admin* fields are the data of its pages.
 	AdminSection string
 	AdminA       *adminAssignmentsPage
-	AdminQ       *adminQuotasPage
 	AdminF       *adminFragmentationPage
 	AdminP       *adminPoolsPage
 	AdminS       *adminSettingsPage
@@ -67,7 +66,7 @@ type pageData struct {
 // are shown as text.
 func parsePages(files fs.FS) (map[string]*template.Template, error) {
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"inventory", "namespaces", "assign", "message", "confirm", "admin", "admin_quotas", "admin_fragmentation", "admin_pools", "admin_settings", "relogin", "signout", "help"} {
+	for _, name := range []string{"inventory", "namespaces", "assign", "message", "confirm", "admin", "admin_fragmentation", "admin_pools", "admin_settings", "relogin", "signout", "help"} {
 		t, err := template.ParseFS(files, "base.html", name+".html")
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %w", name, err)
@@ -215,8 +214,6 @@ var flashTexts = map[string]string{
 	"assigned":        "Assignment requested.",
 	"renewed":         "Assignment renewed.",
 	"released":        "Assignment released.",
-	"quota-saved":     "Quota saved.",
-	"quota-removed":   "Quota removed.",
 	"namespace-saved": "Namespace updated.",
 }
 

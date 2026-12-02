@@ -36,7 +36,6 @@ func TestReadableNamesShownRawReachable(t *testing.T) {
 	mine := newTestNamespace(t, "e2e-readable")
 	labelTeam(t, mine)
 	grantEdit(t, mine)
-	grantPool(t, mine, poolA)
 
 	ga := newAssignment(mine, "e2e-readable")
 	ga.Spec.Pool = poolA

@@ -51,9 +51,6 @@ func main() {
 	// The certificate watcher logs through controller-runtime.
 	ctrl.SetLogger(logr.FromSlogHandler(handler))
 
-	if cfg.Namespace == "" {
-		cfg.Namespace = ownNamespace()
-	}
 	if err := cfg.Validate(); err != nil {
 		logger.Error("invalid configuration", "error", err)
 		os.Exit(1)
@@ -100,7 +97,6 @@ func parseFlags(fs *flag.FlagSet, args []string) (portal.Config, error) {
 	fs.StringVar(&cfg.CardAttribute, "card-attribute", cfg.CardAttribute, "Device attribute identifying the parent card, as the controller's --card-attribute.")
 	policyParams := fs.String("policy-params", controller.DefaultPolicyParams, "Namespace/name of the policy parameter ConfigMap, read (never written) for the cards reserved for whole-card use (fullCardOnly.<pool> keys). Empty: not read. If the portal may not read it, the page says so.")
 	fs.DurationVar(&cfg.DefaultDuration, "default-duration", cfg.DefaultDuration, "Duration the Assign form proposes (capped at the namespace's maximum).")
-	fs.StringVar(&cfg.Namespace, "namespace", "", "The portal's own namespace, where the quota fence check makes its dry run. Empty: read from the mounted ServiceAccount; when unknown, the Admin view's quota writes stay disabled.")
 	fs.StringVar(&cfg.PublicURL, "public-url", "", "External URL of the portal, its Route's (https://host[:port], no path). Writes are accepted only from this origin. Empty: the environment variable "+portal.PublicURLEnv+"; missing or invalid, writes are disabled (503) and reads keep working.")
 	fs.StringVar(&cfg.DocsURL, "docs-url", "", "https URL of the full user guide, linked from the Help page (no user information). Empty: the page says the guide ships with the release under docs/user-guide.md.")
 	fs.DurationVar(&cfg.MaxDuration, "max-duration", cfg.MaxDuration, "Longest duration the portal asks for: the controller's --max-duration. A shorter maximum of the namespace (annotation opengpuaas.io/max-duration, else maxDuration of the policy parameters) applies instead.")
@@ -170,8 +166,6 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("pages: %w", err)
 	}
-	// The quota fence check, at once and every 10 minutes.
-	go srv.RunFences(ctx)
 
 	var certs, metricsCerts *certwatcher.CertWatcher
 	if cfg.TLSCertFile != "" {
@@ -269,19 +263,6 @@ func watchCertificate(ctx context.Context, name string, start func(context.Conte
 	if err := start(ctx); err != nil && ctx.Err() == nil {
 		errs <- fmt.Errorf("watching the %s certificate: %w", name, err)
 	}
-}
-
-// serviceAccountNamespace is where Kubernetes mounts the pod's namespace.
-const serviceAccountNamespace = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
-
-// ownNamespace returns the pod's namespace from the mounted ServiceAccount,
-// or "" when it is not mounted (outside a cluster).
-func ownNamespace() string {
-	b, err := os.ReadFile(serviceAccountNamespace)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(b))
 }
 
 // publicURL is the public URL to use: fromFlag (--public-url), else the

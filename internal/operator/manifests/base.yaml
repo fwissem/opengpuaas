@@ -1299,7 +1299,6 @@ rules:
   - ""
   resources:
   - namespaces
-  - resourcequotas
   verbs:
   - get
   - list
@@ -1349,14 +1348,6 @@ rules:
   verbs:
   - list
   - create
-- apiGroups:
-  - ""
-  resources:
-  - resourcequotas
-  verbs:
-  - create
-  - patch
-  - delete
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -3122,67 +3113,6 @@ spec:
     reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1
-kind: ValidatingAdmissionPolicy
-metadata:
-  labels:
-    app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: opengpuaas
-    app.kubernetes.io/part-of: opengpuaas
-  name: portal-quota-protection
-  namespace: opengpuaas
-spec:
-  failurePolicy: Fail
-  matchConditions:
-  - expression: request.userInfo.username.startsWith("system:serviceaccount:")
-    name: is-a-service-account
-  matchConstraints:
-    resourceRules:
-    - apiGroups:
-      - ""
-      apiVersions:
-      - v1
-      operations:
-      - CREATE
-      - UPDATE
-      - DELETE
-      resources:
-      - resourcequotas
-  validations:
-  - expression: |-
-      !variables.isPortal || variables.quotas.all(q,
-
-        has(q.metadata.labels) &&
-        "app.kubernetes.io/managed-by" in q.metadata.labels &&
-        q.metadata.labels["app.kubernetes.io/managed-by"] == "opengpuaas")
-    message: the GPU portal may write only the quotas it manages, labelled app.kubernetes.io/managed-by=opengpuaas
-    reason: Forbidden
-  - expression: '!variables.isPortal || variables.quotas.all(q, has(q.metadata.name)
-      && q.metadata.name.startsWith("gpu-"))'
-    message: the GPU portal may write only quotas named gpu-<pool>
-    reason: Forbidden
-  - expression: |-
-      !variables.isPortal || variables.quotas.all(q,
-
-        (!has(q.spec.scopes) || size(q.spec.scopes) == 0) && !has(q.spec.scopeSelector))
-    message: a quota written by the GPU portal must have no scopes or scope selector
-    reason: Forbidden
-  - expression: |-
-      !variables.isPortal || variables.quotas.all(q,
-
-        has(q.spec.hard) && size(q.spec.hard) > 0 &&
-        q.spec.hard.all(k, k.endsWith(".deviceclass.resource.k8s.io/devices")))
-    message: a quota written by the GPU portal may limit only GPU device counts (<pool>.deviceclass.resource.k8s.io/devices)
-    reason: Forbidden
-  variables:
-  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
-    name: portalServiceAccount
-  - expression: request.userInfo.username == variables.portalServiceAccount
-    name: isPortal
-  - expression: 'request.operation == "CREATE" ? [object] : request.operation == "DELETE"
-      ? [oldObject] : [object, oldObject]'
-    name: quotas
----
-apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
   labels:
@@ -3371,20 +3301,6 @@ metadata:
   namespace: opengpuaas
 spec:
   policyName: policy-params-protection
-  validationActions:
-  - Deny
----
-apiVersion: admissionregistration.k8s.io/v1
-kind: ValidatingAdmissionPolicyBinding
-metadata:
-  labels:
-    app.kubernetes.io/component: admission-policies
-    app.kubernetes.io/name: opengpuaas
-    app.kubernetes.io/part-of: opengpuaas
-  name: portal-quota-protection
-  namespace: opengpuaas
-spec:
-  policyName: portal-quota-protection
   validationActions:
   - Deny
 ---

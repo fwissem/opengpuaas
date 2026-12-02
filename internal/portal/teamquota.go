@@ -1,0 +1,309 @@
+package portal
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/quota"
+	"github.com/fwissem/opengpuaas/internal/teams"
+)
+
+// The team's standing in the pools, for My namespaces and Assign. One place
+// computes it: pools.Catalog.TeamPools over teams.Lookup of the GPUTeams for the
+// access and the limits, quota.Usage over the reservations of the inventory's
+// cached snapshot that hold memory (quota.HeldByStatus), filtered to the
+// namespaces of the team. The portal has no right on claims, so the figures
+// can trail the controller's by one status write; the controller decides.
+
+// poolStanding is a team's standing in one listed pool.
+type poolStanding struct {
+	Access pools.Access
+	Title  string
+	// Reason and Message say why the team cannot take a new reservation in
+	// the pool now (team or pool switched off, the team's access); Reason is
+	// empty when it can.
+	Reason, Message string
+	// Held are the team's holdings in the pool, Used their sum, Over
+	// whether they pass the limit, By the figures per namespace.
+	Held []quota.Holding
+	Used resource.Quantity
+	Over bool
+	By   []quota.NamespaceUse
+}
+
+// open tells that the team may take a new reservation in the pool.
+func (p poolStanding) open() bool { return p.Reason == "" }
+
+func (p poolStanding) limits() quota.Limits {
+	return quota.Limits{Team: p.Access.Limit, Caps: p.Access.Caps}
+}
+
+// remaining is what is left of the team's limit, zero when it is passed;
+// ok is false without a limit.
+func (p poolStanding) remaining() (left resource.Quantity, ok bool) {
+	if p.Access.Limit == nil {
+		return left, false
+	}
+	left = p.Access.Limit.DeepCopy()
+	left.Sub(p.Used)
+	if left.Sign() < 0 {
+		left = resource.Quantity{}
+	}
+	return left, true
+}
+
+// standings returns the standing of the team in every listed pool, in list
+// order. nss are the namespaces of the team.
+func (v *InventoryView) standings(team string, pol teams.Policy, nss []string) []poolStanding {
+	member := make(map[string]bool, len(nss))
+	for _, ns := range nss {
+		member[ns] = true
+	}
+	var out []poolStanding
+	for _, a := range v.catalog.TeamPools(pol) {
+		pool, _ := v.catalog.Pool(a.Pool)
+		p := poolStanding{Access: a, Title: pool.Title}
+		for _, h := range v.quotaHeld[a.Pool] {
+			if member[h.Namespace] {
+				p.Held = append(p.Held, h)
+			}
+		}
+		p.Used, p.Over, p.By = quota.Usage(p.limits(), p.Held)
+		switch {
+		case !pol.Enabled:
+			p.Reason, p.Message = v1alpha1.ReasonTeamDisabled, fmt.Sprintf(v1alpha1.TeamDisabledMessage, team)
+		case !pool.Enabled:
+			p.Reason, p.Message = v1alpha1.ReasonPoolDisabled, fmt.Sprintf(v1alpha1.PoolDisabledMessage, a.Pool)
+		case a.Why == v1alpha1.UsageAccessSwitchedOff:
+			p.Reason, p.Message = v1alpha1.ReasonSwitchedOff, fmt.Sprintf(pools.SwitchedOffMessage, a.Pool, team)
+		case !a.Open:
+			p.Reason = v1alpha1.ReasonNotGranted
+			p.Message = fmt.Sprintf(pools.NotGrantedMessage, a.Pool, team) + "; ask an administrator to grant it or to mark it default"
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// teamReads reads what the standings need at most once per request: the
+// inventory's snapshot and the GPUTeams, and keeps the standing of each team
+// (or why it cannot be had), so that a page with several namespaces of one
+// team computes, and logs a failure, once.
+type teamReads struct {
+	ctx         context.Context
+	s           *Server
+	invLoaded   bool
+	inv         *InventoryView
+	invErr      error
+	teamsLoaded bool
+	gpuTeams    []v1alpha1.GPUTeam
+	teamsErr    error
+	memo        map[string]teamStandings
+}
+
+// teamStandings is the standing of one team, as of at, or why not.
+type teamStandings struct {
+	st  []poolStanding
+	at  time.Time
+	err error
+}
+
+func (r *teamReads) teams() ([]v1alpha1.GPUTeam, error) {
+	if !r.teamsLoaded {
+		r.teamsLoaded = true
+		r.gpuTeams, r.teamsErr = r.s.gpuTeams(r.ctx)
+	}
+	return r.gpuTeams, r.teamsErr
+}
+
+func (r *teamReads) inventory() (*InventoryView, error) {
+	if !r.invLoaded {
+		r.invLoaded = true
+		r.inv, r.invErr = r.s.inventory.View(r.ctx, false)
+	}
+	return r.inv, r.invErr
+}
+
+// standings is InventoryView.standings with the reads made here; the error
+// is why the figures cannot be had.
+func (r *teamReads) standings(team string, snap *teams.Teams) ([]poolStanding, time.Time, error) {
+	if m, ok := r.memo[team]; ok {
+		return m.st, m.at, m.err
+	}
+	m := r.compute(team, snap)
+	if r.memo == nil {
+		r.memo = map[string]teamStandings{}
+	}
+	r.memo[team] = m
+	return m.st, m.at, m.err
+}
+
+func (r *teamReads) compute(team string, snap *teams.Teams) teamStandings {
+	fail := func(err error) teamStandings {
+		r.s.log.Warn("the quota of the team cannot be read", "team", team, "error", err)
+		return teamStandings{err: err}
+	}
+	inv, err := r.inventory()
+	if err != nil {
+		return fail(fmt.Errorf("read the inventory: %w", err))
+	}
+	if !inv.poolsKnown {
+		return fail(errors.New("the GPUPools cannot be read"))
+	}
+	items, err := r.teams()
+	if err != nil {
+		return fail(err)
+	}
+	return teamStandings{st: inv.standings(team, teams.Lookup(items, team), snap.Namespaces(team)), at: inv.GeneratedAt}
+}
+
+// TeamPoolView is a team's standing in one pool on a namespace's card.
+type TeamPoolView struct {
+	Pool, Title string
+	Open        bool
+	// Access is the access in words; Limit is "no limit" or the limit.
+	Access, Limit string
+	Used          string
+	// Remaining is what is left, "over by X" when the team passed its limit,
+	// "-" without a limit.
+	Remaining string
+	// Bar tells that a bar is drawn (a limit is set); Percent is the share of
+	// the limit used, at most 100; Over turns it red.
+	Bar     bool
+	Percent int
+	Over    bool
+	// Cap says what the namespace holds of its own cap, when it has one.
+	Cap string
+}
+
+// accessText is the access of the team to the pool in the words of the page.
+func (p poolStanding) accessText() string {
+	switch {
+	case p.Reason == v1alpha1.ReasonTeamDisabled:
+		return "team switched off"
+	case p.Reason == v1alpha1.ReasonPoolDisabled:
+		return "pool disabled"
+	}
+	switch p.Access.Why {
+	case v1alpha1.UsageAccessDefault:
+		return "open, default pool"
+	case v1alpha1.UsageAccessGranted:
+		return "granted"
+	case v1alpha1.UsageAccessSwitchedOff:
+		return "switched off for your team"
+	}
+	return "not granted to your team"
+}
+
+// view is the standing as the namespace ns shows it.
+func (p poolStanding) view(ns string) TeamPoolView {
+	v := TeamPoolView{
+		Pool: p.Access.Pool, Title: p.Title, Open: p.open(), Access: p.accessText(),
+		Limit: "no limit", Used: p.Used.String(), Remaining: "-", Over: p.Over,
+	}
+	if left, ok := p.remaining(); ok {
+		v.Limit, v.Bar = p.Access.Limit.String(), true
+		v.Remaining = left.String()
+		if p.Over {
+			over := p.Used.DeepCopy()
+			over.Sub(*p.Access.Limit)
+			v.Remaining = "over by " + over.String()
+		}
+		switch {
+		case p.Access.Limit.Sign() != 0:
+			v.Percent = int(min(100, float64(p.Used.Value())*100/float64(p.Access.Limit.Value())))
+		case p.Used.Sign() > 0:
+			v.Percent = 100
+		}
+	}
+	for _, n := range p.By {
+		if n.Namespace == ns && n.Cap != nil {
+			v.Cap = fmt.Sprintf("This namespace holds %s of its cap of %s.", n.Used.String(), n.Cap.String())
+			v.Over = v.Over || n.Used.Cmp(*n.Cap) > 0
+		}
+	}
+	return v
+}
+
+// pools returns the standings of the team for the card of namespace ns, the
+// time of the figures, or a sentence saying why there are none.
+func (r *teamReads) pools(ns, team string, snap *teams.Teams) (views []TeamPoolView, asOf, problem string) {
+	st, at, err := r.standings(team, snap)
+	if err != nil {
+		return nil, "", "The quota of the team cannot be read now."
+	}
+	for _, p := range st {
+		views = append(views, p.view(ns))
+	}
+	return views, at.UTC().Format("2006-01-02 15:04:05") + " UTC", ""
+}
+
+// gpuTeams lists the GPUTeams; none when the API server does not serve the
+// kind.
+func (s *Server) gpuTeams(ctx context.Context) ([]v1alpha1.GPUTeam, error) {
+	var list v1alpha1.GPUTeamList
+	if err := s.kube.List(ctx, &list); err != nil {
+		if meta.IsNoMatchError(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("list GPUTeams: %w", err)
+	}
+	return list.Items, nil
+}
+
+// renewalHolds are the banners of a reservation whose renewal the controller
+// holds back, by the conditions PoolAccess and WithinQuota; expires is the
+// text of its expiry. A request still waiting for its pool never ran and an
+// expired reservation no longer does: the banner says which.
+func renewalHolds(ga *v1alpha1.GPUReservation, expires string) []string {
+	until := "its expiry"
+	if expires != "" {
+		until = expires
+	}
+	lead := "Runs until " + until
+	if ga.Status.Phase == v1alpha1.PhaseExpired {
+		lead = "Expired on " + until
+	}
+	waiting := false
+	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved); c != nil {
+		waiting = ga.Status.Phase == v1alpha1.PhasePending && c.Reason == v1alpha1.ReasonPoolNotOpen
+	}
+	var out []string
+	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionPoolAccess); c != nil {
+		switch {
+		case c.Status == metav1.ConditionUnknown:
+			out = append(out, "Renewal held: whether the pool is open to the team cannot be checked now.")
+		case c.Status == metav1.ConditionFalse && waiting:
+			out = append(out, pools.NotOpenMessage(ga.Spec.Pool, ga.Status.Team, c.Reason)+".")
+		case c.Status == metav1.ConditionFalse && c.Reason == v1alpha1.ReasonSwitchedOff:
+			out = append(out, lead+", cannot be renewed: the pool is switched off for the team.")
+		case c.Status == metav1.ConditionFalse:
+			out = append(out, lead+", cannot be renewed: the pool is not open to the team.")
+		}
+	}
+	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionWithinQuota); c != nil && c.Status == metav1.ConditionFalse {
+		why := "the team is over its quota in the pool"
+		if c.Reason == v1alpha1.ReasonOverNamespaceCap {
+			why = "the namespace is over its cap in the pool"
+		}
+		out = append(out, lead+", cannot be renewed: "+why+".")
+	}
+	return out
+}
+
+// remainingText says what is left of the team's quota in the pool.
+func (p poolStanding) remainingText(team string) string {
+	left, ok := p.remaining()
+	if !ok {
+		return "no limit for team " + team
+	}
+	return "remaining " + left.String() + " of " + p.Access.Limit.String() + " for team " + team
+}
