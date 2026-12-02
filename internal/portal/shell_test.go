@@ -150,10 +150,11 @@ func renderedPages(t *testing.T, s testServer) map[string]string {
 	t.Helper()
 	pages := map[string]string{}
 	for _, user := range []string{"alice", "root"} {
-		for _, p := range []string{"/inventory", "/namespaces", "/assign?namespace=team-b", "/help", "/admin", "/admin/quotas", "/admin/fragmentation", "/admin/pools", "/sign-out", "/nope"} {
+		for _, p := range []string{"/inventory", "/namespaces", "/assign?namespace=team-b", "/help", "/admin", "/admin/quotas", "/admin/fragmentation", "/admin/pools", "/admin/settings", "/sign-out", "/nope"} {
 			pages[user+" "+p] = s.do("GET", p, user).Body.String()
 		}
 	}
+	pages["root preview"] = s.do("GET", previewURL(squadKey, divisionKey), "root").Body.String()
 	pages["refusal"] = s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20480Mi", "2h", "x y"), true).Body.String()
 	page := s.do(http.MethodGet, "/inventory", "alice")
 	pages["signed out"] = signOut(s, "alice", csrfCookie(page), signOutToken(t, "inventory", page.Body.String()), routeSignOut).Body.String()

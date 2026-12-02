@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/internal/auth"
@@ -50,6 +51,11 @@ type Namespaces struct {
 	// beforeFlight, nil in production, runs between the cache miss and the
 	// start of the shared listing; tests set it before the first call only.
 	beforeFlight func()
+	// labelled is the namespaces with the team label key as the last listing
+	// read them, for TeamNamespaces.
+	labelled atomic.Pointer[labelledNamespaces]
+	ttl      time.Duration
+	now      func() time.Time
 }
 
 // NewNamespaces returns a namespace finder that lists namespaces through
@@ -58,6 +64,9 @@ type Namespaces struct {
 // access reviews at once, bounds one listing by timeout, and caches each
 // user's answer for ttl (clock now, time.Now when nil).
 func NewNamespaces(reader client.Reader, checker *auth.Checker, keys KeysFunc, concurrency int, ttl, timeout time.Duration, now func() time.Time) *Namespaces {
+	if now == nil {
+		now = time.Now
+	}
 	if concurrency < 1 {
 		concurrency = 1
 	}
@@ -71,6 +80,8 @@ func NewNamespaces(reader client.Reader, checker *auth.Checker, keys KeysFunc, c
 		concurrency: concurrency,
 		timeout:     timeout,
 		cache:       auth.NewCache[[]Namespace](ttl, auth.DefaultCacheSize, now),
+		ttl:         ttl,
+		now:         now,
 	}
 }
 
@@ -78,21 +89,32 @@ func NewNamespaces(reader client.Reader, checker *auth.Checker, keys KeysFunc, c
 // cache when it has them. When an access review fails or ctx ends, it
 // returns an error wrapping ErrIncomplete and caches nothing.
 func (n *Namespaces) UserNamespaces(ctx context.Context, id auth.Identity) ([]Namespace, error) {
+	list, _, err := n.get(ctx, id, false)
+	return list, err
+}
+
+// UserNamespacesKeys is UserNamespaces with the team label keys the listing
+// was made under, which the team view must resolve its teams with: they can
+// differ from the keys read now when the listing is served from the cache
+// while the keys cannot be read.
+func (n *Namespaces) UserNamespacesKeys(ctx context.Context, id auth.Identity) ([]Namespace, teams.Keys, error) {
 	return n.get(ctx, id, false)
 }
 
 // UserNamespacesFresh is UserNamespaces without reading any cache, its own
 // or the checker's; the answer is still stored.
 func (n *Namespaces) UserNamespacesFresh(ctx context.Context, id auth.Identity) ([]Namespace, error) {
-	return n.get(ctx, id, true)
+	list, _, err := n.get(ctx, id, true)
+	return list, err
 }
 
-func (n *Namespaces) get(ctx context.Context, id auth.Identity, fresh bool) ([]Namespace, error) {
+// get returns the listing and the keys it was made under.
+func (n *Namespaces) get(ctx context.Context, id auth.Identity, fresh bool) ([]Namespace, teams.Keys, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrIncomplete, err)
+		return nil, teams.Keys{}, fmt.Errorf("%w: %w", ErrIncomplete, err)
 	}
 	if n.keys == nil {
-		return nil, fmt.Errorf("%w: no team label keys (a finder made without keys and not given the server's)", ErrIncomplete)
+		return nil, teams.Keys{}, fmt.Errorf("%w: no team label keys (a finder made without keys and not given the server's)", ErrIncomplete)
 	}
 	// The cache and the shared listing are per team key: a key change is a
 	// new listing.
@@ -102,10 +124,10 @@ func (n *Namespaces) get(ctx context.Context, id auth.Identity, fresh bool) ([]N
 		// keys last read; that listing expires with the cache.
 		if last := n.lastKeys.Load(); last != nil && !fresh {
 			if list, ok := n.cache.Get(last.Team + "\x00" + id.Key()); ok {
-				return slices.Clone(list), nil
+				return slices.Clone(list), *last, nil
 			}
 		}
-		return nil, fmt.Errorf("%w: %w", ErrIncomplete, err)
+		return nil, teams.Keys{}, fmt.Errorf("%w: %w", ErrIncomplete, err)
 	}
 	n.lastKeys.Store(&keys)
 	key := keys.Team + "\x00" + id.Key()
@@ -113,7 +135,7 @@ func (n *Namespaces) get(ctx context.Context, id auth.Identity, fresh bool) ([]N
 	if fresh {
 		flightKey = "fresh\x00" + key
 	} else if list, ok := n.cache.Get(key); ok {
-		return slices.Clone(list), nil
+		return slices.Clone(list), keys, nil
 	}
 	// The shared listing runs detached from the first caller's
 	// cancellation, under its own timeout; each caller waits on its own ctx.
@@ -134,19 +156,20 @@ func (n *Namespaces) get(ctx context.Context, id auth.Identity, fresh bool) ([]N
 	select {
 	case r := <-ch:
 		if r.Err != nil {
-			return nil, r.Err
+			return nil, teams.Keys{}, r.Err
 		}
-		return slices.Clone(r.Val.([]Namespace)), nil
+		return slices.Clone(r.Val.([]Namespace)), keys, nil
 	case <-ctx.Done():
-		return nil, fmt.Errorf("%w: %w", ErrIncomplete, ctx.Err())
+		return nil, teams.Keys{}, fmt.Errorf("%w: %w", ErrIncomplete, ctx.Err())
 	}
 }
 
 func (n *Namespaces) find(ctx context.Context, id auth.Identity, keys teams.Keys, key string, fresh bool) ([]Namespace, error) {
-	var list corev1.NamespaceList
-	if err := n.reader.List(ctx, &list, client.HasLabels{keys.Team}); err != nil {
+	list := namespaceMetadata()
+	if err := n.reader.List(ctx, list, client.HasLabels{keys.Team}); err != nil {
 		return nil, fmt.Errorf("list namespaces: %w", err)
 	}
+	n.storeLabelled(keys, list.Items)
 	names := make([]string, 0, len(list.Items))
 	for i := range list.Items {
 		// The selector keeps the key; an empty value is no team.
@@ -212,4 +235,79 @@ launch:
 	}
 	n.cache.Set(key, result)
 	return result, nil
+}
+
+// labelledNamespaces is the metadata of the namespaces that carry the team
+// label key, read at one time under one key.
+type labelledNamespaces struct {
+	key   string
+	metas []metav1.ObjectMeta
+	at    time.Time
+}
+
+func (n *Namespaces) storeLabelled(keys teams.Keys, items []metav1.PartialObjectMetadata) []metav1.ObjectMeta {
+	metas := objectMetas(items)
+	n.labelled.Store(&labelledNamespaces{key: keys.Team, metas: metas, at: n.now()})
+	return metas
+}
+
+// freshLabelled returns the snapshot's metadata when it is of this key and younger
+// than the cache TTL.
+func (n *Namespaces) freshLabelled(keys teams.Keys) ([]metav1.ObjectMeta, bool) {
+	l := n.labelled.Load()
+	if l == nil || l.key != keys.Team {
+		return nil, false
+	}
+	age := n.now().Sub(l.at)
+	return l.metas, age >= 0 && age < n.ttl
+}
+
+// TeamNamespaces returns the metadata of the namespaces that carry the team
+// label key, as the last listing read them when that was less than the cache
+// TTL ago under the same key, else listed (and kept; callers share one list
+// per key). It is what the teammates view joins; the slice is shared and must
+// not be changed.
+func (n *Namespaces) TeamNamespaces(ctx context.Context, keys teams.Keys) ([]metav1.ObjectMeta, error) {
+	if metas, ok := n.freshLabelled(keys); ok {
+		return metas, nil
+	}
+	ch := n.flight.DoChan("labelled\x00"+keys.Team, func() (any, error) {
+		// Look again: see get.
+		if metas, ok := n.freshLabelled(keys); ok {
+			return metas, nil
+		}
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), n.timeout)
+		defer cancel()
+		list := namespaceMetadata()
+		if err := n.reader.List(fctx, list, client.HasLabels{keys.Team}); err != nil {
+			return nil, fmt.Errorf("list namespaces: %w", err)
+		}
+		return n.storeLabelled(keys, list.Items), nil
+	})
+	select {
+	case r := <-ch:
+		if r.Err != nil {
+			return nil, r.Err
+		}
+		return r.Val.([]metav1.ObjectMeta), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// namespaceMetadata is an empty list of the namespaces' metadata: a list
+// that carries labels and names and none of the rest of each namespace.
+func namespaceMetadata() *metav1.PartialObjectMetadataList {
+	list := &metav1.PartialObjectMetadataList{}
+	list.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("NamespaceList"))
+	return list
+}
+
+// objectMetas is the metadata of the items of a namespace metadata list.
+func objectMetas(items []metav1.PartialObjectMetadata) []metav1.ObjectMeta {
+	metas := make([]metav1.ObjectMeta, len(items))
+	for i := range items {
+		metas[i] = items[i].ObjectMeta
+	}
+	return metas
 }

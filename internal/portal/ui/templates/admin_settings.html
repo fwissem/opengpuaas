@@ -1,0 +1,88 @@
+{{define "title"}}Admin: settings - OpenGPUaaS{{end}}
+{{define "content"}}
+<div class="page-header">
+  <h1>Admin view</h1>
+  <p class="muted">The team label key and the organisation label key in force, and what other keys would change. The portal never writes its own configuration: a cluster administrator applies a change.</p>
+</div>
+{{template "adminnav" .AdminSection}}
+{{with .AdminS}}
+<section class="card" id="keys">
+  <div class="card-title"><h2>Keys in force</h2></div>
+  <dl class="facts">
+    <dt>Team label key</dt><dd><code>{{.TeamKey}}</code></dd>
+    <dt>Organisation label key</dt><dd>{{if .OrgKey}}<code>{{.OrgKey}}</code>{{else}}organisations: off{{end}}</dd>
+    <dt>Teams</dt><dd>{{.Teams}}</dd>
+    <dt>Namespaces with a team</dt><dd>{{.WithTeam}}</dd>
+    <dt>Namespaces without a team</dt><dd>{{.WithoutTeam}}</dd>
+  </dl>
+</section>
+<section class="card" id="candidate">
+  <div class="card-title"><h2>Preview other keys</h2></div>
+  <p class="muted">Enter the keys you are considering. Nothing is changed: the next page shows the effect and the command a cluster administrator runs. Leave the organisation key empty to keep organisations off.</p>
+  {{if .Problem}}<div class="alert alert-danger" role="alert">{{.Problem}}</div>{{end}}
+  <form method="get" action="/admin/settings/preview" class="form">
+    <div class="field">
+      <label for="team">Team label key</label>
+      <input type="text" id="team" name="team" value="{{.CandTeam}}" size="40" maxlength="317" required>
+    </div>
+    <div class="field">
+      <label for="org">Organisation label key</label>
+      <input type="text" id="org" name="org" value="{{.CandOrg}}" size="40" maxlength="317">
+    </div>
+    <button type="submit" class="btn btn-secondary">Preview</button>
+  </form>
+</section>
+{{with .Preview}}
+<section class="card" id="effect">
+  <div class="card-title"><h2>Under these keys</h2></div>
+  <dl class="facts">
+    <dt>Teams</dt><dd>{{.Teams}}</dd>
+    <dt>Namespaces with a team</dt><dd>{{.WithTeam}}</dd>
+    <dt>Namespaces without a team</dt><dd>{{.WithoutTeam}}</dd>
+  </dl>
+</section>
+{{range .Moves}}
+<section class="card" id="{{.ID}}">
+  <div class="card-title"><h2>{{.Title}}</h2><span class="muted">{{.Total}}</span></div>
+  {{if .Rows}}
+  {{if .Capped}}<p class="muted">Showing the first {{.Cap}} of {{.Total}}.</p>{{end}}
+  <table class="table">
+    <thead><tr><th scope="col">Namespace</th><th scope="col">Now</th><th scope="col">Under these keys</th></tr></thead>
+    <tbody>{{range .Rows}}<tr><th scope="row">{{.Namespace}}</th><td>{{.From}}</td><td>{{.To}}</td></tr>{{end}}</tbody>
+  </table>
+  {{else}}<p class="muted">None.</p>{{end}}
+</section>
+{{end}}
+<section class="card" id="orphans">
+  <div class="card-title"><h2>GPUTeam objects that would match no namespace</h2><span class="muted">{{.Orphans.Total}}</span></div>
+  {{if .Orphans.Rows}}
+  {{if .Orphans.Capped}}<p class="muted">Showing the first {{.Orphans.Cap}} of {{.Orphans.Total}}.</p>{{end}}
+  <table class="table">
+    <thead><tr><th scope="col">GPUTeam</th><th scope="col">Team</th><th scope="col" class="num">Namespaces now</th></tr></thead>
+    <tbody>{{range .Orphans.Rows}}<tr><th scope="row">{{.Name}}</th><td>{{.Team}}</td><td class="num">{{.Namespaces}}</td></tr>{{end}}</tbody>
+  </table>
+  {{else}}<p class="muted">None.</p>{{end}}
+</section>
+<section class="card" id="flagged">
+  <div class="card-title"><h2>Reservations that would lose team access</h2><span class="muted">{{.Flagged.Total}}</span></div>
+  <p class="muted">They keep running to their expiry and cannot be renewed (TeamAccess False).</p>
+  {{if .Flagged.Rows}}
+  {{if .Flagged.Capped}}<p class="muted">Showing the first {{.Flagged.Cap}} of {{.Flagged.Total}}.</p>{{end}}
+  <table class="table">
+    <thead><tr><th scope="col">Namespace</th><th scope="col">Reservation</th><th scope="col">Team at admission</th><th scope="col">Team under these keys</th><th scope="col">Reason</th></tr></thead>
+    <tbody>{{range .Flagged.Rows}}<tr><th scope="row">{{.Namespace}}</th><td>{{.Name}}</td><td>{{.Team}}</td><td>{{.NewTeam}}</td><td>{{.Reason}}</td></tr>{{end}}</tbody>
+  </table>
+  {{else}}<p class="muted">None.</p>{{end}}
+</section>
+<section class="card" id="apply">
+  <div class="card-title"><h2>The change to apply</h2></div>
+  <div class="alert alert-warning" role="status">The portal applies nothing. A cluster administrator applies this change; the controller then recomputes every team and nothing running is stopped.</div>
+  <h3>Operator install</h3>
+  <pre class="snippet">{{.Patch}}</pre>
+  <h3>Kustomize install</h3>
+  <p class="muted">In the overlay's patch of the ConfigMap <code>{{.ConfigMapName}}</code> (data), then apply the overlay; its replacements copy the team label key into the policies:</p>
+  <pre class="snippet">{{.Overlay}}</pre>
+</section>
+{{end}}
+{{end}}
+{{end}}

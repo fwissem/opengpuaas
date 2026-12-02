@@ -11,6 +11,7 @@ import (
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/teams"
@@ -242,5 +243,84 @@ func TestLateNamespacesWaiterDoesNotListAgain(t *testing.T) {
 	got, err := n.UserNamespaces(context.Background(), alice)
 	if err != nil || len(got) != 1 || got[0].Name != "team-z" || reader.lists != 0 {
 		t.Fatalf("got %+v, err %v, lists %d; want the cached answer and no list", got, err, reader.lists)
+	}
+}
+
+// gateReader holds every namespace list until release is closed, and counts
+// the lists that started.
+type gateReader struct {
+	*fakeReader
+	release chan struct{}
+	mu      sync.Mutex
+	started int
+}
+
+func (g *gateReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	g.mu.Lock()
+	g.started++
+	g.mu.Unlock()
+	<-g.release
+	return g.fakeReader.List(ctx, list, opts...)
+}
+
+func (g *gateReader) startedLists() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.started
+}
+
+// TestTeamNamespacesSharesTheListing: callers that find no fresh snapshot
+// share one list, and each gets the namespaces of its own key even while
+// another key is listed at the same time.
+func TestTeamNamespacesSharesTheListing(t *testing.T) {
+	t.Parallel()
+	reader, sar := fixture()
+	const other = "example.com/other-team"
+	reader.namespaces = append(reader.namespaces, namespace("only-other", map[string]string{other: "x"}))
+	gate := &gateReader{fakeReader: reader, release: make(chan struct{})}
+	clk := newFakeClock()
+	n := NewNamespaces(gate, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), defaultKeys, 2, time.Minute, time.Second, clk.Now)
+
+	names := func(metas []metav1.ObjectMeta) []string {
+		var out []string
+		for _, m := range metas {
+			out = append(out, m.Name)
+		}
+		slices.Sort(out)
+		return out
+	}
+	var wg sync.WaitGroup
+	results := make([][]string, 12)
+	for i := range results {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			key := teams.DefaultTeamKey
+			if i%2 == 1 {
+				key = other
+			}
+			metas, err := n.TeamNamespaces(context.Background(), teams.Keys{Team: key})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			results[i] = names(metas)
+		}()
+	}
+	// Let every caller reach the list, then answer.
+	time.Sleep(100 * time.Millisecond)
+	close(gate.release)
+	wg.Wait()
+	if got := gate.startedLists(); got != 2 {
+		t.Errorf("%d lists for 12 callers of 2 keys, want 2", got)
+	}
+	for i, got := range results {
+		want := []string{"only-other"}
+		if i%2 == 0 {
+			want = []string{"other", "team-a", "team-b", "team-c"} // "other" has the key with an empty value
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("caller %d (key %d) got %v, want %v", i, i%2, got, want)
+		}
 	}
 }

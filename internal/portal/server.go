@@ -167,11 +167,13 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeSignOut:        s.handleSignOutPage,
 		routeHelp:           s.handleHelpPage,
 		// The Admin view: route checks IsAdminFresh first (404 otherwise).
-		routeAdmin:              s.handleAdminPage,
-		routeAdminDelete:        s.handleAdminDeleteConfirm,
-		routeAdminQuotas:        s.handleAdminQuotasPage,
-		routeAdminFragmentation: s.handleAdminFragmentationPage,
-		routeAdminPools:         s.handleAdminPoolsPage,
+		routeAdmin:                s.handleAdminPage,
+		routeAdminDelete:          s.handleAdminDeleteConfirm,
+		routeAdminQuotas:          s.handleAdminQuotasPage,
+		routeAdminFragmentation:   s.handleAdminFragmentationPage,
+		routeAdminPools:           s.handleAdminPoolsPage,
+		routeAdminSettings:        s.handleAdminSettingsPage,
+		routeAdminSettingsPreview: s.handleAdminSettingsPreview,
 	}
 	// Every state-changing route, each through s.mutating (s.mutatingAdmin
 	// for the Admin view).
