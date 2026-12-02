@@ -47,6 +47,10 @@ type pageData struct {
 	AdminT       *adminTeamsPage
 	AdminD       *adminTeamPage
 	AdminS       *adminSettingsPage
+	AdminL       *adminApprovalsPage
+	// ApprovalsWaiting is the count of the Lifetime requests waiting for a
+	// decision, the badge of the Approvals tab.
+	ApprovalsWaiting int
 	// WritesDisabled, set by renderStatus, is the banner shown while the
 	// public URL is not configured.
 	WritesDisabled string
@@ -70,7 +74,7 @@ func parsePages(files fs.FS) (map[string]*template.Template, error) {
 	pages := map[string]*template.Template{}
 	names := []string{
 		"inventory", "namespaces", "assign", "message", "confirm", "admin", "admin_fragmentation", "admin_pools",
-		"admin_teams", "admin_team", "admin_settings", "relogin", "signout", "help",
+		"admin_teams", "admin_team", "admin_settings", "admin_approvals", "relogin", "signout", "help",
 	}
 	for _, name := range names {
 		t, err := template.ParseFS(files, "base.html", name+".html")
@@ -224,6 +228,11 @@ var flashTexts = map[string]string{
 	"pool-saved":      "Pool saved.",
 	"team-saved":      "Team saved.",
 	"no-change":       "Nothing changed: the values are the ones already set.",
+
+	// The Approvals page and the direct switch.
+	"lifetime-approved": "Lifetime approved.",
+	"lifetime-refused":  "Lifetime refused.",
+	"lifetime-set":      "Made Lifetime.",
 }
 
 // redirectDone redirects to the page to after a successful write and has that

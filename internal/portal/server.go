@@ -175,6 +175,8 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeAdminTeam:            s.handleAdminTeamPage,
 		routeAdminSettings:        s.handleAdminSettingsPage,
 		routeAdminSettingsPreview: s.handleAdminSettingsPreview,
+		routeAdminApprovals:       s.handleAdminApprovalsPage,
+		routeAdminLifetime:        s.handleAdminLifetimeConfirm,
 	}
 	// Every state-changing route, each through s.mutating (s.mutatingAdmin
 	// for the Admin view).
@@ -192,6 +194,11 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		http.MethodPost + " " + routeAdminTeamPoolReset: s.mutatingAdmin(s.handleAdminTeamPoolReset),
 		http.MethodPost + " " + routeAdminTeamPoolsOff:  s.mutatingAdmin(s.handleAdminTeamPoolsOff),
 		http.MethodPost + " " + routeAdminTeamPoolsOn:   s.mutatingAdmin(s.handleAdminTeamPoolsOn),
+		// The Approvals page and the direct switch: spec.approval (and kind)
+		// of a GPUReservation, by the portal for the administrator.
+		http.MethodPost + " " + routeAdminApprove:  s.mutatingAdmin(s.handleAdminApprove),
+		http.MethodPost + " " + routeAdminRefuse:   s.mutatingAdmin(s.handleAdminRefuse),
+		http.MethodPost + " " + routeAdminLifetime: s.mutatingAdmin(s.handleAdminMakeLifetime),
 	}
 	return s, nil
 }

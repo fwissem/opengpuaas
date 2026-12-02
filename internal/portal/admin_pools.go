@@ -513,15 +513,25 @@ var errDisplayName = fmt.Errorf(
 // valid UTF-8, no control character, no formatting character (zero width,
 // direction marks).
 func validDisplayName(v string) error {
-	if !utf8.ValidString(v) || utf8.RuneCountInString(v) > maxDisplayNameChars {
+	if !plainText(v, maxDisplayNameChars) {
 		return errDisplayName
+	}
+	return nil
+}
+
+// plainText tells whether v is valid UTF-8 of at most limit characters, with
+// no control character and no formatting character (zero width, direction
+// marks, line and paragraph separators).
+func plainText(v string, limit int) bool {
+	if !utf8.ValidString(v) || utf8.RuneCountInString(v) > limit {
+		return false
 	}
 	for _, r := range v {
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == 0x2028 || r == 0x2029 {
-			return errDisplayName
+			return false
 		}
 	}
-	return nil
+	return true
 }
 
 // Route of the pool edit form's write.

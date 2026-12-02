@@ -116,6 +116,9 @@ type AssignmentView struct {
 	CanRenew     bool   `json:"-"`
 	CanRelease   bool   `json:"-"`
 	RenewDefault string `json:"-"`
+	// CanMakeLifetime offers the Admin view's direct switch: a Timed
+	// reservation that is not being released.
+	CanMakeLifetime bool `json:"-"`
 }
 
 // NamespaceView is one of the user's namespaces on My namespaces.

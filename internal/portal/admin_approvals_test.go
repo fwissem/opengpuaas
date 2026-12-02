@@ -99,7 +99,7 @@ func TestAdminApprovalsPageListsTheWaitingRequests(t *testing.T) {
 		}
 	}
 	for _, not := range []string{"timed", "decided"} {
-		if strings.Contains(text, " "+not+" ") || formAction(body, "/admin/approvals/team-b/"+not+"/approve") {
+		if strings.Contains(body, `id="req-team-b-`+not+`"`) || formAction(body, "/admin/approvals/team-b/"+not+"/approve") {
 			t.Errorf("the queue lists %s, which waits for no decision", not)
 		}
 	}
@@ -291,7 +291,7 @@ func TestAdminDecisionsRefuseTheUnfit(t *testing.T) {
 			setLifetimeLimit(s, "30Gi")
 			activeLifetime(s, "team-b", "running", "20Gi")
 			return decisionForm(ga)
-		}, []string{"approve"}, http.StatusConflict, "the team's lifetime limit has no room"},
+		}, []string{"approve"}, http.StatusConflict, "lifetime limit has no room"},
 		{"a conflict of the API", func(s testServer, ga *v1alpha1.GPUReservation) url.Values {
 			s.kube.updateErr = apierrors.NewConflict(gaResource, ga.Name, fmt.Errorf("the object has been modified"))
 			return decisionForm(ga)

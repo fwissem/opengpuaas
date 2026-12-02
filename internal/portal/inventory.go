@@ -58,6 +58,9 @@ type InventoryView struct {
 	// (quota.HeldByStatus); never serialised, and never changed: copy a
 	// Quantity before using it.
 	quotaHeld map[string][]quota.Holding
+	// lifetimeWaiting counts the Lifetime requests waiting for a decision
+	// (the Approvals tab's badge); never serialised.
+	lifetimeWaiting int
 	// poolsKnown is false when the GPUPools could not be read: the catalog
 	// then guesses every pool's switches and limit, so the team figures are
 	// not shown.
@@ -296,6 +299,11 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 	}
 	marked, known, newDefault := i.marking(ctx)
 	view := &InventoryView{GeneratedAt: i.now(), MarkingKnown: known, Pools: []PoolView{}, held: heldBy(assignments.Items), quotaHeld: quotaHeldBy(assignments.Items), poolsKnown: poolsKnown}
+	for i := range assignments.Items {
+		if waitingDecision(&assignments.Items[i]) {
+			view.lifetimeWaiting++
+		}
+	}
 	invs := make(map[string]*inventory.Pool, len(i.pools))
 	problems := map[string]string{}
 	for _, name := range i.pools {

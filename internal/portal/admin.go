@@ -198,8 +198,13 @@ func (s *Server) adminPage(w http.ResponseWriter, r *http.Request, id auth.Ident
 		s.refuseInternal(w, r)
 		return pageData{}, false
 	}
-	return pageData{User: id.User, Admin: true, Active: "admin", AdminSection: section, CSRF: tok,
-		CacheSeconds: int(InventoryCacheTTL.Seconds())}, true
+	data := pageData{User: id.User, Admin: true, Active: "admin", AdminSection: section, CSRF: tok,
+		CacheSeconds: int(InventoryCacheTTL.Seconds())}
+	// The badge comes from the inventory's cached snapshot: no API call of its own.
+	if inv, err := s.inventory.View(r.Context(), false); err == nil {
+		data.ApprovalsWaiting = inv.lifetimeWaiting
+	}
+	return data, true
 }
 
 // eventView is one event of the history.
@@ -314,6 +319,8 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		v := s.assignmentView(a, true, info.maxD, now, cat)
 		// An assignment that lost its team access cannot be renewed
 		// (assignmentView); the reason names the namespace's team now.
+		v.CanMakeLifetime = a.Spec.Kind != v1alpha1.KindLifetime && a.DeletionTimestamp == nil &&
+			!slices.Contains([]v1alpha1.GPUReservationPhase{v1alpha1.PhaseExpired, v1alpha1.PhaseReleasing, v1alpha1.PhaseFailed}, a.Status.Phase)
 		v.AccessWithdrawn = accessWithdrawn(a, info.team)
 		if v.AccessWithdrawn != "" {
 			v.AccessReason = meta.FindStatusCondition(a.Status.Conditions, v1alpha1.ConditionTeamAccess).Reason

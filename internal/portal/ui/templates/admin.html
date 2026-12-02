@@ -4,7 +4,7 @@
   <h1>Admin view</h1>
   <p class="muted">The GPU assignments of every namespace, with renew and delete, and their history.</p>
 </div>
-{{template "adminnav" .AdminSection}}
+{{template "adminnav" .}}
 {{$csrf := .CSRF}}{{$field := .CSRFField}}
 {{with .AdminA}}{{$key := .TeamLabel}}
 {{if .Problem}}<div class="alert alert-warning" role="status">{{.Problem}}</div>{{end}}
@@ -69,6 +69,7 @@
             <button type="submit" class="btn btn-danger">Delete</button>
           </form>
           {{end}}{{end}}
+          {{if .CanMakeLifetime}}<a class="btn btn-secondary" href="/admin/assignments/{{.Namespace}}/{{.Name}}/lifetime?uid={{.UID}}">Make Lifetime...</a>{{end}}
         </td>
       </tr>
     {{else}}
