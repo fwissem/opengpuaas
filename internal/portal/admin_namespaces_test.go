@@ -17,6 +17,7 @@ import (
 	"time"
 
 	dto "github.com/prometheus/client_model/go"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -280,6 +281,21 @@ func TestAdminNamespaceSaveRefusals(t *testing.T) {
 		{name: "fence missing", setup: func(s testServer, _ *fakePatcher) {
 			s.kube.mu.Lock()
 			s.kube.fenceMissing = true
+			s.kube.mu.Unlock()
+		}, form: labelForm("1", formTeam, "team-a", formLevel, "gold"), code: http.StatusServiceUnavailable},
+		{name: "fence binding names another policy", setup: func(s testServer, _ *fakePatcher) {
+			s.kube.mu.Lock()
+			s.kube.fenceBinding.Spec.PolicyName = "something-else"
+			s.kube.mu.Unlock()
+		}, form: labelForm("1", formTeam, "team-a", formLevel, "gold"), code: http.StatusServiceUnavailable},
+		{name: "fence binding only warns", setup: func(s testServer, _ *fakePatcher) {
+			s.kube.mu.Lock()
+			s.kube.fenceBinding.Spec.ValidationActions = []admissionregistrationv1.ValidationAction{admissionregistrationv1.Warn}
+			s.kube.mu.Unlock()
+		}, form: labelForm("1", formTeam, "team-a", formLevel, "gold"), code: http.StatusServiceUnavailable},
+		{name: "fence policy no longer matches namespace updates", setup: func(s testServer, _ *fakePatcher) {
+			s.kube.mu.Lock()
+			s.kube.fence.Spec.MatchConstraints.ResourceRules[0].Resources = []string{"pods"}
 			s.kube.mu.Unlock()
 		}, form: labelForm("1", formTeam, "team-a", formLevel, "gold"), code: http.StatusServiceUnavailable},
 		{name: "API conflict", setup: func(_ testServer, p *fakePatcher) {

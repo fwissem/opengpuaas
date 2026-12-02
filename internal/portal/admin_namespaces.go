@@ -3,6 +3,7 @@ package portal
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -11,10 +12,10 @@ import (
 	"strings"
 
 	"github.com/prometheus/client_golang/prometheus"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
@@ -234,23 +235,51 @@ var fenceGauge = prometheus.NewGauge(prometheus.GaugeOpts{
 	Help: "1 when namespace-label-fence and its binding were found at the portal's last read of them, 0 when either was missing.",
 })
 
-// fencePresent reads namespace-label-fence and its binding by name: without
-// them a labeler token is not fenced, so the portal sends none. It sets
-// fenceGauge: 0 when one is missing, 1 when both are read; another failure
-// leaves it as it was.
+// errFenceUnfit is a fence that exists but does not fence: its binding
+// names another policy or does not deny, or the policy no longer matches
+// namespace updates.
+var errFenceUnfit = errors.New("namespace-label-fence does not fence namespace updates")
+
+// fencePresent reads namespace-label-fence and its binding by name and
+// checks that they still fence: the binding names the policy and denies, and
+// the policy matches namespace updates. Without that a labeler token is not
+// fenced, so the portal sends none. It sets fenceGauge: 0 when one is
+// missing or unfit, 1 when both fence; a failed read leaves it as it was.
 func (s *Server) fencePresent(ctx context.Context) error {
-	for _, kind := range []string{"ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"} {
-		obj := &metav1.PartialObjectMetadata{}
-		obj.SetGroupVersionKind(schema.GroupVersionKind{Group: "admissionregistration.k8s.io", Version: "v1", Kind: kind})
+	var p admissionregistrationv1.ValidatingAdmissionPolicy
+	var b admissionregistrationv1.ValidatingAdmissionPolicyBinding
+	for _, obj := range []client.Object{&p, &b} {
 		if err := s.kube.Get(ctx, client.ObjectKey{Name: fencePolicy}, obj); err != nil {
 			if apierrors.IsNotFound(err) {
 				fenceGauge.Set(0)
 			}
-			return fmt.Errorf("read %s %s: %w", kind, fencePolicy, err)
+			return fmt.Errorf("read %T %s: %w", obj, fencePolicy, err)
 		}
+	}
+	if b.Spec.PolicyName != fencePolicy || !slices.Contains(b.Spec.ValidationActions, admissionregistrationv1.Deny) ||
+		!matchesNamespaceUpdates(p.Spec.MatchConstraints) {
+		fenceGauge.Set(0)
+		return errFenceUnfit
 	}
 	fenceGauge.Set(1)
 	return nil
+}
+
+// matchesNamespaceUpdates tells whether m matches UPDATE of core namespaces.
+func matchesNamespaceUpdates(m *admissionregistrationv1.MatchResources) bool {
+	if m == nil {
+		return false
+	}
+	has := func(list []string, v string) bool { return slices.Contains(list, v) || slices.Contains(list, "*") }
+	for _, r := range m.ResourceRules {
+		ops := slices.ContainsFunc(r.Operations, func(o admissionregistrationv1.OperationType) bool {
+			return o == admissionregistrationv1.Update || o == admissionregistrationv1.OperationAll
+		})
+		if ops && has(r.APIGroups, "") && has(r.APIVersions, "v1") && has(r.Resources, "namespaces") {
+			return true
+		}
+	}
+	return false
 }
 
 // labelEdit is what a save changes: the label values to set (nil removes
