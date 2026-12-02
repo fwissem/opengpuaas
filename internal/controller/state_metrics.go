@@ -220,8 +220,8 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 	if src.keys != nil {
 		keys, known = src.keys()
 	}
+	var nsList corev1.NamespaceList
 	if known {
-		var nsList corev1.NamespaceList
 		if err := src.reader.List(ctx, &nsList, client.HasLabels{keys.Team}); err != nil {
 			return err
 		}
@@ -291,16 +291,21 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 	if !known {
 		return nil
 	}
-	return collectQuota(ctx, src, keys, gas.Items, ch)
+	return collectQuota(ctx, src, keys, nsList.Items, gas.Items, ch)
 }
 
 // collectQuota serves the team quota gauges from the cache, with the
-// claim-based holdings the reconciler reads outside the pool's lock.
-func collectQuota(ctx context.Context, src *stateSource, keys teams.Keys, gas []v1alpha1.GPUReservation,
-	ch chan<- prometheus.Metric) error {
-	var nsList corev1.NamespaceList
-	if err := src.reader.List(ctx, &nsList, client.HasLabels{keys.Team}); err != nil {
-		return err
+// claim-based holdings the reconciler reads outside the pool's lock. nss
+// are the namespaces with the team label, as collectState listed them.
+func collectQuota(ctx context.Context, src *stateSource, keys teams.Keys, nss []corev1.Namespace,
+	gas []v1alpha1.GPUReservation, ch chan<- prometheus.Metric) error {
+	names := map[string]bool{}
+	teamOf := map[string]string{}
+	for _, ns := range nss {
+		if t := keys.TeamOf(ns.Labels); t != "" {
+			names[t] = true
+			teamOf[ns.Name] = t
+		}
 	}
 	var gts v1alpha1.GPUTeamList
 	if err := src.reader.List(ctx, &gts); err != nil {
@@ -310,20 +315,12 @@ func collectQuota(ctx context.Context, src *stateSource, keys teams.Keys, gas []
 	if err := src.reader.List(ctx, &gps); err != nil {
 		return err
 	}
-	held, err := holdings(ctx, src.reader, keys, "", gas, "", claimHeld(ctx, src.reader))
+	held, err := holdings(func(ns string) (string, error) { return teamOf[ns], nil }, "", gas, "", claimHeld(ctx, src.reader))
 	if err != nil {
 		return err
 	}
 	opts := pools.CatalogOptions{NewPoolsDefault: src.newPoolsDefault == nil || src.newPoolsDefault()}
 	catalog := pools.NewCatalog(src.pools, gps.Items, nil, opts)
-	names := map[string]bool{}
-	teamOf := map[string]string{}
-	for _, ns := range nsList.Items {
-		if t := keys.TeamOf(ns.Labels); t != "" {
-			names[t] = true
-			teamOf[ns.Name] = t
-		}
-	}
 	for _, gt := range gts.Items {
 		names[gt.Spec.Team] = true
 	}

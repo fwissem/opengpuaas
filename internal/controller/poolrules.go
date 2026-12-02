@@ -162,7 +162,7 @@ func (r *GPUReservationReconciler) overLimit(ctx context.Context, ga *v1alpha1.G
 	if err := r.client.List(ctx, &list, client.MatchingFields{gpuReservationPoolField: ga.Spec.Pool}); err != nil {
 		return "", "", fmt.Errorf("list the reservations of pool %s: %w", ga.Spec.Pool, err)
 	}
-	held, err := holdings(ctx, r.client, keys, ga.Spec.Pool, list.Items, "", claimHeld(ctx, r.client))
+	held, err := holdings(namespaceTeams(ctx, r.client, keys), ga.Spec.Pool, list.Items, "", claimHeld(ctx, r.client))
 	if err != nil {
 		return "", "", err
 	}

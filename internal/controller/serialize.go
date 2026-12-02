@@ -434,7 +434,7 @@ func (r *GPUReservationReconciler) readQueue(ctx context.Context, ga *v1alpha1.G
 		rec, ok := created[client.ObjectKeyFromObject(a)]
 		return ok && rec.uid == a.UID, nil
 	}
-	held, err := holdings(ctx, r.client, keys, pool, list.Items, ga.UID, hasClaim)
+	held, err := holdings(namespaceTeams(ctx, r.client, keys), pool, list.Items, ga.UID, hasClaim)
 	if err != nil {
 		return queueView{}, err
 	}
@@ -449,11 +449,10 @@ func (r *GPUReservationReconciler) readQueue(ctx context.Context, ga *v1alpha1.G
 // claim, those being deleted included, as the device stays allocated until
 // the claim is gone. The memory is spec.memory, which admission and the
 // pool's inventory checked against the sizes the driver publishes (Rule 2).
-// An assignment whose namespace has no team holds for none.
-func holdings(ctx context.Context, rd client.Reader, keys teams.Keys, pool string,
-	gas []v1alpha1.GPUReservation, except types.UID,
+// An assignment whose namespace has no team (teamOf gives "") holds for
+// none.
+func holdings(teamOf func(ns string) (string, error), pool string, gas []v1alpha1.GPUReservation, except types.UID,
 	held func(*v1alpha1.GPUReservation) (bool, error)) (map[string]map[string][]quota.Holding, error) {
-	teamOf := map[string]string{}
 	out := map[string]map[string][]quota.Holding{}
 	for i := range gas {
 		a := &gas[i]
@@ -467,16 +466,9 @@ func holdings(ctx context.Context, rd client.Reader, keys teams.Keys, pool strin
 		if !ok {
 			continue
 		}
-		team, seen := teamOf[a.Namespace]
-		if !seen {
-			var ns corev1.Namespace
-			switch err := rd.Get(ctx, client.ObjectKey{Name: a.Namespace}, &ns); {
-			case err == nil:
-				team = keys.TeamOf(ns.Labels)
-			case !apierrors.IsNotFound(err):
-				return nil, fmt.Errorf("get namespace %s: %w", a.Namespace, err)
-			}
-			teamOf[a.Namespace] = team
+		team, err := teamOf(a.Namespace)
+		if err != nil {
+			return nil, err
 		}
 		if team == "" {
 			continue
@@ -488,6 +480,27 @@ func holdings(ctx context.Context, rd client.Reader, keys teams.Keys, pool strin
 		out[a.Spec.Pool][team] = append(out[a.Spec.Pool][team], h)
 	}
 	return out, nil
+}
+
+// namespaceTeams reads the current team of namespaces from the cache, each
+// once: a missing namespace has no team.
+func namespaceTeams(ctx context.Context, rd client.Reader, keys teams.Keys) func(ns string) (string, error) {
+	seen := map[string]string{}
+	return func(name string) (string, error) {
+		if team, ok := seen[name]; ok {
+			return team, nil
+		}
+		var ns corev1.Namespace
+		switch err := rd.Get(ctx, client.ObjectKey{Name: name}, &ns); {
+		case err == nil:
+			seen[name] = keys.TeamOf(ns.Labels)
+		case apierrors.IsNotFound(err):
+			seen[name] = ""
+		default:
+			return "", fmt.Errorf("get namespace %s: %w", name, err)
+		}
+		return seen[name], nil
+	}
 }
 
 // claimHeld reports, from the cache, whether an assignment's own claim exists.

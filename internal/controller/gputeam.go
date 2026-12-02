@@ -362,7 +362,7 @@ func (p *TeamPublisher) publish(ctx context.Context) error {
 	if err := p.reader.List(ctx, &objs); err != nil {
 		return fmt.Errorf("list GPUTeams: %w", err)
 	}
-	u, err := p.readUsage(ctx, keys)
+	u, err := p.readUsage(ctx, resolved)
 	if err != nil {
 		return err
 	}
@@ -391,7 +391,7 @@ type teamUsage struct {
 
 // readUsage reads the pools and the claim-based holdings of every team from
 // the cache, as the reconciler reads them outside the pool's lock.
-func (p *TeamPublisher) readUsage(ctx context.Context, keys teams.Keys) (teamUsage, error) {
+func (p *TeamPublisher) readUsage(ctx context.Context, resolved *teams.Teams) (teamUsage, error) {
 	var gps v1alpha1.GPUPoolList
 	if err := p.reader.List(ctx, &gps); err != nil {
 		return teamUsage{}, fmt.Errorf("list GPUPools: %w", err)
@@ -400,7 +400,8 @@ func (p *TeamPublisher) readUsage(ctx context.Context, keys teams.Keys) (teamUsa
 	if err := p.reader.List(ctx, &gas); err != nil {
 		return teamUsage{}, fmt.Errorf("list GPUReservations: %w", err)
 	}
-	held, err := holdings(ctx, p.reader, keys, "", gas.Items, "", claimHeld(ctx, p.reader))
+	teamOf := func(ns string) (string, error) { m, _ := resolved.Of(ns); return m.Team, nil }
+	held, err := holdings(teamOf, "", gas.Items, "", claimHeld(ctx, p.reader))
 	if err != nil {
 		return teamUsage{}, err
 	}

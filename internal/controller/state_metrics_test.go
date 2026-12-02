@@ -37,11 +37,14 @@ type listReader struct {
 	claims      []resourcev1.ResourceClaim
 	gpuPools    []v1alpha1.GPUPool
 	gpuTeams    []v1alpha1.GPUTeam
+	// nsLists and nsGets count the namespace reads.
+	nsLists, nsGets int
 }
 
 func (r *listReader) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
 	switch o := obj.(type) {
 	case *corev1.Namespace:
+		r.nsGets++
 		for i := range r.namespaces {
 			if r.namespaces[i].Name == key.Name {
 				r.namespaces[i].DeepCopyInto(o)
@@ -70,6 +73,7 @@ func (r *listReader) List(_ context.Context, list client.ObjectList, opts ...cli
 	}
 	switch l := list.(type) {
 	case *corev1.NamespaceList:
+		r.nsLists++
 		for _, ns := range r.namespaces {
 			if sel.Matches(labels.Set(ns.Labels)) {
 				l.Items = append(l.Items, ns)
@@ -316,6 +320,15 @@ func TestStateCollectorTeamQuota(t *testing.T) {
 		"namespace=qa-1,pool=" + a + "=" + gi(20), "namespace=qa-2,pool=" + a + "=" + gi(20), "namespace=qb-1,pool=" + b + "=" + gi(40),
 	})
 	check(metricNamespaceCap, []string{"namespace=qa-1,pool=" + a + "=" + gi(20)})
+
+	// One scrape reads the namespaces once, for every gauge.
+	reader.nsLists, reader.nsGets = 0, 0
+	if _, err := reg.Gather(); err != nil {
+		t.Fatal(err)
+	}
+	if reader.nsLists != 1 || reader.nsGets != 0 {
+		t.Errorf("one scrape listed the namespaces %d times and got %d, want 1 list and no get", reader.nsLists, reader.nsGets)
+	}
 }
 
 // TestStateCollectorWaitsForLeadership checks that a replica that does not
