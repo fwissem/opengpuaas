@@ -281,7 +281,9 @@ func TestStateCollectorTeamQuota(t *testing.T) {
 		gpuTeams: []v1alpha1.GPUTeam{
 			gpuTeam("alpha", teamPool(a, "", "qa-1", "20Gi"), v1alpha1.TeamPool{Pool: b, Access: v1alpha1.PoolAccessOn}),
 			// A team without a namespace has its series too.
-			gpuTeam("gamma", teamPool(a, "10Gi")),
+			// gamma also caps qa-1, a namespace of alpha: not gamma's to report,
+			// and a second series of the same labels would fail the scrape.
+			gpuTeam("gamma", teamPool(a, "10Gi", "qa-1", "5Gi")),
 		},
 	}
 	c := &stateCollector{now: time.Now}

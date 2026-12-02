@@ -407,8 +407,9 @@ func (p *TeamPublisher) readUsage(ctx context.Context, keys teams.Keys) (teamUsa
 }
 
 // poolUsages is a team's usage per listed pool, in list order, and whether
-// it holds more than its limit in any of them (strictly).
-func poolUsages(team string, policy teams.Policy, u teamUsage) ([]v1alpha1.PoolUsage, bool) {
+// it holds more than its limit in any of them (strictly). Only the team's
+// own namespaces (member) are listed: a cap on another namespace is ignored.
+func poolUsages(team string, policy teams.Policy, u teamUsage, member func(ns string) bool) ([]v1alpha1.PoolUsage, bool) {
 	var out []v1alpha1.PoolUsage
 	anyOver := false
 	for _, a := range u.catalog.TeamPools(policy) {
@@ -418,6 +419,7 @@ func poolUsages(team string, policy teams.Policy, u teamUsage) ([]v1alpha1.PoolU
 			l := a.Limit.DeepCopy()
 			pu.Limit = &l
 		}
+		by = slices.DeleteFunc(by, func(n quota.NamespaceUse) bool { return !member(n.Namespace) })
 		for _, n := range by[:min(len(by), v1alpha1.MaxTeamNamespaces)] {
 			nu := v1alpha1.NamespaceUsage{Namespace: n.Namespace, Used: n.Used, Cap: n.Cap}
 			pu.Namespaces = append(pu.Namespaces, nu)
@@ -442,7 +444,8 @@ func (p *TeamPublisher) status(gt *v1alpha1.GPUTeam, resolved *teams.Teams, all 
 	if len(listed) > 0 {
 		st.Namespaces = slices.Clone(listed)
 	}
-	st.Usage, st.OverQuota = poolUsages(gt.Spec.Team, teams.Lookup(all, gt.Spec.Team), u)
+	member := func(ns string) bool { m, ok := resolved.Of(ns); return ok && m.Team == gt.Spec.Team }
+	st.Usage, st.OverQuota = poolUsages(gt.Spec.Team, teams.Lookup(all, gt.Spec.Team), u, member)
 	orgs := resolved.Orgs(gt.Spec.Team)
 	listedOrgs := orgs[:min(len(orgs), int(p.orgLimit.Load()))]
 	if len(orgs) > 0 {

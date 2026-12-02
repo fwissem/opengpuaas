@@ -317,9 +317,11 @@ func collectQuota(ctx context.Context, src *stateSource, keys teams.Keys, gas []
 	opts := pools.CatalogOptions{NewPoolsDefault: src.newPoolsDefault == nil || src.newPoolsDefault()}
 	catalog := pools.NewCatalog(src.pools, gps.Items, nil, opts)
 	names := map[string]bool{}
+	teamOf := map[string]string{}
 	for _, ns := range nsList.Items {
 		if t := keys.TeamOf(ns.Labels); t != "" {
 			names[t] = true
+			teamOf[ns.Name] = t
 		}
 	}
 	for _, gt := range gts.Items {
@@ -342,6 +344,11 @@ func collectQuota(ctx context.Context, src *stateSource, keys teams.Keys, gas []
 			}
 			gauge(teamPoolOpenDesc, open, team, a.Pool)
 			for _, n := range by {
+				// A cap on a namespace outside the team is ignored; each
+				// namespace is reported once, by its current team.
+				if teamOf[n.Namespace] != team {
+					continue
+				}
 				if !n.Used.IsZero() {
 					gauge(namespaceQuotaUsedDesc, bytes(n.Used), n.Namespace, a.Pool)
 				}

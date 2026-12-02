@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -611,4 +612,21 @@ func TestGPUTeamStatusUsage(t *testing.T) {
 	waitForTeam(t, team, "nothing held and not over once released", func(g *v1alpha1.GPUTeam) bool {
 		return used("0")(g) && !g.Status.OverQuota
 	})
+}
+
+// TestPoolUsagesListsOwnNamespacesOnly: a GPUTeam's cap on a namespace
+// outside its team is ignored, so the status lists only the team's own
+// namespaces.
+func TestPoolUsagesListsOwnNamespacesOnly(t *testing.T) {
+	const pool = "usage.example.com"
+	objs := []v1alpha1.GPUTeam{{
+		ObjectMeta: metav1.ObjectMeta{Name: "alpha"},
+		Spec:       v1alpha1.GPUTeamSpec{Team: "alpha", Enabled: true, Pools: []v1alpha1.TeamPool{teamPool(pool, "", "own", "20Gi", "foreign", "10Gi")}},
+	}}
+	u := teamUsage{catalog: pools.NewCatalog([]string{pool}, nil, nil, pools.CatalogOptions{NewPoolsDefault: true})}
+	member := func(ns string) bool { return ns == "own" }
+	usage, _ := poolUsages("alpha", teams.Lookup(objs, "alpha"), u, member)
+	if len(usage) != 1 || len(usage[0].Namespaces) != 1 || usage[0].Namespaces[0].Namespace != "own" {
+		t.Errorf("usage = %+v, want only namespace own listed", usage)
+	}
 }
