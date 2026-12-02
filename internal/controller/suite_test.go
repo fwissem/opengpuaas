@@ -462,6 +462,7 @@ var policyNames = []string{
 	"gpureservation-pool-policy",
 	"gpureservation-team-policy",
 	"gpupool-write-protection",
+	"gputeam-write-protection",
 	"controller-restrictions-pods",
 	"controller-restrictions-claims",
 	"controller-restrictions-assignments",
@@ -678,6 +679,10 @@ func waitForEnforcement(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	portal, err := impersonatingClient(portalIdentity)
+	if err != nil {
+		return err
+	}
 	// A pod with the allocation pod's name shape, to evict.
 	allocNamed := plainPod(on.Name, AllocationPodName("probe"))
 	if err := adminClient.Create(ctx, allocNamed); err != nil {
@@ -755,6 +760,10 @@ func waitForEnforcement(ctx context.Context) (err error) {
 			ObjectMeta: metav1.ObjectMeta{Name: "gpu-probe.example.com"},
 			Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: "gpu-probe.example.com", Enabled: true},
 		}), "may create a GPUPool only"},
+		{"gputeam-write-protection", create(portal, &v1alpha1.GPUTeam{
+			ObjectMeta: metav1.ObjectMeta{Name: "probe-team", Finalizers: []string{"example.com/hold"}},
+			Spec:       v1alpha1.GPUTeamSpec{Team: "probe-team", Enabled: true},
+		}), gputeamMetaDenial},
 		{"controller-restrictions-pods", create(controller, plainPod(off.Name, "probe")), "may create pods only"},
 		{"controller-restrictions-claims", create(controller, plainClaim(on.Name, "probe")), "only claims labelled"},
 		{"controller-restrictions-assignments", func(ctx context.Context) error {

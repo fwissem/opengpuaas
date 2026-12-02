@@ -93,6 +93,18 @@ func createTestRoles(ctx context.Context) error {
 			Subjects:   []rbacv1.Subject{userSubject(policyAdminIdentity.UserName)},
 		},
 		&rbacv1.ClusterRole{
+			ObjectMeta: metav1.ObjectMeta{Name: "envtest-portal-pools-teams"},
+			Rules: []rbacv1.PolicyRule{
+				{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"gpupools"}, Verbs: []string{"get", "update"}},
+				{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"gputeams"}, Verbs: []string{"get", "create", "update"}},
+			},
+		},
+		&rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "envtest-portal-pools-teams"},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "envtest-portal-pools-teams"},
+			Subjects:   []rbacv1.Subject{userSubject(portalSA)},
+		},
+		&rbacv1.ClusterRole{
 			ObjectMeta: metav1.ObjectMeta{Name: "envtest-break-glass"},
 			Rules: []rbacv1.PolicyRule{
 				{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"gpureservations"}, Verbs: []string{"get", "update"}},
@@ -2307,4 +2319,100 @@ func TestPolicyGPUPoolWrites(t *testing.T) {
 		gpupoolStatusDenial)
 	wantAllowed(t, "the controller writes the status", patchStatus(controller))
 	wantAllowed(t, "a cluster administrator writes the status", patchStatus(adminClient))
+}
+
+// gpupoolMetaDenial and gputeamMetaDenial are the refusals of
+// gpupool-write-protection and gputeam-write-protection for the portal.
+const (
+	gpupoolMetaDenial = "the GPU portal may not change the owner references or finalizers of a GPUPool: only cluster administrators may"
+	gputeamMetaDenial = "the GPU portal may not set or change the owner references or finalizers of a GPUTeam: only cluster administrators may"
+)
+
+// TestPolicyPortalMetadataWrites: the portal edits the spec of a GPUPool and
+// a GPUTeam (and creates a team's object), but its ServiceAccount may not set
+// or change an owner reference (the garbage collector would delete the object)
+// or a finalizer (an administrator's delete would hang), whatever its
+// ClusterRole grants; a finalizer an administrator put there stays when the
+// portal writes the spec; cluster administrators keep full control. The
+// writes are dry runs except the administrator's own set-up.
+func TestPolicyPortalMetadataWrites(t *testing.T) {
+	waitPoolSizes(t)
+	ctx := testCtx(t)
+	dry := client.DryRunAll
+	portal := clientAs(t, portalIdentity)
+	waitForAccess(t, portalSA, "", "update", v1alpha1.GroupVersion.Group, "gputeams")
+	waitForAccess(t, portalSA, "", "update", v1alpha1.GroupVersion.Group, "gpupools")
+	owner := []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "owner", UID: "1234"}}
+	hold := []string{"example.com/hold"}
+
+	// GPUTeam: create.
+	newTeam := func() *v1alpha1.GPUTeam {
+		return &v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: "meta-team"}, Spec: v1alpha1.GPUTeamSpec{Team: "meta-team", Enabled: true}}
+	}
+	wantAllowed(t, "the portal creates a GPUTeam", portal.Create(ctx, newTeam(), dry))
+	withFinalizer := newTeam()
+	withFinalizer.Finalizers = hold
+	wantDeniedWith(t, "the portal creates a GPUTeam with a finalizer", portal.Create(ctx, withFinalizer, dry), gputeamMetaDenial)
+	withOwner := newTeam()
+	withOwner.OwnerReferences = owner
+	wantDeniedWith(t, "the portal creates a GPUTeam with an owner reference", portal.Create(ctx, withOwner, dry), gputeamMetaDenial)
+	wantAllowed(t, "a cluster administrator creates a GPUTeam with a finalizer", adminClient.Create(ctx, withFinalizer.DeepCopy(), dry))
+
+	// GPUTeam: update, on an object an administrator made.
+	team := newTeam()
+	if err := adminClient.Create(ctx, team); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		var cur v1alpha1.GPUTeam
+		if err := adminClient.Get(context.Background(), client.ObjectKeyFromObject(team), &cur); err == nil {
+			cur.Finalizers = nil
+			_ = adminClient.Update(context.Background(), &cur)
+			_ = adminClient.Delete(context.Background(), &cur)
+		}
+	})
+	update := func(c client.Client, change func(*v1alpha1.GPUTeam)) error {
+		var cur v1alpha1.GPUTeam
+		if err := c.Get(ctx, client.ObjectKeyFromObject(team), &cur); err != nil {
+			return err
+		}
+		change(&cur)
+		return c.Update(ctx, &cur, dry)
+	}
+	spec := func(g *v1alpha1.GPUTeam) { g.Spec.Enabled = false }
+	wantAllowed(t, "the portal updates the spec of a GPUTeam", update(portal, spec))
+	wantDeniedWith(t, "the portal adds a finalizer to a GPUTeam", update(portal, func(g *v1alpha1.GPUTeam) { g.Finalizers = hold }), gputeamMetaDenial)
+	wantDeniedWith(t, "the portal adds an owner reference to a GPUTeam",
+		update(portal, func(g *v1alpha1.GPUTeam) { g.OwnerReferences = owner }), gputeamMetaDenial)
+	wantAllowed(t, "a cluster administrator adds a finalizer to a GPUTeam", update(adminClient, func(g *v1alpha1.GPUTeam) { g.Finalizers = hold }))
+	// An administrator's finalizer stays when the portal writes the spec; removing it is refused.
+	var held v1alpha1.GPUTeam
+	if err := adminClient.Get(ctx, client.ObjectKeyFromObject(team), &held); err != nil {
+		t.Fatal(err)
+	}
+	held.Finalizers = hold
+	if err := adminClient.Update(ctx, &held); err != nil {
+		t.Fatal(err)
+	}
+	wantAllowed(t, "the portal updates the spec of a GPUTeam that has an administrator's finalizer", update(portal, spec))
+	wantDeniedWith(t, "the portal removes an administrator's finalizer from a GPUTeam",
+		update(portal, func(g *v1alpha1.GPUTeam) { g.Finalizers = nil }), gputeamMetaDenial)
+
+	// GPUPool: update (the controller made the objects of the listed pools).
+	pool := client.ObjectKey{Name: testPoolB}
+	updatePool := func(c client.Client, change func(*v1alpha1.GPUPool)) error {
+		var cur v1alpha1.GPUPool
+		if err := c.Get(ctx, pool, &cur); err != nil {
+			return err
+		}
+		change(&cur)
+		return c.Update(ctx, &cur, dry)
+	}
+	wantAllowed(t, "the portal updates the spec of a GPUPool", updatePool(portal, func(g *v1alpha1.GPUPool) { g.Spec.DisplayName = "Mine" }))
+	wantDeniedWith(t, "the portal adds a finalizer to a GPUPool",
+		updatePool(portal, func(g *v1alpha1.GPUPool) { g.Finalizers = hold }), gpupoolMetaDenial)
+	wantDeniedWith(t, "the portal adds an owner reference to a GPUPool",
+		updatePool(portal, func(g *v1alpha1.GPUPool) { g.OwnerReferences = owner }), gpupoolMetaDenial)
+	wantAllowed(t, "a cluster administrator adds a finalizer to a GPUPool",
+		updatePool(adminClient, func(g *v1alpha1.GPUPool) { g.Finalizers = hold }))
 }

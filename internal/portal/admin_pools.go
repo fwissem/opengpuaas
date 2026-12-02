@@ -417,8 +417,11 @@ func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool) []poolAdmin {
 	rows := make([]poolAdmin, 0, len(inv.Pools))
 	for _, pv := range inv.Pools {
 		cp, _ := inv.catalog.Pool(pv.Name)
-		row := poolAdmin{Name: pv.Name, Title: pv.ReadableName, Model: pv.Model, Problem: pv.Problem, Sizes: pv.Sizes, Cards: pv.Cards,
-			Enabled: cp.Enabled, Default: cp.Default, QuotaField: gbField(cp.TeamQuota), QuotaText: gbText(cp.TeamQuota), Trail: []trailRow{}}
+		row := poolAdmin{
+			Name: pv.Name, Title: pv.ReadableName, Model: pv.Model, Problem: pv.Problem, Sizes: pv.Sizes, Cards: pv.Cards,
+			Enabled: cp.Enabled, Default: cp.Default, QuotaField: gbField(cp.TeamQuota), QuotaText: gbText(cp.TeamQuota),
+			Trail: []trailRow{},
+		}
 		if i := slices.IndexFunc(objs, func(o v1alpha1.GPUPool) bool { return o.Name == pv.Name }); i >= 0 {
 			o := &objs[i]
 			row.Exists, row.DisplayName, row.Version = true, o.Spec.DisplayName, o.ResourceVersion
@@ -438,7 +441,8 @@ const maxQuotaGB = 1 << 20
 var quotaDigits = regexp.MustCompile(`^[0-9]{1,7}$`)
 
 // errQuota is the refusal of a quantity field.
-var errQuota = fmt.Errorf("a quantity is a whole number of GB from 0 to %d: no unit, sign, fraction or exponent", maxQuotaGB)
+var errQuota = fmt.Errorf(
+	"a quantity is a whole number of GB from 0 to %d: no unit, sign, fraction or exponent", maxQuotaGB)
 
 // parseGB reads a form field of whole GB. Empty is no quantity (nil).
 func parseGB(v string) (*resource.Quantity, error) {
@@ -486,7 +490,8 @@ func gbText(q *resource.Quantity) string {
 const maxDisplayNameChars = 64
 
 // errDisplayName is the refusal of a display name.
-var errDisplayName = fmt.Errorf("a display name is at most %d characters, without control or invisible formatting characters", maxDisplayNameChars)
+var errDisplayName = fmt.Errorf(
+	"a display name is at most %d characters, without control or invisible formatting characters", maxDisplayNameChars)
 
 // validDisplayName checks a display name as the CRD does, and a little more:
 // valid UTF-8, no control character, no formatting character (zero width,
@@ -516,14 +521,15 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		s.refuse(w, r, refusal{code: http.StatusBadRequest, plain: "bad request", title: "The form could not be read", text: "The form could not be read. Reload the page and try again."})
+		s.refuseBadForm(w, r)
 		return
 	}
 	var gp v1alpha1.GPUPool
 	if err := s.kube.Get(r.Context(), client.ObjectKey{Name: name}, &gp); err != nil {
 		if apierrors.IsNotFound(err) {
 			s.adminRefuse(w, r, id, routeAdminPools, "Back to the pools", http.StatusNotFound, "No GPUPool object yet",
-				"The pool has no GPUPool object yet: the controller creates it, the portal never does. Try again in a moment.")
+				"The pool has no GPUPool object yet: the controller creates it, the portal never does. "+
+					"Try again in a moment.")
 			return
 		}
 		s.log.Error("reading a GPUPool failed", "pool", name, "error", err)
@@ -531,7 +537,8 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 		return
 	}
 	if r.PostForm.Get(formVersion) != gp.ResourceVersion {
-		s.adminRefuse(w, r, id, routeAdminPools, "Back to the pools", http.StatusConflict, changedTitle, changedAdminText)
+		s.adminRefuse(w, r, id, routeAdminPools, "Back to the pools",
+			http.StatusConflict, changedTitle, changedAdminText)
 		return
 	}
 	next := gp.DeepCopy()
@@ -543,7 +550,8 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 		next.Spec.TeamQuota, err = parseGB(r.PostForm.Get(formTeamQuota))
 	}
 	if err != nil {
-		s.adminRefuse(w, r, id, routeAdminPools, "Back to the pools", http.StatusUnprocessableEntity, invalidTitle, err.Error()+".")
+		s.adminRefuse(w, r, id, routeAdminPools, "Back to the pools",
+			http.StatusUnprocessableEntity, invalidTitle, err.Error()+".")
 		return
 	}
 	if equality.Semantic.DeepEqual(gp.Spec, next.Spec) {
@@ -562,7 +570,9 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 
 // clusterRef is the event reference of a cluster-scoped object of this API.
 func clusterRef(kind string, obj client.Object) *corev1.ObjectReference {
-	return &corev1.ObjectReference{Kind: kind, APIVersion: v1alpha1.GroupVersion.String(), Name: obj.GetName(), UID: obj.GetUID()}
+	return &corev1.ObjectReference{
+		Kind: kind, APIVersion: v1alpha1.GroupVersion.String(), Name: obj.GetName(), UID: obj.GetUID(),
+	}
 }
 
 // poolChange says what a save changed in pool, for the trail and the event.

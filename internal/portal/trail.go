@@ -123,20 +123,21 @@ func trailRows(obj metav1.Object) []trailRow {
 // Names of the writes of the Pools and Teams pages, for the audit line and
 // the form fields (one place, so that a page and its handler agree).
 const (
-	verbUpdate        = "update"
-	resourceGPUPools  = "gpupools"
-	resourceGPUTeams  = "gputeams"
-	formVersion       = "resourceVersion"
-	formEnabled       = "enabled"
-	formDefault       = "default"
-	formTeamQuota     = "teamQuota"
-	formDisplayName   = "displayName"
-	formAccess        = "access"
-	formPoolDefault   = "poolDefault"
-	formQuota         = "quota"
-	formCapPrefix     = "cap."
-	changedTitle      = "Changed since you looked"
-	changedAdminText  = "The object was changed since you opened the page (in the portal, or with oc). Nothing was done; reload the page, look at the new values and try again."
+	verbUpdate       = "update"
+	resourceGPUPools = "gpupools"
+	resourceGPUTeams = "gputeams"
+	formVersion      = "resourceVersion"
+	formEnabled      = "enabled"
+	formDefault      = "default"
+	formTeamQuota    = "teamQuota"
+	formDisplayName  = "displayName"
+	formAccess       = "access"
+	formPoolDefault  = "poolDefault"
+	formQuota        = "quota"
+	formCapPrefix    = "cap."
+	changedTitle     = "Changed since you looked"
+	changedAdminText = "The object was changed since you opened the page (in the portal, or with oc). " +
+		"Nothing was done; reload the page, look at the new values and try again."
 	invalidTitle      = "The values were refused"
 	maxInvalidMessage = 300
 )
@@ -148,8 +149,11 @@ func (s *Server) newTrailEntry(id auth.Identity, what string, generation int64) 
 
 // adminRefuse shows the message page of a refused write of the Admin view,
 // leading back to back.
-func (s *Server) adminRefuse(w http.ResponseWriter, r *http.Request, id auth.Identity, back, backText string, code int, title, msg string) {
-	s.writeRefusedIn(w, r, id, assignmentFlow{back: back, backText: backText, active: "admin", admin: true}, code, title, msg)
+func (s *Server) adminRefuse(
+	w http.ResponseWriter, r *http.Request, id auth.Identity, back, backText string, code int, title, msg string,
+) {
+	flow := assignmentFlow{back: back, backText: backText, active: "admin", admin: true}
+	s.writeRefusedIn(w, r, id, flow, code, title, msg)
 }
 
 // commitAdmin writes obj, a Create when create is set, else an Update, and
@@ -157,7 +161,9 @@ func (s *Server) adminRefuse(w http.ResponseWriter, r *http.Request, id auth.Ide
 // conflict (the object moved since the page was read, or exists already) is
 // 409, a refusal of the CRD 422 with its words, a missing object 404, any
 // other failure the 502 page. The detail of the last is logged, not shown.
-func (s *Server) commitAdmin(w http.ResponseWriter, r *http.Request, id auth.Identity, obj client.Object, create bool, back, backText string) bool {
+func (s *Server) commitAdmin(
+	w http.ResponseWriter, r *http.Request, id auth.Identity, obj client.Object, create bool, back, backText string,
+) bool {
 	var err error
 	if create {
 		err = s.kube.Create(r.Context(), obj)
@@ -169,7 +175,8 @@ func (s *Server) commitAdmin(w http.ResponseWriter, r *http.Request, id auth.Ide
 		return true
 	case apierrors.IsAlreadyExists(err):
 		s.adminRefuse(w, r, id, back, backText, http.StatusConflict, "Created meanwhile",
-			"An object of this name appeared since you opened the page. Nothing was done; reload the page: it shows the object.")
+			"An object of this name appeared since you opened the page. "+
+				"Nothing was done; reload the page: it shows the object.")
 	case apierrors.IsConflict(err):
 		s.adminRefuse(w, r, id, back, backText, http.StatusConflict, changedTitle, changedAdminText)
 	case apierrors.IsInvalid(err):
@@ -178,7 +185,8 @@ func (s *Server) commitAdmin(w http.ResponseWriter, r *http.Request, id auth.Ide
 		if errors.As(err, &st) {
 			msg = st.Status().Message
 		}
-		s.adminRefuse(w, r, id, back, backText, http.StatusUnprocessableEntity, invalidTitle, "The cluster did not accept the values: "+shorten(msg, maxInvalidMessage))
+		s.adminRefuse(w, r, id, back, backText, http.StatusUnprocessableEntity, invalidTitle,
+			"The cluster did not accept the values: "+shorten(msg, maxInvalidMessage))
 	case apierrors.IsNotFound(err):
 		s.refuseNotFound(w, r)
 	default:
@@ -186,4 +194,15 @@ func (s *Server) commitAdmin(w http.ResponseWriter, r *http.Request, id auth.Ide
 		s.refuseWriteFailed(w, r, "bad gateway", err)
 	}
 	return false
+}
+
+// refuseBadForm answers 400 for a form that cannot be read.
+func (s *Server) refuseBadForm(w http.ResponseWriter, r *http.Request) {
+	s.refuse(w, r, refusal{code: http.StatusBadRequest, plain: "bad request", title: "The form could not be read",
+		text: "The form could not be read. Reload the page and try again."})
+}
+
+// asOf is the time of the inventory's figures, as the pages say it.
+func asOf(inv *InventoryView) string {
+	return inv.GeneratedAt.UTC().Format("2006-01-02 15:04:05") + " UTC"
 }

@@ -159,7 +159,7 @@ func (s *Server) handleAdminTeamsPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	page := &adminTeamsPage{OrgOn: td.keys.Org != "", AsOf: inv.GeneratedAt.UTC().Format("2006-01-02 15:04:05") + " UTC"}
+	page := &adminTeamsPage{OrgOn: td.keys.Org != "", AsOf: asOf(inv)}
 	// Only the rows the page shows are built, each from the objects of its
 	// team, found in one pass over the GPUTeams.
 	names := td.names()
@@ -199,7 +199,8 @@ func (s *Server) handleAdminTeamsPage(w http.ResponseWriter, r *http.Request) {
 		rows = append(rows, row)
 	}
 	if moreAlerts > 0 {
-		page.Alerts = append(page.Alerts, fmt.Sprintf("and %d more warnings, for more teams over quota or switched off: see the Status column.", moreAlerts))
+		page.Alerts = append(page.Alerts, fmt.Sprintf(
+			"and %d more warnings, for more teams over quota or switched off: see the Status column.", moreAlerts))
 	}
 	page.Rows = bounded[teamRow]{Total: total, Rows: rows}
 	data, ok := s.adminPage(w, r, id, "teams")
@@ -273,8 +274,10 @@ func (s *Server) handleAdminTeamPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pol := teams.Lookup(td.objs, team)
-	page := &adminTeamPage{Team: team, Org: strings.Join(td.snap.Orgs(team), ", "), OrgOn: td.keys.Org != "", Namespaces: td.snap.Namespaces(team),
-		Enabled: pol.Enabled, Trail: []trailRow{}, AsOf: inv.GeneratedAt.UTC().Format("2006-01-02 15:04:05") + " UTC"}
+	page := &adminTeamPage{
+		Team: team, Org: strings.Join(td.snap.Orgs(team), ", "), OrgOn: td.keys.Org != "",
+		Namespaces: td.snap.Namespaces(team), Enabled: pol.Enabled, Trail: []trailRow{}, AsOf: asOf(inv),
+	}
 	objs := td.objectsOf(team)
 	switch len(objs) {
 	case 0:
@@ -284,13 +287,17 @@ func (s *Server) handleAdminTeamPage(w http.ResponseWriter, r *http.Request) {
 		page.ChangedSince, page.Changed = changedOutside(objs[0])
 	default:
 		page.Object = strings.Join(pol.Objects, ", ")
-		page.Problem = "More than one GPUTeam names this team (" + page.Object + "): the controller applies the most restrictive reading of them. Remove the duplicates with oc; the portal changes none of them."
+		page.Problem = "More than one GPUTeam names this team (" + page.Object + "): the controller applies " +
+			"the most restrictive reading of them. Remove the duplicates with oc; the portal changes none of them."
 	}
 	for _, st := range inv.standings(team, pol, page.Namespaces) {
 		cp, _ := inv.catalog.Pool(st.Access.Pool)
 		pp, has := pol.Pools[st.Access.Pool]
-		f := teamPoolForm{Pool: st.Access.Pool, Title: st.Title, Default: cp.Default, PoolEnabled: cp.Enabled, PoolQuota: gbText(cp.TeamQuota),
-			Open: openSwitch(cp.Default, pp.Access), Quota: gbField(pp.Quota), HasEntry: has, Standing: st.cell()}
+		f := teamPoolForm{
+			Pool: st.Access.Pool, Title: st.Title, Default: cp.Default, PoolEnabled: cp.Enabled,
+			PoolQuota: gbText(cp.TeamQuota), Open: openSwitch(cp.Default, pp.Access), Quota: gbField(pp.Quota),
+			HasEntry: has, Standing: st.cell(),
+		}
 		for _, ns := range page.Namespaces {
 			c := capField{Namespace: ns}
 			if mem, ok := pp.Caps[ns]; ok {
@@ -369,7 +376,7 @@ func (s *Server) beginTeamWrite(w http.ResponseWriter, r *http.Request, id auth.
 		return nil
 	}
 	if err := r.ParseForm(); err != nil {
-		s.refuse(w, r, refusal{code: http.StatusBadRequest, plain: "bad request", title: "The form could not be read", text: "The form could not be read. Reload the page and try again."})
+		s.refuseBadForm(w, r)
 		return nil
 	}
 	objs := td.objectsOf(tw.team)
@@ -379,7 +386,8 @@ func (s *Server) beginTeamWrite(w http.ResponseWriter, r *http.Request, id auth.
 	case 1:
 		tw.obj, version = objs[0], objs[0].ResourceVersion
 	default:
-		tw.refuse(http.StatusConflict, "More than one GPUTeam", "More than one GPUTeam names this team: the portal changes none of them. Remove the duplicates with oc.")
+		tw.refuse(http.StatusConflict, "More than one GPUTeam",
+			"More than one GPUTeam names this team: the portal changes none of them. Remove the duplicates with oc.")
 		return nil
 	}
 	if r.PostForm.Get(formVersion) != version {
@@ -435,7 +443,8 @@ func (tw *teamWrite) commit(ctx context.Context, what string) {
 	if tw.obj == nil {
 		name, ok := gpuTeamName(tw.team)
 		if !ok {
-			tw.refuse(http.StatusUnprocessableEntity, invalidTitle, "No valid GPUTeam name can be made from the team value, so the portal cannot create the object. Create it with oc.")
+			tw.refuse(http.StatusUnprocessableEntity, invalidTitle, "No valid GPUTeam name can be made from the "+
+				"team value, so the portal cannot create the object. Create it with oc.")
 			return
 		}
 		obj, verb = &v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: name}}, verbCreate
@@ -515,7 +524,7 @@ func (s *Server) handleAdminTeamPoolSave(w http.ResponseWriter, r *http.Request,
 func canonicalTeamSpec(spec v1alpha1.GPUTeamSpec) v1alpha1.GPUTeamSpec {
 	c := *spec.DeepCopy()
 	for i := range c.Pools {
-		slices.SortFunc(c.Pools[i].NamespaceCaps, func(a, b v1alpha1.NamespaceCap) int { return cmp.Compare(a.Namespace, b.Namespace) })
+		sortCaps(c.Pools[i].NamespaceCaps)
 	}
 	return c
 }
@@ -553,18 +562,21 @@ func (tw *teamWrite) setCaps(e *v1alpha1.TeamPool) error {
 	for _, k := range keys {
 		ns := strings.TrimPrefix(k, formCapPrefix)
 		if !slices.Contains(nss, ns) {
-			return fmt.Errorf("a cap can be set only for a namespace of team %s, and %q is not one", tw.team, shorten(ns, 63))
+			return fmt.Errorf("a cap can be set only for a namespace of team %s, and %q is not one",
+				tw.team, shorten(ns, 63))
 		}
 		q, err := parseGB(tw.r.PostForm.Get(k))
 		if err != nil {
 			return fmt.Errorf("the cap of %s: %w", ns, err)
 		}
-		e.NamespaceCaps = slices.DeleteFunc(e.NamespaceCaps, func(c v1alpha1.NamespaceCap) bool { return c.Namespace == ns })
+		e.NamespaceCaps = slices.DeleteFunc(e.NamespaceCaps, func(c v1alpha1.NamespaceCap) bool {
+			return c.Namespace == ns
+		})
 		if q != nil {
 			e.NamespaceCaps = append(e.NamespaceCaps, v1alpha1.NamespaceCap{Namespace: ns, Memory: *q})
 		}
 	}
-	slices.SortFunc(e.NamespaceCaps, func(a, b v1alpha1.NamespaceCap) int { return cmp.Compare(a.Namespace, b.Namespace) })
+	sortCaps(e.NamespaceCaps)
 	if len(e.NamespaceCaps) == 0 {
 		e.NamespaceCaps = nil
 	}
@@ -582,12 +594,14 @@ func teamPoolChange(team, pool string, old, next v1alpha1.TeamPool) string {
 		parts = append(parts, "quota "+gbText(next.Quota)+" (was "+gbText(old.Quota)+")")
 	}
 	for _, c := range next.NamespaceCaps {
-		if !slices.ContainsFunc(old.NamespaceCaps, func(o v1alpha1.NamespaceCap) bool { return o.Namespace == c.Namespace && o.Memory.Cmp(c.Memory) == 0 }) {
+		same := func(o v1alpha1.NamespaceCap) bool { return o.Namespace == c.Namespace && o.Memory.Cmp(c.Memory) == 0 }
+		if !slices.ContainsFunc(old.NamespaceCaps, same) {
 			parts = append(parts, "cap of "+c.Namespace+" "+gbText(&c.Memory))
 		}
 	}
 	for _, o := range old.NamespaceCaps {
-		if !slices.ContainsFunc(next.NamespaceCaps, func(c v1alpha1.NamespaceCap) bool { return o.Namespace == c.Namespace }) {
+		kept := func(c v1alpha1.NamespaceCap) bool { return o.Namespace == c.Namespace }
+		if !slices.ContainsFunc(next.NamespaceCaps, kept) {
 			parts = append(parts, "no cap for "+o.Namespace)
 		}
 	}
@@ -639,4 +653,9 @@ func (s *Server) handleAdminTeamPoolsOn(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 	tw.commit(r.Context(), "Switched the pools back on for team "+tw.team)
+}
+
+// sortCaps puts the caps in the order of their namespaces.
+func sortCaps(caps []v1alpha1.NamespaceCap) {
+	slices.SortFunc(caps, func(a, b v1alpha1.NamespaceCap) int { return cmp.Compare(a.Namespace, b.Namespace) })
 }

@@ -13,8 +13,15 @@
 #    recreates switched on) and no finalizer.
 #    It cannot prepare the spec of a pool it would adopt later (it may not
 #    update or delete a GPUPool at all: its ClusterRole grants neither).
+#  - the portal's ServiceAccount edits the spec of a GPUPool (the Pools page)
+#    but may not change metadata.ownerReferences or metadata.finalizers: an
+#    owner reference would let the garbage collector delete the pool, which
+#    resets it, and a finalizer would hang an administrator's delete. A
+#    stolen portal token could otherwise do both. What the portal may write
+#    is also bounded by its ClusterRole (update, never create, delete or
+#    status).
 # Cluster administrators keep full control: they create GPUPools and edit
-# their spec.
+# their spec and metadata.
 #
 # The policy matches GPUPool writes only and takes no parameters, so it
 # never blocks anything else. Its settings are the first variables, which
@@ -36,7 +43,7 @@ spec:
       - apiGroups: ["opengpuaas.io"]
         apiVersions: ["*"]
         operations: ["UPDATE"]
-        resources: ["gpupools/status"]
+        resources: ["gpupools", "gpupools/status"]
   variables:
     # Settings: overlays patch these variables (keep them first, the example
     # overlay addresses them by index).
@@ -44,9 +51,21 @@ spec:
       expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     - name: pools
       expression: '["gpu-a.example.com", "gpu-b.example.com"]'
+    - name: portalServiceAccount
+      expression: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
     # Which request this is.
     - name: isController
       expression: request.userInfo.username == variables.controllerServiceAccount
+    - name: isPortal
+      expression: request.userInfo.username == variables.portalServiceAccount
+    # An update that leaves the owner references and the finalizers as they were.
+    - name: metadataKept
+      expression: >-
+        request.operation != "UPDATE" || (
+        has(object.metadata.ownerReferences) == has(oldObject.metadata.ownerReferences) &&
+        (!has(object.metadata.ownerReferences) || object.metadata.ownerReferences == oldObject.metadata.ownerReferences) &&
+        has(object.metadata.finalizers) == has(oldObject.metadata.finalizers) &&
+        (!has(object.metadata.finalizers) || object.metadata.finalizers == oldObject.metadata.finalizers))
     - name: isStatus
       expression: has(request.subResource) && request.subResource == "status"
   validations:
@@ -56,12 +75,15 @@ spec:
       message: "the status of a GPUPool is written only by the GPU portal controller and cluster administrators"
       reason: Forbidden
     - expression: >-
-        !variables.isController || variables.isStatus ||
+        !variables.isController || variables.isStatus || request.operation != "CREATE" ||
         (object.metadata.name in variables.pools && object.spec.enabled == true &&
         (!has(object.spec.displayName) || object.spec.displayName == "") &&
         !has(object.spec.teamQuota) &&
         !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers))
       message: "the GPU portal controller may create a GPUPool only for a pool it offers, switched on, without a display name, team quota, owner or finalizer"
+      reason: Forbidden
+    - expression: '!variables.isPortal || variables.isStatus || variables.metadataKept'
+      message: "the GPU portal may not change the owner references or finalizers of a GPUPool: only cluster administrators may"
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

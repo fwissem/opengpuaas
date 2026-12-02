@@ -68,7 +68,11 @@ type pageData struct {
 // are shown as text.
 func parsePages(files fs.FS) (map[string]*template.Template, error) {
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"inventory", "namespaces", "assign", "message", "confirm", "admin", "admin_fragmentation", "admin_pools", "admin_teams", "admin_team", "admin_settings", "relogin", "signout", "help"} {
+	names := []string{
+		"inventory", "namespaces", "assign", "message", "confirm", "admin", "admin_fragmentation", "admin_pools",
+		"admin_teams", "admin_team", "admin_settings", "relogin", "signout", "help",
+	}
+	for _, name := range names {
 		t, err := template.ParseFS(files, "base.html", name+".html")
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %w", name, err)

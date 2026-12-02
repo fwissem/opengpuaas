@@ -423,7 +423,11 @@ func (s *Server) historyEvents(ctx context.Context) ([]eventView, bool, error) {
 	// Teams writes, which live in the default namespace (GPUPool and GPUTeam
 	// are cluster-scoped); one bounded call each. Whoever may create events
 	// there may forge one: the source mark covers it.
-	sources := []struct{ kind, ns string }{{kindGPUReservation, ""}, {kindGPUPool, metav1.NamespaceDefault}, {kindGPUTeam, metav1.NamespaceDefault}}
+	sources := []struct{ kind, ns string }{
+		{kindGPUReservation, ""},
+		{kindGPUPool, metav1.NamespaceDefault},
+		{kindGPUTeam, metav1.NamespaceDefault},
+	}
 	var out []eventView
 	capped := false
 	for _, src := range sources {
@@ -438,7 +442,8 @@ func (s *Server) historyEvents(ctx context.Context) ([]eventView, bool, error) {
 		capped = capped || list.Continue != ""
 		for i := range list.Items {
 			e := &list.Items[i]
-			if e.InvolvedObject.Kind != src.kind || !strings.HasPrefix(e.InvolvedObject.APIVersion, v1alpha1.GroupVersion.Group+"/") {
+			ours := strings.HasPrefix(e.InvolvedObject.APIVersion, v1alpha1.GroupVersion.Group+"/")
+			if e.InvolvedObject.Kind != src.kind || !ours {
 				continue
 			}
 			when := e.LastTimestamp.Time

@@ -95,7 +95,9 @@ func parseFlags(fs *flag.FlagSet, args []string) (portal.Config, error) {
 	pools := fs.String("pools", "", "Comma-separated DeviceClass names of the GPU pools to show, the same as the controller's --pools. Required.")
 	fs.StringVar(&cfg.ProductAttribute, "product-attribute", cfg.ProductAttribute, "Device attribute holding the product name, as the controller's --product-attribute.")
 	fs.StringVar(&cfg.CardAttribute, "card-attribute", cfg.CardAttribute, "Device attribute identifying the parent card, as the controller's --card-attribute.")
-	policyParams := fs.String("policy-params", controller.DefaultPolicyParams, "Namespace/name of the policy parameter ConfigMap, read (never written) for the cards reserved for whole-card use (fullCardOnly.<pool> keys) and the new-pools default. Empty: not read. If the portal may not read it, the page says so.")
+	policyParams := fs.String("policy-params", controller.DefaultPolicyParams, "Namespace/name of the policy parameter ConfigMap, read (never written) for the cards reserved for "+
+		"whole-card use (fullCardOnly.<pool> keys) and the new-pools default. Empty: not read. "+
+		"If the portal may not read it, the page says so.")
 	fs.DurationVar(&cfg.DefaultDuration, "default-duration", cfg.DefaultDuration, "Duration the Assign form proposes (capped at the namespace's maximum).")
 	fs.StringVar(&cfg.PublicURL, "public-url", "", "External URL of the portal, its Route's (https://host[:port], no path). Writes are accepted only from this origin. Empty: the environment variable "+portal.PublicURLEnv+"; missing or invalid, writes are disabled (503) and reads keep working.")
 	fs.StringVar(&cfg.DocsURL, "docs-url", "", "https URL of the full user guide, linked from the Help page (no user information). Empty: the page says the guide ships with the release under docs/user-guide.md.")
