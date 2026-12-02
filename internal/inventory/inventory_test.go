@@ -617,3 +617,55 @@ func TestBuildSeveralPoolsOneIncomplete(t *testing.T) {
 		t.Fatalf("Build error = %v, want one naming node-b only", err)
 	}
 }
+
+// onNode moves simulated slices to another node: their resource pool, node
+// name and slice names.
+func onNode(sl []resourcev1.ResourceSlice, n string) []resourcev1.ResourceSlice {
+	for i := range sl {
+		sl[i].Name = strings.Replace(sl[i].Name, node, n, 1)
+		sl[i].Spec.Pool.Name, sl[i].Spec.NodeName = n, ptr.To(n)
+	}
+	return sl
+}
+
+// TestWholeCards: per node, the cards whose whole device is free. A card
+// with one slice allocated is not free; a card published for all nodes has
+// no node and is never counted; most is the largest card count on one node,
+// best the largest free count.
+func TestWholeCards(t *testing.T) {
+	t.Parallel()
+	shared := devicesSlice("shared", device("gpu-s", "80Gi", "GPU-S"))
+	shared.Spec.Pool.Name = "shared"
+	sl := append(simCards(2, 4), onNode(simCards(1, 4), "node-b")...)
+	sl = append(sl, shared)
+
+	for _, tt := range []struct {
+		name       string
+		claims     []resourcev1.ResourceClaim
+		best, most int
+	}{
+		{"all free", nil, 2, 2},
+		{"a slice of card 0 on node-a taken", allocated("gpu-0-partition-0"), 1, 2},
+		{"both cards of node-a taken whole", allocated("gpu-0-full", "gpu-1-full"), 1, 2},
+		{"every card taken", append(allocated("gpu-0-full", "gpu-1-partition-3"),
+			allocatedOn("b", driver, "node-b", "gpu-0-full")), 0, 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := build(t, simClass(), sl, tt.claims)
+			if best, most := p.WholeCards(); best != tt.best || most != tt.most {
+				t.Errorf("WholeCards() = %d, %d, want %d, %d", best, most, tt.best, tt.most)
+			}
+		})
+	}
+
+	p := build(t, simClass(), sl, nil)
+	nodes := map[string]string{}
+	for _, c := range p.Cards {
+		nodes[c.ID] = c.Node
+	}
+	want := map[string]string{node + "/gpu-0-counters": node, node + "/gpu-1-counters": node,
+		"node-b/gpu-0-counters": "node-b", "GPU-S": ""}
+	if fmt.Sprint(nodes) != fmt.Sprint(want) {
+		t.Errorf("card nodes = %v, want %v", nodes, want)
+	}
+}

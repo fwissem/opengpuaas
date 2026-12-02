@@ -12,6 +12,7 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	dracel "k8s.io/dynamic-resource-allocation/cel"
+	"k8s.io/utils/ptr"
 )
 
 // MemoryCapacity is the device capacity that gives a device's size.
@@ -97,6 +98,10 @@ type Card struct {
 	// names are unique only within a resource pool), otherwise the card
 	// attribute's value, or the device name when the device has neither.
 	ID string
+	// Node is the node of the slice that lists the card's first device
+	// (spec.nodeName); "" for a slice published for several nodes (node
+	// selector, all nodes or per-device selection).
+	Node string
 	// Remaining is what the counter set has left once the consumption of the
 	// allocated devices is taken off. Nil for a card without counters.
 	Remaining map[string]resource.Quantity
@@ -338,6 +343,28 @@ func (p *Pool) NearestLarger(memory resource.Quantity) (resource.Quantity, bool)
 	return resource.Quantity{}, false
 }
 
+// WholeCards counts, per node, the cards whose devices are all free, which
+// for a card with a counter set means its whole device fits. best is the
+// largest such count on one node, most the largest number of cards on one
+// node. A card without a node is never counted: nothing promises that it
+// shares a node with another.
+func (p *Pool) WholeCards() (best, most int) {
+	cards, free := map[string]int{}, map[string]int{}
+	for i := range p.Cards {
+		c := &p.Cards[i]
+		if c.Node == "" || len(c.Members) == 0 {
+			continue
+		}
+		cards[c.Node]++
+		most = max(most, cards[c.Node])
+		if !slices.ContainsFunc(c.Members, func(d Device) bool { return !d.Free }) {
+			free[c.Node]++
+			best = max(best, free[c.Node])
+		}
+	}
+	return best, most
+}
+
 // FreeFor returns how many devices of this size could be allocated now.
 func (p *Pool) FreeFor(memory resource.Quantity) int {
 	s, _ := p.Size(memory)
@@ -362,6 +389,8 @@ type counterKey struct{ pool, set string }
 // sliceDevice is a device with the resource pool of its slice.
 type sliceDevice struct {
 	pool string
+	// node is the slice's spec.nodeName, "" when it has none.
+	node string
 	dev  *resourcev1.Device
 }
 
@@ -424,7 +453,7 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 				continue
 			}
 			index[k] = d
-			devices = append(devices, sliceDevice{pool: pool, dev: d})
+			devices = append(devices, sliceDevice{pool: pool, node: ptr.Deref(s.Spec.NodeName, ""), dev: d})
 		}
 	}
 
@@ -685,7 +714,7 @@ func fits(sd sliceDevice, counters map[counterKey]map[string]resource.Quantity) 
 func cardOf(sd sliceDevice, driver string, opts Options, counters, totals map[counterKey]map[string]resource.Quantity) Card {
 	if len(sd.dev.ConsumesCounters) > 0 {
 		set := sd.dev.ConsumesCounters[0].CounterSet
-		card := Card{ID: sd.pool + "/" + set}
+		card := Card{ID: sd.pool + "/" + set, Node: sd.node}
 		if rem, ok := counters[counterKey{sd.pool, set}]; ok {
 			card.Remaining = maps.Clone(rem)
 			card.Capacity = maps.Clone(totals[counterKey{sd.pool, set}])
@@ -693,9 +722,9 @@ func cardOf(sd sliceDevice, driver string, opts Options, counters, totals map[co
 		return card
 	}
 	if id, ok := attribute(sd.dev.Attributes, driver, opts.CardAttribute); ok && id != "" {
-		return Card{ID: id}
+		return Card{ID: id, Node: sd.node}
 	}
-	return Card{ID: sd.pool + "/device/" + sd.dev.Name}
+	return Card{ID: sd.pool + "/device/" + sd.dev.Name, Node: sd.node}
 }
 
 // lookup finds a qualified name in a map: the name as given or, when it has
