@@ -303,7 +303,6 @@ func setParams(u *unstructured.Unstructured, s Settings) error {
 func setPolicy(u *unstructured.Unstructured, s Settings) error {
 	literals := map[string]string{
 		"controllerServiceAccount":    celString(serviceAccount(s.Namespace, ControllerSA)),
-		"portalServiceAccount":        celString(serviceAccount(s.Namespace, PortalSA)),
 		"teamLabel":                   celString(s.TeamLabel),
 		"pools":                       celList(s.Pools),
 		"allocationPodImage":          celString(s.AllocationPodImage),

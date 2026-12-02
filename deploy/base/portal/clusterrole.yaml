@@ -27,11 +27,11 @@ rules:
   - apiGroups: ["opengpuaas.io"]
     resources: ["gpupools"]
     verbs: ["get", "list", "watch"]
-  # Find the namespaces with a team and show their GPU quota. Read only.
+  # Find the namespaces with a team. Read only.
   - apiGroups: [""]
-    resources: ["namespaces", "resourcequotas"]
+    resources: ["namespaces"]
     verbs: ["get", "list", "watch"]
-  # Read the GPUTeams (step 6 shows them). Read only.
+  # Read the GPUTeams: the team's access and quota. Read only.
   - apiGroups: ["opengpuaas.io"]
     resources: ["gputeams"]
     verbs: ["get", "list", "watch"]
@@ -56,17 +56,8 @@ rules:
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   # Admin view, /admin (assignments and history): list the events of
   # GPUReservations in every namespace for the history, and create the
-  # Normal events that record an administrator's renew, delete and quota
-  # writes on the object written. Core events only; no update or delete.
+  # Normal events that record an administrator's renew and delete
+  # on the object written. Core events only; no update or delete.
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["list", "create"]
-  # Admin view, /admin/quotas: create, edit and delete the GPU quotas the
-  # portal manages (name gpu-<pool>, label app.kubernetes.io/managed-by:
-  # opengpuaas), for administrators only (IsAdminFresh on every write);
-  # the portal never writes another quota. RBAC cannot narrow this to those
-  # names; the admission policy portal-quota-protection (deploy/base/policies)
-  # enforces it for the portal's ServiceAccount, old and new object alike.
-  - apiGroups: [""]
-    resources: ["resourcequotas"]
-    verbs: ["create", "patch", "delete"]

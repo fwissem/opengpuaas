@@ -201,17 +201,6 @@ spec:
         - apiGroups:
           - ""
           resources:
-          - resourcequotas
-          verbs:
-          - get
-          - list
-          - watch
-          - create
-          - patch
-          - delete
-        - apiGroups:
-          - ""
-          resources:
           - events
           verbs:
           - list
@@ -557,7 +546,6 @@ spec:
           - gpureservation-team-policy
           - pod-access-protection
           - policy-params-protection
-          - portal-quota-protection
           resources:
           - validatingadmissionpolicies
           verbs:
@@ -580,7 +568,6 @@ spec:
           - gpureservation-team-policy
           - pod-access-protection
           - policy-params-protection
-          - portal-quota-protection
           resources:
           - validatingadmissionpolicybindings
           verbs:
@@ -609,6 +596,7 @@ spec:
           - admissionregistration.k8s.io
           resourceNames:
           - portal-namespace-protection
+          - portal-quota-protection
           resources:
           - validatingadmissionpolicies
           - validatingadmissionpolicybindings

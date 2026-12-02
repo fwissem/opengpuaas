@@ -38,7 +38,6 @@ var policySettings = map[string][]string{
 	"controller-restrictions-pods":        {"controllerServiceAccount", "teamLabel", "allocationPodImage", "allocationPodTolerationKeys"},
 	"controller-restrictions-claims":      {"controllerServiceAccount", "teamLabel", "pools"},
 	"controller-restrictions-assignments": {"controllerServiceAccount"},
-	"portal-quota-protection":             {"portalServiceAccount"},
 }
 
 // celStringList is how the policies write a list of strings: ["a", "b"].
@@ -138,7 +137,6 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		// The keys of --allocation-pod-tolerations, in the same order.
 		"allocationPodTolerationKeys": celStringList(tolerationKeys),
 		"teamLabel":                   strconv.Quote(teams.DefaultTeamKey),
-		"portalServiceAccount":        strconv.Quote(portalServiceAccount(t, base)),
 	}
 	// The values the parameter ConfigMap must have.
 	param := map[string]string{
@@ -305,8 +303,8 @@ func checkSizesPublisherTarget(t *testing.T, base string, dep *appsv1.Deployment
 // is rendered: system:serviceaccount:<the namespace deploy/base/
 // kustomization.yaml sets on every object>:<the ServiceAccount of the
 // portal's Deployment>, which must be the ServiceAccount portal/
-// serviceaccount.yaml defines. portal-quota-protection must name exactly
-// it, or the fence would constrain an identity nobody runs as.
+// serviceaccount.yaml defines. The parameter ConfigMap must name exactly it:
+// gpureservation-policy admits the portal by that name.
 func portalServiceAccount(t *testing.T, base string) string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(base, "kustomization.yaml"))

@@ -31,7 +31,8 @@
 #      would deny every pod or namespace write it matches, cluster-wide) or
 #      the result does not arrive. Pass 2: the real policies and their
 #      bindings, then the whole rendered overlay; delete the obsolete policy
-#      portal-namespace-protection and its binding left by 0.1 (idempotent);
+#      portal-namespace-protection, portal-quota-protection and their
+#      bindings left by 0.1 (idempotent);
 #      and label the namespace
 #      openshift.io/cluster-monitoring=true so that the platform Prometheus
 #      scrapes the controller and the portal (idempotent)
@@ -390,13 +391,16 @@ show "oc kustomize $overlay | oc apply -f -   (pass 2: the whole overlay, render
 if [ "$print_only" -eq 0 ]; then
   printf '%s\n' "$rendered" | oc apply -f - || { echo "apply failed" >&2; exit 1; }
 fi
-# 0.1 shipped the policy portal-namespace-protection; the portal no longer
-# writes namespaces and oc apply does not prune, so an upgrade deletes the
-# policy and its binding (binding first). Nothing happens on a new install.
-run oc delete validatingadmissionpolicybinding portal-namespace-protection --ignore-not-found ||
-  { echo "could not delete the obsolete binding portal-namespace-protection" >&2; exit 1; }
-run oc delete validatingadmissionpolicy portal-namespace-protection --ignore-not-found ||
-  { echo "could not delete the obsolete policy portal-namespace-protection" >&2; exit 1; }
+# 0.1 shipped the policies portal-namespace-protection and
+# portal-quota-protection; the portal no longer writes namespaces or
+# ResourceQuotas and oc apply does not prune, so an upgrade deletes each policy
+# and its binding (binding first). Nothing happens on a new install.
+for obsolete in portal-namespace-protection portal-quota-protection; do
+  run oc delete validatingadmissionpolicybinding "$obsolete" --ignore-not-found ||
+    { echo "could not delete the obsolete binding $obsolete" >&2; exit 1; }
+  run oc delete validatingadmissionpolicy "$obsolete" --ignore-not-found ||
+    { echo "could not delete the obsolete policy $obsolete" >&2; exit 1; }
+done
 # The platform Prometheus (openshift-monitoring) reads the ServiceMonitors of
 # deploy/base/monitoring only in namespaces with this label. The overlay's
 # Namespace carries it too; labelling again covers a namespace that was

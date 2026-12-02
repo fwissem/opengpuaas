@@ -1,6 +1,8 @@
 package operator
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -155,7 +157,7 @@ func grantedVerb(r rbacv1.PolicyRule) bool {
 	for _, res := range r.Resources {
 		switch res {
 		case "gpureservations", "gpureservations/status", "resourceclaims", "resourceclaims/status", "resourceclaims/binding",
-			"gpureservations/finalizers", "gpupools/status", "gputeams/status", "pods", "namespaces", "resourcequotas", "events", "leases":
+			"gpureservations/finalizers", "gpupools/status", "gputeams/status", "pods", "namespaces", "events", "leases":
 		default:
 			return false
 		}
@@ -169,7 +171,7 @@ func grantedVerb(r rbacv1.PolicyRule) bool {
 func TestOwnRulesGolden(t *testing.T) {
 	policies := strs("allocation-pod-write-protection", "controller-restrictions-assignments", "controller-restrictions-claims", "controller-restrictions-pods",
 		"gpu-claim-template-write-protection", "gpu-claim-write-protection", "gpu-extended-resource-protection", "gpupool-write-protection", "gpureservation-policy", "gpureservation-pool-policy", "gpureservation-team-policy",
-		"pod-access-protection", "policy-params-protection", "portal-quota-protection")
+		"pod-access-protection", "policy-params-protection")
 	want := []rbacv1.PolicyRule{
 		rule("opengpuaas.io", strs("opengpuaas"), strs("list", "watch")),
 		rule("opengpuaas.io", strs("opengpuaas"), strs("get", "update"), "cluster"),
@@ -209,7 +211,7 @@ func TestOwnRulesGolden(t *testing.T) {
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicybindings"), strs("get", "patch", "delete"), policies...),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies"), strs("update"), "gpureservation-policy"),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), "opengpuaas-write-protection"),
-		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "delete"), "portal-namespace-protection"),
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "delete"), "portal-namespace-protection", "portal-quota-protection"),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("create")),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("get", "patch", "delete"), "opengpuaas"),
 	}
@@ -303,5 +305,65 @@ func TestGPUPoolRights(t *testing.T) {
 		return len(r.ResourceNames) == 0 && slices.Contains(r.Resources, "gpupools") && slices.Contains(r.Verbs, "get")
 	}) {
 		t.Error("the operator has no unnamed get on gpupools")
+	}
+}
+
+// TestNoResourceQuotaRights: no rendered role and no right of the operator
+// names resourcequotas: the portal writes no quota (step 6c) and the
+// controller reads none, and the operator needs the right only to grant it.
+func TestNoResourceQuotaRights(t *testing.T) {
+	rules, err := OperatorRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := map[string][]rbacv1.PolicyRule{"operator": rules}
+	for name, r := range grantedRules(t) {
+		all[name] = r
+	}
+	for role, rs := range all {
+		for _, r := range rs {
+			if slices.Contains(r.Resources, "resourcequotas") {
+				t.Errorf("%s has the rule %+v on resourcequotas", role, r)
+			}
+		}
+	}
+}
+
+// TestRenderHasNoPortalQuotaProtection: the fence of the portal's quota writes
+// is no longer rendered, and is among the policies an upgrade deletes.
+func TestRenderHasNoPortalQuotaProtection(t *testing.T) {
+	r, err := Render(FromSpec(customSpec(), Images{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for part, objs := range r {
+		for _, u := range objs {
+			if strings.HasPrefix(u.GetName(), "portal-quota-protection") {
+				t.Errorf("%s %s is still rendered (part %v)", u.GetKind(), u.GetName(), part)
+			}
+		}
+	}
+	if !slices.Contains(ObsoletePolicies, "portal-quota-protection") {
+		t.Errorf("ObsoletePolicies %v lacks portal-quota-protection", ObsoletePolicies)
+	}
+}
+
+// TestInstallScriptDeletesTheObsoletePolicies: scripts/install.sh loops over
+// exactly the obsolete policies the operator prunes and, on an upgrade, deletes
+// the binding and the policy of each.
+func TestInstallScriptDeletesTheObsoletePolicies(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "scripts", "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(data)
+	want := "for obsolete in " + strings.Join(ObsoletePolicies, " ") + "; do"
+	if !strings.Contains(script, want) {
+		t.Errorf("install.sh lacks %q", want)
+	}
+	for _, kind := range []string{"validatingadmissionpolicybinding", "validatingadmissionpolicy"} {
+		if cmd := "oc delete " + kind + ` "$obsolete" --ignore-not-found`; !strings.Contains(script, cmd) {
+			t.Errorf("install.sh lacks %q", cmd)
+		}
 	}
 }
