@@ -25,6 +25,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/quota"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -66,6 +67,9 @@ type poolQueue struct {
 	// created are the claims this process created, by assignment, until
 	// the cache shows them.
 	created map[types.NamespacedName]createdClaim
+	// activated are the Lifetime reservations this process activated, by
+	// UID, until the cache shows their Lifetime condition (createdClaimTTL).
+	activated map[types.UID]time.Time
 }
 
 type createdClaim struct {
@@ -89,7 +93,7 @@ func (q *poolQueues) pool(name string) *poolQueue {
 	defer q.mu.Unlock()
 	p, ok := q.pools[name]
 	if !ok {
-		p = &poolQueue{created: map[types.NamespacedName]createdClaim{}}
+		p = &poolQueue{created: map[types.NamespacedName]createdClaim{}, activated: map[types.UID]time.Time{}}
 		q.pools[name] = p
 	}
 	return p
@@ -106,6 +110,14 @@ type queueTurn struct{ q *poolQueue }
 func (t queueTurn) claimCreated(ga *v1alpha1.GPUReservation) {
 	if t.q != nil {
 		t.q.created[client.ObjectKeyFromObject(ga)] = createdClaim{uid: ga.UID, at: time.Now()}
+	}
+}
+
+// lifetimeActivated records the assignment as an active Lifetime until the
+// cache shows its condition.
+func (t queueTurn) lifetimeActivated(ga *v1alpha1.GPUReservation) {
+	if t.q != nil {
+		t.q.activated[ga.UID] = time.Now()
 	}
 }
 
@@ -421,6 +433,20 @@ func (r *GPUReservationReconciler) readQueue(ctx context.Context, ga *v1alpha1.G
 		}
 		created[key] = c
 	}
+	// The activations q recorded count as active Lifetimes until the cache
+	// shows them: the copies read here are marked as their status will be.
+	byUID := make(map[types.UID]*v1alpha1.GPUReservation, len(list.Items))
+	for i := range list.Items {
+		byUID[list.Items[i].UID] = &list.Items[i]
+	}
+	for uid, at := range q.activated {
+		a, ok := byUID[uid]
+		if !ok || reservation.LifetimeActive(a) || lim.Now.Sub(at) > createdClaimTTL {
+			delete(q.activated, uid)
+			continue
+		}
+		setCondition(a, v1alpha1.ConditionLifetime, metav1.ConditionTrue, v1alpha1.ReasonLifetimeActive, "")
+	}
 	v := buildQueueView(ga, pool, list.Items, claims, created, lim)
 	v.lim = lim
 	keys, known := r.teamPublisher.Keys()
@@ -476,7 +502,7 @@ func holdings(teamOf func(ns string) (string, error), pool string, gas []v1alpha
 		if out[a.Spec.Pool] == nil {
 			out[a.Spec.Pool] = map[string][]quota.Holding{}
 		}
-		out[a.Spec.Pool][team] = append(out[a.Spec.Pool][team], quota.HoldingOf(a, false))
+		out[a.Spec.Pool][team] = append(out[a.Spec.Pool][team], quota.HoldingOf(a, reservation.LifetimeActive(a)))
 	}
 	return out, nil
 }
