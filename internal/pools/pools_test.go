@@ -1,7 +1,10 @@
 package pools
 
 import (
+	"bufio"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +13,7 @@ import (
 
 	resourcev1 "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
 )
 
@@ -477,14 +481,23 @@ func TestValidateTolerationKeys(t *testing.T) {
 // each class is pinned to its own driver and only to it, together they leave
 // no class bypassing a pool, and pool C selects full devices only.
 func TestSimDriverClasses(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "hack", "sim-driver", "deploy", "base", "deviceclass.yaml"))
+	f, err := os.Open(filepath.Join("..", "..", "hack", "sim-driver", "deploy", "base", "deviceclass.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = f.Close() }()
 	var classes []resourcev1.DeviceClass
-	for doc := range strings.SplitSeq(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n---\n") {
+	reader := utilyaml.NewYAMLReader(bufio.NewReader(f))
+	for {
+		doc, err := reader.Read()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
 		var c resourcev1.DeviceClass
-		if err := yaml.Unmarshal([]byte(doc), &c); err != nil {
+		if err := yaml.Unmarshal(doc, &c); err != nil {
 			t.Fatal(err)
 		}
 		classes = append(classes, c)
@@ -509,7 +522,7 @@ func TestSimDriverClasses(t *testing.T) {
 	}
 
 	const wantC = `device.driver == "gpu-c.example.com" && device.attributes["gpu-c.example.com"].model == "SIM-C-80GB" && ` +
-		`device.capacity["gpu-c.example.com"].memory.compareTo(quantity("80Gi")) == 0`
+		`device.capacity["gpu-c.example.com"].memory == quantity("80Gi")`
 	c := classes[2]
 	if len(c.Spec.Selectors) != 1 || c.Spec.Selectors[0].CEL == nil || c.Spec.Selectors[0].CEL.Expression != wantC {
 		t.Errorf("class gpu-c selectors = %+v, want the one selector %q (full devices only)", c.Spec.Selectors, wantC)

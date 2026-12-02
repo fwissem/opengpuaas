@@ -304,7 +304,7 @@ func createDeviceClasses() error {
 	defer cancel()
 	// Pool c's class selects the full 80Gi devices only, as the simulated
 	// driver's class does.
-	fullOnly := fmt.Sprintf(" && device.capacity[%q].memory.compareTo(quantity(\"80Gi\")) == 0", testDriverC)
+	fullOnly := " && " + CELSelector(testDriverC, resource.MustParse("80Gi"))
 	for _, p := range []struct{ class, driver, model, extra string }{
 		{testDeviceClass, testDriver, testModelA, ""},
 		{testPoolB, testDriverB, testModelB, ""},

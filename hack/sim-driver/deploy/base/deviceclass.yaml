@@ -28,4 +28,4 @@ metadata:
 spec:
   selectors:
     - cel:
-        expression: 'device.driver == "gpu-c.example.com" && device.attributes["gpu-c.example.com"].model == "SIM-C-80GB" && device.capacity["gpu-c.example.com"].memory.compareTo(quantity("80Gi")) == 0'
+        expression: 'device.driver == "gpu-c.example.com" && device.attributes["gpu-c.example.com"].model == "SIM-C-80GB" && device.capacity["gpu-c.example.com"].memory == quantity("80Gi")'
