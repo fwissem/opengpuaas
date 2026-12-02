@@ -213,6 +213,8 @@ type teamFacts struct {
 	keys     teams.Keys
 	ns       corev1.Namespace
 	gpuTeams []v1alpha1.GPUTeam
+	// levels are the service level settings parsed from data, once.
+	levels levelSettings
 }
 
 // buildAssignPage fills the form for in. namespaces are the writable
@@ -237,9 +239,10 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 	var data map[string]string
 	var perr error
 	var obj corev1.Namespace
+	var levels levelSettings
 	nsObj := &obj
 	if f := in.facts; f != nil {
-		data, perr, obj = f.data, f.dataErr, f.ns
+		data, perr, obj, levels = f.data, f.dataErr, f.ns, f.levels
 		reads.gpuTeams, reads.teamsLoaded = f.gpuTeams, true
 	} else {
 		data, perr = s.readParams(ctx)
@@ -250,12 +253,15 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 			nsObj = nil
 		}
 	}
-	params := s.paramsOrNil(data, perr)
 	keys, err := s.keysOf(data, perr)
 	if err != nil {
 		return nil, err
 	}
-	p.level, p.timed = timedOf(nsObj, params)
+	if in.facts == nil {
+		levels = s.levelSettingsOf(data, perr)
+	}
+	lv := levels.of(nsObj)
+	p.level, p.timed = lv.name, lv.timed
 	p.MaxDuration = limitText(p.timed.Maximum)
 	p.DefaultDuration = limitText(p.timed.Default)
 	if p.Duration == "" {
@@ -276,11 +282,15 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 		p.Error = textNoTeam(in.namespace, keys.Team)
 		return p, nil
 	}
-	_, rank, known := rankOf(nsObj, params)
-	if known && rank < 0 {
+	switch {
+	case lv.unreadable:
+		p.Error = textLevelsUnreadable
+		return p, nil
+	case lv.none():
 		p.Error = textNoLevel(p.team)
 		return p, nil
 	}
+	rank := lv.rank
 	// The team's standing in every listed pool, from the inventory's cached
 	// snapshot and the GPUTeams (teamquota.go). Unreadable, no pool is
 	// offered on a guess.
@@ -556,8 +566,14 @@ func (s *Server) checkNamespaceFacts(w http.ResponseWriter, r *http.Request, id 
 	if !ok {
 		return nil, false
 	}
-	// A user's write needs a service level the levels name (rule a3).
-	if _, rank, known := rankOf(&f.ns, f.data); known && rank < 0 {
+	// A user's write needs a service level the levels name (rule a3), and
+	// settings the portal can read: unreadable is not "no level".
+	f.levels = s.levelSettingsOf(f.data, f.dataErr)
+	switch lv := f.levels.of(&f.ns); {
+	case lv.unreadable:
+		s.refuseLevelsUnreadable(w, r)
+		return nil, false
+	case lv.none():
 		team := f.keys.TeamOf(f.ns.Labels)
 		s.log.Info("write refused: the namespace has no service level", "path", r.URL.Path, "user", id.User, "namespace", ns, "team", team)
 		s.refuseNoLevel(w, r, team)
@@ -1125,8 +1141,8 @@ func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth
 	// An extension only (decision 20): a shortening passes even above a
 	// maximum lowered since, as in gpureservation-policy rule (b).
 	if ga.Spec.Duration == nil || d > ga.Spec.Duration.Duration {
-		level, timed := s.timed(r.Context(), ga.Namespace, s.policyParams(r.Context()))
-		if msg := overMaximum(level, timed, d); msg != "" {
+		lv := s.levelOf(r.Context(), ga.Namespace)
+		if msg := overMaximum(lv.name, lv.timed, d); msg != "" {
 			s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, "Renewal refused", msg+".")
 			return
 		}
@@ -1280,10 +1296,18 @@ func (s *Server) extendAssignment(w http.ResponseWriter, r *http.Request, id aut
 		return
 	}
 	d := ga.Spec.Duration.Duration + time.Duration(days)*24*time.Hour
-	level, timed := s.timed(r.Context(), ga.Namespace, s.policyParams(r.Context()))
-	if err := (reservation.Settings{Timed: map[string]reservation.Timed{level: timed}}).Admit(level, &d); err != nil {
-		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, extendWords.title, err.Error()+".")
+	// The level's maximum, in the policy's words. Unreadable now: 503;
+	// not judged (no parameters read, the namespace not read): admission
+	// decides.
+	switch lv := s.levelOf(r.Context(), ga.Namespace); {
+	case lv.unreadable:
+		s.refuseLevelsUnreadable(w, r)
 		return
+	case lv.judged:
+		if err := (reservation.Settings{Timed: map[string]reservation.Timed{lv.name: lv.timed}}).Admit(lv.name, &d); err != nil {
+			s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, extendWords.title, err.Error()+".")
+			return
+		}
 	}
 	if !s.patchDuration(w, r, id, f, ga, d, extendWords) {
 		return

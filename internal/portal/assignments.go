@@ -3,6 +3,7 @@ package portal
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -168,12 +169,12 @@ type NamespaceView struct {
 	Pools        []TeamPoolView `json:"-"`
 	PoolsAsOf    string         `json:"-"`
 	PoolsProblem string         `json:"-"`
-	// Level is the namespace's service level (rankOf), for the badge; NoLevel
-	// is the sentence of a namespace of a team without one, which has no
-	// Assign link. rank and levelKnown are what rankOf read.
-	Level, NoLevel string `json:"-"`
-	rank           int
-	levelKnown     bool
+	// Level is the namespace's service level, for the badge; NoLevel is the
+	// sentence of a namespace of a team without one, which has no Assign
+	// link; LevelsProblem says that the service levels cannot be read now.
+	// lvl is how levelSettings judged it.
+	Level, NoLevel, LevelsProblem string `json:"-"`
+	lvl                           nsLevel
 }
 
 // TeammateView is a namespace of the user's team that they do not see
@@ -237,56 +238,91 @@ func (s *Server) paramsOrNil(data map[string]string, err error) map[string]strin
 	return data
 }
 
-// timed is timedOf for the namespace ns, read now.
-func (s *Server) timed(ctx context.Context, ns string, params map[string]string) (string, reservation.Timed) {
+// levelSettings are the service level settings of the policy parameters,
+// parsed once per request and consulted per namespace (of): the label keys,
+// as keysOf reads them, the levels and their Timed durations. err says why
+// they cannot be read, key the parameter at fault. off is set when the portal
+// reads no parameters (--policy-params empty): it then judges no level, and
+// the controller and admission decide.
+type levelSettings struct {
+	keys   teams.Keys
+	levels teams.Levels
+	timed  reservation.Settings
+	off    bool
+	key    string
+	err    error
+}
+
+// levelSettingsOf parses the policy parameters data, read with err, and logs
+// once, naming the key, when the service levels cannot be read.
+func (s *Server) levelSettingsOf(data map[string]string, err error) levelSettings {
+	if s.cfg.PolicyParams.Name == "" {
+		return levelSettings{off: true}
+	}
+	fail := func(key string, err error) levelSettings {
+		s.log.Warn("the service levels cannot be read; the user's GPU writes are refused until they can", "key", key, "error", err)
+		return levelSettings{key: key, err: err}
+	}
+	if err != nil {
+		return fail(s.cfg.PolicyParams.Name, err)
+	}
+	var l levelSettings
+	if l.keys, err = s.keysOf(data, nil); err != nil {
+		return fail(teams.ParamLevelLabel, err)
+	}
+	if l.keys.Level == "" {
+		return fail(teams.ParamLevelLabel, errors.New("the level label key is not set"))
+	}
+	if l.levels, err = teams.ParseLevels(data[teams.ParamLevels]); err != nil {
+		return fail(teams.ParamLevels, err)
+	}
+	if l.timed, err = reservation.ParseSettings(data, l.levels); err != nil {
+		key, _, _ := strings.Cut(err.Error(), " ") // its errors begin with the key
+		return fail(key, err)
+	}
+	return l
+}
+
+// nsLevel is a namespace's service level as levelSettings judge it.
+type nsLevel struct {
+	// name is the level, "" for none; rank its teams.Levels.Rank, NoRank for
+	// none, pools.AnyLevel when not judged; timed its Timed durations.
+	name  string
+	rank  int
+	timed reservation.Timed
+	// judged is false when the settings are off or the namespace was not
+	// read; unreadable when the settings cannot be read.
+	judged, unreadable bool
+}
+
+// of judges the namespace obj already read (nil when it cannot be read).
+func (l levelSettings) of(obj *corev1.Namespace) nsLevel {
+	switch {
+	case l.err != nil:
+		return nsLevel{rank: pools.AnyLevel, unreadable: true}
+	case l.off || obj == nil:
+		return nsLevel{rank: pools.AnyLevel}
+	}
+	name := l.keys.LevelOf(obj.Labels)
+	rank := l.levels.Rank(name)
+	if rank < 0 {
+		return nsLevel{rank: teams.NoRank, judged: true}
+	}
+	return nsLevel{name: name, rank: rank, timed: l.timed.Timed[name], judged: true}
+}
+
+// none tells a namespace judged without a level the levels name.
+func (n nsLevel) none() bool { return n.judged && n.rank < 0 }
+
+// levelOf reads the policy parameters and the namespace ns now and judges
+// its level.
+func (s *Server) levelOf(ctx context.Context, ns string) nsLevel {
+	l := s.levelSettingsOf(s.readParams(ctx))
 	var obj corev1.Namespace
 	if err := s.kube.Get(ctx, client.ObjectKey{Name: ns}, &obj); err != nil {
-		return timedOf(nil, params)
+		return l.of(nil)
 	}
-	return timedOf(&obj, params)
-}
-
-// timedOf returns the service level of the namespace obj already read (nil
-// when it cannot be read) and that level's Timed default and maximum, as the
-// policy parameters give them. A duration is zero when it is not known (the
-// namespace, its level or the parameters unreadable, the level not
-// configured): admission still applies the real limit, with its message.
-func timedOf(obj *corev1.Namespace, params map[string]string) (string, reservation.Timed) {
-	if obj == nil {
-		return "", reservation.Timed{}
-	}
-	// The level key validated with the team keys, as the controller reads it.
-	keys, err := teams.ParseKeys(params[teams.ParamTeamLabel], params[teams.ParamOrgLabel], params[teams.ParamLevelLabel])
-	if err != nil || keys.Level == "" {
-		return "", reservation.Timed{}
-	}
-	level := keys.LevelOf(obj.Labels)
-	levels, err := teams.ParseLevels(params[teams.ParamLevels])
-	if err != nil || level == "" || !slices.Contains(levels, level) {
-		return level, reservation.Timed{}
-	}
-	set, err := reservation.ParseSettings(params, []string{level})
-	if err != nil {
-		return level, reservation.Timed{}
-	}
-	return level, set.Timed[level]
-}
-
-// rankOf is the rank of the service level of the namespace obj already read
-// (teams.Levels.Rank: NoRank for no level, or one the levels do not name), and
-// that level when the levels name it. known is false when the namespace or the
-// policy parameters are not read: a page then shows no level and judges the
-// pools at pools.AnyLevel, as before the levels (the controller decides).
-func rankOf(obj *corev1.Namespace, params map[string]string) (level string, rank int, known bool) {
-	if obj == nil || params == nil {
-		return "", pools.AnyLevel, false
-	}
-	level, _ = timedOf(obj, params)
-	levels, err := teams.ParseLevels(params[teams.ParamLevels])
-	if rank = levels.Rank(level); err != nil || rank < 0 {
-		return "", teams.NoRank, true
-	}
-	return level, rank, true
+	return l.of(&obj)
 }
 
 // overMaximum is the refusal of a duration d above the maximum of level, in
@@ -690,10 +726,13 @@ func (s *Server) readNamespace(ctx context.Context, r *namespaceReads, name stri
 // canList (the user may list GPUReservations there), as
 // reads holds them. cat names the pools and devices; the caller builds it
 // once per request.
-func (s *Server) namespaceView(n listedNamespace, params map[string]string, cat *pools.Catalog, reads *namespaceReads) NamespaceView {
-	level, timed := timedOf(reads.namespaces[n.Name], params)
-	v := NamespaceView{Name: n.Name, Writable: n.Writable, Assignments: []AssignmentView{}, MaxDuration: limitText(timed.Maximum)}
-	v.Level, v.rank, v.levelKnown = rankOf(reads.namespaces[n.Name], params)
+func (s *Server) namespaceView(n listedNamespace, levels levelSettings, cat *pools.Catalog, reads *namespaceReads) NamespaceView {
+	lv := levels.of(reads.namespaces[n.Name])
+	level, timed := lv.name, lv.timed
+	v := NamespaceView{Name: n.Name, Writable: n.Writable, Assignments: []AssignmentView{}, MaxDuration: limitText(timed.Maximum), Level: level, lvl: lv}
+	if lv.unreadable {
+		v.LevelsProblem = textLevelsUnreadable
+	}
 	if !n.canList {
 		v.AssignmentsHidden = true
 		return v
@@ -743,7 +782,8 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	params := s.policyParams(r.Context())
+	// The parameters are parsed once for every namespace of the page.
+	levels := s.levelSettingsOf(s.readParams(r.Context()))
 	cat := s.catalog(r.Context())
 	page := &namespacesPage{Namespaces: []NamespaceView{}}
 	listed := make([]listedNamespace, len(list))
@@ -752,7 +792,7 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 	}
 	reads := s.readNamespaces(r.Context(), listed)
 	for _, n := range listed {
-		page.Namespaces = append(page.Namespaces, s.namespaceView(n, params, cat, reads))
+		page.Namespaces = append(page.Namespaces, s.namespaceView(n, levels, cat, reads))
 		page.AnyWritable = page.AnyWritable || n.Writable
 	}
 	if page.AnyWritable {
@@ -806,10 +846,10 @@ func (s *Server) addTeams(ctx context.Context, views []NamespaceView, keys teams
 			continue
 		}
 		v.Team, v.Organisation = m.Team, m.Org
-		if v.levelKnown && v.rank < 0 {
+		if v.lvl.none() {
 			v.NoLevel = textNoLevel(m.Team)
 		}
-		v.Pools, v.PoolsAsOf, v.PoolsProblem = reads.pools(v.Name, m.Team, snap, v.rank)
+		v.Pools, v.PoolsAsOf, v.PoolsProblem = reads.pools(v.Name, m.Team, snap, v.lvl.rank)
 		v.OthersHere = slices.ContainsFunc(snap.Namespaces(m.Team), func(ns string) bool { return ns != v.Name })
 		for _, ns := range snap.Namespaces(m.Team) {
 			if seen[ns] {
@@ -847,7 +887,7 @@ func (s *Server) handleAssignmentsAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	one := []listedNamespace{{list[i], s.canListAssignments(r, id, ns)}}
-	v := s.namespaceView(one[0], s.policyParams(r.Context()), s.catalog(r.Context()), s.readNamespaces(r.Context(), one))
+	v := s.namespaceView(one[0], s.levelSettingsOf(s.readParams(r.Context())), s.catalog(r.Context()), s.readNamespaces(r.Context(), one))
 	writeJSON(w, assignmentsResponse(v))
 }
 

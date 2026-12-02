@@ -151,6 +151,12 @@ func (s *Server) refuseNoLevel(w http.ResponseWriter, r *http.Request, team stri
 	s.refuse(w, r, refusal{code: http.StatusForbidden, plain: "forbidden", title: "No GPU service level", text: textNoLevel(team)})
 }
 
+// refuseLevelsUnreadable answers 503 for a user's write while the service
+// level settings cannot be read (levelSettingsOf logged why).
+func (s *Server) refuseLevelsUnreadable(w http.ResponseWriter, r *http.Request) {
+	s.refuse(w, r, refusal{code: http.StatusServiceUnavailable, plain: "service unavailable", title: "Service levels unreadable", text: textLevelsUnreadable})
+}
+
 // refuseTeamDisabled answers 403 for a new assignment or a renewal in a team
 // switched off.
 func (s *Server) refuseTeamDisabled(w http.ResponseWriter, r *http.Request, team string) {
