@@ -11,6 +11,7 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -145,12 +146,16 @@ type poolRulesState struct {
 	// until read), and facts what a pool closed by the levels names.
 	rank  int
 	facts pools.LevelFacts
+	// cardMemoryUnknown: whole cards held in the pool cannot be counted
+	// (nothing published for the pool), so the quota is not judged:
+	// WithinQuota is left as it is and a renewal is held.
+	cardMemoryUnknown bool
 }
 
 // renewable reports whether the rules allow a renewal: the pool is open and
 // the team is not over (used > limit, strictly), both known.
 func (s poolRulesState) renewable() bool {
-	return s.skip || (s.err == nil && s.access.Open && s.over == "")
+	return s.skip || (s.err == nil && s.access.Open && s.over == "" && !s.cardMemoryUnknown)
 }
 
 // poolRules reads the access of the namespace's current team to the pool at
@@ -169,6 +174,9 @@ func (r *GPUReservationReconciler) poolRules(ctx context.Context, ga *v1alpha1.G
 	if s.accessErr == nil && quota.HeldByStatus(ga) {
 		s.over, s.overMsg, s.usageErr = r.overLimit(ctx, ga, team.current, s.access)
 		s.usageRead = true
+		if errors.Is(s.usageErr, errCardMemoryUnknown) {
+			s.usageErr, s.usageRead, s.cardMemoryUnknown = nil, false, true
+		}
 	}
 	s.err = errors.Join(s.accessErr, s.usageErr)
 	return s
@@ -189,7 +197,14 @@ func (r *GPUReservationReconciler) overLimit(ctx context.Context, ga *v1alpha1.G
 	if err := r.client.List(ctx, &list, client.MatchingFields{gpuReservationPoolField: ga.Spec.Pool}); err != nil {
 		return "", "", fmt.Errorf("list the reservations of pool %s: %w", ga.Spec.Pool, err)
 	}
-	held, err := holdings(namespaceTeams(ctx, r.client, keys), ga.Spec.Pool, list.Items, "", claimHeld(ctx, r.client))
+	var gps v1alpha1.GPUPoolList
+	if err := r.client.List(ctx, &gps); err != nil && !meta.IsNoMatchError(err) {
+		return "", "", fmt.Errorf("list GPUPools: %w", err)
+	}
+	// A whole card is charged at least what it holds (ChargedCardMemories);
+	// when nothing is published, the quota is not judged (strict).
+	held, err := holdings(namespaceTeams(ctx, r.client, keys), ga.Spec.Pool, list.Items, "", claimHeld(ctx, r.client),
+		pools.ChargedCardMemories(gps.Items), true)
 	if err != nil {
 		return "", "", err
 	}
@@ -215,9 +230,11 @@ func overFrom(ga *v1alpha1.GPUReservation, team string, a pools.Access, held []q
 }
 
 // placed records the usage the pool's lock saw when this reconcile created
-// the reservation's claim: the team's other holdings and its own.
-func (s *poolRulesState) placed(ga *v1alpha1.GPUReservation, a pools.Access, others []quota.Holding) {
-	held := append(slices.Clone(others), quota.HoldingOf(ga, false))
+// the reservation's claim: the team's other holdings and its own, counted
+// with the card memory the lock counted it with (known: it was placed).
+func (s *poolRulesState) placed(ga *v1alpha1.GPUReservation, a pools.Access, others []quota.Holding, cardMemory *resource.Quantity) {
+	own, _ := quota.HoldingOf(ga, false, cardMemory)
+	held := append(slices.Clone(others), own)
 	s.over, s.overMsg = overFrom(ga, s.team, a, held)
 	s.usageRead = true
 }

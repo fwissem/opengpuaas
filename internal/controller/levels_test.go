@@ -10,7 +10,6 @@ import (
 	dto "github.com/prometheus/client_model/go"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
@@ -52,7 +51,7 @@ func goldPoolB(t *testing.T) {
 
 // onPoolB asks for a size of pool b.
 func onPoolB(g *v1alpha1.GPUReservation) {
-	g.Spec.Pool, g.Spec.Memory = testPoolB, resource.MustParse("40Gi")
+	g.Spec.Pool, g.Spec.Memory = testPoolB, sliceOf("40Gi")
 }
 
 // poolAccessCondition is the PoolAccess condition, or nil.

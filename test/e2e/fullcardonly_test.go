@@ -14,7 +14,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -149,7 +148,7 @@ func TestFullCardOnly(t *testing.T) {
 	assertNoClaim(t, fifth)
 
 	whole := newAssignment(ns, "e2e-fco-whole")
-	whole.Spec.Memory = resource.MustParse("80Gi")
+	whole.Spec.Memory = sliceOf("80Gi")
 	createAssignment(t, whole)
 	got = waitForAssignment(t, whole, 3*time.Minute, "phase Reserved with a card", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.Card != ""

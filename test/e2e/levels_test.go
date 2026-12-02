@@ -10,7 +10,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -83,7 +82,7 @@ func TestDefaultLevelSeesDefaultPools(t *testing.T) {
 	onB := func(ns, name string) *v1alpha1.GPUReservation {
 		ga := newAssignment(ns, name)
 		// Pool b offers 40Gi and 80Gi (hack/sim-driver pool B), not the default 20Gi.
-		ga.Spec.Pool, ga.Spec.Memory = b, resource.MustParse("40Gi")
+		ga.Spec.Pool, ga.Spec.Memory = b, sliceOf("40Gi")
 		return ga
 	}
 

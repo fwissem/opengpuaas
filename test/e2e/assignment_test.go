@@ -107,13 +107,16 @@ func poll(t *testing.T, timeout time.Duration, what string, cond func(ctx contex
 	}
 }
 
+// sliceOf is a spec.memory of the given size.
+func sliceOf(size string) *resource.Quantity { return ptr.To(resource.MustParse(size)) }
+
 // newAssignment asks for 20Gi of the first pool, the one the policies know.
 func newAssignment(ns, name string) *v1alpha1.GPUReservation {
 	return &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 		Spec: v1alpha1.GPUReservationSpec{
 			Pool:     firstPool(),
-			Memory:   resource.MustParse("20Gi"),
+			Memory:   sliceOf("20Gi"),
 			Duration: &metav1.Duration{Duration: time.Hour},
 			// No requester: gpureservation-policy accepts only the caller's own user
 			// name there, and the kubeconfig user varies between clusters.

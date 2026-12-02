@@ -77,6 +77,14 @@
       <p class="muted">On: every team may use the pool without any action. Off: only the teams it is granted to (Teams page).</p>
     </div>
     <div class="field">
+      <label for="mode-{{.Name}}">Mode</label>
+      <select id="mode-{{.Name}}" name="mode">
+        <option value="Sliced"{{if not .WholeCard}} selected{{end}}>Sliced: a request names one slice size</option>
+        <option value="WholeCard"{{if .WholeCard}} selected{{end}}>Whole cards: a request names a number of cards on one node</option>
+      </select>
+      <p class="muted">{{.Holding}} reservation{{if eq .Holding 1}} on this pool keeps its devices{{else}}s on this pool keep their devices{{end}}; new requests follow the new mode.</p>
+    </div>
+    <div class="field">
       <label for="teamQuota-{{.Name}}">Quota per team (GB of GPU memory)</label>
       <input type="text" inputmode="numeric" id="teamQuota-{{.Name}}" name="teamQuota" value="{{.QuotaField}}" size="8" maxlength="12" placeholder="no limit">
       <p class="muted">What each team may hold in the pool across all its namespaces, unless its own settings differ. Empty: no limit, the pool's capacity is the only bound. 0: the pool is open and nothing fits. Whole GB, at most 1048576.</p>

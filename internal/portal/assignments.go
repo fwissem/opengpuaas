@@ -58,8 +58,11 @@ type AssignmentView struct {
 	Namespace string `json:"namespace"`
 	Pool      string `json:"pool"`
 	Memory    string `json:"memory"`
-	Duration  string `json:"duration"`
-	Phase     string `json:"phase,omitempty"`
+	// Cards is the number of whole cards of a request on a whole-card
+	// pool, where Memory is empty.
+	Cards    int    `json:"cards,omitempty"`
+	Duration string `json:"duration"`
+	Phase    string `json:"phase,omitempty"`
 	// Reason and Message are those of the condition that explains the
 	// phase: Expired when expired, else Reserved.
 	Reason  string `json:"reason,omitempty"`
@@ -271,6 +274,14 @@ func truncateMessage(s string) string {
 
 func utf8Start(b byte) bool { return b&0xC0 != 0x80 }
 
+// sliceText is spec.memory as text, "" on a request of whole cards.
+func sliceText(a *v1alpha1.GPUReservation) string {
+	if a.Spec.Memory == nil {
+		return ""
+	}
+	return a.Spec.Memory.String()
+}
+
 // assignmentView builds the view of a; writable tells whether the user may
 // act on the namespace's assignments.
 func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, maxD time.Duration, now time.Time, cat *pools.Catalog) AssignmentView {
@@ -279,7 +290,7 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, maxD 
 		Name:           a.Name,
 		Namespace:      a.Namespace,
 		Pool:           a.Spec.Pool,
-		Memory:         a.Spec.Memory.String(),
+		Memory:         sliceText(a),
 		Phase:          string(st.Phase),
 		Device:         st.Device,
 		PoolTitle:      poolTitle(cat, a.Spec.Pool),
@@ -300,7 +311,14 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, maxD 
 	if a.Spec.Duration != nil {
 		v.Duration = formatDuration(a.Spec.Duration.Duration)
 	}
-	if name, ok := cat.DeviceName(a.Spec.Pool, st.ResourcePool, st.Device); ok {
+	if n, whole := a.Spec.WholeCards(); whole {
+		v.Cards = int(n)
+	}
+	devices := st.Devices
+	if len(devices) == 0 {
+		devices = []string{st.Device}
+	}
+	if name, ok := cat.DevicesName(a.Spec.Pool, st.ResourcePool, devices); ok {
 		v.ReadableDevice = name
 	}
 	v.CreatedText = v.CreatedAt.Format("2006-01-02 15:04 UTC")

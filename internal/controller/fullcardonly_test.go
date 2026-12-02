@@ -120,10 +120,10 @@ func TestExclusionSelector(t *testing.T) {
 func TestClaimWithExclusion(t *testing.T) {
 	ga := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
-		Spec:       v1alpha1.GPUReservationSpec{Memory: resource.MustParse("20Gi")},
+		Spec:       v1alpha1.GPUReservationSpec{Memory: sliceOf("20Gi")},
 	}
 	const driver = "gpu.example.com"
-	size := CELSelector(driver, ga.Spec.Memory)
+	size := CELSelector(driver, *ga.Spec.Memory)
 	excl := &cardExclusion{Attribute: "uuid", Cards: []cardValue{{Value: "GPU-9"}}}
 	tail := ExclusionSelector(driver, "uuid", excl.Cards)
 	pref := &cardPreference{Attribute: "uuid", Value: "GPU-1"}
@@ -156,11 +156,11 @@ func TestClaimWithExclusion(t *testing.T) {
 func TestClaimMismatchExclusion(t *testing.T) {
 	ga := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
-		Spec:       v1alpha1.GPUReservationSpec{Memory: resource.MustParse("20Gi")},
+		Spec:       v1alpha1.GPUReservationSpec{Memory: sliceOf("20Gi")},
 	}
 	const driver, attr = "gpu.example.com", "uuid"
 	want := buildClaim(ga, "pool.example.com", driver, nil)
-	size := CELSelector(driver, ga.Spec.Memory)
+	size := CELSelector(driver, *ga.Spec.Memory)
 	guard := cardAttributeRef(driver, attr)
 	one := &cardExclusion{Attribute: attr, Cards: []cardValue{{Value: "GPU-1"}}}
 	two := &cardExclusion{Attribute: attr, Cards: []cardValue{{Value: "GPU-2"}, {Value: "GPU-3"}}}
@@ -237,7 +237,7 @@ func TestClaimMismatchExclusion(t *testing.T) {
 func TestPlaceExcludesReservedCards(t *testing.T) {
 	ga := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
-		Spec:       v1alpha1.GPUReservationSpec{Pool: testPoolB, Memory: resource.MustParse("40Gi")},
+		Spec:       v1alpha1.GPUReservationSpec{Pool: testPoolB, Memory: sliceOf("40Gi")},
 	}
 	class := &resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: testPoolB}}
 	card := func(id, attr string, reserved bool) inventory.Card {
@@ -254,7 +254,7 @@ func TestPlaceExcludesReservedCards(t *testing.T) {
 	want := buildClaim(ga, testPoolB, testDriverB, nil)
 	want.OwnerReferences = []metav1.OwnerReference{{Name: "a"}}
 	tail := ExclusionSelector(testDriverB, testCardAttribute, []cardValue{{Value: testCardB1}})
-	size := CELSelector(testDriverB, ga.Spec.Memory)
+	size := CELSelector(testDriverB, *ga.Spec.Memory)
 	ctx := context.Background()
 
 	off := &GPUReservationReconciler{cfg: Config{Packing: PackingNone, CardAttribute: testCardAttribute}}
@@ -271,7 +271,7 @@ func TestPlaceExcludesReservedCards(t *testing.T) {
 
 	// The full size: the reserved card is preferred and nothing excluded.
 	full := ga.DeepCopy()
-	full.Spec.Memory = resource.MustParse("80Gi")
+	full.Spec.Memory = sliceOf("80Gi")
 	wantFull := buildClaim(full, testPoolB, testDriverB, nil)
 	got, preferred = on.place(ctx, full, class, pool, wantFull)
 	if preferred != testCardB1 || strings.Contains(got.Spec.Devices.Requests[0].FirstAvailable[1].Selectors[0].CEL.Expression, "!(") {
@@ -384,10 +384,10 @@ func TestExclusionMixedTypes(t *testing.T) {
 func TestUnsafeUnderMarking(t *testing.T) {
 	ga := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
-		Spec:       v1alpha1.GPUReservationSpec{Memory: resource.MustParse("20Gi")},
+		Spec:       v1alpha1.GPUReservationSpec{Memory: sliceOf("20Gi")},
 	}
 	const driver, attr = "gpu.example.com", "uuid"
-	size := CELSelector(driver, ga.Spec.Memory)
+	size := CELSelector(driver, *ga.Spec.Memory)
 	ex := func(ids ...string) *cardExclusion {
 		e := &cardExclusion{Attribute: attr}
 		for _, id := range ids {

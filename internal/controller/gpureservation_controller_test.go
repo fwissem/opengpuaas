@@ -136,7 +136,7 @@ func createAssignment(t *testing.T, ns, name string, d time.Duration, mutate ...
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 		Spec: v1alpha1.GPUReservationSpec{
 			Pool:      testDeviceClass,
-			Memory:    resource.MustParse("20Gi"),
+			Memory:    sliceOf("20Gi"),
 			Duration:  &metav1.Duration{Duration: d},
 			Requester: "tester",
 		},
@@ -684,7 +684,7 @@ func TestAssignmentSecondPool(t *testing.T) {
 	ns := newNamespace(t, true)
 	ga := createAssignment(t, ns, "pool-b", time.Hour, func(g *v1alpha1.GPUReservation) {
 		g.Spec.Pool = testPoolB
-		g.Spec.Memory = resource.MustParse("40Gi")
+		g.Spec.Memory = sliceOf("40Gi")
 	})
 	waitForAssignment(t, ga, "phase Pending", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhasePending && g.Status.ClaimName != ""
@@ -1413,7 +1413,7 @@ func TestPoolEnabledReadErrors(t *testing.T) {
 		{errors.New("connection refused"), false, true},
 	} {
 		r := &GPUReservationReconciler{client: poolGetClient{err: tt.err}}
-		on, err := r.poolEnabled(context.Background(), "p")
+		on, _, err := r.poolEnabled(context.Background(), "p")
 		if on != tt.on || (err != nil) != tt.bad {
 			t.Errorf("read error %v: on=%v err=%v, want on=%v error=%v", tt.err, on, err, tt.on, tt.bad)
 		}
