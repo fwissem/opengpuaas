@@ -251,11 +251,11 @@ replacements:
 #     patch: |-
 #       - op: replace
 #         path: /data/pools
+#         value: gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
 #       # Optional: another level label key (it differs from teamLabel).
 #       - op: replace
 #         path: /data/levelLabel
 #         value: gpu
-#         value: gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
 #       # Optional: cards reserved for whole-card use, per pool, as the
 #       # comma-separated values of the card attribute (--card-attribute) of
 #       # the cards. They take only requests of their full size; smaller
