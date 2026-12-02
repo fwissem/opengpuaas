@@ -155,6 +155,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// The status of every GPUTeam, and the team label keys, read live; a
 	// change of the keys re-evaluates every assignment (keysChanged).
 	tp := NewTeamPublisher(mgr.GetCache(), r.client, r.cfg.PolicyParams)
+	tp.pools = r.cfg.Pools
 	r.teamPublisher = tp
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1alpha1.GPUTeam{}, gpuTeamTeamField, func(o client.Object) []string {
 		if gt, ok := o.(*v1alpha1.GPUTeam); ok {

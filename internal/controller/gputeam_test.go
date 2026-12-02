@@ -13,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/fields"
@@ -555,4 +556,59 @@ func TestReadSettingsIsSerialised(t *testing.T) {
 	if got, ok := p.NewPoolsDefault(ctx); !ok || got {
 		t.Errorf("NewPoolsDefault = %v, want false (the value read)", got)
 	}
+}
+
+// poolUsage is the usage entry of a pool in a GPUTeam's status, or nil.
+func poolUsage(g *v1alpha1.GPUTeam, pool string) *v1alpha1.PoolUsage {
+	for i := range g.Status.Usage {
+		if g.Status.Usage[i].Pool == pool {
+			return &g.Status.Usage[i]
+		}
+	}
+	return nil
+}
+
+// TestGPUTeamStatusUsage: the status gives, per listed pool, the team's
+// access, limit and claim-based usage with the namespaces that hold memory
+// or are capped, and overQuota while the team holds more than a limit;
+// reservations and claims coming and going republish it.
+func TestGPUTeamStatusUsage(t *testing.T) {
+	serializeOff(t)
+	team := newTeamName(t)
+	ns := namespaceOfTeam(t, team)
+	setTeamPools(t, team, teamPool(testDeviceClass, "20Gi", ns, "20Gi"))
+	ga := createAssignment(t, ns, "held", time.Hour)
+	waitHeld(t, ga)
+
+	used := func(q string) func(*v1alpha1.GPUTeam) bool {
+		return func(g *v1alpha1.GPUTeam) bool {
+			u := poolUsage(g, testDeviceClass)
+			return u != nil && u.Used.Cmp(resource.MustParse(q)) == 0
+		}
+	}
+	got := waitForTeam(t, team, "usage of 20Gi", used("20Gi"))
+	a := poolUsage(got, testDeviceClass)
+	if !a.Open || a.Access != v1alpha1.UsageAccessDefault || a.Limit == nil || a.Limit.String() != "20Gi" {
+		t.Errorf("usage of %s = %+v, want open, Default, limit 20Gi", testDeviceClass, a)
+	}
+	if len(a.Namespaces) != 1 || a.Namespaces[0].Namespace != ns || a.Namespaces[0].Used.String() != "20Gi" ||
+		a.Namespaces[0].Cap == nil || a.Namespaces[0].Cap.String() != "20Gi" {
+		t.Errorf("namespaces of %s = %+v, want %s holding 20Gi, capped at 20Gi", testDeviceClass, a.Namespaces, ns)
+	}
+	if b := poolUsage(got, testPoolB); b == nil || !b.Open || b.Limit != nil || !b.Used.IsZero() || len(b.Namespaces) != 0 {
+		t.Errorf("usage of %s = %+v, want open, no limit, nothing held", testPoolB, b)
+	}
+	if got.Status.OverQuota {
+		t.Error("overQuota at the limit, want false (over is strictly more)")
+	}
+
+	setTeamPools(t, team, teamPool(testDeviceClass, "10Gi"))
+	waitForTeam(t, team, "overQuota once the limit is lowered", func(g *v1alpha1.GPUTeam) bool { return g.Status.OverQuota })
+
+	if err := k8sClient.Delete(testCtx(t), ga); err != nil {
+		t.Fatal(err)
+	}
+	waitForTeam(t, team, "nothing held and not over once released", func(g *v1alpha1.GPUTeam) bool {
+		return used("0")(g) && !g.Status.OverQuota
+	})
 }
