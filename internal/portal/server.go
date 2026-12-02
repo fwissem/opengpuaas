@@ -124,11 +124,11 @@ type Server struct {
 	history historyCache
 	// listingKeys are the keys of the namespace listings (listingTeamKeys).
 	listingKeys keysCache
-	now     func() time.Time
-	pages   map[string]*template.Template
-	static  fs.FS
-	log     *slog.Logger
-	api     map[string]http.HandlerFunc
+	now         func() time.Time
+	pages       map[string]*template.Template
+	static      fs.FS
+	log         *slog.Logger
+	api         map[string]http.HandlerFunc
 	// writes maps "METHOD /path" to a handler made by mutating.
 	writes map[string]http.Handler
 }
