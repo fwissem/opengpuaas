@@ -77,6 +77,7 @@ func TestGPUPoolCreatedPerListedPool(t *testing.T) {
 	}{
 		{testDeviceClass, testModelA, []string{"20Gi", "80Gi"}, 1},
 		{testPoolB, testModelB, []string{"40Gi", "80Gi"}, 2},
+		{testPoolC, testModelC, []string{"80Gi"}, 2},
 	} {
 		gp := waitGPUPool(t, c.pool, "GPUPool of "+c.pool, func(gp *v1alpha1.GPUPool) bool {
 			return sizesAre(gp, c.sizes...) && meta.IsStatusConditionTrue(gp.Status.Conditions, v1alpha1.PoolConditionSlicesSeen)

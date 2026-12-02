@@ -18,5 +18,6 @@ resources:
   - configmap.yaml
   - daemonset-a.yaml
   - daemonset-b.yaml
+  - daemonset-c.yaml
   - service.yaml
   - deviceclass.yaml
