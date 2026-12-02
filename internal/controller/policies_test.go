@@ -1818,7 +1818,9 @@ func eventuallyDenied(t *testing.T, what string, do func(context.Context) error,
 // namespace's level bounds a new request and an extension; once it is
 // lowered, an extension and a new request above it are refused, but a
 // shortening that stays above it is admitted. A gold namespace has gold's
-// maximum, and a level without a maximum takes no new request.
+// maximum; a level without a maximum (absent, or not a duration) and a
+// namespace without a level take no new request and no extension, and
+// release, finalizer removal and metadata updates still pass there.
 func TestPolicyLevelMaximum(t *testing.T) {
 	alice := clientAs(t, aliceIdentity)
 	ns := policyNamespace(t, true, nil)
@@ -1855,13 +1857,39 @@ func TestPolicyLevelMaximum(t *testing.T) {
 	}, "spec.duration 9h0m0s exceeds the maximum of level gold (8h; the default is 4h): request at most 8h in total")
 	wantAllowed(t, "a gold request at gold's maximum", alice.Create(ctx, plainAssignment(gold, "gold", 8*time.Hour), client.DryRunAll))
 
-	// A level whose maximum is not set.
-	setParamKey(t, "timedMaximum.premium", nil)
+	// A level whose maximum is not set (rule b fails closed): a request and
+	// an extension are refused with a message, while a shortening, a
+	// metadata-only update, the controller's finalizer removal and a release
+	// still pass.
 	premium := policyNamespace(t, true, nil)
 	setLevel(t, premium, "premium")
+	held := plainAssignment(premium, "held", time.Hour)
+	createWithFinalizer(t, alice, held)
+	setParamKey(t, "timedMaximum.premium", nil)
+	const notConfigured = "the Timed durations of level premium are not configured: ask an administrator"
 	eventuallyDenied(t, "a request at a level without a maximum", func(ctx context.Context) error {
 		return alice.Create(ctx, plainAssignment(premium, "premium", time.Hour), client.DryRunAll)
-	}, "the Timed durations of level premium are not configured: ask an administrator")
+	}, notConfigured)
+	wantDenied(t, "an extension at a level without a maximum", updateAs(ctx, alice, held, set(2*time.Hour), client.DryRunAll), notConfigured)
+	wantAllowed(t, "a shortening at a level without a maximum", updateAs(ctx, alice, held, set(30*time.Minute), client.DryRunAll))
+	wantAllowed(t, "a metadata-only update at a level without a maximum", updateAs(ctx, alice, held, func(g *v1alpha1.GPUReservation) {
+		metav1.SetMetaDataLabel(&g.ObjectMeta, "example.com/note", "kept")
+	}, client.DryRunAll))
+	wantReleasable(t, alice, held)
+
+	// A maximum that is not a duration is "not configured", a message and
+	// not an evaluation error.
+	setParamKey(t, "timedMaximum.gold", "a week")
+	eventuallyDenied(t, "a request at a level whose maximum is not a duration", func(ctx context.Context) error {
+		return alice.Create(ctx, plainAssignment(gold, "week", time.Hour), client.DryRunAll)
+	}, "the Timed durations of level gold are not configured: ask an administrator")
+
+	// A namespace with a team and no level.
+	noLevel := policyNamespace(t, true, nil)
+	changeTeam(t, noLevel, func(l map[string]string) { delete(l, testLevelLabel) })
+	eventuallyDenied(t, "a request in a namespace without a level", func(ctx context.Context) error {
+		return alice.Create(ctx, plainAssignment(noLevel, "none", time.Hour), client.DryRunAll)
+	}, "namespace "+noLevel+" has no GPU service level: ask an administrator to set it")
 }
 
 // conflictBackoff is how long a test keeps retrying a 409 conflict: 12 attempts
