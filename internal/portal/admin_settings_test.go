@@ -362,3 +362,20 @@ func TestSettingsPreviewFlagsOnlyLiveReservations(t *testing.T) {
 		}
 	}
 }
+
+// TestSettingsPreviewOrphansAreOnlyTheChange: a GPUTeam that matches no
+// namespace today is not an effect of the new keys, so it is not listed.
+func TestSettingsPreviewOrphansAreOnlyTheChange(t *testing.T) {
+	t.Parallel()
+	s := previewFixture(t)
+	s.kube.mu.Lock()
+	s.kube.gpuTeams = append(s.kube.gpuTeams, v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: "t-nobody"}, Spec: v1alpha1.GPUTeamSpec{Team: "nobody", Enabled: true}})
+	s.kube.mu.Unlock()
+	orphans := section(t, s.do("GET", previewURL(squadKey, ""), "root").Body.String(), "orphans")
+	if !strings.Contains(orphans, "t-c") {
+		t.Errorf("the GPUTeam that loses its namespace is not listed: %s", orphans)
+	}
+	if strings.Contains(orphans, "t-nobody") {
+		t.Errorf("a GPUTeam that already matches nothing is listed: %s", orphans)
+	}
+}

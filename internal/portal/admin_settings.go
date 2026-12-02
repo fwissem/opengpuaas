@@ -225,7 +225,8 @@ func (s *Server) previewKeys(ctx context.Context, current, candidate teams.Keys,
 	var orphans []settingsOrphan
 	for i := range gts.Items {
 		team := gts.Items[i].Spec.Team
-		if len(next.Namespaces(team)) == 0 {
+		// Only a team the change leaves empty: one with no namespace today is not an effect of it.
+		if len(now.Namespaces(team)) > 0 && len(next.Namespaces(team)) == 0 {
 			orphans = append(orphans, settingsOrphan{Name: gts.Items[i].Name, Team: team, Namespaces: len(now.Namespaces(team))})
 		}
 	}
