@@ -29,6 +29,7 @@ resources:
   - gpureservation-pool-policy.yaml
   - gpureservation-team-policy.yaml
   - gpupool-write-protection.yaml
+  - gputeam-write-protection.yaml
   - controller-restrictions-pods.yaml
   - controller-restrictions-claims.yaml
   - controller-restrictions-assignments.yaml

@@ -90,13 +90,16 @@ func RegisterMetrics(reg prometheus.Registerer) error {
 // writes it makes on a user's behalf after checking the user. A
 // controller-runtime client.Client is one.
 //
-// The Admin view also writes Events through it, after IsAdminFresh. It never
-// writes a Namespace or a ResourceQuota.
+// The Admin view also writes Events through it, after IsAdminFresh, and the
+// spec of a GPUPool (Update) and of a GPUTeam (Create on a first save, Update).
+// It never writes a Namespace or a ResourceQuota, a status, or deletes a
+// GPUPool or a GPUTeam: the ClusterRole grants no more.
 type Kube interface {
 	client.Reader
 	Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error
 	Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error
 	Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error
+	Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error
 }
 
 // Server serves the portal's routes. Read routes (GET, HEAD) are in api and
@@ -168,6 +171,8 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeAdminDelete:          s.handleAdminDeleteConfirm,
 		routeAdminFragmentation:   s.handleAdminFragmentationPage,
 		routeAdminPools:           s.handleAdminPoolsPage,
+		routeAdminTeams:           s.handleAdminTeamsPage,
+		routeAdminTeam:            s.handleAdminTeamPage,
 		routeAdminSettings:        s.handleAdminSettingsPage,
 		routeAdminSettingsPreview: s.handleAdminSettingsPreview,
 	}
@@ -180,6 +185,13 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		http.MethodPost + " " + routeSignOut:     s.mutating(s.handleSignOut),
 		http.MethodPost + " " + routeAdminRenew:  s.mutatingAdmin(s.handleAdminRenew),
 		http.MethodPost + " " + routeAdminDelete: s.mutatingAdmin(s.handleAdminDelete),
+		// The Pools and Teams pages: the spec of a GPUPool or a GPUTeam.
+		http.MethodPost + " " + routeAdminPool:          s.mutatingAdmin(s.handleAdminPoolSave),
+		http.MethodPost + " " + routeAdminTeamEnabled:   s.mutatingAdmin(s.handleAdminTeamEnabled),
+		http.MethodPost + " " + routeAdminTeamPool:      s.mutatingAdmin(s.handleAdminTeamPoolSave),
+		http.MethodPost + " " + routeAdminTeamPoolReset: s.mutatingAdmin(s.handleAdminTeamPoolReset),
+		http.MethodPost + " " + routeAdminTeamPoolsOff:  s.mutatingAdmin(s.handleAdminTeamPoolsOff),
+		http.MethodPost + " " + routeAdminTeamPoolsOn:   s.mutatingAdmin(s.handleAdminTeamPoolsOn),
 	}
 	return s, nil
 }

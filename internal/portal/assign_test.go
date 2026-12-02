@@ -67,10 +67,17 @@ type fakeKube struct {
 	// policy parameters.
 	gets      int
 	paramGets int
+	// paramsFailFrom, when set, makes the Get of the policy parameters fail from the nth on.
+	paramsFailFrom int
 	// nsPatches are the namespace patches the portal made: it makes none.
 	nsPatches []string
 	// gpuTeams are the GPUTeam objects (none: every team switched on).
 	gpuTeams []v1alpha1.GPUTeam
+	// For the Admin view's Pools and Teams writes (admin_write_fake_test.go).
+	gpuPools  []v1alpha1.GPUPool
+	updateErr error
+	// writes are the spec writes made, "create GPUTeam/name" or "update GPUPool/name".
+	writes []string
 }
 
 // newUID returns a UID of the form the API server gives.
@@ -139,10 +146,15 @@ func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 		*o = *n.DeepCopy()
 	case *corev1.ConfigMap:
 		k.paramGets++
+		if k.paramsFailFrom > 0 && k.paramGets >= k.paramsFailFrom {
+			return errors.New("the policy parameters cannot be read")
+		}
 		if k.params == nil || key.Name != k.params.Name || key.Namespace != k.params.Namespace {
 			return apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, key.Name)
 		}
 		*o = *k.params.DeepCopy()
+	case *v1alpha1.GPUPool, *v1alpha1.GPUTeam:
+		return k.getCluster(key, obj)
 	case *v1alpha1.GPUReservation:
 		a, ok := k.assignments[key.Namespace+"/"+key.Name]
 		if !ok {
@@ -197,6 +209,11 @@ func (k *fakeKube) List(_ context.Context, list client.ObjectList, opts ...clien
 				l.Items = append(l.Items, metav1.PartialObjectMetadata{ObjectMeta: *n.ObjectMeta.DeepCopy()})
 			}
 		}
+	case *v1alpha1.GPUPoolList:
+		l.Items = nil
+		for i := range k.gpuPools {
+			l.Items = append(l.Items, *k.gpuPools[i].DeepCopy())
+		}
 	case *v1alpha1.GPUTeamList:
 		l.Items = nil
 		for i := range k.gpuTeams {
@@ -211,13 +228,22 @@ func (k *fakeKube) List(_ context.Context, list client.ObjectList, opts ...clien
 		if o.Continue != "" {
 			start, _ = strconv.Atoi(o.Continue)
 		}
-		end := len(k.events)
+		events := k.events
+		if o.Namespace != "" {
+			events = nil
+			for _, e := range k.events {
+				if e.Namespace == o.Namespace {
+					events = append(events, e)
+				}
+			}
+		}
+		end := len(events)
 		if o.Limit > 0 && int64(end-start) > o.Limit {
 			end = start + int(o.Limit)
 			l.Continue = strconv.Itoa(end)
 		}
 		l.Items = nil
-		for _, e := range k.events[start:end] {
+		for _, e := range events[start:end] {
 			l.Items = append(l.Items, *e.DeepCopy())
 		}
 	default:
@@ -230,8 +256,19 @@ func (k *fakeKube) Create(_ context.Context, obj client.Object, opts ...client.C
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if ev, ok := obj.(*corev1.Event); ok {
+		// As the API server validates an event: it lives in its object's namespace,
+		// and an object that has none (cluster-scoped) has it in default or kube-system.
+		switch in := ev.InvolvedObject.Namespace; {
+		case in != "" && in != ev.Namespace:
+			return apierrors.NewInvalid(schema.GroupKind{Kind: "Event"}, ev.Name, field.ErrorList{field.Invalid(field.NewPath("involvedObject", "namespace"), in, "does not match event.namespace")})
+		case in == "" && ev.Namespace != metav1.NamespaceDefault && ev.Namespace != metav1.NamespaceSystem:
+			return apierrors.NewInvalid(schema.GroupKind{Kind: "Event"}, ev.Name, field.ErrorList{field.Invalid(field.NewPath("involvedObject", "namespace"), in, "not set: the event of a cluster-scoped object lives in default or kube-system")})
+		}
 		k.recorded = append(k.recorded, ev.DeepCopy())
 		return nil
+	}
+	if t, ok := obj.(*v1alpha1.GPUTeam); ok {
+		return k.createTeam(t)
 	}
 	if k.createErr != nil {
 		return k.createErr

@@ -685,6 +685,10 @@ func testGPUPoolRights(t *testing.T) {
 		{"opengpuaas-controller", "gpupools", "update", false},
 		{"opengpuaas-portal", "gpupools", "list", true},
 		{"opengpuaas-portal", "gpupools", "create", false},
+		{"opengpuaas-portal", "gpupools", "update", true},
+		{"opengpuaas-portal", "gpupools", "patch", false},
+		{"opengpuaas-portal", "gputeams", "create", true},
+		{"opengpuaas-portal", "gputeams", "delete", false},
 		{"opengpuaas-admin", "gpupools", "watch", true},
 		{"opengpuaas-admin", "gpupools", "update", false},
 	} {
@@ -704,17 +708,18 @@ func testGPUPoolRights(t *testing.T) {
 	if err := opClient.Get(ctx, client.ObjectKey{Name: poolA}, &got); err != nil {
 		t.Errorf("the operator cannot get a GPUPool: %v", err)
 	}
-	got.Spec.Enabled = false
-	if err := opClient.Update(ctx, &got); !apierrors.IsForbidden(err) {
-		t.Errorf("the operator's update of a GPUPool: %v, want forbidden", err)
+	// The operator holds the union of the roles it renders, so it holds
+	// update (the portal's right) but never delete.
+	if err := opClient.Delete(ctx, &got, client.DryRunAll); !apierrors.IsForbidden(err) {
+		t.Errorf("the operator's delete of a GPUPool: %v, want forbidden", err)
 	}
 	// Not vacuous: a role granting a right the operator does not hold is refused.
 	escalate := &rbacv1.ClusterRole{
 		ObjectMeta: metav1.ObjectMeta{Name: "envtest-gpupool-escalation"},
-		Rules:      []rbacv1.PolicyRule{{APIGroups: []string{"opengpuaas.io"}, Resources: []string{"gpupools"}, Verbs: []string{"update"}}},
+		Rules:      []rbacv1.PolicyRule{{APIGroups: []string{"opengpuaas.io"}, Resources: []string{"gpupools"}, Verbs: []string{"delete"}}},
 	}
 	if err := opClient.Create(ctx, escalate); !apierrors.IsForbidden(err) {
-		t.Errorf("a role granting update on gpupools: %v, want forbidden", err)
+		t.Errorf("a role granting delete on gpupools: %v, want forbidden", err)
 	}
 }
 
@@ -1058,12 +1063,13 @@ func testInstall(t *testing.T) {
 	if err := admin.List(ctx, &bindings); err != nil {
 		t.Fatal(err)
 	}
-	// 13 shipped policies (dev's 11, portal-namespace-protection gone with
+	// 14 shipped policies (dev's 11, portal-namespace-protection gone with
 	// step 5b and portal-quota-protection with step 6c, step 4b's
-	// gpureservation-pool-policy and gpupool-write-protection, and step 5c's
-	// gpureservation-team-policy) and the write protection.
-	if len(vaps.Items) != 14 || len(bindings.Items) != 14 {
-		t.Errorf("%d policies and %d bindings, want 14 of each (13 and the write protection)", len(vaps.Items), len(bindings.Items))
+	// gpureservation-pool-policy and gpupool-write-protection, step 5c's
+	// gpureservation-team-policy and step 6d's gputeam-write-protection) and
+	// the write protection.
+	if len(vaps.Items) != 15 || len(bindings.Items) != 15 {
+		t.Errorf("%d policies and %d bindings, want 15 of each (14 and the write protection)", len(vaps.Items), len(bindings.Items))
 	}
 	for _, b := range bindings.Items {
 		if !operator.IsManaged(b.Labels) {

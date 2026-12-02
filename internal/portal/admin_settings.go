@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -91,24 +92,44 @@ type adminSettingsPage struct {
 	// Problem says why the candidate keys are refused.
 	Problem string
 	Preview *settingsPreview
+	// NewPoolsDefault is the setting "new pools are default", read only
+	// (NewPoolsKnown false: the policy parameters cannot be read). Patch and
+	// Overlay are the command and the overlay line that set the other value.
+	NewPoolsDefault, NewPoolsKnown bool
+	NewPoolsPatch, NewPoolsOverlay string
 }
 
-// settingsNamespaces reads the keys in force and every namespace's metadata,
+// newPoolsSetting fills the read-only setting "new pools are default" from
+// the policy parameters, as the controller reads it: absent is default. The
+// portal never writes it (decision 19): the page shows the command that does.
+func (s *Server) newPoolsSetting(params map[string]string, page *adminSettingsPage) {
+	page.NewPoolsKnown = params != nil
+	page.NewPoolsDefault = params == nil || params[teams.ParamNewPoolsDefault] != "false"
+	other := strconv.FormatBool(!page.NewPoolsDefault)
+	page.NewPoolsPatch = `oc patch opengpuaas cluster --type merge -p '{"spec":{"newPoolsDefault":` + other + `}}'`
+	page.NewPoolsOverlay = teams.ParamNewPoolsDefault + ": " + strconv.Quote(other)
+}
+
+// settingsNamespaces reads the policy parameters once, the keys in force
+// (and the parameters, nil when not readable) and every namespace's metadata,
 // or writes the error response.
-func (s *Server) settingsNamespaces(w http.ResponseWriter, r *http.Request) (teams.Keys, []metav1.ObjectMeta, bool) {
-	keys, err := s.teamKeys(r.Context())
+func (s *Server) settingsNamespaces(
+	w http.ResponseWriter, r *http.Request,
+) (teams.Keys, map[string]string, []metav1.ObjectMeta, bool) {
+	params, perr := s.readParams(r.Context())
+	keys, err := s.keysOf(params, perr)
 	if err != nil {
 		s.log.Error("the team label keys cannot be read", "error", err)
 		s.refuseUnavailable(w, r)
-		return teams.Keys{}, nil, false
+		return teams.Keys{}, nil, nil, false
 	}
 	list := namespaceMetadata()
 	if err := s.kube.List(r.Context(), list); err != nil {
 		s.log.Error("listing the namespaces failed", "error", err)
 		s.refuseUnavailable(w, r)
-		return teams.Keys{}, nil, false
+		return teams.Keys{}, nil, nil, false
 	}
-	return keys, objectMetas(list.Items), true
+	return keys, s.paramsOrNil(params, perr), objectMetas(list.Items), true
 }
 
 // countTeams counts the teams and the namespaces with and without a team of
@@ -122,11 +143,13 @@ func countTeams(snap *teams.Teams, total int) (names, with, without int) {
 
 func (s *Server) handleAdminSettingsPage(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
-	keys, metas, ok := s.settingsNamespaces(w, r)
+	keys, params, metas, ok := s.settingsNamespaces(w, r)
 	if !ok {
 		return
 	}
-	s.renderSettings(w, r, id, http.StatusOK, settingsPage(keys, metas))
+	page := settingsPage(keys, metas)
+	s.newPoolsSetting(params, page)
+	s.renderSettings(w, r, id, http.StatusOK, page)
 }
 
 // settingsPage is the page of the keys in force, the form filled with them.
@@ -151,11 +174,12 @@ func (s *Server) handleAdminSettingsPreview(w http.ResponseWriter, r *http.Reque
 	id, _ := auth.FromContext(r.Context())
 	team, org := r.URL.Query().Get("team"), r.URL.Query().Get("org")
 	candidate, parseErr := teams.ParseKeys(team, org)
-	keys, metas, ok := s.settingsNamespaces(w, r)
+	keys, params, metas, ok := s.settingsNamespaces(w, r)
 	if !ok {
 		return
 	}
 	page := settingsPage(keys, metas)
+	s.newPoolsSetting(params, page)
 	page.CandTeam, page.CandOrg = team, org
 	if parseErr != nil {
 		page.Problem = parseErr.Error()
