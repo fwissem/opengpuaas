@@ -379,3 +379,23 @@ func TestSettingsPreviewOrphansAreOnlyTheChange(t *testing.T) {
 		t.Errorf("a GPUTeam that already matches nothing is listed: %s", orphans)
 	}
 }
+
+// TestSettingsListsNamespaceMetadataOnly: the pages read the labels of the
+// namespaces and nothing else of them.
+func TestSettingsListsNamespaceMetadataOnly(t *testing.T) {
+	t.Parallel()
+	s := previewFixture(t)
+	for _, p := range []string{"/admin/settings", previewURL(squadKey, "")} {
+		if rec := s.do("GET", p, "root"); rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d", p, rec.Code)
+		}
+	}
+	s.kube.mu.Lock()
+	defer s.kube.mu.Unlock()
+	if n := s.kube.listKinds["*v1.NamespaceList/"]; n != 0 {
+		t.Errorf("%d lists of whole Namespace objects, want metadata only", n)
+	}
+	if n := s.kube.listKinds["*v1.PartialObjectMetadataList/"]; n != 2 {
+		t.Errorf("%d metadata lists of namespaces for two pages, want 2", n)
+	}
+}

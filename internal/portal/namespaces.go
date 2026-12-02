@@ -165,8 +165,8 @@ func (n *Namespaces) get(ctx context.Context, id auth.Identity, fresh bool) ([]N
 }
 
 func (n *Namespaces) find(ctx context.Context, id auth.Identity, keys teams.Keys, key string, fresh bool) ([]Namespace, error) {
-	var list corev1.NamespaceList
-	if err := n.reader.List(ctx, &list, client.HasLabels{keys.Team}); err != nil {
+	list := namespaceMetadata()
+	if err := n.reader.List(ctx, list, client.HasLabels{keys.Team}); err != nil {
 		return nil, fmt.Errorf("list namespaces: %w", err)
 	}
 	n.storeLabelled(keys, list.Items)
@@ -245,7 +245,7 @@ type labelledNamespaces struct {
 	at    time.Time
 }
 
-func (n *Namespaces) storeLabelled(keys teams.Keys, items []corev1.Namespace) []metav1.ObjectMeta {
+func (n *Namespaces) storeLabelled(keys teams.Keys, items []metav1.PartialObjectMetadata) []metav1.ObjectMeta {
 	metas := objectMetas(items)
 	n.labelled.Store(&labelledNamespaces{key: keys.Team, metas: metas, at: n.now()})
 	return metas
@@ -278,8 +278,8 @@ func (n *Namespaces) TeamNamespaces(ctx context.Context, keys teams.Keys) ([]met
 		}
 		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), n.timeout)
 		defer cancel()
-		var list corev1.NamespaceList
-		if err := n.reader.List(fctx, &list, client.HasLabels{keys.Team}); err != nil {
+		list := namespaceMetadata()
+		if err := n.reader.List(fctx, list, client.HasLabels{keys.Team}); err != nil {
 			return nil, fmt.Errorf("list namespaces: %w", err)
 		}
 		return n.storeLabelled(keys, list.Items), nil
@@ -295,8 +295,16 @@ func (n *Namespaces) TeamNamespaces(ctx context.Context, keys teams.Keys) ([]met
 	}
 }
 
-// objectMetas is the metadata of namespaces.
-func objectMetas(items []corev1.Namespace) []metav1.ObjectMeta {
+// namespaceMetadata is an empty list of the namespaces' metadata: a list
+// that carries labels and names and none of the rest of each namespace.
+func namespaceMetadata() *metav1.PartialObjectMetadataList {
+	list := &metav1.PartialObjectMetadataList{}
+	list.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("NamespaceList"))
+	return list
+}
+
+// objectMetas is the metadata of the items of a namespace metadata list.
+func objectMetas(items []metav1.PartialObjectMetadata) []metav1.ObjectMeta {
 	metas := make([]metav1.ObjectMeta, len(items))
 	for i := range items {
 		metas[i] = items[i].ObjectMeta

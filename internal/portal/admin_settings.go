@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -103,8 +102,8 @@ func (s *Server) settingsNamespaces(w http.ResponseWriter, r *http.Request) (tea
 		s.refuseUnavailable(w, r)
 		return teams.Keys{}, nil, false
 	}
-	var list corev1.NamespaceList
-	if err := s.kube.List(r.Context(), &list); err != nil {
+	list := namespaceMetadata()
+	if err := s.kube.List(r.Context(), list); err != nil {
 		s.log.Error("listing the namespaces failed", "error", err)
 		s.refuseUnavailable(w, r)
 		return teams.Keys{}, nil, false

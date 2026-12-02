@@ -234,6 +234,16 @@ func (k *fakeKube) List(_ context.Context, list client.ObjectList, opts ...clien
 		for _, n := range k.namespaces {
 			l.Items = append(l.Items, *n.DeepCopy())
 		}
+	case *metav1.PartialObjectMetadataList:
+		if l.GroupVersionKind().Kind != "NamespaceList" {
+			return fmt.Errorf("unexpected metadata list of %s", l.GroupVersionKind())
+		}
+		l.Items = nil
+		for _, n := range k.namespaces {
+			if o.LabelSelector == nil || o.LabelSelector.Matches(labelSet(n.Labels)) {
+				l.Items = append(l.Items, metav1.PartialObjectMetadata{ObjectMeta: *n.ObjectMeta.DeepCopy()})
+			}
+		}
 	case *v1alpha1.GPUTeamList:
 		l.Items = nil
 		for i := range k.gpuTeams {
