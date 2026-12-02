@@ -113,6 +113,9 @@ type assignPage struct {
 	MaxDuration     string
 	DefaultDuration string
 	Name            string
+	// maxD is the namespace's maximum read for the form, so a write does not
+	// read the namespace and the parameters again.
+	maxD time.Duration
 	// Ready tells that a namespace and a pool it has access to are chosen:
 	// the request form is shown.
 	Ready bool
@@ -142,6 +145,7 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 	p.Namespace = in.namespace
 	params := s.policyParams(ctx)
 	maxD := s.maxDuration(ctx, in.namespace, params)
+	p.maxD = maxD
 	p.MaxDuration = formatDuration(maxD)
 	p.DefaultDuration = formatDuration(min(s.cfg.DefaultDuration, maxD))
 	if p.Duration == "" {
@@ -455,7 +459,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		fail(http.StatusUnprocessableEntity, err.Error()+".")
 		return
 	}
-	maxD := s.maxDuration(ctx, in.namespace, s.policyParams(ctx))
+	maxD := page.maxD
 	if d > maxD {
 		fail(http.StatusUnprocessableEntity, fmt.Sprintf("The duration %s exceeds the maximum of %s allowed in namespace %s.", formatDuration(d), formatDuration(maxD), in.namespace))
 		return
