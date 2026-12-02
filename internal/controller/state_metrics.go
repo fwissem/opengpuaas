@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -247,9 +248,13 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 	for _, p := range src.pools {
 		offered[p] = true
 	}
+	// The card memories label whole cards; without them (the kind not served
+	// is no objects, a failed list is returned after these gauges) whole
+	// cards are labelled unknown.
 	var gps v1alpha1.GPUPoolList
-	if err := src.reader.List(ctx, &gps); err != nil {
-		return err
+	gpsErr := src.reader.List(ctx, &gps)
+	if meta.IsNoMatchError(gpsErr) {
+		gpsErr = nil
 	}
 	cardMemory := pools.CardMemories(gps.Items)
 
@@ -296,6 +301,9 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 	}
 	for k, n := range expired {
 		ch <- prometheus.MustNewConstMetric(expiredDesc, prometheus.GaugeValue, float64(n), k.pool, k.namespace)
+	}
+	if gpsErr != nil {
+		return fmt.Errorf("list GPUPools: %w", gpsErr)
 	}
 	if !known {
 		return nil

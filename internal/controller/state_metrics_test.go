@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -37,6 +38,8 @@ type listReader struct {
 	claims      []resourcev1.ResourceClaim
 	gpuPools    []v1alpha1.GPUPool
 	gpuTeams    []v1alpha1.GPUTeam
+	// gpuPoolsErr fails the list of the GPUPools.
+	gpuPoolsErr error
 	// nsLists and nsGets count the namespace reads.
 	nsLists, nsGets int
 }
@@ -82,6 +85,9 @@ func (r *listReader) List(_ context.Context, list client.ObjectList, opts ...cli
 	case *v1alpha1.GPUReservationList:
 		l.Items = append(l.Items, r.assignments...)
 	case *v1alpha1.GPUPoolList:
+		if r.gpuPoolsErr != nil {
+			return r.gpuPoolsErr
+		}
 		l.Items = append(l.Items, r.gpuPools...)
 	case *v1alpha1.GPUTeamList:
 		l.Items = append(l.Items, r.gpuTeams...)
@@ -246,6 +252,47 @@ func TestStateCollector(t *testing.T) {
 		"namespace=team-x,pool=" + a + "=2",
 		"namespace=team-y,pool=" + a + "=1",
 	})
+}
+
+// TestStateCollectorWholeCards: a whole-card reservation's size label is the
+// card memory its GPUPool publishes; without GPUPools (the kind not served,
+// or the list failing) the assignment gauges are still served, the
+// whole-card size unknown.
+func TestStateCollectorWholeCards(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	setPublishedSizes(stateTestPoolB, []resource.Quantity{resource.MustParse("40Gi"), resource.MustParse("80Gi")})
+	t.Cleanup(func() { setPublishedSizes(stateTestPoolB, nil) })
+	whole := stateAssignment("team-x", "whole", stateTestPoolB, "80Gi", v1alpha1.PhaseReserved, now.Add(time.Hour))
+	two := int32(2)
+	whole.Spec.Memory, whole.Spec.Cards = nil, &two
+	gp := v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: stateTestPoolB}}
+	gp.Status.CardMemory = sliceOf("80Gi")
+	for _, tt := range []struct {
+		name string
+		err  error
+		size string
+	}{
+		{"card memory published", nil, "80Gi"},
+		{"kind not served", &meta.NoKindMatchError{GroupKind: v1alpha1.GroupVersion.WithKind("GPUPool").GroupKind()}, labelUnknown},
+		{"list failing", errors.New("cache not synced"), labelUnknown},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			reader := &listReader{
+				namespaces:  []corev1.Namespace{stateNamespace("team-x", true)},
+				assignments: []v1alpha1.GPUReservation{whole},
+				gpuPools:    []v1alpha1.GPUPool{gp},
+				gpuPoolsErr: tt.err,
+			}
+			c := &stateCollector{now: func() time.Time { return now }}
+			c.setSource(&stateSource{reader: reader, pools: []string{stateTestPool, stateTestPoolB}, keys: stateKeys})
+			reg := prometheus.NewPedanticRegistry()
+			reg.MustRegister(c)
+			want := []string{"namespace=team-x,phase=Reserved,pool=" + stateTestPoolB + ",size=" + tt.size + "=1"}
+			if got := series(t, reg, metricAssignments); !slices.Equal(got, want) {
+				t.Errorf("%s: %v, want %v", metricAssignments, got, want)
+			}
+		})
+	}
 }
 
 // TestStateCollectorTeamQuota checks the quota gauges: the limit, usage and
