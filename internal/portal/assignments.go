@@ -376,6 +376,9 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, maxD 
 	v.Team = st.Team
 	if v.AccessWithdrawn = accessWithdrawn(a, ""); v.AccessWithdrawn != "" {
 		v.Notice = "GPU access withdrawn: " + v.AccessWithdrawn + "; runs until " + cmp.Or(v.ExpiresText, "its expiry") + ", cannot be renewed"
+	} else if c := meta.FindStatusCondition(a.Status.Conditions, v1alpha1.ConditionTeamAccess); c != nil && c.Status == "Unknown" {
+		// renewableByTeam hides Renew; say why.
+		v.Notice = "The team access cannot be checked now; renewal held"
 	}
 	v.CanRelease = writable && !v.Deleting
 	// A refused assignment is never admitted, so a renewal changes nothing;

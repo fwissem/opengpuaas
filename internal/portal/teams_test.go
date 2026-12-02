@@ -389,3 +389,22 @@ func TestNamespacesKeysReadOncePerTTL(t *testing.T) {
 		t.Errorf("three listings read the parameters %d times, want once", s.kube.paramGets)
 	}
 }
+
+// TestTeamAccessUnknownNotice: while the team access cannot be checked
+// (TeamAccess Unknown), Renew is hidden and a short notice says why.
+func TestTeamAccessUnknownNotice(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	held := reservedAssignment("team-b", "held", now.Add(-time.Hour), now.Add(5*time.Hour))
+	held.Status.Conditions = append(held.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionTeamAccess, Status: "Unknown",
+		Reason: v1alpha1.ReasonSettingsUnreadable, Message: "unreadable"})
+	s.kube.put(held)
+	body := s.do("GET", "/namespaces", "alice").Body.String()
+	if !strings.Contains(body, "team access cannot be checked now; renewal held") {
+		t.Error("no notice for a team access that cannot be checked")
+	}
+	if strings.Contains(body, `action="/namespaces/team-b/assignments/held/renew"`) {
+		t.Error("Renew offered while the team access cannot be checked")
+	}
+}
