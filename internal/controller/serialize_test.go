@@ -604,3 +604,42 @@ func TestQuotaGateConcurrent(t *testing.T) {
 		})
 	}
 }
+
+// selectorReader is a gateReader that records the field selector of its
+// last List.
+type selectorReader struct {
+	gateReader
+	selector *string
+}
+
+func (s selectorReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	o := &client.ListOptions{}
+	o.ApplyOptions(opts)
+	if o.FieldSelector != nil {
+		*s.selector = o.FieldSelector.String()
+	}
+	return s.gateReader.List(ctx, list, opts...)
+}
+
+// TestReadQueueListsThePoolOnly: the pool's view, read under its lock, lists
+// the reservations of the pool through the spec.pool index, not every
+// reservation of the cluster.
+func TestReadQueueListsThePoolOnly(t *testing.T) {
+	const pool = "gate.example.com"
+	var selector string
+	ga := queueAssignment("self", pool, 0, v1alpha1.PhasePending, "")
+	r := &GPUReservationReconciler{
+		client:        selectorReader{gateReader: gateReader{assignments: []v1alpha1.GPUReservation{ga}}, selector: &selector},
+		queues:        newPoolQueues(true, 0),
+		teamPublisher: NewTeamPublisher(nil, nil, types.NamespacedName{}),
+		warned:        &sync.Map{},
+	}
+	turn, _, err := r.enterPool(context.Background(), &ga, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn.done()
+	if want := gpuReservationPoolField + "=" + pool; selector != want {
+		t.Errorf("field selector of the pool's list = %q, want %q", selector, want)
+	}
+}

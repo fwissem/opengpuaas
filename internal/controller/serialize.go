@@ -387,7 +387,7 @@ func (r *GPUReservationReconciler) queueLimit(now time.Time) queueLimit {
 // they are gone.
 func (r *GPUReservationReconciler) readQueue(ctx context.Context, ga *v1alpha1.GPUReservation, pool string, q *poolQueue, lim queueLimit) (queueView, error) {
 	var list v1alpha1.GPUReservationList
-	if err := r.client.List(ctx, &list); err != nil {
+	if err := r.client.List(ctx, &list, client.MatchingFields{gpuReservationPoolField: pool}); err != nil {
 		return queueView{}, fmt.Errorf("list assignments of pool %s: %w", pool, err)
 	}
 	claims := map[types.NamespacedName]*resourcev1.ResourceClaim{}
