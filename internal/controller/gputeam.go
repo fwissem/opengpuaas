@@ -25,10 +25,6 @@ import (
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
-// informerTimeout bounds the wait for one informer to sync; a Role or
-// ClusterRole that is missing then shows in the log instead of hanging Start.
-const informerTimeout = 2 * time.Minute
-
 // TeamPublisher writes the status of every existing GPUTeam: the namespaces
 // of the team, their true count, the organisations and the conditions. It
 // runs on the leader only, with the debounce and the resync of the sizes
@@ -131,23 +127,10 @@ func (p *TeamPublisher) Notify() {
 // namespace's labels, a GPUTeam's spec (not its status, which this publisher
 // writes) and the parameter ConfigMap.
 func (p *TeamPublisher) watch(ctx context.Context) {
-	log := logf.FromContext(ctx)
 	notify := func(any) { p.Notify() }
+	w := informerWatch{cache: p.cache, timeout: informerTimeout, resync: p.resync}
 	add := func(obj client.Object, role string, h toolscache.ResourceEventHandler) {
-		kind := fmt.Sprintf("%T", obj)
-		warn := time.AfterFunc(time.Minute, func() {
-			log.Info("still waiting for an informer to sync; check the rights of the controller", "kind", kind, "role", role)
-		})
-		defer warn.Stop()
-		ictx, cancel := context.WithTimeout(ctx, informerTimeout)
-		defer cancel()
-		inf, err := p.cache.GetInformer(ictx, obj)
-		if err == nil {
-			_, err = inf.AddEventHandler(h)
-		}
-		if err != nil {
-			log.Error(err, "cannot watch; statuses follow the resync only; check the rights of the controller", "kind", kind, "role", role, "resync", p.resync.String())
-		}
+		_ = w.add(ctx, obj, role, h) // logged by add
 	}
 	add(&corev1.Namespace{}, "ClusterRole opengpuaas-controller", toolscache.ResourceEventHandlerFuncs{
 		AddFunc: notify, DeleteFunc: notify,
