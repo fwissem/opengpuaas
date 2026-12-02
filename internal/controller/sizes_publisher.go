@@ -142,20 +142,9 @@ func (p *SizesPublisher) Notify() {
 	}
 }
 
-// watchInformer adds h to the informer of obj, waiting at most informerTimeout
-// for it to sync. A failure is logged and the others still get their
-// handlers: an informer whose list or watch is refused never syncs, and
-// would hold Start, and with it the first publication, back for ever.
+// watchInformer adds h to the informer of obj in c; see informerWatch.add.
 func (p *SizesPublisher) watchInformer(ctx context.Context, c cache.Cache, obj client.Object, h toolscache.ResourceEventHandler, opts ...cache.InformerGetOption) {
-	ictx, cancel := context.WithTimeout(ctx, p.informerTimeout)
-	defer cancel()
-	inf, err := c.GetInformer(ictx, obj, opts...)
-	if err == nil {
-		_, err = inf.AddEventHandler(h)
-	}
-	if err != nil {
-		logf.FromContext(ctx).Error(err, "cannot watch; its changes are seen at the resync only", "kind", fmt.Sprintf("%T", obj), "resync", p.resync.String())
-	}
+	_ = informerWatch{cache: c, timeout: p.informerTimeout, resync: p.resync}.add(ctx, obj, "", h, opts...) // logged by add
 }
 
 // Watch makes changes of the ResourceSlices, DeviceClasses, claims,
