@@ -14,6 +14,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
+	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 // baseYAML is deploy/base rendered by kustomize (make operator-manifests).
@@ -278,15 +279,17 @@ func setSubjects(u *unstructured.Unstructured, ns string) error {
 // paramsData is the parameter ConfigMap's data the operator owns.
 func paramsData(s Settings) map[string]any {
 	data := map[string]any{
-		"pools":                    strings.Join(s.Pools, ","),
-		"teamLabel":                s.TeamLabel,
-		"organisationLabel":        s.OrganisationLabel,
-		"newPoolsDefault":          strconv.FormatBool(s.NewPoolsDefault),
-		"idleThreshold":            formatDuration(s.IdleThreshold),
-		"controllerServiceAccount": serviceAccount(s.Namespace, ControllerSA),
-		"portalServiceAccount":     serviceAccount(s.Namespace, PortalSA),
-		teams.ParamLevelLabel:      s.LevelLabel,
-		teams.ParamLevels:          strings.Join(s.Levels, ","),
+		"pools":                     strings.Join(s.Pools, ","),
+		"teamLabel":                 s.TeamLabel,
+		"organisationLabel":         s.OrganisationLabel,
+		"newPoolsDefault":           strconv.FormatBool(s.NewPoolsDefault),
+		"idleThreshold":             formatDuration(s.IdleThreshold),
+		usage.ParamIdleRelease:      usage.FormatRelease(s.IdleRelease),
+		usage.ParamIdleReleaseDelay: formatDuration(s.IdleReleaseDelay),
+		"controllerServiceAccount":  serviceAccount(s.Namespace, ControllerSA),
+		"portalServiceAccount":      serviceAccount(s.Namespace, PortalSA),
+		teams.ParamLevelLabel:       s.LevelLabel,
+		teams.ParamLevels:           strings.Join(s.Levels, ","),
 	}
 	for _, l := range s.Levels {
 		t := s.Reservation.Timed[l]
