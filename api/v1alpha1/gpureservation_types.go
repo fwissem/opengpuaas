@@ -198,7 +198,9 @@ const (
 	// the team past its limit in the pool. No queue for quota.
 	ReasonOverQuota = "OverQuota"
 	// ReasonOverNamespaceCap (WithinQuota False) means the namespace passed
-	// the cap its team's administrator set on it.
+	// the cap its team's administrator set on it. It is also a terminal
+	// (Failed) reason of condition Reserved: the request would take the
+	// namespace past its cap in the pool. No queue for quota.
 	ReasonOverNamespaceCap = "OverNamespaceCap"
 	// ReasonPoolNotOpen is a pending reason of condition Reserved: the pool is
 	// not open to the team; it waits until an administrator opens it.

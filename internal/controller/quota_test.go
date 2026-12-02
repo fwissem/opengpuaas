@@ -129,9 +129,16 @@ func waitHeld(t *testing.T, ga *v1alpha1.GPUReservation) {
 // containing every part, and checks that no claim exists.
 func waitOverQuota(t *testing.T, ga *v1alpha1.GPUReservation, parts ...string) *v1alpha1.GPUReservation {
 	t.Helper()
-	got := waitForAssignment(t, ga, "phase Failed, reason OverQuota", func(g *v1alpha1.GPUReservation) bool {
+	return waitRefused(t, ga, v1alpha1.ReasonOverQuota, parts...)
+}
+
+// waitRefused waits for Failed with the reason and a message containing
+// every part, and checks that no claim exists.
+func waitRefused(t *testing.T, ga *v1alpha1.GPUReservation, reason string, parts ...string) *v1alpha1.GPUReservation {
+	t.Helper()
+	got := waitForAssignment(t, ga, "phase Failed, reason "+reason, func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseFailed &&
-			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonOverQuota)
+			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, reason)
 	})
 	for _, p := range parts {
 		if !strings.Contains(reservedMessage(got), p) {
@@ -213,7 +220,7 @@ func TestNamespaceCapWithinTeamRoom(t *testing.T) {
 	setTeamPools(t, team, teamPool(testDeviceClass, "60Gi", capped, "20Gi"))
 	waitHeld(t, createAssignment(t, capped, "first", time.Hour))
 	second := createAssignment(t, capped, "second", time.Hour)
-	waitOverQuota(t, second, "namespace "+capped+" is capped at 20Gi in pool "+testDeviceClass+" by team "+team+": it holds 20Gi",
+	waitRefused(t, second, v1alpha1.ReasonOverNamespaceCap, "namespace "+capped+" is capped at 20Gi in pool "+testDeviceClass+" by team "+team+": it holds 20Gi",
 		"this request of 20Gi would bring it to 40Gi")
 	waitHeld(t, createAssignment(t, other, "third", time.Hour))
 }

@@ -77,10 +77,11 @@ func poolNotOpenMessage(ga *v1alpha1.GPUReservation, a pools.Access) string {
 		"the request waits until an administrator grants it or marks it default", ga.Spec.Pool, ga.Status.Team)
 }
 
-// overQuota refuses a request over its team's quota or its namespace's cap:
-// Failed, for good (no queue for quota).
-func (r *GPUReservationReconciler) overQuota(ga *v1alpha1.GPUReservation, msg string) {
-	r.reject(ga, v1alpha1.ReasonOverQuota, msg)
+// overQuota refuses a request over its team's quota (ReasonOverQuota) or its
+// namespace's cap (ReasonOverNamespaceCap): Failed, for good (no queue for
+// quota).
+func (r *GPUReservationReconciler) overQuota(ga *v1alpha1.GPUReservation, reason, msg string) {
+	r.reject(ga, reason, msg)
 	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model = "", "", ""
 	ga.Status.Card, ga.Status.ReadableDevice, ga.Status.Consumers = "", "", nil
 }

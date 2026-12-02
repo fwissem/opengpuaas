@@ -139,14 +139,22 @@ func reserved(t *testing.T, ga *v1alpha1.GPUReservation) *v1alpha1.GPUReservatio
 // every part.
 func waitOverQuota(t *testing.T, ga *v1alpha1.GPUReservation, parts ...string) {
 	t.Helper()
-	waitForAssignment(t, ga, 2*time.Minute, ga.Name+" Failed OverQuota with "+strings.Join(parts, " | "), func(g *v1alpha1.GPUReservation) bool {
+	waitRefused(t, ga, v1alpha1.ReasonOverQuota, parts...)
+}
+
+// waitRefused waits for Failed with the reason and a message holding every
+// part.
+func waitRefused(t *testing.T, ga *v1alpha1.GPUReservation, reason string, parts ...string) {
+	t.Helper()
+	what := ga.Name + " Failed " + reason + " with " + strings.Join(parts, " | ")
+	waitForAssignment(t, ga, 2*time.Minute, what, func(g *v1alpha1.GPUReservation) bool {
 		msg := conditionMessage(g, v1alpha1.ConditionReserved)
 		for _, p := range parts {
 			if !strings.Contains(msg, p) {
 				return false
 			}
 		}
-		return g.Status.Phase == v1alpha1.PhaseFailed && condition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonOverQuota)
+		return g.Status.Phase == v1alpha1.PhaseFailed && condition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, reason)
 	})
 }
 
@@ -262,7 +270,7 @@ func TestTeamDefaultsOverrideAndCap(t *testing.T) {
 	setTeamPools(t, team, quotaPool(firstPool(), "40Gi", nss[0], "20Gi"))
 	capped := newAssignment(nss[0], "capped")
 	createAssignment(t, capped)
-	waitOverQuota(t, capped, "namespace "+nss[0]+" is capped at 20Gi in pool "+firstPool()+" by team "+team)
+	waitRefused(t, capped, v1alpha1.ReasonOverNamespaceCap, "namespace "+nss[0]+" is capped at 20Gi in pool "+firstPool()+" by team "+team)
 	reserved(t, newAssignment(nss[1], "other"))
 }
 

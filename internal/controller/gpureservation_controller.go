@@ -722,7 +722,8 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		}
 		// No queue for quota (O1): a refusal stays until the reservation is
 		// deleted and requested again.
-		if ga.Status.Phase == v1alpha1.PhaseFailed && reservedReason(ga) == v1alpha1.ReasonOverQuota {
+		refused := reservedReason(ga) == v1alpha1.ReasonOverQuota || reservedReason(ga) == v1alpha1.ReasonOverNamespaceCap
+		if ga.Status.Phase == v1alpha1.PhaseFailed && refused {
 			return nil, false, 0, nil
 		}
 		// Without team access no new placement: a team switched off waits for
@@ -792,7 +793,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		req := quota.Request{Team: ga.Status.Team, Pool: className, Namespace: ga.Namespace, Memory: ga.Spec.Memory}
 		limits := quota.Limits{Team: access.Limit, Caps: access.Caps}
 		if d := quota.Check(req, limits, v.Held[ga.Status.Team]); !d.Allowed {
-			r.overQuota(ga, d.Message(req))
+			r.overQuota(ga, d.Reason, d.Message(req))
 			return nil, false, 0, nil
 		}
 		// 3. One placement at a time per pool (serialization on): wait while
