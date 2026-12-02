@@ -337,6 +337,66 @@ func TestStateCollectorTeamQuota(t *testing.T) {
 	}
 }
 
+// TestStateCollectorLifetime checks the gauges of the reservation kinds: the
+// reservations by kind (Timed, Lifetime-requested, Lifetime), the requests
+// awaiting a decision per pool, the team's lifetime limit and what its active
+// Lifetimes hold; an active Lifetime is never expiring nor expired.
+func TestStateCollectorLifetime(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	a, b := stateTestPool, stateTestPoolB
+	lifetime := func(name string, approval *v1alpha1.Approval, active bool, expires time.Time) (v1alpha1.GPUReservation, resourcev1.ResourceClaim) {
+		ga := stateAssignment("team-l", name, a, "20Gi", v1alpha1.PhaseReserved, expires)
+		ga.UID = types.UID("uid-" + name)
+		ga.Spec.Kind, ga.Spec.Approval = v1alpha1.KindLifetime, approval
+		if active {
+			ga.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionLifetime, Status: metav1.ConditionTrue,
+				Reason: v1alpha1.ReasonLifetimeActive}}
+		}
+		return ga, *queueClaim(&ga, true)
+	}
+	approved := &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "admin"}
+	refused := &v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "admin", Reason: "no"}
+	active, c1 := lifetime("active", approved, true, time.Time{})
+	waiting, c2 := lifetime("waiting", nil, false, now.Add(time.Hour))
+	said, c3 := lifetime("refused", refused, false, now.Add(-time.Hour))
+	timed := stateAssignment("team-l", "timed", a, "20Gi", v1alpha1.PhasePending, now.Add(time.Hour))
+	limit := resource.MustParse("40Gi")
+	reader := &listReader{
+		namespaces:  []corev1.Namespace{stateNamespace("team-l", true)},
+		assignments: []v1alpha1.GPUReservation{active, waiting, said, timed},
+		claims:      []resourcev1.ResourceClaim{c1, c2, c3},
+		gpuPools: []v1alpha1.GPUPool{{ObjectMeta: metav1.ObjectMeta{Name: a},
+			Spec: v1alpha1.GPUPoolSpec{DeviceClassName: a, Enabled: true, Default: true, LifetimeLimit: &limit}}},
+	}
+	c := &stateCollector{now: func() time.Time { return now }}
+	c.setSource(&stateSource{reader: reader, pools: []string{a, b}, keys: stateKeys})
+	reg := prometheus.NewPedanticRegistry()
+	reg.MustRegister(c)
+	gi := func(n int64) string { return fmt.Sprintf("%g", float64(n<<30)) }
+	check := func(name string, want []string) {
+		t.Helper()
+		slices.Sort(want)
+		if got := series(t, reg, name); !slices.Equal(got, want) {
+			t.Errorf("%s:\n got  %v\n want %v", name, got, want)
+		}
+	}
+	check(metricAssignmentsByKind, []string{
+		"kind=Lifetime,phase=Reserved,pool=" + a + "=1",
+		"kind=Lifetime-requested,phase=Reserved,pool=" + a + "=2",
+		"kind=Timed,phase=Pending,pool=" + a + "=1",
+	})
+	check(metricLifetimeAwaitingApproval, []string{"pool=" + a + "=1", "pool=" + b + "=0"})
+	check(metricTeamLifetimeLimit, []string{"pool=" + a + ",team=team-l=" + gi(40), "pool=" + b + ",team=team-l=0"})
+	check(metricTeamLifetimeUsed, []string{"pool=" + a + ",team=team-l=" + gi(20), "pool=" + b + ",team=team-l=0"})
+	// The active Lifetime has no expiry: neither expiring nor expired.
+	check(metricAssignmentsExpiring, []string{"namespace=team-l,pool=" + a + "=2"})
+	check(metricAssignmentsExpired, []string{"namespace=team-l,pool=" + a + "=1"})
+	// A wait for room in the lifetime limit is counted from zero.
+	if !slices.Contains(rejectionReasons, v1alpha1.ReasonOverLifetimeLimit) {
+		t.Errorf("%s does not count %s", metricRequestsRejected, v1alpha1.ReasonOverLifetimeLimit)
+	}
+}
+
 // TestStateCollectorWaitsForLeadership checks that a replica that does not
 // lead serves no assignment series, and one without a cache neither.
 func TestStateCollectorWaitsForLeadership(t *testing.T) {
