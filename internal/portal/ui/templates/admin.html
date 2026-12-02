@@ -34,7 +34,7 @@
       <tr id="{{.Anchor}}">
         <th scope="row">{{.Namespace}}/{{.Name}}</th>
         <td>{{if .Requester}}{{.Requester}}{{else}}<span class="muted">-</span>{{end}}</td>
-        <td>{{.PoolTitle}}, {{.Memory}}</td>
+        <td>{{.PoolTitle}}, {{if .Cards}}{{.Cards}} whole card{{if ne .Cards 1}}s{{end}}{{else}}{{.Memory}}{{end}}</td>
         <td><span class="label label-blue">{{if .Phase}}{{.Phase}}{{else}}New{{end}}</span>
           {{if .Expired}}<span class="label label-red">expired</span>{{else if .Expiring}}<span class="label label-orange">expiring</span>{{end}}
           {{if .Deleting}}<span class="label">being released</span>{{end}}

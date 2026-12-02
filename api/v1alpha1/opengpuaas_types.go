@@ -153,6 +153,10 @@ type OpenGPUaaSSpec struct {
 	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s') && duration(self) <= duration('720h')",message="expiryGrace must be from 0 to 720h"
 	ExpiryGrace *metav1.Duration `json:"expiryGrace,omitempty"`
 
+	// Idle sets when a reservation counts as idle.
+	// +optional
+	Idle OpenGPUaaSIdle `json:"idle,omitempty"`
+
 	// Placement sets how the controller places requests on cards.
 	// +optional
 	Placement OpenGPUaaSPlacement `json:"placement,omitempty"`
@@ -183,6 +187,20 @@ type OpenGPUaaSSpec struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=253
 	Reviewed string `json:"reviewed,omitempty"`
+}
+
+// OpenGPUaaSIdle sets the idle flag of reservations.
+type OpenGPUaaSIdle struct {
+	// Threshold is how long a reservation's GPU must go without activity
+	// for the reservation to be flagged idle (condition Idle), from 1m to
+	// 720h. Empty: 4h. The operator writes it into the policy parameters
+	// (key idleThreshold), which the controller reads live. It flags only:
+	// nothing is released.
+	// +optional
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1m') && duration(self) <= duration('720h')",message="idle.threshold must be from 1m to 720h"
+	Threshold *metav1.Duration `json:"threshold,omitempty"`
 }
 
 // MaxServiceLevels bounds OpenGPUaaS spec.levels (the CRD's MaxItems) and the

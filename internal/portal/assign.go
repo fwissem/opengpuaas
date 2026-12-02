@@ -18,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -31,6 +32,7 @@ const (
 	fieldNamespace = "namespace"
 	fieldPool      = "pool"
 	fieldSize      = "size"
+	fieldCards     = "cards"
 	fieldDuration  = "duration"
 	fieldName      = "name"
 	// fieldUID and fieldGeneration carry the assignment the page showed: a
@@ -102,6 +104,17 @@ type SizeOption struct {
 	published bool
 }
 
+// CardsOption is a number of whole cards on the Assign form of a whole-card
+// pool.
+type CardsOption struct {
+	Count    int
+	Selected bool
+	// Over and refusal: as for SizeOption, the count times the card memory
+	// being over the team's quota.
+	Over    string
+	refusal string
+}
+
 // assignPage is the data of the Assign form.
 type assignPage struct {
 	// Namespaces are the writable namespaces offered.
@@ -114,7 +127,12 @@ type assignPage struct {
 	// SizesPublished is false when the controller has not published the
 	// pool's sizes: the inventory's sizes are offered and the controller
 	// decides.
-	SizesPublished  bool
+	SizesPublished bool
+	// WholeCard tells that the pool hands out whole cards: Cards replaces
+	// Sizes, and FreeTogether is the most free whole cards on one node.
+	WholeCard       bool
+	Cards           []CardsOption
+	FreeTogether    int
 	Size            string
 	Duration        string
 	MaxDuration     string
@@ -153,7 +171,7 @@ func overText(reason string) string {
 
 // assignInput is what a request names.
 type assignInput struct {
-	namespace, pool, size, duration, name string
+	namespace, pool, size, cards, duration, name string
 	// facts are what the fresh team check of a write already read, so that
 	// the form shown again or the request does not read it twice.
 	facts *teamFacts
@@ -285,6 +303,10 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 	if !p.Ready {
 		return p, nil
 	}
+	if pv := poolViews[p.Pool]; pv.wholeCard {
+		p.wholeCards(in, pv)
+		return p, nil
+	}
 	p.Sizes, p.SizesPublished = poolSizes(poolViews[p.Pool])
 	for i := range p.Sizes {
 		req := p.request(in.namespace, p.Sizes[i].quantity)
@@ -322,6 +344,48 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 		}
 	}
 	return p, nil
+}
+
+// wholeCards fills the card count of a whole-card pool: 1 to the most cards
+// one node holds (at most MaxWholeCards), each checked against the team's
+// quota as cards times the card memory, as the controller counts them. The
+// requested count is chosen when the team may take it, else the smallest
+// that fits on one node now, else the smallest it may take.
+func (p *assignPage) wholeCards(in assignInput, pv PoolView) {
+	p.WholeCard, p.FreeTogether = true, pv.freeTogether
+	switch {
+	case pv.cardMemory == nil:
+		p.Ready, p.Error = false, fmt.Sprintf("The cards of pool %s differ in memory: whole cards cannot be requested until they agree.", p.PoolTitle)
+		return
+	case pv.perNode == 0:
+		p.Ready, p.Error = false, fmt.Sprintf("Pool %s publishes no card on a single node: whole cards cannot be requested.", p.PoolTitle)
+		return
+	}
+	for n := 1; n <= min(v1alpha1.MaxWholeCards, pv.perNode); n++ {
+		o := CardsOption{Count: n}
+		memory := pv.cardMemory.DeepCopy()
+		memory.Mul(int64(n))
+		req := p.request(in.namespace, memory)
+		if d := quota.Check(req, p.standing.limits(), p.standing.Held); !d.Allowed {
+			o.Over, o.refusal = overText(d.Reason), d.Message(req)
+		}
+		p.Cards = append(p.Cards, o)
+	}
+	if !slices.ContainsFunc(p.Cards, func(o CardsOption) bool { return o.Over == "" }) {
+		p.Ready, p.refused, p.Error = false, true, p.Cards[0].refusal
+		return
+	}
+	want, _ := strconv.Atoi(in.cards)
+	for _, ok := range []func(o CardsOption) bool{
+		func(o CardsOption) bool { return o.Count == want },
+		func(o CardsOption) bool { return o.Count <= pv.freeTogether },
+		func(CardsOption) bool { return true },
+	} {
+		if i := slices.IndexFunc(p.Cards, func(o CardsOption) bool { return o.Over == "" && ok(o) }); i >= 0 {
+			p.Cards[i].Selected = true
+			return
+		}
+	}
 }
 
 // poolSizes returns the sizes a request may name in the pool: those the
@@ -372,7 +436,8 @@ func (s *Server) handleAssignPage(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	page, err := s.buildAssignPage(r.Context(), writableNamespaces(list), assignInput{
-		namespace: q.Get(fieldNamespace), pool: q.Get(fieldPool), size: q.Get(fieldSize), duration: q.Get(fieldDuration), name: q.Get(fieldName),
+		namespace: q.Get(fieldNamespace), pool: q.Get(fieldPool), size: q.Get(fieldSize), cards: q.Get(fieldCards),
+		duration: q.Get(fieldDuration), name: q.Get(fieldName),
 	})
 	if err != nil {
 		s.log.Error("building the Assign form failed", "user", id.User, "error", err)
@@ -525,6 +590,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		namespace: strings.TrimSpace(r.PostFormValue(fieldNamespace)),
 		pool:      strings.TrimSpace(r.PostFormValue(fieldPool)),
 		size:      strings.TrimSpace(r.PostFormValue(fieldSize)),
+		cards:     strings.TrimSpace(r.PostFormValue(fieldCards)),
 		duration:  strings.TrimSpace(r.PostFormValue(fieldDuration)),
 		name:      strings.TrimSpace(r.PostFormValue(fieldName)),
 	}
@@ -557,25 +623,47 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		fail(code, page.Error)
 		return
 	}
-	var size *SizeOption
-	if q, err := resource.ParseQuantity(in.size); err == nil {
-		for i := range page.Sizes {
-			if page.Sizes[i].quantity.Cmp(q) == 0 {
-				size = &page.Sizes[i]
+	// The shape the pool's mode takes: whole cards (spec.cards) or a size
+	// (spec.memory), each one the form offered and the quota allows.
+	var shape v1alpha1.GPUReservationSpec
+	what := ""
+	if page.WholeCard {
+		n, _ := strconv.Atoi(in.cards)
+		i := slices.IndexFunc(page.Cards, func(o CardsOption) bool { return o.Count == n })
+		if i < 0 {
+			fail(http.StatusUnprocessableEntity, fmt.Sprintf("Choose 1 to %d whole cards on pool %s.", len(page.Cards), page.Pool))
+			return
+		}
+		if page.Cards[i].Over != "" {
+			fail(http.StatusConflict, page.Cards[i].refusal)
+			return
+		}
+		shape.Cards, what = ptr.To(int32(n)), fmt.Sprintf("%d whole cards", n) //nolint:gosec // G115: n is at most MaxWholeCards
+		if n == 1 {
+			what = "1 whole card"
+		}
+	} else {
+		var size *SizeOption
+		if q, err := resource.ParseQuantity(in.size); err == nil {
+			for i := range page.Sizes {
+				if page.Sizes[i].quantity.Cmp(q) == 0 {
+					size = &page.Sizes[i]
+				}
 			}
 		}
-	}
-	if size == nil {
-		var names []string
-		for _, o := range page.Sizes {
-			names = append(names, o.Memory)
+		if size == nil {
+			var names []string
+			for _, o := range page.Sizes {
+				names = append(names, o.Memory)
+			}
+			fail(http.StatusUnprocessableEntity, fmt.Sprintf("Choose a size pool %s offers: %s.", page.Pool, strings.Join(names, ", ")))
+			return
 		}
-		fail(http.StatusUnprocessableEntity, fmt.Sprintf("Choose a size pool %s offers: %s.", page.Pool, strings.Join(names, ", ")))
-		return
-	}
-	if size.Over != "" {
-		fail(http.StatusConflict, size.refusal)
-		return
+		if size.Over != "" {
+			fail(http.StatusConflict, size.refusal)
+			return
+		}
+		shape.Memory, what = ptr.To(size.quantity.DeepCopy()), size.Memory
 	}
 	d, err := parseDuration(in.duration)
 	if err != nil {
@@ -607,7 +695,8 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		},
 		Spec: v1alpha1.GPUReservationSpec{
 			Pool:      page.Pool,
-			Memory:    size.quantity.DeepCopy(),
+			Memory:    shape.Memory,
+			Cards:     shape.Cards,
 			Duration:  &metav1.Duration{Duration: d},
 			Requester: id.User,
 		},
@@ -622,7 +711,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		s.refuseWriteFailed(w, r, "the assignment could not be created", err)
 		return
 	}
-	s.log.Info("assignment created", "user", id.User, "namespace", in.namespace, "name", name, "pool", page.Pool, "memory", size.Memory, "duration", d.String())
+	s.log.Info("assignment created", "user", id.User, "namespace", in.namespace, "name", name, "pool", page.Pool, "request", what, "duration", d.String())
 	redirectDone(w, r, routeNamespacesPage+"#"+in.namespace+"/"+name, "assigned")
 }
 

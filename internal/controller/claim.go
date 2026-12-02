@@ -22,6 +22,15 @@ func objectLabels(ga *v1alpha1.GPUReservation) map[string]string {
 	}
 }
 
+// requestText is what a reservation asks for, for logs: its size, or
+// "<n> whole cards" ("1 whole card").
+func requestText(ga *v1alpha1.GPUReservation) string {
+	if n, whole := ga.Spec.WholeCards(); whole {
+		return fmt.Sprintf("%d whole %s", n, cardWord(int(n)))
+	}
+	return ga.Spec.Memory.String()
+}
+
 // cardPreference is the card a claim prefers: the value of the card
 // attribute that the card's devices carry.
 type cardPreference struct {
@@ -88,7 +97,7 @@ func buildClaim(ga *v1alpha1.GPUReservation, deviceClass, driver string, pref *c
 // name a card that is never excluded. Without any, the claim is byte for
 // byte buildClaim's.
 func buildClaimExcluding(ga *v1alpha1.GPUReservation, deviceClass, driver string, pref *cardPreference, excl *cardExclusion) *resourcev1.ResourceClaim {
-	size := CELSelector(driver, ga.Spec.Memory)
+	size := CELSelector(driver, ga.Spec.SliceSize())
 	anyCard := size
 	if excl != nil {
 		anyCard += ExclusionSelector(driver, excl.Attribute, excl.Cards)

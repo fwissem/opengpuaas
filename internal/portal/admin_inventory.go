@@ -62,12 +62,18 @@ func (s *Server) handleAdminFragmentationPage(w http.ResponseWriter, r *http.Req
 			fc := fragCard{Card: c, PartlyUsed: c.BusyDevices > 0 && c.FreeDevices > 0, Shapes: c.Sizes, Holders: []fragHolder{}}
 			for i := range list.Items {
 				a := &list.Items[i]
-				if a.Spec.Pool != pv.Name || !holdsDevice(a) || !cardHolds(c, a.Status.ResourcePool, a.Status.Device) {
+				onCard := func(d string) bool { return cardHolds(c, a.Status.ResourcePool, d) }
+				if a.Spec.Pool != pv.Name || !holdsDevice(a) || !(onCard(a.Status.Device) || slices.ContainsFunc(a.Status.Devices, onCard)) {
 					continue
 				}
-				readable := cp.DeviceLabel(c.card, a.Spec.Memory)
+				// A reservation of whole cards holds this card whole.
+				size := a.Spec.SliceSize()
+				if _, whole := a.Spec.WholeCards(); whole {
+					size = c.card.FullSize
+				}
+				readable := cp.DeviceLabel(c.card, size)
 				fc.Holders = append(fc.Holders, fragHolder{Namespace: a.Namespace, Name: a.Name, Device: a.Status.Device,
-					ReadableDevice: readable, Memory: a.Spec.Memory.String(), Consumers: len(a.Status.Consumers)})
+					ReadableDevice: readable, Memory: size.String(), Consumers: len(a.Status.Consumers)})
 			}
 			slices.SortFunc(fc.Holders, func(a, b fragHolder) int {
 				return strings.Compare(a.Namespace+"/"+a.Name, b.Namespace+"/"+b.Name)

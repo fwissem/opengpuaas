@@ -15,6 +15,7 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -327,11 +328,14 @@ func queueRequeue(d queueDecision) time.Duration {
 // and on a panic too (the controller recovers panics, RecoverPanic is set),
 // and both API calls carry the reconcile's context, bounded by
 // reconcileTimeout.
+//
+// cardMemory is the pool's card memory as the reconcile's inventory read it
+// (nil: not known), which a reservation of whole cards counts per card.
 func (r *GPUReservationReconciler) enterPool(ctx context.Context, ga *v1alpha1.GPUReservation,
-	pool string) (queueTurn, queueView, error) {
+	pool string, cardMemory *resource.Quantity) (queueTurn, queueView, error) {
 	q := r.queues.pool(pool)
 	q.mu.Lock()
-	v, err := r.readQueue(ctx, ga, pool, q, r.queueLimit(time.Now()))
+	v, err := r.readQueue(ctx, ga, pool, cardMemory, q, r.queueLimit(time.Now()))
 	if err != nil {
 		q.mu.Unlock()
 		return queueTurn{}, queueView{}, err
@@ -390,7 +394,8 @@ func (r *GPUReservationReconciler) queueLimit(now time.Time) queueLimit {
 // recorded, and forgets the recorded claims the cache now shows. q.mu is
 // held. Assignments being deleted are read too: their claims are held until
 // they are gone.
-func (r *GPUReservationReconciler) readQueue(ctx context.Context, ga *v1alpha1.GPUReservation, pool string, q *poolQueue, lim queueLimit) (queueView, error) {
+func (r *GPUReservationReconciler) readQueue(ctx context.Context, ga *v1alpha1.GPUReservation, pool string,
+	cardMemory *resource.Quantity, q *poolQueue, lim queueLimit) (queueView, error) {
 	var list v1alpha1.GPUReservationList
 	if err := r.client.List(ctx, &list, client.MatchingFields{gpuReservationPoolField: pool}); err != nil {
 		return queueView{}, fmt.Errorf("list assignments of pool %s: %w", pool, err)
@@ -434,7 +439,8 @@ func (r *GPUReservationReconciler) readQueue(ctx context.Context, ga *v1alpha1.G
 		rec, ok := created[client.ObjectKeyFromObject(a)]
 		return ok && rec.uid == a.UID, nil
 	}
-	held, err := holdings(namespaceTeams(ctx, r.client, keys), pool, list.Items, ga.UID, hasClaim)
+	cardMemories := map[string]*resource.Quantity{pool: cardMemory}
+	held, err := holdings(namespaceTeams(ctx, r.client, keys), pool, list.Items, ga.UID, hasClaim, cardMemories, true)
 	if err != nil {
 		return queueView{}, err
 	}
@@ -448,11 +454,17 @@ func (r *GPUReservationReconciler) readQueue(ctx context.Context, ga *v1alpha1.G
 // from then on): the assignments other than except for which held reports a
 // claim, those being deleted included, as the device stays allocated until
 // the claim is gone. The memory is spec.memory, which admission and the
-// pool's inventory checked against the sizes the driver publishes (Rule 2).
+// pool's inventory checked against the sizes the driver publishes (Rule 2),
+// or for whole cards their number times the pool's card memory
+// (quota.MemoryOf, cardMemory by pool). A whole-card holding whose card
+// memory is not known is never counted 0 where quota is decided: strict, it
+// is errCardMemoryUnknown (the placement waits, the renewal is held);
+// otherwise, for figures only shown, it counts 0.
 // An assignment whose namespace has no team (teamOf gives "") holds for
 // none.
 func holdings(teamOf func(ns string) (string, error), pool string, gas []v1alpha1.GPUReservation, except types.UID,
-	held func(*v1alpha1.GPUReservation) (bool, error)) (map[string]map[string][]quota.Holding, error) {
+	held func(*v1alpha1.GPUReservation) (bool, error),
+	cardMemory map[string]*resource.Quantity, strict bool) (map[string]map[string][]quota.Holding, error) {
 	out := map[string]map[string][]quota.Holding{}
 	for i := range gas {
 		a := &gas[i]
@@ -476,7 +488,11 @@ func holdings(teamOf func(ns string) (string, error), pool string, gas []v1alpha
 		if out[a.Spec.Pool] == nil {
 			out[a.Spec.Pool] = map[string][]quota.Holding{}
 		}
-		out[a.Spec.Pool][team] = append(out[a.Spec.Pool][team], quota.HoldingOf(a, false))
+		h, known := quota.HoldingOf(a, false, cardMemory[a.Spec.Pool])
+		if !known && strict {
+			return nil, fmt.Errorf("%w: pool %s, reservation %s/%s", errCardMemoryUnknown, a.Spec.Pool, a.Namespace, a.Name)
+		}
+		out[a.Spec.Pool][team] = append(out[a.Spec.Pool][team], h)
 	}
 	return out, nil
 }

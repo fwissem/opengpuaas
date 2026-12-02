@@ -77,6 +77,7 @@ func buildListedStatus(obj *v1alpha1.GPUPool, inv *inventory.Pool, keepFigures b
 	if keepFigures {
 		old := obj.Status
 		st.Model, st.Cards, st.CardMemory, st.Sizes = old.Model, old.Cards, old.CardMemory, old.Sizes
+		st.CardsPerNode = old.CardsPerNode
 		st.ReadableName = pools.Title(obj.Spec.DisplayName, obj.Name, st.Model, st.CardMemory)
 	} else {
 		p, _ := catalogOf(obj, inv).Pool(obj.Name)
@@ -91,6 +92,8 @@ func buildListedStatus(obj *v1alpha1.GPUPool, inv *inventory.Pool, keepFigures b
 				m := p.CardMemory.DeepCopy()
 				st.CardMemory = &m
 			}
+			_, most := inv.WholeCards()
+			st.CardsPerNode = int32(most) //nolint:gosec // G115: the cards of one node, far below MaxInt32
 		}
 	}
 	// The status holds what its CRD allows: the driver supplies the model.

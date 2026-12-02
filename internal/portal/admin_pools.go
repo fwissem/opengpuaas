@@ -3,6 +3,7 @@ package portal
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -382,7 +383,13 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 	}
 	page.NewPoolsKnown = params != nil
 	page.NewPoolsDefault = params == nil || params[teams.ParamNewPoolsDefault] != "false"
-	page.Rows = poolRows(inv, objs.Items)
+	var reservations v1alpha1.GPUReservationList
+	if err := s.kube.List(r.Context(), &reservations); err != nil {
+		s.log.Error("listing the reservations failed", "error", err)
+		s.refuseUnavailable(w, r)
+		return
+	}
+	page.Rows = poolRows(inv, objs.Items, reservations.Items)
 	data, ok := s.adminPage(w, r, id, "pools")
 	if !ok {
 		return
@@ -406,8 +413,13 @@ type poolAdmin struct {
 	Enabled, Default bool
 	QuotaField       string
 	QuotaText        string
-	Sizes            []SizeView
-	Cards            []CardView
+	// WholeCard is the mode (a pool without an object is Sliced); Holding
+	// counts the pool's reservations that hold devices, which a change of
+	// mode leaves as they are.
+	WholeCard bool
+	Holding   int
+	Sizes     []SizeView
+	Cards     []CardView
 	// Version is the resourceVersion the form was made from.
 	Version string
 	// Trail is the object's trail, newest first; Changed tells that the
@@ -428,20 +440,26 @@ func sharingAlert(o *v1alpha1.GPUPool) string {
 	return ""
 }
 
-// poolRows are the listed pools of inv, in list order, with their GPUPool in objs.
-func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool) []poolAdmin {
+// poolRows are the listed pools of inv, in list order, with their GPUPool in
+// objs and the count of their reservations that hold devices.
+func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alpha1.GPUReservation) []poolAdmin {
 	rows := make([]poolAdmin, 0, len(inv.Pools))
 	for _, pv := range inv.Pools {
 		cp, _ := inv.catalog.Pool(pv.Name)
 		row := poolAdmin{
 			Name: pv.Name, Title: pv.ReadableName, Model: pv.Model, Problem: pv.Problem, Sizes: pv.Sizes, Cards: pv.Cards,
 			Enabled: cp.Enabled, Default: cp.Default, QuotaField: gbField(cp.TeamQuota), QuotaText: gbText(cp.TeamQuota),
-			Trail: []trailRow{},
+			WholeCard: cp.Mode == v1alpha1.PoolModeWholeCard, Trail: []trailRow{},
+		}
+		for i := range reservations {
+			if reservations[i].Spec.Pool == pv.Name && holdsDevice(&reservations[i]) {
+				row.Holding++
+			}
 		}
 		if i := slices.IndexFunc(objs, func(o v1alpha1.GPUPool) bool { return o.Name == pv.Name }); i >= 0 {
 			o := &objs[i]
 			row.Exists, row.DisplayName, row.Version = true, o.Spec.DisplayName, o.ResourceVersion
-			row.Enabled, row.Default = o.Spec.Enabled, o.Spec.Default
+			row.Enabled, row.Default, row.WholeCard = o.Spec.Enabled, o.Spec.Default, o.Spec.IsWholeCard()
 			row.QuotaField, row.QuotaText = gbField(o.Spec.TeamQuota), gbText(o.Spec.TeamQuota)
 			row.Trail = trailRows(o)
 			row.ChangedSince, row.Changed = changedOutside(o)
@@ -537,6 +555,9 @@ func validDisplayName(v string) error {
 	return nil
 }
 
+// errMode is the refusal of a mode that does not exist.
+var errMode = errors.New("the mode is " + string(v1alpha1.PoolModeSliced) + " or " + string(v1alpha1.PoolModeWholeCard))
+
 // Route of the pool edit form's write.
 const routeAdminPool = "/admin/pools/{pool}"
 
@@ -578,6 +599,15 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 	if err = validDisplayName(next.Spec.DisplayName); err == nil {
 		next.Spec.TeamQuota, err = parseGBKeep(r.PostForm.Get(formTeamQuota), gp.Spec.TeamQuota)
 	}
+	// The mode: absent from the form, or the one in force (an empty one is
+	// Sliced), kept as it is.
+	switch mode := v1alpha1.PoolMode(r.PostForm.Get(formMode)); mode {
+	case "", cmp.Or(gp.Spec.Mode, v1alpha1.PoolModeSliced):
+	case v1alpha1.PoolModeSliced, v1alpha1.PoolModeWholeCard:
+		next.Spec.Mode = mode
+	default:
+		err = errMode
+	}
 	if err != nil {
 		s.adminRefuse(w, r, id, routeAdminPools, "Back to the pools",
 			http.StatusUnprocessableEntity, invalidTitle, err.Error()+".")
@@ -618,6 +648,9 @@ func poolChange(pool string, old, next v1alpha1.GPUPoolSpec) string {
 	}
 	if !equality.Semantic.DeepEqual(old.TeamQuota, next.TeamQuota) {
 		parts = append(parts, "team quota "+gbText(next.TeamQuota)+" (was "+gbText(old.TeamQuota)+")")
+	}
+	if old.Mode != next.Mode {
+		parts = append(parts, fmt.Sprintf("mode %s (was %s)", next.Mode, cmp.Or(old.Mode, v1alpha1.PoolModeSliced)))
 	}
 	return "Pool " + pool + ": set " + strings.Join(parts, ", ")
 }
