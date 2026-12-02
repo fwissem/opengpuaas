@@ -1,11 +1,16 @@
 package operator
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -200,5 +205,21 @@ func TestInstallMarker(t *testing.T) {
 	}
 	if ok, _ := accept("", nil); !ok {
 		t.Error("an empty marked namespace refused")
+	}
+}
+
+// TestSettleFenceLogsAFailingProtectOnce: with no OpenGPUaaS no condition
+// reports a write protection that cannot be applied, so the log must, once
+// per distinct message and not once per retry.
+func TestSettleFenceLogsAFailingProtectOnce(t *testing.T) {
+	var buf bytes.Buffer
+	ctx, cancel := context.WithTimeout(logr.NewContext(context.Background(), logr.FromSlogHandler(slog.NewTextHandler(&buf, nil))), 300*time.Millisecond)
+	defer cancel()
+	r := &Reconciler{Kube: &memKube{applyErr: errors.New("policy refused")}, SettleRetry: 10 * time.Millisecond}
+	if err := r.SettleFence(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(buf.String(), "level=ERROR"); n != 1 {
+		t.Fatalf("the error was logged %d times, want once: %s", n, buf.String())
 	}
 }
