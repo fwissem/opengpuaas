@@ -60,7 +60,7 @@ func sizesAre(gp *v1alpha1.GPUPool, want ...string) bool {
 // as a resync does.
 func publishOnce(t *testing.T) {
 	t.Helper()
-	p := NewSizesPublisher(nil, adminClient, adminClient, types.NamespacedName{}, Config{
+	p := NewSizesPublisher(nil, adminClient, Config{
 		Pools: testPools, ProductAttribute: testProductAttribute, CardAttribute: testCardAttribute,
 	})
 	p.reader = adminClient
@@ -170,7 +170,7 @@ func TestGPUPoolUnlistedHasNoFigures(t *testing.T) {
 // A listed pool whose DeviceClass does not exist: no sizes, no cards.
 func TestGPUPoolMissingClass(t *testing.T) {
 	const missing = "missing-class.example.com"
-	f := newStartFixture(t, map[string]string{})
+	f := newStartFixture(t)
 	f.p.pools = append(slices.Clone(testPools), missing)
 	rec := &statusRecorder{Client: adminClient}
 	f.p.writer = rec
@@ -201,7 +201,7 @@ func TestGPUPoolMissingClass(t *testing.T) {
 // The sizes of a pool whose slices vanish are kept during the start-up grace
 // and cleared after it.
 func TestGPUPoolSizesClearedAfterGrace(t *testing.T) {
-	f := newStartFixture(t, map[string]string{})
+	f := newStartFixture(t)
 	rec := &statusRecorder{Client: adminClient}
 	f.p.writer = rec
 	ctx := testCtx(t)
@@ -457,4 +457,68 @@ func TestGPUPoolLevelCRD(t *testing.T) {
 	err := adminClient.Create(ctx, team)
 	deny("negative lifetime limits in a GPUTeam", err, "lifetimeLimit must be a non-negative quantity")
 	deny("negative lifetime limits in a GPUTeam", err, "should match")
+}
+
+// TestGPUPoolWholeCardOnlyCardsCRD: the cards reserved for whole-card use
+// apply to a Sliced pool only (a mode left out is Sliced), hold at most 64
+// values of at most 64 characters without a comma or a control character,
+// and hold no value twice.
+func TestGPUPoolWholeCardOnlyCardsCRD(t *testing.T) {
+	ctx := testCtx(t)
+	create := func(name string, spec map[string]any) error {
+		spec["deviceClassName"] = name
+		u := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "opengpuaas.io/v1alpha1", "kind": "GPUPool",
+			"metadata": map[string]any{"name": name}, "spec": spec,
+		}}
+		err := adminClient.Create(ctx, u)
+		if err == nil {
+			t.Cleanup(func() { _ = adminClient.Delete(context.WithoutCancel(ctx), u) })
+		}
+		return err
+	}
+	deny := func(what string, err error, want string) {
+		t.Helper()
+		if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %v, want an invalid error containing %q", what, err, want)
+		}
+	}
+	many := func(n int, long bool) []any {
+		out := make([]any, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("GPU-%d", i)
+			if long {
+				out[i] = fmt.Sprintf("GPU-%060d", i)
+			}
+		}
+		return out
+	}
+	const slicedOnly = "wholeCardOnlyCards applies to a Sliced pool only"
+	if err := create("wco-sliced.example.com", map[string]any{"mode": "Sliced", "wholeCardOnlyCards": []any{"GPU-1", "GPU-2"}}); err != nil {
+		t.Errorf("cards on a Sliced pool: %v", err)
+	}
+	if err := create("wco-nomode.example.com", map[string]any{"wholeCardOnlyCards": []any{"GPU-1"}}); err != nil {
+		t.Errorf("cards on a pool with no mode (Sliced by default): %v", err)
+	}
+	if err := create("wco-whole-empty.example.com", map[string]any{"mode": "WholeCard", "wholeCardOnlyCards": []any{}}); err != nil {
+		t.Errorf("an empty list on a WholeCard pool: %v", err)
+	}
+	deny("cards on a WholeCard pool", create("wco-whole.example.com", map[string]any{"mode": "WholeCard", "wholeCardOnlyCards": []any{"GPU-1"}}), slicedOnly)
+	if err := create("wco-64.example.com", map[string]any{"wholeCardOnlyCards": many(64, true)}); err != nil {
+		t.Errorf("64 values of 64 characters: %v", err)
+	}
+	deny("65 values", create("wco-65.example.com", map[string]any{"wholeCardOnlyCards": many(65, false)}), "spec.wholeCardOnlyCards")
+	deny("a value of 65 characters", create("wco-long.example.com", map[string]any{"wholeCardOnlyCards": []any{strings.Repeat("g", 65)}}), "spec.wholeCardOnlyCards")
+	deny("an empty value", create("wco-empty.example.com", map[string]any{"wholeCardOnlyCards": []any{""}}), "should match")
+	deny("a value with a comma", create("wco-comma.example.com", map[string]any{"wholeCardOnlyCards": []any{"GPU-1,GPU-2"}}), "should match")
+	deny("a value with a control character", create("wco-ctl.example.com", map[string]any{"wholeCardOnlyCards": []any{"GPU-\n1"}}), "should match")
+	deny("a value twice", create("wco-dup.example.com", map[string]any{"wholeCardOnlyCards": []any{"GPU-1", "GPU-1"}}), "Duplicate value")
+
+	// The rule holds on update too: a mode change cannot leave cards behind.
+	gp, err := getGPUPool(ctx, "wco-sliced.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gp.Spec.Mode = v1alpha1.PoolModeWholeCard
+	deny("switching a pool that holds cards to WholeCard", adminClient.Update(ctx, gp), slicedOnly)
 }

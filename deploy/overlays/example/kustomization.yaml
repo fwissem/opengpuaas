@@ -51,7 +51,8 @@ replacements:
   # opengpuaas-policy-params (patch it below). Kustomize copies it into the
   # literal variable teamLabel of the cluster-wide policies, which cannot read a
   # parameter (a missing one must never block pod and claim writes).
-  # organisationLabel is read live only and needs no copy.
+  # organisationLabel and levelLabel are copied into namespace-label-fence
+  # only (decision 24: the labels a portal token may change).
   - source:
       kind: ConfigMap
       name: opengpuaas-policy-params
@@ -78,6 +79,40 @@ replacements:
           name: gpureservation-team-policy
         fieldPaths:
           - spec.variables.[name=teamLabel].expression
+        options:
+          delimiter: '"'
+          index: 1
+      - select:
+          kind: ValidatingAdmissionPolicy
+          name: namespace-label-fence
+        fieldPaths:
+          - spec.variables.[name=teamLabel].expression
+        options:
+          delimiter: '"'
+          index: 1
+  - source:
+      kind: ConfigMap
+      name: opengpuaas-policy-params
+      fieldPath: data.organisationLabel
+    targets:
+      - select:
+          kind: ValidatingAdmissionPolicy
+          name: namespace-label-fence
+        fieldPaths:
+          - spec.variables.[name=organisationLabel].expression
+        options:
+          delimiter: '"'
+          index: 1
+  - source:
+      kind: ConfigMap
+      name: opengpuaas-policy-params
+      fieldPath: data.levelLabel
+    targets:
+      - select:
+          kind: ValidatingAdmissionPolicy
+          name: namespace-label-fence
+        fieldPaths:
+          - spec.variables.[name=levelLabel].expression
         options:
           delimiter: '"'
           index: 1
@@ -257,14 +292,6 @@ replacements:
 #       - op: replace
 #         path: /data/levelLabel
 #         value: gpu
-#       # Optional: cards reserved for whole-card use, per pool, as the
-#       # comma-separated values of the card attribute (--card-attribute) of
-#       # the cards. They take only requests of their full size; smaller
-#       # requests never land on them. The controller reads these keys and
-#       # never writes them; identities that match no card are ignored.
-#       - op: add
-#         path: /data/fullCardOnly.gpu-b.example.com
-#         value: GPU-B-1
 #   # variables[0] controllerServiceAccount, [1] pools
 #   - target:
 #       kind: ValidatingAdmissionPolicy

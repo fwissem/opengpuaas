@@ -48,6 +48,7 @@ type pageData struct {
 	AdminD       *adminTeamPage
 	AdminS       *adminSettingsPage
 	AdminL       *adminApprovalsPage
+	AdminN       *adminNamespacesPage
 	// ApprovalsWaiting is the count of the Lifetime requests waiting for a
 	// decision, the badge of the Approvals tab.
 	ApprovalsWaiting int
@@ -74,7 +75,8 @@ func parsePages(files fs.FS) (map[string]*template.Template, error) {
 	pages := map[string]*template.Template{}
 	names := []string{
 		"inventory", "namespaces", "assign", "message", "confirm", "admin", "admin_fragmentation", "admin_pools",
-		"admin_teams", "admin_team", "admin_settings", "admin_approvals", "relogin", "signout", "help",
+		"admin_teams", "admin_team", "admin_settings", "admin_approvals", "admin_namespaces", "relogin", "signout",
+		"help",
 	}
 	for _, name := range names {
 		t, err := template.ParseFS(files, "base.html", name+".html")

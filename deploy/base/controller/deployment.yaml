@@ -59,7 +59,7 @@ spec:
             - --product-attribute=model
             - --card-attribute=uuid
             # The parameter ConfigMap of gpureservation-policy, which the
-            # controller reads (the cards reserved for whole-card use) and never
+            # controller reads (the team label keys and the settings) and never
             # writes. The Role in policy-params-role.yaml grants get on this one only.
             - --policy-params=opengpuaas/opengpuaas-policy-params
             # Card packing: least-remaining prefers, among the cards that can take

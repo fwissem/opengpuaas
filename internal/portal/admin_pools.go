@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
@@ -468,8 +467,10 @@ type poolAdmin struct {
 	LifetimeField string
 	NoLifetime    bool
 	BelowLevel    int
-	Sizes         []SizeView
-	Cards         []CardView
+	// Reserve are the boxes of the cards reserved for whole-card use.
+	Reserve []reserveBox
+	Sizes   []SizeView
+	Cards   []CardView
 	// Version is the resourceVersion the form was made from.
 	Version string
 	// Trail is the object's trail, newest first; Changed tells that the
@@ -560,6 +561,7 @@ func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alph
 			row.Enabled, row.Default, row.WholeCard = o.Spec.Enabled, o.Spec.Default, o.Spec.IsWholeCard()
 			row.QuotaField, row.QuotaText = gbField(o.Spec.TeamQuota), gbText(o.Spec.TeamQuota)
 			row.Level, row.LifetimeField = o.Spec.Level, gbField(o.Spec.LifetimeLimit)
+			row.Reserve = reserveBoxes(pv.Cards, o.Spec.WholeCardOnlyCards)
 			row.Trail = trailRows(o)
 			row.ChangedSince, row.Changed = changedOutside(o)
 		}
@@ -666,7 +668,7 @@ func plainText(v string, limit int) bool {
 		return false
 	}
 	for _, r := range v {
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == 0x2028 || r == 0x2029 {
+		if invisibleRune(r) {
 			return false
 		}
 	}
@@ -749,6 +751,9 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 			err = fmt.Errorf("the lifetime limit: %w", err)
 		}
 	}
+	if err == nil {
+		err = applyReservedCards(next, r.PostForm)
+	}
 	if err != nil {
 		s.adminRefuse(w, r, id, routeAdminPools, "Back to the pools",
 			http.StatusUnprocessableEntity, invalidTitle, err.Error()+".")
@@ -795,6 +800,9 @@ func poolChange(pool string, old, next v1alpha1.GPUPoolSpec) string {
 	}
 	if old.Mode != next.Mode {
 		parts = append(parts, fmt.Sprintf("mode %s (was %s)", next.Mode, cmp.Or(old.Mode, v1alpha1.PoolModeSliced)))
+	}
+	if !slices.Equal(old.WholeCardOnlyCards, next.WholeCardOnlyCards) {
+		parts = append(parts, "cards reserved for whole-card use: "+cardsChange(old.WholeCardOnlyCards, next.WholeCardOnlyCards))
 	}
 	return "Pool " + pool + ": set " + strings.Join(parts, ", ")
 }

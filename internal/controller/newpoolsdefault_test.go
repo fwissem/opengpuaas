@@ -267,14 +267,14 @@ func TestSyncGPUPoolsWaitsForSettings(t *testing.T) {
 	p := &SizesPublisher{reader: emptyPools{}, writer: w, pools: []string{"a", "b"}}
 	p.newPoolsDefault = func(context.Context) (bool, bool) { reads++; return value, known }
 
-	if err := p.syncGPUPools(ctx, nil, nil); err != nil {
+	if err := p.syncGPUPools(ctx, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(w.created) != 0 {
 		t.Fatalf("created %+v with no settings, want no create", w.created)
 	}
 	known = true // the settings are stored: false
-	_ = p.syncGPUPools(ctx, nil, nil)
+	_ = p.syncGPUPools(ctx, nil, nil, nil)
 	if len(w.created) != 2 || w.created[0].Default || w.created[1].Default {
 		t.Errorf("created %+v with the setting false, want two pools with default false", w.created)
 	}

@@ -102,7 +102,9 @@ fi
 # acknowledged. PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS (comma-separated
 # user:x, group:x, serviceaccount:ns/name) lists trusted provisioning
 # identities. Then the self-provisioned project template: a team or
-# organisation label set from a ${...} parameter FAILs, a constant WARNs.
+# organisation label set from a ${...} parameter FAILs, a constant WARNs; the
+# level label (levelLabel) set from a parameter FAILs, set to the first level
+# (levels) PASSes, to another constant WARNs.
 # The keys come from the params ConfigMap of the rendered overlay (teamLabel,
 # organisationLabel) when it has them, else opengpuaas.io/team.
 # nw_json_awk reads the JSON of who-can; nw_filter_awk is the filter, tested
@@ -225,6 +227,16 @@ check_namespace_writers() {
     [ -n "$nw_v" ] && nw_team="$nw_v"
     nw_org="$(printf '%s\n' "$rendered" | tr -d '\r' | sed -n 's/^[[:space:]][[:space:]]*organisationLabel:[[:space:]]*//p' | head -n 1 | tr -d "\"'")"
   fi
+  # The level key and the first level (levelLabel and levels of the params
+  # ConfigMap: a line with a value, so the CRD's schema is not read).
+  nw_level="opengpuaas.io/level"
+  nw_first="default"
+  if [ -n "$rendered" ]; then
+    nw_v="$(printf '%s\n' "$rendered" | tr -d '\r' | sed -n 's/^[[:space:]][[:space:]]*levelLabel:[[:space:]]*\(..*\)$/\1/p' | head -n 1 | tr -d "\"'")"
+    [ -n "$nw_v" ] && nw_level="$nw_v"
+    nw_v="$(printf '%s\n' "$rendered" | tr -d '\r' | sed -n 's/^[[:space:]][[:space:]]*levels:[[:space:]]*\(..*\)$/\1/p' | head -n 1 | tr -d "\"' ")"
+    [ -n "$nw_v" ] && nw_first="${nw_v%%,*}"
+  fi
 
   # The writers.
   nw_ack="$(normalise_list "${PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS:-}")"
@@ -268,6 +280,23 @@ $(cat "$nw_dir"/o*)"
     fi
   fi
 
+  # The fence of the portal's tokens (decision 24), live: once the labeler
+  # role is installed, every portal token carries its scope, and only
+  # namespace-label-fence (policy, and a binding to it that denies) limits
+  # such a token to three labels. Before the install there is nothing to check.
+  if ! nw_role="$(oc get clusterrole opengpuaas-namespace-labeler --ignore-not-found -o name 2>&1)"; then
+    fail "namespace labels: cannot read the ClusterRole opengpuaas-namespace-labeler: $(printf '%s' "$nw_role" | head -n 1)"
+  elif [ -z "$nw_role" ]; then
+    pass "namespace labels: the portal's labeler role is not installed yet, so no portal token carries its scope (namespace-label-fence is checked once it is)"
+  elif ! nw_fp="$(oc get validatingadmissionpolicy namespace-label-fence --ignore-not-found -o 'jsonpath={.metadata.name}' 2>&1)" ||
+    ! nw_fb="$(oc get validatingadmissionpolicybinding namespace-label-fence --ignore-not-found -o 'jsonpath={.spec.policyName} {.spec.validationActions}' 2>&1)"; then
+    fail "namespace labels: cannot read namespace-label-fence: $(printf '%s\n%s' "${nw_fp:-}" "${nw_fb:-}" | head -n 1)"
+  elif [ "$nw_fp" != namespace-label-fence ] || [ "${nw_fb%% *}" != namespace-label-fence ] || ! printf '%s' "$nw_fb" | grep -q '"Deny"'; then
+    fail "namespace labels: the labeler role is installed but namespace-label-fence is missing, or its binding does not deny with it: a portal token could change any field of a namespace its user may patch. Apply deploy/base/policies/namespace-label-fence.yaml (the operator applies it)"
+  else
+    pass "namespace labels: namespace-label-fence and its denying binding are in place for the portal's labeler tokens"
+  fi
+
   # The self-provisioned project template.
   if ! nw_tpl="$(oc get projects.config.openshift.io cluster -o 'jsonpath={.spec.projectRequestTemplate.name}' 2>&1)"; then
     fail "namespace labels: cannot read the project configuration (projects.config.openshift.io cluster): $(printf '%s' "$nw_tpl" | head -n 1)"
@@ -293,6 +322,16 @@ $(cat "$nw_dir"/o*)"
       esac
     done
     if [ "$nw_bad" -eq 0 ]; then pass "namespace labels: the project request template $nw_tpl sets neither $nw_team${nw_org:+ nor $nw_org}$([ -z "$rendered" ] && echo " (no rendered overlay: the default team key)")"; fi
+    # The GPU service level: from a parameter a requester would choose it;
+    # the first level is where every namespace starts; any other constant
+    # puts every self-provisioned project above it.
+    if nw_val="$(printf '%s\n' "$nw_pairs" | awk -F '\t' -v k="$nw_level" '$1 == k {print $2; found = 1; exit} END {if (!found) exit 1}')"; then
+      case "$nw_val" in
+        *\$\{*) fail "namespace labels: the project request template $nw_tpl sets $nw_level from $nw_val: a requester could choose the GPU service level" ;;
+        "$nw_first") pass "namespace labels: the project request template $nw_tpl sets $nw_level to $nw_first: every self-provisioned project starts at level $nw_first" ;;
+        *) warn "namespace labels: the project request template $nw_tpl sets $nw_level to $nw_val on every self-provisioned project, not the first level $nw_first: they all start above it" ;;
+      esac
+    fi
   fi
 }
 
@@ -695,7 +734,10 @@ fi
 # "policy <name> pools|tolerations <sorted list or BAD>", "configmap <name>
 # pools <sorted list>"; "-" is an empty list, ABSENT a missing argument.
 # The team label key: "configmap <name> teamlabel|orglabel <value>" and
-# "policy <name> teamlabel <the string literal, or BAD>".
+# "policy <name> teamlabel <the string literal, or BAD>"; the level key and
+# levels, "configmap <name> levellabel|levels <value>"; the other keys of
+# namespace-label-fence, "policy <name> orglabel|levellabel <the string
+# literal, empty for "", or BAD>".
 IFS= read -r -d '' ag_awk <<'AWK' || true
 function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
 function sorted(n, a,   i, j, t, out) {
@@ -750,6 +792,10 @@ function flushitem(   v) {
     rec[++nr] = "policy @N tolerations " cel(yaml(iexpr))
   } else if (iname == "teamLabel") {
     rec[++nr] = "policy @N teamlabel " str(yaml(iexpr))
+  } else if (iname == "organisationLabel" || iname == "levelLabel") {
+    # namespace-label-fence; an empty literal is an empty key (organisations off).
+    v = trim(yaml(iexpr))
+    rec[++nr] = "policy @N " (iname == "levelLabel" ? "levellabel " : "orglabel ") (v == dq dq || v == sq sq ? "" : str(v))
   }
   iname = ""; iexpr = ""; initem = 0; lastkey = ""
 }
@@ -773,6 +819,8 @@ top == "metadata:" && /^    app\.kubernetes\.io\/component: / { comp = $2 }
 top == "data:" && /^  pools:/ { rec[++nr] = "configmap @N pools " csv(yaml(substr($0, 9))) }
 top == "data:" && /^  teamLabel:/ { rec[++nr] = "configmap @N teamlabel " yaml(substr($0, 13)) }
 top == "data:" && /^  organisationLabel:/ { rec[++nr] = "configmap @N orglabel " yaml(substr($0, 21)) }
+top == "data:" && /^  levelLabel:/ { rec[++nr] = "configmap @N levellabel " yaml(substr($0, 14)) }
+top == "data:" && /^  levels:/ { rec[++nr] = "configmap @N levels " yaml(substr($0, 10)) }
 top == "spec:" && /^  [A-Za-z]+:/ { flushitem(); sect = $1; next }
 top == "spec:" && sect == "variables:" {
   if ($0 ~ /^  - /) { flushitem(); initem = 1; line = substr($0, 5) }
@@ -954,8 +1002,9 @@ else
   fi
 fi
 
-# The rules of internal/teams ParseKeys, on two lines: the team key, then
-# the organisation key (empty: off). Prints ok, or "bad " and the reason.
+# The rules of internal/teams ParseKeys, on three lines: the team key, the
+# organisation key (empty: off), the level key (empty: none). Prints ok, or
+# "bad " and the reason.
 IFS= read -r -d '' tk_awk <<'AWK' || true
 # qualified(k): "" when k is a label key (IsQualifiedName), else why not.
 function qualified(k,   n, part, name) {
@@ -985,10 +1034,14 @@ function check(what, k,   why, n, part, i, r) {
 }
 NR == 1 { team = $0 }
 NR == 2 { org = $0 }
+NR == 3 { level = $0 }
 END {
   why = check("teamLabel", team)
   if (why == "" && org != "") why = check("organisationLabel", org)
   if (why == "" && org != "" && org == team) why = "organisationLabel and teamLabel are both \"" team "\": they must differ"
+  if (why == "" && level != "") why = check("levelLabel", level)
+  if (why == "" && level != "" && level == team) why = "levelLabel and teamLabel are both \"" team "\": they must differ"
+  if (why == "" && level != "" && level == org) why = "levelLabel and organisationLabel are both \"" org "\": they must differ"
   print (why == "" ? "ok" : "bad " why)
 }
 AWK
@@ -1000,7 +1053,8 @@ AWK
 # not offered); and the policy literal allocationPodTolerationKeys must be
 # a list of quoted strings equal to the controller's
 # --allocation-pod-tolerations ([] for none), or the allocation pods are
-# refused. Lists are compared sorted. Then the team label key (see below).
+# refused. Lists are compared sorted. Then the team label key, and the
+# label keys of namespace-label-fence (see below).
 if [ -z "$rendered" ]; then
   warn "pools and toleration keys not compared (the overlay does not build)"
 else
@@ -1042,23 +1096,38 @@ else
   # differs refuses the controller's pods and claims, or opens its fence.
   ag_team="$(printf '%s\n' "$ag_out" | sed -n 's/^configmap [^ ]* teamlabel //p' | head -n 1)"
   ag_org="$(printf '%s\n' "$ag_out" | sed -n 's/^configmap [^ ]* orglabel //p' | head -n 1)"
-  ag_keys="$(printf '%s\n%s\n' "$ag_team" "$ag_org" | awk "$tk_awk")"
+  ag_level="$(printf '%s\n' "$ag_out" | sed -n 's/^configmap [^ ]* levellabel //p' | head -n 1)"
+  ag_keys="$(printf '%s\n%s\n%s\n' "$ag_team" "$ag_org" "$ag_level" | awk "$tk_awk")"
   ag_lits="$(printf '%s\n' "$ag_out" | awk '$1 == "policy" && $3 == "teamlabel"')"
   ag_lit_missing=""
-  for ag_p in controller-restrictions-pods controller-restrictions-claims gpureservation-team-policy; do
+  for ag_p in controller-restrictions-pods controller-restrictions-claims gpureservation-team-policy namespace-label-fence; do
     printf '%s\n' "$ag_lits" | grep -q "^policy $ag_p teamlabel " || ag_lit_missing="$ag_lit_missing${ag_lit_missing:+, }$ag_p"
   done
   ag_lit_bad="$(printf '%s\n' "$ag_lits" | awk -v want="$ag_team" 'NF >= 3 {
     v = $0; sub(/^policy [^ ]* teamlabel /, "", v)
     if (v != want) print $2 "=" (v == "BAD" ? "(not a quoted string)" : v)}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
   if [ "$ag_keys" != ok ]; then
-    fail "the parameter ConfigMap's ${ag_keys#bad }: set teamLabel (and organisationLabel, or leave it empty) to a label key that only cluster administrators set, outside kubernetes.io, k8s.io and openshift.io"
+    fail "the parameter ConfigMap's ${ag_keys#bad }: set teamLabel (and organisationLabel and levelLabel, or leave them empty; the three differ) to a label key that only cluster administrators set, outside kubernetes.io, k8s.io and openshift.io"
   elif [ -n "$ag_lit_missing" ]; then
     fail "no teamLabel literal in: $ag_lit_missing in the rendered overlay; each must equal the parameter ConfigMap's teamLabel ($ag_team)"
   elif [ -n "$ag_lit_bad" ]; then
     fail "the teamLabel literals disagree with the parameter ConfigMap's teamLabel ($ag_team): $ag_lit_bad. Set each to \"$ag_team\" (the example overlay's replacements copy it)"
   else
-    pass "the team label key $ag_team is valid and agrees in the parameter ConfigMap and 3 policies${ag_org:+ (organisation key $ag_org)}"
+    pass "the team label key $ag_team is valid and agrees in the parameter ConfigMap and 4 policies${ag_org:+ (organisation key $ag_org)}"
+  fi
+  # The fence of the portal's labeler token (decision 24): the organisation
+  # and level literals of namespace-label-fence equal the parameter
+  # ConfigMap's organisationLabel and levelLabel (its team literal is
+  # checked above). A literal that differs lets a portal token change
+  # another label, or refuses the portal's writes.
+  ag_f_org="$(printf '%s\n' "$ag_out" | awk '$1 == "policy" && $2 == "namespace-label-fence" && $3 == "orglabel" {print "x" $4; exit}')"
+  ag_f_level="$(printf '%s\n' "$ag_out" | awk '$1 == "policy" && $2 == "namespace-label-fence" && $3 == "levellabel" {print "x" $4; exit}')"
+  if [ -z "$ag_f_org" ] || [ -z "$ag_f_level" ]; then
+    fail "no organisationLabel and levelLabel literals in namespace-label-fence in the rendered overlay; they must equal the parameter ConfigMap's organisationLabel (${ag_org:-empty}) and levelLabel (${ag_level:-empty})"
+  elif [ "$ag_f_org" != "x$ag_org" ] || [ "$ag_f_level" != "x$ag_level" ]; then
+    fail "namespace-label-fence's literals (organisationLabel ${ag_f_org#x}, levelLabel ${ag_f_level#x}) disagree with the parameter ConfigMap's (${ag_org:-empty}, ${ag_level:-empty}): a portal token would change other labels than the team, organisation and level. Set them equal (the example overlay's replacements copy them)"
+  else
+    pass "namespace-label-fence's label keys agree with the parameter ConfigMap (team $ag_team, organisation ${ag_org:-off}, level ${ag_level:-none})"
   fi
 fi
 

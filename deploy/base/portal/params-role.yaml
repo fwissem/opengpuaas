@@ -1,6 +1,5 @@
-# The portal reads the cards reserved for whole-card use (keys
-# fullCardOnly.<pool>) from the parameter ConfigMap of gpureservation-policy,
-# to show them on the Inventory page. RBAC can restrict this only to the one
+# The portal reads the parameter ConfigMap of gpureservation-policy, for the
+# settings its pages show (the new-pools default, the label keys). RBAC can restrict this only to the one
 # ConfigMap: get, by name, no list or watch, so it cannot read any other
 # ConfigMap of the namespace, and no write (the ClusterRole has no configmaps
 # at all).

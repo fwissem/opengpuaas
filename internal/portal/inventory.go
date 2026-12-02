@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -45,8 +44,8 @@ type InventoryView struct {
 	// GeneratedAt is when the view was built.
 	GeneratedAt time.Time `json:"generatedAt"`
 	// MarkingKnown is false when the cards reserved for whole-card use could
-	// not be read (the portal may not read the policy parameters, or they
-	// are unreadable): the cards then show as not reserved.
+	// not be read (the GPUPools are unreadable): the cards then show as not
+	// reserved.
 	MarkingKnown bool       `json:"markingKnown"`
 	Pools        []PoolView `json:"pools"`
 	// catalog names the pools and their devices; never serialised.
@@ -301,9 +300,10 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		poolsKnown = false
 		i.log.Warn("the GPUPools cannot be read; the published sizes and the pools switched off are not known", "error", err)
 	}
-	marked, known, newDefault := i.marking(ctx)
+	newDefault := i.newPoolsDefault(ctx)
+	reserved := pools.ReservedCards(gpuPools.Items, i.pools)
 	cardMemory := pools.ChargedCardMemories(gpuPools.Items)
-	view := &InventoryView{GeneratedAt: i.now(), MarkingKnown: known, Pools: []PoolView{}, held: heldBy(assignments.Items, cardMemory),
+	view := &InventoryView{GeneratedAt: i.now(), MarkingKnown: poolsKnown, Pools: []PoolView{}, held: heldBy(assignments.Items, cardMemory),
 		quotaHeld: quotaHeldBy(assignments.Items, cardMemory), poolsKnown: poolsKnown}
 	invs := make(map[string]*inventory.Pool, len(i.pools))
 	problems := map[string]string{}
@@ -318,7 +318,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		}
 		driver := controller.DriverName(&class)
 		opts := i.opts
-		opts.FullCardOnly = marked[name]
+		opts.FullCardOnly = pools.CardSet(reserved[name])
 		pool, err := inventory.Build(ctx, &class, driver, slicesList.Items, i.claimsOf(name, driver, slicesList.Items, assignments.Items), opts)
 		if err != nil {
 			i.log.Warn("inventory of a pool failed", "pool", name, "error", err)
@@ -350,37 +350,21 @@ func problemPool(p pools.Pool, problem string) PoolView {
 	return PoolView{Name: p.Name, ReadableName: p.Title, Problem: problem, Sizes: []SizeView{}, Cards: []CardView{}}
 }
 
-// marking reads the cards reserved for whole-card use, by pool, from the
-// policy parameters. known is false when they cannot be read (the portal's
-// role may not grant it): nothing is then marked. A missing ConfigMap, or no
-// --policy-params, means that no card is reserved. newDefault is the setting
-// newPoolsDefault, as the controller reads it: absent or "" is true, "false"
-// is false (true too when the parameters cannot be read).
-func (i *Inventory) marking(ctx context.Context) (marked map[string]map[string]bool, known, newDefault bool) {
+// newPoolsDefault is the setting newPoolsDefault of the policy parameters, as
+// the controller reads it: absent or "" is true, "false" is false (true too
+// when the parameters cannot be read, or without --policy-params).
+func (i *Inventory) newPoolsDefault(ctx context.Context) bool {
 	if i.params.Name == "" {
-		return nil, true, true
+		return true
 	}
 	var cm corev1.ConfigMap
 	if err := i.reader.Get(ctx, i.params, &cm); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, true, true
+		if !apierrors.IsNotFound(err) {
+			i.log.Warn("the policy parameters cannot be read; new pools are taken as default", "error", err)
 		}
-		i.log.Warn("the policy parameters cannot be read; cards reserved for whole-card use are not shown", "error", err)
-		return nil, false, true
+		return true
 	}
-	newDefault = cm.Data[teams.ParamNewPoolsDefault] != "false"
-	marked = map[string]map[string]bool{}
-	for _, pool := range i.pools {
-		for id := range strings.SplitSeq(cm.Data[controller.FullCardOnlyKeyPrefix+pool], ",") {
-			if id = strings.TrimSpace(id); id != "" {
-				if marked[pool] == nil {
-					marked[pool] = map[string]bool{}
-				}
-				marked[pool][id] = true
-			}
-		}
-	}
-	return marked, true, newDefault
+	return cm.Data[teams.ParamNewPoolsDefault] != "false"
 }
 
 // holdsDevice tells whether an assignment in this phase holds its device:
