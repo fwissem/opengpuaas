@@ -183,7 +183,7 @@ func renewHeld(t *testing.T, ga *v1alpha1.GPUReservation, typ string) {
 		if err := k8sClient.Get(opCtx(t), client.ObjectKeyFromObject(ga), &cur); err != nil {
 			return err
 		}
-		cur.Spec.Duration = metav1.Duration{Duration: cur.Spec.Duration.Duration + time.Hour}
+		cur.Spec.Duration = &metav1.Duration{Duration: cur.Spec.Duration.Duration + time.Hour}
 		return k8sClient.Update(opCtx(t), &cur)
 	})
 	if err != nil {

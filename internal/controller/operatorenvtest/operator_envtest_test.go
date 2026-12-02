@@ -1323,7 +1323,7 @@ func testDeleteRefused(t *testing.T) {
 	}
 	a := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "a1"},
-		Spec:       v1alpha1.GPUReservationSpec{Pool: poolA, Memory: resource.MustParse("10Gi"), Duration: metav1.Duration{Duration: time.Hour}},
+		Spec:       v1alpha1.GPUReservationSpec{Pool: poolA, Memory: resource.MustParse("10Gi"), Duration: &metav1.Duration{Duration: time.Hour}},
 	}
 	if err := admin.Create(ctx, a); err != nil {
 		t.Fatal(err)

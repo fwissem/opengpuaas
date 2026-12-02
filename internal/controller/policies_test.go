@@ -267,7 +267,7 @@ func plainAssignment(ns, name string, d time.Duration) *v1alpha1.GPUReservation 
 		Spec: v1alpha1.GPUReservationSpec{
 			Pool:     testDeviceClass,
 			Memory:   resource.MustParse("20Gi"),
-			Duration: metav1.Duration{Duration: d},
+			Duration: &metav1.Duration{Duration: d},
 		},
 	}
 }
@@ -2243,7 +2243,7 @@ func TestViewAndAdminRoles(t *testing.T) {
 // gpupool-write-protection.
 const (
 	gpupoolStatusDenial = "the status of a GPUPool is written only by the GPU portal controller and cluster administrators"
-	gpupoolCreateDenial = "the GPU portal controller may create a GPUPool only for a pool it offers, switched on, without a display name, team quota, owner or finalizer"
+	gpupoolCreateDenial = "the GPU portal controller may create a GPUPool only for a pool it offers, switched on, without a display name, team quota, level, lifetime limit, owner or finalizer"
 )
 
 // TestPolicyGPUPoolWrites: admission reads GPUPool.status (sizes) and
@@ -2276,6 +2276,12 @@ func TestPolicyGPUPoolWrites(t *testing.T) {
 	if !apierrors.IsAlreadyExists(err) {
 		t.Errorf("controller creates a GPUPool with default false: got %v, want admitted (AlreadyExists)", err)
 	}
+	leveled := newPool(testPoolB, true, "")
+	leveled.Spec.Default, leveled.Spec.Level = false, "gold"
+	wantDeniedWith(t, "controller creates a GPUPool with a level", controller.Create(ctx, leveled, dry), gpupoolCreateDenial)
+	lifetime := newPool(testPoolB, true, "")
+	lifetime.Spec.LifetimeLimit = resource.NewQuantity(0, resource.BinarySI)
+	wantDeniedWith(t, "controller creates a GPUPool with a lifetime limit", controller.Create(ctx, lifetime, dry), gpupoolCreateDenial)
 	quota := newPool(testPoolB, true, "")
 	quota.Spec.TeamQuota = resource.NewQuantity(0, resource.BinarySI)
 	wantDeniedWith(t, "controller creates a GPUPool with a team quota", controller.Create(ctx, quota, dry), gpupoolCreateDenial)

@@ -92,6 +92,21 @@ spec:
                       - "On"
                       - "Off"
                       type: string
+                    lifetimeLimit:
+                      allOf:
+                      - pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      - pattern: ^\+?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      description: LifetimeLimit overrides the lifetimeLimit of the
+                        pool for this team.
+                      maxLength: 32
+                      type: string
+                      x-kubernetes-int-or-string: true
+                      x-kubernetes-validations:
+                      - message: lifetimeLimit must be a non-negative quantity
+                        rule: type(self) != int || self >= 0
                     namespaceCaps:
                       description: |-
                         NamespaceCaps limit single namespaces of the team inside its quota; a
@@ -284,7 +299,25 @@ spec:
                       - Granted
                       - SwitchedOff
                       - NotGranted
+                      - Level
+                      - BelowLevel
                       type: string
+                    lifetimeLimit:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      description: |-
+                        LifetimeLimit is the team's lifetime limit in the pool (0 when none is
+                        set anywhere) and LifetimeUsed what its active Lifetime reservations
+                        hold there.
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    lifetimeUsed:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
                     limit:
                       anyOf:
                       - type: integer

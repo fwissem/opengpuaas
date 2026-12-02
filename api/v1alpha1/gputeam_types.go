@@ -65,8 +65,6 @@ type GPUTeamSpec struct {
 	// +listMapKey=pool
 	// +kubebuilder:validation:MaxItems=64
 	Pools []TeamPool `json:"pools,omitempty"`
-
-	// HOOK step 7: TeamPool.productionQuota.
 }
 
 // PoolAccess is a team's access setting for one pool.
@@ -87,6 +85,15 @@ const (
 	UsageAccessGranted     = "Granted"
 	UsageAccessSwitchedOff = "SwitchedOff"
 	UsageAccessNotGranted  = "NotGranted"
+	// UsageAccessLevel: opened by the service level of a namespace of the
+	// team (the team's highest level reaches the pool's).
+	UsageAccessLevel = "Level"
+	// UsageAccessBelowLevel: the pool opens at a level no namespace of the
+	// team reaches, and it is not granted.
+	UsageAccessBelowLevel = "BelowLevel"
+	// UsageAccessNoLevel: the namespace has no configured service level. It
+	// is a per-namespace answer of pools.ForTeam, never in a team's status.
+	UsageAccessNoLevel = "NoLevel"
 )
 
 // TeamPool is the settings of one team for one pool.
@@ -110,6 +117,14 @@ type TeamPool struct {
 	// +kubebuilder:validation:Pattern=`^\+?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$`
 	// +kubebuilder:validation:XValidation:rule="type(self) != int || self >= 0",message="quota must be a non-negative quantity"
 	Quota *resource.Quantity `json:"quota,omitempty"`
+
+	// LifetimeLimit overrides the lifetimeLimit of the pool for this team.
+	// +optional
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:Pattern=`^\+?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$`
+	// +kubebuilder:validation:XValidation:rule="type(self) != int || self >= 0",message="lifetimeLimit must be a non-negative quantity"
+	LifetimeLimit *resource.Quantity `json:"lifetimeLimit,omitempty"`
 
 	// NamespaceCaps limit single namespaces of the team inside its quota; a
 	// cap never raises the team quota. A cap on a namespace outside the team
@@ -140,12 +155,19 @@ type PoolUsage struct {
 	// Open: default or granted, and not switched off for the team. The team
 	// and pool switches (spec.enabled) are reported apart.
 	Open bool `json:"open"`
-	// +kubebuilder:validation:Enum=Default;Granted;SwitchedOff;NotGranted
+	// +kubebuilder:validation:Enum=Default;Granted;SwitchedOff;NotGranted;Level;BelowLevel
 	Access string `json:"access"`
 	// Limit is the team's limit in the pool; absent: no limit.
 	// +optional
 	Limit *resource.Quantity `json:"limit,omitempty"`
 	Used  resource.Quantity  `json:"used"`
+	// LifetimeLimit is the team's lifetime limit in the pool (0 when none is
+	// set anywhere) and LifetimeUsed what its active Lifetime reservations
+	// hold there.
+	// +optional
+	LifetimeLimit resource.Quantity `json:"lifetimeLimit,omitempty"`
+	// +optional
+	LifetimeUsed resource.Quantity `json:"lifetimeUsed,omitempty"`
 	// Namespaces holds the namespaces that hold memory or are capped.
 	// +optional
 	// +listType=map

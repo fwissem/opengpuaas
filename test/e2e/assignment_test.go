@@ -104,7 +104,7 @@ func newAssignment(ns, name string) *v1alpha1.GPUReservation {
 		Spec: v1alpha1.GPUReservationSpec{
 			Pool:     firstPool(),
 			Memory:   resource.MustParse("20Gi"),
-			Duration: metav1.Duration{Duration: time.Hour},
+			Duration: &metav1.Duration{Duration: time.Hour},
 			// No requester: gpureservation-policy accepts only the caller's own user
 			// name there, and the kubeconfig user varies between clusters.
 		},

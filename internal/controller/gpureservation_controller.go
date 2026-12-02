@@ -629,7 +629,11 @@ func (r *GPUReservationReconciler) admit(ctx context.Context, ga *v1alpha1.GPURe
 	if keys.TeamOf(ns.Labels) == "" {
 		return v1alpha1.ReasonNoTeamLabel, fmt.Sprintf("namespace %s has no team: ask a cluster administrator to set the label %s", ga.Namespace, keys.Team), nil
 	}
-	if err := ValidateDuration(ga.Spec.Duration.Duration, r.cfg.MaxDuration); err != nil {
+	var d time.Duration // none (the CRD refuses it) is rejected as not positive; admitted ones always have one
+	if ga.Spec.Duration != nil {
+		d = ga.Spec.Duration.Duration
+	}
+	if err := ValidateDuration(d, r.cfg.MaxDuration); err != nil {
 		return v1alpha1.ReasonRejected, err.Error(), nil //nolint:nilerr // the validation error is the rejection reason shown to the user, not a failure of this call
 	}
 	if !r.cfg.offersPool(ga.Spec.Pool) {

@@ -290,7 +290,6 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, maxD 
 		Namespace:      a.Namespace,
 		Pool:           a.Spec.Pool,
 		Memory:         a.Spec.Memory.String(),
-		Duration:       formatDuration(a.Spec.Duration.Duration),
 		Phase:          string(st.Phase),
 		Device:         st.Device,
 		PoolTitle:      poolTitle(cat, a.Spec.Pool),
@@ -307,6 +306,9 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, maxD 
 		UID:            string(a.UID),
 
 		Generation: a.Generation,
+	}
+	if a.Spec.Duration != nil {
+		v.Duration = formatDuration(a.Spec.Duration.Duration)
 	}
 	if name, ok := cat.DeviceName(a.Spec.Pool, st.ResourcePool, st.Device); ok {
 		v.ReadableDevice = name
