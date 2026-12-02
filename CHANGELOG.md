@@ -29,7 +29,7 @@ All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `ha
 
 ### Fixed
 
-- The inventory ignores a resource pool's generation that the driver has not published in full (fewer slices than `ResourceSliceCount`) and keeps the previous complete one, as the scheduler does; a resource pool with no complete generation makes the pool unreadable, so the published sizes stay as they were. A device with no counters and no card attribute is now its own card named `<resource pool>/<device>`, so devices of the same name on several nodes are no longer one card.
+- The inventory reads only the newest generation of each resource pool, as the scheduler does. A resource pool whose newest generation is not published in full (fewer or more slices than `ResourceSliceCount`) makes the pool unreadable until the driver has published it in full: the sizes already published stay as they were and the portal shows the pool as not evaluable meanwhile. A device with no counters and no card attribute is now its own card named `<resource pool>/device/<device>`, so devices of the same name on several nodes are no longer one card. The `card` label of `opengpuaas_card_remaining_ratio` changes for such cards from `<device>` to `<resource pool>/device/<device>`.
 
 ## 0.1.0 - 2026-12-01
 
