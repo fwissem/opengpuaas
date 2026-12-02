@@ -103,7 +103,7 @@ func TestNewPoolsDefaultFalseCreatesPoolsNotDefault(t *testing.T) {
 		if err := adminClient.Delete(ctx, &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: testPoolB}}); err != nil {
 			t.Fatal(err)
 		}
-		return waitGPUPool(t, testPoolB, "GPUPool recreated", func(gp *v1alpha1.GPUPool) bool {
+		return waitGPUPool(t, testPoolB, "GPUPool recreated", func(gp *v1alpha1.GPUPool) bool { //nolint:contextcheck // waitGPUPool polls with the suite's own bounded contexts
 			return gp.UID != old.UID && len(gp.Status.Sizes) > 0
 		})
 	}
