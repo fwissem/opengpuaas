@@ -1847,14 +1847,14 @@ spec:
         - --tls-key-file=/etc/tls/private/tls.key
         - --health-probe-bind-address=:8081
         - --metrics-bind-address=:8444
-        - --max-duration=168h
+        - --request-timeout=15s
         - --token-header=X-Forwarded-Access-Token
         - --user-header=X-Forwarded-User
         - --oauth-client=opengpuaas
         - --pools=gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
         - --product-attribute=model
         - --card-attribute=uuid
-        - --default-duration=24h
+        - --sar-cache-ttl=30s
         - --metrics-tls-cert-file=/etc/metrics/tls/tls.crt
         - --metrics-tls-key-file=/etc/metrics/tls/tls.key
         command:
