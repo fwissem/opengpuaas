@@ -111,6 +111,9 @@ spec:
                   nothing running is stopped. No omitempty: false must survive the default.
                 type: boolean
               teamQuota:
+                allOf:
+                - pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                - pattern: ^\+?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                 anyOf:
                 - type: integer
                 - type: string
@@ -119,11 +122,12 @@ spec:
                   its namespaces, unless its GPUTeam overrides it. Absent: no limit per
                   team (the capacity of the pool is the only bound). 0: the pool is open
                   but nothing fits.
-                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                maxLength: 32
+                type: string
                 x-kubernetes-int-or-string: true
                 x-kubernetes-validations:
                 - message: teamQuota must be a non-negative quantity
-                  rule: 'type(self) == int ? self >= 0 : !self.startsWith(''-'')'
+                  rule: type(self) != int || self >= 0
             required:
             - default
             - deviceClassName

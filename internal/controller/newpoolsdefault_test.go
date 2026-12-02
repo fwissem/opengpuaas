@@ -186,10 +186,10 @@ func TestQuotaCRDRules(t *testing.T) {
 	if err := pool(func(gp *v1alpha1.GPUPool) { gp.Spec.TeamQuota = q("0") }); err != nil {
 		t.Errorf("teamQuota 0: %v", err)
 	}
-	if err := pool(func(gp *v1alpha1.GPUPool) { gp.Spec.TeamQuota = q("-1") }); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "non-negative") {
+	if err := pool(func(gp *v1alpha1.GPUPool) { gp.Spec.TeamQuota = q("-1") }); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "should match") {
 		t.Errorf("negative teamQuota: %v", err)
 	}
-	// A negative number (not a string) is refused by the same rule.
+	// A negative number (not a string) is refused by the rule on numbers; the pattern only sees strings.
 	{
 		raw := &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "opengpuaas.io/v1alpha1", "kind": "GPUPool",
