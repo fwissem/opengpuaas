@@ -14,6 +14,11 @@ const (
 	PoolConditionSlicesSeen = "SlicesSeen"
 	// PoolConditionListed is true while the pool is in the install pool list.
 	PoolConditionListed = "Listed"
+	// PoolConditionSharingSafe is true while the pool's DeviceClass carries no
+	// device configuration and no device of its driver can be allocated more
+	// than once (decision 15: slices shared between teams are MIG slices only).
+	// It is missing while the DeviceClass is.
+	PoolConditionSharingSafe = "SharingSafe"
 )
 
 // Condition reasons of a GPUPool.
@@ -24,6 +29,9 @@ const (
 	PoolReasonNoDevices           = "NoDevices"
 	PoolReasonInPoolList          = "InPoolList"
 	PoolReasonNotInPoolList       = "NotInPoolList"
+	PoolReasonSharingSafe         = "SharingSafe"
+	PoolReasonDriverConfig        = "DriverConfig"
+	PoolReasonSharedDevices       = "SharedDevices"
 )
 
 // GPUPoolSpec is written by administrators.
@@ -124,7 +132,7 @@ type GPUPoolStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
-	// Conditions: DeviceClassFound, SlicesSeen, Listed.
+	// Conditions: DeviceClassFound, SlicesSeen, Listed, SharingSafe.
 	// +optional
 	// +listType=map
 	// +listMapKey=type

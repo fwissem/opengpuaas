@@ -8,13 +8,16 @@ import (
 	"testing"
 	"time"
 
+	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -457,4 +460,89 @@ func TestGPUPoolLevelCRD(t *testing.T) {
 	err := adminClient.Create(ctx, team)
 	deny("negative lifetime limits in a GPUTeam", err, "lifetimeLimit must be a non-negative quantity")
 	deny("negative lifetime limits in a GPUTeam", err, "should match")
+}
+
+// sharingStatus makes a pool of its own (a DeviceClass that selects the
+// driver of the same name, and one slice with devices), publishes it and
+// returns the status the publisher wrote. The suite's pools are untouched.
+func sharingStatus(t *testing.T, name string, class func(*resourcev1.DeviceClass), devices ...resourcev1.Device) *v1alpha1.GPUPoolStatus {
+	t.Helper()
+	ctx := testCtx(t)
+	dc := &resourcev1.DeviceClass{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: resourcev1.DeviceClassSpec{Selectors: []resourcev1.DeviceSelector{{
+			CEL: &resourcev1.CELDeviceSelector{Expression: fmt.Sprintf("device.driver == %q", name)},
+		}}},
+	}
+	class(dc)
+	sl := testSlice(name, "sharing-pool", devices...)
+	for _, o := range []client.Object{dc, sl} {
+		if err := adminClient.Create(ctx, o); err != nil {
+			t.Fatalf("create %T %s: %v", o, name, err)
+		}
+		t.Cleanup(func() { _ = adminClient.Delete(context.Background(), o) })
+	}
+	f := newStartFixture(t, map[string]string{})
+	f.p.pools = append(slices.Clone(testPools), name)
+	rec := &statusRecorder{Client: adminClient}
+	f.p.writer = rec
+	t.Cleanup(func() {
+		_ = adminClient.Delete(context.Background(), &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}})
+	})
+	if err := f.p.publish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// The running controller does not list this pool: judge what this
+	// publisher wrote, not what the cluster holds by the time it is read.
+	st := rec.status[name]
+	if st == nil {
+		t.Fatalf("no status written for %s", name)
+	}
+	return st
+}
+
+// A DeviceClass that carries a device configuration: SharingSafe is False
+// with the reason DriverConfig, and the message names the class.
+func TestGPUPoolSharingUnsafeWithClassConfig(t *testing.T) {
+	const name = "sharing-config.example.com"
+	st := sharingStatus(t, name, func(dc *resourcev1.DeviceClass) {
+		dc.Spec.Config = []resourcev1.DeviceClassConfiguration{{DeviceConfiguration: resourcev1.DeviceConfiguration{
+			Opaque: &resourcev1.OpaqueDeviceConfiguration{Driver: name, Parameters: runtime.RawExtension{Raw: []byte(`{"sharing":"timeSlicing"}`)}},
+		}}}
+	}, testDevice("d-0", testModelA, "GPU-0", "20Gi"))
+	condition(t, *st, v1alpha1.PoolConditionSharingSafe, metav1.ConditionFalse, v1alpha1.PoolReasonDriverConfig)
+	if c := meta.FindStatusCondition(st.Conditions, v1alpha1.PoolConditionSharingSafe); !strings.Contains(c.Message, name) {
+		t.Errorf("the message %q does not name the class", c.Message)
+	}
+}
+
+// A device that the driver lets several requests allocate: SharingSafe is
+// False with the reason SharedDevices and the message counts devices. The
+// control plane must keep the field (feature DRAConsumableCapacity); when it
+// drops it, the inventory's reading is covered by inventory
+// TestBuildSharingFacts and the test says so.
+func TestGPUPoolSharingUnsafeWithSharedDevices(t *testing.T) {
+	const name = "sharing-shared.example.com"
+	shared := testDevice("d-shared", testModelA, "GPU-0", "20Gi")
+	shared.AllowMultipleAllocations = ptr.To(true)
+	st := sharingStatus(t, name, func(*resourcev1.DeviceClass) {}, testDevice("d-0", testModelA, "GPU-0", "20Gi"), shared)
+	var stored resourcev1.ResourceSlice
+	if err := adminClient.Get(testCtx(t), client.ObjectKey{Name: name + "-sharing-pool"}, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(stored.Spec.Devices, func(d resourcev1.Device) bool { return ptr.Deref(d.AllowMultipleAllocations, false) }) {
+		t.Skip("the envtest API server drops allowMultipleAllocations (DRAConsumableCapacity is off): see inventory TestBuildSharingFacts")
+	}
+	condition(t, *st, v1alpha1.PoolConditionSharingSafe, metav1.ConditionFalse, v1alpha1.PoolReasonSharedDevices)
+	if c := meta.FindStatusCondition(st.Conditions, v1alpha1.PoolConditionSharingSafe); !strings.Contains(c.Message, "1 device") {
+		t.Errorf("the message %q does not count the device", c.Message)
+	}
+}
+
+// A clean pool is SharingSafe, and the suite's own pools are.
+func TestGPUPoolSharingSafe(t *testing.T) {
+	gp := waitGPUPool(t, testDeviceClass, "SharingSafe published", func(gp *v1alpha1.GPUPool) bool {
+		return meta.FindStatusCondition(gp.Status.Conditions, v1alpha1.PoolConditionSharingSafe) != nil
+	})
+	condition(t, gp.Status, v1alpha1.PoolConditionSharingSafe, metav1.ConditionTrue, v1alpha1.PoolReasonSharingSafe)
 }

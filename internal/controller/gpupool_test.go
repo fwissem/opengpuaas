@@ -202,7 +202,7 @@ func TestProtectedPoolStatus(t *testing.T) {
 	condition(t, st, v1alpha1.PoolConditionDeviceClassFound, metav1.ConditionFalse, v1alpha1.PoolReasonDeviceClassNotFound)
 }
 
-// withConditions keeps the three known types and each one's transition time
+// withConditions keeps the four known types and each one's transition time
 // while its status is unchanged; an unknown type is dropped.
 func TestWithConditionsKeepsKnownTypesOnly(t *testing.T) {
 	obj := gpuPool("pool-x", "", 1)
@@ -215,8 +215,8 @@ func TestWithConditionsKeepsKnownTypesOnly(t *testing.T) {
 	obj.Status.Conditions = append(obj.Status.Conditions, metav1.Condition{Type: "Foreign", Status: metav1.ConditionTrue, Reason: "X"})
 
 	st := listedStatus(obj, pool)
-	if len(st.Conditions) != 3 || meta.FindStatusCondition(st.Conditions, "Foreign") != nil {
-		t.Fatalf("conditions %+v, want the three known types", st.Conditions)
+	if len(st.Conditions) != 4 || meta.FindStatusCondition(st.Conditions, "Foreign") != nil {
+		t.Fatalf("conditions %+v, want the four known types", st.Conditions)
 	}
 	for _, c := range st.Conditions {
 		if !c.LastTransitionTime.Equal(&then) {
@@ -246,5 +246,63 @@ func TestReadableCurrent(t *testing.T) {
 		if got := readableCurrent(tt.prev, tt.display, tt.model, "p"); got != tt.want {
 			t.Errorf("readableCurrent(%q, %q, %q) = %v, want %v", tt.prev, tt.display, tt.model, got, tt.want)
 		}
+	}
+}
+
+// SharingSafe (decision 15): True while no device of the pool can be shared
+// by two claims; False says which of the two ways it could, and never names
+// a node or a device.
+func TestPoolSharingSafe(t *testing.T) {
+	clean := fakePool(t, testDevice("d-0", testModelA, "GPU-0", "20Gi"))
+	withConfig := fakePool(t, testDevice("d-0", testModelA, "GPU-0", "20Gi"))
+	withConfig.ClassHasConfig = true
+	shared := fakePool(t, testDevice("d-0", testModelA, "GPU-0", "20Gi"))
+	shared.SharedDevices = 2
+	both := fakePool(t, testDevice("d-0", testModelA, "GPU-0", "20Gi"))
+	both.ClassHasConfig, both.SharedDevices = true, 1
+
+	cases := []struct {
+		name       string
+		pool       *inventory.Pool
+		status     metav1.ConditionStatus
+		reason     string
+		wantInText []string
+	}{
+		{"clean", clean, metav1.ConditionTrue, v1alpha1.PoolReasonSharingSafe, nil},
+		{"class with config", withConfig, metav1.ConditionFalse, v1alpha1.PoolReasonDriverConfig, []string{"pool-x", "configuration"}},
+		{"shared devices", shared, metav1.ConditionFalse, v1alpha1.PoolReasonSharedDevices, []string{"2 devices"}},
+		{"both", both, metav1.ConditionFalse, v1alpha1.PoolReasonDriverConfig, []string{"pool-x", "1 device"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			for _, st := range []v1alpha1.GPUPoolStatus{
+				listedStatus(gpuPool("pool-x", "", 4), c.pool),
+				protectedStatus(gpuPool("pool-x", "", 4), c.pool),
+			} {
+				condition(t, st, v1alpha1.PoolConditionSharingSafe, c.status, c.reason)
+				got := meta.FindStatusCondition(st.Conditions, v1alpha1.PoolConditionSharingSafe)
+				if got.ObservedGeneration != 4 {
+					t.Errorf("observedGeneration %d, want 4", got.ObservedGeneration)
+				}
+				for _, w := range c.wantInText {
+					if !strings.Contains(got.Message, w) {
+						t.Errorf("message %q lacks %q", got.Message, w)
+					}
+				}
+				if strings.Contains(got.Message, "node") || strings.Contains(got.Message, "d-0") {
+					t.Errorf("message %q names a node or a device", got.Message)
+				}
+			}
+		})
+	}
+
+	// No class, no judgement; an unlisted pool has none either.
+	obj := gpuPool("pool-x", "", 1)
+	obj.Status = listedStatus(obj, shared)
+	if got := meta.FindStatusCondition(listedStatus(obj, nil).Conditions, v1alpha1.PoolConditionSharingSafe); got != nil {
+		t.Errorf("a missing class keeps SharingSafe: %+v", got)
+	}
+	if got := meta.FindStatusCondition(unlistedStatus(obj).Conditions, v1alpha1.PoolConditionSharingSafe); got != nil {
+		t.Errorf("an unlisted pool keeps SharingSafe: %+v", got)
 	}
 }
