@@ -110,28 +110,37 @@ spec:
                     default: uuid
                     description: Card is the attribute identifying the parent card.
                     maxLength: 128
+                    pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
                     type: string
                   position:
                     description: |-
                       Position is the attribute giving a device's position on its card.
                       Unset: partition; empty: no position attribute.
                     maxLength: 128
+                    pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
                     type: string
                   product:
                     default: model
                     description: Product is the attribute holding the product name.
                     maxLength: 128
+                    pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
                     type: string
                 type: object
               defaultDuration:
-                default: 24h
-                description: DefaultDuration is the duration the portal proposes.
+                description: |-
+                  DefaultDuration is the duration the portal proposes. Empty: 24h, or
+                  maxDuration when that is shorter.
+                maxLength: 32
                 type: string
               expiryGrace:
                 description: |-
                   ExpiryGrace is how long after its expiry an assignment is deleted, from
                   0 to 720h. Empty: the controller's default (72h).
+                maxLength: 32
                 type: string
+                x-kubernetes-validations:
+                - message: expiryGrace must be from 0 to 720h
+                  rule: duration(self) >= duration('0s') && duration(self) <= duration('720h')
               extendedResourceNames:
                 description: |-
                   ExtendedResourceNames are the extended resource names the pools'
@@ -154,19 +163,23 @@ spec:
                       Application is the image of the controller, the portal and the
                       short-lived allocation pod (its /usr/local/bin/hold).
                     maxLength: 512
-                    pattern: ^[^@\s]+@sha256:[a-f0-9]{64}$
+                    pattern: ^[a-zA-Z0-9]([-a-zA-Z0-9._:]*[a-zA-Z0-9])?(/[a-z0-9]([-a-z0-9._]*[a-z0-9])?)+@sha256:[a-f0-9]{64}$
                     type: string
                   oauthProxy:
                     description: OAuthProxy is the image of the portal's login proxy.
                     maxLength: 512
-                    pattern: ^[^@\s]+@sha256:[a-f0-9]{64}$
+                    pattern: ^[a-zA-Z0-9]([-a-zA-Z0-9._:]*[a-zA-Z0-9])?(/[a-z0-9]([-a-z0-9._]*[a-z0-9])?)+@sha256:[a-f0-9]{64}$
                     type: string
                 type: object
               maxDuration:
                 default: 168h
                 description: MaxDuration is the longest duration an assignment may
                   request.
+                maxLength: 32
                 type: string
+                x-kubernetes-validations:
+                - message: maxDuration must be positive
+                  rule: duration(self) > duration('0s')
               namespace:
                 default: opengpuaas
                 description: |-
@@ -514,6 +527,10 @@ spec:
             - pools
             type: object
             x-kubernetes-validations:
+            - message: defaultDuration must be positive and at most maxDuration
+              rule: '!has(self.defaultDuration) || (duration(self.defaultDuration)
+                > duration(''0s'') && (!has(self.maxDuration) || duration(self.defaultDuration)
+                <= duration(self.maxDuration)))'
             - message: organisationLabel must differ from teamLabel
               rule: '!has(self.organisationLabel) || size(self.organisationLabel)
                 == 0 || self.organisationLabel != ((!has(self.teamLabel) || size(self.teamLabel)
@@ -581,29 +598,39 @@ spec:
                         description: Card is the attribute identifying the parent
                           card.
                         maxLength: 128
+                        pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
                         type: string
                       position:
                         description: |-
                           Position is the attribute giving a device's position on its card.
                           Unset: partition; empty: no position attribute.
                         maxLength: 128
+                        pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
                         type: string
                       product:
                         default: model
                         description: Product is the attribute holding the product
                           name.
                         maxLength: 128
+                        pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
                         type: string
                     type: object
                   defaultDuration:
-                    default: 24h
-                    description: DefaultDuration is the duration the portal proposes.
+                    description: |-
+                      DefaultDuration is the duration the portal proposes. Empty: 24h, or
+                      maxDuration when that is shorter.
+                    maxLength: 32
                     type: string
                   expiryGrace:
                     description: |-
                       ExpiryGrace is how long after its expiry an assignment is deleted, from
                       0 to 720h. Empty: the controller's default (72h).
+                    maxLength: 32
                     type: string
+                    x-kubernetes-validations:
+                    - message: expiryGrace must be from 0 to 720h
+                      rule: duration(self) >= duration('0s') && duration(self) <=
+                        duration('720h')
                   extendedResourceNames:
                     description: |-
                       ExtendedResourceNames are the extended resource names the pools'
@@ -626,20 +653,24 @@ spec:
                           Application is the image of the controller, the portal and the
                           short-lived allocation pod (its /usr/local/bin/hold).
                         maxLength: 512
-                        pattern: ^[^@\s]+@sha256:[a-f0-9]{64}$
+                        pattern: ^[a-zA-Z0-9]([-a-zA-Z0-9._:]*[a-zA-Z0-9])?(/[a-z0-9]([-a-z0-9._]*[a-z0-9])?)+@sha256:[a-f0-9]{64}$
                         type: string
                       oauthProxy:
                         description: OAuthProxy is the image of the portal's login
                           proxy.
                         maxLength: 512
-                        pattern: ^[^@\s]+@sha256:[a-f0-9]{64}$
+                        pattern: ^[a-zA-Z0-9]([-a-zA-Z0-9._:]*[a-zA-Z0-9])?(/[a-z0-9]([-a-z0-9._]*[a-z0-9])?)+@sha256:[a-f0-9]{64}$
                         type: string
                     type: object
                   maxDuration:
                     default: 168h
                     description: MaxDuration is the longest duration an assignment
                       may request.
+                    maxLength: 32
                     type: string
+                    x-kubernetes-validations:
+                    - message: maxDuration must be positive
+                      rule: duration(self) > duration('0s')
                   namespace:
                     default: opengpuaas
                     description: |-
@@ -988,6 +1019,10 @@ spec:
                 - pools
                 type: object
                 x-kubernetes-validations:
+                - message: defaultDuration must be positive and at most maxDuration
+                  rule: '!has(self.defaultDuration) || (duration(self.defaultDuration)
+                    > duration(''0s'') && (!has(self.maxDuration) || duration(self.defaultDuration)
+                    <= duration(self.maxDuration)))'
                 - message: organisationLabel must differ from teamLabel
                   rule: '!has(self.organisationLabel) || size(self.organisationLabel)
                     == 0 || self.organisationLabel != ((!has(self.teamLabel) || size(self.teamLabel)
