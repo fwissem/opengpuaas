@@ -282,7 +282,6 @@ func paramsData(s Settings) map[string]any {
 		"teamLabel":                s.TeamLabel,
 		"organisationLabel":        s.OrganisationLabel,
 		"newPoolsDefault":          strconv.FormatBool(s.NewPoolsDefault),
-		"maxDuration":              formatDuration(s.MaxDuration),
 		"idleThreshold":            formatDuration(s.IdleThreshold),
 		"controllerServiceAccount": serviceAccount(s.Namespace, ControllerSA),
 		"portalServiceAccount":     serviceAccount(s.Namespace, PortalSA),
@@ -455,7 +454,6 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 		args = map[string]string{
 			"--pools":                      strings.Join(s.Pools, ","),
 			"--allocation-pod-image":       s.AllocationPodImage,
-			"--max-duration":               formatDuration(s.MaxDuration),
 			"--product-attribute":          s.ProductAttribute,
 			"--card-attribute":             s.CardAttribute,
 			"--policy-params":              s.Namespace + "/" + PolicyParamsConfigMap,
@@ -472,8 +470,6 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 			"--pools":             strings.Join(s.Pools, ","),
 			"--product-attribute": s.ProductAttribute,
 			"--card-attribute":    s.CardAttribute,
-			"--default-duration":  formatDuration(s.DefaultDuration),
-			"--max-duration":      formatDuration(s.MaxDuration),
 		}
 		if s.PublicURL != "" {
 			// The portal reads its public URL at start: a change rolls it.

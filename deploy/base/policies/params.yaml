@@ -1,8 +1,8 @@
 # Parameters of gpureservation-policy, the only policy that reads this ConfigMap.
 # Keep them in step with the controller's arguments in
 # deploy/base/controller/deployment.yaml and with the literal variables of
-# the other policies: an overlay that changes --pools or --max-duration must
-# patch the same value here and there.
+# the other policies: an overlay that changes --pools must patch the same
+# value here and there.
 # policy-params-protection lets only whoever may update gpureservation-policy change
 # this ConfigMap.
 #
@@ -45,19 +45,20 @@ data:
   # The pools a GPUReservation may name in spec.pool, comma-separated: the
   # controller's --pools.
   pools: gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
-  # Longest spec.duration, unless the namespace annotation
-  # opengpuaas.io/max-duration sets another one.
-  maxDuration: 168h
   # The service level label key (it differs from teamLabel and
   # organisationLabel) and the levels, lowest first, comma-separated: the
   # first is where every namespace starts and opens the default pools; each
   # next one adds the pools whose GPUPool spec.level names it. Set by a
-  # trusted party, never by the user. Not enforced yet (step 7k1).
+  # trusted party, never by the user. A namespace without a configured level
+  # gets no GPU.
   levelLabel: opengpuaas.io/level
   levels: default,gold,premium
   # Per level, the duration the portal proposes for a Timed reservation and
-  # the longest one, counted from its creation. A renamed level renames its
-  # two keys; the operator owns both families whatever the names.
+  # the longest one, counted from its creation: gpureservation-policy and the
+  # controller bound a new request and an extension by it; a lower one never
+  # moves an end date earlier (decision 20). A missing maximum refuses new
+  # requests at that level. A renamed level renames its two keys; the
+  # operator owns both families whatever the names.
   timedDefault.default: 72h
   timedMaximum.default: 720h
   timedDefault.gold: 72h

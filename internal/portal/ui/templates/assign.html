@@ -65,7 +65,7 @@
     <div class="field">
       <label for="duration">Duration</label>
       <input type="text" id="duration" name="duration" value="{{.Duration}}" size="10" maxlength="32" required>
-      <span class="muted">for example 24h or 90m; at most {{.MaxDuration}}</span>
+      <span class="muted">for example 24h or 90m{{with .MaxDuration}}; at most {{.}}{{end}}</span>
     </div>
     <div class="field">
       <label for="name">Name (optional)</label>

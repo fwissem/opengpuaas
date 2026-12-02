@@ -96,8 +96,6 @@ type Config struct {
 	// a tainted GPU node. controller-restrictions-pods admits exactly these
 	// keys (variable allocationPodTolerationKeys). Empty: no toleration.
 	AllocationPodTolerationKeys []string
-	// MaxDuration is the longest duration an assignment may request.
-	MaxDuration time.Duration
 	// PolicyParams is the parameter ConfigMap of gpureservation-policy, from
 	// which the controller reads the team label keys and the settings. The
 	// zero name leaves the defaults.
@@ -313,9 +311,6 @@ func (c *Config) Validate() error {
 	}
 	if err := pools.ValidateTolerationKeys(c.AllocationPodTolerationKeys); err != nil {
 		errs = append(errs, fmt.Errorf("allocation pod tolerations: %w", err))
-	}
-	if c.MaxDuration <= 0 {
-		errs = append(errs, fmt.Errorf("max duration must be positive, got %s", c.MaxDuration))
 	}
 	if c.UnschedulableAfter < 0 {
 		errs = append(errs, fmt.Errorf("unschedulable delay must not be negative, got %s", c.UnschedulableAfter))

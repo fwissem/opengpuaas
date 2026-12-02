@@ -807,16 +807,6 @@ func (in *OpenGPUaaSSpec) DeepCopyInto(out *OpenGPUaaSSpec) {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
-	if in.MaxDuration != nil {
-		in, out := &in.MaxDuration, &out.MaxDuration
-		*out = new(v1.Duration)
-		**out = **in
-	}
-	if in.DefaultDuration != nil {
-		in, out := &in.DefaultDuration, &out.DefaultDuration
-		*out = new(v1.Duration)
-		**out = **in
-	}
 	if in.ExpiryGrace != nil {
 		in, out := &in.ExpiryGrace, &out.ExpiryGrace
 		*out = new(v1.Duration)

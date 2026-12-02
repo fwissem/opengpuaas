@@ -1766,7 +1766,6 @@ data:
   idleThreshold: 4h
   levelLabel: opengpuaas.io/level
   levels: default,gold,premium
-  maxDuration: 168h
   newPoolsDefault: "true"
   organisationLabel: ""
   pools: gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
@@ -1907,7 +1906,7 @@ spec:
         - --pools=gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
         - --allocation-pod-image=example.invalid/opengpuaas:latest
         - --metrics-cert-dir=/etc/metrics/tls
-        - --max-duration=168h
+        - --metrics-secure=true
         - --product-attribute=model
         - --card-attribute=uuid
         - --policy-params=opengpuaas/opengpuaas-policy-params
@@ -2003,14 +2002,14 @@ spec:
         - --tls-key-file=/etc/tls/private/tls.key
         - --health-probe-bind-address=:8081
         - --metrics-bind-address=:8444
-        - --max-duration=168h
+        - --request-timeout=15s
         - --token-header=X-Forwarded-Access-Token
         - --user-header=X-Forwarded-User
         - --oauth-client=opengpuaas
         - --pools=gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
         - --product-attribute=model
         - --card-attribute=uuid
-        - --default-duration=24h
+        - --sar-cache-ttl=30s
         - --metrics-tls-cert-file=/etc/metrics/tls/tls.crt
         - --metrics-tls-key-file=/etc/metrics/tls/tls.key
         command:
@@ -3126,25 +3125,21 @@ spec:
       + " to team " + variables.team + ": this reservation cannot be renewed; request
       a new one"'
     reason: Forbidden
-  - expression: '!variables.durationChanged || variables.maxDurationValid'
-    message: 'the maximum duration configured for this namespace is not a valid duration:
-      ask an administrator to fix the annotation opengpuaas.io/max-duration'
-    messageExpression: '"the maximum duration configured for namespace " + request.namespace
-      + " (" + variables.maxDuration + ") is not a valid duration such as 72h: ask
-      an administrator to fix the annotation opengpuaas.io/max-duration"'
-    reason: Forbidden
   - expression: '!variables.durationChanged || variables.durationValid'
     message: spec.duration must be a positive duration such as 72h
     messageExpression: '"spec.duration " + object.spec.duration + " is not a positive
       duration such as 72h"'
     reason: Forbidden
-  - expression: '!variables.durationChanged || !variables.maxDurationValid || !variables.durationValid
-      || duration(object.spec.duration) <= duration(variables.maxDuration)'
-    message: 'spec.duration exceeds the maximum allowed in this namespace: request
-      a shorter duration'
-    messageExpression: '"spec.duration " + object.spec.duration + " exceeds the maximum
-      of " + variables.maxDuration + " allowed in namespace " + request.namespace
-      + ": request a shorter duration"'
+  - expression: '!(variables.isCreate || variables.renewal) || (variables.maximumValid
+      && variables.durationValid && duration(object.spec.duration) <= duration(variables.maximum))'
+    message: 'spec.duration exceeds the maximum of this namespace''s service level,
+      or the level has none: request a shorter duration, or ask an administrator'
+    messageExpression: |-
+      !variables.levelKnown ? "namespace " + request.namespace + " has no GPU service level: ask an administrator to set it" : !variables.maximumValid ? "the Timed durations of level " + variables.level + " are not configured: ask an administrator" : "spec.duration " + object.spec.duration + " exceeds the maximum of level " + variables.level +
+
+        " (" + variables.maximum + "; the default is " +
+        (("timedDefault." + variables.level) in params.data ? params.data["timedDefault." + variables.level] : "not set") +
+        "): request at most " + variables.maximum + " in total"
     reason: Forbidden
   - expression: '!variables.poolChanged || variables.pool in variables.pools'
     message: spec.pool names a pool the GPU portal does not offer
@@ -3190,14 +3185,9 @@ spec:
     name: team
   - expression: variables.isCreate || object.spec != oldObject.spec
     name: specChanged
-  - expression: variables.isCreate || object.spec.duration != oldObject.spec.duration
+  - expression: variables.isCreate || has(object.spec.duration) != has(oldObject.spec.duration)
+      || (has(object.spec.duration) && object.spec.duration != oldObject.spec.duration)
     name: durationChanged
-  - expression: 'has(namespaceObject.metadata.annotations) && "opengpuaas.io/max-duration"
-      in namespaceObject.metadata.annotations ? namespaceObject.metadata.annotations["opengpuaas.io/max-duration"]
-      : params.data.maxDuration'
-    name: maxDuration
-  - expression: variables.maxDuration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
-    name: maxDurationValid
   - expression: has(object.spec.duration) && object.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
       && duration(object.spec.duration) > duration('0s')
     name: durationValid
