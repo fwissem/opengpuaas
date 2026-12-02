@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -445,17 +446,29 @@ func TestSettingsShowsNewPoolsDefaultAndPostsNothing(t *testing.T) {
 }
 
 // TestSettingsDoesNotOfferToFlipAnUnknownSetting: when the policy parameters
-// cannot be read the current value is unknown, so the page shows no command
-// that sets "the other" value.
+// are not configured the current value is unknown, so the page shows no
+// command that sets the other value.
 func TestSettingsDoesNotOfferToFlipAnUnknownSetting(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
-	s.kube.paramsFailFrom = 2 // the keys are read, the setting is not
+	s.srv.cfg.PolicyParams = types.NamespacedName{}
 	body := html.UnescapeString(s.do("GET", "/admin/settings", "root").Body.String())
 	if strings.Contains(body, `"newPoolsDefault"`) || strings.Contains(body, `newPoolsDefault: "`) {
 		t.Error("the page shows a command that sets newPoolsDefault though its value is unknown")
 	}
 	if !strings.Contains(body, "cannot be read now") {
 		t.Error("the page does not say the setting cannot be read")
+	}
+}
+
+func TestSettingsReadsThePolicyParametersOnce(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	before := s.kube.paramGets
+	if rec := s.do("GET", "/admin/settings", "root"); rec.Code != http.StatusOK {
+		t.Fatalf("GET /admin/settings: %d", rec.Code)
+	}
+	if n := s.kube.paramGets - before; n != 1 {
+		t.Errorf("the page read the policy parameters %d times, want 1", n)
 	}
 }

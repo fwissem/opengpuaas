@@ -338,3 +338,30 @@ func TestAdminEventOfAClusterScopedObjectIsValid(t *testing.T) {
 		t.Error("the fake accepts an event of a cluster-scoped object in another namespace")
 	}
 }
+
+func TestAdminPoolsPageSaysWhenTheNewPoolsSettingIsUnknown(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	s.kube.paramsFailFrom = 1
+	rec := s.do("GET", "/admin/pools", "root")
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || strings.Contains(body, "New pools are default") || strings.Contains(body, "New pools are not default") ||
+		!strings.Contains(body, "cannot be read now") {
+		t.Errorf("with the policy parameters unreadable: %d, the page must not state the setting", rec.Code)
+	}
+}
+
+// TestAdminPoolSaveWithoutChangeKeepsTheAnchor: both outcomes of a save lead
+// back to the card of the pool.
+func TestAdminPoolSaveWithoutChangeKeepsTheAnchor(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	rec := s.adminPost(t, "/admin/pools/pool-a", "root", poolSave("7", "enabled", "on", "default", "on"), true)
+	if loc := rec.Header().Get("Location"); loc != "/admin/pools#pool-pool-a" {
+		t.Errorf("no change leads to %q, want /admin/pools#pool-pool-a", loc)
+	}
+	rec = s.adminPost(t, "/admin/pools/pool-a", "root", poolSave("7", "enabled", "on", "teamQuota", "5"), true)
+	if loc := rec.Header().Get("Location"); loc != "/admin/pools#pool-pool-a" {
+		t.Errorf("a save leads to %q, want /admin/pools#pool-pool-a", loc)
+	}
+}

@@ -730,33 +730,94 @@ func TestAdminWritesReportEveryFailureOfTheWritePath(t *testing.T) {
 	})
 }
 
-// TestAdminQuotaNotInWholeGBIsShownExactlyAndRefused: a quota set with oc in
-// units the page does not write (1500Mi) is shown as it is in the form and
-// refused when saved back, so a save never rounds it.
-func TestAdminQuotaNotInWholeGBIsShownExactlyAndRefused(t *testing.T) {
+// TestAdminQuotaNotInWholeGBIsShownExactlyAndKept: a quota set with oc in
+// units the page does not write (1536Mi) is shown as it is in the form. Saved
+// back unchanged it is kept, so a save of something else (the display name,
+// the access) goes through; a changed value that is not whole GB is refused.
+func TestAdminQuotaNotInWholeGBIsShownExactlyAndKept(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
-	q := resource.MustParse("1500Mi")
+	q := resource.MustParse("1536Mi")
+	cp := resource.MustParse("512Mi")
 	s.kube.gpuTeams = []v1alpha1.GPUTeam{teamObject("team-a", "team-a", func(sp *v1alpha1.GPUTeamSpec) {
-		sp.Pools = []v1alpha1.TeamPool{{Pool: "pool-a", Quota: &q}}
+		sp.Pools = []v1alpha1.TeamPool{{Pool: "pool-a", Quota: &q, NamespaceCaps: []v1alpha1.NamespaceCap{{Namespace: "team-a", Memory: cp}}}}
 	})}
 	s.kube.gpuPools[0].Spec.TeamQuota = &q
 	f := formTo(t, s.do("GET", "/admin/teams/team-a", "root").Body.String(), "/admin/teams/team-a/pools/pool-a")
-	if f.Fields.Get("quota") != "1500Mi" {
-		t.Fatalf("the quota field shows %q, want 1500Mi", f.Fields.Get("quota"))
+	if f.Fields.Get("quota") != "1536Mi" || f.Fields.Get("cap.team-a") != "512Mi" {
+		t.Fatalf("the fields show %q and %q, want 1536Mi and 512Mi", f.Fields.Get("quota"), f.Fields.Get("cap.team-a"))
 	}
-	if rec := s.adminPost(t, "/admin/teams/team-a/pools/pool-a", "root", f.Fields, true); rec.Code != http.StatusUnprocessableEntity {
-		t.Errorf("saving 1500Mi back: %d, want 422", rec.Code)
+	// Unchanged: nothing is written, nothing is refused.
+	if rec := s.adminPost(t, "/admin/teams/team-a/pools/pool-a", "root", f.Fields, true); rec.Code != http.StatusSeeOther || len(s.kube.writes) != 0 {
+		t.Errorf("saving the shown values back: %d, writes %v", rec.Code, s.kube.writes)
 	}
+	// Only the access changes: the quota and the cap stay.
+	off := url.Values{}
+	for k, v := range f.Fields {
+		off[k] = v
+	}
+	off.Del("access")
+	if rec := s.adminPost(t, "/admin/teams/team-a/pools/pool-a", "root", off, true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("switching the pool off with the quota untouched: %d %s", rec.Code, mainContent(rec.Body.String()))
+	}
+	got := s.kube.team("team-a").Spec.Pools[0]
+	if got.Access != v1alpha1.PoolAccessOff || got.Quota == nil || got.Quota.Cmp(q) != 0 || got.NamespaceCaps[0].Memory.Cmp(cp) != 0 {
+		t.Errorf("after the switch: %+v, want the quota and the cap kept", got)
+	}
+	// A changed value that is not whole GB is refused.
+	bad := url.Values{}
+	for k, v := range f.Fields {
+		bad[k] = v
+	}
+	bad.Set("resourceVersion", s.kube.team("team-a").ResourceVersion)
+	bad.Set("quota", "1600Mi")
+	if rec := s.adminPost(t, "/admin/teams/team-a/pools/pool-a", "root", bad, true); rec.Code != http.StatusUnprocessableEntity {
+		t.Errorf("a changed quota of 1600Mi: %d, want 422", rec.Code)
+	}
+	// The pool page: a save of the display name alone keeps the quota set with oc.
 	pf := formTo(t, s.do("GET", "/admin/pools", "root").Body.String(), "/admin/pools/pool-a")
-	if pf.Fields.Get("teamQuota") != "1500Mi" {
-		t.Fatalf("the pool's quota field shows %q, want 1500Mi", pf.Fields.Get("teamQuota"))
+	if pf.Fields.Get("teamQuota") != "1536Mi" {
+		t.Fatalf("the pool quota field shows %q, want 1536Mi", pf.Fields.Get("teamQuota"))
 	}
+	pf.Fields.Set("displayName", "Renamed")
+	if rec := s.adminPost(t, "/admin/pools/pool-a", "root", pf.Fields, true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("a save of the display name alone: %d %s", rec.Code, mainContent(rec.Body.String()))
+	}
+	if sp := s.kube.pool("pool-a").Spec; sp.DisplayName != "Renamed" || sp.TeamQuota == nil || sp.TeamQuota.Cmp(q) != 0 {
+		t.Errorf("pool spec after the rename: %+v, want the quota kept", sp)
+	}
+	pf.Fields.Set("resourceVersion", s.kube.pool("pool-a").ResourceVersion)
+	pf.Fields.Set("teamQuota", "1600Mi")
 	if rec := s.adminPost(t, "/admin/pools/pool-a", "root", pf.Fields, true); rec.Code != http.StatusUnprocessableEntity {
-		t.Errorf("saving 1500Mi back on the pool: %d, want 422", rec.Code)
+		t.Errorf("a changed pool quota of 1600Mi: %d, want 422", rec.Code)
 	}
-	if len(s.kube.writes) != 0 {
-		t.Errorf("written: %v", s.kube.writes)
+}
+
+// TestAdminTeamPoolSaveThatChangesNothingVisibleWritesNothing: an entry oc
+// left with no access, quota or caps, and an On on a default pool (shown as
+// checked, as an entry that follows the default would be), are saved as they
+// are shown without a write, a trail entry or an event.
+func TestAdminTeamPoolSaveThatChangesNothingVisibleWritesNothing(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name string
+		pool v1alpha1.TeamPool
+	}{
+		{"an empty entry", v1alpha1.TeamPool{Pool: "pool-a"}},
+		{"On on a default pool", v1alpha1.TeamPool{Pool: "pool-a", Access: v1alpha1.PoolAccessOn}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := newWriteServer(t)
+			s.kube.gpuTeams = []v1alpha1.GPUTeam{teamObject("team-a", "team-a", func(sp *v1alpha1.GPUTeamSpec) {
+				sp.Pools = []v1alpha1.TeamPool{tt.pool}
+			})}
+			f := formTo(t, s.do("GET", "/admin/teams/team-a", "root").Body.String(), "/admin/teams/team-a/pools/pool-a")
+			rec := s.adminPost(t, "/admin/teams/team-a/pools/pool-a", "root", f.Fields, true)
+			if rec.Code != http.StatusSeeOther || len(s.kube.writes) != 0 || len(s.kube.recorded) != 0 {
+				t.Errorf("a save of what is shown: %d, writes %v, events %d", rec.Code, s.kube.writes, len(s.kube.recorded))
+			}
+		})
 	}
 }
 

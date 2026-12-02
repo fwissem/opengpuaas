@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -428,46 +429,40 @@ func (s *Server) historyEvents(ctx context.Context) ([]eventView, bool, error) {
 		{kindGPUPool, metav1.NamespaceDefault},
 		{kindGPUTeam, metav1.NamespaceDefault},
 	}
+	// The lists run together: the page waits for the slowest, not for their sum.
+	type result struct {
+		views  []eventView
+		capped bool
+	}
+	results := make([]result, len(sources))
+	var g errgroup.Group
+	for n, src := range sources {
+		g.Go(func() error {
+			opts := []client.ListOption{client.MatchingFields{"involvedObject.kind": src.kind}, client.Limit(eventPageSize)}
+			if src.ns != "" {
+				opts = append(opts, client.InNamespace(src.ns))
+			}
+			var list corev1.EventList
+			if err := s.kube.List(ctx, &list, opts...); err != nil {
+				return err
+			}
+			results[n].capped = list.Continue != ""
+			for i := range list.Items {
+				if v, ok := eventViewOf(&list.Items[i], src.kind); ok {
+					results[n].views = append(results[n].views, v)
+				}
+			}
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, false, err
+	}
 	var out []eventView
 	capped := false
-	for _, src := range sources {
-		opts := []client.ListOption{client.MatchingFields{"involvedObject.kind": src.kind}, client.Limit(eventPageSize)}
-		if src.ns != "" {
-			opts = append(opts, client.InNamespace(src.ns))
-		}
-		var list corev1.EventList
-		if err := s.kube.List(ctx, &list, opts...); err != nil {
-			return nil, false, err
-		}
-		capped = capped || list.Continue != ""
-		for i := range list.Items {
-			e := &list.Items[i]
-			ours := strings.HasPrefix(e.InvolvedObject.APIVersion, v1alpha1.GroupVersion.Group+"/")
-			if e.InvolvedObject.Kind != src.kind || !ours {
-				continue
-			}
-			when := e.LastTimestamp.Time
-			if when.IsZero() {
-				when = e.EventTime.Time
-			}
-			if when.IsZero() {
-				when = e.CreationTimestamp.Time
-			}
-			source := e.ReportingController
-			if source == "" {
-				source = e.Source.Component
-			}
-			label := e.InvolvedObject.Namespace + "/" + e.InvolvedObject.Name
-			if src.kind != kindGPUReservation {
-				label = src.kind + " " + e.InvolvedObject.Name
-			}
-			out = append(out, eventView{
-				Type: e.Type, Reason: e.Reason, Message: truncateMessage(e.Message),
-				Namespace: e.InvolvedObject.Namespace, Name: e.InvolvedObject.Name, Object: label,
-				When: when.UTC().Format("2006-01-02 15:04:05 UTC"), Count: max(e.Count, 1), when: when,
-				Source: source, Unverified: source != eventComponent && source != controller.ControllerName,
-			})
-		}
+	for _, r := range results {
+		out = append(out, r.views...)
+		capped = capped || r.capped
 	}
 	slices.SortStableFunc(out, func(a, b eventView) int { return b.when.Compare(a.when) })
 	if len(out) > historySize {
@@ -552,4 +547,34 @@ func (s *Server) userEvent(ctx context.Context, ga *v1alpha1.GPUReservation, rea
 	if err := s.recordEvent(ctx, assignmentRef(ga), reason, msg); err != nil {
 		s.log.Warn("recording an event failed", "namespace", ga.Namespace, "object", ga.Name, "reason", reason, "error", err)
 	}
+}
+
+// eventViewOf is the row of event e for the history of kind, false when e is
+// not an event of that kind of this API.
+func eventViewOf(e *corev1.Event, kind string) (eventView, bool) {
+	ours := strings.HasPrefix(e.InvolvedObject.APIVersion, v1alpha1.GroupVersion.Group+"/")
+	if e.InvolvedObject.Kind != kind || !ours {
+		return eventView{}, false
+	}
+	when := e.LastTimestamp.Time
+	if when.IsZero() {
+		when = e.EventTime.Time
+	}
+	if when.IsZero() {
+		when = e.CreationTimestamp.Time
+	}
+	source := e.ReportingController
+	if source == "" {
+		source = e.Source.Component
+	}
+	label := e.InvolvedObject.Namespace + "/" + e.InvolvedObject.Name
+	if kind != kindGPUReservation {
+		label = kind + " " + e.InvolvedObject.Name
+	}
+	return eventView{
+		Type: e.Type, Reason: e.Reason, Message: truncateMessage(e.Message),
+		Namespace: e.InvolvedObject.Namespace, Name: e.InvolvedObject.Name, Object: label,
+		When: when.UTC().Format("2006-01-02 15:04:05 UTC"), Count: max(e.Count, 1), when: when,
+		Source: source, Unverified: source != eventComponent && source != controller.ControllerName,
+	}, true
 }

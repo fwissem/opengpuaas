@@ -328,6 +328,9 @@ type adminPoolsPage struct {
 	// default (open to every team) or not. Read only here; the Settings page
 	// shows how a cluster administrator changes it.
 	NewPoolsDefault bool
+	// NewPoolsKnown is false when the policy parameters cannot be read: the
+	// setting is then not stated.
+	NewPoolsKnown bool
 	// Rows are the listed pools, with the form of each one that has a GPUPool.
 	Rows []poolAdmin
 	// PoolsProblem says why no --pools arg and no overlay patches are shown:
@@ -376,6 +379,7 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 		s.refuseUnavailable(w, r)
 		return
 	}
+	page.NewPoolsKnown = params != nil
 	page.NewPoolsDefault = params == nil || params[teams.ParamNewPoolsDefault] != "false"
 	page.Rows = poolRows(inv, objs.Items)
 	data, ok := s.adminPage(w, r, id, "pools")
@@ -458,6 +462,18 @@ func parseGB(v string) (*resource.Quantity, error) {
 		return nil, errQuota
 	}
 	return resource.NewQuantity(int64(n)<<30, resource.BinarySI), nil
+}
+
+// parseGBKeep is parseGB for a field the form showed with gbField(current): a
+// value left as shown keeps current, even when it is not a whole number of GB
+// (set with oc, which the page cannot write), so saving something else does
+// not refuse it; only a changed value is read as whole GB.
+func parseGBKeep(v string, current *resource.Quantity) (*resource.Quantity, error) {
+	if current != nil && strings.TrimSpace(v) == gbField(current) {
+		keep := current.DeepCopy()
+		return &keep, nil
+	}
+	return parseGB(v)
 }
 
 // wholeGB tells whether q is a whole number of GB.
@@ -547,7 +563,7 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 	next.Spec.Default = r.PostForm.Get(formDefault) != ""
 	var err error
 	if err = validDisplayName(next.Spec.DisplayName); err == nil {
-		next.Spec.TeamQuota, err = parseGB(r.PostForm.Get(formTeamQuota))
+		next.Spec.TeamQuota, err = parseGBKeep(r.PostForm.Get(formTeamQuota), gp.Spec.TeamQuota)
 	}
 	if err != nil {
 		s.adminRefuse(w, r, id, routeAdminPools, "Back to the pools",
@@ -555,7 +571,7 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 		return
 	}
 	if equality.Semantic.DeepEqual(gp.Spec, next.Spec) {
-		redirectDone(w, r, routeAdminPools, "no-change")
+		redirectDone(w, r, routeAdminPools+"#pool-"+name, "no-change")
 		return
 	}
 	what := poolChange(name, gp.Spec, next.Spec)

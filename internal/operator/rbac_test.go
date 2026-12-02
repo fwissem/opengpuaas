@@ -237,7 +237,7 @@ func TestOwnRulesGolden(t *testing.T) {
 
 // TestGPUPoolRights pins who may do what with GPUPool (docs/architecture.md,
 // steps 4 and 6): the controller creates the objects and writes their status,
-// never their spec; the portal writes the spec (update, patch) after a fresh
+// never their spec; the portal writes the spec (update, never patch) after a fresh
 // administrator check and never creates, deletes or writes the status; the
 // administrators' role only reads; and the operator may get any GPUPool,
 // which the API server asks of whoever writes a policy that reads them. It

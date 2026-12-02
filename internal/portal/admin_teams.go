@@ -14,6 +14,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -41,6 +42,10 @@ type teamData struct {
 	keys teams.Keys
 	snap *teams.Teams
 	objs []v1alpha1.GPUTeam
+	// names are the teams of the labels and of the objects, sorted, and
+	// nameSet the same as a set.
+	names   []string
+	nameSet map[string]bool
 }
 
 func (s *Server) readTeams(ctx context.Context) (*teamData, error) {
@@ -56,21 +61,21 @@ func (s *Server) readTeams(ctx context.Context) (*teamData, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &teamData{keys: keys, snap: teams.Resolve(keys, objectMetas(list.Items)), objs: objs}, nil
-}
-
-// names are the teams of the namespaces' labels and of the GPUTeam objects,
-// sorted.
-func (d *teamData) names() []string {
+	d := &teamData{keys: keys, snap: teams.Resolve(keys, objectMetas(list.Items)), objs: objs}
 	all := slices.Clone(d.snap.Names())
 	for i := range d.objs {
 		all = append(all, d.objs[i].Spec.Team)
 	}
 	slices.Sort(all)
-	return slices.Compact(all)
+	d.names = slices.Compact(all)
+	d.nameSet = make(map[string]bool, len(d.names))
+	for _, n := range d.names {
+		d.nameSet[n] = true
+	}
+	return d, nil
 }
 
-func (d *teamData) known(team string) bool { return slices.Contains(d.names(), team) }
+func (d *teamData) known(team string) bool { return d.nameSet[team] }
 
 // objectsOf returns the GPUTeam objects that name team (spec.team), by their
 // place in d.objs.
@@ -162,7 +167,7 @@ func (s *Server) handleAdminTeamsPage(w http.ResponseWriter, r *http.Request) {
 	page := &adminTeamsPage{OrgOn: td.keys.Org != "", AsOf: asOf(inv)}
 	// Only the rows the page shows are built, each from the objects of its
 	// team, found in one pass over the GPUTeams.
-	names := td.names()
+	names := td.names
 	total := len(names)
 	names = names[:min(total, settingsRowCap)]
 	byTeam := map[string][]v1alpha1.GPUTeam{}
@@ -402,18 +407,24 @@ func (s *Server) beginTeamWrite(w http.ResponseWriter, r *http.Request, id auth.
 	return tw
 }
 
-// entry returns the settings of pool in the spec, and where they are.
-func (tw *teamWrite) entry(pool string) (v1alpha1.TeamPool, int) {
-	if i := slices.IndexFunc(tw.spec.Pools, func(p v1alpha1.TeamPool) bool { return p.Pool == pool }); i >= 0 {
-		return *tw.spec.Pools[i].DeepCopy(), i
+// index is where the settings of pool are in the spec, -1 when it has none.
+func (tw *teamWrite) index(pool string) int {
+	return slices.IndexFunc(tw.spec.Pools, func(p v1alpha1.TeamPool) bool { return p.Pool == pool })
+}
+
+// entry returns a copy of the settings of pool in the spec (none: an empty
+// entry).
+func (tw *teamWrite) entry(pool string) v1alpha1.TeamPool {
+	if i := tw.index(pool); i >= 0 {
+		return *tw.spec.Pools[i].DeepCopy()
 	}
-	return v1alpha1.TeamPool{Pool: pool}, -1
+	return v1alpha1.TeamPool{Pool: pool}
 }
 
 // setEntry puts e in the spec; an entry that says nothing (it follows the
 // pool in everything) is removed, as is none at all.
 func (tw *teamWrite) setEntry(e v1alpha1.TeamPool) {
-	_, i := tw.entry(e.Pool)
+	i := tw.index(e.Pool)
 	empty := e.Access == "" && e.Quota == nil && len(e.NamespaceCaps) == 0
 	switch {
 	case i >= 0 && empty:
@@ -493,26 +504,34 @@ func (s *Server) handleAdminTeamPoolSave(w http.ResponseWriter, r *http.Request,
 		tw.refuse(http.StatusConflict, changedTitle, changedAdminText)
 		return
 	}
-	old, _ := tw.entry(pool)
+	old := tw.entry(pool)
 	next := *old.DeepCopy()
 	open := r.PostForm.Get(formAccess) != ""
 	switch {
+	case open == openSwitch(poolDefault, old.Access):
+		// The switch is as it was drawn: the access stays what it is (an On
+		// on a default pool is as open as no access at all).
 	case poolDefault && open:
 		next.Access = ""
 	case poolDefault:
 		next.Access = v1alpha1.PoolAccessOff
 	case open:
 		next.Access = v1alpha1.PoolAccessOn
-	case next.Access != v1alpha1.PoolAccessOff:
+	default:
 		next.Access = ""
 	}
 	var err error
-	if next.Quota, err = parseGB(r.PostForm.Get(formQuota)); err != nil {
+	if next.Quota, err = parseGBKeep(r.PostForm.Get(formQuota), old.Quota); err != nil {
 		tw.refuse(http.StatusUnprocessableEntity, invalidTitle, "The quota: "+err.Error()+".")
 		return
 	}
 	if err := tw.setCaps(&next); err != nil {
 		tw.refuse(http.StatusUnprocessableEntity, invalidTitle, err.Error()+".")
+		return
+	}
+	if sameEntry(old, next) {
+		// Nothing the admin can see changed: no write, whatever oc left in the entry.
+		tw.commit(r.Context(), "")
 		return
 	}
 	tw.setEntry(next)
@@ -565,7 +584,11 @@ func (tw *teamWrite) setCaps(e *v1alpha1.TeamPool) error {
 			return fmt.Errorf("a cap can be set only for a namespace of team %s, and %q is not one",
 				tw.team, shorten(ns, 63))
 		}
-		q, err := parseGB(tw.r.PostForm.Get(k))
+		var current *resource.Quantity
+		if i := slices.IndexFunc(e.NamespaceCaps, func(c v1alpha1.NamespaceCap) bool { return c.Namespace == ns }); i >= 0 {
+			current = &e.NamespaceCaps[i].Memory
+		}
+		q, err := parseGBKeep(tw.r.PostForm.Get(k), current)
 		if err != nil {
 			return fmt.Errorf("the cap of %s: %w", ns, err)
 		}
@@ -581,6 +604,15 @@ func (tw *teamWrite) setCaps(e *v1alpha1.TeamPool) error {
 		e.NamespaceCaps = nil
 	}
 	return nil
+}
+
+// sameEntry tells that two settings of a pool are the same as far as the
+// page shows them: the caps in any order.
+func sameEntry(a, b v1alpha1.TeamPool) bool {
+	a, b = *a.DeepCopy(), *b.DeepCopy()
+	sortCaps(a.NamespaceCaps)
+	sortCaps(b.NamespaceCaps)
+	return equality.Semantic.DeepEqual(a, b)
 }
 
 // teamPoolChange says what a save changed in a team's pool, for the trail
@@ -634,7 +666,7 @@ func (s *Server) handleAdminTeamPoolsOff(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	for _, pool := range s.cfg.Pools {
-		e, _ := tw.entry(pool)
+		e := tw.entry(pool)
 		e.Access = v1alpha1.PoolAccessOff
 		tw.setEntry(e)
 	}
