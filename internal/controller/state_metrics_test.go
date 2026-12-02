@@ -30,7 +30,6 @@ import (
 type listReader struct {
 	namespaces  []corev1.Namespace
 	assignments []v1alpha1.GPUReservation
-	quotas      []corev1.ResourceQuota
 }
 
 func (r *listReader) Get(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error {
@@ -53,8 +52,6 @@ func (r *listReader) List(_ context.Context, list client.ObjectList, opts ...cli
 		}
 	case *v1alpha1.GPUReservationList:
 		l.Items = append(l.Items, r.assignments...)
-	case *corev1.ResourceQuotaList:
-		l.Items = append(l.Items, r.quotas...)
 	default:
 		return fmt.Errorf("list %T is not supported", list)
 	}
@@ -125,24 +122,9 @@ func stateAssignment(ns, name, pool, memory string, phase v1alpha1.GPUReservatio
 	return ga
 }
 
-func deviceQuota(ns, name string, hard, used map[string]int64, scoped bool) corev1.ResourceQuota {
-	q := corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}
-	q.Status.Hard, q.Status.Used = corev1.ResourceList{}, corev1.ResourceList{}
-	for pool, n := range hard {
-		q.Status.Hard[quotaResource(pool)] = *resource.NewQuantity(n, resource.DecimalSI)
-	}
-	for pool, n := range used {
-		q.Status.Used[quotaResource(pool)] = *resource.NewQuantity(n, resource.DecimalSI)
-	}
-	if scoped {
-		q.Spec.Scopes = []corev1.ResourceQuotaScope{corev1.ResourceQuotaScopeBestEffort}
-	}
-	return q
-}
-
 // TestStateCollector checks the gauges computed from the cache: the
 // assignments by phase, pool, size and namespace, the expiring and expired
-// counts, and the device quotas.
+// counts.
 func TestStateCollector(t *testing.T) {
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	setPublishedSizes(stateTestPool, []resource.Quantity{resource.MustParse("10Gi"), resource.MustParse("20Gi")})
@@ -183,16 +165,6 @@ func TestStateCollector(t *testing.T) {
 			stateAssignment("left-team", "g", stateTestPoolB, "40Gi", v1alpha1.PhaseReserved, now.Add(-time.Minute)),
 			deleted, failed, refused, unreconciled,
 		},
-		quotas: []corev1.ResourceQuota{
-			deviceQuota("team-x", "gpu", map[string]int64{stateTestPool: 4, stateTestPoolB: 1}, map[string]int64{stateTestPool: 3, stateTestPoolB: 0}, false),
-			// A smaller limit binds.
-			deviceQuota("team-x", "gpu-tight", map[string]int64{stateTestPool: 2}, map[string]int64{stateTestPool: 2}, false),
-			// Scoped quotas never charge claims.
-			deviceQuota("team-y", "scoped", map[string]int64{stateTestPool: 1}, nil, true),
-			// Usage not computed yet: only the limit.
-			deviceQuota("team-y", "gpu", map[string]int64{stateTestPoolB: 2}, nil, false),
-			deviceQuota("outside", "gpu", map[string]int64{stateTestPool: 9}, map[string]int64{stateTestPool: 0}, false),
-		},
 	}
 	c := &stateCollector{now: func() time.Time { return now }}
 	c.setSource(&stateSource{reader: reader, pools: []string{stateTestPool, stateTestPoolB}, keys: stateKeys})
@@ -227,15 +199,6 @@ func TestStateCollector(t *testing.T) {
 		"namespace=left-team,pool=" + b + "=1",
 		"namespace=team-x,pool=" + a + "=1",
 		"namespace=team-y,pool=" + a + "=0",
-	})
-	check(metricQuotaHard, []string{
-		"namespace=team-x,pool=" + a + "=2",
-		"namespace=team-x,pool=" + b + "=1",
-		"namespace=team-y,pool=" + b + "=2",
-	})
-	check(metricQuotaUsed, []string{
-		"namespace=team-x,pool=" + a + "=2",
-		"namespace=team-x,pool=" + b + "=0",
 	})
 
 	// A day later the expiring assignments have ended and b is expiring.

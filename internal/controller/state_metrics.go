@@ -30,8 +30,6 @@ const (
 	metricAssignments         = "opengpuaas_assignments"
 	metricAssignmentsExpiring = "opengpuaas_assignments_expiring"
 	metricAssignmentsExpired  = "opengpuaas_assignments_expired"
-	metricQuotaHard           = "opengpuaas_quota_hard_devices"
-	metricQuotaUsed           = "opengpuaas_quota_used_devices"
 	metricTimeToReserved      = "opengpuaas_time_to_reserved_seconds"
 
 	// ExpiringWindow is how close to its end an assignment counts as
@@ -58,12 +56,6 @@ var (
 	expiredDesc = prometheus.NewDesc(metricAssignmentsExpired,
 		"GPUReservations of a pool and namespace whose status.expiresAt has passed. Failed and deleted assignments are not counted.",
 		[]string{"pool", "namespace"}, nil)
-	quotaHardDesc = prometheus.NewDesc(metricQuotaHard,
-		"The device limit of a pool in a namespace: the smallest hard limit of <pool>.deviceclass.resource.k8s.io/devices among the unscoped ResourceQuotas of the namespace.",
-		[]string{"namespace", "pool"}, nil)
-	quotaUsedDesc = prometheus.NewDesc(metricQuotaUsed,
-		"The devices of a pool a namespace uses, as counted by the ResourceQuota whose limit opengpuaas_quota_hard_devices reports.",
-		[]string{"namespace", "pool"}, nil)
 
 	timeToReserved = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name: metricTimeToReserved,
@@ -155,7 +147,7 @@ func (c *stateCollector) setSource(src *stateSource) {
 
 // Describe implements prometheus.Collector.
 func (c *stateCollector) Describe(ch chan<- *prometheus.Desc) {
-	for _, d := range []*prometheus.Desc{assignmentsDesc, expiringDesc, expiredDesc, quotaHardDesc, quotaUsedDesc} {
+	for _, d := range []*prometheus.Desc{assignmentsDesc, expiringDesc, expiredDesc} {
 		ch <- d
 	}
 }
@@ -263,47 +255,6 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 		ch <- prometheus.MustNewConstMetric(expiredDesc, prometheus.GaugeValue, float64(n), k.pool, k.namespace)
 	}
 
-	var quotas corev1.ResourceQuotaList
-	if err := src.reader.List(ctx, &quotas); err != nil {
-		return err
-	}
-	type usage struct {
-		hard resource.Quantity
-		used *resource.Quantity
-	}
-	limits := map[poolNamespace]*usage{}
-	for i := range quotas.Items {
-		q := &quotas.Items[i]
-		// Quotas with scopes never charge claims (exhaustedQuota).
-		if !namespaces[q.Namespace] || len(q.Spec.Scopes) > 0 || q.Spec.ScopeSelector != nil {
-			continue
-		}
-		for _, pool := range src.pools {
-			name := quotaResource(pool)
-			hard, ok := q.Status.Hard[name]
-			if !ok {
-				if hard, ok = q.Spec.Hard[name]; !ok {
-					continue
-				}
-			}
-			k := poolNamespace{pool, q.Namespace}
-			// The smallest limit binds.
-			if u := limits[k]; u != nil && u.hard.Cmp(hard) <= 0 {
-				continue
-			}
-			u := &usage{hard: hard}
-			if used, ok := q.Status.Used[name]; ok {
-				u.used = &used
-			}
-			limits[k] = u
-		}
-	}
-	for k, u := range limits {
-		ch <- prometheus.MustNewConstMetric(quotaHardDesc, prometheus.GaugeValue, u.hard.AsApproximateFloat64(), k.namespace, k.pool)
-		if u.used != nil {
-			ch <- prometheus.MustNewConstMetric(quotaUsedDesc, prometheus.GaugeValue, u.used.AsApproximateFloat64(), k.namespace, k.pool)
-		}
-	}
 	return nil
 }
 

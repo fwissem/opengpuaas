@@ -1,0 +1,271 @@
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/quota"
+	"github.com/fwissem/opengpuaas/internal/teams"
+)
+
+// A team's access to a pool and its quota there (docs/architecture.md
+// section 5): the controller is the only authority. It decides a new
+// placement under the pool's lock (ensureClaim) and reports both rules on
+// every admitted reservation with the PoolAccess and WithinQuota conditions,
+// which hold a renewal while False. A rule change deletes, stops or shortens
+// nothing.
+
+// gpuReservationPoolField indexes GPUReservations by spec.pool, so that the
+// usage of a pool is read from the reservations of that pool only.
+const gpuReservationPoolField = "spec.pool"
+
+// eventPoolNotOpen is the Warning event of a request held by PoolNotOpen.
+const eventPoolNotOpen = v1alpha1.ReasonPoolNotOpen
+
+// poolAccess resolves a team's access to a pool (pools.ForTeam) from the
+// cached GPUPools and the team's GPUTeams. A listed pool without a GPUPool
+// takes the newPoolsDefault setting; a kind the API server does not serve
+// counts as no object.
+func (r *GPUReservationReconciler) poolAccess(ctx context.Context, pool, team string) (pools.Access, error) {
+	var gps v1alpha1.GPUPoolList
+	if err := r.client.List(ctx, &gps); err != nil && !meta.IsNoMatchError(err) {
+		return pools.Access{}, fmt.Errorf("list GPUPools: %w", err)
+	}
+	var gts v1alpha1.GPUTeamList
+	if err := r.client.List(ctx, &gts, client.MatchingFields{gpuTeamTeamField: team}); err != nil && !meta.IsNoMatchError(err) {
+		return pools.Access{}, fmt.Errorf("list the GPUTeams of team %s: %w", team, err)
+	}
+	opts := pools.CatalogOptions{NewPoolsDefault: r.teamPublisher.Settings().NewPoolsDefault}
+	p, _ := pools.NewCatalog(r.cfg.Pools, gps.Items, nil, opts).Pool(pool)
+	p.Name = pool
+	return pools.ForTeam(p, teams.Lookup(gts.Items, team)), nil
+}
+
+// poolNotOpen holds back a request for a pool that is not open to its team.
+// The GPUPool and GPUTeam watches requeue it.
+func (r *GPUReservationReconciler) poolNotOpen(ga *v1alpha1.GPUReservation, a pools.Access) {
+	msg := poolNotOpenMessage(ga, a)
+	if reservedReason(ga) != v1alpha1.ReasonPoolNotOpen {
+		r.recorder.Event(ga, corev1.EventTypeWarning, eventPoolNotOpen, msg)
+		r.count(func() { countRejection(v1alpha1.ReasonPoolNotOpen) })
+	}
+	r.setPending(ga, v1alpha1.ReasonPoolNotOpen, msg)
+}
+
+func poolNotOpenMessage(ga *v1alpha1.GPUReservation, a pools.Access) string {
+	if a.Why == v1alpha1.UsageAccessSwitchedOff {
+		return fmt.Sprintf("pool %s is not open to team %s: an administrator switched it off for the team; "+
+			"the request waits until it is switched on again", ga.Spec.Pool, ga.Status.Team)
+	}
+	return fmt.Sprintf("pool %s is not open to team %s: it is not a default pool and not granted to the team; "+
+		"the request waits until an administrator grants it or marks it default", ga.Spec.Pool, ga.Status.Team)
+}
+
+// overQuota refuses a request over its team's quota or its namespace's cap:
+// Failed, for good (no queue for quota).
+func (r *GPUReservationReconciler) overQuota(ga *v1alpha1.GPUReservation, msg string) {
+	r.reject(ga, v1alpha1.ReasonOverQuota, msg)
+	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model, ga.Status.Card, ga.Status.ReadableDevice = "", "", "", "", ""
+	ga.Status.Consumers = nil
+}
+
+// namespaceResourceQuota holds back a request whose claim a site's own
+// ResourceQuota refused; it is retried after quotaRequeue.
+func (r *GPUReservationReconciler) namespaceResourceQuota(ga *v1alpha1.GPUReservation, apiMsg string) {
+	msg := fmt.Sprintf("a ResourceQuota of namespace %s refuses the claim: %s; the request waits and is retried", ga.Namespace, apiMsg)
+	if reservedReason(ga) != v1alpha1.ReasonNamespaceResourceQuota {
+		r.recorder.Event(ga, corev1.EventTypeWarning, v1alpha1.ReasonNamespaceResourceQuota, msg)
+		r.count(func() { countRejection(v1alpha1.ReasonNamespaceResourceQuota) })
+	}
+	r.setPending(ga, v1alpha1.ReasonNamespaceResourceQuota, msg)
+}
+
+// poolRulesState is what the pool's access and the team's quota say of an
+// admitted assignment, read without the pool's lock: it is for display and
+// renewal, never for a placement.
+type poolRulesState struct {
+	// skip: no team now, or a failed assignment; the conditions stay as
+	// they are and hold nothing (TeamAccess does).
+	skip   bool
+	team   string
+	access pools.Access
+	// over is "", ReasonOverQuota or ReasonOverNamespaceCap; overMsg gives
+	// the figures.
+	over, overMsg string
+	// accessErr and usageErr are failed reads; the reconcile returns them.
+	accessErr, usageErr error
+	err                 error
+}
+
+// renewable reports whether the rules allow a renewal: the pool is open and
+// the team is not over (used > limit, strictly), both known.
+func (s poolRulesState) renewable() bool {
+	return s.skip || (s.err == nil && s.access.Open && s.over == "")
+}
+
+// poolRules reads the access of the namespace's current team to the pool
+// and the team's usage there (claim-based holdings, as under the lock).
+func (r *GPUReservationReconciler) poolRules(ctx context.Context, ga *v1alpha1.GPUReservation, team teamAccessState) poolRulesState {
+	if team.current == "" || team.err != nil || ga.Status.Phase == v1alpha1.PhaseFailed {
+		return poolRulesState{skip: true}
+	}
+	s := poolRulesState{team: team.current}
+	s.access, s.accessErr = r.poolAccess(ctx, ga.Spec.Pool, team.current)
+	if s.accessErr == nil {
+		s.over, s.overMsg, s.usageErr = r.overLimit(ctx, ga, team.current, s.access)
+	}
+	s.err = errors.Join(s.accessErr, s.usageErr)
+	return s
+}
+
+// overLimit says whether the team is over its limit in the pool, or the
+// namespace over its cap, with the figures.
+func (r *GPUReservationReconciler) overLimit(ctx context.Context, ga *v1alpha1.GPUReservation, team string, a pools.Access) (string, string, error) {
+	if a.Limit == nil && len(a.Caps) == 0 {
+		return "", "", nil
+	}
+	keys, known := r.teamPublisher.Keys()
+	if !known {
+		return "", "", nil
+	}
+	var list v1alpha1.GPUReservationList
+	if err := r.client.List(ctx, &list, client.MatchingFields{gpuReservationPoolField: ga.Spec.Pool}); err != nil {
+		return "", "", fmt.Errorf("list the reservations of pool %s: %w", ga.Spec.Pool, err)
+	}
+	held, err := holdings(ctx, r.client, keys, ga.Spec.Pool, list.Items, "", claimHeld(ctx, r.client))
+	if err != nil {
+		return "", "", err
+	}
+	used, over, by := quota.Usage(quota.Limits{Team: a.Limit, Caps: a.Caps}, held[ga.Spec.Pool][team])
+	if over {
+		return v1alpha1.ReasonOverQuota, fmt.Sprintf("team %s holds %s in pool %s, over its limit of %s",
+			team, used.String(), ga.Spec.Pool, a.Limit.String()), nil
+	}
+	for _, n := range by {
+		if n.Namespace == ga.Namespace && n.Cap != nil && n.Used.Cmp(*n.Cap) > 0 {
+			return v1alpha1.ReasonOverNamespaceCap, fmt.Sprintf("namespace %s holds %s in pool %s, over its cap of %s set by team %s",
+				ga.Namespace, n.Used.String(), ga.Spec.Pool, n.Cap.String(), team), nil
+		}
+	}
+	return "", "", nil
+}
+
+// applyPoolRules sets the PoolAccess and WithinQuota conditions
+// (applySwitch). pending is the expiry of a renewal held back; a False
+// condition says so. A failed read leaves WithinQuota as it is and sets
+// PoolAccess Unknown (AccessUnreadable) when the access could not be read.
+func (r *GPUReservationReconciler) applyPoolRules(ga *v1alpha1.GPUReservation, s poolRulesState, pending *time.Time) {
+	if s.skip {
+		return
+	}
+	held := ""
+	if pending != nil {
+		held = fmt.Sprintf("; renewal pending: spec.duration asks for an expiry at %s, applied once the rule allows it", pending.Format(time.RFC3339))
+	}
+	pool := ga.Spec.Pool
+	if s.accessErr != nil {
+		setCondition(ga, v1alpha1.ConditionPoolAccess, metav1.ConditionUnknown, v1alpha1.ReasonAccessUnreadable,
+			fmt.Sprintf("whether pool %s is open to team %s is not known: %v%s", pool, s.team, s.accessErr, held))
+		return
+	}
+	runs := fmt.Sprintf("this assignment keeps running until it expires at %s; it cannot be renewed", expiryText(ga))
+	off := fmt.Sprintf("pool %s is not open to team %s (%s): %s and new requests wait", pool, s.team, s.access.Why, runs)
+	if reservedReason(ga) == v1alpha1.ReasonPoolNotOpen {
+		off = poolNotOpenMessage(ga, s.access)
+	}
+	r.applySwitch(ga, switchState{
+		condition: v1alpha1.ConditionPoolAccess,
+		onReason:  v1alpha1.ReasonPoolOpen, offReason: s.access.Why,
+		onEvent: v1alpha1.ReasonPoolOpen, offEvent: s.access.Why,
+		onMsg:  fmt.Sprintf("pool %s is open to team %s (%s)", pool, s.team, s.access.Why),
+		offMsg: off + held,
+	}, s.access.Open)
+	if s.usageErr != nil {
+		return
+	}
+	offReason := s.over
+	if offReason == "" {
+		offReason = v1alpha1.ReasonOverQuota
+	}
+	r.applySwitch(ga, switchState{
+		condition: v1alpha1.ConditionWithinQuota,
+		onReason:  v1alpha1.ReasonWithinQuota, offReason: offReason,
+		onEvent: v1alpha1.ReasonWithinQuota, offEvent: offReason,
+		onMsg:  fmt.Sprintf("team %s is within its GPU quota in pool %s", s.team, pool),
+		offMsg: s.overMsg + ": " + runs + " and new requests are refused" + held,
+	}, s.over == "")
+}
+
+// heldOfTeamForClaim maps a claim gone to the Reserved and Expired
+// reservations of its pool in the current team of its namespace, whose
+// WithinQuota may clear now that the team holds less.
+func (r *GPUReservationReconciler) heldOfTeamForClaim(ctx context.Context, obj client.Object) []reconcile.Request {
+	claim, ok := obj.(*resourcev1.ResourceClaim)
+	if !ok {
+		return nil
+	}
+	pool := claimClass(claim)
+	keys, known := r.teamPublisher.Keys()
+	if pool == "" || !known {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, mapTimeout)
+	defer cancel()
+	log := logf.FromContext(ctx)
+	teamOf := map[string]string{}
+	team := func(ns string) string {
+		t, seen := teamOf[ns]
+		if !seen {
+			var n corev1.Namespace
+			if err := r.client.Get(ctx, client.ObjectKey{Name: ns}, &n); err == nil {
+				t = keys.TeamOf(n.Labels)
+			} else if !apierrors.IsNotFound(err) {
+				log.Error(err, "get namespace", "namespace", ns)
+			}
+			teamOf[ns] = t
+		}
+		return t
+	}
+	want := team(claim.Namespace)
+	if want == "" {
+		return nil
+	}
+	var list v1alpha1.GPUReservationList
+	if err := r.client.List(ctx, &list, client.MatchingFields{gpuReservationPoolField: pool}); err != nil {
+		log.Error(err, "list the reservations of a pool: a quota freed is seen on their next reconcile", "pool", pool)
+		return nil
+	}
+	var reqs []reconcile.Request
+	for _, ga := range list.Items {
+		held := ga.Status.Phase == v1alpha1.PhaseReserved || ga.Status.Phase == v1alpha1.PhaseExpired
+		if held && team(ga.Namespace) == want {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&ga)})
+		}
+	}
+	return reqs
+}
+
+// claimDeletedPredicate passes the deletion of a claim only.
+func claimDeletedPredicate() predicate.Predicate {
+	return predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return false },
+		UpdateFunc:  func(event.UpdateEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+		DeleteFunc:  func(event.DeleteEvent) bool { return true },
+	}
+}

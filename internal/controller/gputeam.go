@@ -118,6 +118,18 @@ func (p *TeamPublisher) Keys() (teams.Keys, bool) {
 	return teams.Keys{}, false
 }
 
+// Settings returns the settings in force without reading the ConfigMap
+// again: the last valid ones, or the defaults (newPoolsDefault true) before
+// any was read.
+func (p *TeamPublisher) Settings() Settings {
+	if p != nil {
+		if s := p.settings.Load(); s != nil {
+			return *s
+		}
+	}
+	return Settings{NewPoolsDefault: true}
+}
+
 // Ready reports whether the first read of the keys has been attempted (Start).
 // No publisher has nothing to wait for.
 func (p *TeamPublisher) Ready() bool {
