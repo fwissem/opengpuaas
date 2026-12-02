@@ -1934,6 +1934,57 @@ func TestPolicyGPUReservationAfterTeamLabelRemoved(t *testing.T) {
 	wantReleasable(t, alice, ga)
 }
 
+// TestPolicyNoLevel: rule (a3). A reservation is refused in a namespace with
+// a team but no service level, an empty one or one that is not configured,
+// with a message naming the label key and the levels; a configured level
+// passes. Once the level is removed, an admitted reservation cannot be
+// extended, while a metadata change, the controller's finalizer removal and
+// a release pass.
+func TestPolicyNoLevel(t *testing.T) {
+	alice := clientAs(t, aliceIdentity)
+	dry := client.DryRunAll
+	const levels = "default, gold, premium"
+	missing := func(ns string) string {
+		return "namespace " + ns + " has no GPU service level: ask a cluster administrator to set the label " +
+			testLevelLabel + " (levels: " + levels + ")"
+	}
+	absent, empty, silver, gold := policyNamespace(t, true, nil), policyNamespace(t, true, nil),
+		policyNamespace(t, true, nil), policyNamespace(t, true, nil)
+	setLevel(t, absent, "")
+	changeTeam(t, empty, func(l map[string]string) { l[testLevelLabel] = "" })
+	setLevel(t, silver, "silver")
+	setLevel(t, gold, "gold")
+	for _, c := range []struct{ name, ns, want string }{
+		{"no level label", absent, missing(absent)},
+		{"an empty level", empty, missing(empty)},
+		{"a level that is not configured", silver, "namespace " + silver + " has the GPU service level silver, " +
+			"which is not one of " + levels + ": ask a cluster administrator to set the label " + testLevelLabel},
+	} {
+		// The policy reads the namespace from a cache: wait for the label.
+		eventually(t, waitTimeout, c.name+" refused", func(ctx context.Context) (bool, string) {
+			err := alice.Create(ctx, plainAssignment(c.ns, "no-level", time.Hour), dry)
+			return apierrors.IsForbidden(err) && strings.Contains(err.Error(), c.want), fmt.Sprint(err)
+		})
+	}
+	eventually(t, waitTimeout, "a configured level allowed", func(ctx context.Context) (bool, string) {
+		err := alice.Create(ctx, plainAssignment(gold, "gold", time.Hour), dry)
+		return err == nil, fmt.Sprint(err)
+	})
+
+	ns := policyNamespace(t, true, nil)
+	ga := plainAssignment(ns, "level-removed", time.Hour)
+	createWithFinalizer(t, alice, ga)
+	setLevel(t, ns, "")
+	eventually(t, waitTimeout, "extension refused after the level went", func(ctx context.Context) (bool, string) {
+		err := updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration.Duration = 2 * time.Hour }, dry)
+		return err != nil && strings.Contains(err.Error(), missing(ns)), fmt.Sprint(err)
+	})
+	wantAllowed(t, "metadata change without a level", updateAs(testCtx(t), alice, ga, func(g *v1alpha1.GPUReservation) {
+		g.Labels = map[string]string{"team": "a"}
+	}))
+	wantReleasable(t, alice, ga)
+}
+
 // TestPolicyGPUReservationTeamMove: rule (a2). After its namespace moved to
 // another team, an assignment cannot be renewed (it stays bound to the team it
 // was admitted in, status.team); it can be shortened, its metadata changed and
