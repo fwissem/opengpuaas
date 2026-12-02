@@ -36,6 +36,11 @@ func TestNamespacesPageReadsOncePerRequest(t *testing.T) {
 	}
 	reader.mu.Unlock()
 	s.sar.mu.Unlock()
+	// A namespace's own maximum is read from the namespace object whatever
+	// its labels say.
+	s.kube.mu.Lock()
+	s.kube.namespaces["many-00"].Annotations = map[string]string{AnnotationMaxDuration: "90m"}
+	s.kube.mu.Unlock()
 
 	// The keys and the user's namespaces are cached across requests: warm
 	// them, so that the counts are those of one request.
@@ -60,6 +65,16 @@ func TestNamespacesPageReadsOncePerRequest(t *testing.T) {
 	if !strings.Contains(body, `id="team-b"`) || !strings.Contains(body, "Granted") {
 		t.Error("the page lost team-b or its quota")
 	}
+	if !strings.Contains(body, "Longest duration: 1h30m") {
+		t.Error("the page lost the namespace's own maximum duration")
+	}
+	s.kube.mu.Lock()
+	for _, o := range s.kube.listOpts[lists0:] {
+		if o.LabelSelector != nil {
+			t.Errorf("a list filtered by label %v: the annotations of the user's namespaces must not depend on it", o.LabelSelector)
+		}
+	}
+	s.kube.mu.Unlock()
 	lists1, gets1 := s.kube.apiCalls()
 	// One list of the namespaces, one of the quotas, one of the assignments.
 	if lists := lists1 - lists0; lists > 3 {
@@ -70,6 +85,39 @@ func TestNamespacesPageReadsOncePerRequest(t *testing.T) {
 	}
 	if n := s.kube.paramReads() - params0; n != 1 {
 		t.Errorf("GET /namespaces read the policy parameters %d times, want 1", n)
+	}
+}
+
+// TestNamespacesPageFewNamespaces: a user with few namespaces costs one get
+// of each namespace and one list of its quotas and of its assignments, not
+// the cluster-wide lists; the single-namespace API costs one namespace.
+func TestNamespacesPageFewNamespaces(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	for _, path := range []string{"/namespaces", "/api/v1/namespaces/team-b/assignments"} {
+		if rec := s.do("GET", path, "alice"); rec.Code != http.StatusOK { // warms the caches
+			t.Fatalf("GET %s: %d", path, rec.Code)
+		}
+	}
+	for _, tc := range []struct {
+		path        string
+		lists, gets int
+	}{
+		// alice has team-b and team-c, and may list the assignments of both:
+		// the namespaces and the policy parameters, a quota list and an
+		// assignment list each.
+		{"/namespaces", 4, 3},
+		// The namespace, the policy parameters; its quota and assignments.
+		{"/api/v1/namespaces/team-b/assignments", 2, 2},
+	} {
+		lists0, gets0 := s.kube.apiCalls()
+		if rec := s.do("GET", tc.path, "alice"); rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d", tc.path, rec.Code)
+		}
+		lists1, gets1 := s.kube.apiCalls()
+		if lists, gets := lists1-lists0, gets1-gets0; lists != tc.lists || gets != tc.gets {
+			t.Errorf("GET %s made %d lists and %d gets, want %d and %d", tc.path, lists, gets, tc.lists, tc.gets)
+		}
 	}
 }
 
