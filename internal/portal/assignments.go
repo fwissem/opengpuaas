@@ -111,6 +111,17 @@ type AssignmentView struct {
 	CanRenew     bool   `json:"-"`
 	CanRelease   bool   `json:"-"`
 	RenewDefault string `json:"-"`
+
+	// Kind is Timed or Lifetime (spec.kind); Lifetime tells an active one,
+	// which never expires. Chip is the state of a Lifetime request in a few
+	// words, ChipClass its colour, ChipNote what it means for the end date,
+	// ChipAlert that it is a refusal. The administrator is never named.
+	Kind      string `json:"-"`
+	Lifetime  bool   `json:"-"`
+	Chip      string `json:"-"`
+	ChipClass string `json:"-"`
+	ChipNote  string `json:"-"`
+	ChipAlert bool   `json:"-"`
 }
 
 // NamespaceView is one of the user's namespaces on My namespaces.
@@ -414,7 +425,40 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 		proposal = min(proposal, max(timed.Maximum, current))
 	}
 	v.RenewDefault = formatDuration(proposal)
+	v.lifetimeChip(a)
 	return v
+}
+
+// lifetimeChip sets the kind of a and, for a Lifetime request, the chip of
+// its state (design section 5): requested, active, refused (with the
+// requester's reason) or approved and waiting. Until active it runs as Timed
+// to its expiry.
+func (v *AssignmentView) lifetimeChip(a *v1alpha1.GPUReservation) {
+	v.Kind = string(v1alpha1.KindTimed)
+	if a.Spec.Kind != v1alpha1.KindLifetime {
+		return
+	}
+	v.Kind = string(v1alpha1.KindLifetime)
+	until := cmp.Or(v.ExpiresText, "its expiry")
+	ap := a.Spec.Approval
+	switch {
+	case reservation.LifetimeActive(a):
+		v.Lifetime, v.Chip, v.ChipClass = true, "Lifetime", "label-purple"
+	case ap == nil:
+		v.Chip, v.ChipClass = "Lifetime requested, waiting for an administrator", "label-blue"
+		v.ChipNote = "Runs as Timed until " + until + " unless an administrator approves it."
+	case ap.Decision == v1alpha1.DecisionRefused:
+		v.Chip, v.ChipClass, v.ChipAlert = "Lifetime refused", "label-red", true
+		v.ChipNote = "Lifetime refused: " + strings.TrimSuffix(ap.Reason, ".") + ". Keeps running as Timed until " + until + "."
+	default:
+		v.Chip, v.ChipClass = "Approved, waiting for room in the team's lifetime limit", "label-orange"
+		v.ChipNote = "Runs as Timed until " + until + "; it becomes Lifetime when the team's lifetime limit in the pool has room."
+		if c := meta.FindStatusCondition(a.Status.Conditions, v1alpha1.ConditionLifetime); c != nil && c.Reason != v1alpha1.ReasonOverLifetimeLimit {
+			// Approved but held by another rule: the controller's words.
+			v.Chip = "Approved, not active yet"
+			v.ChipNote = "Runs as Timed until " + until + ": " + truncateMessage(c.Message)
+		}
+	}
 }
 
 // podManifest is the snippet of a Pod that uses the claim: the claim is

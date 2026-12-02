@@ -198,6 +198,9 @@ type TeamPoolView struct {
 	Over    bool
 	// Cap says what the namespace holds of its own cap, when it has one.
 	Cap string
+	// Lifetime is the memory of the team's active Lifetime reservations in
+	// the pool and its lifetime limit: "20Gi of 40Gi".
+	Lifetime string
 }
 
 // accessText is the access of the team to the pool in the words of the page.
@@ -246,6 +249,13 @@ func (p poolStanding) view(ns string) TeamPoolView {
 			v.Percent = 100
 		}
 	}
+	var lifetime resource.Quantity
+	for _, h := range p.Held {
+		if h.Lifetime {
+			lifetime.Add(h.Memory)
+		}
+	}
+	v.Lifetime = lifetime.String() + " of " + p.Access.LifetimeLimit.String()
 	for _, n := range p.By {
 		if n.Namespace == ns && n.Cap != nil {
 			v.Cap = fmt.Sprintf("This namespace holds %s of its cap of %s.", n.Used.String(), n.Cap.String())

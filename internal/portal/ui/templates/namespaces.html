@@ -41,7 +41,7 @@
   {{else}}
   <p class="muted">Figures as of {{.PoolsAsOf}}. The controller decides; this page can trail it by a moment.</p>
   <table class="table" id="quota-{{.Name}}">
-    <thead><tr><th scope="col">Pool</th><th scope="col">Access</th><th scope="col" class="num">Team used</th><th scope="col" class="num">Limit</th><th scope="col" class="num">Remaining</th></tr></thead>
+    <thead><tr><th scope="col">Pool</th><th scope="col">Access</th><th scope="col" class="num">Team used</th><th scope="col" class="num">Limit</th><th scope="col" class="num">Remaining</th><th scope="col" class="num">Lifetime: used of limit</th></tr></thead>
     <tbody>
     {{range .Pools}}
       <tr id="quota-{{$ns.Name}}-{{.Pool}}">
@@ -52,6 +52,7 @@
         <td class="num">{{.Used}}{{if .Bar}} <progress class="bar{{if .Over}} bar-over{{end}}" max="100" value="{{.Percent}}">{{.Percent}}%</progress>{{end}}</td>
         <td class="num">{{.Limit}}</td>
         <td class="num">{{.Remaining}}</td>
+        <td class="num">{{.Lifetime}}</td>
       </tr>
     {{end}}
     </tbody>
@@ -67,6 +68,9 @@
     <div class="card-title">
       <h4>{{.Name}}</h4>
       <span class="label label-blue">{{if .Phase}}{{.Phase}}{{else}}New{{end}}</span>
+      <span class="label">{{.Kind}}</span>
+      {{if .Chip}}<span class="label {{.ChipClass}}">{{.Chip}}</span>{{end}}
+      {{if .Lifetime}}<span class="muted">never expires</span>{{else if .ExpiresText}}<span class="muted">ends {{.ExpiresText}}</span>{{end}}
       {{if .Expired}}<span class="label label-red">expired</span>{{else if .Expiring}}<span class="label label-orange">expiring</span>{{end}}
       {{if .Deleting}}<span class="label">being released</span>{{end}}
     </div>
@@ -74,6 +78,7 @@
     {{else if .Expired}}<div class="alert alert-warning" role="status">This assignment has expired. {{if .DeleteText}}Unless it is renewed, it will be deleted on {{.DeleteText}}{{else}}Unless it is renewed, it will be deleted when its grace period ends{{end}}: the controller then stops the pods that still use its claim and releases the GPU. Until then the workload keeps running.</div>{{end}}
     {{if .Notice}}<div class="alert alert-warning" role="status">{{.Notice}}</div>{{end}}
     {{range .Holds}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
+    {{if .ChipAlert}}<div class="alert alert-danger" role="alert">{{.ChipNote}}</div>{{else if .ChipNote}}<div class="alert alert-info" role="status">{{.ChipNote}}</div>{{end}}
     <dl class="facts">
       <dt>Pool and size</dt><dd>{{.PoolTitle}}, {{.Memory}}</dd>
       <dt>Status</dt><dd>{{if .Reason}}{{.Reason}}{{else}}-{{end}}{{if .Message}} <span class="muted">{{.Message}}</span>{{end}}</dd>
