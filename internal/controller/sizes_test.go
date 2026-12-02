@@ -29,7 +29,7 @@ import (
 func onPool(pool, memory string) func(*v1alpha1.GPUReservation) {
 	return func(g *v1alpha1.GPUReservation) {
 		g.Spec.Pool = pool
-		g.Spec.Memory = resource.MustParse(memory)
+		g.Spec.Memory = sliceOf(memory)
 	}
 }
 

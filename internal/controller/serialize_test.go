@@ -576,7 +576,7 @@ func TestQuotaGateConcurrent(t *testing.T) {
 				ga := queueAssignment(fmt.Sprintf("req-%d", i), pool, i, v1alpha1.PhasePending,
 					v1alpha1.ReasonNoCapacity)
 				ga.Namespace = reader.namespaces[i%2].Name
-				ga.Spec.Memory = resource.MustParse("20Gi")
+				ga.Spec.Memory = sliceOf("20Gi")
 				reader.assignments = append(reader.assignments, ga)
 			}
 			r.client = reader
@@ -591,7 +591,7 @@ func TestQuotaGateConcurrent(t *testing.T) {
 						return
 					}
 					defer turn.done()
-					req := quota.Request{Team: team, Pool: pool, Namespace: ga.Namespace, Memory: ga.Spec.Memory}
+					req := quota.Request{Team: team, Pool: pool, Namespace: ga.Namespace, Memory: *ga.Spec.Memory}
 					if quota.Check(req, quota.Limits{Team: &limit}, v.Held[team]).Allowed {
 						turn.claimCreated(ga)
 						passed.Add(1)

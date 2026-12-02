@@ -13,7 +13,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -89,7 +88,7 @@ func TestSecondPoolReserves(t *testing.T) {
 
 	ga := newAssignment(ns, "e2e-pool-b")
 	ga.Spec.Pool = secondPool
-	ga.Spec.Memory = resource.MustParse("40Gi")
+	ga.Spec.Memory = sliceOf("40Gi")
 	createAssignment(t, ga)
 	got := waitForAssignment(t, ga, 3*time.Minute, "phase Reserved with a model", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.Model != ""

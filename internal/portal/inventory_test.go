@@ -123,6 +123,9 @@ func (f *invReader) listCount() int {
 
 func qty(s string) resource.Quantity { return resource.MustParse(s) }
 
+// sliceOf is a spec.memory of the given size.
+func sliceOf(s string) *resource.Quantity { return ptr.To(qty(s)) }
+
 func counters(memory string, compute int64) map[string]resourcev1.Counter {
 	return map[string]resourcev1.Counter{
 		"memory":  {Value: qty(memory)},
@@ -179,7 +182,7 @@ func class(name, driver string) *resourcev1.DeviceClass {
 func assignment(name, pool, node, device string, phase v1alpha1.GPUReservationPhase) v1alpha1.GPUReservation {
 	return v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "team-a"},
-		Spec:       v1alpha1.GPUReservationSpec{Pool: pool, Memory: qty("20Gi")},
+		Spec:       v1alpha1.GPUReservationSpec{Pool: pool, Memory: sliceOf("20Gi")},
 		Status:     v1alpha1.GPUReservationStatus{Phase: phase, Device: device, ResourcePool: node},
 	}
 }

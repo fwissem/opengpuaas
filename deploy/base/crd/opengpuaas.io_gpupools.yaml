@@ -26,6 +26,9 @@ spec:
     - jsonPath: .spec.default
       name: Default
       type: boolean
+    - jsonPath: .spec.mode
+      name: Mode
+      type: string
     - jsonPath: .spec.teamQuota
       name: Team quota
       type: string
@@ -43,6 +46,10 @@ spec:
       name: Card memory
       priority: 1
       type: string
+    - jsonPath: .status.cardsPerNode
+      name: Cards per node
+      priority: 1
+      type: integer
     - jsonPath: .spec.deviceClassName
       name: DeviceClass
       priority: 1
@@ -110,6 +117,18 @@ spec:
                   Enabled false closes the pool to new reservations and renewals;
                   nothing running is stopped. No omitempty: false must survive the default.
                 type: boolean
+              mode:
+                default: Sliced
+                description: |-
+                  Mode is Sliced (reservations ask for a slice size, spec.memory) or
+                  WholeCard (they ask for a number of whole cards on one node,
+                  spec.cards). A change applies to new requests: running reservations
+                  keep their devices. Absent: Sliced (omitempty, so that a client that
+                  leaves it empty gets the default instead of an enum error).
+                enum:
+                - Sliced
+                - WholeCard
+                type: string
               teamQuota:
                 allOf:
                 - pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
@@ -149,6 +168,14 @@ spec:
                 x-kubernetes-int-or-string: true
               cards:
                 description: Cards is the number of cards that hold the pool's devices.
+                format: int32
+                minimum: 0
+                type: integer
+              cardsPerNode:
+                description: |-
+                  CardsPerNode is the most cards of the pool that one node holds,
+                  counted from the ResourceSlices (Rule 2); cards published without a
+                  node are not counted. Admission refuses a whole-card request above it.
                 format: int32
                 minimum: 0
                 type: integer

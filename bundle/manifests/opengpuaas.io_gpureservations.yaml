@@ -29,6 +29,9 @@ spec:
     - jsonPath: .spec.memory
       name: Memory
       type: string
+    - jsonPath: .spec.cards
+      name: Cards
+      type: integer
     - jsonPath: .status.model
       name: Model
       priority: 1
@@ -72,6 +75,17 @@ spec:
           spec:
             description: GPUReservationSpec is the desired state of a GPUReservation.
             properties:
+              cards:
+                description: |-
+                  Cards is the number of whole cards on a whole-card pool, all on one
+                  node. Absent on a whole-card pool: one card. Immutable.
+                format: int32
+                maximum: 8
+                minimum: 1
+                type: integer
+                x-kubernetes-validations:
+                - message: cards is immutable
+                  rule: self == oldSelf
               duration:
                 description: |-
                   Duration is how long the assignment is valid, for example 72h. The
@@ -85,9 +99,11 @@ spec:
                 - type: integer
                 - type: string
                 description: |-
-                  Memory is the size of the GPU slice, one of the sizes the pool offers,
-                  for example 20Gi. It is matched against the memory capacity the DRA
-                  driver advertises for the pool's devices.
+                  Memory is the size of the GPU slice on a sliced pool, one of the sizes
+                  the pool offers, for example 20Gi. It is matched against the memory
+                  capacity the DRA driver advertises for the pool's devices. Required
+                  on a sliced pool (admission and the controller), absent on a
+                  whole-card pool. Immutable.
                 pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                 x-kubernetes-int-or-string: true
                 x-kubernetes-validations:
@@ -113,9 +129,15 @@ spec:
                 type: string
             required:
             - duration
-            - memory
             - pool
             type: object
+            x-kubernetes-validations:
+            - message: set memory (a sliced pool) or cards (a whole-card pool), not
+                both
+              rule: '!(has(self.memory) && has(self.cards))'
+            - message: memory and cards cannot be added or removed after creation
+              rule: has(self.memory) == has(oldSelf.memory) && has(self.cards) ==
+                has(oldSelf.cards)
           status:
             description: GPUReservationStatus is the observed state of a GPUReservation.
             properties:
@@ -211,6 +233,16 @@ spec:
               device:
                 description: Device is the name of the allocated device. It is informational.
                 type: string
+              devices:
+                description: |-
+                  Devices are every allocated device, for a reservation of several
+                  whole cards; device, resourcePool, model and card keep the first one.
+                items:
+                  maxLength: 128
+                  type: string
+                maxItems: 8
+                type: array
+                x-kubernetes-list-type: atomic
               expiresAt:
                 description: ExpiresAt is when the assignment ends.
                 format: date-time

@@ -266,7 +266,7 @@ func plainAssignment(ns, name string, d time.Duration) *v1alpha1.GPUReservation 
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 		Spec: v1alpha1.GPUReservationSpec{
 			Pool:     testDeviceClass,
-			Memory:   resource.MustParse("20Gi"),
+			Memory:   sliceOf("20Gi"),
 			Duration: metav1.Duration{Duration: d},
 		},
 	}
@@ -1764,7 +1764,7 @@ func TestPolicyGPUReservationCreate(t *testing.T) {
 			"spec.pool other.example.com is not offered; pools: " + testDeviceClass + ", " + testPoolB},
 		{"the first pool", alice, plain, func(g *v1alpha1.GPUReservation) { g.Spec.Pool = testDeviceClass }, ""},
 		{"the second pool", alice, plain, func(g *v1alpha1.GPUReservation) {
-			g.Spec.Pool, g.Spec.Memory = testPoolB, resource.MustParse("40Gi")
+			g.Spec.Pool, g.Spec.Memory = testPoolB, sliceOf("40Gi")
 		}, ""},
 		{"another requester", alice, plain, func(g *v1alpha1.GPUReservation) { g.Spec.Requester = "bob" },
 			"spec.requester must be your own user name (alice) or be left empty, not bob"},

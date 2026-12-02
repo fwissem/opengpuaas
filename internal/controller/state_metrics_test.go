@@ -146,7 +146,7 @@ func stateKeys() (teams.Keys, bool) { return teams.Keys{Team: stateTestLabel}, t
 func stateAssignment(ns, name, pool, memory string, phase v1alpha1.GPUReservationPhase, expires time.Time) v1alpha1.GPUReservation {
 	ga := v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Finalizers: []string{Finalizer}},
-		Spec:       v1alpha1.GPUReservationSpec{Pool: pool, Memory: resource.MustParse(memory)},
+		Spec:       v1alpha1.GPUReservationSpec{Pool: pool, Memory: sliceOf(memory)},
 		Status:     v1alpha1.GPUReservationStatus{Phase: phase},
 	}
 	if !expires.IsZero() {

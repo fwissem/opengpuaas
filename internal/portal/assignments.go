@@ -281,6 +281,14 @@ func truncateMessage(s string) string {
 
 func utf8Start(b byte) bool { return b&0xC0 != 0x80 }
 
+// sliceText is spec.memory as text, "" on a request of whole cards.
+func sliceText(a *v1alpha1.GPUReservation) string {
+	if a.Spec.Memory == nil {
+		return ""
+	}
+	return a.Spec.Memory.String()
+}
+
 // assignmentView builds the view of a; writable tells whether the user may
 // act on the namespace's assignments.
 func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, maxD time.Duration, now time.Time, cat *pools.Catalog) AssignmentView {
@@ -289,7 +297,7 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, maxD 
 		Name:           a.Name,
 		Namespace:      a.Namespace,
 		Pool:           a.Spec.Pool,
-		Memory:         a.Spec.Memory.String(),
+		Memory:         sliceText(a),
 		Duration:       formatDuration(a.Spec.Duration.Duration),
 		Phase:          string(st.Phase),
 		Device:         st.Device,

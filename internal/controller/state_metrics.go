@@ -257,7 +257,7 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 		}
 		pool, size := labelUnknown, labelUnknown
 		if offered[ga.Spec.Pool] {
-			pool, size = ga.Spec.Pool, sizeLabel(ga.Spec.Pool, ga.Spec.Memory)
+			pool, size = ga.Spec.Pool, sizeLabel(ga.Spec.Pool, ga.Spec.SliceSize())
 		}
 		phase := string(ga.Status.Phase)
 		if phase == "" {

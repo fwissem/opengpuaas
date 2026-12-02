@@ -18,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -607,7 +608,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		},
 		Spec: v1alpha1.GPUReservationSpec{
 			Pool:      page.Pool,
-			Memory:    size.quantity.DeepCopy(),
+			Memory:    ptr.To(size.quantity.DeepCopy()),
 			Duration:  metav1.Duration{Duration: d},
 			Requester: id.User,
 		},

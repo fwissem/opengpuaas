@@ -719,7 +719,7 @@ func waitForEnforcement(ctx context.Context) (err error) {
 		}
 	}()
 	offPoolRequest := plainAssignment(on.Name, "probe-pool", time.Hour)
-	offPoolRequest.Spec.Pool, offPoolRequest.Spec.Memory = testPoolB, resource.MustParse("40Gi")
+	offPoolRequest.Spec.Pool, offPoolRequest.Spec.Memory = testPoolB, sliceOf("40Gi")
 	// The team of teamOff switched off, for which
 	// gpureservation-team-policy refuses a request; deleted on return.
 	offTeam := &v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: teamOff.Name}, Spec: v1alpha1.GPUTeamSpec{Team: teamOff.Name}}

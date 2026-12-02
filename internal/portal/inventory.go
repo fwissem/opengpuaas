@@ -552,7 +552,7 @@ func heldBy(items []v1alpha1.GPUReservation) map[string]holding {
 			sums[a.Namespace] = s
 		}
 		s.devices++
-		s.memory.Add(a.Spec.Memory)
+		s.memory.Add(a.Spec.SliceSize())
 	}
 	held := make(map[string]holding, len(sums))
 	for ns, s := range sums {
@@ -568,7 +568,7 @@ func quotaHeldBy(items []v1alpha1.GPUReservation) map[string][]quota.Holding {
 	for i := range items {
 		a := &items[i]
 		if quota.HeldByStatus(a) {
-			out[a.Spec.Pool] = append(out[a.Spec.Pool], quota.Holding{Namespace: a.Namespace, Memory: a.Spec.Memory.DeepCopy()})
+			out[a.Spec.Pool] = append(out[a.Spec.Pool], quota.Holding{Namespace: a.Namespace, Memory: a.Spec.SliceSize()})
 		}
 	}
 	return out

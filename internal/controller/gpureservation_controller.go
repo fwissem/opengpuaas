@@ -806,7 +806,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			return nil, false, 0, fmt.Errorf("read the inventory of pool %s: %w", className, err)
 		}
 		recordPool(pool)
-		if !pool.Offers(ga.Spec.Memory) {
+		if !pool.Offers(ga.Spec.SliceSize()) {
 			r.unknownSize(ga, pool)
 			return nil, false, 0, nil
 		}
@@ -832,7 +832,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		}
 		// 2. The team's quota, against what the team holds in the pool: a
 		// refusal is final, never queued.
-		req := quota.Request{Team: ga.Status.Team, Pool: className, Namespace: ga.Namespace, Memory: ga.Spec.Memory}
+		req := quota.Request{Team: ga.Status.Team, Pool: className, Namespace: ga.Namespace, Memory: ga.Spec.SliceSize()}
 		limits := quota.Limits{Team: access.Limit, Caps: access.Caps}
 		if d := quota.Check(req, limits, v.Held[ga.Status.Team]); !d.Allowed {
 			r.overQuota(ga, d.Reason, d.Message(req))
@@ -851,11 +851,11 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			}
 			recordPool(pool)
 		}
-		if pool.FreeFor(ga.Spec.Memory) == 0 {
+		if pool.FreeFor(ga.Spec.SliceSize()) == 0 {
 			r.noCapacity(ga, pool)
 			return nil, false, noCapacityRequeue, nil
 		}
-		if n, tooLarge := exclusionTooLarge(pool, ga.Spec.Memory, DriverName(class), r.cfg.CardAttribute); tooLarge {
+		if n, tooLarge := exclusionTooLarge(pool, ga.Spec.SliceSize(), DriverName(class), r.cfg.CardAttribute); tooLarge {
 			r.markingTooLarge(ga, className, n)
 			return nil, false, markingTooLargeRequeue, nil
 		}
@@ -951,13 +951,13 @@ func (r *GPUReservationReconciler) desiredClaim(ctx context.Context, ga *v1alpha
 // are ruled out of the exact request and of "any" (buildClaimExcluding), in
 // every mode. With none to rule out, the exact claim is want itself.
 func (r *GPUReservationReconciler) place(ctx context.Context, ga *v1alpha1.GPUReservation, class *resourcev1.DeviceClass, pool *inventory.Pool, want *resourcev1.ResourceClaim) (*resourcev1.ResourceClaim, string) {
-	excl := exclusionFor(pool, ga.Spec.Memory, r.cfg.CardAttribute)
+	excl := exclusionFor(pool, ga.Spec.SliceSize(), r.cfg.CardAttribute)
 	exact := want
 	if excl != nil {
 		exact = buildClaimExcluding(ga, class.Name, DriverName(class), nil, excl)
 		exact.OwnerReferences = want.OwnerReferences
 	}
-	log := logf.FromContext(ctx).WithValues("assignment", ga.Name, "namespace", ga.Namespace, "pool", pool.Name, "size", ga.Spec.Memory.String())
+	log := logf.FromContext(ctx).WithValues("assignment", ga.Name, "namespace", ga.Namespace, "pool", pool.Name, "size", requestText(ga))
 	if excl != nil {
 		log = log.WithValues("excludedCards", exclusionValues(excl))
 	}
@@ -967,7 +967,7 @@ func (r *GPUReservationReconciler) place(ctx context.Context, ga *v1alpha1.GPURe
 		}
 		return exact, ""
 	}
-	choice, ok := placement.Choose(pool, ga.Spec.Memory)
+	choice, ok := placement.Choose(pool, ga.Spec.SliceSize())
 	switch {
 	case !ok:
 		log.Info("placement decision", "card", "", "reason", "no card has a free device of the size; any card", "candidates", 0)
@@ -980,7 +980,7 @@ func (r *GPUReservationReconciler) place(ctx context.Context, ga *v1alpha1.GPURe
 	}
 	pref := &cardPreference{Attribute: r.cfg.CardAttribute, Value: choice.Card.Attribute, Int: choice.Card.AttributeInt}
 	if r.positionPreference() {
-		if pos, ok := placement.ChoosePosition(choice.Card, ga.Spec.Memory); ok {
+		if pos, ok := placement.ChoosePosition(choice.Card, ga.Spec.SliceSize()); ok {
 			pref.Position = &positionPreference{Attribute: r.cfg.PositionAttribute, Value: pos.Value, Int: pos.Int}
 			log = log.WithValues("position", pos.Value, "positionDevice", pos.Device, "positionReason", pos.Reason,
 				"positionCandidates", pos.Candidates)
@@ -1023,7 +1023,7 @@ func (r *GPUReservationReconciler) placementResult(ctx context.Context, ga *v1al
 	preferred := claim.Annotations[AnnotationPreferredCard]
 	fallback := sub == SubRequestAny
 	log := logf.FromContext(ctx).WithValues("assignment", ga.Name, "namespace", ga.Namespace, "pool", pool,
-		"size", ga.Spec.Memory.String(), "preferredCard", preferred, "card", ga.Status.Card, "device", res.Device,
+		"size", requestText(ga), "preferredCard", preferred, "card", ga.Status.Card, "device", res.Device,
 		"request", res.Request, "fallback", fallback)
 	result := placementPreferred
 	switch sub {
@@ -1086,7 +1086,7 @@ func unknownSizeMessage(pool *inventory.Pool, size resource.Quantity) string {
 // the pool's slices requeues the assignment, so a size the driver starts to
 // publish recovers it.
 func (r *GPUReservationReconciler) unknownSize(ga *v1alpha1.GPUReservation, pool *inventory.Pool) {
-	r.reject(ga, v1alpha1.ReasonUnknownSize, unknownSizeMessage(pool, ga.Spec.Memory))
+	r.reject(ga, v1alpha1.ReasonUnknownSize, unknownSizeMessage(pool, ga.Spec.SliceSize()))
 	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model, ga.Status.Card, ga.Status.ReadableDevice = "", "", "", "", ""
 	ga.Status.Consumers = nil
 }
@@ -1111,7 +1111,7 @@ func noCapacityMessage(pool *inventory.Pool, size resource.Quantity) string {
 // device of free. The release of a claim of the pool, a change of its slices
 // or noCapacityRequeue re-evaluates it.
 func (r *GPUReservationReconciler) noCapacity(ga *v1alpha1.GPUReservation, pool *inventory.Pool) {
-	msg := noCapacityMessage(pool, ga.Spec.Memory)
+	msg := noCapacityMessage(pool, ga.Spec.SliceSize())
 	prev := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
 	if prev == nil || prev.Reason != v1alpha1.ReasonNoCapacity {
 		r.recorder.Event(ga, corev1.EventTypeWarning, eventNoCapacity, msg)
@@ -1161,8 +1161,8 @@ func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1
 	if err != nil {
 		return false, 0, fmt.Errorf("read the inventory of pool %s: %w", class.Name, err)
 	}
-	excl := exclusionFor(pool, ga.Spec.Memory, r.cfg.CardAttribute)
-	why := unsafeUnderMarking(claim, excl, CELSelector(DriverName(class), ga.Spec.Memory), DriverName(class), r.cfg.CardAttribute)
+	excl := exclusionFor(pool, ga.Spec.SliceSize(), r.cfg.CardAttribute)
+	why := unsafeUnderMarking(claim, excl, CELSelector(DriverName(class), ga.Spec.SliceSize()), DriverName(class), r.cfg.CardAttribute)
 	if why == "" {
 		return true, 0, nil
 	}

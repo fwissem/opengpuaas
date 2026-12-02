@@ -632,7 +632,7 @@ func reservedAssignment(ns, name string, created, expires time.Time) *v1alpha1.G
 	at := metav1.NewTime(expires)
 	return &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, CreationTimestamp: metav1.NewTime(created)},
-		Spec:       v1alpha1.GPUReservationSpec{Pool: "pool-a", Memory: qty("20Gi"), Duration: metav1.Duration{Duration: expires.Sub(created)}, Requester: "alice"},
+		Spec:       v1alpha1.GPUReservationSpec{Pool: "pool-a", Memory: sliceOf("20Gi"), Duration: metav1.Duration{Duration: expires.Sub(created)}, Requester: "alice"},
 		Status: v1alpha1.GPUReservationStatus{
 			Phase: v1alpha1.PhaseReserved, ClaimName: name + "-gpu", Device: "card-0-part-1", Card: "GPU-0", Model: "SIM-A-80GB",
 			ExpiresAt: &at, Consumers: []string{"pod-1", "pod-2"},
@@ -1288,7 +1288,7 @@ func teammateFixture(t *testing.T) testServer {
 	now := s.clk.Now()
 	for name, mem := range map[string]string{"secret-job-1": "20Gi", "secret-job-2": "40Gi"} {
 		ga := reservedAssignment("team-b2", name, now.Add(-time.Hour), now.Add(5*time.Hour))
-		ga.Spec.Memory, ga.Spec.Requester = qty(mem), "carol"
+		ga.Spec.Memory, ga.Spec.Requester = sliceOf(mem), "carol"
 		put(ga)
 	}
 	// Not holding a device: a pending reservation counts for nothing.
