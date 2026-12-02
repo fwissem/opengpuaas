@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -444,7 +443,7 @@ func sizeOption(t *testing.T, body, size string) string {
 // fixture's inventory.
 func (s testServer) teamHolds(ns, name, pool, memory string) {
 	ga := reservedAssignment(ns, name, s.clk.Now().Add(-time.Hour), s.clk.Now().Add(time.Hour))
-	ga.Spec.Pool, ga.Spec.Memory = pool, resource.MustParse(memory)
+	ga.Spec.Pool, ga.Spec.Memory = pool, sliceOf(memory)
 	s.invr.mu.Lock()
 	s.invr.assignments = append(s.invr.assignments, *ga)
 	s.invr.mu.Unlock()
@@ -663,6 +662,37 @@ func TestRenewRefusedWhilePoolAccessOrQuotaHoldsIt(t *testing.T) {
 	rec := s.postForm(t, "/namespaces/team-b/assignments/held/renew", "alice", renewForm(ga, "2h"), true)
 	if got := textOf(rec.Body.String()); rec.Code != http.StatusConflict || !strings.Contains(got, "cannot be renewed: the team is over its quota in the pool") || len(s.kube.patches) != 0 {
 		t.Errorf("renew: %d %s (patches %d)", rec.Code, got, len(s.kube.patches))
+	}
+}
+
+// TestRenewalHoldNamesTheLevel: a request waiting for a pool closed by the
+// levels shows the controller's own words, which name the levels, the
+// namespace and the label key the portal does not know.
+func TestRenewalHoldNamesTheLevel(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, reason, msg string }{
+		{"below the level", v1alpha1.ReasonBelowLevel,
+			"pool pool-a opens at level gold; namespace team-b is at level default: ask an administrator to raise the level"},
+		{"no level", v1alpha1.ReasonNoLevel,
+			"namespace team-b has team team-b but no GPU service level: ask an administrator to set the label opengpuaas.io/level"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := quotaFixture(t)
+			now := s.clk.Now()
+			ga := reservedAssignment("team-b", "waiting", now, now.Add(time.Hour))
+			ga.Status.Phase, ga.Status.Device, ga.Status.Team, ga.Status.ExpiresAt = v1alpha1.PhasePending, "", "team-b", nil
+			ga.Status.Consumers = nil
+			ga.Status.Conditions = []metav1.Condition{
+				{Type: v1alpha1.ConditionReserved, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonPoolNotOpen, Message: tc.msg},
+				{Type: v1alpha1.ConditionPoolAccess, Status: metav1.ConditionFalse, Reason: tc.reason, Message: tc.msg},
+			}
+			s.kube.put(ga)
+			text := textOf(cardOf(t, namespacesBody(t, s), "team-b"))
+			if !strings.Contains(text, tc.msg+".") || strings.Contains(text, "level ;") || strings.Contains(text, "namespace  ") {
+				t.Errorf("no banner %q:\n%s", tc.msg, text)
+			}
+		})
 	}
 }
 

@@ -16,6 +16,11 @@
 # The switch refuses a CREATE and a renewal only (a longer spec.duration,
 # which moves the expiry later, as the controller's applyDuration reads
 # it); a shortening passes. The size rule runs only when the size is set.
+# The mode rules run on CREATE only (memory and cards are immutable): a
+# sliced pool takes spec.memory and no spec.cards, a whole-card pool
+# spec.cards (absent: one card) and no spec.memory, at most as many cards as
+# one node holds (status.cardsPerNode; 0 or absent: not published, the
+# controller decides). A mode changed later stops nothing.
 # A metadata-only UPDATE, such as the controller removing its release
 # finalizer, and a DELETE always pass, so a release never hangs on a pool
 # switched off or on sizes that changed.
@@ -84,6 +89,18 @@ spec:
     # Bounds the work per request; the CRD allows no more sizes than this.
     - name: maxSizes
       expression: "64"
+    # Whole cards: the pool's mode (absent: Sliced), the cards asked for
+    # (absent: one), the most cards one node holds as the controller
+    # published it from the slices (Rule 2; 0: not published) and the CRD's
+    # bound on spec.cards (v1alpha1.MaxWholeCards, pinned by a test).
+    - name: wholeCard
+      expression: has(params.spec.mode) && params.spec.mode == "WholeCard"
+    - name: cards
+      expression: "has(object.spec.cards) ? object.spec.cards : 1"
+    - name: cardsPerNode
+      expression: "has(params.status) && has(params.status.cardsPerNode) ? params.status.cardsPerNode : 0"
+    - name: maxWholeCards
+      expression: "8"
   validations:
     # A pool switched off takes no new reservation and no renewal; nothing
     # running is stopped.
@@ -111,6 +128,32 @@ spec:
       messageExpression: >-
         "pool " + object.spec.pool + " does not offer " + variables.memory + "; sizes: " + variables.sizes.join(", ") +
         (variables.largerSizes.size() > 0 ? " (nearest larger: " + variables.largerSizes[0] + ")" : "")
+      reason: Forbidden
+    # The shape the pool's mode takes, on CREATE.
+    - expression: >-
+        !variables.thisPool || !variables.isCreate || variables.wholeCard ||
+        (has(object.spec.memory) && !has(object.spec.cards))
+      message: "the pool is sliced: set spec.memory to one of its sizes, not spec.cards"
+      messageExpression: >-
+        "pool " + object.spec.pool + " is sliced: set spec.memory to one of its sizes" +
+        (variables.sizes.size() > 0 && variables.sizes.size() <= variables.maxSizes ? " (" + variables.sizes.join(", ") + ")" : "") +
+        ", not spec.cards"
+      reason: Forbidden
+    - expression: >-
+        !variables.thisPool || !variables.isCreate || !variables.wholeCard || !has(object.spec.memory)
+      message: "the pool takes whole cards: set spec.cards, not spec.memory"
+      messageExpression: >-
+        "pool " + object.spec.pool + " takes whole cards: set spec.cards (1 to " +
+        string(variables.cardsPerNode > 0 && variables.cardsPerNode < variables.maxWholeCards ? variables.cardsPerNode : variables.maxWholeCards) +
+        "), not spec.memory"
+      reason: Forbidden
+    - expression: >-
+        !variables.thisPool || !variables.isCreate || !variables.wholeCard || variables.cardsPerNode == 0 ||
+        variables.cards <= variables.cardsPerNode
+      message: "the pool has fewer cards on one node than spec.cards"
+      messageExpression: >-
+        "pool " + object.spec.pool + " has at most " + string(variables.cardsPerNode) + " cards on one node; " +
+        string(variables.cards) + " cannot be reserved together"
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1
