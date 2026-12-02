@@ -18,7 +18,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -310,8 +309,6 @@ func (k *fakeKube) Patch(_ context.Context, obj client.Object, patch client.Patc
 	k.assignments[a.Namespace+"/"+a.Name] = next
 	return nil
 }
-
-func resourceQty(n int64) *resource.Quantity { return resource.NewQuantity(n, resource.DecimalSI) }
 
 // postForm sends a form to path as user, with the CSRF cookie and token of
 // that user (tok "" sends none), from the public origin. extra are header
