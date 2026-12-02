@@ -476,13 +476,4 @@ func SamePolicySettings(a, b v1alpha1.OpenGPUaaSSettings) bool {
 
 // formatDuration writes a duration the way deploy/base does: 168h, 5m,
 // 1h30m, never 168h0m0s.
-func formatDuration(d time.Duration) string {
-	s := d.String()
-	if strings.HasSuffix(s, "m0s") {
-		s = strings.TrimSuffix(s, "0s")
-	}
-	if strings.HasSuffix(s, "h0m") {
-		s = strings.TrimSuffix(s, "0m")
-	}
-	return s
-}
+func formatDuration(d time.Duration) string { return reservation.Format(d) }
