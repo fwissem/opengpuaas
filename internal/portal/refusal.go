@@ -43,9 +43,16 @@ func textNotAllowed(ns string) string {
 	return "You are not allowed to do this in namespace " + ns + "."
 }
 
-// textNotEnabled is the refusal of a write in a namespace not opted in.
-func textNotEnabled(ns string) string {
-	return "Namespace " + ns + " is not enabled for GPU assignments. An administrator must enable it."
+// textNoTeam is the refusal of a write in a namespace without a team: the
+// team label key is absent or empty there (or the namespace does not exist).
+func textNoTeam(ns, key string) string {
+	return "Namespace " + ns + " has no team (label " + key + "), so it cannot get GPUs. Ask your cluster administrator to set the label."
+}
+
+// textTeamDisabled is the refusal of a new assignment or a renewal in a team
+// an administrator switched off.
+func textTeamDisabled(team string) string {
+	return "Team " + team + " is switched off by an administrator: it takes no new GPU and no renewal. Ask an administrator to switch it on."
 }
 
 // isAPIPath tells whether r is under /api/, whose refusals stay plain.
@@ -122,9 +129,15 @@ func (s *Server) refuseNotAllowed(w http.ResponseWriter, r *http.Request, ns str
 	s.refuse(w, r, refusal{code: http.StatusForbidden, plain: "forbidden", title: "Not allowed", text: text})
 }
 
-// refuseNotEnabled answers 403 for a write in a namespace not opted in.
-func (s *Server) refuseNotEnabled(w http.ResponseWriter, r *http.Request, ns string) {
-	s.refuse(w, r, refusal{code: http.StatusForbidden, plain: "forbidden", title: "Namespace not enabled", text: textNotEnabled(ns)})
+// refuseNoTeam answers 403 for a write in a namespace without a team.
+func (s *Server) refuseNoTeam(w http.ResponseWriter, r *http.Request, ns, key string) {
+	s.refuse(w, r, refusal{code: http.StatusForbidden, plain: "forbidden", title: "Namespace without a team", text: textNoTeam(ns, key)})
+}
+
+// refuseTeamDisabled answers 403 for a new assignment or a renewal in a team
+// switched off.
+func (s *Server) refuseTeamDisabled(w http.ResponseWriter, r *http.Request, team string) {
+	s.refuse(w, r, refusal{code: http.StatusForbidden, plain: "forbidden", title: "Team switched off", text: textTeamDisabled(team)})
 }
 
 // refuseStale answers 403 for a write whose CSRF token is missing, stale

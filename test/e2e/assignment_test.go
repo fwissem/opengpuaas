@@ -27,7 +27,6 @@ import (
 // simulated DRA driver (or a real one) offering a 20Gi device.
 
 const (
-	optInLabel    = "opengpuaas/enabled"
 	consumerImage = "registry.access.redhat.com/ubi9/ubi-minimal:latest"
 	pollInterval  = 2 * time.Second
 )
@@ -48,30 +47,38 @@ func requireAssignmentAPI(t *testing.T) {
 	t.Fatalf("%s is served but has no gpureservations resource (install the CRD from deploy/base/crd)", gv)
 }
 
-// optIn labels the namespace so the controller reconciles assignments in it.
-// optIn opts the namespace in and gives it access to every pool (a generous
-// quota for each), so the scenarios that do not test access keep working.
-func optIn(t *testing.T, ns string) {
+// joinTeam puts the namespace in a team and gives it access to every pool
+// (a generous quota for each), so the scenarios that do not test access keep
+// working. The team is the namespace's own name unless one is given, so that
+// team-wide settings (step 6 quotas) never couple two tests.
+func joinTeam(t *testing.T, ns string, team ...string) {
 	t.Helper()
-	optInOnly(t, ns)
+	labelTeam(t, ns, team...)
 	grantPools(t, ns)
 }
 
-// optInOnly labels the namespace for the portal and nothing else: without a
-// quota for a pool it has no access to it.
-func optInOnly(t *testing.T, ns string) {
+// labelTeam sets the namespace's team label, as a cluster administrator does,
+// and nothing else: without a quota for a pool it has no access to it. The
+// key is the one in force, read from the policy parameters; the team is the
+// namespace's own name unless one is given.
+func labelTeam(t *testing.T, ns string, team ...string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	var obj corev1.Namespace
-	if err := k8sClient.Get(ctx, client.ObjectKey{Name: ns}, &obj); err != nil {
-		t.Fatalf("get namespace %s: %v", ns, err)
+	value := ns
+	if len(team) > 0 {
+		value = team[0]
 	}
-	before := obj.DeepCopy()
-	obj.Labels[optInLabel] = "true"
-	if err := k8sClient.Patch(ctx, &obj, client.MergeFrom(before)); err != nil {
-		t.Fatalf("label namespace %s: %v", ns, err)
+	labelNS(t, ns, map[string]string{teamKey(t): value})
+}
+
+// teamKey is the team label key in force (data.teamLabel of the policy
+// parameters).
+func teamKey(t *testing.T) string {
+	t.Helper()
+	k, ok := paramValue(t, "teamLabel")
+	if !ok || k == "" {
+		t.Fatal("the policy parameters set no teamLabel")
 	}
+	return k
 }
 
 // poll calls cond until it returns true or timeout passes.
@@ -192,7 +199,7 @@ func clientset(t *testing.T) kubernetes.Interface {
 func TestAssignmentReservesClaim(t *testing.T) {
 	requireAssignmentAPI(t)
 	ns := newTestNamespace(t, "assign")
-	optIn(t, ns)
+	joinTeam(t, ns)
 
 	ga := newAssignment(ns, "e2e")
 	createAssignment(t, ga)
@@ -259,23 +266,32 @@ func TestAssignmentReservesClaim(t *testing.T) {
 	})
 }
 
-func TestAssignmentRejectedOutsideOptIn(t *testing.T) {
+// TestAssignmentRejectedWithoutTeam: in a namespace without a team label, or
+// with an empty one, gpureservation-policy refuses an assignment.
+func TestAssignmentRejectedWithoutTeam(t *testing.T) {
 	requireAssignmentAPI(t)
 	ns := newTestNamespace(t, "reject")
 
 	// gpureservation-policy refuses the assignment at admission; the
-	// controller's own rejection (phase Failed, reason Rejected) is the
+	// controller's own rejection (phase Failed, reason NoTeamLabel) is the
 	// fallback and is covered by the envtest suite.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	err := k8sClient.Create(ctx, newAssignment(ns, "e2e-rejected"))
 	if err == nil {
-		t.Fatal("assignment in a namespace not opted in was admitted, want it denied by gpureservation-policy")
+		t.Fatal("assignment in a namespace without a team was admitted, want it denied by gpureservation-policy")
 	}
-	if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "is not enabled for GPU assignments") {
-		t.Fatalf("create in a namespace not opted in: got %v, want the gpureservation-policy denial", err)
+	if want := "namespace " + ns + " has no team: ask a cluster administrator to set the label " + teamKey(t); !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), want) {
+		t.Fatalf("create in a namespace without a team: got %v, want the gpureservation-policy denial %q", err, want)
 	}
 	t.Logf("denied: %v", err)
+
+	// An empty value is no team either.
+	labelTeam(t, ns, "")
+	poll(t, time.Minute, "create with an empty team label denied", func(ctx context.Context) (bool, string) {
+		err := k8sClient.Create(ctx, newAssignment(ns, "e2e-rejected-empty"), client.DryRunAll)
+		return apierrors.IsForbidden(err) && strings.Contains(err.Error(), "has no team"), fmt.Sprint(err)
+	})
 
 	var claims resourcev1.ResourceClaimList
 	if err := k8sClient.List(ctx, &claims, client.InNamespace(ns)); err != nil {

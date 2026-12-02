@@ -34,7 +34,7 @@ func TestReadableNamesShownRawReachable(t *testing.T) {
 	tr := ingressTransport(t, host, oauth)
 
 	mine := newTestNamespace(t, "e2e-readable")
-	optInOnly(t, mine)
+	labelTeam(t, mine)
 	grantEdit(t, mine)
 	grantPool(t, mine, poolA)
 

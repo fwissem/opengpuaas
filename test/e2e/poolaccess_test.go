@@ -70,7 +70,7 @@ func TestNoPoolAccess(t *testing.T) {
 	}
 	a, b := pools[0], pools[1]
 	ns := newTestNamespace(t, "access")
-	optInOnly(t, ns)
+	labelTeam(t, ns)
 	grantPool(t, ns, a)
 
 	denied := newAssignment(ns, "denied")

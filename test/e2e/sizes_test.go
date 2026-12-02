@@ -217,7 +217,7 @@ func TestUnknownSizeRejectedAtApply(t *testing.T) {
 		t.Fatalf("published sizes of %s = %q, want %q (the simulated driver's second pool)", secondPool, got, want)
 	}
 	ns := newTestNamespace(t, "size-apply")
-	optIn(t, ns)
+	joinTeam(t, ns)
 
 	tests := []struct {
 		memory      string
@@ -254,7 +254,7 @@ func TestPoolDisabled(t *testing.T) {
 	waitPublishedSizes(t)
 	waitPoolBFree(t)
 	ns := newTestNamespace(t, "pool-off")
-	optIn(t, ns)
+	joinTeam(t, ns)
 
 	held := poolBAssignment(ns, "e2e-pool-off-held", "40Gi")
 	createAssignment(t, held)
@@ -305,7 +305,7 @@ func TestUnknownSizeRejected(t *testing.T) {
 	requireAssignmentAPI(t)
 	waitPublishedSizes(t)
 	ns := newTestNamespace(t, "size-unknown")
-	optIn(t, ns)
+	joinTeam(t, ns)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -335,7 +335,7 @@ func TestNoCapacityThenRelease(t *testing.T) {
 	requireAssignmentAPI(t)
 	waitPoolBFree(t)
 	ns := newTestNamespace(t, "size-nocap")
-	optIn(t, ns)
+	joinTeam(t, ns)
 
 	first := poolBAssignment(ns, "e2e-40-a", "40Gi")
 	createAssignment(t, first)
@@ -365,7 +365,7 @@ func TestCountersBlockPartitions(t *testing.T) {
 	requireAssignmentAPI(t)
 	waitPoolBFree(t)
 	ns := newTestNamespace(t, "size-counters")
-	optIn(t, ns)
+	joinTeam(t, ns)
 
 	full := poolBAssignment(ns, "e2e-80", "80Gi")
 	createAssignment(t, full)

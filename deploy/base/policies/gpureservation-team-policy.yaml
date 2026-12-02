@@ -1,0 +1,92 @@
+# What a GPUReservation may ask of its team's GPUTeam (docs/architecture.md,
+# sections 5 and 9): a team switched off by an administrator takes no new
+# reservation and no renewal; nothing running is stopped. gpureservation-policy,
+# which reads the ConfigMap, refuses a namespace without a team; a policy has
+# one paramKind, so the rule that reads GPUTeam is here.
+#
+# The binding selects every GPUTeam (selector {}): the policy is evaluated once
+# per GPUTeam, and only those whose spec.team is the namespace's team count
+# (thisTeam), so several GPUTeam objects of one team resolve to the most
+# restrictive reading. With no GPUTeam at all the request is allowed
+# (parameterNotFoundAction Allow): a team without an object is switched on, and
+# the controller decides. The policy matches GPUReservation writes only, so it
+# never touches pods or claims.
+#
+# The team label key is a literal, as in the cluster-wide policies: the example
+# overlay copies data.teamLabel of the parameter ConfigMap here, the operator
+# sets it from spec.teamLabel.
+#
+# The switch refuses a CREATE and a renewal only (a longer spec.duration, which
+# moves the expiry later, as the controller's applyDuration reads it); a
+# shortening passes. A metadata-only UPDATE, such as the controller removing
+# its release finalizer, and a DELETE always pass, so a release never hangs on
+# a team switched off.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gpureservation-team-policy
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: opengpuaas.io/v1alpha1
+    kind: GPUTeam
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["opengpuaas.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["gpureservations"]
+  variables:
+    # Settings: the example overlay's replacements set it (keep it first).
+    - name: teamLabel
+      expression: '"opengpuaas.io/team"'
+    # The namespace's team: the value of the team label, "" when the label is
+    # absent or empty (no team).
+    - name: team
+      expression: >-
+        has(namespaceObject.metadata.labels) && variables.teamLabel in namespaceObject.metadata.labels
+        ? namespaceObject.metadata.labels[variables.teamLabel] : ""
+    - name: thisTeam
+      expression: variables.team != "" && params.spec.team == variables.team
+    - name: isCreate
+      expression: request.operation == "CREATE"
+    # duration() fails on a malformed or missing string, and with failurePolicy
+    # Fail that would deny every UPDATE of the team's reservations, the release
+    # finalizer's removal included: both durations are checked first, as
+    # gpureservation-policy does (which refuses a malformed one with its
+    # message). The CRD requires a positive duration today.
+    - name: durationValid
+      expression: >-
+        has(object.spec.duration) && object.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
+    - name: oldDurationValid
+      expression: >-
+        !variables.isCreate &&
+        has(oldObject.spec.duration) && oldObject.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
+    # The expiry is the creation time plus spec.duration: a longer duration
+    # renews.
+    - name: renewal
+      expression: >-
+        !variables.isCreate && variables.durationValid && variables.oldDurationValid &&
+        duration(object.spec.duration) > duration(oldObject.spec.duration)
+  validations:
+    - expression: >-
+        !variables.thisTeam || !(variables.isCreate || variables.renewal) || !has(params.spec.enabled) || params.spec.enabled
+      message: "the team is switched off by an administrator"
+      messageExpression: >-
+        "team " + variables.team + " is switched off by an administrator"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gpureservation-team-policy
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: gpureservation-team-policy
+  paramRef:
+    selector: {}
+    parameterNotFoundAction: Allow
+  validationActions: ["Deny"]

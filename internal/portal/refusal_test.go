@@ -12,6 +12,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // wantRefusalPage checks that rec is the message page of a refusal: code,
@@ -92,11 +93,11 @@ func TestRefusalPages(t *testing.T) {
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.postForm(t, routeAssign, "alice", assignForm("", "pool-a", "20Gi", "1h", ""), true)
 			}},
-		{name: "assign: namespace not opted in", code: 403, text: textNotEnabled("other"), back: "/assign?namespace=other",
+		{name: "assign: namespace without a team", code: 403, text: textNoTeam("other", teams.DefaultTeamKey), back: "/assign?namespace=other",
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.postForm(t, routeAssign, "alice", assignForm("other", "pool-a", "20Gi", "1h", ""), true)
 			}},
-		{name: "assign: namespace gone", code: 403, text: textNotEnabled("other"), back: "/assign?namespace=other",
+		{name: "assign: namespace gone", code: 403, text: textNoTeam("other", teams.DefaultTeamKey), back: "/assign?namespace=other",
 			setup: func(s testServer) { delete(s.kube.namespaces, "other") },
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.postForm(t, routeAssign, "alice", assignForm("other", "pool-a", "20Gi", "1h", ""), true)
@@ -178,7 +179,7 @@ func TestRefusalPages(t *testing.T) {
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.postForm(t, "/namespaces/team-b/assignments/gpu-x/release", "alice", releaseForm(s.kube.get("team-b", "gpu-x")), true)
 			}},
-		{name: "renew: not opted in any more", code: 403, text: textNotEnabled("team-b"), back: routeNamespacesPage,
+		{name: "renew: no team any more", code: 403, text: textNoTeam("team-b", teams.DefaultTeamKey), back: routeNamespacesPage,
 			setup: func(s testServer) {
 				idleAssignment(s, "team-b", "gpu-x")
 				s.kube.namespaces["team-b"].Labels = nil
@@ -413,7 +414,8 @@ func TestRefusalHelpers(t *testing.T) {
 		{"write failed", func(w http.ResponseWriter, r *http.Request) {
 			s.srv.refuseWriteFailed(w, r, "the quota could not be written", apierrors.NewServiceUnavailable("down"))
 		}, 502, "The change could not be made: the cluster's API is not available.", "the quota could not be written\n"},
-		{"not enabled", func(w http.ResponseWriter, r *http.Request) { s.srv.refuseNotEnabled(w, r, "team-x") }, 403, textNotEnabled("team-x"), "forbidden\n"},
+		{"no team", func(w http.ResponseWriter, r *http.Request) { s.srv.refuseNoTeam(w, r, "team-x", "k") }, 403, textNoTeam("team-x", "k"), "forbidden\n"},
+		{"team off", func(w http.ResponseWriter, r *http.Request) { s.srv.refuseTeamDisabled(w, r, "vision") }, 403, textTeamDisabled("vision"), "forbidden\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			// serial: one server and its log buffer shared by the rows

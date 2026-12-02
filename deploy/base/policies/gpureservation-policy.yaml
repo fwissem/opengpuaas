@@ -11,7 +11,7 @@
 # when the spec changes (on CREATE, or an UPDATE that edits the field
 # concerned). An UPDATE that touches only metadata, such as the controller
 # adding or removing its finalizer, is not re-validated against them: an
-# assignment admitted before its namespace was opted out, or before the
+# assignment admitted before its namespace lost its team label, or before the
 # maximum was lowered, can still be released. The one metadata rule is the
 # release finalizer, which only the controller may remove (rule e).
 apiVersion: admissionregistration.k8s.io/v1
@@ -34,11 +34,12 @@ spec:
   variables:
     - name: isCreate
       expression: request.operation == "CREATE"
-    - name: optedIn
+    # The namespace's team: the value of the team label, "" when the label is
+    # absent or empty (no team).
+    - name: team
       expression: >-
-        has(namespaceObject.metadata.labels) &&
-        params.data.optInLabel in namespaceObject.metadata.labels &&
-        namespaceObject.metadata.labels[params.data.optInLabel] == "true"
+        has(namespaceObject.metadata.labels) && params.data.teamLabel in namespaceObject.metadata.labels
+        ? namespaceObject.metadata.labels[params.data.teamLabel] : ""
     - name: specChanged
       expression: variables.isCreate || object.spec != oldObject.spec
     - name: durationChanged
@@ -54,12 +55,29 @@ spec:
     # evaluation error instead of a message, so the format is checked first.
     - name: maxDurationValid
       expression: variables.maxDuration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
-    # The same for spec.duration, which must also be positive. The CRD already
-    # requires a positive duration, so this only matters if the schema changes.
+    # The same for spec.duration, which must also be positive, and for the old
+    # one. The CRD already requires a positive duration, so this only matters
+    # if the schema changes (a duration made optional).
     - name: durationValid
       expression: >-
-        object.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$') &&
+        has(object.spec.duration) && object.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$') &&
         duration(object.spec.duration) > duration('0s')
+    - name: oldDurationValid
+      expression: >-
+        !variables.isCreate &&
+        has(oldObject.spec.duration) && oldObject.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
+    # A renewal: an UPDATE whose spec.duration moves the expiry later (the
+    # expiry is the creation time plus spec.duration), as
+    # gpureservation-pool-policy reads it. A shortening is no renewal.
+    - name: renewal
+      expression: >-
+        !variables.isCreate && variables.durationChanged && variables.durationValid && variables.oldDurationValid &&
+        duration(object.spec.duration) > duration(oldObject.spec.duration)
+    # The team the controller recorded when it admitted the assignment; ""
+    # before admission.
+    - name: oldTeam
+      expression: >-
+        !variables.isCreate && has(oldObject.status) && has(oldObject.status.team) ? oldObject.status.team : ""
     # The pools the portal offers, from the comma-separated parameter.
     - name: pools
       expression: params.data.pools.split(",").map(p, p.trim()).filter(p, p != "")
@@ -90,12 +108,22 @@ spec:
       expression: >-
         has(object.metadata.finalizers) && "opengpuaas.io/release" in object.metadata.finalizers
   validations:
-    # (a) Only opted-in namespaces.
-    - expression: "!variables.specChanged || variables.optedIn"
-      message: "this namespace is not enabled for GPU assignments: ask an administrator to label it for the GPU portal"
+    # (a) Only namespaces with a team: the team label set, not empty.
+    - expression: "!variables.specChanged || variables.team != \"\""
+      message: "this namespace has no team: ask a cluster administrator to set the team label"
       messageExpression: >-
-        "namespace " + request.namespace + " is not enabled for GPU assignments: ask an administrator to label it " +
-        params.data.optInLabel + "=true"
+        "namespace " + request.namespace + " has no team: ask a cluster administrator to set the label " +
+        params.data.teamLabel
+      reason: Forbidden
+    # (a2) A renewal only in the team the assignment was admitted in: after
+    # its namespace moved to another team it runs to its expiry, and a new
+    # request is judged under the new team.
+    - expression: >-
+        !variables.renewal || variables.team == "" || variables.oldTeam == "" || variables.oldTeam == variables.team
+      message: "the namespace moved to another team: this reservation cannot be renewed; request a new one"
+      messageExpression: >-
+        "namespace " + request.namespace + " moved from team " + variables.oldTeam + " to team " + variables.team +
+        ": this reservation cannot be renewed; request a new one"
       reason: Forbidden
     # (b) The duration limit itself must be readable.
     - expression: "!variables.durationChanged || variables.maxDurationValid"

@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // Metrics of the assignments and quotas (docs/architecture.md, section 5,
@@ -23,8 +24,8 @@ import (
 // from the manager's cache: nothing is counted per reconcile, so they cannot
 // drift from the objects. Their labels are bounded: phases are the fixed set
 // of GPUReservationPhase, pools come from --pools, sizes from the sizes the
-// pools publish, and namespaces are the opted-in ones and those that still
-// hold admitted assignments. Anything else is labelled labelUnknown.
+// pools publish, and namespaces are those with a team (the team label set,
+// not empty) and those that still hold admitted assignments. Anything else is labelled labelUnknown.
 const (
 	metricAssignments         = "opengpuaas_assignments"
 	metricAssignmentsExpiring = "opengpuaas_assignments_expiring"
@@ -129,9 +130,11 @@ func observeTimeToReserved(pool string, d time.Duration) {
 // stateSource is what the collector reads: the manager's cache, and the
 // configuration that bounds the labels.
 type stateSource struct {
-	reader     client.Reader
-	pools      []string
-	optInLabel string
+	reader client.Reader
+	pools  []string
+	// keys are the team label keys in force (TeamPublisher.Keys); while none
+	// is known, only the namespaces of admitted assignments are labels.
+	keys func() (teams.Keys, bool)
 	// elected is closed once this replica leads; until then the collector
 	// serves no series, as the other gauges are set by the leader only.
 	elected <-chan struct{}
@@ -185,21 +188,30 @@ func (c *stateCollector) Collect(ch chan<- prometheus.Metric) {
 }
 
 func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<- prometheus.Metric) error {
-	var nsList corev1.NamespaceList
-	if err := src.reader.List(ctx, &nsList, client.MatchingLabels{src.optInLabel: "true"}); err != nil {
-		return err
-	}
 	namespaces := map[string]bool{}
-	for _, ns := range nsList.Items {
-		namespaces[ns.Name] = true
+	var keys teams.Keys
+	known := false
+	if src.keys != nil {
+		keys, known = src.keys()
+	}
+	if known {
+		var nsList corev1.NamespaceList
+		if err := src.reader.List(ctx, &nsList, client.HasLabels{keys.Team}); err != nil {
+			return err
+		}
+		for _, ns := range nsList.Items {
+			if keys.TeamOf(ns.Labels) != "" {
+				namespaces[ns.Name] = true
+			}
+		}
 	}
 	var gas v1alpha1.GPUReservationList
 	if err := src.reader.List(ctx, &gas); err != nil {
 		return err
 	}
-	// An admitted assignment keeps its namespace counted after an opt-out;
-	// a refused one outside the opted-in namespaces is left out, which
-	// keeps the namespace label to the namespaces of the portal.
+	// An admitted assignment keeps its namespace counted after the namespace
+	// lost its team; a refused one outside the namespaces with a team is left
+	// out, which keeps the namespace label to the namespaces of the portal.
 	for i := range gas.Items {
 		if controllerutil.ContainsFinalizer(&gas.Items[i], Finalizer) {
 			namespaces[gas.Items[i].Namespace] = true

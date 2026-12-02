@@ -694,6 +694,8 @@ fi
 # per value, "deploy <component> pools|tolerations <sorted list>",
 # "policy <name> pools|tolerations <sorted list or BAD>", "configmap <name>
 # pools <sorted list>"; "-" is an empty list, ABSENT a missing argument.
+# The team label key: "configmap <name> teamlabel|orglabel <value>" and
+# "policy <name> teamlabel <the string literal, or BAD>".
 IFS= read -r -d '' ag_awk <<'AWK' || true
 function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
 function sorted(n, a,   i, j, t, out) {
@@ -724,6 +726,14 @@ function cel(v,   n, a, b, i, m, e, q) {
   }
   return sorted(m, b)
 }
+# str(v): the CEL string literal v, or BAD.
+function str(v,   q, e) {
+  v = trim(v); q = substr(v, 1, 1)
+  if (length(v) < 3 || (q != dq && q != sq) || substr(v, length(v), 1) != q) return "BAD"
+  e = substr(v, 2, length(v) - 2)
+  if (index(e, q) || index(e, "\\") || e ~ /[ \t]/) return "BAD"
+  return e
+}
 # yaml(v): the scalar of the YAML value v.
 function yaml(v) {
   v = trim(v)
@@ -738,6 +748,8 @@ function flushitem(   v) {
     if (v ~ /^\[/) rec[++nr] = "policy @N pools " cel(v)
   } else if (iname == "allocationPodTolerationKeys") {
     rec[++nr] = "policy @N tolerations " cel(yaml(iexpr))
+  } else if (iname == "teamLabel") {
+    rec[++nr] = "policy @N teamlabel " str(yaml(iexpr))
   }
   iname = ""; iexpr = ""; initem = 0; lastkey = ""
 }
@@ -759,6 +771,8 @@ BEGIN { sq = sprintf("%c", 39); dq = "\"" }
 top == "metadata:" && /^  name: / { name = $2 }
 top == "metadata:" && /^    app\.kubernetes\.io\/component: / { comp = $2 }
 top == "data:" && /^  pools:/ { rec[++nr] = "configmap @N pools " csv(yaml(substr($0, 9))) }
+top == "data:" && /^  teamLabel:/ { rec[++nr] = "configmap @N teamlabel " yaml(substr($0, 13)) }
+top == "data:" && /^  organisationLabel:/ { rec[++nr] = "configmap @N orglabel " yaml(substr($0, 21)) }
 top == "spec:" && /^  [A-Za-z]+:/ { flushitem(); sect = $1; next }
 top == "spec:" && sect == "variables:" {
   if ($0 ~ /^  - /) { flushitem(); initem = 1; line = substr($0, 5) }
@@ -940,6 +954,45 @@ else
   fi
 fi
 
+# The rules of internal/teams ParseKeys, on two lines: the team key, then
+# the organisation key (empty: off). Prints ok, or "bad " and the reason.
+IFS= read -r -d '' tk_awk <<'AWK' || true
+# qualified(k): "" when k is a label key (IsQualifiedName), else why not.
+function qualified(k,   n, part, name) {
+  n = split(k, part, "/")
+  if (n > 2) return "has more than one /"
+  name = k
+  if (n == 2) {
+    name = part[2]
+    if (length(part[1]) > 253 || part[1] !~ /^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$/) return "has a prefix that is not a DNS subdomain"
+  }
+  if (length(name) > 63) return "has a name longer than 63 characters"
+  if (name !~ /^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$/) return "has a name that is not alphanumeric with - _ . inside"
+  return ""
+}
+# check(what, k): "" when k is a valid key outside the reserved prefixes.
+function check(what, k,   why, n, part, i, r) {
+  if (k == "") return what " is required"
+  why = qualified(k)
+  if (why != "") return what " \"" k "\" is not a label key: it " why
+  if (split(k, part, "/") == 2) {
+    n = split("kubernetes.io k8s.io openshift.io", r, " ")
+    for (i = 1; i <= n; i++) {
+      if (part[1] == r[i] || substr(part[1], length(part[1]) - length(r[i])) == "." r[i]) return what " \"" k "\" uses the prefix " r[i] ", which the platform reserves"
+    }
+  }
+  return ""
+}
+NR == 1 { team = $0 }
+NR == 2 { org = $0 }
+END {
+  why = check("teamLabel", team)
+  if (why == "" && org != "") why = check("organisationLabel", org)
+  if (why == "" && org != "" && org == team) why = "organisationLabel and teamLabel are both \"" team "\": they must differ"
+  print (why == "" ? "ok" : "bad " why)
+}
+AWK
+
 # 15. The pools and the allocation pod's toleration keys agree. The
 # controller's and the portal's --pools, the pools literal of every policy
 # that has one, and the parameter ConfigMap's pools key must name the same
@@ -947,7 +1000,7 @@ fi
 # not offered); and the policy literal allocationPodTolerationKeys must be
 # a list of quoted strings equal to the controller's
 # --allocation-pod-tolerations ([] for none), or the allocation pods are
-# refused. Lists are compared sorted.
+# refused. Lists are compared sorted. Then the team label key (see below).
 if [ -z "$rendered" ]; then
   warn "pools and toleration keys not compared (the overlay does not build)"
 else
@@ -979,6 +1032,33 @@ else
     fail "the policy literal allocationPodTolerationKeys ($(printf '%s\n' "$ag_tol" | awk '$1 == "policy" {print $2 "=" ($4 == "BAD" ? "(not a list of quoted strings)" : ($4 == "-" ? "[]" : $4))}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')) must be a list of quoted strings equal to the controller's --allocation-pod-tolerations ($([ "$ag_ctl" = - ] && echo empty || echo "$ag_ctl"); empty is written []), or the allocation pods are refused"
   else
     pass "the allocation pod's toleration keys agree in the controller and the policy ($([ "$ag_ctl" = - ] && echo none || echo "$ag_ctl"))"
+  fi
+  # The team label key: the parameter ConfigMap's teamLabel and
+  # organisationLabel pass the rules of internal/teams ParseKeys (tk_awk; a
+  # Go test, internal/pools TestPreflightTeamKeysParity, runs it on their
+  # cases), and the teamLabel literal of each policy that reads namespaces
+  # without the ConfigMap equals the ConfigMap's. A key the platform sets on
+  # every namespace would give every namespace a team; a literal that
+  # differs refuses the controller's pods and claims, or opens its fence.
+  ag_team="$(printf '%s\n' "$ag_out" | sed -n 's/^configmap [^ ]* teamlabel //p' | head -n 1)"
+  ag_org="$(printf '%s\n' "$ag_out" | sed -n 's/^configmap [^ ]* orglabel //p' | head -n 1)"
+  ag_keys="$(printf '%s\n%s\n' "$ag_team" "$ag_org" | awk "$tk_awk")"
+  ag_lits="$(printf '%s\n' "$ag_out" | awk '$1 == "policy" && $3 == "teamlabel"')"
+  ag_lit_missing=""
+  for ag_p in controller-restrictions-pods controller-restrictions-claims gpureservation-team-policy; do
+    printf '%s\n' "$ag_lits" | grep -q "^policy $ag_p teamlabel " || ag_lit_missing="$ag_lit_missing${ag_lit_missing:+, }$ag_p"
+  done
+  ag_lit_bad="$(printf '%s\n' "$ag_lits" | awk -v want="$ag_team" 'NF >= 3 {
+    v = $0; sub(/^policy [^ ]* teamlabel /, "", v)
+    if (v != want) print $2 "=" (v == "BAD" ? "(not a quoted string)" : v)}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+  if [ "$ag_keys" != ok ]; then
+    fail "the parameter ConfigMap's ${ag_keys#bad }: set teamLabel (and organisationLabel, or leave it empty) to a label key that only cluster administrators set, outside kubernetes.io, k8s.io and openshift.io"
+  elif [ -n "$ag_lit_missing" ]; then
+    fail "no teamLabel literal in: $ag_lit_missing in the rendered overlay; each must equal the parameter ConfigMap's teamLabel ($ag_team)"
+  elif [ -n "$ag_lit_bad" ]; then
+    fail "the teamLabel literals disagree with the parameter ConfigMap's teamLabel ($ag_team): $ag_lit_bad. Set each to \"$ag_team\" (the example overlay's replacements copy it)"
+  else
+    pass "the team label key $ag_team is valid and agrees in the parameter ConfigMap and 3 policies${ag_org:+ (organisation key $ag_org)}"
   fi
 fi
 

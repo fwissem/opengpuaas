@@ -324,7 +324,7 @@ func TestAllocatedAlternative(t *testing.T) {
 // off; explicit true needs the attribute; the attribute is validated as the
 // card attribute is.
 func TestPositionSettings(t *testing.T) {
-	base := Config{Pools: []string{"p.example.com"}, AllocationPodImage: "img", OptInLabel: "l", MaxDuration: time.Hour}
+	base := Config{Pools: []string{"p.example.com"}, AllocationPodImage: "img", MaxDuration: time.Hour}
 	for _, tt := range []struct {
 		name   string
 		attr   string

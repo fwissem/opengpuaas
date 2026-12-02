@@ -301,15 +301,16 @@ func (s *Server) allowWrite(w http.ResponseWriter, r *http.Request, id auth.Iden
 }
 
 // checkNamespace is the fresh check of every write: ns is a namespace name,
-// opted in, the user may create pods there (the design's "may request a GPU
+// with a team that is switched on, the user may create pods there (the design's "may request a GPU
 // here") and may do verb on the GPUReservation name (empty: any) there, the
 // exact right the write uses. It writes the refusal and returns false
 // otherwise. The rights are checked first: a user who may not use ns is
 // told only that, whether ns exists or not. A namespace the user may use
-// that is not opted in, or does not exist, is "not enabled" (true of both).
-// requireOptIn is false for a release, which stays possible after an
-// opt-out.
-func (s *Server) checkNamespace(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker, ns, verb, name string, requireOptIn bool) bool {
+// without a team label, or with an empty one, or that does not exist, has
+// "no team" (true of all three). requireTeam is false for a release, which
+// stays possible after the namespace lost its team or the team was switched
+// off.
+func (s *Server) checkNamespace(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker, ns, verb, name string, requireTeam bool) bool {
 	if len(validation.IsDNS1123Label(ns)) > 0 {
 		s.refuseNotAllowed(w, r, ns)
 		return false
@@ -328,22 +329,45 @@ func (s *Server) checkNamespace(w http.ResponseWriter, r *http.Request, id auth.
 		s.refuseNotAllowed(w, r, ns)
 		return false
 	}
-	if !requireOptIn {
-		return true
+	return !requireTeam || s.checkTeam(w, r, id, ns)
+}
+
+// checkTeam answers, and returns false, when ns may not take a new
+// assignment or a renewal: no team (or no namespace) 403, its team switched
+// off 403, the key, the namespace or the GPUTeams unreadable 503. A user's
+// write (checkNamespace) and the Admin view's Renew refuse alike.
+func (s *Server) checkTeam(w http.ResponseWriter, r *http.Request, id auth.Identity, ns string) bool {
+	keys, err := s.teamKeys(r.Context())
+	if err != nil {
+		s.log.Error("the team label key cannot be read", "error", err)
+		s.refuseUnavailable(w, r)
+		return false
 	}
 	var obj corev1.Namespace
 	if err := s.kube.Get(r.Context(), client.ObjectKey{Name: ns}, &obj); err != nil {
 		if apierrors.IsNotFound(err) {
-			s.refuseNotEnabled(w, r, ns)
+			s.refuseNoTeam(w, r, ns, keys.Team)
 			return false
 		}
 		s.log.Error("reading a namespace failed", "namespace", ns, "error", err)
 		s.refuseUnavailable(w, r)
 		return false
 	}
-	if obj.Labels[s.cfg.OptInLabel] != OptInValue {
-		s.log.Info("write refused: the namespace is not opted in", "path", r.URL.Path, "user", id.User, "namespace", ns)
-		s.refuseNotEnabled(w, r, ns)
+	team := keys.TeamOf(obj.Labels)
+	if team == "" {
+		s.log.Info("write refused: the namespace has no team", "path", r.URL.Path, "user", id.User, "namespace", ns, "key", keys.Team)
+		s.refuseNoTeam(w, r, ns, keys.Team)
+		return false
+	}
+	on, err := s.teamEnabled(r.Context(), team)
+	if err != nil {
+		s.log.Error("reading the GPUTeams failed", "team", team, "error", err)
+		s.refuseUnavailable(w, r)
+		return false
+	}
+	if !on {
+		s.log.Info("write refused: the team is switched off", "path", r.URL.Path, "user", id.User, "namespace", ns, "team", team)
+		s.refuseTeamDisabled(w, r, team)
 		return false
 	}
 	return true
@@ -503,7 +527,7 @@ func generatedName() (string, error) {
 // assignmentTarget reads the assignment a release (verb delete) or a
 // renewal (verb patch) names, after the fresh checks of the exact right on
 // that object. It writes the response and returns nil when it cannot go on.
-func (s *Server) assignmentTarget(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker, verb string, requireOptIn bool) *v1alpha1.GPUReservation {
+func (s *Server) assignmentTarget(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker, verb string, requireTeam bool) *v1alpha1.GPUReservation {
 	if !s.allowWrite(w, r, id) {
 		return nil
 	}
@@ -512,7 +536,7 @@ func (s *Server) assignmentTarget(w http.ResponseWriter, r *http.Request, id aut
 		s.refuseNotFound(w, r)
 		return nil
 	}
-	if !s.checkNamespace(w, r, id, fresh, ns, verb, name, requireOptIn) {
+	if !s.checkNamespace(w, r, id, fresh, ns, verb, name, requireTeam) {
 		return nil
 	}
 	return s.getAssignment(w, r, ns, name)
@@ -751,6 +775,13 @@ func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth
 		return
 	case ga.Status.Phase == v1alpha1.PhaseFailed:
 		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Renewal refused", "The assignment was refused; a renewal would change nothing. Release it and request a new one.")
+		return
+	}
+	// An assignment that lost its team access cannot be renewed: it ends at
+	// its expiry (admission refuses too).
+	if why := accessWithdrawn(ga, ""); why != "" {
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Renewal refused",
+			"Assignment "+ga.Namespace+"/"+ga.Name+" lost its GPU access ("+why+"): it cannot be renewed and ends at its expiry.")
 		return
 	}
 	d, err := parseDuration(r.PostFormValue(fieldDuration))
