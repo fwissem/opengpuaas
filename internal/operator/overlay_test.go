@@ -14,7 +14,7 @@ import (
 // parameters, must reach the literal variable teamLabel of the cluster-wide
 // policies, through the example overlay's replacements block, even when the
 // same kustomization patches the ConfigMap itself. It needs kubectl or oc and
-// is skipped without them.
+// fails without them.
 func TestExampleOverlayCopiesTeamLabel(t *testing.T) {
 	var tool string
 	for _, name := range []string{"kubectl", "oc"} {
@@ -24,7 +24,7 @@ func TestExampleOverlayCopiesTeamLabel(t *testing.T) {
 		}
 	}
 	if tool == "" {
-		t.Skip("neither kubectl nor oc on PATH: cannot render the overlay")
+		t.Fatal("neither kubectl nor oc on PATH: the gate cannot render the kustomization without one (make verify requires them)")
 	}
 	overlay, err := os.ReadFile(filepath.Join("..", "..", "deploy", "overlays", "example", "kustomization.yaml"))
 	if err != nil {
