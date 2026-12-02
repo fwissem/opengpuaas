@@ -279,12 +279,9 @@ func TestPoolDisabled(t *testing.T) {
 		t.Errorf("after the pool was switched off: phase %s device %s, want Reserved on %s", got.Status.Phase, got.Status.Device, reserved.Status.Device)
 	}
 
-	var cur v1alpha1.GPUReservation
-	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(held), &cur); err != nil {
-		t.Fatalf("get %s: %v", held.Name, err)
-	}
-	cur.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour}
-	wantSizeDenial(t, k8sClient.Update(ctx, &cur), poolPolicy, off)
+	longer := held.DeepCopy()
+	longer.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour}
+	wantSizeDenial(t, k8sClient.Patch(opContext(t), longer, client.MergeFrom(held)), poolPolicy, off)
 
 	setPoolSpec(t, secondPool, map[string]any{"enabled": true})
 	poll(t, time.Minute, "a request on "+secondPool+" admitted again", func(ctx context.Context) (bool, string) {

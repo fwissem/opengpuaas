@@ -94,7 +94,7 @@ func rootLogin(t *testing.T, c *http.Client, oauth oauthServer, host string) *ur
 // sign-out no longer reaches the portal.
 func TestPortalSignOut(t *testing.T) {
 	password := userPassword(t)
-	skipUnlessOnePortalReplica(t)
+	requireOnePortalReplica(t)
 	host := portalHost(t)
 	oauth := discoverOAuth(t)
 	tr := ingressTransport(t, host, oauth)
@@ -222,9 +222,9 @@ func TestPortalProxySignOutAsksForLogin(t *testing.T) {
 	}
 }
 
-// skipUnlessOnePortalReplica skips a test that needs every request to reach
+// requireOnePortalReplica fails a test that needs every request to reach
 // the replica that signed the user out: each holds its own deny set.
-func skipUnlessOnePortalReplica(t *testing.T) {
+func requireOnePortalReplica(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -233,6 +233,6 @@ func skipUnlessOnePortalReplica(t *testing.T) {
 		t.Fatalf("read Deployment %s/%s: %v", portalNamespace, portalDeployment, err)
 	}
 	if dep.Spec.Replicas != nil && *dep.Spec.Replicas > 1 {
-		t.Skipf("the portal Deployment has %d replicas: each holds its own list of signed-out tokens, so a refused token cannot be checked through the Route; scale it to 1 to run this test", *dep.Spec.Replicas)
+		t.Fatalf("the portal Deployment has %d replicas: each holds its own list of signed-out tokens, so a refused token cannot be checked through the Route; scale it to 1 before the run (oc -n %s scale deployment/%s --replicas=1)", *dep.Spec.Replicas, portalNamespace, portalDeployment)
 	}
 }
