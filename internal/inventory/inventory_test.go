@@ -591,3 +591,29 @@ func TestBuildFallbackCardIDDoesNotCollideWithACounterSet(t *testing.T) {
 		t.Errorf("cards = %v, want %v", got, want)
 	}
 }
+
+// Which generation is newest does not depend on the order of the slices.
+func TestBuildOlderGenerationListedAfterTheNewer(t *testing.T) {
+	t.Parallel()
+	sl := []resourcev1.ResourceSlice{
+		poolSlice("g2-a", 2, 2, device("new-0", "80Gi", "GPU-2")),
+		poolSlice("g2-b", 2, 2, device("new-1", "10Gi", "GPU-3")),
+		poolSlice("g1-a", 1, 1, device("old-0", "20Gi", "GPU-0")),
+	}
+	if got, want := sizes(build(t, simClass(), sl, nil)), "10Gi:1/1 80Gi:1/1"; got != want {
+		t.Errorf("sizes = %q, want %q", got, want)
+	}
+}
+
+// One resource pool that is not published in full makes the class unreadable,
+// and the error names that pool, not a complete one.
+func TestBuildSeveralPoolsOneIncomplete(t *testing.T) {
+	t.Parallel()
+	ok := poolSlice("a", 1, 1, device("d-0", "20Gi", "GPU-0"))
+	bad := poolSlice("b", 3, 2, device("d-1", "20Gi", "GPU-1"))
+	bad.Spec.Pool.Name = "node-b"
+	_, err := Build(context.Background(), simClass(), driver, []resourcev1.ResourceSlice{ok, bad}, nil, opts)
+	if err == nil || !strings.Contains(err.Error(), "resource pool node-b ") || strings.Contains(err.Error(), "node-a") {
+		t.Fatalf("Build error = %v, want one naming node-b only", err)
+	}
+}
