@@ -79,9 +79,13 @@ func TestInventoryFlags(t *testing.T) {
 		t.Fatalf("empty --policy-params: %+v", cfg.PolicyParams)
 	}
 	fs := flag.NewFlagSet("portal", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	var shown strings.Builder
+	fs.SetOutput(&shown)
 	if _, err := parseFlags(fs, []string{"--policy-params", "no-slash"}); err == nil {
 		t.Fatal("a policy parameter name without a namespace accepted")
+	} else if !strings.Contains(shown.String(), err.Error()) {
+		// main exits 2 right after; the operator reads this line in the pod log.
+		t.Fatalf("the error is returned but not shown: output %q, error %q", shown.String(), err)
 	}
 	for _, args := range [][]string{{"--pools", "Bad_Name"}, {"--pools", "a,a"}, {"--pools", "a", "--card-attribute", "x y"}} {
 		if cfg := parse(t, args...); cfg.Validate() == nil {
