@@ -553,6 +553,59 @@ func rv(t *testing.T, obj client.Object) int {
 	return n
 }
 
+// TestSpecMarkersMirrorValidate: the API server refuses, with the rules of
+// the CRD, a spec the operator's own Validate would report as SpecValid
+// false, and not one the operator accepts. The creates are dry runs, so no
+// OpenGPUaaS is stored (and the lifecycle test creates the only one).
+func TestSpecMarkersMirrorValidate(t *testing.T) {
+	spec := func(mutate func(*v1alpha1.OpenGPUaaSSpec)) *v1alpha1.OpenGPUaaS {
+		s := v1alpha1.OpenGPUaaSSpec{Pools: []string{poolA}}
+		mutate(&s)
+		return &v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName}, Spec: s}
+	}
+	dur := func(d time.Duration) *metav1.Duration { return &metav1.Duration{Duration: d} }
+	str := func(s string) *string { return &s }
+	digest := "@sha256:" + strings.Repeat("a", 64)
+	refused := map[string]func(*v1alpha1.OpenGPUaaSSpec){
+		"attribute with a space":        func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Product = "model name" },
+		"attribute starting with digit": func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Card = "1uuid" },
+		"attribute of 65 characters":    func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Position = str(strings.Repeat("a", 65)) },
+		"image without a registry path": func(s *v1alpha1.OpenGPUaaSSpec) { s.Images.Application = "x" + digest },
+		"image with upper-case name":    func(s *v1alpha1.OpenGPUaaSSpec) { s.Images.OAuthProxy = "Registry.example.com/x" + digest },
+		"maxDuration zero":              func(s *v1alpha1.OpenGPUaaSSpec) { s.MaxDuration = dur(0) },
+		"maxDuration negative":          func(s *v1alpha1.OpenGPUaaSSpec) { s.MaxDuration = dur(-time.Hour) },
+		"defaultDuration zero":          func(s *v1alpha1.OpenGPUaaSSpec) { s.DefaultDuration = dur(0) },
+		"defaultDuration over max":      func(s *v1alpha1.OpenGPUaaSSpec) { s.DefaultDuration = dur(200 * time.Hour) },
+		"expiryGrace negative":          func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = dur(-time.Hour) },
+		"expiryGrace over 720h":         func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = dur(721 * time.Hour) },
+	}
+	for name, mutate := range refused {
+		t.Run("refused/"+name, func(t *testing.T) {
+			if err := admin.Create(ctx, spec(mutate), client.DryRunAll); !apierrors.IsInvalid(err) {
+				t.Fatalf("the API server did not refuse the spec: %v", err)
+			}
+		})
+	}
+	accepted := map[string]func(*v1alpha1.OpenGPUaaSSpec){
+		"qualified attribute":        func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Product = "gpu.example.com/model_name" },
+		"no position attribute":      func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Position = str("") },
+		"image by digest":            func(s *v1alpha1.OpenGPUaaSSpec) { s.Images.Application = "registry.example.com/ns/x" + digest },
+		"only maxDuration below 24h": func(s *v1alpha1.OpenGPUaaSSpec) { s.MaxDuration = dur(12 * time.Hour) },
+		"expiryGrace 0":              func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = dur(0) },
+		"expiryGrace 720h":           func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = dur(720 * time.Hour) },
+		"default equal to max": func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.MaxDuration, s.DefaultDuration = dur(48*time.Hour), dur(48*time.Hour)
+		},
+	}
+	for name, mutate := range accepted {
+		t.Run("accepted/"+name, func(t *testing.T) {
+			if err := admin.Create(ctx, spec(mutate), client.DryRunAll); err != nil {
+				t.Fatalf("the API server refused a spec the operator accepts: %v", err)
+			}
+		})
+	}
+}
+
 // TestOperatorLifecycle installs, reconfigures and removes the application
 // through the OpenGPUaaS, in that order.
 func TestOperatorLifecycle(t *testing.T) {
