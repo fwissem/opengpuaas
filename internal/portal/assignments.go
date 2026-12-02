@@ -431,14 +431,21 @@ type namespaceReads struct {
 	reservationsErr map[string]error
 }
 
-// readNamespaces reads the namespace, the ResourceQuotas and, where
-// canList[i] (the user may list them), the GPUReservations of each of list:
+// listedNamespace is a namespace of the user with whether the user may list
+// its GPUReservations.
+type listedNamespace struct {
+	Namespace
+	canList bool
+}
+
+// readNamespaces reads the namespace, the ResourceQuotas and, where canList
+// (the user may list them), the GPUReservations of each of list:
 // per namespace when they are few, else one list of each kind for all of
 // them (as the Admin view does, namespaceGetMax), so the API calls of the
 // page do not grow with the namespaces. A failure is logged here and shown on
 // each namespace it concerns through the error maps. An unreadable namespace
 // keeps --max-duration.
-func (s *Server) readNamespaces(ctx context.Context, list []Namespace, canList []bool) *namespaceReads {
+func (s *Server) readNamespaces(ctx context.Context, list []listedNamespace) *namespaceReads {
 	r := &namespaceReads{
 		namespaces:      map[string]*corev1.Namespace{},
 		quotas:          map[string][]corev1.ResourceQuota{},
@@ -447,16 +454,16 @@ func (s *Server) readNamespaces(ctx context.Context, list []Namespace, canList [
 		reservationsErr: map[string]error{},
 	}
 	if len(list) <= namespaceGetMax {
-		for i, n := range list {
-			s.readNamespace(ctx, r, n.Name, canList[i])
+		for _, n := range list {
+			s.readNamespace(ctx, r, n.Name, n.canList)
 		}
 		return r
 	}
 	// Many: the lists cover every namespace; keep the user's.
 	listed := map[string]bool{}
 	reserved := map[string]bool{}
-	for i, n := range list {
-		listed[n.Name], reserved[n.Name] = true, canList[i]
+	for _, n := range list {
+		listed[n.Name], reserved[n.Name] = true, n.canList
 	}
 	all := s.clusterListings(ctx)
 	for i := range all.namespaces {
@@ -585,7 +592,7 @@ func (s *Server) readNamespace(ctx context.Context, r *namespaceReads, name stri
 // canList (the user may list GPUReservations there), its assignments, as
 // reads holds them. cat names the pools and devices; the caller builds it
 // once per request.
-func (s *Server) namespaceView(n Namespace, canList bool, params map[string]string, cat *pools.Catalog, reads *namespaceReads) NamespaceView {
+func (s *Server) namespaceView(n listedNamespace, params map[string]string, cat *pools.Catalog, reads *namespaceReads) NamespaceView {
 	maxD := s.maxDurationOf(reads.namespaces[n.Name], params)
 	v := NamespaceView{Name: n.Name, Writable: n.Writable, Quotas: []QuotaView{}, Assignments: []AssignmentView{}, MaxDuration: formatDuration(maxD)}
 	if reads.quotasErr[n.Name] != nil {
@@ -593,7 +600,7 @@ func (s *Server) namespaceView(n Namespace, canList bool, params map[string]stri
 	} else {
 		v.Quotas = s.quotaViews(reads.quotas[n.Name], cat)
 	}
-	if !canList {
+	if !n.canList {
 		v.AssignmentsHidden = true
 		return v
 	}
@@ -638,13 +645,13 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 	params := s.policyParams(r.Context())
 	cat := s.catalog(r.Context())
 	page := &namespacesPage{Namespaces: []NamespaceView{}}
-	canList := make([]bool, len(list))
+	listed := make([]listedNamespace, len(list))
 	for i, n := range list {
-		canList[i] = s.canListAssignments(r, id, n.Name)
+		listed[i] = listedNamespace{n, s.canListAssignments(r, id, n.Name)}
 	}
-	reads := s.readNamespaces(r.Context(), list, canList)
-	for i, n := range list {
-		page.Namespaces = append(page.Namespaces, s.namespaceView(n, canList[i], params, cat, reads))
+	reads := s.readNamespaces(r.Context(), listed)
+	for _, n := range listed {
+		page.Namespaces = append(page.Namespaces, s.namespaceView(n, params, cat, reads))
 		page.AnyWritable = page.AnyWritable || n.Writable
 	}
 	data := s.basePage(r, id, "namespaces")
@@ -678,8 +685,8 @@ func (s *Server) handleAssignmentsAPI(w http.ResponseWriter, r *http.Request) {
 		s.refuseNotFound(w, r)
 		return
 	}
-	canList := s.canListAssignments(r, id, ns)
-	v := s.namespaceView(list[i], canList, s.policyParams(r.Context()), s.catalog(r.Context()), s.readNamespaces(r.Context(), list[i:i+1], []bool{canList}))
+	one := []listedNamespace{{list[i], s.canListAssignments(r, id, ns)}}
+	v := s.namespaceView(one[0], s.policyParams(r.Context()), s.catalog(r.Context()), s.readNamespaces(r.Context(), one))
 	writeJSON(w, assignmentsResponse(v))
 }
 
