@@ -110,7 +110,8 @@ func newFakeKube() *fakeKube {
 	}
 	k.params = &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "opengpuaas", Name: "opengpuaas-policy-params"},
-		Data:       map[string]string{"maxDuration": "168h", "pools": "pool-a,pool-b", teams.ParamTeamLabel: teams.DefaultTeamKey},
+		Data: map[string]string{"maxDuration": "168h", "pools": "pool-a,pool-b", teams.ParamTeamLabel: teams.DefaultTeamKey,
+			teams.ParamLevelLabel: teams.DefaultLevelKey, teams.ParamLevels: "default,gold,premium"},
 	}
 	return k
 }
