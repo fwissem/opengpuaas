@@ -81,8 +81,25 @@ Pool C was added this way (copy its entries, replace `-c`, `pool: c` and
    only the new driver, its ClusterRoleBinding, its RoleBinding in
    `rolebinding.yaml` and its binding in `scc-privileged-binding.yaml`.
 5. List `daemonset-<x>.yaml` in `deploy/base/kustomization.yaml`.
-6. List the new driver name where the portal lists its pools (see deploy/base of
-   the application).
+6. List the new driver name in every place the application lists its pools
+   (`grep gpu-c.example.com` finds them):
+   - `--pools` of the controller (`deploy/base/controller/deployment.yaml`) and
+     of the portal (`deploy/base/portal/deployment.yaml`);
+   - `pools` in `deploy/base/policies/params.yaml`;
+   - the `pools` literal of the five policies that list them:
+     `controller-restrictions-claims`, `gpu-claim-write-protection`,
+     `gpu-claim-template-write-protection`, `gpu-extended-resource-protection`
+     and `gpupool-write-protection`;
+   - the comments of `deploy/overlays/example/kustomization.yaml`;
+   - the operator's defaults, one list: `DefaultPools` in
+     `internal/operator/settings.go`.
+
+   Then run `make operator-manifests` (re-renders the operator's embedded
+   `internal/operator/manifests/base.yaml`) and `make bundle` (regenerates the
+   ClusterServiceVersion's sample). `make generate-check` covers only the API
+   code and the CRDs; the unit tests of `make verify` fail while either of the
+   two files is stale. In the envtest suite, add the pool to `testPools`
+   (`internal/controller/suite_test.go`) too.
 
 ## Why it runs privileged
 
