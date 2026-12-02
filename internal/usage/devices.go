@@ -26,13 +26,13 @@ type Attributes struct {
 // slice, carries none of the UUID attributes, has an instance attribute that
 // is neither a string nor an integer, or is a slice of a card whose instance
 // is not known. The reservation is then unknown: never idle.
-func DevicesOf(results []resourcev1.DeviceRequestAllocationResult, slices []resourcev1.ResourceSlice, a Attributes) ([]Device, bool) {
+func DevicesOf(results []resourcev1.DeviceRequestAllocationResult, devices DeviceIndex, a Attributes) ([]Device, bool) {
 	if len(results) == 0 {
 		return nil, false
 	}
 	devs := make([]Device, 0, len(results))
 	for _, res := range results {
-		d := findDevice(slices, res.Driver, res.Pool, res.Device)
+		d := devices[deviceKey{res.Driver, res.Pool, res.Device}].device
 		if d == nil {
 			return nil, false
 		}
@@ -62,25 +62,32 @@ func DevicesOf(results []resourcev1.DeviceRequestAllocationResult, slices []reso
 	return devs, true
 }
 
-// findDevice returns the device of the driver's pool with the given name, as
-// the newest generation of the pool's slices lists it, or nil (the
-// controller's lookup of the same name).
-func findDevice(slices []resourcev1.ResourceSlice, driver, pool, name string) *resourcev1.Device {
-	var found *resourcev1.Device
-	var generation int64
+type deviceKey struct{ driver, pool, name string }
+
+type indexedDevice struct {
+	device     *resourcev1.Device
+	generation int64
+}
+
+// DeviceIndex holds the devices of the ResourceSlices by driver, resource
+// pool and name. Build it once per poll with IndexDevices.
+type DeviceIndex map[deviceKey]indexedDevice
+
+// IndexDevices indexes the devices of the slices; a device listed by several
+// generations of its pool is taken from the newest (the controller's lookup
+// of the same name). The index points into slices, which must outlive it.
+func IndexDevices(slices []resourcev1.ResourceSlice) DeviceIndex {
+	idx := DeviceIndex{}
 	for i := range slices {
 		s := &slices[i]
-		if s.Spec.Driver != driver || s.Spec.Pool.Name != pool || (found != nil && s.Spec.Pool.Generation <= generation) {
-			continue
-		}
 		for j := range s.Spec.Devices {
-			if s.Spec.Devices[j].Name == name {
-				found, generation = &s.Spec.Devices[j], s.Spec.Pool.Generation
-				break
+			k := deviceKey{s.Spec.Driver, s.Spec.Pool.Name, s.Spec.Devices[j].Name}
+			if cur, ok := idx[k]; !ok || s.Spec.Pool.Generation > cur.generation {
+				idx[k] = indexedDevice{&s.Spec.Devices[j], s.Spec.Pool.Generation}
 			}
 		}
 	}
-	return found
+	return idx
 }
 
 // attribute returns a device attribute as a string: present tells whether the

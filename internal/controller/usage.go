@@ -152,6 +152,7 @@ func (p *usagePoller) poll(ctx context.Context) (err error) {
 			results[types.NamespacedName{Namespace: c.Namespace, Name: c.Name}] = c.Status.Allocation.Devices.Results
 		}
 	}
+	devices := usage.IndexDevices(slices.Items)
 	sizes := map[string][]resource.Quantity{}
 	for _, gp := range gps.Items {
 		sizes[gp.Name] = gp.Status.Sizes
@@ -176,7 +177,7 @@ func (p *usagePoller) poll(ctx context.Context) (err error) {
 		ok := false
 		if readErr == nil {
 			var devs []usage.Device
-			devs, ok = usage.DevicesOf(results[types.NamespacedName{Namespace: ga.Namespace, Name: ClaimName(ga.Name)}], slices.Items, p.attrs)
+			devs, ok = usage.DevicesOf(results[types.NamespacedName{Namespace: ga.Namespace, Name: ClaimName(ga.Name)}], devices, p.attrs)
 			if ok {
 				rs, ok = usage.Lookup(readings, devs)
 			}

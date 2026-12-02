@@ -75,7 +75,8 @@ func (s *Simulated) Read(ctx context.Context, _ time.Duration) (map[Device]Readi
 // parseSeries reads DCGM series in Prometheus text format. A device has a
 // reading when it has an activity series: the engine activity (a ratio, as a
 // percent), else the GPU utilisation; its memory is the framebuffer used
-// (MiB, as bytes), 0 when absent. Other series are ignored.
+// (MiB, as bytes, saturating), 0 when absent. Other series are ignored; of a
+// series given twice, the last value counts.
 func parseSeries(text string, at time.Time) (map[Device]Reading, error) {
 	// The parser needs a final newline, which --from-literal does not write.
 	if text != "" && !strings.HasSuffix(text, "\n") {
@@ -121,7 +122,7 @@ func parseSeries(text string, at time.Time) (map[Device]Reading, error) {
 	}
 	for d, mib := range values[metricFBUsed] {
 		if r, ok := out[d]; ok {
-			r.PeakMemory = int64(mib * (1 << 20))
+			r.PeakMemory = BytesOfMiB(mib)
 			out[d] = r
 		}
 	}

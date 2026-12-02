@@ -51,6 +51,13 @@ type Source interface {
 // used. Memory alone (a model loaded, no compute) is not activity.
 const ActivePercent = 1.0
 
+// MaxGapSlack bounds how much older than a window's start a reservation's
+// last sample may be before the window counts as leaving a gap. The slack is
+// half the window, which in steady running is the poll interval (polls cover
+// the time since the previous one), and at most half the longest interval
+// (10m): a long window, such as the backfill after a restart, gets no more.
+const MaxGapSlack = 5 * time.Minute
+
 // The idle threshold: the params key idleThreshold, read live.
 const (
 	ParamIdleThreshold = "idleThreshold"
@@ -121,9 +128,16 @@ type Figures struct {
 // reading sets UnknownSince and changes nothing else. The idle clock starts at
 // the last activity, but never before the time covered by readings: on the
 // first poll, after unknown readings, and after a gap (the last sample older
-// than the window and half of it), it restarts at the start of the window.
-// So an outage delays idleness, never hastens it.
+// than the window's start by more than half the window, at most MaxGapSlack),
+// it restarts at the start of the window. So an outage, or a window capped shorter than the time since
+// the last sample, delays idleness and never hastens it. A reading with a
+// non-finite activity counts as missing; negative memory counts as none and
+// the sum saturates. The time added is the window, cut to the time since the
+// last sample and since the reservation's start, never negative.
 func (f Figures) Fold(rs []Reading, ok bool, window time.Duration, now, start time.Time) Figures {
+	for _, r := range rs {
+		ok = ok && finite(r.PeakPercent) && finite(r.AvgPercent)
+	}
 	if !ok {
 		if f.UnknownSince.IsZero() {
 			f.UnknownSince = now
@@ -131,19 +145,24 @@ func (f Figures) Fold(rs []Reading, ok bool, window time.Duration, now, start ti
 		return f
 	}
 	from := now.Add(-window)
-	restart := f.SampledAt.IsZero() || !f.UnknownSince.IsZero() || now.Sub(f.SampledAt) > window+window/2
-	// The time this poll adds: the window, or less when the last sample is
-	// more recent than its start (a backfill window after a restart).
+	slack := min(window/2, MaxGapSlack)
+	restart := f.SampledAt.IsZero() || !f.UnknownSince.IsZero() || f.SampledAt.Before(from.Add(-slack))
 	span := window
 	if !f.SampledAt.IsZero() && f.SampledAt.After(from) {
 		span = now.Sub(f.SampledAt)
 	}
+	if !start.IsZero() && start.After(now.Add(-span)) {
+		span = now.Sub(start)
+	}
+	span = max(span, 0)
 
 	var peak, avg float64
 	var mem int64
 	for _, r := range rs {
 		peak, avg = max(peak, r.PeakPercent), max(avg, r.AvgPercent)
-		mem += r.PeakMemory
+		if r.PeakMemory > 0 {
+			mem = addSaturating(mem, r.PeakMemory)
+		}
 	}
 	f.PeakPercent = max(f.PeakPercent, percent(peak))
 	f.PeakMemory = max(f.PeakMemory, mem)
@@ -203,9 +222,10 @@ func (f Figures) State(threshold time.Duration, now time.Time) State {
 // Suggest is the right-sizing hint: the smallest of the pool's sizes that
 // holds the peak memory, when it is smaller than the reserved size. sizes are
 // the pool's published sizes (GPUPool status.sizes, read from the driver's
-// ResourceSlices): no size is computed here. None before any activity.
+// ResourceSlices): no size is computed here. None before any activity, and
+// none without a memory reading.
 func (f Figures) Suggest(reserved resource.Quantity, sizes []resource.Quantity) (resource.Quantity, bool) {
-	if f.LastActivity.IsZero() {
+	if f.LastActivity.IsZero() || f.PeakMemory <= 0 {
 		return resource.Quantity{}, false
 	}
 	peak := resource.NewQuantity(f.PeakMemory, resource.BinarySI)
@@ -222,9 +242,35 @@ func (f Figures) Suggest(reserved resource.Quantity, sizes []resource.Quantity) 
 	return best.DeepCopy(), true
 }
 
-// percent rounds a percentage to an integer from 0 to 100.
+// percent rounds a percentage to an integer from 0 to 100; not a number is 0.
 func percent(v float64) int32 {
+	if !finite(v) {
+		return 0
+	}
 	return int32(math.Round(min(max(v, 0), 100)))
+}
+
+func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
+
+// addSaturating adds two non-negative int64 values, stopping at MaxInt64.
+func addSaturating(a, b int64) int64 {
+	if a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
+}
+
+// BytesOfMiB converts a MiB figure to bytes: 0 for a negative or non-finite
+// value, MaxInt64 above what int64 holds.
+func BytesOfMiB(mib float64) int64 {
+	b := mib * (1 << 20)
+	switch {
+	case !finite(b) && b > 0, b >= math.MaxInt64:
+		return math.MaxInt64
+	case !finite(b) || b <= 0:
+		return 0
+	}
+	return int64(b)
 }
 
 func latest(a, b time.Time) time.Time {
