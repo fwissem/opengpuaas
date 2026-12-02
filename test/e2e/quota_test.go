@@ -283,8 +283,8 @@ func TestTeamDefaultsOverrideAndCap(t *testing.T) {
 	reserved(t, newAssignment(nss[1], "other"))
 }
 
-// TestDefaultPools: the dev cluster has two pools, so this is "one of two
-// default" (open point O11). The second pool unmarked: a team without a
+// TestDefaultPools: the dev cluster has three pools, so this is "one of three
+// default" (open point O11): the others stay default. The second pool unmarked: a team without a
 // GPUTeam waits PoolNotOpen there, and marking the pool default places it at
 // once. Unmarked again, the reservation stays Reserved with
 // PoolAccess=False/NotGranted and its renewal held; a grant (access On) for

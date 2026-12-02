@@ -1,13 +1,20 @@
 package pools
 
 import (
+	"bufio"
+	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	resourcev1 "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
+	"sigs.k8s.io/yaml"
 )
 
 // class returns a DeviceClass with one CEL selector per expression.
@@ -466,5 +473,58 @@ func TestValidateTolerationKeys(t *testing.T) {
 				t.Errorf("error = %v, want one containing %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// TestSimDriverClasses reads the DeviceClasses the simulated driver ships
+// (hack/sim-driver/deploy/base) and checks them as the portal's rule sees them:
+// each class is pinned to its own driver and only to it, together they leave
+// no class bypassing a pool, and pool C selects full devices only.
+func TestSimDriverClasses(t *testing.T) {
+	f, err := os.Open(filepath.Join("..", "..", "hack", "sim-driver", "deploy", "base", "deviceclass.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	var classes []resourcev1.DeviceClass
+	reader := utilyaml.NewYAMLReader(bufio.NewReader(f))
+	for {
+		doc, err := reader.Read()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var c resourcev1.DeviceClass
+		if err := yaml.Unmarshal(doc, &c); err != nil {
+			t.Fatal(err)
+		}
+		classes = append(classes, c)
+	}
+	wantPools := []string{"gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"}
+	var names []string
+	for i := range classes {
+		names = append(names, classes[i].Name)
+		if got := Pins(&classes[i]); !slices.Equal(got, []string{classes[i].Name}) {
+			t.Errorf("class %s is pinned to %q, want its own driver only", classes[i].Name, got)
+		}
+	}
+	if !slices.Equal(names, wantPools) {
+		t.Fatalf("the simulated driver ships the classes %q, want %q", names, wantPools)
+	}
+	drivers, unknown := PoolDrivers(classes, wantPools)
+	if !slices.Equal(drivers, wantPools) || len(unknown) != 0 {
+		t.Errorf("PoolDrivers = %q, unknown %q; want %q and none", drivers, unknown, wantPools)
+	}
+	if got := Bypassing(classes, wantPools, drivers); len(got) != 0 {
+		t.Errorf("the simulated driver's classes bypass each other: %v", got)
+	}
+
+	const wantC = `device.driver == "gpu-c.example.com" && device.attributes["gpu-c.example.com"].model == "SIM-C-80GB" && ` +
+		`device.capacity["gpu-c.example.com"].memory == quantity("80Gi")`
+	c := classes[2]
+	if len(c.Spec.Selectors) != 1 || c.Spec.Selectors[0].CEL == nil || c.Spec.Selectors[0].CEL.Expression != wantC {
+		t.Errorf("class gpu-c selectors = %+v, want the one selector %q (full devices only)", c.Spec.Selectors, wantC)
 	}
 }

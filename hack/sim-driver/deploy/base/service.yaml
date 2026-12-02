@@ -31,3 +31,20 @@ spec:
       protocol: TCP
       port: 8080
       targetPort: metrics
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dra-sim-driver-c-metrics
+  labels:
+    app.kubernetes.io/component: kubeletplugin
+    opengpuaas/pool: c
+spec:
+  selector:
+    app.kubernetes.io/component: kubeletplugin
+    opengpuaas/pool: c
+  ports:
+    - name: metrics
+      protocol: TCP
+      port: 8080
+      targetPort: metrics

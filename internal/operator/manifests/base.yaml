@@ -1560,7 +1560,7 @@ data:
   maxDuration: 168h
   newPoolsDefault: "true"
   organisationLabel: ""
-  pools: gpu-a.example.com,gpu-b.example.com
+  pools: gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
   portalServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-portal
   teamLabel: opengpuaas.io/team
 kind: ConfigMap
@@ -1689,7 +1689,7 @@ spec:
         - --leader-elect=true
         - --metrics-bind-address=:8443
         - --health-probe-bind-address=:8081
-        - --pools=gpu-a.example.com,gpu-b.example.com
+        - --pools=gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
         - --allocation-pod-image=example.invalid/opengpuaas:latest
         - --metrics-cert-dir=/etc/metrics/tls
         - --max-duration=168h
@@ -1792,7 +1792,7 @@ spec:
         - --token-header=X-Forwarded-Access-Token
         - --user-header=X-Forwarded-User
         - --oauth-client=opengpuaas
-        - --pools=gpu-a.example.com,gpu-b.example.com
+        - --pools=gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
         - --product-attribute=model
         - --card-attribute=uuid
         - --default-duration=24h
@@ -2271,7 +2271,7 @@ spec:
     name: controllerServiceAccount
   - expression: '"opengpuaas.io/team"'
     name: teamLabel
-  - expression: '["gpu-a.example.com", "gpu-b.example.com"]'
+  - expression: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
     name: pools
   - expression: request.userInfo.username == variables.controllerServiceAccount
     name: isController
@@ -2665,7 +2665,7 @@ spec:
   variables:
   - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     name: controllerServiceAccount
-  - expression: '["gpu-a.example.com", "gpu-b.example.com"]'
+  - expression: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
     name: pools
   - expression: 'request.operation == "CREATE" ? [object] : request.operation == "DELETE"
       ? [oldObject] : [object, oldObject]'
@@ -2724,7 +2724,7 @@ spec:
   variables:
   - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     name: controllerServiceAccount
-  - expression: '["gpu-a.example.com", "gpu-b.example.com"]'
+  - expression: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
     name: pools
   - expression: 'request.operation == "CREATE" ? [object] : request.operation == "DELETE"
       ? [oldObject] : [object, oldObject]'
@@ -2766,7 +2766,7 @@ spec:
       pod resources (GPU pools: " + variables.pools.join(", ") + ")"'
     reason: Forbidden
   variables:
-  - expression: '["gpu-a.example.com", "gpu-b.example.com"]'
+  - expression: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
     name: pools
   - expression: '[]'
     name: extendedResourceNames
@@ -2836,7 +2836,7 @@ spec:
   variables:
   - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     name: controllerServiceAccount
-  - expression: '["gpu-a.example.com", "gpu-b.example.com"]'
+  - expression: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
     name: pools
   - expression: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
     name: portalServiceAccount

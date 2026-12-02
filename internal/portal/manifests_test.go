@@ -281,7 +281,7 @@ func TestPortalDeployment(t *testing.T) {
 		"token-header":              "X-Forwarded-Access-Token",
 		"user-header":               "X-Forwarded-User",
 		"oauth-client":              oauthClientName,
-		"pools":                     "gpu-a.example.com,gpu-b.example.com",
+		"pools":                     "gpu-a.example.com,gpu-b.example.com,gpu-c.example.com",
 		"product-attribute":         "model",
 		"card-attribute":            "uuid",
 		"default-duration":          "24h",

@@ -353,7 +353,7 @@ func TestPolicyGPUReservationSizes(t *testing.T) {
 
 	// A pool not offered is refused by rule (c) alone.
 	err := create("other.example.com", "30Gi")
-	wantDeniedWith(t, "pool not offered", err, "spec.pool other.example.com is not offered; pools: "+testDeviceClass+", "+testPoolB)
+	wantDeniedWith(t, "pool not offered", err, "spec.pool other.example.com is not offered; pools: "+testPoolList)
 }
 
 // TestPoolPolicyUnpublishedSizes: a pool the parameters list whose GPUPool
@@ -419,7 +419,7 @@ func TestPoolPolicyUnlistedPoolNotAdmitted(t *testing.T) {
 	ga := plainAssignment(ns, "unlisted", time.Hour)
 	ga.Spec.Pool, ga.Spec.Memory = name, resource.MustParse("20Gi")
 	wantDeniedWith(t, "a pool with a GPUPool but not listed", alice.Create(ctx, ga, client.DryRunAll),
-		"spec.pool "+name+" is not offered; pools: "+testDeviceClass+", "+testPoolB)
+		"spec.pool "+name+" is not offered; pools: "+testPoolList)
 }
 
 // TestPolicyParamsControllerReadOnly: the controller's ServiceAccount may

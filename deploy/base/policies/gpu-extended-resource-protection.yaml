@@ -34,7 +34,7 @@ spec:
     # Settings: overlays patch these variables (keep them first, the example
     # overlay addresses them by index).
     - name: pools
-      expression: '["gpu-a.example.com", "gpu-b.example.com"]'
+      expression: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
     # The DeviceClass's spec.extendedResourceName, if it sets one, for
     # example '["example.com/gpu"]'.
     - name: extendedResourceNames

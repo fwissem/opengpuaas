@@ -427,8 +427,15 @@ func TestControllerMetricsShowAssignments(t *testing.T) {
 		// joinTeam's team is the namespace's name; no limit is set, so the
 		// usage series is there and the limit series is not.
 		{"opengpuaas_team_quota_used_bytes", map[string]string{"team": ns, "pool": gpuPool}},
-		// The readable name of gpu-a, for joins; one series per listed pool.
+		// The readable name of gpu-a, for joins.
 		{"opengpuaas_pool_info", map[string]string{"pool": "gpu-a.example.com", "name": "SIM-A-80GB 80 GB", "model": "SIM-A-80GB"}},
+	}
+	// One series per listed pool.
+	for _, p := range deployedPools(t) {
+		want = append(want, struct {
+			name   string
+			labels map[string]string
+		}{"opengpuaas_pool_info", map[string]string{"pool": p}})
 	}
 	start := time.Now()
 	poll(t, 2*time.Minute, "the assignment and quota series of "+ns, func(context.Context) (bool, string) {
