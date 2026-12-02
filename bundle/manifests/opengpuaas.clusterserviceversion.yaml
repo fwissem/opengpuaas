@@ -3,7 +3,7 @@ apiVersion: operators.coreos.com/v1alpha1
 kind: ClusterServiceVersion
 metadata:
   annotations:
-    alm-examples: '[{"apiVersion":"opengpuaas.io/v1alpha1","kind":"OpenGPUaaS","metadata":{"name":"cluster"},"spec":{"namespace":"opengpuaas","pools":["gpu-a.example.com","gpu-b.example.com"],"teamLabel":"opengpuaas.io/team"}}]'
+    alm-examples: '[{"apiVersion":"opengpuaas.io/v1alpha1","kind":"OpenGPUaaS","metadata":{"name":"cluster"},"spec":{"namespace":"opengpuaas","pools":["gpu-a.example.com","gpu-b.example.com","gpu-c.example.com"],"teamLabel":"opengpuaas.io/team"}}]'
     capabilities: Basic Install
     categories: AI/Machine Learning
     containerImage: quay.io/fer_wissem/opengpuaas@sha256:0000000000000000000000000000000000000000000000000000000000000000

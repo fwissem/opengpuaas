@@ -416,3 +416,21 @@ func TestCRDPatternsAreTheOperatorsOwn(t *testing.T) {
 		}
 	}
 }
+
+// TestDefaultPoolsEqualBaseParams: the pools the operator renders by default
+// are the pools params.yaml of deploy/base lists.
+func TestDefaultPoolsEqualBaseParams(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "deploy", "base", "policies", "params.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cm struct {
+		Data map[string]string `json:"data"`
+	}
+	if err := yaml.Unmarshal(raw, &cm); err != nil {
+		t.Fatal(err)
+	}
+	if want := strings.Join(DefaultPools, ","); cm.Data["pools"] != want {
+		t.Errorf("params.yaml pools = %q, DefaultPools = %q", cm.Data["pools"], want)
+	}
+}

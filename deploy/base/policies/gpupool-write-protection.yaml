@@ -51,7 +51,7 @@ spec:
     - name: controllerServiceAccount
       expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     - name: pools
-      expression: '["gpu-a.example.com", "gpu-b.example.com"]'
+      expression: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
     - name: portalServiceAccount
       expression: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
     # Which request this is.

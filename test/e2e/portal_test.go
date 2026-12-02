@@ -694,7 +694,7 @@ func TestPortalUserThroughRoute(t *testing.T) {
 		if !inv.MarkingKnown {
 			t.Error("markingKnown is false: the portal cannot read the policy parameters")
 		}
-		for _, pool := range []string{"gpu-a.example.com", "gpu-b.example.com"} {
+		for _, pool := range []string{"gpu-a.example.com", secondPool, thirdPool} {
 			if !strings.Contains(string(body), pool) {
 				t.Errorf("the inventory page does not show pool %s", pool)
 			}

@@ -25,6 +25,10 @@ const (
 	// model, which offers 40Gi slices.
 	secondPool      = "gpu-b.example.com"
 	secondPoolModel = "SIM-B-80GB"
+	// thirdPool and thirdPoolModel are the simulated driver's whole-card
+	// pool: two cards on the node, its class selects the full 80Gi devices.
+	thirdPool      = "gpu-c.example.com"
+	thirdPoolModel = "SIM-C-80GB"
 )
 
 var (

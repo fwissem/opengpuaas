@@ -87,9 +87,11 @@ func TestGPUPoolsMirrorDriver(t *testing.T) {
 	requireAssignmentAPI(t)
 	for _, want := range []struct {
 		pool, model, size string
+		cards             int // 0: only that the row equals the slices
 	}{
-		{"gpu-a.example.com", "SIM-A-80GB", "20Gi"},
-		{secondPool, secondPoolModel, "40Gi"},
+		{"gpu-a.example.com", "SIM-A-80GB", "20Gi", 0},
+		{secondPool, secondPoolModel, "40Gi", 0},
+		{thirdPool, thirdPoolModel, "80Gi", 2},
 	} {
 		poll(t, 2*time.Minute, "GPUPool "+want.pool+" mirrors the driver", func(ctx context.Context) (bool, string) {
 			rows, err := gpuPoolTable(ctx)
@@ -110,6 +112,8 @@ func TestGPUPoolsMirrorDriver(t *testing.T) {
 				return false, seen
 			case fmt.Sprint(row["Cards"]) != fmt.Sprint(cards) || cards == 0:
 				return false, fmt.Sprintf("cards %v, slices have %d: %s", row["Cards"], cards, seen)
+			case want.cards != 0 && cards != want.cards:
+				return false, fmt.Sprintf("the slices have %d cards, want %d: %s", cards, want.cards, seen)
 			case !strings.Contains(fmt.Sprint(row["Sizes"]), want.size):
 				return false, seen
 			case row["Model"] != want.model || row["Card memory"] != "80Gi" || row["DeviceClass"] != want.pool:

@@ -194,7 +194,7 @@ func clusterServiceVersion(r Release) ([]byte, error) {
 		"metadata":   map[string]any{"name": "cluster"},
 		"spec": map[string]any{
 			"namespace": operator.DefaultNamespace,
-			"pools":     []string{"gpu-a.example.com", "gpu-b.example.com"},
+			"pools":     operator.DefaultPools,
 			"teamLabel": operator.DefaultTeamLabel,
 		},
 	}}

@@ -192,7 +192,7 @@ replacements:
 #     patch: |-
 #       - op: replace
 #         path: /spec/template/spec/containers/0/args/3
-#         value: --pools=gpu-a.example.com,gpu-b.example.com
+#         value: --pools=gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
 #       - op: replace
 #         path: /spec/template/spec/containers/0/args/10
 #         value: --packing=none
@@ -224,7 +224,7 @@ replacements:
 #     patch: |-
 #       - op: replace
 #         path: /spec/template/spec/containers/0/args/10
-#         value: --pools=gpu-a.example.com,gpu-b.example.com
+#         value: --pools=gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
 #
 # The admission policies carry the same settings, and overlays that change the
 # controller's args must change them there too, or the policies refuse the
@@ -251,11 +251,11 @@ replacements:
 #     patch: |-
 #       - op: replace
 #         path: /data/pools
-#         value: gpu-a.example.com,gpu-b.example.com
 #       # Optional: another level label key (it differs from teamLabel).
 #       - op: replace
 #         path: /data/levelLabel
 #         value: gpu
+#         value: gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
 #       # Optional: cards reserved for whole-card use, per pool, as the
 #       # comma-separated values of the card attribute (--card-attribute) of
 #       # the cards. They take only requests of their full size; smaller
@@ -274,7 +274,7 @@ replacements:
 #         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
 #       - op: replace
 #         path: /spec/variables/1/expression
-#         value: '["gpu-a.example.com", "gpu-b.example.com"]'
+#         value: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
 #   # variables[0] controllerServiceAccount, [1] pools
 #   - target:
 #       kind: ValidatingAdmissionPolicy
@@ -285,7 +285,7 @@ replacements:
 #         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
 #       - op: replace
 #         path: /spec/variables/1/expression
-#         value: '["gpu-a.example.com", "gpu-b.example.com"]'
+#         value: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
 #   # variables[0] pools, [1] extendedResourceNames (the class's
 #   # spec.extendedResourceName, if it sets one)
 #   - target:
@@ -294,7 +294,7 @@ replacements:
 #     patch: |-
 #       - op: replace
 #         path: /spec/variables/0/expression
-#         value: '["gpu-a.example.com", "gpu-b.example.com"]'
+#         value: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
 #       - op: replace
 #         path: /spec/variables/1/expression
 #         value: '["example.com/gpu"]'
@@ -308,7 +308,7 @@ replacements:
 #         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
 #       - op: replace
 #         path: /spec/variables/1/expression
-#         value: '["gpu-a.example.com", "gpu-b.example.com"]'
+#         value: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
 #       - op: replace
 #         path: /spec/variables/2/expression
 #         value: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
@@ -361,7 +361,7 @@ replacements:
 #         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
 #       - op: replace
 #         path: /spec/variables/2/expression
-#         value: '["gpu-a.example.com", "gpu-b.example.com"]'
+#         value: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
 #   # variables[0] controllerServiceAccount
 #   - target:
 #       kind: ValidatingAdmissionPolicy
