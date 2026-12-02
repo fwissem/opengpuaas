@@ -246,10 +246,7 @@ type labelledNamespaces struct {
 }
 
 func (n *Namespaces) storeLabelled(keys teams.Keys, items []corev1.Namespace) {
-	metas := make([]metav1.ObjectMeta, len(items))
-	for i := range items {
-		metas[i] = items[i].ObjectMeta
-	}
+	metas := objectMetas(items)
 	n.labelled.Store(&labelledNamespaces{key: keys.Team, metas: metas, at: n.now()})
 }
 
@@ -269,4 +266,13 @@ func (n *Namespaces) TeamNamespaces(ctx context.Context, keys teams.Keys) ([]met
 	}
 	n.storeLabelled(keys, list.Items)
 	return n.labelled.Load().metas, nil
+}
+
+// objectMetas is the metadata of namespaces.
+func objectMetas(items []corev1.Namespace) []metav1.ObjectMeta {
+	metas := make([]metav1.ObjectMeta, len(items))
+	for i := range items {
+		metas[i] = items[i].ObjectMeta
+	}
+	return metas
 }

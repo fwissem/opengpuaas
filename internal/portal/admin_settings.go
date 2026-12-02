@@ -109,11 +109,7 @@ func (s *Server) settingsNamespaces(w http.ResponseWriter, r *http.Request) (tea
 		s.refuseUnavailable(w, r)
 		return teams.Keys{}, nil, false
 	}
-	metas := make([]metav1.ObjectMeta, len(list.Items))
-	for i := range list.Items {
-		metas[i] = list.Items[i].ObjectMeta
-	}
-	return keys, metas, true
+	return keys, objectMetas(list.Items), true
 }
 
 // countTeams counts the teams and the namespaces with and without a team of
