@@ -663,8 +663,8 @@ func TestLifetimeCountsInTeamQuota(t *testing.T) {
 	team := newTeamName(t)
 	setLifetimeLimit(t, team, "40Gi", "40Gi")
 	ns := namespaceOfTeam(t, team)
-	life := createAssignment(t, ns, "life", time.Hour, approvedAtCreation)
-	waitHeld(t, life)
+	// Activated only once Reserved: the test plays the scheduler.
+	life := reserve(t, createAssignment(t, ns, "life", time.Hour, approvedAtCreation))
 	waitLifetime(t, life, metav1.ConditionTrue, v1alpha1.ReasonLifetimeActive)
 	waitHeld(t, createAssignment(t, ns, "timed", time.Hour))
 	waitOverQuota(t, createAssignment(t, ns, "third", time.Hour), "it holds 40Gi of 40Gi")
