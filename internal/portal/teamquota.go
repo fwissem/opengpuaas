@@ -249,13 +249,7 @@ func (p poolStanding) view(ns string) TeamPoolView {
 			v.Percent = 100
 		}
 	}
-	var lifetime resource.Quantity
-	for _, h := range p.Held {
-		if h.Lifetime {
-			lifetime.Add(h.Memory)
-		}
-	}
-	v.Lifetime = lifetime.String() + " of " + p.Access.LifetimeLimit.String()
+	v.Lifetime = p.lifetimeText()
 	for _, n := range p.By {
 		if n.Namespace == ns && n.Cap != nil {
 			v.Cap = fmt.Sprintf("This namespace holds %s of its cap of %s.", n.Used.String(), n.Cap.String())
@@ -329,6 +323,18 @@ func renewalHolds(ga *v1alpha1.GPUReservation, expires string) []string {
 		out = append(out, lead+", cannot be renewed: "+why+".")
 	}
 	return out
+}
+
+// lifetimeText is the memory of the team's active Lifetime reservations in
+// the pool and its lifetime limit: "20Gi of 40Gi".
+func (p poolStanding) lifetimeText() string {
+	var used resource.Quantity
+	for _, h := range p.Held {
+		if h.Lifetime {
+			used.Add(h.Memory)
+		}
+	}
+	return used.String() + " of " + p.Access.LifetimeLimit.String()
 }
 
 // remainingText says what is left of the team's quota in the pool.

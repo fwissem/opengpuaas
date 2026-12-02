@@ -23,6 +23,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/quota"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
@@ -135,6 +136,17 @@ type assignPage struct {
 	// the parameters again.
 	level string
 	timed reservation.Timed
+	// ByDays asks the duration in whole days (Days, at most DaysMax): the
+	// level's maximum is a day or more; otherwise Duration is asked.
+	// DefaultDays and MaxDays say the level's default and maximum.
+	ByDays               bool
+	Days                 string
+	DaysMax              int
+	DefaultDays, MaxDays string
+	// Lifetime is the Request Lifetime box, checked; LifetimeNote says what
+	// it means and the team's lifetime limit in the chosen pool.
+	Lifetime     bool
+	LifetimeNote string
 	// Ready tells that a namespace and a pool it has access to are chosen:
 	// the request form is shown.
 	Ready bool
@@ -166,6 +178,10 @@ func overText(reason string) string {
 // assignInput is what a request names.
 type assignInput struct {
 	namespace, pool, size, duration, name string
+	// days is the duration in whole days, used when duration is empty;
+	// lifetime requests a Lifetime.
+	days     string
+	lifetime bool
 	// facts are what the fresh team check of a write already read, so that
 	// the form shown again or the request does not read it twice.
 	facts *teamFacts
@@ -184,7 +200,8 @@ type teamFacts struct {
 // buildAssignPage fills the form for in. namespaces are the writable
 // namespaces to offer; in.namespace must be one of them to go further.
 func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in assignInput) (*assignPage, error) {
-	p := &assignPage{Namespaces: namespaces, Pools: []PoolOption{}, Sizes: []SizeOption{}, Name: in.name, Duration: in.duration, Size: in.size}
+	p := &assignPage{Namespaces: namespaces, Pools: []PoolOption{}, Sizes: []SizeOption{}, Name: in.name, Duration: in.duration, Size: in.size,
+		Days: in.days, Lifetime: in.lifetime}
 	if in.namespace == "" && len(namespaces) == 1 {
 		in.namespace = namespaces[0]
 	}
@@ -225,6 +242,14 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 	p.DefaultDuration = limitText(p.timed.Default)
 	if p.Duration == "" {
 		p.Duration = p.DefaultDuration
+	}
+	// Whole days (7k5) when the level's maximum allows one.
+	if p.DaysMax = int(p.timed.Maximum / day); p.DaysMax >= 1 {
+		def := min(max(int(p.timed.Default/day), 1), p.DaysMax)
+		p.ByDays, p.DefaultDays, p.MaxDays = true, daysText(time.Duration(def)*day), daysText(time.Duration(p.DaysMax)*day)
+		if p.Days == "" {
+			p.Days = strconv.Itoa(def)
+		}
 	}
 	if nsObj != nil {
 		p.team = keys.TeamOf(nsObj.Labels)
@@ -302,6 +327,11 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 		return p, nil
 	}
 	p.Sizes, p.SizesPublished = poolSizes(poolViews[p.Pool])
+	p.LifetimeNote = "never expires once an administrator approves it; runs as Timed until then; the team's lifetime limit in this pool: " +
+		p.standing.lifetimeText()
+	if p.standing.Access.LifetimeLimit.IsZero() {
+		p.LifetimeNote += ", an administrator must choose one"
+	}
 	for i := range p.Sizes {
 		req := p.request(in.namespace, p.Sizes[i].quantity)
 		if d := quota.Check(req, p.standing.limits(), p.standing.Held); !d.Allowed {
@@ -389,6 +419,7 @@ func (s *Server) handleAssignPage(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	page, err := s.buildAssignPage(r.Context(), writableNamespaces(list), assignInput{
 		namespace: q.Get(fieldNamespace), pool: q.Get(fieldPool), size: q.Get(fieldSize), duration: q.Get(fieldDuration), name: q.Get(fieldName),
+		days: q.Get(fieldDays), lifetime: q.Get(fieldLifetime) == confirmYes,
 	})
 	if err != nil {
 		s.log.Error("building the Assign form failed", "user", id.User, "error", err)
@@ -554,6 +585,8 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		size:      strings.TrimSpace(r.PostFormValue(fieldSize)),
 		duration:  strings.TrimSpace(r.PostFormValue(fieldDuration)),
 		name:      strings.TrimSpace(r.PostFormValue(fieldName)),
+		days:      strings.TrimSpace(r.PostFormValue(fieldDays)),
+		lifetime:  r.PostFormValue(fieldLifetime) == confirmYes,
 	}
 	facts, ok := s.checkNamespaceFacts(w, r, id, fresh, in.namespace, verbCreate, "", true)
 	if !ok {
@@ -604,7 +637,14 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		fail(http.StatusConflict, size.refusal)
 		return
 	}
-	d, err := parseDuration(in.duration)
+	// Pool full (O14): no free device of the size in the inventory's
+	// snapshot, so nothing is created; the controller's NoCapacity message
+	// begins with the same sentence.
+	if size.Known && size.Free == 0 {
+		fail(http.StatusConflict, fmt.Sprintf(pools.FullMessage, page.Pool))
+		return
+	}
+	d, err := requestedDuration(in)
 	if err != nil {
 		fail(http.StatusUnprocessableEntity, err.Error()+".")
 		return
@@ -638,6 +678,11 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 			Requester: id.User,
 		},
 	}
+	// A Lifetime request runs as Timed with its duration until an
+	// administrator approves it; the portal never sets spec.approval.
+	if in.lifetime {
+		ga.Spec.Kind = v1alpha1.KindLifetime
+	}
 	if err := s.kube.Create(ctx, ga); err != nil {
 		if code, msg, ok := apiRefusal(err); ok {
 			s.log.Info("assignment refused by the API", "user", id.User, "namespace", in.namespace, "name", name, "status", code)
@@ -650,6 +695,20 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 	}
 	s.log.Info("assignment created", "user", id.User, "namespace", in.namespace, "name", name, "pool", page.Pool, "memory", size.Memory, "duration", d.String())
 	redirectDone(w, r, routeNamespacesPage+"#"+in.namespace+"/"+name, "assigned")
+}
+
+// requestedDuration is the duration a request names: its duration typed (the
+// form of a level whose maximum is under a day, and API clients), else its
+// whole days.
+func requestedDuration(in assignInput) (time.Duration, error) {
+	if in.duration != "" || in.days == "" {
+		return parseDuration(in.duration)
+	}
+	n, err := strconv.Atoi(in.days)
+	if !daysPattern.MatchString(in.days) || err != nil || n < 1 {
+		return 0, errors.New("enter a whole number of days, at least 1")
+	}
+	return time.Duration(n) * day, nil
 }
 
 // renderAssignForm shows the Assign form again with its error.

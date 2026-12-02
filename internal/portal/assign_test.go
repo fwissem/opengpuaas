@@ -521,8 +521,9 @@ func TestAssignCreates(t *testing.T) {
 		t.Errorf("labels %v annotations %v", ga.Labels, ga.Annotations)
 	}
 
-	// An empty name is generated.
-	rec = s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "80Gi", "24h", ""), true)
+	// An empty name is generated. (7k5: 20Gi, not 80Gi: the fixture has no
+	// free 80Gi device, and a full size is now refused at once.)
+	rec = s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "24h", ""), true)
 	if rec.Code != http.StatusSeeOther || len(s.kube.created) != 2 {
 		t.Fatalf("POST /assign without a name: %d %s", rec.Code, rec.Body.String())
 	}
@@ -665,8 +666,10 @@ func TestAssignLifetimeBox(t *testing.T) {
 	if !strings.Contains(body, "Request Lifetime") || !strings.Contains(body, want) {
 		t.Errorf("the form lacks the Lifetime box %q:\n%s", want, body)
 	}
-	setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { q := qty("40Gi"); sp.LifetimeLimit = &q })
-	if body := textOf(mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())); !strings.Contains(body, "lifetime limit in this pool: 0 of 40Gi") ||
+	// A fresh server: the inventory's snapshot is cached.
+	limited := newTestServer(t)
+	setPoolSpec(limited, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { q := qty("40Gi"); sp.LifetimeLimit = &q })
+	if body := textOf(mainContent(limited.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())); !strings.Contains(body, "lifetime limit in this pool: 0 of 40Gi") ||
 		strings.Contains(body, "must choose one") {
 		t.Errorf("with a limit of 40Gi:\n%s", body)
 	}
