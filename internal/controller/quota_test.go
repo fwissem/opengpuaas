@@ -95,7 +95,11 @@ func setTeamPools(t *testing.T, team string, pools ...v1alpha1.TeamPool) {
 			if err := adminClient.Create(ctx, &gt); err != nil {
 				return err
 			}
-			t.Cleanup(func() { _ = adminClient.Delete(context.Background(), &gt) })
+			t.Cleanup(func() {
+				cctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				_ = adminClient.Delete(cctx, &gt)
+			})
 			return nil
 		}
 		if err != nil {
