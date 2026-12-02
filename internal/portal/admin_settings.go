@@ -247,12 +247,10 @@ func (s *Server) previewKeys(ctx context.Context, current, candidate teams.Keys,
 		if ga.Status.Phase != v1alpha1.PhaseReserved || ga.Status.Team == "" || !renewableByTeam(ga) {
 			continue
 		}
-		m, ok := next.Of(ga.Namespace)
-		switch {
-		case !ok:
-			flagged = append(flagged, settingsFlag{Namespace: ga.Namespace, Name: ga.Name, Team: ga.Status.Team, NewTeam: "no team", Reason: v1alpha1.ReasonNoTeamLabel})
-		case m.Team != ga.Status.Team:
-			flagged = append(flagged, settingsFlag{Namespace: ga.Namespace, Name: ga.Name, Team: ga.Status.Team, NewTeam: m.Team, Reason: v1alpha1.ReasonTeamChanged})
+		m, _ := next.Of(ga.Namespace)
+		// The controller's own rule; the team switch is not part of a key change.
+		if status, reason := teams.Access(true, m.Team, ga.Status.Team, true); status == metav1.ConditionFalse {
+			flagged = append(flagged, settingsFlag{Namespace: ga.Namespace, Name: ga.Name, Team: ga.Status.Team, NewTeam: cmp.Or(m.Team, "no team"), Reason: reason})
 		}
 	}
 	slices.SortFunc(flagged, func(a, b settingsFlag) int {

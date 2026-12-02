@@ -45,18 +45,7 @@ func (s teamAccessState) renewable() bool { return s.status == metav1.ConditionT
 // recorded team (teams.Lookup), read only when current == recorded.
 func judgeTeam(known bool, current, recorded string, enabled bool) teamAccessState {
 	st := teamAccessState{current: current}
-	switch {
-	case !known:
-		st.status, st.reason = metav1.ConditionUnknown, v1alpha1.ReasonSettingsUnreadable
-	case current == "":
-		st.status, st.reason = metav1.ConditionFalse, v1alpha1.ReasonNoTeamLabel
-	case current != recorded:
-		st.status, st.reason = metav1.ConditionFalse, v1alpha1.ReasonTeamChanged
-	case !enabled:
-		st.status, st.reason = metav1.ConditionFalse, v1alpha1.ReasonTeamDisabled
-	default:
-		st.status, st.reason = metav1.ConditionTrue, v1alpha1.ReasonTeamMember
-	}
+	st.status, st.reason = teams.Access(known, current, recorded, enabled)
 	return st
 }
 
