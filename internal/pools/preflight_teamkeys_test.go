@@ -106,3 +106,57 @@ spec:
 		t.Errorf("records\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+// TestPreflightFenceLabelRecords: check 15 reads the level key and the
+// levels of the parameter ConfigMap and the three literal keys of
+// namespace-label-fence (an empty organisation literal is an empty value),
+// and check 16 the first level.
+func TestPreflightFenceLabelRecords(t *testing.T) {
+	program := awkProgram(t, "IFS= read -r -d '' ag_awk <<'AWK' || true")
+	rendered := `apiVersion: v1
+data:
+  levelLabel: gpu
+  levels: standard,plus
+  organisationLabel: example.com/division
+  teamLabel: example.com/squad
+kind: ConfigMap
+metadata:
+  name: opengpuaas-policy-params
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: namespace-label-fence
+spec:
+  matchConditions:
+  - expression: "true"
+    name: labeler-scope
+  variables:
+  - expression: '"example.com/squad"'
+    name: teamLabel
+  - expression: '""'
+    name: organisationLabel
+  - expression: '"tier"'
+    name: levelLabel
+  - expression: '[variables.teamLabel].filter(k, k != "")'
+    name: keys
+`
+	var got []string
+	for _, l := range strings.Split(runAwk(t, program, rendered), "\n") {
+		if strings.Contains(l, "label ") || strings.Contains(l, "levels ") {
+			got = append(got, l)
+		}
+	}
+	want := []string{
+		"configmap opengpuaas-policy-params levellabel gpu",
+		"configmap opengpuaas-policy-params levels standard,plus",
+		"configmap opengpuaas-policy-params orglabel example.com/division",
+		"configmap opengpuaas-policy-params teamlabel example.com/squad",
+		"policy namespace-label-fence teamlabel example.com/squad",
+		"policy namespace-label-fence orglabel ",
+		"policy namespace-label-fence levellabel tier",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("records\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
