@@ -47,9 +47,8 @@ func main() {
 	flag.StringVar(&cfg.AllocationPodImage, "allocation-pod-image", "", "Image of the short-lived pod that makes the scheduler allocate a claim, which runs /usr/local/bin/hold: the project image, the controller's own (required; the manifests pass the controller's image).")
 	flag.StringVar(&tolerations, "allocation-pod-tolerations", "",
 		"Comma-separated taint keys the allocation pod tolerates (operator Exists, every effect), for GPU nodes that are tainted, such as nvidia.com/gpu. The policy controller-restrictions-pods must list the same keys (variable allocationPodTolerationKeys). Empty: no toleration.")
-	flag.DurationVar(&cfg.MaxDuration, "max-duration", 168*time.Hour, "Longest duration an assignment may request.")
 	flag.StringVar(&policyParams, "policy-params", controller.DefaultPolicyParams,
-		"ConfigMap (namespace/name) of the gpureservation-policy parameters, from which the controller reads the team label keys (teamLabel, organisationLabel; an assignment is admitted only in a namespace whose team label is set) and the cards reserved for whole-card use (keys fullCardOnly.<pool>, comma-separated card attribute values). Empty: the default team label key opengpuaas.io/team, and no card reserved.")
+		"ConfigMap (namespace/name) of the gpureservation-policy parameters, from which the controller reads the team label keys (teamLabel, organisationLabel; an assignment is admitted only in a namespace whose team label is set), the service levels and their Timed durations (levelLabel, levels, timedMaximum.<level>: the longest duration of a reservation at that level) and the cards reserved for whole-card use (keys fullCardOnly.<pool>, comma-separated card attribute values). Empty: the default team label key opengpuaas.io/team, and no card reserved.")
 	flag.StringVar(&cfg.Packing, "packing", controller.PackingLeastRemaining,
 		"How a claim steers the scheduler to a card: least-remaining (prefer the card with the least remaining capacity that can take the request, then any card) or none (any card).")
 	flag.BoolVar(&cfg.SerializePerPool, "serialize-per-pool", true,
@@ -85,7 +84,7 @@ func main() {
 		"pools", cfg.Pools, "policyParams", cfg.PolicyParams.String(), "productAttribute", cfg.ProductAttribute, "cardAttribute", cfg.CardAttribute,
 		"allocationPodImage", cfg.AllocationPodImage, "allocationPodTolerationKeys", cfg.AllocationPodTolerationKeys, "packing", cfg.Packing, "serializePerPool", cfg.SerializePerPool, "serializeTimeout", cfg.SerializeTimeout.String(),
 		"positionAttribute", cfg.PositionAttribute, "positionPreference", cfg.PositionPreferenceOn(),
-		"maxDuration", cfg.MaxDuration.String(), "expiryGrace", expiryGrace.String(),
+		"expiryGrace", expiryGrace.String(),
 		"metricsBindAddress", metricsAddr, "metricsSecure", metricsSecure, "metricsCertDir", metricsCertDir)
 
 	metricsOpts, err := metricsOptions(metricsAddr, metricsSecure, metricsCertDir,

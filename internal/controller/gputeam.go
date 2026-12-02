@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -83,8 +84,8 @@ type Settings struct {
 	// NewPoolsDefault is the default of a GPUPool the controller creates.
 	NewPoolsDefault bool
 	// Levels are the service levels, lowest first, and Reservation their
-	// Timed durations; nil until valid ones are read. No reader acts on them
-	// yet (7k1, 7k2).
+	// Timed durations; nil until valid ones are read. The maximum of a
+	// level bounds admission and every extension (7k2).
 	Levels      teams.Levels
 	Reservation reservation.Settings
 }
@@ -263,10 +264,11 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 		return p.settings.Load() != nil
 	}
 	newDefault := p.parseNewPoolsDefault(ctx, cm.Data[teams.ParamNewPoolsDefault])
-	// The level key joins the keys when the levels are enforced (7k1).
-	k, err := teams.ParseKeys(cm.Data[teams.ParamTeamLabel], cm.Data[teams.ParamOrgLabel], "")
+	// The level key gives the namespace's level, whose maximum bounds an
+	// extension (7k2).
+	k, err := teams.ParseKeys(cm.Data[teams.ParamTeamLabel], cm.Data[teams.ParamOrgLabel], cm.Data[teams.ParamLevelLabel])
 	if err != nil {
-		p.logBadKeys(ctx, cm.Data[teams.ParamTeamLabel]+"|"+cm.Data[teams.ParamOrgLabel], err)
+		p.logBadKeys(ctx, cm.Data[teams.ParamTeamLabel]+"|"+cm.Data[teams.ParamOrgLabel]+"|"+cm.Data[teams.ParamLevelLabel], err)
 		s := p.settings.Load()
 		if s == nil {
 			// shortcut: no valid keys yet, so no settings are stored and
@@ -279,16 +281,22 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 		p.badKeys = ""
 	}
 	old, had := p.Keys()
+	last := p.Settings()
 	levels, timed := p.parseLevels(ctx, cm.Data)
 	// Store first: the reconcile the event triggers must read the new keys.
 	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault, Levels: levels, Reservation: timed})
-	if !had || old != k {
-		// Every GPUReservation is judged again under the new keys.
+	// A level's maximum bounds every extension and sets DurationAllowed.
+	levelsChanged := !slices.Equal(last.Levels, levels) || !maps.Equal(last.Reservation.Timed, timed.Timed)
+	if !had || old != k || levelsChanged {
+		// Every GPUReservation is judged again under the new settings.
 		select {
 		case p.keysChanged <- event.GenericEvent{Object: &v1alpha1.GPUReservation{}}:
 		default:
 		}
-		logf.FromContext(ctx).Info("team label keys changed", "team", k.Team, "organisation", k.Org, "previousTeam", old.Team, "previousOrganisation", old.Org)
+	}
+	if !had || old != k {
+		logf.FromContext(ctx).Info("team label keys changed", "team", k.Team, "organisation", k.Org, "level", k.Level,
+			"previousTeam", old.Team, "previousOrganisation", old.Org, "previousLevel", old.Level)
 	}
 	return true
 }

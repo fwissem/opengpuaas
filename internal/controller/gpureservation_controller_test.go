@@ -25,6 +25,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/reservation"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // The envtest control plane has no scheduler, kubelet or kube-controller-manager.

@@ -156,11 +156,13 @@ const (
 	// (approved, no room yet) or NotRenewable (approved while a team, pool or
 	// level rule is broken); it runs as Timed meanwhile.
 	ConditionLifetime = "Lifetime"
-	// ConditionDurationAllowed tells whether spec.duration is within the
-	// maximum of the namespace's level. True (WithinMaximum); False
-	// (MaximumLowered: the reservation keeps its end date and cannot be
-	// extended); Unknown (SettingsUnreadable). Set on admitted reservations
-	// that are not active Lifetimes. Renewal is held while it is not True.
+	// ConditionDurationAllowed tells whether the reservation's end date is
+	// within its creation plus the maximum of the namespace's level. True
+	// (WithinMaximum); False (MaximumLowered: the maximum was lowered below
+	// it, so the reservation keeps its end date and cannot be extended);
+	// Unknown (SettingsUnreadable: no level, or its maximum not known). Set
+	// on admitted reservations that are not active Lifetimes. Renewal is held
+	// while it is not True.
 	ConditionDurationAllowed = "DurationAllowed"
 )
 
@@ -284,6 +286,10 @@ const (
 	// ReasonShortened is the reason of the Normal event recorded when a
 	// change of spec.duration moves the expiry earlier.
 	ReasonShortened = "Shortened"
+	// ReasonRenewalCapped is the reason of the Warning event recorded when an
+	// extension asks for more than the level's maximum allows and the
+	// expiry, already at that bound or later, does not move.
+	ReasonRenewalCapped = "RenewalCapped"
 	// ReasonNoLevel means the namespace carries no GPU service level, or one
 	// that is not configured: a new reservation is refused (condition
 	// Reserved, phase Failed); for an admitted one it is the PoolAccess False
@@ -310,12 +316,12 @@ const (
 	// ReasonNotRenewable (Lifetime False) means the request was approved
 	// while a team, pool or level rule is broken; the message names the rule.
 	ReasonNotRenewable = "NotRenewable"
-	// ReasonWithinMaximum (DurationAllowed True) means spec.duration is
+	// ReasonWithinMaximum (DurationAllowed True) means the end date is
 	// within the maximum of the namespace's level.
 	ReasonWithinMaximum = "WithinMaximum"
-	// ReasonMaximumLowered (DurationAllowed False) means spec.duration is
-	// above the level's current maximum: the reservation keeps its end date
-	// and cannot be extended.
+	// ReasonMaximumLowered (DurationAllowed False) means the end date is
+	// beyond the level's current maximum, lowered since: the reservation
+	// keeps its end date (decision 20) and cannot be extended.
 	ReasonMaximumLowered = "MaximumLowered"
 	// ReasonNoExpiry (Expired False) means the reservation is an active
 	// Lifetime: it has no end date.
