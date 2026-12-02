@@ -35,7 +35,7 @@ spec:
             # GPU pools the portal offers: DeviceClass names, one per card model.
             # The values are those of the simulated driver; keep this entry at
             # index 3, the example overlay patches it by position.
-            - --pools=gpu-a.example.com,gpu-b.example.com
+            - --pools=gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
             # Image for the short-lived pod that makes the scheduler allocate a claim:
             # the project image, the controller's own, running /usr/local/bin/hold.
             # Keep it equal to the image above, as written here: an overlay's

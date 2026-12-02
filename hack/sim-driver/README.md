@@ -11,25 +11,29 @@ the UBI Go toolset and runs on Red Hat Hardened Images (hi/static); both base im
 in the `Containerfile`. Only the kubelet plugin is built. Two small local
 patches (see "Patches") make the card model and memory configurable.
 
-## Two pools
+## Three pools
 
 A pool is a DeviceClass that selects one product name (the `model` attribute) of
-one driver. One image serves two DaemonSets, each with its own driver name:
+one driver. One image serves three DaemonSets, each with its own driver name:
 
-| | Pool A | Pool B |
-|---|---|---|
-| DeviceClass | `gpu-a.example.com` | `gpu-b.example.com` |
-| Driver name (= attribute domain) | `gpu-a.example.com` | `gpu-b.example.com` |
-| Model | `SIM-A-80GB` | `SIM-B-80GB` |
-| DaemonSet / ConfigMap | `dra-sim-driver-a` / `sim-driver-a-config` | `dra-sim-driver-b` / `sim-driver-b-config` |
-| Cards per node | 2 | 1 |
-| Partitions per card | 4 x 20Gi | 2 x 40Gi |
-| Devices per node | `gpu-0-partition-0..3`, `gpu-0-full`, `gpu-1-partition-0..3`, `gpu-1-full` | `gpu-0-partition-0..1`, `gpu-0-full` |
-| Full device | 80Gi (compute 100) | 80Gi (compute 100) |
+| | Pool A | Pool B | Pool C |
+|---|---|---|---|
+| DeviceClass | `gpu-a.example.com` | `gpu-b.example.com` | `gpu-c.example.com` |
+| Driver name (= attribute domain) | `gpu-a.example.com` | `gpu-b.example.com` | `gpu-c.example.com` |
+| Model | `SIM-A-80GB` | `SIM-B-80GB` | `SIM-C-80GB` |
+| DaemonSet / ConfigMap | `dra-sim-driver-a` / `sim-driver-a-config` | `dra-sim-driver-b` / `sim-driver-b-config` | `dra-sim-driver-c` / `sim-driver-c-config` |
+| Cards per node | 2 | 1 | 2 |
+| Partitions per card | 4 x 20Gi | 2 x 40Gi | 2 x 40Gi |
+| Devices per node | `gpu-0-partition-0..3`, `gpu-0-full`, `gpu-1-partition-0..3`, `gpu-1-full` | `gpu-0-partition-0..1`, `gpu-0-full` | `gpu-0-partition-0..1`, `gpu-0-full`, `gpu-1-partition-0..1`, `gpu-1-full` |
+| Full device | 80Gi (compute 100) | 80Gi (compute 100) | 80Gi (compute 100) |
+| Class selects | every device of the model | every device of the model | the full 80Gi devices only |
 
-Partitions are 20Gi / compute 25 (A) and 40Gi / compute 50 (B). Each card is a
+Partitions are 20Gi / compute 25 (A) and 40Gi / compute 50 (B, C). Each card is a
 CounterSet (`gpu-<i>-counters`, 80Gi memory, 100 compute): consumed by its
 partitions, or by one full device that takes the whole card.
+
+Pool C is the whole-card pool: its class matches the full devices only, so the
+pool is two whole cards on the node and its partitions belong to no pool.
 
 The earlier single `gpu.example.com` class and `dra-example-driver-kubeletplugin`
 DaemonSet are gone. On a cluster that ran the earlier layout delete them, plus
@@ -41,7 +45,7 @@ layout created: ServiceAccount `dra-example-driver`, ClusterRole
 and `dra-example-driver-scc-privileged`, Role `dra-example-driver-pods-role` and
 RoleBinding `dra-example-driver-pods-role-binding`.
 
-The two instances coexist on a node because everything the plugin writes is
+The instances coexist on a node because everything the plugin writes is
 keyed by the driver name: the kubelet plugin directory
 `/var/lib/kubelet/plugins/<driver>` (sockets and `checkpoint.json`), the
 registration socket `<driver>-reg.sock`, and the CDI spec kind `k8s.<driver>/gpu`.
@@ -64,23 +68,45 @@ rather than guessing).
 
 After the patches the build raises `golang.org/x/net`, `go.opentelemetry.io/otel`, `go.opentelemetry.io/otel/trace` and `go.etcd.io/etcd/client/pkg/v3` to the smallest versions that fix the advisories the registry scan reported against upstream's module graph.
 
-## Add a third pool
+## Add another pool
 
-1. Copy `deploy/base/daemonset-b.yaml` to `daemonset-c.yaml` and replace the
-   pool name (`-b`, `pool: b`, `gpu-b.example.com`) with the new one.
-2. Add `sim-driver-c-config` to `configmap.yaml` and a metrics Service to
-   `service.yaml` (copy the B entries).
+Pool C was added this way (copy its entries, replace `-c`, `pool: c` and
+`gpu-c.example.com`):
+
+1. Copy `deploy/base/daemonset-c.yaml` to a new `daemonset-<x>.yaml`.
+2. Add `sim-driver-<x>-config` to `configmap.yaml` and a metrics Service to
+   `service.yaml`.
 3. Add a DeviceClass to `deviceclass.yaml` selecting the new driver and model.
-4. Add the new driver name to `resourceNames` of the `resourceclaims/driver`
-   rule in `clusterrole.yaml`.
-5. List `daemonset-c.yaml` in `deploy/base/kustomization.yaml`.
+4. Add a ServiceAccount, a ClusterRole whose `resourceclaims/driver` rule names
+   only the new driver, its ClusterRoleBinding, its RoleBinding in
+   `rolebinding.yaml` and its binding in `scc-privileged-binding.yaml`.
+5. List `daemonset-<x>.yaml` in `deploy/base/kustomization.yaml`.
+6. List the new driver name in every place the application lists its pools
+   (`grep gpu-c.example.com` finds them):
+   - `--pools` of the controller (`deploy/base/controller/deployment.yaml`) and
+     of the portal (`deploy/base/portal/deployment.yaml`);
+   - `pools` in `deploy/base/policies/params.yaml`;
+   - the `pools` literal of the five policies that list them:
+     `controller-restrictions-claims`, `gpu-claim-write-protection`,
+     `gpu-claim-template-write-protection`, `gpu-extended-resource-protection`
+     and `gpupool-write-protection`;
+   - the comments of `deploy/overlays/example/kustomization.yaml`;
+   - the operator's defaults, one list: `DefaultPools` in
+     `internal/operator/settings.go`.
+
+   Then run `make operator-manifests` (re-renders the operator's embedded
+   `internal/operator/manifests/base.yaml`) and `make bundle` (regenerates the
+   ClusterServiceVersion's sample). `make generate-check` covers only the API
+   code and the CRDs; the unit tests of `make verify` fail while either of the
+   two files is stale. In the envtest suite, add the pool to `testPools`
+   (`internal/controller/suite_test.go`) too.
 
 ## Why it runs privileged
 
 The plugin registers with the kubelet through hostPath directories
 (`/var/lib/kubelet/plugins_registry`, `/var/lib/kubelet/plugins`) and writes CDI
 specs to `/var/run/cdi`. That needs hostPath and a privileged container, so the
-ServiceAccount of each instance (`dra-sim-driver-a`, `dra-sim-driver-b`) is bound to
+ServiceAccount of each instance (`dra-sim-driver-a`, `-b`, `-c`) is bound to
 the `privileged` SCC (`scc-privileged-binding.yaml`)
 and the namespace is labelled for privileged Pod Security. The NVIDIA driver on
 a real cluster has the same need. The upstream `system-node-critical` priority
@@ -100,7 +126,7 @@ environment to the SHA-256 of that tag's archive (and rebase the patches).
 ## Deploy
 
 The base uses the placeholder image `quay.io/example/dra-example-driver:v0.5.0`
-for both DaemonSets, so one `images:` override covers them.
+for all DaemonSets, so one `images:` override covers them.
 Copy `deploy/overlays/example` (to a sibling directory under `deploy/overlays/`, since it references `../../base`), set `images:` to your registry and apply it:
 
 ```sh
@@ -111,12 +137,13 @@ oc apply -k <your-overlay>
 
 ```sh
 oc -n dra-sim-driver get ds,pods
-oc get deviceclass gpu-a.example.com gpu-b.example.com
+oc get deviceclass gpu-a.example.com gpu-b.example.com gpu-c.example.com
 oc get resourceslices
 ```
 
-Each pool publishes its own ResourceSlices (driver `gpu-a.example.com` or
-`gpu-b.example.com`); see "Two pools" for the device names and sizes.
+Each pool publishes its own ResourceSlices (driver `gpu-a.example.com`,
+`gpu-b.example.com` or `gpu-c.example.com`); see "Three pools" for the device
+names and sizes.
 
 `example-claim.yaml` (namespace `my-namespace`) requests one pool A partition and
 runs a Pod that prints its environment. Expect CDI-injected variables such as
@@ -127,7 +154,7 @@ under `status.devices` (uuid, model, driverVersion).
 
 Edit `deploy/base/configmap.yaml` (`NUM_DEVICES`, `GPU_PARTITIONS`, `GPU_MODEL`,
 `GPU_MEMORY` per pool), apply, then
-`oc -n dra-sim-driver rollout restart ds/dra-sim-driver-a` (or `-b`).
+`oc -n dra-sim-driver rollout restart ds/dra-sim-driver-a` (or `-b`, `-c`).
 `GPU_PARTITIONS: "0"` publishes whole cards only.
 
 ## Remove

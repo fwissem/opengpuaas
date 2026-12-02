@@ -68,7 +68,7 @@ spec:
     - name: teamLabel
       expression: '"opengpuaas.io/team"'
     - name: pools
-      expression: '["gpu-a.example.com", "gpu-b.example.com"]'
+      expression: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
     # Which request this is.
     - name: isController
       expression: request.userInfo.username == variables.controllerServiceAccount

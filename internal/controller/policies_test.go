@@ -1190,7 +1190,7 @@ func TestPolicyControllerClaimCreateDelete(t *testing.T) {
 		{"no project label", func(c *resourcev1.ResourceClaim) { c.Labels = nil },
 			"may create and delete only claims labelled app.kubernetes.io/part-of=opengpuaas"},
 		{"a class that is not a pool", func(c *resourcev1.ResourceClaim) { exact(c).DeviceClassName = "other.example.com" },
-			"must request one of the pools " + testDeviceClass + ", " + testPoolB},
+			"must request one of the pools " + testPoolList},
 		{"two devices", func(c *resourcev1.ResourceClaim) { exact(c).Count = 2 }, "for exactly one device"},
 		{"all devices", func(c *resourcev1.ResourceClaim) {
 			exact(c).AllocationMode = resourcev1.DeviceAllocationModeAll
@@ -1358,7 +1358,7 @@ func testPolicyControllerPositionClaim(t *testing.T, controller client.Client, o
 		{"position on another pool", func(c *resourcev1.ResourceClaim) { alt(c)[0].DeviceClassName = testPoolB },
 			"the same one in every alternative"},
 		{"position on a class that is not a pool", func(c *resourcev1.ResourceClaim) { alt(c)[0].DeviceClassName = "other.example.com" },
-			"must request one of the pools " + testDeviceClass + ", " + testPoolB + ", the same one in every alternative"},
+			"must request one of the pools " + testPoolList + ", the same one in every alternative"},
 		{"any on another pool", func(c *resourcev1.ResourceClaim) { alt(c)[2].DeviceClassName = testPoolB },
 			"the same one in every alternative"},
 		{"position with a second selector", func(c *resourcev1.ResourceClaim) {
@@ -1425,11 +1425,11 @@ func testPolicyControllerPackedClaim(t *testing.T, controller client.Client, on 
 			alt(c)[0].Count = 0
 		}, shape},
 		{"any on a class that is not a pool", func(c *resourcev1.ResourceClaim) { alt(c)[1].DeviceClassName = "other.example.com" },
-			"must request one of the pools " + testDeviceClass + ", " + testPoolB + ", the same one in every alternative"},
+			"must request one of the pools " + testPoolList + ", the same one in every alternative"},
 		{"alternatives on two pools", func(c *resourcev1.ResourceClaim) { alt(c)[1].DeviceClassName = testPoolB },
 			"the same one in every alternative"},
 		{"preferred on a class that is not a pool, any on a pool", func(c *resourcev1.ResourceClaim) { alt(c)[0].DeviceClassName = "other.example.com" },
-			"must request one of the pools " + testDeviceClass + ", " + testPoolB + ", the same one in every alternative"},
+			"must request one of the pools " + testPoolList + ", the same one in every alternative"},
 		{"configuration", func(c *resourcev1.ResourceClaim) {
 			c.Spec.Devices.Config = []resourcev1.DeviceClaimConfiguration{{
 				Requests: []string{RequestName},
@@ -1761,7 +1761,7 @@ func TestPolicyGPUReservationCreate(t *testing.T) {
 		{"at the default maximum", alice, plain, func(g *v1alpha1.GPUReservation) { g.Spec.Duration.Duration = testMaxDuration }, ""},
 		{"malformed namespace maximum", alice, broken, nil, "(a week) is not a valid duration such as 72h"},
 		{"a pool not offered", alice, plain, func(g *v1alpha1.GPUReservation) { g.Spec.Pool = "other.example.com" },
-			"spec.pool other.example.com is not offered; pools: " + testDeviceClass + ", " + testPoolB},
+			"spec.pool other.example.com is not offered; pools: " + testPoolList},
 		{"the first pool", alice, plain, func(g *v1alpha1.GPUReservation) { g.Spec.Pool = testDeviceClass }, ""},
 		{"the second pool", alice, plain, func(g *v1alpha1.GPUReservation) {
 			g.Spec.Pool, g.Spec.Memory = testPoolB, resource.MustParse("40Gi")

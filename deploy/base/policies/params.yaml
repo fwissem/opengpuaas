@@ -36,7 +36,7 @@ data:
   portalServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-portal
   # The pools a GPUReservation may name in spec.pool, comma-separated: the
   # controller's --pools.
-  pools: gpu-a.example.com,gpu-b.example.com
+  pools: gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
   # Longest spec.duration, unless the namespace annotation
   # opengpuaas.io/max-duration sets another one.
   maxDuration: 168h

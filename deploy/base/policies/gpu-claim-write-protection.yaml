@@ -53,7 +53,7 @@ spec:
     - name: controllerServiceAccount
       expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     - name: pools
-      expression: '["gpu-a.example.com", "gpu-b.example.com"]'
+      expression: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
     # The objects to look at: the new one, the deleted one, or both on UPDATE.
     - name: targets
       expression: >-
