@@ -342,8 +342,11 @@ func desiredUsage(ga *v1alpha1.GPUReservation, f usage.Figures, sizes []resource
 		u.PeakGPUPercent, u.AverageGPUPercent = ptr.To(f.PeakPercent), ptr.To(f.AvgPercent)
 		u.PeakMemory = resource.NewQuantity(f.PeakMemory, resource.BinarySI)
 	}
-	if s, ok := f.Suggest(ga.Spec.Memory, sizes); ok {
-		u.SuggestedSize = &s
+	// A whole-card reservation (no spec.memory) gets no hint (O10).
+	if ga.Spec.Memory != nil {
+		if s, ok := f.Suggest(*ga.Spec.Memory, sizes); ok {
+			u.SuggestedSize = &s
+		}
 	}
 	text := func(t time.Time) string { return t.UTC().Truncate(time.Second).Format(time.RFC3339) }
 	c := metav1.Condition{Type: v1alpha1.ConditionIdle}

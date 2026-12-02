@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -33,7 +32,7 @@ func TestPoolNotGranted(t *testing.T) {
 	waiting := newAssignment(ns, "waiting")
 	waiting.Spec.Pool = b
 	// Pool b offers 40Gi and 80Gi (hack/sim-driver pool B), not the default 20Gi.
-	waiting.Spec.Memory = resource.MustParse("40Gi")
+	waiting.Spec.Memory = sliceOf("40Gi")
 	createAssignment(t, waiting)
 	want := "pool " + b + " is not open to team " + ns
 	waitForAssignment(t, waiting, 2*time.Minute, "Pending with PoolNotOpen", func(g *v1alpha1.GPUReservation) bool {

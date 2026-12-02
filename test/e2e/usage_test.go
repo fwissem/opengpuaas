@@ -178,7 +178,7 @@ func TestUsageFigures(t *testing.T) {
 	ns := newTestNamespace(t, "usage")
 	joinTeam(t, ns)
 	ga := newAssignment(ns, "e2e")
-	ga.Spec.Memory = largest
+	ga.Spec.Memory = &largest
 	createAssignment(t, ga)
 	got := waitForAssignment(t, ga, 3*time.Minute, "phase Reserved with a device", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.Device != ""

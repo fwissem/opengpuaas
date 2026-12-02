@@ -357,7 +357,7 @@ func pollCount(t *testing.T, result string) float64 {
 func TestUsagePollResults(t *testing.T) {
 	ga := v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "poll", Name: "two", UID: "uid-two"},
-		Spec:       v1alpha1.GPUReservationSpec{Pool: testPoolB, Memory: resource.MustParse("80Gi")},
+		Spec:       v1alpha1.GPUReservationSpec{Pool: testPoolB, Memory: sliceOf("80Gi")},
 		Status:     v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhaseReserved},
 	}
 	claim := resourcev1.ResourceClaim{

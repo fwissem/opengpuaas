@@ -53,6 +53,10 @@ const (
 	// AnnotationPreferredPosition records, on a claim with the position
 	// alternative, the position attribute value of the device it prefers.
 	AnnotationPreferredPosition = "opengpuaas.io/preferred-position"
+	// AnnotationCardMemory records, on a whole-card claim, the card memory
+	// its selector names, as the inventory read it at creation: the claim is
+	// later checked against it, not against the pool's cards of the moment.
+	AnnotationCardMemory = "opengpuaas.io/card-memory"
 
 	// ReservationAPIGroup and ReservationResource identify a GPUReservation in
 	// a claim's status.reservedFor.

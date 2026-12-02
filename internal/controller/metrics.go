@@ -125,6 +125,8 @@ var rejectionReasons = []string{
 	v1alpha1.ReasonOverQuota, v1alpha1.ReasonOverNamespaceCap,
 	v1alpha1.ReasonPoolNotOpen, v1alpha1.ReasonNamespaceResourceQuota,
 	v1alpha1.ReasonRejected, v1alpha1.ReasonNoTeamLabel, v1alpha1.ReasonMarkingTooLarge,
+	v1alpha1.ReasonNoLevel, v1alpha1.ReasonBelowLevel,
+	v1alpha1.ReasonTooManyCards, v1alpha1.ReasonPoolModeMismatch, v1alpha1.ReasonCardMemoryUnknown,
 }
 
 func init() {
@@ -233,6 +235,7 @@ func MetricNames() []string {
 		metricFullCardOnlyCards, metricExpiryPodsStopped, metricExpiryDeleted, metricPoolInfo,
 		metricAssignments, metricAssignmentsExpiring, metricAssignmentsExpired,
 		metricTeamQuotaLimit, metricTeamQuotaUsed, metricTeamPoolOpen, metricNamespaceQuotaUsed, metricNamespaceCap,
+		metricNamespacesByLevel,
 		metricTimeToReserved + "_bucket", metricTimeToReserved + "_sum", metricTimeToReserved + "_count",
 		metricReservationsIdle, metricReservationsUnknown, metricReservationsOversized,
 		metricActivitySourceUp, metricActivitySourceInfo, metricActivityPolls, metricActivityDevicesUnmatched,
