@@ -32,6 +32,7 @@ const (
 	routeRelease        = "/namespaces/{namespace}/assignments/{name}/release"
 	routeRenew          = "/namespaces/{namespace}/assignments/{name}/renew"
 	routeExtend         = "/namespaces/{namespace}/assignments/{name}/extend"
+	routeLifetime       = "/namespaces/{namespace}/assignments/{name}/lifetime"
 	routeAPIAssignments = "/api/v1/namespaces/{namespace}/assignments"
 )
 

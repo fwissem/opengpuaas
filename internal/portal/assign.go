@@ -44,6 +44,9 @@ const (
 	// controller's status writes do not change).
 	fieldUID        = "uid"
 	fieldGeneration = "generation"
+	// fieldResourceVersion carries the version the page showed of the
+	// reservation a Lifetime is requested for.
+	fieldResourceVersion = "resourceVersion"
 	// fieldConfirm confirms the release of an assignment pods use.
 	fieldConfirm = "confirm"
 	confirmYes   = "yes"

@@ -1118,6 +1118,80 @@ func TestExtendHidden(t *testing.T) {
 	}
 }
 
+func lifetimeForm(a *v1alpha1.GPUReservation) url.Values {
+	return url.Values{fieldUID: {string(a.UID)}, fieldResourceVersion: {a.ResourceVersion}}
+}
+
+// TestRequestLifetime (7k5): a Timed reservation offers Request Lifetime; the
+// POST checks update gpureservations afresh, applies to the object and the
+// version the page showed (uid, resourceVersion: 409 when stale) and writes
+// kind Lifetime, never an approval. A Lifetime request offers it no more.
+func TestRequestLifetime(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	long := idleAssignment(s, "team-b", "long")
+	path := "/namespaces/team-b/assignments/long/lifetime"
+	block := assignmentOf(t, namespacesBody(t, s), "team-b", "long")
+	for _, want := range []string{`action="` + path + `"`, `name="uid" value="` + string(long.UID) + `"`, `name="resourceVersion" value="1"`, "Request Lifetime"} {
+		if !strings.Contains(block, want) {
+			t.Errorf("the Request Lifetime form lacks %q:\n%s", want, block)
+		}
+	}
+	stale := long.DeepCopy()
+	stale.ResourceVersion = "0"
+	for name, tt := range map[string]struct {
+		path string
+		form url.Values
+		code int
+	}{
+		"no version":          {path, url.Values{fieldUID: {string(long.UID)}}, 422},
+		"stale version":       {path, lifetimeForm(stale), 409},
+		"another object":      {path, lifetimeForm(&v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{UID: "00000000-0000-4000-8000-000000000999", ResourceVersion: "1"}}), 409},
+		"read-only namespace": {"/namespaces/team-c/assignments/long/lifetime", lifetimeForm(long), 403},
+		"missing":             {"/namespaces/team-b/assignments/nope/lifetime", lifetimeForm(long), 404},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// serial: one server, checked after the rows
+			if rec := s.postForm(t, tt.path, "alice", tt.form, true); rec.Code != tt.code {
+				t.Errorf("code %d, want %d: %s", rec.Code, tt.code, textOf(rec.Body.String()))
+			}
+		})
+	}
+	if len(s.kube.writes) != 0 {
+		t.Fatalf("a refused request wrote: %v", s.kube.writes)
+	}
+	rec := s.postForm(t, path, "alice", lifetimeForm(long), true)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/namespaces#team-b/long" {
+		t.Fatalf("request Lifetime: %d %s", rec.Code, textOf(rec.Body.String()))
+	}
+	got := s.kube.get("team-b", "long")
+	if got.Spec.Kind != v1alpha1.KindLifetime || got.Spec.Approval != nil || got.Spec.Duration.Duration != long.Spec.Duration.Duration {
+		t.Errorf("spec after the request: %+v", got.Spec)
+	}
+	if !s.sar.asked("update", "team-b", "long") {
+		t.Error("no fresh access review of update gpureservations named long")
+	}
+	// Requested: the form is gone and a second POST is refused.
+	if block := assignmentOf(t, namespacesBody(t, s), "team-b", "long"); strings.Contains(block, path) {
+		t.Errorf("Request Lifetime offered on a Lifetime request:\n%s", block)
+	}
+	if rec := s.postForm(t, path, "alice", lifetimeForm(got), true); rec.Code != http.StatusConflict || len(s.kube.writes) != 1 {
+		t.Errorf("second request: %d (writes %v)", rec.Code, s.kube.writes)
+	}
+}
+
+// TestRequestLifetimeNeedsUpdate (7k5): patch gpureservations, without
+// update, is not enough to request a Lifetime.
+func TestRequestLifetimeNeedsUpdate(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	long := idleAssignment(s, "team-b", "long")
+	s.sar.revoke(rule{"group:team-b-devs", "update", auth.APIGroup, "gpureservations", "", "team-b"})
+	if rec := s.postForm(t, "/namespaces/team-b/assignments/long/lifetime", "alice", lifetimeForm(long), true); rec.Code != http.StatusForbidden || len(s.kube.writes) != 0 {
+		t.Errorf("without update: %d (writes %v)", rec.Code, s.kube.writes)
+	}
+}
+
 // TestRenewAfterAStatusWrite: the controller wrote the status since the
 // page was shown (resourceVersion moved, generation not): the renewal goes
 // through, with the optimistic lock on the version read.
@@ -1335,6 +1409,7 @@ func TestFormRoutes(t *testing.T) {
 		{"PUT", "/namespaces/team-b/assignments/x/release", 405, "GET, HEAD, POST"},
 		{"GET", "/namespaces/team-b/assignments/x/renew", 405, "POST"},
 		{"GET", "/namespaces/team-b/assignments/x/extend", 405, "POST"},
+		{"GET", "/namespaces/team-b/assignments/x/lifetime", 405, "POST"},
 		{"PUT", "/assign", 405, "GET, HEAD, POST"},
 		{"POST", "/namespaces", 405, "GET, HEAD"},
 		{"GET", "/namespaces/team-b/assignments//release", 404, ""},
