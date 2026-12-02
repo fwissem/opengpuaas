@@ -22,6 +22,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -523,6 +524,53 @@ func (r *concurrentReader) Get(_ context.Context, _ client.ObjectKey, obj client
 	time.Sleep(r.delay)
 	obj.(*corev1.ConfigMap).Data = map[string]string{teams.ParamTeamLabel: testTeamKey, teams.ParamNewPoolsDefault: "false"}
 	return nil
+}
+
+// TestReadSettingsParsesLevels: the levels and their Timed durations are read
+// with the keys, each keeping its last valid value when invalid (none at
+// first), and never holding back the keys.
+func TestReadSettingsParsesLevels(t *testing.T) {
+	r := &paramsReader{data: map[string]string{teams.ParamTeamLabel: testTeamKey}}
+	p := NewTeamPublisher(nil, nil, policyParamsKey)
+	p.reader = r
+	ctx := testCtx(t)
+	if !p.readSettings(ctx) {
+		t.Fatal("valid keys without levels were not stored")
+	}
+	if s := p.Settings(); s.Levels != nil || len(s.Reservation.Timed) != 0 {
+		t.Errorf("no levels configured: %+v", s)
+	}
+
+	r.data = map[string]string{teams.ParamTeamLabel: testTeamKey, teams.ParamLevels: "default,gold",
+		"timedDefault.default": "72h", "timedMaximum.default": "720h", "timedMaximum.gold": "1440h"}
+	p.readSettings(ctx)
+	s := p.Settings()
+	if !slices.Equal(s.Levels, teams.Levels{"default", "gold"}) {
+		t.Errorf("levels %v", s.Levels)
+	}
+	if got := s.Reservation.Timed["gold"]; got != (reservation.Timed{Maximum: 1440 * time.Hour}) {
+		t.Errorf("gold %+v", got)
+	}
+
+	// An invalid levels value keeps the last valid levels; the keys follow the read.
+	r.data[teams.ParamLevels] = "default,default"
+	r.data[teams.ParamOrgLabel] = "example.com/org"
+	p.readSettings(ctx)
+	if s := p.Settings(); !slices.Equal(s.Levels, teams.Levels{"default", "gold"}) || s.Keys.Org != "example.com/org" {
+		t.Errorf("after an invalid levels value: levels %v, keys %+v", s.Levels, s.Keys)
+	}
+	// An invalid duration keeps the last valid durations.
+	r.data[teams.ParamLevels] = "default,gold"
+	r.data["timedMaximum.gold"] = "a month"
+	p.readSettings(ctx)
+	if got := p.Settings().Reservation.Timed["gold"]; got.Maximum != 1440*time.Hour {
+		t.Errorf("after an invalid duration: gold %+v", got)
+	}
+	// The level key is not one of the keys yet (7k1).
+	r.data[teams.ParamLevelLabel] = testTeamKey
+	if !p.readSettings(ctx) || p.Settings().Keys.Level != "" {
+		t.Errorf("the level key was read: %+v", p.Settings().Keys)
+	}
 }
 
 // TestReadSettingsIsSerialised: the team publisher and, through

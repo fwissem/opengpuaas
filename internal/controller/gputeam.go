@@ -26,6 +26,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/quota"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -59,10 +60,10 @@ type TeamPublisher struct {
 	limit, orgLimit atomic.Int32
 	// readMu serialises readSettings, which the team publisher and, through
 	// NewPoolsDefault, the sizes publisher both call; it guards badKeys and
-	// badDefault (the last invalid values logged, so each is logged once) and
-	// the keys-changed notification.
-	readMu              sync.Mutex
-	badKeys, badDefault string
+	// badDefault, badLevels and badTimed (the last invalid values logged, so
+	// each is logged once) and the keys-changed notification.
+	readMu                                   sync.Mutex
+	badKeys, badDefault, badLevels, badTimed string
 
 	debounce, resync, retryMax time.Duration
 	trigger                    chan struct{}
@@ -81,6 +82,11 @@ type Settings struct {
 	Keys teams.Keys
 	// NewPoolsDefault is the default of a GPUPool the controller creates.
 	NewPoolsDefault bool
+	// Levels are the service levels, lowest first, and Reservation their
+	// Timed durations; nil until valid ones are read. No reader acts on them
+	// yet (7k1, 7k2).
+	Levels      teams.Levels
+	Reservation reservation.Settings
 }
 
 // NewTeamPublisher builds the publisher. c must cache the parameter ConfigMap
@@ -273,8 +279,9 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 		p.badKeys = ""
 	}
 	old, had := p.Keys()
+	levels, timed := p.parseLevels(ctx, cm.Data)
 	// Store first: the reconcile the event triggers must read the new keys.
-	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault})
+	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault, Levels: levels, Reservation: timed})
 	if !had || old != k {
 		// Every GPUReservation is judged again under the new keys.
 		select {
@@ -306,6 +313,37 @@ func (p *TeamPublisher) parseNewPoolsDefault(ctx context.Context, v string) bool
 		return s.NewPoolsDefault
 	}
 	return true
+}
+
+// parseLevels reads the levels and their Timed durations. An invalid value
+// keeps the last valid one (none at first), logged once; it never holds back
+// the keys.
+func (p *TeamPublisher) parseLevels(ctx context.Context, data map[string]string) (teams.Levels, reservation.Settings) {
+	var last Settings
+	if s := p.settings.Load(); s != nil {
+		last = *s
+	}
+	levels, err := teams.ParseLevels(data[teams.ParamLevels])
+	if err != nil {
+		levels = last.Levels
+		if p.badLevels != err.Error() {
+			p.badLevels = err.Error()
+			logf.FromContext(ctx).Error(err, "keeping the last valid service levels", "levels", levels)
+		}
+	} else {
+		p.badLevels = ""
+	}
+	timed, err := reservation.ParseSettings(data, levels)
+	if err != nil {
+		timed = last.Reservation
+		if p.badTimed != err.Error() {
+			p.badTimed = err.Error()
+			logf.FromContext(ctx).Error(err, "keeping the last valid Timed durations of the service levels")
+		}
+	} else {
+		p.badTimed = ""
+	}
+	return levels, timed
 }
 
 func (p *TeamPublisher) logBadKeys(ctx context.Context, what string, err error) {
