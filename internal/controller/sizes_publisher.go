@@ -79,7 +79,9 @@ type SizesPublisher struct {
 	opts      inventory.Options
 
 	debounce, resync, retryMax time.Duration
-	trigger                    chan struct{}
+	// informerTimeout bounds the wait for each informer in Watch.
+	informerTimeout time.Duration
+	trigger         chan struct{}
 	// paramsMissing is set while the ConfigMap is not found, so that its
 	// absence is logged at error level once, not on every retry.
 	paramsMissing bool
@@ -107,17 +109,18 @@ type SizesPublisher struct {
 // NewSizesPublisher builds the publisher for the reconciler's pools.
 func NewSizesPublisher(c cache.Cache, apiReader client.Reader, writer client.Client, params types.NamespacedName, cfg Config) *SizesPublisher {
 	return &SizesPublisher{
-		reader:    c,
-		cache:     c,
-		apiReader: apiReader,
-		writer:    writer,
-		params:    params,
-		pools:     slices.Clone(cfg.Pools),
-		opts:      inventory.Options{ProductAttribute: cfg.ProductAttribute, CardAttribute: cfg.CardAttribute},
-		debounce:  sizesDebounce,
-		resync:    sizesResync,
-		retryMax:  sizesRetryMax,
-		trigger:   make(chan struct{}, 1),
+		reader:          c,
+		cache:           c,
+		apiReader:       apiReader,
+		writer:          writer,
+		params:          params,
+		pools:           slices.Clone(cfg.Pools),
+		opts:            inventory.Options{ProductAttribute: cfg.ProductAttribute, CardAttribute: cfg.CardAttribute},
+		debounce:        sizesDebounce,
+		resync:          sizesResync,
+		retryMax:        sizesRetryMax,
+		informerTimeout: informerTimeout,
+		trigger:         make(chan struct{}, 1),
 
 		unknownLogged: map[string]string{},
 		seen:          map[string]bool{},
@@ -139,6 +142,15 @@ func (p *SizesPublisher) Notify() {
 	}
 }
 
+// getInformer is c.GetInformer bounded by informerTimeout: an informer whose
+// list or watch is refused never syncs, and would hold Watch, and with it the
+// first publication, back for ever.
+func (p *SizesPublisher) getInformer(ctx context.Context, c cache.Cache, obj client.Object, opts ...cache.InformerGetOption) (cache.Informer, error) {
+	ctx, cancel := context.WithTimeout(ctx, p.informerTimeout)
+	defer cancel()
+	return c.GetInformer(ctx, obj, opts...)
+}
+
 // Watch makes changes of the ResourceSlices, DeviceClasses, claims,
 // assignments and GPUPools in the cache trigger a publication. The informers
 // are those the reconciler watches, except the GPUPool one.
@@ -156,7 +168,7 @@ func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) error {
 		DeleteFunc: func(any) { p.Notify() },
 	}
 	for _, obj := range []client.Object{&resourcev1.ResourceSlice{}, &resourcev1.DeviceClass{}} {
-		inf, err := c.GetInformer(ctx, obj)
+		inf, err := p.getInformer(ctx, c, obj)
 		if err != nil {
 			return fmt.Errorf("informer for %T: %w", obj, err)
 		}
@@ -182,7 +194,7 @@ func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) error {
 		},
 		DeleteFunc: func(any) { p.Notify() },
 	}
-	inf, err := c.GetInformer(ctx, &resourcev1.ResourceClaim{})
+	inf, err := p.getInformer(ctx, c, &resourcev1.ResourceClaim{})
 	if err != nil {
 		return fmt.Errorf("informer for claims: %w", err)
 	}
@@ -209,7 +221,7 @@ func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) error {
 		},
 		DeleteFunc: func(any) { p.Notify() },
 	}
-	inf, err = c.GetInformer(ctx, &v1alpha1.GPUReservation{})
+	inf, err = p.getInformer(ctx, c, &v1alpha1.GPUReservation{})
 	if err != nil {
 		return fmt.Errorf("informer for assignments: %w", err)
 	}
@@ -229,7 +241,7 @@ func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) error {
 		UpdateFunc: func(any, any) { p.Notify() },
 		DeleteFunc: func(any) { p.Notify() },
 	}
-	poolInf, err := c.GetInformer(ctx, &v1alpha1.GPUPool{}, cache.BlockUntilSynced(false))
+	poolInf, err := p.getInformer(ctx, c, &v1alpha1.GPUPool{}, cache.BlockUntilSynced(false))
 	if err == nil {
 		_, err = poolInf.AddEventHandler(pools)
 	}

@@ -19,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -38,6 +39,33 @@ func TestParsePolicyParams(t *testing.T) {
 		if _, err := ParsePolicyParams(bad); err == nil {
 			t.Errorf("ParsePolicyParams(%q) accepted", bad)
 		}
+	}
+}
+
+// hangingCache is a cache whose informers never sync: GetInformer returns
+// only when its context ends.
+type hangingCache struct{ cache.Cache }
+
+func (hangingCache) GetInformer(ctx context.Context, _ client.Object, _ ...cache.InformerGetOption) (cache.Informer, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// TestSizesPublisherWatchBoundsInformerWait: an informer that never syncs
+// (a refused list or watch) must not hold Watch, and with it Start and the
+// first publication, back for ever: Watch gives up after informerTimeout and
+// returns the error, which Start logs.
+func TestSizesPublisherWatchBoundsInformerWait(t *testing.T) {
+	p := &SizesPublisher{informerTimeout: 50 * time.Millisecond}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	start := time.Now()
+	err := p.Watch(ctx, hangingCache{})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Watch with a hanging informer = %v, want the informer deadline", err)
+	}
+	if ctx.Err() != nil || time.Since(start) > 5*time.Second {
+		t.Errorf("Watch took %s, want about the informer timeout", time.Since(start))
 	}
 }
 
