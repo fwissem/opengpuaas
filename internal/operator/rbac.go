@@ -53,15 +53,18 @@ func GrantedRules() []rbacv1.PolicyRule {
 		rule(opengpuaasGroup, strs("gpureservations/finalizers"), strs("update")),
 		rule(opengpuaasGroup, strs("gpureservations/admin"), strs("administer")),
 		// The controller creates GPUPools and writes their status, never
-		// their spec; the portal and opengpuaas-admin read them.
+		// their spec; the portal writes their spec (update, patch: the Pools
+		// page) and never creates or deletes one; opengpuaas-admin reads them.
 		// get also serves a policy that reads GPUPools (paramKind): whoever
 		// writes it must get every GPUPool, which the API server checks.
-		rule(opengpuaasGroup, strs("gpupools"), strs("get", "list", "watch", "create")),
+		rule(opengpuaasGroup, strs("gpupools"), strs("get", "list", "watch", "create", "update", "patch")),
 		rule(opengpuaasGroup, strs("gpupools/status"), strs("update", "patch")),
 		// The controller, the portal and opengpuaas-admin read GPUTeams (the
 		// operator also needs get on all of them: they are the paramKind of
-		// gpureservation-team-policy); the controller writes their status.
-		rule(opengpuaasGroup, strs("gputeams"), strs("get", "list", "watch")),
+		// gpureservation-team-policy); the portal creates one on the first
+		// save for a team and updates its spec, never deletes it; the
+		// controller writes their status.
+		rule(opengpuaasGroup, strs("gputeams"), strs("get", "list", "watch", "create", "update", "patch")),
 		rule(opengpuaasGroup, strs("gputeams/status"), strs("update", "patch")),
 		rule("resource.k8s.io", strs("resourceclaims"), strs("get", "list", "watch", "create", "delete")),
 		rule("resource.k8s.io", strs("resourceclaims/status"), strs("get", "patch")),

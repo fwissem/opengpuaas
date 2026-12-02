@@ -23,18 +23,24 @@ rules:
   - apiGroups: ["resource.k8s.io"]
     resources: ["resourceslices", "deviceclasses"]
     verbs: ["get", "list", "watch"]
-  # Show the pools' names and sizes the controller publishes. Read only.
+  # Show the pools' names and sizes the controller publishes, and (Admin
+  # view, Pools page) write the spec an administrator edits after the fresh
+  # check: displayName, enabled, default, teamQuota and the trail annotation.
+  # No create (the controller creates the objects), no delete, no status.
   - apiGroups: ["opengpuaas.io"]
     resources: ["gpupools"]
-    verbs: ["get", "list", "watch"]
+    verbs: ["get", "list", "watch", "update", "patch"]
   # Find the namespaces with a team. Read only.
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["get", "list", "watch"]
-  # Read the GPUTeams: the team's access and quota. Read only.
+  # Read the GPUTeams: the team's access and quota. The Admin view's Teams
+  # page creates a team's object on the first save for it and updates its
+  # spec and trail annotation after the fresh administrator check. No delete
+  # (a reset empties the spec and keeps the object) and no status.
   - apiGroups: ["opengpuaas.io"]
     resources: ["gputeams"]
-    verbs: ["get", "list", "watch"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
   # Resolve the forwarded access token into the user and groups.
   - apiGroups: ["authentication.k8s.io"]
     resources: ["tokenreviews"]

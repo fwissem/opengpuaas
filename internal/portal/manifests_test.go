@@ -951,8 +951,9 @@ func TestPortalRole(t *testing.T) {
 		// Read only: the portal creates no DeviceClass (a pool is created by a
 		// cluster administrator with the allowlists).
 		"resource.k8s.io/deviceclasses": read,
-		// The pools' names, sizes and switches the controller publishes (step 4).
-		"opengpuaas.io/gpupools": read,
+		// The pools' names, sizes and switches the controller publishes (step 4);
+		// the Pools page writes the spec (step 6d): never create, delete or status.
+		"opengpuaas.io/gpupools": {"get", "list", "watch", "update", "patch"},
 		// The portal reads namespaces and writes none (step 5b).
 		"/namespaces": read,
 		// Admin view, /admin: the history, and the events of admin writes.
@@ -960,8 +961,9 @@ func TestPortalRole(t *testing.T) {
 		"authentication.k8s.io/tokenreviews":        {"create"},
 		"authorization.k8s.io/subjectaccessreviews": {"create"},
 		"opengpuaas.io/gpureservations":             {"get", "list", "watch", "create", "update", "patch", "delete"},
-		// Read only: the teams page of a later step shows them.
-		"opengpuaas.io/gputeams":               read,
+		// The Teams page creates a team's object on a first save and updates
+		// its spec (step 6d): never delete or status.
+		"opengpuaas.io/gputeams":               {"get", "list", "watch", "create", "update", "patch"},
 		"oauth.openshift.io/oauthaccesstokens": {"get"},
 	}
 	banned := []string{"pods", "secrets", "configmaps", "resourceclaims", "resourceclaimtemplates", "resourcequotas"}
