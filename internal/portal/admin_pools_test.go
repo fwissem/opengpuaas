@@ -341,7 +341,7 @@ func TestReserveBoxesDisableWhatCannotBeSaved(t *testing.T) {
 	t.Parallel()
 	cards := []CardView{
 		{Number: 1, Attribute: "GPU-1"}, {Number: 2, Attribute: "GPU,2"}, {Number: 3, Attribute: strings.Repeat("g", 65)},
-		{Number: 4, Attribute: "GPU‮4"}, {Number: 5},
+		{Number: 4, Attribute: "GPU" + string(rune(0x202e)) + "4"}, {Number: 5},
 	}
 	boxes := reserveBoxes(cards, nil)
 	if len(boxes) != 4 {
@@ -415,9 +415,9 @@ func TestAdminPoolsSaveRefusesBadCards(t *testing.T) {
 		{"65 characters", reserveSave("7", strings.Repeat("g", 65)), nil, "card"},
 		{"a control character", reserveSave("7", "GPU\n0"), nil, "card"},
 		{"a bad UTF-8 value", reserveSave("7", "GPU-\xff"), nil, "card"},
-		{"a right to left override", reserveSave("7", "GPU‮0"), nil, "card"},
+		{"a right to left override", reserveSave("7", "GPU"+string(rune(0x202e))+"0"), nil, "card"},
 		{"a C1 control character", reserveSave("7", "GPU\u008500"), nil, "card"},
-		{"a line separator", reserveSave("7", "GPU 0"), nil, "card"},
+		{"a line separator", reserveSave("7", "GPU"+string(rune(0x2028))+"0"), nil, "card"},
 		{"65 cards", reserveSave("7", many...), nil, "at most 64"},
 		{"a card in a pool made WholeCard", func() url.Values {
 			v := reserveSave("7", "GPU-0")

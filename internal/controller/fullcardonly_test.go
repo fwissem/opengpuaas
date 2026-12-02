@@ -638,3 +638,22 @@ func TestWarnsOfAnOldWholeCardKey(t *testing.T) {
 		t.Errorf("%d events when the keys come back, want one", len(rec.Events))
 	}
 }
+
+// TestUnsafeUnderMarkingMessageIsBounded: the reason of a claim made again
+// names a few of the missing cards, so that the event it ends up in (at most
+// 1024 bytes, with the claim's name) is never refused.
+func TestUnsafeUnderMarkingMessageIsBounded(t *testing.T) {
+	ga := &v1alpha1.GPUReservation{
+		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
+		Spec:       v1alpha1.GPUReservationSpec{Memory: sliceOf("20Gi")},
+	}
+	const driver, attr = "gpu.example.com", "uuid"
+	excl := &cardExclusion{Attribute: attr}
+	for i := range 64 {
+		excl.Cards = append(excl.Cards, cardValue{Value: fmt.Sprintf("%064d", i)})
+	}
+	why := unsafeUnderMarking(buildClaim(ga, "p", driver, nil), excl, CELSelector(driver, *ga.Spec.Memory), driver, attr)
+	if msg := "claim " + strings.Repeat("c", 253) + " is made again: " + why; len(msg) >= 1024 || !strings.Contains(why, "and 59 more") {
+		t.Errorf("%d bytes with a 253-character claim name: %q", len(msg), why)
+	}
+}

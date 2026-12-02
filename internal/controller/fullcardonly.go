@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -114,6 +113,10 @@ func (r *GPUReservationReconciler) fullCardOnly(ctx context.Context, pool string
 	return pools.CardSet(gp.Spec.WholeCardOnlyCards), nil
 }
 
+// maxNamedCards bounds the cards the reason of a claim made again names: the
+// reason goes into an event, which the API server cuts at 1024 bytes.
+const maxNamedCards = 5
+
 // unsafeUnderMarking returns why a claim of the size, made by the controller
 // under an earlier marking, could now land on a card reserved for
 // whole-card use, or "" when it cannot. excl are the cards the current
@@ -151,7 +154,7 @@ func unsafeUnderMarking(claim *resourcev1.ResourceClaim, excl *cardExclusion, si
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Sprintf("it does not rule out %s, now reserved for whole-card use", strings.Join(missing, ", "))
+		return fmt.Sprintf("it does not rule out %s, now reserved for whole-card use", truncatedList(missing, maxNamedCards))
 	}
 	return ""
 }
