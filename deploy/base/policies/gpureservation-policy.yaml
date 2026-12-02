@@ -107,6 +107,36 @@ spec:
     - name: keepsReleaseFinalizer
       expression: >-
         has(object.metadata.finalizers) && "opengpuaas.io/release" in object.metadata.finalizers
+    # Service levels and Lifetime approvals (step 7). No rule reads these yet:
+    # the level rule (a3), the level maximum (b) and the approval fence (f,
+    # f2) come with the steps that enforce them. Variables are evaluated only
+    # when a rule reads them.
+    # The namespace's level: the value of the level label, "" when the key or
+    # the label is absent or empty.
+    - name: level
+      expression: >-
+        has(namespaceObject.metadata.labels) && "levelLabel" in params.data &&
+        params.data.levelLabel in namespaceObject.metadata.labels
+        ? namespaceObject.metadata.labels[params.data.levelLabel] : ""
+    - name: levels
+      expression: >-
+        ("levels" in params.data ? params.data.levels : "").split(",").map(l, l.trim()).filter(l, l != "")
+    - name: levelKnown
+      expression: variables.level != "" && variables.level in variables.levels
+    - name: maxKey
+      expression: '"timedMaximum." + variables.level'
+    - name: maximum
+      expression: >-
+        variables.levelKnown && variables.maxKey in params.data ? params.data[variables.maxKey] : ""
+    - name: maximumValid
+      expression: variables.maximum.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
+    - name: approvalChanged
+      expression: >-
+        variables.isCreate ? has(object.spec.approval) :
+        has(object.spec.approval) != has(oldObject.spec.approval) ||
+        (has(object.spec.approval) && object.spec.approval != oldObject.spec.approval)
+    - name: isClusterAdmin
+      expression: authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()
   validations:
     # (a) Only namespaces with a team: the team label set, not empty.
     - expression: "!variables.specChanged || variables.team != \"\""

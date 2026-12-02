@@ -14,6 +14,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/sysns"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
@@ -25,6 +26,9 @@ import (
 const (
 	DefaultNamespace          = "opengpuaas"
 	DefaultTeamLabel          = teams.DefaultTeamKey
+	DefaultLevelLabel         = teams.DefaultLevelKey
+	DefaultTimedDefault       = 72 * time.Hour
+	DefaultTimedMaximum       = 720 * time.Hour
 	DefaultMaxDuration        = 168 * time.Hour
 	DefaultDefaultDuration    = 24 * time.Hour
 	DefaultProductAttribute   = "model"
@@ -35,6 +39,7 @@ const (
 	DefaultSessionSecret      = "opengpuaas-portal-session"
 	DefaultOAuthClientSecret  = "opengpuaas-portal-oauth-client"
 	maxExpiryGrace            = 720 * time.Hour
+	maxTimed                  = 8760 * time.Hour // the CRD's bound on a level's durations
 	maxPools                  = 32
 	maxAcknowledgedClasses    = 32 // the CRD's MaxItems
 	defaultSerializePerPool   = true
@@ -67,6 +72,11 @@ type Settings struct {
 	OrganisationLabel     string
 	// NewPoolsDefault is the default of a GPUPool the controller creates.
 	NewPoolsDefault bool
+	// LevelLabel is the level label key; Levels the service levels, lowest
+	// first, and Reservation their Timed durations.
+	LevelLabel      string
+	Levels          teams.Levels
+	Reservation     reservation.Settings
 	MaxDuration     time.Duration
 	DefaultDuration time.Duration
 	// ExpiryGrace nil leaves the controller's default (no argument).
@@ -129,6 +139,23 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 	}
 	if spec.Attributes.Position != nil {
 		s.PositionAttribute = *spec.Attributes.Position
+	}
+	s.LevelLabel = or(spec.LevelLabel, DefaultLevelLabel)
+	levels := spec.Levels
+	if len(levels) == 0 { // the CRD's default
+		levels = []v1alpha1.ServiceLevel{{Name: "default"}, {Name: "gold"}, {Name: "premium"}}
+	}
+	s.Reservation.Timed = make(map[string]reservation.Timed, len(levels))
+	for _, l := range levels {
+		t := reservation.Timed{Default: DefaultTimedDefault, Maximum: DefaultTimedMaximum}
+		if l.TimedDefault != nil {
+			t.Default = l.TimedDefault.Duration
+		}
+		if l.TimedMaximum != nil {
+			t.Maximum = l.TimedMaximum.Duration
+		}
+		s.Levels = append(s.Levels, l.Name)
+		s.Reservation.Timed[l.Name] = t
 	}
 	if spec.MaxDuration != nil {
 		s.MaxDuration = spec.MaxDuration.Duration
@@ -249,8 +276,25 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	if s.PositionAttribute != "" && !attributeName.MatchString(s.PositionAttribute) {
 		add("attributes.position %q is not a device attribute name", s.PositionAttribute)
 	}
-	if _, err := teams.ParseKeys(s.TeamLabel, s.OrganisationLabel, ""); err != nil {
-		add("teamLabel, organisationLabel: %v", err)
+	if _, err := teams.ParseKeys(s.TeamLabel, s.OrganisationLabel, s.LevelLabel); err != nil {
+		add("teamLabel, organisationLabel, levelLabel: %v", err)
+	}
+	if _, err := teams.ParseLevels(strings.Join(s.Levels, ",")); err != nil {
+		add("%v", err)
+	}
+	for _, l := range s.Levels {
+		t := s.Reservation.Timed[l]
+		for _, d := range []struct {
+			name string
+			v    time.Duration
+		}{{"timedDefault", t.Default}, {"timedMaximum", t.Maximum}} {
+			if d.v < time.Minute || d.v > maxTimed {
+				add("levels[%s]: %s %s must be between 1m and 8760h", l, d.name, formatDuration(d.v))
+			}
+		}
+		if t.Default > t.Maximum {
+			add("levels[%s]: timedDefault %s must be at most timedMaximum %s", l, formatDuration(t.Default), formatDuration(t.Maximum))
+		}
 	}
 	if s.MaxDuration <= 0 {
 		add("maxDuration must be positive")

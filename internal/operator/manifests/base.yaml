@@ -1609,12 +1609,20 @@ subjects:
 apiVersion: v1
 data:
   controllerServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-controller
+  levelLabel: opengpuaas.io/level
+  levels: default,gold,premium
   maxDuration: 168h
   newPoolsDefault: "true"
   organisationLabel: ""
   pools: gpu-a.example.com,gpu-b.example.com
   portalServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-portal
   teamLabel: opengpuaas.io/team
+  timedDefault.default: 72h
+  timedDefault.gold: 72h
+  timedDefault.premium: 72h
+  timedMaximum.default: 720h
+  timedMaximum.gold: 720h
+  timedMaximum.premium: 720h
 kind: ConfigMap
 metadata:
   labels:
@@ -3040,6 +3048,28 @@ spec:
     name: hadReleaseFinalizer
   - expression: has(object.metadata.finalizers) && "opengpuaas.io/release" in object.metadata.finalizers
     name: keepsReleaseFinalizer
+  - expression: 'has(namespaceObject.metadata.labels) && "levelLabel" in params.data
+      && params.data.levelLabel in namespaceObject.metadata.labels ? namespaceObject.metadata.labels[params.data.levelLabel]
+      : ""'
+    name: level
+  - expression: '("levels" in params.data ? params.data.levels : "").split(",").map(l,
+      l.trim()).filter(l, l != "")'
+    name: levels
+  - expression: variables.level != "" && variables.level in variables.levels
+    name: levelKnown
+  - expression: '"timedMaximum." + variables.level'
+    name: maxKey
+  - expression: 'variables.levelKnown && variables.maxKey in params.data ? params.data[variables.maxKey]
+      : ""'
+    name: maximum
+  - expression: variables.maximum.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
+    name: maximumValid
+  - expression: 'variables.isCreate ? has(object.spec.approval) : has(object.spec.approval)
+      != has(oldObject.spec.approval) || (has(object.spec.approval) && object.spec.approval
+      != oldObject.spec.approval)'
+    name: approvalChanged
+  - expression: authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()
+    name: isClusterAdmin
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy

@@ -11,6 +11,9 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/yaml"
+
+	"github.com/fwissem/opengpuaas/internal/reservation"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // baseYAML is deploy/base rendered by kustomize (make operator-manifests).
@@ -272,10 +275,8 @@ func setSubjects(u *unstructured.Unstructured, ns string) error {
 	return unstructured.SetNestedSlice(u.Object, subjects, "subjects")
 }
 
-// setParams writes the keys the operator owns into the parameter
-// ConfigMap. Its other keys (fullCardOnly.*) are never in the applied
-// object, so server-side apply leaves them to the administrators.
-func setParams(u *unstructured.Unstructured, s Settings) error {
+// paramsData is the parameter ConfigMap's data the operator owns.
+func paramsData(s Settings) map[string]any {
 	data := map[string]any{
 		"pools":                    strings.Join(s.Pools, ","),
 		"teamLabel":                s.TeamLabel,
@@ -284,15 +285,37 @@ func setParams(u *unstructured.Unstructured, s Settings) error {
 		"maxDuration":              formatDuration(s.MaxDuration),
 		"controllerServiceAccount": serviceAccount(s.Namespace, ControllerSA),
 		"portalServiceAccount":     serviceAccount(s.Namespace, PortalSA),
+		teams.ParamLevelLabel:      s.LevelLabel,
+		teams.ParamLevels:          strings.Join(s.Levels, ","),
 	}
+	for _, l := range s.Levels {
+		t := s.Reservation.Timed[l]
+		data[reservation.DefaultKeyPrefix+l] = formatDuration(t.Default)
+		data[reservation.MaximumKeyPrefix+l] = formatDuration(t.Maximum)
+	}
+	return data
+}
+
+// isLevelKey tells whether a parameter key belongs to the families of the
+// levels' durations, which the operator owns whatever the level names.
+func isLevelKey(k string) bool {
+	return strings.HasPrefix(k, reservation.DefaultKeyPrefix) || strings.HasPrefix(k, reservation.MaximumKeyPrefix)
+}
+
+// setParams writes the keys the operator owns into the parameter
+// ConfigMap. Its other keys (fullCardOnly.*) are never in the applied
+// object, so server-side apply leaves them to the administrators. The base
+// must carry exactly those keys, each level family counting as one.
+func setParams(u *unstructured.Unstructured, s Settings) error {
+	data := paramsData(s)
 	old, _, _ := unstructured.NestedMap(u.Object, "data")
 	for k := range old {
-		if _, ok := data[k]; !ok {
+		if _, ok := data[k]; !ok && !isLevelKey(k) {
 			return fmt.Errorf("deploy/base sets the key %s, which the operator does not own", k)
 		}
 	}
 	for k := range data {
-		if _, ok := old[k]; !ok {
+		if _, ok := old[k]; !ok && !isLevelKey(k) {
 			return fmt.Errorf("deploy/base no longer sets the key %s", k)
 		}
 	}
@@ -305,6 +328,7 @@ func setPolicy(u *unstructured.Unstructured, s Settings) error {
 		"controllerServiceAccount":    celString(serviceAccount(s.Namespace, ControllerSA)),
 		"portalServiceAccount":        celString(serviceAccount(s.Namespace, PortalSA)),
 		"teamLabel":                   celString(s.TeamLabel),
+		"levelLabel":                  celString(s.LevelLabel), // no base policy yet: the decision-24 fence (7k7)
 		"pools":                       celList(s.Pools),
 		"allocationPodImage":          celString(s.AllocationPodImage),
 		"extendedResourceNames":       celList(s.ExtendedResourceNames),

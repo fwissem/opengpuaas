@@ -562,6 +562,14 @@ func rv(t *testing.T, obj client.Object) int {
 // are dry runs, so nothing is stored; when the lifecycle test has already
 // created the OpenGPUaaS the spec goes in a dry-run update of it, so that the
 // test does not depend on the order the tests run in.
+func levelsNamed(names ...string) []v1alpha1.ServiceLevel {
+	out := make([]v1alpha1.ServiceLevel, 0, len(names))
+	for _, n := range names {
+		out = append(out, v1alpha1.ServiceLevel{Name: n})
+	}
+	return out
+}
+
 func TestSpecMarkersMirrorValidate(t *testing.T) {
 	dur := func(d time.Duration) *metav1.Duration { return &metav1.Duration{Duration: d} }
 	str := func(s string) *string { return &s }
@@ -591,6 +599,31 @@ func TestSpecMarkersMirrorValidate(t *testing.T) {
 		{"no position attribute", func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Position = str("") }, false},
 		{"image by digest", func(s *v1alpha1.OpenGPUaaSSpec) { s.Images.Application = "registry.example.com/ns/x" + digest }, false},
 		{"only maxDuration below 24h", func(s *v1alpha1.OpenGPUaaSSpec) { s.MaxDuration = dur(12 * time.Hour) }, false},
+		{"level label is the team label", func(s *v1alpha1.OpenGPUaaSSpec) { s.LevelLabel = "opengpuaas.io/team" }, true},
+		{"level label is the organisation label", func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.OrganisationLabel, s.LevelLabel = "example.com/division", "example.com/division"
+		}, true},
+		{"default level label is the organisation label", func(s *v1alpha1.OpenGPUaaSSpec) { s.OrganisationLabel = "opengpuaas.io/level" }, true},
+		{"nine levels", func(s *v1alpha1.OpenGPUaaSSpec) { s.Levels = levelsNamed("a", "b", "c", "d", "e", "f", "g", "h", "i") }, true},
+		{"a level twice", func(s *v1alpha1.OpenGPUaaSSpec) { s.Levels = levelsNamed("gold", "gold") }, true},
+		{"a level name with a space", func(s *v1alpha1.OpenGPUaaSSpec) { s.Levels = levelsNamed("gold level") }, true},
+		{"a level default above its maximum", func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.Levels = []v1alpha1.ServiceLevel{{Name: "gold", TimedDefault: dur(48 * time.Hour), TimedMaximum: dur(24 * time.Hour)}}
+		}, true},
+		{"a level default above the default maximum", func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.Levels = []v1alpha1.ServiceLevel{{Name: "gold", TimedDefault: dur(1000 * time.Hour)}}
+		}, true},
+		{"a level maximum over 8760h", func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.Levels = []v1alpha1.ServiceLevel{{Name: "gold", TimedMaximum: dur(8761 * time.Hour)}}
+		}, true},
+		{"a level default of 30s", func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.Levels = []v1alpha1.ServiceLevel{{Name: "gold", TimedDefault: dur(30 * time.Second)}}
+		}, true},
+		{"eight renamed levels", func(s *v1alpha1.OpenGPUaaSSpec) { s.Levels = levelsNamed("a", "b", "c", "d", "e", "f", "g", "h") }, false},
+		{"one level with its durations", func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.LevelLabel = "gpu"
+			s.Levels = []v1alpha1.ServiceLevel{{Name: "course", TimedDefault: dur(time.Hour), TimedMaximum: dur(8760 * time.Hour)}}
+		}, false},
 		{"expiryGrace 0", func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = dur(0) }, false},
 		{"expiryGrace 720h", func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = dur(720 * time.Hour) }, false},
 		{"default 12h with max 12h", func(s *v1alpha1.OpenGPUaaSSpec) {
