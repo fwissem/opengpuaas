@@ -215,6 +215,34 @@ func TestRenewalHeldWhileCardMemoryUnknown(t *testing.T) {
 	}
 }
 
+// TestWholeCardMemory: whole cards count the memory every card shares, only
+// when each card can be taken whole; otherwise the reason says which case.
+func TestWholeCardMemory(t *testing.T) {
+	whole := func(id, size string) inventory.Card {
+		return inventory.Card{ID: id, WholeDevice: true, FullSize: resource.MustParse(size),
+			Members: []inventory.Device{{Name: id + "-full"}, {Name: id + "-p0"}}}
+	}
+	parts := inventory.Card{ID: "p", FullSize: resource.MustParse("80Gi"), Members: []inventory.Device{{Name: "p0"}, {Name: "p1"}}}
+	for _, tt := range []struct {
+		name  string
+		cards []inventory.Card
+		want  string // "" for none
+		why   string
+	}{
+		{"same memory", []inventory.Card{whole("a", "80Gi"), whole("b", "80Gi")}, "80Gi", ""},
+		{"memories differ", []inventory.Card{whole("a", "80Gi"), whole("b", "40Gi")}, "", cardMemoryUnknownMessage("pool-c")},
+		{"a card of partitions only", []inventory.Card{whole("a", "80Gi"), parts}, "", notWholeMessage("pool-c")},
+	} {
+		got, why := wholeCardMemory(&inventory.Pool{Name: "pool-c", Cards: tt.cards})
+		switch {
+		case tt.want == "" && (got != nil || why != tt.why):
+			t.Errorf("%s: %v, %q; want none, %q", tt.name, got, why, tt.why)
+		case tt.want != "" && (got == nil || got.Cmp(resource.MustParse(tt.want)) != 0):
+			t.Errorf("%s: %v, want %s", tt.name, got, tt.want)
+		}
+	}
+}
+
 // TestWholeCardMessages: the words of the whole-card reasons.
 func TestWholeCardMessages(t *testing.T) {
 	for _, tt := range []struct{ got, want string }{

@@ -455,7 +455,7 @@ func poolView(cp pools.Pool) PoolView {
 	v := PoolView{Name: p.Name, ReadableName: cp.Title, Model: p.Model, CardCount: len(p.Cards), Sizes: sizeViews(p.Sizes), Cards: []CardView{}}
 	v.wholeCard = cp.Mode == v1alpha1.PoolModeWholeCard
 	v.freeTogether, v.perNode = p.WholeCards()
-	if m, ok := p.CardMemory(); ok {
+	if m, ok := p.WholeCardMemory(); ok {
 		v.cardMemory = &m
 	}
 	for j := range p.Cards {

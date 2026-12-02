@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -53,13 +54,22 @@ func buildWholeCardClaim(ga *v1alpha1.GPUReservation, deviceClass, driver string
 	return claim
 }
 
-// cardMemoryOf is the whole-card size every card of the pool shares, nil
-// when the cards differ or the pool has none.
-func cardMemoryOf(pool *inventory.Pool) *resource.Quantity {
-	if m, ok := pool.CardMemory(); ok {
-		return &m
+// wholeCardMemory is the memory a whole card of the pool counts, every card
+// sharing it and each able to be taken whole (inventory.Card.Whole); else
+// nil and the words of why (CardMemoryUnknown).
+func wholeCardMemory(pool *inventory.Pool) (*resource.Quantity, string) {
+	if m, ok := pool.WholeCardMemory(); ok {
+		return &m, ""
 	}
-	return nil
+	if slices.ContainsFunc(pool.Cards, func(c inventory.Card) bool { return !c.Whole() }) {
+		return nil, notWholeMessage(pool.Name)
+	}
+	return nil, cardMemoryUnknownMessage(pool.Name)
+}
+
+func notWholeMessage(pool string) string {
+	return fmt.Sprintf("a card of pool %s publishes no device that takes the whole card, so whole cards cannot be reserved there; "+
+		"the request waits until every card can be taken whole", pool)
 }
 
 // recordedCardMemory is the card memory recorded on a whole-card claim

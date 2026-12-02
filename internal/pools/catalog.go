@@ -215,9 +215,9 @@ func (c *Catalog) DevicesName(pool, resourcePool string, devices []string) (stri
 }
 
 // isWholeCard tells that a device of the size is the whole card: the card's
-// full size on a card with a counter set (or a single sized device).
+// full size on a card that can be taken whole (inventory.Card.Whole).
 func isWholeCard(card *inventory.Card, size resource.Quantity) bool {
-	return size.Cmp(card.FullSize) == 0 && (card.Capacity != nil || len(card.Members) == 1)
+	return size.Cmp(card.FullSize) == 0 && card.Whole()
 }
 
 // compareAttribute orders cards by their card attribute: as numbers when the

@@ -133,10 +133,12 @@ type Card struct {
 	AttributeInt bool
 	// attributeSeen records that Attribute was read from a first device.
 	attributeSeen bool
+	// WholeDevice tells that a device of the card consumes its whole counter
+	// set: FullSize is then that device's size (the largest such).
+	WholeDevice bool
 	// wholeSize is the largest size of a device that consumes the whole
-	// counter set, when hasWhole.
+	// counter set, when WholeDevice.
 	wholeSize resource.Quantity
-	hasWhole  bool
 	// remaining is what remains of each counter set the card's devices
 	// consume, by counter set name (within the card's resource pool).
 	remaining map[string]map[string]resource.Quantity
@@ -352,16 +354,27 @@ func (p *Pool) CardMemory() (resource.Quantity, bool) {
 	return p.Cards[0].FullSize.DeepCopy(), true
 }
 
-// WholeCards counts, per node, the cards whose devices are all free, which
-// for a card with a counter set means its whole device fits. best is the
-// largest such count on one node, most the largest number of cards on one
-// node. A card without a node is never counted: nothing promises that it
-// shares a node with another.
+// WholeCardMemory is CardMemory for whole cards: ok is false also when a card
+// cannot be taken whole (Card.Whole), since a request of whole cards could
+// then get one of its partitions.
+func (p *Pool) WholeCardMemory() (resource.Quantity, bool) {
+	if slices.ContainsFunc(p.Cards, func(c Card) bool { return !c.Whole() }) {
+		return resource.Quantity{}, false
+	}
+	return p.CardMemory()
+}
+
+// WholeCards counts, per node, the cards that can be taken whole
+// (Card.Whole) and whose devices are all free, which for a card with a
+// counter set means its whole device fits. best is the largest such count on
+// one node, most the largest number of whole-able cards on one node. A card
+// without a node is never counted: nothing promises that it shares a node
+// with another.
 func (p *Pool) WholeCards() (best, most int) {
 	cards, free := map[string]int{}, map[string]int{}
 	for i := range p.Cards {
 		c := &p.Cards[i]
-		if c.Node == "" || len(c.Members) == 0 {
+		if c.Node == "" || !c.Whole() {
 			continue
 		}
 		cards[c.Node]++
@@ -536,8 +549,8 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 			s = &Size{Memory: mem.DeepCopy()}
 			sizes[key] = s
 		}
-		if consumesWholeSet(sd, totals) && (!c.hasWhole || mem.Cmp(c.wholeSize) > 0) {
-			c.wholeSize, c.hasWhole = mem.DeepCopy(), true
+		if consumesWholeSet(sd, totals) && (!c.WholeDevice || mem.Cmp(c.wholeSize) > 0) {
+			c.wholeSize, c.WholeDevice = mem.DeepCopy(), true
 		}
 		free := !allocated[deviceKey{sd.pool, sd.dev.Name}] && fits(sd, counters)
 		cs := c.size(mem)
@@ -581,11 +594,19 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 // counter set, else the largest size. c.Sizes is sorted.
 func (c *Card) setFullSize() {
 	switch {
-	case c.hasWhole:
+	case c.WholeDevice:
 		c.FullSize = c.wholeSize.DeepCopy()
 	case len(c.Sizes) > 0:
 		c.FullSize = c.Sizes[len(c.Sizes)-1].Memory.DeepCopy()
 	}
+}
+
+// Whole tells that the card can be taken whole by one device: one that
+// consumes its whole counter set, or its single sized device. A card of
+// several devices without such a one (static partitions grouped by the card
+// attribute) has a FullSize, its largest size, but no whole device.
+func (c *Card) Whole() bool {
+	return c.WholeDevice || len(c.Members) == 1
 }
 
 // holdBack reserves the card for whole-card use: its free devices of every

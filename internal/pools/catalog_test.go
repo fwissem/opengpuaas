@@ -43,6 +43,7 @@ func slicedCard(rp, set, attr string) inventory.Card {
 		set + "-full": "80Gi", set + "-p0": "20Gi", set + "-p1": "20Gi",
 	})
 	c.Capacity = map[string]resource.Quantity{"memory": resource.MustParse("80Gi")} // a counter set
+	c.WholeDevice = true                                                            // its full device consumes the whole set
 	return c
 }
 

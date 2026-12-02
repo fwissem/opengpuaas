@@ -818,10 +818,10 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			return nil, false, 0, fmt.Errorf("read the inventory of pool %s: %w", className, err)
 		}
 		recordPool(pool)
-		cardMemory := cardMemoryOf(pool)
+		cardMemory, why := wholeCardMemory(pool)
 		switch {
 		case whole && cardMemory == nil:
-			r.cardMemoryUnknown(ga, cardMemoryUnknownMessage(className))
+			r.cardMemoryUnknown(ga, why)
 			return nil, false, 0, nil
 		case whole:
 			if _, most := pool.WholeCards(); int(cards) > most {

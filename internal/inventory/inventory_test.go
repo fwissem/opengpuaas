@@ -669,3 +669,30 @@ func TestWholeCards(t *testing.T) {
 		t.Errorf("card nodes = %v, want %v", nodes, want)
 	}
 }
+
+// TestWholeCardsNeedAWholeDevice: a card is taken whole through a device that
+// consumes its whole counter set, or its single sized device. A card of two
+// 40Gi devices and no counters (grouped by the card attribute) has neither:
+// it is never counted as a whole card, and the pool has no card memory for
+// whole cards, though its largest size is still the card's full size.
+func TestWholeCardsNeedAWholeDevice(t *testing.T) {
+	t.Parallel()
+	static := devicesSlice("static", device("gpu-p0", "40Gi", "GPU-P"), device("gpu-p1", "40Gi", "GPU-P"))
+	static.Spec.Pool.Name, static.Spec.AllNodes, static.Spec.NodeName = "node-p", nil, ptr.To(node)
+	p := build(t, simClass(), append(simCards(1, 4), static), nil)
+	for _, c := range p.Cards {
+		if want := c.ID != "GPU-P"; c.Whole() != want {
+			t.Errorf("card %s: Whole() = %v, want %v", c.ID, c.Whole(), want)
+		}
+	}
+	if best, most := p.WholeCards(); best != 1 || most != 1 {
+		t.Errorf("WholeCards() = %d, %d, want 1, 1: the card of two 40Gi devices is not a whole card", best, most)
+	}
+	if _, ok := p.WholeCardMemory(); ok {
+		t.Error("a card memory for whole cards while one card cannot be taken whole")
+	}
+	single := build(t, simClass(), []resourcev1.ResourceSlice{devicesSlice("one", device("gpu-x", "80Gi", "GPU-X"))}, nil)
+	if m, ok := single.WholeCardMemory(); !ok || m.Cmp(q("80Gi")) != 0 || !single.Cards[0].Whole() {
+		t.Errorf("a single sized device: WholeCardMemory = %s, %v; Whole %v", m.String(), ok, single.Cards[0].Whole())
+	}
+}
