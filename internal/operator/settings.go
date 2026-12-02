@@ -18,9 +18,10 @@ import (
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
-// Defaults of the settings, equal to the values deploy/base carries and to
-// the defaults of the OpenGPUaaS CRD (TestRenderBaseSettingsReproducesBase
-// keeps them equal to the base).
+// Defaults of the settings, equal to the values deploy/base carries
+// (TestRenderBaseSettingsReproducesBase keeps them equal to the base). Most
+// are also the defaults of the OpenGPUaaS CRD; DefaultDefaultDuration is
+// not: the operator applies it (FromSpec).
 const (
 	DefaultNamespace          = "opengpuaas"
 	DefaultTeamLabel          = teams.DefaultTeamKey
@@ -129,6 +130,12 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 	if spec.MaxDuration != nil {
 		s.MaxDuration = spec.MaxDuration.Duration
 	}
+	// Absent: 24h, or the maxDuration when that is shorter, so that a spec
+	// setting only a short maxDuration is not refused for a value the user
+	// never wrote. Present: the user's, checked as it is by Validate.
+	if s.MaxDuration > 0 { // a maxDuration that is not positive is Validate's one error
+		s.DefaultDuration = min(DefaultDefaultDuration, s.MaxDuration)
+	}
 	if spec.DefaultDuration != nil {
 		s.DefaultDuration = spec.DefaultDuration.Duration
 	}
@@ -156,12 +163,14 @@ func or(v, def string) string {
 	return v
 }
 
-// digestRef is an image reference pinned by a sha256 digest.
-var digestRef = regexp.MustCompile(`^[a-z0-9]([-a-z0-9._:]*[a-z0-9])?(/[a-zA-Z0-9]([-a-zA-Z0-9._]*[a-zA-Z0-9])?)+@sha256:[a-f0-9]{64}$`)
+// digestRef is an image reference pinned by a sha256 digest: the registry
+// host (and port) is case-insensitive, the repository path lower case.
+var digestRef = regexp.MustCompile(`^[a-zA-Z0-9]([-a-zA-Z0-9._:]*[a-zA-Z0-9])?(/[a-z0-9]([-a-z0-9._]*[a-z0-9])?)+@sha256:[a-f0-9]{64}$`)
 
 // attributeName is a DRA attribute name: an identifier, optionally
-// qualified by a domain.
-var attributeName = regexp.MustCompile(`^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,63}$`)
+// qualified by a domain. The identifier is at most 32 characters, the DRA
+// limit (DeviceMaxIDLength).
+var attributeName = regexp.MustCompile(`^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31}$`)
 
 // placeholderDigest is the digest the example overlay and the development
 // bundle use where a site must put a real one.
@@ -240,8 +249,8 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	if s.MaxDuration <= 0 {
 		add("maxDuration must be positive")
 	}
-	if s.DefaultDuration <= 0 || s.DefaultDuration > s.MaxDuration {
-		add("defaultDuration must be positive and at most maxDuration")
+	if s.DefaultDuration <= 0 || (s.MaxDuration > 0 && s.DefaultDuration > s.MaxDuration) {
+		add("defaultDuration %s must be positive and at most maxDuration %s", formatDuration(s.DefaultDuration), formatDuration(s.MaxDuration))
 	}
 	if s.ExpiryGrace != nil && (*s.ExpiryGrace < 0 || *s.ExpiryGrace > maxExpiryGrace) {
 		add("expiryGrace must be from 0 to %s", maxExpiryGrace)

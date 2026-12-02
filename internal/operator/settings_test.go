@@ -1,13 +1,18 @@
 package operator
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"sigs.k8s.io/yaml"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
@@ -30,22 +35,26 @@ func TestValidate(t *testing.T) {
 		"placeholder digest": {func(s *v1alpha1.OpenGPUaaSSpec) {
 			s.Images.OAuthProxy = "registry.example.com/x@" + placeholderDigest
 		}, "placeholder digest"},
-		"no default image":    {func(s *v1alpha1.OpenGPUaaSSpec) { s.Images.OAuthProxy = "" }, "has no default"},
-		"system namespace":    {func(s *v1alpha1.OpenGPUaaSSpec) { s.Namespace = "openshift-config" }, "system namespace"},
-		"kube namespace":      {func(s *v1alpha1.OpenGPUaaSSpec) { s.Namespace = "kube-system" }, "system namespace"},
-		"operator namespace":  {func(s *v1alpha1.OpenGPUaaSSpec) { s.Namespace = "opengpuaas-operator" }, "operator's own namespace"},
-		"bad team label":      {func(s *v1alpha1.OpenGPUaaSSpec) { s.TeamLabel = "bad key!" }, "not a label key"},
-		"org is team":         {func(s *v1alpha1.OpenGPUaaSSpec) { s.TeamLabel, s.OrganisationLabel = "a.io/t", "a.io/t" }, "must differ"},
-		"default over max":    {func(s *v1alpha1.OpenGPUaaSSpec) { s.DefaultDuration = &metav1.Duration{Duration: 100 * time.Hour} }, "at most maxDuration"},
-		"grace too long":      {func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = &metav1.Duration{Duration: 721 * time.Hour} }, "expiryGrace"},
-		"bad packing":         {func(s *v1alpha1.OpenGPUaaSSpec) { s.Placement.Packing = "most" }, "packing"},
-		"bad attribute":       {func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Card = "a b" }, "attributes.card"},
-		"bad host":            {func(s *v1alpha1.OpenGPUaaSSpec) { s.Route.Host = "https://x" }, "route.host"},
-		"host off the domain": {func(s *v1alpha1.OpenGPUaaSSpec) { s.Route.Host = "login.example.org" }, "not under the cluster ingress domain"},
-		"host is the domain":  {func(s *v1alpha1.OpenGPUaaSSpec) { s.Route.Host = domain }, "not under the cluster ingress domain"},
-		"host suffix only":    {func(s *v1alpha1.OpenGPUaaSSpec) { s.Route.Host = "evilapps.example.com" }, "not under the cluster ingress domain"},
-		"bad secret":          {func(s *v1alpha1.OpenGPUaaSSpec) { s.Secrets.OAuthClient = "A_B" }, "secrets.oauthClient"},
-		"unqualified ext res": {func(s *v1alpha1.OpenGPUaaSSpec) { s.ExtendedResourceNames = []string{"gpu"} }, "domain-qualified"},
+		"image path upper case": {func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.Images.Application = "registry.example.com/Org/x@sha256:" + strings.Repeat("1", 64)
+		}, "pinned by digest"},
+		"attribute of 33 characters": {func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Card = strings.Repeat("a", 33) }, "attributes.card"},
+		"no default image":           {func(s *v1alpha1.OpenGPUaaSSpec) { s.Images.OAuthProxy = "" }, "has no default"},
+		"system namespace":           {func(s *v1alpha1.OpenGPUaaSSpec) { s.Namespace = "openshift-config" }, "system namespace"},
+		"kube namespace":             {func(s *v1alpha1.OpenGPUaaSSpec) { s.Namespace = "kube-system" }, "system namespace"},
+		"operator namespace":         {func(s *v1alpha1.OpenGPUaaSSpec) { s.Namespace = "opengpuaas-operator" }, "operator's own namespace"},
+		"bad team label":             {func(s *v1alpha1.OpenGPUaaSSpec) { s.TeamLabel = "bad key!" }, "not a label key"},
+		"org is team":                {func(s *v1alpha1.OpenGPUaaSSpec) { s.TeamLabel, s.OrganisationLabel = "a.io/t", "a.io/t" }, "must differ"},
+		"default over max":           {func(s *v1alpha1.OpenGPUaaSSpec) { s.DefaultDuration = &metav1.Duration{Duration: 100 * time.Hour} }, "at most maxDuration"},
+		"grace too long":             {func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = &metav1.Duration{Duration: 721 * time.Hour} }, "expiryGrace"},
+		"bad packing":                {func(s *v1alpha1.OpenGPUaaSSpec) { s.Placement.Packing = "most" }, "packing"},
+		"bad attribute":              {func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Card = "a b" }, "attributes.card"},
+		"bad host":                   {func(s *v1alpha1.OpenGPUaaSSpec) { s.Route.Host = "https://x" }, "route.host"},
+		"host off the domain":        {func(s *v1alpha1.OpenGPUaaSSpec) { s.Route.Host = "login.example.org" }, "not under the cluster ingress domain"},
+		"host is the domain":         {func(s *v1alpha1.OpenGPUaaSSpec) { s.Route.Host = domain }, "not under the cluster ingress domain"},
+		"host suffix only":           {func(s *v1alpha1.OpenGPUaaSSpec) { s.Route.Host = "evilapps.example.com" }, "not under the cluster ingress domain"},
+		"bad secret":                 {func(s *v1alpha1.OpenGPUaaSSpec) { s.Secrets.OAuthClient = "A_B" }, "secrets.oauthClient"},
+		"unqualified ext res":        {func(s *v1alpha1.OpenGPUaaSSpec) { s.ExtendedResourceNames = []string{"gpu"} }, "domain-qualified"},
 		"bad taint key": {func(s *v1alpha1.OpenGPUaaSSpec) {
 			s.AllocationPod.TolerationKeys = []string{"nvidia.com/gpu=present"}
 		}, "allocationPod.tolerationKeys"},
@@ -75,8 +84,15 @@ func TestValidate(t *testing.T) {
 			}
 		})
 	}
-	// Images fall back to the operator's defaults.
+	// The registry host is case-insensitive; an attribute identifier may be 32 characters.
 	spec := valid()
+	spec.Images.Application = "Registry.Example.COM:5000/org/x@sha256:" + strings.Repeat("1", 64)
+	spec.Attributes.Card = "gpu.example.com/" + strings.Repeat("a", 32)
+	if err := FromSpec(spec, Images{}).Validate("opengpuaas-operator", domain); err != nil {
+		t.Fatalf("upper-case registry host or 32-character attribute refused: %v", err)
+	}
+	// Images fall back to the operator's defaults.
+	spec = valid()
 	spec.Images = v1alpha1.OpenGPUaaSImages{}
 	if err := FromSpec(spec, Images{Application: digestA, OAuthProxy: digestB}).Validate("", domain); err != nil {
 		t.Fatalf("default images refused: %v", err)
@@ -245,5 +261,90 @@ func TestTransitionalPolicySettings(t *testing.T) {
 	}
 	if same := TransitionalPolicySettings(&desired, desired); !SamePolicySettings(same, desired) {
 		t.Errorf("no change: %+v", same)
+	}
+}
+
+// TestDefaultDurationFollowsMax: an absent defaultDuration is 24h, or the
+// maxDuration when that is shorter, so a spec that sets only maxDuration
+// below 24h is not refused for a value the user never wrote. A defaultDuration
+// the user wrote is checked strictly, and the message names both values.
+func TestDefaultDurationFollowsMax(t *testing.T) {
+	const domain = "apps.example.com"
+	hours := func(h int) *metav1.Duration { return &metav1.Duration{Duration: time.Duration(h) * time.Hour} }
+	for name, c := range map[string]struct {
+		max, def *metav1.Duration
+		want     time.Duration
+		refused  bool
+	}{
+		"absent, max 12h":       {hours(12), nil, 12 * time.Hour, false},
+		"absent, max 168h":      {hours(168), nil, 24 * time.Hour, false},
+		"absent, max unset":     {nil, nil, 24 * time.Hour, false},
+		"explicit 24h, max 12h": {hours(12), hours(24), 24 * time.Hour, true},
+		"explicit 12h, max 12h": {hours(12), hours(12), 12 * time.Hour, false},
+		"explicit 36h, max 12h": {hours(12), hours(36), 36 * time.Hour, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec := customSpec()
+			spec.MaxDuration, spec.DefaultDuration = c.max, c.def
+			s := FromSpec(spec, Images{})
+			if s.DefaultDuration != c.want {
+				t.Fatalf("DefaultDuration = %s, want %s", s.DefaultDuration, c.want)
+			}
+			err := s.Validate("opengpuaas-operator", domain)
+			switch {
+			case !c.refused && err != nil:
+				t.Fatalf("refused: %v", err)
+			case c.refused && (err == nil || !strings.Contains(err.Error(), "defaultDuration "+formatDuration(c.want)) || !strings.Contains(err.Error(), "maxDuration 12h")):
+				t.Fatalf("Validate = %v, want a refusal naming both durations", err)
+			}
+		})
+	}
+}
+
+// TestNonPositiveMaxDurationIsOneError: a maxDuration that is not positive is
+// reported once, not again as an absent defaultDuration over it.
+func TestNonPositiveMaxDurationIsOneError(t *testing.T) {
+	for _, max := range []time.Duration{0, -time.Hour} {
+		spec := customSpec()
+		spec.MaxDuration, spec.DefaultDuration = &metav1.Duration{Duration: max}, nil
+		err := FromSpec(spec, Images{}).Validate("opengpuaas-operator", "apps.example.com")
+		if err == nil || !strings.Contains(err.Error(), "maxDuration must be positive") || strings.Contains(err.Error(), "\n") {
+			t.Fatalf("maxDuration %s: want the one error \"maxDuration must be positive\", got %v", max, err)
+		}
+	}
+}
+
+// TestCRDPatternsAreTheOperatorsOwn ties the copies of the image and attribute
+// rules together: the patterns in the CRD (the one controller-gen wrote from the
+// markers, and the one in the bundle) are the regular expressions Validate uses.
+// The attribute fields also accept the empty string, which means the default.
+func TestCRDPatternsAreTheOperatorsOwn(t *testing.T) {
+	attribute := "^(" + strings.TrimSuffix(strings.TrimPrefix(attributeName.String(), "^"), "$") + ")?$"
+	want := map[string]string{
+		"images.application":  digestRef.String(),
+		"images.oauthProxy":   digestRef.String(),
+		"attributes.product":  attribute,
+		"attributes.card":     attribute,
+		"attributes.position": attribute,
+	}
+	for _, file := range []string{
+		filepath.Join("..", "..", "deploy", "base", "crd", "opengpuaas.io_opengpuaas.yaml"),
+		filepath.Join("..", "..", "bundle", "manifests", "opengpuaas.io_opengpuaas.yaml"),
+	} {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var crd apiextensionsv1.CustomResourceDefinition
+		if err := yaml.Unmarshal(raw, &crd); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		spec := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
+		for path, pattern := range want {
+			group, field, _ := strings.Cut(path, ".")
+			if got := spec.Properties[group].Properties[field].Pattern; got != pattern {
+				t.Errorf("%s, spec.%s: pattern %q, want %q", filepath.Base(filepath.Dir(file))+"/"+filepath.Base(file), path, got, pattern)
+			}
+		}
 	}
 }
