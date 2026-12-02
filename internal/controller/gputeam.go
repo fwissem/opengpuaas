@@ -399,7 +399,7 @@ func poolUsages(team string, policy teams.Policy, u teamUsage,
 	member func(ns string) bool) ([]v1alpha1.PoolUsage, bool) {
 	var out []v1alpha1.PoolUsage
 	anyOver := false
-	for _, a := range u.catalog.TeamPools(policy) {
+	for _, a := range u.catalog.TeamPools(policy, pools.AnyLevel) {
 		used, over, by := quota.Usage(quota.Limits{Team: a.Limit, Caps: a.Caps}, u.held[a.Pool][team])
 		pu := v1alpha1.PoolUsage{Pool: a.Pool, Open: a.Open, Access: a.Why, Used: used}
 		if a.Limit != nil {

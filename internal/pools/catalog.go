@@ -10,6 +10,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // Pool is a listed pool as people see it: the figures of its inventory with
@@ -32,9 +33,18 @@ type Pool struct {
 	Default bool
 	// TeamQuota is the memory each team may hold; nil: no limit.
 	TeamQuota *resource.Quantity
+	// Level is the lowest service level that opens the pool; empty: none.
+	Level string
+	// LifetimeLimit is the memory of active Lifetime reservations each team
+	// may hold; nil: 0.
+	LifetimeLimit *resource.Quantity
 	// Inventory is the pool's inventory; nil when its DeviceClass is missing
 	// or cannot be evaluated.
 	Inventory *inventory.Pool
+
+	// opensAt is the rank of Level among the configured levels plus one; 0
+	// (the zero value): no level opens the pool, it is default or grant only.
+	opensAt int
 
 	// short names the pool in a device name: the display name, else the
 	// model, else Name.
@@ -62,6 +72,9 @@ type Catalog struct {
 type CatalogOptions struct {
 	// NewPoolsDefault is the default of a listed pool that has no object.
 	NewPoolsDefault bool
+	// Levels are the configured service levels, lowest first: a pool whose
+	// level is not among them opens by grant only.
+	Levels teams.Levels
 }
 
 // NewCatalog builds the catalog of the listed pools, in list order. objs are
@@ -74,17 +87,17 @@ func NewCatalog(listed []string, objs []v1alpha1.GPUPool, invs map[string]*inven
 		if i := slices.IndexFunc(objs, func(o v1alpha1.GPUPool) bool { return o.Name == name }); i >= 0 {
 			spec = objs[i].Spec
 		}
-		c.pools = append(c.pools, newPool(name, spec, invs[name]))
+		p := newPool(name, spec, invs[name])
+		p.opensAt = o.Levels.Rank(p.Level) + 1
+		c.pools = append(c.pools, p)
 	}
 	return c
 }
 
 func newPool(name string, spec v1alpha1.GPUPoolSpec, inv *inventory.Pool) Pool {
-	p := Pool{Name: name, Enabled: spec.Enabled, Default: spec.Default, Inventory: inv}
-	if spec.TeamQuota != nil {
-		q := spec.TeamQuota.DeepCopy()
-		p.TeamQuota = &q
-	}
+	p := Pool{Name: name, Enabled: spec.Enabled, Default: spec.Default, Level: spec.Level, Inventory: inv}
+	p.TeamQuota = copyQuantity(spec.TeamQuota)
+	p.LifetimeLimit = copyQuantity(spec.LifetimeLimit)
 	if inv != nil {
 		p.Model, p.Cards = inv.Model, len(inv.Cards)
 		for _, s := range inv.Sizes {

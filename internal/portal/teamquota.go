@@ -68,7 +68,7 @@ func (v *InventoryView) standings(team string, pol teams.Policy, nss []string) [
 		member[ns] = true
 	}
 	var out []poolStanding
-	for _, a := range v.catalog.TeamPools(pol) {
+	for _, a := range v.catalog.TeamPools(pol, pools.AnyLevel) {
 		pool, _ := v.catalog.Pool(a.Pool)
 		p := poolStanding{Access: a, Title: pool.Title}
 		for _, h := range v.quotaHeld[a.Pool] {
@@ -282,7 +282,7 @@ func renewalHolds(ga *v1alpha1.GPUReservation, expires string) []string {
 		case c.Status == metav1.ConditionUnknown:
 			out = append(out, "Renewal held: whether the pool is open to the team cannot be checked now.")
 		case c.Status == metav1.ConditionFalse && waiting:
-			out = append(out, pools.NotOpenMessage(ga.Spec.Pool, ga.Status.Team, c.Reason)+".")
+			out = append(out, pools.NotOpenMessage(ga.Spec.Pool, ga.Status.Team, c.Reason, pools.LevelFacts{})+".")
 		case c.Status == metav1.ConditionFalse && c.Reason == v1alpha1.ReasonSwitchedOff:
 			out = append(out, lead+", cannot be renewed: the pool is switched off for the team.")
 		case c.Status == metav1.ConditionFalse:

@@ -1,8 +1,10 @@
 package pools
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
+	"math"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 
@@ -19,13 +21,21 @@ type Access struct {
 	// Open: default-or-granted and not switched off for the team.
 	Open bool
 	// Why is one of the v1alpha1.UsageAccess* values: Default, Granted,
-	// SwitchedOff or NotGranted.
+	// Level, SwitchedOff, NotGranted, BelowLevel or NoLevel.
 	Why string
 	// Limit is the team's limit in the pool; nil: no limit.
 	Limit *resource.Quantity
 	// Caps are the namespace caps, by namespace.
 	Caps map[string]resource.Quantity
+	// LifetimeLimit is the team's lifetime limit in the pool: its GPUTeam's
+	// override, else the pool's, else 0.
+	LifetimeLimit resource.Quantity
 }
+
+// AnyLevel is the namespace rank that opens what the highest level opens:
+// for the team-wide readers (the GPUTeam status, the metrics), and for every
+// caller until the levels are enforced.
+const AnyLevel = math.MaxInt
 
 // The words for a pool closed to a team, shared by the controller (its Pending
 // message, which adds what the request waits for) and the portal (which adds
@@ -35,41 +45,72 @@ const (
 	NotGrantedMessage  = "pool %s is not open to team %s: it is not a default pool and not granted to the team"
 )
 
+// LevelFacts are what the texts of a pool closed by the levels name besides
+// the pool and the team.
+type LevelFacts struct {
+	// Namespace and Level are the requesting namespace and its level.
+	Namespace, Level string
+	// PoolLevel is the level that opens the pool; Key the level label key.
+	PoolLevel, Key string
+}
+
 // NotOpenMessage is the Pending message of a request for a pool closed to the
-// team; why is the UsageAccess value (SwitchedOff, else NotGranted).
-func NotOpenMessage(pool, team, why string) string {
-	if why == v1alpha1.UsageAccessSwitchedOff {
+// team; why is the UsageAccess value (SwitchedOff, BelowLevel, NoLevel, else
+// NotGranted); f is read for BelowLevel and NoLevel only.
+func NotOpenMessage(pool, team, why string, f LevelFacts) string {
+	switch why {
+	case v1alpha1.UsageAccessSwitchedOff:
 		return fmt.Sprintf(SwitchedOffMessage+"; the request waits until it is switched on again", pool, team)
+	case v1alpha1.UsageAccessBelowLevel:
+		return fmt.Sprintf("pool %s opens at level %s; namespace %s is at level %s: ask an administrator to raise the level",
+			pool, f.PoolLevel, f.Namespace, f.Level)
+	case v1alpha1.UsageAccessNoLevel:
+		return fmt.Sprintf("namespace %s has team %s but no GPU service level: ask an administrator to set the label %s",
+			f.Namespace, team, f.Key)
 	}
 	return fmt.Sprintf(NotGrantedMessage+"; the request waits until an administrator grants it or marks it default", pool, team)
 }
 
-// ForTeam resolves a team's access to a pool.
-func ForTeam(p Pool, t teams.Policy) Access {
+// ForTeam resolves a team's access to a pool for a namespace of rank nsRank
+// (teams.Levels.Rank; AnyLevel for the team-wide view). In order: no level
+// closes everything, whatever the grants; Off beats the rest; a grant beats
+// the level; a default pool opens to every level; a level pool opens to its
+// level and every higher one; any other pool is closed.
+func ForTeam(p Pool, t teams.Policy, nsRank int) Access {
 	pp := t.Pools[p.Name]
 	// Copies, so that a caller changing an Access cannot change the Policy.
 	a := Access{Pool: p.Name, Limit: copyQuantity(p.TeamQuota), Caps: maps.Clone(pp.Caps)}
 	if pp.Quota != nil {
 		a.Limit = copyQuantity(pp.Quota)
 	}
+	if l := cmp.Or(pp.LifetimeLimit, p.LifetimeLimit); l != nil {
+		a.LifetimeLimit = l.DeepCopy()
+	}
 	switch {
+	case nsRank < 0:
+		a.Why = v1alpha1.UsageAccessNoLevel
 	case pp.Access == v1alpha1.PoolAccessOff:
 		a.Why = v1alpha1.UsageAccessSwitchedOff
 	case pp.Access == v1alpha1.PoolAccessOn:
 		a.Open, a.Why = true, v1alpha1.UsageAccessGranted
 	case p.Default:
 		a.Open, a.Why = true, v1alpha1.UsageAccessDefault
+	case p.opensAt > 0 && nsRank >= p.opensAt-1:
+		a.Open, a.Why = true, v1alpha1.UsageAccessLevel
+	case p.opensAt > 0:
+		a.Why = v1alpha1.UsageAccessBelowLevel
 	default:
 		a.Why = v1alpha1.UsageAccessNotGranted
 	}
 	return a
 }
 
-// TeamPools resolves a team's access to every listed pool, in list order.
-func (c *Catalog) TeamPools(t teams.Policy) []Access {
+// TeamPools resolves a team's access to every listed pool, in list order, for
+// a namespace of rank nsRank.
+func (c *Catalog) TeamPools(t teams.Policy, nsRank int) []Access {
 	out := make([]Access, 0, len(c.pools))
 	for _, p := range c.pools {
-		out = append(out, ForTeam(p, t))
+		out = append(out, ForTeam(p, t, nsRank))
 	}
 	return out
 }

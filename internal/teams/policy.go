@@ -14,6 +14,8 @@ type PoolPolicy struct {
 	Access v1alpha1.PoolAccess
 	// Quota overrides the pool's teamQuota; nil keeps it.
 	Quota *resource.Quantity
+	// LifetimeLimit overrides the pool's lifetimeLimit; nil keeps it.
+	LifetimeLimit *resource.Quantity
 	// Caps limit single namespaces, by namespace.
 	Caps map[string]resource.Quantity
 }
@@ -68,10 +70,8 @@ func merge(cur PoolPolicy, tp v1alpha1.TeamPool, first bool) PoolPolicy {
 	} else if tp.Access == v1alpha1.PoolAccessOff || (tp.Access == "" && cur.Access != v1alpha1.PoolAccessOff) {
 		cur.Access = tp.Access
 	}
-	if tp.Quota != nil && (cur.Quota == nil || tp.Quota.Cmp(*cur.Quota) < 0) {
-		q := tp.Quota.DeepCopy()
-		cur.Quota = &q
-	}
+	cur.Quota = smallest(cur.Quota, tp.Quota)
+	cur.LifetimeLimit = smallest(cur.LifetimeLimit, tp.LifetimeLimit)
 	for _, c := range tp.NamespaceCaps {
 		if cur.Caps == nil {
 			cur.Caps = map[string]resource.Quantity{}
@@ -81,4 +81,14 @@ func merge(cur PoolPolicy, tp v1alpha1.TeamPool, first bool) PoolPolicy {
 		}
 	}
 	return cur
+}
+
+// smallest is a copy of the smaller of two optional quantities; nil only when
+// both are.
+func smallest(cur, q *resource.Quantity) *resource.Quantity {
+	if q == nil || (cur != nil && q.Cmp(*cur) >= 0) {
+		return cur
+	}
+	c := q.DeepCopy()
+	return &c
 }

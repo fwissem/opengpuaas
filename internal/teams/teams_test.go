@@ -385,6 +385,27 @@ func TestLookupPools(t *testing.T) {
 	}
 }
 
+// TestLookupLifetimeLimitMergesToSmallest: duplicate objects merge the
+// lifetime limit override to the smallest, as the quota.
+func TestLookupLifetimeLimitMergesToSmallest(t *testing.T) {
+	q := func(s string) *resource.Quantity { r := resource.MustParse(s); return &r }
+	objs := []v1alpha1.GPUTeam{
+		withPools(team("a", "x", true), v1alpha1.TeamPool{Pool: "p", LifetimeLimit: q("40Gi")}),
+		withPools(team("b.1", "x", true), v1alpha1.TeamPool{Pool: "p", LifetimeLimit: q("20Gi")}, v1alpha1.TeamPool{Pool: "r"}),
+	}
+	pol := Lookup(objs, "x")
+	if got := pol.Pools["p"].LifetimeLimit; got == nil || got.Cmp(resource.MustParse("20Gi")) != 0 {
+		t.Errorf("lifetime limit %v, want 20Gi", got)
+	}
+	if got := pol.Pools["r"].LifetimeLimit; got != nil {
+		t.Errorf("lifetime limit of r %v, want none", got)
+	}
+	objs[1].Spec.Pools[0].LifetimeLimit.Add(resource.MustParse("1Gi"))
+	if got := pol.Pools["p"].LifetimeLimit; got.Cmp(resource.MustParse("20Gi")) != 0 {
+		t.Errorf("the policy shares the object's quantity: %v", got)
+	}
+}
+
 func TestLookupPoolsOfOtherTeamsAreIgnored(t *testing.T) {
 	o := withPools(team("other", "y", true), v1alpha1.TeamPool{Pool: "p", Access: v1alpha1.PoolAccessOff})
 	if got := Lookup([]v1alpha1.GPUTeam{o}, "x").Pools; len(got) != 0 {
