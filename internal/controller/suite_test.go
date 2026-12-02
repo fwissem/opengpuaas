@@ -338,12 +338,13 @@ func createDeviceClasses() error {
 	return checkCountersKept(ctx)
 }
 
-// testCounterSetB and testCounterSetB1 are the counter sets of pool b's
-// cards 0 and 1; testCardB1 is card 1's card attribute.
+// testCounterSet0 and testCounterSet1 are the counter sets the simulated
+// driver publishes for cards 0 and 1 of every instance (gpu-<i>-counters);
+// testCardB1 is card 1 of pool b's card attribute.
 const (
-	testCounterSetB  = "gpu-0-counters"
-	testCounterSetB1 = "gpu-1-counters"
-	testCardB1       = "GPU-B-1"
+	testCounterSet0 = "gpu-0-counters"
+	testCounterSet1 = "gpu-1-counters"
+	testCardB1      = "GPU-B-1"
 )
 
 // gpuCounters are the memory and compute counters of a card or a device.
@@ -368,8 +369,8 @@ func poolCSlices() []*resourcev1.ResourceSlice {
 }
 
 // twoCardSlices are the counter slice and the device slice of a driver whose
-// pool has two cards, card0 on counter set testCounterSetB and card1 on
-// testCounterSetB1, each with two 40Gi partitions and a full 80Gi device.
+// pool has two cards, card0 on counter set testCounterSet0 and card1 on
+// testCounterSet1, each with two 40Gi partitions and a full 80Gi device.
 func twoCardSlices(driver, model, card0, card1 string) []*resourcev1.ResourceSlice {
 	device := func(name, card, set, memory string, compute int64) resourcev1.Device {
 		d := testDevice(name, model, card, memory)
@@ -377,27 +378,28 @@ func twoCardSlices(driver, model, card0, card1 string) []*resourcev1.ResourceSli
 		return d
 	}
 	devices := testSlice(driver, testSlicePool,
-		device("gpu-0-partition-0", card0, testCounterSetB, "40Gi", 1),
-		device("gpu-0-partition-1", card0, testCounterSetB, "40Gi", 1),
-		device("gpu-0-full", card0, testCounterSetB, "80Gi", 2),
-		device("gpu-1-partition-0", card1, testCounterSetB1, "40Gi", 1),
-		device("gpu-1-partition-1", card1, testCounterSetB1, "40Gi", 1),
-		device("gpu-1-full", card1, testCounterSetB1, "80Gi", 2))
+		device("gpu-0-partition-0", card0, testCounterSet0, "40Gi", 1),
+		device("gpu-0-partition-1", card0, testCounterSet0, "40Gi", 1),
+		device("gpu-0-full", card0, testCounterSet0, "80Gi", 2),
+		device("gpu-1-partition-0", card1, testCounterSet1, "40Gi", 1),
+		device("gpu-1-partition-1", card1, testCounterSet1, "40Gi", 1),
+		device("gpu-1-full", card1, testCounterSet1, "80Gi", 2))
 	devices.Spec.Pool.ResourceSliceCount = 2
 	counters := testSlice(driver, testSlicePool)
 	counters.Name += "-counters"
 	counters.Spec.Pool.ResourceSliceCount = 2
 	counters.Spec.SharedCounters = []resourcev1.CounterSet{
-		{Name: testCounterSetB, Counters: gpuCounters("80Gi", 2)},
-		{Name: testCounterSetB1, Counters: gpuCounters("80Gi", 2)},
+		{Name: testCounterSet0, Counters: gpuCounters("80Gi", 2)},
+		{Name: testCounterSet1, Counters: gpuCounters("80Gi", 2)},
 	}
 	return []*resourcev1.ResourceSlice{counters, devices}
 }
 
 // checkCountersKept fails when the API server dropped the counters of pool
-// b's slices, which it does when the DRAPartitionableDevices feature is off.
+// b's and pool c's slices, which it does when the DRAPartitionableDevices
+// feature is off.
 func checkCountersKept(ctx context.Context) error {
-	for _, s := range poolBSlices() {
+	for _, s := range append(poolBSlices(), poolCSlices()...) {
 		var got resourcev1.ResourceSlice
 		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(s), &got); err != nil {
 			return err
