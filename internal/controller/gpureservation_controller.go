@@ -555,14 +555,10 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	// 20); while it is not known (no level, the namespace not read) an
 	// extension is held and DurationAllowed is Unknown.
 	settings := r.teamPublisher.Settings()
-	var level string
-	if ns != nil {
-		level = settings.levelOf(ns.Labels)
-	}
-	maximum := settings.Reservation.Timed[level].Maximum
+	_, maximum := levelMaximum(settings, ns)
 	pending := r.applyDuration(&ga, maximum, poolErr == nil && poolOn && team.renewable() && rules.renewable() && maximum > 0)
 	res, err := r.reconcileActive(ctx, &ga, team, poolOn, poolErr, &rules)
-	r.applyDurationAllowed(&ga, level, maximum, pending)
+	r.applyDurationAllowed(&ga, ns, settings, pending)
 	if ns != nil {
 		r.applyTeamState(&ga, team, pending)
 		err = errors.Join(err, team.err)
@@ -1403,12 +1399,17 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 // already at the bound gives a Warning event RenewalCapped, once per edit
 // of the spec.
 //
-// An extension of a reservation that is not renewable (renewable false:
-// TeamAccess not True, the pool not known to be switched on, a pool rule
-// broken, or the level's maximum not known) is not applied (admission
-// refuses the edit first; this is the controller's own guard): it keeps
-// running to the expiry it had, and the deferred expiry is returned so that
-// the conditions say the renewal is pending. Shortening always applies.
+// An extension applies only for an edit of the spec not yet settled
+// (durationSettledAt): once applied or capped at a generation, a stored
+// expiry below creation + spec.duration never grows by itself when the
+// maximum rises. An extension of a reservation that is not renewable
+// (renewable false: TeamAccess not True, the pool not known to be switched
+// on, a pool rule broken, or the level's maximum not known) is not applied
+// (admission refuses the edit first; this is the controller's own guard):
+// it keeps running to the expiry it had, the deferred expiry is returned so
+// that the conditions say the renewal is pending, and the edit stays
+// unsettled, so it applies once the reservation is renewable again.
+// Shortening always applies.
 func (r *GPUReservationReconciler) applyDuration(ga *v1alpha1.GPUReservation, maximum time.Duration, renewable bool) (pending *time.Time) {
 	if ga.Spec.Duration == nil {
 		return nil // the CRD requires one; without it the expiry stays as it is
@@ -1418,7 +1419,11 @@ func (r *GPUReservationReconciler) applyDuration(ga *v1alpha1.GPUReservation, ma
 	if st.ExpiresAt != nil {
 		prev = &st.ExpiresAt.Time
 	}
+	edited := durationSettledAt(ga) != ga.Generation
 	next, change := reservation.NextExpiry(ga.CreationTimestamp.Time, prev, ga.Spec.Duration.Duration, maximum, renewable)
+	if !edited && (change == reservation.Renewed || change == reservation.Deferred) {
+		change = reservation.None // the bound moved, the spec did not
+	}
 	switch change {
 	case reservation.None:
 		return nil
@@ -1426,10 +1431,10 @@ func (r *GPUReservationReconciler) applyDuration(ga *v1alpha1.GPUReservation, ma
 		t := next.UTC()
 		return &t
 	case reservation.Capped:
-		if st.ObservedGeneration != ga.Generation {
+		if edited {
 			r.recorder.Eventf(ga, corev1.EventTypeWarning, v1alpha1.ReasonRenewalCapped,
 				"spec.duration %s asks for more than the maximum of the namespace's level (%s from creation) allows: it still expires at %s",
-				reservation.Format(ga.Spec.Duration.Duration), reservation.Format(maximum), st.ExpiresAt.UTC().Format(time.RFC3339))
+				reservation.Format(ga.Spec.Duration.Duration), reservation.Format(maximum), next.UTC().Format(time.RFC3339))
 		}
 		return nil
 	}
@@ -1447,14 +1452,49 @@ func (r *GPUReservationReconciler) applyDuration(ga *v1alpha1.GPUReservation, ma
 	return nil
 }
 
+// durationSettledAt is the generation whose spec.duration was settled
+// (applied, capped or shortened; not held): the observedGeneration of
+// DurationAllowed, or, before it is set (a reservation of 0.1 among them),
+// the status's, so an upgrade re-extends nothing.
+func durationSettledAt(ga *v1alpha1.GPUReservation) int64 {
+	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionDurationAllowed); c != nil {
+		return c.ObservedGeneration
+	}
+	return ga.Status.ObservedGeneration
+}
+
+// levelMaximum is the namespace's service level under s and its Timed
+// maximum: "" and 0 when ns is nil (not read) or has no level.
+func levelMaximum(s Settings, ns *corev1.Namespace) (string, time.Duration) {
+	if ns == nil {
+		return "", 0
+	}
+	level := s.levelOf(ns.Labels)
+	return level, s.Reservation.Timed[level].Maximum
+}
+
 // applyDurationAllowed sets the DurationAllowed condition from the expiry
 // applyDuration left and the maximum of the namespace's level: True while
 // the end date is within creation + maximum; False (MaximumLowered, a
 // Warning event) once the maximum was lowered below it, which keeps the end
 // date (decision 20) and caps every extension at a bound already passed;
 // Unknown while the level or its maximum is not known (maximum 0), which
-// holds an extension (pending, named in the message).
-func (r *GPUReservationReconciler) applyDurationAllowed(ga *v1alpha1.GPUReservation, level string, maximum time.Duration, pending *time.Time) {
+// holds an extension (pending, named in the message). Its observedGeneration
+// is the generation settled (durationSettledAt): a held extension (pending)
+// leaves it as it was. A namespace that could not be read (ns nil) leaves
+// the condition as it was.
+func (r *GPUReservationReconciler) applyDurationAllowed(ga *v1alpha1.GPUReservation, ns *corev1.Namespace, s Settings, pending *time.Time) {
+	if ns == nil {
+		return
+	}
+	settled := ga.Generation
+	if pending != nil {
+		settled = durationSettledAt(ga)
+	}
+	defer func() {
+		meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionDurationAllowed).ObservedGeneration = settled
+	}()
+	level, maximum := levelMaximum(s, ns)
 	if maximum <= 0 {
 		msg := "the namespace has no GPU service level with a known maximum duration: renewals are held"
 		if level != "" {
