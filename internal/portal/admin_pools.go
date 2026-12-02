@@ -338,6 +338,8 @@ type adminPoolsPage struct {
 	// (the controller's), so a list built from the portal's would replace
 	// the controller's with another one.
 	PoolsProblem string
+	// LevelsProblem says that the service levels cannot be read now.
+	LevelsProblem string
 }
 
 func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
@@ -382,7 +384,10 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 	}
 	page.NewPoolsKnown = params != nil
 	page.NewPoolsDefault = params == nil || params[teams.ParamNewPoolsDefault] != "false"
-	levels, _ := teams.ParseLevels(params[teams.ParamLevels]) // unreadable: no level to offer
+	levels, lerr := teams.ParseLevels(params[teams.ParamLevels])
+	if params == nil || lerr != nil {
+		page.LevelsProblem = "The service levels cannot be read now: the service level offers the default pool, grant only and each pool's current level."
+	}
 	page.Rows = poolRows(inv, objs.Items, levels)
 	if keys, err := s.keysOf(data, perr); err == nil {
 		s.countBelowLevel(r.Context(), inv, page.Rows, keys, levels)
@@ -692,7 +697,20 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 	// The service level and the lifetime limit: a field the form does not
 	// send leaves the value as it is.
 	if v, ok := r.PostForm[formServiceLevel]; ok && err == nil {
-		levels, _ := teams.ParseLevels(s.policyParams(r.Context())[teams.ParamLevels])
+		var levels teams.Levels
+		if strings.HasPrefix(v[0], levelPrefix) {
+			// A level is checked against the configured ones: unreadable, the
+			// save waits (503), never a refusal of the value.
+			data, rerr := s.readParams(r.Context())
+			if rerr == nil {
+				levels, rerr = teams.ParseLevels(data[teams.ParamLevels])
+			}
+			if rerr != nil {
+				s.log.Error("the service levels cannot be read", "pool", name, "error", rerr)
+				s.refuseUnavailable(w, r)
+				return
+			}
+		}
 		next.Spec.Default, next.Spec.Level, err = parseServiceLevel(v[0], levels, gp.Spec.Level)
 	}
 	if _, ok := r.PostForm[formLifetimeLimit]; ok && err == nil {
