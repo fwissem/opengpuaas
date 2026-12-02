@@ -21,6 +21,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/controller"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 const (
@@ -430,5 +431,39 @@ func TestInventoryCache(t *testing.T) {
 	clk.Advance(time.Millisecond)
 	if v, _ := inv.View(ctx, true); v == second || r.listCount() == calls {
 		t.Fatal("refresh did not rebuild the view")
+	}
+}
+
+// TestInventoryCatalogFollowsNewPoolsDefault: a listed pool with no GPUPool
+// object takes the setting newPoolsDefault of the policy parameters, as the
+// controller does: absent or empty is true, "false" is false.
+func TestInventoryCatalogFollowsNewPoolsDefault(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		value *string
+		want  bool
+	}{
+		{"absent", nil, true},
+		{"empty means absent", ptrTo(""), true},
+		{"true", ptrTo("true"), true},
+		{"false", ptrTo("false"), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newInvReader()
+			if c.value != nil {
+				r.params.Data[teams.ParamNewPoolsDefault] = *c.value
+			}
+			inv, _ := newInventory(t, r)
+			v, err := inv.View(context.Background(), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// pool-b has no GPUPool object in the fixture.
+			if p, _ := v.catalog.Pool("pool-b"); p.Default != c.want {
+				t.Errorf("pool-b default = %v, want %v", p.Default, c.want)
+			}
+		})
 	}
 }
