@@ -250,7 +250,7 @@ func TestBuildCards(t *testing.T) {
 	for _, c := range p.Cards {
 		got = append(got, fmt.Sprintf("%s=%v remaining=%v", c.ID, c.Devices, c.Remaining != nil))
 	}
-	want := []string{"GPU-0=[d-0 d-1] remaining=false", "node-a/d-2=[d-2] remaining=false"}
+	want := []string{"GPU-0=[d-0 d-1] remaining=false", "node-a/device/d-2=[d-2] remaining=false"}
 	if !slices.Equal(got, want) {
 		t.Errorf("cards = %v, want %v", got, want)
 	}
@@ -566,7 +566,23 @@ func TestBuildSameDeviceNameOnTwoNodesIsTwoCards(t *testing.T) {
 	for _, c := range p.Cards {
 		got = append(got, c.ID)
 	}
-	if want := []string{"node-a/gpu-0", "node-b/gpu-0"}; !slices.Equal(got, want) {
+	if want := []string{"node-a/device/gpu-0", "node-b/device/gpu-0"}; !slices.Equal(got, want) {
+		t.Errorf("cards = %v, want %v", got, want)
+	}
+}
+
+// A counter-less device named like a counter set of its resource pool is not
+// on that set's card: the two ids are in different namespaces.
+func TestBuildFallbackCardIDDoesNotCollideWithACounterSet(t *testing.T) {
+	t.Parallel()
+	sl := simCards(1, 2)
+	sl[1].Spec.Devices = append(sl[1].Spec.Devices, device("gpu-0-counters", "40Gi", ""))
+	p := build(t, simClass(), sl, nil)
+	var got []string
+	for _, c := range p.Cards {
+		got = append(got, c.ID)
+	}
+	if want := []string{node + "/device/gpu-0-counters", node + "/gpu-0-counters"}; !slices.Equal(got, want) {
 		t.Errorf("cards = %v, want %v", got, want)
 	}
 }

@@ -369,11 +369,10 @@ type sliceDevice struct {
 // selects; only its slices count, and of each of its resource pools only the
 // newest generation, which must be published in full (otherwise the resource
 // pool is an error, like a selector that does not compile). A device belongs
-// to the pool when
-// every CEL selector of the class matches it, evaluated with the scheduler's
-// CEL library; a device on which a selector fails at run time (an attribute it
-// lacks, for example) does not belong. A selector that does not compile is an
-// error.
+// to the pool when every CEL selector of the class matches it, evaluated with
+// the scheduler's CEL library; a device on which a selector fails at run time
+// (an attribute it lacks, for example) does not belong. A selector that does
+// not compile is an error.
 //
 // claims are the claims to account for. Each allocation result naming a
 // device of the driver marks the device allocated and takes what it consumes
@@ -676,10 +675,12 @@ func fits(sd sliceDevice, counters map[counterKey]map[string]resource.Quantity) 
 }
 
 // cardOf returns the card of a device, with no devices listed yet. A device
-// that consumes counters is on the card of its first counter set; one with
-// neither counters nor a card attribute is a card of its own, named like a
-// counter set after its resource pool, as a node-local driver reuses device
-// names on every node.
+// that consumes counters is on the card of its first counter set,
+// "<resource pool>/<set>"; one with neither counters nor a card attribute is a
+// card of its own, "<resource pool>/device/<name>": qualified by the pool
+// because a node-local driver reuses device names on every node, and with
+// "device/" because a device named like a counter set of its pool must not
+// land on that set's card (a set name has no slash).
 func cardOf(sd sliceDevice, driver string, opts Options, counters, totals map[counterKey]map[string]resource.Quantity) Card {
 	if len(sd.dev.ConsumesCounters) > 0 {
 		set := sd.dev.ConsumesCounters[0].CounterSet
@@ -693,7 +694,7 @@ func cardOf(sd sliceDevice, driver string, opts Options, counters, totals map[co
 	if id, ok := attribute(sd.dev.Attributes, driver, opts.CardAttribute); ok && id != "" {
 		return Card{ID: id}
 	}
-	return Card{ID: sd.pool + "/" + sd.dev.Name}
+	return Card{ID: sd.pool + "/device/" + sd.dev.Name}
 }
 
 // lookup finds a qualified name in a map: the name as given or, when it has
