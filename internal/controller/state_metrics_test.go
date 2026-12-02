@@ -369,9 +369,11 @@ func TestStateCollectorTeamQuota(t *testing.T) {
 }
 
 // TestStateCollectorNamespacesByLevel: the namespaces with a team, counted by
-// service level: one series per configured level, zero included, and none
+// service level: one series per configured level, zero included, and <none>
 // for no level, an empty one or one that is not configured, so the label
-// never takes a value an administrator did not configure.
+// never takes a value an administrator did not configure. <none> is not a
+// label value, so a level named none keeps its own series; with no levels
+// readable every namespace is under <none>.
 func TestStateCollectorNamespacesByLevel(t *testing.T) {
 	const levelKey = "gpu.example.com/level"
 	at := func(name string, labels map[string]string) corev1.Namespace {
@@ -383,18 +385,30 @@ func TestStateCollectorNamespacesByLevel(t *testing.T) {
 		at("n-silver", map[string]string{stateTestLabel: "b", levelKey: "silver"}),
 		at("n-empty", map[string]string{stateTestLabel: "b", levelKey: ""}),
 		at("n-none", map[string]string{stateTestLabel: "b"}),
+		at("n-named-none", map[string]string{stateTestLabel: "b", levelKey: "none"}),
 		at("no-team", map[string]string{levelKey: "gold"}),
 	}}
-	c := &stateCollector{now: time.Now}
-	c.setSource(&stateSource{reader: reader, pools: []string{stateTestPool},
-		keys:   func() (teams.Keys, bool) { return teams.Keys{Team: stateTestLabel, Level: levelKey}, true },
-		levels: func() teams.Levels { return teams.Levels{"default", "gold", "premium"} },
-	})
-	reg := prometheus.NewPedanticRegistry()
-	reg.MustRegister(c)
-	want := []string{"level=default=1", "level=gold=1", "level=none=3", "level=premium=0"}
-	if got := series(t, reg, metricNamespacesByLevel); !slices.Equal(got, want) {
-		t.Errorf("%s:\n got  %v\n want %v", metricNamespacesByLevel, got, want)
+	for _, tc := range []struct {
+		name   string
+		levels teams.Levels
+		want   []string
+	}{
+		{"configured levels", teams.Levels{"default", "gold", "none"},
+			[]string{"level=<none>=3", "level=default=1", "level=gold=1", "level=none=1"}},
+		{"no levels readable", nil, []string{"level=<none>=6"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &stateCollector{now: time.Now}
+			c.setSource(&stateSource{reader: reader, pools: []string{stateTestPool},
+				keys:   func() (teams.Keys, bool) { return teams.Keys{Team: stateTestLabel, Level: levelKey}, true },
+				levels: func() teams.Levels { return tc.levels },
+			})
+			reg := prometheus.NewPedanticRegistry()
+			reg.MustRegister(c)
+			if got := series(t, reg, metricNamespacesByLevel); !slices.Equal(got, tc.want) {
+				t.Errorf("%s:\n got  %v\n want %v", metricNamespacesByLevel, got, tc.want)
+			}
+		})
 	}
 }
 
