@@ -20,6 +20,7 @@ All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `ha
 - The simulated-driver image build raises `golang.org/x/net`, `go.opentelemetry.io/otel`, `go.opentelemetry.io/otel/trace` and `go.etcd.io/etcd/client/pkg/v3` to the smallest versions that fix the advisories reported against upstream's module graph.
 - The final stage of the application and simulated-driver images moves from UBI micro to Red Hat Hardened Images (hi/static), pinned by index digest, and the Go toolset build stages move to the newest digests.
 - Renamed to OpenGPUaaS: Go module `github.com/fwissem/opengpuaas`, API group `opengpuaas.io`, kinds `GPUReservation` (was `GPUAssignment`) and `OpenGPUaaS` (was `DRAGPUPortal`), namespace, roles, labels, metrics prefix `opengpuaas_` and image names. No migration: 0.1.0 was never installed outside the development cluster.
+- The end-to-end suite no longer skips for a missing environment: it stops at the start when `E2E_USER_PASSWORD`, `oc` (or `E2E_OC`) or `bash` (or `E2E_BASH`) is missing, and `TestPortalSignOut` (more than one portal replica) and `TestNoPoolAccess` (fewer than two pools) fail with the fix in the message. Only `TestOLMInstall` still skips without `E2E_OLM`.
 
 ### Removed
 

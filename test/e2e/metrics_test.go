@@ -72,16 +72,13 @@ var metricsEndpoints = []metricsEndpoint{
 	{"opengpuaas-portal-metrics", 8444, []string{"portal_sar_total", "portal_http_requests_total"}},
 }
 
-// ocBinary returns the oc to run, or skips the test.
+// ocBinary returns the oc to run; the metrics scenarios reach the Services
+// through oc port-forward, so a missing oc fails the test.
 func ocBinary(t *testing.T) string {
 	t.Helper()
-	name := os.Getenv(ocEnv)
-	if name == "" {
-		name = "oc"
-	}
-	p, err := exec.LookPath(name)
+	p, err := lookTool(ocEnv, "oc")
 	if err != nil {
-		t.Skipf("oc (%s, or set %s) not found: the metrics scenarios reach the Services through oc port-forward: %v", name, ocEnv, err)
+		t.Fatal(err)
 	}
 	return p
 }
