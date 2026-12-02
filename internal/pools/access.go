@@ -26,6 +26,14 @@ type Access struct {
 	Caps map[string]resource.Quantity
 }
 
+// The words for a pool closed to a team, shared by the controller (its Pending
+// message, which adds what the request waits for) and the portal (which adds
+// what the user may do); the verbs are the pool and the team.
+const (
+	SwitchedOffMessage = "pool %s is not open to team %s: an administrator switched it off for the team"
+	NotGrantedMessage  = "pool %s is not open to team %s: it is not a default pool and not granted to the team"
+)
+
 // ForTeam resolves a team's access to a pool.
 func ForTeam(p Pool, t teams.Policy) Access {
 	pp := t.Pools[p.Name]
