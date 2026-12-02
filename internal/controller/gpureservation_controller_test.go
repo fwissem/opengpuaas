@@ -955,6 +955,20 @@ func TestExtensionCappedAtMaximum(t *testing.T) {
 		}
 		return ""
 	})
+
+	// A raised maximum re-extends nothing by itself: the capped extension
+	// was settled; only a new edit asks again.
+	setParamKey(t, "timedMaximum."+testLevel, "1440h")
+	eventually(t, waitTimeout, "the controller reads the raised maximum", func(context.Context) (bool, string) {
+		got := testReconciler.teamPublisher.Settings().Reservation.Timed[testLevel]
+		return got.Maximum == 1440*time.Hour, fmt.Sprint(got)
+	})
+	consistently(t, 2*time.Second, "expiresAt stays after the maximum was raised", func(ctx context.Context) string {
+		if g, err := getAssignment(ctx, ga); err != nil || g.Status.ExpiresAt == nil || !g.Status.ExpiresAt.Time.Equal(want) {
+			return fmt.Sprintf("expiresAt moved: %v %v", g.Status.ExpiresAt, err)
+		}
+		return ""
+	})
 }
 
 // TestExpiredAssignmentRenewed checks that renewing an expired assignment
@@ -1298,7 +1312,10 @@ func (paramsReader) List(context.Context, client.ObjectList, ...client.ListOptio
 // the first expiry and an extension, a lower maximum never moves a stored
 // expiry earlier, and an extension that moves nothing gives one
 // RenewalCapped event, for the spec edit only (the namespace annotation of
-// 0.1 is gone).
+// 0.1 is gone). An extension applies only for an edit of the spec not yet
+// settled, so a stored expiry capped below spec.duration never grows by
+// itself when the maximum rises; one held (not renewable, or the maximum
+// unknown) is returned as pending, applied once it may be.
 func TestApplyDurationBounds(t *testing.T) {
 	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	at := func(d time.Duration) *metav1.Time { x := metav1.NewTime(created.Add(d)); return &x }
@@ -1306,18 +1323,26 @@ func TestApplyDurationBounds(t *testing.T) {
 		name          string
 		prev          *metav1.Time
 		spec, maximum time.Duration
-		edited        bool // the spec changed since the last status
+		edited        bool  // the spec changed since the last status
+		settled       int64 // the generation DurationAllowed records as settled; 0: no condition
+		held          bool  // not renewable
 		want          time.Duration
+		pending       bool   // the extension is returned as pending
 		event         string // "" for none
 	}{
-		{"first", nil, 4 * time.Hour, 8 * time.Hour, true, 4 * time.Hour, ""},
-		{"first above the maximum", nil, 10 * time.Hour, 8 * time.Hour, true, 8 * time.Hour, ""},
-		{"renewal", at(4 * time.Hour), 6 * time.Hour, 8 * time.Hour, true, 6 * time.Hour, v1alpha1.ReasonRenewed},
-		{"renewal capped", at(4 * time.Hour), 10 * time.Hour, 8 * time.Hour, true, 8 * time.Hour, v1alpha1.ReasonRenewed},
-		{"renewal at the cap already", at(8 * time.Hour), 10 * time.Hour, 8 * time.Hour, true, 8 * time.Hour, v1alpha1.ReasonRenewalCapped},
-		{"capped, no new edit", at(8 * time.Hour), 10 * time.Hour, 8 * time.Hour, false, 8 * time.Hour, ""},
-		{"a lower maximum keeps the expiry", at(4 * time.Hour), 4 * time.Hour, 2 * time.Hour, false, 4 * time.Hour, ""},
-		{"shortening", at(4 * time.Hour), 3 * time.Hour, 2 * time.Hour, true, 3 * time.Hour, v1alpha1.ReasonShortened},
+		{"first", nil, 4 * time.Hour, 8 * time.Hour, true, 0, false, 4 * time.Hour, false, ""},
+		{"first above the maximum", nil, 10 * time.Hour, 8 * time.Hour, true, 0, false, 8 * time.Hour, false, ""},
+		{"renewal", at(4 * time.Hour), 6 * time.Hour, 8 * time.Hour, true, 0, false, 6 * time.Hour, false, v1alpha1.ReasonRenewed},
+		{"renewal capped", at(4 * time.Hour), 10 * time.Hour, 8 * time.Hour, true, 0, false, 8 * time.Hour, false, v1alpha1.ReasonRenewed},
+		{"renewal at the cap already", at(8 * time.Hour), 10 * time.Hour, 8 * time.Hour, true, 0, false, 8 * time.Hour, false, v1alpha1.ReasonRenewalCapped},
+		{"capped, no new edit", at(8 * time.Hour), 10 * time.Hour, 8 * time.Hour, false, 0, false, 8 * time.Hour, false, ""},
+		{"a lower maximum keeps the expiry", at(4 * time.Hour), 4 * time.Hour, 2 * time.Hour, false, 0, false, 4 * time.Hour, false, ""},
+		{"shortening", at(4 * time.Hour), 3 * time.Hour, 2 * time.Hour, true, 0, false, 3 * time.Hour, false, v1alpha1.ReasonShortened},
+		{"a raised maximum re-extends nothing", at(8 * time.Hour), 10 * time.Hour, 12 * time.Hour, false, 0, false, 8 * time.Hour, false, ""},
+		{"a raised maximum, settled at this generation", at(8 * time.Hour), 10 * time.Hour, 12 * time.Hour, true, 2, false, 8 * time.Hour, false, ""},
+		{"held while not renewable", at(4 * time.Hour), 6 * time.Hour, 8 * time.Hour, true, 0, true, 4 * time.Hour, true, ""},
+		{"held while the maximum is unknown", at(4 * time.Hour), 6 * time.Hour, 0, true, 0, true, 4 * time.Hour, true, ""},
+		{"a held extension applies once renewable", at(4 * time.Hour), 6 * time.Hour, 8 * time.Hour, false, 1, false, 6 * time.Hour, false, v1alpha1.ReasonRenewed},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			rec := record.NewFakeRecorder(4)
@@ -1330,8 +1355,16 @@ func TestApplyDurationBounds(t *testing.T) {
 			if tt.edited {
 				ga.Status.ObservedGeneration = 1
 			}
-			if pending := r.applyDuration(ga, tt.maximum, true); pending != nil {
-				t.Fatalf("pending renewal %s", pending)
+			if tt.settled > 0 {
+				ga.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionDurationAllowed, Status: metav1.ConditionTrue,
+					Reason: v1alpha1.ReasonWithinMaximum, ObservedGeneration: tt.settled}}
+			}
+			pending := r.applyDuration(ga, tt.maximum, !tt.held)
+			switch {
+			case tt.pending && (pending == nil || !pending.Equal(created.Add(tt.spec))):
+				t.Errorf("pending %v, want %s", pending, created.Add(tt.spec))
+			case !tt.pending && pending != nil:
+				t.Errorf("pending renewal %s, want none", pending)
 			}
 			if got := ga.Status.ExpiresAt.Time.Sub(created); got != tt.want {
 				t.Errorf("expiry after %s, want %s", got, tt.want)
@@ -1355,40 +1388,55 @@ func TestApplyDurationBounds(t *testing.T) {
 // TestApplyDurationAllowed: the condition DurationAllowed is True while the
 // end date is within creation + the level's maximum, False (MaximumLowered,
 // one Warning event) once the maximum was lowered below it, and Unknown
-// while the maximum is not known, which names the renewal it holds.
+// while the maximum is not known, which names the renewal it holds. The
+// condition's observedGeneration is the generation whose duration was
+// settled: a held extension leaves it where it was. A namespace that could
+// not be read leaves the condition as it was.
 func TestApplyDurationAllowed(t *testing.T) {
 	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	end := metav1.NewTime(created.Add(4 * time.Hour))
 	rec := record.NewFakeRecorder(4)
 	r := &GPUReservationReconciler{recorder: rec}
 	ga := &v1alpha1.GPUReservation{
-		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", CreationTimestamp: metav1.NewTime(created)},
-		Status:     v1alpha1.GPUReservationStatus{ExpiresAt: &end},
+		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", CreationTimestamp: metav1.NewTime(created), Generation: 1},
+		Status:     v1alpha1.GPUReservationStatus{ExpiresAt: &end, ObservedGeneration: 1},
 	}
-	check := func(what string, status metav1.ConditionStatus, reason, msg string) {
+	goldNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{testLevelLabel: "gold"}}}
+	noLevelNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns"}}
+	gold := func(maximum time.Duration) Settings {
+		return Settings{LevelKey: testLevelLabel, Levels: teams.Levels{"gold"},
+			Reservation: reservation.Settings{Timed: map[string]reservation.Timed{"gold": {Maximum: maximum}}}}
+	}
+	check := func(what string, status metav1.ConditionStatus, reason, msg string, settled int64) {
 		t.Helper()
 		c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionDurationAllowed)
-		if c == nil || c.Status != status || c.Reason != reason || c.Message != msg {
-			t.Errorf("%s: DurationAllowed %+v, want %s/%s %q", what, c, status, reason, msg)
+		if c == nil || c.Status != status || c.Reason != reason || c.Message != msg || c.ObservedGeneration != settled {
+			t.Errorf("%s: DurationAllowed %+v, want %s/%s %q settled at %d", what, c, status, reason, msg, settled)
 		}
 	}
-	r.applyDurationAllowed(ga, "gold", 4*time.Hour, nil)
-	check("at the maximum", metav1.ConditionTrue, v1alpha1.ReasonWithinMaximum, "the end date is within the maximum of level gold (4h)")
+	r.applyDurationAllowed(ga, goldNS, gold(4*time.Hour), nil)
+	check("at the maximum", metav1.ConditionTrue, v1alpha1.ReasonWithinMaximum, "the end date is within the maximum of level gold (4h)", 1)
 
-	r.applyDurationAllowed(ga, "gold", 2*time.Hour, nil)
+	r.applyDurationAllowed(ga, goldNS, gold(2*time.Hour), nil)
 	check("maximum lowered", metav1.ConditionFalse, v1alpha1.ReasonMaximumLowered,
-		"keeps its end date 2026-01-01T04:00:00Z; the maximum of level gold is now 2h, so it cannot be extended")
+		"keeps its end date 2026-01-01T04:00:00Z; the maximum of level gold is now 2h, so it cannot be extended", 1)
 	if e := <-rec.Events; !strings.HasPrefix(e, corev1.EventTypeWarning+" "+v1alpha1.ReasonMaximumLowered+" ") {
 		t.Errorf("event %q, want a Warning MaximumLowered", e)
 	}
 
+	// An edit (generation 2) held while the maximum is unknown: not settled.
+	ga.Generation = 2
 	pending := created.Add(6 * time.Hour)
-	r.applyDurationAllowed(ga, "gold", 0, &pending)
+	r.applyDurationAllowed(ga, goldNS, gold(0), &pending)
 	check("maximum unknown", metav1.ConditionUnknown, v1alpha1.ReasonSettingsUnreadable,
-		"the maximum duration of level gold is not known: renewals are held (spec.duration asks for an expiry at 2026-01-01T06:00:00Z)")
-	r.applyDurationAllowed(ga, "", 0, nil)
+		"the maximum duration of level gold is not known: renewals are held (spec.duration asks for an expiry at 2026-01-01T06:00:00Z)", 1)
+	// The namespace not read: the condition stays as it was.
+	r.applyDurationAllowed(ga, nil, gold(4*time.Hour), nil)
+	check("namespace not read", metav1.ConditionUnknown, v1alpha1.ReasonSettingsUnreadable,
+		"the maximum duration of level gold is not known: renewals are held (spec.duration asks for an expiry at 2026-01-01T06:00:00Z)", 1)
+	r.applyDurationAllowed(ga, noLevelNS, gold(4*time.Hour), nil)
 	check("no level", metav1.ConditionUnknown, v1alpha1.ReasonSettingsUnreadable,
-		"the namespace has no GPU service level with a known maximum duration: renewals are held")
+		"the namespace has no GPU service level with a known maximum duration: renewals are held", 2)
 }
 
 // namespaceGetter serves one namespace; any other call panics (nil client).

@@ -751,6 +751,43 @@ func TestLevelMaximumLoweredKeepsExpiry(t *testing.T) {
 	})
 }
 
+// TestExtensionHeldWhileMaximumUnknown: with the maximum of the level
+// removed under a running reservation, an extension is held
+// (DurationAllowed Unknown, SettingsUnreadable, the end date unchanged);
+// once the maximum is back, the held extension applies.
+func TestExtensionHeldWhileMaximumUnknown(t *testing.T) {
+	ns := newNamespace(t, true)
+	ga := createAssignment(t, ns, "unknown-max", time.Hour)
+	reserved := reserve(t, ga)
+	waitForDurationAllowed(t, ga, metav1.ConditionTrue, v1alpha1.ReasonWithinMaximum)
+
+	key := "timedMaximum." + testLevel
+	setParamKey(t, key, nil)
+	waitForDurationAllowed(t, ga, metav1.ConditionUnknown, v1alpha1.ReasonSettingsUnreadable)
+	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = &metav1.Duration{Duration: 2 * time.Hour} }); err != nil {
+		t.Fatal(err)
+	}
+	got := waitForAssignment(t, ga, "the extension held", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.ObservedGeneration == g.Generation && g.Generation > reserved.Generation &&
+			hasCondition(g, v1alpha1.ConditionDurationAllowed, metav1.ConditionUnknown, v1alpha1.ReasonSettingsUnreadable)
+	})
+	if !got.Status.ExpiresAt.Equal(reserved.Status.ExpiresAt) {
+		t.Errorf("expiresAt = %s while the maximum is unknown, want %s", got.Status.ExpiresAt, reserved.Status.ExpiresAt)
+	}
+	if c := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionDurationAllowed); !strings.Contains(c.Message, "renewals are held (spec.duration asks for an expiry at") {
+		t.Errorf("DurationAllowed message %q does not name the held extension", c.Message)
+	}
+
+	if err := patchParams(testCtx(t), adminClient, map[string]any{key: initialParams[key]}); err != nil {
+		t.Fatal(err)
+	}
+	extended := reserved.CreationTimestamp.Add(2 * time.Hour)
+	waitForAssignment(t, ga, "the held extension applied", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(extended) &&
+			hasCondition(g, v1alpha1.ConditionDurationAllowed, metav1.ConditionTrue, v1alpha1.ReasonWithinMaximum)
+	})
+}
+
 // TestDeleteExpiredLosesToRenewal (L3): the controller's delete carries the
 // UID and version it read; a renewal written in between makes it fail with
 // a conflict and nothing is deleted.
