@@ -48,6 +48,9 @@ const (
 	// claim of a deleted assignment past its stop date. Recorded on the
 	// assignment and on the pod.
 	eventPodStopped = "PodStopped"
+	// eventPodStopFailed: reading or deleting a pod failed; the release
+	// retries at its paced interval.
+	eventPodStopFailed = "PodStopFailed"
 )
 
 const (
@@ -306,11 +309,13 @@ func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alph
 	}
 	date := at.UTC().Format(time.RFC3339)
 	var errs []error
+	var failed []string
 	for _, ref := range podConsumers(claim.Status.ReservedFor, allocUID) {
 		var pod corev1.Pod
 		if err := r.apiReader.Get(ctx, client.ObjectKey{Namespace: claim.Namespace, Name: ref.Name}, &pod); err != nil {
 			if !apierrors.IsNotFound(err) {
 				errs = append(errs, fmt.Errorf("get pod %s: %w", ref.Name, err))
+				failed = append(failed, ref.Name)
 			}
 			// Gone: the resourceclaim controller drops its entry.
 			continue
@@ -336,6 +341,7 @@ func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alph
 			continue
 		case err != nil:
 			errs = append(errs, fmt.Errorf("stop pod %s: %w", pod.Name, err))
+			failed = append(failed, pod.Name)
 			continue
 		}
 		note := ownerNote(&pod)
@@ -357,6 +363,10 @@ func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alph
 	if err := errors.Join(errs...); err != nil {
 		log.Error(err, "stop pods using the claim of a deleted assignment; trying again",
 			"assignment", ga.Name, "namespace", ga.Namespace, "claim", claim.Name, "retryIn", wait.String())
+		// Returning nil hides the failure from controller-runtime's error
+		// metrics; the event keeps it visible, and the same text repeats into one counted event.
+		r.recorder.Eventf(ga, corev1.EventTypeWarning, eventPodStopFailed,
+			"cannot stop pods %s that use claim %s, trying again: %v", strings.Join(failed, ", "), claim.Name, err)
 	}
 	return ctrl.Result{RequeueAfter: wait}, false, nil
 }

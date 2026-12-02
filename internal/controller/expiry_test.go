@@ -905,6 +905,16 @@ func TestStopConsumersFailingDeleteKeepsPacing(t *testing.T) {
 	if err != nil || done || res.RequeueAfter < minStopRequeue || res.RequeueAfter > maxStopRequeue {
 		t.Errorf("stopConsumers with a failing delete: res=%v done=%v err=%v, want the paced requeue, not done and no error", res, done, err)
 	}
+	// The error metric of controller-runtime no longer shows the failure, so
+	// the assignment carries a Warning event naming the pods.
+	select {
+	case e := <-r.recorder.(*record.FakeRecorder).Events:
+		if !strings.Contains(e, "Warning PodStopFailed") || !strings.Contains(e, "web") || !strings.Contains(e, "delete refused") {
+			t.Errorf("event = %q, want a Warning PodStopFailed naming pod web and the error", e)
+		}
+	default:
+		t.Error("no event on the assignment for the failing pod delete")
+	}
 }
 
 // TestReconcileErrorCarriesNoRequeue: the reconcile of an active assignment
