@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -606,7 +608,7 @@ func TestExpiryDeletion(t *testing.T) {
 	})
 	// New pods are kept off: the claim is being deleted, still allocated
 	// and reserved while pods use it.
-	claim, err := getClaim(ctx, ga)
+	claim, err := getClaim(testCtx(t), ga)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -616,7 +618,7 @@ func TestExpiryDeletion(t *testing.T) {
 
 	// The kubelet ends the pod; the resourceclaim controller drops its entry.
 	kubelet := clientAs(t, nodeIdentity)
-	if err := kubelet.Delete(ctx, user, client.GracePeriodSeconds(0)); err != nil && !apierrors.IsNotFound(err) {
+	if err := kubelet.Delete(testCtx(t), user, client.GracePeriodSeconds(0)); err != nil && !apierrors.IsNotFound(err) {
 		t.Fatal(err)
 	}
 	removeEntry(t, ga, user.UID)
@@ -737,21 +739,20 @@ func TestExpiryLimitLoweredGivesNotice(t *testing.T) {
 // UID and version it read; a renewal written in between makes it fail with
 // a conflict and nothing is deleted.
 func TestDeleteExpiredLosesToRenewal(t *testing.T) {
-	ctx := testCtx(t)
 	ns := newNamespace(t, true)
 	ga := createAssignment(t, ns, "renewed", time.Second)
 	stale := waitForAssignment(t, ga, "phase Expired with a deletion date", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseExpired && g.Status.DeleteAfter != nil
 	})
-	if err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour} }); err != nil {
+	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour} }); err != nil {
 		t.Fatal(err)
 	}
 	before := countEvents(t, ga, corev1.EventTypeNormal, eventDeletedAfterExpiry)
-	res, err := testReconciler.deleteExpired(ctx, stale.DeepCopy())
+	res, err := testReconciler.deleteExpired(testCtx(t), stale.DeepCopy())
 	if err != nil || res.RequeueAfter != conflictRequeue {
 		t.Errorf("deleteExpired with a stale version: %v, %v; want a conflict requeue", res, err)
 	}
-	if g, err := getAssignment(ctx, ga); err != nil || !g.DeletionTimestamp.IsZero() {
+	if g, err := getAssignment(testCtx(t), ga); err != nil || !g.DeletionTimestamp.IsZero() {
 		t.Fatalf("assignment after the stale delete: %v, deletion %v", err, g.DeletionTimestamp)
 	}
 	if n := countEvents(t, ga, corev1.EventTypeNormal, eventDeletedAfterExpiry); n != before {
@@ -827,12 +828,12 @@ func TestReleaseBeforeExpiryStopsPods(t *testing.T) {
 	waitForAssignment(t, ga, "StoppingPods", func(g *v1alpha1.GPUReservation) bool {
 		return hasCondition(g, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonStoppingPods)
 	})
-	if claim, err := getClaim(ctx, ga); err != nil || !claim.DeletionTimestamp.IsZero() || claim.Status.Allocation == nil {
+	if claim, err := getClaim(testCtx(t), ga); err != nil || !claim.DeletionTimestamp.IsZero() || claim.Status.Allocation == nil {
 		t.Errorf("claim without the finalizer while its pod stops: %v, deletion %v, allocated %v", err, claim.DeletionTimestamp, claim.Status.Allocation != nil)
 	}
 
 	kubelet := clientAs(t, nodeIdentity)
-	if err := kubelet.Delete(ctx, user, client.GracePeriodSeconds(0)); err != nil && !apierrors.IsNotFound(err) {
+	if err := kubelet.Delete(testCtx(t), user, client.GracePeriodSeconds(0)); err != nil && !apierrors.IsNotFound(err) {
 		t.Fatal(err)
 	}
 	removeEntry(t, ga, user.UID)
@@ -843,5 +844,128 @@ func TestReleaseBeforeExpiryStopsPods(t *testing.T) {
 	})
 	if n := countEvents(t, ga, corev1.EventTypeNormal, eventPodStopped); n != 1 {
 		t.Errorf("%s events = %d, want 1", eventPodStopped, n)
+	}
+}
+
+// stubClient is a client whose reads and writes are replaced one by one; any
+// call not replaced panics on the nil embedded client.
+type stubClient struct {
+	client.Client
+	get    func(client.ObjectKey, client.Object) error
+	delete func() error
+}
+
+func (c stubClient) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	return c.get(key, obj)
+}
+
+func (c stubClient) Delete(context.Context, client.Object, ...client.DeleteOption) error {
+	return c.delete()
+}
+
+func (c stubClient) Status() client.SubResourceWriter { return stubStatus{} }
+
+type stubStatus struct{ client.SubResourceWriter }
+
+func (stubStatus) Patch(context.Context, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
+	return nil
+}
+
+// stubReader serves one pod.
+type stubReader struct {
+	client.Reader
+	pod corev1.Pod
+}
+
+func (r stubReader) Get(_ context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	*obj.(*corev1.Pod) = r.pod
+	return nil
+}
+
+// TestStopConsumersFailingDeleteKeepsPacing: controller-runtime drops
+// RequeueAfter when a reconcile also returns an error, so a release whose pod
+// deletes keep failing would back off to 1000 s instead of the paced 5 s to
+// 1 min. The failure is logged and the paced result returned with no error.
+func TestStopConsumersFailingDeleteKeepsPacing(t *testing.T) {
+	r := newGraceReconciler(0)
+	r.client = stubClient{delete: func() error { return errors.New("delete refused") }}
+	claim := &resourcev1.ResourceClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "gpur-a", DeletionTimestamp: ptr.To(metav1.Now())},
+		Status:     resourcev1.ResourceClaimStatus{ReservedFor: []resourcev1.ResourceClaimConsumerReference{podEntry("web", "w")}},
+	}
+	r.apiReader = stubReader{pod: corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", UID: "w"},
+		Spec:       corev1.PodSpec{ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: ptr.To("gpur-a")}}},
+	}}
+	ga := expiredAssignment(time.Now().Add(-1000 * time.Hour))
+	ga.DeletionTimestamp = ptr.To(metav1.NewTime(time.Now().Add(-time.Hour)))
+	past := metav1.NewTime(time.Now().Add(-time.Hour))
+	ga.Status.DeleteAfter = &past
+	res, done, err := r.stopConsumers(context.Background(), ga, claim, "", []string{"web"}, past.Time)
+	if err != nil || done || res.RequeueAfter < minStopRequeue || res.RequeueAfter > maxStopRequeue {
+		t.Errorf("stopConsumers with a failing delete: res=%v done=%v err=%v, want the paced requeue, not done and no error", res, done, err)
+	}
+	// The error metric of controller-runtime no longer shows the failure, so
+	// the assignment carries a Warning event naming the pods.
+	select {
+	case e := <-r.recorder.(*record.FakeRecorder).Events:
+		if !strings.Contains(e, "Warning PodStopFailed") || !strings.Contains(e, "web") || !strings.Contains(e, "delete refused") {
+			t.Errorf("event = %q, want a Warning PodStopFailed naming pod web and the error", e)
+		}
+	default:
+		t.Error("no event on the assignment for the failing pod delete")
+	}
+}
+
+// TestReconcileErrorCarriesNoRequeue: the reconcile of an active assignment
+// whose reads fail returns the error alone; the workqueue's backoff paces the
+// retry, and controller-runtime would drop a RequeueAfter and log a warning.
+func TestReconcileErrorCarriesNoRequeue(t *testing.T) {
+	r := newGraceReconciler(0)
+	expires := metav1.NewTime(time.Now().Add(time.Hour))
+	ga := &v1alpha1.GPUReservation{
+		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", Finalizers: []string{Finalizer}},
+		Spec:       v1alpha1.GPUReservationSpec{Pool: "p"},
+		Status:     v1alpha1.GPUReservationStatus{ExpiresAt: &expires, Phase: v1alpha1.PhaseReserved},
+	}
+	r.client = stubClient{get: func(_ client.ObjectKey, obj client.Object) error {
+		if g, ok := obj.(*v1alpha1.GPUReservation); ok {
+			ga.DeepCopyInto(g)
+			return nil
+		}
+		return errors.New("read refused")
+	}}
+	res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ga)})
+	if err == nil || res != (ctrl.Result{}) {
+		t.Errorf("Reconcile with failing reads: res=%v err=%v, want the error and a zero result", res, err)
+	}
+}
+
+// TestReconcileRateLimiterCapsBackoff: controller-runtime's default backoff
+// grows to 1000 s; a persistent failure of any reconcile step must retry
+// within a minute.
+func TestReconcileRateLimiterCapsBackoff(t *testing.T) {
+	rl := reconcileRateLimiter()
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "ns", Name: "a"}}
+	var last time.Duration
+	for range 30 {
+		last = rl.When(req)
+		if last > time.Minute {
+			t.Fatalf("delay %s after repeated failures, want at most 1m", last)
+		}
+	}
+	if last != time.Minute {
+		t.Errorf("delay after 30 failures = %s, want the 1m cap", last)
+	}
+
+	// The overall bucket of controller-runtime's default limiter stays: a
+	// burst of different items past its 100 tokens is paced at 10 per second.
+	bursty := reconcileRateLimiter()
+	var burst time.Duration
+	for i := range 200 {
+		burst = bursty.When(ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "ns", Name: fmt.Sprint("b", i)}})
+	}
+	if burst < 5*time.Second {
+		t.Errorf("delay of the 200th item of a burst = %s, want it paced by the 10/s bucket (about 10 s)", burst)
 	}
 }

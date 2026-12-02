@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -13,12 +14,15 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	toolscache "k8s.io/client-go/tools/cache"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -39,6 +43,68 @@ func TestParsePolicyParams(t *testing.T) {
 			t.Errorf("ParsePolicyParams(%q) accepted", bad)
 		}
 	}
+}
+
+// TestSizesPublisherWatchBoundsInformerWait: an informer that never syncs
+// (a refused list or watch) must not hold Watch, and with it Start and the
+// first publication, back for ever, and must not keep the healthy informers
+// from getting their handlers: Watch gives up on it after informerTimeout,
+// logs, and goes on.
+func TestSizesPublisherWatchBoundsInformerWait(t *testing.T) {
+	p := &SizesPublisher{informerTimeout: 50 * time.Millisecond}
+	c := &sliceHangsCache{}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	start := time.Now()
+	p.Watch(ctx, c)
+	if ctx.Err() != nil || time.Since(start) > 5*time.Second {
+		t.Errorf("Watch took %s, want about the informer timeout", time.Since(start))
+	}
+	// The other four informers (device classes, claims, assignments, pools)
+	// got their handlers although the first one failed.
+	if got := c.handlers(); len(got) != 4 {
+		t.Errorf("handlers added for %v, want the four informers after the failing one", got)
+	}
+	// The real cache reports a sync that did not finish as a timeout error.
+	w := informerWatch{cache: c, timeout: 50 * time.Millisecond, resync: time.Minute}
+	if err := w.add(ctx, &resourcev1.ResourceSlice{}, "", toolscache.ResourceEventHandlerFuncs{}); !apierrors.IsTimeout(err) {
+		t.Errorf("add with a hanging informer = %v, want a timeout error", err)
+	}
+}
+
+// sliceHangsCache is a cache whose ResourceSlice informer never syncs:
+// GetInformer returns only when its context ends. The others sync at once.
+type sliceHangsCache struct {
+	cache.Cache
+	mu    sync.Mutex
+	added []string
+}
+
+func (c *sliceHangsCache) GetInformer(ctx context.Context, obj client.Object, _ ...cache.InformerGetOption) (cache.Informer, error) {
+	if _, ok := obj.(*resourcev1.ResourceSlice); ok {
+		<-ctx.Done()
+		return nil, apierrors.NewTimeoutError(fmt.Sprintf("failed waiting for %T Informer to sync", obj), 0)
+	}
+	return recordingInformer{c: c, kind: fmt.Sprintf("%T", obj)}, nil
+}
+
+func (c *sliceHangsCache) handlers() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.added)
+}
+
+type recordingInformer struct {
+	cache.Informer
+	c    *sliceHangsCache
+	kind string
+}
+
+func (i recordingInformer) AddEventHandler(toolscache.ResourceEventHandler) (toolscache.ResourceEventHandlerRegistration, error) {
+	i.c.mu.Lock()
+	defer i.c.mu.Unlock()
+	i.c.added = append(i.c.added, i.kind)
+	return nil, nil
 }
 
 // callLog records the times fn was called.
@@ -74,6 +140,22 @@ func TestRunDebounced(t *testing.T) {
 		}
 	}
 	var calls callLog
+	waitCalls := func(n int) {
+		t.Helper()
+		eventually(t, waitTimeout, fmt.Sprintf("%d calls", n), func(context.Context) (bool, string) {
+			got := len(calls.get())
+			return got >= n, fmt.Sprintf("%d calls", got)
+		})
+	}
+	callsStay := func(n int, what string) {
+		t.Helper()
+		consistentlyEvery(t, 3*interval, interval/4, what, func(context.Context) string {
+			if got := len(calls.get()); got != n {
+				return fmt.Sprintf("%d calls, want %d", got, n)
+			}
+			return ""
+		})
+	}
 	fail := make(chan bool, 10)
 	done := make(chan struct{})
 	go func() {
@@ -95,13 +177,14 @@ func TestRunDebounced(t *testing.T) {
 	// an interval later.
 	for range 20 {
 		notify()
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond) // pacing the triggers, not waiting for an effect
 	}
-	time.Sleep(3 * interval)
+	waitCalls(2)
+	// No third call: that nothing happens has no observable but the time, so
+	// the window is bounded to three intervals, long enough for a call the
+	// debounce failed to merge.
+	callsStay(2, "burst of 20 triggers")
 	got := calls.get()
-	if len(got) != 2 {
-		t.Fatalf("burst of 20 triggers: %d calls, want 2", len(got))
-	}
 	if d := got[1].Sub(got[0]); d < interval {
 		t.Errorf("calls %s apart, want at least %s", d, interval)
 	}
@@ -109,20 +192,14 @@ func TestRunDebounced(t *testing.T) {
 	// A failure is retried without a trigger.
 	fail <- true
 	notify()
-	time.Sleep(4 * interval)
+	waitCalls(4)
 	got = calls.get()
-	if len(got) != 4 {
-		t.Fatalf("after a failure: %d calls, want 4 (failed call and its retry)", len(got))
-	}
 	if d := got[3].Sub(got[2]); d < interval {
 		t.Errorf("retry %s after the failure, want at least %s", d, interval)
 	}
 
 	// Nothing more without a trigger.
-	time.Sleep(3 * interval)
-	if n := len(calls.get()); n != 4 {
-		t.Errorf("%d calls without a trigger, want 4", n)
-	}
+	callsStay(4, "after the retry, without a trigger")
 	cancel()
 	<-done
 }
