@@ -11,37 +11,46 @@ import (
 // check 15, on the cases of teams.ParseKeys and requires its verdict.
 func TestPreflightTeamKeysParity(t *testing.T) {
 	program := awkProgram(t, "IFS= read -r -d '' tk_awk <<'AWK' || true")
-	const team, org = "opengpuaas.io/team", "opengpuaas.io/organisation"
-	for name, c := range map[string]struct{ team, org string }{
-		"team only":                  {team, ""},
-		"team and organisation":      {team, org},
-		"empty team":                 {"", ""},
-		"unqualified team":           {"squad", ""},
-		"kubernetes.io key":          {"kubernetes.io/metadata.name", ""},
-		"kubernetes subdomain":       {"app.kubernetes.io/name", ""},
-		"k8s.io key":                 {"k8s.io/x", ""},
-		"openshift.io key":           {"openshift.io/cluster-monitoring", ""},
-		"reserved organisation":      {team, "pod-security.kubernetes.io/enforce"},
-		"similar prefix":             {"notkubernetes.io/team", ""},
-		"bad key":                    {"bad key!", ""},
-		"name of 63 characters":      {strings.Repeat("a", 63), ""},
-		"name of 64 characters":      {strings.Repeat("a", 64), ""},
-		"unqualified org":            {team, "org"},
-		"organisation is team":       {team, team},
-		"not a label key":            {"example.com/not a key", ""},
-		"prefix over 253 characters": {strings.Repeat("a", 254) + "/team", ""},
-		"organisation not a key":     {team, "example.com/"},
-		"two slashes":                {"example.com/a/b", ""},
-		"empty prefix":               {"/team", ""},
-		"upper-case prefix":          {"Example.com/team", ""},
-		"upper-case name":            {"example.com/Team_1.x", ""},
-		"name ends with a dash":      {"example.com/team-", ""},
+	const team, org, level = "opengpuaas.io/team", "opengpuaas.io/organisation", "opengpuaas.io/level"
+	for name, c := range map[string]struct{ team, org, level string }{
+		"team only":                  {team, "", ""},
+		"team and organisation":      {team, org, ""},
+		"empty team":                 {"", "", ""},
+		"unqualified team":           {"squad", "", ""},
+		"kubernetes.io key":          {"kubernetes.io/metadata.name", "", ""},
+		"kubernetes subdomain":       {"app.kubernetes.io/name", "", ""},
+		"k8s.io key":                 {"k8s.io/x", "", ""},
+		"openshift.io key":           {"openshift.io/cluster-monitoring", "", ""},
+		"reserved organisation":      {team, "pod-security.kubernetes.io/enforce", ""},
+		"similar prefix":             {"notkubernetes.io/team", "", ""},
+		"bad key":                    {"bad key!", "", ""},
+		"name of 63 characters":      {strings.Repeat("a", 63), "", ""},
+		"name of 64 characters":      {strings.Repeat("a", 64), "", ""},
+		"unqualified org":            {team, "org", ""},
+		"organisation is team":       {team, team, ""},
+		"not a label key":            {"example.com/not a key", "", ""},
+		"prefix over 253 characters": {strings.Repeat("a", 254) + "/team", "", ""},
+		"organisation not a key":     {team, "example.com/", ""},
+		"two slashes":                {"example.com/a/b", "", ""},
+		"empty prefix":               {"/team", "", ""},
+		"upper-case prefix":          {"Example.com/team", "", ""},
+		"upper-case name":            {"example.com/Team_1.x", "", ""},
+		"name ends with a dash":      {"example.com/team-", "", ""},
+		// The level key (decision 25): optional, the same rules, and it
+		// differs from the team and organisation keys.
+		"three keys":            {team, org, level},
+		"team and level":        {team, "", level},
+		"unqualified level":     {team, "", "gpu"},
+		"reserved level":        {team, "", "openshift.io/level"},
+		"level not a key":       {team, "", "bad level!"},
+		"level is team":         {team, "", team},
+		"level is organisation": {team, org, org},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := teams.ParseKeys(c.team, c.org, "")
-			got := strings.TrimSpace(runAwk(t, program, c.team+"\n"+c.org+"\n"))
+			_, err := teams.ParseKeys(c.team, c.org, c.level)
+			got := strings.TrimSpace(runAwk(t, program, c.team+"\n"+c.org+"\n"+c.level+"\n"))
 			if (got == "ok") != (err == nil) || (err != nil && !strings.HasPrefix(got, "bad ")) {
-				t.Errorf("preflight says %q, ParseKeys(%q, %q) says %v", got, c.team, c.org, err)
+				t.Errorf("preflight says %q, ParseKeys(%q, %q, %q) says %v", got, c.team, c.org, c.level, err)
 			}
 		})
 	}

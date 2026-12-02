@@ -1002,8 +1002,9 @@ else
   fi
 fi
 
-# The rules of internal/teams ParseKeys, on two lines: the team key, then
-# the organisation key (empty: off). Prints ok, or "bad " and the reason.
+# The rules of internal/teams ParseKeys, on three lines: the team key, the
+# organisation key (empty: off), the level key (empty: none). Prints ok, or
+# "bad " and the reason.
 IFS= read -r -d '' tk_awk <<'AWK' || true
 # qualified(k): "" when k is a label key (IsQualifiedName), else why not.
 function qualified(k,   n, part, name) {
@@ -1033,10 +1034,14 @@ function check(what, k,   why, n, part, i, r) {
 }
 NR == 1 { team = $0 }
 NR == 2 { org = $0 }
+NR == 3 { level = $0 }
 END {
   why = check("teamLabel", team)
   if (why == "" && org != "") why = check("organisationLabel", org)
   if (why == "" && org != "" && org == team) why = "organisationLabel and teamLabel are both \"" team "\": they must differ"
+  if (why == "" && level != "") why = check("levelLabel", level)
+  if (why == "" && level != "" && level == team) why = "levelLabel and teamLabel are both \"" team "\": they must differ"
+  if (why == "" && level != "" && level == org) why = "levelLabel and organisationLabel are both \"" org "\": they must differ"
   print (why == "" ? "ok" : "bad " why)
 }
 AWK
@@ -1091,7 +1096,8 @@ else
   # differs refuses the controller's pods and claims, or opens its fence.
   ag_team="$(printf '%s\n' "$ag_out" | sed -n 's/^configmap [^ ]* teamlabel //p' | head -n 1)"
   ag_org="$(printf '%s\n' "$ag_out" | sed -n 's/^configmap [^ ]* orglabel //p' | head -n 1)"
-  ag_keys="$(printf '%s\n%s\n' "$ag_team" "$ag_org" | awk "$tk_awk")"
+  ag_level="$(printf '%s\n' "$ag_out" | sed -n 's/^configmap [^ ]* levellabel //p' | head -n 1)"
+  ag_keys="$(printf '%s\n%s\n%s\n' "$ag_team" "$ag_org" "$ag_level" | awk "$tk_awk")"
   ag_lits="$(printf '%s\n' "$ag_out" | awk '$1 == "policy" && $3 == "teamlabel"')"
   ag_lit_missing=""
   for ag_p in controller-restrictions-pods controller-restrictions-claims gpureservation-team-policy namespace-label-fence; do
@@ -1101,7 +1107,7 @@ else
     v = $0; sub(/^policy [^ ]* teamlabel /, "", v)
     if (v != want) print $2 "=" (v == "BAD" ? "(not a quoted string)" : v)}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
   if [ "$ag_keys" != ok ]; then
-    fail "the parameter ConfigMap's ${ag_keys#bad }: set teamLabel (and organisationLabel, or leave it empty) to a label key that only cluster administrators set, outside kubernetes.io, k8s.io and openshift.io"
+    fail "the parameter ConfigMap's ${ag_keys#bad }: set teamLabel (and organisationLabel and levelLabel, or leave them empty; the three differ) to a label key that only cluster administrators set, outside kubernetes.io, k8s.io and openshift.io"
   elif [ -n "$ag_lit_missing" ]; then
     fail "no teamLabel literal in: $ag_lit_missing in the rendered overlay; each must equal the parameter ConfigMap's teamLabel ($ag_team)"
   elif [ -n "$ag_lit_bad" ]; then
@@ -1114,7 +1120,6 @@ else
   # ConfigMap's organisationLabel and levelLabel (its team literal is
   # checked above). A literal that differs lets a portal token change
   # another label, or refuses the portal's writes.
-  ag_level="$(printf '%s\n' "$ag_out" | sed -n 's/^configmap [^ ]* levellabel //p' | head -n 1)"
   ag_f_org="$(printf '%s\n' "$ag_out" | awk '$1 == "policy" && $2 == "namespace-label-fence" && $3 == "orglabel" {print "x" $4; exit}')"
   ag_f_level="$(printf '%s\n' "$ag_out" | awk '$1 == "policy" && $2 == "namespace-label-fence" && $3 == "levellabel" {print "x" $4; exit}')"
   if [ -z "$ag_f_org" ] || [ -z "$ag_f_level" ]; then
