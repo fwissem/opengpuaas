@@ -552,8 +552,9 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	// PoolAccess and WithinQuota conditions in the same way.
 	rules := r.poolRules(ctx, &ga, team)
 	// The maximum of the namespace's level bounds an extension (decision
-	// 20); while it is not known (no level, the namespace not read) an
-	// extension is held and DurationAllowed is Unknown.
+	// 20); while it is not known an extension is held: DurationAllowed is
+	// Unknown without a level or maximum, and kept as it was while the
+	// namespace cannot be read.
 	settings := r.teamPublisher.Settings()
 	_, maximum := levelMaximum(settings, ns)
 	pending := r.applyDuration(&ga, maximum, poolErr == nil && poolOn && team.renewable() && rules.renewable() && maximum > 0)
@@ -1552,7 +1553,8 @@ func (r *GPUReservationReconciler) applyExpiry(ga *v1alpha1.GPUReservation, expi
 
 // switchState is a switch an admitted assignment depends on, reported by
 // one condition: the namespace's team access (TeamAccess), the pool's
-// spec.enabled (PoolEnabled).
+// spec.enabled (PoolEnabled), the pool rules (PoolAccess, WithinQuota) and
+// the level's maximum (DurationAllowed).
 type switchState struct {
 	condition           string
 	onReason, offReason string
