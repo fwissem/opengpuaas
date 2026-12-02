@@ -75,7 +75,7 @@ func main() {
 	cfg.Pools = controller.ParsePools(pools)
 	cfg.AllocationPodTolerationKeys = controller.ParseTolerationKeys(tolerations)
 	cfg.ExpiryGrace = &expiryGrace
-	cfg.Activity.UUIDAttributes = controller.ParsePools(activityUUID)
+	cfg.Activity.UUIDAttributes = controller.SplitList(activityUUID)
 
 	handler := slog.NewJSONHandler(os.Stderr, nil)
 	logger := slog.New(handler)

@@ -189,7 +189,7 @@ func (a *ActivityConfig) validate(params types.NamespacedName) []error {
 		errs = append(errs, fmt.Errorf("activity interval must be from %s to %s, got %s", MinActivityInterval, MaxActivityInterval, a.Interval))
 	}
 	if len(a.UUIDAttributes) == 0 {
-		a.UUIDAttributes = ParsePools(DefaultActivityUUIDAttributes)
+		a.UUIDAttributes = SplitList(DefaultActivityUUIDAttributes)
 	}
 	names := slices.Clone(a.UUIDAttributes)
 	if a.InstanceAttribute != "" {
@@ -230,17 +230,21 @@ const (
 
 // ParseTolerationKeys splits the comma-separated taint keys of
 // --allocation-pod-tolerations, dropping blanks.
-func ParseTolerationKeys(s string) []string { return ParsePools(s) }
+func ParseTolerationKeys(s string) []string { return SplitList(s) }
 
 // ParsePools splits a comma-separated list of pools, dropping blanks.
-func ParsePools(s string) []string {
-	var pools []string
+func ParsePools(s string) []string { return SplitList(s) }
+
+// SplitList splits a comma-separated list, trimming the entries and dropping
+// blanks; nil when none is left.
+func SplitList(s string) []string {
+	var out []string
 	for p := range strings.SplitSeq(s, ",") {
 		if p = strings.TrimSpace(p); p != "" {
-			pools = append(pools, p)
+			out = append(out, p)
 		}
 	}
-	return pools
+	return out
 }
 
 // attributeIdentifier is a DRA attribute name without its domain: a C
