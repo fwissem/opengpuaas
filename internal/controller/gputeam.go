@@ -535,10 +535,12 @@ func (p *TeamPublisher) publish(ctx context.Context) error {
 }
 
 // teamUsage is what the status's usage is computed from: the listed pools
-// with their GPUPools, and the memory each team holds in each pool.
+// with their GPUPools, the memory each team holds in each pool, and its
+// active Lifetimes there (lifetimeHoldings).
 type teamUsage struct {
-	catalog *pools.Catalog
-	held    map[string]map[string][]quota.Holding
+	catalog  *pools.Catalog
+	held     map[string]map[string][]quota.Holding
+	lifetime map[string]map[string][]quota.Holding
 	// levels rank the namespaces' levels.
 	levels teams.Levels
 }
@@ -555,13 +557,18 @@ func (p *TeamPublisher) readUsage(ctx context.Context, resolved *teams.Teams) (t
 		return teamUsage{}, fmt.Errorf("list GPUReservations: %w", err)
 	}
 	teamOf := func(ns string) (string, error) { m, _ := resolved.Of(ns); return m.Team, nil }
-	held, err := holdings(teamOf, "", gas.Items, "", claimHeld(ctx, p.reader), pools.ChargedCardMemories(gps.Items), false)
+	cardMemory := pools.ChargedCardMemories(gps.Items)
+	held, err := holdings(teamOf, "", gas.Items, "", claimHeld(ctx, p.reader), cardMemory, false)
+	if err != nil {
+		return teamUsage{}, err
+	}
+	life, err := lifetimeHoldings(teamOf, gas.Items, cardMemory, false)
 	if err != nil {
 		return teamUsage{}, err
 	}
 	s := p.Settings()
 	opts := pools.CatalogOptions{NewPoolsDefault: s.NewPoolsDefault, Levels: s.Levels}
-	return teamUsage{catalog: pools.NewCatalog(p.pools, gps.Items, nil, opts), held: held, levels: s.Levels}, nil
+	return teamUsage{catalog: pools.NewCatalog(p.pools, gps.Items, nil, opts), held: held, lifetime: life, levels: s.Levels}, nil
 }
 
 // teamRank is the rank of a team view (its GPUTeam status, the metrics) of
@@ -601,6 +608,11 @@ func poolUsages(team string, policy teams.Policy, u teamUsage, nsRank int,
 			l := a.Limit.DeepCopy()
 			pu.Limit = &l
 		}
+		// The active Lifetimes, within the team quota, against the lifetime limit.
+		lifeLimit := a.LifetimeLimit.DeepCopy()
+		lifeUsed, lifeOver, _ := quota.Usage(quota.Limits{Team: &lifeLimit}, u.lifetime[a.Pool][team])
+		pu.LifetimeLimit, pu.LifetimeUsed = &lifeLimit, &lifeUsed
+		over = over || lifeOver
 		by = slices.DeleteFunc(by, func(n quota.NamespaceUse) bool { return !member(n.Namespace) })
 		for _, n := range by[:min(len(by), v1alpha1.MaxTeamNamespaces)] {
 			nu := v1alpha1.NamespaceUsage{Namespace: n.Namespace, Used: n.Used, Cap: n.Cap}

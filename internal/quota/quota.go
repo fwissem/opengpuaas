@@ -30,10 +30,9 @@ type Holding struct {
 // HoldingOf is the holding of a reservation, the one place every holding is
 // built: its namespace and what it counts (MemoryOf: spec.memory, or its
 // whole cards times cardMemory, the pool's card memory); lifetime says
-// whether it is an active Lifetime (reservation.LifetimeActive; false until
-// 7k3 activates any). ok is false for whole cards whose card memory is not
-// known: the holding then counts 0, and a caller deciding quota must not use
-// it (fail closed).
+// whether it is an active Lifetime (reservation.LifetimeActive). ok is false
+// for whole cards whose card memory is not known: the holding then counts 0,
+// and a caller deciding quota must not use it (fail closed).
 func HoldingOf(ga *v1alpha1.GPUReservation, lifetime bool, cardMemory *resource.Quantity) (Holding, bool) {
 	memory, ok := MemoryOf(ga, cardMemory)
 	return Holding{Namespace: ga.Namespace, Memory: memory, Lifetime: lifetime}, ok
