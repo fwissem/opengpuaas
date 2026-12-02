@@ -662,7 +662,7 @@ func TestAssignmentRejectsUnknownPool(t *testing.T) {
 		return g.Status.Phase == v1alpha1.PhaseFailed &&
 			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonUnknownPool)
 	})
-	want := "pool other.example.com is not offered; pools: " + testDeviceClass + ", " + testPoolB
+	want := "pool other.example.com is not offered; pools: " + testPoolList
 	if msg := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionReserved).Message; msg != want {
 		t.Errorf("rejection message = %q, want %q", msg, want)
 	}

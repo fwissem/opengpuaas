@@ -41,14 +41,16 @@ import (
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
-// Test configuration of the controller under test. The two pools stand for
-// two card models; each DeviceClass selects the driver of the same name, as
+// Test configuration of the controller under test. The three pools stand for
+// three card models; each DeviceClass selects the driver of the same name, as
 // the simulated driver's classes do.
 const (
 	testDeviceClass = "gpu-a.example.com"
 	testDriver      = "gpu-a.example.com"
 	testPoolB       = "gpu-b.example.com"
 	testDriverB     = "gpu-b.example.com"
+	testPoolC       = "gpu-c.example.com"
+	testDriverC     = "gpu-c.example.com"
 	// testTeamLabel is the team label key of deploy/base (params.yaml
 	// teamLabel); the suite labels a namespace with its own name as the team.
 	testTeamLabel   = teams.DefaultTeamKey
@@ -72,10 +74,16 @@ const (
 	testCardA     = "GPU-A-0"
 	testModelB    = "SIM-B-80GB"
 	testCardB     = "GPU-B-0"
+	testModelC    = "SIM-C-80GB"
+	testCardC     = "GPU-C-0"
+	testCardC1    = "GPU-C-1"
 )
 
 // testPools is the controller's --pools.
-var testPools = []string{testDeviceClass, testPoolB}
+var testPools = []string{testDeviceClass, testPoolB, testPoolC}
+
+// testPoolList is testPools as the policies print it in a denial.
+var testPoolList = strings.Join(testPools, ", ")
 
 var (
 	// k8sClient acts as kube-system (see kubernetesIdentity).
@@ -289,18 +297,24 @@ func testLogger() logr.Logger {
 //     gpu-i-counters, which a separate slice of the same resource pool
 //     publishes. Pool b offers 40Gi and 80Gi, a card's full device and its
 //     partitions exclude each other, and with two cards packing is visible.
+//   - pool c, the same two cards; its class selects the full devices only,
+//     so it offers 80Gi and holds two whole cards.
 func createDeviceClasses() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	for _, p := range []struct{ class, driver, model string }{
-		{testDeviceClass, testDriver, testModelA},
-		{testPoolB, testDriverB, testModelB},
+	// Pool c's class selects the full 80Gi devices only, as the simulated
+	// driver's class does.
+	fullOnly := fmt.Sprintf(" && device.capacity[%q].memory.compareTo(quantity(\"80Gi\")) == 0", testDriverC)
+	for _, p := range []struct{ class, driver, model, extra string }{
+		{testDeviceClass, testDriver, testModelA, ""},
+		{testPoolB, testDriverB, testModelB, ""},
+		{testPoolC, testDriverC, testModelC, fullOnly},
 	} {
 		dc := &resourcev1.DeviceClass{
 			ObjectMeta: metav1.ObjectMeta{Name: p.class},
 			Spec: resourcev1.DeviceClassSpec{Selectors: []resourcev1.DeviceSelector{{
-				CEL: &resourcev1.CELDeviceSelector{Expression: fmt.Sprintf("device.driver == %q && device.attributes[%q].%s == %q",
-					p.driver, p.driver, testProductAttribute, p.model)},
+				CEL: &resourcev1.CELDeviceSelector{Expression: fmt.Sprintf("device.driver == %q && device.attributes[%q].%s == %q%s",
+					p.driver, p.driver, testProductAttribute, p.model, p.extra)},
 			}}},
 		}
 		if err := k8sClient.Create(ctx, dc); err != nil {
@@ -316,7 +330,7 @@ func createDeviceClasses() error {
 		return fmt.Errorf("create slice of %s: %w", testDriver, err)
 	}
 
-	for _, s := range poolBSlices() {
+	for _, s := range append(poolBSlices(), poolCSlices()...) {
 		if err := k8sClient.Create(ctx, s); err != nil {
 			return fmt.Errorf("create slice %s: %w", s.Name, err)
 		}
@@ -344,20 +358,33 @@ func gpuCounters(memory string, compute int64) map[string]resourcev1.Counter {
 // driver: two cards, each with two 40Gi partitions and the full 80Gi device
 // consuming the card's counter set.
 func poolBSlices() []*resourcev1.ResourceSlice {
+	return twoCardSlices(testDriverB, testModelB, testCardB, testCardB1)
+}
+
+// poolCSlices are the slices of pool c's driver: two cards of the same shape
+// as pool b's; the pool's class selects their full devices only.
+func poolCSlices() []*resourcev1.ResourceSlice {
+	return twoCardSlices(testDriverC, testModelC, testCardC, testCardC1)
+}
+
+// twoCardSlices are the counter slice and the device slice of a driver whose
+// pool has two cards, card0 on counter set testCounterSetB and card1 on
+// testCounterSetB1, each with two 40Gi partitions and a full 80Gi device.
+func twoCardSlices(driver, model, card0, card1 string) []*resourcev1.ResourceSlice {
 	device := func(name, card, set, memory string, compute int64) resourcev1.Device {
-		d := testDevice(name, testModelB, card, memory)
+		d := testDevice(name, model, card, memory)
 		d.ConsumesCounters = []resourcev1.DeviceCounterConsumption{{CounterSet: set, Counters: gpuCounters(memory, compute)}}
 		return d
 	}
-	devices := testSlice(testDriverB, testSlicePool,
-		device("gpu-0-partition-0", testCardB, testCounterSetB, "40Gi", 1),
-		device("gpu-0-partition-1", testCardB, testCounterSetB, "40Gi", 1),
-		device("gpu-0-full", testCardB, testCounterSetB, "80Gi", 2),
-		device("gpu-1-partition-0", testCardB1, testCounterSetB1, "40Gi", 1),
-		device("gpu-1-partition-1", testCardB1, testCounterSetB1, "40Gi", 1),
-		device("gpu-1-full", testCardB1, testCounterSetB1, "80Gi", 2))
+	devices := testSlice(driver, testSlicePool,
+		device("gpu-0-partition-0", card0, testCounterSetB, "40Gi", 1),
+		device("gpu-0-partition-1", card0, testCounterSetB, "40Gi", 1),
+		device("gpu-0-full", card0, testCounterSetB, "80Gi", 2),
+		device("gpu-1-partition-0", card1, testCounterSetB1, "40Gi", 1),
+		device("gpu-1-partition-1", card1, testCounterSetB1, "40Gi", 1),
+		device("gpu-1-full", card1, testCounterSetB1, "80Gi", 2))
 	devices.Spec.Pool.ResourceSliceCount = 2
-	counters := testSlice(testDriverB, testSlicePool)
+	counters := testSlice(driver, testSlicePool)
 	counters.Name += "-counters"
 	counters.Spec.Pool.ResourceSliceCount = 2
 	counters.Spec.SharedCounters = []resourcev1.CounterSet{

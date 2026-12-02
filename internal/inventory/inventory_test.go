@@ -318,6 +318,8 @@ func TestBuildSelectors(t *testing.T) {
 	}{
 		{"no selector selects every device of the driver", class(), "40Gi:2/2 80Gi:1/1"},
 		{"two selectors must both match", class(fmt.Sprintf("device.driver == %q", driver), `device.capacity["`+driver+`"].memory == quantity("40Gi")`), "40Gi:2/2"},
+		{"a whole-card class selects the full devices only", class(fmt.Sprintf(`device.driver == %q && device.attributes[%q].model == %q && device.capacity[%q].memory.compareTo(quantity("80Gi")) == 0`,
+			driver, driver, model, driver)), "80Gi:1/1"},
 		{"a selector on another driver matches nothing", class(`device.driver == "gpu-b.example.com"`), ""},
 		{"an attribute lookup that fails matches nothing", class(`device.attributes["` + driver + `"].missing == "x"`), ""},
 	}
