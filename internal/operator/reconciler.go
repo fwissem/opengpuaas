@@ -133,6 +133,8 @@ type Reconciler struct {
 	FenceSettle time.Duration
 	// TypeCheckWait overrides DefaultTypeCheckWait (tests).
 	TypeCheckWait time.Duration
+	// SettleRetry overrides waitShort between SettleFence's retries (tests).
+	SettleRetry time.Duration
 	// Now overrides time.Now (tests).
 	Now func() time.Time
 	// obsoletePruned is set once pruneObsoletePolicy has run in this process.
@@ -260,14 +262,21 @@ func (r *Reconciler) Protect(ctx context.Context) (*FenceRecord, error) {
 // SettleFence calls Protect until the record is settled or ctx ends: with
 // no OpenGPUaaS there is no reconcile to settle a record made at start.
 func (r *Reconciler) SettleFence(ctx context.Context) error {
+	var logged string // no OpenGPUaaS yet means no condition reports a failing Protect: say each distinct error once
 	for {
 		record, err := r.Protect(ctx)
 		wait := waitShort
+		if r.SettleRetry > 0 {
+			wait = r.SettleRetry
+		}
 		if err == nil {
 			if record == nil || record.Settled {
 				return nil
 			}
 			wait = max(time.Second, time.Until(record.RepairedAt.Add(r.fenceSettle())))
+		} else if msg := err.Error(); msg != logged {
+			logged = msg
+			ctrl.LoggerFrom(ctx).Error(err, "cannot settle the write protection of the OpenGPUaas; retrying", "policy", WriteProtectionPolicy)
 		}
 		select {
 		case <-ctx.Done():
