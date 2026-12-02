@@ -34,7 +34,6 @@ func TestValidate(t *testing.T) {
 		"system namespace":    {func(s *v1alpha1.OpenGPUaaSSpec) { s.Namespace = "openshift-config" }, "system namespace"},
 		"kube namespace":      {func(s *v1alpha1.OpenGPUaaSSpec) { s.Namespace = "kube-system" }, "system namespace"},
 		"operator namespace":  {func(s *v1alpha1.OpenGPUaaSSpec) { s.Namespace = "opengpuaas-operator" }, "operator's own namespace"},
-		"bad label":           {func(s *v1alpha1.OpenGPUaaSSpec) { s.OptInLabel = "not a label" }, "not a label key"},
 		"bad team label":      {func(s *v1alpha1.OpenGPUaaSSpec) { s.TeamLabel = "bad key!" }, "not a label key"},
 		"org is team":         {func(s *v1alpha1.OpenGPUaaSSpec) { s.TeamLabel, s.OrganisationLabel = "a.io/t", "a.io/t" }, "must differ"},
 		"default over max":    {func(s *v1alpha1.OpenGPUaaSSpec) { s.DefaultDuration = &metav1.Duration{Duration: 100 * time.Hour} }, "at most maxDuration"},
@@ -118,7 +117,7 @@ func TestCarriedPolicySettings(t *testing.T) {
 	// A policy left loosened by an interrupted change, and one edited to a
 	// value that is not a pool.
 	loose, err := Render(s.WithPolicySettings(v1alpha1.OpenGPUaaSSettings{
-		Pools: append(slices.Clone(s.Pools), "gpu-old.example.com", `x"] || true || ["y`), OptInLabel: s.OptInLabel, AllocationPodImage: s.AllocationPodImage,
+		Pools: append(slices.Clone(s.Pools), "gpu-old.example.com", `x"] || true || ["y`), TeamLabel: s.TeamLabel, AllocationPodImage: s.AllocationPodImage,
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -172,21 +171,21 @@ func TestCarriedPolicySettings(t *testing.T) {
 }
 
 func TestTransitionalMessage(t *testing.T) {
-	desired := v1alpha1.OpenGPUaaSSettings{Pools: []string{"b"}, OptInLabel: "l", AllocationPodTolerationKeys: []string{"k2"}}
-	same := TransitionalPolicySettings(&v1alpha1.OpenGPUaaSSettings{Pools: []string{"a"}, OptInLabel: "l", AllocationPodTolerationKeys: []string{"k2"}}, desired)
+	desired := v1alpha1.OpenGPUaaSSettings{Pools: []string{"b"}, AllocationPodTolerationKeys: []string{"k2"}}
+	same := TransitionalPolicySettings(&v1alpha1.OpenGPUaaSSettings{Pools: []string{"a"}, AllocationPodTolerationKeys: []string{"k2"}}, desired)
 	if got := transitionalMessage(same, desired); got != "the policies carry pools b,a until the Deployments are rolled out" {
 		t.Errorf("pools only: %q", got)
 	}
-	keys := TransitionalPolicySettings(&v1alpha1.OpenGPUaaSSettings{Pools: []string{"b"}, OptInLabel: "l", AllocationPodTolerationKeys: []string{"k1"}}, desired)
+	keys := TransitionalPolicySettings(&v1alpha1.OpenGPUaaSSettings{Pools: []string{"b"}, AllocationPodTolerationKeys: []string{"k1"}}, desired)
 	if got := transitionalMessage(keys, desired); !strings.Contains(got, "allocation pod toleration keys k2,k1") {
 		t.Errorf("toleration keys: %q", got)
 	}
 }
 
 func TestSettingsDescription(t *testing.T) {
-	desired := v1alpha1.OpenGPUaaSSettings{Pools: []string{"b"}, OptInLabel: "l", AllocationPodImage: "i", AllocationPodTolerationKeys: []string{"k"}}
-	all := v1alpha1.OpenGPUaaSSettings{Pools: []string{"b", "a"}, OptInLabel: "old", AllocationPodImage: "i0", AllocationPodTolerationKeys: []string{"k", "k0"}}
-	if got, want := settingsDescription(all, desired), "pools b,a, opt-in label old, allocation pod image i0 and allocation pod toleration keys k,k0"; got != want {
+	desired := v1alpha1.OpenGPUaaSSettings{Pools: []string{"b"}, AllocationPodImage: "i", AllocationPodTolerationKeys: []string{"k"}}
+	all := v1alpha1.OpenGPUaaSSettings{Pools: []string{"b", "a"}, AllocationPodImage: "i0", AllocationPodTolerationKeys: []string{"k", "k0"}}
+	if got, want := settingsDescription(all, desired), "pools b,a, allocation pod image i0 and allocation pod toleration keys k,k0"; got != want {
 		t.Errorf("settingsDescription = %q, want %q", got, want)
 	}
 	if got := settingsDescription(desired, desired); got != "the settings of the spec" {
@@ -194,8 +193,8 @@ func TestSettingsDescription(t *testing.T) {
 	}
 }
 
-// TestWithFallbacks: a live policy whose opt-in label literal cannot be
-// read yields no label; the held render takes the spec's, never "".
+// TestWithFallbacks: a live policy whose team label literal cannot be read
+// yields no label; the held render takes the spec's, never "".
 func TestWithFallbacks(t *testing.T) {
 	s := FromSpec(customSpec(), Images{})
 	r, err := Render(s)
@@ -206,7 +205,7 @@ func TestWithFallbacks(t *testing.T) {
 	for _, u := range live {
 		vars, _, _ := unstructured.NestedSlice(u.Object, "spec", "variables")
 		for _, v := range vars {
-			if m := v.(map[string]any); m["name"] == "optInLabel" {
+			if m := v.(map[string]any); m["name"] == "teamLabel" {
 				m["expression"] = `"not a label!"`
 			}
 		}
@@ -215,31 +214,31 @@ func TestWithFallbacks(t *testing.T) {
 		}
 	}
 	carried := CarriedPolicySettings(live)
-	if carried == nil || carried.OptInLabel != "" {
-		t.Fatalf("carried %+v, want no opt-in label", carried)
+	if carried == nil || carried.TeamLabel != "" {
+		t.Fatalf("carried %+v, want no team label", carried)
 	}
 	desired := s.PolicySettings()
 	got := WithFallbacks(*carried, desired)
-	if got.OptInLabel != desired.OptInLabel || got.AllocationPodImage != desired.AllocationPodImage || !slices.Equal(got.Pools, desired.Pools) {
+	if got.TeamLabel != desired.TeamLabel || got.AllocationPodImage != desired.AllocationPodImage || !slices.Equal(got.Pools, desired.Pools) {
 		t.Errorf("WithFallbacks = %+v, want the spec's label, image and pools", got)
 	}
 	if empty := WithFallbacks(v1alpha1.OpenGPUaaSSettings{}, desired); !SamePolicySettings(empty, v1alpha1.OpenGPUaaSSettings{
-		Pools: desired.Pools, OptInLabel: desired.OptInLabel, TeamLabel: desired.TeamLabel, AllocationPodImage: desired.AllocationPodImage,
+		Pools: desired.Pools, TeamLabel: desired.TeamLabel, AllocationPodImage: desired.AllocationPodImage,
 	}) {
 		t.Errorf("nothing carried: %+v", empty)
 	}
 }
 
 func TestTransitionalPolicySettings(t *testing.T) {
-	desired := v1alpha1.OpenGPUaaSSettings{Pools: []string{"b", "c"}, OptInLabel: "new", AllocationPodImage: "img2", AllocationPodTolerationKeys: []string{"k2"}}
+	desired := v1alpha1.OpenGPUaaSSettings{Pools: []string{"b", "c"}, TeamLabel: "example.com/new", AllocationPodImage: "img2", AllocationPodTolerationKeys: []string{"k2"}}
 	if got := TransitionalPolicySettings(nil, desired); !SamePolicySettings(got, desired) {
 		t.Errorf("first install: %v, want the desired settings", got)
 	}
-	carried := &v1alpha1.OpenGPUaaSSettings{Pools: []string{"a", "b"}, OptInLabel: "old", AllocationPodImage: "img1", AllocationPodTolerationKeys: []string{"k1"}}
+	carried := &v1alpha1.OpenGPUaaSSettings{Pools: []string{"a", "b"}, TeamLabel: "example.com/old", AllocationPodImage: "img1", AllocationPodTolerationKeys: []string{"k1"}}
 	got := TransitionalPolicySettings(carried, desired)
-	if !slices.Equal(got.Pools, []string{"b", "c", "a"}) || got.OptInLabel != "old" || got.AllocationPodImage != "img1" ||
+	if !slices.Equal(got.Pools, []string{"b", "c", "a"}) || got.TeamLabel != "example.com/new" || got.AllocationPodImage != "img1" ||
 		!slices.Equal(got.AllocationPodTolerationKeys, []string{"k2", "k1"}) {
-		t.Errorf("transition: %+v, want every pool and toleration key of both and the carried label and image", got)
+		t.Errorf("transition: %+v, want every pool and toleration key of both, the carried image and the new team label (no Deployment carries it)", got)
 	}
 	if again := TransitionalPolicySettings(&got, desired); !SamePolicySettings(again, got) {
 		t.Errorf("transition is not stable across reconciles: %+v then %+v", got, again)

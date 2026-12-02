@@ -61,9 +61,9 @@
 {{end}}
 {{define "nonamespace"}}
 <section class="card">
-  <h2>No namespace is enabled for you</h2>
-  <p>No namespace you can deploy to is enabled for GPU assignments yet.</p>
-  <p>A portal administrator or cluster administrator must enable the namespace for GPU assignments and give it a GPU quota for at least one pool (portal administrators do both from the Admin view).</p>
+  <h2>No namespace with a team for you</h2>
+  <p>No namespace you can deploy to has a team yet, so none can get GPUs.</p>
+  <p>A cluster administrator must give the namespace a team (its team label), and a portal administrator a GPU quota for at least one pool (from the Admin view).</p>
   <p>Meanwhile, see which pools and slice sizes the cluster offers in the <a href="/inventory">Inventory</a>. <a href="/help">How to get GPU access</a></p>
 </section>
 {{end}}

@@ -73,6 +73,14 @@ replacements:
         options:
           delimiter: '"'
           index: 1
+      - select:
+          kind: ValidatingAdmissionPolicy
+          name: gpureservation-team-policy
+        fieldPaths:
+          - spec.variables.[name=teamLabel].expression
+        options:
+          delimiter: '"'
+          index: 1
 # The portal's two Secrets are not part of any overlay (no secret in a
 # repository, public or private). Create them once, in the application's
 # namespace, and give the OAuth client opengpuaas the same client secret
@@ -154,8 +162,8 @@ replacements:
 # deploy/base/controller/deployment.yaml, the index 10 that of --packing,
 # the index 11 that of --serialize-per-pool, the index 12 that of
 # --serialize-timeout, the index 13 that of --position-attribute, the
-# index 14 that of --position-preference (the metrics certificate directory
-# follows it, then --allocation-pod-tolerations at index 16, below).
+# index 14 that of --position-preference (--allocation-pod-tolerations
+# follows it at index 15, below).
 # --packing=least-remaining, the default, makes each claim prefer the card
 # with the least remaining capacity that can take it, then any card;
 # --packing=none lets the scheduler pick any card. The admission policies
@@ -200,11 +208,11 @@ replacements:
 #   # GPU nodes with a taint (the NVIDIA GPU Operator's practice is
 #   # nvidia.com/gpu=present:NoSchedule): the allocation pod must land on
 #   # the node of the claim's device, so it tolerates these taint keys
-#   # (comma-separated; each an Exists toleration of every effect). Index 16
+#   # (comma-separated; each an Exists toleration of every effect). Index 15
 #   # is --allocation-pod-tolerations; the policy controller-restrictions-pods
 #   # must list the same keys in variables[3] (below), or it refuses the pod.
 #       - op: replace
-#         path: /spec/template/spec/containers/0/args/16
+#         path: /spec/template/spec/containers/0/args/15
 #         value: --allocation-pod-tolerations=nvidia.com/gpu
 #   # The portal shows the same pools and attributes. Index 10 is --pools in
 #   # the args of deploy/base/portal/deployment.yaml, 11 --product-attribute
@@ -222,10 +230,13 @@ replacements:
 # controller's args must change them there too, or the policies refuse the
 # controller's allocation pods and claims, or the users' requests:
 #  - gpureservation-policy reads the ConfigMap opengpuaas-policy-params
-#    (deploy/base/policies/params.yaml): pools (comma-separated), optInLabel, maxDuration,
-#    controllerServiceAccount, portalServiceAccount;
+#    (deploy/base/policies/params.yaml): pools (comma-separated), teamLabel,
+#    organisationLabel, maxDuration, controllerServiceAccount,
+#    portalServiceAccount;
 #  - gpureservation-pool-policy reads the GPUPool objects, which the
 #    controller creates (one per pool in --pools); nothing to patch;
+#  - gpureservation-team-policy reads the GPUTeam objects; its teamLabel
+#    literal is set by the replacements above;
 #  - the other policies take no parameters (a broken ConfigMap must not block
 #    pod and claim writes cluster-wide); their settings are literal CEL
 #    variables, the first entries of spec.variables, patched by index.
@@ -318,10 +329,10 @@ replacements:
 #       - op: replace
 #         path: /spec/variables/0/expression
 #         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
-#   # variables[0] controllerServiceAccount, [1] optInLabel,
-#   # [3] allocationPodTolerationKeys (the keys of --allocation-pod-tolerations,
+#   # variables[0] controllerServiceAccount, [3] allocationPodTolerationKeys (the keys of --allocation-pod-tolerations,
 #   # a CEL list of strings in the same order; [] in deploy/base). [2]
-#   # allocationPodImage is the project image: the replacements above set it.
+#   # allocationPodImage is the project image and [1] teamLabel the team
+#   # label key: the replacements above set both.
 #   - target:
 #       kind: ValidatingAdmissionPolicy
 #       name: controller-restrictions-pods
@@ -330,12 +341,10 @@ replacements:
 #         path: /spec/variables/0/expression
 #         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
 #       - op: replace
-#         path: /spec/variables/1/expression
-#         value: '"opengpuaas/enabled"'
-#       - op: replace
 #         path: /spec/variables/3/expression
 #         value: '["nvidia.com/gpu"]'
-#   # variables[0] controllerServiceAccount, [1] optInLabel, [2] pools
+#   # variables[0] controllerServiceAccount, [2] pools ([1] teamLabel: the
+#   # replacements above set it)
 #   - target:
 #       kind: ValidatingAdmissionPolicy
 #       name: controller-restrictions-claims
@@ -343,9 +352,6 @@ replacements:
 #       - op: replace
 #         path: /spec/variables/0/expression
 #         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
-#       - op: replace
-#         path: /spec/variables/1/expression
-#         value: '"opengpuaas/enabled"'
 #       - op: replace
 #         path: /spec/variables/2/expression
 #         value: '["gpu-a.example.com", "gpu-b.example.com"]'

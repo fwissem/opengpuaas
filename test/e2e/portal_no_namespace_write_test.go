@@ -61,6 +61,6 @@ func TestPortalHasNoNamespaceWrite(t *testing.T) {
 
 	ns := newTestNamespace(t, "e2e-portal-nowrite")
 	wantRefusal(t, "as the portal, a dry-run patch of a namespace",
-		clientAs(t, portalSA).Patch(ctx, namespaceRef(ns), metadataPatch("labels", optInLabel, "true"), client.DryRunAll),
+		clientAs(t, portalSA).Patch(ctx, namespaceRef(ns), metadataPatch("labels", teamKey(t), "a-team"), client.DryRunAll),
 		refusal{messages: []string{`User "` + portalSA + `" cannot patch resource "namespaces"`}})
 }

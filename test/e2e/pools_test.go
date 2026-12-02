@@ -85,7 +85,7 @@ func TestSecondPoolReserves(t *testing.T) {
 		t.Fatalf("the controller does not offer %s (--pools=%s)", secondPool, strings.Join(pools, ","))
 	}
 	ns := newTestNamespace(t, "pool-b")
-	optIn(t, ns)
+	joinTeam(t, ns)
 
 	ga := newAssignment(ns, "e2e-pool-b")
 	ga.Spec.Pool = secondPool
@@ -112,7 +112,7 @@ func TestUnknownPoolRejected(t *testing.T) {
 	requireAssignmentAPI(t)
 	pools := deployedPools(t)
 	ns := newTestNamespace(t, "pool-unknown")
-	optIn(t, ns)
+	joinTeam(t, ns)
 
 	ga := newAssignment(ns, "e2e-unknown-pool")
 	ga.Spec.Pool = "not-offered.example.com"

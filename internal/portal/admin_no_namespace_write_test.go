@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // The portal writes no namespace (step 5b): the Enable, Disable and maximum
@@ -32,7 +34,7 @@ func TestAdminQuotasPageHasNoNamespaceForm(t *testing.T) {
 			t.Errorf("the page still holds %q", bad)
 		}
 	}
-	if want := "oc label --overwrite namespace other " + DefaultOptInLabel + "=true"; !strings.Contains(body, want) {
+	if want := "oc label namespace other " + teams.DefaultTeamKey + "=&lt;team&gt;"; !strings.Contains(body, want) {
 		t.Errorf("the page lacks the cluster administrator's hint %q", want)
 	}
 }

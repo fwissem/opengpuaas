@@ -38,7 +38,6 @@ func TestFlagDefaults(t *testing.T) {
 		Listen:               "127.0.0.1:8080",
 		ProbeAddr:            ":8081",
 		MetricsAddr:          "127.0.0.1:8082",
-		OptInLabel:           "opengpuaas/enabled",
 		UserHeader:           "X-Forwarded-User",
 		TokenHeader:          "X-Forwarded-Access-Token",
 		RequiredScopes:       []string{"user:info", "user:check-access"},

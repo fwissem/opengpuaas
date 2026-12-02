@@ -7,7 +7,7 @@ OpenGPUaaS lets users of an OpenShift cluster claim GPU slices through Kubernete
 - A user asks for a slice of a given size from a pool (one pool per card model) for a limited time, either in the portal or with a `GPUReservation` manifest.
 - The controller creates a named `ResourceClaim` in the user's namespace and keeps it reserved for the whole assignment, so the slice stays allocated while pods come and go. User pods reference the claim by name.
 - OpenShift decides who may do what: the portal resolves the user's identity from the OpenShift access token (a TokenReview) and asks the API server what the user may do. Administrators hold the `opengpuaas-admin` cluster role.
-- Admission policies keep GPU claims under the control of the controller, so users cannot hold GPUs outside the rules (quota per pool, duration limits, opt-in namespaces).
+- Admission policies keep GPU claims under the control of the controller, so users cannot hold GPUs outside the rules (quota per pool, duration limits, namespaces with a team).
 - Cards are filled so that whole cards stay free for large requests (packing), and cards can be reserved for whole-card use.
 - Users renew and release their assignments in the portal; the portal checks the same rights `oc` would and asks for a confirmation before it releases a slice that pods use. Every page has Sign out, a refused request gets a page that says why and what to do, and a Help page explains how GPU access works.
 - An expired assignment is deleted three days after its expiry by default (`--expiry-grace`); the controller first stops, gracefully, the pods that still use its claim.
@@ -37,7 +37,7 @@ You need an OpenShift cluster (4.21 or later, or 5.x) that serves `resource.k8s.
 
 1. Copy `deploy/overlays/example` to a private location and fill in the image digests, pools and attributes.
 2. Run `scripts/preflight.sh <overlay>`, then `scripts/install.sh --admin-user <name> <overlay>` to make that user a portal administrator.
-3. Open the portal URL the installer prints. As the administrator, enable a namespace and give it a GPU quota for a pool on the Admin page "Namespaces and quotas" (or label it `opengpuaas/enabled=true` and create the quota with `oc`).
+3. Open the portal URL the installer prints. As the cluster administrator, give a namespace a team (`oc label namespace <namespace> opengpuaas.io/team=<team>`), then give it a GPU quota for a pool on the Admin page "Namespaces and quotas" (or create the quota with `oc`).
 
 The full steps are in [docs/install.md](docs/install.md).
 

@@ -685,9 +685,11 @@ Next steps for the cluster administrator:
   1. Add or remove portal administrators at any time:
        scripts/grant-admin.sh --user <user> --group <group>
        scripts/grant-admin.sh --remove --user <user>
-  2. Opt in each namespace whose users may request GPUs, with the label key
-     set in your overlay (opengpuaas/enabled unless you changed it):
-       oc label namespace <namespace> opengpuaas/enabled=true
+  2. Give each namespace whose users may request GPUs a team, with the team
+     label key of your overlay (data.teamLabel of opengpuaas-policy-params,
+     opengpuaas.io/team unless you changed it); a namespace without a team
+     gets no GPU:
+       oc label namespace <namespace> opengpuaas.io/team=<team>
   3. Metrics: the platform Prometheus scrapes the controller and the portal
      within a few minutes; check in the console (Observe, Targets) or with
        up{namespace="$ns"}

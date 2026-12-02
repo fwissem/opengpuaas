@@ -229,13 +229,6 @@ spec:
                     type: array
                     x-kubernetes-list-type: atomic
                 type: object
-              optInLabel:
-                default: opengpuaas/enabled
-                description: |-
-                  OptInLabel is the namespace label key that must be "true" for a
-                  namespace to request GPUs.
-                maxLength: 317
-                type: string
               organisationLabel:
                 description: |-
                   OrganisationLabel is the optional namespace label key that groups
@@ -508,9 +501,11 @@ spec:
                 default: opengpuaas.io/team
                 description: |-
                   TeamLabel is the namespace label key whose value is the team of the
-                  namespace: a team is every namespace that carries the same value. A
+                  namespace: a team is every namespace that carries the same value, and a
+                  namespace gets GPUs only with a team (the label set, not empty). A
                   label key, with or without a prefix. The operator writes it into the policy
-                  parameters, which the controller and the portal read live. A prefix of
+                  parameters, which the controller and the portal read live, and into the
+                  literal variable teamLabel of the policies that take no parameters. A prefix of
                   kubernetes.io, k8s.io or openshift.io (or a subdomain of them) is
                   refused: the platform sets such labels on every namespace.
                 maxLength: 317
@@ -707,13 +702,6 @@ spec:
                         type: array
                         x-kubernetes-list-type: atomic
                     type: object
-                  optInLabel:
-                    default: opengpuaas/enabled
-                    description: |-
-                      OptInLabel is the namespace label key that must be "true" for a
-                      namespace to request GPUs.
-                    maxLength: 317
-                    type: string
                   organisationLabel:
                     description: |-
                       OrganisationLabel is the optional namespace label key that groups
@@ -987,9 +975,11 @@ spec:
                     default: opengpuaas.io/team
                     description: |-
                       TeamLabel is the namespace label key whose value is the team of the
-                      namespace: a team is every namespace that carries the same value. A
+                      namespace: a team is every namespace that carries the same value, and a
+                      namespace gets GPUs only with a team (the label set, not empty). A
                       label key, with or without a prefix. The operator writes it into the policy
-                      parameters, which the controller and the portal read live. A prefix of
+                      parameters, which the controller and the portal read live, and into the
+                      literal variable teamLabel of the policies that take no parameters. A prefix of
                       kubernetes.io, k8s.io or openshift.io (or a subdomain of them) is
                       refused: the platform sets such labels on every namespace.
                     maxLength: 317
@@ -1099,8 +1089,6 @@ spec:
                       type: string
                     type: array
                     x-kubernetes-list-type: atomic
-                  optInLabel:
-                    type: string
                   pools:
                     items:
                       type: string

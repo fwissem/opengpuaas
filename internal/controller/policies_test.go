@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // These tests exercise the admission policies and roles of deploy/base,
@@ -183,18 +184,18 @@ func waitForAccess(t *testing.T, user, ns, verb, group, res string) {
 	})
 }
 
-// policyNamespace creates a namespace the gpureservation-policy binding
-// applies to, opted in when optIn, where alice has the edit role's rights on
+// policyNamespace creates a namespace the GPUReservation policies' bindings
+// apply to, with a team when teamed (its own name), where alice has the edit role's rights on
 // claims, pods and GPUReservations and the portal may write GPUReservations.
-func policyNamespace(t *testing.T, optIn bool, annotations map[string]string) string {
+func policyNamespace(t *testing.T, teamed bool, annotations map[string]string) string {
 	t.Helper()
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
 		Name:        "pol-" + randomSuffix(t),
 		Labels:      map[string]string{policyTestLabel: "true"},
 		Annotations: annotations,
 	}}
-	if optIn {
-		ns.Labels[testOptInLabel] = "true"
+	if teamed {
+		ns.Labels[testTeamLabel] = ns.Name
 	}
 	if err := adminClient.Create(testCtx(t), ns); err != nil {
 		t.Fatalf("create namespace: %v", err)
@@ -208,20 +209,32 @@ func policyNamespace(t *testing.T, optIn bool, annotations map[string]string) st
 	return ns.Name
 }
 
-func setOptIn(t *testing.T, ns string, optIn bool) {
+// setTeam sets the team label of ns to team, as a cluster administrator
+// does; an empty team is an empty value, not a missing label (removeTeam).
+func setTeam(t *testing.T, ns, team string) {
+	t.Helper()
+	changeTeam(t, ns, func(l map[string]string) { l[testTeamLabel] = team })
+}
+
+// removeTeam removes the team label of ns.
+func removeTeam(t *testing.T, ns string) {
+	t.Helper()
+	changeTeam(t, ns, func(l map[string]string) { delete(l, testTeamLabel) })
+}
+
+func changeTeam(t *testing.T, ns string, change func(map[string]string)) {
 	t.Helper()
 	ctx := testCtx(t)
 	var obj corev1.Namespace
 	if err := adminClient.Get(ctx, client.ObjectKey{Name: ns}, &obj); err != nil {
 		t.Fatal(err)
 	}
-	if optIn {
-		obj.Labels[testOptInLabel] = "true"
-	} else {
-		delete(obj.Labels, testOptInLabel)
+	if obj.Labels == nil {
+		obj.Labels = map[string]string{}
 	}
+	change(obj.Labels)
 	if err := adminClient.Update(ctx, &obj); err != nil {
-		t.Fatalf("change opt-in of %s: %v", ns, err)
+		t.Fatalf("change the team of %s: %v", ns, err)
 	}
 }
 
@@ -330,7 +343,7 @@ func TestPolicyUserCannotWriteGPUClaims(t *testing.T) {
 	on := policyNamespace(t, true, nil)
 	off := policyNamespace(t, false, nil)
 
-	// GPU claims and templates are protected in every namespace, opted in or not.
+	// GPU claims and templates are protected in every namespace, with a team or not.
 	for _, ns := range []string{on, off} {
 		for _, obj := range []client.Object{
 			plainClaim(ns, "mine"), templateOf(plainClaim(ns, "mine")),
@@ -636,6 +649,8 @@ func TestPolicyControllerPodCreate(t *testing.T) {
 	controller := clientAs(t, controllerIdentity)
 	on := policyNamespace(t, true, nil)
 	off := policyNamespace(t, false, nil)
+	empty := policyNamespace(t, false, nil)
+	setTeam(t, empty, "")
 
 	// The RuntimeClass admission plugin refuses an unknown class before the
 	// policies run, so the class the test names exists.
@@ -689,7 +704,8 @@ func TestPolicyControllerPodCreate(t *testing.T) {
 		mutate func(*corev1.Pod)
 		want   string
 	}{
-		{"namespace not opted in", func(p *corev1.Pod) { p.Namespace = off }, "may create pods only in namespaces labelled opengpuaas/enabled=true, and " + off + " is not"},
+		{"namespace without a team", func(p *corev1.Pod) { p.Namespace = off }, "may create pods only in namespaces with a team (label " + testTeamLabel + "), and " + off + " has none"},
+		{"namespace with an empty team label", func(p *corev1.Pod) { p.Namespace = empty }, "may create pods only in namespaces with a team (label " + testTeamLabel + "), and " + empty + " has none"},
 		{"no allocation label", func(p *corev1.Pod) { delete(p.Labels, LabelRole) }, "must carry the label opengpuaas.io/role=allocation"},
 		{"no owner reference", func(p *corev1.Pod) { p.OwnerReferences = nil }, "exactly one owner reference"},
 		{"second owner reference", func(p *corev1.Pod) {
@@ -856,7 +872,7 @@ func TestPolicyControllerPodDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := plainPod(on, "other")
-	// The same three in a namespace that is not (or no longer) opted in.
+	// The same three in a namespace that has no team (or no longer has one).
 	labelledOff := labelled.DeepCopy()
 	labelledOff.Namespace = off
 	ownedOff := plainPod(off, "owned")
@@ -873,25 +889,25 @@ func TestPolicyControllerPodDelete(t *testing.T) {
 	wantAllowed(t, "delete of a labelled allocation pod", controller.Delete(ctx, labelled, client.DryRunAll))
 	wantAllowed(t, "delete of an unlabelled pod controlled by a GPUReservation", controller.Delete(ctx, owned, client.DryRunAll))
 	wantDenied(t, "delete of another pod", controller.Delete(ctx, other, client.DryRunAll), "may delete only allocation pods")
-	// Deletion does not depend on the opt-in, so a release still works after
-	// the namespace was opted out; the label check still applies.
-	wantAllowed(t, "delete of a labelled allocation pod, not opted in", controller.Delete(ctx, labelledOff, client.DryRunAll))
-	wantAllowed(t, "delete of a pod controlled by a GPUReservation, not opted in", controller.Delete(ctx, ownedOff, client.DryRunAll))
-	wantDenied(t, "delete of another pod, not opted in", controller.Delete(ctx, otherOff, client.DryRunAll), "may delete only allocation pods")
+	// Deletion does not depend on the team label, so a release still works after
+	// the namespace lost its team; the label check still applies.
+	wantAllowed(t, "delete of a labelled allocation pod, without a team", controller.Delete(ctx, labelledOff, client.DryRunAll))
+	wantAllowed(t, "delete of a pod controlled by a GPUReservation, without a team", controller.Delete(ctx, ownedOff, client.DryRunAll))
+	wantDenied(t, "delete of another pod, without a team", controller.Delete(ctx, otherOff, client.DryRunAll), "may delete only allocation pods")
 }
 
 // TestPolicyControllerStopsGPUPods: besides allocation pods, the controller
 // may delete a pod that references a GPU claim (gpur-*) by name, in any
-// namespace but a system one that is not opted in, and only gracefully.
+// namespace but a system one without a team, and only gracefully.
 func TestPolicyControllerStopsGPUPods(t *testing.T) {
 	ctx := testCtx(t)
 	controller := clientAs(t, controllerIdentity)
 	on := policyNamespace(t, true, nil)
 	off := policyNamespace(t, false, nil)
-	system := func(prefix string, optIn bool) string {
+	system := func(prefix string, teamed bool) string {
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: prefix + randomSuffix(t), Labels: map[string]string{policyTestLabel: "true"}}}
-		if optIn {
-			ns.Labels[testOptInLabel] = "true"
+		if teamed {
+			ns.Labels[testTeamLabel] = ns.Name
 		}
 		if err := adminClient.Create(ctx, ns); err != nil {
 			t.Fatal(err)
@@ -916,17 +932,17 @@ func TestPolicyControllerStopsGPUPods(t *testing.T) {
 	template := plainPod(on, "template")
 	template.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimTemplateName: ptr.To("gpur-team-job")}}
 	pods := map[string]*corev1.Pod{
-		"opted in":             gpuPod(on, "uses-gpu", "gpur-team-job"),
-		"opted out":            gpuPod(off, "uses-gpu", "gpur-team-job"),
-		"system, opted in":     gpuPod(sysOn, "uses-gpu", "gpur-team-job"),
-		"system, not opted in": gpuPod(sysOff, "uses-gpu", "gpur-team-job"),
-		"openshift-*":          gpuPod(osOff, "uses-gpu", "gpur-team-job"),
-		"openshift":            gpuPod("openshift", "uses-gpu-"+randomSuffix(t), "gpur-team-job"),
-		"default":              gpuPod("default", "uses-gpu-"+randomSuffix(t), "gpur-team-job"),
-		"another claim":        gpuPod(on, "other-claim", "team-claim"),
-		"claim by template":    template,
-		"scheduled":            scheduled,
-		"long gpur- name":      gpuPod(on, "long", "gpur-"+strings.Repeat("x", 60)),
+		"with a team":            gpuPod(on, "uses-gpu", "gpur-team-job"),
+		"without a team":         gpuPod(off, "uses-gpu", "gpur-team-job"),
+		"system, with a team":    gpuPod(sysOn, "uses-gpu", "gpur-team-job"),
+		"system, without a team": gpuPod(sysOff, "uses-gpu", "gpur-team-job"),
+		"openshift-*":            gpuPod(osOff, "uses-gpu", "gpur-team-job"),
+		"openshift":              gpuPod("openshift", "uses-gpu-"+randomSuffix(t), "gpur-team-job"),
+		"default":                gpuPod("default", "uses-gpu-"+randomSuffix(t), "gpur-team-job"),
+		"another claim":          gpuPod(on, "other-claim", "team-claim"),
+		"claim by template":      template,
+		"scheduled":              scheduled,
+		"long gpur- name":        gpuPod(on, "long", "gpur-"+strings.Repeat("x", 60)),
 		"second claim of the pod": func() *corev1.Pod {
 			p := gpuPod(on, "second", "team-claim")
 			p.Spec.ResourceClaims = append(p.Spec.ResourceClaims, corev1.PodResourceClaim{Name: "g2", ResourceClaimName: ptr.To("gpur-a.b")})
@@ -945,16 +961,16 @@ func TestPolicyControllerStopsGPUPods(t *testing.T) {
 		}
 	})
 	const notGPU = "and pods that use a GPU claim"
-	wantAllowed(t, "a pod using a GPU claim", controller.Delete(ctx, pods["opted in"], client.DryRunAll))
-	// An opted-out namespace's assignments still expire and are deleted.
-	wantAllowed(t, "a pod using a GPU claim, namespace opted out", controller.Delete(ctx, pods["opted out"], client.DryRunAll))
-	wantAllowed(t, "a pod using a GPU claim, system namespace opted in", controller.Delete(ctx, pods["system, opted in"], client.DryRunAll))
+	wantAllowed(t, "a pod using a GPU claim", controller.Delete(ctx, pods["with a team"], client.DryRunAll))
+	// The assignments of a namespace without a team still expire and are deleted.
+	wantAllowed(t, "a pod using a GPU claim, namespace without a team", controller.Delete(ctx, pods["without a team"], client.DryRunAll))
+	wantAllowed(t, "a pod using a GPU claim, system namespace with a team", controller.Delete(ctx, pods["system, with a team"], client.DryRunAll))
 	wantAllowed(t, "a pod whose second claim is a GPU claim", controller.Delete(ctx, pods["second claim of the pod"], client.DryRunAll))
-	wantDenied(t, "a pod using a GPU claim, system namespace", controller.Delete(ctx, pods["system, not opted in"], client.DryRunAll),
-		"may stop pods in the system namespace "+sysOff+" only if it is labelled "+testOptInLabel+"=true")
+	wantDenied(t, "a pod using a GPU claim, system namespace", controller.Delete(ctx, pods["system, without a team"], client.DryRunAll),
+		"may stop pods in the system namespace "+sysOff+" only if it has a team (label "+testTeamLabel+")")
 	for _, k := range []string{"openshift-*", "openshift", "default"} {
 		wantDenied(t, "a pod using a GPU claim, system namespace "+k, controller.Delete(ctx, pods[k], client.DryRunAll),
-			"may stop pods in the system namespace "+pods[k].Namespace+" only if it is labelled "+testOptInLabel+"=true")
+			"may stop pods in the system namespace "+pods[k].Namespace+" only if it has a team (label "+testTeamLabel+")")
 	}
 	wantDenied(t, "a pod using another claim", controller.Delete(ctx, pods["another claim"], client.DryRunAll), notGPU)
 	wantDenied(t, "a pod using a claim template", controller.Delete(ctx, pods["claim by template"], client.DryRunAll), notGPU)
@@ -973,7 +989,7 @@ func TestPolicyControllerStopsGPUPods(t *testing.T) {
 	// stop.
 	wantDenied(t, "a scheduled pod with a negative grace period", controller.Delete(ctx, scheduled, client.DryRunAll, client.GracePeriodSeconds(-1)), graceful)
 	// A pod on no node is deleted at once whatever is asked.
-	wantAllowed(t, "an unscheduled pod with grace 0", controller.Delete(ctx, pods["opted in"], client.DryRunAll, client.GracePeriodSeconds(0)))
+	wantAllowed(t, "an unscheduled pod with grace 0", controller.Delete(ctx, pods["with a team"], client.DryRunAll, client.GracePeriodSeconds(0)))
 	// The allocation pod is deleted as before.
 	labelled := plainPod(off, "alloc")
 	labelled.Labels = map[string]string{LabelRole: RoleAllocation}
@@ -1151,6 +1167,8 @@ func TestPolicyControllerClaimCreateDelete(t *testing.T) {
 	controller := clientAs(t, controllerIdentity)
 	on := policyNamespace(t, true, nil)
 	off := policyNamespace(t, false, nil)
+	empty := policyNamespace(t, false, nil)
+	setTeam(t, empty, "")
 
 	wantAllowed(t, "create of a conforming claim", controller.Create(ctx, conformingClaim(t, on), client.DryRunAll))
 	gaB := fakeAssignment(t, on)
@@ -1168,8 +1186,10 @@ func TestPolicyControllerClaimCreateDelete(t *testing.T) {
 		mutate func(*resourcev1.ResourceClaim)
 		want   string
 	}{
-		{"namespace not opted in", func(c *resourcev1.ResourceClaim) { c.Namespace = off },
-			"may create claims only in namespaces labelled opengpuaas/enabled=true, and " + off + " is not"},
+		{"namespace without a team", func(c *resourcev1.ResourceClaim) { c.Namespace = off },
+			"may create claims only in namespaces with a team (label " + testTeamLabel + "), and " + off + " has none"},
+		{"namespace with an empty team label", func(c *resourcev1.ResourceClaim) { c.Namespace = empty },
+			"may create claims only in namespaces with a team (label " + testTeamLabel + "), and " + empty + " has none"},
 		{"no project label", func(c *resourcev1.ResourceClaim) { c.Labels = nil },
 			"may create and delete only claims labelled app.kubernetes.io/part-of=opengpuaas"},
 		{"a class that is not a pool", func(c *resourcev1.ResourceClaim) { exact(c).DeviceClassName = "other.example.com" },
@@ -1268,8 +1288,8 @@ func TestPolicyControllerClaimCreateDelete(t *testing.T) {
 	}
 	wantAllowed(t, "delete of a labelled claim", controller.Delete(ctx, labelled, client.DryRunAll))
 	wantDenied(t, "delete of an unlabelled claim", controller.Delete(ctx, plain, client.DryRunAll), "only claims labelled")
-	wantAllowed(t, "delete of a labelled claim, not opted in", controller.Delete(ctx, labelledOff, client.DryRunAll))
-	wantDenied(t, "delete of an unlabelled claim, not opted in", controller.Delete(ctx, plainOff, client.DryRunAll), "only claims labelled")
+	wantAllowed(t, "delete of a labelled claim, without a team", controller.Delete(ctx, labelledOff, client.DryRunAll))
+	wantDenied(t, "delete of an unlabelled claim, without a team", controller.Delete(ctx, plainOff, client.DryRunAll), "only claims labelled")
 
 	// Update of the main resource: never.
 	grantController(t, on, rbacv1.PolicyRule{APIGroups: []string{"resource.k8s.io"}, Resources: []string{"resourceclaims"}, Verbs: []string{"update"}})
@@ -1675,10 +1695,10 @@ func driverReportsDevice(t *testing.T, ga *v1alpha1.GPUReservation) {
 	}
 }
 
-// TestPolicyControllerReleaseOutsideOptIn: the claim status rules do not
-// depend on the opt-in, so the controller can release a claim after its
-// namespace was opted out.
-func TestPolicyControllerReleaseOutsideOptIn(t *testing.T) {
+// TestPolicyControllerReleaseWithoutTeam: the claim status rules do not
+// depend on the team label, so the controller can release a claim after its
+// namespace lost its team.
+func TestPolicyControllerReleaseWithoutTeam(t *testing.T) {
 	controller := clientAs(t, controllerIdentity)
 	off := policyNamespace(t, false, nil)
 	ga := fakeAssignment(t, off)
@@ -1690,7 +1710,7 @@ func TestPolicyControllerReleaseOutsideOptIn(t *testing.T) {
 	if err := k8sClient.Create(testCtx(t), claim); err != nil {
 		t.Fatalf("create claim: %v", err)
 	}
-	// Allocated and reserved for the assignment, as before the opt-out.
+	// Allocated and reserved for the assignment, as before the team label went.
 	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
 		c.Status.Allocation = &resourcev1.AllocationResult{Devices: resourcev1.DeviceAllocationResult{
 			Results: []resourcev1.DeviceRequestAllocationResult{{Request: RequestName, Driver: testDriver, Pool: "node-a", Device: "gpu-0-partition-0"}},
@@ -1706,7 +1726,7 @@ func TestPolicyControllerReleaseOutsideOptIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantAllowed(t, "release in a namespace not opted in", controller.Status().Patch(testCtx(t), c, client.RawPatch(types.JSONPatchType, data)))
+	wantAllowed(t, "release in a namespace without a team", controller.Status().Patch(testCtx(t), c, client.RawPatch(types.JSONPatchType, data)))
 	if c.Status.Allocation != nil || len(c.Status.ReservedFor) != 0 || len(c.Status.Devices) != 0 {
 		t.Errorf("after release: allocation=%v reservedFor=%v devices=%v", c.Status.Allocation != nil, c.Status.ReservedFor, c.Status.Devices)
 	}
@@ -1719,6 +1739,10 @@ func TestPolicyGPUReservationCreate(t *testing.T) {
 	limited := policyNamespace(t, true, map[string]string{"opengpuaas.io/max-duration": "24h"})
 	broken := policyNamespace(t, true, map[string]string{"opengpuaas.io/max-duration": "a week"})
 	off := policyNamespace(t, false, nil)
+	// Created without the label, then given an empty one: both refuse, so a
+	// stale namespaceObject cannot make the case pass.
+	empty := policyNamespace(t, false, nil)
+	setTeam(t, empty, "")
 
 	cases := []struct {
 		name   string
@@ -1727,8 +1751,11 @@ func TestPolicyGPUReservationCreate(t *testing.T) {
 		mutate func(*v1alpha1.GPUReservation)
 		want   string // empty: allowed
 	}{
-		{"namespace not opted in", alice, off, nil,
-			"namespace " + off + " is not enabled for GPU assignments: ask an administrator to label it opengpuaas/enabled=true"},
+		{"namespace without a team label", alice, off, nil,
+			"namespace " + off + " has no team: ask a cluster administrator to set the label " + testTeamLabel},
+		{"namespace with an empty team label", alice, empty, nil,
+			"namespace " + empty + " has no team: ask a cluster administrator to set the label " + testTeamLabel},
+		{"namespace with a team, no GPUTeam", alice, plain, nil, ""},
 		{"above the namespace maximum", alice, limited, func(g *v1alpha1.GPUReservation) { g.Spec.Duration.Duration = 25 * time.Hour },
 			"spec.duration 25h0m0s exceeds the maximum of 24h allowed in namespace " + limited + ": request a shorter duration"},
 		{"at the namespace maximum", alice, limited, func(g *v1alpha1.GPUReservation) { g.Spec.Duration.Duration = 24 * time.Hour }, ""},
@@ -1832,24 +1859,159 @@ func TestPolicyGPUReservationUpdate(t *testing.T) {
 	wantAllowed(t, "requester change by the portal", updateAs(ctx, portal, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Requester = "bob" }))
 }
 
-// TestPolicyGPUReservationAfterOptOut: once the namespace is opted out, the
-// spec of an admitted assignment can no longer change, but metadata can, so
-// the controller can still add and remove its finalizer.
-func TestPolicyGPUReservationAfterOptOut(t *testing.T) {
+// TestPolicyGPUReservationAfterTeamLabelRemoved: once the namespace has lost
+// its team label, the spec of an admitted assignment can no longer change,
+// but metadata can, so the controller can still add and remove its
+// finalizer, and the assignment can be released.
+func TestPolicyGPUReservationAfterTeamLabelRemoved(t *testing.T) {
 	alice := clientAs(t, aliceIdentity)
 	ns := policyNamespace(t, true, nil)
-	ga := plainAssignment(ns, "opted-out", time.Hour)
+	ga := plainAssignment(ns, "no-team", time.Hour)
 	createWithFinalizer(t, alice, ga)
-	setOptIn(t, ns, false)
+	removeTeam(t, ns)
 
 	ctx := testCtx(t)
-	eventually(t, waitTimeout, "renewal denied after opt-out", func(ctx context.Context) (bool, string) {
-		err := updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration.Duration = 2 * time.Hour })
-		return err != nil && strings.Contains(err.Error(), "is not enabled for GPU assignments"), fmt.Sprint(err)
+	eventually(t, waitTimeout, "renewal denied after the team label went", func(ctx context.Context) (bool, string) {
+		err := updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration.Duration = 2 * time.Hour }, client.DryRunAll)
+		return err != nil && strings.Contains(err.Error(), "namespace "+ns+" has no team: ask a cluster administrator to set the label "+testTeamLabel), fmt.Sprint(err)
 	})
-	wantAllowed(t, "metadata change after opt-out", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) {
+	wantAllowed(t, "metadata change without a team", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) {
 		g.Labels = map[string]string{"team": "a"}
 	}))
+	wantReleasable(t, alice, ga)
+}
+
+// TestPolicyGPUReservationTeamMove: rule (a2). After its namespace moved to
+// another team, an assignment cannot be renewed (it stays bound to the team it
+// was admitted in, status.team); it can be shortened, its metadata changed and
+// it can be released; moved back, it can be renewed again.
+func TestPolicyGPUReservationTeamMove(t *testing.T) {
+	alice := clientAs(t, aliceIdentity)
+	ns := policyNamespace(t, true, nil)
+	ga := plainAssignment(ns, "moved", 2*time.Hour)
+	createWithFinalizer(t, alice, ga)
+	waitForAssignment(t, ga, "status.team recorded", func(g *v1alpha1.GPUReservation) bool { return g.Status.Team == ns })
+
+	ctx := testCtx(t)
+	renew := func(ctx context.Context) error {
+		return updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration.Duration = 3 * time.Hour }, client.DryRunAll)
+	}
+	setTeam(t, ns, "other-team")
+	want := "namespace " + ns + " moved from team " + ns + " to team other-team: this reservation cannot be renewed; request a new one"
+	eventually(t, waitTimeout, "renewal denied after the move", func(ctx context.Context) (bool, string) {
+		err := renew(ctx)
+		return err != nil && strings.Contains(err.Error(), want), fmt.Sprint(err)
+	})
+	wantAllowed(t, "shortening after the move", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) {
+		g.Spec.Duration.Duration = time.Hour
+	}, client.DryRunAll))
+	wantAllowed(t, "a new request under the new team", alice.Create(ctx, plainAssignment(ns, "new", time.Hour), client.DryRunAll))
+	wantReleasable(t, alice, ga)
+
+	setTeam(t, ns, ns)
+	eventually(t, waitTimeout, "renewal allowed once moved back", func(ctx context.Context) (bool, string) {
+		err := renew(ctx)
+		return err == nil, fmt.Sprint(err)
+	})
+}
+
+// TestPolicyGPUReservationTeamDisabled: gpureservation-team-policy. A team
+// switched off by a GPUTeam takes no new reservation and no renewal; with no
+// GPUTeam, or switched on, it does. A shortening, a metadata change and the
+// release pass while it is off.
+func TestPolicyGPUReservationTeamDisabled(t *testing.T) {
+	alice := clientAs(t, aliceIdentity)
+	ns := policyNamespace(t, true, nil)
+	ga := plainAssignment(ns, "team-off", 2*time.Hour)
+	createWithFinalizer(t, alice, ga)
+
+	ctx := testCtx(t)
+	create := func(ctx context.Context) error {
+		return alice.Create(ctx, plainAssignment(ns, "new", time.Hour), client.DryRunAll)
+	}
+	renew := func(ctx context.Context) error {
+		return updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration.Duration = 3 * time.Hour }, client.DryRunAll)
+	}
+	wantAllowed(t, "create with no GPUTeam", create(ctx))
+	wantAllowed(t, "renewal with no GPUTeam", renew(ctx))
+
+	gt := &v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: ns}, Spec: v1alpha1.GPUTeamSpec{Team: ns, Enabled: false}}
+	if err := adminClient.Create(ctx, gt); err != nil {
+		t.Fatalf("create GPUTeam: %v", err)
+	}
+	t.Cleanup(func() { _ = adminClient.Delete(context.Background(), gt) })
+	want := "team " + ns + " is switched off by an administrator"
+	for name, do := range map[string]func(context.Context) error{"create": create, "renewal": renew} {
+		eventually(t, waitTimeout, name+" denied with the team off", func(ctx context.Context) (bool, string) {
+			err := do(ctx)
+			return err != nil && strings.Contains(err.Error(), want), fmt.Sprint(err)
+		})
+	}
+	wantAllowed(t, "shortening with the team off", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) {
+		g.Spec.Duration.Duration = time.Hour
+	}, client.DryRunAll))
+	wantAllowed(t, "metadata change with the team off", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) {
+		g.Labels = map[string]string{"team": "a"}
+	}, client.DryRunAll))
+	wantReleasable(t, alice, ga)
+
+	if err := retry.RetryOnConflict(conflictBackoff, func() error {
+		cur := &v1alpha1.GPUTeam{}
+		if err := adminClient.Get(ctx, client.ObjectKeyFromObject(gt), cur); err != nil {
+			return err
+		}
+		cur.Spec.Enabled = true
+		return adminClient.Update(ctx, cur)
+	}); err != nil {
+		t.Fatalf("switch the team on: %v", err)
+	}
+	for name, do := range map[string]func(context.Context) error{"create": create, "renewal": renew} {
+		eventually(t, waitTimeout, name+" allowed with the team on", func(ctx context.Context) (bool, string) {
+			err := do(ctx)
+			return err == nil, fmt.Sprint(err)
+		})
+	}
+}
+
+// TestPolicyGPUReservationTeamDurationGuards: in a team's namespace, with a
+// GPUTeam (so gpureservation-team-policy evaluates), an unparsable duration
+// gets a readable refusal and never an evaluation error of a policy; and the
+// release finalizer is removed although the parameter ConfigMap lacks
+// teamLabel, which rules (a) and (a2) read.
+func TestPolicyGPUReservationTeamDurationGuards(t *testing.T) {
+	alice := clientAs(t, aliceIdentity)
+	ns := policyNamespace(t, true, nil)
+	ga := plainAssignment(ns, "guards", 2*time.Hour)
+	createWithFinalizer(t, alice, ga)
+	newGPUTeam(t, ns, ns, true)
+	ctx := testCtx(t)
+
+	err := retry.RetryOnConflict(conflictBackoff, func() error {
+		return alice.Patch(ctx, ga.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"spec":{"duration":"soon"}}`)), client.DryRunAll)
+	})
+	if err == nil || !strings.Contains(err.Error(), "spec.duration") || strings.Contains(err.Error(), "evaluation") ||
+		strings.Contains(err.Error(), "ValidatingAdmissionPolicy") {
+		t.Errorf("unparsable duration: got %v, want a readable refusal of spec.duration", err)
+	}
+
+	restoreParams(t)
+	if err := patchParams(ctx, adminClient, map[string]any{teams.ParamTeamLabel: nil}); err != nil {
+		t.Fatal(err)
+	}
+	wantReleasable(t, alice, ga)
+}
+
+// wantReleasable checks that an assignment can still be released: the
+// controller may remove its release finalizer and its user may delete it
+// (both as dry runs).
+func wantReleasable(t *testing.T, user client.Client, ga *v1alpha1.GPUReservation) {
+	t.Helper()
+	ctx := testCtx(t)
+	controller := clientAs(t, controllerIdentity)
+	wantAllowed(t, "finalizer removal by the controller", updateAs(ctx, controller, ga, func(g *v1alpha1.GPUReservation) {
+		controllerutil.RemoveFinalizer(g, Finalizer)
+	}, client.DryRunAll))
+	wantAllowed(t, "release", user.Delete(ctx, ga.DeepCopy(), client.DryRunAll))
 }
 
 // TestPolicyReleaseFinalizer: only the controller removes the release
@@ -1968,7 +2130,7 @@ func TestEditRoleGrantsGPUReservations(t *testing.T) {
 	aggregateRole(t, "edit")
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
 		Name:   "edit-" + randomSuffix(t),
-		Labels: map[string]string{policyTestLabel: "true", testOptInLabel: "true"},
+		Labels: map[string]string{policyTestLabel: "true", testTeamLabel: "edit-team"},
 	}}
 	if err := adminClient.Create(testCtx(t), ns); err != nil {
 		t.Fatal(err)
