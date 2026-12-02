@@ -322,7 +322,7 @@ func collectQuota(ctx context.Context, src *stateSource, keys teams.Keys, nss []
 		return err
 	}
 	held, err := holdings(func(ns string) (string, error) { return teamOf[ns], nil }, "", gas, "",
-		claimHeld(ctx, src.reader), pools.CardMemories(gps))
+		claimHeld(ctx, src.reader), pools.ChargedCardMemories(gps), false)
 	if err != nil {
 		return err
 	}

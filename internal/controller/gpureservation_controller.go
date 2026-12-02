@@ -825,7 +825,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		cardMemory := cardMemoryOf(pool)
 		switch {
 		case whole && cardMemory == nil:
-			r.cardMemoryUnknown(ga, className)
+			r.cardMemoryUnknown(ga, cardMemoryUnknownMessage(className))
 			return nil, false, 0, nil
 		case whole:
 			if _, most := pool.WholeCards(); int(cards) > most {
@@ -841,6 +841,12 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		// created under this lock, so two requests of a team cannot both see
 		// its old usage.
 		turn, v, err := r.enterPool(ctx, ga, className, cardMemory)
+		if errors.Is(err, errCardMemoryUnknown) {
+			// Whole cards held in the pool cannot be counted (its cards
+			// differ in memory): no quota decision on a guess.
+			r.cardMemoryUnknown(ga, heldCardsUnknownMessage(className))
+			return nil, false, noCapacityRequeue, nil
+		}
 		if err != nil {
 			return nil, false, 0, err
 		}
@@ -971,7 +977,7 @@ func (r *GPUReservationReconciler) desiredClaim(ctx context.Context, ga *v1alpha
 		}
 		cardMemory := cardMemoryOf(pool)
 		if cardMemory == nil {
-			r.cardMemoryUnknown(ga, className)
+			r.cardMemoryUnknown(ga, cardMemoryUnknownMessage(className))
 			return nil, nil, 0, nil
 		}
 		want = buildWholeCardClaim(ga, className, DriverName(&class), *cardMemory)

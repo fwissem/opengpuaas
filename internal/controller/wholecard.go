@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
@@ -106,10 +107,20 @@ func cardMemoryUnknownMessage(pool string) string {
 		pool)
 }
 
+// errCardMemoryUnknown is a whole-card holding that cannot be counted: its
+// pool's cards differ in memory. Quota is then not decided on it.
+var errCardMemoryUnknown = errors.New("the card memory of a pool holding whole cards is not known")
+
+func heldCardsUnknownMessage(pool string) string {
+	return fmt.Sprintf("the cards of pool %s differ in memory, so the whole cards held there cannot be counted against the quota; "+
+		"the request waits until they agree or those cards are released", pool)
+}
+
 // cardMemoryUnknown holds back a request of whole cards on a pool whose
-// cards differ in memory (O18). A change of the pool's slices requeues it.
-func (r *GPUReservationReconciler) cardMemoryUnknown(ga *v1alpha1.GPUReservation, pool string) {
-	msg := cardMemoryUnknownMessage(pool)
+// cards differ in memory (O18), or any request of a pool where whole cards
+// held cannot be counted (msg says which). A change of the pool's slices
+// requeues it.
+func (r *GPUReservationReconciler) cardMemoryUnknown(ga *v1alpha1.GPUReservation, msg string) {
 	if reservedReason(ga) != v1alpha1.ReasonCardMemoryUnknown {
 		r.recorder.Event(ga, corev1.EventTypeWarning, v1alpha1.ReasonCardMemoryUnknown, msg)
 		r.count(func() { countRejection(v1alpha1.ReasonCardMemoryUnknown) })

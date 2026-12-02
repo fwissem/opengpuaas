@@ -156,25 +156,81 @@ func TestPoolModeMismatchUnplaced(t *testing.T) {
 	releaseAssignment(t, placed)
 }
 
-// TestCardMemoryUnknownWaits: a whole-card pool whose cards differ in memory
-// cannot count a request of whole cards, so it waits (CardMemoryUnknown)
-// without a claim; once the cards agree again it is placed.
-func TestCardMemoryUnknownWaits(t *testing.T) {
-	serializeOff(t)
-	wholeCardPoolB(t)
+// addOddCardToPoolB publishes, on another node, a card of pool b whose whole
+// size is 40Gi, so that pool b's cards differ in memory, until the returned
+// func or the test's end removes it.
+func addOddCardToPoolB(t *testing.T) func() {
+	t.Helper()
 	odd := testSlice(testDriverB, "node-x", testDevice("gpu-x", testModelB, "GPU-B-X", "40Gi"))
 	odd.Spec.AllNodes, odd.Spec.NodeName = nil, ptr.To("other-node")
 	if err := k8sClient.Create(testCtx(t), odd); err != nil {
 		t.Fatal(err)
 	}
 	removed := false
-	removeOdd := func() {
+	remove := func() {
 		if !removed {
 			removed = true
 			_ = k8sClient.Delete(context.Background(), odd)
 		}
 	}
-	t.Cleanup(removeOdd)
+	t.Cleanup(remove)
+	return remove
+}
+
+// TestWholeCardQuotaFailsClosed: once the pool's cards differ in memory, a
+// held whole card is not counted 0. Outside the pool's lock it is charged
+// the largest published size, so a renewal over a lowered limit is held
+// (WithinQuota False); under the lock a sliced request waits
+// (CardMemoryUnknown) instead of being placed past the limit.
+func TestWholeCardQuotaFailsClosed(t *testing.T) {
+	serializeOff(t)
+	wholeCardPoolB(t)
+	team := newTeamName(t)
+	setTeamPools(t, team, teamPool(testPoolB, "80Gi"))
+	ns := namespaceOfTeam(t, team)
+	held := createAssignment(t, ns, "held-card", time.Hour, cardsOnPoolB(1))
+	reserveCards(t, held, "gpu-0-full")
+
+	addOddCardToPoolB(t)
+	waitGPUPool(t, testPoolB, "pool b's card memory unknown", func(gp *v1alpha1.GPUPool) bool { return gp.Status.CardMemory == nil })
+
+	// The renewal path: the limit lowered below the card, then a renewal.
+	setTeamPools(t, team, teamPool(testPoolB, "40Gi"))
+	before, err := getAssignment(testCtx(t), held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := updateAssignment(testCtx(t), held, func(g *v1alpha1.GPUReservation) {
+		g.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := waitForAssignment(t, held, "WithinQuota=False/OverQuota, renewal seen", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.ObservedGeneration == g.Generation &&
+			hasCondition(g, v1alpha1.ConditionWithinQuota, metav1.ConditionFalse, v1alpha1.ReasonOverQuota)
+	})
+	if !got.Status.ExpiresAt.Equal(before.Status.ExpiresAt) {
+		t.Errorf("expiresAt moved to %s, want the renewal held at %s", got.Status.ExpiresAt, before.Status.ExpiresAt)
+	}
+
+	// The placement path: pool b sliced again, a 40Gi slice of the team.
+	patchPoolSpec(t, testPoolB, map[string]any{"mode": string(v1alpha1.PoolModeSliced)})
+	slice := createAssignment(t, ns, "slice-past-limit", time.Hour, onPool(testPoolB, "40Gi"))
+	waitForAssignment(t, slice, "Pending CardMemoryUnknown", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhasePending &&
+			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonCardMemoryUnknown)
+	})
+	assertNoClaim(t, slice)
+	releaseAssignment(t, held)
+}
+
+// TestCardMemoryUnknownWaits: a whole-card pool whose cards differ in memory
+// cannot count a request of whole cards, so it waits (CardMemoryUnknown)
+// without a claim; once the cards agree again it is placed.
+func TestCardMemoryUnknownWaits(t *testing.T) {
+	serializeOff(t)
+	wholeCardPoolB(t)
+	removeOdd := addOddCardToPoolB(t)
 
 	ga := createAssignment(t, newNamespace(t, true), "card-memory-unknown", time.Hour, cardsOnPoolB(1))
 	got := waitForAssignment(t, ga, "Pending CardMemoryUnknown", func(g *v1alpha1.GPUReservation) bool {

@@ -440,7 +440,7 @@ func (r *GPUReservationReconciler) readQueue(ctx context.Context, ga *v1alpha1.G
 		return ok && rec.uid == a.UID, nil
 	}
 	cardMemories := map[string]*resource.Quantity{pool: cardMemory}
-	held, err := holdings(namespaceTeams(ctx, r.client, keys), pool, list.Items, ga.UID, hasClaim, cardMemories)
+	held, err := holdings(namespaceTeams(ctx, r.client, keys), pool, list.Items, ga.UID, hasClaim, cardMemories, true)
 	if err != nil {
 		return queueView{}, err
 	}
@@ -456,12 +456,15 @@ func (r *GPUReservationReconciler) readQueue(ctx context.Context, ga *v1alpha1.G
 // the claim is gone. The memory is spec.memory, which admission and the
 // pool's inventory checked against the sizes the driver publishes (Rule 2),
 // or for whole cards their number times the pool's card memory
-// (quota.MemoryOf, cardMemory by pool; a card memory not known counts 0).
+// (quota.MemoryOf, cardMemory by pool). A whole-card holding whose card
+// memory is not known is never counted 0 where quota is decided: strict, it
+// is errCardMemoryUnknown (the placement waits, the renewal is held);
+// otherwise, for figures only shown, it counts 0.
 // An assignment whose namespace has no team (teamOf gives "") holds for
 // none.
 func holdings(teamOf func(ns string) (string, error), pool string, gas []v1alpha1.GPUReservation, except types.UID,
 	held func(*v1alpha1.GPUReservation) (bool, error),
-	cardMemory map[string]*resource.Quantity) (map[string]map[string][]quota.Holding, error) {
+	cardMemory map[string]*resource.Quantity, strict bool) (map[string]map[string][]quota.Holding, error) {
 	out := map[string]map[string][]quota.Holding{}
 	for i := range gas {
 		a := &gas[i]
@@ -485,7 +488,10 @@ func holdings(teamOf func(ns string) (string, error), pool string, gas []v1alpha
 		if out[a.Spec.Pool] == nil {
 			out[a.Spec.Pool] = map[string][]quota.Holding{}
 		}
-		memory, _ := quota.MemoryOf(a, cardMemory[a.Spec.Pool])
+		memory, known := quota.MemoryOf(a, cardMemory[a.Spec.Pool])
+		if !known && strict {
+			return nil, fmt.Errorf("%w: pool %s, reservation %s/%s", errCardMemoryUnknown, a.Spec.Pool, a.Namespace, a.Name)
+		}
 		h := quota.Holding{Namespace: a.Namespace, Memory: memory}
 		out[a.Spec.Pool][team] = append(out[a.Spec.Pool][team], h)
 	}

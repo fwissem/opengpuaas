@@ -301,7 +301,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		i.log.Warn("the GPUPools cannot be read; the published sizes and the pools switched off are not known", "error", err)
 	}
 	marked, known, newDefault := i.marking(ctx)
-	cardMemory := pools.CardMemories(gpuPools.Items)
+	cardMemory := pools.ChargedCardMemories(gpuPools.Items)
 	view := &InventoryView{GeneratedAt: i.now(), MarkingKnown: known, Pools: []PoolView{}, held: heldBy(assignments.Items, cardMemory),
 		quotaHeld: quotaHeldBy(assignments.Items, cardMemory), poolsKnown: poolsKnown}
 	invs := make(map[string]*inventory.Pool, len(i.pools))

@@ -75,13 +75,33 @@ func (c *Catalog) TeamPools(t teams.Policy) []Access {
 }
 
 // CardMemories are the card memories the GPUPools publish
-// (status.cardMemory, from the slices), by pool: what a reservation of whole
-// cards counts per card (quota.MemoryOf) where the pool's inventory is not
-// read.
+// (status.cardMemory, from the slices), by pool; nil where the cards differ.
+// A quota charge uses ChargedCardMemories.
 func CardMemories(gps []v1alpha1.GPUPool) map[string]*resource.Quantity {
 	out := make(map[string]*resource.Quantity, len(gps))
 	for i := range gps {
 		out[gps[i].Name] = gps[i].Status.CardMemory
+	}
+	return out
+}
+
+// ChargedCardMemories are what one whole card is charged against a quota
+// where the pool's inventory is not read (renewals, usage, metrics, the
+// portal), by pool: the published card memory, else, when the cards differ,
+// the largest published size (a whole card is the largest device of its
+// card, so the charge is never below what any card holds), else nil (not
+// known: nothing is published).
+func ChargedCardMemories(gps []v1alpha1.GPUPool) map[string]*resource.Quantity {
+	out := CardMemories(gps)
+	for i := range gps {
+		if out[gps[i].Name] != nil {
+			continue
+		}
+		for j := range gps[i].Status.Sizes {
+			if s := &gps[i].Status.Sizes[j]; out[gps[i].Name] == nil || s.Cmp(*out[gps[i].Name]) > 0 {
+				out[gps[i].Name] = s
+			}
+		}
 	}
 	return out
 }

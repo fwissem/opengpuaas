@@ -137,3 +137,30 @@ func TestForTeamReturnsCopies(t *testing.T) {
 		t.Errorf("the pool's teamQuota changed to %s", poolQuota.String())
 	}
 }
+
+// TestChargedCardMemories: a whole card is charged the published card
+// memory, else, when the cards differ, the largest published size (never
+// below what any card holds), else nothing (not known).
+func TestChargedCardMemories(t *testing.T) {
+	gp := func(name string, cardMemory *resource.Quantity, sizes ...string) v1alpha1.GPUPool {
+		p := v1alpha1.GPUPool{}
+		p.Name, p.Status.CardMemory = name, cardMemory
+		for _, s := range sizes {
+			p.Status.Sizes = append(p.Status.Sizes, resource.MustParse(s))
+		}
+		return p
+	}
+	got := ChargedCardMemories([]v1alpha1.GPUPool{
+		gp("uniform", qty("80Gi"), "20Gi", "80Gi"),
+		gp("mixed", nil, "20Gi", "40Gi", "80Gi"),
+		gp("unpublished", nil),
+	})
+	for pool, want := range map[string]string{"uniform": "80Gi", "mixed": "80Gi", "unpublished": ""} {
+		switch m := got[pool]; {
+		case want == "" && m != nil:
+			t.Errorf("%s: charged %s, want not known", pool, m.String())
+		case want != "" && (m == nil || m.Cmp(resource.MustParse(want)) != 0):
+			t.Errorf("%s: charged %v, want %s", pool, m, want)
+		}
+	}
+}

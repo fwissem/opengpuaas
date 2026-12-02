@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -132,6 +133,59 @@ func TestListedPoolStatusCardsPerNode(t *testing.T) {
 	obj.Status.CardsPerNode = 4
 	if st := protectedStatus(obj, nil); st.CardsPerNode != 4 {
 		t.Errorf("protected: cardsPerNode %d, want the stored 4", st.CardsPerNode)
+	}
+}
+
+// TestHoldingsCardMemoryUnknown: a whole-card holding whose pool has no card
+// memory is never counted 0 where quota is decided (strict: an error the
+// placement waits on and the renewal is held on); where only shown, it counts
+// 0; with the card memory known it counts cards times the card memory.
+func TestHoldingsCardMemoryUnknown(t *testing.T) {
+	whole := *cardsAssignment(2)
+	whole.Spec.Pool, whole.Namespace = "pool-c", "ns-a"
+	slice := v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "ns-a"},
+		Spec: v1alpha1.GPUReservationSpec{Pool: "pool-c", Memory: sliceOf("20Gi")}}
+	gas := []v1alpha1.GPUReservation{whole, slice}
+	teamOf := func(string) (string, error) { return "t", nil }
+	held := func(*v1alpha1.GPUReservation) (bool, error) { return true, nil }
+
+	_, err := holdings(teamOf, "", gas, "", held, map[string]*resource.Quantity{}, true)
+	if !errors.Is(err, errCardMemoryUnknown) {
+		t.Errorf("strict, card memory unknown: error %v, want errCardMemoryUnknown", err)
+	}
+	for _, tt := range []struct {
+		name       string
+		cardMemory map[string]*resource.Quantity
+		want       string
+	}{
+		{"shown, card memory unknown", map[string]*resource.Quantity{}, "20Gi"},
+		{"card memory known", map[string]*resource.Quantity{"pool-c": sliceOf("80Gi")}, "180Gi"},
+	} {
+		out, err := holdings(teamOf, "", gas, "", held, tt.cardMemory, tt.want == "180Gi")
+		if err != nil {
+			t.Fatalf("%s: %v", tt.name, err)
+		}
+		var sum resource.Quantity
+		for _, h := range out["pool-c"]["t"] {
+			sum.Add(h.Memory)
+		}
+		if sum.Cmp(resource.MustParse(tt.want)) != 0 {
+			t.Errorf("%s: team holds %s, want %s", tt.name, sum.String(), tt.want)
+		}
+	}
+}
+
+// TestRenewalHeldWhileCardMemoryUnknown: a renewal is not judged within
+// quota while a holding of the pool cannot be counted.
+func TestRenewalHeldWhileCardMemoryUnknown(t *testing.T) {
+	s := poolRulesState{team: "t", usageRead: true, cardMemoryUnknown: true}
+	s.access.Open = true
+	if s.renewable() {
+		t.Error("renewable while a whole-card holding cannot be counted")
+	}
+	s.cardMemoryUnknown = false
+	if !s.renewable() {
+		t.Error("not renewable once every holding is counted")
 	}
 }
 
