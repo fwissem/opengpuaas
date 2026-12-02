@@ -511,6 +511,11 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 		if !controllerutil.ContainsFinalizer(&ga, Finalizer) {
 			return ctrl.Result{}, nil
 		}
+		// Being deleted, it holds no room in the lifetime limit any more
+		// (lifetimeHoldings), nor through an activation recorded here.
+		if reservation.LifetimeActive(&ga) {
+			r.forgetActivation(&ga)
+		}
 		orig := ga.DeepCopy()
 		res, done, err := r.release(ctx, &ga)
 		if done {
@@ -587,7 +592,17 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	settings := r.teamPublisher.Settings()
 	_, maximum := levelMaximum(settings, ns)
 	pending := r.applyDuration(&ga, maximum, poolErr == nil && poolOn && team.renewable() && rules.renewable() && maximum > 0)
+	// A Lifetime request: its condition, and the activation of an approved
+	// one. A failed read leaves both as they are; the reconcile returns it.
+	var life lifetimeOutcome
+	var lifeErr error
+	if team.err == nil && poolErr == nil && rules.err == nil {
+		life, lifeErr = r.applyLifetime(ctx, &ga, renewalBlocker(ga.Spec.Pool, team, poolOn, rules), rules)
+	}
 	res, err := r.reconcileActive(ctx, &ga, team, poolOn, mode, poolErr, &rules)
+	if life.requeue > 0 && (res.RequeueAfter == 0 || life.requeue < res.RequeueAfter) {
+		res.RequeueAfter = life.requeue
+	}
 	r.applyDurationAllowed(&ga, ns, settings, pending)
 	if ns != nil {
 		r.applyTeamState(&ga, team, pending)
@@ -598,8 +613,11 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	r.applyPoolState(&ga, poolOn, poolErr, pending)
 	r.applyPoolRules(&ga, rules, pending)
 	r.applyUsage(ctx, &ga)
-	err = errors.Join(err, poolErr, rules.err)
+	err = errors.Join(err, poolErr, rules.err, lifeErr)
 	res, err = r.finish(ctx, orig, &ga, res, err)
+	if life.activated && !r.events.committed {
+		r.forgetActivation(&ga) // not written: it holds no room in the lifetime limit
+	}
 	if err != nil || r.events.dropped {
 		return res, err
 	}
@@ -749,9 +767,10 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 	st := &ga.Status
 	now := time.Now()
 	st.ClaimName = ClaimName(ga.Name)
-	expired := !now.Before(st.ExpiresAt.Time)
+	// An active Lifetime has no expiry: it never expires and arms no timer.
+	expired := st.ExpiresAt != nil && !now.Before(st.ExpiresAt.Time)
 	timer := newRequeue()
-	if !expired {
+	if st.ExpiresAt != nil && !expired {
 		timer.at(st.ExpiresAt.Sub(now))
 	}
 
@@ -1515,6 +1534,9 @@ func (r *GPUReservationReconciler) applyDuration(ga *v1alpha1.GPUReservation, ma
 	if ga.Spec.Duration == nil {
 		return nil // the CRD requires one; without it the expiry stays as it is
 	}
+	if reservation.LifetimeActive(ga) {
+		return nil // never expires: spec.duration is ignored
+	}
 	st := &ga.Status
 	var prev *time.Time
 	if st.ExpiresAt != nil {
@@ -1588,8 +1610,13 @@ func levelMaximum(s Settings, ns *corev1.Namespace) (string, time.Duration) {
 // holds an extension (pending, named in the message). Its observedGeneration
 // is the generation settled (durationSettledAt): a held extension (pending)
 // leaves it as it was. A namespace that could not be read (ns nil) leaves
-// the condition as it was.
+// the condition as it was. An active Lifetime has no duration to bound: it
+// carries no DurationAllowed.
 func (r *GPUReservationReconciler) applyDurationAllowed(ga *v1alpha1.GPUReservation, ns *corev1.Namespace, s Settings, pending *time.Time) {
+	if reservation.LifetimeActive(ga) {
+		meta.RemoveStatusCondition(&ga.Status.Conditions, v1alpha1.ConditionDurationAllowed)
+		return
+	}
 	if ns == nil {
 		return
 	}
@@ -1636,6 +1663,16 @@ func (r *GPUReservationReconciler) applyDurationAllowed(ga *v1alpha1.GPUReservat
 // (Reserved while the claim is still reserved for it).
 func (r *GPUReservationReconciler) applyExpiry(ga *v1alpha1.GPUReservation, expired bool) {
 	if ga.Status.Phase == v1alpha1.PhaseFailed {
+		return
+	}
+	// The one place an active Lifetime's status gets its shape: no expiry,
+	// no deletion date, never Expired (Reserved again from the grace).
+	if reservation.LifetimeActive(ga) {
+		ga.Status.ExpiresAt, ga.Status.DeleteAfter = nil, nil
+		if ga.Status.Phase == v1alpha1.PhaseExpired {
+			ga.Status.Phase = v1alpha1.PhaseReserved
+		}
+		setCondition(ga, v1alpha1.ConditionExpired, metav1.ConditionFalse, v1alpha1.ReasonNoExpiry, noExpiryMessage)
 		return
 	}
 	if !expired {

@@ -6,7 +6,8 @@
 # deleteExpired). RBAC cannot narrow that right to expired assignments; this
 # policy does: the controller may delete an assignment only when the stored
 # object (oldObject) is in phase Expired, its Expired condition is True and
-# it carries a published deletion date (status.deleteAfter).
+# it carries a published deletion date (status.deleteAfter), and never an
+# active Lifetime reservation, which never expires (step 7k3).
 #
 # Admission CEL has no clock, so the policy cannot check that the date has
 # passed; the controller acts on a date only once it has read it back from
@@ -72,11 +73,24 @@ spec:
         oldObject.status.conditions.exists(c, c.type == "Expired" && c.status == "True")
     - name: hasDeleteAfter
       expression: has(oldObject.status) && has(oldObject.status.deleteAfter)
+    # An active Lifetime (reservation.LifetimeActive): kind Lifetime,
+    # approved, and the controller's Lifetime condition True. The condition is
+    # read too, so an approved request that was never activated (over its
+    # team's lifetime limit) still expires and is deleted like a Timed one.
+    - name: lifetimeActive
+      expression: >-
+        has(oldObject.spec.kind) && oldObject.spec.kind == "Lifetime" &&
+        has(oldObject.spec.approval) && oldObject.spec.approval.decision == "Approved" &&
+        has(oldObject.status) && has(oldObject.status.conditions) &&
+        oldObject.status.conditions.exists(c, c.type == "Lifetime" && c.status == "True")
   validations:
     - expression: >-
         !variables.checkDelete ||
         (variables.expiredPhase && variables.expiredCondition && variables.hasDeleteAfter)
       message: "the GPU portal controller may delete only an expired GPUReservation (phase Expired, condition Expired True) with a published deletion date (status.deleteAfter)"
+      reason: Forbidden
+    - expression: "!variables.checkDelete || !variables.lifetimeActive"
+      message: "the GPU portal controller never deletes an active Lifetime reservation; an administrator deletes it"
       reason: Forbidden
     - expression: >-
         !variables.checkUpdate ||

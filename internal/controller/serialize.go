@@ -26,6 +26,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/quota"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -67,6 +68,9 @@ type poolQueue struct {
 	// created are the claims this process created, by assignment, until
 	// the cache shows them.
 	created map[types.NamespacedName]createdClaim
+	// activated are the Lifetime reservations this process activated, by
+	// UID, for createdClaimTTL (decideLifetime).
+	activated map[types.UID]activation
 }
 
 type createdClaim struct {
@@ -90,7 +94,7 @@ func (q *poolQueues) pool(name string) *poolQueue {
 	defer q.mu.Unlock()
 	p, ok := q.pools[name]
 	if !ok {
-		p = &poolQueue{created: map[types.NamespacedName]createdClaim{}}
+		p = &poolQueue{created: map[types.NamespacedName]createdClaim{}, activated: map[types.UID]activation{}}
 		q.pools[name] = p
 	}
 	return p
@@ -488,7 +492,7 @@ func holdings(teamOf func(ns string) (string, error), pool string, gas []v1alpha
 		if out[a.Spec.Pool] == nil {
 			out[a.Spec.Pool] = map[string][]quota.Holding{}
 		}
-		h, known := quota.HoldingOf(a, false, cardMemory[a.Spec.Pool])
+		h, known := quota.HoldingOf(a, reservation.LifetimeActive(a), cardMemory[a.Spec.Pool])
 		if !known && strict {
 			return nil, fmt.Errorf("%w: pool %s, reservation %s/%s", errCardMemoryUnknown, a.Spec.Pool, a.Namespace, a.Name)
 		}
