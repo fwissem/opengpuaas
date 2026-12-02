@@ -107,10 +107,11 @@ spec:
     - name: keepsReleaseFinalizer
       expression: >-
         has(object.metadata.finalizers) && "opengpuaas.io/release" in object.metadata.finalizers
-    # Service levels and Lifetime approvals (step 7). The approval fence (f,
-    # f2) reads approvalChanged and isClusterAdmin; the level rule (a3) and
-    # the level maximum (b) come with the steps that enforce them. Variables
-    # are evaluated only when a rule reads them.
+    # Service levels and Lifetime approvals (step 7). The level rule (a3)
+    # reads level, levels and levelKnown; the approval fence (f, f2) reads
+    # approvalChanged and isClusterAdmin; the level maximum (b) comes with the
+    # step that enforces it. Variables are evaluated only when a rule reads
+    # them.
     # The namespace's level: the value of the level label, "" when the key or
     # the label is absent or empty.
     - name: level
@@ -144,6 +145,21 @@ spec:
       messageExpression: >-
         "namespace " + request.namespace + " has no team: ask a cluster administrator to set the label " +
         params.data.teamLabel
+      reason: Forbidden
+    # (a3) Only namespaces with a configured service level: the level label
+    # set to one of the levels (no level, no GPU). A namespace without a team
+    # is refused by (a) alone. Whether the level opens the pool is the
+    # controller's to judge: a grant opens a pool whatever the level, and this
+    # policy cannot see GPUTeam. Missing levelLabel or levels keys refuse
+    # every spec change, with the static message when the key is missing.
+    - expression: '!variables.specChanged || variables.team == "" || variables.levelKnown'
+      message: "this namespace has no GPU service level: ask a cluster administrator to set the level label"
+      messageExpression: >-
+        variables.level == "" ?
+        "namespace " + request.namespace + " has no GPU service level: ask a cluster administrator to set the label " +
+        params.data.levelLabel + " (levels: " + variables.levels.join(", ") + ")" :
+        "namespace " + request.namespace + " has the GPU service level " + variables.level + ", which is not one of " +
+        variables.levels.join(", ") + ": ask a cluster administrator to set the label " + params.data.levelLabel
       reason: Forbidden
     # (a2) A renewal only in the team the assignment was admitted in: after
     # its namespace moved to another team it runs to its expiry, and a new

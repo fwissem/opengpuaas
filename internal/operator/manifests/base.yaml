@@ -2947,6 +2947,16 @@ spec:
     messageExpression: '"namespace " + request.namespace + " has no team: ask a cluster
       administrator to set the label " + params.data.teamLabel'
     reason: Forbidden
+  - expression: '!variables.specChanged || variables.team == "" || variables.levelKnown'
+    message: 'this namespace has no GPU service level: ask a cluster administrator
+      to set the level label'
+    messageExpression: 'variables.level == "" ? "namespace " + request.namespace +
+      " has no GPU service level: ask a cluster administrator to set the label " +
+      params.data.levelLabel + " (levels: " + variables.levels.join(", ") + ")" :
+      "namespace " + request.namespace + " has the GPU service level " + variables.level
+      + ", which is not one of " + variables.levels.join(", ") + ": ask a cluster
+      administrator to set the label " + params.data.levelLabel'
+    reason: Forbidden
   - expression: '!variables.renewal || variables.team == "" || variables.oldTeam ==
       "" || variables.oldTeam == variables.team'
     message: 'the namespace moved to another team: this reservation cannot be renewed;
