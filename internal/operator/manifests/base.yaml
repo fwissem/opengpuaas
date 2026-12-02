@@ -3012,6 +3012,13 @@ spec:
     message: the team is switched off by an administrator
     messageExpression: '"team " + variables.team + " is switched off by an administrator"'
     reason: Forbidden
+  - expression: '!variables.thisTeam || !(variables.isCreate || variables.renewal)
+      || !has(params.spec.pools) || !params.spec.pools.exists(p, p.pool == object.spec.pool
+      && has(p.access) && p.access == "Off")'
+    message: the pool is switched off for the team by an administrator
+    messageExpression: '"pool " + object.spec.pool + " is switched off for team "
+      + variables.team + " by an administrator"'
+    reason: Forbidden
   variables:
   - expression: '"opengpuaas.io/team"'
     name: teamLabel

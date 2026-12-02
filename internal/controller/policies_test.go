@@ -1973,6 +1973,56 @@ func TestPolicyGPUReservationTeamDisabled(t *testing.T) {
 	}
 }
 
+// TestPolicyGPUReservationPoolOffForTeam: gpureservation-team-policy. A
+// pool switched off for the team (access Off in its GPUTeam) takes no new
+// reservation and no renewal of the team, with the pool and the team in the
+// message; a shortening, a metadata change and the release pass; with no
+// GPUTeam the request is admitted, and another team's Off does not apply.
+func TestPolicyGPUReservationPoolOffForTeam(t *testing.T) {
+	alice := clientAs(t, aliceIdentity)
+	ns := policyNamespace(t, true, nil)
+	ga := plainAssignment(ns, "pool-off", 2*time.Hour)
+	createWithFinalizer(t, alice, ga)
+
+	ctx := testCtx(t)
+	create := func(ctx context.Context) error {
+		return alice.Create(ctx, plainAssignment(ns, "new", time.Hour), client.DryRunAll)
+	}
+	renew := func(ctx context.Context) error {
+		return updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration.Duration = 3 * time.Hour }, client.DryRunAll)
+	}
+	wantAllowed(t, "create with no GPUTeam", create(ctx))
+	wantAllowed(t, "renewal with no GPUTeam", renew(ctx))
+
+	off := func(pool string) v1alpha1.TeamPool { return v1alpha1.TeamPool{Pool: pool, Access: v1alpha1.PoolAccessOff} }
+	other := newTeamName(t)
+	setTeamPools(t, other, off(testDeviceClass))
+	setTeamPools(t, ns, off(testDeviceClass))
+	want := "pool " + testDeviceClass + " is switched off for team " + ns + " by an administrator"
+	for name, do := range map[string]func(context.Context) error{"create": create, "renewal": renew} {
+		eventually(t, waitTimeout, name+" denied with the pool off for the team", func(ctx context.Context) (bool, string) {
+			err := do(ctx)
+			return err != nil && strings.Contains(err.Error(), want), fmt.Sprint(err)
+		})
+	}
+	wantAllowed(t, "shortening with the pool off", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) {
+		g.Spec.Duration.Duration = time.Hour
+	}, client.DryRunAll))
+	wantAllowed(t, "metadata change with the pool off", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) {
+		g.Labels = map[string]string{"team": "a"}
+	}, client.DryRunAll))
+	wantReleasable(t, alice, ga)
+
+	// Off for another pool only; the other team keeps its Off for this one.
+	setTeamPools(t, ns, off(testPoolB))
+	for name, do := range map[string]func(context.Context) error{"create": create, "renewal": renew} {
+		eventually(t, waitTimeout, name+" allowed with only another team's Off on the pool", func(ctx context.Context) (bool, string) {
+			err := do(ctx)
+			return err == nil, fmt.Sprint(err)
+		})
+	}
+}
+
 // TestPolicyGPUReservationTeamDurationGuards: in a team's namespace, with a
 // GPUTeam (so gpureservation-team-policy evaluates), an unparsable duration
 // gets a readable refusal and never an evaluation error of a policy; and the
