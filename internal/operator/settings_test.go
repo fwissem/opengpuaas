@@ -44,7 +44,6 @@ func TestValidate(t *testing.T) {
 		"operator namespace":  {func(s *v1alpha1.OpenGPUaaSSpec) { s.Namespace = "opengpuaas-operator" }, "operator's own namespace"},
 		"bad team label":      {func(s *v1alpha1.OpenGPUaaSSpec) { s.TeamLabel = "bad key!" }, "not a label key"},
 		"org is team":         {func(s *v1alpha1.OpenGPUaaSSpec) { s.TeamLabel, s.OrganisationLabel = "a.io/t", "a.io/t" }, "must differ"},
-		"default over max":    {func(s *v1alpha1.OpenGPUaaSSpec) { s.DefaultDuration = &metav1.Duration{Duration: 100 * time.Hour} }, "at most maxDuration"},
 		"grace too long":      {func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = &metav1.Duration{Duration: 721 * time.Hour} }, "expiryGrace"},
 		"idle too short":      {func(s *v1alpha1.OpenGPUaaSSpec) { s.Idle.Threshold = &metav1.Duration{Duration: 59 * time.Second} }, "idle.threshold"},
 		"idle too long":       {func(s *v1alpha1.OpenGPUaaSSpec) { s.Idle.Threshold = &metav1.Duration{Duration: 721 * time.Hour} }, "idle.threshold"},
@@ -358,56 +357,6 @@ func TestIdleThresholdSetting(t *testing.T) {
 	cm := decode[corev1.ConfigMap](t, r.Find("ConfigMap", PolicyParamsConfigMap))
 	if got := cm.Data["idleThreshold"]; got != "1h30m" {
 		t.Errorf("idleThreshold = %q, want 1h30m", got)
-	}
-}
-
-// TestDefaultDurationFollowsMax: an absent defaultDuration is 24h, or the
-// maxDuration when that is shorter, so a spec that sets only maxDuration
-// below 24h is not refused for a value the user never wrote. A defaultDuration
-// the user wrote is checked strictly, and the message names both values.
-func TestDefaultDurationFollowsMax(t *testing.T) {
-	const domain = "apps.example.com"
-	hours := func(h int) *metav1.Duration { return &metav1.Duration{Duration: time.Duration(h) * time.Hour} }
-	for name, c := range map[string]struct {
-		max, def *metav1.Duration
-		want     time.Duration
-		refused  bool
-	}{
-		"absent, max 12h":       {hours(12), nil, 12 * time.Hour, false},
-		"absent, max 168h":      {hours(168), nil, 24 * time.Hour, false},
-		"absent, max unset":     {nil, nil, 24 * time.Hour, false},
-		"explicit 24h, max 12h": {hours(12), hours(24), 24 * time.Hour, true},
-		"explicit 12h, max 12h": {hours(12), hours(12), 12 * time.Hour, false},
-		"explicit 36h, max 12h": {hours(12), hours(36), 36 * time.Hour, true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			spec := customSpec()
-			spec.MaxDuration, spec.DefaultDuration = c.max, c.def
-			s := FromSpec(spec, Images{})
-			if s.DefaultDuration != c.want {
-				t.Fatalf("DefaultDuration = %s, want %s", s.DefaultDuration, c.want)
-			}
-			err := s.Validate("opengpuaas-operator", domain)
-			switch {
-			case !c.refused && err != nil:
-				t.Fatalf("refused: %v", err)
-			case c.refused && (err == nil || !strings.Contains(err.Error(), "defaultDuration "+formatDuration(c.want)) || !strings.Contains(err.Error(), "maxDuration 12h")):
-				t.Fatalf("Validate = %v, want a refusal naming both durations", err)
-			}
-		})
-	}
-}
-
-// TestNonPositiveMaxDurationIsOneError: a maxDuration that is not positive is
-// reported once, not again as an absent defaultDuration over it.
-func TestNonPositiveMaxDurationIsOneError(t *testing.T) {
-	for _, max := range []time.Duration{0, -time.Hour} {
-		spec := customSpec()
-		spec.MaxDuration, spec.DefaultDuration = &metav1.Duration{Duration: max}, nil
-		err := FromSpec(spec, Images{}).Validate("opengpuaas-operator", "apps.example.com")
-		if err == nil || !strings.Contains(err.Error(), "maxDuration must be positive") || strings.Contains(err.Error(), "\n") {
-			t.Fatalf("maxDuration %s: want the one error \"maxDuration must be positive\", got %v", max, err)
-		}
 	}
 }
 

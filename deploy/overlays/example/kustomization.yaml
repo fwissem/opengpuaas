@@ -231,10 +231,11 @@ replacements:
 # controller's allocation pods and claims, or the users' requests:
 #  - gpureservation-policy reads the ConfigMap opengpuaas-policy-params
 #    (deploy/base/policies/params.yaml): pools (comma-separated), teamLabel,
-#    organisationLabel, maxDuration, controllerServiceAccount,
-#    portalServiceAccount, and the service levels: levelLabel, levels and,
-#    per level, timedDefault.<level> and timedMaximum.<level> (an upgrade
-#    adds them; a renamed level renames its two keys);
+#    organisationLabel, controllerServiceAccount, portalServiceAccount, and
+#    the service levels: levelLabel, levels and, per level,
+#    timedDefault.<level> and timedMaximum.<level> (an upgrade adds them and
+#    may drop maxDuration, which nothing reads any more; a renamed level
+#    renames its two keys; a level without timedMaximum takes no request);
 #  - gpureservation-pool-policy reads the GPUPool objects, which the
 #    controller creates (one per pool in --pools); nothing to patch;
 #  - gpureservation-team-policy reads the GPUTeam objects; its teamLabel

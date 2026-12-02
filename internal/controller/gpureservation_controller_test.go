@@ -25,6 +25,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/reservation"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // The envtest control plane has no scheduler, kubelet or kube-controller-manager.
@@ -77,12 +79,13 @@ func randomSuffix(t *testing.T) string {
 }
 
 // newNamespace creates a namespace, with a team when teamed (its own name as
-// the team), with a quota
+// the team), and a service level either way (testLevel unless one is given:
+// a team given later then admits it), with a quota
 // of 100 devices for each pool (access is the quota). envtest has no namespace
 // controller, so namespaces are not deleted afterwards.
-func newNamespace(t *testing.T, teamed bool) string {
+func newNamespace(t *testing.T, teamed bool, level ...string) string {
 	t.Helper()
-	ns := newNamespaceWithoutPools(t, teamed)
+	ns := newNamespaceWithoutPools(t, teamed, level...)
 	grantPool(t, ns, testDeviceClass, 100)
 	grantPool(t, ns, testPoolB, 100)
 	return ns
@@ -90,12 +93,15 @@ func newNamespace(t *testing.T, teamed bool) string {
 
 // newNamespaceWithoutPools creates a namespace that has no quota, so no access
 // to any pool.
-func newNamespaceWithoutPools(t *testing.T, teamed bool) string {
+func newNamespaceWithoutPools(t *testing.T, teamed bool, level ...string) string {
 	t.Helper()
-	// Every namespace has the first level, so that a team label is all that
-	// admits it.
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ga-" + randomSuffix(t),
-		Labels: map[string]string{testLevelLabel: testLevel}}}
+	// Every namespace has a level (the first unless one is given), so that a
+	// team label is all that admits it.
+	lvl := testLevel
+	if len(level) > 0 {
+		lvl = level[0]
+	}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ga-" + randomSuffix(t), Labels: map[string]string{testLevelLabel: lvl}}}
 	if teamed {
 		ns.Labels[testTeamLabel] = ns.Name
 	}
@@ -381,9 +387,12 @@ func assertNoClaim(t *testing.T, ga *v1alpha1.GPUReservation) {
 	}
 }
 
+// TestAssignmentRejectedDurationAboveMax: the controller's second line
+// behind admission reads the maximum of the namespace's level
+// (timedMaximum.default as installed).
 func TestAssignmentRejectedDurationAboveMax(t *testing.T) {
 	ns := newNamespace(t, true)
-	ga := createAssignment(t, ns, "too-long", testMaxDuration+time.Hour)
+	ga := createAssignment(t, ns, "too-long", testMaximum+time.Hour)
 
 	got := waitForAssignment(t, ga, "phase Failed, reason Rejected", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseFailed &&
@@ -403,6 +412,103 @@ func TestAssignmentRejectedDurationAboveMax(t *testing.T) {
 	waitForAssignment(t, ga, "phase Pending after the fix", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhasePending && g.Status.ObservedGeneration == g.Generation
 	})
+}
+
+// TestAdmitRefusesOverMaximum: the controller refuses, as admission does, a
+// request over the maximum of its namespace's level, which the suite's
+// namespaces (not bound to the policy) let through: a gold namespace with
+// its own maximum. A level whose maximum is not configured is a setting
+// missing, not a refusal: the request waits (Pending SettingsUnreadable).
+func TestAdmitRefusesOverMaximum(t *testing.T) {
+	rejected := func(ga *v1alpha1.GPUReservation, want string) {
+		t.Helper()
+		got := waitForAssignment(t, ga, "phase Failed, reason Rejected", func(g *v1alpha1.GPUReservation) bool {
+			return g.Status.Phase == v1alpha1.PhaseFailed &&
+				hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonRejected)
+		})
+		if msg := reservedMessage(got); msg != want {
+			t.Errorf("rejection message %q, want %q", msg, want)
+		}
+		assertNoClaim(t, ga)
+	}
+	// The default first: a default above the maximum is refused as a whole.
+	setParamKey(t, "timedDefault.gold", "1h")
+	setParamKey(t, "timedMaximum.gold", "2h")
+	setParamKey(t, "timedMaximum.premium", nil)
+	eventually(t, waitTimeout, "the controller reads the gold and premium maxima", func(context.Context) (bool, string) {
+		timed := testReconciler.teamPublisher.Settings().Reservation.Timed
+		return timed["gold"].Maximum == 2*time.Hour && timed["premium"].Maximum == 0, fmt.Sprint(timed)
+	})
+
+	gold := newNamespace(t, true, "gold")
+	rejected(createAssignment(t, gold, "gold-too-long", 3*time.Hour),
+		"spec.duration 3h exceeds the maximum of level gold (2h; the default is 1h): request at most 2h in total")
+	premium := newNamespace(t, true, "premium")
+	waiting := waitForAssignment(t, createAssignment(t, premium, "premium-unset", time.Hour), "phase Pending, reason SettingsUnreadable",
+		func(g *v1alpha1.GPUReservation) bool {
+			return g.Status.Phase == v1alpha1.PhasePending &&
+				hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonSettingsUnreadable)
+		})
+	if want := "the Timed durations of level premium are not configured: new placements wait until an administrator sets timedMaximum.premium"; reservedMessage(waiting) != want {
+		t.Errorf("message %q, want %q", reservedMessage(waiting), want)
+	}
+}
+
+// TestAdmitLevel: what admit makes of the namespace's level. No level, or a
+// value that is not a configured level, refuses (Failed NoLevel, the reason
+// 7k1 owns); settings that cannot say (no level key, no levels read, a level
+// without a maximum) make the request wait (SettingsUnreadable); within the
+// maximum it is admitted, above it refused (Rejected).
+func TestAdmitLevel(t *testing.T) {
+	ready := Settings{
+		Keys: teams.Keys{Team: testTeamKey, Level: testLevelLabel}, NewPoolsDefault: true, Levels: teams.Levels{"default", "gold"},
+		Reservation: reservation.Settings{Timed: map[string]reservation.Timed{"default": {Default: 72 * time.Hour, Maximum: testMaximum}, "gold": {Default: time.Hour}}},
+	}
+	noKey, noLevels := ready, ready
+	noKey.Keys.Level = ""
+	noLevels.Levels, noLevels.Reservation = nil, reservation.Settings{}
+	for _, tt := range []struct {
+		name     string
+		settings Settings
+		level    string // "" for no level label
+		d        time.Duration
+		reason   string // "" for admitted
+		msg      string
+	}{
+		{"within the maximum", ready, "default", time.Hour, "", ""},
+		{"above the maximum", ready, "default", testMaximum + time.Hour, v1alpha1.ReasonRejected,
+			"spec.duration 721h exceeds the maximum of level default (720h; the default is 72h): request at most 720h in total"},
+		{"no level", ready, "", time.Hour, v1alpha1.ReasonNoLevel, noLevelMessage("ns", "", testLevelLabel, teams.Levels{"default", "gold"})},
+		{"a level not configured", ready, "silver", time.Hour, v1alpha1.ReasonNoLevel, noLevelMessage("ns", "silver", testLevelLabel, teams.Levels{"default", "gold"})},
+		{"a level without a maximum", ready, "gold", time.Hour, v1alpha1.ReasonSettingsUnreadable,
+			"the Timed durations of level gold are not configured: new placements wait until an administrator sets timedMaximum.gold"},
+		{"no level key", noKey, "default", time.Hour, v1alpha1.ReasonSettingsUnreadable, levelsUnreadableMessage},
+		{"no levels read", noLevels, "default", time.Hour, v1alpha1.ReasonSettingsUnreadable, levelsUnreadableMessage},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			labels := map[string]string{testTeamKey: "ns"}
+			if tt.level != "" {
+				labels[testLevelLabel] = tt.level
+			}
+			tp := NewTeamPublisher(nil, nil, types.NamespacedName{})
+			s := tt.settings
+			tp.settings.Store(&s)
+			r := &GPUReservationReconciler{
+				client:        namespaceGetter{ns: corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: labels}}},
+				teamPublisher: tp,
+				recorder:      record.NewFakeRecorder(4),
+				cfg:           Config{Pools: []string{testDeviceClass}},
+			}
+			ga := &v1alpha1.GPUReservation{
+				ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
+				Spec:       v1alpha1.GPUReservationSpec{Pool: testDeviceClass, Duration: &metav1.Duration{Duration: tt.d}},
+			}
+			reason, msg, err := r.admit(context.Background(), ga)
+			if err != nil || reason != tt.reason || msg != tt.msg {
+				t.Errorf("admit = %q, %q, %v; want %q, %q", reason, msg, err, tt.reason, tt.msg)
+			}
+		})
+	}
 }
 
 func TestAssignmentPendingToReserved(t *testing.T) {
@@ -812,20 +918,22 @@ func TestAssignmentRenewAndShorten(t *testing.T) {
 	}
 }
 
-// TestAssignmentRenewBound checks that a duration edited above the maximum
-// after admission neither rejects the assignment nor extends it beyond
-// creation + --max-duration.
-func TestAssignmentRenewBound(t *testing.T) {
+// TestExtensionCappedAtMaximum (replaces TestAssignmentRenewBound): a
+// duration edited above the level's maximum after admission (a path
+// admission did not see) neither rejects the reservation nor extends it
+// beyond creation + the maximum; a further edit, with the expiry already at
+// that bound, moves nothing and is told with a RenewalCapped event.
+func TestExtensionCappedAtMaximum(t *testing.T) {
 	ns := newNamespace(t, true)
 	ga := createAssignment(t, ns, "edit-duration", time.Hour)
 	before := reserve(t, ga)
 
 	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
-		g.Spec.Duration = &metav1.Duration{Duration: testMaxDuration * 2}
+		g.Spec.Duration = &metav1.Duration{Duration: 2 * testMaximum}
 	}); err != nil {
 		t.Fatalf("edit duration: %v", err)
 	}
-	want := before.CreationTimestamp.Add(testMaxDuration)
+	want := before.CreationTimestamp.Add(testMaximum)
 	got := waitForAssignment(t, ga, "expiresAt at the bound", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ObservedGeneration == g.Generation && g.Generation > before.Generation &&
 			g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(want)
@@ -833,42 +941,31 @@ func TestAssignmentRenewBound(t *testing.T) {
 	if got.Status.Phase != v1alpha1.PhaseReserved {
 		t.Errorf("after the edit: %s, want Reserved", describe(got))
 	}
-}
-
-// TestAssignmentRenewNamespaceBound checks that the namespace's own maximum
-// (annotation MaxDurationAnnotation), lower than --max-duration, caps a
-// renewal as admission would.
-func TestAssignmentRenewNamespaceBound(t *testing.T) {
-	ns := newNamespace(t, true)
-	ctx := testCtx(t)
-	var obj corev1.Namespace
-	if err := adminClient.Get(ctx, client.ObjectKey{Name: ns}, &obj); err != nil {
-		t.Fatal(err)
-	}
-	obj.Annotations = map[string]string{MaxDurationAnnotation: "3h"}
-	if err := adminClient.Update(ctx, &obj); err != nil {
-		t.Fatalf("annotate namespace: %v", err)
-	}
-	ga := createAssignment(t, ns, "ns-bound", time.Hour)
-	before := reserve(t, ga)
+	waitForEvent(t, ga, corev1.EventTypeNormal, v1alpha1.ReasonRenewed)
 
 	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
-		g.Spec.Duration = &metav1.Duration{Duration: 10 * time.Hour}
+		g.Spec.Duration = &metav1.Duration{Duration: 3 * testMaximum}
 	}); err != nil {
-		t.Fatalf("edit duration: %v", err)
+		t.Fatalf("edit duration again: %v", err)
 	}
-	want := before.CreationTimestamp.Add(3 * time.Hour)
-	waitForAssignment(t, ga, "expiresAt at the namespace bound", func(g *v1alpha1.GPUReservation) bool {
-		return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(want)
-	})
-	waitForEvent(t, ga, corev1.EventTypeNormal, v1alpha1.ReasonRenewed)
-	// Stable: the bound read on every change gives the same expiry.
-	consistently(t, time.Second, "expiresAt stable", func(ctx context.Context) string {
-		if got, err := getAssignment(ctx, ga); err != nil || got.Status.ExpiresAt == nil || !got.Status.ExpiresAt.Time.Equal(want) {
-			return fmt.Sprintf("expiresAt moved: %v %v", got.Status.ExpiresAt, err)
+	waitForEvent(t, ga, corev1.EventTypeWarning, v1alpha1.ReasonRenewalCapped)
+	consistently(t, time.Second, "expiresAt stays at the bound", func(ctx context.Context) string {
+		if g, err := getAssignment(ctx, ga); err != nil || g.Status.ExpiresAt == nil || !g.Status.ExpiresAt.Time.Equal(want) {
+			return fmt.Sprintf("expiresAt moved: %v %v", g.Status.ExpiresAt, err)
 		}
-		if n, err := eventCount(ctx, ga, corev1.EventTypeNormal, v1alpha1.ReasonRenewed); err != nil || n != 1 {
-			return fmt.Sprintf("Renewed events = %d (err %v), want 1", n, err)
+		return ""
+	})
+
+	// A raised maximum re-extends nothing by itself: the capped extension
+	// was settled; only a new edit asks again.
+	setParamKey(t, "timedMaximum."+testLevel, "1440h")
+	eventually(t, waitTimeout, "the controller reads the raised maximum", func(context.Context) (bool, string) {
+		got := testReconciler.teamPublisher.Settings().Reservation.Timed[testLevel]
+		return got.Maximum == 1440*time.Hour, fmt.Sprint(got)
+	})
+	consistently(t, 2*time.Second, "expiresAt stays after the maximum was raised", func(ctx context.Context) string {
+		if g, err := getAssignment(ctx, ga); err != nil || g.Status.ExpiresAt == nil || !g.Status.ExpiresAt.Time.Equal(want) {
+			return fmt.Sprintf("expiresAt moved: %v %v", g.Status.ExpiresAt, err)
 		}
 		return ""
 	})
@@ -1210,62 +1307,136 @@ func (paramsReader) List(context.Context, client.ObjectList, ...client.ListOptio
 	return fmt.Errorf("unexpected list")
 }
 
-// TestApplyDurationBounds checks the bound of the expiry as admission reads
-// it: the namespace annotation, else the parameters' maxDuration, then
-// --max-duration; an invalid value bounds nothing beyond --max-duration.
+// TestApplyDurationBounds: applyDuration stores what reservation.NextExpiry
+// gives (decision 20) and tells it with an event: the level's maximum bounds
+// the first expiry and an extension, a lower maximum never moves a stored
+// expiry earlier, and an extension that moves nothing gives one
+// RenewalCapped event, for the spec edit only (the namespace annotation of
+// 0.1 is gone). An extension applies only for an edit of the spec not yet
+// settled, so a stored expiry capped below spec.duration never grows by
+// itself when the maximum rises; one held (not renewable, or the maximum
+// unknown) is returned as pending, applied once it may be.
 func TestApplyDurationBounds(t *testing.T) {
 	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	const clusterMax = 168 * time.Hour
-	for name, tt := range map[string]struct {
-		reader     client.Reader
-		annotation string
-		spec       time.Duration
-		want       time.Duration
+	at := func(d time.Duration) *metav1.Time { x := metav1.NewTime(created.Add(d)); return &x }
+	for _, tt := range []struct {
+		name          string
+		prev          *metav1.Time
+		spec, maximum time.Duration
+		edited        bool  // the spec changed since the last status
+		settled       int64 // the generation DurationAllowed records as settled; 0: no condition
+		held          bool  // not renewable
+		want          time.Duration
+		pending       bool   // the extension is returned as pending
+		event         string // "" for none
 	}{
-		"params maxDuration":                 {paramsReader{map[string]string{"maxDuration": "2h"}}, "", 10 * time.Hour, 2 * time.Hour},
-		"annotation replaces params":         {paramsReader{map[string]string{"maxDuration": "2h"}}, "3h", 10 * time.Hour, 3 * time.Hour},
-		"invalid annotation":                 {paramsReader{map[string]string{"maxDuration": "2h"}}, "soon", 10 * time.Hour, 10 * time.Hour},
-		"invalid params":                     {paramsReader{map[string]string{"maxDuration": "-1h"}}, "", 10 * time.Hour, 10 * time.Hour},
-		"annotation above the cluster max":   {paramsReader{nil}, "500h", 300 * time.Hour, clusterMax},
-		"no params":                          {paramsReader{nil}, "", 300 * time.Hour, clusterMax},
-		"params unreadable (initial expiry)": {failingReader{}, "", 300 * time.Hour, clusterMax},
+		{"first", nil, 4 * time.Hour, 8 * time.Hour, true, 0, false, 4 * time.Hour, false, ""},
+		{"first above the maximum", nil, 10 * time.Hour, 8 * time.Hour, true, 0, false, 8 * time.Hour, false, ""},
+		{"renewal", at(4 * time.Hour), 6 * time.Hour, 8 * time.Hour, true, 0, false, 6 * time.Hour, false, v1alpha1.ReasonRenewed},
+		{"renewal capped", at(4 * time.Hour), 10 * time.Hour, 8 * time.Hour, true, 0, false, 8 * time.Hour, false, v1alpha1.ReasonRenewed},
+		{"renewal at the cap already", at(8 * time.Hour), 10 * time.Hour, 8 * time.Hour, true, 0, false, 8 * time.Hour, false, v1alpha1.ReasonRenewalCapped},
+		{"capped, no new edit", at(8 * time.Hour), 10 * time.Hour, 8 * time.Hour, false, 0, false, 8 * time.Hour, false, ""},
+		{"a lower maximum keeps the expiry", at(4 * time.Hour), 4 * time.Hour, 2 * time.Hour, false, 0, false, 4 * time.Hour, false, ""},
+		{"shortening", at(4 * time.Hour), 3 * time.Hour, 2 * time.Hour, true, 0, false, 3 * time.Hour, false, v1alpha1.ReasonShortened},
+		{"a raised maximum re-extends nothing", at(8 * time.Hour), 10 * time.Hour, 12 * time.Hour, false, 0, false, 8 * time.Hour, false, ""},
+		{"a raised maximum, settled at this generation", at(8 * time.Hour), 10 * time.Hour, 12 * time.Hour, true, 2, false, 8 * time.Hour, false, ""},
+		{"held while not renewable", at(4 * time.Hour), 6 * time.Hour, 8 * time.Hour, true, 0, true, 4 * time.Hour, true, ""},
+		{"held while the maximum is unknown", at(4 * time.Hour), 6 * time.Hour, 0, true, 0, true, 4 * time.Hour, true, ""},
+		{"a held extension applies once renewable", at(4 * time.Hour), 6 * time.Hour, 8 * time.Hour, false, 1, false, 6 * time.Hour, false, v1alpha1.ReasonRenewed},
 	} {
-		t.Run(name, func(t *testing.T) {
-			r := &GPUReservationReconciler{apiReader: tt.reader, recorder: record.NewFakeRecorder(4), cfg: Config{
-				MaxDuration:  clusterMax,
-				PolicyParams: types.NamespacedName{Namespace: "opengpuaas", Name: "params"},
-			}}
-			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{testTeamLabel: "ns"}}}
-			if tt.annotation != "" {
-				ns.Annotations = map[string]string{MaxDurationAnnotation: tt.annotation}
-			}
+		t.Run(tt.name, func(t *testing.T) {
+			rec := record.NewFakeRecorder(4)
+			r := &GPUReservationReconciler{recorder: rec}
 			ga := &v1alpha1.GPUReservation{
-				ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", CreationTimestamp: metav1.NewTime(created)},
+				ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", CreationTimestamp: metav1.NewTime(created), Generation: 2},
 				Spec:       v1alpha1.GPUReservationSpec{Duration: &metav1.Duration{Duration: tt.spec}},
+				Status:     v1alpha1.GPUReservationStatus{ExpiresAt: tt.prev, ObservedGeneration: 2},
 			}
-			if pending := r.applyDuration(context.Background(), ga, ns, true); pending != nil {
-				t.Fatalf("pending renewal %s", pending)
+			if tt.edited {
+				ga.Status.ObservedGeneration = 1
+			}
+			if tt.settled > 0 {
+				ga.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionDurationAllowed, Status: metav1.ConditionTrue,
+					Reason: v1alpha1.ReasonWithinMaximum, ObservedGeneration: tt.settled}}
+			}
+			pending := r.applyDuration(ga, tt.maximum, !tt.held)
+			switch {
+			case tt.pending && (pending == nil || !pending.Equal(created.Add(tt.spec))):
+				t.Errorf("pending %v, want %s", pending, created.Add(tt.spec))
+			case !tt.pending && pending != nil:
+				t.Errorf("pending renewal %s, want none", pending)
 			}
 			if got := ga.Status.ExpiresAt.Time.Sub(created); got != tt.want {
 				t.Errorf("expiry after %s, want %s", got, tt.want)
 			}
+			var got string
+			select {
+			case e := <-rec.Events:
+				got = e
+			default:
+			}
+			switch {
+			case tt.event == "" && got != "":
+				t.Errorf("event %q, want none", got)
+			case tt.event != "" && !strings.Contains(got, " "+tt.event+" "):
+				t.Errorf("event %q, want reason %q", got, tt.event)
+			}
 		})
 	}
+}
 
-	// Unreadable parameters leave a stored expiry alone.
-	r := &GPUReservationReconciler{apiReader: failingReader{}, recorder: record.NewFakeRecorder(4), cfg: Config{
-		MaxDuration: clusterMax, PolicyParams: types.NamespacedName{Namespace: "x", Name: "params"},
-	}}
-	at := metav1.NewTime(created.Add(time.Hour))
+// TestApplyDurationAllowed: the condition DurationAllowed is True while the
+// end date is within creation + the level's maximum, False (MaximumLowered,
+// one Warning event) once the maximum was lowered below it, and Unknown
+// while the maximum is not known, which names the renewal it holds. The
+// condition's observedGeneration is the generation whose duration was
+// settled: a held extension leaves it where it was. A namespace that could
+// not be read leaves the condition as it was.
+func TestApplyDurationAllowed(t *testing.T) {
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := metav1.NewTime(created.Add(4 * time.Hour))
+	rec := record.NewFakeRecorder(4)
+	r := &GPUReservationReconciler{recorder: rec}
 	ga := &v1alpha1.GPUReservation{
-		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", CreationTimestamp: metav1.NewTime(created)},
-		Spec:       v1alpha1.GPUReservationSpec{Duration: &metav1.Duration{Duration: 5 * time.Hour}},
-		Status:     v1alpha1.GPUReservationStatus{ExpiresAt: &at},
+		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", CreationTimestamp: metav1.NewTime(created), Generation: 1},
+		Status:     v1alpha1.GPUReservationStatus{ExpiresAt: &end, ObservedGeneration: 1},
 	}
-	r.applyDuration(context.Background(), ga, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{testTeamLabel: "ns"}}}, true)
-	if !ga.Status.ExpiresAt.Time.Equal(at.Time) {
-		t.Errorf("expiry moved to %s with unreadable parameters", ga.Status.ExpiresAt)
+	goldNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{testLevelLabel: "gold"}}}
+	noLevelNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns"}}
+	gold := func(maximum time.Duration) Settings {
+		return Settings{Keys: teams.Keys{Level: testLevelLabel}, Levels: teams.Levels{"gold"},
+			Reservation: reservation.Settings{Timed: map[string]reservation.Timed{"gold": {Maximum: maximum}}}}
 	}
+	check := func(what string, status metav1.ConditionStatus, reason, msg string, settled int64) {
+		t.Helper()
+		c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionDurationAllowed)
+		if c == nil || c.Status != status || c.Reason != reason || c.Message != msg || c.ObservedGeneration != settled {
+			t.Errorf("%s: DurationAllowed %+v, want %s/%s %q settled at %d", what, c, status, reason, msg, settled)
+		}
+	}
+	r.applyDurationAllowed(ga, goldNS, gold(4*time.Hour), nil)
+	check("at the maximum", metav1.ConditionTrue, v1alpha1.ReasonWithinMaximum, "the end date is within the maximum of level gold (4h)", 1)
+
+	r.applyDurationAllowed(ga, goldNS, gold(2*time.Hour), nil)
+	check("maximum lowered", metav1.ConditionFalse, v1alpha1.ReasonMaximumLowered,
+		"keeps its end date 2026-01-01T04:00:00Z; the maximum of level gold is now 2h, so it cannot be extended", 1)
+	if e := <-rec.Events; !strings.HasPrefix(e, corev1.EventTypeWarning+" "+v1alpha1.ReasonMaximumLowered+" ") {
+		t.Errorf("event %q, want a Warning MaximumLowered", e)
+	}
+
+	// An edit (generation 2) held while the maximum is unknown: not settled.
+	ga.Generation = 2
+	pending := created.Add(6 * time.Hour)
+	r.applyDurationAllowed(ga, goldNS, gold(0), &pending)
+	check("maximum unknown", metav1.ConditionUnknown, v1alpha1.ReasonSettingsUnreadable,
+		"the maximum duration of level gold is not known: renewals are held (spec.duration asks for an expiry at 2026-01-01T06:00:00Z)", 1)
+	// The namespace not read: the condition stays as it was.
+	r.applyDurationAllowed(ga, nil, gold(4*time.Hour), nil)
+	check("namespace not read", metav1.ConditionUnknown, v1alpha1.ReasonSettingsUnreadable,
+		"the maximum duration of level gold is not known: renewals are held (spec.duration asks for an expiry at 2026-01-01T06:00:00Z)", 1)
+	r.applyDurationAllowed(ga, noLevelNS, gold(4*time.Hour), nil)
+	check("no level", metav1.ConditionUnknown, v1alpha1.ReasonSettingsUnreadable,
+		"the namespace has no GPU service level with a known maximum duration: renewals are held", 2)
 }
 
 // namespaceGetter serves one namespace; any other call panics (nil client).
@@ -1284,29 +1455,34 @@ func (g namespaceGetter) Get(_ context.Context, _ client.ObjectKey, obj client.O
 // positive by admit and leaves the expiry alone in applyDuration, never a
 // nil dereference.
 func TestDurationAbsent(t *testing.T) {
-	ns := corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns",
-		Labels: map[string]string{testTeamKey: "ns", testLevelLabel: testLevel}}}
+	ns := corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{testTeamKey: "ns", testLevelLabel: testLevel}}}
+	tp := NewTeamPublisher(nil, nil, types.NamespacedName{})
+	tp.settings.Store(&Settings{
+		Keys: teams.Keys{Team: testTeamKey, Level: testLevelLabel}, NewPoolsDefault: true, Levels: teams.Levels{testLevel},
+		Reservation: reservation.Settings{Timed: map[string]reservation.Timed{testLevel: {Default: 72 * time.Hour, Maximum: testMaximum}}},
+	})
 	r := &GPUReservationReconciler{
 		client:        namespaceGetter{ns: ns},
-		teamPublisher: NewTeamPublisher(nil, nil, types.NamespacedName{}),
+		teamPublisher: tp,
 		recorder:      record.NewFakeRecorder(4),
-		cfg:           Config{MaxDuration: 168 * time.Hour, Pools: []string{testDeviceClass}},
+		cfg:           Config{Pools: []string{testDeviceClass}},
 	}
 	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	ga := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", CreationTimestamp: metav1.NewTime(created)},
 		Spec:       v1alpha1.GPUReservationSpec{Pool: testDeviceClass},
 	}
+	const want = "a reservation needs a positive spec.duration: level default proposes 72h, at most 720h"
 	reason, msg, err := r.admit(context.Background(), ga)
-	if err != nil || reason != v1alpha1.ReasonRejected || msg != "duration must be positive" {
-		t.Errorf("admit = %q, %q, %v; want Rejected, duration must be positive", reason, msg, err)
+	if err != nil || reason != v1alpha1.ReasonRejected || msg != want {
+		t.Errorf("admit = %q, %q, %v; want Rejected, %s", reason, msg, err, want)
 	}
-	if pending := r.applyDuration(context.Background(), ga, &ns, true); pending != nil || ga.Status.ExpiresAt != nil {
+	if pending := r.applyDuration(ga, testMaximum, true); pending != nil || ga.Status.ExpiresAt != nil {
 		t.Errorf("applyDuration without a duration: pending %v, expiry %v", pending, ga.Status.ExpiresAt)
 	}
 	at := metav1.NewTime(created.Add(time.Hour))
 	ga.Status.ExpiresAt = &at
-	if pending := r.applyDuration(context.Background(), ga, &ns, true); pending != nil || !ga.Status.ExpiresAt.Equal(&at) {
+	if pending := r.applyDuration(ga, testMaximum, true); pending != nil || !ga.Status.ExpiresAt.Equal(&at) {
 		t.Errorf("applyDuration without a duration moved the expiry to %v", ga.Status.ExpiresAt)
 	}
 }

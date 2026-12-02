@@ -443,15 +443,20 @@ func TestLifetimeHoldings(t *testing.T) {
 
 // TestActiveLifetimeNeverExpires: applyExpiry gives an active Lifetime no
 // deletion date and Expired=False/NoExpiry, applyDuration sets no expiry,
-// and nothing is due for deletion.
+// it carries no DurationAllowed, and nothing is due for deletion.
 func TestActiveLifetimeNeverExpires(t *testing.T) {
 	r := newGraceReconciler(0)
 	ga := approvedLifetime("life", "gate.example.com", "ns", "gate-team", 0)
 	setCondition(&ga, v1alpha1.ConditionLifetime, metav1.ConditionTrue, v1alpha1.ReasonLifetimeActive, "active")
+	setCondition(&ga, v1alpha1.ConditionDurationAllowed, metav1.ConditionTrue, v1alpha1.ReasonWithinMaximum, "before")
 	ga.Spec.Duration = &metav1.Duration{Duration: time.Second}
 	orig := ga.DeepCopy()
-	if pending := r.applyDuration(context.Background(), &ga, &corev1.Namespace{}, true); pending != nil || ga.Status.ExpiresAt != nil {
+	if pending := r.applyDuration(&ga, time.Hour, true); pending != nil || ga.Status.ExpiresAt != nil {
 		t.Errorf("applyDuration on an active Lifetime: pending %v, expiresAt %v", pending, ga.Status.ExpiresAt)
+	}
+	r.applyDurationAllowed(&ga, &corev1.Namespace{}, Settings{}, nil)
+	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionDurationAllowed); c != nil {
+		t.Errorf("an active Lifetime carries %+v", c)
 	}
 	r.applyExpiry(&ga, false)
 	if ga.Status.DeleteAfter != nil || ga.Status.Phase != v1alpha1.PhaseReserved ||

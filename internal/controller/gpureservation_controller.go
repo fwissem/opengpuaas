@@ -584,7 +584,13 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	// decide the renewal and the PoolAccess and WithinQuota conditions in
 	// the same way.
 	rules := r.poolRules(ctx, &ga, ns, team)
-	pending := r.applyDuration(ctx, &ga, ns, poolErr == nil && poolOn && team.renewable() && rules.renewable())
+	// The maximum of the namespace's level bounds an extension (decision
+	// 20); while it is not known an extension is held: DurationAllowed is
+	// Unknown without a level or maximum, and kept as it was while the
+	// namespace cannot be read.
+	settings := r.teamPublisher.Settings()
+	_, maximum := levelMaximum(settings, ns)
+	pending := r.applyDuration(&ga, maximum, poolErr == nil && poolOn && team.renewable() && rules.renewable() && maximum > 0)
 	// A Lifetime request: its condition, and the activation of an approved
 	// one. A failed read leaves both as they are; the reconcile returns it.
 	var life lifetimeOutcome
@@ -596,6 +602,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	if life.requeue > 0 && (res.RequeueAfter == 0 || life.requeue < res.RequeueAfter) {
 		res.RequeueAfter = life.requeue
 	}
+	r.applyDurationAllowed(&ga, ns, settings, pending)
 	if ns != nil {
 		r.applyTeamState(&ga, team, pending)
 		err = errors.Join(err, team.err)
@@ -663,8 +670,10 @@ func logStateChange(ctx context.Context, ga *v1alpha1.GPUReservation) {
 
 // admit returns the reason and a non-empty message when the controller
 // refuses the assignment, or, with the reason SettingsUnreadable, when it
-// cannot decide yet: the team label key or the service levels cannot be
-// read, so the assignment waits (Pending) instead of being refused.
+// cannot decide yet: the team label key, the level key, the levels or the
+// level's maximum are not known, so the assignment waits (Pending) instead
+// of being refused. A namespace without a configured level is refused
+// (NoLevel).
 func (r *GPUReservationReconciler) admit(ctx context.Context, ga *v1alpha1.GPUReservation) (string, string, error) {
 	var ns corev1.Namespace
 	if err := r.client.Get(ctx, client.ObjectKey{Name: ga.Namespace}, &ns); err != nil {
@@ -675,22 +684,27 @@ func (r *GPUReservationReconciler) admit(ctx context.Context, ga *v1alpha1.GPURe
 	if !known {
 		return v1alpha1.ReasonSettingsUnreadable, settingsUnreadableMessage, nil
 	}
-	keys, levels := s.Keys, s.Levels
-	if keys.TeamOf(ns.Labels) == "" {
-		return v1alpha1.ReasonNoTeamLabel, fmt.Sprintf("namespace %s has no team: ask a cluster administrator to set the label %s", ga.Namespace, keys.Team), nil
+	if s.Keys.TeamOf(ns.Labels) == "" {
+		return v1alpha1.ReasonNoTeamLabel, fmt.Sprintf("namespace %s has no team: ask a cluster administrator to set the label %s", ga.Namespace, s.Keys.Team), nil
 	}
-	// No level, no GPU (decision 25).
-	if keys.Level == "" || len(levels) == 0 {
+	// No level, no GPU (decision 25); then the second line behind
+	// gpureservation-policy rule (b), for an object admitted while the
+	// settings differed: the maximum of the level.
+	level := s.levelOf(ns.Labels)
+	switch {
+	case s.Keys.Level == "" || len(s.Levels) == 0:
 		return v1alpha1.ReasonSettingsUnreadable, levelsUnreadableMessage, nil
+	case s.Levels.Rank(level) == teams.NoRank:
+		return v1alpha1.ReasonNoLevel, noLevelMessage(ga.Namespace, level, s.Keys.Level, s.Levels), nil
+	case s.Reservation.Timed[level].Maximum <= 0:
+		return v1alpha1.ReasonSettingsUnreadable, fmt.Sprintf("the Timed durations of level %s are not configured: new placements wait until an administrator sets %s%s",
+			level, reservation.MaximumKeyPrefix, level), nil
 	}
-	if level := keys.LevelOf(ns.Labels); levels.Rank(level) == teams.NoRank {
-		return v1alpha1.ReasonNoLevel, noLevelMessage(ga.Namespace, level, keys.Level, levels), nil
-	}
-	var d time.Duration // none (the CRD refuses it) is rejected as not positive; admitted ones always have one
+	var d *time.Duration // none (the CRD refuses it) is rejected as not positive; admitted ones always have one
 	if ga.Spec.Duration != nil {
-		d = ga.Spec.Duration.Duration
+		d = &ga.Spec.Duration.Duration
 	}
-	if err := ValidateDuration(d, r.cfg.MaxDuration); err != nil {
+	if err := s.Reservation.Admit(level, d); err != nil {
 		return v1alpha1.ReasonRejected, err.Error(), nil //nolint:nilerr // the validation error is the rejection reason shown to the user, not a failure of this call
 	}
 	if !r.cfg.offersPool(ga.Spec.Pool) {
@@ -1493,58 +1507,28 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 	return nil
 }
 
-// MaxDurationAnnotation on a namespace replaces, for it, the maxDuration of
-// the policy parameters, as gpureservation-policy reads it.
-const MaxDurationAnnotation = "opengpuaas.io/max-duration"
-
-// paramsMaxDurationKey is the policy parameters' default maximum duration.
-const paramsMaxDurationKey = "maxDuration"
-
-// namespaceMaxDuration is the namespace's own maximum duration, as admission
-// reads it: the annotation MaxDurationAnnotation when present, else
-// maxDuration of the policy parameters. Zero means none is known (no
-// parameters, or a value that is not a positive duration, which admission
-// refuses edits under).
-func (r *GPUReservationReconciler) namespaceMaxDuration(ctx context.Context, ns *corev1.Namespace) (time.Duration, error) {
-	limit, ok := ns.Annotations[MaxDurationAnnotation]
-	if !ok {
-		if r.cfg.PolicyParams.Name == "" {
-			return 0, nil
-		}
-		var cm corev1.ConfigMap
-		if err := r.apiReader.Get(ctx, r.cfg.PolicyParams, &cm); err != nil {
-			if apierrors.IsNotFound(err) {
-				return 0, nil
-			}
-			return 0, fmt.Errorf("read the policy parameters %s: %w", r.cfg.PolicyParams, err)
-		}
-		limit = cm.Data[paramsMaxDurationKey]
-	}
-	d, err := time.ParseDuration(strings.TrimSpace(limit))
-	if err != nil || d <= 0 {
-		return 0, nil //nolint:nilerr // an unparsable or non-positive limit means "no limit", by design
-	}
-	return d, nil
-}
-
-// applyDuration sets status.expiresAt from the creation time and
-// spec.duration, bounded by the namespace's maximum (namespaceMaxDuration)
-// and by --max-duration, on every reconcile: a change of spec.duration
-// renews (later expiry) or shortens (earlier expiry) the assignment, with a
-// Normal event Renewed or Shortened. The time is kept to the second, the
-// precision the API stores, so an unchanged spec never moves it. The
-// namespace's maximum is read only when the expiry bounded by --max-duration
-// differs from the stored one.
+// applyDuration sets status.expiresAt as reservation.NextExpiry gives it
+// (decision 20), from the creation time, spec.duration and maximum, the
+// maximum of the namespace's level now (0: not known, no cap), on every
+// reconcile: a change of spec.duration extends (later expiry, at most
+// creation + maximum) or shortens (earlier expiry) the reservation, with a
+// Normal event Renewed or Shortened. A lower maximum never moves a stored
+// expiry earlier. An extension that moves nothing because the expiry is
+// already at the bound gives a Warning event RenewalCapped, once per edit
+// of the spec.
 //
-// ns is the namespace as this reconcile read it, nil when the read failed:
-// the expiry then changes only if it was not set. A renewal of an
-// assignment that is not renewable (renewable false: TeamAccess not True, or
-// the pool not known to be switched on) is not applied (admission refuses
-// the edit first; this is the controller's own guard): it keeps running to
-// the expiry it had, and the deferred expiry is returned so that the
-// TeamAccess or PoolEnabled condition says the renewal is pending.
+// An extension applies only for an edit of the spec not yet settled
+// (durationSettledAt): once applied or capped at a generation, a stored
+// expiry below creation + spec.duration never grows by itself when the
+// maximum rises. An extension of a reservation that is not renewable
+// (renewable false: TeamAccess not True, the pool not known to be switched
+// on, a pool rule broken, or the level's maximum not known) is not applied
+// (admission refuses the edit first; this is the controller's own guard):
+// it keeps running to the expiry it had, the deferred expiry is returned so
+// that the conditions say the renewal is pending, and the edit stays
+// unsettled, so it applies once the reservation is renewable again.
 // Shortening always applies.
-func (r *GPUReservationReconciler) applyDuration(ctx context.Context, ga *v1alpha1.GPUReservation, ns *corev1.Namespace, renewable bool) (pending *time.Time) {
+func (r *GPUReservationReconciler) applyDuration(ga *v1alpha1.GPUReservation, maximum time.Duration, renewable bool) (pending *time.Time) {
 	if ga.Spec.Duration == nil {
 		return nil // the CRD requires one; without it the expiry stays as it is
 	}
@@ -1552,46 +1536,117 @@ func (r *GPUReservationReconciler) applyDuration(ctx context.Context, ga *v1alph
 		return nil // never expires: spec.duration is ignored
 	}
 	st := &ga.Status
-	expiry := func(bound time.Duration) metav1.Time {
-		return metav1.NewTime(ExpiresAt(ga.CreationTimestamp.Time, ga.Spec.Duration.Duration, bound).Truncate(time.Second))
+	var prev *time.Time
+	if st.ExpiresAt != nil {
+		prev = &st.ExpiresAt.Time
 	}
-	want := expiry(r.cfg.MaxDuration)
-	if st.ExpiresAt != nil && want.Time.Equal(st.ExpiresAt.Time.Truncate(time.Second)) {
+	edited := durationSettledAt(ga) != ga.Generation
+	next, change := reservation.NextExpiry(ga.CreationTimestamp.Time, prev, ga.Spec.Duration.Duration, maximum, renewable)
+	// The bound moved, the spec did not: nothing to apply. A held extension
+	// is still returned as pending (what the user asked for), unless
+	// DurationAllowed records this generation as settled already.
+	c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionDurationAllowed)
+	settledHere := c != nil && c.ObservedGeneration == ga.Generation
+	if (change == reservation.Renewed && !edited) || (change == reservation.Deferred && settledHere) {
+		change = reservation.None
+	}
+	switch change {
+	case reservation.None:
 		return nil
-	}
-	if ns != nil {
-		nsMax, err := r.namespaceMaxDuration(ctx, ns)
-		if err != nil {
-			// The expiry stays as it is until the bound can be read.
-			logf.FromContext(ctx).Error(err, "the namespace's maximum duration cannot be read; the expiry is not recomputed", "assignment", ga.Name, "namespace", ga.Namespace)
-			if st.ExpiresAt != nil {
-				return nil
-			}
-		} else if nsMax > 0 && nsMax < r.cfg.MaxDuration {
-			want = expiry(nsMax)
-		}
-	}
-	if st.ExpiresAt == nil {
-		st.ExpiresAt = &want
-		return nil
-	}
-	prev := st.ExpiresAt.Time
-	if ns == nil || want.Time.Equal(prev.Truncate(time.Second)) {
-		return nil
-	}
-	later := want.After(prev)
-	if later && !renewable {
-		t := want.UTC()
+	case reservation.Deferred:
+		t := next.UTC()
 		return &t
+	case reservation.Capped:
+		if edited {
+			r.recorder.Eventf(ga, corev1.EventTypeWarning, v1alpha1.ReasonRenewalCapped,
+				"spec.duration %s asks for more than the maximum of the namespace's level (%s from creation) allows: it still expires at %s",
+				reservation.Format(ga.Spec.Duration.Duration), reservation.Format(maximum), next.UTC().Format(time.RFC3339))
+		}
+		return nil
 	}
-	st.ExpiresAt = &want
+	old := st.ExpiresAt
+	st.ExpiresAt = &metav1.Time{Time: next}
+	if change == reservation.First {
+		return nil
+	}
 	reason, verb := v1alpha1.ReasonShortened, "shortened"
-	if later {
+	if change == reservation.Renewed {
 		reason, verb = v1alpha1.ReasonRenewed, "renewed"
 	}
 	r.recorder.Eventf(ga, corev1.EventTypeNormal, reason, "the assignment was %s: duration %s, it now expires at %s instead of %s",
-		verb, ga.Spec.Duration.Duration, want.UTC().Format(time.RFC3339), prev.UTC().Format(time.RFC3339))
+		verb, ga.Spec.Duration.Duration, next.UTC().Format(time.RFC3339), old.UTC().Format(time.RFC3339))
 	return nil
+}
+
+// durationSettledAt is the generation whose spec.duration was settled
+// (applied, capped or shortened; not held): the observedGeneration of
+// DurationAllowed, or, before it is set (a reservation of 0.1 among them),
+// the status's, so an upgrade re-extends nothing.
+func durationSettledAt(ga *v1alpha1.GPUReservation) int64 {
+	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionDurationAllowed); c != nil {
+		return c.ObservedGeneration
+	}
+	return ga.Status.ObservedGeneration
+}
+
+// levelMaximum is the namespace's service level under s and its Timed
+// maximum: "" and 0 when ns is nil (not read) or has no level.
+func levelMaximum(s Settings, ns *corev1.Namespace) (string, time.Duration) {
+	if ns == nil {
+		return "", 0
+	}
+	level := s.levelOf(ns.Labels)
+	return level, s.Reservation.Timed[level].Maximum
+}
+
+// applyDurationAllowed sets the DurationAllowed condition from the expiry
+// applyDuration left and the maximum of the namespace's level: True while
+// the end date is within creation + maximum; False (MaximumLowered, a
+// Warning event) once the maximum was lowered below it, which keeps the end
+// date (decision 20) and caps every extension at a bound already passed;
+// Unknown while the level or its maximum is not known (maximum 0), which
+// holds an extension (pending, named in the message). Its observedGeneration
+// is the generation settled (durationSettledAt): a held extension (pending)
+// leaves it as it was. A namespace that could not be read (ns nil) leaves
+// the condition as it was. An active Lifetime has no duration to bound: it
+// carries no DurationAllowed.
+func (r *GPUReservationReconciler) applyDurationAllowed(ga *v1alpha1.GPUReservation, ns *corev1.Namespace, s Settings, pending *time.Time) {
+	if reservation.LifetimeActive(ga) {
+		meta.RemoveStatusCondition(&ga.Status.Conditions, v1alpha1.ConditionDurationAllowed)
+		return
+	}
+	if ns == nil {
+		return
+	}
+	settled := ga.Generation
+	if pending != nil {
+		settled = durationSettledAt(ga)
+	}
+	defer func() {
+		meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionDurationAllowed).ObservedGeneration = settled
+	}()
+	level, maximum := levelMaximum(s, ns)
+	if maximum <= 0 {
+		msg := "the namespace has no GPU service level with a known maximum duration: renewals are held"
+		if level != "" {
+			msg = fmt.Sprintf("the maximum duration of level %s is not known: renewals are held", level)
+		}
+		if pending != nil {
+			msg += fmt.Sprintf(" (spec.duration asks for an expiry at %s)", pending.UTC().Format(time.RFC3339))
+		}
+		setCondition(ga, v1alpha1.ConditionDurationAllowed, metav1.ConditionUnknown, v1alpha1.ReasonSettingsUnreadable, msg)
+		return
+	}
+	bound := ga.CreationTimestamp.Add(maximum).Truncate(time.Second)
+	within := ga.Status.ExpiresAt == nil || !ga.Status.ExpiresAt.Time.Truncate(time.Second).After(bound)
+	r.applySwitch(ga, switchState{
+		condition: v1alpha1.ConditionDurationAllowed,
+		onReason:  v1alpha1.ReasonWithinMaximum, offReason: v1alpha1.ReasonMaximumLowered,
+		onEvent: v1alpha1.ReasonWithinMaximum, offEvent: v1alpha1.ReasonMaximumLowered,
+		onMsg: fmt.Sprintf("the end date is within the maximum of level %s (%s)", level, reservation.Format(maximum)),
+		offMsg: fmt.Sprintf("keeps its end date %s; the maximum of level %s is now %s, so it cannot be extended",
+			expiryText(ga), level, reservation.Format(maximum)),
+	}, within)
 }
 
 // applyExpiry flags an assignment whose duration has elapsed and records
@@ -1638,7 +1693,8 @@ func (r *GPUReservationReconciler) applyExpiry(ga *v1alpha1.GPUReservation, expi
 
 // switchState is a switch an admitted assignment depends on, reported by
 // one condition: the namespace's team access (TeamAccess), the pool's
-// spec.enabled (PoolEnabled).
+// spec.enabled (PoolEnabled), the pool rules (PoolAccess, WithinQuota) and
+// the level's maximum (DurationAllowed).
 type switchState struct {
 	condition           string
 	onReason, offReason string
