@@ -53,11 +53,9 @@ type fakeKube struct {
 	// its write.
 	afterGet func(stored *v1alpha1.GPUReservation)
 
-	// For the Admin view (admin_test.go). clusterWide allows listing the
-	// assignments of every namespace, which only the Admin view does.
-	clusterWide bool
-	events      []corev1.Event
-	eventsErr   error
+	// For the Admin view (admin_test.go).
+	events    []corev1.Event
+	eventsErr error
 	// quotasListErr and reservationsListErr fail the lists of those kinds.
 	quotasListErr       error
 	reservationsListErr error
