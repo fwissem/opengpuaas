@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/time/rate"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -153,12 +154,16 @@ func NewGPUReservationReconciler(mgr ctrl.Manager, cfg Config) (*GPUReservationR
 }
 
 // reconcileRateLimiter is controller-runtime's per-item exponential backoff
-// with the cap lowered from 1000 s to a minute: a persistent failure of any
+// (with the overall bucket of 10 per second, burst 100) with the cap lowered
+// from 1000 s to a minute: a persistent failure of any
 // step (claim delete, allocation pod removal, finalizer or status patch)
 // retries within a minute, so a release or an expiry is never held for
 // minutes.
 func reconcileRateLimiter() workqueue.TypedRateLimiter[reconcile.Request] {
-	return workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](5*time.Millisecond, time.Minute)
+	return workqueue.NewTypedMaxOfRateLimiter(
+		workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](5*time.Millisecond, time.Minute),
+		&workqueue.TypedBucketRateLimiter[reconcile.Request]{Limiter: rate.NewLimiter(rate.Limit(10), 100)},
+	)
 }
 
 // SetupWithManager registers the reconciler and its watches.

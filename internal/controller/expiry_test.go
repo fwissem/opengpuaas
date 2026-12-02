@@ -957,4 +957,15 @@ func TestReconcileRateLimiterCapsBackoff(t *testing.T) {
 	if last != time.Minute {
 		t.Errorf("delay after 30 failures = %s, want the 1m cap", last)
 	}
+
+	// The overall bucket of controller-runtime's default limiter stays: a
+	// burst of different items past its 100 tokens is paced at 10 per second.
+	bursty := reconcileRateLimiter()
+	var burst time.Duration
+	for i := range 200 {
+		burst = bursty.When(ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "ns", Name: fmt.Sprint("b", i)}})
+	}
+	if burst < 5*time.Second {
+		t.Errorf("delay of the 200th item of a burst = %s, want it paced by the 10/s bucket (about 10 s)", burst)
+	}
 }
