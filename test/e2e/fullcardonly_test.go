@@ -4,7 +4,6 @@ package e2e
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -12,21 +11,16 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
-// Cards reserved for whole-card use: the key fullCardOnly.<pool> of the
-// policy parameters lists them by card attribute value. The kubeconfig user
-// is a cluster administrator, whom policy-params-protection lets change the
-// parameters.
+// Cards reserved for whole-card use: the pool's GPUPool lists them in
+// spec.wholeCardOnlyCards by card attribute value. The kubeconfig user is a
+// cluster administrator, who may write a GPUPool (setPoolSpec).
 const (
-	fullCardOnlyKeyPrefix = "fullCardOnly."
 	// defaultCardAttribute is the controller's --card-attribute default.
 	defaultCardAttribute = "parentUUID"
 	// reservedNote is what a NoCapacity message adds for one reserved card.
@@ -87,26 +81,6 @@ func poolCards(t *testing.T, driver, attribute string) []string {
 	return slices.Compact(cards)
 }
 
-// setFullCardOnly sets, or removes when value is empty, the pool's
-// fullCardOnly key of the policy parameters.
-func setFullCardOnly(t *testing.T, pool, value string) {
-	t.Helper()
-	var v any = value
-	if value == "" {
-		v = nil
-	}
-	body, err := json.Marshal(map[string]any{"data": map[string]any{fullCardOnlyKeyPrefix + pool: v}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: policyNamespace, Name: policyParams}}
-	if err := k8sClient.Patch(ctx, cm, client.RawPatch(types.MergePatchType, body)); err != nil {
-		t.Fatalf("set %s%s to %q in %s/%s: %v", fullCardOnlyKeyPrefix, pool, value, policyNamespace, policyParams, err)
-	}
-}
-
 // TestFullCardOnly reserves the second card of the first pool (two cards of
 // four 20Gi partitions and a full 80Gi device) for whole-card use. Four 20Gi
 // slices land on the other card, a fifth waits with NoCapacity and the
@@ -121,9 +95,9 @@ func TestFullCardOnly(t *testing.T) {
 		t.Fatalf("pool %s has cards %v, want two", pool, cards)
 	}
 	other, reserved := cards[0], cards[1]
-	setFullCardOnly(t, pool, reserved)
-	// Registered first, so it runs last, after the assignments are deleted.
-	t.Cleanup(func() { setFullCardOnly(t, pool, "") })
+	// setPoolSpec restores the list when the test ends, even when it fails;
+	// registered first, so it runs last, after the assignments are deleted.
+	setPoolSpec(t, pool, map[string]any{"wholeCardOnlyCards": []string{reserved}})
 	t.Logf("card %s reserved for whole-card use, card %s not", reserved, other)
 
 	ns := newTestNamespace(t, "full-card")
