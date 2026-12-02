@@ -39,6 +39,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/placement"
 	"github.com/fwissem/opengpuaas/internal/quota"
+	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 const (
@@ -125,6 +126,11 @@ type GPUReservationReconciler struct {
 	grace *atomic.Int64
 	// teamPublisher publishes the GPUTeam statuses and holds the team keys.
 	teamPublisher *TeamPublisher
+	// usage is the activity poller; it holds nil with --activity-source=none.
+	// A pointer so the per-reconcile copies share it.
+	usage *atomic.Pointer[usagePoller]
+	// usageChanged receives the reservations whose usage is due for a write.
+	usageChanged chan event.GenericEvent
 }
 
 // NewGPUReservationReconciler builds the reconciler from the manager.
@@ -136,6 +142,7 @@ func NewGPUReservationReconciler(mgr ctrl.Manager, cfg Config) (*GPUReservationR
 	position.Store(cfg.PositionPreferenceOn())
 	initTimeToReserved(cfg.Pools)
 	initExpiryMetrics(cfg.Pools)
+	initActivityMetrics(cfg.Activity.Source)
 	grace := &atomic.Int64{}
 	grace.Store(int64(*cfg.ExpiryGrace))
 	return &GPUReservationReconciler{
@@ -150,6 +157,9 @@ func NewGPUReservationReconciler(mgr ctrl.Manager, cfg Config) (*GPUReservationR
 		cfg:      cfg,
 		warned:   &sync.Map{},
 		queues:   newPoolQueues(cfg.SerializePerPool, cfg.SerializeTimeout),
+
+		usage:        &atomic.Pointer[usagePoller]{},
+		usageChanged: make(chan event.GenericEvent),
 	}, nil
 }
 
@@ -249,6 +259,8 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			handler.EnqueueRequestsFromMapFunc(r.assignmentsOfTeam),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		WatchesRawSource(source.Channel(tp.keysChanged, handler.EnqueueRequestsFromMapFunc(r.allAssignments))).
+		// A reservation whose usage is due for a write (the usage poller).
+		WatchesRawSource(source.Channel(r.usageChanged, &handler.EnqueueRequestForObject{})).
 		Complete(r)
 	if err != nil {
 		return fmt.Errorf("set up %s: %w", ControllerName, err)
@@ -272,6 +284,15 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	if err := mgr.Add(tp); err != nil {
 		return fmt.Errorf("add the team publisher: %w", err)
+	}
+	if a := r.cfg.Activity; a.Source == ActivitySimulated {
+		src := usage.NewSimulated(r.apiReader, types.NamespacedName{Namespace: r.cfg.PolicyParams.Namespace, Name: usage.SimulatedConfigMap})
+		p := newUsagePoller(mgr.GetCache(), src, usage.Attributes{UUID: a.UUIDAttributes, Instance: a.InstanceAttribute},
+			a.Interval, r.idleThreshold, r.usageChanged)
+		r.usage.Store(p)
+		if err := mgr.Add(p); err != nil {
+			return fmt.Errorf("add the usage poller: %w", err)
+		}
 	}
 	return nil
 }
@@ -560,6 +581,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	}
 	r.applyPoolState(&ga, poolOn, poolErr, pending)
 	r.applyPoolRules(&ga, rules, pending)
+	r.applyUsage(ctx, &ga)
 	err = errors.Join(err, poolErr, rules.err)
 	res, err = r.finish(ctx, orig, &ga, res, err)
 	if err != nil || r.events.dropped {
