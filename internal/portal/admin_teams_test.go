@@ -415,6 +415,42 @@ func TestAdminTeamCapsAreSavedAndRemoved(t *testing.T) {
 	}
 }
 
+// TestAdminTeamLifetimeLimitOverride: the team's lifetime limit in a pool is
+// written, shown, and removed by an empty field (it follows the pool again).
+func TestAdminTeamLifetimeLimitOverride(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	q := resource.MustParse("40Gi")
+	s.kube.gpuPools[0].Spec.LifetimeLimit = &q
+	body := s.do("GET", "/admin/teams/team-a", "root").Body.String()
+	f := formTo(t, body, "/admin/teams/team-a/pools/pool-a")
+	if !strings.Contains(f.HTML, `name="lifetimeLimit"`) || f.Fields.Get("lifetimeLimit") != "" {
+		t.Fatalf("the pool form has no empty lifetime limit field: %s", f.HTML)
+	}
+	rec := s.adminPost(t, "/admin/teams/team-a/pools/pool-a", "root", teamSave("", "access", "on", "lifetimeLimit", "60"), true)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("save: %d %s", rec.Code, rec.Body.String())
+	}
+	got := s.kube.team("team-a")
+	if l := got.Spec.Pools[0].LifetimeLimit; l == nil || l.String() != "60Gi" || !strings.Contains(trailOf(got)[0].What, "lifetime limit 60 GB") {
+		t.Fatalf("entry %+v trail %+v", got.Spec.Pools[0], trailOf(got))
+	}
+	body = s.do("GET", "/admin/teams/team-a", "root").Body.String()
+	if formTo(t, body, "/admin/teams/team-a/pools/pool-a").Fields.Get("lifetimeLimit") != "60" {
+		t.Error("the saved override is not shown")
+	}
+	for _, v := range []string{"-1", "lots", "1.5", "60Gi"} {
+		if rec := s.adminPost(t, "/admin/teams/team-a/pools/pool-a", "root", teamSave(got.ResourceVersion, "access", "on", "lifetimeLimit", v), true); rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("lifetimeLimit=%q: %d, want 422", v, rec.Code)
+		}
+	}
+	// Empty follows the pool: the entry that says nothing else goes.
+	rec = s.adminPost(t, "/admin/teams/team-a/pools/pool-a", "root", teamSave(got.ResourceVersion, "access", "on", "lifetimeLimit", ""), true)
+	if rec.Code != http.StatusSeeOther || len(s.kube.team("team-a").Spec.Pools) != 0 {
+		t.Errorf("an empty override: %d, pools %+v", rec.Code, s.kube.team("team-a").Spec.Pools)
+	}
+}
+
 func TestAdminTeamAccessSwitchIsTheTriStateOfThePool(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {

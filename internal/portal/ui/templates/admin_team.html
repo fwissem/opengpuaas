@@ -74,6 +74,11 @@
         <input type="text" inputmode="numeric" id="quota-{{.Pool}}" name="quota" value="{{.Quota}}" size="8" maxlength="12" placeholder="{{.PoolQuota}}">
         <p class="muted">Empty uses the pool's quota for every team: {{.PoolQuota}}. A card counts for its full memory. Whole GB, at most 1048576.</p>
       </div>
+      <div class="field">
+        <label for="lifetimeLimit-{{.Pool}}">Lifetime limit override (GB of GPU memory)</label>
+        <input type="text" inputmode="numeric" id="lifetimeLimit-{{.Pool}}" name="lifetimeLimit" value="{{.Lifetime}}" size="8" maxlength="12" placeholder="{{.PoolLifetime}}">
+        <p class="muted">What the team's active Lifetime reservations may hold in the pool, inside its quota. Empty follows the pool's lifetime limit per team: {{.PoolLifetime}}. Whole GB, at most 1048576.</p>
+      </div>
       {{if .Caps}}
       <fieldset class="field">
         <legend>Per-namespace caps (GB)</legend>
