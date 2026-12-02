@@ -108,16 +108,32 @@ func gpuClaimSpec(pool string) resourcev1.ResourceClaimSpec {
 	}}}}
 }
 
-// TestNamespaceAdminCannotEnableGPUs checks that a user holding the default
-// admin role on namespaces cannot give a namespace GPU access, or a GPU,
-// other than through an administrator and a GPUReservation. Every request is
-// a server-side dry run made as alice through impersonation, as oc --as
-// does; nothing is stored.
+// nsAdminCase is one request alice must not get through.
+type nsAdminCase struct {
+	name    string
+	project bool // needs the OpenShift Project API
+	do      func(ctx context.Context) error
+	want    refusal
+}
+
+// jsonPointer escapes a label key for a JSON patch path.
+func jsonPointer(key string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(key, "~", "~0"), "/", "~1")
+}
+
+// TestNamespaceAdminCannotChangeTeam (rewrites TestNamespaceAdminCannotEnableGPUs)
+// checks that a user holding the default admin role on namespaces cannot
+// set, change or remove the team or the organisation label of a namespace,
+// in any way, nor give a namespace GPU access, or a GPU, other than through
+// a cluster administrator and a GPUReservation. Every request is a
+// server-side dry run made as alice through impersonation, as oc --as does;
+// nothing is stored. Through the Namespace RBAC refuses (no admission policy
+// is involved); through the Project the API answers Invalid (immutable).
 //
-// alice is admin of own (not opted in) and of enabled (opted in, with a
-// maximum duration and a GPU quota set by the cluster admin), and has no
-// role on other.
-func TestNamespaceAdminCannotEnableGPUs(t *testing.T) {
+// alice is admin of own (no team) and of teamed (team and organisation
+// labels, a maximum duration and a GPU quota set by the cluster admin), and
+// has no role on other.
+func TestNamespaceAdminCannotChangeTeam(t *testing.T) {
 	requireAssignmentAPI(t)
 	pools := paramPools(t, policyParameters(t))
 	pool := pools[0]
@@ -125,21 +141,28 @@ func TestNamespaceAdminCannotEnableGPUs(t *testing.T) {
 	// The extended resource a pod would name the pool's DeviceClass by.
 	extendedResource := corev1.ResourceName("deviceclass.resource.kubernetes.io/" + pool)
 	claimDenialFull := claimDenial + " (GPU pools: " + strings.Join(pools, ", ") + ")"
+	teamLabel := teamKey(t)
+	// The organisation key in force, or one for the test when organisations
+	// are off: RBAC refuses the write whatever the key.
+	orgLabel, _ := paramValue(t, "organisationLabel")
+	if orgLabel == "" {
+		orgLabel = "opengpuaas.io/organisation"
+	}
 
 	own := newTestNamespace(t, "e2e-nsadmin-own")
-	enabled := newTestNamespace(t, "e2e-nsadmin-enabled")
+	teamed := newTestNamespace(t, "e2e-nsadmin-teamed")
 	other := newTestNamespace(t, "e2e-nsadmin-other")
-	optInOnly(t, enabled)
-	grantPool(t, enabled, pool)
+	labelNS(t, teamed, map[string]string{teamLabel: teamed, orgLabel: "north"})
+	grantPool(t, teamed, pool)
 	func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if err := k8sClient.Patch(ctx, namespaceRef(enabled), metadataPatch("annotations", maxDurationAnnotation, "48h")); err != nil {
-			t.Fatalf("annotate %s with %s: %v", enabled, maxDurationAnnotation, err)
+		if err := k8sClient.Patch(ctx, namespaceRef(teamed), metadataPatch("annotations", maxDurationAnnotation, "48h")); err != nil {
+			t.Fatalf("annotate %s with %s: %v", teamed, maxDurationAnnotation, err)
 		}
 	}()
 	grantAdmin(t, own)
-	grantAdmin(t, enabled)
+	grantAdmin(t, teamed)
 
 	alice := clientAs(t, testUser)
 	dry := client.DryRunAll
@@ -151,9 +174,9 @@ func TestNamespaceAdminCannotEnableGPUs(t *testing.T) {
 	t.Run("allowed", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "ordinary", Namespace: own}, Data: map[string]string{"k": "v"}}
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "ordinary", Namespace: teamed}, Data: map[string]string{"k": "v"}}
 		if err := alice.Create(ctx, cm, dry); err != nil {
-			t.Errorf("create a ConfigMap in %s: %v", own, err)
+			t.Errorf("create a ConfigMap in %s: %v", teamed, err)
 		}
 		// A right of admin that edit lacks: binding a role in the namespace.
 		rb := &rbacv1.RoleBinding{
@@ -164,57 +187,91 @@ func TestNamespaceAdminCannotEnableGPUs(t *testing.T) {
 		if err := alice.Create(ctx, rb, dry); err != nil {
 			t.Errorf("bind view in %s: %v", own, err)
 		}
-		// The declared way to a GPU, where an administrator enabled it.
-		if err := alice.Create(ctx, newAssignment(enabled, "by-the-book"), dry); err != nil {
-			t.Errorf("create a GPUReservation in %s: %v", enabled, err)
+		// The declared way to a GPU, where a cluster administrator set the team.
+		if err := alice.Create(ctx, newAssignment(teamed, "by-the-book"), dry); err != nil {
+			t.Errorf("create a GPUReservation in %s: %v", teamed, err)
 		}
 	})
 	if t.Failed() {
 		t.Fatal("the positive controls failed: the refusals would prove nothing")
 	}
 
-	cases := []struct {
-		name    string
-		project bool // needs the OpenShift Project API
-		do      func(ctx context.Context) error
-		want    refusal
-	}{
+	type labelCase struct {
+		name, ns, key, value string
+	}
+	var labelCases []labelCase
+	for _, k := range []struct{ what, key, value string }{{"team", teamLabel, "rich-team"}, {"organisation", orgLabel, "south"}} {
+		labelCases = append(labelCases,
+			labelCase{"set the " + k.what + " label of its own namespace", own, k.key, k.value},
+			labelCase{"change the " + k.what + " label of its teamed namespace", teamed, k.key, k.value},
+			labelCase{"remove the " + k.what + " label of its teamed namespace", teamed, k.key, ""},
+		)
+	}
+
+	cases := []nsAdminCase{
 		{
-			name: "add the opt-in label to its own namespace",
+			name: "set the team label of another namespace",
 			do: func(ctx context.Context) error {
-				return alice.Patch(ctx, namespaceRef(own), metadataPatch("labels", optInLabel, "true"), dry)
+				return alice.Patch(ctx, namespaceRef(other), metadataPatch("labels", teamLabel, "rich-team"), dry)
 			},
 			want: rbacRefusal("patch", "namespaces"),
 		},
 		{
-			name:    "add the opt-in label to its own namespace through its Project",
-			project: true,
+			name: "change the team label with a strategic merge patch",
 			do: func(ctx context.Context) error {
-				return alice.Patch(ctx, projectRef(own), metadataPatch("labels", optInLabel, "true"), dry)
-			},
-			want: refusal{invalid: true, messages: []string{"metadata.labels[" + optInLabel + "]", projectImmutable}},
-		},
-		{
-			name: "change the opt-in label of its enabled namespace",
-			do: func(ctx context.Context) error {
-				return alice.Patch(ctx, namespaceRef(enabled), metadataPatch("labels", optInLabel, "yes"), dry)
+				p := client.RawPatch(types.StrategicMergePatchType, []byte(fmt.Sprintf(`{"metadata":{"labels":{%q:"rich-team"}}}`, teamLabel)))
+				return alice.Patch(ctx, namespaceRef(teamed), p, dry)
 			},
 			want: rbacRefusal("patch", "namespaces"),
 		},
 		{
-			name: "remove the opt-in label from its enabled namespace",
+			name: "change the team label with a JSON patch",
 			do: func(ctx context.Context) error {
-				return alice.Patch(ctx, namespaceRef(enabled), metadataPatch("labels", optInLabel, ""), dry)
+				p := client.RawPatch(types.JSONPatchType, []byte(fmt.Sprintf(`[{"op":"replace","path":"/metadata/labels/%s","value":"rich-team"}]`, jsonPointer(teamLabel))))
+				return alice.Patch(ctx, namespaceRef(teamed), p, dry)
 			},
 			want: rbacRefusal("patch", "namespaces"),
 		},
 		{
-			name: "add the opt-in label to another namespace",
+			name: "change the team label with an update of the whole namespace",
 			do: func(ctx context.Context) error {
-				return alice.Patch(ctx, namespaceRef(other), metadataPatch("labels", optInLabel, "true"), dry)
+				var obj corev1.Namespace
+				if err := k8sClient.Get(ctx, client.ObjectKey{Name: teamed}, &obj); err != nil {
+					return err
+				}
+				obj.Labels[teamLabel] = "rich-team"
+				return alice.Update(ctx, &obj, dry)
 			},
-			want: rbacRefusal("patch", "namespaces"),
+			want: rbacRefusal("update", "namespaces"),
 		},
+		{
+			name: "create a namespace with the team label",
+			do: func(ctx context.Context) error {
+				ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "e2e-nsadmin-new", Labels: map[string]string{teamLabel: "rich-team"}}}
+				return alice.Create(ctx, ns, dry)
+			},
+			want: rbacRefusal("create", "namespaces"),
+		},
+	}
+	for _, lc := range labelCases {
+		cases = append(cases,
+			nsAdminCase{
+				name: lc.name,
+				do: func(ctx context.Context) error {
+					return alice.Patch(ctx, namespaceRef(lc.ns), metadataPatch("labels", lc.key, lc.value), dry)
+				},
+				want: rbacRefusal("patch", "namespaces"),
+			},
+			nsAdminCase{
+				name:    lc.name + " through its Project",
+				project: true,
+				do: func(ctx context.Context) error {
+					return alice.Patch(ctx, projectRef(lc.ns), metadataPatch("labels", lc.key, lc.value), dry)
+				},
+				want: refusal{invalid: true, messages: []string{"metadata.labels[" + lc.key + "]", projectImmutable}},
+			})
+	}
+	cases = append(cases, []nsAdminCase{
 		{
 			name: "add the max-duration annotation to its own namespace",
 			do: func(ctx context.Context) error {
@@ -223,9 +280,9 @@ func TestNamespaceAdminCannotEnableGPUs(t *testing.T) {
 			want: rbacRefusal("patch", "namespaces"),
 		},
 		{
-			name: "raise the max-duration annotation of its enabled namespace",
+			name: "raise the max-duration annotation of its teamed namespace",
 			do: func(ctx context.Context) error {
-				return alice.Patch(ctx, namespaceRef(enabled), metadataPatch("annotations", maxDurationAnnotation, "720h"), dry)
+				return alice.Patch(ctx, namespaceRef(teamed), metadataPatch("annotations", maxDurationAnnotation, "720h"), dry)
 			},
 			want: rbacRefusal("patch", "namespaces"),
 		},
@@ -249,9 +306,9 @@ func TestNamespaceAdminCannotEnableGPUs(t *testing.T) {
 			want: rbacRefusal("create", "resourcequotas"),
 		},
 		{
-			name: "raise the GPU quota of its enabled namespace",
+			name: "raise the GPU quota of its teamed namespace",
 			do: func(ctx context.Context) error {
-				q := &corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Name: accessQuotaName(pool), Namespace: enabled}}
+				q := &corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Name: accessQuotaName(pool), Namespace: teamed}}
 				return alice.Patch(ctx, q, mergePatch(fmt.Sprintf(`{"spec":{"hard":{%q:"1000"}}}`, gpuResource)), dry)
 			},
 			want: rbacRefusal("patch", "resourcequotas"),
@@ -295,11 +352,11 @@ func TestNamespaceAdminCannotEnableGPUs(t *testing.T) {
 			want: refusal{policy: "gpu-extended-resource-protection", messages: []string{"GPUs are requested through a GPUReservation, not through pod resources"}},
 		},
 		{
-			name: "create a GPUReservation in its own namespace, not opted in",
+			name: "create a GPUReservation in its own namespace, without a team",
 			do: func(ctx context.Context) error {
 				return alice.Create(ctx, newAssignment(own, "self-service"), dry)
 			},
-			want: refusal{policy: "gpureservation-policy", messages: []string{"is not enabled for GPU assignments"}},
+			want: refusal{policy: "gpureservation-policy", messages: []string{"namespace " + own + " has no team"}},
 		},
 		{
 			name: "bind the GPU portal administrator role in its own namespace",
@@ -325,7 +382,7 @@ func TestNamespaceAdminCannotEnableGPUs(t *testing.T) {
 			},
 			want: rbacRefusal("create", "clusterrolebindings"),
 		},
-	}
+	}...)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.project && projectErr != nil {
@@ -342,13 +399,15 @@ func TestNamespaceAdminCannotEnableGPUs(t *testing.T) {
 	// annotations the cluster admin set.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	for ns, want := range map[string]string{own: "", enabled: "true", other: ""} {
+	for ns, want := range map[string]map[string]string{own: {}, teamed: {teamLabel: teamed, orgLabel: "north"}, other: {}} {
 		var obj corev1.Namespace
 		if err := k8sClient.Get(ctx, client.ObjectKey{Name: ns}, &obj); err != nil {
 			t.Fatalf("get namespace %s: %v", ns, err)
 		}
-		if got := obj.Labels[optInLabel]; got != want {
-			t.Errorf("namespace %s has %s=%q, want %q", ns, optInLabel, got, want)
+		for _, k := range []string{teamLabel, orgLabel} {
+			if got := obj.Labels[k]; got != want[k] {
+				t.Errorf("namespace %s has %s=%q, want %q", ns, k, got, want[k])
+			}
 		}
 	}
 }

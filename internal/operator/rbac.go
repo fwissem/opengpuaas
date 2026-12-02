@@ -59,8 +59,8 @@ func GrantedRules() []rbacv1.PolicyRule {
 		rule(opengpuaasGroup, strs("gpupools"), strs("get", "list", "watch", "create")),
 		rule(opengpuaasGroup, strs("gpupools/status"), strs("update", "patch")),
 		// The controller, the portal and opengpuaas-admin read GPUTeams (the
-		// operator also needs get on all of them, as the paramKind of a policy
-		// in a later step); the controller writes their status.
+		// operator also needs get on all of them: they are the paramKind of
+		// gpureservation-team-policy); the controller writes their status.
 		rule(opengpuaasGroup, strs("gputeams"), strs("get", "list", "watch")),
 		rule(opengpuaasGroup, strs("gputeams/status"), strs("update", "patch")),
 		rule("resource.k8s.io", strs("resourceclaims"), strs("get", "list", "watch", "create", "delete")),

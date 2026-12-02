@@ -398,12 +398,12 @@ func keys(m map[string]bool) []string {
 // a ServiceAccount bound to the reader role, once an assignment of a test
 // namespace is reserved: the assignment gauge counts it under its phase,
 // pool, published size and namespace, the expiry gauges have the namespace's
-// series, the quota gauges show the limit optIn granted, and the time to
+// series, the quota gauges show the limit joinTeam granted, and the time to
 // reserved of its pool has at least one observation.
 func TestControllerMetricsShowAssignments(t *testing.T) {
 	requireAssignmentAPI(t)
 	ns := newTestNamespace(t, "e2e-metrics-state")
-	optIn(t, ns)
+	joinTeam(t, ns)
 	reader := serviceAccountToken(t, ns, "metrics-reader")
 	bindMetricsReader(t, ns, "metrics-reader")
 	pool := serviceCA(t)

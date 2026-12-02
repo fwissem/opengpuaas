@@ -90,8 +90,8 @@ func RegisterMetrics(reg prometheus.Registerer) error {
 // writes it makes on a user's behalf after checking the user. A
 // controller-runtime client.Client is one.
 //
-// The Admin view also writes ResourceQuotas, Events, and the opt-in label
-// and max-duration annotation of Namespaces through it, after IsAdminFresh.
+// The Admin view also writes ResourceQuotas and Events through it, after
+// IsAdminFresh. It never writes a Namespace.
 type Kube interface {
 	client.Reader
 	Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error
@@ -122,11 +122,13 @@ type Server struct {
 	fence fenceState
 	// history is the cache of the Admin view's history (admin.go).
 	history historyCache
-	now     func() time.Time
-	pages   map[string]*template.Template
-	static  fs.FS
-	log     *slog.Logger
-	api     map[string]http.HandlerFunc
+	// listingKeys are the keys of the namespace listings (listingTeamKeys).
+	listingKeys keysCache
+	now         func() time.Time
+	pages       map[string]*template.Template
+	static      fs.FS
+	log         *slog.Logger
+	api         map[string]http.HandlerFunc
 	// writes maps "METHOD /path" to a handler made by mutating.
 	writes map[string]http.Handler
 }
@@ -142,6 +144,11 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 	}
 	s := &Server{cfg: cfg, authn: authn, checker: checker, namespaces: namespaces, csrf: csrf, inventory: inv, kube: kube,
 		now: time.Now, pages: pages, static: ui.Static(), log: log}
+	// One reader of the team label keys: a finder made without keys lists
+	// by the server's.
+	if namespaces != nil && namespaces.keys == nil {
+		namespaces.keys = s.listingTeamKeys
+	}
 	s.publicOrigin, _ = ParsePublicURL(cfg.PublicURL)
 	s.fence.reason = fenceNotChecked
 	s.limiter = newRateLimiter(WriteRateLimit, WriteRateWindow, func() time.Time { return s.now() })

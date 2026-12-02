@@ -125,7 +125,7 @@ func TestPackingFillsUsedCardFirst(t *testing.T) {
 	requireAssignmentAPI(t)
 	waitFirstPoolFree(t)
 	ns := newTestNamespace(t, "pack-used")
-	optIn(t, ns)
+	joinTeam(t, ns)
 
 	first := reserveOne(t, ns, "e2e-pack-1")
 	card := first.Status.Card
@@ -144,7 +144,7 @@ func TestPackingFallsBack(t *testing.T) {
 	requireAssignmentAPI(t)
 	waitFirstPoolFree(t)
 	ns := newTestNamespace(t, "pack-full")
-	optIn(t, ns)
+	joinTeam(t, ns)
 
 	first := reserveOne(t, ns, "e2e-fill-0")
 	card := first.Status.Card
@@ -195,7 +195,7 @@ func TestPackingManyAtOnce(t *testing.T) {
 	requireAssignmentAPI(t)
 	waitFirstPoolFree(t)
 	ns := newTestNamespace(t, "pack-many")
-	optIn(t, ns)
+	joinTeam(t, ns)
 
 	first := reserveOne(t, ns, "e2e-many-0")
 	card := first.Status.Card
@@ -229,7 +229,7 @@ func TestQueuedThenReserved(t *testing.T) {
 	requireAssignmentAPI(t)
 	waitFirstPoolFree(t)
 	ns := newTestNamespace(t, "queued")
-	optIn(t, ns)
+	joinTeam(t, ns)
 
 	first, second := newAssignment(ns, "e2e-queue-1"), newAssignment(ns, "e2e-queue-2")
 	createAssignment(t, first)

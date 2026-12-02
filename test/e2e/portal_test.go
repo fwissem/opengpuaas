@@ -627,10 +627,10 @@ func TestPortalUserThroughRoute(t *testing.T) {
 	tr := ingressTransport(t, host, oauth)
 
 	mine := newTestNamespace(t, "e2e-portal")
-	optInOnly(t, mine)
+	labelTeam(t, mine)
 	grantEdit(t, mine)
 	notMine := newTestNamespace(t, "e2e-portal-none")
-	optInOnly(t, notMine)
+	labelTeam(t, notMine)
 
 	token := challengeToken(t, tr, oauth, testUser, password)
 	session := portalLogin(t, host, tr, oauth, testUser, password)

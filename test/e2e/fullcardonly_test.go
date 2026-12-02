@@ -128,7 +128,7 @@ func TestFullCardOnly(t *testing.T) {
 	t.Logf("card %s reserved for whole-card use, card %s not", reserved, other)
 
 	ns := newTestNamespace(t, "full-card")
-	optIn(t, ns)
+	joinTeam(t, ns)
 
 	for i := range partitionsPerCard {
 		ga := reserveOne(t, ns, fmt.Sprintf("e2e-fco-%d", i))

@@ -29,7 +29,7 @@ spec:
             # (deploy/base/monitoring): a bearer token allowed to get the
             # non-resource URL /metrics, checked with a TokenReview and a
             # SubjectAccessReview; the certificate is the service-serving
-            # one of --metrics-cert-dir (index 17).
+            # one of --metrics-cert-dir (index 5).
             - --metrics-bind-address=:8443
             - --health-probe-bind-address=:8081
             # GPU pools the portal offers: DeviceClass names, one per card model.
@@ -42,8 +42,12 @@ spec:
             # replacements copy the overlay's image into it by this exact value
             # (deploy/overlays/example), and the operator sets it by name.
             - --allocation-pod-image=example.invalid/opengpuaas:latest
-            # Namespaces are considered only when they carry this label set to "true".
-            - --opt-in-label=opengpuaas/enabled
+            # The metrics certificate, which the service CA writes into the
+            # Secret opengpuaas-controller-metrics-tls from the annotation
+            # on the Service opengpuaas-controller-metrics (reloaded when
+            # renewed). --metrics-secure is on by default. (At index 5: the entries the example
+            # overlay patches by position keep their places.)
+            - --metrics-cert-dir=/etc/metrics/tls
             # Longest duration an assignment may request (7 days).
             - --max-duration=168h
             # Device attributes holding the product name and the parent card. The
@@ -78,11 +82,6 @@ spec:
             # on); keep it off on real GPUs until verified there. Without this
             # argument it would default to on, since --position-attribute is set.
             - --position-preference=false
-            # The metrics certificate, which the service CA writes into the
-            # Secret opengpuaas-controller-metrics-tls from the annotation
-            # on the Service opengpuaas-controller-metrics (reloaded when
-            # renewed). --metrics-secure is on by default.
-            - --metrics-cert-dir=/etc/metrics/tls
             # Taint keys the allocation pod tolerates (comma-separated; each an
             # Exists toleration of every effect), for tainted GPU nodes such as
             # those the NVIDIA GPU Operator taints with nvidia.com/gpu. The claim's
@@ -90,7 +89,7 @@ spec:
             # there. Empty here: the development cluster's nodes are not tainted.
             # The policy controller-restrictions-pods lists the same keys
             # (variable allocationPodTolerationKeys). Keep this entry last, at
-            # index 18: the example overlay patches it by position.
+            # index 15: the example overlay patches it by position.
             - --allocation-pod-tolerations=
           ports:
             - name: metrics
