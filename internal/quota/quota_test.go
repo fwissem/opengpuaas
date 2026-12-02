@@ -33,10 +33,10 @@ func TestCheckTeamLimit(t *testing.T) {
 	}{
 		{"under the limit", qp("40Gi"), "5Gi", true, ""},
 		{"exactly at the limit passes", qp("40Gi"), "10Gi", true, ""},
-		{"over the limit is refused", qp("40Gi"), "11Gi", false, ReasonOverQuota},
+		{"over the limit is refused", qp("40Gi"), "11Gi", false, v1alpha1.ReasonOverQuota},
 		{"no limit passes whatever the size", nil, "1000Gi", true, ""},
-		{"a limit of zero refuses any request", qp("0"), "1Gi", false, ReasonOverQuota},
-		{"already over the limit refuses", qp("20Gi"), "1Gi", false, ReasonOverQuota},
+		{"a limit of zero refuses any request", qp("0"), "1Gi", false, v1alpha1.ReasonOverQuota},
+		{"already over the limit refuses", qp("20Gi"), "1Gi", false, v1alpha1.ReasonOverQuota},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d := Check(req("a", c.memory), Limits{Team: c.limit}, held)
@@ -70,7 +70,7 @@ func TestCheckNamespaceCap(t *testing.T) {
 		reason  string
 	}{
 		{"the capped namespace within its cap", "a", "4Gi", true, ""},
-		{"the capped namespace over its cap", "a", "5Gi", false, ReasonOverNamespaceCap},
+		{"the capped namespace over its cap", "a", "5Gi", false, v1alpha1.ReasonOverNamespaceCap},
 		{"another namespace is not held by the cap", "b", "50Gi", true, ""},
 		{"a namespace without cap", "c", "50Gi", true, ""},
 	} {
@@ -86,14 +86,14 @@ func TestCheckNamespaceCap(t *testing.T) {
 func TestCheckCapReportsTheNamespacesOwnFigures(t *testing.T) {
 	l := Limits{Caps: map[string]resource.Quantity{"a": q("20Gi")}}
 	d := Check(req("a", "20Gi"), l, []Holding{hold("a", "20Gi"), hold("b", "30Gi")})
-	if d.Reason != ReasonOverNamespaceCap || d.Used.Cmp(q("20Gi")) != 0 || d.Limit.Cmp(q("20Gi")) != 0 {
+	if d.Reason != v1alpha1.ReasonOverNamespaceCap || d.Used.Cmp(q("20Gi")) != 0 || d.Limit.Cmp(q("20Gi")) != 0 {
 		t.Errorf("%+v", d)
 	}
 }
 
 func TestCheckTeamLimitComesFirst(t *testing.T) {
 	l := Limits{Team: qp("10Gi"), Caps: map[string]resource.Quantity{"a": q("5Gi")}}
-	if d := Check(req("a", "20Gi"), l, nil); d.Reason != ReasonOverQuota {
+	if d := Check(req("a", "20Gi"), l, nil); d.Reason != v1alpha1.ReasonOverQuota {
 		t.Errorf("reason %q", d.Reason)
 	}
 }

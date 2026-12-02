@@ -1,6 +1,8 @@
 package pools
 
 import (
+	"maps"
+
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -15,7 +17,8 @@ type Access struct {
 	Pool string
 	// Open: default-or-granted and not switched off for the team.
 	Open bool
-	// Why is a v1alpha1.UsageAccess value: Default, Granted, SwitchedOff or NotGranted.
+	// Why is one of the v1alpha1.UsageAccess* values: Default, Granted,
+	// SwitchedOff or NotGranted.
 	Why string
 	// Limit is the team's limit in the pool; nil: no limit.
 	Limit *resource.Quantity
@@ -26,9 +29,10 @@ type Access struct {
 // ForTeam resolves a team's access to a pool.
 func ForTeam(p Pool, t teams.Policy) Access {
 	pp := t.Pools[p.Name]
-	a := Access{Pool: p.Name, Limit: p.TeamQuota, Caps: pp.Caps}
+	// Copies, so that a caller changing an Access cannot change the Policy.
+	a := Access{Pool: p.Name, Limit: copyQuantity(p.TeamQuota), Caps: maps.Clone(pp.Caps)}
 	if pp.Quota != nil {
-		a.Limit = pp.Quota
+		a.Limit = copyQuantity(pp.Quota)
 	}
 	switch {
 	case pp.Access == v1alpha1.PoolAccessOff:
@@ -50,4 +54,12 @@ func (c *Catalog) TeamPools(t teams.Policy) []Access {
 		out = append(out, ForTeam(p, t))
 	}
 	return out
+}
+
+func copyQuantity(q *resource.Quantity) *resource.Quantity {
+	if q == nil {
+		return nil
+	}
+	c := q.DeepCopy()
+	return &c
 }

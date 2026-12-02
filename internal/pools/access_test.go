@@ -15,7 +15,7 @@ func TestForTeam(t *testing.T) {
 	for _, c := range []struct {
 		name     string
 		def      bool
-		access   teams.Access
+		access   v1alpha1.PoolAccess
 		override *resource.Quantity
 		open     bool
 		why      string
@@ -113,5 +113,27 @@ func TestTeamPoolsFollowsListOrder(t *testing.T) {
 	}
 	if len(got) != 3 || got[0] != "z" || got[1] != "a" || got[2] != "m" {
 		t.Errorf("order %v", got)
+	}
+}
+
+// TestForTeamReturnsCopies: changing the Access a caller got changes neither
+// the Policy nor the Pool.
+func TestForTeamReturnsCopies(t *testing.T) {
+	override := resource.MustParse("8Gi")
+	poolQuota := resource.MustParse("4Gi")
+	pol := teams.Policy{Pools: map[string]teams.PoolPolicy{"p": {
+		Quota: &override, Caps: map[string]resource.Quantity{"ns": resource.MustParse("1Gi")},
+	}}}
+	a := ForTeam(Pool{Name: "p", TeamQuota: &poolQuota}, pol)
+	a.Limit.Add(resource.MustParse("1Gi"))
+	a.Caps["ns"] = resource.MustParse("99Gi")
+	a.Caps["new"] = resource.MustParse("1Gi")
+	if override.String() != "8Gi" || len(pol.Pools["p"].Caps) != 1 || pol.Pools["p"].Caps["ns"] != resource.MustParse("1Gi") {
+		t.Errorf("the Policy changed: quota %s, caps %v", override.String(), pol.Pools["p"].Caps)
+	}
+	b := ForTeam(Pool{Name: "p", TeamQuota: &poolQuota}, teams.Policy{})
+	b.Limit.Add(resource.MustParse("1Gi"))
+	if poolQuota.String() != "4Gi" {
+		t.Errorf("the pool's teamQuota changed to %s", poolQuota.String())
 	}
 }

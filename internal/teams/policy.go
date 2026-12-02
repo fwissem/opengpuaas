@@ -8,13 +8,10 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
-// Access is a team's access setting for a pool: "", On or Off.
-type Access = v1alpha1.PoolAccess
-
 // PoolPolicy is the team's settings for one pool.
 type PoolPolicy struct {
 	// Access: On grants the pool, Off switches it off, "" follows the pool's default.
-	Access Access
+	Access v1alpha1.PoolAccess
 	// Quota overrides the pool's teamQuota; nil keeps it.
 	Quota *resource.Quantity
 	// Caps limit single namespaces, by namespace.

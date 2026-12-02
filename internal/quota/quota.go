@@ -15,12 +15,6 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
-// The reasons of a refusal, the same words as the reservation's.
-const (
-	ReasonOverQuota        = v1alpha1.ReasonOverQuota
-	ReasonOverNamespaceCap = v1alpha1.ReasonOverNamespaceCap
-)
-
 // maxListed bounds the namespaces a message names.
 const maxListed = 10
 
@@ -54,7 +48,7 @@ type NamespaceUse struct {
 // Decision is the outcome of Check.
 type Decision struct {
 	Allowed bool
-	// Reason is empty when allowed, else ReasonOverQuota or ReasonOverNamespaceCap.
+	// Reason is empty when allowed, else v1alpha1.ReasonOverQuota or v1alpha1.ReasonOverNamespaceCap.
 	Reason string
 	// Used and Limit are the team's figures for OverQuota and the
 	// namespace's for OverNamespaceCap; Used is before the request.
@@ -73,18 +67,19 @@ func Check(r Request, l Limits, held []Holding) Decision {
 	used, _, by := Usage(l, held)
 	d := Decision{Allowed: true, ByNamespace: by}
 	if l.Team != nil && exceeds(used, r.Memory, *l.Team) {
-		d.Allowed, d.Reason, d.Used, d.Limit = false, ReasonOverQuota, used, l.Team.DeepCopy()
+		d.Allowed, d.Reason, d.Used, d.Limit = false, v1alpha1.ReasonOverQuota, used, l.Team.DeepCopy()
 		return d
 	}
 	if c, ok := l.Caps[r.Namespace]; ok {
-		own := resource.Quantity{}
-		for _, h := range held {
-			if h.Namespace == r.Namespace {
-				own.Add(h.Memory)
+		// Usage lists every namespace that has a cap, so this one is there.
+		var own resource.Quantity
+		for _, n := range by {
+			if n.Namespace == r.Namespace {
+				own = n.Used
 			}
 		}
 		if exceeds(own, r.Memory, c) {
-			d.Allowed, d.Reason, d.Used, d.Limit = false, ReasonOverNamespaceCap, own, c.DeepCopy()
+			d.Allowed, d.Reason, d.Used, d.Limit = false, v1alpha1.ReasonOverNamespaceCap, own, c.DeepCopy()
 		}
 	}
 	return d
@@ -131,11 +126,11 @@ func (d Decision) Message(r Request) string {
 	after := d.Used.DeepCopy()
 	after.Add(r.Memory)
 	switch d.Reason {
-	case ReasonOverQuota:
+	case v1alpha1.ReasonOverQuota:
 		return fmt.Sprintf("team %s is over its GPU quota in pool %s: it holds %s of %s%s; this request of %s would bring it to %s. "+
 			"No reservation is queued for quota: release one, or ask an administrator to raise the quota, then request again.",
 			r.Team, r.Pool, d.Used.String(), d.Limit.String(), d.breakdown(), r.Memory.String(), after.String())
-	case ReasonOverNamespaceCap:
+	case v1alpha1.ReasonOverNamespaceCap:
 		return fmt.Sprintf("namespace %s is capped at %s in pool %s by team %s: it holds %s; this request of %s would bring it to %s.",
 			r.Namespace, d.Limit.String(), r.Pool, r.Team, d.Used.String(), r.Memory.String(), after.String())
 	}
