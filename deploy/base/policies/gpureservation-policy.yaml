@@ -122,8 +122,28 @@ spec:
     - name: levels
       expression: >-
         ("levels" in params.data ? params.data.levels : "").split(",").map(l, l.trim()).filter(l, l != "")
+    # The levels parameter as the controller reads it (teams.ParseLevels): at
+    # least one and at most 8 items, none empty, none twice. An invalid list
+    # admits no level here, where the controller keeps its last valid one:
+    # both refuse rather than disagree. The size is checked first, so the
+    # duplicate check runs on at most 8 items.
+    - name: levelItems
+      expression: >-
+        ("levels" in params.data ? params.data.levels : "").split(",").map(l, l.trim())
+    - name: levelsValid
+      expression: >-
+        size(variables.levelItems) <= 8 && variables.levelItems.all(l, l != "") &&
+        variables.levelItems.all(l, variables.levelItems.filter(m, m == l).size() == 1)
     - name: levelKnown
-      expression: variables.level != "" && variables.level in variables.levels
+      expression: variables.levelsValid && variables.level != "" && variables.level in variables.levels
+    # An update that only shortens the reservation (its kind kept): it asks
+    # for no GPU, so rule (a3) lets it pass, as rule (a2) lets it pass after a
+    # team move.
+    - name: shortened
+      expression: >-
+        !variables.isCreate && variables.durationChanged && variables.durationValid && variables.oldDurationValid &&
+        duration(object.spec.duration) < duration(oldObject.spec.duration) &&
+        (has(object.spec.kind) ? object.spec.kind : "") == (has(oldObject.spec.kind) ? oldObject.spec.kind : "")
     - name: maxKey
       expression: '"timedMaximum." + variables.level'
     - name: maximum
@@ -150,11 +170,16 @@ spec:
     # set to one of the levels (no level, no GPU). A namespace without a team
     # is refused by (a) alone. Whether the level opens the pool is the
     # controller's to judge: a grant opens a pool whatever the level, and this
-    # policy cannot see GPUTeam. Missing levelLabel or levels keys refuse
-    # every spec change, with the static message when the key is missing.
-    - expression: '!variables.specChanged || variables.team == "" || variables.levelKnown'
+    # policy cannot see GPUTeam. A shortening and an approval decision (fenced
+    # by f and f2) ask for no GPU and pass. A missing or invalid levels
+    # parameter refuses every other spec change; a missing levelLabel too,
+    # with the static message.
+    - expression: >-
+        !variables.specChanged || variables.team == "" || variables.shortened ||
+        (!variables.isCreate && variables.approvalChanged) || variables.levelKnown
       message: "this namespace has no GPU service level: ask a cluster administrator to set the level label"
       messageExpression: >-
+        !variables.levelsValid ? "the levels parameter is invalid: ask a cluster administrator" :
         variables.level == "" ?
         "namespace " + request.namespace + " has no GPU service level: ask a cluster administrator to set the label " +
         params.data.levelLabel + " (levels: " + variables.levels.join(", ") + ")" :

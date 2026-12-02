@@ -2947,13 +2947,15 @@ spec:
     messageExpression: '"namespace " + request.namespace + " has no team: ask a cluster
       administrator to set the label " + params.data.teamLabel'
     reason: Forbidden
-  - expression: '!variables.specChanged || variables.team == "" || variables.levelKnown'
+  - expression: '!variables.specChanged || variables.team == "" || variables.shortened
+      || (!variables.isCreate && variables.approvalChanged) || variables.levelKnown'
     message: 'this namespace has no GPU service level: ask a cluster administrator
       to set the level label'
-    messageExpression: 'variables.level == "" ? "namespace " + request.namespace +
-      " has no GPU service level: ask a cluster administrator to set the label " +
-      params.data.levelLabel + " (levels: " + variables.levels.join(", ") + ")" :
-      "namespace " + request.namespace + " has the GPU service level " + variables.level
+    messageExpression: '!variables.levelsValid ? "the levels parameter is invalid:
+      ask a cluster administrator" : variables.level == "" ? "namespace " + request.namespace
+      + " has no GPU service level: ask a cluster administrator to set the label "
+      + params.data.levelLabel + " (levels: " + variables.levels.join(", ") + ")"
+      : "namespace " + request.namespace + " has the GPU service level " + variables.level
       + ", which is not one of " + variables.levels.join(", ") + ": ask a cluster
       administrator to set the label " + params.data.levelLabel'
     reason: Forbidden
@@ -3076,8 +3078,21 @@ spec:
   - expression: '("levels" in params.data ? params.data.levels : "").split(",").map(l,
       l.trim()).filter(l, l != "")'
     name: levels
-  - expression: variables.level != "" && variables.level in variables.levels
+  - expression: '("levels" in params.data ? params.data.levels : "").split(",").map(l,
+      l.trim())'
+    name: levelItems
+  - expression: size(variables.levelItems) <= 8 && variables.levelItems.all(l, l !=
+      "") && variables.levelItems.all(l, variables.levelItems.filter(m, m == l).size()
+      == 1)
+    name: levelsValid
+  - expression: variables.levelsValid && variables.level != "" && variables.level
+      in variables.levels
     name: levelKnown
+  - expression: '!variables.isCreate && variables.durationChanged && variables.durationValid
+      && variables.oldDurationValid && duration(object.spec.duration) < duration(oldObject.spec.duration)
+      && (has(object.spec.kind) ? object.spec.kind : "") == (has(oldObject.spec.kind)
+      ? oldObject.spec.kind : "")'
+    name: shortened
   - expression: '"timedMaximum." + variables.level'
     name: maxKey
   - expression: 'variables.levelKnown && variables.maxKey in params.data ? params.data[variables.maxKey]
