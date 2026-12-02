@@ -98,7 +98,7 @@ func pool(gen int64) resourcev1.ResourcePool {
 func devicesSlice(name string, devs ...resourcev1.Device) resourcev1.ResourceSlice {
 	return resourcev1.ResourceSlice{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       resourcev1.ResourceSliceSpec{Driver: driver, Pool: pool(1), AllNodes: ptr.To(true), Devices: devs},
+		Spec:       resourcev1.ResourceSliceSpec{Driver: driver, Pool: resourcev1.ResourcePool{Name: node, Generation: 1, ResourceSliceCount: 1}, AllNodes: ptr.To(true), Devices: devs},
 	}
 }
 
@@ -250,7 +250,7 @@ func TestBuildCards(t *testing.T) {
 	for _, c := range p.Cards {
 		got = append(got, fmt.Sprintf("%s=%v remaining=%v", c.ID, c.Devices, c.Remaining != nil))
 	}
-	want := []string{"GPU-0=[d-0 d-1] remaining=false", "d-2=[d-2] remaining=false"}
+	want := []string{"GPU-0=[d-0 d-1] remaining=false", "node-a/device/d-2=[d-2] remaining=false"}
 	if !slices.Equal(got, want) {
 		t.Errorf("cards = %v, want %v", got, want)
 	}
@@ -344,7 +344,10 @@ func TestBuildUnpublishedCounters(t *testing.T) {
 	if got, want := sizes(build(t, simClass(), sl, nil)), "40Gi:0/2 80Gi:0/1"; got != want {
 		t.Errorf("without the compute counter: sizes = %q, want %q", got, want)
 	}
-	if got, want := sizes(build(t, simClass(), sl[1:], nil)), "40Gi:0/2 80Gi:0/1"; got != want {
+	// The devices slice alone, published as the whole generation.
+	devices := sl[1].DeepCopy()
+	devices.Spec.Pool.ResourceSliceCount = 1
+	if got, want := sizes(build(t, simClass(), []resourcev1.ResourceSlice{*devices}, nil)), "40Gi:0/2 80Gi:0/1"; got != want {
 		t.Errorf("without the counter slice: sizes = %q, want %q", got, want)
 	}
 }
@@ -491,5 +494,126 @@ func TestFullSizeWithoutWholeDevice(t *testing.T) {
 	}
 	if c := p.Cards[0]; c.FullSize.Cmp(q("40Gi")) != 0 {
 		t.Errorf("card without a whole device: full size %s, want 40Gi, its largest", c.FullSize.String())
+	}
+}
+
+// poolSlice is one slice of generation gen of the resource pool node, which
+// its driver publishes in count slices.
+func poolSlice(name string, gen int64, count int64, devs ...resourcev1.Device) resourcev1.ResourceSlice {
+	s := devicesSlice(name, devs...)
+	s.Spec.Pool = resourcev1.ResourcePool{Name: node, Generation: gen, ResourceSliceCount: count}
+	return s
+}
+
+// A resource pool counts by its newest generation only, as in the scheduler:
+// complete, it is what the pool offers.
+func TestBuildNewestGenerationComplete(t *testing.T) {
+	t.Parallel()
+	sl := []resourcev1.ResourceSlice{
+		poolSlice("g1-a", 1, 2, device("old-0", "20Gi", "GPU-0")),
+		poolSlice("g1-b", 1, 2, device("old-1", "40Gi", "GPU-1")),
+		poolSlice("g2-a", 2, 2, device("new-0", "80Gi", "GPU-2")),
+		poolSlice("g2-b", 2, 2, device("new-1", "10Gi", "GPU-3")),
+	}
+	if got, want := sizes(build(t, simClass(), sl, nil)), "10Gi:1/1 80Gi:1/1"; got != want {
+		t.Errorf("sizes = %q, want %q", got, want)
+	}
+}
+
+// The scheduler refuses a resource pool whose newest generation is not
+// published in full ("still being updated"), and an older generation is not
+// a fallback: the pool is unreadable until the driver has finished.
+func TestBuildNewestGenerationIncompleteIsAnError(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		slices []resourcev1.ResourceSlice
+		want   string // what the error says was found
+	}{
+		{"1 of 2 slices of generation 2, generation 1 complete", []resourcev1.ResourceSlice{
+			poolSlice("g1-a", 1, 2, device("old-0", "20Gi", "GPU-0")),
+			poolSlice("g1-b", 1, 2, device("old-1", "40Gi", "GPU-1")),
+			poolSlice("g2-a", 2, 2, device("new-0", "80Gi", "GPU-2")),
+		}, "generation 2 has 1 slices, ResourceSliceCount says 2"},
+		{"no generation complete", []resourcev1.ResourceSlice{
+			poolSlice("g1-a", 1, 2, device("old-0", "20Gi", "GPU-0")),
+			poolSlice("g2-a", 2, 2, device("new-0", "80Gi", "GPU-2")),
+		}, "generation 2 has 1 slices, ResourceSliceCount says 2"},
+		{"more slices than the count", []resourcev1.ResourceSlice{
+			poolSlice("g1-a", 1, 1, device("d-0", "20Gi", "GPU-0")),
+			poolSlice("g1-b", 1, 1, device("d-1", "20Gi", "GPU-0")),
+		}, "generation 1 has 2 slices, ResourceSliceCount says 1"},
+		{"slices of one generation state different counts", []resourcev1.ResourceSlice{
+			poolSlice("g1-a", 1, 2, device("d-0", "20Gi", "GPU-0")),
+			poolSlice("g1-b", 1, 1, device("d-1", "20Gi", "GPU-0")),
+		}, "generation 1 has 2 slices, ResourceSliceCount says 1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Build(context.Background(), simClass(), driver, tt.slices, nil, opts)
+			if err == nil || !strings.Contains(err.Error(), node) || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("Build error = %v, want one naming the resource pool %s and saying %q", err, node, tt.want)
+			}
+		})
+	}
+}
+
+// A node-local driver names its devices the same on every node: without
+// counters or a card attribute each node's device is a card of its own.
+func TestBuildSameDeviceNameOnTwoNodesIsTwoCards(t *testing.T) {
+	t.Parallel()
+	a := poolSlice("a", 1, 1, device("gpu-0", "40Gi", ""))
+	b := poolSlice("b", 1, 1, device("gpu-0", "40Gi", ""))
+	b.Spec.Pool.Name = "node-b"
+	p := build(t, simClass(), []resourcev1.ResourceSlice{a, b}, nil)
+	var got []string
+	for _, c := range p.Cards {
+		got = append(got, c.ID)
+	}
+	if want := []string{"node-a/device/gpu-0", "node-b/device/gpu-0"}; !slices.Equal(got, want) {
+		t.Errorf("cards = %v, want %v", got, want)
+	}
+}
+
+// A counter-less device named like a counter set of its resource pool is not
+// on that set's card: the two ids are in different namespaces.
+func TestBuildFallbackCardIDDoesNotCollideWithACounterSet(t *testing.T) {
+	t.Parallel()
+	sl := simCards(1, 2)
+	sl[1].Spec.Devices = append(sl[1].Spec.Devices, device("gpu-0-counters", "40Gi", ""))
+	p := build(t, simClass(), sl, nil)
+	var got []string
+	for _, c := range p.Cards {
+		got = append(got, c.ID)
+	}
+	if want := []string{node + "/device/gpu-0-counters", node + "/gpu-0-counters"}; !slices.Equal(got, want) {
+		t.Errorf("cards = %v, want %v", got, want)
+	}
+}
+
+// Which generation is newest does not depend on the order of the slices.
+func TestBuildOlderGenerationListedAfterTheNewer(t *testing.T) {
+	t.Parallel()
+	sl := []resourcev1.ResourceSlice{
+		poolSlice("g2-a", 2, 2, device("new-0", "80Gi", "GPU-2")),
+		poolSlice("g2-b", 2, 2, device("new-1", "10Gi", "GPU-3")),
+		poolSlice("g1-a", 1, 1, device("old-0", "20Gi", "GPU-0")),
+	}
+	if got, want := sizes(build(t, simClass(), sl, nil)), "10Gi:1/1 80Gi:1/1"; got != want {
+		t.Errorf("sizes = %q, want %q", got, want)
+	}
+}
+
+// One resource pool that is not published in full makes the class unreadable,
+// and the error names that pool, not a complete one.
+func TestBuildSeveralPoolsOneIncomplete(t *testing.T) {
+	t.Parallel()
+	ok := poolSlice("a", 1, 1, device("d-0", "20Gi", "GPU-0"))
+	bad := poolSlice("b", 3, 2, device("d-1", "20Gi", "GPU-1"))
+	bad.Spec.Pool.Name = "node-b"
+	_, err := Build(context.Background(), simClass(), driver, []resourcev1.ResourceSlice{ok, bad}, nil, opts)
+	if err == nil || !strings.Contains(err.Error(), "resource pool node-b ") || strings.Contains(err.Error(), "node-a") {
+		t.Fatalf("Build error = %v, want one naming node-b only", err)
 	}
 }
