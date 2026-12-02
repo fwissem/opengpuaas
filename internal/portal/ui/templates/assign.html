@@ -23,11 +23,11 @@
     <fieldset class="field">
       <legend>Pool</legend>
       {{range .Pools}}
-      <div class="choice">
+      <div class="choice" id="choice-{{.Name}}">
         <input type="radio" id="pool-{{.Name}}" name="pool" value="{{.Name}}"{{if .Selected}} checked{{end}}{{if not .Access}} disabled{{end}}>
         <label for="pool-{{.Name}}">{{.Title}}</label>
         <details><summary>Raw name</summary><code>{{.Name}}</code></details>
-        {{if .Access}}<span class="muted">quota {{if .Used}}{{.Used}}{{else}}?{{end}} of {{.Hard}} devices used</span>
+        {{if .Access}}<span class="muted">{{.Remaining}}</span>
         {{else}}<span class="label">{{.Reason}}</span> <span class="muted">{{.Message}}</span>{{end}}
       </div>
       {{end}}
@@ -47,7 +47,7 @@
     <div class="field">
       <label for="size">Size</label>
       <select id="size" name="size">
-        {{range .Sizes}}<option value="{{.Memory}}"{{if .Selected}} selected{{end}}>{{.Memory}}{{if .Known}} ({{.Free}} of {{.Total}} free){{end}}</option>{{end}}
+        {{range .Sizes}}<option value="{{.Memory}}"{{if .Selected}} selected{{end}}{{if .Over}} disabled{{end}}>{{.Memory}}{{if .Over}} - {{.Over}}{{else if .Known}} ({{.Free}} of {{.Total}} free){{end}}</option>{{end}}
       </select>
       {{if not .SizesPublished}}<p class="muted">The pool's sizes are not published yet: these come from the inventory, and the controller checks the size.</p>{{end}}
       <p class="muted">A size with no free device waits until one is released.</p>

@@ -2,7 +2,6 @@ package portal
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"html/template"
 	"net/http"
@@ -16,9 +15,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -66,13 +63,12 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 	s := newAdminServer(t)
 	ga := idleAssignment(s, "team-b", "gpu-x")
 	s.kube.put(&v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Namespace: "team-b", Name: "busy"}})
-	s.kube.quotas = append(s.kube.quotas, managedQuota("team-b", "pool-b", 1))
 	reads, writes := adminRoutePaths(s)
-	if len(reads) != 7 || len(writes) != 5 {
+	if len(reads) != 6 || len(writes) != 2 {
 		t.Fatalf("admin routes: reads %v writes %v", reads, writes)
 	}
 	form := url.Values{fieldUID: {string(ga.UID)}, fieldGeneration: {"1"}, fieldDuration: {"2h"}, fieldConfirm: {confirmYes},
-		fieldPool: {"pool-a"}, fieldDevices: {"3"}, fieldResourceVersion: {"1"}}
+		fieldPool: {"pool-a"}}
 	for _, user := range []string{"alice", "mallory"} {
 		for _, p := range reads {
 			for _, method := range []string{"GET", "HEAD", "PUT", "DELETE", "POST"} {
@@ -103,7 +99,7 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 			}
 		}
 	}
-	if s.kube.get("team-b", "gpu-x") == nil || len(s.kube.patches) != 0 || len(s.kube.recorded) != 0 || len(s.kube.quotas) != 3 ||
+	if s.kube.get("team-b", "gpu-x") == nil || len(s.kube.patches) != 0 || len(s.kube.recorded) != 0 ||
 		len(s.kube.namespacePatches()) != 0 {
 		t.Fatal("a refused admin request wrote")
 	}
@@ -135,7 +131,7 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 			t.Errorf("POST %s after the revocation: %d %q, want 404", p, rec.Code, rec.Body.String())
 		}
 	}
-	if s.kube.get("team-b", "gpu-x") == nil || len(s.kube.patches) != 0 || len(s.kube.quotas) != 3 || len(s.kube.namespacePatches()) != 0 {
+	if s.kube.get("team-b", "gpu-x") == nil || len(s.kube.patches) != 0 || len(s.kube.namespacePatches()) != 0 {
 		t.Fatal("a revoked administrator wrote")
 	}
 }
@@ -442,176 +438,6 @@ func TestAdminDelete(t *testing.T) {
 	}
 }
 
-// managedQuota is a quota the portal manages for pool in ns.
-func managedQuota(ns, pool string, n int64) corev1.ResourceQuota {
-	q := quota(ns, managedQuotaName(pool), map[string]int64{pool: n}, map[string]int64{pool: 0})
-	q.Labels = map[string]string{LabelManagedBy: ManagedByValue}
-	q.UID = "00000000-0000-4000-8000-0000000000aa"
-	q.ResourceVersion = "7"
-	return q
-}
-
-func quotaForm(q *corev1.ResourceQuota, devices string) url.Values {
-	return url.Values{fieldUID: {string(q.UID)}, fieldResourceVersion: {q.ResourceVersion}, fieldDevices: {devices}}
-}
-
-func (k *fakeKube) quota(ns, name string) *corev1.ResourceQuota {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if i := k.quotaIndex(ns, name); i >= 0 {
-		return k.quotas[i].DeepCopy()
-	}
-	return nil
-}
-
-func TestAdminQuotasPage(t *testing.T) {
-	t.Parallel()
-	s := newAdminServer(t)
-	s.kube.quotas = append(s.kube.quotas, managedQuota("team-c", "pool-a", 2))
-	s.kube.namespaces["team-a"].Annotations = map[string]string{AnnotationMaxDuration: "72h"}
-	s.kube.namespaces["evil"] = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "evil"}}
-	rec := s.do("GET", "/admin/quotas", "root")
-	if rec.Code != 200 {
-		t.Fatalf("GET /admin/quotas: %d %s", rec.Code, rec.Body.String())
-	}
-	body := rec.Body.String()
-	for _, want := range []string{
-		`<section class="card" id="team-a">`, `<section class="card" id="team-b">`, `<section class="card" id="team-c">`,
-		// team-a: no quota, create forms for both pools; its own maximum.
-		`action="/admin/quotas/team-a/create"`, `name="pool" value="pool-a"`, "Create gpu-pool-a", "Create gpu-pool-b",
-		"Longest duration: 72h (annotation opengpuaas.io/max-duration=72h)",
-		// team-b: a quota the portal does not manage, read-only.
-		"<code>gpus</code>: 1 of 2",
-		// team-c: the managed quota is editable.
-		`action="/admin/quotas/team-c/gpu-pool-a/update"`, `action="/admin/quotas/team-c/gpu-pool-a/delete"`,
-		`name="resourceVersion" value="7"`, `value="00000000-0000-4000-8000-0000000000aa"`,
-		"2 other namespaces hidden", "at most 168h in the cluster",
-	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("the quotas page lacks %q", want)
-		}
-	}
-	for _, bad := range []string{`id="other"`, `id="evil"`, `action="/admin/quotas/team-b/gpus/update"`, `action="/admin/quotas/team-b/gpus/delete"`} {
-		if strings.Contains(body, bad) {
-			t.Errorf("the quotas page holds %q", bad)
-		}
-	}
-	body = s.do("GET", "/admin/quotas?all=1", "root").Body.String()
-	if !strings.Contains(body, `<section class="card" id="other">`) || strings.Contains(body, `action="/admin/quotas/other/create"`) {
-		t.Errorf("all namespaces: an opted-out namespace is missing or offered a quota")
-	}
-}
-
-func TestAdminQuotaWrites(t *testing.T) {
-	t.Parallel()
-	s := newAdminServer(t)
-	s.kube.quotas[0].UID, s.kube.quotas[0].ResourceVersion = "00000000-0000-4000-8000-0000000000cc", "3"
-	// Create.
-	rec := s.adminPost(t, "/admin/quotas/team-a/create", "root", url.Values{fieldPool: {"pool-a"}, fieldDevices: {"3"}}, true)
-	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/admin/quotas#team-a" {
-		t.Fatalf("create: %d %s", rec.Code, rec.Body.String())
-	}
-	q := s.kube.quota("team-a", "gpu-pool-a")
-	if q == nil || q.Labels[LabelManagedBy] != ManagedByValue || q.Annotations[AnnotationPool] != "pool-a" || len(q.Spec.Hard) != 1 ||
-		hardOf(q, "pool-a") != 3 || len(q.Spec.Scopes) != 0 {
-		t.Fatalf("created %+v", q)
-	}
-	if len(s.kube.recorded) != 1 || s.kube.recorded[0].Reason != reasonAdminQuotaCreated || s.kube.recorded[0].InvolvedObject.Kind != "ResourceQuota" ||
-		s.kube.recorded[0].Namespace != "team-a" {
-		t.Errorf("events %+v", s.kube.recorded)
-	}
-	if l := auditLines(t, s); len(l) != 1 || l[0]["verb"] != "create" || l[0]["resource"] != "resourcequotas" || l[0]["object"] != "gpu-pool-a" {
-		t.Errorf("audit %v", l)
-	}
-	for name, tt := range map[string]struct {
-		path string
-		form url.Values
-		code int
-		text string
-	}{
-		"again":            {"/admin/quotas/team-a/create", url.Values{fieldPool: {"pool-a"}, fieldDevices: {"1"}}, 409, "already has a quota named gpu-pool-a"},
-		"no team":          {"/admin/quotas/other/create", url.Values{fieldPool: {"pool-a"}, fieldDevices: {"1"}}, 409, "Namespace other has no team"},
-		"no namespace":     {"/admin/quotas/nowhere/create", url.Values{fieldPool: {"pool-a"}, fieldDevices: {"1"}}, 404, textNotFound},
-		"bad namespace":    {"/admin/quotas/Bad_NS/create", url.Values{fieldPool: {"pool-a"}, fieldDevices: {"1"}}, 404, textNotFound},
-		"unknown pool":     {"/admin/quotas/team-b/create", url.Values{fieldPool: {"<b>x</b>"}, fieldDevices: {"1"}}, 422, "Choose one of the pools"},
-		"negative":         {"/admin/quotas/team-b/create", url.Values{fieldPool: {"pool-b"}, fieldDevices: {"-1"}}, 422, "from 0 to 10000"},
-		"not a number":     {"/admin/quotas/team-b/create", url.Values{fieldPool: {"pool-b"}, fieldDevices: {"2Gi"}}, 422, "from 0 to 10000"},
-		"too many":         {"/admin/quotas/team-b/create", url.Values{fieldPool: {"pool-b"}, fieldDevices: {"10001"}}, 422, "from 0 to 10000"},
-		"update unmanaged": {"/admin/quotas/team-b/gpus/update", quotaForm(&s.kube.quotas[0], "5"), 403, "not one the portal manages"},
-		"delete unmanaged": {"/admin/quotas/team-b/gpus/delete", quotaForm(&s.kube.quotas[0], ""), 403, "not one the portal manages"},
-		"update stale":     {"/admin/quotas/team-a/gpu-pool-a/update", url.Values{fieldUID: {string(q.UID)}, fieldResourceVersion: {"0"}, fieldDevices: {"5"}}, 409, "changed since you looked"},
-		"update other uid": {"/admin/quotas/team-a/gpu-pool-a/update", url.Values{fieldUID: {"00000000-0000-4000-8000-999999999999"}, fieldResourceVersion: {q.ResourceVersion}, fieldDevices: {"5"}}, 409, "changed since you looked"},
-		"update no uid":    {"/admin/quotas/team-a/gpu-pool-a/update", url.Values{fieldDevices: {"5"}}, 422, "which version"},
-		"update bad count": {"/admin/quotas/team-a/gpu-pool-a/update", quotaForm(q, "x"), 422, "from 0 to 10000"},
-		"delete stale":     {"/admin/quotas/team-a/gpu-pool-a/delete", url.Values{fieldUID: {string(q.UID)}, fieldResourceVersion: {"0"}}, 409, "changed since you looked"},
-		"update missing":   {"/admin/quotas/team-a/gpu-pool-b/update", quotaForm(q, "5"), 404, textNotFound},
-	} {
-		t.Run(name, func(t *testing.T) {
-			// serial: one server mutated by the rows, checked after them
-			rec := s.adminPost(t, tt.path, "root", tt.form, true)
-			if rec.Code != tt.code || !strings.Contains(rec.Body.String(), tt.text) || strings.Contains(rec.Body.String(), "<b>x") {
-				t.Errorf("code %d, want %d with %q: %s", rec.Code, tt.code, tt.text, rec.Body.String())
-			}
-		})
-	}
-	if got := s.kube.quota("team-b", "gpus"); got == nil || hardOf(got, "pool-a") != 2 {
-		t.Fatalf("the unmanaged quota changed: %+v", got)
-	}
-	if len(s.kube.quotaPatches) != 0 || len(s.kube.quotasDeleted) != 0 || hardOf(s.kube.quota("team-a", "gpu-pool-a"), "pool-a") != 3 {
-		t.Fatal("a refused write changed a quota")
-	}
-	// A quota with the managed name but without the label is not the
-	// portal's.
-	fake := quota("team-c", "gpu-pool-b", map[string]int64{"pool-b": 1}, nil)
-	fake.UID, fake.ResourceVersion = "00000000-0000-4000-8000-0000000000bb", "1"
-	s.kube.quotas = append(s.kube.quotas, fake)
-	if rec := s.adminPost(t, "/admin/quotas/team-c/gpu-pool-b/delete", "root", quotaForm(&fake, ""), true); rec.Code != http.StatusForbidden {
-		t.Errorf("delete of an unlabelled quota: %d", rec.Code)
-	}
-
-	// Update, then delete, the managed one.
-	rec = s.adminPost(t, "/admin/quotas/team-a/gpu-pool-a/update", "root", quotaForm(q, "5"), true)
-	if rec.Code != http.StatusSeeOther {
-		t.Fatalf("update: %d %s", rec.Code, rec.Body.String())
-	}
-	q2 := s.kube.quota("team-a", "gpu-pool-a")
-	if hardOf(q2, "pool-a") != 5 || len(s.kube.quotaPatches) != 1 || !strings.Contains(s.kube.quotaPatches[0], `"resourceVersion":"1"`) {
-		t.Fatalf("updated %+v, patches %v", q2, s.kube.quotaPatches)
-	}
-	// The form of before the update is stale now.
-	if rec := s.adminPost(t, "/admin/quotas/team-a/gpu-pool-a/delete", "root", quotaForm(q, ""), true); rec.Code != http.StatusConflict {
-		t.Errorf("delete with the old version: %d", rec.Code)
-	}
-	rec = s.adminPost(t, "/admin/quotas/team-a/gpu-pool-a/delete", "root", quotaForm(q2, ""), true)
-	if rec.Code != http.StatusSeeOther || s.kube.quota("team-a", "gpu-pool-a") != nil || len(s.kube.quotasDeleted) != 1 {
-		t.Fatalf("delete: %d %s", rec.Code, rec.Body.String())
-	}
-	reasons := []string{}
-	for _, e := range s.kube.recorded {
-		reasons = append(reasons, e.Reason)
-	}
-	if strings.Join(reasons, ",") != "AdminQuotaCreated,AdminQuotaUpdated,AdminQuotaDeleted" {
-		t.Errorf("events %v", reasons)
-	}
-}
-
-func TestManagedQuotaName(t *testing.T) {
-	t.Parallel()
-	for pool, want := range map[string]string{
-		"gpu-a.example.com": "gpu-gpu-a-example-com",
-		"pool-a":            "gpu-pool-a",
-	} {
-		if got := managedQuotaName(pool); got != want {
-			t.Errorf("managedQuotaName(%q) = %q, want %q", pool, got, want)
-		}
-	}
-	long := strings.Repeat("a", 60) + ".example.com"
-	got := managedQuotaName(long)
-	if len(validation.IsDNS1123Label(got)) > 0 || !strings.HasPrefix(got, "gpu-aaa") || got == managedQuotaName(long+"x") {
-		t.Errorf("managedQuotaName(long) = %q", got)
-	}
-}
-
 // modelClass is a DeviceClass of driver that selects the product model,
 // plus an extra condition when extra is set.
 func modelClass(name, driver, model, extra string) *resourcev1.DeviceClass {
@@ -809,92 +635,12 @@ func serve(s testServer, r *http.Request) *httptest.ResponseRecorder {
 	return rec
 }
 
-// hardOf is the device count of pool in q.
-func hardOf(q *corev1.ResourceQuota, pool string) int64 {
-	v := q.Spec.Hard[quotaResourceName(pool)]
-	return v.Value()
-}
-
 // adminPost is postForm after the write rate limit's window has passed.
 func (s testServer) adminPost(t *testing.T, path, user string, values url.Values, withCSRF bool, extra ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	s.clk.Advance(WriteRateWindow)
 	return s.postForm(t, path, user, values, withCSRF, extra...)
 }
-
-func TestQuotaFence(t *testing.T) {
-	t.Parallel()
-	s := newAdminServer(t)
-	if got := s.quotaFenceReason(); got != "" || s.kube.fenceProbes != 1 {
-		t.Fatalf("the denied probe leaves writes disabled (%q) or was not made (%d)", got, s.kube.fenceProbes)
-	}
-	create := url.Values{fieldPool: {"pool-a"}, fieldDevices: {"1"}}
-	for name, setup := range map[string]func(){
-		"the policy admits the probe": func() { s.kube.fenceAdmits = true },
-		"the probe fails":             func() { s.kube.fenceErr = errors.New("connection refused") },
-		"RBAC refuses the probe": func() {
-			s.kube.fenceErr = apierrors.NewForbidden(schema.GroupResource{Resource: "resourcequotas"}, "x", errors.New("cannot create resource"))
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			// serial: one server whose fence fakes the rows set
-			s.kube.fenceAdmits, s.kube.fenceErr = false, nil
-			setup()
-			s.srv.CheckQuotaFence(t.Context())
-			if s.quotaFenceReason() == "" {
-				t.Fatal("quota writes stay enabled")
-			}
-			if !strings.Contains(s.logs.String(), `"level":"WARN","msg":"quota writes of the Admin view are disabled"`) {
-				t.Error("no warning logged")
-			}
-			body := s.do("GET", "/admin/quotas", "root").Body.String()
-			if !strings.Contains(body, "Quota writes are disabled:") || strings.Contains(body, `action="/admin/quotas/team-a/create"`) {
-				t.Errorf("the quotas page offers writes:\n%s", body)
-			}
-			if rec := s.adminPost(t, "/admin/quotas/team-a/create", "root", create, true); rec.Code != http.StatusServiceUnavailable ||
-				!strings.Contains(rec.Body.String(), "portal-quota-protection") {
-				t.Errorf("create while disabled: %d %s", rec.Code, rec.Body.String())
-			}
-			s.kube.quotas = append(s.kube.quotas, managedQuota("team-c", "pool-a", 2))
-			q := s.kube.quota("team-c", "gpu-pool-a")
-			for _, p := range []string{"/admin/quotas/team-c/gpu-pool-a/update", "/admin/quotas/team-c/gpu-pool-a/delete"} {
-				if rec := s.adminPost(t, p, "root", quotaForm(q, "3"), true); rec.Code != http.StatusServiceUnavailable {
-					t.Errorf("%s while disabled: %d", p, rec.Code)
-				}
-			}
-			if s.kube.quota("team-a", "gpu-pool-a") != nil || hardOf(s.kube.quota("team-c", "gpu-pool-a"), "pool-a") != 2 || len(s.kube.quotaPatches) != 0 {
-				t.Error("a quota was written while disabled")
-			}
-			s.kube.quotas = s.kube.quotas[:len(s.kube.quotas)-1]
-		})
-	}
-	// The next check that sees the denial enables them again.
-	s.kube.fenceAdmits, s.kube.fenceErr = false, nil
-	s.srv.CheckQuotaFence(t.Context())
-	if rec := s.adminPost(t, "/admin/quotas/team-a/create", "root", create, true); rec.Code != http.StatusSeeOther {
-		t.Errorf("create after a passing check: %d %s", rec.Code, rec.Body.String())
-	}
-	// A portal that does not know its namespace keeps them disabled.
-	s.srv.cfg.Namespace = ""
-	s.srv.CheckQuotaFence(t.Context())
-	if !strings.Contains(s.quotaFenceReason(), "does not know its own namespace") {
-		t.Errorf("reason %q", s.quotaFenceReason())
-	}
-}
-
-func TestQuotaFenceBeforeTheFirstCheck(t *testing.T) {
-	t.Parallel()
-	s := newAdminServer(t)
-	srv, err := NewServer(s.srv.cfg, s.srv.authn, s.srv.checker, s.srv.namespaces, s.srv.csrf, s.srv.inventory, s.kube, s.srv.log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if srv.quotaWritesDisabled() != fenceNotChecked {
-		t.Errorf("before the first check: %q", srv.quotaWritesDisabled())
-	}
-}
-
-func (s testServer) quotaFenceReason() string { return s.srv.quotaWritesDisabled() }
 
 func TestUserWritesRecordEvents(t *testing.T) {
 	t.Parallel()

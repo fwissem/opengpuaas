@@ -90,8 +90,8 @@ func RegisterMetrics(reg prometheus.Registerer) error {
 // writes it makes on a user's behalf after checking the user. A
 // controller-runtime client.Client is one.
 //
-// The Admin view also writes ResourceQuotas and Events through it, after
-// IsAdminFresh. It never writes a Namespace.
+// The Admin view also writes Events through it, after IsAdminFresh. It never
+// writes a Namespace or a ResourceQuota.
 type Kube interface {
 	client.Reader
 	Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error
@@ -118,8 +118,6 @@ type Server struct {
 	// writes are accepted from; empty when the URL is missing or invalid,
 	// and writes then answer 503 (mutating.go).
 	publicOrigin string
-	// fence is the state of the quota fence check (admin_fence.go).
-	fence fenceState
 	// history is the cache of the Admin view's history (admin.go).
 	history historyCache
 	// listings are the cluster-wide lists of My namespaces (assignments.go).
@@ -152,7 +150,6 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		namespaces.keys = s.listingTeamKeys
 	}
 	s.publicOrigin, _ = ParsePublicURL(cfg.PublicURL)
-	s.fence.reason = fenceNotChecked
 	s.limiter = newRateLimiter(WriteRateLimit, WriteRateWindow, func() time.Time { return s.now() })
 	s.api = map[string]http.HandlerFunc{
 		routeMe:             s.handleMe,
@@ -169,7 +166,6 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		// The Admin view: route checks IsAdminFresh first (404 otherwise).
 		routeAdmin:                s.handleAdminPage,
 		routeAdminDelete:          s.handleAdminDeleteConfirm,
-		routeAdminQuotas:          s.handleAdminQuotasPage,
 		routeAdminFragmentation:   s.handleAdminFragmentationPage,
 		routeAdminPools:           s.handleAdminPoolsPage,
 		routeAdminSettings:        s.handleAdminSettingsPage,
@@ -178,15 +174,12 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 	// Every state-changing route, each through s.mutating (s.mutatingAdmin
 	// for the Admin view).
 	s.writes = map[string]http.Handler{
-		http.MethodPost + " " + routeAssign:           s.mutating(s.handleAssign),
-		http.MethodPost + " " + routeRelease:          s.mutating(s.handleRelease),
-		http.MethodPost + " " + routeRenew:            s.mutating(s.handleRenew),
-		http.MethodPost + " " + routeSignOut:          s.mutating(s.handleSignOut),
-		http.MethodPost + " " + routeAdminRenew:       s.mutatingAdmin(s.handleAdminRenew),
-		http.MethodPost + " " + routeAdminDelete:      s.mutatingAdmin(s.handleAdminDelete),
-		http.MethodPost + " " + routeAdminQuotaCreate: s.mutatingAdmin(s.handleAdminQuotaCreate),
-		http.MethodPost + " " + routeAdminQuotaUpdate: s.mutatingAdmin(s.handleAdminQuotaUpdate),
-		http.MethodPost + " " + routeAdminQuotaDelete: s.mutatingAdmin(s.handleAdminQuotaDelete),
+		http.MethodPost + " " + routeAssign:      s.mutating(s.handleAssign),
+		http.MethodPost + " " + routeRelease:     s.mutating(s.handleRelease),
+		http.MethodPost + " " + routeRenew:       s.mutating(s.handleRenew),
+		http.MethodPost + " " + routeSignOut:     s.mutating(s.handleSignOut),
+		http.MethodPost + " " + routeAdminRenew:  s.mutatingAdmin(s.handleAdminRenew),
+		http.MethodPost + " " + routeAdminDelete: s.mutatingAdmin(s.handleAdminDelete),
 	}
 	return s, nil
 }

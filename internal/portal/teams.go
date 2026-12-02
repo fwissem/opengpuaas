@@ -75,14 +75,11 @@ func (s *Server) keysOf(data map[string]string, err error) (teams.Keys, error) {
 // most restrictive reading (teams.Lookup), as admission and the controller
 // do. No GPUTeam, or a GPUTeam kind the API server does not serve, means on.
 func (s *Server) teamEnabled(ctx context.Context, team string) (bool, error) {
-	var list v1alpha1.GPUTeamList
-	if err := s.kube.List(ctx, &list); err != nil {
-		if meta.IsNoMatchError(err) {
-			return true, nil
-		}
-		return false, fmt.Errorf("list GPUTeams: %w", err)
+	items, err := s.gpuTeams(ctx)
+	if err != nil {
+		return false, err
 	}
-	return teams.Lookup(list.Items, team).Enabled, nil
+	return teams.Lookup(items, team).Enabled, nil
 }
 
 // accessWithdrawn says, in a few words, why an assignment lost its team

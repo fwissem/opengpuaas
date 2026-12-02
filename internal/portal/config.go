@@ -125,10 +125,6 @@ type Config struct {
 	// annotation, else the policy parameters' maxDuration), when shorter,
 	// applies instead, as admission enforces it.
 	MaxDuration time.Duration
-	// Namespace is the portal's own namespace, where the quota fence check
-	// (CheckQuotaFence) makes its dry run. Empty: unknown, and the Admin
-	// view's quota writes stay disabled.
-	Namespace string
 	// PublicURL is the portal's external URL, the Route's
 	// (https://host[:port]), from --public-url or else the environment
 	// variable PublicURLEnv. A state-changing request is accepted only from
@@ -296,11 +292,6 @@ func (c *Config) Validate() error {
 			if bad := validation.IsDNS1123Subdomain(name); len(bad) > 0 {
 				errs = append(errs, fmt.Errorf("policy parameters name %q: %s", name, strings.Join(bad, "; ")))
 			}
-		}
-	}
-	if c.Namespace != "" {
-		if bad := validation.IsDNS1123Label(c.Namespace); len(bad) > 0 {
-			errs = append(errs, fmt.Errorf("namespace %q: %s", c.Namespace, strings.Join(bad, "; ")))
 		}
 	}
 	if _, err := ParseDocsURL(c.DocsURL); err != nil {

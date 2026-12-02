@@ -13,7 +13,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -52,19 +51,6 @@ const (
 	maxMessageLength = 1024
 )
 
-// QuotaView is a namespace's GPU quota of one pool.
-type QuotaView struct {
-	Pool string `json:"pool"`
-	// Title is the pool's readable name, for the page.
-	Title string `json:"-"`
-	// Access tells whether a quota names the pool: no quota, no access.
-	Access bool `json:"access"`
-	// Used and Hard are those of the tightest quota; Used is empty while
-	// the quota controller has not computed it.
-	Used string `json:"used,omitempty"`
-	Hard string `json:"hard,omitempty"`
-}
-
 // AssignmentView is one GPUReservation as the pages and the API show it.
 type AssignmentView struct {
 	Name      string `json:"name"`
@@ -101,6 +87,9 @@ type AssignmentView struct {
 	// TeamAccess False), why, until when it runs and that it cannot be
 	// renewed.
 	Notice string `json:"notice,omitempty"`
+	// Holds are the banners of a renewal held back by the pool's access or
+	// the team's quota (conditions PoolAccess and WithinQuota).
+	Holds []string `json:"holds,omitempty"`
 	// AccessWithdrawn is why the assignment lost its team access, in a few
 	// words, and Team the team it was admitted in (status.team).
 	AccessWithdrawn string `json:"accessWithdrawn,omitempty"`
@@ -132,13 +121,11 @@ type AssignmentView struct {
 type NamespaceView struct {
 	Name     string `json:"name"`
 	Writable bool   `json:"writable"`
-	// Problem is set when the namespace's assignments or quota could not be
-	// read.
+	// Problem is set when the namespace's assignments could not be read.
 	Problem string `json:"problem,omitempty"`
 	// AssignmentsHidden tells that the user may not list the namespace's
-	// GPUReservations: only the quota is shown.
+	// GPUReservations.
 	AssignmentsHidden bool             `json:"assignmentsHidden"`
-	Quotas            []QuotaView      `json:"quotas"`
 	Assignments       []AssignmentView `json:"assignments"`
 	MaxDuration       string           `json:"maxDuration"`
 
@@ -152,6 +139,12 @@ type NamespaceView struct {
 	// OthersHere tells that the team has other namespaces, all on the page.
 	OthersHere       bool   `json:"-"`
 	TeammatesProblem string `json:"-"`
+	// Pools is the team's standing in each listed pool (teamquota.go), set
+	// for a namespace the user may write; PoolsAsOf is when the figures were
+	// read, PoolsProblem says why there are none.
+	Pools        []TeamPoolView `json:"-"`
+	PoolsAsOf    string         `json:"-"`
+	PoolsProblem string         `json:"-"`
 }
 
 // TeammateView is a namespace of the user's team that they do not see
@@ -182,57 +175,6 @@ func poolTitle(cat *pools.Catalog, pool string) string {
 		return p.Title
 	}
 	return pool
-}
-
-// quotaResourceName is the name under which a ResourceQuota counts the
-// devices of a pool's DeviceClass, as the controller and the quota
-// controller use it.
-func quotaResourceName(pool string) corev1.ResourceName {
-	return corev1.ResourceName(pool + ".deviceclass.resource.k8s.io/devices")
-}
-
-// quotas returns the namespace's GPU quota of every pool. As the controller
-// decides access: a ResourceQuota without scopes whose spec or status hard
-// limits name the pool's resource gives access.
-func (s *Server) quotas(ctx context.Context, ns string, cat *pools.Catalog) ([]QuotaView, error) {
-	var list corev1.ResourceQuotaList
-	if err := s.kube.List(ctx, &list, client.InNamespace(ns)); err != nil {
-		return nil, fmt.Errorf("list resource quotas of %s: %w", ns, err)
-	}
-	return s.quotaViews(list.Items, cat), nil
-}
-
-// quotaViews is quotas for the ResourceQuotas of one namespace already read.
-func (s *Server) quotaViews(items []corev1.ResourceQuota, cat *pools.Catalog) []QuotaView {
-	out := make([]QuotaView, 0, len(s.cfg.Pools))
-	for _, pool := range s.cfg.Pools {
-		name := quotaResourceName(pool)
-		v := QuotaView{Pool: pool, Title: poolTitle(cat, pool)}
-		var hard *resource.Quantity
-		for i := range items {
-			q := &items[i]
-			if len(q.Spec.Scopes) > 0 || q.Spec.ScopeSelector != nil {
-				continue
-			}
-			h, ok := q.Status.Hard[name]
-			if !ok {
-				if h, ok = q.Spec.Hard[name]; !ok {
-					continue
-				}
-			}
-			v.Access = true
-			if hard == nil || h.Cmp(*hard) < 0 {
-				hard = &h
-				v.Hard = h.String()
-				v.Used = ""
-				if u, ok := q.Status.Used[name]; ok {
-					v.Used = u.String()
-				}
-			}
-		}
-		out = append(out, v)
-	}
-	return out
 }
 
 // policyParams returns the data of the policy parameters, nil when they are
@@ -408,10 +350,11 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, maxD 
 		// renewableByTeam hides Renew; say why.
 		v.Notice = "The team access cannot be checked now; renewal held"
 	}
+	v.Holds = renewalHolds(a, v.ExpiresText)
 	v.CanRelease = writable && !v.Deleting
 	// A refused assignment is never admitted, so a renewal changes nothing;
 	// an expired one may be renewed (the flag is cleared).
-	v.CanRenew = writable && !v.Deleting && st.Phase != v1alpha1.PhaseFailed && renewableByTeam(a)
+	v.CanRenew = writable && !v.Deleting && st.Phase != v1alpha1.PhaseFailed && renewableByTeam(a) && len(v.Holds) == 0
 	// The proposal: the default duration from now, as a duration counted
 	// from creation, rounded up to the hour, within the maximum.
 	proposal := now.Sub(a.CreationTimestamp.Time) + s.cfg.DefaultDuration
@@ -447,8 +390,6 @@ spec:
 // request, keyed by namespace name.
 type namespaceReads struct {
 	namespaces      map[string]*corev1.Namespace
-	quotas          map[string][]corev1.ResourceQuota
-	quotasErr       map[string]error
 	reservations    map[string][]v1alpha1.GPUReservation
 	reservationsErr map[string]error
 }
@@ -460,18 +401,15 @@ type listedNamespace struct {
 	canList bool
 }
 
-// readNamespaces reads the namespace, the ResourceQuotas and, where canList
-// (the user may list them), the GPUReservations of each of list:
-// per namespace when they are few, else one list of each kind for all of
-// them (as the Admin view does, namespaceGetMax), so the API calls of the
+// readNamespaces reads the namespace and, where canList (the user may list
+// them), the GPUReservations of each of list: per namespace when they are
+// few, else one list of each kind for all of them (as the Admin view does, namespaceGetMax), so the API calls of the
 // page do not grow with the namespaces. A failure is logged here and shown on
 // each namespace it concerns through the error maps. An unreadable namespace
 // keeps --max-duration.
 func (s *Server) readNamespaces(ctx context.Context, list []listedNamespace) *namespaceReads {
 	r := &namespaceReads{
 		namespaces:      map[string]*corev1.Namespace{},
-		quotas:          map[string][]corev1.ResourceQuota{},
-		quotasErr:       map[string]error{},
 		reservations:    map[string][]v1alpha1.GPUReservation{},
 		reservationsErr: map[string]error{},
 	}
@@ -493,19 +431,14 @@ func (s *Server) readNamespaces(ctx context.Context, list []listedNamespace) *na
 			r.namespaces[all.namespaces[i].Name] = &all.namespaces[i]
 		}
 	}
-	for i := range all.quotas {
-		if ns := all.quotas[i].Namespace; listed[ns] {
-			r.quotas[ns] = append(r.quotas[ns], all.quotas[i])
-		}
-	}
 	for i := range all.reservations {
 		if ns := all.reservations[i].Namespace; reserved[ns] {
 			r.reservations[ns] = append(r.reservations[ns], all.reservations[i])
 		}
 	}
-	qErr, gErr := all.quotasErr, all.reservationsErr
+	gErr := all.reservationsErr
 	for _, n := range list {
-		r.quotasErr[n.Name], r.reservationsErr[n.Name] = qErr, gErr
+		r.reservationsErr[n.Name] = gErr
 	}
 	return r
 }
@@ -514,16 +447,14 @@ func (s *Server) readNamespaces(ctx context.Context, list []listedNamespace) *na
 // namespaceGetMax namespaces. Read only: every page filters them for its user.
 type clusterListings struct {
 	namespaces      []corev1.Namespace
-	quotas          []corev1.ResourceQuota
 	reservations    []v1alpha1.GPUReservation
-	quotasErr       error
 	reservationsErr error
 }
 
 // listingCache holds the last cluster-wide lists, as historyCache holds the
 // history: one entry, reused for the SAR cache TTL by every page, the mutex
 // held across the read so that concurrent pages share one read. The trade is
-// bytes for calls: the cache holds every namespace's quotas and assignments
+// bytes for calls: the cache holds every namespace's assignments
 // for that long. A failed read is not kept; a write drops it (mutating).
 type listingCache struct {
 	mu    sync.Mutex
@@ -540,7 +471,7 @@ func (s *Server) dropListings() {
 	s.listings.mu.Unlock()
 }
 
-// clusterListings lists the namespaces, the ResourceQuotas and the
+// clusterListings lists the namespaces and the
 // GPUReservations of the cluster, reused for the SAR cache TTL. A failure is
 // logged and returned in the error fields; an unreadable namespace list
 // leaves --max-duration.
@@ -559,12 +490,6 @@ func (s *Server) clusterListings(ctx context.Context) clusterListings {
 		failed = true
 	}
 	l.namespaces = nss.Items
-	var qs corev1.ResourceQuotaList
-	if l.quotasErr = s.kube.List(ctx, &qs); l.quotasErr != nil {
-		s.log.Error("reading the namespaces' quotas failed", "error", l.quotasErr)
-		failed = true
-	}
-	l.quotas = qs.Items
 	var gs v1alpha1.GPUReservationList
 	if l.reservationsErr = s.kube.List(ctx, &gs); l.reservationsErr != nil {
 		s.log.Error("listing the namespaces' assignments failed", "error", l.reservationsErr)
@@ -577,7 +502,7 @@ func (s *Server) clusterListings(ctx context.Context) clusterListings {
 	return l
 }
 
-// readNamespace reads one namespace into r: the object, its quotas and, when
+// readNamespace reads one namespace into r: the object and, when
 // wantReservations, its assignments, each by its own call.
 func (s *Server) readNamespace(ctx context.Context, r *namespaceReads, name string, wantReservations bool) {
 	in := client.InNamespace(name)
@@ -587,12 +512,6 @@ func (s *Server) readNamespace(ctx context.Context, r *namespaceReads, name stri
 	} else {
 		r.namespaces[name] = &obj
 	}
-	var qs corev1.ResourceQuotaList
-	if err := s.kube.List(ctx, &qs, in); err != nil {
-		s.log.Error("reading a namespace's quota failed", "namespace", name, "error", err)
-		r.quotasErr[name] = err
-	}
-	r.quotas[name] = qs.Items
 	if !wantReservations {
 		return
 	}
@@ -610,18 +529,13 @@ func (s *Server) readNamespace(ctx context.Context, r *namespaceReads, name stri
 }
 
 // namespaceView shows one of the user's namespaces (one UserNamespaces
-// lists, so the user may at least list pods there): its quota and, when
-// canList (the user may list GPUReservations there), its assignments, as
+// lists, so the user may at least list pods there): its assignments when
+// canList (the user may list GPUReservations there), as
 // reads holds them. cat names the pools and devices; the caller builds it
 // once per request.
 func (s *Server) namespaceView(n listedNamespace, params map[string]string, cat *pools.Catalog, reads *namespaceReads) NamespaceView {
 	maxD := s.maxDurationOf(reads.namespaces[n.Name], params)
-	v := NamespaceView{Name: n.Name, Writable: n.Writable, Quotas: []QuotaView{}, Assignments: []AssignmentView{}, MaxDuration: formatDuration(maxD)}
-	if reads.quotasErr[n.Name] != nil {
-		v.Problem = "The GPU quota of this namespace cannot be read now."
-	} else {
-		v.Quotas = s.quotaViews(reads.quotas[n.Name], cat)
-	}
+	v := NamespaceView{Name: n.Name, Writable: n.Writable, Assignments: []AssignmentView{}, MaxDuration: formatDuration(maxD)}
 	if !n.canList {
 		v.AssignmentsHidden = true
 		return v
@@ -735,6 +649,7 @@ func (s *Server) addTeams(ctx context.Context, views []NamespaceView, keys teams
 	var held map[string]holding
 	var heldErr error
 	loaded := false
+	reads := teamReads{ctx: ctx, s: s}
 	for i := range views {
 		v := &views[i]
 		if !v.Writable {
@@ -746,6 +661,7 @@ func (s *Server) addTeams(ctx context.Context, views []NamespaceView, keys teams
 			continue
 		}
 		v.Team, v.Organisation = m.Team, m.Org
+		v.Pools, v.PoolsAsOf, v.PoolsProblem = reads.pools(v.Name, m.Team, snap)
 		v.OthersHere = slices.ContainsFunc(snap.Namespaces(m.Team), func(ns string) bool { return ns != v.Name })
 		for _, ns := range snap.Namespaces(m.Team) {
 			if seen[ns] {

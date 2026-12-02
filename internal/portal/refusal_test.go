@@ -5,7 +5,6 @@ import (
 	"html"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 
@@ -236,7 +235,7 @@ func TestRefusalPages(t *testing.T) {
 			}},
 		{name: "page: Admin view for a non-administrator", code: 404, text: textNotFound, back: routeInventory,
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
-				return s.do(http.MethodGet, routeAdminQuotas, "alice")
+				return s.do(http.MethodGet, routeAdminPools, "alice")
 			}},
 		{name: "page: admin check fails", code: 503, text: textUnavailable, back: "/",
 			setup: func(s testServer) { s.sar.failNamespaces = []string{""} },
@@ -250,11 +249,11 @@ func TestRefusalPages(t *testing.T) {
 			}},
 		{name: "admin write: non-administrator", code: 404, text: textNotFound, back: routeInventory,
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
-				return s.adminPost(t, "/admin/quotas/team-b/create", "alice", url.Values{fieldPool: {"pool-a"}, fieldDevices: {"1"}}, true)
+				return s.adminPost(t, "/admin/assignments/team-b/gpu-x/delete", "alice", nil, true)
 			}},
-		{name: "admin write: stale token", code: 403, text: textStale, back: routeAdminQuotas,
+		{name: "admin write: stale token", code: 403, text: textStale, back: routeAdmin,
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
-				return s.adminPost(t, "/admin/quotas/team-b/create", "root", url.Values{fieldPool: {"pool-a"}, fieldDevices: {"1"}}, false)
+				return s.adminPost(t, "/admin/assignments/team-b/gpu-x/delete", "root", nil, false)
 			}},
 		{name: "admin write: foreign origin", code: 403, text: textStale, back: routeAdmin,
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
@@ -268,15 +267,6 @@ func TestRefusalPages(t *testing.T) {
 			setup: func(s testServer) { s.sar.failNamespaces = []string{"team-b"} },
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.adminPost(t, "/admin/assignments/team-b/gpu-x/delete", "root", nil, true)
-			}},
-		{name: "admin write: quota write fails", code: 502, text: "The change could not be made: the cluster did not accept it.", back: routeAdminQuotas,
-			setup: func(s testServer) { s.kube.createErr = errors.New("connection reset") },
-			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
-				return s.adminPost(t, "/admin/quotas/team-b/create", "root", url.Values{fieldPool: {"pool-b"}, fieldDevices: {"1"}}, true)
-			}},
-		{name: "admin write: quota of a missing namespace", code: 404, text: textNotFound, back: routeInventory,
-			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
-				return s.adminPost(t, "/admin/quotas/nowhere/create", "root", url.Values{fieldPool: {"pool-b"}, fieldDevices: {"1"}}, true)
 			}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

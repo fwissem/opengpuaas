@@ -31,21 +31,14 @@ const (
 	routeAdmin              = "/admin"
 	routeAdminRenew         = "/admin/assignments/{namespace}/{name}/renew"
 	routeAdminDelete        = "/admin/assignments/{namespace}/{name}/delete"
-	routeAdminQuotas        = "/admin/quotas"
-	routeAdminQuotaCreate   = "/admin/quotas/{namespace}/create"
-	routeAdminQuotaUpdate   = "/admin/quotas/{namespace}/{name}/update"
-	routeAdminQuotaDelete   = "/admin/quotas/{namespace}/{name}/delete"
 	routeAdminFragmentation = "/admin/fragmentation"
 	routeAdminPools         = "/admin/pools"
 )
 
 // Events the Admin view records, and what it reads of the history.
 const (
-	reasonAdminDeleted      = "AdminDeleted"
-	reasonAdminRenewed      = "AdminRenewed"
-	reasonAdminQuotaCreated = "AdminQuotaCreated"
-	reasonAdminQuotaUpdated = "AdminQuotaUpdated"
-	reasonAdminQuotaDeleted = "AdminQuotaDeleted"
+	reasonAdminDeleted = "AdminDeleted"
+	reasonAdminRenewed = "AdminRenewed"
 	// reasonPortalRenewed and reasonPortalReleased record a user's renewal
 	// and release through the portal.
 	reasonPortalRenewed  = "PortalRenewed"

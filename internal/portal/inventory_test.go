@@ -39,7 +39,6 @@ const testPublicURL = "https://portal.apps.example.com"
 func testConfig() Config {
 	c := DefaultConfig()
 	c.Pools = []string{"pool-a", "pool-b"}
-	c.Namespace = "opengpuaas"
 	c.PublicURL = testPublicURL
 	return c
 }
@@ -208,7 +207,7 @@ func newInvReader() *invReader {
 // gpuPool is the GPUPool of a pool as the controller keeps it: switched on
 // or off, with the sizes it publishes in the status.
 func gpuPool(name string, enabled bool, sizes ...string) v1alpha1.GPUPool {
-	gp := v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: enabled}}
+	gp := v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: enabled, Default: true}}
 	for _, s := range sizes {
 		gp.Status.Sizes = append(gp.Status.Sizes, qty(s))
 	}

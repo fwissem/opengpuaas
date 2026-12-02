@@ -1,0 +1,563 @@
+package portal
+
+import (
+	"html"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+)
+
+// quotaFixture is the fake cluster of the team views: team-b with its
+// teammates team-b2 and team-b3 (teammateFixture; team-b2 holds 20Gi and 40Gi
+// of pool-a), a pending reservation of team-b itself that has its claim (20Gi
+// of pool-a), and pool-a limited to 100Gi per team. The team holds 80Gi.
+func quotaFixture(t *testing.T) testServer {
+	t.Helper()
+	s := teammateFixture(t)
+	pending := reservedAssignment("team-b", "queued", s.clk.Now(), s.clk.Now().Add(time.Hour))
+	pending.Status.Phase, pending.Status.Device, pending.Status.Team = v1alpha1.PhasePending, "", "team-b"
+	pending.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: "False", Reason: v1alpha1.ReasonWaitingForAllocation}}
+	s.kube.put(pending)
+	s.invr.mu.Lock()
+	s.invr.assignments = append(s.invr.assignments, *pending)
+	s.invr.mu.Unlock()
+	setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { q := qty("100Gi"); sp.TeamQuota = &q })
+	return s
+}
+
+// setPoolSpec changes the GPUPool of the fixture pool (created switched on and
+// default when the fixture has none).
+func setPoolSpec(s testServer, pool string, change func(*v1alpha1.GPUPoolSpec)) {
+	s.invr.mu.Lock()
+	defer s.invr.mu.Unlock()
+	for i := range s.invr.gpuPools {
+		if s.invr.gpuPools[i].Name == pool {
+			change(&s.invr.gpuPools[i].Spec)
+			return
+		}
+	}
+	gp := gpuPool(pool, true)
+	change(&gp.Spec)
+	s.invr.gpuPools = append(s.invr.gpuPools, gp)
+}
+
+// setTeamPool sets the GPUTeam of team-b for pool-a (the object is created on
+// first use).
+func setTeamPool(s testServer, change func(*v1alpha1.GPUTeamSpec, *v1alpha1.TeamPool)) {
+	s.kube.mu.Lock()
+	defer s.kube.mu.Unlock()
+	if len(s.kube.gpuTeams) == 0 {
+		s.kube.gpuTeams = []v1alpha1.GPUTeam{{ObjectMeta: metav1.ObjectMeta{Name: "team-b"}, Spec: v1alpha1.GPUTeamSpec{Team: "team-b", Enabled: true}}}
+	}
+	spec := &s.kube.gpuTeams[0].Spec
+	if len(spec.Pools) == 0 {
+		spec.Pools = []v1alpha1.TeamPool{{Pool: "pool-a"}}
+	}
+	change(spec, &spec.Pools[0])
+}
+
+// cardOf returns the card of namespace ns on My namespaces.
+func cardOf(t *testing.T, body, ns string) string {
+	t.Helper()
+	card := regexp.MustCompile(`(?s)<section class="card" id="` + ns + `">.*?</section>`).FindString(body)
+	if card == "" {
+		t.Fatalf("no card for %s", ns)
+	}
+	return card
+}
+
+var tagPattern = regexp.MustCompile(`<[^>]*>`)
+
+// textOf is the text of an HTML fragment, white space collapsed.
+func textOf(fragment string) string {
+	return strings.Join(strings.Fields(html.UnescapeString(tagPattern.ReplaceAllString(fragment, " "))), " ")
+}
+
+// quotaRow returns the row of pool in the quota table of namespace ns, "" when
+// there is none.
+func quotaRow(t *testing.T, body, ns, pool string) string {
+	t.Helper()
+	return regexp.MustCompile(`(?s)<tr id="quota-` + ns + `-` + pool + `">.*?</tr>`).FindString(cardOf(t, body, ns))
+}
+
+func namespacesBody(t *testing.T, s testServer) string {
+	t.Helper()
+	rec := s.do("GET", "/namespaces", "alice")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /namespaces: %d %s", rec.Code, rec.Body.String())
+	}
+	return rec.Body.String()
+}
+
+// TestNamespacesShowsTeamQuota: a namespace the user may write shows its
+// team's standing per listed pool: the access, the limit or "no limit", what
+// the team holds across its namespaces (a pending reservation with its claim
+// included) and what is left; and the time of the figures.
+func TestNamespacesShowsTeamQuota(t *testing.T) {
+	t.Parallel()
+	s := quotaFixture(t)
+	body := namespacesBody(t, s)
+	card := cardOf(t, body, "team-b")
+	if !strings.Contains(textOf(card), "as of "+s.clk.Now().UTC().Format("2006-01-02 15:04:05")+" UTC") {
+		t.Errorf("the page does not say when the figures are from:\n%s", textOf(card))
+	}
+	a := textOf(quotaRow(t, body, "team-b", "pool-a"))
+	for _, want := range []string{"open, default pool", "80Gi", "100Gi", "20Gi"} {
+		if !strings.Contains(a, want) {
+			t.Errorf("pool-a row lacks %q: %s", want, a)
+		}
+	}
+	b := textOf(quotaRow(t, body, "team-b", "pool-b"))
+	if !strings.Contains(b, "open, default pool") || !strings.Contains(b, "no limit") {
+		t.Errorf("pool-b row: %s", b)
+	}
+	for _, gone := range []string{"NoPoolAccess", "ResourceQuota", "Devices allowed"} {
+		if strings.Contains(body, gone) {
+			t.Errorf("the page still carries the 0.1 quota: %q", gone)
+		}
+	}
+}
+
+// TestNamespacesAccessPerPool: the access text of every state, with the pool
+// and team switches ahead of the team's setting.
+func TestNamespacesAccessPerPool(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		change func(s testServer)
+		want   string
+	}{
+		{"default pool", func(testServer) {}, "open, default pool"},
+		{"granted", func(s testServer) {
+			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Default = false })
+			setTeamPool(s, func(_ *v1alpha1.GPUTeamSpec, p *v1alpha1.TeamPool) { p.Access = v1alpha1.PoolAccessOn })
+		}, "granted"},
+		{"switched off for the team", func(s testServer) {
+			setTeamPool(s, func(_ *v1alpha1.GPUTeamSpec, p *v1alpha1.TeamPool) { p.Access = v1alpha1.PoolAccessOff })
+		}, "switched off for your team"},
+		{"not granted", func(s testServer) {
+			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Default = false })
+		}, "not granted to your team"},
+		{"pool disabled", func(s testServer) {
+			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Enabled = false })
+		}, "pool disabled"},
+		{"team switched off", func(s testServer) {
+			setTeamPool(s, func(sp *v1alpha1.GPUTeamSpec, _ *v1alpha1.TeamPool) { sp.Enabled = false })
+		}, "team switched off"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := quotaFixture(t)
+			tc.change(s)
+			row := textOf(quotaRow(t, namespacesBody(t, s), "team-b", "pool-a"))
+			if !strings.Contains(row, tc.want) {
+				t.Errorf("pool-a row lacks %q: %s", tc.want, row)
+			}
+		})
+	}
+}
+
+// TestNamespacesTeamOverridesPoolLimit: a GPUTeam's quota replaces the pool's
+// teamQuota for that team.
+func TestNamespacesTeamOverridesPoolLimit(t *testing.T) {
+	t.Parallel()
+	s := quotaFixture(t)
+	setTeamPool(s, func(_ *v1alpha1.GPUTeamSpec, p *v1alpha1.TeamPool) { q := qty("200Gi"); p.Quota = &q })
+	row := textOf(quotaRow(t, namespacesBody(t, s), "team-b", "pool-a"))
+	if !strings.Contains(row, "200Gi") || !strings.Contains(row, "120Gi") || strings.Contains(row, "100Gi") {
+		t.Errorf("the team's own limit is not shown: %s", row)
+	}
+}
+
+// TestNamespacesShowsNamespaceCap: a namespace cap of the team is shown on
+// the namespace it caps, with what the namespace holds.
+func TestNamespacesShowsNamespaceCap(t *testing.T) {
+	t.Parallel()
+	s := quotaFixture(t)
+	setTeamPool(s, func(_ *v1alpha1.GPUTeamSpec, p *v1alpha1.TeamPool) {
+		p.NamespaceCaps = []v1alpha1.NamespaceCap{{Namespace: "team-b", Memory: qty("30Gi")}}
+	})
+	body := namespacesBody(t, s)
+	if row := textOf(quotaRow(t, body, "team-b", "pool-a")); !strings.Contains(row, "holds 20Gi of its cap of 30Gi") {
+		t.Errorf("the namespace cap is not shown: %s", row)
+	}
+	if other := textOf(quotaRow(t, body, "team-b", "pool-b")); strings.Contains(other, "cap") {
+		t.Errorf("a cap on pool-b: %s", other)
+	}
+}
+
+// TestNamespacesBarIsRedWhenOver: the usage bar carries the over class only
+// while the team holds more than its limit; no limit, no bar.
+func TestNamespacesBarIsRedWhenOver(t *testing.T) {
+	t.Parallel()
+	s := quotaFixture(t)
+	body := namespacesBody(t, s)
+	if row := quotaRow(t, body, "team-b", "pool-a"); !strings.Contains(row, `<progress class="bar" max="100" value="80">`) {
+		t.Errorf("within the limit: %s", row)
+	}
+	if row := quotaRow(t, body, "team-b", "pool-b"); strings.Contains(row, "<progress") {
+		t.Errorf("a bar without a limit: %s", row)
+	}
+	setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { q := qty("50Gi"); sp.TeamQuota = &q })
+	s.clk.Advance(InventoryCacheTTL)
+	row := quotaRow(t, namespacesBody(t, s), "team-b", "pool-a")
+	if !strings.Contains(row, `<progress class="bar bar-over" max="100" value="100">`) || !strings.Contains(textOf(row), "over by 30Gi") {
+		t.Errorf("over the limit: %s", row)
+	}
+}
+
+// TestNamespacesTeamFiguresAreFromTheCachedSnapshot: the figures come from
+// the inventory's snapshot, so a second page within its time makes no new
+// list of the reservations.
+func TestNamespacesTeamFiguresAreFromTheCachedSnapshot(t *testing.T) {
+	t.Parallel()
+	s := quotaFixture(t)
+	namespacesBody(t, s)
+	lists := s.invr.listCount()
+	namespacesBody(t, s)
+	if n := s.invr.listCount() - lists; n != 0 {
+		t.Errorf("a second page made %d inventory lists, want 0", n)
+	}
+}
+
+// TestNamespacesReadOnlyHasNoTeamFigures: a namespace the user may only view
+// shows its own reservations and no figure of its team.
+func TestNamespacesReadOnlyHasNoTeamFigures(t *testing.T) {
+	t.Parallel()
+	s := quotaFixture(t)
+	if row := quotaRow(t, namespacesBody(t, s), "team-c", "pool-a"); row != "" {
+		t.Errorf("the read-only namespace shows its team's quota: %s", row)
+	}
+}
+
+// TestNamespacesPoolFiguresFailSafely: unreadable GPUTeams or inventory show
+// a sentence in place of the figures, never an access the portal cannot know.
+func TestNamespacesPoolFiguresFailSafely(t *testing.T) {
+	t.Parallel()
+	t.Run("GPUTeams fail", func(t *testing.T) {
+		t.Parallel()
+		s := quotaFixture(t)
+		s.kube.listErrs = map[string]error{"*v1alpha1.GPUTeamList": http.ErrAbortHandler}
+		body := namespacesBody(t, s)
+		card := cardOf(t, body, "team-b")
+		if !strings.Contains(textOf(card), "quota of the team cannot be read now") || quotaRow(t, body, "team-b", "pool-a") != "" {
+			t.Errorf("GPUTeams failing: %s", textOf(card))
+		}
+	})
+	t.Run("inventory fails", func(t *testing.T) {
+		t.Parallel()
+		s := quotaFixture(t)
+		s.invr.mu.Lock()
+		s.invr.listErr = http.ErrAbortHandler
+		s.invr.mu.Unlock()
+		body := namespacesBody(t, s)
+		card := cardOf(t, body, "team-b")
+		if !strings.Contains(textOf(card), "quota of the team cannot be read now") || quotaRow(t, body, "team-b", "pool-a") != "" {
+			t.Errorf("inventory failing: %s", textOf(card))
+		}
+	})
+}
+
+// TestNamespacesBannersForPoolAccessAndQuota: a reservation whose PoolAccess
+// or WithinQuota is False says until when it runs and why it cannot be
+// renewed, and offers no Renew; Unknown holds the renewal too.
+func TestNamespacesBannersForPoolAccessAndQuota(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		cond metav1.Condition
+		want string
+	}{
+		{"switched off", metav1.Condition{Type: v1alpha1.ConditionPoolAccess, Status: "False", Reason: v1alpha1.ReasonSwitchedOff},
+			"cannot be renewed: the pool is switched off for the team"},
+		{"not granted", metav1.Condition{Type: v1alpha1.ConditionPoolAccess, Status: "False", Reason: v1alpha1.ReasonNotGranted},
+			"cannot be renewed: the pool is not open to the team"},
+		{"over quota", metav1.Condition{Type: v1alpha1.ConditionWithinQuota, Status: "False", Reason: v1alpha1.ReasonOverQuota},
+			"cannot be renewed: the team is over its quota in the pool"},
+		{"over cap", metav1.Condition{Type: v1alpha1.ConditionWithinQuota, Status: "False", Reason: v1alpha1.ReasonOverNamespaceCap},
+			"cannot be renewed: the namespace is over its cap in the pool"},
+		{"unreadable", metav1.Condition{Type: v1alpha1.ConditionPoolAccess, Status: "Unknown", Reason: v1alpha1.ReasonAccessUnreadable},
+			"Renewal held: whether the pool is open to the team cannot be checked now"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := quotaFixture(t)
+			now := s.clk.Now()
+			ga := reservedAssignment("team-b", "held", now.Add(-time.Hour), now.Add(5*time.Hour))
+			ga.Status.Consumers, ga.Status.Team = nil, "team-b"
+			ga.Status.Conditions = append(ga.Status.Conditions, tc.cond)
+			s.kube.put(ga)
+			body := namespacesBody(t, s)
+			text := textOf(cardOf(t, body, "team-b"))
+			if !strings.Contains(text, tc.want) {
+				t.Errorf("no banner %q:\n%s", tc.want, text)
+			}
+			if tc.cond.Status == "False" && !strings.Contains(text, "Runs until "+ga.Status.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC")+", "+tc.want) {
+				t.Errorf("the banner does not say until when it runs:\n%s", text)
+			}
+			if strings.Contains(body, `action="/namespaces/team-b/assignments/held/renew"`) {
+				t.Error("Renew offered while the renewal is held")
+			}
+			if !strings.Contains(body, `action="/namespaces/team-b/assignments/held/release"`) {
+				t.Error("Release withdrawn")
+			}
+		})
+	}
+	t.Run("clear conditions show no banner", func(t *testing.T) {
+		t.Parallel()
+		s := quotaFixture(t)
+		now := s.clk.Now()
+		ga := reservedAssignment("team-b", "fine", now.Add(-time.Hour), now.Add(5*time.Hour))
+		ga.Status.Consumers = nil
+		ga.Status.Conditions = append(ga.Status.Conditions,
+			metav1.Condition{Type: v1alpha1.ConditionPoolAccess, Status: "True", Reason: v1alpha1.ReasonPoolOpen},
+			metav1.Condition{Type: v1alpha1.ConditionWithinQuota, Status: "True", Reason: v1alpha1.ReasonWithinQuota})
+		s.kube.put(ga)
+		body := namespacesBody(t, s)
+		if strings.Contains(textOf(cardOf(t, body, "team-b")), "cannot be renewed") || !strings.Contains(body, `action="/namespaces/team-b/assignments/fine/renew"`) {
+			t.Error("a reservation within its rules is held")
+		}
+	})
+}
+
+// TestAssignmentsAPIHasNoQuotas: the 0.1 per-namespace quotas are gone from
+// the JSON of a namespace.
+func TestAssignmentsAPIHasNoQuotas(t *testing.T) {
+	t.Parallel()
+	s := quotaFixture(t)
+	rec := s.do("GET", "/api/v1/namespaces/team-b/assignments", "alice")
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"quotas"`) {
+		t.Errorf("GET: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// poolRadio returns the radio input of pool on the Assign form.
+func poolRadio(t *testing.T, body, pool string) string {
+	t.Helper()
+	r := regexp.MustCompile(`<input type="radio" id="pool-` + pool + `"[^>]*>`).FindString(body)
+	if r == "" {
+		t.Fatalf("no radio for %s:\n%s", pool, body)
+	}
+	return r
+}
+
+// poolChoice returns the text of the choice block of pool on the Assign form.
+func poolChoice(t *testing.T, body, pool string) string {
+	t.Helper()
+	c := regexp.MustCompile(`(?s)<div class="choice" id="choice-` + pool + `">.*?</div>`).FindString(body)
+	if c == "" {
+		t.Fatalf("no choice for %s:\n%s", pool, body)
+	}
+	return textOf(c)
+}
+
+// TestAssignListsOpenPoolsFirstWithRemaining: open pools come first with what
+// is left of the team's quota; a closed pool follows, disabled, with its
+// reason.
+func TestAssignListsOpenPoolsFirstWithRemaining(t *testing.T) {
+	t.Parallel()
+	s := quotaFixture(t)
+	setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Default = false })
+	setPoolSpec(s, "pool-b", func(sp *v1alpha1.GPUPoolSpec) { q := qty("40Gi"); sp.TeamQuota = &q })
+	body := s.do("GET", "/assign?namespace=team-b", "alice").Body.String()
+	if a, b := strings.Index(body, `id="pool-pool-a"`), strings.Index(body, `id="pool-pool-b"`); b < 0 || a < b {
+		t.Fatalf("the open pool-b does not come before the closed pool-a (%d, %d)", b, a)
+	}
+	if got := poolChoice(t, body, "pool-b"); !strings.Contains(got, "remaining 40Gi of 40Gi for team team-b") {
+		t.Errorf("pool-b: %s", got)
+	}
+	if strings.Contains(poolRadio(t, body, "pool-b"), "disabled") {
+		t.Error("the open pool is disabled")
+	}
+	closed := poolChoice(t, body, "pool-a")
+	if !strings.Contains(poolRadio(t, body, "pool-a"), "disabled") || !strings.Contains(closed, v1alpha1.ReasonNotGranted) ||
+		!strings.Contains(closed, "pool pool-a is not open to team team-b") {
+		t.Errorf("pool-a: %s", closed)
+	}
+}
+
+// TestAssignClosedPoolsAreDisabledWithTheReason: every way a pool can be
+// closed to the team disables it with its reason, and a request for it by
+// hand is refused with the same words.
+func TestAssignClosedPoolsAreDisabledWithTheReason(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		change       func(s testServer)
+		reason, text string
+	}{
+		{"pool disabled", func(s testServer) {
+			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Enabled = false })
+		}, v1alpha1.ReasonPoolDisabled, "pool pool-a is switched off by an administrator"},
+		{"switched off for the team", func(s testServer) {
+			setTeamPool(s, func(_ *v1alpha1.GPUTeamSpec, p *v1alpha1.TeamPool) { p.Access = v1alpha1.PoolAccessOff })
+		}, v1alpha1.ReasonSwitchedOff, "pool pool-a is switched off for team team-b by an administrator"},
+		{"not granted", func(s testServer) {
+			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Default = false })
+		}, v1alpha1.ReasonNotGranted, "pool pool-a is not open to team team-b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := quotaFixture(t)
+			tc.change(s)
+			body := s.do("GET", "/assign?namespace=team-b", "alice").Body.String()
+			if got := poolChoice(t, body, "pool-a"); !strings.Contains(poolRadio(t, body, "pool-a"), "disabled") ||
+				!strings.Contains(got, tc.reason) || !strings.Contains(got, tc.text) {
+				t.Errorf("pool-a: %s", got)
+			}
+			body = s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
+			if !strings.Contains(textOf(body), tc.text) || strings.Contains(mainContent(body), `method="post"`) {
+				t.Errorf("pool-a chosen:\n%s", textOf(body))
+			}
+			rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true)
+			if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(textOf(rec.Body.String()), tc.text) || len(s.kube.created) != 0 {
+				t.Errorf("POST: %d %s (created %d)", rec.Code, textOf(rec.Body.String()), len(s.kube.created))
+			}
+		})
+	}
+}
+
+// sizeOption returns the option of size on the Assign form.
+func sizeOption(t *testing.T, body, size string) string {
+	t.Helper()
+	o := regexp.MustCompile(`(?s)<option value="` + size + `"[^>]*>.*?</option>`).FindString(body)
+	if o == "" {
+		t.Fatalf("no option %s:\n%s", size, body)
+	}
+	return o
+}
+
+// teamHolds adds a reservation of ns that holds memory of pool to the
+// fixture's inventory.
+func (s testServer) teamHolds(ns, name, pool, memory string) {
+	ga := reservedAssignment(ns, name, s.clk.Now().Add(-time.Hour), s.clk.Now().Add(time.Hour))
+	ga.Spec.Pool, ga.Spec.Memory = pool, resource.MustParse(memory)
+	s.invr.mu.Lock()
+	s.invr.assignments = append(s.invr.assignments, *ga)
+	s.invr.mu.Unlock()
+}
+
+// TestAssignSizesOverTheRemainingQuotaAreDisabled: a size larger than what is
+// left of the team's quota is marked and disabled, and the default is the
+// smallest size the team may still take.
+func TestAssignSizesOverTheRemainingQuotaAreDisabled(t *testing.T) {
+	t.Parallel()
+	s := quotaFixture(t) // 20Gi remain of 100Gi
+	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
+	big := sizeOption(t, body, "80Gi")
+	if !strings.Contains(big, "disabled") || !strings.Contains(textOf(big), "over your team's remaining quota") {
+		t.Errorf("80Gi: %s", big)
+	}
+	if small := sizeOption(t, body, "20Gi"); strings.Contains(small, "disabled") || !strings.Contains(small, "selected") {
+		t.Errorf("20Gi: %s", small)
+	}
+	s.teamHolds("team-b2", "extra", "pool-a", "20Gi")
+	s.clk.Advance(InventoryCacheTTL)
+	body = s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
+	for _, size := range []string{"20Gi", "80Gi"} {
+		if !strings.Contains(sizeOption(t, body, size), "disabled") {
+			t.Errorf("%s offered with nothing left", size)
+		}
+	}
+}
+
+// TestAssignCourtesyRefusalUsesTheControllersWords: a request over the team's
+// remaining quota is refused with 409 and the controller's message, and
+// creates nothing; the controller stays the authority.
+func TestAssignCourtesyRefusalUsesTheControllersWords(t *testing.T) {
+	t.Parallel()
+	s := quotaFixture(t)
+	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "80Gi", "1h", ""), true)
+	got := textOf(rec.Body.String())
+	for _, want := range []string{
+		"team team-b is over its GPU quota in pool pool-a: it holds 80Gi of 100Gi (team-b2 60Gi, team-b 20Gi); this request of 80Gi would bring it to 160Gi.",
+		"No reservation is queued for quota",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the refusal lacks %q: %s", want, got)
+		}
+	}
+	if rec.Code != http.StatusConflict || len(s.kube.created) != 0 {
+		t.Errorf("POST: %d, created %d", rec.Code, len(s.kube.created))
+	}
+}
+
+// TestAssignCourtesyRefusalForANamespaceCap: a request over the namespace's
+// cap is refused with 409 and the controller's cap message.
+func TestAssignCourtesyRefusalForANamespaceCap(t *testing.T) {
+	t.Parallel()
+	s := quotaFixture(t)
+	setTeamPool(s, func(_ *v1alpha1.GPUTeamSpec, p *v1alpha1.TeamPool) {
+		p.NamespaceCaps = []v1alpha1.NamespaceCap{{Namespace: "team-b", Memory: qty("30Gi")}}
+	})
+	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
+	if o := sizeOption(t, body, "20Gi"); !strings.Contains(o, "disabled") || !strings.Contains(textOf(o), "over this namespace's cap") {
+		t.Errorf("20Gi: %s", o)
+	}
+	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true)
+	want := "namespace team-b is capped at 30Gi in pool pool-a by team team-b: it holds 20Gi; this request of 20Gi would bring it to 40Gi."
+	if rec.Code != http.StatusConflict || !strings.Contains(textOf(rec.Body.String()), want) || len(s.kube.created) != 0 {
+		t.Errorf("POST: %d %s", rec.Code, textOf(rec.Body.String()))
+	}
+}
+
+// TestAssignWithinTheQuotaCreates: a request the team may still make is
+// created, on a pool with a limit and on one without.
+func TestAssignWithinTheQuotaCreates(t *testing.T) {
+	t.Parallel()
+	s := quotaFixture(t)
+	for _, pool := range []string{"pool-a", "pool-b"} {
+		rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", pool, "20Gi", "1h", "mine-"+pool), true)
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("POST on %s: %d %s", pool, rec.Code, rec.Body.String())
+		}
+	}
+	if len(s.kube.created) != 2 {
+		t.Errorf("created %d, want 2", len(s.kube.created))
+	}
+}
+
+// TestAssignHasNoResourceQuotaRefusal: a namespace with no ResourceQuota at
+// all takes a request on a default pool: access is the team's, not the
+// namespace's.
+func TestAssignHasNoResourceQuotaRefusal(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	body := s.do("GET", "/assign?namespace=team-b", "alice").Body.String()
+	if strings.Contains(body, "ResourceQuota") || strings.Contains(body, "NoPoolAccess") {
+		t.Errorf("the form still speaks of a ResourceQuota:\n%s", body)
+	}
+	if strings.Contains(poolRadio(t, body, "pool-a"), "disabled") || strings.Contains(poolRadio(t, body, "pool-b"), "disabled") {
+		t.Error("a default pool is disabled")
+	}
+}
+
+// TestAdminQuotasIsGone: the page, its writes and the nav entry of the 0.1
+// namespace quotas no longer exist, for an administrator too.
+func TestAdminQuotasIsGone(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	for _, p := range []string{"/admin/quotas", "/admin/quotas?all=1"} {
+		if rec := s.do("GET", p, "root"); rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s as an administrator: %d, want 404", p, rec.Code)
+		}
+	}
+	for _, p := range []string{"/admin/quotas/team-b/create", "/admin/quotas/team-b/gpus/update", "/admin/quotas/team-b/gpus/delete"} {
+		rec := s.postForm(t, p, "root", url.Values{fieldPool: {"pool-a"}}, true)
+		if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
+			t.Errorf("POST %s as an administrator: %d, want 404", p, rec.Code)
+		}
+	}
+	body := s.do("GET", "/admin", "root").Body.String()
+	if strings.Contains(body, "Namespaces and quotas") || strings.Contains(body, "/admin/quotas") {
+		t.Error("the Admin nav still has the quota entry")
+	}
+}

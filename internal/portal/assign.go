@@ -22,6 +22,8 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/quota"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // Form fields of Assign, Renew and Release.
@@ -74,23 +76,25 @@ type PoolOption struct {
 	Title    string
 	Access   bool
 	Selected bool
-	// Access false: the pool cannot be chosen, because the namespace has no
-	// quota for it or an administrator switched it off. Reason and Message
-	// say which.
+	// Access false: the pool cannot be chosen, because it is closed to the
+	// team or switched off. Reason and Message say which.
 	Reason  string
 	Message string
-	Used    string
-	Hard    string
+	// Remaining says what is left of the team's quota in an open pool.
+	Remaining string
 }
 
 // SizeOption is a size on the Assign form: one the pool's published sizes
 // list, with the free count of the inventory when it has the size.
 type SizeOption struct {
-	Memory    string
-	Free      int
-	Total     int
-	Known     bool
-	Selected  bool
+	Memory   string
+	Free     int
+	Total    int
+	Known    bool
+	Selected bool
+	// Over, when set, says why the team may not take the size: it is
+	// disabled.
+	Over      string
 	quantity  resource.Quantity
 	published bool
 }
@@ -121,6 +125,24 @@ type assignPage struct {
 	Ready bool
 	// Error is shown above the form, escaped.
 	Error string
+	// team is the namespace's team and standing the team's standing in the
+	// chosen pool, for the courtesy check of a write.
+	team     string
+	standing *poolStanding
+}
+
+// request is a request for memory in the chosen pool, as the controller's
+// quota check takes it.
+func (p *assignPage) request(ns string, memory resource.Quantity) quota.Request {
+	return quota.Request{Team: p.team, Pool: p.Pool, Namespace: ns, Memory: memory}
+}
+
+// overText says why a size is over the team's quota.
+func overText(reason string) string {
+	if reason == v1alpha1.ReasonOverNamespaceCap {
+		return "over this namespace's cap"
+	}
+	return "over your team's remaining quota"
 }
 
 // assignInput is what a request names.
@@ -143,47 +165,77 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 		return p, nil
 	}
 	p.Namespace = in.namespace
-	params := s.policyParams(ctx)
-	maxD := s.maxDuration(ctx, in.namespace, params)
+	// The parameters are read once: the maximum duration and the team label
+	// key come from them.
+	data, perr := s.readParams(ctx)
+	params := s.paramsOrNil(data, perr)
+	keys, err := s.keysOf(data, perr)
+	if err != nil {
+		return nil, err
+	}
+	var obj corev1.Namespace
+	var nsObj *corev1.Namespace
+	if err := s.kube.Get(ctx, client.ObjectKey{Name: in.namespace}, &obj); err == nil {
+		nsObj = &obj
+	}
+	maxD := s.maxDurationOf(nsObj, params)
 	p.maxD = maxD
 	p.MaxDuration = formatDuration(maxD)
 	p.DefaultDuration = formatDuration(min(s.cfg.DefaultDuration, maxD))
 	if p.Duration == "" {
 		p.Duration = p.DefaultDuration
 	}
-	cat := s.catalog(ctx)
-	quotas, err := s.quotas(ctx, in.namespace, cat)
+	if nsObj != nil {
+		p.team = keys.TeamOf(nsObj.Labels)
+	}
+	if p.team == "" {
+		p.Error = textNoTeam(in.namespace, keys.Team)
+		return p, nil
+	}
+	// The team's standing in every listed pool, from the inventory's cached
+	// snapshot and the GPUTeams (teamquota.go). Unreadable, no pool is
+	// offered on a guess.
+	metas, err := s.namespaces.TeamNamespaces(ctx, keys)
+	if err != nil {
+		return nil, fmt.Errorf("list the namespaces of team %s: %w", p.team, err)
+	}
+	reads := teamReads{ctx: ctx, s: s}
+	standings, _, err := reads.standings(p.team, teams.Resolve(keys, metas))
 	if err != nil {
 		return nil, err
 	}
-	// The pools as the inventory last saw them: the sizes the controller
-	// published and the pools switched off. Unavailable: the sizes are left
-	// to the controller and admission refuses a pool switched off.
-	pools := map[string]PoolView{}
-	if v, err := s.inventory.View(ctx, false); err == nil {
-		for _, pv := range v.Pools {
-			pools[pv.Name] = pv
-		}
-	} else {
-		s.log.Warn("inventory unavailable for the Assign form", "error", err)
+	// The pools the inventory last saw: the sizes the controller published.
+	// Unavailable (the standings above would have failed too): none.
+	poolViews := map[string]PoolView{}
+	for _, pv := range reads.inv.Pools {
+		poolViews[pv.Name] = pv
 	}
-	accessible := []string{}
-	for _, q := range quotas {
-		o := PoolOption{Name: q.Pool, Title: q.Title, Access: q.Access, Used: q.Used, Hard: q.Hard}
-		// The switch comes before access, as in the controller (ensureClaim).
-		if pools[q.Pool].off {
-			o.Access, o.Reason, o.Message = false, v1alpha1.ReasonPoolDisabled, fmt.Sprintf(v1alpha1.PoolDisabledMessage, q.Pool)
-		} else if !q.Access {
-			o.Reason = v1alpha1.ReasonNoPoolAccess
-			o.Message = fmt.Sprintf("namespace %s has no GPU quota for pool %s; ask an administrator to grant access by creating a ResourceQuota with %s",
-				in.namespace, q.Pool, quotaResourceName(q.Pool))
-		} else {
-			accessible = append(accessible, q.Pool)
+	// Open pools first, then the closed ones, each in list order.
+	var open []string
+	for _, pass := range []bool{true, false} {
+		for i := range standings {
+			st := &standings[i]
+			if st.open() != pass {
+				continue
+			}
+			o := PoolOption{Name: st.Access.Pool, Title: st.Title, Access: st.open(), Reason: st.Reason, Message: st.Message}
+			if st.open() {
+				open = append(open, o.Name)
+				o.Remaining = st.remainingText(p.team)
+			}
+			p.Pools = append(p.Pools, o)
+			if st.Access.Pool == in.pool {
+				p.standing = st
+			}
 		}
-		p.Pools = append(p.Pools, o)
 	}
-	if in.pool == "" && len(accessible) == 1 {
-		in.pool = accessible[0]
+	if in.pool == "" && len(open) == 1 {
+		in.pool = open[0]
+		for i := range standings {
+			if standings[i].Access.Pool == in.pool {
+				p.standing = &standings[i]
+			}
+		}
 	}
 	for i := range p.Pools {
 		if p.Pools[i].Name != in.pool {
@@ -203,25 +255,34 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 	if !p.Ready {
 		return p, nil
 	}
-	p.Sizes, p.SizesPublished = poolSizes(pools[p.Pool])
+	p.Sizes, p.SizesPublished = poolSizes(poolViews[p.Pool])
+	for i := range p.Sizes {
+		req := p.request(in.namespace, p.Sizes[i].quantity)
+		if d := quota.Check(req, p.standing.limits(), p.standing.Held); !d.Allowed {
+			p.Sizes[i].Over = overText(d.Reason)
+		}
+	}
 	selected := false
 	if q, err := resource.ParseQuantity(strings.TrimSpace(in.size)); err == nil {
 		for i := range p.Sizes {
-			if p.Sizes[i].quantity.Cmp(q) == 0 {
+			if p.Sizes[i].quantity.Cmp(q) == 0 && p.Sizes[i].Over == "" {
 				p.Sizes[i].Selected, selected = true, true
 			}
 		}
 	}
 	if !selected {
-		// The smallest size with a free device, else the smallest.
-		for i := range p.Sizes {
-			if p.Sizes[i].Free > 0 {
-				p.Sizes[i].Selected, selected = true, true
+		// The smallest size with a free device that the team may take, else
+		// the smallest it may take.
+		for _, needFree := range []bool{true, false} {
+			for i := range p.Sizes {
+				if p.Sizes[i].Over == "" && (!needFree || p.Sizes[i].Free > 0) {
+					p.Sizes[i].Selected, selected = true, true
+					break
+				}
+			}
+			if selected {
 				break
 			}
-		}
-		if !selected && len(p.Sizes) > 0 {
-			p.Sizes[0].Selected = true
 		}
 	}
 	return p, nil
@@ -453,6 +514,13 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		}
 		fail(http.StatusUnprocessableEntity, fmt.Sprintf("Choose a size pool %s offers: %s.", page.Pool, strings.Join(names, ", ")))
 		return
+	}
+	if size.Over != "" {
+		req := page.request(in.namespace, size.quantity)
+		if d := quota.Check(req, page.standing.limits(), page.standing.Held); !d.Allowed {
+			fail(http.StatusConflict, d.Message(req))
+			return
+		}
 	}
 	d, err := parseDuration(in.duration)
 	if err != nil {

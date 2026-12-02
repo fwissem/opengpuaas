@@ -199,6 +199,8 @@ input[type="number"] { width: 6em; padding: 4px 8px; font: inherit; border: 1px 
 .bar::-webkit-progress-bar { background: var(--pf-black-200); }
 .bar::-webkit-progress-value { background: var(--pf-blue-300); }
 .bar::-moz-progress-bar { background: var(--pf-blue-300); }
+.bar-over::-webkit-progress-value { background: var(--pf-red-100); }
+.bar-over::-moz-progress-bar { background: var(--pf-red-100); }
 
 @media (max-width: 720px) {
   .table { display: block; overflow-x: auto; }

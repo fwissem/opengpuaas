@@ -1,7 +1,6 @@
 package portal
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -26,7 +25,6 @@ func newTestServerPublicURL(t *testing.T, publicURL string) testServer {
 		t.Fatal(err)
 	}
 	srv.now = s.clk.Now
-	srv.CheckQuotaFence(context.Background())
 	s.srv, s.handler = srv, srv.Handler()
 	return s
 }
@@ -181,8 +179,6 @@ func TestWritesDisabledWithoutPublicURL(t *testing.T) {
 				t.Fatalf("public origin %q from %q", s.srv.publicOrigin, publicURL)
 			}
 			ga := idleAssignment(s, "team-b", "gpu-x")
-			s.kube.quotas = append(s.kube.quotas, managedQuota("team-b", "pool-b", 1))
-			quotas := len(s.kube.quotas)
 			fill := strings.NewReplacer("{namespace}", "team-b", "{name}", "gpu-x")
 			n := 0
 			for key := range s.srv.writes {
@@ -195,7 +191,6 @@ func TestWritesDisabledWithoutPublicURL(t *testing.T) {
 				form.Set(fieldNamespace, "team-b")
 				form.Set(fieldPool, "pool-a")
 				form.Set(fieldSize, "20Gi")
-				form.Set(fieldDevices, "2")
 				form.Set("pool", "pool-a")
 				rec := s.adminPost(t, fill.Replace(p), user, form, true)
 				body := rec.Body.String()
@@ -209,12 +204,11 @@ func TestWritesDisabledWithoutPublicURL(t *testing.T) {
 				checkSecurityHeaders(t, rec.Header())
 				n++
 			}
-			if n != 9 {
-				t.Errorf("%d write routes checked, want 9", n)
+			if n != 6 {
+				t.Errorf("%d write routes checked, want 6", n)
 			}
 			if s.kube.get("team-b", "gpu-x") == nil || len(s.kube.created) != 0 || len(s.kube.patches) != 0 ||
-				len(s.kube.quotas) != quotas || len(s.kube.quotaPatches) != 0 || len(s.kube.recorded) != 0 ||
-				len(s.kube.namespacePatches()) != 0 {
+				len(s.kube.recorded) != 0 || len(s.kube.namespacePatches()) != 0 {
 				t.Fatal("a write went through without a public URL")
 			}
 			// A user who is not an administrator still gets 404 on an admin
@@ -225,7 +219,7 @@ func TestWritesDisabledWithoutPublicURL(t *testing.T) {
 			// The reads work, with the banner.
 			for _, rt := range []struct{ path, user string }{
 				{"/inventory", "alice"}, {"/namespaces", "alice"}, {"/assign", "alice"},
-				{"/admin", "root"}, {"/admin/quotas", "root"},
+				{"/admin", "root"}, {"/admin/pools", "root"},
 			} {
 				rec := s.do("GET", rt.path, rt.user)
 				body := rec.Body.String()

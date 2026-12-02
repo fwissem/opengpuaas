@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,12 +32,11 @@ import (
 
 var gaResource = schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "gpureservations"}
 
-// fakeKube is the API behind the pages: namespaces, quotas, assignments and
+// fakeKube is the API behind the pages: namespaces, assignments and
 // the policy parameters, with the writes recorded and errors injectable.
 type fakeKube struct {
 	mu          sync.Mutex
 	namespaces  map[string]*corev1.Namespace
-	quotas      []corev1.ResourceQuota
 	assignments map[string]*v1alpha1.GPUReservation
 	params      *corev1.ConfigMap
 	createErr   error
@@ -56,12 +54,9 @@ type fakeKube struct {
 	// For the Admin view (admin_test.go).
 	events    []corev1.Event
 	eventsErr error
-	// quotasListErr and reservationsListErr fail the lists of those kinds.
-	quotasListErr       error
+	// reservationsListErr fails the list of the reservations.
 	reservationsListErr error
 	recorded            []*corev1.Event
-	quotaPatches        []string
-	quotasDeleted       []client.DeleteOptions
 	listOpts            []*client.ListOptions
 	// listKinds counts the lists by Go type and namespace ("" for all).
 	listKinds map[string]int
@@ -71,11 +66,6 @@ type fakeKube struct {
 	// policy parameters.
 	gets      int
 	paramGets int
-	// The quota fence probe (admin_fence.go): fenceAdmits makes the dry run
-	// pass, fenceErr makes it fail; fenceProbes counts them.
-	fenceAdmits bool
-	fenceErr    error
-	fenceProbes int
 	// nsPatches are the namespace patches the portal made: it makes none.
 	nsPatches []string
 	// gpuTeams are the GPUTeam objects (none: every team switched on).
@@ -98,24 +88,9 @@ func (k *fakeKube) get(ns, name string) *v1alpha1.GPUReservation {
 	return nil
 }
 
-func quota(ns, name string, hard map[string]int64, used map[string]int64) corev1.ResourceQuota {
-	q := corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
-		Spec:   corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{}},
-		Status: corev1.ResourceQuotaStatus{Hard: corev1.ResourceList{}, Used: corev1.ResourceList{}}}
-	for pool, n := range hard {
-		q.Spec.Hard[quotaResourceName(pool)] = *resourceQty(n)
-		q.Status.Hard[quotaResourceName(pool)] = *resourceQty(n)
-	}
-	for pool, n := range used {
-		q.Status.Used[quotaResourceName(pool)] = *resourceQty(n)
-	}
-	return q
-}
-
-// newFakeKube: team-a, team-b and team-c each in its own team, other without one; team-b has a
-// quota of 2 devices of pool-a (one used), none of pool-b; team-c a quota
-// of pool-b. (The sizes the controller publishes for pool-a, 20Gi and 80Gi,
-// are in its GPUPool, which the inventory reads: newInvReader.)
+// newFakeKube: team-a, team-b and team-c each in its own team, other without one.
+// (The sizes the controller publishes for pool-a, 20Gi and 80Gi, are in its
+// GPUPool, which the inventory reads: newInvReader.)
 func newFakeKube() *fakeKube {
 	k := &fakeKube{namespaces: map[string]*corev1.Namespace{}, assignments: map[string]*v1alpha1.GPUReservation{}}
 	for _, n := range []string{"team-a", "team-b", "team-c"} {
@@ -124,10 +99,6 @@ func newFakeKube() *fakeKube {
 	k.namespaces["other"] = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "other"}}
 	for _, n := range k.namespaces {
 		n.UID, n.ResourceVersion = k.newUID(), "1"
-	}
-	k.quotas = []corev1.ResourceQuota{
-		quota("team-b", "gpus", map[string]int64{"pool-a": 2}, map[string]int64{"pool-a": 1}),
-		quota("team-c", "gpus", map[string]int64{"pool-b": 1}, nil),
 	}
 	k.params = &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "opengpuaas", Name: "opengpuaas-policy-params"},
@@ -178,26 +149,10 @@ func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 			k.afterGet = nil
 			hook(a)
 		}
-	case *corev1.ResourceQuota:
-		i := k.quotaIndex(key.Namespace, key.Name)
-		if i < 0 {
-			return apierrors.NewNotFound(schema.GroupResource{Resource: "resourcequotas"}, key.Name)
-		}
-		*o = *k.quotas[i].DeepCopy()
 	default:
 		return fmt.Errorf("unexpected get of %T", obj)
 	}
 	return nil
-}
-
-// quotaIndex returns the index of the quota ns/name, or -1.
-func (k *fakeKube) quotaIndex(ns, name string) int {
-	for i := range k.quotas {
-		if k.quotas[i].Namespace == ns && k.quotas[i].Name == name {
-			return i
-		}
-	}
-	return -1
 }
 
 func (k *fakeKube) List(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
@@ -213,16 +168,6 @@ func (k *fakeKube) List(_ context.Context, list client.ObjectList, opts ...clien
 		return err
 	}
 	switch l := list.(type) {
-	case *corev1.ResourceQuotaList:
-		if k.quotasListErr != nil {
-			return k.quotasListErr
-		}
-		l.Items = nil
-		for _, q := range k.quotas {
-			if o.Namespace == "" || q.Namespace == o.Namespace {
-				l.Items = append(l.Items, *q.DeepCopy())
-			}
-		}
 	case *v1alpha1.GPUReservationList:
 		if k.reservationsListErr != nil {
 			return k.reservationsListErr
@@ -284,30 +229,8 @@ func (k *fakeKube) Create(_ context.Context, obj client.Object, opts ...client.C
 		k.recorded = append(k.recorded, ev.DeepCopy())
 		return nil
 	}
-	// The quota fence probe: a dry run, denied as portal-quota-protection
-	// denies it, unless the test makes the policy admit it or fail.
-	if co := (&client.CreateOptions{}).ApplyOptions(opts); len(co.DryRun) > 0 {
-		k.fenceProbes++
-		switch {
-		case k.fenceAdmits:
-			return nil
-		case k.fenceErr != nil:
-			return k.fenceErr
-		}
-		return apierrors.NewForbidden(schema.GroupResource{Resource: "resourcequotas"}, obj.GetName(),
-			errors.New("ValidatingAdmissionPolicy 'portal-quota-protection' with binding 'portal-quota-protection' denied request: the GPU portal may write only the quotas it manages, labelled app.kubernetes.io/managed-by=opengpuaas"))
-	}
 	if k.createErr != nil {
 		return k.createErr
-	}
-	switch o := obj.(type) {
-	case *corev1.ResourceQuota:
-		if k.quotaIndex(o.Namespace, o.Name) >= 0 {
-			return apierrors.NewAlreadyExists(schema.GroupResource{Resource: "resourcequotas"}, o.Name)
-		}
-		o.UID, o.ResourceVersion = k.newUID(), "1"
-		k.quotas = append(k.quotas, *o.DeepCopy())
-		return nil
 	}
 	a, ok := obj.(*v1alpha1.GPUReservation)
 	if !ok {
@@ -326,21 +249,6 @@ func (k *fakeKube) Delete(_ context.Context, obj client.Object, opts ...client.D
 	defer k.mu.Unlock()
 	if k.deleteErr != nil {
 		return k.deleteErr
-	}
-	if _, ok := obj.(*corev1.ResourceQuota); ok {
-		i := k.quotaIndex(obj.GetNamespace(), obj.GetName())
-		if i < 0 {
-			return apierrors.NewNotFound(schema.GroupResource{Resource: "resourcequotas"}, obj.GetName())
-		}
-		o := client.DeleteOptions{}
-		o.ApplyOptions(opts)
-		p := o.Preconditions
-		if p == nil || p.UID == nil || *p.UID != k.quotas[i].UID || p.ResourceVersion == nil || *p.ResourceVersion != k.quotas[i].ResourceVersion {
-			return apierrors.NewConflict(schema.GroupResource{Resource: "resourcequotas"}, obj.GetName(), errors.New("precondition failed"))
-		}
-		k.quotasDeleted = append(k.quotasDeleted, o)
-		k.quotas = slices.Delete(k.quotas, i, i+1)
-		return nil
 	}
 	key := obj.GetNamespace() + "/" + obj.GetName()
 	stored, ok := k.assignments[key]
@@ -373,29 +281,6 @@ func (k *fakeKube) Patch(_ context.Context, obj client.Object, patch client.Patc
 	data, err := patch.Data(obj)
 	if err != nil {
 		return err
-	}
-	if q, ok := obj.(*corev1.ResourceQuota); ok {
-		i := k.quotaIndex(q.Namespace, q.Name)
-		if i < 0 {
-			return apierrors.NewNotFound(schema.GroupResource{Resource: "resourcequotas"}, q.Name)
-		}
-		var p struct {
-			Metadata struct {
-				ResourceVersion string `json:"resourceVersion"`
-			} `json:"metadata"`
-		}
-		if err := json.Unmarshal(data, &p); err != nil {
-			return err
-		}
-		if p.Metadata.ResourceVersion != k.quotas[i].ResourceVersion {
-			return apierrors.NewConflict(schema.GroupResource{Resource: "resourcequotas"}, q.Name, errors.New("the object has been modified"))
-		}
-		k.quotaPatches = append(k.quotaPatches, string(data))
-		next := q.DeepCopy()
-		rv, _ := strconv.Atoi(k.quotas[i].ResourceVersion)
-		next.ResourceVersion = strconv.Itoa(rv + 1)
-		k.quotas[i] = *next
-		return nil
 	}
 	a, ok := obj.(*v1alpha1.GPUReservation)
 	if !ok {
@@ -469,7 +354,7 @@ func assignForm(ns, pool, size, duration, name string) url.Values {
 	return url.Values{fieldNamespace: {ns}, fieldPool: {pool}, fieldSize: {size}, fieldDuration: {duration}, fieldName: {name}}
 }
 
-func TestAssignFormQuotaGating(t *testing.T) {
+func TestAssignFormOffersTheTeamsPools(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	rec := s.do("GET", "/assign", "alice")
@@ -487,18 +372,14 @@ func TestAssignFormQuotaGating(t *testing.T) {
 			t.Errorf("the form offers %s", bad)
 		}
 	}
-	// pool-a has quota, pool-b not: disabled with the reason; with a single
-	// pool to choose, it is chosen and the sizes shown.
-	if !strings.Contains(body, `id="pool-pool-a" name="pool" value="pool-a" checked>`) {
-		t.Errorf("pool-a not chosen:\n%s", body)
+	// Both pools are default and open to the team: two to choose, so none
+	// is chosen yet.
+	for _, pool := range []string{"pool-a", "pool-b"} {
+		if r := poolRadio(t, body, pool); strings.Contains(r, "disabled") || strings.Contains(r, "checked") {
+			t.Errorf("%s: %s", pool, r)
+		}
 	}
-	if !strings.Contains(body, `id="pool-pool-b" name="pool" value="pool-b" disabled>`) || !strings.Contains(body, "NoPoolAccess") ||
-		!strings.Contains(body, "pool-b.deviceclass.resource.k8s.io/devices") {
-		t.Errorf("pool-b not disabled with NoPoolAccess:\n%s", body)
-	}
-	if !strings.Contains(body, "quota 1 of 2 devices used") {
-		t.Error("the quota usage of pool-a is not shown")
-	}
+	body = s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
 	// The published sizes, with the inventory's free counts.
 	for _, want := range []string{`<option value="20Gi" selected>20Gi (`, `<option value="80Gi">80Gi (`, `name="csrf_token" value="`, `action="/assign"`, `value="24h"`, "at most 168h"} {
 		if !strings.Contains(body, want) {
@@ -512,12 +393,6 @@ func TestAssignFormQuotaGating(t *testing.T) {
 		t.Error("no CSRF cookie set with the form")
 	}
 
-	// A pool without quota chosen by a GET re-submission: an error, no
-	// request form.
-	body = s.do("GET", "/assign?namespace=team-b&pool=pool-b", "alice").Body.String()
-	if !strings.Contains(body, "has no GPU quota for pool pool-b") || strings.Contains(mainContent(body), `method="post"`) {
-		t.Errorf("pool-b chosen:\n%s", body)
-	}
 	// A namespace that is not one of hers.
 	body = s.do("GET", "/assign?namespace=team-a", "alice").Body.String()
 	if !strings.Contains(body, "Choose one of your namespaces.") || strings.Contains(mainContent(body), `method="post"`) {
@@ -574,11 +449,9 @@ func TestAssignPoolSwitchedOff(t *testing.T) {
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), off) {
 		t.Errorf("request on pool-a: %d\n%s", rec.Code, rec.Body.String())
 	}
-	// The switch comes before access, as in the controller: team-b has no
-	// quota for pool-b, and is told that pool-b is switched off.
 	rec = s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-b", "20Gi", "1h", ""), true)
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "pool pool-b is switched off by an administrator") {
-		t.Errorf("request on pool-b, switched off and without quota: %d\n%s", rec.Code, rec.Body.String())
+		t.Errorf("request on pool-b, switched off: %d\n%s", rec.Code, rec.Body.String())
 	}
 	if n := len(s.kube.created); n != 0 {
 		t.Errorf("%d assignments created on a pool switched off", n)
@@ -634,7 +507,6 @@ func TestAssignRefusals(t *testing.T) {
 		"no CSRF token":                                {assignForm("team-b", "pool-a", "20Gi", "1h", ""), false, nil, 403, textStale},
 		"foreign Origin":                               {assignForm("team-b", "pool-a", "20Gi", "1h", ""), true, []string{"Origin", "https://evil.example.com"}, 403, textStale},
 		"cross-site fetch":                             {assignForm("team-b", "pool-a", "20Gi", "1h", ""), true, []string{"Sec-Fetch-Site", "cross-site"}, 403, textStale},
-		"pool without quota":                           {assignForm("team-b", "pool-b", "20Gi", "1h", ""), true, nil, 422, "has no GPU quota for pool pool-b"},
 		"pool not offered":                             {assignForm("team-b", "pool-z", "20Gi", "1h", ""), true, nil, 422, "Choose one of the pools listed."},
 		"size not published":                           {assignForm("team-b", "pool-a", "40Gi", "1h", ""), true, nil, 422, "Choose a size pool pool-a offers: 20Gi, 80Gi."},
 		"duration above the maximum":                   {assignForm("team-b", "pool-a", "20Gi", "200h", ""), true, nil, 422, "exceeds the maximum of 168h"},
@@ -664,7 +536,7 @@ func TestAssignNamespaceMaximum(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	s.kube.namespaces["team-b"].Annotations = map[string]string{AnnotationMaxDuration: "12h"}
-	body := s.do("GET", "/assign", "alice").Body.String()
+	body := s.do("GET", "/assign?pool=pool-a", "alice").Body.String()
 	if !strings.Contains(body, "at most 12h") || !strings.Contains(body, `value="12h"`) {
 		t.Errorf("the namespace maximum is not applied:\n%s", body)
 	}
@@ -782,7 +654,7 @@ func TestNamespacesPage(t *testing.T) {
 		`action="/namespaces/team-b/assignments/old/renew"`,
 		"GPU access withdrawn: no team label; runs until " + idle.Status.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC") + ", cannot be renewed",
 		"claim is reserved &lt;b&gt;x&lt;/b&gt;",
-		"pool-a", "Granted", "No quota (NoPoolAccess)",
+		"pool-a", "open, default pool",
 		`name="csrf_token" value="`,
 		`href="/namespaces" aria-current="page"`,
 	} {
@@ -824,7 +696,7 @@ func TestAssignmentsAPI(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Name != "team-b" || !got.Writable || len(got.Assignments) != 1 || len(got.Quotas) != 2 {
+	if got.Name != "team-b" || !got.Writable || len(got.Assignments) != 1 {
 		t.Fatalf("got %+v", got)
 	}
 	a := got.Assignments[0]
@@ -1222,7 +1094,7 @@ func TestWritesNeedTheExactRight(t *testing.T) {
 }
 
 // TestAssignmentListNeedsListRight: where alice may create pods but not
-// list GPUReservations, only the quota is shown.
+// list GPUReservations, no assignment is shown.
 func TestAssignmentListNeedsListRight(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
@@ -1230,7 +1102,7 @@ func TestAssignmentListNeedsListRight(t *testing.T) {
 	s.sar.revoke(rule{"group:team-b-devs", "list", auth.APIGroup, "gpureservations", "", "team-b"})
 	body := s.do("GET", "/namespaces", "alice").Body.String()
 	if strings.Contains(body, "secret-one") || !strings.Contains(body, "You may not list the GPU assignments of this namespace") ||
-		!strings.Contains(body, "Granted") {
+		!strings.Contains(body, "open, default pool") {
 		t.Fatalf("page:\n%s", body)
 	}
 	rec := s.do("GET", "/api/v1/namespaces/team-b/assignments", "alice")
@@ -1238,7 +1110,7 @@ func TestAssignmentListNeedsListRight(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != 200 {
 		t.Fatal(rec.Code, err)
 	}
-	if !got.AssignmentsHidden || len(got.Assignments) != 0 || len(got.Quotas) != 2 {
+	if !got.AssignmentsHidden || len(got.Assignments) != 0 {
 		t.Fatalf("API: %+v", got)
 	}
 }
