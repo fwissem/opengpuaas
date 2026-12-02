@@ -22,6 +22,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/quota"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
@@ -687,5 +688,49 @@ func TestPoolUsagesListsOwnNamespacesOnly(t *testing.T) {
 	usage, _ := poolUsages("alpha", teams.Lookup(objs, "alpha"), u, member)
 	if len(usage) != 1 || len(usage[0].Namespaces) != 1 || usage[0].Namespaces[0].Namespace != "own" {
 		t.Errorf("usage = %+v, want only namespace own listed", usage)
+	}
+}
+
+// TestPoolUsagesLifetime: the status gives the team's lifetime limit (0 when
+// none is set) and what its active Lifetimes hold, and overQuota also when
+// they hold more than the limit, within the team quota.
+func TestPoolUsagesLifetime(t *testing.T) {
+	const pool = "usage.example.com"
+	tp := teamPool(pool, "100Gi")
+	limit := resource.MustParse("20Gi")
+	tp.LifetimeLimit = &limit
+	objs := []v1alpha1.GPUTeam{{ObjectMeta: metav1.ObjectMeta{Name: "alpha"},
+		Spec: v1alpha1.GPUTeamSpec{Team: "alpha", Enabled: true, Pools: []v1alpha1.TeamPool{tp}}}}
+	life := func(ns string) quota.Holding {
+		return quota.Holding{Namespace: ns, Memory: resource.MustParse("20Gi"), Lifetime: true}
+	}
+	timed := quota.Holding{Namespace: "own", Memory: resource.MustParse("20Gi")}
+	member := func(string) bool { return true }
+	for _, c := range []struct {
+		name       string
+		policy     []v1alpha1.GPUTeam
+		held       []quota.Holding
+		limit, use string
+		over       bool
+	}{
+		{"none set", nil, []quota.Holding{timed}, "0", "0", false},
+		{"within", objs, []quota.Holding{timed, life("own")}, "20Gi", "20Gi", false},
+		{"over the lifetime limit", objs, []quota.Holding{timed, life("own"), life("other")}, "20Gi", "40Gi", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			u := teamUsage{
+				catalog: pools.NewCatalog([]string{pool}, nil, nil, pools.CatalogOptions{NewPoolsDefault: true}),
+				held:    map[string]map[string][]quota.Holding{pool: {"alpha": c.held}},
+			}
+			usage, over := poolUsages("alpha", teams.Lookup(c.policy, "alpha"), u, member)
+			if len(usage) != 1 || usage[0].LifetimeLimit == nil || usage[0].LifetimeUsed == nil {
+				t.Fatalf("usage = %+v, want the lifetime figures", usage)
+			}
+			pu := usage[0]
+			if pu.LifetimeLimit.Cmp(resource.MustParse(c.limit)) != 0 || pu.LifetimeUsed.Cmp(resource.MustParse(c.use)) != 0 || over != c.over {
+				t.Errorf("lifetime %s of %s, over %v; want %s of %s, over %v",
+					pu.LifetimeUsed.String(), pu.LifetimeLimit.String(), over, c.use, c.limit, c.over)
+			}
+		})
 	}
 }
