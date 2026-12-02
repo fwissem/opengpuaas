@@ -1253,8 +1253,9 @@ func testOwnWorkloads(t *testing.T) {
 }
 
 func testPoolChange(t *testing.T) {
-	// Keys other managers own: the controller's sizes, the administrators'
-	// whole-card marking.
+	// Keys other managers own: the controller's sizes, and an old whole-card
+	// key an administrator left (no longer read, but not the operator's to
+	// remove).
 	patch := []byte(`{"data":{"sizes.gpu-a.example.com":"10Gi","fullCardOnly.gpu-b.example.com":"GPU-B-1"}}`)
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: operator.PolicyParamsConfigMap}}
 	if err := admin.Patch(ctx, cm, client.RawPatch(types.MergePatchType, patch), client.FieldOwner("administrator")); err != nil {

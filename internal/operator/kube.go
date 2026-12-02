@@ -10,9 +10,8 @@ import (
 )
 
 // FieldManager is the server-side apply field manager of the operator. It
-// owns only the fields the operator renders; fields other managers set (the
-// administrators' fullCardOnly.* keys of the parameter ConfigMap) stay
-// theirs.
+// owns only the fields the operator renders; fields other managers set (any
+// other key of the parameter ConfigMap) stay theirs.
 const FieldManager = "opengpuaas-operator"
 
 // Kube is what the operator needs from the API server. Reads go to the API

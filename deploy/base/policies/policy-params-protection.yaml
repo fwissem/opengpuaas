@@ -7,8 +7,8 @@
 # gpureservation-policy only, not on every ValidatingAdmissionPolicy); a
 # cluster administrator, or anyone who may update every policy, passes too.
 #
-# There is no exception: the controller only reads the ConfigMap (whole-card
-# marking, and the team and organisation label keys); its Role
+# There is no exception: the controller only reads the ConfigMap (the team and
+# organisation label keys, the settings); its Role
 # (deploy/base/controller/policy-params-role.yaml) grants get, list and watch
 # on this ConfigMap only, no patch. The sizes each pool offers are published in
 # the status of its GPUPool, which gpureservation-pool-policy reads.

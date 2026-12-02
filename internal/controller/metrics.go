@@ -90,7 +90,7 @@ var (
 	}, []string{"pool", "name", "model"})
 	fullCardOnlyCards = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: metricFullCardOnlyCards,
-		Help: "Cards of a GPU pool reserved for whole-card use (fullCardOnly.<pool> of the policy parameters) that the pool has: they take requests of their full size only.",
+		Help: "Cards of a GPU pool reserved for whole-card use (spec.wholeCardOnlyCards of its GPUPool) that the pool has: they take requests of their full size only.",
 	}, []string{"pool"})
 
 	// The source gauges have no label: a vector without labels serves no
