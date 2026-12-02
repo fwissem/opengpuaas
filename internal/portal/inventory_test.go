@@ -56,6 +56,8 @@ type invReader struct {
 	poolsErr error
 	listErr  error
 	lists    int
+	// sliceLists counts the lists of ResourceSlices: one per build.
+	sliceLists int
 }
 
 func (f *invReader) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
@@ -91,6 +93,7 @@ func (f *invReader) List(_ context.Context, list client.ObjectList, _ ...client.
 	}
 	switch l := list.(type) {
 	case *resourcev1.ResourceSliceList:
+		f.sliceLists++
 		l.Items = f.slices
 	case *v1alpha1.GPUReservationList:
 		l.Items = f.assignments

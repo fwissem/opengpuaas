@@ -147,16 +147,20 @@ func (r *teamReads) standings(team string, snap *teams.Teams) ([]poolStanding, t
 }
 
 func (r *teamReads) compute(team string, snap *teams.Teams) teamStandings {
+	fail := func(err error) teamStandings {
+		r.s.log.Warn("the quota of the team cannot be read", "team", team, "error", err)
+		return teamStandings{err: err}
+	}
 	inv, err := r.inventory()
 	if err != nil {
-		return teamStandings{err: fmt.Errorf("read the inventory: %w", err)}
+		return fail(fmt.Errorf("read the inventory: %w", err))
 	}
 	if !inv.poolsKnown {
-		return teamStandings{err: errors.New("the GPUPools cannot be read")}
+		return fail(errors.New("the GPUPools cannot be read"))
 	}
 	items, err := r.teams()
 	if err != nil {
-		return teamStandings{err: err}
+		return fail(err)
 	}
 	return teamStandings{st: inv.standings(team, teams.Lookup(items, team), snap.Namespaces(team)), at: inv.GeneratedAt}
 }
@@ -234,7 +238,6 @@ func (p poolStanding) view(ns string) TeamPoolView {
 func (r *teamReads) pools(ns, team string, snap *teams.Teams) (views []TeamPoolView, asOf, problem string) {
 	st, at, err := r.standings(team, snap)
 	if err != nil {
-		r.s.log.Warn("the quota of the team cannot be read", "team", team, "error", err)
 		return nil, "", "The quota of the team cannot be read now."
 	}
 	for _, p := range st {
@@ -258,21 +261,32 @@ func (s *Server) gpuTeams(ctx context.Context) ([]v1alpha1.GPUTeam, error) {
 
 // renewalHolds are the banners of a reservation whose renewal the controller
 // holds back, by the conditions PoolAccess and WithinQuota; expires is the
-// text of its expiry.
+// text of its expiry. A request still waiting for its pool never ran and an
+// expired reservation no longer does: the banner says which.
 func renewalHolds(ga *v1alpha1.GPUReservation, expires string) []string {
 	until := "its expiry"
 	if expires != "" {
 		until = expires
+	}
+	lead := "Runs until " + until
+	if ga.Status.Phase == v1alpha1.PhaseExpired {
+		lead = "Expired on " + until
+	}
+	waiting := false
+	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved); c != nil {
+		waiting = ga.Status.Phase == v1alpha1.PhasePending && c.Reason == v1alpha1.ReasonPoolNotOpen
 	}
 	var out []string
 	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionPoolAccess); c != nil {
 		switch {
 		case c.Status == metav1.ConditionUnknown:
 			out = append(out, "Renewal held: whether the pool is open to the team cannot be checked now.")
+		case c.Status == metav1.ConditionFalse && waiting:
+			out = append(out, pools.NotOpenMessage(ga.Spec.Pool, ga.Status.Team, c.Reason)+".")
 		case c.Status == metav1.ConditionFalse && c.Reason == v1alpha1.ReasonSwitchedOff:
-			out = append(out, "Runs until "+until+", cannot be renewed: the pool is switched off for the team.")
+			out = append(out, lead+", cannot be renewed: the pool is switched off for the team.")
 		case c.Status == metav1.ConditionFalse:
-			out = append(out, "Runs until "+until+", cannot be renewed: the pool is not open to the team.")
+			out = append(out, lead+", cannot be renewed: the pool is not open to the team.")
 		}
 	}
 	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionWithinQuota); c != nil && c.Status == metav1.ConditionFalse {
@@ -280,7 +294,7 @@ func renewalHolds(ga *v1alpha1.GPUReservation, expires string) []string {
 		if c.Reason == v1alpha1.ReasonOverNamespaceCap {
 			why = "the namespace is over its cap in the pool"
 		}
-		out = append(out, "Runs until "+until+", cannot be renewed: "+why+".")
+		out = append(out, lead+", cannot be renewed: "+why+".")
 	}
 	return out
 }
