@@ -167,13 +167,16 @@ func notOpenRule(pool, team, why string) string {
 // lifetimeHoldings are the active Lifetimes (reservation.LifetimeActive) by
 // pool and by the current team of their namespace, judged from their status
 // whether their claim exists or not: a claim being made again frees no room
-// in the lifetime limit. A namespace without a team counts for none.
+// in the lifetime limit. A namespace without a team counts for none, and a
+// Lifetime being deleted for none: its deletion is final, and the release of
+// its claim, which requeues the requests waiting for room
+// (heldOfTeamForClaim), comes before the object is gone.
 func lifetimeHoldings(teamOf func(ns string) (string, error),
 	gas []v1alpha1.GPUReservation) (map[string]map[string][]quota.Holding, error) {
 	out := map[string]map[string][]quota.Holding{}
 	for i := range gas {
 		a := &gas[i]
-		if !reservation.LifetimeActive(a) {
+		if !reservation.LifetimeActive(a) || !a.DeletionTimestamp.IsZero() {
 			continue
 		}
 		team, err := teamOf(a.Namespace)
