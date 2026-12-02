@@ -16,6 +16,7 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -414,6 +415,17 @@ type poolAdmin struct {
 	Trail        []trailRow
 	Changed      bool
 	ChangedSince string
+	// SharingAlert is the message of the GPUPool's SharingSafe condition
+	// while it is False (decision 15); empty otherwise.
+	SharingAlert string
+}
+
+// sharingAlert is the text of the alert of a pool whose SharingSafe is False.
+func sharingAlert(o *v1alpha1.GPUPool) string {
+	if c := meta.FindStatusCondition(o.Status.Conditions, v1alpha1.PoolConditionSharingSafe); c != nil && c.Status == metav1.ConditionFalse {
+		return cmp.Or(c.Message, c.Reason)
+	}
+	return ""
 }
 
 // poolRows are the listed pools of inv, in list order, with their GPUPool in objs.
@@ -433,6 +445,7 @@ func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool) []poolAdmin {
 			row.QuotaField, row.QuotaText = gbField(o.Spec.TeamQuota), gbText(o.Spec.TeamQuota)
 			row.Trail = trailRows(o)
 			row.ChangedSince, row.Changed = changedOutside(o)
+			row.SharingAlert = sharingAlert(o)
 		}
 		rows = append(rows, row)
 	}

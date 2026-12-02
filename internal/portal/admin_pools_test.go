@@ -365,3 +365,29 @@ func TestAdminPoolSaveWithoutChangeKeepsTheAnchor(t *testing.T) {
 		t.Errorf("a save leads to %q, want /admin/pools#pool-pool-a", loc)
 	}
 }
+
+// A pool whose SharingSafe condition is False gets an alert with the
+// condition's message; a pool that is safe, or has no judgement yet, gets none.
+func TestAdminPoolsPageAlertsOnUnsafeSharing(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	const msg = "the DeviceClass pool-a carries a device configuration (time-slicing or MPS, for instance)"
+	s.kube.gpuPools[0].Status.Conditions = []metav1.Condition{{
+		Type: v1alpha1.PoolConditionSharingSafe, Status: metav1.ConditionFalse, Reason: v1alpha1.PoolReasonDriverConfig, Message: msg,
+	}}
+	s.kube.gpuPools[1].Status.Conditions = []metav1.Condition{{
+		Type: v1alpha1.PoolConditionSharingSafe, Status: metav1.ConditionTrue, Reason: v1alpha1.PoolReasonSharingSafe,
+	}}
+	body := s.do("GET", "/admin/pools", "root").Body.String()
+	if !strings.Contains(body, msg) || !strings.Contains(body, "Sharing is not safe") {
+		t.Errorf("no alert for the unsafe pool-a:\n%s", body)
+	}
+	if n := strings.Count(body, "Sharing is not safe"); n != 1 {
+		t.Errorf("%d sharing alerts, want one (pool-b is safe)", n)
+	}
+
+	s.kube.gpuPools[0].Status.Conditions = nil
+	if body := s.do("GET", "/admin/pools", "root").Body.String(); strings.Contains(body, "Sharing is not safe") {
+		t.Error("an alert without a condition")
+	}
+}
