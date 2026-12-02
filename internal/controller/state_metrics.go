@@ -369,7 +369,7 @@ func collectQuota(ctx context.Context, src *stateSource, keys teams.Keys, nss []
 	}
 	for team := range names {
 		// The team's highest level, as its GPUTeam status reads it.
-		for _, a := range catalog.TeamPools(teams.Lookup(gts.Items, team), levels.HighestRank(levelsOf[team]...)) {
+		for _, a := range catalog.TeamPools(teams.Lookup(gts.Items, team), teamRank(levels, levelsOf[team])) {
 			used, _, by := quota.Usage(quota.Limits{Team: a.Limit, Caps: a.Caps}, held[a.Pool][team])
 			if a.Limit != nil {
 				gauge(teamQuotaLimitDesc, bytes(*a.Limit), team, a.Pool)

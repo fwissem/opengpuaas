@@ -439,6 +439,17 @@ func (p *TeamPublisher) readUsage(ctx context.Context, resolved *teams.Teams) (t
 	return teamUsage{catalog: pools.NewCatalog(p.pools, gps.Items, nil, opts), held: held, levels: s.Levels}, nil
 }
 
+// teamRank is the rank of a team view (its GPUTeam status, the metrics) of
+// a team whose namespaces carry these levels: AnyLevel for a team with no
+// namespace (the view judges the pools), else the highest level
+// (teams.Levels.HighestRank). Never NoLevel: that answer is per namespace.
+func teamRank(levels teams.Levels, memberLevels []string) int {
+	if len(memberLevels) == 0 {
+		return pools.AnyLevel
+	}
+	return levels.HighestRank(memberLevels...)
+}
+
 // memberLevels are the levels of the namespaces, as resolved.
 func memberLevels(resolved *teams.Teams, namespaces []string) []string {
 	levels := make([]string, 0, len(namespaces))
@@ -494,7 +505,7 @@ func (p *TeamPublisher) status(gt *v1alpha1.GPUTeam, resolved *teams.Teams, all 
 	// A team view (O20): the access of the team's highest level, never
 	// NoLevel, which the CRD's access enum does not allow.
 	st.Usage, st.OverQuota = poolUsages(gt.Spec.Team, teams.Lookup(all, gt.Spec.Team), u,
-		u.levels.HighestRank(memberLevels(resolved, members)...), member)
+		teamRank(u.levels, memberLevels(resolved, members)), member)
 	orgs := resolved.Orgs(gt.Spec.Team)
 	listedOrgs := orgs[:min(len(orgs), int(p.orgLimit.Load()))]
 	if len(orgs) > 0 {
