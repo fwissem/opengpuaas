@@ -151,7 +151,7 @@ func TestFullCardOnly(t *testing.T) {
 
 	// GPU-B-0 is full, GPU-B-1 empty but reserved.
 	third := createAssignment(t, ns, "fco-small-2", time.Hour, onPool(testPoolB, "40Gi"))
-	waitNoCapacity(t, third, "no free 40Gi device in pool "+testPoolB+
+	waitNoCapacity(t, third, "Pool "+testPoolB+" is full, contact the administrator. No free 40Gi device in pool "+testPoolB+
 		" (2 of 4 in use, 1 card reserved for whole-card use); the assignment waits for a release")
 	t.Cleanup(func() { releaseAssignment(t, third) })
 
