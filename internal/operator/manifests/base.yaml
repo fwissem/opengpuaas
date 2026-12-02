@@ -40,6 +40,9 @@ spec:
     - jsonPath: .spec.default
       name: Default
       type: boolean
+    - jsonPath: .spec.mode
+      name: Mode
+      type: string
     - jsonPath: .spec.level
       name: Level
       type: string
@@ -64,6 +67,10 @@ spec:
       name: Card memory
       priority: 1
       type: string
+    - jsonPath: .status.cardsPerNode
+      name: Cards per node
+      priority: 1
+      type: integer
     - jsonPath: .spec.deviceClassName
       name: DeviceClass
       priority: 1
@@ -158,6 +165,18 @@ spec:
                 x-kubernetes-validations:
                 - message: lifetimeLimit must be a non-negative quantity
                   rule: type(self) != int || self >= 0
+              mode:
+                default: Sliced
+                description: |-
+                  Mode is Sliced (reservations ask for a slice size, spec.memory) or
+                  WholeCard (they ask for a number of whole cards on one node,
+                  spec.cards). A change applies to new requests: running reservations
+                  keep their devices. Absent: Sliced (omitempty, so that a client that
+                  leaves it empty gets the default instead of an enum error).
+                enum:
+                - Sliced
+                - WholeCard
+                type: string
               teamQuota:
                 allOf:
                 - pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
@@ -201,6 +220,14 @@ spec:
                 x-kubernetes-int-or-string: true
               cards:
                 description: Cards is the number of cards that hold the pool's devices.
+                format: int32
+                minimum: 0
+                type: integer
+              cardsPerNode:
+                description: |-
+                  CardsPerNode is the most cards of the pool that one node holds,
+                  counted from the ResourceSlices (Rule 2); cards published without a
+                  node are not counted. Admission refuses a whole-card request above it.
                 format: int32
                 minimum: 0
                 type: integer
@@ -345,6 +372,9 @@ spec:
     - jsonPath: .spec.memory
       name: Memory
       type: string
+    - jsonPath: .spec.cards
+      name: Cards
+      type: integer
     - jsonPath: .status.model
       name: Model
       priority: 1
@@ -358,6 +388,14 @@ spec:
       type: string
     - jsonPath: .status.expiresAt
       name: Expires
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Idle")].status
+      name: Idle
+      priority: 1
+      type: string
+    - jsonPath: .status.usage.peakMemory
+      name: Peak
+      priority: 1
       type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
@@ -419,6 +457,17 @@ spec:
                 - message: a refusal needs a reason
                   rule: self.decision == 'Approved' || (has(self.reason) && size(self.reason)
                     > 0)
+              cards:
+                description: |-
+                  Cards is the number of whole cards on a whole-card pool, all on one
+                  node. Absent on a whole-card pool: one card. Immutable.
+                format: int32
+                maximum: 8
+                minimum: 1
+                type: integer
+                x-kubernetes-validations:
+                - message: cards is immutable
+                  rule: self == oldSelf
               duration:
                 description: |-
                   Duration is how long the assignment is valid, counted from its
@@ -444,9 +493,11 @@ spec:
                 - type: integer
                 - type: string
                 description: |-
-                  Memory is the size of the GPU slice, one of the sizes the pool offers,
-                  for example 20Gi. It is matched against the memory capacity the DRA
-                  driver advertises for the pool's devices.
+                  Memory is the size of the GPU slice on a sliced pool, one of the sizes
+                  the pool offers, for example 20Gi. It is matched against the memory
+                  capacity the DRA driver advertises for the pool's devices. Required
+                  on a sliced pool (admission and the controller), absent on a
+                  whole-card pool. Immutable.
                 pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                 x-kubernetes-int-or-string: true
                 x-kubernetes-validations:
@@ -471,10 +522,15 @@ spec:
                 maxLength: 253
                 type: string
             required:
-            - memory
             - pool
             type: object
             x-kubernetes-validations:
+            - message: set memory (a sliced pool) or cards (a whole-card pool), not
+                both
+              rule: '!(has(self.memory) && has(self.cards))'
+            - message: memory and cards cannot be added or removed after creation
+              rule: has(self.memory) == has(oldSelf.memory) && has(self.cards) ==
+                has(oldSelf.cards)
             - message: a reservation needs a duration; a Lifetime request runs as
                 Timed with it until an administrator approves it
               rule: has(self.duration)
@@ -580,6 +636,16 @@ spec:
               device:
                 description: Device is the name of the allocated device. It is informational.
                 type: string
+              devices:
+                description: |-
+                  Devices are every allocated device, for a reservation of several
+                  whole cards; device, resourcePool, model and card keep the first one.
+                items:
+                  maxLength: 128
+                  type: string
+                maxItems: 8
+                type: array
+                x-kubernetes-list-type: atomic
               expiresAt:
                 description: ExpiresAt is when the assignment ends.
                 format: date-time
@@ -630,6 +696,76 @@ spec:
                   and they can then no longer be renewed (condition TeamAccess).
                 maxLength: 63
                 type: string
+              usage:
+                description: |-
+                  Usage is what the reservation does with its GPU, as the controller's
+                  activity source measures it. Absent when no source is configured.
+                properties:
+                  averageGPUPercent:
+                    description: AverageGPUPercent is the mean GPU activity over the
+                      time measured.
+                    format: int32
+                    maximum: 100
+                    minimum: 0
+                    type: integer
+                  gpuSeconds:
+                    description: |-
+                      GPUSeconds is the activity-weighted time measured (mean percent times
+                      the time, over 100). Best effort: a controller restart loses at most 5
+                      minutes of it.
+                    format: int64
+                    type: integer
+                  idleSince:
+                    description: |-
+                      IdleSince is when the current stretch without GPU activity began;
+                      absent while the GPU is in use. A gap in the measurements restarts it.
+                    format: date-time
+                    type: string
+                  lastActivity:
+                    description: |-
+                      LastActivity is the end of the last measured window with GPU activity
+                      (a peak of 1 % or more).
+                    format: date-time
+                    type: string
+                  observedSeconds:
+                    description: ObservedSeconds is the time measured.
+                    format: int64
+                    type: integer
+                  peakGPUPercent:
+                    description: PeakGPUPercent is the highest GPU activity seen,
+                      in percent.
+                    format: int32
+                    maximum: 100
+                    minimum: 0
+                    type: integer
+                  peakMemory:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: PeakMemory is the highest GPU memory used.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  sampledAt:
+                    description: SampledAt is the end of the last measured window.
+                    format: date-time
+                    type: string
+                  suggestedSize:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: |-
+                      SuggestedSize is the smallest size the pool offers that holds
+                      peakMemory, when it is smaller than the reserved size. Absent before
+                      any GPU activity.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  unknownSince:
+                    description: |-
+                      UnknownSince is when the measurements of this reservation stopped:
+                      the source is unavailable or reports nothing for its device.
+                    format: date-time
+                    type: string
+                type: object
             type: object
         required:
         - spec
@@ -1609,6 +1745,7 @@ subjects:
 apiVersion: v1
 data:
   controllerServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-controller
+  idleThreshold: 4h
   levelLabel: opengpuaas.io/level
   levels: default,gold,premium
   maxDuration: 168h
@@ -2232,10 +2369,11 @@ spec:
   - expression: |-
       !variables.checkCreate || !variables.isExact || ((!has(variables.requests[0].exactly.allocationMode) || variables.requests[0].exactly.allocationMode == "ExactCount") &&
 
-       (!has(variables.requests[0].exactly.count) || variables.requests[0].exactly.count == 1) &&
+       (!has(variables.requests[0].exactly.count) ||
+        (variables.requests[0].exactly.count >= 1 && variables.requests[0].exactly.count <= variables.maxWholeCards)) &&
        (!has(variables.requests[0].exactly.adminAccess) || variables.requests[0].exactly.adminAccess == false))
     message: the exact request of a claim created by the GPU portal controller must
-      be for exactly one device, without admin access
+      be for exactly one device, or for 1 to 8 whole cards, without admin access
     reason: Forbidden
   - expression: |-
       !variables.checkCreate || !variables.isAlternatives || (((size(variables.alternatives) == 2 &&
@@ -2335,6 +2473,8 @@ spec:
     name: pools
   - expression: request.userInfo.username == variables.controllerServiceAccount
     name: isController
+  - expression: "8"
+    name: maxWholeCards
   - expression: has(request.subResource) && request.subResource == "status"
     name: isStatus
   - expression: variables.isController && request.operation == "CREATE"
@@ -2884,9 +3024,10 @@ spec:
     reason: Forbidden
   - expression: '!variables.isController || variables.isStatus || request.operation
       != "CREATE" || (object.metadata.name in variables.pools && object.spec.enabled
-      == true && (!has(object.spec.displayName) || object.spec.displayName == "")
-      && !has(object.spec.teamQuota) && !has(object.spec.level) && !has(object.spec.lifetimeLimit)
-      && !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers))'
+      == true && (!has(object.spec.mode) || object.spec.mode == "Sliced") && (!has(object.spec.displayName)
+      || object.spec.displayName == "") && !has(object.spec.teamQuota) && !has(object.spec.level)
+      && !has(object.spec.lifetimeLimit) && !has(object.metadata.ownerReferences)
+      && !has(object.metadata.finalizers))'
     message: the GPU portal controller may create a GPUPool only for a pool it offers,
       switched on, without a display name, team quota, level, lifetime limit, owner
       or finalizer
@@ -2946,6 +3087,18 @@ spec:
       label'
     messageExpression: '"namespace " + request.namespace + " has no team: ask a cluster
       administrator to set the label " + params.data.teamLabel'
+    reason: Forbidden
+  - expression: '!variables.specChanged || variables.team == "" || variables.shortened
+      || (!variables.isCreate && variables.approvalChanged) || variables.levelKnown'
+    message: 'this namespace has no GPU service level: ask a cluster administrator
+      to set the level label'
+    messageExpression: '!variables.levelsValid ? "the levels parameter is invalid:
+      ask a cluster administrator" : variables.level == "" ? "namespace " + request.namespace
+      + " has no GPU service level: ask a cluster administrator to set the label "
+      + params.data.levelLabel + " (levels: " + variables.levels.join(", ") + ")"
+      : "namespace " + request.namespace + " has the GPU service level " + variables.level
+      + ", which is not one of " + variables.levels.join(", ") + ": ask a cluster
+      administrator to set the label " + params.data.levelLabel'
     reason: Forbidden
   - expression: '!variables.renewal || variables.team == "" || variables.oldTeam ==
       "" || variables.oldTeam == variables.team'
@@ -3066,8 +3219,21 @@ spec:
   - expression: '("levels" in params.data ? params.data.levels : "").split(",").map(l,
       l.trim()).filter(l, l != "")'
     name: levels
-  - expression: variables.level != "" && variables.level in variables.levels
+  - expression: '("levels" in params.data ? params.data.levels : "").split(",").map(l,
+      l.trim())'
+    name: levelItems
+  - expression: size(variables.levelItems) <= 8 && variables.levelItems.all(l, l !=
+      "") && variables.levelItems.all(l, variables.levelItems.filter(m, m == l).size()
+      == 1)
+    name: levelsValid
+  - expression: variables.levelsValid && variables.level != "" && variables.level
+      in variables.levels
     name: levelKnown
+  - expression: '!variables.isCreate && variables.durationChanged && variables.durationValid
+      && variables.oldDurationValid && duration(object.spec.duration) < duration(oldObject.spec.duration)
+      && (has(object.spec.kind) ? object.spec.kind : "") == (has(oldObject.spec.kind)
+      ? oldObject.spec.kind : "")'
+    name: shortened
   - expression: '"timedMaximum." + variables.level'
     name: maxKey
   - expression: 'variables.levelKnown && variables.maxKey in params.data ? params.data[variables.maxKey]
@@ -3130,6 +3296,27 @@ spec:
       + "; sizes: " + variables.sizes.join(", ") + (variables.largerSizes.size() >
       0 ? " (nearest larger: " + variables.largerSizes[0] + ")" : "")'
     reason: Forbidden
+  - expression: '!variables.thisPool || !variables.isCreate || variables.wholeCard
+      || (has(object.spec.memory) && !has(object.spec.cards))'
+    message: 'the pool is sliced: set spec.memory to one of its sizes, not spec.cards'
+    messageExpression: '"pool " + object.spec.pool + " is sliced: set spec.memory
+      to one of its sizes" + (variables.sizes.size() > 0 && variables.sizes.size()
+      <= variables.maxSizes ? " (" + variables.sizes.join(", ") + ")" : "") + ", not
+      spec.cards"'
+    reason: Forbidden
+  - expression: '!variables.thisPool || !variables.isCreate || !variables.wholeCard
+      || !has(object.spec.memory)'
+    message: 'the pool takes whole cards: set spec.cards, not spec.memory'
+    messageExpression: '"pool " + object.spec.pool + " takes whole cards: set spec.cards
+      (1 to " + string(variables.cardsPerNode > 0 && variables.cardsPerNode < variables.maxWholeCards
+      ? variables.cardsPerNode : variables.maxWholeCards) + "), not spec.memory"'
+    reason: Forbidden
+  - expression: '!variables.thisPool || !variables.isCreate || !variables.wholeCard
+      || variables.cardsPerNode == 0 || variables.cards <= variables.cardsPerNode'
+    message: the pool has fewer cards on one node than spec.cards
+    messageExpression: '"pool " + object.spec.pool + " has at most " + string(variables.cardsPerNode)
+      + " cards on one node; " + string(variables.cards) + " cannot be reserved together"'
+    reason: Forbidden
   variables:
   - expression: has(object.spec.pool) && params.metadata.name == object.spec.pool
     name: thisPool
@@ -3156,6 +3343,15 @@ spec:
     name: largerSizes
   - expression: "64"
     name: maxSizes
+  - expression: has(params.spec.mode) && params.spec.mode == "WholeCard"
+    name: wholeCard
+  - expression: 'has(object.spec.cards) ? object.spec.cards : 1'
+    name: cards
+  - expression: 'has(params.status) && has(params.status.cardsPerNode) ? params.status.cardsPerNode
+      : 0'
+    name: cardsPerNode
+  - expression: "8"
+    name: maxWholeCards
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy

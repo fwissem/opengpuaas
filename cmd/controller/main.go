@@ -33,6 +33,7 @@ func main() {
 		tolerations    string
 		policyParams   string
 		expiryGrace    time.Duration
+		activityUUID   string
 		cfg            controller.Config
 	)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8443", "Address the metrics endpoint binds to; \"0\" turns it off.")
@@ -62,10 +63,19 @@ func main() {
 		"Make a packed claim prefer first, on its preferred card, the free device that leaves the most larger shapes available, then the lowest position (needs --position-attribute). Default: on when --position-attribute is set, off otherwise.")
 	flag.DurationVar(&expiryGrace, "expiry-grace", controller.DefaultExpiryGrace,
 		"How long after its expiry an assignment is deleted, from 0 (at expiry) to 720h. At that time the controller stops the pods that still use its claim, releases the claim and deletes the assignment; until then it can be renewed.")
+	flag.StringVar(&cfg.Activity.Source, "activity-source", controller.ActivityNone,
+		"Where the controller reads GPU usage (status.usage, the Idle condition): none (nothing is measured) or simulated (the ConfigMap opengpuaas-sim-activity of the namespace of --policy-params, for development clusters only).")
+	flag.DurationVar(&cfg.Activity.Interval, "activity-interval", controller.DefaultActivityInterval,
+		"Time between two reads of the activity source, from 10s to 10m.")
+	flag.StringVar(&activityUUID, "activity-uuid-attributes", controller.DefaultActivityUUIDAttributes,
+		"Comma-separated device attributes giving the UUID of a device's card as the monitoring names it, the first one present wins; any but the last names the card of a slice, whose instance must then be known.")
+	flag.StringVar(&cfg.Activity.InstanceAttribute, "activity-instance-attribute", "",
+		"Device attribute giving the GPU instance id of a slice (the simulated driver's partition). Empty: not known, so the usage of a slice of a card is unknown.")
 	flag.Parse()
 	cfg.Pools = controller.ParsePools(pools)
 	cfg.AllocationPodTolerationKeys = controller.ParseTolerationKeys(tolerations)
 	cfg.ExpiryGrace = &expiryGrace
+	cfg.Activity.UUIDAttributes = controller.SplitList(activityUUID)
 
 	handler := slog.NewJSONHandler(os.Stderr, nil)
 	logger := slog.New(handler)
@@ -86,7 +96,12 @@ func main() {
 		"allocationPodImage", cfg.AllocationPodImage, "allocationPodTolerationKeys", cfg.AllocationPodTolerationKeys, "packing", cfg.Packing, "serializePerPool", cfg.SerializePerPool, "serializeTimeout", cfg.SerializeTimeout.String(),
 		"positionAttribute", cfg.PositionAttribute, "positionPreference", cfg.PositionPreferenceOn(),
 		"maxDuration", cfg.MaxDuration.String(), "expiryGrace", expiryGrace.String(),
+		"activitySource", cfg.Activity.Source, "activityInterval", cfg.Activity.Interval.String(),
+		"activityUUIDAttributes", cfg.Activity.UUIDAttributes, "activityInstanceAttribute", cfg.Activity.InstanceAttribute,
 		"metricsBindAddress", metricsAddr, "metricsSecure", metricsSecure, "metricsCertDir", metricsCertDir)
+	if cfg.Activity.Source == controller.ActivitySimulated {
+		logger.Warn("--activity-source=simulated: GPU usage is read from a ConfigMap anyone who may edit the application namespace can write; for development clusters only")
+	}
 
 	metricsOpts, err := metricsOptions(metricsAddr, metricsSecure, metricsCertDir,
 		metricsauth.FilterProvider(metricsauth.Options{Logger: logger}))

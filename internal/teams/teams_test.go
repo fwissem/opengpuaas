@@ -158,6 +158,32 @@ func TestRank(t *testing.T) {
 	}
 }
 
+// TestHighestRank: the team-wide rank is the highest of the namespaces'
+// levels, and the first level's when none has a configured level, so that a
+// team view never answers NoLevel.
+func TestHighestRank(t *testing.T) {
+	l := Levels{"default", "gold", "premium"}
+	for _, tc := range []struct {
+		name   string
+		levels []string
+		want   int
+	}{
+		{"no namespace", nil, 0},
+		{"no configured level", []string{"", "silver"}, 0},
+		{"one gold", []string{"default", "gold", ""}, 1},
+		{"premium first", []string{"premium", "default"}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := l.HighestRank(tc.levels...); got != tc.want {
+				t.Errorf("HighestRank(%q) = %d, want %d", tc.levels, got, tc.want)
+			}
+		})
+	}
+	if got := Levels(nil).HighestRank("gold"); got != 0 {
+		t.Errorf("HighestRank with no levels = %d, want 0", got)
+	}
+}
+
 // TestParseKeysClashNamesTheKey: the clash error says which key the level
 // key repeats.
 func TestParseKeysClashNamesTheKey(t *testing.T) {

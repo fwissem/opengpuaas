@@ -65,6 +65,15 @@ type GPUPoolSpec struct {
 	// +kubebuilder:validation:XValidation:rule="type(self) != int || self >= 0",message="teamQuota must be a non-negative quantity"
 	TeamQuota *resource.Quantity `json:"teamQuota,omitempty"`
 
+	// Mode is Sliced (reservations ask for a slice size, spec.memory) or
+	// WholeCard (they ask for a number of whole cards on one node,
+	// spec.cards). A change applies to new requests: running reservations
+	// keep their devices. Absent: Sliced (omitempty, so that a client that
+	// leaves it empty gets the default instead of an enum error).
+	// +optional
+	// +kubebuilder:default=Sliced
+	Mode PoolMode `json:"mode,omitempty"`
+
 	// Level is the lowest service level that opens the pool to a namespace
 	// (that level and every higher one). Empty: a default pool is opened by
 	// every level, any other pool only by a grant. A level that is not
@@ -85,9 +94,25 @@ type GPUPoolSpec struct {
 	// +kubebuilder:validation:XValidation:rule="type(self) != int || self >= 0",message="lifetimeLimit must be a non-negative quantity"
 	LifetimeLimit *resource.Quantity `json:"lifetimeLimit,omitempty"`
 
-	// Hooks of later steps, not built: Mode, WholeCardOnlyCards (step 7);
+	// Hooks of later steps, not built: WholeCardOnlyCards (step 7);
 	// PriceWeights (step 8).
 }
+
+// PoolMode is how a pool hands out its cards.
+// +kubebuilder:validation:Enum=Sliced;WholeCard
+type PoolMode string
+
+// Pool modes.
+const (
+	// PoolModeSliced hands out slices of one size (spec.memory).
+	PoolModeSliced PoolMode = "Sliced"
+	// PoolModeWholeCard hands out whole cards, N on one node (spec.cards).
+	PoolModeWholeCard PoolMode = "WholeCard"
+)
+
+// IsWholeCard reports whether the pool hands out whole cards; an empty mode
+// is Sliced.
+func (s GPUPoolSpec) IsWholeCard() bool { return s.Mode == PoolModeWholeCard }
 
 // GPUPoolStatus is written only by the controller, from the ResourceSlices
 // (Rule 2) and the spec.
@@ -112,6 +137,13 @@ type GPUPoolStatus struct {
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	Cards int32 `json:"cards"`
+
+	// CardsPerNode is the most cards of the pool that one node holds,
+	// counted from the ResourceSlices (Rule 2); cards published without a
+	// node are not counted. Admission refuses a whole-card request above it.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	CardsPerNode int32 `json:"cardsPerNode"`
 
 	// Sizes are the sizes the pool offers, smallest first, as canonical
 	// quantities. Empty: not published.
@@ -140,6 +172,7 @@ type GPUPoolStatus struct {
 // +kubebuilder:printcolumn:name="Readable name",type=string,JSONPath=`.status.readableName`
 // +kubebuilder:printcolumn:name="Enabled",type=boolean,JSONPath=`.spec.enabled`
 // +kubebuilder:printcolumn:name="Default",type=boolean,JSONPath=`.spec.default`
+// +kubebuilder:printcolumn:name="Mode",type=string,JSONPath=`.spec.mode`
 // +kubebuilder:printcolumn:name="Level",type=string,JSONPath=`.spec.level`
 // +kubebuilder:printcolumn:name="Team quota",type=string,JSONPath=`.spec.teamQuota`
 // +kubebuilder:printcolumn:name="Lifetime limit",type=string,JSONPath=`.spec.lifetimeLimit`,priority=1
@@ -147,6 +180,7 @@ type GPUPoolStatus struct {
 // +kubebuilder:printcolumn:name="Sizes",type=string,JSONPath=`.status.sizes`
 // +kubebuilder:printcolumn:name="Model",type=string,JSONPath=`.status.model`,priority=1
 // +kubebuilder:printcolumn:name="Card memory",type=string,JSONPath=`.status.cardMemory`,priority=1
+// +kubebuilder:printcolumn:name="Cards per node",type=integer,JSONPath=`.status.cardsPerNode`,priority=1
 // +kubebuilder:printcolumn:name="DeviceClass",type=string,JSONPath=`.spec.deviceClassName`,priority=1
 // +kubebuilder:printcolumn:name="Slices",type=string,JSONPath=`.status.conditions[?(@.type=="SlicesSeen")].status`,priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`

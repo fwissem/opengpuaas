@@ -163,13 +163,26 @@ func (s *Server) lifetimeFacts(w http.ResponseWriter, r *http.Request, id auth.I
 // come from the GPUPools: unreadable, they are not known, never 0.
 func (f *lifetimeFacts) row(ga *v1alpha1.GPUReservation) approvalRow {
 	m, _ := f.td.snap.Of(ga.Namespace)
+	// What it counts against the limits, as every holding does
+	// (quota.MemoryOf: N times the card memory on a whole-card pool).
+	var card *resource.Quantity
+	if i := slices.IndexFunc(f.inv.Pools, func(p PoolView) bool { return p.Name == ga.Spec.Pool }); i >= 0 {
+		card = f.inv.Pools[i].cardMemory
+	}
+	memory, memoryKnown := quota.MemoryOf(ga, card)
 	row := approvalRow{
 		Namespace: ga.Namespace, Name: ga.Name, UID: string(ga.UID), Version: ga.ResourceVersion,
 		Team: m.Team, Level: m.Level, Pool: ga.Spec.Pool, PoolTitle: poolTitle(f.inv.catalog, ga.Spec.Pool),
-		Memory: gbText(&ga.Spec.Memory), Requester: ga.Spec.Requester, Since: ga.CreationTimestamp.UTC().Format(timeFormat),
+		Memory: gbText(&memory), Requester: ga.Spec.Requester, Since: ga.CreationTimestamp.UTC().Format(timeFormat),
 		Own:      ownRequest(ga, f.admin),
 		TeamLink: routeAdminTeams + "/" + url.PathEscape(m.Team),
-		Unknown:  !f.inv.poolsKnown,
+		Unknown:  !f.inv.poolsKnown || !memoryKnown,
+	}
+	if n, whole := ga.Spec.WholeCards(); whole {
+		row.Memory = fmt.Sprintf("%d whole card(s)", n)
+		if memoryKnown {
+			row.Memory += ", " + gbText(&memory)
+		}
 	}
 	if ga.Status.ExpiresAt != nil {
 		row.Ends = ga.Status.ExpiresAt.UTC().Format(timeFormat)
@@ -194,7 +207,7 @@ func (f *lifetimeFacts) row(ga *v1alpha1.GPUReservation) approvalRow {
 			// In float: Value()*100 overflows int64 above 92 PB.
 			row.Percent = min(100, int(float64(left.Value())/float64(limit.Value())*100))
 		}
-		allowed = quota.LifetimeCheck(quota.Request{Team: m.Team, Pool: ga.Spec.Pool, Namespace: ga.Namespace, Memory: ga.Spec.Memory},
+		allowed = quota.LifetimeCheck(quota.Request{Team: m.Team, Pool: ga.Spec.Pool, Namespace: ga.Namespace, Memory: memory},
 			limit, st.Held).Allowed
 	}
 	switch {
@@ -205,7 +218,7 @@ func (f *lifetimeFacts) row(ga *v1alpha1.GPUReservation) approvalRow {
 	case !listed:
 		row.block, row.Blocked = blockNotListed, "Pool "+ga.Spec.Pool+" is not one of the portal's pools: no Lifetime can be activated on it."
 	case row.Unknown:
-		row.block, row.Blocked = blockUnknown, "The lifetime limit cannot be read now: the GPUPools cannot be read. Try again in a moment."
+		row.block, row.Blocked = blockUnknown, "The lifetime limit cannot be read now: the GPUPools, or the card memory of a whole-card pool, cannot be read. Try again in a moment."
 	case row.LimitZero:
 		row.block = blockNoRoom
 		row.Blocked = "The lifetime limit of team " + m.Team + " on " + row.PoolTitle + " is 0: choose a lifetime limit on the Pools page, or an override for the team on the Teams page."

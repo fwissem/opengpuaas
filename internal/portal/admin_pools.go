@@ -3,6 +3,7 @@ package portal
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -384,11 +385,17 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 	}
 	page.NewPoolsKnown = params != nil
 	page.NewPoolsDefault = params == nil || params[teams.ParamNewPoolsDefault] != "false"
+	var reservations v1alpha1.GPUReservationList
+	if err := s.kube.List(r.Context(), &reservations); err != nil {
+		s.log.Error("listing the reservations failed", "error", err)
+		s.refuseUnavailable(w, r)
+		return
+	}
 	levels, lerr := teams.ParseLevels(params[teams.ParamLevels])
 	if params == nil || lerr != nil {
 		page.LevelsProblem = "The service levels cannot be read now: the service level offers the default pool, grant only and each pool's current level."
 	}
-	page.Rows = poolRows(inv, objs.Items, levels)
+	page.Rows = poolRows(inv, objs.Items, reservations.Items, levels)
 	if keys, err := s.keysOf(data, perr); err == nil {
 		s.countBelowLevel(r.Context(), inv, page.Rows, keys, levels)
 	}
@@ -447,6 +454,11 @@ type poolAdmin struct {
 	Enabled, Default bool
 	QuotaField       string
 	QuotaText        string
+	// WholeCard is the mode (a pool without an object is Sliced); Holding
+	// counts the pool's reservations that hold devices, which a change of
+	// mode leaves as they are.
+	WholeCard bool
+	Holding   int
 	// Level is the level that opens the pool; ServiceLevels the select's
 	// options. LifetimeField is the form's value of the lifetime limit per
 	// team, NoLifetime tells that it is absent or 0 (no Lifetime is
@@ -525,20 +537,27 @@ func serviceText(isDefault bool, level string) string {
 	return "grant only"
 }
 
-// poolRows are the listed pools of inv, in list order, with their GPUPool in objs.
-func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, levels teams.Levels) []poolAdmin {
+// poolRows are the listed pools of inv, in list order, with their GPUPool in
+// objs, the count of their reservations that hold devices, and the service
+// level select over the configured levels.
+func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alpha1.GPUReservation, levels teams.Levels) []poolAdmin {
 	rows := make([]poolAdmin, 0, len(inv.Pools))
 	for _, pv := range inv.Pools {
 		cp, _ := inv.catalog.Pool(pv.Name)
 		row := poolAdmin{
 			Name: pv.Name, Title: pv.ReadableName, Model: pv.Model, Problem: pv.Problem, Sizes: pv.Sizes, Cards: pv.Cards,
 			Enabled: cp.Enabled, Default: cp.Default, QuotaField: gbField(cp.TeamQuota), QuotaText: gbText(cp.TeamQuota),
-			Trail: []trailRow{},
+			WholeCard: cp.Mode == v1alpha1.PoolModeWholeCard, Trail: []trailRow{},
+		}
+		for i := range reservations {
+			if reservations[i].Spec.Pool == pv.Name && holdsDevice(&reservations[i]) {
+				row.Holding++
+			}
 		}
 		if i := slices.IndexFunc(objs, func(o v1alpha1.GPUPool) bool { return o.Name == pv.Name }); i >= 0 {
 			o := &objs[i]
 			row.Exists, row.DisplayName, row.Version = true, o.Spec.DisplayName, o.ResourceVersion
-			row.Enabled, row.Default = o.Spec.Enabled, o.Spec.Default
+			row.Enabled, row.Default, row.WholeCard = o.Spec.Enabled, o.Spec.Default, o.Spec.IsWholeCard()
 			row.QuotaField, row.QuotaText = gbField(o.Spec.TeamQuota), gbText(o.Spec.TeamQuota)
 			row.Level, row.LifetimeField = o.Spec.Level, gbField(o.Spec.LifetimeLimit)
 			row.Trail = trailRows(o)
@@ -654,6 +673,9 @@ func plainText(v string, limit int) bool {
 	return true
 }
 
+// errMode is the refusal of a mode that does not exist.
+var errMode = errors.New("the mode is " + string(v1alpha1.PoolModeSliced) + " or " + string(v1alpha1.PoolModeWholeCard))
+
 // Route of the pool edit form's write.
 const routeAdminPool = "/admin/pools/{pool}"
 
@@ -693,6 +715,15 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 	var err error
 	if err = validDisplayName(next.Spec.DisplayName); err == nil {
 		next.Spec.TeamQuota, err = parseGBKeep(r.PostForm.Get(formTeamQuota), gp.Spec.TeamQuota)
+	}
+	// The mode: absent from the form, or the one in force (an empty one is
+	// Sliced), kept as it is.
+	switch mode := v1alpha1.PoolMode(r.PostForm.Get(formMode)); mode {
+	case "", cmp.Or(gp.Spec.Mode, v1alpha1.PoolModeSliced):
+	case v1alpha1.PoolModeSliced, v1alpha1.PoolModeWholeCard:
+		next.Spec.Mode = mode
+	default:
+		err = errMode
 	}
 	// The service level and the lifetime limit: a field the form does not
 	// send leaves the value as it is.
@@ -761,6 +792,9 @@ func poolChange(pool string, old, next v1alpha1.GPUPoolSpec) string {
 	}
 	if !equality.Semantic.DeepEqual(old.LifetimeLimit, next.LifetimeLimit) {
 		parts = append(parts, "lifetime limit "+lifetimeText(next.LifetimeLimit)+" (was "+lifetimeText(old.LifetimeLimit)+")")
+	}
+	if old.Mode != next.Mode {
+		parts = append(parts, fmt.Sprintf("mode %s (was %s)", next.Mode, cmp.Or(old.Mode, v1alpha1.PoolModeSliced)))
 	}
 	return "Pool " + pool + ": set " + strings.Join(parts, ", ")
 }

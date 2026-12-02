@@ -131,6 +131,7 @@ const (
 	formVersion      = "resourceVersion"
 	formEnabled      = "enabled"
 	formTeamQuota    = "teamQuota"
+	formMode         = "mode"
 	formDisplayName  = "displayName"
 	formAccess       = "access"
 	formPoolDefault  = "poolDefault"

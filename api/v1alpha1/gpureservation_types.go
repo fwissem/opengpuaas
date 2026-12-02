@@ -5,6 +5,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// MaxWholeCards bounds spec.cards. The same literal is the maxWholeCards
+// variable of controller-restrictions-claims (a test pins them together);
+// the API's own ceiling on a claim's devices is 32.
+const MaxWholeCards = 8
+
 // ReservationKind says how a reservation ends: Timed runs to an end date the
 // user may extend up to his level's maximum; Lifetime never expires once an
 // administrator approved it (until then it runs as Timed with its duration).
@@ -49,6 +54,8 @@ type Approval struct {
 }
 
 // GPUReservationSpec is the desired state of a GPUReservation.
+// +kubebuilder:validation:XValidation:rule="!(has(self.memory) && has(self.cards))",message="set memory (a sliced pool) or cards (a whole-card pool), not both"
+// +kubebuilder:validation:XValidation:rule="has(self.memory) == has(oldSelf.memory) && has(self.cards) == has(oldSelf.cards)",message="memory and cards cannot be added or removed after creation"
 // +kubebuilder:validation:XValidation:rule="has(self.duration)",message="a reservation needs a duration; a Lifetime request runs as Timed with it until an administrator approves it"
 // +kubebuilder:validation:XValidation:rule="!has(self.approval) || self.kind == 'Lifetime'",message="only a Lifetime request is approved or refused"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.approval) || (has(self.approval) && self.approval == oldSelf.approval)",message="an approval decision is final: delete the reservation instead"
@@ -64,12 +71,22 @@ type GPUReservationSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="pool is immutable"
 	Pool string `json:"pool"`
 
-	// Memory is the size of the GPU slice, one of the sizes the pool offers,
-	// for example 20Gi. It is matched against the memory capacity the DRA
-	// driver advertises for the pool's devices.
-	// +kubebuilder:validation:Required
+	// Memory is the size of the GPU slice on a sliced pool, one of the sizes
+	// the pool offers, for example 20Gi. It is matched against the memory
+	// capacity the DRA driver advertises for the pool's devices. Required
+	// on a sliced pool (admission and the controller), absent on a
+	// whole-card pool. Immutable.
+	// +optional
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="memory is immutable"
-	Memory resource.Quantity `json:"memory"`
+	Memory *resource.Quantity `json:"memory,omitempty"`
+
+	// Cards is the number of whole cards on a whole-card pool, all on one
+	// node. Absent on a whole-card pool: one card. Immutable.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=8
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="cards is immutable"
+	Cards *int32 `json:"cards,omitempty"`
 
 	// Kind is Timed (the default) or Lifetime (a request until an
 	// administrator decides). It may change from Timed to Lifetime (a
@@ -98,6 +115,26 @@ type GPUReservationSpec struct {
 	// cluster administrators set it. It cannot change once set.
 	// +optional
 	Approval *Approval `json:"approval,omitempty"`
+}
+
+// WholeCards reports whether the reservation asks for whole cards (no
+// spec.memory) and how many: spec.cards, else one.
+func (s GPUReservationSpec) WholeCards() (int32, bool) {
+	switch {
+	case s.Memory != nil:
+		return 0, false
+	case s.Cards != nil:
+		return *s.Cards, true
+	}
+	return 1, true
+}
+
+// SliceSize is spec.memory, or zero on a request of whole cards.
+func (s GPUReservationSpec) SliceSize() resource.Quantity {
+	if s.Memory == nil {
+		return resource.Quantity{}
+	}
+	return s.Memory.DeepCopy()
 }
 
 // GPUReservationPhase is the lifecycle phase of a GPUReservation.
@@ -162,6 +199,19 @@ const (
 	// extended); Unknown (SettingsUnreadable). Set on admitted reservations
 	// that are not active Lifetimes. Renewal is held while it is not True.
 	ConditionDurationAllowed = "DurationAllowed"
+	// ConditionIdle tells whether the reservation's GPU has had no activity
+	// for the idle threshold (the setting idleThreshold). True (NoActivity);
+	// False (Active); Unknown (SourceUnavailable) while its usage cannot be
+	// measured. Absent when the controller has no activity source. It flags
+	// only: nothing is released.
+	ConditionIdle = "Idle"
+)
+
+// Reasons of condition Idle.
+const (
+	ReasonNoActivity        = "NoActivity"
+	ReasonActive            = "Active"
+	ReasonSourceUnavailable = "SourceUnavailable"
 )
 
 // Condition reasons of a GPUReservation.
@@ -284,6 +334,18 @@ const (
 	// ReasonShortened is the reason of the Normal event recorded when a
 	// change of spec.duration moves the expiry earlier.
 	ReasonShortened = "Shortened"
+	// ReasonTooManyCards is a terminal (Failed) reason of condition Reserved:
+	// no node of the whole-card pool holds spec.cards cards.
+	ReasonTooManyCards = "TooManyCards"
+	// ReasonPoolModeMismatch is a terminal (Failed) reason of condition
+	// Reserved for a reservation without a claim: it asks for a size on a
+	// whole-card pool, or for cards on a sliced pool (a pool whose mode
+	// changed, or a write admission did not see).
+	ReasonPoolModeMismatch = "PoolModeMismatch"
+	// ReasonCardMemoryUnknown is a pending reason of condition Reserved: the
+	// cards of the whole-card pool differ in memory, so what a request of
+	// whole cards counts against the quota is not known; it waits.
+	ReasonCardMemoryUnknown = "CardMemoryUnknown"
 	// ReasonNoLevel means the namespace carries no GPU service level, or one
 	// that is not configured: a new reservation is refused (condition
 	// Reserved, phase Failed); for an admitted one it is the PoolAccess False
@@ -350,6 +412,14 @@ type GPUReservationStatus struct {
 	// +optional
 	Device string `json:"device,omitempty"`
 
+	// Devices are every allocated device, for a reservation of several
+	// whole cards; device, resourcePool, model and card keep the first one.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=8
+	// +kubebuilder:validation:items:MaxLength=128
+	Devices []string `json:"devices,omitempty"`
+
 	// ResourcePool is the driver's resource pool that holds the allocated
 	// device, usually the node. Device names are unique only within a
 	// resource pool, so a node-local driver reuses them on every node.
@@ -408,6 +478,11 @@ type GPUReservationStatus struct {
 	// +listType=set
 	Consumers []string `json:"consumers,omitempty"`
 
+	// Usage is what the reservation does with its GPU, as the controller's
+	// activity source measures it. Absent when no source is configured.
+	// +optional
+	Usage *GPUReservationUsage `json:"usage,omitempty"`
+
 	// ObservedGeneration is the generation the status was computed from.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
@@ -417,6 +492,53 @@ type GPUReservationStatus struct {
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// GPUReservationUsage is the GPU use of a reservation over its life. The
+// figures are written at most every 5 minutes, and at once when the idle
+// state, a peak or the suggested size changes.
+type GPUReservationUsage struct {
+	// PeakGPUPercent is the highest GPU activity seen, in percent.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=100
+	PeakGPUPercent *int32 `json:"peakGPUPercent,omitempty"`
+	// AverageGPUPercent is the mean GPU activity over the time measured.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=100
+	AverageGPUPercent *int32 `json:"averageGPUPercent,omitempty"`
+	// PeakMemory is the highest GPU memory used.
+	// +optional
+	PeakMemory *resource.Quantity `json:"peakMemory,omitempty"`
+	// GPUSeconds is the activity-weighted time measured (mean percent times
+	// the time, over 100). Best effort: a controller restart loses at most 5
+	// minutes of it.
+	// +optional
+	GPUSeconds int64 `json:"gpuSeconds,omitempty"`
+	// ObservedSeconds is the time measured.
+	// +optional
+	ObservedSeconds int64 `json:"observedSeconds,omitempty"`
+	// LastActivity is the end of the last measured window with GPU activity
+	// (a peak of 1 % or more).
+	// +optional
+	LastActivity *metav1.Time `json:"lastActivity,omitempty"`
+	// IdleSince is when the current stretch without GPU activity began;
+	// absent while the GPU is in use. A gap in the measurements restarts it.
+	// +optional
+	IdleSince *metav1.Time `json:"idleSince,omitempty"`
+	// SuggestedSize is the smallest size the pool offers that holds
+	// peakMemory, when it is smaller than the reserved size. Absent before
+	// any GPU activity.
+	// +optional
+	SuggestedSize *resource.Quantity `json:"suggestedSize,omitempty"`
+	// SampledAt is the end of the last measured window.
+	// +optional
+	SampledAt *metav1.Time `json:"sampledAt,omitempty"`
+	// UnknownSince is when the measurements of this reservation stopped:
+	// the source is unavailable or reports nothing for its device.
+	// +optional
+	UnknownSince *metav1.Time `json:"unknownSince,omitempty"`
 }
 
 // GPUReservation assigns a GPU slice to a namespace for a limited time.
@@ -429,10 +551,13 @@ type GPUReservationStatus struct {
 // +kubebuilder:printcolumn:name="Approval",type=string,JSONPath=`.spec.approval.decision`,priority=1
 // +kubebuilder:printcolumn:name="Pool",type=string,JSONPath=`.spec.pool`
 // +kubebuilder:printcolumn:name="Memory",type=string,JSONPath=`.spec.memory`
+// +kubebuilder:printcolumn:name="Cards",type=integer,JSONPath=`.spec.cards`
 // +kubebuilder:printcolumn:name="Model",type=string,JSONPath=`.status.model`,priority=1
 // +kubebuilder:printcolumn:name="GPU",type=string,JSONPath=`.status.readableDevice`
 // +kubebuilder:printcolumn:name="Device",type=string,JSONPath=`.status.device`,priority=1
 // +kubebuilder:printcolumn:name="Expires",type=string,JSONPath=`.status.expiresAt`
+// +kubebuilder:printcolumn:name="Idle",type=string,JSONPath=`.status.conditions[?(@.type=="Idle")].status`,priority=1
+// +kubebuilder:printcolumn:name="Peak",type=string,JSONPath=`.status.usage.peakMemory`,priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 type GPUReservation struct {
 	metav1.TypeMeta   `json:",inline"`

@@ -17,7 +17,6 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -309,7 +308,7 @@ func TestPolicyGPUReservationSizes(t *testing.T) {
 	ns := policyNamespace(t, true, nil)
 	create := func(pool, memory string) error {
 		ga := plainAssignment(ns, "size", time.Hour)
-		ga.Spec.Pool, ga.Spec.Memory = pool, resource.MustParse(memory)
+		ga.Spec.Pool, ga.Spec.Memory = pool, sliceOf(memory)
 		return alice.Create(testCtx(t), ga, client.DryRunAll)
 	}
 	// The API server reads the parameters asynchronously.
@@ -377,7 +376,7 @@ func TestPoolPolicyUnpublishedSizes(t *testing.T) {
 		t.Fatal(err)
 	}
 	ga := plainAssignment(ns, "unpublished", time.Hour)
-	ga.Spec.Pool, ga.Spec.Memory = extra, resource.MustParse("30Gi")
+	ga.Spec.Pool, ga.Spec.Memory = extra, sliceOf("30Gi")
 	eventually(t, waitTimeout, "30Gi on a pool without a GPUPool admitted", func(ctx context.Context) (bool, string) {
 		err := alice.Create(ctx, ga.DeepCopy(), client.DryRunAll)
 		return err == nil, fmt.Sprint(err)
@@ -417,7 +416,7 @@ func TestPoolPolicyUnlistedPoolNotAdmitted(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = adminClient.Delete(context.Background(), gp) })
 	ga := plainAssignment(ns, "unlisted", time.Hour)
-	ga.Spec.Pool, ga.Spec.Memory = name, resource.MustParse("20Gi")
+	ga.Spec.Pool, ga.Spec.Memory = name, sliceOf("20Gi")
 	wantDeniedWith(t, "a pool with a GPUPool but not listed", alice.Create(ctx, ga, client.DryRunAll),
 		"spec.pool "+name+" is not offered; pools: "+testPoolList)
 }
@@ -539,7 +538,7 @@ func TestPolicyGPUReservationSizeUpdates(t *testing.T) {
 	ctx := testCtx(t)
 
 	ga := plainAssignment(ns, "resized", time.Hour)
-	ga.Spec.Pool, ga.Spec.Memory = testPoolB, resource.MustParse("40Gi")
+	ga.Spec.Pool, ga.Spec.Memory = testPoolB, sliceOf("40Gi")
 	if err := alice.Create(ctx, ga); err != nil {
 		t.Fatalf("create 40Gi on pool b: %v", err)
 	}
@@ -550,7 +549,7 @@ func TestPolicyGPUReservationSizeUpdates(t *testing.T) {
 		mutate func(*v1alpha1.GPUReservation)
 		want   string
 	}{
-		{"memory to a size not offered", func(g *v1alpha1.GPUReservation) { g.Spec.Memory = resource.MustParse("30Gi") }, "memory is immutable"},
+		{"memory to a size not offered", func(g *v1alpha1.GPUReservation) { g.Spec.Memory = sliceOf("30Gi") }, "memory is immutable"},
 		{"pool to one without the size", func(g *v1alpha1.GPUReservation) { g.Spec.Pool = testDeviceClass }, "pool is immutable"},
 	} {
 		err := updateAs(ctx, alice, ga, tc.mutate)
@@ -570,7 +569,7 @@ func TestPolicyGPUReservationSizeUpdates(t *testing.T) {
 	// An administrator switches pool b off.
 	setPoolEnabled(t, testPoolB, false)
 	probe := plainAssignment(ns, "probe", time.Hour)
-	probe.Spec.Pool, probe.Spec.Memory = testPoolB, resource.MustParse("40Gi")
+	probe.Spec.Pool, probe.Spec.Memory = testPoolB, sliceOf("40Gi")
 	eventually(t, waitTimeout, "admission sees the pool switched off", func(ctx context.Context) (bool, string) {
 		err := alice.Create(ctx, probe.DeepCopy(), client.DryRunAll)
 		return err != nil && strings.HasSuffix(err.Error(), poolOffDenial(testPoolB)), fmt.Sprint(err)
