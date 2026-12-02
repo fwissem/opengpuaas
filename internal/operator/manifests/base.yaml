@@ -389,6 +389,14 @@ spec:
     - jsonPath: .status.expiresAt
       name: Expires
       type: string
+    - jsonPath: .status.conditions[?(@.type=="Idle")].status
+      name: Idle
+      priority: 1
+      type: string
+    - jsonPath: .status.usage.peakMemory
+      name: Peak
+      priority: 1
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -688,6 +696,76 @@ spec:
                   and they can then no longer be renewed (condition TeamAccess).
                 maxLength: 63
                 type: string
+              usage:
+                description: |-
+                  Usage is what the reservation does with its GPU, as the controller's
+                  activity source measures it. Absent when no source is configured.
+                properties:
+                  averageGPUPercent:
+                    description: AverageGPUPercent is the mean GPU activity over the
+                      time measured.
+                    format: int32
+                    maximum: 100
+                    minimum: 0
+                    type: integer
+                  gpuSeconds:
+                    description: |-
+                      GPUSeconds is the activity-weighted time measured (mean percent times
+                      the time, over 100). Best effort: a controller restart loses at most 5
+                      minutes of it.
+                    format: int64
+                    type: integer
+                  idleSince:
+                    description: |-
+                      IdleSince is when the current stretch without GPU activity began;
+                      absent while the GPU is in use. A gap in the measurements restarts it.
+                    format: date-time
+                    type: string
+                  lastActivity:
+                    description: |-
+                      LastActivity is the end of the last measured window with GPU activity
+                      (a peak of 1 % or more).
+                    format: date-time
+                    type: string
+                  observedSeconds:
+                    description: ObservedSeconds is the time measured.
+                    format: int64
+                    type: integer
+                  peakGPUPercent:
+                    description: PeakGPUPercent is the highest GPU activity seen,
+                      in percent.
+                    format: int32
+                    maximum: 100
+                    minimum: 0
+                    type: integer
+                  peakMemory:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: PeakMemory is the highest GPU memory used.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  sampledAt:
+                    description: SampledAt is the end of the last measured window.
+                    format: date-time
+                    type: string
+                  suggestedSize:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: |-
+                      SuggestedSize is the smallest size the pool offers that holds
+                      peakMemory, when it is smaller than the reserved size. Absent before
+                      any GPU activity.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  unknownSince:
+                    description: |-
+                      UnknownSince is when the measurements of this reservation stopped:
+                      the source is unavailable or reports nothing for its device.
+                    format: date-time
+                    type: string
+                type: object
             type: object
         required:
         - spec
@@ -1667,6 +1745,7 @@ subjects:
 apiVersion: v1
 data:
   controllerServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-controller
+  idleThreshold: 4h
   levelLabel: opengpuaas.io/level
   levels: default,gold,premium
   maxDuration: 168h
@@ -3009,6 +3088,18 @@ spec:
     messageExpression: '"namespace " + request.namespace + " has no team: ask a cluster
       administrator to set the label " + params.data.teamLabel'
     reason: Forbidden
+  - expression: '!variables.specChanged || variables.team == "" || variables.shortened
+      || (!variables.isCreate && variables.approvalChanged) || variables.levelKnown'
+    message: 'this namespace has no GPU service level: ask a cluster administrator
+      to set the level label'
+    messageExpression: '!variables.levelsValid ? "the levels parameter is invalid:
+      ask a cluster administrator" : variables.level == "" ? "namespace " + request.namespace
+      + " has no GPU service level: ask a cluster administrator to set the label "
+      + params.data.levelLabel + " (levels: " + variables.levels.join(", ") + ")"
+      : "namespace " + request.namespace + " has the GPU service level " + variables.level
+      + ", which is not one of " + variables.levels.join(", ") + ": ask a cluster
+      administrator to set the label " + params.data.levelLabel'
+    reason: Forbidden
   - expression: '!variables.renewal || variables.team == "" || variables.oldTeam ==
       "" || variables.oldTeam == variables.team'
     message: 'the namespace moved to another team: this reservation cannot be renewed;
@@ -3128,8 +3219,21 @@ spec:
   - expression: '("levels" in params.data ? params.data.levels : "").split(",").map(l,
       l.trim()).filter(l, l != "")'
     name: levels
-  - expression: variables.level != "" && variables.level in variables.levels
+  - expression: '("levels" in params.data ? params.data.levels : "").split(",").map(l,
+      l.trim())'
+    name: levelItems
+  - expression: size(variables.levelItems) <= 8 && variables.levelItems.all(l, l !=
+      "") && variables.levelItems.all(l, variables.levelItems.filter(m, m == l).size()
+      == 1)
+    name: levelsValid
+  - expression: variables.levelsValid && variables.level != "" && variables.level
+      in variables.levels
     name: levelKnown
+  - expression: '!variables.isCreate && variables.durationChanged && variables.durationValid
+      && variables.oldDurationValid && duration(object.spec.duration) < duration(oldObject.spec.duration)
+      && (has(object.spec.kind) ? object.spec.kind : "") == (has(oldObject.spec.kind)
+      ? oldObject.spec.kind : "")'
+    name: shortened
   - expression: '"timedMaximum." + variables.level'
     name: maxKey
   - expression: 'variables.levelKnown && variables.maxKey in params.data ? params.data[variables.maxKey]

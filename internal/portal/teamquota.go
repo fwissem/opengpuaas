@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -307,6 +308,11 @@ func renewalHolds(ga *v1alpha1.GPUReservation, expires string) []string {
 		switch {
 		case c.Status == metav1.ConditionUnknown:
 			out = append(out, "Renewal held: whether the pool is open to the team cannot be checked now.")
+		case c.Status == metav1.ConditionFalse && waiting &&
+			(c.Reason == v1alpha1.ReasonBelowLevel || c.Reason == v1alpha1.ReasonNoLevel) && c.Message != "":
+			// The controller's words name the levels, the namespace and the
+			// label key, which the portal does not read (7k5).
+			out = append(out, strings.TrimSuffix(c.Message, ".")+".")
 		case c.Status == metav1.ConditionFalse && waiting:
 			out = append(out, pools.NotOpenMessage(ga.Spec.Pool, ga.Status.Team, c.Reason, pools.LevelFacts{})+".")
 		case c.Status == metav1.ConditionFalse && c.Reason == v1alpha1.ReasonSwitchedOff:

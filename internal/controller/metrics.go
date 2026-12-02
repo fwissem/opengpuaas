@@ -27,6 +27,19 @@ const (
 	metricExpiryDeleted      = "opengpuaas_expiry_assignments_deleted_total"
 	metricPoolInfo           = "opengpuaas_pool_info"
 
+	// The activity source (--activity-source): its health, its polls and the
+	// join of allocated devices to its readings.
+	metricActivitySourceUp         = "opengpuaas_activity_source_up"
+	metricActivitySourceInfo       = "opengpuaas_activity_source_info"
+	metricActivityPolls            = "opengpuaas_activity_polls_total"
+	metricActivityPollDuration     = "opengpuaas_activity_poll_duration_seconds"
+	metricActivityDevicesUnmatched = "opengpuaas_activity_devices_unmatched"
+
+	// Values of the result label of metricActivityPolls.
+	pollOK          = "ok"
+	pollError       = "error"
+	pollSignalError = "signal_error"
+
 	// Values of the state label of metricPoolDevices.
 	stateTotal = "total"
 	stateFree  = "free"
@@ -79,6 +92,31 @@ var (
 		Name: metricFullCardOnlyCards,
 		Help: "Cards of a GPU pool reserved for whole-card use (fullCardOnly.<pool> of the policy parameters) that the pool has: they take requests of their full size only.",
 	}, []string{"pool"})
+
+	// The source gauges have no label: a vector without labels serves no
+	// series until it is set, so a controller with no source serves none and
+	// an alert on source_up == 0 stays silent there.
+	activitySourceUp = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: metricActivitySourceUp,
+		Help: "1 after a successful read of the activity source, 0 after a failed one. No series without a source.",
+	}, nil)
+	activitySourceInfo = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: metricActivitySourceInfo,
+		Help: "Always 1, labelled with the activity source the controller runs with (--activity-source): none or simulated.",
+	}, []string{"source"})
+	activityPolls = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: metricActivityPolls,
+		Help: "Polls of the activity source, by result: ok; error (the source or the cache could not be read); signal_error (the source was read, but the reservations due for a status write could not all be handed to the reconciler before the poll's deadline).",
+	}, []string{"result"})
+	activityPollDuration = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Name:    metricActivityPollDuration,
+		Help:    "Duration of one poll of the activity source: the cache reads and the source's read.",
+		Buckets: []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20},
+	})
+	activityDevicesUnmatched = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: metricActivityDevicesUnmatched,
+		Help: "Allocated devices of the reservations whose usage was unknown in the last successful poll: a device the attributes cannot name, or one the source does not report.",
+	}, nil)
 )
 
 // rejectionReasons are the values of the reason label of metricRequestsRejected.
@@ -87,12 +125,14 @@ var rejectionReasons = []string{
 	v1alpha1.ReasonOverQuota, v1alpha1.ReasonOverNamespaceCap,
 	v1alpha1.ReasonPoolNotOpen, v1alpha1.ReasonNamespaceResourceQuota,
 	v1alpha1.ReasonRejected, v1alpha1.ReasonNoTeamLabel, v1alpha1.ReasonMarkingTooLarge,
+	v1alpha1.ReasonNoLevel, v1alpha1.ReasonBelowLevel,
 	v1alpha1.ReasonTooManyCards, v1alpha1.ReasonPoolModeMismatch, v1alpha1.ReasonCardMemoryUnknown,
 }
 
 func init() {
 	metrics.Registry.MustRegister(poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength, fullCardOnlyCards,
-		expiryPodsStopped, expiryDeleted, poolInfo)
+		expiryPodsStopped, expiryDeleted, poolInfo,
+		activitySourceUp, activitySourceInfo, activityPolls, activityPollDuration, activityDevicesUnmatched)
 	// Every reason starts at zero, so a rate is defined before the first refusal.
 	for _, r := range rejectionReasons {
 		requestsRejected.WithLabelValues(r)
@@ -195,6 +235,22 @@ func MetricNames() []string {
 		metricFullCardOnlyCards, metricExpiryPodsStopped, metricExpiryDeleted, metricPoolInfo,
 		metricAssignments, metricAssignmentsExpiring, metricAssignmentsExpired,
 		metricTeamQuotaLimit, metricTeamQuotaUsed, metricTeamPoolOpen, metricNamespaceQuotaUsed, metricNamespaceCap,
+		metricNamespacesByLevel,
 		metricTimeToReserved + "_bucket", metricTimeToReserved + "_sum", metricTimeToReserved + "_count",
+		metricReservationsIdle, metricReservationsUnknown, metricReservationsOversized,
+		metricActivitySourceUp, metricActivitySourceInfo, metricActivityPolls, metricActivityDevicesUnmatched,
+		metricActivityPollDuration + "_bucket", metricActivityPollDuration + "_sum", metricActivityPollDuration + "_count",
 	}
+}
+
+// initActivityMetrics records the source the controller runs with and, with
+// one, starts its poll counters at zero.
+func initActivityMetrics(source string) {
+	activitySourceInfo.WithLabelValues(source).Set(1)
+	if source == ActivityNone {
+		return
+	}
+	activityPolls.WithLabelValues(pollOK)
+	activityPolls.WithLabelValues(pollError)
+	activityPolls.WithLabelValues(pollSignalError)
 }

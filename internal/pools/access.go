@@ -32,8 +32,8 @@ type Access struct {
 }
 
 // AnyLevel is the namespace rank that opens what the highest level opens:
-// for the team-wide readers (the GPUTeam status, the metrics), and for every
-// caller until the levels are enforced.
+// for the portal until its views read the levels (7k5). The team-wide
+// readers (the GPUTeam status, the metrics) use teams.Levels.HighestRank.
 const AnyLevel = math.MaxInt
 
 // The words for a pool closed to a team, shared by the controller (its Pending
