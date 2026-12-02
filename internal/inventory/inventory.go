@@ -12,6 +12,7 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	dracel "k8s.io/dynamic-resource-allocation/cel"
+	"k8s.io/utils/ptr"
 )
 
 // MemoryCapacity is the device capacity that gives a device's size.
@@ -310,6 +311,15 @@ type Pool struct {
 	Sizes []Size
 	// Cards are the cards that hold the pool's devices, sorted by ID.
 	Cards []Card
+	// ClassHasConfig tells that the DeviceClass carries a device
+	// configuration (time-slicing or MPS, for instance): the sharing policy
+	// (decision 15) allows none on a pool class.
+	ClassHasConfig bool
+	// SharedDevices is the number of devices of the driver, whether the
+	// class selects them or not, that the driver lets several requests
+	// allocate (Device.AllowMultipleAllocations). A cluster without the
+	// feature gate publishes none.
+	SharedDevices int
 }
 
 // Size returns the pool's entry for a memory size.
@@ -459,7 +469,12 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 		}
 	}
 
-	p := &Pool{Name: class.Name, Driver: driver}
+	p := &Pool{Name: class.Name, Driver: driver, ClassHasConfig: len(class.Spec.Config) > 0}
+	for _, sd := range devices {
+		if ptr.Deref(sd.dev.AllowMultipleAllocations, false) {
+			p.SharedDevices++
+		}
+	}
 	sizes := map[string]*Size{}
 	cards := map[string]*Card{}
 	models := map[string]bool{}
