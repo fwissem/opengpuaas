@@ -482,7 +482,7 @@ func sharingStatus(t *testing.T, name string, class func(*resourcev1.DeviceClass
 		}
 		t.Cleanup(func() { _ = adminClient.Delete(context.Background(), o) })
 	}
-	f := newStartFixture(t, map[string]string{})
+	f := newStartFixture(t)
 	f.p.pools = append(slices.Clone(testPools), name)
 	rec := &statusRecorder{Client: adminClient}
 	f.p.writer = rec
