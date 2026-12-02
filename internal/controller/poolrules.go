@@ -246,8 +246,9 @@ func (r *GPUReservationReconciler) applyPoolRules(ga *v1alpha1.GPUReservation, s
 }
 
 // heldOfTeamForClaim maps a claim gone to the Reserved and Expired
-// reservations of its pool in the current team of its namespace, whose
-// WithinQuota may clear now that the team holds less.
+// reservations of its pool in the current team of its namespace, and to
+// those flagged WithinQuota=False whatever their phase, whose WithinQuota may
+// clear now that the team holds less.
 func (r *GPUReservationReconciler) heldOfTeamForClaim(ctx context.Context, obj client.Object) []reconcile.Request {
 	claim, ok := obj.(*resourcev1.ResourceClaim)
 	if !ok {
@@ -287,7 +288,8 @@ func (r *GPUReservationReconciler) heldOfTeamForClaim(ctx context.Context, obj c
 	var reqs []reconcile.Request
 	for _, ga := range list.Items {
 		held := ga.Status.Phase == v1alpha1.PhaseReserved || ga.Status.Phase == v1alpha1.PhaseExpired
-		if held && team(ga.Namespace) == want {
+		flagged := meta.IsStatusConditionFalse(ga.Status.Conditions, v1alpha1.ConditionWithinQuota)
+		if (held || flagged) && team(ga.Namespace) == want {
 			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&ga)})
 		}
 	}

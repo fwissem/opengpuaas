@@ -656,3 +656,40 @@ func TestAssignmentsOfPoolByIndex(t *testing.T) {
 		t.Errorf("selector %q and %d requests, want %q and 1", selector, len(reqs), want)
 	}
 }
+
+// TestHeldOfTeamForClaimRequeuesOverQuota: a claim gone requeues the
+// team's Reserved reservations of the pool and every one still flagged
+// WithinQuota=False, a Pending one included, so that a stale "over its
+// limit" clears; other reservations and other teams' are left alone.
+func TestHeldOfTeamForClaimRequeuesOverQuota(t *testing.T) {
+	const pool, team = "gate.example.com", "gate-team"
+	ns := func(name, team string) corev1.Namespace {
+		return corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{teams.DefaultTeamKey: team}}}
+	}
+	in := func(name, namespace string, phase v1alpha1.GPUReservationPhase, reason string) v1alpha1.GPUReservation {
+		ga := queueAssignment(name, pool, 0, phase, reason)
+		ga.Namespace = namespace
+		return ga
+	}
+	reserved := in("reserved", "gate-a", v1alpha1.PhaseReserved, v1alpha1.ReasonReserved)
+	over := in("over", "gate-a", v1alpha1.PhasePending, v1alpha1.ReasonWaitingForAllocation)
+	setCondition(&over, v1alpha1.ConditionWithinQuota, metav1.ConditionFalse, v1alpha1.ReasonOverQuota, "over")
+	plain := in("plain", "gate-a", v1alpha1.PhasePending, v1alpha1.ReasonQueued)
+	other := in("other", "gate-b", v1alpha1.PhaseReserved, v1alpha1.ReasonReserved)
+	r := &GPUReservationReconciler{
+		client: gateReader{
+			namespaces:  []corev1.Namespace{ns("gate-a", team), ns("gate-b", "another")},
+			assignments: []v1alpha1.GPUReservation{reserved, over, plain, other},
+		},
+		teamPublisher: NewTeamPublisher(nil, nil, types.NamespacedName{}),
+	}
+	gone := buildClaim(&reserved, pool, pool, nil)
+	var got []string
+	for _, req := range r.heldOfTeamForClaim(context.Background(), gone) {
+		got = append(got, req.Name)
+	}
+	slices.Sort(got)
+	if want := []string{"over", "reserved"}; !slices.Equal(got, want) {
+		t.Errorf("requeued %v, want %v", got, want)
+	}
+}
