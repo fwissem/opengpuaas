@@ -877,3 +877,43 @@ func TestPortalNoLevelMessage(t *testing.T) {
 		t.Errorf("team-b at an unknown level:\n%s", textOf(card))
 	}
 }
+
+// TestLevelsUnreadable (7k5 review, code-review 2, security L5): service
+// level settings that cannot be read are not "no level": My namespaces and
+// Assign say they cannot be read now, a write answers 503 and creates
+// nothing, and one log line names the key.
+func TestLevelsUnreadable(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, key, value string }{
+		{"levels unparseable", teams.ParamLevels, "default,,gold"},
+		{"no level key", teams.ParamLevelLabel, ""},
+		{"a Timed maximum unparseable", "timedMaximum.default", "soon"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			s.kube.mu.Lock()
+			if tc.value == "" {
+				delete(s.kube.params.Data, tc.key)
+			} else {
+				s.kube.params.Data[tc.key] = tc.value
+			}
+			s.kube.mu.Unlock()
+			card := textOf(cardOf(t, namespacesBody(t, s), "team-b"))
+			if !strings.Contains(card, textLevelsUnreadable) || strings.Contains(card, "has no GPU service level") {
+				t.Errorf("My namespaces:\n%s", card)
+			}
+			if n := strings.Count(s.logs.String(), "the service levels cannot be read"); n != 1 || !strings.Contains(s.logs.String(), `"key":"`+tc.key+`"`) {
+				t.Errorf("%d log lines naming the key %s:\n%s", n, tc.key, s.logs.String())
+			}
+			body := textOf(mainContent(s.do("GET", "/assign?namespace=team-b", "alice").Body.String()))
+			if !strings.Contains(body, textLevelsUnreadable) || strings.Contains(body, "Show sizes") {
+				t.Errorf("Assign:\n%s", body)
+			}
+			rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-a", "20Gi", "1"), true)
+			if rec.Code != http.StatusServiceUnavailable || !strings.Contains(textOf(rec.Body.String()), textLevelsUnreadable) || len(s.kube.created) != 0 {
+				t.Errorf("POST: %d (created %d) %s", rec.Code, len(s.kube.created), textOf(mainContent(rec.Body.String())))
+			}
+		})
+	}
+}

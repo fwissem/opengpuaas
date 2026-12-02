@@ -56,6 +56,10 @@ func textNoLevel(team string) string {
 	return "This namespace belongs to team " + team + " but has no GPU service level, so it has no GPU access. An administrator sets the level; you cannot set it yourself."
 }
 
+// textLevelsUnreadable is what the pages show, and a write's refusal (503),
+// while the service level settings of the policy parameters cannot be read.
+const textLevelsUnreadable = "The service levels cannot be read now, so no GPU can be requested or changed. Try again in a moment; if it keeps happening, tell an administrator."
+
 // textTeamDisabled is the refusal of a new assignment or a renewal in a team
 // an administrator switched off.
 func textTeamDisabled(team string) string {
