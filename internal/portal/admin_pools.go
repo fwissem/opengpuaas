@@ -446,7 +446,7 @@ func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alph
 		if i := slices.IndexFunc(objs, func(o v1alpha1.GPUPool) bool { return o.Name == pv.Name }); i >= 0 {
 			o := &objs[i]
 			row.Exists, row.DisplayName, row.Version = true, o.Spec.DisplayName, o.ResourceVersion
-			row.Enabled, row.Default, row.WholeCard = o.Spec.Enabled, o.Spec.Default, o.Spec.WholeCard()
+			row.Enabled, row.Default, row.WholeCard = o.Spec.Enabled, o.Spec.Default, o.Spec.IsWholeCard()
 			row.QuotaField, row.QuotaText = gbField(o.Spec.TeamQuota), gbText(o.Spec.TeamQuota)
 			row.Trail = trailRows(o)
 			row.ChangedSince, row.Changed = changedOutside(o)

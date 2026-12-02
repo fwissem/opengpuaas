@@ -36,7 +36,7 @@ func requireWholeCardPool(t *testing.T) {
 		if err := k8sClient.Get(ctx, client.ObjectKey{Name: wholeCardPool}, &gp); err != nil {
 			return false, err.Error()
 		}
-		return gp.Spec.WholeCard() && gp.Status.CardsPerNode == 2, fmt.Sprintf("mode %q, cardsPerNode %d", gp.Spec.Mode, gp.Status.CardsPerNode)
+		return gp.Spec.IsWholeCard() && gp.Status.CardsPerNode == 2, fmt.Sprintf("mode %q, cardsPerNode %d", gp.Spec.Mode, gp.Status.CardsPerNode)
 	})
 }
 

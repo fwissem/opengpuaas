@@ -26,8 +26,9 @@ func cardsAssignment(n int32) *v1alpha1.GPUReservation {
 }
 
 // TestWholeCardClaimShape: one exact request of N devices of the class,
-// selected on the card memory, with no alternatives, constraints,
-// configuration or annotations.
+// selected on the card memory, with no alternatives, constraints or
+// configuration; the card memory is recorded on the claim, which is checked
+// against it later (verifyClaim), whatever the pool's cards say by then.
 func TestWholeCardClaimShape(t *testing.T) {
 	const driver = "gpu-c.example.com"
 	for _, tt := range []struct {
@@ -36,8 +37,9 @@ func TestWholeCardClaimShape(t *testing.T) {
 	}{{2, 2}, {0, 1}, {v1alpha1.MaxWholeCards, v1alpha1.MaxWholeCards}} {
 		claim := buildWholeCardClaim(cardsAssignment(tt.n), "pool-c", driver, resource.MustParse("80Gi"))
 		d := claim.Spec.Devices
-		if len(d.Requests) != 1 || len(d.Constraints) != 0 || len(d.Config) != 0 || len(claim.Annotations) != 0 {
-			t.Fatalf("cards %d: claim %+v, want one request and nothing else", tt.n, claim)
+		if len(d.Requests) != 1 || len(d.Constraints) != 0 || len(d.Config) != 0 ||
+			!reflect.DeepEqual(claim.Annotations, map[string]string{AnnotationCardMemory: "80Gi"}) {
+			t.Fatalf("cards %d: claim %+v, want one request and the card memory annotation only", tt.n, claim)
 		}
 		r := d.Requests[0]
 		ex := r.Exactly
@@ -51,6 +53,30 @@ func TestWholeCardClaimShape(t *testing.T) {
 		}
 		if claim.Name != ClaimName("a") || claim.Namespace != "ns" || !reflect.DeepEqual(claim.Labels, objectLabels(cardsAssignment(tt.n))) {
 			t.Errorf("cards %d: claim metadata %+v", tt.n, claim.ObjectMeta)
+		}
+	}
+}
+
+// TestWholeCardClaimRebuiltFromItsAnnotation: an existing whole-card claim is
+// checked against the card memory recorded on it, in the form it was
+// written (80Gi or 85899345920), so a card memory read again since, unknown
+// or written differently, neither holds it back nor fails it; a claim whose
+// record is missing or garbled does not match.
+func TestWholeCardClaimRebuiltFromItsAnnotation(t *testing.T) {
+	const driver = "gpu-c.example.com"
+	for _, size := range []string{"80Gi", "85899345920"} {
+		have := buildWholeCardClaim(cardsAssignment(2), "pool-c", driver, resource.MustParse(size))
+		want := buildWholeCardClaim(cardsAssignment(2), "pool-c", driver, recordedCardMemory(have))
+		if diff := claimMismatch(have, want, driver, "uuid"); diff != "" {
+			t.Errorf("%s: %s", size, diff)
+		}
+	}
+	for _, record := range []string{"", "lots"} {
+		have := buildWholeCardClaim(cardsAssignment(2), "pool-c", driver, resource.MustParse("80Gi"))
+		have.Annotations[AnnotationCardMemory] = record
+		want := buildWholeCardClaim(cardsAssignment(2), "pool-c", driver, recordedCardMemory(have))
+		if diff := claimMismatch(have, want, driver, "uuid"); diff == "" {
+			t.Errorf("record %q: the claim matches", record)
 		}
 	}
 }

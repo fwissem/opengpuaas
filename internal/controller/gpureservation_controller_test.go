@@ -1367,7 +1367,7 @@ func TestPoolEnabledReadErrors(t *testing.T) {
 		{errors.New("connection refused"), false, true},
 	} {
 		r := &GPUReservationReconciler{client: poolGetClient{err: tt.err}}
-		on, err := r.poolEnabled(context.Background(), "p")
+		on, _, err := r.poolEnabled(context.Background(), "p")
 		if on != tt.on || (err != nil) != tt.bad {
 			t.Errorf("read error %v: on=%v err=%v, want on=%v error=%v", tt.err, on, err, tt.on, tt.bad)
 		}

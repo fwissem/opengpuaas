@@ -89,9 +89,9 @@ const (
 	PoolModeWholeCard PoolMode = "WholeCard"
 )
 
-// WholeCard reports whether the pool hands out whole cards; an empty mode
+// IsWholeCard reports whether the pool hands out whole cards; an empty mode
 // is Sliced.
-func (s GPUPoolSpec) WholeCard() bool { return s.Mode == PoolModeWholeCard }
+func (s GPUPoolSpec) IsWholeCard() bool { return s.Mode == PoolModeWholeCard }
 
 // GPUPoolStatus is written only by the controller, from the ResourceSlices
 // (Rule 2) and the spec.

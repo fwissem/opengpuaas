@@ -4,14 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
@@ -28,14 +29,16 @@ import (
 // buildWholeCardClaim returns the claim of a reservation of whole cards,
 // without owner reference: one exact request "gpu" for N devices of the
 // class whose memory is the card memory (the size of a device that consumes
-// its whole card), no alternatives, constraints or configuration.
+// its whole card), no alternatives, constraints or configuration. The card
+// memory is recorded in AnnotationCardMemory.
 func buildWholeCardClaim(ga *v1alpha1.GPUReservation, deviceClass, driver string, cardMemory resource.Quantity) *resourcev1.ResourceClaim {
 	n, _ := ga.Spec.WholeCards()
 	claim := &resourcev1.ResourceClaim{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      ClaimName(ga.Name),
-			Namespace: ga.Namespace,
-			Labels:    objectLabels(ga),
+			Name:        ClaimName(ga.Name),
+			Namespace:   ga.Namespace,
+			Labels:      objectLabels(ga),
+			Annotations: map[string]string{AnnotationCardMemory: cardMemory.String()},
 		},
 	}
 	claim.Spec.Devices.Requests = []resourcev1.DeviceRequest{{
@@ -59,21 +62,53 @@ func cardMemoryOf(pool *inventory.Pool) *resource.Quantity {
 	return nil
 }
 
-// poolMode reads spec.mode of the pool's GPUPool from the cache. A missing
-// GPUPool, or a kind the API server does not serve, is Sliced, as for
-// poolEnabled.
-func (r *GPUReservationReconciler) poolMode(ctx context.Context, pool string) (v1alpha1.PoolMode, error) {
-	var gp v1alpha1.GPUPool
-	if err := r.client.Get(ctx, client.ObjectKey{Name: pool}, &gp); err != nil {
-		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
-			return v1alpha1.PoolModeSliced, nil
+// recordedCardMemory is the card memory recorded on a whole-card claim
+// (AnnotationCardMemory); zero when missing or not a quantity, which then
+// matches no claim the controller builds.
+func recordedCardMemory(claim *resourcev1.ResourceClaim) resource.Quantity {
+	q, err := resource.ParseQuantity(claim.Annotations[AnnotationCardMemory])
+	if err != nil {
+		return resource.Quantity{}
+	}
+	return q
+}
+
+// poolClass reads the pool's DeviceClass, the reservation's spec.pool. A
+// nil class with a nil error means the status says why and retry says when
+// to look again.
+func (r *GPUReservationReconciler) poolClass(ctx context.Context, ga *v1alpha1.GPUReservation) (*resourcev1.DeviceClass, time.Duration, error) {
+	// Admission checked that the pool is offered; check again in case the
+	// controller was restarted with fewer pools.
+	className := ga.Spec.Pool
+	if !r.cfg.offersPool(className) {
+		r.setPending(ga, v1alpha1.ReasonUnknownPool, unknownPoolMessage(className, r.cfg.Pools))
+		return nil, 0, nil
+	}
+	var class resourcev1.DeviceClass
+	if err := r.client.Get(ctx, client.ObjectKey{Name: className}, &class); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.setPending(ga, v1alpha1.ReasonDeviceClassNotFound, fmt.Sprintf("device class %s does not exist", className))
+			return nil, missingClassRequeue, nil
 		}
-		return "", fmt.Errorf("get GPUPool %s: %w", pool, err)
+		return nil, 0, fmt.Errorf("get device class %s: %w", className, err)
 	}
-	if gp.Spec.WholeCard() {
-		return v1alpha1.PoolModeWholeCard, nil
+	return &class, 0, nil
+}
+
+// claimFor builds the claim the reservation asks for in the class, with its
+// owner reference: a size, or whole cards of cardMemory.
+func (r *GPUReservationReconciler) claimFor(ga *v1alpha1.GPUReservation, class *resourcev1.DeviceClass,
+	cardMemory resource.Quantity) (*resourcev1.ResourceClaim, error) {
+	var want *resourcev1.ResourceClaim
+	if _, whole := ga.Spec.WholeCards(); whole {
+		want = buildWholeCardClaim(ga, class.Name, DriverName(class), cardMemory)
+	} else {
+		want = buildClaim(ga, class.Name, DriverName(class), nil)
 	}
-	return v1alpha1.PoolModeSliced, nil
+	if err := controllerutil.SetControllerReference(ga, want, r.client.Scheme()); err != nil {
+		return nil, fmt.Errorf("set owner of claim %s: %w", want.Name, err)
+	}
+	return want, nil
 }
 
 // cardWord is "card" or "cards".

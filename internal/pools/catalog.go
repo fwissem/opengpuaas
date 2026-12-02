@@ -84,7 +84,7 @@ func NewCatalog(listed []string, objs []v1alpha1.GPUPool, invs map[string]*inven
 
 func newPool(name string, spec v1alpha1.GPUPoolSpec, inv *inventory.Pool) Pool {
 	p := Pool{Name: name, Enabled: spec.Enabled, Default: spec.Default, Inventory: inv, Mode: v1alpha1.PoolModeSliced}
-	if spec.WholeCard() {
+	if spec.IsWholeCard() {
 		p.Mode = v1alpha1.PoolModeWholeCard
 	}
 	if spec.TeamQuota != nil {

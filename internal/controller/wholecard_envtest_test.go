@@ -177,6 +177,23 @@ func addOddCardToPoolB(t *testing.T) func() {
 	return remove
 }
 
+// TestWholeCardClaimKeptWhenCardMemoryChanges: a card of another memory
+// joining the pool after a whole-card claim was made neither holds the
+// reservation back nor fails it: the claim is checked against the card
+// memory recorded on it, and the reservation reaches Reserved.
+func TestWholeCardClaimKeptWhenCardMemoryChanges(t *testing.T) {
+	wholeCardPoolB(t)
+	ga := createAssignment(t, newNamespace(t, true), "claim-kept", time.Hour, cardsOnPoolB(1))
+	waitHeld(t, ga)
+	addOddCardToPoolB(t)
+	waitGPUPool(t, testPoolB, "pool b's card memory unknown", func(gp *v1alpha1.GPUPool) bool { return gp.Status.CardMemory == nil })
+	got := reserveCards(t, ga, "gpu-0-full")
+	if hasCondition(got, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonCardMemoryUnknown) {
+		t.Errorf("reserved reservation says CardMemoryUnknown: %s", describe(got))
+	}
+	releaseAssignment(t, ga)
+}
+
 // TestWholeCardQuotaFailsClosed: once the pool's cards differ in memory, a
 // held whole card is not counted 0. Outside the pool's lock it is charged
 // the largest published size, so a renewal over a lowered limit is held
