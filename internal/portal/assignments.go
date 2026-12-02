@@ -219,11 +219,15 @@ func (s *Server) timed(ctx context.Context, ns string, params map[string]string)
 // namespace, its level or the parameters unreadable, the level not
 // configured): admission still applies the real limit, with its message.
 func timedOf(obj *corev1.Namespace, params map[string]string) (string, reservation.Timed) {
-	key := params[teams.ParamLevelLabel]
-	if obj == nil || key == "" {
+	if obj == nil {
 		return "", reservation.Timed{}
 	}
-	level := obj.Labels[key]
+	// The level key validated with the team keys, as the controller reads it.
+	keys, err := teams.ParseKeys(params[teams.ParamTeamLabel], params[teams.ParamOrgLabel], params[teams.ParamLevelLabel])
+	if err != nil || keys.Level == "" {
+		return "", reservation.Timed{}
+	}
+	level := keys.LevelOf(obj.Labels)
 	levels, err := teams.ParseLevels(params[teams.ParamLevels])
 	if err != nil || level == "" || !slices.Contains(levels, level) {
 		return level, reservation.Timed{}
