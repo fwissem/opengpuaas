@@ -113,6 +113,25 @@ type adminSettingsPage struct {
 	WithoutLevel                           int
 }
 
+// keysSpec is the spec of an OpenGPUaaS patch that sets the label keys, in
+// the order the page writes them; LevelLabel only when it changes.
+type keysSpec struct {
+	TeamLabel         string  `json:"teamLabel"`
+	OrganisationLabel string  `json:"organisationLabel"`
+	LevelLabel        *string `json:"levelLabel,omitempty"`
+}
+
+// ocPatch is the command that merges patch into the OpenGPUaaS cluster. The
+// values are validated keys, label values and durations: json.Marshal
+// writes them, and none holds the shell's single quote.
+func ocPatch(patch any) string {
+	data, err := json.Marshal(patch)
+	if err != nil {
+		return "" // cannot fail for strings, slices and maps of them
+	}
+	return `oc patch opengpuaas cluster --type merge -p '` + string(data) + `'`
+}
+
 // levelRow is a service level of the Settings page.
 type levelRow struct {
 	Name, Default, Maximum string
@@ -127,7 +146,7 @@ type levelRow struct {
 func levelSettings(keys teams.Keys, params map[string]string, metas []metav1.ObjectMeta, page *adminSettingsPage) {
 	page.LevelKey = keys.Level
 	if keys.Level != "" {
-		page.LevelPatch = `oc patch opengpuaas cluster --type merge -p '{"spec":{"levelLabel":"` + keys.Level + `"}}'`
+		page.LevelPatch = ocPatch(map[string]any{"spec": map[string]string{teams.ParamLevelLabel: keys.Level}})
 	}
 	levels, err := teams.ParseLevels(params[teams.ParamLevels])
 	if err != nil {
@@ -156,7 +175,7 @@ func levelSettings(keys teams.Keys, params map[string]string, metas []metav1.Obj
 		Maximum string `json:"timedMaximum,omitempty"`
 	}
 	spec := make([]level, 0, len(levels))
-	overlay := []string{teams.ParamLevelLabel + ": " + keys.Level, teams.ParamLevels + ": " + strings.Join(levels, ",")}
+	overlay := []string{teams.ParamLevelLabel + ": " + cmp.Or(keys.Level, `""`), teams.ParamLevels + ": " + strings.Join(levels, ",")}
 	text := func(d time.Duration) string {
 		if d == 0 {
 			return ""
@@ -176,11 +195,7 @@ func levelSettings(keys teams.Keys, params map[string]string, metas []metav1.Obj
 			overlay = append(overlay, reservation.MaximumKeyPrefix+l+": "+lv.Maximum)
 		}
 	}
-	// Label values and durations: nothing a JSON string or the shell's single quotes need to escape.
-	data, err := json.Marshal(map[string]any{"spec": map[string]any{"levels": spec}})
-	if err == nil {
-		page.LevelsPatch = `oc patch opengpuaas cluster --type merge -p '` + string(data) + `'`
-	}
+	page.LevelsPatch = ocPatch(map[string]any{"spec": map[string]any{teams.ParamLevels: spec}})
 	page.LevelsOverlay = strings.Join(overlay, "\n")
 }
 
@@ -314,15 +329,21 @@ func (s *Server) previewKeys(ctx context.Context, current, candidate teams.Keys,
 		switch {
 		case m.From.Team == "":
 			gained = append(gained, row)
+			continue
 		case m.To.Team == "":
 			lost = append(lost, row)
+			continue
 		case m.From.Team != m.To.Team:
 			moved = append(moved, row)
-		case m.From.Org != m.To.Org:
+			continue
+		}
+		// The same team: the organisation and the level may both move.
+		if m.From.Org != m.To.Org {
 			orgChanged = append(orgChanged, row)
-		default:
-			row.From, row.To = cmp.Or(m.From.Level, "no level"), cmp.Or(m.To.Level, "no level")
-			levelChanged = append(levelChanged, row)
+		}
+		if m.From.Level != m.To.Level {
+			levelChanged = append(levelChanged, settingsMove{Namespace: m.Namespace,
+				From: cmp.Or(m.From.Level, "no level"), To: cmp.Or(m.To.Level, "no level")})
 		}
 	}
 	p.Moves = []moveTable{
@@ -375,11 +396,11 @@ func (s *Server) previewKeys(ctx context.Context, current, candidate teams.Keys,
 	p.Flagged = newBounded(flagged)
 
 	// The level key only when this change moves it.
-	levelPart := ""
+	spec := keysSpec{TeamLabel: candidate.Team, OrganisationLabel: candidate.Org}
 	if candidate.Level != current.Level {
-		levelPart = fmt.Sprintf(`,"levelLabel":"%s"`, candidate.Level)
+		spec.LevelLabel = &candidate.Level
 	}
-	p.Patch = fmt.Sprintf(`oc patch opengpuaas cluster --type merge -p '{"spec":{"teamLabel":"%s","organisationLabel":"%s"%s}}'`, candidate.Team, candidate.Org, levelPart)
+	p.Patch = ocPatch(map[string]any{"spec": spec})
 	overlay := []string{"teamLabel: " + candidate.Team}
 	// The organisation line when it is set, or is switched off by this change.
 	switch {

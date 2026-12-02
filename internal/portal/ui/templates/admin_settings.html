@@ -18,7 +18,7 @@
 </section>
 <section class="card" id="levels">
   <div class="card-title"><h2>Service levels</h2></div>
-  <p class="muted">A namespace's level opens the pools of that level and of every lower one; the first level opens the default pools. A namespace without a configured level has no GPU access. A namespace's level is set on the <a href="/admin/namespaces">Namespaces</a> page; a pool's level and lifetime limit on the <a href="/admin/pools">Pools</a> page.</p>
+  <p class="muted">A namespace's level opens the pools of that level and of every lower one; the first level opens the default pools. A namespace without a configured level has no GPU access. A pool's level and lifetime limit on the <a href="/admin/pools">Pools</a> page.</p>
   <dl class="facts">
     <dt>Level label key</dt><dd>{{if .LevelKey}}<code>{{.LevelKey}}</code>{{else}}levels: off{{end}}</dd>
     {{if .WithoutLevel}}<dt>Namespaces with a team and no configured level</dt><dd>{{.WithoutLevel}}</dd>{{end}}
