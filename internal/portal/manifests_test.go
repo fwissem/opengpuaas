@@ -953,7 +953,7 @@ func TestPortalRole(t *testing.T) {
 		"resource.k8s.io/deviceclasses": read,
 		// The pools' names, sizes and switches the controller publishes (step 4);
 		// the Pools page writes the spec (step 6d): never create, delete or status.
-		"opengpuaas.io/gpupools": {"get", "list", "watch", "update", "patch"},
+		"opengpuaas.io/gpupools": {"get", "list", "watch", "update"},
 		// The portal reads namespaces and writes none (step 5b).
 		"/namespaces": read,
 		// Admin view, /admin: the history, and the events of admin writes.
@@ -963,7 +963,7 @@ func TestPortalRole(t *testing.T) {
 		"opengpuaas.io/gpureservations":             {"get", "list", "watch", "create", "update", "patch", "delete"},
 		// The Teams page creates a team's object on a first save and updates
 		// its spec (step 6d): never delete or status.
-		"opengpuaas.io/gputeams":               {"get", "list", "watch", "create", "update", "patch"},
+		"opengpuaas.io/gputeams":               {"get", "list", "watch", "create", "update"},
 		"oauth.openshift.io/oauthaccesstokens": {"get"},
 	}
 	banned := []string{"pods", "secrets", "configmaps", "resourceclaims", "resourceclaimtemplates", "resourcequotas"}

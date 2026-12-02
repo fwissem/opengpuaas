@@ -231,9 +231,9 @@ func TestPortalAdminTeamsAndPools(t *testing.T) {
 
 // TestPortalCannotDeleteTeamsOrCreatePools proves the portal's ServiceAccount
 // holds exactly the rights of the Pools and Teams pages and no more: it may
-// update and patch GPUPools and create, update and patch GPUTeams (the
+// update GPUPools and create and update GPUTeams (the
 // controls), but a SubjectAccessReview denies it delete on GPUTeams, create
-// and delete on GPUPools, and update and patch on both status subresources.
+// and delete on GPUPools, patch on both, and update and patch on both status subresources.
 func TestPortalCannotDeleteTeamsOrCreatePools(t *testing.T) {
 	portalSA := policyParameters(t)["portalServiceAccount"]
 	if portalSA == "" {
@@ -256,14 +256,16 @@ func TestPortalCannotDeleteTeamsOrCreatePools(t *testing.T) {
 		return sar
 	}
 	for _, c := range []struct{ verb, resource string }{
-		{"get", "gpupools"}, {"list", "gpupools"}, {"update", "gpupools"}, {"patch", "gpupools"},
-		{"get", "gputeams"}, {"list", "gputeams"}, {"create", "gputeams"}, {"update", "gputeams"}, {"patch", "gputeams"},
+		{"get", "gpupools"}, {"list", "gpupools"}, {"update", "gpupools"},
+		{"get", "gputeams"}, {"list", "gputeams"}, {"create", "gputeams"}, {"update", "gputeams"},
 	} {
 		if sar := review(c.verb, c.resource, ""); !sar.Status.Allowed {
 			t.Fatalf("the portal may not %s %s; the denials below would prove nothing: %s", c.verb, c.resource, sar.Status.Reason)
 		}
 	}
 	for _, c := range []struct{ verb, resource, subresource string }{
+		{"patch", "gputeams", ""},
+		{"patch", "gpupools", ""},
 		{"delete", "gputeams", ""},
 		{"deletecollection", "gputeams", ""},
 		{"create", "gpupools", ""},

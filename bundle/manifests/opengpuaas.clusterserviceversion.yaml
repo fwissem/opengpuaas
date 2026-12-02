@@ -110,7 +110,6 @@ spec:
           - watch
           - create
           - update
-          - patch
         - apiGroups:
           - opengpuaas.io
           resources:
@@ -128,7 +127,6 @@ spec:
           - watch
           - create
           - update
-          - patch
         - apiGroups:
           - opengpuaas.io
           resources:

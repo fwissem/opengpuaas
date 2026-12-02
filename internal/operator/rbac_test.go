@@ -267,7 +267,7 @@ func TestGPUPoolRights(t *testing.T) {
 		{"opengpuaas-portal", "gpupools", "watch", true},
 		{"opengpuaas-portal", "gpupools", "create", false},
 		{"opengpuaas-portal", "gpupools", "update", true},
-		{"opengpuaas-portal", "gpupools", "patch", true},
+		{"opengpuaas-portal", "gpupools", "patch", false},
 		{"opengpuaas-portal", "gpupools", "delete", false},
 		{"opengpuaas-portal", "gpupools", "deletecollection", false},
 		{"opengpuaas-portal", "gpupools/status", "update", false},
@@ -301,13 +301,15 @@ func TestGPUPoolRights(t *testing.T) {
 		if !holds(all, "gpupools/status", v) {
 			t.Errorf("the operator lacks %s on gpupools/status", v)
 		}
-		// The union: the portal's role grants them, so the operator must hold them.
-		if !holds(all, "gpupools", v) {
-			t.Errorf("the operator lacks %s on gpupools, which the portal's role grants", v)
-		}
 	}
-	if holds(all, "gpupools", "delete") {
-		t.Error("the operator holds delete on gpupools")
+	// The union: the portal's role grants update, so the operator must hold it; nobody grants patch or delete.
+	if !holds(all, "gpupools", "update") {
+		t.Error("the operator lacks update on gpupools, which the portal's role grants")
+	}
+	for _, v := range []string{"patch", "delete"} {
+		if holds(all, "gpupools", v) {
+			t.Errorf("the operator holds %s on gpupools", v)
+		}
 	}
 	// A named rule would not do: the API server checks get on every object.
 	if !slices.ContainsFunc(all, func(r rbacv1.PolicyRule) bool {
@@ -338,7 +340,7 @@ func TestGPUTeamRights(t *testing.T) {
 		{"opengpuaas-portal", "gputeams", "watch", true},
 		{"opengpuaas-portal", "gputeams", "create", true},
 		{"opengpuaas-portal", "gputeams", "update", true},
-		{"opengpuaas-portal", "gputeams", "patch", true},
+		{"opengpuaas-portal", "gputeams", "patch", false},
 		{"opengpuaas-portal", "gputeams", "delete", false},
 		{"opengpuaas-portal", "gputeams", "deletecollection", false},
 		{"opengpuaas-portal", "gputeams/status", "update", false},
@@ -364,13 +366,15 @@ func TestGPUTeamRights(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, v := range []string{"get", "list", "watch", "create", "update", "patch"} {
+	for _, v := range []string{"get", "list", "watch", "create", "update"} {
 		if !holds(all, "gputeams", v) {
 			t.Errorf("the operator lacks %s on gputeams", v)
 		}
 	}
-	if holds(all, "gputeams", "delete") {
-		t.Error("the operator holds delete on gputeams")
+	for _, v := range []string{"patch", "delete"} {
+		if holds(all, "gputeams", v) {
+			t.Errorf("the operator holds %s on gputeams", v)
+		}
 	}
 }
 
