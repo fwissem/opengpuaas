@@ -307,10 +307,12 @@ func TestPlatformPrometheusScrapes(t *testing.T) {
 	route := &unstructured.Unstructured{}
 	route.SetGroupVersionKind(schema.GroupVersionKind{Group: "route.openshift.io", Version: "v1", Kind: "Route"})
 	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: "openshift-monitoring", Name: "thanos-querier"}, route); err != nil {
+		// Skips here stay: platform monitoring is a platform capability, not the gate's environment (0.3 targets plain Kubernetes).
 		t.Skipf("no Route openshift-monitoring/thanos-querier (platform monitoring absent or not readable): %v", err)
 	}
 	host, _, _ := unstructured.NestedString(route.Object, "spec", "host")
 	if host == "" {
+		// Platform capability, see the skip above.
 		t.Skip("the Route openshift-monitoring/thanos-querier has no host")
 	}
 	// A kubeconfig that authenticates by certificate has no token for the
@@ -347,6 +349,7 @@ func TestPlatformPrometheusScrapes(t *testing.T) {
 	if _, err := ask(); err != nil {
 		var netErr net.Error
 		if errors.As(err, &netErr) {
+			// Platform capability, see the skip above.
 			t.Skipf("the Thanos querier at %s is not reachable from here: %v", host, err)
 		}
 	}
