@@ -225,7 +225,7 @@ func (p *usagePoller) window(gas []v1alpha1.GPUReservation, now time.Time) time.
 	}
 	var oldest time.Time
 	for i := range gas {
-		if u := gas[i].Status.Usage; measured(&gas[i]) && u != nil && u.SampledAt != nil && (oldest.IsZero() || u.SampledAt.Before(&metav1.Time{Time: oldest})) {
+		if u := gas[i].Status.Usage; measured(&gas[i]) && u != nil && u.SampledAt != nil && (oldest.IsZero() || u.SampledAt.Time.Before(oldest)) {
 			oldest = u.SampledAt.Time
 		}
 	}
