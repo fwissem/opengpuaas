@@ -10,6 +10,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // TestNamespacesPageReadsOncePerRequest: the API calls of My namespaces do
@@ -36,10 +38,12 @@ func TestNamespacesPageReadsOncePerRequest(t *testing.T) {
 	}
 	reader.mu.Unlock()
 	s.sar.mu.Unlock()
-	// A namespace's own maximum is read from the namespace object whatever
-	// its labels say.
+	// The maximum of a namespace's level is read from the namespace object
+	// (its level label) and the policy parameters (the annotation of 0.1 is
+	// gone: decision 25).
 	s.kube.mu.Lock()
-	s.kube.namespaces["many-00"].Annotations = map[string]string{AnnotationMaxDuration: "90m"}
+	s.kube.namespaces["many-00"].Labels[teams.DefaultLevelKey] = "gold"
+	s.kube.params.Data["timedDefault.gold"], s.kube.params.Data["timedMaximum.gold"] = "90m", "90m"
 	s.kube.mu.Unlock()
 
 	// The keys and the user's namespaces are cached across requests: warm

@@ -330,7 +330,7 @@ func TestAdminRenew(t *testing.T) {
 	path := "/admin/assignments/team-a/first/renew"
 
 	rec := s.adminPost(t, path, "root", renewForm(ga, "200h"), true)
-	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "exceeds the maximum of 168h") ||
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "exceeds the maximum of level default (168h") ||
 		!strings.Contains(rec.Body.String(), `<a href="/admin#team-a/first">Back to the Admin view</a>`) {
 		t.Fatalf("renew above the maximum: %d %s", rec.Code, rec.Body.String())
 	}
