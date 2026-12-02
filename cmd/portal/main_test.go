@@ -50,8 +50,6 @@ func TestFlagDefaults(t *testing.T) {
 		ProductAttribute:     "productName",
 		CardAttribute:        "parentUUID",
 		PolicyParams:         types.NamespacedName{Namespace: "opengpuaas", Name: "opengpuaas-policy-params"},
-		DefaultDuration:      24 * time.Hour,
-		MaxDuration:          168 * time.Hour,
 	}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("defaults = %+v, want %+v", cfg, want)
@@ -165,14 +163,16 @@ func TestOAuthClientFlag(t *testing.T) {
 	}
 }
 
-func TestDurationFlags(t *testing.T) {
-	cfg := parse(t, "--default-duration", "2h", "--max-duration", "72h")
-	if cfg.DefaultDuration != 2*time.Hour || cfg.MaxDuration != 72*time.Hour || cfg.Validate() != nil {
-		t.Fatalf("durations %s %s: %v", cfg.DefaultDuration, cfg.MaxDuration, cfg.Validate())
-	}
-	for _, args := range [][]string{{"--default-duration", "0s"}, {"--max-duration", "0s"}, {"--default-duration", "200h"}} {
-		if cfg := parse(t, args...); cfg.Validate() == nil {
-			t.Errorf("%v accepted", args)
+// TestDurationFlagsAreGone (replaces TestDurationFlags): the Timed default
+// and maximum are per service level, in the policy parameters (7k2); a
+// Deployment that still passes --default-duration or --max-duration fails
+// at start.
+func TestDurationFlagsAreGone(t *testing.T) {
+	for _, f := range []string{"--default-duration", "--max-duration"} {
+		fs := flag.NewFlagSet("portal", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		if _, err := parseFlags(fs, []string{"--pools", "gpu-pool", f, "24h"}); err == nil {
+			t.Errorf("%s accepted", f)
 		}
 	}
 }

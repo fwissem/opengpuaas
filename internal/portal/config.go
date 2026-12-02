@@ -30,11 +30,6 @@ const (
 	DefaultIdentityCacheTTL     = 60 * time.Second
 	DefaultNamespaceConcurrency = 8
 	DefaultRequestTimeout       = 15 * time.Second
-	// DefaultAssignmentDuration is the duration the Assign form proposes.
-	DefaultAssignmentDuration = 24 * time.Hour
-	// DefaultMaxDuration is the longest duration offered, the controller's
-	// default --max-duration.
-	DefaultMaxDuration = 168 * time.Hour
 
 	// MaxSARCacheTTL caps --sar-cache-ttl.
 	MaxSARCacheTTL = 5 * time.Minute
@@ -117,14 +112,6 @@ type Config struct {
 	// for the cards reserved for whole-card use (the portal never writes
 	// it). The zero name turns the reading off.
 	PolicyParams types.NamespacedName
-	// DefaultDuration is the duration the Assign form proposes, capped at
-	// the namespace's maximum.
-	DefaultDuration time.Duration
-	// MaxDuration is the longest duration the portal asks for, the same as
-	// the controller's --max-duration. A namespace's own maximum (its
-	// annotation, else the policy parameters' maxDuration), when shorter,
-	// applies instead, as admission enforces it.
-	MaxDuration time.Duration
 	// PublicURL is the portal's external URL, the Route's
 	// (https://host[:port]), from --public-url or else the environment
 	// variable PublicURLEnv. A state-changing request is accepted only from
@@ -155,8 +142,6 @@ func DefaultConfig() Config {
 		ProductAttribute:     controller.DefaultProductAttribute,
 		CardAttribute:        controller.DefaultCardAttribute,
 		PolicyParams:         mustPolicyParams(controller.DefaultPolicyParams),
-		DefaultDuration:      DefaultAssignmentDuration,
-		MaxDuration:          DefaultMaxDuration,
 	}
 }
 
@@ -296,12 +281,6 @@ func (c *Config) Validate() error {
 	}
 	if _, err := ParseDocsURL(c.DocsURL); err != nil {
 		errs = append(errs, err)
-	}
-	if c.MaxDuration <= 0 {
-		errs = append(errs, fmt.Errorf("max duration must be positive, got %s", c.MaxDuration))
-	}
-	if c.DefaultDuration <= 0 || c.DefaultDuration > c.MaxDuration {
-		errs = append(errs, fmt.Errorf("default duration must be positive and at most the max duration (%s), got %s", c.MaxDuration, c.DefaultDuration))
 	}
 	for flagName, name := range map[string]string{"product attribute": c.ProductAttribute, "card attribute": c.CardAttribute} {
 		if err := validateAttributeName(name); err != nil {

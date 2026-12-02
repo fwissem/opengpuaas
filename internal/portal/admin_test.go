@@ -321,6 +321,27 @@ func auditLines(t *testing.T, s testServer) []map[string]any {
 	return out
 }
 
+// TestRenewShortensAboveLoweredMaximum (decision 20): the courtesy bound of
+// Renew applies to an extension only; a shortening of a reservation above
+// a maximum lowered since passes, as gpureservation-policy rule (b) admits it.
+func TestRenewShortensAboveLoweredMaximum(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-a", "long", now.Add(-time.Hour), now.Add(199*time.Hour))) // 200h, above 168h
+	path := "/admin/assignments/team-a/long/renew"
+	if rec := s.adminPost(t, path, "root", renewForm(s.kube.get("team-a", "long"), "180h"), true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("shortening to 180h: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := s.kube.get("team-a", "long"); got.Spec.Duration.Duration != 180*time.Hour {
+		t.Errorf("duration %s, want 180h", got.Spec.Duration.Duration)
+	}
+	if rec := s.adminPost(t, path, "root", renewForm(s.kube.get("team-a", "long"), "190h"), true); rec.Code != http.StatusUnprocessableEntity ||
+		!strings.Contains(rec.Body.String(), "exceeds the maximum of level default (168h") {
+		t.Fatalf("extension to 190h: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestAdminRenew(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
@@ -330,7 +351,7 @@ func TestAdminRenew(t *testing.T) {
 	path := "/admin/assignments/team-a/first/renew"
 
 	rec := s.adminPost(t, path, "root", renewForm(ga, "200h"), true)
-	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "exceeds the maximum of 168h") ||
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "exceeds the maximum of level default (168h") ||
 		!strings.Contains(rec.Body.String(), `<a href="/admin#team-a/first">Back to the Admin view</a>`) {
 		t.Fatalf("renew above the maximum: %d %s", rec.Code, rec.Body.String())
 	}

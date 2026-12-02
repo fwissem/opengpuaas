@@ -116,8 +116,10 @@ func newFakeKube() *fakeKube {
 	}
 	k.params = &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "opengpuaas", Name: "opengpuaas-policy-params"},
-		Data: map[string]string{"maxDuration": "168h", "pools": "pool-a,pool-b", teams.ParamTeamLabel: teams.DefaultTeamKey,
-			teams.ParamLevelLabel: teams.DefaultLevelKey, teams.ParamLevels: "default,gold,premium"},
+		Data: map[string]string{"pools": "pool-a,pool-b", teams.ParamTeamLabel: teams.DefaultTeamKey,
+			teams.ParamLevelLabel: teams.DefaultLevelKey, teams.ParamLevels: "default,gold",
+			"timedDefault.default": "24h", "timedMaximum.default": "168h",
+			"timedDefault.gold": "12h", "timedMaximum.gold": "12h"},
 	}
 	k.fence = &admissionregistrationv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: fencePolicy},
 		Spec: admissionregistrationv1.ValidatingAdmissionPolicySpec{MatchConstraints: &admissionregistrationv1.MatchResources{
@@ -575,7 +577,7 @@ func TestAssignRefusals(t *testing.T) {
 		"cross-site fetch":                             {assignForm("team-b", "pool-a", "20Gi", "1h", ""), true, []string{"Sec-Fetch-Site", "cross-site"}, 403, textStale},
 		"pool not offered":                             {assignForm("team-b", "pool-z", "20Gi", "1h", ""), true, nil, 422, "Choose one of the pools listed."},
 		"size not published":                           {assignForm("team-b", "pool-a", "40Gi", "1h", ""), true, nil, 422, "Choose a size pool pool-a offers: 20Gi, 80Gi."},
-		"duration above the maximum":                   {assignForm("team-b", "pool-a", "20Gi", "200h", ""), true, nil, 422, "exceeds the maximum of 168h"},
+		"duration above the maximum":                   {assignForm("team-b", "pool-a", "20Gi", "200h", ""), true, nil, 422, "exceeds the maximum of level default (168h"},
 		"bad duration":                                 {assignForm("team-b", "pool-a", "20Gi", "soon", ""), true, nil, 422, "enter a positive duration"},
 		"bad name":                                     {assignForm("team-b", "pool-a", "20Gi", "1h", "My_GPU"), true, nil, 422, "must be a DNS label"},
 		"hostile name":                                 {assignForm("team-b", "pool-a", "20Gi", "1h", "<script>x</script>"), true, nil, 422, `value="&lt;script&gt;x&lt;/script&gt;"`},
@@ -669,17 +671,35 @@ func TestAssignWholeCardsQuota(t *testing.T) {
 	}
 }
 
-func TestAssignNamespaceMaximum(t *testing.T) {
+// TestAssignLevelKeyValidated (review code-review 7, Go L4): the level is
+// read under a validated level key; one equal to the team key is refused,
+// so a team value that happens to name a level gives no level.
+func TestAssignLevelKeyValidated(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
-	s.kube.namespaces["team-b"].Annotations = map[string]string{AnnotationMaxDuration: "12h"}
+	s.kube.params.Data[teams.ParamLevelLabel] = teams.DefaultTeamKey
+	s.kube.params.Data[teams.ParamLevels] = "default,gold,team-b"
+	s.kube.params.Data["timedDefault.team-b"], s.kube.params.Data["timedMaximum.team-b"] = "5h", "5h"
+	body := s.do("GET", "/assign?pool=pool-a", "alice").Body.String()
+	if strings.Contains(body, "at most 5h") {
+		t.Errorf("the team label was read as the level:\n%s", body)
+	}
+}
+
+// TestAssignLevelMaximum (replaces TestAssignNamespaceMaximum, the namespace
+// annotation): the form proposes the default of the namespace's level and
+// refuses a duration over its maximum, in reservation.Admit's words.
+func TestAssignLevelMaximum(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	s.kube.namespaces["team-b"].Labels[teams.DefaultLevelKey] = "gold"
 	body := s.do("GET", "/assign?pool=pool-a", "alice").Body.String()
 	if !strings.Contains(body, "at most 12h") || !strings.Contains(body, `value="12h"`) {
-		t.Errorf("the namespace maximum is not applied:\n%s", body)
+		t.Errorf("the level's maximum is not applied:\n%s", body)
 	}
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "13h", ""), true)
-	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "exceeds the maximum of 12h allowed in namespace team-b") {
-		t.Fatalf("13h in a 12h namespace: %d %s", rec.Code, rec.Body.String())
+	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "exceeds the maximum of level gold (12h") {
+		t.Fatalf("13h in a 12h level: %d %s", rec.Code, rec.Body.String())
 	}
 }
 

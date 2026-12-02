@@ -584,13 +584,6 @@ func TestSpecMarkersMirrorValidate(t *testing.T) {
 		{"attribute of 33 characters", func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Position = str(strings.Repeat("a", 33)) }, true},
 		{"image without a registry path", func(s *v1alpha1.OpenGPUaaSSpec) { s.Images.Application = "x" + digest }, true},
 		{"image with an upper-case repository path", func(s *v1alpha1.OpenGPUaaSSpec) { s.Images.OAuthProxy = "registry.example.com/Org/x" + digest }, true},
-		{"maxDuration zero", func(s *v1alpha1.OpenGPUaaSSpec) { s.MaxDuration = dur(0) }, true},
-		{"maxDuration negative", func(s *v1alpha1.OpenGPUaaSSpec) { s.MaxDuration = dur(-time.Hour) }, true},
-		{"defaultDuration zero", func(s *v1alpha1.OpenGPUaaSSpec) { s.DefaultDuration = dur(0) }, true},
-		{"defaultDuration over max", func(s *v1alpha1.OpenGPUaaSSpec) { s.DefaultDuration = dur(200 * time.Hour) }, true},
-		{"defaultDuration 24h over a max of 12h", func(s *v1alpha1.OpenGPUaaSSpec) {
-			s.MaxDuration, s.DefaultDuration = dur(12*time.Hour), dur(24*time.Hour)
-		}, true},
 		{"expiryGrace negative", func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = dur(-time.Hour) }, true},
 		{"expiryGrace over 720h", func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = dur(721 * time.Hour) }, true},
 		{"attribute of 32 characters", func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Position = str(strings.Repeat("a", 32)) }, false},
@@ -598,7 +591,6 @@ func TestSpecMarkersMirrorValidate(t *testing.T) {
 		{"qualified attribute", func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Product = "gpu.example.com/model_name" }, false},
 		{"no position attribute", func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Position = str("") }, false},
 		{"image by digest", func(s *v1alpha1.OpenGPUaaSSpec) { s.Images.Application = "registry.example.com/ns/x" + digest }, false},
-		{"only maxDuration below 24h", func(s *v1alpha1.OpenGPUaaSSpec) { s.MaxDuration = dur(12 * time.Hour) }, false},
 		{"level label is the team label", func(s *v1alpha1.OpenGPUaaSSpec) { s.LevelLabel = "opengpuaas.io/team" }, true},
 		{"level label is the organisation label", func(s *v1alpha1.OpenGPUaaSSpec) {
 			s.OrganisationLabel, s.LevelLabel = "example.com/division", "example.com/division"
@@ -626,12 +618,6 @@ func TestSpecMarkersMirrorValidate(t *testing.T) {
 		}, false},
 		{"expiryGrace 0", func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = dur(0) }, false},
 		{"expiryGrace 720h", func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = dur(720 * time.Hour) }, false},
-		{"default 12h with max 12h", func(s *v1alpha1.OpenGPUaaSSpec) {
-			s.MaxDuration, s.DefaultDuration = dur(12*time.Hour), dur(12*time.Hour)
-		}, false},
-		{"default equal to max", func(s *v1alpha1.OpenGPUaaSSpec) {
-			s.MaxDuration, s.DefaultDuration = dur(48*time.Hour), dur(48*time.Hour)
-		}, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -778,7 +764,7 @@ func testNamespaceAcceptance(t *testing.T) {
 		t.Fatalf("a OpenGPUaaS named second was accepted: %v", err)
 	}
 	cr := getCR(t)
-	if cr.Spec.TeamLabel != operator.DefaultTeamLabel || cr.Spec.Namespace != appNS || cr.Spec.MaxDuration == nil {
+	if cr.Spec.TeamLabel != operator.DefaultTeamLabel || cr.Spec.Namespace != appNS || len(cr.Spec.Levels) == 0 {
 		t.Fatalf("CRD defaults not applied: %+v", cr.Spec)
 	}
 

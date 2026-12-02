@@ -113,21 +113,6 @@ func decodeOne(t *testing.T, name string, out any) {
 	}
 }
 
-// controllerArg returns the value of the controller's --name flag in
-// deploy/base/controller/deployment.yaml.
-func controllerArg(t *testing.T, name string) string {
-	t.Helper()
-	var dep appsv1.Deployment
-	decodeOne(t, "controller/deployment.yaml", &dep)
-	for _, c := range dep.Spec.Template.Spec.Containers {
-		if v, ok := parseArgs(t, c.Name, c.Args)[name]; ok {
-			return v
-		}
-	}
-	t.Fatalf("the controller sets no --%s", name)
-	return ""
-}
-
 func portalDeployment(t *testing.T) appsv1.Deployment {
 	t.Helper()
 	var dep appsv1.Deployment
@@ -286,8 +271,11 @@ func TestPortalDeployment(t *testing.T) {
 		"pools":                     "gpu-a.example.com,gpu-b.example.com,gpu-c.example.com",
 		"product-attribute":         "model",
 		"card-attribute":            "uuid",
-		"default-duration":          "24h",
-		"max-duration":              controllerArg(t, "max-duration"),
+		// The defaults written out, in the slots of --max-duration and
+		// --default-duration (the Timed durations are per level since 7k2),
+		// so the entries the example overlay patches by position stay.
+		"request-timeout": DefaultRequestTimeout.String(),
+		"sar-cache-ttl":   DefaultSARCacheTTL.String(),
 	} {
 		if v, set := pf[k]; !set || v != want {
 			t.Errorf("portal --%s=%q (set %v), want %q", k, v, set, want)
@@ -346,15 +334,15 @@ func TestPortalDeployment(t *testing.T) {
 			cfg.UserHeader = v
 		case "oauth-client":
 			cfg.OAuthClient = v
-		case "default-duration", "max-duration":
+		case "request-timeout", "sar-cache-ttl":
 			d, err := time.ParseDuration(v)
 			if err != nil {
 				t.Errorf("portal --%s=%q: %v", k, v, err)
 			}
-			if k == "default-duration" {
-				cfg.DefaultDuration = d
+			if k == "request-timeout" {
+				cfg.RequestTimeout = d
 			} else {
-				cfg.MaxDuration = d
+				cfg.SARCacheTTL = d
 			}
 		default:
 			t.Errorf("portal flag --%s is not checked here; add it to the test", k)

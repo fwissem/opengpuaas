@@ -103,7 +103,7 @@ func TestAdminNamespacesPageListsEveryNamespace(t *testing.T) {
 	if strings.Contains(body, "<th scope=\"col\">Organisation</th>") {
 		t.Error("the organisation column shows while the organisation key is off")
 	}
-	for _, level := range []string{"default", "gold", "premium"} {
+	for _, level := range []string{"default", "gold"} { // the fixture's levels
 		if !strings.Contains(body, `<option value="`+level+`"`) {
 			t.Errorf("the level select lacks %s", level)
 		}

@@ -56,11 +56,12 @@ const (
 	testTeamLabel = teams.DefaultTeamKey
 	// testLevelLabel is the level label key of deploy/base (params.yaml
 	// levelLabel) and testLevel the first level, which the suite's
-	// namespaces carry: a namespace without a level gets no GPU.
-	testLevelLabel  = teams.DefaultLevelKey
-	testLevel       = "default"
-	testMaxDuration = 168 * time.Hour
-	testImage       = "registry.example.com/opengpuaas:test"
+	// namespaces carry: a namespace without a level gets no GPU. Its Timed
+	// maximum is testMaximum (timedMaximum.default).
+	testLevelLabel = teams.DefaultLevelKey
+	testLevel      = "default"
+	testMaximum    = 720 * time.Hour
+	testImage      = "registry.example.com/opengpuaas:test"
 	// testTaintKey is the taint key the suite's controller-restrictions-pods
 	// lets allocation pods tolerate, as an overlay sets it for tainted GPU
 	// nodes (--allocation-pod-tolerations); the suite's controller sets none.
@@ -246,7 +247,6 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 		ProductAttribute:   testProductAttribute,
 		CardAttribute:      testCardAttribute,
 		AllocationPodImage: testImage,
-		MaxDuration:        testMaxDuration,
 		PolicyParams:       policyParamsKey,
 		UnschedulableAfter: time.Second,
 		SerializePerPool:   true,

@@ -372,9 +372,10 @@ func deleteAssignment(t *testing.T, ga *v1alpha1.GPUReservation) {
 func TestGPUReservationPolicy(t *testing.T) {
 	requireAssignmentAPI(t)
 	params := policyParameters(t)
-	maxDuration, err := time.ParseDuration(params["maxDuration"])
+	// joinTeam puts the namespace at level default.
+	maxDuration, err := time.ParseDuration(params["timedMaximum.default"])
 	if err != nil {
-		t.Fatalf("policy parameter maxDuration %q: %v", params["maxDuration"], err)
+		t.Fatalf("policy parameter timedMaximum.default %q: %v", params["timedMaximum.default"], err)
 	}
 	ns := newTestNamespace(t, "policy-ga")
 	joinTeam(t, ns)
@@ -386,7 +387,7 @@ func TestGPUReservationPolicy(t *testing.T) {
 	tooLong := newAssignment(ns, "too-long")
 	tooLong.Spec.Duration = &metav1.Duration{Duration: maxDuration + time.Hour}
 	wantPolicyDenial(t, "duration above the maximum", alice.Create(ctx, tooLong, client.DryRunAll),
-		"exceeds the maximum of "+params["maxDuration"])
+		"exceeds the maximum of level default ("+params["timedMaximum.default"])
 
 	unknownPool := newAssignment(ns, "unknown-pool")
 	unknownPool.Spec.Pool = "not-offered.example.com"

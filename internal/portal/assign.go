@@ -24,6 +24,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/quota"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -138,9 +139,11 @@ type assignPage struct {
 	MaxDuration     string
 	DefaultDuration string
 	Name            string
-	// maxD is the namespace's maximum read for the form, so a write does not
-	// read the namespace and the parameters again.
-	maxD time.Duration
+	// level and timed are the namespace's service level and its Timed
+	// durations read for the form, so a write does not read the namespace and
+	// the parameters again.
+	level string
+	timed reservation.Timed
 	// Ready tells that a namespace and a pool it has access to are chosen:
 	// the request form is shown.
 	Ready bool
@@ -198,7 +201,7 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 		if in.namespace != "" {
 			p.Error = "Choose one of your namespaces."
 		}
-		p.Duration = formatDuration(min(s.cfg.DefaultDuration, s.cfg.MaxDuration))
+		// No namespace, so no level: the default comes with the namespace.
 		return p, nil
 	}
 	p.Namespace = in.namespace
@@ -226,10 +229,9 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 	if err != nil {
 		return nil, err
 	}
-	maxD := s.maxDurationOf(nsObj, params)
-	p.maxD = maxD
-	p.MaxDuration = formatDuration(maxD)
-	p.DefaultDuration = formatDuration(min(s.cfg.DefaultDuration, maxD))
+	p.level, p.timed = timedOf(nsObj, params)
+	p.MaxDuration = limitText(p.timed.Maximum)
+	p.DefaultDuration = limitText(p.timed.Default)
 	if p.Duration == "" {
 		p.Duration = p.DefaultDuration
 	}
@@ -670,9 +672,8 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		fail(http.StatusUnprocessableEntity, err.Error()+".")
 		return
 	}
-	maxD := page.maxD
-	if d > maxD {
-		fail(http.StatusUnprocessableEntity, fmt.Sprintf("The duration %s exceeds the maximum of %s allowed in namespace %s.", formatDuration(d), formatDuration(maxD), in.namespace))
+	if msg := overMaximum(page.level, page.timed, d); msg != "" {
+		fail(http.StatusUnprocessableEntity, msg+".")
 		return
 	}
 	name := in.name
@@ -1011,11 +1012,14 @@ func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth
 		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, "Renewal refused", err.Error()+".")
 		return
 	}
-	maxD := s.maxDuration(r.Context(), ga.Namespace, s.policyParams(r.Context()))
-	if d > maxD {
-		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, "Renewal refused",
-			fmt.Sprintf("The duration %s exceeds the maximum of %s allowed in namespace %s.", formatDuration(d), formatDuration(maxD), ga.Namespace))
-		return
+	// An extension only (decision 20): a shortening passes even above a
+	// maximum lowered since, as in gpureservation-policy rule (b).
+	if ga.Spec.Duration == nil || d > ga.Spec.Duration.Duration {
+		level, timed := s.timed(r.Context(), ga.Namespace, s.policyParams(r.Context()))
+		if msg := overMaximum(level, timed, d); msg != "" {
+			s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, "Renewal refused", msg+".")
+			return
+		}
 	}
 	before := ga.DeepCopy()
 	// The optimistic lock on the version just read: a change between this

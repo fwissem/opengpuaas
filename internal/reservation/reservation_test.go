@@ -70,6 +70,7 @@ func TestAdmit(t *testing.T) {
 	s := Settings{Timed: map[string]Timed{
 		"default": {Default: 72 * time.Hour, Maximum: 720 * time.Hour},
 		"gold":    {Default: 24 * time.Hour},
+		"silver":  {Maximum: 8 * time.Hour},
 	}}
 	d := func(x time.Duration) *time.Duration { return &x }
 	for _, tc := range []struct {
@@ -87,6 +88,10 @@ func TestAdmit(t *testing.T) {
 		{"level without a maximum", "gold", d(time.Hour), "the Timed durations of level gold are not configured: ask an administrator"},
 		{"level not configured", "platinum", d(time.Hour), "the Timed durations of level platinum are not configured: ask an administrator"},
 		{"no level", "", d(time.Hour), "the namespace has no GPU service level: ask an administrator to set it"},
+		// A level without a default never shows "0s" (it reaches users).
+		{"over the maximum, no default", "silver", d(9 * time.Hour),
+			"spec.duration 9h exceeds the maximum of level silver (8h; the default is not set): request at most 8h in total"},
+		{"no duration, no default", "silver", nil, "a reservation needs a positive spec.duration: level silver has no default, at most 8h"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := s.Admit(tc.level, tc.d)
