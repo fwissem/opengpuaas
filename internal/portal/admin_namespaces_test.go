@@ -164,6 +164,30 @@ func TestAdminNamespaceLevelWithoutTeam(t *testing.T) {
 	}
 }
 
+// TestAdminNamespacesFormsPerNamespaceRight: an administrator whose patch
+// right comes from a RoleBinding in one namespace gets that row's form, and
+// only that one.
+func TestAdminNamespacesFormsPerNamespaceRight(t *testing.T) {
+	t.Parallel()
+	s, _ := newLabelServer(t)
+	s.sar.mu.Lock()
+	var kept []rule
+	for _, r := range s.sar.rules {
+		if r.resource != "namespaces" || r.namespace == "team-a" {
+			kept = append(kept, r)
+		}
+	}
+	s.sar.rules = kept
+	s.sar.mu.Unlock()
+	body := s.do("GET", "/admin/namespaces", "root").Body.String()
+	if row := regexp1(t, body, `(?s)<tr id="ns-team-a">.*?</tr>`); strings.Contains(row, "disabled") {
+		t.Errorf("team-a, where root may patch, has a disabled form: %s", row)
+	}
+	if row := regexp1(t, body, `(?s)<tr id="ns-team-b">.*?</tr>`); !strings.Contains(row, "disabled") {
+		t.Errorf("team-b, where root may not patch, has a live form: %s", row)
+	}
+}
+
 // TestNamespaceLabelFenceGauge: every read of the fence (the page, a save)
 // sets opengpuaas_namespace_label_fence_present, so a deleted fence shows on
 // the metrics; the page then says so and draws no live form.

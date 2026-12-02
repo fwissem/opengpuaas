@@ -49,7 +49,7 @@
           <form method="post" action="/admin/namespaces/{{.Name}}" class="inline-form">
             <input type="hidden" name="{{$field}}" value="{{$csrf}}">
             <input type="hidden" name="resourceVersion" value="{{.Version}}">
-            <fieldset{{if not $page.CanWrite}} disabled{{end}}>
+            <fieldset{{if not .Writable}} disabled{{end}}>
               <label for="team-{{.Name}}">Team of {{.Name}}</label>
               <input type="text" id="team-{{.Name}}" name="team" value="{{.Team}}" list="known-teams" maxlength="63" size="12" placeholder="no team">
               {{if $page.OrgKey}}<label for="org-{{.Name}}">Organisation of {{.Name}}</label>

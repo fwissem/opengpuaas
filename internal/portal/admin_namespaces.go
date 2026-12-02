@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"golang.org/x/sync/errgroup"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -115,6 +116,9 @@ type namespaceRow struct {
 	Held int
 	// Last is the last change of its trail, in words; empty for none.
 	Last string
+	// Writable: the administrator may patch this namespace (a cached review)
+	// and the fence is in place; otherwise its form is disabled.
+	Writable bool
 	// LevelUnknown: Level is set but not a configured level; the select
 	// keeps it, so a save that leaves it sends no level.
 	LevelUnknown bool
@@ -135,8 +139,7 @@ type adminNamespacesPage struct {
 	// Teams are the team values in use, offered to the team field.
 	Teams []string
 	Rows  bounded[namespaceRow]
-	// CanWrite: the administrator may patch namespaces (a cached review);
-	// otherwise every control is disabled and the oc command is shown.
+	// CanWrite: some row is writable; otherwise the oc command is shown.
 	CanWrite bool
 	// FenceMissing: the policy Fence or its binding cannot be read, so no
 	// label is written.
@@ -199,7 +202,38 @@ func (s *Server) handleAdminNamespacesPage(w http.ResponseWriter, r *http.Reques
 	slices.Sort(page.Teams)
 	page.Teams = slices.Compact(page.Teams)
 	page.Rows = newBounded(rows)
+	s.markWritable(ctx, id, page.Rows.Rows, page.CanWrite, fenceMissing)
+	page.CanWrite = slices.ContainsFunc(page.Rows.Rows, func(r namespaceRow) bool { return r.Writable })
 	s.renderNamespaces(w, r, id, page)
+}
+
+// markWritable sets Writable on the rows the page shows: none while the
+// fence is missing; all when the administrator may patch namespaces
+// cluster-wide; otherwise each by its own cached review, since the right
+// may come from a RoleBinding in that namespace. The save checks afresh.
+func (s *Server) markWritable(ctx context.Context, id auth.Identity, rows []namespaceRow, clusterWide, fenceMissing bool) {
+	if fenceMissing {
+		return
+	}
+	if clusterWide {
+		for i := range rows {
+			rows[i].Writable = true
+		}
+		return
+	}
+	var g errgroup.Group
+	g.SetLimit(max(1, s.cfg.NamespaceConcurrency))
+	for i := range rows {
+		g.Go(func() error {
+			ok, err := s.checker.Can(ctx, id, "patch", "", resourceNamespaces, rows[i].Name, rows[i].Name)
+			if err != nil {
+				s.log.Warn("access review failed: the form is drawn disabled", "user", id.User, "namespace", rows[i].Name, "error", err)
+			}
+			rows[i].Writable = ok
+			return nil
+		})
+	}
+	_ = g.Wait() // the reviews return no error: a failed one leaves its form disabled
 }
 
 func (s *Server) renderNamespaces(w http.ResponseWriter, r *http.Request, id auth.Identity, page *adminNamespacesPage) {
