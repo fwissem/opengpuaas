@@ -72,12 +72,17 @@ func (s Settings) Admit(level string, d *time.Duration) error {
 	if t.Maximum <= 0 {
 		return fmt.Errorf("the Timed durations of level %s are not configured: ask an administrator", level)
 	}
+	// A level without a default (0) never shows "0s".
+	proposes, def := "proposes "+Format(t.Default), "the default is "+Format(t.Default)
+	if t.Default <= 0 {
+		proposes, def = "has no default", "the default is not set"
+	}
 	if d == nil || *d <= 0 {
-		return fmt.Errorf("a reservation needs a positive spec.duration: level %s proposes %s, at most %s", level, Format(t.Default), Format(t.Maximum))
+		return fmt.Errorf("a reservation needs a positive spec.duration: level %s %s, at most %s", level, proposes, Format(t.Maximum))
 	}
 	if *d > t.Maximum {
-		return fmt.Errorf("spec.duration %s exceeds the maximum of level %s (%s; the default is %s): request at most %s in total",
-			Format(*d), level, Format(t.Maximum), Format(t.Default), Format(t.Maximum))
+		return fmt.Errorf("spec.duration %s exceeds the maximum of level %s (%s; %s): request at most %s in total",
+			Format(*d), level, Format(t.Maximum), def, Format(t.Maximum))
 	}
 	return nil
 }

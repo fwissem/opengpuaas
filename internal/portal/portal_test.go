@@ -262,5 +262,8 @@ func (f *fakeTokens) Create(_ context.Context, tr *authenticationv1.TokenReview,
 	return out, nil
 }
 
-// teamed are the labels of a namespace in team, under the default key.
-func teamed(team string) map[string]string { return map[string]string{teams.DefaultTeamKey: team} }
+// teamed are the labels of a namespace in team, under the default key, at
+// the first service level.
+func teamed(team string) map[string]string {
+	return map[string]string{teams.DefaultTeamKey: team, teams.DefaultLevelKey: "default"}
+}

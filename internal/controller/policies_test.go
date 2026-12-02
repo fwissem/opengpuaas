@@ -182,7 +182,8 @@ func waitForAccess(t *testing.T, user, ns, verb, group, res string) {
 }
 
 // policyNamespace creates a namespace the GPUReservation policies' bindings
-// apply to, with a team when teamed (its own name), where alice has the edit role's rights on
+// apply to, with a team when teamed (its own name) and then the level
+// testLevel, where alice has the edit role's rights on
 // claims, pods and GPUReservations and the portal may write GPUReservations.
 func policyNamespace(t *testing.T, teamed bool, annotations map[string]string) string {
 	t.Helper()
@@ -193,6 +194,7 @@ func policyNamespace(t *testing.T, teamed bool, annotations map[string]string) s
 	}}
 	if teamed {
 		ns.Labels[testTeamLabel] = ns.Name
+		ns.Labels[testLevelLabel] = testLevel
 	}
 	if err := adminClient.Create(testCtx(t), ns); err != nil {
 		t.Fatalf("create namespace: %v", err)
@@ -613,7 +615,7 @@ func TestPolicyParamsProtection(t *testing.T) {
 			if err := adminClient.Get(ctx, key, &cm); err != nil {
 				return err
 			}
-			cm.Data["maxDuration"] = "8760h"
+			cm.Data["timedMaximum.default"] = "8760h"
 			return c.Update(ctx, &cm, client.DryRunAll)
 		})
 	}
@@ -1735,8 +1737,6 @@ func TestPolicyGPUReservationCreate(t *testing.T) {
 	alice := clientAs(t, aliceIdentity)
 	portal := clientAs(t, portalIdentity)
 	plain := policyNamespace(t, true, nil)
-	limited := policyNamespace(t, true, map[string]string{"opengpuaas.io/max-duration": "24h"})
-	broken := policyNamespace(t, true, map[string]string{"opengpuaas.io/max-duration": "a week"})
 	off := policyNamespace(t, false, nil)
 	// Created without the label, then given an empty one: both refuse, so a
 	// stale namespaceObject cannot make the case pass.
@@ -1755,13 +1755,9 @@ func TestPolicyGPUReservationCreate(t *testing.T) {
 		{"namespace with an empty team label", alice, empty, nil,
 			"namespace " + empty + " has no team: ask a cluster administrator to set the label " + testTeamLabel},
 		{"namespace with a team, no GPUTeam", alice, plain, nil, ""},
-		{"above the namespace maximum", alice, limited, func(g *v1alpha1.GPUReservation) { g.Spec.Duration.Duration = 25 * time.Hour },
-			"spec.duration 25h0m0s exceeds the maximum of 24h allowed in namespace " + limited + ": request a shorter duration"},
-		{"at the namespace maximum", alice, limited, func(g *v1alpha1.GPUReservation) { g.Spec.Duration.Duration = 24 * time.Hour }, ""},
-		{"above the default maximum", alice, plain, func(g *v1alpha1.GPUReservation) { g.Spec.Duration.Duration = testMaxDuration + time.Hour },
-			"spec.duration 169h0m0s exceeds the maximum of 168h"},
-		{"at the default maximum", alice, plain, func(g *v1alpha1.GPUReservation) { g.Spec.Duration.Duration = testMaxDuration }, ""},
-		{"malformed namespace maximum", alice, broken, nil, "(a week) is not a valid duration such as 72h"},
+		{"above the level's maximum", alice, plain, func(g *v1alpha1.GPUReservation) { g.Spec.Duration.Duration = testMaximum + time.Hour },
+			"spec.duration 721h0m0s exceeds the maximum of level default (720h; the default is 72h): request at most 720h in total"},
+		{"at the level's maximum", alice, plain, func(g *v1alpha1.GPUReservation) { g.Spec.Duration.Duration = testMaximum }, ""},
 		{"a pool not offered", alice, plain, func(g *v1alpha1.GPUReservation) { g.Spec.Pool = "other.example.com" },
 			"spec.pool other.example.com is not offered; pools: " + testPoolList},
 		{"the first pool", alice, plain, func(g *v1alpha1.GPUReservation) { g.Spec.Pool = testDeviceClass }, ""},
@@ -1801,6 +1797,95 @@ func TestPolicyGPUReservationDurationShape(t *testing.T) {
 	if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "duration must be positive") {
 		t.Errorf("zero duration: got %v, want the CRD's validation error", err)
 	}
+}
+
+// eventuallyDenied waits until the policy, which reads its parameters
+// through an informer, gives the denial want for the request do makes.
+func eventuallyDenied(t *testing.T, what string, do func(context.Context) error, want string) {
+	t.Helper()
+	eventually(t, waitTimeout, what, func(ctx context.Context) (bool, string) {
+		err := do(ctx)
+		return apierrors.IsForbidden(err) && strings.Contains(err.Error(), want), fmt.Sprint(err)
+	})
+}
+
+// TestPolicyLevelMaximum (rule b, decision 20): the maximum of the
+// namespace's level bounds a new request and an extension; once it is
+// lowered, an extension and a new request above it are refused, but a
+// shortening that stays above it is admitted. A gold namespace has gold's
+// maximum; a level without a maximum (absent, or not a duration) and a
+// namespace without a level take no new request and no extension, and
+// release, finalizer removal and metadata updates still pass there.
+func TestPolicyLevelMaximum(t *testing.T) {
+	alice := clientAs(t, aliceIdentity)
+	ns := policyNamespace(t, true, nil)
+	ctx := testCtx(t)
+	wantDenied(t, "a request over the maximum", alice.Create(ctx, plainAssignment(ns, "long", testMaximum+time.Hour), client.DryRunAll),
+		"spec.duration 721h0m0s exceeds the maximum of level default (720h; the default is 72h): request at most 720h in total")
+
+	ga := plainAssignment(ns, "timed", 4*time.Hour)
+	createWithFinalizer(t, alice, ga)
+	set := func(d time.Duration) func(*v1alpha1.GPUReservation) {
+		return func(g *v1alpha1.GPUReservation) { g.Spec.Duration.Duration = d }
+	}
+	wantDenied(t, "an extension over the maximum", updateAs(ctx, alice, ga, set(testMaximum+time.Hour), client.DryRunAll),
+		"exceeds the maximum of level default (720h")
+
+	// The default first, so that the settings stay valid for the controller.
+	setParamKey(t, "timedDefault."+testLevel, "1h")
+	setParamKey(t, "timedMaximum."+testLevel, "2h")
+	eventuallyDenied(t, "an extension over the lowered maximum", func(ctx context.Context) error {
+		return updateAs(ctx, alice, ga, set(5*time.Hour), client.DryRunAll)
+	}, "spec.duration 5h0m0s exceeds the maximum of level default (2h; the default is 1h): request at most 2h in total")
+	wantAllowed(t, "a shortening above the lowered maximum", updateAs(ctx, alice, ga, set(3*time.Hour), client.DryRunAll))
+	wantDenied(t, "a new request over the lowered maximum", alice.Create(ctx, plainAssignment(ns, "fresh", 3*time.Hour), client.DryRunAll),
+		"exceeds the maximum of level default (2h")
+	wantReleasable(t, alice, ga)
+
+	// A gold namespace: gold's maximum, not the default level's.
+	setParamKey(t, "timedDefault.gold", "4h")
+	setParamKey(t, "timedMaximum.gold", "8h")
+	gold := policyNamespace(t, true, nil)
+	setLevel(t, gold, "gold")
+	eventuallyDenied(t, "a gold request over gold's maximum", func(ctx context.Context) error {
+		return alice.Create(ctx, plainAssignment(gold, "gold", 9*time.Hour), client.DryRunAll)
+	}, "spec.duration 9h0m0s exceeds the maximum of level gold (8h; the default is 4h): request at most 8h in total")
+	wantAllowed(t, "a gold request at gold's maximum", alice.Create(ctx, plainAssignment(gold, "gold", 8*time.Hour), client.DryRunAll))
+
+	// A level whose maximum is not set (rule b fails closed): a request and
+	// an extension are refused with a message, while a shortening, a
+	// metadata-only update, the controller's finalizer removal and a release
+	// still pass.
+	premium := policyNamespace(t, true, nil)
+	setLevel(t, premium, "premium")
+	held := plainAssignment(premium, "held", time.Hour)
+	createWithFinalizer(t, alice, held)
+	setParamKey(t, "timedMaximum.premium", nil)
+	const notConfigured = "the Timed durations of level premium are not configured: ask an administrator"
+	eventuallyDenied(t, "a request at a level without a maximum", func(ctx context.Context) error {
+		return alice.Create(ctx, plainAssignment(premium, "premium", time.Hour), client.DryRunAll)
+	}, notConfigured)
+	wantDenied(t, "an extension at a level without a maximum", updateAs(ctx, alice, held, set(2*time.Hour), client.DryRunAll), notConfigured)
+	wantAllowed(t, "a shortening at a level without a maximum", updateAs(ctx, alice, held, set(30*time.Minute), client.DryRunAll))
+	wantAllowed(t, "a metadata-only update at a level without a maximum", updateAs(ctx, alice, held, func(g *v1alpha1.GPUReservation) {
+		metav1.SetMetaDataLabel(&g.ObjectMeta, "example.com/note", "kept")
+	}, client.DryRunAll))
+	wantReleasable(t, alice, held)
+
+	// A maximum that is not a duration is "not configured", a message and
+	// not an evaluation error.
+	setParamKey(t, "timedMaximum.gold", "a week")
+	eventuallyDenied(t, "a request at a level whose maximum is not a duration", func(ctx context.Context) error {
+		return alice.Create(ctx, plainAssignment(gold, "week", time.Hour), client.DryRunAll)
+	}, "the Timed durations of level gold are not configured: ask an administrator")
+
+	// A namespace with a team and no level: rules (a3) and (b) both refuse,
+	// and (a3), earlier in the policy, gives the message.
+	noLevel := policyNamespace(t, true, nil)
+	changeTeam(t, noLevel, func(l map[string]string) { delete(l, testLevelLabel) })
+	eventuallyDenied(t, "a request in a namespace without a level", func(ctx context.Context) error {
+		return alice.Create(ctx, plainAssignment(noLevel, "none", time.Hour), client.DryRunAll)
+	}, "namespace "+noLevel+" has no GPU service level: ask a cluster administrator to set the label "+testLevelLabel)
 }
 
 // conflictBackoff is how long a test keeps retrying a 409 conflict: 12 attempts
@@ -1908,8 +1993,8 @@ func TestPolicyGPUReservationUpdate(t *testing.T) {
 	wantDenied(t, "requester change by the user", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Requester = "bob" }),
 		`spec.requester cannot be changed: keep it as "alice"`)
 	wantDenied(t, "renewal above the maximum", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) {
-		g.Spec.Duration.Duration = testMaxDuration + time.Hour
-	}), "exceeds the maximum of 168h")
+		g.Spec.Duration.Duration = testMaximum + time.Hour
+	}), "exceeds the maximum of level default (720h")
 	wantAllowed(t, "renewal within the maximum", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration.Duration = 2 * time.Hour }))
 	wantAllowed(t, "requester change by the portal", updateAs(ctx, portal, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Requester = "bob" }))
 }
