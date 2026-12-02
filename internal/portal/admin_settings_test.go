@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"errors"
 	"fmt"
 	"html"
 	"net/http"
@@ -11,7 +12,10 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/teams"
@@ -290,5 +294,50 @@ func TestSettingsKeysUnreadableIs503(t *testing.T) {
 		if rec := s.do("GET", p, "root"); rec.Code != http.StatusServiceUnavailable {
 			t.Errorf("GET %s with no parameters: %d, want 503", p, rec.Code)
 		}
+	}
+}
+
+// failList makes every list of the type of list fail with err.
+func (s testServer) failList(list client.ObjectList, err error) {
+	s.kube.mu.Lock()
+	defer s.kube.mu.Unlock()
+	if s.kube.listErrs == nil {
+		s.kube.listErrs = map[string]error{}
+	}
+	s.kube.listErrs[fmt.Sprintf("%T", list)] = err
+}
+
+// TestSettingsPreviewReadFailures: a GPUTeam or GPUReservation list that
+// fails is a 503 and no preview; a cluster that does not serve GPUTeam has
+// none, and the preview still shows.
+func TestSettingsPreviewReadFailures(t *testing.T) {
+	t.Parallel()
+	boom := errors.New("the API server is down")
+	noMatch := &meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: "opengpuaas.io", Kind: "GPUTeam"}}
+	for _, tc := range []struct {
+		name string
+		list client.ObjectList
+		err  error
+		code int
+	}{
+		{"GPUTeam list fails", &v1alpha1.GPUTeamList{}, boom, http.StatusServiceUnavailable},
+		{"GPUTeam kind not served", &v1alpha1.GPUTeamList{}, noMatch, http.StatusOK},
+		{"GPUReservation list fails", &v1alpha1.GPUReservationList{}, boom, http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := previewFixture(t)
+			s.failList(tc.list, tc.err)
+			rec := s.do("GET", previewURL(squadKey, ""), "root")
+			if rec.Code != tc.code {
+				t.Fatalf("status %d, want %d", rec.Code, tc.code)
+			}
+			if tc.code != http.StatusOK && strings.Contains(rec.Body.String(), "API server is down") {
+				t.Error("the page shows the error of the read")
+			}
+			if tc.code == http.StatusOK && !strings.Contains(rec.Body.String(), `id="moved"`) {
+				t.Error("no preview after a kind that is not served")
+			}
+		})
 	}
 }

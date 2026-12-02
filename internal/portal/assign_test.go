@@ -64,6 +64,8 @@ type fakeKube struct {
 	listOpts      []*client.ListOptions
 	// listKinds counts the lists by Go type and namespace ("" for all).
 	listKinds map[string]int
+	// listErrs makes the lists of a Go type ("%T" of the list) fail.
+	listErrs map[string]error
 	// gets counts the Get calls, of any kind; paramGets those of the
 	// policy parameters.
 	gets      int
@@ -206,6 +208,9 @@ func (k *fakeKube) List(_ context.Context, list client.ObjectList, opts ...clien
 		k.listKinds = map[string]int{}
 	}
 	k.listKinds[fmt.Sprintf("%T/%s", list, o.Namespace)]++
+	if err := k.listErrs[fmt.Sprintf("%T", list)]; err != nil {
+		return err
+	}
 	switch l := list.(type) {
 	case *corev1.ResourceQuotaList:
 		l.Items = nil
@@ -1506,4 +1511,62 @@ func teammatesOf(t *testing.T, body, ns string) string {
 		t.Fatalf("no card for %s", ns)
 	}
 	return html.UnescapeString(regexp.MustCompile(`(?s)<div class="team" .*?</div>`).FindString(card))
+}
+
+// TestAddTeamsFailures: what addTeams does when a read fails. Keys or the
+// namespace list unreadable: the views stay as they were. The GPU held
+// unreadable (the inventory cannot be built): the team shows with a fixed
+// sentence in place of the teammates, and the page still renders.
+func TestAddTeamsFailures(t *testing.T) {
+	t.Parallel()
+	boom := errors.New("the API server is down")
+	writable := func() []NamespaceView { return []NamespaceView{{Name: "team-b", Writable: true}} }
+	t.Run("keys unreadable", func(t *testing.T) {
+		t.Parallel()
+		s := teammateFixture(t)
+		s.kube.mu.Lock()
+		s.kube.params = nil
+		s.kube.mu.Unlock()
+		views := writable()
+		s.srv.addTeams(context.Background(), views)
+		if views[0].Team != "" || views[0].NoTeam != "" || views[0].Teammates != nil || views[0].TeammatesProblem != "" {
+			t.Errorf("the view changed with the keys unreadable: %+v", views[0])
+		}
+		if !strings.Contains(s.logs.String(), "the team label key cannot be read") {
+			t.Errorf("no warning logged: %s", s.logs.String())
+		}
+	})
+	t.Run("namespace list fails", func(t *testing.T) {
+		t.Parallel()
+		s := teammateFixture(t)
+		reader := s.srv.namespaces.reader.(*fakeReader)
+		reader.mu.Lock()
+		reader.err = boom
+		reader.mu.Unlock()
+		views := writable()
+		s.srv.addTeams(context.Background(), views)
+		if views[0].Team != "" || views[0].Teammates != nil || views[0].TeammatesProblem != "" {
+			t.Errorf("the view changed with the namespace list failing: %+v", views[0])
+		}
+		if !strings.Contains(s.logs.String(), "listing the namespaces failed") {
+			t.Errorf("no warning logged: %s", s.logs.String())
+		}
+	})
+	t.Run("holdings fail", func(t *testing.T) {
+		t.Parallel()
+		s := teammateFixture(t)
+		s.invr.mu.Lock()
+		s.invr.listErr = boom
+		s.invr.mu.Unlock()
+		views := writable()
+		s.srv.addTeams(context.Background(), views)
+		v := views[0]
+		if v.Team != "team-b" || len(v.Teammates) != 0 || !strings.Contains(v.TeammatesProblem, "cannot be read now") {
+			t.Errorf("the team view with the holdings failing: %+v", v)
+		}
+		body := s.do("GET", "/namespaces", "alice").Body.String()
+		if mates := teammatesOf(t, body, "team-b"); !strings.Contains(mates, "cannot be read now") || strings.Contains(mates, "team-b2") {
+			t.Errorf("the page with the holdings failing: %s", mates)
+		}
+	})
 }
