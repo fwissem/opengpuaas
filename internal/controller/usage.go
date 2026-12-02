@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sync"
@@ -70,22 +71,51 @@ func newUsagePoller(reader client.Reader, src usage.Source, attrs usage.Attribut
 func (p *usagePoller) NeedLeaderElection() bool { return true }
 
 // Start polls every interval until ctx ends. The first poll waits one
-// interval, so the live settings have been read.
+// interval, so the live settings have been read. A source outage is logged
+// when it starts and when it ends, not at every poll: the gauge
+// opengpuaas_activity_source_up carries the state.
 func (p *usagePoller) Start(ctx context.Context) error {
 	log := logf.FromContext(ctx).WithName("usage")
 	ticker := time.NewTicker(p.interval)
 	defer ticker.Stop()
+	down := false
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
 		}
-		if err := p.poll(ctx); err != nil && ctx.Err() == nil {
-			log.Error(err, "poll the activity source; the usage of every measured reservation is unknown until it can be read")
+		err := p.poll(ctx)
+		if ctx.Err() != nil {
+			return nil
+		}
+		var se *sourceError
+		isDown := errors.As(err, &se)
+		switch {
+		case isDown && !down:
+			log.Error(se.err, "the activity source cannot be read; the usage of every measured reservation is unknown until it can")
+		case !isDown && down:
+			log.Info("the activity source can be read again")
+		}
+		down = isDown
+		switch {
+		case errors.Is(err, errSignal):
+			log.Error(err, "signal the reservations whose usage is due for a write; the next poll signals them again")
+		case err != nil && !isDown:
+			log.Error(err, "poll the activity source")
 		}
 	}
 }
+
+// sourceError is a failed read of the activity source.
+type sourceError struct{ err error }
+
+func (e *sourceError) Error() string { return "read the activity source: " + e.err.Error() }
+func (e *sourceError) Unwrap() error { return e.err }
+
+// errSignal marks a poll that read the source but could not hand every
+// reservation due for a write to the reconciler before its deadline.
+var errSignal = errors.New("signal the reservations due for a status write")
 
 // get returns the figures of a measured reservation.
 func (p *usagePoller) get(uid types.UID) (usage.Figures, bool) {
@@ -104,15 +134,21 @@ func measured(ga *v1alpha1.GPUReservation) bool {
 
 // poll reads the source once and folds the readings into the figures of
 // every measured reservation. A failed read makes them all unknown and is
-// returned; a failed cache read changes nothing.
+// returned as a *sourceError; a failed cache read changes nothing; a signal
+// that misses the deadline is returned as errSignal.
 func (p *usagePoller) poll(ctx context.Context) (err error) {
 	began := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, usagePollTimeout)
 	defer cancel()
 	defer func() {
 		activityPollDuration.Observe(time.Since(began).Seconds())
+		var se *sourceError
 		result := pollOK
-		if err != nil {
+		switch {
+		case err == nil:
+		case errors.Is(err, errSignal) && !errors.As(err, &se):
+			result = pollSignalError
+		default:
 			result = pollError
 		}
 		activityPolls.WithLabelValues(result).Inc()
@@ -176,13 +212,14 @@ func (p *usagePoller) poll(ctx context.Context) (err error) {
 		var rs []usage.Reading
 		ok := false
 		if readErr == nil {
+			allocated := results[types.NamespacedName{Namespace: ga.Namespace, Name: ClaimName(ga.Name)}]
 			var devs []usage.Device
-			devs, ok = usage.DevicesOf(results[types.NamespacedName{Namespace: ga.Namespace, Name: ClaimName(ga.Name)}], devices, p.attrs)
+			devs, ok = usage.DevicesOf(allocated, devices, p.attrs)
 			if ok {
 				rs, ok = usage.Lookup(readings, devs)
 			}
 			if !ok {
-				unmatched++
+				unmatched += len(allocated)
 			}
 		}
 		f = f.Fold(rs, ok, window, now, reservedAt(ga))
@@ -203,24 +240,29 @@ func (p *usagePoller) poll(ctx context.Context) (err error) {
 		activityDevicesUnmatched.WithLabelValues().Set(float64(unmatched))
 	}
 
-	for _, ga := range due {
+	var srcErr error
+	if readErr != nil {
+		srcErr = &sourceError{err: readErr}
+	}
+	for i, ga := range due {
 		select {
 		case p.changed <- event.GenericEvent{Object: ga}:
 		case <-ctx.Done():
-			return ctx.Err()
+			return errors.Join(srcErr, fmt.Errorf("%w (%d of %d): %w", errSignal, len(due)-i, len(due), ctx.Err()))
 		}
 	}
-	return readErr
+	return srcErr
 }
 
 // window is the time the next read covers: since the last poll; at the
 // first poll, since the oldest sample the statuses hold (at least the
-// interval, at most usageBackfillCap), so a restart does not restart the idle
-// clocks. p.mu must be held.
+// interval), so a restart does not restart the idle clocks. Either way at
+// most usageBackfillCap: beyond it, Fold restarts the clocks. p.mu must be
+// held.
 func (p *usagePoller) window(gas []v1alpha1.GPUReservation, now time.Time) time.Duration {
 	if !p.lastPoll.IsZero() {
 		if d := now.Sub(p.lastPoll); d > 0 {
-			return d
+			return min(d, usageBackfillCap)
 		}
 		return p.interval
 	}
@@ -355,14 +397,18 @@ func (r *GPUReservationReconciler) idleThreshold() time.Duration {
 
 // applyUsage writes the poller's figures of a measured reservation into its
 // status, with the Idle condition, when they are due (usageDue). Without a
-// source, or before the first poll that saw the reservation, it changes
-// nothing.
+// source, or for a reservation that holds no device, it removes both; before
+// the first poll that saw the reservation it changes nothing.
 func (r *GPUReservationReconciler) applyUsage(ctx context.Context, ga *v1alpha1.GPUReservation) {
-	if r.usage == nil {
-		return // the zero reconciler measures nothing
+	var p *usagePoller
+	if r.usage != nil {
+		p = r.usage.Load()
 	}
-	p := r.usage.Load()
 	if p == nil || !measured(ga) {
+		// No source (any more), or no device: nothing is measured, so no
+		// figure or Idle condition left from before may stand.
+		ga.Status.Usage = nil
+		meta.RemoveStatusCondition(&ga.Status.Conditions, v1alpha1.ConditionIdle)
 		return
 	}
 	f, ok := p.get(ga.UID)

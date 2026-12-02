@@ -36,8 +36,9 @@ const (
 	metricActivityDevicesUnmatched = "opengpuaas_activity_devices_unmatched"
 
 	// Values of the result label of metricActivityPolls.
-	pollOK    = "ok"
-	pollError = "error"
+	pollOK          = "ok"
+	pollError       = "error"
+	pollSignalError = "signal_error"
 
 	// Values of the state label of metricPoolDevices.
 	stateTotal = "total"
@@ -105,7 +106,7 @@ var (
 	}, []string{"source"})
 	activityPolls = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: metricActivityPolls,
-		Help: "Polls of the activity source, by result: ok, or error (the source or the cache could not be read).",
+		Help: "Polls of the activity source, by result: ok; error (the source or the cache could not be read); signal_error (the source was read, but the reservations due for a status write could not all be handed to the reconciler before the poll's deadline).",
 	}, []string{"result"})
 	activityPollDuration = prometheus.NewHistogram(prometheus.HistogramOpts{
 		Name:    metricActivityPollDuration,
@@ -114,7 +115,7 @@ var (
 	})
 	activityDevicesUnmatched = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: metricActivityDevicesUnmatched,
-		Help: "Reservations whose allocated devices had no reading in the last successful poll (unknown usage): a device the attributes cannot name, or one the source does not report.",
+		Help: "Allocated devices of the reservations whose usage was unknown in the last successful poll: a device the attributes cannot name, or one the source does not report.",
 	}, nil)
 )
 
@@ -248,4 +249,5 @@ func initActivityMetrics(source string) {
 	}
 	activityPolls.WithLabelValues(pollOK)
 	activityPolls.WithLabelValues(pollError)
+	activityPolls.WithLabelValues(pollSignalError)
 }
