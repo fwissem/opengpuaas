@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	dto "github.com/prometheus/client_model/go"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -120,6 +121,36 @@ func TestAdminNamespacesPageListsEveryNamespace(t *testing.T) {
 	s.kube.mu.Unlock()
 	if body := s.do("GET", "/admin/namespaces", "root").Body.String(); !strings.Contains(body, "<th scope=\"col\">Organisation</th>") {
 		t.Error("no organisation column with the key set")
+	}
+}
+
+// TestNamespaceLabelFenceGauge: every read of the fence (the page, a save)
+// sets opengpuaas_namespace_label_fence_present, so a deleted fence shows on
+// the metrics; the page then says so and draws no live form.
+func TestNamespaceLabelFenceGauge(t *testing.T) {
+	// serial: fenceGauge is a package gauge
+	s, _ := newLabelServer(t)
+	gauge := func() float64 {
+		t.Helper()
+		var m dto.Metric
+		if err := fenceGauge.Write(&m); err != nil {
+			t.Fatal(err)
+		}
+		return m.GetGauge().GetValue()
+	}
+	if rec := s.do("GET", "/admin/namespaces", "root"); rec.Code != http.StatusOK || gauge() != 1 {
+		t.Fatalf("fence present: %d, gauge %v, want 200 and 1", rec.Code, gauge())
+	}
+	s.kube.mu.Lock()
+	s.kube.fenceMissing = true
+	s.kube.mu.Unlock()
+	rec := s.do("GET", "/admin/namespaces", "root")
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || gauge() != 0 || !strings.Contains(body, fencePolicy) {
+		t.Fatalf("fence missing: %d, gauge %v, want 200, 0 and a warning naming %s", rec.Code, gauge(), fencePolicy)
+	}
+	if row := regexp1(t, body, `(?s)<tr id="ns-team-a">.*?</tr>`); !strings.Contains(row, "disabled") {
+		t.Errorf("a live form while the fence is missing: %s", row)
 	}
 }
 

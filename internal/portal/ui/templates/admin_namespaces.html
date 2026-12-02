@@ -28,7 +28,8 @@
   </form>
 </section>
 {{end}}{{else}}
-{{if not .CanWrite}}<div class="alert alert-info" role="status" id="ns-read-only">You can see the labels but not change them: changing a namespace's labels needs patch on namespaces, which a cluster administrator has. A cluster administrator runs, for example: <code>oc label namespace NAME {{.TeamKey}}=TEAM {{.LevelKey}}=LEVEL --overwrite</code></div>{{end}}
+{{if .FenceMissing}}<div class="alert alert-danger" role="alert" id="ns-fence-missing">The admission policy {{.Fence}} or its binding cannot be read, so the portal changes no label: without it, a token with the portal's scope would not be limited to the team, organisation and level labels. A cluster administrator restores it (it ships with the application; preflight check 16 reports it missing).</div>
+{{else if not .CanWrite}}<div class="alert alert-info" role="status" id="ns-read-only">You can see the labels but not change them: changing a namespace's labels needs patch on namespaces, which a cluster administrator has. A cluster administrator runs, for example: <code>oc label namespace NAME {{.TeamKey}}=TEAM {{.LevelKey}}=LEVEL --overwrite</code></div>{{end}}
 <section class="card">
   <div class="card-title"><h2>Namespaces</h2><span class="muted">{{.Rows.Total}} · system namespaces are not listed</span></div>
   {{if .Rows.Capped}}<p class="muted">Showing the first {{.Rows.Cap}} of {{.Rows.Total}}.</p>{{end}}

@@ -83,6 +83,9 @@ func RegisterMetrics(reg prometheus.Registerer) error {
 	if err := reg.Register(httpRequestDuration); err != nil {
 		return err
 	}
+	if err := reg.Register(fenceGauge); err != nil {
+		return err
+	}
 	return auth.RegisterMetrics(reg)
 }
 

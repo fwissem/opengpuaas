@@ -280,6 +280,23 @@ $(cat "$nw_dir"/o*)"
     fi
   fi
 
+  # The fence of the portal's tokens (decision 24), live: once the labeler
+  # role is installed, every portal token carries its scope, and only
+  # namespace-label-fence (policy, and a binding to it that denies) limits
+  # such a token to three labels. Before the install there is nothing to check.
+  if ! nw_role="$(oc get clusterrole opengpuaas-namespace-labeler --ignore-not-found -o name 2>&1)"; then
+    fail "namespace labels: cannot read the ClusterRole opengpuaas-namespace-labeler: $(printf '%s' "$nw_role" | head -n 1)"
+  elif [ -z "$nw_role" ]; then
+    pass "namespace labels: the portal's labeler role is not installed yet, so no portal token carries its scope (namespace-label-fence is checked once it is)"
+  elif ! nw_fp="$(oc get validatingadmissionpolicy namespace-label-fence --ignore-not-found -o 'jsonpath={.metadata.name}' 2>&1)" ||
+    ! nw_fb="$(oc get validatingadmissionpolicybinding namespace-label-fence --ignore-not-found -o 'jsonpath={.spec.policyName} {.spec.validationActions}' 2>&1)"; then
+    fail "namespace labels: cannot read namespace-label-fence: $(printf '%s\n%s' "${nw_fp:-}" "${nw_fb:-}" | head -n 1)"
+  elif [ "$nw_fp" != namespace-label-fence ] || [ "${nw_fb%% *}" != namespace-label-fence ] || ! printf '%s' "$nw_fb" | grep -q '"Deny"'; then
+    fail "namespace labels: the labeler role is installed but namespace-label-fence is missing, or its binding does not deny with it: a portal token could change any field of a namespace its user may patch. Apply deploy/base/policies/namespace-label-fence.yaml (the operator applies it)"
+  else
+    pass "namespace labels: namespace-label-fence and its denying binding are in place for the portal's labeler tokens"
+  fi
+
   # The self-provisioned project template.
   if ! nw_tpl="$(oc get projects.config.openshift.io cluster -o 'jsonpath={.spec.projectRequestTemplate.name}' 2>&1)"; then
     fail "namespace labels: cannot read the project configuration (projects.config.openshift.io cluster): $(printf '%s' "$nw_tpl" | head -n 1)"

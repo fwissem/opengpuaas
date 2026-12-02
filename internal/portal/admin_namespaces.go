@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/prometheus/client_golang/prometheus"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -133,6 +134,10 @@ type adminNamespacesPage struct {
 	// CanWrite: the administrator may patch namespaces (a cached review);
 	// otherwise every control is disabled and the oc command is shown.
 	CanWrite bool
+	// FenceMissing: the policy Fence or its binding cannot be read, so no
+	// label is written.
+	FenceMissing bool
+	Fence        string
 	// Move, when set, is the confirmation page of a team change.
 	Move *namespaceMove
 }
@@ -162,7 +167,13 @@ func (s *Server) handleAdminNamespacesPage(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		s.log.Warn("access review failed: the forms are drawn disabled", "user", id.User, "error", err)
 	}
-	page := &adminNamespacesPage{TeamKey: keys.Team, OrgKey: keys.Org, LevelKey: keys.Level, Levels: levels, CanWrite: canWrite}
+	fenceMissing := false
+	if err := s.fencePresent(ctx); err != nil {
+		s.log.Error("the fence policy cannot be read: the forms are drawn disabled", "error", err)
+		fenceMissing, canWrite = true, false
+	}
+	page := &adminNamespacesPage{TeamKey: keys.Team, OrgKey: keys.Org, LevelKey: keys.Level, Levels: levels, CanWrite: canWrite,
+		FenceMissing: fenceMissing, Fence: fencePolicy}
 	var rows []namespaceRow
 	for _, n := range objectMetas(list.Items) {
 		if sysns.IsSystem(n.Name) {
@@ -211,16 +222,34 @@ func (s *Server) heldReservations(ctx context.Context, ns string) (map[string]in
 	return held, nil
 }
 
+// fenceGauge says whether namespace-label-fence and its binding were found at
+// the portal's last read of them (the Namespaces page and every label save).
+//
+// PromQL: opengpuaas_namespace_label_fence_present == 0
+// Alert idea: that for 5 minutes means the fence was deleted: a stolen
+// administrator token could then change any field of a namespace its user
+// may patch.
+var fenceGauge = prometheus.NewGauge(prometheus.GaugeOpts{
+	Name: "opengpuaas_namespace_label_fence_present",
+	Help: "1 when namespace-label-fence and its binding were found at the portal's last read of them, 0 when either was missing.",
+})
+
 // fencePresent reads namespace-label-fence and its binding by name: without
-// them a labeler token is not fenced, so the portal sends none.
+// them a labeler token is not fenced, so the portal sends none. It sets
+// fenceGauge: 0 when one is missing, 1 when both are read; another failure
+// leaves it as it was.
 func (s *Server) fencePresent(ctx context.Context) error {
 	for _, kind := range []string{"ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"} {
 		obj := &metav1.PartialObjectMetadata{}
 		obj.SetGroupVersionKind(schema.GroupVersionKind{Group: "admissionregistration.k8s.io", Version: "v1", Kind: kind})
 		if err := s.kube.Get(ctx, client.ObjectKey{Name: fencePolicy}, obj); err != nil {
+			if apierrors.IsNotFound(err) {
+				fenceGauge.Set(0)
+			}
 			return fmt.Errorf("read %s %s: %w", kind, fencePolicy, err)
 		}
 	}
+	fenceGauge.Set(1)
 	return nil
 }
 
