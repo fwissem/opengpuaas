@@ -206,7 +206,7 @@ func TestGPUReservationRefusalNeedsReason(t *testing.T) {
 		msg      string // empty: accepted
 	}{
 		{v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "admin"}, "a refusal needs a reason"},
-		{v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "admin", Reason: "bad‮reason"}, "spec.approval.reason"},
+		{v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "admin", Reason: "bad\xe2\x80\xaereason"}, "spec.approval.reason"}, // U+202E
 		{v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "admin", Reason: "bad\nreason"}, "spec.approval.reason"},
 		{v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "admin", Reason: strings.Repeat("x", 201)}, "spec.approval.reason"},
 		{v1alpha1.Approval{Decision: v1alpha1.DecisionApproved}, "spec.approval.by"},
