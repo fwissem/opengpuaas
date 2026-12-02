@@ -557,7 +557,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	settings := r.teamPublisher.Settings()
 	var level string
 	if ns != nil {
-		level = settings.Keys.LevelOf(ns.Labels)
+		level = settings.levelOf(ns.Labels)
 	}
 	maximum := settings.Reservation.Timed[level].Maximum
 	pending := r.applyDuration(&ga, maximum, poolErr == nil && poolOn && team.renewable() && rules.renewable() && maximum > 0)
@@ -646,7 +646,8 @@ func (r *GPUReservationReconciler) admit(ctx context.Context, ga *v1alpha1.GPURe
 	}
 	// The second line behind gpureservation-policy rule (b), for an object
 	// admitted while the settings differed: the maximum of the level.
-	if err := r.teamPublisher.Settings().Reservation.Admit(keys.LevelOf(ns.Labels), d); err != nil {
+	settings := r.teamPublisher.Settings()
+	if err := settings.Reservation.Admit(settings.levelOf(ns.Labels), d); err != nil {
 		return v1alpha1.ReasonRejected, err.Error(), nil //nolint:nilerr // the validation error is the rejection reason shown to the user, not a failure of this call
 	}
 	if !r.cfg.offersPool(ga.Spec.Pool) {

@@ -1344,7 +1344,7 @@ func TestDurationAbsent(t *testing.T) {
 	ns := corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{testTeamKey: "ns", testLevelLabel: testLevel}}}
 	tp := NewTeamPublisher(nil, nil, types.NamespacedName{})
 	tp.settings.Store(&Settings{
-		Keys: teams.Keys{Team: testTeamKey, Level: testLevelLabel}, NewPoolsDefault: true, Levels: teams.Levels{testLevel},
+		Keys: teams.Keys{Team: testTeamKey}, NewPoolsDefault: true, LevelKey: testLevelLabel, Levels: teams.Levels{testLevel},
 		Reservation: reservation.Settings{Timed: map[string]reservation.Timed{testLevel: {Default: 72 * time.Hour, Maximum: testMaximum}}},
 	})
 	r := &GPUReservationReconciler{

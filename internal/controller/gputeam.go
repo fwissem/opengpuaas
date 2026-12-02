@@ -61,10 +61,10 @@ type TeamPublisher struct {
 	limit, orgLimit atomic.Int32
 	// readMu serialises readSettings, which the team publisher and, through
 	// NewPoolsDefault, the sizes publisher both call; it guards badKeys,
-	// badDefault and badLevels (the last invalid values logged, so each is
-	// logged once) and the keys-changed notification.
-	readMu                         sync.Mutex
-	badKeys, badDefault, badLevels string
+	// badDefault, badLevelKey and badLevels (the last invalid values logged,
+	// so each is logged once) and the keys-changed notification.
+	readMu                                      sync.Mutex
+	badKeys, badDefault, badLevelKey, badLevels string
 
 	debounce, resync, retryMax time.Duration
 	trigger                    chan struct{}
@@ -83,11 +83,21 @@ type Settings struct {
 	Keys teams.Keys
 	// NewPoolsDefault is the default of a GPUPool the controller creates.
 	NewPoolsDefault bool
+	// LevelKey is the level label key, read apart from the team keys so
+	// that an invalid one stops only what depends on the level; "" when
+	// none is set.
+	LevelKey string
 	// Levels are the service levels, lowest first, and Reservation their
 	// Timed durations; nil until valid ones are read. The maximum of a
 	// level bounds admission and every extension (7k2).
 	Levels      teams.Levels
 	Reservation reservation.Settings
+}
+
+// levelOf is the service level of a namespace with these labels under the
+// level key in force: "" when it has none or no level key is set.
+func (s Settings) levelOf(labels map[string]string) string {
+	return teams.Keys{Level: s.LevelKey}.LevelOf(labels)
 }
 
 // NewTeamPublisher builds the publisher. c must cache the parameter ConfigMap
@@ -264,11 +274,9 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 		return p.settings.Load() != nil
 	}
 	newDefault := p.parseNewPoolsDefault(ctx, cm.Data[teams.ParamNewPoolsDefault])
-	// The level key gives the namespace's level, whose maximum bounds an
-	// extension (7k2).
-	k, err := teams.ParseKeys(cm.Data[teams.ParamTeamLabel], cm.Data[teams.ParamOrgLabel], cm.Data[teams.ParamLevelLabel])
+	k, err := teams.ParseKeys(cm.Data[teams.ParamTeamLabel], cm.Data[teams.ParamOrgLabel], "")
 	if err != nil {
-		p.logBadKeys(ctx, cm.Data[teams.ParamTeamLabel]+"|"+cm.Data[teams.ParamOrgLabel]+"|"+cm.Data[teams.ParamLevelLabel], err)
+		p.logBadKeys(ctx, cm.Data[teams.ParamTeamLabel]+"|"+cm.Data[teams.ParamOrgLabel], err)
 		s := p.settings.Load()
 		if s == nil {
 			// shortcut: no valid keys yet, so no settings are stored and
@@ -282,11 +290,12 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	}
 	old, had := p.Keys()
 	last := p.Settings()
+	levelKey := p.parseLevelKey(ctx, k, cm.Data[teams.ParamLevelLabel], last.LevelKey)
 	levels, timed := p.parseLevels(ctx, cm.Data)
 	// Store first: the reconcile the event triggers must read the new keys.
-	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault, Levels: levels, Reservation: timed})
+	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault, LevelKey: levelKey, Levels: levels, Reservation: timed})
 	// A level's maximum bounds every extension and sets DurationAllowed.
-	levelsChanged := !slices.Equal(last.Levels, levels) || !maps.Equal(last.Reservation.Timed, timed.Timed)
+	levelsChanged := last.LevelKey != levelKey || !slices.Equal(last.Levels, levels) || !maps.Equal(last.Reservation.Timed, timed.Timed)
 	if !had || old != k || levelsChanged {
 		// Every GPUReservation is judged again under the new settings.
 		select {
@@ -295,10 +304,28 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 		}
 	}
 	if !had || old != k {
-		logf.FromContext(ctx).Info("team label keys changed", "team", k.Team, "organisation", k.Org, "level", k.Level,
-			"previousTeam", old.Team, "previousOrganisation", old.Org, "previousLevel", old.Level)
+		logf.FromContext(ctx).Info("team label keys changed", "team", k.Team, "organisation", k.Org, "previousTeam", old.Team, "previousOrganisation", old.Org)
 	}
 	return true
+}
+
+// parseLevelKey reads the level label key on its own, checked against the
+// team keys k: "" when it is not set; an invalid one keeps last, the last
+// valid one, logged once, so a typo stops only what depends on the level.
+func (p *TeamPublisher) parseLevelKey(ctx context.Context, k teams.Keys, v, last string) string {
+	if v == "" {
+		p.badLevelKey = ""
+		return ""
+	}
+	if _, err := teams.ParseKeys(k.Team, k.Org, v); err != nil {
+		if p.badLevelKey != v {
+			p.badLevelKey = v
+			logf.FromContext(ctx).Error(err, "keeping the last valid level label key", "levelLabel", v, "inForce", last)
+		}
+		return last
+	}
+	p.badLevelKey = ""
+	return v
 }
 
 // parseNewPoolsDefault reads the value of newPoolsDefault: absent or empty
