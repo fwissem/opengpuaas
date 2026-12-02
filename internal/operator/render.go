@@ -282,6 +282,7 @@ func setParams(u *unstructured.Unstructured, s Settings) error {
 		"organisationLabel":        s.OrganisationLabel,
 		"newPoolsDefault":          strconv.FormatBool(s.NewPoolsDefault),
 		"maxDuration":              formatDuration(s.MaxDuration),
+		"idleThreshold":            formatDuration(s.IdleThreshold),
 		"controllerServiceAccount": serviceAccount(s.Namespace, ControllerSA),
 		"portalServiceAccount":     serviceAccount(s.Namespace, PortalSA),
 	}
