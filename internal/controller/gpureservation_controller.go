@@ -835,24 +835,23 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		// One placement at a time per pool: wait while another claim of the
 		// pool waits for the scheduler, then hold the pool's turn until the
 		// claim is created.
-		turn, wait, err := r.takeTurn(ctx, ga, className)
+		turn, v, err := r.enterPool(ctx, ga, className)
 		if err != nil {
 			return nil, false, 0, err
-		} else if wait > 0 {
-			return nil, false, wait, nil
 		}
 		defer turn.done()
-		if turn.q != nil {
-			// The previous claim of the pool may have been allocated since
-			// the inventory was read: place against the current one.
-			if pool, err = inventory.Read(ctx, r.client, class, DriverName(class), opts); err != nil {
-				return nil, false, 0, fmt.Errorf("read the inventory of pool %s: %w", className, err)
-			}
-			recordPool(pool)
-			if pool.FreeFor(ga.Spec.Memory) == 0 {
-				r.noCapacity(ga, pool)
-				return nil, false, noCapacityRequeue, nil
-			}
+		if wait := r.takeTurn(ctx, ga, className, v); wait > 0 {
+			return nil, false, wait, nil
+		}
+		// The previous claim of the pool may have been allocated since
+		// the inventory was read: place against the current one.
+		if pool, err = inventory.Read(ctx, r.client, class, DriverName(class), opts); err != nil {
+			return nil, false, 0, fmt.Errorf("read the inventory of pool %s: %w", className, err)
+		}
+		recordPool(pool)
+		if pool.FreeFor(ga.Spec.Memory) == 0 {
+			r.noCapacity(ga, pool)
+			return nil, false, noCapacityRequeue, nil
 		}
 		if n, tooLarge := exclusionTooLarge(pool, ga.Spec.Memory, DriverName(class), r.cfg.CardAttribute); tooLarge {
 			r.markingTooLarge(ga, className, n)
