@@ -580,6 +580,22 @@ func TestReadSettingsParsesLevels(t *testing.T) {
 	if !p.readSettings(ctx) || p.Settings().Keys.Level != "" {
 		t.Errorf("the level key was read: %+v", p.Settings().Keys)
 	}
+
+	// The level key is read on its own (7k2): a valid one is in force, and
+	// an invalid one keeps the last valid level key without touching the
+	// team keys, so a typo there stops only what depends on the level.
+	r.data[teams.ParamLevelLabel] = teams.DefaultLevelKey
+	if !p.readSettings(ctx) || p.Settings().LevelKey != teams.DefaultLevelKey {
+		t.Errorf("level key %q, want %s", p.Settings().LevelKey, teams.DefaultLevelKey)
+	}
+	r.data[teams.ParamLevelLabel] = "bad key!"
+	r.data[teams.ParamOrgLabel] = "example.com/division"
+	if !p.readSettings(ctx) {
+		t.Fatal("an invalid level key made the settings unreadable")
+	}
+	if s := p.Settings(); s.LevelKey != teams.DefaultLevelKey || s.Keys.Org != "example.com/division" {
+		t.Errorf("after an invalid level key: level key %q, keys %+v; want the last level key and the new organisation key", s.LevelKey, s.Keys)
+	}
 }
 
 // TestReadSettingsIsSerialised: the team publisher and, through
