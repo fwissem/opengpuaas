@@ -286,12 +286,12 @@ func TestAdminDecisionsRefuseTheUnfit(t *testing.T) {
 			ga.Spec.Requester = "root"
 			s.kube.put(ga)
 			return decisionForm(s.kube.get(ga.Namespace, ga.Name))
-		}, []string{"approve", "refuse"}, http.StatusForbidden, "you requested it"},
+		}, []string{"approve", "refuse"}, http.StatusForbidden, "You requested this reservation"},
 		{"over the lifetime limit", func(s testServer, ga *v1alpha1.GPUReservation) url.Values {
 			setLifetimeLimit(s, "30Gi")
 			activeLifetime(s, "team-b", "running", "20Gi")
 			return decisionForm(ga)
-		}, []string{"approve"}, http.StatusConflict, "lifetime limit has no room"},
+		}, []string{"approve"}, http.StatusConflict, "No room in the lifetime limit"},
 		{"a conflict of the API", func(s testServer, ga *v1alpha1.GPUReservation) url.Values {
 			s.kube.updateErr = apierrors.NewConflict(gaResource, ga.Name, fmt.Errorf("the object has been modified"))
 			return decisionForm(ga)

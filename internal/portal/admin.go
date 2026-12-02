@@ -198,13 +198,8 @@ func (s *Server) adminPage(w http.ResponseWriter, r *http.Request, id auth.Ident
 		s.refuseInternal(w, r)
 		return pageData{}, false
 	}
-	data := pageData{User: id.User, Admin: true, Active: "admin", AdminSection: section, CSRF: tok,
-		CacheSeconds: int(InventoryCacheTTL.Seconds())}
-	// The badge comes from the inventory's cached snapshot: no API call of its own.
-	if inv, err := s.inventory.View(r.Context(), false); err == nil {
-		data.ApprovalsWaiting = inv.lifetimeWaiting
-	}
-	return data, true
+	return pageData{User: id.User, Admin: true, Active: "admin", AdminSection: section, CSRF: tok,
+		CacheSeconds: int(InventoryCacheTTL.Seconds())}, true
 }
 
 // eventView is one event of the history.
@@ -319,8 +314,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		v := s.assignmentView(a, true, info.maxD, now, cat)
 		// An assignment that lost its team access cannot be renewed
 		// (assignmentView); the reason names the namespace's team now.
-		v.CanMakeLifetime = a.Spec.Kind != v1alpha1.KindLifetime && a.DeletionTimestamp == nil &&
-			!slices.Contains([]v1alpha1.GPUReservationPhase{v1alpha1.PhaseExpired, v1alpha1.PhaseReleasing, v1alpha1.PhaseFailed}, a.Status.Phase)
+		v.CanMakeLifetime = switchable(a)
 		v.AccessWithdrawn = accessWithdrawn(a, info.team)
 		if v.AccessWithdrawn != "" {
 			v.AccessReason = meta.FindStatusCondition(a.Status.Conditions, v1alpha1.ConditionTeamAccess).Reason
@@ -337,6 +331,12 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	data, ok := s.adminPage(w, r, id, "assignments")
 	if !ok {
 		return
+	}
+	// The Approvals badge, from the list this page reads anyway.
+	for i := range list.Items {
+		if waitingDecision(&list.Items[i]) {
+			data.ApprovalsWaiting++
+		}
 	}
 	data.AdminA = page
 	s.render(w, r, "admin", data)
@@ -533,21 +533,11 @@ func (s *Server) handleAdminDelete(w http.ResponseWriter, r *http.Request, id au
 // showed. It writes nothing.
 func (s *Server) handleAdminDeleteConfirm(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
-	ns, name := r.PathValue("namespace"), r.PathValue("name")
-	if len(validation.IsDNS1123Label(ns)) > 0 || len(validation.IsDNS1123Subdomain(name)) > 0 {
-		s.refuseNotFound(w, r)
-		return
-	}
-	ga := s.getAssignment(w, r, ns, name)
+	ga := s.confirmTarget(w, r, id)
 	if ga == nil {
 		return
 	}
-	f := adminFlow(ga)
-	if uid := r.URL.Query().Get(fieldUID); uid != string(ga.UID) {
-		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
-		return
-	}
-	s.renderConfirmIn(w, r, id, f, ga)
+	s.renderConfirmIn(w, r, id, adminFlow(ga), ga)
 }
 
 // userEvent records a Normal event on ga for a user's write through the

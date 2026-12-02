@@ -72,7 +72,7 @@
 {{end}}
 {{end}}
 {{end}}
-{{define "lifetimelimit"}}{{if .LimitZero}}<span class="label label-orange">limit 0</span> choose a lifetime limit on the <a href="/admin/pools#pool-{{.Pool}}">Pools</a> or <a href="{{.TeamLink}}">Teams</a> page{{else if .Limit}}<progress class="bar" max="100" value="{{.Percent}}">{{.Percent}}%</progress> <span class="muted">{{.Left}} left of {{.Limit}}</span>{{else}}<span class="muted">not known</span>{{end}}{{end}}
+{{define "lifetimelimit"}}{{if .Unknown}}<span class="muted">cannot be read now</span>{{else if .LimitZero}}<span class="label label-orange">limit 0</span> choose a lifetime limit on the <a href="/admin/pools#pool-{{.Pool}}">Pools</a> or <a href="{{.TeamLink}}">Teams</a> page{{else if .Limit}}<progress class="bar" max="100" value="{{.Percent}}">{{.Percent}}%</progress> <span class="muted">{{.Left}} left of {{.Limit}}</span>{{else}}<span class="muted">not known</span>{{end}}{{end}}
 {{define "lifetimefacts"}}
 <dl class="facts">
   <dt>Team</dt><dd>{{if .Team}}{{.Team}}{{else}}no team{{end}}</dd>
