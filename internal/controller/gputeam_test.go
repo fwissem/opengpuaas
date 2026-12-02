@@ -505,6 +505,7 @@ func TestGPUTeamOrganisationsTruncates(t *testing.T) {
 // run at once; each waits a moment for a second one to arrive.
 type concurrentReader struct {
 	client.Reader
+	delay          time.Duration
 	inflight, peak atomic.Int32
 }
 
@@ -517,7 +518,7 @@ func (r *concurrentReader) Get(_ context.Context, _ client.ObjectKey, obj client
 			break
 		}
 	}
-	time.Sleep(100 * time.Millisecond)
+	time.Sleep(r.delay)
 	obj.(*corev1.ConfigMap).Data = map[string]string{teams.ParamTeamLabel: testTeamKey, teams.ParamNewPoolsDefault: "false"}
 	return nil
 }
@@ -528,7 +529,7 @@ func (r *concurrentReader) Get(_ context.Context, _ client.ObjectKey, obj client
 // overlap (no cgo on the laptop, so -race is not available: the peak of
 // simultaneous Gets stands in for it).
 func TestReadSettingsIsSerialised(t *testing.T) {
-	r := &concurrentReader{}
+	r := &concurrentReader{delay: 100 * time.Millisecond}
 	p := NewTeamPublisher(nil, nil, policyParamsKey)
 	p.reader = r
 	ctx := testCtx(t)
@@ -551,7 +552,7 @@ func TestReadSettingsIsSerialised(t *testing.T) {
 	if got := r.peak.Load(); got != 1 {
 		t.Errorf("%d reads of the parameter ConfigMap ran at once, want them one after the other", got)
 	}
-	if got := p.NewPoolsDefault(ctx); got {
+	if got, ok := p.NewPoolsDefault(ctx); !ok || got {
 		t.Errorf("NewPoolsDefault = %v, want false (the value read)", got)
 	}
 }

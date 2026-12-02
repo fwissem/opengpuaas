@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -13,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/teams"
@@ -56,13 +58,13 @@ func TestNewPoolsDefaultSetting(t *testing.T) {
 		{"false", str("false"), false},
 		{"an invalid value keeps the last valid one (false)", str("maybe"), false},
 		{"true", str("true"), true},
-		{"an invalid value keeps the last valid one (true)", str(""), true},
+		{"an empty value means absent: true", str(""), true},
 		{"false again", str("false"), false},
 		{"absent returns to true", nil, true},
 	} {
 		set(c.value)
-		if got := p.NewPoolsDefault(ctx); got != c.want {
-			t.Errorf("%s: NewPoolsDefault = %v, want %v", c.name, got, c.want)
+		if got, ok := p.NewPoolsDefault(ctx); !ok || got != c.want {
+			t.Errorf("%s: NewPoolsDefault = %v, %v; want %v, true", c.name, got, ok, c.want)
 		}
 		if k, ok := p.Keys(); !ok || k.Team != testTeamKey {
 			t.Errorf("%s: keys %+v %v, want the valid ones kept", c.name, k, ok)
@@ -233,5 +235,71 @@ func TestQuotaCRDRules(t *testing.T) {
 	t.Cleanup(func() { _ = adminClient.Delete(context.WithoutCancel(ctx), raw) })
 	if err := adminClient.Get(ctx, client.ObjectKey{Name: raw.GetName()}, &got); err != nil || !got.Spec.Default || !got.Spec.Enabled {
 		t.Errorf("a pool created without default: %+v (%v)", got.Spec, err)
+	}
+}
+
+// poolCreates is a writer that records the GPUPools the publisher creates and
+// fails each, so that nothing after the create runs.
+type poolCreates struct {
+	client.Client
+	created []v1alpha1.GPUPoolSpec
+}
+
+func (w *poolCreates) Create(_ context.Context, obj client.Object, _ ...client.CreateOption) error {
+	w.created = append(w.created, obj.(*v1alpha1.GPUPool).Spec)
+	return fmt.Errorf("recorded")
+}
+
+// emptyPools lists no GPUPool.
+type emptyPools struct{ client.Reader }
+
+func (emptyPools) List(context.Context, client.ObjectList, ...client.ListOption) error { return nil }
+
+// TestSyncGPUPoolsWaitsForSettings: with no settings stored yet a missing
+// GPUPool is not created (it would be created with a guessed default that is
+// never rewritten) and the next run retries; with settings it is created
+// with the setting, which is read once for the whole pass.
+func TestSyncGPUPoolsWaitsForSettings(t *testing.T) {
+	ctx := testCtx(t)
+	reads := 0
+	known, value := false, false
+	w := &poolCreates{}
+	p := &SizesPublisher{reader: emptyPools{}, writer: w, pools: []string{"a", "b"}}
+	p.newPoolsDefault = func(context.Context) (bool, bool) { reads++; return value, known }
+
+	if err := p.syncGPUPools(ctx, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(w.created) != 0 {
+		t.Fatalf("created %+v with no settings, want no create", w.created)
+	}
+	known = true // the settings are stored: false
+	_ = p.syncGPUPools(ctx, nil, nil)
+	if len(w.created) != 2 || w.created[0].Default || w.created[1].Default {
+		t.Errorf("created %+v with the setting false, want two pools with default false", w.created)
+	}
+	if reads != 2 {
+		t.Errorf("the setting was read %d times in two passes over two missing pools, want once per pass", reads)
+	}
+}
+
+// TestReadSettingsStoresBeforeNotifying: the reconcile that the keys-changed
+// event triggers reads the new keys, never the stale ones.
+func TestReadSettingsStoresBeforeNotifying(t *testing.T) {
+	for range 200 {
+		p := NewTeamPublisher(nil, nil, policyParamsKey)
+		p.reader = &concurrentReader{}
+		p.keysChanged = make(chan event.GenericEvent) // unbuffered: the receiver wakes at the send
+		stale := make(chan bool, 1)
+		go func() {
+			<-p.keysChanged
+			_, ok := p.Keys()
+			stale <- !ok
+		}()
+		time.Sleep(time.Millisecond) // the receiver is waiting
+		p.readSettings(testCtx(t))
+		if <-stale {
+			t.Fatal("the keys-changed event arrived before the new keys were stored")
+		}
 	}
 }

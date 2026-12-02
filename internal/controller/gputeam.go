@@ -134,13 +134,15 @@ func (p *TeamPublisher) Ready() bool {
 
 // NewPoolsDefault returns the setting newPoolsDefault after reading it again,
 // so that a pool created now follows the ConfigMap as it is: the last valid
-// value, true when none was read or the key is absent.
-func (p *TeamPublisher) NewPoolsDefault(ctx context.Context) bool {
+// value, true when the key is absent. False as the second result: no valid
+// settings have been stored yet, so the caller must not create a pool (its
+// default would never be rewritten).
+func (p *TeamPublisher) NewPoolsDefault(ctx context.Context) (value, ok bool) {
 	p.readSettings(ctx)
 	if s := p.settings.Load(); s != nil {
-		return s.NewPoolsDefault
+		return s.NewPoolsDefault, true
 	}
-	return true
+	return false, false
 }
 
 // Notify asks for a publication; requests made while one is pending merge.
@@ -252,7 +254,10 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	} else {
 		p.badKeys = ""
 	}
-	if old, had := p.Keys(); !had || old != k {
+	old, had := p.Keys()
+	// Store first: the reconcile the event triggers must read the new keys.
+	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault})
+	if !had || old != k {
 		// Every GPUReservation is judged again under the new keys.
 		select {
 		case p.keysChanged <- event.GenericEvent{Object: &v1alpha1.GPUReservation{}}:
@@ -260,12 +265,11 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 		}
 		logf.FromContext(ctx).Info("team label keys changed", "team", k.Team, "organisation", k.Org, "previousTeam", old.Team, "previousOrganisation", old.Org)
 	}
-	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault})
 	return true
 }
 
-// parseNewPoolsDefault reads the value of newPoolsDefault: absent is true; a
-// value that is not true or false keeps the last valid one, logged once.
+// parseNewPoolsDefault reads the value of newPoolsDefault: absent or empty
+// ("" means absent) is true; a value that is not true or false keeps the last valid one, logged once.
 func (p *TeamPublisher) parseNewPoolsDefault(ctx context.Context, v string) bool {
 	switch v {
 	case "", "true":

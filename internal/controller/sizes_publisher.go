@@ -77,9 +77,13 @@ type SizesPublisher struct {
 	params    types.NamespacedName
 	pools     []string
 	// newPoolsDefault gives the default of a GPUPool created now (the setting
-	// newPoolsDefault, read from the TeamPublisher); nil: true.
-	newPoolsDefault func(context.Context) bool
-	opts            inventory.Options
+	// newPoolsDefault, read from the TeamPublisher); ok false: the settings
+	// are not known yet and no pool is created. Nil: true.
+	newPoolsDefault func(context.Context) (value, ok bool)
+	// waitingLogged holds the pools whose creation is waiting for the
+	// settings, so that each is logged once.
+	waitingLogged map[string]bool
+	opts          inventory.Options
 
 	debounce, resync, retryMax time.Duration
 	trigger                    chan struct{}

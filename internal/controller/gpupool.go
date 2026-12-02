@@ -125,12 +125,33 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, invs map[string]*inve
 		have[list.Items[i].Name] = &list.Items[i]
 	}
 	var errs []error
+	// The setting is read once per pass, and only when a pool is missing.
+	var newDefault, known, read bool
 	for _, name := range p.pools {
 		obj := have[name]
 		if obj == nil {
+			if !read {
+				read = true
+				newDefault, known = true, true
+				if p.newPoolsDefault != nil {
+					newDefault, known = p.newPoolsDefault(ctx)
+				}
+			}
+			if !known {
+				// Created with a guessed default it would never be rewritten.
+				if !p.waitingLogged[name] {
+					if p.waitingLogged == nil {
+						p.waitingLogged = map[string]bool{}
+					}
+					p.waitingLogged[name] = true
+					logf.FromContext(ctx).Info("waiting for the policy parameters before creating GPUPool " + name)
+				}
+				continue
+			}
+			delete(p.waitingLogged, name)
 			obj = &v1alpha1.GPUPool{
 				ObjectMeta: metav1.ObjectMeta{Name: name},
-				Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true, Default: p.newPoolsDefault == nil || p.newPoolsDefault(ctx)},
+				Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true, Default: newDefault},
 			}
 			if err := p.writer.Create(ctx, obj); err != nil {
 				// AlreadyExists: the cache is behind; its event triggers the next run.
