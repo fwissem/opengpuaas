@@ -1083,6 +1083,14 @@ func (r *GPUReservationReconciler) desiredClaim(ctx context.Context, ga *v1alpha
 // are ruled out of the exact request and of "any" (buildClaimExcluding), in
 // every mode. With none to rule out, the exact claim is want itself.
 func (r *GPUReservationReconciler) place(ctx context.Context, ga *v1alpha1.GPUReservation, class *resourcev1.DeviceClass, pool *inventory.Pool, want *resourcev1.ResourceClaim) (*resourcev1.ResourceClaim, string) {
+	if !pool.Packs() {
+		// A fixed layout (static MIG, decision 26): the card a slice takes
+		// leaves the others as they are. No pool packs this way yet.
+		logf.FromContext(ctx).Info("placement decision", "assignment", ga.Name, "namespace", ga.Namespace, "pool", pool.Name,
+			"size", requestText(ga), "card", "",
+			"reason", "static MIG: the layout is fixed, any free slice of the size; --packing and --position-preference do not apply")
+		return want, ""
+	}
 	if _, whole := ga.Spec.WholeCards(); whole {
 		// A device selector cannot see the node, so the fullest node cannot
 		// be preferred: whole cards are never packed (O11).

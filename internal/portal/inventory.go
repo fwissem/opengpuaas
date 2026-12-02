@@ -501,33 +501,15 @@ func cardView(c *inventory.Card) CardView {
 	if !largest.IsZero() {
 		v.LargestFree = largest.String()
 	}
-	// Memory in use: from the memory counter when the card has one, else
-	// the card is its own device, free when no device of it is busy.
-	var total, free resource.Quantity
-	haveMemory := false
-	if capQ, ok := c.Capacity[inventory.MemoryCapacity]; ok && !capQ.IsZero() {
-		total, haveMemory = capQ.DeepCopy(), true
-		free = c.Remaining[inventory.MemoryCapacity].DeepCopy()
-	} else if !c.FullSize.IsZero() {
-		total, haveMemory = c.FullSize.DeepCopy(), true
-		if v.BusyDevices == 0 {
-			free = c.FullSize.DeepCopy()
+	// Memory figures come from the inventory's capacity layout.
+	if m, ok := c.Memory(); ok {
+		used := m.Total.DeepCopy()
+		used.Sub(m.Free)
+		v.TotalMemory, v.FreeMemory, v.UsedMemory = m.Total.String(), m.Free.String(), used.String()
+		if m.Total.Value() > 0 {
+			v.UsedPercent = int(used.Value() * 100 / m.Total.Value())
 		}
-	}
-	if haveMemory {
-		if free.Cmp(total) > 0 {
-			free = total.DeepCopy()
-		}
-		if free.Sign() < 0 {
-			free = resource.Quantity{}
-		}
-		used := total.DeepCopy()
-		used.Sub(free)
-		v.TotalMemory, v.FreeMemory, v.UsedMemory = total.String(), free.String(), used.String()
-		if total.Value() > 0 {
-			v.UsedPercent = int(used.Value() * 100 / total.Value())
-		}
-		v.Fragmented = free.Sign() > 0 && free.Cmp(largest) > 0
+		v.Fragmented = m.Fragmented
 	}
 	return v
 }

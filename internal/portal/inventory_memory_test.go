@@ -107,6 +107,11 @@ func TestCardMemoryMatchesCardView(t *testing.T) {
 				if got != want {
 					t.Errorf("card %s: cardView figures %+v, want %+v", c.Attribute, got, want)
 				}
+				m, ok := c.Memory()
+				if ok != (want.total != "") || ok && (m.Total.String() != want.total || m.Free.String() != want.free || m.Fragmented != want.fragmented) {
+					t.Errorf("card %s: Memory() = %s total, %s free, fragmented %v, ok %v; want %+v",
+						c.Attribute, m.Total.String(), m.Free.String(), m.Fragmented, ok, want)
+				}
 			}
 		})
 	}
