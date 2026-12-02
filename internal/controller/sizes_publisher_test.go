@@ -45,15 +45,6 @@ func TestParsePolicyParams(t *testing.T) {
 	}
 }
 
-// hangingCache is a cache whose informers never sync: GetInformer returns
-// only when its context ends.
-type hangingCache struct{ cache.Cache }
-
-func (hangingCache) GetInformer(ctx context.Context, _ client.Object, _ ...cache.InformerGetOption) (cache.Informer, error) {
-	<-ctx.Done()
-	return nil, ctx.Err()
-}
-
 // TestSizesPublisherWatchBoundsInformerWait: an informer that never syncs
 // (a refused list or watch) must not hold Watch, and with it Start and the
 // first publication, back for ever, and must not keep the healthy informers
@@ -74,6 +65,11 @@ func TestSizesPublisherWatchBoundsInformerWait(t *testing.T) {
 	if got := c.handlers(); len(got) != 4 {
 		t.Errorf("handlers added for %v, want the four informers after the failing one", got)
 	}
+	// The real cache reports a sync that did not finish as a timeout error.
+	w := informerWatch{cache: c, timeout: 50 * time.Millisecond, resync: time.Minute}
+	if err := w.add(ctx, &resourcev1.ResourceSlice{}, "", toolscache.ResourceEventHandlerFuncs{}); !apierrors.IsTimeout(err) {
+		t.Errorf("add with a hanging informer = %v, want a timeout error", err)
+	}
 }
 
 // sliceHangsCache is a cache whose ResourceSlice informer never syncs:
@@ -87,7 +83,7 @@ type sliceHangsCache struct {
 func (c *sliceHangsCache) GetInformer(ctx context.Context, obj client.Object, _ ...cache.InformerGetOption) (cache.Informer, error) {
 	if _, ok := obj.(*resourcev1.ResourceSlice); ok {
 		<-ctx.Done()
-		return nil, ctx.Err()
+		return nil, apierrors.NewTimeoutError(fmt.Sprintf("failed waiting for %T Informer to sync", obj), 0)
 	}
 	return recordingInformer{c: c, kind: fmt.Sprintf("%T", obj)}, nil
 }
