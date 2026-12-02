@@ -60,13 +60,13 @@ func opContext(t *testing.T) context.Context {
 	return ctx
 }
 
-// reservedAssignment creates an assignment in a new opted-in namespace and
+// reservedAssignment creates an assignment in a new namespace with a team and
 // waits until it is Reserved with a device.
 func reservedAssignment(t *testing.T, prefix string) (string, *v1alpha1.GPUReservation) {
 	t.Helper()
 	requireAssignmentAPI(t)
 	ns := newTestNamespace(t, prefix)
-	optIn(t, ns)
+	joinTeam(t, ns)
 	ga := newAssignment(ns, "e2e")
 	createAssignment(t, ga)
 	got := waitForAssignment(t, ga, 3*time.Minute, "phase Reserved with claim and device", func(g *v1alpha1.GPUReservation) bool {

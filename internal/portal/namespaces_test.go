@@ -13,13 +13,14 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 func TestUserNamespaces(t *testing.T) {
 	t.Parallel()
 	reader, sar := fixture()
 	clk := newFakeClock()
-	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), DefaultOptInLabel, 2, time.Minute, time.Second, clk.Now)
+	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), defaultKeys, 2, time.Minute, time.Second, clk.Now)
 
 	got, err := n.UserNamespaces(context.Background(), alice)
 	if err != nil {
@@ -41,7 +42,7 @@ func TestUserNamespacesCache(t *testing.T) {
 	t.Parallel()
 	reader, sar := fixture()
 	clk := newFakeClock()
-	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), DefaultOptInLabel, 4, time.Minute, time.Second, clk.Now)
+	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), defaultKeys, 4, time.Minute, time.Second, clk.Now)
 	ctx := context.Background()
 
 	first, _ := n.UserNamespaces(ctx, alice)
@@ -54,7 +55,7 @@ func TestUserNamespacesCache(t *testing.T) {
 		t.Fatal("caller mutated the cached list")
 	}
 
-	reader.namespaces = append(reader.namespaces, namespace("team-d", optedIn))
+	reader.namespaces = append(reader.namespaces, namespace("team-d", teamed("team-d")))
 	sar.rules = append(sar.rules, rule{"alice", "create", "", "pods", "", "team-d"})
 	clk.Advance(time.Minute)
 	third, _ := n.UserNamespaces(ctx, alice)
@@ -68,7 +69,7 @@ func TestUserNamespacesReviewErrors(t *testing.T) {
 	reader, sar := fixture()
 	sar.failNamespaces = []string{"team-b"}
 	clk := newFakeClock()
-	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), DefaultOptInLabel, 8, time.Minute, time.Second, clk.Now)
+	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), defaultKeys, 8, time.Minute, time.Second, clk.Now)
 
 	if got, err := n.UserNamespaces(context.Background(), alice); !errors.Is(err, ErrIncomplete) || got != nil {
 		t.Fatalf("a failed review must fail the listing: %+v, %v", got, err)
@@ -84,7 +85,7 @@ func TestUserNamespacesFresh(t *testing.T) {
 	t.Parallel()
 	reader, sar := fixture()
 	clk := newFakeClock()
-	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), DefaultOptInLabel, 8, time.Minute, time.Second, clk.Now)
+	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), defaultKeys, 8, time.Minute, time.Second, clk.Now)
 	ctx := context.Background()
 	if got, _ := n.UserNamespaces(ctx, alice); len(got) != 2 || !got[0].Writable {
 		t.Fatalf("namespaces = %+v", got)
@@ -108,7 +109,7 @@ func TestUserNamespacesListError(t *testing.T) {
 	t.Parallel()
 	reader, sar := fixture()
 	reader.err = errors.New("forbidden")
-	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, nil), DefaultOptInLabel, 8, time.Minute, time.Second, nil)
+	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, nil), defaultKeys, 8, time.Minute, time.Second, nil)
 	if _, err := n.UserNamespaces(context.Background(), alice); err == nil {
 		t.Fatal("want the list error")
 	}
@@ -144,10 +145,10 @@ func TestUserNamespacesBoundedConcurrency(t *testing.T) {
 	const limit, total = 3, 10
 	reader := &fakeReader{}
 	for i := range total {
-		reader.namespaces = append(reader.namespaces, namespace(fmt.Sprintf("ns-%02d", i), optedIn))
+		reader.namespaces = append(reader.namespaces, namespace(fmt.Sprintf("ns-%02d", i), teamed("team")))
 	}
 	gate := &gatedSAR{started: make(chan struct{}, total), release: make(chan struct{})}
-	n := NewNamespaces(reader, auth.NewChecker(gate, time.Minute, time.Second, nil), DefaultOptInLabel, limit, time.Minute, time.Second, nil)
+	n := NewNamespaces(reader, auth.NewChecker(gate, time.Minute, time.Second, nil), defaultKeys, limit, time.Minute, time.Second, nil)
 
 	done := make(chan []Namespace)
 	go func() {
@@ -173,10 +174,10 @@ func TestUserNamespacesCancelledCaller(t *testing.T) {
 	const total = 4
 	reader := &fakeReader{}
 	for i := range total {
-		reader.namespaces = append(reader.namespaces, namespace(fmt.Sprintf("ns-%d", i), optedIn))
+		reader.namespaces = append(reader.namespaces, namespace(fmt.Sprintf("ns-%d", i), teamed("team")))
 	}
 	gate := &gatedSAR{started: make(chan struct{}, 2*total), release: make(chan struct{})}
-	n := NewNamespaces(reader, auth.NewChecker(gate, time.Minute, time.Minute, nil), DefaultOptInLabel, 1, time.Minute, time.Minute, nil)
+	n := NewNamespaces(reader, auth.NewChecker(gate, time.Minute, time.Minute, nil), defaultKeys, 1, time.Minute, time.Minute, nil)
 
 	first, cancel := context.WithCancel(context.Background())
 	firstErr := make(chan error)
@@ -216,10 +217,10 @@ func TestUserNamespacesCancelledCaller(t *testing.T) {
 func TestFindStopsWhenContextEnds(t *testing.T) {
 	t.Parallel()
 	reader, sar := fixture()
-	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, nil), DefaultOptInLabel, 1, time.Minute, time.Second, nil)
+	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, nil), defaultKeys, 1, time.Minute, time.Second, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := n.find(ctx, alice, alice.Key(), false); !errors.Is(err, ErrIncomplete) {
+	if _, err := n.find(ctx, alice, teams.Keys{Team: teams.DefaultTeamKey}, alice.Key(), false); !errors.Is(err, ErrIncomplete) {
 		t.Fatalf("err = %v", err)
 	}
 	if sar.count() != 0 {
@@ -233,10 +234,10 @@ func TestLateNamespacesWaiterDoesNotListAgain(t *testing.T) {
 	t.Parallel()
 	reader, sar := fixture()
 	clk := newFakeClock()
-	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), DefaultOptInLabel, 2, time.Minute, time.Second, clk.Now)
+	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), defaultKeys, 2, time.Minute, time.Second, clk.Now)
 	var once sync.Once
 	n.beforeFlight = func() {
-		once.Do(func() { n.cache.Set(alice.Key(), []Namespace{{Name: "team-z"}}) })
+		once.Do(func() { n.cache.Set(teams.DefaultTeamKey+"\x00"+alice.Key(), []Namespace{{Name: "team-z"}}) })
 	}
 	got, err := n.UserNamespaces(context.Background(), alice)
 	if err != nil || len(got) != 1 || got[0].Name != "team-z" || reader.lists != 0 {

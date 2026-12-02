@@ -22,6 +22,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // listReader is a cache that holds fixed lists of namespaces, assignments
@@ -95,16 +96,20 @@ func labelString(m *dto.Metric) string {
 const (
 	stateTestPool  = "state-a.example.com"
 	stateTestPoolB = "state-b.example.com"
-	stateTestLabel = "gpu.example.com/enabled"
+	stateTestLabel = "gpu.example.com/team"
 )
 
-func stateNamespace(name string, optIn bool) corev1.Namespace {
+// stateNamespace is a namespace with a team (its own name) when teamed.
+func stateNamespace(name string, teamed bool) corev1.Namespace {
 	ns := corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
-	if optIn {
-		ns.Labels = map[string]string{stateTestLabel: "true"}
+	if teamed {
+		ns.Labels = map[string]string{stateTestLabel: name}
 	}
 	return ns
 }
+
+// stateKeys are the team keys of the state tests.
+func stateKeys() (teams.Keys, bool) { return teams.Keys{Team: stateTestLabel}, true }
 
 // stateAssignment is an admitted assignment of the pool and memory, in the
 // phase, ending at expires (none when zero).
@@ -157,9 +162,10 @@ func TestStateCollector(t *testing.T) {
 	reader := &listReader{
 		namespaces: []corev1.Namespace{
 			stateNamespace("team-x", true), stateNamespace("team-y", true),
-			// Opted out, with an admitted assignment still reserved.
-			stateNamespace("opted-out", false),
-			stateNamespace("outside", false),
+			// No team any more, with an admitted assignment still reserved.
+			stateNamespace("left-team", false),
+			// An empty team label is no team.
+			{ObjectMeta: metav1.ObjectMeta{Name: "outside", Labels: map[string]string{stateTestLabel: ""}}},
 		},
 		assignments: []v1alpha1.GPUReservation{
 			// Ends in exactly three days: expiring.
@@ -174,7 +180,7 @@ func TestStateCollector(t *testing.T) {
 			stateAssignment("team-y", "e", stateTestPool, "15Gi", v1alpha1.PhasePending, now.Add(time.Hour)),
 			// A pool the controller does not offer.
 			stateAssignment("team-y", "f", "other.example.com", "20Gi", v1alpha1.PhaseFailed, time.Time{}),
-			stateAssignment("opted-out", "g", stateTestPoolB, "40Gi", v1alpha1.PhaseReserved, now.Add(-time.Minute)),
+			stateAssignment("left-team", "g", stateTestPoolB, "40Gi", v1alpha1.PhaseReserved, now.Add(-time.Minute)),
 			deleted, failed, refused, unreconciled,
 		},
 		quotas: []corev1.ResourceQuota{
@@ -189,7 +195,7 @@ func TestStateCollector(t *testing.T) {
 		},
 	}
 	c := &stateCollector{now: func() time.Time { return now }}
-	c.setSource(&stateSource{reader: reader, pools: []string{stateTestPool, stateTestPoolB}, optInLabel: stateTestLabel})
+	c.setSource(&stateSource{reader: reader, pools: []string{stateTestPool, stateTestPoolB}, keys: stateKeys})
 	reg := prometheus.NewPedanticRegistry()
 	reg.MustRegister(c)
 
@@ -202,7 +208,7 @@ func TestStateCollector(t *testing.T) {
 		}
 	}
 	check(metricAssignments, []string{
-		"namespace=opted-out,phase=Reserved,pool=" + b + ",size=40Gi=1",
+		"namespace=left-team,phase=Reserved,pool=" + b + ",size=40Gi=1",
 		"namespace=team-x,phase=Expired,pool=" + a + ",size=10Gi=1",
 		"namespace=team-x,phase=Failed,pool=" + a + ",size=20Gi=1",
 		"namespace=team-x,phase=None,pool=" + a + ",size=20Gi=1",
@@ -213,12 +219,12 @@ func TestStateCollector(t *testing.T) {
 		"namespace=team-y,phase=Pending,pool=" + a + ",size=unknown=1",
 	})
 	check(metricAssignmentsExpiring, []string{
-		"namespace=opted-out,pool=" + b + "=0",
+		"namespace=left-team,pool=" + b + "=0",
 		"namespace=team-x,pool=" + a + "=2",
 		"namespace=team-y,pool=" + a + "=1",
 	})
 	check(metricAssignmentsExpired, []string{
-		"namespace=opted-out,pool=" + b + "=1",
+		"namespace=left-team,pool=" + b + "=1",
 		"namespace=team-x,pool=" + a + "=1",
 		"namespace=team-y,pool=" + a + "=0",
 	})
@@ -235,12 +241,12 @@ func TestStateCollector(t *testing.T) {
 	// A day later the expiring assignments have ended and b is expiring.
 	now = now.Add(24 * time.Hour)
 	check(metricAssignmentsExpiring, []string{
-		"namespace=opted-out,pool=" + b + "=0",
+		"namespace=left-team,pool=" + b + "=0",
 		"namespace=team-x,pool=" + a + "=2",
 		"namespace=team-y,pool=" + a + "=0",
 	})
 	check(metricAssignmentsExpired, []string{
-		"namespace=opted-out,pool=" + b + "=1",
+		"namespace=left-team,pool=" + b + "=1",
 		"namespace=team-x,pool=" + a + "=2",
 		"namespace=team-y,pool=" + a + "=1",
 	})
@@ -260,7 +266,7 @@ func TestStateCollectorWaitsForLeadership(t *testing.T) {
 	if got := series(t, reg, metricAssignments); len(got) != 0 {
 		t.Errorf("without a source: %v, want none", got)
 	}
-	c.setSource(&stateSource{reader: reader, pools: []string{stateTestPool}, optInLabel: stateTestLabel, elected: elected})
+	c.setSource(&stateSource{reader: reader, pools: []string{stateTestPool}, keys: stateKeys, elected: elected})
 	if got := series(t, reg, metricAssignments); len(got) != 0 {
 		t.Errorf("before the election: %v, want none", got)
 	}
@@ -397,6 +403,8 @@ func TestTimeToReservedObservedOnce(t *testing.T) {
 		warned:    &sync.Map{},
 		queues:    newPoolQueues(cfg.SerializePerPool, cfg.SerializeTimeout),
 		position:  &atomic.Bool{},
+		// The team keys are the publisher's, which a restart reads again.
+		teamPublisher: testReconciler.teamPublisher,
 	}
 	if _, err := fresh.Reconcile(testCtx(t), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ga)}); err != nil {
 		t.Fatalf("reconcile after a restart: %v", err)

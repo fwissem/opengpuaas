@@ -94,8 +94,6 @@ type Config struct {
 	// a tainted GPU node. controller-restrictions-pods admits exactly these
 	// keys (variable allocationPodTolerationKeys). Empty: no toleration.
 	AllocationPodTolerationKeys []string
-	// OptInLabel is the namespace label that must be "true".
-	OptInLabel string
 	// MaxDuration is the longest duration an assignment may request.
 	MaxDuration time.Duration
 	// PolicyParams is the parameter ConfigMap of gpureservation-policy, from
@@ -237,9 +235,6 @@ func (c *Config) Validate() error {
 	}
 	if err := pools.ValidateTolerationKeys(c.AllocationPodTolerationKeys); err != nil {
 		errs = append(errs, fmt.Errorf("allocation pod tolerations: %w", err))
-	}
-	if c.OptInLabel == "" {
-		errs = append(errs, errors.New("opt-in label must be set"))
 	}
 	if c.MaxDuration <= 0 {
 		errs = append(errs, fmt.Errorf("max duration must be positive, got %s", c.MaxDuration))

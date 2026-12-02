@@ -24,6 +24,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // newAdminServer is newTestServer where root, the administrator, also holds
@@ -191,6 +192,9 @@ func TestAdminAssignmentsPage(t *testing.T) {
 	s.kube.put(b)
 	gone := reservedAssignment("other", "opted-out", now.Add(-time.Hour), now.Add(-time.Minute))
 	gone.Status.Phase = v1alpha1.PhaseExpired
+	gone.Status.Team = "old-team"
+	gone.Status.Conditions = append(gone.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionTeamAccess, Status: "False",
+		Reason: v1alpha1.ReasonNoTeamLabel, Message: "namespace other has no team"})
 	deleteAfter := metav1.NewTime(now.Add(time.Hour))
 	gone.Status.DeleteAfter = &deleteAfter
 	s.kube.put(gone)
@@ -222,12 +226,16 @@ func TestAdminAssignmentsPage(t *testing.T) {
 		`class="subnav-current" aria-current="page">Assignments</a>`,
 		`<th scope="col">Deleted on / pods stopped on</th>`, "<td>" + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + "</td>",
 		"<td>pods stopped on " + stopAt.UTC().Format("2006-01-02 15:04 UTC") + "</td>",
+		// The team access of an assignment that lost it, with its end, and the
+		// cluster administrator's command.
+		`<th scope="col">Team access</th>`, "no team label, until " + gone.Status.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC"),
+		"<code>oc label namespace other " + teams.DefaultTeamKey + "=old-team</code>",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page lacks %q", want)
 		}
 	}
-	// An opted-out namespace's assignment cannot be renewed; the history
+	// An assignment without team access cannot be renewed; the history
 	// is the 50 newest assignment events, newest first, and no other kind.
 	for _, bad := range []string{`action="/admin/assignments/other/opted-out/renew"`, "Reason09", "PodEvent", "<b>bob", "<i>"} {
 		if strings.Contains(body, bad) {
@@ -359,11 +367,11 @@ func TestAdminRenew(t *testing.T) {
 	if rec := s.adminPost(t, path, "root", stale, true); rec.Code != http.StatusConflict {
 		t.Errorf("stale renew: %d", rec.Code)
 	}
-	// Not in an opted-out namespace.
+	// Not in a namespace without a team.
 	s.kube.put(reservedAssignment("other", "gone", now.Add(-time.Hour), now.Add(5*time.Hour)))
-	if rec := s.adminPost(t, "/admin/assignments/other/gone/renew", "root", renewForm(s.kube.get("other", "gone"), "24h"), true); rec.Code != http.StatusConflict ||
-		!strings.Contains(rec.Body.String(), "is not enabled for GPUs") {
-		t.Errorf("renew in an opted-out namespace: %d %s", rec.Code, rec.Body.String())
+	if rec := s.adminPost(t, "/admin/assignments/other/gone/renew", "root", renewForm(s.kube.get("other", "gone"), "24h"), true); rec.Code != http.StatusForbidden ||
+		!strings.Contains(rec.Body.String(), textNoTeam("other", teams.DefaultTeamKey)) {
+		t.Errorf("renew in a namespace without a team: %d %s", rec.Code, rec.Body.String())
 	}
 	// Without the exact right, refused although an administrator.
 	s.sar.revoke(rule{"group:portal-admins", "patch", auth.APIGroup, "gpureservations", "", "team-a"})
@@ -520,7 +528,7 @@ func TestAdminQuotaWrites(t *testing.T) {
 		text string
 	}{
 		"again":            {"/admin/quotas/team-a/create", url.Values{fieldPool: {"pool-a"}, fieldDevices: {"1"}}, 409, "already has a quota named gpu-pool-a"},
-		"not opted in":     {"/admin/quotas/other/create", url.Values{fieldPool: {"pool-a"}, fieldDevices: {"1"}}, 409, "is not enabled for GPUs"},
+		"no team":          {"/admin/quotas/other/create", url.Values{fieldPool: {"pool-a"}, fieldDevices: {"1"}}, 409, "Namespace other has no team"},
 		"no namespace":     {"/admin/quotas/nowhere/create", url.Values{fieldPool: {"pool-a"}, fieldDevices: {"1"}}, 404, textNotFound},
 		"bad namespace":    {"/admin/quotas/Bad_NS/create", url.Values{fieldPool: {"pool-a"}, fieldDevices: {"1"}}, 404, textNotFound},
 		"unknown pool":     {"/admin/quotas/team-b/create", url.Values{fieldPool: {"<b>x</b>"}, fieldDevices: {"1"}}, 422, "Choose one of the pools"},

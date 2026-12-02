@@ -61,7 +61,7 @@ func TestExpiryGraceBounds(t *testing.T) {
 		{ptr.To(MaxExpiryGrace + time.Second), 0, true},
 		{ptr.To(-time.Second), 0, true},
 	} {
-		cfg := Config{Pools: []string{"gpu.example.com"}, AllocationPodImage: "img", OptInLabel: "l", MaxDuration: time.Hour, ExpiryGrace: tc.grace}
+		cfg := Config{Pools: []string{"gpu.example.com"}, AllocationPodImage: "img", MaxDuration: time.Hour, ExpiryGrace: tc.grace}
 		err := cfg.Validate()
 		switch {
 		case tc.bad && (err == nil || !strings.Contains(err.Error(), "expiry grace must be between 0 and 720h0m0s")):

@@ -258,6 +258,9 @@ spec:
     - jsonPath: .status.phase
       name: Phase
       type: string
+    - jsonPath: .status.team
+      name: Team
+      type: string
     - jsonPath: .spec.pool
       name: Pool
       type: string
@@ -487,6 +490,14 @@ spec:
                   resource pool, so a node-local driver reuses them on every node.
                   On assignments reserved before the field existed it fills in on their
                   next reconcile while reserved, which sets it every time.
+                type: string
+              team:
+                description: |-
+                  Team is the value of the namespace's team label when the controller
+                  admitted the assignment. It is never changed afterwards: a namespace
+                  that moves to another team keeps its assignments bound to this one,
+                  and they can then no longer be renewed (condition TeamAccess).
+                maxLength: 63
                 type: string
             type: object
         required:
@@ -1279,7 +1290,6 @@ apiVersion: v1
 data:
   controllerServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-controller
   maxDuration: 168h
-  optInLabel: opengpuaas/enabled
   organisationLabel: ""
   pools: gpu-a.example.com,gpu-b.example.com
   portalServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-portal
@@ -1412,7 +1422,7 @@ spec:
         - --health-probe-bind-address=:8081
         - --pools=gpu-a.example.com,gpu-b.example.com
         - --allocation-pod-image=example.invalid/opengpuaas:latest
-        - --opt-in-label=opengpuaas/enabled
+        - --metrics-cert-dir=/etc/metrics/tls
         - --max-duration=168h
         - --product-attribute=model
         - --card-attribute=uuid
@@ -1422,7 +1432,6 @@ spec:
         - --serialize-timeout=5m
         - --position-attribute=partition
         - --position-preference=false
-        - --metrics-cert-dir=/etc/metrics/tls
         - --allocation-pod-tolerations=
         image: example.invalid/opengpuaas:latest
         imagePullPolicy: IfNotPresent
@@ -1510,7 +1519,7 @@ spec:
         - --tls-key-file=/etc/tls/private/tls.key
         - --health-probe-bind-address=:8081
         - --metrics-bind-address=:8444
-        - --opt-in-label=opengpuaas/enabled
+        - --max-duration=168h
         - --token-header=X-Forwarded-Access-Token
         - --user-header=X-Forwarded-User
         - --oauth-client=opengpuaas
@@ -1518,7 +1527,6 @@ spec:
         - --product-attribute=model
         - --card-attribute=uuid
         - --default-duration=24h
-        - --max-duration=168h
         - --metrics-tls-cert-file=/etc/metrics/tls/tls.crt
         - --metrics-tls-key-file=/etc/metrics/tls/tls.key
         command:
@@ -1874,11 +1882,12 @@ spec:
     message: the GPU portal controller never updates claims; it creates and deletes
       them and writes their status
     reason: Forbidden
-  - expression: '!variables.checkCreate || variables.optedIn'
-    message: the GPU portal controller may create claims only in opted-in namespaces
+  - expression: '!variables.checkCreate || variables.teamed'
+    message: the GPU portal controller may create claims only in namespaces with a
+      team
     messageExpression: '"the GPU portal controller may create claims only in namespaces
-      labelled " + variables.optInLabel + "=true, and " + request.namespace + " is
-      not"'
+      with a team (label " + variables.teamLabel + "), and " + request.namespace +
+      " has none"'
     reason: Forbidden
   - expression: '!variables.checkCreateOrDelete || variables.hasProjectLabel'
     message: the GPU portal controller may create and delete only claims labelled
@@ -1991,12 +2000,10 @@ spec:
   variables:
   - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     name: controllerServiceAccount
-  - expression: '"opengpuaas/enabled"'
-    name: optInLabel
-  - expression: '["gpu-a.example.com", "gpu-b.example.com"]'
-    name: pools
   - expression: '"opengpuaas.io/team"'
     name: teamLabel
+  - expression: '["gpu-a.example.com", "gpu-b.example.com"]'
+    name: pools
   - expression: request.userInfo.username == variables.controllerServiceAccount
     name: isController
   - expression: has(request.subResource) && request.subResource == "status"
@@ -2007,9 +2014,9 @@ spec:
     name: checkCreateOrDelete
   - expression: variables.isController && variables.isStatus
     name: checkStatus
-  - expression: has(namespaceObject.metadata.labels) && variables.optInLabel in namespaceObject.metadata.labels
-      && namespaceObject.metadata.labels[variables.optInLabel] == "true"
-    name: optedIn
+  - expression: has(namespaceObject.metadata.labels) && variables.teamLabel in namespaceObject.metadata.labels
+      && namespaceObject.metadata.labels[variables.teamLabel] != ""
+    name: teamed
   - expression: 'request.operation == "CREATE" ? object : oldObject'
     name: claim
   - expression: has(variables.claim.metadata.labels) && "app.kubernetes.io/part-of"
@@ -2101,11 +2108,11 @@ spec:
   - expression: '!variables.isController || request.operation != "UPDATE"'
     message: the GPU portal controller never updates pods
     reason: Forbidden
-  - expression: '!variables.checkCreate || variables.optedIn'
-    message: the GPU portal controller may create pods only in opted-in namespaces
+  - expression: '!variables.checkCreate || variables.teamed'
+    message: the GPU portal controller may create pods only in namespaces with a team
     messageExpression: '"the GPU portal controller may create pods only in namespaces
-      labelled " + variables.optInLabel + "=true, and " + request.namespace + " is
-      not"'
+      with a team (label " + variables.teamLabel + "), and " + request.namespace +
+      " has none"'
     reason: Forbidden
   - expression: '!variables.checkCreate || variables.hasAllocationLabel'
     message: a pod created by the GPU portal controller must carry the label opengpuaas.io/role=allocation
@@ -2267,13 +2274,13 @@ spec:
       or controlled by a GPUReservation) and pods that use a GPU claim (spec.resourceClaims
       names a claim gpur-*)
     reason: Forbidden
-  - expression: '!variables.checkDelete || variables.isAllocationPod || variables.optedIn
+  - expression: '!variables.checkDelete || variables.isAllocationPod || variables.teamed
       || !variables.systemNamespace'
     message: the GPU portal controller may stop pods in a system namespace only if
-      it is opted in
+      it has a team
     messageExpression: '"the GPU portal controller may stop pods in the system namespace
-      " + request.namespace + " only if it is labelled " + variables.optInLabel +
-      "=true"'
+      " + request.namespace + " only if it has a team (label " + variables.teamLabel
+      + ")"'
     reason: Forbidden
   - expression: '!variables.checkDelete || variables.isAllocationPod || variables.immediateAnyway
       || variables.deleteGrace < 0 || variables.deleteGrace >= variables.podGrace'
@@ -2283,23 +2290,21 @@ spec:
   variables:
   - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     name: controllerServiceAccount
-  - expression: '"opengpuaas/enabled"'
-    name: optInLabel
+  - expression: '"opengpuaas.io/team"'
+    name: teamLabel
   - expression: '"example.invalid/opengpuaas:latest"'
     name: allocationPodImage
   - expression: '[]'
     name: allocationPodTolerationKeys
-  - expression: '"opengpuaas.io/team"'
-    name: teamLabel
   - expression: request.userInfo.username == variables.controllerServiceAccount
     name: isController
   - expression: variables.isController && request.operation == "CREATE"
     name: checkCreate
   - expression: variables.isController && request.operation == "DELETE"
     name: checkDelete
-  - expression: has(namespaceObject.metadata.labels) && variables.optInLabel in namespaceObject.metadata.labels
-      && namespaceObject.metadata.labels[variables.optInLabel] == "true"
-    name: optedIn
+  - expression: has(namespaceObject.metadata.labels) && variables.teamLabel in namespaceObject.metadata.labels
+      && namespaceObject.metadata.labels[variables.teamLabel] != ""
+    name: teamed
   - expression: 'request.operation == "DELETE" ? oldObject : object'
     name: pod
   - expression: has(variables.pod.metadata.labels) && "opengpuaas.io/role" in variables.pod.metadata.labels
@@ -2590,11 +2595,19 @@ spec:
     apiVersion: v1
     kind: ConfigMap
   validations:
-  - expression: '!variables.specChanged || variables.optedIn'
-    message: 'this namespace is not enabled for GPU assignments: ask an administrator
-      to label it for the GPU portal'
-    messageExpression: '"namespace " + request.namespace + " is not enabled for GPU
-      assignments: ask an administrator to label it " + params.data.optInLabel + "=true"'
+  - expression: '!variables.specChanged || variables.team != ""'
+    message: 'this namespace has no team: ask a cluster administrator to set the team
+      label'
+    messageExpression: '"namespace " + request.namespace + " has no team: ask a cluster
+      administrator to set the label " + params.data.teamLabel'
+    reason: Forbidden
+  - expression: '!variables.renewal || variables.team == "" || variables.oldTeam ==
+      "" || variables.oldTeam == variables.team'
+    message: 'the namespace moved to another team: this reservation cannot be renewed;
+      request a new one'
+    messageExpression: '"namespace " + request.namespace + " moved from team " + variables.oldTeam
+      + " to team " + variables.team + ": this reservation cannot be renewed; request
+      a new one"'
     reason: Forbidden
   - expression: '!variables.durationChanged || variables.maxDurationValid'
     message: 'the maximum duration configured for this namespace is not a valid duration:
@@ -2643,10 +2656,10 @@ spec:
   variables:
   - expression: request.operation == "CREATE"
     name: isCreate
-  - expression: has(namespaceObject.metadata.labels) && params.data.optInLabel in
-      namespaceObject.metadata.labels && namespaceObject.metadata.labels[params.data.optInLabel]
-      == "true"
-    name: optedIn
+  - expression: 'has(namespaceObject.metadata.labels) && params.data.teamLabel in
+      namespaceObject.metadata.labels ? namespaceObject.metadata.labels[params.data.teamLabel]
+      : ""'
+    name: team
   - expression: variables.isCreate || object.spec != oldObject.spec
     name: specChanged
   - expression: variables.isCreate || object.spec.duration != oldObject.spec.duration
@@ -2657,9 +2670,17 @@ spec:
     name: maxDuration
   - expression: variables.maxDuration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
     name: maxDurationValid
-  - expression: object.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
+  - expression: has(object.spec.duration) && object.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
       && duration(object.spec.duration) > duration('0s')
     name: durationValid
+  - expression: '!variables.isCreate && has(oldObject.spec.duration) && oldObject.spec.duration.matches(r''^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$'')'
+    name: oldDurationValid
+  - expression: '!variables.isCreate && variables.durationChanged && variables.durationValid
+      && variables.oldDurationValid && duration(object.spec.duration) > duration(oldObject.spec.duration)'
+    name: renewal
+  - expression: '!variables.isCreate && has(oldObject.status) && has(oldObject.status.team)
+      ? oldObject.status.team : ""'
+    name: oldTeam
   - expression: params.data.pools.split(",").map(p, p.trim()).filter(p, p != "")
     name: pools
   - expression: 'has(object.spec.pool) ? object.spec.pool : ""'
@@ -2735,7 +2756,12 @@ spec:
     name: thisPool
   - expression: request.operation == "CREATE"
     name: isCreate
-  - expression: '!variables.isCreate && duration(object.spec.duration) > duration(oldObject.spec.duration)'
+  - expression: has(object.spec.duration) && object.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
+    name: durationValid
+  - expression: '!variables.isCreate && has(oldObject.spec.duration) && oldObject.spec.duration.matches(r''^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$'')'
+    name: oldDurationValid
+  - expression: '!variables.isCreate && variables.durationValid && variables.oldDurationValid
+      && duration(object.spec.duration) > duration(oldObject.spec.duration)'
     name: renewal
   - expression: 'has(object.spec.memory) ? string(object.spec.memory) : ""'
     name: memory
@@ -2751,6 +2777,55 @@ spec:
     name: largerSizes
   - expression: "64"
     name: maxSizes
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: gpureservation-team-policy
+  namespace: opengpuaas
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - opengpuaas.io
+      apiVersions:
+      - '*'
+      operations:
+      - CREATE
+      - UPDATE
+      resources:
+      - gpureservations
+  paramKind:
+    apiVersion: opengpuaas.io/v1alpha1
+    kind: GPUTeam
+  validations:
+  - expression: '!variables.thisTeam || !(variables.isCreate || variables.renewal)
+      || !has(params.spec.enabled) || params.spec.enabled'
+    message: the team is switched off by an administrator
+    messageExpression: '"team " + variables.team + " is switched off by an administrator"'
+    reason: Forbidden
+  variables:
+  - expression: '"opengpuaas.io/team"'
+    name: teamLabel
+  - expression: 'has(namespaceObject.metadata.labels) && variables.teamLabel in namespaceObject.metadata.labels
+      ? namespaceObject.metadata.labels[variables.teamLabel] : ""'
+    name: team
+  - expression: variables.team != "" && params.spec.team == variables.team
+    name: thisTeam
+  - expression: request.operation == "CREATE"
+    name: isCreate
+  - expression: has(object.spec.duration) && object.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
+    name: durationValid
+  - expression: '!variables.isCreate && has(oldObject.spec.duration) && oldObject.spec.duration.matches(r''^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$'')'
+    name: oldDurationValid
+  - expression: '!variables.isCreate && variables.durationValid && variables.oldDurationValid
+      && duration(object.spec.duration) > duration(oldObject.spec.duration)'
+    name: renewal
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -3048,6 +3123,23 @@ spec:
     parameterNotFoundAction: Allow
     selector: {}
   policyName: gpureservation-pool-policy
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: gpureservation-team-policy
+  namespace: opengpuaas
+spec:
+  paramRef:
+    parameterNotFoundAction: Allow
+    selector: {}
+  policyName: gpureservation-team-policy
   validationActions:
   - Deny
 ---

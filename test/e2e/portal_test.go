@@ -71,12 +71,12 @@ const (
 	maxBody           = 1 << 20
 )
 
-// userPassword returns the test users' password, or skips the test.
+// userPassword returns the test users' password; TestMain has checked it is set.
 func userPassword(t *testing.T) string {
 	t.Helper()
 	pw := os.Getenv(passwordEnv)
 	if pw == "" {
-		t.Skipf("%s is not set: the portal scenarios log in as %s and %s through the OAuth server and need their password", passwordEnv, testUser, adminTestUser)
+		t.Fatalf("%s is not set: export it as the password of %s and %s", passwordEnv, testUser, adminTestUser)
 	}
 	return pw
 }
@@ -627,10 +627,10 @@ func TestPortalUserThroughRoute(t *testing.T) {
 	tr := ingressTransport(t, host, oauth)
 
 	mine := newTestNamespace(t, "e2e-portal")
-	optInOnly(t, mine)
+	labelTeam(t, mine)
 	grantEdit(t, mine)
 	notMine := newTestNamespace(t, "e2e-portal-none")
-	optInOnly(t, notMine)
+	labelTeam(t, notMine)
 
 	token := challengeToken(t, tr, oauth, testUser, password)
 	session := portalLogin(t, host, tr, oauth, testUser, password)
@@ -937,24 +937,37 @@ const (
 	bashEnv      = "E2E_BASH"
 )
 
-// toolPath finds the executable named by the environment variable env, else
-// def, on PATH, as a slash path; it skips the test, saying why the tool is
-// needed, when it is missing.
-func toolPath(t *testing.T, env, def, why string) string {
-	t.Helper()
+// lookTool finds the executable named by the environment variable env, else
+// def, on PATH; the error says which variable to set.
+func lookTool(env, def string) (string, error) {
 	name := os.Getenv(env)
 	if name == "" {
 		name = def
 	}
 	p, err := exec.LookPath(name)
 	if err != nil {
-		t.Skipf("%s (%s, or set %s) not found: %s: %v", def, name, env, why, err)
+		shown := def
+		if name != def {
+			shown = def + " (" + name + ")"
+		}
+		return "", fmt.Errorf("%s not found: put it on the PATH or set %s to its path: %w", shown, env, err)
+	}
+	return p, nil
+}
+
+// toolPath returns the tool as a slash path, failing the test, saying why the
+// tool is needed, when it is missing.
+func toolPath(t *testing.T, env, def, why string) string {
+	t.Helper()
+	p, err := lookTool(env, def)
+	if err != nil {
+		t.Fatalf("%s: %v", why, err)
 	}
 	return filepath.ToSlash(p)
 }
 
 // grantAdminScript runs scripts/grant-admin.sh with args, through bash with
-// OC set from E2E_OC (default oc), and returns its output. It skips the test
+// OC set from E2E_OC (default oc), and returns its output. It fails the test
 // when bash or oc is missing.
 func grantAdminScript(t *testing.T, args ...string) (string, error) {
 	t.Helper()

@@ -114,7 +114,7 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 		}
 	}
 	mine := newTestNamespace(t, prefix)
-	optInOnly(t, mine)
+	labelTeam(t, mine)
 	grant(t, mine)
 	grantPool(t, mine, pool)
 

@@ -1,14 +1,15 @@
 # Parameters of gpureservation-policy, the only policy that reads this ConfigMap.
 # Keep them in step with the controller's arguments in
 # deploy/base/controller/deployment.yaml and with the literal variables of
-# the other policies: an overlay that changes --pools, --opt-in-label
-# or --max-duration must patch the same value here and there.
+# the other policies: an overlay that changes --pools or --max-duration must
+# patch the same value here and there.
 # policy-params-protection lets only whoever may update gpureservation-policy change
 # this ConfigMap.
 #
 # The sizes each pool offers are not here: the controller publishes them in
 # the status of the pool's GPUPool, which gpureservation-pool-policy reads.
-# The controller only reads this ConfigMap (the keys fullCardOnly.<pool>).
+# The controller only reads this ConfigMap (the keys fullCardOnly.<pool>,
+# teamLabel and organisationLabel).
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -17,12 +18,11 @@ metadata:
   labels:
     app.kubernetes.io/component: admission-policies
 data:
-  # Namespace label that must be "true" for a GPUReservation to be admitted.
-  optInLabel: opengpuaas/enabled
   # The team label key and the optional organisation label key (empty: no
-  # organisations). The controller reads them live; the example overlay copies
-  # teamLabel into the literal variable of the policies. optInLabel is replaced
-  # by teamLabel in a later step.
+  # organisations). A GPUReservation is admitted only in a namespace whose team
+  # label is set and not empty. The controller and the portal read them live;
+  # the example overlay copies teamLabel into the literal variable of the
+  # policies that take no parameters and of gpureservation-team-policy.
   teamLabel: opengpuaas.io/team
   organisationLabel: ""
   # The controller's ServiceAccount: the only identity that removes the

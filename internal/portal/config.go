@@ -24,7 +24,6 @@ const (
 	DefaultListen               = "127.0.0.1:8080"
 	DefaultProbeAddr            = ":8081"
 	DefaultMetricsAddr          = "127.0.0.1:8082"
-	DefaultOptInLabel           = "opengpuaas/enabled"
 	DefaultAdminClusterRole     = "opengpuaas-admin"
 	DefaultOAuthClient          = "opengpuaas"
 	DefaultSARCacheTTL          = 30 * time.Second
@@ -39,9 +38,6 @@ const (
 
 	// MaxSARCacheTTL caps --sar-cache-ttl.
 	MaxSARCacheTTL = 5 * time.Minute
-
-	// OptInValue is the value the opt-in label must have.
-	OptInValue = "true"
 
 	maxNamespaceConcurrency = 64
 )
@@ -75,8 +71,6 @@ type Config struct {
 	// serves plain HTTP without authentication, on loopback only.
 	MetricsTLSCertFile string
 	MetricsTLSKeyFile  string
-	// OptInLabel is the namespace label that must be OptInValue.
-	OptInLabel string
 	// TokenHeader carries the user's access token, which a TokenReview
 	// turns into the identity.
 	TokenHeader string
@@ -153,7 +147,6 @@ func DefaultConfig() Config {
 		Listen:               DefaultListen,
 		ProbeAddr:            DefaultProbeAddr,
 		MetricsAddr:          DefaultMetricsAddr,
-		OptInLabel:           DefaultOptInLabel,
 		TokenHeader:          auth.DefaultTokenHeader,
 		RequiredScopes:       auth.ParseScopes(auth.DefaultRequiredScopes),
 		UserHeader:           auth.DefaultUserHeader,
@@ -236,11 +229,6 @@ func (c *Config) Validate() error {
 	}
 	if samePort(c.ProbeAddr, c.MetricsAddr) {
 		errs = append(errs, errors.New("the health probe and metrics listeners must not share a port"))
-	}
-	if c.OptInLabel == "" {
-		errs = append(errs, errors.New("opt-in label must be set"))
-	} else if bad := validation.IsQualifiedName(c.OptInLabel); len(bad) > 0 {
-		errs = append(errs, fmt.Errorf("opt-in label %q: %s", c.OptInLabel, strings.Join(bad, "; ")))
 	}
 	if !validHeaderName(c.TokenHeader) {
 		errs = append(errs, fmt.Errorf("token header %q is not a header name", c.TokenHeader))

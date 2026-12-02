@@ -56,7 +56,7 @@ func deployedExpiryGrace(t *testing.T) time.Duration {
 // that does not may not.
 func TestControllerPodDeletePolicy(t *testing.T) {
 	ns := newTestNamespace(t, "stop-policy")
-	optInOnly(t, ns)
+	labelTeam(t, ns)
 	ctx := opContext(t)
 	// The claim need not exist: the policy reads only the pod. The pod waits
 	// for its claim and never runs.
@@ -89,12 +89,12 @@ func TestControllerPodDeletePolicy(t *testing.T) {
 // and a Deployment's pod, the Deployment's replacement does not get the
 // claim, and the claim and the assignment go. It needs a controller
 // deployed with --expiry-grace of at most two minutes (for example
-// --expiry-grace=1m in a development overlay) and is skipped otherwise; the
-// deployed default is 72h.
+// --expiry-grace=1m in a development overlay) and fails otherwise; the deployed
+// default is 72h.
 func TestExpiryDeletion(t *testing.T) {
 	grace := deployedExpiryGrace(t)
 	if grace > maxE2EGrace {
-		t.Skipf("the controller runs with --expiry-grace=%s; this test needs at most %s (add --expiry-grace=1m to the controller's arguments in a development overlay)", grace, maxE2EGrace)
+		t.Fatalf("the controller runs with --expiry-grace=%s, this test needs at most %s: add --expiry-grace=1m to the controller's arguments in the overlay you deploy from before running the suite", grace, maxE2EGrace)
 	}
 	ns, ga := reservedAssignment(t, "expiry")
 	claimName := ga.Status.ClaimName

@@ -69,7 +69,7 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "watch", "create", "delete"]
-  # Read namespaces to find those carrying the opt-in label (opengpuaas/enabled=true).
+  # Read namespaces for their team label (the key in the policy parameters).
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["get", "list", "watch"]
