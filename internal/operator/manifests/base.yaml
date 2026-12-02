@@ -389,6 +389,14 @@ spec:
     - jsonPath: .status.expiresAt
       name: Expires
       type: string
+    - jsonPath: .status.conditions[?(@.type=="Idle")].status
+      name: Idle
+      priority: 1
+      type: string
+    - jsonPath: .status.usage.peakMemory
+      name: Peak
+      priority: 1
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -688,6 +696,76 @@ spec:
                   and they can then no longer be renewed (condition TeamAccess).
                 maxLength: 63
                 type: string
+              usage:
+                description: |-
+                  Usage is what the reservation does with its GPU, as the controller's
+                  activity source measures it. Absent when no source is configured.
+                properties:
+                  averageGPUPercent:
+                    description: AverageGPUPercent is the mean GPU activity over the
+                      time measured.
+                    format: int32
+                    maximum: 100
+                    minimum: 0
+                    type: integer
+                  gpuSeconds:
+                    description: |-
+                      GPUSeconds is the activity-weighted time measured (mean percent times
+                      the time, over 100). Best effort: a controller restart loses at most 5
+                      minutes of it.
+                    format: int64
+                    type: integer
+                  idleSince:
+                    description: |-
+                      IdleSince is when the current stretch without GPU activity began;
+                      absent while the GPU is in use. A gap in the measurements restarts it.
+                    format: date-time
+                    type: string
+                  lastActivity:
+                    description: |-
+                      LastActivity is the end of the last measured window with GPU activity
+                      (a peak of 1 % or more).
+                    format: date-time
+                    type: string
+                  observedSeconds:
+                    description: ObservedSeconds is the time measured.
+                    format: int64
+                    type: integer
+                  peakGPUPercent:
+                    description: PeakGPUPercent is the highest GPU activity seen,
+                      in percent.
+                    format: int32
+                    maximum: 100
+                    minimum: 0
+                    type: integer
+                  peakMemory:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: PeakMemory is the highest GPU memory used.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  sampledAt:
+                    description: SampledAt is the end of the last measured window.
+                    format: date-time
+                    type: string
+                  suggestedSize:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: |-
+                      SuggestedSize is the smallest size the pool offers that holds
+                      peakMemory, when it is smaller than the reserved size. Absent before
+                      any GPU activity.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  unknownSince:
+                    description: |-
+                      UnknownSince is when the measurements of this reservation stopped:
+                      the source is unavailable or reports nothing for its device.
+                    format: date-time
+                    type: string
+                type: object
             type: object
         required:
         - spec
@@ -1667,6 +1745,7 @@ subjects:
 apiVersion: v1
 data:
   controllerServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-controller
+  idleThreshold: 4h
   levelLabel: opengpuaas.io/level
   levels: default,gold,premium
   maxDuration: 168h
