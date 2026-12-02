@@ -15,7 +15,10 @@ import (
 // Bounds of the Admin view's assignments page on the fakes: the handler's
 // time and the body's size, whatever the number of assignments and events.
 const (
-	adminPageTimeBound = time.Second
+	// adminPageTimeBound only catches a hang: the test runs under -race next to
+	// the gate's other packages, where a tight wall-clock bound flakes. The
+	// call and size bounds below carry the property.
+	adminPageTimeBound = 30 * time.Second
 	adminPageSizeBound = 512 << 10
 )
 
@@ -40,7 +43,6 @@ func (k *fakeKube) apiCalls() (lists, gets int) {
 }
 
 func TestAdminPageLoadBounded(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name                string
 		namespaces, perNS   int
@@ -51,7 +53,6 @@ func TestAdminPageLoadBounded(t *testing.T) {
 		{name: "many", namespaces: 100, perNS: 20, events: 5000, wantRows: adminTableCap, wantTotal: 2000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			s := newAdminServer(t)
 			now := s.clk.Now()
 			s.kube.mu.Lock()

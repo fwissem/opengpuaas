@@ -36,7 +36,7 @@ const (
 
 // TestEmbeddedBaseIsCurrent checks that the embedded render equals what
 // kustomize renders from deploy/base now (run make operator-manifests when it
-// fails). It needs kubectl or oc on PATH and is skipped without them.
+// fails). It needs kubectl or oc on PATH and fails without them.
 func TestEmbeddedBaseIsCurrent(t *testing.T) {
 	var tool string
 	for _, name := range []string{"kubectl", "oc"} {
@@ -46,7 +46,7 @@ func TestEmbeddedBaseIsCurrent(t *testing.T) {
 		}
 	}
 	if tool == "" {
-		t.Skip("neither kubectl nor oc on PATH: cannot render deploy/base to compare")
+		t.Fatal("neither kubectl nor oc on PATH: the gate cannot render the kustomization without one (make verify requires them)")
 	}
 	out, err := exec.Command(tool, "kustomize", filepath.Join("..", "..", "deploy", "base")).Output()
 	if err != nil {

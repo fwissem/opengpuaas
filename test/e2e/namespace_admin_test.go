@@ -386,6 +386,7 @@ func TestNamespaceAdminCannotChangeTeam(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.project && projectErr != nil {
+				// A platform capability, not the gate's environment (0.3 targets plain Kubernetes), so this skip stays.
 				t.Skipf("the OpenShift Project API is not served: %v", projectErr)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

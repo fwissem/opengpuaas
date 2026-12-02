@@ -68,7 +68,7 @@ func TestPoolNotGranted(t *testing.T) {
 	requireAssignmentAPI(t)
 	pools := paramPools(t, policyParameters(t))
 	if len(pools) < 2 {
-		t.Fatalf("needs two pools, the policies allow %v", pools)
+		t.Fatalf("needs two pools, the policies allow %v: list a second pool in the policy parameters (the simulated driver publishes two)", pools)
 	}
 	a, b := pools[0], pools[1]
 	ns := newTestNamespace(t, "access")

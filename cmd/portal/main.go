@@ -109,6 +109,13 @@ func parseFlags(fs *flag.FlagSet, args []string) (portal.Config, error) {
 	cfg.Pools = controller.ParsePools(*pools)
 	if err == nil {
 		cfg.PolicyParams, err = controller.ParsePolicyParams(*policyParams)
+		if err != nil {
+			// Shown as flag.Parse shows its own errors: this one would
+			// otherwise exit silently.
+			err = fmt.Errorf("invalid value %q for flag -policy-params: %w", *policyParams, err)
+			fmt.Fprintln(fs.Output(), err)
+			fs.Usage()
+		}
 	}
 	return cfg, err
 }

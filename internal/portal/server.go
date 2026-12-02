@@ -122,6 +122,8 @@ type Server struct {
 	fence fenceState
 	// history is the cache of the Admin view's history (admin.go).
 	history historyCache
+	// listings are the cluster-wide lists of My namespaces (assignments.go).
+	listings listingCache
 	// listingKeys are the keys of the namespace listings (listingTeamKeys).
 	listingKeys keysCache
 	now         func() time.Time
