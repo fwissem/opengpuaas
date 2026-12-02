@@ -137,7 +137,7 @@ type Reconciler struct {
 	SettleRetry time.Duration
 	// Now overrides time.Now (tests).
 	Now func() time.Time
-	// obsoletePruned is set once pruneObsoletePolicy has run in this process.
+	// obsoletePruned is set once pruneObsoletePolicies has run in this process.
 	obsoletePruned bool // one reconcile at a time, so no lock
 }
 
@@ -443,7 +443,7 @@ func (r *Reconciler) applyRBAC(ctx context.Context, cr *v1alpha1.OpenGPUaaS, obj
 	if r.obsoletePruned {
 		return nil
 	}
-	if err := r.pruneObsoletePolicy(ctx); err != nil {
+	if err := r.pruneObsoletePolicies(ctx); err != nil {
 		return err
 	}
 	r.obsoletePruned = true

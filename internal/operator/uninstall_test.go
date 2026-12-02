@@ -393,13 +393,13 @@ func TestPruneObsoletePolicy(t *testing.T) {
 	for name, labelled := range map[string]bool{"managed": true, "foreign": false} {
 		t.Run(name, func(t *testing.T) {
 			kube := &fakeKube{objects: map[string]bool{"ValidatingAdmissionPolicy/gpureservation-policy": true}}
-			for _, p := range ObsoletePolicies {
+			for _, p := range obsoletePolicies {
 				kube.objects["ValidatingAdmissionPolicy/"+p] = labelled
 				kube.objects["ValidatingAdmissionPolicyBinding/"+p] = labelled
 			}
 			r := &Reconciler{Kube: kube}
 			for range 2 { // idempotent: the second run finds nothing
-				if err := r.pruneObsoletePolicy(context.Background()); err != nil {
+				if err := r.pruneObsoletePolicies(context.Background()); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -416,7 +416,7 @@ func TestPruneObsoletePolicy(t *testing.T) {
 
 func obsoleteLive() map[string]bool {
 	live := map[string]bool{}
-	for _, p := range ObsoletePolicies {
+	for _, p := range obsoletePolicies {
 		live["ValidatingAdmissionPolicy/"+p] = true
 		live["ValidatingAdmissionPolicyBinding/"+p] = true
 	}
@@ -428,7 +428,7 @@ func obsoleteLive() map[string]bool {
 // order log's).
 func obsoleteDeletions(prefix string) []string {
 	var out []string
-	for _, p := range ObsoletePolicies {
+	for _, p := range obsoletePolicies {
 		out = append(out, prefix+"ValidatingAdmissionPolicyBinding/"+p, prefix+"ValidatingAdmissionPolicy/"+p)
 	}
 	return out
@@ -475,7 +475,7 @@ func TestObsoletePolicyPrunedOncePerProcess(t *testing.T) {
 		}
 		kube.objects = obsoleteLive() // created again: a second pass must leave it
 	}
-	if len(kube.deleted) != 2*len(ObsoletePolicies) {
+	if len(kube.deleted) != 2*len(obsoletePolicies) {
 		t.Errorf("deleted %v, want one pass only", kube.deleted)
 	}
 }

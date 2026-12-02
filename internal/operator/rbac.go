@@ -193,9 +193,9 @@ func OwnRules() ([]rbacv1.PolicyRule, error) {
 		// start-up and on every reconcile; never deleted by the operator.
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), WriteProtectionPolicy),
 		// 0.1's portal-namespace-protection and portal-quota-protection,
-		// deleted on upgrade (pruneObsoletePolicy) when they carry the
+		// deleted on upgrade (pruneObsoletePolicies) when they carry the
 		// operator's label.
-		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "delete"), ObsoletePolicies...),
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "delete"), slices.Clone(obsoletePolicies)...),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("create")),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("get", "patch", "delete"), names("OAuthClient")...),
 	}, nil

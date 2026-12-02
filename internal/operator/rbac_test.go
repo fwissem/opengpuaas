@@ -343,8 +343,8 @@ func TestRenderHasNoPortalQuotaProtection(t *testing.T) {
 			}
 		}
 	}
-	if !slices.Contains(ObsoletePolicies, "portal-quota-protection") {
-		t.Errorf("ObsoletePolicies %v lacks portal-quota-protection", ObsoletePolicies)
+	if !slices.Contains(obsoletePolicies, "portal-quota-protection") {
+		t.Errorf("obsoletePolicies %v lacks portal-quota-protection", obsoletePolicies)
 	}
 }
 
@@ -357,7 +357,7 @@ func TestInstallScriptDeletesTheObsoletePolicies(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := string(data)
-	want := "for obsolete in " + strings.Join(ObsoletePolicies, " ") + "; do"
+	want := "for obsolete in " + strings.Join(obsoletePolicies, " ") + "; do"
 	if !strings.Contains(script, want) {
 		t.Errorf("install.sh lacks %q", want)
 	}

@@ -189,17 +189,17 @@ func (r *Reconciler) liveManaged(ctx context.Context, objs []*unstructured.Unstr
 	return out, nil
 }
 
-// ObsoletePolicies are 0.1's fences on the portal's writes:
+// obsoletePolicies are 0.1's fences on the portal's writes:
 // portal-namespace-protection (the portal writes no namespace since step 5b)
 // and portal-quota-protection (it writes no ResourceQuota since step 6c). The
 // render no longer holds them, so an upgrade deletes each, with its binding.
-var ObsoletePolicies = []string{"portal-namespace-protection", "portal-quota-protection"}
+var obsoletePolicies = []string{"portal-namespace-protection", "portal-quota-protection"}
 
-// pruneObsoletePolicy deletes each obsolete policy and its binding (binding
+// pruneObsoletePolicies deletes each obsolete policy and its binding (binding
 // first) when they carry the operator's label.
-func (r *Reconciler) pruneObsoletePolicy(ctx context.Context) error {
+func (r *Reconciler) pruneObsoletePolicies(ctx context.Context) error {
 	var stubs []*unstructured.Unstructured
-	for _, name := range ObsoletePolicies {
+	for _, name := range obsoletePolicies {
 		for _, kind := range []string{"ValidatingAdmissionPolicyBinding", "ValidatingAdmissionPolicy"} {
 			u := &unstructured.Unstructured{}
 			u.SetGroupVersionKind(schema.GroupVersionKind{Group: "admissionregistration.k8s.io", Version: "v1", Kind: kind})
