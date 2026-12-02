@@ -203,6 +203,35 @@ func TestMessageBreakdownBoundedAtTen(t *testing.T) {
 	}
 }
 
+// TestMemoryOf: a slice counts its size; whole cards count cards (absent:
+// one) times the card memory, which must be known.
+func TestMemoryOf(t *testing.T) {
+	spec := func(memory *resource.Quantity, cards *int32) *v1alpha1.GPUReservation {
+		return &v1alpha1.GPUReservation{Spec: v1alpha1.GPUReservationSpec{Memory: memory, Cards: cards}}
+	}
+	two := int32(2)
+	for _, c := range []struct {
+		name       string
+		ga         *v1alpha1.GPUReservation
+		cardMemory *resource.Quantity
+		want       string
+		ok         bool
+	}{
+		{"slice", spec(qp("20Gi"), nil), qp("80Gi"), "20Gi", true},
+		{"slice, card memory unknown", spec(qp("20Gi"), nil), nil, "20Gi", true},
+		{"two cards", spec(nil, &two), qp("80Gi"), "160Gi", true},
+		{"cards absent: one", spec(nil, nil), qp("80Gi"), "80Gi", true},
+		{"cards, card memory unknown", spec(nil, &two), nil, "0", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := MemoryOf(c.ga, c.cardMemory)
+			if ok != c.ok || got.Cmp(q(c.want)) != 0 {
+				t.Errorf("MemoryOf = %s, %v; want %s, %v", got.String(), ok, c.want, c.ok)
+			}
+		})
+	}
+}
+
 func TestHeldByStatus(t *testing.T) {
 	ga := func(phase v1alpha1.GPUReservationPhase, reason string) *v1alpha1.GPUReservation {
 		g := &v1alpha1.GPUReservation{Status: v1alpha1.GPUReservationStatus{Phase: phase}}

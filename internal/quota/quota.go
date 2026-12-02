@@ -158,6 +158,23 @@ func (d Decision) breakdown() string {
 	return " (" + strings.Join(parts, ", ") + ")"
 }
 
+// MemoryOf is what a reservation counts against the quota: spec.memory for a
+// slice, or the number of whole cards (absent: one) times cardMemory, the
+// whole-card size every card of the pool shares (Rule 2: from the slices).
+// ok is false for whole cards when cardMemory is nil: not known.
+func MemoryOf(ga *v1alpha1.GPUReservation, cardMemory *resource.Quantity) (resource.Quantity, bool) {
+	n, whole := ga.Spec.WholeCards()
+	if !whole {
+		return ga.Spec.SliceSize(), true
+	}
+	if cardMemory == nil {
+		return resource.Quantity{}, false
+	}
+	m := cardMemory.DeepCopy()
+	m.Mul(int64(n))
+	return m, true
+}
+
 // HeldByStatus says whether a reservation holds memory, judged from its
 // status alone, for readers that cannot see claims (the portal): Reserved,
 // Expired, Releasing, or Pending with the reason WaitingForAllocation,
