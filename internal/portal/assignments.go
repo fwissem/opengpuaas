@@ -19,6 +19,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -240,19 +241,8 @@ func (s *Server) maxDurationOf(obj *corev1.Namespace, params map[string]string) 
 	return maxD
 }
 
-// formatDuration writes a duration as a user types it: 24h, 90m, 1h30m.
-func formatDuration(d time.Duration) string {
-	switch {
-	case d%time.Hour == 0:
-		return fmt.Sprintf("%dh", d/time.Hour)
-	case d%time.Minute == 0:
-		if d < time.Hour {
-			return fmt.Sprintf("%dm", d/time.Minute)
-		}
-		return fmt.Sprintf("%dh%dm", d/time.Hour, (d%time.Hour)/time.Minute)
-	}
-	return d.String()
-}
+// formatDuration writes a duration as a user types it: 24h, 45m, 1h30m.
+func formatDuration(d time.Duration) string { return reservation.Format(d) }
 
 // parseDuration reads a duration typed in a form: positive, whole seconds.
 func parseDuration(s string) (time.Duration, error) {
@@ -301,7 +291,6 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, maxD 
 		Namespace:      a.Namespace,
 		Pool:           a.Spec.Pool,
 		Memory:         sliceText(a),
-		Duration:       formatDuration(a.Spec.Duration.Duration),
 		Phase:          string(st.Phase),
 		Device:         st.Device,
 		PoolTitle:      poolTitle(cat, a.Spec.Pool),
@@ -318,6 +307,9 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, maxD 
 		UID:            string(a.UID),
 
 		Generation: a.Generation,
+	}
+	if a.Spec.Duration != nil {
+		v.Duration = formatDuration(a.Spec.Duration.Duration)
 	}
 	if n, whole := a.Spec.WholeCards(); whole {
 		v.Cards = int(n)

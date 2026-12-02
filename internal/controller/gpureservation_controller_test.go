@@ -134,7 +134,7 @@ func createAssignment(t *testing.T, ns, name string, d time.Duration, mutate ...
 		Spec: v1alpha1.GPUReservationSpec{
 			Pool:      testDeviceClass,
 			Memory:    sliceOf("20Gi"),
-			Duration:  metav1.Duration{Duration: d},
+			Duration:  &metav1.Duration{Duration: d},
 			Requester: "tester",
 		},
 	}
@@ -393,7 +393,7 @@ func TestAssignmentRejectedDurationAboveMax(t *testing.T) {
 
 	// Fixing the spec recovers.
 	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
-		g.Spec.Duration = metav1.Duration{Duration: time.Hour}
+		g.Spec.Duration = &metav1.Duration{Duration: time.Hour}
 	}); err != nil {
 		t.Fatalf("shorten duration: %v", err)
 	}
@@ -790,7 +790,7 @@ func TestAssignmentRenewAndShorten(t *testing.T) {
 		reason string
 	}{{3 * time.Hour, v1alpha1.ReasonRenewed}, {30 * time.Minute, v1alpha1.ReasonShortened}} {
 		if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
-			g.Spec.Duration = metav1.Duration{Duration: step.d}
+			g.Spec.Duration = &metav1.Duration{Duration: step.d}
 		}); err != nil {
 			t.Fatalf("set duration %s: %v", step.d, err)
 		}
@@ -818,7 +818,7 @@ func TestAssignmentRenewBound(t *testing.T) {
 	before := reserve(t, ga)
 
 	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
-		g.Spec.Duration = metav1.Duration{Duration: testMaxDuration * 2}
+		g.Spec.Duration = &metav1.Duration{Duration: testMaxDuration * 2}
 	}); err != nil {
 		t.Fatalf("edit duration: %v", err)
 	}
@@ -850,7 +850,7 @@ func TestAssignmentRenewNamespaceBound(t *testing.T) {
 	before := reserve(t, ga)
 
 	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
-		g.Spec.Duration = metav1.Duration{Duration: 10 * time.Hour}
+		g.Spec.Duration = &metav1.Duration{Duration: 10 * time.Hour}
 	}); err != nil {
 		t.Fatalf("edit duration: %v", err)
 	}
@@ -889,7 +889,7 @@ func TestExpiredAssignmentRenewed(t *testing.T) {
 	}
 
 	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
-		g.Spec.Duration = metav1.Duration{Duration: time.Hour}
+		g.Spec.Duration = &metav1.Duration{Duration: time.Hour}
 	}); err != nil {
 		t.Fatalf("renew: %v", err)
 	}
@@ -915,7 +915,7 @@ func TestExpiredAssignmentRenewed(t *testing.T) {
 
 	// Shortened to an expiry already past: expired again at once.
 	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
-		g.Spec.Duration = metav1.Duration{Duration: time.Second}
+		g.Spec.Duration = &metav1.Duration{Duration: time.Second}
 	}); err != nil {
 		t.Fatalf("shorten: %v", err)
 	}
@@ -1238,7 +1238,7 @@ func TestApplyDurationBounds(t *testing.T) {
 			}
 			ga := &v1alpha1.GPUReservation{
 				ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", CreationTimestamp: metav1.NewTime(created)},
-				Spec:       v1alpha1.GPUReservationSpec{Duration: metav1.Duration{Duration: tt.spec}},
+				Spec:       v1alpha1.GPUReservationSpec{Duration: &metav1.Duration{Duration: tt.spec}},
 			}
 			if pending := r.applyDuration(context.Background(), ga, ns, true); pending != nil {
 				t.Fatalf("pending renewal %s", pending)
@@ -1256,12 +1256,54 @@ func TestApplyDurationBounds(t *testing.T) {
 	at := metav1.NewTime(created.Add(time.Hour))
 	ga := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", CreationTimestamp: metav1.NewTime(created)},
-		Spec:       v1alpha1.GPUReservationSpec{Duration: metav1.Duration{Duration: 5 * time.Hour}},
+		Spec:       v1alpha1.GPUReservationSpec{Duration: &metav1.Duration{Duration: 5 * time.Hour}},
 		Status:     v1alpha1.GPUReservationStatus{ExpiresAt: &at},
 	}
 	r.applyDuration(context.Background(), ga, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{testTeamLabel: "ns"}}}, true)
 	if !ga.Status.ExpiresAt.Time.Equal(at.Time) {
 		t.Errorf("expiry moved to %s with unreadable parameters", ga.Status.ExpiresAt)
+	}
+}
+
+// namespaceGetter serves one namespace; any other call panics (nil client).
+type namespaceGetter struct {
+	client.Client
+	ns corev1.Namespace
+}
+
+func (g namespaceGetter) Get(_ context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	*obj.(*corev1.Namespace) = *g.ns.DeepCopy()
+	return nil
+}
+
+// TestDurationAbsent: spec.duration is a pointer the CRD requires; a
+// reservation without one (never stored by the API server) is refused as not
+// positive by admit and leaves the expiry alone in applyDuration, never a
+// nil dereference.
+func TestDurationAbsent(t *testing.T) {
+	ns := corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{testTeamKey: "ns"}}}
+	r := &GPUReservationReconciler{
+		client:        namespaceGetter{ns: ns},
+		teamPublisher: NewTeamPublisher(nil, nil, types.NamespacedName{}),
+		recorder:      record.NewFakeRecorder(4),
+		cfg:           Config{MaxDuration: 168 * time.Hour, Pools: []string{testDeviceClass}},
+	}
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	ga := &v1alpha1.GPUReservation{
+		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", CreationTimestamp: metav1.NewTime(created)},
+		Spec:       v1alpha1.GPUReservationSpec{Pool: testDeviceClass},
+	}
+	reason, msg, err := r.admit(context.Background(), ga)
+	if err != nil || reason != v1alpha1.ReasonRejected || msg != "duration must be positive" {
+		t.Errorf("admit = %q, %q, %v; want Rejected, duration must be positive", reason, msg, err)
+	}
+	if pending := r.applyDuration(context.Background(), ga, &ns, true); pending != nil || ga.Status.ExpiresAt != nil {
+		t.Errorf("applyDuration without a duration: pending %v, expiry %v", pending, ga.Status.ExpiresAt)
+	}
+	at := metav1.NewTime(created.Add(time.Hour))
+	ga.Status.ExpiresAt = &at
+	if pending := r.applyDuration(context.Background(), ga, &ns, true); pending != nil || !ga.Status.ExpiresAt.Equal(&at) {
+		t.Errorf("applyDuration without a duration moved the expiry to %v", ga.Status.ExpiresAt)
 	}
 }
 
@@ -1300,7 +1342,7 @@ func TestPoolSwitchedOff(t *testing.T) {
 
 	// The renewal is held while the pool is off.
 	if err := updateAssignment(testCtx(t), held, func(g *v1alpha1.GPUReservation) {
-		g.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour}
+		g.Spec.Duration = &metav1.Duration{Duration: 2 * time.Hour}
 	}); err != nil {
 		t.Fatalf("edit duration: %v", err)
 	}

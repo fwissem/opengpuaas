@@ -57,8 +57,10 @@ func joinTeam(t *testing.T, ns string, team ...string) {
 }
 
 // labelTeam sets the namespace's team label, as a cluster administrator does,
-// and nothing else. The key is the one in force, read from the policy parameters; the team is the
-// namespace's own name unless one is given.
+// and its service level to the first one, default (a namespace without a
+// level gets no GPU once the levels are enforced). The keys are the ones in
+// force, read from the policy parameters; the team is the namespace's own
+// name unless one is given.
 func labelTeam(t *testing.T, ns string, team ...string) {
 	t.Helper()
 	value := ns
@@ -66,6 +68,18 @@ func labelTeam(t *testing.T, ns string, team ...string) {
 		value = team[0]
 	}
 	labelNS(t, ns, map[string]string{teamKey(t): value})
+	labelLevel(t, ns, "default")
+}
+
+// labelLevel sets the namespace's service level label, as a cluster
+// administrator does.
+func labelLevel(t *testing.T, ns, level string) {
+	t.Helper()
+	k, ok := paramValue(t, "levelLabel")
+	if !ok || k == "" {
+		t.Fatal("the policy parameters set no levelLabel")
+	}
+	labelNS(t, ns, map[string]string{k: level})
 }
 
 // teamKey is the team label key in force (data.teamLabel of the policy
@@ -107,7 +121,7 @@ func newAssignment(ns, name string) *v1alpha1.GPUReservation {
 		Spec: v1alpha1.GPUReservationSpec{
 			Pool:     firstPool(),
 			Memory:   sliceOf("20Gi"),
-			Duration: metav1.Duration{Duration: time.Hour},
+			Duration: &metav1.Duration{Duration: time.Hour},
 			// No requester: gpureservation-policy accepts only the caller's own user
 			// name there, and the kubeconfig user varies between clusters.
 		},

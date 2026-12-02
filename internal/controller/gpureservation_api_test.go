@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -24,7 +25,7 @@ func newAssignment(name string) *v1alpha1.GPUReservation {
 		Spec: v1alpha1.GPUReservationSpec{
 			Pool:     testDeviceClass,
 			Memory:   sliceOf("20Gi"),
-			Duration: metav1.Duration{Duration: 72 * time.Hour},
+			Duration: &metav1.Duration{Duration: 72 * time.Hour},
 		},
 	}
 }
@@ -86,10 +87,145 @@ func TestGPUReservationRejectsNonPositiveDuration(t *testing.T) {
 	defer cancel()
 
 	ga := newAssignment("zero-duration")
-	ga.Spec.Duration = metav1.Duration{}
+	ga.Spec.Duration = &metav1.Duration{}
 	err := k8sClient.Create(ctx, ga)
 	if !apierrors.IsInvalid(err) {
 		t.Fatalf("create with zero duration: got %v, want an invalid error", err)
+	}
+}
+
+// wantInvalid fails unless err is the API server's invalid error carrying msg.
+func wantInvalid(t *testing.T, what string, err error, msg string) {
+	t.Helper()
+	if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), msg) {
+		t.Fatalf("%s: got %v, want an invalid error with %q", what, err, msg)
+	}
+}
+
+// TestGPUReservationRejectsMissingDuration: duration is optional in the
+// schema but required by a rule on the spec, for both kinds.
+func TestGPUReservationRejectsMissingDuration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	for _, kind := range []v1alpha1.ReservationKind{v1alpha1.KindTimed, v1alpha1.KindLifetime} {
+		ga := newAssignment("no-duration-" + strings.ToLower(string(kind)))
+		ga.Spec.Kind, ga.Spec.Duration = kind, nil
+		wantInvalid(t, "create of a "+string(kind)+" without duration", k8sClient.Create(ctx, ga), "a reservation needs a duration")
+	}
+}
+
+// TestGPUReservationKindDefaultsToTimed: a manifest without a kind is Timed,
+// an unknown kind is refused, and before a decision the kind may change both
+// ways (a Lifetime request, then withdrawn).
+func TestGPUReservationKindDefaultsToTimed(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	ga := newAssignment("default-kind")
+	if err := k8sClient.Create(ctx, ga); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if ga.Spec.Kind != v1alpha1.KindTimed {
+		t.Errorf("kind = %q, want Timed", ga.Spec.Kind)
+	}
+	for _, kind := range []v1alpha1.ReservationKind{v1alpha1.KindLifetime, v1alpha1.KindTimed} {
+		if err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Kind = kind }); err != nil {
+			t.Fatalf("change of kind to %s before a decision: %v", kind, err)
+		}
+	}
+
+	unknown := newAssignment("unknown-kind")
+	unknown.Spec.Kind = "Production"
+	if err := k8sClient.Create(ctx, unknown); !apierrors.IsInvalid(err) {
+		t.Fatalf("create with kind Production: got %v, want an invalid error", err)
+	}
+}
+
+// TestGPUReservationApprovalOnlyOnLifetime: a Timed reservation carries no
+// approval, on create or on update.
+func TestGPUReservationApprovalOnlyOnLifetime(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	const msg = "only a Lifetime request is approved or refused"
+	ga := newAssignment("approved-timed")
+	ga.Spec.Approval = &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "admin"}
+	wantInvalid(t, "create of an approved Timed", k8sClient.Create(ctx, ga), msg)
+
+	ga = newAssignment("timed-then-approved")
+	if err := k8sClient.Create(ctx, ga); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUReservation) {
+		g.Spec.Approval = &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "admin"}
+	})
+	wantInvalid(t, "approval of a Timed", err, msg)
+}
+
+// TestGPUReservationApprovalIsFinal: once decided, the approval can be neither
+// changed nor removed, and the kind no longer changes.
+func TestGPUReservationApprovalIsFinal(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	ga := newAssignment("lifetime-decided")
+	ga.Spec.Kind = v1alpha1.KindLifetime
+	if err := k8sClient.Create(ctx, ga); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUReservation) {
+		g.Spec.Approval = &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "admin"}
+	}); err != nil {
+		t.Fatalf("approval of a Lifetime request: %v", err)
+	}
+	const final = "an approval decision is final"
+	for _, c := range []struct {
+		what   string
+		mutate func(*v1alpha1.GPUReservation)
+		msg    string
+	}{
+		{"refusal after approval", func(g *v1alpha1.GPUReservation) {
+			g.Spec.Approval = &v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "admin", Reason: "no"}
+		}, final},
+		{"another approver", func(g *v1alpha1.GPUReservation) { g.Spec.Approval.By = "other" }, final},
+		{"approval removed", func(g *v1alpha1.GPUReservation) { g.Spec.Approval = nil }, final},
+		{"kind changed after the decision", func(g *v1alpha1.GPUReservation) { g.Spec.Kind = v1alpha1.KindTimed },
+			"the kind cannot change after an administrator decided"},
+	} {
+		wantInvalid(t, c.what, updateAssignment(ctx, ga, c.mutate), c.msg)
+	}
+}
+
+// TestGPUReservationRefusalNeedsReason: a refusal carries a reason, and a
+// reason holds no control or bidirectional characters and at most 200.
+func TestGPUReservationRefusalNeedsReason(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	for i, c := range []struct {
+		approval v1alpha1.Approval
+		msg      string // empty: accepted
+	}{
+		{v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "admin"}, "a refusal needs a reason"},
+		{v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "admin", Reason: "bad\xe2\x80\xaereason"}, "spec.approval.reason"}, // U+202E
+		{v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "admin", Reason: "bad\nreason"}, "spec.approval.reason"},
+		{v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "admin", Reason: strings.Repeat("x", 201)}, "spec.approval.reason"},
+		{v1alpha1.Approval{Decision: v1alpha1.DecisionApproved}, "spec.approval.by"},
+		{v1alpha1.Approval{Decision: "Maybe", By: "admin"}, "spec.approval.decision"},
+		{v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "admin", Reason: "the pool is for the course only"}, ""},
+	} {
+		ga := newAssignment("lifetime-refused-" + strconv.Itoa(i))
+		ga.Spec.Kind = v1alpha1.KindLifetime
+		ga.Spec.Approval = c.approval.DeepCopy()
+		err := k8sClient.Create(ctx, ga)
+		if c.msg == "" {
+			if err != nil {
+				t.Errorf("create with %+v: %v", c.approval, err)
+			}
+			continue
+		}
+		wantInvalid(t, "create with approval "+strconv.Itoa(i), err, c.msg)
 	}
 }
 
@@ -122,7 +258,7 @@ func TestGPUReservationDurationIsMutable(t *testing.T) {
 	}
 
 	err := updateAssignment(ctx, ga, func(ga *v1alpha1.GPUReservation) {
-		ga.Spec.Duration = metav1.Duration{Duration: 96 * time.Hour}
+		ga.Spec.Duration = &metav1.Duration{Duration: 96 * time.Hour}
 	})
 	if err != nil {
 		t.Fatalf("update of duration: %v", err)

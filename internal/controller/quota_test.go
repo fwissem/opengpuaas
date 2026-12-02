@@ -197,7 +197,7 @@ func TestTeamQuotaConcurrentCreates(t *testing.T) {
 			ga := &v1alpha1.GPUReservation{
 				ObjectMeta: metav1.ObjectMeta{Name: "racer", Namespace: ns},
 				Spec: v1alpha1.GPUReservationSpec{Pool: testDeviceClass, Memory: sliceOf("20Gi"),
-					Duration: metav1.Duration{Duration: time.Hour}, Requester: "tester"},
+					Duration: &metav1.Duration{Duration: time.Hour}, Requester: "tester"},
 			}
 			if err := k8sClient.Create(context.Background(), ga); err != nil {
 				t.Errorf("create in %s: %v", ns, err)
@@ -341,7 +341,7 @@ func TestQuotaLoweredKeepsRunning(t *testing.T) {
 
 	before := first.DeepCopy()
 	if err := updateAssignment(testCtx(t), first, func(g *v1alpha1.GPUReservation) {
-		g.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour}
+		g.Spec.Duration = &metav1.Duration{Duration: 2 * time.Hour}
 	}); err != nil {
 		t.Fatalf("edit duration: %v", err)
 	}

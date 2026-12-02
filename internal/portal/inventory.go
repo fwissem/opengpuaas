@@ -593,8 +593,9 @@ func quotaHeldBy(items []v1alpha1.GPUReservation, cardMemory map[string]*resourc
 	for i := range items {
 		a := &items[i]
 		if quota.HeldByStatus(a) {
-			m, _ := quota.MemoryOf(a, cardMemory[a.Spec.Pool])
-			out[a.Spec.Pool] = append(out[a.Spec.Pool], quota.Holding{Namespace: a.Namespace, Memory: m})
+			// Shown figures only: a card memory not known counts 0 here.
+			h, _ := quota.HoldingOf(a, false, cardMemory[a.Spec.Pool])
+			out[a.Spec.Pool] = append(out[a.Spec.Pool], h)
 		}
 	}
 	return out

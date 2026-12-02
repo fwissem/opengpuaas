@@ -703,7 +703,7 @@ func reservedAssignment(ns, name string, created, expires time.Time) *v1alpha1.G
 	at := metav1.NewTime(expires)
 	return &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, CreationTimestamp: metav1.NewTime(created)},
-		Spec:       v1alpha1.GPUReservationSpec{Pool: "pool-a", Memory: sliceOf("20Gi"), Duration: metav1.Duration{Duration: expires.Sub(created)}, Requester: "alice"},
+		Spec:       v1alpha1.GPUReservationSpec{Pool: "pool-a", Memory: sliceOf("20Gi"), Duration: &metav1.Duration{Duration: expires.Sub(created)}, Requester: "alice"},
 		Status: v1alpha1.GPUReservationStatus{
 			Phase: v1alpha1.PhaseReserved, ClaimName: name + "-gpu", Device: "card-0-part-1", Card: "GPU-0", Model: "SIM-A-80GB",
 			ExpiresAt: &at, Consumers: []string{"pod-1", "pod-2"},
@@ -1094,7 +1094,7 @@ func TestRenewOfAnotherVersion(t *testing.T) {
 	seen := idleAssignment(s, "team-b", "long")
 	changed := seen.DeepCopy()
 	changed.ResourceVersion, changed.Generation = "2", 2
-	changed.Spec.Duration = metav1.Duration{Duration: 30 * time.Hour}
+	changed.Spec.Duration = &metav1.Duration{Duration: 30 * time.Hour}
 	s.kube.put(changed)
 	rec := s.postForm(t, "/namespaces/team-b/assignments/long/renew", "alice", renewForm(seen, "48h"), true)
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "changed since you looked") {
@@ -1111,7 +1111,7 @@ func TestRenewOfAnotherVersion(t *testing.T) {
 	s.kube.mu.Lock()
 	s.kube.afterGet = func(stored *v1alpha1.GPUReservation) {
 		stored.ResourceVersion, stored.Generation = "9", 3
-		stored.Spec.Duration = metav1.Duration{Duration: 20 * time.Hour}
+		stored.Spec.Duration = &metav1.Duration{Duration: 20 * time.Hour}
 	}
 	s.kube.mu.Unlock()
 	rec = s.postForm(t, "/namespaces/team-b/assignments/long/renew", "alice", renewForm(current, "48h"), true)

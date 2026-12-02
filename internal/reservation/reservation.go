@@ -1,0 +1,168 @@
+// Package reservation holds the life of a reservation: the Timed durations of
+// each service level, how a change of spec.duration moves the expiry
+// (decision 20: a lower maximum applies to new requests and extensions only),
+// and what an active Lifetime is. The controller, the portal and the operator
+// read the same policy parameters through it.
+package reservation
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+)
+
+// The policy parameter keys of a level's Timed durations are these prefixes
+// followed by the level, for example timedMaximum.gold.
+const (
+	DefaultKeyPrefix = "timedDefault."
+	MaximumKeyPrefix = "timedMaximum."
+)
+
+// Timed are a level's durations for Timed reservations; 0: not configured.
+type Timed struct{ Default, Maximum time.Duration }
+
+// Settings are the Timed durations by level.
+type Settings struct{ Timed map[string]Timed }
+
+// ParseSettings reads timedDefault.<level> and timedMaximum.<level> for each
+// level. A missing key leaves that duration unconfigured (Admit refuses at a
+// level without a maximum); an invalid value, or a default above the maximum,
+// is an error naming the key: the caller keeps the last valid settings.
+func ParseSettings(data map[string]string, levels []string) (Settings, error) {
+	s := Settings{Timed: make(map[string]Timed, len(levels))}
+	var errs []error
+	read := func(key string) time.Duration {
+		v, ok := data[key]
+		if !ok {
+			return 0
+		}
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			errs = append(errs, fmt.Errorf("%s is %q, want a positive duration such as 72h", key, v))
+			return 0
+		}
+		return d
+	}
+	for _, l := range levels {
+		t := Timed{Default: read(DefaultKeyPrefix + l), Maximum: read(MaximumKeyPrefix + l)}
+		if t.Default > 0 && t.Maximum > 0 && t.Default > t.Maximum {
+			errs = append(errs, fmt.Errorf("%s%s is %s, above %s%s %s", DefaultKeyPrefix, l, Format(t.Default), MaximumKeyPrefix, l, Format(t.Maximum)))
+		}
+		s.Timed[l] = t
+	}
+	if err := errors.Join(errs...); err != nil {
+		return Settings{}, err
+	}
+	return s, nil
+}
+
+// Admit is the create-time rule at a namespace's level: the level has a
+// maximum, and the duration is positive and at most that maximum. The message
+// says what to fix and names the level's default and maximum.
+func (s Settings) Admit(level string, d *time.Duration) error {
+	if level == "" {
+		return errors.New("the namespace has no GPU service level: ask an administrator to set it")
+	}
+	t := s.Timed[level]
+	if t.Maximum <= 0 {
+		return fmt.Errorf("the Timed durations of level %s are not configured: ask an administrator", level)
+	}
+	if d == nil || *d <= 0 {
+		return fmt.Errorf("a reservation needs a positive spec.duration: level %s proposes %s, at most %s", level, Format(t.Default), Format(t.Maximum))
+	}
+	if *d > t.Maximum {
+		return fmt.Errorf("spec.duration %s exceeds the maximum of level %s (%s; the default is %s): request at most %s in total",
+			Format(*d), level, Format(t.Maximum), Format(t.Default), Format(t.Maximum))
+	}
+	return nil
+}
+
+// Change is what NextExpiry did.
+type Change int
+
+const (
+	// None: the stored expiry stays.
+	None Change = iota
+	// First: the first expiry.
+	First
+	// Renewed: a renewal moved the expiry later.
+	Renewed
+	// Shortened: a shorter spec.duration moved the expiry earlier.
+	Shortened
+	// Deferred: a renewal is held (not renewable); the time returned is the
+	// expiry it would give, not one to store.
+	Deferred
+	// Capped: a renewal asked for more than the longest duration allows and
+	// the stored expiry is already at that bound or later: nothing moves.
+	Capped
+)
+
+// NextExpiry is decision 20 for a Timed reservation created at created: prev
+// is the stored expiry (nil before the first), spec its spec.duration, longest
+// its level's maximum now. The result is the expiry to store, to the second
+// (the precision the API stores):
+//   - the first is created+spec, at most created+longest (when known);
+//   - a shortening (created+spec before prev) applies, even above a lower
+//     longest;
+//   - a renewal (created+spec after prev) gives min(created+spec,
+//     created+longest), Renewed when that is later than prev, Capped
+//     otherwise; not renewable, it is Deferred; with no longest known
+//     (0) there is no cap (the caller holds the renewal);
+//   - a lower longest never moves prev earlier.
+func NextExpiry(created time.Time, prev *time.Time, spec, longest time.Duration, renewable bool) (time.Time, Change) {
+	want := created.Add(spec).Truncate(time.Second)
+	bound := created.Add(longest).Truncate(time.Second)
+	if prev == nil {
+		if longest > 0 && want.After(bound) {
+			return bound, First
+		}
+		return want, First
+	}
+	p := prev.Truncate(time.Second)
+	switch {
+	case want.Equal(p):
+		return p, None
+	case want.Before(p):
+		return want, Shortened
+	}
+	next := want
+	if longest > 0 && next.After(bound) {
+		next = bound
+	}
+	switch {
+	case !next.After(p):
+		return p, Capped
+	case !renewable:
+		return next, Deferred
+	}
+	return next, Renewed
+}
+
+// Format writes a duration the way the parameters and the messages give it:
+// 8h, 1h30m, 90s.
+func Format(d time.Duration) string {
+	s := d.String()
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	return s
+}
+
+// LifetimeActive tells whether a reservation is an active Lifetime: kind
+// Lifetime, approved, and activated by the controller (condition Lifetime
+// True). Only such a reservation never expires and is never released for
+// idleness; a request not yet approved, refused or not yet activated is
+// Timed in every respect.
+func LifetimeActive(ga *v1alpha1.GPUReservation) bool {
+	return ga != nil && ga.Spec.Kind == v1alpha1.KindLifetime &&
+		ga.Spec.Approval != nil && ga.Spec.Approval.Decision == v1alpha1.DecisionApproved &&
+		meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionLifetime)
+}

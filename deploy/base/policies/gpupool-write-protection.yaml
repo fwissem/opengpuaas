@@ -7,7 +7,8 @@
 #    gpupools/status to anyone else does not make them a writer;
 #  - the controller creates the GPUPool of a pool it offers, with the
 #    defaults only: a name in its pool list, switched on, Sliced, no display
-#    name, no team quota (the controller never sets a limit; default is either
+#    name, no team quota, level or lifetime limit (the controller never sets
+#    a limit or opens a pool to a level; default is either
 #    value, the newPoolsDefault setting), no owner reference (the garbage
 #    collector would delete a pool switched off, which the controller
 #    recreates switched on) and no finalizer.
@@ -80,8 +81,9 @@ spec:
         (!has(object.spec.mode) || object.spec.mode == "Sliced") &&
         (!has(object.spec.displayName) || object.spec.displayName == "") &&
         !has(object.spec.teamQuota) &&
+        !has(object.spec.level) && !has(object.spec.lifetimeLimit) &&
         !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers))
-      message: "the GPU portal controller may create a GPUPool only for a pool it offers, switched on, without a display name, team quota, owner or finalizer"
+      message: "the GPU portal controller may create a GPUPool only for a pool it offers, switched on, without a display name, team quota, level, lifetime limit, owner or finalizer"
       reason: Forbidden
     - expression: '!variables.isPortal || variables.isStatus || variables.metadataKept'
       message: "the GPU portal may not change the owner references or finalizers of a GPUPool: only cluster administrators may"

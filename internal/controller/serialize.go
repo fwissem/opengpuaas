@@ -488,11 +488,10 @@ func holdings(teamOf func(ns string) (string, error), pool string, gas []v1alpha
 		if out[a.Spec.Pool] == nil {
 			out[a.Spec.Pool] = map[string][]quota.Holding{}
 		}
-		memory, known := quota.MemoryOf(a, cardMemory[a.Spec.Pool])
+		h, known := quota.HoldingOf(a, false, cardMemory[a.Spec.Pool])
 		if !known && strict {
 			return nil, fmt.Errorf("%w: pool %s, reservation %s/%s", errCardMemoryUnknown, a.Spec.Pool, a.Namespace, a.Name)
 		}
-		h := quota.Holding{Namespace: a.Namespace, Memory: memory}
 		out[a.Spec.Pool][team] = append(out[a.Spec.Pool][team], h)
 	}
 	return out, nil

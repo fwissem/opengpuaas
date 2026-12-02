@@ -219,7 +219,7 @@ func TestWholeCardQuotaFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := updateAssignment(testCtx(t), held, func(g *v1alpha1.GPUReservation) {
-		g.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour}
+		g.Spec.Duration = &metav1.Duration{Duration: 2 * time.Hour}
 	}); err != nil {
 		t.Fatal(err)
 	}

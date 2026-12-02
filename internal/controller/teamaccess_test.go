@@ -169,7 +169,7 @@ func TestApplyDurationHeldWithoutTeamAccess(t *testing.T) {
 	at := metav1.NewTime(created.Add(2 * time.Hour))
 	ga := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", CreationTimestamp: metav1.NewTime(created)},
-		Spec:       v1alpha1.GPUReservationSpec{Duration: metav1.Duration{Duration: 5 * time.Hour}},
+		Spec:       v1alpha1.GPUReservationSpec{Duration: &metav1.Duration{Duration: 5 * time.Hour}},
 		Status:     v1alpha1.GPUReservationStatus{ExpiresAt: &at},
 	}
 	pending := r.applyDuration(context.Background(), ga, ns, false)
@@ -231,7 +231,7 @@ func TestAssignmentRejectedWithoutTeam(t *testing.T) {
 		return ok && v == "", fmt.Sprintf("labels %v", obj.Labels)
 	})
 	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
-		g.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour}
+		g.Spec.Duration = &metav1.Duration{Duration: 2 * time.Hour}
 	}); err != nil {
 		t.Fatalf("edit duration: %v", err)
 	}
@@ -303,7 +303,7 @@ func TestTeamLabelRemovedKeepsAssignment(t *testing.T) {
 	// No renewal without a team: a longer duration (admission would refuse
 	// it; the suite binds the policy to other namespaces) leaves the expiry.
 	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
-		g.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour}
+		g.Spec.Duration = &metav1.Duration{Duration: 2 * time.Hour}
 	}); err != nil {
 		t.Fatalf("edit duration: %v", err)
 	}
@@ -385,7 +385,7 @@ func TestNamespaceMovedToAnotherTeam(t *testing.T) {
 	waitForEvent(t, reserved, corev1.EventTypeWarning, v1alpha1.ReasonTeamChanged)
 
 	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
-		g.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour}
+		g.Spec.Duration = &metav1.Duration{Duration: 2 * time.Hour}
 	}); err != nil {
 		t.Fatalf("edit duration: %v", err)
 	}

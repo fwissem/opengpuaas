@@ -43,8 +43,15 @@ spec:
     - jsonPath: .spec.mode
       name: Mode
       type: string
+    - jsonPath: .spec.level
+      name: Level
+      type: string
     - jsonPath: .spec.teamQuota
       name: Team quota
+      type: string
+    - jsonPath: .spec.lifetimeLimit
+      name: Lifetime limit
+      priority: 1
       type: string
     - jsonPath: .status.cards
       name: Cards
@@ -131,6 +138,33 @@ spec:
                   Enabled false closes the pool to new reservations and renewals;
                   nothing running is stopped. No omitempty: false must survive the default.
                 type: boolean
+              level:
+                description: |-
+                  Level is the lowest service level that opens the pool to a namespace
+                  (that level and every higher one). Empty: a default pool is opened by
+                  every level, any other pool only by a grant. A level that is not
+                  configured opens it by grant only.
+                maxLength: 63
+                pattern: ^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$
+                type: string
+              lifetimeLimit:
+                allOf:
+                - pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                - pattern: ^\+?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                anyOf:
+                - type: integer
+                - type: string
+                description: |-
+                  LifetimeLimit is the GPU memory of active Lifetime reservations each
+                  team may hold in the pool, unless its GPUTeam overrides it. Absent: 0,
+                  so no Lifetime is activated until an administrator chooses a limit. It
+                  counts inside the team quota, never beside it.
+                maxLength: 32
+                type: string
+                x-kubernetes-int-or-string: true
+                x-kubernetes-validations:
+                - message: lifetimeLimit must be a non-negative quantity
+                  rule: type(self) != int || self >= 0
               mode:
                 default: Sliced
                 description: |-
@@ -166,6 +200,10 @@ spec:
             - deviceClassName
             - enabled
             type: object
+            x-kubernetes-validations:
+            - message: 'a pool opened by a service level is not a default pool: set
+                default to false'
+              rule: '!has(self.level) || size(self.level) == 0 || !self.default'
           status:
             description: |-
               GPUPoolStatus is written only by the controller, from the ResourceSlices
@@ -321,6 +359,13 @@ spec:
     - jsonPath: .status.team
       name: Team
       type: string
+    - jsonPath: .spec.kind
+      name: Kind
+      type: string
+    - jsonPath: .spec.approval.decision
+      name: Approval
+      priority: 1
+      type: string
     - jsonPath: .spec.pool
       name: Pool
       type: string
@@ -373,6 +418,37 @@ spec:
           spec:
             description: GPUReservationSpec is the desired state of a GPUReservation.
             properties:
+              approval:
+                description: |-
+                  Approval is an administrator's decision on a Lifetime request: only the
+                  portal (for a holder of the administrator marker, on update) and
+                  cluster administrators set it. It cannot change once set.
+                properties:
+                  by:
+                    description: By is the administrator's user name.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  decision:
+                    description: ApprovalDecision is an administrator's decision on
+                      a Lifetime request.
+                    enum:
+                    - Approved
+                    - Refused
+                    type: string
+                  reason:
+                    description: Reason is shown to the requester; required for Refused.
+                    maxLength: 200
+                    pattern: ^[^\x00-\x1f\x7f-\x9f\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}\x{FEFF}]*$
+                    type: string
+                required:
+                - by
+                - decision
+                type: object
+                x-kubernetes-validations:
+                - message: a refusal needs a reason
+                  rule: self.decision == 'Approved' || (has(self.reason) && size(self.reason)
+                    > 0)
               cards:
                 description: |-
                   Cards is the number of whole cards on a whole-card pool, all on one
@@ -386,12 +462,24 @@ spec:
                   rule: self == oldSelf
               duration:
                 description: |-
-                  Duration is how long the assignment is valid, for example 72h. The
-                  limits of the namespace apply. It may be changed to renew the assignment.
+                  Duration is how long the assignment is valid, counted from its
+                  creation, for example 72h. The limits of the namespace apply. A longer
+                  value renews the assignment, a shorter one shortens it. Required for
+                  both kinds (a rule on the spec); ignored once a Lifetime is active.
                 type: string
                 x-kubernetes-validations:
                 - message: duration must be positive
                   rule: duration(self) > duration('0s')
+              kind:
+                default: Timed
+                description: |-
+                  Kind is Timed (the default) or Lifetime (a request until an
+                  administrator decides). It may change from Timed to Lifetime (a
+                  request) and back (withdrawn) until a decision.
+                enum:
+                - Timed
+                - Lifetime
+                type: string
               memory:
                 anyOf:
                 - type: integer
@@ -426,7 +514,6 @@ spec:
                 maxLength: 253
                 type: string
             required:
-            - duration
             - pool
             type: object
             x-kubernetes-validations:
@@ -436,6 +523,16 @@ spec:
             - message: memory and cards cannot be added or removed after creation
               rule: has(self.memory) == has(oldSelf.memory) && has(self.cards) ==
                 has(oldSelf.cards)
+            - message: a reservation needs a duration; a Lifetime request runs as
+                Timed with it until an administrator approves it
+              rule: has(self.duration)
+            - message: only a Lifetime request is approved or refused
+              rule: '!has(self.approval) || self.kind == ''Lifetime'''
+            - message: 'an approval decision is final: delete the reservation instead'
+              rule: '!has(oldSelf.approval) || (has(self.approval) && self.approval
+                == oldSelf.approval)'
+            - message: the kind cannot change after an administrator decided
+              rule: '!has(oldSelf.approval) || self.kind == oldSelf.kind'
           status:
             description: GPUReservationStatus is the observed state of a GPUReservation.
             properties:
@@ -696,6 +793,21 @@ spec:
                       - "On"
                       - "Off"
                       type: string
+                    lifetimeLimit:
+                      allOf:
+                      - pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      - pattern: ^\+?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      description: LifetimeLimit overrides the lifetimeLimit of the
+                        pool for this team.
+                      maxLength: 32
+                      type: string
+                      x-kubernetes-int-or-string: true
+                      x-kubernetes-validations:
+                      - message: lifetimeLimit must be a non-negative quantity
+                        rule: type(self) != int || self >= 0
                     namespaceCaps:
                       description: |-
                         NamespaceCaps limit single namespaces of the team inside its quota; a
@@ -888,7 +1000,25 @@ spec:
                       - Granted
                       - SwitchedOff
                       - NotGranted
+                      - Level
+                      - BelowLevel
                       type: string
+                    lifetimeLimit:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      description: |-
+                        LifetimeLimit is the team's lifetime limit in the pool (0 when none is
+                        set anywhere) and LifetimeUsed what its active Lifetime reservations
+                        hold there; both absent until the controller publishes them (7k3).
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    lifetimeUsed:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
                     limit:
                       anyOf:
                       - type: integer
@@ -1537,12 +1667,20 @@ subjects:
 apiVersion: v1
 data:
   controllerServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-controller
+  levelLabel: opengpuaas.io/level
+  levels: default,gold,premium
   maxDuration: 168h
   newPoolsDefault: "true"
   organisationLabel: ""
   pools: gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
   portalServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-portal
   teamLabel: opengpuaas.io/team
+  timedDefault.default: 72h
+  timedDefault.gold: 72h
+  timedDefault.premium: 72h
+  timedMaximum.default: 720h
+  timedMaximum.gold: 720h
+  timedMaximum.premium: 720h
 kind: ConfigMap
 metadata:
   labels:
@@ -2808,10 +2946,12 @@ spec:
   - expression: '!variables.isController || variables.isStatus || request.operation
       != "CREATE" || (object.metadata.name in variables.pools && object.spec.enabled
       == true && (!has(object.spec.mode) || object.spec.mode == "Sliced") && (!has(object.spec.displayName)
-      || object.spec.displayName == "") && !has(object.spec.teamQuota) && !has(object.metadata.ownerReferences)
+      || object.spec.displayName == "") && !has(object.spec.teamQuota) && !has(object.spec.level)
+      && !has(object.spec.lifetimeLimit) && !has(object.metadata.ownerReferences)
       && !has(object.metadata.finalizers))'
     message: the GPU portal controller may create a GPUPool only for a pool it offers,
-      switched on, without a display name, team quota, owner or finalizer
+      switched on, without a display name, team quota, level, lifetime limit, owner
+      or finalizer
     reason: Forbidden
   - expression: '!variables.isPortal || variables.isStatus || variables.metadataKept'
     message: 'the GPU portal may not change the owner references or finalizers of
@@ -2921,6 +3061,17 @@ spec:
     message: the finalizer opengpuaas.io/release is managed by the GPU portal controller
       and cannot be removed
     reason: Forbidden
+  - expression: '!variables.approvalChanged || variables.isClusterAdmin || (!variables.isCreate
+      && variables.isPortal)'
+    message: only an administrator approves or refuses a Lifetime request, through
+      the portal
+    reason: Forbidden
+  - expression: '!variables.approvalChanged || variables.isPortal || !has(object.spec.approval)
+      || object.spec.approval.by == request.userInfo.username'
+    message: spec.approval.by must be your own user name
+    messageExpression: '"spec.approval.by must be your own user name (" + request.userInfo.username
+      + ")"'
+    reason: Forbidden
   variables:
   - expression: request.operation == "CREATE"
     name: isCreate
@@ -2970,6 +3121,28 @@ spec:
     name: hadReleaseFinalizer
   - expression: has(object.metadata.finalizers) && "opengpuaas.io/release" in object.metadata.finalizers
     name: keepsReleaseFinalizer
+  - expression: 'has(namespaceObject.metadata.labels) && "levelLabel" in params.data
+      && params.data.levelLabel in namespaceObject.metadata.labels ? namespaceObject.metadata.labels[params.data.levelLabel]
+      : ""'
+    name: level
+  - expression: '("levels" in params.data ? params.data.levels : "").split(",").map(l,
+      l.trim()).filter(l, l != "")'
+    name: levels
+  - expression: variables.level != "" && variables.level in variables.levels
+    name: levelKnown
+  - expression: '"timedMaximum." + variables.level'
+    name: maxKey
+  - expression: 'variables.levelKnown && variables.maxKey in params.data ? params.data[variables.maxKey]
+      : ""'
+    name: maximum
+  - expression: variables.maximum.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
+    name: maximumValid
+  - expression: 'variables.isCreate ? has(object.spec.approval) : has(object.spec.approval)
+      != has(oldObject.spec.approval) || (has(object.spec.approval) && object.spec.approval
+      != oldObject.spec.approval)'
+    name: approvalChanged
+  - expression: authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()
+    name: isClusterAdmin
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy

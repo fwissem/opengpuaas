@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	teamKey = "example.com/team"
-	orgKey  = "example.com/org"
+	teamKey  = "example.com/team"
+	orgKey   = "example.com/org"
+	levelKey = "example.com/level"
 )
 
 func ns(name string, kv ...string) metav1.ObjectMeta {
@@ -49,7 +50,7 @@ func TestParseKeys(t *testing.T) {
 		"organisation not a key": {teamKey, "example.com/", false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			k, err := ParseKeys(c.team, c.org)
+			k, err := ParseKeys(c.team, c.org, "")
 			if (err == nil) != c.ok {
 				t.Fatalf("ParseKeys(%q, %q) = %v, %v; want ok=%v", c.team, c.org, k, err, c.ok)
 			}
@@ -57,6 +58,116 @@ func TestParseKeys(t *testing.T) {
 				t.Errorf("keys %v", k)
 			}
 		})
+	}
+}
+
+// TestParseKeysLevel: the level key is a label key like the team key, refused
+// when equal to the team or organisation key; empty is "levels off" until
+// the levels are enforced (7k1).
+func TestParseKeysLevel(t *testing.T) {
+	for name, c := range map[string]struct {
+		org, level string
+		ok         bool
+	}{
+		"level key":                  {orgKey, levelKey, true},
+		"no level key":               {orgKey, "", true},
+		"unqualified level key":      {"", "gpu", true},
+		"level key is the team key":  {"", teamKey, false},
+		"level key is the org key":   {orgKey, orgKey, false},
+		"level key not a label key":  {"", "example.com/not a key", false},
+		"reserved prefix":            {"", "node.kubernetes.io/level", false},
+		"openshift.io reserved too":  {"", "openshift.io/level", false},
+		"level and org both unset":   {"", "", true},
+		"level of 64 characters key": {"", strings.Repeat("l", 64), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			k, err := ParseKeys(teamKey, c.org, c.level)
+			if (err == nil) != c.ok {
+				t.Fatalf("ParseKeys(%q, %q, %q) = %v, %v; want ok=%v", teamKey, c.org, c.level, k, err, c.ok)
+			}
+			if c.ok && (k.Team != teamKey || k.Org != c.org || k.Level != c.level) {
+				t.Errorf("keys %v", k)
+			}
+		})
+	}
+}
+
+func TestLevelOf(t *testing.T) {
+	k := Keys{Team: teamKey, Level: levelKey}
+	for _, c := range []struct {
+		labels map[string]string
+		want   string
+	}{
+		{nil, ""},
+		{map[string]string{teamKey: "a"}, ""},
+		{map[string]string{levelKey: ""}, ""},
+		{map[string]string{levelKey: "gold"}, "gold"},
+	} {
+		if got := k.LevelOf(c.labels); got != c.want {
+			t.Errorf("LevelOf(%v) = %q, want %q", c.labels, got, c.want)
+		}
+	}
+	if got := (Keys{Team: teamKey}).LevelOf(map[string]string{"": "gold"}); got != "" {
+		t.Errorf("LevelOf with the level key off = %q", got)
+	}
+}
+
+func TestParseLevels(t *testing.T) {
+	for _, c := range []struct {
+		csv  string
+		want Levels // nil: an error
+	}{
+		{"default,gold,premium", Levels{"default", "gold", "premium"}},
+		{" default , gold ", Levels{"default", "gold"}},
+		{"premium,default", Levels{"premium", "default"}}, // the order is the administrator's
+		{"bronze", Levels{"bronze"}},
+		{"", nil},
+		{" , ", nil},
+		{"default,,gold", nil},
+		{"default,gold,default", nil},
+		{"gold level", nil},
+		{strings.Repeat("l", 64), nil},
+		{"a,b,c,d,e,f,g,h", Levels{"a", "b", "c", "d", "e", "f", "g", "h"}},
+		{"a,b,c,d,e,f,g,h,i", nil},
+	} {
+		got, err := ParseLevels(c.csv)
+		if c.want == nil {
+			if err == nil {
+				t.Errorf("ParseLevels(%q) = %v, want an error", c.csv, got)
+			}
+			continue
+		}
+		if err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("ParseLevels(%q) = %v, %v; want %v", c.csv, got, err, c.want)
+		}
+	}
+	if _, err := ParseLevels(""); err == nil || err.Error() != "the levels parameter is not set" {
+		t.Errorf("ParseLevels(\"\") = %v, want the levels parameter is not set", err)
+	}
+}
+
+func TestRank(t *testing.T) {
+	l := Levels{"default", "gold", "premium"}
+	for name, want := range map[string]int{"default": 0, "gold": 1, "premium": 2, "": NoRank, "Gold": NoRank, "platinum": NoRank} {
+		if got := l.Rank(name); got != want {
+			t.Errorf("Rank(%q) = %d, want %d", name, got, want)
+		}
+	}
+	if got := Levels(nil).Rank("default"); got != NoRank || NoRank >= 0 {
+		t.Errorf("Rank with no levels = %d (NoRank %d)", got, NoRank)
+	}
+}
+
+// TestParseKeysClashNamesTheKey: the clash error says which key the level
+// key repeats.
+func TestParseKeysClashNamesTheKey(t *testing.T) {
+	if _, err := ParseKeys(teamKey, "", teamKey); err == nil ||
+		err.Error() != `the level label "example.com/team" is also the team label: they must differ` {
+		t.Errorf("ParseKeys(team, \"\", team) = %v", err)
+	}
+	if _, err := ParseKeys(teamKey, orgKey, orgKey); err == nil ||
+		err.Error() != `the level label "example.com/org" is also the organisation label: they must differ` {
+		t.Errorf("ParseKeys(team, org, org) = %v", err)
 	}
 }
 
@@ -135,6 +246,28 @@ func TestResolveNilAndEmpty(t *testing.T) {
 	}
 	if _, ok := r.Of("x"); ok {
 		t.Error("a nil snapshot knows no namespace")
+	}
+}
+
+// TestDiffReportsLevelMoves: a namespace whose level changes moves, in the
+// same team (the "moves running reservations" warning of a level edit).
+func TestDiffReportsLevelMoves(t *testing.T) {
+	k := Keys{Team: teamKey, Level: levelKey}
+	from := Resolve(k, []metav1.ObjectMeta{
+		ns("raised", teamKey, "a", levelKey, "default"), ns("same", teamKey, "a", levelKey, "gold"), ns("set", teamKey, "a"),
+	})
+	to := Resolve(k, []metav1.ObjectMeta{
+		ns("raised", teamKey, "a", levelKey, "gold"), ns("same", teamKey, "a", levelKey, "gold"), ns("set", teamKey, "a", levelKey, "default"),
+	})
+	want := []Move{
+		{Namespace: "raised", From: Member{Team: "a", Level: "default"}, To: Member{Team: "a", Level: "gold"}},
+		{Namespace: "set", From: Member{Team: "a"}, To: Member{Team: "a", Level: "default"}},
+	}
+	if got := Diff(from, to); !slices.Equal(got, want) {
+		t.Errorf("Diff = %v\nwant %v", got, want)
+	}
+	if m, _ := to.Of("raised"); m.Level != "gold" {
+		t.Errorf("member level %q", m.Level)
 	}
 }
 
@@ -265,6 +398,27 @@ func TestLookupPools(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestLookupLifetimeLimitMergesToSmallest: duplicate objects merge the
+// lifetime limit override to the smallest, as the quota.
+func TestLookupLifetimeLimitMergesToSmallest(t *testing.T) {
+	q := func(s string) *resource.Quantity { r := resource.MustParse(s); return &r }
+	objs := []v1alpha1.GPUTeam{
+		withPools(team("a", "x", true), v1alpha1.TeamPool{Pool: "p", LifetimeLimit: q("40Gi")}),
+		withPools(team("b.1", "x", true), v1alpha1.TeamPool{Pool: "p", LifetimeLimit: q("20Gi")}, v1alpha1.TeamPool{Pool: "r"}),
+	}
+	pol := Lookup(objs, "x")
+	if got := pol.Pools["p"].LifetimeLimit; got == nil || got.Cmp(resource.MustParse("20Gi")) != 0 {
+		t.Errorf("lifetime limit %v, want 20Gi", got)
+	}
+	if got := pol.Pools["r"].LifetimeLimit; got != nil {
+		t.Errorf("lifetime limit of r %v, want none", got)
+	}
+	objs[1].Spec.Pools[0].LifetimeLimit.Add(resource.MustParse("1Gi"))
+	if got := pol.Pools["p"].LifetimeLimit; got.Cmp(resource.MustParse("20Gi")) != 0 {
+		t.Errorf("the policy shares the object's quantity: %v", got)
 	}
 }
 

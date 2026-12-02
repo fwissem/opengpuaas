@@ -232,6 +232,86 @@ func TestMemoryOf(t *testing.T) {
 	}
 }
 
+func life(ns, mem string) Holding { return Holding{Namespace: ns, Memory: q(mem), Lifetime: true} }
+
+// TestLifetimeCheck: only the active Lifetime holdings count against the
+// lifetime limit; equal passes, a limit of 0 refuses.
+func TestLifetimeCheck(t *testing.T) {
+	held := []Holding{life("a", "20Gi"), life("b", "20Gi"), hold("a", "40Gi")}
+	for _, c := range []struct {
+		name, limit, memory string
+		allowed             bool
+	}{
+		{"timed holdings do not count", "60Gi", "20Gi", true},
+		{"exactly at the limit passes", "40Gi", "0", true},
+		{"over the limit", "40Gi", "20Gi", false},
+		{"a limit of 0 refuses", "0", "1Gi", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := LifetimeCheck(req("a", c.memory), q(c.limit), held)
+			if d.Allowed != c.allowed {
+				t.Fatalf("allowed %v, want %v", d.Allowed, c.allowed)
+			}
+			if !c.allowed && (d.Reason != v1alpha1.ReasonOverLifetimeLimit || d.Used.Cmp(q("40Gi")) != 0 || d.Limit.Cmp(q(c.limit)) != 0) {
+				t.Errorf("reason %s used %s limit %s", d.Reason, d.Used.String(), d.Limit.String())
+			}
+		})
+	}
+	if d := LifetimeCheck(req("a", "1Gi"), q("0"), nil); d.Allowed {
+		t.Error("a lifetime limit of 0 must refuse the first activation")
+	}
+}
+
+func TestMessageLifetimeForm(t *testing.T) {
+	r := req("a", "20Gi")
+	d := LifetimeCheck(r, q("40Gi"), []Holding{life("a", "20Gi"), life("b", "20Gi")})
+	want := "team NXPRJ is at its lifetime limit in pool gpu-a.example.com: active Lifetime reservations hold 40Gi of 40Gi; " +
+		"this one of 20Gi would bring them to 60Gi. It keeps running as Timed until an administrator raises the limit " +
+		"or another Lifetime is released."
+	if got := d.Message(r); got != want {
+		t.Errorf("message %q\nwant %q", got, want)
+	}
+}
+
+// TestCheckCountsLifetimeHoldings: Check is unchanged by Lifetime holdings,
+// which count against the team quota as every holding does.
+func TestCheckCountsLifetimeHoldings(t *testing.T) {
+	plain := []Holding{hold("a", "20Gi"), hold("b", "20Gi")}
+	mixed := []Holding{life("a", "20Gi"), hold("b", "20Gi")}
+	for _, l := range []Limits{{Team: qp("40Gi")}, {Team: qp("60Gi")}, {Caps: map[string]resource.Quantity{"a": q("30Gi")}}} {
+		p, m := Check(req("a", "20Gi"), l, plain), Check(req("a", "20Gi"), l, mixed)
+		if p.Allowed != m.Allowed || p.Reason != m.Reason || p.Used.Cmp(m.Used) != 0 {
+			t.Errorf("limits %+v: plain %+v, with a Lifetime %+v", l, p, m)
+		}
+	}
+}
+
+func TestHoldingOf(t *testing.T) {
+	ga := &v1alpha1.GPUReservation{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns-a"},
+		Spec:       v1alpha1.GPUReservationSpec{Memory: qp("20Gi")},
+	}
+	for _, lifetime := range []bool{false, true} {
+		h, ok := HoldingOf(ga, lifetime, nil)
+		if !ok || h.Namespace != "ns-a" || h.Memory.Cmp(q("20Gi")) != 0 || h.Lifetime != lifetime {
+			t.Errorf("HoldingOf(_, %v) = %+v, %v", lifetime, h, ok)
+		}
+		h.Memory.Add(q("1Gi"))
+		if ga.Spec.Memory.Cmp(q("20Gi")) != 0 {
+			t.Error("HoldingOf shares the spec's quantity")
+		}
+	}
+	// Whole cards count cards times the card memory; unknown, not ok.
+	two := int32(2)
+	cards := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Namespace: "ns-a"}, Spec: v1alpha1.GPUReservationSpec{Cards: &two}}
+	if h, ok := HoldingOf(cards, false, qp("80Gi")); !ok || h.Memory.Cmp(q("160Gi")) != 0 {
+		t.Errorf("two whole cards of 80Gi: %+v, %v", h, ok)
+	}
+	if _, ok := HoldingOf(cards, false, nil); ok {
+		t.Error("whole cards without a card memory: ok, want not")
+	}
+}
+
 func TestHeldByStatus(t *testing.T) {
 	ga := func(phase v1alpha1.GPUReservationPhase, reason string) *v1alpha1.GPUReservation {
 		g := &v1alpha1.GPUReservation{Status: v1alpha1.GPUReservationStatus{Phase: phase}}

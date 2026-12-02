@@ -23,6 +23,13 @@ spec:
     - jsonPath: .status.team
       name: Team
       type: string
+    - jsonPath: .spec.kind
+      name: Kind
+      type: string
+    - jsonPath: .spec.approval.decision
+      name: Approval
+      priority: 1
+      type: string
     - jsonPath: .spec.pool
       name: Pool
       type: string
@@ -75,6 +82,37 @@ spec:
           spec:
             description: GPUReservationSpec is the desired state of a GPUReservation.
             properties:
+              approval:
+                description: |-
+                  Approval is an administrator's decision on a Lifetime request: only the
+                  portal (for a holder of the administrator marker, on update) and
+                  cluster administrators set it. It cannot change once set.
+                properties:
+                  by:
+                    description: By is the administrator's user name.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  decision:
+                    description: ApprovalDecision is an administrator's decision on
+                      a Lifetime request.
+                    enum:
+                    - Approved
+                    - Refused
+                    type: string
+                  reason:
+                    description: Reason is shown to the requester; required for Refused.
+                    maxLength: 200
+                    pattern: ^[^\x00-\x1f\x7f-\x9f\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}\x{FEFF}]*$
+                    type: string
+                required:
+                - by
+                - decision
+                type: object
+                x-kubernetes-validations:
+                - message: a refusal needs a reason
+                  rule: self.decision == 'Approved' || (has(self.reason) && size(self.reason)
+                    > 0)
               cards:
                 description: |-
                   Cards is the number of whole cards on a whole-card pool, all on one
@@ -88,12 +126,24 @@ spec:
                   rule: self == oldSelf
               duration:
                 description: |-
-                  Duration is how long the assignment is valid, for example 72h. The
-                  limits of the namespace apply. It may be changed to renew the assignment.
+                  Duration is how long the assignment is valid, counted from its
+                  creation, for example 72h. The limits of the namespace apply. A longer
+                  value renews the assignment, a shorter one shortens it. Required for
+                  both kinds (a rule on the spec); ignored once a Lifetime is active.
                 type: string
                 x-kubernetes-validations:
                 - message: duration must be positive
                   rule: duration(self) > duration('0s')
+              kind:
+                default: Timed
+                description: |-
+                  Kind is Timed (the default) or Lifetime (a request until an
+                  administrator decides). It may change from Timed to Lifetime (a
+                  request) and back (withdrawn) until a decision.
+                enum:
+                - Timed
+                - Lifetime
+                type: string
               memory:
                 anyOf:
                 - type: integer
@@ -128,7 +178,6 @@ spec:
                 maxLength: 253
                 type: string
             required:
-            - duration
             - pool
             type: object
             x-kubernetes-validations:
@@ -138,6 +187,16 @@ spec:
             - message: memory and cards cannot be added or removed after creation
               rule: has(self.memory) == has(oldSelf.memory) && has(self.cards) ==
                 has(oldSelf.cards)
+            - message: a reservation needs a duration; a Lifetime request runs as
+                Timed with it until an administrator approves it
+              rule: has(self.duration)
+            - message: only a Lifetime request is approved or refused
+              rule: '!has(self.approval) || self.kind == ''Lifetime'''
+            - message: 'an approval decision is final: delete the reservation instead'
+              rule: '!has(oldSelf.approval) || (has(self.approval) && self.approval
+                == oldSelf.approval)'
+            - message: the kind cannot change after an administrator decided
+              rule: '!has(oldSelf.approval) || self.kind == oldSelf.kind'
           status:
             description: GPUReservationStatus is the observed state of a GPUReservation.
             properties:

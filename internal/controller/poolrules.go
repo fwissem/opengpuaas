@@ -56,7 +56,7 @@ func (r *GPUReservationReconciler) poolAccess(ctx context.Context, pool, team st
 	opts := pools.CatalogOptions{NewPoolsDefault: r.teamPublisher.Settings().NewPoolsDefault}
 	p, _ := pools.NewCatalog(r.cfg.Pools, gps.Items, nil, opts).Pool(pool)
 	p.Name = pool
-	return pools.ForTeam(p, teams.Lookup(gts.Items, team)), nil
+	return pools.ForTeam(p, teams.Lookup(gts.Items, team), pools.AnyLevel), nil // the namespace's rank: 7k1
 }
 
 // poolNotOpen holds back a request for a pool that is not open to its team.
@@ -71,7 +71,7 @@ func (r *GPUReservationReconciler) poolNotOpen(ga *v1alpha1.GPUReservation, a po
 }
 
 func poolNotOpenMessage(ga *v1alpha1.GPUReservation, a pools.Access) string {
-	return pools.NotOpenMessage(ga.Spec.Pool, ga.Status.Team, a.Why)
+	return pools.NotOpenMessage(ga.Spec.Pool, ga.Status.Team, a.Why, pools.LevelFacts{})
 }
 
 // overQuota refuses a request over its team's quota (ReasonOverQuota) or its
@@ -198,9 +198,11 @@ func overFrom(ga *v1alpha1.GPUReservation, team string, a pools.Access, held []q
 }
 
 // placed records the usage the pool's lock saw when this reconcile created
-// the reservation's claim: the team's other holdings and its own, memory.
-func (s *poolRulesState) placed(ga *v1alpha1.GPUReservation, a pools.Access, others []quota.Holding, memory resource.Quantity) {
-	held := append(slices.Clone(others), quota.Holding{Namespace: ga.Namespace, Memory: memory})
+// the reservation's claim: the team's other holdings and its own, counted
+// with the card memory the lock counted it with (known: it was placed).
+func (s *poolRulesState) placed(ga *v1alpha1.GPUReservation, a pools.Access, others []quota.Holding, cardMemory *resource.Quantity) {
+	own, _ := quota.HoldingOf(ga, false, cardMemory)
+	held := append(slices.Clone(others), own)
 	s.over, s.overMsg = overFrom(ga, s.team, a, held)
 	s.usageRead = true
 }
