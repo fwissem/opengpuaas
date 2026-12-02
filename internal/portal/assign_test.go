@@ -49,6 +49,8 @@ type fakeKube struct {
 	// lock held: it stands for a change made between the handler's read and
 	// its write.
 	afterGet func(stored *v1alpha1.GPUReservation)
+	// nsGetErr fails the Get of a Namespace.
+	nsGetErr error
 
 	// For the Admin view (admin_test.go).
 	events    []corev1.Event
@@ -127,6 +129,9 @@ func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 	k.gets++
 	switch o := obj.(type) {
 	case *corev1.Namespace:
+		if k.nsGetErr != nil {
+			return k.nsGetErr
+		}
 		n, ok := k.namespaces[key.Name]
 		if !ok {
 			return apierrors.NewNotFound(schema.GroupResource{Resource: "namespaces"}, key.Name)

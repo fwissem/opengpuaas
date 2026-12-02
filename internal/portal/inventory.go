@@ -56,6 +56,10 @@ type InventoryView struct {
 	// (quota.HeldByStatus); never serialised, and never changed: copy a
 	// Quantity before using it.
 	quotaHeld map[string][]quota.Holding
+	// poolsKnown is false when the GPUPools could not be read: the catalog
+	// then guesses every pool's switches and limit, so the team figures are
+	// not shown.
+	poolsKnown bool
 }
 
 // PoolView is one GPU pool.
@@ -283,11 +287,13 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 	// it: a GPUPool alone offers nothing. Unreadable, every pool counts as
 	// switched on with no published sizes, as admission does without one.
 	var gpuPools v1alpha1.GPUPoolList
+	poolsKnown := true
 	if err := i.reader.List(ctx, &gpuPools); err != nil {
+		poolsKnown = false
 		i.log.Warn("the GPUPools cannot be read; the published sizes and the pools switched off are not known", "error", err)
 	}
 	marked, known, newDefault := i.marking(ctx)
-	view := &InventoryView{GeneratedAt: i.now(), MarkingKnown: known, Pools: []PoolView{}, held: heldBy(assignments.Items), quotaHeld: quotaHeldBy(assignments.Items)}
+	view := &InventoryView{GeneratedAt: i.now(), MarkingKnown: known, Pools: []PoolView{}, held: heldBy(assignments.Items), quotaHeld: quotaHeldBy(assignments.Items), poolsKnown: poolsKnown}
 	invs := make(map[string]*inventory.Pool, len(i.pools))
 	problems := map[string]string{}
 	for _, name := range i.pools {

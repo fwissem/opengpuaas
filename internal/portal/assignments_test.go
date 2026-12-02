@@ -234,7 +234,8 @@ func TestNamespacesPageManyReadsAreShared(t *testing.T) {
 }
 
 // TestAssignReadsPolicyParametersOnce: a write that shows the form again or
-// creates the assignment reads the parameters, and the namespace, once.
+// creates the assignment reads the parameters, the namespace and the GPUTeams
+// once: the fresh team check and the form share what it read.
 func TestAssignReadsPolicyParametersOnce(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
@@ -244,15 +245,18 @@ func TestAssignReadsPolicyParametersOnce(t *testing.T) {
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("POST /assign: %d %s", rec.Code, rec.Body.String())
 	}
-	// The fresh team check reads the team key from them once, the form once.
-	if n := s.kube.paramReads() - params0; n != 2 {
-		t.Errorf("POST /assign read the policy parameters %d times, want 2", n)
+	if n := s.kube.paramReads() - params0; n != 1 {
+		t.Errorf("POST /assign read the policy parameters %d times, want 1", n)
 	}
-	// The fresh team check (checkTeam: the team key and the namespace) and
-	// the form (the parameters and the namespace for the maximum): no other
-	// Get.
-	if _, gets1 := s.kube.apiCalls(); gets1-gets0 > 4 {
-		t.Errorf("POST /assign made %d gets, want at most 4", gets1-gets0)
+	// The parameters and the namespace: no other Get.
+	if _, gets1 := s.kube.apiCalls(); gets1-gets0 != 2 {
+		t.Errorf("POST /assign made %d gets, want 2", gets1-gets0)
+	}
+	s.kube.mu.Lock()
+	teamLists := s.kube.listKinds["*v1alpha1.GPUTeamList/"]
+	s.kube.mu.Unlock()
+	if teamLists != 1 {
+		t.Errorf("POST /assign listed the GPUTeams %d times, want 1", teamLists)
 	}
 }
 

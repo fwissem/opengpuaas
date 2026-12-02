@@ -52,8 +52,10 @@ type invReader struct {
 	classes     map[string]*resourcev1.DeviceClass
 	params      *corev1.ConfigMap
 	paramsErr   error
-	listErr     error
-	lists       int
+	// poolsErr fails the list of the GPUPools only.
+	poolsErr error
+	listErr  error
+	lists    int
 }
 
 func (f *invReader) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
@@ -93,6 +95,9 @@ func (f *invReader) List(_ context.Context, list client.ObjectList, _ ...client.
 	case *v1alpha1.GPUReservationList:
 		l.Items = f.assignments
 	case *v1alpha1.GPUPoolList:
+		if f.poolsErr != nil {
+			return f.poolsErr
+		}
 		l.Items = f.gpuPools
 	case *resourcev1.DeviceClassList:
 		l.Items = nil

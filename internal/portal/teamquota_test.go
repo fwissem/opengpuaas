@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"fmt"
 	"html"
 	"net/http"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // quotaFixture is the fake cluster of the team views: team-b with its
@@ -399,10 +401,10 @@ func TestAssignClosedPoolsAreDisabledWithTheReason(t *testing.T) {
 		}, v1alpha1.ReasonPoolDisabled, "pool pool-a is switched off by an administrator"},
 		{"switched off for the team", func(s testServer) {
 			setTeamPool(s, func(_ *v1alpha1.GPUTeamSpec, p *v1alpha1.TeamPool) { p.Access = v1alpha1.PoolAccessOff })
-		}, v1alpha1.ReasonSwitchedOff, "pool pool-a is switched off for team team-b by an administrator"},
+		}, v1alpha1.ReasonSwitchedOff, fmt.Sprintf(pools.SwitchedOffMessage, "pool-a", "team-b")},
 		{"not granted", func(s testServer) {
 			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Default = false })
-		}, v1alpha1.ReasonNotGranted, "pool pool-a is not open to team team-b"},
+		}, v1alpha1.ReasonNotGranted, fmt.Sprintf(pools.NotGrantedMessage, "pool-a", "team-b")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -559,5 +561,101 @@ func TestAdminQuotasIsGone(t *testing.T) {
 	body := s.do("GET", "/admin", "root").Body.String()
 	if strings.Contains(body, "Namespaces and quotas") || strings.Contains(body, "/admin/quotas") {
 		t.Error("the Admin nav still has the quota entry")
+	}
+}
+
+// TestAssignFormNamespaceReadFailure: a namespace the API cannot read is a 503
+// (logged once), never "has no team"; one that does not exist has no team.
+func TestAssignFormNamespaceReadFailure(t *testing.T) {
+	t.Parallel()
+	t.Run("API failure", func(t *testing.T) {
+		t.Parallel()
+		s := quotaFixture(t)
+		s.kube.nsGetErr = http.ErrAbortHandler
+		rec := s.do("GET", "/assign?namespace=team-b", "alice")
+		if rec.Code != http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), "has no team") {
+			t.Errorf("GET /assign: %d %s", rec.Code, textOf(rec.Body.String()))
+		}
+		if n := strings.Count(s.logs.String(), "building the Assign form failed"); n != 1 {
+			t.Errorf("%d log lines for the failure, want 1", n)
+		}
+	})
+	t.Run("not found", func(t *testing.T) {
+		t.Parallel()
+		s := quotaFixture(t)
+		s.kube.mu.Lock()
+		delete(s.kube.namespaces, "team-b")
+		s.kube.mu.Unlock()
+		rec := s.do("GET", "/assign?namespace=team-b", "alice")
+		if rec.Code != http.StatusOK || !strings.Contains(textOf(rec.Body.String()), "has no team") {
+			t.Errorf("GET /assign: %d %s", rec.Code, textOf(rec.Body.String()))
+		}
+	})
+}
+
+// TestNamespacesBarWithAZeroLimit: a limit of 0 closes the pool in practice:
+// the bar is empty while nothing is held and full (over) once something is.
+func TestNamespacesBarWithAZeroLimit(t *testing.T) {
+	t.Parallel()
+	s := quotaFixture(t)
+	for _, pool := range []string{"pool-a", "pool-b"} {
+		setPoolSpec(s, pool, func(sp *v1alpha1.GPUPoolSpec) { q := qty("0"); sp.TeamQuota = &q })
+	}
+	body := namespacesBody(t, s)
+	if row := quotaRow(t, body, "team-b", "pool-b"); !strings.Contains(row, `<progress class="bar" max="100" value="0">`) {
+		t.Errorf("nothing held against a zero limit: %s", row)
+	}
+	if row := quotaRow(t, body, "team-b", "pool-a"); !strings.Contains(row, `<progress class="bar bar-over" max="100" value="100">`) {
+		t.Errorf("80Gi held against a zero limit: %s", row)
+	}
+}
+
+// TestAssignPostWhenEverySizeIsOverTheQuota: a form whose sizes are all
+// disabled submits no size; the answer is the controller's refusal of the
+// smallest, not a list of sizes that are all refused.
+func TestAssignPostWhenEverySizeIsOverTheQuota(t *testing.T) {
+	t.Parallel()
+	s := quotaFixture(t)
+	s.teamHolds("team-b2", "extra", "pool-a", "20Gi") // nothing left of 100Gi
+	s.clk.Advance(InventoryCacheTTL)
+	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "", "1h", ""), true)
+	got := textOf(rec.Body.String())
+	if rec.Code != http.StatusConflict || !strings.Contains(got, "is over its GPU quota in pool pool-a") || strings.Contains(got, "Choose a size") || len(s.kube.created) != 0 {
+		t.Errorf("POST: %d %s (created %d)", rec.Code, got, len(s.kube.created))
+	}
+}
+
+// TestPoolFiguresFailClosedWithoutGPUPools: when the GPUPools cannot be read the
+// catalog would guess "open, default, no limit"; My namespaces shows that the
+// quota cannot be read, and Assign offers no pool (503).
+func TestPoolFiguresFailClosedWithoutGPUPools(t *testing.T) {
+	t.Parallel()
+	s := quotaFixture(t)
+	s.invr.mu.Lock()
+	s.invr.poolsErr = http.ErrAbortHandler
+	s.invr.mu.Unlock()
+	body := namespacesBody(t, s)
+	if !strings.Contains(textOf(cardOf(t, body, "team-b")), "quota of the team cannot be read now") || quotaRow(t, body, "team-b", "pool-a") != "" {
+		t.Errorf("My namespaces with the GPUPools unreadable: %s", textOf(cardOf(t, body, "team-b")))
+	}
+	if rec := s.do("GET", "/assign?namespace=team-b", "alice"); rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("GET /assign with the GPUPools unreadable: %d", rec.Code)
+	}
+}
+
+// TestRenewRefusedWhilePoolAccessOrQuotaHoldsIt: a renewal POSTed by hand while
+// PoolAccess or WithinQuota holds it is refused with the banner's reason, as
+// for a lost team access; nothing is patched.
+func TestRenewRefusedWhilePoolAccessOrQuotaHoldsIt(t *testing.T) {
+	t.Parallel()
+	s := quotaFixture(t)
+	ga := idleAssignment(s, "team-b", "held")
+	ga.Status.Conditions = append(ga.Status.Conditions,
+		metav1.Condition{Type: v1alpha1.ConditionWithinQuota, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonOverQuota})
+	s.kube.put(ga)
+	ga = s.kube.get("team-b", "held")
+	rec := s.postForm(t, "/namespaces/team-b/assignments/held/renew", "alice", renewForm(ga, "2h"), true)
+	if got := textOf(rec.Body.String()); rec.Code != http.StatusConflict || !strings.Contains(got, "cannot be renewed: the team is over its quota in the pool") || len(s.kube.patches) != 0 {
+		t.Errorf("renew: %d %s (patches %d)", rec.Code, got, len(s.kube.patches))
 	}
 }

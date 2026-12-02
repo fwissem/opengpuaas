@@ -2,11 +2,13 @@ package portal
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/pools"
@@ -81,11 +83,10 @@ func (v *InventoryView) standings(team string, pol teams.Policy, nss []string) [
 		case !pool.Enabled:
 			p.Reason, p.Message = v1alpha1.ReasonPoolDisabled, fmt.Sprintf(v1alpha1.PoolDisabledMessage, a.Pool)
 		case a.Why == v1alpha1.UsageAccessSwitchedOff:
-			p.Reason = v1alpha1.ReasonSwitchedOff
-			p.Message = fmt.Sprintf("pool %s is switched off for team %s by an administrator", a.Pool, team)
+			p.Reason, p.Message = v1alpha1.ReasonSwitchedOff, fmt.Sprintf(pools.SwitchedOffMessage, a.Pool, team)
 		case !a.Open:
 			p.Reason = v1alpha1.ReasonNotGranted
-			p.Message = fmt.Sprintf("pool %s is not open to team %s: it is not a default pool and was not granted to the team; ask an administrator to grant it or to mark it default", a.Pool, team)
+			p.Message = fmt.Sprintf(pools.NotGrantedMessage, a.Pool, team) + "; ask an administrator to grant it or to mark it default"
 		}
 		out = append(out, p)
 	}
@@ -93,37 +94,71 @@ func (v *InventoryView) standings(team string, pol teams.Policy, nss []string) [
 }
 
 // teamReads reads what the standings need at most once per request: the
-// inventory's snapshot and the GPUTeams.
+// inventory's snapshot and the GPUTeams, and keeps the standing of each team
+// (or why it cannot be had), so that a page with several namespaces of one
+// team computes, and logs a failure, once.
 type teamReads struct {
-	ctx      context.Context
-	s        *Server
-	loaded   bool
-	inv      *InventoryView
-	invErr   error
-	gpuTeams []v1alpha1.GPUTeam
-	teamsErr error
+	ctx         context.Context
+	s           *Server
+	invLoaded   bool
+	inv         *InventoryView
+	invErr      error
+	teamsLoaded bool
+	gpuTeams    []v1alpha1.GPUTeam
+	teamsErr    error
+	memo        map[string]teamStandings
 }
 
-func (r *teamReads) load() {
-	if r.loaded {
-		return
+// teamStandings is the standing of one team, as of at, or why not.
+type teamStandings struct {
+	st  []poolStanding
+	at  time.Time
+	err error
+}
+
+func (r *teamReads) teams() ([]v1alpha1.GPUTeam, error) {
+	if !r.teamsLoaded {
+		r.teamsLoaded = true
+		r.gpuTeams, r.teamsErr = r.s.gpuTeams(r.ctx)
 	}
-	r.loaded = true
-	r.inv, r.invErr = r.s.inventory.View(r.ctx, false)
-	r.gpuTeams, r.teamsErr = r.s.gpuTeams(r.ctx)
+	return r.gpuTeams, r.teamsErr
+}
+
+func (r *teamReads) inventory() (*InventoryView, error) {
+	if !r.invLoaded {
+		r.invLoaded = true
+		r.inv, r.invErr = r.s.inventory.View(r.ctx, false)
+	}
+	return r.inv, r.invErr
 }
 
 // standings is InventoryView.standings with the reads made here; the error
 // is why the figures cannot be had.
 func (r *teamReads) standings(team string, snap *teams.Teams) ([]poolStanding, time.Time, error) {
-	r.load()
-	switch {
-	case r.invErr != nil:
-		return nil, time.Time{}, fmt.Errorf("read the inventory: %w", r.invErr)
-	case r.teamsErr != nil:
-		return nil, time.Time{}, r.teamsErr
+	if m, ok := r.memo[team]; ok {
+		return m.st, m.at, m.err
 	}
-	return r.inv.standings(team, teams.Lookup(r.gpuTeams, team), snap.Namespaces(team)), r.inv.GeneratedAt, nil
+	m := r.compute(team, snap)
+	if r.memo == nil {
+		r.memo = map[string]teamStandings{}
+	}
+	r.memo[team] = m
+	return m.st, m.at, m.err
+}
+
+func (r *teamReads) compute(team string, snap *teams.Teams) teamStandings {
+	inv, err := r.inventory()
+	if err != nil {
+		return teamStandings{err: fmt.Errorf("read the inventory: %w", err)}
+	}
+	if !inv.poolsKnown {
+		return teamStandings{err: errors.New("the GPUPools cannot be read")}
+	}
+	items, err := r.teams()
+	if err != nil {
+		return teamStandings{err: err}
+	}
+	return teamStandings{st: inv.standings(team, teams.Lookup(items, team), snap.Namespaces(team)), at: inv.GeneratedAt}
 }
 
 // TeamPoolView is a team's standing in one pool on a namespace's card.
@@ -166,7 +201,10 @@ func (p poolStanding) accessText() string {
 
 // view is the standing as the namespace ns shows it.
 func (p poolStanding) view(ns string) TeamPoolView {
-	v := TeamPoolView{Pool: p.Access.Pool, Title: p.Title, Open: p.open(), Access: p.accessText(), Limit: "no limit", Used: p.Used.String(), Remaining: "-", Over: p.Over}
+	v := TeamPoolView{
+		Pool: p.Access.Pool, Title: p.Title, Open: p.open(), Access: p.accessText(),
+		Limit: "no limit", Used: p.Used.String(), Remaining: "-", Over: p.Over,
+	}
 	if left, ok := p.remaining(); ok {
 		v.Limit, v.Bar = p.Access.Limit.String(), true
 		v.Remaining = left.String()
@@ -176,13 +214,10 @@ func (p poolStanding) view(ns string) TeamPoolView {
 			v.Remaining = "over by " + over.String()
 		}
 		switch {
-		case p.Access.Limit.Sign() == 0:
-			v.Percent = 0
-			if p.Used.Sign() > 0 {
-				v.Percent = 100
-			}
-		default:
+		case p.Access.Limit.Sign() != 0:
 			v.Percent = int(min(100, float64(p.Used.Value())*100/float64(p.Access.Limit.Value())))
+		case p.Used.Sign() > 0:
+			v.Percent = 100
 		}
 	}
 	for _, n := range p.By {
@@ -232,15 +267,15 @@ func renewalHolds(ga *v1alpha1.GPUReservation, expires string) []string {
 	var out []string
 	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionPoolAccess); c != nil {
 		switch {
-		case c.Status == "Unknown":
+		case c.Status == metav1.ConditionUnknown:
 			out = append(out, "Renewal held: whether the pool is open to the team cannot be checked now.")
-		case c.Status == "False" && c.Reason == v1alpha1.ReasonSwitchedOff:
+		case c.Status == metav1.ConditionFalse && c.Reason == v1alpha1.ReasonSwitchedOff:
 			out = append(out, "Runs until "+until+", cannot be renewed: the pool is switched off for the team.")
-		case c.Status == "False":
+		case c.Status == metav1.ConditionFalse:
 			out = append(out, "Runs until "+until+", cannot be renewed: the pool is not open to the team.")
 		}
 	}
-	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionWithinQuota); c != nil && c.Status == "False" {
+	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionWithinQuota); c != nil && c.Status == metav1.ConditionFalse {
 		why := "the team is over its quota in the pool"
 		if c.Reason == v1alpha1.ReasonOverNamespaceCap {
 			why = "the namespace is over its cap in the pool"

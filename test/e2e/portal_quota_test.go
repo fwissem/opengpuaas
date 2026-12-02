@@ -78,8 +78,8 @@ func TestPortalShowsTeamQuota(t *testing.T) {
 	if r := row(page, off); !strings.Contains(r, "switched off for your team") {
 		t.Errorf("the switched-off pool %s on My namespaces: %q", off, r)
 	}
-	if !strings.Contains(textOfHTML(page), "team "+team) && !strings.Contains(textOfHTML(page), team) {
-		t.Errorf("My namespaces does not name the team %s", team)
+	if !strings.Contains(textOfHTML(page), "GPU quota of team "+team) {
+		t.Errorf("My namespaces does not show the quota of team %s", team)
 	}
 
 	// The Assign form: the open pool with what is left, the other disabled.
