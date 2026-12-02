@@ -50,9 +50,9 @@ const (
 	// phaseNone is the phase label of an assignment not reconciled yet.
 	phaseNone = "None"
 	// levelNone is the level label of a namespace with no service level, an
-	// empty one or one that is not configured (a configured level named
-	// none shares its series).
-	levelNone = "none"
+	// empty one or one that is not configured. It is not a label value, so
+	// no configured level can share its series.
+	levelNone = "<none>"
 
 	// collectTimeout bounds the cache reads of one scrape.
 	collectTimeout = 5 * time.Second
@@ -92,9 +92,9 @@ var (
 		"The cap a team's GPUTeam sets on one of its namespaces in a pool, in bytes. Only caps that are set.",
 		[]string{"namespace", "pool"}, nil)
 	// The service levels (step 7k1): bounded by the configured levels (at
-	// most 8) plus none.
+	// most 8) plus <none>.
 	namespacesByLevelDesc = prometheus.NewDesc(metricNamespacesByLevel,
-		"Namespaces with a team, by service level: one series per configured level, and none for a namespace "+
+		"Namespaces with a team, by service level: one series per configured level, and <none> for a namespace "+
 			"with no level or one that is not configured, which gets no GPU.",
 		[]string{"level"}, nil)
 
