@@ -39,6 +39,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/placement"
 	"github.com/fwissem/opengpuaas/internal/quota"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 )
 
 const (
@@ -551,6 +552,8 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	// PoolAccess and WithinQuota conditions in the same way.
 	rules := r.poolRules(ctx, &ga, team)
 	pending := r.applyDuration(ctx, &ga, ns, poolErr == nil && poolOn && team.renewable() && rules.renewable())
+	// A Lifetime request: its condition, and the activation of an approved one.
+	lifeErr := r.applyLifetime(ctx, &ga, renewalBlocker(ga.Spec.Pool, team, poolOn, poolErr, rules))
 	res, err := r.reconcileActive(ctx, &ga, team, poolOn, poolErr, &rules)
 	if ns != nil {
 		r.applyTeamState(&ga, team, pending)
@@ -560,7 +563,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	}
 	r.applyPoolState(&ga, poolOn, poolErr, pending)
 	r.applyPoolRules(&ga, rules, pending)
-	err = errors.Join(err, poolErr, rules.err)
+	err = errors.Join(err, poolErr, rules.err, lifeErr)
 	res, err = r.finish(ctx, orig, &ga, res, err)
 	if err != nil || r.events.dropped {
 		return res, err
@@ -679,9 +682,10 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 	st := &ga.Status
 	now := time.Now()
 	st.ClaimName = ClaimName(ga.Name)
-	expired := !now.Before(st.ExpiresAt.Time)
+	// An active Lifetime has no expiry: it never expires and arms no timer.
+	expired := st.ExpiresAt != nil && !now.Before(st.ExpiresAt.Time)
 	timer := newRequeue()
-	if !expired {
+	if st.ExpiresAt != nil && !expired {
 		timer.at(st.ExpiresAt.Sub(now))
 	}
 
@@ -1415,6 +1419,9 @@ func (r *GPUReservationReconciler) applyDuration(ctx context.Context, ga *v1alph
 	if ga.Spec.Duration == nil {
 		return nil // the CRD requires one; without it the expiry stays as it is
 	}
+	if reservation.LifetimeActive(ga) {
+		return nil // never expires: spec.duration is ignored
+	}
 	st := &ga.Status
 	expiry := func(bound time.Duration) metav1.Time {
 		return metav1.NewTime(ExpiresAt(ga.CreationTimestamp.Time, ga.Spec.Duration.Duration, bound).Truncate(time.Second))
@@ -1470,6 +1477,11 @@ func (r *GPUReservationReconciler) applyDuration(ctx context.Context, ga *v1alph
 // (Reserved while the claim is still reserved for it).
 func (r *GPUReservationReconciler) applyExpiry(ga *v1alpha1.GPUReservation, expired bool) {
 	if ga.Status.Phase == v1alpha1.PhaseFailed {
+		return
+	}
+	if reservation.LifetimeActive(ga) {
+		ga.Status.DeleteAfter = nil
+		setCondition(ga, v1alpha1.ConditionExpired, metav1.ConditionFalse, v1alpha1.ReasonNoExpiry, noExpiryMessage)
 		return
 	}
 	if !expired {

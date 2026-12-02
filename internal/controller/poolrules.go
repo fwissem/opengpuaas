@@ -21,6 +21,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/quota"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -146,7 +147,7 @@ func (r *GPUReservationReconciler) poolRules(ctx context.Context, ga *v1alpha1.G
 // namespace over its cap, with the figures.
 func (r *GPUReservationReconciler) overLimit(ctx context.Context, ga *v1alpha1.GPUReservation, team string,
 	a pools.Access) (string, string, error) {
-	if a.Limit == nil && len(a.Caps) == 0 {
+	if a.Limit == nil && len(a.Caps) == 0 && !reservation.LifetimeActive(ga) {
 		return "", "", nil
 	}
 	keys, known := r.teamPublisher.Keys()
@@ -179,13 +180,23 @@ func overFrom(ga *v1alpha1.GPUReservation, team string, a pools.Access, held []q
 			return v1alpha1.ReasonOverNamespaceCap, msg
 		}
 	}
+	// An active Lifetime is also judged against the lifetime limit, which an
+	// administrator may lower below what the team's Lifetimes hold.
+	if reservation.LifetimeActive(ga) {
+		limit := a.LifetimeLimit
+		if used, over, _ := quota.Usage(quota.Limits{Team: &limit}, lifetimeHeld(held)); over {
+			return v1alpha1.ReasonOverLifetimeLimit, fmt.Sprintf(
+				"the active Lifetime reservations of team %s hold %s in pool %s, over its lifetime limit of %s",
+				team, used.String(), ga.Spec.Pool, limit.String())
+		}
+	}
 	return "", ""
 }
 
 // placed records the usage the pool's lock saw when this reconcile created
 // the reservation's claim: the team's other holdings and its own.
 func (s *poolRulesState) placed(ga *v1alpha1.GPUReservation, a pools.Access, others []quota.Holding) {
-	held := append(slices.Clone(others), quota.HoldingOf(ga, false))
+	held := append(slices.Clone(others), quota.HoldingOf(ga, reservation.LifetimeActive(ga)))
 	s.over, s.overMsg = overFrom(ga, s.team, a, held)
 	s.usageRead = true
 }
@@ -212,6 +223,9 @@ func (r *GPUReservationReconciler) applyPoolRules(ga *v1alpha1.GPUReservation, s
 		return
 	}
 	runs := fmt.Sprintf("this assignment keeps running until it expires at %s; it cannot be renewed", expiryText(ga))
+	if reservation.LifetimeActive(ga) {
+		runs = "this Lifetime reservation keeps running and never expires"
+	}
 	off := fmt.Sprintf("pool %s is not open to team %s (%s): %s and new requests wait",
 		pool, s.team, s.access.Why, runs)
 	if reservedReason(ga) == v1alpha1.ReasonPoolNotOpen {
@@ -231,12 +245,16 @@ func (r *GPUReservationReconciler) applyPoolRules(ga *v1alpha1.GPUReservation, s
 	if offReason == "" {
 		offReason = v1alpha1.ReasonOverQuota
 	}
+	refused := " and new requests are refused"
+	if offReason == v1alpha1.ReasonOverLifetimeLimit {
+		refused = "; approved Lifetime requests of the team wait for room" // information only
+	}
 	r.applySwitch(ga, switchState{
 		condition: v1alpha1.ConditionWithinQuota,
 		onReason:  v1alpha1.ReasonWithinQuota, offReason: offReason,
 		onEvent: v1alpha1.ReasonWithinQuota, offEvent: offReason,
 		onMsg:  fmt.Sprintf("team %s is within its GPU quota in pool %s", s.team, pool),
-		offMsg: s.overMsg + ": " + runs + " and new requests are refused" + held,
+		offMsg: s.overMsg + ": " + runs + refused + held,
 	}, s.over == "")
 }
 
