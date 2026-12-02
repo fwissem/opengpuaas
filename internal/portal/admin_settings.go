@@ -211,10 +211,10 @@ func (s *Server) previewKeys(ctx context.Context, current, candidate teams.Keys,
 		}
 	}
 	p.Moves = []moveTable{
-		{"moved", "Namespaces that change team", newBounded(moved)},
-		{"lost", "Namespaces that lose their team", newBounded(lost)},
-		{"gained", "Namespaces that gain a team", newBounded(gained)},
-		{"org-change", "Namespaces that change organisation", newBounded(orgChanged)},
+		{ID: "moved", Title: "Namespaces that change team", bounded: newBounded(moved)},
+		{ID: "lost", Title: "Namespaces that lose their team", bounded: newBounded(lost)},
+		{ID: "gained", Title: "Namespaces that gain a team", bounded: newBounded(gained)},
+		{ID: "org-change", Title: "Namespaces that change organisation", bounded: newBounded(orgChanged)},
 	}
 
 	var gts v1alpha1.GPUTeamList
@@ -247,9 +247,9 @@ func (s *Server) previewKeys(ctx context.Context, current, candidate teams.Keys,
 		m, ok := next.Of(ga.Namespace)
 		switch {
 		case !ok:
-			flagged = append(flagged, settingsFlag{ga.Namespace, ga.Name, ga.Status.Team, "no team", v1alpha1.ReasonNoTeamLabel})
+			flagged = append(flagged, settingsFlag{Namespace: ga.Namespace, Name: ga.Name, Team: ga.Status.Team, NewTeam: "no team", Reason: v1alpha1.ReasonNoTeamLabel})
 		case m.Team != ga.Status.Team:
-			flagged = append(flagged, settingsFlag{ga.Namespace, ga.Name, ga.Status.Team, m.Team, v1alpha1.ReasonTeamChanged})
+			flagged = append(flagged, settingsFlag{Namespace: ga.Namespace, Name: ga.Name, Team: ga.Status.Team, NewTeam: m.Team, Reason: v1alpha1.ReasonTeamChanged})
 		}
 	}
 	slices.SortFunc(flagged, func(a, b settingsFlag) int {
