@@ -81,7 +81,30 @@ func run(m *testing.M) int {
 		return 1
 	}
 
+	if err := checkPoolsAtDefaults(); err != nil {
+		fmt.Fprintf(os.Stderr, "e2e: %v\n", err)
+		return 1
+	}
 	return m.Run()
+}
+
+// checkPoolsAtDefaults fails the suite unless every GPUPool is enabled and
+// default with no teamQuota: the scenarios that change a pool restore it,
+// and a broken cleanup must not skew the scenarios that follow it silently.
+func checkPoolsAtDefaults() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var gps v1alpha1.GPUPoolList
+	if err := k8sClient.List(ctx, &gps); err != nil {
+		return fmt.Errorf("list GPUPools: %w", err)
+	}
+	for _, gp := range gps.Items {
+		if !gp.Spec.Enabled || !gp.Spec.Default || gp.Spec.TeamQuota != nil {
+			return fmt.Errorf("GPUPool %s is not at its defaults (enabled %v, default %v, teamQuota %v): restore it before the suite",
+				gp.Name, gp.Spec.Enabled, gp.Spec.Default, gp.Spec.TeamQuota)
+		}
+	}
+	return nil
 }
 
 // newTestNamespace creates a uniquely named, labelled namespace and deletes it

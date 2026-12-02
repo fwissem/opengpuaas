@@ -11,6 +11,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -23,6 +24,8 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/quota"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -46,6 +49,8 @@ type TeamPublisher struct {
 	// params is the parameter ConfigMap; the zero name (no --policy-params)
 	// keeps the default keys.
 	params types.NamespacedName
+	// pools are the listed pools (--pools), whose usage the status gives.
+	pools []string
 
 	// settings is nil until valid keys have been read (never with no ConfigMap).
 	settings atomic.Pointer[Settings]
@@ -114,6 +119,18 @@ func (p *TeamPublisher) Keys() (teams.Keys, bool) {
 	return teams.Keys{}, false
 }
 
+// Settings returns the settings in force without reading the ConfigMap
+// again: the last valid ones, or the defaults (newPoolsDefault true) before
+// any was read.
+func (p *TeamPublisher) Settings() Settings {
+	if p != nil {
+		if s := p.settings.Load(); s != nil {
+			return *s
+		}
+	}
+	return Settings{NewPoolsDefault: true}
+}
+
 // Ready reports whether the first read of the keys has been attempted (Start).
 // No publisher has nothing to wait for.
 func (p *TeamPublisher) Ready() bool {
@@ -170,6 +187,20 @@ func (p *TeamPublisher) watch(ctx context.Context) {
 		AddFunc: notify, DeleteFunc: notify,
 		UpdateFunc: func(o, n any) {
 			if o.(*v1alpha1.GPUTeam).Generation != n.(*v1alpha1.GPUTeam).Generation {
+				p.Notify()
+			}
+		},
+	})
+	// The usage: claims coming and going (a holding starts and ends with its
+	// claim), a pool's default or teamQuota changing.
+	add(&resourcev1.ResourceClaim{}, "ClusterRole opengpuaas-controller",
+		toolscache.ResourceEventHandlerFuncs{AddFunc: notify, DeleteFunc: notify})
+	add(&v1alpha1.GPUPool{}, "ClusterRole opengpuaas-controller", toolscache.ResourceEventHandlerFuncs{
+		AddFunc: notify, DeleteFunc: notify,
+		UpdateFunc: func(o, n any) {
+			op, ook := o.(*v1alpha1.GPUPool)
+			np, nok := n.(*v1alpha1.GPUPool)
+			if !ook || !nok || op.Generation != np.Generation {
 				p.Notify()
 			}
 		},
@@ -313,10 +344,14 @@ func (p *TeamPublisher) publish(ctx context.Context) error {
 	if err := p.reader.List(ctx, &objs); err != nil {
 		return fmt.Errorf("list GPUTeams: %w", err)
 	}
+	u, err := p.readUsage(ctx, resolved)
+	if err != nil {
+		return err
+	}
 	var errs []error
 	for i := range objs.Items {
 		gt := &objs.Items[i]
-		want := p.status(gt, resolved, objs.Items)
+		want := p.status(gt, resolved, objs.Items, u)
 		if equality.Semantic.DeepEqual(gt.Status, want) {
 			continue
 		}
@@ -329,9 +364,62 @@ func (p *TeamPublisher) publish(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// teamUsage is what the status's usage is computed from: the listed pools
+// with their GPUPools, and the memory each team holds in each pool.
+type teamUsage struct {
+	catalog *pools.Catalog
+	held    map[string]map[string][]quota.Holding
+}
+
+// readUsage reads the pools and the claim-based holdings of every team from
+// the cache, as the reconciler reads them outside the pool's lock.
+func (p *TeamPublisher) readUsage(ctx context.Context, resolved *teams.Teams) (teamUsage, error) {
+	var gps v1alpha1.GPUPoolList
+	if err := p.reader.List(ctx, &gps); err != nil {
+		return teamUsage{}, fmt.Errorf("list GPUPools: %w", err)
+	}
+	var gas v1alpha1.GPUReservationList
+	if err := p.reader.List(ctx, &gas); err != nil {
+		return teamUsage{}, fmt.Errorf("list GPUReservations: %w", err)
+	}
+	teamOf := func(ns string) (string, error) { m, _ := resolved.Of(ns); return m.Team, nil }
+	held, err := holdings(teamOf, "", gas.Items, "", claimHeld(ctx, p.reader))
+	if err != nil {
+		return teamUsage{}, err
+	}
+	opts := pools.CatalogOptions{NewPoolsDefault: p.Settings().NewPoolsDefault}
+	return teamUsage{catalog: pools.NewCatalog(p.pools, gps.Items, nil, opts), held: held}, nil
+}
+
+// poolUsages is a team's usage per listed pool, in list order, and whether
+// it holds more than its limit in any of them (strictly). Only the team's
+// own namespaces (member) are listed: a cap on another namespace is ignored.
+func poolUsages(team string, policy teams.Policy, u teamUsage,
+	member func(ns string) bool) ([]v1alpha1.PoolUsage, bool) {
+	var out []v1alpha1.PoolUsage
+	anyOver := false
+	for _, a := range u.catalog.TeamPools(policy) {
+		used, over, by := quota.Usage(quota.Limits{Team: a.Limit, Caps: a.Caps}, u.held[a.Pool][team])
+		pu := v1alpha1.PoolUsage{Pool: a.Pool, Open: a.Open, Access: a.Why, Used: used}
+		if a.Limit != nil {
+			l := a.Limit.DeepCopy()
+			pu.Limit = &l
+		}
+		by = slices.DeleteFunc(by, func(n quota.NamespaceUse) bool { return !member(n.Namespace) })
+		for _, n := range by[:min(len(by), v1alpha1.MaxTeamNamespaces)] {
+			nu := v1alpha1.NamespaceUsage{Namespace: n.Namespace, Used: n.Used, Cap: n.Cap}
+			pu.Namespaces = append(pu.Namespaces, nu)
+		}
+		out = append(out, pu)
+		anyOver = anyOver || over
+	}
+	return out, anyOver
+}
+
 // status is the status a GPUTeam must have. Conditions keep their transition
 // time while their status does not change.
-func (p *TeamPublisher) status(gt *v1alpha1.GPUTeam, resolved *teams.Teams, all []v1alpha1.GPUTeam) v1alpha1.GPUTeamStatus {
+func (p *TeamPublisher) status(gt *v1alpha1.GPUTeam, resolved *teams.Teams, all []v1alpha1.GPUTeam,
+	u teamUsage) v1alpha1.GPUTeamStatus {
 	members := resolved.Namespaces(gt.Spec.Team)
 	listed := members[:min(len(members), int(p.limit.Load()))]
 	st := v1alpha1.GPUTeamStatus{
@@ -342,6 +430,8 @@ func (p *TeamPublisher) status(gt *v1alpha1.GPUTeam, resolved *teams.Teams, all 
 	if len(listed) > 0 {
 		st.Namespaces = slices.Clone(listed)
 	}
+	member := func(ns string) bool { m, ok := resolved.Of(ns); return ok && m.Team == gt.Spec.Team }
+	st.Usage, st.OverQuota = poolUsages(gt.Spec.Team, teams.Lookup(all, gt.Spec.Team), u, member)
 	orgs := resolved.Orgs(gt.Spec.Team)
 	listedOrgs := orgs[:min(len(orgs), int(p.orgLimit.Load()))]
 	if len(orgs) > 0 {

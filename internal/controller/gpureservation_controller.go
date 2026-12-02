@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/workqueue"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -37,6 +38,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/placement"
+	"github.com/fwissem/opengpuaas/internal/quota"
 )
 
 const (
@@ -56,8 +58,8 @@ const (
 	podRejectedRequeue = 30 * time.Second
 	// conflictRequeue is used when the status write lost to a newer version.
 	conflictRequeue = 200 * time.Millisecond
-	// quotaRequeue is used while the namespace's GPU quota is used up; a change
-	// of the quota normally requeues the assignment first.
+	// quotaRequeue is used while a ResourceQuota of the namespace refuses the
+	// claim (NamespaceResourceQuota); the controller does not watch quotas.
 	quotaRequeue = 30 * time.Second
 	// noCapacityRequeue is used while no device of the requested size is
 	// free; a change of the pool's slices or the release of a claim normally
@@ -82,7 +84,6 @@ const (
 	eventNameConflict   = "NameConflict"
 	eventClaimDeleted   = "ClaimDeleted"
 	eventPodRejected    = "PodRejected"
-	eventQuotaExceeded  = "QuotaExceeded"
 	eventNoCapacity     = "NoCapacity"
 	eventPoolDisabled   = "PoolDisabled"
 	eventPoolEnabled    = "PoolEnabled"
@@ -170,6 +171,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// The status of every GPUTeam, and the team label keys, read live; a
 	// change of the keys re-evaluates every assignment (keysChanged).
 	tp := NewTeamPublisher(mgr.GetCache(), r.client, r.cfg.PolicyParams)
+	tp.pools = r.cfg.Pools
 	r.teamPublisher = tp
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1alpha1.GPUTeam{}, gpuTeamTeamField, func(o client.Object) []string {
 		if gt, ok := o.(*v1alpha1.GPUTeam); ok {
@@ -178,6 +180,17 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return nil
 	}); err != nil {
 		return fmt.Errorf("index GPUTeams by team: %w", err)
+	}
+	byPool := func(o client.Object) []string {
+		if ga, ok := o.(*v1alpha1.GPUReservation); ok {
+			return []string{ga.Spec.Pool}
+		}
+		return nil
+	}
+	idx := mgr.GetFieldIndexer()
+	if err := idx.IndexField(context.Background(), &v1alpha1.GPUReservation{},
+		gpuReservationPoolField, byPool); err != nil {
+		return fmt.Errorf("index GPUReservations by pool: %w", err)
 	}
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1alpha1.GPUReservation{}, gpuReservationTeamField, func(o client.Object) []string {
 		if ga, ok := o.(*v1alpha1.GPUReservation); ok && ga.Status.Team != "" {
@@ -189,16 +202,20 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	err := ctrl.NewControllerManagedBy(mgr).
 		Named(ControllerName).
-		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles, RateLimiter: reconcileRateLimiter()}).
+		// A panic is recovered, so a deferred turn.done always releases the
+		// pool's lock (enterPool). The rate limiter caps the backoff of a
+		// failing item at one minute (reconcileRateLimiter).
+		WithOptions(controller.Options{
+			MaxConcurrentReconciles: maxConcurrentReconciles,
+			RecoverPanic:            ptr.To(true),
+			RateLimiter:             reconcileRateLimiter(),
+		}).
 		For(&v1alpha1.GPUReservation{}).
 		Owns(&resourcev1.ResourceClaim{}).
 		Owns(&corev1.Pod{}).
 		Watches(&corev1.Namespace{},
 			handler.EnqueueRequestsFromMapFunc(r.assignmentsInNamespace),
 			builder.WithPredicates(predicate.LabelChangedPredicate{})).
-		Watches(&corev1.ResourceQuota{},
-			handler.EnqueueRequestsFromMapFunc(r.waitingAssignmentsInNamespace),
-			builder.WithPredicates(deviceQuotaPredicate(poolQuotaResources(r.cfg.Pools)...))).
 		Watches(&resourcev1.ResourceSlice{},
 			handler.EnqueueRequestsFromMapFunc(r.assignmentsForSlice),
 			builder.WithPredicates(sliceDevicesChangedPredicate())).
@@ -215,6 +232,12 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&resourcev1.ResourceClaim{},
 			handler.EnqueueRequestsFromMapFunc(r.queuedForClaim),
 			builder.WithPredicates(claimReservationChangedPredicate())).
+		// A claim gone (deleted, or its reservation released) lowers its
+		// team's usage: the WithinQuota condition of the team's other
+		// reservations of the pool is judged again.
+		Watches(&resourcev1.ResourceClaim{},
+			handler.EnqueueRequestsFromMapFunc(r.heldOfTeamForClaim),
+			builder.WithPredicates(claimDeletedPredicate())).
 		// An administrator switching a pool off or on (spec.enabled), or a
 		// GPUPool created or deleted, re-evaluates the pool's assignments.
 		Watches(&v1alpha1.GPUPool{},
@@ -231,7 +254,10 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return fmt.Errorf("set up %s: %w", ControllerName, err)
 	}
 	// The assignment and quota gauges, read from the cache at scrape time.
-	stateMetrics.setSource(&stateSource{reader: mgr.GetCache(), pools: r.cfg.Pools, keys: tp.Keys, elected: mgr.Elected()})
+	stateMetrics.setSource(&stateSource{
+		reader: mgr.GetCache(), pools: r.cfg.Pools, keys: tp.Keys, elected: mgr.Elected(),
+		newPoolsDefault: func() bool { return tp.Settings().NewPoolsDefault },
+	})
 	// Once at start: warn about DeviceClasses that reach the pools' devices.
 	if err := mgr.Add(manager.RunnableFunc(r.warnBypassingClasses)); err != nil {
 		return fmt.Errorf("add the device class check: %w", err)
@@ -250,9 +276,9 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return nil
 }
 
-// assignmentsInNamespace maps a namespace, or an object in a namespace such as
-// a ResourceQuota, to the assignments in it, so that a change of a namespace's team
-// label, or of its quota, re-evaluates them.
+// assignmentsInNamespace maps a namespace, or an object in a namespace, to the
+// assignments in it, so that a change of a namespace's team label
+// re-evaluates them.
 func (r *GPUReservationReconciler) assignmentsInNamespace(ctx context.Context, obj client.Object) []reconcile.Request {
 	ctx, cancel := context.WithTimeout(ctx, mapTimeout)
 	defer cancel()
@@ -271,30 +297,6 @@ func (r *GPUReservationReconciler) assignmentsInNamespace(ctx context.Context, o
 	reqs := make([]reconcile.Request, 0, len(list.Items))
 	for _, ga := range list.Items {
 		reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ga.Namespace, Name: ga.Name}})
-	}
-	return reqs
-}
-
-// waitingAssignmentsInNamespace maps a quota to the assignments of its
-// namespace that its change can affect: those held back by the quota and
-// those that have not got as far as a claim.
-func (r *GPUReservationReconciler) waitingAssignmentsInNamespace(ctx context.Context, obj client.Object) []reconcile.Request {
-	ctx, cancel := context.WithTimeout(ctx, mapTimeout)
-	defer cancel()
-	if obj.GetNamespace() == "" {
-		return nil
-	}
-	var list v1alpha1.GPUReservationList
-	if err := r.client.List(ctx, &list, client.InNamespace(obj.GetNamespace())); err != nil {
-		logf.FromContext(ctx).Error(err, "list assignments of namespace", "namespace", obj.GetNamespace())
-		return nil
-	}
-	var reqs []reconcile.Request
-	for _, ga := range list.Items {
-		c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
-		if ga.Status.ClaimName == "" || (c != nil && (c.Reason == v1alpha1.ReasonQuotaExceeded || c.Reason == v1alpha1.ReasonNoPoolAccess)) {
-			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ga.Namespace, Name: ga.Name}})
-		}
 	}
 	return reqs
 }
@@ -344,7 +346,7 @@ func (r *GPUReservationReconciler) assignmentsOfPool(ctx context.Context, obj cl
 	ctx, cancel := context.WithTimeout(ctx, mapTimeout)
 	defer cancel()
 	var list v1alpha1.GPUReservationList
-	if err := r.client.List(ctx, &list); err != nil {
+	if err := r.client.List(ctx, &list, client.MatchingFields{gpuReservationPoolField: obj.GetName()}); err != nil {
 		logf.FromContext(ctx).Error(err, "list assignments", "pool", obj.GetName())
 		return nil
 	}
@@ -451,58 +453,6 @@ func sliceDevicesChanged(o, n *resourcev1.ResourceSliceSpec) bool {
 	return false
 }
 
-// poolQuotaResources returns the quota resource names of the pools.
-func poolQuotaResources(pools []string) []corev1.ResourceName {
-	names := make([]corev1.ResourceName, 0, len(pools))
-	for _, p := range pools {
-		names = append(names, quotaResource(p))
-	}
-	return names
-}
-
-// deviceQuotaPredicate passes the quota events that can change whether a
-// device may be requested: a quota that names one of the resources appearing
-// or going away, and a change of such a resource's hard limit or usage.
-func deviceQuotaPredicate(resourceNames ...corev1.ResourceName) predicate.Predicate {
-	names := func(o client.Object) bool {
-		q, ok := o.(*corev1.ResourceQuota)
-		if !ok {
-			return false
-		}
-		for _, name := range resourceNames {
-			_, inSpec := q.Spec.Hard[name]
-			_, inStatus := q.Status.Hard[name]
-			if inSpec || inStatus {
-				return true
-			}
-		}
-		return false
-	}
-	same := func(a, b corev1.ResourceList) bool {
-		for _, name := range resourceNames {
-			av, aok := a[name]
-			bv, bok := b[name]
-			if aok != bok || av.Cmp(bv) != 0 {
-				return false
-			}
-		}
-		return true
-	}
-	return predicate.Funcs{
-		CreateFunc:  func(e event.CreateEvent) bool { return names(e.Object) },
-		DeleteFunc:  func(e event.DeleteEvent) bool { return names(e.Object) },
-		GenericFunc: func(e event.GenericEvent) bool { return names(e.Object) },
-		UpdateFunc: func(e event.UpdateEvent) bool {
-			o, ook := e.ObjectOld.(*corev1.ResourceQuota)
-			n, nok := e.ObjectNew.(*corev1.ResourceQuota)
-			if !ook || !nok {
-				return false
-			}
-			return !same(o.Status.Hard, n.Status.Hard) || !same(o.Status.Used, n.Status.Used)
-		},
-	}
-}
-
 // Reconcile drives one assignment towards its desired state. The events it
 // wants to record are emitted once its status is written.
 func (r *GPUReservationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -597,8 +547,11 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	// The pool's switch decides the renewal and the PoolEnabled condition in
 	// the same way; while it cannot be read, a renewal is held.
 	poolOn, poolErr := r.poolEnabled(ctx, ga.Spec.Pool)
-	pending := r.applyDuration(ctx, &ga, ns, poolErr == nil && poolOn && team.renewable())
-	res, err := r.reconcileActive(ctx, &ga, team, poolOn, poolErr)
+	// The pool's access and the team's quota decide the renewal and the
+	// PoolAccess and WithinQuota conditions in the same way.
+	rules := r.poolRules(ctx, &ga, team)
+	pending := r.applyDuration(ctx, &ga, ns, poolErr == nil && poolOn && team.renewable() && rules.renewable())
+	res, err := r.reconcileActive(ctx, &ga, team, poolOn, poolErr, &rules)
 	if ns != nil {
 		r.applyTeamState(&ga, team, pending)
 		err = errors.Join(err, team.err)
@@ -606,7 +559,8 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 		err = errors.Join(err, nsErr)
 	}
 	r.applyPoolState(&ga, poolOn, poolErr, pending)
-	err = errors.Join(err, poolErr)
+	r.applyPoolRules(&ga, rules, pending)
+	err = errors.Join(err, poolErr, rules.err)
 	res, err = r.finish(ctx, orig, &ga, res, err)
 	if err != nil || r.events.dropped {
 		return res, err
@@ -715,7 +669,9 @@ func setCondition(ga *v1alpha1.GPUReservation, condType string, status metav1.Co
 // It updates ga.Status in memory; the caller writes it. team, poolOn and
 // poolErr are the team access and the pool's switch as the reconcile read
 // them, once.
-func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1alpha1.GPUReservation, team teamAccessState, poolOn bool, poolErr error) (ctrl.Result, error) {
+func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1alpha1.GPUReservation,
+	team teamAccessState,
+	poolOn bool, poolErr error, rules *poolRulesState) (ctrl.Result, error) {
 	st := &ga.Status
 	now := time.Now()
 	st.ClaimName = ClaimName(ga.Name)
@@ -725,7 +681,7 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 		timer.at(st.ExpiresAt.Sub(now))
 	}
 
-	claim, created, retry, err := r.ensureClaim(ctx, ga, expired, team, poolOn, poolErr)
+	claim, created, retry, err := r.ensureClaim(ctx, ga, expired, team, poolOn, poolErr, rules)
 	if claim == nil || err != nil {
 		r.applyExpiry(ga, expired)
 		timer.at(retry)
@@ -779,7 +735,9 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 // ensureClaim returns the assignment's claim, creating it when missing, and
 // whether this reconcile created it. A nil claim with a nil error means the
 // status says why and retry says when to look again (zero: on the next event).
-func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1.GPUReservation, expired bool, team teamAccessState, poolOn bool, poolErr error) (*resourcev1.ResourceClaim, bool, time.Duration, error) {
+func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1.GPUReservation, expired bool,
+	team teamAccessState, poolOn bool, poolErr error,
+	rules *poolRulesState) (*resourcev1.ResourceClaim, bool, time.Duration, error) {
 	key := client.ObjectKey{Namespace: ga.Namespace, Name: ga.Status.ClaimName}
 	claim := &resourcev1.ResourceClaim{}
 	err := r.client.Get(ctx, key, claim)
@@ -789,6 +747,13 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		if expired {
 			// Do not take a device for an assignment that has already ended.
 			r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, "the assignment expired before a claim was created")
+			return nil, false, 0, nil
+		}
+		// No queue for quota (O1): a refusal stays until the reservation is
+		// deleted and requested again.
+		reason := reservedReason(ga)
+		refused := reason == v1alpha1.ReasonOverQuota || reason == v1alpha1.ReasonOverNamespaceCap
+		if ga.Status.Phase == v1alpha1.PhaseFailed && refused {
 			return nil, false, 0, nil
 		}
 		// Without team access no new placement: a team switched off waits for
@@ -813,22 +778,25 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			r.setPending(ga, v1alpha1.ReasonPoolDisabled, poolOffMessage(ga.Spec.Pool))
 			return nil, false, 0, nil
 		}
+		// A pool closed to the team is said so before anything is read of
+		// it (this reconcile's access, read once); the check under the lock
+		// below sees a change since. An unreadable access holds the request:
+		// PoolAccess says so and the reconcile returns the error.
+		if rules.accessErr != nil {
+			return nil, false, 0, nil
+		}
+		if !rules.access.Open {
+			r.poolNotOpen(ga, rules.access)
+			return nil, false, 0, nil
+		}
 		want, class, retry, err := r.desiredClaim(ctx, ga)
 		if want == nil || err != nil {
 			return nil, false, retry, err
 		}
 		className := class.Name
-		// Access comes first: a namespace without a quota for the pool is
-		// told so, not that its size is unknown.
-		if ok, err := r.hasPoolAccess(ctx, r.client, ga.Namespace, className); err != nil {
-			return nil, false, 0, err
-		} else if !ok {
-			r.noPoolAccess(ga, className)
-			return nil, false, 0, nil
-		}
 		// The pool's inventory, as the driver publishes it: a size the pool
-		// does not offer is refused, whatever the quota says. Cards reserved
-		// for whole-card use offer only their full size.
+		// does not offer is refused. Cards reserved for whole-card use offer
+		// only their full size.
 		opts := r.inventoryOptions()
 		if opts.FullCardOnly, err = r.fullCardOnly(ctx, className); err != nil {
 			return nil, false, 0, err
@@ -842,37 +810,50 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			r.unknownSize(ga, pool)
 			return nil, false, 0, nil
 		}
-		if q, err := r.exhaustedQuota(ctx, r.client, ga.Namespace, className); err != nil {
-			return nil, false, 0, err
-		} else if q != nil {
-			r.quotaExceeded(ga, className, q)
-			return nil, false, quotaRequeue, nil
-		}
-		if pool.FreeFor(ga.Spec.Memory) == 0 {
-			r.noCapacity(ga, pool)
-			return nil, false, noCapacityRequeue, nil
-		}
-		// One placement at a time per pool: wait while another claim of the
-		// pool waits for the scheduler, then hold the pool's turn until the
-		// claim is created.
-		turn, wait, err := r.takeTurn(ctx, ga, className)
+		// Under the pool's lock, in this order: access, quota, the queue,
+		// the inventory and the claim's creation. Every claim of the pool is
+		// created under this lock, so two requests of a team cannot both see
+		// its old usage.
+		turn, v, err := r.enterPool(ctx, ga, className)
 		if err != nil {
 			return nil, false, 0, err
-		} else if wait > 0 {
-			return nil, false, wait, nil
 		}
 		defer turn.done()
-		if turn.q != nil {
-			// The previous claim of the pool may have been allocated since
-			// the inventory was read: place against the current one.
+		// 1. Access, read again here so that a grant revoked since this
+		// reconcile's read is seen; the GPUPool and GPUTeam watches requeue
+		// a closed one.
+		access, err := r.poolAccess(ctx, className, ga.Status.Team)
+		if err != nil {
+			return nil, false, 0, err
+		}
+		if !access.Open {
+			r.poolNotOpen(ga, access)
+			return nil, false, 0, nil
+		}
+		// 2. The team's quota, against what the team holds in the pool: a
+		// refusal is final, never queued.
+		req := quota.Request{Team: ga.Status.Team, Pool: className, Namespace: ga.Namespace, Memory: ga.Spec.Memory}
+		limits := quota.Limits{Team: access.Limit, Caps: access.Caps}
+		if d := quota.Check(req, limits, v.Held[ga.Status.Team]); !d.Allowed {
+			r.overQuota(ga, d.Reason, d.Message(req))
+			return nil, false, 0, nil
+		}
+		// 3. One placement at a time per pool (serialization on): wait while
+		// another claim of the pool waits for the scheduler.
+		if wait := r.takeTurn(ctx, ga, className, v); wait > 0 {
+			return nil, false, wait, nil
+		}
+		// 4. A claim of the pool in flight may have been allocated since
+		// the inventory was read: then place against the current one.
+		if len(v.InFlight) > 0 {
 			if pool, err = inventory.Read(ctx, r.client, class, DriverName(class), opts); err != nil {
 				return nil, false, 0, fmt.Errorf("read the inventory of pool %s: %w", className, err)
 			}
 			recordPool(pool)
-			if pool.FreeFor(ga.Spec.Memory) == 0 {
-				r.noCapacity(ga, pool)
-				return nil, false, noCapacityRequeue, nil
-			}
+		}
+		if pool.FreeFor(ga.Spec.Memory) == 0 {
+			r.noCapacity(ga, pool)
+			return nil, false, noCapacityRequeue, nil
 		}
 		if n, tooLarge := exclusionTooLarge(pool, ga.Spec.Memory, DriverName(class), r.cfg.CardAttribute); tooLarge {
 			r.markingTooLarge(ga, className, n)
@@ -884,6 +865,8 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		case err == nil:
 			claim, created = want, true
 			turn.claimCreated(ga)
+			// The team's usage as the lock saw it, for WithinQuota.
+			rules.placed(ga, access, v.Held[ga.Status.Team])
 			logf.FromContext(ctx).Info("created claim", "claim", want.Name, "namespace", want.Namespace,
 				"deviceClass", className, "preferredCard", preferred)
 			if preferred == "" {
@@ -892,17 +875,9 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			}
 			r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, fmt.Sprintf("claim %s created, waiting for a device", want.Name))
 		case apierrors.IsForbidden(err) && isQuotaRefusal(err):
-			// Another consumer took the last device between our check and
-			// the create, or the quota has not been computed yet. Read the
-			// quotas from the API server: the cache may not know yet.
-			q, qerr := r.exhaustedQuota(ctx, r.apiReader, ga.Namespace, className)
-			if qerr != nil {
-				return nil, false, 0, qerr
-			}
-			if q == nil && strings.Contains(err.Error(), "status unknown for quota") {
-				q = &quotaUsage{pending: true}
-			}
-			r.quotaExceeded(ga, className, q)
+			// A site's own ResourceQuota on the pool's devices: the API
+			// server's word, retried; the controller does not read quotas.
+			r.namespaceResourceQuota(ga, apiMessage(err))
 			return nil, false, quotaRequeue, nil
 		case apierrors.IsAlreadyExists(err):
 			// The cache does not hold it: it is not labelled as ours, or the
@@ -924,111 +899,12 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 	return claim, created, 0, nil
 }
 
-// quotaUsage describes why a quota holds back a claim: it has no device of
-// the class left, or its usage is not computed yet (pending).
-type quotaUsage struct {
-	used, hard resource.Quantity
-	pending    bool
-}
-
 // isQuotaRefusal reports whether the API server refused a create because of a
-// quota: the limit is reached, or the quota's usage is not computed yet.
+// ResourceQuota: the limit is reached, or the quota's usage is not computed
+// yet.
 func isQuotaRefusal(err error) bool {
 	msg := err.Error()
 	return strings.Contains(msg, "exceeded quota:") || strings.Contains(msg, "status unknown for quota")
-}
-
-// quotaResource is the name under which a ResourceQuota counts the devices of
-// a DeviceClass; the claim is charged when it is created.
-func quotaResource(className string) corev1.ResourceName {
-	return corev1.ResourceName(className + ".deviceclass.resource.k8s.io/devices")
-}
-
-// hasPoolAccess reports whether the namespace has a quota for the devices of
-// the pool: a ResourceQuota without scopes whose spec or status hard limits
-// name the pool's resource. Access is the quota; no quota, no access.
-func (r *GPUReservationReconciler) hasPoolAccess(ctx context.Context, reader client.Reader, namespace, className string) (bool, error) {
-	var quotas corev1.ResourceQuotaList
-	if err := reader.List(ctx, &quotas, client.InNamespace(namespace)); err != nil {
-		return false, fmt.Errorf("list resource quotas of namespace %s: %w", namespace, err)
-	}
-	name := quotaResource(className)
-	for _, q := range quotas.Items {
-		if len(q.Spec.Scopes) > 0 || q.Spec.ScopeSelector != nil {
-			continue
-		}
-		_, inSpec := q.Spec.Hard[name]
-		_, inStatus := q.Status.Hard[name]
-		if inSpec || inStatus {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-// noPoolAccess refuses an assignment whose namespace has no quota for its
-// pool. It is a policy refusal an administrator fixes by creating the quota,
-// which the quota watch picks up.
-func (r *GPUReservationReconciler) noPoolAccess(ga *v1alpha1.GPUReservation, pool string) {
-	r.reject(ga, v1alpha1.ReasonNoPoolAccess, fmt.Sprintf(
-		"namespace %s has no GPU quota for pool %s; ask an administrator to grant access by creating a ResourceQuota with %s",
-		ga.Namespace, pool, quotaResource(pool)))
-	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model, ga.Status.Card, ga.Status.ReadableDevice = "", "", "", "", ""
-	ga.Status.Consumers = nil
-}
-
-// exhaustedQuota returns the usage of a quota of the namespace that limits the
-// devices of the class and has none left, or one whose usage is not computed
-// yet, or nil. A used-up quota is preferred to a pending one. Quotas with
-// scopes never charge claims and are skipped. It does not decide access: a
-// namespace without a quota for the class never gets here (hasPoolAccess),
-// and nil means no quota of the class is used up.
-func (r *GPUReservationReconciler) exhaustedQuota(ctx context.Context, reader client.Reader, namespace, className string) (*quotaUsage, error) {
-	var quotas corev1.ResourceQuotaList
-	if err := reader.List(ctx, &quotas, client.InNamespace(namespace)); err != nil {
-		return nil, fmt.Errorf("list resource quotas of namespace %s: %w", namespace, err)
-	}
-	name := quotaResource(className)
-	var pending *quotaUsage
-	for _, q := range quotas.Items {
-		if len(q.Spec.Scopes) > 0 || q.Spec.ScopeSelector != nil {
-			continue
-		}
-		hard, ok := q.Status.Hard[name]
-		if !ok {
-			continue
-		}
-		used, ok := q.Status.Used[name]
-		if !ok {
-			pending = &quotaUsage{pending: true}
-			continue
-		}
-		if used.Cmp(hard) >= 0 {
-			return &quotaUsage{used: used, hard: hard}, nil
-		}
-	}
-	return pending, nil
-}
-
-// quotaExceeded reports a quota that holds the assignment back. q is nil when
-// the quota refused the claim but no longer looks used up.
-func (r *GPUReservationReconciler) quotaExceeded(ga *v1alpha1.GPUReservation, className string, q *quotaUsage) {
-	var msg string
-	switch {
-	case q != nil && q.pending:
-		msg = fmt.Sprintf("the GPU quota of namespace %s is being computed; the assignment waits", ga.Namespace)
-	case q != nil:
-		msg = fmt.Sprintf("the GPU quota of namespace %s is used up (%s of %s devices of class %s); the assignment waits until a device is released",
-			ga.Namespace, q.used.String(), q.hard.String(), className)
-	default:
-		msg = fmt.Sprintf("the GPU quota of namespace %s is used up (devices of class %s); the assignment waits until a device is released", ga.Namespace, className)
-	}
-	prev := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
-	if prev == nil || prev.Reason != v1alpha1.ReasonQuotaExceeded {
-		r.recorder.Event(ga, corev1.EventTypeWarning, eventQuotaExceeded, msg)
-		r.count(func() { countRejection(v1alpha1.ReasonQuotaExceeded) })
-	}
-	r.setPending(ga, v1alpha1.ReasonQuotaExceeded, msg)
 }
 
 // desiredClaim builds the claim the assignment asks for, with its owner

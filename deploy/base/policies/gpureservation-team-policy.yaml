@@ -1,6 +1,7 @@
 # What a GPUReservation may ask of its team's GPUTeam (docs/architecture.md,
 # sections 5 and 9): a team switched off by an administrator takes no new
-# reservation and no renewal; nothing running is stopped. gpureservation-policy,
+# reservation and no renewal, and neither does a pool switched off for the
+# team (spec.pools[].access Off); nothing running is stopped. gpureservation-policy,
 # which reads the ConfigMap, refuses a namespace without a team; a policy has
 # one paramKind, so the rule that reads GPUTeam is here.
 #
@@ -76,6 +77,19 @@ spec:
       message: "the team is switched off by an administrator"
       messageExpression: >-
         "team " + variables.team + " is switched off by an administrator"
+      reason: Forbidden
+    # A pool switched off for the team (access Off in spec.pools) takes no
+    # new reservation and no renewal of the team; nothing running is
+    # stopped. Any matching GPUTeam with Off denies (most restrictive, as the
+    # controller reads several objects of one team). spec.pools has at most
+    # 64 entries, which bounds the cost. A pool not default and not granted
+    # is the controller's (Pending PoolNotOpen): this policy sees no GPUPool.
+    - expression: >-
+        !variables.thisTeam || !(variables.isCreate || variables.renewal) || !has(params.spec.pools) ||
+        !params.spec.pools.exists(p, p.pool == object.spec.pool && has(p.access) && p.access == "Off")
+      message: "the pool is switched off for the team by an administrator"
+      messageExpression: >-
+        "pool " + object.spec.pool + " is switched off for team " + variables.team + " by an administrator"
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

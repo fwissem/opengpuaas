@@ -24,6 +24,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/quota"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // One placement at a time per pool (--serialize-per-pool, docs/architecture.md
@@ -93,12 +95,14 @@ func (q *poolQueues) pool(name string) *poolQueue {
 	return p
 }
 
-// queueTurn is the pool's turn handed to a reconcile that may create its
-// claim. The zero value (serialization off) does nothing.
+// queueTurn is the pool's lock, held by a reconcile from the read of the
+// pool to the creation of its claim, whatever --serialize-per-pool says: the
+// quota of a team in the pool is decided under it. The zero value does
+// nothing.
 type queueTurn struct{ q *poolQueue }
 
-// claimCreated records the assignment's new claim as in flight until the
-// cache shows it.
+// claimCreated records the assignment's new claim as held, and in flight,
+// until the cache shows it.
 func (t queueTurn) claimCreated(ga *v1alpha1.GPUReservation) {
 	if t.q != nil {
 		t.q.created[client.ObjectKeyFromObject(ga)] = createdClaim{uid: ga.UID, at: time.Now()}
@@ -146,6 +150,11 @@ type queueView struct {
 	Waiting []*v1alpha1.GPUReservation
 	// Queued counts the Waiting ones with reason Queued.
 	Queued int
+	// Held is the memory each team holds in the pool, by the current team
+	// of each namespace (holdings), the claims recorded in created included.
+	Held map[string][]quota.Holding
+	// lim is the clock and cap the view was read with.
+	lim queueLimit
 }
 
 // queueDecision says whether the assignment waits, for whom and where.
@@ -307,22 +316,40 @@ func queueRequeue(d queueDecision) time.Duration {
 	return queuedRequeue
 }
 
-// takeTurn runs the gate for an assignment about to get a claim of the
-// pool. When the assignment may go on, it returns the pool's turn, which the
-// caller holds until the claim is created and then gives back with done.
-// When it must wait, it sets the status and returns when to look again.
-func (r *GPUReservationReconciler) takeTurn(ctx context.Context, ga *v1alpha1.GPUReservation, pool string) (queueTurn, time.Duration, error) {
-	if !r.queues.enabled() {
-		return queueTurn{}, 0, nil
-	}
+// enterPool takes the pool's lock, whatever --serialize-per-pool says, and
+// reads the pool under it: the queue and the holdings of every team. The
+// caller holds the turn until its claim is created, or it gives up, and then
+// gives it back with done. Lock order: poolQueues.mu (map access only,
+// released at once), then the pool's mu; nothing under it calls the API
+// server but the claim's Create and, when that create finds the name taken,
+// one apiReader.Get of the claim. The lock cannot outlive the reconcile:
+// ensureClaim defers done right after enterPool, so it runs on every return
+// and on a panic too (the controller recovers panics, RecoverPanic is set),
+// and both API calls carry the reconcile's context, bounded by
+// reconcileTimeout.
+func (r *GPUReservationReconciler) enterPool(ctx context.Context, ga *v1alpha1.GPUReservation,
+	pool string) (queueTurn, queueView, error) {
 	q := r.queues.pool(pool)
 	q.mu.Lock()
-	lim := r.queueLimit(time.Now())
-	v, err := r.readQueue(ctx, ga, pool, q, lim)
+	v, err := r.readQueue(ctx, ga, pool, q, r.queueLimit(time.Now()))
 	if err != nil {
 		q.mu.Unlock()
-		return queueTurn{}, 0, err
+		return queueTurn{}, queueView{}, err
 	}
+	return queueTurn{q: q}, v, nil
+}
+
+// takeTurn applies the queue to an assignment that holds the pool's turn
+// (enterPool): with serialization on, it waits while another claim of the
+// pool waits for the scheduler. When it must wait, the status says so and
+// takeTurn returns when to look again; the caller still gives the turn back.
+// Off, it never waits.
+func (r *GPUReservationReconciler) takeTurn(ctx context.Context, ga *v1alpha1.GPUReservation, pool string,
+	v queueView) time.Duration {
+	if !r.queues.enabled() {
+		return 0
+	}
+	lim := v.lim
 	for _, s := range v.Stuck {
 		r.warnStuck(ctx, s, pool)
 	}
@@ -343,16 +370,15 @@ func (r *GPUReservationReconciler) takeTurn(ctx context.Context, ga *v1alpha1.GP
 	}
 	recordQueueLength(pool, queued)
 	if !d.Wait {
-		return queueTurn{q: q}, 0, nil
+		return 0
 	}
-	q.mu.Unlock()
 	msg := queuedMessage(pool, d)
 	prev := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
 	if prev == nil || prev.Reason != v1alpha1.ReasonQueued {
 		r.recorder.Event(ga, corev1.EventTypeNormal, eventQueued, msg)
 	}
 	r.setPending(ga, v1alpha1.ReasonQueued, msg)
-	return queueTurn{}, queueRequeue(d), nil
+	return queueRequeue(d)
 }
 
 // queueLimit is the gate's clock and caps at now.
@@ -362,17 +388,18 @@ func (r *GPUReservationReconciler) queueLimit(now time.Time) queueLimit {
 
 // readQueue builds the pool's view from the cache, with the claims q
 // recorded, and forgets the recorded claims the cache now shows. q.mu is
-// held.
+// held. Assignments being deleted are read too: their claims are held until
+// they are gone.
 func (r *GPUReservationReconciler) readQueue(ctx context.Context, ga *v1alpha1.GPUReservation, pool string, q *poolQueue, lim queueLimit) (queueView, error) {
 	var list v1alpha1.GPUReservationList
-	if err := r.client.List(ctx, &list); err != nil {
+	if err := r.client.List(ctx, &list, client.MatchingFields{gpuReservationPoolField: pool}); err != nil {
 		return queueView{}, fmt.Errorf("list assignments of pool %s: %w", pool, err)
 	}
 	claims := map[types.NamespacedName]*resourcev1.ResourceClaim{}
 	live := map[types.NamespacedName]types.UID{}
 	for i := range list.Items {
 		a := &list.Items[i]
-		if a.Spec.Pool != pool || !a.DeletionTimestamp.IsZero() {
+		if a.Spec.Pool != pool {
 			continue
 		}
 		live[client.ObjectKeyFromObject(a)] = a.UID
@@ -395,7 +422,100 @@ func (r *GPUReservationReconciler) readQueue(ctx context.Context, ga *v1alpha1.G
 		created[key] = c
 	}
 	v := buildQueueView(ga, pool, list.Items, claims, created, lim)
+	v.lim = lim
+	keys, known := r.teamPublisher.Keys()
+	if !known {
+		return v, nil // no team is known, so no request gets this far (ensureClaim)
+	}
+	hasClaim := func(a *v1alpha1.GPUReservation) (bool, error) {
+		if c, ok := claims[types.NamespacedName{Namespace: a.Namespace, Name: assignmentClaimName(a)}]; ok {
+			return metav1.IsControlledBy(c, a), nil
+		}
+		rec, ok := created[client.ObjectKeyFromObject(a)]
+		return ok && rec.uid == a.UID, nil
+	}
+	held, err := holdings(namespaceTeams(ctx, r.client, keys), pool, list.Items, ga.UID, hasClaim)
+	if err != nil {
+		return queueView{}, err
+	}
+	v.Held = held[pool]
 	return v, nil
+}
+
+// holdings is the memory each team holds in a pool ("" for every pool), by
+// pool and then by the current team of each namespace (docs/architecture.md
+// section 5: a namespace moved to another team counts against its new team
+// from then on): the assignments other than except for which held reports a
+// claim, those being deleted included, as the device stays allocated until
+// the claim is gone. The memory is spec.memory, which admission and the
+// pool's inventory checked against the sizes the driver publishes (Rule 2).
+// An assignment whose namespace has no team (teamOf gives "") holds for
+// none.
+func holdings(teamOf func(ns string) (string, error), pool string, gas []v1alpha1.GPUReservation, except types.UID,
+	held func(*v1alpha1.GPUReservation) (bool, error)) (map[string]map[string][]quota.Holding, error) {
+	out := map[string]map[string][]quota.Holding{}
+	for i := range gas {
+		a := &gas[i]
+		if (pool != "" && a.Spec.Pool != pool) || (except != "" && a.UID == except) {
+			continue
+		}
+		ok, err := held(a)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		team, err := teamOf(a.Namespace)
+		if err != nil {
+			return nil, err
+		}
+		if team == "" {
+			continue
+		}
+		if out[a.Spec.Pool] == nil {
+			out[a.Spec.Pool] = map[string][]quota.Holding{}
+		}
+		h := quota.Holding{Namespace: a.Namespace, Memory: a.Spec.Memory.DeepCopy()}
+		out[a.Spec.Pool][team] = append(out[a.Spec.Pool][team], h)
+	}
+	return out, nil
+}
+
+// namespaceTeams reads the current team of namespaces from the cache, each
+// once: a missing namespace has no team.
+func namespaceTeams(ctx context.Context, rd client.Reader, keys teams.Keys) func(ns string) (string, error) {
+	seen := map[string]string{}
+	return func(name string) (string, error) {
+		if team, ok := seen[name]; ok {
+			return team, nil
+		}
+		var ns corev1.Namespace
+		switch err := rd.Get(ctx, client.ObjectKey{Name: name}, &ns); {
+		case err == nil:
+			seen[name] = keys.TeamOf(ns.Labels)
+		case apierrors.IsNotFound(err):
+			seen[name] = ""
+		default:
+			return "", fmt.Errorf("get namespace %s: %w", name, err)
+		}
+		return seen[name], nil
+	}
+}
+
+// claimHeld reports, from the cache, whether an assignment's own claim exists.
+func claimHeld(ctx context.Context, rd client.Reader) func(*v1alpha1.GPUReservation) (bool, error) {
+	return func(a *v1alpha1.GPUReservation) (bool, error) {
+		var c resourcev1.ResourceClaim
+		key := types.NamespacedName{Namespace: a.Namespace, Name: assignmentClaimName(a)}
+		switch err := rd.Get(ctx, key, &c); {
+		case apierrors.IsNotFound(err):
+			return false, nil
+		case err != nil:
+			return false, fmt.Errorf("get claim %s: %w", key, err)
+		}
+		return metav1.IsControlledBy(&c, a), nil
+	}
 }
 
 // warnOnce logs msg at warning level once per key.

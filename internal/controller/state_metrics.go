@@ -16,6 +16,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/quota"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -30,9 +32,12 @@ const (
 	metricAssignments         = "opengpuaas_assignments"
 	metricAssignmentsExpiring = "opengpuaas_assignments_expiring"
 	metricAssignmentsExpired  = "opengpuaas_assignments_expired"
-	metricQuotaHard           = "opengpuaas_quota_hard_devices"
-	metricQuotaUsed           = "opengpuaas_quota_used_devices"
 	metricTimeToReserved      = "opengpuaas_time_to_reserved_seconds"
+	metricTeamQuotaLimit      = "opengpuaas_team_quota_limit_bytes"
+	metricTeamQuotaUsed       = "opengpuaas_team_quota_used_bytes"
+	metricTeamPoolOpen        = "opengpuaas_team_pool_open"
+	metricNamespaceQuotaUsed  = "opengpuaas_namespace_quota_used_bytes"
+	metricNamespaceCap        = "opengpuaas_namespace_cap_bytes"
 
 	// ExpiringWindow is how close to its end an assignment counts as
 	// expiring (metricAssignmentsExpiring).
@@ -58,11 +63,28 @@ var (
 	expiredDesc = prometheus.NewDesc(metricAssignmentsExpired,
 		"GPUReservations of a pool and namespace whose status.expiresAt has passed. Failed and deleted assignments are not counted.",
 		[]string{"pool", "namespace"}, nil)
-	quotaHardDesc = prometheus.NewDesc(metricQuotaHard,
-		"The device limit of a pool in a namespace: the smallest hard limit of <pool>.deviceclass.resource.k8s.io/devices among the unscoped ResourceQuotas of the namespace.",
+	// The team quota (step 6): bounded by the teams of the namespaces and
+	// the GPUTeam objects, which cluster administrators set, times --pools;
+	// no user, reservation or device is a label. Over quota is
+	// used > limit in PromQL.
+	teamQuotaLimitDesc = prometheus.NewDesc(metricTeamQuotaLimit,
+		"The GPU memory a team may hold in a pool, in bytes: its GPUTeam's quota for the pool, "+
+			"else the pool's teamQuota. No series: no limit.",
+		[]string{"team", "pool"}, nil)
+	teamQuotaUsedDesc = prometheus.NewDesc(metricTeamQuotaUsed,
+		"The GPU memory a team holds in a pool, in bytes: the spec.memory of its reservations of the pool "+
+			"whose claim exists, counted against the current team of each namespace.",
+		[]string{"team", "pool"}, nil)
+	teamPoolOpenDesc = prometheus.NewDesc(metricTeamPoolOpen,
+		"1 when a pool is open to a team (a default pool not switched off for it, or granted), else 0. "+
+			"The pool and team switches (spec.enabled) are not folded in.",
+		[]string{"team", "pool"}, nil)
+	namespaceQuotaUsedDesc = prometheus.NewDesc(metricNamespaceQuotaUsed,
+		"The GPU memory a namespace with a team holds in a pool, in bytes, as counted against its team. "+
+			"Only namespaces that hold memory.",
 		[]string{"namespace", "pool"}, nil)
-	quotaUsedDesc = prometheus.NewDesc(metricQuotaUsed,
-		"The devices of a pool a namespace uses, as counted by the ResourceQuota whose limit opengpuaas_quota_hard_devices reports.",
+	namespaceCapDesc = prometheus.NewDesc(metricNamespaceCap,
+		"The cap a team's GPUTeam sets on one of its namespaces in a pool, in bytes. Only caps that are set.",
 		[]string{"namespace", "pool"}, nil)
 
 	timeToReserved = prometheus.NewHistogramVec(prometheus.HistogramOpts{
@@ -138,6 +160,9 @@ type stateSource struct {
 	// elected is closed once this replica leads; until then the collector
 	// serves no series, as the other gauges are set by the leader only.
 	elected <-chan struct{}
+	// newPoolsDefault is the default of a listed pool without a GPUPool;
+	// nil: true.
+	newPoolsDefault func() bool
 }
 
 // stateCollector computes the assignment and quota gauges at scrape time.
@@ -155,7 +180,8 @@ func (c *stateCollector) setSource(src *stateSource) {
 
 // Describe implements prometheus.Collector.
 func (c *stateCollector) Describe(ch chan<- *prometheus.Desc) {
-	for _, d := range []*prometheus.Desc{assignmentsDesc, expiringDesc, expiredDesc, quotaHardDesc, quotaUsedDesc} {
+	for _, d := range []*prometheus.Desc{assignmentsDesc, expiringDesc, expiredDesc,
+		teamQuotaLimitDesc, teamQuotaUsedDesc, teamPoolOpenDesc, namespaceQuotaUsedDesc, namespaceCapDesc} {
 		ch <- d
 	}
 }
@@ -194,8 +220,8 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 	if src.keys != nil {
 		keys, known = src.keys()
 	}
+	var nsList corev1.NamespaceList
 	if known {
-		var nsList corev1.NamespaceList
 		if err := src.reader.List(ctx, &nsList, client.HasLabels{keys.Team}); err != nil {
 			return err
 		}
@@ -262,48 +288,75 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 	for k, n := range expired {
 		ch <- prometheus.MustNewConstMetric(expiredDesc, prometheus.GaugeValue, float64(n), k.pool, k.namespace)
 	}
+	if !known {
+		return nil
+	}
+	return collectQuota(ctx, src, keys, nsList.Items, gas.Items, ch)
+}
 
-	var quotas corev1.ResourceQuotaList
-	if err := src.reader.List(ctx, &quotas); err != nil {
+// collectQuota serves the team quota gauges from the cache, with the
+// claim-based holdings the reconciler reads outside the pool's lock. nss
+// are the namespaces with the team label, as collectState listed them.
+func collectQuota(ctx context.Context, src *stateSource, keys teams.Keys, nss []corev1.Namespace,
+	gas []v1alpha1.GPUReservation, ch chan<- prometheus.Metric) error {
+	names := map[string]bool{}
+	teamOf := map[string]string{}
+	for _, ns := range nss {
+		if t := keys.TeamOf(ns.Labels); t != "" {
+			names[t] = true
+			teamOf[ns.Name] = t
+		}
+	}
+	var gts v1alpha1.GPUTeamList
+	if err := src.reader.List(ctx, &gts); err != nil {
 		return err
 	}
-	type usage struct {
-		hard resource.Quantity
-		used *resource.Quantity
+	var gps v1alpha1.GPUPoolList
+	if err := src.reader.List(ctx, &gps); err != nil {
+		return err
 	}
-	limits := map[poolNamespace]*usage{}
-	for i := range quotas.Items {
-		q := &quotas.Items[i]
-		// Quotas with scopes never charge claims (exhaustedQuota).
-		if !namespaces[q.Namespace] || len(q.Spec.Scopes) > 0 || q.Spec.ScopeSelector != nil {
-			continue
-		}
-		for _, pool := range src.pools {
-			name := quotaResource(pool)
-			hard, ok := q.Status.Hard[name]
-			if !ok {
-				if hard, ok = q.Spec.Hard[name]; !ok {
+	held, err := holdings(func(ns string) (string, error) { return teamOf[ns], nil }, "", gas, "",
+		claimHeld(ctx, src.reader))
+	if err != nil {
+		return err
+	}
+	opts := pools.CatalogOptions{NewPoolsDefault: src.newPoolsDefault == nil || src.newPoolsDefault()}
+	catalog := pools.NewCatalog(src.pools, gps.Items, nil, opts)
+	for _, gt := range gts.Items {
+		names[gt.Spec.Team] = true
+	}
+	bytes := func(q resource.Quantity) float64 { return q.AsApproximateFloat64() }
+	gauge := func(d *prometheus.Desc, v float64, labels ...string) {
+		ch <- prometheus.MustNewConstMetric(d, prometheus.GaugeValue, v, labels...)
+	}
+	for team := range names {
+		for _, a := range catalog.TeamPools(teams.Lookup(gts.Items, team)) {
+			used, _, by := quota.Usage(quota.Limits{Team: a.Limit, Caps: a.Caps}, held[a.Pool][team])
+			if a.Limit != nil {
+				gauge(teamQuotaLimitDesc, bytes(*a.Limit), team, a.Pool)
+			}
+			gauge(teamQuotaUsedDesc, bytes(used), team, a.Pool)
+			open := 0.0
+			if a.Open {
+				open = 1
+			}
+			gauge(teamPoolOpenDesc, open, team, a.Pool)
+			for _, n := range by {
+				// A cap on a namespace outside the team is ignored; each
+				// namespace is reported once, by its current team.
+				if teamOf[n.Namespace] != team {
 					continue
 				}
+				if !n.Used.IsZero() {
+					gauge(namespaceQuotaUsedDesc, bytes(n.Used), n.Namespace, a.Pool)
+				}
+				if n.Cap != nil {
+					gauge(namespaceCapDesc, bytes(*n.Cap), n.Namespace, a.Pool)
+				}
 			}
-			k := poolNamespace{pool, q.Namespace}
-			// The smallest limit binds.
-			if u := limits[k]; u != nil && u.hard.Cmp(hard) <= 0 {
-				continue
-			}
-			u := &usage{hard: hard}
-			if used, ok := q.Status.Used[name]; ok {
-				u.used = &used
-			}
-			limits[k] = u
 		}
 	}
-	for k, u := range limits {
-		ch <- prometheus.MustNewConstMetric(quotaHardDesc, prometheus.GaugeValue, u.hard.AsApproximateFloat64(), k.namespace, k.pool)
-		if u.used != nil {
-			ch <- prometheus.MustNewConstMetric(quotaUsedDesc, prometheus.GaugeValue, u.used.AsApproximateFloat64(), k.namespace, k.pool)
-		}
-	}
+
 	return nil
 }
 

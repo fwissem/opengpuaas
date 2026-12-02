@@ -398,7 +398,7 @@ func keys(m map[string]bool) []string {
 // a ServiceAccount bound to the reader role, once an assignment of a test
 // namespace is reserved: the assignment gauge counts it under its phase,
 // pool, published size and namespace, the expiry gauges have the namespace's
-// series, the quota gauges show the limit joinTeam granted, and the time to
+// series, the team quota gauge shows what its team holds, and the time to
 // reserved of its pool has at least one observation.
 func TestControllerMetricsShowAssignments(t *testing.T) {
 	requireAssignmentAPI(t)
@@ -424,7 +424,9 @@ func TestControllerMetricsShowAssignments(t *testing.T) {
 		{"opengpuaas_assignments", map[string]string{"phase": "Reserved", "pool": gpuPool, "size": size, "namespace": ns}},
 		{"opengpuaas_assignments_expiring", map[string]string{"pool": gpuPool, "namespace": ns}},
 		{"opengpuaas_assignments_expired", map[string]string{"pool": gpuPool, "namespace": ns}},
-		{"opengpuaas_quota_hard_devices", map[string]string{"pool": gpuPool, "namespace": ns}},
+		// joinTeam's team is the namespace's name; no limit is set, so the
+		// usage series is there and the limit series is not.
+		{"opengpuaas_team_quota_used_bytes", map[string]string{"team": ns, "pool": gpuPool}},
 		// The readable name of gpu-a, for joins; one series per listed pool.
 		{"opengpuaas_pool_info", map[string]string{"pool": "gpu-a.example.com", "name": "SIM-A-80GB 80 GB", "model": "SIM-A-80GB"}},
 	}

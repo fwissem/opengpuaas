@@ -142,7 +142,8 @@ func TestTeamStateTeamUnreadable(t *testing.T) {
 	if c := teamAccess(ga); c == nil || c.Status != metav1.ConditionUnknown || c.Reason != v1alpha1.ReasonTeamUnreadable {
 		t.Fatalf("TeamAccess = %+v, want Unknown/TeamUnreadable", c)
 	}
-	if claim, _, _, err := r.ensureClaim(context.Background(), ga, false, st, true, nil); claim != nil || err != nil {
+	if claim, _, _, err := r.ensureClaim(context.Background(), ga, false, st, true, nil,
+		&poolRulesState{}); claim != nil || err != nil {
 		t.Fatalf("ensureClaim = %v, %v; want no claim", claim, err)
 	}
 	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)

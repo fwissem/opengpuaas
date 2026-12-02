@@ -183,6 +183,13 @@ func setPoolSpec(t *testing.T, pool string, spec map[string]any) {
 			if gp.Spec.DisplayName == "" {
 				restore[k] = nil
 			}
+		case "default":
+			restore[k] = gp.Spec.Default
+		case "teamQuota":
+			restore[k] = nil
+			if gp.Spec.TeamQuota != nil {
+				restore[k] = gp.Spec.TeamQuota.String()
+			}
 		default:
 			t.Fatalf("setPoolSpec: no restore for spec.%s", k)
 		}

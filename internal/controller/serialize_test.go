@@ -4,18 +4,25 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/quota"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // One placement at a time per pool (--serialize-per-pool). The unit tests
@@ -511,5 +518,181 @@ func TestQueueTimeout(t *testing.T) {
 	}
 	if !hasCondition(got, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForAllocation) {
 		t.Errorf("first after the cap: %s, want still waiting for allocation", describe(got))
+	}
+}
+
+// gateReader is a cache holding fixed namespaces and assignments that never
+// shows a claim, as a cache that lags behind every claim just created.
+type gateReader struct {
+	client.Client
+	namespaces  []corev1.Namespace
+	assignments []v1alpha1.GPUReservation
+}
+
+func (g gateReader) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	if ns, ok := obj.(*corev1.Namespace); ok {
+		for i := range g.namespaces {
+			if g.namespaces[i].Name == key.Name {
+				g.namespaces[i].DeepCopyInto(ns)
+				return nil
+			}
+		}
+	}
+	return apierrors.NewNotFound(schema.GroupResource{}, key.Name)
+}
+
+func (g gateReader) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+	l, ok := list.(*v1alpha1.GPUReservationList)
+	if !ok {
+		return fmt.Errorf("list %T is not supported", list)
+	}
+	for i := range g.assignments {
+		l.Items = append(l.Items, *g.assignments[i].DeepCopy())
+	}
+	return nil
+}
+
+// TestQuotaGateConcurrent: eight requests of one team, from two namespaces,
+// race for a pool whose limit holds two of them, over a cache that never
+// shows the claims created. The pool's lock and the claims it records let
+// exactly two through, with serialization on and off.
+func TestQuotaGateConcurrent(t *testing.T) {
+	const pool, team = "gate.example.com", "gate-team"
+	limit := resource.MustParse("40Gi")
+	for _, on := range []bool{true, false} {
+		t.Run(fmt.Sprintf("serialize %v", on), func(t *testing.T) {
+			r := &GPUReservationReconciler{
+				queues:        newPoolQueues(on, 0),
+				teamPublisher: NewTeamPublisher(nil, nil, types.NamespacedName{}),
+				warned:        &sync.Map{},
+			}
+			reader := gateReader{}
+			for _, name := range []string{"gate-a", "gate-b"} {
+				reader.namespaces = append(reader.namespaces, corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+					Name: name, Labels: map[string]string{teams.DefaultTeamKey: team},
+				}})
+			}
+			for i := range 8 {
+				ga := queueAssignment(fmt.Sprintf("req-%d", i), pool, i, v1alpha1.PhasePending,
+					v1alpha1.ReasonNoCapacity)
+				ga.Namespace = reader.namespaces[i%2].Name
+				ga.Spec.Memory = resource.MustParse("20Gi")
+				reader.assignments = append(reader.assignments, ga)
+			}
+			r.client = reader
+			var passed atomic.Int32
+			var wg sync.WaitGroup
+			for i := range reader.assignments {
+				wg.Go(func() {
+					ga := &reader.assignments[i]
+					turn, v, err := r.enterPool(context.Background(), ga, pool)
+					if err != nil {
+						t.Errorf("enter the pool: %v", err)
+						return
+					}
+					defer turn.done()
+					req := quota.Request{Team: team, Pool: pool, Namespace: ga.Namespace, Memory: ga.Spec.Memory}
+					if quota.Check(req, quota.Limits{Team: &limit}, v.Held[team]).Allowed {
+						turn.claimCreated(ga)
+						passed.Add(1)
+					}
+				})
+			}
+			wg.Wait()
+			if n := passed.Load(); n != 2 {
+				t.Errorf("requests through the gate = %d, want 2", n)
+			}
+		})
+	}
+}
+
+// selectorReader is a gateReader that records the field selector of its
+// last List.
+type selectorReader struct {
+	gateReader
+	selector *string
+}
+
+func (s selectorReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	o := &client.ListOptions{}
+	o.ApplyOptions(opts)
+	if o.FieldSelector != nil {
+		*s.selector = o.FieldSelector.String()
+	}
+	return s.gateReader.List(ctx, list, opts...)
+}
+
+// TestReadQueueListsThePoolOnly: the pool's view, read under its lock, lists
+// the reservations of the pool through the spec.pool index, not every
+// reservation of the cluster.
+func TestReadQueueListsThePoolOnly(t *testing.T) {
+	const pool = "gate.example.com"
+	var selector string
+	ga := queueAssignment("self", pool, 0, v1alpha1.PhasePending, "")
+	r := &GPUReservationReconciler{
+		client: selectorReader{gateReader: gateReader{assignments: []v1alpha1.GPUReservation{ga}},
+			selector: &selector},
+		queues:        newPoolQueues(true, 0),
+		teamPublisher: NewTeamPublisher(nil, nil, types.NamespacedName{}),
+		warned:        &sync.Map{},
+	}
+	turn, _, err := r.enterPool(context.Background(), &ga, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn.done()
+	if want := gpuReservationPoolField + "=" + pool; selector != want {
+		t.Errorf("field selector of the pool's list = %q, want %q", selector, want)
+	}
+}
+
+// TestAssignmentsOfPoolByIndex: a GPUPool change maps to the reservations
+// of its pool read through the spec.pool index.
+func TestAssignmentsOfPoolByIndex(t *testing.T) {
+	const pool = "gate.example.com"
+	var selector string
+	ga := queueAssignment("held", pool, 0, v1alpha1.PhaseReserved, v1alpha1.ReasonReserved)
+	r := &GPUReservationReconciler{client: selectorReader{gateReader: gateReader{assignments: []v1alpha1.GPUReservation{ga}}, selector: &selector}}
+	reqs := r.assignmentsOfPool(context.Background(), &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: pool}})
+	if want := gpuReservationPoolField + "=" + pool; selector != want || len(reqs) != 1 {
+		t.Errorf("selector %q and %d requests, want %q and 1", selector, len(reqs), want)
+	}
+}
+
+// TestHeldOfTeamForClaimRequeuesOverQuota: a claim gone requeues the
+// team's Reserved reservations of the pool and every one still flagged
+// WithinQuota=False, a Pending one included, so that a stale "over its
+// limit" clears; other reservations and other teams' are left alone.
+func TestHeldOfTeamForClaimRequeuesOverQuota(t *testing.T) {
+	const pool, team = "gate.example.com", "gate-team"
+	ns := func(name, team string) corev1.Namespace {
+		return corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name,
+			Labels: map[string]string{teams.DefaultTeamKey: team}}}
+	}
+	in := func(name, namespace string, phase v1alpha1.GPUReservationPhase, reason string) v1alpha1.GPUReservation {
+		ga := queueAssignment(name, pool, 0, phase, reason)
+		ga.Namespace = namespace
+		return ga
+	}
+	reserved := in("reserved", "gate-a", v1alpha1.PhaseReserved, v1alpha1.ReasonReserved)
+	over := in("over", "gate-a", v1alpha1.PhasePending, v1alpha1.ReasonWaitingForAllocation)
+	setCondition(&over, v1alpha1.ConditionWithinQuota, metav1.ConditionFalse, v1alpha1.ReasonOverQuota, "over")
+	plain := in("plain", "gate-a", v1alpha1.PhasePending, v1alpha1.ReasonQueued)
+	other := in("other", "gate-b", v1alpha1.PhaseReserved, v1alpha1.ReasonReserved)
+	r := &GPUReservationReconciler{
+		client: gateReader{
+			namespaces:  []corev1.Namespace{ns("gate-a", team), ns("gate-b", "another")},
+			assignments: []v1alpha1.GPUReservation{reserved, over, plain, other},
+		},
+		teamPublisher: NewTeamPublisher(nil, nil, types.NamespacedName{}),
+	}
+	gone := buildClaim(&reserved, pool, pool, nil)
+	var got []string
+	for _, req := range r.heldOfTeamForClaim(context.Background(), gone) {
+		got = append(got, req.Name)
+	}
+	slices.Sort(got)
+	if want := []string{"over", "reserved"}; !slices.Equal(got, want) {
+		t.Errorf("requeued %v, want %v", got, want)
 	}
 }

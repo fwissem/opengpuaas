@@ -80,11 +80,11 @@
           "uid": "${datasource}"
         },
         "query": {
-          "query": "label_values(opengpuaas_quota_hard_devices, exported_namespace)",
+          "query": "label_values(opengpuaas_assignments, exported_namespace)",
           "refId": "PrometheusVariableQueryEditor-VariableQuery",
           "qryType": 1
         },
-        "definition": "label_values(opengpuaas_quota_hard_devices, exported_namespace)",
+        "definition": "label_values(opengpuaas_assignments, exported_namespace)",
         "refresh": 2,
         "includeAll": true,
         "multi": true,
@@ -467,8 +467,8 @@
     },
     {
       "type": "timeseries",
-      "title": "Quota hard and used, per namespace and pool",
-      "description": "opengpuaas_quota_hard_devices (the binding limit) and opengpuaas_quota_used_devices (the devices the quota counts as used).",
+      "title": "Team quota: used and limit, per team and pool",
+      "description": "opengpuaas_team_quota_limit_bytes (the team's limit in the pool; no series: no limit) and opengpuaas_team_quota_used_bytes (the memory its reservations with a claim hold).",
       "id": 9,
       "datasource": {
         "type": "prometheus",
@@ -489,8 +489,8 @@
           "refId": "A",
           "editorMode": "code",
           "range": true,
-          "expr": "opengpuaas_quota_hard_devices{pool=~\"$pool\", exported_namespace=~\"$namespace\"}",
-          "legendFormat": "{{exported_namespace}} {{pool}} hard"
+          "expr": "opengpuaas_team_quota_limit_bytes{pool=~\"$pool\"}",
+          "legendFormat": "{{team}} {{pool}} limit"
         },
         {
           "datasource": {
@@ -500,13 +500,13 @@
           "refId": "B",
           "editorMode": "code",
           "range": true,
-          "expr": "opengpuaas_quota_used_devices{pool=~\"$pool\", exported_namespace=~\"$namespace\"}",
-          "legendFormat": "{{exported_namespace}} {{pool}} used"
+          "expr": "opengpuaas_team_quota_used_bytes{pool=~\"$pool\"}",
+          "legendFormat": "{{team}} {{pool}} used"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "bytes",
           "custom": {
             "drawStyle": "line",
             "lineWidth": 1,
@@ -536,8 +536,8 @@
     },
     {
       "type": "bargauge",
-      "title": "Quota used / hard",
-      "description": "opengpuaas_quota_used_devices divided by opengpuaas_quota_hard_devices.",
+      "title": "Team quota used / limit",
+      "description": "opengpuaas_team_quota_used_bytes divided by opengpuaas_team_quota_limit_bytes; above 1 the team is over its quota (a quota lowered below what it holds).",
       "id": 10,
       "datasource": {
         "type": "prometheus",
@@ -558,8 +558,8 @@
           "refId": "A",
           "editorMode": "code",
           "range": true,
-          "expr": "opengpuaas_quota_used_devices{pool=~\"$pool\", exported_namespace=~\"$namespace\"} / opengpuaas_quota_hard_devices{pool=~\"$pool\", exported_namespace=~\"$namespace\"}",
-          "legendFormat": "{{exported_namespace}} {{pool}}"
+          "expr": "opengpuaas_team_quota_used_bytes{pool=~\"$pool\"} / opengpuaas_team_quota_limit_bytes{pool=~\"$pool\"}",
+          "legendFormat": "{{team}} {{pool}}"
         }
       ],
       "fieldConfig": {
