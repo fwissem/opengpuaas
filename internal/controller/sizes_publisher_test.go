@@ -577,12 +577,12 @@ func TestPolicyGPUReservationSizeUpdates(t *testing.T) {
 	})
 	wantPoolPolicyDenial(t, "new request on the pool switched off", alice.Create(ctx, probe.DeepCopy(), client.DryRunAll), poolOffDenial(testPoolB))
 	wantPoolPolicyDenial(t, "renewal on the pool switched off",
-		updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour} }),
+		updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = &metav1.Duration{Duration: 2 * time.Hour} }),
 		poolOffDenial(testPoolB))
 	// A shortening moves the expiry earlier: it is not a renewal, and the
 	// controller applies it whatever the switch says.
 	wantAllowed(t, "shortening on the pool switched off",
-		updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = metav1.Duration{Duration: 30 * time.Minute} }, client.DryRunAll))
+		updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = &metav1.Duration{Duration: 30 * time.Minute} }, client.DryRunAll))
 	wantAllowed(t, "a request on another pool", alice.Create(ctx, plainAssignment(ns, "other-pool", time.Hour), client.DryRunAll))
 
 	wantAllowed(t, "user adds a label to an assignment of the pool switched off",

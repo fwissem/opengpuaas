@@ -287,7 +287,7 @@ func TestPoolDisabled(t *testing.T) {
 	}
 
 	longer := held.DeepCopy()
-	longer.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour}
+	longer.Spec.Duration = &metav1.Duration{Duration: 2 * time.Hour}
 	wantSizeDenial(t, k8sClient.Patch(opContext(t), longer, client.MergeFrom(held)), poolPolicy, off)
 
 	setPoolSpec(t, secondPool, map[string]any{"enabled": true})

@@ -232,7 +232,9 @@ replacements:
 #  - gpureservation-policy reads the ConfigMap opengpuaas-policy-params
 #    (deploy/base/policies/params.yaml): pools (comma-separated), teamLabel,
 #    organisationLabel, maxDuration, controllerServiceAccount,
-#    portalServiceAccount;
+#    portalServiceAccount, and the service levels: levelLabel, levels and,
+#    per level, timedDefault.<level> and timedMaximum.<level> (an upgrade
+#    adds them; a renamed level renames its two keys);
 #  - gpureservation-pool-policy reads the GPUPool objects, which the
 #    controller creates (one per pool in --pools); nothing to patch;
 #  - gpureservation-team-policy reads the GPUTeam objects; its teamLabel
@@ -250,6 +252,10 @@ replacements:
 #       - op: replace
 #         path: /data/pools
 #         value: gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
+#       # Optional: another level label key (it differs from teamLabel).
+#       - op: replace
+#         path: /data/levelLabel
+#         value: gpu
 #       # Optional: cards reserved for whole-card use, per pool, as the
 #       # comma-separated values of the card attribute (--card-attribute) of
 #       # the cards. They take only requests of their full size; smaller

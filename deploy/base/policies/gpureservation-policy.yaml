@@ -107,6 +107,36 @@ spec:
     - name: keepsReleaseFinalizer
       expression: >-
         has(object.metadata.finalizers) && "opengpuaas.io/release" in object.metadata.finalizers
+    # Service levels and Lifetime approvals (step 7). The approval fence (f,
+    # f2) reads approvalChanged and isClusterAdmin; the level rule (a3) and
+    # the level maximum (b) come with the steps that enforce them. Variables
+    # are evaluated only when a rule reads them.
+    # The namespace's level: the value of the level label, "" when the key or
+    # the label is absent or empty.
+    - name: level
+      expression: >-
+        has(namespaceObject.metadata.labels) && "levelLabel" in params.data &&
+        params.data.levelLabel in namespaceObject.metadata.labels
+        ? namespaceObject.metadata.labels[params.data.levelLabel] : ""
+    - name: levels
+      expression: >-
+        ("levels" in params.data ? params.data.levels : "").split(",").map(l, l.trim()).filter(l, l != "")
+    - name: levelKnown
+      expression: variables.level != "" && variables.level in variables.levels
+    - name: maxKey
+      expression: '"timedMaximum." + variables.level'
+    - name: maximum
+      expression: >-
+        variables.levelKnown && variables.maxKey in params.data ? params.data[variables.maxKey] : ""
+    - name: maximumValid
+      expression: variables.maximum.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
+    - name: approvalChanged
+      expression: >-
+        variables.isCreate ? has(object.spec.approval) :
+        has(object.spec.approval) != has(oldObject.spec.approval) ||
+        (has(object.spec.approval) && object.spec.approval != oldObject.spec.approval)
+    - name: isClusterAdmin
+      expression: authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()
   validations:
     # (a) Only namespaces with a team: the team label set, not empty.
     - expression: "!variables.specChanged || variables.team != \"\""
@@ -182,6 +212,25 @@ spec:
         authorizer.group("opengpuaas.io").resource("gpureservations").subresource("finalizers")
           .namespace(request.namespace).name(request.name).check("update").allowed()
       message: "the finalizer opengpuaas.io/release is managed by the GPU portal controller and cannot be removed"
+      reason: Forbidden
+    # (f) Only an administrator decides a Lifetime request: the portal's
+    # ServiceAccount (acting for a holder of the administrator marker, on an
+    # UPDATE only: the portal never creates a decided reservation) and cluster
+    # administrators (whoever may escalate ClusterRoles), on CREATE and
+    # UPDATE. A requester cannot approve their own request with oc. The CRD
+    # keeps the decision final, only on Lifetime, and the kind frozen after it.
+    - expression: >-
+        !variables.approvalChanged || variables.isClusterAdmin || (!variables.isCreate && variables.isPortal)
+      message: "only an administrator approves or refuses a Lifetime request, through the portal"
+      reason: Forbidden
+    # (f2) A cluster administrator writing the approval names himself; the
+    # portal names the administrator it acts for.
+    - expression: >-
+        !variables.approvalChanged || variables.isPortal || !has(object.spec.approval) ||
+        object.spec.approval.by == request.userInfo.username
+      message: "spec.approval.by must be your own user name"
+      messageExpression: >-
+        "spec.approval.by must be your own user name (" + request.userInfo.username + ")"
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

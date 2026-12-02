@@ -383,7 +383,7 @@ func TestGPUReservationPolicy(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	tooLong := newAssignment(ns, "too-long")
-	tooLong.Spec.Duration = metav1.Duration{Duration: maxDuration + time.Hour}
+	tooLong.Spec.Duration = &metav1.Duration{Duration: maxDuration + time.Hour}
 	wantPolicyDenial(t, "duration above the maximum", alice.Create(ctx, tooLong, client.DryRunAll),
 		"exceeds the maximum of "+params["maxDuration"])
 

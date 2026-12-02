@@ -64,7 +64,7 @@ func (s *Server) keysOf(data map[string]string, err error) (teams.Keys, error) {
 	if err != nil {
 		return teams.Keys{}, fmt.Errorf("read the team label key from %s: %w", s.cfg.PolicyParams, err)
 	}
-	k, err := teams.ParseKeys(data[teams.ParamTeamLabel], data[teams.ParamOrgLabel])
+	k, err := teams.ParseKeys(data[teams.ParamTeamLabel], data[teams.ParamOrgLabel], "") // the level key: 7k5
 	if err != nil {
 		return teams.Keys{}, fmt.Errorf("the team label key in %s: %w", s.cfg.PolicyParams, err)
 	}

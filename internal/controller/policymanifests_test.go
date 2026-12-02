@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/yaml"
 
+	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 	"github.com/fwissem/opengpuaas/internal/usage"
 )
@@ -150,7 +151,17 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		"portalServiceAccount":     portalServiceAccount(t, base),
 		teams.ParamNewPoolsDefault: "true",
 		usage.ParamIdleThreshold:   "4h", // usage.DefaultThreshold, as deploy/base writes it
+		// The service levels of the install: the level key and the three
+		// levels, each 72h by default and 720h at most.
+		teams.ParamLevelLabel: teams.DefaultLevelKey,
+		teams.ParamLevels:     "default,gold,premium",
 	}
+	for _, l := range []string{"default", "gold", "premium"} {
+		param[reservation.DefaultKeyPrefix+l], param[reservation.MaximumKeyPrefix+l] = "72h", "720h"
+	}
+	// The level key literal of the policies that will carry one (the
+	// decision-24 fence, 7k7), as the operator renders it.
+	literal["levelLabel"] = strconv.Quote(teams.DefaultLevelKey)
 	if param["controllerServiceAccount"] != controllerSA {
 		t.Errorf("the Deployment runs as %s, the suite impersonates %s", param["controllerServiceAccount"], controllerSA)
 	}

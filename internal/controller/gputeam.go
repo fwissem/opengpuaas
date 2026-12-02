@@ -26,6 +26,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/quota"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 	"github.com/fwissem/opengpuaas/internal/usage"
 )
@@ -62,11 +63,11 @@ type TeamPublisher struct {
 	// lists; variables so that a test need not create 1024 namespaces.
 	limit, orgLimit atomic.Int32
 	// readMu serialises readSettings, which the team publisher and, through
-	// NewPoolsDefault, the sizes publisher both call; it guards badKeys and
-	// badDefault (the last invalid values logged, so each is logged once) and
-	// the keys-changed notification.
-	readMu                       sync.Mutex
-	badKeys, badDefault, badIdle string
+	// NewPoolsDefault, the sizes publisher both call; it guards badKeys,
+	// badDefault, badLevels and badIdle (the last invalid values logged, so
+	// each is logged once) and the keys-changed notification.
+	readMu                                  sync.Mutex
+	badKeys, badDefault, badLevels, badIdle string
 
 	debounce, resync, retryMax time.Duration
 	trigger                    chan struct{}
@@ -85,6 +86,11 @@ type Settings struct {
 	Keys teams.Keys
 	// NewPoolsDefault is the default of a GPUPool the controller creates.
 	NewPoolsDefault bool
+	// Levels are the service levels, lowest first, and Reservation their
+	// Timed durations; nil until valid ones are read. No reader acts on them
+	// yet (7k1, 7k2).
+	Levels      teams.Levels
+	Reservation reservation.Settings
 	// IdleThreshold is how long without GPU activity flags a reservation
 	// idle (the key idleThreshold).
 	IdleThreshold time.Duration
@@ -265,7 +271,8 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	}
 	newDefault := p.parseNewPoolsDefault(ctx, cm.Data[teams.ParamNewPoolsDefault])
 	idle := p.parseIdleThreshold(ctx, cm.Data[usage.ParamIdleThreshold])
-	k, err := teams.ParseKeys(cm.Data[teams.ParamTeamLabel], cm.Data[teams.ParamOrgLabel])
+	// The level key joins the keys when the levels are enforced (7k1).
+	k, err := teams.ParseKeys(cm.Data[teams.ParamTeamLabel], cm.Data[teams.ParamOrgLabel], "")
 	if err != nil {
 		p.logBadKeys(ctx, cm.Data[teams.ParamTeamLabel]+"|"+cm.Data[teams.ParamOrgLabel], err)
 		s := p.settings.Load()
@@ -280,8 +287,9 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 		p.badKeys = ""
 	}
 	old, had := p.Keys()
+	levels, timed := p.parseLevels(ctx, cm.Data)
 	// Store first: the reconcile the event triggers must read the new keys.
-	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault, IdleThreshold: idle})
+	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault, Levels: levels, Reservation: timed, IdleThreshold: idle})
 	if !had || old != k {
 		// Every GPUReservation is judged again under the new keys.
 		select {
@@ -339,6 +347,31 @@ func (p *TeamPublisher) parseIdleThreshold(ctx context.Context, v string) time.D
 		}
 	}
 	return keep
+}
+
+// parseLevels reads the levels and their Timed durations as one setting: when
+// either is invalid both keep their last valid value (none at first), so they
+// never come from two versions of the ConfigMap. Logged once; it never holds
+// back the keys.
+func (p *TeamPublisher) parseLevels(ctx context.Context, data map[string]string) (teams.Levels, reservation.Settings) {
+	levels, err := teams.ParseLevels(data[teams.ParamLevels])
+	var timed reservation.Settings
+	if err == nil {
+		timed, err = reservation.ParseSettings(data, levels)
+	}
+	if err == nil {
+		p.badLevels = ""
+		return levels, timed
+	}
+	var last Settings
+	if s := p.settings.Load(); s != nil {
+		last = *s
+	}
+	if p.badLevels != err.Error() {
+		p.badLevels = err.Error()
+		logf.FromContext(ctx).Error(err, "keeping the last valid service levels and their Timed durations", "levels", last.Levels)
+	}
+	return last.Levels, last.Reservation
 }
 
 func (p *TeamPublisher) logBadKeys(ctx context.Context, what string, err error) {
@@ -432,7 +465,7 @@ func poolUsages(team string, policy teams.Policy, u teamUsage,
 	member func(ns string) bool) ([]v1alpha1.PoolUsage, bool) {
 	var out []v1alpha1.PoolUsage
 	anyOver := false
-	for _, a := range u.catalog.TeamPools(policy) {
+	for _, a := range u.catalog.TeamPools(policy, pools.AnyLevel) {
 		used, over, by := quota.Usage(quota.Limits{Team: a.Limit, Caps: a.Caps}, u.held[a.Pool][team])
 		pu := v1alpha1.PoolUsage{Pool: a.Pool, Open: a.Open, Access: a.Why, Used: used}
 		if a.Limit != nil {

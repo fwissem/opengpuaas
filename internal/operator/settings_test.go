@@ -16,6 +16,8 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/reservation"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 func TestValidate(t *testing.T) {
@@ -72,6 +74,29 @@ func TestValidate(t *testing.T) {
 		"acknowledged class twice": {func(s *v1alpha1.OpenGPUaaSSpec) {
 			s.AcknowledgedDeviceClasses = []string{"nic.example.com", "nic.example.com"}
 		}, "listed twice"},
+		"level label is team":  {func(s *v1alpha1.OpenGPUaaSSpec) { s.LevelLabel = s.TeamLabel }, "must differ"},
+		"level label is org":   {func(s *v1alpha1.OpenGPUaaSSpec) { s.LevelLabel = s.OrganisationLabel }, "must differ"},
+		"bad level label":      {func(s *v1alpha1.OpenGPUaaSSpec) { s.LevelLabel = "bad key!" }, "not a label key"},
+		"reserved level label": {func(s *v1alpha1.OpenGPUaaSSpec) { s.LevelLabel = "openshift.io/level" }, "reserves"},
+		"level twice": {func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.Levels = []v1alpha1.ServiceLevel{{Name: "gold"}, {Name: "gold"}}
+		}, "listed twice"},
+		"bad level name": {func(s *v1alpha1.OpenGPUaaSSpec) { s.Levels = []v1alpha1.ServiceLevel{{Name: "gold level"}} }, "not a label value"},
+		"nine levels": {func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.Levels = nil
+			for _, n := range strings.Split("a,b,c,d,e,f,g,h,i", ",") {
+				s.Levels = append(s.Levels, v1alpha1.ServiceLevel{Name: n})
+			}
+		}, "at most 8"},
+		"level default over its maximum": {func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.Levels = []v1alpha1.ServiceLevel{{Name: "gold", TimedDefault: hoursP(48), TimedMaximum: hoursP(24)}}
+		}, "levels[gold]: timedDefault 48h must be at most timedMaximum 24h"},
+		"level maximum over a year": {func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.Levels = []v1alpha1.ServiceLevel{{Name: "gold", TimedMaximum: hoursP(8761)}}
+		}, "levels[gold]: timedMaximum 8761h must be between 1m and 8760h"},
+		"level default under a minute": {func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.Levels = []v1alpha1.ServiceLevel{{Name: "gold", TimedDefault: &metav1.Duration{Duration: time.Second}}}
+		}, "levels[gold]: timedDefault 1s must be between 1m and 8760h"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -102,6 +127,40 @@ func TestValidate(t *testing.T) {
 	spec.Route.Host = "portal.gpu." + domain
 	if err := FromSpec(spec, Images{}).Validate("", domain); err != nil {
 		t.Fatalf("host under the domain refused: %v", err)
+	}
+}
+
+func hoursP(h int) *metav1.Duration { return &metav1.Duration{Duration: time.Duration(h) * time.Hour} }
+
+// TestLevelSettings: absent, the level key and the levels are the CRD's
+// defaults (default, gold, premium, each 72h and 720h); a level that sets
+// only its name takes the default durations; the order is the spec's.
+func TestLevelSettings(t *testing.T) {
+	spec := customSpec()
+	spec.LevelLabel, spec.Levels = "", nil
+	s := FromSpec(spec, Images{})
+	if s.LevelLabel != "opengpuaas.io/level" || !slices.Equal(s.Levels, teams.Levels{"default", "gold", "premium"}) {
+		t.Errorf("defaults: label %q levels %v", s.LevelLabel, s.Levels)
+	}
+	for _, l := range s.Levels {
+		if got := s.Reservation.Timed[l]; got != (reservation.Timed{Default: 72 * time.Hour, Maximum: 720 * time.Hour}) {
+			t.Errorf("level %s: %+v", l, got)
+		}
+	}
+	spec.LevelLabel = "gpu"
+	spec.Levels = []v1alpha1.ServiceLevel{{Name: "silver"}, {Name: "bronze", TimedDefault: hoursP(1), TimedMaximum: hoursP(8)}}
+	s = FromSpec(spec, Images{})
+	if s.LevelLabel != "gpu" || !slices.Equal(s.Levels, teams.Levels{"silver", "bronze"}) {
+		t.Errorf("custom: label %q levels %v", s.LevelLabel, s.Levels)
+	}
+	if got := s.Reservation.Timed["silver"]; got != (reservation.Timed{Default: 72 * time.Hour, Maximum: 720 * time.Hour}) {
+		t.Errorf("silver: %+v", got)
+	}
+	if got := s.Reservation.Timed["bronze"]; got != (reservation.Timed{Default: time.Hour, Maximum: 8 * time.Hour}) {
+		t.Errorf("bronze: %+v", got)
+	}
+	if err := s.Validate("opengpuaas-operator", "apps.example.com"); err != nil {
+		t.Errorf("custom levels refused: %v", err)
 	}
 }
 

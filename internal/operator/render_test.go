@@ -127,11 +127,17 @@ func customSpec() v1alpha1.OpenGPUaaSSpec {
 		Attributes:            v1alpha1.OpenGPUaaSAttributes{Product: "productName", Card: "parentUUID", Position: &pos},
 		TeamLabel:             "example.com/squad",
 		OrganisationLabel:     "example.com/division",
-		NewPoolsDefault:       ptr(false),
-		MaxDuration:           &metav1.Duration{Duration: 72 * time.Hour},
-		DefaultDuration:       &metav1.Duration{Duration: 8 * time.Hour},
-		ExpiryGrace:           &grace,
-		Idle:                  v1alpha1.OpenGPUaaSIdle{Threshold: &metav1.Duration{Duration: 30 * time.Minute}},
+		LevelLabel:            "example.com/tier",
+		// Renamed levels: the base carries default, gold and premium.
+		Levels: []v1alpha1.ServiceLevel{
+			{Name: "bronze", TimedDefault: &metav1.Duration{Duration: time.Hour}, TimedMaximum: &metav1.Duration{Duration: 8 * time.Hour}},
+			{Name: "silver"},
+		},
+		NewPoolsDefault: ptr(false),
+		MaxDuration:     &metav1.Duration{Duration: 72 * time.Hour},
+		DefaultDuration: &metav1.Duration{Duration: 8 * time.Hour},
+		ExpiryGrace:     &grace,
+		Idle:            v1alpha1.OpenGPUaaSIdle{Threshold: &metav1.Duration{Duration: 30 * time.Minute}},
 		Placement: v1alpha1.OpenGPUaaSPlacement{
 			Packing: "none", SerializePerPool: ptr(false), SerializeTimeout: &metav1.Duration{Duration: 10 * time.Minute},
 			PositionPreference: ptr(true),
@@ -276,7 +282,9 @@ func TestRenderAppliesSettings(t *testing.T) {
 	}
 
 	cm := decode[corev1.ConfigMap](t, r.Find("ConfigMap", PolicyParamsConfigMap))
-	wantCM := map[string]string{"pools": pools, "teamLabel": s.TeamLabel, "organisationLabel": s.OrganisationLabel, "newPoolsDefault": "false", "maxDuration": "72h", "idleThreshold": "30m", "controllerServiceAccount": ctrlSA, "portalServiceAccount": portalSA}
+	wantCM := map[string]string{"pools": pools, "teamLabel": s.TeamLabel, "organisationLabel": s.OrganisationLabel, "newPoolsDefault": "false", "maxDuration": "72h", "idleThreshold": "30m", "controllerServiceAccount": ctrlSA, "portalServiceAccount": portalSA,
+		"levelLabel": "example.com/tier", "levels": "bronze,silver",
+		"timedDefault.bronze": "1h", "timedMaximum.bronze": "8h", "timedDefault.silver": "72h", "timedMaximum.silver": "720h"}
 	if !reflect.DeepEqual(cm.Data, wantCM) {
 		t.Errorf("parameters %v, want %v", cm.Data, wantCM)
 	}
@@ -346,7 +354,8 @@ func TestRenderAppliesSettings(t *testing.T) {
 }
 
 // TestConfigMapsCarryOnlyOperatorKeys checks the field-manager boundary:
-// the operator applies only its seven parameter keys and the public URL, so
+// the operator applies only its parameter keys (the timedDefault.* and
+// timedMaximum.* families for the spec's levels) and the public URL, so
 // server-side apply never takes the controller's sizes.* keys or the
 // administrators' fullCardOnly.* keys.
 func TestConfigMapsCarryOnlyOperatorKeys(t *testing.T) {
@@ -358,7 +367,8 @@ func TestConfigMapsCarryOnlyOperatorKeys(t *testing.T) {
 			keys = append(keys, k)
 		}
 		slices.Sort(keys)
-		want := []string{"controllerServiceAccount", "idleThreshold", "maxDuration", "newPoolsDefault", "organisationLabel", "pools", "portalServiceAccount", "teamLabel"}
+		want := []string{"controllerServiceAccount", "idleThreshold", "levelLabel", "levels", "maxDuration", "newPoolsDefault", "organisationLabel", "pools", "portalServiceAccount", "teamLabel",
+			"timedDefault.bronze", "timedDefault.silver", "timedMaximum.bronze", "timedMaximum.silver"}
 		if !slices.Equal(keys, want) {
 			t.Errorf("ConfigMap %s applies keys %v, want %v", u.GetName(), keys, want)
 		}
@@ -404,6 +414,66 @@ func TestRenderRefusesUnknownBaseKind(t *testing.T) {
 	baseYAML = append(slices.Clone(saved), []byte("---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: x\n")...)
 	if _, err := Render(FromSpec(baseSpec(), baseImages)); err == nil || !strings.Contains(err.Error(), "Secret") {
 		t.Fatalf("Render accepted an unknown kind: %v", err)
+	}
+}
+
+// TestSetParamsKeyFamilies: the base must carry exactly the operator's keys,
+// but the timedDefault.* and timedMaximum.* keys are one family each, owned
+// by the operator whatever the level names: renamed levels replace the
+// base's, an unknown key or a missing levels key is still refused.
+func TestSetParamsKeyFamilies(t *testing.T) {
+	s := FromSpec(customSpec(), Images{})
+	baseCM := func(edit func(map[string]any)) *unstructured.Unstructured {
+		data := map[string]any{}
+		for k, v := range paramsData(FromSpec(baseSpec(), baseImages)) {
+			data[k] = v
+		}
+		if edit != nil {
+			edit(data)
+		}
+		return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "data": data}}
+	}
+	u := baseCM(func(d map[string]any) { d["timedMaximum.retired"] = "1h" })
+	if err := setParams(u, s); err != nil {
+		t.Fatalf("renamed levels: %v", err)
+	}
+	data, _, _ := unstructured.NestedStringMap(u.Object, "data")
+	if _, has := data["timedMaximum.default"]; has || data["timedMaximum.bronze"] != "8h" || data["levels"] != "bronze,silver" {
+		t.Errorf("rendered %v", data)
+	}
+	if err := setParams(baseCM(func(d map[string]any) { d["maxLifetime"] = "1h" }), s); err == nil || !strings.Contains(err.Error(), "maxLifetime") {
+		t.Errorf("an unknown base key: %v", err)
+	}
+	if err := setParams(baseCM(func(d map[string]any) { delete(d, "levels") }), s); err == nil || !strings.Contains(err.Error(), "levels") {
+		t.Errorf("a base without levels: %v", err)
+	}
+	if err := setParams(baseCM(func(d map[string]any) { delete(d, "levelLabel") }), s); err == nil || !strings.Contains(err.Error(), "levelLabel") {
+		t.Errorf("a base without levelLabel: %v", err)
+	}
+}
+
+// TestSetPolicyLevelLabelLiteral: a policy variable named levelLabel carries
+// the level label key as a literal (the decision-24 fence's, 7k7); no base
+// policy has one yet.
+func TestSetPolicyLevelLabelLiteral(t *testing.T) {
+	s := FromSpec(customSpec(), Images{})
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicy",
+		"metadata": map[string]any{"name": "namespace-label-fence"},
+		"spec": map[string]any{"variables": []any{
+			map[string]any{"name": "levelLabel", "expression": `"opengpuaas.io/level"`},
+			map[string]any{"name": "level", "expression": `object.metadata.labels[variables.levelLabel]`},
+		}},
+	}}
+	if err := setPolicy(u, s); err != nil {
+		t.Fatal(err)
+	}
+	vars, _, _ := unstructured.NestedSlice(u.Object, "spec", "variables")
+	if got := vars[0].(map[string]any)["expression"]; got != `"example.com/tier"` {
+		t.Errorf("levelLabel literal %v", got)
+	}
+	if got := vars[1].(map[string]any)["expression"]; got != `object.metadata.labels[variables.levelLabel]` {
+		t.Errorf("a computed variable was replaced: %v", got)
 	}
 }
 

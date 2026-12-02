@@ -403,3 +403,58 @@ func TestGPUPoolCRDValidation(t *testing.T) {
 	}
 	deny("changing the class", adminClient.Update(ctx, u), "immutable")
 }
+
+// TestGPUPoolLevelCRD: a pool opened by a service level is not a default
+// pool; the level is a label value; lifetimeLimit takes the quantity markers
+// of teamQuota, on the pool and on a team's override.
+func TestGPUPoolLevelCRD(t *testing.T) {
+	ctx := testCtx(t)
+	create := func(name string, spec map[string]any) error {
+		spec["deviceClassName"] = name
+		u := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "opengpuaas.io/v1alpha1", "kind": "GPUPool",
+			"metadata": map[string]any{"name": name}, "spec": spec,
+		}}
+		err := adminClient.Create(ctx, u)
+		if err == nil {
+			t.Cleanup(func() { _ = adminClient.Delete(context.WithoutCancel(ctx), u) })
+		}
+		return err
+	}
+	deny := func(what string, err error, want string) {
+		t.Helper()
+		if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %v, want an invalid error containing %q", what, err, want)
+		}
+	}
+	const levelDefault = "a pool opened by a service level is not a default pool: set default to false"
+	deny("level on a default pool", create("lvl-default.example.com", map[string]any{"level": "gold", "default": true}), levelDefault)
+	deny("level on a pool created without default (default true)", create("lvl-nodef.example.com", map[string]any{"level": "gold"}), levelDefault)
+	if err := create("lvl-gold.example.com", map[string]any{"level": "gold", "default": false, "lifetimeLimit": "40Gi"}); err != nil {
+		t.Errorf("a gold pool, not default, with a lifetime limit: %v", err)
+	}
+	if err := create("lvl-empty.example.com", map[string]any{"level": "", "default": true}); err != nil {
+		t.Errorf("an empty level on a default pool: %v", err)
+	}
+	deny("a level that is not a label value", create("lvl-bad.example.com", map[string]any{"level": "gold level", "default": false}), "spec.level")
+	deny("a level of 64 characters", create("lvl-long.example.com", map[string]any{"level": strings.Repeat("g", 64), "default": false}), "spec.level")
+	if err := create("lvl-zero.example.com", map[string]any{"lifetimeLimit": "0"}); err != nil {
+		t.Errorf("lifetimeLimit 0: %v", err)
+	}
+	deny("lifetimeLimit -1", create("lvl-neg.example.com", map[string]any{"lifetimeLimit": "-1"}), "should match")
+	deny("lifetimeLimit -1 as a number", create("lvl-negn.example.com", map[string]any{"lifetimeLimit": int64(-1)}),
+		"lifetimeLimit must be a non-negative quantity")
+	deny("lifetimeLimit of 33 characters", create("lvl-longq.example.com", map[string]any{"lifetimeLimit": strings.Repeat("1", 33)}), "spec.lifetimeLimit")
+
+	team := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "opengpuaas.io/v1alpha1", "kind": "GPUTeam",
+		"metadata": map[string]any{"name": "lvl-team"},
+		"spec": map[string]any{"team": "lvl-team", "enabled": true, "pools": []any{
+			map[string]any{"pool": "p", "lifetimeLimit": int64(-1)},
+			map[string]any{"pool": "q", "lifetimeLimit": "-1"},
+		}},
+	}}
+	err := adminClient.Create(ctx, team)
+	deny("negative lifetime limits in a GPUTeam", err, "lifetimeLimit must be a non-negative quantity")
+	deny("negative lifetime limits in a GPUTeam", err, "should match")
+}

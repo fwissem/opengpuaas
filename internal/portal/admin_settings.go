@@ -173,7 +173,7 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, id auth.
 func (s *Server) handleAdminSettingsPreview(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
 	team, org := r.URL.Query().Get("team"), r.URL.Query().Get("org")
-	candidate, parseErr := teams.ParseKeys(team, org)
+	candidate, parseErr := teams.ParseKeys(team, org, "")
 	keys, params, metas, ok := s.settingsNamespaces(w, r)
 	if !ok {
 		return

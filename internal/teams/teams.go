@@ -33,22 +33,31 @@ const (
 	// default of a GPUPool the controller creates. "true" or "false"; absent
 	// means true.
 	ParamNewPoolsDefault = "newPoolsDefault"
+	// DefaultLevelKey is the level label key when a site sets none.
+	DefaultLevelKey = "opengpuaas.io/level"
+	// ParamLevelLabel holds the level label key, and ParamLevels the service
+	// levels, lowest first, comma-separated.
+	ParamLevelLabel = "levelLabel"
+	ParamLevels     = "levels"
 )
 
-// Keys are the label keys of the team and of the organisation.
+// Keys are the label keys of the team, the organisation and the service level.
 type Keys struct {
 	// Team is the team label key.
 	Team string
 	// Org is the organisation label key; empty means organisations are off.
 	Org string
+	// Level is the service level label key; empty means no namespace has a
+	// level.
+	Level string
 }
 
-// ParseKeys validates the two settings: both are Kubernetes label keys, with or without a prefix
-// (squad or opengpuaas.io/team), the team key is required, the organisation key is optional,
-// and they differ. A key with a prefix of kubernetes.io, k8s.io or openshift.io
+// ParseKeys validates the three settings: each is a Kubernetes label key, with or without a prefix
+// (squad or opengpuaas.io/team), the team key is required, the organisation and level keys are
+// optional, and the three differ. A key with a prefix of kubernetes.io, k8s.io or openshift.io
 // (or a subdomain of them) is refused: those are set by the platform on every
 // namespace, and such a key would make every namespace its own team.
-func ParseKeys(team, org string) (Keys, error) {
+func ParseKeys(team, org, level string) (Keys, error) {
 	if err := checkKey("team label", team); err != nil {
 		return Keys{}, err
 	}
@@ -60,7 +69,18 @@ func ParseKeys(team, org string) (Keys, error) {
 			return Keys{}, fmt.Errorf("the organisation label and the team label are both %q: they must differ", team)
 		}
 	}
-	return Keys{Team: team, Org: org}, nil
+	if level != "" {
+		if err := checkKey("level label", level); err != nil {
+			return Keys{}, err
+		}
+		switch level {
+		case team:
+			return Keys{}, fmt.Errorf("the level label %q is also the team label: they must differ", level)
+		case org:
+			return Keys{}, fmt.Errorf("the level label %q is also the organisation label: they must differ", level)
+		}
+	}
+	return Keys{Team: team, Org: org, Level: level}, nil
 }
 
 var reservedPrefixes = []string{"kubernetes.io", "k8s.io", "openshift.io"}
@@ -95,9 +115,18 @@ func (k Keys) OrgOf(labels map[string]string) string {
 	return labels[k.Org]
 }
 
-// Member is the team and organisation of one namespace. The zero Member is
-// "no team".
-type Member struct{ Team, Org string }
+// LevelOf returns the service level of a namespace with these labels: "" when
+// the level key is off, or the label is absent or empty.
+func (k Keys) LevelOf(labels map[string]string) string {
+	if k.Level == "" {
+		return ""
+	}
+	return labels[k.Level]
+}
+
+// Member is the team, organisation and service level of one namespace. The
+// zero Member is "no team".
+type Member struct{ Team, Org, Level string }
 
 // Teams is an immutable snapshot of the teams of a set of namespaces. The
 // zero value and a nil pointer are empty.
@@ -123,7 +152,7 @@ func Resolve(k Keys, nss []metav1.ObjectMeta) *Teams {
 			continue
 		}
 		org := k.OrgOf(n.Labels)
-		t.members[n.Name] = Member{Team: team, Org: org}
+		t.members[n.Name] = Member{Team: team, Org: org, Level: k.LevelOf(n.Labels)}
 		t.byTeam[team] = append(t.byTeam[team], n.Name)
 		if org != "" {
 			t.orgs[team] = append(t.orgs[team], org)

@@ -374,7 +374,7 @@ func collectQuota(ctx context.Context, src *stateSource, keys teams.Keys, nss []
 		ch <- prometheus.MustNewConstMetric(d, prometheus.GaugeValue, v, labels...)
 	}
 	for team := range names {
-		for _, a := range catalog.TeamPools(teams.Lookup(gts.Items, team)) {
+		for _, a := range catalog.TeamPools(teams.Lookup(gts.Items, team), pools.AnyLevel) {
 			used, _, by := quota.Usage(quota.Limits{Team: a.Limit, Caps: a.Caps}, held[a.Pool][team])
 			if a.Limit != nil {
 				gauge(teamQuotaLimitDesc, bytes(*a.Limit), team, a.Pool)

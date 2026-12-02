@@ -188,6 +188,85 @@ spec:
                     pattern: ^[a-zA-Z0-9]([-a-zA-Z0-9._:]*[a-zA-Z0-9])?(/[a-z0-9]([-a-z0-9._]*[a-z0-9])?)+@sha256:[a-f0-9]{64}$
                     type: string
                 type: object
+              levelLabel:
+                default: opengpuaas.io/level
+                description: |-
+                  LevelLabel is the namespace label key whose value is the namespace's
+                  GPU service level, one of levels. Set by a trusted party (the
+                  namespace-creation platform, a project template with a constant, a
+                  cluster administrator), never by the user. A label key, with or without
+                  a prefix, different from teamLabel and organisationLabel (a rule of
+                  this resource). The operator refuses (condition SpecValid false) a key
+                  that is not a label key or uses a reserved prefix of teamLabel; the API
+                  server does not check those. The operator writes it into the policy
+                  parameters and into the literal variable levelLabel.
+                maxLength: 317
+                type: string
+              levels:
+                default:
+                - name: default
+                  timedDefault: 72h
+                  timedMaximum: 720h
+                - name: gold
+                  timedDefault: 72h
+                  timedMaximum: 720h
+                - name: premium
+                  timedDefault: 72h
+                  timedMaximum: 720h
+                description: |-
+                  Levels are the service levels, lowest first: the first is where every
+                  namespace starts and opens the default pools; each next one adds the
+                  pools whose spec.level names it. The operator writes the names and
+                  each level's Timed durations into the policy parameters.
+                items:
+                  description: |-
+                    ServiceLevel is one GPU service level and the Timed durations of its
+                    namespaces.
+                  properties:
+                    name:
+                      description: Name is the value of the level label.
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
+                      type: string
+                    timedDefault:
+                      default: 72h
+                      description: |-
+                        TimedDefault is the duration the portal proposes for a Timed
+                        reservation, from 1m to 8760h.
+                      maxLength: 32
+                      pattern: ^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$
+                      type: string
+                      x-kubernetes-validations:
+                      - message: timedDefault must be between 1m and 8760h
+                        rule: duration(self) >= duration('1m') && duration(self) <=
+                          duration('8760h')
+                    timedMaximum:
+                      default: 720h
+                      description: |-
+                        TimedMaximum is the longest a Timed reservation may run, counted from
+                        its creation, from 1m to 8760h. A lower value applies to new requests
+                        and extensions only: running reservations keep their end date.
+                      maxLength: 32
+                      pattern: ^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$
+                      type: string
+                      x-kubernetes-validations:
+                      - message: timedMaximum must be between 1m and 8760h
+                        rule: duration(self) >= duration('1m') && duration(self) <=
+                          duration('8760h')
+                  required:
+                  - name
+                  type: object
+                  x-kubernetes-validations:
+                  - message: timedDefault must be at most timedMaximum
+                    rule: '!has(self.timedDefault) || !has(self.timedMaximum) || duration(self.timedDefault)
+                      <= duration(self.timedMaximum)'
+                maxItems: 8
+                minItems: 1
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               maxDuration:
                 default: 168h
                 description: MaxDuration is the longest duration an assignment may
@@ -560,6 +639,12 @@ spec:
               rule: '!has(self.organisationLabel) || size(self.organisationLabel)
                 == 0 || self.organisationLabel != ((!has(self.teamLabel) || size(self.teamLabel)
                 == 0) ? ''opengpuaas.io/team'' : self.teamLabel)'
+            - message: levelLabel must differ from teamLabel and organisationLabel
+              rule: '((!has(self.levelLabel) || size(self.levelLabel) == 0) ? ''opengpuaas.io/level''
+                : self.levelLabel) != ((!has(self.teamLabel) || size(self.teamLabel)
+                == 0) ? ''opengpuaas.io/team'' : self.teamLabel) && (!has(self.organisationLabel)
+                || ((!has(self.levelLabel) || size(self.levelLabel) == 0) ? ''opengpuaas.io/level''
+                : self.levelLabel) != self.organisationLabel)'
           status:
             description: OpenGPUaaSStatus is the observed state of the application.
             properties:
@@ -704,6 +789,85 @@ spec:
                         pattern: ^[a-zA-Z0-9]([-a-zA-Z0-9._:]*[a-zA-Z0-9])?(/[a-z0-9]([-a-z0-9._]*[a-z0-9])?)+@sha256:[a-f0-9]{64}$
                         type: string
                     type: object
+                  levelLabel:
+                    default: opengpuaas.io/level
+                    description: |-
+                      LevelLabel is the namespace label key whose value is the namespace's
+                      GPU service level, one of levels. Set by a trusted party (the
+                      namespace-creation platform, a project template with a constant, a
+                      cluster administrator), never by the user. A label key, with or without
+                      a prefix, different from teamLabel and organisationLabel (a rule of
+                      this resource). The operator refuses (condition SpecValid false) a key
+                      that is not a label key or uses a reserved prefix of teamLabel; the API
+                      server does not check those. The operator writes it into the policy
+                      parameters and into the literal variable levelLabel.
+                    maxLength: 317
+                    type: string
+                  levels:
+                    default:
+                    - name: default
+                      timedDefault: 72h
+                      timedMaximum: 720h
+                    - name: gold
+                      timedDefault: 72h
+                      timedMaximum: 720h
+                    - name: premium
+                      timedDefault: 72h
+                      timedMaximum: 720h
+                    description: |-
+                      Levels are the service levels, lowest first: the first is where every
+                      namespace starts and opens the default pools; each next one adds the
+                      pools whose spec.level names it. The operator writes the names and
+                      each level's Timed durations into the policy parameters.
+                    items:
+                      description: |-
+                        ServiceLevel is one GPU service level and the Timed durations of its
+                        namespaces.
+                      properties:
+                        name:
+                          description: Name is the value of the level label.
+                          maxLength: 63
+                          minLength: 1
+                          pattern: ^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
+                          type: string
+                        timedDefault:
+                          default: 72h
+                          description: |-
+                            TimedDefault is the duration the portal proposes for a Timed
+                            reservation, from 1m to 8760h.
+                          maxLength: 32
+                          pattern: ^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$
+                          type: string
+                          x-kubernetes-validations:
+                          - message: timedDefault must be between 1m and 8760h
+                            rule: duration(self) >= duration('1m') && duration(self)
+                              <= duration('8760h')
+                        timedMaximum:
+                          default: 720h
+                          description: |-
+                            TimedMaximum is the longest a Timed reservation may run, counted from
+                            its creation, from 1m to 8760h. A lower value applies to new requests
+                            and extensions only: running reservations keep their end date.
+                          maxLength: 32
+                          pattern: ^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$
+                          type: string
+                          x-kubernetes-validations:
+                          - message: timedMaximum must be between 1m and 8760h
+                            rule: duration(self) >= duration('1m') && duration(self)
+                              <= duration('8760h')
+                      required:
+                      - name
+                      type: object
+                      x-kubernetes-validations:
+                      - message: timedDefault must be at most timedMaximum
+                        rule: '!has(self.timedDefault) || !has(self.timedMaximum)
+                          || duration(self.timedDefault) <= duration(self.timedMaximum)'
+                    maxItems: 8
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
                   maxDuration:
                     default: 168h
                     description: MaxDuration is the longest duration an assignment
@@ -1077,6 +1241,13 @@ spec:
                   rule: '!has(self.organisationLabel) || size(self.organisationLabel)
                     == 0 || self.organisationLabel != ((!has(self.teamLabel) || size(self.teamLabel)
                     == 0) ? ''opengpuaas.io/team'' : self.teamLabel)'
+                - message: levelLabel must differ from teamLabel and organisationLabel
+                  rule: '((!has(self.levelLabel) || size(self.levelLabel) == 0) ?
+                    ''opengpuaas.io/level'' : self.levelLabel) != ((!has(self.teamLabel)
+                    || size(self.teamLabel) == 0) ? ''opengpuaas.io/team'' : self.teamLabel)
+                    && (!has(self.organisationLabel) || ((!has(self.levelLabel) ||
+                    size(self.levelLabel) == 0) ? ''opengpuaas.io/level'' : self.levelLabel)
+                    != self.organisationLabel)'
               conditions:
                 description: |-
                   Conditions report each part: WriteProtectionReady, SpecUntrusted,

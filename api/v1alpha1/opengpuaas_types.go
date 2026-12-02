@@ -14,6 +14,7 @@ const OpenGPUaaSName = "cluster"
 // operator renders deploy/base with these values.
 // +kubebuilder:validation:XValidation:rule="!has(self.defaultDuration) || (duration(self.defaultDuration) > duration('0s') && (!has(self.maxDuration) || duration(self.defaultDuration) <= duration(self.maxDuration)))",message="defaultDuration must be positive and at most maxDuration"
 // +kubebuilder:validation:XValidation:rule="!has(self.organisationLabel) || size(self.organisationLabel) == 0 || self.organisationLabel != ((!has(self.teamLabel) || size(self.teamLabel) == 0) ? 'opengpuaas.io/team' : self.teamLabel)",message="organisationLabel must differ from teamLabel"
+// +kubebuilder:validation:XValidation:rule="((!has(self.levelLabel) || size(self.levelLabel) == 0) ? 'opengpuaas.io/level' : self.levelLabel) != ((!has(self.teamLabel) || size(self.teamLabel) == 0) ? 'opengpuaas.io/team' : self.teamLabel) && (!has(self.organisationLabel) || ((!has(self.levelLabel) || size(self.levelLabel) == 0) ? 'opengpuaas.io/level' : self.levelLabel) != self.organisationLabel)",message="levelLabel must differ from teamLabel and organisationLabel"
 type OpenGPUaaSSpec struct {
 	// Namespace is the application's namespace. It cannot be changed after
 	// creation and may not be a system namespace. It must not exist yet, or
@@ -103,6 +104,32 @@ type OpenGPUaaSSpec struct {
 	// +kubebuilder:default=true
 	NewPoolsDefault *bool `json:"newPoolsDefault,omitempty"`
 
+	// LevelLabel is the namespace label key whose value is the namespace's
+	// GPU service level, one of levels. Set by a trusted party (the
+	// namespace-creation platform, a project template with a constant, a
+	// cluster administrator), never by the user. A label key, with or without
+	// a prefix, different from teamLabel and organisationLabel (a rule of
+	// this resource). The operator refuses (condition SpecValid false) a key
+	// that is not a label key or uses a reserved prefix of teamLabel; the API
+	// server does not check those. The operator writes it into the policy
+	// parameters and into the literal variable levelLabel.
+	// +optional
+	// +kubebuilder:default="opengpuaas.io/level"
+	// +kubebuilder:validation:MaxLength=317
+	LevelLabel string `json:"levelLabel,omitempty"`
+
+	// Levels are the service levels, lowest first: the first is where every
+	// namespace starts and opens the default pools; each next one adds the
+	// pools whose spec.level names it. The operator writes the names and
+	// each level's Timed durations into the policy parameters.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=8
+	// +kubebuilder:default={{name: "default", timedDefault: "72h", timedMaximum: "720h"},{name: "gold", timedDefault: "72h", timedMaximum: "720h"},{name: "premium", timedDefault: "72h", timedMaximum: "720h"}}
+	Levels []ServiceLevel `json:"levels,omitempty"`
+
 	// MaxDuration is the longest duration an assignment may request.
 	// +optional
 	// +kubebuilder:default="168h"
@@ -174,6 +201,41 @@ type OpenGPUaaSIdle struct {
 	// +kubebuilder:validation:MaxLength=32
 	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1m') && duration(self) <= duration('720h')",message="idle.threshold must be from 1m to 720h"
 	Threshold *metav1.Duration `json:"threshold,omitempty"`
+}
+
+// MaxServiceLevels bounds OpenGPUaaS spec.levels (the CRD's MaxItems) and the
+// levels the parameters may name.
+const MaxServiceLevels = 8
+
+// ServiceLevel is one GPU service level and the Timed durations of its
+// namespaces.
+// +kubebuilder:validation:XValidation:rule="!has(self.timedDefault) || !has(self.timedMaximum) || duration(self.timedDefault) <= duration(self.timedMaximum)",message="timedDefault must be at most timedMaximum"
+type ServiceLevel struct {
+	// Name is the value of the level label.
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$`
+	Name string `json:"name"`
+	// TimedDefault is the duration the portal proposes for a Timed
+	// reservation, from 1m to 8760h.
+	// +optional
+	// +kubebuilder:default="72h"
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:Pattern=`^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1m') && duration(self) <= duration('8760h')",message="timedDefault must be between 1m and 8760h"
+	TimedDefault *metav1.Duration `json:"timedDefault,omitempty"`
+	// TimedMaximum is the longest a Timed reservation may run, counted from
+	// its creation, from 1m to 8760h. A lower value applies to new requests
+	// and extensions only: running reservations keep their end date.
+	// +optional
+	// +kubebuilder:default="720h"
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:Pattern=`^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$`
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1m') && duration(self) <= duration('8760h')",message="timedMaximum must be between 1m and 8760h"
+	TimedMaximum *metav1.Duration `json:"timedMaximum,omitempty"`
 }
 
 // OpenGPUaaSImages are the application's images, by digest.

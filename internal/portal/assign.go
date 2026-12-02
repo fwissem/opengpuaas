@@ -608,7 +608,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		Spec: v1alpha1.GPUReservationSpec{
 			Pool:      page.Pool,
 			Memory:    size.quantity.DeepCopy(),
-			Duration:  metav1.Duration{Duration: d},
+			Duration:  &metav1.Duration{Duration: d},
 			Requester: id.User,
 		},
 	}
@@ -931,7 +931,7 @@ func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth
 	before := ga.DeepCopy()
 	// The optimistic lock on the version just read: a change between this
 	// read and the patch is refused (409), not overwritten.
-	ga.Spec.Duration = metav1.Duration{Duration: d}
+	ga.Spec.Duration = &metav1.Duration{Duration: d}
 	err = s.kube.Patch(r.Context(), ga, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 	if err != nil {
 		if apierrors.IsConflict(err) {

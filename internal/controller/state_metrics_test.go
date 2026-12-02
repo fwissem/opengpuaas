@@ -469,7 +469,7 @@ func TestTimeToReservedObservedOnce(t *testing.T) {
 
 	// A later reconcile: the renewal is written, the count stays.
 	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
-		g.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour}
+		g.Spec.Duration = &metav1.Duration{Duration: 2 * time.Hour}
 	}); err != nil {
 		t.Fatalf("renew: %v", err)
 	}

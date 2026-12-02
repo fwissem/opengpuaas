@@ -38,7 +38,7 @@ func TestPreflightTeamKeysParity(t *testing.T) {
 		"name ends with a dash":      {"example.com/team-", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := teams.ParseKeys(c.team, c.org)
+			_, err := teams.ParseKeys(c.team, c.org, "")
 			got := strings.TrimSpace(runAwk(t, program, c.team+"\n"+c.org+"\n"))
 			if (got == "ok") != (err == nil) || (err != nil && !strings.HasPrefix(got, "bad ")) {
 				t.Errorf("preflight says %q, ParseKeys(%q, %q) says %v", got, c.team, c.org, err)

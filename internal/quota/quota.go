@@ -22,6 +22,16 @@ const maxListed = 10
 type Holding struct {
 	Namespace string
 	Memory    resource.Quantity
+	// Lifetime: an active Lifetime reservation. It counts against the team
+	// quota as every holding does, and also against the lifetime limit.
+	Lifetime bool
+}
+
+// HoldingOf is the holding of a reservation, the one place every holding is
+// built: its namespace and spec.memory; lifetime says whether it is an
+// active Lifetime (reservation.LifetimeActive; false until 7k3 activates any).
+func HoldingOf(ga *v1alpha1.GPUReservation, lifetime bool) Holding {
+	return Holding{Namespace: ga.Namespace, Memory: ga.Spec.Memory.DeepCopy(), Lifetime: lifetime}
 }
 
 // Limits are the resolved limits of a team in a pool.
@@ -48,7 +58,8 @@ type NamespaceUse struct {
 // Decision is the outcome of Check.
 type Decision struct {
 	Allowed bool
-	// Reason is empty when allowed, else v1alpha1.ReasonOverQuota or v1alpha1.ReasonOverNamespaceCap.
+	// Reason is empty when allowed, else v1alpha1.ReasonOverQuota or v1alpha1.ReasonOverNamespaceCap
+	// (Check), or v1alpha1.ReasonOverLifetimeLimit (LifetimeCheck).
 	Reason string
 	// Used and Limit are the team's figures for OverQuota and the
 	// namespace's for OverNamespaceCap; Used is before the request.
@@ -81,6 +92,23 @@ func Check(r Request, l Limits, held []Holding) Decision {
 		if exceeds(own, r.Memory, c) {
 			d.Allowed, d.Reason, d.Used, d.Limit = false, v1alpha1.ReasonOverNamespaceCap, own, c.DeepCopy()
 		}
+	}
+	return d
+}
+
+// LifetimeCheck decides the activation of an approved Lifetime request: Check's
+// arithmetic over the active Lifetime holdings only, against the team's
+// lifetime limit (0 refuses). The reason of a refusal is OverLifetimeLimit.
+func LifetimeCheck(r Request, limit resource.Quantity, held []Holding) Decision {
+	var lifetime []Holding
+	for _, h := range held {
+		if h.Lifetime {
+			lifetime = append(lifetime, h)
+		}
+	}
+	d := Check(r, Limits{Team: &limit}, lifetime)
+	if !d.Allowed {
+		d.Reason = v1alpha1.ReasonOverLifetimeLimit
 	}
 	return d
 }
@@ -136,6 +164,11 @@ func (d Decision) Message(r Request) string {
 		return fmt.Sprintf("namespace %s is capped at %s in pool %s by team %s: it holds %s; "+
 			"this request of %s would bring it to %s.",
 			r.Namespace, d.Limit.String(), r.Pool, r.Team, d.Used.String(), r.Memory.String(), after.String())
+	case v1alpha1.ReasonOverLifetimeLimit:
+		return fmt.Sprintf("team %s is at its lifetime limit in pool %s: active Lifetime reservations hold %s of %s; "+
+			"this one of %s would bring them to %s. It keeps running as Timed until an administrator raises the limit "+
+			"or another Lifetime is released.",
+			r.Team, r.Pool, d.Used.String(), d.Limit.String(), r.Memory.String(), after.String())
 	}
 	return ""
 }

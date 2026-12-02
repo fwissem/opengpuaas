@@ -5,7 +5,54 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// ReservationKind says how a reservation ends: Timed runs to an end date the
+// user may extend up to his level's maximum; Lifetime never expires once an
+// administrator approved it (until then it runs as Timed with its duration).
+// +kubebuilder:validation:Enum=Timed;Lifetime
+type ReservationKind string
+
+const (
+	// KindTimed runs to its creation plus spec.duration.
+	KindTimed ReservationKind = "Timed"
+	// KindLifetime is a request for a reservation that never expires: it
+	// runs as Timed until an administrator approves it and it fits the
+	// team's lifetime limit.
+	KindLifetime ReservationKind = "Lifetime"
+)
+
+// ApprovalDecision is an administrator's decision on a Lifetime request.
+// +kubebuilder:validation:Enum=Approved;Refused
+type ApprovalDecision string
+
+const (
+	// DecisionApproved approves a Lifetime request.
+	DecisionApproved ApprovalDecision = "Approved"
+	// DecisionRefused refuses it: the reservation keeps running as Timed.
+	DecisionRefused ApprovalDecision = "Refused"
+)
+
+// Approval is an administrator's decision on a Lifetime request. It is final.
+// +kubebuilder:validation:XValidation:rule="self.decision == 'Approved' || (has(self.reason) && size(self.reason) > 0)",message="a refusal needs a reason"
+type Approval struct {
+	// +kubebuilder:validation:Required
+	Decision ApprovalDecision `json:"decision"`
+	// By is the administrator's user name.
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	By string `json:"by"`
+	// Reason is shown to the requester; required for Refused.
+	// +optional
+	// +kubebuilder:validation:MaxLength=200
+	// +kubebuilder:validation:Pattern=`^[^\x00-\x1f\x7f-\x9f\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}\x{FEFF}]*$`
+	Reason string `json:"reason,omitempty"`
+}
+
 // GPUReservationSpec is the desired state of a GPUReservation.
+// +kubebuilder:validation:XValidation:rule="has(self.duration)",message="a reservation needs a duration; a Lifetime request runs as Timed with it until an administrator approves it"
+// +kubebuilder:validation:XValidation:rule="!has(self.approval) || self.kind == 'Lifetime'",message="only a Lifetime request is approved or refused"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.approval) || (has(self.approval) && self.approval == oldSelf.approval)",message="an approval decision is final: delete the reservation instead"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.approval) || self.kind == oldSelf.kind",message="the kind cannot change after an administrator decided"
 type GPUReservationSpec struct {
 	// Pool is the GPU pool to assign from: the name of the DeviceClass that
 	// groups the cards of one model. The controller accepts only the pools it
@@ -24,18 +71,33 @@ type GPUReservationSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="memory is immutable"
 	Memory resource.Quantity `json:"memory"`
 
-	// Duration is how long the assignment is valid, for example 72h. The
-	// limits of the namespace apply. It may be changed to renew the assignment.
-	// +kubebuilder:validation:Required
+	// Kind is Timed (the default) or Lifetime (a request until an
+	// administrator decides). It may change from Timed to Lifetime (a
+	// request) and back (withdrawn) until a decision.
+	// +optional
+	// +kubebuilder:default=Timed
+	Kind ReservationKind `json:"kind,omitempty"`
+
+	// Duration is how long the assignment is valid, counted from its
+	// creation, for example 72h. The limits of the namespace apply. A longer
+	// value renews the assignment, a shorter one shortens it. Required for
+	// both kinds (a rule on the spec); ignored once a Lifetime is active.
+	// +optional
 	// +kubebuilder:validation:Type=string
 	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="duration must be positive"
-	Duration metav1.Duration `json:"duration"`
+	Duration *metav1.Duration `json:"duration,omitempty"`
 
 	// Requester records who asked for the assignment. It is set by the portal
 	// or written by the author of the manifest.
 	// +optional
 	// +kubebuilder:validation:MaxLength=253
 	Requester string `json:"requester,omitempty"`
+
+	// Approval is an administrator's decision on a Lifetime request: only the
+	// portal (for a holder of the administrator marker, on update) and
+	// cluster administrators set it. It cannot change once set.
+	// +optional
+	Approval *Approval `json:"approval,omitempty"`
 }
 
 // GPUReservationPhase is the lifecycle phase of a GPUReservation.
@@ -78,7 +140,8 @@ const (
 	ConditionPoolEnabled = "PoolEnabled"
 	// ConditionPoolAccess tells whether the pool is open to the assignment's
 	// team: a default pool the team has not switched off, or a pool granted
-	// to it. True (PoolOpen); False (SwitchedOff, NotGranted); Unknown
+	// to it. True (PoolOpen); False (SwitchedOff, NotGranted, NoLevel,
+	// BelowLevel); Unknown
 	// (AccessUnreadable) while the GPUPool or GPUTeam list cannot be read.
 	// Set on admitted assignments only. Renewal is held while it is False.
 	ConditionPoolAccess = "PoolAccess"
@@ -87,6 +150,18 @@ const (
 	// OverNamespaceCap when the namespace's own cap is passed). Renewal is
 	// held while it is False.
 	ConditionWithinQuota = "WithinQuota"
+	// ConditionLifetime is set on kind Lifetime only. True (LifetimeActive):
+	// approved and activated within the team's lifetime limit, it never
+	// expires. False: AwaitingApproval, ApprovalRefused, OverLifetimeLimit
+	// (approved, no room yet) or NotRenewable (approved while a team, pool or
+	// level rule is broken); it runs as Timed meanwhile.
+	ConditionLifetime = "Lifetime"
+	// ConditionDurationAllowed tells whether spec.duration is within the
+	// maximum of the namespace's level. True (WithinMaximum); False
+	// (MaximumLowered: the reservation keeps its end date and cannot be
+	// extended); Unknown (SettingsUnreadable). Set on admitted reservations
+	// that are not active Lifetimes. Renewal is held while it is not True.
+	ConditionDurationAllowed = "DurationAllowed"
 	// ConditionIdle tells whether the reservation's GPU has had no activity
 	// for the idle threshold (the setting idleThreshold). True (NoActivity);
 	// False (Active); Unknown (SourceUnavailable) while its usage cannot be
@@ -222,6 +297,42 @@ const (
 	// ReasonShortened is the reason of the Normal event recorded when a
 	// change of spec.duration moves the expiry earlier.
 	ReasonShortened = "Shortened"
+	// ReasonNoLevel means the namespace carries no GPU service level, or one
+	// that is not configured: a new reservation is refused (condition
+	// Reserved, phase Failed); for an admitted one it is the PoolAccess False
+	// reason, and it cannot be renewed.
+	ReasonNoLevel = "NoLevel"
+	// ReasonBelowLevel (PoolAccess False) means the pool opens at a higher
+	// service level than the namespace's, and the team was not granted it.
+	ReasonBelowLevel = "BelowLevel"
+	// ReasonLifetimeActive (Lifetime True) means an administrator approved
+	// the Lifetime request and it fits the team's lifetime limit: it never
+	// expires.
+	ReasonLifetimeActive = "LifetimeActive"
+	// ReasonAwaitingApproval (Lifetime False) means no administrator has
+	// decided yet: it runs as Timed until its end date meanwhile.
+	ReasonAwaitingApproval = "AwaitingApproval"
+	// ReasonApprovalRefused (Lifetime False) means an administrator refused
+	// the request (the message is the reason): it runs as Timed to its end.
+	ReasonApprovalRefused = "ApprovalRefused"
+	// ReasonOverLifetimeLimit means the team's active Lifetime reservations
+	// in the pool leave no room: an approved request runs as Timed until
+	// there is (Lifetime False); on an active Lifetime after the limit was
+	// lowered it is information only (WithinQuota False).
+	ReasonOverLifetimeLimit = "OverLifetimeLimit"
+	// ReasonNotRenewable (Lifetime False) means the request was approved
+	// while a team, pool or level rule is broken; the message names the rule.
+	ReasonNotRenewable = "NotRenewable"
+	// ReasonWithinMaximum (DurationAllowed True) means spec.duration is
+	// within the maximum of the namespace's level.
+	ReasonWithinMaximum = "WithinMaximum"
+	// ReasonMaximumLowered (DurationAllowed False) means spec.duration is
+	// above the level's current maximum: the reservation keeps its end date
+	// and cannot be extended.
+	ReasonMaximumLowered = "MaximumLowered"
+	// ReasonNoExpiry (Expired False) means the reservation is an active
+	// Lifetime: it has no end date.
+	ReasonNoExpiry = "NoExpiry"
 	// ReasonStoppingPods means the assignment's deletion date has passed
 	// and the controller is stopping the pods that still use its claim
 	// (condition Released false), before it releases the claim.
@@ -379,6 +490,8 @@ type GPUReservationUsage struct {
 // +kubebuilder:resource:shortName=gpur
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Team",type=string,JSONPath=`.status.team`
+// +kubebuilder:printcolumn:name="Kind",type=string,JSONPath=`.spec.kind`
+// +kubebuilder:printcolumn:name="Approval",type=string,JSONPath=`.spec.approval.decision`,priority=1
 // +kubebuilder:printcolumn:name="Pool",type=string,JSONPath=`.spec.pool`
 // +kubebuilder:printcolumn:name="Memory",type=string,JSONPath=`.spec.memory`
 // +kubebuilder:printcolumn:name="Model",type=string,JSONPath=`.status.model`,priority=1
