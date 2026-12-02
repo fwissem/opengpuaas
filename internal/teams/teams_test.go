@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -190,5 +191,86 @@ func TestLookup(t *testing.T) {
 	}
 	if p := Lookup(objs, "X"); p.Enabled || !p.Conflict || !slices.Equal(p.Objects, []string{"x1", "x2"}) {
 		t.Errorf("duplicates resolve to the most restrictive: %+v", p)
+	}
+}
+
+func withPools(o v1alpha1.GPUTeam, pools ...v1alpha1.TeamPool) v1alpha1.GPUTeam {
+	o.Spec.Pools = pools
+	return o
+}
+
+func TestLookupPools(t *testing.T) {
+	q := func(s string) *resource.Quantity { r := resource.MustParse(s); return &r }
+	capOf := func(ns, mem string) v1alpha1.NamespaceCap {
+		return v1alpha1.NamespaceCap{Namespace: ns, Memory: resource.MustParse(mem)}
+	}
+	for name, c := range map[string]struct {
+		objs []v1alpha1.GPUTeam
+		want PoolPolicy
+	}{
+		"one object": {
+			[]v1alpha1.GPUTeam{withPools(team("a", "x", true), v1alpha1.TeamPool{Pool: "p", Access: v1alpha1.PoolAccessOn, Quota: q("20Gi"), NamespaceCaps: []v1alpha1.NamespaceCap{capOf("n1", "10Gi")}})},
+			PoolPolicy{Access: v1alpha1.PoolAccessOn, Quota: q("20Gi"), Caps: map[string]resource.Quantity{"n1": resource.MustParse("10Gi")}},
+		},
+		"off beats on": {
+			[]v1alpha1.GPUTeam{
+				withPools(team("a", "x", true), v1alpha1.TeamPool{Pool: "p", Access: v1alpha1.PoolAccessOn}),
+				withPools(team("b.1", "x", true), v1alpha1.TeamPool{Pool: "p", Access: v1alpha1.PoolAccessOff}),
+			},
+			PoolPolicy{Access: v1alpha1.PoolAccessOff},
+		},
+		"empty beats on": {
+			[]v1alpha1.GPUTeam{
+				withPools(team("a", "x", true), v1alpha1.TeamPool{Pool: "p", Access: v1alpha1.PoolAccessOn}),
+				withPools(team("b.1", "x", true), v1alpha1.TeamPool{Pool: "p"}),
+			},
+			PoolPolicy{},
+		},
+		"an object that does not list the pool counts as empty": {
+			[]v1alpha1.GPUTeam{
+				withPools(team("a", "x", true), v1alpha1.TeamPool{Pool: "p", Access: v1alpha1.PoolAccessOn}),
+				team("b.1", "x", true),
+			},
+			PoolPolicy{},
+		},
+		"smallest quota and cap": {
+			[]v1alpha1.GPUTeam{
+				withPools(team("a", "x", true), v1alpha1.TeamPool{Pool: "p", Quota: q("40Gi"), NamespaceCaps: []v1alpha1.NamespaceCap{capOf("n1", "10Gi"), capOf("n2", "5Gi")}}),
+				withPools(team("b.1", "x", true), v1alpha1.TeamPool{Pool: "p", Quota: q("20Gi"), NamespaceCaps: []v1alpha1.NamespaceCap{capOf("n1", "20Gi")}}),
+			},
+			PoolPolicy{Quota: q("20Gi"), Caps: map[string]resource.Quantity{"n1": resource.MustParse("10Gi"), "n2": resource.MustParse("5Gi")}},
+		},
+		"a quota on one object only still applies": {
+			[]v1alpha1.GPUTeam{
+				withPools(team("a", "x", true), v1alpha1.TeamPool{Pool: "p"}),
+				withPools(team("b.1", "x", true), v1alpha1.TeamPool{Pool: "p", Quota: q("8Gi")}),
+			},
+			PoolPolicy{Quota: q("8Gi")},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := Lookup(c.objs, "x").Pools["p"]
+			if got.Access != c.want.Access {
+				t.Errorf("access %q, want %q", got.Access, c.want.Access)
+			}
+			if (got.Quota == nil) != (c.want.Quota == nil) || (got.Quota != nil && got.Quota.Cmp(*c.want.Quota) != 0) {
+				t.Errorf("quota %v, want %v", got.Quota, c.want.Quota)
+			}
+			if len(got.Caps) != len(c.want.Caps) {
+				t.Fatalf("caps %v, want %v", got.Caps, c.want.Caps)
+			}
+			for ns, w := range c.want.Caps {
+				if g := got.Caps[ns]; g.Cmp(w) != 0 {
+					t.Errorf("cap %s = %v, want %v", ns, g.String(), w.String())
+				}
+			}
+		})
+	}
+}
+
+func TestLookupPoolsOfOtherTeamsAreIgnored(t *testing.T) {
+	o := withPools(team("other", "y", true), v1alpha1.TeamPool{Pool: "p", Access: v1alpha1.PoolAccessOff})
+	if got := Lookup([]v1alpha1.GPUTeam{o}, "x").Pools; len(got) != 0 {
+		t.Errorf("pools %v", got)
 	}
 }

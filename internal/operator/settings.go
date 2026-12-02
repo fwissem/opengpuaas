@@ -65,8 +65,10 @@ type Settings struct {
 	PositionAttribute     string
 	TeamLabel             string
 	OrganisationLabel     string
-	MaxDuration           time.Duration
-	DefaultDuration       time.Duration
+	// NewPoolsDefault is the default of a GPUPool the controller creates.
+	NewPoolsDefault bool
+	MaxDuration     time.Duration
+	DefaultDuration time.Duration
 	// ExpiryGrace nil leaves the controller's default (no argument).
 	ExpiryGrace         *time.Duration
 	Packing             string
@@ -107,6 +109,7 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 		PositionAttribute:     DefaultPositionAttribute,
 		TeamLabel:             or(spec.TeamLabel, DefaultTeamLabel),
 		OrganisationLabel:     spec.OrganisationLabel,
+		NewPoolsDefault:       true,
 		MaxDuration:           DefaultMaxDuration,
 		DefaultDuration:       DefaultDefaultDuration,
 		Packing:               or(spec.Placement.Packing, DefaultPacking),
@@ -142,6 +145,9 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 	if spec.ExpiryGrace != nil {
 		g := spec.ExpiryGrace.Duration
 		s.ExpiryGrace = &g
+	}
+	if spec.NewPoolsDefault != nil {
+		s.NewPoolsDefault = *spec.NewPoolsDefault
 	}
 	p := spec.Placement
 	if p.SerializePerPool != nil {

@@ -1,6 +1,7 @@
 package v1alpha1
 
 import (
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -57,10 +58,108 @@ type GPUTeamSpec struct {
 	// +kubebuilder:default=true
 	Enabled bool `json:"enabled"`
 
-	// HOOKS of later steps, not part of this one:
-	//   step 6: Pools []TeamPool (pool, enabled, granted, quota) and
-	//           NamespaceCaps []NamespaceCap (namespace, pool, memory);
-	//   step 7: TeamPool.productionQuota.
+	// Pools are the team's settings per pool; a pool not listed follows its
+	// GPUPool.
+	// +optional
+	// +listType=map
+	// +listMapKey=pool
+	// +kubebuilder:validation:MaxItems=64
+	Pools []TeamPool `json:"pools,omitempty"`
+
+	// HOOK step 7: TeamPool.productionQuota.
+}
+
+// PoolAccess is a team's access setting for one pool.
+type PoolAccess string
+
+const (
+	// PoolAccessOn opens the pool to the team whatever its default
+	// (granted).
+	PoolAccessOn PoolAccess = "On"
+	// PoolAccessOff closes the pool to the team whatever its default
+	// (switched off).
+	PoolAccessOff PoolAccess = "Off"
+)
+
+// Access values of PoolUsage: how the team's access to the pool resolved.
+const (
+	UsageAccessDefault     = "Default"
+	UsageAccessGranted     = "Granted"
+	UsageAccessSwitchedOff = "SwitchedOff"
+	UsageAccessNotGranted  = "NotGranted"
+)
+
+// TeamPool is the settings of one team for one pool.
+type TeamPool struct {
+	// Pool is the name of the GPUPool.
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	Pool string `json:"pool"`
+
+	// Access: On opens the pool to the team whatever its default; Off closes
+	// it whatever its default; absent follows the default of the pool.
+	// +optional
+	// +kubebuilder:validation:Enum=On;Off
+	Access PoolAccess `json:"access,omitempty"`
+
+	// Quota overrides the teamQuota of the pool for this team.
+	// +optional
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:Pattern=`^\+?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$`
+	// +kubebuilder:validation:XValidation:rule="type(self) != int || self >= 0",message="quota must be a non-negative quantity"
+	Quota *resource.Quantity `json:"quota,omitempty"`
+
+	// NamespaceCaps limit single namespaces of the team inside its quota; a
+	// cap never raises the team quota. A cap on a namespace outside the team
+	// is ignored.
+	// +optional
+	// +listType=map
+	// +listMapKey=namespace
+	// +kubebuilder:validation:MaxItems=256
+	NamespaceCaps []NamespaceCap `json:"namespaceCaps,omitempty"`
+}
+
+// NamespaceCap limits the GPU memory one namespace may hold in a pool.
+type NamespaceCap struct {
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	Namespace string `json:"namespace"`
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:Pattern=`^\+?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$`
+	// +kubebuilder:validation:XValidation:rule="type(self) != int || self >= 0",message="memory must be a non-negative quantity"
+	Memory resource.Quantity `json:"memory"`
+}
+
+// PoolUsage is a team's access to one listed pool and what it holds there.
+type PoolUsage struct {
+	Pool string `json:"pool"`
+	// Open: default or granted, and not switched off for the team. The team
+	// and pool switches (spec.enabled) are reported apart.
+	Open bool `json:"open"`
+	// +kubebuilder:validation:Enum=Default;Granted;SwitchedOff;NotGranted
+	Access string `json:"access"`
+	// Limit is the team's limit in the pool; absent: no limit.
+	// +optional
+	Limit *resource.Quantity `json:"limit,omitempty"`
+	Used  resource.Quantity  `json:"used"`
+	// Namespaces holds the namespaces that hold memory or are capped.
+	// +optional
+	// +listType=map
+	// +listMapKey=namespace
+	// +kubebuilder:validation:MaxItems=1024
+	Namespaces []NamespaceUsage `json:"namespaces,omitempty"`
+}
+
+// NamespaceUsage is one namespace's holdings in a pool.
+type NamespaceUsage struct {
+	Namespace string            `json:"namespace"`
+	Used      resource.Quantity `json:"used"`
+	// +optional
+	Cap *resource.Quantity `json:"cap,omitempty"`
 }
 
 // GPUTeamStatus is the observed state of a GPUTeam, written by the controller.
@@ -92,7 +191,15 @@ type GPUTeamStatus struct {
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
-	// HOOK step 6: Usage []PoolUsage and OverQuota.
+	// Usage is per listed pool: the team's access as resolved and its usage.
+	// +optional
+	// +listType=map
+	// +listMapKey=pool
+	// +kubebuilder:validation:MaxItems=64
+	Usage []PoolUsage `json:"usage,omitempty"`
+	// OverQuota is true while the team holds more than its limit in any pool.
+	// +optional
+	OverQuota bool `json:"overQuota"`
 }
 
 // GPUTeam holds the settings of one team. The controller creates none: a team
@@ -104,6 +211,9 @@ type GPUTeamStatus struct {
 // +kubebuilder:printcolumn:name="Team",type=string,JSONPath=`.spec.team`
 // +kubebuilder:printcolumn:name="Enabled",type=boolean,JSONPath=`.spec.enabled`
 // +kubebuilder:printcolumn:name="Namespaces",type=integer,JSONPath=`.status.namespaceCount`
+// +kubebuilder:printcolumn:name="Over quota",type=boolean,JSONPath=`.status.overQuota`
+// +kubebuilder:printcolumn:name="Open pools",type=string,JSONPath=`.status.usage[?(@.open==true)].pool`,priority=1
+// +kubebuilder:printcolumn:name="Switched off",type=string,JSONPath=`.spec.pools[?(@.access=="Off")].pool`,priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 type GPUTeam struct {
 	metav1.TypeMeta   `json:",inline"`

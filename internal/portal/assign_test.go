@@ -55,13 +55,16 @@ type fakeKube struct {
 
 	// For the Admin view (admin_test.go). clusterWide allows listing the
 	// assignments of every namespace, which only the Admin view does.
-	clusterWide   bool
-	events        []corev1.Event
-	eventsErr     error
-	recorded      []*corev1.Event
-	quotaPatches  []string
-	quotasDeleted []client.DeleteOptions
-	listOpts      []*client.ListOptions
+	clusterWide bool
+	events      []corev1.Event
+	eventsErr   error
+	// quotasListErr and reservationsListErr fail the lists of those kinds.
+	quotasListErr       error
+	reservationsListErr error
+	recorded            []*corev1.Event
+	quotaPatches        []string
+	quotasDeleted       []client.DeleteOptions
+	listOpts            []*client.ListOptions
 	// listKinds counts the lists by Go type and namespace ("" for all).
 	listKinds map[string]int
 	// listErrs makes the lists of a Go type ("%T" of the list) fail.
@@ -213,6 +216,9 @@ func (k *fakeKube) List(_ context.Context, list client.ObjectList, opts ...clien
 	}
 	switch l := list.(type) {
 	case *corev1.ResourceQuotaList:
+		if k.quotasListErr != nil {
+			return k.quotasListErr
+		}
 		l.Items = nil
 		for _, q := range k.quotas {
 			if o.Namespace == "" || q.Namespace == o.Namespace {
@@ -220,8 +226,8 @@ func (k *fakeKube) List(_ context.Context, list client.ObjectList, opts ...clien
 			}
 		}
 	case *v1alpha1.GPUReservationList:
-		if o.Namespace == "" && !k.clusterWide {
-			return errors.New("the portal lists assignments per namespace only")
+		if k.reservationsListErr != nil {
+			return k.reservationsListErr
 		}
 		l.Items = nil
 		for _, a := range k.assignments {

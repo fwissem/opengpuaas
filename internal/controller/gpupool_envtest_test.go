@@ -234,11 +234,7 @@ func TestGPUPoolSizesClearedAfterGrace(t *testing.T) {
 // Nothing is written when nothing changed: the object's resourceVersion stays.
 func TestGPUPoolNoWriteWhenUnchanged(t *testing.T) {
 	waitGPUPool(t, testDeviceClass, "GPUPool published", func(gp *v1alpha1.GPUPool) bool { return sizesAre(gp, "20Gi", "80Gi") })
-	time.Sleep(3 * sizesDebounce) // let a publication in flight finish
-	before, err := getGPUPool(testCtx(t), testDeviceClass)
-	if err != nil {
-		t.Fatal(err)
-	}
+	before := settledGPUPool(t, testDeviceClass)
 	publishOnce(t)
 	after, err := getGPUPool(testCtx(t), testDeviceClass)
 	if err != nil {
@@ -246,6 +242,35 @@ func TestGPUPoolNoWriteWhenUnchanged(t *testing.T) {
 	}
 	if before.ResourceVersion != after.ResourceVersion || !equality.Semantic.DeepEqual(before.Status, after.Status) {
 		t.Errorf("a publication with nothing new wrote: resourceVersion %s to %s", before.ResourceVersion, after.ResourceVersion)
+	}
+}
+
+// settledGPUPool returns the pool once its resourceVersion has stayed the
+// same for three debounce intervals: no publication of the manager's
+// publisher is in flight any more. Nothing else shows that a run that writes
+// nothing has finished, so the window is bounded by it and by waitTimeout.
+// It polls four times per debounce interval, not at pollEvery: the window is
+// seconds long and every poll is an API call.
+func settledGPUPool(t *testing.T, name string) *v1alpha1.GPUPool {
+	t.Helper()
+	var settled *v1alpha1.GPUPool
+	var since time.Time
+	deadline := time.Now().Add(waitTimeout)
+	for {
+		gp, err := getGPUPool(testCtx(t), name)
+		if err != nil {
+			t.Fatalf("the GPUPool settled: %v", err)
+		}
+		if settled == nil || settled.ResourceVersion != gp.ResourceVersion {
+			settled, since = gp, time.Now()
+		}
+		if time.Since(since) >= 3*sizesDebounce {
+			return settled
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the GPUPool did not settle within %s; resourceVersion %s", waitTimeout, gp.ResourceVersion)
+		}
+		time.Sleep(sizesDebounce / 4)
 	}
 }
 
@@ -294,7 +319,7 @@ func (w recordingStatus) Patch(ctx context.Context, obj client.Object, patch cli
 // next resync.
 func TestGPUPoolForeignStatusEditIsRepaired(t *testing.T) {
 	waitGPUPool(t, testDeviceClass, "GPUPool published", func(gp *v1alpha1.GPUPool) bool { return sizesAre(gp, "20Gi", "80Gi") })
-	time.Sleep(3 * sizesDebounce) // let a publication in flight finish
+	settledGPUPool(t, testDeviceClass)
 	body := mustJSON(map[string]any{"status": map[string]any{"sizes": []string{"1Gi"}}})
 	err := adminClient.Status().Patch(testCtx(t), &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: testDeviceClass}}, client.RawPatch(types.MergePatchType, body))
 	if err != nil {

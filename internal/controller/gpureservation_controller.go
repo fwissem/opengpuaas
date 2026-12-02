@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/time/rate"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -19,6 +20,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -150,6 +152,19 @@ func NewGPUReservationReconciler(mgr ctrl.Manager, cfg Config) (*GPUReservationR
 	}, nil
 }
 
+// reconcileRateLimiter is controller-runtime's per-item exponential backoff
+// (with the overall bucket of 10 per second, burst 100) with the cap lowered
+// from 1000 s to a minute: a persistent failure of any
+// step (claim delete, allocation pod removal, finalizer or status patch)
+// retries within a minute, so a release or an expiry is never held for
+// minutes.
+func reconcileRateLimiter() workqueue.TypedRateLimiter[reconcile.Request] {
+	return workqueue.NewTypedMaxOfRateLimiter(
+		workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](5*time.Millisecond, time.Minute),
+		&workqueue.TypedBucketRateLimiter[reconcile.Request]{Limiter: rate.NewLimiter(rate.Limit(10), 100)},
+	)
+}
+
 // SetupWithManager registers the reconciler and its watches.
 func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// The status of every GPUTeam, and the team label keys, read live; a
@@ -174,7 +189,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	err := ctrl.NewControllerManagedBy(mgr).
 		Named(ControllerName).
-		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles}).
+		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles, RateLimiter: reconcileRateLimiter()}).
 		For(&v1alpha1.GPUReservation{}).
 		Owns(&resourcev1.ResourceClaim{}).
 		Owns(&corev1.Pod{}).
@@ -225,6 +240,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// reads to refuse an unknown size at admission, and the pool metrics,
 	// refreshed on the same triggers.
 	p := NewSizesPublisher(mgr.GetCache(), r.apiReader, r.client, r.cfg.PolicyParams, r.cfg)
+	p.newPoolsDefault = tp.NewPoolsDefault
 	if err := mgr.Add(p); err != nil {
 		return fmt.Errorf("add the sizes publisher: %w", err)
 	}
@@ -495,6 +511,11 @@ func (r *GPUReservationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	rr.recorder, rr.events = buf, buf
 	res, err := rr.reconcile(ctx, req)
 	buf.flush(err)
+	if err != nil {
+		// controller-runtime ignores RequeueAfter next to an error and logs a
+		// warning each time; the workqueue's backoff paces the retry.
+		res = ctrl.Result{}
+	}
 	return res, err
 }
 

@@ -147,6 +147,7 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		"teamLabel":                teams.DefaultTeamKey,
 		"maxDuration":              args["max-duration"],
 		"portalServiceAccount":     portalServiceAccount(t, base),
+		teams.ParamNewPoolsDefault: "true",
 	}
 	if param["controllerServiceAccount"] != controllerSA {
 		t.Errorf("the Deployment runs as %s, the suite impersonates %s", param["controllerServiceAccount"], controllerSA)

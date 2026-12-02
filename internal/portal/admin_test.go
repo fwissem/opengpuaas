@@ -33,7 +33,6 @@ import (
 func newAdminServer(t *testing.T) testServer {
 	t.Helper()
 	s := newTestServer(t)
-	s.kube.clusterWide = true
 	s.sar.mu.Lock()
 	for _, ns := range []string{"team-a", "team-b", "team-c", "other"} {
 		for _, verb := range []string{"get", "list", "patch", "delete"} {

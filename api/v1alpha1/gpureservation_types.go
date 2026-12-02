@@ -76,6 +76,17 @@ const (
 	// admitted assignments only. An assignment of a pool switched off keeps
 	// running until it expires.
 	ConditionPoolEnabled = "PoolEnabled"
+	// ConditionPoolAccess tells whether the pool is open to the assignment's
+	// team: a default pool the team has not switched off, or a pool granted
+	// to it. True (PoolOpen); False (SwitchedOff, NotGranted); Unknown
+	// (AccessUnreadable) while the GPUPool or GPUTeam list cannot be read.
+	// Set on admitted assignments only. Renewal is held while it is False.
+	ConditionPoolAccess = "PoolAccess"
+	// ConditionWithinQuota tells whether the team's holdings in the pool are
+	// within its limit. True (WithinQuota); False (OverQuota, or
+	// OverNamespaceCap when the namespace's own cap is passed). Renewal is
+	// held while it is False.
+	ConditionWithinQuota = "WithinQuota"
 )
 
 // Condition reasons of a GPUReservation.
@@ -169,6 +180,33 @@ const (
 	// ReasonPoolUnreadable means the pool's GPUPool cannot be read: whether
 	// the pool is switched on is not known, and a renewal is held until it is.
 	ReasonPoolUnreadable = "PoolUnreadable"
+	// ReasonPoolOpen (PoolAccess True) means the pool is open to the team.
+	ReasonPoolOpen = "PoolOpen"
+	// ReasonSwitchedOff (PoolAccess False) means the team's GPUTeam has
+	// access Off for the pool.
+	ReasonSwitchedOff = "SwitchedOff"
+	// ReasonNotGranted (PoolAccess False) means the pool is not a default
+	// pool and the team has not been granted it.
+	ReasonNotGranted = "NotGranted"
+	// ReasonAccessUnreadable (PoolAccess Unknown) means the GPUPool or
+	// GPUTeam list cannot be read.
+	ReasonAccessUnreadable = "AccessUnreadable"
+	// ReasonWithinQuota (WithinQuota True) means the team is within its limit.
+	ReasonWithinQuota = "WithinQuota"
+	// ReasonOverQuota is the reason of condition WithinQuota False, and the
+	// terminal (Failed) reason of condition Reserved: the request would take
+	// the team past its limit in the pool. No queue for quota.
+	ReasonOverQuota = "OverQuota"
+	// ReasonOverNamespaceCap (WithinQuota False) means the namespace passed
+	// the cap its team's administrator set on it.
+	ReasonOverNamespaceCap = "OverNamespaceCap"
+	// ReasonPoolNotOpen is a pending reason of condition Reserved: the pool is
+	// not open to the team; it waits until an administrator opens it.
+	ReasonPoolNotOpen = "PoolNotOpen"
+	// ReasonNamespaceResourceQuota is a pending reason of condition Reserved:
+	// a ResourceQuota of the site on the device class made the API server
+	// refuse the claim; the controller retries.
+	ReasonNamespaceResourceQuota = "NamespaceResourceQuota"
 	// ReasonRenewed is the reason of the Normal event recorded when a change
 	// of spec.duration moves the expiry later, and of the Expired condition
 	// turned False when an expired assignment is renewed.

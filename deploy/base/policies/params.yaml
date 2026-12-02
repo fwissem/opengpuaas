@@ -9,7 +9,7 @@
 # The sizes each pool offers are not here: the controller publishes them in
 # the status of the pool's GPUPool, which gpureservation-pool-policy reads.
 # The controller only reads this ConfigMap (the keys fullCardOnly.<pool>,
-# teamLabel and organisationLabel).
+# teamLabel, organisationLabel and newPoolsDefault).
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -25,6 +25,10 @@ data:
   # policies that take no parameters and of gpureservation-team-policy.
   teamLabel: opengpuaas.io/team
   organisationLabel: ""
+  # The default of a GPUPool the controller creates for a listed pool that has
+  # none: "true" opens it to every team, "false" leaves it to be granted team
+  # by team. The controller reads it live; no policy does.
+  newPoolsDefault: "true"
   # The controller's ServiceAccount: the only identity that removes the
   # release finalizer.
   controllerServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-controller

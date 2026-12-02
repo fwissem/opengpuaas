@@ -130,7 +130,7 @@ func (gpuTeamsUnreadable) Get(_ context.Context, key client.ObjectKey, _ client.
 // silently.
 func TestTeamStateTeamUnreadable(t *testing.T) {
 	tp := NewTeamPublisher(nil, nil, policyParamsKey)
-	tp.keys.Store(&teams.Keys{Team: testTeamLabel})
+	tp.settings.Store(&Settings{Keys: teams.Keys{Team: testTeamLabel}, NewPoolsDefault: true})
 	r := &GPUReservationReconciler{client: gpuTeamsUnreadable{}, recorder: record.NewFakeRecorder(4), teamPublisher: tp}
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{testTeamLabel: "vision"}}}
 	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"}, Status: v1alpha1.GPUReservationStatus{ClaimName: "gpur-a"}}
@@ -586,7 +586,7 @@ func TestReconcileWaitsForTeamKeys(t *testing.T) {
 	unchanged("with no valid keys", events, counts)
 
 	keys, _ := testReconciler.teamPublisher.Keys()
-	pub.keys.Store(&keys)
+	pub.settings.Store(&Settings{Keys: keys, NewPoolsDefault: true})
 	if _, events, counts, err = reconcileOnce(); err != nil {
 		t.Fatal(err)
 	}
