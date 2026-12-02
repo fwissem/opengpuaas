@@ -8,8 +8,13 @@ import (
 	"k8s.io/utils/ptr"
 )
 
-func str(s string) resourcev1.DeviceAttribute { return resourcev1.DeviceAttribute{StringValue: ptr.To(s)} }
-func num(n int64) resourcev1.DeviceAttribute  { return resourcev1.DeviceAttribute{IntValue: ptr.To(n)} }
+func str(s string) resourcev1.DeviceAttribute {
+	return resourcev1.DeviceAttribute{StringValue: ptr.To(s)}
+}
+
+func num(n int64) resourcev1.DeviceAttribute {
+	return resourcev1.DeviceAttribute{IntValue: ptr.To(n)}
+}
 
 func slice(driver, pool string, gen int64, devs ...resourcev1.Device) resourcev1.ResourceSlice {
 	return resourcev1.ResourceSlice{Spec: resourcev1.ResourceSliceSpec{
