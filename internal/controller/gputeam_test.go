@@ -580,10 +580,15 @@ func TestReadSettingsParsesLevels(t *testing.T) {
 	if got := p.Settings().Reservation.Timed["gold"]; got.Maximum != 1440*time.Hour {
 		t.Errorf("after an invalid duration: gold %+v", got)
 	}
-	// The level key is not one of the keys yet (7k1).
+	// The level key is one of the keys: one that is also the team key makes
+	// the keys invalid, so the last valid ones stay.
+	r.data[teams.ParamLevelLabel] = testLevelLabel
+	if !p.readSettings(ctx) || p.Settings().Keys.Level != testLevelLabel {
+		t.Errorf("the level key was not read: %+v", p.Settings().Keys)
+	}
 	r.data[teams.ParamLevelLabel] = testTeamKey
-	if !p.readSettings(ctx) || p.Settings().Keys.Level != "" {
-		t.Errorf("the level key was read: %+v", p.Settings().Keys)
+	if !p.readSettings(ctx) || p.Settings().Keys.Level != testLevelLabel {
+		t.Errorf("a level key equal to the team key replaced the keys: %+v", p.Settings().Keys)
 	}
 }
 

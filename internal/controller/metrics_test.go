@@ -10,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
@@ -89,7 +90,7 @@ func TestMetricsRegistered(t *testing.T) {
 		t.Errorf("%s series = %v, want %v", metricPlacements, poolSeries(metricPlacements), want)
 	}
 	reasons := labelSets(got[metricRequestsRejected])
-	for _, r := range rejectionReasons {
+	for _, r := range append(slices.Clone(rejectionReasons), v1alpha1.ReasonNoLevel, v1alpha1.ReasonBelowLevel) {
 		if !slices.Contains(reasons, "reason="+r) {
 			t.Errorf("%s has no series for reason %s: %v", metricRequestsRejected, r, reasons)
 		}
