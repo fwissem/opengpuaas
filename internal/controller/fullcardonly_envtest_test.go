@@ -27,6 +27,19 @@ func setFullCardOnly(t *testing.T, pool string, cards ...string) {
 	patchPoolSpec(t, pool, map[string]any{"wholeCardOnlyCards": v})
 }
 
+// clearFullCardOnly is the cleanup of the tests that reserve cards: it clears
+// the list and waits until the publisher has written the status of the new
+// generation (it runs at most once per debounce), so that the next test finds
+// the GPUPool settled. Unlike the ConfigMap keys, the spec moves the
+// generation.
+func clearFullCardOnly(t *testing.T, pool string) {
+	t.Helper()
+	setFullCardOnly(t, pool)
+	waitGPUPool(t, pool, "the status of "+pool+" follows the cleared list", func(gp *v1alpha1.GPUPool) bool {
+		return gp.Status.ObservedGeneration == gp.Generation
+	})
+}
+
 // fullCardOnlyGauge returns opengpuaas_full_card_only_cards of the pool.
 func fullCardOnlyGauge(t *testing.T, pool string) float64 {
 	t.Helper()
@@ -71,7 +84,7 @@ func TestFullCardOnly(t *testing.T) {
 	requirePoolBFree(t)
 	setFullCardOnly(t, testPoolB, testCardB1, "GPU-B-404")
 	// Removed even when the test fails: the other tests need no reservation.
-	t.Cleanup(func() { setFullCardOnly(t, testPoolB) })
+	t.Cleanup(func() { clearFullCardOnly(t, testPoolB) })
 	ns := newNamespace(t, true)
 	size := `device.capacity["` + testDriverB + `"].memory == quantity("40Gi")`
 	excluding := size + ` && !("uuid" in device.attributes["gpu-b.example.com"] && device.attributes["gpu-b.example.com"].uuid in ["GPU-B-1"])`
@@ -178,7 +191,7 @@ func TestFullCardOnly(t *testing.T) {
 // ruling GPU-B-0 out. The reserved claim already on GPU-B-0 is untouched.
 func TestFullCardOnlyRecreatesUnsafeClaim(t *testing.T) {
 	requirePoolBFree(t)
-	t.Cleanup(func() { setFullCardOnly(t, testPoolB) })
+	t.Cleanup(func() { clearFullCardOnly(t, testPoolB) })
 	ns := newNamespace(t, true)
 
 	held := createAssignment(t, ns, "fco-held", time.Hour, onPool(testPoolB, "40Gi"))
