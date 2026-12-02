@@ -257,15 +257,20 @@ func TestCheckCountsLifetimeHoldings(t *testing.T) {
 	}
 }
 
-func TestHoldingMemory(t *testing.T) {
-	ga := &v1alpha1.GPUReservation{Spec: v1alpha1.GPUReservationSpec{Memory: q("20Gi")}}
-	m := HoldingMemory(ga)
-	if m.Cmp(q("20Gi")) != 0 {
-		t.Errorf("memory %s", m.String())
+func TestHoldingOf(t *testing.T) {
+	ga := &v1alpha1.GPUReservation{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns-a"},
+		Spec:       v1alpha1.GPUReservationSpec{Memory: q("20Gi")},
 	}
-	m.Add(q("1Gi"))
-	if ga.Spec.Memory.Cmp(q("20Gi")) != 0 {
-		t.Error("HoldingMemory shares the spec's quantity")
+	for _, lifetime := range []bool{false, true} {
+		h := HoldingOf(ga, lifetime)
+		if h.Namespace != "ns-a" || h.Memory.Cmp(q("20Gi")) != 0 || h.Lifetime != lifetime {
+			t.Errorf("HoldingOf(_, %v) = %+v", lifetime, h)
+		}
+		h.Memory.Add(q("1Gi"))
+		if ga.Spec.Memory.Cmp(q("20Gi")) != 0 {
+			t.Error("HoldingOf shares the spec's quantity")
+		}
 	}
 }
 

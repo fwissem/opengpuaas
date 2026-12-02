@@ -185,7 +185,7 @@ func overFrom(ga *v1alpha1.GPUReservation, team string, a pools.Access, held []q
 // placed records the usage the pool's lock saw when this reconcile created
 // the reservation's claim: the team's other holdings and its own.
 func (s *poolRulesState) placed(ga *v1alpha1.GPUReservation, a pools.Access, others []quota.Holding) {
-	held := append(slices.Clone(others), quota.Holding{Namespace: ga.Namespace, Memory: quota.HoldingMemory(ga)})
+	held := append(slices.Clone(others), quota.HoldingOf(ga, false))
 	s.over, s.overMsg = overFrom(ga, s.team, a, held)
 	s.usageRead = true
 }

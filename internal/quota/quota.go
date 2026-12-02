@@ -27,10 +27,11 @@ type Holding struct {
 	Lifetime bool
 }
 
-// HoldingMemory is the memory a reservation holds, the one formula every
-// holding is built with: spec.memory.
-func HoldingMemory(ga *v1alpha1.GPUReservation) resource.Quantity {
-	return ga.Spec.Memory.DeepCopy()
+// HoldingOf is the holding of a reservation, the one place every holding is
+// built: its namespace and spec.memory; lifetime says whether it is an
+// active Lifetime (reservation.LifetimeActive; false until 7k3 activates any).
+func HoldingOf(ga *v1alpha1.GPUReservation, lifetime bool) Holding {
+	return Holding{Namespace: ga.Namespace, Memory: ga.Spec.Memory.DeepCopy(), Lifetime: lifetime}
 }
 
 // Limits are the resolved limits of a team in a pool.

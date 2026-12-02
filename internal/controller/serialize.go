@@ -476,8 +476,7 @@ func holdings(teamOf func(ns string) (string, error), pool string, gas []v1alpha
 		if out[a.Spec.Pool] == nil {
 			out[a.Spec.Pool] = map[string][]quota.Holding{}
 		}
-		h := quota.Holding{Namespace: a.Namespace, Memory: quota.HoldingMemory(a)}
-		out[a.Spec.Pool][team] = append(out[a.Spec.Pool][team], h)
+		out[a.Spec.Pool][team] = append(out[a.Spec.Pool][team], quota.HoldingOf(a, false))
 	}
 	return out, nil
 }
