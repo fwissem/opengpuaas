@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/fwissem/opengpuaas/internal/teams"
+	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 // policySettings lists, per policy in deploy/base/policies, the literal
@@ -148,6 +149,7 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		"maxDuration":              args["max-duration"],
 		"portalServiceAccount":     portalServiceAccount(t, base),
 		teams.ParamNewPoolsDefault: "true",
+		usage.ParamIdleThreshold:   "4h", // usage.DefaultThreshold, as deploy/base writes it
 	}
 	if param["controllerServiceAccount"] != controllerSA {
 		t.Errorf("the Deployment runs as %s, the suite impersonates %s", param["controllerServiceAccount"], controllerSA)

@@ -343,9 +343,13 @@ func usageDue(ga *v1alpha1.GPUReservation, want *v1alpha1.GPUReservationUsage, c
 	return changed || stored.SampledAt == nil || now.Sub(stored.SampledAt.Time) >= usageWritePeriod
 }
 
-// idleThreshold is the live setting idleThreshold.
+// idleThreshold is the live setting idleThreshold; settings stored without
+// one have the default.
 func (r *GPUReservationReconciler) idleThreshold() time.Duration {
-	return r.teamPublisher.Settings().IdleThreshold
+	if d := r.teamPublisher.Settings().IdleThreshold; d > 0 {
+		return d
+	}
+	return usage.DefaultThreshold
 }
 
 // applyUsage writes the poller's figures of a measured reservation into its
