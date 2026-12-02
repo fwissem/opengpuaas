@@ -248,7 +248,10 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 		p.logBadKeys(ctx, cm.Data[teams.ParamTeamLabel]+"|"+cm.Data[teams.ParamOrgLabel], err)
 		s := p.settings.Load()
 		if s == nil {
-			return false // shortcut: no valid keys yet, so the setting is not stored and a pool created now is default; upgrade when a pool can be created before the keys are valid
+			// shortcut: no valid keys yet, so no settings are stored and
+			// NewPoolsDefault reports not ok (no pool is created); upgrade
+			// if the setting must be usable while the keys are invalid.
+			return false
 		}
 		k = s.Keys
 	} else {
@@ -281,7 +284,8 @@ func (p *TeamPublisher) parseNewPoolsDefault(ctx context.Context, v string) bool
 	}
 	if p.badDefault != v {
 		p.badDefault = v
-		logf.FromContext(ctx).Error(fmt.Errorf("%s is %q, want true or false", teams.ParamNewPoolsDefault, v), "keeping the last valid value of newPoolsDefault")
+		err := fmt.Errorf("%s is %q, want true or false", teams.ParamNewPoolsDefault, v)
+		logf.FromContext(ctx).Error(err, "keeping the last valid value of newPoolsDefault")
 	}
 	if s := p.settings.Load(); s != nil {
 		return s.NewPoolsDefault

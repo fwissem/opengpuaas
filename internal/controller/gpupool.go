@@ -31,7 +31,8 @@ const maxReadableLength = 128
 // (nil when its DeviceClass is missing), which names the pool and its devices.
 // The object exists, so the new-pools default does not apply.
 func catalogOf(obj *v1alpha1.GPUPool, inv *inventory.Pool) *pools.Catalog {
-	return pools.NewCatalog([]string{obj.Name}, []v1alpha1.GPUPool{*obj}, map[string]*inventory.Pool{obj.Name: inv}, pools.CatalogOptions{})
+	invs := map[string]*inventory.Pool{obj.Name: inv}
+	return pools.NewCatalog([]string{obj.Name}, []v1alpha1.GPUPool{*obj}, invs, pools.CatalogOptions{})
 }
 
 // poolCondition is a status condition of a GPUPool at the object's generation.

@@ -127,11 +127,14 @@ func (d Decision) Message(r Request) string {
 	after.Add(r.Memory)
 	switch d.Reason {
 	case v1alpha1.ReasonOverQuota:
-		return fmt.Sprintf("team %s is over its GPU quota in pool %s: it holds %s of %s%s; this request of %s would bring it to %s. "+
-			"No reservation is queued for quota: release one, or ask an administrator to raise the quota, then request again.",
+		return fmt.Sprintf("team %s is over its GPU quota in pool %s: it holds %s of %s%s; "+
+			"this request of %s would bring it to %s. "+
+			"No reservation is queued for quota: release one, or ask an administrator to "+
+			"raise the quota, then request again.",
 			r.Team, r.Pool, d.Used.String(), d.Limit.String(), d.breakdown(), r.Memory.String(), after.String())
 	case v1alpha1.ReasonOverNamespaceCap:
-		return fmt.Sprintf("namespace %s is capped at %s in pool %s by team %s: it holds %s; this request of %s would bring it to %s.",
+		return fmt.Sprintf("namespace %s is capped at %s in pool %s by team %s: it holds %s; "+
+			"this request of %s would bring it to %s.",
 			r.Namespace, d.Limit.String(), r.Pool, r.Team, d.Used.String(), r.Memory.String(), after.String())
 	}
 	return ""
