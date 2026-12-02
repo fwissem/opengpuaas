@@ -143,7 +143,9 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 	s.LevelLabel = or(spec.LevelLabel, DefaultLevelLabel)
 	levels := spec.Levels
 	if len(levels) == 0 { // the CRD's default
-		levels = []v1alpha1.ServiceLevel{{Name: "default"}, {Name: "gold"}, {Name: "premium"}}
+		for _, name := range teams.DefaultLevels() {
+			levels = append(levels, v1alpha1.ServiceLevel{Name: name})
+		}
 	}
 	s.Reservation.Timed = make(map[string]reservation.Timed, len(levels))
 	for _, l := range levels {

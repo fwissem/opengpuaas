@@ -16,6 +16,10 @@ import (
 // every namespace starts.
 type Levels []string
 
+// DefaultLevels are the levels an install starts with (the OpenGPUaaS CRD's
+// default and deploy/base's levels parameter carry the same names).
+func DefaultLevels() Levels { return Levels{"default", "gold", "premium"} }
+
 // ParseLevels reads the comma-separated levels of the policy parameters. Each
 // is a label value; an empty list, an empty item, a duplicate or more than
 // v1alpha1.MaxServiceLevels is an error.

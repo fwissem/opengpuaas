@@ -108,9 +108,11 @@ type OpenGPUaaSSpec struct {
 	// GPU service level, one of levels. Set by a trusted party (the
 	// namespace-creation platform, a project template with a constant, a
 	// cluster administrator), never by the user. A label key, with or without
-	// a prefix, different from teamLabel and organisationLabel; the reserved
-	// prefixes of teamLabel are refused here too. The operator writes it into
-	// the policy parameters and into the literal variable levelLabel.
+	// a prefix, different from teamLabel and organisationLabel (a rule of
+	// this resource). The operator refuses (condition SpecValid false) a key
+	// that is not a label key or uses a reserved prefix of teamLabel; the API
+	// server does not check those. The operator writes it into the policy
+	// parameters and into the literal variable levelLabel.
 	// +optional
 	// +kubebuilder:default="opengpuaas.io/level"
 	// +kubebuilder:validation:MaxLength=317
