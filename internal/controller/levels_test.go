@@ -132,8 +132,9 @@ func TestLevelLoweredKeepsRunning(t *testing.T) {
 	goldPoolB(t)
 	ns := newNamespace(t, true)
 	setLevel(t, ns, "gold")
-	ga := reserve(t, createAssignment(t, ns, "gold-held", time.Hour, onPoolB))
-	waitForAssignment(t, ga, "PoolAccess=True/PoolOpen", poolAccessIs(metav1.ConditionTrue, v1alpha1.ReasonPoolOpen))
+	created := createAssignment(t, ns, "gold-held", time.Hour, onPoolB)
+	reserveOn(t, created, "gpu-0-partition-0")
+	ga := waitForAssignment(t, created, "PoolAccess=True/PoolOpen", poolAccessIs(metav1.ConditionTrue, v1alpha1.ReasonPoolOpen))
 
 	keeps := func(what string, g *v1alpha1.GPUReservation) {
 		t.Helper()
