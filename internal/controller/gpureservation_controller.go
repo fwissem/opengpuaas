@@ -625,15 +625,16 @@ func (r *GPUReservationReconciler) admit(ctx context.Context, ga *v1alpha1.GPURe
 	if err := r.client.Get(ctx, client.ObjectKey{Name: ga.Namespace}, &ns); err != nil {
 		return "", "", fmt.Errorf("get namespace %s: %w", ga.Namespace, err)
 	}
-	keys, known := r.teamPublisher.Keys()
+	// One read of the settings: the keys and the levels of one version.
+	s, known := r.teamPublisher.inForce()
 	if !known {
 		return v1alpha1.ReasonSettingsUnreadable, settingsUnreadableMessage, nil
 	}
+	keys, levels := s.Keys, s.Levels
 	if keys.TeamOf(ns.Labels) == "" {
 		return v1alpha1.ReasonNoTeamLabel, fmt.Sprintf("namespace %s has no team: ask a cluster administrator to set the label %s", ga.Namespace, keys.Team), nil
 	}
 	// No level, no GPU (decision 25).
-	levels := r.teamPublisher.Settings().Levels
 	if keys.Level == "" || len(levels) == 0 {
 		return v1alpha1.ReasonSettingsUnreadable, levelsUnreadableMessage, nil
 	}
@@ -854,7 +855,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		// reconcile's read is seen, at the namespace's level this reconcile
 		// read; the GPUPool, GPUTeam and Namespace watches requeue a closed
 		// one.
-		access, poolLevel, err := r.poolAccess(ctx, className, ga.Status.Team, rules.rank)
+		access, poolLevel, err := r.poolAccess(ctx, rules.settings, className, ga.Status.Team, rules.rank)
 		if err != nil {
 			return nil, false, 0, err
 		}

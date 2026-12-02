@@ -121,13 +121,20 @@ func NewTeamPublisher(c cache.Cache, writer client.Client, params types.Namespac
 // Keys returns the keys in force: the last valid ones read from the
 // parameter ConfigMap. False: none has been read yet, or none was ever valid.
 func (p *TeamPublisher) Keys() (teams.Keys, bool) {
+	s, ok := p.inForce()
+	return s.Keys, ok
+}
+
+// inForce returns the settings in force in one read, so that the keys and
+// the levels come from one version; false as Keys.
+func (p *TeamPublisher) inForce() (Settings, bool) {
 	if p == nil {
-		return teams.Keys{}, false // no publisher: no keys, so nothing is admitted or renewed
+		return Settings{}, false // no publisher: no keys, so nothing is admitted or renewed
 	}
 	if s := p.settings.Load(); s != nil {
-		return s.Keys, true
+		return *s, true
 	}
-	return teams.Keys{}, false
+	return Settings{}, false
 }
 
 // Settings returns the settings in force without reading the ConfigMap

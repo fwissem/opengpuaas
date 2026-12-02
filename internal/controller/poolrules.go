@@ -39,11 +39,12 @@ const gpuReservationPoolField = "spec.pool"
 const eventPoolNotOpen = v1alpha1.ReasonPoolNotOpen
 
 // poolAccess resolves a team's access to a pool (pools.ForTeam) for a
-// namespace of rank nsRank (namespaceLevel) from the cached GPUPools and the
-// team's GPUTeams, and gives the level that opens the pool. A listed pool
-// without a GPUPool takes the newPoolsDefault setting; a kind the API server
-// does not serve counts as no object.
-func (r *GPUReservationReconciler) poolAccess(ctx context.Context, pool, team string,
+// namespace of rank nsRank (namespaceLevel) under the settings s the
+// reconcile read, from the cached GPUPools and the team's GPUTeams, and gives
+// the level that opens the pool. A listed pool without a GPUPool takes the
+// newPoolsDefault setting; a kind the API server does not serve counts as no
+// object.
+func (r *GPUReservationReconciler) poolAccess(ctx context.Context, s Settings, pool, team string,
 	nsRank int) (pools.Access, string, error) {
 	var gps v1alpha1.GPUPoolList
 	if err := r.client.List(ctx, &gps); err != nil && !meta.IsNoMatchError(err) {
@@ -54,7 +55,6 @@ func (r *GPUReservationReconciler) poolAccess(ctx context.Context, pool, team st
 	if err != nil && !meta.IsNoMatchError(err) {
 		return pools.Access{}, "", fmt.Errorf("list the GPUTeams of team %s: %w", team, err)
 	}
-	s := r.teamPublisher.Settings()
 	opts := pools.CatalogOptions{NewPoolsDefault: s.NewPoolsDefault, Levels: s.Levels}
 	p, _ := pools.NewCatalog(r.cfg.Pools, gps.Items, nil, opts).Pool(pool)
 	p.Name = pool
@@ -62,20 +62,22 @@ func (r *GPUReservationReconciler) poolAccess(ctx context.Context, pool, team st
 }
 
 // namespaceLevel is the rank of the namespace's service level under the
-// settings in force (teams.NoRank for none, or one not configured) and the
-// facts a closed pool's message names.
-func (r *GPUReservationReconciler) namespaceLevel(ns *corev1.Namespace) (int, pools.LevelFacts) {
-	s := r.teamPublisher.Settings()
+// settings s (teams.NoRank for none, or one not configured) and the facts a
+// closed pool's message names.
+func namespaceLevel(s Settings, ns *corev1.Namespace) (int, pools.LevelFacts) {
 	level := s.Keys.LevelOf(ns.Labels)
 	return s.Levels.Rank(level), pools.LevelFacts{Namespace: ns.Name, Level: level, Key: s.Keys.Level}
 }
 
 // poolNotOpen holds back a request for a pool that is not open to its team
 // at its namespace's level (f). The GPUPool, GPUTeam and Namespace watches
-// requeue it.
+// requeue it. A new cause (the PoolAccess reason of the last verdict) is
+// announced and counted like a new refusal.
 func (r *GPUReservationReconciler) poolNotOpen(ga *v1alpha1.GPUReservation, a pools.Access, f pools.LevelFacts) {
 	msg := poolNotOpenMessage(ga, a, f)
-	if reservedReason(ga) != v1alpha1.ReasonPoolNotOpen {
+	prev := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionPoolAccess)
+	sameCause := prev != nil && prev.Status == metav1.ConditionFalse && prev.Reason == a.Why
+	if reservedReason(ga) != v1alpha1.ReasonPoolNotOpen || !sameCause {
 		r.recorder.Event(ga, corev1.EventTypeWarning, eventPoolNotOpen, msg)
 		// The levels count under their own reasons.
 		reason := v1alpha1.ReasonPoolNotOpen
@@ -136,8 +138,11 @@ type poolRulesState struct {
 	// accessErr and usageErr are failed reads; the reconcile returns them.
 	accessErr, usageErr error
 	err                 error
-	// rank is the namespace's service level (namespaceLevel), and facts what
-	// a pool closed by the levels names.
+	// settings are the ones this reconcile read, once, for the read without
+	// the lock and the one under it.
+	settings Settings
+	// rank is the namespace's service level (namespaceLevel; teams.NoRank
+	// until read), and facts what a pool closed by the levels names.
 	rank  int
 	facts pools.LevelFacts
 }
@@ -156,11 +161,11 @@ func (s poolRulesState) renewable() bool {
 func (r *GPUReservationReconciler) poolRules(ctx context.Context, ga *v1alpha1.GPUReservation,
 	ns *corev1.Namespace, team teamAccessState) poolRulesState {
 	if team.current == "" || team.err != nil || ns == nil {
-		return poolRulesState{skip: true}
+		return poolRulesState{skip: true, rank: teams.NoRank}
 	}
-	s := poolRulesState{team: team.current}
-	s.rank, s.facts = r.namespaceLevel(ns)
-	s.access, s.facts.PoolLevel, s.accessErr = r.poolAccess(ctx, ga.Spec.Pool, team.current, s.rank)
+	s := poolRulesState{team: team.current, settings: r.teamPublisher.Settings()}
+	s.rank, s.facts = namespaceLevel(s.settings, ns)
+	s.access, s.facts.PoolLevel, s.accessErr = r.poolAccess(ctx, s.settings, ga.Spec.Pool, team.current, s.rank)
 	if s.accessErr == nil && quota.HeldByStatus(ga) {
 		s.over, s.overMsg, s.usageErr = r.overLimit(ctx, ga, team.current, s.access)
 		s.usageRead = true
