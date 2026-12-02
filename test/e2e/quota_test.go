@@ -58,7 +58,8 @@ func quotaPool(pool, quota string, caps ...string) v1alpha1.TeamPool {
 		tp.Quota = &q
 	}
 	for i := 0; i+1 < len(caps); i += 2 {
-		tp.NamespaceCaps = append(tp.NamespaceCaps, v1alpha1.NamespaceCap{Namespace: caps[i], Memory: resource.MustParse(caps[i+1])})
+		tp.NamespaceCaps = append(tp.NamespaceCaps, v1alpha1.NamespaceCap{Namespace: caps[i],
+			Memory: resource.MustParse(caps[i+1])})
 	}
 	return tp
 }
@@ -73,14 +74,16 @@ func setTeamPools(t *testing.T, team string, pools ...v1alpha1.TeamPool) {
 	var gt v1alpha1.GPUTeam
 	err := k8sClient.Get(ctx, client.ObjectKey{Name: team}, &gt)
 	if apierrors.IsNotFound(err) {
-		gt = v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: team}, Spec: v1alpha1.GPUTeamSpec{Team: team, Enabled: true, Pools: pools}}
+		gt = v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: team}, Spec: v1alpha1.GPUTeamSpec{Team: team,
+			Enabled: true, Pools: pools}}
 		if err := k8sClient.Create(ctx, &gt); err != nil {
 			t.Fatalf("create GPUTeam %s: %v", team, err)
 		}
 		t.Cleanup(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			if err := k8sClient.Delete(ctx, &v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: team}}); err != nil && !apierrors.IsNotFound(err) {
+			if err := k8sClient.Delete(ctx,
+				&v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: team}}); err != nil && !apierrors.IsNotFound(err) {
 				t.Errorf("delete GPUTeam %s: %v", team, err)
 			}
 		})
@@ -154,7 +157,8 @@ func waitRefused(t *testing.T, ga *v1alpha1.GPUReservation, reason string, parts
 				return false
 			}
 		}
-		return g.Status.Phase == v1alpha1.PhaseFailed && condition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, reason)
+		return g.Status.Phase == v1alpha1.PhaseFailed && condition(g, v1alpha1.ConditionReserved,
+			metav1.ConditionFalse, reason)
 	})
 }
 
@@ -162,7 +166,8 @@ func waitRefused(t *testing.T, ga *v1alpha1.GPUReservation, reason string, parts
 func waitPoolNotOpen(t *testing.T, ga *v1alpha1.GPUReservation) {
 	t.Helper()
 	waitForAssignment(t, ga, 2*time.Minute, ga.Name+" Pending PoolNotOpen", func(g *v1alpha1.GPUReservation) bool {
-		return g.Status.Phase == v1alpha1.PhasePending && condition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonPoolNotOpen)
+		return g.Status.Phase == v1alpha1.PhasePending && condition(g, v1alpha1.ConditionReserved,
+			metav1.ConditionFalse, v1alpha1.ReasonPoolNotOpen)
 	})
 }
 
@@ -171,7 +176,8 @@ func waitPoolNotOpen(t *testing.T, ga *v1alpha1.GPUReservation) {
 // condition typ saying so; the expiry does not move.
 func renewHeld(t *testing.T, ga *v1alpha1.GPUReservation, typ string) {
 	t.Helper()
-	before := waitForAssignment(t, ga, time.Minute, "current state", func(*v1alpha1.GPUReservation) bool { return true })
+	before := waitForAssignment(t, ga, time.Minute, "current state",
+		func(*v1alpha1.GPUReservation) bool { return true })
 	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		var cur v1alpha1.GPUReservation
 		if err := k8sClient.Get(opCtx(t), client.ObjectKeyFromObject(ga), &cur); err != nil {
@@ -188,7 +194,8 @@ func renewHeld(t *testing.T, ga *v1alpha1.GPUReservation, typ string) {
 			strings.Contains(conditionMessage(g, typ), "renewal pending")
 	})
 	if !got.Status.ExpiresAt.Equal(before.Status.ExpiresAt) {
-		t.Errorf("expiresAt of %s moved to %s while the renewal is held, want %s", ga.Name, got.Status.ExpiresAt, before.Status.ExpiresAt)
+		t.Errorf("expiresAt of %s moved to %s while the renewal is held, want %s", ga.Name,
+			got.Status.ExpiresAt, before.Status.ExpiresAt)
 	}
 }
 
@@ -245,7 +252,8 @@ func TestTeamQuotaConcurrent(t *testing.T) {
 			switch {
 			case g.Status.Phase == v1alpha1.PhaseReserved:
 				ok++
-			case g.Status.Phase == v1alpha1.PhaseFailed && condition(&g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonOverQuota):
+			case g.Status.Phase == v1alpha1.PhaseFailed && condition(&g, v1alpha1.ConditionReserved,
+				metav1.ConditionFalse, v1alpha1.ReasonOverQuota):
 				refused++
 			}
 		}
@@ -270,7 +278,8 @@ func TestTeamDefaultsOverrideAndCap(t *testing.T) {
 	setTeamPools(t, team, quotaPool(firstPool(), "40Gi", nss[0], "20Gi"))
 	capped := newAssignment(nss[0], "capped")
 	createAssignment(t, capped)
-	waitRefused(t, capped, v1alpha1.ReasonOverNamespaceCap, "namespace "+nss[0]+" is capped at 20Gi in pool "+firstPool()+" by team "+team)
+	waitRefused(t, capped, v1alpha1.ReasonOverNamespaceCap,
+		"namespace "+nss[0]+" is capped at 20Gi in pool "+firstPool()+" by team "+team)
 	reserved(t, newAssignment(nss[1], "other"))
 }
 
@@ -292,14 +301,18 @@ func TestDefaultPools(t *testing.T) {
 	createAssignment(t, held)
 	waitPoolNotOpen(t, held)
 	setPoolSpec(t, secondPool, map[string]any{"default": true})
-	waitForAssignment(t, held, 3*time.Minute, "Reserved once the pool is default, PoolAccess=True", func(g *v1alpha1.GPUReservation) bool {
-		return g.Status.Phase == v1alpha1.PhaseReserved && condition(g, v1alpha1.ConditionPoolAccess, metav1.ConditionTrue, v1alpha1.ReasonPoolOpen)
-	})
+	waitForAssignment(t, held, 3*time.Minute, "Reserved once the pool is default, PoolAccess=True",
+		func(g *v1alpha1.GPUReservation) bool {
+			return g.Status.Phase == v1alpha1.PhaseReserved && condition(g, v1alpha1.ConditionPoolAccess,
+				metav1.ConditionTrue, v1alpha1.ReasonPoolOpen)
+		})
 
 	setPoolSpec(t, secondPool, map[string]any{"default": false})
-	waitForAssignment(t, held, 90*time.Second, "still Reserved, PoolAccess=False/NotGranted", func(g *v1alpha1.GPUReservation) bool {
-		return g.Status.Phase == v1alpha1.PhaseReserved && condition(g, v1alpha1.ConditionPoolAccess, metav1.ConditionFalse, v1alpha1.ReasonNotGranted)
-	})
+	waitForAssignment(t, held, 90*time.Second, "still Reserved, PoolAccess=False/NotGranted",
+		func(g *v1alpha1.GPUReservation) bool {
+			return g.Status.Phase == v1alpha1.PhaseReserved && condition(g, v1alpha1.ConditionPoolAccess,
+				metav1.ConditionFalse, v1alpha1.ReasonNotGranted)
+		})
 	renewHeld(t, held, v1alpha1.ConditionPoolAccess)
 
 	teamX := newTeam(t, "defpools-x")
@@ -337,9 +350,11 @@ func TestTeamPoolSwitches(t *testing.T) {
 	}
 
 	setTeamPools(t, team, off(firstPool()))
-	waitForAssignment(t, s.ga, 90*time.Second, "PoolAccess=False/SwitchedOff, still Reserved", func(g *v1alpha1.GPUReservation) bool {
-		return g.Status.Phase == v1alpha1.PhaseReserved && condition(g, v1alpha1.ConditionPoolAccess, metav1.ConditionFalse, v1alpha1.ReasonSwitchedOff)
-	})
+	waitForAssignment(t, s.ga, 90*time.Second, "PoolAccess=False/SwitchedOff, still Reserved",
+		func(g *v1alpha1.GPUReservation) bool {
+			return g.Status.Phase == v1alpha1.PhaseReserved && condition(g, v1alpha1.ConditionPoolAccess,
+				metav1.ConditionFalse, v1alpha1.ReasonSwitchedOff)
+		})
 	denied(t, "new request on the pool switched off", request(firstPool()), offMessage(firstPool()))
 	denied(t, "renewal on the pool switched off", s.renew, offMessage(firstPool()))
 	allowed(t, "new request on the other pool", request(secondPool))
@@ -373,11 +388,14 @@ func TestQuotaLoweredKeepsRunning(t *testing.T) {
 
 	setTeamPools(t, team, quotaPool(firstPool(), "20Gi"))
 	for _, ga := range []*v1alpha1.GPUReservation{first, second} {
-		got := waitForAssignment(t, ga, 90*time.Second, ga.Name+" WithinQuota=False/OverQuota, still Reserved", func(g *v1alpha1.GPUReservation) bool {
-			return g.Status.Phase == v1alpha1.PhaseReserved && condition(g, v1alpha1.ConditionWithinQuota, metav1.ConditionFalse, v1alpha1.ReasonOverQuota)
-		})
+		got := waitForAssignment(t, ga, 90*time.Second, ga.Name+" WithinQuota=False/OverQuota, still Reserved",
+			func(g *v1alpha1.GPUReservation) bool {
+				return g.Status.Phase == v1alpha1.PhaseReserved && condition(g, v1alpha1.ConditionWithinQuota,
+					metav1.ConditionFalse, v1alpha1.ReasonOverQuota)
+			})
 		if got.Status.Device != ga.Status.Device {
-			t.Errorf("%s device %q after the quota was lowered, want %q kept", ga.Name, got.Status.Device, ga.Status.Device)
+			t.Errorf("%s device %q after the quota was lowered, want %q kept", ga.Name, got.Status.Device,
+				ga.Status.Device)
 		}
 	}
 	renewHeld(t, first, v1alpha1.ConditionWithinQuota)
@@ -387,8 +405,10 @@ func TestQuotaLoweredKeepsRunning(t *testing.T) {
 
 	setTeamPools(t, team, quotaPool(firstPool(), "40Gi"))
 	for _, ga := range []*v1alpha1.GPUReservation{first, second} {
-		waitForAssignment(t, ga, 90*time.Second, ga.Name+" WithinQuota=True once restored", func(g *v1alpha1.GPUReservation) bool {
-			return g.Status.Phase == v1alpha1.PhaseReserved && condition(g, v1alpha1.ConditionWithinQuota, metav1.ConditionTrue, v1alpha1.ReasonWithinQuota)
-		})
+		waitForAssignment(t, ga, 90*time.Second, ga.Name+" WithinQuota=True once restored",
+			func(g *v1alpha1.GPUReservation) bool {
+				return g.Status.Phase == v1alpha1.PhaseReserved && condition(g, v1alpha1.ConditionWithinQuota,
+					metav1.ConditionTrue, v1alpha1.ReasonWithinQuota)
+			})
 	}
 }

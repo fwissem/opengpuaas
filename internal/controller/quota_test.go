@@ -75,7 +75,8 @@ func teamPool(pool, quota string, caps ...string) v1alpha1.TeamPool {
 		tp.Quota = &q
 	}
 	for i := 0; i+1 < len(caps); i += 2 {
-		tp.NamespaceCaps = append(tp.NamespaceCaps, v1alpha1.NamespaceCap{Namespace: caps[i], Memory: resource.MustParse(caps[i+1])})
+		tp.NamespaceCaps = append(tp.NamespaceCaps, v1alpha1.NamespaceCap{Namespace: caps[i],
+			Memory: resource.MustParse(caps[i+1])})
 	}
 	return tp
 }
@@ -89,7 +90,8 @@ func setTeamPools(t *testing.T, team string, pools ...v1alpha1.TeamPool) {
 		var gt v1alpha1.GPUTeam
 		err := adminClient.Get(ctx, client.ObjectKey{Name: team}, &gt)
 		if apierrors.IsNotFound(err) {
-			gt = v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: team}, Spec: v1alpha1.GPUTeamSpec{Team: team, Enabled: true, Pools: pools}}
+			gt = v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: team},
+				Spec: v1alpha1.GPUTeamSpec{Team: team, Enabled: true, Pools: pools}}
 			if err := adminClient.Create(ctx, &gt); err != nil {
 				return err
 			}
@@ -227,7 +229,8 @@ func TestNamespaceCapWithinTeamRoom(t *testing.T) {
 	setTeamPools(t, team, teamPool(testDeviceClass, "60Gi", capped, "20Gi"))
 	waitHeld(t, createAssignment(t, capped, "first", time.Hour))
 	second := createAssignment(t, capped, "second", time.Hour)
-	waitRefused(t, second, v1alpha1.ReasonOverNamespaceCap, "namespace "+capped+" is capped at 20Gi in pool "+testDeviceClass+" by team "+team+": it holds 20Gi",
+	waitRefused(t, second, v1alpha1.ReasonOverNamespaceCap,
+		"namespace "+capped+" is capped at 20Gi in pool "+testDeviceClass+" by team "+team+": it holds 20Gi",
 		"this request of 20Gi would bring it to 40Gi")
 	waitHeld(t, createAssignment(t, other, "third", time.Hour))
 }
@@ -247,11 +250,12 @@ func TestPoolNotOpenWaitsForDefaultOrGrant(t *testing.T) {
 	onB := func(g *v1alpha1.GPUReservation) { g.Spec.Pool, g.Spec.Memory = testPoolB, resource.MustParse("40Gi") }
 	waitNotOpen := func(ga *v1alpha1.GPUReservation) {
 		t.Helper()
-		got := waitForAssignment(t, ga, "Pending PoolNotOpen, PoolAccess=False/NotGranted", func(g *v1alpha1.GPUReservation) bool {
-			return g.Status.Phase == v1alpha1.PhasePending &&
-				hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonPoolNotOpen) &&
-				hasCondition(g, v1alpha1.ConditionPoolAccess, metav1.ConditionFalse, v1alpha1.ReasonNotGranted)
-		})
+		got := waitForAssignment(t, ga, "Pending PoolNotOpen, PoolAccess=False/NotGranted",
+			func(g *v1alpha1.GPUReservation) bool {
+				return g.Status.Phase == v1alpha1.PhasePending &&
+					hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonPoolNotOpen) &&
+					hasCondition(g, v1alpha1.ConditionPoolAccess, metav1.ConditionFalse, v1alpha1.ReasonNotGranted)
+			})
 		if want := "pool " + testPoolB + " is not open to team " + got.Status.Team; !strings.Contains(reservedMessage(got), want) {
 			t.Errorf("PoolNotOpen message %q does not contain %q", reservedMessage(got), want)
 		}
@@ -321,7 +325,8 @@ func TestQuotaLoweredKeepsRunning(t *testing.T) {
 		got := waitForAssignment(t, ga, "WithinQuota=False/OverQuota", func(g *v1alpha1.GPUReservation) bool {
 			return hasCondition(g, v1alpha1.ConditionWithinQuota, metav1.ConditionFalse, v1alpha1.ReasonOverQuota)
 		})
-		if msg := withinQuota(got).Message; !strings.Contains(msg, "holds 40Gi") || !strings.Contains(msg, "limit of 20Gi") {
+		if msg := withinQuota(got).Message; !strings.Contains(msg, "holds 40Gi") || !strings.Contains(msg,
+			"limit of 20Gi") {
 			t.Errorf("WithinQuota message %q does not give the usage and the limit", msg)
 		}
 		if got.Status.Phase != v1alpha1.PhaseReserved || got.Status.Device != ga.Status.Device {
@@ -400,14 +405,17 @@ func TestNamespaceResourceQuotaRefusesClaim(t *testing.T) {
 	ns := newNamespace(t, true)
 	name := quotaResource(testDeviceClass)
 	createQuota(t, ns, "site-gpus", corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{name: devices(1)}},
-		&corev1.ResourceQuotaStatus{Hard: corev1.ResourceList{name: devices(1)}, Used: corev1.ResourceList{name: devices(1)}})
+		&corev1.ResourceQuotaStatus{Hard: corev1.ResourceList{name: devices(1)},
+			Used: corev1.ResourceList{name: devices(1)}})
 
 	ga := createAssignment(t, ns, "site-quota", time.Hour)
-	got := waitForAssignment(t, ga, "phase Pending, reason NamespaceResourceQuota", func(g *v1alpha1.GPUReservation) bool {
-		return g.Status.Phase == v1alpha1.PhasePending &&
-			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonNamespaceResourceQuota)
-	})
-	if msg := reservedMessage(got); !strings.Contains(msg, "exceeded quota") || !strings.Contains(msg, "a ResourceQuota of namespace "+ns) {
+	got := waitForAssignment(t, ga, "phase Pending, reason NamespaceResourceQuota",
+		func(g *v1alpha1.GPUReservation) bool {
+			return g.Status.Phase == v1alpha1.PhasePending &&
+				hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonNamespaceResourceQuota)
+		})
+	if msg := reservedMessage(got); !strings.Contains(msg, "exceeded quota") || !strings.Contains(msg,
+		"a ResourceQuota of namespace "+ns) {
 		t.Errorf("NamespaceResourceQuota message %q does not carry the API server's refusal", msg)
 	}
 	assertNoClaim(t, ga)

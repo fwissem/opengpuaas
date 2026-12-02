@@ -2002,10 +2002,11 @@ func TestPolicyGPUReservationPoolOffForTeam(t *testing.T) {
 	setTeamPools(t, ns, off(testDeviceClass))
 	want := "pool " + testDeviceClass + " is switched off for team " + ns + " by an administrator"
 	for name, do := range map[string]func(context.Context) error{"create": create, "renewal": renew} {
-		eventually(t, waitTimeout, name+" denied with the pool off for the team", func(ctx context.Context) (bool, string) {
-			err := do(ctx)
-			return err != nil && strings.Contains(err.Error(), want), fmt.Sprint(err)
-		})
+		eventually(t, waitTimeout, name+" denied with the pool off for the team",
+			func(ctx context.Context) (bool, string) {
+				err := do(ctx)
+				return err != nil && strings.Contains(err.Error(), want), fmt.Sprint(err)
+			})
 	}
 	wantAllowed(t, "shortening with the pool off", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) {
 		g.Spec.Duration.Duration = time.Hour
@@ -2018,10 +2019,11 @@ func TestPolicyGPUReservationPoolOffForTeam(t *testing.T) {
 	// Off for another pool only; the other team keeps its Off for this one.
 	setTeamPools(t, ns, off(testPoolB))
 	for name, do := range map[string]func(context.Context) error{"create": create, "renewal": renew} {
-		eventually(t, waitTimeout, name+" allowed with only another team's Off on the pool", func(ctx context.Context) (bool, string) {
-			err := do(ctx)
-			return err == nil, fmt.Sprint(err)
-		})
+		eventually(t, waitTimeout, name+" allowed with only another team's Off on the pool",
+			func(ctx context.Context) (bool, string) {
+				err := do(ctx)
+				return err == nil, fmt.Sprint(err)
+			})
 	}
 }
 

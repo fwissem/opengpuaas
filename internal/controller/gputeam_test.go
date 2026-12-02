@@ -604,7 +604,8 @@ func TestGPUTeamStatusUsage(t *testing.T) {
 	}
 
 	setTeamPools(t, team, teamPool(testDeviceClass, "10Gi"))
-	waitForTeam(t, team, "overQuota once the limit is lowered", func(g *v1alpha1.GPUTeam) bool { return g.Status.OverQuota })
+	waitForTeam(t, team, "overQuota once the limit is lowered",
+		func(g *v1alpha1.GPUTeam) bool { return g.Status.OverQuota })
 
 	if err := k8sClient.Delete(testCtx(t), ga); err != nil {
 		t.Fatal(err)
@@ -621,7 +622,8 @@ func TestPoolUsagesListsOwnNamespacesOnly(t *testing.T) {
 	const pool = "usage.example.com"
 	objs := []v1alpha1.GPUTeam{{
 		ObjectMeta: metav1.ObjectMeta{Name: "alpha"},
-		Spec:       v1alpha1.GPUTeamSpec{Team: "alpha", Enabled: true, Pools: []v1alpha1.TeamPool{teamPool(pool, "", "own", "20Gi", "foreign", "10Gi")}},
+		Spec: v1alpha1.GPUTeamSpec{Team: "alpha", Enabled: true, Pools: []v1alpha1.TeamPool{teamPool(pool,
+			"", "own", "20Gi", "foreign", "10Gi")}},
 	}}
 	u := teamUsage{catalog: pools.NewCatalog([]string{pool}, nil, nil, pools.CatalogOptions{NewPoolsDefault: true})}
 	member := func(ns string) bool { return ns == "own" }

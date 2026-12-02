@@ -254,7 +254,8 @@ func TestStateCollector(t *testing.T) {
 func TestStateCollectorTeamQuota(t *testing.T) {
 	a, b := stateTestPool, stateTestPoolB
 	teamNS := func(name, team string) corev1.Namespace {
-		return corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{stateTestLabel: team}}}
+		return corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name,
+			Labels: map[string]string{stateTestLabel: team}}}
 	}
 	held := func(ns, name, pool, memory string) (v1alpha1.GPUReservation, resourcev1.ResourceClaim) {
 		ga := stateAssignment(ns, name, pool, memory, v1alpha1.PhaseReserved, time.Time{})
@@ -267,7 +268,8 @@ func TestStateCollectorTeamQuota(t *testing.T) {
 	// No claim: holds nothing.
 	pending := stateAssignment("qa-2", "a3", a, "20Gi", v1alpha1.PhasePending, time.Time{})
 	pool := func(name string, def bool, quota string) v1alpha1.GPUPool {
-		gp := v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true, Default: def}}
+		gp := v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true, Default: def}}
 		if quota != "" {
 			q := resource.MustParse(quota)
 			gp.Spec.TeamQuota = &q
@@ -275,15 +277,18 @@ func TestStateCollectorTeamQuota(t *testing.T) {
 		return gp
 	}
 	gpuTeam := func(team string, pools ...v1alpha1.TeamPool) v1alpha1.GPUTeam {
-		return v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: team}, Spec: v1alpha1.GPUTeamSpec{Team: team, Enabled: true, Pools: pools}}
+		return v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: team},
+			Spec: v1alpha1.GPUTeamSpec{Team: team, Enabled: true, Pools: pools}}
 	}
 	reader := &listReader{
-		namespaces:  []corev1.Namespace{teamNS("qa-1", "alpha"), teamNS("qa-2", "alpha"), teamNS("qb-1", "beta"), stateNamespace("outside", false)},
+		namespaces: []corev1.Namespace{teamNS("qa-1", "alpha"), teamNS("qa-2", "alpha"), teamNS("qb-1",
+			"beta"), stateNamespace("outside", false)},
 		assignments: []v1alpha1.GPUReservation{a1, a2, b1, pending},
 		claims:      []resourcev1.ResourceClaim{c1, c2, cb1},
 		gpuPools:    []v1alpha1.GPUPool{pool(a, true, "40Gi"), pool(b, false, "")},
 		gpuTeams: []v1alpha1.GPUTeam{
-			gpuTeam("alpha", teamPool(a, "", "qa-1", "20Gi"), v1alpha1.TeamPool{Pool: b, Access: v1alpha1.PoolAccessOn}),
+			gpuTeam("alpha", teamPool(a, "", "qa-1", "20Gi"), v1alpha1.TeamPool{Pool: b,
+				Access: v1alpha1.PoolAccessOn}),
 			// A team without a namespace has its series too.
 			// gamma also caps qa-1, a namespace of alpha: not gamma's to report,
 			// and a second series of the same labels would fail the scrape.
@@ -327,7 +332,8 @@ func TestStateCollectorTeamQuota(t *testing.T) {
 		t.Fatal(err)
 	}
 	if reader.nsLists != 1 || reader.nsGets != 0 {
-		t.Errorf("one scrape listed the namespaces %d times and got %d, want 1 list and no get", reader.nsLists, reader.nsGets)
+		t.Errorf("one scrape listed the namespaces %d times and got %d, want 1 list and no get", reader.nsLists,
+			reader.nsGets)
 	}
 }
 

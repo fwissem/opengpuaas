@@ -573,7 +573,8 @@ func TestQuotaGateConcurrent(t *testing.T) {
 				}})
 			}
 			for i := range 8 {
-				ga := queueAssignment(fmt.Sprintf("req-%d", i), pool, i, v1alpha1.PhasePending, v1alpha1.ReasonNoCapacity)
+				ga := queueAssignment(fmt.Sprintf("req-%d", i), pool, i, v1alpha1.PhasePending,
+					v1alpha1.ReasonNoCapacity)
 				ga.Namespace = reader.namespaces[i%2].Name
 				ga.Spec.Memory = resource.MustParse("20Gi")
 				reader.assignments = append(reader.assignments, ga)
@@ -629,7 +630,8 @@ func TestReadQueueListsThePoolOnly(t *testing.T) {
 	var selector string
 	ga := queueAssignment("self", pool, 0, v1alpha1.PhasePending, "")
 	r := &GPUReservationReconciler{
-		client:        selectorReader{gateReader: gateReader{assignments: []v1alpha1.GPUReservation{ga}}, selector: &selector},
+		client: selectorReader{gateReader: gateReader{assignments: []v1alpha1.GPUReservation{ga}},
+			selector: &selector},
 		queues:        newPoolQueues(true, 0),
 		teamPublisher: NewTeamPublisher(nil, nil, types.NamespacedName{}),
 		warned:        &sync.Map{},
@@ -664,7 +666,8 @@ func TestAssignmentsOfPoolByIndex(t *testing.T) {
 func TestHeldOfTeamForClaimRequeuesOverQuota(t *testing.T) {
 	const pool, team = "gate.example.com", "gate-team"
 	ns := func(name, team string) corev1.Namespace {
-		return corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{teams.DefaultTeamKey: team}}}
+		return corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name,
+			Labels: map[string]string{teams.DefaultTeamKey: team}}}
 	}
 	in := func(name, namespace string, phase v1alpha1.GPUReservationPhase, reason string) v1alpha1.GPUReservation {
 		ga := queueAssignment(name, pool, 0, phase, reason)

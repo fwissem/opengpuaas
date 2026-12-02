@@ -315,7 +315,8 @@ func collectQuota(ctx context.Context, src *stateSource, keys teams.Keys, nss []
 	if err := src.reader.List(ctx, &gps); err != nil {
 		return err
 	}
-	held, err := holdings(func(ns string) (string, error) { return teamOf[ns], nil }, "", gas, "", claimHeld(ctx, src.reader))
+	held, err := holdings(func(ns string) (string, error) { return teamOf[ns], nil }, "", gas, "",
+		claimHeld(ctx, src.reader))
 	if err != nil {
 		return err
 	}

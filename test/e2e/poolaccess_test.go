@@ -90,12 +90,14 @@ func TestPoolNotGranted(t *testing.T) {
 	open := newAssignment(ns, "open")
 	open.Spec.Pool = a
 	createAssignment(t, open)
-	waitForAssignment(t, open, 3*time.Minute, "assignment on the open pool Reserved", func(g *v1alpha1.GPUReservation) bool {
-		return g.Status.Phase == v1alpha1.PhaseReserved
-	})
+	waitForAssignment(t, open, 3*time.Minute, "assignment on the open pool Reserved",
+		func(g *v1alpha1.GPUReservation) bool {
+			return g.Status.Phase == v1alpha1.PhaseReserved
+		})
 
 	setTeamPools(t, ns, v1alpha1.TeamPool{Pool: b, Access: v1alpha1.PoolAccessOn})
-	waitForAssignment(t, waiting, 3*time.Minute, "waiting assignment Reserved after the grant", func(g *v1alpha1.GPUReservation) bool {
-		return g.Status.Phase == v1alpha1.PhaseReserved
-	})
+	waitForAssignment(t, waiting, 3*time.Minute, "waiting assignment Reserved after the grant",
+		func(g *v1alpha1.GPUReservation) bool {
+			return g.Status.Phase == v1alpha1.PhaseReserved
+		})
 }

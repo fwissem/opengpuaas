@@ -411,7 +411,8 @@ func (p *TeamPublisher) readUsage(ctx context.Context, resolved *teams.Teams) (t
 // poolUsages is a team's usage per listed pool, in list order, and whether
 // it holds more than its limit in any of them (strictly). Only the team's
 // own namespaces (member) are listed: a cap on another namespace is ignored.
-func poolUsages(team string, policy teams.Policy, u teamUsage, member func(ns string) bool) ([]v1alpha1.PoolUsage, bool) {
+func poolUsages(team string, policy teams.Policy, u teamUsage,
+	member func(ns string) bool) ([]v1alpha1.PoolUsage, bool) {
 	var out []v1alpha1.PoolUsage
 	anyOver := false
 	for _, a := range u.catalog.TeamPools(policy) {

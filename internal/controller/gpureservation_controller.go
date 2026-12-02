@@ -644,7 +644,8 @@ func setCondition(ga *v1alpha1.GPUReservation, condType string, status metav1.Co
 // It updates ga.Status in memory; the caller writes it. team, poolOn and
 // poolErr are the team access and the pool's switch as the reconcile read
 // them, once.
-func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1alpha1.GPUReservation, team teamAccessState,
+func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1alpha1.GPUReservation,
+	team teamAccessState,
 	poolOn bool, poolErr error, rules *poolRulesState) (ctrl.Result, error) {
 	st := &ga.Status
 	now := time.Now()
@@ -710,7 +711,8 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 // whether this reconcile created it. A nil claim with a nil error means the
 // status says why and retry says when to look again (zero: on the next event).
 func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1.GPUReservation, expired bool,
-	team teamAccessState, poolOn bool, poolErr error, rules *poolRulesState) (*resourcev1.ResourceClaim, bool, time.Duration, error) {
+	team teamAccessState, poolOn bool, poolErr error,
+	rules *poolRulesState) (*resourcev1.ResourceClaim, bool, time.Duration, error) {
 	key := client.ObjectKey{Namespace: ga.Namespace, Name: ga.Status.ClaimName}
 	claim := &resourcev1.ResourceClaim{}
 	err := r.client.Get(ctx, key, claim)
@@ -724,7 +726,8 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		}
 		// No queue for quota (O1): a refusal stays until the reservation is
 		// deleted and requested again.
-		refused := reservedReason(ga) == v1alpha1.ReasonOverQuota || reservedReason(ga) == v1alpha1.ReasonOverNamespaceCap
+		reason := reservedReason(ga)
+		refused := reason == v1alpha1.ReasonOverQuota || reason == v1alpha1.ReasonOverNamespaceCap
 		if ga.Status.Phase == v1alpha1.PhaseFailed && refused {
 			return nil, false, 0, nil
 		}
