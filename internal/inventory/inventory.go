@@ -12,6 +12,7 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	dracel "k8s.io/dynamic-resource-allocation/cel"
+	"k8s.io/utils/ptr"
 )
 
 // MemoryCapacity is the device capacity that gives a device's size.
@@ -97,6 +98,10 @@ type Card struct {
 	// names are unique only within a resource pool), otherwise the card
 	// attribute's value, or the device name when the device has neither.
 	ID string
+	// Node is the node of the slice that lists the card's first device
+	// (spec.nodeName); "" for a slice published for several nodes (node
+	// selector, all nodes or per-device selection).
+	Node string
 	// Remaining is what the counter set has left once the consumption of the
 	// allocated devices is taken off. Nil for a card without counters.
 	Remaining map[string]resource.Quantity
@@ -128,10 +133,12 @@ type Card struct {
 	AttributeInt bool
 	// attributeSeen records that Attribute was read from a first device.
 	attributeSeen bool
+	// WholeDevice tells that a device of the card consumes its whole counter
+	// set: FullSize is then that device's size (the largest such).
+	WholeDevice bool
 	// wholeSize is the largest size of a device that consumes the whole
-	// counter set, when hasWhole.
+	// counter set, when WholeDevice.
 	wholeSize resource.Quantity
-	hasWhole  bool
 	// remaining is what remains of each counter set the card's devices
 	// consume, by counter set name (within the card's resource pool).
 	remaining map[string]map[string]resource.Quantity
@@ -338,6 +345,48 @@ func (p *Pool) NearestLarger(memory resource.Quantity) (resource.Quantity, bool)
 	return resource.Quantity{}, false
 }
 
+// CardMemory is the whole-card size (Card.FullSize) every card of the pool
+// shares; ok is false when the cards differ or the pool has none.
+func (p *Pool) CardMemory() (resource.Quantity, bool) {
+	if len(p.Cards) == 0 || slices.ContainsFunc(p.Cards, func(c Card) bool { return c.FullSize.Cmp(p.Cards[0].FullSize) != 0 }) {
+		return resource.Quantity{}, false
+	}
+	return p.Cards[0].FullSize.DeepCopy(), true
+}
+
+// WholeCardMemory is CardMemory for whole cards: ok is false also when a card
+// cannot be taken whole (Card.Whole), since a request of whole cards could
+// then get one of its partitions.
+func (p *Pool) WholeCardMemory() (resource.Quantity, bool) {
+	if slices.ContainsFunc(p.Cards, func(c Card) bool { return !c.Whole() }) {
+		return resource.Quantity{}, false
+	}
+	return p.CardMemory()
+}
+
+// WholeCards counts, per node, the cards that can be taken whole
+// (Card.Whole) and whose devices are all free, which for a card with a
+// counter set means its whole device fits. best is the largest such count on
+// one node, most the largest number of whole-able cards on one node. A card
+// without a node is never counted: nothing promises that it shares a node
+// with another.
+func (p *Pool) WholeCards() (best, most int) {
+	cards, free := map[string]int{}, map[string]int{}
+	for i := range p.Cards {
+		c := &p.Cards[i]
+		if c.Node == "" || !c.Whole() {
+			continue
+		}
+		cards[c.Node]++
+		most = max(most, cards[c.Node])
+		if !slices.ContainsFunc(c.Members, func(d Device) bool { return !d.Free }) {
+			free[c.Node]++
+			best = max(best, free[c.Node])
+		}
+	}
+	return best, most
+}
+
 // FreeFor returns how many devices of this size could be allocated now.
 func (p *Pool) FreeFor(memory resource.Quantity) int {
 	s, _ := p.Size(memory)
@@ -362,6 +411,8 @@ type counterKey struct{ pool, set string }
 // sliceDevice is a device with the resource pool of its slice.
 type sliceDevice struct {
 	pool string
+	// node is the slice's spec.nodeName, "" when it has none.
+	node string
 	dev  *resourcev1.Device
 }
 
@@ -424,7 +475,7 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 				continue
 			}
 			index[k] = d
-			devices = append(devices, sliceDevice{pool: pool, dev: d})
+			devices = append(devices, sliceDevice{pool: pool, node: ptr.Deref(s.Spec.NodeName, ""), dev: d})
 		}
 	}
 
@@ -498,8 +549,8 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 			s = &Size{Memory: mem.DeepCopy()}
 			sizes[key] = s
 		}
-		if consumesWholeSet(sd, totals) && (!c.hasWhole || mem.Cmp(c.wholeSize) > 0) {
-			c.wholeSize, c.hasWhole = mem.DeepCopy(), true
+		if consumesWholeSet(sd, totals) && (!c.WholeDevice || mem.Cmp(c.wholeSize) > 0) {
+			c.wholeSize, c.WholeDevice = mem.DeepCopy(), true
 		}
 		free := !allocated[deviceKey{sd.pool, sd.dev.Name}] && fits(sd, counters)
 		cs := c.size(mem)
@@ -543,11 +594,19 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 // counter set, else the largest size. c.Sizes is sorted.
 func (c *Card) setFullSize() {
 	switch {
-	case c.hasWhole:
+	case c.WholeDevice:
 		c.FullSize = c.wholeSize.DeepCopy()
 	case len(c.Sizes) > 0:
 		c.FullSize = c.Sizes[len(c.Sizes)-1].Memory.DeepCopy()
 	}
+}
+
+// Whole tells that the card can be taken whole by one device: one that
+// consumes its whole counter set, or its single sized device. A card of
+// several devices without such a one (static partitions grouped by the card
+// attribute) has a FullSize, its largest size, but no whole device.
+func (c *Card) Whole() bool {
+	return c.WholeDevice || len(c.Members) == 1
 }
 
 // holdBack reserves the card for whole-card use: its free devices of every
@@ -685,7 +744,7 @@ func fits(sd sliceDevice, counters map[counterKey]map[string]resource.Quantity) 
 func cardOf(sd sliceDevice, driver string, opts Options, counters, totals map[counterKey]map[string]resource.Quantity) Card {
 	if len(sd.dev.ConsumesCounters) > 0 {
 		set := sd.dev.ConsumesCounters[0].CounterSet
-		card := Card{ID: sd.pool + "/" + set}
+		card := Card{ID: sd.pool + "/" + set, Node: sd.node}
 		if rem, ok := counters[counterKey{sd.pool, set}]; ok {
 			card.Remaining = maps.Clone(rem)
 			card.Capacity = maps.Clone(totals[counterKey{sd.pool, set}])
@@ -693,9 +752,9 @@ func cardOf(sd sliceDevice, driver string, opts Options, counters, totals map[co
 		return card
 	}
 	if id, ok := attribute(sd.dev.Attributes, driver, opts.CardAttribute); ok && id != "" {
-		return Card{ID: id}
+		return Card{ID: id, Node: sd.node}
 	}
-	return Card{ID: sd.pool + "/device/" + sd.dev.Name}
+	return Card{ID: sd.pool + "/device/" + sd.dev.Name, Node: sd.node}
 }
 
 // lookup finds a qualified name in a map: the name as given or, when it has

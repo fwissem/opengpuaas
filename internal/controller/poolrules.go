@@ -11,6 +11,7 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -39,39 +40,62 @@ const gpuReservationPoolField = "spec.pool"
 // eventPoolNotOpen is the Warning event of a request held by PoolNotOpen.
 const eventPoolNotOpen = v1alpha1.ReasonPoolNotOpen
 
-// poolAccess resolves a team's access to a pool (pools.ForTeam) from the
-// cached GPUPools and the team's GPUTeams. A listed pool without a GPUPool
-// takes the newPoolsDefault setting; a kind the API server does not serve
-// counts as no object.
-func (r *GPUReservationReconciler) poolAccess(ctx context.Context, pool, team string) (pools.Access, error) {
+// poolAccess resolves a team's access to a pool (pools.ForTeam) for a
+// namespace of rank nsRank (namespaceLevel) under the settings s the
+// reconcile read, from the cached GPUPools and the team's GPUTeams, and gives
+// the level that opens the pool. A listed pool without a GPUPool takes the
+// newPoolsDefault setting; a kind the API server does not serve counts as no
+// object.
+func (r *GPUReservationReconciler) poolAccess(ctx context.Context, s Settings, pool, team string,
+	nsRank int) (pools.Access, string, error) {
 	var gps v1alpha1.GPUPoolList
 	if err := r.client.List(ctx, &gps); err != nil && !meta.IsNoMatchError(err) {
-		return pools.Access{}, fmt.Errorf("list GPUPools: %w", err)
+		return pools.Access{}, "", fmt.Errorf("list GPUPools: %w", err)
 	}
 	var gts v1alpha1.GPUTeamList
 	err := r.client.List(ctx, &gts, client.MatchingFields{gpuTeamTeamField: team})
 	if err != nil && !meta.IsNoMatchError(err) {
-		return pools.Access{}, fmt.Errorf("list the GPUTeams of team %s: %w", team, err)
+		return pools.Access{}, "", fmt.Errorf("list the GPUTeams of team %s: %w", team, err)
 	}
-	opts := pools.CatalogOptions{NewPoolsDefault: r.teamPublisher.Settings().NewPoolsDefault}
+	opts := pools.CatalogOptions{NewPoolsDefault: s.NewPoolsDefault, Levels: s.Levels}
 	p, _ := pools.NewCatalog(r.cfg.Pools, gps.Items, nil, opts).Pool(pool)
 	p.Name = pool
-	return pools.ForTeam(p, teams.Lookup(gts.Items, team), pools.AnyLevel), nil // the namespace's rank: 7k1
+	return pools.ForTeam(p, teams.Lookup(gts.Items, team), nsRank), p.Level, nil
 }
 
-// poolNotOpen holds back a request for a pool that is not open to its team.
-// The GPUPool and GPUTeam watches requeue it.
-func (r *GPUReservationReconciler) poolNotOpen(ga *v1alpha1.GPUReservation, a pools.Access) {
-	msg := poolNotOpenMessage(ga, a)
-	if reservedReason(ga) != v1alpha1.ReasonPoolNotOpen {
+// namespaceLevel is the rank of the namespace's service level under the
+// settings s (teams.NoRank for none, or one not configured) and the facts a
+// closed pool's message names.
+func namespaceLevel(s Settings, ns *corev1.Namespace) (int, pools.LevelFacts) {
+	level := s.Keys.LevelOf(ns.Labels)
+	return s.Levels.Rank(level), pools.LevelFacts{Namespace: ns.Name, Level: level, Key: s.Keys.Level}
+}
+
+// poolNotOpen holds back a request for a pool that is not open to its team
+// at its namespace's level (f). The GPUPool, GPUTeam and Namespace watches
+// requeue it. A new cause (the PoolAccess reason of the last verdict) is
+// announced and counted like a new refusal.
+func (r *GPUReservationReconciler) poolNotOpen(ga *v1alpha1.GPUReservation, a pools.Access, f pools.LevelFacts) {
+	msg := poolNotOpenMessage(ga, a, f)
+	prev := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionPoolAccess)
+	sameCause := prev != nil && prev.Status == metav1.ConditionFalse && prev.Reason == a.Why
+	if reservedReason(ga) != v1alpha1.ReasonPoolNotOpen || !sameCause {
 		r.recorder.Event(ga, corev1.EventTypeWarning, eventPoolNotOpen, msg)
-		r.count(func() { countRejection(v1alpha1.ReasonPoolNotOpen) })
+		// The levels count under their own reasons.
+		reason := v1alpha1.ReasonPoolNotOpen
+		switch a.Why {
+		case v1alpha1.UsageAccessNoLevel:
+			reason = v1alpha1.ReasonNoLevel
+		case v1alpha1.UsageAccessBelowLevel:
+			reason = v1alpha1.ReasonBelowLevel
+		}
+		r.count(func() { countRejection(reason) })
 	}
 	r.setPending(ga, v1alpha1.ReasonPoolNotOpen, msg)
 }
 
-func poolNotOpenMessage(ga *v1alpha1.GPUReservation, a pools.Access) string {
-	return pools.NotOpenMessage(ga.Spec.Pool, ga.Status.Team, a.Why, pools.LevelFacts{})
+func poolNotOpenMessage(ga *v1alpha1.GPUReservation, a pools.Access, f pools.LevelFacts) string {
+	return pools.NotOpenMessage(ga.Spec.Pool, ga.Status.Team, a.Why, f)
 }
 
 // overQuota refuses a request over its team's quota (ReasonOverQuota) or its
@@ -116,28 +140,44 @@ type poolRulesState struct {
 	// accessErr and usageErr are failed reads; the reconcile returns them.
 	accessErr, usageErr error
 	err                 error
+	// settings are the ones this reconcile read, once, for the read without
+	// the lock and the one under it.
+	settings Settings
+	// rank is the namespace's service level (namespaceLevel; teams.NoRank
+	// until read), and facts what a pool closed by the levels names.
+	rank  int
+	facts pools.LevelFacts
+	// cardMemoryUnknown: whole cards held in the pool cannot be counted
+	// (nothing published for the pool), so the quota is not judged:
+	// WithinQuota is left as it is and a renewal is held.
+	cardMemoryUnknown bool
 }
 
 // renewable reports whether the rules allow a renewal: the pool is open and
 // the team is not over (used > limit, strictly), both known.
 func (s poolRulesState) renewable() bool {
-	return s.skip || (s.err == nil && s.access.Open && s.over == "")
+	return s.skip || (s.err == nil && s.access.Open && s.over == "" && !s.cardMemoryUnknown)
 }
 
-// poolRules reads the access of the namespace's current team to the pool
-// and, for a reservation that holds a claim, the team's usage there
-// (claim-based holdings, as under the lock). A reservation that holds
-// nothing gets its usage from the pool's lock if it is placed now.
+// poolRules reads the access of the namespace's current team to the pool at
+// the namespace's current level and, for a reservation that holds a claim,
+// the team's usage there (claim-based holdings, as under the lock). A
+// reservation that holds nothing gets its usage from the pool's lock if it
+// is placed now.
 func (r *GPUReservationReconciler) poolRules(ctx context.Context, ga *v1alpha1.GPUReservation,
-	team teamAccessState) poolRulesState {
-	if team.current == "" || team.err != nil {
-		return poolRulesState{skip: true}
+	ns *corev1.Namespace, team teamAccessState) poolRulesState {
+	if team.current == "" || team.err != nil || ns == nil {
+		return poolRulesState{skip: true, rank: teams.NoRank}
 	}
-	s := poolRulesState{team: team.current}
-	s.access, s.accessErr = r.poolAccess(ctx, ga.Spec.Pool, team.current)
+	s := poolRulesState{team: team.current, settings: r.teamPublisher.Settings()}
+	s.rank, s.facts = namespaceLevel(s.settings, ns)
+	s.access, s.facts.PoolLevel, s.accessErr = r.poolAccess(ctx, s.settings, ga.Spec.Pool, team.current, s.rank)
 	if s.accessErr == nil && quota.HeldByStatus(ga) {
 		s.over, s.overMsg, s.usageErr = r.overLimit(ctx, ga, team.current, s.access)
 		s.usageRead = true
+		if errors.Is(s.usageErr, errCardMemoryUnknown) {
+			s.usageErr, s.usageRead, s.cardMemoryUnknown = nil, false, true
+		}
 	}
 	s.err = errors.Join(s.accessErr, s.usageErr)
 	return s
@@ -158,12 +198,18 @@ func (r *GPUReservationReconciler) overLimit(ctx context.Context, ga *v1alpha1.G
 	if err := r.client.List(ctx, &list, client.MatchingFields{gpuReservationPoolField: ga.Spec.Pool}); err != nil {
 		return "", "", fmt.Errorf("list the reservations of pool %s: %w", ga.Spec.Pool, err)
 	}
-	teamOf := namespaceTeams(ctx, r.client, keys)
-	held, err := holdings(teamOf, ga.Spec.Pool, list.Items, "", claimHeld(ctx, r.client))
+	var gps v1alpha1.GPUPoolList
+	if err := r.client.List(ctx, &gps); err != nil && !meta.IsNoMatchError(err) {
+		return "", "", fmt.Errorf("list GPUPools: %w", err)
+	}
+	// A whole card is charged at least what it holds (ChargedCardMemories);
+	// when nothing is published, the quota is not judged (strict).
+	teamOf, cardMemory := namespaceTeams(ctx, r.client, keys), pools.ChargedCardMemories(gps.Items)
+	held, err := holdings(teamOf, ga.Spec.Pool, list.Items, "", claimHeld(ctx, r.client), cardMemory, true)
 	if err != nil {
 		return "", "", err
 	}
-	life, err := lifetimeHoldings(teamOf, list.Items)
+	life, err := lifetimeHoldings(teamOf, list.Items, cardMemory, true)
 	if err != nil {
 		return "", "", err
 	}
@@ -200,10 +246,12 @@ func overFrom(ga *v1alpha1.GPUReservation, team string, a pools.Access, held, li
 }
 
 // placed records the usage the pool's lock saw when this reconcile created
-// the reservation's claim: the team's other holdings and its own. A new
-// placement is never an active Lifetime, so no lifetime use is judged.
-func (s *poolRulesState) placed(ga *v1alpha1.GPUReservation, a pools.Access, others []quota.Holding) {
-	held := append(slices.Clone(others), quota.HoldingOf(ga, reservation.LifetimeActive(ga)))
+// the reservation's claim: the team's other holdings and its own, counted
+// with the card memory the lock counted it with (known: it was placed). A
+// new placement is never an active Lifetime, so no lifetime use is judged.
+func (s *poolRulesState) placed(ga *v1alpha1.GPUReservation, a pools.Access, others []quota.Holding, cardMemory *resource.Quantity) {
+	own, _ := quota.HoldingOf(ga, reservation.LifetimeActive(ga), cardMemory)
+	held := append(slices.Clone(others), own)
 	s.over, s.overMsg = overFrom(ga, s.team, a, held, nil)
 	s.usageRead = true
 }
@@ -236,7 +284,7 @@ func (r *GPUReservationReconciler) applyPoolRules(ga *v1alpha1.GPUReservation, s
 	off := fmt.Sprintf("pool %s is not open to team %s (%s): %s and new requests wait",
 		pool, s.team, s.access.Why, runs)
 	if reservedReason(ga) == v1alpha1.ReasonPoolNotOpen {
-		off = poolNotOpenMessage(ga, s.access)
+		off = poolNotOpenMessage(ga, s.access, s.facts)
 	}
 	r.applySwitch(ga, switchState{
 		condition: v1alpha1.ConditionPoolAccess,

@@ -53,7 +53,12 @@ const (
 	testDriverC     = "gpu-c.example.com"
 	// testTeamLabel is the team label key of deploy/base (params.yaml
 	// teamLabel); the suite labels a namespace with its own name as the team.
-	testTeamLabel   = teams.DefaultTeamKey
+	testTeamLabel = teams.DefaultTeamKey
+	// testLevelLabel is the level label key of deploy/base (params.yaml
+	// levelLabel) and testLevel the first level, which the suite's
+	// namespaces carry: a namespace without a level gets no GPU.
+	testLevelLabel  = teams.DefaultLevelKey
+	testLevel       = "default"
 	testMaxDuration = 168 * time.Hour
 	testImage       = "registry.example.com/opengpuaas:test"
 	// testTaintKey is the taint key the suite's controller-restrictions-pods
@@ -355,9 +360,14 @@ func gpuCounters(memory string, compute int64) map[string]resourcev1.Counter {
 	}
 }
 
+// testNode is the node of pool b's slices.
+const testNode = "envtest-node"
+
 // poolBSlices are the counter slice and the device slice of pool b's
 // driver: two cards, each with two 40Gi partitions and the full 80Gi device
-// consuming the card's counter set.
+// consuming the card's counter set. They are node-local, as the simulated
+// driver publishes them, so pool b's two cards are on one node (the
+// whole-card tests).
 func poolBSlices() []*resourcev1.ResourceSlice {
 	return twoCardSlices(testDriverB, testModelB, testCardB, testCardB1)
 }
@@ -391,6 +401,9 @@ func twoCardSlices(driver, model, card0, card1 string) []*resourcev1.ResourceSli
 	counters.Spec.SharedCounters = []resourcev1.CounterSet{
 		{Name: testCounterSet0, Counters: gpuCounters("80Gi", 2)},
 		{Name: testCounterSet1, Counters: gpuCounters("80Gi", 2)},
+	}
+	for _, s := range []*resourcev1.ResourceSlice{counters, devices} {
+		s.Spec.AllNodes, s.Spec.NodeName = nil, ptr.To(testNode)
 	}
 	return []*resourcev1.ResourceSlice{counters, devices}
 }
@@ -690,11 +703,11 @@ func checkTypeChecking(ctx context.Context) error {
 // a stored policy is not necessarily in force yet. The probes are dry
 // runs and leave nothing behind.
 func waitForEnforcement(ctx context.Context) (err error) {
-	on := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-on", Labels: map[string]string{testTeamLabel: "policy-probe-on", policyTestLabel: "true"}}}
+	on := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-on", Labels: map[string]string{testTeamLabel: "policy-probe-on", testLevelLabel: testLevel, policyTestLabel: "true"}}}
 	off := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-off", Labels: map[string]string{policyTestLabel: "true"}}}
 	// A namespace of its own for the team switched off, so that no other probe
 	// meets gpureservation-team-policy.
-	teamOff := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-team", Labels: map[string]string{testTeamLabel: "policy-probe-team", policyTestLabel: "true"}}}
+	teamOff := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-team", Labels: map[string]string{testTeamLabel: "policy-probe-team", testLevelLabel: testLevel, policyTestLabel: "true"}}}
 	for _, ns := range []*corev1.Namespace{on, off, teamOff} {
 		if err := adminClient.Create(ctx, ns); err != nil {
 			return fmt.Errorf("create namespace %s: %w", ns.Name, err)
@@ -748,7 +761,7 @@ func waitForEnforcement(ctx context.Context) (err error) {
 		}
 	}()
 	offPoolRequest := plainAssignment(on.Name, "probe-pool", time.Hour)
-	offPoolRequest.Spec.Pool, offPoolRequest.Spec.Memory = testPoolB, resource.MustParse("40Gi")
+	offPoolRequest.Spec.Pool, offPoolRequest.Spec.Memory = testPoolB, sliceOf("40Gi")
 	// The team of teamOff switched off, for which
 	// gpureservation-team-policy refuses a request; deleted on return.
 	offTeam := &v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: teamOff.Name}, Spec: v1alpha1.GPUTeamSpec{Team: teamOff.Name}}

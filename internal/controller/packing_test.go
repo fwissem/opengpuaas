@@ -138,7 +138,7 @@ func TestPackingFallback(t *testing.T) {
 func TestPackingNoneKeepsExactClaim(t *testing.T) {
 	ga := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
-		Spec:       v1alpha1.GPUReservationSpec{Pool: testPoolB, Memory: resource.MustParse("40Gi")},
+		Spec:       v1alpha1.GPUReservationSpec{Pool: testPoolB, Memory: sliceOf("40Gi")},
 	}
 	class := &resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: testPoolB}}
 	pool := &inventory.Pool{Name: testPoolB, Cards: []inventory.Card{{

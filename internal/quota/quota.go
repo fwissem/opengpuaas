@@ -28,10 +28,14 @@ type Holding struct {
 }
 
 // HoldingOf is the holding of a reservation, the one place every holding is
-// built: its namespace and spec.memory; lifetime says whether it is an
-// active Lifetime (reservation.LifetimeActive).
-func HoldingOf(ga *v1alpha1.GPUReservation, lifetime bool) Holding {
-	return Holding{Namespace: ga.Namespace, Memory: ga.Spec.Memory.DeepCopy(), Lifetime: lifetime}
+// built: its namespace and what it counts (MemoryOf: spec.memory, or its
+// whole cards times cardMemory, the pool's card memory); lifetime says
+// whether it is an active Lifetime (reservation.LifetimeActive). ok is false
+// for whole cards whose card memory is not known: the holding then counts 0,
+// and a caller deciding quota must not use it (fail closed).
+func HoldingOf(ga *v1alpha1.GPUReservation, lifetime bool, cardMemory *resource.Quantity) (Holding, bool) {
+	memory, ok := MemoryOf(ga, cardMemory)
+	return Holding{Namespace: ga.Namespace, Memory: memory, Lifetime: lifetime}, ok
 }
 
 // Limits are the resolved limits of a team in a pool.
@@ -189,6 +193,23 @@ func (d Decision) breakdown() string {
 		parts = append(parts[:maxListed], fmt.Sprintf("and %d more", more))
 	}
 	return " (" + strings.Join(parts, ", ") + ")"
+}
+
+// MemoryOf is what a reservation counts against the quota: spec.memory for a
+// slice, or the number of whole cards (absent: one) times cardMemory, the
+// whole-card size every card of the pool shares (Rule 2: from the slices).
+// ok is false for whole cards when cardMemory is nil: not known.
+func MemoryOf(ga *v1alpha1.GPUReservation, cardMemory *resource.Quantity) (resource.Quantity, bool) {
+	n, whole := ga.Spec.WholeCards()
+	if !whole {
+		return ga.Spec.SliceSize(), true
+	}
+	if cardMemory == nil {
+		return resource.Quantity{}, false
+	}
+	m := cardMemory.DeepCopy()
+	m.Mul(int64(n))
+	return m, true
 }
 
 // HeldByStatus says whether a reservation holds memory, judged from its

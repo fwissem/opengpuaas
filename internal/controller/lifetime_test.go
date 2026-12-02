@@ -18,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -64,7 +65,7 @@ func (l lifetimeReader) List(ctx context.Context, list client.ObjectList, opts .
 func approvedLifetime(name, pool, ns, team string, sec int) v1alpha1.GPUReservation {
 	ga := queueAssignment(name, pool, sec, v1alpha1.PhaseReserved, v1alpha1.ReasonReserved)
 	ga.Namespace = ns
-	ga.Spec.Memory = resource.MustParse("20Gi")
+	ga.Spec.Memory = ptr.To(resource.MustParse("20Gi"))
 	ga.Spec.Kind = v1alpha1.KindLifetime
 	ga.Spec.Approval = &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "admin"}
 	ga.Status.Team = team
@@ -101,16 +102,13 @@ func TestLifetimeActivationConcurrent(t *testing.T) {
 					approvedLifetime(fmt.Sprintf("life-%d", i), pool, reader.namespaces[i%2].Name, team, i))
 			}
 			r.client = reader
-			read, err := r.poolAccess(context.Background(), pool, team)
-			if err != nil {
-				t.Fatal(err)
-			}
+			rules := lifetimeRules(t, r, pool, team)
 			var activated atomic.Int32
 			var wg sync.WaitGroup
 			for i := range reader.assignments {
 				wg.Go(func() {
 					ga := reader.assignments[i].DeepCopy()
-					access, _, d, err := r.decideLifetime(context.Background(), ga, team, read)
+					access, _, d, err := r.decideLifetime(context.Background(), ga, rules)
 					if err != nil {
 						t.Errorf("decide under the pool's lock: %v", err)
 						return
@@ -308,8 +306,9 @@ func TestApplyLifetime(t *testing.T) {
 		r, _ := lifetimeReconciler("40Gi", *ga)
 		reader := r.client.(lifetimeReader)
 		reader.pools[0].Spec.Default = false // closed since this reconcile read the access
-		out, err := r.applyLifetime(ctx, ga, "", poolRulesState{team: "gate-team",
-			access: pools.Access{Pool: "gate.example.com", Open: true, LifetimeLimit: resource.MustParse("40Gi")}})
+		rules := poolRulesState{team: "gate-team", settings: r.teamPublisher.Settings(), rank: pools.AnyLevel,
+			access: pools.Access{Pool: "gate.example.com", Open: true, LifetimeLimit: resource.MustParse("40Gi")}}
+		out, err := r.applyLifetime(ctx, ga, "", rules)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -346,15 +345,23 @@ func TestApplyLifetime(t *testing.T) {
 // the reconciler's pool to team gate-team.
 func applyLifetimeOf(t *testing.T, r *GPUReservationReconciler, ga *v1alpha1.GPUReservation, blocked string) lifetimeOutcome {
 	t.Helper()
-	access, err := r.poolAccess(context.Background(), ga.Spec.Pool, "gate-team")
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := r.applyLifetime(context.Background(), ga, blocked, poolRulesState{team: "gate-team", access: access})
+	out, err := r.applyLifetime(context.Background(), ga, blocked, lifetimeRules(t, r, ga.Spec.Pool, "gate-team"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return out
+}
+
+// lifetimeRules are the rules a reconcile reads for team in pool, at any
+// level.
+func lifetimeRules(t *testing.T, r *GPUReservationReconciler, pool, team string) poolRulesState {
+	t.Helper()
+	rules := poolRulesState{team: team, settings: r.teamPublisher.Settings(), rank: pools.AnyLevel}
+	var err error
+	if rules.access, _, err = r.poolAccess(context.Background(), rules.settings, pool, team, rules.rank); err != nil {
+		t.Fatal(err)
+	}
+	return rules
 }
 
 // countPrefix counts the events that start with prefix.
@@ -389,13 +396,10 @@ func TestForgetActivation(t *testing.T) {
 	a := approvedLifetime("a", "gate.example.com", "ns", "gate-team", 0)
 	b := approvedLifetime("b", "gate.example.com", "ns", "gate-team", 1)
 	r, _ := lifetimeReconciler("20Gi", a, b)
-	access, err := r.poolAccess(context.Background(), "gate.example.com", "gate-team")
-	if err != nil {
-		t.Fatal(err)
-	}
+	rules := lifetimeRules(t, r, "gate.example.com", "gate-team")
 	decide := func(ga *v1alpha1.GPUReservation) bool {
 		t.Helper()
-		_, _, d, err := r.decideLifetime(context.Background(), ga, "gate-team", access)
+		_, _, d, err := r.decideLifetime(context.Background(), ga, rules)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -427,7 +431,7 @@ func TestLifetimeHoldings(t *testing.T) {
 	got, err := lifetimeHoldings(teamOf, []v1alpha1.GPUReservation{
 		active("held", "a"), active("no-claim", "a"), active("other-team", "b"), active("no-team", "c"),
 		approvedLifetime("request", "gate.example.com", "a", "", 0), deleting,
-	})
+	}, nil, true) // slices: no card memory needed
 	if err != nil {
 		t.Fatal(err)
 	}

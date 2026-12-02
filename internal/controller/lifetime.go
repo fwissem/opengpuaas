@@ -2,11 +2,13 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -92,8 +94,10 @@ func (r *GPUReservationReconciler) applyLifetime(ctx context.Context, ga *v1alph
 	if !isReserved(ga) {
 		return notYet("approved: it becomes Lifetime once it holds its GPU; until then " + timed)
 	}
-	access, req, d, err := r.decideLifetime(ctx, ga, rules.team, rules.access)
+	access, req, d, err := r.decideLifetime(ctx, ga, rules)
 	switch {
+	case errors.Is(err, errCardMemoryUnknown):
+		return notYet(fmt.Sprintf("approved, but the card memory of pool %s is not known: %s", ga.Spec.Pool, timed))
 	case err != nil:
 		return lifetimeOutcome{}, err
 	case !access.Open:
@@ -153,6 +157,8 @@ func renewalBlocker(pool string, team teamAccessState, poolOn bool, rules poolRu
 		return "pool " + pool + " is switched off"
 	case !rules.access.Open:
 		return notOpenRule(pool, rules.team, rules.access.Why)
+	case rules.cardMemoryUnknown:
+		return "the card memory of pool " + pool + " is not known"
 	case !rules.renewable():
 		return fmt.Sprintf("team %s is over its limit in pool %s (%s)", rules.team, pool, rules.over)
 	}
@@ -171,8 +177,11 @@ func notOpenRule(pool, team, why string) string {
 // Lifetime being deleted for none: its deletion is final, and the release of
 // its claim, which requeues the requests waiting for room
 // (heldOfTeamForClaim), comes before the object is gone.
-func lifetimeHoldings(teamOf func(ns string) (string, error),
-	gas []v1alpha1.GPUReservation) (map[string]map[string][]quota.Holding, error) {
+// Whole cards count their number times the pool's card memory (cardMemory by
+// pool); one whose card memory is not known is errCardMemoryUnknown when
+// strict (a decision), else counts 0 (figures only shown), as holdings does.
+func lifetimeHoldings(teamOf func(ns string) (string, error), gas []v1alpha1.GPUReservation,
+	cardMemory map[string]*resource.Quantity, strict bool) (map[string]map[string][]quota.Holding, error) {
 	out := map[string]map[string][]quota.Holding{}
 	for i := range gas {
 		a := &gas[i]
@@ -186,10 +195,14 @@ func lifetimeHoldings(teamOf func(ns string) (string, error),
 		if team == "" {
 			continue
 		}
+		h, known := quota.HoldingOf(a, true, cardMemory[a.Spec.Pool])
+		if !known && strict {
+			return nil, fmt.Errorf("%w: pool %s, reservation %s/%s", errCardMemoryUnknown, a.Spec.Pool, a.Namespace, a.Name)
+		}
 		if out[a.Spec.Pool] == nil {
 			out[a.Spec.Pool] = map[string][]quota.Holding{}
 		}
-		out[a.Spec.Pool][team] = append(out[a.Spec.Pool][team], quota.HoldingOf(a, true))
+		out[a.Spec.Pool][team] = append(out[a.Spec.Pool][team], h)
 	}
 	return out, nil
 }
@@ -204,11 +217,13 @@ func lifetimeHoldings(teamOf func(ns string) (string, error),
 // fits. An activation counts until createdClaimTTL has passed, so a list
 // read before the lock cannot miss one. Nothing under the lock calls the API
 // server; the caller writes the status after it and forgets the activation
-// when that write fails (forgetActivation).
-func (r *GPUReservationReconciler) decideLifetime(ctx context.Context, ga *v1alpha1.GPUReservation, team string,
-	access pools.Access) (pools.Access, quota.Request, quota.Decision, error) {
-	pool := ga.Spec.Pool
-	req := quota.Request{Team: team, Pool: pool, Namespace: ga.Namespace, Memory: quota.HoldingOf(ga, true).Memory}
+// when that write fails (forgetActivation). rules carries the team, the
+// settings, the namespace's level and the access this reconcile read. Whole
+// cards whose card memory is not known are errCardMemoryUnknown.
+func (r *GPUReservationReconciler) decideLifetime(ctx context.Context, ga *v1alpha1.GPUReservation,
+	rules poolRulesState) (pools.Access, quota.Request, quota.Decision, error) {
+	pool, team, access := ga.Spec.Pool, rules.team, rules.access
+	req := quota.Request{Team: team, Pool: pool, Namespace: ga.Namespace}
 	if !access.Open {
 		return access, req, quota.Decision{}, nil
 	}
@@ -216,11 +231,21 @@ func (r *GPUReservationReconciler) decideLifetime(ctx context.Context, ga *v1alp
 	if !known {
 		return access, req, quota.Decision{}, fmt.Errorf("the team label key is not known")
 	}
+	var gps v1alpha1.GPUPoolList
+	if err := r.client.List(ctx, &gps); err != nil && !meta.IsNoMatchError(err) {
+		return access, req, quota.Decision{}, fmt.Errorf("list GPUPools: %w", err)
+	}
+	cardMemory := pools.ChargedCardMemories(gps.Items)
+	own, known := quota.HoldingOf(ga, true, cardMemory[pool])
+	if !known {
+		return access, req, quota.Decision{}, fmt.Errorf("%w: pool %s", errCardMemoryUnknown, pool)
+	}
+	req.Memory = own.Memory
 	var list v1alpha1.GPUReservationList
 	if err := r.client.List(ctx, &list, client.MatchingFields{gpuReservationPoolField: pool}); err != nil {
 		return access, req, quota.Decision{}, fmt.Errorf("list the reservations of pool %s: %w", pool, err)
 	}
-	life, err := lifetimeHoldings(namespaceTeams(ctx, r.client, keys), list.Items)
+	life, err := lifetimeHoldings(namespaceTeams(ctx, r.client, keys), list.Items, cardMemory, true)
 	if err != nil {
 		return access, req, quota.Decision{}, err
 	}
@@ -238,7 +263,7 @@ func (r *GPUReservationReconciler) decideLifetime(ctx context.Context, ga *v1alp
 	q := r.queues.pool(pool)
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if access, err = r.poolAccess(ctx, pool, team); err != nil || !access.Open {
+	if access, _, err = r.poolAccess(ctx, rules.settings, pool, team, rules.rank); err != nil || !access.Open {
 		return access, req, quota.Decision{}, err
 	}
 	now := time.Now()
@@ -252,7 +277,7 @@ func (r *GPUReservationReconciler) decideLifetime(ctx context.Context, ga *v1alp
 	}
 	d := quota.LifetimeCheck(req, access.LifetimeLimit, held)
 	if d.Allowed {
-		q.activated[ga.UID] = activation{at: now, team: team, holding: quota.HoldingOf(ga, true)}
+		q.activated[ga.UID] = activation{at: now, team: team, holding: own}
 	}
 	return access, req, d, nil
 }

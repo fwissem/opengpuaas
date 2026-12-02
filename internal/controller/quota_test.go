@@ -59,7 +59,7 @@ func reservedMessage(g *v1alpha1.GPUReservation) string {
 func namespaceOfTeam(t *testing.T, team string) string {
 	t.Helper()
 	ns := newNamespace(t, true)
-	labelNamespace(t, ns, map[string]string{testTeamLabel: team})
+	labelNamespace(t, ns, map[string]string{testTeamLabel: team, testLevelLabel: testLevel})
 	return ns
 }
 
@@ -196,7 +196,7 @@ func TestTeamQuotaConcurrentCreates(t *testing.T) {
 		wg.Go(func() {
 			ga := &v1alpha1.GPUReservation{
 				ObjectMeta: metav1.ObjectMeta{Name: "racer", Namespace: ns},
-				Spec: v1alpha1.GPUReservationSpec{Pool: testDeviceClass, Memory: resource.MustParse("20Gi"),
+				Spec: v1alpha1.GPUReservationSpec{Pool: testDeviceClass, Memory: sliceOf("20Gi"),
 					Duration: &metav1.Duration{Duration: time.Hour}, Requester: "tester"},
 			}
 			if err := k8sClient.Create(context.Background(), ga); err != nil {
@@ -251,7 +251,7 @@ func TestPoolNotOpenWaitsForDefaultOrGrant(t *testing.T) {
 	})
 	t.Cleanup(func() { patchPoolSpec(t, testPoolB, map[string]any{"default": true}) })
 	patchPoolSpec(t, testPoolB, map[string]any{"default": false})
-	onB := func(g *v1alpha1.GPUReservation) { g.Spec.Pool, g.Spec.Memory = testPoolB, resource.MustParse("40Gi") }
+	onB := func(g *v1alpha1.GPUReservation) { g.Spec.Pool, g.Spec.Memory = testPoolB, sliceOf("40Gi") }
 	waitNotOpen := func(ga *v1alpha1.GPUReservation) {
 		t.Helper()
 		got := waitForAssignment(t, ga, "Pending PoolNotOpen, PoolAccess=False/NotGranted",
@@ -292,7 +292,7 @@ func TestPoolNotOpenBeforeSize(t *testing.T) {
 	t.Cleanup(func() { patchPoolSpec(t, testPoolB, map[string]any{"default": true}) })
 	patchPoolSpec(t, testPoolB, map[string]any{"default": false})
 	ga := createAssignment(t, newNamespace(t, true), "closed-odd-size", time.Hour, func(g *v1alpha1.GPUReservation) {
-		g.Spec.Pool, g.Spec.Memory = testPoolB, resource.MustParse("30Gi")
+		g.Spec.Pool, g.Spec.Memory = testPoolB, sliceOf("30Gi")
 	})
 	got := waitForAssignment(t, ga, "Pending PoolNotOpen", func(g *v1alpha1.GPUReservation) bool {
 		return hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonPoolNotOpen) ||
@@ -395,7 +395,7 @@ func TestNamespaceMovedCountsAgainstNewTeam(t *testing.T) {
 	setTeamPools(t, to, teamPool(testDeviceClass, "20Gi"))
 	moved := namespaceOfTeam(t, from)
 	waitHeld(t, createAssignment(t, moved, "held", time.Hour))
-	labelNamespace(t, moved, map[string]string{testTeamLabel: to})
+	labelNamespace(t, moved, map[string]string{testTeamLabel: to, testLevelLabel: testLevel})
 
 	waitOverQuota(t, createAssignment(t, namespaceOfTeam(t, to), "refused", time.Hour),
 		"team "+to+" is over its GPU quota", moved+" 20Gi")
