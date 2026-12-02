@@ -208,11 +208,10 @@ func (p *TeamPublisher) watch(ctx context.Context) {
 			}
 		},
 	})
-	// The usage: reservations and claims coming and going, a pool's
-	// default or teamQuota changing.
-	comings := toolscache.ResourceEventHandlerFuncs{AddFunc: notify, DeleteFunc: notify}
-	add(&v1alpha1.GPUReservation{}, "ClusterRole opengpuaas-controller", comings)
-	add(&resourcev1.ResourceClaim{}, "ClusterRole opengpuaas-controller", comings)
+	// The usage: claims coming and going (a holding starts and ends with its
+	// claim), a pool's default or teamQuota changing.
+	add(&resourcev1.ResourceClaim{}, "ClusterRole opengpuaas-controller",
+		toolscache.ResourceEventHandlerFuncs{AddFunc: notify, DeleteFunc: notify})
 	add(&v1alpha1.GPUPool{}, "ClusterRole opengpuaas-controller", toolscache.ResourceEventHandlerFuncs{
 		AddFunc: notify, DeleteFunc: notify,
 		UpdateFunc: func(o, n any) {
