@@ -988,7 +988,7 @@ func TestPortalRole(t *testing.T) {
 		// The Namespaces page reads namespace-label-fence and its binding by
 		// name before each label write (decision 24, O2); the only rule with
 		// resource names.
-		"admissionregistration.k8s.io/validatingadmissionpolicies":        {"get"},
+		"admissionregistration.k8s.io/validatingadmissionpolicies":       {"get"},
 		"admissionregistration.k8s.io/validatingadmissionpolicybindings": {"get"},
 	}
 	banned := []string{"pods", "secrets", "configmaps", "resourceclaims", "resourceclaimtemplates", "resourcequotas"}

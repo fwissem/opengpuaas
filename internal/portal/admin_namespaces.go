@@ -119,8 +119,8 @@ type namespaceRow struct {
 // reservations: the form again, with the box to tick.
 type namespaceMove struct {
 	Namespace, Version, Team, Org, Level, From string
-	OrgSent                                   bool
-	Held                                      int
+	OrgSent                                    bool
+	Held                                       int
 }
 
 // adminNamespacesPage is the data of the Namespaces page.
