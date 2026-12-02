@@ -3,17 +3,20 @@ package portal
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -97,6 +100,88 @@ type adminSettingsPage struct {
 	// Overlay are the command and the overlay line that set the other value.
 	NewPoolsDefault, NewPoolsKnown bool
 	NewPoolsPatch, NewPoolsOverlay string
+	// CandLevel fills the form's level key; LevelKey is the key in force.
+	CandLevel, LevelKey string
+	// Levels are the service levels in order, read only; LevelsProblem says
+	// why they cannot be shown. LevelPatch and LevelsPatch are the commands
+	// that set the level key and the levels as they are now (the starting
+	// point of an edit), LevelsOverlay the overlay lines. WithoutLevel counts
+	// the namespaces of a team with no configured level.
+	Levels                                 []levelRow
+	LevelsProblem                          string
+	LevelPatch, LevelsPatch, LevelsOverlay string
+	WithoutLevel                           int
+}
+
+// levelRow is a service level of the Settings page.
+type levelRow struct {
+	Name, Default, Maximum string
+	Namespaces             int
+}
+
+// levelSettings fills the read-only levels of the page from the policy
+// parameters: the levels, their Timed durations (reservation.ParseSettings,
+// as the controller reads them) and the namespaces at each, and the commands
+// a cluster administrator edits to change them (decision 19: the portal
+// writes none).
+func levelSettings(keys teams.Keys, params map[string]string, metas []metav1.ObjectMeta, page *adminSettingsPage) {
+	page.LevelKey = keys.Level
+	if keys.Level != "" {
+		page.LevelPatch = `oc patch opengpuaas cluster --type merge -p '{"spec":{"levelLabel":"` + keys.Level + `"}}'`
+	}
+	levels, err := teams.ParseLevels(params[teams.ParamLevels])
+	if err != nil {
+		page.LevelsProblem = "The service levels cannot be read now: " + err.Error() + "."
+		return
+	}
+	timed, err := reservation.ParseSettings(params, levels)
+	if err != nil {
+		page.LevelsProblem = "The Timed durations cannot be read now: " + err.Error() + "."
+		return
+	}
+	count := map[string]int{}
+	for _, m := range metas {
+		if keys.TeamOf(m.Labels) == "" {
+			continue
+		}
+		if l := keys.LevelOf(m.Labels); levels.Rank(l) >= 0 {
+			count[l]++
+		} else {
+			page.WithoutLevel++
+		}
+	}
+	type level struct {
+		Name    string `json:"name"`
+		Default string `json:"timedDefault,omitempty"`
+		Maximum string `json:"timedMaximum,omitempty"`
+	}
+	spec := make([]level, 0, len(levels))
+	overlay := []string{teams.ParamLevelLabel + ": " + keys.Level, teams.ParamLevels + ": " + strings.Join(levels, ",")}
+	text := func(d time.Duration) string {
+		if d == 0 {
+			return ""
+		}
+		return reservation.Format(d)
+	}
+	for _, l := range levels {
+		t := timed.Timed[l]
+		lv := level{Name: l, Default: text(t.Default), Maximum: text(t.Maximum)}
+		spec = append(spec, lv)
+		row := levelRow{Name: l, Default: cmp.Or(lv.Default, "not configured"), Maximum: cmp.Or(lv.Maximum, "not configured"), Namespaces: count[l]}
+		page.Levels = append(page.Levels, row)
+		if lv.Default != "" {
+			overlay = append(overlay, reservation.DefaultKeyPrefix+l+": "+lv.Default)
+		}
+		if lv.Maximum != "" {
+			overlay = append(overlay, reservation.MaximumKeyPrefix+l+": "+lv.Maximum)
+		}
+	}
+	// Label values and durations: nothing a JSON string or the shell's single quotes need to escape.
+	data, err := json.Marshal(map[string]any{"spec": map[string]any{"levels": spec}})
+	if err == nil {
+		page.LevelsPatch = `oc patch opengpuaas cluster --type merge -p '` + string(data) + `'`
+	}
+	page.LevelsOverlay = strings.Join(overlay, "\n")
 }
 
 // newPoolsSetting fills the read-only setting "new pools are default" from
@@ -149,12 +234,13 @@ func (s *Server) handleAdminSettingsPage(w http.ResponseWriter, r *http.Request)
 	}
 	page := settingsPage(keys, metas)
 	s.newPoolsSetting(params, page)
+	levelSettings(keys, params, metas, page)
 	s.renderSettings(w, r, id, http.StatusOK, page)
 }
 
 // settingsPage is the page of the keys in force, the form filled with them.
 func settingsPage(keys teams.Keys, metas []metav1.ObjectMeta) *adminSettingsPage {
-	page := &adminSettingsPage{TeamKey: keys.Team, OrgKey: keys.Org, CandTeam: keys.Team, CandOrg: keys.Org}
+	page := &adminSettingsPage{TeamKey: keys.Team, OrgKey: keys.Org, CandTeam: keys.Team, CandOrg: keys.Org, CandLevel: keys.Level}
 	page.Teams, page.WithTeam, page.WithoutTeam = countTeams(teams.Resolve(keys, metas), len(metas))
 	return page
 }
@@ -172,15 +258,22 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, id auth.
 // reads, joins and renders; nothing is written.
 func (s *Server) handleAdminSettingsPreview(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
-	team, org := r.URL.Query().Get("team"), r.URL.Query().Get("org")
-	candidate, parseErr := teams.ParseKeys(team, org, "")
+	q := r.URL.Query()
+	team, org := q.Get("team"), q.Get("org")
 	keys, params, metas, ok := s.settingsNamespaces(w, r)
 	if !ok {
 		return
 	}
+	// A preview that names no level key keeps the one in force.
+	level := keys.Level
+	if q.Has("level") {
+		level = q.Get("level")
+	}
+	candidate, parseErr := teams.ParseKeys(team, org, level)
 	page := settingsPage(keys, metas)
 	s.newPoolsSetting(params, page)
-	page.CandTeam, page.CandOrg = team, org
+	levelSettings(keys, params, metas, page)
+	page.CandTeam, page.CandOrg, page.CandLevel = team, org, level
 	if parseErr != nil {
 		page.Problem = parseErr.Error()
 		s.renderSettings(w, r, id, http.StatusBadRequest, page)
@@ -215,7 +308,7 @@ func (s *Server) previewKeys(ctx context.Context, current, candidate teams.Keys,
 	now, next := teams.Resolve(current, metas), teams.Resolve(candidate, metas)
 	p := &settingsPreview{}
 	p.Teams, p.WithTeam, p.WithoutTeam = countTeams(next, len(metas))
-	var moved, lost, gained, orgChanged []settingsMove
+	var moved, lost, gained, orgChanged, levelChanged []settingsMove
 	for _, m := range teams.Diff(now, next) {
 		row := settingsMove{Namespace: m.Namespace, From: memberText(m.From), To: memberText(m.To)}
 		switch {
@@ -225,8 +318,11 @@ func (s *Server) previewKeys(ctx context.Context, current, candidate teams.Keys,
 			lost = append(lost, row)
 		case m.From.Team != m.To.Team:
 			moved = append(moved, row)
-		default:
+		case m.From.Org != m.To.Org:
 			orgChanged = append(orgChanged, row)
+		default:
+			row.From, row.To = cmp.Or(m.From.Level, "no level"), cmp.Or(m.To.Level, "no level")
+			levelChanged = append(levelChanged, row)
 		}
 	}
 	p.Moves = []moveTable{
@@ -234,6 +330,7 @@ func (s *Server) previewKeys(ctx context.Context, current, candidate teams.Keys,
 		{ID: "lost", Title: "Namespaces that lose their team", bounded: newBounded(lost)},
 		{ID: "gained", Title: "Namespaces that gain a team", bounded: newBounded(gained)},
 		{ID: "org-change", Title: "Namespaces that change organisation", bounded: newBounded(orgChanged)},
+		{ID: "level-change", Title: "Namespaces that change level", bounded: newBounded(levelChanged)},
 	}
 
 	var gts v1alpha1.GPUTeamList
@@ -277,7 +374,12 @@ func (s *Server) previewKeys(ctx context.Context, current, candidate teams.Keys,
 	})
 	p.Flagged = newBounded(flagged)
 
-	p.Patch = fmt.Sprintf(`oc patch opengpuaas cluster --type merge -p '{"spec":{"teamLabel":"%s","organisationLabel":"%s"}}'`, candidate.Team, candidate.Org)
+	// The level key only when this change moves it.
+	levelPart := ""
+	if candidate.Level != current.Level {
+		levelPart = fmt.Sprintf(`,"levelLabel":"%s"`, candidate.Level)
+	}
+	p.Patch = fmt.Sprintf(`oc patch opengpuaas cluster --type merge -p '{"spec":{"teamLabel":"%s","organisationLabel":"%s"%s}}'`, candidate.Team, candidate.Org, levelPart)
 	overlay := []string{"teamLabel: " + candidate.Team}
 	// The organisation line when it is set, or is switched off by this change.
 	switch {
@@ -285,6 +387,13 @@ func (s *Server) previewKeys(ctx context.Context, current, candidate teams.Keys,
 		overlay = append(overlay, "organisationLabel: "+candidate.Org)
 	case current.Org != "":
 		overlay = append(overlay, `organisationLabel: ""`)
+	}
+	switch {
+	case candidate.Level == current.Level:
+	case candidate.Level != "":
+		overlay = append(overlay, "levelLabel: "+candidate.Level)
+	default:
+		overlay = append(overlay, `levelLabel: ""`)
 	}
 	p.Overlay = strings.Join(overlay, "\n")
 	p.ConfigMapName = cmp.Or(s.cfg.PolicyParams.Name, "opengpuaas-policy-params")
