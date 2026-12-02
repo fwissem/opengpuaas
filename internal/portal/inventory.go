@@ -568,7 +568,7 @@ func quotaHeldBy(items []v1alpha1.GPUReservation) map[string][]quota.Holding {
 	for i := range items {
 		a := &items[i]
 		if quota.HeldByStatus(a) {
-			out[a.Spec.Pool] = append(out[a.Spec.Pool], quota.Holding{Namespace: a.Namespace, Memory: a.Spec.Memory.DeepCopy()})
+			out[a.Spec.Pool] = append(out[a.Spec.Pool], quota.Holding{Namespace: a.Namespace, Memory: quota.HoldingMemory(a)})
 		}
 	}
 	return out
