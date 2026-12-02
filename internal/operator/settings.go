@@ -41,6 +41,11 @@ const (
 	defaultPositionPreference = false
 )
 
+// DefaultPools are the pools deploy/base lists (the simulated driver's three);
+// TestDefaultPoolsEqualBaseParams keeps them equal to params.yaml. The base
+// spec and the bundle's sample CR read this list.
+var DefaultPools = []string{"gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"}
+
 // Images are the default images of the operator, from the environment of its
 // Deployment (the relatedImages of the ClusterServiceVersion).
 type Images struct {

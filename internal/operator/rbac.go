@@ -216,7 +216,7 @@ func OperatorNamespaceRules() []rbacv1.PolicyRule {
 
 // baseSpec is the spec that renders deploy/base unchanged but for its images.
 func baseSpec() v1alpha1.OpenGPUaaSSpec {
-	return v1alpha1.OpenGPUaaSSpec{Pools: []string{"gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"}}
+	return v1alpha1.OpenGPUaaSSpec{Pools: slices.Clone(DefaultPools)}
 }
 
 // atom is one right: a verb on a resource of a group, possibly of one name,
