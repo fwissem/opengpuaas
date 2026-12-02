@@ -115,6 +115,9 @@ type namespaceRow struct {
 	Held int
 	// Last is the last change of its trail, in words; empty for none.
 	Last string
+	// LevelUnknown: Level is set but not a configured level; the select
+	// keeps it, so a save that leaves it sends no level.
+	LevelUnknown bool
 }
 
 // namespaceMove is the confirmation of a team change that moves running
@@ -182,6 +185,7 @@ func (s *Server) handleAdminNamespacesPage(w http.ResponseWriter, r *http.Reques
 		}
 		row := namespaceRow{Name: n.Name, Team: keys.TeamOf(n.Labels), Org: keys.OrgOf(n.Labels), Level: keys.LevelOf(n.Labels),
 			Version: n.ResourceVersion, Held: held[n.Name]}
+		row.LevelUnknown = row.Level != "" && levels.Rank(row.Level) == teams.NoRank
 		if entries := trailOf(&n); len(entries) > 0 {
 			e := entries[len(entries)-1]
 			row.Last = e.What + ", by " + e.By + ", " + trailTime(e.At)

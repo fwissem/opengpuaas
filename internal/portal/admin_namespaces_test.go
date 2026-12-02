@@ -125,6 +125,27 @@ func TestAdminNamespacesPageListsEveryNamespace(t *testing.T) {
 	}
 }
 
+// TestAdminNamespaceUnconfiguredLevelIsKept: a namespace whose level is not
+// configured (a removed level, a typo with oc) shows that value selected, so
+// a save of the team alone sends no level and does not drop it to the first.
+func TestAdminNamespaceUnconfiguredLevelIsKept(t *testing.T) {
+	t.Parallel()
+	s, p := newLabelServer(t)
+	s.kube.mu.Lock()
+	s.kube.namespaces["team-a"].Labels[teams.DefaultLevelKey] = "gold2"
+	s.kube.mu.Unlock()
+	row := regexp1(t, s.do("GET", "/admin/namespaces", "root").Body.String(), `(?s)<tr id="ns-team-a">.*?</tr>`)
+	if !strings.Contains(row, `<option value="gold2" selected>gold2 (not configured)</option>`) {
+		t.Fatalf("team-a's level select does not keep gold2: %s", row)
+	}
+	if rec := s.adminPost(t, "/admin/namespaces/team-a", "root", labelForm("1", formTeam, "team-z", formLevel, "gold2"), true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("team-only save: %d %s", rec.Code, rec.Body.String())
+	}
+	if body := p.made()[0].body; strings.Contains(body, teams.DefaultLevelKey) {
+		t.Errorf("a team-only save sent the level: %s", body)
+	}
+}
+
 // TestNamespaceLabelFenceGauge: every read of the fence (the page, a save)
 // sets opengpuaas_namespace_label_fence_present, so a deleted fence shows on
 // the metrics; the page then says so and draws no live form.
