@@ -505,7 +505,7 @@ func TestQuotaHeldByFlagsActiveLifetime(t *testing.T) {
 	held := func(name string, kind v1alpha1.ReservationKind, approved, active bool) v1alpha1.GPUReservation {
 		ga := v1alpha1.GPUReservation{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns"},
-			Spec:       v1alpha1.GPUReservationSpec{Pool: "pool-a", Memory: sliceOf("20Gi"), Kind: kind},
+			Spec:       v1alpha1.GPUReservationSpec{Pool: "pool-a", Memory: ptr.To(resource.MustParse("20Gi")), Kind: kind},
 			Status:     v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhaseReserved},
 		}
 		if approved {
