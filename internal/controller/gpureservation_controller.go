@@ -624,10 +624,15 @@ func logStateChange(ctx context.Context, ga *v1alpha1.GPUReservation) {
 	)
 }
 
+// levelsUnreadableMessage says that the service levels cannot be read.
+const levelsUnreadableMessage = "the service levels cannot be read from the policy parameters: new placements wait until they can be read"
+
 // admit returns the reason and a non-empty message when the controller
 // refuses the assignment, or, with the reason SettingsUnreadable, when it
-// cannot decide yet: the team label key cannot be read, so the assignment
-// waits (Pending) instead of being refused.
+// cannot decide yet: the team label key, the level key, the levels or the
+// level's maximum are not known, so the assignment waits (Pending) instead
+// of being refused. A namespace without a configured level is refused
+// (NoLevel).
 func (r *GPUReservationReconciler) admit(ctx context.Context, ga *v1alpha1.GPUReservation) (string, string, error) {
 	var ns corev1.Namespace
 	if err := r.client.Get(ctx, client.ObjectKey{Name: ga.Namespace}, &ns); err != nil {
@@ -647,7 +652,21 @@ func (r *GPUReservationReconciler) admit(ctx context.Context, ga *v1alpha1.GPURe
 	// The second line behind gpureservation-policy rule (b), for an object
 	// admitted while the settings differed: the maximum of the level.
 	settings := r.teamPublisher.Settings()
-	if err := settings.Reservation.Admit(settings.levelOf(ns.Labels), d); err != nil {
+	level := settings.levelOf(ns.Labels)
+	switch {
+	case settings.LevelKey == "" || settings.Levels == nil:
+		return v1alpha1.ReasonSettingsUnreadable, levelsUnreadableMessage, nil
+	case level == "":
+		return v1alpha1.ReasonNoLevel, fmt.Sprintf("namespace %s has no GPU service level: ask an administrator to set the label %s (levels: %s)",
+			ga.Namespace, settings.LevelKey, strings.Join(settings.Levels, ", ")), nil
+	case !slices.Contains(settings.Levels, level):
+		return v1alpha1.ReasonNoLevel, fmt.Sprintf("namespace %s is at level %s, which is not one of: %s: ask an administrator",
+			ga.Namespace, level, strings.Join(settings.Levels, ", ")), nil
+	case settings.Reservation.Timed[level].Maximum <= 0:
+		return v1alpha1.ReasonSettingsUnreadable, fmt.Sprintf("the Timed durations of level %s are not configured: new placements wait until an administrator sets %s%s",
+			level, reservation.MaximumKeyPrefix, level), nil
+	}
+	if err := settings.Reservation.Admit(level, d); err != nil {
 		return v1alpha1.ReasonRejected, err.Error(), nil //nolint:nilerr // the validation error is the rejection reason shown to the user, not a failure of this call
 	}
 	if !r.cfg.offersPool(ga.Spec.Pool) {
