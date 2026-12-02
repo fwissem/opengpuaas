@@ -210,12 +210,6 @@ func poolTitle(cat *pools.Catalog, pool string) string {
 	return pool
 }
 
-// policyParams returns the data of the policy parameters, nil when they are
-// not configured, missing or unreadable (admission still applies them).
-func (s *Server) policyParams(ctx context.Context) map[string]string {
-	return s.paramsOrNil(s.readParams(ctx))
-}
-
 // readParams reads the data of the policy parameters: nil, and no error,
 // when they are not configured.
 func (s *Server) readParams(ctx context.Context) (map[string]string, error) {
