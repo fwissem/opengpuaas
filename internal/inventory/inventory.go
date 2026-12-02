@@ -367,10 +367,12 @@ type sliceDevice struct {
 
 // Build computes the pool of class. driver is the DRA driver the class
 // selects; only its slices count, and of each of its resource pools only the
-// newest generation. A device belongs to the pool when every CEL selector of
-// the class matches it, evaluated with the scheduler's CEL library; a device
-// on which a selector fails at run time (an attribute it lacks, for example)
-// does not belong. A selector that does not compile is an error.
+// newest generation, which must be published in full (otherwise the resource
+// pool is an error, like a selector that does not compile). A device belongs
+// to the pool when every CEL selector of the class matches it, evaluated with
+// the scheduler's CEL library; a device on which a selector fails at run time
+// (an attribute it lacks, for example) does not belong. A selector that does
+// not compile is an error.
 //
 // claims are the claims to account for. Each allocation result naming a
 // device of the driver marks the device allocated and takes what it consumes
@@ -395,7 +397,11 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 	totals := map[counterKey]map[string]resource.Quantity{}
 	var devices []sliceDevice
 	index := map[deviceKey]*resourcev1.Device{}
-	for _, s := range newestSlices(allSlices, driver) {
+	current, err := newestSlices(allSlices, driver)
+	if err != nil {
+		return nil, fmt.Errorf("device class %s: %w", class.Name, err)
+	}
+	for _, s := range current {
 		pool := s.Spec.Pool.Name
 		for _, cs := range s.Spec.SharedCounters {
 			k := counterKey{pool, cs.Name}
@@ -589,29 +595,47 @@ func sizeKey(q resource.Quantity) string {
 }
 
 // newestSlices returns the slices of the driver that belong to the newest
-// generation of their resource pool, sorted by pool and name.
-func newestSlices(all []resourcev1.ResourceSlice, driver string) []*resourcev1.ResourceSlice {
-	newest := map[string]int64{}
+// generation of their resource pool, sorted by pool and name. It mirrors the
+// scheduler: only the newest generation counts, and a pool whose newest
+// generation has a number of slices other than the ResourceSliceCount they
+// state ("!=", not "<") is still being updated and is refused. An older
+// generation is no fallback (the scheduler drops it, and a driver that
+// updates slices in place leaves it incomplete as well). Such a resource pool
+// is an error, so the pool is unreadable until the driver has published it in
+// full: the sizes already published stay as they are, which is intended.
+func newestSlices(all []resourcev1.ResourceSlice, driver string) ([]*resourcev1.ResourceSlice, error) {
+	type newest struct {
+		gen    int64
+		slices []*resourcev1.ResourceSlice
+	}
+	pools := map[string]*newest{}
 	for i := range all {
 		s := &all[i]
 		if s.Spec.Driver != driver {
 			continue
 		}
-		if g, ok := newest[s.Spec.Pool.Name]; !ok || s.Spec.Pool.Generation > g {
-			newest[s.Spec.Pool.Name] = s.Spec.Pool.Generation
+		n := pools[s.Spec.Pool.Name]
+		switch {
+		case n == nil || s.Spec.Pool.Generation > n.gen:
+			pools[s.Spec.Pool.Name] = &newest{gen: s.Spec.Pool.Generation, slices: []*resourcev1.ResourceSlice{s}}
+		case s.Spec.Pool.Generation == n.gen:
+			n.slices = append(n.slices, s)
 		}
 	}
 	var out []*resourcev1.ResourceSlice
-	for i := range all {
-		s := &all[i]
-		if s.Spec.Driver == driver && s.Spec.Pool.Generation == newest[s.Spec.Pool.Name] {
-			out = append(out, s)
+	for _, name := range slices.Sorted(maps.Keys(pools)) {
+		for _, s := range pools[name].slices {
+			if s.Spec.Pool.ResourceSliceCount != int64(len(pools[name].slices)) {
+				return nil, fmt.Errorf("resource pool %s of driver %s: generation %d has %d slices, ResourceSliceCount says %d (still being published)",
+					name, driver, pools[name].gen, len(pools[name].slices), s.Spec.Pool.ResourceSliceCount)
+			}
 		}
+		out = append(out, pools[name].slices...)
 	}
 	slices.SortFunc(out, func(a, b *resourcev1.ResourceSlice) int {
 		return cmp.Or(cmp.Compare(a.Spec.Pool.Name, b.Spec.Pool.Name), cmp.Compare(a.Name, b.Name))
 	})
-	return out
+	return out, nil
 }
 
 // matches reports whether every compiled selector matches the device. A run
@@ -652,7 +676,12 @@ func fits(sd sliceDevice, counters map[counterKey]map[string]resource.Quantity) 
 }
 
 // cardOf returns the card of a device, with no devices listed yet. A device
-// that consumes counters is on the card of its first counter set.
+// that consumes counters is on the card of its first counter set,
+// "<resource pool>/<set>"; one with neither counters nor a card attribute is a
+// card of its own, "<resource pool>/device/<name>": qualified by the pool
+// because a node-local driver reuses device names on every node, and with
+// "device/" because a device named like a counter set of its pool must not
+// land on that set's card (a set name has no slash).
 func cardOf(sd sliceDevice, driver string, opts Options, counters, totals map[counterKey]map[string]resource.Quantity) Card {
 	if len(sd.dev.ConsumesCounters) > 0 {
 		set := sd.dev.ConsumesCounters[0].CounterSet
@@ -666,7 +695,7 @@ func cardOf(sd sliceDevice, driver string, opts Options, counters, totals map[co
 	if id, ok := attribute(sd.dev.Attributes, driver, opts.CardAttribute); ok && id != "" {
 		return Card{ID: id}
 	}
-	return Card{ID: sd.dev.Name}
+	return Card{ID: sd.pool + "/device/" + sd.dev.Name}
 }
 
 // lookup finds a qualified name in a map: the name as given or, when it has
