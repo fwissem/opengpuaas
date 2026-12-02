@@ -609,3 +609,32 @@ func TestPublishKeepsMetricsWhenTheClusterIsUnreadable(t *testing.T) {
 		t.Errorf("gauge = %v after a failed read, want 3 kept", n)
 	}
 }
+
+// TestWarnsOfAnOldWholeCardKey: a parameter ConfigMap that still holds a
+// fullCardOnly.<pool> key (an earlier release read it, this one does not) is
+// said so with one Warning event on the pool's GPUPool, once per set of keys,
+// so that the reservation is not lost silently on upgrade.
+func TestWarnsOfAnOldWholeCardKey(t *testing.T) {
+	rec := record.NewFakeRecorder(8)
+	pool := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: "p"}}
+	p := &TeamPublisher{reader: servingClient{pool: pool, err: errors.New("not found")}, recorder: rec}
+	ctx := context.Background()
+	old := map[string]string{"fullCardOnly.p": "GPU-1,GPU-2", "fullCardOnly.gone": "GPU-9", "teamLabel": "x"}
+	p.warnOldWholeCardKeys(ctx, old)
+	p.warnOldWholeCardKeys(ctx, old)
+	if len(rec.Events) != 1 {
+		t.Fatalf("%d events for the same keys twice, want one (the key of the pool that exists)", len(rec.Events))
+	}
+	if e := <-rec.Events; !strings.HasPrefix(e, "Warning "+eventOldWholeCardKey+" ") || !strings.Contains(e, "spec.wholeCardOnlyCards") ||
+		!strings.Contains(e, "fullCardOnly.p") {
+		t.Errorf("event %q, want a Warning that names the key and the field", e)
+	}
+	p.warnOldWholeCardKeys(ctx, map[string]string{"teamLabel": "x"})
+	if len(rec.Events) != 0 {
+		t.Errorf("%d events for a ConfigMap without the keys, want none", len(rec.Events))
+	}
+	p.warnOldWholeCardKeys(ctx, old)
+	if len(rec.Events) != 1 {
+		t.Errorf("%d events when the keys come back, want one", len(rec.Events))
+	}
+}
