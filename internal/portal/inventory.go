@@ -23,6 +23,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/quota"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -568,7 +569,7 @@ func quotaHeldBy(items []v1alpha1.GPUReservation) map[string][]quota.Holding {
 	for i := range items {
 		a := &items[i]
 		if quota.HeldByStatus(a) {
-			out[a.Spec.Pool] = append(out[a.Spec.Pool], quota.HoldingOf(a, false))
+			out[a.Spec.Pool] = append(out[a.Spec.Pool], quota.HoldingOf(a, reservation.LifetimeActive(a)))
 		}
 	}
 	return out
