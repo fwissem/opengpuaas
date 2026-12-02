@@ -130,7 +130,6 @@ const (
 	resourceGPUTeams = "gputeams"
 	formVersion      = "resourceVersion"
 	formEnabled      = "enabled"
-	formDefault      = "default"
 	formTeamQuota    = "teamQuota"
 	formDisplayName  = "displayName"
 	formAccess       = "access"
