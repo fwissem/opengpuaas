@@ -408,3 +408,14 @@ func TestTeamAccessUnknownNotice(t *testing.T) {
 		t.Error("Renew offered while the team access cannot be checked")
 	}
 }
+
+// TestNamespacesWithoutKeys: a finder made without keys and not given the
+// server's lists nothing: an error wrapping ErrIncomplete, not a panic.
+func TestNamespacesWithoutKeys(t *testing.T) {
+	t.Parallel()
+	reader, sar := fixture()
+	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, nil), nil, 2, time.Minute, time.Second, nil)
+	if list, err := n.UserNamespaces(context.Background(), alice); !errors.Is(err, ErrIncomplete) {
+		t.Errorf("listed %v %v without keys, want ErrIncomplete", list, err)
+	}
+}

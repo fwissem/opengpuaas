@@ -91,6 +91,9 @@ func (n *Namespaces) get(ctx context.Context, id auth.Identity, fresh bool) ([]N
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrIncomplete, err)
 	}
+	if n.keys == nil {
+		return nil, fmt.Errorf("%w: no team label keys (a finder made without keys and not given the server's)", ErrIncomplete)
+	}
 	// The cache and the shared listing are per team key: a key change is a
 	// new listing.
 	keys, err := n.keys(ctx)
