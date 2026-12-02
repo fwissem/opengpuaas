@@ -117,15 +117,17 @@ func jsonPointer(key string) string {
 
 // TestNamespaceAdminCannotChangeTeam (rewrites TestNamespaceAdminCannotEnableGPUs)
 // checks that a user holding the default admin role on namespaces cannot
-// set, change or remove the team or the organisation label of a namespace,
-// in any way, nor give a team a quota or a pool (a GPUTeam, a GPUPool), nor a
+// set, change or remove the team, the organisation or the service level
+// label of a namespace (TestNamespaceAdminCannotChangeLevel of step 7k1 is
+// this test's level cases), in any way, nor give a team a quota or a pool (a
+// GPUTeam, a GPUPool), nor a
 // GPU, other than through a cluster administrator and a GPUReservation. Every request is a
 // server-side dry run made as alice through impersonation, as oc --as does;
 // nothing is stored. Through the Namespace RBAC refuses (no admission policy
 // is involved); through the Project the API answers Invalid (immutable).
 //
-// alice is admin of own (no team) and of teamed (team and organisation
-// labels and a maximum duration set by the cluster admin), and
+// alice is admin of own (no team) and of teamed (team, organisation and
+// level labels and a maximum duration set by the cluster admin), and
 // has no role on other.
 func TestNamespaceAdminCannotChangeTeam(t *testing.T) {
 	requireAssignmentAPI(t)
@@ -145,7 +147,8 @@ func TestNamespaceAdminCannotChangeTeam(t *testing.T) {
 	own := newTestNamespace(t, "e2e-nsadmin-own")
 	teamed := newTestNamespace(t, "e2e-nsadmin-teamed")
 	other := newTestNamespace(t, "e2e-nsadmin-other")
-	labelNS(t, teamed, map[string]string{teamLabel: teamed, orgLabel: "north"})
+	levelLabel := levelKey(t)
+	labelNS(t, teamed, map[string]string{teamLabel: teamed, orgLabel: "north", levelLabel: "default"})
 	func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -192,7 +195,8 @@ func TestNamespaceAdminCannotChangeTeam(t *testing.T) {
 		name, ns, key, value string
 	}
 	var labelCases []labelCase
-	for _, k := range []struct{ what, key, value string }{{"team", teamLabel, "rich-team"}, {"organisation", orgLabel, "south"}} {
+	for _, k := range []struct{ what, key, value string }{{"team", teamLabel, "rich-team"}, {"organisation", orgLabel, "south"},
+		{"level", levelLabel, "premium"}} {
 		labelCases = append(labelCases,
 			labelCase{"set the " + k.what + " label of its own namespace", own, k.key, k.value},
 			labelCase{"change the " + k.what + " label of its teamed namespace", teamed, k.key, k.value},
