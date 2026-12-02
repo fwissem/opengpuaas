@@ -1422,8 +1422,13 @@ func (r *GPUReservationReconciler) applyDuration(ga *v1alpha1.GPUReservation, ma
 	}
 	edited := durationSettledAt(ga) != ga.Generation
 	next, change := reservation.NextExpiry(ga.CreationTimestamp.Time, prev, ga.Spec.Duration.Duration, maximum, renewable)
-	if !edited && (change == reservation.Renewed || change == reservation.Deferred) {
-		change = reservation.None // the bound moved, the spec did not
+	// The bound moved, the spec did not: nothing to apply. A held extension
+	// is still returned as pending (what the user asked for), unless
+	// DurationAllowed records this generation as settled already.
+	c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionDurationAllowed)
+	settledHere := c != nil && c.ObservedGeneration == ga.Generation
+	if (change == reservation.Renewed && !edited) || (change == reservation.Deferred && settledHere) {
+		change = reservation.None
 	}
 	switch change {
 	case reservation.None:
