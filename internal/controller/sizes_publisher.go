@@ -142,19 +142,26 @@ func (p *SizesPublisher) Notify() {
 	}
 }
 
-// getInformer is c.GetInformer bounded by informerTimeout: an informer whose
-// list or watch is refused never syncs, and would hold Watch, and with it the
-// first publication, back for ever.
-func (p *SizesPublisher) getInformer(ctx context.Context, c cache.Cache, obj client.Object, opts ...cache.InformerGetOption) (cache.Informer, error) {
-	ctx, cancel := context.WithTimeout(ctx, p.informerTimeout)
+// watchInformer adds h to the informer of obj, waiting at most informerTimeout
+// for it to sync. A failure is logged and the others still get their
+// handlers: an informer whose list or watch is refused never syncs, and
+// would hold Start, and with it the first publication, back for ever.
+func (p *SizesPublisher) watchInformer(ctx context.Context, c cache.Cache, obj client.Object, h toolscache.ResourceEventHandler, opts ...cache.InformerGetOption) {
+	ictx, cancel := context.WithTimeout(ctx, p.informerTimeout)
 	defer cancel()
-	return c.GetInformer(ctx, obj, opts...)
+	inf, err := c.GetInformer(ictx, obj, opts...)
+	if err == nil {
+		_, err = inf.AddEventHandler(h)
+	}
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "cannot watch; its changes are seen at the resync only", "kind", fmt.Sprintf("%T", obj), "resync", p.resync.String())
+	}
 }
 
 // Watch makes changes of the ResourceSlices, DeviceClasses, claims,
 // assignments and GPUPools in the cache trigger a publication. The informers
 // are those the reconciler watches, except the GPUPool one.
-func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) error {
+func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) {
 	h := toolscache.ResourceEventHandlerFuncs{
 		AddFunc: func(any) { p.Notify() },
 		UpdateFunc: func(o, n any) {
@@ -168,13 +175,7 @@ func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) error {
 		DeleteFunc: func(any) { p.Notify() },
 	}
 	for _, obj := range []client.Object{&resourcev1.ResourceSlice{}, &resourcev1.DeviceClass{}} {
-		inf, err := p.getInformer(ctx, c, obj)
-		if err != nil {
-			return fmt.Errorf("informer for %T: %w", obj, err)
-		}
-		if _, err := inf.AddEventHandler(h); err != nil {
-			return fmt.Errorf("watch %T: %w", obj, err)
-		}
+		p.watchInformer(ctx, c, obj, h)
 	}
 	// The pool metrics count free devices: an allocation that appears or
 	// goes away refreshes them. The sizes do not depend on claims, so such
@@ -194,13 +195,7 @@ func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) error {
 		},
 		DeleteFunc: func(any) { p.Notify() },
 	}
-	inf, err := p.getInformer(ctx, c, &resourcev1.ResourceClaim{})
-	if err != nil {
-		return fmt.Errorf("informer for claims: %w", err)
-	}
-	if _, err := inf.AddEventHandler(claims); err != nil {
-		return fmt.Errorf("watch claims: %w", err)
-	}
+	p.watchInformer(ctx, c, &resourcev1.ResourceClaim{}, claims)
 	// The queue length metric: an assignment that enters or leaves the
 	// queue refreshes it from the cache, which the gate alone cannot keep
 	// exact (it does not run when a queued assignment goes away).
@@ -221,13 +216,7 @@ func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) error {
 		},
 		DeleteFunc: func(any) { p.Notify() },
 	}
-	inf, err = p.getInformer(ctx, c, &v1alpha1.GPUReservation{})
-	if err != nil {
-		return fmt.Errorf("informer for assignments: %w", err)
-	}
-	if _, err := inf.AddEventHandler(assignments); err != nil {
-		return fmt.Errorf("watch assignments: %w", err)
-	}
+	p.watchInformer(ctx, c, &v1alpha1.GPUReservation{}, assignments)
 	// The GPUPool watch comes last and never fails the others: the pool
 	// metrics must not depend on the CRD being established or on the right
 	// to read it (Rule 1). Without it the resync still mirrors the pools,
@@ -241,14 +230,7 @@ func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) error {
 		UpdateFunc: func(any, any) { p.Notify() },
 		DeleteFunc: func(any) { p.Notify() },
 	}
-	poolInf, err := p.getInformer(ctx, c, &v1alpha1.GPUPool{}, cache.BlockUntilSynced(false))
-	if err == nil {
-		_, err = poolInf.AddEventHandler(pools)
-	}
-	if err != nil {
-		logf.FromContext(ctx).Error(err, "watch GPUPools; they follow the resync only", "resync", p.resync.String())
-	}
-	return nil
+	p.watchInformer(ctx, c, &v1alpha1.GPUPool{}, pools, cache.BlockUntilSynced(false))
 }
 
 // Start runs until ctx ends. It is a manager Runnable and needs leader
@@ -258,10 +240,8 @@ func (p *SizesPublisher) Start(ctx context.Context) error {
 	ctx = logf.IntoContext(ctx, log)
 	log.Info("publishing pool sizes and metrics", "pools", p.pools)
 	// The informers are the manager's, started and synced before a leader
-	// runnable starts. Without the watch the resync still publishes.
-	if err := p.Watch(ctx, p.cache); err != nil {
-		log.Error(err, "watch slices, device classes, claims and assignments; sizes follow the resync only", "resync", p.resync.String())
-	}
+	// runnable starts. Without a watch the resync still publishes.
+	p.Watch(ctx, p.cache)
 	p.Notify()
 	resync := time.NewTicker(p.resync)
 	defer resync.Stop()

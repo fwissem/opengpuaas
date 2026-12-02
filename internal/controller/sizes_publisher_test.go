@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -13,12 +14,14 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -53,20 +56,59 @@ func (hangingCache) GetInformer(ctx context.Context, _ client.Object, _ ...cache
 
 // TestSizesPublisherWatchBoundsInformerWait: an informer that never syncs
 // (a refused list or watch) must not hold Watch, and with it Start and the
-// first publication, back for ever: Watch gives up after informerTimeout and
-// returns the error, which Start logs.
+// first publication, back for ever, and must not keep the healthy informers
+// from getting their handlers: Watch gives up on it after informerTimeout,
+// logs, and goes on.
 func TestSizesPublisherWatchBoundsInformerWait(t *testing.T) {
 	p := &SizesPublisher{informerTimeout: 50 * time.Millisecond}
+	c := &sliceHangsCache{}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	start := time.Now()
-	err := p.Watch(ctx, hangingCache{})
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Watch with a hanging informer = %v, want the informer deadline", err)
-	}
+	p.Watch(ctx, c)
 	if ctx.Err() != nil || time.Since(start) > 5*time.Second {
 		t.Errorf("Watch took %s, want about the informer timeout", time.Since(start))
 	}
+	// The other four informers (device classes, claims, assignments, pools)
+	// got their handlers although the first one failed.
+	if got := c.handlers(); len(got) != 4 {
+		t.Errorf("handlers added for %v, want the four informers after the failing one", got)
+	}
+}
+
+// sliceHangsCache is a cache whose ResourceSlice informer never syncs:
+// GetInformer returns only when its context ends. The others sync at once.
+type sliceHangsCache struct {
+	cache.Cache
+	mu    sync.Mutex
+	added []string
+}
+
+func (c *sliceHangsCache) GetInformer(ctx context.Context, obj client.Object, _ ...cache.InformerGetOption) (cache.Informer, error) {
+	if _, ok := obj.(*resourcev1.ResourceSlice); ok {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return recordingInformer{c: c, kind: fmt.Sprintf("%T", obj)}, nil
+}
+
+func (c *sliceHangsCache) handlers() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.added)
+}
+
+type recordingInformer struct {
+	cache.Informer
+	c    *sliceHangsCache
+	kind string
+}
+
+func (i recordingInformer) AddEventHandler(toolscache.ResourceEventHandler) (toolscache.ResourceEventHandlerRegistration, error) {
+	i.c.mu.Lock()
+	defer i.c.mu.Unlock()
+	i.c.added = append(i.c.added, i.kind)
+	return nil, nil
 }
 
 // callLog records the times fn was called.
