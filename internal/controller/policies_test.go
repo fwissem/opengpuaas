@@ -267,7 +267,7 @@ func plainAssignment(ns, name string, d time.Duration) *v1alpha1.GPUReservation 
 		Spec: v1alpha1.GPUReservationSpec{
 			Pool:     testDeviceClass,
 			Memory:   resource.MustParse("20Gi"),
-			Duration: metav1.Duration{Duration: d},
+			Duration: &metav1.Duration{Duration: d},
 		},
 	}
 }
@@ -1838,6 +1838,62 @@ func createWithFinalizer(t *testing.T, c client.Client, ga *v1alpha1.GPUReservat
 	})
 }
 
+// The refusals of the approval fence of gpureservation-policy (f, f2).
+const (
+	approvalFenceDenial = "only an administrator approves or refuses a Lifetime request, through the portal"
+	approverDenial      = "spec.approval.by must be your own user name"
+)
+
+// TestPolicyApprovalFence: only the portal (on update) and cluster
+// administrators (on create and update, naming themselves) set spec.approval;
+// the user may request and withdraw a Lifetime before a decision; the CRD
+// keeps the decision final, the kind frozen after it and approval off Timed.
+func TestPolicyApprovalFence(t *testing.T) {
+	ctx := testCtx(t)
+	alice := clientAs(t, aliceIdentity)
+	portal := clientAs(t, portalIdentity)
+	const adminUser = "envtest-cluster-admin"
+	admin := clientAs(t, rest.ImpersonationConfig{UserName: adminUser, Groups: []string{"system:masters"}})
+	ns := policyNamespace(t, true, nil)
+	approval := func(by string) *v1alpha1.Approval {
+		return &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: by}
+	}
+	lifetime := func(name string, a *v1alpha1.Approval) *v1alpha1.GPUReservation {
+		ga := plainAssignment(ns, name, time.Hour)
+		ga.Spec.Kind, ga.Spec.Approval = v1alpha1.KindLifetime, a
+		return ga
+	}
+	dry := client.DryRunAll
+
+	// CREATE: a cluster administrator only, naming himself.
+	wantDenied(t, "alice creates an approved Lifetime", alice.Create(ctx, lifetime("c1", approval("alice")), dry), approvalFenceDenial)
+	wantDenied(t, "the portal creates an approved Lifetime", portal.Create(ctx, lifetime("c2", approval("admin")), dry), approvalFenceDenial)
+	wantAllowed(t, "a cluster administrator creates an approved Lifetime", admin.Create(ctx, lifetime("c3", approval(adminUser)), dry))
+	wantDenied(t, "a cluster administrator names another approver", admin.Create(ctx, lifetime("c4", approval("someone")), dry), approverDenial)
+	approvedTimed := plainAssignment(ns, "c5", time.Hour)
+	approvedTimed.Spec.Approval = approval(adminUser)
+	wantDenied(t, "an approval on a Timed reservation", admin.Create(ctx, approvedTimed, dry), "only a Lifetime request is approved or refused")
+
+	// UPDATE of a request: alice may withdraw and request again, not decide.
+	ga := lifetime("req", nil)
+	createWithFinalizer(t, alice, ga)
+	wantAllowed(t, "alice withdraws the request", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Kind = v1alpha1.KindTimed }))
+	wantAllowed(t, "alice requests Lifetime again", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Kind = v1alpha1.KindLifetime }))
+	setApproval := func(a *v1alpha1.Approval) func(*v1alpha1.GPUReservation) {
+		return func(g *v1alpha1.GPUReservation) { g.Spec.Approval = a }
+	}
+	wantDenied(t, "alice approves her own request", updateAs(ctx, alice, ga, setApproval(approval("alice")), dry), approvalFenceDenial)
+	wantAllowed(t, "the portal approves for an administrator", updateAs(ctx, portal, ga, setApproval(approval("portal-admin")), dry))
+	wantDenied(t, "a cluster administrator names another approver", updateAs(ctx, admin, ga, setApproval(approval("someone")), dry), approverDenial)
+	wantAllowed(t, "a cluster administrator approves", updateAs(ctx, admin, ga, setApproval(approval(adminUser))))
+
+	// After the decision (CRD): final, and the kind is frozen.
+	wantDenied(t, "the decision changed", updateAs(ctx, admin, ga, setApproval(&v1alpha1.Approval{
+		Decision: v1alpha1.DecisionRefused, By: adminUser, Reason: "changed my mind"}), dry), "an approval decision is final")
+	wantDenied(t, "alice changes the kind after the decision", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Kind = v1alpha1.KindTimed }, dry),
+		"the kind cannot change after an administrator decided")
+}
+
 func TestPolicyGPUReservationUpdate(t *testing.T) {
 	alice := clientAs(t, aliceIdentity)
 	portal := clientAs(t, portalIdentity)
@@ -2243,7 +2299,7 @@ func TestViewAndAdminRoles(t *testing.T) {
 // gpupool-write-protection.
 const (
 	gpupoolStatusDenial = "the status of a GPUPool is written only by the GPU portal controller and cluster administrators"
-	gpupoolCreateDenial = "the GPU portal controller may create a GPUPool only for a pool it offers, switched on, without a display name, team quota, owner or finalizer"
+	gpupoolCreateDenial = "the GPU portal controller may create a GPUPool only for a pool it offers, switched on, without a display name, team quota, level, lifetime limit, owner or finalizer"
 )
 
 // TestPolicyGPUPoolWrites: admission reads GPUPool.status (sizes) and
@@ -2276,6 +2332,12 @@ func TestPolicyGPUPoolWrites(t *testing.T) {
 	if !apierrors.IsAlreadyExists(err) {
 		t.Errorf("controller creates a GPUPool with default false: got %v, want admitted (AlreadyExists)", err)
 	}
+	leveled := newPool(testPoolB, true, "")
+	leveled.Spec.Default, leveled.Spec.Level = false, "gold"
+	wantDeniedWith(t, "controller creates a GPUPool with a level", controller.Create(ctx, leveled, dry), gpupoolCreateDenial)
+	lifetime := newPool(testPoolB, true, "")
+	lifetime.Spec.LifetimeLimit = resource.NewQuantity(0, resource.BinarySI)
+	wantDeniedWith(t, "controller creates a GPUPool with a lifetime limit", controller.Create(ctx, lifetime, dry), gpupoolCreateDenial)
 	quota := newPool(testPoolB, true, "")
 	quota.Spec.TeamQuota = resource.NewQuantity(0, resource.BinarySI)
 	wantDeniedWith(t, "controller creates a GPUPool with a team quota", controller.Create(ctx, quota, dry), gpupoolCreateDenial)

@@ -26,8 +26,15 @@ spec:
     - jsonPath: .spec.default
       name: Default
       type: boolean
+    - jsonPath: .spec.level
+      name: Level
+      type: string
     - jsonPath: .spec.teamQuota
       name: Team quota
+      type: string
+    - jsonPath: .spec.lifetimeLimit
+      name: Lifetime limit
+      priority: 1
       type: string
     - jsonPath: .status.cards
       name: Cards
@@ -110,6 +117,33 @@ spec:
                   Enabled false closes the pool to new reservations and renewals;
                   nothing running is stopped. No omitempty: false must survive the default.
                 type: boolean
+              level:
+                description: |-
+                  Level is the lowest service level that opens the pool to a namespace
+                  (that level and every higher one). Empty: a default pool is opened by
+                  every level, any other pool only by a grant. A level that is not
+                  configured opens it by grant only.
+                maxLength: 63
+                pattern: ^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$
+                type: string
+              lifetimeLimit:
+                allOf:
+                - pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                - pattern: ^\+?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                anyOf:
+                - type: integer
+                - type: string
+                description: |-
+                  LifetimeLimit is the GPU memory of active Lifetime reservations each
+                  team may hold in the pool, unless its GPUTeam overrides it. Absent: 0,
+                  so no Lifetime is activated until an administrator chooses a limit. It
+                  counts inside the team quota, never beside it.
+                maxLength: 32
+                type: string
+                x-kubernetes-int-or-string: true
+                x-kubernetes-validations:
+                - message: lifetimeLimit must be a non-negative quantity
+                  rule: type(self) != int || self >= 0
               teamQuota:
                 allOf:
                 - pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
@@ -133,6 +167,10 @@ spec:
             - deviceClassName
             - enabled
             type: object
+            x-kubernetes-validations:
+            - message: 'a pool opened by a service level is not a default pool: set
+                default to false'
+              rule: '!has(self.level) || size(self.level) == 0 || !self.default'
           status:
             description: |-
               GPUPoolStatus is written only by the controller, from the ResourceSlices

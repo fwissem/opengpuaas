@@ -89,8 +89,9 @@ func run(m *testing.M) int {
 }
 
 // checkPoolsAtDefaults fails the suite unless every GPUPool is enabled and
-// default with no teamQuota: the scenarios that change a pool restore it,
-// and a broken cleanup must not skew the scenarios that follow it silently.
+// default with no teamQuota, level or lifetimeLimit: the scenarios that
+// change a pool restore it, and a broken cleanup must not skew the scenarios
+// that follow it silently.
 func checkPoolsAtDefaults() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -99,9 +100,10 @@ func checkPoolsAtDefaults() error {
 		return fmt.Errorf("list GPUPools: %w", err)
 	}
 	for _, gp := range gps.Items {
-		if !gp.Spec.Enabled || !gp.Spec.Default || gp.Spec.TeamQuota != nil {
-			return fmt.Errorf("GPUPool %s is not at its defaults (enabled %v, default %v, teamQuota %v): restore it before the suite",
-				gp.Name, gp.Spec.Enabled, gp.Spec.Default, gp.Spec.TeamQuota)
+		s := gp.Spec
+		if !s.Enabled || !s.Default || s.TeamQuota != nil || s.Level != "" || s.LifetimeLimit != nil {
+			return fmt.Errorf("GPUPool %s is not at its defaults (enabled %v, default %v, teamQuota %v, level %q, lifetimeLimit %v): restore it before the suite",
+				gp.Name, s.Enabled, s.Default, s.TeamQuota, s.Level, s.LifetimeLimit)
 		}
 	}
 	return nil

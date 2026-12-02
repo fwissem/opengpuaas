@@ -129,7 +129,7 @@ func TestExpiryDeletion(t *testing.T) {
 		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &cur); err != nil {
 			return false, err.Error()
 		}
-		cur.Spec.Duration = metav1.Duration{Duration: time.Second}
+		cur.Spec.Duration = &metav1.Duration{Duration: time.Second}
 		err := k8sClient.Update(ctx, &cur)
 		return err == nil, fmt.Sprint(err)
 	})

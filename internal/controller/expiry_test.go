@@ -547,7 +547,7 @@ func TestExpiryDeletion(t *testing.T) {
 	})
 
 	// Expire it: the duration shortened to one second.
-	if err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = metav1.Duration{Duration: time.Second} }); err != nil {
+	if err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = &metav1.Duration{Duration: time.Second} }); err != nil {
 		t.Fatal(err)
 	}
 	published := time.Now()
@@ -718,7 +718,7 @@ func TestExpiryLimitLoweredGivesNotice(t *testing.T) {
 	published := time.Now()
 	// The controller reads the namespace's maximum when the expiry may
 	// change: a renewal under the lowered limit expires the assignment.
-	if err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour} }); err != nil {
+	if err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = &metav1.Duration{Duration: 2 * time.Hour} }); err != nil {
 		t.Fatal(err)
 	}
 	expired := waitForAssignment(t, ga, "phase Expired with a deletion date", func(g *v1alpha1.GPUReservation) bool {
@@ -744,7 +744,7 @@ func TestDeleteExpiredLosesToRenewal(t *testing.T) {
 	stale := waitForAssignment(t, ga, "phase Expired with a deletion date", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseExpired && g.Status.DeleteAfter != nil
 	})
-	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour} }); err != nil {
+	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = &metav1.Duration{Duration: 2 * time.Hour} }); err != nil {
 		t.Fatal(err)
 	}
 	before := countEvents(t, ga, corev1.EventTypeNormal, eventDeletedAfterExpiry)
@@ -794,7 +794,7 @@ func TestReleaseBeforeExpiryStopsPods(t *testing.T) {
 		t.Errorf("ClaimInUse message %q lacks the stop date", msg)
 	}
 	// L4: a terminating assignment's date does not follow its spec.
-	if err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = metav1.Duration{Duration: time.Second} }); err != nil {
+	if err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = &metav1.Duration{Duration: time.Second} }); err != nil {
 		t.Fatal(err)
 	}
 	consistently(t, time.Second, "after a spec change", func(ctx context.Context) string {

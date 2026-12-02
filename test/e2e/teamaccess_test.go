@@ -128,7 +128,7 @@ func (s *teamScenario) renew(ctx context.Context) error {
 	if err := s.alice.Get(ctx, client.ObjectKeyFromObject(s.ga), &cur); err != nil {
 		return err
 	}
-	cur.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour}
+	cur.Spec.Duration = &metav1.Duration{Duration: 2 * time.Hour}
 	return s.alice.Update(ctx, &cur, client.DryRunAll)
 }
 

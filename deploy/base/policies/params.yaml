@@ -9,7 +9,8 @@
 # The sizes each pool offers are not here: the controller publishes them in
 # the status of the pool's GPUPool, which gpureservation-pool-policy reads.
 # The controller only reads this ConfigMap (the keys fullCardOnly.<pool>,
-# teamLabel, organisationLabel and newPoolsDefault).
+# teamLabel, organisationLabel, newPoolsDefault, levels and the levels'
+# durations).
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -40,3 +41,19 @@ data:
   # Longest spec.duration, unless the namespace annotation
   # opengpuaas.io/max-duration sets another one.
   maxDuration: 168h
+  # The service level label key (it differs from teamLabel and
+  # organisationLabel) and the levels, lowest first, comma-separated: the
+  # first is where every namespace starts and opens the default pools; each
+  # next one adds the pools whose GPUPool spec.level names it. Set by a
+  # trusted party, never by the user. Not enforced yet (step 7k1).
+  levelLabel: opengpuaas.io/level
+  levels: default,gold,premium
+  # Per level, the duration the portal proposes for a Timed reservation and
+  # the longest one, counted from its creation. A renamed level renames its
+  # two keys; the operator owns both families whatever the names.
+  timedDefault.default: 72h
+  timedMaximum.default: 720h
+  timedDefault.gold: 72h
+  timedMaximum.gold: 720h
+  timedDefault.premium: 72h
+  timedMaximum.premium: 720h

@@ -27,6 +27,7 @@ const (
 )
 
 // GPUPoolSpec is written by administrators.
+// +kubebuilder:validation:XValidation:rule="!has(self.level) || size(self.level) == 0 || !self.default",message="a pool opened by a service level is not a default pool: set default to false"
 type GPUPoolSpec struct {
 	// DeviceClassName is the DeviceClass that groups the cards of the pool.
 	// +kubebuilder:validation:Required
@@ -64,8 +65,28 @@ type GPUPoolSpec struct {
 	// +kubebuilder:validation:XValidation:rule="type(self) != int || self >= 0",message="teamQuota must be a non-negative quantity"
 	TeamQuota *resource.Quantity `json:"teamQuota,omitempty"`
 
-	// Hooks of later steps, not built: Mode, ProductionQuota,
-	// WholeCardOnlyCards (step 7); PriceWeights (step 8).
+	// Level is the lowest service level that opens the pool to a namespace
+	// (that level and every higher one). Empty: a default pool is opened by
+	// every level, any other pool only by a grant. A level that is not
+	// configured opens it by grant only.
+	// +optional
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$`
+	Level string `json:"level,omitempty"`
+
+	// LifetimeLimit is the GPU memory of active Lifetime reservations each
+	// team may hold in the pool, unless its GPUTeam overrides it. Absent: 0,
+	// so no Lifetime is activated until an administrator chooses a limit. It
+	// counts inside the team quota, never beside it.
+	// +optional
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:Pattern=`^\+?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$`
+	// +kubebuilder:validation:XValidation:rule="type(self) != int || self >= 0",message="lifetimeLimit must be a non-negative quantity"
+	LifetimeLimit *resource.Quantity `json:"lifetimeLimit,omitempty"`
+
+	// Hooks of later steps, not built: Mode, WholeCardOnlyCards (step 7);
+	// PriceWeights (step 8).
 }
 
 // GPUPoolStatus is written only by the controller, from the ResourceSlices
@@ -119,7 +140,9 @@ type GPUPoolStatus struct {
 // +kubebuilder:printcolumn:name="Readable name",type=string,JSONPath=`.status.readableName`
 // +kubebuilder:printcolumn:name="Enabled",type=boolean,JSONPath=`.spec.enabled`
 // +kubebuilder:printcolumn:name="Default",type=boolean,JSONPath=`.spec.default`
+// +kubebuilder:printcolumn:name="Level",type=string,JSONPath=`.spec.level`
 // +kubebuilder:printcolumn:name="Team quota",type=string,JSONPath=`.spec.teamQuota`
+// +kubebuilder:printcolumn:name="Lifetime limit",type=string,JSONPath=`.spec.lifetimeLimit`,priority=1
 // +kubebuilder:printcolumn:name="Cards",type=integer,JSONPath=`.status.cards`
 // +kubebuilder:printcolumn:name="Sizes",type=string,JSONPath=`.status.sizes`
 // +kubebuilder:printcolumn:name="Model",type=string,JSONPath=`.status.model`,priority=1
