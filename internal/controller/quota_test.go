@@ -224,6 +224,10 @@ func TestNamespaceCapWithinTeamRoom(t *testing.T) {
 // On) places the request of another team while the pool is not default.
 func TestPoolNotOpenWaitsForDefaultOrGrant(t *testing.T) {
 	serializeOff(t)
+	// A test before may have deleted the GPUPool, which the controller makes again.
+	waitGPUPool(t, testPoolB, "GPUPool of pool b, enabled and default", func(gp *v1alpha1.GPUPool) bool {
+		return gp.Spec.Enabled && gp.Spec.Default
+	})
 	t.Cleanup(func() { patchPoolSpec(t, testPoolB, map[string]any{"default": true}) })
 	patchPoolSpec(t, testPoolB, map[string]any{"default": false})
 	onB := func(g *v1alpha1.GPUReservation) { g.Spec.Pool, g.Spec.Memory = testPoolB, resource.MustParse("40Gi") }
