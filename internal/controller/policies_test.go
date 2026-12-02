@@ -188,7 +188,7 @@ func policyNamespace(t *testing.T, teamed bool, annotations map[string]string) s
 	t.Helper()
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
 		Name:        "pol-" + randomSuffix(t),
-		Labels:      map[string]string{policyTestLabel: "true"},
+		Labels:      map[string]string{policyTestLabel: "true", testLevelLabel: testLevel},
 		Annotations: annotations,
 	}}
 	if teamed {
@@ -2237,7 +2237,7 @@ func TestEditRoleGrantsGPUReservations(t *testing.T) {
 	aggregateRole(t, "edit")
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
 		Name:   "edit-" + randomSuffix(t),
-		Labels: map[string]string{policyTestLabel: "true", testTeamLabel: "edit-team"},
+		Labels: map[string]string{policyTestLabel: "true", testTeamLabel: "edit-team", testLevelLabel: testLevel},
 	}}
 	if err := adminClient.Create(testCtx(t), ns); err != nil {
 		t.Fatal(err)

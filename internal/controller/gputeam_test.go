@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -30,10 +31,14 @@ import (
 // (deploy/base/policies/params.yaml).
 const testTeamKey = teams.DefaultTeamKey
 
+// teamNamespace creates a namespace with the labels and, unless they set
+// one, the first level.
 func teamNamespace(t *testing.T, labels map[string]string) string {
 	t.Helper()
 	name := "team-ns-" + randomSuffix(t)
-	if err := adminClient.Create(testCtx(t), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}); err != nil {
+	all := map[string]string{testLevelLabel: testLevel}
+	maps.Copy(all, labels)
+	if err := adminClient.Create(testCtx(t), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: all}}); err != nil {
 		t.Fatalf("create namespace: %v", err)
 	}
 	return name
