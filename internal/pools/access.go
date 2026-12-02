@@ -1,6 +1,7 @@
 package pools
 
 import (
+	"fmt"
 	"maps"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -33,6 +34,15 @@ const (
 	SwitchedOffMessage = "pool %s is not open to team %s: an administrator switched it off for the team"
 	NotGrantedMessage  = "pool %s is not open to team %s: it is not a default pool and not granted to the team"
 )
+
+// NotOpenMessage is the Pending message of a request for a pool closed to the
+// team; why is the UsageAccess value (SwitchedOff, else NotGranted).
+func NotOpenMessage(pool, team, why string) string {
+	if why == v1alpha1.UsageAccessSwitchedOff {
+		return fmt.Sprintf(SwitchedOffMessage+"; the request waits until it is switched on again", pool, team)
+	}
+	return fmt.Sprintf(NotGrantedMessage+"; the request waits until an administrator grants it or marks it default", pool, team)
+}
 
 // ForTeam resolves a team's access to a pool.
 func ForTeam(p Pool, t teams.Policy) Access {
