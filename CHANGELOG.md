@@ -32,7 +32,7 @@ All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `ha
 
 ### Fixed
 
-- The portal prints an invalid `--policy-params` value to stderr before exiting (it used to exit with code 2 and an empty log). My namespaces lists the quotas and assignments once for all the user's namespaces instead of once per namespace, and an Assign write no longer reads the form's parameters and namespace twice.
+- The portal prints an invalid `--policy-params` value to stderr before exiting (it used to exit with code 2 and an empty log). My namespaces reads each namespace separately up to eight namespaces, and above that makes one list of each kind (reused for a short while) instead of one per namespace, and an Assign write no longer reads the form's parameters and namespace twice.
 
 ## 0.1.0 - 2026-12-01
 
