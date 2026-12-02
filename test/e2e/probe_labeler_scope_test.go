@@ -38,6 +38,12 @@ import (
 // matches only that namespace, and deletes them all again. It never touches
 // the portal's OAuthClient, policies or deployment. Each check logs one
 // "PROBE <check> PASS|FAIL" line; any FAIL (or a fatal setup error) fails it.
+//
+// It proves the assumption decision 24 rests on, on a cluster that does not
+// run the decision yet: where the labeler ClusterRole already exists (the
+// deployment ships it, and namespace-label-fence refuses the probe's own
+// label), it stops at setup. The suite's TestPortalAdminNamespaces covers an
+// installed cluster.
 const (
 	labelerRole      = "opengpuaas-namespace-labeler"
 	labelerScope     = "role:" + labelerRole + ":*"
