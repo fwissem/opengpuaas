@@ -106,17 +106,9 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 	tr := ingressTransport(t, host, oauth)
 
 	pool := firstPool()
-	noQuota := ""
-	for _, p := range paramPools(t, policyParameters(t)) {
-		if p != pool {
-			noQuota = p
-			break
-		}
-	}
 	mine := newTestNamespace(t, prefix)
 	labelTeam(t, mine)
 	grant(t, mine)
-	grantPool(t, mine, pool)
 
 	session := portalLogin(t, host, tr, oauth, testUser, password)
 
@@ -136,9 +128,6 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 	if !strings.Contains(body, `value="`+pool+`" checked>`) {
 		t.Errorf("pool %s is not offered as chosen", pool)
 	}
-	if noQuota != "" && (!strings.Contains(body, `value="`+noQuota+`" disabled>`) || !strings.Contains(body, v1alpha1.ReasonNoPoolAccess)) {
-		t.Errorf("pool %s, without quota in %s, is not disabled with %s", noQuota, mine, v1alpha1.ReasonNoPoolAccess)
-	}
 	form := pageForm(t, body, "/assign")
 
 	// A forged CSRF token is refused.
@@ -157,31 +146,6 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 	for _, want := range []string{"<!DOCTYPE html>", "Reload the page and try again.", `<p><a href="/assign`} {
 		if !strings.Contains(refused, want) {
 			t.Errorf("the refusal of a forged CSRF token lacks %q; body %.500s", want, refused)
-		}
-	}
-
-	// A pool the namespace has no quota for: the form comes back with the
-	// reason the controller would give (NoPoolAccess), and nothing is
-	// created.
-	if noQuota != "" {
-		other := url.Values{}
-		for k, v := range form.fields {
-			other[k] = v
-		}
-		other.Set("pool", noQuota)
-		other.Set("size", "20Gi")
-		other.Set("duration", "1h")
-		other.Set("name", "portal-noquota")
-		code, _, resp, err := portalPost(session, host, "/assign", other)
-		if err != nil || code != http.StatusUnprocessableEntity {
-			t.Fatalf("POST /assign on pool %s without quota: %d (%v), want 422; body %.500s", noQuota, code, err, resp)
-		}
-		if want := "namespace " + mine + " has no GPU quota for pool " + noQuota; !strings.Contains(resp, want) || !strings.Contains(resp, `class="alert alert-danger"`) {
-			t.Errorf("the refusal on pool %s does not say %q; body %.800s", noQuota, want, resp)
-		}
-		noQuotaGA := &v1alpha1.GPUReservation{}
-		if err := k8sClient.Get(context.Background(), client.ObjectKey{Namespace: mine, Name: "portal-noquota"}, noQuotaGA); !apierrors.IsNotFound(err) {
-			t.Fatalf("a refused POST /assign created portal-noquota: %v", err)
 		}
 	}
 

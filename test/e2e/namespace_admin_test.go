@@ -4,8 +4,6 @@ package e2e
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"strings"
 	"testing"
@@ -20,6 +18,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 const (
@@ -95,12 +95,6 @@ func projectRef(name string) *unstructured.Unstructured {
 	return p
 }
 
-// accessQuotaName is the name grantPool gives the pool's quota.
-func accessQuotaName(pool string) string {
-	sum := sha256.Sum256([]byte(pool))
-	return "access-" + hex.EncodeToString(sum[:4])
-}
-
 func gpuClaimSpec(pool string) resourcev1.ResourceClaimSpec {
 	return resourcev1.ResourceClaimSpec{Devices: resourcev1.DeviceClaim{Requests: []resourcev1.DeviceRequest{{
 		Name:    "gpu",
@@ -124,20 +118,19 @@ func jsonPointer(key string) string {
 // TestNamespaceAdminCannotChangeTeam (rewrites TestNamespaceAdminCannotEnableGPUs)
 // checks that a user holding the default admin role on namespaces cannot
 // set, change or remove the team or the organisation label of a namespace,
-// in any way, nor give a namespace GPU access, or a GPU, other than through
-// a cluster administrator and a GPUReservation. Every request is a
+// in any way, nor give a team a quota or a pool (a GPUTeam, a GPUPool), nor a
+// GPU, other than through a cluster administrator and a GPUReservation. Every request is a
 // server-side dry run made as alice through impersonation, as oc --as does;
 // nothing is stored. Through the Namespace RBAC refuses (no admission policy
 // is involved); through the Project the API answers Invalid (immutable).
 //
 // alice is admin of own (no team) and of teamed (team and organisation
-// labels, a maximum duration and a GPU quota set by the cluster admin), and
+// labels and a maximum duration set by the cluster admin), and
 // has no role on other.
 func TestNamespaceAdminCannotChangeTeam(t *testing.T) {
 	requireAssignmentAPI(t)
 	pools := paramPools(t, policyParameters(t))
 	pool := pools[0]
-	gpuResource := corev1.ResourceName(pool + ".deviceclass.resource.k8s.io/devices")
 	// The extended resource a pod would name the pool's DeviceClass by.
 	extendedResource := corev1.ResourceName("deviceclass.resource.kubernetes.io/" + pool)
 	claimDenialFull := claimDenial + " (GPU pools: " + strings.Join(pools, ", ") + ")"
@@ -153,7 +146,6 @@ func TestNamespaceAdminCannotChangeTeam(t *testing.T) {
 	teamed := newTestNamespace(t, "e2e-nsadmin-teamed")
 	other := newTestNamespace(t, "e2e-nsadmin-other")
 	labelNS(t, teamed, map[string]string{teamLabel: teamed, orgLabel: "north"})
-	grantPool(t, teamed, pool)
 	func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -295,23 +287,39 @@ func TestNamespaceAdminCannotChangeTeam(t *testing.T) {
 			want: refusal{invalid: true, messages: []string{"metadata.annotations[" + maxDurationAnnotation + "]", projectImmutable}},
 		},
 		{
-			name: "create a quota for the pool's devices in its own namespace",
+			name: "create a GPUTeam that gives its own namespace's team a quota",
 			do: func(ctx context.Context) error {
-				q := &corev1.ResourceQuota{
-					ObjectMeta: metav1.ObjectMeta{Name: "self-made", Namespace: own},
-					Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{gpuResource: resource.MustParse("8")}},
-				}
-				return alice.Create(ctx, q, dry)
+				return alice.Create(ctx, &v1alpha1.GPUTeam{
+					ObjectMeta: metav1.ObjectMeta{Name: "self-made"},
+					Spec:       v1alpha1.GPUTeamSpec{Team: own, Enabled: true},
+				}, dry)
 			},
-			want: rbacRefusal("create", "resourcequotas"),
+			want: rbacRefusal("create", "gputeams"),
 		},
 		{
-			name: "raise the GPU quota of its teamed namespace",
+			name: "raise the quota of its teamed namespace's team",
 			do: func(ctx context.Context) error {
-				q := &corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Name: accessQuotaName(pool), Namespace: teamed}}
-				return alice.Patch(ctx, q, mergePatch(fmt.Sprintf(`{"spec":{"hard":{%q:"1000"}}}`, gpuResource)), dry)
+				team := &v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: teamed}}
+				return alice.Patch(ctx, team, mergePatch(fmt.Sprintf(`{"spec":{"pools":[{"pool":%q,"quota":"1000Gi"}]}}`, pool)), dry)
 			},
-			want: rbacRefusal("patch", "resourcequotas"),
+			want: rbacRefusal("patch", "gputeams"),
+		},
+		{
+			name: "create a GPUPool",
+			do: func(ctx context.Context) error {
+				return alice.Create(ctx, &v1alpha1.GPUPool{
+					ObjectMeta: metav1.ObjectMeta{Name: "self-made.example.com"},
+					Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: pool, Enabled: true, Default: true},
+				}, dry)
+			},
+			want: rbacRefusal("create", "gpupools"),
+		},
+		{
+			name: "remove the team quota of a pool",
+			do: func(ctx context.Context) error {
+				return alice.Patch(ctx, &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: pool}}, mergePatch(`{"spec":{"teamQuota":null}}`), dry)
+			},
+			want: rbacRefusal("patch", "gpupools"),
 		},
 		{
 			name: "create a ResourceClaim for the pool's DeviceClass by hand",

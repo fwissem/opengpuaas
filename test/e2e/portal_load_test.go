@@ -70,7 +70,7 @@ func TestPortalAdminPagesLoadQuickly(t *testing.T) {
 		want int
 	}{
 		{"/admin", http.StatusOK},
-		{"/admin/quotas", http.StatusOK},
+		{"/admin/settings", http.StatusOK},
 		{"/admin/fragmentation", http.StatusOK},
 		{"/admin/pools", http.StatusOK},
 		{"/inventory", http.StatusOK},
