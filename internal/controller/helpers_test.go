@@ -494,6 +494,44 @@ func TestConfigValidatePools(t *testing.T) {
 	}
 }
 
+// TestConfigValidateActivity: the activity source is none by default, with a
+// 60s interval and the NVIDIA identity attributes; simulated needs the
+// application namespace (that of --policy-params); 8a knows no other source.
+func TestConfigValidateActivity(t *testing.T) {
+	valid := func() Config {
+		return Config{Pools: []string{"a"}, AllocationPodImage: "img", MaxDuration: time.Hour,
+			PolicyParams: types.NamespacedName{Namespace: "opengpuaas", Name: "params"}}
+	}
+	c := valid()
+	if err := c.Validate(); err != nil {
+		t.Fatalf("valid config: %v", err)
+	}
+	a := c.Activity
+	if a.Source != ActivityNone || a.Interval != DefaultActivityInterval || !slices.Equal(a.UUIDAttributes, []string{"parentUUID", "uuid"}) || a.InstanceAttribute != "" {
+		t.Errorf("activity defaults = %+v", a)
+	}
+	sim := valid()
+	sim.Activity = ActivityConfig{Source: ActivitySimulated, Interval: 10 * time.Second, UUIDAttributes: []string{"uuid"}, InstanceAttribute: "partition"}
+	if err := sim.Validate(); err != nil {
+		t.Errorf("simulated: %v", err)
+	}
+	for name, mutate := range map[string]func(*Config){
+		"prometheus is 8c":        func(c *Config) { c.Activity.Source = "prometheus" },
+		"unknown source":          func(c *Config) { c.Activity.Source = "dcgm" },
+		"interval under 10s":      func(c *Config) { c.Activity.Interval = 9 * time.Second },
+		"interval over 10m":       func(c *Config) { c.Activity.Interval = 11 * time.Minute },
+		"bad uuid attribute":      func(c *Config) { c.Activity.UUIDAttributes = []string{"uuid", "a b"} },
+		"bad instance attribute":  func(c *Config) { c.Activity.InstanceAttribute = "part ition" },
+		"simulated, no namespace": func(c *Config) { c.Activity.Source = ActivitySimulated; c.PolicyParams = types.NamespacedName{} },
+	} {
+		c := valid()
+		mutate(&c)
+		if err := c.Validate(); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}
+
 func TestConfigValidateTolerationKeys(t *testing.T) {
 	valid := func() Config {
 		return Config{Pools: []string{"a"}, AllocationPodImage: "img", MaxDuration: time.Hour}
