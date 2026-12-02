@@ -42,6 +42,10 @@ const AnyLevel = math.MaxInt
 const (
 	SwitchedOffMessage = "pool %s is not open to team %s: an administrator switched it off for the team"
 	NotGrantedMessage  = "pool %s is not open to team %s: it is not a default pool and not granted to the team"
+	// FullMessage begins the controller's NoCapacity message and is the
+	// portal's whole answer to a request of a size with no free device (O14);
+	// the verb is the pool.
+	FullMessage = "Pool %s is full, contact the administrator."
 )
 
 // LevelFacts are what the texts of a pool closed by the levels name besides
