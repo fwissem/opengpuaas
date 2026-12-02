@@ -240,6 +240,25 @@ func patchParams(ctx context.Context, c client.Client, data map[string]any, opts
 		client.RawPatch(types.MergePatchType, mustJSON(body)), opts...)
 }
 
+// setParamKey sets one key of the parameter ConfigMap as the cluster
+// administrator (nil removes it) and restores the installed value when the
+// test ends.
+func setParamKey(t *testing.T, key string, value any) {
+	t.Helper()
+	t.Cleanup(func() {
+		var old any
+		if v, ok := initialParams[key]; ok {
+			old = v
+		}
+		if err := patchParams(context.Background(), adminClient, map[string]any{key: old}); err != nil {
+			t.Errorf("restore %s: %v", key, err)
+		}
+	})
+	if err := patchParams(testCtx(t), adminClient, map[string]any{key: value}); err != nil {
+		t.Fatalf("set %s: %v", key, err)
+	}
+}
+
 func mustJSON(v any) []byte {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -462,8 +481,8 @@ func TestPolicyParamsControllerReadOnly(t *testing.T) {
 	wantDeniedWith(t, "editor changes a sizes key",
 		patchParams(ctx, editor, map[string]any{"sizes." + testPoolB: "1Gi"}, dry), paramsDenial)
 	alice := clientAs(t, aliceIdentity)
-	if err := patchParams(ctx, alice, map[string]any{"maxDuration": "8760h"}, dry); !apierrors.IsForbidden(err) {
-		t.Errorf("alice changes maxDuration: got %v, want forbidden", err)
+	if err := patchParams(ctx, alice, map[string]any{"timedMaximum.default": "8760h"}, dry); !apierrors.IsForbidden(err) {
+		t.Errorf("alice changes timedMaximum.default: got %v, want forbidden", err)
 	}
 
 	// The policy, not only RBAC: with a Role that grants the controller

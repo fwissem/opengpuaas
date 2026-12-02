@@ -323,8 +323,7 @@ func auditLines(t *testing.T, s testServer) []map[string]any {
 
 // TestRenewShortensAboveLoweredMaximum (decision 20): the courtesy bound of
 // Renew applies to an extension only; a shortening of a reservation above
-// a maximum lowered since passes, as gpureservation-policy rule (b) admits it
-// after 7k2 (before it, the old maxDuration rule still applies at admission).
+// a maximum lowered since passes, as gpureservation-policy rule (b) admits it.
 func TestRenewShortensAboveLoweredMaximum(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)

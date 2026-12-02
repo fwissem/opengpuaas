@@ -61,7 +61,7 @@ func TestExpiryGraceBounds(t *testing.T) {
 		{ptr.To(MaxExpiryGrace + time.Second), 0, true},
 		{ptr.To(-time.Second), 0, true},
 	} {
-		cfg := Config{Pools: []string{"gpu.example.com"}, AllocationPodImage: "img", MaxDuration: time.Hour, ExpiryGrace: tc.grace}
+		cfg := Config{Pools: []string{"gpu.example.com"}, AllocationPodImage: "img", ExpiryGrace: tc.grace}
 		err := cfg.Validate()
 		switch {
 		case tc.bad && (err == nil || !strings.Contains(err.Error(), "expiry grace must be between 0 and 720h0m0s")):
@@ -688,50 +688,103 @@ func TestExpiryDeletionWithoutConsumers(t *testing.T) {
 	}
 }
 
-// TestExpiryLimitLoweredGivesNotice (H1): a namespace maximum lowered under
-// a running assignment, as the portal's ServiceAccount may do, expires it at
-// its next renewal, but its deletion date is at least the minimum notice
-// (the grace) away: no pod is stopped and nothing is deleted.
-func TestExpiryLimitLoweredGivesNotice(t *testing.T) {
+// waitForDurationAllowed waits for the DurationAllowed condition of ga.
+func waitForDurationAllowed(t *testing.T, ga *v1alpha1.GPUReservation, status metav1.ConditionStatus, reason string) *v1alpha1.GPUReservation {
+	t.Helper()
+	return waitForAssignment(t, ga, fmt.Sprintf("DurationAllowed=%s/%s", status, reason), func(g *v1alpha1.GPUReservation) bool {
+		return hasCondition(g, v1alpha1.ConditionDurationAllowed, status, reason)
+	})
+}
+
+// TestLevelMaximumLoweredKeepsExpiry (decision 20, replaces
+// TestExpiryLimitLoweredGivesNotice, the H1 test of the namespace maximum):
+// the maximum of a level lowered under a running reservation leaves its end
+// date as it is (DurationAllowed False, MaximumLowered): it is not expired,
+// no pod is stopped and nothing is deleted. An extension above the lowered
+// maximum moves nothing; a shortening applies.
+func TestLevelMaximumLoweredKeepsExpiry(t *testing.T) {
 	testReconciler.setExpiryGrace(time.Hour)
 	t.Cleanup(func() { testReconciler.setExpiryGrace(DefaultExpiryGrace) })
-	ctx := testCtx(t)
 	ns := newNamespace(t, true)
-	ga := createAssignment(t, ns, "limited", time.Hour)
-	reserve(t, ga)
+	ga := createAssignment(t, ns, "lowered", 4*time.Hour)
+	reserved := reserve(t, ga)
 	user := createPod(t, consumerPod(ns, "user", ClaimName(ga.Name)))
 	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
 		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry(user.Name, user.UID))
 	})
+	waitForDurationAllowed(t, ga, metav1.ConditionTrue, v1alpha1.ReasonWithinMaximum)
 
-	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var obj corev1.Namespace
-		if err := k8sClient.Get(ctx, client.ObjectKey{Name: ns}, &obj); err != nil {
-			return err
-		}
-		metav1.SetMetaDataAnnotation(&obj.ObjectMeta, MaxDurationAnnotation, "1s")
-		return k8sClient.Update(ctx, &obj)
-	})
-	if err != nil {
+	// The default first: a default above the maximum is refused as a whole.
+	setParamKey(t, "timedDefault."+testLevel, "1h")
+	setParamKey(t, "timedMaximum."+testLevel, "2h")
+	got := waitForDurationAllowed(t, ga, metav1.ConditionFalse, v1alpha1.ReasonMaximumLowered)
+	want := reserved.Status.ExpiresAt
+	if !got.Status.ExpiresAt.Equal(want) || got.Status.Phase != v1alpha1.PhaseReserved || got.Status.DeleteAfter != nil {
+		t.Errorf("after the maximum was lowered: %s, expiresAt %s, deleteAfter %v; want Reserved, %s, none",
+			describe(got), got.Status.ExpiresAt, got.Status.DeleteAfter, want)
+	}
+	wantMsg := fmt.Sprintf("keeps its end date %s; the maximum of level %s is now 2h, so it cannot be extended",
+		want.UTC().Format(time.RFC3339), testLevel)
+	if c := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionDurationAllowed); c.Message != wantMsg {
+		t.Errorf("DurationAllowed message %q, want %q", c.Message, wantMsg)
+	}
+	waitForEvent(t, ga, corev1.EventTypeWarning, v1alpha1.ReasonMaximumLowered)
+
+	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = &metav1.Duration{Duration: 5 * time.Hour} }); err != nil {
 		t.Fatal(err)
 	}
-	published := time.Now()
-	// The controller reads the namespace's maximum when the expiry may
-	// change: a renewal under the lowered limit expires the assignment.
-	if err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = &metav1.Duration{Duration: 2 * time.Hour} }); err != nil {
-		t.Fatal(err)
-	}
-	expired := waitForAssignment(t, ga, "phase Expired with a deletion date", func(g *v1alpha1.GPUReservation) bool {
-		return g.Status.Phase == v1alpha1.PhaseExpired && g.Status.DeleteAfter != nil
-	})
-	if min := published.Add(MinNotice(time.Hour)).Add(-time.Second); expired.Status.DeleteAfter.Before(&metav1.Time{Time: min}) {
-		t.Errorf("deleteAfter = %s, want at least %s (the minimum notice)", expired.Status.DeleteAfter, min)
-	}
-	consistently(t, 2*time.Second, "after the limit was lowered", func(ctx context.Context) string {
-		if g, err := getAssignment(ctx, ga); err != nil || !g.DeletionTimestamp.IsZero() || !g.Status.DeleteAfter.Equal(expired.Status.DeleteAfter) {
-			return fmt.Sprintf("assignment: %v, deletion %v, deleteAfter %v", err, g.DeletionTimestamp, g.Status.DeleteAfter)
+	waitForEvent(t, ga, corev1.EventTypeWarning, v1alpha1.ReasonRenewalCapped)
+	consistently(t, 2*time.Second, "after the maximum was lowered", func(ctx context.Context) string {
+		g, err := getAssignment(ctx, ga)
+		if err != nil || !g.DeletionTimestamp.IsZero() || !g.Status.ExpiresAt.Equal(want) || g.Status.Phase != v1alpha1.PhaseReserved {
+			return fmt.Sprintf("assignment: %v, deletion %v, %s, expiresAt %v", err, g.DeletionTimestamp, describe(g), g.Status.ExpiresAt)
 		}
 		return podsUntouched(ctx, user)
+	})
+
+	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = &metav1.Duration{Duration: 3 * time.Hour} }); err != nil {
+		t.Fatal(err)
+	}
+	shortened := reserved.CreationTimestamp.Add(3 * time.Hour)
+	waitForAssignment(t, ga, "the shortening applied", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(shortened)
+	})
+}
+
+// TestExtensionHeldWhileMaximumUnknown: with the maximum of the level
+// removed under a running reservation, an extension is held
+// (DurationAllowed Unknown, SettingsUnreadable, the end date unchanged);
+// once the maximum is back, the held extension applies.
+func TestExtensionHeldWhileMaximumUnknown(t *testing.T) {
+	ns := newNamespace(t, true)
+	ga := createAssignment(t, ns, "unknown-max", time.Hour)
+	reserved := reserve(t, ga)
+	waitForDurationAllowed(t, ga, metav1.ConditionTrue, v1alpha1.ReasonWithinMaximum)
+
+	key := "timedMaximum." + testLevel
+	setParamKey(t, key, nil)
+	waitForDurationAllowed(t, ga, metav1.ConditionUnknown, v1alpha1.ReasonSettingsUnreadable)
+	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = &metav1.Duration{Duration: 2 * time.Hour} }); err != nil {
+		t.Fatal(err)
+	}
+	got := waitForAssignment(t, ga, "the extension held", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.ObservedGeneration == g.Generation && g.Generation > reserved.Generation &&
+			hasCondition(g, v1alpha1.ConditionDurationAllowed, metav1.ConditionUnknown, v1alpha1.ReasonSettingsUnreadable)
+	})
+	if !got.Status.ExpiresAt.Equal(reserved.Status.ExpiresAt) {
+		t.Errorf("expiresAt = %s while the maximum is unknown, want %s", got.Status.ExpiresAt, reserved.Status.ExpiresAt)
+	}
+	if c := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionDurationAllowed); !strings.Contains(c.Message, "renewals are held (spec.duration asks for an expiry at") {
+		t.Errorf("DurationAllowed message %q does not name the held extension", c.Message)
+	}
+
+	if err := patchParams(testCtx(t), adminClient, map[string]any{key: initialParams[key]}); err != nil {
+		t.Fatal(err)
+	}
+	extended := reserved.CreationTimestamp.Add(2 * time.Hour)
+	waitForAssignment(t, ga, "the held extension applied", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(extended) &&
+			hasCondition(g, v1alpha1.ConditionDurationAllowed, metav1.ConditionTrue, v1alpha1.ReasonWithinMaximum)
 	})
 }
 
