@@ -10,12 +10,10 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
-	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -297,7 +295,6 @@ func CacheOptions(params types.NamespacedName) cache.Options {
 	byObject := map[client.Object]cache.ByObject{
 		&corev1.Pod{}:               {Label: labels.SelectorFromSet(labels.Set{LabelRole: RoleAllocation})},
 		&resourcev1.ResourceClaim{}: {Label: labels.SelectorFromSet(labels.Set{LabelPartOf: PartOfValue})},
-		&corev1.ResourceQuota{}:     {Transform: stripQuota()},
 	}
 	if params.Name != "" {
 		// The one parameter ConfigMap, for the team publisher: the controller's
@@ -307,15 +304,4 @@ func CacheOptions(params types.NamespacedName) cache.Options {
 		}}
 	}
 	return cache.Options{ByObject: byObject}
-}
-
-// stripQuota drops what the controller never reads from the cached quotas.
-func stripQuota() toolscache.TransformFunc {
-	strip := cache.TransformStripManagedFields()
-	return func(obj any) (any, error) {
-		if o, ok := obj.(metav1.Object); ok {
-			o.SetAnnotations(nil)
-		}
-		return strip(obj)
-	}
 }
