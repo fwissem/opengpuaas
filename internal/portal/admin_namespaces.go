@@ -86,19 +86,16 @@ func (s *Server) SetNamespacePatcher(p NamespacePatcher) { s.patchNamespace = p 
 // parameters, on every call as admission does. The level key is required:
 // without it the page has no level to set.
 func (s *Server) labelSettings(ctx context.Context) (teams.Keys, teams.Levels, error) {
-	if s.cfg.PolicyParams.Name == "" {
-		return teams.Keys{Team: teams.DefaultTeamKey, Level: teams.DefaultLevelKey}, teams.DefaultLevels(), nil
-	}
 	data, err := s.readParams(ctx)
+	keys, err := s.keysOf(data, err)
 	if err != nil {
-		return teams.Keys{}, nil, fmt.Errorf("read %s: %w", s.cfg.PolicyParams, err)
-	}
-	keys, err := teams.ParseKeys(data[teams.ParamTeamLabel], data[teams.ParamOrgLabel], data[teams.ParamLevelLabel])
-	if err != nil {
-		return teams.Keys{}, nil, fmt.Errorf("the label keys in %s: %w", s.cfg.PolicyParams, err)
+		return teams.Keys{}, nil, err
 	}
 	if keys.Level == "" {
 		return teams.Keys{}, nil, fmt.Errorf("%s sets no %s", s.cfg.PolicyParams, teams.ParamLevelLabel)
+	}
+	if s.cfg.PolicyParams.Name == "" {
+		return keys, teams.DefaultLevels(), nil
 	}
 	levels, err := teams.ParseLevels(data[teams.ParamLevels])
 	if err != nil {

@@ -188,6 +188,24 @@ func TestAdminNamespacesFormsPerNamespaceRight(t *testing.T) {
 	}
 }
 
+// TestKeysOfReadsTheLevelKey: one parser of the parameters' label keys,
+// the level key included, for the listings and the Namespaces page.
+func TestKeysOfReadsTheLevelKey(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	k, err := s.srv.keysOf(map[string]string{teams.ParamTeamLabel: "example.com/squad", teams.ParamLevelLabel: "gpu"}, nil)
+	if err != nil || k.Level != "gpu" || k.Team != "example.com/squad" {
+		t.Errorf("keysOf = %+v, %v; want the team and level keys", k, err)
+	}
+	if _, err := s.srv.keysOf(map[string]string{teams.ParamTeamLabel: "example.com/squad", teams.ParamLevelLabel: "example.com/squad"}, nil); err == nil {
+		t.Error("a level key equal to the team key is accepted")
+	}
+	s.srv.cfg.PolicyParams.Name = ""
+	if k, err := s.srv.keysOf(nil, nil); err != nil || k.Level != teams.DefaultLevelKey {
+		t.Errorf("keysOf without parameters = %+v, %v; want the default level key", k, err)
+	}
+}
+
 // TestNamespaceLabelFenceGauge: every read of the fence (the page, a save)
 // sets opengpuaas_namespace_label_fence_present, so a deleted fence shows on
 // the metrics; the page then says so and draws no live form.
