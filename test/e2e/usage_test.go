@@ -20,6 +20,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/controller"
+	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 // simActivity is the ConfigMap the simulated activity source reads
@@ -58,61 +60,30 @@ func requireSimulatedActivity(t *testing.T) {
 	}
 }
 
-// simDevice is the monitoring identity of the reservation's device, read from
-// the attributes the controller is told to use, as the device's ResourceSlice
-// publishes them (no guess): the card's UUID and the slice's instance ("" for
-// a whole card).
+// simDevice is the monitoring identity of the reservation's device: the
+// controller's own join (usage.DevicesOf) over the claim's allocation and the
+// ResourceSlices, with the attributes the installed controller is given.
 func simDevice(t *testing.T, ga *v1alpha1.GPUReservation) (uuid, instance string) {
 	t.Helper()
 	claim := getClaim(t, ga.Namespace, ga.Status.ClaimName)
-	if claim.Status.Allocation == nil || len(claim.Status.Allocation.Devices.Results) == 0 {
+	if claim.Status.Allocation == nil {
 		t.Fatalf("claim %s has no allocated device", claim.Name)
 	}
-	res := claim.Status.Allocation.Devices.Results[0]
 	var slices resourcev1.ResourceSliceList
 	if err := k8sClient.List(opContext(t), &slices); err != nil {
 		t.Fatalf("list resource slices: %v", err)
 	}
-	var dev *resourcev1.Device
-	for i := range slices.Items {
-		s := &slices.Items[i]
-		if s.Spec.Driver != res.Driver || s.Spec.Pool.Name != res.Pool {
-			continue
-		}
-		for j := range s.Spec.Devices {
-			if s.Spec.Devices[j].Name == res.Device {
-				dev = &s.Spec.Devices[j]
-			}
-		}
+	uuidAttrs, set := controllerArg(t, "activity-uuid-attributes")
+	if !set {
+		uuidAttrs = controller.DefaultActivityUUIDAttributes
 	}
-	if dev == nil {
-		t.Fatalf("device %s/%s/%s is in no ResourceSlice", res.Driver, res.Pool, res.Device)
-	}
-	attr := func(name string) string {
-		a, ok := dev.Attributes[resourcev1.QualifiedName(name)]
-		if !ok {
-			a, ok = dev.Attributes[resourcev1.QualifiedName(res.Driver+"/"+name)]
-		}
-		switch {
-		case !ok:
-			return ""
-		case a.StringValue != nil:
-			return *a.StringValue
-		case a.IntValue != nil:
-			return fmt.Sprint(*a.IntValue)
-		}
-		return ""
-	}
-	uuidAttr, _ := controllerArg(t, "activity-uuid-attributes")
-	uuidAttr, _, _ = strings.Cut(uuidAttr, ",")
 	instanceAttr, _ := controllerArg(t, "activity-instance-attribute")
-	if uuid = attr(uuidAttr); uuid == "" {
-		t.Fatalf("device %s carries no %s attribute", res.Device, uuidAttr)
+	a := usage.Attributes{UUID: controller.SplitList(uuidAttrs), Instance: instanceAttr}
+	devs, ok := usage.DevicesOf(claim.Status.Allocation.Devices.Results, usage.IndexDevices(slices.Items), a)
+	if !ok || len(devs) != 1 {
+		t.Fatalf("claim %s: devices %v (%v) with attributes %+v, want one named device", claim.Name, devs, ok, a)
 	}
-	if instanceAttr != "" {
-		instance = attr(instanceAttr)
-	}
-	return uuid, instance
+	return devs[0].UUID, devs[0].Instance
 }
 
 // simSeries is the simulated activity of one device: activity as a ratio
