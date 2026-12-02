@@ -149,7 +149,9 @@ type NamespaceView struct {
 	// namespace the user may write.
 	Team, Organisation, NoTeam string         `json:"-"`
 	Teammates                  []TeammateView `json:"-"`
-	TeammatesProblem           string         `json:"-"`
+	// OthersHere tells that the team has other namespaces, all on the page.
+	OthersHere       bool   `json:"-"`
+	TeammatesProblem string `json:"-"`
 }
 
 // TeammateView is a namespace of the user's team that they do not see
@@ -591,6 +593,7 @@ func (s *Server) addTeams(ctx context.Context, views []NamespaceView) {
 			continue
 		}
 		v.Team, v.Organisation = m.Team, m.Org
+		v.OthersHere = slices.ContainsFunc(snap.Namespaces(m.Team), func(ns string) bool { return ns != v.Name })
 		for _, ns := range snap.Namespaces(m.Team) {
 			if seen[ns] {
 				continue

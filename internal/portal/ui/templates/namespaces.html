@@ -29,6 +29,7 @@
       </tbody>
     </table>
     {{else if .TeammatesProblem}}<p class="muted">{{.TeammatesProblem}}</p>
+    {{else if .OthersHere}}<p class="muted">The team's other namespaces are on this page.</p>
     {{else}}<p class="muted">The team has no other namespace.</p>{{end}}
   </div>
   {{else if .NoTeam}}<p class="muted">{{.NoTeam}}</p>{{end}}

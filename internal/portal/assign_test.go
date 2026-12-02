@@ -1423,6 +1423,27 @@ func TestTeammatesOrganisation(t *testing.T) {
 	}
 }
 
+// TestTeammatesAllOnThePage: a user who writes in every namespace of the
+// team is told the team's other namespaces are on the page, not that the team
+// has none.
+func TestTeammatesAllOnThePage(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	labelNamespace(s, "team-b2", teams.DefaultTeamKey, "team-b")
+	reader := s.srv.namespaces.reader.(*fakeReader)
+	reader.namespaces = append(reader.namespaces, namespace("team-b2", teamed("team-b")))
+	s.sar.mu.Lock()
+	s.sar.rules = append(s.sar.rules, rule{"alice", "create", "", "pods", "", "team-b2"})
+	s.sar.mu.Unlock()
+	body := s.do("GET", "/namespaces", "alice").Body.String()
+	for _, ns := range []string{"team-b", "team-b2"} {
+		mates := teammatesOf(t, body, ns)
+		if !strings.Contains(mates, "other namespaces are on this page") || strings.Contains(mates, "no other namespace") {
+			t.Errorf("%s: the team view is wrong: %s", ns, mates)
+		}
+	}
+}
+
 // teammatesOf returns the team block of the namespace card ns, or "" when
 // it has none.
 func teammatesOf(t *testing.T, body, ns string) string {
