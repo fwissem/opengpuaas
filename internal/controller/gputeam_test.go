@@ -709,18 +709,21 @@ func TestPoolUsagesLifetime(t *testing.T) {
 	for _, c := range []struct {
 		name       string
 		policy     []v1alpha1.GPUTeam
-		held       []quota.Holding
+		held, life []quota.Holding // by claim; the active Lifetimes by status
 		limit, use string
 		over       bool
 	}{
-		{"none set", nil, []quota.Holding{timed}, "0", "0", false},
-		{"within", objs, []quota.Holding{timed, life("own")}, "20Gi", "20Gi", false},
-		{"over the lifetime limit", objs, []quota.Holding{timed, life("own"), life("other")}, "20Gi", "40Gi", true},
+		{"none set", nil, []quota.Holding{timed}, nil, "0", "0", false},
+		{"within", objs, []quota.Holding{timed, life("own")}, []quota.Holding{life("own")}, "20Gi", "20Gi", false},
+		// The other's claim is being made again: it still holds the limit.
+		{"over the lifetime limit", objs, []quota.Holding{timed, life("own")}, []quota.Holding{life("own"), life("other")},
+			"20Gi", "40Gi", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			u := teamUsage{
-				catalog: pools.NewCatalog([]string{pool}, nil, nil, pools.CatalogOptions{NewPoolsDefault: true}),
-				held:    map[string]map[string][]quota.Holding{pool: {"alpha": c.held}},
+				catalog:  pools.NewCatalog([]string{pool}, nil, nil, pools.CatalogOptions{NewPoolsDefault: true}),
+				held:     map[string]map[string][]quota.Holding{pool: {"alpha": c.held}},
+				lifetime: map[string]map[string][]quota.Holding{pool: {"alpha": c.life}},
 			}
 			usage, over := poolUsages("alpha", teams.Lookup(c.policy, "alpha"), u, member)
 			if len(usage) != 1 || usage[0].LifetimeLimit == nil || usage[0].LifetimeUsed == nil {
