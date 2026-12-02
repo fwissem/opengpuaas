@@ -23,8 +23,16 @@ import (
 // in ns and waits until it runs (Reserved, as Timed).
 func lifetimeRequestAs(t *testing.T, ns, name string) *v1alpha1.GPUReservation {
 	t.Helper()
+	return reservedAs(t, ns, name, v1alpha1.KindLifetime)
+}
+
+// reservedAs creates alice's reservation of kind in ns, naming her as the
+// requester (the portal decides on no reservation without one), and waits
+// until it runs.
+func reservedAs(t *testing.T, ns, name string, kind v1alpha1.ReservationKind) *v1alpha1.GPUReservation {
+	t.Helper()
 	ga := newAssignment(ns, name)
-	ga.Spec.Kind = v1alpha1.KindLifetime
+	ga.Spec.Kind, ga.Spec.Requester = kind, testUser
 	createAs(t, userClient(t), ga)
 	waitForAssignment(t, ga, 3*time.Minute, name+" Reserved as Timed", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.ExpiresAt != nil
@@ -129,6 +137,27 @@ func TestPortalApprovesLifetime(t *testing.T) {
 		return code == http.StatusOK && strings.Contains(string(b), "Lifetime refused") && strings.Contains(string(b), "Timed until"),
 			fmt.Sprintf("status %d", code)
 	})
+	// The direct switch: gpu-admin makes a Timed reservation of alice's
+	// Lifetime from its confirmation; 20 GB of the 40 GB limit are left.
+	direct := reservedAs(t, ns, "direct", v1alpha1.KindTimed)
+	var cur v1alpha1.GPUReservation
+	if err := k8sClient.Get(opCtx(t), client.ObjectKeyFromObject(direct), &cur); err != nil {
+		t.Fatal(err)
+	}
+	switchPath := "/admin/assignments/" + ns + "/" + direct.Name + "/lifetime"
+	code, _, page, err := portalDo(admin, http.MethodGet, host, switchPath+"?uid="+string(cur.UID), nil)
+	if err != nil || code != http.StatusOK {
+		t.Fatalf("GET the switch's confirmation: %d (%v)", code, err)
+	}
+	sw := adminForm(t, string(page), switchPath, "", "")
+	if code, _, resp, err := portalPost(admin, host, switchPath, sw.fields); err != nil || code != http.StatusSeeOther {
+		t.Fatalf("POST %s: %d (%v); body %.500s", switchPath, code, err, resp)
+	}
+	waitForAssignment(t, direct, 2*time.Minute, direct.Name+" made an active Lifetime", func(g *v1alpha1.GPUReservation) bool {
+		return g.Spec.Kind == v1alpha1.KindLifetime && g.Spec.Approval != nil && g.Spec.Approval.By == adminTestUser &&
+			meta.IsStatusConditionTrue(g.Status.Conditions, v1alpha1.ConditionLifetime)
+	})
+
 	if code, _, _, err := portalDo(session, http.MethodGet, host, "/admin/approvals", nil); err != nil || code != http.StatusNotFound {
 		t.Errorf("GET /admin/approvals as %s: %d (%v), want 404", testUser, code, err)
 	}
@@ -159,7 +188,7 @@ func TestPortalApproveRefusedOverLimit(t *testing.T) {
 		t.Errorf("Approve is not disabled with the limit-0 reason")
 	}
 	code, _, resp, err := portalPost(admin, host, approve, f.fields)
-	if err != nil || code != http.StatusConflict || !strings.Contains(resp, "lifetime limit has no room") {
+	if err != nil || code != http.StatusConflict || !strings.Contains(resp, "No room in the lifetime limit") {
 		t.Fatalf("POST %s: %d (%v), want 409; body %.500s", approve, code, err, resp)
 	}
 	got := waitForAssignment(t, ga, time.Minute, ga.Name+" still undecided and Timed", func(g *v1alpha1.GPUReservation) bool {
