@@ -245,27 +245,54 @@ type labelledNamespaces struct {
 	at    time.Time
 }
 
-func (n *Namespaces) storeLabelled(keys teams.Keys, items []corev1.Namespace) {
+func (n *Namespaces) storeLabelled(keys teams.Keys, items []corev1.Namespace) []metav1.ObjectMeta {
 	metas := objectMetas(items)
 	n.labelled.Store(&labelledNamespaces{key: keys.Team, metas: metas, at: n.now()})
+	return metas
+}
+
+// freshLabelled returns the snapshot's metadata when it is of this key and younger
+// than the cache TTL.
+func (n *Namespaces) freshLabelled(keys teams.Keys) ([]metav1.ObjectMeta, bool) {
+	l := n.labelled.Load()
+	if l == nil || l.key != keys.Team {
+		return nil, false
+	}
+	age := n.now().Sub(l.at)
+	return l.metas, age >= 0 && age < n.ttl
 }
 
 // TeamNamespaces returns the metadata of the namespaces that carry the team
 // label key, as the last listing read them when that was less than the cache
-// TTL ago under the same key, else listed (and kept). It is what the
-// teammates view joins; the slice is shared and must not be changed.
+// TTL ago under the same key, else listed (and kept; callers share one list
+// per key). It is what the teammates view joins; the slice is shared and must
+// not be changed.
 func (n *Namespaces) TeamNamespaces(ctx context.Context, keys teams.Keys) ([]metav1.ObjectMeta, error) {
-	if l := n.labelled.Load(); l != nil && l.key == keys.Team {
-		if age := n.now().Sub(l.at); age >= 0 && age < n.ttl {
-			return l.metas, nil
+	if metas, ok := n.freshLabelled(keys); ok {
+		return metas, nil
+	}
+	ch := n.flight.DoChan("labelled\x00"+keys.Team, func() (any, error) {
+		// Look again: see get.
+		if metas, ok := n.freshLabelled(keys); ok {
+			return metas, nil
 		}
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), n.timeout)
+		defer cancel()
+		var list corev1.NamespaceList
+		if err := n.reader.List(fctx, &list, client.HasLabels{keys.Team}); err != nil {
+			return nil, fmt.Errorf("list namespaces: %w", err)
+		}
+		return n.storeLabelled(keys, list.Items), nil
+	})
+	select {
+	case r := <-ch:
+		if r.Err != nil {
+			return nil, r.Err
+		}
+		return r.Val.([]metav1.ObjectMeta), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	var list corev1.NamespaceList
-	if err := n.reader.List(ctx, &list, client.HasLabels{keys.Team}); err != nil {
-		return nil, fmt.Errorf("list namespaces: %w", err)
-	}
-	n.storeLabelled(keys, list.Items)
-	return n.labelled.Load().metas, nil
 }
 
 // objectMetas is the metadata of namespaces.
