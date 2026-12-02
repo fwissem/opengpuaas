@@ -216,7 +216,9 @@ func (p *TeamPublisher) watch(ctx context.Context) {
 	add(&v1alpha1.GPUPool{}, "ClusterRole opengpuaas-controller", toolscache.ResourceEventHandlerFuncs{
 		AddFunc: notify, DeleteFunc: notify,
 		UpdateFunc: func(o, n any) {
-			if o.(*v1alpha1.GPUPool).Generation != n.(*v1alpha1.GPUPool).Generation {
+			op, ook := o.(*v1alpha1.GPUPool)
+			np, nok := n.(*v1alpha1.GPUPool)
+			if !ook || !nok || op.Generation != np.Generation {
 				p.Notify()
 			}
 		},
