@@ -218,9 +218,26 @@ func TestAssignmentRejectedWithoutTeam(t *testing.T) {
 	assertNoClaim(t, ga)
 
 	// An empty value is no team either.
+	// Once the controller's cache holds the empty label, a spec edit makes a
+	// reconcile that reads it, observed as observedGeneration catching up.
 	setTeam(t, ns, "")
-	time.Sleep(time.Second) // give the namespace watch a reconcile
-	rejected("still Failed with an empty team label")
+	eventually(t, waitTimeout, "the controller's cache holds the empty team label", func(ctx context.Context) (bool, string) {
+		var obj corev1.Namespace
+		if err := testReconciler.client.Get(ctx, client.ObjectKey{Name: ns}, &obj); err != nil {
+			return false, err.Error()
+		}
+		v, ok := obj.Labels[testTeamLabel]
+		return ok && v == "", fmt.Sprintf("labels %v", obj.Labels)
+	})
+	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
+		g.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour}
+	}); err != nil {
+		t.Fatalf("edit duration: %v", err)
+	}
+	got = waitForAssignment(t, ga, "still Failed with an empty team label, reconciled after the edit", func(g *v1alpha1.GPUReservation) bool {
+		return g.Generation > got.Generation && g.Status.ObservedGeneration == g.Generation && g.Status.Phase == v1alpha1.PhaseFailed &&
+			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonNoTeamLabel)
+	})
 	assertNoClaim(t, ga)
 
 	// A team re-evaluates the assignment through the namespace watch.
