@@ -415,7 +415,8 @@ func TestAssignmentRejectedDurationAboveMax(t *testing.T) {
 // TestAdmitRefusesOverMaximum: the controller refuses, as admission does, a
 // request over the maximum of its namespace's level, which the suite's
 // namespaces (not bound to the policy) let through: a gold namespace with
-// its own maximum, and a level whose maximum is not configured.
+// its own maximum. A level whose maximum is not configured is a setting
+// missing, not a refusal: the request waits (Pending SettingsUnreadable).
 func TestAdmitRefusesOverMaximum(t *testing.T) {
 	rejected := func(ga *v1alpha1.GPUReservation, want string) {
 		t.Helper()
@@ -441,8 +442,73 @@ func TestAdmitRefusesOverMaximum(t *testing.T) {
 	rejected(createAssignment(t, gold, "gold-too-long", 3*time.Hour),
 		"spec.duration 3h exceeds the maximum of level gold (2h; the default is 1h): request at most 2h in total")
 	premium := newNamespace(t, true, "premium")
-	rejected(createAssignment(t, premium, "premium-unset", time.Hour),
-		"the Timed durations of level premium are not configured: ask an administrator")
+	waiting := waitForAssignment(t, createAssignment(t, premium, "premium-unset", time.Hour), "phase Pending, reason SettingsUnreadable",
+		func(g *v1alpha1.GPUReservation) bool {
+			return g.Status.Phase == v1alpha1.PhasePending &&
+				hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonSettingsUnreadable)
+		})
+	if want := "the Timed durations of level premium are not configured: new placements wait until an administrator sets timedMaximum.premium"; reservedMessage(waiting) != want {
+		t.Errorf("message %q, want %q", reservedMessage(waiting), want)
+	}
+}
+
+// TestAdmitLevel: what admit makes of the namespace's level. No level, or a
+// value that is not a configured level, refuses (Failed NoLevel, the reason
+// 7k1 owns); settings that cannot say (no level key, no levels read, a level
+// without a maximum) make the request wait (SettingsUnreadable); within the
+// maximum it is admitted, above it refused (Rejected).
+func TestAdmitLevel(t *testing.T) {
+	ready := Settings{
+		Keys: teams.Keys{Team: testTeamKey}, NewPoolsDefault: true, LevelKey: testLevelLabel, Levels: teams.Levels{"default", "gold"},
+		Reservation: reservation.Settings{Timed: map[string]reservation.Timed{"default": {Default: 72 * time.Hour, Maximum: testMaximum}, "gold": {Default: time.Hour}}},
+	}
+	noKey, noLevels := ready, ready
+	noKey.LevelKey = ""
+	noLevels.Levels, noLevels.Reservation = nil, reservation.Settings{}
+	for _, tt := range []struct {
+		name     string
+		settings Settings
+		level    string // "" for no level label
+		d        time.Duration
+		reason   string // "" for admitted
+		msg      string
+	}{
+		{"within the maximum", ready, "default", time.Hour, "", ""},
+		{"above the maximum", ready, "default", testMaximum + time.Hour, v1alpha1.ReasonRejected,
+			"spec.duration 721h exceeds the maximum of level default (720h; the default is 72h): request at most 720h in total"},
+		{"no level", ready, "", time.Hour, v1alpha1.ReasonNoLevel,
+			"namespace ns has no GPU service level: ask an administrator to set the label " + testLevelLabel + " (levels: default, gold)"},
+		{"a level not configured", ready, "silver", time.Hour, v1alpha1.ReasonNoLevel,
+			"namespace ns is at level silver, which is not one of: default, gold: ask an administrator"},
+		{"a level without a maximum", ready, "gold", time.Hour, v1alpha1.ReasonSettingsUnreadable,
+			"the Timed durations of level gold are not configured: new placements wait until an administrator sets timedMaximum.gold"},
+		{"no level key", noKey, "default", time.Hour, v1alpha1.ReasonSettingsUnreadable, levelsUnreadableMessage},
+		{"no levels read", noLevels, "default", time.Hour, v1alpha1.ReasonSettingsUnreadable, levelsUnreadableMessage},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			labels := map[string]string{testTeamKey: "ns"}
+			if tt.level != "" {
+				labels[testLevelLabel] = tt.level
+			}
+			tp := NewTeamPublisher(nil, nil, types.NamespacedName{})
+			s := tt.settings
+			tp.settings.Store(&s)
+			r := &GPUReservationReconciler{
+				client:        namespaceGetter{ns: corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: labels}}},
+				teamPublisher: tp,
+				recorder:      record.NewFakeRecorder(4),
+				cfg:           Config{Pools: []string{testDeviceClass}},
+			}
+			ga := &v1alpha1.GPUReservation{
+				ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
+				Spec:       v1alpha1.GPUReservationSpec{Pool: testDeviceClass, Duration: &metav1.Duration{Duration: tt.d}},
+			}
+			reason, msg, err := r.admit(context.Background(), ga)
+			if err != nil || reason != tt.reason || msg != tt.msg {
+				t.Errorf("admit = %q, %q, %v; want %q, %q", reason, msg, err, tt.reason, tt.msg)
+			}
+		})
+	}
 }
 
 func TestAssignmentPendingToReserved(t *testing.T) {
