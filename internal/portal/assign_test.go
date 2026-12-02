@@ -26,6 +26,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -423,7 +424,8 @@ func TestAssignFormOffersTheTeamsPools(t *testing.T) {
 	}
 	body = s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
 	// The published sizes, with the inventory's free counts.
-	for _, want := range []string{`<option value="20Gi" selected>20Gi (`, `<option value="80Gi">80Gi (`, `name="csrf_token" value="`, `action="/assign"`, `value="24h"`, "at most 168h"} {
+	// 7k5: the duration in days, the level's default (24h) and maximum (168h).
+	for _, want := range []string{`<option value="20Gi" selected>20Gi (`, `<option value="80Gi">80Gi (`, `name="csrf_token" value="`, `action="/assign"`, `name="days" value="1"`, "at most 7 days"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("form lacks %q", want)
 		}
@@ -603,6 +605,114 @@ func TestAssignLevelMaximum(t *testing.T) {
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "13h", ""), true)
 	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "exceeds the maximum of level gold (12h") {
 		t.Fatalf("13h in a 12h level: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// daysForm is an Assign request in whole days, as the form posts it.
+func daysForm(ns, pool, size, days string) url.Values {
+	return url.Values{fieldNamespace: {ns}, fieldPool: {pool}, fieldSize: {size}, fieldDays: {days}}
+}
+
+// TestAssignDaysFromTheLevel (7k5): the duration is asked in whole days, the
+// level's default proposed and its maximum the bound; the server checks the
+// maximum again in the policy's words.
+func TestAssignDaysFromTheLevel(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	s.kube.mu.Lock()
+	s.kube.params.Data["timedDefault.default"], s.kube.params.Data["timedMaximum.default"] = "72h", "720h"
+	s.kube.mu.Unlock()
+	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
+	for _, want := range []string{`name="days" value="3" min="1" max="30"`, "the default is 3 days; at most 30 days"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the form lacks %q:\n%s", want, textOf(mainContent(body)))
+		}
+	}
+	for name, tt := range map[string]struct {
+		days string
+		code int
+		text string
+	}{
+		"zero":         {"0", 422, "enter a whole number of days, at least 1."},
+		"not a number": {"3d", 422, "enter a whole number of days, at least 1."},
+		"over":         {"31", 422, "spec.duration 744h exceeds the maximum of level default (720h; the default is 72h): request at most 720h in total."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// serial: one server, checked after the rows
+			rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-a", "20Gi", tt.days), true)
+			if rec.Code != tt.code || !strings.Contains(html.UnescapeString(rec.Body.String()), tt.text) {
+				t.Errorf("code %d, want %d with %q: %s", rec.Code, tt.code, tt.text, textOf(mainContent(rec.Body.String())))
+			}
+		})
+	}
+	if len(s.kube.created) != 0 {
+		t.Fatalf("a refused request created %d objects", len(s.kube.created))
+	}
+	if rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-a", "20Gi", "2"), true); rec.Code != http.StatusSeeOther ||
+		len(s.kube.created) != 1 || s.kube.created[0].Spec.Duration.Duration != 48*time.Hour {
+		t.Fatalf("2 days: %d %s", rec.Code, textOf(rec.Body.String()))
+	}
+}
+
+// TestAssignLifetimeBox (7k5): the form offers Request Lifetime with the
+// team's lifetime limit in the pool; checked, the request is kind Lifetime
+// and never carries an approval.
+func TestAssignLifetimeBox(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	body := textOf(mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()))
+	want := "never expires once an administrator approves it; runs as Timed until then; the team's lifetime limit in this pool: 0 of 0, an administrator must choose one"
+	if !strings.Contains(body, "Request Lifetime") || !strings.Contains(body, want) {
+		t.Errorf("the form lacks the Lifetime box %q:\n%s", want, body)
+	}
+	setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { q := qty("40Gi"); sp.LifetimeLimit = &q })
+	if body := textOf(mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())); !strings.Contains(body, "lifetime limit in this pool: 0 of 40Gi") ||
+		strings.Contains(body, "must choose one") {
+		t.Errorf("with a limit of 40Gi:\n%s", body)
+	}
+	form := daysForm("team-b", "pool-a", "20Gi", "1")
+	form.Set(fieldLifetime, "yes")
+	if rec := s.postForm(t, routeAssign, "alice", form, true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("POST with the box: %d %s", rec.Code, textOf(rec.Body.String()))
+	}
+	if rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-a", "20Gi", "1"), true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("POST without the box: %d %s", rec.Code, textOf(rec.Body.String()))
+	}
+	if len(s.kube.created) != 2 {
+		t.Fatalf("created %d", len(s.kube.created))
+	}
+	if got := s.kube.created[0].Spec; got.Kind != v1alpha1.KindLifetime || got.Approval != nil || got.Duration.Duration != 24*time.Hour {
+		t.Errorf("with the box: %+v", got)
+	}
+	if got := s.kube.created[1].Spec; got.Kind == v1alpha1.KindLifetime || got.Approval != nil {
+		t.Errorf("without the box: %+v", got)
+	}
+}
+
+// TestPortalPoolFullMessage (7k5, O14): a request of a size the inventory
+// shows no free device of is answered at once, 409, with exactly the
+// sentence the controller's NoCapacity message begins with; nothing is
+// created.
+func TestPortalPoolFullMessage(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	// Every 20Gi device of pool-b's one card is taken (part 2 by the fixture).
+	s.invr.mu.Lock()
+	for _, j := range []int{0, 1, 3} {
+		s.invr.assignments = append(s.invr.assignments, assignment(fmt.Sprintf("b-%d", j), "pool-b", "node-b", fmt.Sprintf("card-0-part-%d", j), v1alpha1.PhaseReserved))
+	}
+	s.invr.mu.Unlock()
+	rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-b", "20Gi", "1"), true)
+	want := "Pool pool-b is full, contact the administrator."
+	if got := fmt.Sprintf(pools.FullMessage, "pool-b"); got != want {
+		t.Errorf("pools.FullMessage gives %q, want %q", got, want)
+	}
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `<div class="alert alert-danger" role="alert">`+want+`</div>`) || len(s.kube.created) != 0 {
+		t.Errorf("POST: %d (created %d) %s", rec.Code, len(s.kube.created), textOf(mainContent(rec.Body.String())))
+	}
+	// A size with a free device still goes through.
+	if rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-a", "20Gi", "1"), true); rec.Code != http.StatusSeeOther {
+		t.Errorf("a free size: %d %s", rec.Code, textOf(rec.Body.String()))
 	}
 }
 

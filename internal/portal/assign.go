@@ -38,6 +38,8 @@ const (
 	// fieldDays is a number of whole days: the duration of Assign, the days
 	// Extend adds.
 	fieldDays = "days"
+	// fieldLifetime, set to yes, requests a Lifetime on Assign.
+	fieldLifetime = "lifetime"
 	// fieldUID and fieldGeneration carry the assignment the page showed: a
 	// release applies to that object (UID) only, a renewal to that object
 	// with the spec the page showed (metadata.generation, which the
