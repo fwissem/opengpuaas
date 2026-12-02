@@ -289,3 +289,63 @@ func TestNoParamsDefaultLevels(t *testing.T) {
 			teams.DefaultLevelKey, teams.DefaultLevels())
 	}
 }
+
+// TestAdmitSettingsUnreadable: admit never decides on levels it cannot read:
+// a levels key missing, levels invalid from the first read or a level key
+// missing make the request wait (SettingsUnreadable); readable levels refuse
+// a namespace without one (NoLevel) and admit one with a level.
+func TestAdmitSettingsUnreadable(t *testing.T) {
+	without := func(keys ...string) map[string]string {
+		d := paramsWithLevels()
+		for _, k := range keys {
+			delete(d, k)
+		}
+		return d
+	}
+	invalid := paramsWithLevels()
+	invalid[teams.ParamLevels] = "default,default"
+	for _, tc := range []struct {
+		name   string
+		data   map[string]string
+		level  string
+		reason string
+	}{
+		{"levels key missing", without(teams.ParamLevels), testLevel, v1alpha1.ReasonSettingsUnreadable},
+		{"levels invalid at the first read", invalid, testLevel, v1alpha1.ReasonSettingsUnreadable},
+		{"level key missing", without(teams.ParamLevelLabel), testLevel, v1alpha1.ReasonSettingsUnreadable},
+		{"no level on the namespace", paramsWithLevels(), "", v1alpha1.ReasonNoLevel},
+		{"a level", paramsWithLevels(), testLevel, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewTeamPublisher(nil, nil, policyParamsKey)
+			p.reader = &paramsReader{data: tc.data}
+			if !p.readSettings(testCtx(t)) {
+				t.Fatal("the team keys were not read")
+			}
+			ns := corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns",
+				Labels: map[string]string{testTeamKey: "ns", testLevelLabel: tc.level}}}
+			r := &GPUReservationReconciler{client: namespaceGetter{ns: ns}, teamPublisher: p,
+				cfg: Config{MaxDuration: 168 * time.Hour, Pools: []string{testDeviceClass}}}
+			ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
+				Spec: v1alpha1.GPUReservationSpec{Pool: testDeviceClass, Duration: &metav1.Duration{Duration: time.Hour}}}
+			reason, msg, err := r.admit(testCtx(t), ga)
+			if err != nil || reason != tc.reason {
+				t.Errorf("admit = %q, %q, %v; want %q", reason, msg, err, tc.reason)
+			}
+		})
+	}
+}
+
+// TestReadSettingsKeepsLevelKey: a level key removed from the parameters
+// keeps the last valid one, as an invalid one does; the levels stay enforced.
+func TestReadSettingsKeepsLevelKey(t *testing.T) {
+	r := &paramsReader{data: paramsWithLevels()}
+	p := NewTeamPublisher(nil, nil, policyParamsKey)
+	p.reader = r
+	ctx := testCtx(t)
+	p.readSettings(ctx)
+	delete(r.data, teams.ParamLevelLabel)
+	if !p.readSettings(ctx) || p.Settings().Keys.Level != testLevelLabel {
+		t.Errorf("after the level key was removed: keys %+v, want the level key %q kept", p.Settings().Keys, testLevelLabel)
+	}
+}
