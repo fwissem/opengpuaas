@@ -1879,12 +1879,13 @@ func TestPolicyLevelMaximum(t *testing.T) {
 		return alice.Create(ctx, plainAssignment(gold, "week", time.Hour), client.DryRunAll)
 	}, "the Timed durations of level gold are not configured: ask an administrator")
 
-	// A namespace with a team and no level.
+	// A namespace with a team and no level: rules (a3) and (b) both refuse,
+	// and (a3), earlier in the policy, gives the message.
 	noLevel := policyNamespace(t, true, nil)
 	changeTeam(t, noLevel, func(l map[string]string) { delete(l, testLevelLabel) })
 	eventuallyDenied(t, "a request in a namespace without a level", func(ctx context.Context) error {
 		return alice.Create(ctx, plainAssignment(noLevel, "none", time.Hour), client.DryRunAll)
-	}, "namespace "+noLevel+" has no GPU service level: ask an administrator to set it")
+	}, "namespace "+noLevel+" has no GPU service level: ask a cluster administrator to set the label "+testLevelLabel)
 }
 
 // conflictBackoff is how long a test keeps retrying a 409 conflict: 12 attempts
