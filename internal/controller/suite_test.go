@@ -53,9 +53,14 @@ const (
 	testDriverC     = "gpu-c.example.com"
 	// testTeamLabel is the team label key of deploy/base (params.yaml
 	// teamLabel); the suite labels a namespace with its own name as the team.
-	testTeamLabel   = teams.DefaultTeamKey
-	testMaxDuration = 168 * time.Hour
-	testImage       = "registry.example.com/opengpuaas:test"
+	testTeamLabel = teams.DefaultTeamKey
+	// testLevelLabel is the level label key of deploy/base (params.yaml
+	// levelLabel); a namespace with a team is at testLevel, the first level,
+	// whose Timed maximum is testMaximum (timedMaximum.default).
+	testLevelLabel = teams.DefaultLevelKey
+	testLevel      = "default"
+	testMaximum    = 720 * time.Hour
+	testImage      = "registry.example.com/opengpuaas:test"
 	// testTaintKey is the taint key the suite's controller-restrictions-pods
 	// lets allocation pods tolerate, as an overlay sets it for tainted GPU
 	// nodes (--allocation-pod-tolerations); the suite's controller sets none.
@@ -241,7 +246,6 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 		ProductAttribute:   testProductAttribute,
 		CardAttribute:      testCardAttribute,
 		AllocationPodImage: testImage,
-		MaxDuration:        testMaxDuration,
 		PolicyParams:       policyParamsKey,
 		UnschedulableAfter: time.Second,
 		SerializePerPool:   true,
@@ -690,11 +694,11 @@ func checkTypeChecking(ctx context.Context) error {
 // a stored policy is not necessarily in force yet. The probes are dry
 // runs and leave nothing behind.
 func waitForEnforcement(ctx context.Context) (err error) {
-	on := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-on", Labels: map[string]string{testTeamLabel: "policy-probe-on", policyTestLabel: "true"}}}
+	on := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-on", Labels: map[string]string{testTeamLabel: "policy-probe-on", testLevelLabel: testLevel, policyTestLabel: "true"}}}
 	off := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-off", Labels: map[string]string{policyTestLabel: "true"}}}
 	// A namespace of its own for the team switched off, so that no other probe
 	// meets gpureservation-team-policy.
-	teamOff := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-team", Labels: map[string]string{testTeamLabel: "policy-probe-team", policyTestLabel: "true"}}}
+	teamOff := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-team", Labels: map[string]string{testTeamLabel: "policy-probe-team", testLevelLabel: testLevel, policyTestLabel: "true"}}}
 	for _, ns := range []*corev1.Namespace{on, off, teamOff} {
 		if err := adminClient.Create(ctx, ns); err != nil {
 			return fmt.Errorf("create namespace %s: %w", ns.Name, err)

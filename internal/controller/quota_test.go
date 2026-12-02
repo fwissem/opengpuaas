@@ -59,7 +59,7 @@ func reservedMessage(g *v1alpha1.GPUReservation) string {
 func namespaceOfTeam(t *testing.T, team string) string {
 	t.Helper()
 	ns := newNamespace(t, true)
-	labelNamespace(t, ns, map[string]string{testTeamLabel: team})
+	labelNamespace(t, ns, map[string]string{testTeamLabel: team, testLevelLabel: testLevel})
 	return ns
 }
 
@@ -395,7 +395,7 @@ func TestNamespaceMovedCountsAgainstNewTeam(t *testing.T) {
 	setTeamPools(t, to, teamPool(testDeviceClass, "20Gi"))
 	moved := namespaceOfTeam(t, from)
 	waitHeld(t, createAssignment(t, moved, "held", time.Hour))
-	labelNamespace(t, moved, map[string]string{testTeamLabel: to})
+	labelNamespace(t, moved, map[string]string{testTeamLabel: to, testLevelLabel: testLevel})
 
 	waitOverQuota(t, createAssignment(t, namespaceOfTeam(t, to), "refused", time.Hour),
 		"team "+to+" is over its GPU quota", moved+" 20Gi")

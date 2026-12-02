@@ -80,6 +80,11 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		t.Fatalf("no --pools in the Deployment's args %v", dep.Spec.Template.Spec.Containers[0].Args)
 	}
 	checkArgPositions(t, dep.Spec.Template.Spec.Containers[0].Args)
+	// The Timed maxima are per level, in the policy parameters: the
+	// controller has no --max-duration any more and would not start with one.
+	if _, ok := args["max-duration"]; ok {
+		t.Error("the Deployment passes --max-duration, which the controller no longer has")
+	}
 	// --allocation-pod-image: the controller's own image, as written, which
 	// the example overlay's replacements find by this value.
 	if img := dep.Spec.Template.Spec.Containers[0].Image; args["allocation-pod-image"] != img {
@@ -87,7 +92,7 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 	}
 	// --packing: a valid mode, the default; the claim shapes of both modes
 	// are what controller-restrictions-claims admits.
-	cfg := Config{Pools: pools, AllocationPodImage: "x", MaxDuration: 1, Packing: args["packing"]}
+	cfg := Config{Pools: pools, AllocationPodImage: "x", Packing: args["packing"]}
 	if args["packing"] == "" {
 		t.Error("no --packing in the Deployment's args")
 	} else if err := cfg.Validate(); err != nil {
@@ -124,7 +129,7 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 	} else if len(tolerationKeys) != 0 {
 		t.Errorf("the Deployment's --allocation-pod-tolerations=%q, want empty: base tolerates no taint", tolerationArg)
 	}
-	if err := (&Config{Pools: pools, AllocationPodImage: "x", MaxDuration: 1, AllocationPodTolerationKeys: tolerationKeys}).Validate(); err != nil {
+	if err := (&Config{Pools: pools, AllocationPodImage: "x", AllocationPodTolerationKeys: tolerationKeys}).Validate(); err != nil {
 		t.Errorf("the Deployment's --allocation-pod-tolerations=%q: %v", tolerationArg, err)
 	}
 	if !slices.Equal(pools, testPools) {
@@ -146,7 +151,6 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		"controllerServiceAccount": "system:serviceaccount:opengpuaas:" + dep.Spec.Template.Spec.ServiceAccountName,
 		"pools":                    args["pools"],
 		"teamLabel":                teams.DefaultTeamKey,
-		"maxDuration":              args["max-duration"],
 		"portalServiceAccount":     portalServiceAccount(t, base),
 		teams.ParamNewPoolsDefault: "true",
 		// The service levels of the install: the level key and the three
@@ -416,6 +420,11 @@ func TestPolicyRenewalGuardsDuration(t *testing.T) {
 			if e := vars[v]; !strings.Contains(e, "has("+field+") && "+field+"."+form) {
 				t.Errorf("%s: %s = %q, want has(%s) and the duration form", name, v, e, field)
 			}
+		}
+		// spec.duration is a pointer: comparing a missing one fails to
+		// evaluate, so durationChanged compares presence first.
+		if e, ok := vars["durationChanged"]; ok && !strings.Contains(e, "has(object.spec.duration) != has(oldObject.spec.duration)") {
+			t.Errorf("%s: durationChanged = %q, want the presence of both durations compared first", name, e)
 		}
 	}
 }
