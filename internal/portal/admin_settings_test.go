@@ -399,3 +399,47 @@ func TestSettingsListsNamespaceMetadataOnly(t *testing.T) {
 		t.Errorf("%d metadata lists of namespaces for two pages, want 2", n)
 	}
 }
+
+// TestSettingsShowsNewPoolsDefaultAndPostsNothing: the page shows the setting
+// "new pools are default" read only with the command and the overlay line a
+// cluster administrator applies (decision 19: the portal never writes its own
+// configuration), and no page of Settings has a form that POSTs.
+func TestSettingsShowsNewPoolsDefaultAndPostsNothing(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	body := html.UnescapeString(s.do("GET", "/admin/settings", "root").Body.String())
+	for _, want := range []string{
+		"New pools are default",
+		`oc patch opengpuaas cluster --type merge -p '{"spec":{"newPoolsDefault":false}}'`,
+		`newPoolsDefault: "false"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the settings page lacks %q", want)
+		}
+	}
+	s.kube.params.Data[teams.ParamNewPoolsDefault] = "false"
+	body = html.UnescapeString(s.do("GET", "/admin/settings", "root").Body.String())
+	for _, want := range []string{
+		"New pools are not default",
+		`oc patch opengpuaas cluster --type merge -p '{"spec":{"newPoolsDefault":true}}'`,
+		`newPoolsDefault: "true"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("with the setting false, the settings page lacks %q", want)
+		}
+	}
+	// No form posts anywhere on the page or on its preview.
+	for _, p := range []string{"/admin/settings", previewURL(squadKey, "")} {
+		if forms := pageForms(s.do("GET", p, "root").Body.String()); len(forms) != 0 {
+			t.Errorf("%s has %d form(s) that POST, the first to %s", p, len(forms), forms[0].Action)
+		}
+	}
+	for _, p := range []string{"/admin/settings", "/admin/settings/preview"} {
+		if rec := s.adminPost(t, p, "root", url.Values{"newPoolsDefault": {"false"}}, true); rec.Code != http.StatusMethodNotAllowed {
+			t.Errorf("POST %s: %d, want 405", p, rec.Code)
+		}
+	}
+	if len(s.kube.writes) != 0 || len(s.kube.patches) != 0 {
+		t.Errorf("the settings page wrote: %v %v", s.kube.writes, s.kube.patches)
+	}
+}

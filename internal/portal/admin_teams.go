@@ -1,0 +1,581 @@
+package portal
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/teams"
+)
+
+// Routes of the Teams pages. The team in a path is the exact value of the
+// team label (or of spec.team of a GPUTeam), a pool a listed pool.
+const (
+	routeAdminTeams         = "/admin/teams"
+	routeAdminTeam          = "/admin/teams/{team}"
+	routeAdminTeamEnabled   = "/admin/teams/{team}/enabled"
+	routeAdminTeamPool      = "/admin/teams/{team}/pools/{pool}"
+	routeAdminTeamPoolReset = "/admin/teams/{team}/pools/{pool}/reset"
+	routeAdminTeamPoolsOff  = "/admin/teams/{team}/pools-off"
+	routeAdminTeamPoolsOn   = "/admin/teams/{team}/pools-on"
+)
+
+// teamData is what the Teams pages and writes read: the team label key, the
+// namespaces that carry it, and every GPUTeam.
+type teamData struct {
+	keys teams.Keys
+	snap *teams.Teams
+	objs []v1alpha1.GPUTeam
+}
+
+func (s *Server) readTeams(ctx context.Context) (*teamData, error) {
+	keys, err := s.teamKeys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	list := namespaceMetadata()
+	if err := s.kube.List(ctx, list); err != nil {
+		return nil, fmt.Errorf("list namespaces: %w", err)
+	}
+	objs, err := s.gpuTeams(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &teamData{keys: keys, snap: teams.Resolve(keys, objectMetas(list.Items)), objs: objs}, nil
+}
+
+// names are the teams of the namespaces' labels and of the GPUTeam objects,
+// sorted.
+func (d *teamData) names() []string {
+	all := slices.Clone(d.snap.Names())
+	for i := range d.objs {
+		all = append(all, d.objs[i].Spec.Team)
+	}
+	slices.Sort(all)
+	return slices.Compact(all)
+}
+
+func (d *teamData) known(team string) bool { return slices.Contains(d.names(), team) }
+
+// objectsOf returns the GPUTeam objects that name team (spec.team), by their
+// place in d.objs.
+func (d *teamData) objectsOf(team string) []*v1alpha1.GPUTeam {
+	var out []*v1alpha1.GPUTeam
+	for i := range d.objs {
+		if d.objs[i].Spec.Team == team {
+			out = append(out, &d.objs[i])
+		}
+	}
+	return out
+}
+
+// gpuTeamName is the name of the GPUTeam the portal creates for team: the
+// value itself when it is a valid name; else the value in lower case with
+// "_" as "-", a dot and the first 8 hex characters of the SHA-256 of the
+// value, which always has a dot (the CRD's rule for a free name) and is the
+// same every time, so that two values that differ only in case never collide.
+// ok is false when even that is not a valid name (a value with an empty
+// label inside), which the page tells the administrator to write by hand.
+func gpuTeamName(team string) (name string, ok bool) {
+	if len(validation.IsDNS1123Label(team)) == 0 {
+		return team, true
+	}
+	sum := sha256.Sum256([]byte(team))
+	name = strings.ReplaceAll(strings.ToLower(team), "_", "-") + "." + hex.EncodeToString(sum[:4])
+	return name, len(validation.IsDNS1123Subdomain(name)) == 0
+}
+
+// teamPoolCell is a team's standing in one pool on the list.
+type teamPoolCell struct {
+	Pool, Title string
+	// Access is the access in words; Open tells that the team may take a
+	// new reservation in the pool now.
+	Access string
+	Open   bool
+	// Bar tells that a bar is drawn (a limit is set); Percent is the share
+	// of the limit used, at most 100; Over turns it red.
+	Bar         bool
+	Percent     int
+	Over        bool
+	Used, Limit string
+}
+
+func (p poolStanding) cell() teamPoolCell {
+	v := p.view("")
+	c := teamPoolCell{Pool: p.Access.Pool, Title: p.Title, Access: p.accessText(), Open: p.open(),
+		Bar: v.Bar, Percent: v.Percent, Over: p.Over, Used: gbText(&p.Used), Limit: gbText(p.Access.Limit)}
+	return c
+}
+
+// teamRow is a team on the list.
+type teamRow struct {
+	Name, Org  string
+	Namespaces []string
+	// NoNamespace: a GPUTeam names it, no namespace carries its label.
+	NoNamespace bool
+	// NoObject: the team has no GPUTeam and runs on the pool defaults.
+	NoObject bool
+	// Off: the team is switched off. Over: it holds more than its limit in
+	// a pool.
+	Off, Over bool
+	Pools     []teamPoolCell
+}
+
+// adminTeamsPage is the data of the Teams list.
+type adminTeamsPage struct {
+	// OrgOn: the organisation key is set, so the Organisation column shows.
+	OrgOn bool
+	Rows  bounded[teamRow]
+	// Alerts are the warnings about teams over quota and switched off.
+	Alerts []string
+	// AsOf is the time of the figures.
+	AsOf string
+}
+
+func (s *Server) handleAdminTeamsPage(w http.ResponseWriter, r *http.Request) {
+	id, _ := auth.FromContext(r.Context())
+	td, err := s.readTeams(r.Context())
+	if err != nil {
+		s.log.Error("reading the teams failed", "error", err)
+		s.refuseUnavailable(w, r)
+		return
+	}
+	inv, ok := s.inventoryView(w, r)
+	if !ok {
+		return
+	}
+	page := &adminTeamsPage{OrgOn: td.keys.Org != "", AsOf: inv.GeneratedAt.UTC().Format("2006-01-02 15:04:05") + " UTC"}
+	var rows []teamRow
+	for _, team := range td.names() {
+		pol := teams.Lookup(td.objs, team)
+		row := teamRow{Name: team, Org: strings.Join(td.snap.Orgs(team), ", "), Namespaces: td.snap.Namespaces(team),
+			NoObject: len(pol.Objects) == 0, Off: !pol.Enabled}
+		row.NoNamespace = len(row.Namespaces) == 0
+		for _, p := range inv.standings(team, pol, row.Namespaces) {
+			row.Pools = append(row.Pools, p.cell())
+			if p.Over {
+				row.Over = true
+				page.Alerts = append(page.Alerts, fmt.Sprintf("Team %s is over its quota on %s: %s used, limit %s. Nothing running is stopped: new reservations and renewals of the team are refused until its usage is under the limit.",
+					team, p.Title, gbText(&p.Used), gbText(p.Access.Limit)))
+			}
+		}
+		if row.Off {
+			page.Alerts = append(page.Alerts, fmt.Sprintf("Team %s is switched off: its reservations keep running to their end and are flagged; new reservations and renewals are refused.", team))
+		}
+		rows = append(rows, row)
+	}
+	page.Rows = newBounded(rows)
+	data, ok := s.adminPage(w, r, id, "teams")
+	if !ok {
+		return
+	}
+	data.AdminT = page
+	s.render(w, r, "admin_teams", data)
+}
+
+// capField is the cap of a namespace of the team in a pool's form.
+type capField struct{ Namespace, Value string }
+
+// teamPoolForm is one pool's form on a team's page.
+type teamPoolForm struct {
+	Pool, Title string
+	// Default is the pool's own default; PoolEnabled its switch; PoolQuota
+	// the quota every team gets in it unless overridden, in words.
+	Default, PoolEnabled bool
+	PoolQuota            string
+	// Open is the access switch: on is "open for the team" (a default pool:
+	// not switched off; another: granted).
+	Open bool
+	// Quota is the form's value of the team's own quota, empty for none.
+	Quota string
+	Caps  []capField
+	// HasEntry tells that the object lists the pool: the reset is offered.
+	HasEntry bool
+	// Standing is the team's standing in the pool now.
+	Standing teamPoolCell
+}
+
+// adminTeamPage is the data of a team's page.
+type adminTeamPage struct {
+	Team, Org  string
+	OrgOn      bool
+	Namespaces []string
+	// Object is the name of the GPUTeam, empty for none; Version the
+	// resourceVersion the forms were made from.
+	Object  string
+	Version string
+	Enabled bool
+	// Problem is set when several objects name the team: no form is shown.
+	Problem string
+	Pools   []teamPoolForm
+	Trail   []trailRow
+	// Changed tells that the spec moved since the last entry of the trail.
+	Changed      bool
+	ChangedSince string
+	AsOf         string
+}
+
+func (s *Server) handleAdminTeamPage(w http.ResponseWriter, r *http.Request) {
+	id, _ := auth.FromContext(r.Context())
+	team := r.PathValue("team")
+	td, err := s.readTeams(r.Context())
+	if err != nil {
+		s.log.Error("reading the teams failed", "error", err)
+		s.refuseUnavailable(w, r)
+		return
+	}
+	if !td.known(team) {
+		s.refuseNotFound(w, r)
+		return
+	}
+	inv, ok := s.inventoryView(w, r)
+	if !ok {
+		return
+	}
+	pol := teams.Lookup(td.objs, team)
+	page := &adminTeamPage{Team: team, Org: strings.Join(td.snap.Orgs(team), ", "), OrgOn: td.keys.Org != "", Namespaces: td.snap.Namespaces(team),
+		Enabled: pol.Enabled, Trail: []trailRow{}, AsOf: inv.GeneratedAt.UTC().Format("2006-01-02 15:04:05") + " UTC"}
+	objs := td.objectsOf(team)
+	switch len(objs) {
+	case 0:
+	case 1:
+		page.Object, page.Version = objs[0].Name, objs[0].ResourceVersion
+		page.Trail = trailRows(objs[0])
+		page.ChangedSince, page.Changed = changedOutside(objs[0])
+	default:
+		page.Object = strings.Join(pol.Objects, ", ")
+		page.Problem = "More than one GPUTeam names this team (" + page.Object + "): the controller applies the most restrictive reading of them. Remove the duplicates with oc; the portal changes none of them."
+	}
+	for _, st := range inv.standings(team, pol, page.Namespaces) {
+		cp, _ := inv.catalog.Pool(st.Access.Pool)
+		pp, has := pol.Pools[st.Access.Pool]
+		f := teamPoolForm{Pool: st.Access.Pool, Title: st.Title, Default: cp.Default, PoolEnabled: cp.Enabled, PoolQuota: gbText(cp.TeamQuota),
+			Open: openSwitch(cp.Default, pp.Access), Quota: gbField(pp.Quota), HasEntry: has, Standing: st.cell()}
+		for _, ns := range page.Namespaces {
+			c := capField{Namespace: ns}
+			if mem, ok := pp.Caps[ns]; ok {
+				c.Value = gbField(&mem)
+			}
+			f.Caps = append(f.Caps, c)
+		}
+		page.Pools = append(page.Pools, f)
+	}
+	data, ok := s.adminPage(w, r, id, "teams")
+	if !ok {
+		return
+	}
+	data.AdminD = page
+	s.render(w, r, "admin_team", data)
+}
+
+// openSwitch is the access switch of a pool for a team: on when the team may
+// use the pool (a default pool the team did not switch off, or a pool granted
+// to it).
+func openSwitch(poolDefault bool, access v1alpha1.PoolAccess) bool {
+	if poolDefault {
+		return access != v1alpha1.PoolAccessOff
+	}
+	return access == v1alpha1.PoolAccessOn
+}
+
+// teamWrite is a write of one team's settings, from the checks every one
+// makes to the commit.
+type teamWrite struct {
+	s    *Server
+	w    http.ResponseWriter
+	r    *http.Request
+	id   auth.Identity
+	team string
+	td   *teamData
+	// obj is the GPUTeam the write changes, nil for a team that has none yet.
+	obj *v1alpha1.GPUTeam
+	// old is the spec before (the defaults without an object), spec the one
+	// the handler changes.
+	old, spec v1alpha1.GPUTeamSpec
+}
+
+// back is the team's page.
+func (tw *teamWrite) back() (string, string) {
+	return routeAdminTeams + "/" + url.PathEscape(tw.team), "Back to team " + tw.team
+}
+
+func (tw *teamWrite) refuse(code int, title, msg string) {
+	back, text := tw.back()
+	tw.s.adminRefuse(tw.w, tw.r, tw.id, back, text, code, title, msg)
+}
+
+// beginTeamWrite makes the checks of every write of a team's settings: the
+// rate limit, a team that exists, a listed pool when the route names one,
+// the form, exactly one object or none, and the resourceVersion the form
+// was made from. It writes the refusal and returns nil when one fails.
+func (s *Server) beginTeamWrite(w http.ResponseWriter, r *http.Request, id auth.Identity) *teamWrite {
+	if !s.allowWrite(w, r, id) {
+		return nil
+	}
+	tw := &teamWrite{s: s, w: w, r: r, id: id, team: r.PathValue("team")}
+	td, err := s.readTeams(r.Context())
+	if err != nil {
+		s.log.Error("reading the teams failed", "error", err)
+		s.refuseUnavailable(w, r)
+		return nil
+	}
+	tw.td = td
+	if !td.known(tw.team) {
+		s.refuseNotFound(w, r)
+		return nil
+	}
+	if pool := r.PathValue("pool"); pool != "" && !slices.Contains(s.cfg.Pools, pool) {
+		s.refuseNotFound(w, r)
+		return nil
+	}
+	if err := r.ParseForm(); err != nil {
+		s.refuse(w, r, refusal{code: http.StatusBadRequest, plain: "bad request", title: "The form could not be read", text: "The form could not be read. Reload the page and try again."})
+		return nil
+	}
+	objs := td.objectsOf(tw.team)
+	version := ""
+	switch len(objs) {
+	case 0:
+	case 1:
+		tw.obj, version = objs[0], objs[0].ResourceVersion
+	default:
+		tw.refuse(http.StatusConflict, "More than one GPUTeam", "More than one GPUTeam names this team: the portal changes none of them. Remove the duplicates with oc.")
+		return nil
+	}
+	if r.PostForm.Get(formVersion) != version {
+		tw.refuse(http.StatusConflict, changedTitle, changedAdminText)
+		return nil
+	}
+	tw.old = v1alpha1.GPUTeamSpec{Team: tw.team, Enabled: true}
+	if tw.obj != nil {
+		tw.old = *tw.obj.Spec.DeepCopy()
+	}
+	tw.spec = *tw.old.DeepCopy()
+	return tw
+}
+
+// entry returns the settings of pool in the spec, and where they are.
+func (tw *teamWrite) entry(pool string) (v1alpha1.TeamPool, int) {
+	if i := slices.IndexFunc(tw.spec.Pools, func(p v1alpha1.TeamPool) bool { return p.Pool == pool }); i >= 0 {
+		return *tw.spec.Pools[i].DeepCopy(), i
+	}
+	return v1alpha1.TeamPool{Pool: pool}, -1
+}
+
+// setEntry puts e in the spec; an entry that says nothing (it follows the
+// pool in everything) is removed, as is none at all.
+func (tw *teamWrite) setEntry(e v1alpha1.TeamPool) {
+	_, i := tw.entry(e.Pool)
+	empty := e.Access == "" && e.Quota == nil && len(e.NamespaceCaps) == 0
+	switch {
+	case i >= 0 && empty:
+		tw.spec.Pools = slices.Delete(tw.spec.Pools, i, i+1)
+	case i >= 0:
+		tw.spec.Pools[i] = e
+	case !empty:
+		tw.spec.Pools = append(tw.spec.Pools, e)
+	}
+	if len(tw.spec.Pools) == 0 {
+		tw.spec.Pools = nil
+	}
+}
+
+// commit writes the change: nothing when the spec is as it was, a Create for
+// a team with no object (named by gpuTeamName), else an Update of the object
+// that names the team. The entry of the trail goes in the same write.
+func (tw *teamWrite) commit(what string) {
+	s, w, r, id := tw.s, tw.w, tw.r, tw.id
+	back, backText := tw.back()
+	if equality.Semantic.DeepEqual(tw.old, tw.spec) {
+		redirectDone(w, r, back, "no-change")
+		return
+	}
+	obj, verb := tw.obj.DeepCopy(), verbUpdate
+	generation := int64(1)
+	if tw.obj == nil {
+		name, ok := gpuTeamName(tw.team)
+		if !ok {
+			tw.refuse(http.StatusUnprocessableEntity, invalidTitle, "No valid GPUTeam name can be made from the team value, so the portal cannot create the object. Create it with oc.")
+			return
+		}
+		obj, verb = &v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: name}}, verbCreate
+	} else {
+		generation = tw.obj.Generation + 1
+	}
+	obj.Spec = tw.spec
+	addTrail(obj, s.newTrailEntry(id, what, generation))
+	if !s.commitAdmin(w, r, id, obj, verb == verbCreate, back, backText) {
+		return
+	}
+	s.adminAudit(r.Context(), id, verb, resourceGPUTeams, "", obj.Name, clusterRef(kindGPUTeam, obj),
+		reasonAdminTeamSaved, what+" (by "+id.User+")", "what", what, "team", tw.team)
+	redirectDone(w, r, back, "team-saved")
+}
+
+func (s *Server) handleAdminTeamEnabled(w http.ResponseWriter, r *http.Request, id auth.Identity, _ FreshChecker) {
+	tw := s.beginTeamWrite(w, r, id)
+	if tw == nil {
+		return
+	}
+	tw.spec.Enabled = r.PostForm.Get(formEnabled) != ""
+	what := "Switched team " + tw.team + " off"
+	if tw.spec.Enabled {
+		what = "Switched team " + tw.team + " on"
+	}
+	tw.commit(what)
+}
+
+func (s *Server) handleAdminTeamPoolSave(w http.ResponseWriter, r *http.Request, id auth.Identity, _ FreshChecker) {
+	tw := s.beginTeamWrite(w, r, id)
+	if tw == nil {
+		return
+	}
+	pool := r.PathValue("pool")
+	cat := s.catalog(r.Context())
+	cp, ok := cat.Pool(pool)
+	if !ok {
+		// The inventory cannot be read: the pool's default is not known.
+		s.refuseUnavailable(w, r)
+		return
+	}
+	old, _ := tw.entry(pool)
+	next := *old.DeepCopy()
+	open := r.PostForm.Get(formAccess) != ""
+	switch {
+	case cp.Default && open:
+		next.Access = ""
+	case cp.Default:
+		next.Access = v1alpha1.PoolAccessOff
+	case open:
+		next.Access = v1alpha1.PoolAccessOn
+	case next.Access != v1alpha1.PoolAccessOff:
+		next.Access = ""
+	}
+	var err error
+	if next.Quota, err = parseGB(r.PostForm.Get(formQuota)); err != nil {
+		tw.refuse(http.StatusUnprocessableEntity, invalidTitle, "The quota: "+err.Error()+".")
+		return
+	}
+	if err := tw.setCaps(&next); err != nil {
+		tw.refuse(http.StatusUnprocessableEntity, invalidTitle, err.Error()+".")
+		return
+	}
+	tw.setEntry(next)
+	tw.commit(teamPoolChange(tw.team, pool, old, next))
+}
+
+// setCaps reads the cap fields of the form into e: one per namespace of the
+// team, an empty field removing that cap; a cap for a namespace outside the
+// team is refused (the controller would ignore it). A field the form does
+// not send leaves that namespace's cap as it is.
+func (tw *teamWrite) setCaps(e *v1alpha1.TeamPool) error {
+	nss := tw.td.snap.Namespaces(tw.team)
+	var keys []string
+	for k := range tw.r.PostForm {
+		if strings.HasPrefix(k, formCapPrefix) {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		ns := strings.TrimPrefix(k, formCapPrefix)
+		if !slices.Contains(nss, ns) {
+			return fmt.Errorf("a cap can be set only for a namespace of team %s, and %q is not one", tw.team, shorten(ns, 63))
+		}
+		q, err := parseGB(tw.r.PostForm.Get(k))
+		if err != nil {
+			return fmt.Errorf("the cap of %s: %w", ns, err)
+		}
+		e.NamespaceCaps = slices.DeleteFunc(e.NamespaceCaps, func(c v1alpha1.NamespaceCap) bool { return c.Namespace == ns })
+		if q != nil {
+			e.NamespaceCaps = append(e.NamespaceCaps, v1alpha1.NamespaceCap{Namespace: ns, Memory: *q})
+		}
+	}
+	slices.SortFunc(e.NamespaceCaps, func(a, b v1alpha1.NamespaceCap) int { return cmp.Compare(a.Namespace, b.Namespace) })
+	if len(e.NamespaceCaps) == 0 {
+		e.NamespaceCaps = nil
+	}
+	return nil
+}
+
+// teamPoolChange says what a save changed in a team's pool, for the trail
+// and the event.
+func teamPoolChange(team, pool string, old, next v1alpha1.TeamPool) string {
+	var parts []string
+	if old.Access != next.Access {
+		parts = append(parts, "access "+accessWord(next.Access)+" (was "+accessWord(old.Access)+")")
+	}
+	if !equality.Semantic.DeepEqual(old.Quota, next.Quota) {
+		parts = append(parts, "quota "+gbText(next.Quota)+" (was "+gbText(old.Quota)+")")
+	}
+	for _, c := range next.NamespaceCaps {
+		if !slices.ContainsFunc(old.NamespaceCaps, func(o v1alpha1.NamespaceCap) bool { return o.Namespace == c.Namespace && o.Memory.Cmp(c.Memory) == 0 }) {
+			parts = append(parts, "cap of "+c.Namespace+" "+gbText(&c.Memory))
+		}
+	}
+	for _, o := range old.NamespaceCaps {
+		if !slices.ContainsFunc(next.NamespaceCaps, func(c v1alpha1.NamespaceCap) bool { return o.Namespace == c.Namespace }) {
+			parts = append(parts, "no cap for "+o.Namespace)
+		}
+	}
+	return "Pool " + pool + " for team " + team + ": " + strings.Join(parts, ", ")
+}
+
+func accessWord(a v1alpha1.PoolAccess) string {
+	switch a {
+	case v1alpha1.PoolAccessOn:
+		return "granted"
+	case v1alpha1.PoolAccessOff:
+		return "switched off"
+	}
+	return "the pool's default"
+}
+
+func (s *Server) handleAdminTeamPoolReset(w http.ResponseWriter, r *http.Request, id auth.Identity, _ FreshChecker) {
+	tw := s.beginTeamWrite(w, r, id)
+	if tw == nil {
+		return
+	}
+	pool := r.PathValue("pool")
+	tw.setEntry(v1alpha1.TeamPool{Pool: pool})
+	tw.commit("Pool " + pool + " for team " + tw.team + ": back to the pool defaults")
+}
+
+func (s *Server) handleAdminTeamPoolsOff(w http.ResponseWriter, r *http.Request, id auth.Identity, _ FreshChecker) {
+	tw := s.beginTeamWrite(w, r, id)
+	if tw == nil {
+		return
+	}
+	for _, pool := range s.cfg.Pools {
+		e, _ := tw.entry(pool)
+		e.Access = v1alpha1.PoolAccessOff
+		tw.setEntry(e)
+	}
+	tw.commit("Switched every pool off for team " + tw.team)
+}
+
+func (s *Server) handleAdminTeamPoolsOn(w http.ResponseWriter, r *http.Request, id auth.Identity, _ FreshChecker) {
+	tw := s.beginTeamWrite(w, r, id)
+	if tw == nil {
+		return
+	}
+	for _, p := range slices.Clone(tw.spec.Pools) {
+		if p.Access == v1alpha1.PoolAccessOff {
+			p.Access = ""
+			tw.setEntry(p)
+		}
+	}
+	tw.commit("Switched the pools back on for team " + tw.team)
+}

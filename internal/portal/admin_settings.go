@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -91,6 +92,23 @@ type adminSettingsPage struct {
 	// Problem says why the candidate keys are refused.
 	Problem string
 	Preview *settingsPreview
+	// NewPoolsDefault is the setting "new pools are default", read only
+	// (NewPoolsKnown false: the policy parameters cannot be read). Patch and
+	// Overlay are the command and the overlay line that set the other value.
+	NewPoolsDefault, NewPoolsKnown bool
+	NewPoolsPatch, NewPoolsOverlay string
+}
+
+// newPoolsSetting fills the read-only setting "new pools are default" from
+// the policy parameters, as the controller reads it: absent is default. The
+// portal never writes it (decision 19): the page shows the command that does.
+func (s *Server) newPoolsSetting(ctx context.Context, page *adminSettingsPage) {
+	params := s.policyParams(ctx)
+	page.NewPoolsKnown = params != nil
+	page.NewPoolsDefault = params == nil || params[teams.ParamNewPoolsDefault] != "false"
+	other := strconv.FormatBool(!page.NewPoolsDefault)
+	page.NewPoolsPatch = `oc patch opengpuaas cluster --type merge -p '{"spec":{"newPoolsDefault":` + other + `}}'`
+	page.NewPoolsOverlay = teams.ParamNewPoolsDefault + ": " + strconv.Quote(other)
 }
 
 // settingsNamespaces reads the keys in force and every namespace's metadata,
@@ -126,7 +144,9 @@ func (s *Server) handleAdminSettingsPage(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	s.renderSettings(w, r, id, http.StatusOK, settingsPage(keys, metas))
+	page := settingsPage(keys, metas)
+	s.newPoolsSetting(r.Context(), page)
+	s.renderSettings(w, r, id, http.StatusOK, page)
 }
 
 // settingsPage is the page of the keys in force, the form filled with them.
@@ -156,6 +176,7 @@ func (s *Server) handleAdminSettingsPreview(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	page := settingsPage(keys, metas)
+	s.newPoolsSetting(r.Context(), page)
 	page.CandTeam, page.CandOrg = team, org
 	if parseErr != nil {
 		page.Problem = parseErr.Error()

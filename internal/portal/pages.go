@@ -44,6 +44,8 @@ type pageData struct {
 	AdminA       *adminAssignmentsPage
 	AdminF       *adminFragmentationPage
 	AdminP       *adminPoolsPage
+	AdminT       *adminTeamsPage
+	AdminD       *adminTeamPage
 	AdminS       *adminSettingsPage
 	// WritesDisabled, set by renderStatus, is the banner shown while the
 	// public URL is not configured.
@@ -66,7 +68,7 @@ type pageData struct {
 // are shown as text.
 func parsePages(files fs.FS) (map[string]*template.Template, error) {
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"inventory", "namespaces", "assign", "message", "confirm", "admin", "admin_fragmentation", "admin_pools", "admin_settings", "relogin", "signout", "help"} {
+	for _, name := range []string{"inventory", "namespaces", "assign", "message", "confirm", "admin", "admin_fragmentation", "admin_pools", "admin_teams", "admin_team", "admin_settings", "relogin", "signout", "help"} {
 		t, err := template.ParseFS(files, "base.html", name+".html")
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %w", name, err)
@@ -215,6 +217,9 @@ var flashTexts = map[string]string{
 	"renewed":         "Assignment renewed.",
 	"released":        "Assignment released.",
 	"namespace-saved": "Namespace updated.",
+	"pool-saved":      "Pool saved.",
+	"team-saved":      "Team saved.",
+	"no-change":       "Nothing changed: the values are the ones already set.",
 }
 
 // redirectDone redirects to the page to after a successful write and has that

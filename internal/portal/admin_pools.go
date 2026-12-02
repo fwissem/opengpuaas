@@ -1,0 +1,584 @@
+package portal
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"net/http"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/controller"
+	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/teams"
+)
+
+// safeModel is the form of a product name the pools page writes into a
+// DeviceClass selector: no quote, backslash or control character, so the
+// CEL string literal and the YAML single-quoted scalar need no escaping. A
+// model outside it is listed, and its class must be written by hand.
+var safeModel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._+:()/-]{0,63}$`)
+
+// stringAttribute is a device's string attribute name, as a slice qualifies
+// it: as given, or in the driver's domain when it has none.
+func stringAttribute(attrs map[resourcev1.QualifiedName]resourcev1.DeviceAttribute, driver, name string) string {
+	if name == "" {
+		return ""
+	}
+	a, ok := attrs[resourcev1.QualifiedName(name)]
+	if !ok && !strings.Contains(name, "/") {
+		a, ok = attrs[resourcev1.QualifiedName(driver+"/"+name)]
+	}
+	if !ok || a.StringValue == nil {
+		return ""
+	}
+	return *a.StringValue
+}
+
+var nonLabel = regexp.MustCompile(`[^a-z0-9]+`)
+
+// proposePoolName proposes a DeviceClass name for a model of a driver: the
+// model as a DNS label, then the driver's name, as in
+// "nvidia-a100-sxm4-80gb.gpu.nvidia.com"; the label alone when that is too
+// long; "" when the model gives no label.
+func proposePoolName(model, driver string) string {
+	label := strings.Trim(nonLabel.ReplaceAllString(strings.ToLower(model), "-"), "-")
+	if len(label) > validation.DNS1123LabelMaxLength {
+		label = strings.TrimRight(label[:validation.DNS1123LabelMaxLength], "-")
+	}
+	if label == "" {
+		return ""
+	}
+	if name := label + "." + driver; len(validation.IsDNS1123Subdomain(name)) == 0 {
+		return name
+	}
+	return label
+}
+
+// poolSelector is the CEL selector of the pool of a model: the driver and
+// the product name. The driver is a DNS subdomain and the model matches
+// safeModel, so neither needs escaping; the attribute name is a validated
+// C identifier, qualified or in the driver's domain.
+func poolSelector(driver, attribute, model string) string {
+	domain, id := driver, attribute
+	if d, a, ok := strings.Cut(attribute, "/"); ok {
+		domain, id = d, a
+	}
+	return fmt.Sprintf(`device.driver == "%s" && device.attributes["%s"].%s == "%s"`, driver, domain, id, model)
+}
+
+// The pools page creates nothing: a new pool must be protected from its
+// first second, so the DeviceClass, the --pools allowlists and the literals
+// of the write-protection policies are applied together by a cluster
+// administrator. The page detects the card models no pool selects and
+// writes what to apply.
+
+// poolsLiteral is a write-protection policy whose pools allowlist is a
+// literal variable, at index Index of spec.variables, as deploy/base/
+// policies writes it (TestPoolsLiteralsMatchPolicies ties the two).
+type poolsLiteral struct {
+	Policy string
+	Index  int
+}
+
+// poolsLiterals are the allowlist literals an overlay patches for a new pool.
+var poolsLiterals = []poolsLiteral{
+	{"gpu-claim-write-protection", 1},
+	{"gpu-claim-template-write-protection", 1},
+	{"gpu-extended-resource-protection", 0},
+	{"controller-restrictions-claims", 2},
+	{"gpupool-write-protection", 1},
+}
+
+// Deployments whose --pools arg an overlay patches, and the index of that
+// arg in deploy/base (TestPoolsArgIndices checks them).
+const (
+	controllerDeploymentName = "opengpuaas-controller"
+	controllerPoolsArgIndex  = 3
+	portalDeploymentName     = "opengpuaas-portal"
+	portalPoolsArgIndex      = 10
+)
+
+// unpooledModel is a card model of a pool's driver that the slices list and
+// that no configured pool selects, entirely or in part.
+type unpooledModel struct {
+	Driver, Model string
+	// Devices is the number of the model's devices, Unpooled the number no
+	// configured pool selects.
+	Devices, Unpooled int
+	// Classes are the DeviceClasses that are not pools and select at least
+	// one of the model's devices: one of them could be added to the pools
+	// instead.
+	Classes []string
+	// Proposed is the name proposed for its pool, Reason why no manifest is
+	// written (empty when Manifest is set).
+	Proposed, Reason string
+	// Manifest is the DeviceClass to apply, PoolsArg the --pools of the
+	// controller and the portal with it, Overlay the overlay patches that
+	// put it in every allowlist.
+	Manifest, PoolsArg, Overlay string
+}
+
+// deviceRef is a device of a driver: its resource pool and name.
+type deviceRef struct{ pool, name string }
+
+// modelKey is a card model of a driver.
+type modelKey struct{ driver, model string }
+
+// modelsWithoutPool reads the slices and the DeviceClasses (no cache) and
+// returns, for the drivers of the configured pools, the card models whose
+// devices are not all selected by a configured pool. Every device is
+// evaluated against every DeviceClass, as the inventory evaluates
+// selectors, on the newest generation of each resource pool.
+func (i *Inventory) modelsWithoutPool(ctx context.Context) ([]unpooledModel, error) {
+	var sl resourcev1.ResourceSliceList
+	if err := i.reader.List(ctx, &sl); err != nil {
+		return nil, fmt.Errorf("list resource slices: %w", err)
+	}
+	var classes resourcev1.DeviceClassList
+	if err := i.reader.List(ctx, &classes); err != nil {
+		return nil, fmt.Errorf("list device classes: %w", err)
+	}
+	drivers := map[string]bool{}
+	for j := range classes.Items {
+		if slices.Contains(i.pools, classes.Items[j].Name) {
+			drivers[controller.DriverName(&classes.Items[j])] = true
+		}
+	}
+	// The newest generation of each resource pool of those drivers.
+	type rpKey struct{ driver, pool string }
+	newest := map[rpKey]int64{}
+	for _, s := range sl.Items {
+		k := rpKey{s.Spec.Driver, s.Spec.Pool.Name}
+		if drivers[k.driver] && s.Spec.Pool.Generation > newest[k] {
+			newest[k] = s.Spec.Pool.Generation
+		}
+	}
+	// One probe slice per resource pool, without counters (a selector sees
+	// attributes and capacity only), and the devices of each model.
+	probes := map[rpKey]*resourcev1.ResourceSlice{}
+	var probeOrder []rpKey
+	devices := map[modelKey][]deviceRef{}
+	var order []modelKey
+	for _, s := range sl.Items {
+		k := rpKey{s.Spec.Driver, s.Spec.Pool.Name}
+		if !drivers[k.driver] || s.Spec.Pool.Generation != newest[k] {
+			continue
+		}
+		p, ok := probes[k]
+		if !ok {
+			p = &resourcev1.ResourceSlice{
+				ObjectMeta: metav1.ObjectMeta{Name: "probe"},
+				Spec:       resourcev1.ResourceSliceSpec{Driver: k.driver, Pool: resourcev1.ResourcePool{Name: k.pool, Generation: 1, ResourceSliceCount: 1}},
+			}
+			probes[k] = p
+			probeOrder = append(probeOrder, k)
+		}
+		for _, d := range s.Spec.Devices {
+			if slices.ContainsFunc(p.Spec.Devices, func(x resourcev1.Device) bool { return x.Name == d.Name }) {
+				continue
+			}
+			c := *d.DeepCopy()
+			c.ConsumesCounters = nil
+			p.Spec.Devices = append(p.Spec.Devices, c)
+			mk := modelKey{k.driver, stringAttribute(d.Attributes, k.driver, i.opts.ProductAttribute)}
+			if _, ok := devices[mk]; !ok {
+				order = append(order, mk)
+			}
+			devices[mk] = append(devices[mk], deviceRef{k.pool, d.Name})
+		}
+	}
+	// The devices each class selects. A probe holds one resource pool, so
+	// the device names of its cards are that pool's.
+	selected := map[string]map[deviceRef]bool{}
+	opts := inventory.Options{ProductAttribute: i.opts.ProductAttribute, CardAttribute: i.opts.CardAttribute}
+	for j := range classes.Items {
+		c := &classes.Items[j]
+		set := map[deviceRef]bool{}
+		selected[c.Name] = set
+		// A selector that does not compile selects nothing: decided once per
+		// class (Build compiles the selectors before it reads any slice).
+		if _, err := inventory.Build(ctx, c, controller.DriverName(c), nil, nil, opts); err != nil {
+			continue
+		}
+		for _, k := range probeOrder {
+			p, err := inventory.Build(ctx, c, k.driver, []resourcev1.ResourceSlice{*probes[k]}, nil, opts)
+			if err != nil {
+				continue // this probe only: the other resource pools still count
+			}
+			for _, card := range p.Cards {
+				for _, name := range card.Devices {
+					set[deviceRef{k.pool, name}] = true
+				}
+			}
+		}
+	}
+	var out []unpooledModel
+	for _, mk := range order {
+		m := unpooledModel{Driver: mk.driver, Model: mk.model, Devices: len(devices[mk]), Classes: []string{}}
+		for _, d := range devices[mk] {
+			pooled := false
+			for _, pool := range i.pools {
+				if selected[pool][d] {
+					pooled = true
+					break
+				}
+			}
+			if !pooled {
+				m.Unpooled++
+			}
+		}
+		if m.Unpooled == 0 {
+			continue
+		}
+		for j := range classes.Items {
+			name := classes.Items[j].Name
+			if slices.Contains(i.pools, name) {
+				continue
+			}
+			if slices.ContainsFunc(devices[mk], func(d deviceRef) bool { return selected[name][d] }) {
+				m.Classes = append(m.Classes, name)
+			}
+		}
+		slices.Sort(m.Classes)
+		m.Proposed = proposePoolName(m.Model, m.Driver)
+		switch {
+		case m.Model == "":
+			m.Reason = "Its devices carry no product name (" + i.opts.ProductAttribute + "): a pool selects one product name."
+		case len(m.Classes) > 0:
+			m.Reason = "A DeviceClass that is not a pool already selects it: add that class to the pools instead, or remove it."
+		case m.Unpooled < m.Devices:
+			m.Reason = "A pool selects some of its devices but not all: check the selectors of the pools."
+		case !safeModel.MatchString(m.Model) || len(validation.IsDNS1123Subdomain(m.Driver)) > 0 || m.Proposed == "":
+			m.Reason = "Its product name or driver holds characters the page does not write into a selector: write the DeviceClass by hand."
+		case slices.Contains(i.pools, m.Proposed) || slices.ContainsFunc(classes.Items, func(c resourcev1.DeviceClass) bool { return c.Name == m.Proposed }):
+			m.Reason = "The proposed name " + m.Proposed + " is already a DeviceClass or a pool: write the DeviceClass by hand under another name."
+		}
+		out = append(out, m)
+	}
+	slices.SortFunc(out, func(a, b unpooledModel) int {
+		return strings.Compare(a.Driver+"\x00"+a.Model, b.Driver+"\x00"+b.Model)
+	})
+	return out, nil
+}
+
+// poolManifest is the DeviceClass of the pool name for a model of driver.
+func poolManifest(name, driver, attribute, model string) string {
+	// The selector holds double quotes and no single quote (safeModel), so
+	// it is a YAML single-quoted scalar as it is.
+	return `apiVersion: resource.k8s.io/v1
+kind: DeviceClass
+metadata:
+  name: ` + name + `
+  labels:
+    app.kubernetes.io/part-of: opengpuaas
+    app.kubernetes.io/managed-by: opengpuaas
+spec:
+  selectors:
+    - cel:
+        expression: '` + poolSelector(driver, attribute, model) + `'
+`
+}
+
+// overlayPatches are the overlay patches that set pools as the allowlist
+// everywhere: the policy parameters, the literal of each write-protection
+// policy, and the --pools of the controller and the portal.
+func overlayPatches(params string, pools []string) string {
+	quoted := make([]string, len(pools))
+	for i, p := range pools {
+		quoted[i] = strconv.Quote(p)
+	}
+	list := "[" + strings.Join(quoted, ", ") + "]"
+	joined := strings.Join(pools, ",")
+	var b strings.Builder
+	b.WriteString("patches:\n")
+	fmt.Fprintf(&b, "  - target:\n      kind: ConfigMap\n      name: %s\n    patch: |-\n      - op: replace\n        path: /data/pools\n        value: %s\n", params, joined)
+	for _, l := range poolsLiterals {
+		fmt.Fprintf(&b, "  - target:\n      kind: ValidatingAdmissionPolicy\n      name: %s\n    patch: |-\n      - op: replace\n        path: /spec/variables/%d/expression\n        value: '%s'\n", l.Policy, l.Index, list)
+	}
+	for _, d := range []struct {
+		name  string
+		index int
+	}{{controllerDeploymentName, controllerPoolsArgIndex}, {portalDeploymentName, portalPoolsArgIndex}} {
+		fmt.Fprintf(&b, "  - target:\n      kind: Deployment\n      name: %s\n    patch: |-\n      - op: replace\n        path: /spec/template/spec/containers/0/args/%d\n        value: --pools=%s\n", d.name, d.index, joined)
+	}
+	return b.String()
+}
+
+// adminPoolsPage is the data of the pools page.
+type adminPoolsPage struct {
+	Pools  []string
+	Models []unpooledModel
+	// NewPoolsDefault is the setting: a pool the controller creates is
+	// default (open to every team) or not. Read only here; the Settings page
+	// shows how a cluster administrator changes it.
+	NewPoolsDefault bool
+	// Rows are the listed pools, with the form of each one that has a GPUPool.
+	Rows []poolAdmin
+	// PoolsProblem says why no --pools arg and no overlay patches are shown:
+	// the portal's --pools differ from the pools of the policy parameters
+	// (the controller's), so a list built from the portal's would replace
+	// the controller's with another one.
+	PoolsProblem string
+}
+
+func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
+	id, _ := auth.FromContext(r.Context())
+	models, err := s.inventory.modelsWithoutPool(r.Context())
+	if err != nil {
+		s.log.Error("reading the card models failed", "error", err)
+		s.refuseUnavailable(w, r)
+		return
+	}
+	page := &adminPoolsPage{Pools: s.cfg.Pools}
+	params := s.policyParams(r.Context())
+	if params == nil {
+		page.PoolsProblem = "The pools of the policy parameters cannot be read, so the portal cannot tell that its pools are the controller's: no allowlist is shown."
+	} else if controllerPools := controller.ParsePools(params["pools"]); !slices.Equal(controllerPools, s.cfg.Pools) {
+		page.PoolsProblem = "The portal's pools (" + strings.Join(s.cfg.Pools, ",") + ") differ from the controller's (" + strings.Join(controllerPools, ",") +
+			", the pools of the policy parameters): align them first; no allowlist is shown."
+	}
+	for i := range models {
+		m := &models[i]
+		if m.Reason != "" {
+			continue
+		}
+		m.Manifest = poolManifest(m.Proposed, m.Driver, s.cfg.ProductAttribute, m.Model)
+		if page.PoolsProblem != "" {
+			continue
+		}
+		pools := append(slices.Clone(s.cfg.Pools), m.Proposed)
+		m.PoolsArg = "--pools=" + strings.Join(pools, ",")
+		m.Overlay = overlayPatches(cmp.Or(s.cfg.PolicyParams.Name, "opengpuaas-policy-params"), pools)
+	}
+	inv, ok := s.inventoryView(w, r)
+	if !ok {
+		return
+	}
+	var objs v1alpha1.GPUPoolList
+	if err := s.kube.List(r.Context(), &objs); err != nil {
+		s.log.Error("listing the GPUPools failed", "error", err)
+		s.refuseUnavailable(w, r)
+		return
+	}
+	page.NewPoolsDefault = params == nil || params[teams.ParamNewPoolsDefault] != "false"
+	page.Rows = poolRows(inv, objs.Items)
+	data, ok := s.adminPage(w, r, id, "pools")
+	if !ok {
+		return
+	}
+	page.Models = append([]unpooledModel{}, models...)
+	data.AdminP = page
+	s.render(w, r, "admin_pools", data)
+}
+
+// poolAdmin is a listed pool on the pools page: what the inventory knows of
+// it, and the settings of its GPUPool.
+type poolAdmin struct {
+	Name, Title, Model, Problem string
+	// Exists tells that the pool has a GPUPool object: the form is shown
+	// only then (the controller creates the objects, the portal never does).
+	Exists      bool
+	DisplayName string
+	// Enabled and Default are the settings (the defaults of a pool without
+	// an object); QuotaField is the form's value of the team quota and
+	// QuotaText the quota in words.
+	Enabled, Default bool
+	QuotaField       string
+	QuotaText        string
+	Sizes            []SizeView
+	Cards            []CardView
+	// Version is the resourceVersion the form was made from.
+	Version string
+	// Trail is the object's trail, newest first; Changed tells that the
+	// spec moved since its last entry, ChangedSince when that entry was.
+	Trail        []trailRow
+	Changed      bool
+	ChangedSince string
+}
+
+// poolRows are the listed pools of inv, in list order, with their GPUPool in objs.
+func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool) []poolAdmin {
+	rows := make([]poolAdmin, 0, len(inv.Pools))
+	for _, pv := range inv.Pools {
+		cp, _ := inv.catalog.Pool(pv.Name)
+		row := poolAdmin{Name: pv.Name, Title: pv.ReadableName, Model: pv.Model, Problem: pv.Problem, Sizes: pv.Sizes, Cards: pv.Cards,
+			Enabled: cp.Enabled, Default: cp.Default, QuotaField: gbField(cp.TeamQuota), QuotaText: gbText(cp.TeamQuota), Trail: []trailRow{}}
+		if i := slices.IndexFunc(objs, func(o v1alpha1.GPUPool) bool { return o.Name == pv.Name }); i >= 0 {
+			o := &objs[i]
+			row.Exists, row.DisplayName, row.Version = true, o.Spec.DisplayName, o.ResourceVersion
+			row.Enabled, row.Default = o.Spec.Enabled, o.Spec.Default
+			row.QuotaField, row.QuotaText = gbField(o.Spec.TeamQuota), gbText(o.Spec.TeamQuota)
+			row.Trail = trailRows(o)
+			row.ChangedSince, row.Changed = changedOutside(o)
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// The quantities of the pages are whole GB (GiB), written <n>Gi, at most one PiB.
+const maxQuotaGB = 1 << 20
+
+var quotaDigits = regexp.MustCompile(`^[0-9]{1,7}$`)
+
+// errQuota is the refusal of a quantity field.
+var errQuota = fmt.Errorf("a quantity is a whole number of GB from 0 to %d: no unit, sign, fraction or exponent", maxQuotaGB)
+
+// parseGB reads a form field of whole GB. Empty is no quantity (nil).
+func parseGB(v string) (*resource.Quantity, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return nil, nil
+	}
+	if !quotaDigits.MatchString(v) {
+		return nil, errQuota
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n > maxQuotaGB {
+		return nil, errQuota
+	}
+	return resource.NewQuantity(int64(n)<<30, resource.BinarySI), nil
+}
+
+// wholeGB tells whether q is a whole number of GB.
+func wholeGB(q *resource.Quantity) bool { return q.Value()%(1<<30) == 0 }
+
+// gbField is the form value of a quantity: its whole GB, or its text when it
+// is not a whole number of GB (set with oc), which parseGB then refuses, so
+// that a save never changes it by accident.
+func gbField(q *resource.Quantity) string {
+	switch {
+	case q == nil:
+		return ""
+	case wholeGB(q):
+		return strconv.FormatInt(q.Value()>>30, 10)
+	}
+	return q.String()
+}
+
+// gbText is a quantity in words: "160 GB", or "no limit" for none.
+func gbText(q *resource.Quantity) string {
+	switch {
+	case q == nil:
+		return "no limit"
+	case wholeGB(q):
+		return gbField(q) + " GB"
+	}
+	return q.String()
+}
+
+const maxDisplayNameChars = 64
+
+// errDisplayName is the refusal of a display name.
+var errDisplayName = fmt.Errorf("a display name is at most %d characters, without control or invisible formatting characters", maxDisplayNameChars)
+
+// validDisplayName checks a display name as the CRD does, and a little more:
+// valid UTF-8, no control character, no formatting character (zero width,
+// direction marks).
+func validDisplayName(v string) error {
+	if !utf8.ValidString(v) || utf8.RuneCountInString(v) > maxDisplayNameChars {
+		return errDisplayName
+	}
+	for _, r := range v {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == ' ' || r == ' ' {
+			return errDisplayName
+		}
+	}
+	return nil
+}
+
+// Route of the pool edit form's write.
+const routeAdminPool = "/admin/pools/{pool}"
+
+func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id auth.Identity, _ FreshChecker) {
+	if !s.allowWrite(w, r, id) {
+		return
+	}
+	name := r.PathValue("pool")
+	if !slices.Contains(s.cfg.Pools, name) {
+		s.refuseNotFound(w, r)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		s.refuse(w, r, refusal{code: http.StatusBadRequest, plain: "bad request", title: "The form could not be read", text: "The form could not be read. Reload the page and try again."})
+		return
+	}
+	var gp v1alpha1.GPUPool
+	if err := s.kube.Get(r.Context(), client.ObjectKey{Name: name}, &gp); err != nil {
+		if apierrors.IsNotFound(err) {
+			s.adminRefuse(w, r, id, routeAdminPools, "Back to the pools", http.StatusNotFound, "No GPUPool object yet",
+				"The pool has no GPUPool object yet: the controller creates it, the portal never does. Try again in a moment.")
+			return
+		}
+		s.log.Error("reading a GPUPool failed", "pool", name, "error", err)
+		s.refuseUnavailable(w, r)
+		return
+	}
+	if r.PostForm.Get(formVersion) != gp.ResourceVersion {
+		s.adminRefuse(w, r, id, routeAdminPools, "Back to the pools", http.StatusConflict, changedTitle, changedAdminText)
+		return
+	}
+	next := gp.DeepCopy()
+	next.Spec.DisplayName = strings.TrimSpace(r.PostForm.Get(formDisplayName))
+	next.Spec.Enabled = r.PostForm.Get(formEnabled) != ""
+	next.Spec.Default = r.PostForm.Get(formDefault) != ""
+	var err error
+	if err = validDisplayName(next.Spec.DisplayName); err == nil {
+		next.Spec.TeamQuota, err = parseGB(r.PostForm.Get(formTeamQuota))
+	}
+	if err != nil {
+		s.adminRefuse(w, r, id, routeAdminPools, "Back to the pools", http.StatusUnprocessableEntity, invalidTitle, err.Error()+".")
+		return
+	}
+	if equality.Semantic.DeepEqual(gp.Spec, next.Spec) {
+		redirectDone(w, r, routeAdminPools, "no-change")
+		return
+	}
+	what := poolChange(name, gp.Spec, next.Spec)
+	addTrail(next, s.newTrailEntry(id, what, gp.Generation+1))
+	if !s.commitAdmin(w, r, id, next, false, routeAdminPools, "Back to the pools") {
+		return
+	}
+	s.adminAudit(r.Context(), id, verbUpdate, resourceGPUPools, "", name, clusterRef(kindGPUPool, next),
+		reasonAdminPoolSaved, what+" (by "+id.User+")", "what", what)
+	redirectDone(w, r, routeAdminPools+"#pool-"+name, "pool-saved")
+}
+
+// clusterRef is the event reference of a cluster-scoped object of this API.
+func clusterRef(kind string, obj client.Object) *corev1.ObjectReference {
+	return &corev1.ObjectReference{Kind: kind, APIVersion: v1alpha1.GroupVersion.String(), Name: obj.GetName(), UID: obj.GetUID()}
+}
+
+// poolChange says what a save changed in pool, for the trail and the event.
+func poolChange(pool string, old, next v1alpha1.GPUPoolSpec) string {
+	var parts []string
+	if old.DisplayName != next.DisplayName {
+		parts = append(parts, fmt.Sprintf("display name %q", next.DisplayName))
+	}
+	if old.Enabled != next.Enabled {
+		parts = append(parts, "enabled "+strconv.FormatBool(next.Enabled))
+	}
+	if old.Default != next.Default {
+		parts = append(parts, "default "+strconv.FormatBool(next.Default))
+	}
+	if !equality.Semantic.DeepEqual(old.TeamQuota, next.TeamQuota) {
+		parts = append(parts, "team quota "+gbText(next.TeamQuota)+" (was "+gbText(old.TeamQuota)+")")
+	}
+	return "Pool " + pool + ": set " + strings.Join(parts, ", ")
+}

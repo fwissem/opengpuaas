@@ -71,6 +71,11 @@ type fakeKube struct {
 	nsPatches []string
 	// gpuTeams are the GPUTeam objects (none: every team switched on).
 	gpuTeams []v1alpha1.GPUTeam
+	// For the Admin view's Pools and Teams writes (admin_write_fake_test.go).
+	gpuPools  []v1alpha1.GPUPool
+	updateErr error
+	// writes are the spec writes made, "create GPUTeam/name" or "update GPUPool/name".
+	writes []string
 }
 
 // newUID returns a UID of the form the API server gives.
@@ -143,6 +148,8 @@ func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 			return apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, key.Name)
 		}
 		*o = *k.params.DeepCopy()
+	case *v1alpha1.GPUPool, *v1alpha1.GPUTeam:
+		return k.getCluster(key, obj)
 	case *v1alpha1.GPUReservation:
 		a, ok := k.assignments[key.Namespace+"/"+key.Name]
 		if !ok {
@@ -197,6 +204,11 @@ func (k *fakeKube) List(_ context.Context, list client.ObjectList, opts ...clien
 				l.Items = append(l.Items, metav1.PartialObjectMetadata{ObjectMeta: *n.ObjectMeta.DeepCopy()})
 			}
 		}
+	case *v1alpha1.GPUPoolList:
+		l.Items = nil
+		for i := range k.gpuPools {
+			l.Items = append(l.Items, *k.gpuPools[i].DeepCopy())
+		}
 	case *v1alpha1.GPUTeamList:
 		l.Items = nil
 		for i := range k.gpuTeams {
@@ -232,6 +244,9 @@ func (k *fakeKube) Create(_ context.Context, obj client.Object, opts ...client.C
 	if ev, ok := obj.(*corev1.Event); ok {
 		k.recorded = append(k.recorded, ev.DeepCopy())
 		return nil
+	}
+	if t, ok := obj.(*v1alpha1.GPUTeam); ok {
+		return k.createTeam(t)
 	}
 	if k.createErr != nil {
 		return k.createErr

@@ -2,10 +2,104 @@
 {{define "content"}}
 <div class="page-header">
   <h1>Admin view</h1>
-  <p class="muted">Card models of the pools' drivers that the ResourceSlices list and that no configured pool selects. A pool is a DeviceClass that selects one product name.</p>
+  <p class="muted">The GPU pools of the cluster: who may use them, and how much. A pool is a DeviceClass that selects one product name; its sizes always come from the driver. The controller creates a pool's object, the portal changes its settings and never creates or deletes one.</p>
 </div>
 {{template "adminnav" .AdminSection}}
 {{with .AdminP}}
+{{$csrf := $.CSRF}}{{$field := $.CSRFField}}
+<div class="alert alert-info" role="status">New pools are {{if .NewPoolsDefault}}default{{else}}not default{{end}}. {{if .NewPoolsDefault}}A pool the controller detects on the cluster starts open to every team.{{else}}A pool the controller detects on the cluster starts closed: no team can use it until it is granted on the Teams page.{{end}} This is a setting of the installation: see the <a href="/admin/settings">Settings</a> page.</div>
+{{range .Rows}}{{if not .Enabled}}<div class="alert alert-warning" role="status">Pool {{.Title}} is disabled. Its running reservations are not stopped; new reservations and renewals on it are refused for every team.</div>
+{{end}}{{end}}
+<section class="card" id="pools">
+  <div class="card-title"><h2>Pools</h2></div>
+  <table class="table" id="pool-list">
+    <thead><tr><th scope="col">Pool</th><th scope="col">Default</th><th scope="col">Enabled</th><th scope="col">Quota per team</th><th scope="col">Sizes</th><th scope="col">Cards</th></tr></thead>
+    <tbody>
+    {{range .Rows}}
+      <tr>
+        <th scope="row"><a href="#pool-{{.Name}}">{{.Title}}</a>
+          <details><summary>Raw names</summary><dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Name}}</code></dd>{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}</dl></details></th>
+        <td>{{if .Default}}<span class="label label-green">Default</span> <span class="muted">open to every team</span>{{else}}<span class="label">Not default</span> <span class="muted">granted team by team</span>{{end}}</td>
+        <td>{{if .Enabled}}<span class="label label-green">Enabled</span>{{else}}<span class="label">Disabled</span>{{end}}</td>
+        <td>{{.QuotaText}}</td>
+        <td>{{range $i, $s := .Sizes}}{{if $i}}, {{end}}{{$s.Memory}}{{else}}<span class="muted">none published</span>{{end}} <span class="muted">from the driver</span></td>
+        <td class="num">{{len .Cards}}</td>
+      </tr>
+    {{else}}
+      <tr><td colspan="6" class="muted">No pool is configured.</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+</section>
+{{range .Rows}}
+<section class="card" id="pool-{{.Name}}">
+  <div class="card-title">
+    <h3>{{.Title}}</h3>
+    {{if .Default}}<span class="label">Default pool</span>{{else}}<span class="label label-purple">Not a default pool</span>{{end}}
+    {{if not .Enabled}}<span class="label label-orange">Disabled</span>{{end}}
+  </div>
+  {{if .Problem}}<div class="alert alert-danger" role="status">{{.Problem}}</div>{{else}}
+  <table class="table table-compact">
+    <thead><tr><th scope="col">Card</th><th scope="col">Memory in use</th><th scope="col" class="num">Devices busy</th><th scope="col">Notes</th></tr></thead>
+    <tbody>
+    {{range .Cards}}
+      <tr>
+        <th scope="row">Card #{{.Number}}</th>
+        <td>{{if .TotalMemory}}<progress class="bar" max="100" value="{{.UsedPercent}}">{{.UsedPercent}}%</progress> <span class="muted">{{.UsedMemory}} of {{.TotalMemory}}</span>{{else}}<span class="muted">-</span>{{end}}</td>
+        <td class="num">{{.BusyDevices}} of {{.TotalDevices}}</td>
+        <td>{{if .FullCardOnly}}<span class="label label-purple">Whole card only</span>{{end}}</td>
+      </tr>
+    {{else}}
+      <tr><td colspan="4" class="muted">No card found.</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{end}}
+  {{if .Exists}}
+  {{if .Changed}}<div class="alert alert-warning" role="status">The settings were changed outside the portal since {{.ChangedSince}} (the object's generation is past the last entry of the trail): the form shows what is set now.</div>{{end}}
+  <h4>Settings of {{.Title}}</h4>
+  <form method="post" action="/admin/pools/{{.Name}}" class="form">
+    <input type="hidden" name="{{$field}}" value="{{$csrf}}">
+    <input type="hidden" name="resourceVersion" value="{{.Version}}">
+    <div class="field">
+      <label for="displayName-{{.Name}}">Display name</label>
+      <input type="text" id="displayName-{{.Name}}" name="displayName" value="{{.DisplayName}}" size="40" maxlength="64" placeholder="{{.Title}}">
+      <p class="muted">Optional: shown to users instead of the computed name. At most 64 characters.</p>
+    </div>
+    <div class="field choice">
+      <input type="checkbox" id="enabled-{{.Name}}" name="enabled" value="on"{{if .Enabled}} checked{{end}}>
+      <label for="enabled-{{.Name}}">Pool enabled</label>
+      <p class="muted">Switching a pool off stops no running reservation: new reservations and renewals are refused.</p>
+    </div>
+    <div class="field choice">
+      <input type="checkbox" id="default-{{.Name}}" name="default" value="on"{{if .Default}} checked{{end}}>
+      <label for="default-{{.Name}}">Open to every team (default pool)</label>
+      <p class="muted">On: every team may use the pool without any action. Off: only the teams it is granted to (Teams page).</p>
+    </div>
+    <div class="field">
+      <label for="teamQuota-{{.Name}}">Quota per team (GB of GPU memory)</label>
+      <input type="text" inputmode="numeric" id="teamQuota-{{.Name}}" name="teamQuota" value="{{.QuotaField}}" size="8" maxlength="12" placeholder="no limit">
+      <p class="muted">What each team may hold in the pool across all its namespaces, unless its own settings differ. Empty: no limit, the pool's capacity is the only bound. 0: the pool is open and nothing fits. Whole GB, at most 1048576.</p>
+    </div>
+    <button type="submit" class="btn btn-primary">Save {{.Title}}</button>
+  </form>
+  {{else}}
+  <p class="muted">This pool has no GPUPool object yet: the controller creates it, the portal never does, so there is nothing to edit.</p>
+  {{end}}
+  <h4>Trail of pool {{.Name}}</h4>
+  <p class="muted">The last 20 writes of the portal to this pool, kept on its GPUPool object.</p>
+  <table class="table table-compact">
+    <thead><tr><th scope="col">When (UTC)</th><th scope="col">Who</th><th scope="col">What</th></tr></thead>
+    <tbody>
+    {{range .Trail}}<tr><td>{{.When}}</td><td>{{.By}}</td><td>{{.What}}</td></tr>
+    {{else}}<tr><td colspan="3" class="muted">No change made through the portal.</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+</section>
+{{end}}
+<h2>Card models without a pool</h2>
+<p class="muted">Card models of the pools' drivers that the ResourceSlices list and that no configured pool selects. A pool is a DeviceClass that selects one product name.</p>
 <p>Configured pools: {{range $i, $p := .Pools}}{{if $i}}, {{end}}<code>{{$p}}</code>{{end}}.</p>
 <p class="muted">A catch-all pool for every card is out of scope here: each pool selects one model.</p>
 <div class="alert alert-warning" role="status">The portal creates no DeviceClass. A cluster administrator applies the DeviceClass, the --pools of the controller and the portal and the allowlists of the write-protection policies together, so that the new pool is protected from its first second.</div>

@@ -53,10 +53,11 @@
 </html>
 {{define "adminnav"}}
 <nav class="subnav" aria-label="Admin view">
-  <a href="/admin"{{if eq . "assignments"}} class="subnav-current" aria-current="page"{{end}}>Assignments</a>
-  <a href="/admin/fragmentation"{{if eq . "fragmentation"}} class="subnav-current" aria-current="page"{{end}}>Fragmentation</a>
+  <a href="/admin"{{if eq . "assignments"}} class="subnav-current" aria-current="page"{{end}}>Reservations</a>
+  <a href="/admin/teams"{{if eq . "teams"}} class="subnav-current" aria-current="page"{{end}}>Teams</a>
   <a href="/admin/pools"{{if eq . "pools"}} class="subnav-current" aria-current="page"{{end}}>Pools</a>
   <a href="/admin/settings"{{if eq . "settings"}} class="subnav-current" aria-current="page"{{end}}>Settings</a>
+  <a href="/admin/fragmentation"{{if eq . "fragmentation"}} class="subnav-current" aria-current="page"{{end}}>Fragmentation</a>
 </nav>
 {{end}}
 {{define "nonamespace"}}
