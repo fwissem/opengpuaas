@@ -626,7 +626,8 @@ func newestSlices(all []resourcev1.ResourceSlice, driver string) ([]*resourcev1.
 	for _, name := range slices.Sorted(maps.Keys(pools)) {
 		for _, s := range pools[name].slices {
 			if s.Spec.Pool.ResourceSliceCount != int64(len(pools[name].slices)) {
-				return nil, fmt.Errorf("resource pool %s of driver %s: no generation is published in full", name, driver)
+				return nil, fmt.Errorf("resource pool %s of driver %s: generation %d has %d slices, ResourceSliceCount says %d (still being published)",
+					name, driver, pools[name].gen, len(pools[name].slices), s.Spec.Pool.ResourceSliceCount)
 			}
 		}
 		out = append(out, pools[name].slices...)

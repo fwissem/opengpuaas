@@ -528,27 +528,32 @@ func TestBuildNewestGenerationIncompleteIsAnError(t *testing.T) {
 	tests := []struct {
 		name   string
 		slices []resourcev1.ResourceSlice
+		want   string // what the error says was found
 	}{
 		{"1 of 2 slices of generation 2, generation 1 complete", []resourcev1.ResourceSlice{
 			poolSlice("g1-a", 1, 2, device("old-0", "20Gi", "GPU-0")),
 			poolSlice("g1-b", 1, 2, device("old-1", "40Gi", "GPU-1")),
 			poolSlice("g2-a", 2, 2, device("new-0", "80Gi", "GPU-2")),
-		}},
+		}, "generation 2 has 1 slices, ResourceSliceCount says 2"},
 		{"no generation complete", []resourcev1.ResourceSlice{
 			poolSlice("g1-a", 1, 2, device("old-0", "20Gi", "GPU-0")),
 			poolSlice("g2-a", 2, 2, device("new-0", "80Gi", "GPU-2")),
-		}},
+		}, "generation 2 has 1 slices, ResourceSliceCount says 2"},
 		{"more slices than the count", []resourcev1.ResourceSlice{
 			poolSlice("g1-a", 1, 1, device("d-0", "20Gi", "GPU-0")),
 			poolSlice("g1-b", 1, 1, device("d-1", "20Gi", "GPU-0")),
-		}},
+		}, "generation 1 has 2 slices, ResourceSliceCount says 1"},
+		{"slices of one generation state different counts", []resourcev1.ResourceSlice{
+			poolSlice("g1-a", 1, 2, device("d-0", "20Gi", "GPU-0")),
+			poolSlice("g1-b", 1, 1, device("d-1", "20Gi", "GPU-0")),
+		}, "generation 1 has 2 slices, ResourceSliceCount says 1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			_, err := Build(context.Background(), simClass(), driver, tt.slices, nil, opts)
-			if err == nil || !strings.Contains(err.Error(), node) {
-				t.Fatalf("Build error = %v, want one naming the resource pool %s", err, node)
+			if err == nil || !strings.Contains(err.Error(), node) || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("Build error = %v, want one naming the resource pool %s and saying %q", err, node, tt.want)
 			}
 		})
 	}
