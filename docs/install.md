@@ -38,8 +38,7 @@ Edit `kustomization.yaml` in the copy. The `resources` entry must point at the b
 | Team label key | ConfigMap key `teamLabel` of `opengpuaas-policy-params` (the example overlay's replacements copy it into the variable `teamLabel` of `controller-restrictions-pods`, `controller-restrictions-claims` and `gpureservation-team-policy`) | Default `opengpuaas.io/team`. A namespace without it, or with an empty value, gets no GPU. |
 | Maximum duration | controller and portal `--max-duration`, ConfigMap key `maxDuration` | Default 168h. |
 | Controller identity | ConfigMap key `controllerServiceAccount`, variable 0 of every policy that has one | Changes only if you rename the namespace or ServiceAccount (`system:serviceaccount:opengpuaas:opengpuaas-controller`). |
-| Portal identity | ConfigMap key `portalServiceAccount`, and variable 0 of the policy `portal-quota-protection` | `system:serviceaccount:opengpuaas:opengpuaas-portal`. If the policy names another identity, the portal's fence check fails and the Admin view's quota writes stay disabled (admin guide). |
-| Portal namespace | portal arg `--namespace` | Default: the namespace the pod runs in (read from its ServiceAccount mount). The base does not set it; set it only if the mount is unavailable. |
+| Portal identity | ConfigMap key `portalServiceAccount` | `system:serviceaccount:opengpuaas:opengpuaas-portal`. |
 | Route host | a patch adding `/spec/host` to the Route `opengpuaas` | Optional. Without it OpenShift generates a host under the ingress domain. Choose a host nobody has claimed (below). |
 | Packing, serialisation, position preference | controller args 10 to 14 | See the admin guide. |
 
@@ -389,7 +388,6 @@ As with the Kustomize install: `scripts/grant-admin.sh` for the portal administr
 - The base sets `--position-attribute=partition` and `--position-preference=false`. The NVIDIA driver's placement attribute is unconfirmed.
 - An expired assignment is deleted at its deletion date, the expiry plus `--expiry-grace` (72h unless set), and the pods still using its claim are stopped then; see the user guide and the admin guide, "Deletion after expiry".
 - The metrics are scraped by the platform monitoring stack only as shipped; another stack needs the overlay changes described in "Monitoring".
-- The Admin view's quota writes stay disabled until the portal's quota fence check passes (at start, then every 10 minutes); it needs the policy `portal-quota-protection` and the portal's own namespace.
 - The Admin view does not create DeviceClasses or list disabled namespaces that still hold GPUs.
 - The portal keeps no state outside its memory and runs one replica; its write rate limiter (10 writes per identity per minute) is per process.
 - The portal refuses a signed-out token until the token expires, from a list kept in memory: each replica holds its own, and a restart empties it.
