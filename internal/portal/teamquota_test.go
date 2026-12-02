@@ -18,6 +18,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // quotaFixture is the fake cluster of the team views: team-b with its
@@ -784,5 +785,96 @@ func TestNamespacesPageReadsOneSnapshotForQuotaAndTeammates(t *testing.T) {
 	// The page's own catalog, and one view for the card.
 	if builds != 2 {
 		t.Errorf("the page built the inventory %d times, want 2", builds)
+	}
+}
+
+// levelPool makes pool-b a pool of level gold (not default).
+func levelPool(s testServer) {
+	setPoolSpec(s, "pool-b", func(sp *v1alpha1.GPUPoolSpec) { sp.Default, sp.Level = false, "gold" })
+}
+
+// setLevel sets the service level label of namespace ns ("" removes it).
+func setLevel(s testServer, ns, level string) {
+	s.kube.mu.Lock()
+	defer s.kube.mu.Unlock()
+	if level == "" {
+		delete(s.kube.namespaces[ns].Labels, teams.DefaultLevelKey)
+		return
+	}
+	s.kube.namespaces[ns].Labels[teams.DefaultLevelKey] = level
+}
+
+// TestAssignPoolsOfMyLevel (7k5): only the pools the namespace's level opens
+// can be chosen; a pool of a higher level is listed, disabled, with the level
+// that opens it, and a request for it by hand is refused with those words.
+// At that level the pool opens.
+func TestAssignPoolsOfMyLevel(t *testing.T) {
+	t.Parallel()
+	s := quotaFixture(t)
+	levelPool(s)
+	body := s.do("GET", "/assign?namespace=team-b", "alice").Body.String()
+	if got := poolChoice(t, body, "pool-b"); !strings.Contains(poolRadio(t, body, "pool-b"), "disabled") ||
+		!strings.Contains(got, v1alpha1.ReasonBelowLevel) || !strings.Contains(got, "opens at level gold") {
+		t.Errorf("pool-b at level default: %s", got)
+	}
+	if strings.Contains(poolRadio(t, body, "pool-a"), "disabled") {
+		t.Error("the default pool-a is disabled at level default")
+	}
+	if row := textOf(quotaRow(t, namespacesBody(t, s), "team-b", "pool-b")); !strings.Contains(row, "opens at level gold") {
+		t.Errorf("My namespaces, pool-b at level default: %s", row)
+	}
+	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-b", "20Gi", "1h", ""), true)
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(textOf(rec.Body.String()), "opens at level gold") || len(s.kube.created) != 0 {
+		t.Errorf("POST at level default: %d %s (created %d)", rec.Code, textOf(rec.Body.String()), len(s.kube.created))
+	}
+
+	setLevel(s, "team-b", "gold")
+	body = s.do("GET", "/assign?namespace=team-b", "alice").Body.String()
+	if strings.Contains(poolRadio(t, body, "pool-b"), "disabled") {
+		t.Errorf("pool-b at level gold: %s", poolChoice(t, body, "pool-b"))
+	}
+}
+
+// TestAssignNoLevel (7k5): a namespace with a team and no service level gets
+// the plain sentence and no pool; a request by hand is refused with it and
+// creates nothing.
+func TestAssignNoLevel(t *testing.T) {
+	t.Parallel()
+	s := quotaFixture(t)
+	setLevel(s, "team-b", "")
+	want := textNoLevel("team-b")
+	body := s.do("GET", "/assign?namespace=team-b", "alice").Body.String()
+	if !strings.Contains(textOf(body), want) || strings.Contains(body, `id="pool-pool-a"`) || strings.Contains(mainContent(body), `method="post"`) {
+		t.Errorf("Assign without a level:\n%s", textOf(body))
+	}
+	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true)
+	if rec.Code != http.StatusForbidden || !strings.Contains(textOf(rec.Body.String()), want) || len(s.kube.created) != 0 {
+		t.Errorf("POST without a level: %d %s (created %d)", rec.Code, textOf(rec.Body.String()), len(s.kube.created))
+	}
+}
+
+// TestPortalNoLevelMessage (7k5): My namespaces shows the level badge of a
+// namespace; one with a team and no level shows the plain sentence, no badge
+// and no Assign link.
+func TestPortalNoLevelMessage(t *testing.T) {
+	t.Parallel()
+	s := quotaFixture(t)
+	card := cardOf(t, namespacesBody(t, s), "team-b")
+	if !strings.Contains(textOf(card), "Level: default") || !strings.Contains(card, `href="/assign?namespace=team-b"`) {
+		t.Errorf("team-b at level default:\n%s", textOf(card))
+	}
+	setLevel(s, "team-b", "")
+	card = cardOf(t, namespacesBody(t, s), "team-b")
+	want := "This namespace belongs to team team-b but has no GPU service level, so it has no GPU access. An administrator sets the level; you cannot set it yourself."
+	if got := textNoLevel("team-b"); got != want {
+		t.Errorf("textNoLevel = %q, want %q", got, want)
+	}
+	if !strings.Contains(textOf(card), want) || strings.Contains(card, `href="/assign?namespace=team-b"`) || strings.Contains(textOf(card), "Level:") {
+		t.Errorf("team-b without a level:\n%s", textOf(card))
+	}
+	// A level the parameters do not name is no level either.
+	setLevel(s, "team-b", "platinum")
+	if card = cardOf(t, namespacesBody(t, s), "team-b"); !strings.Contains(textOf(card), want) {
+		t.Errorf("team-b at an unknown level:\n%s", textOf(card))
 	}
 }

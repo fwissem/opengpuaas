@@ -49,6 +49,13 @@ func textNoTeam(ns, key string) string {
 	return "Namespace " + ns + " has no team (label " + key + "), so it cannot get GPUs. Ask your cluster administrator to set the label."
 }
 
+// textNoLevel is what a namespace of team with no GPU service level (no level
+// label, or one the levels do not name) shows on My namespaces and Assign, and
+// the refusal of a write there. It does not name the administrator.
+func textNoLevel(team string) string {
+	return "This namespace belongs to team " + team + " but has no GPU service level, so it has no GPU access. An administrator sets the level; you cannot set it yourself."
+}
+
 // textTeamDisabled is the refusal of a new assignment or a renewal in a team
 // an administrator switched off.
 func textTeamDisabled(team string) string {
