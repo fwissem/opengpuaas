@@ -1,0 +1,459 @@
+package portal
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/teams"
+)
+
+// lifetimeRequest puts a Lifetime request of 20Gi on pool-a by alice in ns,
+// waiting for an administrator, in the API.
+func lifetimeRequest(s testServer, ns, name string) *v1alpha1.GPUReservation {
+	now := s.clk.Now()
+	ga := reservedAssignment(ns, name, now.Add(-time.Hour), now.Add(23*time.Hour))
+	ga.Status.Consumers = nil
+	ga.Status.Team = ns
+	ga.Spec.Kind = v1alpha1.KindLifetime
+	ga.Status.Conditions = append(ga.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionLifetime,
+		Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonAwaitingApproval})
+	s.kube.put(ga)
+	return s.kube.get(ns, name)
+}
+
+// setLifetimeLimit sets the lifetime limit of pool-a in the inventory's
+// catalog; "" removes it.
+func setLifetimeLimit(s testServer, limit string) {
+	s.invr.mu.Lock()
+	defer s.invr.mu.Unlock()
+	s.invr.gpuPools[0].Spec.LifetimeLimit = nil
+	if limit != "" {
+		q := resource.MustParse(limit)
+		s.invr.gpuPools[0].Spec.LifetimeLimit = &q
+	}
+}
+
+// activeLifetime adds an active Lifetime of memory on pool-a held by ns to the
+// inventory's snapshot.
+func activeLifetime(s testServer, ns, name, memory string) {
+	s.teamHolds(ns, name, "pool-a", memory)
+	s.invr.mu.Lock()
+	defer s.invr.mu.Unlock()
+	a := &s.invr.assignments[len(s.invr.assignments)-1]
+	a.Spec.Kind = v1alpha1.KindLifetime
+	a.Spec.Approval = &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "someone"}
+	a.Status.Conditions = append(a.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionLifetime,
+		Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonLifetimeActive})
+}
+
+// decisionForm is the hidden fields of a decision on ga, and kv.
+func decisionForm(ga *v1alpha1.GPUReservation, kv ...string) url.Values {
+	v := url.Values{fieldUID: {string(ga.UID)}, formVersion: {ga.ResourceVersion}}
+	for i := 0; i+1 < len(kv); i += 2 {
+		v.Set(kv[i], kv[i+1])
+	}
+	return v
+}
+
+func approvalRoutes(ns, name string) []string {
+	return []string{
+		"/admin/approvals/" + ns + "/" + name + "/approve",
+		"/admin/approvals/" + ns + "/" + name + "/refuse",
+		"/admin/assignments/" + ns + "/" + name + "/lifetime",
+	}
+}
+
+func TestAdminApprovalsPageListsTheWaitingRequests(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	s.kube.namespaces["team-b"].Labels[teams.DefaultLevelKey] = "gold"
+	setLifetimeLimit(s, "40Gi")
+	req := lifetimeRequest(s, "team-b", "wanted")
+	idleAssignment(s, "team-b", "timed")
+	decided := lifetimeRequest(s, "team-b", "decided")
+	decided.Spec.Approval = &v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "root", Reason: "no"}
+	s.kube.put(decided)
+	rec := s.do("GET", "/admin/approvals", "root")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /admin/approvals: %d %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	text := textOf(mainContent(body))
+	for _, want := range []string{"wanted", "Lifetime requested", "team-b", "gold", "alice", "40 GB left of 40 GB",
+		"ends " + req.Status.ExpiresAt.UTC().Format(timeFormat)} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the queue lacks %q:\n%s", want, text)
+		}
+	}
+	for _, not := range []string{"timed", "decided"} {
+		if strings.Contains(text, " "+not+" ") || formAction(body, "/admin/approvals/team-b/"+not+"/approve") {
+			t.Errorf("the queue lists %s, which waits for no decision", not)
+		}
+	}
+	f := formTo(t, body, "/admin/approvals/team-b/wanted/approve")
+	if f.Fields.Get(fieldUID) != string(req.UID) || f.Fields.Get(formVersion) != req.ResourceVersion || f.Fields.Get(auth.CSRFFieldName) == "" {
+		t.Errorf("the approve form sends %v", f.Fields)
+	}
+	if strings.Contains(f.HTML, "disabled") {
+		t.Errorf("a request that fits cannot be approved: %s", f.HTML)
+	}
+	refuse := formTo(t, body, "/admin/approvals/team-b/wanted/refuse")
+	if !strings.Contains(refuse.HTML, `name="reason"`) || !strings.Contains(refuse.HTML, "required") || !strings.Contains(refuse.HTML, `maxlength="200"`) {
+		t.Errorf("the refuse form has no required reason of at most 200 characters: %s", refuse.HTML)
+	}
+	// The tab carries the count of the waiting requests.
+	if !regexp.MustCompile(`href="/admin/approvals"[^>]*>Approvals <span class="badge"[^>]*>1</span>`).MatchString(body) {
+		t.Errorf("no Approvals tab with a count of 1:\n%s", body)
+	}
+}
+
+func TestAdminApprovalsApproveDisabledWhenItDoesNotFit(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, limit string
+		active      string
+		want        []string
+	}{
+		{"no limit set", "", "", []string{"The lifetime limit of team team-b on", "is 0", `href="/admin/pools#pool-pool-a"`, `href="/admin/teams/team-b"`}},
+		{"limit 0", "0", "", []string{"is 0"}},
+		{"short", "30Gi", "20Gi", []string{"10 GB left of 30 GB", "20 GB needed"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newAdminServer(t)
+			setLifetimeLimit(s, tc.limit)
+			if tc.active != "" {
+				activeLifetime(s, "team-b", "running", tc.active)
+			}
+			lifetimeRequest(s, "team-b", "wanted")
+			body := s.do("GET", "/admin/approvals", "root").Body.String()
+			f := formTo(t, body, "/admin/approvals/team-b/wanted/approve")
+			m := regexp.MustCompile(`<button[^>]*disabled[^>]*aria-describedby="([^"]+)"`).FindStringSubmatch(f.HTML)
+			if m == nil {
+				t.Fatalf("Approve is not disabled with a reason: %s", f.HTML)
+			}
+			if !strings.Contains(body, `id="`+m[1]+`"`) {
+				t.Errorf("aria-describedby names %s, which the page lacks", m[1])
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(body, want) {
+					t.Errorf("the page lacks %q", want)
+				}
+			}
+			// Refuse stays available.
+			if strings.Contains(formTo(t, body, "/admin/approvals/team-b/wanted/refuse").HTML, "disabled") {
+				t.Error("Refuse is disabled")
+			}
+		})
+	}
+}
+
+func TestAdminApprovalsQueueIsBounded(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	for i := range approvalsCap + 5 {
+		lifetimeRequest(s, "team-b", fmt.Sprintf("req-%03d", i))
+	}
+	body := s.do("GET", "/admin/approvals", "root").Body.String()
+	if n := strings.Count(body, `/approve"`); n != approvalsCap {
+		t.Errorf("%d rows, want %d", n, approvalsCap)
+	}
+	if !strings.Contains(body, fmt.Sprintf("The queue shows the first %d of %d requests", approvalsCap, approvalsCap+5)) {
+		t.Error("a capped queue is not reported")
+	}
+}
+
+func TestAdminApproveWritesTheDecisionAndTheTrailInOneUpdate(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	setLifetimeLimit(s, "40Gi")
+	ga := lifetimeRequest(s, "team-b", "wanted")
+	rec := s.adminPost(t, "/admin/approvals/team-b/wanted/approve", "root", decisionForm(ga), true)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != routeAdminApprovals {
+		t.Fatalf("approve: %d %q %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	got := s.kube.get("team-b", "wanted")
+	if got.Spec.Approval == nil || got.Spec.Approval.Decision != v1alpha1.DecisionApproved || got.Spec.Approval.By != "root" ||
+		got.Spec.Approval.Reason != "" || got.Spec.Kind != v1alpha1.KindLifetime {
+		t.Fatalf("spec after the approval: %+v", got.Spec)
+	}
+	trail := trailOf(got)
+	if len(trail) != 1 || trail[0].By != "root" || !strings.Contains(trail[0].What, "Approved Lifetime for team-b/wanted") ||
+		trail[0].Generation != got.Generation {
+		t.Errorf("trail %+v (generation %d)", trail, got.Generation)
+	}
+	if len(s.kube.writes) != 1 || s.kube.writes[0] != "update GPUReservation/team-b/wanted" || len(s.kube.patches) != 0 {
+		t.Errorf("writes %v patches %v, want one update", s.kube.writes, s.kube.patches)
+	}
+	if len(s.kube.recorded) != 1 || s.kube.recorded[0].Reason != reasonAdminLifetimeApproved || s.kube.recorded[0].Namespace != "team-b" ||
+		s.kube.recorded[0].Type != corev1.EventTypeNormal || !strings.Contains(s.kube.recorded[0].Message, "root") {
+		t.Errorf("events %+v", s.kube.recorded)
+	}
+	if !strings.Contains(s.logs.String(), `"msg":"admin write"`) || !strings.Contains(s.logs.String(), `"resource":"gpureservations"`) {
+		t.Error("no admin write line in the log")
+	}
+	if flash := flashTexts["lifetime-approved"]; flash == "" {
+		t.Error("no toast for an approval")
+	}
+}
+
+func TestAdminRefuseWritesTheReason(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	ga := lifetimeRequest(s, "team-b", "wanted")
+	rec := s.adminPost(t, "/admin/approvals/team-b/wanted/refuse", "root", decisionForm(ga, formReason, "  no room this quarter "), true)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("refuse: %d %s", rec.Code, rec.Body.String())
+	}
+	got := s.kube.get("team-b", "wanted").Spec.Approval
+	if got == nil || got.Decision != v1alpha1.DecisionRefused || got.By != "root" || got.Reason != "no room this quarter" {
+		t.Fatalf("approval %+v", got)
+	}
+	if len(trailOf(s.kube.get("team-b", "wanted"))) != 1 || len(s.kube.writes) != 1 {
+		t.Errorf("writes %v", s.kube.writes)
+	}
+}
+
+func TestAdminRefuseNeedsAPlainReason(t *testing.T) {
+	t.Parallel()
+	for name, reason := range map[string]string{
+		"none": "", "blank": "   ", "a control character": "a\x00b", "a new line": "a\nb", "a right to left override": "a\u202eb",
+		"a zero width space": "a\u200bb", "201 characters": strings.Repeat("é", 201),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newAdminServer(t)
+			ga := lifetimeRequest(s, "team-b", "wanted")
+			rec := s.adminPost(t, "/admin/approvals/team-b/wanted/refuse", "root", decisionForm(ga, formReason, reason), true)
+			if rec.Code != http.StatusUnprocessableEntity {
+				t.Errorf("reason %q: %d, want 422", reason, rec.Code)
+			}
+			if len(s.kube.writes) != 0 {
+				t.Errorf("written: %v", s.kube.writes)
+			}
+		})
+	}
+}
+
+// TestAdminDecisionsRefuseTheUnfit: each refusal of a decision or a direct
+// switch, and nothing written.
+func TestAdminDecisionsRefuseTheUnfit(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		setup func(s testServer, ga *v1alpha1.GPUReservation) url.Values
+		paths []string
+		code  int
+		text  string
+	}{
+		{"another object of that name", func(s testServer, ga *v1alpha1.GPUReservation) url.Values {
+			f := decisionForm(ga)
+			f.Set(fieldUID, "00000000-0000-4000-8000-999999999999")
+			return f
+		}, []string{"approve", "refuse", "lifetime"}, http.StatusNotFound, ""},
+		{"a stale resourceVersion", func(s testServer, ga *v1alpha1.GPUReservation) url.Values {
+			f := decisionForm(ga)
+			f.Set(formVersion, "0")
+			return f
+		}, []string{"approve", "refuse", "lifetime"}, http.StatusConflict, "Changed since you looked"},
+		{"decided already", func(s testServer, ga *v1alpha1.GPUReservation) url.Values {
+			ga.Spec.Approval = &v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "other", Reason: "no"}
+			s.kube.put(ga)
+			return decisionForm(s.kube.get(ga.Namespace, ga.Name))
+		}, []string{"approve", "refuse"}, http.StatusConflict, "already decided"},
+		{"not a Lifetime request", func(s testServer, ga *v1alpha1.GPUReservation) url.Values {
+			ga.Spec.Kind = v1alpha1.KindTimed
+			s.kube.put(ga)
+			return decisionForm(s.kube.get(ga.Namespace, ga.Name))
+		}, []string{"approve", "refuse"}, http.StatusConflict, "not a Lifetime request"},
+		{"a Lifetime request is not switched directly", func(s testServer, ga *v1alpha1.GPUReservation) url.Values {
+			return decisionForm(ga)
+		}, []string{"lifetime"}, http.StatusConflict, "not a Timed reservation"},
+		{"the administrator's own request", func(s testServer, ga *v1alpha1.GPUReservation) url.Values {
+			ga.Spec.Requester = "root"
+			s.kube.put(ga)
+			return decisionForm(s.kube.get(ga.Namespace, ga.Name))
+		}, []string{"approve", "refuse"}, http.StatusForbidden, "you requested it"},
+		{"over the lifetime limit", func(s testServer, ga *v1alpha1.GPUReservation) url.Values {
+			setLifetimeLimit(s, "30Gi")
+			activeLifetime(s, "team-b", "running", "20Gi")
+			return decisionForm(ga)
+		}, []string{"approve"}, http.StatusConflict, "the team's lifetime limit has no room"},
+		{"a conflict of the API", func(s testServer, ga *v1alpha1.GPUReservation) url.Values {
+			s.kube.updateErr = apierrors.NewConflict(gaResource, ga.Name, fmt.Errorf("the object has been modified"))
+			return decisionForm(ga)
+		}, []string{"approve", "refuse"}, http.StatusConflict, "Changed since you looked"},
+	} {
+		for _, p := range tc.paths {
+			t.Run(tc.name+" "+p, func(t *testing.T) {
+				t.Parallel()
+				s := newAdminServer(t)
+				setLifetimeLimit(s, "40Gi")
+				ga := lifetimeRequest(s, "team-b", "wanted")
+				if p == "lifetime" && tc.name != "a Lifetime request is not switched directly" {
+					ga.Spec.Kind = v1alpha1.KindTimed
+					ga.Status.Conditions = ga.Status.Conditions[:1]
+					s.kube.put(ga)
+					ga = s.kube.get("team-b", "wanted")
+				}
+				form := tc.setup(s, ga)
+				form.Set(formReason, "a reason")
+				path := "/admin/approvals/team-b/wanted/" + p
+				if p == "lifetime" {
+					path = "/admin/assignments/team-b/wanted/lifetime"
+				}
+				rec := s.adminPost(t, path, "root", form, true)
+				if rec.Code != tc.code || !strings.Contains(rec.Body.String(), tc.text) {
+					t.Errorf("POST %s: %d, want %d with %q: %s", path, rec.Code, tc.code, tc.text, mainContent(rec.Body.String()))
+				}
+				if len(s.kube.writes) != 0 || len(s.kube.recorded) != 0 {
+					t.Errorf("a refused decision wrote %v, events %d", s.kube.writes, len(s.kube.recorded))
+				}
+			})
+		}
+	}
+}
+
+// TestAdminDecisionsRefuseOthers: 404 to a user (whatever the Origin and the
+// CSRF token), 403 to an administrator without the CSRF token or from
+// another origin, and nothing written.
+func TestAdminDecisionsRefuseOthers(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	setLifetimeLimit(s, "40Gi")
+	ga := lifetimeRequest(s, "team-b", "wanted")
+	form := decisionForm(ga, formReason, "a reason")
+	for _, p := range approvalRoutes("team-b", "wanted") {
+		for _, user := range []string{"alice", "mallory"} {
+			for _, csrf := range []bool{true, false} {
+				if rec := s.adminPost(t, p, user, form, csrf); !isNotFoundPage(rec) {
+					t.Errorf("POST %s as %s (csrf %v): %d, want 404", p, user, csrf, rec.Code)
+				}
+			}
+		}
+		if rec := s.do("GET", "/admin/approvals", "alice"); !isNotFoundPage(rec) {
+			t.Errorf("GET /admin/approvals as alice: %d, want 404", rec.Code)
+		}
+		if rec := s.adminPost(t, p, "root", form, false); rec.Code != http.StatusForbidden {
+			t.Errorf("POST %s without a CSRF token: %d, want 403", p, rec.Code)
+		}
+		if rec := s.adminPost(t, p, "root", form, true, "Origin", "https://evil.example.com"); rec.Code != http.StatusForbidden {
+			t.Errorf("POST %s from a foreign origin: %d, want 403", p, rec.Code)
+		}
+		cookie, tok := csrfFor(t, s, tokenAlice)
+		other := decisionForm(ga, formReason, "a reason", auth.CSRFFieldName, tok)
+		r := httptest.NewRequest("POST", p, strings.NewReader(other.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set(auth.DefaultTokenHeader, tokenRoot)
+		r.Header.Set("Origin", testPublicURL)
+		r.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		s.handler.ServeHTTP(rec, r)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("POST %s with another user's CSRF token: %d, want 403", p, rec.Code)
+		}
+	}
+	if len(s.kube.writes) != 0 || len(s.kube.recorded) != 0 {
+		t.Fatalf("a refused request wrote: %v", s.kube.writes)
+	}
+}
+
+func TestAdminMakeLifetimeWritesKindAndApprovalTogether(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	setLifetimeLimit(s, "40Gi")
+	ga := idleAssignment(s, "team-b", "plain")
+	// The Admin reservations table offers the switch on a Timed row, through a confirmation.
+	body := s.do("GET", "/admin", "root").Body.String()
+	link := "/admin/assignments/team-b/plain/lifetime?uid=" + string(ga.UID)
+	if !strings.Contains(body, `href="`+link+`"`) || !strings.Contains(body, "Make Lifetime") {
+		t.Fatalf("the reservations table has no Make Lifetime link for a Timed row")
+	}
+	confirm := s.do("GET", link, "root")
+	if confirm.Code != http.StatusOK {
+		t.Fatalf("GET %s: %d %s", link, confirm.Code, confirm.Body.String())
+	}
+	f := formTo(t, confirm.Body.String(), "/admin/assignments/team-b/plain/lifetime")
+	if f.Fields.Get(fieldUID) != string(ga.UID) || f.Fields.Get(formVersion) != ga.ResourceVersion {
+		t.Errorf("the confirmation sends %v", f.Fields)
+	}
+	if len(s.kube.writes) != 0 {
+		t.Fatalf("the confirmation wrote %v", s.kube.writes)
+	}
+	rec := s.adminPost(t, "/admin/assignments/team-b/plain/lifetime", "root", f.Fields, true)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("make lifetime: %d %s", rec.Code, rec.Body.String())
+	}
+	got := s.kube.get("team-b", "plain")
+	if got.Spec.Kind != v1alpha1.KindLifetime || got.Spec.Approval == nil || got.Spec.Approval.Decision != v1alpha1.DecisionApproved ||
+		got.Spec.Approval.By != "root" {
+		t.Fatalf("spec after the switch: %+v", got.Spec)
+	}
+	if len(s.kube.writes) != 1 || len(trailOf(got)) != 1 || !strings.Contains(trailOf(got)[0].What, "set directly") {
+		t.Errorf("writes %v trail %+v", s.kube.writes, trailOf(got))
+	}
+	if len(s.kube.recorded) != 1 || s.kube.recorded[0].Reason != reasonAdminLifetimeSet {
+		t.Errorf("events %+v", s.kube.recorded)
+	}
+	// A Lifetime row offers no switch.
+	if strings.Contains(s.do("GET", "/admin", "root").Body.String(), "/admin/assignments/team-b/plain/lifetime") {
+		t.Error("a Lifetime row still offers Make Lifetime")
+	}
+}
+
+func TestAdminMakeLifetimeRefusesTheAdministratorsOwnReservation(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	setLifetimeLimit(s, "40Gi")
+	ga := idleAssignment(s, "team-b", "mine")
+	ga.Spec.Requester = "root"
+	s.kube.put(ga)
+	ga = s.kube.get("team-b", "mine")
+	confirm := s.do("GET", "/admin/assignments/team-b/mine/lifetime?uid="+string(ga.UID), "root").Body.String()
+	if f := formTo(t, confirm, "/admin/assignments/team-b/mine/lifetime"); !strings.Contains(f.HTML, "disabled") {
+		t.Errorf("the confirmation of an own reservation is not disabled: %s", f.HTML)
+	}
+	rec := s.adminPost(t, "/admin/assignments/team-b/mine/lifetime", "root", decisionForm(ga), true)
+	if rec.Code != http.StatusForbidden || len(s.kube.writes) != 0 {
+		t.Errorf("own reservation: %d, writes %v", rec.Code, s.kube.writes)
+	}
+}
+
+func TestApprovalsLinkOnlyForAdministrators(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	lifetimeRequest(s, "team-b", "wanted")
+	for _, p := range []string{"/inventory", "/namespaces", "/assign", "/help"} {
+		if body := s.do("GET", p, "alice").Body.String(); strings.Contains(body, "/admin/approvals") || strings.Contains(body, "Approvals") {
+			t.Errorf("%s shows alice an Approvals link", p)
+		}
+	}
+	for _, p := range []string{"/admin", "/admin/pools", "/admin/teams", "/admin/settings", "/admin/fragmentation"} {
+		if body := s.do("GET", p, "root").Body.String(); !strings.Contains(body, `href="/admin/approvals"`) {
+			t.Errorf("%s has no Approvals tab", p)
+		}
+	}
+}
+
+// formAction tells whether body has a POST form to action.
+func formAction(body, action string) bool {
+	for _, f := range pageForms(body) {
+		if f.Action == action {
+			return true
+		}
+	}
+	return false
+}
