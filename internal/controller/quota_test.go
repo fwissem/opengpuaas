@@ -145,6 +145,13 @@ func waitRefused(t *testing.T, ga *v1alpha1.GPUReservation, reason string, parts
 			t.Errorf("OverQuota message %q does not contain %q", reservedMessage(got), p)
 		}
 	}
+	// The refusal's own reconcile writes no verdict of the rules from
+	// before it: no WithinQuota or PoolAccess True on a refused request.
+	for _, typ := range []string{v1alpha1.ConditionWithinQuota, v1alpha1.ConditionPoolAccess} {
+		if meta.IsStatusConditionTrue(got.Status.Conditions, typ) {
+			t.Errorf("refused request carries %s=True: %s", typ, describe(got))
+		}
+	}
 	assertNoClaim(t, ga)
 	return got
 }
@@ -265,6 +272,27 @@ func TestPoolNotOpenWaitsForDefaultOrGrant(t *testing.T) {
 	waitNotOpen(granted)
 	setTeamPools(t, team, v1alpha1.TeamPool{Pool: testPoolB, Access: v1alpha1.PoolAccessOn})
 	waitHeld(t, granted)
+}
+
+// TestPoolNotOpenBeforeSize: a pool closed to the team is said so before
+// anything is read of it: a size it does not offer still gives PoolNotOpen,
+// not UnknownSize with the closed pool's sizes.
+func TestPoolNotOpenBeforeSize(t *testing.T) {
+	waitGPUPool(t, testPoolB, "GPUPool of pool b, enabled and default", func(gp *v1alpha1.GPUPool) bool {
+		return gp.Spec.Enabled && gp.Spec.Default
+	})
+	t.Cleanup(func() { patchPoolSpec(t, testPoolB, map[string]any{"default": true}) })
+	patchPoolSpec(t, testPoolB, map[string]any{"default": false})
+	ga := createAssignment(t, newNamespace(t, true), "closed-odd-size", time.Hour, func(g *v1alpha1.GPUReservation) {
+		g.Spec.Pool, g.Spec.Memory = testPoolB, resource.MustParse("30Gi")
+	})
+	got := waitForAssignment(t, ga, "Pending PoolNotOpen", func(g *v1alpha1.GPUReservation) bool {
+		return hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonPoolNotOpen) ||
+			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonUnknownSize)
+	})
+	if got.Status.Phase != v1alpha1.PhasePending || reservedReason(got) != v1alpha1.ReasonPoolNotOpen {
+		t.Errorf("closed pool, unknown size: %s, want Pending PoolNotOpen", describe(got))
+	}
 }
 
 // withinQuota is the WithinQuota condition, or nil.

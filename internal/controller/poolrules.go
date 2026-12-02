@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -102,11 +103,17 @@ func (r *GPUReservationReconciler) namespaceResourceQuota(ga *v1alpha1.GPUReserv
 // admitted assignment, read without the pool's lock: it is for display and
 // renewal, never for a placement.
 type poolRulesState struct {
-	// skip: no team now, or a failed assignment; the conditions stay as
-	// they are and hold nothing (TeamAccess does).
-	skip   bool
-	team   string
+	// skip: no team now; the conditions stay as they are and hold nothing
+	// (TeamAccess does).
+	skip bool
+	team string
+	// access is read once per reconcile, without the lock: for the
+	// conditions and for the check before the pool's inventory is read.
 	access pools.Access
+	// usageRead: the team's usage was read (the reservation holds a claim)
+	// or taken from the holdings under the pool's lock; else WithinQuota is
+	// left as it is.
+	usageRead bool
 	// over is "", ReasonOverQuota or ReasonOverNamespaceCap; overMsg gives
 	// the figures.
 	over, overMsg string
@@ -122,16 +129,19 @@ func (s poolRulesState) renewable() bool {
 }
 
 // poolRules reads the access of the namespace's current team to the pool
-// and the team's usage there (claim-based holdings, as under the lock).
+// and, for a reservation that holds a claim, the team's usage there
+// (claim-based holdings, as under the lock). A reservation that holds
+// nothing gets its usage from the pool's lock if it is placed now.
 func (r *GPUReservationReconciler) poolRules(ctx context.Context, ga *v1alpha1.GPUReservation,
 	team teamAccessState) poolRulesState {
-	if team.current == "" || team.err != nil || ga.Status.Phase == v1alpha1.PhaseFailed {
+	if team.current == "" || team.err != nil {
 		return poolRulesState{skip: true}
 	}
 	s := poolRulesState{team: team.current}
 	s.access, s.accessErr = r.poolAccess(ctx, ga.Spec.Pool, team.current)
-	if s.accessErr == nil {
+	if s.accessErr == nil && quota.HeldByStatus(ga) {
 		s.over, s.overMsg, s.usageErr = r.overLimit(ctx, ga, team.current, s.access)
+		s.usageRead = true
 	}
 	s.err = errors.Join(s.accessErr, s.usageErr)
 	return s
@@ -156,27 +166,43 @@ func (r *GPUReservationReconciler) overLimit(ctx context.Context, ga *v1alpha1.G
 	if err != nil {
 		return "", "", err
 	}
-	used, over, by := quota.Usage(quota.Limits{Team: a.Limit, Caps: a.Caps}, held[ga.Spec.Pool][team])
+	over, msg := overFrom(ga, team, a, held[ga.Spec.Pool][team])
+	return over, msg, nil
+}
+
+// overFrom judges a team's holdings in the pool against its limits.
+func overFrom(ga *v1alpha1.GPUReservation, team string, a pools.Access, held []quota.Holding) (string, string) {
+	used, over, by := quota.Usage(quota.Limits{Team: a.Limit, Caps: a.Caps}, held)
 	if over {
 		return v1alpha1.ReasonOverQuota, fmt.Sprintf("team %s holds %s in pool %s, over its limit of %s",
-			team, used.String(), ga.Spec.Pool, a.Limit.String()), nil
+			team, used.String(), ga.Spec.Pool, a.Limit.String())
 	}
 	for _, n := range by {
 		if n.Namespace == ga.Namespace && n.Cap != nil && n.Used.Cmp(*n.Cap) > 0 {
 			msg := fmt.Sprintf("namespace %s holds %s in pool %s, over its cap of %s set by team %s",
 				ga.Namespace, n.Used.String(), ga.Spec.Pool, n.Cap.String(), team)
-			return v1alpha1.ReasonOverNamespaceCap, msg, nil
+			return v1alpha1.ReasonOverNamespaceCap, msg
 		}
 	}
-	return "", "", nil
+	return "", ""
+}
+
+// placed records the usage the pool's lock saw when this reconcile created
+// the reservation's claim: the team's other holdings and its own.
+func (s *poolRulesState) placed(ga *v1alpha1.GPUReservation, a pools.Access, others []quota.Holding) {
+	held := append(slices.Clone(others), quota.Holding{Namespace: ga.Namespace, Memory: ga.Spec.Memory.DeepCopy()})
+	s.over, s.overMsg = overFrom(ga, s.team, a, held)
+	s.usageRead = true
 }
 
 // applyPoolRules sets the PoolAccess and WithinQuota conditions
-// (applySwitch). pending is the expiry of a renewal held back; a False
-// condition says so. A failed read leaves WithinQuota as it is and sets
-// PoolAccess Unknown (AccessUnreadable) when the access could not be read.
+// (applySwitch), after the reconcile's own verdict: a request it refused
+// (Failed) gets neither. pending is the expiry of a renewal held back; a
+// False condition says so. A failed read leaves WithinQuota as it is and
+// sets PoolAccess Unknown (AccessUnreadable) when the access could not be
+// read; WithinQuota is also left as it is when no usage was read.
 func (r *GPUReservationReconciler) applyPoolRules(ga *v1alpha1.GPUReservation, s poolRulesState, pending *time.Time) {
-	if s.skip {
+	if s.skip || ga.Status.Phase == v1alpha1.PhaseFailed {
 		return
 	}
 	held := ""
@@ -203,7 +229,7 @@ func (r *GPUReservationReconciler) applyPoolRules(ga *v1alpha1.GPUReservation, s
 		onMsg:  fmt.Sprintf("pool %s is open to team %s (%s)", pool, s.team, s.access.Why),
 		offMsg: off + held,
 	}, s.access.Open)
-	if s.usageErr != nil {
+	if s.usageErr != nil || !s.usageRead {
 		return
 	}
 	offReason := s.over

@@ -526,7 +526,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	// PoolAccess and WithinQuota conditions in the same way.
 	rules := r.poolRules(ctx, &ga, team)
 	pending := r.applyDuration(ctx, &ga, ns, poolErr == nil && poolOn && team.renewable() && rules.renewable())
-	res, err := r.reconcileActive(ctx, &ga, team, poolOn, poolErr)
+	res, err := r.reconcileActive(ctx, &ga, team, poolOn, poolErr, &rules)
 	if ns != nil {
 		r.applyTeamState(&ga, team, pending)
 		err = errors.Join(err, team.err)
@@ -644,7 +644,8 @@ func setCondition(ga *v1alpha1.GPUReservation, condType string, status metav1.Co
 // It updates ga.Status in memory; the caller writes it. team, poolOn and
 // poolErr are the team access and the pool's switch as the reconcile read
 // them, once.
-func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1alpha1.GPUReservation, team teamAccessState, poolOn bool, poolErr error) (ctrl.Result, error) {
+func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1alpha1.GPUReservation, team teamAccessState,
+	poolOn bool, poolErr error, rules *poolRulesState) (ctrl.Result, error) {
 	st := &ga.Status
 	now := time.Now()
 	st.ClaimName = ClaimName(ga.Name)
@@ -654,7 +655,7 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 		timer.at(st.ExpiresAt.Sub(now))
 	}
 
-	claim, created, retry, err := r.ensureClaim(ctx, ga, expired, team, poolOn, poolErr)
+	claim, created, retry, err := r.ensureClaim(ctx, ga, expired, team, poolOn, poolErr, rules)
 	if claim == nil || err != nil {
 		r.applyExpiry(ga, expired)
 		timer.at(retry)
@@ -708,7 +709,8 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 // ensureClaim returns the assignment's claim, creating it when missing, and
 // whether this reconcile created it. A nil claim with a nil error means the
 // status says why and retry says when to look again (zero: on the next event).
-func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1.GPUReservation, expired bool, team teamAccessState, poolOn bool, poolErr error) (*resourcev1.ResourceClaim, bool, time.Duration, error) {
+func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1.GPUReservation, expired bool,
+	team teamAccessState, poolOn bool, poolErr error, rules *poolRulesState) (*resourcev1.ResourceClaim, bool, time.Duration, error) {
 	key := client.ObjectKey{Namespace: ga.Namespace, Name: ga.Status.ClaimName}
 	claim := &resourcev1.ResourceClaim{}
 	err := r.client.Get(ctx, key, claim)
@@ -748,6 +750,17 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			r.setPending(ga, v1alpha1.ReasonPoolDisabled, poolOffMessage(ga.Spec.Pool))
 			return nil, false, 0, nil
 		}
+		// A pool closed to the team is said so before anything is read of
+		// it (this reconcile's access, read once); the check under the lock
+		// below sees a change since. An unreadable access holds the request:
+		// PoolAccess says so and the reconcile returns the error.
+		if rules.accessErr != nil {
+			return nil, false, 0, nil
+		}
+		if !rules.access.Open {
+			r.poolNotOpen(ga, rules.access)
+			return nil, false, 0, nil
+		}
 		want, class, retry, err := r.desiredClaim(ctx, ga)
 		if want == nil || err != nil {
 			return nil, false, retry, err
@@ -778,8 +791,9 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			return nil, false, 0, err
 		}
 		defer turn.done()
-		// 1. Access, read again here so that a grant revoked a moment ago
-		// is seen; the GPUPool and GPUTeam watches requeue a closed one.
+		// 1. Access, read again here so that a grant revoked since this
+		// reconcile's read is seen; the GPUPool and GPUTeam watches requeue
+		// a closed one.
 		access, err := r.poolAccess(ctx, className, ga.Status.Team)
 		if err != nil {
 			return nil, false, 0, err
@@ -801,12 +815,14 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		if wait := r.takeTurn(ctx, ga, className, v); wait > 0 {
 			return nil, false, wait, nil
 		}
-		// 4. The previous claim of the pool may have been allocated since
-		// the inventory was read: place against the current one.
-		if pool, err = inventory.Read(ctx, r.client, class, DriverName(class), opts); err != nil {
-			return nil, false, 0, fmt.Errorf("read the inventory of pool %s: %w", className, err)
+		// 4. A claim of the pool in flight may have been allocated since
+		// the inventory was read: then place against the current one.
+		if len(v.InFlight) > 0 {
+			if pool, err = inventory.Read(ctx, r.client, class, DriverName(class), opts); err != nil {
+				return nil, false, 0, fmt.Errorf("read the inventory of pool %s: %w", className, err)
+			}
+			recordPool(pool)
 		}
-		recordPool(pool)
 		if pool.FreeFor(ga.Spec.Memory) == 0 {
 			r.noCapacity(ga, pool)
 			return nil, false, noCapacityRequeue, nil
@@ -821,6 +837,8 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		case err == nil:
 			claim, created = want, true
 			turn.claimCreated(ga)
+			// The team's usage as the lock saw it, for WithinQuota.
+			rules.placed(ga, access, v.Held[ga.Status.Team])
 			logf.FromContext(ctx).Info("created claim", "claim", want.Name, "namespace", want.Namespace,
 				"deviceClass", className, "preferredCard", preferred)
 			if preferred == "" {
