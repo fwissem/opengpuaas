@@ -76,7 +76,14 @@ type SizesPublisher struct {
 	cache     cache.Cache
 	params    types.NamespacedName
 	pools     []string
-	opts      inventory.Options
+	// newPoolsDefault gives the default of a GPUPool created now (the setting
+	// newPoolsDefault, read from the TeamPublisher); ok false: the settings
+	// are not known yet and no pool is created. Nil: true.
+	newPoolsDefault func(context.Context) (value, ok bool)
+	// waitingLogged holds the pools whose creation is waiting for the
+	// settings, so that each is logged once.
+	waitingLogged map[string]bool
+	opts          inventory.Options
 
 	debounce, resync, retryMax time.Duration
 	// informerTimeout bounds the wait for each informer in Watch.

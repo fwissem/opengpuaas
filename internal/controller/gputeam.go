@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -32,12 +33,12 @@ import (
 // and parameter ConfigMap events. It creates no GPUTeam and never writes a
 // spec.
 //
-// It also owns the team and organisation keys, read live from the parameter
-// ConfigMap through the manager's cache (CacheOptions holds that one object;
-// the controller's Role allows list and watch on that name only). A value
-// that is not valid keeps the last valid keys. With --policy-params set there
-// is no default: until a valid value has been read, Keys reports false and
-// nothing is published.
+// It also owns the settings read live from the parameter ConfigMap through
+// the manager's cache (CacheOptions holds that one object; the controller's
+// Role allows list and watch on that name only): the team and organisation
+// keys, and newPoolsDefault. A value that is not valid keeps the last valid
+// one. With --policy-params set there are no default keys: until valid ones
+// have been read, Keys reports false and nothing is published.
 type TeamPublisher struct {
 	reader client.Reader // the manager's cache: Namespaces, GPUTeams and the parameter ConfigMap
 	writer client.Client
@@ -46,13 +47,17 @@ type TeamPublisher struct {
 	// keeps the default keys.
 	params types.NamespacedName
 
-	// keys is nil until valid keys have been read (never with no ConfigMap).
-	keys atomic.Pointer[teams.Keys]
+	// settings is nil until valid keys have been read (never with no ConfigMap).
+	settings atomic.Pointer[Settings]
 	// limit and orgLimit are how many namespaces and organisations the status
 	// lists; variables so that a test need not create 1024 namespaces.
 	limit, orgLimit atomic.Int32
-	// badKeys is the last invalid value logged, so it is logged once.
-	badKeys string
+	// readMu serialises readSettings, which the team publisher and, through
+	// NewPoolsDefault, the sizes publisher both call; it guards badKeys and
+	// badDefault (the last invalid values logged, so each is logged once) and
+	// the keys-changed notification.
+	readMu              sync.Mutex
+	badKeys, badDefault string
 
 	debounce, resync, retryMax time.Duration
 	trigger                    chan struct{}
@@ -63,6 +68,14 @@ type TeamPublisher struct {
 	// ready is closed once the first read of the keys has been attempted;
 	// until then the reconciler leaves every GPUReservation as it is.
 	ready chan struct{}
+}
+
+// Settings are the live settings of the parameter ConfigMap the controller
+// uses.
+type Settings struct {
+	Keys teams.Keys
+	// NewPoolsDefault is the default of a GPUPool the controller creates.
+	NewPoolsDefault bool
 }
 
 // NewTeamPublisher builds the publisher. c must cache the parameter ConfigMap
@@ -84,7 +97,7 @@ func NewTeamPublisher(c cache.Cache, writer client.Client, params types.Namespac
 	p.limit.Store(v1alpha1.MaxTeamNamespaces)
 	p.orgLimit.Store(v1alpha1.MaxTeamOrganisations)
 	if params.Name == "" {
-		p.keys.Store(&teams.Keys{Team: teams.DefaultTeamKey})
+		p.settings.Store(&Settings{Keys: teams.Keys{Team: teams.DefaultTeamKey}, NewPoolsDefault: true})
 	}
 	return p
 }
@@ -95,8 +108,8 @@ func (p *TeamPublisher) Keys() (teams.Keys, bool) {
 	if p == nil {
 		return teams.Keys{}, false // no publisher: no keys, so nothing is admitted or renewed
 	}
-	if k := p.keys.Load(); k != nil {
-		return *k, true
+	if s := p.settings.Load(); s != nil {
+		return s.Keys, true
 	}
 	return teams.Keys{}, false
 }
@@ -113,6 +126,19 @@ func (p *TeamPublisher) Ready() bool {
 	default:
 		return false
 	}
+}
+
+// NewPoolsDefault returns the setting newPoolsDefault after reading it again,
+// so that a pool created now follows the ConfigMap as it is: the last valid
+// value, true when the key is absent. False as the second result: no valid
+// settings have been stored yet, so the caller must not create a pool (its
+// default would never be rewritten).
+func (p *TeamPublisher) NewPoolsDefault(ctx context.Context) (value, ok bool) {
+	p.readSettings(ctx)
+	if s := p.settings.Load(); s != nil {
+		return s.NewPoolsDefault, true
+	}
+	return false, false
 }
 
 // Notify asks for a publication; requests made while one is pending merge.
@@ -170,7 +196,7 @@ func (p *TeamPublisher) Start(ctx context.Context) error {
 	// publication: no default stands in, and the reconciler waits for this
 	// read (Ready) instead of judging assignments without keys.
 	rctx, cancel := context.WithTimeout(ctx, sizesTimeout)
-	if p.readKeys(rctx) {
+	if p.readSettings(rctx) {
 		k, _ := p.Keys()
 		log.Info("publishing the status of GPUTeams", "keys", k)
 	}
@@ -184,32 +210,68 @@ func (p *TeamPublisher) Start(ctx context.Context) error {
 	return nil
 }
 
-// readKeys refreshes the keys from the parameter ConfigMap and reports
+// readSettings refreshes the settings from the parameter ConfigMap and reports
 // whether valid keys are in force. Absent or invalid, the last valid keys
-// stay (none at first) and the problem is logged once.
-func (p *TeamPublisher) readKeys(ctx context.Context) bool {
+// stay (none at first) and the problem is logged once; an invalid
+// newPoolsDefault keeps the last valid value and never touches the keys.
+func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	if p.params.Name == "" {
 		return true
 	}
+	p.readMu.Lock()
+	defer p.readMu.Unlock()
 	var cm corev1.ConfigMap
 	if err := p.reader.Get(ctx, p.params, &cm); err != nil {
 		p.logBadKeys(ctx, "policy parameters: "+err.Error(), err)
-		return p.keys.Load() != nil
+		return p.settings.Load() != nil
 	}
+	newDefault := p.parseNewPoolsDefault(ctx, cm.Data[teams.ParamNewPoolsDefault])
 	k, err := teams.ParseKeys(cm.Data[teams.ParamTeamLabel], cm.Data[teams.ParamOrgLabel])
 	if err != nil {
 		p.logBadKeys(ctx, cm.Data[teams.ParamTeamLabel]+"|"+cm.Data[teams.ParamOrgLabel], err)
-		return p.keys.Load() != nil
+		s := p.settings.Load()
+		if s == nil {
+			// shortcut: no valid keys yet, so no settings are stored and
+			// NewPoolsDefault reports not ok (no pool is created); upgrade
+			// if the setting must be usable while the keys are invalid.
+			return false
+		}
+		k = s.Keys
+	} else {
+		p.badKeys = ""
 	}
-	p.badKeys = ""
-	if old, had := p.Keys(); !had || old != k {
-		p.keys.Store(&k)
+	old, had := p.Keys()
+	// Store first: the reconcile the event triggers must read the new keys.
+	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault})
+	if !had || old != k {
 		// Every GPUReservation is judged again under the new keys.
 		select {
 		case p.keysChanged <- event.GenericEvent{Object: &v1alpha1.GPUReservation{}}:
 		default:
 		}
 		logf.FromContext(ctx).Info("team label keys changed", "team", k.Team, "organisation", k.Org, "previousTeam", old.Team, "previousOrganisation", old.Org)
+	}
+	return true
+}
+
+// parseNewPoolsDefault reads the value of newPoolsDefault: absent or empty
+// ("" means absent) is true; a value that is not true or false keeps the last valid one, logged once.
+func (p *TeamPublisher) parseNewPoolsDefault(ctx context.Context, v string) bool {
+	switch v {
+	case "", "true":
+		p.badDefault = ""
+		return true
+	case "false":
+		p.badDefault = ""
+		return false
+	}
+	if p.badDefault != v {
+		p.badDefault = v
+		err := fmt.Errorf("%s is %q, want true or false", teams.ParamNewPoolsDefault, v)
+		logf.FromContext(ctx).Error(err, "keeping the last valid value of newPoolsDefault")
+	}
+	if s := p.settings.Load(); s != nil {
+		return s.NewPoolsDefault
 	}
 	return true
 }
@@ -232,7 +294,7 @@ func (p *TeamPublisher) logBadKeys(ctx context.Context, what string, err error) 
 func (p *TeamPublisher) publish(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, sizesTimeout)
 	defer cancel()
-	if !p.readKeys(ctx) {
+	if !p.readSettings(ctx) {
 		return nil // no valid keys yet: a status computed without them would be wrong; the next event or resync retries
 	}
 	keys, _ := p.Keys()

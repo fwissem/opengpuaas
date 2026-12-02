@@ -23,6 +23,12 @@ spec:
     - jsonPath: .spec.enabled
       name: Enabled
       type: boolean
+    - jsonPath: .spec.default
+      name: Default
+      type: boolean
+    - jsonPath: .spec.teamQuota
+      name: Team quota
+      type: string
     - jsonPath: .status.cards
       name: Cards
       type: integer
@@ -75,6 +81,14 @@ spec:
           spec:
             description: GPUPoolSpec is written by administrators.
             properties:
+              default:
+                default: true
+                description: |-
+                  Default opens the pool to every team that has not switched it off. The
+                  controller sets it from the newPoolsDefault setting when it creates the
+                  object; an object created without the field is default. No omitempty:
+                  false must survive.
+                type: boolean
               deviceClassName:
                 description: DeviceClassName is the DeviceClass that groups the cards
                   of the pool.
@@ -96,7 +110,26 @@ spec:
                   Enabled false closes the pool to new reservations and renewals;
                   nothing running is stopped. No omitempty: false must survive the default.
                 type: boolean
+              teamQuota:
+                allOf:
+                - pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                - pattern: ^\+?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                anyOf:
+                - type: integer
+                - type: string
+                description: |-
+                  TeamQuota is the GPU memory each team may hold in the pool, across all
+                  its namespaces, unless its GPUTeam overrides it. Absent: no limit per
+                  team (the capacity of the pool is the only bound). 0: the pool is open
+                  but nothing fits.
+                maxLength: 32
+                type: string
+                x-kubernetes-int-or-string: true
+                x-kubernetes-validations:
+                - message: teamQuota must be a non-negative quantity
+                  rule: type(self) != int || self >= 0
             required:
+            - default
             - deviceClassName
             - enabled
             type: object
