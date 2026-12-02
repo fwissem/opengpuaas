@@ -134,8 +134,6 @@ func customSpec() v1alpha1.OpenGPUaaSSpec {
 			{Name: "silver"},
 		},
 		NewPoolsDefault: ptr(false),
-		MaxDuration:     &metav1.Duration{Duration: 72 * time.Hour},
-		DefaultDuration: &metav1.Duration{Duration: 8 * time.Hour},
 		ExpiryGrace:     &grace,
 		Placement: v1alpha1.OpenGPUaaSPlacement{
 			Packing: "none", SerializePerPool: ptr(false), SerializeTimeout: &metav1.Duration{Duration: 10 * time.Minute},
@@ -226,7 +224,7 @@ func TestRenderAppliesSettings(t *testing.T) {
 	c := argsOf(t, r, ControllerDeployment)
 	for k, v := range map[string]string{
 		// The allocation pod runs the application image (its /usr/local/bin/hold).
-		"--pools": pools, "--allocation-pod-image": digestA, "--max-duration": "72h",
+		"--pools": pools, "--allocation-pod-image": digestA,
 		"--product-attribute": "productName", "--card-attribute": "parentUUID", "--policy-params": "gpu-apps/opengpuaas-policy-params",
 		"--packing": "none", "--serialize-per-pool": "false", "--serialize-timeout": "10m", "--position-attribute": "slot",
 		"--position-preference": "true", "--expiry-grace": "48h",
@@ -238,11 +236,19 @@ func TestRenderAppliesSettings(t *testing.T) {
 	}
 	p := argsOf(t, r, PortalDeployment)
 	for k, v := range map[string]string{
-		"--pools": pools, "--max-duration": "72h", "--default-duration": "8h",
-		"--product-attribute": "productName", "--card-attribute": "parentUUID",
+		"--pools": pools, "--product-attribute": "productName", "--card-attribute": "parentUUID",
 	} {
 		if p[k] != v {
 			t.Errorf("portal %s=%q, want %q", k, p[k], v)
+		}
+	}
+	// The Timed durations are per level, in the policy parameters (7k2).
+	for _, flag := range []string{"--max-duration", "--default-duration"} {
+		if v, ok := c[flag]; ok {
+			t.Errorf("controller %s=%q, want no such argument", flag, v)
+		}
+		if v, ok := p[flag]; ok {
+			t.Errorf("portal %s=%q, want no such argument", flag, v)
 		}
 	}
 	if got := argsOf(t, r, ProxyDeployment)["--upstream"]; got != "https://opengpuaas-portal.gpu-apps.svc:8443" {
@@ -281,7 +287,7 @@ func TestRenderAppliesSettings(t *testing.T) {
 	}
 
 	cm := decode[corev1.ConfigMap](t, r.Find("ConfigMap", PolicyParamsConfigMap))
-	wantCM := map[string]string{"pools": pools, "teamLabel": s.TeamLabel, "organisationLabel": s.OrganisationLabel, "newPoolsDefault": "false", "maxDuration": "72h", "controllerServiceAccount": ctrlSA, "portalServiceAccount": portalSA,
+	wantCM := map[string]string{"pools": pools, "teamLabel": s.TeamLabel, "organisationLabel": s.OrganisationLabel, "newPoolsDefault": "false", "controllerServiceAccount": ctrlSA, "portalServiceAccount": portalSA,
 		"levelLabel": "example.com/tier", "levels": "bronze,silver",
 		"timedDefault.bronze": "1h", "timedMaximum.bronze": "8h", "timedDefault.silver": "72h", "timedMaximum.silver": "720h"}
 	if !reflect.DeepEqual(cm.Data, wantCM) {
@@ -366,7 +372,7 @@ func TestConfigMapsCarryOnlyOperatorKeys(t *testing.T) {
 			keys = append(keys, k)
 		}
 		slices.Sort(keys)
-		want := []string{"controllerServiceAccount", "levelLabel", "levels", "maxDuration", "newPoolsDefault", "organisationLabel", "pools", "portalServiceAccount", "teamLabel",
+		want := []string{"controllerServiceAccount", "levelLabel", "levels", "newPoolsDefault", "organisationLabel", "pools", "portalServiceAccount", "teamLabel",
 			"timedDefault.bronze", "timedDefault.silver", "timedMaximum.bronze", "timedMaximum.silver"}
 		if !slices.Equal(keys, want) {
 			t.Errorf("ConfigMap %s applies keys %v, want %v", u.GetName(), keys, want)
