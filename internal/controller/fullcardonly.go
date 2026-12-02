@@ -4,71 +4,28 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 
-	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/placement"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // Cards reserved for whole-card use (docs/architecture.md, section 5,
-// "Packing"). An administrator lists them per pool in the guarded parameter
-// ConfigMap (--policy-params), under "fullCardOnly.<pool>", as the
-// comma-separated values of the card attribute (--card-attribute) of the
-// cards. Such a card takes only requests of its full size; smaller requests
-// never land on it. The controller only reads these keys (its Role grants get
-// only), and only whoever may change the policies may change them
-// (policy-params-protection).
+// "Packing"). An administrator lists them per pool in the GPUPool's
+// spec.wholeCardOnlyCards (the Pools page), as the values of the card
+// attribute (--card-attribute) of the cards. Such a card takes only requests
+// of its full size; smaller requests never land on it. The controller only
+// reads the list, from its cache. gpupool-write-protection keeps the
+// controller from creating a GPUPool that holds one.
 // A card node label cannot be used: the driver puts several cards on one
 // node and publishes no per-card label.
-
-// FullCardOnlyKeyPrefix starts the ConfigMap keys that list a pool's cards
-// reserved for whole-card use.
-const FullCardOnlyKeyPrefix = "fullCardOnly."
-
-// fullCardOnlyKey is the ConfigMap key of a pool's reserved cards.
-func fullCardOnlyKey(pool string) string { return FullCardOnlyKeyPrefix + pool }
-
-// parseCardList splits a comma-separated list of card identities, trimming
-// blanks and dropping empty entries and duplicates. The result is sorted.
-func parseCardList(v string) []string {
-	var out []string
-	for id := range strings.SplitSeq(v, ",") {
-		if id = strings.TrimSpace(id); id != "" {
-			out = append(out, id)
-		}
-	}
-	slices.Sort(out)
-	return slices.Compact(out)
-}
-
-// fullCardOnlyFrom returns the reserved cards of each pool from the
-// ConfigMap's data. Keys for a pool that is not in pools are ignored.
-func fullCardOnlyFrom(data map[string]string, pools []string) map[string][]string {
-	out := map[string][]string{}
-	for _, p := range pools {
-		if ids := parseCardList(data[fullCardOnlyKey(p)]); len(ids) > 0 {
-			out[p] = ids
-		}
-	}
-	return out
-}
-
-// cardSet is the set inventory.Options.FullCardOnly takes; nil when empty.
-func cardSet(ids []string) map[string]bool {
-	if len(ids) == 0 {
-		return nil
-	}
-	set := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		set[id] = true
-	}
-	return set
-}
 
 // unknownCards returns the ids that name no card of the pool.
 func unknownCards(pool *inventory.Pool, ids []string) []string {
@@ -142,23 +99,23 @@ func exclusionValues(excl *cardExclusion) []string {
 }
 
 // fullCardOnly reads the cards of the pool reserved for whole-card use from
-// the parameter ConfigMap, uncached as the sizes publisher reads it: the
-// controller may get only that one ConfigMap, so none is cached. Without
-// --policy-params, or while the ConfigMap does not exist, no card is
-// reserved.
+// its GPUPool, in the cache: the GPUPool watch requeues the pool's
+// assignments when the list changes. While the GPUPool does not exist, or
+// the API server does not serve the kind, no card is reserved.
 func (r *GPUReservationReconciler) fullCardOnly(ctx context.Context, pool string) (map[string]bool, error) {
-	if r.cfg.PolicyParams.Name == "" {
-		return nil, nil
-	}
-	var cm corev1.ConfigMap
-	if err := r.apiReader.Get(ctx, r.cfg.PolicyParams, &cm); err != nil {
-		if apierrors.IsNotFound(err) {
+	var gp v1alpha1.GPUPool
+	if err := r.client.Get(ctx, client.ObjectKey{Name: pool}, &gp); err != nil {
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("read the cards reserved for whole-card use from %s: %w", r.cfg.PolicyParams, err)
+		return nil, fmt.Errorf("read the cards reserved for whole-card use from GPUPool %s: %w", pool, err)
 	}
-	return cardSet(parseCardList(cm.Data[fullCardOnlyKey(pool)])), nil
+	return pools.CardSet(gp.Spec.WholeCardOnlyCards), nil
 }
+
+// maxNamedCards bounds the cards the reason of a claim made again names: the
+// reason goes into an event, which the API server cuts at 1024 bytes.
+const maxNamedCards = 5
 
 // unsafeUnderMarking returns why a claim of the size, made by the controller
 // under an earlier marking, could now land on a card reserved for
@@ -197,7 +154,7 @@ func unsafeUnderMarking(claim *resourcev1.ResourceClaim, excl *cardExclusion, si
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Sprintf("it does not rule out %s, now reserved for whole-card use", strings.Join(missing, ", "))
+		return fmt.Sprintf("it does not rule out %s, now reserved for whole-card use", truncatedList(missing, maxNamedCards))
 	}
 	return ""
 }

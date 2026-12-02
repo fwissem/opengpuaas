@@ -69,7 +69,8 @@ const (
 	// requeues the assignment first.
 	noCapacityRequeue = 30 * time.Second
 	// markingTooLargeRequeue is when an assignment held back by a marking too
-	// large for one selector looks again; the ConfigMap is not watched.
+	// large for one selector looks again; the GPUPool watch requeues it when
+	// the list changes, this is the bound.
 	markingTooLargeRequeue = 60 * time.Second
 	// maxConcurrentReconciles is how many assignments are reconciled at once.
 	maxConcurrentReconciles = 2
@@ -184,6 +185,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// change of the keys re-evaluates every assignment (keysChanged).
 	tp := NewTeamPublisher(mgr.GetCache(), r.client, r.cfg.PolicyParams)
 	tp.pools = r.cfg.Pools
+	tp.recorder = r.recorder
 	tp.measuresIdle = r.cfg.Activity.Source != ActivityNone
 	r.teamPublisher = tp
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1alpha1.GPUTeam{}, gpuTeamTeamField, func(o client.Object) []string {
@@ -281,7 +283,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// The GPUPool of each pool, whose status sizes gpureservation-pool-policy
 	// reads to refuse an unknown size at admission, and the pool metrics,
 	// refreshed on the same triggers.
-	p := NewSizesPublisher(mgr.GetCache(), r.apiReader, r.client, r.cfg.PolicyParams, r.cfg)
+	p := NewSizesPublisher(mgr.GetCache(), r.client, r.cfg)
 	p.newPoolsDefault = tp.NewPoolsDefault
 	if err := mgr.Add(p); err != nil {
 		return fmt.Errorf("add the sizes publisher: %w", err)

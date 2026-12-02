@@ -303,8 +303,9 @@ func isLevelKey(k string) bool {
 }
 
 // setParams writes the keys the operator owns into the parameter
-// ConfigMap. Its other keys (fullCardOnly.*) are never in the applied
-// object, so server-side apply leaves them to the administrators. The base
+// ConfigMap. Its other keys (whatever else is there, such as the
+// fullCardOnly.* an older release read, now ignored) are never in the applied
+// object, so server-side apply leaves them to whoever set them. The base
 // must carry exactly those keys, each level family counting as one.
 func setParams(u *unstructured.Unstructured, s Settings) error {
 	data := paramsData(s)

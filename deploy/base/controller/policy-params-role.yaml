@@ -1,6 +1,6 @@
-# The controller reads the parameter ConfigMap of gpureservation-policy for the
-# cards reserved for whole-card use (keys fullCardOnly.<pool>) and watches it
-# for the team and organisation label keys. RBAC can restrict this only to the
+# The controller reads and watches the parameter ConfigMap of
+# gpureservation-policy for the team and organisation label keys and the
+# settings. RBAC can restrict this only to the
 # one ConfigMap: get, list and watch by name, so it cannot read any other
 # ConfigMap of the namespace. It writes nothing in it (the sizes are published
 # in GPUPool.status).
