@@ -92,7 +92,16 @@ func TestPolicyNamespaceLabelFence(t *testing.T) {
 	}
 
 	// Without the scope the fence does not match: a cluster administrator
-	// changes anything, as with oc.
+	// changes anything, as with oc. envtest's admin is an x509 user with no
+	// extra at all (as a break-glass kubeconfig or a legacy ServiceAccount
+	// token): the match condition must not fail on it, or failurePolicy Fail
+	// would refuse every namespace update in the cluster. A real write, not
+	// only a dry run.
+	wantAllowed(t, "identity without extra, a label written", patchNamespace(ctx, adminClient, ns,
+		`{"metadata":{"labels":{"example.com/no-extra":"x"}}}`))
+	noExtra := rest.ImpersonationConfig{UserName: "no-extra-admin", Groups: []string{"system:masters"}}
+	wantAllowed(t, "impersonated identity without extra", patchNamespace(ctx, clientAs(t, noExtra), ns,
+		`{"metadata":{"labels":{"example.com/no-extra":"y"}}}`))
 	wantAllowed(t, "unscoped cluster admin, another label", patchNamespace(ctx, adminClient, ns,
 		`{"metadata":{"labels":{"example.com/other":"b"},"annotations":{"example.com/note":"b"}}}`, client.DryRunAll))
 	wantAllowed(t, "unscoped cluster admin, kube-system", patchNamespace(ctx, adminClient, "kube-system",

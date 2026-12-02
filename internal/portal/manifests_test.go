@@ -1240,6 +1240,44 @@ func TestPortalAdminHasNoNamespaceOrQuotaRights(t *testing.T) {
 	}
 }
 
+// TestPoliciesGuardUserExtra: request.userInfo.extra is absent for an
+// identity without extra (an x509 user such as a break-glass kubeconfig, a
+// legacy ServiceAccount token), and reading it then is an evaluation error.
+// In a match condition that error falls to the policy's failurePolicy, so
+// every expression that reads it must test has(request.userInfo.extra)
+// first: namespace-label-fence (failurePolicy Fail) would otherwise refuse
+// every namespace update in the cluster.
+func TestPoliciesGuardUserExtra(t *testing.T) {
+	t.Parallel()
+	files, err := filepath.Glob(filepath.Join(baseDir, "policies", "*.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		for _, d := range manifestDocs(t, filepath.Join("policies", filepath.Base(f))) {
+			var p admissionregistrationv1.ValidatingAdmissionPolicy
+			if err := yaml.Unmarshal(d, &p); err != nil || p.Kind != "ValidatingAdmissionPolicy" {
+				continue
+			}
+			var exprs []string
+			for _, c := range p.Spec.MatchConditions {
+				exprs = append(exprs, c.Expression)
+			}
+			for _, v := range p.Spec.Variables {
+				exprs = append(exprs, v.Expression)
+			}
+			for _, v := range p.Spec.Validations {
+				exprs = append(exprs, v.Expression)
+			}
+			for _, e := range exprs {
+				if strings.Contains(e, "request.userInfo.extra") && !strings.Contains(e, "has(request.userInfo.extra)") {
+					t.Errorf("policy %s reads request.userInfo.extra without has(request.userInfo.extra): %s", p.Name, e)
+				}
+			}
+		}
+	}
+}
+
 // TestControllerRestrictionsSystemNamespaceMatchesRule pins the
 // systemNamespace variable of controller-restrictions-pods to the rule of
 // sysns.IsSystem.

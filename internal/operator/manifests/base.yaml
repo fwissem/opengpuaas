@@ -3291,8 +3291,9 @@ metadata:
 spec:
   failurePolicy: Fail
   matchConditions:
-  - expression: '"scopes.authorization.openshift.io" in request.userInfo.extra &&
-      request.userInfo.extra["scopes.authorization.openshift.io"].exists(s, s.startsWith("role:opengpuaas-namespace-labeler:"))'
+  - expression: has(request.userInfo.extra) && "scopes.authorization.openshift.io"
+      in request.userInfo.extra && request.userInfo.extra["scopes.authorization.openshift.io"].exists(s,
+      s.startsWith("role:opengpuaas-namespace-labeler:"))
     name: labeler-scope
   matchConstraints:
     resourceRules:

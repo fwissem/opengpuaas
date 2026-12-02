@@ -36,8 +36,12 @@ spec:
         operations: ["UPDATE"]
         resources: ["namespaces"]
   matchConditions:
+    # has() first: an identity with no extra at all (an x509 user, a legacy
+    # ServiceAccount token) makes reading it an error, which failurePolicy
+    # Fail would turn into a refusal of every namespace update.
     - name: labeler-scope
       expression: >-
+        has(request.userInfo.extra) &&
         "scopes.authorization.openshift.io" in request.userInfo.extra &&
         request.userInfo.extra["scopes.authorization.openshift.io"].exists(s, s.startsWith("role:opengpuaas-namespace-labeler:"))
   variables:
