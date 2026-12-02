@@ -22,7 +22,8 @@ data:
   unlisted: unknown
   series: ""
 ---
-# The controller reads that one ConfigMap by name, nothing else.
+# The controller reads that one ConfigMap by name, uncached (a get per poll),
+# nothing else.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -34,7 +35,7 @@ rules:
   - apiGroups: [""]
     resources: ["configmaps"]
     resourceNames: ["opengpuaas-sim-activity"]
-    verbs: ["get", "list", "watch"]
+    verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
