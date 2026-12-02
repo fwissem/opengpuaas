@@ -191,6 +191,8 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		http.MethodPost + " " + routeAssign:      s.mutating(s.handleAssign),
 		http.MethodPost + " " + routeRelease:     s.mutating(s.handleRelease),
 		http.MethodPost + " " + routeRenew:       s.mutating(s.handleRenew),
+		http.MethodPost + " " + routeExtend:      s.mutating(s.handleExtend),
+		http.MethodPost + " " + routeLifetime:    s.mutating(s.handleLifetime),
 		http.MethodPost + " " + routeSignOut:     s.mutating(s.handleSignOut),
 		http.MethodPost + " " + routeAdminRenew:  s.mutatingAdmin(s.handleAdminRenew),
 		http.MethodPost + " " + routeAdminDelete: s.mutatingAdmin(s.handleAdminDelete),

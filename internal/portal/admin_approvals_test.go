@@ -20,9 +20,9 @@ import (
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
-// lifetimeRequest puts a Lifetime request of 20Gi on pool-a by alice in ns,
+// waitingLifetimeRequest puts a Lifetime request of 20Gi on pool-a by alice in ns,
 // waiting for an administrator, in the API.
-func lifetimeRequest(s testServer, ns, name string) *v1alpha1.GPUReservation {
+func waitingLifetimeRequest(s testServer, ns, name string) *v1alpha1.GPUReservation {
 	now := s.clk.Now()
 	ga := reservedAssignment(ns, name, now.Add(-time.Hour), now.Add(23*time.Hour))
 	ga.Status.Consumers = nil
@@ -81,9 +81,9 @@ func TestAdminApprovalsPageListsTheWaitingRequests(t *testing.T) {
 	s := newAdminServer(t)
 	s.kube.namespaces["team-b"].Labels[teams.DefaultLevelKey] = "gold"
 	setLifetimeLimit(s, "40Gi")
-	req := lifetimeRequest(s, "team-b", "wanted")
+	req := waitingLifetimeRequest(s, "team-b", "wanted")
 	idleAssignment(s, "team-b", "timed")
-	decided := lifetimeRequest(s, "team-b", "decided")
+	decided := waitingLifetimeRequest(s, "team-b", "decided")
 	decided.Spec.Approval = &v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "root", Reason: "no"}
 	s.kube.put(decided)
 	rec := s.do("GET", "/admin/approvals", "root")
@@ -138,7 +138,7 @@ func TestAdminApprovalsApproveDisabledWhenItDoesNotFit(t *testing.T) {
 			if tc.active != "" {
 				activeLifetime(s, "team-b", "running", tc.active)
 			}
-			lifetimeRequest(s, "team-b", "wanted")
+			waitingLifetimeRequest(s, "team-b", "wanted")
 			body := s.do("GET", "/admin/approvals", "root").Body.String()
 			f := formTo(t, body, "/admin/approvals/team-b/wanted/approve")
 			m := regexp.MustCompile(`<button[^>]*disabled[^>]*aria-describedby="([^"]+)"`).FindStringSubmatch(f.HTML)
@@ -165,7 +165,7 @@ func TestAdminApprovalsQueueIsBounded(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
 	for i := range approvalsCap + 5 {
-		lifetimeRequest(s, "team-b", fmt.Sprintf("req-%03d", i))
+		waitingLifetimeRequest(s, "team-b", fmt.Sprintf("req-%03d", i))
 	}
 	body := s.do("GET", "/admin/approvals", "root").Body.String()
 	if n := strings.Count(body, `/approve"`); n != approvalsCap {
@@ -180,7 +180,7 @@ func TestAdminApproveWritesTheDecisionAndTheTrailInOneUpdate(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
 	setLifetimeLimit(s, "40Gi")
-	ga := lifetimeRequest(s, "team-b", "wanted")
+	ga := waitingLifetimeRequest(s, "team-b", "wanted")
 	rec := s.adminPost(t, "/admin/approvals/team-b/wanted/approve", "root", decisionForm(ga), true)
 	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != routeAdminApprovals {
 		t.Fatalf("approve: %d %q %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
@@ -213,7 +213,7 @@ func TestAdminApproveWritesTheDecisionAndTheTrailInOneUpdate(t *testing.T) {
 func TestAdminRefuseWritesTheReason(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
-	ga := lifetimeRequest(s, "team-b", "wanted")
+	ga := waitingLifetimeRequest(s, "team-b", "wanted")
 	rec := s.adminPost(t, "/admin/approvals/team-b/wanted/refuse", "root", decisionForm(ga, formReason, "  no room this quarter "), true)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("refuse: %d %s", rec.Code, rec.Body.String())
@@ -236,7 +236,7 @@ func TestAdminRefuseNeedsAPlainReason(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s := newAdminServer(t)
-			ga := lifetimeRequest(s, "team-b", "wanted")
+			ga := waitingLifetimeRequest(s, "team-b", "wanted")
 			rec := s.adminPost(t, "/admin/approvals/team-b/wanted/refuse", "root", decisionForm(ga, formReason, reason), true)
 			if rec.Code != http.StatusUnprocessableEntity {
 				t.Errorf("reason %q: %d, want 422", reason, rec.Code)
@@ -302,7 +302,7 @@ func TestAdminDecisionsRefuseTheUnfit(t *testing.T) {
 				t.Parallel()
 				s := newAdminServer(t)
 				setLifetimeLimit(s, "40Gi")
-				ga := lifetimeRequest(s, "team-b", "wanted")
+				ga := waitingLifetimeRequest(s, "team-b", "wanted")
 				if p == "lifetime" && tc.name != "a Lifetime request is not switched directly" {
 					ga.Spec.Kind = v1alpha1.KindTimed
 					ga.Status.Conditions = ga.Status.Conditions[:1]
@@ -334,7 +334,7 @@ func TestAdminDecisionsRefuseOthers(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
 	setLifetimeLimit(s, "40Gi")
-	ga := lifetimeRequest(s, "team-b", "wanted")
+	ga := waitingLifetimeRequest(s, "team-b", "wanted")
 	form := decisionForm(ga, formReason, "a reason")
 	for _, p := range approvalRoutes("team-b", "wanted") {
 		for _, user := range []string{"alice", "mallory"} {
@@ -435,7 +435,7 @@ func TestAdminMakeLifetimeRefusesTheAdministratorsOwnReservation(t *testing.T) {
 func TestApprovalsLinkOnlyForAdministrators(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
-	lifetimeRequest(s, "team-b", "wanted")
+	waitingLifetimeRequest(s, "team-b", "wanted")
 	for _, p := range []string{"/inventory", "/namespaces", "/assign", "/help"} {
 		if body := s.do("GET", p, "alice").Body.String(); strings.Contains(body, "/admin/approvals") || strings.Contains(body, "Approvals") {
 			t.Errorf("%s shows alice an Approvals link", p)
@@ -455,7 +455,7 @@ func TestAdminDecisionsRefuseAnEmptyRequester(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
 	setLifetimeLimit(s, "40Gi")
-	req := lifetimeRequest(s, "team-b", "anon")
+	req := waitingLifetimeRequest(s, "team-b", "anon")
 	req.Spec.Requester = ""
 	s.kube.put(req)
 	req = s.kube.get("team-b", "anon")
@@ -494,7 +494,7 @@ func TestAdminEndedReservationsAreNotDecided(t *testing.T) {
 	setLifetimeLimit(s, "40Gi")
 	ended := map[string]v1alpha1.GPUReservationPhase{"gone": v1alpha1.PhaseExpired, "broken": v1alpha1.PhaseFailed, "leaving": v1alpha1.PhaseReleasing}
 	for name, phase := range ended {
-		ga := lifetimeRequest(s, "team-b", name)
+		ga := waitingLifetimeRequest(s, "team-b", name)
 		ga.Status.Phase = phase
 		s.kube.put(ga)
 		ta := idleAssignment(s, "team-b", "timed-"+name)
@@ -533,7 +533,7 @@ func TestAdminApprovalsWhenThePoolsAreUnreadable(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
 	s.invr.poolsErr = fmt.Errorf("the GPUPools cannot be listed")
-	ga := lifetimeRequest(s, "team-b", "wanted")
+	ga := waitingLifetimeRequest(s, "team-b", "wanted")
 	body := s.do("GET", "/admin/approvals", "root").Body.String()
 	if !strings.Contains(body, "The lifetime limit cannot be read now") || strings.Contains(body, "is 0") {
 		t.Errorf("unreadable pools read as a limit of 0:\n%s", mainContent(body))
@@ -567,7 +567,7 @@ func TestAdminCourtesyRefusalNamesItsReason(t *testing.T) {
 			t.Parallel()
 			s := newAdminServer(t)
 			setLifetimeLimit(s, "40Gi")
-			ga := lifetimeRequest(s, "team-b", "wanted")
+			ga := waitingLifetimeRequest(s, "team-b", "wanted")
 			tc.setup(s, ga)
 			ga = s.kube.get("team-b", "wanted")
 			rec := s.adminPost(t, "/admin/approvals/team-b/wanted/approve", "root", decisionForm(ga), true)
@@ -603,7 +603,7 @@ func TestAdminApprovalsPageLoadBounded(t *testing.T) {
 		ns := fmt.Sprintf("load-%02d", i)
 		labelNamespace(s, ns, teams.DefaultTeamKey, ns)
 		for j := range 5 {
-			lifetimeRequest(s, ns, fmt.Sprintf("req-%d", j))
+			waitingLifetimeRequest(s, ns, fmt.Sprintf("req-%d", j))
 		}
 	}
 	lists0, gets0 := s.kube.apiCalls()

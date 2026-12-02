@@ -121,6 +121,7 @@ func (k *fakeKube) Update(_ context.Context, obj client.Object, _ ...client.Upda
 		}
 		return apierrors.NewNotFound(gpuTeamResource, o.Name)
 	case *v1alpha1.GPUReservation:
+		// As the API server: the resourceVersion must be the stored one.
 		key := o.Namespace + "/" + o.Name
 		s, ok := k.assignments[key]
 		if !ok {

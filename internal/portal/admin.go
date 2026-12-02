@@ -307,7 +307,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		page.Problem = strings.TrimSpace(page.Problem + " The team label key cannot be read now: the namespaces' current teams are not shown.")
 	}
 	page.TeamLabel = keys.Team
-	infos := s.adminNamespaceInfos(ctx, matching, keys, s.paramsOrNil(params, perr))
+	infos := s.adminNamespaceInfos(ctx, matching, keys, s.levelSettingsOf(params, perr))
 	cat := s.catalog(ctx)
 	now := s.now()
 	for _, a := range matching {
@@ -355,7 +355,7 @@ type adminNamespaceInfo struct {
 // calls of the page do not grow with its rows. An unreadable namespace has
 // no known team and no known Timed durations; admission still applies the
 // real limit.
-func (s *Server) adminNamespaceInfos(ctx context.Context, rows []*v1alpha1.GPUReservation, keys teams.Keys, params map[string]string) map[string]adminNamespaceInfo {
+func (s *Server) adminNamespaceInfos(ctx context.Context, rows []*v1alpha1.GPUReservation, keys teams.Keys, levels levelSettings) map[string]adminNamespaceInfo {
 	var names []string
 	for _, a := range rows {
 		if !slices.Contains(names, a.Namespace) {
@@ -389,7 +389,8 @@ func (s *Server) adminNamespaceInfos(ctx context.Context, rows []*v1alpha1.GPURe
 		}
 		obj := objs[a.Namespace]
 		var info adminNamespaceInfo
-		info.level, info.timed = timedOf(obj, params)
+		lv := levels.of(obj)
+		info.level, info.timed = lv.name, lv.timed
 		if obj != nil {
 			info.team = keys.TeamOf(obj.Labels)
 		}

@@ -21,6 +21,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -188,7 +189,7 @@ func (s *Server) handleAdminTeamsPage(w http.ResponseWriter, r *http.Request) {
 		row := teamRow{Name: team, Org: strings.Join(td.snap.Orgs(team), ", "), Namespaces: td.snap.Namespaces(team),
 			NoObject: len(pol.Objects) == 0, Off: !pol.Enabled}
 		row.NoNamespace = len(row.Namespaces) == 0
-		for _, p := range inv.standings(team, pol, row.Namespaces) {
+		for _, p := range inv.standings(team, pol, row.Namespaces, pools.AnyLevel) {
 			row.Pools = append(row.Pools, p.cell())
 			if p.Over {
 				row.Over = true
@@ -298,7 +299,7 @@ func (s *Server) handleAdminTeamPage(w http.ResponseWriter, r *http.Request) {
 		page.Problem = "More than one GPUTeam names this team (" + page.Object + "): the controller applies " +
 			"the most restrictive reading of them. Remove the duplicates with oc; the portal changes none of them."
 	}
-	for _, st := range inv.standings(team, pol, page.Namespaces) {
+	for _, st := range inv.standings(team, pol, page.Namespaces, pools.AnyLevel) {
 		cp, _ := inv.catalog.Pool(st.Access.Pool)
 		pp, has := pol.Pools[st.Access.Pool]
 		f := teamPoolForm{

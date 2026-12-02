@@ -13,6 +13,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/quota"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
@@ -237,7 +238,8 @@ func (f *lifetimeFacts) standing(team, pool string) (poolStanding, bool) {
 	}
 	st, ok := f.memo[team]
 	if !ok {
-		st = f.inv.standings(team, teams.Lookup(f.td.objs, team), f.td.snap.Namespaces(team))
+		// Team-wide, as the Admin Teams pages read it: the controller judges the level.
+		st = f.inv.standings(team, teams.Lookup(f.td.objs, team), f.td.snap.Namespaces(team), pools.AnyLevel)
 		f.memo[team] = st
 	}
 	i := slices.IndexFunc(st, func(p poolStanding) bool { return p.Access.Pool == pool })

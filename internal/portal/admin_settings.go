@@ -138,12 +138,12 @@ type levelRow struct {
 	Namespaces             int
 }
 
-// levelSettings fills the read-only levels of the page from the policy
+// fillLevelsSetting fills the read-only levels of the page from the policy
 // parameters: the levels, their Timed durations (reservation.ParseSettings,
 // as the controller reads them) and the namespaces at each, and the commands
 // a cluster administrator edits to change them (decision 19: the portal
 // writes none).
-func levelSettings(keys teams.Keys, params map[string]string, metas []metav1.ObjectMeta, page *adminSettingsPage) {
+func fillLevelsSetting(keys teams.Keys, params map[string]string, metas []metav1.ObjectMeta, page *adminSettingsPage) {
 	page.LevelKey = keys.Level
 	if keys.Level != "" {
 		page.LevelPatch = ocPatch(map[string]any{"spec": map[string]string{teams.ParamLevelLabel: keys.Level}})
@@ -249,7 +249,7 @@ func (s *Server) handleAdminSettingsPage(w http.ResponseWriter, r *http.Request)
 	}
 	page := settingsPage(keys, metas)
 	s.newPoolsSetting(params, page)
-	levelSettings(keys, params, metas, page)
+	fillLevelsSetting(keys, params, metas, page)
 	s.renderSettings(w, r, id, http.StatusOK, page)
 }
 
@@ -287,7 +287,7 @@ func (s *Server) handleAdminSettingsPreview(w http.ResponseWriter, r *http.Reque
 	candidate, parseErr := teams.ParseKeys(team, org, level)
 	page := settingsPage(keys, metas)
 	s.newPoolsSetting(params, page)
-	levelSettings(keys, params, metas, page)
+	fillLevelsSetting(keys, params, metas, page)
 	page.CandTeam, page.CandOrg, page.CandLevel = team, org, level
 	if parseErr != nil {
 		page.Problem = parseErr.Error()
