@@ -341,3 +341,24 @@ func TestSettingsPreviewReadFailures(t *testing.T) {
 		})
 	}
 }
+
+// TestSettingsPreviewFlagsOnlyLiveReservations: a finished reservation (Expired,
+// Failed) is not one that keeps running to its expiry, so it is not listed.
+func TestSettingsPreviewFlagsOnlyLiveReservations(t *testing.T) {
+	t.Parallel()
+	s := previewFixture(t)
+	for name, phase := range map[string]v1alpha1.GPUReservationPhase{"res-expired": v1alpha1.PhaseExpired, "res-failed": v1alpha1.PhaseFailed} {
+		ga := reservedAssignment("team-a", name, s.clk.Now().Add(-time.Hour), s.clk.Now().Add(23*time.Hour))
+		ga.Status.Team, ga.Status.Phase = "team-a", phase
+		s.kube.put(ga)
+	}
+	flagged := section(t, s.do("GET", previewURL(squadKey, ""), "root").Body.String(), "flagged")
+	if !strings.Contains(flagged, "res-a") {
+		t.Errorf("the reserved reservation is not listed: %s", flagged)
+	}
+	for _, name := range []string{"res-expired", "res-failed"} {
+		if strings.Contains(flagged, name) {
+			t.Errorf("the finished reservation %s is listed: %s", name, flagged)
+		}
+	}
+}

@@ -239,9 +239,11 @@ func (s *Server) previewKeys(ctx context.Context, current, candidate teams.Keys,
 	var flagged []settingsFlag
 	for i := range gas.Items {
 		ga := &gas.Items[i]
-		// One without team access already stays as it is; one not admitted
-		// yet has no team.
-		if ga.Status.Team == "" || !renewableByTeam(ga) {
+		// Only a reservation that is running keeps running to its expiry: a
+		// finished one (Expired, Failed), one waiting for a device and one
+		// being released are not what the change turns off. One without team
+		// access already stays as it is; one not admitted yet has no team.
+		if ga.Status.Phase != v1alpha1.PhaseReserved || ga.Status.Team == "" || !renewableByTeam(ga) {
 			continue
 		}
 		m, ok := next.Of(ga.Namespace)
