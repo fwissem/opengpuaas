@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -47,9 +48,11 @@ func findForm(body, action string) (htmlForm, bool) {
 // the test, through the Admin view as a browser without JavaScript, every
 // write through the Route with the browser's Origin and Referer: alice's
 // assignment is listed; the administrator renews a second one and deletes the
-// first through the page; the pools page lists the models without a pool. As
-// alice, every Admin view route is 404, and /admin/quotas, gone with the 0.1
-// namespace quotas (step 6c), is 404 for the administrator too.
+// first through the page; the teams, pools and settings pages load (their
+// writes are TestPortalAdminTeamsAndPools); the pools page lists the models
+// without a pool. As alice, every Admin view route and write is 404 and her
+// pages carry no Admin link; /admin/quotas, gone with the 0.1 namespace
+// quotas (step 6c), is 404 for the administrator too.
 func TestPortalAdminPages(t *testing.T) {
 	requireAssignmentAPI(t)
 	password := userPassword(t)
@@ -151,25 +154,54 @@ func TestPortalAdminPages(t *testing.T) {
 	default:
 		t.Errorf("/admin/pools lists neither models without a pool nor says that every model has one")
 	}
-	// No write but the header's Sign out, which every page has.
+	// The only writes are the settings of a pool that has an object (and the
+	// header's Sign out, which every page has): the portal creates no
+	// DeviceClass and no GPUPool.
 	for _, f := range parseForms(string(page)) {
-		if f.method == "post" && f.action != portalSignOut {
+		if f.method == "post" && f.action != portalSignOut && !strings.HasPrefix(f.action, "/admin/pools/") {
 			t.Errorf("/admin/pools offers a write to %s: the portal creates no DeviceClass", f.action)
+		}
+	}
+	for _, p := range []string{"/admin/teams", "/admin/teams/" + url.PathEscape(testTeamOf(t, mine)), "/admin/settings"} {
+		if code, _, _, err := portalDo(admin, http.MethodGet, host, p, nil); err != nil || code != http.StatusOK {
+			t.Errorf("GET %s as the administrator: %d (%v)", p, code, err)
+		}
+	}
+	// Settings writes nothing: no form posts anywhere on it.
+	if code, _, settings, err := portalDo(admin, http.MethodGet, host, "/admin/settings", nil); err == nil && code == http.StatusOK {
+		for _, f := range parseForms(string(settings)) {
+			if f.method == "post" && f.action != portalSignOut {
+				t.Errorf("/admin/settings offers a write to %s", f.action)
+			}
 		}
 	}
 
 	// As alice, every Admin view route is 404, read and write.
 	session := portalLogin(t, host, tr, oauth, testUser, password)
-	for _, p := range []string{"/admin", "/admin/fragmentation", "/admin/pools", "/admin/assignments/" + fresh + "/" + there.Name + "/delete?uid=x"} {
+	for _, p := range []string{"/admin", "/admin/fragmentation", "/admin/pools", "/admin/teams", "/admin/teams/" + url.PathEscape(testTeamOf(t, mine)), "/admin/settings",
+		"/admin/assignments/" + fresh + "/" + there.Name + "/delete?uid=x"} {
 		if code, _, _, err := portalDo(session, http.MethodGet, host, p, nil); err != nil || code != http.StatusNotFound {
 			t.Errorf("GET %s as %s: %d (%v), want 404", p, testUser, code, err)
 		}
 	}
 	for _, p := range []string{
 		"/admin/assignments/" + fresh + "/" + there.Name + "/renew", "/admin/assignments/" + fresh + "/" + there.Name + "/delete",
+		"/admin/pools/" + firstPool(), "/admin/settings",
+		"/admin/teams/" + url.PathEscape(testTeamOf(t, mine)) + "/enabled",
+		"/admin/teams/" + url.PathEscape(testTeamOf(t, mine)) + "/pools/" + firstPool(),
+		"/admin/teams/" + url.PathEscape(testTeamOf(t, mine)) + "/pools/" + firstPool() + "/reset",
+		"/admin/teams/" + url.PathEscape(testTeamOf(t, mine)) + "/pools-off",
+		"/admin/teams/" + url.PathEscape(testTeamOf(t, mine)) + "/pools-on",
 	} {
 		if code, _, _, err := portalPost(session, host, p, url.Values{csrfField: {"forged"}, "uid": {"x"}}); err != nil || code != http.StatusNotFound {
 			t.Errorf("POST %s as %s: %d (%v), want 404", p, testUser, code, err)
+		}
+	}
+	// Her own pages have no Admin link.
+	for _, p := range []string{"/inventory", "/namespaces", "/assign", "/help"} {
+		code, _, b, err := portalDo(session, http.MethodGet, host, p, nil)
+		if err != nil || code != http.StatusOK || strings.Contains(string(b), `href="/admin`) {
+			t.Errorf("GET %s as %s: %d (%v), want 200 and no link to /admin", p, testUser, code, err)
 		}
 	}
 	// The administrator has no quota page any more.
@@ -196,4 +228,18 @@ func createAs(t *testing.T, c client.Client, ga *v1alpha1.GPUReservation) {
 			t.Errorf("delete assignment %s: %v", ga.Name, err)
 		}
 	})
+}
+
+// testTeamOf is the team value of the namespace ns, which labelTeam set.
+func testTeamOf(t *testing.T, ns string) string {
+	t.Helper()
+	var n corev1.Namespace
+	if err := k8sClient.Get(opCtx(t), client.ObjectKey{Name: ns}, &n); err != nil {
+		t.Fatalf("get namespace %s: %v", ns, err)
+	}
+	team := n.Labels[teamKey(t)]
+	if team == "" {
+		t.Fatalf("namespace %s has no team label %s", ns, teamKey(t))
+	}
+	return team
 }
