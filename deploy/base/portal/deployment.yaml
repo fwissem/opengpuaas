@@ -73,7 +73,7 @@ spec:
             # --card-attribute (the simulated driver's values; the defaults
             # productName and parentUUID are the NVIDIA driver's). Keep --pools
             # at index 10, the example overlay patches it by position.
-            - --pools=gpu-a.example.com,gpu-b.example.com
+            - --pools=gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
             - --product-attribute=model
             - --card-attribute=uuid
             # The duration the Assign form proposes.
