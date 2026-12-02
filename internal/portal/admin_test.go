@@ -43,7 +43,7 @@ func newAdminServer(t *testing.T) testServer {
 // adminRoutePaths returns a concrete path for every Admin view route of the
 // server's tables, read routes and write routes, with their methods.
 func adminRoutePaths(s testServer) (reads, writes []string) {
-	fill := strings.NewReplacer("{namespace}", "team-b", "{name}", "gpu-x")
+	fill := strings.NewReplacer("{namespace}", "team-b", "{name}", "gpu-x", "{team}", "team-b", "{pool}", "pool-a")
 	for p := range s.srv.api {
 		if isAdminPath(p) {
 			reads = append(reads, fill.Replace(p))
@@ -64,7 +64,7 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 	ga := idleAssignment(s, "team-b", "gpu-x")
 	s.kube.put(&v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Namespace: "team-b", Name: "busy"}})
 	reads, writes := adminRoutePaths(s)
-	if len(reads) != 6 || len(writes) != 2 {
+	if len(reads) != 8 || len(writes) != 8 {
 		t.Fatalf("admin routes: reads %v writes %v", reads, writes)
 	}
 	form := url.Values{fieldUID: {string(ga.UID)}, fieldGeneration: {"1"}, fieldDuration: {"2h"}, fieldConfirm: {confirmYes},
@@ -221,7 +221,7 @@ func TestAdminAssignmentsPage(t *testing.T) {
 		`action="/admin/assignments/team-a/first/renew"`, `href="/admin/assignments/team-a/first/delete?uid=`,
 		`action="/admin/assignments/team-b/second/delete"`, `name="csrf_token" value="`,
 		"Reason59", "message &lt;i&gt;59&lt;/i&gt;", "Showing 4 of 4", `href="/admin" aria-current="page" class="pf-v6-c-nav__link pf-m-current"`,
-		`class="subnav-current" aria-current="page">Assignments</a>`,
+		`class="subnav-current" aria-current="page">Reservations</a>`,
 		`<th scope="col">Deleted on / pods stopped on</th>`, "<td>" + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + "</td>",
 		"<td>pods stopped on " + stopAt.UTC().Format("2006-01-02 15:04 UTC") + "</td>",
 		// The team access of an assignment that lost it, with its end, and the
@@ -504,9 +504,15 @@ func TestAdminPoolsPage(t *testing.T) {
 	}
 	// pool-a's model and pool-b's are pooled; SIM-Z's driver is no pool's;
 	// SIM-D and the hostile model get no manifest; nothing is created.
-	for _, bad := range []string{"<h2>SIM-A-80GB", "SIM-Z", "sim-d.gpu-a.example.com", "name: evil", `<form method="post"`} {
+	for _, bad := range []string{"<h2>SIM-A-80GB", "SIM-Z", "sim-d.gpu-a.example.com", "name: evil", `action="/admin/pools/create"`} {
 		if strings.Contains(mainContent(body), bad) {
 			t.Errorf("the pools page holds %q", bad)
+		}
+	}
+	// The page's only writes are the settings of a pool that exists.
+	for _, f := range pageForms(body) {
+		if !strings.HasPrefix(f.Action, "/admin/pools/pool-") {
+			t.Errorf("the pools page posts to %s", f.Action)
 		}
 	}
 	// The creation route is gone.

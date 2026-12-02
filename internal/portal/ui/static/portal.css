@@ -175,6 +175,7 @@ input[type="text"], select {
 .alert-warning { border-color: var(--pf-orange-100); background: var(--pf-orange-50); }
 .alert-danger { border-color: var(--pf-red-100); background: var(--pf-red-50); }
 .alert-success { border-color: var(--pf-green-500); background: var(--pf-green-50); }
+.alert-info { border-color: var(--pf-blue-100); background: var(--pf-blue-50); }
 
 /* Admin view: section tabs and compact tables */
 .subnav { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 16px; border-bottom: 1px solid var(--pf-black-200); }
@@ -184,6 +185,12 @@ input[type="text"], select {
 .table-compact th, .table-compact td { padding: 4px 8px; font-size: 13px; }
 .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
 input[type="number"] { width: 6em; padding: 4px 8px; font: inherit; border: 1px solid var(--pf-black-200); border-bottom-color: var(--pf-black-500); }
+
+/* Admin forms: one field per line, a switch with its explanation under it */
+.form .field.choice p, .form .field p.muted { margin: 4px 0 0; }
+.form fieldset.field legend { margin-bottom: 8px; }
+.form fieldset.field .choice { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.form fieldset.field .choice label { min-width: 12rem; }
 
 /* Usage bar */
 .bar {

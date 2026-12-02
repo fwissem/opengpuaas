@@ -1295,6 +1295,7 @@ rules:
   - get
   - list
   - watch
+  - update
 - apiGroups:
   - ""
   resources:
@@ -1311,6 +1312,8 @@ rules:
   - get
   - list
   - watch
+  - create
+  - update
 - apiGroups:
   - authentication.k8s.io
   resources:
@@ -2733,26 +2736,41 @@ spec:
       operations:
       - UPDATE
       resources:
+      - gpupools
       - gpupools/status
   validations:
   - expression: '!variables.isStatus || variables.isController || authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()'
     message: the status of a GPUPool is written only by the GPU portal controller
       and cluster administrators
     reason: Forbidden
-  - expression: '!variables.isController || variables.isStatus || (object.metadata.name
-      in variables.pools && object.spec.enabled == true && (!has(object.spec.displayName)
-      || object.spec.displayName == "") && !has(object.spec.teamQuota) && !has(object.metadata.ownerReferences)
-      && !has(object.metadata.finalizers))'
+  - expression: '!variables.isController || variables.isStatus || request.operation
+      != "CREATE" || (object.metadata.name in variables.pools && object.spec.enabled
+      == true && (!has(object.spec.displayName) || object.spec.displayName == "")
+      && !has(object.spec.teamQuota) && !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers))'
     message: the GPU portal controller may create a GPUPool only for a pool it offers,
       switched on, without a display name, team quota, owner or finalizer
+    reason: Forbidden
+  - expression: '!variables.isPortal || variables.isStatus || variables.metadataKept'
+    message: 'the GPU portal may not change the owner references or finalizers of
+      a GPUPool: only cluster administrators may'
     reason: Forbidden
   variables:
   - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     name: controllerServiceAccount
   - expression: '["gpu-a.example.com", "gpu-b.example.com"]'
     name: pools
+  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
+    name: portalServiceAccount
   - expression: request.userInfo.username == variables.controllerServiceAccount
     name: isController
+  - expression: request.userInfo.username == variables.portalServiceAccount
+    name: isPortal
+  - expression: request.operation != "UPDATE" || ( has(object.metadata.ownerReferences)
+      == has(oldObject.metadata.ownerReferences) && (!has(object.metadata.ownerReferences)
+      || object.metadata.ownerReferences == oldObject.metadata.ownerReferences) &&
+      has(object.metadata.finalizers) == has(oldObject.metadata.finalizers) && (!has(object.metadata.finalizers)
+      || object.metadata.finalizers == oldObject.metadata.finalizers))
+    name: metadataKept
   - expression: has(request.subResource) && request.subResource == "status"
     name: isStatus
 ---
@@ -3028,6 +3046,46 @@ metadata:
     app.kubernetes.io/component: admission-policies
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: gputeam-write-protection
+  namespace: opengpuaas
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - opengpuaas.io
+      apiVersions:
+      - '*'
+      operations:
+      - CREATE
+      - UPDATE
+      resources:
+      - gputeams
+  validations:
+  - expression: '!variables.isPortal || variables.metadataKept'
+    message: 'the GPU portal may not set or change the owner references or finalizers
+      of a GPUTeam: only cluster administrators may'
+    reason: Forbidden
+  variables:
+  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
+    name: portalServiceAccount
+  - expression: request.userInfo.username == variables.portalServiceAccount
+    name: isPortal
+  - expression: 'request.operation == "CREATE" ? (!has(object.metadata.ownerReferences)
+      && !has(object.metadata.finalizers)) : (has(object.metadata.ownerReferences)
+      == has(oldObject.metadata.ownerReferences) && (!has(object.metadata.ownerReferences)
+      || object.metadata.ownerReferences == oldObject.metadata.ownerReferences) &&
+      has(object.metadata.finalizers) == has(oldObject.metadata.finalizers) && (!has(object.metadata.finalizers)
+      || object.metadata.finalizers == oldObject.metadata.finalizers))'
+    name: metadataKept
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: pod-access-protection
   namespace: opengpuaas
 spec:
@@ -3273,6 +3331,20 @@ spec:
     parameterNotFoundAction: Allow
     selector: {}
   policyName: gpureservation-team-policy
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: gputeam-write-protection
+  namespace: opengpuaas
+spec:
+  policyName: gputeam-write-protection
   validationActions:
   - Deny
 ---

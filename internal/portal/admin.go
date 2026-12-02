@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -45,8 +46,18 @@ const (
 	reasonPortalReleased = "PortalReleased"
 	// eventComponent is the source of the events the portal records.
 	eventComponent = "opengpuaas-portal"
-	// kindGPUReservation is the involvedObject.kind of an assignment's events.
+	// reasonAdminPoolSaved and reasonAdminTeamSaved record a write of the
+	// Pools and Teams pages on the GPUPool or GPUTeam (cluster-scoped: the
+	// event lives in the application's namespace).
+	reasonAdminPoolSaved = "AdminPoolSaved"
+	reasonAdminTeamSaved = "AdminTeamSaved"
+	// kindGPUReservation is the involvedObject.kind of an assignment's events;
+	// kindGPUPool and kindGPUTeam those of the Pools and Teams writes.
 	kindGPUReservation = "GPUReservation"
+	kindGPUPool        = "GPUPool"
+	kindGPUTeam        = "GPUTeam"
+	// eventTimeout bounds the creation of an event once the write is made.
+	eventTimeout = 10 * time.Second
 	// historySize is the number of events the history shows.
 	historySize = 50
 	// eventPageSize bounds the events read for the history: one list call
@@ -105,16 +116,33 @@ func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request, id auth.Id
 // event on that object. A failed event is logged; the write stands.
 func (s *Server) adminAudit(ctx context.Context, id auth.Identity, verb, resource, ns, name string, ref *corev1.ObjectReference, reason, msg string, attrs ...any) {
 	s.log.Info("admin write", append([]any{"admin", id.User, "verb", verb, "resource", resource, "object", name, "namespace", ns}, attrs...)...)
-	if ref == nil || ref.Namespace == "" {
+	if ref == nil {
 		return
 	}
+	// The write stands whatever happens to the request: the event is recorded
+	// even when the browser went away, within its own bound.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), eventTimeout)
+	defer cancel()
 	if err := s.recordEvent(ctx, ref, reason, msg); err != nil {
 		s.log.Warn("recording an event failed", "namespace", ref.Namespace, "object", ref.Name, "reason", reason, "error", err)
 	}
 }
 
-// recordEvent creates a Normal core event on the namespaced object ref.
+// eventNamespace is where the event on ref lives: the object's namespace, or,
+// for a cluster-scoped object (GPUPool, GPUTeam), the default namespace, as
+// client-go's event recorder does: the API server refuses an event whose
+// involved object has no namespace anywhere else.
+func eventNamespace(ref *corev1.ObjectReference) string {
+	if ref.Namespace != "" {
+		return ref.Namespace
+	}
+	return metav1.NamespaceDefault
+}
+
+// recordEvent creates a Normal core event on the object ref, in
+// eventNamespace(ref).
 func (s *Server) recordEvent(ctx context.Context, ref *corev1.ObjectReference, reason, msg string) error {
+	ns := eventNamespace(ref)
 	suffix := make([]byte, 4)
 	if _, err := rand.Read(suffix); err != nil {
 		return err
@@ -127,7 +155,7 @@ func (s *Server) recordEvent(ctx context.Context, ref *corev1.ObjectReference, r
 	ev := &corev1.Event{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      base + "." + strconv.FormatInt(now.UnixNano(), 16) + hex.EncodeToString(suffix),
-			Namespace: ref.Namespace,
+			Namespace: ns,
 		},
 		InvolvedObject: *ref,
 		Reason:         reason,
@@ -177,6 +205,9 @@ func (s *Server) adminPage(w http.ResponseWriter, r *http.Request, id auth.Ident
 // eventView is one event of the history.
 type eventView struct {
 	Type, Reason, Message, Namespace, Name, When string
+	// Object names the object of the event: namespace/name for an
+	// assignment, "GPUPool name" or "GPUTeam name" for the other kinds.
+	Object string
 	// Source is the reporting controller or source component the event
 	// claims (the writer sets it, so it can be forged);
 	// Unverified tells that it claims neither the portal nor the controller;
@@ -289,7 +320,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		}
 		page.Assignments = append(page.Assignments, v)
 	}
-	events, capped, err := s.assignmentEvents(ctx)
+	events, capped, err := s.historyEvents(ctx)
 	if err != nil {
 		s.log.Error("listing the assignment events failed", "error", err)
 		page.EventsProblem = "The history cannot be read now."
@@ -377,50 +408,69 @@ func (s *Server) dropHistory() {
 	s.history.mu.Unlock()
 }
 
-// assignmentEvents returns the last historySize events of GPUReservations in
-// every namespace, newest first, and whether more were left unread: one list
-// call of at most eventPageSize events, reused for historyCacheTTL. A failed
+// historyEvents returns the last historySize events of GPUReservations (in
+// every namespace), GPUPools and GPUTeams (in the default namespace), newest
+// first, and whether more were left unread of any kind: one list call of at
+// most eventPageSize events per kind, reused for historyCacheTTL. A failed
 // read is not cached.
-func (s *Server) assignmentEvents(ctx context.Context) ([]eventView, bool, error) {
+func (s *Server) historyEvents(ctx context.Context) ([]eventView, bool, error) {
 	c := &s.history
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if now := s.now(); c.valid && !now.Before(c.at) && now.Sub(c.at) < historyCacheTTL {
 		return c.events, c.capped, nil
 	}
-	var list corev1.EventList
-	if err := s.kube.List(ctx, &list, client.MatchingFields{"involvedObject.kind": kindGPUReservation}, client.Limit(eventPageSize)); err != nil {
+	// The assignments' events in every namespace, and those of the Pools and
+	// Teams writes, which live in the default namespace (GPUPool and GPUTeam
+	// are cluster-scoped); one bounded call each. Whoever may create events
+	// there may write one that names any object: the row shows the source the
+	// writer claims and marks a source that is neither the portal nor the
+	// controller, which is a hint, not proof (the writer chooses the source).
+	sources := []struct{ kind, ns string }{
+		{kindGPUReservation, ""},
+		{kindGPUPool, metav1.NamespaceDefault},
+		{kindGPUTeam, metav1.NamespaceDefault},
+	}
+	// The lists run together: the page waits for the slowest, not for their sum.
+	type result struct {
+		views  []eventView
+		capped bool
+	}
+	results := make([]result, len(sources))
+	var g errgroup.Group
+	for n, src := range sources {
+		g.Go(func() error {
+			opts := []client.ListOption{client.MatchingFields{"involvedObject.kind": src.kind}, client.Limit(eventPageSize)}
+			if src.ns != "" {
+				opts = append(opts, client.InNamespace(src.ns))
+			}
+			var list corev1.EventList
+			if err := s.kube.List(ctx, &list, opts...); err != nil {
+				return err
+			}
+			results[n].capped = list.Continue != ""
+			for i := range list.Items {
+				if v, ok := eventViewOf(&list.Items[i], src.kind); ok {
+					results[n].views = append(results[n].views, v)
+				}
+			}
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
 		return nil, false, err
 	}
-	out := make([]eventView, 0, min(len(list.Items), eventPageSize))
-	for i := range list.Items {
-		e := &list.Items[i]
-		if e.InvolvedObject.Kind != kindGPUReservation || !strings.HasPrefix(e.InvolvedObject.APIVersion, v1alpha1.GroupVersion.Group+"/") {
-			continue
-		}
-		when := e.LastTimestamp.Time
-		if when.IsZero() {
-			when = e.EventTime.Time
-		}
-		if when.IsZero() {
-			when = e.CreationTimestamp.Time
-		}
-		source := e.ReportingController
-		if source == "" {
-			source = e.Source.Component
-		}
-		out = append(out, eventView{
-			Type: e.Type, Reason: e.Reason, Message: truncateMessage(e.Message),
-			Namespace: e.InvolvedObject.Namespace, Name: e.InvolvedObject.Name,
-			When: when.UTC().Format("2006-01-02 15:04:05 UTC"), Count: max(e.Count, 1), when: when,
-			Source: source, Unverified: source != eventComponent && source != controller.ControllerName,
-		})
+	var out []eventView
+	capped := false
+	for _, r := range results {
+		out = append(out, r.views...)
+		capped = capped || r.capped
 	}
 	slices.SortStableFunc(out, func(a, b eventView) int { return b.when.Compare(a.when) })
 	if len(out) > historySize {
 		out = slices.Clip(out[:historySize])
 	}
-	c.at, c.valid, c.events, c.capped = s.now(), true, out, list.Continue != ""
+	c.at, c.valid, c.events, c.capped = s.now(), true, out, capped
 	return out, c.capped, nil
 }
 
@@ -499,4 +549,34 @@ func (s *Server) userEvent(ctx context.Context, ga *v1alpha1.GPUReservation, rea
 	if err := s.recordEvent(ctx, assignmentRef(ga), reason, msg); err != nil {
 		s.log.Warn("recording an event failed", "namespace", ga.Namespace, "object", ga.Name, "reason", reason, "error", err)
 	}
+}
+
+// eventViewOf is the row of event e for the history of kind, false when e is
+// not an event of that kind of this API.
+func eventViewOf(e *corev1.Event, kind string) (eventView, bool) {
+	ours := strings.HasPrefix(e.InvolvedObject.APIVersion, v1alpha1.GroupVersion.Group+"/")
+	if e.InvolvedObject.Kind != kind || !ours {
+		return eventView{}, false
+	}
+	when := e.LastTimestamp.Time
+	if when.IsZero() {
+		when = e.EventTime.Time
+	}
+	if when.IsZero() {
+		when = e.CreationTimestamp.Time
+	}
+	source := e.ReportingController
+	if source == "" {
+		source = e.Source.Component
+	}
+	label := e.InvolvedObject.Namespace + "/" + e.InvolvedObject.Name
+	if kind != kindGPUReservation {
+		label = kind + " " + e.InvolvedObject.Name
+	}
+	return eventView{
+		Type: e.Type, Reason: e.Reason, Message: truncateMessage(e.Message),
+		Namespace: e.InvolvedObject.Namespace, Name: e.InvolvedObject.Name, Object: label,
+		When: when.UTC().Format("2006-01-02 15:04:05 UTC"), Count: max(e.Count, 1), when: when,
+		Source: source, Unverified: source != eventComponent && source != controller.ControllerName,
+	}, true
 }

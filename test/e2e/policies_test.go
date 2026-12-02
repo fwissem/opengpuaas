@@ -49,6 +49,7 @@ var policyNames = []string{
 	"gpureservation-pool-policy",
 	"gpureservation-team-policy",
 	"gpupool-write-protection",
+	"gputeam-write-protection",
 	"controller-restrictions-pods",
 	"controller-restrictions-claims",
 	"controller-restrictions-assignments",

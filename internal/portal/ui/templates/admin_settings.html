@@ -16,6 +16,22 @@
     <dt>Namespaces without a team</dt><dd>{{.WithoutTeam}}</dd>
   </dl>
 </section>
+<section class="card" id="new-pools">
+  <div class="card-title"><h2>New pools</h2></div>
+  {{if .NewPoolsKnown}}
+  <dl class="facts">
+    <dt>New pools are default</dt><dd>{{if .NewPoolsDefault}}<span class="label label-green">New pools are default</span> a pool the controller detects starts open to every team{{else}}<span class="label">New pools are not default</span> a pool the controller detects starts closed until it is granted to a team{{end}}</dd>
+  </dl>
+  {{else}}<p class="muted">The policy parameters cannot be read now, so the setting is not shown; a missing value means that new pools are default.</p>{{end}}
+  <p class="muted">The portal never writes its own configuration: a cluster administrator changes this setting. It applies to pools the controller creates from now on; the Pools page changes a pool that exists.</p>
+  {{if .NewPoolsKnown}}
+  <h3>Operator install</h3>
+  <pre class="snippet">{{.NewPoolsPatch}}</pre>
+  <h3>Kustomize install</h3>
+  <p class="muted">In the data of the policy parameters ConfigMap in your overlay's patch, then apply the overlay:</p>
+  <pre class="snippet">{{.NewPoolsOverlay}}</pre>
+  {{end}}
+</section>
 <section class="card" id="candidate">
   <div class="card-title"><h2>Preview other keys</h2></div>
   <p class="muted">Enter the keys you are considering. Nothing is changed: the next page shows the effect and the command a cluster administrator runs. Leave the organisation key empty to keep organisations off.</p>

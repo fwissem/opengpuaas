@@ -109,6 +109,7 @@ spec:
           - list
           - watch
           - create
+          - update
         - apiGroups:
           - opengpuaas.io
           resources:
@@ -124,6 +125,8 @@ spec:
           - get
           - list
           - watch
+          - create
+          - update
         - apiGroups:
           - opengpuaas.io
           resources:
@@ -544,6 +547,7 @@ spec:
           - gpureservation-policy
           - gpureservation-pool-policy
           - gpureservation-team-policy
+          - gputeam-write-protection
           - pod-access-protection
           - policy-params-protection
           resources:
@@ -566,6 +570,7 @@ spec:
           - gpureservation-policy
           - gpureservation-pool-policy
           - gpureservation-team-policy
+          - gputeam-write-protection
           - pod-access-protection
           - policy-params-protection
           resources:

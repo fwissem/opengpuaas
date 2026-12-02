@@ -34,7 +34,8 @@ var policySettings = map[string][]string{
 	"gpureservation-policy":               nil,
 	"gpureservation-pool-policy":          nil,
 	"gpureservation-team-policy":          {"teamLabel"},
-	"gpupool-write-protection":            {"controllerServiceAccount", "pools"},
+	"gpupool-write-protection":            {"controllerServiceAccount", "pools", "portalServiceAccount"},
+	"gputeam-write-protection":            {"portalServiceAccount"},
 	"controller-restrictions-pods":        {"controllerServiceAccount", "teamLabel", "allocationPodImage", "allocationPodTolerationKeys"},
 	"controller-restrictions-claims":      {"controllerServiceAccount", "teamLabel", "pools"},
 	"controller-restrictions-assignments": {"controllerServiceAccount"},
@@ -134,6 +135,7 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		"controllerServiceAccount": strconv.Quote("system:serviceaccount:opengpuaas:" + dep.Spec.Template.Spec.ServiceAccountName),
 		"pools":                    celStringList(pools),
 		"allocationPodImage":       strconv.Quote(args["allocation-pod-image"]),
+		"portalServiceAccount":     strconv.Quote(portalServiceAccount(t, base)),
 		// The keys of --allocation-pod-tolerations, in the same order.
 		"allocationPodTolerationKeys": celStringList(tolerationKeys),
 		"teamLabel":                   strconv.Quote(teams.DefaultTeamKey),
