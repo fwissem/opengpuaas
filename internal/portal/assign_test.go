@@ -52,9 +52,7 @@ type fakeKube struct {
 	// its write.
 	afterGet func(stored *v1alpha1.GPUReservation)
 
-	// For the Admin view (admin_test.go). clusterWide allows listing the
-	// assignments of every namespace, which only the Admin view does.
-	clusterWide   bool
+	// For the Admin view (admin_test.go).
 	events        []corev1.Event
 	eventsErr     error
 	recorded      []*corev1.Event
@@ -208,9 +206,6 @@ func (k *fakeKube) List(_ context.Context, list client.ObjectList, opts ...clien
 			}
 		}
 	case *v1alpha1.GPUReservationList:
-		if o.Namespace == "" && !k.clusterWide {
-			return errors.New("the portal lists assignments per namespace only")
-		}
 		l.Items = nil
 		for _, a := range k.assignments {
 			if o.Namespace == "" || a.Namespace == o.Namespace {
