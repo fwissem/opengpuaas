@@ -131,6 +131,7 @@ func customSpec() v1alpha1.OpenGPUaaSSpec {
 		MaxDuration:           &metav1.Duration{Duration: 72 * time.Hour},
 		DefaultDuration:       &metav1.Duration{Duration: 8 * time.Hour},
 		ExpiryGrace:           &grace,
+		Idle:                  v1alpha1.OpenGPUaaSIdle{Threshold: &metav1.Duration{Duration: 30 * time.Minute}},
 		Placement: v1alpha1.OpenGPUaaSPlacement{
 			Packing: "none", SerializePerPool: ptr(false), SerializeTimeout: &metav1.Duration{Duration: 10 * time.Minute},
 			PositionPreference: ptr(true),
@@ -275,7 +276,7 @@ func TestRenderAppliesSettings(t *testing.T) {
 	}
 
 	cm := decode[corev1.ConfigMap](t, r.Find("ConfigMap", PolicyParamsConfigMap))
-	wantCM := map[string]string{"pools": pools, "teamLabel": s.TeamLabel, "organisationLabel": s.OrganisationLabel, "newPoolsDefault": "false", "maxDuration": "72h", "controllerServiceAccount": ctrlSA, "portalServiceAccount": portalSA}
+	wantCM := map[string]string{"pools": pools, "teamLabel": s.TeamLabel, "organisationLabel": s.OrganisationLabel, "newPoolsDefault": "false", "maxDuration": "72h", "idleThreshold": "30m", "controllerServiceAccount": ctrlSA, "portalServiceAccount": portalSA}
 	if !reflect.DeepEqual(cm.Data, wantCM) {
 		t.Errorf("parameters %v, want %v", cm.Data, wantCM)
 	}
@@ -357,7 +358,7 @@ func TestConfigMapsCarryOnlyOperatorKeys(t *testing.T) {
 			keys = append(keys, k)
 		}
 		slices.Sort(keys)
-		want := []string{"controllerServiceAccount", "maxDuration", "newPoolsDefault", "organisationLabel", "pools", "portalServiceAccount", "teamLabel"}
+		want := []string{"controllerServiceAccount", "idleThreshold", "maxDuration", "newPoolsDefault", "organisationLabel", "pools", "portalServiceAccount", "teamLabel"}
 		if !slices.Equal(keys, want) {
 			t.Errorf("ConfigMap %s applies keys %v, want %v", u.GetName(), keys, want)
 		}

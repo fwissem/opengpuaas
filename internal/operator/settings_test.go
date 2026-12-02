@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -43,6 +44,8 @@ func TestValidate(t *testing.T) {
 		"org is team":         {func(s *v1alpha1.OpenGPUaaSSpec) { s.TeamLabel, s.OrganisationLabel = "a.io/t", "a.io/t" }, "must differ"},
 		"default over max":    {func(s *v1alpha1.OpenGPUaaSSpec) { s.DefaultDuration = &metav1.Duration{Duration: 100 * time.Hour} }, "at most maxDuration"},
 		"grace too long":      {func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = &metav1.Duration{Duration: 721 * time.Hour} }, "expiryGrace"},
+		"idle too short":      {func(s *v1alpha1.OpenGPUaaSSpec) { s.Idle.Threshold = &metav1.Duration{Duration: 59 * time.Second} }, "idle.threshold"},
+		"idle too long":       {func(s *v1alpha1.OpenGPUaaSSpec) { s.Idle.Threshold = &metav1.Duration{Duration: 721 * time.Hour} }, "idle.threshold"},
 		"bad packing":         {func(s *v1alpha1.OpenGPUaaSSpec) { s.Placement.Packing = "most" }, "packing"},
 		"bad attribute":       {func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Card = "a b" }, "attributes.card"},
 		"bad host":            {func(s *v1alpha1.OpenGPUaaSSpec) { s.Route.Host = "https://x" }, "route.host"},
@@ -270,6 +273,32 @@ func TestNewPoolsDefaultSetting(t *testing.T) {
 		if err := s.Validate("opengpuaas-operator", "apps.example.com"); err != nil {
 			t.Errorf("newPoolsDefault %v refused: %v", v, err)
 		}
+	}
+}
+
+// TestIdleThresholdSetting: absent in the spec is 4h; the spec's value is
+// kept; the parameter ConfigMap carries it as deploy/base writes durations.
+func TestIdleThresholdSetting(t *testing.T) {
+	spec := customSpec()
+	spec.Idle.Threshold = nil
+	if s := FromSpec(spec, Images{}); s.IdleThreshold != 4*time.Hour {
+		t.Errorf("an absent spec.idle.threshold became %s, want 4h", s.IdleThreshold)
+	}
+	spec.Idle.Threshold = &metav1.Duration{Duration: 90 * time.Minute}
+	s := FromSpec(spec, Images{})
+	if s.IdleThreshold != 90*time.Minute {
+		t.Errorf("spec 90m became %s", s.IdleThreshold)
+	}
+	if err := s.Validate("opengpuaas-operator", "apps.example.com"); err != nil {
+		t.Errorf("idle.threshold 90m refused: %v", err)
+	}
+	r, err := Render(s)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	cm := decode[corev1.ConfigMap](t, r.Find("ConfigMap", PolicyParamsConfigMap))
+	if got := cm.Data["idleThreshold"]; got != "1h30m" {
+		t.Errorf("idleThreshold = %q, want 1h30m", got)
 	}
 }
 
