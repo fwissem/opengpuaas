@@ -77,6 +77,10 @@ func (s *Simulated) Read(ctx context.Context, _ time.Duration) (map[Device]Readi
 // percent), else the GPU utilisation; its memory is the framebuffer used
 // (MiB, as bytes), 0 when absent. Other series are ignored.
 func parseSeries(text string, at time.Time) (map[Device]Reading, error) {
+	// The parser needs a final newline, which --from-literal does not write.
+	if text != "" && !strings.HasSuffix(text, "\n") {
+		text += "\n"
+	}
 	p := expfmt.NewTextParser(model.UTF8Validation)
 	families, err := p.TextToMetricFamilies(strings.NewReader(text))
 	if err != nil {
