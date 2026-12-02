@@ -58,7 +58,8 @@ const (
 func newReviewer() *fakeTokenReviewer {
 	return &fakeTokenReviewer{users: map[string]authenticationv1.UserInfo{
 		aliceToken: {Username: "alice", UID: "uid-alice", Groups: []string{"team-a", "system:authenticated:oauth", "system:authenticated"},
-			Extra: map[string]authenticationv1.ExtraValue{scopesExtraKey: {"user:info", "user:check-access"}}},
+			// The scopes of a token the proxy forwards (DefaultRequiredScopes).
+			Extra: map[string]authenticationv1.ExtraValue{scopesExtraKey: {"user:info", "user:check-access", "role:" + LabelerRole + ":*"}}},
 		bobToken: {Username: "bob", Groups: []string{"system:authenticated"}},
 	}}
 }
@@ -129,7 +130,7 @@ func TestAuthenticateTakesTheReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"team-a", "system:authenticated:oauth", "system:authenticated"}
-	if id.UID != "uid-alice" || !slices.Equal(id.Groups, want) || len(id.Extra[scopesExtraKey]) != 2 {
+	if id.UID != "uid-alice" || !slices.Equal(id.Groups, want) || len(id.Extra[scopesExtraKey]) != 3 {
 		t.Fatalf("identity = %+v, want the review's user, UID, groups (as returned) and extra", id)
 	}
 }
@@ -426,6 +427,26 @@ func TestAuthenticateFresh(t *testing.T) {
 	}
 	if r.count() != 2 {
 		t.Fatalf("reviews = %d, want 2", r.count())
+	}
+}
+
+// TestToken: Token gives the forwarded token only as the authenticator
+// reads it (the header, checked), never something else of the request.
+func TestToken(t *testing.T) {
+	t.Parallel()
+	a := NewAuthenticator(newReviewer(), AuthenticatorOptions{})
+	if tok, err := a.Token(tokenRequest(DefaultTokenHeader, aliceToken, "Authorization", "Bearer "+bobToken)); err != nil || tok != aliceToken {
+		t.Errorf("Token = %q, %v; want the header's token", tok, err)
+	}
+	for name, r := range map[string]*http.Request{
+		"none":         tokenRequest(),
+		"bearer only":  tokenRequest("Authorization", "Bearer "+bobToken),
+		"twice":        tokenRequest(DefaultTokenHeader, aliceToken, DefaultTokenHeader, bobToken),
+		"invalid char": tokenRequest(DefaultTokenHeader, "sha256~a b"),
+	} {
+		if tok, err := a.Token(r); !errors.Is(err, ErrUnauthenticated) || tok != "" {
+			t.Errorf("%s: Token = %q, %v; want unauthenticated", name, tok, err)
+		}
 	}
 }
 

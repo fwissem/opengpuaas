@@ -599,7 +599,7 @@ func TestAdminTeamsPagesAreNotFoundForUsers(t *testing.T) {
 	}
 }
 
-func TestAdminNavListsTheFiveTabs(t *testing.T) {
+func TestAdminNavListsTheSixTabs(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
 	body := s.do("GET", "/admin/teams", "root").Body.String()
@@ -608,7 +608,7 @@ func TestAdminNavListsTheFiveTabs(t *testing.T) {
 	for _, m := range regexp.MustCompile(`>([A-Za-z ]+)</a>`).FindAllStringSubmatch(nav, -1) {
 		got = append(got, m[1])
 	}
-	want := []string{"Reservations", "Teams", "Pools", "Settings", "Fragmentation"}
+	want := []string{"Reservations", "Namespaces", "Teams", "Pools", "Settings", "Fragmentation"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("admin tabs %v, want %v", got, want)
 	}
@@ -706,6 +706,29 @@ func TestAdminWritesReportEveryFailureOfTheWritePath(t *testing.T) {
 		}
 		if n := strings.Count(s.logs.String(), `"msg":"an admin write failed"`); n != 1 {
 			t.Errorf("%d log lines for the failure, want 1", n)
+		}
+	})
+	// The portal's own ServiceAccount refused by the cluster is the portal's
+	// failure, not the administrator's: 502, the detail (which names the
+	// ServiceAccount and its RBAC) only in the log.
+	saRefusal := apierrors.NewForbidden(gpuTeamResource, "team-a",
+		errors.New(`User "system:serviceaccount:opengpuaas:opengpuaas-portal" cannot update resource`))
+	t.Run("the ServiceAccount refused, team", func(t *testing.T) {
+		t.Parallel()
+		s := newWriteServer(t)
+		s.kube.updateErr = saRefusal
+		rec := save(s, "team-a")
+		if rec.Code != http.StatusBadGateway || strings.Contains(rec.Body.String(), "serviceaccount") {
+			t.Errorf("a Forbidden of the portal's write: %d, want 502 without the API's text: %s", rec.Code, mainContent(rec.Body.String()))
+		}
+	})
+	t.Run("the ServiceAccount refused, pool", func(t *testing.T) {
+		t.Parallel()
+		s := newWriteServer(t)
+		s.kube.updateErr = saRefusal
+		rec := s.adminPost(t, "/admin/pools/pool-a", "root", poolSave("7", "displayName", "Big", "enabled", "on"), true)
+		if rec.Code != http.StatusBadGateway || strings.Contains(rec.Body.String(), "serviceaccount") {
+			t.Errorf("a Forbidden of the portal's write: %d, want 502 without the API's text: %s", rec.Code, mainContent(rec.Body.String()))
 		}
 	})
 	t.Run("an object appeared", func(t *testing.T) {

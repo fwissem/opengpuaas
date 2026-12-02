@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -78,6 +79,11 @@ type fakeKube struct {
 	updateErr error
 	// writes are the spec writes made, "create GPUTeam/name" or "update GPUPool/name".
 	writes []string
+	// fence and fenceBinding are namespace-label-fence as deploy/base ships
+	// it; fenceMissing makes both absent.
+	fence        *admissionregistrationv1.ValidatingAdmissionPolicy
+	fenceBinding *admissionregistrationv1.ValidatingAdmissionPolicyBinding
+	fenceMissing bool
 }
 
 // newUID returns a UID of the form the API server gives.
@@ -115,6 +121,16 @@ func newFakeKube() *fakeKube {
 			"timedDefault.default": "24h", "timedMaximum.default": "168h",
 			"timedDefault.gold": "12h", "timedMaximum.gold": "12h"},
 	}
+	k.fence = &admissionregistrationv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: fencePolicy},
+		Spec: admissionregistrationv1.ValidatingAdmissionPolicySpec{MatchConstraints: &admissionregistrationv1.MatchResources{
+			ResourceRules: []admissionregistrationv1.NamedRuleWithOperations{{RuleWithOperations: admissionregistrationv1.RuleWithOperations{
+				Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update},
+				Rule:       admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"namespaces"}},
+			}}},
+		}}}
+	k.fenceBinding = &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: fencePolicy},
+		Spec: admissionregistrationv1.ValidatingAdmissionPolicyBindingSpec{PolicyName: fencePolicy,
+			ValidationActions: []admissionregistrationv1.ValidationAction{admissionregistrationv1.Deny}}}
 	return k
 }
 
@@ -158,6 +174,16 @@ func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 		*o = *k.params.DeepCopy()
 	case *v1alpha1.GPUPool, *v1alpha1.GPUTeam:
 		return k.getCluster(key, obj)
+	case *admissionregistrationv1.ValidatingAdmissionPolicy:
+		if k.fenceMissing || k.fence == nil || key.Name != k.fence.Name {
+			return apierrors.NewNotFound(schema.GroupResource{Group: "admissionregistration.k8s.io", Resource: "validatingadmissionpolicies"}, key.Name)
+		}
+		*o = *k.fence.DeepCopy()
+	case *admissionregistrationv1.ValidatingAdmissionPolicyBinding:
+		if k.fenceMissing || k.fenceBinding == nil || key.Name != k.fenceBinding.Name {
+			return apierrors.NewNotFound(schema.GroupResource{Group: "admissionregistration.k8s.io", Resource: "validatingadmissionpolicybindings"}, key.Name)
+		}
+		*o = *k.fenceBinding.DeepCopy()
 	case *v1alpha1.GPUReservation:
 		a, ok := k.assignments[key.Namespace+"/"+key.Name]
 		if !ok {
