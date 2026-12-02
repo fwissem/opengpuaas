@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -457,41 +458,94 @@ func (s *Server) readNamespaces(ctx context.Context, list []Namespace, canList [
 	for i, n := range list {
 		listed[n.Name], reserved[n.Name] = true, canList[i]
 	}
-	var nss corev1.NamespaceList
-	if err := s.kube.List(ctx, &nss); err != nil {
-		s.log.Warn("listing the namespaces failed; the default maximum duration is shown", "error", err)
-	}
-	for i := range nss.Items {
-		if listed[nss.Items[i].Name] {
-			r.namespaces[nss.Items[i].Name] = &nss.Items[i]
+	all := s.clusterListings(ctx)
+	for i := range all.namespaces {
+		if listed[all.namespaces[i].Name] {
+			r.namespaces[all.namespaces[i].Name] = &all.namespaces[i]
 		}
 	}
-	var qs corev1.ResourceQuotaList
-	qErr := s.kube.List(ctx, &qs)
-	if qErr != nil {
-		s.log.Error("reading the namespaces' quotas failed", "error", qErr)
-	}
-	for i := range qs.Items {
-		if listed[qs.Items[i].Namespace] {
-			r.quotas[qs.Items[i].Namespace] = append(r.quotas[qs.Items[i].Namespace], qs.Items[i])
+	for i := range all.quotas {
+		if ns := all.quotas[i].Namespace; listed[ns] {
+			r.quotas[ns] = append(r.quotas[ns], all.quotas[i])
 		}
 	}
-	var gs v1alpha1.GPUReservationList
-	var gErr error
-	if slices.Contains(canList, true) {
-		if gErr = s.kube.List(ctx, &gs); gErr != nil {
-			s.log.Error("listing the namespaces' assignments failed", "error", gErr)
+	for i := range all.reservations {
+		if ns := all.reservations[i].Namespace; reserved[ns] {
+			r.reservations[ns] = append(r.reservations[ns], all.reservations[i])
 		}
 	}
-	for i := range gs.Items {
-		if reserved[gs.Items[i].Namespace] {
-			r.reservations[gs.Items[i].Namespace] = append(r.reservations[gs.Items[i].Namespace], gs.Items[i])
-		}
-	}
+	qErr, gErr := all.quotasErr, all.reservationsErr
 	for _, n := range list {
 		r.quotasErr[n.Name], r.reservationsErr[n.Name] = qErr, gErr
 	}
 	return r
+}
+
+// clusterListings are the cluster-wide lists the namespace pages share above
+// namespaceGetMax namespaces. Read only: every page filters them for its user.
+type clusterListings struct {
+	namespaces      []corev1.Namespace
+	quotas          []corev1.ResourceQuota
+	reservations    []v1alpha1.GPUReservation
+	quotasErr       error
+	reservationsErr error
+}
+
+// listingCache holds the last cluster-wide lists, as historyCache holds the
+// history: one entry, reused for the SAR cache TTL by every page, the mutex
+// held across the read so that concurrent pages share one read. The trade is
+// bytes for calls: the cache holds every namespace's quotas and assignments
+// for that long. A failed read is not kept; a write drops it (mutating).
+type listingCache struct {
+	mu    sync.Mutex
+	at    time.Time
+	valid bool
+	lists clusterListings
+}
+
+// dropListings forgets the cached lists, after a write, so that the next page
+// shows it.
+func (s *Server) dropListings() {
+	s.listings.mu.Lock()
+	s.listings.valid = false
+	s.listings.mu.Unlock()
+}
+
+// clusterListings lists the namespaces, the ResourceQuotas and the
+// GPUReservations of the cluster, reused for the SAR cache TTL. A failure is
+// logged and returned in the error fields; an unreadable namespace list
+// leaves --max-duration.
+func (s *Server) clusterListings(ctx context.Context) clusterListings {
+	c := &s.listings
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if now := s.now(); c.valid && !now.Before(c.at) && now.Sub(c.at) < s.cfg.SARCacheTTL {
+		return c.lists
+	}
+	var l clusterListings
+	var nss corev1.NamespaceList
+	failed := false
+	if err := s.kube.List(ctx, &nss); err != nil {
+		s.log.Warn("listing the namespaces failed; the default maximum duration is shown", "error", err)
+		failed = true
+	}
+	l.namespaces = nss.Items
+	var qs corev1.ResourceQuotaList
+	if l.quotasErr = s.kube.List(ctx, &qs); l.quotasErr != nil {
+		s.log.Error("reading the namespaces' quotas failed", "error", l.quotasErr)
+		failed = true
+	}
+	l.quotas = qs.Items
+	var gs v1alpha1.GPUReservationList
+	if l.reservationsErr = s.kube.List(ctx, &gs); l.reservationsErr != nil {
+		s.log.Error("listing the namespaces' assignments failed", "error", l.reservationsErr)
+		failed = true
+	}
+	l.reservations = gs.Items
+	if !failed {
+		c.at, c.valid, c.lists = s.now(), true, l
+	}
+	return l
 }
 
 // readNamespace reads one namespace into r: the object, its quotas and, when
@@ -499,7 +553,9 @@ func (s *Server) readNamespaces(ctx context.Context, list []Namespace, canList [
 func (s *Server) readNamespace(ctx context.Context, r *namespaceReads, name string, wantReservations bool) {
 	in := client.InNamespace(name)
 	var obj corev1.Namespace
-	if err := s.kube.Get(ctx, client.ObjectKey{Name: name}, &obj); err == nil {
+	if err := s.kube.Get(ctx, client.ObjectKey{Name: name}, &obj); err != nil {
+		s.log.Warn("reading a namespace failed; the default maximum duration is shown", "namespace", name, "error", err)
+	} else {
 		r.namespaces[name] = &obj
 	}
 	var qs corev1.ResourceQuotaList

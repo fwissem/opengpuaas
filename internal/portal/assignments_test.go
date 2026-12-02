@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -118,6 +119,123 @@ func TestNamespacesPageFewNamespaces(t *testing.T) {
 		if lists, gets := lists1-lists0, gets1-gets0; lists != tc.lists || gets != tc.gets {
 			t.Errorf("GET %s made %d lists and %d gets, want %d and %d", tc.path, lists, gets, tc.lists, tc.gets)
 		}
+	}
+}
+
+// addUserNamespaces gives alice n more namespaces, each with a team, a quota
+// and an assignment "res-NN"; alice may list the assignments in all but the
+// first.
+func addUserNamespaces(s testServer, n int) (names []string) {
+	now := s.clk.Now()
+	s.sar.mu.Lock()
+	defer s.sar.mu.Unlock()
+	reader := s.srv.namespaces.reader.(*fakeReader)
+	reader.mu.Lock()
+	defer reader.mu.Unlock()
+	for i := range n {
+		ns := fmt.Sprintf("tt-%02d", i)
+		names = append(names, ns)
+		reader.namespaces = append(reader.namespaces, namespace(ns, teamed(ns)))
+		s.kube.mu.Lock()
+		s.kube.namespaces[ns] = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: teamed(ns)}}
+		s.kube.quotas = append(s.kube.quotas, quota(ns, "gpus", map[string]int64{"pool-a": 1}, nil))
+		s.kube.mu.Unlock()
+		s.sar.rules = append(s.sar.rules, rule{"alice", "list", "", "pods", "", ns})
+		if i > 0 {
+			s.sar.rules = append(s.sar.rules, rule{"alice", "list", "opengpuaas.io", "gpureservations", "", ns})
+		}
+		s.kube.put(reservedAssignment(ns, fmt.Sprintf("res-%02d", i), now.Add(-time.Hour), now.Add(5*time.Hour)))
+	}
+	return names
+}
+
+// TestNamespacesPageListFailures: a failed quota list shows its problem on
+// every namespace, a failed assignment list on the namespaces whose
+// assignments the user may list only, and a namespace whose assignments the
+// user may not list shows none of them; with few namespaces and with many.
+func TestNamespacesPageListFailures(t *testing.T) {
+	t.Parallel()
+	const (
+		quotaProblem       = "The GPU quota of this namespace cannot be read now."
+		assignmentsProblem = "The assignments of this namespace cannot be read now."
+	)
+	for _, extra := range []int{2, 10} {
+		for _, tc := range []struct {
+			name                    string
+			quotaErr, reservedErr   error
+			wantQuotaProblems       int
+			wantAssignmentsProblems int
+		}{
+			// team-b and team-c, and the extra ones; the first extra one is
+			// not listable.
+			{name: "no failure"},
+			{name: "quota list fails", quotaErr: errors.New("quota boom"), wantQuotaProblems: extra + 2},
+			{name: "assignment list fails", reservedErr: errors.New("assignment boom"), wantAssignmentsProblems: extra + 1},
+		} {
+			t.Run(fmt.Sprintf("%d namespaces, %s", extra, tc.name), func(t *testing.T) {
+				t.Parallel()
+				s := newTestServer(t)
+				addUserNamespaces(s, extra)
+				s.kube.mu.Lock()
+				s.kube.quotasListErr, s.kube.reservationsListErr = tc.quotaErr, tc.reservedErr
+				s.kube.mu.Unlock()
+				rec := s.do("GET", "/namespaces", "alice")
+				if rec.Code != http.StatusOK {
+					t.Fatalf("GET /namespaces: %d", rec.Code)
+				}
+				body := rec.Body.String()
+				if n := strings.Count(body, quotaProblem); n != tc.wantQuotaProblems {
+					t.Errorf("%d quota problems, want %d", n, tc.wantQuotaProblems)
+				}
+				if n := strings.Count(body, assignmentsProblem); n != tc.wantAssignmentsProblems {
+					t.Errorf("%d assignment problems, want %d", n, tc.wantAssignmentsProblems)
+				}
+				if strings.Contains(body, "tt-00/res-00") {
+					t.Error("the assignment of a namespace the user may not list is shown")
+				}
+				if tc.reservedErr == nil && !strings.Contains(body, `id="tt-01/res-01"`) {
+					t.Error("the assignment of a listable namespace is missing")
+				}
+			})
+		}
+	}
+}
+
+// TestNamespacesPageManyReadsAreShared: above namespaceGetMax the
+// cluster-wide lists are reused for a short while by every page, so two loads
+// make one set of lists; a write, or the end of the time, drops them.
+func TestNamespacesPageManyReadsAreShared(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	addUserNamespaces(s, namespaceGetMax+2)
+	load := func() int {
+		t.Helper()
+		lists0, _ := s.kube.apiCalls()
+		if rec := s.do("GET", "/namespaces", "alice"); rec.Code != http.StatusOK {
+			t.Fatalf("GET /namespaces: %d", rec.Code)
+		}
+		lists1, _ := s.kube.apiCalls()
+		return lists1 - lists0
+	}
+	if n := load(); n != 3 {
+		t.Fatalf("the first load made %d lists, want 3", n)
+	}
+	if n := load(); n != 0 {
+		t.Errorf("a second load within the time made %d lists, want 0", n)
+	}
+	s.clk.Advance(s.srv.cfg.SARCacheTTL + time.Second)
+	if n := load(); n != 3 {
+		t.Errorf("a load after the time made %d lists, want 3", n)
+	}
+	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20480Mi", "2h", "fresh-gpu"), true)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("POST /assign: %d %s", rec.Code, rec.Body.String())
+	}
+	if n := load(); n != 3 {
+		t.Errorf("a load after a write made %d lists, want 3", n)
+	}
+	if body := s.do("GET", "/namespaces", "alice").Body.String(); !strings.Contains(body, `id="team-b/fresh-gpu"`) {
+		t.Error("the page does not show the assignment just made")
 	}
 }
 

@@ -53,12 +53,15 @@ type fakeKube struct {
 	afterGet func(stored *v1alpha1.GPUReservation)
 
 	// For the Admin view (admin_test.go).
-	events        []corev1.Event
-	eventsErr     error
-	recorded      []*corev1.Event
-	quotaPatches  []string
-	quotasDeleted []client.DeleteOptions
-	listOpts      []*client.ListOptions
+	events    []corev1.Event
+	eventsErr error
+	// quotasListErr and reservationsListErr fail the lists of those kinds.
+	quotasListErr       error
+	reservationsListErr error
+	recorded            []*corev1.Event
+	quotaPatches        []string
+	quotasDeleted       []client.DeleteOptions
+	listOpts            []*client.ListOptions
 	// gets counts the Get calls, of any kind; paramGets those of the
 	// policy parameters.
 	gets      int
@@ -199,6 +202,9 @@ func (k *fakeKube) List(_ context.Context, list client.ObjectList, opts ...clien
 	k.listOpts = append(k.listOpts, o)
 	switch l := list.(type) {
 	case *corev1.ResourceQuotaList:
+		if k.quotasListErr != nil {
+			return k.quotasListErr
+		}
 		l.Items = nil
 		for _, q := range k.quotas {
 			if o.Namespace == "" || q.Namespace == o.Namespace {
@@ -206,6 +212,9 @@ func (k *fakeKube) List(_ context.Context, list client.ObjectList, opts ...clien
 			}
 		}
 	case *v1alpha1.GPUReservationList:
+		if k.reservationsListErr != nil {
+			return k.reservationsListErr
+		}
 		l.Items = nil
 		for _, a := range k.assignments {
 			if o.Namespace == "" || a.Namespace == o.Namespace {

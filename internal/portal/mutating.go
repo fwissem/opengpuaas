@@ -159,6 +159,8 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.refuseStale(w, r.WithContext(auth.WithIdentity(r.Context(), id)))
 		return
 	}
+	// A write, even one that failed half way, may change what the pages list.
+	defer s.dropListings()
 	m.h(w, r.WithContext(auth.WithIdentity(r.Context(), id)), id, freshView{checker: s.checker, namespaces: s.namespaces})
 }
 
