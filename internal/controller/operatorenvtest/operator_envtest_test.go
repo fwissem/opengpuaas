@@ -1336,7 +1336,7 @@ func testPoolChange(t *testing.T) {
 }
 
 func testDeleteRefused(t *testing.T) {
-	tenant := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant-a", Labels: map[string]string{operator.DefaultTeamLabel: "tenant-a"}}}
+	tenant := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant-a", Labels: map[string]string{operator.DefaultTeamLabel: "tenant-a", operator.DefaultLevelLabel: "default"}}}
 	if err := admin.Create(ctx, tenant); err != nil {
 		t.Fatal(err)
 	}

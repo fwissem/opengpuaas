@@ -79,7 +79,8 @@ func randomSuffix(t *testing.T) string {
 }
 
 // newNamespace creates a namespace, with a team when teamed (its own name as
-// the team) and a service level (testLevel unless one is given), with a quota
+// the team), and a service level either way (testLevel unless one is given:
+// a team given later then admits it), with a quota
 // of 100 devices for each pool (access is the quota). envtest has no namespace
 // controller, so namespaces are not deleted afterwards.
 func newNamespace(t *testing.T, teamed bool, level ...string) string {
@@ -94,13 +95,13 @@ func newNamespace(t *testing.T, teamed bool, level ...string) string {
 // to any pool.
 func newNamespaceWithoutPools(t *testing.T, teamed bool, level ...string) string {
 	t.Helper()
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ga-" + randomSuffix(t)}}
+	lvl := testLevel
+	if len(level) > 0 {
+		lvl = level[0]
+	}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ga-" + randomSuffix(t), Labels: map[string]string{testLevelLabel: lvl}}}
 	if teamed {
-		lvl := testLevel
-		if len(level) > 0 {
-			lvl = level[0]
-		}
-		ns.Labels = map[string]string{testTeamLabel: ns.Name, testLevelLabel: lvl}
+		ns.Labels[testTeamLabel] = ns.Name
 	}
 	if err := k8sClient.Create(testCtx(t), ns); err != nil {
 		t.Fatalf("create namespace: %v", err)
@@ -964,7 +965,7 @@ func admitLater(t *testing.T, name string) (*v1alpha1.GPUReservation, func()) {
 		if err := k8sClient.Get(ctx, client.ObjectKey{Name: ns}, &obj); err != nil {
 			t.Fatal(err)
 		}
-		obj.Labels = map[string]string{testTeamLabel: ns}
+		obj.Labels = map[string]string{testTeamLabel: ns, testLevelLabel: testLevel}
 		if err := k8sClient.Update(ctx, &obj); err != nil {
 			t.Fatalf("give the namespace a team: %v", err)
 		}
