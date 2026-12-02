@@ -1284,7 +1284,8 @@ func (g namespaceGetter) Get(_ context.Context, _ client.ObjectKey, obj client.O
 // positive by admit and leaves the expiry alone in applyDuration, never a
 // nil dereference.
 func TestDurationAbsent(t *testing.T) {
-	ns := corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{testTeamKey: "ns"}}}
+	ns := corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns",
+		Labels: map[string]string{testTeamKey: "ns", testLevelLabel: testLevel}}}
 	r := &GPUReservationReconciler{
 		client:        namespaceGetter{ns: ns},
 		teamPublisher: NewTeamPublisher(nil, nil, types.NamespacedName{}),

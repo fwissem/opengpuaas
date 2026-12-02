@@ -1350,7 +1350,10 @@ func testPoolChange(t *testing.T) {
 }
 
 func testDeleteRefused(t *testing.T) {
-	tenant := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant-a", Labels: map[string]string{operator.DefaultTeamLabel: "tenant-a"}}}
+	// A team and the first level: without a level gpureservation-policy
+	// refuses the reservation (rule a3).
+	tenant := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant-a",
+		Labels: map[string]string{operator.DefaultTeamLabel: "tenant-a", operator.DefaultLevelLabel: "default"}}}
 	if err := admin.Create(ctx, tenant); err != nil {
 		t.Fatal(err)
 	}

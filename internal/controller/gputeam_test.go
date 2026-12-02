@@ -246,7 +246,8 @@ func TestGPUTeamKeyChangeRepublishes(t *testing.T) {
 	}
 	c := teamNamespace(t, map[string]string{newKey: team})
 	waitForTeam(t, team, "last valid keys kept", listsExactly(b, c))
-	if k, ok := testReconciler.teamPublisher.Keys(); !ok || k != (teams.Keys{Team: newKey, Org: orgKey}) {
+	want := teams.Keys{Team: newKey, Org: orgKey, Level: testLevelLabel}
+	if k, ok := testReconciler.teamPublisher.Keys(); !ok || k != want {
 		t.Errorf("keys %+v", k)
 	}
 
