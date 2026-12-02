@@ -313,6 +313,12 @@ func (a *Authenticator) authenticate(r *http.Request, fresh bool) (Identity, err
 	return id, nil
 }
 
+// Token returns the request's access token as the authenticator reads and
+// checks it. The portal calls it only after AuthenticateFresh accepted the
+// request, to write a namespace's labels with the administrator's own token
+// (decision 24). The caller must not store or log it.
+func (a *Authenticator) Token(r *http.Request) (string, error) { return a.token(r) }
+
 // token reads the access token from the token header or, when allowed and
 // the header is absent, from a bearer Authorization header.
 func (a *Authenticator) token(r *http.Request) (string, error) {

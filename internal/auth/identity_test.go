@@ -430,6 +430,26 @@ func TestAuthenticateFresh(t *testing.T) {
 	}
 }
 
+// TestToken: Token gives the forwarded token only as the authenticator
+// reads it (the header, checked), never something else of the request.
+func TestToken(t *testing.T) {
+	t.Parallel()
+	a := NewAuthenticator(newReviewer(), AuthenticatorOptions{})
+	if tok, err := a.Token(tokenRequest(DefaultTokenHeader, aliceToken, "Authorization", "Bearer "+bobToken)); err != nil || tok != aliceToken {
+		t.Errorf("Token = %q, %v; want the header's token", tok, err)
+	}
+	for name, r := range map[string]*http.Request{
+		"none":         tokenRequest(),
+		"bearer only":  tokenRequest("Authorization", "Bearer "+bobToken),
+		"twice":        tokenRequest(DefaultTokenHeader, aliceToken, DefaultTokenHeader, bobToken),
+		"invalid char": tokenRequest(DefaultTokenHeader, "sha256~a b"),
+	} {
+		if tok, err := a.Token(r); !errors.Is(err, ErrUnauthenticated) || tok != "" {
+			t.Errorf("%s: Token = %q, %v; want unauthenticated", name, tok, err)
+		}
+	}
+}
+
 func TestIdentityKey(t *testing.T) {
 	t.Parallel()
 	a := Identity{User: "alice", Groups: []string{"system:authenticated"}}

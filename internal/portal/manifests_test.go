@@ -985,12 +985,22 @@ func TestPortalRole(t *testing.T) {
 		// its spec (step 6d): never delete or status.
 		"opengpuaas.io/gputeams":               {"get", "list", "watch", "create", "update"},
 		"oauth.openshift.io/oauthaccesstokens": {"get"},
+		// The Namespaces page reads namespace-label-fence and its binding by
+		// name before each label write (decision 24, O2); the only rule with
+		// resource names.
+		"admissionregistration.k8s.io/validatingadmissionpolicies":        {"get"},
+		"admissionregistration.k8s.io/validatingadmissionpolicybindings": {"get"},
 	}
 	banned := []string{"pods", "secrets", "configmaps", "resourceclaims", "resourceclaimtemplates", "resourcequotas"}
 	got := map[string][]string{}
 	for _, rule := range role.Rules {
-		if len(rule.NonResourceURLs) > 0 || len(rule.ResourceNames) > 0 {
+		fence := slices.Equal(rule.APIGroups, []string{"admissionregistration.k8s.io"}) &&
+			slices.Equal(rule.ResourceNames, []string{fencePolicy})
+		if len(rule.NonResourceURLs) > 0 || (len(rule.ResourceNames) > 0 && !fence) {
 			t.Errorf("rule %+v: no non-resource URLs or resource names expected", rule)
+		}
+		if slices.Contains(rule.APIGroups, "admissionregistration.k8s.io") && !fence {
+			t.Errorf("rule %+v: the portal may read namespace-label-fence only, by name", rule)
 		}
 		for _, v := range rule.Verbs {
 			if strings.Contains(v, "*") {

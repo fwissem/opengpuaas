@@ -159,10 +159,7 @@ func (s *Server) adminRefuse(
 }
 
 // commitAdmin writes obj, a Create when create is set, else an Update, and
-// writes the refusal and returns false when the API does not take it: a
-// conflict (the object moved since the page was read, or exists already) is
-// 409, a refusal of the CRD 422 with its words, a missing object 404, any
-// other failure the 502 page. The detail of the last is logged, not shown.
+// answers as adminWritten does.
 func (s *Server) commitAdmin(
 	w http.ResponseWriter, r *http.Request, id auth.Identity, obj client.Object, create bool, back, backText string,
 ) bool {
@@ -172,6 +169,20 @@ func (s *Server) commitAdmin(
 	} else {
 		err = s.kube.Update(r.Context(), obj)
 	}
+	return s.adminWritten(w, r, id, err, obj, back, backText)
+}
+
+// adminWritten tells whether an administrator's write, which returned err,
+// was made, and otherwise writes the refusal: a conflict (the object moved
+// since the page was read, or exists already: obj names it) is 409, a
+// refusal of the CRD or of a policy 422 with its words, a refusal of the
+// API's authorization or a policy's Forbidden 403 with its words (the
+// portal's fresh review allowed the write, so a token scope or a policy
+// refused it: logged), a missing object 404, any other failure the 502 page.
+// The detail of the last is logged, not shown.
+func (s *Server) adminWritten(
+	w http.ResponseWriter, r *http.Request, id auth.Identity, err error, obj client.Object, back, backText string,
+) bool {
 	switch {
 	case err == nil:
 		return true
@@ -180,13 +191,13 @@ func (s *Server) commitAdmin(
 	case apierrors.IsConflict(err):
 		s.adminRefuse(w, r, id, back, backText, http.StatusConflict, changedTitle, changedAdminText)
 	case apierrors.IsInvalid(err):
-		msg := err.Error()
-		var st apierrors.APIStatus
-		if errors.As(err, &st) {
-			msg = st.Status().Message
-		}
 		s.adminRefuse(w, r, id, back, backText, http.StatusUnprocessableEntity, invalidTitle,
-			"The cluster did not accept the values: "+shorten(msg, maxInvalidMessage))
+			"The cluster did not accept the values: "+apiMessage(err))
+	case apierrors.IsForbidden(err):
+		s.log.Warn("an admin write was refused by the cluster", "path", r.URL.Path, "user", id.User,
+			"reason", apierrors.ReasonForError(err), "message", apiMessage(err))
+		s.adminRefuse(w, r, id, back, backText, http.StatusForbidden, "Change refused",
+			"The cluster refused the change: "+apiMessage(err)+". Nothing was changed.")
 	case apierrors.IsNotFound(err):
 		s.refuseNotFound(w, r)
 	default:
@@ -194,6 +205,16 @@ func (s *Server) commitAdmin(
 		s.refuseWriteFailed(w, r, "bad gateway", err)
 	}
 	return false
+}
+
+// apiMessage is the message of an API refusal, cut to maxInvalidMessage.
+func apiMessage(err error) string {
+	msg := err.Error()
+	var st apierrors.APIStatus
+	if errors.As(err, &st) {
+		msg = st.Status().Message
+	}
+	return shorten(msg, maxInvalidMessage)
 }
 
 // refuseBadForm answers 400 for a form that cannot be read.

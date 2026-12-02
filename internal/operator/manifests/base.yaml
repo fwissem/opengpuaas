@@ -1499,6 +1499,15 @@ rules:
   verbs:
   - list
   - create
+- apiGroups:
+  - admissionregistration.k8s.io
+  resourceNames:
+  - namespace-label-fence
+  resources:
+  - validatingadmissionpolicies
+  - validatingadmissionpolicybindings
+  verbs:
+  - get
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

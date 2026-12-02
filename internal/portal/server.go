@@ -127,11 +127,14 @@ type Server struct {
 	listings listingCache
 	// listingKeys are the keys of the namespace listings (listingTeamKeys).
 	listingKeys keysCache
-	now         func() time.Time
-	pages       map[string]*template.Template
-	static      fs.FS
-	log         *slog.Logger
-	api         map[string]http.HandlerFunc
+	// patchNamespace writes a namespace's labels with an administrator's
+	// own token (the Namespaces page); nil writes none.
+	patchNamespace NamespacePatcher
+	now            func() time.Time
+	pages          map[string]*template.Template
+	static         fs.FS
+	log            *slog.Logger
+	api            map[string]http.HandlerFunc
 	// writes maps "METHOD /path" to a handler made by mutating.
 	writes map[string]http.Handler
 }
@@ -175,6 +178,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeAdminTeam:            s.handleAdminTeamPage,
 		routeAdminSettings:        s.handleAdminSettingsPage,
 		routeAdminSettingsPreview: s.handleAdminSettingsPreview,
+		routeAdminNamespaces:      s.handleAdminNamespacesPage,
 	}
 	// Every state-changing route, each through s.mutating (s.mutatingAdmin
 	// for the Admin view).
@@ -192,6 +196,9 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		http.MethodPost + " " + routeAdminTeamPoolReset: s.mutatingAdmin(s.handleAdminTeamPoolReset),
 		http.MethodPost + " " + routeAdminTeamPoolsOff:  s.mutatingAdmin(s.handleAdminTeamPoolsOff),
 		http.MethodPost + " " + routeAdminTeamPoolsOn:   s.mutatingAdmin(s.handleAdminTeamPoolsOn),
+		// The Namespaces page: a namespace's labels, written with the
+		// administrator's own token (decision 24).
+		http.MethodPost + " " + routeAdminNamespace: s.mutatingAdmin(s.handleAdminNamespaceSave),
 	}
 	return s, nil
 }

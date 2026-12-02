@@ -168,6 +168,9 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("pages: %w", err)
 	}
+	// The Namespaces page writes with the administrator's own token, through
+	// a client that carries none of the ServiceAccount's credentials.
+	srv.SetNamespacePatcher(portal.UserNamespacePatcher(restCfg))
 
 	var certs, metricsCerts *certwatcher.CertWatcher
 	if cfg.TLSCertFile != "" {

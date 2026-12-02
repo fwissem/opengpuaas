@@ -599,7 +599,7 @@ func TestAdminTeamsPagesAreNotFoundForUsers(t *testing.T) {
 	}
 }
 
-func TestAdminNavListsTheFiveTabs(t *testing.T) {
+func TestAdminNavListsTheSixTabs(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
 	body := s.do("GET", "/admin/teams", "root").Body.String()
@@ -608,7 +608,7 @@ func TestAdminNavListsTheFiveTabs(t *testing.T) {
 	for _, m := range regexp.MustCompile(`>([A-Za-z ]+)</a>`).FindAllStringSubmatch(nav, -1) {
 		got = append(got, m[1])
 	}
-	want := []string{"Reservations", "Teams", "Pools", "Settings", "Fragmentation"}
+	want := []string{"Reservations", "Namespaces", "Teams", "Pools", "Settings", "Fragmentation"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("admin tabs %v, want %v", got, want)
 	}

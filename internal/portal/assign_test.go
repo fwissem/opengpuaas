@@ -78,6 +78,9 @@ type fakeKube struct {
 	updateErr error
 	// writes are the spec writes made, "create GPUTeam/name" or "update GPUPool/name".
 	writes []string
+	// fenceMissing makes namespace-label-fence (policy and binding) absent;
+	// it is present otherwise.
+	fenceMissing bool
 }
 
 // newUID returns a UID of the form the API server gives.
@@ -110,7 +113,8 @@ func newFakeKube() *fakeKube {
 	}
 	k.params = &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "opengpuaas", Name: "opengpuaas-policy-params"},
-		Data:       map[string]string{"maxDuration": "168h", "pools": "pool-a,pool-b", teams.ParamTeamLabel: teams.DefaultTeamKey},
+		Data: map[string]string{"maxDuration": "168h", "pools": "pool-a,pool-b", teams.ParamTeamLabel: teams.DefaultTeamKey,
+			teams.ParamLevelLabel: teams.DefaultLevelKey, teams.ParamLevels: "default,gold,premium"},
 	}
 	return k
 }
@@ -155,6 +159,16 @@ func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 		*o = *k.params.DeepCopy()
 	case *v1alpha1.GPUPool, *v1alpha1.GPUTeam:
 		return k.getCluster(key, obj)
+	case *metav1.PartialObjectMetadata:
+		gvk := o.GroupVersionKind()
+		if gvk.Group != "admissionregistration.k8s.io" || key.Name != fencePolicy ||
+			(gvk.Kind != "ValidatingAdmissionPolicy" && gvk.Kind != "ValidatingAdmissionPolicyBinding") {
+			return fmt.Errorf("unexpected metadata get of %s %s", gvk, key.Name)
+		}
+		if k.fenceMissing {
+			return apierrors.NewNotFound(schema.GroupResource{Group: gvk.Group, Resource: gvk.Kind}, key.Name)
+		}
+		o.Name = key.Name
 	case *v1alpha1.GPUReservation:
 		a, ok := k.assignments[key.Namespace+"/"+key.Name]
 		if !ok {

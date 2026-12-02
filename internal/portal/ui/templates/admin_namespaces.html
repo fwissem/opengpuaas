@@ -1,0 +1,74 @@
+{{define "title"}}Admin: namespaces - OpenGPUaaS{{end}}
+{{define "content"}}
+<div class="page-header">
+  <h1>Admin view</h1>
+  <p class="muted">Every namespace with its team, organisation and GPU service level. A save changes the namespace's labels with your own cluster rights: it needs patch on namespaces, which a cluster administrator has. The portal itself cannot change a namespace.</p>
+</div>
+{{template "adminnav" .AdminSection}}
+{{$csrf := $.CSRF}}{{$field := $.CSRFField}}
+{{with .AdminN}}
+{{if .Move}}{{with .Move}}
+<section class="card">
+  <h2>Move namespace {{.Namespace}} to team {{.Team}}?</h2>
+  <div class="alert alert-warning" role="alert">This moves {{.HeldText}} from team {{if .From}}{{.From}}{{else}}none{{end}} to team {{.Team}}. Nothing running is stopped: the reservations keep running to their end and are flagged as moved, and they cannot be renewed while the namespace is not in the team they started in.</div>
+  <form method="post" action="/admin/namespaces/{{.Namespace}}" class="form">
+    <input type="hidden" name="{{$field}}" value="{{$csrf}}">
+    <input type="hidden" name="resourceVersion" value="{{.Version}}">
+    <input type="hidden" name="team" value="{{.Team}}">
+    {{if .OrgSent}}<input type="hidden" name="organisation" value="{{.Org}}">{{end}}
+    <input type="hidden" name="level" value="{{.Level}}">
+    <div class="field choice">
+      <input type="checkbox" id="confirm-move" name="confirmMove" value="yes" required>
+      <label for="confirm-move">I have read this and want to move the reservations</label>
+    </div>
+    <div class="actions">
+      <button type="submit" class="btn btn-primary">Save</button>
+      <a class="btn btn-secondary" href="/admin/namespaces">Cancel</a>
+    </div>
+  </form>
+</section>
+{{end}}{{else}}
+{{if not .CanWrite}}<div class="alert alert-info" role="status" id="ns-read-only">You can see the labels but not change them: changing a namespace's labels needs patch on namespaces, which a cluster administrator has. A cluster administrator runs, for example: <code>oc label namespace NAME {{.TeamKey}}=TEAM {{.LevelKey}}=LEVEL --overwrite</code></div>{{end}}
+<section class="card">
+  <div class="card-title"><h2>Namespaces</h2><span class="muted">{{.Rows.Total}} · system namespaces are not listed</span></div>
+  {{if .Rows.Capped}}<p class="muted">Showing the first {{.Rows.Cap}} of {{.Rows.Total}}.</p>{{end}}
+  <datalist id="known-teams">{{range .Teams}}<option value="{{.}}">{{end}}</datalist>
+  <table class="table" id="namespaces">
+    <thead><tr><th scope="col">Namespace</th><th scope="col">Team</th>{{if .OrgKey}}<th scope="col">Organisation</th>{{end}}<th scope="col">Level</th><th scope="col">Reservations held</th><th scope="col">Change</th></tr></thead>
+    <tbody>
+    {{$page := .}}
+    {{range .Rows.Rows}}
+      <tr id="ns-{{.Name}}">
+        <th scope="row">{{.Name}}{{if .Last}}<div class="muted">{{.Last}}</div>{{end}}</th>
+        <td>{{if .Team}}{{.Team}}{{else}}<span class="label label-orange">No team</span>{{end}}</td>
+        {{if $page.OrgKey}}<td>{{.Org}}</td>{{end}}
+        <td>{{if .Level}}{{.Level}}{{else}}<span class="label label-red">No level</span>{{end}}</td>
+        <td class="num">{{.Held}}</td>
+        <td>
+          <form method="post" action="/admin/namespaces/{{.Name}}" class="inline-form">
+            <input type="hidden" name="{{$field}}" value="{{$csrf}}">
+            <input type="hidden" name="resourceVersion" value="{{.Version}}">
+            <fieldset{{if not $page.CanWrite}} disabled{{end}}>
+              <label for="team-{{.Name}}">Team of {{.Name}}</label>
+              <input type="text" id="team-{{.Name}}" name="team" value="{{.Team}}" list="known-teams" maxlength="63" size="12" required>
+              {{if $page.OrgKey}}<label for="org-{{.Name}}">Organisation of {{.Name}}</label>
+              <input type="text" id="org-{{.Name}}" name="organisation" value="{{.Org}}" maxlength="63" size="10" placeholder="none">{{end}}
+              <label for="level-{{.Name}}">Level of {{.Name}}</label>
+              <select id="level-{{.Name}}" name="level">{{$level := .Level}}
+                {{if not .Level}}<option value="" selected>No level</option>{{end}}
+                {{range $page.Levels}}<option value="{{.}}"{{if eq . $level}} selected{{end}}>{{.}}</option>{{end}}
+              </select>
+              <button type="submit" class="btn btn-primary">Save</button>
+            </fieldset>
+          </form>
+        </td>
+      </tr>
+    {{else}}
+      <tr><td colspan="6" class="muted">No namespace.</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+</section>
+{{end}}
+{{end}}
+{{end}}
