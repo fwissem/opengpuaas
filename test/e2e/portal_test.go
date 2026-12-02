@@ -946,7 +946,11 @@ func lookTool(env, def string) (string, error) {
 	}
 	p, err := exec.LookPath(name)
 	if err != nil {
-		return "", fmt.Errorf("%s (%s) not found: put it on the PATH or set %s to its path: %w", def, name, env, err)
+		shown := def
+		if name != def {
+			shown = def + " (" + name + ")"
+		}
+		return "", fmt.Errorf("%s not found: put it on the PATH or set %s to its path: %w", shown, env, err)
 	}
 	return p, nil
 }
