@@ -6,8 +6,8 @@
 #    as whoever may escalate ClusterRoles). A role that grants
 #    gpupools/status to anyone else does not make them a writer;
 #  - the controller creates the GPUPool of a pool it offers, with the
-#    defaults only: a name in its pool list, switched on, no display name,
-#    no team quota (the controller never sets a limit; default is either
+#    defaults only: a name in its pool list, switched on, Sliced, no display
+#    name, no team quota (the controller never sets a limit; default is either
 #    value, the newPoolsDefault setting), no owner reference (the garbage
 #    collector would delete a pool switched off, which the controller
 #    recreates switched on) and no finalizer.
@@ -77,6 +77,7 @@ spec:
     - expression: >-
         !variables.isController || variables.isStatus || request.operation != "CREATE" ||
         (object.metadata.name in variables.pools && object.spec.enabled == true &&
+        (!has(object.spec.mode) || object.spec.mode == "Sliced") &&
         (!has(object.spec.displayName) || object.spec.displayName == "") &&
         !has(object.spec.teamQuota) &&
         !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers))

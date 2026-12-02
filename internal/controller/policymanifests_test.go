@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/yaml"
 
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -374,6 +375,31 @@ func TestControllerClusterRoleHasNoDeleteCollection(t *testing.T) {
 	}
 	if !deletesAssignments {
 		t.Errorf("ClusterRole %s does not grant delete on gpureservations (deletion after expiry)", role.Name)
+	}
+}
+
+// TestPolicyMaxWholeCardsPinned: the literal maxWholeCards of
+// controller-restrictions-claims and gpureservation-pool-policy is
+// v1alpha1.MaxWholeCards, the CRD's bound on spec.cards.
+func TestPolicyMaxWholeCardsPinned(t *testing.T) {
+	for _, name := range []string{"controller-restrictions-claims", "gpureservation-pool-policy"} {
+		objs, err := decodeManifests(filepath.Join("..", "..", "deploy", "base", "policies", name+".yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		for _, o := range objs {
+			if p, ok := o.(*admissionregistrationv1.ValidatingAdmissionPolicy); ok {
+				for _, v := range p.Spec.Variables {
+					if v.Name == "maxWholeCards" {
+						got = v.Expression
+					}
+				}
+			}
+		}
+		if want := strconv.Itoa(v1alpha1.MaxWholeCards); got != want {
+			t.Errorf("%s maxWholeCards = %q, want %s (v1alpha1.MaxWholeCards)", name, got, want)
+		}
 	}
 }
 
