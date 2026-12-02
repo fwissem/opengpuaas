@@ -275,25 +275,36 @@ func TestPoolSharingSafe(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			for _, st := range []v1alpha1.GPUPoolStatus{
-				listedStatus(gpuPool("pool-x", "", 4), c.pool),
-				protectedStatus(gpuPool("pool-x", "", 4), c.pool),
-			} {
-				condition(t, st, v1alpha1.PoolConditionSharingSafe, c.status, c.reason)
-				got := meta.FindStatusCondition(st.Conditions, v1alpha1.PoolConditionSharingSafe)
-				if got.ObservedGeneration != 4 {
-					t.Errorf("observedGeneration %d, want 4", got.ObservedGeneration)
-				}
-				for _, w := range c.wantInText {
-					if !strings.Contains(got.Message, w) {
-						t.Errorf("message %q lacks %q", got.Message, w)
-					}
-				}
-				if strings.Contains(got.Message, "node") || strings.Contains(got.Message, "d-0") {
-					t.Errorf("message %q names a node or a device", got.Message)
+			st := listedStatus(gpuPool("pool-x", "", 4), c.pool)
+			condition(t, st, v1alpha1.PoolConditionSharingSafe, c.status, c.reason)
+			got := meta.FindStatusCondition(st.Conditions, v1alpha1.PoolConditionSharingSafe)
+			if got.ObservedGeneration != 4 {
+				t.Errorf("observedGeneration %d, want 4", got.ObservedGeneration)
+			}
+			for _, w := range c.wantInText {
+				if !strings.Contains(got.Message, w) {
+					t.Errorf("message %q lacks %q", got.Message, w)
 				}
 			}
+			if strings.Contains(got.Message, "node") || strings.Contains(got.Message, "d-0") {
+				t.Errorf("message %q names a node or a device", got.Message)
+			}
 		})
+	}
+
+	// Inside the start-up grace the driver has shown nothing: an empty
+	// inventory is no evidence of safety. The stored condition stays (False
+	// keeps its reason and message), and none stored stays none.
+	prot := gpuPool("pool-x", "", 4)
+	prot.Status = listedStatus(prot, shared)
+	stored := meta.FindStatusCondition(prot.Status.Conditions, v1alpha1.PoolConditionSharingSafe)
+	st := protectedStatus(prot, fakePool(t))
+	condition(t, st, v1alpha1.PoolConditionSharingSafe, metav1.ConditionFalse, v1alpha1.PoolReasonSharedDevices)
+	if got := meta.FindStatusCondition(st.Conditions, v1alpha1.PoolConditionSharingSafe); got.Message != stored.Message {
+		t.Errorf("message %q, want the stored %q", got.Message, stored.Message)
+	}
+	if got := meta.FindStatusCondition(protectedStatus(gpuPool("pool-x", "", 4), fakePool(t)).Conditions, v1alpha1.PoolConditionSharingSafe); got != nil {
+		t.Errorf("a protected pool with nothing stored gets SharingSafe: %+v", got)
 	}
 
 	// No class, no judgement; an unlisted pool has none either.

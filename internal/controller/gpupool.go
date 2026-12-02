@@ -102,7 +102,14 @@ func buildListedStatus(obj *v1alpha1.GPUPool, inv *inventory.Pool, keepFigures b
 			v1alpha1.PoolReasonSlicesSeen, v1alpha1.PoolReasonNoDevices, "the driver publishes no device with a size for the pool", gen),
 		poolCondition(v1alpha1.PoolConditionListed, true, v1alpha1.PoolReasonInPoolList, "", "", gen),
 	}
-	if inv != nil {
+	switch stored := meta.FindStatusCondition(obj.Status.Conditions, v1alpha1.PoolConditionSharingSafe); {
+	case keepFigures:
+		// The driver has shown nothing yet: its devices are unknown, so an
+		// empty inventory must not turn a stored False into True.
+		if stored != nil {
+			conds = append(conds, *stored)
+		}
+	case inv != nil:
 		conds = append(conds, sharingCondition(obj.Name, inv, gen))
 	}
 	st.Conditions = withConditions(obj.Status.Conditions, conds...)
@@ -115,18 +122,17 @@ func buildListedStatus(obj *v1alpha1.GPUPool, inv *inventory.Pool, keepFigures b
 // class or counts devices; it never names a node or a device. Nothing is
 // refused at run time: the condition and preflight check 17 are the signal.
 func sharingCondition(class string, inv *inventory.Pool, gen int64) metav1.Condition {
-	var msg string
+	var reason, msg string
 	switch {
 	case inv.ClassHasConfig && inv.SharedDevices > 0:
+		reason = v1alpha1.PoolReasonDriverConfig
 		msg = fmt.Sprintf("the DeviceClass %s carries a device configuration, and %s of its driver allow multiple allocations", class, devicesText(inv.SharedDevices))
 	case inv.ClassHasConfig:
+		reason = v1alpha1.PoolReasonDriverConfig
 		msg = fmt.Sprintf("the DeviceClass %s carries a device configuration (time-slicing or MPS, for instance)", class)
 	case inv.SharedDevices > 0:
+		reason = v1alpha1.PoolReasonSharedDevices
 		msg = fmt.Sprintf("%s of the driver allow multiple allocations, so one device could be shared by claims of different teams", devicesText(inv.SharedDevices))
-	}
-	reason := v1alpha1.PoolReasonSharedDevices
-	if inv.ClassHasConfig {
-		reason = v1alpha1.PoolReasonDriverConfig
 	}
 	return poolCondition(v1alpha1.PoolConditionSharingSafe, msg == "", v1alpha1.PoolReasonSharingSafe, reason, msg, gen)
 }
