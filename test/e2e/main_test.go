@@ -34,6 +34,19 @@ func TestMain(m *testing.M) {
 }
 
 func run(m *testing.M) int {
+	// The whole suite needs these; failing here beats scenarios that skip and
+	// leave the run green. Only TestOLMInstall may skip (without E2E_OLM).
+	if os.Getenv(passwordEnv) == "" {
+		fmt.Fprintf(os.Stderr, "e2e: %s is not set: export it as the password of %s and %s\n", passwordEnv, testUser, adminTestUser)
+		return 1
+	}
+	for _, tool := range [][2]string{{ocEnv, "oc"}, {bashEnv, "bash"}} {
+		if _, err := lookTool(tool[0], tool[1]); err != nil {
+			fmt.Fprintf(os.Stderr, "e2e: %v\n", err)
+			return 1
+		}
+	}
+
 	// The default loading rules honour the KUBECONFIG environment variable.
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	cc := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{})
