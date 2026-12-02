@@ -194,6 +194,14 @@ spec:
                 x-kubernetes-validations:
                 - message: namespace is immutable
                   rule: self == oldSelf
+              newPoolsDefault:
+                default: true
+                description: |-
+                  NewPoolsDefault is the default of a GPUPool the controller creates for
+                  a newly listed pool: true opens it to every team, false leaves it to be
+                  granted team by team. The operator writes it into the policy
+                  parameters, which the controller reads live.
+                type: boolean
               nodePlacement:
                 description: NodePlacement applies to the three Deployments.
                 properties:
@@ -685,6 +693,14 @@ spec:
                     x-kubernetes-validations:
                     - message: namespace is immutable
                       rule: self == oldSelf
+                  newPoolsDefault:
+                    default: true
+                    description: |-
+                      NewPoolsDefault is the default of a GPUPool the controller creates for
+                      a newly listed pool: true opens it to every team, false leaves it to be
+                      granted team by team. The operator writes it into the policy
+                      parameters, which the controller reads live.
+                    type: boolean
                   nodePlacement:
                     description: NodePlacement applies to the three Deployments.
                     properties:

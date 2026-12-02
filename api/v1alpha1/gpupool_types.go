@@ -46,9 +46,26 @@ type GPUPoolSpec struct {
 	// +kubebuilder:default=true
 	Enabled bool `json:"enabled"`
 
-	// Hooks of later steps, not built:
-	// Default, TeamQuota (step 6); Mode, ProductionQuota, WholeCardOnlyCards
-	// (step 7); PriceWeights (step 8).
+	// Default opens the pool to every team that has not switched it off. The
+	// controller sets it from the newPoolsDefault setting when it creates the
+	// object; an object created without the field is default. No omitempty:
+	// false must survive.
+	// +kubebuilder:default=true
+	Default bool `json:"default"`
+
+	// TeamQuota is the GPU memory each team may hold in the pool, across all
+	// its namespaces, unless its GPUTeam overrides it. Absent: no limit per
+	// team (the capacity of the pool is the only bound). 0: the pool is open
+	// but nothing fits.
+	// +optional
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:Pattern=`^\+?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$`
+	// +kubebuilder:validation:XValidation:rule="type(self) != int || self >= 0",message="teamQuota must be a non-negative quantity"
+	TeamQuota *resource.Quantity `json:"teamQuota,omitempty"`
+
+	// Hooks of later steps, not built: Mode, ProductionQuota,
+	// WholeCardOnlyCards (step 7); PriceWeights (step 8).
 }
 
 // GPUPoolStatus is written only by the controller, from the ResourceSlices
@@ -101,6 +118,8 @@ type GPUPoolStatus struct {
 // +kubebuilder:validation:XValidation:rule="self.metadata.name == self.spec.deviceClassName",message="metadata.name must equal spec.deviceClassName"
 // +kubebuilder:printcolumn:name="Readable name",type=string,JSONPath=`.status.readableName`
 // +kubebuilder:printcolumn:name="Enabled",type=boolean,JSONPath=`.spec.enabled`
+// +kubebuilder:printcolumn:name="Default",type=boolean,JSONPath=`.spec.default`
+// +kubebuilder:printcolumn:name="Team quota",type=string,JSONPath=`.spec.teamQuota`
 // +kubebuilder:printcolumn:name="Cards",type=integer,JSONPath=`.status.cards`
 // +kubebuilder:printcolumn:name="Sizes",type=string,JSONPath=`.status.sizes`
 // +kubebuilder:printcolumn:name="Model",type=string,JSONPath=`.status.model`,priority=1

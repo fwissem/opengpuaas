@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -62,6 +63,10 @@ type fakeKube struct {
 	quotaPatches        []string
 	quotasDeleted       []client.DeleteOptions
 	listOpts            []*client.ListOptions
+	// listKinds counts the lists by Go type and namespace ("" for all).
+	listKinds map[string]int
+	// listErrs makes the lists of a Go type ("%T" of the list) fail.
+	listErrs map[string]error
 	// gets counts the Get calls, of any kind; paramGets those of the
 	// policy parameters.
 	gets      int
@@ -200,6 +205,13 @@ func (k *fakeKube) List(_ context.Context, list client.ObjectList, opts ...clien
 	defer k.mu.Unlock()
 	o := (&client.ListOptions{}).ApplyOptions(opts)
 	k.listOpts = append(k.listOpts, o)
+	if k.listKinds == nil {
+		k.listKinds = map[string]int{}
+	}
+	k.listKinds[fmt.Sprintf("%T/%s", list, o.Namespace)]++
+	if err := k.listErrs[fmt.Sprintf("%T", list)]; err != nil {
+		return err
+	}
 	switch l := list.(type) {
 	case *corev1.ResourceQuotaList:
 		if k.quotasListErr != nil {
@@ -225,6 +237,16 @@ func (k *fakeKube) List(_ context.Context, list client.ObjectList, opts ...clien
 		l.Items = nil
 		for _, n := range k.namespaces {
 			l.Items = append(l.Items, *n.DeepCopy())
+		}
+	case *metav1.PartialObjectMetadataList:
+		if l.GroupVersionKind().Kind != "NamespaceList" {
+			return fmt.Errorf("unexpected metadata list of %s", l.GroupVersionKind())
+		}
+		l.Items = nil
+		for _, n := range k.namespaces {
+			if o.LabelSelector == nil || o.LabelSelector.Matches(labelSet(n.Labels)) {
+				l.Items = append(l.Items, metav1.PartialObjectMetadata{ObjectMeta: *n.ObjectMeta.DeepCopy()})
+			}
 		}
 	case *v1alpha1.GPUTeamList:
 		l.Items = nil
@@ -1331,4 +1353,249 @@ func (k *fakeKube) namespacePatches() []string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.nsPatches
+}
+
+// teammateFixture adds to the fake cluster: team-b2 and team-b3 in team
+// team-b (alice may not touch them), team-c2 in team-c (alice may only view
+// team-c). team-b2 holds two devices, team-c2 one, team-b3 none.
+func teammateFixture(t *testing.T) testServer {
+	t.Helper()
+	s := newTestServer(t)
+	reader := s.srv.namespaces.reader.(*fakeReader)
+	for ns, team := range map[string]string{"team-b2": "team-b", "team-b3": "team-b", "team-c2": "team-c"} {
+		labelNamespace(s, ns, teams.DefaultTeamKey, team)
+		reader.namespaces = append(reader.namespaces, namespace(ns, teamed(team)))
+	}
+	// The teammates' GPU comes from the inventory's cached list, the namespaces'
+	// own pages from the portal's client: the fixture feeds both.
+	put := func(ga *v1alpha1.GPUReservation) {
+		s.kube.put(ga)
+		s.invr.mu.Lock()
+		s.invr.assignments = append(s.invr.assignments, *ga)
+		s.invr.mu.Unlock()
+	}
+	now := s.clk.Now()
+	for name, mem := range map[string]string{"secret-job-1": "20Gi", "secret-job-2": "40Gi"} {
+		ga := reservedAssignment("team-b2", name, now.Add(-time.Hour), now.Add(5*time.Hour))
+		ga.Spec.Memory, ga.Spec.Requester = qty(mem), "carol"
+		put(ga)
+	}
+	// Not holding a device: a pending reservation counts for nothing.
+	pending := reservedAssignment("team-b2", "waiting-job", now, now.Add(time.Hour))
+	pending.Status.Phase, pending.Status.Device = v1alpha1.PhasePending, ""
+	put(pending)
+	put(reservedAssignment("team-c2", "viewer-secret", now.Add(-time.Hour), now.Add(5*time.Hour)))
+	return s
+}
+
+// TestTeammatesSeeNameAndAmount: where alice may deploy (team-b) the page
+// shows the team's other namespaces by name and the GPU they hold, and
+// nothing else of their reservations.
+func TestTeammatesSeeNameAndAmount(t *testing.T) {
+	t.Parallel()
+	s := teammateFixture(t)
+	rec := s.do("GET", "/namespaces", "alice")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /namespaces: %d", rec.Code)
+	}
+	body := rec.Body.String()
+	mates := teammatesOf(t, body, "team-b")
+	for _, want := range []string{"team-b2", "2 devices", "60Gi", "team-b3", "0 devices"} {
+		if !strings.Contains(mates, want) {
+			t.Errorf("the team view lacks %q: %s", want, mates)
+		}
+	}
+	if !strings.Contains(mates, "team-b") || strings.Contains(mates, "team-a") {
+		t.Errorf("the team view is not team-b's: %s", mates)
+	}
+	for _, secret := range []string{"secret-job-1", "secret-job-2", "waiting-job", "carol"} {
+		if strings.Contains(body, secret) {
+			t.Errorf("the page shows %q of a teammate's namespace", secret)
+		}
+	}
+}
+
+// TestTeammatesOnlyForWritableNamespaces: a namespace the user may only view
+// shows its own reservations, and no view of its team.
+func TestTeammatesOnlyForWritableNamespaces(t *testing.T) {
+	t.Parallel()
+	s := teammateFixture(t)
+	body := s.do("GET", "/namespaces", "alice").Body.String()
+	for _, hidden := range []string{"team-c2", "viewer-secret"} {
+		if strings.Contains(body, hidden) {
+			t.Errorf("the read-only namespace team-c shows %q", hidden)
+		}
+	}
+	if section := teammatesOf(t, body, "team-c"); section != "" {
+		t.Errorf("a team view in a read-only namespace: %s", section)
+	}
+}
+
+// TestTeammatesOrganisation: the organisation shows beside the team only
+// when the organisation key is set, and never otherwise.
+func TestTeammatesOrganisation(t *testing.T) {
+	t.Parallel()
+	s := teammateFixture(t)
+	if body := strings.ToLower(s.do("GET", "/namespaces", "alice").Body.String()); strings.Contains(body, "organisation") {
+		t.Error("the page mentions organisations while the key is off")
+	}
+	// The key on: team-b carries an organisation (also where the key is off,
+	// the label is not read).
+	s.kube.mu.Lock()
+	s.kube.params.Data[teams.ParamOrgLabel] = divisionKey
+	s.kube.mu.Unlock()
+	labelNamespace(s, "team-b", divisionKey, "acme")
+	reader := s.srv.namespaces.reader.(*fakeReader)
+	reader.mu.Lock()
+	for i := range reader.namespaces {
+		if reader.namespaces[i].Name == "team-b" {
+			reader.namespaces[i].Labels[divisionKey] = "acme"
+		}
+	}
+	reader.mu.Unlock()
+	// The keys and labels are read again once the access cache has expired.
+	s.clk.Advance(s.srv.cfg.SARCacheTTL)
+	body := s.do("GET", "/namespaces", "alice").Body.String()
+	if !strings.Contains(teammatesOf(t, body, "team-b"), "acme") {
+		t.Errorf("the organisation is not shown beside the team: %s", teammatesOf(t, body, "team-b"))
+	}
+}
+
+// TestTeammatesReadsPerPage: the teammates view reads nothing the page does
+// not already read. The team keys and the labelled namespaces come from the
+// listing's caches, the GPU held from the inventory's cached reservations: no
+// cluster-wide reservation list and no namespace list of the portal's own, at
+// most one namespace list, and one parameters read beyond the listing's.
+func TestTeammatesReadsPerPage(t *testing.T) {
+	t.Parallel()
+	s := teammateFixture(t)
+	reader := s.srv.namespaces.reader.(*fakeReader)
+	for _, page := range []string{"first", "second"} {
+		lists0, params0 := reader.lists, s.kube.paramGets
+		if rec := s.do("GET", "/namespaces", "alice"); rec.Code != http.StatusOK || !strings.Contains(teammatesOf(t, rec.Body.String(), "team-b"), "team-b2") {
+			t.Fatalf("%s page: %d, no teammates", page, rec.Code)
+		}
+		lists, params := reader.lists-lists0, s.kube.paramGets-params0
+		wantParams := 2 // the listing's keys, then the page's own read
+		if page == "second" {
+			wantParams = 1 // the listing and its keys are cached
+		}
+		if lists > 1 || (page == "second" && lists != 0) {
+			t.Errorf("%s page: %d namespace lists, want at most 1 (0 when cached)", page, lists)
+		}
+		if params != wantParams {
+			t.Errorf("%s page: %d policy parameter reads, want %d", page, params, wantParams)
+		}
+		s.kube.mu.Lock()
+		all, nss := s.kube.listKinds["*v1alpha1.GPUReservationList/"], s.kube.listKinds["*v1.NamespaceList/"]
+		s.kube.mu.Unlock()
+		if all != 0 || nss != 0 {
+			t.Errorf("%s page: %d cluster-wide reservation lists and %d namespace lists of the portal's client, want none", page, all, nss)
+		}
+	}
+}
+
+// TestTeammatesAllOnThePage: a user who writes in every namespace of the
+// team is told the team's other namespaces are on the page, not that the team
+// has none.
+func TestTeammatesAllOnThePage(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	labelNamespace(s, "team-b2", teams.DefaultTeamKey, "team-b")
+	reader := s.srv.namespaces.reader.(*fakeReader)
+	reader.namespaces = append(reader.namespaces, namespace("team-b2", teamed("team-b")))
+	s.sar.mu.Lock()
+	s.sar.rules = append(s.sar.rules, rule{"alice", "create", "", "pods", "", "team-b2"})
+	s.sar.mu.Unlock()
+	body := s.do("GET", "/namespaces", "alice").Body.String()
+	for _, ns := range []string{"team-b", "team-b2"} {
+		mates := teammatesOf(t, body, ns)
+		if !strings.Contains(mates, "other namespaces are on this page") || strings.Contains(mates, "no other namespace") {
+			t.Errorf("%s: the team view is wrong: %s", ns, mates)
+		}
+	}
+}
+
+// teammatesOf returns the team block of the namespace card ns, or "" when
+// it has none.
+func teammatesOf(t *testing.T, body, ns string) string {
+	t.Helper()
+	card := regexp.MustCompile(`(?s)<section class="card" id="` + ns + `">.*?</section>`).FindString(body)
+	if card == "" {
+		t.Fatalf("no card for %s", ns)
+	}
+	return html.UnescapeString(regexp.MustCompile(`(?s)<div class="team" .*?</div>`).FindString(card))
+}
+
+// TestAddTeamsFailures: what addTeams does when a read fails. The
+// namespace list unreadable: the views stay as they were. The GPU held
+// unreadable (the inventory cannot be built): the team shows with a fixed
+// sentence in place of the teammates, and the page still renders.
+func TestAddTeamsFailures(t *testing.T) {
+	t.Parallel()
+	boom := errors.New("the API server is down")
+	writable := func() []NamespaceView { return []NamespaceView{{Name: "team-b", Writable: true}} }
+	t.Run("namespace list fails", func(t *testing.T) {
+		t.Parallel()
+		s := teammateFixture(t)
+		reader := s.srv.namespaces.reader.(*fakeReader)
+		reader.mu.Lock()
+		reader.err = boom
+		reader.mu.Unlock()
+		views := writable()
+		s.srv.addTeams(context.Background(), views, teams.Keys{Team: teams.DefaultTeamKey})
+		if views[0].Team != "" || views[0].Teammates != nil || views[0].TeammatesProblem != "" {
+			t.Errorf("the view changed with the namespace list failing: %+v", views[0])
+		}
+		if !strings.Contains(s.logs.String(), "listing the namespaces failed") {
+			t.Errorf("no warning logged: %s", s.logs.String())
+		}
+	})
+	t.Run("holdings fail", func(t *testing.T) {
+		t.Parallel()
+		s := teammateFixture(t)
+		s.invr.mu.Lock()
+		s.invr.listErr = boom
+		s.invr.mu.Unlock()
+		views := writable()
+		s.srv.addTeams(context.Background(), views, teams.Keys{Team: teams.DefaultTeamKey})
+		v := views[0]
+		if v.Team != "team-b" || len(v.Teammates) != 0 || !strings.Contains(v.TeammatesProblem, "cannot be read now") {
+			t.Errorf("the team view with the holdings failing: %+v", v)
+		}
+		body := s.do("GET", "/namespaces", "alice").Body.String()
+		if mates := teammatesOf(t, body, "team-b"); !strings.Contains(mates, "cannot be read now") || strings.Contains(mates, "team-b2") {
+			t.Errorf("the page with the holdings failing: %s", mates)
+		}
+	})
+}
+
+// TestTeamViewUsesTheListingsKey: when the keys the page would read now differ
+// from the ones its cached listing was made under (a listing served from the
+// keys last read while they cannot be read), the team view is resolved under
+// the listing's key and never says that a namespace the listing found has no
+// team.
+func TestTeamViewUsesTheListingsKey(t *testing.T) {
+	t.Parallel()
+	s := teammateFixture(t)
+	if rec := s.do("GET", "/namespaces", "alice"); rec.Code != http.StatusOK {
+		t.Fatalf("first page: %d", rec.Code)
+	}
+	// The listing can no longer read the keys and serves its cache under the
+	// last ones; the server's own reading has meanwhile moved to another key.
+	s.srv.namespaces.keys = func(context.Context) (teams.Keys, error) { return teams.Keys{}, errors.New("unreadable") }
+	s.srv.listingKeys.mu.Lock()
+	s.srv.listingKeys.keys, s.srv.listingKeys.at = teams.Keys{Team: squadKey}, s.clk.Now()
+	s.srv.listingKeys.mu.Unlock()
+	rec := s.do("GET", "/namespaces", "alice")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("second page: %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, "has no team") {
+		t.Error("the page says a namespace the listing found has no team")
+	}
+	if mates := teammatesOf(t, body, "team-b"); !strings.Contains(mates, "team-b2") {
+		t.Errorf("the team view is not resolved under the listing's key: %s", mates)
+	}
 }

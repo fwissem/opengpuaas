@@ -29,6 +29,10 @@ const (
 	// ConfigMap that hold the two label keys.
 	ParamTeamLabel = "teamLabel"
 	ParamOrgLabel  = "organisationLabel"
+	// ParamNewPoolsDefault is the key of the setting "new pools default": the
+	// default of a GPUPool the controller creates. "true" or "false"; absent
+	// means true.
+	ParamNewPoolsDefault = "newPoolsDefault"
 )
 
 // Keys are the label keys of the team and of the organisation.

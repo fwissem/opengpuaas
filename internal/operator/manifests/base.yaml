@@ -37,6 +37,12 @@ spec:
     - jsonPath: .spec.enabled
       name: Enabled
       type: boolean
+    - jsonPath: .spec.default
+      name: Default
+      type: boolean
+    - jsonPath: .spec.teamQuota
+      name: Team quota
+      type: string
     - jsonPath: .status.cards
       name: Cards
       type: integer
@@ -89,6 +95,14 @@ spec:
           spec:
             description: GPUPoolSpec is written by administrators.
             properties:
+              default:
+                default: true
+                description: |-
+                  Default opens the pool to every team that has not switched it off. The
+                  controller sets it from the newPoolsDefault setting when it creates the
+                  object; an object created without the field is default. No omitempty:
+                  false must survive.
+                type: boolean
               deviceClassName:
                 description: DeviceClassName is the DeviceClass that groups the cards
                   of the pool.
@@ -110,7 +124,26 @@ spec:
                   Enabled false closes the pool to new reservations and renewals;
                   nothing running is stopped. No omitempty: false must survive the default.
                 type: boolean
+              teamQuota:
+                allOf:
+                - pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                - pattern: ^\+?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                anyOf:
+                - type: integer
+                - type: string
+                description: |-
+                  TeamQuota is the GPU memory each team may hold in the pool, across all
+                  its namespaces, unless its GPUTeam overrides it. Absent: no limit per
+                  team (the capacity of the pool is the only bound). 0: the pool is open
+                  but nothing fits.
+                maxLength: 32
+                type: string
+                x-kubernetes-int-or-string: true
+                x-kubernetes-validations:
+                - message: teamQuota must be a non-negative quantity
+                  rule: type(self) != int || self >= 0
             required:
+            - default
             - deviceClassName
             - enabled
             type: object
@@ -538,6 +571,17 @@ spec:
     - jsonPath: .status.namespaceCount
       name: Namespaces
       type: integer
+    - jsonPath: .status.overQuota
+      name: Over quota
+      type: boolean
+    - jsonPath: .status.usage[?(@.open==true)].pool
+      name: Open pools
+      priority: 1
+      type: string
+    - jsonPath: .spec.pools[?(@.access=="Off")].pool
+      name: Switched off
+      priority: 1
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -578,6 +622,84 @@ spec:
                   nothing running is stopped. There is no omitempty: false must survive
                   the default.
                 type: boolean
+              pools:
+                description: |-
+                  Pools are the team's settings per pool; a pool not listed follows its
+                  GPUPool.
+                items:
+                  description: TeamPool is the settings of one team for one pool.
+                  properties:
+                    access:
+                      description: |-
+                        Access: On opens the pool to the team whatever its default; Off closes
+                        it whatever its default; absent follows the default of the pool.
+                      enum:
+                      - "On"
+                      - "Off"
+                      type: string
+                    namespaceCaps:
+                      description: |-
+                        NamespaceCaps limit single namespaces of the team inside its quota; a
+                        cap never raises the team quota. A cap on a namespace outside the team
+                        is ignored.
+                      items:
+                        description: NamespaceCap limits the GPU memory one namespace
+                          may hold in a pool.
+                        properties:
+                          memory:
+                            allOf:
+                            - pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            - pattern: ^\+?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            maxLength: 32
+                            type: string
+                            x-kubernetes-int-or-string: true
+                            x-kubernetes-validations:
+                            - message: memory must be a non-negative quantity
+                              rule: type(self) != int || self >= 0
+                          namespace:
+                            maxLength: 63
+                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                            type: string
+                        required:
+                        - memory
+                        - namespace
+                        type: object
+                      maxItems: 256
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - namespace
+                      x-kubernetes-list-type: map
+                    pool:
+                      description: Pool is the name of the GPUPool.
+                      maxLength: 253
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                      type: string
+                    quota:
+                      allOf:
+                      - pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      - pattern: ^\+?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      description: Quota overrides the teamQuota of the pool for this
+                        team.
+                      maxLength: 32
+                      type: string
+                      x-kubernetes-int-or-string: true
+                      x-kubernetes-validations:
+                      - message: quota must be a non-negative quantity
+                        rule: type(self) != int || self >= 0
+                  required:
+                  - pool
+                  type: object
+                maxItems: 64
+                type: array
+                x-kubernetes-list-map-keys:
+                - pool
+                x-kubernetes-list-type: map
               team:
                 description: Team is the exact value of the team label. Immutable.
                 maxLength: 63
@@ -690,6 +812,86 @@ spec:
                 maxItems: 64
                 type: array
                 x-kubernetes-list-type: set
+              overQuota:
+                description: OverQuota is true while the team holds more than its
+                  limit in any pool.
+                type: boolean
+              usage:
+                description: 'Usage is per listed pool: the team''s access as resolved
+                  and its usage.'
+                items:
+                  description: PoolUsage is a team's access to one listed pool and
+                    what it holds there.
+                  properties:
+                    access:
+                      enum:
+                      - Default
+                      - Granted
+                      - SwitchedOff
+                      - NotGranted
+                      type: string
+                    limit:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      description: 'Limit is the team''s limit in the pool; absent:
+                        no limit.'
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    namespaces:
+                      description: Namespaces holds the namespaces that hold memory
+                        or are capped.
+                      items:
+                        description: NamespaceUsage is one namespace's holdings in
+                          a pool.
+                        properties:
+                          cap:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          namespace:
+                            type: string
+                          used:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                        required:
+                        - namespace
+                        - used
+                        type: object
+                      maxItems: 1024
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - namespace
+                      x-kubernetes-list-type: map
+                    open:
+                      description: |-
+                        Open: default or granted, and not switched off for the team. The team
+                        and pool switches (spec.enabled) are reported apart.
+                      type: boolean
+                    pool:
+                      type: string
+                    used:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                  required:
+                  - access
+                  - open
+                  - pool
+                  - used
+                  type: object
+                maxItems: 64
+                type: array
+                x-kubernetes-list-map-keys:
+                - pool
+                x-kubernetes-list-type: map
             type: object
         required:
         - spec
@@ -1290,6 +1492,7 @@ apiVersion: v1
 data:
   controllerServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-controller
   maxDuration: 168h
+  newPoolsDefault: "true"
   organisationLabel: ""
   pools: gpu-a.example.com,gpu-b.example.com
   portalServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-portal
@@ -2554,10 +2757,10 @@ spec:
     reason: Forbidden
   - expression: '!variables.isController || variables.isStatus || (object.metadata.name
       in variables.pools && object.spec.enabled == true && (!has(object.spec.displayName)
-      || object.spec.displayName == "") && !has(object.metadata.ownerReferences) &&
-      !has(object.metadata.finalizers))'
+      || object.spec.displayName == "") && !has(object.spec.teamQuota) && !has(object.metadata.ownerReferences)
+      && !has(object.metadata.finalizers))'
     message: the GPU portal controller may create a GPUPool only for a pool it offers,
-      switched on, without a display name, owner or finalizer
+      switched on, without a display name, team quota, owner or finalizer
     reason: Forbidden
   variables:
   - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'

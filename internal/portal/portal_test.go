@@ -36,11 +36,23 @@ func (f *fakeReader) List(_ context.Context, list client.ObjectList, opts ...cli
 	if f.err != nil {
 		return f.err
 	}
+	o := (&client.ListOptions{}).ApplyOptions(opts)
+	if pl, ok := list.(*metav1.PartialObjectMetadataList); ok {
+		if pl.GroupVersionKind().Kind != "NamespaceList" {
+			return errors.New("unexpected metadata list type")
+		}
+		pl.Items = nil
+		for _, ns := range f.namespaces {
+			if o.LabelSelector == nil || o.LabelSelector.Matches(labelSet(ns.Labels)) {
+				pl.Items = append(pl.Items, metav1.PartialObjectMetadata{ObjectMeta: *ns.ObjectMeta.DeepCopy()})
+			}
+		}
+		return nil
+	}
 	nl, ok := list.(*corev1.NamespaceList)
 	if !ok {
 		return errors.New("unexpected list type")
 	}
-	o := (&client.ListOptions{}).ApplyOptions(opts)
 	nl.Items = nil
 	for _, ns := range f.namespaces {
 		if o.LabelSelector == nil || o.LabelSelector.Matches(labelSet(ns.Labels)) {

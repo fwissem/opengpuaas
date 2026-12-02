@@ -130,7 +130,7 @@ func (gpuTeamsUnreadable) Get(_ context.Context, key client.ObjectKey, _ client.
 // silently.
 func TestTeamStateTeamUnreadable(t *testing.T) {
 	tp := NewTeamPublisher(nil, nil, policyParamsKey)
-	tp.keys.Store(&teams.Keys{Team: testTeamLabel})
+	tp.settings.Store(&Settings{Keys: teams.Keys{Team: testTeamLabel}, NewPoolsDefault: true})
 	r := &GPUReservationReconciler{client: gpuTeamsUnreadable{}, recorder: record.NewFakeRecorder(4), teamPublisher: tp}
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{testTeamLabel: "vision"}}}
 	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"}, Status: v1alpha1.GPUReservationStatus{ClaimName: "gpur-a"}}
@@ -526,6 +526,12 @@ func TestAssignmentsOfTeamByIndex(t *testing.T) {
 // no metric. Once the read was attempted, a refusal is not repeated: with no
 // keys a Failed assignment keeps its refusal, and the same refusal under the
 // keys is no new event and no second count.
+//
+// The events and metric updates are read from the reconcile's own buffer
+// before they are flushed, not from the package-global
+// requests_rejected_total: the manager counts a refusal after it has written
+// the status, so another assignment (this one, still being counted, or the
+// suite's probe assignment) can move that counter inside the test's window.
 func TestReconcileWaitsForTeamKeys(t *testing.T) {
 	ns := newNamespace(t, false)
 	ga := createAssignment(t, ns, "keys-wait", time.Hour)
@@ -533,14 +539,24 @@ func TestReconcileWaitsForTeamKeys(t *testing.T) {
 		return g.Status.Phase == v1alpha1.PhaseFailed &&
 			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonNoTeamLabel)
 	})
-	rejected := counterValue(t, requestsRejected, v1alpha1.ReasonNoTeamLabel)
 
 	pub := NewTeamPublisher(nil, nil, policyParamsKey)
 	rec := record.NewFakeRecorder(8)
 	r := *testReconciler
-	r.teamPublisher, r.recorder = pub, rec
+	r.teamPublisher = pub
 	req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ga)}
-	unchanged := func(what string) {
+	// reconcileOnce runs one reconcile of this assignment and returns what it
+	// wanted to record, before Reconcile's flush would emit and count it.
+	reconcileOnce := func() (res reconcile.Result, events, counts int, err error) {
+		buf := &eventBuffer{target: rec}
+		rr := r
+		rr.recorder, rr.events = buf, buf
+		res, err = rr.reconcile(testCtx(t), req)
+		events, counts = len(buf.events), len(buf.counts)
+		buf.flush(err)
+		return res, events, counts, err
+	}
+	unchanged := func(what string, events, counts int) {
 		t.Helper()
 		var got v1alpha1.GPUReservation
 		if err := k8sClient.Get(testCtx(t), req.NamespacedName, &got); err != nil {
@@ -549,32 +565,30 @@ func TestReconcileWaitsForTeamKeys(t *testing.T) {
 		if got.ResourceVersion != failed.ResourceVersion {
 			t.Errorf("%s: the assignment was written: %s", what, describe(&got))
 		}
-		select {
-		case e := <-rec.Events:
-			t.Errorf("%s: event %q, want none", what, e)
-		default:
+		if events != 0 || len(rec.Events) != 0 {
+			t.Errorf("%s: %d events buffered, %d delivered, want none", what, events, len(rec.Events))
 		}
-		if n := counterValue(t, requestsRejected, v1alpha1.ReasonNoTeamLabel); n != rejected {
-			t.Errorf("%s: %s{reason=NoTeamLabel} = %v, want %v", what, metricRequestsRejected, n, rejected)
+		if counts != 0 {
+			t.Errorf("%s: %d metric updates, want none", what, counts)
 		}
 	}
 
-	res, err := r.Reconcile(testCtx(t), req)
+	res, events, counts, err := reconcileOnce()
 	if err != nil || res.RequeueAfter != time.Second {
 		t.Errorf("before the first read of the keys: Reconcile = %+v, %v; want a requeue after 1s", res, err)
 	}
-	unchanged("before the first read of the keys")
+	unchanged("before the first read of the keys", events, counts)
 
 	close(pub.ready) // the first read was attempted and found no valid keys
-	if _, err := r.Reconcile(testCtx(t), req); err != nil {
+	if _, events, counts, err = reconcileOnce(); err != nil {
 		t.Fatal(err)
 	}
-	unchanged("with no valid keys")
+	unchanged("with no valid keys", events, counts)
 
 	keys, _ := testReconciler.teamPublisher.Keys()
-	pub.keys.Store(&keys)
-	if _, err := r.Reconcile(testCtx(t), req); err != nil {
+	pub.settings.Store(&Settings{Keys: keys, NewPoolsDefault: true})
+	if _, events, counts, err = reconcileOnce(); err != nil {
 		t.Fatal(err)
 	}
-	unchanged("once the keys are read")
+	unchanged("once the keys are read", events, counts)
 }

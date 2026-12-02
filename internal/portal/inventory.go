@@ -21,6 +21,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/controller"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // Cache times of the inventory view.
@@ -47,6 +48,9 @@ type InventoryView struct {
 	Pools        []PoolView `json:"pools"`
 	// catalog names the pools and their devices; never serialised.
 	catalog *pools.Catalog
+	// held is the GPU each namespace holds, from the reservations the build
+	// listed (heldBy); never serialised.
+	held map[string]holding
 }
 
 // PoolView is one GPU pool.
@@ -278,8 +282,8 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 	if err := i.reader.List(ctx, &gpuPools); err != nil {
 		i.log.Warn("the GPUPools cannot be read; the published sizes and the pools switched off are not known", "error", err)
 	}
-	marked, known := i.marking(ctx)
-	view := &InventoryView{GeneratedAt: i.now(), MarkingKnown: known, Pools: []PoolView{}}
+	marked, known, newDefault := i.marking(ctx)
+	view := &InventoryView{GeneratedAt: i.now(), MarkingKnown: known, Pools: []PoolView{}, held: heldBy(assignments.Items)}
 	invs := make(map[string]*inventory.Pool, len(i.pools))
 	problems := map[string]string{}
 	for _, name := range i.pools {
@@ -302,7 +306,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		}
 		invs[name] = pool
 	}
-	view.catalog = pools.NewCatalog(i.pools, gpuPools.Items, invs)
+	view.catalog = pools.NewCatalog(i.pools, gpuPools.Items, invs, pools.CatalogOptions{NewPoolsDefault: newDefault})
 	for _, name := range i.pools {
 		p, _ := view.catalog.Pool(name)
 		if p.Inventory == nil {
@@ -328,19 +332,22 @@ func problemPool(p pools.Pool, problem string) PoolView {
 // marking reads the cards reserved for whole-card use, by pool, from the
 // policy parameters. known is false when they cannot be read (the portal's
 // role may not grant it): nothing is then marked. A missing ConfigMap, or no
-// --policy-params, means that no card is reserved.
-func (i *Inventory) marking(ctx context.Context) (marked map[string]map[string]bool, known bool) {
+// --policy-params, means that no card is reserved. newDefault is the setting
+// newPoolsDefault, as the controller reads it: absent or "" is true, "false"
+// is false (true too when the parameters cannot be read).
+func (i *Inventory) marking(ctx context.Context) (marked map[string]map[string]bool, known, newDefault bool) {
 	if i.params.Name == "" {
-		return nil, true
+		return nil, true, true
 	}
 	var cm corev1.ConfigMap
 	if err := i.reader.Get(ctx, i.params, &cm); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, true
+			return nil, true, true
 		}
 		i.log.Warn("the policy parameters cannot be read; cards reserved for whole-card use are not shown", "error", err)
-		return nil, false
+		return nil, false, true
 	}
+	newDefault = cm.Data[teams.ParamNewPoolsDefault] != "false"
 	marked = map[string]map[string]bool{}
 	for _, pool := range i.pools {
 		for id := range strings.SplitSeq(cm.Data[controller.FullCardOnlyKeyPrefix+pool], ",") {
@@ -352,7 +359,7 @@ func (i *Inventory) marking(ctx context.Context) (marked map[string]map[string]b
 			}
 		}
 	}
-	return marked, true
+	return marked, true, newDefault
 }
 
 // holdsDevice tells whether an assignment in this phase holds its device:
@@ -505,4 +512,40 @@ func cardView(c *inventory.Card) CardView {
 		v.Fragmented = free.Sign() > 0 && free.Cmp(largest) > 0
 	}
 	return v
+}
+
+// holding is the GPU a namespace holds: the reservations that hold a device
+// and their total memory.
+type holding struct {
+	devices int
+	// memory is the total as text: the view is shared, and a Quantity caches
+	// its text on the first String call.
+	memory string
+}
+
+// heldBy sums, per namespace, the reservations that hold a device.
+func heldBy(items []v1alpha1.GPUReservation) map[string]holding {
+	type sum struct {
+		devices int
+		memory  resource.Quantity
+	}
+	sums := map[string]*sum{}
+	for i := range items {
+		a := &items[i]
+		if !holdsDevice(a) {
+			continue
+		}
+		s := sums[a.Namespace]
+		if s == nil {
+			s = &sum{}
+			sums[a.Namespace] = s
+		}
+		s.devices++
+		s.memory.Add(a.Spec.Memory)
+	}
+	held := make(map[string]holding, len(sums))
+	for ns, s := range sums {
+		held[ns] = holding{devices: s.devices, memory: s.memory.String()}
+	}
+	return held
 }
