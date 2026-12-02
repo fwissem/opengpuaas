@@ -409,6 +409,10 @@ func TestAdminNamespaceSaveRefusals(t *testing.T) {
 			if p.err == nil && len(p.made()) != 0 {
 				t.Errorf("refused, yet patched: %+v", p.made())
 			}
+			// The administrator's token is never in a refusal or a log line.
+			if strings.Contains(rec.Body.String(), tokenRoot) || strings.Contains(s.logs.String(), tokenRoot) {
+				t.Error("the token is in the refusal page or the log")
+			}
 			if len(s.kube.recorded) != 0 {
 				t.Errorf("refused, yet recorded %+v", s.kube.recorded)
 			}
@@ -469,6 +473,37 @@ func TestAdminNamespaceTeamMoveNeedsConfirmation(t *testing.T) {
 // TestUserNamespacePatcherSendsTheUserToken: the per-request client carries
 // the administrator's token, never the ServiceAccount's (neither its token
 // nor its token file), and no impersonation.
+// TestUserNamespacePatcherRefusesNoToken: without a token the anonymous
+// client would send the patch unauthenticated; it sends nothing.
+func TestUserNamespacePatcherRefusesNoToken(t *testing.T) {
+	t.Parallel()
+	called := false
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
+	defer srv.Close()
+	if err := UserNamespacePatcher(&rest.Config{Host: srv.URL})(t.Context(), "", "team-a", []byte(`{}`)); err == nil || called {
+		t.Errorf("an empty token: err %v, request sent %v; want an error and no request", err, called)
+	}
+}
+
+// TestAdminNamespaceMissingFieldIsNoChange: a form without the team or the
+// level field leaves that label as it is; only an empty field sent is a
+// (refused) removal.
+func TestAdminNamespaceMissingFieldIsNoChange(t *testing.T) {
+	t.Parallel()
+	s, p := newLabelServer(t)
+	if rec := s.adminPost(t, "/admin/namespaces/team-a", "root", labelForm("1", formLevel, "gold"), true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("level only, no team field: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := s.adminPost(t, "/admin/namespaces/team-b", "root", labelForm("1", formTeam, "team-z", formConfirmMove, confirmYes), true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("team only, no level field: %d %s", rec.Code, rec.Body.String())
+	}
+	for _, c := range p.made() {
+		if strings.Contains(c.body, "null") {
+			t.Errorf("a missing field removed a label: %s", c.body)
+		}
+	}
+}
+
 func TestUserNamespacePatcherSendsTheUserToken(t *testing.T) {
 	t.Parallel()
 	var got *http.Request

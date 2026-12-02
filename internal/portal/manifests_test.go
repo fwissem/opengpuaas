@@ -1278,6 +1278,44 @@ func TestPoliciesGuardUserExtra(t *testing.T) {
 	}
 }
 
+// TestFenceSystemNamespacesMatchRule pins the system-namespace validation
+// of namespace-label-fence to the rule of sysns.IsSystem, which the
+// Namespaces page applies too.
+func TestFenceSystemNamespacesMatchRule(t *testing.T) {
+	t.Parallel()
+	var system string
+	for _, d := range manifestDocs(t, "policies/namespace-label-fence.yaml") {
+		var p admissionregistrationv1.ValidatingAdmissionPolicy
+		if err := yaml.Unmarshal(d, &p); err != nil || p.Kind != "ValidatingAdmissionPolicy" {
+			continue
+		}
+		for _, v := range p.Spec.Validations {
+			if strings.Contains(v.Expression, "object.metadata.name in") {
+				system = v.Expression
+			}
+		}
+	}
+	if system == "" {
+		t.Fatal("namespace-label-fence has no system-namespace validation")
+	}
+	quoted := make([]string, 0, len(sysns.Names()))
+	for _, n := range sysns.Names() {
+		quoted = append(quoted, strconv.Quote(n))
+	}
+	want := []string{"object.metadata.name in [" + strings.Join(quoted, ", ") + "]"}
+	for _, pre := range sysns.Prefixes() {
+		want = append(want, "object.metadata.name.startsWith("+strconv.Quote(pre)+")")
+	}
+	for _, w := range want {
+		if !strings.Contains(system, w) {
+			t.Errorf("the fence's system-namespace rule %q lacks %s, which sysns.IsSystem refuses", system, w)
+		}
+	}
+	if strings.Count(system, "object.metadata.name") != len(want) {
+		t.Errorf("the fence's system-namespace rule %q: want exactly the %d rules of sysns.IsSystem", system, len(want))
+	}
+}
+
 // TestControllerRestrictionsSystemNamespaceMatchesRule pins the
 // systemNamespace variable of controller-restrictions-pods to the rule of
 // sysns.IsSystem.

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/sync/errgroup"
@@ -54,6 +55,8 @@ const (
 	formLevel                    = "level"
 	formConfirmMove              = "confirmMove"
 	backNamespacesText           = "Back to the namespaces"
+	// patchTimeout bounds the label patch, within the request's own bound.
+	patchTimeout = 15 * time.Second
 )
 
 // NamespacePatcher sends the merge patch of namespace name with token, the
@@ -67,6 +70,12 @@ type NamespacePatcher func(ctx context.Context, token, name string, patch []byte
 // token only. The token is never kept.
 func UserNamespacePatcher(base *rest.Config) NamespacePatcher {
 	return func(ctx context.Context, token, name string, patch []byte) error {
+		if token == "" {
+			// The anonymous copy would send the patch unauthenticated.
+			return errors.New("no token for the administrator's write")
+		}
+		ctx, cancel := context.WithTimeout(ctx, patchTimeout)
+		defer cancel()
 		cfg := rest.AnonymousClientConfig(base)
 		cfg.BearerToken = token
 		c, err := corev1client.NewForConfig(cfg)
@@ -344,7 +353,11 @@ func readLabelEdit(keys teams.Keys, levels teams.Levels, labels map[string]strin
 		}
 		e.what = append(e.what, name+" "+orNone(from)+" → "+orNone(to))
 	}
-	if team := strings.TrimSpace(form.Get(formTeam)); team != keys.TeamOf(labels) {
+	// A field the form does not carry leaves its label as it is; only an
+	// empty field sent asks for a removal.
+	_, teamSent := form[formTeam]
+	_, levelSent := form[formLevel]
+	if team := strings.TrimSpace(form.Get(formTeam)); teamSent && team != keys.TeamOf(labels) {
 		switch {
 		case team == "":
 			return e, "Removing a namespace's team is done with oc by a cluster administrator; the portal only changes it."
@@ -360,7 +373,7 @@ func readLabelEdit(keys teams.Keys, levels teams.Levels, labels map[string]strin
 		}
 		change("organisation", keys.Org, keys.OrgOf(labels), org)
 	}
-	if level := form.Get(formLevel); level != keys.LevelOf(labels) {
+	if level := form.Get(formLevel); levelSent && level != keys.LevelOf(labels) {
 		switch {
 		case level == "":
 			return e, "Removing a namespace's level is done with oc by a cluster administrator; the portal only changes it."
@@ -479,6 +492,8 @@ func (s *Server) handleAdminNamespaceSave(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
+	// The trail keeps at most trailWhatMax characters of it (addTrail); the
+	// event and the log line keep it whole.
 	what := strings.Join(edit.what, "; ")
 	body, err := labelPatch(&obj, edit, s.newTrailEntry(id, what, 0))
 	if err != nil {
