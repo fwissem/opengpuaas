@@ -65,6 +65,19 @@ DCGM_FI_DEV_POWER_USAGE{UUID="GPU-B-0"} 300
 	}
 }
 
+// TestSimulatedNoFinalNewline: a value written without a final newline (as
+// --from-literal writes it) reads like one with it.
+func TestSimulatedNoFinalNewline(t *testing.T) {
+	s := NewSimulated(cmReader{map[string]string{"series": `DCGM_FI_DEV_GPU_UTIL{UUID="GPU-A"} 5`}}, simKey)
+	got, err := s.Read(context.Background(), time.Minute)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if r, ok := got[Device{UUID: "GPU-A"}]; !ok || r.PeakPercent != 5 {
+		t.Errorf("GPU-A = %+v, %v; want 5 %%", r, ok)
+	}
+}
+
 func TestSimulatedUnlisted(t *testing.T) {
 	for _, tc := range []struct {
 		unlisted string
