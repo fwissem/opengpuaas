@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -495,5 +498,60 @@ func TestGPUTeamOrganisationsTruncates(t *testing.T) {
 	})
 	if c := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.GPUTeamOrganisationsTruncated); c == nil || c.Status != metav1.ConditionTrue || c.Reason != v1alpha1.ReasonTooManyOrganisations {
 		t.Errorf("OrganisationsTruncated = %v", c)
+	}
+}
+
+// concurrentReader is a parameter ConfigMap reader that records how many Gets
+// run at once; each waits a moment for a second one to arrive.
+type concurrentReader struct {
+	client.Reader
+	inflight, peak atomic.Int32
+}
+
+func (r *concurrentReader) Get(_ context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	n := r.inflight.Add(1)
+	defer r.inflight.Add(-1)
+	for {
+		p := r.peak.Load()
+		if n <= p || r.peak.CompareAndSwap(p, n) {
+			break
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	obj.(*corev1.ConfigMap).Data = map[string]string{teams.ParamTeamLabel: testTeamKey, teams.ParamNewPoolsDefault: "false"}
+	return nil
+}
+
+// TestReadSettingsIsSerialised: the team publisher and, through
+// NewPoolsDefault, the sizes publisher both call readSettings, which writes
+// badKeys, badDefault and the keys-changed notification. The reads must not
+// overlap (no cgo on the laptop, so -race is not available: the peak of
+// simultaneous Gets stands in for it).
+func TestReadSettingsIsSerialised(t *testing.T) {
+	r := &concurrentReader{}
+	p := NewTeamPublisher(nil, nil, policyParamsKey)
+	p.reader = r
+	ctx := testCtx(t)
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for _, call := range []func(){
+		func() { p.readSettings(ctx) },
+		func() { p.NewPoolsDefault(ctx) },
+	} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			call()
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if got := r.peak.Load(); got != 1 {
+		t.Errorf("%d reads of the parameter ConfigMap ran at once, want them one after the other", got)
+	}
+	if got := p.NewPoolsDefault(ctx); got {
+		t.Errorf("NewPoolsDefault = %v, want false (the value read)", got)
 	}
 }

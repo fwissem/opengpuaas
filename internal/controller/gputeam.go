@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -55,8 +56,11 @@ type TeamPublisher struct {
 	// limit and orgLimit are how many namespaces and organisations the status
 	// lists; variables so that a test need not create 1024 namespaces.
 	limit, orgLimit atomic.Int32
-	// badKeys and badDefault are the last invalid values logged, so each is
-	// logged once.
+	// readMu serialises readSettings, which the team publisher and, through
+	// NewPoolsDefault, the sizes publisher both call; it guards badKeys and
+	// badDefault (the last invalid values logged, so each is logged once) and
+	// the keys-changed notification.
+	readMu              sync.Mutex
 	badKeys, badDefault string
 
 	debounce, resync, retryMax time.Duration
@@ -229,6 +233,8 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	if p.params.Name == "" {
 		return true
 	}
+	p.readMu.Lock()
+	defer p.readMu.Unlock()
 	var cm corev1.ConfigMap
 	if err := p.reader.Get(ctx, p.params, &cm); err != nil {
 		p.logBadKeys(ctx, "policy parameters: "+err.Error(), err)
