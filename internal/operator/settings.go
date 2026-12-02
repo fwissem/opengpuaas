@@ -166,12 +166,14 @@ func or(v, def string) string {
 	return v
 }
 
-// digestRef is an image reference pinned by a sha256 digest.
-var digestRef = regexp.MustCompile(`^[a-z0-9]([-a-z0-9._:]*[a-z0-9])?(/[a-zA-Z0-9]([-a-zA-Z0-9._]*[a-zA-Z0-9])?)+@sha256:[a-f0-9]{64}$`)
+// digestRef is an image reference pinned by a sha256 digest: the registry
+// host (and port) is case-insensitive, the repository path lower case.
+var digestRef = regexp.MustCompile(`^[a-zA-Z0-9]([-a-zA-Z0-9._:]*[a-zA-Z0-9])?(/[a-z0-9]([-a-z0-9._]*[a-z0-9])?)+@sha256:[a-f0-9]{64}$`)
 
 // attributeName is a DRA attribute name: an identifier, optionally
-// qualified by a domain.
-var attributeName = regexp.MustCompile(`^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,63}$`)
+// qualified by a domain. The identifier is at most 32 characters, the DRA
+// limit (DeviceMaxIDLength).
+var attributeName = regexp.MustCompile(`^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31}$`)
 
 // placeholderDigest is the digest the example overlay and the development
 // bundle use where a site must put a real one.

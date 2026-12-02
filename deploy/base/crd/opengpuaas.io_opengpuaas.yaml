@@ -110,20 +110,20 @@ spec:
                     default: uuid
                     description: Card is the attribute identifying the parent card.
                     maxLength: 128
-                    pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,63})?$
+                    pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
                     type: string
                   position:
                     description: |-
                       Position is the attribute giving a device's position on its card.
                       Unset: partition; empty: no position attribute.
                     maxLength: 128
-                    pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,63})?$
+                    pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
                     type: string
                   product:
                     default: model
                     description: Product is the attribute holding the product name.
                     maxLength: 128
-                    pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,63})?$
+                    pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
                     type: string
                 type: object
               defaultDuration:
@@ -163,12 +163,12 @@ spec:
                       Application is the image of the controller, the portal and the
                       short-lived allocation pod (its /usr/local/bin/hold).
                     maxLength: 512
-                    pattern: ^[a-z0-9]([-a-z0-9._:]*[a-z0-9])?(/[a-zA-Z0-9]([-a-zA-Z0-9._]*[a-zA-Z0-9])?)+@sha256:[a-f0-9]{64}$
+                    pattern: ^[a-zA-Z0-9]([-a-zA-Z0-9._:]*[a-zA-Z0-9])?(/[a-z0-9]([-a-z0-9._]*[a-z0-9])?)+@sha256:[a-f0-9]{64}$
                     type: string
                   oauthProxy:
                     description: OAuthProxy is the image of the portal's login proxy.
                     maxLength: 512
-                    pattern: ^[a-z0-9]([-a-z0-9._:]*[a-z0-9])?(/[a-zA-Z0-9]([-a-zA-Z0-9._]*[a-zA-Z0-9])?)+@sha256:[a-f0-9]{64}$
+                    pattern: ^[a-zA-Z0-9]([-a-zA-Z0-9._:]*[a-zA-Z0-9])?(/[a-z0-9]([-a-z0-9._]*[a-z0-9])?)+@sha256:[a-f0-9]{64}$
                     type: string
                 type: object
               maxDuration:
@@ -603,21 +603,21 @@ spec:
                         description: Card is the attribute identifying the parent
                           card.
                         maxLength: 128
-                        pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,63})?$
+                        pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
                         type: string
                       position:
                         description: |-
                           Position is the attribute giving a device's position on its card.
                           Unset: partition; empty: no position attribute.
                         maxLength: 128
-                        pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,63})?$
+                        pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
                         type: string
                       product:
                         default: model
                         description: Product is the attribute holding the product
                           name.
                         maxLength: 128
-                        pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,63})?$
+                        pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
                         type: string
                     type: object
                   defaultDuration:
@@ -658,13 +658,13 @@ spec:
                           Application is the image of the controller, the portal and the
                           short-lived allocation pod (its /usr/local/bin/hold).
                         maxLength: 512
-                        pattern: ^[a-z0-9]([-a-z0-9._:]*[a-z0-9])?(/[a-zA-Z0-9]([-a-zA-Z0-9._]*[a-zA-Z0-9])?)+@sha256:[a-f0-9]{64}$
+                        pattern: ^[a-zA-Z0-9]([-a-zA-Z0-9._:]*[a-zA-Z0-9])?(/[a-z0-9]([-a-z0-9._]*[a-z0-9])?)+@sha256:[a-f0-9]{64}$
                         type: string
                       oauthProxy:
                         description: OAuthProxy is the image of the portal's login
                           proxy.
                         maxLength: 512
-                        pattern: ^[a-z0-9]([-a-z0-9._:]*[a-z0-9])?(/[a-zA-Z0-9]([-a-zA-Z0-9._]*[a-zA-Z0-9])?)+@sha256:[a-f0-9]{64}$
+                        pattern: ^[a-zA-Z0-9]([-a-zA-Z0-9._:]*[a-zA-Z0-9])?(/[a-z0-9]([-a-z0-9._]*[a-z0-9])?)+@sha256:[a-f0-9]{64}$
                         type: string
                     type: object
                   maxDuration:
