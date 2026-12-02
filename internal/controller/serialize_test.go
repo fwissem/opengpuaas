@@ -643,3 +643,16 @@ func TestReadQueueListsThePoolOnly(t *testing.T) {
 		t.Errorf("field selector of the pool's list = %q, want %q", selector, want)
 	}
 }
+
+// TestAssignmentsOfPoolByIndex: a GPUPool change maps to the reservations
+// of its pool read through the spec.pool index.
+func TestAssignmentsOfPoolByIndex(t *testing.T) {
+	const pool = "gate.example.com"
+	var selector string
+	ga := queueAssignment("held", pool, 0, v1alpha1.PhaseReserved, v1alpha1.ReasonReserved)
+	r := &GPUReservationReconciler{client: selectorReader{gateReader: gateReader{assignments: []v1alpha1.GPUReservation{ga}}, selector: &selector}}
+	reqs := r.assignmentsOfPool(context.Background(), &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: pool}})
+	if want := gpuReservationPoolField + "=" + pool; selector != want || len(reqs) != 1 {
+		t.Errorf("selector %q and %d requests, want %q and 1", selector, len(reqs), want)
+	}
+}

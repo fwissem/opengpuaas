@@ -326,7 +326,7 @@ func (r *GPUReservationReconciler) assignmentsOfPool(ctx context.Context, obj cl
 	ctx, cancel := context.WithTimeout(ctx, mapTimeout)
 	defer cancel()
 	var list v1alpha1.GPUReservationList
-	if err := r.client.List(ctx, &list); err != nil {
+	if err := r.client.List(ctx, &list, client.MatchingFields{gpuReservationPoolField: obj.GetName()}); err != nil {
 		logf.FromContext(ctx).Error(err, "list assignments", "pool", obj.GetName())
 		return nil
 	}
