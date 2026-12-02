@@ -471,6 +471,15 @@ func TestParsePools(t *testing.T) {
 	}
 }
 
+func TestSplitList(t *testing.T) {
+	if got := SplitList(" parentUUID , ,uuid,"); !slices.Equal(got, []string{"parentUUID", "uuid"}) {
+		t.Errorf("SplitList = %q", got)
+	}
+	if got := SplitList(""); got != nil {
+		t.Errorf("SplitList(\"\") = %q, want nil", got)
+	}
+}
+
 func TestConfigValidatePools(t *testing.T) {
 	valid := func() Config {
 		return Config{Pools: []string{"a", "b"}, AllocationPodImage: "img", MaxDuration: time.Hour}
