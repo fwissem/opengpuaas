@@ -510,7 +510,7 @@ func TestUserNamespacePatcherSendsTheUserToken(t *testing.T) {
 	var gotBody string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		got, gotBody = r.Clone(context.Background()), string(b)
+		got, gotBody = r.Clone(r.Context()), string(b)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"team-a"}}`))
 	}))
