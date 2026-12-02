@@ -27,6 +27,10 @@ All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `ha
 - The `sizes.<pool>` keys of the policy parameter ConfigMap: the controller no longer writes them, `policy-params-protection` no longer lets it, and its Role `opengpuaas-controller-policy-params` keeps `get`, `list` and `watch` (no `patch`). Keys left on an installed cluster are not read; remove them by hand.
 - Moving unused reservations: the `--move-unused-reservations` and `--move-interval` controller arguments, the `moveUnusedReservations` and `moveInterval` settings (policy parameter keys and `DRAGPUPortal` `spec.placement`), the `Moving` condition and its reasons, and the metric `gpuportal_reservation_moves_total`. Position preference stays, off by default and experimental.
 
+### Fixed
+
+- Controller: the sizes publisher no longer waits for ever on an informer that does not sync, and a release whose pod deletes keep failing is retried every 5 s to 1 min instead of backing off to 1000 s (no requeue is returned next to an error).
+
 ## 0.1.0 - 2026-12-01
 
 The first release: milestone 1 (the proof of concept) and milestone 2. OpenShift 4.21 or later, or 5.x. Verified on a development cluster with the simulated DRA driver only, and the OLM packaging is experimental and has not been installed on any cluster; see the README for what to re-check on real GPUs.

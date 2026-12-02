@@ -102,6 +102,22 @@ func TestRunDebounced(t *testing.T) {
 		}
 	}
 	var calls callLog
+	waitCalls := func(n int) {
+		t.Helper()
+		eventually(t, waitTimeout, fmt.Sprintf("%d calls", n), func(context.Context) (bool, string) {
+			got := len(calls.get())
+			return got >= n, fmt.Sprintf("%d calls", got)
+		})
+	}
+	callsStay := func(n int, what string) {
+		t.Helper()
+		consistentlyEvery(t, 3*interval, interval/4, what, func(context.Context) string {
+			if got := len(calls.get()); got != n {
+				return fmt.Sprintf("%d calls, want %d", got, n)
+			}
+			return ""
+		})
+	}
 	fail := make(chan bool, 10)
 	done := make(chan struct{})
 	go func() {
@@ -123,13 +139,14 @@ func TestRunDebounced(t *testing.T) {
 	// an interval later.
 	for range 20 {
 		notify()
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond) // pacing the triggers, not waiting for an effect
 	}
-	time.Sleep(3 * interval)
+	waitCalls(2)
+	// No third call: that nothing happens has no observable but the time, so
+	// the window is bounded to three intervals, long enough for a call the
+	// debounce failed to merge.
+	callsStay(2, "burst of 20 triggers")
 	got := calls.get()
-	if len(got) != 2 {
-		t.Fatalf("burst of 20 triggers: %d calls, want 2", len(got))
-	}
 	if d := got[1].Sub(got[0]); d < interval {
 		t.Errorf("calls %s apart, want at least %s", d, interval)
 	}
@@ -137,20 +154,14 @@ func TestRunDebounced(t *testing.T) {
 	// A failure is retried without a trigger.
 	fail <- true
 	notify()
-	time.Sleep(4 * interval)
+	waitCalls(4)
 	got = calls.get()
-	if len(got) != 4 {
-		t.Fatalf("after a failure: %d calls, want 4 (failed call and its retry)", len(got))
-	}
 	if d := got[3].Sub(got[2]); d < interval {
 		t.Errorf("retry %s after the failure, want at least %s", d, interval)
 	}
 
 	// Nothing more without a trigger.
-	time.Sleep(3 * interval)
-	if n := len(calls.get()); n != 4 {
-		t.Errorf("%d calls without a trigger, want 4", n)
-	}
+	callsStay(4, "after the retry, without a trigger")
 	cancel()
 	<-done
 }

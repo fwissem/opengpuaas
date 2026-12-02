@@ -401,9 +401,13 @@ func TestTimeToReservedObservedOnce(t *testing.T) {
 	if _, err := fresh.Reconcile(testCtx(t), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ga)}); err != nil {
 		t.Fatalf("reconcile after a restart: %v", err)
 	}
-	// The manager's own reconciles of the renewal are flushed by now.
-	time.Sleep(time.Second)
-	if n := reservedCount(t, testDeviceClass); n != before+1 {
-		t.Errorf("count after a renewal and a restart = %d, want %d", n, before+1)
-	}
+	// Nothing counts a second observation, from the restart or from the
+	// manager's own reconciles of the renewal still to come. That nothing
+	// happens has no observable but the time: a bounded window of polls.
+	consistentlyEvery(t, time.Second, 100*time.Millisecond, "count after a renewal and a restart", func(context.Context) string {
+		if n := reservedCount(t, testDeviceClass); n != before+1 {
+			return fmt.Sprintf("count = %d, want %d", n, before+1)
+		}
+		return ""
+	})
 }
