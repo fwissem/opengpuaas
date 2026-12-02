@@ -367,8 +367,9 @@ type sliceDevice struct {
 
 // Build computes the pool of class. driver is the DRA driver the class
 // selects; only its slices count, and of each of its resource pools only the
-// newest generation published in full (a resource pool with none is an error,
-// like a selector that does not compile). A device belongs to the pool when
+// newest generation, which must be published in full (otherwise the resource
+// pool is an error, like a selector that does not compile). A device belongs
+// to the pool when
 // every CEL selector of the class matches it, evaluated with the scheduler's
 // CEL library; a device on which a selector fails at run time (an attribute it
 // lacks, for example) does not belong. A selector that does not compile is an
@@ -595,49 +596,41 @@ func sizeKey(q resource.Quantity) string {
 }
 
 // newestSlices returns the slices of the driver that belong to the newest
-// complete generation of their resource pool, sorted by pool and name. A
-// generation is complete when the slices seen are as many as the
-// ResourceSliceCount they state: the scheduler skips a pool while its newest
-// generation is partly published, so the inventory keeps the previous
-// complete one. A resource pool with no complete generation is an error.
+// generation of their resource pool, sorted by pool and name. It mirrors the
+// scheduler: only the newest generation counts, and a pool whose newest
+// generation has a number of slices other than the ResourceSliceCount they
+// state ("!=", not "<") is still being updated and is refused. An older
+// generation is no fallback (the scheduler drops it, and a driver that
+// updates slices in place leaves it incomplete as well). Such a resource pool
+// is an error, so the pool is unreadable until the driver has published it in
+// full: the sizes already published stay as they are, which is intended.
 func newestSlices(all []resourcev1.ResourceSlice, driver string) ([]*resourcev1.ResourceSlice, error) {
-	type generation struct {
-		pool string
-		gen  int64
+	type newest struct {
+		gen    int64
+		slices []*resourcev1.ResourceSlice
 	}
-	seen := map[generation]int64{}
-	for i := range all {
-		if s := &all[i]; s.Spec.Driver == driver {
-			seen[generation{s.Spec.Pool.Name, s.Spec.Pool.Generation}]++
-		}
-	}
-	newest := map[string]int64{}
-	pools := map[string]bool{}
+	pools := map[string]*newest{}
 	for i := range all {
 		s := &all[i]
 		if s.Spec.Driver != driver {
 			continue
 		}
-		name, g := s.Spec.Pool.Name, s.Spec.Pool.Generation
-		pools[name] = true
-		if seen[generation{name, g}] != s.Spec.Pool.ResourceSliceCount {
-			continue
-		}
-		if cur, ok := newest[name]; !ok || g > cur {
-			newest[name] = g
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(pools)) {
-		if _, ok := newest[name]; !ok {
-			return nil, fmt.Errorf("resource pool %s of driver %s: no generation is published in full", name, driver)
+		n := pools[s.Spec.Pool.Name]
+		switch {
+		case n == nil || s.Spec.Pool.Generation > n.gen:
+			pools[s.Spec.Pool.Name] = &newest{gen: s.Spec.Pool.Generation, slices: []*resourcev1.ResourceSlice{s}}
+		case s.Spec.Pool.Generation == n.gen:
+			n.slices = append(n.slices, s)
 		}
 	}
 	var out []*resourcev1.ResourceSlice
-	for i := range all {
-		s := &all[i]
-		if g, ok := newest[s.Spec.Pool.Name]; ok && s.Spec.Driver == driver && s.Spec.Pool.Generation == g {
-			out = append(out, s)
+	for _, name := range slices.Sorted(maps.Keys(pools)) {
+		for _, s := range pools[name].slices {
+			if s.Spec.Pool.ResourceSliceCount != int64(len(pools[name].slices)) {
+				return nil, fmt.Errorf("resource pool %s of driver %s: no generation is published in full", name, driver)
+			}
 		}
+		out = append(out, pools[name].slices...)
 	}
 	slices.SortFunc(out, func(a, b *resourcev1.ResourceSlice) int {
 		return cmp.Or(cmp.Compare(a.Spec.Pool.Name, b.Spec.Pool.Name), cmp.Compare(a.Name, b.Name))
