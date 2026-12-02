@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
 )
 
@@ -174,9 +176,7 @@ func (s *Server) commitAdmin(
 	case err == nil:
 		return true
 	case apierrors.IsAlreadyExists(err):
-		s.adminRefuse(w, r, id, back, backText, http.StatusConflict, "Created meanwhile",
-			"An object of this name appeared since you opened the page. "+
-				"Nothing was done; reload the page: it shows the object.")
+		s.adminRefuse(w, r, id, back, backText, http.StatusConflict, "Created meanwhile", s.existsText(r.Context(), obj))
 	case apierrors.IsConflict(err):
 		s.adminRefuse(w, r, id, back, backText, http.StatusConflict, changedTitle, changedAdminText)
 	case apierrors.IsInvalid(err):
@@ -205,4 +205,19 @@ func (s *Server) refuseBadForm(w http.ResponseWriter, r *http.Request) {
 // asOf is the time of the inventory's figures, as the pages say it.
 func asOf(inv *InventoryView) string {
 	return inv.GeneratedAt.UTC().Format("2006-01-02 15:04:05") + " UTC"
+}
+
+// existsText says why a create met an object of its name: the team's own
+// object appeared meanwhile (a reload shows it), or the name belongs to the
+// object of another team, which no reload changes.
+func (s *Server) existsText(ctx context.Context, obj client.Object) string {
+	if want, ok := obj.(*v1alpha1.GPUTeam); ok {
+		var have v1alpha1.GPUTeam
+		if err := s.kube.Get(ctx, client.ObjectKey{Name: want.Name}, &have); err == nil && have.Spec.Team != want.Spec.Team {
+			return "The name " + want.Name + " is taken by the GPUTeam of another team. Nothing was done: " +
+				"a cluster administrator must rename or remove that object before this team can be saved."
+		}
+	}
+	return "An object of this name appeared since you opened the page. " +
+		"Nothing was done; reload the page: it shows the object."
 }

@@ -267,8 +267,9 @@ func TestAdminTeamIsFoundBySpecTeamNeverByName(t *testing.T) {
 	s = newWriteServer(t)
 	s.kube.gpuTeams = []v1alpha1.GPUTeam{teamObject("team-a", "team-b")}
 	rec = s.adminPost(t, "/admin/teams/team-a/pools/pool-a", "root", teamSave("", "access", "on", "quota", "5"), true)
-	if rec.Code != http.StatusConflict {
-		t.Errorf("the name of the object clashes with another team's: %d, want 409 (AlreadyExists)", rec.Code)
+	if body := rec.Body.String(); rec.Code != http.StatusConflict || !strings.Contains(body, "another team") ||
+		!strings.Contains(body, "cluster administrator must rename or remove") || strings.Contains(body, "reload the page") {
+		t.Errorf("the name of the object clashes with another team's: %d %s, want 409 saying so", rec.Code, mainContent(body))
 	}
 }
 

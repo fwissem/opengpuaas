@@ -423,7 +423,9 @@ func (s *Server) historyEvents(ctx context.Context) ([]eventView, bool, error) {
 	// The assignments' events in every namespace, and those of the Pools and
 	// Teams writes, which live in the default namespace (GPUPool and GPUTeam
 	// are cluster-scoped); one bounded call each. Whoever may create events
-	// there may forge one: the source mark covers it.
+	// there may write one that names any object: the row shows the source the
+	// writer claims and marks a source that is neither the portal nor the
+	// controller, which is a hint, not proof (the writer chooses the source).
 	sources := []struct{ kind, ns string }{
 		{kindGPUReservation, ""},
 		{kindGPUPool, metav1.NamespaceDefault},
