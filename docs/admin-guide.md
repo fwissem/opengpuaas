@@ -39,16 +39,16 @@ A namespace gets GPUs only with a team: the team label (key `teamLabel` of the p
 
 ## Whole-card marking
 
-An administrator can reserve cards for whole-card use. In the policy parameter ConfigMap, set a key per pool:
+An administrator can reserve cards of a Sliced pool for whole-card use: on the Admin Pools page, tick the cards under "Cards reserved for whole-card use" and save. The page writes the pool's `GPUPool`; with `oc` it is the same field:
 
 ```yaml
-data:
-  fullCardOnly.gpu-b.example.com: GPU-B-1,GPU-B-2   # values of the card attribute
+spec:
+  wholeCardOnlyCards: [GPU-B-1, GPU-B-2]   # values of the card attribute, at most 64
 ```
 
-A marked card offers only its full-card size. It is excluded from the inventory's free counts for smaller sizes, is never a candidate for them, and the `any` alternative of a claim excludes it explicitly so that the scheduler cannot fall back onto it. A request of the full-card size prefers marked cards. Identities that match no card are ignored.
+A marked card offers only its full-card size. It is excluded from the inventory's free counts for smaller sizes, is never a candidate for them, and the `any` alternative of a claim excludes it explicitly so that the scheduler cannot fall back onto it. A request of the full-card size prefers marked cards. Values that match no card are ignored (the page shows them as "not found in the pool" so that they can be unticked).
 
-- Only whoever may change the policies can write the ConfigMap. The controller and the portal read it and never write the `fullCardOnly.*` keys. The controller reads it on its next reconcile; no rollout is needed.
+- Portal administrators and cluster administrators write the field; the change is in the pool's trail. The controller and the portal read it. The controller reads it at once (the `GPUPool` change requeues the pool's reservations); no rollout is needed. A pool in whole-card mode holds none. The `fullCardOnly.*` keys of the policy parameters that an earlier release read are ignored: remove them.
 - A claim that is already allocated is never recreated because the marking changed. A claim still waiting for the scheduler that could now land on a newly marked card is deleted and made again with the current exclusion (event `ClaimRecreated`).
 - A marking that names too many cards for one claim selector is refused: reason `MarkingTooLarge`, event `MarkingTooLarge`, retried every 60 seconds. Shorten the list.
 - The metric `opengpuaas_full_card_only_cards` shows how many marked cards each pool has.
@@ -278,7 +278,7 @@ Break-glass: a cluster administrator holding `update` on `gpureservations/finali
 | `--request-timeout` | `15s` | Limit of the API calls of one request. |
 | `--pools` | none, required | Same as the controller. |
 | `--product-attribute`, `--card-attribute` | `productName`, `parentUUID` (base: `model`, `uuid`) | Same as the controller. |
-| `--policy-params` | `opengpuaas/opengpuaas-policy-params` | Read for whole-card markings and the namespace default maximum. |
+| `--policy-params` | `opengpuaas/opengpuaas-policy-params` | Read for the new-pools default and the namespace default maximum. |
 | `--default-duration` | `24h` | Duration the Assign form proposes (capped at the namespace's maximum). |
 | `--max-duration` | `168h` | Same as the controller; a namespace's shorter limit applies instead. |
 | `--public-url` | empty (base: the `publicURL` key of the ConfigMap `opengpuaas-portal-config`, through the environment variable `PORTAL_PUBLIC_URL`) | The portal's external URL, `https://host[:port]` with no path. Writes are accepted only from this origin. Empty and no environment variable: writes are refused with 503 and a banner; reads keep working. The install step writes it from the Route host. |
