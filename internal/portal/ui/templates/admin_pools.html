@@ -92,17 +92,21 @@
     {{if .WholeCard}}
     <p class="muted">A whole-card pool hands out whole cards only: no card is reserved.</p>
     {{else}}
-    {{$pool := .Name}}
+    {{$pool := .Name}}{{$problem := .Problem}}
     <fieldset class="field">
       <legend>Cards reserved for whole-card use</legend>
+      {{if $problem}}
+      <p class="muted">The cards of this pool cannot be shown now: {{$problem}} The values listed on the pool are shown as they are, and the list is kept as it is.</p>
+      {{else}}
       <input type="hidden" name="wholeCardOnlyShown" value="1">
+      {{end}}
       {{range $i, $b := .Reserve}}
       <div class="choice">
-        <input type="checkbox" id="reserve-{{$pool}}-{{$i}}" name="wholeCardOnly" value="{{$b.Value}}"{{if $b.Checked}} checked{{end}}>
-        <label for="reserve-{{$pool}}-{{$i}}">{{if $b.Missing}}<span class="muted">not found in the pool</span>{{else}}Card #{{$b.Number}}{{end}} <code>{{$b.Value}}</code></label>
+        <input type="checkbox" id="reserve-{{$pool}}-{{$i}}" name="wholeCardOnly" value="{{$b.Value}}"{{if $b.Checked}} checked{{end}}{{if or $problem $b.Reason}} disabled{{end}}>
+        <label for="reserve-{{$pool}}-{{$i}}">{{if $b.Missing}}{{if not $problem}}<span class="muted">not found in the pool</span>{{end}}{{else}}Card #{{$b.Number}}{{end}} <code>{{$b.Value}}</code>{{if $b.Reason}} <span class="muted">{{$b.Reason}}</span>{{end}}</label>
       </div>
       {{else}}
-      <p class="muted">No card of this pool carries the card attribute, so none can be named.</p>
+      {{if not $problem}}<p class="muted">No card of this pool carries the card attribute, so none can be named.</p>{{end}}
       {{end}}
       <p class="muted">A reserved card takes only requests of its full size: smaller requests never land on it. Reservations that run keep their devices.</p>
     </fieldset>

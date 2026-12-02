@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
@@ -538,7 +537,7 @@ func validDisplayName(v string) error {
 		return errDisplayName
 	}
 	for _, r := range v {
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == 0x2028 || r == 0x2029 {
+		if invisibleRune(r) {
 			return errDisplayName
 		}
 	}
@@ -646,7 +645,7 @@ func poolChange(pool string, old, next v1alpha1.GPUPoolSpec) string {
 		parts = append(parts, fmt.Sprintf("mode %s (was %s)", next.Mode, cmp.Or(old.Mode, v1alpha1.PoolModeSliced)))
 	}
 	if !slices.Equal(old.WholeCardOnlyCards, next.WholeCardOnlyCards) {
-		parts = append(parts, fmt.Sprintf("cards reserved for whole-card use: %d (was %d)", len(next.WholeCardOnlyCards), len(old.WholeCardOnlyCards)))
+		parts = append(parts, "cards reserved for whole-card use: "+cardsChange(old.WholeCardOnlyCards, next.WholeCardOnlyCards))
 	}
 	return "Pool " + pool + ": set " + strings.Join(parts, ", ")
 }

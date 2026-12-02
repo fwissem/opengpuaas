@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -25,6 +27,13 @@ const (
 	maxCardValueChars      = 64
 )
 
+// invisibleRune is a control or formatting character: the C0 and C1 controls,
+// zero width and direction marks, and the line and paragraph separators, which
+// a display name refuses too.
+func invisibleRune(r rune) bool {
+	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == 0x2028 || r == 0x2029
+}
+
 // cardValuePattern is the CRD's pattern of one value.
 var cardValuePattern = regexp.MustCompile(`^[^\x00-\x1f\x7f,]+$`)
 
@@ -39,6 +48,16 @@ type reserveBox struct {
 	Number           int
 	Value            string
 	Checked, Missing bool
+	// Reason is set, and the box disabled, when the form cannot send the
+	// value (a card with such a value cannot be reserved from the page).
+	Reason string
+}
+
+// cardValueOK tells whether the form may send v: the CRD's limits, and no
+// invisible formatting character (as for a display name).
+func cardValueOK(v string) bool {
+	return utf8.ValidString(v) && utf8.RuneCountInString(v) <= maxCardValueChars && cardValuePattern.MatchString(v) &&
+		!strings.ContainsFunc(v, invisibleRune)
 }
 
 // reserveBoxes are the boxes of a pool: its cards that carry the card
@@ -51,7 +70,14 @@ func reserveBoxes(cards []CardView, listed []string) []reserveBox {
 			continue
 		}
 		seen[c.Attribute] = true
-		out = append(out, reserveBox{Number: c.Number, Value: c.Attribute, Checked: slices.Contains(listed, c.Attribute)})
+		b := reserveBox{Number: c.Number, Value: c.Attribute, Checked: slices.Contains(listed, c.Attribute)}
+		if !b.Checked && !cardValueOK(c.Attribute) {
+			b.Reason = "cannot be reserved from the page (value has a comma or is too long)"
+			if utf8.RuneCountInString(c.Attribute) <= maxCardValueChars && !strings.Contains(c.Attribute, ",") {
+				b.Reason = "cannot be reserved from the page (value holds a control or invisible formatting character)"
+			}
+		}
+		out = append(out, b)
 	}
 	for _, v := range slices.Sorted(slices.Values(listed)) {
 		if !seen[v] {
@@ -66,8 +92,8 @@ func reserveBoxes(cards []CardView, listed []string) []reserveBox {
 func parseReservedCards(values []string) ([]string, error) {
 	var out []string
 	for _, v := range values {
-		if !utf8.ValidString(v) || utf8.RuneCountInString(v) > maxCardValueChars || !cardValuePattern.MatchString(v) {
-			return nil, fmt.Errorf("a card is named by the value of its card attribute: 1 to %d characters, no comma or control character", maxCardValueChars)
+		if !cardValueOK(v) {
+			return nil, fmt.Errorf("a card is named by the value of its card attribute: 1 to %d characters, no comma, control or invisible formatting character", maxCardValueChars)
 		}
 		out = append(out, v)
 	}
@@ -78,6 +104,30 @@ func parseReservedCards(values []string) ([]string, error) {
 	}
 	return out, nil
 }
+
+// cardsChange says which values a save added and removed, for the trail:
+// "+A +B −C", cut to 120 characters with an ellipsis.
+func cardsChange(old, next []string) string {
+	var parts []string
+	for _, v := range slices.Sorted(slices.Values(next)) {
+		if !slices.Contains(old, v) {
+			parts = append(parts, "+"+v)
+		}
+	}
+	for _, v := range slices.Sorted(slices.Values(old)) {
+		if !slices.Contains(next, v) {
+			parts = append(parts, "−"+v)
+		}
+	}
+	s := strings.Join(parts, " ")
+	if r := []rune(s); len(r) > maxCardsChangeChars {
+		s = string(r[:maxCardsChangeChars-1]) + "…"
+	}
+	return s
+}
+
+// maxCardsChangeChars bounds the values a trail entry names.
+const maxCardsChangeChars = 120
 
 // applyReservedCards sets the cards of next from the ticked boxes, when the
 // form has them. A list that holds the ticked values already is left as it
