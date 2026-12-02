@@ -18,9 +18,10 @@ import (
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
-// Defaults of the settings, equal to the values deploy/base carries and to
-// the defaults of the OpenGPUaaS CRD (TestRenderBaseSettingsReproducesBase
-// keeps them equal to the base).
+// Defaults of the settings, equal to the values deploy/base carries
+// (TestRenderBaseSettingsReproducesBase keeps them equal to the base). Most
+// are also the defaults of the OpenGPUaaS CRD; DefaultDefaultDuration is
+// not: the operator applies it (FromSpec).
 const (
 	DefaultNamespace          = "opengpuaas"
 	DefaultOptInLabel         = "opengpuaas/enabled"

@@ -276,7 +276,7 @@ func (r *Reconciler) SettleFence(ctx context.Context) error {
 			wait = max(time.Second, time.Until(record.RepairedAt.Add(r.fenceSettle())))
 		} else if msg := err.Error(); msg != logged {
 			logged = msg
-			ctrl.LoggerFrom(ctx).Error(err, "cannot settle the write protection of the OpenGPUaas; retrying", "policy", WriteProtectionPolicy)
+			ctrl.LoggerFrom(ctx).Error(err, "cannot settle the write protection of the OpenGPUaaS; retrying", "policy", WriteProtectionPolicy)
 		}
 		select {
 		case <-ctx.Done():
