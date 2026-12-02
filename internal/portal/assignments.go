@@ -534,7 +534,7 @@ func (s *Server) holdings(ctx context.Context) (map[string]holding, error) {
 
 // addTeams sets the team of each namespace the user may write and, for that
 // team's other namespaces (those the user does not see otherwise), the name
-// and the GPU held: no reservation name, requester or size. Membership is
+// and the GPU held: no reservation name or requester. Membership is
 // "may write" (the user may act there); a read-only namespace gets no team
 // view. It makes no access review of the other namespaces and discloses only
 // what is stated above. A failure leaves the views without it.
