@@ -290,9 +290,9 @@ func truncateMessage(s string) string {
 func utf8Start(b byte) bool { return b&0xC0 != 0x80 }
 
 // assignmentView builds the view of a; writable tells whether the user may
-// act on the namespace's assignments; timed are the Timed durations of its
-// namespace's level.
-func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, timed reservation.Timed, now time.Time, cat *pools.Catalog) AssignmentView {
+// act on the namespace's assignments; level and timed are its namespace's
+// service level and that level's Timed durations.
+func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level string, timed reservation.Timed, now time.Time, cat *pools.Catalog) AssignmentView {
 	st := &a.Status
 	v := AssignmentView{
 		Name:           a.Name,
@@ -362,20 +362,29 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, timed
 		v.Notice = "The team access cannot be checked now; renewal held"
 	}
 	v.Holds = renewalHolds(a, v.ExpiresText)
+	var current time.Duration
+	if a.Spec.Duration != nil {
+		current = a.Spec.Duration.Duration
+	}
+	if timed.Maximum > 0 && current > timed.Maximum {
+		// Decision 20: it keeps its end date; an extension is refused.
+		v.Holds = append(v.Holds, fmt.Sprintf("The maximum of level %s was lowered: it keeps its end date and cannot be extended.", level))
+	}
 	v.CanRelease = writable && !v.Deleting
 	// A refused assignment is never admitted, so a renewal changes nothing;
 	// an expired one may be renewed (the flag is cleared).
 	v.CanRenew = writable && !v.Deleting && st.Phase != v1alpha1.PhaseFailed && renewableByTeam(a) && len(v.Holds) == 0
 	// The proposal: the level's default duration from now, as a duration
-	// counted from creation, rounded up to the hour, within the maximum when
-	// it is known.
+	// counted from creation, rounded up to the hour, never below the current
+	// duration (submitted as it is, the form never shortens), within the
+	// maximum when it is known.
 	proposal := now.Sub(a.CreationTimestamp.Time) + timed.Default
 	if r := proposal % time.Hour; r != 0 {
 		proposal += time.Hour - r
 	}
-	proposal = max(proposal, time.Hour)
+	proposal = max(proposal, time.Hour, current)
 	if timed.Maximum > 0 {
-		proposal = min(proposal, timed.Maximum)
+		proposal = min(proposal, max(timed.Maximum, current))
 	}
 	v.RenewDefault = formatDuration(proposal)
 	return v
@@ -550,7 +559,7 @@ func (s *Server) readNamespace(ctx context.Context, r *namespaceReads, name stri
 // reads holds them. cat names the pools and devices; the caller builds it
 // once per request.
 func (s *Server) namespaceView(n listedNamespace, params map[string]string, cat *pools.Catalog, reads *namespaceReads) NamespaceView {
-	_, timed := timedOf(reads.namespaces[n.Name], params)
+	level, timed := timedOf(reads.namespaces[n.Name], params)
 	v := NamespaceView{Name: n.Name, Writable: n.Writable, Assignments: []AssignmentView{}, MaxDuration: limitText(timed.Maximum)}
 	if !n.canList {
 		v.AssignmentsHidden = true
@@ -563,7 +572,7 @@ func (s *Server) namespaceView(n listedNamespace, params map[string]string, cat 
 	now := s.now()
 	list := reads.reservations[n.Name]
 	for i := range list {
-		v.Assignments = append(v.Assignments, s.assignmentView(&list[i], n.Writable, timed, now, cat))
+		v.Assignments = append(v.Assignments, s.assignmentView(&list[i], n.Writable, level, timed, now, cat))
 	}
 	slices.SortFunc(v.Assignments, func(a, b AssignmentView) int { return strings.Compare(a.Name, b.Name) })
 	return v
