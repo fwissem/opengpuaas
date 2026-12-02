@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -129,6 +130,62 @@ func TestFoldBackfillKeepsIdleClock(t *testing.T) {
 	}
 }
 
+func TestFoldBackfillBeyondCapRestarts(t *testing.T) {
+	// The last sample is 8 h old and the window capped at 6 h: the 2 h
+	// before the window are not covered, so the idle clock restarts at the
+	// window's start, whatever it said before.
+	now := t0.Add(8 * time.Hour)
+	seeded := Figures{SampledAt: t0, IdleSince: t0.Add(-time.Hour)}
+	f := seeded.Fold([]Reading{reading(0, 0, 0)}, true, 6*time.Hour, now, start)
+	if want := now.Add(-6 * time.Hour); !f.IdleSince.Equal(want) {
+		t.Errorf("idleSince = %s, want the start of the capped window %s", f.IdleSince, want)
+	}
+	// Last activity 7 h ago, outside the window: the clock still starts at
+	// the window, not at that activity.
+	active := Figures{SampledAt: t0, LastActivity: t0.Add(time.Hour)}
+	if g := active.Fold([]Reading{reading(0, 0, 0)}, true, 6*time.Hour, now, start); !g.IdleSince.Equal(now.Add(-6 * time.Hour)) {
+		t.Errorf("idleSince = %s after uncovered activity, want %s", g.IdleSince, now.Add(-6*time.Hour))
+	}
+}
+
+func TestFoldFirstPollSpanFromStart(t *testing.T) {
+	// Reserved 5 s before a poll of a 60 s window: 5 s were measured.
+	var f Figures
+	f = f.Fold([]Reading{reading(50, 50, 0)}, true, time.Minute, t0, t0.Add(-5*time.Second))
+	if f.ObservedSeconds != 5 || f.GPUSeconds != 2.5 {
+		t.Errorf("observed %v s, GPU %v s; want 5 and 2.5 (since the reservation's start)", f.ObservedSeconds, f.GPUSeconds)
+	}
+}
+
+func TestFoldSampleAfterNow(t *testing.T) {
+	// A sample stored by a replica whose clock runs ahead: no negative time.
+	seeded := Figures{SampledAt: t0.Add(time.Minute), ObservedSeconds: 60, GPUSeconds: 30, AvgPercent: 50}
+	f := seeded.Fold([]Reading{reading(10, 10, 0)}, true, time.Minute, t0, start)
+	if f.ObservedSeconds != 60 || f.GPUSeconds != 30 || f.AvgPercent != 50 {
+		t.Errorf("observed %v s, GPU %v s, average %d; want 60, 30, 50 unchanged", f.ObservedSeconds, f.GPUSeconds, f.AvgPercent)
+	}
+}
+
+func TestFoldNonFinite(t *testing.T) {
+	for name, r := range map[string]Reading{
+		"NaN peak":     {PeakPercent: math.NaN()},
+		"Inf average":  {AvgPercent: math.Inf(1)},
+		"-Inf average": {AvgPercent: math.Inf(-1)},
+	} {
+		var f Figures
+		f = f.Fold([]Reading{r}, true, time.Minute, t0, start)
+		if f.UnknownSince.IsZero() || !f.SampledAt.IsZero() || f.GPUSeconds != 0 {
+			t.Errorf("%s: %+v; want the reading treated as missing (unknown, nothing counted)", name, f)
+		}
+	}
+	// Memory: a negative value counts as none, a huge sum saturates.
+	var f Figures
+	f = f.Fold([]Reading{reading(5, 5, math.MaxInt64), reading(5, 5, math.MaxInt64), reading(5, 5, -gi)}, true, time.Minute, t0, start)
+	if f.PeakMemory != math.MaxInt64 {
+		t.Errorf("peak memory = %d, want saturated at MaxInt64", f.PeakMemory)
+	}
+}
+
 func TestFoldSeveralDevices(t *testing.T) {
 	var f Figures
 	f = f.Fold([]Reading{reading(5, 2, 3*gi), reading(40, 20, 9*gi)}, true, time.Minute, t0, start)
@@ -153,6 +210,7 @@ func TestSuggest(t *testing.T) {
 		{"peak exactly 20Gi", active(20 * gi), poolA, "80Gi", "20Gi"},
 		{"peak 21Gi: 80Gi is not smaller", active(21 * gi), poolA, "80Gi", ""},
 		{"no activity yet", Figures{PeakMemory: 9 * gi}, poolA, "80Gi", ""},
+		{"activity but no memory reading", active(0), poolA, "80Gi", ""},
 		{"pool b, peak 9Gi of 80Gi", active(9 * gi), poolB, "80Gi", "40Gi"},
 		{"already the smallest", active(gi), poolA, "20Gi", ""},
 		{"no sizes published", active(gi), nil, "80Gi", ""},

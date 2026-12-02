@@ -3,6 +3,7 @@ package usage
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -75,6 +76,32 @@ func TestSimulatedNoFinalNewline(t *testing.T) {
 	}
 	if r, ok := got[Device{UUID: "GPU-A"}]; !ok || r.PeakPercent != 5 {
 		t.Errorf("GPU-A = %+v, %v; want 5 %%", r, ok)
+	}
+}
+
+// TestSimulatedDuplicateLastWins: the same series twice is accepted by the
+// text format; the last value counts.
+func TestSimulatedDuplicateLastWins(t *testing.T) {
+	s := NewSimulated(cmReader{map[string]string{"series": "DCGM_FI_DEV_GPU_UTIL{UUID=\"GPU-A\"} 5\nDCGM_FI_DEV_GPU_UTIL{UUID=\"GPU-A\"} 40\n"}}, simKey)
+	got, err := s.Read(context.Background(), time.Minute)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if r := got[Device{UUID: "GPU-A"}]; r.PeakPercent != 40 {
+		t.Errorf("GPU-A = %+v; want the last value, 40 %%", r)
+	}
+}
+
+// TestSimulatedHugeMemory: a framebuffer value too large for int64 bytes
+// saturates instead of wrapping to a negative size.
+func TestSimulatedHugeMemory(t *testing.T) {
+	s := NewSimulated(cmReader{map[string]string{"series": "DCGM_FI_DEV_GPU_UTIL{UUID=\"GPU-A\"} 5\nDCGM_FI_DEV_FB_USED{UUID=\"GPU-A\"} 1e300\n"}}, simKey)
+	got, err := s.Read(context.Background(), time.Minute)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if r := got[Device{UUID: "GPU-A"}]; r.PeakMemory != math.MaxInt64 {
+		t.Errorf("GPU-A memory = %d, want saturated at MaxInt64", r.PeakMemory)
 	}
 }
 

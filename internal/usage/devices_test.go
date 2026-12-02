@@ -32,17 +32,17 @@ func result(driver, pool, device string) resourcev1.DeviceRequestAllocationResul
 
 func TestDevicesOfSimulated(t *testing.T) {
 	const driver = "gpu-a.example.com"
-	slices := []resourcev1.ResourceSlice{slice(driver, "node-a", 1,
+	idx := IndexDevices([]resourcev1.ResourceSlice{slice(driver, "node-a", 1,
 		dev("gpu-0-partition-2", map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{"uuid": str("GPU-A-0"), "partition": num(2)}),
 		// The full device carries no partition: a whole card.
 		dev("gpu-0-full", map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{driver + "/uuid": str("GPU-A-0")}),
-	)}
+	)})
 	a := Attributes{UUID: []string{"uuid"}, Instance: "partition"}
-	got, ok := DevicesOf([]resourcev1.DeviceRequestAllocationResult{result(driver, "node-a", "gpu-0-partition-2")}, slices, a)
+	got, ok := DevicesOf([]resourcev1.DeviceRequestAllocationResult{result(driver, "node-a", "gpu-0-partition-2")}, idx, a)
 	if !ok || len(got) != 1 || got[0] != (Device{UUID: "GPU-A-0", Instance: "2"}) {
 		t.Errorf("partition: %v, %v; want GPU-A-0 instance 2", got, ok)
 	}
-	got, ok = DevicesOf([]resourcev1.DeviceRequestAllocationResult{result(driver, "node-a", "gpu-0-full")}, slices, a)
+	got, ok = DevicesOf([]resourcev1.DeviceRequestAllocationResult{result(driver, "node-a", "gpu-0-full")}, idx, a)
 	if !ok || len(got) != 1 || got[0] != (Device{UUID: "GPU-A-0"}) {
 		t.Errorf("full device: %v, %v; want GPU-A-0, whole card", got, ok)
 	}
@@ -50,18 +50,19 @@ func TestDevicesOfSimulated(t *testing.T) {
 
 func TestDevicesOfNVIDIA(t *testing.T) {
 	const driver = "gpu.nvidia.com"
-	slices := []resourcev1.ResourceSlice{
-		slice(driver, "node-1", 1, dev("mig-1g", map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{
-			"parentUUID": str("GPU-P"), "uuid": str("MIG-1"), "gpuInstance": num(7)})),
-		// A newer generation of the same pool replaces the older one.
+	idx := IndexDevices([]resourcev1.ResourceSlice{
+		// A newer generation of the same pool replaces the older one, in
+		// whatever order the slices come.
 		slice(driver, "node-1", 2,
 			dev("mig-1g", map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{
 				"parentUUID": str("GPU-P"), "uuid": str("MIG-1"), "gpuInstance": num(3)}),
 			dev("gpu-1", map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{"uuid": str("GPU-W")})),
-	}
+		slice(driver, "node-1", 1, dev("mig-1g", map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{
+			"parentUUID": str("GPU-P"), "uuid": str("MIG-1"), "gpuInstance": num(7)})),
+	})
 	withInstance := Attributes{UUID: []string{"parentUUID", "uuid"}, Instance: "gpuInstance"}
 	results := []resourcev1.DeviceRequestAllocationResult{result(driver, "node-1", "mig-1g"), result(driver, "node-1", "gpu-1")}
-	got, ok := DevicesOf(results, slices, withInstance)
+	got, ok := DevicesOf(results, idx, withInstance)
 	want := []Device{{UUID: "GPU-P", Instance: "3"}, {UUID: "GPU-W"}}
 	if !ok || !slicesEqual(got, want) {
 		t.Errorf("MIG and whole GPU: %v, %v; want %v", got, ok, want)
@@ -69,21 +70,21 @@ func TestDevicesOfNVIDIA(t *testing.T) {
 	// No instance attribute known (O6): a MIG slice cannot be told from its
 	// card, so it is unknown; a whole GPU is still known.
 	noInstance := Attributes{UUID: []string{"parentUUID", "uuid"}}
-	if got, ok := DevicesOf(results[:1], slices, noInstance); ok {
+	if got, ok := DevicesOf(results[:1], idx, noInstance); ok {
 		t.Errorf("MIG without an instance attribute: %v, want unknown", got)
 	}
-	if got, ok := DevicesOf(results[1:], slices, noInstance); !ok || !slicesEqual(got, []Device{{UUID: "GPU-W"}}) {
+	if got, ok := DevicesOf(results[1:], idx, noInstance); !ok || !slicesEqual(got, []Device{{UUID: "GPU-W"}}) {
 		t.Errorf("whole GPU without an instance attribute: %v, %v; want GPU-W", got, ok)
 	}
 }
 
 func TestDevicesOfUnknown(t *testing.T) {
 	const driver = "gpu-a.example.com"
-	slices := []resourcev1.ResourceSlice{slice(driver, "node-a", 1,
+	idx := IndexDevices([]resourcev1.ResourceSlice{slice(driver, "node-a", 1,
 		dev("no-uuid", map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{"partition": num(0)}),
 		dev("bool-part", map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{
 			"uuid": str("GPU-A"), "partition": {BoolValue: ptr.To(true)}}),
-	)}
+	)})
 	a := Attributes{UUID: []string{"uuid"}, Instance: "partition"}
 	for _, tc := range []struct {
 		name    string
@@ -96,7 +97,7 @@ func TestDevicesOfUnknown(t *testing.T) {
 		{"instance attribute of an unknown type", []resourcev1.DeviceRequestAllocationResult{result(driver, "node-a", "bool-part")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got, ok := DevicesOf(tc.results, slices, a); ok {
+			if got, ok := DevicesOf(tc.results, idx, a); ok {
 				t.Errorf("DevicesOf = %v, want unknown", got)
 			}
 		})
