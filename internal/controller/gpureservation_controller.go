@@ -39,6 +39,8 @@ import (
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/placement"
 	"github.com/fwissem/opengpuaas/internal/quota"
+	"github.com/fwissem/opengpuaas/internal/teams"
+	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 const (
@@ -126,6 +128,11 @@ type GPUReservationReconciler struct {
 	grace *atomic.Int64
 	// teamPublisher publishes the GPUTeam statuses and holds the team keys.
 	teamPublisher *TeamPublisher
+	// usage is the activity poller; it holds nil with --activity-source=none.
+	// A pointer so the per-reconcile copies share it.
+	usage *atomic.Pointer[usagePoller]
+	// usageChanged receives the reservations whose usage is due for a write.
+	usageChanged chan event.GenericEvent
 }
 
 // NewGPUReservationReconciler builds the reconciler from the manager.
@@ -137,6 +144,7 @@ func NewGPUReservationReconciler(mgr ctrl.Manager, cfg Config) (*GPUReservationR
 	position.Store(cfg.PositionPreferenceOn())
 	initTimeToReserved(cfg.Pools)
 	initExpiryMetrics(cfg.Pools)
+	initActivityMetrics(cfg.Activity.Source)
 	grace := &atomic.Int64{}
 	grace.Store(int64(*cfg.ExpiryGrace))
 	return &GPUReservationReconciler{
@@ -151,6 +159,9 @@ func NewGPUReservationReconciler(mgr ctrl.Manager, cfg Config) (*GPUReservationR
 		cfg:      cfg,
 		warned:   &sync.Map{},
 		queues:   newPoolQueues(cfg.SerializePerPool, cfg.SerializeTimeout),
+
+		usage:        &atomic.Pointer[usagePoller]{},
+		usageChanged: make(chan event.GenericEvent),
 	}, nil
 }
 
@@ -174,6 +185,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	tp := NewTeamPublisher(mgr.GetCache(), r.client, r.cfg.PolicyParams)
 	tp.pools = r.cfg.Pools
 	tp.recorder = r.recorder
+	tp.measuresIdle = r.cfg.Activity.Source != ActivityNone
 	r.teamPublisher = tp
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1alpha1.GPUTeam{}, gpuTeamTeamField, func(o client.Object) []string {
 		if gt, ok := o.(*v1alpha1.GPUTeam); ok {
@@ -251,6 +263,8 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			handler.EnqueueRequestsFromMapFunc(r.assignmentsOfTeam),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		WatchesRawSource(source.Channel(tp.keysChanged, handler.EnqueueRequestsFromMapFunc(r.allAssignments))).
+		// A reservation whose usage is due for a write (the usage poller).
+		WatchesRawSource(source.Channel(r.usageChanged, &handler.EnqueueRequestForObject{})).
 		Complete(r)
 	if err != nil {
 		return fmt.Errorf("set up %s: %w", ControllerName, err)
@@ -259,6 +273,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	stateMetrics.setSource(&stateSource{
 		reader: mgr.GetCache(), pools: r.cfg.Pools, keys: tp.Keys, elected: mgr.Elected(),
 		newPoolsDefault: func() bool { return tp.Settings().NewPoolsDefault },
+		levels:          func() teams.Levels { return tp.Settings().Levels },
 	})
 	// Once at start: warn about DeviceClasses that reach the pools' devices.
 	if err := mgr.Add(manager.RunnableFunc(r.warnBypassingClasses)); err != nil {
@@ -274,6 +289,15 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	if err := mgr.Add(tp); err != nil {
 		return fmt.Errorf("add the team publisher: %w", err)
+	}
+	if a := r.cfg.Activity; a.Source == ActivitySimulated {
+		src := usage.NewSimulated(r.apiReader, types.NamespacedName{Namespace: r.cfg.PolicyParams.Namespace, Name: usage.SimulatedConfigMap})
+		p := newUsagePoller(mgr.GetCache(), src, usage.Attributes{UUID: a.UUIDAttributes, Instance: a.InstanceAttribute},
+			a.Interval, r.idleThreshold, r.usageChanged)
+		r.usage.Store(p)
+		if err := mgr.Add(p); err != nil {
+			return fmt.Errorf("add the usage poller: %w", err)
+		}
 	}
 	return nil
 }
@@ -552,9 +576,10 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	// The pool's switch decides the renewal and the PoolEnabled condition in
 	// the same way; while it cannot be read, a renewal is held.
 	poolOn, mode, poolErr := r.poolEnabled(ctx, ga.Spec.Pool)
-	// The pool's access and the team's quota decide the renewal and the
-	// PoolAccess and WithinQuota conditions in the same way.
-	rules := r.poolRules(ctx, &ga, team)
+	// The pool's access at the namespace's level and the team's quota
+	// decide the renewal and the PoolAccess and WithinQuota conditions in
+	// the same way.
+	rules := r.poolRules(ctx, &ga, ns, team)
 	pending := r.applyDuration(ctx, &ga, ns, poolErr == nil && poolOn && team.renewable() && rules.renewable())
 	res, err := r.reconcileActive(ctx, &ga, team, poolOn, mode, poolErr, &rules)
 	if ns != nil {
@@ -565,6 +590,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	}
 	r.applyPoolState(&ga, poolOn, poolErr, pending)
 	r.applyPoolRules(&ga, rules, pending)
+	r.applyUsage(ctx, &ga)
 	err = errors.Join(err, poolErr, rules.err)
 	res, err = r.finish(ctx, orig, &ga, res, err)
 	if err != nil || r.events.dropped {
@@ -620,19 +646,28 @@ func logStateChange(ctx context.Context, ga *v1alpha1.GPUReservation) {
 
 // admit returns the reason and a non-empty message when the controller
 // refuses the assignment, or, with the reason SettingsUnreadable, when it
-// cannot decide yet: the team label key cannot be read, so the assignment
-// waits (Pending) instead of being refused.
+// cannot decide yet: the team label key or the service levels cannot be
+// read, so the assignment waits (Pending) instead of being refused.
 func (r *GPUReservationReconciler) admit(ctx context.Context, ga *v1alpha1.GPUReservation) (string, string, error) {
 	var ns corev1.Namespace
 	if err := r.client.Get(ctx, client.ObjectKey{Name: ga.Namespace}, &ns); err != nil {
 		return "", "", fmt.Errorf("get namespace %s: %w", ga.Namespace, err)
 	}
-	keys, known := r.teamPublisher.Keys()
+	// One read of the settings: the keys and the levels of one version.
+	s, known := r.teamPublisher.inForce()
 	if !known {
 		return v1alpha1.ReasonSettingsUnreadable, settingsUnreadableMessage, nil
 	}
+	keys, levels := s.Keys, s.Levels
 	if keys.TeamOf(ns.Labels) == "" {
 		return v1alpha1.ReasonNoTeamLabel, fmt.Sprintf("namespace %s has no team: ask a cluster administrator to set the label %s", ga.Namespace, keys.Team), nil
+	}
+	// No level, no GPU (decision 25).
+	if keys.Level == "" || len(levels) == 0 {
+		return v1alpha1.ReasonSettingsUnreadable, levelsUnreadableMessage, nil
+	}
+	if level := keys.LevelOf(ns.Labels); levels.Rank(level) == teams.NoRank {
+		return v1alpha1.ReasonNoLevel, noLevelMessage(ga.Namespace, level, keys.Level, levels), nil
 	}
 	var d time.Duration // none (the CRD refuses it) is rejected as not positive; admitted ones always have one
 	if ga.Spec.Duration != nil {
@@ -645,6 +680,22 @@ func (r *GPUReservationReconciler) admit(ctx context.Context, ga *v1alpha1.GPURe
 		return v1alpha1.ReasonUnknownPool, unknownPoolMessage(ga.Spec.Pool, r.cfg.Pools), nil
 	}
 	return "", "", nil
+}
+
+// levelsUnreadableMessage is the Pending message of a request while the level
+// key or the levels cannot be read.
+const levelsUnreadableMessage = "the service levels cannot be read from the policy parameters (levelLabel, levels): " +
+	"new requests wait until they can be read"
+
+// noLevelMessage refuses a request from a namespace without a configured
+// service level, in the words of gpureservation-policy's rule (a3).
+func noLevelMessage(ns, level, key string, levels teams.Levels) string {
+	if level == "" {
+		return fmt.Sprintf("namespace %s has no GPU service level: ask a cluster administrator to set the label %s (levels: %s)",
+			ns, key, strings.Join(levels, ", "))
+	}
+	return fmt.Sprintf("namespace %s has the GPU service level %s, which is not one of %s: "+
+		"ask a cluster administrator to set the label %s", ns, level, strings.Join(levels, ", "), key)
 }
 
 // unknownPoolMessage says that pool is not offered and lists the pools that are.
@@ -795,7 +846,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			return nil, false, 0, nil
 		}
 		if !rules.access.Open {
-			r.poolNotOpen(ga, rules.access)
+			r.poolNotOpen(ga, rules.access, rules.facts)
 			return nil, false, 0, nil
 		}
 		// The pool's mode decides the shape a new request must have: a
@@ -863,14 +914,17 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		}
 		defer turn.done()
 		// 1. Access, read again here so that a grant revoked since this
-		// reconcile's read is seen; the GPUPool and GPUTeam watches requeue
-		// a closed one.
-		access, err := r.poolAccess(ctx, className, ga.Status.Team)
+		// reconcile's read is seen, at the namespace's level this reconcile
+		// read; the GPUPool, GPUTeam and Namespace watches requeue a closed
+		// one.
+		access, poolLevel, err := r.poolAccess(ctx, rules.settings, className, ga.Status.Team, rules.rank)
 		if err != nil {
 			return nil, false, 0, err
 		}
 		if !access.Open {
-			r.poolNotOpen(ga, access)
+			f := rules.facts
+			f.PoolLevel = poolLevel
+			r.poolNotOpen(ga, access, f)
 			return nil, false, 0, nil
 		}
 		// 2. The team's quota, against what the team holds in the pool: a

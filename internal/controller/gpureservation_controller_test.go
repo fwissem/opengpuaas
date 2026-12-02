@@ -92,9 +92,12 @@ func newNamespace(t *testing.T, teamed bool) string {
 // to any pool.
 func newNamespaceWithoutPools(t *testing.T, teamed bool) string {
 	t.Helper()
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ga-" + randomSuffix(t)}}
+	// Every namespace has the first level, so that a team label is all that
+	// admits it.
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ga-" + randomSuffix(t),
+		Labels: map[string]string{testLevelLabel: testLevel}}}
 	if teamed {
-		ns.Labels = map[string]string{testTeamLabel: ns.Name}
+		ns.Labels[testTeamLabel] = ns.Name
 	}
 	if err := k8sClient.Create(testCtx(t), ns); err != nil {
 		t.Fatalf("create namespace: %v", err)
@@ -945,7 +948,7 @@ func admitLater(t *testing.T, name string) (*v1alpha1.GPUReservation, func()) {
 		if err := k8sClient.Get(ctx, client.ObjectKey{Name: ns}, &obj); err != nil {
 			t.Fatal(err)
 		}
-		obj.Labels = map[string]string{testTeamLabel: ns}
+		obj.Labels = map[string]string{testTeamLabel: ns, testLevelLabel: testLevel}
 		if err := k8sClient.Update(ctx, &obj); err != nil {
 			t.Fatalf("give the namespace a team: %v", err)
 		}
@@ -1281,7 +1284,8 @@ func (g namespaceGetter) Get(_ context.Context, _ client.ObjectKey, obj client.O
 // positive by admit and leaves the expiry alone in applyDuration, never a
 // nil dereference.
 func TestDurationAbsent(t *testing.T) {
-	ns := corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{testTeamKey: "ns"}}}
+	ns := corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns",
+		Labels: map[string]string{testTeamKey: "ns", testLevelLabel: testLevel}}}
 	r := &GPUReservationReconciler{
 		client:        namespaceGetter{ns: ns},
 		teamPublisher: NewTeamPublisher(nil, nil, types.NamespacedName{}),

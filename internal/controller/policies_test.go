@@ -188,7 +188,7 @@ func policyNamespace(t *testing.T, teamed bool, annotations map[string]string) s
 	t.Helper()
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
 		Name:        "pol-" + randomSuffix(t),
-		Labels:      map[string]string{policyTestLabel: "true"},
+		Labels:      map[string]string{policyTestLabel: "true", testLevelLabel: testLevel},
 		Annotations: annotations,
 	}}
 	if teamed {
@@ -1936,6 +1936,119 @@ func TestPolicyGPUReservationAfterTeamLabelRemoved(t *testing.T) {
 	wantReleasable(t, alice, ga)
 }
 
+// TestPolicyNoLevel: rule (a3). A reservation is refused in a namespace with
+// a team but no service level, an empty one or one that is not configured,
+// with a message naming the label key and the levels; a configured level
+// passes. Once the level is removed, an admitted reservation cannot be
+// extended, while a metadata change, the controller's finalizer removal and
+// a release pass.
+func TestPolicyNoLevel(t *testing.T) {
+	alice := clientAs(t, aliceIdentity)
+	dry := client.DryRunAll
+	const levels = "default, gold, premium"
+	missing := func(ns string) string {
+		return "namespace " + ns + " has no GPU service level: ask a cluster administrator to set the label " +
+			testLevelLabel + " (levels: " + levels + ")"
+	}
+	absent, empty, silver, gold := policyNamespace(t, true, nil), policyNamespace(t, true, nil),
+		policyNamespace(t, true, nil), policyNamespace(t, true, nil)
+	setLevel(t, absent, "")
+	changeTeam(t, empty, func(l map[string]string) { l[testLevelLabel] = "" })
+	setLevel(t, silver, "silver")
+	setLevel(t, gold, "gold")
+	for _, c := range []struct{ name, ns, want string }{
+		{"no level label", absent, missing(absent)},
+		{"an empty level", empty, missing(empty)},
+		{"a level that is not configured", silver, "namespace " + silver + " has the GPU service level silver, " +
+			"which is not one of " + levels + ": ask a cluster administrator to set the label " + testLevelLabel},
+	} {
+		// The policy reads the namespace from a cache: wait for the label.
+		eventually(t, waitTimeout, c.name+" refused", func(ctx context.Context) (bool, string) {
+			err := alice.Create(ctx, plainAssignment(c.ns, "no-level", time.Hour), dry)
+			return apierrors.IsForbidden(err) && strings.Contains(err.Error(), c.want), fmt.Sprint(err)
+		})
+	}
+	eventually(t, waitTimeout, "a configured level allowed", func(ctx context.Context) (bool, string) {
+		err := alice.Create(ctx, plainAssignment(gold, "gold", time.Hour), dry)
+		return err == nil, fmt.Sprint(err)
+	})
+
+	ns := policyNamespace(t, true, nil)
+	ga := plainAssignment(ns, "level-removed", time.Hour)
+	createWithFinalizer(t, alice, ga)
+	lifetime := plainAssignment(ns, "lifetime-request", time.Hour)
+	lifetime.Spec.Kind = v1alpha1.KindLifetime
+	createWithFinalizer(t, alice, lifetime)
+	setLevel(t, ns, "")
+	eventually(t, waitTimeout, "extension refused after the level went", func(ctx context.Context) (bool, string) {
+		err := updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration.Duration = 2 * time.Hour }, dry)
+		return err != nil && strings.Contains(err.Error(), missing(ns)), fmt.Sprint(err)
+	})
+	// A shortening and an administrator's decision give no GPU: they pass,
+	// as a team move lets them pass (a2).
+	wantAllowed(t, "shortening without a level", updateAs(testCtx(t), alice, ga, func(g *v1alpha1.GPUReservation) {
+		g.Spec.Duration.Duration = 30 * time.Minute
+	}, dry))
+	const adminUser = "envtest-cluster-admin"
+	admin := clientAs(t, rest.ImpersonationConfig{UserName: adminUser, Groups: []string{"system:masters"}})
+	wantAllowed(t, "a decision without a level", updateAs(testCtx(t), admin, lifetime, func(g *v1alpha1.GPUReservation) {
+		g.Spec.Approval = &v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: adminUser, Reason: "no level"}
+	}, dry))
+	wantDenied(t, "a request for Lifetime without a level", updateAs(testCtx(t), alice, ga, func(g *v1alpha1.GPUReservation) {
+		g.Spec.Kind = v1alpha1.KindLifetime
+	}, dry), missing(ns))
+	wantAllowed(t, "metadata change without a level", updateAs(testCtx(t), alice, ga, func(g *v1alpha1.GPUReservation) {
+		g.Labels = map[string]string{"team": "a"}
+	}))
+	wantReleasable(t, alice, ga)
+}
+
+// TestPolicyLevelsParameter: rule (a3) fails closed on levels it cannot
+// trust. An invalid levels parameter (an empty item, a duplicate, more than
+// eight) admits no level, with a message that says so, where the controller
+// would keep its last valid list; missing levelLabel and levels keys refuse
+// a create while a release and a delete still pass.
+func TestPolicyLevelsParameter(t *testing.T) {
+	alice := clientAs(t, aliceIdentity)
+	dry := client.DryRunAll
+	var cm corev1.ConfigMap
+	if err := adminClient.Get(testCtx(t), policyParamsKey, &cm); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		restore := map[string]any{teams.ParamLevelLabel: cm.Data[teams.ParamLevelLabel], teams.ParamLevels: cm.Data[teams.ParamLevels]}
+		if err := patchParams(ctx, adminClient, restore); err != nil {
+			t.Errorf("restore the levels: %v", err)
+		}
+	})
+	gold := policyNamespace(t, true, nil)
+	setLevel(t, gold, "gold")
+	ga := plainAssignment(gold, "held", time.Hour)
+	createWithFinalizer(t, alice, ga)
+
+	const invalid = "the levels parameter is invalid: ask a cluster administrator"
+	for _, levels := range []string{"default,gold,premium,,silver", "default,gold,gold", "a,b,c,d,e,f,g,h,gold"} {
+		if err := patchParams(testCtx(t), adminClient, map[string]any{teams.ParamLevels: levels}); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, waitTimeout, "levels "+levels+" refused", func(ctx context.Context) (bool, string) {
+			err := alice.Create(ctx, plainAssignment(gold, "invalid-levels", time.Hour), dry)
+			return apierrors.IsForbidden(err) && strings.Contains(err.Error(), invalid), fmt.Sprint(err)
+		})
+	}
+
+	if err := patchParams(testCtx(t), adminClient, map[string]any{teams.ParamLevelLabel: nil, teams.ParamLevels: nil}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, waitTimeout, "a create refused without the level keys", func(ctx context.Context) (bool, string) {
+		err := alice.Create(ctx, plainAssignment(gold, "no-keys", time.Hour), dry)
+		return apierrors.IsForbidden(err) && strings.Contains(err.Error(), invalid), fmt.Sprint(err)
+	})
+	wantReleasable(t, alice, ga)
+}
+
 // TestPolicyGPUReservationTeamMove: rule (a2). After its namespace moved to
 // another team, an assignment cannot be renewed (it stays bound to the team it
 // was admitted in, status.team); it can be shortened, its metadata changed and
@@ -2239,7 +2352,7 @@ func TestEditRoleGrantsGPUReservations(t *testing.T) {
 	aggregateRole(t, "edit")
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
 		Name:   "edit-" + randomSuffix(t),
-		Labels: map[string]string{policyTestLabel: "true", testTeamLabel: "edit-team"},
+		Labels: map[string]string{policyTestLabel: "true", testTeamLabel: "edit-team", testLevelLabel: testLevel},
 	}}
 	if err := adminClient.Create(testCtx(t), ns); err != nil {
 		t.Fatal(err)

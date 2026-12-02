@@ -17,6 +17,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/sysns"
 	"github.com/fwissem/opengpuaas/internal/teams"
+	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 // Defaults of the settings, equal to the values deploy/base carries
@@ -85,7 +86,10 @@ type Settings struct {
 	MaxDuration     time.Duration
 	DefaultDuration time.Duration
 	// ExpiryGrace nil leaves the controller's default (no argument).
-	ExpiryGrace         *time.Duration
+	ExpiryGrace *time.Duration
+	// IdleThreshold is the params key idleThreshold, read live by the
+	// controller.
+	IdleThreshold       time.Duration
 	Packing             string
 	SerializePerPool    bool
 	SerializeTimeout    time.Duration
@@ -127,6 +131,7 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 		NewPoolsDefault:       true,
 		MaxDuration:           DefaultMaxDuration,
 		DefaultDuration:       DefaultDefaultDuration,
+		IdleThreshold:         usage.DefaultThreshold,
 		Packing:               or(spec.Placement.Packing, DefaultPacking),
 		SerializePerPool:      defaultSerializePerPool,
 		SerializeTimeout:      DefaultSerializeTimeout,
@@ -182,6 +187,9 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 	}
 	if spec.NewPoolsDefault != nil {
 		s.NewPoolsDefault = *spec.NewPoolsDefault
+	}
+	if spec.Idle.Threshold != nil {
+		s.IdleThreshold = spec.Idle.Threshold.Duration
 	}
 	p := spec.Placement
 	if p.SerializePerPool != nil {
@@ -311,6 +319,9 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	}
 	if s.ExpiryGrace != nil && (*s.ExpiryGrace < 0 || *s.ExpiryGrace > maxExpiryGrace) {
 		add("expiryGrace must be from 0 to %s", maxExpiryGrace)
+	}
+	if s.IdleThreshold < usage.MinThreshold || s.IdleThreshold > usage.MaxThreshold {
+		add("idle.threshold must be from %s to %s", formatDuration(usage.MinThreshold), formatDuration(usage.MaxThreshold))
 	}
 	if s.Packing != "least-remaining" && s.Packing != "none" {
 		add("placement.packing %q must be least-remaining or none", s.Packing)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -29,6 +30,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/quota"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
+	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 // TeamPublisher writes the status of every existing GPUTeam: the namespaces
@@ -40,8 +42,9 @@ import (
 //
 // It also owns the settings read live from the parameter ConfigMap through
 // the manager's cache (CacheOptions holds that one object; the controller's
-// Role allows list and watch on that name only): the team and organisation
-// keys, and newPoolsDefault. A value that is not valid keeps the last valid
+// Role allows list and watch on that name only): the team, organisation and
+// level keys, newPoolsDefault, the service levels with their Timed durations,
+// and idleThreshold. A value that is not valid keeps the last valid
 // one. With --policy-params set there are no default keys: until valid ones
 // have been read, Keys reports false and nothing is published.
 type TeamPublisher struct {
@@ -53,6 +56,9 @@ type TeamPublisher struct {
 	params types.NamespacedName
 	// pools are the listed pools (--pools), whose usage the status gives.
 	pools []string
+	// measuresIdle is true when an activity source reads idleThreshold;
+	// without one a bad value is not worth an error in the log.
+	measuresIdle bool
 
 	// settings is nil until valid keys have been read (never with no ConfigMap).
 	settings atomic.Pointer[Settings]
@@ -61,10 +67,10 @@ type TeamPublisher struct {
 	limit, orgLimit atomic.Int32
 	// readMu serialises readSettings, which the team publisher and, through
 	// NewPoolsDefault, the sizes publisher both call; it guards badKeys,
-	// badDefault and badLevels (the last invalid values logged, so each is
-	// logged once) and the keys-changed notification.
-	readMu                         sync.Mutex
-	badKeys, badDefault, badLevels string
+	// badDefault, badLevels and badIdle (the last invalid values logged, so
+	// each is logged once) and the keys-changed notification.
+	readMu                                  sync.Mutex
+	badKeys, badDefault, badLevels, badIdle string
 	// recorder emits the Warning about an old whole-card key; nil: no event.
 	// oldKeysLogged is the last set of such keys warned of (under readMu).
 	recorder      record.EventRecorder
@@ -88,10 +94,13 @@ type Settings struct {
 	// NewPoolsDefault is the default of a GPUPool the controller creates.
 	NewPoolsDefault bool
 	// Levels are the service levels, lowest first, and Reservation their
-	// Timed durations; nil until valid ones are read. No reader acts on them
-	// yet (7k1, 7k2).
+	// Timed durations; nil until valid ones are read. The levels open the
+	// pools (pools.ForTeam); no reader acts on the durations yet (7k2).
 	Levels      teams.Levels
 	Reservation reservation.Settings
+	// IdleThreshold is how long without GPU activity flags a reservation
+	// idle (the key idleThreshold).
+	IdleThreshold time.Duration
 }
 
 // NewTeamPublisher builds the publisher. c must cache the parameter ConfigMap
@@ -113,7 +122,11 @@ func NewTeamPublisher(c cache.Cache, writer client.Client, params types.Namespac
 	p.limit.Store(v1alpha1.MaxTeamNamespaces)
 	p.orgLimit.Store(v1alpha1.MaxTeamOrganisations)
 	if params.Name == "" {
-		p.settings.Store(&Settings{Keys: teams.Keys{Team: teams.DefaultTeamKey}, NewPoolsDefault: true})
+		p.settings.Store(&Settings{
+			Keys:            teams.Keys{Team: teams.DefaultTeamKey, Level: teams.DefaultLevelKey},
+			NewPoolsDefault: true, Levels: teams.DefaultLevels(),
+			IdleThreshold: usage.DefaultThreshold,
+		})
 	}
 	return p
 }
@@ -121,13 +134,20 @@ func NewTeamPublisher(c cache.Cache, writer client.Client, params types.Namespac
 // Keys returns the keys in force: the last valid ones read from the
 // parameter ConfigMap. False: none has been read yet, or none was ever valid.
 func (p *TeamPublisher) Keys() (teams.Keys, bool) {
+	s, ok := p.inForce()
+	return s.Keys, ok
+}
+
+// inForce returns the settings in force in one read, so that the keys and
+// the levels come from one version; false as Keys.
+func (p *TeamPublisher) inForce() (Settings, bool) {
 	if p == nil {
-		return teams.Keys{}, false // no publisher: no keys, so nothing is admitted or renewed
+		return Settings{}, false // no publisher: no keys, so nothing is admitted or renewed
 	}
 	if s := p.settings.Load(); s != nil {
-		return s.Keys, true
+		return *s, true
 	}
-	return teams.Keys{}, false
+	return Settings{}, false
 }
 
 // Settings returns the settings in force without reading the ConfigMap
@@ -139,7 +159,7 @@ func (p *TeamPublisher) Settings() Settings {
 			return *s
 		}
 	}
-	return Settings{NewPoolsDefault: true}
+	return Settings{NewPoolsDefault: true, IdleThreshold: usage.DefaultThreshold}
 }
 
 // Ready reports whether the first read of the keys has been attempted (Start).
@@ -269,10 +289,16 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	}
 	p.warnOldWholeCardKeys(ctx, cm.Data)
 	newDefault := p.parseNewPoolsDefault(ctx, cm.Data[teams.ParamNewPoolsDefault])
-	// The level key joins the keys when the levels are enforced (7k1).
-	k, err := teams.ParseKeys(cm.Data[teams.ParamTeamLabel], cm.Data[teams.ParamOrgLabel], "")
+	idle := p.parseIdleThreshold(ctx, cm.Data[usage.ParamIdleThreshold])
+	team, org, level := cm.Data[teams.ParamTeamLabel], cm.Data[teams.ParamOrgLabel], cm.Data[teams.ParamLevelLabel]
+	if s := p.settings.Load(); level == "" && s != nil {
+		// A level key removed keeps the last valid one, as an invalid one
+		// does: "" would switch the levels off (no level, no GPU, for all).
+		level = s.Keys.Level
+	}
+	k, err := teams.ParseKeys(team, org, level)
 	if err != nil {
-		p.logBadKeys(ctx, cm.Data[teams.ParamTeamLabel]+"|"+cm.Data[teams.ParamOrgLabel], err)
+		p.logBadKeys(ctx, team+"|"+org+"|"+level, err)
 		s := p.settings.Load()
 		if s == nil {
 			// shortcut: no valid keys yet, so no settings are stored and
@@ -284,17 +310,24 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	} else {
 		p.badKeys = ""
 	}
-	old, had := p.Keys()
+	old := p.settings.Load()
 	levels, timed := p.parseLevels(ctx, cm.Data)
 	// Store first: the reconcile the event triggers must read the new keys.
-	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault, Levels: levels, Reservation: timed})
-	if !had || old != k {
-		// Every GPUReservation is judged again under the new keys.
+	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault, Levels: levels, Reservation: timed, IdleThreshold: idle})
+	if old == nil || old.Keys != k || !slices.Equal(old.Levels, levels) ||
+		!maps.Equal(old.Reservation.Timed, timed.Timed) {
+		// Every GPUReservation is judged again under the new keys and levels.
 		select {
 		case p.keysChanged <- event.GenericEvent{Object: &v1alpha1.GPUReservation{}}:
 		default:
 		}
-		logf.FromContext(ctx).Info("team label keys changed", "team", k.Team, "organisation", k.Org, "previousTeam", old.Team, "previousOrganisation", old.Org)
+		var prev Settings
+		if old != nil {
+			prev = *old
+		}
+		logf.FromContext(ctx).Info("team label keys or service levels changed", "team", k.Team, "organisation", k.Org,
+			"level", k.Level, "levels", levels, "previousTeam", prev.Keys.Team, "previousOrganisation", prev.Keys.Org,
+			"previousLevel", prev.Keys.Level, "previousLevels", prev.Levels)
 	}
 	return true
 }
@@ -364,6 +397,32 @@ func (p *TeamPublisher) parseNewPoolsDefault(ctx context.Context, v string) bool
 		return s.NewPoolsDefault
 	}
 	return true
+}
+
+// parseIdleThreshold reads the value of idleThreshold: absent or empty is
+// the default (4h); a value usage.ParseThreshold refuses keeps the last valid
+// one (the default before any), logged once: as an error with an activity
+// source, at debug level without one, which reads nothing.
+func (p *TeamPublisher) parseIdleThreshold(ctx context.Context, v string) time.Duration {
+	d, err := usage.ParseThreshold(v)
+	if err == nil {
+		p.badIdle = ""
+		return d
+	}
+	keep := p.Settings().IdleThreshold
+	if p.badIdle != v {
+		p.badIdle = v
+		log := logf.FromContext(ctx)
+		switch {
+		case !p.measuresIdle:
+			log.V(1).Info("idleThreshold is not valid; no activity source reads it", "error", err.Error())
+		case p.settings.Load() == nil:
+			log.Error(err, "using the default idleThreshold", "idleThreshold", keep.String())
+		default:
+			log.Error(err, "keeping the last valid value of idleThreshold", "idleThreshold", keep.String())
+		}
+	}
+	return keep
 }
 
 // parseLevels reads the levels and their Timed durations as one setting: when
@@ -453,6 +512,8 @@ func (p *TeamPublisher) publish(ctx context.Context) error {
 type teamUsage struct {
 	catalog *pools.Catalog
 	held    map[string]map[string][]quota.Holding
+	// levels rank the namespaces' levels.
+	levels teams.Levels
 }
 
 // readUsage reads the pools and the claim-based holdings of every team from
@@ -471,18 +532,42 @@ func (p *TeamPublisher) readUsage(ctx context.Context, resolved *teams.Teams) (t
 	if err != nil {
 		return teamUsage{}, err
 	}
-	opts := pools.CatalogOptions{NewPoolsDefault: p.Settings().NewPoolsDefault}
-	return teamUsage{catalog: pools.NewCatalog(p.pools, gps.Items, nil, opts), held: held}, nil
+	s := p.Settings()
+	opts := pools.CatalogOptions{NewPoolsDefault: s.NewPoolsDefault, Levels: s.Levels}
+	return teamUsage{catalog: pools.NewCatalog(p.pools, gps.Items, nil, opts), held: held, levels: s.Levels}, nil
+}
+
+// teamRank is the rank of a team view (its GPUTeam status, the metrics) of
+// a team whose namespaces carry these levels: AnyLevel for a team with no
+// namespace (the view judges the pools), else the highest level
+// (teams.Levels.HighestRank). Never NoLevel: that answer is per namespace.
+func teamRank(levels teams.Levels, memberLevels []string) int {
+	if len(memberLevels) == 0 {
+		return pools.AnyLevel
+	}
+	return levels.HighestRank(memberLevels...)
+}
+
+// memberLevels are the levels of the namespaces, as resolved.
+func memberLevels(resolved *teams.Teams, namespaces []string) []string {
+	levels := make([]string, 0, len(namespaces))
+	for _, ns := range namespaces {
+		if m, ok := resolved.Of(ns); ok {
+			levels = append(levels, m.Level)
+		}
+	}
+	return levels
 }
 
 // poolUsages is a team's usage per listed pool, in list order, and whether
-// it holds more than its limit in any of them (strictly). Only the team's
-// own namespaces (member) are listed: a cap on another namespace is ignored.
-func poolUsages(team string, policy teams.Policy, u teamUsage,
+// it holds more than its limit in any of them (strictly). The access is the
+// one of a namespace of rank nsRank. Only the team's own namespaces (member)
+// are listed: a cap on another namespace is ignored.
+func poolUsages(team string, policy teams.Policy, u teamUsage, nsRank int,
 	member func(ns string) bool) ([]v1alpha1.PoolUsage, bool) {
 	var out []v1alpha1.PoolUsage
 	anyOver := false
-	for _, a := range u.catalog.TeamPools(policy, pools.AnyLevel) {
+	for _, a := range u.catalog.TeamPools(policy, nsRank) {
 		used, over, by := quota.Usage(quota.Limits{Team: a.Limit, Caps: a.Caps}, u.held[a.Pool][team])
 		pu := v1alpha1.PoolUsage{Pool: a.Pool, Open: a.Open, Access: a.Why, Used: used}
 		if a.Limit != nil {
@@ -515,7 +600,10 @@ func (p *TeamPublisher) status(gt *v1alpha1.GPUTeam, resolved *teams.Teams, all 
 		st.Namespaces = slices.Clone(listed)
 	}
 	member := func(ns string) bool { m, ok := resolved.Of(ns); return ok && m.Team == gt.Spec.Team }
-	st.Usage, st.OverQuota = poolUsages(gt.Spec.Team, teams.Lookup(all, gt.Spec.Team), u, member)
+	// A team view (O20): the access of the team's highest level, never
+	// NoLevel, which the CRD's access enum does not allow.
+	st.Usage, st.OverQuota = poolUsages(gt.Spec.Team, teams.Lookup(all, gt.Spec.Team), u,
+		teamRank(u.levels, memberLevels(resolved, members)), member)
 	orgs := resolved.Orgs(gt.Spec.Team)
 	listedOrgs := orgs[:min(len(orgs), int(p.orgLimit.Load()))]
 	if len(orgs) > 0 {

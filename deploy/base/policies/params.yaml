@@ -11,7 +11,8 @@
 # The cards reserved for whole-card use are not here either: they are the
 # spec.wholeCardOnlyCards of the pool's GPUPool.
 # The controller only reads this ConfigMap (the keys teamLabel,
-# organisationLabel, newPoolsDefault, levels and the levels' durations).
+# organisationLabel, newPoolsDefault, idleThreshold, levels and the levels'
+# durations).
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -31,6 +32,11 @@ data:
   # none: "true" opens it to every team, "false" leaves it to be granted team
   # by team. The controller reads it live; no policy does.
   newPoolsDefault: "true"
+  # How long a reservation's GPU must go without activity (a peak of 1 % or
+  # more) before its condition Idle turns True, from 1m to 720h. It flags
+  # only: nothing is released. The controller reads it live, and only when it
+  # runs with an activity source (--activity-source); no policy reads it.
+  idleThreshold: 4h
   # The controller's ServiceAccount: the only identity that removes the
   # release finalizer.
   controllerServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-controller

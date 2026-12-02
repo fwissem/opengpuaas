@@ -197,6 +197,11 @@ func setPoolSpec(t *testing.T, pool string, spec map[string]any) {
 			if len(gp.Spec.WholeCardOnlyCards) > 0 {
 				restore[k] = gp.Spec.WholeCardOnlyCards
 			}
+		case "level":
+			restore[k] = nil
+			if gp.Spec.Level != "" {
+				restore[k] = gp.Spec.Level
+			}
 		default:
 			t.Fatalf("setPoolSpec: no restore for spec.%s", k)
 		}
