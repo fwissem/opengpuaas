@@ -12,7 +12,6 @@ const OpenGPUaaSName = "cluster"
 // OpenGPUaaSSpec is the configuration of the application the operator
 // installs. Each field maps to a value of the private Kustomize overlay; the
 // operator renders deploy/base with these values.
-// +kubebuilder:validation:XValidation:rule="!has(self.defaultDuration) || (duration(self.defaultDuration) > duration('0s') && (!has(self.maxDuration) || duration(self.defaultDuration) <= duration(self.maxDuration)))",message="defaultDuration must be positive and at most maxDuration"
 // +kubebuilder:validation:XValidation:rule="!has(self.organisationLabel) || size(self.organisationLabel) == 0 || self.organisationLabel != ((!has(self.teamLabel) || size(self.teamLabel) == 0) ? 'opengpuaas.io/team' : self.teamLabel)",message="organisationLabel must differ from teamLabel"
 // +kubebuilder:validation:XValidation:rule="((!has(self.levelLabel) || size(self.levelLabel) == 0) ? 'opengpuaas.io/level' : self.levelLabel) != ((!has(self.teamLabel) || size(self.teamLabel) == 0) ? 'opengpuaas.io/team' : self.teamLabel) && (!has(self.organisationLabel) || ((!has(self.levelLabel) || size(self.levelLabel) == 0) ? 'opengpuaas.io/level' : self.levelLabel) != self.organisationLabel)",message="levelLabel must differ from teamLabel and organisationLabel"
 type OpenGPUaaSSpec struct {
@@ -129,21 +128,6 @@ type OpenGPUaaSSpec struct {
 	// +kubebuilder:validation:MaxItems=8
 	// +kubebuilder:default={{name: "default", timedDefault: "72h", timedMaximum: "720h"},{name: "gold", timedDefault: "72h", timedMaximum: "720h"},{name: "premium", timedDefault: "72h", timedMaximum: "720h"}}
 	Levels []ServiceLevel `json:"levels,omitempty"`
-
-	// MaxDuration is the longest duration an assignment may request.
-	// +optional
-	// +kubebuilder:default="168h"
-	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:MaxLength=32
-	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="maxDuration must be positive"
-	MaxDuration *metav1.Duration `json:"maxDuration,omitempty"`
-
-	// DefaultDuration is the duration the portal proposes. Empty: 24h, or
-	// maxDuration when that is shorter.
-	// +optional
-	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:MaxLength=32
-	DefaultDuration *metav1.Duration `json:"defaultDuration,omitempty"`
 
 	// ExpiryGrace is how long after its expiry an assignment is deleted, from
 	// 0 to 720h. Empty: the controller's default (72h).

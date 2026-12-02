@@ -21,16 +21,13 @@ import (
 
 // Defaults of the settings, equal to the values deploy/base carries
 // (TestRenderBaseSettingsReproducesBase keeps them equal to the base). Most
-// are also the defaults of the OpenGPUaaS CRD; DefaultDefaultDuration is
-// not: the operator applies it (FromSpec).
+// are also the defaults of the OpenGPUaaS CRD.
 const (
 	DefaultNamespace          = "opengpuaas"
 	DefaultTeamLabel          = teams.DefaultTeamKey
 	DefaultLevelLabel         = teams.DefaultLevelKey
 	DefaultTimedDefault       = 72 * time.Hour
 	DefaultTimedMaximum       = 720 * time.Hour
-	DefaultMaxDuration        = 168 * time.Hour
-	DefaultDefaultDuration    = 24 * time.Hour
 	DefaultProductAttribute   = "model"
 	DefaultCardAttribute      = "uuid"
 	DefaultPositionAttribute  = "partition"
@@ -79,11 +76,9 @@ type Settings struct {
 	NewPoolsDefault bool
 	// LevelLabel is the level label key; Levels the service levels, lowest
 	// first, and Reservation their Timed durations.
-	LevelLabel      string
-	Levels          teams.Levels
-	Reservation     reservation.Settings
-	MaxDuration     time.Duration
-	DefaultDuration time.Duration
+	LevelLabel  string
+	Levels      teams.Levels
+	Reservation reservation.Settings
 	// ExpiryGrace nil leaves the controller's default (no argument).
 	ExpiryGrace         *time.Duration
 	Packing             string
@@ -125,8 +120,6 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 		TeamLabel:             or(spec.TeamLabel, DefaultTeamLabel),
 		OrganisationLabel:     spec.OrganisationLabel,
 		NewPoolsDefault:       true,
-		MaxDuration:           DefaultMaxDuration,
-		DefaultDuration:       DefaultDefaultDuration,
 		Packing:               or(spec.Placement.Packing, DefaultPacking),
 		SerializePerPool:      defaultSerializePerPool,
 		SerializeTimeout:      DefaultSerializeTimeout,
@@ -163,18 +156,6 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 		}
 		s.Levels = append(s.Levels, l.Name)
 		s.Reservation.Timed[l.Name] = t
-	}
-	if spec.MaxDuration != nil {
-		s.MaxDuration = spec.MaxDuration.Duration
-	}
-	// Absent: 24h, or the maxDuration when that is shorter, so that a spec
-	// setting only a short maxDuration is not refused for a value the user
-	// never wrote. Present: the user's, checked as it is by Validate.
-	if s.MaxDuration > 0 { // a maxDuration that is not positive is Validate's one error
-		s.DefaultDuration = min(DefaultDefaultDuration, s.MaxDuration)
-	}
-	if spec.DefaultDuration != nil {
-		s.DefaultDuration = spec.DefaultDuration.Duration
 	}
 	if spec.ExpiryGrace != nil {
 		g := spec.ExpiryGrace.Duration
@@ -302,12 +283,6 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 		if t.Default > t.Maximum {
 			add("levels[%s]: timedDefault %s must be at most timedMaximum %s", l, formatDuration(t.Default), formatDuration(t.Maximum))
 		}
-	}
-	if s.MaxDuration <= 0 {
-		add("maxDuration must be positive")
-	}
-	if s.DefaultDuration <= 0 || (s.MaxDuration > 0 && s.DefaultDuration > s.MaxDuration) {
-		add("defaultDuration %s must be positive and at most maxDuration %s", formatDuration(s.DefaultDuration), formatDuration(s.MaxDuration))
 	}
 	if s.ExpiryGrace != nil && (*s.ExpiryGrace < 0 || *s.ExpiryGrace > maxExpiryGrace) {
 		add("expiryGrace must be from 0 to %s", maxExpiryGrace)
