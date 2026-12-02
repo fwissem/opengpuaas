@@ -100,6 +100,7 @@ func TestSignOutOnEveryPage(t *testing.T) {
 		{"admin quotas", "root", "/admin/quotas", false},
 		{"admin fragmentation", "root", "/admin/fragmentation", false},
 		{"admin pools", "root", "/admin/pools", false},
+		{"admin settings", "root", "/admin/settings", false},
 		{"admin delete confirm", "root", "/admin/assignments/team-b/busy/delete?uid=" + string(busy.UID), true},
 	}
 	for _, p := range pages {

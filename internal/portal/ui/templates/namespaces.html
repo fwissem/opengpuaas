@@ -15,6 +15,24 @@
     {{if .Writable}}<a href="/assign?namespace={{.Name}}">Assign a GPU here</a>{{end}}
   </div>
   {{if .Problem}}<div class="alert alert-danger" role="status">{{.Problem}}</div>{{end}}
+  {{if .Team}}
+  <div class="team" id="team-{{.Name}}">
+    <h3>Team</h3>
+    <p>{{.Team}}{{if .Organisation}} <span class="muted">Organisation: {{.Organisation}}</span>{{end}}</p>
+    {{if .Teammates}}
+    <p class="muted">The team's other namespaces and the GPU they hold:</p>
+    <table class="table">
+      <thead><tr><th scope="col">Namespace</th><th scope="col" class="num">GPU held</th></tr></thead>
+      <tbody>
+      {{range .Teammates}}<tr><th scope="row">{{.Namespace}}</th><td class="num">{{.Devices}} device{{if ne .Devices 1}}s{{end}}{{if .Devices}}, {{.Memory}}{{end}}</td></tr>
+      {{end}}
+      </tbody>
+    </table>
+    {{else if .TeammatesProblem}}<p class="muted">{{.TeammatesProblem}}</p>
+    {{else if .OthersHere}}<p class="muted">The team's other namespaces are on this page.</p>
+    {{else}}<p class="muted">The team has no other namespace.</p>{{end}}
+  </div>
+  {{else if .NoTeam}}<p class="muted">{{.NoTeam}}</p>{{end}}
   <h3>GPU quota</h3>
   <table class="table">
     <thead><tr><th scope="col">Pool</th><th scope="col">Access</th><th scope="col" class="num">Devices used</th><th scope="col" class="num">Devices allowed</th></tr></thead>
