@@ -559,6 +559,15 @@ func TestReadSettingsParsesLevels(t *testing.T) {
 	if s := p.Settings(); !slices.Equal(s.Levels, teams.Levels{"default", "gold"}) || s.Keys.Org != "example.com/org" {
 		t.Errorf("after an invalid levels value: levels %v, keys %+v", s.Levels, s.Keys)
 	}
+	// A new level with an invalid duration: levels and durations both keep
+	// their last value, never one from each version of the ConfigMap.
+	r.data[teams.ParamLevels] = "default,gold,premium"
+	r.data["timedMaximum.premium"] = "forever"
+	p.readSettings(ctx)
+	if s := p.Settings(); !slices.Equal(s.Levels, teams.Levels{"default", "gold"}) || len(s.Reservation.Timed) != 2 {
+		t.Errorf("after a new level with an invalid duration: levels %v, durations %v", s.Levels, s.Reservation.Timed)
+	}
+	delete(r.data, "timedMaximum.premium")
 	// An invalid duration keeps the last valid durations.
 	r.data[teams.ParamLevels] = "default,gold"
 	r.data["timedMaximum.gold"] = "a month"

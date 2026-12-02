@@ -59,11 +59,11 @@ type TeamPublisher struct {
 	// lists; variables so that a test need not create 1024 namespaces.
 	limit, orgLimit atomic.Int32
 	// readMu serialises readSettings, which the team publisher and, through
-	// NewPoolsDefault, the sizes publisher both call; it guards badKeys and
-	// badDefault, badLevels and badTimed (the last invalid values logged, so
-	// each is logged once) and the keys-changed notification.
-	readMu                                   sync.Mutex
-	badKeys, badDefault, badLevels, badTimed string
+	// NewPoolsDefault, the sizes publisher both call; it guards badKeys,
+	// badDefault and badLevels (the last invalid values logged, so each is
+	// logged once) and the keys-changed notification.
+	readMu                         sync.Mutex
+	badKeys, badDefault, badLevels string
 
 	debounce, resync, retryMax time.Duration
 	trigger                    chan struct{}
@@ -315,35 +315,29 @@ func (p *TeamPublisher) parseNewPoolsDefault(ctx context.Context, v string) bool
 	return true
 }
 
-// parseLevels reads the levels and their Timed durations. An invalid value
-// keeps the last valid one (none at first), logged once; it never holds back
-// the keys.
+// parseLevels reads the levels and their Timed durations as one setting: when
+// either is invalid both keep their last valid value (none at first), so they
+// never come from two versions of the ConfigMap. Logged once; it never holds
+// back the keys.
 func (p *TeamPublisher) parseLevels(ctx context.Context, data map[string]string) (teams.Levels, reservation.Settings) {
+	levels, err := teams.ParseLevels(data[teams.ParamLevels])
+	var timed reservation.Settings
+	if err == nil {
+		timed, err = reservation.ParseSettings(data, levels)
+	}
+	if err == nil {
+		p.badLevels = ""
+		return levels, timed
+	}
 	var last Settings
 	if s := p.settings.Load(); s != nil {
 		last = *s
 	}
-	levels, err := teams.ParseLevels(data[teams.ParamLevels])
-	if err != nil {
-		levels = last.Levels
-		if p.badLevels != err.Error() {
-			p.badLevels = err.Error()
-			logf.FromContext(ctx).Error(err, "keeping the last valid service levels", "levels", levels)
-		}
-	} else {
-		p.badLevels = ""
+	if p.badLevels != err.Error() {
+		p.badLevels = err.Error()
+		logf.FromContext(ctx).Error(err, "keeping the last valid service levels and their Timed durations", "levels", last.Levels)
 	}
-	timed, err := reservation.ParseSettings(data, levels)
-	if err != nil {
-		timed = last.Reservation
-		if p.badTimed != err.Error() {
-			p.badTimed = err.Error()
-			logf.FromContext(ctx).Error(err, "keeping the last valid Timed durations of the service levels")
-		}
-	} else {
-		p.badTimed = ""
-	}
-	return levels, timed
+	return last.Levels, last.Reservation
 }
 
 func (p *TeamPublisher) logBadKeys(ctx context.Context, what string, err error) {
