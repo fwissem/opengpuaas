@@ -136,7 +136,9 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 	// Absent: 24h, or the maxDuration when that is shorter, so that a spec
 	// setting only a short maxDuration is not refused for a value the user
 	// never wrote. Present: the user's, checked as it is by Validate.
-	s.DefaultDuration = min(DefaultDefaultDuration, s.MaxDuration)
+	if s.MaxDuration > 0 { // a maxDuration that is not positive is Validate's one error
+		s.DefaultDuration = min(DefaultDefaultDuration, s.MaxDuration)
+	}
 	if spec.DefaultDuration != nil {
 		s.DefaultDuration = spec.DefaultDuration.Duration
 	}
@@ -251,7 +253,7 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	if s.MaxDuration <= 0 {
 		add("maxDuration must be positive")
 	}
-	if s.DefaultDuration <= 0 || s.DefaultDuration > s.MaxDuration {
+	if s.DefaultDuration <= 0 || (s.MaxDuration > 0 && s.DefaultDuration > s.MaxDuration) {
 		add("defaultDuration %s must be positive and at most maxDuration %s", formatDuration(s.DefaultDuration), formatDuration(s.MaxDuration))
 	}
 	if s.ExpiryGrace != nil && (*s.ExpiryGrace < 0 || *s.ExpiryGrace > maxExpiryGrace) {

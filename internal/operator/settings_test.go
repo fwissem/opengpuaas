@@ -285,3 +285,16 @@ func TestDefaultDurationFollowsMax(t *testing.T) {
 		})
 	}
 }
+
+// TestNonPositiveMaxDurationIsOneError: a maxDuration that is not positive is
+// reported once, not again as an absent defaultDuration over it.
+func TestNonPositiveMaxDurationIsOneError(t *testing.T) {
+	for _, max := range []time.Duration{0, -time.Hour} {
+		spec := customSpec()
+		spec.MaxDuration, spec.DefaultDuration = &metav1.Duration{Duration: max}, nil
+		err := FromSpec(spec, Images{}).Validate("opengpuaas-operator", "apps.example.com")
+		if err == nil || !strings.Contains(err.Error(), "maxDuration must be positive") || strings.Contains(err.Error(), "\n") {
+			t.Fatalf("maxDuration %s: want the one error \"maxDuration must be positive\", got %v", max, err)
+		}
+	}
+}
