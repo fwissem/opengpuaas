@@ -75,11 +75,7 @@ func labelTeam(t *testing.T, ns string, team ...string) {
 // administrator does.
 func labelLevel(t *testing.T, ns, level string) {
 	t.Helper()
-	k, ok := paramValue(t, "levelLabel")
-	if !ok || k == "" {
-		t.Fatal("the policy parameters set no levelLabel")
-	}
-	labelNS(t, ns, map[string]string{k: level})
+	labelNS(t, ns, map[string]string{levelKey(t): level})
 }
 
 // teamKey is the team label key in force (data.teamLabel of the policy

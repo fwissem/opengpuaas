@@ -38,6 +38,7 @@ const (
 	metricTeamQuotaUsed       = "opengpuaas_team_quota_used_bytes"
 	metricTeamPoolOpen        = "opengpuaas_team_pool_open"
 	metricNamespaceQuotaUsed  = "opengpuaas_namespace_quota_used_bytes"
+	metricNamespacesByLevel   = "opengpuaas_namespaces_by_level"
 	metricNamespaceCap        = "opengpuaas_namespace_cap_bytes"
 
 	// ExpiringWindow is how close to its end an assignment counts as
@@ -49,6 +50,10 @@ const (
 	labelUnknown = "unknown"
 	// phaseNone is the phase label of an assignment not reconciled yet.
 	phaseNone = "None"
+	// levelNone is the level label of a namespace with no service level, an
+	// empty one or one that is not configured. It is not a label value, so
+	// no configured level can share its series.
+	levelNone = "<none>"
 
 	// collectTimeout bounds the cache reads of one scrape.
 	collectTimeout = 5 * time.Second
@@ -77,8 +82,8 @@ var (
 			"whose claim exists, counted against the current team of each namespace.",
 		[]string{"team", "pool"}, nil)
 	teamPoolOpenDesc = prometheus.NewDesc(metricTeamPoolOpen,
-		"1 when a pool is open to a team (a default pool not switched off for it, or granted), else 0. "+
-			"The pool and team switches (spec.enabled) are not folded in.",
+		"1 when a pool is open to a team (a default pool not switched off for it, a pool of a level the team's "+
+			"highest namespace level reaches, or granted), else 0. The pool and team switches (spec.enabled) are not folded in.",
 		[]string{"team", "pool"}, nil)
 	namespaceQuotaUsedDesc = prometheus.NewDesc(metricNamespaceQuotaUsed,
 		"The GPU memory a namespace with a team holds in a pool, in bytes, as counted against its team. "+
@@ -87,6 +92,12 @@ var (
 	namespaceCapDesc = prometheus.NewDesc(metricNamespaceCap,
 		"The cap a team's GPUTeam sets on one of its namespaces in a pool, in bytes. Only caps that are set.",
 		[]string{"namespace", "pool"}, nil)
+	// The service levels (step 7k1): bounded by the configured levels (at
+	// most 8) plus <none>.
+	namespacesByLevelDesc = prometheus.NewDesc(metricNamespacesByLevel,
+		"Namespaces with a team, by service level: one series per configured level, and <none> for a namespace "+
+			"with no level or one that is not configured, which gets no GPU.",
+		[]string{"level"}, nil)
 
 	timeToReserved = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name: metricTimeToReserved,
@@ -164,6 +175,9 @@ type stateSource struct {
 	// newPoolsDefault is the default of a listed pool without a GPUPool;
 	// nil: true.
 	newPoolsDefault func() bool
+	// levels are the service levels in force, the values of the level
+	// label; nil: none is configured.
+	levels func() teams.Levels
 }
 
 // stateCollector computes the assignment and quota gauges at scrape time.
@@ -182,7 +196,8 @@ func (c *stateCollector) setSource(src *stateSource) {
 // Describe implements prometheus.Collector.
 func (c *stateCollector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{assignmentsDesc, expiringDesc, expiredDesc,
-		teamQuotaLimitDesc, teamQuotaUsedDesc, teamPoolOpenDesc, namespaceQuotaUsedDesc, namespaceCapDesc} {
+		teamQuotaLimitDesc, teamQuotaUsedDesc, teamPoolOpenDesc, namespaceQuotaUsedDesc, namespaceCapDesc,
+		namespacesByLevelDesc} {
 		ch <- d
 	}
 }
@@ -226,10 +241,27 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 		if err := src.reader.List(ctx, &nsList, client.HasLabels{keys.Team}); err != nil {
 			return err
 		}
+		var levels teams.Levels
+		if src.levels != nil {
+			levels = src.levels()
+		}
+		byLevel := map[string]int{levelNone: 0}
+		for _, l := range levels {
+			byLevel[l] = 0
+		}
 		for _, ns := range nsList.Items {
-			if keys.TeamOf(ns.Labels) != "" {
-				namespaces[ns.Name] = true
+			if keys.TeamOf(ns.Labels) == "" {
+				continue
 			}
+			namespaces[ns.Name] = true
+			level := keys.LevelOf(ns.Labels)
+			if levels.Rank(level) == teams.NoRank {
+				level = levelNone
+			}
+			byLevel[level]++
+		}
+		for l, n := range byLevel {
+			ch <- prometheus.MustNewConstMetric(namespacesByLevelDesc, prometheus.GaugeValue, float64(n), l)
 		}
 	}
 	var gas v1alpha1.GPUReservationList
@@ -319,10 +351,12 @@ func collectQuota(ctx context.Context, src *stateSource, keys teams.Keys, nss []
 	gas []v1alpha1.GPUReservation, gps []v1alpha1.GPUPool, ch chan<- prometheus.Metric) error {
 	names := map[string]bool{}
 	teamOf := map[string]string{}
+	levelsOf := map[string][]string{} // the levels of each team's namespaces
 	for _, ns := range nss {
 		if t := keys.TeamOf(ns.Labels); t != "" {
 			names[t] = true
 			teamOf[ns.Name] = t
+			levelsOf[t] = append(levelsOf[t], keys.LevelOf(ns.Labels))
 		}
 	}
 	var gts v1alpha1.GPUTeamList
@@ -334,7 +368,11 @@ func collectQuota(ctx context.Context, src *stateSource, keys teams.Keys, nss []
 	if err != nil {
 		return err
 	}
-	opts := pools.CatalogOptions{NewPoolsDefault: src.newPoolsDefault == nil || src.newPoolsDefault()}
+	var levels teams.Levels
+	if src.levels != nil {
+		levels = src.levels()
+	}
+	opts := pools.CatalogOptions{NewPoolsDefault: src.newPoolsDefault == nil || src.newPoolsDefault(), Levels: levels}
 	catalog := pools.NewCatalog(src.pools, gps, nil, opts)
 	for _, gt := range gts.Items {
 		names[gt.Spec.Team] = true
@@ -344,7 +382,8 @@ func collectQuota(ctx context.Context, src *stateSource, keys teams.Keys, nss []
 		ch <- prometheus.MustNewConstMetric(d, prometheus.GaugeValue, v, labels...)
 	}
 	for team := range names {
-		for _, a := range catalog.TeamPools(teams.Lookup(gts.Items, team), pools.AnyLevel) {
+		// The team's highest level, as its GPUTeam status reads it.
+		for _, a := range catalog.TeamPools(teams.Lookup(gts.Items, team), teamRank(levels, levelsOf[team])) {
 			used, _, by := quota.Usage(quota.Limits{Team: a.Limit, Caps: a.Caps}, held[a.Pool][team])
 			if a.Limit != nil {
 				gauge(teamQuotaLimitDesc, bytes(*a.Limit), team, a.Pool)
