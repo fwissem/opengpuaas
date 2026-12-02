@@ -29,7 +29,7 @@ type Holding struct {
 
 // HoldingOf is the holding of a reservation, the one place every holding is
 // built: its namespace and spec.memory; lifetime says whether it is an
-// active Lifetime (reservation.LifetimeActive; false until 7k3 activates any).
+// active Lifetime (reservation.LifetimeActive).
 func HoldingOf(ga *v1alpha1.GPUReservation, lifetime bool) Holding {
 	return Holding{Namespace: ga.Namespace, Memory: ga.Spec.Memory.DeepCopy(), Lifetime: lifetime}
 }

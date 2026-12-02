@@ -552,9 +552,17 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	// PoolAccess and WithinQuota conditions in the same way.
 	rules := r.poolRules(ctx, &ga, team)
 	pending := r.applyDuration(ctx, &ga, ns, poolErr == nil && poolOn && team.renewable() && rules.renewable())
-	// A Lifetime request: its condition, and the activation of an approved one.
-	lifeErr := r.applyLifetime(ctx, &ga, renewalBlocker(ga.Spec.Pool, team, poolOn, poolErr, rules))
+	// A Lifetime request: its condition, and the activation of an approved
+	// one. A failed read leaves both as they are; the reconcile returns it.
+	var life lifetimeOutcome
+	var lifeErr error
+	if team.err == nil && poolErr == nil && rules.err == nil {
+		life, lifeErr = r.applyLifetime(ctx, &ga, renewalBlocker(ga.Spec.Pool, team, poolOn, rules), rules)
+	}
 	res, err := r.reconcileActive(ctx, &ga, team, poolOn, poolErr, &rules)
+	if life.requeue > 0 && (res.RequeueAfter == 0 || life.requeue < res.RequeueAfter) {
+		res.RequeueAfter = life.requeue
+	}
 	if ns != nil {
 		r.applyTeamState(&ga, team, pending)
 		err = errors.Join(err, team.err)
@@ -565,6 +573,9 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	r.applyPoolRules(&ga, rules, pending)
 	err = errors.Join(err, poolErr, rules.err, lifeErr)
 	res, err = r.finish(ctx, orig, &ga, res, err)
+	if life.activated && !r.events.committed {
+		r.forgetActivation(&ga) // not written: it holds no room in the lifetime limit
+	}
 	if err != nil || r.events.dropped {
 		return res, err
 	}
@@ -1479,8 +1490,13 @@ func (r *GPUReservationReconciler) applyExpiry(ga *v1alpha1.GPUReservation, expi
 	if ga.Status.Phase == v1alpha1.PhaseFailed {
 		return
 	}
+	// The one place an active Lifetime's status gets its shape: no expiry,
+	// no deletion date, never Expired (Reserved again from the grace).
 	if reservation.LifetimeActive(ga) {
-		ga.Status.DeleteAfter = nil
+		ga.Status.ExpiresAt, ga.Status.DeleteAfter = nil, nil
+		if ga.Status.Phase == v1alpha1.PhaseExpired {
+			ga.Status.Phase = v1alpha1.PhaseReserved
+		}
 		setCondition(ga, v1alpha1.ConditionExpired, metav1.ConditionFalse, v1alpha1.ReasonNoExpiry, noExpiryMessage)
 		return
 	}

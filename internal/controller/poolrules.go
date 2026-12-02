@@ -158,16 +158,22 @@ func (r *GPUReservationReconciler) overLimit(ctx context.Context, ga *v1alpha1.G
 	if err := r.client.List(ctx, &list, client.MatchingFields{gpuReservationPoolField: ga.Spec.Pool}); err != nil {
 		return "", "", fmt.Errorf("list the reservations of pool %s: %w", ga.Spec.Pool, err)
 	}
-	held, err := holdings(namespaceTeams(ctx, r.client, keys), ga.Spec.Pool, list.Items, "", claimHeld(ctx, r.client))
+	teamOf := namespaceTeams(ctx, r.client, keys)
+	held, err := holdings(teamOf, ga.Spec.Pool, list.Items, "", claimHeld(ctx, r.client))
 	if err != nil {
 		return "", "", err
 	}
-	over, msg := overFrom(ga, team, a, held[ga.Spec.Pool][team])
+	life, err := lifetimeHoldings(teamOf, list.Items)
+	if err != nil {
+		return "", "", err
+	}
+	over, msg := overFrom(ga, team, a, held[ga.Spec.Pool][team], life[ga.Spec.Pool][team])
 	return over, msg, nil
 }
 
-// overFrom judges a team's holdings in the pool against its limits.
-func overFrom(ga *v1alpha1.GPUReservation, team string, a pools.Access, held []quota.Holding) (string, string) {
+// overFrom judges a team's holdings in the pool against its limits, and its
+// active Lifetimes (life) against its lifetime limit.
+func overFrom(ga *v1alpha1.GPUReservation, team string, a pools.Access, held, life []quota.Holding) (string, string) {
 	used, over, by := quota.Usage(quota.Limits{Team: a.Limit, Caps: a.Caps}, held)
 	if over {
 		return v1alpha1.ReasonOverQuota, fmt.Sprintf("team %s holds %s in pool %s, over its limit of %s",
@@ -184,7 +190,7 @@ func overFrom(ga *v1alpha1.GPUReservation, team string, a pools.Access, held []q
 	// administrator may lower below what the team's Lifetimes hold.
 	if reservation.LifetimeActive(ga) {
 		limit := a.LifetimeLimit
-		if used, over, _ := quota.Usage(quota.Limits{Team: &limit}, lifetimeHeld(held)); over {
+		if used, over, _ := quota.Usage(quota.Limits{Team: &limit}, life); over {
 			return v1alpha1.ReasonOverLifetimeLimit, fmt.Sprintf(
 				"the active Lifetime reservations of team %s hold %s in pool %s, over its lifetime limit of %s",
 				team, used.String(), ga.Spec.Pool, limit.String())
@@ -194,10 +200,11 @@ func overFrom(ga *v1alpha1.GPUReservation, team string, a pools.Access, held []q
 }
 
 // placed records the usage the pool's lock saw when this reconcile created
-// the reservation's claim: the team's other holdings and its own.
+// the reservation's claim: the team's other holdings and its own. A new
+// placement is never an active Lifetime, so no lifetime use is judged.
 func (s *poolRulesState) placed(ga *v1alpha1.GPUReservation, a pools.Access, others []quota.Holding) {
 	held := append(slices.Clone(others), quota.HoldingOf(ga, reservation.LifetimeActive(ga)))
-	s.over, s.overMsg = overFrom(ga, s.team, a, held)
+	s.over, s.overMsg = overFrom(ga, s.team, a, held, nil)
 	s.usageRead = true
 }
 

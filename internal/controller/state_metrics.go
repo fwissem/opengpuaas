@@ -366,8 +366,12 @@ func collectQuota(ctx context.Context, src *stateSource, keys teams.Keys, nss []
 	if err := src.reader.List(ctx, &gps); err != nil {
 		return err
 	}
-	held, err := holdings(func(ns string) (string, error) { return teamOf[ns], nil }, "", gas, "",
-		claimHeld(ctx, src.reader))
+	teamOfNS := func(ns string) (string, error) { return teamOf[ns], nil }
+	held, err := holdings(teamOfNS, "", gas, "", claimHeld(ctx, src.reader))
+	if err != nil {
+		return err
+	}
+	life, err := lifetimeHoldings(teamOfNS, gas)
 	if err != nil {
 		return err
 	}
@@ -387,7 +391,7 @@ func collectQuota(ctx context.Context, src *stateSource, keys teams.Keys, nss []
 				gauge(teamQuotaLimitDesc, bytes(*a.Limit), team, a.Pool)
 			}
 			gauge(teamQuotaUsedDesc, bytes(used), team, a.Pool)
-			lifeUsed, _, _ := quota.Usage(quota.Limits{}, lifetimeHeld(held[a.Pool][team]))
+			lifeUsed, _, _ := quota.Usage(quota.Limits{}, life[a.Pool][team])
 			gauge(teamLifetimeLimitDesc, bytes(a.LifetimeLimit), team, a.Pool)
 			gauge(teamLifetimeUsedDesc, bytes(lifeUsed), team, a.Pool)
 			open := 0.0

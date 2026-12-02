@@ -398,10 +398,12 @@ func (p *TeamPublisher) publish(ctx context.Context) error {
 }
 
 // teamUsage is what the status's usage is computed from: the listed pools
-// with their GPUPools, and the memory each team holds in each pool.
+// with their GPUPools, the memory each team holds in each pool, and its
+// active Lifetimes there (lifetimeHoldings).
 type teamUsage struct {
-	catalog *pools.Catalog
-	held    map[string]map[string][]quota.Holding
+	catalog  *pools.Catalog
+	held     map[string]map[string][]quota.Holding
+	lifetime map[string]map[string][]quota.Holding
 }
 
 // readUsage reads the pools and the claim-based holdings of every team from
@@ -420,8 +422,12 @@ func (p *TeamPublisher) readUsage(ctx context.Context, resolved *teams.Teams) (t
 	if err != nil {
 		return teamUsage{}, err
 	}
+	life, err := lifetimeHoldings(teamOf, gas.Items)
+	if err != nil {
+		return teamUsage{}, err
+	}
 	opts := pools.CatalogOptions{NewPoolsDefault: p.Settings().NewPoolsDefault}
-	return teamUsage{catalog: pools.NewCatalog(p.pools, gps.Items, nil, opts), held: held}, nil
+	return teamUsage{catalog: pools.NewCatalog(p.pools, gps.Items, nil, opts), held: held, lifetime: life}, nil
 }
 
 // poolUsages is a team's usage per listed pool, in list order, and whether
@@ -440,7 +446,7 @@ func poolUsages(team string, policy teams.Policy, u teamUsage,
 		}
 		// The active Lifetimes, within the team quota, against the lifetime limit.
 		lifeLimit := a.LifetimeLimit.DeepCopy()
-		lifeUsed, lifeOver, _ := quota.Usage(quota.Limits{Team: &lifeLimit}, lifetimeHeld(u.held[a.Pool][team]))
+		lifeUsed, lifeOver, _ := quota.Usage(quota.Limits{Team: &lifeLimit}, u.lifetime[a.Pool][team])
 		pu.LifetimeLimit, pu.LifetimeUsed = &lifeLimit, &lifeUsed
 		over = over || lifeOver
 		by = slices.DeleteFunc(by, func(n quota.NamespaceUse) bool { return !member(n.Namespace) })
