@@ -412,17 +412,21 @@ func TestForgetActivation(t *testing.T) {
 
 // TestLifetimeHoldings: the active Lifetimes count from their status, with or
 // without their claim, against the current team of their namespace; a request
-// or a namespace without a team counts for none.
+// or a namespace without a team counts for none, nor does one being deleted:
+// its deletion is final, and its claim's release is what requeues the
+// requests waiting for room, before the object itself is gone.
 func TestLifetimeHoldings(t *testing.T) {
 	active := func(name, ns string) v1alpha1.GPUReservation {
 		ga := approvedLifetime(name, "gate.example.com", ns, "", 0)
 		setCondition(&ga, v1alpha1.ConditionLifetime, metav1.ConditionTrue, v1alpha1.ReasonLifetimeActive, "active")
 		return ga
 	}
+	deleting := active("deleting", "a")
+	deleting.DeletionTimestamp = &metav1.Time{Time: time.Now()}
 	teamOf := func(ns string) (string, error) { return map[string]string{"a": "alpha", "b": "beta"}[ns], nil }
 	got, err := lifetimeHoldings(teamOf, []v1alpha1.GPUReservation{
 		active("held", "a"), active("no-claim", "a"), active("other-team", "b"), active("no-team", "c"),
-		approvedLifetime("request", "gate.example.com", "a", "", 0),
+		approvedLifetime("request", "gate.example.com", "a", "", 0), deleting,
 	})
 	if err != nil {
 		t.Fatal(err)
