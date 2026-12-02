@@ -46,7 +46,9 @@
         <td class="num">{{.Consumers}}</td>
         <td>{{if .ExpiresText}}{{.ExpiresText}}{{else}}<span class="muted">not set yet</span>{{end}}<br><span class="muted">duration {{.Duration}}</span></td>
         <td>{{if .StopText}}pods stopped on {{.StopText}}{{else if .DeleteText}}{{.DeleteText}}{{else}}<span class="muted">-</span>{{end}}</td>
-        <td>{{if .AccessWithdrawn}}<span class="label label-orange">{{.AccessWithdrawn}}, until {{if .ExpiresText}}{{.ExpiresText}}{{else}}its expiry{{end}}</span>{{if eq .AccessReason "TeamDisabled"}}<br><span class="muted">To give it back, an administrator switches the GPUTeam of team {{.Team}} on.</span>{{else if and $key .Team (or (eq .AccessReason "NoTeamLabel") (eq .AccessReason "TeamChanged"))}}<br><span class="muted">To give it back, a cluster administrator runs: <code>oc label namespace {{.Namespace}} {{$key}}={{.Team}}</code></span>{{end}}{{else if .Team}}{{.Team}}{{else}}<span class="muted">-</span>{{end}}</td>
+        <td>{{if .AccessWithdrawn}}<span class="label label-orange">{{.AccessWithdrawn}}, until {{if .ExpiresText}}{{.ExpiresText}}{{else}}its expiry{{end}}</span>{{if eq .AccessReason "TeamDisabled"}}<br><span class="muted">To give it back, an administrator switches the GPUTeam of team {{.Team}} on.</span>{{else if and $key .Team (or (eq .AccessReason "NoTeamLabel") (eq .AccessReason "TeamChanged"))}}<br><span class="muted">To give it back, a cluster administrator runs: <code>oc label namespace {{.Namespace}} {{$key}}={{.Team}}</code></span>{{end}}{{else if .Team}}{{.Team}}{{else}}<span class="muted">-</span>{{end}}
+          {{if and .Notice (not .AccessWithdrawn)}}<br><span class="muted">{{.Notice}}</span>{{end}}
+          {{range .Holds}}<br><span class="muted">{{.}}</span>{{end}}</td>
         <td>
           {{if .CanRenew}}
           <form method="post" action="/admin/assignments/{{.Namespace}}/{{.Name}}/renew" class="inline-form">

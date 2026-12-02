@@ -614,17 +614,6 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "namespaces", data)
 }
 
-// holdings is the GPU each namespace holds, from the inventory's cached
-// reservations (at most InventoryCacheTTL old), which the page already read
-// for the pool names: no list of its own.
-func (s *Server) holdings(ctx context.Context) (map[string]holding, error) {
-	v, err := s.inventory.View(ctx, false)
-	if err != nil {
-		return nil, fmt.Errorf("read the GPU held: %w", err)
-	}
-	return v.held, nil
-}
-
 // addTeams sets the team of each namespace the user may write and, for that
 // team's other namespaces (those the user does not see otherwise), the name
 // and the GPU held: no reservation name or requester. Membership is
@@ -646,9 +635,7 @@ func (s *Server) addTeams(ctx context.Context, views []NamespaceView, keys teams
 	for _, v := range views {
 		seen[v.Name] = true
 	}
-	var held map[string]holding
-	var heldErr error
-	loaded := false
+	// One snapshot serves the team figures and the teammates' holdings.
 	reads := teamReads{ctx: ctx, s: s}
 	for i := range views {
 		v := &views[i]
@@ -667,19 +654,13 @@ func (s *Server) addTeams(ctx context.Context, views []NamespaceView, keys teams
 			if seen[ns] {
 				continue
 			}
-			if !loaded {
-				held, heldErr = s.holdings(ctx)
-				loaded = true
-				if heldErr != nil {
-					s.log.Warn("the GPU held by teammates cannot be read", "error", heldErr)
-				}
-			}
-			if heldErr != nil {
+			inv, err := reads.inventory()
+			if err != nil {
 				v.Teammates, v.TeammatesProblem = nil, "The GPU held by the team's other namespaces cannot be read now."
 				break
 			}
 			t := TeammateView{Namespace: ns, Memory: "0"}
-			if h, ok := held[ns]; ok {
+			if h, ok := inv.held[ns]; ok {
 				t.Devices, t.Memory = h.devices, h.memory
 			}
 			v.Teammates = append(v.Teammates, t)

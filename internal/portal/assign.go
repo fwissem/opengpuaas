@@ -132,6 +132,9 @@ type assignPage struct {
 	// chosen pool, for the courtesy check of a write.
 	team     string
 	standing *poolStanding
+	// refused tells that Error is the quota check's refusal (409), not a
+	// form mistake (422).
+	refused bool
 }
 
 // request is a request for memory in the chosen pool, as the controller's
@@ -237,8 +240,17 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 	for _, pv := range inv.Pools {
 		poolViews[pv.Name] = pv
 	}
-	// Open pools first, then the closed ones, each in list order.
+	// With exactly one open pool it is the default; the pools are then listed
+	// open first, then the closed ones, each in list order.
 	var open []string
+	for i := range standings {
+		if standings[i].open() {
+			open = append(open, standings[i].Access.Pool)
+		}
+	}
+	if in.pool == "" && len(open) == 1 {
+		in.pool = open[0]
+	}
 	for _, pass := range []bool{true, false} {
 		for i := range standings {
 			st := &standings[i]
@@ -247,20 +259,11 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 			}
 			o := PoolOption{Name: st.Access.Pool, Title: st.Title, Access: st.open(), Reason: st.Reason, Message: st.Message}
 			if st.open() {
-				open = append(open, o.Name)
 				o.Remaining = st.remainingText(p.team)
 			}
 			p.Pools = append(p.Pools, o)
 			if st.Access.Pool == in.pool {
 				p.standing = st
-			}
-		}
-	}
-	if in.pool == "" && len(open) == 1 {
-		in.pool = open[0]
-		for i := range standings {
-			if standings[i].Access.Pool == in.pool {
-				p.standing = &standings[i]
 			}
 		}
 	}
@@ -288,6 +291,12 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 		if d := quota.Check(req, p.standing.limits(), p.standing.Held); !d.Allowed {
 			p.Sizes[i].Over, p.Sizes[i].refusal = overText(d.Reason), d.Message(req)
 		}
+	}
+	// No size the team may take: no request form, and the page says why in the
+	// controller's words (those of the first size).
+	if len(p.Sizes) > 0 && !slices.ContainsFunc(p.Sizes, func(o SizeOption) bool { return o.Over == "" }) {
+		p.Ready, p.refused, p.Error = false, true, p.Sizes[0].refusal
+		return p, nil
 	}
 	selected := false
 	if q, err := resource.ParseQuantity(strings.TrimSpace(in.size)); err == nil {
@@ -541,7 +550,11 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		if page.Error == "" {
 			page.Error = "Choose a pool."
 		}
-		fail(http.StatusUnprocessableEntity, page.Error)
+		code := http.StatusUnprocessableEntity
+		if page.refused {
+			code = http.StatusConflict
+		}
+		fail(code, page.Error)
 		return
 	}
 	var size *SizeOption
@@ -551,12 +564,6 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 				size = &page.Sizes[i]
 			}
 		}
-	}
-	// A form whose sizes are all disabled submits none: answer as for the
-	// smallest, with the controller's words.
-	if size == nil && in.size == "" && len(page.Sizes) > 0 && !slices.ContainsFunc(page.Sizes, func(o SizeOption) bool { return o.Over == "" }) {
-		fail(http.StatusConflict, page.Sizes[0].refusal)
-		return
 	}
 	if size == nil {
 		var names []string

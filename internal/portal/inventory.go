@@ -13,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -288,7 +289,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 	// switched on with no published sizes, as admission does without one.
 	var gpuPools v1alpha1.GPUPoolList
 	poolsKnown := true
-	if err := i.reader.List(ctx, &gpuPools); err != nil {
+	if err := i.reader.List(ctx, &gpuPools); err != nil && !meta.IsNoMatchError(err) {
 		poolsKnown = false
 		i.log.Warn("the GPUPools cannot be read; the published sizes and the pools switched off are not known", "error", err)
 	}
