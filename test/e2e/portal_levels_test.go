@@ -227,8 +227,8 @@ func TestPortalRequestLifetime(t *testing.T) {
 		return strings.Contains(b, `action="`+path+`"`)
 	})
 	form := pageForm(t, body, path)
-	if form.fields.Get("uid") == "" || form.fields.Get("resourceVersion") == "" {
-		t.Fatal("the Request Lifetime form carries no uid or resourceVersion")
+	if form.fields.Get("uid") == "" || form.fields.Get("generation") == "" {
+		t.Fatal("the Request Lifetime form carries no uid or generation")
 	}
 	if code, loc, resp, err := portalPost(s.c, s.host, path, form.fields); err != nil || code != http.StatusSeeOther || loc != "/namespaces#"+s.mine+"/"+ga.Name {
 		t.Fatalf("POST lifetime: %d Location %q (%v); body %.500s", code, loc, err, textOfHTML(resp))
