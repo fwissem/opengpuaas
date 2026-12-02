@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // The three policies whose literal variable teamLabel must agree with the
@@ -92,6 +93,35 @@ func writeTeamLabel(t *testing.T, st teamLabelState) error {
 // literalFor is the CEL literal of a key, as the policies write it.
 func literalFor(key string) string { return `"` + key + `"` }
 
+// candidateKeyPrefix starts the candidate team label key TestTeamLabelKeyChange
+// writes (the suffix is the run's).
+const candidateKeyPrefix = "e2e.example.com/squad-"
+
+// restoreLeftoverTeamLabel puts the default key back in the four places when
+// one still holds a candidate key: a run killed or timed out never ran its
+// cleanup, and the cluster would otherwise keep a key no namespace carries,
+// refusing every new reservation. It runs before the scenario reads the
+// key to restore, which must not be the leftover.
+func restoreLeftoverTeamLabel(t *testing.T) {
+	t.Helper()
+	st := readTeamLabel(t)
+	left := strings.HasPrefix(st.param, candidateKeyPrefix)
+	for _, expr := range st.literals {
+		left = left || strings.Contains(expr, candidateKeyPrefix)
+	}
+	if !left {
+		return
+	}
+	t.Logf("a candidate team label key was left by an earlier run (parameter %q); restoring the default %q", st.param, teams.DefaultTeamKey)
+	def := teamLabelState{param: teams.DefaultTeamKey, literals: map[string]string{}}
+	for _, name := range teamLabelPolicies {
+		def.literals[name] = literalFor(teams.DefaultTeamKey)
+	}
+	if err := writeTeamLabel(t, def); err != nil {
+		t.Fatalf("restore the default team label key: %v", err)
+	}
+}
+
 // sectionOf returns the text of the section with this id of a portal page.
 func sectionOf(t *testing.T, body, id string) string {
 	t.Helper()
@@ -140,6 +170,7 @@ func TestTeamLabelKeyChange(t *testing.T) {
 	oauth := discoverOAuth(t)
 	tr := ingressTransport(t, host, oauth)
 
+	restoreLeftoverTeamLabel(t)
 	original := readTeamLabel(t)
 	suffix := strings.TrimPrefix(newTestNamespace(t, "kc"), "kc-")
 	team := "e2e-kc-" + suffix
@@ -161,7 +192,7 @@ func TestTeamLabelKeyChange(t *testing.T) {
 	gpuTeamNamespaces(t, "kc-old-"+suffix, one, two)
 
 	// The candidate key puts the two namespaces in two other teams.
-	candidate := "e2e.example.com/squad-" + suffix
+	candidate := candidateKeyPrefix + suffix
 	alpha, beta := "alpha-"+suffix, "beta-"+suffix
 	labelNS(t, one, map[string]string{candidate: alpha})
 	labelNS(t, two, map[string]string{candidate: beta})
