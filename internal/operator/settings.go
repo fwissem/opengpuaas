@@ -249,7 +249,7 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	if s.PositionAttribute != "" && !attributeName.MatchString(s.PositionAttribute) {
 		add("attributes.position %q is not a device attribute name", s.PositionAttribute)
 	}
-	if _, err := teams.ParseKeys(s.TeamLabel, s.OrganisationLabel); err != nil {
+	if _, err := teams.ParseKeys(s.TeamLabel, s.OrganisationLabel, ""); err != nil {
 		add("teamLabel, organisationLabel: %v", err)
 	}
 	if s.MaxDuration <= 0 {
