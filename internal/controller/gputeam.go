@@ -27,6 +27,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/quota"
 	"github.com/fwissem/opengpuaas/internal/teams"
+	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 // TeamPublisher writes the status of every existing GPUTeam: the namespaces
@@ -39,7 +40,7 @@ import (
 // It also owns the settings read live from the parameter ConfigMap through
 // the manager's cache (CacheOptions holds that one object; the controller's
 // Role allows list and watch on that name only): the team and organisation
-// keys, and newPoolsDefault. A value that is not valid keeps the last valid
+// keys, newPoolsDefault and idleThreshold. A value that is not valid keeps the last valid
 // one. With --policy-params set there are no default keys: until valid ones
 // have been read, Keys reports false and nothing is published.
 type TeamPublisher struct {
@@ -61,8 +62,8 @@ type TeamPublisher struct {
 	// NewPoolsDefault, the sizes publisher both call; it guards badKeys and
 	// badDefault (the last invalid values logged, so each is logged once) and
 	// the keys-changed notification.
-	readMu              sync.Mutex
-	badKeys, badDefault string
+	readMu                       sync.Mutex
+	badKeys, badDefault, badIdle string
 
 	debounce, resync, retryMax time.Duration
 	trigger                    chan struct{}
@@ -81,6 +82,9 @@ type Settings struct {
 	Keys teams.Keys
 	// NewPoolsDefault is the default of a GPUPool the controller creates.
 	NewPoolsDefault bool
+	// IdleThreshold is how long without GPU activity flags a reservation
+	// idle (the key idleThreshold).
+	IdleThreshold time.Duration
 }
 
 // NewTeamPublisher builds the publisher. c must cache the parameter ConfigMap
@@ -102,7 +106,7 @@ func NewTeamPublisher(c cache.Cache, writer client.Client, params types.Namespac
 	p.limit.Store(v1alpha1.MaxTeamNamespaces)
 	p.orgLimit.Store(v1alpha1.MaxTeamOrganisations)
 	if params.Name == "" {
-		p.settings.Store(&Settings{Keys: teams.Keys{Team: teams.DefaultTeamKey}, NewPoolsDefault: true})
+		p.settings.Store(&Settings{Keys: teams.Keys{Team: teams.DefaultTeamKey}, NewPoolsDefault: true, IdleThreshold: usage.DefaultThreshold})
 	}
 	return p
 }
@@ -128,7 +132,7 @@ func (p *TeamPublisher) Settings() Settings {
 			return *s
 		}
 	}
-	return Settings{NewPoolsDefault: true}
+	return Settings{NewPoolsDefault: true, IdleThreshold: usage.DefaultThreshold}
 }
 
 // Ready reports whether the first read of the keys has been attempted (Start).
@@ -257,6 +261,7 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 		return p.settings.Load() != nil
 	}
 	newDefault := p.parseNewPoolsDefault(ctx, cm.Data[teams.ParamNewPoolsDefault])
+	idle := p.parseIdleThreshold(ctx, cm.Data[usage.ParamIdleThreshold])
 	k, err := teams.ParseKeys(cm.Data[teams.ParamTeamLabel], cm.Data[teams.ParamOrgLabel])
 	if err != nil {
 		p.logBadKeys(ctx, cm.Data[teams.ParamTeamLabel]+"|"+cm.Data[teams.ParamOrgLabel], err)
@@ -273,7 +278,7 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	}
 	old, had := p.Keys()
 	// Store first: the reconcile the event triggers must read the new keys.
-	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault})
+	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault, IdleThreshold: idle})
 	if !had || old != k {
 		// Every GPUReservation is judged again under the new keys.
 		select {
@@ -305,6 +310,22 @@ func (p *TeamPublisher) parseNewPoolsDefault(ctx context.Context, v string) bool
 		return s.NewPoolsDefault
 	}
 	return true
+}
+
+// parseIdleThreshold reads the value of idleThreshold: absent or empty is
+// the default (4h); a value usage.ParseThreshold refuses keeps the last valid
+// one, logged once.
+func (p *TeamPublisher) parseIdleThreshold(ctx context.Context, v string) time.Duration {
+	d, err := usage.ParseThreshold(v)
+	if err == nil {
+		p.badIdle = ""
+		return d
+	}
+	if p.badIdle != v {
+		p.badIdle = v
+		logf.FromContext(ctx).Error(err, "keeping the last valid value of idleThreshold")
+	}
+	return p.Settings().IdleThreshold
 }
 
 func (p *TeamPublisher) logBadKeys(ctx context.Context, what string, err error) {
