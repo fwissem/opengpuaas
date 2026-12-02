@@ -129,6 +129,26 @@ func cardWord(n int) string {
 	return "cards"
 }
 
+// tooManyCards says why no node of the pool can hold n whole cards, "" when
+// one can. Cards published for several nodes (no spec.nodeName) carry no
+// one-node promise and are never counted (O11): a pool that has only such
+// cards is said so.
+func tooManyCards(pool *inventory.Pool, n int32) string {
+	_, most := pool.WholeCards()
+	switch {
+	case int(n) <= most:
+		return ""
+	case most == 0 && slices.ContainsFunc(pool.Cards, func(c inventory.Card) bool { return c.Node == "" && c.Whole() }):
+		return noNodeMessage(pool.Name)
+	}
+	return tooManyCardsMessage(pool.Name, n, most)
+}
+
+func noNodeMessage(pool string) string {
+	return fmt.Sprintf("pool %s publishes its cards for several nodes, not node by node, so whole cards on one node cannot be promised: "+
+		"whole cards are reserved only from cards published by their node", pool)
+}
+
 func tooManyCardsMessage(pool string, n int32, most int) string {
 	return fmt.Sprintf("pool %s has at most %d %s on one node; %d cannot be reserved together", pool, most, cardWord(most), n)
 }

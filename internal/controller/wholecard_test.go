@@ -243,6 +243,32 @@ func TestWholeCardMemory(t *testing.T) {
 	}
 }
 
+// TestTooManyCards: more cards than one node holds is said as such; a pool
+// whose whole cards are published for several nodes (no spec.nodeName) is
+// told apart: nothing promises one node there (O11).
+func TestTooManyCards(t *testing.T) {
+	card := func(id, node string) inventory.Card {
+		return inventory.Card{ID: id, Node: node, WholeDevice: true, Members: []inventory.Device{{Name: id, Free: true}}}
+	}
+	for _, tt := range []struct {
+		name  string
+		cards []inventory.Card
+		n     int32
+		want  string // "": fits
+	}{
+		{"two on one node", []inventory.Card{card("a", "n1"), card("b", "n1")}, 2, ""},
+		{"one per node", []inventory.Card{card("a", "n1"), card("b", "n2")}, 2, tooManyCardsMessage("pool-c", 2, 1)},
+		{"no node", []inventory.Card{card("a", ""), card("b", "")}, 1, noNodeMessage("pool-c")},
+	} {
+		if got := tooManyCards(&inventory.Pool{Name: "pool-c", Cards: tt.cards}, tt.n); got != tt.want {
+			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
+		}
+	}
+	if msg := noNodeMessage("pool-c"); !strings.Contains(msg, "one node") || strings.Contains(msg, "at most 0") {
+		t.Errorf("no-node message %q", msg)
+	}
+}
+
 // TestWholeCardMessages: the words of the whole-card reasons.
 func TestWholeCardMessages(t *testing.T) {
 	for _, tt := range []struct{ got, want string }{

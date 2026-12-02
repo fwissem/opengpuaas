@@ -824,8 +824,8 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			r.cardMemoryUnknown(ga, why)
 			return nil, false, 0, nil
 		case whole:
-			if _, most := pool.WholeCards(); int(cards) > most {
-				r.refuseShape(ga, v1alpha1.ReasonTooManyCards, tooManyCardsMessage(className, cards, most))
+			if why := tooManyCards(pool, cards); why != "" {
+				r.refuseShape(ga, v1alpha1.ReasonTooManyCards, why)
 				return nil, false, 0, nil
 			}
 		case !pool.Offers(ga.Spec.SliceSize()):
