@@ -506,6 +506,7 @@ spec:
           - opengpuaas-gpureservations-edit
           - opengpuaas-gpureservations-view
           - opengpuaas-metrics-reader
+          - opengpuaas-namespace-labeler
           - opengpuaas-portal
           resources:
           - clusterroles

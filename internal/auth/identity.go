@@ -33,9 +33,16 @@ const (
 	// name. It is only compared with the token's user, never trusted.
 	DefaultUserHeader = "X-Forwarded-User"
 
+	// LabelerRole is the ClusterRole a portal token is scoped to besides the
+	// identity and access checks (decision 24): get and patch on namespaces,
+	// bound to nobody, so the token can do no more than that, and only where
+	// the user's own RBAC already allows it.
+	LabelerRole = "opengpuaas-namespace-labeler"
+
 	// DefaultRequiredScopes are the scopes the proxy asks for: the identity
-	// and access checks only.
-	DefaultRequiredScopes = "user:info,user:check-access"
+	// and access checks, and the labeler role scope with which an
+	// administrator sets a namespace's labels from the portal.
+	DefaultRequiredScopes = "user:info,user:check-access,role:" + LabelerRole + ":*"
 
 	// GroupAuthenticated is the group every authenticated user belongs to.
 	GroupAuthenticated = "system:authenticated"

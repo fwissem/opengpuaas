@@ -1407,6 +1407,23 @@ metadata:
     app.kubernetes.io/component: portal
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-namespace-labeler
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - namespaces
+  verbs:
+  - get
+  - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/component: portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: opengpuaas-portal
 rules:
 - apiGroups:
@@ -1966,7 +1983,7 @@ spec:
         - --upstream-ca=/etc/proxy/upstream-ca/service-ca.crt
         - --client-id=opengpuaas
         - --client-secret-file=/etc/proxy/secrets/client_secret
-        - --scope=user:info user:check-access
+        - --scope=user:info user:check-access role:opengpuaas-namespace-labeler:*
         - --email-domain=*
         - --cookie-secret-file=/etc/proxy/secrets/session_secret
         - --cookie-name=opengpuaas
@@ -3742,6 +3759,12 @@ scopeRestrictions:
 - literals:
   - user:info
   - user:check-access
+- clusterRole:
+    allowEscalation: false
+    namespaces:
+    - '*'
+    roleNames:
+    - opengpuaas-namespace-labeler
 ---
 apiVersion: route.openshift.io/v1
 kind: Route

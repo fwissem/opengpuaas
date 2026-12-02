@@ -75,13 +75,15 @@ spec:
             - --upstream=https://opengpuaas-portal.opengpuaas.svc:8443
             - --upstream-ca=/etc/proxy/upstream-ca/service-ca.crt
             # The dedicated OAuth client (oauthclient.yaml), restricted to the
-            # two scopes below.
+            # scopes below.
             - --client-id=opengpuaas
             - --client-secret-file=/etc/proxy/secrets/client_secret
             # The scopes the portal requires (--required-token-scopes): the
-            # token can read the user's identity and check access, nothing
-            # else.
-            - --scope=user:info user:check-access
+            # token can read the user's identity and check access, and get
+            # and patch namespaces within its user's own rights (the labeler
+            # role scope, decision 24; namespace-label-fence limits the patch
+            # to three labels and the trail annotation). Nothing else.
+            - --scope=user:info user:check-access role:opengpuaas-namespace-labeler:*
             # Any authenticated user may open the portal; the portal decides
             # per namespace.
             - --email-domain=*

@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	"sigs.k8s.io/yaml"
 
+	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/controller"
 	"github.com/fwissem/opengpuaas/internal/sysns"
 )
@@ -426,8 +428,10 @@ func TestProxyDeployment(t *testing.T) {
 		"cookie-secret-file": "/etc/proxy/secrets/session_secret",
 		"tls-cert":           "/etc/tls/private/tls.crt",
 		"tls-key":            "/etc/tls/private/tls.key",
-		"scope":              "user:info user:check-access",
-		"email-domain":       "*",
+		// The scopes the portal requires (decision 24: the labeler role scope
+		// too), space-separated.
+		"scope":        strings.Join(auth.ParseScopes(auth.DefaultRequiredScopes), " "),
+		"email-domain": "*",
 		"cookie-name":        "opengpuaas",
 		"cookie-samesite":    "lax",
 	}
@@ -675,9 +679,6 @@ func TestPortalOAuthClient(t *testing.T) {
 		} `json:"metadata"`
 		GrantMethod              string `json:"grantMethod"`
 		AccessTokenMaxAgeSeconds *int32 `json:"accessTokenMaxAgeSeconds"`
-		ScopeRestrictions        []struct {
-			Literals []string `json:"literals"`
-		} `json:"scopeRestrictions"`
 	}
 	if err := yaml.Unmarshal(docs[0], &client); err != nil {
 		t.Fatal(err)
@@ -691,8 +692,27 @@ func TestPortalOAuthClient(t *testing.T) {
 	if client.AccessTokenMaxAgeSeconds == nil || *client.AccessTokenMaxAgeSeconds != 28800 {
 		t.Errorf("accessTokenMaxAgeSeconds %v, want 28800 (8 hours)", client.AccessTokenMaxAgeSeconds)
 	}
-	if len(client.ScopeRestrictions) != 1 || !slices.Equal(client.ScopeRestrictions[0].Literals, []string{"user:info", "user:check-access"}) {
-		t.Errorf("scopeRestrictions %+v, want exactly the literals user:info and user:check-access", client.ScopeRestrictions)
+	// Exactly the scopes the portal requires: the two literals and the
+	// labeler role scope (decision 24), which cannot escalate. A wider
+	// restriction would let the proxy mint wider tokens.
+	gotRestrictions, err := yaml.Marshal(obj["scopeRestrictions"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRestrictions, err := yaml.Marshal([]any{
+		map[string]any{"literals": []string{"user:info", "user:check-access"}},
+		map[string]any{"clusterRole": map[string]any{
+			"roleNames": []string{auth.LabelerRole}, "namespaces": []string{"*"}, "allowEscalation": false,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotRestrictions, wantRestrictions) {
+		t.Errorf("scopeRestrictions\n%s\nwant exactly\n%s", gotRestrictions, wantRestrictions)
+	}
+	if want := []string{"user:info", "user:check-access", "role:" + auth.LabelerRole + ":*"}; !slices.Equal(auth.ParseScopes(auth.DefaultRequiredScopes), want) {
+		t.Errorf("the portal's default required scopes %q, want %v: the proxy asks for them and the OAuthClient allows them", auth.DefaultRequiredScopes, want)
 	}
 	for _, field := range []string{"secret", "additionalSecrets", "redirectURIs", "respondWithChallenges"} {
 		if _, set := obj[field]; set {
@@ -1245,5 +1265,58 @@ func TestControllerRestrictionsSystemNamespaceMatchesRule(t *testing.T) {
 	}
 	if strings.Count(system, "request.namespace") != len(wantRules) {
 		t.Errorf("systemNamespace %q: want exactly the %d rules of sysns.IsSystem", system, len(wantRules))
+	}
+}
+
+// TestLabelerRole checks the role scope target of decision 24: the
+// ClusterRole opengpuaas-namespace-labeler grants exactly get and patch on
+// namespaces, and no binding anywhere in deploy/base names it. It is the
+// reference of the scope role:opengpuaas-namespace-labeler:*, which narrows
+// an administrator's own token to what that user may already do; bound to a
+// subject it would be a grant.
+func TestLabelerRole(t *testing.T) {
+	t.Parallel()
+	var role rbacv1.ClusterRole
+	decodeOne(t, "portal/labeler-clusterrole.yaml", &role)
+	want := []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"namespaces"}, Verbs: []string{"get", "patch"}}}
+	if role.Kind != "ClusterRole" || role.Name != auth.LabelerRole || role.AggregationRule != nil || !reflect.DeepEqual(role.Rules, want) {
+		t.Errorf("%s %s (aggregation %v) rules %+v, want ClusterRole %s with exactly %+v", role.Kind, role.Name, role.AggregationRule, role.Rules, auth.LabelerRole, want)
+	}
+	for k := range role.Labels {
+		if strings.HasPrefix(k, "rbac.authorization.k8s.io/aggregate-to-") {
+			t.Errorf("the labeler role is aggregated (%s)", k)
+		}
+	}
+	err := filepath.WalkDir(baseDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || filepath.Ext(p) != ".yaml" {
+			return err
+		}
+		rel, err := filepath.Rel(baseDir, p)
+		if err != nil {
+			return err
+		}
+		for _, doc := range manifestDocs(t, rel) {
+			var b struct {
+				Kind    string         `json:"kind"`
+				RoleRef rbacv1.RoleRef `json:"roleRef"`
+			}
+			if err := yaml.Unmarshal(doc, &b); err != nil {
+				return err
+			}
+			if (b.Kind == "ClusterRoleBinding" || b.Kind == "RoleBinding") && b.RoleRef.Name == auth.LabelerRole {
+				t.Errorf("%s binds %s: the role is a scope target and must be bound to nobody", rel, auth.LabelerRole)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(baseDir, "portal", "kustomization.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "- labeler-clusterrole.yaml") {
+		t.Error("portal/kustomization.yaml does not list labeler-clusterrole.yaml")
 	}
 }

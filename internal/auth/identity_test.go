@@ -58,7 +58,8 @@ const (
 func newReviewer() *fakeTokenReviewer {
 	return &fakeTokenReviewer{users: map[string]authenticationv1.UserInfo{
 		aliceToken: {Username: "alice", UID: "uid-alice", Groups: []string{"team-a", "system:authenticated:oauth", "system:authenticated"},
-			Extra: map[string]authenticationv1.ExtraValue{scopesExtraKey: {"user:info", "user:check-access"}}},
+			// The scopes of a token the proxy forwards (DefaultRequiredScopes).
+			Extra: map[string]authenticationv1.ExtraValue{scopesExtraKey: {"user:info", "user:check-access", "role:" + LabelerRole + ":*"}}},
 		bobToken: {Username: "bob", Groups: []string{"system:authenticated"}},
 	}}
 }
@@ -129,7 +130,7 @@ func TestAuthenticateTakesTheReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"team-a", "system:authenticated:oauth", "system:authenticated"}
-	if id.UID != "uid-alice" || !slices.Equal(id.Groups, want) || len(id.Extra[scopesExtraKey]) != 2 {
+	if id.UID != "uid-alice" || !slices.Equal(id.Groups, want) || len(id.Extra[scopesExtraKey]) != 3 {
 		t.Fatalf("identity = %+v, want the review's user, UID, groups (as returned) and extra", id)
 	}
 }
