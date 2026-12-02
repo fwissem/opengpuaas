@@ -266,7 +266,7 @@ func plainAssignment(ns, name string, d time.Duration) *v1alpha1.GPUReservation 
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 		Spec: v1alpha1.GPUReservationSpec{
 			Pool:     testDeviceClass,
-			Memory:   resource.MustParse("20Gi"),
+			Memory:   sliceOf("20Gi"),
 			Duration: &metav1.Duration{Duration: d},
 		},
 	}
@@ -1191,7 +1191,9 @@ func TestPolicyControllerClaimCreateDelete(t *testing.T) {
 			"may create and delete only claims labelled app.kubernetes.io/part-of=opengpuaas"},
 		{"a class that is not a pool", func(c *resourcev1.ResourceClaim) { exact(c).DeviceClassName = "other.example.com" },
 			"must request one of the pools " + testPoolList},
-		{"two devices", func(c *resourcev1.ResourceClaim) { exact(c).Count = 2 }, "for exactly one device"},
+		// Two to maxWholeCards devices are a whole-card claim (TestPolicyClaimWholeCardCount).
+		{"more devices than whole cards allowed", func(c *resourcev1.ResourceClaim) { exact(c).Count = v1alpha1.MaxWholeCards + 1 },
+			"for exactly one device"},
 		{"all devices", func(c *resourcev1.ResourceClaim) {
 			exact(c).AllocationMode = resourcev1.DeviceAllocationModeAll
 			exact(c).Count = 0
@@ -1764,7 +1766,7 @@ func TestPolicyGPUReservationCreate(t *testing.T) {
 			"spec.pool other.example.com is not offered; pools: " + testPoolList},
 		{"the first pool", alice, plain, func(g *v1alpha1.GPUReservation) { g.Spec.Pool = testDeviceClass }, ""},
 		{"the second pool", alice, plain, func(g *v1alpha1.GPUReservation) {
-			g.Spec.Pool, g.Spec.Memory = testPoolB, resource.MustParse("40Gi")
+			g.Spec.Pool, g.Spec.Memory = testPoolB, sliceOf("40Gi")
 		}, ""},
 		{"another requester", alice, plain, func(g *v1alpha1.GPUReservation) { g.Spec.Requester = "bob" },
 			"spec.requester must be your own user name (alice) or be left empty, not bob"},

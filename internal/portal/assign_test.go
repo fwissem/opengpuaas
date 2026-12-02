@@ -577,6 +577,77 @@ func TestAssignRefusals(t *testing.T) {
 	}
 }
 
+// wholeCardServer is a test server whose pool-a is a whole-card pool with
+// nothing held: two cards of 80Gi on node-a.
+func wholeCardServer(t *testing.T) testServer {
+	t.Helper()
+	s := newTestServer(t)
+	s.invr.assignments = nil
+	setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Mode = v1alpha1.PoolModeWholeCard })
+	return s
+}
+
+func cardsForm(ns, pool, cards, duration string) url.Values {
+	return url.Values{fieldNamespace: {ns}, fieldPool: {pool}, fieldCards: {cards}, fieldDuration: {duration}}
+}
+
+// TestAssignWholeCards: on a whole-card pool the form offers a card count
+// from 1 to the most cards one node holds, says how many are free together,
+// and the request writes spec.cards and no spec.memory.
+func TestAssignWholeCards(t *testing.T) {
+	t.Parallel()
+	s := wholeCardServer(t)
+	body := mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())
+	for _, want := range []string{`<select id="cards" name="cards">`, `<option value="1" selected>1 card</option>`,
+		`<option value="2">2 cards</option>`, "2 free together on one node now"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("form lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, `name="size"`) || strings.Contains(body, `<option value="3"`) {
+		t.Errorf("a whole-card pool offers a size or more cards than one node holds:\n%s", body)
+	}
+
+	rec := s.postForm(t, routeAssign, "alice", cardsForm("team-b", "pool-a", "2", "1h"), true)
+	if rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 {
+		t.Fatalf("POST two cards: %d %s", rec.Code, rec.Body.String())
+	}
+	if ga := s.kube.created[0]; ga.Spec.Memory != nil || ga.Spec.Cards == nil || *ga.Spec.Cards != 2 || ga.Spec.Pool != "pool-a" {
+		t.Errorf("created spec %+v, want two cards and no memory", ga.Spec)
+	}
+	for _, bad := range []url.Values{cardsForm("team-b", "pool-a", "3", "1h"), cardsForm("team-b", "pool-a", "0", "1h"),
+		cardsForm("team-b", "pool-a", "two", "1h"), assignForm("team-b", "pool-a", "80Gi", "1h", "")} {
+		rec := s.postForm(t, routeAssign, "alice", bad, true)
+		if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "Choose 1 to 2 whole cards on pool pool-a.") {
+			t.Errorf("POST %v: %d %s", bad, rec.Code, rec.Body.String())
+		}
+	}
+	if len(s.kube.created) != 1 {
+		t.Errorf("%d assignments created, want only the valid one", len(s.kube.created))
+	}
+	// A sliced pool ignores a card count and keeps its sizes.
+	if body := s.do("GET", "/assign?namespace=team-b&pool=pool-b", "alice").Body.String(); strings.Contains(body, `name="cards"`) {
+		t.Error("a sliced pool offers a card count")
+	}
+}
+
+// TestAssignWholeCardsQuota: a card count over the team's quota (counted as
+// cards times the card memory) is disabled, and its request refused in the
+// controller's words.
+func TestAssignWholeCardsQuota(t *testing.T) {
+	t.Parallel()
+	s := wholeCardServer(t)
+	setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { q := qty("80Gi"); sp.TeamQuota = &q })
+	body := mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())
+	if !strings.Contains(body, `<option value="2" disabled>2 cards - over your team`) {
+		t.Errorf("two cards over an 80Gi quota not disabled:\n%s", body)
+	}
+	rec := s.postForm(t, routeAssign, "alice", cardsForm("team-b", "pool-a", "2", "1h"), true)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "160Gi") {
+		t.Errorf("POST two cards over quota: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 // TestAssignLevelKeyValidated (review code-review 7, Go L4): the level is
 // read under a validated level key; one equal to the team key is refused,
 // so a team value that happens to name a level gives no level.
@@ -766,7 +837,7 @@ func reservedAssignment(ns, name string, created, expires time.Time) *v1alpha1.G
 	at := metav1.NewTime(expires)
 	return &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, CreationTimestamp: metav1.NewTime(created)},
-		Spec:       v1alpha1.GPUReservationSpec{Pool: "pool-a", Memory: qty("20Gi"), Duration: &metav1.Duration{Duration: expires.Sub(created)}, Requester: "alice"},
+		Spec:       v1alpha1.GPUReservationSpec{Pool: "pool-a", Memory: sliceOf("20Gi"), Duration: &metav1.Duration{Duration: expires.Sub(created)}, Requester: "alice"},
 		Status: v1alpha1.GPUReservationStatus{
 			Phase: v1alpha1.PhaseReserved, ClaimName: name + "-gpu", Device: "card-0-part-1", Card: "GPU-0", Model: "SIM-A-80GB",
 			ExpiresAt: &at, Consumers: []string{"pod-1", "pod-2"},
@@ -1601,7 +1672,7 @@ func teammateFixture(t *testing.T) testServer {
 	now := s.clk.Now()
 	for name, mem := range map[string]string{"secret-job-1": "20Gi", "secret-job-2": "40Gi"} {
 		ga := reservedAssignment("team-b2", name, now.Add(-time.Hour), now.Add(5*time.Hour))
-		ga.Spec.Memory, ga.Spec.Requester = qty(mem), "carol"
+		ga.Spec.Memory, ga.Spec.Requester = sliceOf(mem), "carol"
 		put(ga)
 	}
 	// Not holding a device: a pending reservation counts for nothing.

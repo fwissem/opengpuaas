@@ -132,6 +132,7 @@ const (
 	formEnabled      = "enabled"
 	formDefault      = "default"
 	formTeamQuota    = "teamQuota"
+	formMode         = "mode"
 	formDisplayName  = "displayName"
 	formAccess       = "access"
 	formPoolDefault  = "poolDefault"

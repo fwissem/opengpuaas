@@ -85,6 +85,13 @@ type PoolView struct {
 	// status, what admission accepts (none: not published). For the Assign
 	// form only.
 	published []resource.Quantity
+	// wholeCard tells that the pool hands out whole cards (GPUPool
+	// spec.mode); freeTogether is the most free whole cards on one node,
+	// perNode the most cards on one node, and cardMemory what one card
+	// counts (nil when the cards differ). For the Assign form only.
+	wholeCard             bool
+	freeTogether, perNode int
+	cardMemory            *resource.Quantity
 }
 
 // SizeView is one size and its counts.
@@ -295,7 +302,9 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		i.log.Warn("the GPUPools cannot be read; the published sizes and the pools switched off are not known", "error", err)
 	}
 	marked, known, newDefault, levels := i.marking(ctx)
-	view := &InventoryView{GeneratedAt: i.now(), MarkingKnown: known, Pools: []PoolView{}, held: heldBy(assignments.Items), quotaHeld: quotaHeldBy(assignments.Items), poolsKnown: poolsKnown}
+	cardMemory := pools.ChargedCardMemories(gpuPools.Items)
+	view := &InventoryView{GeneratedAt: i.now(), MarkingKnown: known, Pools: []PoolView{}, held: heldBy(assignments.Items, cardMemory),
+		quotaHeld: quotaHeldBy(assignments.Items, cardMemory), poolsKnown: poolsKnown}
 	invs := make(map[string]*inventory.Pool, len(i.pools))
 	problems := map[string]string{}
 	for _, name := range i.pools {
@@ -413,9 +422,17 @@ func (i *Inventory) claimsOf(pool, driver string, all []resourcev1.ResourceSlice
 				i.log.Info("assignment has no status.resourcePool; its device is matched by name on every resource pool", "assignment", key, "device", a.Status.Device)
 			}
 		}
+		// Every whole card of a reservation of several (status.devices,
+		// whose first is status.device).
+		devices := a.Status.Devices
+		if len(devices) == 0 {
+			devices = []string{a.Status.Device}
+		}
 		var results []resourcev1.DeviceRequestAllocationResult
 		for _, rp := range rps {
-			results = append(results, resourcev1.DeviceRequestAllocationResult{Request: "gpu", Driver: driver, Pool: rp, Device: a.Status.Device})
+			for _, d := range devices {
+				results = append(results, resourcev1.DeviceRequestAllocationResult{Request: "gpu", Driver: driver, Pool: rp, Device: d})
+			}
 		}
 		claims = append(claims, resourcev1.ResourceClaim{Status: resourcev1.ResourceClaimStatus{
 			Allocation: &resourcev1.AllocationResult{Devices: resourcev1.DeviceAllocationResult{Results: results}},
@@ -444,6 +461,11 @@ func devicePools(driver string, all []resourcev1.ResourceSlice) map[string][]str
 func poolView(cp pools.Pool) PoolView {
 	p := cp.Inventory
 	v := PoolView{Name: p.Name, ReadableName: cp.Title, Model: p.Model, CardCount: len(p.Cards), Sizes: sizeViews(p.Sizes), Cards: []CardView{}}
+	v.wholeCard = cp.Mode == v1alpha1.PoolModeWholeCard
+	v.freeTogether, v.perNode = p.WholeCards()
+	if m, ok := p.WholeCardMemory(); ok {
+		v.cardMemory = &m
+	}
 	for j := range p.Cards {
 		c := cardView(&p.Cards[j])
 		c.card = &p.Cards[j]
@@ -538,8 +560,9 @@ type holding struct {
 	memory string
 }
 
-// heldBy sums, per namespace, the reservations that hold a device.
-func heldBy(items []v1alpha1.GPUReservation) map[string]holding {
+// heldBy sums, per namespace, the reservations that hold a device: their
+// devices (every whole card) and memory (quota.MemoryOf, cardMemory by pool).
+func heldBy(items []v1alpha1.GPUReservation, cardMemory map[string]*resource.Quantity) map[string]holding {
 	type sum struct {
 		devices int
 		memory  resource.Quantity
@@ -555,8 +578,9 @@ func heldBy(items []v1alpha1.GPUReservation) map[string]holding {
 			s = &sum{}
 			sums[a.Namespace] = s
 		}
-		s.devices++
-		s.memory.Add(a.Spec.Memory)
+		s.devices += max(1, len(a.Status.Devices))
+		m, _ := quota.MemoryOf(a, cardMemory[a.Spec.Pool])
+		s.memory.Add(m)
 	}
 	held := make(map[string]holding, len(sums))
 	for ns, s := range sums {
@@ -566,13 +590,16 @@ func heldBy(items []v1alpha1.GPUReservation) map[string]holding {
 }
 
 // quotaHeldBy lists, by pool, the memory the reservations hold that counts
-// against a team's quota, judged from their status alone.
-func quotaHeldBy(items []v1alpha1.GPUReservation) map[string][]quota.Holding {
+// against a team's quota, judged from their status alone; whole cards count
+// cards times the pool's card memory (cardMemory by pool).
+func quotaHeldBy(items []v1alpha1.GPUReservation, cardMemory map[string]*resource.Quantity) map[string][]quota.Holding {
 	out := map[string][]quota.Holding{}
 	for i := range items {
 		a := &items[i]
 		if quota.HeldByStatus(a) {
-			out[a.Spec.Pool] = append(out[a.Spec.Pool], quota.HoldingOf(a, reservation.LifetimeActive(a)))
+			// Shown figures only: a card memory not known counts 0 here.
+			h, _ := quota.HoldingOf(a, reservation.LifetimeActive(a), cardMemory[a.Spec.Pool])
+			out[a.Spec.Pool] = append(out[a.Spec.Pool], h)
 		}
 	}
 	return out

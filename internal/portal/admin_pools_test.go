@@ -62,8 +62,9 @@ func TestAdminPoolsPageShowsTheEditForms(t *testing.T) {
 			t.Errorf("the page posts to %s: only the pools that have an object can be saved", other.Action)
 		}
 	}
-	// No field for what the portal does not write.
-	for _, bad := range []string{"productionQuota", "priceWeight", `name="mode"`, "fullCardOnly"} {
+	// No field for what the portal does not write (the mode it writes since
+	// step 7e: TestAdminPoolsMode).
+	for _, bad := range []string{"productionQuota", "priceWeight", "fullCardOnly"} {
 		if strings.Contains(body, bad) {
 			t.Errorf("the pools page offers %q", bad)
 		}
@@ -158,6 +159,45 @@ func TestAdminPoolsSaveRefusesBadValues(t *testing.T) {
 				t.Errorf("a refused value was written: %v", s.kube.writes)
 			}
 		})
+	}
+}
+
+// TestAdminPoolsMode: the form offers the mode with the count of the
+// reservations that keep their devices; a save writes it and says so in the
+// trail; a mode that does not exist is refused; a form without the field
+// keeps the mode.
+func TestAdminPoolsMode(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	now := s.clk.Now()
+	held := reservedAssignment("team-b", "held", now.Add(-time.Hour), now.Add(time.Hour))
+	s.kube.put(held)
+	body := s.do("GET", "/admin/pools", "root").Body.String()
+	for _, want := range []string{`<select id="mode-pool-a" name="mode">`, `<option value="Sliced" selected>`, `<option value="WholeCard">`,
+		"1 reservation on this pool keeps its devices; new requests follow the new mode."} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the pools page lacks %q", want)
+		}
+	}
+	rec := s.adminPost(t, "/admin/pools/pool-a", "root", poolSave("7", "enabled", "on", "default", "on", "mode", "WholeCard"), true)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("save of the mode: %d %s", rec.Code, mainContent(rec.Body.String()))
+	}
+	got := s.kube.pool("pool-a")
+	if got.Spec.Mode != v1alpha1.PoolModeWholeCard {
+		t.Errorf("mode after the save %q, want WholeCard", got.Spec.Mode)
+	}
+	if trail := trailOf(got); len(trail) != 1 || !strings.Contains(trail[0].What, "mode WholeCard (was Sliced)") {
+		t.Errorf("trail %+v", trail)
+	}
+	rec = s.adminPost(t, "/admin/pools/pool-a", "root", poolSave(got.ResourceVersion, "enabled", "on", "default", "on"), true)
+	if rec.Code != http.StatusSeeOther || s.kube.pool("pool-a").Spec.Mode != v1alpha1.PoolModeWholeCard {
+		t.Errorf("a form without the mode: %d, mode %q; want it kept", rec.Code, s.kube.pool("pool-a").Spec.Mode)
+	}
+	writes := len(s.kube.writes)
+	rec = s.adminPost(t, "/admin/pools/pool-a", "root", poolSave(s.kube.pool("pool-a").ResourceVersion, "enabled", "on", "mode", "Shared"), true)
+	if rec.Code != http.StatusUnprocessableEntity || len(s.kube.writes) != writes {
+		t.Errorf("mode Shared: %d, writes %v; want 422 and nothing written", rec.Code, s.kube.writes)
 	}
 }
 

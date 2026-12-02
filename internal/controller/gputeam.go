@@ -416,7 +416,7 @@ func (p *TeamPublisher) readUsage(ctx context.Context, resolved *teams.Teams) (t
 		return teamUsage{}, fmt.Errorf("list GPUReservations: %w", err)
 	}
 	teamOf := func(ns string) (string, error) { m, _ := resolved.Of(ns); return m.Team, nil }
-	held, err := holdings(teamOf, "", gas.Items, "", claimHeld(ctx, p.reader))
+	held, err := holdings(teamOf, "", gas.Items, "", claimHeld(ctx, p.reader), pools.ChargedCardMemories(gps.Items), false)
 	if err != nil {
 		return teamUsage{}, err
 	}

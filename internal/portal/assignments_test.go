@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -220,6 +221,26 @@ func TestNamespacesPageReadsOncePerRequest(t *testing.T) {
 	}
 	if n := s.kube.paramReads() - params0; n != 1 {
 		t.Errorf("GET /namespaces read the policy parameters %d times, want 1", n)
+	}
+}
+
+// TestNamespacesShowWholeCards: a reservation of whole cards shows its card
+// count where a slice shows its size, on the page and in the API.
+func TestNamespacesShowWholeCards(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	ga := reservedAssignment("team-b", "two-cards", now.Add(-time.Hour), now.Add(5*time.Hour))
+	two := int32(2)
+	ga.Spec.Memory, ga.Spec.Cards = nil, &two
+	s.kube.put(ga)
+	body := s.do("GET", "/namespaces", "alice").Body.String()
+	if !regexp.MustCompile(`<dt>Pool and size</dt><dd>[^<]+, 2 whole cards</dd>`).MatchString(body) {
+		t.Errorf("the page does not show the cards:\n%s", mainContent(body))
+	}
+	api := s.do("GET", "/api/v1/namespaces/team-b/assignments", "alice").Body.String()
+	if !strings.Contains(api, `"cards":2`) {
+		t.Errorf("the API does not give the cards: %s", api)
 	}
 }
 
