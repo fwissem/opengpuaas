@@ -438,6 +438,11 @@ func poolUsages(team string, policy teams.Policy, u teamUsage,
 			l := a.Limit.DeepCopy()
 			pu.Limit = &l
 		}
+		// The active Lifetimes, within the team quota, against the lifetime limit.
+		lifeLimit := a.LifetimeLimit.DeepCopy()
+		lifeUsed, lifeOver, _ := quota.Usage(quota.Limits{Team: &lifeLimit}, lifetimeHeld(u.held[a.Pool][team]))
+		pu.LifetimeLimit, pu.LifetimeUsed = &lifeLimit, &lifeUsed
+		over = over || lifeOver
 		by = slices.DeleteFunc(by, func(n quota.NamespaceUse) bool { return !member(n.Namespace) })
 		for _, n := range by[:min(len(by), v1alpha1.MaxTeamNamespaces)] {
 			nu := v1alpha1.NamespaceUsage{Namespace: n.Namespace, Used: n.Used, Cap: n.Cap}
