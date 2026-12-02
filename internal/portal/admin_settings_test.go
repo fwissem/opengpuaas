@@ -23,7 +23,10 @@ const (
 )
 
 // labelNamespace sets labels on the namespace of the fake API, making it.
+// It holds the fake's lock, as put and List do.
 func labelNamespace(s testServer, name string, kv ...string) {
+	s.kube.mu.Lock()
+	defer s.kube.mu.Unlock()
 	ns := s.kube.namespaces[name]
 	if ns == nil {
 		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}

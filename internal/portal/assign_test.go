@@ -1422,14 +1422,18 @@ func TestTeammatesOrganisation(t *testing.T) {
 	}
 	// The key on: team-b carries an organisation (also where the key is off,
 	// the label is not read).
+	s.kube.mu.Lock()
 	s.kube.params.Data[teams.ParamOrgLabel] = divisionKey
+	s.kube.mu.Unlock()
 	labelNamespace(s, "team-b", divisionKey, "acme")
 	reader := s.srv.namespaces.reader.(*fakeReader)
+	reader.mu.Lock()
 	for i := range reader.namespaces {
 		if reader.namespaces[i].Name == "team-b" {
 			reader.namespaces[i].Labels[divisionKey] = "acme"
 		}
 	}
+	reader.mu.Unlock()
 	// The keys and labels are read again once the access cache has expired.
 	s.clk.Advance(s.srv.cfg.SARCacheTTL)
 	body := s.do("GET", "/namespaces", "alice").Body.String()
