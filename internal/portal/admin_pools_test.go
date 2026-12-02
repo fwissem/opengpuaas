@@ -142,8 +142,8 @@ func TestAdminPoolsSaveRefusesBadValues(t *testing.T) {
 		{"a display name of 65 characters", "displayName", strings.Repeat("a", 65)},
 		{"a control character", "displayName", "a\x00b"},
 		{"a new line", "displayName", "a\nb"},
-		{"a zero width space", "displayName", "a​b"},
-		{"a right to left override", "displayName", "a‮b"},
+		{"a zero width space", "displayName", "a\u200bb"},
+		{"a right to left override", "displayName", "a\u202eb"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()

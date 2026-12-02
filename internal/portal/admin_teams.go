@@ -395,7 +395,7 @@ func (tw *teamWrite) setEntry(e v1alpha1.TeamPool) {
 // commit writes the change: nothing when the spec is as it was, a Create for
 // a team with no object (named by gpuTeamName), else an Update of the object
 // that names the team. The entry of the trail goes in the same write.
-func (tw *teamWrite) commit(what string) {
+func (tw *teamWrite) commit(ctx context.Context, what string) {
 	s, w, r, id := tw.s, tw.w, tw.r, tw.id
 	back, backText := tw.back()
 	if equality.Semantic.DeepEqual(tw.old, tw.spec) {
@@ -419,7 +419,7 @@ func (tw *teamWrite) commit(what string) {
 	if !s.commitAdmin(w, r, id, obj, verb == verbCreate, back, backText) {
 		return
 	}
-	s.adminAudit(r.Context(), id, verb, resourceGPUTeams, "", obj.Name, clusterRef(kindGPUTeam, obj),
+	s.adminAudit(ctx, id, verb, resourceGPUTeams, "", obj.Name, clusterRef(kindGPUTeam, obj),
 		reasonAdminTeamSaved, what+" (by "+id.User+")", "what", what, "team", tw.team)
 	redirectDone(w, r, back, "team-saved")
 }
@@ -434,7 +434,7 @@ func (s *Server) handleAdminTeamEnabled(w http.ResponseWriter, r *http.Request, 
 	if tw.spec.Enabled {
 		what = "Switched team " + tw.team + " on"
 	}
-	tw.commit(what)
+	tw.commit(r.Context(), what)
 }
 
 func (s *Server) handleAdminTeamPoolSave(w http.ResponseWriter, r *http.Request, id auth.Identity, _ FreshChecker) {
@@ -473,7 +473,7 @@ func (s *Server) handleAdminTeamPoolSave(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	tw.setEntry(next)
-	tw.commit(teamPoolChange(tw.team, pool, old, next))
+	tw.commit(r.Context(), teamPoolChange(tw.team, pool, old, next))
 }
 
 // setCaps reads the cap fields of the form into e: one per namespace of the
@@ -550,7 +550,7 @@ func (s *Server) handleAdminTeamPoolReset(w http.ResponseWriter, r *http.Request
 	}
 	pool := r.PathValue("pool")
 	tw.setEntry(v1alpha1.TeamPool{Pool: pool})
-	tw.commit("Pool " + pool + " for team " + tw.team + ": back to the pool defaults")
+	tw.commit(r.Context(), "Pool "+pool+" for team "+tw.team+": back to the pool defaults")
 }
 
 func (s *Server) handleAdminTeamPoolsOff(w http.ResponseWriter, r *http.Request, id auth.Identity, _ FreshChecker) {
@@ -563,7 +563,7 @@ func (s *Server) handleAdminTeamPoolsOff(w http.ResponseWriter, r *http.Request,
 		e.Access = v1alpha1.PoolAccessOff
 		tw.setEntry(e)
 	}
-	tw.commit("Switched every pool off for team " + tw.team)
+	tw.commit(r.Context(), "Switched every pool off for team "+tw.team)
 }
 
 func (s *Server) handleAdminTeamPoolsOn(w http.ResponseWriter, r *http.Request, id auth.Identity, _ FreshChecker) {
@@ -577,5 +577,5 @@ func (s *Server) handleAdminTeamPoolsOn(w http.ResponseWriter, r *http.Request, 
 			tw.setEntry(p)
 		}
 	}
-	tw.commit("Switched the pools back on for team " + tw.team)
+	tw.commit(r.Context(), "Switched the pools back on for team "+tw.team)
 }
