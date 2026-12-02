@@ -89,21 +89,32 @@ func NewNamespaces(reader client.Reader, checker *auth.Checker, keys KeysFunc, c
 // cache when it has them. When an access review fails or ctx ends, it
 // returns an error wrapping ErrIncomplete and caches nothing.
 func (n *Namespaces) UserNamespaces(ctx context.Context, id auth.Identity) ([]Namespace, error) {
+	list, _, err := n.get(ctx, id, false)
+	return list, err
+}
+
+// UserNamespacesKeys is UserNamespaces with the team label keys the listing
+// was made under, which the team view must resolve its teams with: they can
+// differ from the keys read now when the listing is served from the cache
+// while the keys cannot be read.
+func (n *Namespaces) UserNamespacesKeys(ctx context.Context, id auth.Identity) ([]Namespace, teams.Keys, error) {
 	return n.get(ctx, id, false)
 }
 
 // UserNamespacesFresh is UserNamespaces without reading any cache, its own
 // or the checker's; the answer is still stored.
 func (n *Namespaces) UserNamespacesFresh(ctx context.Context, id auth.Identity) ([]Namespace, error) {
-	return n.get(ctx, id, true)
+	list, _, err := n.get(ctx, id, true)
+	return list, err
 }
 
-func (n *Namespaces) get(ctx context.Context, id auth.Identity, fresh bool) ([]Namespace, error) {
+// get returns the listing and the keys it was made under.
+func (n *Namespaces) get(ctx context.Context, id auth.Identity, fresh bool) ([]Namespace, teams.Keys, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrIncomplete, err)
+		return nil, teams.Keys{}, fmt.Errorf("%w: %w", ErrIncomplete, err)
 	}
 	if n.keys == nil {
-		return nil, fmt.Errorf("%w: no team label keys (a finder made without keys and not given the server's)", ErrIncomplete)
+		return nil, teams.Keys{}, fmt.Errorf("%w: no team label keys (a finder made without keys and not given the server's)", ErrIncomplete)
 	}
 	// The cache and the shared listing are per team key: a key change is a
 	// new listing.
@@ -113,10 +124,10 @@ func (n *Namespaces) get(ctx context.Context, id auth.Identity, fresh bool) ([]N
 		// keys last read; that listing expires with the cache.
 		if last := n.lastKeys.Load(); last != nil && !fresh {
 			if list, ok := n.cache.Get(last.Team + "\x00" + id.Key()); ok {
-				return slices.Clone(list), nil
+				return slices.Clone(list), *last, nil
 			}
 		}
-		return nil, fmt.Errorf("%w: %w", ErrIncomplete, err)
+		return nil, teams.Keys{}, fmt.Errorf("%w: %w", ErrIncomplete, err)
 	}
 	n.lastKeys.Store(&keys)
 	key := keys.Team + "\x00" + id.Key()
@@ -124,7 +135,7 @@ func (n *Namespaces) get(ctx context.Context, id auth.Identity, fresh bool) ([]N
 	if fresh {
 		flightKey = "fresh\x00" + key
 	} else if list, ok := n.cache.Get(key); ok {
-		return slices.Clone(list), nil
+		return slices.Clone(list), keys, nil
 	}
 	// The shared listing runs detached from the first caller's
 	// cancellation, under its own timeout; each caller waits on its own ctx.
@@ -145,11 +156,11 @@ func (n *Namespaces) get(ctx context.Context, id auth.Identity, fresh bool) ([]N
 	select {
 	case r := <-ch:
 		if r.Err != nil {
-			return nil, r.Err
+			return nil, teams.Keys{}, r.Err
 		}
-		return slices.Clone(r.Val.([]Namespace)), nil
+		return slices.Clone(r.Val.([]Namespace)), keys, nil
 	case <-ctx.Done():
-		return nil, fmt.Errorf("%w: %w", ErrIncomplete, ctx.Err())
+		return nil, teams.Keys{}, fmt.Errorf("%w: %w", ErrIncomplete, ctx.Err())
 	}
 }
 

@@ -475,13 +475,20 @@ func (s *Server) namespaceView(ctx context.Context, n Namespace, canList bool, p
 // userNamespaces returns the user's namespaces for a read page, or writes
 // the error response.
 func (s *Server) userNamespaces(w http.ResponseWriter, r *http.Request, id auth.Identity) ([]Namespace, bool) {
-	list, err := s.namespaces.UserNamespaces(r.Context(), id)
+	list, _, ok := s.userNamespacesKeys(w, r, id)
+	return list, ok
+}
+
+// userNamespacesKeys is userNamespaces with the team label keys of the
+// listing.
+func (s *Server) userNamespacesKeys(w http.ResponseWriter, r *http.Request, id auth.Identity) ([]Namespace, teams.Keys, bool) {
+	list, keys, err := s.namespaces.UserNamespacesKeys(r.Context(), id)
 	if err != nil {
 		s.log.Error("namespace listing failed", "user", id.User, "error", err)
 		s.refuseUnavailable(w, r)
-		return nil, false
+		return nil, teams.Keys{}, false
 	}
-	return list, true
+	return list, keys, true
 }
 
 // namespacesPage is the data of My namespaces.
@@ -493,7 +500,7 @@ type namespacesPage struct {
 
 func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
-	list, ok := s.userNamespaces(w, r, id)
+	list, keys, ok := s.userNamespacesKeys(w, r, id)
 	if !ok {
 		return
 	}
@@ -505,7 +512,7 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 		page.AnyWritable = page.AnyWritable || n.Writable
 	}
 	if page.AnyWritable {
-		s.addTeams(r.Context(), page.Namespaces)
+		s.addTeams(r.Context(), page.Namespaces, keys)
 	}
 	data := s.basePage(r, id, "namespaces")
 	if page.AnyWritable {
@@ -538,14 +545,11 @@ func (s *Server) holdings(ctx context.Context) (map[string]holding, error) {
 // "may write" (the user may act there); a read-only namespace gets no team
 // view. It makes no access review of the other namespaces and discloses only
 // what is stated above. A failure leaves the views without it.
-func (s *Server) addTeams(ctx context.Context, views []NamespaceView) {
-	// The keys and the labelled namespaces are those the user's listing used
-	// (cached for the access cache's TTL), so this page reads neither again.
-	keys, err := s.listingTeamKeys(ctx)
-	if err != nil {
-		s.log.Warn("the team label key cannot be read; the team view is not shown", "error", err)
-		return
-	}
+func (s *Server) addTeams(ctx context.Context, views []NamespaceView, keys teams.Keys) {
+	// keys are those the user's listing was made under (the namespaces on
+	// the page all have a team under them), and the labelled namespaces are
+	// the listing's own (cached for the access cache's TTL): nothing is read
+	// twice.
 	metas, err := s.namespaces.TeamNamespaces(ctx, keys)
 	if err != nil {
 		s.log.Warn("listing the namespaces failed; the team view is not shown", "error", err)

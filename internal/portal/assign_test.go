@@ -1513,7 +1513,7 @@ func teammatesOf(t *testing.T, body, ns string) string {
 	return html.UnescapeString(regexp.MustCompile(`(?s)<div class="team" .*?</div>`).FindString(card))
 }
 
-// TestAddTeamsFailures: what addTeams does when a read fails. Keys or the
+// TestAddTeamsFailures: what addTeams does when a read fails. The
 // namespace list unreadable: the views stay as they were. The GPU held
 // unreadable (the inventory cannot be built): the team shows with a fixed
 // sentence in place of the teammates, and the page still renders.
@@ -1521,21 +1521,6 @@ func TestAddTeamsFailures(t *testing.T) {
 	t.Parallel()
 	boom := errors.New("the API server is down")
 	writable := func() []NamespaceView { return []NamespaceView{{Name: "team-b", Writable: true}} }
-	t.Run("keys unreadable", func(t *testing.T) {
-		t.Parallel()
-		s := teammateFixture(t)
-		s.kube.mu.Lock()
-		s.kube.params = nil
-		s.kube.mu.Unlock()
-		views := writable()
-		s.srv.addTeams(context.Background(), views)
-		if views[0].Team != "" || views[0].NoTeam != "" || views[0].Teammates != nil || views[0].TeammatesProblem != "" {
-			t.Errorf("the view changed with the keys unreadable: %+v", views[0])
-		}
-		if !strings.Contains(s.logs.String(), "the team label key cannot be read") {
-			t.Errorf("no warning logged: %s", s.logs.String())
-		}
-	})
 	t.Run("namespace list fails", func(t *testing.T) {
 		t.Parallel()
 		s := teammateFixture(t)
@@ -1544,7 +1529,7 @@ func TestAddTeamsFailures(t *testing.T) {
 		reader.err = boom
 		reader.mu.Unlock()
 		views := writable()
-		s.srv.addTeams(context.Background(), views)
+		s.srv.addTeams(context.Background(), views, teams.Keys{Team: teams.DefaultTeamKey})
 		if views[0].Team != "" || views[0].Teammates != nil || views[0].TeammatesProblem != "" {
 			t.Errorf("the view changed with the namespace list failing: %+v", views[0])
 		}
@@ -1559,7 +1544,7 @@ func TestAddTeamsFailures(t *testing.T) {
 		s.invr.listErr = boom
 		s.invr.mu.Unlock()
 		views := writable()
-		s.srv.addTeams(context.Background(), views)
+		s.srv.addTeams(context.Background(), views, teams.Keys{Team: teams.DefaultTeamKey})
 		v := views[0]
 		if v.Team != "team-b" || len(v.Teammates) != 0 || !strings.Contains(v.TeammatesProblem, "cannot be read now") {
 			t.Errorf("the team view with the holdings failing: %+v", v)
@@ -1569,4 +1554,34 @@ func TestAddTeamsFailures(t *testing.T) {
 			t.Errorf("the page with the holdings failing: %s", mates)
 		}
 	})
+}
+
+// TestTeamViewUsesTheListingsKey: when the keys the page would read now differ
+// from the ones its cached listing was made under (a listing served from the
+// keys last read while they cannot be read), the team view is resolved under
+// the listing's key and never says that a namespace the listing found has no
+// team.
+func TestTeamViewUsesTheListingsKey(t *testing.T) {
+	t.Parallel()
+	s := teammateFixture(t)
+	if rec := s.do("GET", "/namespaces", "alice"); rec.Code != http.StatusOK {
+		t.Fatalf("first page: %d", rec.Code)
+	}
+	// The listing can no longer read the keys and serves its cache under the
+	// last ones; the server's own reading has meanwhile moved to another key.
+	s.srv.namespaces.keys = func(context.Context) (teams.Keys, error) { return teams.Keys{}, errors.New("unreadable") }
+	s.srv.listingKeys.mu.Lock()
+	s.srv.listingKeys.keys, s.srv.listingKeys.at = teams.Keys{Team: squadKey}, s.clk.Now()
+	s.srv.listingKeys.mu.Unlock()
+	rec := s.do("GET", "/namespaces", "alice")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("second page: %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, "has no team") {
+		t.Error("the page says a namespace the listing found has no team")
+	}
+	if mates := teammatesOf(t, body, "team-b"); !strings.Contains(mates, "team-b2") {
+		t.Errorf("the team view is not resolved under the listing's key: %s", mates)
+	}
 }
