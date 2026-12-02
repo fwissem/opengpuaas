@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -198,6 +199,166 @@ func TestAdminPoolsMode(t *testing.T) {
 	rec = s.adminPost(t, "/admin/pools/pool-a", "root", poolSave(s.kube.pool("pool-a").ResourceVersion, "enabled", "on", "mode", "Shared"), true)
 	if rec.Code != http.StatusUnprocessableEntity || len(s.kube.writes) != writes {
 		t.Errorf("mode Shared: %d, writes %v; want 422 and nothing written", rec.Code, s.kube.writes)
+	}
+}
+
+// reserveSave is the form of pool-a with the cards reserved for whole-card
+// use ticked: the marker that says the boxes were on the page, and one
+// wholeCardOnly value per ticked box.
+func reserveSave(rv string, cards ...string) url.Values {
+	v := poolSave(rv, "enabled", "on", "default", "on", "wholeCardOnlyShown", "1")
+	v["wholeCardOnly"] = cards
+	return v
+}
+
+// TestAdminPoolsCardsReservedForWholeCardUse: a Sliced pool's form has one
+// checkbox per card of the inventory, ticked for the cards its GPUPool
+// reserves, and one for a reserved value that names no card (so that it can
+// be unticked); a WholeCard pool's form has none.
+func TestAdminPoolsCardsReservedForWholeCardUse(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	s.kube.gpuPools[0].Spec.WholeCardOnlyCards = []string{"GPU-1", "GPU-9"}
+	body := s.do("GET", "/admin/pools", "root").Body.String()
+	f := formTo(t, body, "/admin/pools/pool-a")
+	for _, want := range []string{
+		"Cards reserved for whole-card use", `name="wholeCardOnlyShown" value="1"`,
+		`name="wholeCardOnly" value="GPU-0">`, `name="wholeCardOnly" value="GPU-1" checked>`, `name="wholeCardOnly" value="GPU-9" checked>`,
+		"not found in the pool",
+	} {
+		if !strings.Contains(f.HTML, want) {
+			t.Errorf("the form of pool-a lacks %q: %s", want, f.HTML)
+		}
+	}
+	if f.Fields.Get("wholeCardOnlyShown") != "1" || !f.Boxes["wholeCardOnly"] {
+		t.Errorf("the form sends %v with boxes %v", f.Fields, f.Boxes)
+	}
+	if b := formTo(t, body, "/admin/pools/pool-b"); !strings.Contains(b.HTML, `name="wholeCardOnly" value="GPU-0">`) {
+		t.Errorf("the form of pool-b has no box for its card: %s", b.HTML)
+	}
+	s.kube.gpuPools[0].Spec.WholeCardOnlyCards = nil
+	s.kube.gpuPools[0].Spec.Mode = v1alpha1.PoolModeWholeCard
+	f = formTo(t, s.do("GET", "/admin/pools", "root").Body.String(), "/admin/pools/pool-a")
+	if strings.Contains(f.HTML, "wholeCardOnly") || !strings.Contains(f.HTML, "A whole-card pool hands out whole cards only") {
+		t.Errorf("the form of a whole-card pool: %s", f.HTML)
+	}
+}
+
+// TestAdminPoolsSaveReservesCards: a save writes the ticked cards, says so in
+// the trail and the event, and a form without the marker keeps the list.
+func TestAdminPoolsSaveReservesCards(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	rec := s.adminPost(t, "/admin/pools/pool-a", "root", reserveSave("7", "GPU-1", "GPU-0", "GPU-1"), true)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("save: %d %s", rec.Code, mainContent(rec.Body.String()))
+	}
+	got := s.kube.pool("pool-a")
+	if !slices.Equal(got.Spec.WholeCardOnlyCards, []string{"GPU-0", "GPU-1"}) {
+		t.Fatalf("cards after the save %q, want GPU-0 and GPU-1, once each", got.Spec.WholeCardOnlyCards)
+	}
+	if trail := trailOf(got); len(trail) != 1 || trail[0].By != "root" || !strings.Contains(trail[0].What, "cards reserved for whole-card use: 2 (was 0)") {
+		t.Errorf("trail %+v", trail)
+	}
+	if len(s.kube.writes) != 1 || len(s.kube.recorded) != 1 || !strings.Contains(s.kube.recorded[0].Message, "cards reserved for whole-card use") {
+		t.Errorf("writes %v, events %+v", s.kube.writes, s.kube.recorded)
+	}
+
+	// No marker: the form was drawn without the boxes, the list stays.
+	rec = s.adminPost(t, "/admin/pools/pool-a", "root", poolSave(got.ResourceVersion, "enabled", "on", "default", "on", "teamQuota", "5"), true)
+	if rec.Code != http.StatusSeeOther || !slices.Equal(s.kube.pool("pool-a").Spec.WholeCardOnlyCards, []string{"GPU-0", "GPU-1"}) {
+		t.Errorf("a form without the boxes: %d, cards %q; want the list kept", rec.Code, s.kube.pool("pool-a").Spec.WholeCardOnlyCards)
+	}
+
+	// The marker and no box ticked: nothing is reserved any more.
+	rec = s.adminPost(t, "/admin/pools/pool-a", "root", reserveSave(s.kube.pool("pool-a").ResourceVersion), true)
+	got = s.kube.pool("pool-a")
+	if rec.Code != http.StatusSeeOther || len(got.Spec.WholeCardOnlyCards) != 0 {
+		t.Errorf("every box unticked: %d, cards %q; want none", rec.Code, got.Spec.WholeCardOnlyCards)
+	}
+	if trail := trailOf(got); !strings.Contains(trail[len(trail)-1].What, "cards reserved for whole-card use: 0 (was 2)") {
+		t.Errorf("trail %+v", trail)
+	}
+}
+
+// TestAdminPoolsSaveSameCardsWritesNothing: ticking the cards the list holds,
+// in any order, is no change.
+func TestAdminPoolsSaveSameCardsWritesNothing(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	s.kube.gpuPools[0].Spec.WholeCardOnlyCards = []string{"GPU-1", "GPU-0"}
+	rec := s.adminPost(t, "/admin/pools/pool-a", "root", reserveSave("7", "GPU-0", "GPU-1"), true)
+	if rec.Code != http.StatusSeeOther || len(s.kube.writes) != 0 || len(s.kube.recorded) != 0 {
+		t.Errorf("the same cards: %d, writes %v, events %d", rec.Code, s.kube.writes, len(s.kube.recorded))
+	}
+}
+
+// TestAdminPoolsSaveRefusesBadCards: a value the CRD would refuse is a 422
+// of the page, nothing is written, and cards cannot be reserved in a pool
+// that is, or becomes, a whole-card pool.
+func TestAdminPoolsSaveRefusesBadCards(t *testing.T) {
+	t.Parallel()
+	many := make([]string, 65)
+	for i := range many {
+		many[i] = fmt.Sprintf("GPU-%d", i)
+	}
+	for _, tt := range []struct {
+		name  string
+		form  url.Values
+		cards []string // already in the spec
+		want  string
+	}{
+		{"a comma", reserveSave("7", "GPU-0,GPU-1"), nil, "card"},
+		{"an empty value", reserveSave("7", ""), nil, "card"},
+		{"65 characters", reserveSave("7", strings.Repeat("g", 65)), nil, "card"},
+		{"a control character", reserveSave("7", "GPU\n0"), nil, "card"},
+		{"a bad UTF-8 value", reserveSave("7", "GPU-\xff"), nil, "card"},
+		{"65 cards", reserveSave("7", many...), nil, "at most 64"},
+		{"a card in a pool made WholeCard", func() url.Values {
+			v := reserveSave("7", "GPU-0")
+			v.Set("mode", "WholeCard")
+			return v
+		}(), nil, "Sliced pool only"},
+		{"cards kept in a pool made WholeCard", func() url.Values {
+			v := poolSave("7", "enabled", "on", "default", "on", "mode", "WholeCard")
+			return v
+		}(), []string{"GPU-1"}, "Sliced pool only"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := newWriteServer(t)
+			s.kube.gpuPools[0].Spec.WholeCardOnlyCards = tt.cards
+			rec := s.adminPost(t, "/admin/pools/pool-a", "root", tt.form, true)
+			if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), tt.want) {
+				t.Errorf("%d %s, want 422 saying %q", rec.Code, mainContent(rec.Body.String()), tt.want)
+			}
+			if len(s.kube.writes) != 0 {
+				t.Errorf("a refused value was written: %v", s.kube.writes)
+			}
+		})
+	}
+	// A pool made WholeCard with its boxes cleared in the same save is fine.
+	s := newWriteServer(t)
+	s.kube.gpuPools[0].Spec.WholeCardOnlyCards = []string{"GPU-1"}
+	v := reserveSave("7")
+	v.Set("mode", "WholeCard")
+	if rec := s.adminPost(t, "/admin/pools/pool-a", "root", v, true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("WholeCard with the boxes cleared: %d %s", rec.Code, mainContent(rec.Body.String()))
+	}
+	if got := s.kube.pool("pool-a"); got.Spec.Mode != v1alpha1.PoolModeWholeCard || len(got.Spec.WholeCardOnlyCards) != 0 {
+		t.Errorf("after it: %+v", got.Spec)
+	}
+	// 64 cards of 64 characters are the bound.
+	long := make([]string, 64)
+	for i := range long {
+		long[i] = fmt.Sprintf("%064d", i)
+	}
+	s = newWriteServer(t)
+	if rec := s.adminPost(t, "/admin/pools/pool-a", "root", reserveSave("7", long...), true); rec.Code != http.StatusSeeOther {
+		t.Errorf("64 values of 64 characters: %d %s", rec.Code, mainContent(rec.Body.String()))
+	}
+	if got := s.kube.pool("pool-a").Spec.WholeCardOnlyCards; len(got) != 64 {
+		t.Errorf("%d cards stored, want 64", len(got))
 	}
 }
 

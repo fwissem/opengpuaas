@@ -89,6 +89,24 @@
       <input type="text" inputmode="numeric" id="teamQuota-{{.Name}}" name="teamQuota" value="{{.QuotaField}}" size="8" maxlength="12" placeholder="no limit">
       <p class="muted">What each team may hold in the pool across all its namespaces, unless its own settings differ. Empty: no limit, the pool's capacity is the only bound. 0: the pool is open and nothing fits. Whole GB, at most 1048576.</p>
     </div>
+    {{if .WholeCard}}
+    <p class="muted">A whole-card pool hands out whole cards only: no card is reserved.</p>
+    {{else}}
+    {{$pool := .Name}}
+    <fieldset class="field">
+      <legend>Cards reserved for whole-card use</legend>
+      <input type="hidden" name="wholeCardOnlyShown" value="1">
+      {{range $i, $b := .Reserve}}
+      <div class="choice">
+        <input type="checkbox" id="reserve-{{$pool}}-{{$i}}" name="wholeCardOnly" value="{{$b.Value}}"{{if $b.Checked}} checked{{end}}>
+        <label for="reserve-{{$pool}}-{{$i}}">{{if $b.Missing}}<span class="muted">not found in the pool</span>{{else}}Card #{{$b.Number}}{{end}} <code>{{$b.Value}}</code></label>
+      </div>
+      {{else}}
+      <p class="muted">No card of this pool carries the card attribute, so none can be named.</p>
+      {{end}}
+      <p class="muted">A reserved card takes only requests of its full size: smaller requests never land on it. Reservations that run keep their devices.</p>
+    </fieldset>
+    {{end}}
     <button type="submit" class="btn btn-primary">Save {{.Title}}</button>
   </form>
   {{else}}

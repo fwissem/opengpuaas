@@ -417,8 +417,10 @@ type poolAdmin struct {
 	// mode leaves as they are.
 	WholeCard bool
 	Holding   int
-	Sizes     []SizeView
-	Cards     []CardView
+	// Reserve are the boxes of the cards reserved for whole-card use.
+	Reserve []reserveBox
+	Sizes   []SizeView
+	Cards   []CardView
 	// Version is the resourceVersion the form was made from.
 	Version string
 	// Trail is the object's trail, newest first; Changed tells that the
@@ -449,6 +451,7 @@ func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alph
 			row.Exists, row.DisplayName, row.Version = true, o.Spec.DisplayName, o.ResourceVersion
 			row.Enabled, row.Default, row.WholeCard = o.Spec.Enabled, o.Spec.Default, o.Spec.IsWholeCard()
 			row.QuotaField, row.QuotaText = gbField(o.Spec.TeamQuota), gbText(o.Spec.TeamQuota)
+			row.Reserve = reserveBoxes(pv.Cards, o.Spec.WholeCardOnlyCards)
 			row.Trail = trailRows(o)
 			row.ChangedSince, row.Changed = changedOutside(o)
 		}
@@ -595,6 +598,9 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 	default:
 		err = errMode
 	}
+	if err == nil {
+		err = applyReservedCards(next, r.PostForm)
+	}
 	if err != nil {
 		s.adminRefuse(w, r, id, routeAdminPools, "Back to the pools",
 			http.StatusUnprocessableEntity, invalidTitle, err.Error()+".")
@@ -638,6 +644,9 @@ func poolChange(pool string, old, next v1alpha1.GPUPoolSpec) string {
 	}
 	if old.Mode != next.Mode {
 		parts = append(parts, fmt.Sprintf("mode %s (was %s)", next.Mode, cmp.Or(old.Mode, v1alpha1.PoolModeSliced)))
+	}
+	if !slices.Equal(old.WholeCardOnlyCards, next.WholeCardOnlyCards) {
+		parts = append(parts, fmt.Sprintf("cards reserved for whole-card use: %d (was %d)", len(next.WholeCardOnlyCards), len(old.WholeCardOnlyCards)))
 	}
 	return "Pool " + pool + ": set " + strings.Join(parts, ", ")
 }
