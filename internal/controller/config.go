@@ -99,8 +99,8 @@ type Config struct {
 	// MaxDuration is the longest duration an assignment may request.
 	MaxDuration time.Duration
 	// PolicyParams is the parameter ConfigMap of gpureservation-policy, from
-	// which the controller reads the cards reserved for whole-card use. The
-	// zero name reserves no card.
+	// which the controller reads the team label keys and the settings. The
+	// zero name leaves the defaults.
 	PolicyParams types.NamespacedName
 	// UnschedulableAfter is how long an allocation pod may stay unschedulable
 	// before the assignment reports it. Zero means two minutes.

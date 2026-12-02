@@ -11,7 +11,6 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
+	poolcatalog "github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // The sizes each pool offers are published in the status of the pool's
@@ -104,6 +104,9 @@ type SizesPublisher struct {
 	// card that were last logged, so the same list is not logged on every
 	// refresh.
 	unknownLogged map[string]string
+	// poolsUnreadable is set while the GPUPools cannot be listed, so that
+	// the failure is logged once, not on every retry.
+	poolsUnreadable bool
 }
 
 // NewSizesPublisher builds the publisher for the reconciler's pools.
@@ -281,20 +284,27 @@ func runDebounced(ctx context.Context, what string, trigger <-chan struct{}, res
 }
 
 // publish computes every pool's inventory and writes the GPUPool statuses
-// and the pool metrics from it. It reads the GPUPools first, for the cards
+// and the pool metrics from it. The GPUPools are listed once, for the cards
 // reserved for whole-card use (spec.wholeCardOnlyCards), which the pool
-// metrics reflect. Without the GPUPool kind no card is reserved; GPUPools
-// that cannot be read leave everything as it is: the marking is then unknown.
+// metrics reflect, and for the statuses. The pool metrics must not depend on
+// reading them (Rule 1): when the list fails (the kind is not served, a
+// refusal, a timeout) the inventories and gauges are computed with no card
+// reserved, and the error is returned at the end for the retry.
 func (p *SizesPublisher) publish(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, sizesTimeout)
 	defer cancel()
 	var gpuPools v1alpha1.GPUPoolList
-	if err := p.reader.List(ctx, &gpuPools); err != nil && !meta.IsNoMatchError(err) {
-		// Gauges computed without the marking would pretend that no card is
-		// reserved. Keep the last ones.
-		return fmt.Errorf("list GPUPools: %w", err)
+	listErr := p.reader.List(ctx, &gpuPools)
+	if listErr != nil {
+		gpuPools = v1alpha1.GPUPoolList{}
+		if !p.poolsUnreadable {
+			p.poolsUnreadable = true
+			logf.FromContext(ctx).Error(listErr, "list GPUPools; the pool metrics are computed with no card reserved until they can be read")
+		}
+	} else {
+		p.poolsUnreadable = false
 	}
-	reserved := fullCardOnlyFrom(gpuPools.Items, p.pools)
+	reserved := poolcatalog.ReservedCards(gpuPools.Items, p.pools)
 	pools, err := p.inventories(ctx, reserved)
 	if err != nil {
 		return err
@@ -336,7 +346,10 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 			recordQueueLength(pool, n)
 		}
 	}
-	return p.syncGPUPools(ctx, pools, protected)
+	if listErr != nil {
+		return fmt.Errorf("list GPUPools: %w", listErr)
+	}
+	return p.syncGPUPools(ctx, gpuPools.Items, pools, protected)
 }
 
 // logUnknownCards logs at info level the reserved card identities of the
@@ -392,7 +405,7 @@ func (p *SizesPublisher) inventories(ctx context.Context, reserved map[string][]
 			continue
 		}
 		opts := p.opts
-		opts.FullCardOnly = cardSet(reserved[name])
+		opts.FullCardOnly = poolcatalog.CardSet(reserved[name])
 		pool, err := inventory.Build(ctx, &class, DriverName(&class), sl.Items, claims.Items, opts)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("inventory of pool %s: %w", name, err))

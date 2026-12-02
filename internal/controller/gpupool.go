@@ -116,17 +116,14 @@ func unlistedStatus(obj *v1alpha1.GPUPool) v1alpha1.GPUPoolStatus {
 }
 
 // syncGPUPools creates the missing GPUPool of each listed pool and writes the
-// status of every GPUPool. A listed pool in protected (its class exists but
-// the driver has shown nothing yet, inside the start-up grace) keeps its
-// figures. Failures are joined; one object failing does not stop the others.
-func (p *SizesPublisher) syncGPUPools(ctx context.Context, invs map[string]*inventory.Pool, protected map[string]bool) error {
-	var list v1alpha1.GPUPoolList
-	if err := p.reader.List(ctx, &list); err != nil {
-		return fmt.Errorf("list GPUPools: %w", err)
-	}
-	have := make(map[string]*v1alpha1.GPUPool, len(list.Items))
-	for i := range list.Items {
-		have[list.Items[i].Name] = &list.Items[i]
+// status of every GPUPool in list (the one list of this pass). A listed pool
+// in protected (its class exists but the driver has shown nothing yet, inside
+// the start-up grace) keeps its figures. Failures are joined; one object
+// failing does not stop the others.
+func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPool, invs map[string]*inventory.Pool, protected map[string]bool) error {
+	have := make(map[string]*v1alpha1.GPUPool, len(list))
+	for i := range list {
+		have[list[i].Name] = &list[i]
 	}
 	var errs []error
 	// The setting is read once per pass, and only when a pool is missing.

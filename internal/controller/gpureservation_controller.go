@@ -66,7 +66,8 @@ const (
 	// requeues the assignment first.
 	noCapacityRequeue = 30 * time.Second
 	// markingTooLargeRequeue is when an assignment held back by a marking too
-	// large for one selector looks again; the ConfigMap is not watched.
+	// large for one selector looks again; the GPUPool watch requeues it when
+	// the list changes, this is the bound.
 	markingTooLargeRequeue = 60 * time.Second
 	// maxConcurrentReconciles is how many assignments are reconciled at once.
 	maxConcurrentReconciles = 2

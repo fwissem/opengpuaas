@@ -300,6 +300,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		i.log.Warn("the GPUPools cannot be read; the published sizes and the pools switched off are not known", "error", err)
 	}
 	newDefault := i.newPoolsDefault(ctx)
+	reserved := pools.ReservedCards(gpuPools.Items, i.pools)
 	cardMemory := pools.ChargedCardMemories(gpuPools.Items)
 	view := &InventoryView{GeneratedAt: i.now(), MarkingKnown: poolsKnown, Pools: []PoolView{}, held: heldBy(assignments.Items, cardMemory),
 		quotaHeld: quotaHeldBy(assignments.Items, cardMemory), poolsKnown: poolsKnown}
@@ -316,7 +317,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		}
 		driver := controller.DriverName(&class)
 		opts := i.opts
-		opts.FullCardOnly = reservedCards(gpuPools.Items, name)
+		opts.FullCardOnly = pools.CardSet(reserved[name])
 		pool, err := inventory.Build(ctx, &class, driver, slicesList.Items, i.claimsOf(name, driver, slicesList.Items, assignments.Items), opts)
 		if err != nil {
 			i.log.Warn("inventory of a pool failed", "pool", name, "error", err)
@@ -346,21 +347,6 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 
 func problemPool(p pools.Pool, problem string) PoolView {
 	return PoolView{Name: p.Name, ReadableName: p.Title, Problem: problem, Sizes: []SizeView{}, Cards: []CardView{}}
-}
-
-// reservedCards is the set of cards the GPUPool of the pool reserves for
-// whole-card use (spec.wholeCardOnlyCards); nil when there are none.
-func reservedCards(gpuPools []v1alpha1.GPUPool, pool string) map[string]bool {
-	for _, gp := range gpuPools {
-		if gp.Name == pool && len(gp.Spec.WholeCardOnlyCards) > 0 {
-			set := make(map[string]bool, len(gp.Spec.WholeCardOnlyCards))
-			for _, id := range gp.Spec.WholeCardOnlyCards {
-				set[id] = true
-			}
-			return set
-		}
-	}
-	return nil
 }
 
 // newPoolsDefault is the setting newPoolsDefault of the policy parameters, as

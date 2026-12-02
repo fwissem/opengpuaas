@@ -15,6 +15,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/placement"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // Cards reserved for whole-card use (docs/architecture.md, section 5,
@@ -26,30 +27,6 @@ import (
 // controller from creating a GPUPool that holds one.
 // A card node label cannot be used: the driver puts several cards on one
 // node and publishes no per-card label.
-
-// fullCardOnlyFrom returns the reserved cards of each pool in pools from the
-// GPUPools; a GPUPool of a pool that is not in pools is ignored.
-func fullCardOnlyFrom(gps []v1alpha1.GPUPool, pools []string) map[string][]string {
-	out := map[string][]string{}
-	for _, gp := range gps {
-		if len(gp.Spec.WholeCardOnlyCards) > 0 && slices.Contains(pools, gp.Name) {
-			out[gp.Name] = gp.Spec.WholeCardOnlyCards
-		}
-	}
-	return out
-}
-
-// cardSet is the set inventory.Options.FullCardOnly takes; nil when empty.
-func cardSet(ids []string) map[string]bool {
-	if len(ids) == 0 {
-		return nil
-	}
-	set := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		set[id] = true
-	}
-	return set
-}
 
 // unknownCards returns the ids that name no card of the pool.
 func unknownCards(pool *inventory.Pool, ids []string) []string {
@@ -134,7 +111,7 @@ func (r *GPUReservationReconciler) fullCardOnly(ctx context.Context, pool string
 		}
 		return nil, fmt.Errorf("read the cards reserved for whole-card use from GPUPool %s: %w", pool, err)
 	}
-	return cardSet(gp.Spec.WholeCardOnlyCards), nil
+	return pools.CardSet(gp.Spec.WholeCardOnlyCards), nil
 }
 
 // unsafeUnderMarking returns why a claim of the size, made by the controller

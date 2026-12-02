@@ -25,21 +25,6 @@ import (
 	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
-func TestFullCardOnlyFrom(t *testing.T) {
-	gp := func(name string, cards ...string) v1alpha1.GPUPool {
-		return v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{WholeCardOnlyCards: cards}}
-	}
-	got := fullCardOnlyFrom(
-		[]v1alpha1.GPUPool{gp("pool-a", "GPU-A-1", "GPU-A-0"), gp("pool-b"), gp("not-a-pool", "GPU-X")},
-		[]string{"pool-a", "pool-b"})
-	if len(got) != 1 || !slices.Equal(got["pool-a"], []string{"GPU-A-1", "GPU-A-0"}) {
-		t.Errorf("fullCardOnlyFrom = %v, want pool-a: GPU-A-1, GPU-A-0 only (pool-b empty, unlisted pool ignored)", got)
-	}
-	if cardSet(nil) != nil {
-		t.Error("cardSet(nil) is not nil")
-	}
-}
-
 // servingClient serves one GPUPool on a Get of its name, and answers the
 // other names and every other kind with err.
 type servingClient struct {
@@ -554,10 +539,65 @@ func (failingReader) List(context.Context, client.ObjectList, ...client.ListOpti
 	return errors.New("connection refused")
 }
 
-// TestPublishKeepsMetricsWhenPoolsUnreadable: when the GPUPools cannot be
-// read (other than for a kind the API server does not serve), the marking is
-// unknown and the publisher leaves the gauges as they are.
-func TestPublishKeepsMetricsWhenPoolsUnreadable(t *testing.T) {
+// poolListFailing serves no slice, claim or assignment and one DeviceClass
+// (every Get of a class), and fails the list of GPUPools with err.
+type poolListFailing struct {
+	err   error
+	class *resourcev1.DeviceClass
+}
+
+func (r poolListFailing) Get(_ context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	if c, ok := obj.(*resourcev1.DeviceClass); ok {
+		*c = *r.class
+		return nil
+	}
+	return errors.New("unexpected get")
+}
+
+func (r poolListFailing) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+	if _, ok := list.(*v1alpha1.GPUPoolList); ok {
+		return r.err
+	}
+	return nil
+}
+
+// TestPublishRecordsMetricsWhenGPUPoolsFailToList: the pool metrics must not
+// depend on reading the GPUPools (Rule 1). Whether the kind is not served or
+// the list is refused or times out, the gauges are computed with no card
+// reserved, and the error is still returned for the retry.
+func TestPublishRecordsMetricsWhenGPUPoolsFailToList(t *testing.T) {
+	gk := v1alpha1.GroupVersion.WithKind("GPUPool").GroupKind()
+	for _, tt := range []struct {
+		name string
+		err  error
+	}{
+		{"kind not served", &meta.NoKindMatchError{GroupKind: gk}},
+		{"forbidden", apierrors.NewForbidden(v1alpha1.GroupVersion.WithResource("gpupools").GroupResource(), "", errors.New("no"))},
+		{"timeout", context.DeadlineExceeded},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			const pool = "listfail.example.com"
+			recordFullCardOnly(pool, 3)
+			t.Cleanup(func() { forgetPool(pool) })
+			class := &resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: pool}}
+			p := &SizesPublisher{
+				reader: poolListFailing{err: tt.err, class: class}, pools: []string{pool}, unknownLogged: map[string]string{},
+				seen: map[string]bool{}, now: time.Now, armGrace: func(time.Duration, func()) func() { return func() {} },
+			}
+			err := p.publish(context.Background())
+			if !errors.Is(err, tt.err) {
+				t.Errorf("publish = %v, want the list error", err)
+			}
+			if n := fullCardOnlyGauge(t, pool); n != 0 {
+				t.Errorf("gauge = %v, want it computed (0 reserved) although the GPUPools cannot be listed", n)
+			}
+		})
+	}
+}
+
+// TestPublishKeepsMetricsWhenTheClusterIsUnreadable: when the inventory
+// cannot be read at all, the publisher leaves the gauges as they are.
+func TestPublishKeepsMetricsWhenTheClusterIsUnreadable(t *testing.T) {
 	const pool = "unreadable.example.com"
 	recordFullCardOnly(pool, 3)
 	t.Cleanup(func() { forgetPool(pool) })
