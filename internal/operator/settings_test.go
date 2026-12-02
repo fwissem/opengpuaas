@@ -248,3 +248,28 @@ func TestTransitionalPolicySettings(t *testing.T) {
 		t.Errorf("no change: %+v", same)
 	}
 }
+
+// TestDefaultDurationClampedToMax: a spec that sets only maxDuration below
+// the CRD default (24h, which the API server applies to defaultDuration)
+// is not refused for a value the user never wrote; a larger defaultDuration
+// the user did write is refused, and the message names both values.
+func TestDefaultDurationClampedToMax(t *testing.T) {
+	const domain = "apps.example.com"
+	spec := customSpec()
+	spec.MaxDuration = &metav1.Duration{Duration: 12 * time.Hour}
+	for name, def := range map[string]*metav1.Duration{"unset": nil, "CRD default": {Duration: DefaultDefaultDuration}} {
+		spec.DefaultDuration = def
+		s := FromSpec(spec, Images{})
+		if err := s.Validate("opengpuaas-operator", domain); err != nil {
+			t.Fatalf("%s: only maxDuration 12h set, refused: %v", name, err)
+		}
+		if s.DefaultDuration != 12*time.Hour {
+			t.Fatalf("%s: DefaultDuration = %s, want 12h", name, s.DefaultDuration)
+		}
+	}
+	spec.DefaultDuration = &metav1.Duration{Duration: 36 * time.Hour}
+	err := FromSpec(spec, Images{}).Validate("opengpuaas-operator", domain)
+	if err == nil || !strings.Contains(err.Error(), "defaultDuration 36h") || !strings.Contains(err.Error(), "maxDuration 12h") {
+		t.Fatalf("a defaultDuration of 36h over a maxDuration of 12h: %v", err)
+	}
+}

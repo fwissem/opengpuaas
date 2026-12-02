@@ -139,6 +139,12 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 		g := spec.ExpiryGrace.Duration
 		s.ExpiryGrace = &g
 	}
+	// The API server applies the CRD default (24h) to a defaultDuration the
+	// user left out, so it cannot be told from one the user wrote: it never
+	// makes a smaller maxDuration a refusal. Any other value is the user's.
+	if s.DefaultDuration == DefaultDefaultDuration && s.MaxDuration > 0 && s.DefaultDuration > s.MaxDuration {
+		s.DefaultDuration = s.MaxDuration
+	}
 	p := spec.Placement
 	if p.SerializePerPool != nil {
 		s.SerializePerPool = *p.SerializePerPool
@@ -247,7 +253,7 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 		add("maxDuration must be positive")
 	}
 	if s.DefaultDuration <= 0 || s.DefaultDuration > s.MaxDuration {
-		add("defaultDuration must be positive and at most maxDuration")
+		add("defaultDuration %s must be positive and at most maxDuration %s", formatDuration(s.DefaultDuration), formatDuration(s.MaxDuration))
 	}
 	if s.ExpiryGrace != nil && (*s.ExpiryGrace < 0 || *s.ExpiryGrace > maxExpiryGrace) {
 		add("expiryGrace must be from 0 to %s", maxExpiryGrace)
