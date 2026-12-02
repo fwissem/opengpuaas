@@ -34,7 +34,13 @@ func teamObject(name, team string, mutate ...func(*v1alpha1.GPUTeamSpec)) v1alph
 
 // teamSave is the form of a team's pool as a browser sends it for team at
 // resourceVersion rv (an off box is absent).
-func teamSave(rv string, kv ...string) url.Values { return poolSave(rv, kv...) }
+func teamSave(rv string, kv ...string) url.Values {
+	v := poolSave(rv, kv...)
+	if v.Get("poolDefault") == "" {
+		v.Set("poolDefault", "true") // the pools of the fixture are default, as the form says
+	}
+	return v
+}
 
 func TestAdminTeamsListShowsEveryTeam(t *testing.T) {
 	t.Parallel()
@@ -129,6 +135,9 @@ func TestAdminTeamPageShowsTheFactsAndTheForms(t *testing.T) {
 		t.Errorf("the team form sends %v", enabled.Fields)
 	}
 	f := formTo(t, body, "/admin/teams/team-a/pools/pool-a")
+	if f.Fields.Get("poolDefault") != "true" {
+		t.Errorf("the form does not say which default the switch was drawn for: %v", f.Fields)
+	}
 	if !f.Boxes["access"] || f.Fields.Get("access") == "" || f.Fields.Get("csrf_token") == "" {
 		t.Errorf("pool-a: a default pool is open for a team with no object: %v %v", f.Fields, f.Boxes)
 	}
@@ -423,10 +432,11 @@ func TestAdminTeamAccessSwitchIsTheTriStateOfThePool(t *testing.T) {
 			s := newWriteServer(t)
 			q := resource.MustParse("9Gi") // keeps the entry when its access is empty
 			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Default = tt.poolDefault })
+			s.kube.gpuPools[0].Spec.Default = tt.poolDefault
 			s.kube.gpuTeams = []v1alpha1.GPUTeam{teamObject("team-a", "team-a", func(sp *v1alpha1.GPUTeamSpec) {
 				sp.Pools = []v1alpha1.TeamPool{{Pool: "pool-a", Access: tt.before, Quota: &q}}
 			})}
-			form := teamSave("3", "quota", "9")
+			form := teamSave("3", "quota", "9", "poolDefault", fmt.Sprint(tt.poolDefault))
 			if tt.checked {
 				form.Set("access", "on")
 			}
@@ -601,5 +611,44 @@ func TestAdminNavListsTheFiveTabs(t *testing.T) {
 	}
 	if !strings.Contains(nav, `class="subnav-current" aria-current="page">Teams</a>`) {
 		t.Errorf("Teams is not the current tab: %s", nav)
+	}
+}
+
+// TestAdminTeamAccessRefusesAPoolWhoseDefaultFlipped: the access switch means
+// "not switched off" on a default pool and "granted" on another, so a pool
+// that was made default or not after the form was drawn must not turn the
+// same box into the opposite write: the save is refused with 409.
+func TestAdminTeamAccessRefusesAPoolWhoseDefaultFlipped(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	body := s.do("GET", "/admin/teams/team-a", "root").Body.String()
+	f := formTo(t, body, "/admin/teams/team-a/pools/pool-a")
+	// An administrator unmarks the pool as default between the render and the save.
+	s.kube.mu.Lock()
+	s.kube.gpuPools[0].Spec.Default = false
+	s.kube.mu.Unlock()
+	setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Default = false })
+	form := f.Fields
+	form.Set("access", "on")
+	form.Set("quota", "5")
+	rec := s.adminPost(t, "/admin/teams/team-a/pools/pool-a", "root", form, true)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "Changed since you looked") {
+		t.Errorf("a save for a pool whose default flipped: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(s.kube.writes) != 0 {
+		t.Errorf("written: %v", s.kube.writes)
+	}
+	// A form without the field is as stale.
+	form.Del("poolDefault")
+	if rec := s.adminPost(t, "/admin/teams/team-a/pools/pool-a", "root", form, true); rec.Code != http.StatusConflict {
+		t.Errorf("a form without poolDefault: %d, want 409", rec.Code)
+	}
+	// A page drawn after the flip says false, and saves.
+	form.Set("poolDefault", "false")
+	if rec := s.adminPost(t, "/admin/teams/team-a/pools/pool-a", "root", form, true); rec.Code != http.StatusSeeOther {
+		t.Errorf("a save for the default the form was drawn for: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := s.kube.team("team-a").Spec.Pools[0].Access; got != v1alpha1.PoolAccessOn {
+		t.Errorf("access %q, want On: granted on a pool that is not default", got)
 	}
 }

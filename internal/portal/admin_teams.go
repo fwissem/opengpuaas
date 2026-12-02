@@ -9,11 +9,14 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
@@ -443,20 +446,26 @@ func (s *Server) handleAdminTeamPoolSave(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	pool := r.PathValue("pool")
-	cat := s.catalog(r.Context())
-	cp, ok := cat.Pool(pool)
+	// The switch means "not switched off" on a default pool and "granted" on
+	// another, so the write needs the pool's default as it is now, read
+	// fresh, and as the form was drawn: when they differ the box would write
+	// the opposite of what its label said.
+	poolDefault, ok := s.poolDefault(r.Context(), pool)
 	if !ok {
-		// The inventory cannot be read: the pool's default is not known.
 		s.refuseUnavailable(w, r)
+		return
+	}
+	if r.PostForm.Get(formPoolDefault) != strconv.FormatBool(poolDefault) {
+		tw.refuse(http.StatusConflict, changedTitle, changedAdminText)
 		return
 	}
 	old, _ := tw.entry(pool)
 	next := *old.DeepCopy()
 	open := r.PostForm.Get(formAccess) != ""
 	switch {
-	case cp.Default && open:
+	case poolDefault && open:
 		next.Access = ""
-	case cp.Default:
+	case poolDefault:
 		next.Access = v1alpha1.PoolAccessOff
 	case open:
 		next.Access = v1alpha1.PoolAccessOn
@@ -474,6 +483,23 @@ func (s *Server) handleAdminTeamPoolSave(w http.ResponseWriter, r *http.Request,
 	}
 	tw.setEntry(next)
 	tw.commit(r.Context(), teamPoolChange(tw.team, pool, old, next))
+}
+
+// poolDefault reads whether pool is a default pool now, from its GPUPool
+// without a cache (the default of a pool with no object, from the inventory's
+// catalog); ok is false when that cannot be read.
+func (s *Server) poolDefault(ctx context.Context, pool string) (def, ok bool) {
+	var gp v1alpha1.GPUPool
+	err := s.kube.Get(ctx, client.ObjectKey{Name: pool}, &gp)
+	switch {
+	case err == nil:
+		return gp.Spec.Default, true
+	case !apierrors.IsNotFound(err):
+		s.log.Error("reading a GPUPool failed", "pool", pool, "error", err)
+		return false, false
+	}
+	cp, found := s.catalog(ctx).Pool(pool)
+	return cp.Default, found
 }
 
 // setCaps reads the cap fields of the form into e: one per namespace of the

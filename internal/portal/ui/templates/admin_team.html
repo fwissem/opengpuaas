@@ -64,6 +64,7 @@
     <form method="post" action="/admin/teams/{{$team}}/pools/{{.Pool}}" class="form">
       <input type="hidden" name="{{$field}}" value="{{$csrf}}">
       <input type="hidden" name="resourceVersion" value="{{$version}}">
+      <input type="hidden" name="poolDefault" value="{{.Default}}">
       <div class="field choice">
         <input type="checkbox" id="access-{{.Pool}}" name="access" value="on"{{if .Open}} checked{{end}}>
         <label for="access-{{.Pool}}">{{if .Default}}Open for this team (a default pool: on unless switched off here){{else}}Granted to this team (not a default pool: off unless granted here){{end}}</label>
