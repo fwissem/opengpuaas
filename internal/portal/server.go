@@ -122,6 +122,8 @@ type Server struct {
 	fence fenceState
 	// history is the cache of the Admin view's history (admin.go).
 	history historyCache
+	// listingKeys are the keys of the namespace listings (listingTeamKeys).
+	listingKeys keysCache
 	now     func() time.Time
 	pages   map[string]*template.Template
 	static  fs.FS
@@ -145,7 +147,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 	// One reader of the team label keys: a finder made without keys lists
 	// by the server's.
 	if namespaces != nil && namespaces.keys == nil {
-		namespaces.keys = s.teamKeys
+		namespaces.keys = s.listingTeamKeys
 	}
 	s.publicOrigin, _ = ParsePublicURL(cfg.PublicURL)
 	s.fence.reason = fenceNotChecked

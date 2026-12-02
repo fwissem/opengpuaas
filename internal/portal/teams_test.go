@@ -362,3 +362,30 @@ func TestAdminProblemsAdd(t *testing.T) {
 		}
 	}
 }
+
+// TestNamespacesKeysReadOncePerTTL: the server's keys for the namespace
+// listings are read once per access cache TTL, so a cached listing costs no
+// read of the policy parameters.
+func TestNamespacesKeysReadOncePerTTL(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	reader := &fakeReader{namespaces: []corev1.Namespace{namespace("a", teamed("vision"))}}
+	sar := &fakeSAR{rules: []rule{{"alice", "create", "", "pods", "", "a"}}}
+	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, nil), nil, 2, time.Minute, time.Second, nil)
+	if _, err := NewServer(s.srv.cfg, s.srv.authn, s.srv.checker, n, s.srv.csrf, s.srv.inventory, s.kube, s.srv.log); err != nil {
+		t.Fatal(err)
+	}
+	s.kube.mu.Lock()
+	s.kube.paramGets = 0
+	s.kube.mu.Unlock()
+	for range 3 {
+		if _, err := n.UserNamespaces(context.Background(), alice); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.kube.mu.Lock()
+	defer s.kube.mu.Unlock()
+	if s.kube.paramGets != 1 {
+		t.Errorf("three listings read the parameters %d times, want once", s.kube.paramGets)
+	}
+}

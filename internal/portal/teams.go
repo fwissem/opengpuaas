@@ -3,6 +3,8 @@ package portal
 import (
 	"context"
 	"fmt"
+	"sync"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 
@@ -19,6 +21,36 @@ type KeysFunc func(context.Context) (teams.Keys, error)
 func (s *Server) teamKeys(ctx context.Context) (teams.Keys, error) {
 	data, err := s.readParams(ctx)
 	return s.keysOf(data, err)
+}
+
+// keysCache holds the keys the namespace listings last read
+// (listingTeamKeys).
+type keysCache struct {
+	mu   sync.Mutex
+	keys teams.Keys
+	at   time.Time // zero: nothing read yet
+}
+
+// listingTeamKeys is teamKeys for the namespace listings, reused for the
+// access cache's TTL, so that a cached listing costs no read of the policy
+// parameters. A failed read is not kept. Every write still reads the key
+// fresh (checkTeam).
+func (s *Server) listingTeamKeys(ctx context.Context) (teams.Keys, error) {
+	c := &s.listingKeys
+	c.mu.Lock()
+	k, at := c.keys, c.at
+	c.mu.Unlock()
+	if !at.IsZero() && s.now().Sub(at) < s.cfg.SARCacheTTL {
+		return k, nil
+	}
+	k, err := s.teamKeys(ctx)
+	if err != nil {
+		return k, err
+	}
+	c.mu.Lock()
+	c.keys, c.at = k, s.now()
+	c.mu.Unlock()
+	return k, nil
 }
 
 // keysOf returns the team label keys of the policy parameters data, read
