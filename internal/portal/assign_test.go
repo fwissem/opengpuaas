@@ -62,6 +62,8 @@ type fakeKube struct {
 	quotaPatches  []string
 	quotasDeleted []client.DeleteOptions
 	listOpts      []*client.ListOptions
+	// listKinds counts the lists by Go type and namespace ("" for all).
+	listKinds map[string]int
 	// gets counts the Get calls, of any kind; paramGets those of the
 	// policy parameters.
 	gets      int
@@ -200,6 +202,10 @@ func (k *fakeKube) List(_ context.Context, list client.ObjectList, opts ...clien
 	defer k.mu.Unlock()
 	o := (&client.ListOptions{}).ApplyOptions(opts)
 	k.listOpts = append(k.listOpts, o)
+	if k.listKinds == nil {
+		k.listKinds = map[string]int{}
+	}
+	k.listKinds[fmt.Sprintf("%T/%s", list, o.Namespace)]++
 	switch l := list.(type) {
 	case *corev1.ResourceQuotaList:
 		l.Items = nil
@@ -1336,23 +1342,30 @@ func (k *fakeKube) namespacePatches() []string {
 func teammateFixture(t *testing.T) testServer {
 	t.Helper()
 	s := newTestServer(t)
-	s.kube.clusterWide = true
 	reader := s.srv.namespaces.reader.(*fakeReader)
 	for ns, team := range map[string]string{"team-b2": "team-b", "team-b3": "team-b", "team-c2": "team-c"} {
 		labelNamespace(s, ns, teams.DefaultTeamKey, team)
 		reader.namespaces = append(reader.namespaces, namespace(ns, teamed(team)))
 	}
+	// The teammates' GPU comes from the inventory's cached list, the namespaces'
+	// own pages from the portal's client: the fixture feeds both.
+	put := func(ga *v1alpha1.GPUReservation) {
+		s.kube.put(ga)
+		s.invr.mu.Lock()
+		s.invr.assignments = append(s.invr.assignments, *ga)
+		s.invr.mu.Unlock()
+	}
 	now := s.clk.Now()
 	for name, mem := range map[string]string{"secret-job-1": "20Gi", "secret-job-2": "40Gi"} {
 		ga := reservedAssignment("team-b2", name, now.Add(-time.Hour), now.Add(5*time.Hour))
 		ga.Spec.Memory, ga.Spec.Requester = qty(mem), "carol"
-		s.kube.put(ga)
+		put(ga)
 	}
 	// Not holding a device: a pending reservation counts for nothing.
 	pending := reservedAssignment("team-b2", "waiting-job", now, now.Add(time.Hour))
 	pending.Status.Phase, pending.Status.Device = v1alpha1.PhasePending, ""
-	s.kube.put(pending)
-	s.kube.put(reservedAssignment("team-c2", "viewer-secret", now.Add(-time.Hour), now.Add(5*time.Hour)))
+	put(pending)
+	put(reservedAssignment("team-c2", "viewer-secret", now.Add(-time.Hour), now.Add(5*time.Hour)))
 	return s
 }
 
@@ -1417,9 +1430,45 @@ func TestTeammatesOrganisation(t *testing.T) {
 			reader.namespaces[i].Labels[divisionKey] = "acme"
 		}
 	}
+	// The keys and labels are read again once the access cache has expired.
+	s.clk.Advance(s.srv.cfg.SARCacheTTL)
 	body := s.do("GET", "/namespaces", "alice").Body.String()
 	if !strings.Contains(teammatesOf(t, body, "team-b"), "acme") {
 		t.Errorf("the organisation is not shown beside the team: %s", teammatesOf(t, body, "team-b"))
+	}
+}
+
+// TestTeammatesReadsPerPage: the teammates view reads nothing the page does
+// not already read. The team keys and the labelled namespaces come from the
+// listing's caches, the GPU held from the inventory's cached reservations: no
+// cluster-wide reservation list and no namespace list of the portal's own, at
+// most one namespace list, and one parameters read beyond the listing's.
+func TestTeammatesReadsPerPage(t *testing.T) {
+	t.Parallel()
+	s := teammateFixture(t)
+	reader := s.srv.namespaces.reader.(*fakeReader)
+	for _, page := range []string{"first", "second"} {
+		lists0, params0 := reader.lists, s.kube.paramGets
+		if rec := s.do("GET", "/namespaces", "alice"); rec.Code != http.StatusOK || !strings.Contains(teammatesOf(t, rec.Body.String(), "team-b"), "team-b2") {
+			t.Fatalf("%s page: %d, no teammates", page, rec.Code)
+		}
+		lists, params := reader.lists-lists0, s.kube.paramGets-params0
+		wantParams := 2 // the listing's keys, then the page's own read
+		if page == "second" {
+			wantParams = 1 // the listing and its keys are cached
+		}
+		if lists > 1 || (page == "second" && lists != 0) {
+			t.Errorf("%s page: %d namespace lists, want at most 1 (0 when cached)", page, lists)
+		}
+		if params != wantParams {
+			t.Errorf("%s page: %d policy parameter reads, want %d", page, params, wantParams)
+		}
+		s.kube.mu.Lock()
+		all, nss := s.kube.listKinds["*v1alpha1.GPUReservationList/"], s.kube.listKinds["*v1.NamespaceList/"]
+		s.kube.mu.Unlock()
+		if all != 0 || nss != 0 {
+			t.Errorf("%s page: %d cluster-wide reservation lists and %d namespace lists of the portal's client, want none", page, all, nss)
+		}
 	}
 }
 

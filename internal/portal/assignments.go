@@ -13,7 +13,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -522,35 +521,15 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "namespaces", data)
 }
 
-// holding is the GPU a namespace holds: the reservations that hold a device
-// and their total memory.
-type holding struct {
-	devices int
-	memory  resource.Quantity
-}
-
-// holdings sums, per namespace, the reservations that hold a device, from
-// the cluster-wide list the portal's own ServiceAccount may read.
-func (s *Server) holdings(ctx context.Context) (map[string]*holding, error) {
-	var list v1alpha1.GPUReservationList
-	if err := s.kube.List(ctx, &list); err != nil {
-		return nil, fmt.Errorf("list GPUReservations: %w", err)
+// holdings is the GPU each namespace holds, from the inventory's cached
+// reservations (at most InventoryCacheTTL old), which the page already read
+// for the pool names: no list of its own.
+func (s *Server) holdings(ctx context.Context) (map[string]holding, error) {
+	v, err := s.inventory.View(ctx, false)
+	if err != nil {
+		return nil, fmt.Errorf("read the GPU held: %w", err)
 	}
-	held := map[string]*holding{}
-	for i := range list.Items {
-		a := &list.Items[i]
-		if !holdsDevice(a) {
-			continue
-		}
-		h := held[a.Namespace]
-		if h == nil {
-			h = &holding{}
-			held[a.Namespace] = h
-		}
-		h.devices++
-		h.memory.Add(a.Spec.Memory)
-	}
-	return held, nil
+	return v.held, nil
 }
 
 // addTeams sets the team of each namespace the user may write and, for that
@@ -560,26 +539,24 @@ func (s *Server) holdings(ctx context.Context) (map[string]*holding, error) {
 // view. It makes no access review of the other namespaces and discloses only
 // what is stated above. A failure leaves the views without it.
 func (s *Server) addTeams(ctx context.Context, views []NamespaceView) {
-	keys, err := s.teamKeys(ctx)
+	// The keys and the labelled namespaces are those the user's listing used
+	// (cached for the access cache's TTL), so this page reads neither again.
+	keys, err := s.listingTeamKeys(ctx)
 	if err != nil {
 		s.log.Warn("the team label key cannot be read; the team view is not shown", "error", err)
 		return
 	}
-	var nss corev1.NamespaceList
-	if err := s.kube.List(ctx, &nss, client.HasLabels{keys.Team}); err != nil {
+	metas, err := s.namespaces.TeamNamespaces(ctx, keys)
+	if err != nil {
 		s.log.Warn("listing the namespaces failed; the team view is not shown", "error", err)
 		return
-	}
-	metas := make([]metav1.ObjectMeta, len(nss.Items))
-	for i := range nss.Items {
-		metas[i] = nss.Items[i].ObjectMeta
 	}
 	snap := teams.Resolve(keys, metas)
 	seen := make(map[string]bool, len(views))
 	for _, v := range views {
 		seen[v.Name] = true
 	}
-	var held map[string]*holding
+	var held map[string]holding
 	var heldErr error
 	loaded := false
 	for i := range views {
@@ -610,8 +587,8 @@ func (s *Server) addTeams(ctx context.Context, views []NamespaceView) {
 				break
 			}
 			t := TeammateView{Namespace: ns, Memory: "0"}
-			if h := held[ns]; h != nil {
-				t.Devices, t.Memory = h.devices, h.memory.String()
+			if h, ok := held[ns]; ok {
+				t.Devices, t.Memory = h.devices, h.memory
 			}
 			v.Teammates = append(v.Teammates, t)
 		}

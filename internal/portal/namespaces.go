@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/internal/auth"
@@ -50,6 +51,11 @@ type Namespaces struct {
 	// beforeFlight, nil in production, runs between the cache miss and the
 	// start of the shared listing; tests set it before the first call only.
 	beforeFlight func()
+	// labelled is the namespaces with the team label key as the last listing
+	// read them, for TeamNamespaces.
+	labelled atomic.Pointer[labelledNamespaces]
+	ttl      time.Duration
+	now      func() time.Time
 }
 
 // NewNamespaces returns a namespace finder that lists namespaces through
@@ -58,6 +64,9 @@ type Namespaces struct {
 // access reviews at once, bounds one listing by timeout, and caches each
 // user's answer for ttl (clock now, time.Now when nil).
 func NewNamespaces(reader client.Reader, checker *auth.Checker, keys KeysFunc, concurrency int, ttl, timeout time.Duration, now func() time.Time) *Namespaces {
+	if now == nil {
+		now = time.Now
+	}
 	if concurrency < 1 {
 		concurrency = 1
 	}
@@ -71,6 +80,8 @@ func NewNamespaces(reader client.Reader, checker *auth.Checker, keys KeysFunc, c
 		concurrency: concurrency,
 		timeout:     timeout,
 		cache:       auth.NewCache[[]Namespace](ttl, auth.DefaultCacheSize, now),
+		ttl:         ttl,
+		now:         now,
 	}
 }
 
@@ -147,6 +158,7 @@ func (n *Namespaces) find(ctx context.Context, id auth.Identity, keys teams.Keys
 	if err := n.reader.List(ctx, &list, client.HasLabels{keys.Team}); err != nil {
 		return nil, fmt.Errorf("list namespaces: %w", err)
 	}
+	n.storeLabelled(keys, list.Items)
 	names := make([]string, 0, len(list.Items))
 	for i := range list.Items {
 		// The selector keeps the key; an empty value is no team.
@@ -212,4 +224,38 @@ launch:
 	}
 	n.cache.Set(key, result)
 	return result, nil
+}
+
+// labelledNamespaces is the metadata of the namespaces that carry the team
+// label key, read at one time under one key.
+type labelledNamespaces struct {
+	key   string
+	metas []metav1.ObjectMeta
+	at    time.Time
+}
+
+func (n *Namespaces) storeLabelled(keys teams.Keys, items []corev1.Namespace) {
+	metas := make([]metav1.ObjectMeta, len(items))
+	for i := range items {
+		metas[i] = items[i].ObjectMeta
+	}
+	n.labelled.Store(&labelledNamespaces{key: keys.Team, metas: metas, at: n.now()})
+}
+
+// TeamNamespaces returns the metadata of the namespaces that carry the team
+// label key, as the last listing read them when that was less than the cache
+// TTL ago under the same key, else listed (and kept). It is what the
+// teammates view joins; the slice is shared and must not be changed.
+func (n *Namespaces) TeamNamespaces(ctx context.Context, keys teams.Keys) ([]metav1.ObjectMeta, error) {
+	if l := n.labelled.Load(); l != nil && l.key == keys.Team {
+		if age := n.now().Sub(l.at); age >= 0 && age < n.ttl {
+			return l.metas, nil
+		}
+	}
+	var list corev1.NamespaceList
+	if err := n.reader.List(ctx, &list, client.HasLabels{keys.Team}); err != nil {
+		return nil, fmt.Errorf("list namespaces: %w", err)
+	}
+	n.storeLabelled(keys, list.Items)
+	return n.labelled.Load().metas, nil
 }
