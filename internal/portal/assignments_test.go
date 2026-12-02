@@ -14,6 +14,44 @@ import (
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
+// TestRenewProposalKeepsCurrentDuration (review Go M1): the Renew form never
+// proposes less than the current spec.duration, so submitting it as it is
+// never shortens a reservation (here a level without a default); when the
+// level's maximum was lowered below the current duration, Renew is not
+// offered and the page says why.
+func TestRenewProposalKeepsCurrentDuration(t *testing.T) {
+	t.Parallel()
+	t.Run("no default", func(t *testing.T) {
+		t.Parallel()
+		s := newTestServer(t)
+		now := s.clk.Now()
+		s.kube.mu.Lock()
+		delete(s.kube.params.Data, "timedDefault.default")
+		s.kube.mu.Unlock()
+		s.kube.put(reservedAssignment("team-b", "long", now.Add(-time.Hour), now.Add(47*time.Hour))) // 48h
+		body := s.do("GET", "/namespaces", "alice").Body.String()
+		if !strings.Contains(body, `action="/namespaces/team-b/assignments/long/renew"`) || !strings.Contains(body, `name="duration" value="48h"`) {
+			t.Errorf("the Renew form does not propose the current 48h:\n%s", body)
+		}
+	})
+	t.Run("maximum lowered", func(t *testing.T) {
+		t.Parallel()
+		s := newTestServer(t)
+		now := s.clk.Now()
+		s.kube.mu.Lock()
+		s.kube.namespaces["team-b"].Labels[teams.DefaultLevelKey] = "gold" // at most 12h
+		s.kube.mu.Unlock()
+		s.kube.put(reservedAssignment("team-b", "over", now.Add(-time.Hour), now.Add(19*time.Hour))) // 20h
+		body := s.do("GET", "/namespaces", "alice").Body.String()
+		if strings.Contains(body, `action="/namespaces/team-b/assignments/over/renew"`) {
+			t.Error("Renew is offered above the lowered maximum")
+		}
+		if want := "The maximum of level gold was lowered: it keeps its end date and cannot be extended."; !strings.Contains(body, want) {
+			t.Errorf("the page lacks %q:\n%s", want, body)
+		}
+	})
+}
+
 // TestNamespacesPageReadsOncePerRequest: the API calls of My namespaces do
 // not grow with the number of the user's namespaces, and every namespace is
 // still shown with its assignments.
