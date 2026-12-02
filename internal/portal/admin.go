@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"slices"
 	"strconv"
@@ -45,8 +46,16 @@ const (
 	reasonPortalReleased = "PortalReleased"
 	// eventComponent is the source of the events the portal records.
 	eventComponent = "opengpuaas-portal"
-	// kindGPUReservation is the involvedObject.kind of an assignment's events.
+	// reasonAdminPoolSaved and reasonAdminTeamSaved record a write of the
+	// Pools and Teams pages on the GPUPool or GPUTeam (cluster-scoped: the
+	// event lives in the application's namespace).
+	reasonAdminPoolSaved = "AdminPoolSaved"
+	reasonAdminTeamSaved = "AdminTeamSaved"
+	// kindGPUReservation is the involvedObject.kind of an assignment's events;
+	// kindGPUPool and kindGPUTeam those of the Pools and Teams writes.
 	kindGPUReservation = "GPUReservation"
+	kindGPUPool        = "GPUPool"
+	kindGPUTeam        = "GPUTeam"
 	// historySize is the number of events the history shows.
 	historySize = 50
 	// eventPageSize bounds the events read for the history: one list call
@@ -105,7 +114,7 @@ func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request, id auth.Id
 // event on that object. A failed event is logged; the write stands.
 func (s *Server) adminAudit(ctx context.Context, id auth.Identity, verb, resource, ns, name string, ref *corev1.ObjectReference, reason, msg string, attrs ...any) {
 	s.log.Info("admin write", append([]any{"admin", id.User, "verb", verb, "resource", resource, "object", name, "namespace", ns}, attrs...)...)
-	if ref == nil || ref.Namespace == "" {
+	if ref == nil {
 		return
 	}
 	if err := s.recordEvent(ctx, ref, reason, msg); err != nil {
@@ -113,8 +122,28 @@ func (s *Server) adminAudit(ctx context.Context, id auth.Identity, verb, resourc
 	}
 }
 
-// recordEvent creates a Normal core event on the namespaced object ref.
+// errNoEventNamespace is why no event is recorded on a cluster-scoped object:
+// the portal does not know the application's namespace.
+var errNoEventNamespace = errors.New("the application's namespace is not known (--policy-params is empty)")
+
+// eventNamespace is where the event on ref lives: the object's namespace, or,
+// for a cluster-scoped object (GPUPool, GPUTeam), the application's namespace,
+// which is that of the policy parameters ConfigMap (--policy-params, whose
+// default the Deployment keeps: the Role that reads it is in that namespace).
+func (s *Server) eventNamespace(ref *corev1.ObjectReference) string {
+	if ref.Namespace != "" {
+		return ref.Namespace
+	}
+	return s.cfg.PolicyParams.Namespace
+}
+
+// recordEvent creates a Normal core event on the object ref, in
+// eventNamespace(ref).
 func (s *Server) recordEvent(ctx context.Context, ref *corev1.ObjectReference, reason, msg string) error {
+	ns := s.eventNamespace(ref)
+	if ns == "" {
+		return errNoEventNamespace
+	}
 	suffix := make([]byte, 4)
 	if _, err := rand.Read(suffix); err != nil {
 		return err
@@ -127,7 +156,7 @@ func (s *Server) recordEvent(ctx context.Context, ref *corev1.ObjectReference, r
 	ev := &corev1.Event{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      base + "." + strconv.FormatInt(now.UnixNano(), 16) + hex.EncodeToString(suffix),
-			Namespace: ref.Namespace,
+			Namespace: ns,
 		},
 		InvolvedObject: *ref,
 		Reason:         reason,
@@ -177,6 +206,9 @@ func (s *Server) adminPage(w http.ResponseWriter, r *http.Request, id auth.Ident
 // eventView is one event of the history.
 type eventView struct {
 	Type, Reason, Message, Namespace, Name, When string
+	// Object names the object of the event: namespace/name for an
+	// assignment, "GPUPool name" or "GPUTeam name" for the other kinds.
+	Object string
 	// Source is the reporting controller or source component the event
 	// claims (the writer sets it, so it can be forged);
 	// Unverified tells that it claims neither the portal nor the controller;
@@ -388,39 +420,58 @@ func (s *Server) assignmentEvents(ctx context.Context) ([]eventView, bool, error
 	if now := s.now(); c.valid && !now.Before(c.at) && now.Sub(c.at) < historyCacheTTL {
 		return c.events, c.capped, nil
 	}
-	var list corev1.EventList
-	if err := s.kube.List(ctx, &list, client.MatchingFields{"involvedObject.kind": kindGPUReservation}, client.Limit(eventPageSize)); err != nil {
-		return nil, false, err
+	// The assignments' events in every namespace, and those of the Pools and
+	// Teams writes, which live in the application's namespace (GPUPool and
+	// GPUTeam are cluster-scoped); one bounded call each.
+	sources := []struct{ kind, ns string }{{kindGPUReservation, ""}}
+	if appNS := s.cfg.PolicyParams.Namespace; appNS != "" {
+		sources = append(sources, struct{ kind, ns string }{kindGPUPool, appNS}, struct{ kind, ns string }{kindGPUTeam, appNS})
 	}
-	out := make([]eventView, 0, min(len(list.Items), eventPageSize))
-	for i := range list.Items {
-		e := &list.Items[i]
-		if e.InvolvedObject.Kind != kindGPUReservation || !strings.HasPrefix(e.InvolvedObject.APIVersion, v1alpha1.GroupVersion.Group+"/") {
-			continue
+	var out []eventView
+	capped := false
+	for _, src := range sources {
+		opts := []client.ListOption{client.MatchingFields{"involvedObject.kind": src.kind}, client.Limit(eventPageSize)}
+		if src.ns != "" {
+			opts = append(opts, client.InNamespace(src.ns))
 		}
-		when := e.LastTimestamp.Time
-		if when.IsZero() {
-			when = e.EventTime.Time
+		var list corev1.EventList
+		if err := s.kube.List(ctx, &list, opts...); err != nil {
+			return nil, false, err
 		}
-		if when.IsZero() {
-			when = e.CreationTimestamp.Time
+		capped = capped || list.Continue != ""
+		for i := range list.Items {
+			e := &list.Items[i]
+			if e.InvolvedObject.Kind != src.kind || !strings.HasPrefix(e.InvolvedObject.APIVersion, v1alpha1.GroupVersion.Group+"/") {
+				continue
+			}
+			when := e.LastTimestamp.Time
+			if when.IsZero() {
+				when = e.EventTime.Time
+			}
+			if when.IsZero() {
+				when = e.CreationTimestamp.Time
+			}
+			source := e.ReportingController
+			if source == "" {
+				source = e.Source.Component
+			}
+			label := e.InvolvedObject.Namespace + "/" + e.InvolvedObject.Name
+			if src.kind != kindGPUReservation {
+				label = src.kind + " " + e.InvolvedObject.Name
+			}
+			out = append(out, eventView{
+				Type: e.Type, Reason: e.Reason, Message: truncateMessage(e.Message),
+				Namespace: e.InvolvedObject.Namespace, Name: e.InvolvedObject.Name, Object: label,
+				When: when.UTC().Format("2006-01-02 15:04:05 UTC"), Count: max(e.Count, 1), when: when,
+				Source: source, Unverified: source != eventComponent && source != controller.ControllerName,
+			})
 		}
-		source := e.ReportingController
-		if source == "" {
-			source = e.Source.Component
-		}
-		out = append(out, eventView{
-			Type: e.Type, Reason: e.Reason, Message: truncateMessage(e.Message),
-			Namespace: e.InvolvedObject.Namespace, Name: e.InvolvedObject.Name,
-			When: when.UTC().Format("2006-01-02 15:04:05 UTC"), Count: max(e.Count, 1), when: when,
-			Source: source, Unverified: source != eventComponent && source != controller.ControllerName,
-		})
 	}
 	slices.SortStableFunc(out, func(a, b eventView) int { return b.when.Compare(a.when) })
 	if len(out) > historySize {
 		out = slices.Clip(out[:historySize])
 	}
-	c.at, c.valid, c.events, c.capped = s.now(), true, out, list.Continue != ""
+	c.at, c.valid, c.events, c.capped = s.now(), true, out, capped
 	return out, c.capped, nil
 }
 

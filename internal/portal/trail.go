@@ -1,0 +1,183 @@
+package portal
+
+import (
+	"encoding/json"
+	"net/http"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/opengpuaas/internal/auth"
+)
+
+// The trail of the administrators' writes to a GPUPool or a GPUTeam is one
+// annotation of the written object, appended in the same Update as the
+// change, so neither exists without the other and it lives and dies with the
+// object (docs/architecture.md, decision on the trail). An annotation does not
+// move metadata.generation: a spec changed with oc does, and then
+// changedOutside tells. The portal's log line and the Event stay the audit
+// record; the API server's audit log is the tamper-evident one.
+const (
+	annotationTrail = "opengpuaas.io/trail"
+	// trailKeep is the number of entries kept, trailWhatMax and trailByMax
+	// the longest text of an entry in characters, trailMaxBytes the bound
+	// of the annotation.
+	trailKeep     = 20
+	trailWhatMax  = 200
+	trailByMax    = 64
+	trailMaxBytes = 8 << 10
+)
+
+// trailEntry is one write: when (RFC 3339, UTC), by whom, what, and the
+// generation the object has after it.
+type trailEntry struct {
+	At         string `json:"at"`
+	By         string `json:"by"`
+	What       string `json:"what"`
+	Generation int64  `json:"generation"`
+}
+
+// trailOf returns the entries, oldest first; none when the annotation is
+// absent or not a trail (it is then replaced by the next entry).
+func trailOf(obj metav1.Object) []trailEntry {
+	var entries []trailEntry
+	if err := json.Unmarshal([]byte(obj.GetAnnotations()[annotationTrail]), &entries); err != nil {
+		return nil
+	}
+	return entries
+}
+
+// addTrail appends e, keeping the last trailKeep entries and the annotation
+// under trailMaxBytes.
+func addTrail(obj metav1.Object, e trailEntry) {
+	e.What, e.By = shorten(e.What, trailWhatMax), shorten(e.By, trailByMax)
+	entries := append(trailOf(obj), e)
+	if len(entries) > trailKeep {
+		entries = entries[len(entries)-trailKeep:]
+	}
+	for {
+		data, err := json.Marshal(entries)
+		// Cannot fail for strings and numbers; a trail that cannot be written is dropped, never the change.
+		if err != nil {
+			return
+		}
+		if len(data) < trailMaxBytes || len(entries) == 1 {
+			ann := obj.GetAnnotations()
+			if ann == nil {
+				ann = map[string]string{}
+			}
+			ann[annotationTrail] = string(data)
+			obj.SetAnnotations(ann)
+			return
+		}
+		entries = entries[1:]
+	}
+}
+
+// shorten cuts s to at most n characters.
+func shorten(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n])
+	}
+	return s
+}
+
+// changedOutside tells whether the spec was changed since the portal's last
+// entry (the object's generation is past it, as when someone used oc), and
+// when that entry was written. An object with no entry says nothing.
+func changedOutside(obj metav1.Object) (since string, changed bool) {
+	entries := trailOf(obj)
+	if len(entries) == 0 {
+		return "", false
+	}
+	last := entries[len(entries)-1]
+	return trailTime(last.At), obj.GetGeneration() > last.Generation
+}
+
+// trailTime writes the time of an entry as the pages do, or as stored when
+// it is not a time.
+func trailTime(at string) string {
+	t, err := time.Parse(time.RFC3339, at)
+	if err != nil {
+		return at
+	}
+	return t.UTC().Format(timeFormat)
+}
+
+// trailRow is an entry of the page's Trail table.
+type trailRow struct{ When, By, What string }
+
+// trailRows are the entries of obj, newest first.
+func trailRows(obj metav1.Object) []trailRow {
+	entries := trailOf(obj)
+	rows := make([]trailRow, 0, len(entries))
+	for i := len(entries) - 1; i >= 0; i-- {
+		rows = append(rows, trailRow{When: trailTime(entries[i].At), By: entries[i].By, What: entries[i].What})
+	}
+	return rows
+}
+
+// Names of the writes of the Pools and Teams pages, for the audit line and
+// the form fields (one place, so that a page and its handler agree).
+const (
+	verbUpdate        = "update"
+	resourceGPUPools  = "gpupools"
+	resourceGPUTeams  = "gputeams"
+	formVersion       = "resourceVersion"
+	formEnabled       = "enabled"
+	formDefault       = "default"
+	formTeamQuota     = "teamQuota"
+	formDisplayName   = "displayName"
+	formAccess        = "access"
+	formQuota         = "quota"
+	formCapPrefix     = "cap."
+	changedTitle      = "Changed since you looked"
+	changedAdminText  = "The object was changed since you opened the page (in the portal, or with oc). Nothing was done; reload the page, look at the new values and try again."
+	invalidTitle      = "The values were refused"
+	maxInvalidMessage = 300
+)
+
+// newTrailEntry is the entry of a write by id that leaves the object at generation.
+func (s *Server) newTrailEntry(id auth.Identity, what string, generation int64) trailEntry {
+	return trailEntry{At: s.now().UTC().Format(time.RFC3339), By: id.User, What: what, Generation: generation}
+}
+
+// adminRefuse shows the message page of a refused write of the Admin view,
+// leading back to back.
+func (s *Server) adminRefuse(w http.ResponseWriter, r *http.Request, id auth.Identity, back, backText string, code int, title, msg string) {
+	s.writeRefusedIn(w, r, id, assignmentFlow{back: back, backText: backText, active: "admin", admin: true}, code, title, msg)
+}
+
+// commitAdmin writes obj, a Create when create is set, else an Update, and
+// writes the refusal and returns false when the API does not take it: a
+// conflict (the object moved since the page was read, or exists already) is
+// 409, a refusal of the CRD 422 with its words, a missing object 404, any
+// other failure the 502 page. The detail of the last is logged, not shown.
+func (s *Server) commitAdmin(w http.ResponseWriter, r *http.Request, id auth.Identity, obj client.Object, create bool, back, backText string) bool {
+	var err error
+	if create {
+		err = s.kube.Create(r.Context(), obj)
+	} else {
+		err = s.kube.Update(r.Context(), obj)
+	}
+	switch {
+	case err == nil:
+		return true
+	case apierrors.IsConflict(err), apierrors.IsAlreadyExists(err):
+		s.adminRefuse(w, r, id, back, backText, http.StatusConflict, changedTitle, changedAdminText)
+	case apierrors.IsInvalid(err):
+		msg := err.Error()
+		if st, ok := err.(apierrors.APIStatus); ok {
+			msg = st.Status().Message
+		}
+		s.adminRefuse(w, r, id, back, backText, http.StatusUnprocessableEntity, invalidTitle, "The cluster did not accept the values: "+shorten(msg, maxInvalidMessage))
+	case apierrors.IsNotFound(err):
+		s.refuseNotFound(w, r)
+	default:
+		s.log.Error("an admin write failed", "path", r.URL.Path, "user", id.User, "error", err)
+		s.refuseWriteFailed(w, r, "bad gateway", err)
+	}
+	return false
+}
