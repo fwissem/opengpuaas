@@ -74,6 +74,18 @@ func (c *Catalog) TeamPools(t teams.Policy) []Access {
 	return out
 }
 
+// CardMemories are the card memories the GPUPools publish
+// (status.cardMemory, from the slices), by pool: what a reservation of whole
+// cards counts per card (quota.MemoryOf) where the pool's inventory is not
+// read.
+func CardMemories(gps []v1alpha1.GPUPool) map[string]*resource.Quantity {
+	out := make(map[string]*resource.Quantity, len(gps))
+	for i := range gps {
+		out[gps[i].Name] = gps[i].Status.CardMemory
+	}
+	return out
+}
+
 func copyQuantity(q *resource.Quantity) *resource.Quantity {
 	if q == nil {
 		return nil

@@ -57,6 +57,9 @@ type AssignmentView struct {
 	Namespace string `json:"namespace"`
 	Pool      string `json:"pool"`
 	Memory    string `json:"memory"`
+	// Cards is the number of whole cards of a request on a whole-card
+	// pool, where Memory is empty.
+	Cards int `json:"cards,omitempty"`
 	Duration  string `json:"duration"`
 	Phase     string `json:"phase,omitempty"`
 	// Reason and Message are those of the condition that explains the
@@ -316,7 +319,14 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, maxD 
 
 		Generation: a.Generation,
 	}
-	if name, ok := cat.DeviceName(a.Spec.Pool, st.ResourcePool, st.Device); ok {
+	if n, whole := a.Spec.WholeCards(); whole {
+		v.Cards = int(n)
+	}
+	devices := st.Devices
+	if len(devices) == 0 {
+		devices = []string{st.Device}
+	}
+	if name, ok := cat.DevicesName(a.Spec.Pool, st.ResourcePool, devices); ok {
 		v.ReadableDevice = name
 	}
 	v.CreatedText = v.CreatedAt.Format("2006-01-02 15:04 UTC")

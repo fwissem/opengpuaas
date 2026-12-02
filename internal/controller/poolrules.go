@@ -163,7 +163,7 @@ func (r *GPUReservationReconciler) overLimit(ctx context.Context, ga *v1alpha1.G
 		return "", "", fmt.Errorf("list GPUPools: %w", err)
 	}
 	held, err := holdings(namespaceTeams(ctx, r.client, keys), ga.Spec.Pool, list.Items, "", claimHeld(ctx, r.client),
-		cardMemories(gps.Items))
+		pools.CardMemories(gps.Items))
 	if err != nil {
 		return "", "", err
 	}

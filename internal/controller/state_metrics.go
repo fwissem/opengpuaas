@@ -251,7 +251,7 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 	if err := src.reader.List(ctx, &gps); err != nil {
 		return err
 	}
-	cardMemory := cardMemories(gps.Items)
+	cardMemory := pools.CardMemories(gps.Items)
 
 	counts := map[assignmentKey]int{}
 	expiring, expired := map[poolNamespace]int{}, map[poolNamespace]int{}
@@ -322,7 +322,7 @@ func collectQuota(ctx context.Context, src *stateSource, keys teams.Keys, nss []
 		return err
 	}
 	held, err := holdings(func(ns string) (string, error) { return teamOf[ns], nil }, "", gas, "",
-		claimHeld(ctx, src.reader), cardMemories(gps))
+		claimHeld(ctx, src.reader), pools.CardMemories(gps))
 	if err != nil {
 		return err
 	}

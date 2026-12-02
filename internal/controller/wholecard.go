@@ -58,16 +58,6 @@ func cardMemoryOf(pool *inventory.Pool) *resource.Quantity {
 	return nil
 }
 
-// cardMemories are the card memories the GPUPools publish (status.cardMemory,
-// from the slices), by pool, for the holdings read outside the pool's lock.
-func cardMemories(gps []v1alpha1.GPUPool) map[string]*resource.Quantity {
-	out := make(map[string]*resource.Quantity, len(gps))
-	for i := range gps {
-		out[gps[i].Name] = gps[i].Status.CardMemory
-	}
-	return out
-}
-
 // poolMode reads spec.mode of the pool's GPUPool from the cache. A missing
 // GPUPool, or a kind the API server does not serve, is Sliced, as for
 // poolEnabled.
