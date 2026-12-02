@@ -483,6 +483,11 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 		if !controllerutil.ContainsFinalizer(&ga, Finalizer) {
 			return ctrl.Result{}, nil
 		}
+		// Being deleted, it holds no room in the lifetime limit any more
+		// (lifetimeHoldings), nor through an activation recorded here.
+		if reservation.LifetimeActive(&ga) {
+			r.forgetActivation(&ga)
+		}
 		orig := ga.DeepCopy()
 		res, done, err := r.release(ctx, &ga)
 		if done {
