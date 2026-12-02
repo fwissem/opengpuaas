@@ -146,6 +146,24 @@ func TestAdminNamespaceUnconfiguredLevelIsKept(t *testing.T) {
 	}
 }
 
+// TestAdminNamespaceLevelWithoutTeam: a namespace with no team gets a level
+// without inventing a team: the team field is not required, and an empty
+// team that was empty is no change.
+func TestAdminNamespaceLevelWithoutTeam(t *testing.T) {
+	t.Parallel()
+	s, p := newLabelServer(t)
+	row := regexp1(t, s.do("GET", "/admin/namespaces", "root").Body.String(), `(?s)<tr id="ns-other">.*?</tr>`)
+	if strings.Contains(row, "required") {
+		t.Errorf("the team field of a namespace without a team is required: %s", row)
+	}
+	if rec := s.adminPost(t, "/admin/namespaces/other", "root", labelForm("1", formTeam, "", formLevel, "gold"), true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("level save without a team: %d %s", rec.Code, rec.Body.String())
+	}
+	if body := p.made()[0].body; strings.Contains(body, teams.DefaultTeamKey) || !strings.Contains(body, `"`+teams.DefaultLevelKey+`":"gold"`) {
+		t.Errorf("patch %s, want the level only", body)
+	}
+}
+
 // TestNamespaceLabelFenceGauge: every read of the fence (the page, a save)
 // sets opengpuaas_namespace_label_fence_present, so a deleted fence shows on
 // the metrics; the page then says so and draws no live form.
