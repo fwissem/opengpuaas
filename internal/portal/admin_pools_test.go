@@ -524,6 +524,8 @@ func TestAdminPoolsWarnsOfReservationsBelowTheLevel(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
 	s.kube.gpuPools[0].Spec.Default, s.kube.gpuPools[0].Spec.Level = false, "gold"
+	// team-a holds the fixture's reservations: no level, so not counted.
+	delete(s.kube.namespaces["team-a"].Labels, teams.DefaultLevelKey)
 	s.kube.namespaces["team-b"].Labels[teams.DefaultLevelKey] = "default"
 	s.kube.namespaces["team-c"].Labels[teams.DefaultLevelKey] = "premium"
 	s.teamHolds("team-b", "low", "pool-a", "20Gi")
@@ -541,6 +543,7 @@ func TestAdminPoolsBelowLevelEdges(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
 	s.kube.gpuPools[0].Spec.Default, s.kube.gpuPools[0].Spec.Level = false, "gold"
+	delete(s.kube.namespaces["team-a"].Labels, teams.DefaultLevelKey)
 	s.kube.namespaces["team-b"].Labels[teams.DefaultLevelKey] = "bronze"
 	s.kube.namespaces["team-c"].Labels[teams.DefaultLevelKey] = "gold"
 	s.teamHolds("team-a", "none", "pool-a", "20Gi") // team-a has no level
@@ -588,6 +591,7 @@ func TestAdminPoolsPageLoadBounded(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
 	s.kube.gpuPools[0].Spec.Default, s.kube.gpuPools[0].Spec.Level = false, "gold"
+	delete(s.kube.namespaces["team-a"].Labels, teams.DefaultLevelKey) // the fixture's own holdings
 	for i := range 200 {
 		ns := fmt.Sprintf("load-%03d", i)
 		labelNamespace(s, ns, teams.DefaultTeamKey, ns, teams.DefaultLevelKey, "default")

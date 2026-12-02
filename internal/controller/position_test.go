@@ -5,7 +5,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -324,7 +323,7 @@ func TestAllocatedAlternative(t *testing.T) {
 // off; explicit true needs the attribute; the attribute is validated as the
 // card attribute is.
 func TestPositionSettings(t *testing.T) {
-	base := Config{Pools: []string{"p.example.com"}, AllocationPodImage: "img", MaxDuration: time.Hour}
+	base := Config{Pools: []string{"p.example.com"}, AllocationPodImage: "img"}
 	for _, tt := range []struct {
 		name   string
 		attr   string

@@ -581,8 +581,8 @@ func TestReadSettingsParsesLevels(t *testing.T) {
 	if got := p.Settings().Reservation.Timed["gold"]; got.Maximum != 1440*time.Hour {
 		t.Errorf("after an invalid duration: gold %+v", got)
 	}
-	// The level key is one of the keys: one that is also the team key makes
-	// the keys invalid, so the last valid ones stay.
+	// The level key is one of the keys: one that is also the team key is
+	// refused, so the last valid level key stays.
 	r.data[teams.ParamLevelLabel] = testLevelLabel
 	if !p.readSettings(ctx) || p.Settings().Keys.Level != testLevelLabel {
 		t.Errorf("the level key was not read: %+v", p.Settings().Keys)
@@ -590,6 +590,22 @@ func TestReadSettingsParsesLevels(t *testing.T) {
 	r.data[teams.ParamLevelLabel] = testTeamKey
 	if !p.readSettings(ctx) || p.Settings().Keys.Level != testLevelLabel {
 		t.Errorf("a level key equal to the team key replaced the keys: %+v", p.Settings().Keys)
+	}
+
+	// The level key is read on its own (7k2): a valid one is in force, and
+	// an invalid one keeps the last valid level key without touching the
+	// team keys, so a typo there stops only what depends on the level.
+	r.data[teams.ParamLevelLabel] = teams.DefaultLevelKey
+	if !p.readSettings(ctx) || p.Settings().Keys.Level != teams.DefaultLevelKey {
+		t.Errorf("level key %q, want %s", p.Settings().Keys.Level, teams.DefaultLevelKey)
+	}
+	r.data[teams.ParamLevelLabel] = "bad key!"
+	r.data[teams.ParamOrgLabel] = "example.com/division"
+	if !p.readSettings(ctx) {
+		t.Fatal("an invalid level key made the settings unreadable")
+	}
+	if s := p.Settings(); s.Keys.Level != teams.DefaultLevelKey || s.Keys.Org != "example.com/division" {
+		t.Errorf("after an invalid level key: keys %+v; want the last level key and the new organisation key", s.Keys)
 	}
 }
 

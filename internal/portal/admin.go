@@ -22,6 +22,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/controller"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -311,7 +312,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	now := s.now()
 	for _, a := range matching {
 		info := infos[a.Namespace]
-		v := s.assignmentView(a, true, info.maxD, now, cat)
+		v := s.assignmentView(a, true, info.level, info.timed, now, cat)
 		// An assignment that lost its team access cannot be renewed
 		// (assignmentView); the reason names the namespace's team now.
 		v.CanMakeLifetime = switchable(a)
@@ -344,15 +345,16 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 
 // adminNamespaceInfo is what the table needs of an assignment's namespace.
 type adminNamespaceInfo struct {
-	team string // its team now, under the keys in force; "" for none
-	maxD time.Duration
+	team  string // its team now, under the keys in force; "" for none
+	level string // its service level and that level's Timed durations
+	timed reservation.Timed
 }
 
 // adminNamespaceInfos reads the namespaces of rows once each: a get per
 // namespace when they are few, else one list of every namespace, so the API
 // calls of the page do not grow with its rows. An unreadable namespace has
-// no known team and keeps --max-duration; admission still applies the real
-// limit.
+// no known team and no known Timed durations; admission still applies the
+// real limit.
 func (s *Server) adminNamespaceInfos(ctx context.Context, rows []*v1alpha1.GPUReservation, keys teams.Keys, params map[string]string) map[string]adminNamespaceInfo {
 	var names []string
 	for _, a := range rows {
@@ -386,7 +388,8 @@ func (s *Server) adminNamespaceInfos(ctx context.Context, rows []*v1alpha1.GPURe
 			continue
 		}
 		obj := objs[a.Namespace]
-		info := adminNamespaceInfo{maxD: s.maxDurationOf(obj, params)}
+		var info adminNamespaceInfo
+		info.level, info.timed = timedOf(obj, params)
 		if obj != nil {
 			info.team = keys.TeamOf(obj.Labels)
 		}

@@ -41,11 +41,6 @@ const (
 	// AnnotationRequestedBy names the user the portal created the assignment
 	// for, beside spec.requester.
 	AnnotationRequestedBy = "opengpuaas.io/requested-by"
-	// AnnotationMaxDuration on a namespace replaces the policy parameters'
-	// maxDuration for it, as gpureservation-policy reads it.
-	AnnotationMaxDuration = "opengpuaas.io/max-duration"
-	// paramsMaxDuration is the policy parameters' default maximum.
-	paramsMaxDuration = "maxDuration"
 	// expiringWithin is when an assignment is badged "expiring".
 	expiringWithin = time.Hour
 	// maxMessageLength bounds a status or API message shown on a page.
@@ -208,40 +203,67 @@ func (s *Server) readParams(ctx context.Context) (map[string]string, error) {
 func (s *Server) paramsOrNil(data map[string]string, err error) map[string]string {
 	if err != nil {
 		if !apierrors.IsNotFound(err) {
-			s.log.Warn("the policy parameters cannot be read; the default maximum duration is not known", "error", err)
+			s.log.Warn("the policy parameters cannot be read; the levels' durations are not known", "error", err)
 		}
 		return nil
 	}
 	return data
 }
 
-// maxDuration is the longest duration the portal asks for in ns: the
-// --max-duration, or the namespace's own maximum when shorter (its
-// annotation, else the policy parameters' maxDuration, as admission reads
-// them). An unreadable namespace or maximum leaves --max-duration; admission
-// still refuses what is above the real limit, with its message.
-func (s *Server) maxDuration(ctx context.Context, ns string, params map[string]string) time.Duration {
+// timed is timedOf for the namespace ns, read now.
+func (s *Server) timed(ctx context.Context, ns string, params map[string]string) (string, reservation.Timed) {
 	var obj corev1.Namespace
 	if err := s.kube.Get(ctx, client.ObjectKey{Name: ns}, &obj); err != nil {
-		return s.maxDurationOf(nil, params)
+		return timedOf(nil, params)
 	}
-	return s.maxDurationOf(&obj, params)
+	return timedOf(&obj, params)
 }
 
-// maxDurationOf is maxDuration for the namespace obj already read (nil when
-// it cannot be read).
-func (s *Server) maxDurationOf(obj *corev1.Namespace, params map[string]string) time.Duration {
-	limit := params[paramsMaxDuration]
-	if obj != nil {
-		if v, ok := obj.Annotations[AnnotationMaxDuration]; ok {
-			limit = v
-		}
+// timedOf returns the service level of the namespace obj already read (nil
+// when it cannot be read) and that level's Timed default and maximum, as the
+// policy parameters give them. A duration is zero when it is not known (the
+// namespace, its level or the parameters unreadable, the level not
+// configured): admission still applies the real limit, with its message.
+func timedOf(obj *corev1.Namespace, params map[string]string) (string, reservation.Timed) {
+	if obj == nil {
+		return "", reservation.Timed{}
 	}
-	maxD := s.cfg.MaxDuration
-	if d, err := time.ParseDuration(strings.TrimSpace(limit)); err == nil && d > 0 && d < maxD {
-		maxD = d
+	// The level key validated with the team keys, as the controller reads it.
+	keys, err := teams.ParseKeys(params[teams.ParamTeamLabel], params[teams.ParamOrgLabel], params[teams.ParamLevelLabel])
+	if err != nil || keys.Level == "" {
+		return "", reservation.Timed{}
 	}
-	return maxD
+	level := keys.LevelOf(obj.Labels)
+	levels, err := teams.ParseLevels(params[teams.ParamLevels])
+	if err != nil || level == "" || !slices.Contains(levels, level) {
+		return level, reservation.Timed{}
+	}
+	set, err := reservation.ParseSettings(params, []string{level})
+	if err != nil {
+		return level, reservation.Timed{}
+	}
+	return level, set.Timed[level]
+}
+
+// overMaximum is the refusal of a duration d above the maximum of level, in
+// reservation.Admit's words (the policy's); "" within it, or while the
+// maximum is not known (admission then decides).
+func overMaximum(level string, t reservation.Timed, d time.Duration) string {
+	if t.Maximum <= 0 || d <= t.Maximum {
+		return ""
+	}
+	if err := (reservation.Settings{Timed: map[string]reservation.Timed{level: t}}).Admit(level, &d); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
+// limitText writes a level's maximum for a page: "" when it is not known.
+func limitText(d time.Duration) string {
+	if d <= 0 {
+		return ""
+	}
+	return formatDuration(d)
 }
 
 // formatDuration writes a duration as a user types it: 24h, 45m, 1h30m.
@@ -286,8 +308,9 @@ func sliceText(a *v1alpha1.GPUReservation) string {
 }
 
 // assignmentView builds the view of a; writable tells whether the user may
-// act on the namespace's assignments.
-func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, maxD time.Duration, now time.Time, cat *pools.Catalog) AssignmentView {
+// act on the namespace's assignments; level and timed are its namespace's
+// service level and that level's Timed durations.
+func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level string, timed reservation.Timed, now time.Time, cat *pools.Catalog) AssignmentView {
 	st := &a.Status
 	v := AssignmentView{
 		Name:           a.Name,
@@ -364,17 +387,31 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, maxD 
 		v.Notice = "The team access cannot be checked now; renewal held"
 	}
 	v.Holds = renewalHolds(a, v.ExpiresText)
+	var current time.Duration
+	if a.Spec.Duration != nil {
+		current = a.Spec.Duration.Duration
+	}
+	if timed.Maximum > 0 && current > timed.Maximum {
+		// Decision 20: it keeps its end date; an extension is refused.
+		v.Holds = append(v.Holds, fmt.Sprintf("The maximum of level %s was lowered: it keeps its end date and cannot be extended.", level))
+	}
 	v.CanRelease = writable && !v.Deleting
 	// A refused assignment is never admitted, so a renewal changes nothing;
 	// an expired one may be renewed (the flag is cleared).
 	v.CanRenew = writable && !v.Deleting && st.Phase != v1alpha1.PhaseFailed && renewableByTeam(a) && len(v.Holds) == 0
-	// The proposal: the default duration from now, as a duration counted
-	// from creation, rounded up to the hour, within the maximum.
-	proposal := now.Sub(a.CreationTimestamp.Time) + s.cfg.DefaultDuration
+	// The proposal: the level's default duration from now, as a duration
+	// counted from creation, rounded up to the hour, never below the current
+	// duration (submitted as it is, the form never shortens), within the
+	// maximum when it is known.
+	proposal := now.Sub(a.CreationTimestamp.Time) + timed.Default
 	if r := proposal % time.Hour; r != 0 {
 		proposal += time.Hour - r
 	}
-	v.RenewDefault = formatDuration(min(max(proposal, time.Hour), maxD))
+	proposal = max(proposal, time.Hour, current)
+	if timed.Maximum > 0 {
+		proposal = min(proposal, max(timed.Maximum, current))
+	}
+	v.RenewDefault = formatDuration(proposal)
 	return v
 }
 
@@ -419,7 +456,7 @@ type listedNamespace struct {
 // few, else one list of each kind for all of them (as the Admin view does, namespaceGetMax), so the API calls of the
 // page do not grow with the namespaces. A failure is logged here and shown on
 // each namespace it concerns through the error maps. An unreadable namespace
-// keeps --max-duration.
+// shows no known maximum duration.
 func (s *Server) readNamespaces(ctx context.Context, list []listedNamespace) *namespaceReads {
 	r := &namespaceReads{
 		namespaces:      map[string]*corev1.Namespace{},
@@ -487,7 +524,7 @@ func (s *Server) dropListings() {
 // clusterListings lists the namespaces and the
 // GPUReservations of the cluster, reused for the SAR cache TTL. A failure is
 // logged and returned in the error fields; an unreadable namespace list
-// leaves --max-duration.
+// leaves the maximum durations unknown.
 func (s *Server) clusterListings(ctx context.Context) clusterListings {
 	c := &s.listings
 	c.mu.Lock()
@@ -547,8 +584,8 @@ func (s *Server) readNamespace(ctx context.Context, r *namespaceReads, name stri
 // reads holds them. cat names the pools and devices; the caller builds it
 // once per request.
 func (s *Server) namespaceView(n listedNamespace, params map[string]string, cat *pools.Catalog, reads *namespaceReads) NamespaceView {
-	maxD := s.maxDurationOf(reads.namespaces[n.Name], params)
-	v := NamespaceView{Name: n.Name, Writable: n.Writable, Assignments: []AssignmentView{}, MaxDuration: formatDuration(maxD)}
+	level, timed := timedOf(reads.namespaces[n.Name], params)
+	v := NamespaceView{Name: n.Name, Writable: n.Writable, Assignments: []AssignmentView{}, MaxDuration: limitText(timed.Maximum)}
 	if !n.canList {
 		v.AssignmentsHidden = true
 		return v
@@ -560,7 +597,7 @@ func (s *Server) namespaceView(n listedNamespace, params map[string]string, cat 
 	now := s.now()
 	list := reads.reservations[n.Name]
 	for i := range list {
-		v.Assignments = append(v.Assignments, s.assignmentView(&list[i], n.Writable, maxD, now, cat))
+		v.Assignments = append(v.Assignments, s.assignmentView(&list[i], n.Writable, level, timed, now, cat))
 	}
 	slices.SortFunc(v.Assignments, func(a, b AssignmentView) int { return strings.Compare(a.Name, b.Name) })
 	return v
