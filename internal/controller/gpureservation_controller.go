@@ -473,6 +473,11 @@ func (r *GPUReservationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	rr.recorder, rr.events = buf, buf
 	res, err := rr.reconcile(ctx, req)
 	buf.flush(err)
+	if err != nil {
+		// controller-runtime ignores RequeueAfter next to an error and logs a
+		// warning each time; the workqueue's backoff paces the retry.
+		res = ctrl.Result{}
+	}
 	return res, err
 }
 

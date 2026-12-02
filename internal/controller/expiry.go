@@ -351,7 +351,14 @@ func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alph
 	setCondition(ga, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonStoppingPods,
 		fmt.Sprintf("the stop date %s has passed: stopping the pods that use claim %s (%s), each within its termination grace period",
 			date, claim.Name, strings.Join(consumers, ", ")))
-	return ctrl.Result{RequeueAfter: stopRequeue(ga, at, now)}, false, errors.Join(errs...)
+	// An error returned with the requeue would make controller-runtime drop
+	// the requeue and back off to 1000 s: log the failures, keep the pacing.
+	wait := stopRequeue(ga, at, now)
+	if err := errors.Join(errs...); err != nil {
+		log.Error(err, "stop pods using the claim of a deleted assignment; trying again",
+			"assignment", ga.Name, "namespace", ga.Namespace, "claim", claim.Name, "retryIn", wait.String())
+	}
+	return ctrl.Result{RequeueAfter: wait}, false, nil
 }
 
 // endedNote says how the assignment ended, for the event on a stopped pod.

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -843,5 +845,89 @@ func TestReleaseBeforeExpiryStopsPods(t *testing.T) {
 	})
 	if n := countEvents(t, ga, corev1.EventTypeNormal, eventPodStopped); n != 1 {
 		t.Errorf("%s events = %d, want 1", eventPodStopped, n)
+	}
+}
+
+// stubClient is a client whose reads and writes are replaced one by one; any
+// call not replaced panics on the nil embedded client.
+type stubClient struct {
+	client.Client
+	get    func(client.ObjectKey, client.Object) error
+	delete func() error
+}
+
+func (c stubClient) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	return c.get(key, obj)
+}
+
+func (c stubClient) Delete(context.Context, client.Object, ...client.DeleteOption) error {
+	return c.delete()
+}
+
+func (c stubClient) Status() client.SubResourceWriter { return stubStatus{} }
+
+type stubStatus struct{ client.SubResourceWriter }
+
+func (stubStatus) Patch(context.Context, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
+	return nil
+}
+
+// stubReader serves one pod.
+type stubReader struct {
+	client.Reader
+	pod corev1.Pod
+}
+
+func (r stubReader) Get(_ context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	*obj.(*corev1.Pod) = r.pod
+	return nil
+}
+
+// TestStopConsumersFailingDeleteKeepsPacing: controller-runtime drops
+// RequeueAfter when a reconcile also returns an error, so a release whose pod
+// deletes keep failing would back off to 1000 s instead of the paced 5 s to
+// 1 min. The failure is logged and the paced result returned with no error.
+func TestStopConsumersFailingDeleteKeepsPacing(t *testing.T) {
+	r := newGraceReconciler(0)
+	r.client = stubClient{delete: func() error { return errors.New("delete refused") }}
+	claim := &resourcev1.ResourceClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "gpur-a", DeletionTimestamp: ptr.To(metav1.Now())},
+		Status:     resourcev1.ResourceClaimStatus{ReservedFor: []resourcev1.ResourceClaimConsumerReference{podEntry("web", "w")}},
+	}
+	r.apiReader = stubReader{pod: corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", UID: "w"},
+		Spec:       corev1.PodSpec{ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: ptr.To("gpur-a")}}},
+	}}
+	ga := expiredAssignment(time.Now().Add(-1000 * time.Hour))
+	ga.DeletionTimestamp = ptr.To(metav1.NewTime(time.Now().Add(-time.Hour)))
+	past := metav1.NewTime(time.Now().Add(-time.Hour))
+	ga.Status.DeleteAfter = &past
+	res, done, err := r.stopConsumers(context.Background(), ga, claim, "", []string{"web"}, past.Time)
+	if err != nil || done || res.RequeueAfter < minStopRequeue || res.RequeueAfter > maxStopRequeue {
+		t.Errorf("stopConsumers with a failing delete: res=%v done=%v err=%v, want the paced requeue, not done and no error", res, done, err)
+	}
+}
+
+// TestReconcileErrorCarriesNoRequeue: the reconcile of an active assignment
+// whose reads fail returns the error alone; the workqueue's backoff paces the
+// retry, and controller-runtime would drop a RequeueAfter and log a warning.
+func TestReconcileErrorCarriesNoRequeue(t *testing.T) {
+	r := newGraceReconciler(0)
+	expires := metav1.NewTime(time.Now().Add(time.Hour))
+	ga := &v1alpha1.GPUReservation{
+		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", Finalizers: []string{Finalizer}},
+		Spec:       v1alpha1.GPUReservationSpec{Pool: "p"},
+		Status:     v1alpha1.GPUReservationStatus{ExpiresAt: &expires, Phase: v1alpha1.PhaseReserved},
+	}
+	r.client = stubClient{get: func(_ client.ObjectKey, obj client.Object) error {
+		if g, ok := obj.(*v1alpha1.GPUReservation); ok {
+			ga.DeepCopyInto(g)
+			return nil
+		}
+		return errors.New("read refused")
+	}}
+	res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ga)})
+	if err == nil || res != (ctrl.Result{}) {
+		t.Errorf("Reconcile with failing reads: res=%v err=%v, want the error and a zero result", res, err)
 	}
 }
