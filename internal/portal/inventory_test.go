@@ -20,7 +20,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
-	"github.com/fwissem/opengpuaas/internal/controller"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -209,10 +208,16 @@ func newInvReader() *invReader {
 		},
 		params: &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "opengpuaas", Name: "opengpuaas-policy-params"},
-			Data:       map[string]string{controller.FullCardOnlyKeyPrefix + "pool-a": "GPU-1, GPU-9", teams.ParamLevels: "default,gold"},
+			Data:       map[string]string{teams.ParamLevels: "default,gold"},
 		},
-		gpuPools: []v1alpha1.GPUPool{gpuPool("pool-a", true, "20Gi", "80Gi")},
+		gpuPools: []v1alpha1.GPUPool{reserving(gpuPool("pool-a", true, "20Gi", "80Gi"), "GPU-1", "GPU-9")},
 	}
+}
+
+// reserving is gp with the cards reserved for whole-card use.
+func reserving(gp v1alpha1.GPUPool, cards ...string) v1alpha1.GPUPool {
+	gp.Spec.WholeCardOnlyCards = cards
+	return gp
 }
 
 // gpuPool is the GPUPool of a pool as the controller keeps it: switched on
@@ -353,14 +358,14 @@ func TestInventoryNoAssignments(t *testing.T) {
 	t.Parallel()
 	r := newInvReader()
 	r.assignments = nil
-	r.params = nil // no ConfigMap: nothing reserved
+	r.gpuPools[0] = gpuPool("pool-a", true, "20Gi", "80Gi") // no card reserved
 	inv, _ := newInventory(t, r)
 	v, err := inv.View(context.Background(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !v.MarkingKnown {
-		t.Error("a missing ConfigMap is known: nothing is reserved")
+		t.Error("an empty list is known: nothing is reserved")
 	}
 	c := cardNamed(t, poolNamed(t, v, "pool-a"), "GPU-1")
 	if c.FullCardOnly || c.UsedMemory != "0" || c.UsedPercent != 0 || c.Fragmented || c.LargestFree != "80Gi" {
@@ -371,30 +376,39 @@ func TestInventoryNoAssignments(t *testing.T) {
 func TestInventoryMarkingUnreadable(t *testing.T) {
 	t.Parallel()
 	r := newInvReader()
-	r.paramsErr = apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, "p", errors.New("no"))
+	r.poolsErr = apierrors.NewForbidden(schema.GroupResource{Group: "opengpuaas.io", Resource: "gpupools"}, "", errors.New("no"))
 	inv, _ := newInventory(t, r)
 	v, err := inv.View(context.Background(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if v.MarkingKnown {
-		t.Error("marking reported known although the ConfigMap is forbidden")
+		t.Error("marking reported known although the GPUPools are forbidden")
 	}
 	if c := cardNamed(t, poolNamed(t, v, "pool-a"), "GPU-1"); c.FullCardOnly {
 		t.Error("a card is marked although the marking is unreadable")
 	}
 }
 
-func TestInventoryMarkingOff(t *testing.T) {
+// TestInventoryMarkingNeedsNoParams: the marking is the GPUPools', so an
+// unreadable or unnamed parameter ConfigMap changes nothing of it.
+func TestInventoryMarkingNeedsNoParams(t *testing.T) {
 	t.Parallel()
 	r := newInvReader()
-	r.paramsErr = errors.New("must not be read")
+	r.paramsErr = errors.New("must not matter")
 	cfg := testConfig()
 	cfg.PolicyParams.Name, cfg.PolicyParams.Namespace = "", ""
-	inv := NewInventory(r, cfg, quietLog(), newFakeClock().Now)
-	v, err := inv.View(context.Background(), false)
-	if err != nil || !v.MarkingKnown {
-		t.Fatalf("view %+v, err %v", v, err)
+	for _, inv := range []*Inventory{
+		NewInventory(r, cfg, quietLog(), newFakeClock().Now),
+		NewInventory(r, testConfig(), quietLog(), newFakeClock().Now),
+	} {
+		v, err := inv.View(context.Background(), false)
+		if err != nil || !v.MarkingKnown {
+			t.Fatalf("view %+v, err %v", v, err)
+		}
+		if c := cardNamed(t, poolNamed(t, v, "pool-a"), "GPU-1"); !c.FullCardOnly {
+			t.Error("GPU-1 is not marked although the GPUPool lists it")
+		}
 	}
 }
 

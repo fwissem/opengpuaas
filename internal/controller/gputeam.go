@@ -19,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	toolscache "k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -70,6 +71,10 @@ type TeamPublisher struct {
 	// logged, so each is logged once) and the keys-changed notification.
 	readMu                                               sync.Mutex
 	badKeys, badDefault, badLevelKey, badLevels, badIdle string
+	// recorder emits the Warning about an old whole-card key; nil: no event.
+	// oldKeysLogged is the last set of such keys warned of (under readMu).
+	recorder      record.EventRecorder
+	oldKeysLogged string
 
 	debounce, resync, retryMax time.Duration
 	trigger                    chan struct{}
@@ -292,6 +297,7 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 		p.logBadKeys(ctx, "policy parameters: "+err.Error(), err)
 		return p.settings.Load() != nil
 	}
+	p.warnOldWholeCardKeys(ctx, cm.Data)
 	newDefault := p.parseNewPoolsDefault(ctx, cm.Data[teams.ParamNewPoolsDefault])
 	idle := p.parseIdleThreshold(ctx, cm.Data[usage.ParamIdleThreshold])
 	team, org := cm.Data[teams.ParamTeamLabel], cm.Data[teams.ParamOrgLabel]
@@ -331,6 +337,51 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 			"previousLevel", prev.Keys.Level, "previousLevels", prev.Levels)
 	}
 	return true
+}
+
+// Names of the old whole-card keys: before step 7f the cards reserved for
+// whole-card use were listed in the keys fullCardOnly.<pool> of the parameter
+// ConfigMap, which nothing reads any more.
+const (
+	oldWholeCardKeyPrefix = "fullCardOnly."
+	eventOldWholeCardKey  = "OldWholeCardKey"
+)
+
+// warnOldWholeCardKeys says, once per set of keys, that the parameter
+// ConfigMap still holds fullCardOnly.<pool> keys, which are ignored since
+// step 7f: a site upgraded from 0.1 would otherwise lose its reservations
+// silently. One error log line, and a Warning event on the GPUPool of each
+// pool that exists. The caller holds readMu.
+func (p *TeamPublisher) warnOldWholeCardKeys(ctx context.Context, data map[string]string) {
+	var keys []string
+	for k := range data {
+		if strings.HasPrefix(k, oldWholeCardKeyPrefix) {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	joined := strings.Join(keys, ",")
+	if joined == p.oldKeysLogged {
+		return
+	}
+	p.oldKeysLogged = joined
+	if len(keys) == 0 {
+		return
+	}
+	logf.FromContext(ctx).Error(errors.New("the keys are ignored: the cards they list are no longer reserved"),
+		"the policy parameters hold fullCardOnly.<pool> keys; copy each list into spec.wholeCardOnlyCards of the pool's GPUPool and remove the key",
+		"keys", truncatedList(keys, maxLoggedIDs))
+	if p.recorder == nil {
+		return
+	}
+	for _, k := range keys {
+		var gp v1alpha1.GPUPool
+		if err := p.reader.Get(ctx, client.ObjectKey{Name: strings.TrimPrefix(k, oldWholeCardKeyPrefix)}, &gp); err != nil {
+			continue
+		}
+		p.recorder.Eventf(&gp, corev1.EventTypeWarning, eventOldWholeCardKey,
+			"the policy parameters still hold %s, which is ignored: copy its list into spec.wholeCardOnlyCards of this GPUPool and remove the key", k)
+	}
 }
 
 // parseLevelKey reads the level label key on its own, checked against the

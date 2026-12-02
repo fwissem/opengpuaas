@@ -47,6 +47,7 @@ type pageData struct {
 	AdminT       *adminTeamsPage
 	AdminD       *adminTeamPage
 	AdminS       *adminSettingsPage
+	AdminN       *adminNamespacesPage
 	// WritesDisabled, set by renderStatus, is the banner shown while the
 	// public URL is not configured.
 	WritesDisabled string
@@ -70,7 +71,7 @@ func parsePages(files fs.FS) (map[string]*template.Template, error) {
 	pages := map[string]*template.Template{}
 	names := []string{
 		"inventory", "namespaces", "assign", "message", "confirm", "admin", "admin_fragmentation", "admin_pools",
-		"admin_teams", "admin_team", "admin_settings", "relogin", "signout", "help",
+		"admin_teams", "admin_team", "admin_settings", "admin_namespaces", "relogin", "signout", "help",
 	}
 	for _, name := range names {
 		t, err := template.ParseFS(files, "base.html", name+".html")

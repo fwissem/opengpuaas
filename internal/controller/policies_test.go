@@ -2499,7 +2499,7 @@ func TestViewAndAdminRoles(t *testing.T) {
 // gpupool-write-protection.
 const (
 	gpupoolStatusDenial = "the status of a GPUPool is written only by the GPU portal controller and cluster administrators"
-	gpupoolCreateDenial = "the GPU portal controller may create a GPUPool only for a pool it offers, switched on, without a display name, team quota, level, lifetime limit, owner or finalizer"
+	gpupoolCreateDenial = "the GPU portal controller may create a GPUPool only for a pool it offers, switched on, without a display name, team quota, level, lifetime limit, whole-card-only cards, owner or finalizer"
 )
 
 // TestPolicyGPUPoolWrites: admission reads GPUPool.status (sizes) and
@@ -2538,6 +2538,9 @@ func TestPolicyGPUPoolWrites(t *testing.T) {
 	lifetime := newPool(testPoolB, true, "")
 	lifetime.Spec.LifetimeLimit = resource.NewQuantity(0, resource.BinarySI)
 	wantDeniedWith(t, "controller creates a GPUPool with a lifetime limit", controller.Create(ctx, lifetime, dry), gpupoolCreateDenial)
+	cards := newPool(testPoolB, true, "")
+	cards.Spec.WholeCardOnlyCards = []string{testCardB1}
+	wantDeniedWith(t, "controller creates a GPUPool with cards reserved for whole-card use", controller.Create(ctx, cards, dry), gpupoolCreateDenial)
 	quota := newPool(testPoolB, true, "")
 	quota.Spec.TeamQuota = resource.NewQuantity(0, resource.BinarySI)
 	wantDeniedWith(t, "controller creates a GPUPool with a team quota", controller.Create(ctx, quota, dry), gpupoolCreateDenial)

@@ -517,31 +517,6 @@ func TestPolicyParamsControllerReadOnly(t *testing.T) {
 	}
 }
 
-// TestSizesPublisherMissingParams runs a publisher against a ConfigMap that
-// does not exist yet: the ConfigMap only marks cards for whole-card use, so
-// its absence means none is marked; the publication goes on, the absence is
-// logged once, and the ConfigMap, once created, is read and never written.
-func TestSizesPublisherMissingParams(t *testing.T) {
-	ctx := testCtx(t)
-	f := newStartFixture(t, nil)
-	for i := range 2 {
-		if err := f.p.publish(ctx); err != nil || !f.p.paramsMissing {
-			t.Fatalf("attempt %d without the ConfigMap: err=%v missing=%v, want no error and missing", i, err, f.p.paramsMissing)
-		}
-	}
-	data := map[string]string{"pools": "kept", "sizes.gone.example.com": "1Gi"}
-	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: f.key.Namespace, Name: f.key.Name}, Data: data}
-	if err := adminClient.Create(ctx, cm); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.p.publish(ctx); err != nil || f.p.paramsMissing {
-		t.Fatalf("with the ConfigMap: err=%v missing=%v", err, f.p.paramsMissing)
-	}
-	if got := f.data(t); !maps.Equal(got, data) {
-		t.Errorf("after a publication: data = %v, want it untouched %v", got, data)
-	}
-}
-
 // TestPolicyGPUReservationSizeUpdates covers the pool policy on UPDATE. The
 // CRD makes spec.memory and spec.pool immutable, so a changed size or pool is
 // refused by the schema before admission. Once an assignment is reserved, its

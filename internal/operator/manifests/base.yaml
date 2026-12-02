@@ -195,6 +195,21 @@ spec:
                 x-kubernetes-validations:
                 - message: teamQuota must be a non-negative quantity
                   rule: type(self) != int || self >= 0
+              wholeCardOnlyCards:
+                description: |-
+                  WholeCardOnlyCards are the cards of a Sliced pool reserved for
+                  whole-card use, by the value of the card attribute (--card-attribute)
+                  of each card. A reserved card takes only requests of its full size.
+                  A value that names no card of the pool is ignored (and logged).
+                  Portal administrators write it (the Pools page); a WholeCard pool
+                  holds none.
+                items:
+                  maxLength: 64
+                  pattern: ^[^\x00-\x1f\x7f,]+$
+                  type: string
+                maxItems: 64
+                type: array
+                x-kubernetes-list-type: set
             required:
             - default
             - deviceClassName
@@ -204,6 +219,9 @@ spec:
             - message: 'a pool opened by a service level is not a default pool: set
                 default to false'
               rule: '!has(self.level) || size(self.level) == 0 || !self.default'
+            - message: wholeCardOnlyCards applies to a Sliced pool only
+              rule: '!has(self.wholeCardOnlyCards) || size(self.wholeCardOnlyCards)
+                == 0 || !has(self.mode) || self.mode != ''WholeCard'''
           status:
             description: |-
               GPUPoolStatus is written only by the controller, from the ResourceSlices
@@ -1543,6 +1561,23 @@ metadata:
     app.kubernetes.io/component: portal
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-namespace-labeler
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - namespaces
+  verbs:
+  - get
+  - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/component: portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: opengpuaas-portal
 rules:
 - apiGroups:
@@ -1618,6 +1653,15 @@ rules:
   verbs:
   - list
   - create
+- apiGroups:
+  - admissionregistration.k8s.io
+  resourceNames:
+  - namespace-label-fence
+  resources:
+  - validatingadmissionpolicies
+  - validatingadmissionpolicybindings
+  verbs:
+  - get
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -2102,7 +2146,7 @@ spec:
         - --upstream-ca=/etc/proxy/upstream-ca/service-ca.crt
         - --client-id=opengpuaas
         - --client-secret-file=/etc/proxy/secrets/client_secret
-        - --scope=user:info user:check-access
+        - --scope=user:info user:check-access role:opengpuaas-namespace-labeler:*
         - --email-domain=*
         - --cookie-secret-file=/etc/proxy/secrets/session_secret
         - --cookie-name=opengpuaas
@@ -3034,11 +3078,11 @@ spec:
       != "CREATE" || (object.metadata.name in variables.pools && object.spec.enabled
       == true && (!has(object.spec.mode) || object.spec.mode == "Sliced") && (!has(object.spec.displayName)
       || object.spec.displayName == "") && !has(object.spec.teamQuota) && !has(object.spec.level)
-      && !has(object.spec.lifetimeLimit) && !has(object.metadata.ownerReferences)
-      && !has(object.metadata.finalizers))'
+      && !has(object.spec.lifetimeLimit) && !has(object.spec.wholeCardOnlyCards) &&
+      !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers))'
     message: the GPU portal controller may create a GPUPool only for a pool it offers,
-      switched on, without a display name, team quota, level, lifetime limit, owner
-      or finalizer
+      switched on, without a display name, team quota, level, lifetime limit, whole-card-only
+      cards, owner or finalizer
     reason: Forbidden
   - expression: '!variables.isPortal || variables.isStatus || variables.metadataKept'
     message: 'the GPU portal may not change the owner references or finalizers of
@@ -3455,6 +3499,77 @@ metadata:
     app.kubernetes.io/component: admission-policies
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: namespace-label-fence
+  namespace: opengpuaas
+spec:
+  failurePolicy: Fail
+  matchConditions:
+  - expression: has(request.userInfo.extra) && "scopes.authorization.openshift.io"
+      in request.userInfo.extra && request.userInfo.extra["scopes.authorization.openshift.io"].exists(s,
+      s.startsWith("role:opengpuaas-namespace-labeler:"))
+    name: labeler-scope
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - ""
+      apiVersions:
+      - v1
+      operations:
+      - UPDATE
+      resources:
+      - namespaces
+  validations:
+  - expression: '!(object.metadata.name in ["default", "openshift"] || object.metadata.name.startsWith("openshift-")
+      || object.metadata.name.startsWith("kube-"))'
+    message: a system namespace's labels are not changed from the portal
+    reason: Forbidden
+  - expression: |-
+      variables.newLabels.all(k, k in variables.keys ||
+
+        (k in variables.oldLabels && variables.oldLabels[k] == variables.newLabels[k])) &&
+      variables.oldLabels.all(k, k in variables.keys || k in variables.newLabels)
+    message: only the team, organisation and level labels may change with a portal
+      token
+  - expression: |-
+      variables.newAnnotations.all(k, k == "opengpuaas.io/trail" ||
+
+        (k in variables.oldAnnotations && variables.oldAnnotations[k] == variables.newAnnotations[k])) &&
+      variables.oldAnnotations.all(k, k == "opengpuaas.io/trail" || k in variables.newAnnotations)
+    message: only the trail annotation may change with a portal token
+  - expression: '(has(object.metadata.finalizers) ? object.metadata.finalizers : [])
+      == (has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : [])
+      && (has(object.metadata.ownerReferences) ? object.metadata.ownerReferences :
+      []) == (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences
+      : [])'
+    message: nothing but labels and the trail may change with a portal token
+  variables:
+  - expression: '"opengpuaas.io/team"'
+    name: teamLabel
+  - expression: '""'
+    name: organisationLabel
+  - expression: '"opengpuaas.io/level"'
+    name: levelLabel
+  - expression: '[variables.teamLabel, variables.organisationLabel, variables.levelLabel].filter(k,
+      k != "")'
+    name: keys
+  - expression: 'has(object.metadata.labels) ? object.metadata.labels : {}'
+    name: newLabels
+  - expression: 'has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}'
+    name: oldLabels
+  - expression: 'has(object.metadata.annotations) ? object.metadata.annotations :
+      {}'
+    name: newAnnotations
+  - expression: 'has(oldObject.metadata.annotations) ? oldObject.metadata.annotations
+      : {}'
+    name: oldAnnotations
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: pod-access-protection
   namespace: opengpuaas
 spec:
@@ -3724,6 +3839,20 @@ metadata:
     app.kubernetes.io/component: admission-policies
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: namespace-label-fence
+  namespace: opengpuaas
+spec:
+  policyName: namespace-label-fence
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: pod-access-protection
   namespace: opengpuaas
 spec:
@@ -3937,6 +4066,12 @@ scopeRestrictions:
 - literals:
   - user:info
   - user:check-access
+- clusterRole:
+    allowEscalation: false
+    namespaces:
+    - '*'
+    roleNames:
+    - opengpuaas-namespace-labeler
 ---
 apiVersion: route.openshift.io/v1
 kind: Route

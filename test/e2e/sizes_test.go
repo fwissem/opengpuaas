@@ -192,6 +192,11 @@ func setPoolSpec(t *testing.T, pool string, spec map[string]any) {
 			if gp.Spec.TeamQuota != nil {
 				restore[k] = gp.Spec.TeamQuota.String()
 			}
+		case "wholeCardOnlyCards":
+			restore[k] = nil
+			if len(gp.Spec.WholeCardOnlyCards) > 0 {
+				restore[k] = gp.Spec.WholeCardOnlyCards
+			}
 		case "level":
 			restore[k] = nil
 			if gp.Spec.Level != "" {

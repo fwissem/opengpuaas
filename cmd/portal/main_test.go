@@ -40,7 +40,7 @@ func TestFlagDefaults(t *testing.T) {
 		MetricsAddr:          "127.0.0.1:8082",
 		UserHeader:           "X-Forwarded-User",
 		TokenHeader:          "X-Forwarded-Access-Token",
-		RequiredScopes:       []string{"user:info", "user:check-access"},
+		RequiredScopes:       []string{"user:info", "user:check-access", "role:opengpuaas-namespace-labeler:*"},
 		IdentityCacheTTL:     60 * time.Second,
 		AdminClusterRole:     "opengpuaas-admin",
 		OAuthClient:          "opengpuaas",
