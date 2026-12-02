@@ -221,7 +221,7 @@ func TestUsage(t *testing.T) {
 	if err := pollOnce(t, p); err != nil {
 		t.Fatalf("poll: %v", err)
 	}
-	got = waitForAssignment(t, ga, "Idle True", func(g *v1alpha1.GPUReservation) bool {
+	waitForAssignment(t, ga, "Idle True", func(g *v1alpha1.GPUReservation) bool {
 		return hasCondition(g, v1alpha1.ConditionIdle, metav1.ConditionTrue, v1alpha1.ReasonNoActivity) &&
 			g.Status.Usage != nil && g.Status.Usage.IdleSince != nil
 	})
