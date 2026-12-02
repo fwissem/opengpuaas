@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"net/http"
 	"slices"
 	"strconv"
@@ -56,6 +55,8 @@ const (
 	kindGPUReservation = "GPUReservation"
 	kindGPUPool        = "GPUPool"
 	kindGPUTeam        = "GPUTeam"
+	// eventTimeout bounds the creation of an event once the write is made.
+	eventTimeout = 10 * time.Second
 	// historySize is the number of events the history shows.
 	historySize = 50
 	// eventPageSize bounds the events read for the history: one list call
@@ -117,33 +118,30 @@ func (s *Server) adminAudit(ctx context.Context, id auth.Identity, verb, resourc
 	if ref == nil {
 		return
 	}
+	// The write stands whatever happens to the request: the event is recorded
+	// even when the browser went away, within its own bound.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), eventTimeout)
+	defer cancel()
 	if err := s.recordEvent(ctx, ref, reason, msg); err != nil {
 		s.log.Warn("recording an event failed", "namespace", ref.Namespace, "object", ref.Name, "reason", reason, "error", err)
 	}
 }
 
-// errNoEventNamespace is why no event is recorded on a cluster-scoped object:
-// the portal does not know the application's namespace.
-var errNoEventNamespace = errors.New("the application's namespace is not known (--policy-params is empty)")
-
 // eventNamespace is where the event on ref lives: the object's namespace, or,
-// for a cluster-scoped object (GPUPool, GPUTeam), the application's namespace,
-// which is that of the policy parameters ConfigMap (--policy-params, whose
-// default the Deployment keeps: the Role that reads it is in that namespace).
-func (s *Server) eventNamespace(ref *corev1.ObjectReference) string {
+// for a cluster-scoped object (GPUPool, GPUTeam), the default namespace, as
+// client-go's event recorder does: the API server refuses an event whose
+// involved object has no namespace anywhere else.
+func eventNamespace(ref *corev1.ObjectReference) string {
 	if ref.Namespace != "" {
 		return ref.Namespace
 	}
-	return s.cfg.PolicyParams.Namespace
+	return metav1.NamespaceDefault
 }
 
 // recordEvent creates a Normal core event on the object ref, in
 // eventNamespace(ref).
 func (s *Server) recordEvent(ctx context.Context, ref *corev1.ObjectReference, reason, msg string) error {
-	ns := s.eventNamespace(ref)
-	if ns == "" {
-		return errNoEventNamespace
-	}
+	ns := eventNamespace(ref)
 	suffix := make([]byte, 4)
 	if _, err := rand.Read(suffix); err != nil {
 		return err
@@ -421,12 +419,10 @@ func (s *Server) assignmentEvents(ctx context.Context) ([]eventView, bool, error
 		return c.events, c.capped, nil
 	}
 	// The assignments' events in every namespace, and those of the Pools and
-	// Teams writes, which live in the application's namespace (GPUPool and
-	// GPUTeam are cluster-scoped); one bounded call each.
-	sources := []struct{ kind, ns string }{{kindGPUReservation, ""}}
-	if appNS := s.cfg.PolicyParams.Namespace; appNS != "" {
-		sources = append(sources, struct{ kind, ns string }{kindGPUPool, appNS}, struct{ kind, ns string }{kindGPUTeam, appNS})
-	}
+	// Teams writes, which live in the default namespace (GPUPool and GPUTeam
+	// are cluster-scoped); one bounded call each. Whoever may create events
+	// there may forge one: the source mark covers it.
+	sources := []struct{ kind, ns string }{{kindGPUReservation, ""}, {kindGPUPool, metav1.NamespaceDefault}, {kindGPUTeam, metav1.NamespaceDefault}}
 	var out []eventView
 	capped := false
 	for _, src := range sources {

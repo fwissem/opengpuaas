@@ -195,7 +195,7 @@ func TestAdminTeamFirstSaveCreatesTheGPUTeam(t *testing.T) {
 	if trail := trailOf(got); len(trail) != 1 || trail[0].Generation != 1 || trail[0].By != "root" {
 		t.Errorf("trail %+v on an object at generation %d", trail, got.Generation)
 	}
-	if len(s.kube.recorded) != 1 || s.kube.recorded[0].InvolvedObject.Kind != "GPUTeam" || s.kube.recorded[0].Namespace != "opengpuaas" ||
+	if len(s.kube.recorded) != 1 || s.kube.recorded[0].InvolvedObject.Kind != "GPUTeam" || s.kube.recorded[0].Namespace != "default" ||
 		s.kube.recorded[0].Reason != reasonAdminTeamSaved {
 		t.Errorf("events %+v", s.kube.recorded)
 	}

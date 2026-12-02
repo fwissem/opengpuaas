@@ -6,10 +6,12 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -110,7 +112,7 @@ func TestAdminPoolsSaveWritesTheSpecAndTheTrail(t *testing.T) {
 		t.Fatalf("events %+v", s.kube.recorded)
 	}
 	e := s.kube.recorded[0]
-	if e.Namespace != "opengpuaas" || e.InvolvedObject.Kind != "GPUPool" || e.InvolvedObject.Name != "pool-a" || e.InvolvedObject.Namespace != "" ||
+	if e.Namespace != "default" || e.InvolvedObject.Kind != "GPUPool" || e.InvolvedObject.Name != "pool-a" || e.InvolvedObject.Namespace != "" ||
 		e.Reason != reasonAdminPoolSaved || e.Type != corev1.EventTypeNormal || !strings.Contains(e.Message, "root") {
 		t.Errorf("event %+v", e)
 	}
@@ -282,5 +284,57 @@ func TestAdminPoolsShowAnEditMadeWithOc(t *testing.T) {
 	want := "changed outside the portal since " + s.clk.Now().UTC().Format(timeFormat)
 	if !strings.Contains(body, want) {
 		t.Errorf("the page lacks %q: %s", want, mainContent(body))
+	}
+}
+
+// poolEvent is an event of the Pools or Teams page about a cluster-scoped
+// object, in namespace ns.
+func poolEvent(ns, kind, name, reason string, source string, at time.Time) corev1.Event {
+	return corev1.Event{
+		ObjectMeta:     metav1.ObjectMeta{Namespace: ns, Name: name + "." + reason},
+		InvolvedObject: corev1.ObjectReference{Kind: kind, APIVersion: v1alpha1.GroupVersion.String(), Name: name},
+		Reason:         reason, Message: "by root", Type: corev1.EventTypeNormal, LastTimestamp: metav1.NewTime(at), Count: 1,
+		Source: corev1.EventSource{Component: source},
+	}
+}
+
+// TestAdminHistoryReadsPoolAndTeamEvents: the events of a GPUPool and a
+// GPUTeam live in the default namespace (the API server refuses one of a
+// cluster-scoped object elsewhere), and the history lists them with the
+// assignments' events; a forged one from another source is marked, one
+// in another namespace is not read.
+func TestAdminHistoryReadsPoolAndTeamEvents(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	now := s.clk.Now()
+	s.kube.events = []corev1.Event{
+		poolEvent("default", "GPUPool", "pool-a", "AdminPoolSaved", eventComponent, now),
+		poolEvent("default", "GPUTeam", "team-a", "AdminTeamSaved", "someone", now.Add(time.Second)),
+		poolEvent("opengpuaas", "GPUPool", "pool-b", "ElsewhereReason", eventComponent, now.Add(2*time.Second)),
+	}
+	body := s.do("GET", "/admin", "root").Body.String()
+	for _, want := range []string{"GPUPool pool-a", "AdminPoolSaved", "GPUTeam team-a", "AdminTeamSaved", "other source"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the history lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "ElsewhereReason") {
+		t.Error("the history reads events of a cluster-scoped object outside the default namespace")
+	}
+}
+
+// TestAdminEventOfAClusterScopedObjectIsValid: the fake refuses what the API
+// server refuses, so the event of a pool save is in default, naming no namespace.
+func TestAdminEventOfAClusterScopedObjectIsValid(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	s.adminPost(t, "/admin/pools/pool-a", "root", poolSave("7", "enabled", "on", "teamQuota", "5"), true)
+	if len(s.kube.recorded) != 1 || s.kube.recorded[0].Namespace != "default" || s.kube.recorded[0].InvolvedObject.Namespace != "" {
+		t.Fatalf("events %+v", s.kube.recorded)
+	}
+	ev := s.kube.recorded[0].DeepCopy()
+	ev.Namespace = "opengpuaas"
+	if err := s.kube.Create(t.Context(), ev); err == nil {
+		t.Error("the fake accepts an event of a cluster-scoped object in another namespace")
 	}
 }

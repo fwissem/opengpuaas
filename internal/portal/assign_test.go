@@ -223,13 +223,22 @@ func (k *fakeKube) List(_ context.Context, list client.ObjectList, opts ...clien
 		if o.Continue != "" {
 			start, _ = strconv.Atoi(o.Continue)
 		}
-		end := len(k.events)
+		events := k.events
+		if o.Namespace != "" {
+			events = nil
+			for _, e := range k.events {
+				if e.Namespace == o.Namespace {
+					events = append(events, e)
+				}
+			}
+		}
+		end := len(events)
 		if o.Limit > 0 && int64(end-start) > o.Limit {
 			end = start + int(o.Limit)
 			l.Continue = strconv.Itoa(end)
 		}
 		l.Items = nil
-		for _, e := range k.events[start:end] {
+		for _, e := range events[start:end] {
 			l.Items = append(l.Items, *e.DeepCopy())
 		}
 	default:
@@ -242,6 +251,14 @@ func (k *fakeKube) Create(_ context.Context, obj client.Object, opts ...client.C
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if ev, ok := obj.(*corev1.Event); ok {
+		// As the API server validates an event: it lives in its object's namespace,
+		// and an object that has none (cluster-scoped) has it in default or kube-system.
+		switch in := ev.InvolvedObject.Namespace; {
+		case in != "" && in != ev.Namespace:
+			return apierrors.NewInvalid(schema.GroupKind{Kind: "Event"}, ev.Name, field.ErrorList{field.Invalid(field.NewPath("involvedObject", "namespace"), in, "does not match event.namespace")})
+		case in == "" && ev.Namespace != metav1.NamespaceDefault && ev.Namespace != metav1.NamespaceSystem:
+			return apierrors.NewInvalid(schema.GroupKind{Kind: "Event"}, ev.Name, field.ErrorList{field.Invalid(field.NewPath("involvedObject", "namespace"), in, "not set: the event of a cluster-scoped object lives in default or kube-system")})
+		}
 		k.recorded = append(k.recorded, ev.DeepCopy())
 		return nil
 	}

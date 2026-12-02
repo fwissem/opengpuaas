@@ -13,6 +13,7 @@ import (
 	"time"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -158,6 +159,7 @@ func TestPortalAdminTeamsAndPools(t *testing.T) {
 		return cur.Spec.TeamQuota != nil && cur.Spec.TeamQuota.Cmp(want) == 0 && strings.HasPrefix(last, adminTestUser+": ") &&
 			strings.Contains(last, "team quota"), "teamQuota " + fmt.Sprint(cur.Spec.TeamQuota) + ", last trail entry " + last
 	})
+	waitForEvent(t, "GPUPool", pool, "AdminPoolSaved")
 	if code, _, page, err := portalDo(admin, http.MethodGet, host, "/admin/pools", nil); err != nil || code != http.StatusOK || !strings.Contains(string(page), "team quota 40 GB") {
 		t.Errorf("the Pools page does not show the change in its trail: %d (%v)", code, err)
 	}
@@ -194,6 +196,7 @@ func TestPortalAdminTeamsAndPools(t *testing.T) {
 		return p.Quota.Cmp(q) == 0 && p.NamespaceCaps[0].Namespace == nss[0] && p.NamespaceCaps[0].Memory.Cmp(c) == 0 &&
 			len(trailOf(t, gt)) == 1 && gt.Name == team, fmt.Sprintf("spec %+v trail %q", gt.Spec, gt.Annotations[annotationTrail])
 	})
+	waitForEvent(t, "GPUTeam", team, "AdminTeamSaved")
 	if code, _, page, err := portalDo(admin, http.MethodGet, host, teamPath, nil); err != nil || code != http.StatusOK || !strings.Contains(string(page), "Trail of team "+team) ||
 		!strings.Contains(textOfHTML(string(page)), adminTestUser) {
 		t.Errorf("the team page does not show its trail: %d (%v)", code, err)
@@ -280,4 +283,24 @@ func TestPortalCannotDeleteTeamsOrCreatePools(t *testing.T) {
 			t.Errorf("the portal may %s %s/%s: %s", c.verb, c.resource, c.subresource, sar.Status.Reason)
 		}
 	}
+}
+
+// waitForEvent waits for the event the portal records on a cluster-scoped
+// object after a write. The API server accepts it only in the default
+// namespace (the unit tests' fake enforces the same rule), so this is the
+// check that the event exists on a real cluster.
+func waitForEvent(t *testing.T, kind, name, reason string) {
+	t.Helper()
+	poll(t, time.Minute, "an event "+reason+" on "+kind+" "+name+" in the default namespace", func(ctx context.Context) (bool, string) {
+		var list corev1.EventList
+		if err := k8sClient.List(ctx, &list, client.InNamespace(metav1.NamespaceDefault)); err != nil {
+			return false, err.Error()
+		}
+		for _, e := range list.Items {
+			if e.InvolvedObject.Kind == kind && e.InvolvedObject.Name == name && e.Reason == reason && e.InvolvedObject.Namespace == "" {
+				return true, ""
+			}
+		}
+		return false, fmt.Sprintf("%d events in default, none of them", len(list.Items))
+	})
 }

@@ -115,8 +115,7 @@ type Config struct {
 	CardAttribute string
 	// PolicyParams is the parameter ConfigMap of gpureservation-policy, read
 	// for the cards reserved for whole-card use (the portal never writes
-	// it). The zero name turns the reading off. Its namespace is the
-	// application's, where the events of the Pools and Teams writes live.
+	// it). The zero name turns the reading off.
 	PolicyParams types.NamespacedName
 	// DefaultDuration is the duration the Assign form proposes, capped at
 	// the namespace's maximum.
