@@ -1,6 +1,7 @@
 package teams
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -19,6 +20,9 @@ type Levels []string
 // is a label value; an empty list, an empty item, a duplicate or more than
 // v1alpha1.MaxServiceLevels is an error.
 func ParseLevels(csv string) (Levels, error) {
+	if csv == "" {
+		return nil, errors.New("the levels parameter is not set")
+	}
 	var out Levels
 	for item := range strings.SplitSeq(csv, ",") {
 		name := strings.TrimSpace(item)
@@ -39,11 +43,14 @@ func ParseLevels(csv string) (Levels, error) {
 	return out, nil
 }
 
-// Rank is the position of a level, from 0 for the lowest; -1 for "" or a
+// NoRank is the rank of no level: "" or a level that is not configured.
+const NoRank = -1
+
+// Rank is the position of a level, from 0 for the lowest; NoRank for "" or a
 // level that is not configured.
 func (l Levels) Rank(name string) int {
 	if name == "" {
-		return -1
+		return NoRank
 	}
-	return slices.Index(l, name)
+	return slices.Index(l, name) // -1 (NoRank) when absent
 }

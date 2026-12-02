@@ -141,17 +141,33 @@ func TestParseLevels(t *testing.T) {
 			t.Errorf("ParseLevels(%q) = %v, %v; want %v", c.csv, got, err, c.want)
 		}
 	}
+	if _, err := ParseLevels(""); err == nil || err.Error() != "the levels parameter is not set" {
+		t.Errorf("ParseLevels(\"\") = %v, want the levels parameter is not set", err)
+	}
 }
 
 func TestRank(t *testing.T) {
 	l := Levels{"default", "gold", "premium"}
-	for name, want := range map[string]int{"default": 0, "gold": 1, "premium": 2, "": -1, "Gold": -1, "platinum": -1} {
+	for name, want := range map[string]int{"default": 0, "gold": 1, "premium": 2, "": NoRank, "Gold": NoRank, "platinum": NoRank} {
 		if got := l.Rank(name); got != want {
 			t.Errorf("Rank(%q) = %d, want %d", name, got, want)
 		}
 	}
-	if got := Levels(nil).Rank("default"); got != -1 {
-		t.Errorf("Rank with no levels = %d", got)
+	if got := Levels(nil).Rank("default"); got != NoRank || NoRank >= 0 {
+		t.Errorf("Rank with no levels = %d (NoRank %d)", got, NoRank)
+	}
+}
+
+// TestParseKeysClashNamesTheKey: the clash error says which key the level
+// key repeats.
+func TestParseKeysClashNamesTheKey(t *testing.T) {
+	if _, err := ParseKeys(teamKey, "", teamKey); err == nil ||
+		err.Error() != `the level label "example.com/team" is also the team label: they must differ` {
+		t.Errorf("ParseKeys(team, \"\", team) = %v", err)
+	}
+	if _, err := ParseKeys(teamKey, orgKey, orgKey); err == nil ||
+		err.Error() != `the level label "example.com/org" is also the organisation label: they must differ` {
+		t.Errorf("ParseKeys(team, org, org) = %v", err)
 	}
 }
 

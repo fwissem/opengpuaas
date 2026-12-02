@@ -73,8 +73,11 @@ func ParseKeys(team, org, level string) (Keys, error) {
 		if err := checkKey("level label", level); err != nil {
 			return Keys{}, err
 		}
-		if level == team || level == org {
-			return Keys{}, fmt.Errorf("the level label %q is also the team or organisation label: they must differ", level)
+		switch level {
+		case team:
+			return Keys{}, fmt.Errorf("the level label %q is also the team label: they must differ", level)
+		case org:
+			return Keys{}, fmt.Errorf("the level label %q is also the organisation label: they must differ", level)
 		}
 	}
 	return Keys{Team: team, Org: org, Level: level}, nil
