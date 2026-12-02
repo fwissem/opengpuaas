@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 
@@ -32,6 +33,8 @@ type Pool struct {
 	Default bool
 	// TeamQuota is the memory each team may hold; nil: no limit.
 	TeamQuota *resource.Quantity
+	// Mode is Sliced or WholeCard (an empty spec.mode is Sliced).
+	Mode v1alpha1.PoolMode
 	// Inventory is the pool's inventory; nil when its DeviceClass is missing
 	// or cannot be evaluated.
 	Inventory *inventory.Pool
@@ -80,7 +83,10 @@ func NewCatalog(listed []string, objs []v1alpha1.GPUPool, invs map[string]*inven
 }
 
 func newPool(name string, spec v1alpha1.GPUPoolSpec, inv *inventory.Pool) Pool {
-	p := Pool{Name: name, Enabled: spec.Enabled, Default: spec.Default, Inventory: inv}
+	p := Pool{Name: name, Enabled: spec.Enabled, Default: spec.Default, Inventory: inv, Mode: v1alpha1.PoolModeSliced}
+	if spec.WholeCard() {
+		p.Mode = v1alpha1.PoolModeWholeCard
+	}
 	if spec.TeamQuota != nil {
 		q := spec.TeamQuota.DeepCopy()
 		p.TeamQuota = &q
@@ -149,8 +155,20 @@ func (c *Catalog) Pool(name string) (Pool, bool) {
 // is not known. A nil catalog knows none.
 func (c *Catalog) DeviceName(pool, resourcePool, device string) (string, bool) {
 	p, ok := c.Pool(pool)
-	if !ok || p.Inventory == nil {
+	if !ok {
 		return "", false
+	}
+	card, size, ok := p.device(resourcePool, device)
+	if !ok {
+		return "", false
+	}
+	return p.DeviceLabel(card, size), true
+}
+
+// device finds a device of the pool and its card, as DeviceName does.
+func (p Pool) device(resourcePool, device string) (*inventory.Card, resource.Quantity, bool) {
+	if p.Inventory == nil {
+		return nil, resource.Quantity{}, false
 	}
 	var found *inventory.Card
 	var size resource.Quantity
@@ -161,15 +179,47 @@ func (c *Catalog) DeviceName(pool, resourcePool, device string) (string, bool) {
 				continue
 			}
 			if found != nil {
-				return "", false
+				return nil, resource.Quantity{}, false
 			}
 			found, size = card, m.Memory
 		}
 	}
-	if found == nil {
+	return found, size, found != nil
+}
+
+// DevicesName names the devices of one reservation, all in one driver's
+// resource pool: DeviceName for one device; for several, each a whole card,
+// "<short> #1 and #2, whole cards" ("#1, #2 and #3, ..."), in card order.
+// ok is false when a device is not known or is not a whole card.
+func (c *Catalog) DevicesName(pool, resourcePool string, devices []string) (string, bool) {
+	if len(devices) == 1 {
+		return c.DeviceName(pool, resourcePool, devices[0])
+	}
+	p, ok := c.Pool(pool)
+	if !ok || len(devices) == 0 {
 		return "", false
 	}
-	return p.DeviceLabel(found, size), true
+	numbers := make([]int, 0, len(devices))
+	for _, d := range devices {
+		card, size, ok := p.device(resourcePool, d)
+		if !ok || !isWholeCard(card, size) {
+			return "", false
+		}
+		numbers = append(numbers, p.CardNumber(card))
+	}
+	slices.Sort(numbers)
+	text := make([]string, len(numbers))
+	for i, n := range numbers {
+		text[i] = "#" + strconv.Itoa(n)
+	}
+	last := len(text) - 1
+	return fmt.Sprintf("%s %s and %s, whole cards", p.short, strings.Join(text[:last], ", "), text[last]), true
+}
+
+// isWholeCard tells that a device of the size is the whole card: the card's
+// full size on a card with a counter set (or a single sized device).
+func isWholeCard(card *inventory.Card, size resource.Quantity) bool {
+	return size.Cmp(card.FullSize) == 0 && (card.Capacity != nil || len(card.Members) == 1)
 }
 
 // compareAttribute orders cards by their card attribute: as numbers when the
@@ -190,7 +240,7 @@ func compareAttribute(a, b *inventory.Card) int {
 // counter set (or a single sized device), else "<short> #<n>, <size> slice".
 func (p Pool) DeviceLabel(card *inventory.Card, size resource.Quantity) string {
 	what := MemoryLabel(size) + " slice"
-	if size.Cmp(card.FullSize) == 0 && (card.Capacity != nil || len(card.Members) == 1) {
+	if isWholeCard(card, size) {
 		what = "whole card"
 	}
 	return fmt.Sprintf("%s #%d, %s", p.short, p.CardNumber(card), what)

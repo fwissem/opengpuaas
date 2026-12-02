@@ -198,6 +198,49 @@ func TestDeviceName(t *testing.T) {
 	}
 }
 
+// TestDevicesName: one device is named as DeviceName names it; several
+// whole cards of one reservation read "#1 and #2, whole cards", in card
+// order; an unknown device, or a slice among several, names nothing.
+func TestDevicesName(t *testing.T) {
+	const name = "gpu-c.example.com"
+	inv := poolOf("SIM-C-80GB", slicedCard("node-1", "gpu-0", "u0"), slicedCard("node-1", "gpu-1", "u1"),
+		slicedCard("node-1", "gpu-2", "u2"))
+	cat := NewCatalog([]string{name}, nil, map[string]*inventory.Pool{name: inv}, CatalogOptions{NewPoolsDefault: true})
+	for _, tt := range []struct {
+		devices []string
+		want    string
+		ok      bool
+	}{
+		{[]string{"gpu-1-full"}, "SIM-C-80GB #2, whole card", true},
+		{[]string{"gpu-1-full", "gpu-0-full"}, "SIM-C-80GB #1 and #2, whole cards", true},
+		{[]string{"gpu-2-full", "gpu-0-full", "gpu-1-full"}, "SIM-C-80GB #1, #2 and #3, whole cards", true},
+		{[]string{"gpu-0-full", "gpu-1-p0"}, "", false},
+		{[]string{"gpu-0-full", "nope"}, "", false},
+		{nil, "", false},
+	} {
+		got, ok := cat.DevicesName(name, "node-1", tt.devices)
+		if got != tt.want || ok != tt.ok {
+			t.Errorf("DevicesName(%v) = %q, %v; want %q, %v", tt.devices, got, ok, tt.want, tt.ok)
+		}
+	}
+}
+
+// TestPoolMode: the catalog carries the GPUPool's mode; an empty or missing
+// one is Sliced.
+func TestPoolMode(t *testing.T) {
+	const name = "gpu-c.example.com"
+	whole := obj(name, "", true)
+	whole.Spec.Mode = v1alpha1.PoolModeWholeCard
+	if p := one(t, []string{name}, []v1alpha1.GPUPool{whole}, nil, name); p.Mode != v1alpha1.PoolModeWholeCard {
+		t.Errorf("mode = %q, want WholeCard", p.Mode)
+	}
+	for _, objs := range [][]v1alpha1.GPUPool{nil, {obj(name, "", true)}} {
+		if p := one(t, []string{name}, objs, nil, name); p.Mode != v1alpha1.PoolModeSliced {
+			t.Errorf("mode = %q, want Sliced", p.Mode)
+		}
+	}
+}
+
 func TestCardNumbersIntegerAttribute(t *testing.T) {
 	const name = "gpu-a.example.com"
 	var cards []inventory.Card
