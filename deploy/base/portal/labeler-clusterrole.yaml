@@ -1,0 +1,24 @@
+# The role scope of the portal's tokens (decision 24, docs/architecture.md
+# section 4). The proxy asks for role:opengpuaas-namespace-labeler:* beside
+# user:info and user:check-access, and the OAuth client opengpuaas allows
+# exactly that, so a forwarded token can at most get and patch namespaces,
+# and only where its user's own RBAC already allows it (OpenShift authorizes
+# such a token as the user's rights intersected with this role). The policy
+# namespace-label-fence limits such a patch to the team, organisation and
+# level labels and the trail annotation.
+#
+# Bound to nobody, on purpose: it is a scope reference, not a grant. A
+# binding would give its subjects a namespace write right (preflight check
+# 16 would report them). The portal's ServiceAccount has no namespace write
+# right either; the portal writes the labels with the administrator's own
+# token.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: opengpuaas-namespace-labeler
+  labels:
+    app.kubernetes.io/component: portal
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "patch"]

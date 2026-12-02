@@ -36,6 +36,7 @@ const (
 
 // GPUPoolSpec is written by administrators.
 // +kubebuilder:validation:XValidation:rule="!has(self.level) || size(self.level) == 0 || !self.default",message="a pool opened by a service level is not a default pool: set default to false"
+// +kubebuilder:validation:XValidation:rule="!has(self.wholeCardOnlyCards) || size(self.wholeCardOnlyCards) == 0 || !has(self.mode) || self.mode != 'WholeCard'",message="wholeCardOnlyCards applies to a Sliced pool only"
 type GPUPoolSpec struct {
 	// DeviceClassName is the DeviceClass that groups the cards of the pool.
 	// +kubebuilder:validation:Required
@@ -102,8 +103,20 @@ type GPUPoolSpec struct {
 	// +kubebuilder:validation:XValidation:rule="type(self) != int || self >= 0",message="lifetimeLimit must be a non-negative quantity"
 	LifetimeLimit *resource.Quantity `json:"lifetimeLimit,omitempty"`
 
-	// Hooks of later steps, not built: WholeCardOnlyCards (step 7);
-	// PriceWeights (step 8).
+	// WholeCardOnlyCards are the cards of a Sliced pool reserved for
+	// whole-card use, by the value of the card attribute (--card-attribute)
+	// of each card. A reserved card takes only requests of its full size.
+	// A value that names no card of the pool is ignored (and logged).
+	// Portal administrators write it (the Pools page); a WholeCard pool
+	// holds none.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MaxLength=64
+	// +kubebuilder:validation:items:Pattern=`^[^\x00-\x1f\x7f,]+$`
+	WholeCardOnlyCards []string `json:"wholeCardOnlyCards,omitempty"`
+
+	// Hook of a later step, not built: PriceWeights (step 8).
 }
 
 // PoolMode is how a pool hands out its cards.

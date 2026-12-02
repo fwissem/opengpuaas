@@ -49,7 +49,7 @@ func main() {
 	flag.StringVar(&tolerations, "allocation-pod-tolerations", "",
 		"Comma-separated taint keys the allocation pod tolerates (operator Exists, every effect), for GPU nodes that are tainted, such as nvidia.com/gpu. The policy controller-restrictions-pods must list the same keys (variable allocationPodTolerationKeys). Empty: no toleration.")
 	flag.StringVar(&policyParams, "policy-params", controller.DefaultPolicyParams,
-		"ConfigMap (namespace/name) of the gpureservation-policy parameters, from which the controller reads the team label keys (teamLabel, organisationLabel; an assignment is admitted only in a namespace whose team label is set), the service levels and their Timed durations (levelLabel, levels, timedMaximum.<level>: the longest duration of a reservation at that level) and the cards reserved for whole-card use (keys fullCardOnly.<pool>, comma-separated card attribute values). Empty: the default team label key opengpuaas.io/team, and no card reserved.")
+		"ConfigMap (namespace/name) of the gpureservation-policy parameters, from which the controller reads the team label keys (teamLabel, organisationLabel; an assignment is admitted only in a namespace whose team label is set) and the service levels and their Timed durations (levelLabel, levels, timedMaximum.<level>: the longest duration of a reservation at that level). Empty: the default team label key opengpuaas.io/team.")
 	flag.StringVar(&cfg.Packing, "packing", controller.PackingLeastRemaining,
 		"How a claim steers the scheduler to a card: least-remaining (prefer the card with the least remaining capacity that can take the request, then any card) or none (any card).")
 	flag.BoolVar(&cfg.SerializePerPool, "serialize-per-pool", true,

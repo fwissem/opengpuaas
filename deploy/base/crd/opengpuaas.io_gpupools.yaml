@@ -181,6 +181,21 @@ spec:
                 x-kubernetes-validations:
                 - message: teamQuota must be a non-negative quantity
                   rule: type(self) != int || self >= 0
+              wholeCardOnlyCards:
+                description: |-
+                  WholeCardOnlyCards are the cards of a Sliced pool reserved for
+                  whole-card use, by the value of the card attribute (--card-attribute)
+                  of each card. A reserved card takes only requests of its full size.
+                  A value that names no card of the pool is ignored (and logged).
+                  Portal administrators write it (the Pools page); a WholeCard pool
+                  holds none.
+                items:
+                  maxLength: 64
+                  pattern: ^[^\x00-\x1f\x7f,]+$
+                  type: string
+                maxItems: 64
+                type: array
+                x-kubernetes-list-type: set
             required:
             - default
             - deviceClassName
@@ -190,6 +205,9 @@ spec:
             - message: 'a pool opened by a service level is not a default pool: set
                 default to false'
               rule: '!has(self.level) || size(self.level) == 0 || !self.default'
+            - message: wholeCardOnlyCards applies to a Sliced pool only
+              rule: '!has(self.wholeCardOnlyCards) || size(self.wholeCardOnlyCards)
+                == 0 || !has(self.mode) || self.mode != ''WholeCard'''
           status:
             description: |-
               GPUPoolStatus is written only by the controller, from the ResourceSlices
