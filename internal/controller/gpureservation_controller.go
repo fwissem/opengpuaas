@@ -1412,6 +1412,9 @@ func (r *GPUReservationReconciler) namespaceMaxDuration(ctx context.Context, ns 
 // TeamAccess or PoolEnabled condition says the renewal is pending.
 // Shortening always applies.
 func (r *GPUReservationReconciler) applyDuration(ctx context.Context, ga *v1alpha1.GPUReservation, ns *corev1.Namespace, renewable bool) (pending *time.Time) {
+	if ga.Spec.Duration == nil {
+		return nil // the CRD requires one; without it the expiry stays as it is
+	}
 	st := &ga.Status
 	expiry := func(bound time.Duration) metav1.Time {
 		return metav1.NewTime(ExpiresAt(ga.CreationTimestamp.Time, ga.Spec.Duration.Duration, bound).Truncate(time.Second))

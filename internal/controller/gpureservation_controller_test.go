@@ -1265,6 +1265,48 @@ func TestApplyDurationBounds(t *testing.T) {
 	}
 }
 
+// namespaceGetter serves one namespace; any other call panics (nil client).
+type namespaceGetter struct {
+	client.Client
+	ns corev1.Namespace
+}
+
+func (g namespaceGetter) Get(_ context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	*obj.(*corev1.Namespace) = *g.ns.DeepCopy()
+	return nil
+}
+
+// TestDurationAbsent: spec.duration is a pointer the CRD requires; a
+// reservation without one (never stored by the API server) is refused as not
+// positive by admit and leaves the expiry alone in applyDuration, never a
+// nil dereference.
+func TestDurationAbsent(t *testing.T) {
+	ns := corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{testTeamKey: "ns"}}}
+	r := &GPUReservationReconciler{
+		client:        namespaceGetter{ns: ns},
+		teamPublisher: NewTeamPublisher(nil, nil, types.NamespacedName{}),
+		recorder:      record.NewFakeRecorder(4),
+		cfg:           Config{MaxDuration: 168 * time.Hour, Pools: []string{testDeviceClass}},
+	}
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	ga := &v1alpha1.GPUReservation{
+		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", CreationTimestamp: metav1.NewTime(created)},
+		Spec:       v1alpha1.GPUReservationSpec{Pool: testDeviceClass},
+	}
+	reason, msg, err := r.admit(context.Background(), ga)
+	if err != nil || reason != v1alpha1.ReasonRejected || msg != "duration must be positive" {
+		t.Errorf("admit = %q, %q, %v; want Rejected, duration must be positive", reason, msg, err)
+	}
+	if pending := r.applyDuration(context.Background(), ga, &ns, true); pending != nil || ga.Status.ExpiresAt != nil {
+		t.Errorf("applyDuration without a duration: pending %v, expiry %v", pending, ga.Status.ExpiresAt)
+	}
+	at := metav1.NewTime(created.Add(time.Hour))
+	ga.Status.ExpiresAt = &at
+	if pending := r.applyDuration(context.Background(), ga, &ns, true); pending != nil || !ga.Status.ExpiresAt.Equal(&at) {
+		t.Errorf("applyDuration without a duration moved the expiry to %v", ga.Status.ExpiresAt)
+	}
+}
+
 // TestPoolSwitchedOff: an administrator switches a pool off. An assignment
 // already reserved keeps its device, with PoolEnabled=False, and is not
 // renewed; a new one (admission would refuse it; the suite binds the policy
