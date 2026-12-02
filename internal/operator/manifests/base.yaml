@@ -2999,6 +2999,17 @@ spec:
     message: the finalizer opengpuaas.io/release is managed by the GPU portal controller
       and cannot be removed
     reason: Forbidden
+  - expression: '!variables.approvalChanged || variables.isClusterAdmin || (!variables.isCreate
+      && variables.isPortal)'
+    message: only an administrator approves or refuses a Lifetime request, through
+      the portal
+    reason: Forbidden
+  - expression: '!variables.approvalChanged || variables.isPortal || !has(object.spec.approval)
+      || object.spec.approval.by == request.userInfo.username'
+    message: spec.approval.by must be your own user name
+    messageExpression: '"spec.approval.by must be your own user name (" + request.userInfo.username
+      + ")"'
+    reason: Forbidden
   variables:
   - expression: request.operation == "CREATE"
     name: isCreate
