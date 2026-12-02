@@ -574,6 +574,21 @@ func TestAssignRefusals(t *testing.T) {
 	}
 }
 
+// TestAssignLevelKeyValidated (review code-review 7, Go L4): the level is
+// read under a validated level key; one equal to the team key is refused,
+// so a team value that happens to name a level gives no level.
+func TestAssignLevelKeyValidated(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	s.kube.params.Data[teams.ParamLevelLabel] = teams.DefaultTeamKey
+	s.kube.params.Data[teams.ParamLevels] = "default,gold,team-b"
+	s.kube.params.Data["timedDefault.team-b"], s.kube.params.Data["timedMaximum.team-b"] = "5h", "5h"
+	body := s.do("GET", "/assign?pool=pool-a", "alice").Body.String()
+	if strings.Contains(body, "at most 5h") {
+		t.Errorf("the team label was read as the level:\n%s", body)
+	}
+}
+
 // TestAssignLevelMaximum (replaces TestAssignNamespaceMaximum, the namespace
 // annotation): the form proposes the default of the namespace's level and
 // refuses a duration over its maximum, in reservation.Admit's words.
