@@ -181,6 +181,8 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeAdminTeam:            s.handleAdminTeamPage,
 		routeAdminSettings:        s.handleAdminSettingsPage,
 		routeAdminSettingsPreview: s.handleAdminSettingsPreview,
+		routeAdminApprovals:       s.handleAdminApprovalsPage,
+		routeAdminLifetime:        s.handleAdminLifetimeConfirm,
 		routeAdminNamespaces:      s.handleAdminNamespacesPage,
 	}
 	// Every state-changing route, each through s.mutating (s.mutatingAdmin
@@ -189,6 +191,8 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		http.MethodPost + " " + routeAssign:      s.mutating(s.handleAssign),
 		http.MethodPost + " " + routeRelease:     s.mutating(s.handleRelease),
 		http.MethodPost + " " + routeRenew:       s.mutating(s.handleRenew),
+		http.MethodPost + " " + routeExtend:      s.mutating(s.handleExtend),
+		http.MethodPost + " " + routeLifetime:    s.mutating(s.handleLifetime),
 		http.MethodPost + " " + routeSignOut:     s.mutating(s.handleSignOut),
 		http.MethodPost + " " + routeAdminRenew:  s.mutatingAdmin(s.handleAdminRenew),
 		http.MethodPost + " " + routeAdminDelete: s.mutatingAdmin(s.handleAdminDelete),
@@ -199,6 +203,11 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		http.MethodPost + " " + routeAdminTeamPoolReset: s.mutatingAdmin(s.handleAdminTeamPoolReset),
 		http.MethodPost + " " + routeAdminTeamPoolsOff:  s.mutatingAdmin(s.handleAdminTeamPoolsOff),
 		http.MethodPost + " " + routeAdminTeamPoolsOn:   s.mutatingAdmin(s.handleAdminTeamPoolsOn),
+		// The Approvals page and the direct switch: spec.approval (and kind)
+		// of a GPUReservation, by the portal for the administrator.
+		http.MethodPost + " " + routeAdminApprove:  s.mutatingAdmin(s.handleAdminApprove),
+		http.MethodPost + " " + routeAdminRefuse:   s.mutatingAdmin(s.handleAdminRefuse),
+		http.MethodPost + " " + routeAdminLifetime: s.mutatingAdmin(s.handleAdminMakeLifetime),
 		// The Namespaces page: a namespace's labels, written with the
 		// administrator's own token (decision 24).
 		http.MethodPost + " " + routeAdminNamespace: s.mutatingAdmin(s.handleAdminNamespaceSave),

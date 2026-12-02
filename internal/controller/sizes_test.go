@@ -226,7 +226,7 @@ func TestAssignmentNoCapacityThenRelease(t *testing.T) {
 	blockerClaim(t, ns, "blocker-card-1", "gpu-1-full")
 
 	ga := createAssignment(t, ns, "waits", time.Hour, onPool(testPoolB, "40Gi"))
-	waitNoCapacity(t, ga, "no free 40Gi device in pool "+testPoolB+" (4 of 4 in use); the assignment waits for a release")
+	waitNoCapacity(t, ga, "Pool "+testPoolB+" is full, contact the administrator. No free 40Gi device in pool "+testPoolB+" (4 of 4 in use); the assignment waits for a release")
 
 	if err := k8sClient.Delete(testCtx(t), first); err != nil {
 		t.Fatalf("delete claim: %v", err)
@@ -245,11 +245,11 @@ func TestAssignmentNoCapacityFromCounters(t *testing.T) {
 	blockerClaim(t, ns, "full-card-1", "gpu-1-full")
 
 	ga := createAssignment(t, ns, "partition", time.Hour, onPool(testPoolB, "40Gi"))
-	waitNoCapacity(t, ga, "no free 40Gi device in pool "+testPoolB+" (4 of 4 in use); the assignment waits for a release")
+	waitNoCapacity(t, ga, "Pool "+testPoolB+" is full, contact the administrator. No free 40Gi device in pool "+testPoolB+" (4 of 4 in use); the assignment waits for a release")
 
 	// A second 80Gi request waits too: the full devices are taken.
 	ga80 := createAssignment(t, ns, "full", time.Hour, onPool(testPoolB, "80Gi"))
-	waitNoCapacity(t, ga80, "no free 80Gi device in pool "+testPoolB+" (2 of 2 in use); the assignment waits for a release")
+	waitNoCapacity(t, ga80, "Pool "+testPoolB+" is full, contact the administrator. No free 80Gi device in pool "+testPoolB+" (2 of 2 in use); the assignment waits for a release")
 
 	// Both would be let through by the release below: claims not yet
 	// allocated are not counted, so only one waiter is kept.
@@ -318,7 +318,7 @@ func TestUnknownSizeAndNoCapacityMessages(t *testing.T) {
 	if got, want := unknownSizeMessage(&inventory.Pool{Name: "p"}, resource.MustParse("20Gi")), "pool p does not offer 20Gi; sizes: none"; got != want {
 		t.Errorf("without sizes: %q, want %q", got, want)
 	}
-	if got, want := noCapacityMessage(pool, resource.MustParse("20Gi")), "no free 20Gi device in pool p (4 of 4 in use); the assignment waits for a release"; got != want {
+	if got, want := noCapacityMessage(pool, resource.MustParse("20Gi")), "Pool p is full, contact the administrator. No free 20Gi device in pool p (4 of 4 in use); the assignment waits for a release"; got != want {
 		t.Errorf("noCapacityMessage = %q, want %q", got, want)
 	}
 }

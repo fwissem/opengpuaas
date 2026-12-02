@@ -4,10 +4,11 @@
   <h1>Admin view</h1>
   <p class="muted">The GPU pools of the cluster: who may use them, and how much. A pool is a DeviceClass that selects one product name; its sizes always come from the driver. The controller creates a pool's object, the portal changes its settings and never creates or deletes one.</p>
 </div>
-{{template "adminnav" .AdminSection}}
+{{template "adminnav" .}}
 {{with .AdminP}}
 {{$csrf := $.CSRF}}{{$field := $.CSRFField}}
 <div class="alert alert-info" role="status">{{if .NewPoolsKnown}}New pools are {{if .NewPoolsDefault}}default{{else}}not default{{end}}. {{if .NewPoolsDefault}}A pool the controller detects on the cluster starts open to every team.{{else}}A pool the controller detects on the cluster starts closed: no team can use it until it is granted on the Teams page.{{end}}{{else}}Whether new pools are default cannot be read now.{{end}} This is a setting of the installation: see the <a href="/admin/settings">Settings</a> page.</div>
+{{if .LevelsProblem}}<div class="alert alert-warning" role="status">{{.LevelsProblem}}</div>{{end}}
 {{range .Rows}}{{if not .Enabled}}<div class="alert alert-warning" role="status">Pool {{.Title}} is disabled. Its running reservations are not stopped; new reservations and renewals on it are refused for every team.</div>
 {{end}}{{end}}
 {{range .Rows}}{{if .SharingAlert}}<div class="alert alert-danger" role="status">Sharing is not safe in pool {{.Title}}: {{.SharingAlert}}. Slices shared between teams must be MIG slices only; see the preflight check 17 and the sharing policy in the architecture document.</div>
@@ -15,13 +16,13 @@
 <section class="card" id="pools">
   <div class="card-title"><h2>Pools</h2></div>
   <table class="table" id="pool-list">
-    <thead><tr><th scope="col">Pool</th><th scope="col">Default</th><th scope="col">Enabled</th><th scope="col">Quota per team</th><th scope="col">Sizes</th><th scope="col">Cards</th></tr></thead>
+    <thead><tr><th scope="col">Pool</th><th scope="col">Service level</th><th scope="col">Enabled</th><th scope="col">Quota per team</th><th scope="col">Sizes</th><th scope="col">Cards</th></tr></thead>
     <tbody>
     {{range .Rows}}
       <tr>
         <th scope="row"><a href="#pool-{{.Name}}">{{.Title}}</a>
           <details><summary>Raw names</summary><dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Name}}</code></dd>{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}</dl></details></th>
-        <td>{{if .Default}}<span class="label label-green">Default</span> <span class="muted">open to every team</span>{{else}}<span class="label">Not default</span> <span class="muted">granted team by team</span>{{end}}</td>
+        <td>{{if .Default}}<span class="label label-green">Default</span> <span class="muted">open to every team</span>{{else if .Level}}<span class="label label-purple">Level {{.Level}}</span> <span class="muted">that level and above</span>{{else}}<span class="label">Not default</span> <span class="muted">granted team by team</span>{{end}}</td>
         <td>{{if .Enabled}}<span class="label label-green">Enabled</span>{{else}}<span class="label">Disabled</span>{{end}}</td>
         <td>{{.QuotaText}}</td>
         <td>{{range $i, $s := .Sizes}}{{if $i}}, {{end}}{{$s.Memory}}{{else}}<span class="muted">none published</span>{{end}} <span class="muted">from the driver</span></td>
@@ -59,6 +60,8 @@
   {{end}}
   {{if .Exists}}
   {{if .Changed}}<div class="alert alert-warning" role="status">The settings were changed outside the portal since {{.ChangedSince}} (the object's generation is past the last entry of the trail): the form shows what is set now.</div>{{end}}
+  {{if .NoLifetime}}<div class="alert alert-warning" role="status" id="nolifetime-{{.Name}}">No Lifetime is activated on this pool until you choose a limit: the lifetime limit per team is 0. Lifetime requests keep running as Timed meanwhile.</div>{{end}}
+  {{if .BelowLevel}}<div class="alert alert-warning" role="status">{{.BelowLevel}} reservation{{if eq .BelowLevel 1}} on this pool is below the level {{.Level}}: it keeps{{else}}s on this pool are below the level {{.Level}}: they keep{{end}} running and cannot be extended.</div>{{end}}
   <h4>Settings of {{.Title}}</h4>
   <form method="post" action="/admin/pools/{{.Name}}" class="form">
     <input type="hidden" name="{{$field}}" value="{{$csrf}}">
@@ -73,10 +76,18 @@
       <label for="enabled-{{.Name}}">Pool enabled</label>
       <p class="muted">Switching a pool off stops no running reservation: new reservations and renewals are refused.</p>
     </div>
-    <div class="field choice">
-      <input type="checkbox" id="default-{{.Name}}" name="default" value="on"{{if .Default}} checked{{end}}>
-      <label for="default-{{.Name}}">Open to every team (default pool)</label>
-      <p class="muted">On: every team may use the pool without any action. Off: only the teams it is granted to (Teams page).</p>
+    <div class="field">
+      <label for="serviceLevel-{{.Name}}">Service level</label>
+      <select id="serviceLevel-{{.Name}}" name="serviceLevel">
+        {{range .ServiceLevels}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Text}}</option>
+        {{end}}
+      </select>
+      <p class="muted">Default pool: every namespace with a level may use it. A level: namespaces at that level and above. Grant only: the teams it is granted to on the Teams page. A grant opens a pool whatever the level. Levels are settings of the installation (Settings page).</p>
+    </div>
+    <div class="field">
+      <label for="lifetimeLimit-{{.Name}}">Lifetime limit per team (GB of GPU memory)</label>
+      <input type="text" inputmode="numeric" id="lifetimeLimit-{{.Name}}" name="lifetimeLimit" value="{{.LifetimeField}}" size="8" maxlength="12" placeholder="0"{{if .NoLifetime}} aria-describedby="nolifetime-{{.Name}}"{{end}}>
+      <p class="muted">What each team's active Lifetime reservations may hold in the pool, inside its quota, unless its own settings differ. Empty means 0. Whole GB, at most 1048576.</p>
     </div>
     <div class="field">
       <label for="mode-{{.Name}}">Mode</label>

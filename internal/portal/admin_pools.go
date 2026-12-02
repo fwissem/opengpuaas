@@ -339,6 +339,8 @@ type adminPoolsPage struct {
 	// (the controller's), so a list built from the portal's would replace
 	// the controller's with another one.
 	PoolsProblem string
+	// LevelsProblem says that the service levels cannot be read now.
+	LevelsProblem string
 }
 
 func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
@@ -350,7 +352,8 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page := &adminPoolsPage{Pools: s.cfg.Pools}
-	params := s.policyParams(r.Context())
+	data, perr := s.readParams(r.Context())
+	params := s.paramsOrNil(data, perr)
 	if params == nil {
 		page.PoolsProblem = "The pools of the policy parameters cannot be read, so the portal cannot tell that its pools are the controller's: no allowlist is shown."
 	} else if controllerPools := controller.ParsePools(params["pools"]); !slices.Equal(controllerPools, s.cfg.Pools) {
@@ -388,14 +391,53 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 		s.refuseUnavailable(w, r)
 		return
 	}
-	page.Rows = poolRows(inv, objs.Items, reservations.Items)
-	data, ok := s.adminPage(w, r, id, "pools")
+	levels, lerr := teams.ParseLevels(params[teams.ParamLevels])
+	if params == nil || lerr != nil {
+		page.LevelsProblem = "The service levels cannot be read now: the service level offers the default pool, grant only and each pool's current level."
+	}
+	page.Rows = poolRows(inv, objs.Items, reservations.Items, levels)
+	if keys, err := s.keysOf(data, perr); err == nil {
+		s.countBelowLevel(r.Context(), inv, page.Rows, keys, levels)
+	}
+	pd, ok := s.adminPage(w, r, id, "pools")
 	if !ok {
 		return
 	}
 	page.Models = append([]unpooledModel{}, models...)
-	data.AdminP = page
-	s.render(w, r, "admin_pools", data)
+	pd.AdminP = page
+	s.render(w, r, "admin_pools", pd)
+}
+
+// countBelowLevel counts, for each pool opened by a level, the reservations
+// that hold memory on it in a namespace at a lower configured level: they
+// keep running and cannot be extended. One list of the namespaces, only when
+// a pool has a level.
+// shortcut: a grant to the team opens the pool whatever the level, which is
+// not looked at here; the controller's PoolAccess on each reservation is exact.
+func (s *Server) countBelowLevel(ctx context.Context, inv *InventoryView, rows []poolAdmin, keys teams.Keys, levels teams.Levels) {
+	if !slices.ContainsFunc(rows, func(p poolAdmin) bool { return levels.Rank(p.Level) >= 0 }) {
+		return
+	}
+	list := namespaceMetadata()
+	if err := s.kube.List(ctx, list); err != nil {
+		s.log.Warn("listing the namespaces failed: the reservations below a pool's level are not counted", "error", err)
+		return
+	}
+	rank := make(map[string]int, len(list.Items))
+	for _, n := range list.Items {
+		rank[n.Name] = levels.Rank(keys.LevelOf(n.Labels))
+	}
+	for i := range rows {
+		want := levels.Rank(rows[i].Level)
+		if want < 0 {
+			continue
+		}
+		for _, h := range inv.quotaHeld[rows[i].Name] {
+			if r, ok := rank[h.Namespace]; ok && r >= 0 && r < want {
+				rows[i].BelowLevel++
+			}
+		}
+	}
 }
 
 // poolAdmin is a listed pool on the pools page: what the inventory knows of
@@ -417,6 +459,15 @@ type poolAdmin struct {
 	// mode leaves as they are.
 	WholeCard bool
 	Holding   int
+	// Level is the level that opens the pool; ServiceLevels the select's
+	// options. LifetimeField is the form's value of the lifetime limit per
+	// team, NoLifetime tells that it is absent or 0 (no Lifetime is
+	// activated), BelowLevel counts the reservations below the level.
+	Level         string
+	ServiceLevels []levelOption
+	LifetimeField string
+	NoLifetime    bool
+	BelowLevel    int
 	// Reserve are the boxes of the cards reserved for whole-card use.
 	Reserve []reserveBox
 	Sizes   []SizeView
@@ -441,9 +492,68 @@ func sharingAlert(o *v1alpha1.GPUPool) string {
 	return ""
 }
 
+// levelOption is an option of the service level select.
+type levelOption struct {
+	Value, Text string
+	Selected    bool
+}
+
+// The values of the service level select: a level is levelPrefix and its
+// name (a label value never holds ":").
+const (
+	formServiceLevel  = "serviceLevel"
+	formLifetimeLimit = "lifetimeLimit"
+	serviceDefault    = "pool:default"
+	serviceGrant      = "pool:grant"
+	levelPrefix       = "level:"
+)
+
+var errServiceLevel = fmt.Errorf("the service level is the default pool, a configured level or grant only")
+
+// serviceLevels are the options of the select for a pool at isDefault and
+// level: the default pool, each configured level, a level set with oc that is
+// not configured (kept selected, so a save does not change it), grant only.
+func serviceLevels(isDefault bool, level string, levels teams.Levels) []levelOption {
+	opts := []levelOption{{Value: serviceDefault, Text: "Default pool (every level)", Selected: isDefault}}
+	for _, l := range levels {
+		opts = append(opts, levelOption{Value: levelPrefix + l, Text: "Level " + l + " and above", Selected: l == level})
+	}
+	if level != "" && !slices.Contains(levels, level) {
+		opts = append(opts, levelOption{Value: levelPrefix + level, Text: level + " (not configured: grant only)", Selected: true})
+	}
+	return append(opts, levelOption{Value: serviceGrant, Text: "Grant only", Selected: !isDefault && level == ""})
+}
+
+// parseServiceLevel reads the select: default and level together. A level
+// must be configured, or be the pool's current one.
+func parseServiceLevel(v string, levels teams.Levels, current string) (isDefault bool, level string, err error) {
+	switch v {
+	case serviceDefault:
+		return true, "", nil
+	case serviceGrant:
+		return false, "", nil
+	}
+	if l, ok := strings.CutPrefix(v, levelPrefix); ok && l != "" && (slices.Contains(levels, l) || l == current) {
+		return false, l, nil
+	}
+	return false, "", errServiceLevel
+}
+
+// serviceText is a pool's service level in words, for the trail.
+func serviceText(isDefault bool, level string) string {
+	switch {
+	case isDefault:
+		return "default pool"
+	case level != "":
+		return "level " + level
+	}
+	return "grant only"
+}
+
 // poolRows are the listed pools of inv, in list order, with their GPUPool in
-// objs and the count of their reservations that hold devices.
-func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alpha1.GPUReservation) []poolAdmin {
+// objs, the count of their reservations that hold devices, and the service
+// level select over the configured levels.
+func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alpha1.GPUReservation, levels teams.Levels) []poolAdmin {
 	rows := make([]poolAdmin, 0, len(inv.Pools))
 	for _, pv := range inv.Pools {
 		cp, _ := inv.catalog.Pool(pv.Name)
@@ -462,11 +572,14 @@ func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alph
 			row.Exists, row.DisplayName, row.Version = true, o.Spec.DisplayName, o.ResourceVersion
 			row.Enabled, row.Default, row.WholeCard = o.Spec.Enabled, o.Spec.Default, o.Spec.IsWholeCard()
 			row.QuotaField, row.QuotaText = gbField(o.Spec.TeamQuota), gbText(o.Spec.TeamQuota)
+			row.Level, row.LifetimeField = o.Spec.Level, gbField(o.Spec.LifetimeLimit)
 			row.Reserve = reserveBoxes(pv.Cards, o.Spec.WholeCardOnlyCards)
 			row.Trail = trailRows(o)
 			row.ChangedSince, row.Changed = changedOutside(o)
 			row.SharingAlert = sharingAlert(o)
 		}
+		row.NoLifetime = row.LifetimeField == "" || row.LifetimeField == "0"
+		row.ServiceLevels = serviceLevels(row.Default, row.Level, levels)
 		rows = append(rows, row)
 	}
 	return rows
@@ -536,6 +649,14 @@ func gbText(q *resource.Quantity) string {
 	return q.String()
 }
 
+// lifetimeText is a lifetime limit in words: absent is 0.
+func lifetimeText(q *resource.Quantity) string {
+	if q == nil {
+		return "0 GB (none chosen)"
+	}
+	return gbText(q)
+}
+
 const maxDisplayNameChars = 64
 
 // errDisplayName is the refusal of a display name.
@@ -546,15 +667,25 @@ var errDisplayName = fmt.Errorf(
 // valid UTF-8, no control character, no formatting character (zero width,
 // direction marks).
 func validDisplayName(v string) error {
-	if !utf8.ValidString(v) || utf8.RuneCountInString(v) > maxDisplayNameChars {
+	if !plainText(v, maxDisplayNameChars) {
 		return errDisplayName
+	}
+	return nil
+}
+
+// plainText tells whether v is valid UTF-8 of at most limit characters, with
+// no control character and no formatting character (zero width, direction
+// marks, line and paragraph separators).
+func plainText(v string, limit int) bool {
+	if !utf8.ValidString(v) || utf8.RuneCountInString(v) > limit {
+		return false
 	}
 	for _, r := range v {
 		if invisibleRune(r) {
-			return errDisplayName
+			return false
 		}
 	}
-	return nil
+	return true
 }
 
 // errMode is the refusal of a mode that does not exist.
@@ -596,7 +727,6 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 	next := gp.DeepCopy()
 	next.Spec.DisplayName = strings.TrimSpace(r.PostForm.Get(formDisplayName))
 	next.Spec.Enabled = r.PostForm.Get(formEnabled) != ""
-	next.Spec.Default = r.PostForm.Get(formDefault) != ""
 	var err error
 	if err = validDisplayName(next.Spec.DisplayName); err == nil {
 		next.Spec.TeamQuota, err = parseGBKeep(r.PostForm.Get(formTeamQuota), gp.Spec.TeamQuota)
@@ -609,6 +739,30 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 		next.Spec.Mode = mode
 	default:
 		err = errMode
+	}
+	// The service level and the lifetime limit: a field the form does not
+	// send leaves the value as it is.
+	if v, ok := r.PostForm[formServiceLevel]; ok && err == nil {
+		var levels teams.Levels
+		if strings.HasPrefix(v[0], levelPrefix) {
+			// A level is checked against the configured ones: unreadable, the
+			// save waits (503), never a refusal of the value.
+			data, rerr := s.readParams(r.Context())
+			if rerr == nil {
+				levels, rerr = teams.ParseLevels(data[teams.ParamLevels])
+			}
+			if rerr != nil {
+				s.log.Error("the service levels cannot be read", "pool", name, "error", rerr)
+				s.refuseUnavailable(w, r)
+				return
+			}
+		}
+		next.Spec.Default, next.Spec.Level, err = parseServiceLevel(v[0], levels, gp.Spec.Level)
+	}
+	if _, ok := r.PostForm[formLifetimeLimit]; ok && err == nil {
+		if next.Spec.LifetimeLimit, err = parseGBKeep(r.PostForm.Get(formLifetimeLimit), gp.Spec.LifetimeLimit); err != nil {
+			err = fmt.Errorf("the lifetime limit: %w", err)
+		}
 	}
 	if err == nil {
 		err = applyReservedCards(next, r.PostForm)
@@ -648,11 +802,14 @@ func poolChange(pool string, old, next v1alpha1.GPUPoolSpec) string {
 	if old.Enabled != next.Enabled {
 		parts = append(parts, "enabled "+strconv.FormatBool(next.Enabled))
 	}
-	if old.Default != next.Default {
-		parts = append(parts, "default "+strconv.FormatBool(next.Default))
+	if old.Default != next.Default || old.Level != next.Level {
+		parts = append(parts, "service level "+serviceText(next.Default, next.Level)+" (was "+serviceText(old.Default, old.Level)+")")
 	}
 	if !equality.Semantic.DeepEqual(old.TeamQuota, next.TeamQuota) {
 		parts = append(parts, "team quota "+gbText(next.TeamQuota)+" (was "+gbText(old.TeamQuota)+")")
+	}
+	if !equality.Semantic.DeepEqual(old.LifetimeLimit, next.LifetimeLimit) {
+		parts = append(parts, "lifetime limit "+lifetimeText(next.LifetimeLimit)+" (was "+lifetimeText(old.LifetimeLimit)+")")
 	}
 	if old.Mode != next.Mode {
 		parts = append(parts, fmt.Sprintf("mode %s (was %s)", next.Mode, cmp.Or(old.Mode, v1alpha1.PoolModeSliced)))

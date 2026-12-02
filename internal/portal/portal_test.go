@@ -217,6 +217,7 @@ func fixture() (*fakeReader, *fakeSAR) {
 		{"group:portal-admins", auth.AdminVerb, auth.APIGroup, "gpureservations", "admin", ""},
 		{"group:team-b-devs", "create", auth.APIGroup, "gpureservations", "", "team-b"},
 		{"group:team-b-devs", "patch", auth.APIGroup, "gpureservations", "", "team-b"},
+		{"group:team-b-devs", "update", auth.APIGroup, "gpureservations", "", "team-b"},
 		{"group:team-b-devs", "delete", auth.APIGroup, "gpureservations", "", "team-b"},
 		{"group:team-b-devs", "list", auth.APIGroup, "gpureservations", "", "team-b"},
 		{"group:team-b-devs", "get", auth.APIGroup, "gpureservations", "", "team-b"},

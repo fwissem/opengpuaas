@@ -384,8 +384,8 @@ func TestTeamAccessUnknownNotice(t *testing.T) {
 	if !strings.Contains(body, "team access cannot be checked now; renewal held") {
 		t.Error("no notice for a team access that cannot be checked")
 	}
-	if strings.Contains(body, `action="/namespaces/team-b/assignments/held/renew"`) {
-		t.Error("Renew offered while the team access cannot be checked")
+	if strings.Contains(body, `action="/namespaces/team-b/assignments/held/extend"`) {
+		t.Error("Extend offered while the team access cannot be checked")
 	}
 }
 

@@ -80,7 +80,7 @@ func pageForm(t *testing.T, body, action string) htmlForm {
 }
 
 // TestPortalAssignThroughRoute walks alice, with the edit role on her
-// namespace, through Assign, My namespaces, Renew and Release through the
+// namespace, through Assign, My namespaces, Extend and Release through the
 // Route, as a browser without JavaScript: every POST carries the Origin and
 // Referer of the Route's external URL, and the same form without them, or
 // from another origin, is refused.
@@ -95,7 +95,7 @@ func TestPortalAssignThroughRouteAsAdmin(t *testing.T) {
 	portalAssignScenario(t, "e2e-portal-admin-role", grantAdmin)
 }
 
-// portalAssignScenario is the Assign, Renew and Release walk of alice
+// portalAssignScenario is the Assign, Extend and Release walk of alice
 // through the Route in a fresh namespace where grant gives her a role.
 func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, string)) {
 	t.Helper()
@@ -200,25 +200,25 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 		}
 	}
 
-	// Renew through the page: the controller moves expiresAt.
-	renewPath := "/namespaces/" + mine + "/assignments/" + name + "/renew"
+	// Extend through the page (7k5: Extend replaces Renew): one day more,
+	// and the controller moves expiresAt.
+	renewPath := "/namespaces/" + mine + "/assignments/" + name + "/extend"
 	// The form carries the UID and the generation the page showed; the
 	// controller's status writes since change neither.
 	renew := pageForm(t, string(page), renewPath)
 	if renew.fields.Get("uid") == "" || renew.fields.Get("generation") == "" {
-		t.Fatal("the renew form carries no uid or generation")
+		t.Fatal("the extend form carries no uid or generation")
 	}
-	renew.fields.Set("duration", "3h")
+	renew.fields.Set("days", "1")
 	if code, loc, resp, err := portalPost(session, host, renewPath, renew.fields); err != nil || code != http.StatusSeeOther || loc != "/namespaces#"+mine+"/"+name {
-		t.Fatalf("POST renew: %d Location %q (%v); body %.500s", code, loc, err, resp)
+		t.Fatalf("POST extend: %d Location %q (%v); body %.500s", code, loc, err, resp)
 	}
-	// The renewal moved the generation: the same form is now stale.
-	renew.fields.Set("duration", "4h")
+	// The extension moved the generation: the same form is now stale.
 	if code, _, _, err := portalPost(session, host, renewPath, renew.fields); err != nil || code != http.StatusConflict {
-		t.Errorf("POST renew with a stale generation: %d (%v), want 409", code, err)
+		t.Errorf("POST extend with a stale generation: %d (%v), want 409", code, err)
 	}
-	want := reserved.CreationTimestamp.Add(3 * time.Hour)
-	waitForAssignment(t, ga, time.Minute, "expiresAt moved to creation + 3h", func(g *v1alpha1.GPUReservation) bool {
+	want := reserved.CreationTimestamp.Add(25 * time.Hour)
+	waitForAssignment(t, ga, time.Minute, "expiresAt moved to creation + 1h + 1 day", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(want) && g.Status.Phase == v1alpha1.PhaseReserved
 	})
 
