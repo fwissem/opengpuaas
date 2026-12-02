@@ -683,6 +683,29 @@ func TestGPUTeamStatusUsage(t *testing.T) {
 	})
 }
 
+// TestTeamRank: the rank of the team views (status, metrics) is the team's
+// highest namespace level, the first level when none has a configured one,
+// and AnyLevel for a team with no namespace: the team view judges the pools
+// and never answers NoLevel.
+func TestTeamRank(t *testing.T) {
+	levels := teams.Levels{"default", "gold", "premium"}
+	for _, tc := range []struct {
+		name   string
+		levels []string
+		want   int
+	}{
+		{"no namespace", nil, pools.AnyLevel},
+		{"namespaces without a configured level", []string{"", "silver"}, 0},
+		{"a gold namespace", []string{"default", "gold"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := teamRank(levels, tc.levels); got != tc.want {
+				t.Errorf("teamRank(%q) = %d, want %d", tc.levels, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestPoolUsagesListsOwnNamespacesOnly: a GPUTeam's cap on a namespace
 // outside its team is ignored, so the status lists only the team's own
 // namespaces.
