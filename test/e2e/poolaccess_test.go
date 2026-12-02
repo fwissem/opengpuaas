@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -58,43 +59,43 @@ func grantPools(t *testing.T, ns string) {
 	}
 }
 
-// TestNoPoolAccess checks that access to a pool is a quota: an assignment on a
-// pool the namespace has no quota for fails with NoPoolAccess and recovers
-// when the quota is created, while an assignment on a pool with a quota
-// proceeds.
-func TestNoPoolAccess(t *testing.T) {
+// TestPoolNotGranted checks that a pool that is not default and not granted
+// to the namespace's team holds a request Pending with PoolNotOpen, while a
+// request on an open pool proceeds, and that a grant (access On in the team's
+// GPUTeam) places the waiting one. The ResourceQuota grant of 0.1 no longer
+// decides access (grantPool stays for the portal until step 6c).
+func TestPoolNotGranted(t *testing.T) {
 	requireAssignmentAPI(t)
 	pools := paramPools(t, policyParameters(t))
 	if len(pools) < 2 {
-		t.Skipf("needs two pools, the policies allow %v", pools)
+		t.Fatalf("needs two pools, the policies allow %v", pools)
 	}
 	a, b := pools[0], pools[1]
 	ns := newTestNamespace(t, "access")
 	labelTeam(t, ns)
-	grantPool(t, ns, a)
+	setPoolSpec(t, b, map[string]any{"default": false})
 
-	denied := newAssignment(ns, "denied")
-	denied.Spec.Pool = b
+	waiting := newAssignment(ns, "waiting")
+	waiting.Spec.Pool = b
 	// Pool b offers 40Gi and 80Gi (hack/sim-driver pool B), not the default 20Gi.
-	denied.Spec.Memory = resource.MustParse("40Gi")
-	createAssignment(t, denied)
-	want := "namespace " + ns + " has no GPU quota for pool " + b +
-		"; ask an administrator to grant access by creating a ResourceQuota with " + b + ".deviceclass.resource.k8s.io/devices"
-	waitForAssignment(t, denied, 2*time.Minute, "Failed with NoPoolAccess", func(g *v1alpha1.GPUReservation) bool {
+	waiting.Spec.Memory = resource.MustParse("40Gi")
+	createAssignment(t, waiting)
+	want := "pool " + b + " is not open to team " + ns
+	waitForAssignment(t, waiting, 2*time.Minute, "Pending with PoolNotOpen", func(g *v1alpha1.GPUReservation) bool {
 		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionReserved)
-		return g.Status.Phase == v1alpha1.PhaseFailed && c != nil && c.Status == metav1.ConditionFalse &&
-			c.Reason == v1alpha1.ReasonNoPoolAccess && c.Message == want
+		return g.Status.Phase == v1alpha1.PhasePending && c != nil && c.Status == metav1.ConditionFalse &&
+			c.Reason == v1alpha1.ReasonPoolNotOpen && strings.Contains(c.Message, want)
 	})
 
-	granted := newAssignment(ns, "granted")
-	granted.Spec.Pool = a
-	createAssignment(t, granted)
-	waitForAssignment(t, granted, 3*time.Minute, "assignment on the granted pool Reserved", func(g *v1alpha1.GPUReservation) bool {
+	open := newAssignment(ns, "open")
+	open.Spec.Pool = a
+	createAssignment(t, open)
+	waitForAssignment(t, open, 3*time.Minute, "assignment on the open pool Reserved", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved
 	})
 
-	grantPool(t, ns, b)
-	waitForAssignment(t, denied, 3*time.Minute, "denied assignment Reserved after the quota", func(g *v1alpha1.GPUReservation) bool {
+	setTeamPools(t, ns, v1alpha1.TeamPool{Pool: b, Access: v1alpha1.PoolAccessOn})
+	waitForAssignment(t, waiting, 3*time.Minute, "waiting assignment Reserved after the grant", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved
 	})
 }
