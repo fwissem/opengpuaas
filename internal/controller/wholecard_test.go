@@ -279,6 +279,8 @@ func TestWholeCardMessages(t *testing.T) {
 			"no node has 1 free whole card of pool gpu-c now; the most free on one node is 0. The request waits until cards are released."},
 		{modeMismatchMessage("gpu-c", true), "pool gpu-c takes whole cards: set spec.cards (1 to 8), not spec.memory"},
 		{modeMismatchMessage("gpu-a", false), "pool gpu-a is sliced: set spec.memory to one of its sizes, not spec.cards"},
+		{requestText(cardsAssignment(0)), "1 whole card"},
+		{requestText(cardsAssignment(2)), "2 whole cards"},
 	} {
 		if tt.got != tt.want {
 			t.Errorf("message %q, want %q", tt.got, tt.want)

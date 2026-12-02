@@ -418,8 +418,12 @@ func (i *Inventory) claimsOf(pool, driver string, all []resourcev1.ResourceSlice
 				i.log.Info("assignment has no status.resourcePool; its device is matched by name on every resource pool", "assignment", key, "device", a.Status.Device)
 			}
 		}
-		// Every whole card of a reservation of several (status.devices).
-		devices := append([]string{a.Status.Device}, a.Status.Devices...)
+		// Every whole card of a reservation of several (status.devices,
+		// whose first is status.device).
+		devices := a.Status.Devices
+		if len(devices) == 0 {
+			devices = []string{a.Status.Device}
+		}
 		var results []resourcev1.DeviceRequestAllocationResult
 		for _, rp := range rps {
 			for _, d := range devices {

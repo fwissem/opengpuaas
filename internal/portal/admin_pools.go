@@ -3,6 +3,7 @@ package portal
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -542,7 +543,7 @@ func validDisplayName(v string) error {
 }
 
 // errMode is the refusal of a mode that does not exist.
-var errMode = fmt.Errorf("the mode is %s or %s", v1alpha1.PoolModeSliced, v1alpha1.PoolModeWholeCard)
+var errMode = errors.New("the mode is " + string(v1alpha1.PoolModeSliced) + " or " + string(v1alpha1.PoolModeWholeCard))
 
 // Route of the pool edit form's write.
 const routeAdminPool = "/admin/pools/{pool}"

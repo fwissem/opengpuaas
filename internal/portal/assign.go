@@ -639,6 +639,9 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 			return
 		}
 		shape.Cards, what = ptr.To(int32(n)), fmt.Sprintf("%d whole cards", n) //nolint:gosec // G115: n is at most MaxWholeCards
+		if n == 1 {
+			what = "1 whole card"
+		}
 	} else {
 		var size *SizeOption
 		if q, err := resource.ParseQuantity(in.size); err == nil {
@@ -708,7 +711,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		s.refuseWriteFailed(w, r, "the assignment could not be created", err)
 		return
 	}
-	s.log.Info("assignment created", "user", id.User, "namespace", in.namespace, "name", name, "pool", page.Pool, "memory", what, "duration", d.String())
+	s.log.Info("assignment created", "user", id.User, "namespace", in.namespace, "name", name, "pool", page.Pool, "request", what, "duration", d.String())
 	redirectDone(w, r, routeNamespacesPage+"#"+in.namespace+"/"+name, "assigned")
 }
 

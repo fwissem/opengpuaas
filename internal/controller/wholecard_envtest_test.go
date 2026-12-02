@@ -9,6 +9,7 @@ import (
 	"time"
 
 	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -377,4 +378,22 @@ func TestPolicyGPUPoolCreateMode(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "may create a GPUPool only for a pool it offers") {
 		t.Errorf("controller creating a WholeCard GPUPool: got %v, want the write protection's denial", err)
 	}
+	// The control: the same object Sliced passes the policy and meets the
+	// existing GPUPool, so the mode alone made the refusal.
+	gp.Spec.Mode = v1alpha1.PoolModeSliced
+	if err := controller.Create(testCtx(t), gp, client.DryRunAll); !apierrors.IsAlreadyExists(err) {
+		t.Errorf("controller creating the Sliced GPUPool: got %v, want AlreadyExists", err)
+	}
+}
+
+// TestPoolModeMismatchRecovers: a request failed for its shape is judged
+// again: once the pool's mode is set back, it is placed.
+func TestPoolModeMismatchRecovers(t *testing.T) {
+	requirePoolBFree(t)
+	switchPoolBToWholeCards(t)
+	ga := createAssignment(t, newNamespace(t, true), "slice-waits-for-mode", time.Hour, onPool(testPoolB, "40Gi"))
+	waitRefused(t, ga, v1alpha1.ReasonPoolModeMismatch, modeMismatchMessage(testPoolB, true))
+	patchPoolSpec(t, testPoolB, map[string]any{"mode": string(v1alpha1.PoolModeSliced)})
+	waitHeld(t, ga)
+	releaseAssignment(t, ga)
 }

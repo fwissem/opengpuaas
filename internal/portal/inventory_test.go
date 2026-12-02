@@ -329,6 +329,26 @@ func TestInventoryView(t *testing.T) {
 	}
 }
 
+// TestHeldWholeCards: a reservation of whole cards holds its cards' devices
+// and cards times the charged card memory; without one known, the figures
+// shown count it 0 (the controller decides under its lock).
+func TestHeldWholeCards(t *testing.T) {
+	ga := assignment("two", "pool-a", "node-a", "card-0-full", v1alpha1.PhaseReserved)
+	two := int32(2)
+	ga.Spec.Memory, ga.Spec.Cards, ga.Status.Devices = nil, &two, []string{"card-0-full", "card-1-full"}
+	items := []v1alpha1.GPUReservation{ga}
+	known := map[string]*resource.Quantity{"pool-a": sliceOf("80Gi")}
+	if h := heldBy(items, known)["team-a"]; h.devices != 2 || h.memory != "160Gi" {
+		t.Errorf("heldBy = %+v, want 2 devices and 160Gi", h)
+	}
+	if q := quotaHeldBy(items, known)["pool-a"]; len(q) != 1 || q[0].Memory.String() != "160Gi" {
+		t.Errorf("quotaHeldBy = %+v, want one holding of 160Gi", q)
+	}
+	if q := quotaHeldBy(items, nil)["pool-a"]; len(q) != 1 || !q[0].Memory.IsZero() {
+		t.Errorf("quotaHeldBy without a card memory = %+v, want 0", q)
+	}
+}
+
 func TestInventoryNoAssignments(t *testing.T) {
 	t.Parallel()
 	r := newInvReader()

@@ -23,10 +23,10 @@ func objectLabels(ga *v1alpha1.GPUReservation) map[string]string {
 }
 
 // requestText is what a reservation asks for, for logs: its size, or
-// "<n> whole cards".
+// "<n> whole cards" ("1 whole card").
 func requestText(ga *v1alpha1.GPUReservation) string {
 	if n, whole := ga.Spec.WholeCards(); whole {
-		return fmt.Sprintf("%d whole cards", n)
+		return fmt.Sprintf("%d whole %s", n, cardWord(int(n)))
 	}
 	return ga.Spec.Memory.String()
 }
