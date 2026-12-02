@@ -648,6 +648,28 @@ func TestAssignWholeCardsQuota(t *testing.T) {
 	}
 }
 
+// TestAssignWholeCardsPoolFull (7k5, O14): on a whole-card pool, more cards
+// than are free together on one node are answered at once, 409, with the
+// pool-full sentence, and nothing is created; as many as are free go through.
+func TestAssignWholeCardsPoolFull(t *testing.T) {
+	t.Parallel()
+	s := wholeCardServer(t)
+	s.invr.mu.Lock()
+	s.invr.assignments = append(s.invr.assignments, assignment("held", "pool-a", "node-a", "card-0-full", v1alpha1.PhaseReserved))
+	s.invr.mu.Unlock()
+	if body := mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()); !strings.Contains(body, "1 free together on one node now") {
+		t.Fatalf("one card held, the form does not say 1 free:\n%s", body)
+	}
+	want := fmt.Sprintf(pools.FullMessage, "pool-a")
+	rec := s.postForm(t, routeAssign, "alice", cardsForm("team-b", "pool-a", "2", "1h"), true)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `<div class="alert alert-danger" role="alert">`+want+`</div>`) || len(s.kube.created) != 0 {
+		t.Errorf("two cards with one free: %d (created %d) %s", rec.Code, len(s.kube.created), textOf(mainContent(rec.Body.String())))
+	}
+	if rec := s.postForm(t, routeAssign, "alice", cardsForm("team-b", "pool-a", "1", "1h"), true); rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 {
+		t.Errorf("one card with one free: %d %s", rec.Code, textOf(mainContent(rec.Body.String())))
+	}
+}
+
 // TestAssignLevelKeyValidated (review code-review 7, Go L4): the level is
 // read under a validated level key; one equal to the team key is refused,
 // so a team value that happens to name a level gives no level.
