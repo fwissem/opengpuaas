@@ -11,7 +11,47 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
+
+// TestRenewProposalKeepsCurrentDuration (review Go M1): the Renew form never
+// proposes less than the current spec.duration, so submitting it as it is
+// never shortens a reservation (here a level without a default); when the
+// level's maximum was lowered below the current duration, Renew is not
+// offered and the page says why.
+func TestRenewProposalKeepsCurrentDuration(t *testing.T) {
+	t.Parallel()
+	t.Run("no default", func(t *testing.T) {
+		t.Parallel()
+		s := newTestServer(t)
+		now := s.clk.Now()
+		s.kube.mu.Lock()
+		delete(s.kube.params.Data, "timedDefault.default")
+		s.kube.mu.Unlock()
+		s.kube.put(reservedAssignment("team-b", "long", now.Add(-time.Hour), now.Add(47*time.Hour))) // 48h
+		body := s.do("GET", "/namespaces", "alice").Body.String()
+		if !strings.Contains(body, `action="/namespaces/team-b/assignments/long/renew"`) || !strings.Contains(body, `name="duration" value="48h"`) {
+			t.Errorf("the Renew form does not propose the current 48h:\n%s", body)
+		}
+	})
+	t.Run("maximum lowered", func(t *testing.T) {
+		t.Parallel()
+		s := newTestServer(t)
+		now := s.clk.Now()
+		s.kube.mu.Lock()
+		s.kube.namespaces["team-b"].Labels[teams.DefaultLevelKey] = "gold" // at most 12h
+		s.kube.mu.Unlock()
+		s.kube.put(reservedAssignment("team-b", "over", now.Add(-time.Hour), now.Add(19*time.Hour))) // 20h
+		body := s.do("GET", "/namespaces", "alice").Body.String()
+		if strings.Contains(body, `action="/namespaces/team-b/assignments/over/renew"`) {
+			t.Error("Renew is offered above the lowered maximum")
+		}
+		if want := "The maximum of level gold was lowered: it keeps its end date and cannot be extended."; !strings.Contains(body, want) {
+			t.Errorf("the page lacks %q:\n%s", want, body)
+		}
+	})
+}
 
 // TestNamespacesPageReadsOncePerRequest: the API calls of My namespaces do
 // not grow with the number of the user's namespaces, and every namespace is
@@ -37,10 +77,12 @@ func TestNamespacesPageReadsOncePerRequest(t *testing.T) {
 	}
 	reader.mu.Unlock()
 	s.sar.mu.Unlock()
-	// A namespace's own maximum is read from the namespace object whatever
-	// its labels say.
+	// The maximum of a namespace's level is read from the namespace object
+	// (its level label) and the policy parameters (the annotation of 0.1 is
+	// gone: decision 25).
 	s.kube.mu.Lock()
-	s.kube.namespaces["many-00"].Annotations = map[string]string{AnnotationMaxDuration: "90m"}
+	s.kube.namespaces["many-00"].Labels[teams.DefaultLevelKey] = "gold"
+	s.kube.params.Data["timedDefault.gold"], s.kube.params.Data["timedMaximum.gold"] = "90m", "90m"
 	s.kube.mu.Unlock()
 
 	// The keys and the user's namespaces are cached across requests: warm

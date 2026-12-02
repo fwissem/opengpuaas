@@ -85,52 +85,6 @@ func TestCELSelector(t *testing.T) {
 	}
 }
 
-func TestValidateDuration(t *testing.T) {
-	maxDuration := 168 * time.Hour
-	tests := []struct {
-		name    string
-		d       time.Duration
-		wantErr bool
-	}{
-		{"zero", 0, true},
-		{"negative", -time.Hour, true},
-		{"one second", time.Second, false},
-		{"one hour", time.Hour, false},
-		{"exactly the maximum", maxDuration, false},
-		{"above the maximum", maxDuration + time.Second, true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := ValidateDuration(tt.d, maxDuration)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("ValidateDuration(%s) = %v, want error %v", tt.d, err, tt.wantErr)
-			}
-		})
-	}
-}
-
-func TestExpiresAt(t *testing.T) {
-	created := time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)
-	maxDuration := 168 * time.Hour
-	tests := []struct {
-		name string
-		d    time.Duration
-		want time.Time
-	}{
-		{"two seconds", 2 * time.Second, created.Add(2 * time.Second)},
-		{"three days", 72 * time.Hour, time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)},
-		{"exactly the maximum", maxDuration, time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)},
-		{"clamped to the maximum", 1000 * time.Hour, time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := ExpiresAt(created, tt.d, maxDuration); !got.Equal(tt.want) {
-				t.Errorf("ExpiresAt = %s, want %s", got, tt.want)
-			}
-		})
-	}
-}
-
 func TestConsumers(t *testing.T) {
 	pod := func(name string, uid types.UID) resourcev1.ResourceClaimConsumerReference {
 		return resourcev1.ResourceClaimConsumerReference{Resource: "pods", Name: name, UID: uid}
@@ -368,7 +322,7 @@ func TestUsedFallback(t *testing.T) {
 }
 
 func TestPackingSetting(t *testing.T) {
-	base := Config{Pools: []string{"p.example.com"}, AllocationPodImage: "img", MaxDuration: time.Hour}
+	base := Config{Pools: []string{"p.example.com"}, AllocationPodImage: "img"}
 	c := base
 	if err := c.Validate(); err != nil || c.Packing != PackingLeastRemaining {
 		t.Errorf("default packing: %q, %v; want %s", c.Packing, err, PackingLeastRemaining)
@@ -482,7 +436,7 @@ func TestSplitList(t *testing.T) {
 
 func TestConfigValidatePools(t *testing.T) {
 	valid := func() Config {
-		return Config{Pools: []string{"a", "b"}, AllocationPodImage: "img", MaxDuration: time.Hour}
+		return Config{Pools: []string{"a", "b"}, AllocationPodImage: "img"}
 	}
 	c := valid()
 	if err := c.Validate(); err != nil {
@@ -508,7 +462,7 @@ func TestConfigValidatePools(t *testing.T) {
 // application namespace (that of --policy-params); 8a knows no other source.
 func TestConfigValidateActivity(t *testing.T) {
 	valid := func() Config {
-		return Config{Pools: []string{"a"}, AllocationPodImage: "img", MaxDuration: time.Hour,
+		return Config{Pools: []string{"a"}, AllocationPodImage: "img",
 			PolicyParams: types.NamespacedName{Namespace: "opengpuaas", Name: "params"}}
 	}
 	c := valid()
@@ -543,7 +497,7 @@ func TestConfigValidateActivity(t *testing.T) {
 
 func TestConfigValidateTolerationKeys(t *testing.T) {
 	valid := func() Config {
-		return Config{Pools: []string{"a"}, AllocationPodImage: "img", MaxDuration: time.Hour}
+		return Config{Pools: []string{"a"}, AllocationPodImage: "img"}
 	}
 	for _, keys := range [][]string{nil, {"nvidia.com/gpu"}, {"nvidia.com/gpu", "dedicated"}} {
 		c := valid()
@@ -687,7 +641,7 @@ func TestTruncate(t *testing.T) {
 }
 
 func TestAttributeNames(t *testing.T) {
-	base := Config{Pools: []string{"p.example.com"}, AllocationPodImage: "img", MaxDuration: time.Hour}
+	base := Config{Pools: []string{"p.example.com"}, AllocationPodImage: "img"}
 	for _, tt := range []struct {
 		card, product string
 		ok            bool

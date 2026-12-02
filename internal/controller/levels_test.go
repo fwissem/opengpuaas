@@ -327,7 +327,7 @@ func TestAdmitSettingsUnreadable(t *testing.T) {
 			ns := corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns",
 				Labels: map[string]string{testTeamKey: "ns", testLevelLabel: tc.level}}}
 			r := &GPUReservationReconciler{client: namespaceGetter{ns: ns}, teamPublisher: p,
-				cfg: Config{MaxDuration: 168 * time.Hour, Pools: []string{testDeviceClass}}}
+				cfg: Config{Pools: []string{testDeviceClass}}}
 			ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
 				Spec: v1alpha1.GPUReservationSpec{Pool: testDeviceClass, Duration: &metav1.Duration{Duration: time.Hour}}}
 			reason, msg, err := r.admit(testCtx(t), ga)

@@ -1,7 +1,10 @@
 # What a GPUReservation may ask for (docs/architecture.md, sections 4, 5 and 9).
 # The controller checks the same limits and recomputes the expiry from the
 # creation time and the current duration on every reconcile, so a renewal
-# within the limits takes effect. This policy refuses a bad request up front
+# within the limits takes effect. Each service level has its Timed maximum
+# (the keys timedMaximum.<level>); a lower one applies to new requests and
+# extensions only (decision 20), so a shortening passes even above it. This
+# policy refuses a bad request up front
 # with a message that says what to fix. The rules that read the pool's
 # GPUPool (switched off, sizes offered) are in gpureservation-pool-policy: a
 # policy reads one kind of parameters.
@@ -42,22 +45,17 @@ spec:
         ? namespaceObject.metadata.labels[params.data.teamLabel] : ""
     - name: specChanged
       expression: variables.isCreate || object.spec != oldObject.spec
+    # spec.duration is optional in the schema (a CRD rule requires it):
+    # comparing a missing one would fail to evaluate, so presence comes first.
     - name: durationChanged
-      expression: variables.isCreate || object.spec.duration != oldObject.spec.duration
-    # The namespace annotation, when present, replaces the default maximum.
-    - name: maxDuration
       expression: >-
-        has(namespaceObject.metadata.annotations) &&
-        "opengpuaas.io/max-duration" in namespaceObject.metadata.annotations
-        ? namespaceObject.metadata.annotations["opengpuaas.io/max-duration"]
-        : params.data.maxDuration
+        variables.isCreate || has(object.spec.duration) != has(oldObject.spec.duration) ||
+        (has(object.spec.duration) && object.spec.duration != oldObject.spec.duration)
     # duration() fails on a malformed string, which would deny with an
-    # evaluation error instead of a message, so the format is checked first.
-    - name: maxDurationValid
-      expression: variables.maxDuration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
-    # The same for spec.duration, which must also be positive, and for the old
-    # one. The CRD already requires a positive duration, so this only matters
-    # if the schema changes (a duration made optional).
+    # evaluation error instead of a message, so the format of spec.duration,
+    # which must also be positive, and of the old one is checked first
+    # (maximumValid below does the same for the level's maximum). The CRD
+    # already requires a positive duration.
     - name: durationValid
       expression: >-
         has(object.spec.duration) && object.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$') &&
@@ -109,8 +107,8 @@ spec:
         has(object.metadata.finalizers) && "opengpuaas.io/release" in object.metadata.finalizers
     # Service levels and Lifetime approvals (step 7). The level rule (a3)
     # reads level, levels and levelKnown; the approval fence (f, f2) reads
-    # approvalChanged and isClusterAdmin; the level maximum (b) comes with the
-    # step that enforces it. Variables are evaluated only when a rule reads
+    # approvalChanged and isClusterAdmin; the level maximum (b) reads level,
+    # levelKnown and maximum. Variables are evaluated only when a rule reads
     # them.
     # The namespace's level: the value of the level label, "" when the key or
     # the label is absent or empty.
@@ -196,27 +194,31 @@ spec:
         "namespace " + request.namespace + " moved from team " + variables.oldTeam + " to team " + variables.team +
         ": this reservation cannot be renewed; request a new one"
       reason: Forbidden
-    # (b) The duration limit itself must be readable.
-    - expression: "!variables.durationChanged || variables.maxDurationValid"
-      message: "the maximum duration configured for this namespace is not a valid duration: ask an administrator to fix the annotation opengpuaas.io/max-duration"
-      messageExpression: >-
-        "the maximum duration configured for namespace " + request.namespace + " (" + variables.maxDuration +
-        ") is not a valid duration such as 72h: ask an administrator to fix the annotation opengpuaas.io/max-duration"
-      reason: Forbidden
     # (b) spec.duration itself must be a positive duration.
     - expression: "!variables.durationChanged || variables.durationValid"
       message: "spec.duration must be a positive duration such as 72h"
       messageExpression: >-
         "spec.duration " + object.spec.duration + " is not a positive duration such as 72h"
       reason: Forbidden
-    # (b) spec.duration within the namespace's maximum, else the default maximum.
+    # (b) spec.duration within the Timed maximum of the namespace's level, on
+    # a new request or an extension only: a shortening passes even above a
+    # maximum lowered since (decision 20), and so does any other update. A
+    # level that is not known, or whose maximum is missing or not a duration,
+    # refuses (the controller holds such an extension too: DurationAllowed).
     - expression: >-
-        !variables.durationChanged || !variables.maxDurationValid || !variables.durationValid ||
-        duration(object.spec.duration) <= duration(variables.maxDuration)
-      message: "spec.duration exceeds the maximum allowed in this namespace: request a shorter duration"
+        !(variables.isCreate || variables.renewal) ||
+        (variables.maximumValid && variables.durationValid &&
+        duration(object.spec.duration) <= duration(variables.maximum))
+      message: "spec.duration exceeds the maximum of this namespace's service level, or the level has none: request a shorter duration, or ask an administrator"
       messageExpression: >-
-        "spec.duration " + object.spec.duration + " exceeds the maximum of " + variables.maxDuration +
-        " allowed in namespace " + request.namespace + ": request a shorter duration"
+        !variables.levelKnown
+        ? "namespace " + request.namespace + " has no GPU service level: ask an administrator to set it"
+        : !variables.maximumValid
+        ? "the Timed durations of level " + variables.level + " are not configured: ask an administrator"
+        : "spec.duration " + object.spec.duration + " exceeds the maximum of level " + variables.level +
+          " (" + variables.maximum + "; the default is " +
+          (("timedDefault." + variables.level) in params.data ? params.data["timedDefault." + variables.level] : "not set") +
+          "): request at most " + variables.maximum + " in total"
       reason: Forbidden
     # (c) Only the pools the portal offers.
     # A missing pool passes only on an UPDATE that leaves it missing.

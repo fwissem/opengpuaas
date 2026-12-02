@@ -48,8 +48,11 @@ spec:
             # renewed). --metrics-secure is on by default. (At index 5: the entries the example
             # overlay patches by position keep their places.)
             - --metrics-cert-dir=/etc/metrics/tls
-            # Longest duration an assignment may request (7 days).
-            - --max-duration=168h
+            # HTTPS and a bearer token on /metrics (the default, written out).
+            # At index 6, where --max-duration was until the Timed maxima
+            # moved to the policy parameters per service level: the entries
+            # the example overlay patches by position keep their places.
+            - --metrics-secure=true
             # Device attributes holding the product name and the parent card. The
             # defaults (productName, parentUUID) are those of the NVIDIA DRA
             # driver; the simulated driver publishes model and uuid.

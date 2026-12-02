@@ -96,12 +96,10 @@ func parseFlags(fs *flag.FlagSet, args []string) (portal.Config, error) {
 	fs.StringVar(&cfg.ProductAttribute, "product-attribute", cfg.ProductAttribute, "Device attribute holding the product name, as the controller's --product-attribute.")
 	fs.StringVar(&cfg.CardAttribute, "card-attribute", cfg.CardAttribute, "Device attribute identifying the parent card, as the controller's --card-attribute.")
 	policyParams := fs.String("policy-params", controller.DefaultPolicyParams, "Namespace/name of the policy parameter ConfigMap, read (never written) for the cards reserved for "+
-		"whole-card use (fullCardOnly.<pool> keys) and the new-pools default. Empty: not read. "+
+		"whole-card use (fullCardOnly.<pool> keys), the new-pools default and the Timed default and maximum of each service level. Empty: not read. "+
 		"If the portal may not read it, the page says so.")
-	fs.DurationVar(&cfg.DefaultDuration, "default-duration", cfg.DefaultDuration, "Duration the Assign form proposes (capped at the namespace's maximum).")
 	fs.StringVar(&cfg.PublicURL, "public-url", "", "External URL of the portal, its Route's (https://host[:port], no path). Writes are accepted only from this origin. Empty: the environment variable "+portal.PublicURLEnv+"; missing or invalid, writes are disabled (503) and reads keep working.")
 	fs.StringVar(&cfg.DocsURL, "docs-url", "", "https URL of the full user guide, linked from the Help page (no user information). Empty: the page says the guide ships with the release under docs/user-guide.md.")
-	fs.DurationVar(&cfg.MaxDuration, "max-duration", cfg.MaxDuration, "Longest duration the portal asks for: the controller's --max-duration. A shorter maximum of the namespace (annotation opengpuaas.io/max-duration, else maxDuration of the policy parameters) applies instead.")
 	err := fs.Parse(args)
 	cfg.RequiredScopes = auth.ParseScopes(*scopes)
 	cfg.Pools = controller.ParsePools(*pools)
@@ -227,7 +225,7 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 		"tokenHeader", cfg.TokenHeader, "requiredTokenScopes", cfg.RequiredScopes, "acceptBearer", cfg.AcceptBearer, "oauthClient", cfg.OAuthClient, "identityCacheTTL", cfg.IdentityCacheTTL.String(), "adminClusterRole", cfg.AdminClusterRole, "sarCacheTTL", cfg.SARCacheTTL.String(),
 		"namespaceConcurrency", cfg.NamespaceConcurrency, "requestTimeout", cfg.RequestTimeout.String(),
 		"pools", cfg.Pools, "productAttribute", cfg.ProductAttribute, "cardAttribute", cfg.CardAttribute, "policyParams", cfg.PolicyParams.String(),
-		"defaultDuration", cfg.DefaultDuration.String(), "maxDuration", cfg.MaxDuration.String(), "publicURL", cfg.PublicURL)
+		"publicURL", cfg.PublicURL)
 
 	errCh := make(chan error, len(servers))
 	for i, s := range servers {

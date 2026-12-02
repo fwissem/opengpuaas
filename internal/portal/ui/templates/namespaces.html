@@ -11,7 +11,7 @@
   <div class="card-title">
     <h2>{{.Name}}</h2>
     {{if .Writable}}<span class="label label-green">Can deploy</span>{{else}}<span class="label">Read only</span>{{end}}
-    <span class="muted">Longest duration: {{.MaxDuration}}</span>
+    {{with .MaxDuration}}<span class="muted">Longest duration: {{.}}</span>{{end}}
     {{if .Writable}}<a href="/assign?namespace={{.Name}}">Assign a GPU here</a>{{end}}
   </div>
   {{if .Problem}}<div class="alert alert-danger" role="status">{{.Problem}}</div>{{end}}
@@ -104,7 +104,7 @@
         <label for="renew-{{.Anchor}}">Duration from creation</label>
         <input type="text" id="renew-{{.Anchor}}" name="duration" value="{{.RenewDefault}}" size="8" maxlength="32" required>
         <button type="submit" class="btn btn-secondary">Renew</button>
-        <span class="muted">at most {{$ns.MaxDuration}}</span>
+        {{with $ns.MaxDuration}}<span class="muted">at most {{.}}</span>{{end}}
       </form>
       {{end}}
       {{if .CanRelease}}{{if .Consumers}}
