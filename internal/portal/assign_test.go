@@ -1253,8 +1253,8 @@ func TestExtendStopsAtMaximum(t *testing.T) {
 		code int
 		text string
 	}{
-		"zero days":       {extendForm(long, "0"), 422, "Enter a whole number of days, at least 1."},
-		"not a number":    {extendForm(long, "two"), 422, "Enter a whole number of days, at least 1."},
+		"zero days":       {extendForm(long, "0"), 422, "enter a whole number of days, at least 1."},
+		"not a number":    {extendForm(long, "two"), 422, "enter a whole number of days, at least 1."},
 		"past the bound":  {extendForm(long, "7"), 422, "spec.duration 192h exceeds the maximum of level default (168h; the default is 24h): request at most 168h in total."},
 		"no version":      {url.Values{fieldDays: {"1"}}, 422, "open the page again"},
 		"stale version":   {extendForm(&v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{UID: long.UID, Generation: 9}}, "1"), 409, changedMessage},

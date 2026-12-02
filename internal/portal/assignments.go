@@ -130,15 +130,15 @@ type AssignmentView struct {
 	ChipClass string `json:"-"`
 	ChipNote  string `json:"-"`
 	ChipAlert bool   `json:"-"`
-	// CanExtend offers Extend: at most ExtendMax whole days, up to
-	// ExtendBound ("at most <date> (30 days in total at level default)").
-	CanExtend   bool   `json:"-"`
-	ExtendMax   int    `json:"-"`
-	ExtendBound string `json:"-"`
+	// CanExtend offers Extend: ExtendMin to ExtendMax whole days, proposing
+	// ExtendDefault, up to ExtendBound ("at most <date> (30 days in total at
+	// level default)").
+	CanExtend                           bool   `json:"-"`
+	ExtendMin, ExtendMax, ExtendDefault int    `json:"-"`
+	ExtendBound                         string `json:"-"`
 	// CanLifetime offers Request Lifetime on a Timed reservation, for the
-	// version ResourceVersion the page shows.
-	CanLifetime     bool   `json:"-"`
-	ResourceVersion string `json:"-"`
+	// spec the page shows (Generation).
+	CanLifetime bool `json:"-"`
 }
 
 // NamespaceView is one of the user's namespaces on My namespaces.
@@ -471,17 +471,15 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	if a.Spec.Duration != nil {
 		current = a.Spec.Duration.Duration
 	}
-	if timed.Maximum > 0 && current > timed.Maximum {
-		// Decision 20: it keeps its end date; an extension is refused.
-		v.Holds = append(v.Holds, fmt.Sprintf("The maximum of level %s was lowered: it keeps its end date and cannot be extended.", level))
-	} else if c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionDurationAllowed); c != nil && c.Status == metav1.ConditionFalse {
-		// The controller's verdict when the portal cannot see it (7k5).
-		v.Holds = append(v.Holds, "It cannot be extended: "+strings.TrimSuffix(truncateMessage(c.Message), ".")+".")
-	}
 	v.CanRelease = writable && !v.Deleting
 	// A refused assignment is never admitted, so a renewal changes nothing;
-	// an expired one may be renewed (the flag is cleared).
+	// an expired one may be renewed (the flag is cleared). The duration holds
+	// below come after: the Admin view's Renew may still shorten (decision 20).
 	v.CanRenew = writable && !v.Deleting && st.Phase != v1alpha1.PhaseFailed && renewableByTeam(a) && len(v.Holds) == 0
+	durationHeld := durationNotAllowedText(a, level, timed)
+	if durationHeld != "" {
+		v.Holds = append(v.Holds, durationHeld)
+	}
 	// The proposal: the level's default duration from now, as a duration
 	// counted from creation, rounded up to the hour, never below the current
 	// duration (submitted as it is, the form never shortens), within the
@@ -497,15 +495,21 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	v.RenewDefault = formatDuration(proposal)
 	v.lifetimeChip(a)
 	// Extend (My namespaces): whole days, up to the creation plus the level's
-	// maximum; none for an active Lifetime, which never expires.
-	if v.CanRenew && !v.Lifetime && timed.Maximum > 0 && current > 0 {
+	// maximum; none for an active Lifetime, which never expires. An expired
+	// one needs the days that bring its end past now (ExtendMin) and proposes
+	// those plus the level's default; none when the maximum cannot.
+	if v.CanRenew && durationHeld == "" && !v.Lifetime && timed.Maximum > 0 && current > 0 {
 		v.ExtendMax = int((timed.Maximum - current) / day)
 		v.ExtendBound = "at most " + a.CreationTimestamp.Add(timed.Maximum).UTC().Format("2006-01-02 15:04 UTC") +
 			" (" + daysText(timed.Maximum) + " in total at level " + level + ")"
-		v.CanExtend = v.ExtendMax >= 1
+		need := daysToReach(a.CreationTimestamp.Add(current), now)
+		v.ExtendMin, v.ExtendDefault = max(need, 1), 1
+		if need > 0 {
+			v.ExtendDefault = min(need+max(int(timed.Default/day), 1), v.ExtendMax)
+		}
+		v.CanExtend = v.ExtendMin <= v.ExtendMax
 	}
 	// Request Lifetime: a Timed reservation at a configured level.
-	v.ResourceVersion = a.ResourceVersion
 	v.CanLifetime = writable && !v.Deleting && st.Phase != v1alpha1.PhaseFailed && renewableByTeam(a) &&
 		v.AccessWithdrawn == "" && a.Spec.Kind != v1alpha1.KindLifetime && a.Spec.Approval == nil && timed.Maximum > 0
 	return v
@@ -513,6 +517,33 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 
 // day is the unit of Extend and of the Assign form's duration.
 const day = 24 * time.Hour
+
+// daysToReach is the fewest whole days that bring end past now; 0 when it
+// is already later.
+func daysToReach(end, now time.Time) int {
+	if end.After(now) {
+		return 0
+	}
+	return int(now.Sub(end)/day) + 1
+}
+
+// durationNotAllowedText says why the duration of ga may not grow: its
+// level's maximum is now below it (decision 20: it keeps its end date), or
+// the controller's DurationAllowed is False; "" when it may, and always for
+// an active Lifetime, which never expires.
+func durationNotAllowedText(ga *v1alpha1.GPUReservation, level string, timed reservation.Timed) string {
+	if reservation.LifetimeActive(ga) {
+		return ""
+	}
+	if ga.Spec.Duration != nil && timed.Maximum > 0 && ga.Spec.Duration.Duration > timed.Maximum {
+		return fmt.Sprintf("The maximum of level %s was lowered: it keeps its end date and cannot be extended.", level)
+	}
+	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionDurationAllowed); c != nil && c.Status == metav1.ConditionFalse {
+		// The controller's verdict when the portal cannot see it.
+		return "It cannot be extended: " + strings.TrimSuffix(truncateMessage(c.Message), ".") + "."
+	}
+	return ""
+}
 
 // daysText writes a duration in days when it is whole days ("30 days",
 // "1 day"), else as a duration.

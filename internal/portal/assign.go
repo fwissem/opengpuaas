@@ -14,7 +14,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -49,9 +48,6 @@ const (
 	// controller's status writes do not change).
 	fieldUID        = "uid"
 	fieldGeneration = "generation"
-	// fieldResourceVersion carries the version the page showed of the
-	// reservation a Lifetime is requested for.
-	fieldResourceVersion = "resourceVersion"
 	// fieldConfirm confirms the release of an assignment pods use.
 	fieldConfirm = "confirm"
 	confirmYes   = "yes"
@@ -814,11 +810,29 @@ func requestedDuration(in assignInput) (time.Duration, error) {
 	if in.duration != "" || in.days == "" {
 		return parseDuration(in.duration)
 	}
-	n, err := strconv.Atoi(in.days)
-	if !daysPattern.MatchString(in.days) || err != nil || n < 1 {
-		return 0, errors.New("enter a whole number of days, at least 1")
+	n, err := parseDays(in.days)
+	if err != nil {
+		return 0, err
 	}
 	return time.Duration(n) * day, nil
+}
+
+// dayWord is "day" for one, else "days".
+func dayWord(n int) string {
+	if n == 1 {
+		return "day"
+	}
+	return "days"
+}
+
+// parseDays reads a whole number of days typed in a form (Assign, Extend):
+// 1 to 9999.
+func parseDays(s string) (int, error) {
+	n, err := strconv.Atoi(s)
+	if !daysPattern.MatchString(s) || err != nil || n < 1 {
+		return 0, errors.New("enter a whole number of days, at least 1")
+	}
+	return n, nil
 }
 
 // renderAssignForm shows the Assign form again with its error.
@@ -1126,12 +1140,40 @@ func (s *Server) checkChangeable(w http.ResponseWriter, r *http.Request, id auth
 	return true
 }
 
+// checkExtendable answers, and returns false, when the user may not make the
+// duration of ga grow: an active Lifetime never expires (409), the service
+// levels cannot be read now (503), or its duration is held
+// (durationNotAllowedText, 409). It returns the namespace's level.
+func (s *Server) checkExtendable(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUReservation, words renewal) (nsLevel, bool) {
+	if reservation.LifetimeActive(ga) {
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, words.title, "This reservation is an active Lifetime: it never expires, so there is nothing to "+words.verb+".")
+		return nsLevel{}, false
+	}
+	lv := s.levelOf(r.Context(), ga.Namespace)
+	if lv.unreadable {
+		s.refuseLevelsUnreadable(w, r)
+		return lv, false
+	}
+	if msg := durationNotAllowedText(ga, lv.name, lv.timed); msg != "" {
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, words.title, msg)
+		return lv, false
+	}
+	return lv, true
+}
+
 // renewAssignment sets the duration of ga, read after the checks of the
 // write, as the form asks: on the object and the spec it names (uid and
 // generation), within the namespace's maximum.
 func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUReservation) {
 	if !s.checkChangeable(w, r, id, f, ga, renewWords) {
 		return
+	}
+	// The user's kept renew route refuses what Extend refuses; the Admin
+	// view's Renew may shorten above a lowered maximum (decision 20).
+	if !f.admin {
+		if _, ok := s.checkExtendable(w, r, id, f, ga, renewWords); !ok {
+			return
+		}
 	}
 	d, err := parseDuration(r.PostFormValue(fieldDuration))
 	if err != nil {
@@ -1217,13 +1259,14 @@ func (s *Server) handleLifetime(w http.ResponseWriter, r *http.Request, id auth.
 // runs as Timed with its duration.
 func (s *Server) requestLifetime(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUReservation) {
 	const title = "Lifetime request refused"
-	uid, rv := r.PostFormValue(fieldUID), r.PostFormValue(fieldResourceVersion)
-	// A resourceVersion is opaque, but the API server's are digits.
-	if !uidPattern.MatchString(uid) || !generationPattern.MatchString(rv) {
+	uid, gen := r.PostFormValue(fieldUID), r.PostFormValue(fieldGeneration)
+	if !uidPattern.MatchString(uid) || !generationPattern.MatchString(gen) {
 		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, title, "The form does not say which version of the assignment the request is for; open the page again.")
 		return
 	}
-	if types.UID(uid) != ga.UID || rv != ga.ResourceVersion {
+	// The object and the spec the page showed; the controller's status
+	// writes change neither. The update's optimistic lock covers the read.
+	if types.UID(uid) != ga.UID || gen != strconv.FormatInt(ga.Generation, 10) {
 		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
 		return
 	}
@@ -1277,37 +1320,34 @@ func (s *Server) extendAssignment(w http.ResponseWriter, r *http.Request, id aut
 	if !s.checkChangeable(w, r, id, f, ga, extendWords) {
 		return
 	}
-	if reservation.LifetimeActive(ga) {
-		s.writeRefusedIn(w, r, id, f, http.StatusConflict, extendWords.title, "This reservation is an active Lifetime: it never expires, so there is nothing to extend.")
+	lv, ok := s.checkExtendable(w, r, id, f, ga, extendWords)
+	if !ok {
 		return
 	}
-	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionDurationAllowed); c != nil && c.Status == metav1.ConditionFalse {
-		s.writeRefusedIn(w, r, id, f, http.StatusConflict, extendWords.title, "It cannot be extended: "+strings.TrimSuffix(truncateMessage(c.Message), ".")+".")
-		return
-	}
-	raw := strings.TrimSpace(r.PostFormValue(fieldDays))
-	days, err := strconv.Atoi(raw)
-	if !daysPattern.MatchString(raw) || err != nil || days < 1 {
-		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, extendWords.title, "Enter a whole number of days, at least 1.")
+	days, err := parseDays(strings.TrimSpace(r.PostFormValue(fieldDays)))
+	if err != nil {
+		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, extendWords.title, err.Error()+".")
 		return
 	}
 	if ga.Spec.Duration == nil {
 		s.writeRefusedIn(w, r, id, f, http.StatusConflict, extendWords.title, "The assignment has no duration to extend.")
 		return
 	}
-	d := ga.Spec.Duration.Duration + time.Duration(days)*24*time.Hour
-	// The level's maximum, in the policy's words. Unreadable now: 503;
-	// not judged (no parameters read, the namespace not read): admission
-	// decides.
-	switch lv := s.levelOf(r.Context(), ga.Namespace); {
-	case lv.unreadable:
-		s.refuseLevelsUnreadable(w, r)
-		return
-	case lv.judged:
+	d := ga.Spec.Duration.Duration + time.Duration(days)*day
+	// The level's maximum, in the policy's words; not judged (no
+	// parameters read, the namespace not read): admission decides.
+	if lv.judged {
 		if err := (reservation.Settings{Timed: map[string]reservation.Timed{lv.name: lv.timed}}).Admit(lv.name, &d); err != nil {
 			s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, extendWords.title, err.Error()+".")
 			return
 		}
+	}
+	// An expired reservation must end after now, or the page would say it
+	// was extended while it stays expired.
+	if need := daysToReach(ga.CreationTimestamp.Add(ga.Spec.Duration.Duration), s.now()); days < need {
+		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, extendWords.title,
+			fmt.Sprintf("Even with %d more %s it would have ended already: add at least %s.", days, dayWord(days), daysText(time.Duration(need)*day)))
+		return
 	}
 	if !s.patchDuration(w, r, id, f, ga, d, extendWords) {
 		return
