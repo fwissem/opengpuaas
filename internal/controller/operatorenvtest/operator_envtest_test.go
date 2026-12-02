@@ -101,6 +101,9 @@ func run(m *testing.M) int {
 			fmt.Fprintf(os.Stderr, "stop envtest: %v\n", err)
 		}
 	}()
+	// Every client of the suite is built from cfg (or a copy): a stuck API
+	// server fails a call after this long instead of hanging the run.
+	cfg.Timeout = 30 * time.Second
 	if err := setup(cfg); err != nil {
 		fmt.Fprintf(os.Stderr, "setup: %v\n", err)
 		return 1
