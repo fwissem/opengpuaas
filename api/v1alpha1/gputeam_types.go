@@ -163,11 +163,11 @@ type PoolUsage struct {
 	Used  resource.Quantity  `json:"used"`
 	// LifetimeLimit is the team's lifetime limit in the pool (0 when none is
 	// set anywhere) and LifetimeUsed what its active Lifetime reservations
-	// hold there.
+	// hold there; both absent until the controller publishes them (7k3).
 	// +optional
-	LifetimeLimit resource.Quantity `json:"lifetimeLimit,omitempty"`
+	LifetimeLimit *resource.Quantity `json:"lifetimeLimit,omitempty"`
 	// +optional
-	LifetimeUsed resource.Quantity `json:"lifetimeUsed,omitempty"`
+	LifetimeUsed *resource.Quantity `json:"lifetimeUsed,omitempty"`
 	// Namespaces holds the namespaces that hold memory or are capped.
 	// +optional
 	// +listType=map

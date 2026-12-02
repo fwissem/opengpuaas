@@ -805,8 +805,16 @@ func (in *PoolUsage) DeepCopyInto(out *PoolUsage) {
 		*out = &x
 	}
 	out.Used = in.Used.DeepCopy()
-	out.LifetimeLimit = in.LifetimeLimit.DeepCopy()
-	out.LifetimeUsed = in.LifetimeUsed.DeepCopy()
+	if in.LifetimeLimit != nil {
+		in, out := &in.LifetimeLimit, &out.LifetimeLimit
+		x := (*in).DeepCopy()
+		*out = &x
+	}
+	if in.LifetimeUsed != nil {
+		in, out := &in.LifetimeUsed, &out.LifetimeUsed
+		x := (*in).DeepCopy()
+		*out = &x
+	}
 	if in.Namespaces != nil {
 		in, out := &in.Namespaces, &out.Namespaces
 		*out = make([]NamespaceUsage, len(*in))
