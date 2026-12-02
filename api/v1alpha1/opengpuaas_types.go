@@ -74,17 +74,12 @@ type OpenGPUaaSSpec struct {
 	// +optional
 	Attributes OpenGPUaaSAttributes `json:"attributes,omitempty"`
 
-	// OptInLabel is the namespace label key that must be "true" for a
-	// namespace to request GPUs.
-	// +optional
-	// +kubebuilder:default="opengpuaas/enabled"
-	// +kubebuilder:validation:MaxLength=317
-	OptInLabel string `json:"optInLabel,omitempty"`
-
 	// TeamLabel is the namespace label key whose value is the team of the
-	// namespace: a team is every namespace that carries the same value. A
+	// namespace: a team is every namespace that carries the same value, and a
+	// namespace gets GPUs only with a team (the label set, not empty). A
 	// label key, with or without a prefix. The operator writes it into the policy
-	// parameters, which the controller and the portal read live. A prefix of
+	// parameters, which the controller and the portal read live, and into the
+	// literal variable teamLabel of the policies that take no parameters. A prefix of
 	// kubernetes.io, k8s.io or openshift.io (or a subdomain of them) is
 	// refused: the platform sets such labels on every namespace.
 	// +optional
@@ -282,8 +277,6 @@ type OpenGPUaaSSettings struct {
 	// +optional
 	// +listType=atomic
 	Pools []string `json:"pools,omitempty"`
-	// +optional
-	OptInLabel string `json:"optInLabel,omitempty"`
 	// +optional
 	TeamLabel string `json:"teamLabel,omitempty"`
 	// +optional

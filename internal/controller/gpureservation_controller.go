@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
@@ -81,8 +82,6 @@ const (
 	eventPodRejected    = "PodRejected"
 	eventQuotaExceeded  = "QuotaExceeded"
 	eventNoCapacity     = "NoCapacity"
-	eventNsDisabled     = "NamespaceDisabled"
-	eventNsEnabled      = "NamespaceEnabled"
 	eventPoolDisabled   = "PoolDisabled"
 	eventPoolEnabled    = "PoolEnabled"
 	// eventPlacementFallback: the scheduler allocated a packed claim through
@@ -153,6 +152,26 @@ func NewGPUReservationReconciler(mgr ctrl.Manager, cfg Config) (*GPUReservationR
 
 // SetupWithManager registers the reconciler and its watches.
 func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	// The status of every GPUTeam, and the team label keys, read live; a
+	// change of the keys re-evaluates every assignment (keysChanged).
+	tp := NewTeamPublisher(mgr.GetCache(), r.client, r.cfg.PolicyParams)
+	r.teamPublisher = tp
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1alpha1.GPUTeam{}, gpuTeamTeamField, func(o client.Object) []string {
+		if gt, ok := o.(*v1alpha1.GPUTeam); ok {
+			return []string{gt.Spec.Team}
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("index GPUTeams by team: %w", err)
+	}
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1alpha1.GPUReservation{}, gpuReservationTeamField, func(o client.Object) []string {
+		if ga, ok := o.(*v1alpha1.GPUReservation); ok && ga.Status.Team != "" {
+			return []string{ga.Status.Team}
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("index GPUReservations by team: %w", err)
+	}
 	err := ctrl.NewControllerManagedBy(mgr).
 		Named(ControllerName).
 		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles}).
@@ -186,12 +205,18 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&v1alpha1.GPUPool{},
 			handler.EnqueueRequestsFromMapFunc(r.assignmentsOfPool),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		// A team switched off or on (spec.enabled), or a GPUTeam created or
+		// deleted, re-evaluates the assignments admitted in the team.
+		Watches(&v1alpha1.GPUTeam{},
+			handler.EnqueueRequestsFromMapFunc(r.assignmentsOfTeam),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		WatchesRawSource(source.Channel(tp.keysChanged, handler.EnqueueRequestsFromMapFunc(r.allAssignments))).
 		Complete(r)
 	if err != nil {
 		return fmt.Errorf("set up %s: %w", ControllerName, err)
 	}
 	// The assignment and quota gauges, read from the cache at scrape time.
-	stateMetrics.setSource(&stateSource{reader: mgr.GetCache(), pools: r.cfg.Pools, optInLabel: r.cfg.OptInLabel, elected: mgr.Elected()})
+	stateMetrics.setSource(&stateSource{reader: mgr.GetCache(), pools: r.cfg.Pools, keys: tp.Keys, elected: mgr.Elected()})
 	// Once at start: warn about DeviceClasses that reach the pools' devices.
 	if err := mgr.Add(manager.RunnableFunc(r.warnBypassingClasses)); err != nil {
 		return fmt.Errorf("add the device class check: %w", err)
@@ -203,18 +228,15 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := mgr.Add(p); err != nil {
 		return fmt.Errorf("add the sizes publisher: %w", err)
 	}
-	// The status of every GPUTeam, and the team label keys, read live.
-	tp := NewTeamPublisher(mgr.GetCache(), r.client, r.cfg.PolicyParams)
 	if err := mgr.Add(tp); err != nil {
 		return fmt.Errorf("add the team publisher: %w", err)
 	}
-	r.teamPublisher = tp
 	return nil
 }
 
 // assignmentsInNamespace maps a namespace, or an object in a namespace such as
-// a ResourceQuota, to the assignments in it, so that opting a namespace in or
-// out, or a change of its quota, re-evaluates them.
+// a ResourceQuota, to the assignments in it, so that a change of a namespace's team
+// label, or of its quota, re-evaluates them.
 func (r *GPUReservationReconciler) assignmentsInNamespace(ctx context.Context, obj client.Object) []reconcile.Request {
 	ctx, cancel := context.WithTimeout(ctx, mapTimeout)
 	defer cancel()
@@ -497,9 +519,16 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 		return r.finish(ctx, orig, &ga, res, err)
 	}
 
+	// At a start or a leader change, nothing is judged before the team label
+	// keys have been read once: no status, event or metric from a reconcile
+	// that only lacks them.
+	if !r.teamPublisher.Ready() {
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
+
 	// Admission runs until the assignment is admitted, which the finalizer
 	// records. An admitted assignment keeps its reservation when its spec is
-	// edited, and when its namespace is opted out, which the NamespaceEnabled
+	// edited, and when its namespace loses its team, which the TeamAccess
 	// condition reports.
 	if !controllerutil.ContainsFinalizer(&ga, Finalizer) {
 		reason, rejection, err := r.admit(ctx, &ga)
@@ -508,7 +537,17 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 		}
 		if rejection != "" {
 			orig := ga.DeepCopy()
-			r.reject(&ga, reason, rejection)
+			if reason == v1alpha1.ReasonSettingsUnreadable {
+				// Not a refusal: the key change requeues it (keysChanged). A
+				// refused assignment keeps its refusal until then, so the
+				// same refusal is not counted twice.
+				if ga.Status.Phase == v1alpha1.PhaseFailed {
+					return ctrl.Result{}, nil
+				}
+				r.setPending(&ga, reason, rejection)
+			} else {
+				r.reject(&ga, reason, rejection)
+			}
 			return r.finish(ctx, orig, &ga, ctrl.Result{}, nil)
 		}
 		before := ga.DeepCopy()
@@ -521,21 +560,27 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	orig := ga.DeepCopy()
-	// The namespace of this reconcile decides both the renewal and the
-	// NamespaceEnabled condition. A failed read leaves the expiry as it is
-	// (unless it is not set yet) and fails the reconcile below.
+	// The namespace of this reconcile decides the renewal and the TeamAccess
+	// condition (and records status.team at admission). A failed read leaves
+	// the expiry as it is (unless it is not set yet), holds a new placement
+	// and fails the reconcile below.
 	ns := &corev1.Namespace{}
 	nsErr := r.client.Get(ctx, client.ObjectKey{Name: ga.Namespace}, ns)
+	team := teamAccessState{status: metav1.ConditionUnknown, reason: v1alpha1.ReasonSettingsUnreadable}
 	if nsErr != nil {
 		ns, nsErr = nil, fmt.Errorf("get namespace %s: %w", ga.Namespace, nsErr)
+		team.err = nsErr
+	} else {
+		team = r.teamState(ctx, &ga, ns)
 	}
 	// The pool's switch decides the renewal and the PoolEnabled condition in
 	// the same way; while it cannot be read, a renewal is held.
 	poolOn, poolErr := r.poolEnabled(ctx, ga.Spec.Pool)
-	pending := r.applyDuration(ctx, &ga, ns, poolErr == nil && poolOn)
-	res, err := r.reconcileActive(ctx, &ga, poolOn, poolErr)
+	pending := r.applyDuration(ctx, &ga, ns, poolErr == nil && poolOn && team.renewable())
+	res, err := r.reconcileActive(ctx, &ga, team, poolOn, poolErr)
 	if ns != nil {
-		r.applyNamespaceState(&ga, ns, pending)
+		r.applyTeamState(&ga, team, pending)
+		err = errors.Join(err, team.err)
 	} else {
 		err = errors.Join(err, nsErr)
 	}
@@ -594,14 +639,20 @@ func logStateChange(ctx context.Context, ga *v1alpha1.GPUReservation) {
 }
 
 // admit returns the reason and a non-empty message when the controller
-// refuses the assignment.
+// refuses the assignment, or, with the reason SettingsUnreadable, when it
+// cannot decide yet: the team label key cannot be read, so the assignment
+// waits (Pending) instead of being refused.
 func (r *GPUReservationReconciler) admit(ctx context.Context, ga *v1alpha1.GPUReservation) (string, string, error) {
 	var ns corev1.Namespace
 	if err := r.client.Get(ctx, client.ObjectKey{Name: ga.Namespace}, &ns); err != nil {
 		return "", "", fmt.Errorf("get namespace %s: %w", ga.Namespace, err)
 	}
-	if ns.Labels[r.cfg.OptInLabel] != "true" {
-		return v1alpha1.ReasonRejected, fmt.Sprintf("namespace %s is not opted in: it needs the label %s=true", ga.Namespace, r.cfg.OptInLabel), nil
+	keys, known := r.teamPublisher.Keys()
+	if !known {
+		return v1alpha1.ReasonSettingsUnreadable, settingsUnreadableMessage, nil
+	}
+	if keys.TeamOf(ns.Labels) == "" {
+		return v1alpha1.ReasonNoTeamLabel, fmt.Sprintf("namespace %s has no team: ask a cluster administrator to set the label %s", ga.Namespace, keys.Team), nil
 	}
 	if err := ValidateDuration(ga.Spec.Duration.Duration, r.cfg.MaxDuration); err != nil {
 		return v1alpha1.ReasonRejected, err.Error(), nil //nolint:nilerr // the validation error is the rejection reason shown to the user, not a failure of this call
@@ -640,9 +691,10 @@ func setCondition(ga *v1alpha1.GPUReservation, condType string, status metav1.Co
 }
 
 // reconcileActive handles an admitted assignment that is not being deleted.
-// It updates ga.Status in memory; the caller writes it. poolOn and poolErr
-// are the pool's switch as the reconcile read it, once.
-func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1alpha1.GPUReservation, poolOn bool, poolErr error) (ctrl.Result, error) {
+// It updates ga.Status in memory; the caller writes it. team, poolOn and
+// poolErr are the team access and the pool's switch as the reconcile read
+// them, once.
+func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1alpha1.GPUReservation, team teamAccessState, poolOn bool, poolErr error) (ctrl.Result, error) {
 	st := &ga.Status
 	now := time.Now()
 	st.ClaimName = ClaimName(ga.Name)
@@ -652,7 +704,7 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 		timer.at(st.ExpiresAt.Sub(now))
 	}
 
-	claim, created, retry, err := r.ensureClaim(ctx, ga, expired, poolOn, poolErr)
+	claim, created, retry, err := r.ensureClaim(ctx, ga, expired, team, poolOn, poolErr)
 	if claim == nil || err != nil {
 		r.applyExpiry(ga, expired)
 		timer.at(retry)
@@ -706,7 +758,7 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 // ensureClaim returns the assignment's claim, creating it when missing, and
 // whether this reconcile created it. A nil claim with a nil error means the
 // status says why and retry says when to look again (zero: on the next event).
-func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1.GPUReservation, expired, poolOn bool, poolErr error) (*resourcev1.ResourceClaim, bool, time.Duration, error) {
+func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1.GPUReservation, expired bool, team teamAccessState, poolOn bool, poolErr error) (*resourcev1.ResourceClaim, bool, time.Duration, error) {
 	key := client.ObjectKey{Namespace: ga.Namespace, Name: ga.Status.ClaimName}
 	claim := &resourcev1.ResourceClaim{}
 	err := r.client.Get(ctx, key, claim)
@@ -716,6 +768,17 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		if expired {
 			// Do not take a device for an assignment that has already ended.
 			r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, "the assignment expired before a claim was created")
+			return nil, false, 0, nil
+		}
+		// Without team access no new placement: a team switched off waits for
+		// the GPUTeam watch, a namespace without its team for the namespace
+		// watch, an unreadable key for the key change, unreadable GPUTeams
+		// for the retry of the error the reconcile returns. A failed read of
+		// the namespace holds it silently: the reconcile returns the error.
+		if !team.renewable() {
+			if team.err == nil || team.reason == v1alpha1.ReasonTeamUnreadable {
+				r.setPending(ga, team.reason, teamPendingMessage(ga, team))
+			}
 			return nil, false, 0, nil
 		}
 		// A pool switched off takes no new reservation; the GPUPool watch
@@ -1441,13 +1504,13 @@ func (r *GPUReservationReconciler) namespaceMaxDuration(ctx context.Context, ns 
 //
 // ns is the namespace as this reconcile read it, nil when the read failed:
 // the expiry then changes only if it was not set. A renewal of an
-// assignment whose namespace is opted out, or whose pool is not known to be
-// switched on (poolOn false), is not applied (admission refuses the edit
-// first; this is the controller's own guard): it keeps running to the expiry
-// it had, and the deferred expiry is returned so that the NamespaceEnabled
-// or PoolEnabled condition says the renewal is pending. Shortening always
-// applies.
-func (r *GPUReservationReconciler) applyDuration(ctx context.Context, ga *v1alpha1.GPUReservation, ns *corev1.Namespace, poolOn bool) (pending *time.Time) {
+// assignment that is not renewable (renewable false: TeamAccess not True, or
+// the pool not known to be switched on) is not applied (admission refuses
+// the edit first; this is the controller's own guard): it keeps running to
+// the expiry it had, and the deferred expiry is returned so that the
+// TeamAccess or PoolEnabled condition says the renewal is pending.
+// Shortening always applies.
+func (r *GPUReservationReconciler) applyDuration(ctx context.Context, ga *v1alpha1.GPUReservation, ns *corev1.Namespace, renewable bool) (pending *time.Time) {
 	st := &ga.Status
 	expiry := func(bound time.Duration) metav1.Time {
 		return metav1.NewTime(ExpiresAt(ga.CreationTimestamp.Time, ga.Spec.Duration.Duration, bound).Truncate(time.Second))
@@ -1477,7 +1540,7 @@ func (r *GPUReservationReconciler) applyDuration(ctx context.Context, ga *v1alph
 		return nil
 	}
 	later := want.After(prev)
-	if later && (ns.Labels[r.cfg.OptInLabel] != "true" || !poolOn) {
+	if later && !renewable {
 		t := want.UTC()
 		return &t
 	}
@@ -1524,7 +1587,7 @@ func (r *GPUReservationReconciler) applyExpiry(ga *v1alpha1.GPUReservation, expi
 }
 
 // switchState is a switch an admitted assignment depends on, reported by
-// one condition: the namespace's opt-in (NamespaceEnabled), the pool's
+// one condition: the namespace's team access (TeamAccess), the pool's
 // spec.enabled (PoolEnabled).
 type switchState struct {
 	condition           string
@@ -1564,26 +1627,6 @@ func expiryText(ga *v1alpha1.GPUReservation) string {
 		return "its expiry"
 	}
 	return ga.Status.ExpiresAt.UTC().Format(time.RFC3339)
-}
-
-// applyNamespaceState sets the NamespaceEnabled condition of an admitted
-// assignment from the namespace's opt-in label (applySwitch). pending is
-// the expiry of a renewal held back because the namespace is opted out: the
-// condition's message says so.
-func (r *GPUReservationReconciler) applyNamespaceState(ga *v1alpha1.GPUReservation, ns *corev1.Namespace, pending *time.Time) {
-	off := fmt.Sprintf("namespace %s is no longer enabled for GPU assignments: this assignment keeps running until it expires at %s; "+
-		"it cannot be renewed and new assignments are refused", ga.Namespace, expiryText(ga))
-	if pending != nil {
-		off += fmt.Sprintf("; renewal pending: namespace disabled (spec.duration asks for an expiry at %s, applied once the namespace is enabled again)",
-			pending.Format(time.RFC3339))
-	}
-	r.applySwitch(ga, switchState{
-		condition: v1alpha1.ConditionNamespaceEnabled,
-		onReason:  v1alpha1.ReasonNamespaceEnabled, offReason: v1alpha1.ReasonNamespaceDisabled,
-		onEvent: eventNsEnabled, offEvent: eventNsDisabled,
-		onMsg:  fmt.Sprintf("namespace %s is enabled for GPU assignments", ga.Namespace),
-		offMsg: off,
-	}, ns.Labels[r.cfg.OptInLabel] == "true")
 }
 
 // poolEnabled reads spec.enabled of the pool's GPUPool from the cache. A

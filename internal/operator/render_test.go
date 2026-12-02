@@ -125,7 +125,6 @@ func customSpec() v1alpha1.OpenGPUaaSSpec {
 		Pools:                 []string{"gpu-x.example.com", "gpu-y.example.com", "gpu-z.example.com"},
 		ExtendedResourceNames: []string{"example.com/gpu"},
 		Attributes:            v1alpha1.OpenGPUaaSAttributes{Product: "productName", Card: "parentUUID", Position: &pos},
-		OptInLabel:            "example.com/gpu-enabled",
 		TeamLabel:             "example.com/squad",
 		OrganisationLabel:     "example.com/division",
 		MaxDuration:           &metav1.Duration{Duration: 72 * time.Hour},
@@ -220,7 +219,7 @@ func TestRenderAppliesSettings(t *testing.T) {
 	c := argsOf(t, r, ControllerDeployment)
 	for k, v := range map[string]string{
 		// The allocation pod runs the application image (its /usr/local/bin/hold).
-		"--pools": pools, "--allocation-pod-image": digestA, "--opt-in-label": s.OptInLabel, "--max-duration": "72h",
+		"--pools": pools, "--allocation-pod-image": digestA, "--max-duration": "72h",
 		"--product-attribute": "productName", "--card-attribute": "parentUUID", "--policy-params": "gpu-apps/opengpuaas-policy-params",
 		"--packing": "none", "--serialize-per-pool": "false", "--serialize-timeout": "10m", "--position-attribute": "slot",
 		"--position-preference": "true", "--expiry-grace": "48h",
@@ -232,7 +231,7 @@ func TestRenderAppliesSettings(t *testing.T) {
 	}
 	p := argsOf(t, r, PortalDeployment)
 	for k, v := range map[string]string{
-		"--pools": pools, "--opt-in-label": s.OptInLabel, "--max-duration": "72h", "--default-duration": "8h",
+		"--pools": pools, "--max-duration": "72h", "--default-duration": "8h",
 		"--product-attribute": "productName", "--card-attribute": "parentUUID",
 	} {
 		if p[k] != v {
@@ -275,7 +274,7 @@ func TestRenderAppliesSettings(t *testing.T) {
 	}
 
 	cm := decode[corev1.ConfigMap](t, r.Find("ConfigMap", PolicyParamsConfigMap))
-	wantCM := map[string]string{"pools": pools, "optInLabel": s.OptInLabel, "teamLabel": s.TeamLabel, "organisationLabel": s.OrganisationLabel, "maxDuration": "72h", "controllerServiceAccount": ctrlSA, "portalServiceAccount": portalSA}
+	wantCM := map[string]string{"pools": pools, "teamLabel": s.TeamLabel, "organisationLabel": s.OrganisationLabel, "maxDuration": "72h", "controllerServiceAccount": ctrlSA, "portalServiceAccount": portalSA}
 	if !reflect.DeepEqual(cm.Data, wantCM) {
 		t.Errorf("parameters %v, want %v", cm.Data, wantCM)
 	}
@@ -284,7 +283,6 @@ func TestRenderAppliesSettings(t *testing.T) {
 	want := map[string]string{
 		"controllerServiceAccount":    strconv.Quote(cm.Data["controllerServiceAccount"]),
 		"portalServiceAccount":        strconv.Quote(cm.Data["portalServiceAccount"]),
-		"optInLabel":                  strconv.Quote(c["--opt-in-label"]),
 		"teamLabel":                   strconv.Quote(s.TeamLabel),
 		"pools":                       celList(strings.Split(c["--pools"], ",")),
 		"allocationPodImage":          strconv.Quote(c["--allocation-pod-image"]),
@@ -310,6 +308,11 @@ func TestRenderAppliesSettings(t *testing.T) {
 		if seen[k] == 0 {
 			t.Errorf("no policy carries the literal %s", k)
 		}
+	}
+	// The team label literal of controller-restrictions-pods and -claims and
+	// of gpureservation-team-policy.
+	if seen["teamLabel"] != 3 {
+		t.Errorf("%d policies carry the teamLabel literal, want 3", seen["teamLabel"])
 	}
 	b := decode[admissionregistrationv1.ValidatingAdmissionPolicyBinding](t, r.Find("ValidatingAdmissionPolicyBinding", paramsPolicyBinding))
 	if b.Spec.ParamRef.Namespace != "gpu-apps" {
@@ -354,7 +357,7 @@ func TestConfigMapsCarryOnlyOperatorKeys(t *testing.T) {
 			keys = append(keys, k)
 		}
 		slices.Sort(keys)
-		want := []string{"controllerServiceAccount", "maxDuration", "optInLabel", "organisationLabel", "pools", "portalServiceAccount", "teamLabel"}
+		want := []string{"controllerServiceAccount", "maxDuration", "organisationLabel", "pools", "portalServiceAccount", "teamLabel"}
 		if !slices.Equal(keys, want) {
 			t.Errorf("ConfigMap %s applies keys %v, want %v", u.GetName(), keys, want)
 		}

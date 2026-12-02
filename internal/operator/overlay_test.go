@@ -65,7 +65,7 @@ patches:
 		t.Fatal("the ConfigMap does not carry the patched teamLabel")
 	}
 	// Each of the policies that carry the literal follows the ConfigMap.
-	for _, policy := range []string{"controller-restrictions-pods", "controller-restrictions-claims"} {
+	for _, policy := range []string{"controller-restrictions-pods", "controller-restrictions-claims", "gpureservation-team-policy"} {
 		doc := ""
 		for _, d := range strings.Split(rendered, "\n---\n") {
 			if strings.Contains(d, "kind: ValidatingAdmissionPolicy\n") && strings.Contains(d, "\n  name: "+policy+"\n") {

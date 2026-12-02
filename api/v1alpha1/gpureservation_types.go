@@ -63,10 +63,14 @@ const (
 	ConditionExpired = "Expired"
 	// ConditionReleased is false while a deleted assignment still holds its claim.
 	ConditionReleased = "Released"
-	// ConditionNamespaceEnabled tells whether the assignment's namespace is
-	// still opted in. It is set on admitted assignments only. An assignment
-	// whose namespace was opted out keeps running until it expires.
-	ConditionNamespaceEnabled = "NamespaceEnabled"
+	// ConditionTeamAccess tells whether the assignment's namespace still
+	// gives it GPU access through its team: the namespace carries the team
+	// label with the value status.team, and the team is not switched off. It
+	// is set on admitted assignments only. An assignment that lost access
+	// keeps running until it expires and cannot be renewed. Unknown
+	// (SettingsUnreadable, TeamUnreadable) while the key or the team's
+	// GPUTeams cannot be read.
+	ConditionTeamAccess = "TeamAccess"
 	// ConditionPoolEnabled tells whether the assignment's pool is switched on
 	// (GPUPool spec.enabled; a missing GPUPool counts as on). It is set on
 	// admitted assignments only. An assignment of a pool switched off keeps
@@ -83,7 +87,7 @@ const (
 	// ReasonDurationElapsed means the duration has passed.
 	ReasonDurationElapsed = "DurationElapsed"
 	// ReasonRejected means the controller refused the assignment, for example
-	// because the namespace is not opted in or the duration is too long.
+	// because the duration is too long.
 	ReasonRejected = "Rejected"
 	// ReasonWaitingForAllocation means the claim exists but no device is allocated yet.
 	ReasonWaitingForAllocation = "WaitingForAllocation"
@@ -128,11 +132,34 @@ const (
 	// ReasonWaitingForClaimDeletion means the reservation is removed and the
 	// claim is being deleted.
 	ReasonWaitingForClaimDeletion = "WaitingForClaimDeletion"
-	// ReasonNamespaceEnabled means the namespace carries the opt-in label.
-	ReasonNamespaceEnabled = "NamespaceEnabled"
-	// ReasonNamespaceDisabled means the namespace no longer carries the opt-in
-	// label: the assignment runs until it expires and cannot be renewed.
-	ReasonNamespaceDisabled = "NamespaceDisabled"
+	// ReasonTeamMember (TeamAccess True) means the namespace carries the team
+	// label with the value status.team and the team is switched on.
+	ReasonTeamMember = "TeamMember"
+	// ReasonNoTeamLabel means the namespace carries no team label, or an
+	// empty one: a new assignment is refused (condition Reserved, phase
+	// Failed); an admitted one runs until it expires and cannot be renewed
+	// (TeamAccess False).
+	ReasonNoTeamLabel = "NoTeamLabel"
+	// ReasonTeamChanged (TeamAccess False) means the namespace's team label
+	// now holds another team than status.team: the assignment runs until it
+	// expires and cannot be renewed. It clears if the namespace moves back.
+	ReasonTeamChanged = "TeamChanged"
+	// ReasonTeamDisabled means a GPUTeam of the team has spec.enabled false:
+	// a reserved assignment runs until it expires and cannot be renewed
+	// (TeamAccess False), and a pending one waits (condition Reserved) until
+	// the team is switched on.
+	ReasonTeamDisabled = "TeamDisabled"
+	// ReasonSettingsUnreadable means the controller cannot read the team
+	// label key (the policy parameters): nothing is flagged as broken, a
+	// renewal is held and a new placement waits until it can be read
+	// (TeamAccess Unknown; condition Reserved of an assignment not yet
+	// admitted).
+	ReasonSettingsUnreadable = "SettingsUnreadable"
+	// ReasonTeamUnreadable means the key was read but the team's GPUTeams
+	// cannot be: whether the team is switched on is not known (TeamAccess
+	// Unknown). A renewal is held and a new placement waits (condition
+	// Reserved of an assignment not yet placed); nothing is flagged as broken.
+	ReasonTeamUnreadable = "TeamUnreadable"
 	// ReasonPoolEnabled means the assignment's pool is switched on.
 	ReasonPoolEnabled = "PoolEnabled"
 	// ReasonPoolDisabled means an administrator switched the pool off: a
@@ -159,6 +186,11 @@ const (
 // name. The controller and the portal give this reason in the same words
 // (gpureservation-pool-policy writes its own copy).
 const PoolDisabledMessage = "pool %s is switched off by an administrator"
+
+// TeamDisabledMessage says that a team is switched off; %s is the team. The
+// controller and the portal give this reason in the same words
+// (gpureservation-team-policy writes its own copy).
+const TeamDisabledMessage = "team %s is switched off by an administrator"
 
 // GPUReservationStatus is the observed state of a GPUReservation.
 type GPUReservationStatus struct {
@@ -196,6 +228,13 @@ type GPUReservationStatus struct {
 	// +kubebuilder:validation:MaxLength=64
 	Card string `json:"card,omitempty"`
 
+	// Team is the value of the namespace's team label when the controller
+	// admitted the assignment. It is never changed afterwards: a namespace
+	// that moves to another team keeps its assignments bound to this one,
+	// and they can then no longer be renewed (condition TeamAccess).
+	// +optional
+	// +kubebuilder:validation:MaxLength=63
+	Team string `json:"team,omitempty"`
 	// ReadableDevice names the allocated device the way the portal does, for
 	// example "SIM-A-80GB #1, 20 GB slice": the pool's display name or model,
 	// the card's number in the pool, and the size. It is recomputed on each
@@ -241,6 +280,7 @@ type GPUReservationStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=gpur
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="Team",type=string,JSONPath=`.status.team`
 // +kubebuilder:printcolumn:name="Pool",type=string,JSONPath=`.spec.pool`
 // +kubebuilder:printcolumn:name="Memory",type=string,JSONPath=`.spec.memory`
 // +kubebuilder:printcolumn:name="Model",type=string,JSONPath=`.status.model`,priority=1

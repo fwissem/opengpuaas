@@ -43,7 +43,7 @@ func newTestServer(t *testing.T) testServer {
 	checker := auth.NewChecker(sar, cfg.SARCacheTTL, cfg.RequestTimeout, clk.Now)
 	tokens := &fakeTokens{revoked: map[string]bool{}}
 	authn := auth.NewAuthenticator(tokens, auth.AuthenticatorOptions{TokenHeader: cfg.TokenHeader, UserHeader: cfg.UserHeader, CacheTTL: cfg.IdentityCacheTTL, Timeout: cfg.RequestTimeout, Now: clk.Now})
-	ns := NewNamespaces(reader, checker, cfg.OptInLabel, cfg.NamespaceConcurrency, cfg.SARCacheTTL, cfg.RequestTimeout, clk.Now)
+	ns := NewNamespaces(reader, checker, defaultKeys, cfg.NamespaceConcurrency, cfg.SARCacheTTL, cfg.RequestTimeout, clk.Now)
 	logs := &bytes.Buffer{}
 	csrf, err := auth.NewCSRF()
 	if err != nil {

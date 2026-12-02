@@ -368,7 +368,7 @@ func TestUsedFallback(t *testing.T) {
 }
 
 func TestPackingSetting(t *testing.T) {
-	base := Config{Pools: []string{"p.example.com"}, AllocationPodImage: "img", OptInLabel: "l", MaxDuration: time.Hour}
+	base := Config{Pools: []string{"p.example.com"}, AllocationPodImage: "img", MaxDuration: time.Hour}
 	c := base
 	if err := c.Validate(); err != nil || c.Packing != PackingLeastRemaining {
 		t.Errorf("default packing: %q, %v; want %s", c.Packing, err, PackingLeastRemaining)
@@ -473,7 +473,7 @@ func TestParsePools(t *testing.T) {
 
 func TestConfigValidatePools(t *testing.T) {
 	valid := func() Config {
-		return Config{Pools: []string{"a", "b"}, AllocationPodImage: "img", OptInLabel: "l", MaxDuration: time.Hour}
+		return Config{Pools: []string{"a", "b"}, AllocationPodImage: "img", MaxDuration: time.Hour}
 	}
 	c := valid()
 	if err := c.Validate(); err != nil {
@@ -496,7 +496,7 @@ func TestConfigValidatePools(t *testing.T) {
 
 func TestConfigValidateTolerationKeys(t *testing.T) {
 	valid := func() Config {
-		return Config{Pools: []string{"a"}, AllocationPodImage: "img", OptInLabel: "l", MaxDuration: time.Hour}
+		return Config{Pools: []string{"a"}, AllocationPodImage: "img", MaxDuration: time.Hour}
 	}
 	for _, keys := range [][]string{nil, {"nvidia.com/gpu"}, {"nvidia.com/gpu", "dedicated"}} {
 		c := valid()
@@ -640,7 +640,7 @@ func TestTruncate(t *testing.T) {
 }
 
 func TestAttributeNames(t *testing.T) {
-	base := Config{Pools: []string{"p.example.com"}, AllocationPodImage: "img", OptInLabel: "l", MaxDuration: time.Hour}
+	base := Config{Pools: []string{"p.example.com"}, AllocationPodImage: "img", MaxDuration: time.Hour}
 	for _, tt := range []struct {
 		card, product string
 		ok            bool
