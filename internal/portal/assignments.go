@@ -141,6 +141,12 @@ type NamespaceView struct {
 	Pools        []TeamPoolView `json:"-"`
 	PoolsAsOf    string         `json:"-"`
 	PoolsProblem string         `json:"-"`
+	// Level is the namespace's service level (rankOf), for the badge; NoLevel
+	// is the sentence of a namespace of a team without one, which has no
+	// Assign link. rank and levelKnown are what rankOf read.
+	Level, NoLevel string `json:"-"`
+	rank           int
+	levelKnown     bool
 }
 
 // TeammateView is a namespace of the user's team that they do not see
@@ -237,6 +243,23 @@ func timedOf(obj *corev1.Namespace, params map[string]string) (string, reservati
 		return level, reservation.Timed{}
 	}
 	return level, set.Timed[level]
+}
+
+// rankOf is the rank of the service level of the namespace obj already read
+// (teams.Levels.Rank: NoRank for no level, or one the levels do not name), and
+// that level when the levels name it. known is false when the namespace or the
+// policy parameters are not read: a page then shows no level and judges the
+// pools at pools.AnyLevel, as before the levels (the controller decides).
+func rankOf(obj *corev1.Namespace, params map[string]string) (level string, rank int, known bool) {
+	if obj == nil || params == nil {
+		return "", pools.AnyLevel, false
+	}
+	level, _ = timedOf(obj, params)
+	levels, err := teams.ParseLevels(params[teams.ParamLevels])
+	if rank = levels.Rank(level); err != nil || rank < 0 {
+		return "", teams.NoRank, true
+	}
+	return level, rank, true
 }
 
 // overMaximum is the refusal of a duration d above the maximum of level, in
@@ -565,6 +588,7 @@ func (s *Server) readNamespace(ctx context.Context, r *namespaceReads, name stri
 func (s *Server) namespaceView(n listedNamespace, params map[string]string, cat *pools.Catalog, reads *namespaceReads) NamespaceView {
 	level, timed := timedOf(reads.namespaces[n.Name], params)
 	v := NamespaceView{Name: n.Name, Writable: n.Writable, Assignments: []AssignmentView{}, MaxDuration: limitText(timed.Maximum)}
+	v.Level, v.rank, v.levelKnown = rankOf(reads.namespaces[n.Name], params)
 	if !n.canList {
 		v.AssignmentsHidden = true
 		return v
@@ -677,7 +701,10 @@ func (s *Server) addTeams(ctx context.Context, views []NamespaceView, keys teams
 			continue
 		}
 		v.Team, v.Organisation = m.Team, m.Org
-		v.Pools, v.PoolsAsOf, v.PoolsProblem = reads.pools(v.Name, m.Team, snap)
+		if v.levelKnown && v.rank < 0 {
+			v.NoLevel = textNoLevel(m.Team)
+		}
+		v.Pools, v.PoolsAsOf, v.PoolsProblem = reads.pools(v.Name, m.Team, snap, v.rank)
 		v.OthersHere = slices.ContainsFunc(snap.Namespaces(m.Team), func(ns string) bool { return ns != v.Name })
 		for _, ns := range snap.Namespaces(m.Team) {
 			if seen[ns] {

@@ -294,7 +294,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		poolsKnown = false
 		i.log.Warn("the GPUPools cannot be read; the published sizes and the pools switched off are not known", "error", err)
 	}
-	marked, known, newDefault := i.marking(ctx)
+	marked, known, newDefault, levels := i.marking(ctx)
 	view := &InventoryView{GeneratedAt: i.now(), MarkingKnown: known, Pools: []PoolView{}, held: heldBy(assignments.Items), quotaHeld: quotaHeldBy(assignments.Items), poolsKnown: poolsKnown}
 	invs := make(map[string]*inventory.Pool, len(i.pools))
 	problems := map[string]string{}
@@ -318,7 +318,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		}
 		invs[name] = pool
 	}
-	view.catalog = pools.NewCatalog(i.pools, gpuPools.Items, invs, pools.CatalogOptions{NewPoolsDefault: newDefault})
+	view.catalog = pools.NewCatalog(i.pools, gpuPools.Items, invs, pools.CatalogOptions{NewPoolsDefault: newDefault, Levels: levels})
 	for _, name := range i.pools {
 		p, _ := view.catalog.Pool(name)
 		if p.Inventory == nil {
@@ -346,20 +346,23 @@ func problemPool(p pools.Pool, problem string) PoolView {
 // role may not grant it): nothing is then marked. A missing ConfigMap, or no
 // --policy-params, means that no card is reserved. newDefault is the setting
 // newPoolsDefault, as the controller reads it: absent or "" is true, "false"
-// is false (true too when the parameters cannot be read).
-func (i *Inventory) marking(ctx context.Context) (marked map[string]map[string]bool, known, newDefault bool) {
+// is false (true too when the parameters cannot be read). levels are the
+// service levels, nil when they cannot be read: a pool of a level then opens
+// by grant only (pools.Catalog).
+func (i *Inventory) marking(ctx context.Context) (marked map[string]map[string]bool, known, newDefault bool, levels teams.Levels) {
 	if i.params.Name == "" {
-		return nil, true, true
+		return nil, true, true, nil
 	}
 	var cm corev1.ConfigMap
 	if err := i.reader.Get(ctx, i.params, &cm); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, true, true
+			return nil, true, true, nil
 		}
 		i.log.Warn("the policy parameters cannot be read; cards reserved for whole-card use are not shown", "error", err)
-		return nil, false, true
+		return nil, false, true, nil
 	}
 	newDefault = cm.Data[teams.ParamNewPoolsDefault] != "false"
+	levels, _ = teams.ParseLevels(cm.Data[teams.ParamLevels]) // nil on an error
 	marked = map[string]map[string]bool{}
 	for _, pool := range i.pools {
 		for id := range strings.SplitSeq(cm.Data[controller.FullCardOnlyKeyPrefix+pool], ",") {
@@ -371,7 +374,7 @@ func (i *Inventory) marking(ctx context.Context) (marked map[string]map[string]b
 			}
 		}
 	}
-	return marked, true, newDefault
+	return marked, true, newDefault, levels
 }
 
 // holdsDevice tells whether an assignment in this phase holds its device:

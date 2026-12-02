@@ -224,6 +224,11 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 		p.Error = textNoTeam(in.namespace, keys.Team)
 		return p, nil
 	}
+	_, rank, known := rankOf(nsObj, params)
+	if known && rank < 0 {
+		p.Error = textNoLevel(p.team)
+		return p, nil
+	}
 	// The team's standing in every listed pool, from the inventory's cached
 	// snapshot and the GPUTeams (teamquota.go). Unreadable, no pool is
 	// offered on a guess.
@@ -231,7 +236,7 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 	if err != nil {
 		return nil, fmt.Errorf("list the namespaces of team %s: %w", p.team, err)
 	}
-	standings, _, err := reads.standings(p.team, teams.Resolve(keys, metas))
+	standings, _, err := reads.standings(p.team, teams.Resolve(keys, metas), rank)
 	if err != nil {
 		return nil, err
 	}
@@ -442,7 +447,18 @@ func (s *Server) checkNamespaceFacts(w http.ResponseWriter, r *http.Request, id 
 	if !requireTeam {
 		return nil, true
 	}
-	return s.checkTeamFacts(w, r, id, ns)
+	f, ok := s.checkTeamFacts(w, r, id, ns)
+	if !ok {
+		return nil, false
+	}
+	// A user's write needs a service level the levels name (rule a3).
+	if _, rank, known := rankOf(&f.ns, f.data); known && rank < 0 {
+		team := f.keys.TeamOf(f.ns.Labels)
+		s.log.Info("write refused: the namespace has no service level", "path", r.URL.Path, "user", id.User, "namespace", ns, "team", team)
+		s.refuseNoLevel(w, r, team)
+		return nil, false
+	}
+	return f, true
 }
 
 // checkTeam answers, and returns false, when ns may not take a new

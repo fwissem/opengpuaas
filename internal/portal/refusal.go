@@ -141,6 +141,12 @@ func (s *Server) refuseNoTeam(w http.ResponseWriter, r *http.Request, ns, key st
 	s.refuse(w, r, refusal{code: http.StatusForbidden, plain: "forbidden", title: "Namespace without a team", text: textNoTeam(ns, key)})
 }
 
+// refuseNoLevel answers 403 for a user's write in a namespace of team
+// without a service level.
+func (s *Server) refuseNoLevel(w http.ResponseWriter, r *http.Request, team string) {
+	s.refuse(w, r, refusal{code: http.StatusForbidden, plain: "forbidden", title: "No GPU service level", text: textNoLevel(team)})
+}
+
 // refuseTeamDisabled answers 403 for a new assignment or a renewal in a team
 // switched off.
 func (s *Server) refuseTeamDisabled(w http.ResponseWriter, r *http.Request, team string) {

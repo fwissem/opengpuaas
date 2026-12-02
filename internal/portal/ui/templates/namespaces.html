@@ -11,9 +11,11 @@
   <div class="card-title">
     <h2>{{.Name}}</h2>
     {{if .Writable}}<span class="label label-green">Can deploy</span>{{else}}<span class="label">Read only</span>{{end}}
+    {{with .Level}}<span class="label label-purple">Level: {{.}}</span>{{end}}
     {{with .MaxDuration}}<span class="muted">Longest duration: {{.}}</span>{{end}}
-    {{if .Writable}}<a href="/assign?namespace={{.Name}}">Assign a GPU here</a>{{end}}
+    {{if and .Writable (not .NoLevel)}}<a href="/assign?namespace={{.Name}}">Assign a GPU here</a>{{end}}
   </div>
+  {{with .NoLevel}}<div class="alert alert-info" role="status">{{.}}</div>{{end}}
   {{if .Problem}}<div class="alert alert-danger" role="status">{{.Problem}}</div>{{end}}
   {{if .Team}}
   <div class="team" id="team-{{.Name}}">
