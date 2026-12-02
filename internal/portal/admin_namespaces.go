@@ -491,7 +491,7 @@ func (s *Server) handleAdminNamespaceSave(w http.ResponseWriter, r *http.Request
 		s.refuseAuth(w, r, err)
 		return
 	}
-	if !s.adminWritten(w, r, id, s.patchNamespace(ctx, token, ns, body), nil, routeAdminNamespaces, backNamespacesText) {
+	if !s.adminWritten(w, r, id, s.patchNamespace(ctx, token, ns, body), nil, true, routeAdminNamespaces, backNamespacesText) {
 		return
 	}
 	ref := &corev1.ObjectReference{Kind: "Namespace", APIVersion: "v1", Name: ns, UID: obj.UID}

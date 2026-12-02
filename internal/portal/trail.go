@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -169,20 +170,35 @@ func (s *Server) commitAdmin(
 	} else {
 		err = s.kube.Update(r.Context(), obj)
 	}
-	return s.adminWritten(w, r, id, err, obj, back, backText)
+	return s.adminWritten(w, r, id, err, obj, false, back, backText)
 }
 
 // adminWritten tells whether an administrator's write, which returned err,
 // was made, and otherwise writes the refusal: a conflict (the object moved
 // since the page was read, or exists already: obj names it) is 409, a
-// refusal of the CRD or of a policy 422 with its words, a refusal of the
-// API's authorization or a policy's Forbidden 403 with its words (the
-// portal's fresh review allowed the write, so a token scope or a policy
-// refused it: logged), a missing object 404, any other failure the 502 page.
-// The detail of the last is logged, not shown.
+// refusal of the CRD or of a policy 422 with its words, a missing object
+// 404, any other failure the 502 page, whose detail is logged, not shown.
+// asUser says who wrote. The administrator's own token (asUser): a
+// Forbidden is 403 with the API's words (the portal's fresh review allowed
+// the write, so a token scope or a policy refused it: logged), and an
+// Unauthorized (the session's token no longer valid) asks to sign in again.
+// The portal's ServiceAccount: a Forbidden is the portal's own failure, a
+// 502 like any other, so the page never shows its name or rights.
 func (s *Server) adminWritten(
-	w http.ResponseWriter, r *http.Request, id auth.Identity, err error, obj client.Object, back, backText string,
+	w http.ResponseWriter, r *http.Request, id auth.Identity, err error, obj client.Object, asUser bool, back, backText string,
 ) bool {
+	switch {
+	case asUser && apierrors.IsForbidden(err):
+		s.log.Warn("an admin write was refused by the cluster", "path", r.URL.Path, "user", id.User,
+			"reason", apierrors.ReasonForError(err), "message", apiMessage(err))
+		s.adminRefuse(w, r, id, back, backText, http.StatusForbidden, "Change refused",
+			"The cluster refused the change: "+apiMessage(err)+". Nothing was changed.")
+		return false
+	case asUser && apierrors.IsUnauthorized(err):
+		s.log.Info("an admin write was refused: the session's token is not valid", "path", r.URL.Path, "user", id.User)
+		s.refuseAuth(w, r, fmt.Errorf("%w: the cluster refused the token", auth.ErrUnauthenticated))
+		return false
+	}
 	switch {
 	case err == nil:
 		return true
@@ -193,11 +209,6 @@ func (s *Server) adminWritten(
 	case apierrors.IsInvalid(err):
 		s.adminRefuse(w, r, id, back, backText, http.StatusUnprocessableEntity, invalidTitle,
 			"The cluster did not accept the values: "+apiMessage(err))
-	case apierrors.IsForbidden(err):
-		s.log.Warn("an admin write was refused by the cluster", "path", r.URL.Path, "user", id.User,
-			"reason", apierrors.ReasonForError(err), "message", apiMessage(err))
-		s.adminRefuse(w, r, id, back, backText, http.StatusForbidden, "Change refused",
-			"The cluster refused the change: "+apiMessage(err)+". Nothing was changed.")
 	case apierrors.IsNotFound(err):
 		s.refuseNotFound(w, r)
 	default:

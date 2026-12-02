@@ -364,6 +364,9 @@ func TestAdminNamespaceSaveRefusals(t *testing.T) {
 			s.kube.fenceMissing = true
 			s.kube.mu.Unlock()
 		}, form: labelForm("1", formTeam, "team-a", formLevel, "gold"), code: http.StatusServiceUnavailable},
+		{name: "API unauthorized (the session's token expired)", setup: func(_ testServer, p *fakePatcher) {
+			p.err = apierrors.NewUnauthorized("Unauthorized")
+		}, form: labelForm("1", formTeam, "team-a", formLevel, "gold"), code: http.StatusUnauthorized, text: textSignInAgain},
 		{name: "fence binding names another policy", setup: func(s testServer, _ *fakePatcher) {
 			s.kube.mu.Lock()
 			s.kube.fenceBinding.Spec.PolicyName = "something-else"
