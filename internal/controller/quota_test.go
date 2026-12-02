@@ -96,7 +96,7 @@ func setTeamPools(t *testing.T, team string, pools ...v1alpha1.TeamPool) {
 				return err
 			}
 			t.Cleanup(func() {
-				cctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 				defer cancel()
 				_ = adminClient.Delete(cctx, &gt)
 			})
