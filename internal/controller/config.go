@@ -129,6 +129,78 @@ type Config struct {
 	// Nil means DefaultExpiryGrace; zero deletes at expiry. Validate
 	// resolves it and bounds it to [0, MaxExpiryGrace].
 	ExpiryGrace *time.Duration
+	// Activity is how the controller measures GPU usage (--activity-*).
+	Activity ActivityConfig
+}
+
+// ActivityConfig is the activity source of the usage figures and the Idle
+// condition.
+type ActivityConfig struct {
+	// Source is ActivityNone (empty means none: no usage is measured, no
+	// status.usage and no Idle condition) or ActivitySimulated.
+	Source string
+	// Interval is the time between two reads of the source, from
+	// MinActivityInterval to MaxActivityInterval. Zero means
+	// DefaultActivityInterval.
+	Interval time.Duration
+	// UUIDAttributes and InstanceAttribute name the device attributes that
+	// carry the monitoring identity (usage.Attributes). Empty
+	// UUIDAttributes means parentUUID,uuid.
+	UUIDAttributes    []string
+	InstanceAttribute string
+}
+
+// Activity sources (--activity-source). The Prometheus source comes later.
+const (
+	ActivityNone      = "none"
+	ActivitySimulated = "simulated"
+)
+
+// Bounds and defaults of the activity configuration.
+const (
+	DefaultActivityInterval = time.Minute
+	MinActivityInterval     = 10 * time.Second
+	MaxActivityInterval     = 10 * time.Minute
+	// DefaultActivityUUIDAttributes are the NVIDIA driver's: a MIG device
+	// carries its card in parentUUID, a whole GPU its own uuid.
+	DefaultActivityUUIDAttributes = "parentUUID,uuid"
+)
+
+// validate checks the activity configuration and fills in its defaults.
+// The simulated source reads its ConfigMap in the application namespace,
+// that of PolicyParams.
+func (a *ActivityConfig) validate(params types.NamespacedName) []error {
+	var errs []error
+	switch a.Source {
+	case "":
+		a.Source = ActivityNone
+	case ActivityNone:
+	case ActivitySimulated:
+		if params.Namespace == "" {
+			errs = append(errs, errors.New("activity source simulated needs --policy-params, whose namespace holds its ConfigMap"))
+		}
+	default:
+		errs = append(errs, fmt.Errorf("activity source %q: want %s or %s", a.Source, ActivityNone, ActivitySimulated))
+	}
+	if a.Interval == 0 {
+		a.Interval = DefaultActivityInterval
+	}
+	if a.Interval < MinActivityInterval || a.Interval > MaxActivityInterval {
+		errs = append(errs, fmt.Errorf("activity interval must be from %s to %s, got %s", MinActivityInterval, MaxActivityInterval, a.Interval))
+	}
+	if len(a.UUIDAttributes) == 0 {
+		a.UUIDAttributes = ParsePools(DefaultActivityUUIDAttributes)
+	}
+	names := slices.Clone(a.UUIDAttributes)
+	if a.InstanceAttribute != "" {
+		names = append(names, a.InstanceAttribute)
+	}
+	for _, n := range names {
+		if err := validateAttributeName(n); err != nil {
+			errs = append(errs, fmt.Errorf("activity attribute %q: %w", n, err))
+		}
+	}
+	return errs
 }
 
 // PositionPreferenceOn reports whether the position preference is on, the
@@ -268,6 +340,7 @@ func (c *Config) Validate() error {
 		errs = append(errs, errors.New("position preference needs a position attribute"))
 	}
 	c.PositionPreference = &on
+	errs = append(errs, c.Activity.validate(c.PolicyParams)...)
 	switch c.Packing {
 	case "":
 		c.Packing = PackingLeastRemaining
