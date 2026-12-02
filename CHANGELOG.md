@@ -33,6 +33,7 @@ All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `ha
 ### Fixed
 
 - The portal prints an invalid `--policy-params` value to stderr before exiting (it used to exit with code 2 and an empty log). My namespaces reads each namespace separately up to eight namespaces, and above that makes one list of each kind (reused for a short while) instead of one per namespace, and an Assign write no longer reads the form's parameters and namespace twice.
+- End-to-end suite: `TestAssignmentReservesClaim` no longer reuses an expired 30 s context after the pod waits, and `TestPoolDisabled` sends its spec change as a merge patch with a fresh context instead of a Get and Update on a stale one.
 
 ## 0.1.0 - 2026-12-01
 
