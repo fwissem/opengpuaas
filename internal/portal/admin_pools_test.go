@@ -493,3 +493,71 @@ func TestAdminPoolsWarnsOfReservationsBelowTheLevel(t *testing.T) {
 		t.Errorf("no warning of the reservation below the level:\n%s", mainContent(body))
 	}
 }
+
+// TestAdminPoolsBelowLevelEdges (Go L7): a namespace with no level, with a
+// level that is not configured or at the pool's level is not below it, and a
+// pool whose level is not configured counts nothing.
+func TestAdminPoolsBelowLevelEdges(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	s.kube.gpuPools[0].Spec.Default, s.kube.gpuPools[0].Spec.Level = false, "gold"
+	s.kube.namespaces["team-b"].Labels[teams.DefaultLevelKey] = "bronze"
+	s.kube.namespaces["team-c"].Labels[teams.DefaultLevelKey] = "gold"
+	s.teamHolds("team-a", "none", "pool-a", "20Gi") // team-a has no level
+	s.teamHolds("team-b", "unknown", "pool-a", "20Gi")
+	s.teamHolds("team-c", "equal", "pool-a", "20Gi")
+	if body := s.do("GET", "/admin/pools", "root").Body.String(); strings.Contains(body, "below the level") {
+		t.Errorf("a reservation counted below the level:\n%s", mainContent(body))
+	}
+	s2 := newWriteServer(t)
+	s2.kube.gpuPools[0].Spec.Default, s2.kube.gpuPools[0].Spec.Level = false, "platinum"
+	s2.kube.namespaces["team-b"].Labels[teams.DefaultLevelKey] = "default"
+	s2.teamHolds("team-b", "low", "pool-a", "20Gi")
+	if body := s2.do("GET", "/admin/pools", "root").Body.String(); strings.Contains(body, "below the level") {
+		t.Error("a pool whose level is not configured counts reservations below it")
+	}
+}
+
+// TestAdminPoolsLevelsUnreadable (Go L6): the levels cannot be read, so the
+// page says so and a save of a level answers 503, never a 422 about the value.
+func TestAdminPoolsLevelsUnreadable(t *testing.T) {
+	t.Parallel()
+	for name, broken := range map[string]func(s testServer){
+		"parameters unreadable": func(s testServer) { s.kube.paramsFailFrom = 1 },
+		"levels invalid":        func(s testServer) { s.kube.params.Data[teams.ParamLevels] = "gold,,gold" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newWriteServer(t)
+			broken(s)
+			if body := s.do("GET", "/admin/pools", "root").Body.String(); !strings.Contains(body, "The service levels cannot be read now") {
+				t.Errorf("the page does not say the levels cannot be read:\n%s", mainContent(body))
+			}
+			rec := s.adminPost(t, "/admin/pools/pool-a", "root", poolSave("7", "enabled", "on", "serviceLevel", "level:gold"), true)
+			if rec.Code != http.StatusServiceUnavailable || len(s.kube.writes) != 0 {
+				t.Errorf("a level saved with the levels unreadable: %d, writes %v", rec.Code, s.kube.writes)
+			}
+		})
+	}
+}
+
+// TestAdminPoolsPageLoadBounded: the Pools page's API calls do not grow with
+// the namespaces: the parameters, the GPUPools and one list of namespaces.
+func TestAdminPoolsPageLoadBounded(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	s.kube.gpuPools[0].Spec.Default, s.kube.gpuPools[0].Spec.Level = false, "gold"
+	for i := range 200 {
+		ns := fmt.Sprintf("load-%03d", i)
+		labelNamespace(s, ns, teams.DefaultTeamKey, ns, teams.DefaultLevelKey, "default")
+		s.teamHolds(ns, "r", "pool-a", "20Gi")
+	}
+	lists0, gets0 := s.kube.apiCalls()
+	body := s.do("GET", "/admin/pools", "root").Body.String()
+	if !strings.Contains(body, "200 reservations on this pool are below the level gold") {
+		t.Errorf("the count of 200 is missing:\n%s", mainContent(body))
+	}
+	if lists, gets := s.kube.apiCalls(); lists-lists0 > 2 || gets-gets0 > 1 {
+		t.Errorf("the Pools page made %d lists and %d gets", lists-lists0, gets-gets0)
+	}
+}

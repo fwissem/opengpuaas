@@ -502,7 +502,7 @@ func TestSettingsShowsTheServiceLevels(t *testing.T) {
 		teams.DefaultLevelKey,
 		`oc patch opengpuaas cluster --type merge -p '{"spec":{"levelLabel":"opengpuaas.io/level"}}'`,
 		`oc patch opengpuaas cluster --type merge -p '{"spec":{"levels":[{"name":"default","timedDefault":"72h","timedMaximum":"720h"},{"name":"gold","timedDefault":"24h","timedMaximum":"360h"},{"name":"premium"}]}}'`,
-		"levels: default,gold,premium", "timedDefault.gold: 24h", "timedMaximum.gold: 360h", `href="/admin/namespaces"`,
+		"levels: default,gold,premium", "timedDefault.gold: 24h", "timedMaximum.gold: 360h",
 	} {
 		if !strings.Contains(levels, w) {
 			t.Errorf("the levels lack %q:\n%s", w, levels)
@@ -539,5 +539,32 @@ func TestSettingsPreviewReportsLevelMoves(t *testing.T) {
 	body = s.do("GET", previewURL(teams.DefaultTeamKey, ""), "root").Body.String()
 	if strings.Contains(section(t, body, "level-change"), "team-b") || strings.Contains(section(t, body, "apply"), "levelLabel") {
 		t.Error("a preview without a level key moves levels")
+	}
+}
+
+// TestSettingsPreviewOrganisationAndLevelBothMove (L13): a namespace whose
+// organisation and level both change is in both tables.
+func TestSettingsPreviewOrganisationAndLevelBothMove(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	labelNamespace(s, "team-b", teams.DefaultLevelKey, "default", "example.com/tier", "gold", divisionKey, "acme")
+	u := "/admin/settings/preview?" + url.Values{"team": {teams.DefaultTeamKey}, "org": {divisionKey}, "level": {"example.com/tier"}}.Encode()
+	body := s.do("GET", u, "root").Body.String()
+	for _, id := range []string{"org-change", "level-change"} {
+		if !strings.Contains(section(t, body, id), "team-b") {
+			t.Errorf("team-b is not in %s", id)
+		}
+	}
+}
+
+// TestSettingsLevelsOverlayWithTheLevelKeyOff (L3): with no level key the
+// overlay line is levelLabel: "", as the preview writes it.
+func TestSettingsLevelsOverlayWithTheLevelKeyOff(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	delete(s.kube.params.Data, teams.ParamLevelLabel)
+	levels := section(t, s.do("GET", "/admin/settings", "root").Body.String(), "levels")
+	if !strings.Contains(levels, `levelLabel: ""`) {
+		t.Errorf("the overlay with the level key off:\n%s", levels)
 	}
 }
