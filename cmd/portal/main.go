@@ -85,7 +85,6 @@ func parseFlags(fs *flag.FlagSet, args []string) (portal.Config, error) {
 	fs.StringVar(&cfg.MetricsAddr, "metrics-bind-address", cfg.MetricsAddr, "Address of the metrics listener (/metrics only); never the user listener. Must be a loopback IP address unless --metrics-tls-cert-file and --metrics-tls-key-file are given.")
 	fs.StringVar(&cfg.MetricsTLSCertFile, "metrics-tls-cert-file", "", "PEM certificate of the metrics listener, which then serves TLS 1.2 or later (reloaded when the file changes) and requires a bearer token allowed to get the non-resource URL /metrics (TokenReview and SubjectAccessReview). Requires --metrics-tls-key-file. Without it the listener serves plain HTTP without authentication, on loopback only.")
 	fs.StringVar(&cfg.MetricsTLSKeyFile, "metrics-tls-key-file", "", "PEM private key of --metrics-tls-cert-file.")
-	fs.StringVar(&cfg.OptInLabel, "opt-in-label", cfg.OptInLabel, `Namespace label that must be "true" for a namespace to be offered.`)
 	fs.StringVar(&cfg.TokenHeader, "token-header", cfg.TokenHeader, "Header in which the proxy passes the user's access token (oauth-proxy --pass-access-token); a TokenReview turns it into the identity.")
 	scopes := fs.String("required-token-scopes", auth.DefaultRequiredScopes, "Comma-separated scopes a scoped OpenShift token must carry, exactly (in any order); a token with other scopes is refused, an unscoped token is accepted.")
 	fs.BoolVar(&cfg.AcceptBearer, "accept-bearer", false, "Also accept the token as \"Authorization: Bearer\" when the token header is absent.")
@@ -155,7 +154,7 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 		Timeout:        cfg.RequestTimeout,
 	})
 	checker := auth.NewChecker(authz.SubjectAccessReviews(), cfg.SARCacheTTL, cfg.RequestTimeout, nil)
-	namespaces := portal.NewNamespaces(reader, checker, cfg.OptInLabel, cfg.NamespaceConcurrency, cfg.SARCacheTTL, cfg.RequestTimeout, nil)
+	namespaces := portal.NewNamespaces(reader, checker, nil, cfg.NamespaceConcurrency, cfg.SARCacheTTL, cfg.RequestTimeout, nil)
 	csrf, err := auth.NewCSRF()
 	if err != nil {
 		return fmt.Errorf("csrf key: %w", err)
@@ -221,7 +220,7 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 
 	logger.Info("starting portal", "version", version.String(),
 		"listen", cfg.Listen, "tls", cfg.TLSCertFile != "", "allowNonLoopback", cfg.AllowNonLoopback, "healthProbeBindAddress", cfg.ProbeAddr,
-		"metricsBindAddress", cfg.MetricsAddr, "metricsTLS", cfg.MetricsTLSCertFile != "", "optInLabel", cfg.OptInLabel, "userHeader", cfg.UserHeader,
+		"metricsBindAddress", cfg.MetricsAddr, "metricsTLS", cfg.MetricsTLSCertFile != "", "userHeader", cfg.UserHeader,
 		"tokenHeader", cfg.TokenHeader, "requiredTokenScopes", cfg.RequiredScopes, "acceptBearer", cfg.AcceptBearer, "oauthClient", cfg.OAuthClient, "identityCacheTTL", cfg.IdentityCacheTTL.String(), "adminClusterRole", cfg.AdminClusterRole, "sarCacheTTL", cfg.SARCacheTTL.String(),
 		"namespaceConcurrency", cfg.NamespaceConcurrency, "requestTimeout", cfg.RequestTimeout.String(),
 		"pools", cfg.Pools, "productAttribute", cfg.ProductAttribute, "cardAttribute", cfg.CardAttribute, "policyParams", cfg.PolicyParams.String(),

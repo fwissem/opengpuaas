@@ -47,6 +47,7 @@ var policyNames = []string{
 	"pod-access-protection",
 	"gpureservation-policy",
 	"gpureservation-pool-policy",
+	"gpureservation-team-policy",
 	"gpupool-write-protection",
 	"controller-restrictions-pods",
 	"controller-restrictions-claims",
@@ -248,7 +249,7 @@ func TestUserCannotWriteGPUClaims(t *testing.T) {
 	requireAssignmentAPI(t)
 	params := policyParameters(t)
 	ns := newTestNamespace(t, "policy-claims")
-	optIn(t, ns)
+	joinTeam(t, ns)
 	grantEdit(t, ns)
 	alice := userClient(t)
 
@@ -301,7 +302,7 @@ func TestUserCannotWriteGPUClaims(t *testing.T) {
 // internal/controller/policies_test.go).
 func TestUserCannotCreateAllocationPod(t *testing.T) {
 	ns := newTestNamespace(t, "policy-allocpod")
-	optIn(t, ns)
+	joinTeam(t, ns)
 	grantEdit(t, ns)
 	alice := userClient(t)
 
@@ -375,7 +376,7 @@ func TestGPUReservationPolicy(t *testing.T) {
 		t.Fatalf("policy parameter maxDuration %q: %v", params["maxDuration"], err)
 	}
 	ns := newTestNamespace(t, "policy-ga")
-	optIn(t, ns)
+	joinTeam(t, ns)
 	grantEdit(t, ns)
 	alice := userClient(t)
 

@@ -3,7 +3,7 @@ apiVersion: operators.coreos.com/v1alpha1
 kind: ClusterServiceVersion
 metadata:
   annotations:
-    alm-examples: '[{"apiVersion":"opengpuaas.io/v1alpha1","kind":"OpenGPUaaS","metadata":{"name":"cluster"},"spec":{"namespace":"opengpuaas","optInLabel":"opengpuaas/enabled","pools":["gpu-a.example.com","gpu-b.example.com"]}}]'
+    alm-examples: '[{"apiVersion":"opengpuaas.io/v1alpha1","kind":"OpenGPUaaS","metadata":{"name":"cluster"},"spec":{"namespace":"opengpuaas","pools":["gpu-a.example.com","gpu-b.example.com"],"teamLabel":"opengpuaas.io/team"}}]'
     capabilities: Basic Install
     categories: AI/Machine Learning
     containerImage: quay.io/fer_wissem/opengpuaas@sha256:0000000000000000000000000000000000000000000000000000000000000000
@@ -554,6 +554,7 @@ spec:
           - gpupool-write-protection
           - gpureservation-policy
           - gpureservation-pool-policy
+          - gpureservation-team-policy
           - pod-access-protection
           - policy-params-protection
           - portal-quota-protection
@@ -576,6 +577,7 @@ spec:
           - gpupool-write-protection
           - gpureservation-policy
           - gpureservation-pool-policy
+          - gpureservation-team-policy
           - pod-access-protection
           - policy-params-protection
           - portal-quota-protection

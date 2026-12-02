@@ -2,10 +2,10 @@
 # section 9, "Constraining the controller itself"). Its ClusterRole has to
 # allow pod writes in every namespace, since RBAC cannot scope a right to
 # labelled namespaces. This policy narrows pod creation to the allocation pod
-# exactly as internal/controller/allocationpod.go builds it, in opted-in
-# namespaces, so a stolen controller token cannot run anything else; deletion
-# to allocation pods in any namespace (an assignment whose namespace was opted
-# out must still be released), and to the pods that use a GPU claim, which the
+# exactly as internal/controller/allocationpod.go builds it, in namespaces
+# with a team (the team label set, not empty), so a stolen controller token
+# cannot run anything else; deletion to allocation pods in any namespace (an
+# assignment whose namespace lost its team must still be released), and to the pods that use a GPU claim, which the
 # controller stops once an expired assignment's deletion date has passed; and
 # forbids updates, which the controller never makes. Exec and attach are
 # refused by pod-access-protection.
@@ -16,8 +16,9 @@
 # can see: the pod must reference, in spec.resourceClaims, a claim by a name
 # of the shape ClaimName gives (internal/controller/names.go: "gpur-", at most
 # 63 characters); the namespace must not be a system namespace (default,
-# openshift, openshift-*, kube-*) unless it is opted in, which covers opted-out
-# namespaces whose assignments still expire and are deleted; and the deletion
+# openshift, openshift-*, kube-*) unless it has a team, which covers
+# namespaces that lost their team and whose assignments still expire and are
+# deleted; and the deletion
 # must be graceful, never shorter than the pod's terminationGracePeriodSeconds
 # (the API server sets the period it applies before this policy runs, zero for
 # a pod not yet on a node or already terminated, which is no force).
@@ -58,8 +59,10 @@ spec:
     # overlay addresses them by index).
     - name: controllerServiceAccount
       expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
-    - name: optInLabel
-      expression: '"opengpuaas/enabled"'
+    # The team label key: the example overlay's replacements copy
+    # data.teamLabel of the parameter ConfigMap here, the operator sets it.
+    - name: teamLabel
+      expression: '"opengpuaas.io/team"'
     # The project image, the controller's own (the allocation pod runs its
     # /usr/local/bin/hold): an overlay's replacements copy the controller
     # Deployment's image here (deploy/overlays/example), the operator sets it.
@@ -69,10 +72,6 @@ spec:
     # the same order (["nvidia.com/gpu"] for the GPU Operator's taint).
     - name: allocationPodTolerationKeys
       expression: "[]"
-    # The team label key (unused until the team label replaces optInLabel);
-    # the example overlay copies params.yaml teamLabel here.
-    - name: teamLabel
-      expression: '"opengpuaas.io/team"'
     # Which request this is.
     - name: isController
       expression: request.userInfo.username == variables.controllerServiceAccount
@@ -80,11 +79,12 @@ spec:
       expression: variables.isController && request.operation == "CREATE"
     - name: checkDelete
       expression: variables.isController && request.operation == "DELETE"
-    - name: optedIn
+    # The namespace has a team: the team label set, not empty.
+    - name: teamed
       expression: >-
         has(namespaceObject.metadata.labels) &&
-        variables.optInLabel in namespaceObject.metadata.labels &&
-        namespaceObject.metadata.labels[variables.optInLabel] == "true"
+        variables.teamLabel in namespaceObject.metadata.labels &&
+        namespaceObject.metadata.labels[variables.teamLabel] != ""
     # The pod being created, or the one being deleted.
     - name: pod
       expression: 'request.operation == "DELETE" ? oldObject : object'
@@ -145,11 +145,11 @@ spec:
       message: "the GPU portal controller never updates pods"
       reason: Forbidden
     # Creation: where and what.
-    - expression: "!variables.checkCreate || variables.optedIn"
+    - expression: "!variables.checkCreate || variables.teamed"
       messageExpression: >-
-        "the GPU portal controller may create pods only in namespaces labelled " +
-        variables.optInLabel + "=true, and " + request.namespace + " is not"
-      message: "the GPU portal controller may create pods only in opted-in namespaces"
+        "the GPU portal controller may create pods only in namespaces with a team (label " +
+        variables.teamLabel + "), and " + request.namespace + " has none"
+      message: "the GPU portal controller may create pods only in namespaces with a team"
       reason: Forbidden
     - expression: "!variables.checkCreate || variables.hasAllocationLabel"
       message: "a pod created by the GPU portal controller must carry the label opengpuaas.io/role=allocation"
@@ -309,18 +309,18 @@ spec:
     # Deletion: allocation pods, in any namespace. A pod controlled by a
     # GPUReservation counts too, so the controller can still remove an
     # allocation pod whose label an allowed writer removed. Any other pod
-    # only if it uses a GPU claim, outside system namespaces unless opted
-    # in, and gracefully.
+    # only if it uses a GPU claim, outside system namespaces unless they have
+    # a team, and gracefully.
     - expression: >-
         !variables.checkDelete || variables.isAllocationPod || variables.usesProjectClaim
       message: "the GPU portal controller may delete only allocation pods (label opengpuaas.io/role=allocation or controlled by a GPUReservation) and pods that use a GPU claim (spec.resourceClaims names a claim gpur-*)"
       reason: Forbidden
     - expression: >-
-        !variables.checkDelete || variables.isAllocationPod || variables.optedIn || !variables.systemNamespace
+        !variables.checkDelete || variables.isAllocationPod || variables.teamed || !variables.systemNamespace
       messageExpression: >-
-        "the GPU portal controller may stop pods in the system namespace " + request.namespace + " only if it is labelled " +
-        variables.optInLabel + "=true"
-      message: "the GPU portal controller may stop pods in a system namespace only if it is opted in"
+        "the GPU portal controller may stop pods in the system namespace " + request.namespace +
+        " only if it has a team (label " + variables.teamLabel + ")"
+      message: "the GPU portal controller may stop pods in a system namespace only if it has a team"
       reason: Forbidden
     - expression: >-
         !variables.checkDelete || variables.isAllocationPod || variables.immediateAnyway ||

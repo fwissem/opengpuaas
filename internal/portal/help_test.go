@@ -16,8 +16,8 @@ func TestEmptyStateExplainsWhatToDo(t *testing.T) {
 		}
 		body := rec.Body.String()
 		for _, want := range []string{
-			"No namespace you can deploy to is enabled for GPU assignments yet.",
-			"A portal administrator or cluster administrator must enable the namespace for GPU assignments and give it a GPU quota for at least one pool (portal administrators do both from the Admin view).",
+			"No namespace you can deploy to has a team yet, so none can get GPUs.",
+			"A cluster administrator must give the namespace a team (its team label), and a portal administrator a GPU quota for at least one pool (from the Admin view).",
 			`href="/inventory"`,
 			`<a href="/help">How to get GPU access</a>`,
 		} {
@@ -41,7 +41,7 @@ func TestHelpPage(t *testing.T) {
 		}
 		checkSecurityHeaders(t, rec.Header())
 		body := rec.Body.String()
-		for _, want := range []string{"How to get GPU access", "cluster administrator enables", "resourceClaimName", "docs/user-guide.md", `href="/help" aria-current="page"`} {
+		for _, want := range []string{"How to get GPU access", "cluster administrator gives your namespace a team", "resourceClaimName", "docs/user-guide.md", `href="/help" aria-current="page"`} {
 			if !strings.Contains(body, want) {
 				t.Errorf("%s: /help lacks %q", user, want)
 			}

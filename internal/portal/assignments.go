@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -94,9 +95,17 @@ type AssignmentView struct {
 	Expired     bool       `json:"expired"`
 	Deleting    bool       `json:"deleting"`
 	ClaimName   string     `json:"claimName,omitempty"`
-	// Notice is the NamespaceEnabled condition's message while the
-	// namespace is opted out (it says when a renewal is pending).
+	// Notice says, while the assignment has lost its team access (condition
+	// TeamAccess False), why, until when it runs and that it cannot be
+	// renewed.
 	Notice string `json:"notice,omitempty"`
+	// AccessWithdrawn is why the assignment lost its team access, in a few
+	// words, and Team the team it was admitted in (status.team).
+	AccessWithdrawn string `json:"accessWithdrawn,omitempty"`
+	Team            string `json:"team,omitempty"`
+	// AccessReason is the reason of TeamAccess False, for the Admin view's
+	// hint.
+	AccessReason string `json:"-"`
 	// UID and Generation are the object and the spec shown: Release
 	// applies to that object only, Renew to that object and spec only.
 	UID        string `json:"uid"`
@@ -201,17 +210,32 @@ func (s *Server) quotas(ctx context.Context, ns string, cat *pools.Catalog) ([]Q
 // policyParams returns the data of the policy parameters, nil when they are
 // not configured, missing or unreadable (admission still applies them).
 func (s *Server) policyParams(ctx context.Context) map[string]string {
+	return s.paramsOrNil(s.readParams(ctx))
+}
+
+// readParams reads the data of the policy parameters: nil, and no error,
+// when they are not configured.
+func (s *Server) readParams(ctx context.Context) (map[string]string, error) {
 	if s.cfg.PolicyParams.Name == "" {
-		return nil
+		return nil, nil
 	}
 	var cm corev1.ConfigMap
 	if err := s.kube.Get(ctx, s.cfg.PolicyParams, &cm); err != nil {
+		return nil, err
+	}
+	return cm.Data, nil
+}
+
+// paramsOrNil is the data readParams returned, nil on an error, which it
+// logs unless the ConfigMap does not exist.
+func (s *Server) paramsOrNil(data map[string]string, err error) map[string]string {
+	if err != nil {
 		if !apierrors.IsNotFound(err) {
 			s.log.Warn("the policy parameters cannot be read; the default maximum duration is not known", "error", err)
 		}
 		return nil
 	}
-	return cm.Data
+	return data
 }
 
 // maxDuration is the longest duration the portal asks for in ns: the
@@ -317,9 +341,6 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, maxD 
 	if name, ok := cat.DeviceName(a.Spec.Pool, st.ResourcePool, st.Device); ok {
 		v.ReadableDevice = name
 	}
-	if c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionNamespaceEnabled); c != nil && c.Status == "False" {
-		v.Notice = truncateMessage(c.Message)
-	}
 	v.CreatedText = v.CreatedAt.Format("2006-01-02 15:04 UTC")
 	cond := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionReserved)
 	if c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionExpired); c != nil && c.Status == "True" {
@@ -352,10 +373,17 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, maxD 
 	if v.ClaimName != "" {
 		v.Manifest = podManifest(a.Namespace, v.ClaimName)
 	}
+	v.Team = st.Team
+	if v.AccessWithdrawn = accessWithdrawn(a, ""); v.AccessWithdrawn != "" {
+		v.Notice = "GPU access withdrawn: " + v.AccessWithdrawn + "; runs until " + cmp.Or(v.ExpiresText, "its expiry") + ", cannot be renewed"
+	} else if c := meta.FindStatusCondition(a.Status.Conditions, v1alpha1.ConditionTeamAccess); c != nil && c.Status == "Unknown" {
+		// renewableByTeam hides Renew; say why.
+		v.Notice = "The team access cannot be checked now; renewal held"
+	}
 	v.CanRelease = writable && !v.Deleting
 	// A refused assignment is never admitted, so a renewal changes nothing;
 	// an expired one may be renewed (the flag is cleared).
-	v.CanRenew = writable && !v.Deleting && st.Phase != v1alpha1.PhaseFailed
+	v.CanRenew = writable && !v.Deleting && st.Phase != v1alpha1.PhaseFailed && renewableByTeam(a)
 	// The proposal: the default duration from now, as a duration counted
 	// from creation, rounded up to the hour, within the maximum.
 	proposal := now.Sub(a.CreationTimestamp.Time) + s.cfg.DefaultDuration

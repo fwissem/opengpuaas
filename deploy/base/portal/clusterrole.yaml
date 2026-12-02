@@ -2,7 +2,7 @@
 # only after checking them: a TokenReview turns the forwarded access token
 # into the user and groups, and a SubjectAccessReview per namespace decides
 # what the user may do there. The gpureservation-policy admission policy keeps
-# its writes to opted-in namespaces and within each namespace's limits.
+# its writes to namespaces with a team and within each namespace's limits.
 #
 # Deliberately not granted here: pods, secrets, configmaps (the one ConfigMap
 # of the policy parameters is read through the namespaced Role in
@@ -27,7 +27,7 @@ rules:
   - apiGroups: ["opengpuaas.io"]
     resources: ["gpupools"]
     verbs: ["get", "list", "watch"]
-  # Find the opted-in namespaces and show their GPU quota. Read only.
+  # Find the namespaces with a team and show their GPU quota. Read only.
   - apiGroups: [""]
     resources: ["namespaces", "resourcequotas"]
     verbs: ["get", "list", "watch"]

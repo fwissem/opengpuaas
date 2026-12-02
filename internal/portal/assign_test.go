@@ -27,6 +27,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 var gaResource = schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "gpureservations"}
@@ -60,8 +61,10 @@ type fakeKube struct {
 	quotaPatches  []string
 	quotasDeleted []client.DeleteOptions
 	listOpts      []*client.ListOptions
-	// gets counts the Get calls, of any kind.
-	gets int
+	// gets counts the Get calls, of any kind; paramGets those of the
+	// policy parameters.
+	gets      int
+	paramGets int
 	// The quota fence probe (admin_fence.go): fenceAdmits makes the dry run
 	// pass, fenceErr makes it fail; fenceProbes counts them.
 	fenceAdmits bool
@@ -69,6 +72,8 @@ type fakeKube struct {
 	fenceProbes int
 	// nsPatches are the namespace patches the portal made: it makes none.
 	nsPatches []string
+	// gpuTeams are the GPUTeam objects (none: every team switched on).
+	gpuTeams []v1alpha1.GPUTeam
 }
 
 // newUID returns a UID of the form the API server gives.
@@ -101,14 +106,14 @@ func quota(ns, name string, hard map[string]int64, used map[string]int64) corev1
 	return q
 }
 
-// newFakeKube: team-a, team-b and team-c opted in, other not; team-b has a
+// newFakeKube: team-a, team-b and team-c each in its own team, other without one; team-b has a
 // quota of 2 devices of pool-a (one used), none of pool-b; team-c a quota
 // of pool-b. (The sizes the controller publishes for pool-a, 20Gi and 80Gi,
 // are in its GPUPool, which the inventory reads: newInvReader.)
 func newFakeKube() *fakeKube {
 	k := &fakeKube{namespaces: map[string]*corev1.Namespace{}, assignments: map[string]*v1alpha1.GPUReservation{}}
 	for _, n := range []string{"team-a", "team-b", "team-c"} {
-		k.namespaces[n] = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: n, Labels: map[string]string{DefaultOptInLabel: "true"}}}
+		k.namespaces[n] = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: n, Labels: teamed(n)}}
 	}
 	k.namespaces["other"] = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "other"}}
 	for _, n := range k.namespaces {
@@ -120,7 +125,7 @@ func newFakeKube() *fakeKube {
 	}
 	k.params = &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "opengpuaas", Name: "opengpuaas-policy-params"},
-		Data:       map[string]string{"maxDuration": "168h", "pools": "pool-a,pool-b"},
+		Data:       map[string]string{"maxDuration": "168h", "pools": "pool-a,pool-b", teams.ParamTeamLabel: teams.DefaultTeamKey},
 	}
 	return k
 }
@@ -152,6 +157,7 @@ func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 		}
 		*o = *n.DeepCopy()
 	case *corev1.ConfigMap:
+		k.paramGets++
 		if k.params == nil || key.Name != k.params.Name || key.Namespace != k.params.Namespace {
 			return apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, key.Name)
 		}
@@ -215,6 +221,11 @@ func (k *fakeKube) List(_ context.Context, list client.ObjectList, opts ...clien
 		l.Items = nil
 		for _, n := range k.namespaces {
 			l.Items = append(l.Items, *n.DeepCopy())
+		}
+	case *v1alpha1.GPUTeamList:
+		l.Items = nil
+		for i := range k.gpuTeams {
+			l.Items = append(l.Items, *k.gpuTeams[i].DeepCopy())
 		}
 	case *corev1.EventList:
 		if k.eventsErr != nil {
@@ -592,7 +603,7 @@ func TestAssignRefusals(t *testing.T) {
 	}{
 		"read-only namespace (SAR denies create pods)": {assignForm("team-c", "pool-b", "20Gi", "1h", ""), true, nil, 403, "You are not allowed to do this in namespace team-c."},
 		"namespace without access":                     {assignForm("team-a", "pool-a", "20Gi", "1h", ""), true, nil, 403, "You are not allowed to do this in namespace team-a."},
-		"namespace not opted in":                       {assignForm("other", "pool-a", "20Gi", "1h", ""), true, nil, 403, "Namespace other is not enabled for GPU assignments. An administrator must enable it."},
+		"namespace without a team":                     {assignForm("other", "pool-a", "20Gi", "1h", ""), true, nil, 403, textNoTeam("other", teams.DefaultTeamKey)},
 		"bad namespace":                                {assignForm("Team_B", "pool-a", "20Gi", "1h", ""), true, nil, 403, "That is not a valid namespace name."},
 		"no CSRF token":                                {assignForm("team-b", "pool-a", "20Gi", "1h", ""), false, nil, 403, textStale},
 		"foreign Origin":                               {assignForm("team-b", "pool-a", "20Gi", "1h", ""), true, []string{"Origin", "https://evil.example.com"}, 403, textStale},
@@ -708,8 +719,9 @@ func TestNamespacesPage(t *testing.T) {
 	s.kube.put(reservedAssignment("team-a", "hidden-one", now.Add(-time.Hour), now.Add(5*time.Hour)))
 	idle := reservedAssignment("team-b", "idle", now.Add(-time.Hour), now.Add(5*time.Hour))
 	idle.Status.Consumers = nil
-	idle.Status.Conditions = append(idle.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionNamespaceEnabled, Status: "False",
-		Reason: v1alpha1.ReasonNamespaceDisabled, Message: "namespace team-b is no longer enabled; renewal pending: namespace disabled"})
+	idle.Status.Team = "team-b"
+	idle.Status.Conditions = append(idle.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionTeamAccess, Status: "False",
+		Reason: v1alpha1.ReasonNoTeamLabel, Message: "namespace team-b has no team (label opengpuaas.io/team): ..."})
 	s.kube.put(idle)
 	// Released before its expiry while a pod still uses its claim: the
 	// controller stored when it stops the pod.
@@ -742,7 +754,7 @@ func TestNamespacesPage(t *testing.T) {
 		`action="/namespaces/team-b/assignments/long/renew"`, `name="generation" value="1"`,
 		`action="/namespaces/team-b/assignments/idle/release"`, `name="uid" value="` + string(s.kube.get("team-b", "idle").UID) + `"`,
 		`action="/namespaces/team-b/assignments/old/renew"`,
-		"renewal pending: namespace disabled",
+		"GPU access withdrawn: no team label; runs until " + idle.Status.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC") + ", cannot be renewed",
 		"claim is reserved &lt;b&gt;x&lt;/b&gt;",
 		"pool-a", "Granted", "No quota (NoPoolAccess)",
 		`name="csrf_token" value="`,
@@ -751,6 +763,10 @@ func TestNamespacesPage(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
 		}
+	}
+	// No renewal without team access; the release stays.
+	if strings.Contains(body, `action="/namespaces/team-b/assignments/idle/renew"`) {
+		t.Error("Renew offered for an assignment that lost its team access")
 	}
 	// team-c is read only: its assignment has no button; team-a is not hers.
 	if strings.Contains(body, "/namespaces/team-c/assignments/theirs/") {

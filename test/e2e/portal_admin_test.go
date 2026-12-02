@@ -95,7 +95,7 @@ func TestPortalAdminPages(t *testing.T) {
 
 	// alice's assignment, through the API, in a namespace with a quota.
 	mine := newTestNamespace(t, "e2e-portal-admin")
-	optInOnly(t, mine)
+	labelTeam(t, mine)
 	grantEdit(t, mine)
 	grantPool(t, mine, pool)
 	ga := newAssignment(mine, "admin-view")
@@ -122,9 +122,9 @@ func TestPortalAdminPages(t *testing.T) {
 		t.Error("/admin shows no history")
 	}
 
-	// A quota for a fresh opted-in namespace, through the page.
+	// A quota for a fresh namespace with a team, through the page.
 	fresh := newTestNamespace(t, "e2e-portal-quota")
-	optInOnly(t, fresh)
+	labelTeam(t, fresh)
 	grantEdit(t, fresh)
 	createPath := "/admin/quotas/" + fresh + "/create"
 	code, _, page, err := portalDo(admin, http.MethodGet, host, "/admin/quotas", nil)

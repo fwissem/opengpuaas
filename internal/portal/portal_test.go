@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // fakeReader lists namespaces, honouring the label selector.
@@ -175,12 +176,15 @@ func (c *fakeClock) Advance(d time.Duration) {
 }
 
 var (
-	optedIn = map[string]string{DefaultOptInLabel: "true"}
-	alice   = auth.Identity{User: "alice", Groups: []string{"team-b-devs", "system:authenticated"}}
+	// defaultKeys are the team label keys of deploy/base: the default team key,
+	// organisations off.
+	defaultKeys KeysFunc = func(context.Context) (teams.Keys, error) { return teams.Keys{Team: teams.DefaultTeamKey}, nil }
+	alice                = auth.Identity{User: "alice", Groups: []string{"team-b-devs", "system:authenticated"}}
 )
 
-// fixture is a cluster with three opted-in namespaces (team-a, team-b,
-// team-c) and one that is not (other); alice may create pods in team-b
+// fixture is a cluster with three namespaces with a team (team-a, team-b,
+// team-c, each its own team), one whose team label is empty (other) and one
+// without it (plain); alice may create pods in team-b
 // through her group team-b-devs and
 // list pods in team-c herself; the group portal-admins holds the admin
 // marker. As the aggregated edit and view roles give them, team-b-devs may
@@ -188,10 +192,10 @@ var (
 // them in team-c.
 func fixture() (*fakeReader, *fakeSAR) {
 	reader := &fakeReader{namespaces: []corev1.Namespace{
-		namespace("team-c", optedIn),
-		namespace("team-b", optedIn),
-		namespace("team-a", optedIn),
-		namespace("other", map[string]string{DefaultOptInLabel: "false"}),
+		namespace("team-c", teamed("team-c")),
+		namespace("team-b", teamed("team-b")),
+		namespace("team-a", teamed("team-a")),
+		namespace("other", map[string]string{teams.DefaultTeamKey: ""}),
 		namespace("plain", nil),
 	}}
 	sar := &fakeSAR{rules: []rule{
@@ -245,3 +249,6 @@ func (f *fakeTokens) Create(_ context.Context, tr *authenticationv1.TokenReview,
 	}
 	return out, nil
 }
+
+// teamed are the labels of a namespace in team, under the default key.
+func teamed(team string) map[string]string { return map[string]string{teams.DefaultTeamKey: team} }

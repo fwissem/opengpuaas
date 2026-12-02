@@ -338,8 +338,6 @@ func TestPortalDeployment(t *testing.T) {
 			cfg.MetricsTLSCertFile = v
 		case "metrics-tls-key-file":
 			cfg.MetricsTLSKeyFile = v
-		case "opt-in-label":
-			cfg.OptInLabel = v
 		case "token-header":
 			cfg.TokenHeader = v
 		case "user-header":

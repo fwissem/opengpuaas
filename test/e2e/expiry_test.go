@@ -56,7 +56,7 @@ func deployedExpiryGrace(t *testing.T) time.Duration {
 // that does not may not.
 func TestControllerPodDeletePolicy(t *testing.T) {
 	ns := newTestNamespace(t, "stop-policy")
-	optInOnly(t, ns)
+	labelTeam(t, ns)
 	ctx := opContext(t)
 	// The claim need not exist: the policy reads only the pod. The pod waits
 	// for its claim and never runs.
