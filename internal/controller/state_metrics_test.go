@@ -12,10 +12,14 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -25,15 +29,36 @@ import (
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
-// listReader is a cache that holds fixed lists of namespaces, assignments
-// and quotas.
+// listReader is a cache that holds fixed lists of namespaces, assignments,
+// claims, GPUPools and GPUTeams.
 type listReader struct {
 	namespaces  []corev1.Namespace
 	assignments []v1alpha1.GPUReservation
+	claims      []resourcev1.ResourceClaim
+	gpuPools    []v1alpha1.GPUPool
+	gpuTeams    []v1alpha1.GPUTeam
 }
 
-func (r *listReader) Get(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error {
-	return fmt.Errorf("Get is not supported")
+func (r *listReader) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	switch o := obj.(type) {
+	case *corev1.Namespace:
+		for i := range r.namespaces {
+			if r.namespaces[i].Name == key.Name {
+				r.namespaces[i].DeepCopyInto(o)
+				return nil
+			}
+		}
+	case *resourcev1.ResourceClaim:
+		for i := range r.claims {
+			if r.claims[i].Namespace == key.Namespace && r.claims[i].Name == key.Name {
+				r.claims[i].DeepCopyInto(o)
+				return nil
+			}
+		}
+	default:
+		return fmt.Errorf("get %T is not supported", obj)
+	}
+	return apierrors.NewNotFound(schema.GroupResource{}, key.Name)
 }
 
 func (r *listReader) List(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
@@ -52,6 +77,10 @@ func (r *listReader) List(_ context.Context, list client.ObjectList, opts ...cli
 		}
 	case *v1alpha1.GPUReservationList:
 		l.Items = append(l.Items, r.assignments...)
+	case *v1alpha1.GPUPoolList:
+		l.Items = append(l.Items, r.gpuPools...)
+	case *v1alpha1.GPUTeamList:
+		l.Items = append(l.Items, r.gpuTeams...)
 	default:
 		return fmt.Errorf("list %T is not supported", list)
 	}
@@ -213,6 +242,78 @@ func TestStateCollector(t *testing.T) {
 		"namespace=team-x,pool=" + a + "=2",
 		"namespace=team-y,pool=" + a + "=1",
 	})
+}
+
+// TestStateCollectorTeamQuota checks the quota gauges: the limit, usage and
+// access of every team (from a namespace or a GPUTeam) in every listed pool,
+// usage counted by claim existence, and the usage and caps of namespaces.
+func TestStateCollectorTeamQuota(t *testing.T) {
+	a, b := stateTestPool, stateTestPoolB
+	teamNS := func(name, team string) corev1.Namespace {
+		return corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{stateTestLabel: team}}}
+	}
+	held := func(ns, name, pool, memory string) (v1alpha1.GPUReservation, resourcev1.ResourceClaim) {
+		ga := stateAssignment(ns, name, pool, memory, v1alpha1.PhaseReserved, time.Time{})
+		ga.UID = types.UID("uid-" + ns + "-" + name)
+		return ga, *queueClaim(&ga, true)
+	}
+	a1, c1 := held("qa-1", "a1", a, "20Gi")
+	a2, c2 := held("qa-2", "a2", a, "20Gi")
+	b1, cb1 := held("qb-1", "b1", b, "40Gi")
+	// No claim: holds nothing.
+	pending := stateAssignment("qa-2", "a3", a, "20Gi", v1alpha1.PhasePending, time.Time{})
+	pool := func(name string, def bool, quota string) v1alpha1.GPUPool {
+		gp := v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true, Default: def}}
+		if quota != "" {
+			q := resource.MustParse(quota)
+			gp.Spec.TeamQuota = &q
+		}
+		return gp
+	}
+	gpuTeam := func(team string, pools ...v1alpha1.TeamPool) v1alpha1.GPUTeam {
+		return v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: team}, Spec: v1alpha1.GPUTeamSpec{Team: team, Enabled: true, Pools: pools}}
+	}
+	reader := &listReader{
+		namespaces:  []corev1.Namespace{teamNS("qa-1", "alpha"), teamNS("qa-2", "alpha"), teamNS("qb-1", "beta"), stateNamespace("outside", false)},
+		assignments: []v1alpha1.GPUReservation{a1, a2, b1, pending},
+		claims:      []resourcev1.ResourceClaim{c1, c2, cb1},
+		gpuPools:    []v1alpha1.GPUPool{pool(a, true, "40Gi"), pool(b, false, "")},
+		gpuTeams: []v1alpha1.GPUTeam{
+			gpuTeam("alpha", teamPool(a, "", "qa-1", "20Gi"), v1alpha1.TeamPool{Pool: b, Access: v1alpha1.PoolAccessOn}),
+			// A team without a namespace has its series too.
+			gpuTeam("gamma", teamPool(a, "10Gi")),
+		},
+	}
+	c := &stateCollector{now: time.Now}
+	c.setSource(&stateSource{reader: reader, pools: []string{a, b}, keys: stateKeys})
+	reg := prometheus.NewPedanticRegistry()
+	reg.MustRegister(c)
+
+	gi := func(n int64) string { return fmt.Sprintf("%g", float64(n<<30)) }
+	check := func(name string, want []string) {
+		t.Helper()
+		slices.Sort(want)
+		if got := series(t, reg, name); !slices.Equal(got, want) {
+			t.Errorf("%s:\n got  %v\n want %v", name, got, want)
+		}
+	}
+	check(metricTeamQuotaLimit, []string{
+		"pool=" + a + ",team=alpha=" + gi(40), "pool=" + a + ",team=beta=" + gi(40), "pool=" + a + ",team=gamma=" + gi(10),
+	})
+	check(metricTeamQuotaUsed, []string{
+		"pool=" + a + ",team=alpha=" + gi(40), "pool=" + b + ",team=alpha=0",
+		"pool=" + a + ",team=beta=0", "pool=" + b + ",team=beta=" + gi(40),
+		"pool=" + a + ",team=gamma=0", "pool=" + b + ",team=gamma=0",
+	})
+	check(metricTeamPoolOpen, []string{
+		"pool=" + a + ",team=alpha=1", "pool=" + b + ",team=alpha=1",
+		"pool=" + a + ",team=beta=1", "pool=" + b + ",team=beta=0",
+		"pool=" + a + ",team=gamma=1", "pool=" + b + ",team=gamma=0",
+	})
+	check(metricNamespaceQuotaUsed, []string{
+		"namespace=qa-1,pool=" + a + "=" + gi(20), "namespace=qa-2,pool=" + a + "=" + gi(20), "namespace=qb-1,pool=" + b + "=" + gi(40),
+	})
+	check(metricNamespaceCap, []string{"namespace=qa-1,pool=" + a + "=" + gi(20)})
 }
 
 // TestStateCollectorWaitsForLeadership checks that a replica that does not

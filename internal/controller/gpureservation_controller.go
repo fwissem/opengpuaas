@@ -228,7 +228,8 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return fmt.Errorf("set up %s: %w", ControllerName, err)
 	}
 	// The assignment and quota gauges, read from the cache at scrape time.
-	stateMetrics.setSource(&stateSource{reader: mgr.GetCache(), pools: r.cfg.Pools, keys: tp.Keys, elected: mgr.Elected()})
+	stateMetrics.setSource(&stateSource{reader: mgr.GetCache(), pools: r.cfg.Pools, keys: tp.Keys, elected: mgr.Elected(),
+		newPoolsDefault: func() bool { return tp.Settings().NewPoolsDefault }})
 	// Once at start: warn about DeviceClasses that reach the pools' devices.
 	if err := mgr.Add(manager.RunnableFunc(r.warnBypassingClasses)); err != nil {
 		return fmt.Errorf("add the device class check: %w", err)

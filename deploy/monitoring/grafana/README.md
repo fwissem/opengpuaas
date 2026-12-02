@@ -30,13 +30,13 @@ In Grafana, Dashboards, New, Import, upload the JSON file and pick the data sour
 Variables:
 
 - `pool`: the pools, from the `pool` label of `opengpuaas_pool_devices`.
-- `namespace`: the namespaces that have a GPU quota, from `opengpuaas_quota_hard_devices`. The platform Prometheus keeps the target's own `namespace` label (the application's namespace) and stores the metric's `namespace` label as `exported_namespace`, so the dashboard filters on `exported_namespace`. With a scraper that honours the metric's labels, replace `exported_namespace` with `namespace`.
+- `namespace`: the namespaces with reservations, from `opengpuaas_assignments`. The platform Prometheus keeps the target's own `namespace` label (the application's namespace) and stores the metric's `namespace` label as `exported_namespace`, so the dashboard filters on `exported_namespace`. With a scraper that honours the metric's labels, replace `exported_namespace` with `namespace`.
 
 ## Panels
 
 - Health: `up` of the jobs `opengpuaas-controller-metrics` and `opengpuaas-portal-metrics` (the names of the metrics Services). Rename them if your overlay renames the Services.
 - Assignments: by phase, by pool and phase, per namespace; expiring within 3 days and expired, per namespace. These series exist only while assignments exist.
-- Quotas: hard and used devices per namespace and pool, and used over hard.
+- Quotas: each team's used memory and limit per pool, and used over limit (above 1: over quota).
 - Pools and placement: devices per pool, size and state; what remains of each card; placements and rejections per second; the queue length; time to reserved (p50, p90 and p99 over one hour); expiry actions per hour; cards reserved for whole-card use.
 - Expiry: pods stopped and assignments deleted at the deletion date.
 - Portal: requests by status code, write requests by route and code, SubjectAccessReviews by result.

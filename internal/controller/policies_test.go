@@ -1994,7 +1994,9 @@ func TestPolicyGPUReservationPoolOffForTeam(t *testing.T) {
 	wantAllowed(t, "create with no GPUTeam", create(ctx))
 	wantAllowed(t, "renewal with no GPUTeam", renew(ctx))
 
-	off := func(pool string) v1alpha1.TeamPool { return v1alpha1.TeamPool{Pool: pool, Access: v1alpha1.PoolAccessOff} }
+	off := func(pool string) v1alpha1.TeamPool {
+		return v1alpha1.TeamPool{Pool: pool, Access: v1alpha1.PoolAccessOff}
+	}
 	other := newTeamName(t)
 	setTeamPools(t, other, off(testDeviceClass))
 	setTeamPools(t, ns, off(testDeviceClass))
