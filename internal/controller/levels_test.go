@@ -255,22 +255,28 @@ func TestReadSettingsRequeuesOnLevels(t *testing.T) {
 	if changed() {
 		t.Error("a read that changes nothing sent a keys-changed event")
 	}
-	for name, change := range map[string]func(map[string]string){
-		"level key":       func(d map[string]string) { d[teams.ParamLevelLabel] = "example.com/level" },
-		"levels":          func(d map[string]string) { d[teams.ParamLevels] = "default" },
-		"Timed durations": func(d map[string]string) { d["timedMaximum.gold"] = "1440h" },
+	for _, tc := range []struct {
+		name   string
+		change func(map[string]string)
+		levels teams.Levels
+	}{
+		{"level key", func(d map[string]string) { d[teams.ParamLevelLabel] = "example.com/level" }, teams.Levels{"default", "gold"}},
+		{"levels", func(d map[string]string) { d[teams.ParamLevels] = "default" }, teams.Levels{"default"}},
+		{"timed durations", func(d map[string]string) { d["timedMaximum.gold"] = "1440h" }, teams.Levels{"default", "gold"}},
 	} {
-		r.data = paramsWithLevels()
-		p.readSettings(ctx)
-		changed()
-		change(r.data)
-		p.readSettings(ctx)
-		if !changed() {
-			t.Errorf("a change of the %s sent no keys-changed event", name)
-		}
-	}
-	if got := p.Settings().Levels; !slices.Equal(got, teams.Levels{"default", "gold"}) {
-		t.Errorf("levels %v", got)
+		t.Run(tc.name, func(t *testing.T) {
+			r.data = paramsWithLevels()
+			p.readSettings(ctx)
+			changed()
+			tc.change(r.data)
+			p.readSettings(ctx)
+			if !changed() {
+				t.Errorf("a change of the %s sent no keys-changed event", tc.name)
+			}
+			if got := p.Settings().Levels; !slices.Equal(got, tc.levels) {
+				t.Errorf("levels %v, want %v", got, tc.levels)
+			}
+		})
 	}
 }
 
