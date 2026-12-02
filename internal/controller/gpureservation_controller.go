@@ -19,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -151,11 +152,20 @@ func NewGPUReservationReconciler(mgr ctrl.Manager, cfg Config) (*GPUReservationR
 	}, nil
 }
 
+// reconcileRateLimiter is controller-runtime's per-item exponential backoff
+// with the cap lowered from 1000 s to a minute: a persistent failure of any
+// step (claim delete, allocation pod removal, finalizer or status patch)
+// retries within a minute, so a release or an expiry is never held for
+// minutes.
+func reconcileRateLimiter() workqueue.TypedRateLimiter[reconcile.Request] {
+	return workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](5*time.Millisecond, time.Minute)
+}
+
 // SetupWithManager registers the reconciler and its watches.
 func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	err := ctrl.NewControllerManagedBy(mgr).
 		Named(ControllerName).
-		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles}).
+		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles, RateLimiter: reconcileRateLimiter()}).
 		For(&v1alpha1.GPUReservation{}).
 		Owns(&resourcev1.ResourceClaim{}).
 		Owns(&corev1.Pod{}).

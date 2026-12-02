@@ -29,7 +29,7 @@ All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `ha
 
 ### Fixed
 
-- Controller: the sizes publisher no longer waits for ever on an informer that does not sync, and a release whose pod deletes keep failing is retried every 5 s to 1 min instead of backing off to 1000 s (no requeue is returned next to an error).
+- Controller: the sizes publisher no longer waits for ever on an informer that does not sync, and every reconcile error now retries within a minute (the backoff cap is 1 minute, not 1000 s); a release whose pod deletes keep failing is retried every 5 s to 1 min.
 
 ## 0.1.0 - 2026-12-01
 

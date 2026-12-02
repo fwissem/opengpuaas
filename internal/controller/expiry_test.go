@@ -930,3 +930,21 @@ func TestReconcileErrorCarriesNoRequeue(t *testing.T) {
 		t.Errorf("Reconcile with failing reads: res=%v err=%v, want the error and a zero result", res, err)
 	}
 }
+
+// TestReconcileRateLimiterCapsBackoff: controller-runtime's default backoff
+// grows to 1000 s; a persistent failure of any reconcile step must retry
+// within a minute.
+func TestReconcileRateLimiterCapsBackoff(t *testing.T) {
+	rl := reconcileRateLimiter()
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "ns", Name: "a"}}
+	var last time.Duration
+	for range 30 {
+		last = rl.When(req)
+		if last > time.Minute {
+			t.Fatalf("delay %s after repeated failures, want at most 1m", last)
+		}
+	}
+	if last != time.Minute {
+		t.Errorf("delay after 30 failures = %s, want the 1m cap", last)
+	}
+}
