@@ -12,7 +12,7 @@ const OpenGPUaaSName = "cluster"
 // OpenGPUaaSSpec is the configuration of the application the operator
 // installs. Each field maps to a value of the private Kustomize overlay; the
 // operator renders deploy/base with these values.
-// +kubebuilder:validation:XValidation:rule="!has(self.defaultDuration) || (duration(self.defaultDuration) > duration('0s') && (!has(self.maxDuration) || duration(self.defaultDuration) <= duration(self.maxDuration) || duration(self.defaultDuration) == duration('24h')))",message="defaultDuration must be positive and at most maxDuration"
+// +kubebuilder:validation:XValidation:rule="!has(self.defaultDuration) || (duration(self.defaultDuration) > duration('0s') && (!has(self.maxDuration) || duration(self.defaultDuration) <= duration(self.maxDuration)))",message="defaultDuration must be positive and at most maxDuration"
 // +kubebuilder:validation:XValidation:rule="!has(self.organisationLabel) || size(self.organisationLabel) == 0 || self.organisationLabel != ((!has(self.teamLabel) || size(self.teamLabel) == 0) ? 'opengpuaas.io/team' : self.teamLabel)",message="organisationLabel must differ from teamLabel"
 type OpenGPUaaSSpec struct {
 	// Namespace is the application's namespace. It cannot be changed after
@@ -108,9 +108,9 @@ type OpenGPUaaSSpec struct {
 	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="maxDuration must be positive"
 	MaxDuration *metav1.Duration `json:"maxDuration,omitempty"`
 
-	// DefaultDuration is the duration the portal proposes.
+	// DefaultDuration is the duration the portal proposes. Empty: 24h, or
+	// maxDuration when that is shorter.
 	// +optional
-	// +kubebuilder:default="24h"
 	// +kubebuilder:validation:Type=string
 	// +kubebuilder:validation:MaxLength=32
 	DefaultDuration *metav1.Duration `json:"defaultDuration,omitempty"`

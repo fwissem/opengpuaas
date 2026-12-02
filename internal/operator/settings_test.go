@@ -249,27 +249,39 @@ func TestTransitionalPolicySettings(t *testing.T) {
 	}
 }
 
-// TestDefaultDurationClampedToMax: a spec that sets only maxDuration below
-// the CRD default (24h, which the API server applies to defaultDuration)
-// is not refused for a value the user never wrote; a larger defaultDuration
-// the user did write is refused, and the message names both values.
-func TestDefaultDurationClampedToMax(t *testing.T) {
+// TestDefaultDurationFollowsMax: an absent defaultDuration is 24h, or the
+// maxDuration when that is shorter, so a spec that sets only maxDuration
+// below 24h is not refused for a value the user never wrote. A defaultDuration
+// the user wrote is checked strictly, and the message names both values.
+func TestDefaultDurationFollowsMax(t *testing.T) {
 	const domain = "apps.example.com"
-	spec := customSpec()
-	spec.MaxDuration = &metav1.Duration{Duration: 12 * time.Hour}
-	for name, def := range map[string]*metav1.Duration{"unset": nil, "CRD default": {Duration: DefaultDefaultDuration}} {
-		spec.DefaultDuration = def
-		s := FromSpec(spec, Images{})
-		if err := s.Validate("opengpuaas-operator", domain); err != nil {
-			t.Fatalf("%s: only maxDuration 12h set, refused: %v", name, err)
-		}
-		if s.DefaultDuration != 12*time.Hour {
-			t.Fatalf("%s: DefaultDuration = %s, want 12h", name, s.DefaultDuration)
-		}
-	}
-	spec.DefaultDuration = &metav1.Duration{Duration: 36 * time.Hour}
-	err := FromSpec(spec, Images{}).Validate("opengpuaas-operator", domain)
-	if err == nil || !strings.Contains(err.Error(), "defaultDuration 36h") || !strings.Contains(err.Error(), "maxDuration 12h") {
-		t.Fatalf("a defaultDuration of 36h over a maxDuration of 12h: %v", err)
+	hours := func(h time.Duration) *metav1.Duration { return &metav1.Duration{Duration: h * time.Hour} }
+	for name, c := range map[string]struct {
+		max, def *metav1.Duration
+		want     time.Duration
+		refused  bool
+	}{
+		"absent, max 12h":       {hours(12), nil, 12 * time.Hour, false},
+		"absent, max 168h":      {hours(168), nil, 24 * time.Hour, false},
+		"absent, max unset":     {nil, nil, 24 * time.Hour, false},
+		"explicit 24h, max 12h": {hours(12), hours(24), 24 * time.Hour, true},
+		"explicit 12h, max 12h": {hours(12), hours(12), 12 * time.Hour, false},
+		"explicit 36h, max 12h": {hours(12), hours(36), 36 * time.Hour, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec := customSpec()
+			spec.MaxDuration, spec.DefaultDuration = c.max, c.def
+			s := FromSpec(spec, Images{})
+			if s.DefaultDuration != c.want {
+				t.Fatalf("DefaultDuration = %s, want %s", s.DefaultDuration, c.want)
+			}
+			err := s.Validate("opengpuaas-operator", domain)
+			switch {
+			case !c.refused && err != nil:
+				t.Fatalf("refused: %v", err)
+			case c.refused && (err == nil || !strings.Contains(err.Error(), "defaultDuration "+formatDuration(c.want)) || !strings.Contains(err.Error(), "maxDuration 12h")):
+				t.Fatalf("Validate = %v, want a refusal naming both durations", err)
+			}
+		})
 	}
 }

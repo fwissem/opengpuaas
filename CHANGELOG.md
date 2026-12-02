@@ -29,7 +29,7 @@ All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `ha
 
 ### Fixed
 
-- Operator and `OpenGPUaaS`: the CRD now refuses the specs the operator reports as `SpecValid` false (attribute names, image references by digest, `maxDuration`, `defaultDuration` and `expiryGrace`); a spec that sets only `maxDuration` below 24h is no longer refused for the 24h default of `defaultDuration`; the operator logs a write protection it cannot apply at start-up, once per distinct error. `make verify` now requires `kubectl` or `oc` on the PATH: the two tests that render `deploy/base` and the example overlay fail without them instead of skipping.
+- Operator and `OpenGPUaaS`: the CRD now refuses the specs the operator reports as `SpecValid` false (attribute names, image references by digest, `maxDuration`, `defaultDuration` and `expiryGrace`); a spec that sets only `maxDuration` below 24h is no longer refused for a `defaultDuration` the user never wrote (the 24h default moved from the CRD into the operator, which uses the shorter of 24h and `maxDuration`; an explicit `defaultDuration` above `maxDuration` is refused by the CRD); the operator logs a write protection it cannot apply at start-up, once per distinct error. `make verify` now requires `kubectl` or `oc` on the PATH: the two tests that render `deploy/base` and the example overlay fail without them instead of skipping.
 
 ## 0.1.0 - 2026-12-01
 

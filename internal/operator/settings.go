@@ -132,18 +132,16 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 	if spec.MaxDuration != nil {
 		s.MaxDuration = spec.MaxDuration.Duration
 	}
+	// Absent: 24h, or the maxDuration when that is shorter, so that a spec
+	// setting only a short maxDuration is not refused for a value the user
+	// never wrote. Present: the user's, checked as it is by Validate.
+	s.DefaultDuration = min(DefaultDefaultDuration, s.MaxDuration)
 	if spec.DefaultDuration != nil {
 		s.DefaultDuration = spec.DefaultDuration.Duration
 	}
 	if spec.ExpiryGrace != nil {
 		g := spec.ExpiryGrace.Duration
 		s.ExpiryGrace = &g
-	}
-	// The API server applies the CRD default (24h) to a defaultDuration the
-	// user left out, so it cannot be told from one the user wrote: it never
-	// makes a smaller maxDuration a refusal. Any other value is the user's.
-	if s.DefaultDuration == DefaultDefaultDuration && s.MaxDuration > 0 && s.DefaultDuration > s.MaxDuration {
-		s.DefaultDuration = s.MaxDuration
 	}
 	p := spec.Placement
 	if p.SerializePerPool != nil {

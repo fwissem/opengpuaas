@@ -578,9 +578,12 @@ func TestSpecMarkersMirrorValidate(t *testing.T) {
 		"maxDuration zero":              func(s *v1alpha1.OpenGPUaaSSpec) { s.MaxDuration = dur(0) },
 		"maxDuration negative":          func(s *v1alpha1.OpenGPUaaSSpec) { s.MaxDuration = dur(-time.Hour) },
 		"defaultDuration zero":          func(s *v1alpha1.OpenGPUaaSSpec) { s.DefaultDuration = dur(0) },
-		"defaultDuration over max":      func(s *v1alpha1.OpenGPUaaSSpec) { s.DefaultDuration = dur(200 * time.Hour) },
-		"expiryGrace negative":          func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = dur(-time.Hour) },
-		"expiryGrace over 720h":         func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = dur(721 * time.Hour) },
+		"defaultDuration 24h over a max of 12h": func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.MaxDuration, s.DefaultDuration = dur(12*time.Hour), dur(24*time.Hour)
+		},
+		"defaultDuration over max": func(s *v1alpha1.OpenGPUaaSSpec) { s.DefaultDuration = dur(200 * time.Hour) },
+		"expiryGrace negative":     func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = dur(-time.Hour) },
+		"expiryGrace over 720h":    func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = dur(721 * time.Hour) },
 	}
 	for name, mutate := range refused {
 		t.Run("refused/"+name, func(t *testing.T) {
@@ -596,6 +599,9 @@ func TestSpecMarkersMirrorValidate(t *testing.T) {
 		"only maxDuration below 24h": func(s *v1alpha1.OpenGPUaaSSpec) { s.MaxDuration = dur(12 * time.Hour) },
 		"expiryGrace 0":              func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = dur(0) },
 		"expiryGrace 720h":           func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = dur(720 * time.Hour) },
+		"default 12h with max 12h": func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.MaxDuration, s.DefaultDuration = dur(12*time.Hour), dur(12*time.Hour)
+		},
 		"default equal to max": func(s *v1alpha1.OpenGPUaaSSpec) {
 			s.MaxDuration, s.DefaultDuration = dur(48*time.Hour), dur(48*time.Hour)
 		},
