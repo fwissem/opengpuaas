@@ -269,6 +269,11 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	}
 	newDefault := p.parseNewPoolsDefault(ctx, cm.Data[teams.ParamNewPoolsDefault])
 	team, org, level := cm.Data[teams.ParamTeamLabel], cm.Data[teams.ParamOrgLabel], cm.Data[teams.ParamLevelLabel]
+	if s := p.settings.Load(); level == "" && s != nil {
+		// A level key removed keeps the last valid one, as an invalid one
+		// does: "" would switch the levels off (no level, no GPU, for all).
+		level = s.Keys.Level
+	}
 	k, err := teams.ParseKeys(team, org, level)
 	if err != nil {
 		p.logBadKeys(ctx, team+"|"+org+"|"+level, err)
