@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/record"
@@ -22,29 +25,64 @@ import (
 	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
-func TestParseCardList(t *testing.T) {
-	for in, want := range map[string][]string{
-		"":                        nil,
-		" , ,":                    nil,
-		"GPU-1":                   {"GPU-1"},
-		" GPU-2 , GPU-1,GPU-2 ,,": {"GPU-1", "GPU-2"},
-	} {
-		if got := parseCardList(in); !slices.Equal(got, want) {
-			t.Errorf("parseCardList(%q) = %q, want %q", in, got, want)
-		}
+func TestFullCardOnlyFrom(t *testing.T) {
+	gp := func(name string, cards ...string) v1alpha1.GPUPool {
+		return v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{WholeCardOnlyCards: cards}}
 	}
-	data := map[string]string{
-		"fullCardOnly.pool-a":     "GPU-A-1, GPU-A-0",
-		"fullCardOnly.pool-b":     " ",
-		"fullCardOnly.not-a-pool": "GPU-X",
-		"sizes.pool-a":            "20Gi,80Gi",
-	}
-	got := fullCardOnlyFrom(data, []string{"pool-a", "pool-b"})
-	if len(got) != 1 || !slices.Equal(got["pool-a"], []string{"GPU-A-0", "GPU-A-1"}) {
-		t.Errorf("fullCardOnlyFrom = %v, want pool-a: GPU-A-0, GPU-A-1 only (pool-b empty, unknown pool ignored)", got)
+	got := fullCardOnlyFrom(
+		[]v1alpha1.GPUPool{gp("pool-a", "GPU-A-1", "GPU-A-0"), gp("pool-b"), gp("not-a-pool", "GPU-X")},
+		[]string{"pool-a", "pool-b"})
+	if len(got) != 1 || !slices.Equal(got["pool-a"], []string{"GPU-A-1", "GPU-A-0"}) {
+		t.Errorf("fullCardOnlyFrom = %v, want pool-a: GPU-A-1, GPU-A-0 only (pool-b empty, unlisted pool ignored)", got)
 	}
 	if cardSet(nil) != nil {
 		t.Error("cardSet(nil) is not nil")
+	}
+}
+
+// servingClient serves one GPUPool on a Get of its name, and answers the
+// other names and every other kind with err.
+type servingClient struct {
+	client.Client
+	pool *v1alpha1.GPUPool
+	err  error
+}
+
+func (c servingClient) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	if gp, ok := obj.(*v1alpha1.GPUPool); ok && c.pool != nil && key.Name == c.pool.Name {
+		*gp = *c.pool
+		return nil
+	}
+	return c.err
+}
+
+// TestFullCardOnlyReadsTheGPUPool: the cards reserved for whole-card use are
+// the GPUPool's spec.wholeCardOnlyCards, read from the cache. A missing
+// GPUPool, or a kind the API server does not serve, reserves none; any other
+// read error is returned.
+func TestFullCardOnlyReadsTheGPUPool(t *testing.T) {
+	gvr := v1alpha1.GroupVersion.WithResource("gpupools").GroupResource()
+	noKind := &meta.NoKindMatchError{GroupKind: v1alpha1.GroupVersion.WithKind("GPUPool").GroupKind()}
+	pool := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: "p"}, Spec: v1alpha1.GPUPoolSpec{WholeCardOnlyCards: []string{"GPU-1", "GPU-2"}}}
+	for _, tt := range []struct {
+		name string
+		c    servingClient
+		want map[string]bool
+		bad  bool
+	}{
+		{"cards listed", servingClient{pool: pool}, map[string]bool{"GPU-1": true, "GPU-2": true}, false},
+		{"none listed", servingClient{pool: &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: "p"}}}, nil, false},
+		{"no GPUPool", servingClient{err: apierrors.NewNotFound(gvr, "p")}, nil, false},
+		{"kind not served", servingClient{err: noKind}, nil, false},
+		{"unreadable", servingClient{err: errors.New("connection refused")}, nil, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &GPUReservationReconciler{client: tt.c}
+			got, err := r.fullCardOnly(context.Background(), "p")
+			if (err != nil) != tt.bad || !maps.Equal(got, tt.want) {
+				t.Errorf("fullCardOnly = %v, %v; want %v, error %v", got, err, tt.want, tt.bad)
+			}
+		})
 	}
 }
 
@@ -448,6 +486,32 @@ func TestMarkingTooLarge(t *testing.T) {
 		t.Error("the full size excludes nothing, so it is never too large")
 	}
 
+	// The CRD bounds the list at 64 values of 64 characters (a pool-sized
+	// 8 KiB selector is still reachable): plain values take 68 bytes each in
+	// the selector, 4.4 KiB in all, but a value of quotes is escaped to twice
+	// its length and 64 of them are past the bound.
+	bounded := func(plain bool) *inventory.Pool {
+		p := &inventory.Pool{Name: testPoolB}
+		for i := range 64 {
+			id := fmt.Sprintf("%s%02d", strings.Repeat(`"`, 62), i)
+			if plain {
+				id = fmt.Sprintf("%062d%02d", 0, i)
+			}
+			if len(id) != 64 {
+				t.Fatalf("value length %d, want 64", len(id))
+			}
+			p.Cards = append(p.Cards, inventory.Card{ID: id, Attribute: id, FullCardOnly: true, FullSize: resource.MustParse("80Gi"),
+				Sizes: []inventory.Size{{Memory: size, Total: 2, Held: 2}, {Memory: resource.MustParse("80Gi"), Total: 1, Free: 1}}})
+		}
+		return p
+	}
+	if n, large := exclusionTooLarge(bounded(true), size, testDriverB, testCardAttribute); large || n != 64 {
+		t.Errorf("64 plain values of 64 characters: %d, %v; want 64 and not too large", n, large)
+	}
+	if n, large := exclusionTooLarge(bounded(false), size, testDriverB, testCardAttribute); !large || n != 64 {
+		t.Errorf("64 values of 64 quotes: %d, %v; want 64 and too large", n, large)
+	}
+
 	rec := record.NewFakeRecorder(4)
 	r := &GPUReservationReconciler{recorder: rec}
 	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"}}
@@ -490,14 +554,14 @@ func (failingReader) List(context.Context, client.ObjectList, ...client.ListOpti
 	return errors.New("connection refused")
 }
 
-// TestPublishKeepsMetricsWhenParamsUnreadable: when the parameter ConfigMap
-// cannot be read (other than not found), the marking is unknown and the
-// publisher leaves the gauges as they are.
-func TestPublishKeepsMetricsWhenParamsUnreadable(t *testing.T) {
+// TestPublishKeepsMetricsWhenPoolsUnreadable: when the GPUPools cannot be
+// read (other than for a kind the API server does not serve), the marking is
+// unknown and the publisher leaves the gauges as they are.
+func TestPublishKeepsMetricsWhenPoolsUnreadable(t *testing.T) {
 	const pool = "unreadable.example.com"
 	recordFullCardOnly(pool, 3)
 	t.Cleanup(func() { forgetPool(pool) })
-	p := &SizesPublisher{apiReader: failingReader{}, reader: failingReader{}, params: policyParamsKey, pools: []string{pool}, unknownLogged: map[string]string{}}
+	p := &SizesPublisher{reader: failingReader{}, pools: []string{pool}, unknownLogged: map[string]string{}}
 	if err := p.publish(context.Background()); err == nil || !strings.Contains(err.Error(), "connection refused") {
 		t.Fatalf("publish = %v, want the read error", err)
 	}

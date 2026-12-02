@@ -2,15 +2,12 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
@@ -19,26 +16,15 @@ import (
 // GPU-B-1 each hold two 40Gi partitions and a full 80Gi device (see
 // createDeviceClasses).
 
-// setFullCardOnly sets, or removes when value is empty, the key
-// fullCardOnly.<pool> of the parameter ConfigMap, as a cluster administrator
-// does: policy-params-protection lets whoever may update gpureservation-policy change
-// it.
-func setFullCardOnly(t *testing.T, pool, value string) {
+// setFullCardOnly sets the pool's spec.wholeCardOnlyCards to cards, or
+// removes it when there are none, as an administrator does on the Pools page.
+func setFullCardOnly(t *testing.T, pool string, cards ...string) {
 	t.Helper()
-	var v any = value
-	if value == "" {
-		v = nil
+	var v any
+	if len(cards) > 0 {
+		v = cards
 	}
-	body, err := json.Marshal(map[string]any{"data": map[string]any{fullCardOnlyKey(pool): v}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: policyParamsKey.Namespace, Name: policyParamsKey.Name}}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := adminClient.Patch(ctx, cm, client.RawPatch(types.MergePatchType, body)); err != nil {
-		t.Fatalf("set %s to %q: %v", fullCardOnlyKey(pool), value, err)
-	}
+	patchPoolSpec(t, pool, map[string]any{"wholeCardOnlyCards": v})
 }
 
 // fullCardOnlyGauge returns opengpuaas_full_card_only_cards of the pool.
@@ -80,13 +66,12 @@ func claimSelectors(t *testing.T, ga *v1alpha1.GPUReservation) (preferred, anyCa
 // GPU-B-0 only, their "any" alternative ruling GPU-B-1 out; a third 40Gi
 // request waits with NoCapacity and the reservation in its message although
 // GPU-B-1 is empty. Once the reservation is removed, that request goes to
-// GPU-B-1 with a plain "any" alternative on its periodic requeue, with no
-// other event.
+// GPU-B-1 with a plain "any" alternative, requeued by the GPUPool watch.
 func TestFullCardOnly(t *testing.T) {
 	requirePoolBFree(t)
-	setFullCardOnly(t, testPoolB, " "+testCardB1+" , GPU-B-404 ")
+	setFullCardOnly(t, testPoolB, testCardB1, "GPU-B-404")
 	// Removed even when the test fails: the other tests need no reservation.
-	t.Cleanup(func() { setFullCardOnly(t, testPoolB, "") })
+	t.Cleanup(func() { setFullCardOnly(t, testPoolB) })
 	ns := newNamespace(t, true)
 	size := `device.capacity["` + testDriverB + `"].memory == quantity("40Gi")`
 	excluding := size + ` && !("uuid" in device.attributes["gpu-b.example.com"] && device.attributes["gpu-b.example.com"].uuid in ["GPU-B-1"])`
@@ -126,7 +111,7 @@ func TestFullCardOnly(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			setFullCardOnly(t, testPoolB, "")
+			setFullCardOnly(t, testPoolB)
 			pod := waitForPod(t, ga)
 			if err := k8sClient.Delete(testCtx(t), pod); err != nil {
 				t.Fatalf("delete allocation pod: %v", err)
@@ -155,10 +140,9 @@ func TestFullCardOnly(t *testing.T) {
 		" (2 of 4 in use, 1 card reserved for whole-card use); the assignment waits for a release")
 	t.Cleanup(func() { releaseAssignment(t, third) })
 
-	// Unreserved: the waiting request takes GPU-B-1. The ConfigMap is not
-	// watched and nothing else changes, so this is the periodic NoCapacity
-	// requeue at work.
-	setFullCardOnly(t, testPoolB, "")
+	// Unreserved: the waiting request takes GPU-B-1. The GPUPool watch
+	// requeues it at once; the periodic NoCapacity requeue is the bound.
+	setFullCardOnly(t, testPoolB)
 	eventually(t, noCapacityRequeue+waitTimeout, "a claim for "+third.Name+" after the reservation is removed", func(ctx context.Context) (bool, string) {
 		_, err := getClaim(ctx, third)
 		return err == nil, fmt.Sprint(err)
@@ -194,7 +178,7 @@ func TestFullCardOnly(t *testing.T) {
 // ruling GPU-B-0 out. The reserved claim already on GPU-B-0 is untouched.
 func TestFullCardOnlyRecreatesUnsafeClaim(t *testing.T) {
 	requirePoolBFree(t)
-	t.Cleanup(func() { setFullCardOnly(t, testPoolB, "") })
+	t.Cleanup(func() { setFullCardOnly(t, testPoolB) })
 	ns := newNamespace(t, true)
 
 	held := createAssignment(t, ns, "fco-held", time.Hour, onPool(testPoolB, "40Gi"))

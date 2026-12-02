@@ -60,7 +60,7 @@ func sizesAre(gp *v1alpha1.GPUPool, want ...string) bool {
 // as a resync does.
 func publishOnce(t *testing.T) {
 	t.Helper()
-	p := NewSizesPublisher(nil, adminClient, adminClient, types.NamespacedName{}, Config{
+	p := NewSizesPublisher(nil, adminClient, Config{
 		Pools: testPools, ProductAttribute: testProductAttribute, CardAttribute: testCardAttribute,
 	})
 	p.reader = adminClient
@@ -170,7 +170,7 @@ func TestGPUPoolUnlistedHasNoFigures(t *testing.T) {
 // A listed pool whose DeviceClass does not exist: no sizes, no cards.
 func TestGPUPoolMissingClass(t *testing.T) {
 	const missing = "missing-class.example.com"
-	f := newStartFixture(t, map[string]string{})
+	f := newStartFixture(t)
 	f.p.pools = append(slices.Clone(testPools), missing)
 	rec := &statusRecorder{Client: adminClient}
 	f.p.writer = rec
@@ -201,7 +201,7 @@ func TestGPUPoolMissingClass(t *testing.T) {
 // The sizes of a pool whose slices vanish are kept during the start-up grace
 // and cleared after it.
 func TestGPUPoolSizesClearedAfterGrace(t *testing.T) {
-	f := newStartFixture(t, map[string]string{})
+	f := newStartFixture(t)
 	rec := &statusRecorder{Client: adminClient}
 	f.p.writer = rec
 	ctx := testCtx(t)

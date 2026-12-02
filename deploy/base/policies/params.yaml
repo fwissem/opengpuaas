@@ -8,9 +8,10 @@
 #
 # The sizes each pool offers are not here: the controller publishes them in
 # the status of the pool's GPUPool, which gpureservation-pool-policy reads.
-# The controller only reads this ConfigMap (the keys fullCardOnly.<pool>,
-# teamLabel, organisationLabel, newPoolsDefault, levels and the levels'
-# durations).
+# The cards reserved for whole-card use are not here either: they are the
+# spec.wholeCardOnlyCards of the pool's GPUPool.
+# The controller only reads this ConfigMap (the keys teamLabel,
+# organisationLabel, newPoolsDefault, levels and the levels' durations).
 apiVersion: v1
 kind: ConfigMap
 metadata:

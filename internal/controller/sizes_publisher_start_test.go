@@ -5,10 +5,7 @@ import (
 	"testing"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -42,7 +39,6 @@ type startFixture struct {
 	p      *SizesPublisher
 	reader *hidingReader
 	writer client.Client
-	key    types.NamespacedName
 	now    time.Time
 	driver map[string]string // pool -> driver
 	// graceAfter and graceFire are what the publisher armed for the end of
@@ -51,19 +47,12 @@ type startFixture struct {
 	graceFire  func()
 }
 
-// newStartFixture builds a publisher on a ConfigMap holding data; nil data
-// creates no ConfigMap. Its pool metrics are restored when the test ends.
-func newStartFixture(t *testing.T, data map[string]string) *startFixture {
+// newStartFixture builds a publisher. Its pool metrics are restored when the
+// test ends.
+func newStartFixture(t *testing.T) *startFixture {
 	t.Helper()
 	ctx := testCtx(t)
-	ns := newNamespaceWithoutPools(t, false)
-	f := &startFixture{key: types.NamespacedName{Namespace: ns, Name: "params-" + randomSuffix(t)}, now: time.Now(), driver: map[string]string{}}
-	if data != nil {
-		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: f.key.Namespace, Name: f.key.Name}, Data: data}
-		if err := adminClient.Create(ctx, cm); err != nil {
-			t.Fatal(err)
-		}
-	}
+	f := &startFixture{now: time.Now(), driver: map[string]string{}}
 	for _, pool := range testPools {
 		var class resourcev1.DeviceClass
 		if err := adminClient.Get(ctx, client.ObjectKey{Name: pool}, &class); err != nil {
@@ -73,7 +62,7 @@ func newStartFixture(t *testing.T, data map[string]string) *startFixture {
 	}
 	f.reader = &hidingReader{Client: adminClient, hidden: map[string]bool{}}
 	f.writer = adminClient
-	f.p = NewSizesPublisher(nil, adminClient, f.writer, f.key, Config{
+	f.p = NewSizesPublisher(nil, f.writer, Config{
 		Pools: testPools, ProductAttribute: testProductAttribute, CardAttribute: testCardAttribute,
 	})
 	f.p.reader = f.reader
@@ -85,7 +74,7 @@ func newStartFixture(t *testing.T, data map[string]string) *startFixture {
 	// The pool metrics and published sizes are package globals: a test that
 	// hides a pool must not leave it deleted for the tests that follow.
 	t.Cleanup(func() {
-		restore := NewSizesPublisher(nil, adminClient, adminClient, types.NamespacedName{}, Config{
+		restore := NewSizesPublisher(nil, adminClient, Config{
 			Pools: testPools, ProductAttribute: testProductAttribute, CardAttribute: testCardAttribute,
 		})
 		restore.reader = adminClient
@@ -105,20 +94,11 @@ func (f *startFixture) hide(pools ...string) {
 	}
 }
 
-func (f *startFixture) data(t *testing.T) map[string]string {
-	t.Helper()
-	var cm corev1.ConfigMap
-	if err := adminClient.Get(testCtx(t), f.key, &cm); err != nil {
-		t.Fatal(err)
-	}
-	return cm.Data
-}
-
 // The end of the grace triggers a publication, which then clears the figures
 // of a pool that never showed up (TestGPUPoolSizesClearedAfterGrace).
 func TestSizesPublisherGraceEndTriggersPublication(t *testing.T) {
 	poolB := testPools[1]
-	f := newStartFixture(t, map[string]string{})
+	f := newStartFixture(t)
 	f.hide(poolB)
 	if err := f.p.publish(testCtx(t)); err != nil {
 		t.Fatal(err)
