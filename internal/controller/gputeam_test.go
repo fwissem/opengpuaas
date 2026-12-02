@@ -694,7 +694,7 @@ func TestPoolUsagesListsOwnNamespacesOnly(t *testing.T) {
 	}}
 	u := teamUsage{catalog: pools.NewCatalog([]string{pool}, nil, nil, pools.CatalogOptions{NewPoolsDefault: true})}
 	member := func(ns string) bool { return ns == "own" }
-	usage, _ := poolUsages("alpha", teams.Lookup(objs, "alpha"), u, member)
+	usage, _ := poolUsages("alpha", teams.Lookup(objs, "alpha"), u, pools.AnyLevel, member)
 	if len(usage) != 1 || len(usage[0].Namespaces) != 1 || usage[0].Namespaces[0].Namespace != "own" {
 		t.Errorf("usage = %+v, want only namespace own listed", usage)
 	}

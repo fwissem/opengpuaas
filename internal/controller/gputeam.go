@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -39,8 +40,9 @@ import (
 //
 // It also owns the settings read live from the parameter ConfigMap through
 // the manager's cache (CacheOptions holds that one object; the controller's
-// Role allows list and watch on that name only): the team and organisation
-// keys, and newPoolsDefault. A value that is not valid keeps the last valid
+// Role allows list and watch on that name only): the team, organisation and
+// level keys, newPoolsDefault, and the service levels with their Timed
+// durations. A value that is not valid keeps the last valid
 // one. With --policy-params set there are no default keys: until valid ones
 // have been read, Keys reports false and nothing is published.
 type TeamPublisher struct {
@@ -83,8 +85,8 @@ type Settings struct {
 	// NewPoolsDefault is the default of a GPUPool the controller creates.
 	NewPoolsDefault bool
 	// Levels are the service levels, lowest first, and Reservation their
-	// Timed durations; nil until valid ones are read. No reader acts on them
-	// yet (7k1, 7k2).
+	// Timed durations; nil until valid ones are read. The levels open the
+	// pools (pools.ForTeam); no reader acts on the durations yet (7k2).
 	Levels      teams.Levels
 	Reservation reservation.Settings
 }
@@ -108,7 +110,10 @@ func NewTeamPublisher(c cache.Cache, writer client.Client, params types.Namespac
 	p.limit.Store(v1alpha1.MaxTeamNamespaces)
 	p.orgLimit.Store(v1alpha1.MaxTeamOrganisations)
 	if params.Name == "" {
-		p.settings.Store(&Settings{Keys: teams.Keys{Team: teams.DefaultTeamKey}, NewPoolsDefault: true})
+		p.settings.Store(&Settings{
+			Keys:            teams.Keys{Team: teams.DefaultTeamKey, Level: teams.DefaultLevelKey},
+			NewPoolsDefault: true, Levels: teams.DefaultLevels(),
+		})
 	}
 	return p
 }
@@ -263,10 +268,10 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 		return p.settings.Load() != nil
 	}
 	newDefault := p.parseNewPoolsDefault(ctx, cm.Data[teams.ParamNewPoolsDefault])
-	// The level key joins the keys when the levels are enforced (7k1).
-	k, err := teams.ParseKeys(cm.Data[teams.ParamTeamLabel], cm.Data[teams.ParamOrgLabel], "")
+	team, org, level := cm.Data[teams.ParamTeamLabel], cm.Data[teams.ParamOrgLabel], cm.Data[teams.ParamLevelLabel]
+	k, err := teams.ParseKeys(team, org, level)
 	if err != nil {
-		p.logBadKeys(ctx, cm.Data[teams.ParamTeamLabel]+"|"+cm.Data[teams.ParamOrgLabel], err)
+		p.logBadKeys(ctx, team+"|"+org+"|"+level, err)
 		s := p.settings.Load()
 		if s == nil {
 			// shortcut: no valid keys yet, so no settings are stored and
@@ -278,17 +283,24 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	} else {
 		p.badKeys = ""
 	}
-	old, had := p.Keys()
+	old := p.settings.Load()
 	levels, timed := p.parseLevels(ctx, cm.Data)
 	// Store first: the reconcile the event triggers must read the new keys.
 	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault, Levels: levels, Reservation: timed})
-	if !had || old != k {
-		// Every GPUReservation is judged again under the new keys.
+	if old == nil || old.Keys != k || !slices.Equal(old.Levels, levels) ||
+		!maps.Equal(old.Reservation.Timed, timed.Timed) {
+		// Every GPUReservation is judged again under the new keys and levels.
 		select {
 		case p.keysChanged <- event.GenericEvent{Object: &v1alpha1.GPUReservation{}}:
 		default:
 		}
-		logf.FromContext(ctx).Info("team label keys changed", "team", k.Team, "organisation", k.Org, "previousTeam", old.Team, "previousOrganisation", old.Org)
+		var prev Settings
+		if old != nil {
+			prev = *old
+		}
+		logf.FromContext(ctx).Info("team label keys or service levels changed", "team", k.Team, "organisation", k.Org,
+			"level", k.Level, "levels", levels, "previousTeam", prev.Keys.Team, "previousOrganisation", prev.Keys.Org,
+			"previousLevel", prev.Keys.Level, "previousLevels", prev.Levels)
 	}
 	return true
 }
@@ -402,6 +414,8 @@ func (p *TeamPublisher) publish(ctx context.Context) error {
 type teamUsage struct {
 	catalog *pools.Catalog
 	held    map[string]map[string][]quota.Holding
+	// levels rank the namespaces' levels.
+	levels teams.Levels
 }
 
 // readUsage reads the pools and the claim-based holdings of every team from
@@ -420,18 +434,20 @@ func (p *TeamPublisher) readUsage(ctx context.Context, resolved *teams.Teams) (t
 	if err != nil {
 		return teamUsage{}, err
 	}
-	opts := pools.CatalogOptions{NewPoolsDefault: p.Settings().NewPoolsDefault}
-	return teamUsage{catalog: pools.NewCatalog(p.pools, gps.Items, nil, opts), held: held}, nil
+	s := p.Settings()
+	opts := pools.CatalogOptions{NewPoolsDefault: s.NewPoolsDefault, Levels: s.Levels}
+	return teamUsage{catalog: pools.NewCatalog(p.pools, gps.Items, nil, opts), held: held, levels: s.Levels}, nil
 }
 
 // poolUsages is a team's usage per listed pool, in list order, and whether
-// it holds more than its limit in any of them (strictly). Only the team's
-// own namespaces (member) are listed: a cap on another namespace is ignored.
-func poolUsages(team string, policy teams.Policy, u teamUsage,
+// it holds more than its limit in any of them (strictly). The access is the
+// one of a namespace of rank nsRank. Only the team's own namespaces (member)
+// are listed: a cap on another namespace is ignored.
+func poolUsages(team string, policy teams.Policy, u teamUsage, nsRank int,
 	member func(ns string) bool) ([]v1alpha1.PoolUsage, bool) {
 	var out []v1alpha1.PoolUsage
 	anyOver := false
-	for _, a := range u.catalog.TeamPools(policy, pools.AnyLevel) {
+	for _, a := range u.catalog.TeamPools(policy, nsRank) {
 		used, over, by := quota.Usage(quota.Limits{Team: a.Limit, Caps: a.Caps}, u.held[a.Pool][team])
 		pu := v1alpha1.PoolUsage{Pool: a.Pool, Open: a.Open, Access: a.Why, Used: used}
 		if a.Limit != nil {
@@ -464,7 +480,13 @@ func (p *TeamPublisher) status(gt *v1alpha1.GPUTeam, resolved *teams.Teams, all 
 		st.Namespaces = slices.Clone(listed)
 	}
 	member := func(ns string) bool { m, ok := resolved.Of(ns); return ok && m.Team == gt.Spec.Team }
-	st.Usage, st.OverQuota = poolUsages(gt.Spec.Team, teams.Lookup(all, gt.Spec.Team), u, member)
+	// A team view (O20): the access of the team's highest level.
+	rank := teams.NoRank
+	for _, ns := range members {
+		m, _ := resolved.Of(ns)
+		rank = max(rank, u.levels.Rank(m.Level))
+	}
+	st.Usage, st.OverQuota = poolUsages(gt.Spec.Team, teams.Lookup(all, gt.Spec.Team), u, rank, member)
 	orgs := resolved.Orgs(gt.Spec.Team)
 	listedOrgs := orgs[:min(len(orgs), int(p.orgLimit.Load()))]
 	if len(orgs) > 0 {
