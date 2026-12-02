@@ -258,6 +258,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	stateMetrics.setSource(&stateSource{
 		reader: mgr.GetCache(), pools: r.cfg.Pools, keys: tp.Keys, elected: mgr.Elected(),
 		newPoolsDefault: func() bool { return tp.Settings().NewPoolsDefault },
+		levels:          func() teams.Levels { return tp.Settings().Levels },
 	})
 	// Once at start: warn about DeviceClasses that reach the pools' devices.
 	if err := mgr.Add(manager.RunnableFunc(r.warnBypassingClasses)); err != nil {
