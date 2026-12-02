@@ -132,13 +132,15 @@ func sectionOf(t *testing.T, body, id string) string {
 	return html.UnescapeString(m)
 }
 
-// teamObject creates a GPUTeam for a team value, deleted with the test.
-func teamObject(t *testing.T, name, team string) {
+// teamObject creates a GPUTeam for a team value, deleted with the test. The
+// object is named after the value: the CRD requires it when the value is a
+// valid name, as the test's values are.
+func teamObject(t *testing.T, team string) {
 	t.Helper()
 	gt := &v1alpha1.GPUTeam{}
-	gt.Name, gt.Spec.Team, gt.Spec.Enabled = name, team, true
+	gt.Name, gt.Spec.Team, gt.Spec.Enabled = team, team, true
 	if err := k8sClient.Create(opCtx(t), gt); err != nil {
-		t.Fatalf("create GPUTeam %s: %v", name, err)
+		t.Fatalf("create GPUTeam %s: %v", team, err)
 	}
 	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), gt) })
 }
@@ -178,7 +180,7 @@ func TestTeamLabelKeyChange(t *testing.T) {
 	joinTeam(t, one, team)
 	joinTeam(t, two, team)
 	grantEdit(t, one)
-	teamObject(t, "kc-old-"+suffix, team)
+	teamObject(t, team)
 
 	ga := newAssignment(one, "keychange")
 	ga.Spec.Requester = testUser
@@ -189,14 +191,14 @@ func TestTeamLabelKeyChange(t *testing.T) {
 	waitForAssignment(t, ga, 3*time.Minute, "phase Reserved, TeamAccess=True", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && teamAccess(g, metav1.ConditionTrue, v1alpha1.ReasonTeamMember) && g.Status.Team == team
 	})
-	gpuTeamNamespaces(t, "kc-old-"+suffix, one, two)
+	gpuTeamNamespaces(t, team, one, two)
 
 	// The candidate key puts the two namespaces in two other teams.
 	candidate := candidateKeyPrefix + suffix
 	alpha, beta := "alpha-"+suffix, "beta-"+suffix
 	labelNS(t, one, map[string]string{candidate: alpha})
 	labelNS(t, two, map[string]string{candidate: beta})
-	teamObject(t, "kc-new-"+suffix, alpha)
+	teamObject(t, alpha)
 
 	bindPortalAdmin(t)
 	admin := portalLogin(t, host, tr, oauth, adminTestUser, password)
@@ -223,7 +225,7 @@ func TestTeamLabelKeyChange(t *testing.T) {
 		!regexp.MustCompile(`<dt>Namespaces with a team</dt>\s*<dd>2</dd>`).MatchString(effect) {
 		t.Errorf("the counts under the candidate key are not 2 teams and 2 namespaces: %s", effect)
 	}
-	if orphans := sectionOf(t, body, "orphans"); !strings.Contains(orphans, "kc-old-"+suffix) || strings.Contains(orphans, "kc-new-"+suffix) {
+	if orphans := sectionOf(t, body, "orphans"); !strings.Contains(orphans, team) || strings.Contains(orphans, alpha) {
 		t.Errorf("the GPUTeam that would match nothing: %s", orphans)
 	}
 	if flagged := sectionOf(t, body, "flagged"); !strings.Contains(flagged, one) || !strings.Contains(flagged, ga.Name) ||
@@ -244,7 +246,7 @@ func TestTeamLabelKeyChange(t *testing.T) {
 		waitForAssignment(t, ga, 3*time.Minute, "TeamAccess=True again after the restore", func(g *v1alpha1.GPUReservation) bool {
 			return teamAccess(g, metav1.ConditionTrue, v1alpha1.ReasonTeamMember)
 		})
-		gpuTeamNamespaces(t, "kc-old-"+suffix, one, two)
+		gpuTeamNamespaces(t, team, one, two)
 	})
 	changed := teamLabelState{param: candidate, literals: map[string]string{}}
 	for _, name := range teamLabelPolicies {
@@ -254,8 +256,8 @@ func TestTeamLabelKeyChange(t *testing.T) {
 		t.Fatalf("change the team label key: %v", err)
 	}
 
-	gpuTeamNamespaces(t, "kc-old-"+suffix)
-	gpuTeamNamespaces(t, "kc-new-"+suffix, one)
+	gpuTeamNamespaces(t, team)
+	gpuTeamNamespaces(t, alpha, one)
 	got := waitForAssignment(t, ga, 3*time.Minute, "TeamAccess=False after the key change", func(g *v1alpha1.GPUReservation) bool {
 		return teamAccess(g, metav1.ConditionFalse, v1alpha1.ReasonTeamChanged) || teamAccess(g, metav1.ConditionFalse, v1alpha1.ReasonNoTeamLabel)
 	})
