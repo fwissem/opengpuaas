@@ -27,6 +27,8 @@ type fragCard struct {
 	// Shapes are the remaining shapes: the sizes and their free devices.
 	Shapes  []SizeView
 	Holders []fragHolder
+	// Bar is the card's slice bar, naming the holders.
+	Bar *cardBar
 }
 
 // fragPool is a pool on the fragmentation page.
@@ -59,7 +61,8 @@ func (s *Server) handleAdminFragmentationPage(w http.ResponseWriter, r *http.Req
 		fp := fragPool{Name: pv.Name, Title: pv.ReadableName, Model: pv.Model, Problem: pv.Problem, Cards: []fragCard{}}
 		cp, _ := inv.catalog.Pool(pv.Name)
 		for _, c := range pv.Cards {
-			fc := fragCard{Card: c, PartlyUsed: c.BusyDevices > 0 && c.FreeDevices > 0, Shapes: c.Sizes, Holders: []fragHolder{}}
+			fc := fragCard{Card: c, PartlyUsed: c.BusyDevices > 0 && c.FreeDevices > 0, Shapes: c.Sizes, Holders: []fragHolder{},
+				Bar: newCardBar(c.Number, c.card, pv.migMode, sliceBar(c.card, pv.migMode, holderWords(pv.Name, c.Attribute, list.Items)))}
 			for i := range list.Items {
 				a := &list.Items[i]
 				onCard := func(d string) bool { return cardHolds(c, a.Status.ResourcePool, d) }

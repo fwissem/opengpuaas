@@ -76,3 +76,4 @@
   </div>
 </section>
 {{end}}
+{{define "slicebar"}}{{/* A card's slice bar (a *cardBar): the size and state in words in every segment, its width a class. */}}{{if .Segments}}<ul class="slicebar" aria-label="{{.Label}}">{{range .Segments}}<li class="seg seg-{{.State}} seg-{{.Units}}"><strong>{{.Size}}</strong> {{.Text}}</li>{{end}}</ul>{{end}}{{if .FreeUnknown}}<p class="muted bar-note">free memory unknown</p>{{end}}{{end}}

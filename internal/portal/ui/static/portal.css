@@ -240,16 +240,47 @@ input[type="number"] { width: 6em; }
 .bar-over::-webkit-progress-value { background: var(--pf-t--global--color--status--danger--default); }
 .bar-over::-moz-progress-bar { background: var(--pf-t--global--color--status--danger--default); }
 
-/* Pools page: a card's fixed layout, one box per slice (decision 26). The
-   size and the state are written in each box, never shown by colour alone. */
+/* The slice bar of a card (decision 9, the slicebar partial): one segment
+   per slice, its width in eighths of the card from the class seg-1 to seg-8
+   (computed in Go: the CSP forbids a style attribute). The size and the
+   state are written in each segment, never shown by colour alone: used is a
+   solid brand fill, free a dashed border, held for whole card a hatch, a
+   slice no longer published a red dashed border. */
+.slicebar { display: flex; flex-wrap: wrap; gap: var(--pf-t--global--spacer--xs); width: 100%; margin: 0; padding: 0; list-style: none; }
+.seg {
+  min-width: 4.5rem;
+  min-height: 3rem;
+  padding: var(--pf-t--global--spacer--xs) var(--pf-t--global--spacer--sm);
+  border-radius: var(--pf-t--global--border--radius--small);
+  font-size: var(--pf-t--global--font--size--body--sm);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.seg strong { display: block; font-size: var(--pf-t--global--font--size--body--default); }
+.seg-1 { flex: 1 1 0; }
+.seg-2 { flex: 2 1 0; }
+.seg-3 { flex: 3 1 0; }
+.seg-4 { flex: 4 1 0; }
+.seg-5 { flex: 5 1 0; }
+.seg-6 { flex: 6 1 0; }
+.seg-7 { flex: 7 1 0; }
+.seg-8 { flex: 8 1 0; }
+.seg-used { border: var(--pf-t--global--border--width--regular) solid var(--pf-t--global--color--brand--default); background: var(--pf-t--global--color--brand--default); color: var(--pf-t--global--text--color--on-brand--default); }
+.seg-free { border: var(--pf-t--global--border--width--regular) dashed var(--pf-t--global--border--color--default); color: var(--pf-t--global--text--color--subtle); }
+.seg-held {
+  border: var(--pf-t--global--border--width--regular) solid var(--pf-t--global--color--status--warning--default);
+  background: repeating-linear-gradient(135deg, var(--pf-t--global--border--color--status--warning--default) 0 2px, transparent 2px 8px);
+  color: var(--pf-t--global--text--color--regular);
+}
+.seg-gone { border: var(--pf-t--global--border--width--strong) dashed var(--pf-t--global--border--color--status--danger--default); color: var(--pf-t--global--text--color--regular); }
+.bar-row > td { padding-top: 0; border-top: 0; }
+.bar-note { margin: var(--pf-t--global--spacer--xs) 0 0; }
+
+/* Pools page: each card's fixed layout (decision 26), drawn as its slice bar. */
 .layout { display: flex; flex-wrap: wrap; gap: var(--pf-t--global--spacer--sm) var(--pf-t--global--spacer--md); align-items: center; margin: var(--pf-t--global--spacer--sm) 0; }
 .layout-card { min-width: 5rem; font-weight: var(--pf-t--global--font--weight--body--bold); }
-.strip { display: flex; flex-wrap: wrap; gap: var(--pf-t--global--spacer--xs); flex: 1 1 24rem; margin: 0; padding: 0; list-style: none; }
-.slice { flex: 1 1 7rem; padding: var(--pf-t--global--spacer--xs) var(--pf-t--global--spacer--sm); font-size: var(--pf-t--global--font--size--body--sm); line-height: 1.4; border-radius: var(--pf-t--global--border--radius--small); }
-.slice strong { display: block; font-size: var(--pf-t--global--font--size--body--default); }
-.slice-free { border: var(--pf-t--global--border--width--regular) dashed var(--pf-t--global--text--color--subtle); color: var(--pf-t--global--text--color--subtle); }
-.slice-held { border: var(--pf-t--global--border--width--regular) solid var(--pf-t--global--color--brand--default); background: var(--pf-t--global--color--brand--default); color: var(--pf-t--global--text--color--on-brand--default); overflow-wrap: anywhere; }
-.slice-gone { border: var(--pf-t--global--border--width--strong) dashed var(--pf-t--global--border--color--status--danger--default); color: var(--pf-t--global--text--color--regular); overflow-wrap: anywhere; }
+.layout .slicebar { flex: 1 1 24rem; width: auto; }
 
 @media (max-width: 720px) {
   .table { display: block; overflow-x: auto; }
