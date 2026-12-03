@@ -32,6 +32,8 @@ const (
 	DefaultTimedMaximum       = 720 * time.Hour
 	DefaultProductAttribute   = "model"
 	DefaultCardAttribute      = "uuid"
+	DefaultTypeAttribute      = "type"
+	DefaultParentAttribute    = "parentUUID"
 	DefaultPositionAttribute  = "partition"
 	DefaultPacking            = "least-remaining"
 	DefaultSerializeTimeout   = 5 * time.Minute
@@ -71,6 +73,8 @@ type Settings struct {
 	ExtendedResourceNames []string
 	ProductAttribute      string
 	CardAttribute         string
+	TypeAttribute         string
+	ParentAttribute       string
 	PositionAttribute     string
 	TeamLabel             string
 	OrganisationLabel     string
@@ -87,7 +91,11 @@ type Settings struct {
 	BillingRetentionMonths int32
 	// IdleThreshold is the params key idleThreshold, read live by the
 	// controller.
-	IdleThreshold       time.Duration
+	IdleThreshold time.Duration
+	// IdleRelease and IdleReleaseDelay are the params keys idleRelease and
+	// idleReleaseDelay, read live by the controller.
+	IdleRelease         bool
+	IdleReleaseDelay    time.Duration
 	Packing             string
 	SerializePerPool    bool
 	SerializeTimeout    time.Duration
@@ -123,11 +131,15 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 		ExtendedResourceNames: slices.Clone(spec.ExtendedResourceNames),
 		ProductAttribute:      or(spec.Attributes.Product, DefaultProductAttribute),
 		CardAttribute:         or(spec.Attributes.Card, DefaultCardAttribute),
+		TypeAttribute:         or(spec.Attributes.Type, DefaultTypeAttribute),
+		ParentAttribute:       or(spec.Attributes.Parent, DefaultParentAttribute),
 		PositionAttribute:     DefaultPositionAttribute,
 		TeamLabel:             or(spec.TeamLabel, DefaultTeamLabel),
 		OrganisationLabel:     spec.OrganisationLabel,
 		NewPoolsDefault:       true,
 		IdleThreshold:         usage.DefaultThreshold,
+		IdleRelease:           spec.Idle.Release != v1alpha1.IdleReleaseOff,
+		IdleReleaseDelay:      usage.DefaultReleaseDelay,
 		Packing:               or(spec.Placement.Packing, DefaultPacking),
 		SerializePerPool:      defaultSerializePerPool,
 		SerializeTimeout:      DefaultSerializeTimeout,
@@ -174,6 +186,9 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 	}
 	if spec.Idle.Threshold != nil {
 		s.IdleThreshold = spec.Idle.Threshold.Duration
+	}
+	if spec.Idle.ReleaseDelay != nil {
+		s.IdleReleaseDelay = spec.Idle.ReleaseDelay.Duration
 	}
 	s.BillingRetentionMonths = billing.DefaultRetentionMonths
 	if spec.Billing.RetentionMonths != nil {
@@ -271,7 +286,8 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	if err := pools.ValidateTolerationKeys(s.AllocationPodTolerationKeys); err != nil {
 		add("allocationPod.tolerationKeys: %v", err)
 	}
-	for name, v := range map[string]string{"attributes.product": s.ProductAttribute, "attributes.card": s.CardAttribute} {
+	for name, v := range map[string]string{"attributes.product": s.ProductAttribute, "attributes.card": s.CardAttribute,
+		"attributes.type": s.TypeAttribute, "attributes.parent": s.ParentAttribute} {
 		if !attributeName.MatchString(v) {
 			add("%s %q is not a device attribute name", name, v)
 		}
@@ -304,6 +320,9 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	}
 	if s.IdleThreshold < usage.MinThreshold || s.IdleThreshold > usage.MaxThreshold {
 		add("idle.threshold must be from %s to %s", formatDuration(usage.MinThreshold), formatDuration(usage.MaxThreshold))
+	}
+	if s.IdleReleaseDelay < usage.MinReleaseDelay || s.IdleReleaseDelay > usage.MaxReleaseDelay {
+		add("idle.releaseDelay must be from %s to %s", formatDuration(usage.MinReleaseDelay), formatDuration(usage.MaxReleaseDelay))
 	}
 	if s.BillingRetentionMonths < billing.MinRetentionMonths || s.BillingRetentionMonths > billing.MaxRetentionMonths {
 		add("billing.retentionMonths must be from %d to %d", billing.MinRetentionMonths, billing.MaxRetentionMonths)

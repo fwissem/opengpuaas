@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"regexp"
@@ -17,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
@@ -87,6 +89,10 @@ type Config struct {
 	// CardAttribute is the device attribute that identifies the parent card
 	// (status.card). Empty means DefaultCardAttribute.
 	CardAttribute string
+	// TypeAttribute holds a device's type, "gpu" or "mig", and
+	// ParentAttribute a MIG device's card (static MIG, decision 26). Empty
+	// means inventory.DefaultTypeAttribute, inventory.DefaultParentAttribute.
+	TypeAttribute, ParentAttribute string
 	// AllocationPodImage is the image of the allocation pod.
 	AllocationPodImage string
 	// AllocationPodTolerationKeys are taint keys the allocation pod
@@ -299,9 +305,12 @@ func (c *Config) Validate() error {
 	if c.CardAttribute == "" {
 		c.CardAttribute = DefaultCardAttribute
 	}
+	c.TypeAttribute = cmp.Or(c.TypeAttribute, inventory.DefaultTypeAttribute)
+	c.ParentAttribute = cmp.Or(c.ParentAttribute, inventory.DefaultParentAttribute)
 	// The card attribute is written into the claim's CEL selector, so it
 	// must be a valid attribute name, not an expression.
-	for flag, name := range map[string]string{"product attribute": c.ProductAttribute, "card attribute": c.CardAttribute} {
+	for flag, name := range map[string]string{"product attribute": c.ProductAttribute, "card attribute": c.CardAttribute,
+		"type attribute": c.TypeAttribute, "parent attribute": c.ParentAttribute} {
 		if err := validateAttributeName(name); err != nil {
 			errs = append(errs, fmt.Errorf("%s %q: %w", flag, name, err))
 		}

@@ -135,8 +135,9 @@ func customSpec() v1alpha1.OpenGPUaaSSpec {
 		},
 		NewPoolsDefault: ptr(false),
 		ExpiryGrace:     &grace,
-		Idle:            v1alpha1.OpenGPUaaSIdle{Threshold: &metav1.Duration{Duration: 30 * time.Minute}},
-		Billing:         v1alpha1.OpenGPUaaSBilling{RetentionMonths: ptr(int32(24))},
+		Idle: v1alpha1.OpenGPUaaSIdle{Threshold: &metav1.Duration{Duration: 30 * time.Minute},
+			Release: v1alpha1.IdleReleaseOff, ReleaseDelay: &metav1.Duration{Duration: 6 * time.Hour}},
+		Billing: v1alpha1.OpenGPUaaSBilling{RetentionMonths: ptr(int32(24))},
 		Placement: v1alpha1.OpenGPUaaSPlacement{
 			Packing: "none", SerializePerPool: ptr(false), SerializeTimeout: &metav1.Duration{Duration: 10 * time.Minute},
 			PositionPreference: ptr(true),
@@ -289,7 +290,8 @@ func TestRenderAppliesSettings(t *testing.T) {
 	}
 
 	cm := decode[corev1.ConfigMap](t, r.Find("ConfigMap", PolicyParamsConfigMap))
-	wantCM := map[string]string{"pools": pools, "teamLabel": s.TeamLabel, "organisationLabel": s.OrganisationLabel, "newPoolsDefault": "false", "idleThreshold": "30m", "controllerServiceAccount": ctrlSA, "portalServiceAccount": portalSA,
+	wantCM := map[string]string{"pools": pools, "teamLabel": s.TeamLabel, "organisationLabel": s.OrganisationLabel, "newPoolsDefault": "false", "idleThreshold": "30m",
+		"idleRelease": "Off", "idleReleaseDelay": "6h", "controllerServiceAccount": ctrlSA, "portalServiceAccount": portalSA,
 		"levelLabel": "example.com/tier", "levels": "bronze,silver", "billingRetentionMonths": "24",
 		"timedDefault.bronze": "1h", "timedMaximum.bronze": "8h", "timedDefault.silver": "72h", "timedMaximum.silver": "720h"}
 	if !reflect.DeepEqual(cm.Data, wantCM) {
@@ -378,7 +380,7 @@ func TestConfigMapsCarryOnlyOperatorKeys(t *testing.T) {
 			keys = append(keys, k)
 		}
 		slices.Sort(keys)
-		want := []string{"billingRetentionMonths", "controllerServiceAccount", "idleThreshold", "levelLabel", "levels", "newPoolsDefault", "organisationLabel", "pools", "portalServiceAccount", "teamLabel",
+		want := []string{"billingRetentionMonths", "controllerServiceAccount", "idleRelease", "idleReleaseDelay", "idleThreshold", "levelLabel", "levels", "newPoolsDefault", "organisationLabel", "pools", "portalServiceAccount", "teamLabel",
 			"timedDefault.bronze", "timedDefault.silver", "timedMaximum.bronze", "timedMaximum.silver"}
 		if !slices.Equal(keys, want) {
 			t.Errorf("ConfigMap %s applies keys %v, want %v", u.GetName(), keys, want)
@@ -496,5 +498,43 @@ func TestFormatDuration(t *testing.T) {
 		if got := formatDuration(d); got != want {
 			t.Errorf("formatDuration(%s) = %s, want %s", d, got, want)
 		}
+	}
+}
+
+// TestRenderMIGAttributes: attributes.type and attributes.parent (static MIG,
+// decision 26) reach the controller and the portal, with the NVIDIA driver's
+// names by default.
+func TestRenderMIGAttributes(t *testing.T) {
+	for _, tt := range []struct {
+		name                string
+		typ, parent         string
+		wantTyp, wantParent string
+	}{
+		{name: "defaults", wantTyp: "type", wantParent: "parentUUID"},
+		{name: "set", typ: "kind", parent: "gpu.example.com/parent", wantTyp: "kind", wantParent: "gpu.example.com/parent"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := customSpec()
+			spec.Attributes.Type, spec.Attributes.Parent = tt.typ, tt.parent
+			s := FromSpec(spec, Images{})
+			if err := s.Validate("opengpuaas-operator", "apps.example.com"); err != nil {
+				t.Fatal(err)
+			}
+			r, err := Render(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, d := range []string{ControllerDeployment, PortalDeployment} {
+				a := argsOf(t, r, d)
+				if a["--type-attribute"] != tt.wantTyp || a["--parent-attribute"] != tt.wantParent {
+					t.Errorf("%s: --type-attribute=%q --parent-attribute=%q, want %q, %q", d, a["--type-attribute"], a["--parent-attribute"], tt.wantTyp, tt.wantParent)
+				}
+			}
+		})
+	}
+	bad := customSpec()
+	bad.Attributes.Type = "a b"
+	if err := FromSpec(bad, Images{}).Validate("opengpuaas-operator", "apps.example.com"); err == nil || !strings.Contains(err.Error(), "attributes.type") {
+		t.Errorf("attributes.type %q: %v, want refused", bad.Attributes.Type, err)
 	}
 }

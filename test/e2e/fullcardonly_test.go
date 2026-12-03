@@ -1,4 +1,8 @@
-//go:build e2e
+//go:build e2e && dynamic
+
+// Dynamic MIG only (decision 26): the scenario needs a card holding a full
+// device beside its partitions; on static MIG the marking is ignored on MIG
+// cards.
 
 package e2e
 

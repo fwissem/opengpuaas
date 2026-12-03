@@ -271,6 +271,8 @@ func TestPortalDeployment(t *testing.T) {
 		"pools":                     "gpu-a.example.com,gpu-b.example.com,gpu-c.example.com",
 		"product-attribute":         "model",
 		"card-attribute":            "uuid",
+		"type-attribute":            "type",
+		"parent-attribute":          "parentUUID",
 		// The defaults written out, in the slots of --max-duration and
 		// --default-duration (the Timed durations are per level since 7k2),
 		// so the entries the example overlay patches by position stay.
@@ -309,6 +311,10 @@ func TestPortalDeployment(t *testing.T) {
 			cfg.ProductAttribute = v
 		case "card-attribute":
 			cfg.CardAttribute = v
+		case "type-attribute":
+			cfg.TypeAttribute = v
+		case "parent-attribute":
+			cfg.ParentAttribute = v
 		case "policy-params":
 			cfg.PolicyParams, _ = controller.ParsePolicyParams(v)
 		case "listen":

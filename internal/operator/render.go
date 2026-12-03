@@ -15,6 +15,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
+	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 // baseYAML is deploy/base rendered by kustomize (make operator-manifests).
@@ -284,6 +285,8 @@ func paramsData(s Settings) map[string]any {
 		"organisationLabel":          s.OrganisationLabel,
 		"newPoolsDefault":            strconv.FormatBool(s.NewPoolsDefault),
 		"idleThreshold":              formatDuration(s.IdleThreshold),
+		usage.ParamIdleRelease:       usage.FormatRelease(s.IdleRelease),
+		usage.ParamIdleReleaseDelay:  formatDuration(s.IdleReleaseDelay),
 		"controllerServiceAccount":   serviceAccount(s.Namespace, ControllerSA),
 		"portalServiceAccount":       serviceAccount(s.Namespace, PortalSA),
 		teams.ParamLevelLabel:        s.LevelLabel,
@@ -459,6 +462,8 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 			"--allocation-pod-image":       s.AllocationPodImage,
 			"--product-attribute":          s.ProductAttribute,
 			"--card-attribute":             s.CardAttribute,
+			"--type-attribute":             s.TypeAttribute,
+			"--parent-attribute":           s.ParentAttribute,
 			"--policy-params":              s.Namespace + "/" + PolicyParamsConfigMap,
 			"--packing":                    s.Packing,
 			"--serialize-per-pool":         boolArg(s.SerializePerPool),
@@ -473,6 +478,8 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 			"--pools":             strings.Join(s.Pools, ","),
 			"--product-attribute": s.ProductAttribute,
 			"--card-attribute":    s.CardAttribute,
+			"--type-attribute":    s.TypeAttribute,
+			"--parent-attribute":  s.ParentAttribute,
 		}
 		if s.PublicURL != "" {
 			// The portal reads its public URL at start: a change rolls it.

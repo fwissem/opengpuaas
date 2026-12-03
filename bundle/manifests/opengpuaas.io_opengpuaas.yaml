@@ -112,6 +112,13 @@ spec:
                     maxLength: 128
                     pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
                     type: string
+                  parent:
+                    default: parentUUID
+                    description: Parent is the attribute naming the card of a MIG
+                      device (static MIG).
+                    maxLength: 128
+                    pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
+                    type: string
                   position:
                     description: |-
                       Position is the attribute giving a device's position on its card.
@@ -122,6 +129,14 @@ spec:
                   product:
                     default: model
                     description: Product is the attribute holding the product name.
+                    maxLength: 128
+                    pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
+                    type: string
+                  type:
+                    default: type
+                    description: |-
+                      Type is the attribute holding a device's type: gpu for a whole card,
+                      mig for a pre-cut MIG slice (static MIG).
                     maxLength: 128
                     pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
                     type: string
@@ -164,13 +179,40 @@ spec:
               idle:
                 description: Idle sets when a reservation counts as idle.
                 properties:
+                  release:
+                    description: |-
+                      Release switches the release of idle Timed reservations: On (the
+                      default when empty) or Off. On, a Timed reservation whose GPU had no
+                      activity for releaseDelay is released (Expired, then deleted, its pods
+                      stopped), after a warning a lead before (a day, or half the delay when
+                      shorter). An active Lifetime reservation is never released for
+                      inactivity. The operator writes it into the policy parameters (key
+                      idleRelease), which the controller reads live; Off withdraws every
+                      scheduled release at once. Without an activity source nothing is
+                      measured, so nothing is released.
+                    enum:
+                    - "On"
+                    - "Off"
+                    type: string
+                  releaseDelay:
+                    description: |-
+                      ReleaseDelay is how long without GPU activity releases an idle Timed
+                      reservation, from 2m to 720h; the threshold when that is longer.
+                      Empty: 48h. Written into the policy parameters (key
+                      idleReleaseDelay), read live.
+                    maxLength: 32
+                    type: string
+                    x-kubernetes-validations:
+                    - message: idle.releaseDelay must be from 2m to 720h
+                      rule: duration(self) >= duration('2m') && duration(self) <=
+                        duration('720h')
                   threshold:
                     description: |-
                       Threshold is how long a reservation's GPU must go without activity
                       for the reservation to be flagged idle (condition Idle), from 1m to
                       720h. Empty: 4h. The operator writes it into the policy parameters
-                      (key idleThreshold), which the controller reads live. It flags only:
-                      nothing is released.
+                      (key idleThreshold), which the controller reads live. The flag itself
+                      releases nothing.
                     maxLength: 32
                     type: string
                     x-kubernetes-validations:
@@ -706,6 +748,13 @@ spec:
                         maxLength: 128
                         pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
                         type: string
+                      parent:
+                        default: parentUUID
+                        description: Parent is the attribute naming the card of a
+                          MIG device (static MIG).
+                        maxLength: 128
+                        pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
+                        type: string
                       position:
                         description: |-
                           Position is the attribute giving a device's position on its card.
@@ -717,6 +766,14 @@ spec:
                         default: model
                         description: Product is the attribute holding the product
                           name.
+                        maxLength: 128
+                        pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
+                        type: string
+                      type:
+                        default: type
+                        description: |-
+                          Type is the attribute holding a device's type: gpu for a whole card,
+                          mig for a pre-cut MIG slice (static MIG).
                         maxLength: 128
                         pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
                         type: string
@@ -760,13 +817,40 @@ spec:
                   idle:
                     description: Idle sets when a reservation counts as idle.
                     properties:
+                      release:
+                        description: |-
+                          Release switches the release of idle Timed reservations: On (the
+                          default when empty) or Off. On, a Timed reservation whose GPU had no
+                          activity for releaseDelay is released (Expired, then deleted, its pods
+                          stopped), after a warning a lead before (a day, or half the delay when
+                          shorter). An active Lifetime reservation is never released for
+                          inactivity. The operator writes it into the policy parameters (key
+                          idleRelease), which the controller reads live; Off withdraws every
+                          scheduled release at once. Without an activity source nothing is
+                          measured, so nothing is released.
+                        enum:
+                        - "On"
+                        - "Off"
+                        type: string
+                      releaseDelay:
+                        description: |-
+                          ReleaseDelay is how long without GPU activity releases an idle Timed
+                          reservation, from 2m to 720h; the threshold when that is longer.
+                          Empty: 48h. Written into the policy parameters (key
+                          idleReleaseDelay), read live.
+                        maxLength: 32
+                        type: string
+                        x-kubernetes-validations:
+                        - message: idle.releaseDelay must be from 2m to 720h
+                          rule: duration(self) >= duration('2m') && duration(self)
+                            <= duration('720h')
                       threshold:
                         description: |-
                           Threshold is how long a reservation's GPU must go without activity
                           for the reservation to be flagged idle (condition Idle), from 1m to
                           720h. Empty: 4h. The operator writes it into the policy parameters
-                          (key idleThreshold), which the controller reads live. It flags only:
-                          nothing is released.
+                          (key idleThreshold), which the controller reads live. The flag itself
+                          releases nothing.
                         maxLength: 32
                         type: string
                         x-kubernetes-validations:

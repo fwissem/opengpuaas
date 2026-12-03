@@ -194,10 +194,15 @@ func TestUserCannotApproveOwnLifetime(t *testing.T) {
 		t.Fatalf("alice requests a Lifetime: %v", err)
 	}
 	t.Cleanup(func() { deleteAssignment(t, ga) })
-	var cur v1alpha1.GPUReservation
-	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &cur); err != nil {
-		t.Fatal(err)
-	}
-	cur.Spec.Approval = approval
-	wantPolicyDenial(t, "alice approves her own Lifetime", alice.Update(ctx, &cur, client.DryRunAll), denial)
+	// The controller writes the status of a fresh request at the same time:
+	// re-read on a conflict so that the update reaches the admission policy.
+	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		var cur v1alpha1.GPUReservation
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &cur); err != nil {
+			return err
+		}
+		cur.Spec.Approval = approval
+		return alice.Update(ctx, &cur, client.DryRunAll)
+	})
+	wantPolicyDenial(t, "alice approves her own Lifetime", err, denial)
 }

@@ -295,7 +295,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if a := r.cfg.Activity; a.Source == ActivitySimulated {
 		src := usage.NewSimulated(r.apiReader, types.NamespacedName{Namespace: r.cfg.PolicyParams.Namespace, Name: usage.SimulatedConfigMap})
 		p := newUsagePoller(mgr.GetCache(), src, usage.Attributes{UUID: a.UUIDAttributes, Instance: a.InstanceAttribute},
-			a.Interval, r.idleThreshold, r.usageChanged)
+			a.Interval, r.idleSettings, r.usageChanged)
 		r.usage.Store(p)
 		if err := mgr.Add(p); err != nil {
 			return fmt.Errorf("add the usage poller: %w", err)
@@ -770,7 +770,7 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 	now := time.Now()
 	st.ClaimName = ClaimName(ga.Name)
 	// An active Lifetime has no expiry: it never expires and arms no timer.
-	expired := st.ExpiresAt != nil && !now.Before(st.ExpiresAt.Time)
+	expired := isExpired(ga, now)
 	timer := newRequeue()
 	if st.ExpiresAt != nil && !expired {
 		timer.at(st.ExpiresAt.Sub(now))
@@ -1105,7 +1105,7 @@ func (r *GPUReservationReconciler) place(ctx context.Context, ga *v1alpha1.GPURe
 	}
 	if !pool.Packs() {
 		// A fixed layout (static MIG, decision 26): the card a slice takes
-		// leaves the others as they are. No pool packs this way yet.
+		// leaves the others as they are. The caller counts placement "none".
 		log.Info("placement decision", "card", "",
 			"reason", "static MIG: the layout is fixed, any free slice of the size; --packing and --position-preference do not apply")
 		return exact, ""
@@ -1213,7 +1213,8 @@ func cardOrUnknown(card string) string {
 
 // inventoryOptions are the device attributes the pool inventory reads.
 func (r *GPUReservationReconciler) inventoryOptions() inventory.Options {
-	return inventory.Options{ProductAttribute: r.cfg.ProductAttribute, CardAttribute: r.cfg.CardAttribute, PositionAttribute: r.cfg.PositionAttribute}
+	return inventory.Options{ProductAttribute: r.cfg.ProductAttribute, CardAttribute: r.cfg.CardAttribute, PositionAttribute: r.cfg.PositionAttribute,
+		TypeAttribute: r.cfg.TypeAttribute, ParentAttribute: r.cfg.ParentAttribute}
 }
 
 // unknownSizeMessage says that the pool does not offer the size, lists the
@@ -1696,6 +1697,9 @@ func (r *GPUReservationReconciler) applyExpiry(ga *v1alpha1.GPUReservation, expi
 	ga.Status.Phase = v1alpha1.PhaseExpired
 	at := r.nextDeleteAfter(ga, time.Now())
 	ga.Status.DeleteAfter = &metav1.Time{Time: at}
+	if isIdleReleased(ga) {
+		return // released for inactivity: its condition and date stand (releaseForInactivity)
+	}
 	msg := fmt.Sprintf("the assignment expired at %s; unless renewed, it will be deleted at %s, and the pods still using claim %s are stopped then",
 		ga.Status.ExpiresAt.UTC().Format(time.RFC3339), at.UTC().Format(time.RFC3339), ClaimName(ga.Name))
 	if setCondition(ga, v1alpha1.ConditionExpired, metav1.ConditionTrue, v1alpha1.ReasonDurationElapsed, msg) {
