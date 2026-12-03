@@ -506,6 +506,8 @@ type poolAdmin struct {
 	Layouts []cardLayout
 	// Pricing is the price block of a pool that has an object.
 	Pricing poolPricing
+	// Demand is the pool's demand line (demandText).
+	Demand string
 }
 
 // cardLayout is a card of the Pools page with its fixed layout drawn as a
@@ -722,6 +724,9 @@ func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alph
 			row.ChangedSince, row.Changed = changedOutside(o)
 			row.SharingAlert = sharingAlert(o)
 			row.MIGMismatch = migMismatch(o)
+			row.Demand = demandText(o.Status.Demand)
+		} else {
+			row.Demand = demandText(nil)
 		}
 		row.NoLifetime = row.LifetimeField == "" || row.LifetimeField == "0"
 		row.ServiceLevels = serviceLevels(row.Default, row.Level, levels)
