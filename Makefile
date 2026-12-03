@@ -57,8 +57,16 @@ fmt-check: ## Fail if gofmt would change any file.
 # vendored dependencies (the default GOFLAGS=-mod=vendor), so generating needs
 # no network access.
 .PHONY: generate
-generate: ## Generate deepcopy code for the API types.
+generate: guides ## Generate deepcopy code for the API types and copy the guides the portal embeds.
 	$(CONTROLLER_GEN) object paths=./api/v1alpha1/...
+
+# The portal shows docs/user-guide.md and docs/admin-guide.md from copies it
+# embeds (go:embed cannot reach ../../docs); docs/ stays the one source and a
+# unit test fails when a copy differs.
+.PHONY: guides
+guides: ## Copy the user and administrator guides into the portal's embedded files.
+	@mkdir -p internal/portal/ui/docs
+	cp docs/user-guide.md docs/admin-guide.md internal/portal/ui/docs/
 
 .PHONY: manifests
 manifests: ## Generate the CRD manifests into deploy/base/crd.
@@ -68,12 +76,12 @@ manifests: ## Generate the CRD manifests into deploy/base/crd.
 # working tree with uncommitted changes (a plain git status check would not).
 .PHONY: generate-check
 generate-check: ## Fail if generated code or CRDs are stale.
-	@before="$$(find api deploy/base/crd -type f | sort | xargs cksum)"; \
+	@before="$$(find api deploy/base/crd internal/portal/ui/docs -type f | sort | xargs cksum)"; \
 	$(MAKE) --no-print-directory generate manifests >/dev/null; \
-	after="$$(find api deploy/base/crd -type f | sort | xargs cksum)"; \
+	after="$$(find api deploy/base/crd internal/portal/ui/docs -type f | sort | xargs cksum)"; \
 	if [ "$$before" != "$$after" ]; then \
 		echo "generated files are stale, run make generate manifests:"; \
-		git status --porcelain -- api deploy/base/crd; exit 1; \
+		git status --porcelain -- api deploy/base/crd internal/portal/ui/docs; exit 1; \
 	fi
 
 .PHONY: vet

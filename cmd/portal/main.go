@@ -102,7 +102,7 @@ func parseFlags(fs *flag.FlagSet, args []string) (portal.Config, error) {
 		"Empty: not read. "+
 		"If the portal may not read it, the page says so.")
 	fs.StringVar(&cfg.PublicURL, "public-url", "", "External URL of the portal, its Route's (https://host[:port], no path). Writes are accepted only from this origin. Empty: the environment variable "+portal.PublicURLEnv+"; missing or invalid, writes are disabled (503) and reads keep working.")
-	fs.StringVar(&cfg.DocsURL, "docs-url", "", "https URL of the full user guide, linked from the Help page (no user information). Empty: the page says the guide ships with the release under docs/user-guide.md.")
+	fs.StringVar(&cfg.DocsURL, "docs-url", "", "https URL where the same user guide is published, linked from the Help page (no user information). Empty: no link; the Help page shows the guide embedded in the portal (docs/user-guide.md).")
 	err := fs.Parse(args)
 	cfg.RequiredScopes = auth.ParseScopes(*scopes)
 	cfg.Pools = controller.ParsePools(*pools)

@@ -473,18 +473,19 @@ func lineView(l billing.Line, key string) billingLine {
 // billingPage is the data of the report page, a user's (one team) or the
 // Admin view's (every team).
 type billingPage struct {
-	Admin                    bool
-	Month, Team, Group, AsOf string
-	Months, Teams            []string
-	Groups                   []billingOption
-	Current                  bool
-	KeyTitle                 string
-	OrgColumn, TeamColumn    bool
-	KeyColumns               int
-	Lines                    []billingLine
-	Total                    *billingLine
-	Count, More              int
-	Unpriced                 string
+	Admin                 bool
+	Month, Team, Group    string
+	AsOf                  time.Time
+	Months, Teams         []string
+	Groups                []billingOption
+	Current               bool
+	KeyTitle              string
+	OrgColumn, TeamColumn bool
+	KeyColumns            int
+	Lines                 []billingLine
+	Total                 *billingLine
+	Count, More           int
+	Unpriced              string
 	// Base is the API path of the files of the page.
 	Base string
 	// NoTeam: none of the user's namespaces has a team.
@@ -523,7 +524,7 @@ func (s *Server) billingPage(w http.ResponseWriter, r *http.Request, adminView b
 		s.refuseNotFound(w, r)
 		return
 	}
-	page := &billingPage{Admin: adminView, Month: m.String(), Current: m == cur, AsOf: now.UTC().Format(timeFormat),
+	page := &billingPage{Admin: adminView, Month: m.String(), Current: m == cur, AsOf: now,
 		AdminLink: c.admin && !adminView}
 	// A user without a team: nothing to read.
 	if !adminView && !c.admin && len(c.teams) == 0 {

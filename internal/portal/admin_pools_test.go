@@ -593,7 +593,7 @@ func TestAdminPoolsShowAnEditMadeWithOc(t *testing.T) {
 	s.kube.gpuPools[0].Generation++
 	s.kube.mu.Unlock()
 	body := s.do("GET", "/admin/pools", "root").Body.String()
-	want := "changed outside the portal since " + s.clk.Now().UTC().Format(timeFormat)
+	want := timesMarked("changed outside the portal since " + s.clk.Now().UTC().Format(timeFormat))
 	if !strings.Contains(body, want) {
 		t.Errorf("the page lacks %q: %s", want, mainContent(body))
 	}

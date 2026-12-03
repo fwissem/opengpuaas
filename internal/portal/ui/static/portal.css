@@ -240,6 +240,16 @@ input[type="number"] { width: 6em; }
 .steps { margin: 0 0 var(--pf-t--global--spacer--md); padding-inline-start: var(--pf-t--global--spacer--xl); }
 .steps li + li { margin-block-start: var(--pf-t--global--spacer--md); }
 
+/* The guides (Help, Admin Guide) from docs/*.md: reading width, a rule above each section, the contents in columns. */
+.guide > p, .guide li { max-width: 48rem; overflow-wrap: anywhere; }
+.guide > p, .guide > ul, .guide > .code-block, .guide > .table-scroll, .guide li .code-block { margin-block: var(--pf-t--global--spacer--sm) var(--pf-t--global--spacer--md); }
+.guide ol.steps, .toc-list { list-style: decimal; }
+.guide ul { list-style: disc; margin-inline-start: 0; padding-inline-start: var(--pf-t--global--spacer--xl); }
+.guide h2, .guide h3 { margin-block: var(--pf-t--global--spacer--xl) var(--pf-t--global--spacer--md); padding-block-start: var(--pf-t--global--spacer--lg); border-block-start: var(--pf-t--global--border--width--regular) solid var(--pf-t--global--border--color--subtle); scroll-margin-block-start: var(--pf-t--global--spacer--lg); }
+.guide h3, .guide > h2:first-child, .guide .toc-title { margin-block-start: var(--pf-t--global--spacer--lg); padding-block-start: 0; border: 0; }
+.toc { margin-block-end: var(--pf-t--global--spacer--lg); padding: var(--pf-t--global--spacer--md) var(--pf-t--global--spacer--lg); background: var(--pf-t--global--background--color--secondary--default); border-radius: var(--pf-t--global--border--radius--small); }
+.toc-list { columns: 2 18rem; column-gap: var(--pf-t--global--spacer--xl); margin: 0; padding-inline-start: var(--pf-t--global--spacer--lg); }
+
 /* Refusal and result pages: one narrow column. Signed out and Sign in
    again: the body in one narrow card, centred under the brand. */
 .narrow { max-width: 48rem; }
@@ -257,7 +267,7 @@ input[type="number"] { width: 6em; }
 
 /* Tables (decision 33): names and sizes do not wrap; long text goes to a
    row's detail panel; one short note at most under a table. */
-.nowrap { white-space: nowrap; }
+.nowrap { white-space: nowrap; } /* Every table: a row's name and the figures stay on one line, the notes and labels beside them wrap. */ .table tbody th[scope="row"], .table .num { white-space: nowrap; } .table tbody th[scope="row"] > :is(p, div, details), .table .num > :is(.label, .muted) { white-space: normal; }
 .table-note { margin: var(--pf-t--global--spacer--sm) 0 0; }
 
 /* The sort control of a sortable header: PatternFly's arrows (the active
@@ -354,12 +364,7 @@ input[type="number"] { width: 6em; }
   background: repeating-linear-gradient(135deg, var(--pf-t--global--border--color--status--warning--default) 0 2px, transparent 2px 8px);
   color: var(--pf-t--global--text--color--regular);
 }
-.seg-gone { border: var(--pf-t--global--border--width--strong) dashed var(--pf-t--global--border--color--status--danger--default); color: var(--pf-t--global--text--color--regular); }
-.seg-unhealthy {
-  border: var(--pf-t--global--border--width--strong) solid var(--pf-t--global--border--color--status--danger--default);
-  background: repeating-linear-gradient(45deg, var(--pf-t--global--border--color--status--danger--default) 0 2px, transparent 2px 8px);
-  color: var(--pf-t--global--text--color--regular);
-}
+.seg-gone, .seg-unhealthy { border: var(--pf-t--global--border--width--strong) dashed var(--pf-t--global--border--color--status--danger--default); color: var(--pf-t--global--text--color--regular); } .seg-unhealthy { border-style: solid; background: repeating-linear-gradient(45deg, var(--pf-t--global--border--color--status--danger--default) 0 2px, transparent 2px 8px); }
 .bar-row > td { padding-top: 0; border-top: 0; }
 .bar-note { margin: var(--pf-t--global--spacer--xs) 0 0; }
 

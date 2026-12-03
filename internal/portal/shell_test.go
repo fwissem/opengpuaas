@@ -185,7 +185,9 @@ func renderedPages(t *testing.T, s testServer) map[string]string {
 	t.Helper()
 	pages := map[string]string{}
 	for _, user := range []string{"alice", "root"} {
-		for _, p := range []string{"/inventory", "/namespaces", "/assign?namespace=team-b", "/help", "/admin", "/admin/fragmentation", "/admin/pools", "/admin/settings", "/sign-out", "/nope"} {
+		for _, p := range []string{"/inventory", "/namespaces", "/assign?namespace=team-b", "/help", "/billing", "/admin", "/admin/fragmentation",
+			"/admin/pools", "/admin/settings", "/admin/namespaces", "/admin/teams", "/admin/teams/team-b", "/admin/approvals", "/admin/billing",
+			"/sign-out", "/nope"} {
 			pages[user+" "+p] = s.do("GET", p, user).Body.String()
 		}
 	}
@@ -308,6 +310,7 @@ var adminTabs = []struct{ name, href string }{
 	{"Approvals", "/admin/approvals"},
 	{"Fragmentation", "/admin/fragmentation"},
 	{"Billing", "/admin/billing"},
+	{"Guide", "/admin/guide"},
 }
 
 var (
@@ -338,6 +341,7 @@ func TestAdminNavIsPatternFlyTabs(t *testing.T) {
 		{"/admin/approvals", 5, true},
 		{"/admin/fragmentation", 6, false},
 		{"/admin/billing", 7, false},
+		{"/admin/guide", 8, false},
 	}
 	for _, page := range pages {
 		t.Run(page.path, func(t *testing.T) {

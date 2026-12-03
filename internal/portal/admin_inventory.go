@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
@@ -40,7 +41,7 @@ type fragPool struct {
 
 // adminFragmentationPage is the data of the fragmentation page.
 type adminFragmentationPage struct {
-	GeneratedAt string
+	GeneratedAt time.Time
 	Pools       []fragPool
 }
 
@@ -56,7 +57,7 @@ func (s *Server) handleAdminFragmentationPage(w http.ResponseWriter, r *http.Req
 		s.refuseUnavailable(w, r)
 		return
 	}
-	page := &adminFragmentationPage{GeneratedAt: inv.GeneratedAt.UTC().Format("2006-01-02 15:04:05 UTC"), Pools: []fragPool{}}
+	page := &adminFragmentationPage{GeneratedAt: inv.GeneratedAt, Pools: []fragPool{}}
 	for _, pv := range inv.Pools {
 		fp := fragPool{Name: pv.Name, Title: pv.ReadableName, Model: pv.Model, Problem: pv.Problem, Cards: []fragCard{}}
 		cp, _ := inv.catalog.Pool(pv.Name)

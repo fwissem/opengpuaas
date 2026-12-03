@@ -1,9 +1,19 @@
 package portal
 
 import (
+	"bytes"
+	"fmt"
+	"html"
+	"io/fs"
+	"net/http"
+	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/portal/ui"
 )
 
 func TestEmptyStateExplainsWhatToDo(t *testing.T) {
@@ -52,8 +62,8 @@ func TestHelpPage(t *testing.T) {
 		if strings.Contains(noPortalScript(body), "<script") || regexp.MustCompile(`(?i)\son[a-z]+=`).MatchString(body) {
 			t.Errorf("%s: /help holds script", user)
 		}
-		if strings.Contains(body, "Full user guide") {
-			t.Errorf("%s: a docs link without --docs-url", user)
+		if strings.Contains(body, helpDocsLink) || !strings.Contains(body, helpFallback) {
+			t.Errorf("%s: a docs link, or no fallback line, without --docs-url", user)
 		}
 	}
 	if rec := s.do("GET", "/help", ""); rec.Code == 200 {
@@ -72,7 +82,9 @@ func TestHelpPageSteps(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	body := s.do("GET", "/help", "alice").Body.String()
-	_, list, ok := strings.Cut(body, `<section class="card">`+"\n"+`  <ol class="steps">`)
+	// The first steps of the user guide, in the page's card.
+	_, card, _ := strings.Cut(body, `<section class="card guide">`)
+	_, list, ok := strings.Cut(card, `<ol class="steps">`)
 	list, _, _ = strings.Cut(list, "</ol>")
 	if !ok {
 		t.Fatalf("/help has no ordered list of steps in its card:\n%s", body)
@@ -95,15 +107,22 @@ func TestHelpPageSteps(t *testing.T) {
 	}
 }
 
+// helpFallback is the line Help shows under the guide without --docs-url.
+const helpFallback = "This page is docs/user-guide.md of the release."
+
+// helpDocsLink is the text of Help's link to --docs-url: the page is the
+// user guide, so the link is the same guide published elsewhere.
+const helpDocsLink = "The same guide on the documentation site"
+
 func TestHelpPageDocsURL(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	s.srv.cfg.DocsURL = "https://docs.example.com/gpu/user-guide"
 	body := s.do("GET", "/help", "alice").Body.String()
-	if !strings.Contains(body, `<a href="https://docs.example.com/gpu/user-guide">Full user guide</a>`) {
+	if !strings.Contains(body, `<a href="https://docs.example.com/gpu/user-guide">`+helpDocsLink+`</a>`) {
 		t.Errorf("no docs link: %s", body)
 	}
-	if strings.Contains(body, "ships with the release") {
+	if strings.Contains(body, helpFallback) {
 		t.Error("both the link and the fallback are shown")
 	}
 }
@@ -123,6 +142,256 @@ func TestParseDocsURL(t *testing.T) {
 		cfg.DocsURL = bad
 		if cfg.Validate() == nil {
 			t.Errorf("Validate accepts DocsURL %q", bad)
+		}
+	}
+}
+
+// userGuideHeadings are the sections decision 31a asks of the user manual.
+var userGuideHeadings = []string{
+	"How to get GPU access", "What you get", "See what is free and what your team holds", "Reserve a GPU",
+	"Use it in a pod", "Extend a reservation", "Request Lifetime", "Release a reservation", "Idle release",
+	"What the messages mean", "Who to ask for a higher level",
+}
+
+// adminGuideHeadings are the sections decision 29 asks of the Guide.
+var adminGuideHeadings = []string{
+	"How the platform works",
+	"Pools, cards and slices", "Static MIG and Dynamic MIG", "Teams and the team label",
+	"Service levels and the level label", "Team quota per pool", "Timed and Lifetime reservations",
+	"Idle release of Timed reservations", "What is billed, and to whom", "What the platform never does",
+	"How to work with it",
+	"Give a namespace GPU access", "Raise a namespace's level", "Mark pools default, open a pool to a team, set quotas",
+	"Approve, refuse or switch a Lifetime request", "Delete or renew any reservation",
+	"Turn idle release on or off and set its delay", "Read the usage and the billing report, and export it",
+	"Read the trail", "What each alert means and what to do", "Where the settings live and who applies them",
+}
+
+var (
+	guideHTMLHeading = regexp.MustCompile(`<h[2-4] id="[^"]*">(.*?)</h[2-4]>`)
+	guideHTMLItem    = regexp.MustCompile(`(?s)<ol class="steps">(.*?)</ol>`)
+	guideMDHeading   = regexp.MustCompile(`(?m)^#{2,4} (.+)$`)
+	guideMDItem      = regexp.MustCompile(`(?m)^[0-9]+\. (.+)$`)
+	guideMDLink      = regexp.MustCompile(`\[([^\]]*)\]\([^)]*\)`)
+	guideAnyTag      = regexp.MustCompile(`<[^>]*>`)
+	guideURL         = regexp.MustCompile(`(?i)(?:href|src|srcset|action|formaction|poster)\s*=\s*["']([^"']*)`)
+)
+
+// htmlText is the text of an HTML fragment, without its tags.
+func htmlText(s string) string { return html.UnescapeString(guideAnyTag.ReplaceAllString(s, "")) }
+
+// mdText is the text of a line of Markdown: no marks, a link as its text.
+func mdText(s string) string {
+	return strings.NewReplacer("**", "", "`", "").Replace(guideMDLink.ReplaceAllString(s, "$1"))
+}
+
+// checkPageIsFile: the page shows every heading of the file, in order, and
+// every step of its ordered lists.
+func checkPageIsFile(t *testing.T, body, file string) {
+	t.Helper()
+	src, err := fs.ReadFile(ui.Docs(), file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want, got []string
+	for _, m := range guideMDHeading.FindAllStringSubmatch(string(src), -1) {
+		want = append(want, mdText(strings.TrimSpace(m[1])))
+	}
+	for _, m := range guideHTMLHeading.FindAllStringSubmatch(body, -1) {
+		got = append(got, htmlText(m[1]))
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("headings of the page:\n%s\nwant those of %s:\n%s", strings.Join(got, "\n"), file, strings.Join(want, "\n"))
+	}
+	var items []string
+	for _, m := range guideHTMLItem.FindAllStringSubmatch(body, -1) {
+		for _, li := range strings.Split(m[1], "<li>")[1:] {
+			items = append(items, htmlText(li))
+		}
+	}
+	steps := guideMDItem.FindAllStringSubmatch(string(src), -1)
+	if len(steps) != len(items) {
+		t.Fatalf("%d steps on the page, %d in %s", len(items), len(steps), file)
+	}
+	for k, m := range steps {
+		if want := mdText(m[1]); !strings.HasPrefix(items[k], want) {
+			t.Errorf("step %d is %q, want it to start with %q", k+1, items[k], want)
+		}
+	}
+}
+
+// checkNothingLoadedFromOutside: every address in the page is the portal's.
+func checkNothingLoadedFromOutside(t *testing.T, body string) {
+	t.Helper()
+	for _, m := range guideURL.FindAllStringSubmatch(body, -1) {
+		if u := m[1]; !strings.HasPrefix(u, "/") && !strings.HasPrefix(u, "#") || strings.HasPrefix(u, "//") || strings.Contains(u, "http") {
+			t.Errorf("the page refers to %q, outside the portal", u)
+		}
+	}
+}
+
+// TestHelpPageIsTheUserGuide (decision 31a): every signed-in user gets the
+// user manual rendered from docs/user-guide.md, with its sections, and no
+// link to an Admin route.
+func TestHelpPageIsTheUserGuide(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	for _, user := range []string{"alice", "root", "mallory"} {
+		rec := s.do(http.MethodGet, "/help", user)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: GET /help: %d", user, rec.Code)
+		}
+		body := rec.Body.String()
+		_, card, ok := strings.Cut(body, `<section class="card guide">`)
+		if !ok {
+			t.Fatalf("%s: /help has no guide card:\n%s", user, body)
+		}
+		for _, h := range userGuideHeadings {
+			if !strings.Contains(card, ">"+html.EscapeString(h)+"</h2>") {
+				t.Errorf("%s: /help lacks the section %q", user, h)
+			}
+		}
+		for _, want := range []string{"awaiting approval", "notebook", "has no team", "has no GPU service level",
+			fmt.Sprintf(pools.FullMessage, "X"), "is over its GPU quota", "does not offer"} {
+			if !strings.Contains(card, want) {
+				t.Errorf("%s: /help lacks %q", user, want)
+			}
+		}
+		if strings.Contains(card, "/admin") {
+			t.Errorf("%s: /help names an Admin route", user)
+		}
+		checkPageIsFile(t, body, "user-guide.md")
+		checkNothingLoadedFromOutside(t, body)
+	}
+	if body := s.do(http.MethodGet, "/help", "alice").Body.String(); strings.Contains(body, `href="/admin`) {
+		t.Error("a normal user's Help page links to the Admin view")
+	}
+}
+
+// TestAdminGuidePage (decision 29): an administrator gets the Guide from
+// docs/admin-guide.md, with its contents, as the last Admin tab; anyone
+// else gets 404 and no link to it.
+func TestAdminGuidePage(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	rec := s.do(http.MethodGet, routeAdminGuide, "root")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET %s as an administrator: %d", routeAdminGuide, rec.Code)
+	}
+	checkSecurityHeaders(t, rec.Header())
+	body := rec.Body.String()
+	if !strings.Contains(body, `href="/admin/guide" aria-current="page"><span class="pf-v6-c-tabs__item-text">Guide</span>`) {
+		t.Error("Guide is not the current Admin tab")
+	}
+	_, card, ok := strings.Cut(body, `<section class="card guide">`)
+	if !ok {
+		t.Fatalf("no guide card:\n%s", body)
+	}
+	for _, h := range adminGuideHeadings {
+		if !regexp.MustCompile(`<h[23] id="[a-z0-9-]+">` + regexp.QuoteMeta(html.EscapeString(h)) + `</h[23]>`).MatchString(card) {
+			t.Errorf("the Guide lacks the section %q", h)
+		}
+	}
+	// The contents list every second-level heading, linked to its anchor.
+	for _, h := range []string{"how-the-platform-works", "how-to-work-with-it"} {
+		if !strings.Contains(card, `<li><a href="#`+h+`">`) || !strings.Contains(card, `<h2 id="`+h+`">`) {
+			t.Errorf("the contents lack %s", h)
+		}
+	}
+	if strings.Contains(noPortalScript(body), "<script") || regexp.MustCompile(`(?i)\son[a-z]+=`).MatchString(body) {
+		t.Error("the Guide holds script")
+	}
+	checkPageIsFile(t, body, "admin-guide.md")
+	checkNothingLoadedFromOutside(t, body)
+
+	for _, user := range []string{"alice", "mallory"} {
+		if rec := s.do(http.MethodGet, routeAdminGuide, user); rec.Code != http.StatusNotFound {
+			t.Errorf("%s: GET %s: %d, want 404", user, routeAdminGuide, rec.Code)
+		}
+		for _, p := range []string{"/inventory", "/namespaces", "/help"} {
+			if strings.Contains(s.do(http.MethodGet, p, user).Body.String(), routeAdminGuide) {
+				t.Errorf("%s: %s links to the Guide", user, p)
+			}
+		}
+	}
+	if rec := s.do(http.MethodGet, routeAdminGuide, ""); rec.Code == http.StatusOK {
+		t.Error("the Guide answers without an identity")
+	}
+}
+
+// TestAdminGuideLinksLand: every "How this works" link of the Admin pages to
+// a section of the Guide names a heading the Guide has.
+func TestAdminGuideLinksLand(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	guide := s.do(http.MethodGet, routeAdminGuide, "root").Body.String()
+	links := 0
+	for _, tab := range adminTabs {
+		body := s.do(http.MethodGet, tab.href, "root").Body.String()
+		for _, m := range regexp.MustCompile(`href="/admin/guide#([^"]+)"`).FindAllStringSubmatch(body, -1) {
+			links++
+			if !strings.Contains(guide, ` id="`+m[1]+`">`) {
+				t.Errorf("%s links to /admin/guide#%s, which the Guide does not have", tab.href, m[1])
+			}
+		}
+	}
+	if links == 0 {
+		t.Error("no Admin page links to a section of the Guide")
+	}
+}
+
+// TestGuidesEmbeddedCopyIsCurrent: the copies the binary embeds are the
+// files under docs/ (make generate refreshes them), so there is one source.
+func TestGuidesEmbeddedCopyIsCurrent(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"user-guide.md", "admin-guide.md"} {
+		want, err := os.ReadFile("../../docs/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := fs.ReadFile(ui.Docs(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("internal/portal/ui/docs/%s differs from docs/%s: run make generate", name, name)
+		}
+	}
+}
+
+var (
+	guideCode   = regexp.MustCompile("(?s)```.*?```|`[^`\n]*`")
+	guideWord   = regexp.MustCompile(`(?i)\bassignments?\b`)
+	guideMetric = regexp.MustCompile("`((?:opengpuaas|portal)_[a-z_]+)")
+)
+
+// TestGuidesSayWhatShips: the guides the portal shows name no page, flag or
+// mechanism that is gone, say "reservation" (decision 33) except in code,
+// and name only metrics the controller and the portal serve.
+func TestGuidesSayWhatShips(t *testing.T) {
+	t.Parallel()
+	served := registeredNames(t)
+	for _, name := range []string{"user-guide.md", "admin-guide.md"} {
+		src, err := fs.ReadFile(ui.Docs(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(src)
+		for _, gone := range []string{"/admin/quotas", "--max-duration", "--default-duration", "deviceclass.resource.k8s.io/devices",
+			"opengpuaas.io/max-duration", "the portal writes no namespace"} {
+			if strings.Contains(text, gone) {
+				t.Errorf("%s still names %q", name, gone)
+			}
+		}
+		for _, line := range strings.Split(guideCode.ReplaceAllString(text, ""), "\n") {
+			if guideWord.MatchString(line) {
+				t.Errorf("%s says assignment outside code: %.120s", name, line)
+			}
+		}
+		for _, m := range guideMetric.FindAllStringSubmatch(text, -1) {
+			// A histogram is served as its series (_bucket, _sum, _count).
+			if !slices.Contains(served, m[1]) && !slices.Contains(served, m[1]+"_count") {
+				t.Errorf("%s names the metric %s, which nothing serves", name, m[1])
+			}
 		}
 	}
 }

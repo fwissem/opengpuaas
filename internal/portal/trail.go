@@ -100,14 +100,15 @@ func changedOutside(obj metav1.Object) (since string, changed bool) {
 	return trailTime(last.At), obj.GetGeneration() > last.Generation
 }
 
-// trailTime writes the time of an entry as the pages do, or as stored when
-// it is not a time.
+// trailTime writes the time of an entry in RFC 3339 UTC, to the second,
+// which the pages show as a <time> (withLocalTimes), or as stored when it is
+// not a time.
 func trailTime(at string) string {
 	t, err := time.Parse(time.RFC3339, at)
 	if err != nil {
 		return at
 	}
-	return t.UTC().Format(timeFormat)
+	return t.UTC().Format(time.RFC3339)
 }
 
 // trailRow is an entry of the page's Trail table.

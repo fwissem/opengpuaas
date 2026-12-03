@@ -71,7 +71,7 @@ func TestTrailShowsAnEditMadeOutsideThePortal(t *testing.T) {
 	}
 	obj.Generation = 4 // an oc edit moved it
 	since, changed := changedOutside(obj)
-	if !changed || since != "2026-12-01 10:00 UTC" {
+	if !changed || since != "2026-12-01T10:00:00Z" { // a <time> on the page, to the second
 		t.Errorf("changedOutside = %q, %v; want the time of the last entry", since, changed)
 	}
 }

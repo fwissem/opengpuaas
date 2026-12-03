@@ -111,7 +111,7 @@ func TestNamespacesShowsTeamQuota(t *testing.T) {
 	s := quotaFixture(t)
 	body := namespacesBody(t, s)
 	card := cardOf(t, body, "team-b")
-	if !strings.Contains(textOf(card), "as of "+s.clk.Now().UTC().Format("2006-01-02 15:04:05")+" UTC") {
+	if !strings.Contains(card, "as of "+string(localTime(s.clk.Now()))) {
 		t.Errorf("the page does not say when the figures are from:\n%s", textOf(card))
 	}
 	a := textOf(quotaRow(t, body, "team-b", "pool-a"))
@@ -305,7 +305,8 @@ func TestNamespacesBannersForPoolAccessAndQuota(t *testing.T) {
 			if !strings.Contains(text, tc.want) {
 				t.Errorf("no banner %q:\n%s", tc.want, text)
 			}
-			if tc.cond.Status == "False" && !strings.Contains(text, "Runs until "+ga.Status.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC")+", "+tc.want) {
+			until := timesMarked("Runs until " + ga.Status.ExpiresAt.UTC().Format(timeFormat))
+			if tc.cond.Status == "False" && !strings.Contains(cardOf(t, body, "team-b"), until+", "+html.EscapeString(tc.want)) {
 				t.Errorf("the banner does not say until when it runs:\n%s", text)
 			}
 			if strings.Contains(body, `action="/namespaces/team-b/assignments/held/extend"`) {
@@ -823,15 +824,16 @@ func TestRenewalHoldTextFollowsThePhase(t *testing.T) {
 	expired.Status.Conditions = append(expired.Status.Conditions,
 		metav1.Condition{Type: v1alpha1.ConditionWithinQuota, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonOverQuota})
 	s.kube.put(expired)
-	text := textOf(cardOf(t, namespacesBody(t, s), "team-b"))
+	card := cardOf(t, namespacesBody(t, s), "team-b")
+	text := textOf(card)
 	if want := fmt.Sprintf(pools.NotGrantedMessage, "pool-a", "team-b") + "; the request waits until an administrator grants it or marks it default"; !strings.Contains(text, want) {
 		t.Errorf("no banner for the waiting request %q:\n%s", want, text)
 	}
-	until := expired.Status.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC")
-	if want := "Expired on " + until + ", cannot be renewed: the team is over its quota in the pool."; !strings.Contains(text, want) {
+	until := timesMarked(expired.Status.ExpiresAt.UTC().Format(timeFormat))
+	if want := "Expired on " + until + ", cannot be renewed: the team is over its quota in the pool."; !strings.Contains(card, want) {
 		t.Errorf("no banner for the expired reservation %q:\n%s", want, text)
 	}
-	if strings.Contains(text, "Runs until its expiry") || strings.Contains(text, "Runs until "+until) {
+	if strings.Contains(text, "Runs until its expiry") || strings.Contains(card, "Runs until "+until) {
 		t.Errorf("a banner says a waiting or expired reservation runs:\n%s", text)
 	}
 }

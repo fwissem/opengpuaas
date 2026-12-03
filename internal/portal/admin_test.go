@@ -71,7 +71,7 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 	ga := idleAssignment(s, "team-b", "gpu-x")
 	s.kube.put(&v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Namespace: "team-b", Name: "busy"}})
 	reads, writes := adminRoutePaths(s)
-	if len(reads) != 12 || len(writes) != 12 {
+	if len(reads) != 13 || len(writes) != 12 {
 		t.Fatalf("admin routes: reads %v writes %v", reads, writes)
 	}
 	form := url.Values{fieldUID: {string(ga.UID)}, fieldGeneration: {"1"}, fieldDuration: {"2h"}, fieldConfirm: {confirmYes},
@@ -626,8 +626,8 @@ func TestAdminFragmentationPage(t *testing.T) {
 	}
 	body := rec.Body.String()
 	for _, want := range []string{
-		"2 partly used cards", "<code>team-a/frag-one</code>", "20Gi on SIM-A-80GB #1, 20 GB slice, 1 pod", "<code>card-0-part-0</code>", "<code>team-a/frag-two</code>",
-		"<code>team-a/frag-three</code>", "no pod uses it", "Partly used", "20Gi &times;",
+		"2 partly used cards", `<code class="nowrap">team-a/frag-one</code>`, "20Gi on SIM-A-80GB #1, 20 GB slice, 1 pod", "<code>card-0-part-0</code>",
+		`<code class="nowrap">team-a/frag-two</code>`, `<code class="nowrap">team-a/frag-three</code>`, "no pod uses it", "Partly used", "20Gi &times;",
 		"&lt;script&gt;", `<li class="pf-v6-c-tabs__item pf-m-current"><a class="pf-v6-c-tabs__link" href="/admin/fragmentation" aria-current="page"><span class="pf-v6-c-tabs__item-text">Fragmentation</span></a></li>`,
 		// Each card's slice bar names the holders (decision 9).
 		`<ul class="slicebar" aria-label="Card #2, 80Gi: 20Gi held by team-a/frag-two, 20Gi held by team-a/frag-three, 40Gi free, largest slice 20Gi, split">`,
@@ -790,12 +790,26 @@ func TestAdminPoolsBrokenClass(t *testing.T) {
 	}
 }
 
+// tableHeaders is the text of the column headers of each table of page, in
+// order.
+func tableHeaders(page string) [][]string {
+	var tables [][]string
+	for _, table := range regexp.MustCompile(`(?s)<table.*?</table>`).FindAllString(page, -1) {
+		heads := []string{}
+		for _, m := range regexp.MustCompile(`(?s)<th scope="col"[^>]*>(.*?)</th>`).FindAllStringSubmatch(table, -1) {
+			heads = append(heads, textOf(m[1]))
+		}
+		tables = append(tables, heads)
+	}
+	return tables
+}
+
 // tableHeaderCounts is the number of column headers of each table of page,
 // in order: decision 33 allows at most eight on every table of the portal.
 func tableHeaderCounts(page string) []int {
 	var counts []int
-	for _, table := range regexp.MustCompile(`(?s)<table.*?</table>`).FindAllString(page, -1) {
-		counts = append(counts, strings.Count(table, `<th scope="col"`))
+	for _, heads := range tableHeaders(page) {
+		counts = append(counts, len(heads))
 	}
 	return counts
 }
@@ -839,10 +853,7 @@ func TestAdminReservationsColumns(t *testing.T) {
 	usageFixture(s)
 	body := s.do("GET", "/admin", "root").Body.String()
 	table := adminTable(t, body)
-	var got []string
-	for _, m := range regexp.MustCompile(`(?s)<th scope="col"[^>]*>(.*?)</th>`).FindAllStringSubmatch(table, -1) {
-		got = append(got, textOf(m[1]))
-	}
+	got := tableHeaders(table)[0]
 	want := []string{"Namespace / name", "Requester", "Pool and slice", "Status", "Usage", "Ends", "Actions"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("headers\n got %q\nwant %q", got, want)
@@ -1099,22 +1110,34 @@ func TestAdminTimes(t *testing.T) {
 	s.kube.put(gone)
 	s.kube.events = append(s.kube.events, assignmentEvent("team-b", "active", "Reserved", "reserved", now.Add(-time.Minute)))
 	body := mainContent(s.do("GET", "/admin", "root").Body.String())
-	times := regexp.MustCompile(`<time datetime="([^"]*)" title="([^"]*)">([^<]*)</time>`).FindAllStringSubmatch(body, -1)
-	if len(times) < 10 || strings.Count(body, "<time") != len(times) {
-		t.Fatalf("%d well-formed <time> of %d", len(times), strings.Count(body, "<time"))
+	if n := checkTimes(t, "/admin", body); n < 10 {
+		t.Fatalf("%d <time> on the page", n)
+	}
+	history := regexp.MustCompile(`(?s)<h2>History</h2>.*?</table>`).FindString(body)
+	containsAll(t, "the history", history, `<th scope="col">When</th>`, `<td><time datetime="`+now.Add(-time.Minute).UTC().Format(time.RFC3339)+`"`)
+}
+
+// checkTimes checks that every absolute time of page is a well-formed
+// <time>: its RFC 3339 UTC value, the UTC text as its title and as its text
+// (portal.js rewrites the text); none is left as text outside one. It
+// returns the number of <time>.
+func checkTimes(t *testing.T, what, page string) int {
+	t.Helper()
+	times := regexp.MustCompile(`<time datetime="([^"]*)" title="([^"]*)">([^<]*)</time>`).FindAllStringSubmatch(page, -1)
+	if strings.Count(page, "<time") != len(times) {
+		t.Errorf("%s: %d well-formed <time> of %d", what, len(times), strings.Count(page, "<time"))
 	}
 	for _, m := range times {
 		at, err := time.Parse(time.RFC3339, m[1])
 		if err != nil || !strings.HasSuffix(m[1], "Z") || m[2] != at.Format("2006-01-02 15:04 UTC") || m[3] != at.Format("2 Jan 15:04 UTC") {
-			t.Errorf("a <time> with %q, title %q, text %q", m[1], m[2], m[3])
+			t.Errorf("%s: a <time> with %q, title %q, text %q", what, m[1], m[2], m[3])
 		}
 	}
-	rest := regexp.MustCompile(`(?s)<time .*?</time>|<[^>]*>`).ReplaceAllString(body, " ")
+	rest := regexp.MustCompile(`(?s)<time .*?</time>|<[^>]*>`).ReplaceAllString(page, " ")
 	if m := regexp.MustCompile(`\d{4}-\d\d-\d\d[ T]\d\d:\d\d|\d{1,2} [A-Z][a-z]{2} \d\d:\d\d`).FindString(rest); m != "" {
-		t.Errorf("a time outside <time>: %q", m)
+		t.Errorf("%s: a time outside <time>: %q", what, m)
 	}
-	history := regexp.MustCompile(`(?s)<h2>History</h2>.*?</table>`).FindString(body)
-	containsAll(t, "the history", history, `<th scope="col">When</th>`, `<td><time datetime="`+now.Add(-time.Minute).UTC().Format(time.RFC3339)+`"`)
+	return len(times)
 }
 
 // TestReservationsWording (decision 33): no text a person reads says
@@ -1125,6 +1148,9 @@ func TestReservationsWording(t *testing.T) {
 	// The one page another step rewrites: the user manual replaces
 	// help.html (decision 31, step 10i).
 	exceptTemplates := map[string]bool{"help.html": true}
+	// The inventory's own error, logged and never shown: the page says the
+	// inventory cannot be read.
+	exceptStrings := map[string]bool{"list assignments: %w": true}
 	files, err := filepath.Glob("ui/templates/*.html")
 	if err != nil || len(files) == 0 {
 		t.Fatalf("templates: %v %v", files, err)
@@ -1158,17 +1184,14 @@ func TestReservationsWording(t *testing.T) {
 			case *ast.Field:
 				skip[n.Tag] = true
 			case *ast.CallExpr:
-				// Log lines (x.log.Info, ...) and wrapped errors (fmt.Errorf,
-				// errors.New): what an operator reads with the API's names.
+				// Log lines (x.log.Info, ...): what an operator reads with the
+				// API's names. Errors are checked: some reach a page.
 				sel, ok := n.Fun.(*ast.SelectorExpr)
 				if !ok {
 					break
 				}
 				logger, isLog := sel.X.(*ast.SelectorExpr)
-				pkg, isPkg := sel.X.(*ast.Ident)
-				logLine := isLog && logger.Sel.Name == "log" && slices.Contains([]string{"Debug", "Info", "Warn", "Error"}, sel.Sel.Name)
-				wrapped := isPkg && (pkg.Name == "fmt" && sel.Sel.Name == "Errorf" || pkg.Name == "errors" && sel.Sel.Name == "New")
-				if logLine || wrapped {
+				if isLog && logger.Sel.Name == "log" && slices.Contains([]string{"Debug", "Info", "Warn", "Error"}, sel.Sel.Name) {
 					for _, a := range n.Args {
 						if lit, ok := a.(*ast.BasicLit); ok {
 							skip[lit] = true
@@ -1179,7 +1202,7 @@ func TestReservationsWording(t *testing.T) {
 				s, err := strconv.Unquote(n.Value)
 				// A route, or an API or JSON name ("assignments", "assignmentsHidden").
 				routeOrName := strings.HasPrefix(s, "/") || regexp.MustCompile(`^[a-z][A-Za-z]*$`).MatchString(s)
-				if n.Kind == token.STRING && err == nil && !skip[n] && !routeOrName && strings.Contains(strings.ToLower(s), "assignment") {
+				if n.Kind == token.STRING && err == nil && !skip[n] && !routeOrName && !exceptStrings[s] && strings.Contains(strings.ToLower(s), "assignment") {
 					t.Errorf("%s: %q", fset.Position(n.Pos()), s)
 				}
 			}

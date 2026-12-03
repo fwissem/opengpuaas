@@ -7,6 +7,9 @@ import (
 	"io/fs"
 	"net/http"
 	"path"
+	"regexp"
+	"strings"
+	"time"
 
 	"github.com/fwissem/opengpuaas/internal/auth"
 )
@@ -67,6 +70,54 @@ type pageData struct {
 	Help *helpPage
 	// Billing is the data of the billing report pages.
 	Billing *billingPage
+	// Guide is the guide a Help or Admin Guide page shows.
+	Guide *guide
+}
+
+// pageFuncs are the functions the page templates call.
+var pageFuncs = template.FuncMap{"localTime": localTime, "withLocalTimes": withLocalTimes}
+
+// localTime is t as a <time> in UTC, which portal.js localTimes() writes in
+// the reader's zone; without script the UTC text stays (decision 33). The
+// base layout's "localtime" partial calls it.
+func localTime(t time.Time) template.HTML {
+	t = t.UTC()
+	//nolint:gosec // only digits, letters of month names and fixed markup: t's layouts, never input.
+	return template.HTML(`<time datetime="` + t.Format(time.RFC3339) + `" title="` + t.Format(timeFormat) + `">` +
+		t.Format("2 Jan 15:04 UTC") + `</time>`)
+}
+
+// textTime is an absolute time as the portal writes it in a sentence
+// (timeFormat, with or without seconds) or as RFC 3339 in UTC.
+var textTime = regexp.MustCompile(`\d{4}-\d\d-\d\d (?:\d\d:\d\d:\d\d|\d\d:\d\d) UTC|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ`)
+
+// withLocalTimes is s, escaped, with each absolute time in it as localTime:
+// the sentences built in Go (a banner, a hold, a trail entry) keep their
+// words and the API keeps its texts.
+func withLocalTimes(s string) template.HTML {
+	var b strings.Builder
+	last := 0
+	for _, m := range textTime.FindAllStringIndex(s, -1) {
+		at, err := parseTextTime(s[m[0]:m[1]])
+		if err != nil {
+			continue
+		}
+		b.WriteString(template.HTMLEscapeString(s[last:m[0]]))
+		b.WriteString(string(localTime(at)))
+		last = m[1]
+	}
+	b.WriteString(template.HTMLEscapeString(s[last:]))
+	return template.HTML(b.String()) //nolint:gosec // every part of s is escaped; the <time> markup is the portal's own.
+}
+
+// parseTextTime reads a time matched by textTime.
+func parseTextTime(s string) (time.Time, error) {
+	for _, layout := range []string{timeFormat, "2006-01-02 15:04:05 UTC", time.RFC3339} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("not a time: %q", s)
 }
 
 // parsePages parses the page templates, each with the base layout. The
@@ -78,10 +129,10 @@ func parsePages(files fs.FS) (map[string]*template.Template, error) {
 	names := []string{
 		"inventory", "namespaces", "assign", "message", "confirm", "admin", "admin_fragmentation", "admin_pools",
 		"admin_teams", "admin_team", "admin_settings", "admin_approvals", "admin_namespaces", "relogin", "signout",
-		"help", "billing", "admin_billing",
+		"help", "billing", "admin_billing", "admin_guide",
 	}
 	for _, name := range names {
-		t, err := template.ParseFS(files, "base.html", name+".html")
+		t, err := template.New(name).Funcs(pageFuncs).ParseFS(files, "base.html", name+".html")
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %w", name, err)
 		}
