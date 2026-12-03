@@ -252,6 +252,8 @@ spec:
                 == oldSelf.endReason)'
             - message: an ended record has no open interval
               rule: '!has(self.endReason) || self.intervals.all(i, has(i.end))'
+            - message: an ended record is final
+              rule: '!has(oldSelf.endReason) || self == oldSelf'
             - message: model, cards and quotaTeam are immutable
               rule: has(self.model) == has(oldSelf.model) && (!has(self.model) ||
                 self.model == oldSelf.model) && has(self.cards) == has(oldSelf.cards)

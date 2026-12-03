@@ -141,6 +141,17 @@ spec:
           - update
           - patch
         - apiGroups:
+          - opengpuaas.io
+          resources:
+          - gpuusagerecords
+          verbs:
+          - get
+          - list
+          - watch
+          - create
+          - update
+          - delete
+        - apiGroups:
           - resource.k8s.io
           resources:
           - resourceclaims
@@ -485,8 +496,10 @@ spec:
         - apiGroups:
           - rbac.authorization.k8s.io
           resourceNames:
+          - opengpuaas-controller-billing
           - opengpuaas-controller-leader-election
           - opengpuaas-controller-policy-params
+          - opengpuaas-portal-billing
           - opengpuaas-portal-params
           - prometheus-k8s
           resources:
@@ -496,8 +509,10 @@ spec:
         - apiGroups:
           - rbac.authorization.k8s.io
           resourceNames:
+          - opengpuaas-controller-billing
           - opengpuaas-controller-leader-election
           - opengpuaas-controller-policy-params
+          - opengpuaas-portal-billing
           - opengpuaas-portal-params
           - prometheus-k8s
           resources:
@@ -555,6 +570,7 @@ spec:
           - gpureservation-pool-policy
           - gpureservation-team-policy
           - gputeam-write-protection
+          - gpuusagerecord-write-protection
           - namespace-label-fence
           - pod-access-protection
           - policy-params-protection
@@ -579,6 +595,7 @@ spec:
           - gpureservation-pool-policy
           - gpureservation-team-policy
           - gputeam-write-protection
+          - gpuusagerecord-write-protection
           - namespace-label-fence
           - pod-access-protection
           - policy-params-protection

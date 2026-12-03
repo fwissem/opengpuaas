@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -16,6 +17,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/pools"
 )
@@ -259,6 +261,7 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 			want = protectedStatus
 		}
 		st := want(obj, invs[name])
+		applyPricing(obj, &st, p.now())
 		setting := inventory.ModeUnknown // no source: the condition is left as stored
 		if p.migMode != nil {
 			setting = p.migMode()
@@ -269,20 +272,140 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 	}
 	for name, obj := range have {
 		if !slices.Contains(p.pools, name) {
-			errs = append(errs, p.writePoolStatus(ctx, obj, unlistedStatus(obj)))
+			st := unlistedStatus(obj)
+			applyPricing(obj, &st, p.now())
+			errs = append(errs, p.writePoolStatus(ctx, obj, st))
 		}
 	}
 	return errors.Join(errs...)
 }
 
+// applyPricing sets st.appliedPricing from obj's spec.pricing and the stored
+// applied entries, seen at now, and the PricingApplied condition (only for a
+// pool that has or had pricing). An entry is effective from the later of its
+// date and the time it is first seen here, so that a change never rewrites
+// the past. Until then a spec edit or removal applies to it; from then on it
+// is frozen: a spec edit is ignored and the condition is False. An effective
+// entry removed from the spec stays while it is the one in force (the
+// removal is ignored, the condition False) and goes once a later one is in
+// force: no hour from then on is priced at it, and each interval keeps a
+// copy of the weights it was priced at. The applied list therefore holds at
+// most one entry more than the spec (spec.pricing's MaxItems), and an entry
+// still in the spec is never dropped, so it never comes back as a first
+// sighting.
+func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Time) {
+	now = now.UTC().Truncate(time.Second)
+	inSpec := func(a v1alpha1.AppliedPriceWeight) int {
+		return slices.IndexFunc(obj.Spec.Pricing, func(p v1alpha1.PriceWeight) bool { return p.From.Equal(&a.From) })
+	}
+	// The effective entry in force now: the latest effectiveFrom, then from.
+	notBefore := func(a, b v1alpha1.AppliedPriceWeight) bool {
+		if c := a.EffectiveFrom.Compare(b.EffectiveFrom.Time); c != 0 {
+			return c > 0
+		}
+		return a.From.Compare(b.From.Time) >= 0
+	}
+	var inForce *v1alpha1.AppliedPriceWeight
+	for i, a := range obj.Status.AppliedPricing {
+		if !a.EffectiveFrom.After(now) && (inForce == nil || notBefore(a, *inForce)) {
+			inForce = &obj.Status.AppliedPricing[i]
+		}
+	}
+	var out []v1alpha1.AppliedPriceWeight
+	ignored := false
+	for i, a := range obj.Status.AppliedPricing {
+		if a.EffectiveFrom.After(now) {
+			continue // not in force yet: it follows the spec below
+		}
+		j := inSpec(a)
+		switch {
+		case j >= 0:
+			if obj.Spec.Pricing[j].CostPerGBHour != a.CostPerGBHour || obj.Spec.Pricing[j].CostPerCardHour != a.CostPerCardHour {
+				ignored = true
+			}
+		case &obj.Status.AppliedPricing[i] == inForce:
+			ignored = true
+		default:
+			continue // removed and superseded: it prices no hour any more
+		}
+		out = append(out, a)
+	}
+	for _, p := range obj.Spec.Pricing {
+		if slices.ContainsFunc(out, func(a v1alpha1.AppliedPriceWeight) bool { return a.From.Equal(&p.From) }) {
+			continue
+		}
+		eff := p.From.UTC()
+		if eff.Before(now) {
+			eff = now // first seen now: never before
+		}
+		out = append(out, v1alpha1.AppliedPriceWeight{PriceWeight: p, EffectiveFrom: metav1.NewTime(eff)})
+	}
+	slices.SortStableFunc(out, func(a, b v1alpha1.AppliedPriceWeight) int {
+		if c := a.EffectiveFrom.Compare(b.EffectiveFrom.Time); c != 0 {
+			return c
+		}
+		return a.From.Compare(b.From.Time)
+	})
+	st.AppliedPricing = out
+	if len(out) == 0 && len(obj.Spec.Pricing) == 0 {
+		return
+	}
+	c := poolCondition(v1alpha1.PoolConditionPricingApplied, !ignored, v1alpha1.PoolReasonPricingApplied,
+		v1alpha1.PoolReasonAppliedWeightChanged,
+		"spec.pricing edits or removes a weight already in force; the change is ignored, the past keeps its price: "+
+			"restore the entry, and add one with a later date for a new price",
+		obj.Generation)
+	conds := slices.DeleteFunc(slices.Clone(st.Conditions), func(c metav1.Condition) bool { return c.Type == v1alpha1.PoolConditionPricingApplied })
+	if old := meta.FindStatusCondition(obj.Status.Conditions, v1alpha1.PoolConditionPricingApplied); old != nil {
+		conds = append(conds, *old) // keeps its transition time while unchanged
+	}
+	meta.SetStatusCondition(&conds, c)
+	st.Conditions = conds
+}
+
+// weightsAt is the weights in force at t, from the applied entries: those
+// of the entry with the latest effectiveFrom not after t (none: unpriced),
+// and the next effectiveFrom after t (zero: none).
+func weightsAt(applied []v1alpha1.AppliedPriceWeight, t time.Time) (billing.Weights, time.Time) {
+	var w billing.Weights
+	var next time.Time
+	for _, a := range applied {
+		eff := a.EffectiveFrom.UTC()
+		switch {
+		case eff.After(t):
+			if next.IsZero() || eff.Before(next) {
+				next = eff
+			}
+		case w.From.IsZero() || !eff.Before(w.From):
+			w = billing.Weights{From: eff, PerGBHour: parsedWeight(a.CostPerGBHour), PerCardHour: parsedWeight(a.CostPerCardHour)}
+		}
+	}
+	return w, next
+}
+
+// parsedWeight is a weight of the CRD's pattern, nil when absent.
+func parsedWeight(s string) *billing.Weight {
+	if w, err := billing.ParseWeight(s); err == nil {
+		return &w
+	}
+	return nil
+}
+
 // writePoolStatus patches the status of obj to want, unless it already is.
+// A change of the applied pricing is written under the optimistic lock: a
+// run from a cache that has not seen the last write must not move a first
+// sighting later.
 func (p *SizesPublisher) writePoolStatus(ctx context.Context, obj *v1alpha1.GPUPool, want v1alpha1.GPUPoolStatus) error {
 	if equality.Semantic.DeepEqual(obj.Status, want) {
 		return nil
 	}
 	upd := obj.DeepCopy()
 	upd.Status = want
-	if err := p.writer.Status().Patch(ctx, upd, client.MergeFrom(obj)); err != nil {
+	patch := client.MergeFrom(obj)
+	if !equality.Semantic.DeepEqual(obj.Status.AppliedPricing, want.AppliedPricing) {
+		patch = client.MergeFromWithOptions(obj, client.MergeFromWithOptimisticLock{})
+	}
+	if err := p.writer.Status().Patch(ctx, upd, patch); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil // deleted meanwhile; recreated by the next run
 		}

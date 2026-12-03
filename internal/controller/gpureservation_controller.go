@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/placement"
 	"github.com/fwissem/opengpuaas/internal/pools"
@@ -135,6 +136,10 @@ type GPUReservationReconciler struct {
 	usage *atomic.Pointer[usagePoller]
 	// usageChanged receives the reservations whose usage is due for a write.
 	usageChanged chan event.GenericEvent
+	// billing holds the store of the billing records and its ledger; nil
+	// inside: billing is off (no application namespace). A pointer so the
+	// per-reconcile copies share it.
+	billing *atomic.Pointer[billingBackend]
 }
 
 // NewGPUReservationReconciler builds the reconciler from the manager.
@@ -164,6 +169,7 @@ func NewGPUReservationReconciler(mgr ctrl.Manager, cfg Config) (*GPUReservationR
 
 		usage:        &atomic.Pointer[usagePoller]{},
 		usageChanged: make(chan event.GenericEvent),
+		billing:      &atomic.Pointer[billingBackend]{},
 	}, nil
 }
 
@@ -257,10 +263,13 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// An administrator switching a pool off or on (spec.enabled), or a
 		// GPUPool created or deleted, re-evaluates the pool's assignments; so
 		// does a change of its detected MIG mode or of its MIGModeMismatch
-		// condition (the requests the gate holds).
+		// condition (the requests the gate holds). A new applied weight
+		// (status.appliedPricing) splits the billing records of the pool's
+		// reservations.
 		Watches(&v1alpha1.GPUPool{},
 			handler.EnqueueRequestsFromMapFunc(r.assignmentsOfPool),
-			builder.WithPredicates(predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, migStatusChangedPredicate()))).
+			builder.WithPredicates(predicate.Or[client.Object](predicate.GenerationChangedPredicate{},
+				migStatusChangedPredicate(), appliedPricingChangedPredicate()))).
 		// A team switched off or on (spec.enabled), or a GPUTeam created or
 		// deleted, re-evaluates the assignments admitted in the team.
 		Watches(&v1alpha1.GPUTeam{},
@@ -295,6 +304,19 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	if err := mgr.Add(tp); err != nil {
 		return fmt.Errorf("add the team publisher: %w", err)
+	}
+	// The billing records live in the application namespace, the namespace
+	// of the parameters; read from the API server, never cached.
+	if ns := r.cfg.PolicyParams.Namespace; ns != "" {
+		r.billing.Store(&billingBackend{
+			store:  &billing.CRStore{Reader: r.apiReader, Writer: r.client, Namespace: ns},
+			ledger: &billing.Ledger{},
+		})
+		if err := mgr.Add(&billingKeeper{r: r, first: billingKeeperFirst, every: billingKeeperEvery, now: time.Now}); err != nil {
+			return fmt.Errorf("add the billing keeper: %w", err)
+		}
+	} else {
+		mgr.GetLogger().Info("billing records are off: no application namespace (--policy-params is not set)")
 	}
 	src, err := newActivitySource(r.cfg.Activity, r.apiReader, r.cfg.PolicyParams)
 	if err != nil {
@@ -489,6 +511,21 @@ func claimReleasedPredicate() predicate.Predicate {
 	}
 }
 
+// appliedPricingChangedPredicate passes an update of a GPUPool whose
+// status.appliedPricing changed.
+func appliedPricingChangedPredicate() predicate.Predicate {
+	return predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return false },
+		DeleteFunc:  func(event.DeleteEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			o, ook := e.ObjectOld.(*v1alpha1.GPUPool)
+			n, nok := e.ObjectNew.(*v1alpha1.GPUPool)
+			return ook && nok && !equality.Semantic.DeepEqual(o.Status.AppliedPricing, n.Status.AppliedPricing)
+		},
+	}
+}
+
 // sliceDevicesChangedPredicate passes the creation and deletion of a
 // ResourceSlice, and an update only when what the status or the pool's
 // inventory is read from changed: the driver, the pool and its generation,
@@ -564,7 +601,18 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 		if done {
 			return res, err
 		}
-		return r.finish(ctx, orig, &ga, res, err)
+		if res, err = r.finish(ctx, orig, &ga, res, err); err != nil || r.events.dropped {
+			return res, err
+		}
+		// A long release (pods still use the claim) is billed too: the
+		// record follows the status just stored, splits included. A fault
+		// is retried at billingRetry, not with the workqueue's backoff,
+		// so the release deadline holds; endBilling keeps the close.
+		if wait := r.billOrRetry(ctx, &ga, r.namespaceOrNil(ctx, ga.Namespace)); wait > 0 &&
+			(res.RequeueAfter == 0 || wait < res.RequeueAfter) {
+			res.RequeueAfter = wait
+		}
+		return res, nil
 	}
 
 	// At a start or a leader change, nothing is judged before the team label
@@ -668,6 +716,12 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	}
 	if err != nil || r.events.dropped {
 		return res, err
+	}
+	// The billing record follows the status just stored. A billing fault
+	// is retried, never in the way of the deletion below (expiry, idle
+	// release): a GPU is never held for its billing.
+	if wait := r.billOrRetry(ctx, &ga, ns); wait > 0 && (res.RequeueAfter == 0 || wait < res.RequeueAfter) {
+		res.RequeueAfter = wait
 	}
 	// Past its deletion date, as published before this reconcile, an
 	// expired assignment is deleted once its status is stored; the release
@@ -1969,7 +2023,22 @@ func (r *GPUReservationReconciler) release(ctx context.Context, ga *v1alpha1.GPU
 		return ctrl.Result{}, false, fmt.Errorf("get claim %s: %w", claimName, err)
 	}
 
-	// The claim is gone: nothing is held any more.
+	// The claim is gone: nothing is held any more. A hold still shown as
+	// Reserved (the claim went without the release) ends at a stored time
+	// too: published first, closed by the next reconcile.
+	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved); c != nil && c.Status == metav1.ConditionTrue {
+		if wait := r.billBeforeRelease(ctx, ga); wait > 0 {
+			return ctrl.Result{RequeueAfter: wait}, false, nil
+		}
+		setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion,
+			fmt.Sprintf("claim %s is gone", claimName))
+		return ctrl.Result{RequeueAfter: publishedRequeue}, false, nil
+	}
+	// The billing record is closed first; until it is stored the finalizer
+	// stays (the GPU is already released).
+	if err := r.endBilling(ctx, ga); err != nil {
+		return ctrl.Result{}, false, err
+	}
 	before := ga.DeepCopy()
 	controllerutil.RemoveFinalizer(ga, Finalizer)
 	if err := r.client.Patch(ctx, ga, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
@@ -1993,6 +2062,12 @@ func (r *GPUReservationReconciler) releaseClaim(ctx context.Context, ga *v1alpha
 		ga.Status.Consumers = consumers
 	}
 	if len(consumers) > 0 {
+		// Pods took the claim after the end of the hold was published: the
+		// hold goes on, and is billed again until the release.
+		if hasStoredRelease(ga) {
+			setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonClaimInUse,
+				fmt.Sprintf("claim %s is used again by pods %s", claim.Name, strings.Join(consumers, ", ")))
+		}
 		// The stop date is the one stored when the release started waiting
 		// (or the deletion date of an expired assignment), read back from
 		// the API server: past it the pods are stopped, before it the
@@ -2022,6 +2097,21 @@ func (r *GPUReservationReconciler) releaseClaim(ctx context.Context, ga *v1alpha
 		return ctrl.Result{RequeueAfter: wait}, false, nil
 	}
 
+	// Publish then act: the end of the hold is stored before the claim is
+	// released, so a crash in between loses no end time (the billing record
+	// closes at it). The next reconcile reads it stored and releases.
+	ga.Status.Consumers = nil
+	if !hasStoredRelease(ga) {
+		// The record is opened first if it never was (the store failed
+		// during the whole hold): once the end is published, the stored
+		// start is gone. The wait is bounded (billingGrace).
+		if wait := r.billBeforeRelease(ctx, ga); wait > 0 {
+			return ctrl.Result{RequeueAfter: wait}, false, nil
+		}
+		setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion,
+			fmt.Sprintf("claim %s is being released", claim.Name))
+		return ctrl.Result{RequeueAfter: publishedRequeue}, false, nil
+	}
 	if err := r.removeReservation(ctx, ga, claim); err != nil {
 		return ctrl.Result{}, false, err
 	}
@@ -2034,13 +2124,17 @@ func (r *GPUReservationReconciler) releaseClaim(ctx context.Context, ga *v1alpha
 		}
 		logf.FromContext(ctx).Info("deleted claim", "claim", claim.Name, "namespace", claim.Namespace)
 	}
-	ga.Status.Consumers = nil
 	setCondition(ga, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion,
 		fmt.Sprintf("reservation removed, waiting for claim %s to be deleted", claim.Name))
-	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion,
-		fmt.Sprintf("claim %s is being released", claim.Name))
 	// The claim's deletion event requeues the assignment; the timer is a fallback.
 	return ctrl.Result{RequeueAfter: shortRequeue}, false, nil
+}
+
+// hasStoredRelease tells whether the reservation, as read, holds condition
+// Reserved False/WaitingForClaimDeletion: the published end of its hold.
+func hasStoredRelease(ga *v1alpha1.GPUReservation) bool {
+	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
+	return c != nil && c.Status == metav1.ConditionFalse && c.Reason == v1alpha1.ReasonWaitingForClaimDeletion
 }
 
 // requeue keeps the earliest positive delay.

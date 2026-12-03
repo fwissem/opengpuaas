@@ -345,6 +345,7 @@ func setPolicy(u *unstructured.Unstructured, s Settings) error {
 		"allocationPodImage":          celString(s.AllocationPodImage),
 		"extendedResourceNames":       celList(s.ExtendedResourceNames),
 		"allocationPodTolerationKeys": celList(s.AllocationPodTolerationKeys),
+		"applicationNamespace":        celString(s.Namespace), // gpuusagerecord-write-protection
 	}
 	vars, hasVars, err := unstructured.NestedSlice(u.Object, "spec", "variables")
 	if err != nil {

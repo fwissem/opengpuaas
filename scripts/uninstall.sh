@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # uninstall.sh - remove what install.sh created, from the same overlay.
 #
-# Usage: scripts/uninstall.sh [--yes] [--force] <overlay dir>
+# Usage: scripts/uninstall.sh [--yes] [--force] [--discard-billing-records] <overlay dir>
 #
 #   --yes    do not ask for confirmation
 #   --force  continue although GPUReservation objects still exist
+#   --discard-billing-records
+#            continue although billing records (GPUUsageRecord) exist: the
+#            namespace takes them with it, for good. Export them first.
 #
 # Removes only objects named in the rendered overlay, and the
 # ClusterRoleBinding opengpuaas-admins that install.sh and
@@ -33,15 +36,17 @@ set -u
 
 yes=0
 force=0
+discard=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --yes) yes=1; shift ;;
     --force) force=1; shift ;;
+    --discard-billing-records) discard=1; shift ;;
     *) break ;;
   esac
 done
 if [ $# -ne 1 ] || [ ! -d "$1" ]; then
-  echo "usage: $0 [--yes] [--force] <overlay dir>" >&2
+  echo "usage: $0 [--yes] [--force] [--discard-billing-records] <overlay dir>" >&2
   exit 2
 fi
 overlay="$1"
@@ -73,6 +78,38 @@ if oc get customresourcedefinition gpureservations.opengpuaas.io >/dev/null 2>&1
       exit 1
     fi
     echo "--force given: continuing."
+  fi
+fi
+
+# Billing records still present? They live in the namespace and go with it,
+# for good (design N5): refused as by the operator's uninstall, with the same
+# export command. Only a CRD that is not found means no records; any other
+# error of the lookup refuses.
+if crd_out="$(oc get customresourcedefinition gpuusagerecords.opengpuaas.io -o name 2>&1)"; then
+  crd_present=1
+else
+  case "$crd_out" in
+    *NotFound*|*"not found"*) crd_present=0 ;;
+    *)
+      echo "ERROR: could not look up the GPUUsageRecord CRD: $crd_out" >&2
+      exit 1
+      ;;
+  esac
+fi
+if [ "$crd_present" -eq 1 ]; then
+  if ! records="$(oc get gpuusagerecords.opengpuaas.io -n "$ns" -o name 2>/dev/null)"; then
+    echo "ERROR: could not count the billing records in $ns" >&2
+    exit 1
+  fi
+  records="$(printf '%s' "$records" | grep -c . || true)"
+  if [ "${records:-0}" -gt 0 ]; then
+    echo "WARNING: $records GPUUsageRecord(s), the billing history, exist in $ns and would be deleted with it:"
+    echo "export them (oc get gpuusagerecords.opengpuaas.io -n $ns -o yaml > billing-records.yaml)."
+    if [ "$discard" -ne 1 ]; then
+      echo "Then run again with --discard-billing-records to proceed." >&2
+      exit 1
+    fi
+    echo "--discard-billing-records given: the $records record(s) are deleted with the namespace."
   fi
 fi
 
