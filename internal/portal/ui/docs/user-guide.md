@@ -5,7 +5,7 @@ This guide is for people who run workloads in an OpenShift namespace, want a GPU
 ## How to get GPU access
 
 1. **Namespace.** A cluster administrator gives your namespace a team (its team label) and a GPU service level (its level label); a namespace without both gets no GPU. You also need the right to create pods in it.
-2. **Pools and quota.** Your team may use the pools its level opens and those granted to it, up to the quota set for the team; [My namespaces](/namespaces) shows what is left. A pool switched off for your team is listed but cannot be chosen.
+2. **Pools and quota.** Your team may use the default pools, the pools its level opens and those granted to it, up to the quota set for the team; [My namespaces](/namespaces) shows what is left. A pool switched off for your team is listed but cannot be chosen.
 3. **Request.** On [Assign](/assign), choose the namespace, the pool, a slice size (or a number of whole cards) and a duration. See what is free in the [Inventory](/inventory).
 4. **Use.** When the reservation is Reserved, name its claim in your pod (the page shows a snippet with your values):
    ```yaml
@@ -27,7 +27,7 @@ The sections below explain each step in full.
 ## What you get
 
 - **A slice or whole cards.** A GPU card is cut into slices of fixed sizes, for example 10 GB or 20 GB of GPU memory. You reserve one slice or, in a pool of whole cards, one or more whole cards on one node. The sizes come from the cards themselves: you choose one of them, never a size of your own.
-- **From the pools of your namespace's level.** A pool holds every card of one model. Your namespace's service level (for example `default`, `gold` or `premium`) decides which pools it may use: a level opens its own pools and those of every lower level.
+- **From the pools of your namespace's level.** A pool holds every card of one model. Your namespace's service level (for example `default`, `gold` or `premium`) decides which pools it may use: every level opens the default pools, and a level also opens its own pools and those of every lower level. An administrator may also grant a pool to your team.
 - **Inside your team's quota.** All the namespaces with the same team label form a team. The team has a quota per pool, in GB of GPU memory, shared by all its namespaces: what one namespace holds, the others cannot use.
 - **For your namespace, not for you.** A reservation belongs to the namespace. Every pod in the namespace can use it.
 
@@ -95,14 +95,14 @@ The end date can move up to the maximum of your namespace's level, counted from 
 A **Lifetime** reservation never expires. An administrator must approve it.
 
 1. Ask for it when you reserve (tick **Request Lifetime** on Assign), or later on My namespaces (press **Request Lifetime** on a Timed reservation).
-2. The reservation shows **awaiting approval**. Until an administrator decides, it runs as a Timed reservation to its end date: nothing is lost by waiting.
+2. The reservation shows **Lifetime requested, waiting for an administrator**: the request is awaiting approval. Until an administrator decides, it runs as a Timed reservation to its end date: nothing is lost by waiting.
 3. Once approved, it stops expiring as soon as it fits your team's lifetime limit in the pool. While the limit is full, it keeps running as Timed.
 4. If it is refused, it keeps running as Timed to its end date, and the page shows the administrator's reason.
 
 ## Release a reservation
 
 1. Open [My namespaces](/namespaces) and find the reservation.
-2. Press **Release...** and confirm. If pods still use it, the confirmation page lists them first.
+2. Press **Release**. It is released at once. When pods use the reservation, the button is **Release...** instead: it opens a page that lists the pods and asks you to confirm.
 
 The GPU goes back to the pool as soon as no pod uses it. While pods still use it, the reservation waits until the date shown as "Pods stopped on"; on that date the platform stops them, each within its own termination grace period. Stop your pods first to release at once.
 
@@ -159,4 +159,30 @@ oc -n my-namespace get gpur my-gpu -o yaml
 oc -n my-namespace delete gpur my-gpu
 ```
 
-The reservation's status conditions and the namespace's events carry the same messages as the portal.
+The reservation's status conditions and the namespace's events carry the same messages as the portal. Look at the reason first: `oc -n my-namespace get gpur my-gpu -o jsonpath='{.status.conditions}'`. Besides the messages above, you may see:
+
+| Reason | Meaning and what to do |
+|---|---|
+| `Queued` | Another request for the same pool is being placed. Requests of a pool are placed one at a time, in creation order; yours waits its turn. |
+| `WaitingForAllocation` | The claim exists and the scheduler has not given it a GPU yet. Normally brief. |
+| `Unschedulable` | No GPU matches, or the short-lived pod that makes the scheduler place the claim could not be scheduled. Tell an administrator if it lasts. |
+| `PodRejected` | The cluster refused that short-lived pod, often because the namespace's CPU or memory quota leaves no room for a pod of a few MB. Leave room for it, or ask an administrator. |
+| `NameConflict` | An object with the claim's name exists and does not belong to the reservation. Rename the reservation or remove the other object. |
+| `ClaimInUse` | The reservation is being released but pods still use its claim. Stop them; the message gives the date when they are stopped for you. |
+| `StoppingPods` | The reservation's deletion date has passed and its pods are being stopped, each within its own termination grace period. Nothing to do. |
+
+## What the statuses mean
+
+- **Pending** or **Queued**: the request is waiting for a GPU.
+- **Reserved**: a GPU is held for the reservation; your pods can use it.
+- **expired**: the end date has passed. The reservation keeps running until its deletion date, shown on the page; extend it before then to keep it.
+- **Releasing**: the reservation was released or deleted, and the GPU goes back to the pool once no pod uses it.
+- **Failed**: the request was refused; the status line says why. Release it and make a new request.
+
+## Sign in and sign out
+
+- Open the portal address your administrator gave you. The browser goes through the OpenShift login and back. A session lasts up to 8 hours.
+- To sign out, press **Sign out** next to your name. The next sign-in asks for your password again. Signing out of the portal does not sign you out of the OpenShift console or of `oc`.
+- On a shared computer, close the browser when you are done.
+
+The links in this guide lead to the portal's pages when you read it in the portal.

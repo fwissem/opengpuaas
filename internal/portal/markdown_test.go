@@ -22,6 +22,12 @@ func TestRenderGuide(t *testing.T) {
 			`<h3 id="admin-assignments-and-history"><code>/admin</code>: assignments and history</h3>`},
 		{"repeated heading", "## Use\n## Use\n## Use",
 			`<h2 id="use">Use</h2>` + "\n" + `<h2 id="use-1">Use</h2>` + "\n" + `<h2 id="use-2">Use</h2>`},
+		{"repeat taken by a later heading", "## A\n## A\n## A 1",
+			`<h2 id="a">A</h2>` + "\n" + `<h2 id="a-1">A</h2>` + "\n" + `<h2 id="a-1-1">A 1</h2>`},
+		{"ids of the page are not taken", "## Main\n## Toasts\n## Report\n## Export",
+			`<h2 id="main-1">Main</h2>` + "\n" + `<h2 id="toasts-1">Toasts</h2>` + "\n" + `<h2 id="report-1">Report</h2>` + "\n" + `<h2 id="export-1">Export</h2>`},
+		{"snippet ids are not taken", "## P snippet\n## P snippet 2",
+			`<h2 id="section-p-snippet">P snippet</h2>` + "\n" + `<h2 id="section-p-snippet-2">P snippet 2</h2>`},
 		{"five hashes are text", "##### five", `<p>##### five</p>`},
 		{"paragraph lines joined", "one\ntwo\n\nthree", "<p>one two</p>\n<p>three</p>"},
 		{"unordered list", "- a\n- b", "<ul>\n<li>a</li>\n<li>b</li>\n</ul>"},
@@ -40,6 +46,10 @@ func TestRenderGuide(t *testing.T) {
 		{"code inside a step", "1. **Use.** Add:\n   ```yaml\n   spec:\n     a: b\n   ```\n2. Next.",
 			"<ol class=\"steps\">\n<li><strong>Use.</strong> Add:\n<div class=\"code-block\">\n<pre class=\"snippet\" id=\"p-snippet\">spec:\n  a: b</pre>\n" +
 				copyButton + "\n</div></li>\n<li>Next.</li>\n</ol>"},
+		{"text after code inside a step", "1. Add:\n   ```\n   x\n   ```\n   Then run it.\n2. Next.",
+			"<ol class=\"steps\">\n<li>Add:\n<div class=\"code-block\">\n<pre class=\"snippet\" id=\"p-snippet\">x</pre>\n" +
+				copyButton + "\n</div>\nThen run it.</li>\n<li>Next.</li>\n</ol>"},
+		{"table without a separator row is text", "| a | b |\n| c | d |", "<p>| a | b | | c | d |</p>"},
 		{"inline code keeps its text", "run `oc get <x> **y**`", "<p>run <code>oc get &lt;x&gt; **y**</code></p>"},
 		{"bold with code inside", "**the `a` b**", "<p><strong>the <code>a</code> b</strong></p>"},
 		{"unclosed marks are text", "a ` b ** c [d](e", "<p>a ` b ** c [d](e</p>"},
@@ -88,7 +98,13 @@ func TestRenderGuideTitleAndContents(t *testing.T) {
 
 var (
 	guideTag  = regexp.MustCompile(`<(/?)([a-z0-9]+)((?: [a-z-]+(?:="[^"<>]*")?)*)>`)
+	guideAttr = regexp.MustCompile(` ([a-z-]+)(?:="[^"<>]*")?`)
 	guideHref = regexp.MustCompile(`href="([^"]*)"`)
+	// guideHrefAllowed is what a link of a guide may point to: a portal path
+	// of plain segments and an optional anchor, or an anchor alone.
+	guideHrefAllowed = regexp.MustCompile(`^(?:/|(?:/[a-z0-9_-]+)+/?)?(?:#[a-z0-9_-]+)?$`)
+	// guideAttrs are the attributes the renderer may write.
+	guideAttrs = map[string]bool{"id": true, "class": true, "href": true, "type": true, "data-copy": true, "hidden": true, "scope": true}
 	// guideTags are the elements the renderer may write.
 	guideTags = map[string]bool{"h1": true, "h2": true, "h3": true, "h4": true, "p": true, "ul": true, "ol": true, "li": true,
 		"strong": true, "code": true, "pre": true, "div": true, "button": true, "a": true, "table": true, "thead": true,
@@ -106,6 +122,11 @@ func checkGuideHTML(t *testing.T, src, body string) {
 		if !guideTags[name] {
 			t.Fatalf("input %q: tag <%s> in %q", src, name, body)
 		}
+		for _, a := range guideAttr.FindAllStringSubmatch(m[3], -1) {
+			if !guideAttrs[a[1]] {
+				t.Fatalf("input %q: attribute %s in %q", src, a[1], body)
+			}
+		}
 		if m[1] == "" {
 			stack = append(stack, name)
 			continue
@@ -122,7 +143,7 @@ func checkGuideHTML(t *testing.T, src, body string) {
 		t.Fatalf("input %q: a raw < or > outside the tags in %q", src, body)
 	}
 	for _, m := range guideHref.FindAllStringSubmatch(body, -1) {
-		if !strings.HasPrefix(m[1], "/") && !strings.HasPrefix(m[1], "#") || strings.HasPrefix(m[1], "//") {
+		if m[1] == "" || !guideHrefAllowed.MatchString(m[1]) {
 			t.Fatalf("input %q: link %q leaves the portal", src, m[1])
 		}
 	}

@@ -338,8 +338,8 @@ func TestAdminNavIsPatternFlyTabs(t *testing.T) {
 		{"/admin/settings", 4, false},
 		{"/admin/approvals", 5, true},
 		{"/admin/fragmentation", 6, false},
-		{"/admin/guide", 8, false},
 		{"/admin/billing", 7, false},
+		{"/admin/guide", 8, false},
 	}
 	for _, page := range pages {
 		t.Run(page.path, func(t *testing.T) {

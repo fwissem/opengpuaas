@@ -2,14 +2,17 @@ package portal
 
 import (
 	"bytes"
+	"fmt"
 	"html"
 	"io/fs"
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/portal/ui"
 )
 
@@ -59,8 +62,8 @@ func TestHelpPage(t *testing.T) {
 		if strings.Contains(noPortalScript(body), "<script") || regexp.MustCompile(`(?i)\son[a-z]+=`).MatchString(body) {
 			t.Errorf("%s: /help holds script", user)
 		}
-		if strings.Contains(body, "Full user guide") {
-			t.Errorf("%s: a docs link without --docs-url", user)
+		if strings.Contains(body, helpDocsLink) || !strings.Contains(body, helpFallback) {
+			t.Errorf("%s: a docs link, or no fallback line, without --docs-url", user)
 		}
 	}
 	if rec := s.do("GET", "/help", ""); rec.Code == 200 {
@@ -104,15 +107,22 @@ func TestHelpPageSteps(t *testing.T) {
 	}
 }
 
+// helpFallback is the line Help shows under the guide without --docs-url.
+const helpFallback = "This page is docs/user-guide.md of the release."
+
+// helpDocsLink is the text of Help's link to --docs-url: the page is the
+// user guide, so the link is the same guide published elsewhere.
+const helpDocsLink = "The same guide on the documentation site"
+
 func TestHelpPageDocsURL(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	s.srv.cfg.DocsURL = "https://docs.example.com/gpu/user-guide"
 	body := s.do("GET", "/help", "alice").Body.String()
-	if !strings.Contains(body, `<a href="https://docs.example.com/gpu/user-guide">Full user guide</a>`) {
+	if !strings.Contains(body, `<a href="https://docs.example.com/gpu/user-guide">`+helpDocsLink+`</a>`) {
 		t.Errorf("no docs link: %s", body)
 	}
-	if strings.Contains(body, "ships with the release") {
+	if strings.Contains(body, helpFallback) {
 		t.Error("both the link and the fallback are shown")
 	}
 }
@@ -163,7 +173,7 @@ var (
 	guideMDItem      = regexp.MustCompile(`(?m)^[0-9]+\. (.+)$`)
 	guideMDLink      = regexp.MustCompile(`\[([^\]]*)\]\([^)]*\)`)
 	guideAnyTag      = regexp.MustCompile(`<[^>]*>`)
-	guideURL         = regexp.MustCompile(`(?:href|src|action)="([^"]*)"`)
+	guideURL         = regexp.MustCompile(`(?i)(?:href|src|srcset|action|formaction|poster)\s*=\s*["']([^"']*)`)
 )
 
 // htmlText is the text of an HTML fragment, without its tags.
@@ -241,12 +251,12 @@ func TestHelpPageIsTheUserGuide(t *testing.T) {
 			}
 		}
 		for _, want := range []string{"awaiting approval", "notebook", "has no team", "has no GPU service level",
-			"Pool X is full, contact the administrator.", "is over its GPU quota", "does not offer"} {
+			fmt.Sprintf(pools.FullMessage, "X"), "is over its GPU quota", "does not offer"} {
 			if !strings.Contains(card, want) {
 				t.Errorf("%s: /help lacks %q", user, want)
 			}
 		}
-		if strings.Contains(card, `href="/admin`) || strings.Contains(card, "/admin/") {
+		if strings.Contains(card, "/admin") {
 			t.Errorf("%s: /help names an Admin route", user)
 		}
 		checkPageIsFile(t, body, "user-guide.md")
@@ -344,6 +354,44 @@ func TestGuidesEmbeddedCopyIsCurrent(t *testing.T) {
 		}
 		if !bytes.Equal(got, want) {
 			t.Errorf("internal/portal/ui/docs/%s differs from docs/%s: run make generate", name, name)
+		}
+	}
+}
+
+var (
+	guideCode   = regexp.MustCompile("(?s)```.*?```|`[^`\n]*`")
+	guideWord   = regexp.MustCompile(`(?i)\bassignments?\b`)
+	guideMetric = regexp.MustCompile("`((?:opengpuaas|portal)_[a-z_]+)")
+)
+
+// TestGuidesSayWhatShips: the guides the portal shows name no page, flag or
+// mechanism that is gone, say "reservation" (decision 33) except in code,
+// and name only metrics the controller and the portal serve.
+func TestGuidesSayWhatShips(t *testing.T) {
+	t.Parallel()
+	served := registeredNames(t)
+	for _, name := range []string{"user-guide.md", "admin-guide.md"} {
+		src, err := fs.ReadFile(ui.Docs(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(src)
+		for _, gone := range []string{"/admin/quotas", "--max-duration", "--default-duration", "deviceclass.resource.k8s.io/devices",
+			"opengpuaas.io/max-duration", "the portal writes no namespace"} {
+			if strings.Contains(text, gone) {
+				t.Errorf("%s still names %q", name, gone)
+			}
+		}
+		for _, line := range strings.Split(guideCode.ReplaceAllString(text, ""), "\n") {
+			if guideWord.MatchString(line) {
+				t.Errorf("%s says assignment outside code: %.120s", name, line)
+			}
+		}
+		for _, m := range guideMetric.FindAllStringSubmatch(text, -1) {
+			// A histogram is served as its series (_bucket, _sum, _count).
+			if !slices.Contains(served, m[1]) && !slices.Contains(served, m[1]+"_count") {
+				t.Errorf("%s names the metric %s, which nothing serves", name, m[1])
+			}
 		}
 	}
 }

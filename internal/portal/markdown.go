@@ -26,8 +26,8 @@ var (
 	guideOrdered = regexp.MustCompile(`^[0-9]{1,9}\. `)
 	// guideLocal is a link that stays in the portal: a path of plain
 	// segments and an optional anchor, or an anchor alone.
-	guideLocal = regexp.MustCompile(`^(?:/|(?:/[a-z0-9_-]+)+/?)?(?:#[a-z0-9_-]+)?$`)
-	htmlTag    = regexp.MustCompile(`<[^>]*>`)
+	guideLocal   = regexp.MustCompile(`^(?:/|(?:/[a-z0-9_-]+)+/?)?(?:#[a-z0-9_-]+)?$`)
+	guideHTMLTag = regexp.MustCompile(`<[^>]*>`)
 	// guidePages are the docs files the portal shows as pages.
 	guidePages = map[string]string{"user-guide.md": routeHelp, "admin-guide.md": routeAdminGuide}
 )
@@ -40,7 +40,9 @@ var (
 // Every text is escaped; links leave the portal never: an absolute URL is
 // shown as its text, a docs file as its name, the two guides as their pages.
 func renderGuide(src, prefix string) guide {
-	r := &guideRenderer{prefix: prefix, ids: map[string]int{}}
+	// The ids the pages already use are taken (base.html, the billing
+	// report); the code blocks' ids are kept apart in slug.
+	r := &guideRenderer{prefix: prefix, taken: map[string]bool{"main": true, "toasts": true, "report": true, "export": true}}
 	r.blocks(strings.Split(strings.ReplaceAll(src, "\r", ""), "\n"))
 	// security: the body is built only from the renderer's own tags and
 	// escaped text (template.HTMLEscapeString) and checked hrefs.
@@ -52,7 +54,7 @@ type guideRenderer struct {
 	b        strings.Builder
 	prefix   string
 	snippets int
-	ids      map[string]int
+	taken    map[string]bool
 	title    string
 	hasTitle bool
 	contents []guideHeading
@@ -111,7 +113,7 @@ func (r *guideRenderer) heading(line string) {
 	level := headingLevel(line)
 	text := strings.TrimSpace(line[level:])
 	body := r.inline(text)
-	plain := html.UnescapeString(htmlTag.ReplaceAllString(body, ""))
+	plain := html.UnescapeString(guideHTMLTag.ReplaceAllString(body, ""))
 	if level == 1 && !r.hasTitle {
 		r.title, r.hasTitle = plain, true
 		return
@@ -124,7 +126,9 @@ func (r *guideRenderer) heading(line string) {
 }
 
 // slug is GitHub's anchor of a heading: lower case, spaces as '-', other
-// punctuation dropped, "-1", "-2" and so on after a repeat.
+// punctuation dropped, "-1", "-2" and so on while the id is taken (by an
+// earlier heading or the page). A slug that could be a code block's id
+// (prefix-snippet...) gets "section-" before it.
 func (r *guideRenderer) slug(text string) string {
 	var b strings.Builder
 	for _, c := range strings.ToLower(text) {
@@ -135,15 +139,18 @@ func (r *guideRenderer) slug(text string) string {
 			b.WriteByte('-')
 		}
 	}
-	id := b.String()
-	if id == "" {
-		id = "section"
+	base := b.String()
+	switch {
+	case base == "":
+		base = "section"
+	case strings.HasPrefix(base, r.prefix+"-snippet"):
+		base = "section-" + base
 	}
-	n := r.ids[id]
-	r.ids[id] = n + 1
-	if n > 0 {
-		id = fmt.Sprintf("%s-%d", id, n)
+	id := base
+	for n := 1; r.taken[id]; n++ {
+		id = fmt.Sprintf("%s-%d", base, n)
 	}
+	r.taken[id] = true
 	return id
 }
 

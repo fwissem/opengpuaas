@@ -39,8 +39,8 @@ func embeddedGuide(name, prefix string) *guide {
 
 // helpPage is the data of the Help page.
 type helpPage struct {
-	// DocsURL is the link to the full user guide (--docs-url); empty: the
-	// page says the guide ships with the release.
+	// DocsURL is the link to the same guide on the documentation site
+	// (--docs-url); empty: no link, the page names docs/user-guide.md.
 	DocsURL string
 }
 
