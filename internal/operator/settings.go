@@ -96,6 +96,12 @@ type Settings struct {
 	// idleReleaseDelay, read live by the controller.
 	IdleRelease      bool
 	IdleReleaseDelay time.Duration
+	// ActivitySource is the controller's --activity-source, none or
+	// prometheus; with prometheus, ActivityURL and ActivityNamespace (the
+	// defaults filled in) are its --activity-url and --activity-namespace.
+	ActivitySource    v1alpha1.ActivitySource
+	ActivityURL       string
+	ActivityNamespace string
 	// MIGMode (Static or Dynamic) and MIGAcknowledged are the params keys
 	// migMode and migTechnologyPreviewAcknowledged, read live by the
 	// controller (decision 26).
@@ -145,6 +151,9 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 		IdleThreshold:         usage.DefaultThreshold,
 		IdleRelease:           spec.Idle.Release != v1alpha1.IdleReleaseOff,
 		IdleReleaseDelay:      usage.DefaultReleaseDelay,
+		ActivitySource:        v1alpha1.ActivitySource(or(string(spec.Activity.Source), string(v1alpha1.ActivitySourceNone))),
+		ActivityURL:           or(spec.Activity.URL, usage.DefaultPrometheusURL),
+		ActivityNamespace:     or(spec.Activity.Namespace, usage.DefaultPrometheusNamespace),
 		MIGMode:               or(spec.MIG.Mode, v1alpha1.MIGModeStatic),
 		MIGAcknowledged:       spec.MIG.TechnologyPreviewAcknowledged,
 		Packing:               or(spec.Placement.Packing, DefaultPacking),
@@ -330,6 +339,16 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	}
 	if s.IdleReleaseDelay < usage.MinReleaseDelay || s.IdleReleaseDelay > usage.MaxReleaseDelay {
 		add("idle.releaseDelay must be from %s to %s", formatDuration(usage.MinReleaseDelay), formatDuration(usage.MaxReleaseDelay))
+	}
+	switch s.ActivitySource {
+	case v1alpha1.ActivitySourceNone:
+	case v1alpha1.ActivitySourcePrometheus:
+		if err := usage.ValidatePrometheus(s.ActivityURL, s.ActivityNamespace); err != nil {
+			add("activity: %v", err)
+		}
+	default:
+		// The simulated source is for development clusters only (O17).
+		add("activity.source %q must be none or prometheus", s.ActivitySource)
 	}
 	if s.BillingRetentionMonths < billing.MinRetentionMonths || s.BillingRetentionMonths > billing.MaxRetentionMonths {
 		add("billing.retentionMonths must be from %d to %d", billing.MinRetentionMonths, billing.MaxRetentionMonths)
