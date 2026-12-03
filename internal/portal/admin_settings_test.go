@@ -676,3 +676,50 @@ func TestSettingsShowsMIGModeAndTPWording(t *testing.T) {
 		}
 	})
 }
+
+// TestSettingsShowsCreationLimit (decision 32): the churn limit is one
+// read-only line with the command that changes it; an invalid value is the
+// problem and the line shows the default.
+func TestSettingsShowsCreationLimit(t *testing.T) {
+	t.Parallel()
+	patch := func(n string) string {
+		return `oc patch opengpuaas cluster --type merge -p '{"spec":{"reservations":{"creationsPerHour":` + n + `}}}'`
+	}
+	for _, tc := range []struct {
+		name, value string
+		want        []string
+	}{
+		{name: "missing is the default", want: []string{"New reservations: at most 30 per namespace per rolling hour", patch("30")}},
+		{name: "a value", value: "3", want: []string{"New reservations: at most 3 per namespace per rolling hour", patch("3")}},
+		{name: "zero", value: "0", want: []string{"New reservations: no limit", patch("0")}},
+		{name: "invalid", value: "5000", want: []string{`reservationCreationsPerHour is "5000"`,
+			"the controller keeps its last valid value", "at most 30 per namespace"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newAdminServer(t)
+			if tc.value != "" {
+				s.kube.params.Data["reservationCreationsPerHour"] = tc.value
+			}
+			body := s.do("GET", "/admin/settings", "root").Body.String()
+			block := section(t, body, "reservations")
+			for _, w := range tc.want {
+				if !strings.Contains(block, w) {
+					t.Errorf("lacks %q:\n%s", w, block)
+				}
+			}
+			if strings.Contains(block, "<form") || strings.Contains(block, "<input") {
+				t.Errorf("the creation limit is not read-only:\n%s", block)
+			}
+		})
+	}
+	t.Run("unreadable parameters", func(t *testing.T) {
+		t.Parallel()
+		s := newAdminServer(t)
+		s.srv.cfg.PolicyParams = types.NamespacedName{}
+		block := section(t, s.do("GET", "/admin/settings", "root").Body.String(), "reservations")
+		if strings.Contains(block, "oc patch") || !strings.Contains(block, "cannot be read now") {
+			t.Errorf("the creation limit with the parameters unknown:\n%s", block)
+		}
+	})
+}

@@ -51,6 +51,8 @@ func TestValidate(t *testing.T) {
 		"idle too long":        {func(s *v1alpha1.OpenGPUaaSSpec) { s.Idle.Threshold = &metav1.Duration{Duration: 721 * time.Hour} }, "idle.threshold"},
 		"retention of 1 month": {func(s *v1alpha1.OpenGPUaaSSpec) { s.Billing.RetentionMonths = ptr(int32(1)) }, "billing.retentionMonths"},
 		"retention over 120":   {func(s *v1alpha1.OpenGPUaaSSpec) { s.Billing.RetentionMonths = ptr(int32(121)) }, "billing.retentionMonths"},
+		"creations over 1000":  {func(s *v1alpha1.OpenGPUaaSSpec) { s.Reservations.CreationsPerHour = ptr(int32(1001)) }, "reservations.creationsPerHour"},
+		"negative creations":   {func(s *v1alpha1.OpenGPUaaSSpec) { s.Reservations.CreationsPerHour = ptr(int32(-1)) }, "reservations.creationsPerHour"},
 		"bad packing":          {func(s *v1alpha1.OpenGPUaaSSpec) { s.Placement.Packing = "most" }, "packing"},
 		"bad attribute":        {func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Card = "a b" }, "attributes.card"},
 		"bad host":             {func(s *v1alpha1.OpenGPUaaSSpec) { s.Route.Host = "https://x" }, "route.host"},
@@ -387,6 +389,34 @@ func TestBillingRetentionSetting(t *testing.T) {
 	cm := decode[corev1.ConfigMap](t, r.Find("ConfigMap", PolicyParamsConfigMap))
 	if got := cm.Data["billingRetentionMonths"]; got != "36" {
 		t.Errorf("billingRetentionMonths = %q, want 36", got)
+	}
+}
+
+// TestCreationsPerHourSetting (decision 32): absent is 30; the spec's value
+// is kept and rendered as the parameter reservationCreationsPerHour; 0 (no
+// limit) and 1000 are the bounds.
+func TestCreationsPerHourSetting(t *testing.T) {
+	spec := customSpec()
+	spec.Reservations.CreationsPerHour = nil
+	r, err := Render(FromSpec(spec, Images{}))
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if got := decode[corev1.ConfigMap](t, r.Find("ConfigMap", PolicyParamsConfigMap)).Data["reservationCreationsPerHour"]; got != "30" {
+		t.Errorf("an absent spec.reservations.creationsPerHour rendered %q, want 30", got)
+	}
+	for _, n := range []int32{0, 1000} {
+		spec.Reservations.CreationsPerHour = ptr(n)
+		if err := FromSpec(spec, Images{}).Validate("opengpuaas-operator", "apps.example.com"); err != nil {
+			t.Errorf("creationsPerHour %d refused: %v", n, err)
+		}
+	}
+	spec.Reservations.CreationsPerHour = ptr(int32(0))
+	if r, err = Render(FromSpec(spec, Images{})); err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if got := decode[corev1.ConfigMap](t, r.Find("ConfigMap", PolicyParamsConfigMap)).Data["reservationCreationsPerHour"]; got != "0" {
+		t.Errorf("reservationCreationsPerHour = %q, want 0", got)
 	}
 }
 

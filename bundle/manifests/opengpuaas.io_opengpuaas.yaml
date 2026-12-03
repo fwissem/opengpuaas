@@ -498,6 +498,22 @@ spec:
                 minItems: 1
                 type: array
                 x-kubernetes-list-type: set
+              reservations:
+                description: Reservations sets the limit on new reservations.
+                properties:
+                  creationsPerHour:
+                    description: |-
+                      CreationsPerHour is how many GPUReservations a namespace may create
+                      per rolling hour, from 0 to 1000; 0 is no limit. Empty: 30. The
+                      controller refuses the one over the limit (Failed, OverCreationLimit),
+                      whoever creates it; deleting reservations does not lower the count.
+                      The operator writes it into the policy parameters (key
+                      reservationCreationsPerHour).
+                    format: int32
+                    maximum: 1000
+                    minimum: 0
+                    type: integer
+                type: object
               resources:
                 description: Resources override the requests and limits of each component.
                 properties:
@@ -1208,6 +1224,22 @@ spec:
                     minItems: 1
                     type: array
                     x-kubernetes-list-type: set
+                  reservations:
+                    description: Reservations sets the limit on new reservations.
+                    properties:
+                      creationsPerHour:
+                        description: |-
+                          CreationsPerHour is how many GPUReservations a namespace may create
+                          per rolling hour, from 0 to 1000; 0 is no limit. Empty: 30. The
+                          controller refuses the one over the limit (Failed, OverCreationLimit),
+                          whoever creates it; deleting reservations does not lower the count.
+                          The operator writes it into the policy parameters (key
+                          reservationCreationsPerHour).
+                        format: int32
+                        maximum: 1000
+                        minimum: 0
+                        type: integer
+                    type: object
                   resources:
                     description: Resources override the requests and limits of each
                       component.

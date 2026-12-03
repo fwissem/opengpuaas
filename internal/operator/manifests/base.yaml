@@ -2258,6 +2258,7 @@ data:
   organisationLabel: ""
   pools: gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
   portalServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-portal
+  reservationCreationsPerHour: "30"
   teamLabel: opengpuaas.io/team
   timedDefault.default: 72h
   timedDefault.gold: 72h

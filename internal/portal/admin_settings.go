@@ -105,6 +105,8 @@ type adminSettingsPage struct {
 	Idle idleSettingsView
 	// MIG is the read-only block of the MIG mode.
 	MIG migSettingView
+	// Creations is the read-only line of the churn limit.
+	Creations creationLimitView
 	// CandLevel fills the form's level key; LevelKey is the key in force.
 	CandLevel, LevelKey string
 	// Levels are the service levels in order, read only; LevelsProblem says
@@ -215,6 +217,34 @@ func (s *Server) idleSetting(ctx context.Context, params map[string]string, page
 		s.log.Warn("listing the reservations failed; the activity source is not shown", "error", err)
 		page.Idle.Source, page.Idle.SourceClass = "Not known: the reservations cannot be read now", ""
 	}
+}
+
+// creationLimitView is the churn limit of the Settings page (decision 32),
+// read only. Known is false when the policy parameters cannot be read.
+type creationLimitView struct {
+	Known                bool
+	Problem, Line, Patch string
+}
+
+// creationLimit reads the limit from the policy parameters as the controller
+// does; an invalid value is reported (the controller keeps its last valid
+// one, which the portal cannot see) and the line shows the default.
+func creationLimit(params map[string]string) creationLimitView {
+	v := creationLimitView{Known: params != nil}
+	if !v.Known {
+		return v
+	}
+	n, err := reservation.ParseCreationsPerHour(params[reservation.ParamCreationsPerHour])
+	if err != nil {
+		n = reservation.DefaultCreationsPerHour
+		v.Problem = err.Error() + ": the controller keeps its last valid value; the line below shows the default."
+	}
+	v.Line = fmt.Sprintf("New reservations: at most %d per namespace per rolling hour", n)
+	if n == 0 {
+		v.Line = "New reservations: no limit"
+	}
+	v.Patch = fmt.Sprintf(`oc patch opengpuaas cluster --type merge -p '{"spec":{"reservations":{"creationsPerHour":%d}}}'`, n)
+	return v
 }
 
 // migSettingView is the MIG mode of the Settings page (decision 26), read
@@ -349,6 +379,7 @@ func (s *Server) handleAdminSettingsPage(w http.ResponseWriter, r *http.Request)
 	fillLevelsSetting(keys, params, metas, page)
 	s.idleSetting(r.Context(), params, page)
 	s.migSetting(r.Context(), params, page)
+	page.Creations = creationLimit(params)
 	s.renderSettings(w, r, id, http.StatusOK, page)
 }
 
@@ -389,6 +420,7 @@ func (s *Server) handleAdminSettingsPreview(w http.ResponseWriter, r *http.Reque
 	fillLevelsSetting(keys, params, metas, page)
 	s.idleSetting(r.Context(), params, page)
 	s.migSetting(r.Context(), params, page)
+	page.Creations = creationLimit(params)
 	page.CandTeam, page.CandOrg, page.CandLevel = team, org, level
 	if parseErr != nil {
 		page.Problem = parseErr.Error()
