@@ -508,9 +508,11 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 		}
 		v.CanExtend = v.ExtendMin <= v.ExtendMax
 	}
-	// Request Lifetime: a Timed reservation at a configured level.
+	// Request Lifetime: a Timed reservation at a configured level, whose
+	// slice the driver still publishes (O8).
 	v.CanLifetime = writable && !v.Deleting && st.Phase != v1alpha1.PhaseFailed && renewableByTeam(a) &&
-		v.AccessWithdrawn == "" && a.Spec.Kind != v1alpha1.KindLifetime && a.Spec.Approval == nil && timed.Maximum > 0
+		v.AccessWithdrawn == "" && a.Spec.Kind != v1alpha1.KindLifetime && a.Spec.Approval == nil && timed.Maximum > 0 &&
+		deviceGoneText(a) == ""
 	v.Usage = usageOf(a, &v, now)
 	return v
 }

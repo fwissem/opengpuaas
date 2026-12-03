@@ -93,13 +93,15 @@ const (
 	blockNotListed
 	blockUnknown
 	blockNoRoom
+	blockDeviceGone
 )
 
 // blockTitles are the titles of the courtesy refusals (409).
 var blockTitles = map[blockKind]string{
-	blockNoTeam:    "No team",
-	blockNotListed: "Pool not listed",
-	blockNoRoom:    "No room in the lifetime limit",
+	blockNoTeam:     "No team",
+	blockNotListed:  "Pool not listed",
+	blockNoRoom:     "No room in the lifetime limit",
+	blockDeviceGone: "Slice no longer published",
 }
 
 // approvalRow is a reservation as the queue and the switch's confirmation show it.
@@ -214,6 +216,9 @@ func (f *lifetimeFacts) row(ga *v1alpha1.GPUReservation) approvalRow {
 	switch {
 	case row.Own:
 		row.block, row.Blocked = blockOwn, ownText(ga)
+	case deviceGoneText(ga) != "":
+		// A gone slice made Lifetime would count for ever (O8).
+		row.block, row.Blocked = blockDeviceGone, "No Lifetime can be activated: "+deviceGoneText(ga)
 	case m.Team == "":
 		row.block, row.Blocked = blockNoTeam, "Namespace "+ga.Namespace+" has no team now: no Lifetime can be activated in it."
 	case !listed:

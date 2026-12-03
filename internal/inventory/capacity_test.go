@@ -340,3 +340,36 @@ func TestStaticMarkingIgnoredOnMIGCard(t *testing.T) {
 		t.Error("marked card not in MIG mode: not reserved, want reserved")
 	}
 }
+
+// TestParseSetting: the MIG setting read from the policy parameters is
+// Static unless it is Dynamic with the acknowledgment "true"; any other
+// value is Static with an error to log (fail safe: a Static setting on a
+// dynamic driver only closes its pools to new reservations).
+func TestParseSetting(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name      string
+		mode, ack string
+		want      Mode
+		wantErr   bool
+	}{
+		{"absent", "", "", ModeStatic, false},
+		{"static", "Static", "", ModeStatic, false},
+		{"static acknowledged", "Static", "true", ModeStatic, false},
+		{"dynamic acknowledged", "Dynamic", "true", ModeDynamic, false},
+		{"dynamic without the acknowledgment", "Dynamic", "", ModeStatic, true},
+		{"dynamic acknowledged false", "Dynamic", "false", ModeStatic, true},
+		{"dynamic acknowledged True", "Dynamic", "True", ModeStatic, true},
+		{"lower-case dynamic", "dynamic", "true", ModeStatic, true},
+		{"mixed is no setting", "Mixed", "true", ModeStatic, true},
+		{"none is no setting", "None", "", ModeStatic, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := ParseSetting(tt.mode, tt.ack)
+			if got != tt.want || (err != nil) != tt.wantErr {
+				t.Errorf("ParseSetting(%q, %q) = %q, %v; want %q, error %v", tt.mode, tt.ack, got, err, tt.want, tt.wantErr)
+			}
+		})
+	}
+}

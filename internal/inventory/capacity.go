@@ -2,6 +2,7 @@ package inventory
 
 import (
 	"cmp"
+	"fmt"
 	"maps"
 
 	resourcev1 "k8s.io/api/resource/v1"
@@ -34,6 +35,33 @@ const (
 	DefaultTypeAttribute   = "type"
 	DefaultParentAttribute = "parentUUID"
 )
+
+// The keys of the MIG setting in the policy parameters (decision 26), which
+// the operator renders from OpenGPUaaS spec.mig and the controller reads live.
+const (
+	ParamMIGMode                          = "migMode"
+	ParamMIGTechnologyPreviewAcknowledged = "migTechnologyPreviewAcknowledged"
+)
+
+// ParseSetting reads the cluster's MIG setting from the values of the two
+// parameter keys: Dynamic only when mode is "Dynamic" and ack is "true",
+// Static otherwise. A value that is neither empty nor a valid setting, or
+// Dynamic without the acknowledgment, is Static with an error saying why: it
+// fails safe, since the setting only holds new reservations (a Static
+// setting on a dynamic driver closes its pools), never opens capacity.
+func ParseSetting(mode, ack string) (Mode, error) {
+	switch Mode(mode) {
+	case ModeUnknown, ModeStatic:
+		return ModeStatic, nil
+	case ModeDynamic:
+		if ack == "true" {
+			return ModeDynamic, nil
+		}
+		return ModeStatic, fmt.Errorf("%s is Dynamic but %s is %q, not \"true\": Dynamic MIG is a Technology Preview; Static applies",
+			ParamMIGMode, ParamMIGTechnologyPreviewAcknowledged, ack)
+	}
+	return ModeStatic, fmt.Errorf("%s is %q, want Static or Dynamic; Static applies", ParamMIGMode, mode)
+}
 
 func (o Options) typeAttribute() string   { return cmp.Or(o.TypeAttribute, DefaultTypeAttribute) }
 func (o Options) parentAttribute() string { return cmp.Or(o.ParentAttribute, DefaultParentAttribute) }

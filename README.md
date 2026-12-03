@@ -66,7 +66,8 @@ make manifests # regenerate the CRD in deploy/base/crd
 make verify    # gofmt, vet, staticcheck, govulncheck, unit tests, envtest
 make build     # build bin/controller and bin/portal
 make build-operator # build bin/operator
-make e2e       # end-to-end tests against the cluster in KUBECONFIG
+make e2e       # end-to-end tests against the cluster in KUBECONFIG, on static MIG (E2E_TAGS=e2e)
+make e2e-dynamic # the whole suite on dynamic MIG (switches the cluster with make sim-mode, then back to static)
 ```
 
 `make help` lists all targets. The image repository used by the project is `quay.io/fer_wissem/opengpuaas`.

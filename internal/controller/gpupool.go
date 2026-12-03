@@ -1,10 +1,12 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -155,6 +157,55 @@ func unlistedStatus(obj *v1alpha1.GPUPool) v1alpha1.GPUPoolStatus {
 	return v1alpha1.GPUPoolStatus{ObservedGeneration: obj.Generation, Conditions: withConditions(obj.Status.Conditions, cond)}
 }
 
+// setMIGStatus writes status.migMode, the mode the pool's driver publishes
+// (inv.Mode, detected from all the driver's slices), and the condition
+// MIGModeMismatch against the setting. With no inventory (the DeviceClass is
+// missing, so the driver is unknown) or inside the start-up grace (keep) the
+// stored values stay; with no setting (ModeUnknown: a publisher given no
+// source of it) the stored condition stays, so that it never writes a guess
+// that the publisher reading the setting would write back. The status is
+// informational: placement detects the mode again from the slices (migGate)
+// and never reads it.
+func setMIGStatus(
+	st *v1alpha1.GPUPoolStatus,
+	obj *v1alpha1.GPUPool,
+	inv *inventory.Pool,
+	setting inventory.Mode,
+	keep bool,
+) {
+	stored := meta.FindStatusCondition(obj.Status.Conditions, v1alpha1.ConditionMIGModeMismatch)
+	if stored != nil {
+		st.Conditions = append(st.Conditions, *stored)
+	}
+	if keep || inv == nil || inv.Mode == inventory.ModeUnknown {
+		st.MIGMode = obj.Status.MIGMode
+		return
+	}
+	st.MIGMode = string(inv.Mode)
+	if setting == inventory.ModeUnknown {
+		return
+	}
+	c := metav1.Condition{Type: v1alpha1.ConditionMIGModeMismatch, Status: metav1.ConditionFalse,
+		Reason: migMismatchReason(setting, inv.Mode), ObservedGeneration: obj.Generation,
+		Message: fmt.Sprintf("the cluster is set to %s MIG; the pool's driver publishes %s",
+			cmp.Or(setting, inventory.ModeStatic), publishes(inv.Mode))}
+	if why := migGate(setting, inv.Mode); why != "" {
+		c.Status, c.Message = metav1.ConditionTrue, migMismatchMessage(obj.Name, why)
+	}
+	meta.SetStatusCondition(&st.Conditions, c)
+}
+
+// publishes says what a driver of the detected mode publishes.
+func publishes(m inventory.Mode) string {
+	switch m {
+	case inventory.ModeNone:
+		return "whole GPUs only, which fits either setting"
+	case inventory.ModeMixed:
+		return "static and dynamic MIG devices at once"
+	}
+	return strings.ToLower(string(m)) + " MIG devices"
+}
+
 // syncGPUPools creates the missing GPUPool of each listed pool and writes the
 // status of every GPUPool in list (the one list of this pass). A listed pool
 // in protected (its class exists but the driver has shown nothing yet, inside
@@ -208,6 +259,11 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 			want = protectedStatus
 		}
 		st := want(obj, invs[name])
+		setting := inventory.ModeUnknown // no source: the condition is left as stored
+		if p.migMode != nil {
+			setting = p.migMode()
+		}
+		setMIGStatus(&st, obj, invs[name], setting, protected[name])
 		recordPoolInfo(name, st.ReadableName, st.Model)
 		errs = append(errs, p.writePoolStatus(ctx, obj, st))
 	}
