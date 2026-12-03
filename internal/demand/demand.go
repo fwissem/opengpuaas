@@ -68,16 +68,21 @@ type Tracker struct {
 	now   func() time.Time
 	since time.Time
 	pools map[string]*pool
-	// The status figures, computed at most once per every.
-	every  time.Duration
-	snapAt time.Time
-	snap   map[string]*v1alpha1.GPUPoolDemand
+	// The status figures, computed at most once per every. dirty tells that
+	// a sample or a refusal came since; armed that a refresh is asked for.
+	every        time.Duration
+	snapAt       time.Time
+	snap         map[string]*v1alpha1.GPUPoolDemand
+	dirty, armed bool
+	notify       func()
+	after        func(time.Duration, func())
 }
 
 // New starts an empty tracker for pools; figures of any other pool are
 // ignored, so that pool labels stay bounded.
 func New(pools []string, now func() time.Time) *Tracker {
-	t := &Tracker{now: now, since: now(), pools: make(map[string]*pool, len(pools)), every: statusEvery}
+	t := &Tracker{now: now, since: now(), pools: make(map[string]*pool, len(pools)), every: statusEvery,
+		after: func(d time.Duration, f func()) { time.AfterFunc(d, f) }}
 	for _, p := range pools {
 		t.pools[p] = &pool{}
 	}
@@ -98,12 +103,13 @@ func (t *Tracker) SetStatusEvery(d time.Duration) {
 	t.every, t.snap = d, nil
 }
 
-// Refuse counts a request of the pool refused or held back for reason.
+// Refuse counts a request of the pool refused or held back for reason, and
+// asks for a status refresh.
 func (t *Tracker) Refuse(name, reason string) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	p := t.pools[name]
 	if p == nil {
+		t.mu.Unlock()
 		return
 	}
 	h := t.now().Unix() / 3600
@@ -112,6 +118,9 @@ func (t *Tracker) Refuse(name, reason string) {
 		c.hour, c.counts = h, map[string]int32{}
 	}
 	c.counts[reason]++
+	t.dirty = true
+	t.mu.Unlock()
+	t.notifyNow()
 }
 
 // Sample records the pool's state now: the devices its reservations hold,
@@ -149,6 +158,7 @@ func (t *Tracker) Sample(name string, inUse int, full bool, waiting int) float64
 	s := p.slot(minuteOf(at))
 	s.peak = max(s.peak, int32(inUse)) //nolint:gosec // G115: devices of one pool
 	p.sampled, p.last, p.inUse, p.full, p.waiting = true, at, inUse, full, waiting
+	t.dirty = true
 	return added
 }
 
@@ -181,20 +191,52 @@ func (t *Tracker) Gauges(name string) (Gauges, bool) {
 
 // Status returns the pool's status figures, computed at most once a minute
 // for every pool; nil for a pool that is not configured.
+// While it serves the last minute's figures and newer ones wait, it asks
+// once for a refresh (SetNotify) when the minute is over.
 func (t *Tracker) Status(name string) *v1alpha1.GPUPoolDemand {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	if t.pools[name] == nil {
+		t.mu.Unlock()
 		return nil
 	}
 	now := t.now()
-	if t.snap == nil || now.Sub(t.snapAt) >= t.every {
-		t.snapAt, t.snap = now, make(map[string]*v1alpha1.GPUPoolDemand, len(t.pools))
+	var wait time.Duration
+	switch age := now.Sub(t.snapAt); {
+	case t.snap == nil || age >= t.every:
+		t.snapAt, t.snap, t.dirty = now, make(map[string]*v1alpha1.GPUPoolDemand, len(t.pools)), false
 		for n, p := range t.pools {
 			t.snap[n] = p.status(now, t.since)
 		}
+	case t.dirty && !t.armed:
+		t.armed, wait = true, t.every-age
 	}
-	return t.snap[name].DeepCopy()
+	st := t.snap[name].DeepCopy()
+	t.mu.Unlock()
+	if wait > 0 {
+		t.after(wait, func() {
+			t.mu.Lock()
+			t.armed = false
+			t.mu.Unlock()
+			t.notifyNow()
+		})
+	}
+	return st
+}
+
+// SetNotify sets what asks for a status refresh: the sizes publisher.
+func (t *Tracker) SetNotify(f func()) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.notify = f
+}
+
+func (t *Tracker) notifyNow() {
+	t.mu.Lock()
+	f := t.notify
+	t.mu.Unlock()
+	if f != nil {
+		f()
+	}
 }
 
 func (p *pool) status(now, since time.Time) *v1alpha1.GPUPoolDemand {
@@ -231,10 +273,9 @@ func (p *pool) status(now, since time.Time) *v1alpha1.GPUPoolDemand {
 			full += float64(s.full)
 		}
 	}
-	if p.full { // still full: up to now
-		full += now.Sub(p.last).Seconds()
-	}
-	st.FullSeconds24h = int64(min(full, day.Seconds()))
+	// Whole minutes, up to the last sample: the status changes with a
+	// sample at most once a minute while the pool stays full.
+	st.FullSeconds24h = int64(min(full, day.Seconds())) / 60 * 60
 	return st
 }
 

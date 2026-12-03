@@ -292,6 +292,10 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 		return nil, err
 	}
 	testReconciler = r
+	// The demand status follows each publication, not once a minute: the
+	// tests read it at once, and a refresh due later would write a GPUPool
+	// in the middle of a test that expects no write.
+	demandFigures.Load().SetStatusEvery(0)
 	if err := r.SetupWithManager(mgr); err != nil {
 		return nil, err
 	}

@@ -317,6 +317,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	p.newPoolsDefault = tp.NewPoolsDefault
 	p.migMode = func() inventory.Mode { return tp.Settings().MIGMode }
 	tp.migModeChanged = p.Notify
+	demandFigures.Load().SetNotify(p.Notify)
 	if err := mgr.Add(p); err != nil {
 		return fmt.Errorf("add the sizes publisher: %w", err)
 	}

@@ -273,7 +273,8 @@ type GPUPoolDemand struct {
 	PeakInUse24h int32 `json:"peakInUse24h"`
 
 	// FullSeconds24h is how long, in seconds, the pool had no free device of
-	// any size it offers in the last 24 hours.
+	// any size it offers in the last 24 hours, in whole minutes, up to the
+	// controller's last look at the pool.
 	// +kubebuilder:validation:Minimum=0
 	FullSeconds24h int64 `json:"fullSeconds24h"`
 }

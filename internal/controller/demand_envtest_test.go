@@ -28,9 +28,6 @@ func labelledGauge(t *testing.T, name, labels string) (float64, bool) {
 // waiting one's time to Reserved is observed when a device frees up.
 func TestDemandFigures(t *testing.T) {
 	requirePoolBFree(t)
-	tracker := demandFigures.Load()
-	tracker.SetStatusEvery(0)
-	t.Cleanup(func() { tracker.SetStatusEvery(time.Minute) })
 	ns := newNamespace(t, true)
 	first := blockerClaim(t, ns, "blocker-0", "gpu-0-partition-0")
 	blockerClaim(t, ns, "blocker-1", "gpu-0-partition-1")
@@ -61,9 +58,9 @@ func TestDemandFigures(t *testing.T) {
 		return got == 1, fmt.Sprintf("%s{pool=%s,reason=UnknownSize} grew by %v, want 1", metricRequestsRejectedByPool, testPoolB, got)
 	})
 
-	waitGPUPool(t, testPoolB, "status.demand: one waiting, the pool full, UnknownSize refused", func(gp *v1alpha1.GPUPool) bool {
+	waitGPUPool(t, testPoolB, "status.demand: one waiting, UnknownSize refused", func(gp *v1alpha1.GPUPool) bool {
 		d := gp.Status.Demand
-		return d != nil && d.Waiting == 1 && d.FullSeconds24h > 0 &&
+		return d != nil && d.Waiting == 1 &&
 			slices.ContainsFunc(d.Refused24h, func(c v1alpha1.DemandReasonCount) bool {
 				return c.Reason == v1alpha1.ReasonUnknownSize && c.Count >= 1
 			})

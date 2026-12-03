@@ -83,9 +83,11 @@ func TestTrackerFullSeconds(t *testing.T) {
 	c.advance(time.Hour)
 	tr.Sample("a", 2, true, 0)
 	c.advance(30 * time.Second)
-	// Still full: the 30 s up to now count without a new sample.
-	if st := tr.Status("a"); st.FullSeconds24h != 120 {
-		t.Errorf("fullSeconds24h = %d, want 120", st.FullSeconds24h)
+	// Still full: the 30 s since the last sample count at the next one, and
+	// the status counts whole minutes, so that it changes only with a
+	// sample, a refusal or the window, and at most once a minute.
+	if st := tr.Status("a"); st.FullSeconds24h != 60 {
+		t.Errorf("fullSeconds24h = %d, want 60 (90 s in whole minutes)", st.FullSeconds24h)
 	}
 	if g := peaks(tr, "a"); g.FullSecondsTotal != 90 {
 		t.Errorf("FullSecondsTotal = %v, want 90 (the counter grows at samples)", g.FullSecondsTotal)
@@ -144,6 +146,42 @@ func TestTrackerStatusAtMostOnceAMinute(t *testing.T) {
 	c.advance(time.Second)
 	if st := tr.Status("a"); st.Waiting != 2 || st.PeakInUse24h != 4 || len(st.Refused24h) != 1 {
 		t.Errorf("Status after a minute = %+v, want waiting 2, peak 4, one reason", st)
+	}
+}
+
+// TestTrackerNotify: a refusal asks for a status refresh at once; a status
+// served from the last minute's figures while newer ones wait asks for one
+// when the minute is over, once.
+func TestTrackerNotify(t *testing.T) {
+	c := start()
+	tr := newTracker(c)
+	var notified int
+	var timers []time.Duration
+	var fire func()
+	tr.after = func(d time.Duration, f func()) { timers, fire = append(timers, d), f }
+	tr.SetNotify(func() { notified++ })
+	tr.Status("a")
+	tr.Refuse("a", v1alpha1.ReasonOverQuota)
+	if notified != 1 {
+		t.Fatalf("a refusal notified %d times, want 1", notified)
+	}
+	c.advance(20 * time.Second)
+	tr.Status("a")
+	tr.Status("b")
+	if len(timers) != 1 || timers[0] != 40*time.Second {
+		t.Fatalf("a stale status armed %v, want one timer of 40s", timers)
+	}
+	fire()
+	if notified != 2 {
+		t.Errorf("the timer notified %d times in all, want 2", notified)
+	}
+	c.advance(40 * time.Second)
+	if st := tr.Status("a"); len(st.Refused24h) != 1 {
+		t.Errorf("after the minute: %+v, want the refusal", st)
+	}
+	tr.Status("a")
+	if len(timers) != 1 {
+		t.Errorf("an up-to-date status armed a timer: %v", timers)
 	}
 }
 
