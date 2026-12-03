@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/sysns"
@@ -82,6 +83,8 @@ type Settings struct {
 	Reservation reservation.Settings
 	// ExpiryGrace nil leaves the controller's default (no argument).
 	ExpiryGrace *time.Duration
+	// BillingRetentionMonths is the params key billingRetentionMonths.
+	BillingRetentionMonths int32
 	// IdleThreshold is the params key idleThreshold, read live by the
 	// controller.
 	IdleThreshold       time.Duration
@@ -171,6 +174,10 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 	}
 	if spec.Idle.Threshold != nil {
 		s.IdleThreshold = spec.Idle.Threshold.Duration
+	}
+	s.BillingRetentionMonths = billing.DefaultRetentionMonths
+	if spec.Billing.RetentionMonths != nil {
+		s.BillingRetentionMonths = *spec.Billing.RetentionMonths
 	}
 	p := spec.Placement
 	if p.SerializePerPool != nil {
@@ -297,6 +304,9 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	}
 	if s.IdleThreshold < usage.MinThreshold || s.IdleThreshold > usage.MaxThreshold {
 		add("idle.threshold must be from %s to %s", formatDuration(usage.MinThreshold), formatDuration(usage.MaxThreshold))
+	}
+	if s.BillingRetentionMonths < billing.MinRetentionMonths || s.BillingRetentionMonths > billing.MaxRetentionMonths {
+		add("billing.retentionMonths must be from %d to %d", billing.MinRetentionMonths, billing.MaxRetentionMonths)
 	}
 	if s.Packing != "least-remaining" && s.Packing != "none" {
 		add("placement.packing %q must be least-remaining or none", s.Packing)
