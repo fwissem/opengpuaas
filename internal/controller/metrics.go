@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"context"
+	"errors"
 	"sync"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -8,6 +10,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/placement"
 )
@@ -58,6 +61,24 @@ const (
 	placementPreferred = "preferred"
 	placementFallback  = "fallback"
 	placementNone      = "none"
+
+	// The billing record's event counters (decision 16); the figures are in
+	// billing_metrics.go.
+	metricBillingRecordWrites    = "opengpuaas_billing_record_writes_total"
+	metricBillingWriteFailures   = "opengpuaas_billing_store_write_failures_total"
+	metricBillingRecordsRetired  = "opengpuaas_billing_records_retired_total"
+	metricBillingOrphansClosed   = "opengpuaas_billing_orphans_closed_total"
+	metricBillingSplitsExhausted = "opengpuaas_billing_splits_exhausted_total"
+
+	// Values of the result label of metricBillingRecordWrites.
+	writeOK       = "ok"
+	writeConflict = "conflict"
+	writeError    = "error"
+
+	// Values of the operation label of metricBillingWriteFailures.
+	opCreate = "create"
+	opUpdate = "update"
+	opDelete = "delete"
 )
 
 var (
@@ -148,6 +169,26 @@ var (
 		Name: metricBillingLedgerReady,
 		Help: "1 once the leader's billing ledger is rebuilt from the store, 0 while it is not (no retention run; the records are read by name).",
 	}, nil)
+	billingRecordWrites = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: metricBillingRecordWrites,
+		Help: "Put attempts of a billing record (GPUUsageRecord) by the controller, creates and updates (deletes are not counted here), by result: ok; conflict (changed since read: read again and retried once); error (the write failed, or the record was deleted since read).",
+	}, []string{"result"})
+	billingWriteFailures = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: metricBillingWriteFailures,
+		Help: "Writes of a billing record that failed, by operation (create, update, delete): a store that cannot be written. A conflict and a record deleted since read are not failures of the store.",
+	}, []string{"operation"})
+	billingRecordsRetired = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: metricBillingRecordsRetired,
+		Help: "Ended billing records the keeper deleted past the retention (billingRetentionMonths).",
+	})
+	billingOrphansClosed = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: metricBillingOrphansClosed,
+		Help: "Billing records the keeper closed as Orphaned, at the time it found them (an estimated end): their reservation went without its release.",
+	})
+	billingSplitsExhausted = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: metricBillingSplitsExhausted,
+		Help: "Billing records that ran out of intervals: their open interval records no further change of team, organisation, level, kind or price until it closes (SplitsExhausted).",
+	})
 )
 
 // rejectionReasons are the values of the reason label of metricRequestsRejected.
@@ -165,7 +206,8 @@ func init() {
 	metrics.Registry.MustRegister(poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength, fullCardOnlyCards,
 		expiryPodsStopped, expiryDeleted, idleReleased, poolInfo,
 		activitySourceUp, activitySourceInfo, activityPolls, activityPollDuration, activityDevicesUnmatched,
-		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors)
+		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors,
+		billingRecordWrites, billingWriteFailures, billingRecordsRetired, billingOrphansClosed, billingSplitsExhausted)
 	// Every reason starts at zero, so a rate is defined before the first refusal.
 	for _, r := range rejectionReasons {
 		requestsRejected.WithLabelValues(r)
@@ -281,7 +323,56 @@ func MetricNames() []string {
 		metricActivitySourceUp, metricActivitySourceInfo, metricActivityPolls, metricActivityDevicesUnmatched,
 		metricActivityPollDuration + "_bucket", metricActivityPollDuration + "_sum", metricActivityPollDuration + "_count",
 		metricBillingHoldNotRecorded, metricBillingStoreUnwritable, metricBillingLedgerReady, metricBillingUpdateErrors,
+		metricBillingReservedGBHours, metricBillingReservedCardHours, metricBillingCostUnits, metricBillingUnpricedGBHours,
+		metricBillingUsedGPUHours, metricBillingNamespaceGBHours, metricBillingNamespaceCost, metricBillingOpenIntervals,
+		metricBillingRecords,
+		metricBillingRecordWrites, metricBillingWriteFailures, metricBillingRecordsRetired, metricBillingOrphansClosed,
+		metricBillingSplitsExhausted,
 	}
+}
+
+// initBillingMetrics starts the billing write counters at zero, with
+// billing on.
+func initBillingMetrics() {
+	for _, r := range []string{writeOK, writeConflict, writeError} {
+		billingRecordWrites.WithLabelValues(r)
+	}
+	for _, op := range []string{opCreate, opUpdate, opDelete} {
+		billingWriteFailures.WithLabelValues(op)
+	}
+}
+
+// countedStore counts the writes of the billing records it passes on.
+type countedStore struct{ billing.Store }
+
+// Put implements billing.Store.
+func (s countedStore) Put(ctx context.Context, r billing.Record) (billing.Record, error) {
+	out, err := s.Store.Put(ctx, r)
+	op := opUpdate
+	if r.Version == "" {
+		op = opCreate
+	}
+	switch {
+	case err == nil:
+		billingRecordWrites.WithLabelValues(writeOK).Inc()
+	case errors.Is(err, billing.ErrGone): // deleted since read: no store failure
+		billingRecordWrites.WithLabelValues(writeError).Inc()
+	case errors.Is(err, billing.ErrConflict):
+		billingRecordWrites.WithLabelValues(writeConflict).Inc()
+	default:
+		billingRecordWrites.WithLabelValues(writeError).Inc()
+		billingWriteFailures.WithLabelValues(op).Inc()
+	}
+	return out, err
+}
+
+// Delete implements billing.Store.
+func (s countedStore) Delete(ctx context.Context, r billing.Record) error {
+	err := s.Store.Delete(ctx, r)
+	if err != nil && !errors.Is(err, billing.ErrConflict) {
+		billingWriteFailures.WithLabelValues(opDelete).Inc()
+	}
+	return err
 }
 
 // initActivityMetrics records the source the controller runs with and, with

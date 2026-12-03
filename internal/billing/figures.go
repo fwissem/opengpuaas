@@ -38,6 +38,11 @@ type Line struct {
 // GBHours are the reserved GiB-hours.
 func (l Line) GBHours() *big.Rat { return new(big.Rat).SetFrac(l.ByteSeconds, byteSecPerGB) }
 
+// UnpricedGBHours are the GiB-hours of the intervals with no weight.
+func (l Line) UnpricedGBHours() *big.Rat {
+	return new(big.Rat).SetFrac(l.UnpricedByteSeconds, byteSecPerGB)
+}
+
 // CardHours are the reserved card-hours.
 func (l Line) CardHours() *big.Rat { return new(big.Rat).SetFrac(l.CardSeconds, secondsPerH) }
 

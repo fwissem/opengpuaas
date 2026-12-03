@@ -6,10 +6,14 @@ import (
 	"context"
 	"fmt"
 	"math/big"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	dto "github.com/prometheus/client_model/go"
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -113,6 +117,55 @@ func TestBillingRecordLifecycle(t *testing.T) {
 			t.Errorf("GB-hours %v, want 20 x %d / 3600 = %s", lines, secs, want.FloatString(6))
 		}
 	}
+}
+
+// TestBillingMetricsAgree: once a reservation's record has ended, the
+// controller's opengpuaas_billing_reserved_gb_hours gauge of its team (the
+// namespace's own) and month equals the record's GB-hours.
+func TestBillingMetricsAgree(t *testing.T) {
+	ns, ga, _ := reservedFor(t, "billing-metrics")
+	waitForRecord(t, ga, "one open interval", func(r billing.Record) bool { return len(r.Intervals) == 1 && r.Intervals[0].Open() })
+	if err := k8sClient.Delete(opContext(t), ga); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	rec := waitForRecord(t, ga, "the record ended", func(r billing.Record) bool { return r.Ended() })
+	iv := rec.Intervals[0]
+	m := billing.MonthOf(iv.Start)
+	if m != billing.MonthOf(iv.End) {
+		t.Skipf("the interval %s - %s crosses a month boundary", iv.Start, iv.End)
+	}
+	lines := billing.Figures([]billing.Record{rec}, m, time.Now(), func(billing.Key) billing.Key { return billing.Key{} })
+	if len(lines) != 1 {
+		t.Fatalf("figures of the record: %+v", lines)
+	}
+	want, _ := lines[0].GBHours().Float64()
+
+	token := serviceAccountToken(t, ns, "billing-metrics-reader")
+	bindMetricsReader(t, ns, "billing-metrics-reader")
+	ca := serviceCA(t)
+	ep := metricsEndpoints[0]
+	addr := portForward(t, ep.service, ep.port)
+	var got float64
+	poll(t, 2*time.Minute, "the team's reserved GB-hours", func(context.Context) (bool, string) {
+		code, body := metricsGet(t, ca, ep.service, addr, token)
+		if code != http.StatusOK {
+			return false, fmt.Sprintf("status %d", code)
+		}
+		parser := expfmt.NewTextParser(model.UTF8Validation)
+		families, err := parser.TextToMetricFamilies(strings.NewReader(body))
+		if err != nil {
+			return false, "parse: " + err.Error()
+		}
+		got = 0
+		n := 0
+		for _, s := range families["opengpuaas_billing_reserved_gb_hours"].GetMetric() {
+			if findSeries(&dto.MetricFamily{Metric: []*dto.Metric{s}}, map[string]string{"team": ns, "month": m.String()}) != nil {
+				got += s.GetGauge().GetValue()
+				n++
+			}
+		}
+		return n > 0 && got == want, fmt.Sprintf("%d series, %g GB-hours, want %g", n, got, want)
+	})
 }
 
 // TestBillingTeamMove: a namespace relabelled to another team by a cluster
