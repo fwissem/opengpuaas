@@ -91,9 +91,15 @@ spec:
             # device is on one node, so without this the pod can never be placed
             # there. Empty here: the development cluster's nodes are not tainted.
             # The policy controller-restrictions-pods lists the same keys
-            # (variable allocationPodTolerationKeys). Keep this entry last, at
+            # (variable allocationPodTolerationKeys). Keep this entry at
             # index 15: the example overlay patches it by position.
             - --allocation-pod-tolerations=
+            # Device attributes of static MIG: a device's type (gpu, mig) and
+            # a MIG device's card. The NVIDIA driver's names, which the
+            # simulated driver's static mode publishes too. Added last: the
+            # entries the overlays patch by position keep their places.
+            - --type-attribute=type
+            - --parent-attribute=parentUUID
           ports:
             - name: metrics
               containerPort: 8443

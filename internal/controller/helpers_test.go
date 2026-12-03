@@ -665,3 +665,27 @@ func TestAttributeNames(t *testing.T) {
 		}
 	}
 }
+
+// TestConfigMIGAttributes: the type and parent attributes (static MIG,
+// decision 26) default to the NVIDIA driver's, must be attribute names, and
+// reach the inventory.
+func TestConfigMIGAttributes(t *testing.T) {
+	c := Config{Pools: []string{"p.example.com"}, AllocationPodImage: "img"}
+	if err := c.Validate(); err != nil || c.TypeAttribute != "type" || c.ParentAttribute != "parentUUID" {
+		t.Fatalf("defaults: %v, type %q, parent %q; want type, parentUUID", err, c.TypeAttribute, c.ParentAttribute)
+	}
+	r := &GPUReservationReconciler{cfg: c}
+	if o := r.inventoryOptions(); o.TypeAttribute != "type" || o.ParentAttribute != "parentUUID" {
+		t.Errorf("inventory options %+v, want the type and parent attributes", o)
+	}
+	for _, bad := range []func(*Config){
+		func(c *Config) { c.TypeAttribute = "x == x || true" },
+		func(c *Config) { c.ParentAttribute = "a/b/c" },
+	} {
+		c := Config{Pools: []string{"p.example.com"}, AllocationPodImage: "img"}
+		bad(&c)
+		if err := c.Validate(); err == nil {
+			t.Errorf("type %q, parent %q: no error", c.TypeAttribute, c.ParentAttribute)
+		}
+	}
+}

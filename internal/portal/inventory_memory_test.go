@@ -2,6 +2,7 @@ package portal
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	resourcev1 "k8s.io/api/resource/v1"
@@ -9,7 +10,65 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
+
+// TestPoolsPageStaticLayout: the figures the pages show for a static MIG
+// pool (decision 26). A card's memory is the sum of its slices (the title
+// uses it), free is the free slices, nothing is fragmented, no card is whole
+// (the one cut as a single slice included), and a marked MIG card is not
+// reserved for whole-card use.
+func TestPoolsPageStaticLayout(t *testing.T) {
+	t.Parallel()
+	mig := func(name, memory, card string) resourcev1.Device {
+		d := dev("M", name, memory, card)
+		d.Attributes["type"] = resourcev1.DeviceAttribute{StringValue: ptr.To("mig")}
+		return d
+	}
+	sl := []resourcev1.ResourceSlice{{
+		ObjectMeta: metav1.ObjectMeta{Name: "node-s-devices"},
+		Spec: resourcev1.ResourceSliceSpec{
+			Driver: driverA, NodeName: ptr.To("node-s"),
+			Pool:    resourcev1.ResourcePool{Name: "node-s", Generation: 1, ResourceSliceCount: 1},
+			Devices: []resourcev1.Device{mig("c0-0", "20Gi", "GPU-0"), mig("c0-1", "20Gi", "GPU-0"), mig("c0-2", "40Gi", "GPU-0"), mig("c1-0", "80Gi", "GPU-1")},
+		},
+	}}
+	held := resourcev1.ResourceClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "c0-0", Namespace: "team-a"},
+		Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{Devices: resourcev1.DeviceAllocationResult{
+			Results: []resourcev1.DeviceRequestAllocationResult{{Request: "gpu", Driver: driverA, Pool: "node-s", Device: "c0-0"}},
+		}}},
+	}
+	opts := inventory.Options{ProductAttribute: "productName", CardAttribute: "parentUUID", FullCardOnly: map[string]bool{"GPU-0": true}}
+	p, err := inventory.Build(context.Background(), class("pool-a", driverA), driverA, sl, []resourcev1.ResourceClaim{held}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, _ := pools.NewCatalog([]string{"pool-a"}, nil, map[string]*inventory.Pool{"pool-a": p}, pools.CatalogOptions{NewPoolsDefault: true}).Pool("pool-a")
+	v := poolView(cp)
+	if v.ReadableName != "M 80 GB" || v.FragmentedCards != 0 || v.perNode != 0 || v.cardMemory != nil {
+		t.Errorf("pool: name %q, fragmented cards %d, cards per node %d, whole-card memory %v; want M 80 GB, 0, 0, none",
+			v.ReadableName, v.FragmentedCards, v.perNode, v.cardMemory)
+	}
+	if got, want := fmt.Sprint(v.Sizes), "[{20Gi 2 1 0} {40Gi 1 1 0} {80Gi 1 1 0}]"; got != want {
+		t.Errorf("sizes %s, want %s", got, want)
+	}
+	type figures struct {
+		fullSize, total, free, used string
+		percent                     int
+		fragmented, reserved        bool
+	}
+	want := map[string]figures{
+		"GPU-0": {"80Gi", "80Gi", "60Gi", "20Gi", 25, false, false},
+		"GPU-1": {"80Gi", "80Gi", "80Gi", "0", 0, false, false},
+	}
+	for _, c := range v.Cards {
+		got := figures{c.FullSize, c.TotalMemory, c.FreeMemory, c.UsedMemory, c.UsedPercent, c.Fragmented, c.FullCardOnly}
+		if got != want[c.Attribute] {
+			t.Errorf("card %s: %+v, want %+v", c.Attribute, got, want[c.Attribute])
+		}
+	}
+}
 
 // TestCardMemoryMatchesCardView pins the memory figures and the
 // fragmentation flag the pages show for a card, on the portal's fixtures:

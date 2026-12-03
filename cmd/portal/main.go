@@ -95,6 +95,8 @@ func parseFlags(fs *flag.FlagSet, args []string) (portal.Config, error) {
 	pools := fs.String("pools", "", "Comma-separated DeviceClass names of the GPU pools to show, the same as the controller's --pools. Required.")
 	fs.StringVar(&cfg.ProductAttribute, "product-attribute", cfg.ProductAttribute, "Device attribute holding the product name, as the controller's --product-attribute.")
 	fs.StringVar(&cfg.CardAttribute, "card-attribute", cfg.CardAttribute, "Device attribute identifying the parent card, as the controller's --card-attribute.")
+	fs.StringVar(&cfg.TypeAttribute, "type-attribute", cfg.TypeAttribute, "Device attribute holding a device's type (gpu or mig), as the controller's --type-attribute. Empty: type.")
+	fs.StringVar(&cfg.ParentAttribute, "parent-attribute", cfg.ParentAttribute, "Device attribute naming the card of a MIG device, as the controller's --parent-attribute. Empty: parentUUID.")
 	policyParams := fs.String("policy-params", controller.DefaultPolicyParams, "Namespace/name of the policy parameter ConfigMap, read (never written) for the new-pools default and the Timed default and maximum of each service level. "+
 		"Empty: not read. "+
 		"If the portal may not read it, the page says so.")
@@ -224,7 +226,8 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 		"metricsBindAddress", cfg.MetricsAddr, "metricsTLS", cfg.MetricsTLSCertFile != "", "userHeader", cfg.UserHeader,
 		"tokenHeader", cfg.TokenHeader, "requiredTokenScopes", cfg.RequiredScopes, "acceptBearer", cfg.AcceptBearer, "oauthClient", cfg.OAuthClient, "identityCacheTTL", cfg.IdentityCacheTTL.String(), "adminClusterRole", cfg.AdminClusterRole, "sarCacheTTL", cfg.SARCacheTTL.String(),
 		"namespaceConcurrency", cfg.NamespaceConcurrency, "requestTimeout", cfg.RequestTimeout.String(),
-		"pools", cfg.Pools, "productAttribute", cfg.ProductAttribute, "cardAttribute", cfg.CardAttribute, "policyParams", cfg.PolicyParams.String(),
+		"pools", cfg.Pools, "productAttribute", cfg.ProductAttribute, "cardAttribute", cfg.CardAttribute,
+		"typeAttribute", cfg.TypeAttribute, "parentAttribute", cfg.ParentAttribute, "policyParams", cfg.PolicyParams.String(),
 		"publicURL", cfg.PublicURL)
 
 	errCh := make(chan error, len(servers))

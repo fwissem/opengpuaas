@@ -191,7 +191,8 @@ func NewInventory(reader client.Reader, cfg Config, log *slog.Logger, now func()
 	return &Inventory{
 		reader: reader,
 		pools:  slices.Clone(cfg.Pools),
-		opts:   inventory.Options{ProductAttribute: cfg.ProductAttribute, CardAttribute: cfg.CardAttribute},
+		opts: inventory.Options{ProductAttribute: cfg.ProductAttribute, CardAttribute: cfg.CardAttribute,
+			TypeAttribute: cfg.TypeAttribute, ParentAttribute: cfg.ParentAttribute},
 		params: cfg.PolicyParams,
 		log:    log,
 		now:    now,

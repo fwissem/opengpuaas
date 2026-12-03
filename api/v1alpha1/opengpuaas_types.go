@@ -262,6 +262,19 @@ type OpenGPUaaSAttributes struct {
 	// +kubebuilder:validation:MaxLength=128
 	// +kubebuilder:validation:Pattern=`^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$`
 	Card string `json:"card,omitempty"`
+	// Type is the attribute holding a device's type: gpu for a whole card,
+	// mig for a pre-cut MIG slice (static MIG).
+	// +optional
+	// +kubebuilder:default=type
+	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:Pattern=`^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$`
+	Type string `json:"type,omitempty"`
+	// Parent is the attribute naming the card of a MIG device (static MIG).
+	// +optional
+	// +kubebuilder:default=parentUUID
+	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:Pattern=`^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$`
+	Parent string `json:"parent,omitempty"`
 	// Position is the attribute giving a device's position on its card.
 	// Unset: partition; empty: no position attribute.
 	// +optional
