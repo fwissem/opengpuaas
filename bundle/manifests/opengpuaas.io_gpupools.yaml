@@ -163,6 +163,45 @@ spec:
                 - Sliced
                 - WholeCard
                 type: string
+              pricing:
+                description: |-
+                  Pricing are the pool's weights, each from its date. An hour is priced
+                  at the weight in force at that hour; see status.appliedPricing.
+                items:
+                  description: |-
+                    PriceWeight prices an hour of the pool from From, in cost units: the
+                    product never handles money. At least one of the two costs is set. On a
+                    whole-card pool the card weight applies when set, else the GB weight.
+                  properties:
+                    costPerCardHour:
+                      description: CostPerCardHour is the cost units of a whole card
+                        held for an hour.
+                      maxLength: 16
+                      pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
+                      type: string
+                    costPerGBHour:
+                      description: CostPerGBHour is the cost units of a GiB held for
+                        an hour.
+                      maxLength: 16
+                      pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
+                      type: string
+                    from:
+                      description: |-
+                        From is when the weight applies, RFC 3339 UTC; the portal offers only
+                        midnight UTC of a later day.
+                      format: date-time
+                      type: string
+                  required:
+                  - from
+                  type: object
+                  x-kubernetes-validations:
+                  - message: set costPerGBHour, costPerCardHour or both
+                    rule: has(self.costPerGBHour) || has(self.costPerCardHour)
+                maxItems: 32
+                type: array
+                x-kubernetes-list-map-keys:
+                - from
+                x-kubernetes-list-type: map
               teamQuota:
                 allOf:
                 - pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
@@ -213,6 +252,48 @@ spec:
               GPUPoolStatus is written only by the controller, from the ResourceSlices
               (Rule 2) and the spec.
             properties:
+              appliedPricing:
+                description: |-
+                  AppliedPricing are the weights of spec.pricing as the controller
+                  applied them; an entry is frozen once effective.
+                items:
+                  description: AppliedPriceWeight is a weight as the controller applied
+                    it.
+                  properties:
+                    costPerCardHour:
+                      description: CostPerCardHour is the cost units of a whole card
+                        held for an hour.
+                      maxLength: 16
+                      pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
+                      type: string
+                    costPerGBHour:
+                      description: CostPerGBHour is the cost units of a GiB held for
+                        an hour.
+                      maxLength: 16
+                      pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
+                      type: string
+                    effectiveFrom:
+                      description: |-
+                        EffectiveFrom is the later of from and the time the controller first
+                        saw the entry, so that a change never rewrites the past.
+                      format: date-time
+                      type: string
+                    from:
+                      description: |-
+                        From is when the weight applies, RFC 3339 UTC; the portal offers only
+                        midnight UTC of a later day.
+                      format: date-time
+                      type: string
+                  required:
+                  - effectiveFrom
+                  - from
+                  type: object
+                  x-kubernetes-validations:
+                  - message: set costPerGBHour, costPerCardHour or both
+                    rule: has(self.costPerGBHour) || has(self.costPerCardHour)
+                maxItems: 64
+                type: array
+                x-kubernetes-list-type: atomic
               cardMemory:
                 anyOf:
                 - type: integer
@@ -238,7 +319,7 @@ spec:
               conditions:
                 description: |-
                   Conditions: DeviceClassFound, SlicesSeen, Listed, SharingSafe,
-                  MIGModeMismatch.
+                  MIGModeMismatch, PricingApplied.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

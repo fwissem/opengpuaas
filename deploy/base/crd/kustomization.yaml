@@ -4,3 +4,4 @@ resources:
   - opengpuaas.io_gpureservations.yaml
   - opengpuaas.io_gpupools.yaml
   - opengpuaas.io_gputeams.yaml
+  - opengpuaas.io_gpuusagerecords.yaml

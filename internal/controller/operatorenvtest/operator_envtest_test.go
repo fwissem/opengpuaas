@@ -573,6 +573,7 @@ func levelsNamed(names ...string) []v1alpha1.ServiceLevel {
 func TestSpecMarkersMirrorValidate(t *testing.T) {
 	dur := func(d time.Duration) *metav1.Duration { return &metav1.Duration{Duration: d} }
 	str := func(s string) *string { return &s }
+	months := func(m int32) *int32 { return &m }
 	digest := "@sha256:" + strings.Repeat("a", 64)
 	cases := []struct {
 		name    string
@@ -623,6 +624,10 @@ func TestSpecMarkersMirrorValidate(t *testing.T) {
 			s.MIG = v1alpha1.OpenGPUaaSMIG{Mode: "Dynamic", TechnologyPreviewAcknowledged: true}
 		}, false},
 		{"Static MIG", func(s *v1alpha1.OpenGPUaaSSpec) { s.MIG.Mode = "Static" }, false},
+		{"billing retention of 1 month", func(s *v1alpha1.OpenGPUaaSSpec) { s.Billing.RetentionMonths = months(1) }, true},
+		{"billing retention of 121 months", func(s *v1alpha1.OpenGPUaaSSpec) { s.Billing.RetentionMonths = months(121) }, true},
+		{"billing retention of 2 months", func(s *v1alpha1.OpenGPUaaSSpec) { s.Billing.RetentionMonths = months(2) }, false},
+		{"billing retention of 120 months", func(s *v1alpha1.OpenGPUaaSSpec) { s.Billing.RetentionMonths = months(120) }, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

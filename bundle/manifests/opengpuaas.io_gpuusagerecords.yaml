@@ -1,0 +1,266 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: gpuusagerecords.opengpuaas.io
+spec:
+  group: opengpuaas.io
+  names:
+    kind: GPUUsageRecord
+    listKind: GPUUsageRecordList
+    plural: gpuusagerecords
+    shortNames:
+    - gpuur
+    singular: gpuusagerecord
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.reservation.namespace
+      name: Namespace
+      type: string
+    - jsonPath: .spec.reservation.name
+      name: Reservation
+      type: string
+    - jsonPath: .spec.pool
+      name: Pool
+      type: string
+    - jsonPath: .spec.memory
+      name: Memory
+      type: string
+    - jsonPath: .spec.cards
+      name: Cards
+      type: integer
+    - jsonPath: .spec.endReason
+      name: Ended
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          GPUUsageRecord is the billing record of one reservation (decision 16): the
+          stretches of time it held GPU memory or cards, each with what it was billed
+          as. It lives in the application namespace, is named after the
+          reservation's UID, has no owner (it outlives the reservation) and is
+          written only by the controller. No status: the whole object is the record.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: 'GPUUsageRecordSpec is the whole record: it has no status.'
+            properties:
+              cards:
+                description: Cards is the number of whole cards held; absent on a
+                  sliced pool.
+                format: int32
+                maximum: 8
+                minimum: 0
+                type: integer
+              endReason:
+                description: EndReason is how the reservation ended; absent while
+                  it exists.
+                enum:
+                - Expired
+                - IdleReleased
+                - Deleted
+                - Orphaned
+                type: string
+              intervals:
+                description: |-
+                  Intervals are the stretches billed, oldest first. A closed interval
+                  never changes and none is ever removed. A record exists only once the
+                  reservation has held a GPU, so it has at least one.
+                items:
+                  description: |-
+                    UsageInterval is one stretch with fixed attributes. A closed interval never
+                    changes: the rule binds every writer, cluster administrators included.
+                  properties:
+                    closeReason:
+                      description: CloseReason is why the interval closed.
+                      enum:
+                      - TeamChanged
+                      - OrganisationChanged
+                      - LevelChanged
+                      - KindChanged
+                      - PriceChanged
+                      - Released
+                      - AllocationLost
+                      - Orphaned
+                      - SplitsExhausted
+                      type: string
+                    costPerCardHour:
+                      maxLength: 16
+                      pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
+                      type: string
+                    costPerGBHour:
+                      description: |-
+                        CostPerGBHour, CostPerCardHour and PriceFrom are the pool's weights in
+                        force (from GPUPool status.appliedPricing) and since when; absent: not
+                        priced.
+                      maxLength: 16
+                      pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
+                      type: string
+                    end:
+                      description: End is absent while the interval is open.
+                      format: date-time
+                      type: string
+                    gpuSecondsAtEnd:
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    gpuSecondsAtStart:
+                      description: |-
+                        GPUSecondsAtStart and GPUSecondsAtEnd are status.usage.gpuSeconds at
+                        the start and at the end, best effort; absent: not measured. A split
+                        dated in the past carries the counter read when it was written, so the
+                        activity up to then goes to the earlier interval: an approximation.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    kind:
+                      description: Kind is Timed, or Lifetime while the Lifetime is
+                        active.
+                      enum:
+                      - Timed
+                      - Lifetime
+                      type: string
+                    level:
+                      maxLength: 63
+                      type: string
+                    organisation:
+                      maxLength: 63
+                      type: string
+                    priceFrom:
+                      format: date-time
+                      type: string
+                    start:
+                      format: date-time
+                      type: string
+                    team:
+                      description: |-
+                        Team, Organisation (absent when the organisation key is off) and Level
+                        are the namespace's labels as the controller saw them.
+                      maxLength: 63
+                      type: string
+                  required:
+                  - kind
+                  - start
+                  - team
+                  type: object
+                  x-kubernetes-validations:
+                  - message: a closed interval is final
+                    rule: '!has(oldSelf.end) || self == oldSelf'
+                  - message: end is not before start
+                    rule: '!has(self.end) || self.end >= self.start'
+                maxItems: 128
+                minItems: 1
+                type: array
+                x-kubernetes-list-map-keys:
+                - start
+                x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: an interval is never removed
+                  rule: oldSelf.all(o, self.exists(n, n.start == o.start))
+                - message: at most one open interval
+                  rule: self.filter(i, !has(i.end)).size() <= 1
+              memory:
+                anyOf:
+                - type: integer
+                - type: string
+                description: |-
+                  Memory is the GPU memory held: spec.memory on a sliced pool, the cards
+                  times the card memory the claim was made for on a whole-card pool.
+                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                x-kubernetes-int-or-string: true
+                x-kubernetes-validations:
+                - message: memory is immutable
+                  rule: self == oldSelf
+              model:
+                description: Model is the device's product (status.model) at the first
+                  interval.
+                maxLength: 64
+                type: string
+              pool:
+                description: Pool is the reservation's pool.
+                maxLength: 253
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: pool is immutable
+                  rule: self == oldSelf
+              quotaTeam:
+                description: |-
+                  QuotaTeam is status.team, the team the reservation counts against for
+                  quota. Each interval carries the team billed at that time.
+                maxLength: 63
+                type: string
+              reservation:
+                description: Reservation is the reservation the record bills.
+                properties:
+                  name:
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  namespace:
+                    maxLength: 63
+                    minLength: 1
+                    type: string
+                  uid:
+                    description: |-
+                      UID is a type that holds unique ID values, including UUIDs.  Because we
+                      don't ONLY use UUIDs, this is an alias to string.  Being a type captures
+                      intent and helps make sure that UIDs and names do not get conflated.
+                    maxLength: 36
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                - namespace
+                - uid
+                type: object
+                x-kubernetes-validations:
+                - message: reservation is immutable
+                  rule: self == oldSelf
+            required:
+            - intervals
+            - memory
+            - pool
+            - reservation
+            type: object
+            x-kubernetes-validations:
+            - message: a record's end reason is final
+              rule: '!has(oldSelf.endReason) || (has(self.endReason) && self.endReason
+                == oldSelf.endReason)'
+            - message: an ended record has no open interval
+              rule: '!has(self.endReason) || self.intervals.all(i, has(i.end))'
+            - message: model, cards and quotaTeam are immutable
+              rule: has(self.model) == has(oldSelf.model) && (!has(self.model) ||
+                self.model == oldSelf.model) && has(self.cards) == has(oldSelf.cards)
+                && (!has(self.cards) || self.cards == oldSelf.cards) && has(self.quotaTeam)
+                == has(oldSelf.quotaTeam) && (!has(self.quotaTeam) || self.quotaTeam
+                == oldSelf.quotaTeam)
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}
