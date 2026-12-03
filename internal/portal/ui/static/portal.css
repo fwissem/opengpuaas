@@ -355,6 +355,11 @@ input[type="number"] { width: 6em; }
   color: var(--pf-t--global--text--color--regular);
 }
 .seg-gone { border: var(--pf-t--global--border--width--strong) dashed var(--pf-t--global--border--color--status--danger--default); color: var(--pf-t--global--text--color--regular); }
+.seg-unhealthy {
+  border: var(--pf-t--global--border--width--strong) solid var(--pf-t--global--border--color--status--danger--default);
+  background: repeating-linear-gradient(45deg, var(--pf-t--global--border--color--status--danger--default) 0 2px, transparent 2px 8px);
+  color: var(--pf-t--global--text--color--regular);
+}
 .bar-row > td { padding-top: 0; border-top: 0; }
 .bar-note { margin: var(--pf-t--global--spacer--xs) 0 0; }
 

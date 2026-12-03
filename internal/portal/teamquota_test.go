@@ -673,7 +673,7 @@ func TestRenewRefusedWhilePoolAccessOrQuotaHoldsIt(t *testing.T) {
 // the same words; True again shows nothing.
 func TestNamespacesShowsDeviceNotPublished(t *testing.T) {
 	t.Parallel()
-	const gone = "the slice SIM-A-80GB #1, 20 GB slice is no longer published by the driver (an administrator changed the card's layout); " +
+	const gone = "the slice SIM-A-80GB #1, 20 GB slice is no longer published by the driver (a re-cut or a card fault); " +
 		"the reservation is kept and counted until you delete it; reserve again for a new slice"
 	s := quotaFixture(t)
 	ga := idleAssignment(s, "team-b", "gone")
@@ -712,6 +712,63 @@ func TestNamespacesShowsDeviceNotPublished(t *testing.T) {
 		!strings.Contains(block, `action="/namespaces/team-b/assignments/gone/extend"`) ||
 		!strings.Contains(block, `action="/namespaces/team-b/assignments/gone/lifetime"`) {
 		t.Errorf("a slice published again is still held:\n%s", block)
+	}
+}
+
+// TestNamespacesShowsCardUnhealthy (Part B, card health): a reservation whose
+// card the driver reports unhealthy (CardHealthy False) shows the "Card
+// unhealthy" chip and the condition's message on My namespaces, offers
+// neither Extend nor Renew but keeps Release, and a renewal POSTed by hand
+// is refused with the same words. Gone is said once, by DevicePublished's
+// words; recovered shows nothing.
+func TestNamespacesShowsCardUnhealthy(t *testing.T) {
+	t.Parallel()
+	const sick = "the card of SIM-A-80GB #1, 20 GB slice is unhealthy (memory errors); the reservation keeps running and is counted " +
+		"until you delete it; it cannot be renewed while the card is unhealthy; reserve again for a healthy card"
+	const chip = `<span class="label label-red">Card unhealthy</span>`
+	s := quotaFixture(t)
+	ga := idleAssignment(s, "team-b", "sick")
+	ga.Status.Conditions = append(ga.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionCardHealthy,
+		Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonCardMemoryErrors, Message: sick})
+	s.kube.put(ga)
+	block := assignmentOf(t, namespacesBody(t, s), "team-b", "sick")
+	if !strings.Contains(block, chip) || !strings.Contains(textOf(block), "cannot be renewed: "+sick+".") {
+		t.Errorf("no chip or banner of the unhealthy card:\n%s", block)
+	}
+	for _, action := range []string{"extend", "renew"} {
+		if strings.Contains(block, `action="/namespaces/team-b/assignments/sick/`+action+`"`) {
+			t.Errorf("%s offered on an unhealthy card", action)
+		}
+	}
+	if !strings.Contains(block, `action="/namespaces/team-b/assignments/sick/release"`) {
+		t.Error("Release withdrawn")
+	}
+	ga = s.kube.get("team-b", "sick")
+	rec := s.postForm(t, "/namespaces/team-b/assignments/sick/renew", "alice", renewForm(ga, "2h"), true)
+	if got := textOf(rec.Body.String()); rec.Code != http.StatusConflict || !strings.Contains(got, sick) {
+		t.Errorf("renew: %d %s", rec.Code, got)
+	}
+
+	// Gone: the card condition says Gone and DevicePublished says why, once.
+	const gone = "the slice SIM-A-80GB #1, 20 GB slice is no longer published by the driver (a re-cut or a card fault); " +
+		"the reservation is kept and counted until you delete it; reserve again for a new slice"
+	ga.Status.Conditions[len(ga.Status.Conditions)-1].Reason, ga.Status.Conditions[len(ga.Status.Conditions)-1].Message = v1alpha1.ReasonCardGone, "gone words"
+	ga.Status.Conditions = append(ga.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionDevicePublished,
+		Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonDeviceNotPublished, Message: gone})
+	s.kube.put(ga)
+	block = assignmentOf(t, namespacesBody(t, s), "team-b", "sick")
+	if text := textOf(block); strings.Count(text, gone) != 1 || strings.Contains(text, "gone words") || !strings.Contains(block, chip) {
+		t.Errorf("a gone slice is not said once, by its own words:\n%s", text)
+	}
+
+	ga.Status.Conditions = ga.Status.Conditions[:len(ga.Status.Conditions)-1]
+	ga.Status.Conditions[len(ga.Status.Conditions)-1] = metav1.Condition{Type: v1alpha1.ConditionCardHealthy,
+		Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonCardRecovered, Message: "the card is healthy again"}
+	s.kube.put(ga)
+	block = assignmentOf(t, namespacesBody(t, s), "team-b", "sick")
+	if strings.Contains(block, chip) || strings.Contains(block, "unhealthy") ||
+		!strings.Contains(block, `action="/namespaces/team-b/assignments/sick/extend"`) {
+		t.Errorf("a recovered card is still held:\n%s", block)
 	}
 }
 

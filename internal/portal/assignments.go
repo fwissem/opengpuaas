@@ -95,8 +95,12 @@ type AssignmentView struct {
 	// renewed.
 	Notice string `json:"notice,omitempty"`
 	// Holds are the banners of a renewal held back by the pool's access or
-	// the team's quota (conditions PoolAccess and WithinQuota).
+	// the team's quota (conditions PoolAccess and WithinQuota), a slice no
+	// longer published (DevicePublished) or an unhealthy card (CardHealthy).
 	Holds []string `json:"holds,omitempty"`
+	// CardUnhealthy tells that the driver reports the reservation's card
+	// unhealthy or no longer publishes its device (CardHealthy False).
+	CardUnhealthy bool `json:"cardUnhealthy,omitempty"`
 	// AccessWithdrawn is why the assignment lost its team access, in a few
 	// words, and Team the team it was admitted in (status.team).
 	AccessWithdrawn string `json:"accessWithdrawn,omitempty"`
@@ -487,6 +491,7 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 		v.Notice = "The team access cannot be checked now; renewal held"
 	}
 	v.Holds = renewalHolds(a, v.ExpiresText)
+	v.CardUnhealthy = meta.IsStatusConditionFalse(a.Status.Conditions, v1alpha1.ConditionCardHealthy)
 	var current time.Duration
 	if a.Spec.Duration != nil {
 		current = a.Spec.Duration.Duration

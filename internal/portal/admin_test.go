@@ -935,6 +935,8 @@ func TestAdminProblem(t *testing.T) {
 		mismatch = cond(v1alpha1.ConditionReserved, "False", v1alpha1.ReasonMIGModeMismatch)
 		poolMode = cond(v1alpha1.ConditionReserved, "False", v1alpha1.ReasonPoolModeMismatch)
 		overCap  = cond(v1alpha1.ConditionWithinQuota, "False", v1alpha1.ReasonOverQuota)
+		sick     = cond(v1alpha1.ConditionCardHealthy, "False", v1alpha1.ReasonCardMemoryErrors)
+		healed   = cond(v1alpha1.ConditionCardHealthy, "True", v1alpha1.ReasonCardRecovered)
 	)
 	idle := &UsageView{State: usageIdle, Label: "Idle for 6 h"}
 	release := &UsageView{State: usageIdle, Label: "Idle for 25 h", ReleaseIn: "23 h"}
@@ -955,6 +957,10 @@ func TestAdminProblem(t *testing.T) {
 		{name: "no level refused", conds: []metav1.Condition{refused}, want: "No level"},
 		{name: "no team label over all", conds: []metav1.Condition{noTeam, mismatch, noLevel, overCap}, usage: release, want: "No team label"},
 		{name: "team switched off", conds: []metav1.Condition{teamOff, overCap}, want: "No team access"},
+		// Card health comes right after the level (Part B).
+		{name: "card unhealthy over mismatch", conds: []metav1.Condition{sick, mismatch, overCap}, usage: release, want: "Card unhealthy"},
+		{name: "no level over card unhealthy", conds: []metav1.Condition{sick, noLevel}, want: "No level"},
+		{name: "a recovered card is no problem", conds: []metav1.Condition{healed}, want: ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -26,7 +26,8 @@
         <th scope="row">Card #{{.Card.Number}}
           <details><summary>Identity</summary><code>{{with .Card}}{{if .Attribute}}{{.Attribute}}{{else}}{{.ID}}{{end}}{{end}}</code></details>
           {{if .PartlyUsed}}<br><span class="label label-orange">Partly used</span>{{else if not .Card.BusyDevices}}<br><span class="label label-green">Whole</span>{{else}}<br><span class="label">Full</span>{{end}}
-          {{if .Card.FullCardOnly}}<span class="label label-purple">Whole card only</span>{{end}}</th>
+          {{if .Card.FullCardOnly}}<span class="label label-purple">Whole card only</span>{{end}}
+          {{if .Card.Health}}<span class="label label-red">Unhealthy: {{.Card.Health}}</span>{{end}}</th>
         <td class="num">{{.Card.BusyDevices}} of {{.Card.TotalDevices}}</td>
         <td>{{if .Card.TotalMemory}}{{.Card.UsedMemory}} of {{.Card.TotalMemory}}{{else}}<span class="muted">-</span>{{end}}</td>
         <td>{{range $i, $s := .Shapes}}{{if $i}}, {{end}}{{$s.Memory}} &times;{{$s.Free}}{{if $s.Held}} <span class="muted">(+{{$s.Held}} held)</span>{{end}}{{else}}<span class="muted">none</span>{{end}}</td>
