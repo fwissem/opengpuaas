@@ -122,8 +122,8 @@ type Config struct {
 	// does not stop the portal: writes answer 503 and pages say why, reads
 	// keep working.
 	PublicURL string
-	// DocsURL is the https URL of the full user guide, shown on the Help
-	// page. Empty: the page says the guide ships with the release.
+	// DocsURL is the https URL where the same user guide is published,
+	// linked from the Help page. Empty: no link.
 	DocsURL string
 }
 
