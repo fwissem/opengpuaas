@@ -64,6 +64,34 @@ func (l *Ledger) Forget(uid types.UID) {
 	delete(l.records, uid)
 }
 
+// Totals are the figures of the month of now and of the one before, open
+// intervals up to now, grouped by group: what the billing metrics serve. A
+// closed month's lines change only when a record is forgotten.
+func (l *Ledger) Totals(now time.Time, group func(Key) Key) map[Month][]Line {
+	l.mu.RLock()
+	rs := make([]Record, 0, len(l.records))
+	for _, r := range l.records {
+		rs = append(rs, r) // read outside the lock: Set replaces a record, never changes one in place
+	}
+	l.mu.RUnlock()
+	cur := MonthOf(now)
+	prev := cur.Prev()
+	return map[Month][]Line{prev: Figures(rs, prev, now, group), cur: Figures(rs, cur, now, group)}
+}
+
+// Open counts the records with an open interval, by pool.
+func (l *Ledger) Open() map[string]int {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	out := map[string]int{}
+	for _, r := range l.records {
+		if r.open() >= 0 {
+			out[r.Pool]++
+		}
+	}
+	return out
+}
+
 // Set stores a copy of r, as written to the store.
 func (l *Ledger) Set(r Record) {
 	l.mu.Lock()

@@ -144,6 +144,41 @@ func (s *CRStore) Delete(ctx context.Context, r Record) error {
 	return nil
 }
 
+// Count counts the records of the namespace not ended and those ended, from
+// their metadata only: the records not ended (one per live reservation) are
+// paged through; the total is one item and the API server's count of the
+// rest. The two reads are not atomic, so ended is never below zero.
+func (s *CRStore) Count(ctx context.Context) (open, ended int, err error) {
+	gvk := v1alpha1.GroupVersion.WithKind("GPUUsageRecordList")
+	sel := labels.NewSelector().Add(mustRequirement(LabelEndMonth, selection.Equals, EndMonthOpen))
+	opts := []client.ListOption{client.InNamespace(s.Namespace), client.MatchingLabelsSelector{Selector: sel}, client.Limit(listPage)}
+	for {
+		list := &metav1.PartialObjectMetadataList{}
+		list.SetGroupVersionKind(gvk)
+		if err := s.Reader.List(ctx, list, opts...); err != nil {
+			return 0, 0, fmt.Errorf("count the billing records not ended: %w", err)
+		}
+		open += len(list.Items)
+		if list.Continue == "" {
+			break
+		}
+		opts = append(opts[:3], client.Continue(list.Continue))
+	}
+	list := &metav1.PartialObjectMetadataList{}
+	list.SetGroupVersionKind(gvk)
+	if err := s.Reader.List(ctx, list, client.InNamespace(s.Namespace), client.Limit(1)); err != nil {
+		return 0, 0, fmt.Errorf("count the billing records: %w", err)
+	}
+	total := len(list.Items)
+	switch {
+	case list.RemainingItemCount != nil:
+		total += int(*list.RemainingItemCount)
+	case list.Continue != "":
+		return 0, 0, errors.New("count the billing records: the API server gave no count")
+	}
+	return open, max(total-open, 0), nil
+}
+
 func (s *CRStore) now() time.Time {
 	if s.Now != nil {
 		return s.Now()

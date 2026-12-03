@@ -68,6 +68,28 @@ func TestMemoryListNotEnded(t *testing.T) {
 	}
 }
 
+// TestMemoryCount: the records not ended (closed intervals included) and
+// those ended.
+func TestMemoryCount(t *testing.T) {
+	ctx := context.Background()
+	var m Memory
+	if open, ended, err := m.Count(ctx); open != 0 || ended != 0 || err != nil {
+		t.Errorf("empty: %d open, %d ended, %v", open, ended, err)
+	}
+	ended := closedRecord("ended", "ns-a", gi, 0, redAttrs(), t0, t0.Add(time.Hour))
+	ended.EndReason = v1alpha1.UsageEndDeleted
+	closed := closedRecord("closed", "ns-a", gi, 0, redAttrs(), t0, t0.Add(time.Hour))
+	closed.Intervals[0].CloseReason = v1alpha1.UsageCloseAllocationLost
+	for _, r := range []Record{ended, closed, opened(t)} {
+		if _, err := m.Put(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if open, ended, err := m.Count(ctx); open != 2 || ended != 1 || err != nil {
+		t.Errorf("%d open, %d ended, %v; want 2 and 1", open, ended, err)
+	}
+}
+
 func TestMemoryListAndDelete(t *testing.T) {
 	ctx := context.Background()
 	var m Memory

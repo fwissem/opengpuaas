@@ -77,6 +77,20 @@ func (m *Memory) Delete(_ context.Context, r Record) error {
 	return nil
 }
 
+// Count counts the records not ended and those ended.
+func (m *Memory) Count(context.Context) (open, ended int, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.records {
+		if r.Ended() {
+			ended++
+		} else {
+			open++
+		}
+	}
+	return open, ended, nil
+}
+
 // clone copies the record's intervals, so that no caller shares them.
 func clone(r Record) Record {
 	r.Intervals = slices.Clone(r.Intervals)
