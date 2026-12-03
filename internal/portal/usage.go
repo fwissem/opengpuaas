@@ -106,20 +106,21 @@ func (u *UsageView) figures(a *v1alpha1.GPUReservation, st *v1alpha1.GPUReservat
 			reserved = "1 whole card"
 		}
 	}
-	active := st.LastActivity != nil
+	active := !st.LastActivity.IsZero()
 	hint := a.Spec.Memory != nil && active && st.SuggestedSize != nil
-	switch {
-	case !active:
-		u.Figures = "Reserved " + reserved + ", no GPU activity yet"
-	case st.PeakMemory == nil:
-		u.Figures = "Reserved " + reserved
-	default:
+	// The peak shows whenever it is known: memory held without compute is
+	// not activity (O3), so only the hint waits for activity (O9).
+	u.Figures = "Reserved " + reserved
+	if st.PeakMemory != nil {
 		peak := pools.MemoryLabel(*st.PeakMemory)
-		u.Figures = "Reserved " + reserved + ", peak " + peak
+		u.Figures += ", peak " + peak
 		u.PeakOfReserved = peak + " / " + reserved
 		if a.Spec.Memory == nil {
 			u.Figures += " across the cards"
 		}
+	}
+	if !active {
+		u.Figures += ", no GPU activity yet"
 	}
 	if hint {
 		u.Figures += ": a " + pools.MemoryLabel(*st.SuggestedSize) + " slice would fit"
@@ -191,9 +192,10 @@ func (u *UsageView) state(lifetime, ended bool, now time.Time) {
 	u.StateText, u.StateClass = "Release at "+u.ReleaseAt.Format(timeFormat), "label-red"
 }
 
-// utcTime is t in UTC, nil when unset.
+// utcTime is t in UTC, nil when unset or zero (only a hand-written status
+// has a zero time).
 func utcTime(t *metav1.Time) *time.Time {
-	if t == nil {
+	if t.IsZero() {
 		return nil
 	}
 	u := t.UTC()
@@ -242,12 +244,12 @@ func usageSortKey(ga *v1alpha1.GPUReservation, column string) (key float64, ok b
 		}
 		return float64(*u.AverageGPUPercent), true
 	case sortActivity:
-		if u == nil || u.LastActivity == nil {
+		if u == nil || u.LastActivity.IsZero() {
 			return 0, false
 		}
 		return float64(u.LastActivity.Unix()), true
 	case sortSuggested:
-		if u == nil || u.SuggestedSize == nil || u.LastActivity == nil || ga.Spec.Memory == nil {
+		if u == nil || u.SuggestedSize == nil || u.LastActivity.IsZero() || ga.Spec.Memory == nil {
 			return 0, false
 		}
 		return float64(u.SuggestedSize.Value()), true
@@ -271,9 +273,9 @@ func stateSortKey(ga *v1alpha1.GPUReservation) (float64, bool) {
 		return 0, true
 	case c.Status != metav1.ConditionTrue:
 		return 3 * rank, true
-	case u != nil && u.ReleaseAt != nil && running && !reservation.LifetimeActive(ga):
+	case u != nil && !u.ReleaseAt.IsZero() && running && !reservation.LifetimeActive(ga):
 		return 2*rank + float64(u.ReleaseAt.Unix()), true
-	case u != nil && u.IdleSince != nil:
+	case u != nil && !u.IdleSince.IsZero():
 		return rank + float64(u.IdleSince.Unix()), true
 	}
 	return rank, true

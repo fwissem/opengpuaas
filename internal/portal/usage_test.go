@@ -2,9 +2,11 @@ package portal
 
 import (
 	"encoding/json"
+	"fmt"
 	"html"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -53,6 +55,12 @@ func usageFixture(s testServer) (scheduled, awaiting time.Time) {
 	// shows none even if one were there.
 	s.kube.put(withUsage(timed("fresh"), v1alpha1.GPUReservationUsage{SuggestedSize: sliceOf("10Gi")}, metav1.ConditionFalse))
 
+	// Memory held, never computed (O3: not activity): the peak shows, the
+	// hint does not (O9).
+	s.kube.put(withUsage(timed("held"), v1alpha1.GPUReservationUsage{
+		PeakGPUPercent: ptr.To[int32](0), AverageGPUPercent: ptr.To[int32](0), PeakMemory: sliceOf("12Gi"), SuggestedSize: sliceOf("20Gi"),
+	}, metav1.ConditionFalse))
+
 	idle := figures
 	idle.LastActivity, idle.IdleSince = at(s, -6*time.Hour), at(s, -6*time.Hour)
 	s.kube.put(withUsage(timed("idle"), idle, metav1.ConditionTrue))
@@ -73,7 +81,10 @@ func usageFixture(s testServer) (scheduled, awaiting time.Time) {
 	s.kube.put(withUsage(pending, pendingUsage, metav1.ConditionTrue))
 
 	lifetime := lifetimeRequest(s, "lifetime", &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "admin"}, v1alpha1.ReasonLifetimeActive)
-	s.kube.put(withUsage(lifetime, idle, metav1.ConditionTrue))
+	// Idle longer than "idle": the State sort puts it first among the idle.
+	lifetimeUsage := idle
+	lifetimeUsage.IdleSince = at(s, -8*time.Hour)
+	s.kube.put(withUsage(lifetime, lifetimeUsage, metav1.ConditionTrue))
 
 	whole := timed("whole")
 	whole.Spec.Memory, whole.Spec.Cards = nil, ptr.To[int32](2)
@@ -107,6 +118,7 @@ func TestNamespacesUsage(t *testing.T) {
 		{name: "active", want: []string{"Reserved 80 GB, peak 9.6 GB: a 20 GB slice would fit", "GPU use: peak 35 %, average 6 %", "last activity 2 h ago"},
 			lack: []string{"Idle for", "Usage unknown", "will be released"}},
 		{name: "fresh", want: []string{"Reserved 20 GB, no GPU activity yet"}, lack: []string{"would fit", "Idle for", "last activity"}},
+		{name: "held", want: []string{"Reserved 20 GB, peak 12 GB, no GPU activity yet"}, lack: []string{"would fit", "last activity"}},
 		{name: "idle", want: []string{`<span class="label label-yellow">Idle for 6 h</span>`, "last activity 6 h ago"},
 			lack: []string{"will be released", never}},
 		{name: "scheduled", want: []string{`<span class="label label-yellow">Idle for 25 h</span>`,
@@ -115,7 +127,7 @@ func TestNamespacesUsage(t *testing.T) {
 			lack: []string{"Idle for"}},
 		{name: "pending", want: []string{"Lifetime requested", `<span class="label label-yellow">Idle for 25 h</span>`, banner(-25*time.Hour, awaiting, "22 h")},
 			lack: []string{never}},
-		{name: "lifetime", want: []string{`<span class="label label-yellow">Idle for 6 h</span>`, never}, lack: []string{"will be released"}},
+		{name: "lifetime", want: []string{`<span class="label label-yellow">Idle for 8 h</span>`, never}, lack: []string{"will be released"}},
 		{name: "whole", want: []string{"Reserved 2 whole cards, peak 133 GB across the cards", "GPU use: peak 35 %, average 6 %"},
 			lack: []string{"would fit"}},
 		{name: "unmeasured", lack: []string{"GPU use", "Reserved 20 GB", "Idle for", "Usage unknown", "last activity"}},
@@ -142,12 +154,16 @@ func TestNamespacesUsage(t *testing.T) {
 	t.Run("banner at the top", func(t *testing.T) {
 		t.Parallel()
 		top := html.UnescapeString(body[:strings.Index(body, `<section class="card"`)])
-		for _, w := range []string{banner(-25*time.Hour, scheduled, "23 h"), banner(-25*time.Hour, awaiting, "22 h"),
-			// html/template encodes the slash; browsers decode the fragment.
-			`href="#team-b%2fscheduled"`, `href="#team-b%2fpending"`} {
+		// html/template encodes the slash; browsers decode the fragment.
+		for _, w := range []string{`<a href="#team-b%2fscheduled">team-b/scheduled</a>: ` + banner(-25*time.Hour, scheduled, "23 h"),
+			`<a href="#team-b%2fpending">team-b/pending</a>: ` + banner(-25*time.Hour, awaiting, "22 h")} {
 			if !strings.Contains(top, w) {
 				t.Errorf("the top of the page lacks %q:\n%s", w, top)
 			}
+		}
+		// The countdown once per warning (L5).
+		if n := strings.Count(top, "(in 23 h)"); n != 1 || strings.Contains(top, "will be released in") {
+			t.Errorf("the countdown is said %d times:\n%s", n, top)
 		}
 	})
 }
@@ -196,7 +212,7 @@ func TestAssignmentsAPIUsage(t *testing.T) {
 // adminRowIDs are the anchors of the Admin table's rows, in order.
 func adminRowIDs(body string) []string {
 	var ids []string
-	for _, m := range regexp.MustCompile(`<tr id="(team-[a-z]/[a-z-]+)">`).FindAllStringSubmatch(body, -1) {
+	for _, m := range regexp.MustCompile(`<tr id="(team-[a-z]/[a-z0-9-]+)">`).FindAllStringSubmatch(body, -1) {
 		ids = append(ids, m[1])
 	}
 	return ids
@@ -235,11 +251,12 @@ func TestAdminUsageColumns(t *testing.T) {
 	}{
 		{name: "active", want: []string{"9.6 GB / 80 GB", "6 % / 35 %", "2 h ago", "Active", "A 20 GB slice"}},
 		{name: "fresh", want: []string{"never", "Active", "No hint before any activity"}},
+		{name: "held", want: []string{"12 GB / 20 GB", "0 % / 0 %", "never", "No hint before any activity"}},
 		{name: "idle", want: []string{"Idle for 6 h", "6 h ago", "A 20 GB slice"}},
 		{name: "scheduled", want: []string{"Release at " + scheduled.Format(timeFormat), "Idle for 25 h, in 23 h"}},
 		{name: "unknown", want: []string{"Unknown since " + now.Add(-95*time.Minute).UTC().Format(timeFormat)}},
 		{name: "pending", want: []string{"Release at "}},
-		{name: "lifetime", want: []string{"Idle for 6 h", "Never released"}},
+		{name: "lifetime", want: []string{"Idle for 8 h", "Never released"}},
 		{name: "whole", want: []string{"133 GB / 2 whole cards", "Whole cards: not resized"}},
 		{name: "unmeasured", want: []string{"Not measured"}},
 	}
@@ -267,13 +284,15 @@ func TestAdminUsageSort(t *testing.T) {
 		name, query string
 		want        []string
 	}{
-		{name: "default by name", query: "", want: []string{"active", "fresh", "idle", "lifetime", "pending", "scheduled", "unknown", "unmeasured", "whole"}},
-		{name: "state", query: "?sort=state", want: []string{"active", "fresh", "whole", "idle", "lifetime", "pending", "scheduled", "unknown", "unmeasured"}},
-		{name: "state reversed", query: "?sort=-state", want: []string{"unknown", "scheduled", "pending", "idle", "lifetime", "active", "fresh", "whole", "unmeasured"}},
-		{name: "peak of reserved", query: "?sort=peak", want: []string{"active", "idle", "lifetime", "pending", "scheduled", "unknown", "fresh", "unmeasured", "whole"}},
-		{name: "last activity", query: "?sort=activity", want: []string{"idle", "lifetime", "pending", "scheduled", "active", "unknown", "whole", "fresh", "unmeasured"}},
-		{name: "suggested", query: "?sort=suggested", want: []string{"active", "idle", "lifetime", "pending", "scheduled", "unknown", "fresh", "unmeasured", "whole"}},
-		{name: "use", query: "?sort=use", want: []string{"active", "idle", "lifetime", "pending", "scheduled", "unknown", "whole", "fresh", "unmeasured"}},
+		{name: "default by name", query: "", want: []string{"active", "fresh", "held", "idle", "lifetime", "pending", "scheduled", "unknown", "unmeasured", "whole"}},
+		// Idle longest first: lifetime (8 h) before idle (6 h).
+		{name: "state", query: "?sort=state", want: []string{"active", "fresh", "held", "whole", "lifetime", "idle", "pending", "scheduled", "unknown", "unmeasured"}},
+		{name: "state reversed", query: "?sort=-state", want: []string{"unknown", "scheduled", "pending", "idle", "lifetime", "active", "fresh", "held", "whole", "unmeasured"}},
+		// held shows its peak (M1), so it sorts by it.
+		{name: "peak of reserved", query: "?sort=peak", want: []string{"active", "idle", "lifetime", "pending", "scheduled", "unknown", "held", "fresh", "unmeasured", "whole"}},
+		{name: "last activity", query: "?sort=activity", want: []string{"idle", "lifetime", "pending", "scheduled", "active", "unknown", "whole", "fresh", "held", "unmeasured"}},
+		{name: "suggested", query: "?sort=suggested", want: []string{"active", "idle", "lifetime", "pending", "scheduled", "unknown", "fresh", "held", "unmeasured", "whole"}},
+		{name: "use", query: "?sort=use", want: []string{"held", "active", "idle", "lifetime", "pending", "scheduled", "unknown", "whole", "fresh", "unmeasured"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -300,10 +319,77 @@ func TestAdminUsageSort(t *testing.T) {
 	t.Run("unknown sort", func(t *testing.T) {
 		t.Parallel()
 		body := s.do("GET", "/admin?sort=bogus", "root").Body.String()
-		if !strings.Contains(body, "The sort is not a column; it is ignored.") || adminRowIDs(body)[0] != "team-b/active" {
-			t.Errorf("an unknown sort: %v", adminRowIDs(body))
+		ids := adminRowIDs(body)
+		if !strings.Contains(body, "The sort is not a column; it is ignored.") || len(ids) == 0 || ids[0] != "team-b/active" {
+			t.Errorf("an unknown sort: %v", ids)
 		}
 	})
+}
+
+// TestAdminUsageSortBeforeCap: with more rows than the cap, the sort picks
+// the rows shown; the cap warning names the order, and the Filter form keeps
+// the sort.
+func TestAdminUsageSortBeforeCap(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	for i := range adminTableCap + 5 {
+		s.kube.put(reservedAssignment("team-b", fmt.Sprintf("a-%03d", i), now.Add(-time.Hour), now.Add(time.Hour)))
+	}
+	// Last by name, first by State: shown only when the sort runs first.
+	s.kube.put(withUsage(reservedAssignment("team-b", "zz-active", now.Add(-time.Hour), now.Add(time.Hour)),
+		v1alpha1.GPUReservationUsage{LastActivity: at(s, -time.Minute)}, metav1.ConditionFalse))
+
+	byName := s.do("GET", "/admin", "root").Body.String()
+	if ids := adminRowIDs(byName); len(ids) != adminTableCap || slices.Contains(ids, "team-b/zz-active") {
+		t.Errorf("by name: %d rows, zz-active shown %v", len(ids), slices.Contains(ids, "team-b/zz-active"))
+	}
+	if !strings.Contains(byName, fmt.Sprintf("The table shows the first %d assignments, by namespace and name", adminTableCap)) {
+		t.Error("the cap warning does not name the order by name")
+	}
+	sorted := s.do("GET", "/admin?sort=state", "root").Body.String()
+	if ids := adminRowIDs(sorted); len(ids) != adminTableCap || ids[0] != "team-b/zz-active" {
+		t.Errorf("by state: %d rows, first %v", len(ids), ids[:min(len(ids), 1)])
+	}
+	for _, w := range []string{fmt.Sprintf("The table shows the first %d assignments, in the order of the sorted column", adminTableCap),
+		`<input type="hidden" name="sort" value="state">`} {
+		if !strings.Contains(sorted, w) {
+			t.Errorf("sorted page lacks %s", w)
+		}
+	}
+}
+
+// TestNamespacesUsageEdges: an ended row (expired, or being released) gets
+// no release warning even with releaseAt; Unknown without a date; zero
+// times in the status show no date (L6).
+func TestNamespacesUsageEdges(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	scheduled := v1alpha1.GPUReservationUsage{IdleSince: at(s, -25*time.Hour), ReleaseAt: at(s, time.Hour), LastActivity: at(s, -25*time.Hour)}
+	expired := reservedAssignment("team-b", "expired", now.Add(-2*time.Hour), now.Add(-time.Hour))
+	expired.Status.Phase = v1alpha1.PhaseExpired
+	s.kube.put(withUsage(expired, scheduled, metav1.ConditionTrue))
+	deleting := reservedAssignment("team-b", "deleting", now.Add(-2*time.Hour), now.Add(time.Hour))
+	deleting.DeletionTimestamp = &metav1.Time{Time: now}
+	s.kube.put(withUsage(deleting, scheduled, metav1.ConditionTrue))
+	s.kube.put(withUsage(reservedAssignment("team-b", "nodate", now.Add(-time.Hour), now.Add(time.Hour)),
+		v1alpha1.GPUReservationUsage{}, metav1.ConditionUnknown))
+	zero := &metav1.Time{}
+	s.kube.put(withUsage(reservedAssignment("team-b", "zero", now.Add(-time.Hour), now.Add(time.Hour)),
+		v1alpha1.GPUReservationUsage{IdleSince: zero, ReleaseAt: zero, LastActivity: zero, UnknownSince: zero}, metav1.ConditionTrue))
+	body := namespacesBody(t, s)
+	if strings.Contains(body, "This reservation will be released at") {
+		t.Errorf("an ended or zero-dated row is warned:\n%s", body)
+	}
+	if block := assignmentOf(t, body, "team-b", "nodate"); !strings.Contains(block, `<span class="label">Usage unknown</span>`) {
+		t.Errorf("unknown without a date:\n%s", block)
+	}
+	block := assignmentOf(t, body, "team-b", "zero")
+	if !strings.Contains(block, `<span class="label label-yellow">Idle</span>`) || strings.Contains(block, "0001") ||
+		strings.Contains(block, "106751") || strings.Contains(block, "last activity") {
+		t.Errorf("zero times:\n%s", block)
+	}
 }
 
 // TestSettingsIdleLines (design §3.4, §4; decision 19): the idle settings

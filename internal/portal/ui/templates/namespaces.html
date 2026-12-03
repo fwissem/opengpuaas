@@ -5,7 +5,7 @@
   <p class="muted">The GPU assignments, and your team's GPU quota, of the namespaces you can deploy to (or only view).
     {{if .NS.AnyWritable}}<a href="/assign">Assign a GPU to a namespace</a>{{end}}</p>
 </div>
-{{range .NS.Releases}}<div class="alert alert-danger" role="alert"><a href="#{{.Anchor}}">{{.Namespace}}/{{.Name}}</a> will be released in {{.Usage.ReleaseIn}}. {{.Usage.Banner}}</div>
+{{range .NS.Releases}}<div class="alert alert-danger" role="alert"><a href="#{{.Anchor}}">{{.Namespace}}/{{.Name}}</a>: {{.Usage.Banner}}</div>
 {{end}}
 {{$csrf := .CSRF}}{{$field := .CSRFField}}
 {{range .NS.Namespaces}}{{$ns := .}}

@@ -13,7 +13,7 @@
     <h2>Assignments</h2>
     <span class="muted">Showing {{len .Assignments}} of {{.Matching}}{{if ne .Matching .Total}} matching the filters ({{.Total}} in all){{end}}</span>
   </div>
-  {{if .Capped}}<div class="alert alert-warning" role="status">The table shows the first {{.TableCap}} assignments, by namespace and name: filter by namespace or phase to see the others.</div>{{end}}
+  {{if .Capped}}<div class="alert alert-warning" role="status">The table shows the first {{.TableCap}} assignments, {{if .Sort}}in the order of the sorted column{{else}}by namespace and name{{end}}: filter by namespace or phase to see the others.</div>{{end}}
   <form method="get" action="/admin" class="filters">
     <label for="filter-namespace">Namespace</label>
     <select id="filter-namespace" name="namespace">
@@ -25,6 +25,7 @@
       <option value="">All</option>
       {{$ph := .Phase}}{{range .Phases}}<option value="{{.}}"{{if eq . $ph}} selected{{end}}>{{.}}</option>{{end}}
     </select>
+    {{with .Sort}}<input type="hidden" name="sort" value="{{.}}">{{end}}
     <button type="submit" class="btn btn-secondary">Filter</button>
   </form>
   <table class="table table-compact">
