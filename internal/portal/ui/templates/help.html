@@ -1,31 +1,12 @@
 {{define "title"}}Help - OpenGPUaaS{{end}}
 {{define "content"}}
 <div class="page-header">
-  <h1>How to get GPU access</h1>
-  <p class="muted">A short summary of how the portal hands out GPU slices.</p>
+  <h1>{{.Guide.Title}}</h1>
+  <p class="muted">How to get a GPU for your namespace, use it, and give it back.</p>
 </div>
-<section class="card">
-  <ol class="steps">
-    <li><strong>Namespace.</strong> A cluster administrator gives your namespace a team (its team label); a namespace without one gets no GPU. You also need the right to create pods in it.</li>
-    <li><strong>Pools and quota.</strong> Your team may use the pools an administrator marked as default and those granted to it, up to the quota set for the team; My namespaces shows what is left. A pool switched off for your team is listed but cannot be chosen.</li>
-    <li><strong>Request.</strong> On <a href="/assign">Assign</a>, choose the namespace, the pool, a slice size and a duration. See what is free in the <a href="/inventory">Inventory</a>.</li>
-    <li><strong>Use.</strong> When the assignment is Reserved, name its claim in your pod (the page shows a snippet with your values):
-<div class="code-block">
-<pre class="snippet" id="help-snippet">spec:
-  resourceClaims:
-    - name: gpu
-      resourceClaimName: gpur-&lt;assignment name&gt;
-  containers:
-    - name: main
-      resources:
-        claims:
-          - name: gpu</pre>
-<button type="button" class="btn btn-link" data-copy="help-snippet" hidden>Copy</button>
-</div></li>
-    <li><strong>Extend or release.</strong> On <a href="/namespaces">My namespaces</a>, extend by whole days before the end date, up to your namespace's service level maximum, or release the slice when you are done. Request Lifetime asks an administrator to make it never expire; until approved it runs to its end date. An expired assignment keeps running until its deletion date, shown on the page (three days after the expiry unless the administrator set another grace); on that date the controller stops the pods that still use its claim and deletes the assignment, unless you extend it first.</li>
-    <li><strong>Who to ask.</strong> For a namespace, ask your cluster administrator; for a pool or a quota, ask your portal administrator.</li>
-  </ol>
-  {{with .Help}}{{if .DocsURL}}<p><a href="{{.DocsURL}}">Full user guide</a></p>
-  {{else}}<p class="muted">The full guide ships with the release under docs/user-guide.md.</p>{{end}}{{end}}
+<section class="card guide">
+{{.Guide.Body}}
+{{with .Help}}{{if .DocsURL}}<p><a href="{{.DocsURL}}">Full user guide</a></p>
+{{else}}<p class="muted">This page is docs/user-guide.md of the release.</p>{{end}}{{end}}
 </section>
 {{end}}

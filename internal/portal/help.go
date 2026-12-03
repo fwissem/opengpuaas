@@ -3,16 +3,39 @@ package portal
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/portal/ui"
 )
 
-// routeHelp is the Help page: a short summary of how GPU access works, for
-// every signed-in user. It holds no script.
+// routeHelp is the Help page, the user manual rendered from
+// docs/user-guide.md, for every signed-in user. It holds no script.
 const routeHelp = "/help"
+
+// routeAdminGuide is the Admin view's Guide, rendered from
+// docs/admin-guide.md; administrators only, like every Admin route.
+const routeAdminGuide = "/admin/guide"
+
+// The two guides, rendered once from the copies embedded in the binary: no
+// file is read from disk and nothing is fetched.
+var (
+	userGuide  = sync.OnceValue(func() *guide { return embeddedGuide("user-guide.md", "help") })
+	adminGuide = sync.OnceValue(func() *guide { return embeddedGuide("admin-guide.md", "guide") })
+)
+
+func embeddedGuide(name, prefix string) *guide {
+	src, err := fs.ReadFile(ui.Docs(), name)
+	if err != nil {
+		panic(err) // the file is embedded
+	}
+	g := renderGuide(string(src), prefix)
+	return &g
+}
 
 // helpPage is the data of the Help page.
 type helpPage struct {
@@ -50,5 +73,17 @@ func (s *Server) handleHelpPage(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("admin check failed", "user", id.User, "error", err)
 	}
 	docs, _ := ParseDocsURL(s.cfg.DocsURL)
-	s.render(w, r, "help", pageData{User: id.User, Admin: admin, Active: "help", Help: &helpPage{DocsURL: docs}})
+	s.render(w, r, "help", pageData{User: id.User, Admin: admin, Active: "help", Help: &helpPage{DocsURL: docs}, Guide: userGuide()})
+}
+
+// handleAdminGuidePage is GET /admin/guide (route has checked the
+// administrator).
+func (s *Server) handleAdminGuidePage(w http.ResponseWriter, r *http.Request) {
+	id, _ := auth.FromContext(r.Context())
+	data, ok := s.adminPage(w, r, id, "guide")
+	if !ok {
+		return
+	}
+	data.Guide = adminGuide()
+	s.render(w, r, "admin_guide", data)
 }

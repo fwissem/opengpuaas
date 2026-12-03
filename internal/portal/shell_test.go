@@ -308,6 +308,7 @@ var adminTabs = []struct{ name, href string }{
 	{"Approvals", "/admin/approvals"},
 	{"Fragmentation", "/admin/fragmentation"},
 	{"Billing", "/admin/billing"},
+	{"Guide", "/admin/guide"},
 }
 
 var (
@@ -337,6 +338,7 @@ func TestAdminNavIsPatternFlyTabs(t *testing.T) {
 		{"/admin/settings", 4, false},
 		{"/admin/approvals", 5, true},
 		{"/admin/fragmentation", 6, false},
+		{"/admin/guide", 8, false},
 		{"/admin/billing", 7, false},
 	}
 	for _, page := range pages {

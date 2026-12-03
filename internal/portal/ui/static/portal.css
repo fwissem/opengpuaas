@@ -240,6 +240,34 @@ input[type="number"] { width: 6em; }
 .steps { margin: 0 0 var(--pf-t--global--spacer--md); padding-inline-start: var(--pf-t--global--spacer--xl); }
 .steps li + li { margin-block-start: var(--pf-t--global--spacer--md); }
 
+/* The guides (Help and the Admin Guide), rendered from docs/*.md: text set
+   for reading, a rule above each section, the contents in columns. */
+.guide > p, .guide li { max-width: 48rem; }
+.guide > p, .guide > ul, .guide > .code-block, .guide > .table-scroll { margin-block: 0 var(--pf-t--global--spacer--md); }
+.guide ol.steps { list-style: decimal; }
+.guide ul { list-style: disc; margin-inline-start: 0; padding-inline-start: var(--pf-t--global--spacer--xl); }
+.guide ul li + li { margin-block-start: var(--pf-t--global--spacer--xs); }
+.guide li .code-block { margin-block-start: var(--pf-t--global--spacer--sm); }
+.guide h2, .guide h3, .guide h4 { scroll-margin-block-start: var(--pf-t--global--spacer--lg); }
+.guide h2 {
+  margin-block: var(--pf-t--global--spacer--xl) var(--pf-t--global--spacer--md);
+  padding-block-start: var(--pf-t--global--spacer--lg);
+  border-block-start: var(--pf-t--global--border--width--regular) solid var(--pf-t--global--border--color--subtle);
+}
+.guide > h2:first-child { margin-block-start: 0; padding-block-start: 0; border: 0; }
+.guide h3 { font-size: var(--pf-t--global--font--size--md); margin-block-start: var(--pf-t--global--spacer--lg); }
+.guide h4 { margin-block: var(--pf-t--global--spacer--md) var(--pf-t--global--spacer--sm); }
+.guide code { overflow-wrap: anywhere; }
+.toc {
+  margin-block-end: var(--pf-t--global--spacer--lg);
+  padding: var(--pf-t--global--spacer--md) var(--pf-t--global--spacer--lg);
+  background: var(--pf-t--global--background--color--secondary--default);
+  border-radius: var(--pf-t--global--border--radius--small);
+}
+.guide .toc-title { margin: 0 0 var(--pf-t--global--spacer--sm); padding: 0; border: 0; font-size: var(--pf-t--global--font--size--body--default); }
+.toc-list { columns: 2 18rem; column-gap: var(--pf-t--global--spacer--xl); margin: 0; padding-inline-start: var(--pf-t--global--spacer--lg); list-style: decimal; }
+.toc-list li { break-inside: avoid; margin-block-end: var(--pf-t--global--spacer--xs); }
+
 /* Refusal and result pages: one narrow column. Signed out and Sign in
    again: the body in one narrow card, centred under the brand. */
 .narrow { max-width: 48rem; }

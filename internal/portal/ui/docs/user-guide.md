@@ -1,0 +1,162 @@
+# User guide
+
+This guide is for people who run workloads in an OpenShift namespace, want a GPU for them, and have never used OpenGPUaaS. Each task is a list of steps with the page to open. The portal shows this same text on its Help page. Pool names, sizes and limits below are examples: the Inventory page shows what your cluster offers.
+
+## How to get GPU access
+
+1. **Namespace.** A cluster administrator gives your namespace a team (its team label) and a GPU service level (its level label); a namespace without both gets no GPU. You also need the right to create pods in it.
+2. **Pools and quota.** Your team may use the pools its level opens and those granted to it, up to the quota set for the team; [My namespaces](/namespaces) shows what is left. A pool switched off for your team is listed but cannot be chosen.
+3. **Request.** On [Assign](/assign), choose the namespace, the pool, a slice size (or a number of whole cards) and a duration. See what is free in the [Inventory](/inventory).
+4. **Use.** When the reservation is Reserved, name its claim in your pod (the page shows a snippet with your values):
+   ```yaml
+   spec:
+     resourceClaims:
+       - name: gpu
+         resourceClaimName: gpur-<reservation name>
+     containers:
+       - name: main
+         resources:
+           claims:
+             - name: gpu
+   ```
+5. **Extend or release.** On [My namespaces](/namespaces), extend by whole days, up to your namespace's service level maximum, or release the GPU when you are done. An expired reservation keeps running until its deletion date, shown on the page; on that date its pods are stopped and the GPU goes back to the pool, unless you extend it first.
+6. **Who to ask.** For a namespace's team or level, ask your cluster administrator; for a pool or a quota, ask your portal administrator.
+
+The sections below explain each step in full.
+
+## What you get
+
+- **A slice or whole cards.** A GPU card is cut into slices of fixed sizes, for example 10 GB or 20 GB of GPU memory. You reserve one slice or, in a pool of whole cards, one or more whole cards on one node. The sizes come from the cards themselves: you choose one of them, never a size of your own.
+- **From the pools of your namespace's level.** A pool holds every card of one model. Your namespace's service level (for example `default`, `gold` or `premium`) decides which pools it may use: a level opens its own pools and those of every lower level.
+- **Inside your team's quota.** All the namespaces with the same team label form a team. The team has a quota per pool, in GB of GPU memory, shared by all its namespaces: what one namespace holds, the others cannot use.
+- **For your namespace, not for you.** A reservation belongs to the namespace. Every pod in the namespace can use it.
+
+## See what is free and what your team holds
+
+1. Open [Inventory](/inventory). Each pool shows its cards, a bar per card with its slices free and in use, and how many of each size are free now.
+2. Open [My namespaces](/namespaces). Each namespace shows its team, its level and its longest duration.
+3. Under "GPU quota of team", read for each pool what the team uses, its limit and what remains. "Lifetime: used of limit" is the part of the quota that reservations with no end date may hold.
+4. Under the team, read the team's other namespaces and the GPU they hold, to see who uses the quota.
+
+## Reserve a GPU
+
+1. Open [Assign](/assign).
+2. Choose the namespace and the pool. A pool your namespace may not use cannot be chosen, and the page says why.
+3. Choose a size; the list shows how many are free. In a pool of whole cards, choose the number of cards instead: the cards of one request are on one node.
+4. Keep the duration in days the form proposes (3 days unless your administrator set another default), or enter another, up to the maximum the form shows. This makes a **Timed** reservation: it ends at its end date.
+5. Leave **Request Lifetime** unticked, unless the work must run with no end date (see "Request Lifetime").
+6. Optionally give it a name (lower-case letters, digits and `-`); otherwise one is made for you.
+7. Press **Assign GPU**. My namespaces opens with the new reservation. It shows Pending, then Reserved once a GPU is held for it, usually within seconds.
+
+If the request is refused, the page says why; see "What the messages mean".
+
+## Use it in a pod
+
+The reservation holds a claim, a Kubernetes `ResourceClaim` named `gpur-` and the reservation's name. Your pod gets the GPU by naming that claim.
+
+1. Open [My namespaces](/namespaces) and wait until the reservation shows Reserved.
+2. Under "Use it in a pod", press **Copy**. The snippet holds your claim name.
+3. Add the lines to your pod, or to the pod template of your Deployment or Job: the claim under `spec.resourceClaims`, and its name under the container's `resources.claims`.
+4. Create the pod in the same namespace. It starts on the node of the GPU.
+
+A complete example, a notebook pod that uses a reservation named `my-gpu`:
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: notebook
+  namespace: my-namespace
+spec:
+  resourceClaims:
+    - name: gpu
+      resourceClaimName: gpur-my-gpu
+  containers:
+    - name: notebook
+      image: <your Jupyter notebook image>
+      ports:
+        - containerPort: 8888
+      resources:
+        claims:
+          - name: gpu
+```
+
+Pods may come and go: the GPU stays held for the whole reservation. Two pods that name the same claim share the same GPU. You cannot get a GPU any other way: a GPU `ResourceClaim` of your own, or a GPU asked for as a pod resource, is refused.
+
+## Extend a reservation
+
+1. Open [My namespaces](/namespaces) and find the reservation.
+2. Enter the number of days under **Days to add** and press **Extend**.
+
+The end date can move up to the maximum of your namespace's level, counted from when the reservation was made. The "Ends in" chip appears when less than 3 days are left. An expired reservation can still be extended until its deletion date.
+
+## Request Lifetime
+
+A **Lifetime** reservation never expires. An administrator must approve it.
+
+1. Ask for it when you reserve (tick **Request Lifetime** on Assign), or later on My namespaces (press **Request Lifetime** on a Timed reservation).
+2. The reservation shows **awaiting approval**. Until an administrator decides, it runs as a Timed reservation to its end date: nothing is lost by waiting.
+3. Once approved, it stops expiring as soon as it fits your team's lifetime limit in the pool. While the limit is full, it keeps running as Timed.
+4. If it is refused, it keeps running as Timed to its end date, and the page shows the administrator's reason.
+
+## Release a reservation
+
+1. Open [My namespaces](/namespaces) and find the reservation.
+2. Press **Release...** and confirm. If pods still use it, the confirmation page lists them first.
+
+The GPU goes back to the pool as soon as no pod uses it. While pods still use it, the reservation waits until the date shown as "Pods stopped on"; on that date the platform stops them, each within its own termination grace period. Stop your pods first to release at once.
+
+## Idle release
+
+A Timed reservation whose GPU shows no activity for a while (4 hours unless your administrator changed it) is marked **Idle**, for you and for the administrators.
+
+1. If it stays idle, the page shows the date it will be released, some time before that date (a day, or less when the delay is short). This is the warning.
+2. Use the GPU again, or release the reservation yourself. Using the GPU withdraws the release.
+3. Otherwise, on that date, the reservation is released: its pods are stopped and the GPU goes back to the pool.
+
+A Lifetime reservation is never released for being idle. While the activity cannot be measured, nothing is flagged or released.
+
+## What the messages mean
+
+Each message names the namespace, the team or the pool it is about.
+
+- **"has no team"**: the namespace has no team label, so it gets no GPU. Ask your cluster administrator to set it; you cannot set it yourself.
+- **"has no GPU service level"**: the namespace has a team but no level, or a level the cluster does not know. Ask your cluster administrator to set the level label.
+- **"Pool X is full, contact the administrator."**: no slice of that size, or not that many whole cards on one node, is free now. Choose another size or pool, release one of your own reservations, or ask your portal administrator.
+- **"is over its GPU quota"**: your team already holds its quota in that pool. The message gives what the team holds, its limit, the breakdown per namespace and what your request would bring it to. Nothing is queued for quota: release a reservation of the team, or ask your portal administrator to raise the quota, then request again.
+- **"does not offer"**: the size is not one the pool offers. The message lists the sizes and the nearest larger one; choose one of them.
+- **"opens at level"**: the pool needs a higher level than your namespace has. See "Who to ask for a higher level".
+- **"is not open to team"**: the pool is switched off for your team, or not granted to it. Ask your portal administrator.
+
+## Who to ask for a higher level
+
+Your namespace's level, like its team, is a label on the namespace that only a cluster administrator can set.
+
+1. Find your namespace's level on [My namespaces](/namespaces).
+2. Find the pool you need in the [Inventory](/inventory).
+3. Ask your cluster administrator to raise the level of the namespace, naming the namespace and the pool. For a pool or a quota of your team, ask your portal administrator.
+
+## Use `oc` instead of the portal
+
+A reservation is a `GPUReservation` object (short name `gpur`) in your namespace. With the `edit` or `admin` role there you can create, change and delete it, which suits GitOps. In a pool of whole cards, set `cards` instead of `memory`.
+
+```yaml
+apiVersion: opengpuaas.io/v1alpha1
+kind: GPUReservation
+metadata:
+  name: my-gpu
+  namespace: my-namespace
+spec:
+  pool: gpu-a.example.com
+  memory: 20Gi
+  duration: 72h
+```
+
+```sh
+oc apply -f reservation.yaml
+oc -n my-namespace get gpur
+oc -n my-namespace get gpur my-gpu -o yaml
+oc -n my-namespace delete gpur my-gpu
+```
+
+The reservation's status conditions and the namespace's events carry the same messages as the portal.
