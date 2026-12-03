@@ -155,6 +155,12 @@ func TestPortalSignOut(t *testing.T) {
 		!strings.Contains(answer, `<meta http-equiv="refresh" content="1;url=/oauth/sign_out">`) || !strings.Contains(answer, `<a href="/oauth/sign_out">`) {
 		t.Fatalf("POST %s: %d to %q, want 200 with the Signed out page moving on to %s", portalSignOut, resp.StatusCode, resp.Header.Get("Location"), proxySignOut)
 	}
+	// The Signed out page shows the brand alone: no menu, no user name.
+	for _, bad := range []string{"pf-v6-c-nav", `href="/namespaces"`, "user-name"} {
+		if strings.Contains(answer, bad) {
+			t.Errorf("POST %s: the Signed out page holds %q", portalSignOut, bad)
+		}
+	}
 	for _, c := range session.Jar.Cookies(portal) {
 		if c.Name == csrfCookie {
 			t.Errorf("the CSRF cookie is still held after POST %s", portalSignOut)
