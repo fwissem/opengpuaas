@@ -50,7 +50,7 @@
       <select id="cards" name="cards">
         {{range .Cards}}<option value="{{.Count}}"{{if .Selected}} selected{{end}}{{if .Over}} disabled{{end}}>{{.Count}} card{{if ne .Count 1}}s{{end}}{{if .Over}} - {{.Over}}{{end}}</option>{{end}}
       </select>
-      <p class="muted">{{.FreeTogether}} free together on one node now. The cards of one request are whole cards on one node; more than are free together wait until cards are released.</p>
+      <p class="muted">{{.FreeTogether}} free together on one node now. The cards of one request are whole cards on one node; more than are free together cannot be requested now: the pool is full for them.</p>
     </div>
     {{else}}
     <div class="field">
@@ -59,13 +59,26 @@
         {{range .Sizes}}<option value="{{.Memory}}"{{if .Selected}} selected{{end}}{{if .Over}} disabled{{end}}>{{.Memory}}{{if .Over}} - {{.Over}}{{else if .Known}} ({{.Free}} of {{.Total}} free){{end}}</option>{{end}}
       </select>
       {{if not .SizesPublished}}<p class="muted">The pool's sizes are not published yet: these come from the inventory, and the controller checks the size.</p>{{end}}
-      <p class="muted">A size with no free device waits until one is released.</p>
+      <p class="muted">A size with no free device cannot be requested now: the pool is full for it.</p>
     </div>
     {{end}}
+    {{if .ByDays}}
+    <div class="field">
+      <label for="days">Duration in days</label>
+      <input type="number" id="days" name="days" value="{{.Days}}" min="1" max="{{.DaysMax}}" step="1" required>
+      <span class="muted">the default is {{.DefaultDays}}; at most {{.MaxDays}}</span>
+    </div>
+    {{else}}
     <div class="field">
       <label for="duration">Duration</label>
       <input type="text" id="duration" name="duration" value="{{.Duration}}" size="10" maxlength="32" required>
       <span class="muted">for example 24h or 90m{{with .MaxDuration}}; at most {{.}}{{end}}</span>
+    </div>
+    {{end}}
+    <div class="field">
+      <input type="checkbox" id="lifetime" name="lifetime" value="yes"{{if .Lifetime}} checked{{end}} aria-describedby="lifetime-note">
+      <label for="lifetime">Request Lifetime</label>
+      <p class="muted" id="lifetime-note">{{.LifetimeNote}}</p>
     </div>
     <div class="field">
       <label for="name">Name (optional)</label>

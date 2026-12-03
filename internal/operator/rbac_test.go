@@ -171,7 +171,7 @@ func grantedVerb(r rbacv1.PolicyRule) bool {
 func TestOwnRulesGolden(t *testing.T) {
 	policies := strs("allocation-pod-write-protection", "controller-restrictions-assignments", "controller-restrictions-claims", "controller-restrictions-pods",
 		"gpu-claim-template-write-protection", "gpu-claim-write-protection", "gpu-extended-resource-protection", "gpupool-write-protection", "gpureservation-policy", "gpureservation-pool-policy", "gpureservation-team-policy", "gputeam-write-protection",
-		"pod-access-protection", "policy-params-protection")
+		"namespace-label-fence", "pod-access-protection", "policy-params-protection")
 	want := []rbacv1.PolicyRule{
 		rule("opengpuaas.io", strs("opengpuaas"), strs("list", "watch")),
 		rule("opengpuaas.io", strs("opengpuaas"), strs("get", "update"), "cluster"),
@@ -204,7 +204,7 @@ func TestOwnRulesGolden(t *testing.T) {
 		rule("rbac.authorization.k8s.io", strs("roles", "rolebindings", "clusterroles", "clusterrolebindings"), strs("create")),
 		rule("rbac.authorization.k8s.io", strs("roles"), strs("patch"), "opengpuaas-controller-leader-election", "opengpuaas-controller-policy-params", "opengpuaas-portal-params", "prometheus-k8s"),
 		rule("rbac.authorization.k8s.io", strs("rolebindings"), strs("patch"), "opengpuaas-controller-leader-election", "opengpuaas-controller-policy-params", "opengpuaas-portal-params", "prometheus-k8s"),
-		rule("rbac.authorization.k8s.io", strs("clusterroles"), strs("get", "patch", "delete"), "opengpuaas-admin", "opengpuaas-controller", "opengpuaas-gpureservations-edit", "opengpuaas-gpureservations-view", "opengpuaas-metrics-reader", "opengpuaas-portal"),
+		rule("rbac.authorization.k8s.io", strs("clusterroles"), strs("get", "patch", "delete"), "opengpuaas-admin", "opengpuaas-controller", "opengpuaas-gpureservations-edit", "opengpuaas-gpureservations-view", "opengpuaas-metrics-reader", "opengpuaas-namespace-labeler", "opengpuaas-portal"),
 		rule("rbac.authorization.k8s.io", strs("clusterrolebindings"), strs("get", "patch", "delete"), "opengpuaas-admins", "opengpuaas-controller", "opengpuaas-metrics-reader", "opengpuaas-portal"),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("create")),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies"), strs("get", "patch", "delete"), policies...),

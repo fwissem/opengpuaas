@@ -299,6 +299,8 @@ func TestRenderAppliesSettings(t *testing.T) {
 	want := map[string]string{
 		"controllerServiceAccount":    strconv.Quote(cm.Data["controllerServiceAccount"]),
 		"teamLabel":                   strconv.Quote(s.TeamLabel),
+		"organisationLabel":           strconv.Quote(cm.Data["organisationLabel"]),
+		"levelLabel":                  strconv.Quote(cm.Data["levelLabel"]),
 		"pools":                       celList(strings.Split(c["--pools"], ",")),
 		"allocationPodImage":          strconv.Quote(c["--allocation-pod-image"]),
 		"extendedResourceNames":       `["example.com/gpu"]`,
@@ -324,10 +326,12 @@ func TestRenderAppliesSettings(t *testing.T) {
 			t.Errorf("no policy carries the literal %s", k)
 		}
 	}
-	// The team label literal of controller-restrictions-pods and -claims and
-	// of gpureservation-team-policy.
-	if seen["teamLabel"] != 3 {
-		t.Errorf("%d policies carry the teamLabel literal, want 3", seen["teamLabel"])
+	// The team label literal of controller-restrictions-pods and -claims, of
+	// gpureservation-team-policy and of namespace-label-fence, which alone
+	// carries the organisation and level keys (decision 24).
+	if seen["teamLabel"] != 4 || seen["organisationLabel"] != 1 || seen["levelLabel"] != 1 {
+		t.Errorf("policies carrying the literals: teamLabel %d, organisationLabel %d, levelLabel %d; want 4, 1 and 1",
+			seen["teamLabel"], seen["organisationLabel"], seen["levelLabel"])
 	}
 	b := decode[admissionregistrationv1.ValidatingAdmissionPolicyBinding](t, r.Find("ValidatingAdmissionPolicyBinding", paramsPolicyBinding))
 	if b.Spec.ParamRef.Namespace != "gpu-apps" {

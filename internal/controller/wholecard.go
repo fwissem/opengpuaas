@@ -17,6 +17,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // Whole-card pools (docs/architecture.md section 5): a reservation asks for
@@ -153,9 +154,11 @@ func tooManyCardsMessage(pool string, n int32, most int) string {
 	return fmt.Sprintf("pool %s has at most %d %s on one node; %d cannot be reserved together", pool, most, cardWord(most), n)
 }
 
+// wholeCardsNoCapacityMessage begins with the portal's answer to the same
+// request (pools.FullMessage, O14).
 func wholeCardsNoCapacityMessage(pool string, n int32, best int) string {
-	return fmt.Sprintf("no node has %d free whole %s of pool %s now; the most free on one node is %d. The request waits until cards are released.",
-		n, cardWord(int(n)), pool, best)
+	return fmt.Sprintf(pools.FullMessage+" No node has %d free whole %s of pool %s now; the most free on one node is %d. The request waits until cards are released.",
+		pool, n, cardWord(int(n)), pool, best)
 }
 
 // modeMismatchMessage says what a request must set on the pool:
