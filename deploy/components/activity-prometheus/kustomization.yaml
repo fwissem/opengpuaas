@@ -1,0 +1,41 @@
+# The Prometheus GPU activity source (decision 14): the controller reads the
+# NVIDIA DCGM exporter's series through the Thanos querier, for the usage
+# figures, the idle flag and the release of idle reservations. An overlay
+# includes it after deploy/base:
+#   components:
+#     - ../../components/activity-prometheus    (the path from your overlay)
+# It never goes into deploy/base: the default source is none until it is
+# proven on real GPUs.
+#
+# The controller queries the tenancy port 9092 of the Thanos querier with its
+# own ServiceAccount token, re-read at every poll, and the service CA. Port
+# 9092 lets a token read the metrics of the one namespace it names, when the
+# token may read pod metrics there: activity-prometheus.yaml grants that in
+# the GPU operator's namespace, nvidia-gpu-operator. To confirm at step 9:
+# the right port 9092 checks, the metric names and units, and that the
+# series carry namespace=nvidia-gpu-operator.
+#
+# The exporter in another namespace: change the namespace of the Role and
+# RoleBinding below and add --activity-namespace=<it>. Another querier (the
+# fallback is port 9091, which needs cluster-monitoring-view, a read of
+# every metric of the cluster): add --activity-url=<it>. A CA other than the
+# service CA: --activity-ca-file=<a mounted file>. A namespace transformer
+# in your overlay (namespace:) would move the Role into the application
+# namespace: keep it in the GPU operator's.
+#
+# Without the Role, every read fails (403): every reservation's usage is
+# unknown, never idle, never released.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - activity-prometheus.yaml
+patches:
+  # Appended after the base's arguments, so the indices the example overlay
+  # patches by position keep their places.
+  - target:
+      kind: Deployment
+      name: opengpuaas-controller
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --activity-source=prometheus

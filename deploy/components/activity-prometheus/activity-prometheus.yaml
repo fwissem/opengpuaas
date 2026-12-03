@@ -1,0 +1,32 @@
+# The right the Thanos querier's tenancy port (9092) checks before it answers
+# a query for a namespace: get on pods of the metrics.k8s.io group in that
+# namespace, for the namespace of the query's namespace parameter. To confirm
+# at step 9 (oc auth can-i, then a 9092 query with the controller's token).
+# Read-only, in the GPU operator's namespace only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: opengpuaas-activity-reader
+  namespace: nvidia-gpu-operator
+  labels:
+    app.kubernetes.io/component: controller
+rules:
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["pods"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: opengpuaas-activity-reader
+  namespace: nvidia-gpu-operator
+  labels:
+    app.kubernetes.io/component: controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: opengpuaas-activity-reader
+subjects:
+  - kind: ServiceAccount
+    name: opengpuaas-controller
+    namespace: opengpuaas

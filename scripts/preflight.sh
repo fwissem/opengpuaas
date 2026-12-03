@@ -7,7 +7,9 @@
 # Prints one line per check (PASS, WARN or FAIL, then a short reason) and
 # exits non-zero when any check fails. Apart from the image pull check it
 # is read-only: it only runs "oc get", "oc api-resources", "oc auth can-i",
-# "oc whoami" and "oc kustomize" (which renders locally).
+# "oc whoami" and "oc kustomize" (which renders locally), and, when the
+# overlay sets --activity-source=prometheus, one query of the Thanos querier
+# with curl (check 19).
 #
 # Image pull check (7): proves the CLUSTER can pull every image of the
 # overlay, which a pull from this machine would not (mirrors, pull secrets,
@@ -37,7 +39,8 @@
 #     serviceaccount:ns/name that check 16 does not report: trusted
 #     provisioning identities. Check 16 only asks (oc adm policy who-can makes
 #     ResourceAccessReviews, which store nothing).
-# Needs only oc (and bash and awk), logged in to the target cluster.
+# Needs only oc (and bash and awk), logged in to the target cluster; check
+# 19 also uses curl when it is installed.
 
 set -u
 
@@ -831,7 +834,8 @@ fi
 # "policy <name> teamlabel <the string literal, or BAD>"; the level key and
 # levels, "configmap <name> levellabel|levels <value>"; the other keys of
 # namespace-label-fence, "policy <name> orglabel|levellabel <the string
-# literal, empty for "", or BAD>".
+# literal, empty for "", or BAD>". For check 19, the activity arguments:
+# "deploy <component> activitysource|activityurl|activityns <value>".
 IFS= read -r -d '' ag_awk <<'AWK' || true
 function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
 function sorted(n, a,   i, j, t, out) {
@@ -930,6 +934,11 @@ top == "spec:" && /^[ ]*- "?--pools=/ {
 }
 top == "spec:" && /^[ ]*- "?--allocation-pod-tolerations=/ {
   v = $0; sub(/^[ ]*- "?--allocation-pod-tolerations=/, "", v); sub(/"?[ \t]*$/, "", v); rec[++nr] = "deploy @N tolerations " csv(v); sawtol = 1
+}
+top == "spec:" && /^[ ]*- "?--activity-(source|url|namespace)=/ {
+  v = $0; sub(/^[ ]*- "?--activity-/, "", v); sub(/"?[ \t]*$/, "", v)
+  k = v; sub(/=.*/, "", k); sub(/^[^=]*=/, "", v)
+  rec[++nr] = "deploy @N activity" (k == "namespace" ? "ns" : k) " " trim(v)
 }
 END { flushdoc() }
 AWK
@@ -1227,6 +1236,82 @@ else
     pass "namespace-label-fence's label keys agree with the parameter ConfigMap (team $ag_team, organisation ${ag_org:-off}, level ${ag_level:-none})"
   fi
 fi
+
+# 19. The Prometheus activity source (decision 14), only when the overlay sets
+# --activity-source=prometheus (deploy/components/activity-prometheus): its
+# arguments pass the controller's rules (ac_awk, run by internal/pools
+# TestPreflightActivityParity on the cases of usage.ValidatePrometheus); the
+# namespace of the DCGM exporter exists; the controller's ServiceAccount may
+# get pods.metrics.k8s.io there, the right the Thanos querier's tenancy port
+# 9092 checks (to confirm on real GPUs); and the querier holds framebuffer
+# series of that namespace (a warning only: the exporter may come later).
+# Input: the records of ag_awk. Output: none, simulated, "prometheus <url>
+# <namespace>" with the controller's defaults, or "bad <reason>".
+IFS= read -r -d '' ac_awk <<'AWK' || true
+$1 == "deploy" && $2 == "controller" && $3 == "activitysource" { src = $4 }
+$1 == "deploy" && $2 == "controller" && $3 == "activityurl" { url = $4 }
+$1 == "deploy" && $2 == "controller" && $3 == "activityns" { ns = $4 }
+END {
+  if (src == "" || src == "none" || src == "simulated") { print (src == "" ? "none" : src); exit }
+  if (src != "prometheus") { print "bad --activity-source=" src " is not none, prometheus or simulated"; exit }
+  if (url == "") url = "https://thanos-querier.openshift-monitoring.svc:9092"
+  if (ns == "") ns = "nvidia-gpu-operator"
+  if (length(ns) > 63 || ns !~ /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/) { print "bad --activity-namespace=" ns " is not a DNS label"; exit }
+  if (url !~ /^https:\/\/[^\/?#@]+(\/[^?#@]*)?$/ && url !~ /^http:\/\/(localhost|127\.[0-9]+\.[0-9]+\.[0-9]+|\[::1\])(:[0-9]+)?(\/[^?#@]*)?$/) {
+    print "bad --activity-url=" url " must be https (http only on loopback), with a host and no credentials, query or fragment"; exit
+  }
+  print "prometheus " url " " ns
+}
+AWK
+# ac_series NAMESPACE: the number of DCGM_FI_DEV_FB_USED series of the
+# namespace, read through the querier's Route with this login's token (sent
+# to curl on its standard input, never on its command line) and the ingress
+# CA; or "?" and why it is not known.
+ac_series() {
+  command -v curl >/dev/null 2>&1 || { echo "?curl is not installed"; return; }
+  ac_host="$(oc -n openshift-monitoring get route thanos-querier -o jsonpath='{.spec.host}' 2>/dev/null)"
+  [ -n "$ac_host" ] || { echo "?the Route openshift-monitoring/thanos-querier cannot be read"; return; }
+  ac_tok="$(oc whoami -t 2>/dev/null)"
+  [ -n "$ac_tok" ] || { echo "?this login has no token (oc whoami -t)"; return; }
+  ac_ca="$(mktemp)"
+  oc -n openshift-config-managed get configmap default-ingress-cert -o jsonpath='{.data.ca-bundle\.crt}' >"$ac_ca" 2>/dev/null
+  ac_q="query=count(DCGM_FI_DEV_FB_USED{namespace=\"$1\"})"
+  if [ -s "$ac_ca" ]; then set -- --cacert "$ac_ca"; else set --; fi
+  ac_ans="$(printf 'header = "Authorization: Bearer %s"\n' "$ac_tok" |
+    curl -sS --max-time 20 --config - "$@" --get --data-urlencode "$ac_q" "https://$ac_host/api/v1/query" 2>&1)"
+  rm -f "$ac_ca"
+  case "$ac_ans" in
+    *'"status":"success"'*'"result":[]'*) echo 0 ;;
+    *'"status":"success"'*) printf '%s\n' "$ac_ans" | sed -n 's/.*"value":\[[^,]*,"\([0-9]*\)"\].*/\1/p' | grep . || echo "?unexpected answer" ;;
+    *) echo "?the querier answered: $(printf '%s' "$ac_ans" | head -c 200)" ;;
+  esac
+}
+ac="$(printf '%s\n' "$ag_out" | awk "$ac_awk")"
+case "$ac" in
+  bad\ *) fail "activity source: ${ac#bad }" ;;
+  prometheus\ *)
+    ac_ns="${ac##* }"
+    ac_sa="system:serviceaccount:${ns:-opengpuaas}:opengpuaas-controller"
+    if ! oc get namespace "$ac_ns" >/dev/null 2>&1; then
+      fail "activity source prometheus: the DCGM exporter's namespace $ac_ns does not exist (or cannot be read): install the NVIDIA GPU Operator there, or set --activity-namespace and the namespace of the Role of deploy/components/activity-prometheus to the exporter's"
+    else
+      pass "activity source prometheus: the DCGM exporter's namespace $ac_ns exists"
+      if [ "$(oc auth can-i get pods.metrics.k8s.io -n "$ac_ns" --as="$ac_sa" 2>/dev/null)" = yes ]; then
+        pass "activity source prometheus: $ac_sa may get pods.metrics.k8s.io in $ac_ns (the right the querier's tenancy port checks; to confirm on real GPUs)"
+      elif printf '%s\n' "$rendered" | grep -q '^  name: opengpuaas-activity-reader$'; then
+        warn "activity source prometheus: $ac_sa may not get pods.metrics.k8s.io in $ac_ns yet (or you may not impersonate it): the overlay's Role opengpuaas-activity-reader grants it at install; run this again after"
+      else
+        fail "activity source prometheus: $ac_sa may not get pods.metrics.k8s.io in $ac_ns and the overlay grants it nowhere: include deploy/components/activity-prometheus, or every read is refused and every reservation's usage stays unknown"
+      fi
+    fi
+    ac_n="$(ac_series "$ac_ns")"
+    case "$ac_n" in
+      \?*) warn "activity source prometheus: the DCGM series were not checked: ${ac_n#\?}" ;;
+      0) warn "activity source prometheus: the Thanos querier holds no DCGM_FI_DEV_FB_USED series with namespace=$ac_ns: is the DCGM exporter running there and scraped? Until it is, every reservation's usage is unknown" ;;
+      *) pass "activity source prometheus: the Thanos querier holds $ac_n DCGM_FI_DEV_FB_USED series with namespace=$ac_ns" ;;
+    esac
+    ;;
+esac
 
 check_namespace_writers
 
