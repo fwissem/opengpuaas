@@ -37,6 +37,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/internal/churn"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/placement"
 	"github.com/fwissem/opengpuaas/internal/pools"
@@ -140,6 +141,14 @@ type GPUReservationReconciler struct {
 	// inside: billing is off (no application namespace). A pointer so the
 	// per-reconcile copies share it.
 	billing *atomic.Pointer[billingBackend]
+	// creations is the churn limit's creation log (decision 32), fed by the
+	// GPUReservation informer; creationsSynced tells when the handler has
+	// seen the informer's initial list. creationWindow is the window in
+	// nanoseconds: an hour, shortened by tests only. Pointers, so the
+	// per-reconcile copies share them.
+	creations       *churn.Log
+	creationsSynced func() bool
+	creationWindow  *atomic.Int64
 }
 
 // NewGPUReservationReconciler builds the reconciler from the manager.
@@ -154,6 +163,8 @@ func NewGPUReservationReconciler(mgr ctrl.Manager, cfg Config) (*GPUReservationR
 	initActivityMetrics(cfg.Activity.Source)
 	grace := &atomic.Int64{}
 	grace.Store(int64(*cfg.ExpiryGrace))
+	window := &atomic.Int64{}
+	window.Store(int64(churn.Window))
 	return &GPUReservationReconciler{
 		position:  position,
 		grace:     grace,
@@ -170,6 +181,9 @@ func NewGPUReservationReconciler(mgr ctrl.Manager, cfg Config) (*GPUReservationR
 		usage:        &atomic.Pointer[usagePoller]{},
 		usageChanged: make(chan event.GenericEvent),
 		billing:      &atomic.Pointer[billingBackend]{},
+
+		creations:      churn.New(time.Now),
+		creationWindow: window,
 	}, nil
 }
 
@@ -221,6 +235,9 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return nil
 	}); err != nil {
 		return fmt.Errorf("index GPUReservations by team: %w", err)
+	}
+	if err := r.observeCreations(mgr); err != nil {
+		return err
 	}
 	err := ctrl.NewControllerManagedBy(mgr).
 		Named(ControllerName).
@@ -627,6 +644,12 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	// edited, and when its namespace loses its team, which the TeamAccess
 	// condition reports.
 	if !controllerutil.ContainsFinalizer(&ga, Finalizer) {
+		// The churn limit decides only once its log holds the informer's
+		// initial list; until then the request waits, neither admitted nor
+		// refused.
+		if !r.creationsReady() {
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		}
 		reason, rejection, err := r.admit(ctx, &ga)
 		if err != nil {
 			return ctrl.Result{}, err
@@ -778,6 +801,11 @@ func logStateChange(ctx context.Context, ga *v1alpha1.GPUReservation) {
 // of being refused. A namespace without a configured level is refused
 // (NoLevel).
 func (r *GPUReservationReconciler) admit(ctx context.Context, ga *v1alpha1.GPUReservation) (string, string, error) {
+	// The churn limit first, before any API read (decision 32): a creation
+	// counts whatever else refuses it.
+	if msg := r.overCreationLimit(ga); msg != "" {
+		return v1alpha1.ReasonOverCreationLimit, msg, nil
+	}
 	var ns corev1.Namespace
 	if err := r.client.Get(ctx, client.ObjectKey{Name: ga.Namespace}, &ns); err != nil {
 		return "", "", fmt.Errorf("get namespace %s: %w", ga.Namespace, err)
