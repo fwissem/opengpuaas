@@ -333,7 +333,7 @@ spec:
               conditions:
                 description: |-
                   Conditions: DeviceClassFound, SlicesSeen, Listed, SharingSafe,
-                  PricingApplied.
+                  MIGModeMismatch, PricingApplied.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -392,6 +392,18 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              migMode:
+                description: |-
+                  MIGMode is how the pool's driver publishes capacity, detected from all
+                  its ResourceSlices (Rule 2): None (whole GPUs only), Static, Dynamic
+                  or Mixed. Informational: placement detects it again from the slices
+                  and never reads this field.
+                enum:
+                - None
+                - Static
+                - Dynamic
+                - Mixed
+                type: string
               model:
                 description: Model is the product attribute as published; empty when
                   devices disagree.
@@ -2155,6 +2167,8 @@ data:
   idleThreshold: 4h
   levelLabel: opengpuaas.io/level
   levels: default,gold,premium
+  migMode: Static
+  migTechnologyPreviewAcknowledged: "false"
   newPoolsDefault: "true"
   organisationLabel: ""
   pools: gpu-a.example.com,gpu-b.example.com,gpu-c.example.com

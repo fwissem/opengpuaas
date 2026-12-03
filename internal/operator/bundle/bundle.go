@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
 
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/operator"
 )
 
@@ -197,6 +198,8 @@ func clusterServiceVersion(r Release) ([]byte, error) {
 			"namespace": operator.DefaultNamespace,
 			"pools":     operator.DefaultPools,
 			"teamLabel": operator.DefaultTeamLabel,
+			// Static MIG, the supported default (decision 26).
+			"mig": map[string]any{"mode": v1alpha1.MIGModeStatic},
 		},
 	}}
 	examples, err := json.Marshal(sample)

@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 	"github.com/fwissem/opengpuaas/internal/usage"
@@ -292,6 +293,9 @@ func paramsData(s Settings) map[string]any {
 		teams.ParamLevelLabel:        s.LevelLabel,
 		teams.ParamLevels:            strings.Join(s.Levels, ","),
 		billing.ParamRetentionMonths: strconv.Itoa(int(s.BillingRetentionMonths)),
+		// The MIG mode (decision 26), read live by the controller.
+		inventory.ParamMIGMode:                          s.MIGMode,
+		inventory.ParamMIGTechnologyPreviewAcknowledged: strconv.FormatBool(s.MIGAcknowledged),
 	}
 	for _, l := range s.Levels {
 		t := s.Reservation.Timed[l]
