@@ -21,6 +21,20 @@ func mainContent(body string) string {
 	return body
 }
 
+// wantInOrder checks that body holds every string of wants, in that order.
+func wantInOrder(t *testing.T, what, body string, wants ...string) {
+	t.Helper()
+	rest := body
+	for _, w := range wants {
+		_, after, ok := strings.Cut(rest, w)
+		if !ok {
+			t.Errorf("%s: lacks %q after the parts before it:\n%s", what, w, body)
+			return
+		}
+		rest = after
+	}
+}
+
 var signOutForm = regexp.MustCompile(`<form method="post" action="/sign-out" class="inline-form sign-out">\s*<input type="hidden" name="csrf_token" value="([^"]*)">\s*<button type="submit" class="pf-v6-c-button pf-m-secondary pf-m-small"><span class="pf-v6-c-button__text">Sign out</span></button>\s*</form>`)
 
 // signOutToken returns the CSRF token of the page's Sign out form, which

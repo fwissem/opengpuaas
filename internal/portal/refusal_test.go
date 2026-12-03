@@ -423,3 +423,46 @@ func TestRefusalHelpers(t *testing.T) {
 		})
 	}
 }
+
+// TestMessagePageLook: the message page sits in a narrow column; its alert
+// is the success or the danger one by kind, with the same text, then the
+// code block and the way back.
+func TestMessagePageLook(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	for _, tt := range []struct {
+		name  string
+		done  bool
+		alert string
+	}{
+		{name: "refusal", alert: `<div class="alert alert-danger" role="alert">x &amp; y</div>`},
+		{name: "success", done: true, alert: `<div class="alert alert-success" role="status">x &amp; y</div>`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			msg := &messagePage{
+				Title:    "Done or not",
+				Text:     "x & y",
+				Done:     tt.done,
+				Code:     "kubectl get pods",
+				Back:     routeInventory,
+				BackText: "Back to the inventory",
+			}
+			rec := httptest.NewRecorder()
+			s.srv.renderStatus(
+				rec,
+				httptest.NewRequest(http.MethodGet, "/x", nil),
+				http.StatusOK,
+				"message",
+				pageData{User: "alice", Message: msg},
+			)
+			wantInOrder(t, tt.name, mainContent(rec.Body.String()),
+				`<div class="narrow">`,
+				`<div class="page-header">`,
+				`<h1>Done or not</h1>`,
+				tt.alert,
+				`<pre class="snippet">kubectl get pods</pre>`,
+				`<p><a href="/inventory">Back to the inventory</a></p>`,
+			)
+		})
+	}
+}
