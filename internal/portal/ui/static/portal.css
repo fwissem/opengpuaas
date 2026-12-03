@@ -261,7 +261,7 @@ input[type="number"] { width: 6em; }
 /* Decision 33, every table: a row's name and the figures never break one
    word per line; the notes and details under a name still wrap. */
 .table tbody th[scope="row"], .table .num { white-space: nowrap; }
-.table tbody th[scope="row"] > :is(p, div, details) { white-space: normal; }
+.table tbody th[scope="row"] > :is(p, div, details), .table .num > :is(.label, .muted) { white-space: normal; }
 .table-note { margin: var(--pf-t--global--spacer--sm) 0 0; }
 
 /* The sort control of a sortable header: PatternFly's arrows (the active

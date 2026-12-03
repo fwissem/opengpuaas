@@ -174,7 +174,8 @@ func TestNamesDoNotWrap(t *testing.T) {
 	}
 	for _, rule := range []string{
 		`.table tbody th[scope="row"], .table .num { white-space: nowrap; }`,
-		`.table tbody th[scope="row"] > :is(p, div, details) { white-space: normal; }`,
+		// The notes under a name and the labels beside a figure still wrap.
+		`.table tbody th[scope="row"] > :is(p, div, details), .table .num > :is(.label, .muted) { white-space: normal; }`,
 	} {
 		if !strings.Contains(string(css), rule) {
 			t.Errorf("portal.css lacks %s", rule)
@@ -182,7 +183,11 @@ func TestNamesDoNotWrap(t *testing.T) {
 	}
 	pages := renderedPages(t, pageFixture(t))
 	for name, cells := range map[string][]string{
-		"root /admin/approvals":     {`<th scope="row"><span class="nowrap">team-b/wanted</span>`, `<td class="nowrap">team-b</td>`},
+		// The label goes under the name, and a name longer than the card
+		// scrolls inside it.
+		"root /admin/approvals": {`<div class="table-scroll">`,
+			`<th scope="row"><span class="nowrap">team-b/wanted</span><div><span class="label label-blue">Lifetime requested</span></div></th>`,
+			`<td class="nowrap">team-b</td>`},
 		"root /admin/namespaces":    {`<td class="nowrap">team-b</td>`},
 		"root /admin/teams":         {`<div class="nowrap">team-b</div>`},
 		"root /admin/pools":         {`<span class="nowrap">20Gi</span>, <span class="nowrap">80Gi</span>`},

@@ -97,8 +97,8 @@ func TestAdminApprovalsPageListsTheWaitingRequests(t *testing.T) {
 			t.Errorf("the queue lacks %q:\n%s", want, text)
 		}
 	}
-	for _, want := range []string{`<span class="nowrap">team-b/wanted</span>`, "ends " + string(localTime(req.Status.ExpiresAt.Truncate(time.Minute))),
-		"on " + string(localTime(req.CreationTimestamp.Time.Truncate(time.Minute)))} {
+	for _, want := range []string{`<span class="nowrap">team-b/wanted</span>`, "ends " + string(localTime(req.Status.ExpiresAt.Time)),
+		"on " + string(localTime(req.CreationTimestamp.Time))} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the queue lacks %q:\n%s", want, body)
 		}

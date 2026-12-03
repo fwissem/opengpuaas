@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -108,9 +109,11 @@ var blockTitles = map[blockKind]string{
 type approvalRow struct {
 	Namespace, Name, UID, Version string
 	Team, Level, Pool, PoolTitle  string
-	Memory, Requester, Since      string
-	// Ends is the end date the reservation runs to as Timed.
-	Ends string
+	Memory, Requester             string
+	// Since is when it was requested; Ends the end date the reservation
+	// runs to as Timed, nil when not set yet.
+	Since time.Time
+	Ends  *time.Time
 	// Limit and Left are the team's lifetime limit in the pool and what is
 	// left of it, in words; Percent is the share left. LimitZero tells that
 	// no limit is chosen (0); Unknown that the limits cannot be read now.
@@ -176,7 +179,7 @@ func (f *lifetimeFacts) row(ga *v1alpha1.GPUReservation) approvalRow {
 	row := approvalRow{
 		Namespace: ga.Namespace, Name: ga.Name, UID: string(ga.UID), Version: ga.ResourceVersion,
 		Team: m.Team, Level: m.Level, Pool: ga.Spec.Pool, PoolTitle: poolTitle(f.inv.catalog, ga.Spec.Pool),
-		Memory: gbText(&memory), Requester: ga.Spec.Requester, Since: ga.CreationTimestamp.UTC().Format(timeFormat),
+		Memory: gbText(&memory), Requester: ga.Spec.Requester, Since: ga.CreationTimestamp.UTC(),
 		Own:      ownRequest(ga, f.admin),
 		TeamLink: routeAdminTeams + "/" + url.PathEscape(m.Team),
 		Unknown:  !f.inv.poolsKnown || !memoryKnown,
@@ -188,7 +191,8 @@ func (f *lifetimeFacts) row(ga *v1alpha1.GPUReservation) approvalRow {
 		}
 	}
 	if ga.Status.ExpiresAt != nil {
-		row.Ends = ga.Status.ExpiresAt.UTC().Format(timeFormat)
+		ends := ga.Status.ExpiresAt.UTC()
+		row.Ends = &ends
 	}
 	st, listed := f.standing(m.Team, ga.Spec.Pool)
 	var allowed bool
