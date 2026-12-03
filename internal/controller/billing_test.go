@@ -664,29 +664,46 @@ func TestBillingFaultDoesNotStopExpiry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			faulty := &faultyStore{Store: &billing.Memory{}}
 			tc.fail(faulty)
-			ledger := useBackend(t, &billingBackend{store: faulty, ledger: &billing.Ledger{}, grace: 3 * time.Second})
+			const duration, grace = 5 * time.Second, 3 * time.Second
+			ledger := useBackend(t, &billingBackend{store: faulty, ledger: &billing.Ledger{}, grace: grace})
 			if tc.ready {
 				if err := ledger.Rebuild(testCtx(t), faulty, time.Now()); err != nil {
 					t.Fatal(err)
 				}
 			}
-			ga := createAssignment(t, newNamespace(t, true), "expires", 5*time.Second)
+			ga := createAssignment(t, newNamespace(t, true), "expires", duration)
+			let := holdAssignment(t, ga) // its deletion time stays readable
 			pod := waitForPod(t, ga)
 			allocate(t, ga, pod)
 			waitForPodGone(t, ga)
 			removeEntry(t, ga, pod.UID)
-			eventually(t, waitTimeout, "deleted at its expiry and its claim released", func(ctx context.Context) (bool, string) {
+			var released time.Time
+			var deleting *v1alpha1.GPUReservation
+			eventually(t, waitTimeout+duration+grace, "deleted at its expiry and its claim released", func(ctx context.Context) (bool, string) {
 				_, cerr := getClaim(ctx, ga)
 				g, gerr := getAssignment(ctx, ga)
-				deleting := gerr == nil && !g.DeletionTimestamp.IsZero()
-				return apierrors.IsNotFound(cerr) && (deleting || apierrors.IsNotFound(gerr)),
-					fmt.Sprintf("claim: %v, reservation: %v", cerr, gerr)
+				if gerr == nil && !g.DeletionTimestamp.IsZero() && apierrors.IsNotFound(cerr) {
+					released, deleting = time.Now(), g
+					return true, ""
+				}
+				return false, fmt.Sprintf("claim: %v, reservation: %v", cerr, gerr)
 			})
+			// Released within the grace past its deletion (and stop date),
+			// with a margin for the polls: never at the workqueue's backoff.
+			at := deleting.DeletionTimestamp.Time
+			if d := deleting.Status.DeleteAfter; d != nil && d.After(at) {
+				at = d.Time
+			}
+			if latest := at.Add(grace + 6*time.Second); released.After(latest) {
+				t.Errorf("claim released at %s, later than the grace past the deletion allows (%s)", released, latest)
+			}
 			waitForEvent(t, ga, corev1.EventTypeNormal, eventDeletedAfterExpiry)
 			waitForEvent(t, ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded)
 			// The close needs the store: once it answers, the reservation goes.
 			faulty.failPuts.Store(false)
 			faulty.failGets.Store(false)
+			waitForReleased(t, ga)
+			let()
 			waitForAssignmentGone(t, ga)
 		})
 	}

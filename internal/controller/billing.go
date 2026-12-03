@@ -98,6 +98,7 @@ func (be *billingBackend) record(ctx context.Context, uid types.UID) (billing.Re
 	}
 	rec, found, err := be.store.Get(ctx, uid)
 	if err != nil {
+		billingStoreUnwritable.WithLabelValues().Set(1)
 		return rec, found, fmt.Errorf("read the billing record %s: %w", uid, err)
 	}
 	return rec, found, nil
@@ -206,12 +207,13 @@ func (r *GPUReservationReconciler) bill(ctx context.Context, ga *v1alpha1.GPURes
 }
 
 // billOrRetry is bill for a reconcile that must go on whatever the record:
-// an error is logged (the store gauge shows a failed write) and retried at
+// an error is logged and counted (metricBillingUpdateErrors) and retried at
 // billingRetry, instead of failing the reconcile, whose backoff would delay
 // the expiry, the idle release and the release deadline.
 func (r *GPUReservationReconciler) billOrRetry(ctx context.Context, ga *v1alpha1.GPUReservation, ns *corev1.Namespace) time.Duration {
 	wait, err := r.bill(ctx, ga, ns)
 	if err != nil {
+		billingUpdateErrors.Inc()
 		logf.FromContext(ctx).Error(err, "the billing record is not brought up to date; retrying", "assignment", ga.Name,
 			"namespace", ga.Namespace, "retryIn", billingRetry.String())
 		return billingRetry

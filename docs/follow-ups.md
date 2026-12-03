@@ -162,10 +162,11 @@ No Blocker or High finding remained open. What follows is the Low findings, one 
 
 ## Review of step 8d-2, the billing record (3 December 2026, pull request 106)
 
-Left for later by the round-2 check (`devenv/logs/go-review-step8d2-round2-check.md`):
+Left for later by the round-2 review check:
 
 - **C4. A failed publish can raise `BillingHoldNotRecorded` twice** (`internal/controller/billing.go`, `billBeforeRelease`). The Warning and the counter come before the status write; if that write conflicts, the next pass raises them again. Fix: skip them when the stored condition already shows the published end, or document it.
-- **C5. `opengpuaas_billing_store_unwritable` follows writes only.** A failing read (the ledger not ready and `Get` failing) never sets it, and after a recovery with no write due it stays at 1. Fix: set it from `billingBackend.record`'s read too and clear it on any successful store call, or document both.
+- **C5. `opengpuaas_billing_store_unwritable` is cleared by a successful write only.** A failed read sets it, but after a recovery with no write due (steady holds) it stays at 1; a hold lost to a failing read is also counted as `store_unwritable`. Fix: clear it on any successful store call, and give a read failure its own reason.
+- **The deletion branch bills twice per pass during a store outage** (`billBeforeRelease`, then `billOrRetry` in the deletion branch of `reconcile`): two failing Puts and two or three error lines per reservation every 1 to 15 s, until `Reserved` is no longer True. Harmless. Fix: skip `billOrRetry` in that branch when `billBeforeRelease` has just run.
 - **C6. A ledger rebuild can swap in a snapshot older than the writes made during it** (`internal/billing/ledger.go`, `Rebuild`). Optimistic locking heals every path traced (a stale Version conflicts and re-reads; a missing record's create conflicts and re-reads), so no hold is doubled, but nothing tests it. Fix: a comment on `Rebuild` and a test that writes during a rebuild.
 - **C7. The rebuild has no time bound.** A store whose paged list outlives the continue-token window (`410 Expired`) retries forever: the ledger never becomes ready (`opengpuaas_billing_ledger_ready` 0), every reconcile reads its record by name and retention never runs. For the owner, with the record growth (churn) item of the Billing store paragraph in `architecture.md`.
 - **C8. `releaseDeadline` falls back to now without a deletion timestamp** (`internal/controller/billing.go`), a deadline that would slide. It cannot happen today (the release runs only under `DeletionTimestamp`). Fix: publish at once in that case, or document the assumption.
