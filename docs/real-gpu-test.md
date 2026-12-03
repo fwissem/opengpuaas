@@ -1,0 +1,239 @@
+# Real-GPU install and test guide
+
+OpenGPUaaS has been verified end to end only on the simulated DRA driver in `hack/sim-driver`. This guide is for one whole test of the release on real cards, in Static MIG mode, on a single-node cluster. It is written for an administrator who has never seen the product: follow the steps in order, record what each step asks, and fill in the "what the test found" report at the end. The last section, "Re-check on real GPUs", is the single list of everything the documentation says is unproven on real hardware.
+
+Words used here are the product's own: a *pool* is one card model, a *card* is one physical GPU, a *slice* is one MIG instance of a card, *Timed* and *Lifetime* are the two kinds of reservation, a *team* is the value of the team label on a namespace. See [the user guide](user-guide.md) and [the admin guide](admin-guide.md).
+
+## 1. The target environment
+
+One node with two MIG-capable cards (one card is enough for most steps; the second card shows packing and the whole-card steps).
+
+| Item | Value |
+|---|---|
+| Nodes | one, with one or two MIG-capable cards |
+| OpenShift | 4.22 (exact build: to be filled in when the server exists) |
+| NVIDIA GPU Operator | 26.7 or later, with the DRA driver enabled (exact version: to be filled in when the server exists) |
+| NVIDIA DRA driver | the version the operator installs (to be filled in when the server exists) |
+| Card model and memory | to be filled in when the server exists |
+| MIG profiles available | from `nvidia-smi mig -lgip` (to be filled in when the server exists) |
+| DCGM exporter | present in the GPU Operator's default install, or "none" (to be filled in when the server exists) |
+| OpenGPUaaS image | the digest under test (to be filled in) |
+
+Record: the table above, filled in, and the output of `oc version` and `oc get nodes -o wide`.
+
+## 2. Prerequisites
+
+1. **The cluster.** OpenShift as in the table, `oc` logged in as a cluster administrator, platform monitoring running (see [Prerequisites in the install guide](install.md#prerequisites)).
+2. **The GPU Operator and the DRA driver.** Install them as NVIDIA documents, with the DRA driver on and the legacy device plugin off for these cards. Do not run the simulated driver on this cluster.
+3. **MIG mode on, before the driver starts.** Switching a card into MIG mode resets it and can need a node reboot. A card not in MIG mode is published as one whole GPU and belongs in a whole-card pool.
+4. **A fixed layout per card.** Cut each card with MIG Manager or `nvidia-smi` as in [Cut a static MIG layout](install.md#cut-a-static-mig-layout), then restart the driver's GPU plugin so that it publishes the layout. Choose a layout that gives at least two sizes, for example card 0: one `3g.40gb` and four `1g.10gb` (check with `nvidia-smi mig -lgip` that it fits), and leave card 1 whole (not in MIG mode) if you want the whole-card steps, otherwise cut it as card 0.
+5. **The DeviceClasses the driver publishes.** List them: `oc get deviceclasses`. Every class that selects a pool driver's devices must be a pool or be disabled in the driver's installation; the broad defaults (such as `gpu.nvidia.com` and `mig.nvidia.com`) are the usual problem. Create one DeviceClass per card model that selects one product name, as the install guide describes.
+6. **Taints.** Note the taints of the GPU node (`oc get node <node> -o jsonpath='{.spec.taints}'`). Their keys go into `--allocation-pod-tolerations`.
+
+Record: `oc get deviceclasses -o yaml`, `oc get resourceslices -o yaml` (one file each), `nvidia-smi -L` and `nvidia-smi mig -lgi` from the node, the node's taints.
+
+## 3. Install
+
+Follow [the install guide](install.md), either the private overlay path (Preflight, Install) or [Install through OLM](install.md#install-through-olm). Do not copy its steps here. What differs from a simulated install:
+
+1. **Images.** Your own digests for the project image and the `oauth-proxy` image, as in the overlay table.
+2. **The driver.** Remove the simulated driver, its pool DeviceClasses and `deploy/components/sim-activity` from the overlay. Put the real driver's DeviceClass names in `--pools` of the controller and the portal, in the ConfigMap key `pools` and in the policy variables that carry pools (the install guide lists them).
+3. **Attributes.** Set `--product-attribute`, `--card-attribute` (the install guide's overlay table gives `productName` and `parentUUID` for the NVIDIA driver; confirm them) and, if the overlay sets them, the device-type and parent attributes of static detection, to the names the real driver publishes (read them from the ResourceSlices recorded in section 2). Keep `--position-preference=false`.
+4. **MIG mode.** `spec.mig.mode: Static` (with the operator) or `migMode: Static` in the policy parameters (with the overlay). Do not set Dynamic.
+5. **Tolerations.** `--allocation-pod-tolerations` (overlay) or `spec.allocationPod.tolerationKeys` (operator) name the keys of section 2, step 6.
+6. **Detection.** After the install, check what the product saw:
+
+   ```sh
+   oc get gpupools -o custom-columns=POOL:.metadata.name,MODE:.status.migMode,SIZES:.status.sizes
+   ```
+
+   Expected: `MODE` is `Static`, `SIZES` are the slices you cut. A `MIGModeMismatch` condition means the driver and the setting disagree.
+7. **Portal administrator.** Install with `--admin-user <name>`.
+8. **Team and quota.** Label a test namespace with a team (`oc label namespace <ns> opengpuaas.io/team=<team>`), then give the team a quota for each pool on the Admin Teams page.
+
+Record: the overlay (or the `OpenGPUaaS` object) with every private value removed, the output of the `oc get gpupools` command, `oc -n opengpuaas get pods`.
+
+## 4. Preflight on the real cluster
+
+```sh
+scripts/preflight.sh <overlay dir>
+```
+
+It is read-only apart from the image pull check. Which checks matter on real hardware:
+
+| Check | What it proves on the real cluster |
+|---|---|
+| 2, 3, 4 | OpenShift version, the DRA API, a real driver with DeviceClasses and ResourceSlices (4 is a warning only) |
+| 6, 7 | Image digests, and that the cluster can pull them (use `--skip-pull-check` only if the rights are missing, and say so in the report) |
+| 14 | Every DeviceClass outside the pools selects no pool's devices: this is where the driver's broad default classes show up |
+| 15 | The allocation pod's toleration keys agree with the pools and the nodes' taints |
+| 17, 18 | The sharing policy and the MIG mode against the driver's real attributes (type, parent, card) |
+| 19 | The activity source, only if the overlay sets `--activity-source=prometheus`: the exporter's namespace exists, the controller may read the metrics, framebuffer series are present (a warning only) |
+| 8, 9, 10, 11, 12, 13, 16 | Platform checks that are the same as on any cluster |
+
+Simulation-only: a check that fails on an overlay carrying `--activity-source=simulated` (check 19) must never be bypassed with `PREFLIGHT_ALLOW_SIMULATED=1` on this cluster. Nothing else in preflight is simulation-only.
+
+Preflight could also check:
+
+- that the node's MIG mode is on and the driver's published layout matches `nvidia-smi` (today it reads only the ResourceSlices);
+- that the DCGM exporter exposes `DCGM_FI_PROF_GR_ENGINE_ACTIVE` with `GPU_I_ID` labels, not only `DCGM_FI_DEV_GPU_UTIL`;
+- that the driver's kubelet-plugin DaemonSet and MIG Manager exist and which names they carry.
+
+Record: the full preflight output, with the exact check numbers that failed or warned and what you did.
+
+## 5. The test plan
+
+Open the page named in each step and compare with the expected result. Where a step says "record", take the output or screenshot named. Name screenshots `step5-<number>-<what>.png`.
+
+### 5.1 Inventory shows the real cards
+
+Open the portal Inventory page and the Admin Pools page (`/admin/pools`).
+Expected: each pool by its readable name (the real product name and memory), each card with its parent identity and its slices as a strip, "Static MIG" as the mode, free capacity matching `nvidia-smi mig -lgi`.
+Record: `step5-1-inventory.png`, `step5-1-pools.png`, `oc get gpupools -o yaml`.
+
+### 5.2 A Timed reservation of one slice
+
+On Assign, choose a pool, the smallest size, a short duration (for example 2h). Or with `oc` as in the user guide.
+Expected: the phase goes to `Reserved`, the device and card are shown, the Inventory's free count for that size drops by one, the slice is the one the driver published.
+Record: `oc -n <ns> get gpur <name> -o yaml`, `step5-2-reserved.png`.
+
+### 5.3 A pod uses the slice
+
+Create this pod in the same namespace, with the claim name from the page (`gpur-<name>`) and a CUDA-capable image your cluster can pull:
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: gpu-workload
+spec:
+  resourceClaims:
+    - name: gpu
+      resourceClaimName: gpur-<name>
+  containers:
+    - name: main
+      image: <an image with nvidia-smi>
+      command: ["sleep", "infinity"]
+      resources:
+        claims:
+          - name: gpu
+```
+
+Then `oc exec gpu-workload -- nvidia-smi -L`.
+Expected: exactly one `MIG` device, of the size you reserved; the page shows one pod using the assignment.
+Record: the `nvidia-smi -L` output, `oc get pod gpu-workload -o yaml`, `step5-3-pod.png`.
+
+### 5.4 A whole-card reservation (only if a whole-card pool exists)
+
+A whole-card pool needs a card not in MIG mode (a pool whose `GPUPool` has `spec.mode: WholeCard`; see the admin guide's [Whole-card marking](admin-guide.md#whole-card-marking)). Reserve 1 card for 2h, start a pod as in 5.3.
+Expected: `nvidia-smi -L` shows one whole GPU, the claim has one request for one device on one node; with two cards a request for 2 cards lands both on the node.
+Record: the claim YAML (`oc get resourceclaim -n <ns> -o yaml`), `nvidia-smi -L`. If there is no such pool, write "skipped, no whole-card pool".
+
+### 5.5 Extend
+
+On My namespaces, renew the Timed reservation to a longer duration (or patch `spec.duration`).
+Expected: the expiry moves later, the phase stays `Reserved`, the pod keeps running.
+Record: the expiry before and after.
+
+### 5.6 Expiry with a short grace
+
+Set the controller's `--expiry-grace` to a short value you accept for the test (for example `10m`; the admin guide gives the allowed range, 0 to 720h), restart the controller, then create a Timed reservation of the shortest duration the namespace allows with a pod using it.
+Expected: at the expiry date the phase is `Expired` with the deletion date shown; at the deletion date the reservation is deleted, the pod is stopped, and the slice shows free on Inventory and in `nvidia-smi` the MIG device is no longer in use.
+Record: the events (`oc get events`), times of expiry and deletion, `step5-6-expired.png`. Restore the grace afterwards.
+
+### 5.7 Idle release with the real activity source
+
+Skip this step if the node has no DCGM exporter; write "skipped, no DCGM".
+
+1. Add `deploy/components/activity-prometheus` to the overlay (it sets `--activity-source=prometheus` and the read right), run preflight check 19, roll out the controller. Set `idleThreshold` to a short value (for example `5m`) and `idleReleaseDelay` to `2m`, the minimum (`OpenGPUaaS` `spec.idle.threshold` and `spec.idle.releaseDelay`, or the policy parameters of the same names; the portal's Settings page shows them read-only).
+2. Reserve a slice, run a pod that uses the GPU (any CUDA load), then stop the load.
+3. Watch the reservation on My namespaces and the Admin page.
+
+Expected: with the load, usage figures (peak and average activity, peak memory) are shown and `opengpuaas_activity_devices_unmatched` is 0; after the threshold without activity the reservation is flagged `Idle`; the release is then scheduled with a warning event; at the release date the reservation expires with reason `IdleReleased`. A reservation whose device cannot be matched shows usage "unknown" and is never released. Restore the settings afterwards.
+Record: `oc get gpur <name> -o jsonpath='{.status.usage}'`, the controller's `/metrics` lines for `opengpuaas_activity_` and `opengpuaas_reservations_idle`, `step5-7-idle.png`.
+
+### 5.8 The billing record of the released reservation
+
+After 5.6 or 5.7:
+
+```sh
+oc -n opengpuaas get gpuusagerecords.opengpuaas.io -o yaml
+```
+
+Expected: one record for the released reservation, with one closed interval (start at `Reserved`, end at the release), the pool, the card model, the size, the team, and the used and reserved figures; no open interval left.
+Record: the record with names redacted.
+
+### 5.9 The Admin pages
+
+Open each and compare with what you did above:
+
+1. **Pools** (`/admin/pools`): the mode, each card's layout slice by slice, held slices named.
+2. **Fragmentation** (`/admin/fragmentation`): the slice bar per card agrees with `nvidia-smi mig -lgi` while a reservation is held.
+3. **Teams** (`/admin/teams`): the team, its quota bar and its pools.
+4. **Usage**: the usage columns of the Admin assignments table (peak, average, idle flag) for the reservation of 5.7.
+
+Record: one screenshot per page, `step5-9-<page>.png`.
+
+### 5.10 Uninstall
+
+Release every reservation first. Then follow [Uninstall](install.md#uninstall) (and the operator removal if you used OLM). The uninstall refuses while billing records exist; follow its instructions rather than forcing it.
+Expected: the namespace and cluster-scoped objects of the install are gone, the cards' layout is untouched, and a running pod outside OpenGPUaaS is unaffected.
+Record: the uninstall output, `oc get crd | grep opengpuaas`.
+
+## 6. The report: what the test found
+
+For every step above write one line: pass, fail or skipped, the command output or screenshot, and for each failure the exact message. Add the filled table of section 1 and the ticked list below. Anything small goes to a fix on 0.2; the rest feeds 0.3.
+
+## 7. Re-check on real GPUs
+
+This is the one list. Each item was proven only on the simulated driver, or only on paper. Tick it when checked on the real cluster; write the result next to it.
+
+### 7.1 Attributes and classes
+
+- [ ] **Product-name and parent attributes.** Every device of a card carries the product name and the parent card attribute (a card can be marked whole-card only if all its devices carry it, and the selectors guard on its presence). Check: `oc get resourceslices -o yaml`, read the attributes of each slice device and the whole GPU; compare with `--product-attribute` and `--card-attribute`.
+- [ ] **Type and parent attributes of static MIG.** Static detection reads the device type (`mig` for a pre-cut slice, `gpu` for a whole card) and the parent. Check: `oc get gpupools -o yaml` shows `status.migMode: Static` and one card per physical GPU with its slices.
+- [ ] **The driver's default DeviceClasses.** They are listed as pools or disabled, and the product's match on their selectors sees the real classes (`gpu.nvidia.com`, `mig.nvidia.com` and any others). Check: preflight check 14 passes with the classes as installed.
+- [ ] **Selector forms with a real scheduler.** Presence guards, per-type exclusion lists and the three-alternative shape of a claim are allocated as intended. Check: steps 5.2 and 5.3 allocate; a `GPUReservation` for size `any` lands on a non-marked card.
+
+### 7.2 Nodes and scheduling
+
+- [ ] **Taints.** `--allocation-pod-tolerations` names the GPU nodes' taint keys, or the allocation pod is never scheduled. Check: preflight check 15, and a reservation reaches `Reserved`.
+- [ ] **MIG shapes and counters.** The real shapes and counters, including whether a device lists each counter set once (the position ranking assumes it). Check: read `sharedCounters` and `consumesCounters` in the ResourceSlices.
+
+### 7.3 Packing and position
+
+- [ ] **The position attribute.** Whether the driver publishes a placement attribute, and its name. Check: the slice devices' attributes; the install overlay sets `--position-attribute=partition` for the simulated driver and it must be corrected or emptied.
+- [ ] **The "leaves the most large shapes" rule.** The rule holds on overlapping MIG placements, before `--position-preference` is turned on (it stays off). Check: with `--position-preference=true` on a test card with overlapping placements, reserve slices one by one and compare the chosen devices with the ranking; turn it off again. See [Packing and position preference](admin-guide.md#packing-and-position-preference).
+
+### 7.4 Whole-card pools
+
+- [ ] **A claim for N whole cards on one node.** One request with `ExactCount` N all lands on one node. Check: step 5.4 with 2 cards, the claim's allocation node selector.
+- [ ] **Full-card devices.** The devices a whole-card pool's DeviceClass selects are the whole GPUs, and a card in MIG mode is not offered whole. Check: step 5.4, and `oc get deviceclass <class> -o yaml`.
+- [ ] **Whole-card marking** of a card in a sliced pool excludes it from smaller sizes. Check: mark a card on the Admin Pools page and request a small size.
+
+### 7.5 Usage, idle and the activity join
+
+- [ ] **DCGM metric names and units.** `DCGM_FI_PROF_GR_ENGINE_ACTIVE` is a 0 to 1 ratio and present in the GPU Operator's default exporter configuration; `DCGM_FI_DEV_GPU_UTIL` is a percent; `DCGM_FI_DEV_FB_USED` is in MiB. Check: query each in the console, Observe, Metrics.
+- [ ] **Per MIG instance.** The figures are reported per MIG instance, with profiling enabled. Check: the series carry `GPU_I_ID` per slice.
+- [ ] **Labels.** `UUID` is the card's UUID; `GPU_I_ID` is empty or absent on a whole GPU; the series are stored with `namespace` equal to the exporter's namespace.
+- [ ] **The join.** Which driver attribute carries the GPU instance id (`--activity-instance-attribute`, empty until confirmed: until then MIG reservations read as unknown) and that the card's UUID attribute matches (`--activity-uuid-attributes`). Check: `opengpuaas_activity_devices_unmatched` is 0 and the figures move under a load (step 5.7).
+- [ ] **The tenancy right.** The right the Thanos querier's tenancy port 9092 checks is the one in `deploy/components/activity-prometheus`. Check: preflight check 19, and polls succeed (`opengpuaas_activity_source_up` is 1).
+- [ ] **The scrape interval.** The exporter's interval, against the 30 s widening of the query window. Check: the exporter's configuration.
+- [ ] **CA reload.** The activity CA is read once at start; decide whether it must reload without a restart. Check: how the service CA rotates on this cluster.
+- [ ] **Idle release end to end** with real figures: flag, warning, release (step 5.7).
+
+### 7.6 Billing
+
+- [ ] **The record on real claims.** The interval opens at `Reserved=True` and closes at release, expiry included, for both a slice and a whole card (step 5.8).
+
+### 7.7 Questions that version 0.3 depends on
+
+Version 0.3 (re-cutting and own-card slicing) starts only after these are answered. They need a free card you may re-cut and, for the last, a reboot.
+
+- [ ] **A busy slice survives a re-cut of its card.** A pod on a busy slice keeps running while a free slice of the same card is destroyed and re-created. Check: with a pod running on one slice, destroy and re-create only a free slice of the same card with `nvidia-smi mig`, and watch the pod and its `nvidia-smi`.
+- [ ] **Other cards untouched.** The other cards of the node are unaffected by a re-cut of one. Check: a pod on card 1 during the re-cut of card 0.
+- [ ] **The driver plugin restart.** Restarting the driver's GPU plugin leaves running pods alone and the busy slice keeps its device name. Check: restart the plugin with a pod running, compare the device name in the ResourceSlice before and after.
+- [ ] **MIG Manager.** Whether MIG Manager is present in the DRA install of the GPU Operator and whether it reverts a layout cut by hand. Check: `oc get pods -n nvidia-gpu-operator`, then cut by hand and watch the layout for some minutes. Also record the names of MIG Manager and of the driver's kubelet-plugin DaemonSet, and whether the A100 profile combinations in the install guide hold.
+- [ ] **After a reboot.** What restores the static slices after a node reboot. Check: reboot the node and read `nvidia-smi mig -lgi` and the ResourceSlices when it is back.
+
+If the plugin restart disturbs running pods, 0.3's feature falls back to "cut once, when the card is taken".
