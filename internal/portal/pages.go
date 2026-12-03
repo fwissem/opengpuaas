@@ -220,6 +220,8 @@ const flashCookie = "opengpuaas_flash"
 var flashTexts = map[string]string{
 	"assigned":        "Assignment requested.",
 	"renewed":         "Assignment renewed.",
+	"extended":        "Assignment extended.",
+	"lifetime":        "Lifetime requested: an administrator decides.",
 	"released":        "Assignment released.",
 	"namespace-saved": "Namespace updated.",
 	"pool-saved":      "Pool saved.",

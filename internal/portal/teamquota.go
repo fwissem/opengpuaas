@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,9 +29,11 @@ import (
 type poolStanding struct {
 	Access pools.Access
 	Title  string
+	// PoolLevel is the level that opens the pool; "" for none.
+	PoolLevel string
 	// Reason and Message say why the team cannot take a new reservation in
-	// the pool now (team or pool switched off, the team's access); Reason is
-	// empty when it can.
+	// the pool now (team or pool switched off, the team's access, the
+	// namespace's level); Reason is empty when it can.
 	Reason, Message string
 	// Held are the team's holdings in the pool, Used their sum, Over
 	// whether they pass the limit, By the figures per namespace.
@@ -62,16 +65,17 @@ func (p poolStanding) remaining() (left resource.Quantity, ok bool) {
 }
 
 // standings returns the standing of the team in every listed pool, in list
-// order. nss are the namespaces of the team.
-func (v *InventoryView) standings(team string, pol teams.Policy, nss []string) []poolStanding {
+// order, for a namespace of level rank (rankOf). nss are the namespaces of the
+// team.
+func (v *InventoryView) standings(team string, pol teams.Policy, nss []string, rank int) []poolStanding {
 	member := make(map[string]bool, len(nss))
 	for _, ns := range nss {
 		member[ns] = true
 	}
 	var out []poolStanding
-	for _, a := range v.catalog.TeamPools(pol, pools.AnyLevel) {
+	for _, a := range v.catalog.TeamPools(pol, rank) {
 		pool, _ := v.catalog.Pool(a.Pool)
-		p := poolStanding{Access: a, Title: pool.Title}
+		p := poolStanding{Access: a, Title: pool.Title, PoolLevel: pool.Level}
 		for _, h := range v.quotaHeld[a.Pool] {
 			if member[h.Namespace] {
 				p.Held = append(p.Held, h)
@@ -85,6 +89,11 @@ func (v *InventoryView) standings(team string, pol teams.Policy, nss []string) [
 			p.Reason, p.Message = v1alpha1.ReasonPoolDisabled, fmt.Sprintf(v1alpha1.PoolDisabledMessage, a.Pool)
 		case a.Why == v1alpha1.UsageAccessSwitchedOff:
 			p.Reason, p.Message = v1alpha1.ReasonSwitchedOff, fmt.Sprintf(pools.SwitchedOffMessage, a.Pool, team)
+		case a.Why == v1alpha1.UsageAccessNoLevel:
+			p.Reason, p.Message = v1alpha1.ReasonNoLevel, "this namespace has no GPU service level"
+		case a.Why == v1alpha1.UsageAccessBelowLevel:
+			p.Reason = v1alpha1.ReasonBelowLevel
+			p.Message = fmt.Sprintf("pool %s opens at level %s: ask an administrator to raise the namespace's level", a.Pool, pool.Level)
 		case !a.Open:
 			p.Reason = v1alpha1.ReasonNotGranted
 			p.Message = fmt.Sprintf(pools.NotGrantedMessage, a.Pool, team) + "; ask an administrator to grant it or to mark it default"
@@ -133,21 +142,28 @@ func (r *teamReads) inventory() (*InventoryView, error) {
 	return r.inv, r.invErr
 }
 
-// standings is InventoryView.standings with the reads made here; the error
-// is why the figures cannot be had.
-func (r *teamReads) standings(team string, snap *teams.Teams) ([]poolStanding, time.Time, error) {
-	if m, ok := r.memo[team]; ok {
-		return m.st, m.at, m.err
+// standings is InventoryView.standings with the reads made here, for a
+// namespace of level rank; the error is why the figures cannot be had.
+func (r *teamReads) standings(team string, snap *teams.Teams, rank int) ([]poolStanding, time.Time, error) {
+	key := team + "/" + strconv.Itoa(rank) // a team value has no "/"
+	for _, k := range []string{team, key} {
+		if m, ok := r.memo[k]; ok {
+			return m.st, m.at, m.err
+		}
 	}
-	m := r.compute(team, snap)
+	m := r.compute(team, snap, rank)
+	if m.err != nil {
+		// A failure does not depend on the level: kept, and logged, once per team.
+		key = team
+	}
 	if r.memo == nil {
 		r.memo = map[string]teamStandings{}
 	}
-	r.memo[team] = m
+	r.memo[key] = m
 	return m.st, m.at, m.err
 }
 
-func (r *teamReads) compute(team string, snap *teams.Teams) teamStandings {
+func (r *teamReads) compute(team string, snap *teams.Teams, rank int) teamStandings {
 	fail := func(err error) teamStandings {
 		r.s.log.Warn("the quota of the team cannot be read", "team", team, "error", err)
 		return teamStandings{err: err}
@@ -163,7 +179,7 @@ func (r *teamReads) compute(team string, snap *teams.Teams) teamStandings {
 	if err != nil {
 		return fail(err)
 	}
-	return teamStandings{st: inv.standings(team, teams.Lookup(items, team), snap.Namespaces(team)), at: inv.GeneratedAt}
+	return teamStandings{st: inv.standings(team, teams.Lookup(items, team), snap.Namespaces(team), rank), at: inv.GeneratedAt}
 }
 
 // TeamPoolView is a team's standing in one pool on a namespace's card.
@@ -183,6 +199,9 @@ type TeamPoolView struct {
 	Over    bool
 	// Cap says what the namespace holds of its own cap, when it has one.
 	Cap string
+	// Lifetime is the memory of the team's active Lifetime reservations in
+	// the pool and its lifetime limit: "20Gi of 40Gi".
+	Lifetime string
 }
 
 // accessText is the access of the team to the pool in the words of the page.
@@ -200,6 +219,12 @@ func (p poolStanding) accessText() string {
 		return "granted"
 	case v1alpha1.UsageAccessSwitchedOff:
 		return "switched off for your team"
+	case v1alpha1.UsageAccessLevel:
+		return "open at this namespace's level"
+	case v1alpha1.UsageAccessBelowLevel:
+		return "opens at level " + p.PoolLevel
+	case v1alpha1.UsageAccessNoLevel:
+		return "no GPU service level"
 	}
 	return "not granted to your team"
 }
@@ -225,6 +250,7 @@ func (p poolStanding) view(ns string) TeamPoolView {
 			v.Percent = 100
 		}
 	}
+	v.Lifetime = p.lifetimeText()
 	for _, n := range p.By {
 		if n.Namespace == ns && n.Cap != nil {
 			v.Cap = fmt.Sprintf("This namespace holds %s of its cap of %s.", n.Used.String(), n.Cap.String())
@@ -234,10 +260,10 @@ func (p poolStanding) view(ns string) TeamPoolView {
 	return v
 }
 
-// pools returns the standings of the team for the card of namespace ns, the
-// time of the figures, or a sentence saying why there are none.
-func (r *teamReads) pools(ns, team string, snap *teams.Teams) (views []TeamPoolView, asOf, problem string) {
-	st, at, err := r.standings(team, snap)
+// pools returns the standings of the team for the card of namespace ns, of
+// level rank, the time of the figures, or a sentence saying why there are none.
+func (r *teamReads) pools(ns, team string, snap *teams.Teams, rank int) (views []TeamPoolView, asOf, problem string) {
+	st, at, err := r.standings(team, snap, rank)
 	if err != nil {
 		return nil, "", "The quota of the team cannot be read now."
 	}
@@ -303,6 +329,18 @@ func renewalHolds(ga *v1alpha1.GPUReservation, expires string) []string {
 		out = append(out, lead+", cannot be renewed: "+why+".")
 	}
 	return out
+}
+
+// lifetimeText is the memory of the team's active Lifetime reservations in
+// the pool and its lifetime limit: "20Gi of 40Gi".
+func (p poolStanding) lifetimeText() string {
+	var used resource.Quantity
+	for _, h := range p.Held {
+		if h.Lifetime {
+			used.Add(h.Memory)
+		}
+	}
+	return used.String() + " of " + p.Access.LifetimeLimit.String()
 }
 
 // remainingText says what is left of the team's quota in the pool.

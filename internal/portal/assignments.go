@@ -3,9 +3,11 @@ package portal
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +15,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -29,6 +32,8 @@ const (
 	routeAssign         = "/assign"
 	routeRelease        = "/namespaces/{namespace}/assignments/{name}/release"
 	routeRenew          = "/namespaces/{namespace}/assignments/{name}/renew"
+	routeExtend         = "/namespaces/{namespace}/assignments/{name}/extend"
+	routeLifetime       = "/namespaces/{namespace}/assignments/{name}/lifetime"
 	routeAPIAssignments = "/api/v1/namespaces/{namespace}/assignments"
 )
 
@@ -114,6 +119,26 @@ type AssignmentView struct {
 	CanRenew     bool   `json:"-"`
 	CanRelease   bool   `json:"-"`
 	RenewDefault string `json:"-"`
+
+	// Kind is Timed or Lifetime (spec.kind); Lifetime tells an active one,
+	// which never expires. Chip is the state of a Lifetime request in a few
+	// words, ChipClass its colour, ChipNote what it means for the end date,
+	// ChipAlert that it is a refusal. The administrator is never named.
+	Kind      string `json:"-"`
+	Lifetime  bool   `json:"-"`
+	Chip      string `json:"-"`
+	ChipClass string `json:"-"`
+	ChipNote  string `json:"-"`
+	ChipAlert bool   `json:"-"`
+	// CanExtend offers Extend: ExtendMin to ExtendMax whole days, proposing
+	// ExtendDefault, up to ExtendBound ("at most <date> (30 days in total at
+	// level default)").
+	CanExtend                           bool   `json:"-"`
+	ExtendMin, ExtendMax, ExtendDefault int    `json:"-"`
+	ExtendBound                         string `json:"-"`
+	// CanLifetime offers Request Lifetime on a Timed reservation, for the
+	// spec the page shows (Generation).
+	CanLifetime bool `json:"-"`
 }
 
 // NamespaceView is one of the user's namespaces on My namespaces.
@@ -144,6 +169,12 @@ type NamespaceView struct {
 	Pools        []TeamPoolView `json:"-"`
 	PoolsAsOf    string         `json:"-"`
 	PoolsProblem string         `json:"-"`
+	// Level is the namespace's service level, for the badge; NoLevel is the
+	// sentence of a namespace of a team without one, which has no Assign
+	// link; LevelsProblem says that the service levels cannot be read now.
+	// lvl is how levelSettings judged it.
+	Level, NoLevel, LevelsProblem string `json:"-"`
+	lvl                           nsLevel
 }
 
 // TeammateView is a namespace of the user's team that they do not see
@@ -207,39 +238,91 @@ func (s *Server) paramsOrNil(data map[string]string, err error) map[string]strin
 	return data
 }
 
-// timed is timedOf for the namespace ns, read now.
-func (s *Server) timed(ctx context.Context, ns string, params map[string]string) (string, reservation.Timed) {
-	var obj corev1.Namespace
-	if err := s.kube.Get(ctx, client.ObjectKey{Name: ns}, &obj); err != nil {
-		return timedOf(nil, params)
-	}
-	return timedOf(&obj, params)
+// levelSettings are the service level settings of the policy parameters,
+// parsed once per request and consulted per namespace (of): the label keys,
+// as keysOf reads them, the levels and their Timed durations. err says why
+// they cannot be read, key the parameter at fault. off is set when the portal
+// reads no parameters (--policy-params empty): it then judges no level, and
+// the controller and admission decide.
+type levelSettings struct {
+	keys   teams.Keys
+	levels teams.Levels
+	timed  reservation.Settings
+	off    bool
+	key    string
+	err    error
 }
 
-// timedOf returns the service level of the namespace obj already read (nil
-// when it cannot be read) and that level's Timed default and maximum, as the
-// policy parameters give them. A duration is zero when it is not known (the
-// namespace, its level or the parameters unreadable, the level not
-// configured): admission still applies the real limit, with its message.
-func timedOf(obj *corev1.Namespace, params map[string]string) (string, reservation.Timed) {
-	if obj == nil {
-		return "", reservation.Timed{}
+// levelSettingsOf parses the policy parameters data, read with err, and logs
+// once, naming the key, when the service levels cannot be read.
+func (s *Server) levelSettingsOf(data map[string]string, err error) levelSettings {
+	if s.cfg.PolicyParams.Name == "" {
+		return levelSettings{off: true}
 	}
-	// The level key validated with the team keys, as the controller reads it.
-	keys, err := teams.ParseKeys(params[teams.ParamTeamLabel], params[teams.ParamOrgLabel], params[teams.ParamLevelLabel])
-	if err != nil || keys.Level == "" {
-		return "", reservation.Timed{}
+	fail := func(key string, err error) levelSettings {
+		s.log.Warn("the service levels cannot be read; the user's GPU writes are refused until they can", "key", key, "error", err)
+		return levelSettings{key: key, err: err}
 	}
-	level := keys.LevelOf(obj.Labels)
-	levels, err := teams.ParseLevels(params[teams.ParamLevels])
-	if err != nil || level == "" || !slices.Contains(levels, level) {
-		return level, reservation.Timed{}
-	}
-	set, err := reservation.ParseSettings(params, []string{level})
 	if err != nil {
-		return level, reservation.Timed{}
+		return fail(s.cfg.PolicyParams.Name, err)
 	}
-	return level, set.Timed[level]
+	var l levelSettings
+	if l.keys, err = s.keysOf(data, nil); err != nil {
+		return fail(teams.ParamLevelLabel, err)
+	}
+	if l.keys.Level == "" {
+		return fail(teams.ParamLevelLabel, errors.New("the level label key is not set"))
+	}
+	if l.levels, err = teams.ParseLevels(data[teams.ParamLevels]); err != nil {
+		return fail(teams.ParamLevels, err)
+	}
+	if l.timed, err = reservation.ParseSettings(data, l.levels); err != nil {
+		key, _, _ := strings.Cut(err.Error(), " ") // its errors begin with the key
+		return fail(key, err)
+	}
+	return l
+}
+
+// nsLevel is a namespace's service level as levelSettings judge it.
+type nsLevel struct {
+	// name is the level, "" for none; rank its teams.Levels.Rank, NoRank for
+	// none, pools.AnyLevel when not judged; timed its Timed durations.
+	name  string
+	rank  int
+	timed reservation.Timed
+	// judged is false when the settings are off or the namespace was not
+	// read; unreadable when the settings cannot be read.
+	judged, unreadable bool
+}
+
+// of judges the namespace obj already read (nil when it cannot be read).
+func (l levelSettings) of(obj *corev1.Namespace) nsLevel {
+	switch {
+	case l.err != nil:
+		return nsLevel{rank: pools.AnyLevel, unreadable: true}
+	case l.off || obj == nil:
+		return nsLevel{rank: pools.AnyLevel}
+	}
+	name := l.keys.LevelOf(obj.Labels)
+	rank := l.levels.Rank(name)
+	if rank < 0 {
+		return nsLevel{rank: teams.NoRank, judged: true}
+	}
+	return nsLevel{name: name, rank: rank, timed: l.timed.Timed[name], judged: true}
+}
+
+// none tells a namespace judged without a level the levels name.
+func (n nsLevel) none() bool { return n.judged && n.rank < 0 }
+
+// levelOf reads the policy parameters and the namespace ns now and judges
+// its level.
+func (s *Server) levelOf(ctx context.Context, ns string) nsLevel {
+	l := s.levelSettingsOf(s.readParams(ctx))
+	var obj corev1.Namespace
+	if err := s.kube.Get(ctx, client.ObjectKey{Name: ns}, &obj); err != nil {
+		return l.of(nil)
+	}
+	return l.of(&obj)
 }
 
 // overMaximum is the refusal of a duration d above the maximum of level, in
@@ -388,14 +471,15 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	if a.Spec.Duration != nil {
 		current = a.Spec.Duration.Duration
 	}
-	if timed.Maximum > 0 && current > timed.Maximum {
-		// Decision 20: it keeps its end date; an extension is refused.
-		v.Holds = append(v.Holds, fmt.Sprintf("The maximum of level %s was lowered: it keeps its end date and cannot be extended.", level))
-	}
 	v.CanRelease = writable && !v.Deleting
 	// A refused assignment is never admitted, so a renewal changes nothing;
-	// an expired one may be renewed (the flag is cleared).
+	// an expired one may be renewed (the flag is cleared). The duration holds
+	// below come after: the Admin view's Renew may still shorten (decision 20).
 	v.CanRenew = writable && !v.Deleting && st.Phase != v1alpha1.PhaseFailed && renewableByTeam(a) && len(v.Holds) == 0
+	durationHeld := durationNotAllowedText(a, level, timed)
+	if durationHeld != "" {
+		v.Holds = append(v.Holds, durationHeld)
+	}
 	// The proposal: the level's default duration from now, as a duration
 	// counted from creation, rounded up to the hour, never below the current
 	// duration (submitted as it is, the form never shortens), within the
@@ -409,7 +493,100 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 		proposal = min(proposal, max(timed.Maximum, current))
 	}
 	v.RenewDefault = formatDuration(proposal)
+	v.lifetimeChip(a)
+	// Extend (My namespaces): whole days, up to the creation plus the level's
+	// maximum; none for an active Lifetime, which never expires. An expired
+	// one needs the days that bring its end past now (ExtendMin) and proposes
+	// those plus the level's default; none when the maximum cannot.
+	if v.CanRenew && durationHeld == "" && !v.Lifetime && timed.Maximum > 0 && current > 0 {
+		v.ExtendMax = int((timed.Maximum - current) / day)
+		v.ExtendBound = "at most " + a.CreationTimestamp.Add(timed.Maximum).UTC().Format("2006-01-02 15:04 UTC") +
+			" (" + daysText(timed.Maximum) + " in total at level " + level + ")"
+		need := daysToReach(a.CreationTimestamp.Add(current), now)
+		v.ExtendMin, v.ExtendDefault = max(need, 1), 1
+		if need > 0 {
+			v.ExtendDefault = min(need+max(int(timed.Default/day), 1), v.ExtendMax)
+		}
+		v.CanExtend = v.ExtendMin <= v.ExtendMax
+	}
+	// Request Lifetime: a Timed reservation at a configured level.
+	v.CanLifetime = writable && !v.Deleting && st.Phase != v1alpha1.PhaseFailed && renewableByTeam(a) &&
+		v.AccessWithdrawn == "" && a.Spec.Kind != v1alpha1.KindLifetime && a.Spec.Approval == nil && timed.Maximum > 0
 	return v
+}
+
+// day is the unit of Extend and of the Assign form's duration.
+const day = 24 * time.Hour
+
+// daysToReach is the fewest whole days that bring end past now; 0 when it
+// is already later.
+func daysToReach(end, now time.Time) int {
+	if end.After(now) {
+		return 0
+	}
+	return int(now.Sub(end)/day) + 1
+}
+
+// durationNotAllowedText says why the duration of ga may not grow: its
+// level's maximum is now below it (decision 20: it keeps its end date), or
+// the controller's DurationAllowed is False; "" when it may, and always for
+// an active Lifetime, which never expires.
+func durationNotAllowedText(ga *v1alpha1.GPUReservation, level string, timed reservation.Timed) string {
+	if reservation.LifetimeActive(ga) {
+		return ""
+	}
+	if ga.Spec.Duration != nil && timed.Maximum > 0 && ga.Spec.Duration.Duration > timed.Maximum {
+		return fmt.Sprintf("The maximum of level %s was lowered: it keeps its end date and cannot be extended.", level)
+	}
+	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionDurationAllowed); c != nil && c.Status == metav1.ConditionFalse {
+		// The controller's verdict when the portal cannot see it.
+		return "It cannot be extended: " + strings.TrimSuffix(truncateMessage(c.Message), ".") + "."
+	}
+	return ""
+}
+
+// daysText writes a duration in days when it is whole days ("30 days",
+// "1 day"), else as a duration.
+func daysText(d time.Duration) string {
+	switch {
+	case d == day:
+		return "1 day"
+	case d > 0 && d%day == 0:
+		return strconv.Itoa(int(d/day)) + " days"
+	}
+	return formatDuration(d)
+}
+
+// lifetimeChip sets the kind of a and, for a Lifetime request, the chip of
+// its state (design section 5): requested, active, refused (with the
+// requester's reason) or approved and waiting. Until active it runs as Timed
+// to its expiry.
+func (v *AssignmentView) lifetimeChip(a *v1alpha1.GPUReservation) {
+	v.Kind = string(v1alpha1.KindTimed)
+	if a.Spec.Kind != v1alpha1.KindLifetime {
+		return
+	}
+	v.Kind = string(v1alpha1.KindLifetime)
+	until := cmp.Or(v.ExpiresText, "its expiry")
+	ap := a.Spec.Approval
+	switch {
+	case reservation.LifetimeActive(a):
+		v.Lifetime, v.Chip, v.ChipClass = true, "Lifetime", "label-purple"
+	case ap == nil:
+		v.Chip, v.ChipClass = "Lifetime requested, waiting for an administrator", "label-blue"
+		v.ChipNote = "Runs as Timed until " + until + " unless an administrator approves it."
+	case ap.Decision == v1alpha1.DecisionRefused:
+		v.Chip, v.ChipClass, v.ChipAlert = "Lifetime refused", "label-red", true
+		v.ChipNote = "Lifetime refused: " + strings.TrimSuffix(ap.Reason, ".") + ". Keeps running as Timed until " + until + "."
+	default:
+		v.Chip, v.ChipClass = "Approved, waiting for room in the team's lifetime limit", "label-orange"
+		v.ChipNote = "Runs as Timed until " + until + "; it becomes Lifetime when the team's lifetime limit in the pool has room."
+		if c := meta.FindStatusCondition(a.Status.Conditions, v1alpha1.ConditionLifetime); c != nil && c.Reason != v1alpha1.ReasonOverLifetimeLimit {
+			// Approved but held by another rule: the controller's words.
+			v.Chip = "Approved, not active yet"
+			v.ChipNote = "Runs as Timed until " + until + ": " + truncateMessage(c.Message)
+		}
+	}
 }
 
 // podManifest is the snippet of a Pod that uses the claim: the claim is
@@ -580,9 +757,13 @@ func (s *Server) readNamespace(ctx context.Context, r *namespaceReads, name stri
 // canList (the user may list GPUReservations there), as
 // reads holds them. cat names the pools and devices; the caller builds it
 // once per request.
-func (s *Server) namespaceView(n listedNamespace, params map[string]string, cat *pools.Catalog, reads *namespaceReads) NamespaceView {
-	level, timed := timedOf(reads.namespaces[n.Name], params)
-	v := NamespaceView{Name: n.Name, Writable: n.Writable, Assignments: []AssignmentView{}, MaxDuration: limitText(timed.Maximum)}
+func (s *Server) namespaceView(n listedNamespace, levels levelSettings, cat *pools.Catalog, reads *namespaceReads) NamespaceView {
+	lv := levels.of(reads.namespaces[n.Name])
+	level, timed := lv.name, lv.timed
+	v := NamespaceView{Name: n.Name, Writable: n.Writable, Assignments: []AssignmentView{}, MaxDuration: limitText(timed.Maximum), Level: level, lvl: lv}
+	if lv.unreadable {
+		v.LevelsProblem = textLevelsUnreadable
+	}
 	if !n.canList {
 		v.AssignmentsHidden = true
 		return v
@@ -632,7 +813,8 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	params := s.policyParams(r.Context())
+	// The parameters are parsed once for every namespace of the page.
+	levels := s.levelSettingsOf(s.readParams(r.Context()))
 	cat := s.catalog(r.Context())
 	page := &namespacesPage{Namespaces: []NamespaceView{}}
 	listed := make([]listedNamespace, len(list))
@@ -641,7 +823,7 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 	}
 	reads := s.readNamespaces(r.Context(), listed)
 	for _, n := range listed {
-		page.Namespaces = append(page.Namespaces, s.namespaceView(n, params, cat, reads))
+		page.Namespaces = append(page.Namespaces, s.namespaceView(n, levels, cat, reads))
 		page.AnyWritable = page.AnyWritable || n.Writable
 	}
 	if page.AnyWritable {
@@ -695,7 +877,10 @@ func (s *Server) addTeams(ctx context.Context, views []NamespaceView, keys teams
 			continue
 		}
 		v.Team, v.Organisation = m.Team, m.Org
-		v.Pools, v.PoolsAsOf, v.PoolsProblem = reads.pools(v.Name, m.Team, snap)
+		if v.lvl.none() {
+			v.NoLevel = textNoLevel(m.Team)
+		}
+		v.Pools, v.PoolsAsOf, v.PoolsProblem = reads.pools(v.Name, m.Team, snap, v.lvl.rank)
 		v.OthersHere = slices.ContainsFunc(snap.Namespaces(m.Team), func(ns string) bool { return ns != v.Name })
 		for _, ns := range snap.Namespaces(m.Team) {
 			if seen[ns] {
@@ -733,7 +918,7 @@ func (s *Server) handleAssignmentsAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	one := []listedNamespace{{list[i], s.canListAssignments(r, id, ns)}}
-	v := s.namespaceView(one[0], s.policyParams(r.Context()), s.catalog(r.Context()), s.readNamespaces(r.Context(), one))
+	v := s.namespaceView(one[0], s.levelSettingsOf(s.readParams(r.Context())), s.catalog(r.Context()), s.readNamespaces(r.Context(), one))
 	writeJSON(w, assignmentsResponse(v))
 }
 
