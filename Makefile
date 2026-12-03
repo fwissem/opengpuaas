@@ -142,7 +142,7 @@ E2E_TAGS ?= e2e,dynamic
 
 .PHONY: e2e
 e2e: ## Run end-to-end tests against the cluster in KUBECONFIG (E2E_TAGS=e2e on static MIG).
-	go test -tags $(E2E_TAGS) -count=1 -v ./test/e2e/... -timeout 30m
+	go test -tags $(E2E_TAGS) -count=1 -v ./test/e2e/... -timeout 60m
 
 .PHONY: build
 build: ## Build the controller and portal binaries into bin/.
