@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/quota"
 	"github.com/fwissem/opengpuaas/internal/reservation"
@@ -785,5 +786,37 @@ func TestPoolUsagesLifetime(t *testing.T) {
 					pu.LifetimeUsed.String(), pu.LifetimeLimit.String(), over, c.use, c.limit, c.over)
 			}
 		})
+	}
+}
+
+// TestReadSettingsRetention: billingRetentionMonths is read live; absent it
+// is the default, out of range or not a number it keeps the last valid
+// value.
+func TestReadSettingsRetention(t *testing.T) {
+	r := &paramsReader{data: map[string]string{teams.ParamTeamLabel: testTeamKey}}
+	p := NewTeamPublisher(nil, nil, policyParamsKey)
+	p.reader = r
+	ctx := testCtx(t)
+	for _, step := range []struct {
+		value string
+		want  int
+	}{
+		{"", billing.DefaultRetentionMonths},
+		{"24", 24},
+		{"1", 24},
+		{"121", 24},
+		{"thirteen", 24},
+		{"2", 2},
+		{"120", 120},
+	} {
+		if step.value == "" {
+			delete(r.data, billing.ParamRetentionMonths)
+		} else {
+			r.data[billing.ParamRetentionMonths] = step.value
+		}
+		p.readSettings(ctx)
+		if got := p.Settings().RetentionMonths; got != step.want {
+			t.Errorf("%s=%q: retention %d, want %d", billing.ParamRetentionMonths, step.value, got, step.want)
+		}
 	}
 }

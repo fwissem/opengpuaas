@@ -157,7 +157,8 @@ func grantedVerb(r rbacv1.PolicyRule) bool {
 	for _, res := range r.Resources {
 		switch res {
 		case "gpureservations", "gpureservations/status", "resourceclaims", "resourceclaims/status", "resourceclaims/binding",
-			"gpureservations/finalizers", "gpupools", "gpupools/status", "gputeams", "gputeams/status", "pods", "namespaces", "events", "leases":
+			"gpureservations/finalizers", "gpupools", "gpupools/status", "gputeams", "gputeams/status", "pods", "namespaces", "events", "leases",
+			"gpuusagerecords":
 		default:
 			return false
 		}
@@ -171,7 +172,7 @@ func grantedVerb(r rbacv1.PolicyRule) bool {
 func TestOwnRulesGolden(t *testing.T) {
 	policies := strs("allocation-pod-write-protection", "controller-restrictions-assignments", "controller-restrictions-claims", "controller-restrictions-pods",
 		"gpu-claim-template-write-protection", "gpu-claim-write-protection", "gpu-extended-resource-protection", "gpupool-write-protection", "gpureservation-policy", "gpureservation-pool-policy", "gpureservation-team-policy", "gputeam-write-protection",
-		"namespace-label-fence", "pod-access-protection", "policy-params-protection")
+		"gpuusagerecord-write-protection", "namespace-label-fence", "pod-access-protection", "policy-params-protection")
 	want := []rbacv1.PolicyRule{
 		rule("opengpuaas.io", strs("opengpuaas"), strs("list", "watch")),
 		rule("opengpuaas.io", strs("opengpuaas"), strs("get", "update"), "cluster"),
@@ -202,8 +203,8 @@ func TestOwnRulesGolden(t *testing.T) {
 		rule("route.openshift.io", strs("routes"), strs("get", "patch"), "opengpuaas"),
 		rule("route.openshift.io", strs("routes/custom-host"), strs("create", "update")),
 		rule("rbac.authorization.k8s.io", strs("roles", "rolebindings", "clusterroles", "clusterrolebindings"), strs("create")),
-		rule("rbac.authorization.k8s.io", strs("roles"), strs("patch"), "opengpuaas-controller-leader-election", "opengpuaas-controller-policy-params", "opengpuaas-portal-params", "prometheus-k8s"),
-		rule("rbac.authorization.k8s.io", strs("rolebindings"), strs("patch"), "opengpuaas-controller-leader-election", "opengpuaas-controller-policy-params", "opengpuaas-portal-params", "prometheus-k8s"),
+		rule("rbac.authorization.k8s.io", strs("roles"), strs("patch"), "opengpuaas-controller-billing", "opengpuaas-controller-leader-election", "opengpuaas-controller-policy-params", "opengpuaas-portal-billing", "opengpuaas-portal-params", "prometheus-k8s"),
+		rule("rbac.authorization.k8s.io", strs("rolebindings"), strs("patch"), "opengpuaas-controller-billing", "opengpuaas-controller-leader-election", "opengpuaas-controller-policy-params", "opengpuaas-portal-billing", "opengpuaas-portal-params", "prometheus-k8s"),
 		rule("rbac.authorization.k8s.io", strs("clusterroles"), strs("get", "patch", "delete"), "opengpuaas-admin", "opengpuaas-controller", "opengpuaas-gpureservations-edit", "opengpuaas-gpureservations-view", "opengpuaas-metrics-reader", "opengpuaas-namespace-labeler", "opengpuaas-portal"),
 		rule("rbac.authorization.k8s.io", strs("clusterrolebindings"), strs("get", "patch", "delete"), "opengpuaas-admins", "opengpuaas-controller", "opengpuaas-metrics-reader", "opengpuaas-portal"),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("create")),
