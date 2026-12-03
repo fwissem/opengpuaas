@@ -1366,7 +1366,8 @@ spec:
               intervals:
                 description: |-
                   Intervals are the stretches billed, oldest first. A closed interval
-                  never changes and none is ever removed.
+                  never changes and none is ever removed. A record exists only once the
+                  reservation has held a GPU, so it has at least one.
                 items:
                   description: |-
                     UsageInterval is one stretch with fixed attributes. A closed interval never
@@ -1408,7 +1409,9 @@ spec:
                     gpuSecondsAtStart:
                       description: |-
                         GPUSecondsAtStart and GPUSecondsAtEnd are status.usage.gpuSeconds at
-                        the start and at the end, best effort; absent: not measured.
+                        the start and at the end, best effort; absent: not measured. A split
+                        dated in the past carries the counter read when it was written, so the
+                        activity up to then goes to the earlier interval: an approximation.
                       format: int64
                       minimum: 0
                       type: integer
@@ -1448,6 +1451,7 @@ spec:
                   - message: end is not before start
                     rule: '!has(self.end) || self.end >= self.start'
                 maxItems: 128
+                minItems: 1
                 type: array
                 x-kubernetes-list-map-keys:
                 - start

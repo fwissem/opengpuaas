@@ -86,8 +86,8 @@ func (e Export) rowCells(r Row) []cell {
 		{"price_from", rfc3339(r.Weights.From), timeCell},
 		{"cost_units", decimal(r.Cost), numberCell},
 		{"used_gpu_hours", decimal(usedHours), numberCell},
-		{"close_reason", r.CloseReason, textCell},
-		{"end_reason", r.EndReason, textCell},
+		{"close_reason", string(r.CloseReason), textCell},
+		{"end_reason", string(r.EndReason), textCell},
 		{"estimated", strconv.FormatBool(r.Estimated), flagCell},
 	})
 }

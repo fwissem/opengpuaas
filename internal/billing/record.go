@@ -45,9 +45,14 @@ func sameAttrs(a, b Attrs) bool {
 // Interval is one stretch of a record with fixed attributes.
 type Interval struct {
 	Attrs
-	Start, End                         time.Time // End zero: open
-	GPUSecondsAtStart, GPUSecondsAtEnd *int64    // nil: not measured
-	CloseReason                        string
+	Start, End time.Time // End zero: open
+	// GPUSecondsAtStart and GPUSecondsAtEnd are the activity counter at the
+	// two ends; nil: not measured. A split dated in the past (kind, weights)
+	// carries the counter read when it is written, so the activity up to then
+	// goes to the earlier interval: an approximation, since no caller has the
+	// counter at the split instant.
+	GPUSecondsAtStart, GPUSecondsAtEnd *int64
+	CloseReason                        v1alpha1.UsageCloseReason
 }
 
 // Open tells whether the interval has not ended.
@@ -62,13 +67,19 @@ type Record struct {
 	Cards           int32 // 0: sliced
 	QuotaTeam       string
 	Intervals       []Interval
-	EndReason       string
+	EndReason       v1alpha1.UsageEndReason
 	Version         string // the store's version; "": not stored yet
 }
 
 // Ended tells whether the record has its end reason: nothing changes it any
 // more.
 func (r Record) Ended() bool { return r.EndReason != "" }
+
+// Full tells whether the record holds MaxIntervals intervals, none open: a
+// new hold cannot be recorded, and Next opens nothing for it. A caller that
+// observes the reservation holding a full record raises a Warning event and
+// a counter, as for an interval closed with SplitsExhausted.
+func (r Record) Full() bool { return len(r.Intervals) >= MaxIntervals && r.open() < 0 }
 
 // open is the index of the open interval, -1 when none is.
 func (r Record) open() int {
@@ -92,14 +103,19 @@ type Observation struct {
 	// or the keys cannot be read: then nothing opens or splits.
 	Attrs      Attrs
 	AttrsKnown bool
-	// KindSince is the LastTransitionTime of the Lifetime condition, when
-	// the kind changed with it; zero: the split is at Now.
-	KindSince  time.Time
-	GPUSeconds *int64 // status.usage.gpuSeconds; nil: not measured
+	// KindSince is the LastTransitionTime of the Lifetime condition when the
+	// kind changed with it: its turn to True on activation, its turn away
+	// from True when a Lifetime runs as Timed again. Zero: the split is at
+	// Now.
+	KindSince time.Time
+	// GPUSeconds is status.usage.gpuSeconds; nil: not measured. It is the
+	// counter now, used for both pieces of a split even one dated in the
+	// past (see Interval).
+	GPUSeconds *int64
 	// Ending is true when the finalizer is about to go: the open interval
 	// closes and EndReason is set.
 	Ending    bool
-	EndReason string
+	EndReason v1alpha1.UsageEndReason
 }
 
 // Next is the record after observing o. It is pure and idempotent: Next of
@@ -107,13 +123,18 @@ type Observation struct {
 // there is nothing to write. Every instant comes from the stored times of
 // o, but the split of a label change, which Kubernetes does not time, is
 // at o.Now. A closed interval never changes, and an ended record not at all.
+// A record without an interval is never written: a reservation that never
+// held a GPU has no record. A hold on a Full record is not recorded.
+// Instants are taken to the second, as the record stores them.
 func Next(r Record, o Observation) (next Record, changed bool) {
 	if r.Ended() {
 		return r, false
 	}
+	o.Attrs.Weights.From = toSecond(o.Attrs.Weights.From)
+	o.KindSince = toSecond(o.KindSince)
 	next = r
 	next.Intervals = slices.Clone(r.Intervals)
-	now := o.Now.UTC().Truncate(time.Second)
+	now := toSecond(o.Now)
 	switch i := next.open(); {
 	case i >= 0 && (!o.Holding || o.Ending):
 		changed = next.close(i, o, now)
@@ -126,12 +147,23 @@ func Next(r Record, o Observation) (next Record, changed bool) {
 		next.EndReason = o.EndReason
 		changed = true
 	}
+	if len(next.Intervals) == 0 {
+		return r, false
+	}
 	return next, changed
+}
+
+// toSecond is t in UTC, to the second; the zero time stays zero.
+func toSecond(t time.Time) time.Time {
+	if t.IsZero() {
+		return t
+	}
+	return t.UTC().Truncate(time.Second)
 }
 
 // start opens an interval at the stored start, after the last one.
 func (r *Record) start(o Observation) bool {
-	at := o.HeldSince.UTC().Truncate(time.Second)
+	at := toSecond(o.HeldSince)
 	if !o.AttrsKnown || at.IsZero() || len(r.Intervals) >= MaxIntervals {
 		return false
 	}
@@ -145,7 +177,7 @@ func (r *Record) start(o Observation) bool {
 // change is one attribute that differs from the open interval's.
 type change struct {
 	at     time.Time
-	reason string
+	reason v1alpha1.UsageCloseReason
 	apply  func(*Attrs)
 }
 
@@ -157,14 +189,14 @@ func (r *Record) split(i int, o Observation, now time.Time) bool {
 	if !o.AttrsKnown || sameAttrs(cur, want) || r.Intervals[i].CloseReason == v1alpha1.UsageCloseSplitsExhausted {
 		return false
 	}
-	or := func(t time.Time) time.Time {
+	atOrNow := func(t time.Time) time.Time {
 		if t.IsZero() {
 			return now
 		}
-		return t.UTC().Truncate(time.Second)
+		return t
 	}
 	var changes []change
-	add := func(differs bool, at time.Time, reason string, apply func(*Attrs)) {
+	add := func(differs bool, at time.Time, reason v1alpha1.UsageCloseReason, apply func(*Attrs)) {
 		if differs {
 			changes = append(changes, change{at: at, reason: reason, apply: apply})
 		}
@@ -172,8 +204,8 @@ func (r *Record) split(i int, o Observation, now time.Time) bool {
 	add(cur.Team != want.Team, now, v1alpha1.UsageCloseTeamChanged, func(a *Attrs) { a.Team = want.Team })
 	add(cur.Organisation != want.Organisation, now, v1alpha1.UsageCloseOrganisationChanged, func(a *Attrs) { a.Organisation = want.Organisation })
 	add(cur.Level != want.Level, now, v1alpha1.UsageCloseLevelChanged, func(a *Attrs) { a.Level = want.Level })
-	add(cur.Kind != want.Kind, or(o.KindSince), v1alpha1.UsageCloseKindChanged, func(a *Attrs) { a.Kind = want.Kind })
-	add(!cur.Weights.equal(want.Weights), or(want.Weights.From), v1alpha1.UsageClosePriceChanged, func(a *Attrs) { a.Weights = want.Weights })
+	add(cur.Kind != want.Kind, atOrNow(o.KindSince), v1alpha1.UsageCloseKindChanged, func(a *Attrs) { a.Kind = want.Kind })
+	add(!cur.Weights.equal(want.Weights), atOrNow(want.Weights.From), v1alpha1.UsageClosePriceChanged, func(a *Attrs) { a.Weights = want.Weights })
 	slices.SortStableFunc(changes, func(a, b change) int { return a.at.Compare(b.at) })
 
 	for _, c := range changes {
@@ -211,7 +243,7 @@ func clampTime(t, lo, hi time.Time) time.Time {
 // the record is ending: then the interval closes at now.
 func (r *Record) close(i int, o Observation, now time.Time) bool {
 	iv := &r.Intervals[i]
-	end := o.HeldSince.UTC().Truncate(time.Second)
+	end := toSecond(o.HeldSince)
 	if o.Holding || end.IsZero() || end.Before(iv.Start) {
 		if !o.Ending {
 			return false

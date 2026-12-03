@@ -89,7 +89,7 @@ func TestNextSplits(t *testing.T) {
 		name   string
 		change func(*Observation)
 		at     time.Time
-		reason string
+		reason v1alpha1.UsageCloseReason
 	}{
 		{"team at the observation", func(o *Observation) { o.Attrs.Team = "blue" }, now, v1alpha1.UsageCloseTeamChanged},
 		{"organisation at the observation", func(o *Observation) { o.Attrs.Organisation = "south" }, now, v1alpha1.UsageCloseOrganisationChanged},
@@ -166,6 +166,19 @@ func TestNextSplitEdges(t *testing.T) {
 			t.Fatal("changed")
 		}
 	})
+	t.Run("sub-second times are taken to the second", func(t *testing.T) {
+		o := holding(t0, now, redAttrs())
+		o.Attrs.Weights = Weights{PerGBHour: weight(t, "0.5"), From: t0.Add(time.Hour + 300*time.Millisecond)}
+		r, _ := next(t, opened(t), o)
+		if len(r.Intervals) != 2 || !r.Intervals[1].Start.Equal(t0.Add(time.Hour)) || !r.Intervals[1].Weights.From.Equal(t0.Add(time.Hour)) {
+			t.Fatalf("intervals %+v", r.Intervals)
+		}
+		// As the store gives it back (whole seconds), the same observation
+		// writes nothing.
+		if _, changed := Next(r, o); changed {
+			t.Error("a sub-second effective time makes every observation write")
+		}
+	})
 }
 
 func TestNextCloses(t *testing.T) {
@@ -216,8 +229,8 @@ func TestNextCloses(t *testing.T) {
 
 func TestNextEndReasons(t *testing.T) {
 	end := t0.Add(3 * time.Hour)
-	for _, reason := range []string{v1alpha1.UsageEndExpired, v1alpha1.UsageEndIdleReleased, v1alpha1.UsageEndDeleted} {
-		t.Run(reason, func(t *testing.T) {
+	for _, reason := range []v1alpha1.UsageEndReason{v1alpha1.UsageEndExpired, v1alpha1.UsageEndIdleReleased, v1alpha1.UsageEndDeleted} {
+		t.Run(string(reason), func(t *testing.T) {
 			o := Observation{Now: end.Add(time.Minute), HeldSince: end, Released: true, Ending: true, EndReason: reason}
 			r, changed := next(t, opened(t), o)
 			if !changed || r.EndReason != reason || !r.Intervals[0].End.Equal(end) || r.Intervals[0].CloseReason != v1alpha1.UsageCloseReleased {
@@ -237,10 +250,19 @@ func TestNextEndReasons(t *testing.T) {
 			t.Errorf("record %+v", r)
 		}
 	})
-	t.Run("ending with no interval", func(t *testing.T) {
+	t.Run("a reservation that never held a GPU has no record", func(t *testing.T) {
 		r, changed := next(t, newRecord(), Observation{Now: end, Ending: true, EndReason: v1alpha1.UsageEndDeleted})
-		if !changed || r.EndReason != v1alpha1.UsageEndDeleted || len(r.Intervals) != 0 {
-			t.Errorf("record %+v", r)
+		if changed || r.EndReason != "" || len(r.Intervals) != 0 {
+			t.Errorf("changed %v, record %+v", changed, r)
+		}
+	})
+	t.Run("ending while still holding closes at the observation", func(t *testing.T) {
+		o := holding(t0, end.Add(700*time.Millisecond), redAttrs())
+		o.Ending, o.EndReason = true, v1alpha1.UsageEndDeleted
+		r, changed := next(t, opened(t), o)
+		iv := r.Intervals[0]
+		if !changed || r.EndReason != v1alpha1.UsageEndDeleted || !iv.End.Equal(end) || iv.CloseReason != v1alpha1.UsageCloseReleased {
+			t.Errorf("changed %v, record %+v", changed, r)
 		}
 	})
 }
@@ -262,6 +284,23 @@ func TestNextIntervalCap(t *testing.T) {
 	blue := holding(t0, now, redAttrs())
 	blue.Attrs.Team = "blue"
 
+	t.Run("a split that crosses 127", func(t *testing.T) {
+		o := holding(t0, now, redAttrs())
+		o.Attrs.Team = "blue"
+		o.Attrs.Weights = Weights{PerGBHour: weight(t, "0.5"), From: now.Add(-time.Hour)}
+		r, changed := next(t, full(MaxIntervals-2, true), o)
+		if !changed || len(r.Intervals) != MaxIntervals-1 {
+			t.Fatalf("changed %v, %d intervals", changed, len(r.Intervals))
+		}
+		price, last := r.Intervals[MaxIntervals-3], r.Intervals[MaxIntervals-2]
+		if !price.End.Equal(now.Add(-time.Hour)) || price.CloseReason != v1alpha1.UsageClosePriceChanged {
+			t.Errorf("the first split %+v", price)
+		}
+		if last.Team != "red" || last.Weights.PerGBHour == nil || !last.End.IsZero() || last.CloseReason != v1alpha1.UsageCloseSplitsExhausted {
+			t.Errorf("the open interval %+v", last)
+		}
+	})
+
 	r, changed := next(t, full(MaxIntervals-1, true), blue)
 	if !changed || len(r.Intervals) != MaxIntervals-1 {
 		t.Fatalf("changed %v, %d intervals", changed, len(r.Intervals))
@@ -275,8 +314,21 @@ func TestNextIntervalCap(t *testing.T) {
 		t.Errorf("closed %+v", last)
 	}
 
-	r, changed = next(t, full(MaxIntervals, false), holding(now, now, redAttrs()))
-	if changed || len(r.Intervals) != MaxIntervals {
-		t.Errorf("a full record opened an interval: %d", len(r.Intervals))
+	if r.Full() {
+		t.Error("a record of 127 intervals says it is full")
 	}
+
+	t.Run("reopening a full record", func(t *testing.T) {
+		f := full(MaxIntervals, false)
+		if !f.Full() {
+			t.Fatal("a record of 128 closed intervals does not say it is full")
+		}
+		r, changed := next(t, f, holding(now, now, redAttrs()))
+		if changed || len(r.Intervals) != MaxIntervals || !r.Full() {
+			t.Errorf("a full record opened an interval: changed %v, %d", changed, len(r.Intervals))
+		}
+		if withOpen := full(MaxIntervals, true); withOpen.Full() {
+			t.Error("a record with an open interval says it is full")
+		}
+	})
 }

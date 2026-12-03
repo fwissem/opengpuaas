@@ -113,6 +113,8 @@ func TestGPUUsageRecordCreate(t *testing.T) {
 		}, ""},
 		{"128 intervals", func(r *v1alpha1.GPUUsageRecord) { r.Spec.Intervals = manyIntervals(128) }, ""},
 		{"129 intervals", func(r *v1alpha1.GPUUsageRecord) { r.Spec.Intervals = manyIntervals(129) }, "Too many"},
+		{"no interval list", func(r *v1alpha1.GPUUsageRecord) { r.Spec.Intervals = nil }, "Required value"},
+		{"an empty interval list", func(r *v1alpha1.GPUUsageRecord) { r.Spec.Intervals = []v1alpha1.UsageInterval{} }, "should have at least 1 items"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newUsageRecord(fmt.Sprintf("create-%d", time.Now().UnixNano()))
@@ -188,6 +190,28 @@ func TestGPUUsageRecordUpdate(t *testing.T) {
 			wantRuleRefused(t, err, tc.message)
 		})
 	}
+}
+
+// TestGPUUsageRecordUpdateFull runs the list rules at their largest: an
+// update of a record of 128 intervals, the no-removal rule comparing 128
+// with 128.
+func TestGPUUsageRecordUpdateFull(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	r := newUsageRecord("full")
+	r.Spec.Intervals = manyIntervals(128)
+	createRecord(t, ctx, r)
+	if err := updateRecord(t, ctx, r.Name, func(r *v1alpha1.GPUUsageRecord) {
+		last := &r.Spec.Intervals[127]
+		last.End, last.CloseReason = recordAt(200*time.Minute), v1alpha1.UsageCloseReleased
+		r.Spec.EndReason = v1alpha1.UsageEndDeleted
+	}); err != nil {
+		t.Fatalf("closing the last of 128 intervals: %v", err)
+	}
+	wantRuleRefused(t, updateRecord(t, ctx, r.Name, func(r *v1alpha1.GPUUsageRecord) {
+		r.Spec.Intervals = r.Spec.Intervals[1:]
+	}), "an interval is never removed")
 }
 
 func TestGPUUsageRecordEndReasonIsFinal(t *testing.T) {

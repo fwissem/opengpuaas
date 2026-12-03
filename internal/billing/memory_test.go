@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/types"
+
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
@@ -132,5 +134,45 @@ func TestApply(t *testing.T) {
 	}
 	if got, _, _ := m.Get(ctx, closed.UID); got.Version != closed.Version {
 		t.Errorf("stored version %q, returned %q", got.Version, closed.Version)
+	}
+}
+
+// racingStore is a Memory where every write finds the record changed, and
+// where the record may have vanished.
+type racingStore struct {
+	Memory
+	vanished bool
+}
+
+func (s *racingStore) Put(context.Context, Record) (Record, error) { return Record{}, ErrConflict }
+
+func (s *racingStore) Get(ctx context.Context, uid types.UID) (Record, bool, error) {
+	if s.vanished {
+		return Record{}, false, nil
+	}
+	return s.Memory.Get(ctx, uid)
+}
+
+func TestApplyGivesUp(t *testing.T) {
+	ctx := context.Background()
+	closeAt := t0.Add(time.Hour)
+	closing := Observation{Now: closeAt, HeldSince: closeAt, Released: true}
+	for _, tc := range []struct {
+		name     string
+		vanished bool
+	}{
+		{"after a second conflict", false},
+		{"after the record vanished", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &racingStore{vanished: tc.vanished}
+			stored, err := s.Memory.Put(ctx, opened(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Apply(ctx, s, stored, closing); !errors.Is(err, ErrConflict) {
+				t.Errorf("Apply = %v, want ErrConflict", err)
+			}
+		})
 	}
 }

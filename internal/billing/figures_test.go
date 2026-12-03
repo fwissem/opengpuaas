@@ -108,21 +108,42 @@ func TestFiguresMonths(t *testing.T) {
 	r := closedRecord("u", "ns-a", gi, 0, redAttrs(), midnight.Add(-time.Hour), midnight.Add(2*time.Hour))
 	now := midnight.Add(48 * time.Hour)
 	nov, dec := MonthOf(midnight.Add(-time.Second)), MonthOf(midnight)
-	if got := one(t, []Record{r}, nov, now).GBHours(); !equalRat(got, rat(t, "1")) {
-		t.Errorf("November %s GB-hours, want 1", ratString(got))
-	}
-	if got := one(t, []Record{r}, dec, now).GBHours(); !equalRat(got, rat(t, "2")) {
-		t.Errorf("December %s GB-hours, want 2", ratString(got))
-	}
-	if lines := Figures([]Record{r}, Month{2026, time.October}, now, nil); len(lines) != 0 {
-		t.Errorf("October %+v", lines)
-	}
+	t.Run("the hour before midnight is November's", func(t *testing.T) {
+		if got := one(t, []Record{r}, nov, now).GBHours(); !equalRat(got, rat(t, "1")) {
+			t.Errorf("November %s GB-hours, want 1", ratString(got))
+		}
+	})
+	t.Run("the two hours after midnight are December's", func(t *testing.T) {
+		if got := one(t, []Record{r}, dec, now).GBHours(); !equalRat(got, rat(t, "2")) {
+			t.Errorf("December %s GB-hours, want 2", ratString(got))
+		}
+	})
+	t.Run("October has nothing", func(t *testing.T) {
+		if lines := Figures([]Record{r}, Month{2026, time.October}, now, nil); len(lines) != 0 {
+			t.Errorf("October %+v", lines)
+		}
+	})
 
+	open := closedRecord("u", "ns-a", gi, 0, redAttrs(), t0, time.Time{})
+	open.Intervals[0].CloseReason = ""
+	subSecond := t0.Add(30*time.Minute + 999*time.Millisecond)
 	t.Run("an open interval counts up to now", func(t *testing.T) {
-		open := closedRecord("u", "ns-a", gi, 0, redAttrs(), t0, time.Time{})
-		open.Intervals[0].CloseReason = ""
-		if got := one(t, []Record{open}, dec, t0.Add(30*time.Minute+999*time.Millisecond)).GBHours(); !equalRat(got, rat(t, "1/2")) {
+		if got := one(t, []Record{open}, dec, subSecond).GBHours(); !equalRat(got, rat(t, "1/2")) {
 			t.Errorf("%s GB-hours, want 1/2", ratString(got))
+		}
+	})
+	t.Run("an open row has no end, now to the nanosecond", func(t *testing.T) {
+		rows := Rows([]Record{open}, dec, subSecond)
+		if len(rows) != 1 || !rows[0].End.IsZero() || rows[0].Seconds != 1800 {
+			t.Errorf("rows %+v", rows)
+		}
+	})
+	t.Run("an open interval ends at the end of a past month", func(t *testing.T) {
+		started := closedRecord("u", "ns-a", gi, 0, redAttrs(), midnight.Add(-time.Hour), time.Time{})
+		started.Intervals[0].CloseReason = ""
+		rows := Rows([]Record{started}, nov, subSecond)
+		if len(rows) != 1 || !rows[0].End.Equal(midnight) {
+			t.Errorf("rows %+v", rows)
 		}
 	})
 }
