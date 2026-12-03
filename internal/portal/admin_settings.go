@@ -16,6 +16,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
@@ -102,6 +103,8 @@ type adminSettingsPage struct {
 	NewPoolsPatch, NewPoolsOverlay string
 	// Idle is the read-only block of the idle settings.
 	Idle idleSettingsView
+	// MIG is the read-only block of the MIG mode.
+	MIG migSettingView
 	// CandLevel fills the form's level key; LevelKey is the key in force.
 	CandLevel, LevelKey string
 	// Levels are the service levels in order, read only; LevelsProblem says
@@ -214,6 +217,82 @@ func (s *Server) idleSetting(ctx context.Context, params map[string]string, page
 	}
 }
 
+// migSettingView is the MIG mode of the Settings page (decision 26), read
+// only: the setting in force, what the listed pools' drivers publish, and
+// the pools held back because they disagree.
+type migSettingView struct {
+	// Known is false when the policy parameters cannot be read: no mode and
+	// no command are shown.
+	Known bool
+	// Mode is the setting as the controller applies it (Static or Dynamic);
+	// Problem says why a value in the parameters is not applied as written.
+	Mode, Problem string
+	// Detected is what the listed pools' drivers publish, as the operator
+	// sums it up in OpenGPUaaS status.mig.detected.
+	Detected string
+	// Note is, for Dynamic, the Technology Preview wording of status.mig.note.
+	Note string
+	// Mismatch are the MIGModeMismatch messages of the listed pools.
+	Mismatch []string
+	// Patch and Overlay set the mode in force, the starting point of a change.
+	Patch, Overlay string
+}
+
+// migSetting fills the MIG block from the parameters and the GPUPools. The
+// portal writes neither (decision 19).
+func (s *Server) migSetting(ctx context.Context, params map[string]string, page *adminSettingsPage) {
+	v := &page.MIG
+	if params != nil {
+		v.Known = true
+		mode, err := inventory.ParseSetting(params[inventory.ParamMIGMode], params[inventory.ParamMIGTechnologyPreviewAcknowledged])
+		if err != nil {
+			v.Problem = err.Error() + "."
+		}
+		v.Mode = string(mode)
+		ack := mode == inventory.ModeDynamic
+		mig := map[string]any{"mode": v.Mode}
+		if ack {
+			mig["technologyPreviewAcknowledged"] = true
+			v.Note = v1alpha1.MIGTechnologyPreviewNote
+		}
+		v.Patch = ocPatch(map[string]any{"spec": map[string]any{"mig": mig}})
+		v.Overlay = inventory.ParamMIGMode + ": " + v.Mode + "\n" + inventory.ParamMIGTechnologyPreviewAcknowledged + ": " + strconv.Quote(strconv.FormatBool(ack))
+	}
+	var list v1alpha1.GPUPoolList
+	if err := s.kube.List(ctx, &list); err != nil {
+		s.log.Warn("listing the GPUPools failed; the detected MIG mode is not shown", "error", err)
+		v.Detected = "not known now"
+		return
+	}
+	seen := map[string]bool{}
+	for i := range list.Items {
+		p := &list.Items[i]
+		if !slices.Contains(s.cfg.Pools, p.Name) {
+			continue
+		}
+		if p.Status.MIGMode != "" {
+			seen[p.Status.MIGMode] = true
+		}
+		if m := migMismatch(p); m != "" {
+			v.Mismatch = append(v.Mismatch, m)
+		}
+	}
+	// The rule of operator.MIGStatus, kept in step by hand: the portal does
+	// not import the operator, which embeds the install manifests.
+	switch {
+	case seen[v1alpha1.MIGModeMixed] || seen[v1alpha1.MIGModeStatic] && seen[v1alpha1.MIGModeDynamic]:
+		v.Detected = v1alpha1.MIGModeMixed
+	case seen[v1alpha1.MIGModeStatic]:
+		v.Detected = v1alpha1.MIGModeStatic
+	case seen[v1alpha1.MIGModeDynamic]:
+		v.Detected = v1alpha1.MIGModeDynamic
+	case seen[v1alpha1.MIGModeNone]:
+		v.Detected = v1alpha1.MIGModeNone
+	default:
+		v.Detected = "nothing yet"
+	}
+}
+
 // newPoolsSetting fills the read-only setting "new pools are default" from
 // the policy parameters, as the controller reads it: absent is default. The
 // portal never writes it (decision 19): the page shows the command that does.
@@ -266,6 +345,7 @@ func (s *Server) handleAdminSettingsPage(w http.ResponseWriter, r *http.Request)
 	s.newPoolsSetting(params, page)
 	fillLevelsSetting(keys, params, metas, page)
 	s.idleSetting(r.Context(), params, page)
+	s.migSetting(r.Context(), params, page)
 	s.renderSettings(w, r, id, http.StatusOK, page)
 }
 
@@ -305,6 +385,7 @@ func (s *Server) handleAdminSettingsPreview(w http.ResponseWriter, r *http.Reque
 	s.newPoolsSetting(params, page)
 	fillLevelsSetting(keys, params, metas, page)
 	s.idleSetting(r.Context(), params, page)
+	s.migSetting(r.Context(), params, page)
 	page.CandTeam, page.CandOrg, page.CandLevel = team, org, level
 	if parseErr != nil {
 		page.Problem = parseErr.Error()

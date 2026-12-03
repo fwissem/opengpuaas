@@ -73,6 +73,28 @@
   <p class="muted">The source is set when the controller is installed (its --activity-source flag), not from the portal or the OpenGPUaaS object; the portal judges it from the usage the controller publishes on the reservations that hold a GPU. While usage is unknown, nothing is flagged or released.</p>
 </section>
 {{end}}
+{{with .MIG}}
+<section class="card" id="mig">
+  <div class="card-title"><h2>MIG mode</h2><span class="muted">Read-only</span></div>
+  {{if .Known}}
+  <p><strong>MIG mode: {{.Mode}} (detected: {{.Detected}})</strong></p>
+  {{with .Problem}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
+  {{with .Note}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
+  {{else}}
+  <p class="muted">The policy parameters cannot be read now, so the MIG mode in force is not shown (detected: {{.Detected}}).</p>
+  {{end}}
+  {{range .Mismatch}}<div class="alert alert-danger" role="status">{{.}}</div>{{end}}
+  <p class="muted">The controller detects from each pool driver's ResourceSlices how it publishes capacity; a pool whose driver disagrees with the mode in force takes no new reservation (MIGModeMismatch) and nothing running stops. Static is the supported mode: the slice layout is fixed and an administrator changes it outside the portal (MIG Manager or nvidia-smi, then a restart of the driver's GPU plugin).</p>
+  {{if .Known}}
+  <p class="muted">The portal never writes this setting: an administrator changes it on the OpenGPUaaS object. The lines below set the mode in force, the starting point of a change.</p>
+  <h3>Operator install</h3>
+  <pre class="snippet">{{.Patch}}</pre>
+  <h3>Kustomize install</h3>
+  <p class="muted">In the data of the policy parameters ConfigMap in your overlay's patch, then apply the overlay:</p>
+  <pre class="snippet">{{.Overlay}}</pre>
+  {{end}}
+</section>
+{{end}}
 <section class="card" id="candidate">
   <div class="card-title"><h2>Preview other keys</h2></div>
   <p class="muted">Enter the keys you are considering. Nothing is changed: the next page shows the effect and the command a cluster administrator runs. Leave the organisation key empty to keep organisations off.</p>

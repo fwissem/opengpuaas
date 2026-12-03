@@ -91,6 +91,12 @@ type PoolView struct {
 	wholeCard             bool
 	freeTogether, perNode int
 	cardMemory            *resource.Quantity
+	// migMode is how the pool's driver publishes capacity (decision 26),
+	// for the Pools page only: a user cannot tell the mode except by the
+	// sizes offered. migMismatch is the message of the GPUPool's condition
+	// MIGModeMismatch while True: no new reservation on the pool.
+	migMode     inventory.Mode
+	migMismatch string
 }
 
 // SizeView is one size and its counts.
@@ -338,9 +344,10 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		}
 	}
 	for j := range view.Pools {
-		for _, gp := range gpuPools.Items {
-			if gp.Name == view.Pools[j].Name {
+		for k := range gpuPools.Items {
+			if gp := &gpuPools.Items[k]; gp.Name == view.Pools[j].Name {
 				view.Pools[j].published = gp.Status.Sizes
+				view.Pools[j].migMismatch = migMismatch(gp)
 			}
 		}
 	}
@@ -446,7 +453,7 @@ func devicePools(driver string, all []resourcev1.ResourceSlice) map[string][]str
 func poolView(cp pools.Pool) PoolView {
 	p := cp.Inventory
 	v := PoolView{Name: p.Name, ReadableName: cp.Title, Model: p.Model, CardCount: len(p.Cards), Sizes: sizeViews(p.Sizes), Cards: []CardView{}}
-	v.wholeCard = cp.Mode == v1alpha1.PoolModeWholeCard
+	v.wholeCard, v.migMode = cp.Mode == v1alpha1.PoolModeWholeCard, p.Mode
 	v.freeTogether, v.perNode = p.WholeCards()
 	if m, ok := p.WholeCardMemory(); ok {
 		v.cardMemory = &m

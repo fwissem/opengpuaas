@@ -214,6 +214,17 @@ input[type="number"] { width: 6em; padding: 4px 8px; font: inherit; border: 1px 
 .bar-over::-webkit-progress-value { background: var(--pf-red-100); }
 .bar-over::-moz-progress-bar { background: var(--pf-red-100); }
 
+/* Pools page: a card's fixed layout, one box per slice (decision 26). The
+   size and the state are written in each box, never shown by colour alone. */
+.layout { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 8px 0; }
+.layout-card { min-width: 5rem; font-weight: 600; }
+.strip { display: flex; flex-wrap: wrap; gap: 4px; flex: 1 1 24rem; margin: 0; padding: 0; list-style: none; }
+.slice { flex: 1 1 7rem; padding: 4px 8px; font-size: 12px; line-height: 1.4; border-radius: 3px; }
+.slice strong { display: block; font-size: 13px; }
+.slice-free { border: 1px dashed var(--pf-black-500); color: var(--pf-black-500); }
+.slice-held { border: 1px solid var(--pf-blue-400); background: var(--pf-blue-400); color: var(--pf-white); overflow-wrap: anywhere; }
+.slice-gone { border: 2px dashed var(--pf-red-100); color: var(--pf-black-900); overflow-wrap: anywhere; }
+
 @media (max-width: 720px) {
   .table { display: block; overflow-x: auto; }
 }

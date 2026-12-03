@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -97,10 +98,24 @@ func (v *InventoryView) standings(team string, pol teams.Policy, nss []string, r
 		case !a.Open:
 			p.Reason = v1alpha1.ReasonNotGranted
 			p.Message = fmt.Sprintf(pools.NotGrantedMessage, a.Pool, team) + "; ask an administrator to grant it or to mark it default"
+		case v.poolMismatch(a.Pool) != "":
+			// The controller holds new placements on it (decision 26).
+			p.Reason, p.Message = v1alpha1.ReasonMIGModeMismatch, v.poolMismatch(a.Pool)
 		}
 		out = append(out, p)
 	}
 	return out
+}
+
+// poolMismatch is the MIGModeMismatch message of the listed pool, "" when
+// its driver agrees with the setting.
+func (v *InventoryView) poolMismatch(pool string) string {
+	for i := range v.Pools {
+		if v.Pools[i].Name == pool {
+			return v.Pools[i].migMismatch
+		}
+	}
+	return ""
 }
 
 // teamReads reads what the standings need at most once per request: the
@@ -211,6 +226,8 @@ func (p poolStanding) accessText() string {
 		return "team switched off"
 	case p.Reason == v1alpha1.ReasonPoolDisabled:
 		return "pool disabled"
+	case p.Reason == v1alpha1.ReasonMIGModeMismatch:
+		return "closed: its driver does not match the cluster's MIG mode"
 	}
 	switch p.Access.Why {
 	case v1alpha1.UsageAccessDefault:
@@ -327,6 +344,11 @@ func renewalHolds(ga *v1alpha1.GPUReservation, expires string) []string {
 			why = "the namespace is over its cap in the pool"
 		}
 		out = append(out, lead+", cannot be renewed: "+why+".")
+	}
+	// The slice is gone after a layout change (decision 26, O4).
+	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionDevicePublished); c != nil && c.Status == metav1.ConditionFalse {
+		why := cmp.Or(c.Message, "its slice is no longer published by the driver")
+		out = append(out, lead+", cannot be renewed: "+strings.TrimSuffix(why, ".")+".")
 	}
 	return out
 }

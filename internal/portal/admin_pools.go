@@ -483,6 +483,103 @@ type poolAdmin struct {
 	// SharingAlert is the message of the GPUPool's SharingSafe condition
 	// while it is False (decision 15); empty otherwise.
 	SharingAlert string
+	// The MIG mode (decision 26). MIGBadge is the mode the pool's driver
+	// publishes, in words, MIGClass its label colour, both empty while it is
+	// not detected. FixedLayout tells that each card's devices are fixed
+	// (static MIG or whole GPUs): Layouts then hold their slices, and
+	// StaticMIG adds the line that the layout changes outside the portal.
+	// MIGMismatch is the message of the condition MIGModeMismatch while True.
+	// Gone are the reservations whose device the driver no longer publishes.
+	MIGBadge, MIGClass     string
+	FixedLayout, StaticMIG bool
+	MIGMismatch            string
+	Gone                   []goneReservation
+	// Layouts are the cards with their slices, in the order of Cards.
+	Layouts []cardLayout
+}
+
+// layoutSlice is a device of a card's fixed layout: its size, and whether it
+// is free or held, and by which reservation (namespace/name) when one of
+// those the page read holds it.
+type layoutSlice struct {
+	Memory string
+	Free   bool
+	Holder string
+}
+
+// cardLayout is a card of the Pools page with its fixed layout, and the
+// reservations on it whose slice is no longer published.
+type cardLayout struct {
+	Number int
+	Slices []layoutSlice
+	Gone   []layoutSlice
+}
+
+// goneReservation is a reservation whose device the driver no longer
+// publishes (DevicePublished False): who holds it and the condition's words.
+type goneReservation struct{ Holder, Message string }
+
+// migBadge is the detected MIG mode in words and its label colour.
+func migBadge(m inventory.Mode) (text, class string) {
+	switch m {
+	case inventory.ModeStatic:
+		return "Static MIG", "label-blue"
+	case inventory.ModeDynamic:
+		return "Dynamic MIG: Technology Preview", "label-orange"
+	case inventory.ModeNone:
+		return "Whole cards (no MIG)", "label-purple"
+	case inventory.ModeMixed:
+		return "Static and dynamic MIG at once", "label-red"
+	}
+	return "", ""
+}
+
+// migMismatch is the message of a GPUPool's MIGModeMismatch while True.
+func migMismatch(o *v1alpha1.GPUPool) string {
+	if c := meta.FindStatusCondition(o.Status.Conditions, v1alpha1.ConditionMIGModeMismatch); c != nil && c.Status == metav1.ConditionTrue {
+		return cmp.Or(c.Message, c.Reason)
+	}
+	return ""
+}
+
+// cardLayouts are the fixed layouts of the cards: each device with a size,
+// free or held, the holder named from the reservations of pool that hold
+// it; and, on the card its status names, each reservation of the pool whose
+// device is no longer published.
+func cardLayouts(pool string, cards []CardView, reservations []v1alpha1.GPUReservation) []cardLayout {
+	out := make([]cardLayout, 0, len(cards))
+	for _, c := range cards {
+		l := cardLayout{Number: c.Number}
+		if c.card != nil {
+			for _, m := range c.card.Members {
+				sl := layoutSlice{Memory: m.Memory.String(), Free: m.Free}
+				for i := range reservations {
+					a := &reservations[i]
+					holds := func(d string) bool {
+						return d == m.Name && (a.Status.ResourcePool == "" || a.Status.ResourcePool == m.Pool)
+					}
+					if a.Spec.Pool == pool && holdsDevice(a) && (holds(a.Status.Device) || slices.ContainsFunc(a.Status.Devices, holds)) {
+						sl.Holder = a.Namespace + "/" + a.Name
+					}
+				}
+				l.Slices = append(l.Slices, sl)
+			}
+		}
+		for i := range reservations {
+			a := &reservations[i]
+			if a.Spec.Pool == pool && c.Attribute != "" && a.Status.Card == c.Attribute && devicePublishedFalse(a) {
+				l.Gone = append(l.Gone, layoutSlice{Memory: sliceText(a), Holder: a.Namespace + "/" + a.Name})
+			}
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
+// devicePublishedFalse reports whether the driver no longer publishes the
+// reservation's device (decision 26).
+func devicePublishedFalse(a *v1alpha1.GPUReservation) bool {
+	return meta.IsStatusConditionFalse(a.Status.Conditions, v1alpha1.ConditionDevicePublished)
 }
 
 // sharingAlert is the text of the alert of a pool whose SharingSafe is False.
@@ -563,6 +660,19 @@ func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alph
 			Enabled: cp.Enabled, Default: cp.Default, QuotaField: gbField(cp.TeamQuota), QuotaText: gbText(cp.TeamQuota),
 			WholeCard: cp.Mode == v1alpha1.PoolModeWholeCard, Trail: []trailRow{},
 		}
+		row.MIGBadge, row.MIGClass = migBadge(pv.migMode)
+		row.StaticMIG = pv.migMode == inventory.ModeStatic
+		row.FixedLayout = row.StaticMIG || pv.migMode == inventory.ModeNone
+		if row.FixedLayout {
+			row.Layouts = cardLayouts(pv.Name, pv.Cards, reservations)
+		}
+		for i := range reservations {
+			a := &reservations[i]
+			if a.Spec.Pool == pv.Name && devicePublishedFalse(a) {
+				c := meta.FindStatusCondition(a.Status.Conditions, v1alpha1.ConditionDevicePublished)
+				row.Gone = append(row.Gone, goneReservation{Holder: a.Namespace + "/" + a.Name, Message: cmp.Or(c.Message, c.Reason)})
+			}
+		}
 		for i := range reservations {
 			if reservations[i].Spec.Pool == pv.Name && holdsDevice(&reservations[i]) {
 				row.Holding++
@@ -574,10 +684,11 @@ func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alph
 			row.Enabled, row.Default, row.WholeCard = o.Spec.Enabled, o.Spec.Default, o.Spec.IsWholeCard()
 			row.QuotaField, row.QuotaText = gbField(o.Spec.TeamQuota), gbText(o.Spec.TeamQuota)
 			row.Level, row.LifetimeField = o.Spec.Level, gbField(o.Spec.LifetimeLimit)
-			row.Reserve = reserveBoxes(pv.Cards, o.Spec.WholeCardOnlyCards)
+			row.Reserve = reserveBoxes(pv.Cards, o.Spec.WholeCardOnlyCards, row.StaticMIG)
 			row.Trail = trailRows(o)
 			row.ChangedSince, row.Changed = changedOutside(o)
 			row.SharingAlert = sharingAlert(o)
+			row.MIGMismatch = migMismatch(o)
 		}
 		row.NoLifetime = row.LifetimeField == "" || row.LifetimeField == "0"
 		row.ServiceLevels = serviceLevels(row.Default, row.Level, levels)

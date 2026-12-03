@@ -666,6 +666,51 @@ func TestRenewRefusedWhilePoolAccessOrQuotaHoldsIt(t *testing.T) {
 	}
 }
 
+// TestNamespacesShowsDeviceNotPublished (decision 26, O4): a reservation whose
+// slice the driver no longer publishes (DevicePublished False) shows the
+// condition's message on My namespaces, offers neither Extend nor Renew but
+// keeps Release, and a renewal or an extension POSTed by hand is refused with
+// the same words; True again shows nothing.
+func TestNamespacesShowsDeviceNotPublished(t *testing.T) {
+	t.Parallel()
+	const gone = "the slice SIM-A-80GB #1, 20 GB slice is no longer published by the driver (an administrator changed the card's layout); " +
+		"the reservation is kept and counted until you delete it; reserve again for a new slice"
+	s := quotaFixture(t)
+	ga := idleAssignment(s, "team-b", "gone")
+	ga.Status.Conditions = append(ga.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionDevicePublished,
+		Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonDeviceNotPublished, Message: gone})
+	s.kube.put(ga)
+	body := namespacesBody(t, s)
+	if text := textOf(cardOf(t, body, "team-b")); !strings.Contains(text, "cannot be renewed: "+gone+".") {
+		t.Errorf("no banner of the slice gone:\n%s", text)
+	}
+	for _, action := range []string{"extend", "renew"} {
+		if strings.Contains(body, `action="/namespaces/team-b/assignments/gone/`+action+`"`) {
+			t.Errorf("%s offered on a slice no longer published", action)
+		}
+	}
+	if !strings.Contains(body, `action="/namespaces/team-b/assignments/gone/release"`) {
+		t.Error("Release withdrawn")
+	}
+	ga = s.kube.get("team-b", "gone")
+	for path, form := range map[string]url.Values{"renew": renewForm(ga, "2h"), "extend": extendForm(ga, "1")} {
+		rec := s.postForm(t, "/namespaces/team-b/assignments/gone/"+path, "alice", form, true)
+		if got := textOf(rec.Body.String()); rec.Code != http.StatusConflict || !strings.Contains(got, gone) {
+			t.Errorf("%s: %d %s", path, rec.Code, got)
+		}
+	}
+	if len(s.kube.patches) != 0 {
+		t.Errorf("%d patches of a reservation whose slice is gone", len(s.kube.patches))
+	}
+
+	ga.Status.Conditions[len(ga.Status.Conditions)-1].Status = metav1.ConditionTrue
+	s.kube.put(ga)
+	if body := namespacesBody(t, s); strings.Contains(body, "no longer published") ||
+		!strings.Contains(body, `action="/namespaces/team-b/assignments/gone/extend"`) {
+		t.Error("a slice published again is still held")
+	}
+}
+
 // TestRenewalHoldNamesTheLevel: a request waiting for a pool closed by the
 // levels shows the controller's own words, which name the levels, the
 // namespace and the label key the portal does not know.
