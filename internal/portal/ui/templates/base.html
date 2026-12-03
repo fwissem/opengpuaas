@@ -21,6 +21,7 @@
         <li class="pf-v6-c-nav__item"><a href="/inventory"{{if eq .Active "inventory"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="pf-v6-c-nav__link-text">Inventory</span></a></li>
         <li class="pf-v6-c-nav__item"><a href="/namespaces"{{if eq .Active "namespaces"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="pf-v6-c-nav__link-text">My namespaces</span></a></li>
         <li class="pf-v6-c-nav__item"><a href="/assign"{{if eq .Active "assign"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="pf-v6-c-nav__link-text">Assign</span></a></li>
+        <li class="pf-v6-c-nav__item"><a href="/billing"{{if eq .Active "billing"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="pf-v6-c-nav__link-text">Billing</span></a></li>
         <li class="pf-v6-c-nav__item"><a href="/help"{{if eq .Active "help"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="pf-v6-c-nav__link-text">Help</span></a></li>
         {{if .Admin}}<li class="pf-v6-c-nav__item"><a href="/admin"{{if eq .Active "admin"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="pf-v6-c-nav__link-text">Admin</span></a></li>{{end}}
       </ul>
@@ -76,3 +77,49 @@
   </div>
 </section>
 {{end}}
+{{define "billingreport"}}
+<div class="alert alert-info" role="status">{{if .Admin}}Organisation totals and other teams are for administrators. A team sees its own figures only, with one row per namespace.{{else}}This page shows the figures of team {{.Team}} only. Organisation totals and other teams are for administrators.{{if .AdminLink}} Every team: <a href="/admin/billing?month={{.Month}}">the Admin view's billing report</a>.{{end}}{{end}}</div>
+<section class="card" id="report">
+  <div class="card-title"><h2>{{if .Admin}}Consumption and cost, all teams{{else}}Consumption and cost, team {{.Team}}{{end}}</h2><span class="muted">{{.Month}} (UTC)</span></div>
+  <form method="get" action="{{if .Admin}}/admin/billing{{else}}/billing{{end}}" class="filters">
+    {{if not .Admin}}<label for="billing-team">Team</label>
+    <select id="billing-team" name="team">{{range .Teams}}<option value="{{.}}"{{if eq . $.Team}} selected{{end}}>{{.}}</option>{{end}}</select>{{end}}
+    <label for="billing-month">Month</label>
+    <select id="billing-month" name="month">{{range .Months}}<option value="{{.}}"{{if eq . $.Month}} selected{{end}}>{{.}}</option>{{end}}</select>
+    <label for="billing-group">Group by</label>
+    <select id="billing-group" name="group">{{range .Groups}}<option value="{{.Value}}"{{if eq .Value $.Group}} selected{{end}}>{{.Text}}</option>{{end}}</select>
+    <button type="submit" class="btn btn-secondary">Show report</button>
+  </form>
+  <dl class="facts">
+    <dt>Status</dt><dd>{{if .Current}}<span class="label label-blue">As of {{.AsOf}}</span> <span class="muted">the month is still running: the figures grow</span>{{else}}<span class="label label-green">Month closed</span> <span class="muted">the figures no longer change</span>{{end}}</dd>
+    <dt>Reserved</dt><dd>What is billed. A GB-hour is a GB (2<sup>30</sup> bytes) held for an hour; card-hours count whole cards.</dd>
+    <dt>Used</dt><dd>GPU-hours of activity, best effort, from GPU monitoring: "not measured" when any part of the hours has no measurement. Never billed.</dd>
+    <dt>Cost units</dt><dd>Reserved hours times the price weight of the pool at that time. Cost units are not money. Figures to 6 decimals, rounded half to even.</dd>
+  </dl>
+  {{if .Lines}}
+  <div class="table-scroll">
+  <table class="table table-compact">
+    <thead><tr><th scope="col">{{.KeyTitle}}</th>{{if .OrgColumn}}<th scope="col">Organisation</th>{{end}}{{if .TeamColumn}}<th scope="col">Team</th>{{end}}<th scope="col" class="num">Reserved GB-hours</th><th scope="col" class="num">Reserved card-hours</th><th scope="col" class="num">Used GPU-hours</th><th scope="col" class="num">Cost units</th></tr></thead>
+    <tbody>
+    {{range .Lines}}<tr><th scope="row">{{.Key}}{{if .FiguresOnly}} <span class="label" title="A teammate's namespace: its figures, but its intervals are not in your export">Figures only</span>{{end}}</th>{{if $.OrgColumn}}<td>{{.Organisation}}</td>{{end}}{{if $.TeamColumn}}<td>{{.Team}}</td>{{end}}{{template "billingfigures" .}}</tr>
+    {{end}}
+    </tbody>
+    {{with .Total}}<tfoot><tr><th scope="row"{{if gt $.KeyColumns 1}} colspan="{{$.KeyColumns}}"{{end}}>{{if $.Admin}}Total, all teams{{else}}Total, team {{$.Team}}{{end}}</th>{{template "billingfigures" .}}</tr></tfoot>{{end}}
+  </table>
+  </div>
+  {{else}}<p class="muted">Nothing was reserved in this month.</p>{{end}}
+  {{if .More}}<div class="alert alert-info" role="status">Showing {{len .Lines}} of {{.Count}} rows. {{.More}} more: export for all. The total counts every row, shown or not.</div>{{end}}
+  {{if .Unpriced}}<div class="alert alert-warning" role="status">{{.Unpriced}} GB-hours have no price weight. They are shown as unpriced, never as 0, and are not part of the cost units.{{if .Admin}} Set a price weight on the pool (<a href="/admin/pools">Pools</a> page) so that later hours are priced.{{end}}</div>{{end}}
+</section>
+<section class="card" id="export">
+  <div class="card-title"><h2>Export</h2><span class="muted">{{if .Admin}}every interval of the month, as files for a billing system{{else}}the intervals of your own namespaces{{end}}</span></div>
+  <div class="actions">
+    <a class="btn btn-secondary" href="{{.Base}}/intervals.csv" download>Export CSV</a>
+    <a class="btn btn-secondary" href="{{.Base}}/intervals.json" download>Export JSON</a>
+  </div>
+  <p class="muted">One row per billable interval, times in UTC (RFC 3339), 6 decimals, and the weight each row was priced at. A file holds at most 50 000 rows: beyond that the answer is "narrow it to one team".{{if not .Admin}} Your file holds only the namespaces where you may list reservations.{{end}}</p>
+  {{if .Admin}}<p class="muted">Report per team: <code>{{.Base}}/teams/{team}/report.csv</code> and <code>report.json</code>; per organisation: <code>{{.Base}}/organisations</code> (not found while no organisation key is set).</p>
+  {{else}}<p>Report of the team: <a href="{{.Base}}/report.csv" download>CSV</a>, <a href="{{.Base}}/report.json" download>JSON</a>.</p>{{end}}
+</section>
+{{end}}
+{{define "billingfigures"}}<td class="num">{{.GBHours}}</td><td class="num">{{.CardHours}}</td><td class="num">{{if .Used}}{{.Used}}{{else}}<span class="muted">not measured</span>{{end}}</td><td class="num">{{if .Cost}}{{.Cost}}{{if .Unpriced}}<br><span class="label label-yellow">partly unpriced</span> <span class="muted">{{.Unpriced}} GB-hours unpriced</span>{{end}}{{else}}<span class="label label-yellow" title="No price weight in force for these hours: they are not zero, they are not priced">unpriced</span>{{end}}</td>{{end}}

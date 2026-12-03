@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
@@ -24,6 +26,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/controller"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/teams"
@@ -397,6 +400,11 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 		page.LevelsProblem = "The service levels cannot be read now: the service level offers the default pool, grant only and each pool's current level."
 	}
 	page.Rows = poolRows(inv, objs.Items, reservations.Items, levels)
+	for i := range page.Rows {
+		if j := slices.IndexFunc(objs.Items, func(o v1alpha1.GPUPool) bool { return o.Name == page.Rows[i].Name }); j >= 0 {
+			page.Rows[i].Pricing = pricingOf(&objs.Items[j], s.now())
+		}
+	}
 	if keys, err := s.keysOf(data, perr); err == nil {
 		s.countBelowLevel(r.Context(), inv, page.Rows, keys, levels)
 	}
@@ -496,6 +504,8 @@ type poolAdmin struct {
 	Gone                   []goneReservation
 	// Layouts are the cards with their slices, in the order of Cards.
 	Layouts []cardLayout
+	// Pricing is the price block of a pool that has an object.
+	Pricing poolPricing
 }
 
 // layoutSlice is a device of a card's fixed layout: its size, and whether it
@@ -865,6 +875,11 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 			http.StatusConflict, changedTitle, changedAdminText)
 		return
 	}
+	// The price editor's forms change spec.pricing only.
+	if action := r.PostForm.Get(formPriceAction); action != "" {
+		s.savePricing(w, r, id, &gp, action)
+		return
+	}
 	next := gp.DeepCopy()
 	next.Spec.DisplayName = strings.TrimSpace(r.PostForm.Get(formDisplayName))
 	next.Spec.Enabled = r.PostForm.Get(formEnabled) != ""
@@ -959,4 +974,179 @@ func poolChange(pool string, old, next v1alpha1.GPUPoolSpec) string {
 		parts = append(parts, "cards reserved for whole-card use: "+cardsChange(old.WholeCardOnlyCards, next.WholeCardOnlyCards))
 	}
 	return "Pool " + pool + ": set " + strings.Join(parts, ", ")
+}
+
+// The price editor of the Pools page (decision 16, design 3.4): the hidden
+// field action of its forms, which post to the pool's save route.
+const (
+	formPriceAction     = "action"
+	priceAdd            = "add-price"
+	priceRemove         = "remove-price"
+	formPriceFrom       = "priceFrom"
+	formCostPerGBHour   = "costPerGBHour"
+	formCostPerCardHour = "costPerCardHour"
+	formRemovePriceFrom = "removePriceFrom"
+	// maxPriceEntries is spec.pricing's MaxItems.
+	maxPriceEntries = 32
+)
+
+// priceRow is an entry of spec.pricing on the Pools page.
+type priceRow struct {
+	// From is the day (or the time, for an entry not at midnight UTC set
+	// with oc), Value what the remove form sends.
+	From, Value, PerGB, PerCard, State string
+	Applied, Removable                 bool
+}
+
+// poolPricing is the price block of a pool: the weights in force as the
+// controller applied them, read only, and the entries of the spec.
+type poolPricing struct {
+	InForcePerGB, InForcePerCard, EffectiveFrom string
+	HasInForce                                  bool
+	Rows                                        []priceRow
+	// Today and Tomorrow are UTC days: an entry starts on a later day only.
+	Today, Tomorrow string
+}
+
+// priceDay is the start of an entry as the page writes it: its day when it
+// is at midnight UTC, else the RFC 3339 time.
+func priceDay(t time.Time) string {
+	t = t.UTC()
+	if t.Equal(t.Truncate(24 * time.Hour)) {
+		return t.Format(time.DateOnly)
+	}
+	return t.Format(time.RFC3339)
+}
+
+// effective tells whether the controller applied the entry dated from and
+// it is in force at or before now.
+func effective(applied []v1alpha1.AppliedPriceWeight, from, now time.Time) bool {
+	return slices.ContainsFunc(applied, func(a v1alpha1.AppliedPriceWeight) bool {
+		return a.From.Time.Equal(from) && !a.EffectiveFrom.After(now)
+	})
+}
+
+// pricingOf is the price block of o at now.
+func pricingOf(o *v1alpha1.GPUPool, now time.Time) poolPricing {
+	now = now.UTC()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	p := poolPricing{Today: today.Format(time.DateOnly), Tomorrow: today.AddDate(0, 0, 1).Format(time.DateOnly)}
+	// The entry in force: the latest effectiveFrom not after now, then from.
+	var in *v1alpha1.AppliedPriceWeight
+	for i, a := range o.Status.AppliedPricing {
+		if a.EffectiveFrom.After(now) {
+			continue
+		}
+		if in == nil || a.EffectiveFrom.After(in.EffectiveFrom.Time) || a.EffectiveFrom.Equal(&in.EffectiveFrom) && !a.From.Before(&in.From) {
+			in = &o.Status.AppliedPricing[i]
+		}
+	}
+	if in != nil {
+		p.HasInForce, p.InForcePerGB, p.InForcePerCard = true, in.CostPerGBHour, in.CostPerCardHour
+		p.EffectiveFrom = in.EffectiveFrom.UTC().Format(time.RFC3339)
+	}
+	for _, e := range o.Spec.Pricing {
+		row := priceRow{From: priceDay(e.From.Time), Value: e.From.UTC().Format(time.RFC3339), PerGB: e.CostPerGBHour, PerCard: e.CostPerCardHour}
+		row.Applied = effective(o.Status.AppliedPricing, e.From.Time, now)
+		switch {
+		case row.Applied && in != nil && in.From.Equal(&e.From):
+			row.State = "Applied, in force"
+		case row.Applied:
+			row.State = "Applied"
+		default:
+			row.State = "Not yet effective"
+		}
+		row.Removable = !row.Applied && e.From.After(now)
+		p.Rows = append(p.Rows, row)
+	}
+	return p
+}
+
+// savePricing adds or removes an entry of the pool's spec.pricing, keeping
+// the rest of the spec, with its trail entry. The controller applies it
+// (status.appliedPricing) and keeps the past whatever the spec says.
+func (s *Server) savePricing(w http.ResponseWriter, r *http.Request, id auth.Identity, gp *v1alpha1.GPUPool, action string) {
+	next := gp.DeepCopy()
+	now := s.now().UTC()
+	var what, flash string
+	var err error
+	switch action {
+	case priceAdd:
+		what, err = addPrice(&next.Spec, r.PostForm, now)
+		flash = "price-added"
+	case priceRemove:
+		what, err = removePrice(next, r.PostForm.Get(formRemovePriceFrom), now)
+		flash = "price-removed"
+	default:
+		err = errors.New("the form asks for a change the page does not offer")
+	}
+	if err != nil {
+		s.adminRefuse(w, r, id, routeAdminPools, "Back to the pools", http.StatusUnprocessableEntity, invalidTitle, err.Error()+".")
+		return
+	}
+	what = "Pool " + gp.Name + ": pricing: " + what
+	addTrail(next, s.newTrailEntry(id, what, gp.Generation+1))
+	if !s.commitAdmin(w, r, id, next, false, routeAdminPools, "Back to the pools") {
+		return
+	}
+	s.adminAudit(r.Context(), id, verbUpdate, resourceGPUPools, "", gp.Name, clusterRef(kindGPUPool, next),
+		reasonAdminPoolSaved, what+" (by "+id.User+")", "what", what)
+	redirectDone(w, r, routeAdminPools+"#pricing-"+gp.Name, flash)
+}
+
+// addPrice adds the entry of the form to spec: from midnight UTC of a day
+// after now's (O17), with at least one cost of the CRD's pattern. It returns
+// the change in words.
+func addPrice(spec *v1alpha1.GPUPoolSpec, form url.Values, now time.Time) (string, error) {
+	day, err := time.Parse(time.DateOnly, form.Get(formPriceFrom))
+	if err != nil {
+		return "", errors.New("the start of an entry is a day, written YYYY-MM-DD")
+	}
+	if !day.After(now) {
+		return "", fmt.Errorf("an entry starts at 00:00 UTC of a later day than today (%s UTC), so that hours already counted keep the weight they had",
+			now.Format(time.DateOnly))
+	}
+	gb, card := strings.TrimSpace(form.Get(formCostPerGBHour)), strings.TrimSpace(form.Get(formCostPerCardHour))
+	if gb == "" && card == "" {
+		return "", errors.New("an entry needs a cost per GB-hour, a cost per card-hour or both")
+	}
+	var parts []string
+	for _, c := range []struct{ value, unit string }{{gb, "GB-hour"}, {card, "card-hour"}} {
+		if c.value == "" {
+			continue
+		}
+		if _, err := billing.ParseWeight(c.value); err != nil {
+			return "", errors.New("a cost is a number of cost units with at most 9 digits and 6 decimals, without sign, exponent or unit")
+		}
+		parts = append(parts, c.value+" per "+c.unit)
+	}
+	if slices.ContainsFunc(spec.Pricing, func(p v1alpha1.PriceWeight) bool { return p.From.Time.Equal(day) }) {
+		return "", errors.New("the pool has an entry from that day already: remove it first, or choose another day")
+	}
+	if len(spec.Pricing) >= maxPriceEntries {
+		return "", fmt.Errorf("a pool holds at most %d entries: remove one that is not yet effective first", maxPriceEntries)
+	}
+	spec.Pricing = append(spec.Pricing, v1alpha1.PriceWeight{From: metav1.NewTime(day), CostPerGBHour: gb, CostPerCardHour: card})
+	slices.SortStableFunc(spec.Pricing, func(a, b v1alpha1.PriceWeight) int { return a.From.Compare(b.From.Time) })
+	return "from " + day.Format(time.DateOnly) + ", " + strings.Join(parts, ", "), nil
+}
+
+// removePrice removes the entry dated v (RFC 3339) from gp's spec, only when
+// it is not effective yet (O17): an applied entry prices hours already
+// counted. It returns the change in words.
+func removePrice(gp *v1alpha1.GPUPool, v string, now time.Time) (string, error) {
+	from, err := time.Parse(time.RFC3339, v)
+	if err != nil {
+		return "", errors.New("the form names no entry to remove: reload the page")
+	}
+	i := slices.IndexFunc(gp.Spec.Pricing, func(p v1alpha1.PriceWeight) bool { return p.From.Time.Equal(from) })
+	if i < 0 {
+		return "", errors.New("the pool has no entry from that time: reload the page")
+	}
+	if !from.After(now) || effective(gp.Status.AppliedPricing, from, now) {
+		return "", fmt.Errorf("the entry from %s is already applied: only an entry that is not yet effective can be removed. "+
+			"To change the weight, add a new entry with a later date", priceDay(from))
+	}
+	gp.Spec.Pricing = slices.Delete(gp.Spec.Pricing, i, i+1)
+	return "entry from " + priceDay(from) + " removed", nil
 }
