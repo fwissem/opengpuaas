@@ -151,9 +151,17 @@ func writeSimActivity() error {
 // simulated source report its device at 0 %.
 func idleAssignment(t *testing.T, prefix string) (*v1alpha1.GPUReservation, string, string) {
 	t.Helper()
+	ga, uuid, instance := reservedIdleable(t, prefix)
+	setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0, 0))
+	return ga, uuid, instance
+}
+
+// reservedIdleable reserves as idleAssignment does but leaves the device
+// unlisted (usage unknown, no idle clock) until the test writes its series.
+func reservedIdleable(t *testing.T, prefix string) (*v1alpha1.GPUReservation, string, string) {
+	t.Helper()
 	_, ga := reservedAssignment(t, prefix)
 	uuid, instance := simDevice(t, ga)
-	setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0, 0))
 	return ga, uuid, instance
 }
 
@@ -327,7 +335,7 @@ func TestIdleRelease(t *testing.T) {
 // counter rises by one. Then the user reserves again under the same name and
 // gets a GPU (the team quota bounds it).
 func idleReleased(t *testing.T) {
-	ga, _, _ := idleAssignment(t, "idle-release")
+	ga, uuid, instance := reservedIdleable(t, "idle-release")
 	counter := idleReleasedCounter(t, ga.Namespace)
 	before := counter(ga.Spec.Pool)
 	pod := consumerPod(ga.Namespace, "user", ga.Status.ClaimName)
@@ -335,6 +343,9 @@ func idleReleased(t *testing.T) {
 		t.Fatalf("create consumer pod: %v", err)
 	}
 	pages := releasePages(t, ga.Namespace)
+	// The slow setup is done: only now does the device read idle, so the
+	// whole lead is left for the portal checks.
+	setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0, 0))
 	scheduled := waitScheduled(t, ga)
 	releaseAt := scheduled.Status.Usage.ReleaseAt.Time
 	pages.showRelease(t, ga, releaseAt)
