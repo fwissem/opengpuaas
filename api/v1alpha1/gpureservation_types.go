@@ -225,8 +225,10 @@ const (
 	ConditionDevicePublished = "DevicePublished"
 	// ConditionCardHealthy is False on a Reserved reservation whose card the
 	// driver reports unhealthy (a NoSchedule or NoExecute taint on a device
-	// of the card: MemoryErrors, OffBus, Unknown) or whose device is no longer
-	// published (Gone), and True (Recovered) once it is healthy again. Absent
+	// of the card: MemoryErrors, OffBus, Other) or of which no device is
+	// published any more (Gone: off the bus; a re-cut is DevicePublished
+	// alone), and True (Recovered) once it is healthy again and its device is
+	// published. Absent
 	// while the card was always healthy. Nothing is deleted or placed again;
 	// the reservation counts until deleted and cannot be renewed while False.
 	ConditionCardHealthy = "CardHealthy"
@@ -237,7 +239,7 @@ const (
 const (
 	ReasonCardMemoryErrors = "MemoryErrors"
 	ReasonCardOffBus       = "OffBus"
-	ReasonCardUnknown      = "Unknown"
+	ReasonCardOther        = "Other"
 	ReasonCardGone         = "Gone"
 	ReasonCardRecovered    = "Recovered"
 	// EventCardUnhealthy (Warning) and EventCardRecovered (Normal) are the

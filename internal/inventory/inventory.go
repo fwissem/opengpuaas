@@ -617,7 +617,7 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 		}
 		c.Devices = append(c.Devices, sd.dev.Name)
 		c.noteAttribute(sd.dev.Attributes, driver, opts.CardAttribute)
-		if h := deviceHealth(sd.dev); h != HealthOK && (c.Health == HealthOK || sd.dev.Name < c.unhealthyBy) {
+		if h, _ := deviceHealth(sd.dev); h != HealthOK && (c.Health == HealthOK || sd.dev.Name < c.unhealthyBy) {
 			c.Health, c.unhealthyBy = h, sd.dev.Name
 		}
 

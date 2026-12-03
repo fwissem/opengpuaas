@@ -130,8 +130,8 @@ func unhealthyBar(c *inventory.Card, mode inventory.Mode, held func(pool, device
 				segs = append(segs, seg(d.Memory, words))
 			}
 		}
-		if rem := c.Remaining[inventory.MemoryCapacity]; rem.Sign() > 0 {
-			segs = append(segs, seg(rem, ""))
+		if m, ok := c.Memory(); ok && m.Free.Sign() > 0 {
+			segs = append(segs, seg(m.Free, ""))
 		}
 	default:
 		return nil

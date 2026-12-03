@@ -339,6 +339,7 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 		}
 		if pool == nil {
 			forgetPool(name)
+			delete(p.health, name) // a pool that comes back seeds again
 		} else {
 			recordPool(pool)
 			p.countHealthTransitions(pool)

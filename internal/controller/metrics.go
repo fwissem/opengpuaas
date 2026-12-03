@@ -278,6 +278,7 @@ func forgetPool(name string) {
 	poolDevices.DeletePartialMatch(prometheus.Labels{"pool": name})
 	cardRemainingRatio.DeletePartialMatch(prometheus.Labels{"pool": name})
 	cardsUnhealthy.DeletePartialMatch(prometheus.Labels{"pool": name})
+	cardHealthTransitions.DeletePartialMatch(prometheus.Labels{"pool": name})
 	fullCardOnlyCards.DeleteLabelValues(name)
 	setPublishedSizes(name, nil)
 }

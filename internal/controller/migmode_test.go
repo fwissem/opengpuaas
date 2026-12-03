@@ -131,7 +131,11 @@ func TestSliceAffects(t *testing.T) {
 		{"reserved, model not known yet", reserved("node-2", ""), true},
 		{"held: MIG mode mismatch", pending(v1alpha1.ReasonMIGModeMismatch), true},
 		{"held: no capacity", pending(v1alpha1.ReasonNoCapacity), true},
-		{"waiting for allocation", pending(v1alpha1.ReasonWaitingForAllocation), false},
+		// A claim not yet allocated is looked at again: a card that turned
+		// unhealthy makes it again with the card ruled out (card health).
+		{"waiting for allocation", pending(v1alpha1.ReasonWaitingForAllocation), true},
+		{"unschedulable", pending(v1alpha1.ReasonUnschedulable), true},
+		{"queued", pending(v1alpha1.ReasonQueued), false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := sliceAffects(tt.ga, slice); got != tt.want {

@@ -20,41 +20,51 @@ import (
 // only reads it. An unhealthy card leaves its pool (inventory, placement);
 // a reservation that holds one of its devices is told and keeps running.
 
-// cardUnhealthyMessage is the message of CardHealthy False.
-func cardUnhealthyMessage(device, reason string) string {
-	return fmt.Sprintf("the card of %s is unhealthy (%s); the reservation keeps running and is counted until you delete it; "+
-		"it cannot be renewed while the card is unhealthy; reserve again for a healthy card",
-		device, pools.HealthText(inventory.Health(reason)))
+// cardUnhealthyMessage is the message of CardHealthy False. On a NoExecute
+// taint Kubernetes itself evicts the pods that use the claim.
+func cardUnhealthyMessage(device string, h inventory.Health, noExecute bool) string {
+	running := "the reservation keeps running and is counted until you delete it"
+	if noExecute {
+		running = "Kubernetes evicts the pods that use it (the driver's NoExecute taint); the reservation is kept and counted until you delete it"
+	}
+	return fmt.Sprintf("the card of %s is unhealthy (%s); %s; it cannot be renewed while the card is unhealthy; reserve again for a healthy card",
+		device, pools.HealthText(h), running)
 }
 
 // applyCardHealth sets CardHealthy on a reserved reservation from the slices
-// just listed: False with the card's reason (the first unhealthy one among its
-// devices) and one Warning event when it turns unhealthy, True (Recovered)
-// with one Normal event once it is healthy again, and left as it is when
-// nothing is known or when it was never False (absent: always healthy).
-// Nothing is deleted or placed again.
+// just listed: False with the card's reason (inventory.CardHealth) and one
+// Warning event when it turns unhealthy (none for Gone: DevicePublished has
+// told already), True (Recovered) with one Normal event once it is healthy
+// again and its device is published (DevicePublished, judged first, not
+// False), and left as it is when nothing is known or when it was never False
+// (absent: always healthy). Only the first device is matched to the card the
+// status records, so only it can be Gone. Nothing is deleted or placed again.
 func (r *GPUReservationReconciler) applyCardHealth(
 	ga *v1alpha1.GPUReservation,
 	claim *resourcev1.ResourceClaim,
 	all []resourcev1.ResourceSlice,
 ) {
-	health := inventory.HealthOK
-	for _, res := range claim.Status.Allocation.Devices.Results {
-		h, known := inventory.CardHealth(all, res.Driver, res.Pool, res.Device, r.inventoryOptions())
+	health, evicts := inventory.HealthOK, false
+	for i, res := range claim.Status.Allocation.Devices.Results {
+		card := ""
+		if i == 0 {
+			card = ga.Status.Card
+		}
+		h, noExecute, known := inventory.CardHealth(all, res.Driver, res.Pool, res.Device, card, r.inventoryOptions())
 		if !known {
 			return
 		}
-		health = cmp.Or(health, h)
+		health, evicts = cmp.Or(health, h), evicts || noExecute
 	}
 	wasFalse := cardUnhealthy(ga)
 	switch {
 	case health != inventory.HealthOK:
-		msg := cardUnhealthyMessage(cmp.Or(ga.Status.ReadableDevice, ga.Status.Device), string(health))
+		msg := cardUnhealthyMessage(cmp.Or(ga.Status.ReadableDevice, ga.Status.Device), health, evicts)
 		setCondition(ga, v1alpha1.ConditionCardHealthy, metav1.ConditionFalse, string(health), msg)
-		if !wasFalse {
+		if !wasFalse && health != inventory.HealthGone {
 			r.recorder.Event(ga, corev1.EventTypeWarning, v1alpha1.EventCardUnhealthy, msg)
 		}
-	case wasFalse:
+	case wasFalse && !devicePublishedFalse(ga):
 		msg := "the card is healthy again; the reservation can be renewed"
 		setCondition(ga, v1alpha1.ConditionCardHealthy, metav1.ConditionTrue, v1alpha1.ReasonCardRecovered, msg)
 		r.recorder.Event(ga, corev1.EventTypeNormal, v1alpha1.EventCardRecovered, msg)
@@ -79,8 +89,10 @@ func (p *SizesPublisher) countHealthTransitions(pool *inventory.Pool) {
 	for _, c := range pool.Cards {
 		was := known[c.ID]
 		known[c.ID] = c.Health
+		if !seeded {
+			continue
+		}
 		switch {
-		case !seeded:
 		case was == inventory.HealthOK && c.Health != inventory.HealthOK:
 			cardHealthTransitions.WithLabelValues(pool.Name, transitionUnhealthy).Inc()
 		case was != inventory.HealthOK && c.Health == inventory.HealthOK:
