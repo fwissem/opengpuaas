@@ -109,6 +109,13 @@ spec:
                   name: sim-driver-c-config # pool
                   key: MIG_LAYOUT
                   optional: true
+            # Cards reported unhealthy (patch 0004, card health); empty: none.
+            - name: UNHEALTHY_CARDS
+              valueFrom:
+                configMapKeyRef:
+                  name: sim-driver-c-config # pool
+                  key: UNHEALTHY_CARDS
+                  optional: true
             - name: GPU_DEVICE_STATUS
               value: "true"
             - name: HEALTHCHECK_PORT

@@ -55,7 +55,7 @@
         <th scope="row">Card #{{.Number}}</th>
         <td>{{if .TotalMemory}}<progress class="bar" max="100" value="{{.UsedPercent}}">{{.UsedPercent}}%</progress> <span class="muted nowrap">{{.UsedMemory}} of {{.TotalMemory}}</span>{{else}}<span class="muted">-</span>{{end}}</td>
         <td class="num">{{.BusyDevices}} of {{.TotalDevices}}</td>
-        <td>{{if .FullCardOnly}}<span class="label label-purple">Whole card only</span>{{end}}</td>
+        <td>{{if .Health}}<span class="label label-red">Unhealthy: {{.Health}}</span>{{end}}{{if .FullCardOnly}}<span class="label label-purple">Whole card only</span>{{end}}</td>
       </tr>
     {{else}}
       <tr><td colspan="4" class="muted">No card found.</td></tr>

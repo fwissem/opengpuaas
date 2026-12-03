@@ -53,6 +53,9 @@ const (
 	metricPoolMIGMode              = "opengpuaas_pool_mig_mode"
 	metricPoolMIGModeMismatch      = "opengpuaas_pool_mig_mode_mismatch"
 	metricReservationsNotPublished = "opengpuaas_reservations_device_not_published"
+	// metricReservationsCardUnhealthy counts the reservations whose card the
+	// driver reports unhealthy (condition CardHealthy False, Part B).
+	metricReservationsCardUnhealthy = "opengpuaas_reservations_card_unhealthy"
 	// migModeUnknown labels a pool whose mode is not detected yet.
 	migModeUnknown = "Unknown"
 
@@ -171,6 +174,10 @@ var (
 		"GPUReservations of a pool whose device the driver no longer publishes (condition DevicePublished False): "+
 			"kept and counted until deleted.",
 		[]string{"pool"}, nil)
+	cardUnhealthyDesc = prometheus.NewDesc(metricReservationsCardUnhealthy,
+		"GPUReservations of a pool whose card the driver reports unhealthy or no longer publishes (condition CardHealthy False): "+
+			"kept running and counted until deleted, not renewable.",
+		[]string{"pool"}, nil)
 
 	timeToReserved = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name: metricTimeToReserved,
@@ -272,7 +279,7 @@ func (c *stateCollector) Describe(ch chan<- *prometheus.Desc) {
 		teamQuotaLimitDesc, teamQuotaUsedDesc, teamPoolOpenDesc, namespaceQuotaUsedDesc, namespaceCapDesc,
 		assignmentsByKindDesc, lifetimeAwaitingDesc, teamLifetimeLimitDesc, teamLifetimeUsedDesc,
 		namespacesByLevelDesc, idleDesc, unknownDesc, oversizedDesc, idleReleaseScheduledDesc,
-		poolMIGModeDesc, poolMIGMismatchDesc, notPublishedDesc} {
+		poolMIGModeDesc, poolMIGMismatchDesc, notPublishedDesc, cardUnhealthyDesc} {
 		ch <- d
 	}
 }
@@ -396,9 +403,9 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 		// A failed list says nothing about the modes: no series rather than Unknown.
 		collectMIG(src.pools, gps.Items, ch)
 	}
-	notPublished := make(map[string]int, len(src.pools))
+	notPublished, cardUnhealthy := make(map[string]int, len(src.pools)), make(map[string]int, len(src.pools))
 	for _, p := range src.pools {
-		notPublished[p] = 0
+		notPublished[p], cardUnhealthy[p] = 0, 0
 	}
 
 	counts := map[assignmentKey]int{}
@@ -445,6 +452,9 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 		byKind[[3]string{kind, pool, phase}]++
 		if offered[ga.Spec.Pool] && meta.IsStatusConditionFalse(ga.Status.Conditions, v1alpha1.ConditionDevicePublished) {
 			notPublished[ga.Spec.Pool]++
+		}
+		if offered[ga.Spec.Pool] && meta.IsStatusConditionFalse(ga.Status.Conditions, v1alpha1.ConditionCardHealthy) {
+			cardUnhealthy[ga.Spec.Pool]++
 		}
 
 		if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionIdle); c != nil && ga.DeletionTimestamp.IsZero() {
@@ -512,6 +522,9 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 	}
 	for p, n := range notPublished {
 		ch <- prometheus.MustNewConstMetric(notPublishedDesc, prometheus.GaugeValue, float64(n), p)
+	}
+	for p, n := range cardUnhealthy {
+		ch <- prometheus.MustNewConstMetric(cardUnhealthyDesc, prometheus.GaugeValue, float64(n), p)
 	}
 	if gpsErr != nil {
 		return fmt.Errorf("list GPUPools: %w", gpsErr)

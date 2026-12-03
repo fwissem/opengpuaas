@@ -202,7 +202,7 @@ func TestProtectedPoolStatus(t *testing.T) {
 	condition(t, st, v1alpha1.PoolConditionDeviceClassFound, metav1.ConditionFalse, v1alpha1.PoolReasonDeviceClassNotFound)
 }
 
-// withConditions keeps the four known types and each one's transition time
+// withConditions keeps the five known types and each one's transition time
 // while its status is unchanged; an unknown type is dropped.
 func TestWithConditionsKeepsKnownTypesOnly(t *testing.T) {
 	obj := gpuPool("pool-x", "", 1)
@@ -215,8 +215,8 @@ func TestWithConditionsKeepsKnownTypesOnly(t *testing.T) {
 	obj.Status.Conditions = append(obj.Status.Conditions, metav1.Condition{Type: "Foreign", Status: metav1.ConditionTrue, Reason: "X"})
 
 	st := listedStatus(obj, pool)
-	if len(st.Conditions) != 4 || meta.FindStatusCondition(st.Conditions, "Foreign") != nil {
-		t.Fatalf("conditions %+v, want the four known types", st.Conditions)
+	if len(st.Conditions) != 5 || meta.FindStatusCondition(st.Conditions, "Foreign") != nil {
+		t.Fatalf("conditions %+v, want the five known types (CardsHealthy the fifth)", st.Conditions)
 	}
 	for _, c := range st.Conditions {
 		if !c.LastTransitionTime.Equal(&then) {

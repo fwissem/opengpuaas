@@ -121,6 +121,7 @@ This guide is for the administrators of OpenGPUaaS: the people who decide who ge
 - **Pool full** (users read "Pool X is full, contact the administrator."): no slice of a size is free. See the **Fragmentation** tab for what holds the cards; free or add capacity, or ask users to release what they do not use.
 - **Over quota** (Teams): the team holds more than its quota in a pool, usually after the quota was lowered. Nothing running is stopped; new requests and extensions of the team are refused until its use is under the limit. Raise the quota or let reservations end.
 - **No level** (Namespaces, and the user's My namespaces): the namespace has a team but no configured level, so it gets no GPU. Set its level.
+- **Card unhealthy** (Reservations, the user's My namespaces; "Unhealthy: <reason>" on the card in Inventory, Pools and Fragmentation): the driver reports the card faulty (memory errors, off the bus, another fault), or publishes no device of the card at all any more. The card takes no new reservation; the reservations on it keep running (unless the driver's taint has effect `NoExecute`: Kubernetes then evicts their pods), are counted and billed until deleted, and cannot be renewed. Ask the team to reserve again for a healthy card and delete the old reservation; have the card repaired. When the driver reports it healthy again the alert clears by itself (see "Card health" below). A slice that disappears while its card stays published (a re-cut) is not this alert: its reservation says only that the slice is no longer published.
 - **Sharing not safe** (Pools): slices of the pool could be shared between teams on a card that is not cut by MIG. Only MIG slices may be shared; fix the cards or the pool, see the install guide's preflight checks.
 
 ### Where the settings live and who applies them
@@ -193,6 +194,15 @@ In Static MIG nothing is packed: a slice is a fixed device, and the claim asks f
 
 A namespace may create at most N new reservations per rolling hour, however they are created (the portal or `oc`); the controller counts them, and deleting reservations does not lower the count. N is `spec.reservations.creationsPerHour` on the `OpenGPUaaS` object (0 to 1000, default 30, 0 = no limit), for example `oc patch opengpuaas cluster --type merge -p '{"spec":{"reservations":{"creationsPerHour":30}}}'`; the operator writes it into the policy parameter `reservationCreationsPerHour`, which the controller reads live, and the Settings page shows it. A reservation over the limit is refused for good (phase `Failed`, reason `OverCreationLimit`, a Warning event `Rejected`) with the message "namespace X created M reservations in the last hour; the limit set by the administrator is N per hour; try again after YYYY-MM-DD HH:MM UTC"; it holds no GPU and leaves no billing record. Refused reservations count too. Extensions, renewals, Lifetime requests, approvals and deletions never count; a reservation an administrator creates in a namespace counts against it.
 
+## Card health
+
+The DRA driver reports a faulty card with a taint of effect `NoSchedule` or `NoExecute` on a device in its ResourceSlice; the platform only reads it and never taints, drains or deletes anything. One tainted device makes the whole card unhealthy, with the reason from the taint (`memoryErrors`: "memory errors", `offBus`: "off the bus", anything else: "a fault the driver reports"). The taint is kept by the API server only with the `DRADeviceTaints` feature gate on; without it a faulty card is seen only when the driver stops publishing it.
+
+- **The card leaves its pool.** No new reservation lands on any of its slices, whole-card reservations included: the claims rule the card out when its devices carry the card attribute. A request that only that card could take waits with "Pool X is full, contact the administrator.", followed by the figures, for example `(1 of 4 in use, 2 on unhealthy cards)`, and that it waits for a release or a repair. The Inventory, the Pools and the Fragmentation pages show "Unhealthy: <reason>" on the card. `GPUPool.status.unhealthyCards` counts such cards and the condition `CardsHealthy` names up to five.
+- **The alert "Card unhealthy".** A reservation holding a slice of the card is told: My namespaces and the Reservations page show the chip "Card unhealthy" and the message (condition `CardHealthy=False`, reason `MemoryErrors`, `OffBus`, `Other`, with the Warning event `CardUnhealthy`; or `Gone` when the driver publishes no device of the card any more, as for a card off the bus, without a second event). It keeps running and is counted and billed as before until it is deleted; it cannot be renewed or extended. Tell the team to reserve again for a healthy card and delete the old reservation. When the driver drops the taint and the reservation's slice is published, the condition turns `True` (`Recovered`, Normal event `CardRecovered`) and renewals are allowed again.
+- **`NoExecute`.** With that effect Kubernetes itself evicts the pods that use the card; the platform cannot prevent it, says so in the reservation's message, and keeps the reservation with its condition until deleted.
+- **A slice no longer published while its card stays** ("a re-cut or a card fault"): `DevicePublished=False` alone, as after a re-cut, never "Card unhealthy".
+
 ## Deletion after expiry
 
 `--expiry-grace` on the controller (default `72h`, from `0` to `720h`) is the time between a reservation's end date and its deletion date. The controller refuses to start with a value outside these bounds.
@@ -239,7 +249,10 @@ The controller serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8443`
 
 | Metric | Meaning |
 |---|---|
-| `opengpuaas_pool_devices` | Devices of a pool per size: total, free, held back on whole-card cards. |
+| `opengpuaas_pool_devices` | Devices of a pool per size: total, free, held back on whole-card cards, unhealthy (would be free but the card is unhealthy). |
+| `opengpuaas_cards_unhealthy` | Cards the driver reports unhealthy, per pool, by reason (`memory_errors`, `off_bus`, `other`). |
+| `opengpuaas_card_health_transitions_total` | Cards that turned unhealthy or healthy again, per pool. |
+| `opengpuaas_reservations_card_unhealthy` | Reservations whose card is unhealthy or whose slice is no longer published, per pool. |
 | `opengpuaas_card_remaining_ratio` | What remains of a card, 0 (full) to 1 (unused). Names the card. |
 | `opengpuaas_pool_mig_mode_mismatch` | Pools whose cards publish another MIG mode than the one set. |
 | `opengpuaas_assignments` | Reservations by phase, pool, size and namespace. |
@@ -315,7 +328,7 @@ Both binaries log JSON to stderr. Collect it with the cluster's log pipeline for
 
 Portal events (Normal; source component `opengpuaas-portal`), each naming the person: on a `GPUReservation`, `PortalRenewed`, `PortalExtended`, `PortalReleased` and `PortalLifetimeRequested` for a user's action, and `AdminRenewed`, `AdminDeleted`, `AdminLifetimeApproved`, `AdminLifetimeRefused` and `AdminLifetimeSet` for an administrator's; `AdminPoolSaved` on a `GPUPool`, `AdminTeamSaved` on a `GPUTeam` and `AdminNamespaceLabelled` on a namespace. A failed event is logged and the write stands.
 
-Controller events on the `GPUReservation`: Normal `Reserved`, `Released`, `Expired`, `DeletedAfterExpiry`, `PodStopped` (also on the stopped pod), `Queued`, `ClaimRecreated`, `PlacementFallback`, `PositionFallback`, `IdleReleased`, `IdleReleaseCancelled`, `LifetimeApproved`; Warning `Rejected`, `NoCapacity`, `Unschedulable`, `PodRejected`, `NameConflict`, `ClaimInUse`, `AllocationLost`, `ClaimDeleted`, `MarkingTooLarge`, `IdleReleaseScheduled`, `PodStopFailed`, `BillingHoldNotRecorded`. About pools: `PoolEnabled`, `PoolDisabled` and `OldWholeCardKey`.
+Controller events on the `GPUReservation`: Normal `Reserved`, `Released`, `Expired`, `DeletedAfterExpiry`, `PodStopped` (also on the stopped pod), `Queued`, `ClaimRecreated`, `PlacementFallback`, `PositionFallback`, `IdleReleased`, `IdleReleaseCancelled`, `LifetimeApproved`, `CardRecovered`; Warning `Rejected`, `NoCapacity`, `Unschedulable`, `PodRejected`, `NameConflict`, `ClaimInUse`, `AllocationLost`, `ClaimDeleted`, `MarkingTooLarge`, `IdleReleaseScheduled`, `PodStopFailed`, `BillingHoldNotRecorded`, `CardUnhealthy`. About pools: `PoolEnabled`, `PoolDisabled` and `OldWholeCardKey`.
 
 When the portal refuses a state-changing request (a cross-origin POST, a public-URL refusal or a failed authentication), the log line names who sent it: `user` on administrator routes; on user routes `claimedUser`, the proxy's user header, which is never trusted, only logged (cut to 64 bytes, control and invisible characters replaced by `?`), and `tokenHash`, the first 8 hex characters of the SHA-256 of the access token. The token itself is never logged.
 

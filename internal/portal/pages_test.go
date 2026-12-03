@@ -69,6 +69,31 @@ func TestInventoryPage(t *testing.T) {
 	}
 }
 
+// TestInventoryPageUnhealthyCard: a card the driver reports unhealthy shows
+// it in its notes and on every segment of its slice bar, the reason in the
+// words and in the summary for screen readers; it is not "Idle" and has no
+// largest free size. The JSON carries the reason.
+func TestInventoryPageUnhealthyCard(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	taintDevices(s.invr, driverB, "memoryErrors", "card-0-part-0")
+	body := s.do("GET", "/inventory", "alice").Body.String()
+	for _, want := range []string{
+		`<span class="label label-red">Unhealthy: memory errors</span>`,
+		`<ul class="slicebar" aria-label="Card #1, 80Gi: 20Gi in use; card unhealthy: memory errors, 60Gi unhealthy: memory errors">` +
+			`<li class="seg seg-unhealthy seg-2"><strong>20Gi</strong> in use; card unhealthy: memory errors</li>` +
+			`<li class="seg seg-unhealthy seg-6"><strong>60Gi</strong> unhealthy: memory errors</li></ul>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page lacks %q", want)
+		}
+	}
+	api := s.do("GET", "/api/v1/inventory", "alice").Body.String()
+	if !strings.Contains(api, `"health":"memory errors"`) {
+		t.Errorf("the API does not carry the card's health: %s", api)
+	}
+}
+
 func TestInventoryPageAdminBadge(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)

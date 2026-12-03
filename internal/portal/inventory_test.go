@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -211,6 +212,24 @@ func newInvReader() *invReader {
 			Data:       map[string]string{teams.ParamLevels: "default,gold"},
 		},
 		gpuPools: []v1alpha1.GPUPool{reserving(gpuPool("pool-a", true, "20Gi", "80Gi"), "GPU-1", "GPU-9")},
+	}
+}
+
+// taintDevices puts a NoSchedule taint of the value on the named devices of
+// the driver, as a driver reports an unhealthy card.
+func taintDevices(r *invReader, driver, value string, names ...string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.slices {
+		if r.slices[i].Spec.Driver != driver {
+			continue
+		}
+		for j := range r.slices[i].Spec.Devices {
+			d := &r.slices[i].Spec.Devices[j]
+			if slices.Contains(names, d.Name) {
+				d.Taints = []resourcev1.DeviceTaint{{Key: driver + "/unhealthy", Value: value, Effect: resourcev1.DeviceTaintEffectNoSchedule}}
+			}
+		}
 	}
 }
 

@@ -72,6 +72,7 @@
       <h4 class="reservation-name">{{.Name}}</h4>
       <span class="status status-{{.StatusIcon}}"><span class="label{{with .StatusClass}} {{.}}{{end}}">{{.Status}}</span></span>
       {{if .EndsIn}}<span class="label{{if .EndsSoon}} label-yellow{{end}}">Ends in {{.EndsIn}}</span>{{end}}
+      {{if .CardUnhealthy}}<span class="label label-red">Card unhealthy</span>{{end}}
       <span class="label">{{.Kind}}</span>
       {{if .Chip}}<span class="label {{.ChipClass}}">{{.Chip}}</span>{{end}}
       {{if .Lifetime}}<span class="muted">never expires</span>{{else if .ExpiresAt}}<span class="muted">ends {{template "localtime" .ExpiresAt}}</span>{{end}}

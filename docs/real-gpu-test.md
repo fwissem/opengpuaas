@@ -228,6 +228,10 @@ This is the one list. Each item was proven only on the simulated driver, or only
 
 - [ ] **The record on real claims.** The interval opens at `Reserved=True` and closes at release, expiry included, for both a slice and a whole card (step 5.8).
 
+### 7.6a Card health
+
+- [ ] **How the NVIDIA DRA driver reports an unhealthy GPU.** A taint on its devices in the ResourceSlice (which keys, values and effect), a removal from the slice, or nothing. The product reads `Device.Taints` (`memoryErrors` / `offBus` in the value or key give a reason, anything else "a fault the driver reports"). Check: `oc get resourceslices -o yaml` after a fault, and whether `oc get featuregate cluster` lists `DRADeviceTaints` among the enabled gates (without it the API server drops the taints).
+
 ### 7.7 Questions that version 0.3 depends on
 
 Version 0.3 (re-cutting and own-card slicing) starts only after these are answered. They need a free card you may re-cut and, for the last, a reboot.
