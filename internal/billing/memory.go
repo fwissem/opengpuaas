@@ -32,7 +32,11 @@ func (m *Memory) Get(_ context.Context, uid types.UID) (Record, bool, error) {
 func (m *Memory) Put(_ context.Context, r Record) (Record, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.records[r.UID].Version != r.Version {
+	cur, ok := m.records[r.UID]
+	if !ok && r.Version != "" {
+		return Record{}, fmt.Errorf("billing record %s: %w, %w", r.UID, ErrConflict, ErrGone)
+	}
+	if cur.Version != r.Version {
 		return Record{}, fmt.Errorf("billing record %s: %w", r.UID, ErrConflict)
 	}
 	if m.records == nil {

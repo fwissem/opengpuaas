@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ const (
 	usageRecordNamespaceDenial = "the GPU portal controller writes GPU usage records only in its own namespace"
 	usageRecordMetadataDenial  = "the GPU portal controller may not set an owner reference or a finalizer on a GPU usage record"
 	usageRecordDeleteDenial    = "the GPU portal controller deletes only a GPU usage record that has ended"
+	usageRecordFinalDenial     = "an ended GPU usage record is final: its labels do not change"
 )
 
 // usageRecordsEditRole grants on GPUUsageRecords what OLM aggregates into
@@ -110,6 +112,32 @@ func TestPolicyGPUUsageRecordWrites(t *testing.T) {
 	wantDeniedWith(t, "the controller deletes a record in another namespace", controller.Delete(ctx, elsewhere.DeepCopy(), dry), usageRecordNamespaceDenial)
 	wantDeniedWith(t, "an editor deletes a record", rita.Delete(ctx, done.DeepCopy(), dry), usageRecordWriterDenial)
 	wantDeniedWith(t, "an editor deletes a record in their namespace", rita.Delete(ctx, elsewhere.DeepCopy(), dry), usageRecordWriterDenial)
+
+	// An ended record is final for every writer, cluster administrators
+	// included: no interval is added (the CRD), no label changes (the fence).
+	var final v1alpha1.GPUUsageRecord
+	if err := adminClient.Get(ctx, client.ObjectKeyFromObject(done), &final); err != nil {
+		t.Fatal(err)
+	}
+	appended := final.DeepCopy()
+	appended.Spec.Intervals = append(appended.Spec.Intervals, usageInterval(3*time.Hour, hours(4)))
+	if err := adminClient.Update(ctx, appended, dry); err == nil || !strings.Contains(err.Error(), "an ended record is final") {
+		t.Errorf("a cluster administrator appends an interval to an ended record: %v, want refused", err)
+	}
+	relabelled := final.DeepCopy()
+	relabelled.Labels = map[string]string{"billing.opengpuaas.io/end-month": "2020-01"}
+	wantDeniedWith(t, "a cluster administrator relabels an ended record", adminClient.Update(ctx, relabelled, dry), usageRecordFinalDenial)
+
+	// The namespace controller and the garbage collector pass, as for the
+	// other fences: a namespace deleted by hand does not hang on its records.
+	for _, user := range []string{"system:serviceaccount:kube-system:namespace-controller",
+		"system:serviceaccount:kube-system:generic-garbage-collector"} {
+		// RBAC as the role of each grants delete; no escalate, unlike system:masters.
+		bindClusterRole(t, "opengpuaas", usageRecordsEditRole, userSubject(user))
+		waitForAccess(t, user, "opengpuaas", "delete", v1alpha1.GroupVersion.Group, "gpuusagerecords")
+		kube := clientAs(t, rest.ImpersonationConfig{UserName: user, Groups: []string{"system:authenticated"}})
+		wantAllowed(t, user+" deletes an open record", kube.Delete(ctx, open.DeepCopy(), dry))
+	}
 
 	// A cluster administrator may delete any record, an open one included.
 	wantAllowed(t, "a cluster administrator deletes an open record", adminClient.Delete(ctx, open.DeepCopy()))

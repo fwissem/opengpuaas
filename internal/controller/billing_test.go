@@ -56,14 +56,23 @@ func crStore(t *testing.T) billing.Store {
 func useBillingStore(t *testing.T, store billing.Store) {
 	t.Helper()
 	crStore(t)
-	r := testReconciler
-	prev := r.billing.Load()
-	ledger := &billing.Ledger{}
+	ledger := useUnreadyStore(t, store)
 	if err := ledger.Rebuild(testCtx(t), store, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	r.billing.Store(&billingBackend{store: store, ledger: ledger})
+}
+
+// useUnreadyStore is useBillingStore with a ledger not rebuilt yet, as at an
+// election, until the test rebuilds the ledger it returns.
+func useUnreadyStore(t *testing.T, store billing.Store) *billing.Ledger {
+	t.Helper()
+	crStore(t)
+	r := testReconciler
+	prev := r.billing.Load()
+	ledger := &billing.Ledger{}
+	r.billing.Store(&billingBackend{store: store, ledger: ledger, since: time.Now()})
 	t.Cleanup(func() { r.billing.Store(prev) })
+	return ledger
 }
 
 // nextSecond waits past the current second: stored times have a second's
@@ -83,6 +92,14 @@ var billingStores = []struct {
 		return m
 	}},
 	{"crstore", crStore},
+}
+
+// forEachStore runs test once per store of billingStores, as a subtest.
+func forEachStore(t *testing.T, test func(t *testing.T, store billing.Store)) {
+	t.Helper()
+	for _, tc := range billingStores {
+		t.Run(tc.name, func(t *testing.T) { test(t, tc.store(t)) })
+	}
 }
 
 // waitForRecord waits until check accepts the stored record of ga.
@@ -204,6 +221,104 @@ func TestBillingStoreFailsAtRelease(t *testing.T) {
 	}
 }
 
+// TestBillingHoldNeverRecordedBeforeRelease: the ledger is not ready during
+// the whole hold, so no reconcile opens the record. The release publishes no
+// end until the ledger is ready, then opens the record at the stored start
+// before it publishes: the hold is not lost.
+func TestBillingHoldNeverRecordedBeforeRelease(t *testing.T) {
+	for _, tc := range billingStores {
+		t.Run(tc.name, func(t *testing.T) {
+			store := tc.store(t)
+			ledger := useUnreadyStore(t, store)
+			ga := reserve(t, createAssignment(t, newNamespace(t, true), "unrecorded", time.Hour))
+			start := transition(t, ga, v1alpha1.ConditionReserved)
+			if err := k8sClient.Delete(testCtx(t), ga); err != nil {
+				t.Fatalf("delete: %v", err)
+			}
+			time.Sleep(2 * time.Second)
+			held, err := getAssignment(testCtx(t), ga)
+			if err != nil || !meta.IsStatusConditionTrue(held.Status.Conditions, v1alpha1.ConditionReserved) {
+				t.Fatalf("the end was published while the ledger was not ready: %v %s", err, describe(held))
+			}
+			if _, err := getClaim(testCtx(t), ga); err != nil {
+				t.Fatalf("the claim was released while the ledger was not ready: %v", err)
+			}
+
+			if err := ledger.Rebuild(testCtx(t), store, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			patchAssignmentAnnotation(t, ga, "ledger-ready") // a reconcile now, not at the next requeue
+			waitForAssignmentGone(t, ga)
+			rec := waitForRecord(t, store, ga, "the record ended", func(r billing.Record) bool { return r.Ended() })
+			if len(rec.Intervals) != 1 || !rec.Intervals[0].Start.Equal(start) || !rec.Intervals[0].End.After(start) ||
+				rec.EndReason != v1alpha1.UsageEndDeleted {
+				t.Errorf("record %+v, want one interval from the stored start %s, ended Deleted", rec, start)
+			}
+		})
+	}
+}
+
+// setStoredCondition writes a condition of ga's status as stored, as
+// another writer would.
+func setStoredCondition(t *testing.T, ga *v1alpha1.GPUReservation, c metav1.Condition) {
+	t.Helper()
+	ctx := testCtx(t)
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		cur, err := getAssignment(ctx, ga)
+		if err != nil {
+			return err
+		}
+		meta.SetStatusCondition(&cur.Status.Conditions, c)
+		return k8sClient.Status().Update(ctx, cur)
+	})
+	if err != nil {
+		t.Fatalf("write condition %s: %v", c.Type, err)
+	}
+}
+
+// TestBillingConsumerAfterPublishedRelease: pods that take the claim after
+// the end of the hold was published turn Reserved back to True; the hold is
+// billed until the release that follows, not up to the first published end.
+func TestBillingConsumerAfterPublishedRelease(t *testing.T) {
+	for _, tc := range billingStores {
+		t.Run(tc.name, func(t *testing.T) {
+			store := tc.store(t)
+			ga := reserve(t, createAssignment(t, newNamespace(t, true), "late-pod", time.Hour))
+			start := transition(t, ga, v1alpha1.ConditionReserved)
+			waitForRecord(t, store, ga, "one open interval", intervals(1, true))
+			uid := types.UID("user-pod-" + randomSuffix(t))
+			updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
+				c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry("user-pod", uid))
+			})
+			waitForAssignment(t, ga, "the consumer listed", func(g *v1alpha1.GPUReservation) bool { return len(g.Status.Consumers) == 1 })
+			if err := k8sClient.Delete(testCtx(t), ga); err != nil {
+				t.Fatalf("delete: %v", err)
+			}
+			waitForAssignment(t, ga, "waiting for the consumer", func(g *v1alpha1.GPUReservation) bool {
+				return hasCondition(g, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimInUse)
+			})
+
+			// The end as a release published it before the pod took the claim.
+			nextSecond()
+			setStoredCondition(t, ga, metav1.Condition{Type: v1alpha1.ConditionReserved, Status: metav1.ConditionFalse,
+				Reason: v1alpha1.ReasonWaitingForClaimDeletion, Message: "claim is being released"})
+			published := time.Now().UTC().Truncate(time.Second)
+			waitForAssignment(t, ga, "Reserved True again while the pod holds the claim", func(g *v1alpha1.GPUReservation) bool {
+				return hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonClaimInUse)
+			})
+
+			nextSecond()
+			removeEntry(t, ga, uid)
+			waitForAssignmentGone(t, ga)
+			rec := waitForRecord(t, store, ga, "the record ended", func(r billing.Record) bool { return r.Ended() })
+			last := rec.Intervals[len(rec.Intervals)-1]
+			if !rec.Intervals[0].Start.Equal(start) || !last.End.After(published) {
+				t.Errorf("record %+v, want the hold from %s billed past the first published end %s", rec, start, published)
+			}
+		})
+	}
+}
+
 // TestCRStoreReadsItsNamespaceOnly: a record in another namespace (forged,
 // or written by a cluster administrator) is never read.
 func TestCRStoreReadsItsNamespaceOnly(t *testing.T) {
@@ -251,9 +366,16 @@ func TestBillingRestart(t *testing.T) {
 
 	restartManager(t)
 	store = crStore(t)
-	// A reconcile of the reservation under the new manager.
-	patchAssignmentAnnotation(t, ga, "billing-restart")
-	time.Sleep(2 * time.Second)
+	// A reconcile of the reservation under the new manager, seen in its
+	// status: an extension it applies (the bill call follows the write).
+	patch := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"duration":"2h"}}`))
+	if err := k8sClient.Patch(testCtx(t), ga.DeepCopy(), patch); err != nil {
+		t.Fatalf("extend: %v", err)
+	}
+	waitForAssignment(t, ga, "the extension applied by the new manager", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.ObservedGeneration == g.Generation && g.Status.ExpiresAt != nil &&
+			g.Status.ExpiresAt.Time.Equal(g.CreationTimestamp.Add(2*time.Hour))
+	})
 	after, _, err := store.Get(testCtx(t), ga.UID)
 	if err != nil || !reflect.DeepEqual(after, before) {
 		t.Errorf("record after the restart %+v (err %v), want unchanged %+v", after, err, before)
@@ -356,8 +478,9 @@ func waitForPool(t *testing.T, pool, what string, check func(*v1alpha1.GPUPool) 
 // and the hours before keep the old weight; an applied weight edited in the
 // spec is ignored with PricingApplied False; a weight dated in the future
 // splits exactly at its date.
-func TestBillingPricing(t *testing.T) {
-	store := crStore(t)
+func TestBillingPricing(t *testing.T) { forEachStore(t, billingPricing) }
+
+func billingPricing(t *testing.T, store billing.Store) {
 	ga := reserve(t, createAssignment(t, newNamespace(t, true), "priced", time.Hour))
 	start := transition(t, ga, v1alpha1.ConditionReserved)
 	waitForRecord(t, store, ga, "one open interval", intervals(1, true))
@@ -406,19 +529,22 @@ func TestBillingPricing(t *testing.T) {
 
 // TestBillingLifetimeActivation: an approved Lifetime request activated
 // while reserved splits at the stored Lifetime=True time.
-func TestBillingLifetimeActivation(t *testing.T) {
-	store := crStore(t)
+func TestBillingLifetimeActivation(t *testing.T) { forEachStore(t, billingLifetimeActivation) }
+
+func billingLifetimeActivation(t *testing.T, store billing.Store) {
 	ns := newNamespace(t, true)
 	limit := resource.MustParse("40Gi")
 	team := &v1alpha1.GPUTeam{
 		ObjectMeta: metav1.ObjectMeta{Name: ns},
-		Spec:       v1alpha1.GPUTeamSpec{Team: ns, Enabled: true, Pools: []v1alpha1.TeamPool{{Pool: testDeviceClass, LifetimeLimit: &limit}}},
+		Spec: v1alpha1.GPUTeamSpec{Team: ns, Enabled: true,
+			Pools: []v1alpha1.TeamPool{{Pool: testDeviceClass, LifetimeLimit: &limit}}},
 	}
 	if err := adminClient.Create(testCtx(t), team); err != nil {
 		t.Fatalf("create GPUTeam: %v", err)
 	}
 	t.Cleanup(func() { _ = adminClient.Delete(context.Background(), team) })
-	ga := reserve(t, createAssignment(t, ns, "life", time.Hour, func(g *v1alpha1.GPUReservation) { g.Spec.Kind = v1alpha1.KindLifetime }))
+	lifetime := func(g *v1alpha1.GPUReservation) { g.Spec.Kind = v1alpha1.KindLifetime }
+	ga := reserve(t, createAssignment(t, ns, "life", time.Hour, lifetime))
 	waitForRecord(t, store, ga, "one open Timed interval", func(r billing.Record) bool {
 		return intervals(1, true)(r) && r.Intervals[0].Kind == v1alpha1.KindTimed
 	})
@@ -433,15 +559,17 @@ func TestBillingLifetimeActivation(t *testing.T) {
 	})
 	at := transition(t, active, v1alpha1.ConditionLifetime)
 	rec := waitForRecord(t, store, ga, "split at the activation", intervals(2, true))
-	if iv := rec.Intervals[1]; !iv.Start.Equal(at) || iv.Kind != v1alpha1.KindLifetime || rec.Intervals[0].CloseReason != v1alpha1.UsageCloseKindChanged {
+	iv := rec.Intervals[1]
+	if !iv.Start.Equal(at) || iv.Kind != v1alpha1.KindLifetime || rec.Intervals[0].CloseReason != v1alpha1.UsageCloseKindChanged {
 		t.Errorf("intervals %+v, want a Lifetime interval from %s", rec.Intervals, at)
 	}
 }
 
 // TestBillingAllocationLost: a lost allocation closes the interval at the
 // stored transition; re-reserved, a new interval opens.
-func TestBillingAllocationLost(t *testing.T) {
-	store := crStore(t)
+func TestBillingAllocationLost(t *testing.T) { forEachStore(t, billingAllocationLost) }
+
+func billingAllocationLost(t *testing.T, store billing.Store) {
 	ga := reserve(t, createAssignment(t, newNamespace(t, true), "lost", time.Hour))
 	start := transition(t, ga, v1alpha1.ConditionReserved)
 	waitForRecord(t, store, ga, "one open interval", intervals(1, true))
@@ -468,8 +596,9 @@ func TestBillingAllocationLost(t *testing.T) {
 
 // TestBillingExpiredEndReason: a reservation deleted once expired ends its
 // record as Expired.
-func TestBillingExpiredEndReason(t *testing.T) {
-	store := crStore(t)
+func TestBillingExpiredEndReason(t *testing.T) { forEachStore(t, billingExpiredEndReason) }
+
+func billingExpiredEndReason(t *testing.T, store billing.Store) {
 	ga := reserve(t, createAssignment(t, newNamespace(t, true), "expiring", time.Hour))
 	waitForRecord(t, store, ga, "one open interval", intervals(1, true))
 	patch := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"duration":"1s"}}`))
@@ -518,10 +647,12 @@ func TestEndReason(t *testing.T) {
 // TestBillingKeeper: past retention an ended record is deleted, within it
 // kept; an open record is never deleted; an orphan (its reservation gone)
 // is closed as Orphaned at the time it is found.
-func TestBillingKeeper(t *testing.T) {
-	m := &billing.Memory{}
-	useBillingStore(t, m)
+func TestBillingKeeper(t *testing.T) { forEachStore(t, billingKeeperRun) }
+
+func billingKeeperRun(t *testing.T, m billing.Store) {
 	ctx := testCtx(t)
+	suffix := randomSuffix(t)
+	id := func(s string) types.UID { return types.UID(s + "-" + suffix) }
 	now := time.Now().UTC().Truncate(time.Second)
 	alive := createAssignment(t, newNamespace(t, false), "alive", time.Hour)
 	attrs := billing.Attrs{Team: "red", Level: testLevel, Kind: v1alpha1.KindTimed}
@@ -534,29 +665,40 @@ func TestBillingKeeper(t *testing.T) {
 		return r
 	}
 	old := now.AddDate(0, -15, 0)
+	lastMonth, quarter := now.AddDate(0, -1, 0), now.AddDate(0, -3, 0)
+	ledger := testReconciler.backend().ledger
 	for _, r := range []billing.Record{
-		record("past", "ns-x", "past", old, old.Add(time.Hour), v1alpha1.UsageEndDeleted),
-		record("within", "ns-x", "within", now.AddDate(0, -1, 0), now.AddDate(0, -1, 0).Add(time.Hour), v1alpha1.UsageEndDeleted),
+		record(id("past"), "ns-x", "past", old, old.Add(time.Hour), v1alpha1.UsageEndDeleted),
+		record(id("within"), "ns-x", "within", lastMonth, lastMonth.Add(time.Hour), v1alpha1.UsageEndDeleted),
+		record(id("quarter"), "ns-x", "quarter", quarter, quarter.Add(time.Hour), v1alpha1.UsageEndDeleted),
 		record(alive.UID, alive.Namespace, alive.Name, old, time.Time{}, ""),
-		record("orphan", "ns-gone", "gone", old, time.Time{}, ""),
+		record(id("orphan"), "ns-gone", "gone", old, time.Time{}, ""),
 	} {
-		if _, err := m.Put(ctx, r); err != nil {
+		stored, err := m.Put(ctx, r)
+		if err != nil {
 			t.Fatal(err)
 		}
+		ledger.Set(stored)
 	}
 	k := &billingKeeper{r: testReconciler, now: func() time.Time { return now }}
 	k.run(ctx)
 
-	if _, found, _ := m.Get(ctx, "past"); found {
+	if _, found, _ := m.Get(ctx, id("past")); found {
 		t.Error("a record past retention was kept")
 	}
-	if _, found, _ := m.Get(ctx, "within"); !found {
+	if _, found, _ := m.Get(ctx, id("within")); !found {
 		t.Error("a record within retention was deleted")
+	}
+	// The ledger keeps the current and previous month only.
+	for uid, want := range map[types.UID]bool{id("past"): false, id("quarter"): false, id("within"): true} {
+		if _, found := ledger.Get(uid); found != want {
+			t.Errorf("ledger has %s: %v, want %v", uid, found, want)
+		}
 	}
 	if r, found, _ := m.Get(ctx, alive.UID); !found || r.Ended() || !r.Intervals[0].Open() {
 		t.Errorf("the open record of a live reservation: %+v (found %v), want it open", r, found)
 	}
-	orphan, found, _ := m.Get(ctx, "orphan")
+	orphan, found, _ := m.Get(ctx, id("orphan"))
 	if !found || orphan.EndReason != v1alpha1.UsageEndOrphaned || !orphan.Intervals[0].End.Equal(now) ||
 		orphan.Intervals[0].CloseReason != v1alpha1.UsageCloseOrphaned {
 		t.Errorf("orphan %+v (found %v), want closed at %s as Orphaned", orphan, found, now)

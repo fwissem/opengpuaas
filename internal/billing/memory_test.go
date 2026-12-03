@@ -38,6 +38,11 @@ func TestMemoryPutAndGet(t *testing.T) {
 	if _, err := m.Put(ctx, got); !errors.Is(err, ErrConflict) {
 		t.Errorf("a stale update: %v, want ErrConflict", err)
 	}
+	gone := got
+	gone.UID = "never-stored"
+	if _, err := m.Put(ctx, gone); !errors.Is(err, ErrGone) {
+		t.Errorf("an update of a record not stored: %v, want ErrGone", err)
+	}
 	if _, found, _ := m.Get(ctx, "other"); found {
 		t.Error("found a record never stored")
 	}

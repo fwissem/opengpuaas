@@ -1539,6 +1539,8 @@ spec:
                 == oldSelf.endReason)'
             - message: an ended record has no open interval
               rule: '!has(self.endReason) || self.intervals.all(i, has(i.end))'
+            - message: an ended record is final
+              rule: '!has(oldSelf.endReason) || self == oldSelf'
             - message: model, cards and quotaTeam are immutable
               rule: has(self.model) == has(oldSelf.model) && (!has(self.model) ||
                 self.model == oldSelf.model) && has(self.cards) == has(oldSelf.cards)
@@ -3953,6 +3955,14 @@ metadata:
   namespace: opengpuaas
 spec:
   failurePolicy: Fail
+  matchConditions:
+  - expression: |-
+      !(request.userInfo.username in [
+
+          "system:serviceaccount:kube-system:generic-garbage-collector",
+          "system:serviceaccount:kube-system:namespace-controller"
+        ])
+    name: not-a-kubernetes-writer
   matchConstraints:
     resourceRules:
     - apiGroups:
@@ -3981,6 +3991,11 @@ spec:
   - expression: '!variables.isController || request.operation != "DELETE" || (has(oldObject.spec.endReason)
       && oldObject.spec.intervals.all(i, has(i.end)))'
     message: the GPU portal controller deletes only a GPU usage record that has ended
+    reason: Forbidden
+  - expression: request.operation != "UPDATE" || !has(oldObject.spec.endReason) ||
+      (has(object.metadata.labels) == has(oldObject.metadata.labels) && (!has(object.metadata.labels)
+      || object.metadata.labels == oldObject.metadata.labels))
+    message: 'an ended GPU usage record is final: its labels do not change'
     reason: Forbidden
   variables:
   - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'

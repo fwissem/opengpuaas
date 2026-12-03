@@ -306,10 +306,13 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		r.billing.Store(&billingBackend{
 			store:  &billing.CRStore{Reader: r.apiReader, Writer: r.client, Namespace: ns},
 			ledger: &billing.Ledger{},
+			since:  time.Now(),
 		})
 		if err := mgr.Add(&billingKeeper{r: r, first: billingKeeperFirst, every: billingKeeperEvery, now: time.Now}); err != nil {
 			return fmt.Errorf("add the billing keeper: %w", err)
 		}
+	} else {
+		mgr.GetLogger().Info("billing records are off: no application namespace (--policy-params is not set)")
 	}
 	if a := r.cfg.Activity; a.Source == ActivitySimulated {
 		src := usage.NewSimulated(r.apiReader, types.NamespacedName{Namespace: r.cfg.PolicyParams.Namespace, Name: usage.SimulatedConfigMap})
@@ -557,7 +560,15 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 		if done {
 			return res, err
 		}
-		return r.finish(ctx, orig, &ga, res, err)
+		if res, err = r.finish(ctx, orig, &ga, res, err); err != nil || r.events.dropped {
+			return res, err
+		}
+		// A long release (pods still use the claim) is billed too: the
+		// record follows the status just stored, splits included.
+		if _, err := r.bill(ctx, &ga, r.namespaceOrNil(ctx, ga.Namespace)); err != nil {
+			return ctrl.Result{}, err
+		}
+		return res, nil
 	}
 
 	// At a start or a leader change, nothing is judged before the team label
@@ -1952,8 +1963,19 @@ func (r *GPUReservationReconciler) release(ctx context.Context, ga *v1alpha1.GPU
 		return ctrl.Result{}, false, fmt.Errorf("get claim %s: %w", claimName, err)
 	}
 
-	// The claim is gone: nothing is held any more. The billing record is
-	// closed first; until it is stored the finalizer stays.
+	// The claim is gone: nothing is held any more. A hold still shown as
+	// Reserved (the claim went without the release) ends at a stored time
+	// too: published first, closed by the next reconcile.
+	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved); c != nil && c.Status == metav1.ConditionTrue {
+		if wait, err := r.billBeforeRelease(ctx, ga); err != nil || wait > 0 {
+			return ctrl.Result{RequeueAfter: wait}, false, err
+		}
+		setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion,
+			fmt.Sprintf("claim %s is gone", claimName))
+		return ctrl.Result{RequeueAfter: publishedRequeue}, false, nil
+	}
+	// The billing record is closed first; until it is stored the finalizer
+	// stays.
 	if wait, err := r.endBilling(ctx, ga); err != nil || wait > 0 {
 		return ctrl.Result{RequeueAfter: wait}, false, err
 	}
@@ -1980,6 +2002,12 @@ func (r *GPUReservationReconciler) releaseClaim(ctx context.Context, ga *v1alpha
 		ga.Status.Consumers = consumers
 	}
 	if len(consumers) > 0 {
+		// Pods took the claim after the end of the hold was published: the
+		// hold goes on, and is billed again until the release.
+		if hasStoredRelease(ga) {
+			setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonClaimInUse,
+				fmt.Sprintf("claim %s is used again by pods %s", claim.Name, strings.Join(consumers, ", ")))
+		}
 		// The stop date is the one stored when the release started waiting
 		// (or the deletion date of an expired assignment), read back from
 		// the API server: past it the pods are stopped, before it the
@@ -2014,6 +2042,12 @@ func (r *GPUReservationReconciler) releaseClaim(ctx context.Context, ga *v1alpha
 	// closes at it). The next reconcile reads it stored and releases.
 	ga.Status.Consumers = nil
 	if !hasStoredRelease(ga) {
+		// The record is opened first if it never was (the ledger was not
+		// ready during the whole hold): once the end is published, the
+		// stored start is gone.
+		if wait, err := r.billBeforeRelease(ctx, ga); err != nil || wait > 0 {
+			return ctrl.Result{RequeueAfter: wait}, false, err
+		}
 		setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion,
 			fmt.Sprintf("claim %s is being released", claim.Name))
 		return ctrl.Result{RequeueAfter: publishedRequeue}, false, nil

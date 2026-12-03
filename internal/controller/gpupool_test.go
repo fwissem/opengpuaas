@@ -376,6 +376,16 @@ func TestAppliedPricing(t *testing.T) {
 			wantStatus: metav1.ConditionFalse,
 		},
 		{
+			name: "a removed effective entry goes once a later one is in force",
+			spec: []v1alpha1.PriceWeight{pw(at(-48*time.Hour), "0.7")},
+			stored: []v1alpha1.AppliedPriceWeight{
+				applied(at(-72*time.Hour), "0.5", at(-3*time.Hour)),
+				applied(at(-48*time.Hour), "0.7", at(-time.Hour)),
+			},
+			want:       []v1alpha1.AppliedPriceWeight{applied(at(-48*time.Hour), "0.7", at(-time.Hour))},
+			wantStatus: metav1.ConditionTrue,
+		},
+		{
 			name:       "an effective entry removed from the spec stays",
 			stored:     []v1alpha1.AppliedPriceWeight{applied(at(-48*time.Hour), "0.5", at(-time.Hour))},
 			want:       []v1alpha1.AppliedPriceWeight{applied(at(-48*time.Hour), "0.5", at(-time.Hour))},
@@ -401,6 +411,25 @@ func TestAppliedPricing(t *testing.T) {
 				condition(t, st, v1alpha1.PoolConditionPricingApplied, metav1.ConditionFalse, v1alpha1.PoolReasonAppliedWeightChanged)
 			}
 		})
+	}
+}
+
+// TestAppliedPricingKeepsEveryEntryOfTheSpec: however many entries are
+// effective, one still in the spec is never dropped, so it never comes back
+// as a first sighting at a later time.
+func TestAppliedPricingKeepsEveryEntryOfTheSpec(t *testing.T) {
+	now := time.Date(2026, time.December, 3, 10, 0, 0, 0, time.UTC)
+	obj := gpuPool("pool-x", "", 3)
+	for i := range 70 {
+		from := metav1.NewTime(now.Add(-time.Duration(70-i) * time.Hour))
+		w := v1alpha1.PriceWeight{From: from, CostPerGBHour: "1"}
+		obj.Spec.Pricing = append(obj.Spec.Pricing, w)
+		obj.Status.AppliedPricing = append(obj.Status.AppliedPricing, v1alpha1.AppliedPriceWeight{PriceWeight: w, EffectiveFrom: from})
+	}
+	st := listedStatus(obj, nil)
+	applyPricing(obj, &st, now)
+	if !equality.Semantic.DeepEqual(st.AppliedPricing, obj.Status.AppliedPricing) {
+		t.Errorf("applied pricing has %d entries, want the 70 stored unchanged", len(st.AppliedPricing))
 	}
 }
 

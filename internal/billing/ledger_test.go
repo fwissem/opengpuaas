@@ -67,6 +67,35 @@ func TestLedgerRebuild(t *testing.T) {
 	if again, _ := l.Get("uid-1"); again.Intervals[0].Team != "mutated" {
 		t.Error("Set did not replace the record")
 	}
+	l.Forget("uid-1")
+	if _, found := l.Get("uid-1"); found {
+		t.Error("Forget kept the record")
+	}
+}
+
+// TestLedgerPrune: ended records whose last interval ended before the
+// previous month go; open records and recent ones stay.
+func TestLedgerPrune(t *testing.T) {
+	var l Ledger
+	oct := time.Date(2026, time.October, 5, 0, 0, 0, 0, time.UTC)
+	nov := time.Date(2026, time.November, 5, 0, 0, 0, 0, time.UTC)
+	old := closedRecord("old", "ns-a", gi, 0, redAttrs(), oct, oct.Add(time.Hour))
+	old.EndReason = v1alpha1.UsageEndDeleted
+	closedNotEnded := closedRecord("closed", "ns-a", gi, 0, redAttrs(), oct, oct.Add(time.Hour))
+	prev := closedRecord("prev", "ns-a", gi, 0, redAttrs(), nov, nov.Add(time.Hour))
+	prev.EndReason = v1alpha1.UsageEndDeleted
+	lifetime := closedRecord("lifetime", "ns-a", gi, 0, redAttrs(), oct, time.Time{})
+	for _, r := range []Record{old, closedNotEnded, prev, lifetime} {
+		l.Set(r)
+	}
+	if n := l.Prune(MonthOf(t0).Prev().Start()); n != 1 {
+		t.Errorf("pruned %d records, want 1", n)
+	}
+	for uid, want := range map[types.UID]bool{"old": false, "closed": true, "prev": true, "lifetime": true} {
+		if _, found := l.Get(uid); found != want {
+			t.Errorf("%s: found %v, want %v", uid, found, want)
+		}
+	}
 }
 
 func TestLedgerRebuildFails(t *testing.T) {

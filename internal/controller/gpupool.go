@@ -224,30 +224,55 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 	return errors.Join(errs...)
 }
 
-// maxAppliedPricing is the CRD's bound on status.appliedPricing.
-const maxAppliedPricing = 64
-
 // applyPricing sets st.appliedPricing from obj's spec.pricing and the stored
 // applied entries, seen at now, and the PricingApplied condition (only for a
 // pool that has or had pricing). An entry is effective from the later of its
 // date and the time it is first seen here, so that a change never rewrites
 // the past. Until then a spec edit or removal applies to it; from then on it
-// is frozen: a spec edit or removal is ignored and the condition is False.
-// Past the CRD's bound the oldest effective entries are dropped: each
-// interval keeps a copy of the weights it was priced at.
+// is frozen: a spec edit is ignored and the condition is False. An effective
+// entry removed from the spec stays while it is the one in force (the
+// removal is ignored, the condition False) and goes once a later one is in
+// force: no hour from then on is priced at it, and each interval keeps a
+// copy of the weights it was priced at. The applied list therefore holds at
+// most one entry more than the spec (spec.pricing's MaxItems), and an entry
+// still in the spec is never dropped, so it never comes back as a first
+// sighting.
 func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Time) {
 	now = now.UTC().Truncate(time.Second)
+	inSpec := func(a v1alpha1.AppliedPriceWeight) int {
+		return slices.IndexFunc(obj.Spec.Pricing, func(p v1alpha1.PriceWeight) bool { return p.From.Equal(&a.From) })
+	}
+	// The effective entry in force now: the latest effectiveFrom, then from.
+	notBefore := func(a, b v1alpha1.AppliedPriceWeight) bool {
+		if c := a.EffectiveFrom.Compare(b.EffectiveFrom.Time); c != 0 {
+			return c > 0
+		}
+		return a.From.Compare(b.From.Time) >= 0
+	}
+	var inForce *v1alpha1.AppliedPriceWeight
+	for i, a := range obj.Status.AppliedPricing {
+		if !a.EffectiveFrom.After(now) && (inForce == nil || notBefore(a, *inForce)) {
+			inForce = &obj.Status.AppliedPricing[i]
+		}
+	}
 	var out []v1alpha1.AppliedPriceWeight
 	ignored := false
-	for _, a := range obj.Status.AppliedPricing {
+	for i, a := range obj.Status.AppliedPricing {
 		if a.EffectiveFrom.After(now) {
 			continue // not in force yet: it follows the spec below
 		}
-		out = append(out, a)
-		i := slices.IndexFunc(obj.Spec.Pricing, func(p v1alpha1.PriceWeight) bool { return p.From.Equal(&a.From) })
-		if i < 0 || obj.Spec.Pricing[i].CostPerGBHour != a.CostPerGBHour || obj.Spec.Pricing[i].CostPerCardHour != a.CostPerCardHour {
+		j := inSpec(a)
+		switch {
+		case j >= 0:
+			if obj.Spec.Pricing[j].CostPerGBHour != a.CostPerGBHour || obj.Spec.Pricing[j].CostPerCardHour != a.CostPerCardHour {
+				ignored = true
+			}
+		case &obj.Status.AppliedPricing[i] == inForce:
 			ignored = true
+		default:
+			continue // removed and superseded: it prices no hour any more
 		}
+		out = append(out, a)
 	}
 	for _, p := range obj.Spec.Pricing {
 		if slices.ContainsFunc(out, func(a v1alpha1.AppliedPriceWeight) bool { return a.From.Equal(&p.From) }) {
@@ -265,16 +290,14 @@ func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Ti
 		}
 		return a.From.Compare(b.From.Time)
 	})
-	if n := len(out) - maxAppliedPricing; n > 0 {
-		out = out[n:]
-	}
 	st.AppliedPricing = out
 	if len(out) == 0 && len(obj.Spec.Pricing) == 0 {
 		return
 	}
 	c := poolCondition(v1alpha1.PoolConditionPricingApplied, !ignored, v1alpha1.PoolReasonPricingApplied,
 		v1alpha1.PoolReasonAppliedWeightChanged,
-		"spec.pricing edits or removes a weight already in force; the change is ignored, the past keeps its price: add an entry with a later date instead",
+		"spec.pricing edits or removes a weight already in force; the change is ignored, the past keeps its price: "+
+			"restore the entry, and add one with a later date for a new price",
 		obj.Generation)
 	conds := slices.DeleteFunc(slices.Clone(st.Conditions), func(c metav1.Condition) bool { return c.Type == v1alpha1.PoolConditionPricingApplied })
 	if old := meta.FindStatusCondition(obj.Status.Conditions, v1alpha1.PoolConditionPricingApplied); old != nil {
