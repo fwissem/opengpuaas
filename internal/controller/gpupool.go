@@ -161,8 +161,11 @@ func unlistedStatus(obj *v1alpha1.GPUPool) v1alpha1.GPUPoolStatus {
 // (inv.Mode, detected from all the driver's slices), and the condition
 // MIGModeMismatch against the setting. With no inventory (the DeviceClass is
 // missing, so the driver is unknown) or inside the start-up grace (keep) the
-// stored values stay. The status is informational: placement detects the
-// mode again from the slices (migGate) and never reads it.
+// stored values stay; with no setting (ModeUnknown: a publisher given no
+// source of it) the stored condition stays, so that it never writes a guess
+// that the publisher reading the setting would write back. The status is
+// informational: placement detects the mode again from the slices (migGate)
+// and never reads it.
 func setMIGStatus(
 	st *v1alpha1.GPUPoolStatus,
 	obj *v1alpha1.GPUPool,
@@ -179,6 +182,9 @@ func setMIGStatus(
 		return
 	}
 	st.MIGMode = string(inv.Mode)
+	if setting == inventory.ModeUnknown {
+		return
+	}
 	c := metav1.Condition{Type: v1alpha1.ConditionMIGModeMismatch, Status: metav1.ConditionFalse,
 		Reason: migMismatchReason(setting, inv.Mode), ObservedGeneration: obj.Generation,
 		Message: fmt.Sprintf("the cluster is set to %s MIG; the pool's driver publishes %s",
@@ -253,7 +259,7 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 			want = protectedStatus
 		}
 		st := want(obj, invs[name])
-		setting := inventory.ModeStatic
+		setting := inventory.ModeUnknown // no source: the condition is left as stored
 		if p.migMode != nil {
 			setting = p.migMode()
 		}
