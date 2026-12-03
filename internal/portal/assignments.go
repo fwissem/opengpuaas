@@ -101,6 +101,12 @@ type AssignmentView struct {
 	// CardUnhealthy tells that the driver reports the reservation's card
 	// unhealthy or no longer publishes its device (CardHealthy False).
 	CardUnhealthy bool `json:"cardUnhealthy,omitempty"`
+	// Maintenance is the chip of a reservation still running on a card in
+	// maintenance past its date (condition Maintenance True): "Maintenance
+	// <date>" before the date, "In maintenance" from it; MaintenanceClass
+	// its colour.
+	Maintenance      string `json:"-"`
+	MaintenanceClass string `json:"-"`
 	// AccessWithdrawn is why the assignment lost its team access, in a few
 	// words, and Team the team it was admitted in (status.team).
 	AccessWithdrawn string `json:"accessWithdrawn,omitempty"`
@@ -503,6 +509,19 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	if durationHeld != "" {
 		v.Holds = append(v.Holds, durationHeld)
 	}
+	// A card in maintenance (Part B) bounds Extend at its date, never holds
+	// the renewal: its words come after CanRenew.
+	maintenanceFrom := cardMaintenance(cat, a)
+	if c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionMaintenance); c != nil && c.Status == metav1.ConditionTrue {
+		v.Maintenance, v.MaintenanceClass = "Maintenance scheduled", "label-yellow"
+		if maintenanceFrom != nil {
+			v.Maintenance = "Maintenance " + maintenanceFrom.UTC().Format(maintenanceText)
+		}
+		if c.Reason == v1alpha1.ReasonMaintenanceInProgress {
+			v.Maintenance, v.MaintenanceClass = "In maintenance", "label-red"
+		}
+		v.Holds = append(v.Holds, strings.TrimSuffix(truncateMessage(c.Message), ".")+".")
+	}
 	// The proposal: the level's default duration from now, as a duration
 	// counted from creation, rounded up to the hour, never below the current
 	// duration (submitted as it is, the form never shortens), within the
@@ -525,6 +544,14 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 		v.ExtendMax = int((timed.Maximum - current) / day)
 		v.ExtendBound = "at most " + a.CreationTimestamp.Add(timed.Maximum).UTC().Format("2006-01-02 15:04 UTC") +
 			" (" + daysText(timed.Maximum) + " in total at level " + level + ")"
+		// The card's maintenance date, when it comes first: the controller
+		// ends any renewal there.
+		if maintenanceFrom != nil {
+			if d := maintenanceFrom.Sub(a.CreationTimestamp.Add(current)); d < time.Duration(v.ExtendMax)*day {
+				v.ExtendMax = int(d / day)
+				v.ExtendBound = "at most " + maintenanceFrom.UTC().Format(maintenanceText) + " (card in maintenance from then)"
+			}
+		}
 		need := daysToReach(a.CreationTimestamp.Add(current), now)
 		v.ExtendMin, v.ExtendDefault = max(need, 1), 1
 		if need > 0 {

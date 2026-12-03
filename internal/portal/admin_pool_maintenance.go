@@ -290,6 +290,25 @@ func poolMaintenanceOf(gp *v1alpha1.GPUPool, title string, cards []CardView, gas
 	return m
 }
 
+// cardMaintenance is the earliest date from which a card holding a device
+// of the reservation is in maintenance, read from the inventory's cards
+// (GPUPool spec.maintenance); nil when none is or the pool is not known.
+func cardMaintenance(cat *pools.Catalog, a *v1alpha1.GPUReservation) *time.Time {
+	p, ok := cat.Pool(a.Spec.Pool)
+	if !ok || p.Inventory == nil {
+		return nil
+	}
+	var out *time.Time
+	for i := range p.Inventory.Cards {
+		c := &p.Inventory.Cards[i]
+		if c.Maintenance != nil && (out == nil || c.Maintenance.Before(*out)) &&
+			len(pools.CardHolders(c, a.Spec.Pool, []v1alpha1.GPUReservation{*a})) > 0 {
+			out = c.Maintenance
+		}
+	}
+	return out
+}
+
 // withMaintenance returns a copy of cards whose Maintenance chip follows
 // spec.maintenance of the pool's object (the view's cards are shared).
 func withMaintenance(cards []CardView, entries []v1alpha1.CardMaintenance) []CardView {

@@ -1460,6 +1460,40 @@ func TestExtendStopsAtMaximum(t *testing.T) {
 	}
 }
 
+// TestExtendBoundedByMaintenance (Part B): on a card in maintenance from a
+// date, Extend offers the whole days that keep the end at or before the
+// date, and says so; the reservation shows the chip and the condition's
+// words; none when the date leaves no whole day.
+func TestExtendBoundedByMaintenance(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	from := now.Add(72 * time.Hour)
+	s.invr.mu.Lock()
+	s.invr.gpuPools[0].Spec.Maintenance = []v1alpha1.CardMaintenance{{Card: "GPU-0", From: metav1.NewTime(from)}}
+	s.invr.mu.Unlock()
+	a := reservedAssignment("team-b", "long", now.Add(-time.Hour), now.Add(23*time.Hour))
+	a.Status.Consumers, a.Status.ResourcePool = nil, "node-a"
+	msg := "the card of SIM (GPU-0) is in maintenance from " + from.UTC().Format(time.RFC3339) + "; your reservation keeps running until it ends"
+	a.Status.Conditions = append(a.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionMaintenance, Status: "True",
+		Reason: v1alpha1.ReasonMaintenanceScheduled, Message: msg})
+	s.kube.put(a)
+	block := assignmentOf(t, namespacesBody(t, s), "team-b", "long")
+	for _, want := range []string{`max="2"`, timesMarked("at most " + from.UTC().Format("2006-01-02 15:04 UTC") + " (card in maintenance from then)"),
+		`<span class="label label-yellow">Maintenance ` + timesMarked(from.UTC().Format("2006-01-02 15:04 UTC")) + `</span>`, timesMarked(msg)} {
+		if !strings.Contains(block, want) {
+			t.Errorf("the reservation lacks %q:\n%s", want, block)
+		}
+	}
+	s.invr.mu.Lock()
+	s.invr.gpuPools[0].Spec.Maintenance[0].From = metav1.NewTime(now.Add(24 * time.Hour))
+	s.invr.mu.Unlock()
+	s.clk.Advance(time.Hour) // past the inventory's cache
+	if block := assignmentOf(t, namespacesBody(t, s), "team-b", "long"); strings.Contains(block, "/extend") {
+		t.Errorf("Extend offered with no whole day left before the maintenance:\n%s", block)
+	}
+}
+
 // TestExtendExpired (7k5 review, Go M1, code-review 5): an expired
 // reservation (a) proposes the days that bring its end past now plus the
 // level's default, from that minimum; (b) fewer days are refused, 422, and
