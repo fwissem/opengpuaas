@@ -16,6 +16,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 func TestClaimAndPodNames(t *testing.T) {
@@ -459,7 +460,9 @@ func TestConfigValidatePools(t *testing.T) {
 
 // TestConfigValidateActivity: the activity source is none by default, with a
 // 60s interval and the NVIDIA identity attributes; simulated needs the
-// application namespace (that of --policy-params); 8a knows no other source.
+// application namespace (that of --policy-params); prometheus takes the
+// default querier and namespace, and refuses a namespace that is not a DNS
+// label (it enters the queries) and plain HTTP off loopback.
 func TestConfigValidateActivity(t *testing.T) {
 	valid := func() Config {
 		return Config{Pools: []string{"a"}, AllocationPodImage: "img",
@@ -478,8 +481,22 @@ func TestConfigValidateActivity(t *testing.T) {
 	if err := sim.Validate(); err != nil {
 		t.Errorf("simulated: %v", err)
 	}
+	// Prometheus (8c): the default querier and GPU operator namespace.
+	prom := valid()
+	prom.Activity = ActivityConfig{Source: ActivityPrometheus}
+	if err := prom.Validate(); err != nil {
+		t.Errorf("prometheus: %v", err)
+	}
+	if a := prom.Activity; a.URL != usage.DefaultPrometheusURL || a.Namespace != usage.DefaultPrometheusNamespace {
+		t.Errorf("prometheus defaults = %+v", a)
+	}
 	for name, mutate := range map[string]func(*Config){
-		"prometheus is 8c":        func(c *Config) { c.Activity.Source = "prometheus" },
+		"prometheus, bad namespace": func(c *Config) {
+			c.Activity = ActivityConfig{Source: ActivityPrometheus, Namespace: `gpu"} or vector(1)`}
+		},
+		"prometheus, plain http": func(c *Config) {
+			c.Activity = ActivityConfig{Source: ActivityPrometheus, URL: "http://thanos-querier:9091"}
+		},
 		"unknown source":          func(c *Config) { c.Activity.Source = "dcgm" },
 		"interval under 10s":      func(c *Config) { c.Activity.Interval = 9 * time.Second },
 		"interval over 10m":       func(c *Config) { c.Activity.Interval = 11 * time.Minute },

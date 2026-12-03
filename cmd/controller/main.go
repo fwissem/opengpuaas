@@ -19,6 +19,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/controller"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/metricsauth"
+	"github.com/fwissem/opengpuaas/internal/usage"
 	"github.com/fwissem/opengpuaas/internal/version"
 )
 
@@ -66,7 +67,13 @@ func main() {
 	flag.DurationVar(&expiryGrace, "expiry-grace", controller.DefaultExpiryGrace,
 		"How long after its expiry an assignment is deleted, from 0 (at expiry) to 720h. At that time the controller stops the pods that still use its claim, releases the claim and deletes the assignment; until then it can be renewed.")
 	flag.StringVar(&cfg.Activity.Source, "activity-source", controller.ActivityNone,
-		"Where the controller reads GPU usage (status.usage, the Idle condition): none (nothing is measured) or simulated (the ConfigMap opengpuaas-sim-activity of the namespace of --policy-params, for development clusters only).")
+		"Where the controller reads GPU usage (status.usage, the Idle condition): none (nothing is measured), prometheus (the NVIDIA DCGM exporter's series through --activity-url, with the controller's ServiceAccount token) or simulated (the ConfigMap opengpuaas-sim-activity of the namespace of --policy-params, for development clusters only).")
+	flag.StringVar(&cfg.Activity.URL, "activity-url", usage.DefaultPrometheusURL,
+		"The Prometheus querier of --activity-source=prometheus: https (http only on a loopback host). The default is the Thanos querier's tenancy port, which answers for the one namespace of --activity-namespace.")
+	flag.StringVar(&cfg.Activity.Namespace, "activity-namespace", usage.DefaultPrometheusNamespace,
+		"Namespace of the DCGM exporter, a DNS label: every query of --activity-source=prometheus filters on it.")
+	flag.StringVar(&cfg.Activity.CAFile, "activity-ca-file", "",
+		"PEM file of the CA that signs the querier's certificate (--activity-source=prometheus). Empty: the service CA of the ServiceAccount volume ("+usage.ServiceCAFile+").")
 	flag.DurationVar(&cfg.Activity.Interval, "activity-interval", controller.DefaultActivityInterval,
 		"Time between two reads of the activity source, from 10s to 10m.")
 	flag.StringVar(&activityUUID, "activity-uuid-attributes", controller.DefaultActivityUUIDAttributes,
@@ -101,6 +108,7 @@ func main() {
 		"expiryGrace", expiryGrace.String(),
 		"activitySource", cfg.Activity.Source, "activityInterval", cfg.Activity.Interval.String(),
 		"activityUUIDAttributes", cfg.Activity.UUIDAttributes, "activityInstanceAttribute", cfg.Activity.InstanceAttribute,
+		"activityURL", cfg.Activity.URL, "activityNamespace", cfg.Activity.Namespace, "activityCAFile", cfg.Activity.CAFile,
 		"metricsBindAddress", metricsAddr, "metricsSecure", metricsSecure, "metricsCertDir", metricsCertDir)
 	if cfg.Activity.Source == controller.ActivitySimulated {
 		logger.Warn("--activity-source=simulated: GPU usage is read from a ConfigMap that anyone who may edit the application namespace can write, " +

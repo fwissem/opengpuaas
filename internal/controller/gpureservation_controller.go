@@ -292,8 +292,17 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := mgr.Add(tp); err != nil {
 		return fmt.Errorf("add the team publisher: %w", err)
 	}
-	if a := r.cfg.Activity; a.Source == ActivitySimulated {
-		src := usage.NewSimulated(r.apiReader, types.NamespacedName{Namespace: r.cfg.PolicyParams.Namespace, Name: usage.SimulatedConfigMap})
+	if a := r.cfg.Activity; a.Source == ActivitySimulated || a.Source == ActivityPrometheus {
+		var src usage.Source
+		if a.Source == ActivityPrometheus {
+			prom, err := usage.NewPrometheus(usage.PrometheusConfig{URL: a.URL, Namespace: a.Namespace, CAFile: a.CAFile})
+			if err != nil {
+				return fmt.Errorf("the prometheus activity source: %w", err)
+			}
+			src = prom
+		} else {
+			src = usage.NewSimulated(r.apiReader, types.NamespacedName{Namespace: r.cfg.PolicyParams.Namespace, Name: usage.SimulatedConfigMap})
+		}
 		p := newUsagePoller(mgr.GetCache(), src, usage.Attributes{UUID: a.UUIDAttributes, Instance: a.InstanceAttribute},
 			a.Interval, r.idleSettings, r.usageChanged)
 		r.usage.Store(p)
