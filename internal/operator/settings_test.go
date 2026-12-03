@@ -39,23 +39,25 @@ func TestValidate(t *testing.T) {
 		"placeholder digest": {func(s *v1alpha1.OpenGPUaaSSpec) {
 			s.Images.OAuthProxy = "registry.example.com/x@" + placeholderDigest
 		}, "placeholder digest"},
-		"no default image":    {func(s *v1alpha1.OpenGPUaaSSpec) { s.Images.OAuthProxy = "" }, "has no default"},
-		"system namespace":    {func(s *v1alpha1.OpenGPUaaSSpec) { s.Namespace = "openshift-config" }, "system namespace"},
-		"kube namespace":      {func(s *v1alpha1.OpenGPUaaSSpec) { s.Namespace = "kube-system" }, "system namespace"},
-		"operator namespace":  {func(s *v1alpha1.OpenGPUaaSSpec) { s.Namespace = "opengpuaas-operator" }, "operator's own namespace"},
-		"bad team label":      {func(s *v1alpha1.OpenGPUaaSSpec) { s.TeamLabel = "bad key!" }, "not a label key"},
-		"org is team":         {func(s *v1alpha1.OpenGPUaaSSpec) { s.TeamLabel, s.OrganisationLabel = "a.io/t", "a.io/t" }, "must differ"},
-		"grace too long":      {func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = &metav1.Duration{Duration: 721 * time.Hour} }, "expiryGrace"},
-		"idle too short":      {func(s *v1alpha1.OpenGPUaaSSpec) { s.Idle.Threshold = &metav1.Duration{Duration: 59 * time.Second} }, "idle.threshold"},
-		"idle too long":       {func(s *v1alpha1.OpenGPUaaSSpec) { s.Idle.Threshold = &metav1.Duration{Duration: 721 * time.Hour} }, "idle.threshold"},
-		"bad packing":         {func(s *v1alpha1.OpenGPUaaSSpec) { s.Placement.Packing = "most" }, "packing"},
-		"bad attribute":       {func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Card = "a b" }, "attributes.card"},
-		"bad host":            {func(s *v1alpha1.OpenGPUaaSSpec) { s.Route.Host = "https://x" }, "route.host"},
-		"host off the domain": {func(s *v1alpha1.OpenGPUaaSSpec) { s.Route.Host = "login.example.org" }, "not under the cluster ingress domain"},
-		"host is the domain":  {func(s *v1alpha1.OpenGPUaaSSpec) { s.Route.Host = domain }, "not under the cluster ingress domain"},
-		"host suffix only":    {func(s *v1alpha1.OpenGPUaaSSpec) { s.Route.Host = "evilapps.example.com" }, "not under the cluster ingress domain"},
-		"bad secret":          {func(s *v1alpha1.OpenGPUaaSSpec) { s.Secrets.OAuthClient = "A_B" }, "secrets.oauthClient"},
-		"unqualified ext res": {func(s *v1alpha1.OpenGPUaaSSpec) { s.ExtendedResourceNames = []string{"gpu"} }, "domain-qualified"},
+		"no default image":     {func(s *v1alpha1.OpenGPUaaSSpec) { s.Images.OAuthProxy = "" }, "has no default"},
+		"system namespace":     {func(s *v1alpha1.OpenGPUaaSSpec) { s.Namespace = "openshift-config" }, "system namespace"},
+		"kube namespace":       {func(s *v1alpha1.OpenGPUaaSSpec) { s.Namespace = "kube-system" }, "system namespace"},
+		"operator namespace":   {func(s *v1alpha1.OpenGPUaaSSpec) { s.Namespace = "opengpuaas-operator" }, "operator's own namespace"},
+		"bad team label":       {func(s *v1alpha1.OpenGPUaaSSpec) { s.TeamLabel = "bad key!" }, "not a label key"},
+		"org is team":          {func(s *v1alpha1.OpenGPUaaSSpec) { s.TeamLabel, s.OrganisationLabel = "a.io/t", "a.io/t" }, "must differ"},
+		"grace too long":       {func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = &metav1.Duration{Duration: 721 * time.Hour} }, "expiryGrace"},
+		"idle too short":       {func(s *v1alpha1.OpenGPUaaSSpec) { s.Idle.Threshold = &metav1.Duration{Duration: 59 * time.Second} }, "idle.threshold"},
+		"idle too long":        {func(s *v1alpha1.OpenGPUaaSSpec) { s.Idle.Threshold = &metav1.Duration{Duration: 721 * time.Hour} }, "idle.threshold"},
+		"retention of 1 month": {func(s *v1alpha1.OpenGPUaaSSpec) { s.Billing.RetentionMonths = ptr(int32(1)) }, "billing.retentionMonths"},
+		"retention over 120":   {func(s *v1alpha1.OpenGPUaaSSpec) { s.Billing.RetentionMonths = ptr(int32(121)) }, "billing.retentionMonths"},
+		"bad packing":          {func(s *v1alpha1.OpenGPUaaSSpec) { s.Placement.Packing = "most" }, "packing"},
+		"bad attribute":        {func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Card = "a b" }, "attributes.card"},
+		"bad host":             {func(s *v1alpha1.OpenGPUaaSSpec) { s.Route.Host = "https://x" }, "route.host"},
+		"host off the domain":  {func(s *v1alpha1.OpenGPUaaSSpec) { s.Route.Host = "login.example.org" }, "not under the cluster ingress domain"},
+		"host is the domain":   {func(s *v1alpha1.OpenGPUaaSSpec) { s.Route.Host = domain }, "not under the cluster ingress domain"},
+		"host suffix only":     {func(s *v1alpha1.OpenGPUaaSSpec) { s.Route.Host = "evilapps.example.com" }, "not under the cluster ingress domain"},
+		"bad secret":           {func(s *v1alpha1.OpenGPUaaSSpec) { s.Secrets.OAuthClient = "A_B" }, "secrets.oauthClient"},
+		"unqualified ext res":  {func(s *v1alpha1.OpenGPUaaSSpec) { s.ExtendedResourceNames = []string{"gpu"} }, "domain-qualified"},
 		"bad taint key": {func(s *v1alpha1.OpenGPUaaSSpec) {
 			s.AllocationPod.TolerationKeys = []string{"nvidia.com/gpu=present"}
 		}, "allocationPod.tolerationKeys"},
@@ -358,6 +360,32 @@ func TestIdleThresholdSetting(t *testing.T) {
 	cm := decode[corev1.ConfigMap](t, r.Find("ConfigMap", PolicyParamsConfigMap))
 	if got := cm.Data["idleThreshold"]; got != "1h30m" {
 		t.Errorf("idleThreshold = %q, want 1h30m", got)
+	}
+}
+
+// TestBillingRetentionSetting: absent is 13 months; the spec's value is kept
+// and rendered as the parameter billingRetentionMonths; 2 and 120 are the
+// bounds.
+func TestBillingRetentionSetting(t *testing.T) {
+	spec := customSpec()
+	spec.Billing.RetentionMonths = nil
+	if s := FromSpec(spec, Images{}); s.BillingRetentionMonths != 13 {
+		t.Errorf("an absent spec.billing.retentionMonths became %d, want 13", s.BillingRetentionMonths)
+	}
+	for _, months := range []int32{2, 120} {
+		spec.Billing.RetentionMonths = ptr(months)
+		if err := FromSpec(spec, Images{}).Validate("opengpuaas-operator", "apps.example.com"); err != nil {
+			t.Errorf("retentionMonths %d refused: %v", months, err)
+		}
+	}
+	spec.Billing.RetentionMonths = ptr(int32(36))
+	r, err := Render(FromSpec(spec, Images{}))
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	cm := decode[corev1.ConfigMap](t, r.Find("ConfigMap", PolicyParamsConfigMap))
+	if got := cm.Data["billingRetentionMonths"]; got != "36" {
+		t.Errorf("billingRetentionMonths = %q, want 36", got)
 	}
 }
 

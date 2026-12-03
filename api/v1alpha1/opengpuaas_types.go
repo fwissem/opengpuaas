@@ -146,6 +146,10 @@ type OpenGPUaaSSpec struct {
 	// +optional
 	Activity OpenGPUaaSActivity `json:"activity,omitempty"`
 
+	// Billing sets how long billing records are kept.
+	// +optional
+	Billing OpenGPUaaSBilling `json:"billing,omitempty"`
+
 	// Placement sets how the controller places requests on cards.
 	// +optional
 	Placement OpenGPUaaSPlacement `json:"placement,omitempty"`
@@ -251,6 +255,19 @@ const (
 	ActivitySourceNone       ActivitySource = "none"
 	ActivitySourcePrometheus ActivitySource = "prometheus"
 )
+
+// OpenGPUaaSBilling sets the billing records.
+type OpenGPUaaSBilling struct {
+	// RetentionMonths is how many months a billing record is kept after the
+	// month of its last interval, from 2 to 120; records of reservations
+	// that still hold GPUs are never deleted. Empty: 13. A lower value
+	// deletes the older records for good. The operator writes it into the
+	// policy parameters (key billingRetentionMonths).
+	// +optional
+	// +kubebuilder:validation:Minimum=2
+	// +kubebuilder:validation:Maximum=120
+	RetentionMonths *int32 `json:"retentionMonths,omitempty"`
+}
 
 // IdleRelease switches the release of idle reservations.
 type IdleRelease string
