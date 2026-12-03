@@ -15,6 +15,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
+	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 // baseYAML is deploy/base rendered by kustomize (make operator-manifests).
@@ -284,6 +285,8 @@ func paramsData(s Settings) map[string]any {
 		"organisationLabel":          s.OrganisationLabel,
 		"newPoolsDefault":            strconv.FormatBool(s.NewPoolsDefault),
 		"idleThreshold":              formatDuration(s.IdleThreshold),
+		usage.ParamIdleRelease:       usage.FormatRelease(s.IdleRelease),
+		usage.ParamIdleReleaseDelay:  formatDuration(s.IdleReleaseDelay),
 		"controllerServiceAccount":   serviceAccount(s.Namespace, ControllerSA),
 		"portalServiceAccount":       serviceAccount(s.Namespace, PortalSA),
 		teams.ParamLevelLabel:        s.LevelLabel,

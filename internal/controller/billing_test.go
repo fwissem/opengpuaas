@@ -501,7 +501,7 @@ func TestEndReason(t *testing.T) {
 		{"no expiry", "", "", v1alpha1.UsageEndDeleted},
 		{"renewed", metav1.ConditionFalse, v1alpha1.ReasonRenewed, v1alpha1.UsageEndDeleted},
 		{"expired", metav1.ConditionTrue, v1alpha1.ReasonDurationElapsed, v1alpha1.UsageEndExpired},
-		{"released for inactivity", metav1.ConditionTrue, "IdleReleased", v1alpha1.UsageEndIdleReleased},
+		{"released for inactivity", metav1.ConditionTrue, v1alpha1.ReasonIdleReleased, v1alpha1.UsageEndIdleReleased},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ga := &v1alpha1.GPUReservation{}

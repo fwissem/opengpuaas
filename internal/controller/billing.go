@@ -36,10 +36,6 @@ const (
 	// without its finalizer, closed at the time it was found (an estimate).
 	eventBillingOrphaned = "BillingRecordOrphaned"
 
-	// reasonIdleReleased is the reason of condition Expired for a reservation
-	// released for inactivity (8b-1, #102: v1alpha1.ReasonIdleReleased).
-	reasonIdleReleased = "IdleReleased"
-
 	// billingKeeperFirst and billingKeeperEvery pace the retention run.
 	billingKeeperFirst = 10 * time.Minute
 	billingKeeperEvery = 24 * time.Hour
@@ -229,7 +225,7 @@ func endReason(ga *v1alpha1.GPUReservation) v1alpha1.UsageEndReason {
 	switch {
 	case c == nil || c.Status != metav1.ConditionTrue:
 		return v1alpha1.UsageEndDeleted
-	case c.Reason == reasonIdleReleased:
+	case c.Reason == v1alpha1.ReasonIdleReleased:
 		return v1alpha1.UsageEndIdleReleased
 	case c.Reason == v1alpha1.ReasonDurationElapsed:
 		return v1alpha1.UsageEndExpired

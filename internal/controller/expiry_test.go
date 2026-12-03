@@ -283,6 +283,133 @@ func TestApplyExpirySetsDeleteAfter(t *testing.T) {
 	}
 }
 
+// TestIdleReleaseExpiry: a reservation released for inactivity is Expired
+// (IdleReleased) with its deletion date at the release date and no grace
+// added; the flag is sticky against an expiry in the future (a renewal), the
+// date is acted on once read back, and the deletion is worded and counted as
+// a release for inactivity, not as an expiry.
+func TestIdleReleaseExpiry(t *testing.T) {
+	r := newGraceReconciler(DefaultExpiryGrace)
+	now := time.Now()
+	releaseAt := now.Add(-time.Minute).Truncate(time.Second)
+	idleSince := releaseAt.Add(-48 * time.Hour)
+	ga := expiredAssignment(now.Add(time.Hour)) // its timed expiry still ahead
+	ga.Spec.Pool = "pool-idle"
+	ga.Status.ClaimName = ClaimName(ga.Name)
+	ga.Status.Usage = &v1alpha1.GPUReservationUsage{IdleSince: statusTime(idleSince), ReleaseAt: statusTime(releaseAt)}
+	orig := ga.DeepCopy()
+
+	r.releaseForInactivity(testCtx(t), ga, releaseAt, idleSince, 48*time.Hour)
+	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionExpired)
+	if ga.Status.Phase != v1alpha1.PhaseExpired || c == nil || c.Status != metav1.ConditionTrue || c.Reason != v1alpha1.ReasonIdleReleased {
+		t.Fatalf("after the release: %s, want Expired with Expired True (IdleReleased)", describe(ga))
+	}
+	if want := "released for inactivity: no GPU activity since " + idleSince.UTC().Format(time.RFC3339); !strings.Contains(c.Message, want) {
+		t.Errorf("Expired message %q, want it to say %q", c.Message, want)
+	}
+	if ga.Status.DeleteAfter == nil || !ga.Status.DeleteAfter.Time.Equal(releaseAt) {
+		t.Errorf("deleteAfter = %v, want the release date %s (no grace added)", ga.Status.DeleteAfter, releaseAt)
+	}
+	if e := <-r.recorder.(*record.FakeRecorder).Events; !strings.Contains(e, "Normal "+eventIdleReleased+" released for inactivity") {
+		t.Errorf("event = %q, want a Normal %s", e, eventIdleReleased)
+	}
+	if dueForDeletion(orig, ga, now) {
+		t.Error("due for deletion in the reconcile that released it")
+	}
+
+	// The next reconcile: still expired although its expiry is ahead, the
+	// reason kept, the date read back unmoved by the 72 h grace.
+	stored := ga.DeepCopy()
+	if !isExpired(stored, now) {
+		t.Fatal("an idle-released reservation with an expiry in the future is not expired")
+	}
+	next := stored.DeepCopy()
+	r.applyExpiry(next, isExpired(next, now))
+	if !hasCondition(next, v1alpha1.ConditionExpired, metav1.ConditionTrue, v1alpha1.ReasonIdleReleased) || next.Status.Phase != v1alpha1.PhaseExpired {
+		t.Errorf("applyExpiry changed the idle release: %s", describe(next))
+	}
+	if got := r.nextDeleteAfter(next, now); !got.Equal(releaseAt) {
+		t.Errorf("nextDeleteAfter = %s, want the release date %s", got, releaseAt)
+	}
+	if !dueForDeletion(stored, next, now) {
+		t.Error("not due for deletion once the release date is read back")
+	}
+	// status.usage cleared (the source switched off) and no expiry: the
+	// stored date stands, never the expiry plus the grace, and no panic.
+	cleared := next.DeepCopy()
+	cleared.Status.Usage, cleared.Status.ExpiresAt = nil, nil
+	if got := r.nextDeleteAfter(cleared, now); !got.Equal(releaseAt) {
+		t.Errorf("nextDeleteAfter without status.usage = %s, want the stored date %s", got, releaseAt)
+	}
+	r.applyExpiry(cleared, isExpired(cleared, now))
+	if !cleared.Status.DeleteAfter.Time.Equal(releaseAt) {
+		t.Errorf("applyExpiry without status.usage moved the date to %s", cleared.Status.DeleteAfter)
+	}
+
+	// A renewal does not revive it.
+	renewed := stored.DeepCopy()
+	later := metav1.NewTime(now.Add(30 * 24 * time.Hour))
+	renewed.Status.ExpiresAt = &later
+	r.applyExpiry(renewed, isExpired(renewed, now))
+	if renewed.Status.Phase != v1alpha1.PhaseExpired || renewed.Status.DeleteAfter == nil {
+		t.Errorf("a renewal revived an idle-released reservation: %s", describe(renewed))
+	}
+
+	// The deletion: worded for inactivity, counted as an idle release.
+	idleBefore, expiryBefore := counterValue(t, idleReleased, ga.Spec.Pool), counterValue(t, expiryDeleted, ga.Spec.Pool)
+	r.client = stubClient{delete: func() error { return nil }}
+	if _, err := r.deleteExpired(testCtx(t), next); err != nil {
+		t.Fatalf("deleteExpired: %v", err)
+	}
+	if e := <-r.recorder.(*record.FakeRecorder).Events; !strings.Contains(e, eventDeletedAfterExpiry) ||
+		!strings.Contains(e, "released for inactivity at "+releaseAt.UTC().Format(time.RFC3339)) {
+		t.Errorf("deletion event = %q, want it worded for inactivity", e)
+	}
+	if d := counterValue(t, idleReleased, ga.Spec.Pool) - idleBefore; d != 1 {
+		t.Errorf("%s grew by %v, want 1", metricIdleReleased, d)
+	}
+	if d := counterValue(t, expiryDeleted, ga.Spec.Pool) - expiryBefore; d != 0 {
+		t.Errorf("%s grew by %v, want 0: an idle release is not an expiry", metricExpiryDeleted, d)
+	}
+
+	// The pods stopped on its release are told why.
+	deleting := next.DeepCopy()
+	deleting.DeletionTimestamp = &metav1.Time{Time: now}
+	if got := endedNote(deleting); got != "was released for inactivity" {
+		t.Errorf("endedNote = %q, want it released for inactivity", got)
+	}
+}
+
+// TestApprovalDoesNotReviveIdleRelease: a Lifetime request released for
+// inactivity, approved before its deletion, stays Expired (IdleReleased)
+// with its deletion date: the approval activates nothing.
+func TestApprovalDoesNotReviveIdleRelease(t *testing.T) {
+	// Room in the team's lifetime limit: without the guard it would activate.
+	r, _ := lifetimeReconciler("40Gi")
+	r.grace = &atomic.Int64{}
+	r.setExpiryGrace(DefaultExpiryGrace)
+	now := time.Now()
+	releaseAt := now.Add(-time.Minute).Truncate(time.Second)
+	life := approvedLifetime("life", "gate.example.com", "ns", "gate-team", 0)
+	ga := &life
+	expires := metav1.NewTime(now.Add(time.Hour).Truncate(time.Second))
+	ga.Status.ExpiresAt = &expires
+	ga.Status.Usage = &v1alpha1.GPUReservationUsage{ReleaseAt: statusTime(releaseAt)}
+	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved, "reserved")
+	r.releaseForInactivity(testCtx(t), ga, releaseAt, releaseAt.Add(-48*time.Hour), 48*time.Hour)
+
+	out := applyLifetimeOf(t, r, ga, "")
+	r.applyExpiry(ga, isExpired(ga, now))
+	if out.activated {
+		t.Error("an idle-released request was activated")
+	}
+	if ga.Status.Phase != v1alpha1.PhaseExpired || !isIdleReleased(ga) ||
+		ga.Status.DeleteAfter == nil || !ga.Status.DeleteAfter.Time.Equal(releaseAt) ||
+		meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionLifetime) {
+		t.Errorf("an approval revived an idle-released request: %s, deleteAfter %v", describe(ga), ga.Status.DeleteAfter)
+	}
+}
+
 // TestUpgradeGivesNotice: an assignment expired long before this version
 // ran (no deletion date) gets the full notice from now; with grace 0 the
 // date is the first reconcile that sees it, acted on by the next.

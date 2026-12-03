@@ -162,12 +162,14 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 	}
 	// The values the parameter ConfigMap must have.
 	param := map[string]string{
-		"controllerServiceAccount": "system:serviceaccount:opengpuaas:" + dep.Spec.Template.Spec.ServiceAccountName,
-		"pools":                    args["pools"],
-		"teamLabel":                teams.DefaultTeamKey,
-		"portalServiceAccount":     portalServiceAccount(t, base),
-		teams.ParamNewPoolsDefault: "true",
-		usage.ParamIdleThreshold:   "4h", // usage.DefaultThreshold, as deploy/base writes it
+		"controllerServiceAccount":  "system:serviceaccount:opengpuaas:" + dep.Spec.Template.Spec.ServiceAccountName,
+		"pools":                     args["pools"],
+		"teamLabel":                 teams.DefaultTeamKey,
+		"portalServiceAccount":      portalServiceAccount(t, base),
+		teams.ParamNewPoolsDefault:  "true",
+		usage.ParamIdleThreshold:    "4h", // usage.DefaultThreshold, as deploy/base writes it
+		usage.ParamIdleRelease:      "On",
+		usage.ParamIdleReleaseDelay: "48h", // usage.DefaultReleaseDelay
 		// The service levels of the install: the level key and the three
 		// levels, each 72h by default and 720h at most.
 		teams.ParamLevelLabel: teams.DefaultLevelKey,

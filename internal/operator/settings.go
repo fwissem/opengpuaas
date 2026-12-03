@@ -91,7 +91,11 @@ type Settings struct {
 	BillingRetentionMonths int32
 	// IdleThreshold is the params key idleThreshold, read live by the
 	// controller.
-	IdleThreshold       time.Duration
+	IdleThreshold time.Duration
+	// IdleRelease and IdleReleaseDelay are the params keys idleRelease and
+	// idleReleaseDelay, read live by the controller.
+	IdleRelease         bool
+	IdleReleaseDelay    time.Duration
 	Packing             string
 	SerializePerPool    bool
 	SerializeTimeout    time.Duration
@@ -134,6 +138,8 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 		OrganisationLabel:     spec.OrganisationLabel,
 		NewPoolsDefault:       true,
 		IdleThreshold:         usage.DefaultThreshold,
+		IdleRelease:           spec.Idle.Release != v1alpha1.IdleReleaseOff,
+		IdleReleaseDelay:      usage.DefaultReleaseDelay,
 		Packing:               or(spec.Placement.Packing, DefaultPacking),
 		SerializePerPool:      defaultSerializePerPool,
 		SerializeTimeout:      DefaultSerializeTimeout,
@@ -180,6 +186,9 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 	}
 	if spec.Idle.Threshold != nil {
 		s.IdleThreshold = spec.Idle.Threshold.Duration
+	}
+	if spec.Idle.ReleaseDelay != nil {
+		s.IdleReleaseDelay = spec.Idle.ReleaseDelay.Duration
 	}
 	s.BillingRetentionMonths = billing.DefaultRetentionMonths
 	if spec.Billing.RetentionMonths != nil {
@@ -311,6 +320,9 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	}
 	if s.IdleThreshold < usage.MinThreshold || s.IdleThreshold > usage.MaxThreshold {
 		add("idle.threshold must be from %s to %s", formatDuration(usage.MinThreshold), formatDuration(usage.MaxThreshold))
+	}
+	if s.IdleReleaseDelay < usage.MinReleaseDelay || s.IdleReleaseDelay > usage.MaxReleaseDelay {
+		add("idle.releaseDelay must be from %s to %s", formatDuration(usage.MinReleaseDelay), formatDuration(usage.MaxReleaseDelay))
 	}
 	if s.BillingRetentionMonths < billing.MinRetentionMonths || s.BillingRetentionMonths > billing.MaxRetentionMonths {
 		add("billing.retentionMonths must be from %d to %d", billing.MinRetentionMonths, billing.MaxRetentionMonths)
