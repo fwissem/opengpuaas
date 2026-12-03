@@ -98,6 +98,9 @@ nav.pf-v6-c-tabs { margin-block-end: var(--pf-t--global--spacer--md); }
 .table tbody th { font-weight: var(--pf-t--global--font--weight--body--bold); }
 .table .num { text-align: end; font-variant-numeric: tabular-nums; }
 .table tbody tr:hover { background: var(--pf-t--global--background--color--primary--hover); }
+/* The billing report: totals in the footer, a wide table scrolls on a phone. */
+.table tfoot th, .table tfoot td { font-weight: var(--pf-t--global--font--weight--body--bold); border-block-start: var(--pf-t--global--border--width--strong) solid var(--pf-t--global--border--color--default); }
+.table-scroll { overflow-x: auto; }
 .table-compact th, .table-compact td { padding: var(--pf-t--global--spacer--xs) var(--pf-t--global--spacer--sm); font-size: var(--pf-t--global--font--size--body--sm); }
 
 /* Labels: PatternFly filled labels, a pill in the non-status palette. */
@@ -124,6 +127,19 @@ nav.pf-v6-c-tabs { margin-block-end: var(--pf-t--global--spacer--md); }
 .usage p { margin: 0 0 2px; }
 h4 { font-size: var(--pf-t--global--font--size--body--default); font-weight: var(--pf-t--global--font--weight--body--bold); margin: 0; }
 .assignment { padding: var(--pf-t--global--spacer--md) 0; border-block-start: var(--pf-t--global--border--width--regular) solid var(--pf-t--global--border--color--default); }
+.reservation-name { font-family: var(--pf-t--global--font--family--mono); white-space: nowrap; }
+/* The status chip: one per reservation, a pficon glyph before its word. */
+.status .label { text-transform: capitalize; }
+.status .label::before {
+  margin-inline-end: var(--pf-t--global--spacer--xs);
+  font-family: pf-v6-pficon;
+  font-style: normal;
+  font-weight: 400;
+}
+.status-in-progress .label::before { content: "\e933"; content: "\e933" / ""; }
+.status-ok .label::before { content: "\e602"; content: "\e602" / ""; }
+.status-error-circle-o .label::before { content: "\e926"; content: "\e926" / ""; }
+.status-warning-triangle .label::before { content: "\e975"; content: "\e975" / ""; }
 /* Facts: the PatternFly horizontal description list. */
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: var(--pf-t--global--spacer--xs) var(--pf-t--global--spacer--md); margin: var(--pf-t--global--spacer--sm) 0; }
 .facts dt { color: var(--pf-t--global--text--color--subtle); font-weight: var(--pf-t--global--font--weight--body--bold); }
@@ -150,7 +166,7 @@ details summary { cursor: pointer; color: var(--pf-t--global--text--color--link-
 .form .choice label { display: inline; font-weight: var(--pf-t--global--font--weight--body--default); }
 .form .choice { margin: var(--pf-t--global--spacer--xs) 0; }
 .inline-form { display: inline-flex; flex-wrap: wrap; gap: var(--pf-t--global--spacer--sm); align-items: center; margin: 0; }
-input[type="text"], input[type="number"], select {
+input[type="text"], input[type="number"], input[type="date"], select {
   padding: var(--pf-t--global--spacer--xs) var(--pf-t--global--spacer--sm);
   font: inherit;
   color: var(--pf-t--global--text--color--regular);

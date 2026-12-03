@@ -129,6 +129,10 @@ Per pool and card: whether the card is whole, partly used or full, devices and m
 - **Allowlist mismatch.** If the portal's `--pools` differ from the controller's (the `pools` key of the policy parameters), or that ConfigMap cannot be read, the page shows a red notice and no `--pools` and no patches, because a list built from the portal's pools would replace the controller's by another. Align them first.
 - A catch-all pool for every card is out of scope: each pool selects one model.
 
+### `/admin/billing`: billing report and exports
+
+The Admin view's **Billing** tab shows every team's and organisation's monthly consumption and cost units, with the CSV and JSON exports of the month's intervals; each pool's price weights are set on the Pools page, and the retention of the billing records is shown on the Settings page.
+
 ## Metrics
 
 The platform Prometheus (`prometheus-k8s` in `openshift-monitoring`) scrapes both components every 30 seconds; the metrics are in the console under Observe, Metrics, and in the Thanos querier, for example `up{namespace="opengpuaas"}`. How it is wired is in [Scraping and access](#scraping-and-access) below.

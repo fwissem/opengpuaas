@@ -198,6 +198,10 @@ func weightCell(w *Weight) string {
 	return decimal(new(big.Rat).SetFrac64(int64(*w), weightScale))
 }
 
+// Decimal writes r as the files do, for a page: 6 decimals, rounded half to
+// even (N4); "" for nil.
+func Decimal(r *big.Rat) string { return decimal(r) }
+
 // decimal writes r with 6 decimals, rounded half to even; "" for nil.
 func decimal(r *big.Rat) string {
 	if r == nil {
