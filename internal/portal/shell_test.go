@@ -262,3 +262,56 @@ func TestOnlyPortalScriptIsShippedAndItIsPlain(t *testing.T) {
 		}
 	}
 }
+
+// adminTabs is the Admin sub-navigation in the order it is drawn.
+var adminTabs = []struct{ name, href string }{
+	{"Reservations", "/admin"},
+	{"Namespaces", "/admin/namespaces"},
+	{"Teams", "/admin/teams"},
+	{"Pools", "/admin/pools"},
+	{"Settings", "/admin/settings"},
+	{"Approvals", "/admin/approvals"},
+	{"Fragmentation", "/admin/fragmentation"},
+}
+
+var (
+	adminTabsNav = regexp.MustCompile(`(?s)<nav class="pf-v6-c-tabs" aria-label="Admin view">\s*<ul class="pf-v6-c-tabs__list" role="list">(.*?)</ul>\s*</nav>`)
+	adminTabItem = regexp.MustCompile(`<li class="pf-v6-c-tabs__item( pf-m-current)?"><a class="pf-v6-c-tabs__link" href="([^"]+)"( aria-current="page")?><span class="pf-v6-c-tabs__item-text">([A-Za-z]+)</span>(.*?)</a></li>`)
+)
+
+// The Admin sub-navigation is PatternFly tabs: every tab in order, the page's
+// own tab current (pf-m-current and aria-current), and the count of waiting
+// Lifetime requests as a badge on Approvals where the page counts them.
+func TestAdminNavIsPatternFlyTabs(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	setLifetimeLimit(s, "40Gi")
+	waitingLifetimeRequest(s, "team-b", "wanted")
+	const badge = ` <span class="pf-v6-c-badge pf-m-unread">1<span class="pf-v6-screen-reader"> waiting</span></span>`
+	for i, page := range adminTabs {
+		rec := s.do(http.MethodGet, page.href, "root")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d", page.href, rec.Code)
+		}
+		nav := adminTabsNav.FindStringSubmatch(rec.Body.String())
+		if nav == nil {
+			t.Errorf("%s: no PatternFly tabs labelled Admin view", page.href)
+			continue
+		}
+		items := adminTabItem.FindAllStringSubmatch(nav[1], -1)
+		if len(items) != len(adminTabs) || strings.Count(nav[1], "<li") != len(adminTabs) {
+			t.Errorf("%s: %d tabs, want %d:\n%s", page.href, len(items), len(adminTabs), nav[1])
+			continue
+		}
+		for j, it := range items {
+			isCurrent := j == i
+			if it[4] != adminTabs[j].name || it[2] != adminTabs[j].href || (it[1] != "") != isCurrent || (it[3] != "") != isCurrent {
+				t.Errorf("%s: tab %d is %q, want %s to %s, current %v", page.href, j, it[0], adminTabs[j].name, adminTabs[j].href, isCurrent)
+			}
+		}
+		counted := page.href == "/admin" || page.href == "/admin/approvals"
+		if got := items[5][5]; (counted && got != badge) || (!counted && got != "") {
+			t.Errorf("%s: the Approvals tab carries %q", page.href, got)
+		}
+	}
+}

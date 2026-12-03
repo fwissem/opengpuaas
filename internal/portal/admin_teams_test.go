@@ -639,16 +639,16 @@ func TestAdminNavListsTheSevenTabs(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
 	body := s.do("GET", "/admin/teams", "root").Body.String()
-	nav := regexp.MustCompile(`(?s)<nav class="subnav".*?</nav>`).FindString(body)
+	nav := regexp.MustCompile(`(?s)<nav class="pf-v6-c-tabs" aria-label="Admin view">.*?</nav>`).FindString(body)
 	var got []string
-	for _, m := range regexp.MustCompile(`>([A-Za-z ]+)</a>`).FindAllStringSubmatch(nav, -1) {
+	for _, m := range regexp.MustCompile(`<span class="pf-v6-c-tabs__item-text">([A-Za-z ]+)</span>[^<]*(?:<span class="pf-v6-c-badge[^"]*">.*?</span></span>)?</a>`).FindAllStringSubmatch(nav, -1) {
 		got = append(got, m[1])
 	}
 	want := []string{"Reservations", "Namespaces", "Teams", "Pools", "Settings", "Approvals", "Fragmentation"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("admin tabs %v, want %v", got, want)
 	}
-	if !strings.Contains(nav, `class="subnav-current" aria-current="page">Teams</a>`) {
+	if !strings.Contains(nav, `<li class="pf-v6-c-tabs__item pf-m-current"><a class="pf-v6-c-tabs__link" href="/admin/teams" aria-current="page"><span class="pf-v6-c-tabs__item-text">Teams</span></a></li>`) {
 		t.Errorf("Teams is not the current tab: %s", nav)
 	}
 }

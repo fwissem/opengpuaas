@@ -115,7 +115,7 @@ func TestAdminApprovalsPageListsTheWaitingRequests(t *testing.T) {
 		t.Errorf("the refuse form has no required reason of at most 200 characters: %s", refuse.HTML)
 	}
 	// The tab carries the count of the waiting requests.
-	if !regexp.MustCompile(`href="/admin/approvals"[^>]*>Approvals <span class="badge"[^>]*>1</span>`).MatchString(body) {
+	if !regexp.MustCompile(`href="/admin/approvals"[^>]*><span class="pf-v6-c-tabs__item-text">Approvals</span> <span class="pf-v6-c-badge pf-m-unread">1<span class="pf-v6-screen-reader"> waiting</span></span>`).MatchString(body) {
 		t.Errorf("no Approvals tab with a count of 1:\n%s", body)
 	}
 }
@@ -502,11 +502,11 @@ func TestAdminEndedReservationsAreNotDecided(t *testing.T) {
 		s.kube.put(ta)
 	}
 	if body := s.do("GET", "/admin/approvals", "root").Body.String(); !strings.Contains(body, "No Lifetime request is waiting") ||
-		strings.Contains(body, `class="badge"`) {
+		strings.Contains(body, `class="pf-v6-c-badge`) {
 		t.Errorf("ended requests are queued or counted:\n%s", mainContent(body))
 	}
 	admin := s.do("GET", "/admin", "root").Body.String()
-	if strings.Contains(admin, `class="badge"`) || strings.Contains(admin, "Make Lifetime") {
+	if strings.Contains(admin, `class="pf-v6-c-badge`) || strings.Contains(admin, "Make Lifetime") {
 		t.Error("the reservations page counts an ended request or offers the switch on an ended reservation")
 	}
 	for name := range ended {

@@ -1,51 +1,29 @@
-/* Portal styles, hand written in the PatternFly visual language (colour
-   tokens, type scale, cards, tables, labels). No external file, font or
-   image is used. */
-:root {
-  --pf-blue-50: #e7f1fa;
-  --pf-blue-100: #bee1f4;
-  --pf-blue-300: #2b9af3;
-  --pf-blue-400: #0066cc;
-  --pf-blue-500: #004080;
-  --pf-green-50: #f3faf2;
-  --pf-green-100: #bde5b8;
-  --pf-green-500: #3e8635;
-  --pf-orange-50: #fff6ec;
-  --pf-orange-100: #f4b678;
-  --pf-orange-500: #8f4700;
-  --pf-purple-50: #f2f0fc;
-  --pf-purple-100: #cbc1ff;
-  --pf-purple-500: #3c3d99;
-  --pf-red-50: #faeae8;
-  --pf-red-100: #c9190b;
-  --pf-black-100: #f0f0f0;
-  --pf-black-200: #d2d2d2;
-  --pf-black-500: #6a6e73;
-  --pf-black-900: #151515;
-  --pf-white: #fff;
-  --pf-dark: #212427;
-  --pf-font: "Red Hat Text", "Helvetica Neue", Arial, sans-serif;
-}
+/* Portal styles on top of the vendored PatternFly 6. The pages keep the
+   project's own classes (card, table, facts, btn, alert, label) and this file
+   draws them as the PatternFly components do, with its --pf-t--global--*
+   tokens and the pf-v6-pficon icon font. No external file, font or image is
+   used. */
 
 * { box-sizing: border-box; }
 
 body {
   margin: 0;
-  background: var(--pf-black-100);
-  color: var(--pf-black-900);
-  font-family: var(--pf-t--global--font--family--body, var(--pf-font));
-  font-size: 14px;
-  line-height: 1.5;
+  background: var(--pf-t--global--background--color--secondary--default);
+  color: var(--pf-t--global--text--color--regular);
+  font-family: var(--pf-t--global--font--family--body);
+  font-size: var(--pf-t--global--font--size--body--default);
+  line-height: var(--pf-t--global--font--line-height--body);
 }
 
-a { color: var(--pf-blue-400); text-decoration: none; }
-a:hover, a:focus { color: var(--pf-blue-500); text-decoration: underline; }
+a { color: var(--pf-t--global--text--color--link--default); text-decoration: none; }
+a:hover, a:focus { color: var(--pf-t--global--text--color--link--hover); text-decoration: underline; }
 
-h1 { font-size: 24px; font-weight: 400; margin: 0 0 4px; }
-h2 { font-size: 18px; font-weight: 500; margin: 0; }
-h3 { font-size: 14px; font-weight: 600; margin: 16px 0 8px; }
+h1, h2 { font-family: var(--pf-t--global--font--family--heading); font-weight: var(--pf-t--global--font--weight--heading--default); }
+h1 { font-size: var(--pf-t--global--font--size--2xl); margin: 0 0 var(--pf-t--global--spacer--xs); }
+h2 { font-size: var(--pf-t--global--font--size--lg); margin: 0; }
+h3 { font-size: var(--pf-t--global--font--size--body--default); font-weight: var(--pf-t--global--font--weight--body--bold); margin: var(--pf-t--global--spacer--md) 0 var(--pf-t--global--spacer--sm); }
 
-.muted { color: var(--pf-black-500); }
+.muted { color: var(--pf-t--global--text--color--subtle); }
 
 /* Shell: PatternFly masthead (a dark zone), horizontal nav, toasts. The dark
    tokens exist only on :root.pf-v6-theme-dark, so the masthead maps the
@@ -89,112 +67,157 @@ h3 { font-size: 14px; font-weight: 600; margin: 16px 0 8px; }
 .pf-v6-c-alert svg { vertical-align: -0.125em; }
 
 /* Page */
-.page-header { margin-bottom: 16px; }
+.page-header { margin-block-end: var(--pf-t--global--spacer--md); }
 
-/* Cards */
+/* Admin sub-navigation: PatternFly tabs markup (base.html adminnav). */
+nav.pf-v6-c-tabs { margin-block-end: var(--pf-t--global--spacer--md); }
+
+/* Cards: the PatternFly card, a white box on the page's secondary background. */
 .card {
-  margin-bottom: 24px;
-  padding: 16px 24px 24px;
-  background: var(--pf-white);
-  border: 1px solid var(--pf-black-200);
-  border-radius: 3px;
-  box-shadow: 0 1px 2px rgba(3, 3, 3, 0.12);
+  margin-block-end: var(--pf-t--global--spacer--lg);
+  padding: var(--pf-t--global--spacer--lg);
+  background: var(--pf-t--global--background--color--primary--default);
+  border: var(--pf-t--global--border--width--box--default) solid var(--pf-t--global--border--color--subtle);
+  border-radius: var(--pf-t--global--border--radius--medium);
 }
-.card-title { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 8px; }
+.card-title { display: flex; align-items: center; flex-wrap: wrap; gap: var(--pf-t--global--spacer--sm) var(--pf-t--global--spacer--md); margin-block-end: var(--pf-t--global--spacer--sm); }
 
-/* Tables */
+/* Tables: the PatternFly table, compact in the Admin view. */
 .table { width: 100%; border-collapse: collapse; }
 .table th, .table td {
-  padding: 8px 12px;
-  text-align: left;
+  padding: var(--pf-t--global--spacer--sm) var(--pf-t--global--spacer--md);
+  text-align: start;
   vertical-align: middle;
-  border-bottom: 1px solid var(--pf-black-200);
+  border-block-end: var(--pf-t--global--border--width--regular) solid var(--pf-t--global--border--color--default);
 }
-.table thead th { font-weight: 600; color: var(--pf-black-500); font-size: 12px; }
-.table tbody th { font-weight: 600; }
-.table .num { text-align: right; font-variant-numeric: tabular-nums; }
-.table tbody tr:hover { background: var(--pf-black-100); }
+.table thead th { font-weight: var(--pf-t--global--font--weight--body--bold); font-size: var(--pf-t--global--font--size--body--sm); color: var(--pf-t--global--text--color--regular); }
+.table tbody th { font-weight: var(--pf-t--global--font--weight--body--bold); }
+.table .num { text-align: end; font-variant-numeric: tabular-nums; }
+.table tbody tr:hover { background: var(--pf-t--global--background--color--primary--hover); }
+.table-compact th, .table-compact td { padding: var(--pf-t--global--spacer--xs) var(--pf-t--global--spacer--sm); font-size: 0.8125rem; }
 
-/* Labels */
+/* Labels: PatternFly filled labels, a pill in the non-status palette. */
 .label {
   display: inline-block;
-  padding: 0 8px;
-  font-size: 12px;
-  line-height: 20px;
-  border: 1px solid var(--pf-black-200);
-  border-radius: 16px;
-  background: var(--pf-black-100);
-  color: var(--pf-black-900);
+  padding: 0.125rem var(--pf-t--global--spacer--sm);
+  font-size: var(--pf-t--global--font--size--body--sm);
+  line-height: var(--pf-t--global--font--line-height--body);
+  border-radius: var(--pf-t--global--border--radius--pill);
+  background: var(--pf-t--global--color--nonstatus--gray--default);
+  color: var(--pf-t--global--text--color--nonstatus--on-gray--default);
   white-space: nowrap;
 }
-.label-blue { background: var(--pf-blue-50); border-color: var(--pf-blue-100); color: var(--pf-blue-500); }
-.label-green { background: var(--pf-green-50); border-color: var(--pf-green-100); color: var(--pf-green-500); }
-.label-orange { background: var(--pf-orange-50); border-color: var(--pf-orange-100); color: var(--pf-orange-500); }
-.label-purple { background: var(--pf-purple-50); border-color: var(--pf-purple-100); color: var(--pf-purple-500); }
-/* Idle: PatternFly gold. */
-.label-yellow { background: #fdf7e7; border-color: #f9e0a2; color: #795600; }
-
-.label-red { background: var(--pf-red-50); border-color: var(--pf-red-100); color: var(--pf-red-100); }
+.label-blue { background: var(--pf-t--global--color--nonstatus--blue--default); color: var(--pf-t--global--text--color--nonstatus--on-blue--default); }
+.label-green { background: var(--pf-t--global--color--nonstatus--green--default); color: var(--pf-t--global--text--color--nonstatus--on-green--default); }
+.label-orange { background: var(--pf-t--global--color--nonstatus--orange--default); color: var(--pf-t--global--text--color--nonstatus--on-orange--default); }
+.label-purple { background: var(--pf-t--global--color--nonstatus--purple--default); color: var(--pf-t--global--text--color--nonstatus--on-purple--default); }
+.label-yellow { background: var(--pf-t--global--color--nonstatus--yellow--default); color: var(--pf-t--global--text--color--nonstatus--on-yellow--default); }
+.label-red { background: var(--pf-t--global--color--nonstatus--red--default); color: var(--pf-t--global--text--color--nonstatus--on-red--default); }
 
 /* Assignments */
-.usage { margin: 8px 0; max-width: 44rem; }
+.usage { margin: var(--pf-t--global--spacer--sm) 0; max-width: 44rem; }
 .usage p { margin: 0 0 2px; }
-h4 { font-size: 14px; font-weight: 600; margin: 0; }
-.assignment { padding: 12px 0 16px; border-top: 1px solid var(--pf-black-200); }
-.facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 8px 0; }
-.facts dt { color: var(--pf-black-500); }
+h4 { font-size: var(--pf-t--global--font--size--body--default); font-weight: var(--pf-t--global--font--weight--body--bold); margin: 0; }
+.assignment { padding: var(--pf-t--global--spacer--md) 0; border-block-start: var(--pf-t--global--border--width--regular) solid var(--pf-t--global--border--color--default); }
+/* Facts: the PatternFly horizontal description list. */
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: var(--pf-t--global--spacer--xs) var(--pf-t--global--spacer--md); margin: var(--pf-t--global--spacer--sm) 0; }
+.facts dt { color: var(--pf-t--global--text--color--subtle); font-weight: var(--pf-t--global--font--weight--body--bold); }
 .facts dd { margin: 0; overflow-wrap: anywhere; }
-code, .snippet { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; }
-.snippet { margin: 8px 0; padding: 12px; background: var(--pf-black-100); border: 1px solid var(--pf-black-200); overflow-x: auto; }
-details summary { cursor: pointer; color: var(--pf-blue-400); }
-.actions { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; margin-top: 8px; }
+code, .snippet { font-family: var(--pf-t--global--font--family--mono); font-size: 0.8125rem; }
+.snippet {
+  margin: var(--pf-t--global--spacer--sm) 0;
+  padding: var(--pf-t--global--spacer--md);
+  background: var(--pf-t--global--background--color--secondary--default);
+  border: var(--pf-t--global--border--width--regular) solid var(--pf-t--global--border--color--default);
+  border-radius: var(--pf-t--global--border--radius--small);
+  overflow-x: auto;
+}
+details summary { cursor: pointer; color: var(--pf-t--global--text--color--link--default); }
+.actions { display: flex; flex-wrap: wrap; gap: var(--pf-t--global--spacer--md); align-items: center; margin-block-start: var(--pf-t--global--spacer--sm); }
 
 /* Forms */
-.form .field { margin: 0 0 16px; border: 0; padding: 0; }
-.form label, .form legend { display: block; font-weight: 600; margin-bottom: 4px; }
-.form .choice label { display: inline; font-weight: 400; }
-.form .choice { margin: 4px 0; }
-.inline-form { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0; }
-input[type="text"], select {
-  padding: 4px 8px;
+.form .field { margin: 0 0 var(--pf-t--global--spacer--md); border: 0; padding: 0; }
+.form label, .form legend { display: block; font-weight: var(--pf-t--global--font--weight--body--bold); margin-bottom: var(--pf-t--global--spacer--xs); }
+.form .choice label { display: inline; font-weight: var(--pf-t--global--font--weight--body--default); }
+.form .choice { margin: var(--pf-t--global--spacer--xs) 0; }
+.inline-form { display: inline-flex; flex-wrap: wrap; gap: var(--pf-t--global--spacer--sm); align-items: center; margin: 0; }
+input[type="text"], input[type="number"], select {
+  padding: var(--pf-t--global--spacer--xs) var(--pf-t--global--spacer--sm);
   font: inherit;
-  border: 1px solid var(--pf-black-200);
-  border-bottom-color: var(--pf-black-500);
-  background: var(--pf-white);
+  color: var(--pf-t--global--text--color--regular);
+  border: var(--pf-t--global--border--width--regular) solid var(--pf-t--global--border--color--default);
+  border-bottom-color: var(--pf-t--global--border--color--control--default);
+  border-radius: var(--pf-t--global--border--radius--small);
+  background: var(--pf-t--global--background--color--primary--default);
 }
+input[type="number"] { width: 6em; }
+
+/* Buttons: PatternFly buttons (pill, primary fill, secondary outline, danger,
+   link). The variants are qualified by .btn so that the a:hover colour of a
+   link drawn as a button does not win. */
 .btn {
-  padding: 6px 16px;
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: var(--pf-t--global--spacer--control--vertical--default) var(--pf-t--global--spacer--control--horizontal--default);
   font: inherit;
-  border: 1px solid transparent;
-  border-radius: 3px;
+  line-height: var(--pf-t--global--font--line-height--body);
+  border: var(--pf-t--global--border--width--action--default) solid transparent;
+  border-radius: var(--pf-t--global--border--radius--pill);
+  background: transparent;
   cursor: pointer;
+  white-space: nowrap;
 }
-.btn-primary { background: var(--pf-blue-400); color: var(--pf-white); }
-.btn-primary:hover, .btn-primary:focus { background: var(--pf-blue-500); }
-.btn-secondary { background: var(--pf-white); color: var(--pf-blue-400); border-color: var(--pf-blue-400); }
-.btn-danger { background: var(--pf-red-100); color: var(--pf-white); }
+.btn:hover, .btn:focus { text-decoration: none; }
+.btn:focus-visible { outline: var(--pf-t--global--border--width--strong) solid var(--pf-t--global--focus-ring--color--default); outline-offset: var(--pf-t--global--focus-ring--position--offset); }
+.btn.btn-primary { background: var(--pf-t--global--color--brand--default); color: var(--pf-t--global--text--color--on-brand--default); }
+.btn.btn-primary:hover { background: var(--pf-t--global--color--brand--hover); color: var(--pf-t--global--text--color--on-brand--default); }
+.btn.btn-secondary { border-color: var(--pf-t--global--border--color--brand--default); color: var(--pf-t--global--text--color--brand--default); }
+.btn.btn-secondary:hover { box-shadow: inset 0 0 0 var(--pf-t--global--border--width--action--default) var(--pf-t--global--border--color--brand--default); color: var(--pf-t--global--text--color--brand--hover); }
+.btn.btn-danger { background: var(--pf-t--global--color--status--danger--default); color: var(--pf-t--global--text--color--status--on-danger--default); }
+.btn.btn-danger:hover { background: var(--pf-t--global--color--status--danger--hover); color: var(--pf-t--global--text--color--status--on-danger--default); }
+.btn.btn-link { color: var(--pf-t--global--text--color--link--default); }
+.btn.btn-link:hover { color: var(--pf-t--global--text--color--link--hover); }
+.btn:disabled { background: var(--pf-t--global--background--color--disabled--default); border-color: transparent; box-shadow: none; color: var(--pf-t--global--text--color--on-disabled); cursor: not-allowed; }
 
-/* Alerts */
-.alert { margin-bottom: 16px; padding: 12px 16px; border-left: 4px solid; background: var(--pf-white); }
-.alert-warning { border-color: var(--pf-orange-100); background: var(--pf-orange-50); }
-.alert-danger { border-color: var(--pf-red-100); background: var(--pf-red-50); }
-.alert-success { border-color: var(--pf-green-500); background: var(--pf-green-50); }
-.alert-info { border-color: var(--pf-blue-100); background: var(--pf-blue-50); }
+/* Alerts: PatternFly inline alerts, the icon drawn from the pficon font. The
+   text after the slash is the icon's alternative text: empty, because the
+   role and the words carry the meaning; a browser without that syntax keeps
+   the first declaration. */
+.alert {
+  position: relative;
+  margin-block-end: var(--pf-t--global--spacer--md);
+  padding: var(--pf-t--global--spacer--md);
+  padding-inline-start: calc(var(--pf-t--global--spacer--md) + 1.5rem);
+  background: var(--pf-t--global--background--color--primary--default);
+  border: var(--pf-t--global--border--width--box--status--default) solid var(--pf-t--global--border--color--default);
+  border-radius: var(--pf-t--global--border--radius--medium);
+}
+.alert::before {
+  position: absolute;
+  inset-block-start: var(--pf-t--global--spacer--md);
+  inset-inline-start: var(--pf-t--global--spacer--md);
+  font-family: pf-v6-pficon;
+  font-size: var(--pf-t--global--icon--size--md);
+  font-style: normal;
+  font-weight: 400;
+  line-height: 1.3125rem;
+  -webkit-font-smoothing: antialiased;
+}
+.alert-danger { border-color: var(--pf-t--global--border--color--status--danger--default); }
+.alert-danger::before { content: "\e926"; content: "\e926" / ""; color: var(--pf-t--global--icon--color--status--danger--default); }
+.alert-warning { border-color: var(--pf-t--global--border--color--status--warning--default); }
+.alert-warning::before { content: "\e975"; content: "\e975" / ""; color: var(--pf-t--global--icon--color--status--warning--default); }
+.alert-success { border-color: var(--pf-t--global--border--color--status--success--default); }
+.alert-success::before { content: "\e602"; content: "\e602" / ""; color: var(--pf-t--global--icon--color--status--success--default); }
+.alert-info { border-color: var(--pf-t--global--border--color--status--info--default); }
+.alert-info::before { content: "\e92b"; content: "\e92b" / ""; color: var(--pf-t--global--icon--color--status--info--default); }
 
-/* Admin view: section tabs and compact tables */
-.subnav { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 16px; border-bottom: 1px solid var(--pf-black-200); }
-.subnav a { padding: 8px 16px; color: var(--pf-black-500); border-bottom: 3px solid transparent; }
-.subnav a:hover, .subnav a:focus { color: var(--pf-black-900); text-decoration: none; }
-.subnav .subnav-current { color: var(--pf-black-900); border-bottom-color: var(--pf-blue-400); }
-.subnav .badge { display: inline-block; min-width: 1.5em; padding: 0 6px; border-radius: 10px; background: var(--pf-blue-400); color: #fff; font-size: 12px; text-align: center; }
-.table-compact th, .table-compact td { padding: 4px 8px; font-size: 13px; }
-.filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
-input[type="number"] { width: 6em; padding: 4px 8px; font: inherit; border: 1px solid var(--pf-black-200); border-bottom-color: var(--pf-black-500); }
+/* Admin view: filters */
+.filters { display: flex; flex-wrap: wrap; gap: var(--pf-t--global--spacer--sm); align-items: center; margin-block-end: var(--pf-t--global--spacer--md); }
 
 /* Admin forms: one field per line, a switch with its explanation under it */
-.form .field.choice p, .form .field p.muted { margin: 4px 0 0; }
-.form fieldset.field legend { margin-bottom: 8px; }
-.form fieldset.field .choice { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.form .field.choice p, .form .field p.muted { margin: var(--pf-t--global--spacer--xs) 0 0; }
+.form fieldset.field legend { margin-bottom: var(--pf-t--global--spacer--sm); }
+.form fieldset.field .choice { display: flex; flex-wrap: wrap; gap: var(--pf-t--global--spacer--sm); align-items: center; }
 .form fieldset.field .choice label { min-width: 12rem; }
 
 /* Usage bar */
@@ -204,15 +227,15 @@ input[type="number"] { width: 6em; padding: 4px 8px; font: inherit; border: 1px 
   vertical-align: middle;
   appearance: none;
   border: 0;
-  border-radius: 8px;
-  background: var(--pf-black-200);
+  border-radius: var(--pf-t--global--border--radius--pill);
+  background: var(--pf-t--global--border--color--default);
   overflow: hidden;
 }
-.bar::-webkit-progress-bar { background: var(--pf-black-200); }
-.bar::-webkit-progress-value { background: var(--pf-blue-300); }
-.bar::-moz-progress-bar { background: var(--pf-blue-300); }
-.bar-over::-webkit-progress-value { background: var(--pf-red-100); }
-.bar-over::-moz-progress-bar { background: var(--pf-red-100); }
+.bar::-webkit-progress-bar { background: var(--pf-t--global--border--color--default); }
+.bar::-webkit-progress-value { background: var(--pf-t--global--color--brand--default); }
+.bar::-moz-progress-bar { background: var(--pf-t--global--color--brand--default); }
+.bar-over::-webkit-progress-value { background: var(--pf-t--global--color--status--danger--default); }
+.bar-over::-moz-progress-bar { background: var(--pf-t--global--color--status--danger--default); }
 
 @media (max-width: 720px) {
   .table { display: block; overflow-x: auto; }
