@@ -151,7 +151,7 @@
   <p class="muted">Every hour is priced at the weight in force at that hour. A new entry applies from 00:00 UTC of its day; hours already counted keep the weight they had, so a change never rewrites the past. The product computes cost units, never money.</p>
   {{with .Pricing}}
   <dl class="facts">
-    <dt>Applied pricing</dt><dd>{{if .HasInForce}}{{if .InForcePerGB}}{{.InForcePerGB}} cost units per GB-hour{{end}}{{if and .InForcePerGB .InForcePerCard}}; {{end}}{{if .InForcePerCard}}{{.InForcePerCard}} cost units per card-hour{{end}}{{if and $p.WholeCard .InForcePerCard .InForcePerGB}} <span class="muted">(the card weight is used on a whole-card pool)</span>{{end}}{{else}}<span class="muted">none: hours reserved here are reported as unpriced</span>{{end}}</dd>
+    <dt>Applied pricing</dt><dd>{{if .HasInForce}}{{if .InForcePerGB}}{{.InForcePerGB}} cost units per GB-hour{{end}}{{if and .InForcePerGB .InForcePerCard}}; {{end}}{{if .InForcePerCard}}{{.InForcePerCard}} cost units per card-hour{{end}}{{if and $p.WholeCard .InForcePerCard .InForcePerGB}} <span class="muted">(the card weight is used on a whole-card pool)</span>{{end}}{{if and (not $p.WholeCard) .InForcePerCard}} <span class="label">card-hour weight: does not apply to sliced hours</span>{{end}}{{else}}<span class="muted">none: hours reserved here are reported as unpriced</span>{{end}}</dd>
     {{if .HasInForce}}<dt>effectiveFrom</dt><dd><code>{{.EffectiveFrom}}</code></dd>{{end}}
     <dt>Written by</dt><dd>the controller (status.appliedPricing), read-only here</dd>
   </dl>
@@ -159,7 +159,7 @@
   <table class="table table-compact">
     <thead><tr><th scope="col">From (00:00 UTC)</th><th scope="col" class="num">Cost per GB-hour</th>{{if $p.WholeCard}}<th scope="col" class="num">Cost per card-hour</th>{{end}}<th scope="col">State</th><th scope="col">Action</th></tr></thead>
     <tbody>
-    {{range .Rows}}<tr><th scope="row">{{.From}}</th><td class="num">{{if .PerGB}}{{.PerGB}}{{else}}<span class="muted">not set</span>{{end}}</td>{{if $p.WholeCard}}<td class="num">{{if .PerCard}}{{.PerCard}}{{else}}<span class="muted">not set</span>{{end}}</td>{{end}}
+    {{range .Rows}}<tr><th scope="row">{{.From}}</th><td class="num">{{if .PerGB}}{{.PerGB}}{{else}}<span class="muted">not set</span>{{end}}{{if and (not $p.WholeCard) .PerCard}}<br><span class="label">{{.PerCard}} per card-hour: does not apply to sliced hours</span>{{end}}</td>{{if $p.WholeCard}}<td class="num">{{if .PerCard}}{{.PerCard}}{{else}}<span class="muted">not set</span>{{end}}</td>{{end}}
       <td>{{if .Applied}}<span class="label label-green">{{.State}}</span>{{else}}<span class="label label-blue">{{.State}}</span>{{end}}</td>
       <td>{{if .Removable}}<form method="post" action="/admin/pools/{{$p.Name}}" class="inline-form">
         <input type="hidden" name="{{$field}}" value="{{$csrf}}">

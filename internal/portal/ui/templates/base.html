@@ -62,6 +62,7 @@
     <li class="pf-v6-c-tabs__item{{if eq $s "settings"}} pf-m-current{{end}}"><a class="pf-v6-c-tabs__link" href="/admin/settings"{{if eq $s "settings"}} aria-current="page"{{end}}><span class="pf-v6-c-tabs__item-text">Settings</span></a></li>
     <li class="pf-v6-c-tabs__item{{if eq $s "approvals"}} pf-m-current{{end}}"><a class="pf-v6-c-tabs__link" href="/admin/approvals"{{if eq $s "approvals"}} aria-current="page"{{end}}><span class="pf-v6-c-tabs__item-text">Approvals</span>{{if .ApprovalsWaiting}} <span class="pf-v6-c-badge pf-m-unread">{{.ApprovalsWaiting}}<span class="pf-v6-screen-reader"> waiting</span></span>{{end}}</a></li>
     <li class="pf-v6-c-tabs__item{{if eq $s "fragmentation"}} pf-m-current{{end}}"><a class="pf-v6-c-tabs__link" href="/admin/fragmentation"{{if eq $s "fragmentation"}} aria-current="page"{{end}}><span class="pf-v6-c-tabs__item-text">Fragmentation</span></a></li>
+    <li class="pf-v6-c-tabs__item{{if eq $s "billing"}} pf-m-current{{end}}"><a class="pf-v6-c-tabs__link" href="/admin/billing"{{if eq $s "billing"}} aria-current="page"{{end}}><span class="pf-v6-c-tabs__item-text">Billing</span></a></li>
   </ul>
 </nav>
 {{end}}
@@ -78,9 +79,9 @@
 </section>
 {{end}}
 {{define "billingreport"}}
-<div class="alert alert-info" role="status">{{if .Admin}}Organisation totals and other teams are for administrators. A team sees its own figures only, with one row per namespace.{{else}}This page shows the figures of team {{.Team}} only. Organisation totals and other teams are for administrators.{{if .AdminLink}} Every team: <a href="/admin/billing?month={{.Month}}">the Admin view's billing report</a>.{{end}}{{end}}</div>
+<div class="alert alert-info" role="status">{{if .Admin}}Organisation totals and other teams are for administrators. A team sees its own figures only, with one row per namespace.{{else}}This page shows the figures of {{with .Team}}team {{.}}{{else}}one team{{end}} only. Organisation totals and other teams are for administrators.{{if .AdminLink}} Every team: <a href="/admin/billing?month={{.Month}}">the Admin view's billing report</a>.{{end}}{{end}}</div>
 <section class="card" id="report">
-  <div class="card-title"><h2>{{if .Admin}}Consumption and cost, all teams{{else}}Consumption and cost, team {{.Team}}{{end}}</h2><span class="muted">{{.Month}} (UTC)</span></div>
+  <div class="card-title"><h2>{{if .Admin}}Consumption and cost, all teams{{else}}Consumption and cost{{with .Team}}, team {{.}}{{end}}{{end}}</h2><span class="muted">{{.Month}} (UTC)</span></div>
   <form method="get" action="{{if .Admin}}/admin/billing{{else}}/billing{{end}}" class="filters">
     {{if not .Admin}}<label for="billing-team">Team</label>
     <select id="billing-team" name="team">{{range .Teams}}<option value="{{.}}"{{if eq . $.Team}} selected{{end}}>{{.}}</option>{{end}}</select>{{end}}
@@ -111,6 +112,7 @@
   {{if .More}}<div class="alert alert-info" role="status">Showing {{len .Lines}} of {{.Count}} rows. {{.More}} more: export for all. The total counts every row, shown or not.</div>{{end}}
   {{if .Unpriced}}<div class="alert alert-warning" role="status">{{.Unpriced}} GB-hours have no price weight. They are shown as unpriced, never as 0, and are not part of the cost units.{{if .Admin}} Set a price weight on the pool (<a href="/admin/pools">Pools</a> page) so that later hours are priced.{{end}}</div>{{end}}
 </section>
+{{if or .Admin .Team}}
 <section class="card" id="export">
   <div class="card-title"><h2>Export</h2><span class="muted">{{if .Admin}}every interval of the month, as files for a billing system{{else}}the intervals of your own namespaces{{end}}</span></div>
   <div class="actions">
@@ -121,5 +123,6 @@
   {{if .Admin}}<p class="muted">Report per team: <code>{{.Base}}/teams/{team}/report.csv</code> and <code>report.json</code>; per organisation: <code>{{.Base}}/organisations</code> (not found while no organisation key is set).</p>
   {{else}}<p>Report of the team: <a href="{{.Base}}/report.csv" download>CSV</a>, <a href="{{.Base}}/report.json" download>JSON</a>.</p>{{end}}
 </section>
+{{end}}
 {{end}}
 {{define "billingfigures"}}<td class="num">{{.GBHours}}</td><td class="num">{{.CardHours}}</td><td class="num">{{if .Used}}{{.Used}}{{else}}<span class="muted">not measured</span>{{end}}</td><td class="num">{{if .Cost}}{{.Cost}}{{if .Unpriced}}<br><span class="label label-yellow">partly unpriced</span> <span class="muted">{{.Unpriced}} GB-hours unpriced</span>{{end}}{{else}}<span class="label label-yellow" title="No price weight in force for these hours: they are not zero, they are not priced">unpriced</span>{{end}}</td>{{end}}

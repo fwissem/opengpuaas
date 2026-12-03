@@ -1,7 +1,9 @@
 package portal
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -467,6 +469,166 @@ func TestAdminSettingsShowsTheRetention(t *testing.T) {
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the settings page lacks %q", want)
+		}
+	}
+}
+
+// rowCount is the number of rows of the team-b JSON report of month, as root.
+func rowCount(t *testing.T, s testServer, month string) int {
+	t.Helper()
+	rec := s.do("GET", "/api/v1/billing/"+month+"/teams/team-b", "root")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("report %s: %d %s", month, rec.Code, rec.Body.String())
+	}
+	return len(decodeBilling(t, rec.Body.String()).Rows)
+}
+
+// TestBillingCacheExpiry: a month's records are reused 60 s while it is the
+// current month and 10 minutes once past; the TTL is that of the month when
+// the records were read, so the current month read just before its end is
+// read again a minute later, not reused as a closed month.
+func TestBillingCacheExpiry(t *testing.T) {
+	t.Parallel()
+	s, mem := newBillingServer(t)
+	put := func(uid, ns string, start time.Time) {
+		t.Helper()
+		if _, err := mem.Put(t.Context(), billed(uid, ns, "team-b", 1, start, 1, nil)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jan := time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC)
+	dec := time.Date(2025, 12, 15, 0, 0, 0, 0, time.UTC)
+
+	// The current month: 60 s.
+	if n := rowCount(t, s, "2026-01"); n != 2 {
+		t.Fatalf("rows %d, want 2", n)
+	}
+	put("c1", "team-b-c1", jan)
+	if n := rowCount(t, s, "2026-01"); n != 2 {
+		t.Errorf("within 60 s: %d rows, want the cached 2", n)
+	}
+	s.clk.Advance(61 * time.Second)
+	if n := rowCount(t, s, "2026-01"); n != 3 {
+		t.Errorf("after 60 s: %d rows, want 3 read again", n)
+	}
+
+	// A past month: 10 minutes.
+	if n := rowCount(t, s, "2025-12"); n != 0 {
+		t.Fatalf("2025-12: %d rows, want 0", n)
+	}
+	put("d1", "team-b-d1", dec)
+	s.clk.Advance(61 * time.Second)
+	if n := rowCount(t, s, "2025-12"); n != 0 {
+		t.Errorf("a past month after 61 s: %d rows, want the cached 0", n)
+	}
+	s.clk.Advance(10 * time.Minute)
+	if n := rowCount(t, s, "2025-12"); n != 1 {
+		t.Errorf("a past month after 10 minutes: %d rows, want 1 read again", n)
+	}
+
+	// Read in its last minute, read again a minute later.
+	s.clk.Advance(time.Date(2026, 1, 31, 23, 59, 30, 0, time.UTC).Sub(s.clk.Now()))
+	before := rowCount(t, s, "2026-01")
+	put("c2", "team-b-c2", jan)
+	s.clk.Advance(70 * time.Second) // 2026-02-01 00:00:40: 2026-01 is a past month now
+	if n := rowCount(t, s, "2026-01"); n != before+1 {
+		t.Errorf("2026-01 read in its last minute: %d rows a minute later, want %d (not reused as a closed month)", n, before+1)
+	}
+}
+
+// TestBillingCacheIsolation: records an administrator's request cached serve
+// a user only through the user's own checks: their team's listable rows, no
+// organisation column, 404 for another team.
+func TestBillingCacheIsolation(t *testing.T) {
+	t.Parallel()
+	s, _ := newBillingServer(t)
+	s.kube.mu.Lock()
+	s.kube.params.Data[teams.ParamOrgLabel] = "opengpuaas.io/organisation"
+	s.kube.mu.Unlock()
+	if rec := s.do("GET", "/api/v1/billing/2026-01/intervals.csv", "root"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), ",organisation,") {
+		t.Fatalf("root's export: %d %s", rec.Code, rec.Body.String())
+	}
+	rec := s.do("GET", "/api/v1/billing/2026-01/teams/team-b/intervals.csv", "alice")
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || strings.Contains(body, "organisation") || strings.Contains(body, "div-a") ||
+		strings.Contains(body, "team-a") || strings.Contains(body, "team-b-ml") || strings.Count(body, "\r\n") != 2 {
+		t.Errorf("alice's export from the cache: %d\n%s", rec.Code, body)
+	}
+	if rec := s.do("GET", "/api/v1/billing/2026-01/teams/team-a/report.json", "alice"); rec.Code != http.StatusNotFound {
+		t.Errorf("alice, team-a, from the cache: %d, want 404", rec.Code)
+	}
+}
+
+// failingStore fails every list.
+type failingStore struct{ billing.Memory }
+
+func (*failingStore) List(context.Context, billing.Query) ([]billing.Record, error) {
+	return nil, errors.New("store down")
+}
+
+// TestBillingPageChecksBeforeReading: another team is 404, and a user without
+// a team gets the page saying so, before any read of the records.
+func TestBillingPageChecksBeforeReading(t *testing.T) {
+	t.Parallel()
+	s, _ := newBillingServer(t)
+	s.srv.billing = &failingStore{}
+	if rec := s.do("GET", "/billing?team=team-a", "alice"); rec.Code != http.StatusNotFound {
+		t.Errorf("alice, team-a: %d, want 404 before any read", rec.Code)
+	}
+	if rec := s.do("GET", "/billing", "mallory"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "No team of yours") {
+		t.Errorf("mallory: %d, want the page without a team", rec.Code)
+	}
+	if rec := s.do("GET", "/billing", "alice"); rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("alice, her team, store down: %d, want 503", rec.Code)
+	}
+}
+
+// TestBillingAdminNeverHasNoTeam: an administrator on /billing in a month
+// without records gets the empty report, not "No team of yours"; the Admin
+// view's page carries the Admin tabs, its Billing tab current.
+func TestBillingAdminNeverHasNoTeam(t *testing.T) {
+	t.Parallel()
+	s, _ := newBillingServer(t)
+	body := s.do("GET", "/billing?month=2025-12", "root").Body.String()
+	if strings.Contains(body, "No team of yours") || !strings.Contains(body, "Nothing was reserved in this month.") {
+		t.Errorf("root, an empty month:\n%s", body)
+	}
+	body = s.do("GET", "/admin/billing", "root").Body.String()
+	if !strings.Contains(body, `<a class="pf-v6-c-tabs__link" href="/admin/billing" aria-current="page">`) {
+		t.Error("/admin/billing does not show its Admin tab as current")
+	}
+}
+
+// TestBillingExportRefusesAPartialFile: an access review that fails makes the
+// user's interval export 503, never a file without that namespace.
+func TestBillingExportRefusesAPartialFile(t *testing.T) {
+	t.Parallel()
+	s, _ := newBillingServer(t)
+	if rec := s.do("GET", "/billing?group=pool", "alice"); rec.Code != http.StatusOK { // caches the listing
+		t.Fatalf("page: %d", rec.Code)
+	}
+	s.sar.mu.Lock()
+	s.sar.failNamespaces = []string{"team-c"}
+	s.sar.mu.Unlock()
+	if rec := s.do("GET", "/api/v1/billing/2026-01/teams/team-b/intervals.csv", "alice"); rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("a failed review: %d, want 503", rec.Code)
+	}
+}
+
+// TestAdminPoolsCardWeightOnSlicedPool: a card-hour weight on a Sliced pool
+// (set with oc) is shown, marked as not applying to sliced hours.
+func TestAdminPoolsCardWeightOnSlicedPool(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	w := v1alpha1.PriceWeight{From: metav1.NewTime(time.Date(2025, 7, 1, 0, 0, 0, 0, time.UTC)), CostPerCardHour: "6"}
+	s.kube.mu.Lock()
+	s.kube.gpuPools[0].Spec.Pricing = []v1alpha1.PriceWeight{w}
+	s.kube.gpuPools[0].Status.AppliedPricing = []v1alpha1.AppliedPriceWeight{{PriceWeight: w, EffectiveFrom: w.From}}
+	s.kube.mu.Unlock()
+	body := s.do("GET", "/admin/pools", "root").Body.String()
+	for _, want := range []string{"6 per card-hour: does not apply to sliced hours", "card-hour weight: does not apply to sliced hours"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the pools page lacks %q", want)
 		}
 	}
 }

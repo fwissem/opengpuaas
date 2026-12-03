@@ -59,17 +59,30 @@ func TestBillingReportAndExport(t *testing.T) {
 }
 
 // TestBillingReportDenied: alice, who has no access to a namespace of another
-// team, gets 404 for that team's report and files.
+// team, gets 404 for that team's report and files; an administrator gets the
+// same paths (the positive control: the 404s are alice's refusal, not a bad
+// path or month).
 func TestBillingReportDenied(t *testing.T) {
 	ns := newTestNamespace(t, "billing-denied")
 	labelTeam(t, ns)
 	host := portalHost(t)
 	oauth := discoverOAuth(t)
-	alice := portalLogin(t, host, ingressTransport(t, host, oauth), oauth, testUser, userPassword(t))
+	tr := ingressTransport(t, host, oauth)
+	password := userPassword(t)
+	alice := portalLogin(t, host, tr, oauth, testUser, password)
 	base := "/api/v1/billing/" + billing.MonthOf(time.Now()).String() + "/teams/" + url.PathEscape(testTeamOf(t, ns))
-	for _, p := range []string{base, base + "/report.csv", base + "/intervals.json"} {
+	paths := []string{base, base + "/report.csv", base + "/intervals.json"}
+	for _, p := range paths {
 		if code, _, _, err := portalDo(alice, http.MethodGet, host, p, nil); err != nil || code != http.StatusNotFound {
 			t.Errorf("GET %s as %s: %d (%v), want 404", p, testUser, code, err)
 		}
+	}
+	bindPortalAdmin(t)
+	admin := portalLogin(t, host, tr, oauth, adminTestUser, password)
+	for _, p := range paths {
+		poll(t, 2*time.Minute, "GET "+p+" as "+adminTestUser, func(context.Context) (bool, string) {
+			code, _, _, err := portalDo(admin, http.MethodGet, host, p, nil)
+			return err == nil && code == http.StatusOK, fmt.Sprintf("%d (%v)", code, err)
+		})
 	}
 }

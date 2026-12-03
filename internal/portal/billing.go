@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/fwissem/opengpuaas/internal/auth"
@@ -50,44 +51,82 @@ const (
 type billingCache struct {
 	mu     sync.Mutex
 	months map[billing.Month]cachedRecords
+	// flight merges the concurrent reads of one month.
+	flight singleflight.Group
 }
 
+// cachedRecords are a month's records, read at at and reused until expires,
+// set when they are stored: the TTL of the month as it was then.
 type cachedRecords struct {
-	records []billing.Record
-	at      time.Time
+	records     []billing.Record
+	at, expires time.Time
 }
 
-// monthRecords returns the records with an interval in m, from the cache
-// while they are fresh. The records are shared: callers only read them.
-func (s *Server) monthRecords(ctx context.Context, m billing.Month) ([]billing.Record, error) {
-	now := s.now()
+// fresh returns the stored records of m while they have not expired at now.
+func (c *billingCache) fresh(m billing.Month, now time.Time) ([]billing.Record, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	got, ok := c.months[m]
+	if !ok || now.Before(got.at) || !now.Before(got.expires) {
+		return nil, false
+	}
+	return got.records, true
+}
+
+// store keeps the records of m read at now, 60 s for the month of now and
+// 10 minutes for a past one, and drops what has expired.
+func (c *billingCache) store(m billing.Month, rs []billing.Record, now time.Time) {
 	ttl := billingCachePast
 	if m == billing.MonthOf(now) {
 		ttl = billingCacheCurrent
-	}
-	c := &s.billingRecords
-	c.mu.Lock()
-	got, ok := c.months[m]
-	c.mu.Unlock()
-	if ok && now.Sub(got.at) >= 0 && now.Sub(got.at) < ttl {
-		return got.records, nil
-	}
-	rs, err := s.billing.List(ctx, billing.Query{Month: &m})
-	if err != nil {
-		return nil, err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.months == nil {
 		c.months = map[billing.Month]cachedRecords{}
 	}
-	for k, v := range c.months { // bounded: what is older than any TTL goes
-		if now.Sub(v.at) >= billingCachePast {
+	for k, v := range c.months {
+		if !now.Before(v.expires) {
 			delete(c.months, k)
 		}
 	}
-	c.months[m] = cachedRecords{records: rs, at: now}
-	return rs, nil
+	c.months[m] = cachedRecords{records: rs, at: now, expires: now.Add(ttl)}
+}
+
+// monthRecords returns the records with an interval in m, from the cache
+// while they are fresh; concurrent misses of a month share one read. The
+// records are shared: callers only read them.
+func (s *Server) monthRecords(ctx context.Context, m billing.Month) ([]billing.Record, error) {
+	c := &s.billingRecords
+	if rs, ok := c.fresh(m, s.now()); ok {
+		return rs, nil
+	}
+	ch := c.flight.DoChan(m.String(), func() (any, error) {
+		// Look again: a read that ended just before may have stored it.
+		if rs, ok := c.fresh(m, s.now()); ok {
+			return rs, nil
+		}
+		// The shared read runs detached from the first caller's end, bounded
+		// on its own (as the namespace listing).
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.RequestTimeout)
+		defer cancel()
+		rs, err := s.billing.List(fctx, billing.Query{Month: &m})
+		if err != nil {
+			return nil, err
+		}
+		c.store(m, rs, s.now())
+		return rs, nil
+	})
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		rs, _ := res.Val.([]billing.Record)
+		return rs, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // billingCaller is who reads the figures and what they may read (design
@@ -152,15 +191,32 @@ func (s *Server) billingCaller(w http.ResponseWriter, r *http.Request) (billingC
 }
 
 // exportable are the namespaces whose intervals a user may export: listed
-// for them, and where they may list reservations.
-func (s *Server) exportable(r *http.Request, c billingCaller) map[string]bool {
+// for them, and where they may list reservations (cached access reviews). A
+// review that fails is an error, never a silent "no": a finance file must
+// not be partial.
+func (s *Server) exportable(r *http.Request, c billingCaller) (map[string]bool, error) {
 	out := map[string]bool{}
 	for _, n := range c.listed {
-		if s.canListAssignments(r, c.id, n.Name) {
+		ok, err := s.checker.Can(r.Context(), c.id, verbList, auth.APIGroup, resourceAssignments, n.Name, "")
+		if err != nil {
+			return nil, fmt.Errorf("access review in namespace %s: %w", n.Name, err)
+		}
+		if ok {
 			out[n.Name] = true
 		}
 	}
-	return out
+	return out, nil
+}
+
+// exportableOr503 is exportable, or the 503 answer.
+func (s *Server) exportableOr503(w http.ResponseWriter, r *http.Request, c billingCaller) (map[string]bool, bool) {
+	out, err := s.exportable(r, c)
+	if err != nil {
+		s.log.Error("the billing export's access reviews failed", "user", c.id.User, "error", err)
+		s.refuseUnavailable(w, r)
+		return nil, false
+	}
+	return out, true
 }
 
 // retentionOf reads billingRetentionMonths of the policy parameters as the
@@ -184,7 +240,13 @@ func retentionOf(params map[string]string) (months int, problem string) {
 // billingMonths are the current month and the oldest within retention: the
 // keeper deletes the records whose last interval ended before the oldest.
 func (s *Server) billingMonths(ctx context.Context) (cur, oldest billing.Month) {
-	months, _ := retentionOf(s.paramsOrNil(s.readParams(ctx)))
+	params, err := s.readParams(ctx)
+	if err != nil {
+		params = nil
+		s.log.Warn("the policy parameters cannot be read: the billing retention is not known, the default is used",
+			"months", billing.DefaultRetentionMonths, "error", err)
+	}
+	months, _ := retentionOf(params)
 	cur = billing.MonthOf(s.now())
 	return cur, billing.MonthOf(cur.Start().AddDate(0, -months, 0))
 }
@@ -281,7 +343,9 @@ func (s *Server) handleBillingTeam(f billingFile) http.HandlerFunc {
 		if f.intervals {
 			var allowed map[string]bool
 			if !c.admin {
-				allowed = s.exportable(r, c)
+				if allowed, ok = s.exportableOr503(w, r, c); !ok {
+					return
+				}
 			}
 			var rows []billing.Row
 			for _, row := range billing.Rows(rs, m, now) {
@@ -444,37 +508,43 @@ func (s *Server) billingPage(w http.ResponseWriter, r *http.Request, adminView b
 	if !ok {
 		return
 	}
+	// The filter follows the caller, not the route (the route already
+	// requires an administrator).
+	if adminView && !c.admin {
+		s.refuseNotFound(w, r)
+		return
+	}
 	q := r.URL.Query()
 	now := s.now()
 	cur, oldest := s.billingMonths(r.Context())
 	m, ok := s.billingMonth(r.Context(), cmp.Or(q.Get("month"), cur.String()))
-	if !ok {
+	team := q.Get("team")
+	if !ok || !adminView && team != "" && (len(validation.IsValidLabelValue(team)) > 0 || !c.sees(team)) {
 		s.refuseNotFound(w, r)
+		return
+	}
+	page := &billingPage{Admin: adminView, Month: m.String(), Current: m == cur, AsOf: now.UTC().Format(timeFormat),
+		AdminLink: c.admin && !adminView}
+	// A user without a team: nothing to read.
+	if !adminView && !c.admin && len(c.teams) == 0 {
+		page.NoTeam = true
+		s.renderBilling(w, r, c, page)
 		return
 	}
 	rs, ok := s.billingRecordsOf(w, r, m)
 	if !ok {
 		return
 	}
-	page := &billingPage{Admin: adminView, Month: m.String(), Current: m == cur, AsOf: now.UTC().Format(timeFormat),
-		AdminLink: c.admin && !adminView}
 	for x := cur; !x.Start().Before(oldest.Start()); x = x.Prev() {
 		page.Months = append(page.Months, x.String())
 	}
-	byTeam := billing.Figures(rs, m, now, func(k billing.Key) billing.Key { return billing.Key{Team: k.Team} })
-	team := ""
 	if !adminView {
 		page.Teams = c.teams
 		if c.admin {
 			page.Teams = nil
-			for _, l := range byTeam {
+			for _, l := range billing.Figures(rs, m, now, func(k billing.Key) billing.Key { return billing.Key{Team: k.Team} }) {
 				page.Teams = append(page.Teams, l.Team)
 			}
-		}
-		team = q.Get("team")
-		if team != "" && (len(validation.IsValidLabelValue(team)) > 0 || !c.sees(team)) {
-			s.refuseNotFound(w, r)
-			return
 		}
 		if team == "" && len(page.Teams) > 0 {
 			team = page.Teams[0]
@@ -482,7 +552,7 @@ func (s *Server) billingPage(w http.ResponseWriter, r *http.Request, adminView b
 		if team != "" && !slices.Contains(page.Teams, team) {
 			page.Teams = append(page.Teams, team) // an administrator's team with no figure this month
 		}
-		page.Team, page.NoTeam = team, team == ""
+		page.Team = team
 		page.Base = "/api/v1/billing/" + m.String() + "/teams/" + url.PathEscape(team)
 	} else {
 		page.Base = "/api/v1/billing/" + m.String()
@@ -508,51 +578,53 @@ func (s *Server) billingPage(w http.ResponseWriter, r *http.Request, adminView b
 	if page.OrgColumn || page.TeamColumn {
 		page.KeyColumns = 2
 	}
-	if !page.NoTeam {
-		var exportable map[string]bool
-		if !c.admin && page.Group == groupNamespace {
-			exportable = s.exportable(r, c)
-		}
-		for _, l := range billing.Figures(rs, m, now, groupKey(page.Group, !adminView, page.OrgColumn)) {
-			if !adminView && l.Team != team {
-				continue
-			}
-			page.Count++
-			if len(page.Lines) == adminTableCap {
-				continue
-			}
-			v := lineView(l, keyText(page.Group, l.Key))
-			v.FiguresOnly = exportable != nil && !exportable[l.Namespace]
-			page.Lines = append(page.Lines, v)
-		}
-		page.More = page.Count - len(page.Lines)
-		total := billing.Figures(rs, m, now, func(k billing.Key) billing.Key {
-			if adminView {
-				return billing.Key{}
-			}
-			return billing.Key{Team: k.Team}
-		})
-		if i := slices.IndexFunc(total, func(l billing.Line) bool { return l.Team == team }); i >= 0 {
-			v := lineView(total[i], "")
-			page.Total = &v
-			if total[i].UnpricedByteSeconds.Sign() > 0 {
-				page.Unpriced = billing.Decimal(total[i].UnpricedGBHours())
-			}
+	var exportable map[string]bool
+	if !c.admin && page.Group == groupNamespace {
+		if exportable, ok = s.exportableOr503(w, r, c); !ok {
+			return
 		}
 	}
-	var data pageData
-	if adminView {
+	for _, l := range billing.Figures(rs, m, now, groupKey(page.Group, !adminView, page.OrgColumn)) {
+		if !adminView && l.Team != team {
+			continue
+		}
+		page.Count++
+		if len(page.Lines) == adminTableCap {
+			continue
+		}
+		v := lineView(l, keyText(page.Group, l.Key))
+		v.FiguresOnly = exportable != nil && !exportable[l.Namespace]
+		page.Lines = append(page.Lines, v)
+	}
+	page.More = page.Count - len(page.Lines)
+	total := billing.Figures(rs, m, now, func(k billing.Key) billing.Key {
+		if adminView {
+			return billing.Key{}
+		}
+		return billing.Key{Team: k.Team}
+	})
+	if i := slices.IndexFunc(total, func(l billing.Line) bool { return l.Team == team }); i >= 0 {
+		v := lineView(total[i], "")
+		page.Total = &v
+		if total[i].UnpricedByteSeconds.Sign() > 0 {
+			page.Unpriced = billing.Decimal(total[i].UnpricedGBHours())
+		}
+	}
+	s.renderBilling(w, r, c, page)
+}
+
+// renderBilling renders the report page: /billing under the Billing entry
+// of the navigation, or /admin/billing under the Admin view's Billing tab.
+func (s *Server) renderBilling(w http.ResponseWriter, r *http.Request, c billingCaller, page *billingPage) {
+	name, data := "billing", s.basePage(r, c.id, "billing")
+	if page.Admin {
+		var ok bool
 		if data, ok = s.adminPage(w, r, c.id, "billing"); !ok {
 			return
 		}
-	} else {
-		data = s.basePage(r, c.id, "billing")
-	}
-	data.Billing = page
-	name := "billing"
-	if adminView {
 		name = "admin_billing"
 	}
+	data.Billing = page
 	s.render(w, r, name, data)
 }
 
