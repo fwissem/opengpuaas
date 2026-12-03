@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -413,6 +414,76 @@ func TestAssignReadsPolicyParametersOnce(t *testing.T) {
 	s.kube.mu.Unlock()
 	if teamLists != 1 {
 		t.Errorf("POST /assign listed the GPUTeams %d times, want 1", teamLists)
+	}
+}
+
+// TestEndsInChip (step 10a): the "Ends in" chip of My namespaces and of the
+// Admin table appears only while Reserved with less than 3 days left, and is
+// gold only when less than 25 % of the reservation's own span is left; a New
+// or Pending reservation is never "expiring". The API's expiring keeps its
+// one-hour window but is false unless Reserved.
+func TestEndsInChip(t *testing.T) {
+	t.Parallel()
+	const name = "res"
+	tests := []struct {
+		name             string
+		phase            v1alpha1.GPUReservationPhase
+		created, expires time.Duration // from now
+		chip             string        // "" for no "Ends in" chip
+		apiExpiring      bool
+	}{
+		{name: "new 30 min reservation pending", phase: v1alpha1.PhasePending, expires: 30 * time.Minute},
+		{name: "new 30 min reservation without a phase", phase: "", expires: 30 * time.Minute},
+		{name: "reserved with 2 days left", phase: v1alpha1.PhaseReserved, created: -24 * time.Hour, expires: 52 * time.Hour,
+			chip: `<span class="label">Ends in 2 d 4 h</span>`},
+		{name: "reserved new 2 hour reservation", phase: v1alpha1.PhaseReserved, created: -time.Minute, expires: 119 * time.Minute,
+			chip: `<span class="label">Ends in 1 h 59 min</span>`},
+		{name: "reserved with 10 percent of a 1 hour span left", phase: v1alpha1.PhaseReserved, created: -54 * time.Minute, expires: 6 * time.Minute,
+			chip: `<span class="label label-yellow">Ends in 6 min</span>`, apiExpiring: true},
+		{name: "reserved with 30 min of a 10 hour span left", phase: v1alpha1.PhaseReserved, created: -570 * time.Minute, expires: 30 * time.Minute,
+			chip: `<span class="label label-yellow">Ends in 30 min</span>`, apiExpiring: true},
+		{name: "reserved with a third of its span left", phase: v1alpha1.PhaseReserved, created: -time.Hour, expires: 30 * time.Minute,
+			chip: `<span class="label">Ends in 30 min</span>`, apiExpiring: true},
+		{name: "reserved with 5 days left", phase: v1alpha1.PhaseReserved, created: -time.Hour, expires: 5 * 24 * time.Hour},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := newAdminServer(t)
+			now := s.clk.Now()
+			ga := reservedAssignment("team-b", name, now.Add(tt.created), now.Add(tt.expires))
+			ga.Status.Phase = tt.phase
+			s.kube.put(ga)
+
+			page := assignmentOf(t, s.do("GET", "/namespaces", "alice").Body.String(), "team-b", name)
+			admin := s.do("GET", "/admin", "root").Body.String()
+			start := strings.Index(admin, `<tr id="team-b/`+name+`">`)
+			if start < 0 {
+				t.Fatal("no row on the Admin page")
+			}
+			row := admin[start:]
+			row = row[:strings.Index(row, "</tr>")]
+			for where, html := range map[string]string{"My namespaces": page, "Admin": row} {
+				if strings.Contains(html, "expiring") {
+					t.Errorf("%s shows \"expiring\"", where)
+				}
+				if tt.chip == "" && strings.Contains(html, "Ends in") {
+					t.Errorf("%s shows an \"Ends in\" chip", where)
+				}
+				if tt.chip != "" && !strings.Contains(html, tt.chip) {
+					t.Errorf("%s lacks %s", where, tt.chip)
+				}
+			}
+
+			rec := s.do("GET", "/api/v1/namespaces/team-b/assignments", "alice")
+			var got NamespaceView
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || len(got.Assignments) != 1 {
+				t.Fatalf("API: %v %s", err, rec.Body.String())
+			}
+			if got.Assignments[0].Expiring != tt.apiExpiring {
+				t.Errorf("API expiring = %t, want %t", got.Assignments[0].Expiring, tt.apiExpiring)
+			}
+		})
 	}
 }
 
