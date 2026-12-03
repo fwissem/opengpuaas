@@ -1,0 +1,282 @@
+package billing
+
+import (
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+)
+
+var t0 = time.Date(2026, time.December, 3, 10, 0, 0, 0, time.UTC)
+
+func weight(t *testing.T, s string) *Weight {
+	t.Helper()
+	w, err := ParseWeight(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &w
+}
+
+func i64(v int64) *int64 { return &v }
+
+const gi = int64(1) << 30
+
+func redAttrs() Attrs {
+	return Attrs{Team: "red", Organisation: "north", Level: "default", Kind: v1alpha1.KindTimed}
+}
+
+func newRecord() Record {
+	return Record{UID: "uid-1", Namespace: "ns-a", Name: "r1", Pool: "gpu-a", Model: "SIM-A", Memory: 20 * gi, QuotaTeam: "red"}
+}
+
+// holding is the reservation Reserved since start, seen at now.
+func holding(start, now time.Time, a Attrs) Observation {
+	return Observation{Now: now, Holding: true, HeldSince: start, Attrs: a, AttrsKnown: true, GPUSeconds: i64(7)}
+}
+
+// next applies Next and checks that applying it again changes nothing.
+func next(t *testing.T, r Record, o Observation) (Record, bool) {
+	t.Helper()
+	got, changed := Next(r, o)
+	again, changedAgain := Next(got, o)
+	if changedAgain || !reflect.DeepEqual(again, got) {
+		t.Fatalf("Next is not idempotent:\nonce  %+v\ntwice %+v", got, again)
+	}
+	return got, changed
+}
+
+// opened is a record with one interval open since t0 with redAttrs.
+func opened(t *testing.T) Record {
+	t.Helper()
+	r, _ := next(t, newRecord(), holding(t0, t0.Add(time.Minute), redAttrs()))
+	return r
+}
+
+func TestNextOpensAtHeldSince(t *testing.T) {
+	r, changed := next(t, newRecord(), holding(t0, t0.Add(5*time.Minute), redAttrs()))
+	if !changed || len(r.Intervals) != 1 {
+		t.Fatalf("changed %v, intervals %+v", changed, r.Intervals)
+	}
+	iv := r.Intervals[0]
+	if !iv.Start.Equal(t0) || !iv.End.IsZero() || iv.Attrs != redAttrs() || iv.GPUSecondsAtStart == nil || *iv.GPUSecondsAtStart != 7 {
+		t.Errorf("opened interval %+v", iv)
+	}
+}
+
+func TestNextOpensNothing(t *testing.T) {
+	unknown := holding(t0, t0.Add(time.Minute), redAttrs())
+	unknown.AttrsKnown = false
+	for name, o := range map[string]Observation{
+		"not holding":        {Now: t0, HeldSince: t0, Attrs: redAttrs(), AttrsKnown: true},
+		"attributes unknown": unknown,
+		"no stored time":     {Now: t0, Holding: true, Attrs: redAttrs(), AttrsKnown: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if r, changed := next(t, newRecord(), o); changed || len(r.Intervals) != 0 {
+				t.Errorf("changed %v, intervals %+v", changed, r.Intervals)
+			}
+		})
+	}
+}
+
+func TestNextSplits(t *testing.T) {
+	now := t0.Add(2 * time.Hour)
+	kindAt := t0.Add(30 * time.Minute)
+	priceAt := t0.Add(time.Hour)
+	for _, tc := range []struct {
+		name   string
+		change func(*Observation)
+		at     time.Time
+		reason string
+	}{
+		{"team at the observation", func(o *Observation) { o.Attrs.Team = "blue" }, now, v1alpha1.UsageCloseTeamChanged},
+		{"organisation at the observation", func(o *Observation) { o.Attrs.Organisation = "south" }, now, v1alpha1.UsageCloseOrganisationChanged},
+		{"organisation key switched off", func(o *Observation) { o.Attrs.Organisation = "" }, now, v1alpha1.UsageCloseOrganisationChanged},
+		{"level at the observation", func(o *Observation) { o.Attrs.Level = "gold" }, now, v1alpha1.UsageCloseLevelChanged},
+		{"kind at KindSince", func(o *Observation) { o.Attrs.Kind, o.KindSince = v1alpha1.KindLifetime, kindAt }, kindAt, v1alpha1.UsageCloseKindChanged},
+		{"kind without a time at the observation", func(o *Observation) { o.Attrs.Kind = v1alpha1.KindLifetime }, now, v1alpha1.UsageCloseKindChanged},
+		{"weights at their effective time", func(o *Observation) {
+			o.Attrs.Weights = Weights{PerGBHour: weight(t, "0.5"), From: priceAt}
+		}, priceAt, v1alpha1.UsageClosePriceChanged},
+		{"a weight value at its effective time", func(o *Observation) {
+			o.Attrs.Weights = Weights{PerCardHour: weight(t, "2"), From: priceAt}
+		}, priceAt, v1alpha1.UsageClosePriceChanged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := holding(t0, now.Add(400*time.Millisecond), redAttrs())
+			tc.change(&o)
+			r, changed := next(t, opened(t), o)
+			if !changed || len(r.Intervals) != 2 {
+				t.Fatalf("changed %v, intervals %+v", changed, r.Intervals)
+			}
+			first, second := r.Intervals[0], r.Intervals[1]
+			if !first.Start.Equal(t0) || !first.End.Equal(tc.at) || first.CloseReason != tc.reason || first.Attrs != redAttrs() {
+				t.Errorf("closed interval %+v, want end %v reason %s", first, tc.at, tc.reason)
+			}
+			if !second.Start.Equal(tc.at) || !second.End.IsZero() || !sameAttrs(second.Attrs, o.Attrs) || second.CloseReason != "" {
+				t.Errorf("new interval %+v, want start %v attrs %+v", second, tc.at, o.Attrs)
+			}
+			if *first.GPUSecondsAtEnd != 7 || *second.GPUSecondsAtStart != 7 {
+				t.Errorf("gpu seconds not carried over: %+v %+v", first, second)
+			}
+		})
+	}
+}
+
+func TestNextSplitEdges(t *testing.T) {
+	now := t0.Add(2 * time.Hour)
+	t.Run("weights effective before the start change the open interval in place", func(t *testing.T) {
+		o := holding(t0, now, redAttrs())
+		o.Attrs.Weights = Weights{PerGBHour: weight(t, "0.5"), From: t0.Add(-time.Hour)}
+		r, changed := next(t, opened(t), o)
+		if !changed || len(r.Intervals) != 1 || !sameAttrs(r.Intervals[0].Attrs, o.Attrs) || !r.Intervals[0].Start.Equal(t0) {
+			t.Fatalf("changed %v, intervals %+v", changed, r.Intervals)
+		}
+	})
+	t.Run("two changes split in time order", func(t *testing.T) {
+		o := holding(t0, now, redAttrs())
+		o.Attrs.Team = "blue"
+		o.Attrs.Weights = Weights{PerGBHour: weight(t, "0.5"), From: t0.Add(time.Hour)}
+		r, _ := next(t, opened(t), o)
+		if len(r.Intervals) != 3 {
+			t.Fatalf("intervals %+v", r.Intervals)
+		}
+		price, team := r.Intervals[0], r.Intervals[1]
+		if !price.End.Equal(t0.Add(time.Hour)) || price.CloseReason != v1alpha1.UsageClosePriceChanged || price.Weights.PerGBHour != nil {
+			t.Errorf("first %+v", price)
+		}
+		if team.Team != "red" || team.Weights.PerGBHour == nil || !team.End.Equal(now) || team.CloseReason != v1alpha1.UsageCloseTeamChanged {
+			t.Errorf("second %+v", team)
+		}
+		if last := r.Intervals[2]; last.Team != "blue" || !last.Start.Equal(now) {
+			t.Errorf("third %+v", last)
+		}
+	})
+	t.Run("no split while the attributes are unknown", func(t *testing.T) {
+		o := holding(t0, now, redAttrs())
+		o.Attrs.Team, o.AttrsKnown = "", false
+		if r, changed := next(t, opened(t), o); changed || len(r.Intervals) != 1 {
+			t.Fatalf("changed %v, intervals %+v", changed, r.Intervals)
+		}
+	})
+	t.Run("same attributes, nothing to write", func(t *testing.T) {
+		if _, changed := next(t, opened(t), holding(t0, now, redAttrs())); changed {
+			t.Fatal("changed")
+		}
+	})
+}
+
+func TestNextCloses(t *testing.T) {
+	end := t0.Add(3 * time.Hour)
+	released := Observation{Now: end.Add(time.Second), HeldSince: end, Released: true, GPUSeconds: i64(99)}
+	r, changed := next(t, opened(t), released)
+	if !changed || len(r.Intervals) != 1 {
+		t.Fatalf("changed %v, intervals %+v", changed, r.Intervals)
+	}
+	closed := r.Intervals[0]
+	if !closed.End.Equal(end) || closed.CloseReason != v1alpha1.UsageCloseReleased || *closed.GPUSecondsAtEnd != 99 || r.EndReason != "" {
+		t.Fatalf("closed %+v, end reason %q", closed, r.EndReason)
+	}
+
+	// Nothing moves a closed interval: a later end, a stale start.
+	for name, o := range map[string]Observation{
+		"a later end":       {Now: end.Add(time.Hour), HeldSince: end.Add(time.Hour)},
+		"the stale holding": holding(t0, end.Add(time.Hour), redAttrs()),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got, changed := next(t, r, o); changed || !reflect.DeepEqual(got, r) {
+				t.Errorf("changed %v: %+v", changed, got.Intervals)
+			}
+		})
+	}
+
+	// Reserved again: a second interval; the first is untouched.
+	again := end.Add(time.Hour)
+	r2, _ := next(t, r, holding(again, again.Add(time.Minute), redAttrs()))
+	if len(r2.Intervals) != 2 || !reflect.DeepEqual(r2.Intervals[0], closed) || !r2.Intervals[1].Start.Equal(again) {
+		t.Fatalf("intervals %+v", r2.Intervals)
+	}
+
+	t.Run("allocation lost", func(t *testing.T) {
+		lost := Observation{Now: end, HeldSince: end}
+		got, _ := next(t, opened(t), lost)
+		if iv := got.Intervals[0]; !iv.End.Equal(end) || iv.CloseReason != v1alpha1.UsageCloseAllocationLost {
+			t.Errorf("closed %+v", iv)
+		}
+	})
+	t.Run("a stored end before the start is stale", func(t *testing.T) {
+		stale := Observation{Now: end, HeldSince: t0.Add(-time.Hour), Released: true}
+		if got, changed := next(t, opened(t), stale); changed || !got.Intervals[0].End.IsZero() {
+			t.Errorf("changed %v: %+v", changed, got.Intervals)
+		}
+	})
+}
+
+func TestNextEndReasons(t *testing.T) {
+	end := t0.Add(3 * time.Hour)
+	for _, reason := range []string{v1alpha1.UsageEndExpired, v1alpha1.UsageEndIdleReleased, v1alpha1.UsageEndDeleted} {
+		t.Run(reason, func(t *testing.T) {
+			o := Observation{Now: end.Add(time.Minute), HeldSince: end, Released: true, Ending: true, EndReason: reason}
+			r, changed := next(t, opened(t), o)
+			if !changed || r.EndReason != reason || !r.Intervals[0].End.Equal(end) || r.Intervals[0].CloseReason != v1alpha1.UsageCloseReleased {
+				t.Fatalf("changed %v, record %+v", changed, r)
+			}
+			// An ended record is final.
+			if got, changed := Next(r, holding(end.Add(time.Hour), end.Add(2*time.Hour), redAttrs())); changed || !reflect.DeepEqual(got, r) {
+				t.Errorf("an ended record changed: %+v", got)
+			}
+		})
+	}
+	t.Run("orphan closed at the observation", func(t *testing.T) {
+		now := end.Add(1500 * time.Millisecond)
+		r, _ := next(t, opened(t), Observation{Now: now, Ending: true, EndReason: v1alpha1.UsageEndOrphaned})
+		iv := r.Intervals[0]
+		if r.EndReason != v1alpha1.UsageEndOrphaned || !iv.End.Equal(end.Add(time.Second)) || iv.CloseReason != v1alpha1.UsageCloseOrphaned {
+			t.Errorf("record %+v", r)
+		}
+	})
+	t.Run("ending with no interval", func(t *testing.T) {
+		r, changed := next(t, newRecord(), Observation{Now: end, Ending: true, EndReason: v1alpha1.UsageEndDeleted})
+		if !changed || r.EndReason != v1alpha1.UsageEndDeleted || len(r.Intervals) != 0 {
+			t.Errorf("record %+v", r)
+		}
+	})
+}
+
+func TestNextIntervalCap(t *testing.T) {
+	full := func(n int, open bool) Record {
+		r := newRecord()
+		for i := range n {
+			start := t0.Add(time.Duration(i) * time.Minute)
+			iv := Interval{Attrs: redAttrs(), Start: start, End: start.Add(30 * time.Second), CloseReason: v1alpha1.UsageCloseAllocationLost}
+			if open && i == n-1 {
+				iv.End, iv.CloseReason = time.Time{}, ""
+			}
+			r.Intervals = append(r.Intervals, iv)
+		}
+		return r
+	}
+	now := t0.Add(10 * time.Hour)
+	blue := holding(t0, now, redAttrs())
+	blue.Attrs.Team = "blue"
+
+	r, changed := next(t, full(MaxIntervals-1, true), blue)
+	if !changed || len(r.Intervals) != MaxIntervals-1 {
+		t.Fatalf("changed %v, %d intervals", changed, len(r.Intervals))
+	}
+	last := r.Intervals[len(r.Intervals)-1]
+	if last.Team != "red" || !last.End.IsZero() || last.CloseReason != v1alpha1.UsageCloseSplitsExhausted {
+		t.Fatalf("open interval %+v", last)
+	}
+	r, _ = next(t, r, Observation{Now: now, HeldSince: now, Released: true})
+	if last := r.Intervals[len(r.Intervals)-1]; !last.End.Equal(now) || last.CloseReason != v1alpha1.UsageCloseSplitsExhausted {
+		t.Errorf("closed %+v", last)
+	}
+
+	r, changed = next(t, full(MaxIntervals, false), holding(now, now, redAttrs()))
+	if changed || len(r.Intervals) != MaxIntervals {
+		t.Errorf("a full record opened an interval: %d", len(r.Intervals))
+	}
+}
