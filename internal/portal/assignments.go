@@ -105,6 +105,8 @@ type AssignmentView struct {
 	// applies to that object only, Renew to that object and spec only.
 	UID        string `json:"uid"`
 	Generation int64  `json:"generation"`
+	// Usage is the GPU use the controller published; nil without figures.
+	Usage *UsageView `json:"usage,omitempty"`
 
 	// For the page only. ResourcePool names the node for a node-local
 	// driver: the Admin page shows it, My namespaces does not.
@@ -509,6 +511,7 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	// Request Lifetime: a Timed reservation at a configured level.
 	v.CanLifetime = writable && !v.Deleting && st.Phase != v1alpha1.PhaseFailed && renewableByTeam(a) &&
 		v.AccessWithdrawn == "" && a.Spec.Kind != v1alpha1.KindLifetime && a.Spec.Approval == nil && timed.Maximum > 0
+	v.Usage = usageOf(a, &v, now)
 	return v
 }
 
@@ -802,6 +805,9 @@ type namespacesPage struct {
 	Namespaces []NamespaceView
 	// AnyWritable tells whether the user may request a GPU somewhere.
 	AnyWritable bool
+	// Releases are the reservations with a release for inactivity
+	// scheduled, warned again at the top of the page.
+	Releases []AssignmentView
 }
 
 func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
@@ -820,8 +826,14 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 	}
 	reads := s.readNamespaces(r.Context(), listed)
 	for _, n := range listed {
-		page.Namespaces = append(page.Namespaces, s.namespaceView(n, levels, cat, reads))
+		v := s.namespaceView(n, levels, cat, reads)
+		page.Namespaces = append(page.Namespaces, v)
 		page.AnyWritable = page.AnyWritable || n.Writable
+		for _, a := range v.Assignments {
+			if a.Usage != nil && a.Usage.Banner != "" {
+				page.Releases = append(page.Releases, a)
+			}
+		}
 	}
 	if page.AnyWritable {
 		s.addTeams(r.Context(), page.Namespaces, keys)
