@@ -11,8 +11,8 @@
 # The cards reserved for whole-card use are not here either: they are the
 # spec.wholeCardOnlyCards of the pool's GPUPool.
 # The controller only reads this ConfigMap (the keys teamLabel,
-# organisationLabel, newPoolsDefault, idleThreshold, levels and the levels'
-# durations).
+# organisationLabel, newPoolsDefault, idleThreshold, idleRelease,
+# idleReleaseDelay, levels and the levels' durations).
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -33,10 +33,20 @@ data:
   # by team. The controller reads it live; no policy does.
   newPoolsDefault: "true"
   # How long a reservation's GPU must go without activity (a peak of 1 % or
-  # more) before its condition Idle turns True, from 1m to 720h. It flags
-  # only: nothing is released. The controller reads it live, and only when it
+  # more) before its condition Idle turns True, from 1m to 720h. The flag
+  # itself releases nothing. The controller reads it live, and only when it
   # runs with an activity source (--activity-source); no policy reads it.
   idleThreshold: 4h
+  # The release of idle Timed reservations: On or Off. On, a Timed
+  # reservation whose GPU had no activity for idleReleaseDelay (2m to 720h;
+  # idleThreshold when that is longer) is released: Expired, deleted, its
+  # pods stopped. Its user is warned a day before (half the delay when that
+  # is shorter): condition IdleReleaseScheduled and a Warning event. An
+  # active Lifetime reservation is never released for inactivity. Off
+  # withdraws every scheduled release. Read live by the controller, with an
+  # activity source only; no policy reads them.
+  idleRelease: "On"
+  idleReleaseDelay: 48h
   # The controller's ServiceAccount: the only identity that removes the
   # release finalizer.
   controllerServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-controller

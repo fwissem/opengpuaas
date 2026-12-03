@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -20,6 +21,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
@@ -42,13 +44,13 @@ const (
 // only writer of the status (applyUsage). Each poll costs four cache lists
 // and one read of the source, whatever the number of reservations.
 type usagePoller struct {
-	reader    client.Reader // the manager's cache
-	source    usage.Source
-	attrs     usage.Attributes
-	interval  time.Duration
-	threshold func() time.Duration
-	changed   chan<- event.GenericEvent
-	now       func() time.Time
+	reader   client.Reader // the manager's cache
+	source   usage.Source
+	attrs    usage.Attributes
+	interval time.Duration
+	settings func() usage.Settings // the live idle settings
+	changed  chan<- event.GenericEvent
+	now      func() time.Time
 
 	// mu guards figures and lastPoll; it is never held across I/O.
 	mu sync.Mutex
@@ -59,9 +61,9 @@ type usagePoller struct {
 }
 
 func newUsagePoller(reader client.Reader, src usage.Source, attrs usage.Attributes, interval time.Duration,
-	threshold func() time.Duration, changed chan<- event.GenericEvent) *usagePoller {
+	settings func() usage.Settings, changed chan<- event.GenericEvent) *usagePoller {
 	return &usagePoller{
-		reader: reader, source: src, attrs: attrs, interval: interval, threshold: threshold, changed: changed,
+		reader: reader, source: src, attrs: attrs, interval: interval, settings: settings, changed: changed,
 		now: time.Now, figures: map[types.UID]usage.Figures{},
 	}
 }
@@ -193,7 +195,7 @@ func (p *usagePoller) poll(ctx context.Context) (err error) {
 	for _, gp := range gps.Items {
 		sizes[gp.Name] = gp.Status.Sizes
 	}
-	threshold := p.threshold()
+	settings := p.settings()
 
 	var due []*v1alpha1.GPUReservation
 	unmatched := 0
@@ -224,8 +226,8 @@ func (p *usagePoller) poll(ctx context.Context) (err error) {
 		}
 		f = f.Fold(rs, ok, window, now, reservedAt(ga))
 		p.figures[ga.UID] = f
-		want, cond := desiredUsage(ga, f, sizes[ga.Spec.Pool], threshold, now)
-		if usageDue(ga, want, cond, now) {
+		want, cond, rel := desiredUsage(ga, f, sizes[ga.Spec.Pool], settings, now)
+		if usageDue(ga, want, cond, now) || rel.Release {
 			due = append(due, ga)
 		}
 	}
@@ -325,12 +327,15 @@ func statusTime(t time.Time) *metav1.Time {
 	return &m
 }
 
-// desiredUsage is the status.usage and the Idle condition the figures give.
-// The hint is the pool's published size that holds the peak (sizes, from
-// GPUPool status.sizes).
+// desiredUsage is the status.usage, the Idle condition and the idle release
+// the figures give under the live settings s. The hint is the pool's
+// published size that holds the peak (sizes, from GPUPool status.sizes).
 func desiredUsage(ga *v1alpha1.GPUReservation, f usage.Figures, sizes []resource.Quantity,
-	threshold time.Duration, now time.Time) (*v1alpha1.GPUReservationUsage, metav1.Condition) {
+	s usage.Settings, now time.Time) (*v1alpha1.GPUReservationUsage, metav1.Condition, usage.Decision) {
+	threshold := s.Threshold
+	rel := desiredRelease(ga, f, s, now)
 	u := &v1alpha1.GPUReservationUsage{
+		ReleaseAt:       statusTime(rel.ReleaseAt),
 		GPUSeconds:      int64(math.Round(f.GPUSeconds)),
 		ObservedSeconds: int64(math.Round(f.ObservedSeconds)),
 		LastActivity:    statusTime(f.LastActivity),
@@ -367,7 +372,127 @@ func desiredUsage(ga *v1alpha1.GPUReservation, f usage.Figures, sizes []resource
 			c.Message = "usage unknown since " + text(f.UnknownSince)
 		}
 	}
-	return u, c
+	return u, c, rel
+}
+
+// desiredRelease is the idle release of a measured reservation
+// (usage.Decide). One already released for inactivity keeps its date: the
+// expiry path deletes it.
+func desiredRelease(ga *v1alpha1.GPUReservation, f usage.Figures, s usage.Settings, now time.Time) usage.Decision {
+	if isIdleReleased(ga) {
+		var at time.Time
+		if u := ga.Status.Usage; u != nil {
+			at = timeOf(u.ReleaseAt)
+		}
+		return usage.Decision{ReleaseAt: at}
+	}
+	return f.Decide(s, releaseCandidate(ga), now)
+}
+
+// releaseCandidate is what the idle release judges of a reservation besides
+// its figures: why it is exempt, its timed expiry, and its stored release
+// date with the time it was first published (when IdleReleaseScheduled
+// turned true, as the API stores it).
+func releaseCandidate(ga *v1alpha1.GPUReservation) usage.Candidate {
+	var c usage.Candidate
+	switch {
+	case reservation.LifetimeActive(ga):
+		c.Exempt = "an active Lifetime reservation is never released for inactivity"
+	case ga.Status.Phase == v1alpha1.PhaseExpired:
+		c.Exempt = "it has expired, and its deletion date applies"
+	case ga.Status.Phase != v1alpha1.PhaseReserved:
+		c.Exempt = "it holds no reserved GPU"
+	}
+	c.ExpiresAt = timeOf(ga.Status.ExpiresAt)
+	if u := ga.Status.Usage; u != nil {
+		c.ReleaseAt = timeOf(u.ReleaseAt)
+	}
+	if cond := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionIdleReleaseScheduled); cond != nil && cond.Status == metav1.ConditionTrue {
+		c.PublishedAt = cond.LastTransitionTime.Truncate(time.Second)
+	}
+	return c
+}
+
+// Event reasons of the idle release.
+const (
+	eventIdleReleaseScheduled = "IdleReleaseScheduled"
+	eventIdleReleaseCancelled = "IdleReleaseCancelled"
+	eventIdleReleased         = "IdleReleased"
+)
+
+// applyIdleRelease sets the IdleReleaseScheduled condition from the
+// decision d made at now: True with the date, and a Warning event when it
+// turns so, while a release is scheduled; False (IdleReleaseCancelled) with
+// why, and a Normal event, when a scheduled one is withdrawn. A reservation
+// never scheduled gets no condition. When d says the stored date has passed,
+// the reservation is released (releaseForInactivity). One already released
+// keeps all as it is.
+func (r *GPUReservationReconciler) applyIdleRelease(ctx context.Context, ga *v1alpha1.GPUReservation, d usage.Decision,
+	f usage.Figures, now time.Time) {
+	if isIdleReleased(ga) {
+		return
+	}
+	text := func(t time.Time) string { return t.UTC().Truncate(time.Second).Format(time.RFC3339) }
+	prev := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionIdleReleaseScheduled)
+	scheduled := prev != nil && prev.Status == metav1.ConditionTrue
+	if d.ReleaseAt.IsZero() {
+		if !scheduled {
+			return
+		}
+		msg := "the release for inactivity is withdrawn: " + d.Why
+		setCondition(ga, v1alpha1.ConditionIdleReleaseScheduled, metav1.ConditionFalse, v1alpha1.ReasonIdleReleaseCancelled, msg)
+		r.recorder.Event(ga, corev1.EventTypeNormal, eventIdleReleaseCancelled, msg)
+		return
+	}
+	msg := fmt.Sprintf("no GPU activity since %s; it will be released at %s unless its GPU is used",
+		text(f.IdleSince), text(d.ReleaseAt))
+	if ga.Spec.Kind == v1alpha1.KindLifetime {
+		msg += "; a Lifetime request is released like a Timed reservation until it is approved and active"
+	}
+	// First published now, on the poller's clock: the notice runs from here.
+	meta.SetStatusCondition(&ga.Status.Conditions, metav1.Condition{
+		Type: v1alpha1.ConditionIdleReleaseScheduled, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonReleaseScheduled,
+		Message: msg, ObservedGeneration: ga.Generation, LastTransitionTime: metav1.NewTime(now),
+	})
+	if !scheduled {
+		r.recorder.Event(ga, corev1.EventTypeWarning, eventIdleReleaseScheduled, msg)
+	}
+	if d.Release {
+		r.releaseForInactivity(ctx, ga, d.ReleaseAt, f.IdleSince, d.Delay)
+	}
+}
+
+// releaseForInactivity sets a reservation whose release date at has passed
+// Expired for inactivity (IdleReleased), its deletion date at that date with
+// no grace added: the expiry path deletes it once the date is read back,
+// and its release stops its pods at once. delay is the release delay in
+// force, for the log.
+func (r *GPUReservationReconciler) releaseForInactivity(ctx context.Context, ga *v1alpha1.GPUReservation, at, idleSince time.Time,
+	delay time.Duration) {
+	ga.Status.Phase = v1alpha1.PhaseExpired
+	ga.Status.DeleteAfter = &metav1.Time{Time: at.Truncate(time.Second)}
+	since := idleSince.UTC().Truncate(time.Second).Format(time.RFC3339)
+	msg := fmt.Sprintf("released for inactivity: no GPU activity since %s; it is deleted now, and the pods still using claim %s are stopped",
+		since, ClaimName(ga.Name))
+	setCondition(ga, v1alpha1.ConditionExpired, metav1.ConditionTrue, v1alpha1.ReasonIdleReleased, msg)
+	r.recorder.Event(ga, corev1.EventTypeNormal, eventIdleReleased, msg)
+	logf.FromContext(ctx).Info("released a reservation for inactivity", "assignment", ga.Name, "namespace", ga.Namespace,
+		"idleSince", since, "releaseAt", at.UTC().Format(time.RFC3339), "idleReleaseDelay", delay.String())
+}
+
+// isIdleReleased reports whether the reservation was released for
+// inactivity: Expired True with reason IdleReleased. It stays so: a renewal
+// does not undo it.
+func isIdleReleased(ga *v1alpha1.GPUReservation) bool {
+	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionExpired)
+	return c != nil && c.Status == metav1.ConditionTrue && c.Reason == v1alpha1.ReasonIdleReleased
+}
+
+// isExpired reports whether the reservation is expired at now: its expiry
+// has passed, or it was released for inactivity.
+func isExpired(ga *v1alpha1.GPUReservation, now time.Time) bool {
+	st := &ga.Status
+	return (st.ExpiresAt != nil && !now.Before(st.ExpiresAt.Time)) || isIdleReleased(ga)
 }
 
 // usageDue reports whether the reservation's status.usage and Idle condition
@@ -385,23 +510,30 @@ func usageDue(ga *v1alpha1.GPUReservation, want *v1alpha1.GPUReservationUsage, c
 	}
 	changed := !equality.Semantic.DeepEqual(stored.PeakGPUPercent, want.PeakGPUPercent) ||
 		!equality.Semantic.DeepEqual(stored.PeakMemory, want.PeakMemory) ||
-		!equality.Semantic.DeepEqual(stored.SuggestedSize, want.SuggestedSize)
+		!equality.Semantic.DeepEqual(stored.SuggestedSize, want.SuggestedSize) ||
+		!equality.Semantic.DeepEqual(stored.ReleaseAt, want.ReleaseAt)
 	return changed || stored.SampledAt == nil || now.Sub(stored.SampledAt.Time) >= usageWritePeriod
 }
 
-// idleThreshold is the live setting idleThreshold; settings stored without
-// one have the default.
-func (r *GPUReservationReconciler) idleThreshold() time.Duration {
-	if d := r.teamPublisher.Settings().IdleThreshold; d > 0 {
-		return d
+// idleSettings are the live idle settings; settings stored without a
+// threshold or a delay have the defaults.
+func (r *GPUReservationReconciler) idleSettings() usage.Settings {
+	s := r.teamPublisher.Settings().Idle
+	if s.Threshold <= 0 {
+		s.Threshold = usage.DefaultThreshold
 	}
-	return usage.DefaultThreshold
+	if s.ReleaseDelay <= 0 {
+		s.ReleaseDelay = usage.DefaultReleaseDelay
+	}
+	return s
 }
 
 // applyUsage writes the poller's figures of a measured reservation into its
-// status, with the Idle condition, when they are due (usageDue). Without a
-// source, or for a reservation that holds no device, it removes both; before
-// the first poll that saw the reservation it changes nothing.
+// status, with the Idle condition and the idle release (applyIdleRelease),
+// when they are due (usageDue) or the release date has passed. Without a
+// source, or for a reservation that holds no device, it removes the figures
+// and both conditions; before the first poll that saw the reservation it
+// changes nothing.
 func (r *GPUReservationReconciler) applyUsage(ctx context.Context, ga *v1alpha1.GPUReservation) {
 	var p *usagePoller
 	if r.usage != nil {
@@ -409,9 +541,15 @@ func (r *GPUReservationReconciler) applyUsage(ctx context.Context, ga *v1alpha1.
 	}
 	if p == nil || !measured(ga) {
 		// No source (any more), or no device: nothing is measured, so no
-		// figure or Idle condition left from before may stand.
+		// figure or Idle condition left from before may stand, and a
+		// scheduled release is withdrawn, its user told so.
+		why := "it holds no reserved GPU"
+		if p == nil {
+			why = "the controller has no activity source, so nothing is measured"
+		}
 		ga.Status.Usage = nil
 		meta.RemoveStatusCondition(&ga.Status.Conditions, v1alpha1.ConditionIdle)
+		r.applyIdleRelease(ctx, ga, usage.Decision{Why: why}, usage.Figures{}, time.Now())
 		return
 	}
 	f, ok := p.get(ga.UID)
@@ -425,10 +563,11 @@ func (r *GPUReservationReconciler) applyUsage(ctx context.Context, ga *v1alpha1.
 		sizes = gp.Status.Sizes
 	}
 	now := p.now()
-	want, cond := desiredUsage(ga, f, sizes, p.threshold(), now)
-	if !usageDue(ga, want, cond, now) {
+	want, cond, rel := desiredUsage(ga, f, sizes, p.settings(), now)
+	if !usageDue(ga, want, cond, now) && !rel.Release {
 		return
 	}
 	ga.Status.Usage = want
 	setCondition(ga, cond.Type, cond.Status, cond.Reason, cond.Message)
+	r.applyIdleRelease(ctx, ga, rel, f, now)
 }

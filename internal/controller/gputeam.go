@@ -67,10 +67,12 @@ type TeamPublisher struct {
 	limit, orgLimit atomic.Int32
 	// readMu serialises readSettings, which the team publisher and, through
 	// NewPoolsDefault, the sizes publisher both call; it guards badKeys,
-	// badDefault, badLevelKey, badLevels and badIdle (the last invalid values
-	// logged, so each is logged once) and the keys-changed notification.
+	// badDefault, badLevelKey, badLevels, badIdle, badRelease and
+	// badReleaseDelay (the last invalid values logged, so each is logged
+	// once) and the keys-changed notification.
 	readMu                                               sync.Mutex
 	badKeys, badDefault, badLevelKey, badLevels, badIdle string
+	badRelease, badReleaseDelay                          string
 	// recorder emits the Warning about an old whole-card key; nil: no event.
 	// oldKeysLogged is the last set of such keys warned of (under readMu).
 	recorder      record.EventRecorder
@@ -102,9 +104,10 @@ type Settings struct {
 	// every extension (7k2).
 	Levels      teams.Levels
 	Reservation reservation.Settings
-	// IdleThreshold is how long without GPU activity flags a reservation
-	// idle (the key idleThreshold).
-	IdleThreshold time.Duration
+	// Idle are the idle settings: the threshold that flags a reservation
+	// idle (the key idleThreshold) and its release (idleRelease,
+	// idleReleaseDelay).
+	Idle usage.Settings
 }
 
 // levelOf is the service level of a namespace with these labels under the
@@ -135,7 +138,7 @@ func NewTeamPublisher(c cache.Cache, writer client.Client, params types.Namespac
 		p.settings.Store(&Settings{
 			Keys:            teams.Keys{Team: teams.DefaultTeamKey, Level: teams.DefaultLevelKey},
 			NewPoolsDefault: true, Levels: teams.DefaultLevels(),
-			IdleThreshold: usage.DefaultThreshold,
+			Idle: usage.DefaultSettings(),
 		})
 	}
 	return p
@@ -162,14 +165,23 @@ func (p *TeamPublisher) inForce() (Settings, bool) {
 
 // Settings returns the settings in force without reading the ConfigMap
 // again: the last valid ones, or the defaults (newPoolsDefault true) before
-// any was read.
+// any was read, with the idle release off: nothing is released until a
+// valid idleRelease (or none, which means On) has been read.
 func (p *TeamPublisher) Settings() Settings {
 	if p != nil {
 		if s := p.settings.Load(); s != nil {
 			return *s
 		}
 	}
-	return Settings{NewPoolsDefault: true, IdleThreshold: usage.DefaultThreshold}
+	return Settings{NewPoolsDefault: true, Idle: idleBeforeRead()}
+}
+
+// idleBeforeRead are the idle settings before the parameters have been read:
+// the defaults with the release off (fail safe).
+func idleBeforeRead() usage.Settings {
+	s := usage.DefaultSettings()
+	s.Release = false
+	return s
 }
 
 // Ready reports whether the first read of the keys has been attempted (Start).
@@ -299,7 +311,7 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	}
 	p.warnOldWholeCardKeys(ctx, cm.Data)
 	newDefault := p.parseNewPoolsDefault(ctx, cm.Data[teams.ParamNewPoolsDefault])
-	idle := p.parseIdleThreshold(ctx, cm.Data[usage.ParamIdleThreshold])
+	idle := p.parseIdle(ctx, cm.Data)
 	team, org := cm.Data[teams.ParamTeamLabel], cm.Data[teams.ParamOrgLabel]
 	k, err := teams.ParseKeys(team, org, "")
 	if err != nil {
@@ -323,18 +335,28 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	k.Level = p.parseLevelKey(ctx, k, cm.Data[teams.ParamLevelLabel], prev.Keys.Level)
 	levels, timed := p.parseLevels(ctx, cm.Data)
 	// Store first: the reconcile the event triggers must read the new keys.
-	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault, Levels: levels, Reservation: timed, IdleThreshold: idle})
-	if old == nil || old.Keys != k || !slices.Equal(old.Levels, levels) ||
-		!maps.Equal(old.Reservation.Timed, timed.Timed) {
+	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault, Levels: levels, Reservation: timed, Idle: idle})
+	keysChanged := old == nil || old.Keys != k || !slices.Equal(old.Levels, levels) ||
+		!maps.Equal(old.Reservation.Timed, timed.Timed)
+	// A changed idle setting schedules or withdraws releases: switched Off,
+	// every scheduled release is withdrawn at once.
+	idleChanged := old != nil && old.Idle != idle
+	if keysChanged || idleChanged {
 		// Every GPUReservation is judged again under the new keys and levels:
 		// the level opens the pools and its maximum bounds every extension.
 		select {
 		case p.keysChanged <- event.GenericEvent{Object: &v1alpha1.GPUReservation{}}:
 		default:
 		}
+	}
+	if keysChanged {
 		logf.FromContext(ctx).Info("team label keys or service levels changed", "team", k.Team, "organisation", k.Org,
 			"level", k.Level, "levels", levels, "previousTeam", prev.Keys.Team, "previousOrganisation", prev.Keys.Org,
 			"previousLevel", prev.Keys.Level, "previousLevels", prev.Levels)
+	}
+	if idleChanged {
+		logf.FromContext(ctx).Info("idle settings changed", "idleThreshold", idle.Threshold.String(),
+			"idleRelease", usage.FormatRelease(idle.Release), "idleReleaseDelay", idle.ReleaseDelay.String())
 	}
 	return true
 }
@@ -426,27 +448,45 @@ func (p *TeamPublisher) parseNewPoolsDefault(ctx context.Context, v string) bool
 	return true
 }
 
-// parseIdleThreshold reads the value of idleThreshold: absent or empty is
-// the default (4h); a value usage.ParseThreshold refuses keeps the last valid
-// one (the default before any), logged once: as an error with an activity
-// source, at debug level without one, which reads nothing.
-func (p *TeamPublisher) parseIdleThreshold(ctx context.Context, v string) time.Duration {
-	d, err := usage.ParseThreshold(v)
-	if err == nil {
-		p.badIdle = ""
-		return d
+// parseIdle reads the idle settings, each key on its own: idleThreshold
+// (4h when absent or empty), idleRelease (On) and idleReleaseDelay (48h). A
+// value the usage package refuses keeps the last valid one (the default
+// before any).
+func (p *TeamPublisher) parseIdle(ctx context.Context, data map[string]string) usage.Settings {
+	keep := p.Settings().Idle
+	return usage.Settings{
+		Threshold: idleValue(ctx, p, usage.ParamIdleThreshold, data[usage.ParamIdleThreshold], usage.ParseThreshold,
+			keep.Threshold, &p.badIdle),
+		Release: idleValue(ctx, p, usage.ParamIdleRelease, data[usage.ParamIdleRelease], usage.ParseRelease,
+			keep.Release, &p.badRelease),
+		ReleaseDelay: idleValue(ctx, p, usage.ParamIdleReleaseDelay, data[usage.ParamIdleReleaseDelay], usage.ParseReleaseDelay,
+			keep.ReleaseDelay, &p.badReleaseDelay),
 	}
-	keep := p.Settings().IdleThreshold
-	if p.badIdle != v {
-		p.badIdle = v
+}
+
+// idleValue parses one idle setting; an invalid value keeps keep, logged once
+// (bad holds the last one logged): as an error with an activity source, at
+// debug level without one, which reads nothing.
+func idleValue[T any](ctx context.Context, p *TeamPublisher, key, v string, parse func(string) (T, error), keep T, bad *string) T {
+	got, err := parse(v)
+	if err == nil {
+		*bad = ""
+		return got
+	}
+	if *bad != v {
+		*bad = v
 		log := logf.FromContext(ctx)
+		value := fmt.Sprint(keep)
+		if on, ok := any(keep).(bool); ok {
+			value = usage.FormatRelease(on) // idleRelease reads On or Off
+		}
 		switch {
 		case !p.measuresIdle:
-			log.V(1).Info("idleThreshold is not valid; no activity source reads it", "error", err.Error())
+			log.V(1).Info("an idle setting is not valid; no activity source reads it", "key", key, "error", err.Error())
 		case p.settings.Load() == nil:
-			log.Error(err, "using the default idleThreshold", "idleThreshold", keep.String())
+			log.Error(err, "using the default of an idle setting (for idleRelease: Off, until a valid value is read)", "key", key, "value", value)
 		default:
-			log.Error(err, "keeping the last valid value of idleThreshold", "idleThreshold", keep.String())
+			log.Error(err, "keeping the last valid value of an idle setting", "key", key, "value", value)
 		}
 	}
 	return keep
