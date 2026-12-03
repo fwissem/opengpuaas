@@ -1,4 +1,7 @@
-//go:build e2e
+//go:build e2e && dynamic
+
+// Dynamic MIG only (decision 26): on static MIG the position preference does
+// not apply.
 
 package e2e
 

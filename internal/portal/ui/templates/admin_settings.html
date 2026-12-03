@@ -4,7 +4,7 @@
   <h1>Admin view</h1>
   <p class="muted">The team label key and the organisation label key in force, and what other keys would change. The portal never writes its own configuration: a cluster administrator applies a change.</p>
 </div>
-{{template "adminnav" .AdminSection}}
+{{template "adminnav" .}}
 {{with .AdminS}}
 <section class="card" id="keys">
   <div class="card-title"><h2>Keys in force</h2></div>
@@ -15,6 +15,28 @@
     <dt>Namespaces with a team</dt><dd>{{.WithTeam}}</dd>
     <dt>Namespaces without a team</dt><dd>{{.WithoutTeam}}</dd>
   </dl>
+</section>
+<section class="card" id="levels">
+  <div class="card-title"><h2>Service levels</h2></div>
+  <p class="muted">A namespace's level opens the pools of that level and of every lower one; the first level opens the default pools. A namespace without a configured level has no GPU access. A pool's level and lifetime limit on the <a href="/admin/pools">Pools</a> page.</p>
+  <dl class="facts">
+    <dt>Level label key</dt><dd>{{if .LevelKey}}<code>{{.LevelKey}}</code>{{else}}levels: off{{end}}</dd>
+    {{if .WithoutLevel}}<dt>Namespaces with a team and no configured level</dt><dd>{{.WithoutLevel}}</dd>{{end}}
+  </dl>
+  {{if .LevelPatch}}<h3>Operator install: the level label key</h3>
+  <pre class="snippet">{{.LevelPatch}}</pre>{{end}}
+  {{if .LevelsProblem}}<div class="alert alert-warning" role="status">{{.LevelsProblem}}</div>{{else}}
+  <table class="table">
+    <thead><tr><th scope="col">Level, lowest first</th><th scope="col">Timed default</th><th scope="col">Timed maximum</th><th scope="col" class="num">Namespaces</th></tr></thead>
+    <tbody>{{range .Levels}}<tr><th scope="row">{{.Name}}</th><td>{{.Default}}</td><td>{{.Maximum}}</td><td class="num">{{.Namespaces}}</td></tr>{{end}}</tbody>
+  </table>
+  <p class="muted">The portal never writes these settings: a cluster administrator edits the command below (the list replaces the whole list) and runs it. Lowering a maximum keeps the end date of every running reservation; it applies to new requests and extensions.</p>
+  <h3>Operator install: the levels</h3>
+  <pre class="snippet">{{.LevelsPatch}}</pre>
+  <h3>Kustomize install</h3>
+  <p class="muted">In the data of the policy parameters ConfigMap in your overlay's patch, then apply the overlay:</p>
+  <pre class="snippet">{{.LevelsOverlay}}</pre>
+  {{end}}
 </section>
 <section class="card" id="new-pools">
   <div class="card-title"><h2>New pools</h2></div>
@@ -63,6 +85,10 @@
     <div class="field">
       <label for="org">Organisation label key</label>
       <input type="text" id="org" name="org" value="{{.CandOrg}}" size="40" maxlength="317">
+    </div>
+    <div class="field">
+      <label for="level">Level label key</label>
+      <input type="text" id="level" name="level" value="{{.CandLevel}}" size="40" maxlength="317">
     </div>
     <button type="submit" class="btn btn-secondary">Preview</button>
   </form>

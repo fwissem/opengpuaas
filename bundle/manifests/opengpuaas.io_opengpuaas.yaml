@@ -112,6 +112,13 @@ spec:
                     maxLength: 128
                     pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
                     type: string
+                  parent:
+                    default: parentUUID
+                    description: Parent is the attribute naming the card of a MIG
+                      device (static MIG).
+                    maxLength: 128
+                    pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
+                    type: string
                   position:
                     description: |-
                       Position is the attribute giving a device's position on its card.
@@ -122,6 +129,14 @@ spec:
                   product:
                     default: model
                     description: Product is the attribute holding the product name.
+                    maxLength: 128
+                    pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
+                    type: string
+                  type:
+                    default: type
+                    description: |-
+                      Type is the attribute holding a device's type: gpu for a whole card,
+                      mig for a pre-cut MIG slice (static MIG).
                     maxLength: 128
                     pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
                     type: string
@@ -718,6 +733,13 @@ spec:
                         maxLength: 128
                         pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
                         type: string
+                      parent:
+                        default: parentUUID
+                        description: Parent is the attribute naming the card of a
+                          MIG device (static MIG).
+                        maxLength: 128
+                        pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
+                        type: string
                       position:
                         description: |-
                           Position is the attribute giving a device's position on its card.
@@ -729,6 +751,14 @@ spec:
                         default: model
                         description: Product is the attribute holding the product
                           name.
+                        maxLength: 128
+                        pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
+                        type: string
+                      type:
+                        default: type
+                        description: |-
+                          Type is the attribute holding a device's type: gpu for a whole card,
+                          mig for a pre-cut MIG slice (static MIG).
                         maxLength: 128
                         pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
                         type: string

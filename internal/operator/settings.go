@@ -31,6 +31,8 @@ const (
 	DefaultTimedMaximum       = 720 * time.Hour
 	DefaultProductAttribute   = "model"
 	DefaultCardAttribute      = "uuid"
+	DefaultTypeAttribute      = "type"
+	DefaultParentAttribute    = "parentUUID"
 	DefaultPositionAttribute  = "partition"
 	DefaultPacking            = "least-remaining"
 	DefaultSerializeTimeout   = 5 * time.Minute
@@ -70,6 +72,8 @@ type Settings struct {
 	ExtendedResourceNames []string
 	ProductAttribute      string
 	CardAttribute         string
+	TypeAttribute         string
+	ParentAttribute       string
 	PositionAttribute     string
 	TeamLabel             string
 	OrganisationLabel     string
@@ -124,6 +128,8 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 		ExtendedResourceNames: slices.Clone(spec.ExtendedResourceNames),
 		ProductAttribute:      or(spec.Attributes.Product, DefaultProductAttribute),
 		CardAttribute:         or(spec.Attributes.Card, DefaultCardAttribute),
+		TypeAttribute:         or(spec.Attributes.Type, DefaultTypeAttribute),
+		ParentAttribute:       or(spec.Attributes.Parent, DefaultParentAttribute),
 		PositionAttribute:     DefaultPositionAttribute,
 		TeamLabel:             or(spec.TeamLabel, DefaultTeamLabel),
 		OrganisationLabel:     spec.OrganisationLabel,
@@ -273,7 +279,8 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	if err := pools.ValidateTolerationKeys(s.AllocationPodTolerationKeys); err != nil {
 		add("allocationPod.tolerationKeys: %v", err)
 	}
-	for name, v := range map[string]string{"attributes.product": s.ProductAttribute, "attributes.card": s.CardAttribute} {
+	for name, v := range map[string]string{"attributes.product": s.ProductAttribute, "attributes.card": s.CardAttribute,
+		"attributes.type": s.TypeAttribute, "attributes.parent": s.ParentAttribute} {
 		if !attributeName.MatchString(v) {
 			add("%s %q is not a device attribute name", name, v)
 		}

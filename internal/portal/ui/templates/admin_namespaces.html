@@ -4,7 +4,7 @@
   <h1>Admin view</h1>
   <p class="muted">Every namespace with its team, organisation and GPU service level. A save changes the namespace's labels with your own cluster rights: it needs patch on namespaces, which a cluster administrator has. The portal itself cannot change a namespace.</p>
 </div>
-{{template "adminnav" .AdminSection}}
+{{template "adminnav" .}}
 {{$csrf := $.CSRF}}{{$field := $.CSRFField}}
 {{with .AdminN}}
 {{if .Move}}{{with .Move}}

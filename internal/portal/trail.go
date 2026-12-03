@@ -131,7 +131,6 @@ const (
 	resourceGPUTeams = "gputeams"
 	formVersion      = "resourceVersion"
 	formEnabled      = "enabled"
-	formDefault      = "default"
 	formTeamQuota    = "teamQuota"
 	formMode         = "mode"
 	formDisplayName  = "displayName"

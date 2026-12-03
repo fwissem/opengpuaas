@@ -117,8 +117,9 @@ func newFakeKube() *fakeKube {
 	}
 	k.params = &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "opengpuaas", Name: "opengpuaas-policy-params"},
+		// premium has no Timed durations: the Settings page shows it "not configured".
 		Data: map[string]string{"pools": "pool-a,pool-b", teams.ParamTeamLabel: teams.DefaultTeamKey,
-			teams.ParamLevelLabel: teams.DefaultLevelKey, teams.ParamLevels: "default,gold",
+			teams.ParamLevelLabel: teams.DefaultLevelKey, teams.ParamLevels: "default,gold,premium",
 			"timedDefault.default": "24h", "timedMaximum.default": "168h",
 			"timedDefault.gold": "12h", "timedMaximum.gold": "12h"},
 	}

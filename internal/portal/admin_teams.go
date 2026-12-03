@@ -235,7 +235,10 @@ type teamPoolForm struct {
 	Open bool
 	// Quota is the form's value of the team's own quota, empty for none.
 	Quota string
-	Caps  []capField
+	// Lifetime is the form's value of the team's own lifetime limit, empty
+	// to follow the pool's (PoolLifetime, in words).
+	Lifetime, PoolLifetime string
+	Caps                   []capField
 	// HasEntry tells that the object lists the pool: the reset is offered.
 	HasEntry bool
 	// Standing is the team's standing in the pool now.
@@ -302,6 +305,7 @@ func (s *Server) handleAdminTeamPage(w http.ResponseWriter, r *http.Request) {
 		f := teamPoolForm{
 			Pool: st.Access.Pool, Title: st.Title, Default: cp.Default, PoolEnabled: cp.Enabled,
 			PoolQuota: gbText(cp.TeamQuota), Open: openSwitch(cp.Default, pp.Access), Quota: gbField(pp.Quota),
+			Lifetime: gbField(pp.LifetimeLimit), PoolLifetime: lifetimeText(cp.LifetimeLimit),
 			HasEntry: has, Standing: st.cell(),
 		}
 		for _, ns := range page.Namespaces {
@@ -426,7 +430,7 @@ func (tw *teamWrite) entry(pool string) v1alpha1.TeamPool {
 // pool in everything) is removed, as is none at all.
 func (tw *teamWrite) setEntry(e v1alpha1.TeamPool) {
 	i := tw.index(e.Pool)
-	empty := e.Access == "" && e.Quota == nil && len(e.NamespaceCaps) == 0
+	empty := e.Access == "" && e.Quota == nil && e.LifetimeLimit == nil && len(e.NamespaceCaps) == 0
 	switch {
 	case i >= 0 && empty:
 		tw.spec.Pools = slices.Delete(tw.spec.Pools, i, i+1)
@@ -525,6 +529,13 @@ func (s *Server) handleAdminTeamPoolSave(w http.ResponseWriter, r *http.Request,
 	if next.Quota, err = parseGBKeep(r.PostForm.Get(formQuota), old.Quota); err != nil {
 		tw.refuse(http.StatusUnprocessableEntity, invalidTitle, "The quota: "+err.Error()+".")
 		return
+	}
+	// A form that does not send the field leaves the override as it is.
+	if _, ok := r.PostForm[formLifetimeLimit]; ok {
+		if next.LifetimeLimit, err = parseGBKeep(r.PostForm.Get(formLifetimeLimit), old.LifetimeLimit); err != nil {
+			tw.refuse(http.StatusUnprocessableEntity, invalidTitle, "The lifetime limit: "+err.Error()+".")
+			return
+		}
 	}
 	if err := tw.setCaps(&next); err != nil {
 		tw.refuse(http.StatusUnprocessableEntity, invalidTitle, err.Error()+".")
@@ -626,6 +637,9 @@ func teamPoolChange(team, pool string, old, next v1alpha1.TeamPool) string {
 	if !equality.Semantic.DeepEqual(old.Quota, next.Quota) {
 		parts = append(parts, "quota "+gbText(next.Quota)+" (was "+gbText(old.Quota)+")")
 	}
+	if !equality.Semantic.DeepEqual(old.LifetimeLimit, next.LifetimeLimit) {
+		parts = append(parts, "lifetime limit "+overrideText(next.LifetimeLimit)+" (was "+overrideText(old.LifetimeLimit)+")")
+	}
 	for _, c := range next.NamespaceCaps {
 		same := func(o v1alpha1.NamespaceCap) bool { return o.Namespace == c.Namespace && o.Memory.Cmp(c.Memory) == 0 }
 		if !slices.ContainsFunc(old.NamespaceCaps, same) {
@@ -639,6 +653,14 @@ func teamPoolChange(team, pool string, old, next v1alpha1.TeamPool) string {
 		}
 	}
 	return "Pool " + pool + " for team " + team + ": " + strings.Join(parts, ", ")
+}
+
+// overrideText is a team's own lifetime limit in words: none follows the pool.
+func overrideText(q *resource.Quantity) string {
+	if q == nil {
+		return "the pool's"
+	}
+	return gbText(q)
 }
 
 func accessWord(a v1alpha1.PoolAccess) string {

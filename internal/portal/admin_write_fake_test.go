@@ -122,19 +122,20 @@ func (k *fakeKube) Update(_ context.Context, obj client.Object, _ ...client.Upda
 		return apierrors.NewNotFound(gpuTeamResource, o.Name)
 	case *v1alpha1.GPUReservation:
 		// As the API server: the resourceVersion must be the stored one.
-		s, ok := k.assignments[o.Namespace+"/"+o.Name]
+		key := o.Namespace + "/" + o.Name
+		s, ok := k.assignments[key]
 		if !ok {
 			return apierrors.NewNotFound(gaResource, o.Name)
 		}
 		next := o.DeepCopy()
-		next.Status, next.Generation = s.Status, s.Generation
+		next.Status, next.Generation, next.UID = s.Status, s.Generation, s.UID
 		rv, err := bump(s.ResourceVersion, o.ResourceVersion, equality.Semantic.DeepEqual(s.Spec, o.Spec), &next.Generation)
 		if err != nil {
 			return err
 		}
 		next.ResourceVersion = rv
-		k.assignments[o.Namespace+"/"+o.Name] = next
-		k.writes = append(k.writes, "update GPUReservation/"+o.Namespace+"/"+o.Name)
+		k.assignments[key] = next
+		k.writes = append(k.writes, "update GPUReservation/"+key)
 		o.ResourceVersion, o.Generation = rv, next.Generation
 		return nil
 	}
