@@ -120,8 +120,14 @@ type AssignmentView struct {
 	// EndsIn is the time left of a Reserved assignment, not being
 	// released, ending within 3 days, for its "Ends in" chip; EndsSoon turns the chip gold when less
 	// than a quarter of its own span is left.
-	EndsIn       string `json:"-"`
-	EndsSoon     bool   `json:"-"`
+	EndsIn   string `json:"-"`
+	EndsSoon bool   `json:"-"`
+	// Status is the word of the reservation's status chip, StatusClass its
+	// label colour and StatusIcon the name of its pficon (in-progress, ok,
+	// error-circle-o, warning-triangle), the suffix of its status- class.
+	Status       string `json:"-"`
+	StatusClass  string `json:"-"`
+	StatusIcon   string `json:"-"`
 	DeleteText   string `json:"-"`
 	StopText     string `json:"-"`
 	CreatedText  string `json:"-"`
@@ -458,6 +464,7 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	if st.Phase == v1alpha1.PhaseExpired {
 		v.Expired, v.Expiring = true, false
 	}
+	v.Status, v.StatusClass, v.StatusIcon = statusChip(st.Phase, v.Reason, v.Expired, v.Deleting)
 	if st.DeleteAfter != nil && (v.Expired || v.Deleting) {
 		t := st.DeleteAfter.UTC()
 		v.DeleteAfter = &t
@@ -559,6 +566,32 @@ func durationNotAllowedText(ga *v1alpha1.GPUReservation, level string, timed res
 		return "It cannot be extended: " + strings.TrimSuffix(truncateMessage(c.Message), ".") + "."
 	}
 	return ""
+}
+
+// statusChip is the word, label colour and pficon glyph of a reservation's
+// status chip (design direction A): releasing (deleted, or phase Releasing)
+// first, then failed, expired, queued, new, reserved and pending.
+func statusChip(phase v1alpha1.GPUReservationPhase, reason string, expired, deleting bool) (word, class, icon string) {
+	switch {
+	case deleting || phase == v1alpha1.PhaseReleasing:
+		return "Releasing", "", "in-progress"
+	case phase == v1alpha1.PhaseFailed:
+		return "Failed", "label-red", "warning-triangle"
+	case expired:
+		// The red "expired" label of 10a, kept word for word; portal.css
+		// capitalises it like the other words.
+		return "expired", "label-red", "error-circle-o"
+	case reason == v1alpha1.ReasonQueued && (phase == "" || phase == v1alpha1.PhasePending):
+		return "Queued", "label-blue", "in-progress"
+	case phase == "":
+		return "New", "label-blue", "in-progress"
+	case phase == v1alpha1.PhaseReserved:
+		return "Reserved", "label-green", "ok"
+	case phase == v1alpha1.PhasePending:
+		return "Pending", "label-blue", "in-progress"
+	}
+	// A phase this portal does not know yet: its own word.
+	return string(phase), "label-blue", "in-progress"
 }
 
 // leftText writes the time left on an "Ends in" chip: "2 d 4 h",
@@ -805,7 +838,7 @@ func (s *Server) namespaceView(n listedNamespace, levels levelSettings, cat *poo
 		return v
 	}
 	if reads.reservationsErr[n.Name] != nil {
-		v.Problem = "The assignments of this namespace cannot be read now."
+		v.Problem = "The reservations of this namespace cannot be read now."
 		return v
 	}
 	now := s.now()
