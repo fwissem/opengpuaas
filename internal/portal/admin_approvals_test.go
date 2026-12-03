@@ -92,10 +92,15 @@ func TestAdminApprovalsPageListsTheWaitingRequests(t *testing.T) {
 	}
 	body := rec.Body.String()
 	text := textOf(mainContent(body))
-	for _, want := range []string{"wanted", "Lifetime requested", "team-b", "gold", "alice", "40 GB left of 40 GB",
-		"ends " + req.Status.ExpiresAt.UTC().Format(timeFormat)} {
+	for _, want := range []string{"wanted", "Lifetime requested", "team-b", "gold", "alice", "40 GB left of 40 GB"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the queue lacks %q:\n%s", want, text)
+		}
+	}
+	for _, want := range []string{`<span class="nowrap">team-b/wanted</span>`, "ends " + string(localTime(req.Status.ExpiresAt.Truncate(time.Minute))),
+		"on " + string(localTime(req.CreationTimestamp.Time.Truncate(time.Minute)))} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the queue lacks %q:\n%s", want, body)
 		}
 	}
 	for _, not := range []string{"timed", "decided"} {

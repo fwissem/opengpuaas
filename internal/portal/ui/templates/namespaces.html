@@ -5,7 +5,7 @@
   <p class="muted">The GPU reservations, and your team's GPU quota, of the namespaces you can deploy to (or only view).
     {{if .NS.AnyWritable}}<a href="/assign">Assign a GPU to a namespace</a>{{end}}</p>
 </div>
-{{range .NS.Releases}}<div class="alert alert-danger" role="alert"><a href="#{{.Anchor}}">{{.Namespace}}/{{.Name}}</a>: {{.Usage.Banner}}</div>
+{{range .NS.Releases}}<div class="alert alert-danger" role="alert"><a href="#{{.Anchor}}">{{.Namespace}}/{{.Name}}</a>: {{withLocalTimes .Usage.Banner}}</div>
 {{end}}
 {{$csrf := .CSRF}}{{$field := .CSRFField}}
 {{range .NS.Namespaces}}{{$ns := .}}
@@ -42,7 +42,7 @@
   <h3>GPU quota of team {{.Team}}</h3>
   {{if .PoolsProblem}}<p class="muted">{{.PoolsProblem}}</p>
   {{else}}
-  <p class="muted">Figures as of {{.PoolsAsOf}}. The controller decides; this page can trail it by a moment.</p>
+  <p class="muted">Figures as of {{withLocalTimes .PoolsAsOf}}. The controller decides; this page can trail it by a moment.</p>
   <table class="table" id="quota-{{.Name}}">
     <thead><tr><th scope="col">Pool</th><th scope="col">Access</th><th scope="col" class="num">Team used</th><th scope="col" class="num">Limit</th><th scope="col" class="num">Remaining</th><th scope="col" class="num">Lifetime: used of limit</th></tr></thead>
     <tbody>
@@ -74,15 +74,15 @@
       {{if .EndsIn}}<span class="label{{if .EndsSoon}} label-yellow{{end}}">Ends in {{.EndsIn}}</span>{{end}}
       <span class="label">{{.Kind}}</span>
       {{if .Chip}}<span class="label {{.ChipClass}}">{{.Chip}}</span>{{end}}
-      {{if .Lifetime}}<span class="muted">never expires</span>{{else if .ExpiresText}}<span class="muted">ends {{.ExpiresText}}</span>{{end}}
-      {{with .Usage}}{{if .Label}}<span class="label{{with .LabelClass}} {{.}}{{end}}">{{.Label}}</span>{{end}}{{end}}
+      {{if .Lifetime}}<span class="muted">never expires</span>{{else if .ExpiresAt}}<span class="muted">ends {{template "localtime" .ExpiresAt}}</span>{{end}}
+      {{with .Usage}}{{if .Label}}<span class="label{{with .LabelClass}} {{.}}{{end}}">{{withLocalTimes .Label}}</span>{{end}}{{end}}
     </div>
-    {{with .Usage}}{{if .Banner}}<div class="alert alert-danger" role="alert">{{.Banner}}</div>{{end}}{{end}}
-    {{if .StopText}}<div class="alert alert-warning" role="status">This reservation is being released and pods still use its claim. Unless they stop first, the controller stops them on {{.StopText}}, each within its own termination grace period; the GPU then goes back to the pool.</div>
-    {{else if .Expired}}<div class="alert alert-warning" role="status">This reservation has expired. {{if .DeleteText}}Unless it is renewed, it will be deleted on {{.DeleteText}}{{else}}Unless it is renewed, it will be deleted when its grace period ends{{end}}: the controller then stops the pods that still use its claim and releases the GPU. Until then the workload keeps running.</div>{{end}}
-    {{if .Notice}}<div class="alert alert-warning" role="status">{{.Notice}}</div>{{end}}
-    {{range .Holds}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
-    {{if .ChipAlert}}<div class="alert alert-danger" role="alert">{{.ChipNote}}</div>{{else if .ChipNote}}<div class="alert alert-info" role="status">{{.ChipNote}}</div>{{end}}
+    {{with .Usage}}{{if .Banner}}<div class="alert alert-danger" role="alert">{{withLocalTimes .Banner}}</div>{{end}}{{end}}
+    {{if .StopText}}<div class="alert alert-warning" role="status">This reservation is being released and pods still use its claim. Unless they stop first, the controller stops them on {{template "localtime" .DeleteAfter}}, each within its own termination grace period; the GPU then goes back to the pool.</div>
+    {{else if .Expired}}<div class="alert alert-warning" role="status">This reservation has expired. {{if .DeleteText}}Unless it is renewed, it will be deleted on {{template "localtime" .DeleteAfter}}{{else}}Unless it is renewed, it will be deleted when its grace period ends{{end}}: the controller then stops the pods that still use its claim and releases the GPU. Until then the workload keeps running.</div>{{end}}
+    {{if .Notice}}<div class="alert alert-warning" role="status">{{withLocalTimes .Notice}}</div>{{end}}
+    {{range .Holds}}<div class="alert alert-warning" role="status">{{withLocalTimes .}}</div>{{end}}
+    {{if .ChipAlert}}<div class="alert alert-danger" role="alert">{{withLocalTimes .ChipNote}}</div>{{else if .ChipNote}}<div class="alert alert-info" role="status">{{withLocalTimes .ChipNote}}</div>{{end}}
     {{with .Usage}}
     <div class="usage{{if eq .State "Unknown"}} muted{{end}}">
       {{if eq .State "Unknown"}}<p>Last figures, before the usage became unknown. While it is unknown, nothing is flagged or released.</p>{{end}}
@@ -94,17 +94,17 @@
     {{end}}
     <dl class="facts">
       <dt>Pool and size</dt><dd>{{.PoolTitle}}, {{if .Cards}}{{.Cards}} whole card{{if ne .Cards 1}}s{{end}}{{else}}{{.Memory}}{{end}}</dd>
-      <dt>Status</dt><dd>{{if .Reason}}{{.Reason}}{{else}}-{{end}}{{if .Message}} <span class="muted">{{.Message}}</span>{{end}}</dd>
+      <dt>Status</dt><dd>{{if .Reason}}{{.Reason}}{{else}}-{{end}}{{if .Message}} <span class="muted">{{withLocalTimes .Message}}</span>{{end}}</dd>
       <dt>Device</dt><dd>{{if .ReadableDevice}}{{.ReadableDevice}}{{else if .Device}}{{.Device}}{{if .Model}} <span class="muted">{{.Model}}</span>{{end}}{{else}}<span class="muted">none yet</span>{{end}}
         <details><summary>Raw names</summary>
           <dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Pool}}</code></dd>{{if .Device}}<dt>Device</dt><dd><code>{{.Device}}</code></dd>{{end}}{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}{{if .Card}}<dt>Card</dt><dd><code>{{.Card}}</code></dd>{{end}}</dl>
         </details></dd>
       <dt>Pods using it</dt><dd>{{.Consumers}}</dd>
       <dt>Requested by</dt><dd>{{if .Requester}}{{.Requester}}{{else}}<span class="muted">-</span>{{end}}</dd>
-      <dt>Created</dt><dd>{{.CreatedText}}, duration {{.Duration}}</dd>
-      <dt>Expires</dt><dd>{{if .ExpiresText}}{{.ExpiresText}}{{else}}<span class="muted">not set yet</span>{{end}}</dd>
-      {{if .DeleteText}}<dt>Will be deleted on</dt><dd>{{.DeleteText}}</dd>{{end}}
-      {{if .StopText}}<dt>Pods stopped on</dt><dd>{{.StopText}}</dd>{{end}}
+      <dt>Created</dt><dd>{{template "localtime" .CreatedAt}}, duration {{.Duration}}</dd>
+      <dt>Expires</dt><dd>{{if .ExpiresAt}}{{template "localtime" .ExpiresAt}}{{else}}<span class="muted">not set yet</span>{{end}}</dd>
+      {{if .DeleteText}}<dt>Will be deleted on</dt><dd>{{template "localtime" .DeleteAfter}}</dd>{{end}}
+      {{if .StopText}}<dt>Pods stopped on</dt><dd>{{template "localtime" .DeleteAfter}}</dd>{{end}}
       <dt>Claim</dt><dd>{{if .ClaimName}}<code>{{.ClaimName}}</code>{{else}}<span class="muted">not created yet</span>{{end}}</dd>
     </dl>
     {{if .Manifest}}
@@ -127,7 +127,7 @@
         <label for="extend-{{.Anchor}}">Days to add</label>
         <input type="number" id="extend-{{.Anchor}}" name="days" value="{{.ExtendDefault}}" min="{{.ExtendMin}}" max="{{.ExtendMax}}" step="1" required>
         <button type="submit" class="btn btn-secondary">Extend</button>
-        <span class="muted">{{.ExtendBound}}</span>
+        <span class="muted">{{withLocalTimes .ExtendBound}}</span>
       </form>
       {{end}}
       {{if .CanLifetime}}

@@ -583,7 +583,7 @@ func TestAdminTeamShowsAnEditMadeWithOc(t *testing.T) {
 	s.kube.mu.Lock()
 	s.kube.gpuTeams[0].Generation++
 	s.kube.mu.Unlock()
-	want := "changed outside the portal since " + s.clk.Now().UTC().Format(timeFormat)
+	want := timesMarked("changed outside the portal since " + s.clk.Now().UTC().Format(timeFormat))
 	if body := s.do("GET", "/admin/teams/team-a", "root").Body.String(); !strings.Contains(body, want) {
 		t.Errorf("the team page lacks %q", want)
 	}

@@ -2,7 +2,7 @@
 {{define "content"}}
 <div class="page-header">
   <h1>Admin view</h1>
-  <p class="muted">Per pool and card: the devices in use, the shapes left, and the reservations that keep a partly used card from being whole. Inventory built {{.AdminF.GeneratedAt}}, at most {{.CacheSeconds}} seconds old; reservations read now.</p>
+  <p class="muted">Per pool and card: the devices in use, the shapes left, and the reservations that keep a partly used card from being whole. Inventory built {{withLocalTimes .AdminF.GeneratedAt}}, at most {{.CacheSeconds}} seconds old; reservations read now.</p>
 </div>
 {{template "adminnav" .}}
 {{range .AdminF.Pools}}
@@ -28,9 +28,9 @@
           {{if .PartlyUsed}}<br><span class="label label-orange">Partly used</span>{{else if not .Card.BusyDevices}}<br><span class="label label-green">Whole</span>{{else}}<br><span class="label">Full</span>{{end}}
           {{if .Card.FullCardOnly}}<span class="label label-purple">Whole card only</span>{{end}}</th>
         <td class="num">{{.Card.BusyDevices}} of {{.Card.TotalDevices}}</td>
-        <td>{{if .Card.TotalMemory}}{{.Card.UsedMemory}} of {{.Card.TotalMemory}}{{else}}<span class="muted">-</span>{{end}}</td>
-        <td>{{range $i, $s := .Shapes}}{{if $i}}, {{end}}{{$s.Memory}} &times;{{$s.Free}}{{if $s.Held}} <span class="muted">(+{{$s.Held}} held)</span>{{end}}{{else}}<span class="muted">none</span>{{end}}</td>
-        <td>{{$partly := .PartlyUsed}}{{range .Holders}}<div><code>{{.Namespace}}/{{.Name}}</code> <span class="muted">{{.Memory}} on {{.ReadableDevice}}, {{.Consumers}} pod{{if ne .Consumers 1}}s{{end}}</span>{{if and $partly (not .Consumers)}} <span class="label">no pod uses it</span>{{end}}
+        <td class="nowrap">{{if .Card.TotalMemory}}{{.Card.UsedMemory}} of {{.Card.TotalMemory}}{{else}}<span class="muted">-</span>{{end}}</td>
+        <td>{{range $i, $s := .Shapes}}{{if $i}}, {{end}}<span class="nowrap">{{$s.Memory}} &times;{{$s.Free}}</span>{{if $s.Held}} <span class="muted">(+{{$s.Held}} held)</span>{{end}}{{else}}<span class="muted">none</span>{{end}}</td>
+        <td>{{$partly := .PartlyUsed}}{{range .Holders}}<div><code class="nowrap">{{.Namespace}}/{{.Name}}</code> <span class="muted">{{.Memory}} on {{.ReadableDevice}}, {{.Consumers}} pod{{if ne .Consumers 1}}s{{end}}</span>{{if and $partly (not .Consumers)}} <span class="label">no pod uses it</span>{{end}}
           <details><summary>Raw device</summary><code>{{.Device}}</code></details></div>{{else}}<span class="muted">-</span>{{end}}</td>
       </tr>
       {{with .Bar}}<tr class="bar-row"><td colspan="5">{{template "slicebar" .}}</td></tr>{{end}}

@@ -2,7 +2,7 @@
 {{define "content"}}
 <div class="page-header">
   <h1>Inventory</h1>
-  <p class="muted">Cards, slice sizes and free capacity of the GPU pools. Built {{.Inv.GeneratedAt.UTC.Format "2006-01-02 15:04:05"}} UTC, at most {{.CacheSeconds}} seconds old.
+  <p class="muted">Cards, slice sizes and free capacity of the GPU pools. Built {{template "localtime" .Inv.GeneratedAt}}, at most {{.CacheSeconds}} seconds old.
     <a href="/inventory?refresh=1">Refresh</a></p>
 </div>
 {{if not .Inv.MarkingKnown}}
@@ -41,10 +41,10 @@
       <tr>
         <th scope="row">Card #{{.Number}}
           <details><summary>Identity</summary><code>{{if .Attribute}}{{.Attribute}}{{else}}{{.ID}}{{end}}</code></details></th>
-        <td>{{if .TotalMemory}}{{.UsedMemory}} of {{.TotalMemory}}{{else}}<span class="muted">-</span>{{end}}</td>
+        <td class="nowrap">{{if .TotalMemory}}{{.UsedMemory}} of {{.TotalMemory}}{{else}}<span class="muted">-</span>{{end}}</td>
         <td class="num">{{.BusyDevices}} of {{.TotalDevices}}</td>
         <td class="num">{{.FreeDevices}}</td>
-        <td>{{if .LargestFree}}{{.LargestFree}}{{else}}<span class="muted">none</span>{{end}}{{if .FreeMemory}} <span class="muted">of {{.FreeMemory}} free</span>{{end}}</td>
+        <td class="nowrap">{{if .LargestFree}}{{.LargestFree}}{{else}}<span class="muted">none</span>{{end}}{{if .FreeMemory}} <span class="muted">of {{.FreeMemory}} free</span>{{end}}</td>
         <td>
           {{if .FullCardOnly}}<span class="label label-purple">Whole card only</span>{{end}}
           {{if .Fragmented}}<span class="label label-orange">Split free memory</span>{{end}}

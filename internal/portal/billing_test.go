@@ -362,7 +362,7 @@ func TestBillingPages(t *testing.T) {
 	for _, want := range []string{
 		`href="/billing" aria-current="page"`, "team-b-ml", "Figures only", ">unpriced<", "not measured",
 		"/api/v1/billing/2026-01/teams/team-b/intervals.csv", "/api/v1/billing/2026-01/teams/team-b/report.json",
-		`<option value="team-c"`, "As of 2026-01-20 00:00 UTC", "80.000000 GB-hours have no price weight",
+		`<option value="team-c"`, timesMarked("As of 2026-01-20 00:00 UTC"), "80.000000 GB-hours have no price weight",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("alice's page lacks %q", want)

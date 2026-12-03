@@ -58,7 +58,7 @@ func TestNamespacesLifetimeChips(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	now := s.clk.Now()
-	until := now.Add(23 * time.Hour).UTC().Format("2006-01-02 15:04 UTC")
+	until := string(localTime(now.Add(23 * time.Hour)))
 	s.kube.put(reservedAssignment("team-b", "timed", now.Add(-time.Hour), now.Add(23*time.Hour)))
 	s.kube.put(lifetimeRequest(s, "requested", nil, v1alpha1.ReasonAwaitingApproval))
 	s.kube.put(lifetimeRequest(s, "active", &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "boss-admin"}, v1alpha1.ReasonLifetimeActive))

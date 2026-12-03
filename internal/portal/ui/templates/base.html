@@ -92,7 +92,7 @@
     <button type="submit" class="btn btn-secondary">Show report</button>
   </form>
   <dl class="facts">
-    <dt>Status</dt><dd>{{if .Current}}<span class="label label-blue">As of {{.AsOf}}</span> <span class="muted">the month is still running: the figures grow</span>{{else}}<span class="label label-green">Month closed</span> <span class="muted">the figures no longer change</span>{{end}}</dd>
+    <dt>Status</dt><dd>{{if .Current}}<span class="label label-blue">As of {{withLocalTimes .AsOf}}</span> <span class="muted">the month is still running: the figures grow</span>{{else}}<span class="label label-green">Month closed</span> <span class="muted">the figures no longer change</span>{{end}}</dd>
     <dt>Reserved</dt><dd>What is billed. A GB-hour is a GB (2<sup>30</sup> bytes) held for an hour; card-hours count whole cards.</dd>
     <dt>Used</dt><dd>GPU-hours of activity, best effort, from GPU monitoring: "not measured" when any part of the hours has no measurement. Never billed.</dd>
     <dt>Cost units</dt><dd>Reserved hours times the price weight of the pool at that time. Cost units are not money. Figures to 6 decimals, rounded half to even.</dd>
@@ -102,7 +102,7 @@
   <table class="table table-compact">
     <thead><tr><th scope="col">{{.KeyTitle}}</th>{{if .OrgColumn}}<th scope="col">Organisation</th>{{end}}{{if .TeamColumn}}<th scope="col">Team</th>{{end}}<th scope="col" class="num">Reserved GB-hours</th><th scope="col" class="num">Reserved card-hours</th><th scope="col" class="num">Used GPU-hours</th><th scope="col" class="num">Cost units</th></tr></thead>
     <tbody>
-    {{range .Lines}}<tr><th scope="row">{{.Key}}{{if .FiguresOnly}} <span class="label" title="A teammate's namespace: its figures, but its intervals are not in your export">Figures only</span>{{end}}</th>{{if $.OrgColumn}}<td>{{.Organisation}}</td>{{end}}{{if $.TeamColumn}}<td>{{.Team}}</td>{{end}}{{template "billingfigures" .}}</tr>
+    {{range .Lines}}<tr><th scope="row">{{.Key}}{{if .FiguresOnly}} <span class="label" title="A teammate's namespace: its figures, but its intervals are not in your export">Figures only</span>{{end}}</th>{{if $.OrgColumn}}<td class="nowrap">{{.Organisation}}</td>{{end}}{{if $.TeamColumn}}<td class="nowrap">{{.Team}}</td>{{end}}{{template "billingfigures" .}}</tr>
     {{end}}
     </tbody>
     {{with .Total}}<tfoot><tr><th scope="row"{{if gt $.KeyColumns 1}} colspan="{{$.KeyColumns}}"{{end}}>{{if $.Admin}}Total, all teams{{else}}Total, team {{$.Team}}{{end}}</th>{{template "billingfigures" .}}</tr></tfoot>{{end}}
@@ -127,4 +127,4 @@
 {{end}}
 {{define "billingfigures"}}<td class="num">{{.GBHours}}</td><td class="num">{{.CardHours}}</td><td class="num">{{if .Used}}{{.Used}}{{else}}<span class="muted">not measured</span>{{end}}</td><td class="num">{{if .Cost}}{{.Cost}}{{if .Unpriced}}<br><span class="label label-yellow">partly unpriced</span> <span class="muted">{{.Unpriced}} GB-hours unpriced</span>{{end}}{{else}}<span class="label label-yellow" title="No price weight in force for these hours: they are not zero, they are not priced">unpriced</span>{{end}}</td>{{end}}
 {{define "slicebar"}}{{/* A card's slice bar (a *cardBar): the size and state in words in every segment, its width a class. */}}{{if .Segments}}<ul class="slicebar" aria-label="{{.Label}}">{{range .Segments}}<li class="seg seg-{{.State}} seg-{{.Units}}"><strong>{{.Size}}</strong> {{.Text}}</li>{{end}}</ul>{{end}}{{if .FreeUnknown}}<p class="muted bar-note">free memory unknown</p>{{end}}{{end}}
-{{define "localtime"}}{{/* An absolute time (a time.Time or *time.Time, not nil) in UTC; portal.js localTimes() writes it in the reader's zone (decision 33). */}}{{$t := .UTC}}<time datetime="{{$t.Format "2006-01-02T15:04:05Z07:00"}}" title="{{$t.Format "2006-01-02 15:04 UTC"}}">{{$t.Format "2 Jan 15:04 UTC"}}</time>{{end}}
+{{define "localtime"}}{{/* An absolute time (a time.Time or *time.Time, not nil) in UTC; portal.js localTimes() writes it in the reader's zone (decision 33). */}}{{localTime .}}{{end}}
