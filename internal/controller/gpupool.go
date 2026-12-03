@@ -163,7 +163,13 @@ func unlistedStatus(obj *v1alpha1.GPUPool) v1alpha1.GPUPoolStatus {
 // missing, so the driver is unknown) or inside the start-up grace (keep) the
 // stored values stay. The status is informational: placement detects the
 // mode again from the slices (migGate) and never reads it.
-func setMIGStatus(st *v1alpha1.GPUPoolStatus, obj *v1alpha1.GPUPool, inv *inventory.Pool, setting inventory.Mode, keep bool) {
+func setMIGStatus(
+	st *v1alpha1.GPUPoolStatus,
+	obj *v1alpha1.GPUPool,
+	inv *inventory.Pool,
+	setting inventory.Mode,
+	keep bool,
+) {
 	stored := meta.FindStatusCondition(obj.Status.Conditions, v1alpha1.ConditionMIGModeMismatch)
 	if stored != nil {
 		st.Conditions = append(st.Conditions, *stored)
@@ -175,7 +181,8 @@ func setMIGStatus(st *v1alpha1.GPUPoolStatus, obj *v1alpha1.GPUPool, inv *invent
 	st.MIGMode = string(inv.Mode)
 	c := metav1.Condition{Type: v1alpha1.ConditionMIGModeMismatch, Status: metav1.ConditionFalse,
 		Reason: migMismatchReason(setting, inv.Mode), ObservedGeneration: obj.Generation,
-		Message: fmt.Sprintf("the cluster is set to %s MIG; the pool's driver publishes %s", cmp.Or(setting, inventory.ModeStatic), publishes(inv.Mode))}
+		Message: fmt.Sprintf("the cluster is set to %s MIG; the pool's driver publishes %s",
+			cmp.Or(setting, inventory.ModeStatic), publishes(inv.Mode))}
 	if why := migGate(setting, inv.Mode); why != "" {
 		c.Status, c.Message = metav1.ConditionTrue, migMismatchMessage(obj.Name, why)
 	}

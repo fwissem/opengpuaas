@@ -23,32 +23,36 @@ import (
 // dry run: Dynamic MIG is a Technology Preview, accepted only with
 // technologyPreviewAcknowledged; Static is the default.
 func TestOpenGPUaaSDynamicNeedsAcknowledgment(t *testing.T) {
-	ctx := testCtx(t)
-	for name, c := range map[string]struct {
-		mig v1alpha1.OpenGPUaaSMIG
-		ok  bool
+	for _, c := range []struct {
+		name     string
+		mig      v1alpha1.OpenGPUaaSMIG
+		ok       bool
+		wantMode string // the mode stored, when ok
+		message  string // in the refusal, when not ok
 	}{
-		"default":                  {v1alpha1.OpenGPUaaSMIG{}, true},
-		"static":                   {v1alpha1.OpenGPUaaSMIG{Mode: "Static"}, true},
-		"static acknowledged":      {v1alpha1.OpenGPUaaSMIG{Mode: "Static", TechnologyPreviewAcknowledged: true}, true},
-		"dynamic acknowledged":     {v1alpha1.OpenGPUaaSMIG{Mode: "Dynamic", TechnologyPreviewAcknowledged: true}, true},
-		"dynamic not acknowledged": {v1alpha1.OpenGPUaaSMIG{Mode: "Dynamic"}, false},
-		"another mode":             {v1alpha1.OpenGPUaaSMIG{Mode: "Mixed"}, false},
+		{name: "default", ok: true, wantMode: "Static"},
+		{name: "static", mig: v1alpha1.OpenGPUaaSMIG{Mode: "Static"}, ok: true, wantMode: "Static"},
+		{name: "static acknowledged", mig: v1alpha1.OpenGPUaaSMIG{Mode: "Static", TechnologyPreviewAcknowledged: true}, ok: true, wantMode: "Static"},
+		{name: "dynamic acknowledged", mig: v1alpha1.OpenGPUaaSMIG{Mode: "Dynamic", TechnologyPreviewAcknowledged: true}, ok: true, wantMode: "Dynamic"},
+		{name: "dynamic not acknowledged", mig: v1alpha1.OpenGPUaaSMIG{Mode: "Dynamic"},
+			message: "Dynamic MIG is a Technology Preview, not for production"},
+		{name: "another mode", mig: v1alpha1.OpenGPUaaSMIG{Mode: "Mixed"}, message: "Unsupported value"},
 	} {
-		cr := &v1alpha1.OpenGPUaaS{
-			ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName},
-			Spec:       v1alpha1.OpenGPUaaSSpec{Pools: []string{testDeviceClass}, MIG: c.mig},
-		}
-		err := adminClient.Create(ctx, cr, client.DryRunAll)
-		if c.ok && err != nil || !c.ok && !apierrors.IsInvalid(err) {
-			t.Errorf("%s: %v, want ok=%v", name, err, c.ok)
-		}
-		if name == "dynamic not acknowledged" && (err == nil || !strings.Contains(err.Error(), "Dynamic MIG is a Technology Preview, not for production")) {
-			t.Errorf("%s: %v, want the Technology Preview message", name, err)
-		}
-		if name == "default" && err == nil && cr.Spec.MIG.Mode != "Static" {
-			t.Errorf("default mode %q, want Static", cr.Spec.MIG.Mode)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			cr := &v1alpha1.OpenGPUaaS{
+				ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName},
+				Spec:       v1alpha1.OpenGPUaaSSpec{Pools: []string{testDeviceClass}, MIG: c.mig},
+			}
+			err := adminClient.Create(testCtx(t), cr, client.DryRunAll)
+			switch {
+			case c.ok && err != nil:
+				t.Fatalf("refused: %v", err)
+			case c.ok && cr.Spec.MIG.Mode != c.wantMode:
+				t.Errorf("mode %q, want %q", cr.Spec.MIG.Mode, c.wantMode)
+			case !c.ok && (!apierrors.IsInvalid(err) || !strings.Contains(err.Error(), c.message)):
+				t.Errorf("%v, want refused as invalid with %q", err, c.message)
+			}
+		})
 	}
 }
 
@@ -112,9 +116,14 @@ func TestMIGModeMismatchHoldsNewReservations(t *testing.T) {
 			poolMismatch("Dynamic", v1alpha1.MIGReasonSettingStatic, true))
 		waitGPUPool(t, testDeviceClass, "pool a (plain devices) not gated", poolMismatch("None", v1alpha1.MIGReasonAligned, false))
 
+		rejected := rejections(t, v1alpha1.ReasonMIGModeMismatch)
 		ga := createAssignment(t, ns, "mig-new", time.Hour, onPoolB)
 		t.Cleanup(func() { releaseAssignment(t, ga) })
 		waitMIGMismatch(t, ga, "the cluster is set to Static MIG but the driver publishes dynamic MIG devices")
+		eventually(t, waitTimeout, "one MIGModeMismatch rejection counted", func(context.Context) (bool, string) {
+			d := rejections(t, v1alpha1.ReasonMIGModeMismatch) - rejected
+			return d == 1, fmt.Sprintf("delta %v", d)
+		})
 
 		// The running one: untouched, and its renewal is allowed.
 		if err := updateAssignment(testCtx(t), running, func(g *v1alpha1.GPUReservation) {
@@ -226,6 +235,14 @@ func TestDevicePublishedFlagged(t *testing.T) {
 		t.Errorf("claim after the re-cut: %v, want the same claim, still naming gpu-0-mig-0", err)
 	}
 	waitForEvent(t, ga, corev1.EventTypeWarning, v1alpha1.ReasonDeviceNotPublished)
+	eventually(t, waitTimeout, metricReservationsNotPublished+" of pool a is 1", func(context.Context) (bool, string) {
+		for _, m := range gather(t)[metricReservationsNotPublished].GetMetric() {
+			if labelValue(m, "pool") == testDeviceClass {
+				return m.GetGauge().GetValue() == 1, fmt.Sprint(m.GetGauge().GetValue())
+			}
+		}
+		return false, "no series for pool a"
+	})
 
 	// A renewal is refused while the device is not published.
 	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
@@ -272,5 +289,34 @@ func TestDynamicRestartFlagsNothing(t *testing.T) {
 			}
 			return ""
 		})
+	}
+}
+
+// TestRenewalJudgesDevicePublishedFirst: an extension pending in the reconcile
+// that first sees the slice change has DevicePublished judged before it is
+// applied (refreshDevicePublished, called before applyDuration), so it is
+// refused in that very reconcile; without a pending extension nothing is read.
+func TestRenewalJudgesDevicePublishedFirst(t *testing.T) {
+	republishPoolA(t,
+		staticDevice("gpu-0-mig-0", testCardA, "20Gi"),
+		staticDevice("gpu-0-mig-1", testCardA, "20Gi"))
+	waitGPUPool(t, testDeviceClass, "pool a published as static MIG", func(gp *v1alpha1.GPUPool) bool { return sizesAre(gp, "20Gi") })
+	ns := newNamespace(t, true)
+	ga := createAssignment(t, ns, "mig-refresh", time.Hour, onPool(testDeviceClass, "20Gi"))
+	t.Cleanup(func() { releaseAssignment(t, ga) })
+	snapshot := reserveDevice(t, ga, testDriver, "gpu-0-mig-0") // not flagged: the device is published
+	if err := setPoolASlice(testCtx(t), []resourcev1.Device{staticDevice("gpu-0-mig-2", testCardA, "40Gi")}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, waitTimeout, "DevicePublished False judged before a pending extension", func(ctx context.Context) (bool, string) {
+		g := snapshot.DeepCopy()
+		g.Generation++ // an edit of spec.duration not settled yet
+		testReconciler.refreshDevicePublished(ctx, g)
+		return devicePublishedFalse(g), fmt.Sprintf("%+v", g.Status.Conditions)
+	})
+	g := snapshot.DeepCopy() // no pending edit: left to reserve()
+	testReconciler.refreshDevicePublished(testCtx(t), g)
+	if meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionDevicePublished) != nil {
+		t.Errorf("DevicePublished judged without a pending extension: %+v", g.Status.Conditions)
 	}
 }

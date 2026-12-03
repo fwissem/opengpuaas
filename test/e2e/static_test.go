@@ -212,7 +212,8 @@ func setSimLayout(t *testing.T, layout string) {
 		t.Fatalf("set the layout of pool b: %v", err)
 	}
 	ds := &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Namespace: simNamespace, Name: "dra-sim-driver-b"}}
-	restart := fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{"kubectl.kubernetes.io/restartedAt":%q}}}}}`, time.Now().Format(time.RFC3339Nano))
+	restart := fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{"kubectl.kubernetes.io/restartedAt":%q}}}}}`,
+		time.Now().Format(time.RFC3339Nano))
 	if err := k8sClient.Patch(ctx, ds, client.RawPatch(types.MergePatchType, []byte(restart))); err != nil {
 		t.Fatalf("restart the driver of pool b: %v", err)
 	}
@@ -238,8 +239,9 @@ func waitPoolBSizes(t *testing.T, want string) {
 // 40Gi,40Gi to 20Gi,20Gi,40Gi and the driver restarted. The 40Gi reservation
 // held on card 0 (its device now 20Gi) is flagged DevicePublished False and
 // kept, with its claim; the pool's sizes are recomputed. The layout is
-// restored when the test ends. It restarts a driver: it runs last in this
-// file, serially.
+// restored when the test ends (to the value read before; after a killed run
+// or a -timeout panic the cleanup does not run: make sim-mode MODE=static
+// restores it). It restarts a driver: it runs last in this file, serially.
 func TestStaticLayoutChangeFlagsReservation(t *testing.T) {
 	requireAssignmentAPI(t)
 	waitPoolBFree(t)
@@ -253,8 +255,13 @@ func TestStaticLayoutChangeFlagsReservation(t *testing.T) {
 	t.Logf("40Gi held on %s", held.Status.Device)
 	claim := getClaim(t, ga.Namespace, held.Status.ClaimName)
 
+	var cm corev1.ConfigMap
+	if err := k8sClient.Get(opContext(t), client.ObjectKey{Namespace: simNamespace, Name: "sim-driver-b-config"}, &cm); err != nil {
+		t.Fatalf("read the layout of pool b: %v", err)
+	}
+	layout := cm.Data["MIG_LAYOUT"]
 	t.Cleanup(func() {
-		setSimLayout(t, "40Gi,40Gi;80Gi")
+		setSimLayout(t, layout)
 		waitPoolBSizes(t, "40Gi,80Gi")
 	})
 	setSimLayout(t, "20Gi,20Gi,40Gi;80Gi")

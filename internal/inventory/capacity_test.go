@@ -348,24 +348,28 @@ func TestStaticMarkingIgnoredOnMIGCard(t *testing.T) {
 func TestParseSetting(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
+		name      string
 		mode, ack string
 		want      Mode
 		wantErr   bool
 	}{
-		{"", "", ModeStatic, false},
-		{"Static", "", ModeStatic, false},
-		{"Static", "true", ModeStatic, false},
-		{"Dynamic", "true", ModeDynamic, false},
-		{"Dynamic", "", ModeStatic, true},
-		{"Dynamic", "false", ModeStatic, true},
-		{"Dynamic", "True", ModeStatic, true},
-		{"dynamic", "true", ModeStatic, true},
-		{"Mixed", "true", ModeStatic, true},
-		{"None", "", ModeStatic, true},
+		{"absent", "", "", ModeStatic, false},
+		{"static", "Static", "", ModeStatic, false},
+		{"static acknowledged", "Static", "true", ModeStatic, false},
+		{"dynamic acknowledged", "Dynamic", "true", ModeDynamic, false},
+		{"dynamic without the acknowledgment", "Dynamic", "", ModeStatic, true},
+		{"dynamic acknowledged false", "Dynamic", "false", ModeStatic, true},
+		{"dynamic acknowledged True", "Dynamic", "True", ModeStatic, true},
+		{"lower-case dynamic", "dynamic", "true", ModeStatic, true},
+		{"mixed is no setting", "Mixed", "true", ModeStatic, true},
+		{"none is no setting", "None", "", ModeStatic, true},
 	} {
-		got, err := ParseSetting(tt.mode, tt.ack)
-		if got != tt.want || (err != nil) != tt.wantErr {
-			t.Errorf("ParseSetting(%q, %q) = %q, %v; want %q, error %v", tt.mode, tt.ack, got, err, tt.want, tt.wantErr)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := ParseSetting(tt.mode, tt.ack)
+			if got != tt.want || (err != nil) != tt.wantErr {
+				t.Errorf("ParseSetting(%q, %q) = %q, %v; want %q, error %v", tt.mode, tt.ack, got, err, tt.want, tt.wantErr)
+			}
+		})
 	}
 }

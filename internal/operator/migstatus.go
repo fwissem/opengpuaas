@@ -18,7 +18,12 @@ import (
 // status.migMode the controller writes on the listed pools' GPUPools. The
 // operator is the only writer of the OpenGPUaaS status; the controller gets
 // no right on it. Informational: placement detects the mode from the slices.
-func MIGStatus(setting string, listed []string, gpuPools []v1alpha1.GPUPool, generation int64) (*v1alpha1.OpenGPUaaSMIGStatus, metav1.Condition) {
+func MIGStatus(
+	setting string,
+	listed []string,
+	gpuPools []v1alpha1.GPUPool,
+	generation int64,
+) (*v1alpha1.OpenGPUaaSMIGStatus, metav1.Condition) {
 	st := &v1alpha1.OpenGPUaaSMIGStatus{Mode: setting}
 	if setting == v1alpha1.MIGModeDynamic {
 		st.Note = v1alpha1.MIGTechnologyPreviewNote
@@ -60,12 +65,14 @@ func MIGStatus(setting string, listed []string, gpuPools []v1alpha1.GPUPool, gen
 		st.Detected = v1alpha1.MIGModeNone
 	}
 	c := metav1.Condition{Type: v1alpha1.ConditionMIGModeMismatch, Status: metav1.ConditionFalse, Reason: reason,
-		ObservedGeneration: generation, Message: fmt.Sprintf("the cluster is set to %s MIG and no listed pool's driver disagrees", setting)}
+		ObservedGeneration: generation,
+		Message:            fmt.Sprintf("the cluster is set to %s MIG and no listed pool's driver disagrees", setting)}
 	if len(mismatched) > 0 {
 		slices.Sort(mismatched)
 		c.Status = metav1.ConditionTrue
 		c.Message = fmt.Sprintf("the cluster is set to %s MIG but the drivers of the pools %s publish otherwise: "+
-			"no new reservation on them until an administrator aligns the setting or the driver (see each GPUPool's condition MIGModeMismatch). "+
+			"no new reservation on them until an administrator aligns the setting or the driver "+
+			"(see each GPUPool's condition MIGModeMismatch). "+
 			"Reservations already running are not affected.", setting, strings.Join(mismatched, ", "))
 	}
 	return st, c
