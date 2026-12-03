@@ -970,7 +970,7 @@ func TestNamespacesPage(t *testing.T) {
 		"<title>My namespaces - OpenGPUaaS</title>",
 		`<section class="card" id="team-b">`, `<section class="card" id="team-c">`,
 		`id="team-b/long"`, "card-0-part-1", "GPU-0", "Reserved", "<dt>Pods using it</dt><dd>2</dd>",
-		"long-gpu", "resourceClaimName: long-gpu", "<pre class=\"snippet\">",
+		"long-gpu", "resourceClaimName: long-gpu", `<pre class="snippet" id="pod-team-b/long">`,
 		// soon has a third of its span left: the normal tone; long too.
 		`<span class="label">Ends in 30 min</span>`, `<span class="label">Ends in 23 h</span>`, `<span class="label label-red">expired</span>`,
 		"Unless it is renewed, it will be deleted on " + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") +

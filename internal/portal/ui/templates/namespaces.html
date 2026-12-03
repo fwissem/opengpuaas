@@ -69,13 +69,12 @@
   {{range .Assignments}}
   <div class="assignment" id="{{.Anchor}}">
     <div class="card-title">
-      <h4>{{.Name}}</h4>
-      <span class="label label-blue">{{if .Phase}}{{.Phase}}{{else}}New{{end}}</span>
+      <h4 class="assignment-name">{{.Name}}</h4>
+      <span class="status status-{{.StatusIcon}}"><span class="label{{with .StatusClass}} {{.}}{{end}}">{{.Status}}</span></span>
+      {{if .EndsIn}}<span class="label{{if .EndsSoon}} label-yellow{{end}}">Ends in {{.EndsIn}}</span>{{end}}
       <span class="label">{{.Kind}}</span>
       {{if .Chip}}<span class="label {{.ChipClass}}">{{.Chip}}</span>{{end}}
       {{if .Lifetime}}<span class="muted">never expires</span>{{else if .ExpiresText}}<span class="muted">ends {{.ExpiresText}}</span>{{end}}
-      {{if .Expired}}<span class="label label-red">expired</span>{{else if .EndsIn}}<span class="label{{if .EndsSoon}} label-yellow{{end}}">Ends in {{.EndsIn}}</span>{{end}}
-      {{if .Deleting}}<span class="label">being released</span>{{end}}
       {{with .Usage}}{{if .Label}}<span class="label{{with .LabelClass}} {{.}}{{end}}">{{.Label}}</span>{{end}}{{end}}
     </div>
     {{with .Usage}}{{if .Banner}}<div class="alert alert-danger" role="alert">{{.Banner}}</div>{{end}}{{end}}
@@ -112,7 +111,10 @@
     <details>
       <summary>Use it in a pod</summary>
       <p class="muted">Reference the claim by name in the pod's resourceClaims:</p>
-      <pre class="snippet">{{.Manifest}}</pre>
+      <div class="code-block">
+      <pre class="snippet" id="pod-{{.Anchor}}">{{.Manifest}}</pre>
+      <button type="button" class="btn btn-link" data-copy="pod-{{.Anchor}}" hidden>Copy</button>
+      </div>
     </details>
     {{end}}
     {{if or .CanExtend .CanLifetime .CanRelease}}
