@@ -37,6 +37,11 @@ data:
   # itself releases nothing. The controller reads it live, and only when it
   # runs with an activity source (--activity-source); no policy reads it.
   idleThreshold: 4h
+  # How many months a billing record (GPUUsageRecord) is kept after the month
+  # of its last interval, from 2 to 120; the record of a reservation that
+  # still holds GPUs is never deleted. A lower value deletes the older
+  # records for good. No policy reads it.
+  billingRetentionMonths: "13"
   # The release of idle Timed reservations: On or Off. On, a Timed
   # reservation whose GPU had no activity for idleReleaseDelay (2m to 720h;
   # idleThreshold when that is longer) is released: Expired, deleted, its
