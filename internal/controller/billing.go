@@ -201,7 +201,7 @@ func (r *GPUReservationReconciler) applyBilling(ctx context.Context, be *billing
 		return rec, fmt.Errorf("write the billing record of %s/%s: %w", ga.Namespace, ga.Name, err)
 	}
 	if out.Version == rec.Version {
-		if o.Holding && !o.Ending && full(out) {
+		if o.Holding && !o.Ending && out.Full() {
 			r.recorder.Eventf(ga, corev1.EventTypeWarning, eventBillingSplitsExhausted,
 				"the billing record has %d intervals, its maximum: this hold is not recorded", len(out.Intervals))
 		}
@@ -222,16 +222,9 @@ func exhausted(r billing.Record) bool {
 	return n > 0 && r.Intervals[n-1].CloseReason == v1alpha1.UsageCloseSplitsExhausted
 }
 
-// full tells whether the record holds as many intervals as it may and none
-// is open: a new hold cannot be recorded.
-func full(r billing.Record) bool {
-	n := len(r.Intervals)
-	return n >= billing.MaxIntervals && !r.Intervals[n-1].Open()
-}
-
 // endReason is how the reservation ended: released for inactivity, expired,
 // or deleted (by a user or an administrator: the object cannot tell, N9).
-func endReason(ga *v1alpha1.GPUReservation) string {
+func endReason(ga *v1alpha1.GPUReservation) v1alpha1.UsageEndReason {
 	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionExpired)
 	switch {
 	case c == nil || c.Status != metav1.ConditionTrue:

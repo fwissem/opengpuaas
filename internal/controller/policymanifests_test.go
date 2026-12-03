@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 	"github.com/fwissem/opengpuaas/internal/usage"
@@ -41,6 +42,7 @@ var policySettings = map[string][]string{
 	"gpureservation-team-policy":          {"teamLabel"},
 	"gpupool-write-protection":            {"controllerServiceAccount", "pools", "portalServiceAccount"},
 	"gputeam-write-protection":            {"portalServiceAccount"},
+	"gpuusagerecord-write-protection":     {"controllerServiceAccount", "applicationNamespace"},
 	"controller-restrictions-pods":        {"controllerServiceAccount", "teamLabel", "allocationPodImage", "allocationPodTolerationKeys"},
 	"controller-restrictions-claims":      {"controllerServiceAccount", "teamLabel", "pools"},
 	"controller-restrictions-assignments": {"controllerServiceAccount"},
@@ -155,6 +157,8 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		// The keys of --allocation-pod-tolerations, in the same order.
 		"allocationPodTolerationKeys": celStringList(tolerationKeys),
 		"teamLabel":                   strconv.Quote(teams.DefaultTeamKey),
+		// The kustomization's namespace, where the billing records live.
+		"applicationNamespace": strconv.Quote("opengpuaas"),
 	}
 	// The values the parameter ConfigMap must have.
 	param := map[string]string{
@@ -168,6 +172,8 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		// levels, each 72h by default and 720h at most.
 		teams.ParamLevelLabel: teams.DefaultLevelKey,
 		teams.ParamLevels:     "default,gold,premium",
+		// The billing retention, 13 months by default.
+		billing.ParamRetentionMonths: strconv.Itoa(billing.DefaultRetentionMonths),
 	}
 	for _, l := range []string{"default", "gold", "premium"} {
 		param[reservation.DefaultKeyPrefix+l], param[reservation.MaximumKeyPrefix+l] = "72h", "720h"

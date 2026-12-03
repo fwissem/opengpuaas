@@ -496,7 +496,7 @@ func TestEndReason(t *testing.T) {
 		name   string
 		status metav1.ConditionStatus
 		reason string
-		want   string
+		want   v1alpha1.UsageEndReason
 	}{
 		{"no expiry", "", "", v1alpha1.UsageEndDeleted},
 		{"renewed", metav1.ConditionFalse, v1alpha1.ReasonRenewed, v1alpha1.UsageEndDeleted},
@@ -525,7 +525,7 @@ func TestBillingKeeper(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	alive := createAssignment(t, newNamespace(t, false), "alive", time.Hour)
 	attrs := billing.Attrs{Team: "red", Level: testLevel, Kind: v1alpha1.KindTimed}
-	record := func(uid types.UID, ns, name string, start, end time.Time, endReason string) billing.Record {
+	record := func(uid types.UID, ns, name string, start, end time.Time, endReason v1alpha1.UsageEndReason) billing.Record {
 		r := billing.Record{UID: uid, Namespace: ns, Name: name, Pool: testDeviceClass, Memory: 20 << 30, EndReason: endReason,
 			Intervals: []billing.Interval{{Attrs: attrs, Start: start, End: end}}}
 		if !end.IsZero() {

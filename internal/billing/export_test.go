@@ -101,13 +101,22 @@ func TestWriteCSV(t *testing.T) {
 }
 
 func TestCSVFormulaGuard(t *testing.T) {
-	for in, want := range map[string]string{
-		"=1+1": "'=1+1", "+1": "'+1", "-1": "'-1", "@a": "'@a", "\tx": "'\tx", "\rx": "'\rx",
-		"plain": "plain", "": "", "a=b": "a=b",
+	for _, tc := range []struct{ name, in, want string }{
+		{"equals", "=1+1", "'=1+1"},
+		{"plus", "+1", "'+1"},
+		{"minus", "-1", "'-1"},
+		{"at", "@a", "'@a"},
+		{"tab", "\tx", "'\tx"},
+		{"carriage return", "\rx", "'\rx"},
+		{"plain", "plain", "plain"},
+		{"empty", "", ""},
+		{"equals inside", "a=b", "a=b"},
 	} {
-		if got := guard(in); got != want {
-			t.Errorf("guard(%q) = %q, want %q", in, got, want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			if got := guard(tc.in); got != tc.want {
+				t.Errorf("guard(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
 	}
 }
 

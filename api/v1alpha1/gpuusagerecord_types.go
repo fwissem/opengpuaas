@@ -11,32 +11,40 @@ import (
 // MaxItems).
 const MaxUsageIntervals = 128
 
-// Why a usage interval closed (spec.intervals[].closeReason).
+// UsageCloseReason is why a usage interval closed (spec.intervals[].closeReason).
+// +kubebuilder:validation:Enum=TeamChanged;OrganisationChanged;LevelChanged;KindChanged;PriceChanged;Released;AllocationLost;Orphaned;SplitsExhausted
+type UsageCloseReason string
+
+// The close reasons.
 const (
-	UsageCloseTeamChanged         = "TeamChanged"
-	UsageCloseOrganisationChanged = "OrganisationChanged"
-	UsageCloseLevelChanged        = "LevelChanged"
-	UsageCloseKindChanged         = "KindChanged"
-	UsageClosePriceChanged        = "PriceChanged"
+	UsageCloseTeamChanged         UsageCloseReason = "TeamChanged"
+	UsageCloseOrganisationChanged UsageCloseReason = "OrganisationChanged"
+	UsageCloseLevelChanged        UsageCloseReason = "LevelChanged"
+	UsageCloseKindChanged         UsageCloseReason = "KindChanged"
+	UsageClosePriceChanged        UsageCloseReason = "PriceChanged"
 	// UsageCloseReleased: the reservation was deleted and its claim released.
-	UsageCloseReleased = "Released"
+	UsageCloseReleased UsageCloseReason = "Released"
 	// UsageCloseAllocationLost: the claim was deleted or lost its allocation
 	// while the reservation lived.
-	UsageCloseAllocationLost = "AllocationLost"
+	UsageCloseAllocationLost UsageCloseReason = "AllocationLost"
 	// UsageCloseOrphaned: the reservation was gone without its finalizer; the
 	// end is the time the record was found, an estimate.
-	UsageCloseOrphaned = "Orphaned"
+	UsageCloseOrphaned UsageCloseReason = "Orphaned"
 	// UsageCloseSplitsExhausted: the record had no room for another split, so
 	// the interval kept its attributes until it closed.
-	UsageCloseSplitsExhausted = "SplitsExhausted"
+	UsageCloseSplitsExhausted UsageCloseReason = "SplitsExhausted"
 )
 
-// How a record's reservation ended (spec.endReason).
+// UsageEndReason is how a record's reservation ended (spec.endReason).
+// +kubebuilder:validation:Enum=Expired;IdleReleased;Deleted;Orphaned
+type UsageEndReason string
+
+// The end reasons.
 const (
-	UsageEndExpired      = "Expired"
-	UsageEndIdleReleased = "IdleReleased"
-	UsageEndDeleted      = "Deleted"
-	UsageEndOrphaned     = "Orphaned"
+	UsageEndExpired      UsageEndReason = "Expired"
+	UsageEndIdleReleased UsageEndReason = "IdleReleased"
+	UsageEndDeleted      UsageEndReason = "Deleted"
+	UsageEndOrphaned     UsageEndReason = "Orphaned"
 )
 
 // GPUUsageRecordSpec is the whole record: it has no status.
@@ -77,9 +85,11 @@ type GPUUsageRecordSpec struct {
 	QuotaTeam string `json:"quotaTeam,omitempty"`
 
 	// Intervals are the stretches billed, oldest first. A closed interval
-	// never changes and none is ever removed.
+	// never changes and none is ever removed. A record exists only once the
+	// reservation has held a GPU, so it has at least one.
 	// +listType=map
 	// +listMapKey=start
+	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=128
 	// +kubebuilder:validation:XValidation:rule="oldSelf.all(o, self.exists(n, n.start == o.start))",message="an interval is never removed"
 	// +kubebuilder:validation:XValidation:rule="self.filter(i, !has(i.end)).size() <= 1",message="at most one open interval"
@@ -87,8 +97,7 @@ type GPUUsageRecordSpec struct {
 
 	// EndReason is how the reservation ended; absent while it exists.
 	// +optional
-	// +kubebuilder:validation:Enum=Expired;IdleReleased;Deleted;Orphaned
-	EndReason string `json:"endReason,omitempty"`
+	EndReason UsageEndReason `json:"endReason,omitempty"`
 }
 
 // UsageReservationRef names the reservation of a record.
@@ -143,7 +152,9 @@ type UsageInterval struct {
 	PriceFrom *metav1.Time `json:"priceFrom,omitempty"`
 
 	// GPUSecondsAtStart and GPUSecondsAtEnd are status.usage.gpuSeconds at
-	// the start and at the end, best effort; absent: not measured.
+	// the start and at the end, best effort; absent: not measured. A split
+	// dated in the past carries the counter read when it was written, so the
+	// activity up to then goes to the earlier interval: an approximation.
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	GPUSecondsAtStart *int64 `json:"gpuSecondsAtStart,omitempty"`
@@ -153,8 +164,7 @@ type UsageInterval struct {
 
 	// CloseReason is why the interval closed.
 	// +optional
-	// +kubebuilder:validation:Enum=TeamChanged;OrganisationChanged;LevelChanged;KindChanged;PriceChanged;Released;AllocationLost;Orphaned;SplitsExhausted
-	CloseReason string `json:"closeReason,omitempty"`
+	CloseReason UsageCloseReason `json:"closeReason,omitempty"`
 }
 
 // GPUUsageRecord is the billing record of one reservation (decision 16): the

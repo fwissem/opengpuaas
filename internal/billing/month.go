@@ -57,4 +57,5 @@ func (m Month) End() time.Time { return m.Start().AddDate(0, 1, 0) }
 // Prev is the month before.
 func (m Month) Prev() Month { return MonthOf(m.Start().AddDate(0, -1, 0)) }
 
+// String is the month as ParseMonth reads it, for example 2026-12.
 func (m Month) String() string { return fmt.Sprintf("%04d-%02d", m.Year, int(m.Month)) }

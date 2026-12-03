@@ -53,8 +53,8 @@ type Row struct {
 	Cards          int32
 	Cost           *big.Rat // nil: unpriced
 	UsedGPUSeconds *int64   // nil: not measured
-	CloseReason    string
-	EndReason      string
+	CloseReason    v1alpha1.UsageCloseReason
+	EndReason      v1alpha1.UsageEndReason
 	Estimated      bool // the end is the time an orphan was found
 }
 
@@ -74,7 +74,7 @@ func Rows(rs []Record, m Month, now time.Time) []Row {
 				UsedGPUSeconds: used(iv, secs), CloseReason: iv.CloseReason, EndReason: r.EndReason,
 				Estimated: iv.CloseReason == v1alpha1.UsageCloseOrphaned,
 			}
-			if !iv.Open() || end.Before(now) {
+			if !iv.Open() || end.Equal(m.End()) { // an open interval ends in the row only at the month's end
 				row.End = end
 			}
 			rows = append(rows, row)
