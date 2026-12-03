@@ -35,13 +35,26 @@ func TestInventoryPage(t *testing.T) {
 		"Split free memory",
 		"20Gi of 80Gi",
 		"40Gi of 80Gi",
-		`value="50"`,
+		// The slice bar of card GPU-1, half in use (it replaced the usage
+		// bar's value="50"): its two allocated 20Gi slices and its free
+		// memory, sizes and states in words, widths in eighths.
+		`<ul class="slicebar" aria-label="Card #2, 80Gi: 20Gi in use, 20Gi in use, 40Gi free, largest slice 20Gi, split">` +
+			`<li class="seg seg-used seg-2"><strong>20Gi</strong> in use</li>` +
+			`<li class="seg seg-used seg-2"><strong>20Gi</strong> in use</li>` +
+			`<li class="seg seg-free seg-4"><strong>40Gi</strong> free, largest slice 20Gi, split</li></ul>`,
+		`<ul class="slicebar" aria-label="Card #1, 80Gi: 20Gi in use, 60Gi free, largest slice 20Gi, split">`,
 		">alice</span>",
 		"My namespaces",
 		"Assign",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
+		}
+	}
+	// Inventory never names who holds a slice (design O4).
+	for _, holder := range []string{"team-a/", "held by"} {
+		if strings.Contains(body, holder) {
+			t.Errorf("the Inventory names a holder: %q", holder)
 		}
 	}
 	// A user without the admin marker gets no Admin badge.

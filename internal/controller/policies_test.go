@@ -2640,13 +2640,17 @@ func TestPolicyPortalMetadataWrites(t *testing.T) {
 			_ = adminClient.Delete(context.Background(), &cur)
 		}
 	})
+	// The controller may write the team between the read and the write: re-read on a
+	// conflict so the request reaches the policy instead of failing on the resource version.
 	update := func(c client.Client, change func(*v1alpha1.GPUTeam)) error {
-		var cur v1alpha1.GPUTeam
-		if err := c.Get(ctx, client.ObjectKeyFromObject(team), &cur); err != nil {
-			return err
-		}
-		change(&cur)
-		return c.Update(ctx, &cur, dry)
+		return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			var cur v1alpha1.GPUTeam
+			if err := c.Get(ctx, client.ObjectKeyFromObject(team), &cur); err != nil {
+				return err
+			}
+			change(&cur)
+			return c.Update(ctx, &cur, dry)
+		})
 	}
 	spec := func(g *v1alpha1.GPUTeam) { g.Spec.Enabled = false }
 	wantAllowed(t, "the portal updates the spec of a GPUTeam", update(portal, spec))
@@ -2670,12 +2674,14 @@ func TestPolicyPortalMetadataWrites(t *testing.T) {
 	// GPUPool: update (the controller made the objects of the listed pools).
 	pool := client.ObjectKey{Name: testPoolB}
 	updatePool := func(c client.Client, change func(*v1alpha1.GPUPool)) error {
-		var cur v1alpha1.GPUPool
-		if err := c.Get(ctx, pool, &cur); err != nil {
-			return err
-		}
-		change(&cur)
-		return c.Update(ctx, &cur, dry)
+		return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			var cur v1alpha1.GPUPool
+			if err := c.Get(ctx, pool, &cur); err != nil {
+				return err
+			}
+			change(&cur)
+			return c.Update(ctx, &cur, dry)
+		})
 	}
 	wantAllowed(t, "the portal updates the spec of a GPUPool", updatePool(portal, func(g *v1alpha1.GPUPool) { g.Spec.DisplayName = "Mine" }))
 	wantDeniedWith(t, "the portal adds a finalizer to a GPUPool",

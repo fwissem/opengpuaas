@@ -28,5 +28,26 @@
     });
   }
 
+  // Shows each Copy button (hidden in the markup) where the clipboard API
+  // exists, and copies the text of the element its data-copy names.
+  function copyButtons() {
+    if (!navigator.clipboard) return;
+    document.querySelectorAll('button[data-copy]').forEach(function (button) {
+      var source = document.getElementById(button.getAttribute('data-copy'));
+      if (!source) return;
+      var label = button.textContent;
+      var timer;
+      button.hidden = false;
+      button.addEventListener('click', function () {
+        navigator.clipboard.writeText(source.textContent).then(function () {
+          button.textContent = 'Copied';
+          clearTimeout(timer);
+          timer = setTimeout(function () { button.textContent = label; }, 1500);
+        }, function () {});
+      });
+    });
+  }
+
   document.addEventListener('DOMContentLoaded', toasts);
+  document.addEventListener('DOMContentLoaded', copyButtons);
 })();

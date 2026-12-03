@@ -28,22 +28,23 @@ import (
 )
 
 // Idle release (decision 25, step 8b): with the simulated activity source,
-// the idle threshold at 1m and the release delay at 4m (so the warning lead
-// is 2m), an idle Timed reservation is warned and then released. The
+// the idle threshold at 1m and the release delay at 2m, the shortest the
+// product accepts (so the warning lead is 1m), an idle Timed reservation is
+// warned and then released. The
 // settings are restored when each test ends; the suite's default (48h)
 // releases nothing in the other scenarios. The scenarios with the release
 // On share one switch and run in parallel; Off is a global switch, so
 // TestIdleReleaseOff runs on its own.
 
 const (
-	idleReleaseDelay = 4 * time.Minute
+	idleReleaseDelay = usage.MinReleaseDelay
 	// releaseSlack covers the poll interval (10s in the development
 	// component), the status write and the requeue around a date.
 	releaseSlack = 40 * time.Second
 )
 
 // setIdleRelease sets the idle settings of these tests: threshold 1m, the
-// release On or Off after 4m.
+// release On or Off after 2m.
 func setIdleRelease(t *testing.T, release string) {
 	t.Helper()
 	requireSimulatedActivity(t)
@@ -150,9 +151,17 @@ func writeSimActivity() error {
 // simulated source report its device at 0 %.
 func idleAssignment(t *testing.T, prefix string) (*v1alpha1.GPUReservation, string, string) {
 	t.Helper()
+	ga, uuid, instance := reservedIdleable(t, prefix)
+	setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0, 0))
+	return ga, uuid, instance
+}
+
+// reservedIdleable reserves as idleAssignment does but leaves the device
+// unlisted (usage unknown, no idle clock) until the test writes its series.
+func reservedIdleable(t *testing.T, prefix string) (*v1alpha1.GPUReservation, string, string) {
+	t.Helper()
 	_, ga := reservedAssignment(t, prefix)
 	uuid, instance := simDevice(t, ga)
-	setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0, 0))
 	return ga, uuid, instance
 }
 
@@ -161,7 +170,9 @@ func idleAssignment(t *testing.T, prefix string) (*v1alpha1.GPUReservation, stri
 // warning), and the Warning event.
 func waitScheduled(t *testing.T, ga *v1alpha1.GPUReservation) *v1alpha1.GPUReservation {
 	t.Helper()
-	got := waitForAssignment(t, ga, idleReleaseDelay, "IdleReleaseScheduled True with releaseAt", func(g *v1alpha1.GPUReservation) bool {
+	// The warning comes at idleSince + delay - lead, about a minute in; the
+	// wait allows for the idle threshold and a loaded controller.
+	got := waitForAssignment(t, ga, idleReleaseDelay+time.Minute, "IdleReleaseScheduled True with releaseAt", func(g *v1alpha1.GPUReservation) bool {
 		return condition(g, v1alpha1.ConditionIdleReleaseScheduled, metav1.ConditionTrue, v1alpha1.ReasonReleaseScheduled) &&
 			g.Status.Usage != nil && g.Status.Usage.ReleaseAt != nil && g.Status.Usage.IdleSince != nil
 	})
@@ -318,13 +329,13 @@ func TestIdleRelease(t *testing.T) {
 }
 
 // idleReleased: an idle reservation with a pod on its claim gets the Warning
-// IdleReleaseScheduled with releaseAt about idleSince + 4m, which the portal
+// IdleReleaseScheduled with releaseAt about idleSince + the delay, which the portal
 // shows (the user's warning, the Admin State column); at that date it is
 // released (IdleReleased, DeletedAfterExpiry), the pod is stopped and the
 // counter rises by one. Then the user reserves again under the same name and
 // gets a GPU (the team quota bounds it).
 func idleReleased(t *testing.T) {
-	ga, _, _ := idleAssignment(t, "idle-release")
+	ga, uuid, instance := reservedIdleable(t, "idle-release")
 	counter := idleReleasedCounter(t, ga.Namespace)
 	before := counter(ga.Spec.Pool)
 	pod := consumerPod(ga.Namespace, "user", ga.Status.ClaimName)
@@ -332,6 +343,9 @@ func idleReleased(t *testing.T) {
 		t.Fatalf("create consumer pod: %v", err)
 	}
 	pages := releasePages(t, ga.Namespace)
+	// The slow setup is done: only now does the device read idle, so the
+	// whole lead is left for the portal checks.
+	setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0, 0))
 	scheduled := waitScheduled(t, ga)
 	releaseAt := scheduled.Status.Usage.ReleaseAt.Time
 	pages.showRelease(t, ga, releaseAt)
@@ -367,17 +381,25 @@ func idleReleased(t *testing.T) {
 }
 
 // TestIdleReleaseOff: with idleRelease Off an idle reservation is flagged and
-// still there after the delay plus two minutes.
+// still there after the delay plus the slack of a few polls (one short
+// window). The positive control: with the release switched On, the same
+// reservation, whose delay has long passed, is warned at once, so the Off
+// setting is what held it back.
 func TestIdleReleaseOff(t *testing.T) {
 	setIdleRelease(t, "Off")
 	ga, _, _ := idleAssignment(t, "idle-off")
 	idle := waitForAssignment(t, ga, 3*time.Minute, "Idle True (NoActivity)", func(g *v1alpha1.GPUReservation) bool {
 		return idleIs(g, metav1.ConditionTrue, v1alpha1.ReasonNoActivity) && g.Status.Usage != nil && g.Status.Usage.IdleSince != nil
 	})
-	got := staysUnreleased(t, ga, idle.Status.Usage.IdleSince.Add(idleReleaseDelay+2*time.Minute))
+	got := staysUnreleased(t, ga, idle.Status.Usage.IdleSince.Add(idleReleaseDelay+releaseSlack))
 	if got.Status.Usage == nil || got.Status.Usage.ReleaseAt != nil || !idleIs(got, metav1.ConditionTrue, v1alpha1.ReasonNoActivity) {
 		t.Errorf("after the delay with the release off: usage %+v, Idle %q", got.Status.Usage, conditionMessage(got, v1alpha1.ConditionIdle))
 	}
+
+	setParam(t, usage.ParamIdleRelease, "On")
+	waitForAssignment(t, ga, 2*time.Minute, "IdleReleaseScheduled True once the release is On", func(g *v1alpha1.GPUReservation) bool {
+		return condition(g, v1alpha1.ConditionIdleReleaseScheduled, metav1.ConditionTrue, v1alpha1.ReasonReleaseScheduled)
+	})
 }
 
 // idleReleaseCancelledOnActivity: GPU activity after the warning withdraws

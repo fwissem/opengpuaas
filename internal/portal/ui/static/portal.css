@@ -5,6 +5,8 @@
    used. */
 
 * { box-sizing: border-box; }
+/* The hidden attribute wins over a class that sets display (.btn does). */
+[hidden] { display: none !important; }
 
 body {
   margin: 0;
@@ -135,6 +137,10 @@ code, .snippet { font-family: var(--pf-t--global--font--family--mono); font-size
   border-radius: var(--pf-t--global--border--radius--small);
   overflow-x: auto;
 }
+/* A code block with its Copy button (shown by portal.js) at the top right. */
+.code-block { position: relative; }
+.code-block .snippet { padding-inline-end: calc(var(--pf-t--global--spacer--md) + 4.5rem); }
+.code-block [data-copy] { position: absolute; inset-block-start: var(--pf-t--global--spacer--xs); inset-inline-end: var(--pf-t--global--spacer--xs); }
 details summary { cursor: pointer; color: var(--pf-t--global--text--color--link--default); }
 .actions { display: flex; flex-wrap: wrap; gap: var(--pf-t--global--spacer--md); align-items: center; margin-block-start: var(--pf-t--global--spacer--sm); }
 
@@ -170,7 +176,7 @@ input[type="number"] { width: 6em; }
   white-space: nowrap;
 }
 .btn:hover, .btn:focus { text-decoration: none; }
-.btn:focus-visible { outline: var(--pf-t--global--border--width--strong) solid var(--pf-t--global--focus-ring--color--default); outline-offset: var(--pf-t--global--focus-ring--position--offset); }
+.btn:focus-visible, .confirm-actions > a:focus-visible { outline: var(--pf-t--global--border--width--strong) solid var(--pf-t--global--focus-ring--color--default); outline-offset: var(--pf-t--global--focus-ring--position--offset); }
 .btn.btn-primary { background: var(--pf-t--global--color--brand--default); color: var(--pf-t--global--text--color--on-brand--default); }
 .btn.btn-primary:hover { background: var(--pf-t--global--color--brand--hover); color: var(--pf-t--global--text--color--on-brand--default); }
 .btn.btn-secondary { border-color: var(--pf-t--global--border--color--brand--default); color: var(--pf-t--global--text--color--brand--default); }
@@ -214,6 +220,22 @@ input[type="number"] { width: 6em; }
 .alert-info { border-color: var(--pf-t--global--border--color--status--info--default); }
 .alert-info::before { content: "\e92b"; content: "\e92b" / ""; color: var(--pf-t--global--icon--color--status--info--default); }
 
+/* Help: the steps as a numbered list. */
+.steps { margin: 0 0 var(--pf-t--global--spacer--md); padding-inline-start: var(--pf-t--global--spacer--xl); }
+.steps li + li { margin-block-start: var(--pf-t--global--spacer--md); }
+
+/* Refusal and result pages: one narrow column. Signed out and Sign in
+   again: the body in one narrow card, centred under the brand. */
+.narrow { max-width: 48rem; }
+.card-narrow { max-width: 36rem; margin: var(--pf-t--global--spacer--2xl) auto 0; }
+.card-narrow > :last-child { margin-block-end: 0; }
+
+/* Confirmation: the pods as a compact list, "Keep it" as a link button. */
+.pod-list { margin: var(--pf-t--global--spacer--sm) 0 var(--pf-t--global--spacer--md); padding-inline-start: var(--pf-t--global--spacer--lg); }
+.pod-list li + li { margin-block-start: var(--pf-t--global--spacer--xs); }
+.confirm-actions > a { display: inline-flex; padding: var(--pf-t--global--spacer--control--vertical--default) var(--pf-t--global--spacer--control--horizontal--default); line-height: var(--pf-t--global--font--line-height--body); border: var(--pf-t--global--border--width--action--default) solid transparent; border-radius: var(--pf-t--global--border--radius--pill); }
+.confirm-actions > a:hover, .confirm-actions > a:focus { text-decoration: none; }
+
 /* Admin view: filters */
 .filters { display: flex; flex-wrap: wrap; gap: var(--pf-t--global--spacer--sm); align-items: center; margin-block-end: var(--pf-t--global--spacer--md); }
 
@@ -240,16 +262,47 @@ input[type="number"] { width: 6em; }
 .bar-over::-webkit-progress-value { background: var(--pf-t--global--color--status--danger--default); }
 .bar-over::-moz-progress-bar { background: var(--pf-t--global--color--status--danger--default); }
 
-/* Pools page: a card's fixed layout, one box per slice (decision 26). The
-   size and the state are written in each box, never shown by colour alone. */
+/* The slice bar of a card (decision 9, the slicebar partial): one segment
+   per slice, its width in eighths of the card from the class seg-1 to seg-8
+   (computed in Go: the CSP forbids a style attribute). The size and the
+   state are written in each segment, never shown by colour alone: used is a
+   solid brand fill, free a dashed border, held for whole card a hatch, a
+   slice no longer published a red dashed border. */
+.slicebar { display: flex; flex-wrap: wrap; gap: var(--pf-t--global--spacer--xs); width: 100%; margin: 0; padding: 0; list-style: none; }
+.seg {
+  min-width: 4.5rem;
+  min-height: 3rem;
+  padding: var(--pf-t--global--spacer--xs) var(--pf-t--global--spacer--sm);
+  border-radius: var(--pf-t--global--border--radius--small);
+  font-size: var(--pf-t--global--font--size--body--sm);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.seg strong { display: block; font-size: var(--pf-t--global--font--size--body--default); }
+.seg-1 { flex: 1 1 0; }
+.seg-2 { flex: 2 1 0; }
+.seg-3 { flex: 3 1 0; }
+.seg-4 { flex: 4 1 0; }
+.seg-5 { flex: 5 1 0; }
+.seg-6 { flex: 6 1 0; }
+.seg-7 { flex: 7 1 0; }
+.seg-8 { flex: 8 1 0; }
+.seg-used { border: var(--pf-t--global--border--width--regular) solid var(--pf-t--global--color--brand--default); background: var(--pf-t--global--color--brand--default); color: var(--pf-t--global--text--color--on-brand--default); }
+.seg-free { border: var(--pf-t--global--border--width--regular) dashed var(--pf-t--global--border--color--default); color: var(--pf-t--global--text--color--subtle); }
+.seg-held {
+  border: var(--pf-t--global--border--width--regular) solid var(--pf-t--global--color--status--warning--default);
+  background: repeating-linear-gradient(135deg, var(--pf-t--global--border--color--status--warning--default) 0 2px, transparent 2px 8px);
+  color: var(--pf-t--global--text--color--regular);
+}
+.seg-gone { border: var(--pf-t--global--border--width--strong) dashed var(--pf-t--global--border--color--status--danger--default); color: var(--pf-t--global--text--color--regular); }
+.bar-row > td { padding-top: 0; border-top: 0; }
+.bar-note { margin: var(--pf-t--global--spacer--xs) 0 0; }
+
+/* Pools page: each card's fixed layout (decision 26), drawn as its slice bar. */
 .layout { display: flex; flex-wrap: wrap; gap: var(--pf-t--global--spacer--sm) var(--pf-t--global--spacer--md); align-items: center; margin: var(--pf-t--global--spacer--sm) 0; }
 .layout-card { min-width: 5rem; font-weight: var(--pf-t--global--font--weight--body--bold); }
-.strip { display: flex; flex-wrap: wrap; gap: var(--pf-t--global--spacer--xs); flex: 1 1 24rem; margin: 0; padding: 0; list-style: none; }
-.slice { flex: 1 1 7rem; padding: var(--pf-t--global--spacer--xs) var(--pf-t--global--spacer--sm); font-size: var(--pf-t--global--font--size--body--sm); line-height: 1.4; border-radius: var(--pf-t--global--border--radius--small); }
-.slice strong { display: block; font-size: var(--pf-t--global--font--size--body--default); }
-.slice-free { border: var(--pf-t--global--border--width--regular) dashed var(--pf-t--global--text--color--subtle); color: var(--pf-t--global--text--color--subtle); }
-.slice-held { border: var(--pf-t--global--border--width--regular) solid var(--pf-t--global--color--brand--default); background: var(--pf-t--global--color--brand--default); color: var(--pf-t--global--text--color--on-brand--default); overflow-wrap: anywhere; }
-.slice-gone { border: var(--pf-t--global--border--width--strong) dashed var(--pf-t--global--border--color--status--danger--default); color: var(--pf-t--global--text--color--regular); overflow-wrap: anywhere; }
+.layout .slicebar { flex: 1 1 24rem; width: auto; }
 
 @media (max-width: 720px) {
   .table { display: block; overflow-x: auto; }
