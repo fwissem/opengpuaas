@@ -124,7 +124,7 @@ ifeq ($(GOOS),windows)
 	@echo "notice: GOOS=windows, running without -race (needs cgo)"
 endif
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN)/k8s -p path)" \
-		go test $(RACE) -count=1 ./internal/controller/...; rc=$$?; $(MAKE) --no-print-directory envtest-cleanup; exit $$rc
+		go test $(RACE) -count=1 ./internal/controller/... ./internal/billing/; rc=$$?; $(MAKE) --no-print-directory envtest-cleanup; exit $$rc
 
 # envtest stops its kube-apiserver and etcd with a signal that Windows does not
 # deliver, so every run leaves the two processes behind (118 of them once held

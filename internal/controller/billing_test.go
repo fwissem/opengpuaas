@@ -1,0 +1,1136 @@
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/internal/teams"
+)
+
+// Envtest tests of the billing record (decision 16): the controller writes
+// each reservation's GPUUsageRecord from the times stored on it, closes it
+// before the finalizer goes, and its keeper retires and closes records.
+
+// faultyStore fails every Put while failPuts is set, every Get while
+// failGets is: a store outage.
+type faultyStore struct {
+	billing.Store
+	failPuts, failGets atomic.Bool
+}
+
+func (s *faultyStore) Put(ctx context.Context, r billing.Record) (billing.Record, error) {
+	if s.failPuts.Load() {
+		return billing.Record{}, errors.New("injected store failure")
+	}
+	return s.Store.Put(ctx, r)
+}
+
+func (s *faultyStore) Get(ctx context.Context, uid types.UID) (billing.Record, bool, error) {
+	if s.failGets.Load() {
+		return billing.Record{}, false, errors.New("injected store failure")
+	}
+	return s.Store.Get(ctx, uid)
+}
+
+// crStore is the store of the controller under test (the GPUUsageRecords of
+// the application namespace), once its ledger is rebuilt.
+func crStore(t *testing.T) billing.Store {
+	t.Helper()
+	eventually(t, waitTimeout, "billing ledger rebuilt", func(context.Context) (bool, string) {
+		be := testReconciler.backend()
+		return be != nil && be.ledger.Ready(), "not ready"
+	})
+	return testReconciler.backend().store
+}
+
+// useBillingStore makes the controller under test write its records to
+// store, with a ledger rebuilt from it, until the test ends.
+func useBillingStore(t *testing.T, store billing.Store) {
+	t.Helper()
+	crStore(t)
+	ledger := useUnreadyStore(t, store)
+	if err := ledger.Rebuild(testCtx(t), store, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// useUnreadyStore is useBillingStore with a ledger not rebuilt yet, as at an
+// election, until the test rebuilds the ledger it returns.
+func useUnreadyStore(t *testing.T, store billing.Store) *billing.Ledger {
+	t.Helper()
+	return useBackend(t, &billingBackend{store: store, ledger: &billing.Ledger{}})
+}
+
+// useBackend makes be the billing backend of the controller under test until
+// the test ends, and returns its ledger.
+func useBackend(t *testing.T, be *billingBackend) *billing.Ledger {
+	t.Helper()
+	crStore(t)
+	r := testReconciler
+	prev := r.billing.Load()
+	r.billing.Store(be)
+	t.Cleanup(func() { r.billing.Store(prev) })
+	return be.ledger
+}
+
+// useGraceStore makes the controller write to store, with a ledger rebuilt
+// from it and a release deadline of grace past the deletion.
+func useGraceStore(t *testing.T, store billing.Store, grace time.Duration) {
+	t.Helper()
+	ledger := useBackend(t, &billingBackend{store: store, ledger: &billing.Ledger{}, grace: grace})
+	if err := ledger.Rebuild(testCtx(t), store, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// nextSecond waits past the current second: stored times have a second's
+// precision, and a change in the second an interval opened changes it in
+// place instead of splitting it.
+func nextSecond() { time.Sleep(1100 * time.Millisecond) }
+
+// billingStores runs a test with the in-memory store and with the
+// GPUUsageRecord store; each gets the store the controller writes to.
+var billingStores = []struct {
+	name  string
+	store func(t *testing.T) billing.Store
+}{
+	{"memory", func(t *testing.T) billing.Store {
+		m := &billing.Memory{}
+		useBillingStore(t, m)
+		return m
+	}},
+	{"crstore", crStore},
+}
+
+// forEachStore runs test once per store of billingStores, as a subtest.
+func forEachStore(t *testing.T, test func(t *testing.T, store billing.Store)) {
+	t.Helper()
+	for _, tc := range billingStores {
+		t.Run(tc.name, func(t *testing.T) { test(t, tc.store(t)) })
+	}
+}
+
+// waitForRecord waits until check accepts the stored record of ga.
+func waitForRecord(t *testing.T, store billing.Store, ga *v1alpha1.GPUReservation, what string, check func(billing.Record) bool) billing.Record {
+	t.Helper()
+	var got billing.Record
+	eventually(t, waitTimeout, what, func(ctx context.Context) (bool, string) {
+		r, found, err := store.Get(ctx, ga.UID)
+		if err != nil || !found {
+			return false, fmt.Sprintf("found %v, err %v", found, err)
+		}
+		got = r
+		return check(r), fmt.Sprintf("%+v", r)
+	})
+	return got
+}
+
+// transition is the stored LastTransitionTime of a condition of ga.
+func transition(t *testing.T, ga *v1alpha1.GPUReservation, condType string) time.Time {
+	t.Helper()
+	c := meta.FindStatusCondition(ga.Status.Conditions, condType)
+	if c == nil {
+		t.Fatalf("no condition %s: %s", condType, describe(ga))
+	}
+	return c.LastTransitionTime.UTC()
+}
+
+func intervals(n int, open bool) func(billing.Record) bool {
+	return func(r billing.Record) bool {
+		return len(r.Intervals) == n && r.Intervals[n-1].Open() == open
+	}
+}
+
+// TestBillingReservedThenDeleted: a reservation reserved then deleted has
+// one interval, from the stored Reserved=True time to the stored
+// WaitingForClaimDeletion time, published before the claim is released;
+// its record outlives it with the end reason Deleted.
+func TestBillingReservedThenDeleted(t *testing.T) {
+	for _, tc := range billingStores {
+		t.Run(tc.name, func(t *testing.T) {
+			store := tc.store(t)
+			ns := newNamespace(t, true)
+			ga := reserve(t, createAssignment(t, ns, "billed", time.Hour))
+			start := transition(t, ga, v1alpha1.ConditionReserved)
+			rec := waitForRecord(t, store, ga, "one open interval", intervals(1, true))
+			iv := rec.Intervals[0]
+			if !iv.Start.Equal(start) || iv.Team != ns || iv.Level != testLevel || iv.Kind != v1alpha1.KindTimed || iv.Organisation != "" {
+				t.Errorf("open interval %+v, want from %s for team %s", iv, start, ns)
+			}
+			if rec.Namespace != ns || rec.Name != ga.Name || rec.Pool != testDeviceClass || rec.Memory != 20<<30 || rec.Cards != 0 ||
+				rec.QuotaTeam != ns || rec.Model != testModelA {
+				t.Errorf("record %+v", rec)
+			}
+
+			updateClaim(t, ga, func(c *resourcev1.ResourceClaim) { controllerutil.AddFinalizer(c, testHoldFinalizer) })
+			if err := k8sClient.Delete(testCtx(t), ga); err != nil {
+				t.Fatalf("delete: %v", err)
+			}
+			held := waitForAssignment(t, ga, "the release published", func(g *v1alpha1.GPUReservation) bool {
+				return hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion)
+			})
+			end := transition(t, held, v1alpha1.ConditionReserved)
+			updateClaim(t, ga, func(c *resourcev1.ResourceClaim) { controllerutil.RemoveFinalizer(c, testHoldFinalizer) })
+			waitForAssignmentGone(t, ga)
+
+			rec = waitForRecord(t, store, ga, "the record ended", func(r billing.Record) bool { return r.Ended() })
+			if len(rec.Intervals) != 1 || !rec.Intervals[0].Start.Equal(start) || !rec.Intervals[0].End.Equal(end) ||
+				rec.Intervals[0].CloseReason != v1alpha1.UsageCloseReleased || rec.EndReason != v1alpha1.UsageEndDeleted {
+				t.Errorf("ended record %+v, want one interval [%s, %s) Released, end reason Deleted", rec, start, end)
+			}
+		})
+	}
+}
+
+func waitForAssignmentGone(t *testing.T, ga *v1alpha1.GPUReservation) {
+	t.Helper()
+	eventually(t, waitTimeout, "assignment gone", func(ctx context.Context) (bool, string) {
+		_, err := getAssignment(ctx, ga)
+		return apierrors.IsNotFound(err), fmt.Sprint(err)
+	})
+}
+
+// TestBillingStoreFailsAtRelease: the store fails the close after the claim
+// is released. The finalizer stays; once the store recovers the close
+// carries the stored end, not the time of the retry.
+func TestBillingStoreFailsAtRelease(t *testing.T) {
+	for _, tc := range billingStores {
+		t.Run(tc.name, func(t *testing.T) {
+			faulty := &faultyStore{Store: tc.store(t)}
+			useBillingStore(t, faulty)
+			ga := reserve(t, createAssignment(t, newNamespace(t, true), "crash", time.Hour))
+			waitForRecord(t, faulty, ga, "one open interval", intervals(1, true))
+
+			faulty.failPuts.Store(true)
+			if err := k8sClient.Delete(testCtx(t), ga); err != nil {
+				t.Fatalf("delete: %v", err)
+			}
+			eventually(t, waitTimeout, "claim released", func(ctx context.Context) (bool, string) {
+				_, err := getClaim(ctx, ga)
+				return apierrors.IsNotFound(err), fmt.Sprint(err)
+			})
+			held := waitForAssignment(t, ga, "kept by its finalizer", func(g *v1alpha1.GPUReservation) bool {
+				return controllerutil.ContainsFinalizer(g, Finalizer) &&
+					hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion)
+			})
+			end := transition(t, held, v1alpha1.ConditionReserved)
+			time.Sleep(2 * time.Second) // a close at the retry would now be later than the stored end
+			if g, err := getAssignment(testCtx(t), ga); err != nil || !controllerutil.ContainsFinalizer(g, Finalizer) {
+				t.Fatalf("the reservation went while its record could not be closed: %v", err)
+			}
+
+			faulty.failPuts.Store(false)
+			waitForAssignmentGone(t, ga)
+			rec := waitForRecord(t, faulty, ga, "the record ended", func(r billing.Record) bool { return r.Ended() })
+			if len(rec.Intervals) != 1 || !rec.Intervals[0].End.Equal(end) {
+				t.Errorf("record %+v, want its one interval closed at the stored end %s", rec, end)
+			}
+		})
+	}
+}
+
+// TestBillingLedgerNotReady: a ledger that is never rebuilt (a large store,
+// a rebuild that keeps failing) holds nothing: the reconciles read the
+// record by name, so the hold is recorded from its stored start and the
+// release goes through.
+func TestBillingLedgerNotReady(t *testing.T) {
+	for _, tc := range billingStores {
+		t.Run(tc.name, func(t *testing.T) {
+			store := tc.store(t)
+			useUnreadyStore(t, store)
+			ga := reserve(t, createAssignment(t, newNamespace(t, true), "unready", time.Hour))
+			start := transition(t, ga, v1alpha1.ConditionReserved)
+			waitForRecord(t, store, ga, "one open interval while the ledger is not ready", intervals(1, true))
+			nextSecond() // the end falls after the start
+			if err := k8sClient.Delete(testCtx(t), ga); err != nil {
+				t.Fatalf("delete: %v", err)
+			}
+			waitForAssignmentGone(t, ga)
+			rec := waitForRecord(t, store, ga, "the record ended", func(r billing.Record) bool { return r.Ended() })
+			if len(rec.Intervals) != 1 || !rec.Intervals[0].Start.Equal(start) || !rec.Intervals[0].End.After(start) ||
+				rec.EndReason != v1alpha1.UsageEndDeleted {
+				t.Errorf("record %+v, want one interval from the stored start %s, ended Deleted", rec, start)
+			}
+		})
+	}
+}
+
+// holdAssignment adds the test's finalizer to ga, so that it stays once the
+// controller lets it go and its last status can be read; let removes it.
+func holdAssignment(t *testing.T, ga *v1alpha1.GPUReservation) (let func()) {
+	t.Helper()
+	update := func(mutate func(*v1alpha1.GPUReservation)) {
+		ctx := testCtx(t)
+		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			cur, err := getAssignment(ctx, ga)
+			if apierrors.IsNotFound(err) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			mutate(cur)
+			return adminClient.Update(ctx, cur)
+		})
+		if err != nil {
+			t.Fatalf("update the finalizers of %s: %v", ga.Name, err)
+		}
+	}
+	update(func(g *v1alpha1.GPUReservation) { controllerutil.AddFinalizer(g, testHoldFinalizer) })
+	let = func() {
+		update(func(g *v1alpha1.GPUReservation) { controllerutil.RemoveFinalizer(g, testHoldFinalizer) })
+	}
+	t.Cleanup(let)
+	return let
+}
+
+// waitForReleased waits until the controller removed its finalizer from ga,
+// held by holdAssignment, and returns ga as it left it.
+func waitForReleased(t *testing.T, ga *v1alpha1.GPUReservation) *v1alpha1.GPUReservation {
+	t.Helper()
+	return waitForAssignment(t, ga, "released by the controller", func(g *v1alpha1.GPUReservation) bool {
+		return !controllerutil.ContainsFinalizer(g, Finalizer)
+	})
+}
+
+// createSeen records, for each record created, whether its reservation was
+// still stored as Reserved=True at that moment.
+type createSeen struct {
+	billing.Store
+	mu       sync.Mutex
+	reserved map[types.UID]bool
+}
+
+func (s *createSeen) Put(ctx context.Context, r billing.Record) (billing.Record, error) {
+	if r.Version == "" {
+		var ga v1alpha1.GPUReservation
+		err := adminClient.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: r.Name}, &ga)
+		s.mu.Lock()
+		s.reserved[r.UID] = err == nil && meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionReserved)
+		s.mu.Unlock()
+	}
+	return s.Store.Put(ctx, r)
+}
+
+// TestBillingHoldNeverRecordedBeforeRelease: the store fails during the
+// whole hold, so no reconcile opens the record. The release waits (within
+// its grace) and publishes no end; once the store recovers it opens the
+// record at the stored start, then publishes: the record is written before
+// the end, and no hold is lost.
+func TestBillingHoldNeverRecordedBeforeRelease(t *testing.T) {
+	seen := &createSeen{Store: &billing.Memory{}, reserved: map[types.UID]bool{}}
+	faulty := &faultyStore{Store: seen}
+	faulty.failPuts.Store(true)
+	useGraceStore(t, faulty, time.Hour)
+	ga := reserve(t, createAssignment(t, newNamespace(t, true), "unrecorded", time.Hour))
+	start := transition(t, ga, v1alpha1.ConditionReserved)
+	if err := k8sClient.Delete(testCtx(t), ga); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	time.Sleep(2 * time.Second)
+	held, err := getAssignment(testCtx(t), ga)
+	if err != nil || !meta.IsStatusConditionTrue(held.Status.Conditions, v1alpha1.ConditionReserved) {
+		t.Fatalf("the end was published while the record could not be written: %v %s", err, describe(held))
+	}
+	if _, err := getClaim(testCtx(t), ga); err != nil {
+		t.Fatalf("the claim was released while the record could not be written: %v", err)
+	}
+
+	faulty.failPuts.Store(false)
+	patchAssignmentAnnotation(t, ga, "store-back") // a reconcile now, not at the next requeue
+	waitForAssignmentGone(t, ga)
+	rec := waitForRecord(t, faulty, ga, "the record ended", func(r billing.Record) bool { return r.Ended() })
+	if len(rec.Intervals) != 1 || !rec.Intervals[0].Start.Equal(start) || !rec.Intervals[0].End.After(start) ||
+		rec.EndReason != v1alpha1.UsageEndDeleted {
+		t.Errorf("record %+v, want one interval from the stored start %s, ended Deleted", rec, start)
+	}
+	seen.mu.Lock()
+	reserved, created := seen.reserved[ga.UID]
+	seen.mu.Unlock()
+	if !created || !reserved {
+		t.Errorf("the record was created (%v) after the end was published (Reserved True then: %v)", created, reserved)
+	}
+	if n := countEvents(t, ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded); n != 0 {
+		t.Errorf("%d %s events for a recorded hold", n, eventBillingHoldNotRecorded)
+	}
+}
+
+// TestBillingStoreUnwritableReleasesAfterGrace: a store that refuses every
+// write never holds a GPU past the grace: the end is published once the
+// grace past the deletion is over, the claim is released, the reservation
+// goes, and one BillingHoldNotRecorded Warning, the counter and the
+// unwritable gauge say so.
+func TestBillingStoreUnwritableReleasesAfterGrace(t *testing.T) {
+	const grace = 3 * time.Second
+	faulty := &faultyStore{Store: &billing.Memory{}}
+	faulty.failPuts.Store(true)
+	useGraceStore(t, faulty, grace)
+	before := counterValue(t, billingHoldNotRecorded, holdStoreUnwritable)
+	ga := reserve(t, createAssignment(t, newNamespace(t, true), "unwritable", time.Hour))
+	let := holdAssignment(t, ga)
+	if err := k8sClient.Delete(testCtx(t), ga); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	released := waitForReleased(t, ga)
+	if !hasCondition(released, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion) {
+		t.Fatalf("released without a published end: %s", describe(released))
+	}
+	end := transition(t, released, v1alpha1.ConditionReserved)
+	if earliest := released.DeletionTimestamp.Add(grace); end.Before(earliest.Truncate(time.Second)) {
+		t.Errorf("the end was published at %s, before the grace past the deletion %s", end, earliest)
+	}
+	let()
+	waitForAssignmentGone(t, ga)
+	if _, err := getClaim(testCtx(t), ga); !apierrors.IsNotFound(err) {
+		t.Errorf("the claim is still there: %v", err)
+	}
+	if n := countEvents(t, ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded); n != 1 {
+		t.Errorf("%d %s events, want one", n, eventBillingHoldNotRecorded)
+	}
+	if d := counterValue(t, billingHoldNotRecorded, holdStoreUnwritable) - before; d != 1 {
+		t.Errorf("%s{reason=%s} grew by %v, want 1", metricBillingHoldNotRecorded, holdStoreUnwritable, d)
+	}
+	if v, ok := gaugeValue(t, metricBillingStoreUnwritable); !ok || v != 1 {
+		t.Errorf("%s = %v (served %v), want 1", metricBillingStoreUnwritable, v, ok)
+	}
+	if _, found, _ := faulty.Get(testCtx(t), ga.UID); found {
+		t.Error("a record was written by a store that refuses writes")
+	}
+}
+
+// TestBillingKeysUnknownAtRelease: the team keys are not read when the
+// release comes (a start, a leader change): the release waits instead of
+// losing the hold, and records it from the stored start once they are.
+func TestBillingKeysUnknownAtRelease(t *testing.T) {
+	faulty := &faultyStore{Store: &billing.Memory{}}
+	faulty.failPuts.Store(true) // no reconcile records the hold
+	useGraceStore(t, faulty, time.Hour)
+	ga := reserve(t, createAssignment(t, newNamespace(t, true), "keys-unknown", time.Hour))
+	start := transition(t, ga, v1alpha1.ConditionReserved)
+
+	// The keys are forgotten; no read of the parameters puts them back
+	// meanwhile (readMu serialises the reads).
+	tp := testReconciler.teamPublisher
+	tp.readMu.Lock()
+	saved := tp.settings.Load()
+	tp.settings.Store(nil)
+	keysRead := sync.OnceFunc(func() {
+		tp.settings.Store(saved)
+		tp.readMu.Unlock()
+	})
+	t.Cleanup(keysRead)
+	faulty.failPuts.Store(false)
+	if err := k8sClient.Delete(testCtx(t), ga); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	time.Sleep(2 * time.Second)
+	held, err := getAssignment(testCtx(t), ga)
+	if err != nil || !meta.IsStatusConditionTrue(held.Status.Conditions, v1alpha1.ConditionReserved) {
+		t.Fatalf("the end was published while the keys were unknown: %v %s", err, describe(held))
+	}
+
+	keysRead()
+	patchAssignmentAnnotation(t, ga, "keys-read")
+	waitForAssignmentGone(t, ga)
+	rec := waitForRecord(t, faulty, ga, "the record ended", func(r billing.Record) bool { return r.Ended() })
+	if len(rec.Intervals) != 1 || !rec.Intervals[0].Start.Equal(start) {
+		t.Errorf("record %+v, want one interval from the stored start %s", rec, start)
+	}
+	if n := countEvents(t, ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded); n != 0 {
+		t.Errorf("%d %s events for a recorded hold", n, eventBillingHoldNotRecorded)
+	}
+}
+
+// TestBillingNoTeamAtRelease: a hold that cannot be recorded (its namespace
+// lost its team before the record opened) is released at once, with one
+// BillingHoldNotRecorded Warning and the no_team counter.
+func TestBillingNoTeamAtRelease(t *testing.T) {
+	faulty := &faultyStore{Store: &billing.Memory{}}
+	faulty.failPuts.Store(true)
+	useGraceStore(t, faulty, time.Hour) // a wait would show as a timeout
+	before := counterValue(t, billingHoldNotRecorded, holdNoTeam)
+	ns := newNamespace(t, true)
+	ga := reserve(t, createAssignment(t, ns, "no-team", time.Hour))
+	labelNamespace(t, ns, map[string]string{testLevelLabel: testLevel})
+	eventually(t, waitTimeout, "the controller's cache has the namespace without its team", func(ctx context.Context) (bool, string) {
+		var cur corev1.Namespace
+		if err := testReconciler.client.Get(ctx, client.ObjectKey{Name: ns}, &cur); err != nil {
+			return false, err.Error()
+		}
+		_, teamed := cur.Labels[testTeamLabel]
+		return !teamed, fmt.Sprint(cur.Labels)
+	})
+	faulty.failPuts.Store(false)
+	if err := k8sClient.Delete(testCtx(t), ga); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	waitForAssignmentGone(t, ga)
+	if n := countEvents(t, ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded); n != 1 {
+		t.Errorf("%d %s events, want one", n, eventBillingHoldNotRecorded)
+	}
+	if d := counterValue(t, billingHoldNotRecorded, holdNoTeam) - before; d != 1 {
+		t.Errorf("%s{reason=%s} grew by %v, want 1", metricBillingHoldNotRecorded, holdNoTeam, d)
+	}
+}
+
+// TestBillingClaimGoneWhileReserved: the claim is deleted behind the
+// controller while the release waits for a consumer (Reserved still True):
+// the release publishes the end, then closes the record at that stored time.
+func TestBillingClaimGoneWhileReserved(t *testing.T) {
+	forEachStore(t, func(t *testing.T, store billing.Store) {
+		ga := reserve(t, createAssignment(t, newNamespace(t, true), "claim-gone", time.Hour))
+		start := transition(t, ga, v1alpha1.ConditionReserved)
+		waitForRecord(t, store, ga, "one open interval", intervals(1, true))
+		updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
+			c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry("user-pod", types.UID("user-pod-"+randomSuffix(t))))
+		})
+		waitForAssignment(t, ga, "the consumer listed", func(g *v1alpha1.GPUReservation) bool { return len(g.Status.Consumers) == 1 })
+		let := holdAssignment(t, ga)
+		if err := k8sClient.Delete(testCtx(t), ga); err != nil {
+			t.Fatalf("delete: %v", err)
+		}
+		waitForAssignment(t, ga, "waiting for the consumer, still Reserved", func(g *v1alpha1.GPUReservation) bool {
+			return hasCondition(g, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimInUse) &&
+				meta.IsStatusConditionTrue(g.Status.Conditions, v1alpha1.ConditionReserved)
+		})
+
+		claim, err := getClaim(testCtx(t), ga)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// As the resource-claim controller, which the claim fence admits.
+		if err := k8sClient.Delete(testCtx(t), claim); err != nil {
+			t.Fatalf("delete the claim: %v", err)
+		}
+		released := waitForReleased(t, ga)
+		if !hasCondition(released, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion) {
+			t.Fatalf("released without a published end: %s", describe(released))
+		}
+		end := transition(t, released, v1alpha1.ConditionReserved)
+		let()
+		waitForAssignmentGone(t, ga)
+		rec := waitForRecord(t, store, ga, "the record ended", func(r billing.Record) bool { return r.Ended() })
+		if len(rec.Intervals) != 1 || !rec.Intervals[0].Start.Equal(start) || !rec.Intervals[0].End.Equal(end) ||
+			rec.Intervals[0].CloseReason != v1alpha1.UsageCloseReleased {
+			t.Errorf("record %+v, want one interval [%s, %s) Released", rec, start, end)
+		}
+	})
+}
+
+// setStoredCondition writes a condition of ga's status as stored, as
+// another writer would.
+func setStoredCondition(t *testing.T, ga *v1alpha1.GPUReservation, c metav1.Condition) {
+	t.Helper()
+	ctx := testCtx(t)
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		cur, err := getAssignment(ctx, ga)
+		if err != nil {
+			return err
+		}
+		meta.SetStatusCondition(&cur.Status.Conditions, c)
+		return k8sClient.Status().Update(ctx, cur)
+	})
+	if err != nil {
+		t.Fatalf("write condition %s: %v", c.Type, err)
+	}
+}
+
+// TestBillingConsumerAfterPublishedRelease: pods that take the claim after
+// the end of the hold was published turn Reserved back to True; the hold is
+// billed until the release that follows, not up to the first published end.
+func TestBillingConsumerAfterPublishedRelease(t *testing.T) {
+	for _, tc := range billingStores {
+		t.Run(tc.name, func(t *testing.T) {
+			store := tc.store(t)
+			ga := reserve(t, createAssignment(t, newNamespace(t, true), "late-pod", time.Hour))
+			start := transition(t, ga, v1alpha1.ConditionReserved)
+			waitForRecord(t, store, ga, "one open interval", intervals(1, true))
+			uid := types.UID("user-pod-" + randomSuffix(t))
+			updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
+				c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry("user-pod", uid))
+			})
+			waitForAssignment(t, ga, "the consumer listed", func(g *v1alpha1.GPUReservation) bool { return len(g.Status.Consumers) == 1 })
+			if err := k8sClient.Delete(testCtx(t), ga); err != nil {
+				t.Fatalf("delete: %v", err)
+			}
+			waitForAssignment(t, ga, "waiting for the consumer", func(g *v1alpha1.GPUReservation) bool {
+				return hasCondition(g, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimInUse)
+			})
+
+			// The end as a release published it before the pod took the claim.
+			nextSecond()
+			setStoredCondition(t, ga, metav1.Condition{Type: v1alpha1.ConditionReserved, Status: metav1.ConditionFalse,
+				Reason: v1alpha1.ReasonWaitingForClaimDeletion, Message: "claim is being released"})
+			published := time.Now().UTC().Truncate(time.Second)
+			waitForAssignment(t, ga, "Reserved True again while the pod holds the claim", func(g *v1alpha1.GPUReservation) bool {
+				return hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonClaimInUse)
+			})
+
+			nextSecond()
+			removeEntry(t, ga, uid)
+			waitForAssignmentGone(t, ga)
+			rec := waitForRecord(t, store, ga, "the record ended", func(r billing.Record) bool { return r.Ended() })
+			last := rec.Intervals[len(rec.Intervals)-1]
+			if !rec.Intervals[0].Start.Equal(start) || !last.End.After(published) {
+				t.Errorf("record %+v, want the hold from %s billed past the first published end %s", rec, start, published)
+			}
+		})
+	}
+}
+
+// TestCRStoreReadsItsNamespaceOnly: a record in another namespace (forged,
+// or written by a cluster administrator) is never read.
+func TestCRStoreReadsItsNamespaceOnly(t *testing.T) {
+	ctx := testCtx(t)
+	store := &billing.CRStore{Reader: adminClient, Writer: adminClient, Namespace: "opengpuaas"}
+	forged := recordIn("default", "6a1c0f3e-0d6e-4f7a-9b1e-2f3a4b5c6d7e")
+	forged.Spec.Reservation.UID = types.UID(forged.Name)
+	createRecord(t, ctx, forged)
+	if _, found, err := store.Get(ctx, types.UID(forged.Name)); err != nil || found {
+		t.Errorf("Get of a record in another namespace: found %v, err %v", found, err)
+	}
+	all, err := store.List(ctx, billing.Query{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range all {
+		if r.UID == types.UID(forged.Name) {
+			t.Errorf("List returned the record of another namespace: %+v", r)
+		}
+	}
+}
+
+// TestBillingRecordDeletedByAdmin: a record a cluster administrator deleted
+// holds no finalizer: the reservation still goes, and the hold it lost is
+// told by one BillingHoldNotRecorded Warning (record_deleted).
+func TestBillingRecordDeletedByAdmin(t *testing.T) {
+	store := crStore(t)
+	before := counterValue(t, billingHoldNotRecorded, holdRecordDeleted)
+	ga := reserve(t, createAssignment(t, newNamespace(t, true), "unrecorded", time.Hour))
+	waitForRecord(t, store, ga, "one open interval", intervals(1, true))
+	rec := &v1alpha1.GPUUsageRecord{ObjectMeta: metav1.ObjectMeta{Namespace: "opengpuaas", Name: string(ga.UID)}}
+	if err := adminClient.Delete(testCtx(t), rec); err != nil {
+		t.Fatalf("delete the record: %v", err)
+	}
+	if err := k8sClient.Delete(testCtx(t), ga); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	waitForAssignmentGone(t, ga)
+	waitForEvent(t, ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded)
+	time.Sleep(time.Second) // a second event would be recorded by now
+	if n := countEvents(t, ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded); n != 1 {
+		t.Errorf("%d %s events, want one", n, eventBillingHoldNotRecorded)
+	}
+	if d := counterValue(t, billingHoldNotRecorded, holdRecordDeleted) - before; d != 1 {
+		t.Errorf("%s{reason=%s} grew by %v, want 1", metricBillingHoldNotRecorded, holdRecordDeleted, d)
+	}
+}
+
+// TestBillingFaultDoesNotStopExpiry: a store that refuses every write, or
+// one that cannot be read while the ledger is not rebuilt, never stops an
+// expired reservation from being deleted and its GPU released (after the
+// grace, with a BillingHoldNotRecorded Warning).
+func TestBillingFaultDoesNotStopExpiry(t *testing.T) {
+	testReconciler.setExpiryGrace(0)
+	t.Cleanup(func() { testReconciler.setExpiryGrace(DefaultExpiryGrace) })
+	for _, tc := range []struct {
+		name  string
+		fail  func(*faultyStore)
+		ready bool
+	}{
+		{"writes refused", func(s *faultyStore) { s.failPuts.Store(true) }, true},
+		{"reads refused, ledger not ready", func(s *faultyStore) { s.failGets.Store(true) }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			faulty := &faultyStore{Store: &billing.Memory{}}
+			tc.fail(faulty)
+			const duration, grace = 5 * time.Second, 3 * time.Second
+			ledger := useBackend(t, &billingBackend{store: faulty, ledger: &billing.Ledger{}, grace: grace})
+			if tc.ready {
+				if err := ledger.Rebuild(testCtx(t), faulty, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ga := createAssignment(t, newNamespace(t, true), "expires", duration)
+			let := holdAssignment(t, ga) // its deletion time stays readable
+			pod := waitForPod(t, ga)
+			allocate(t, ga, pod)
+			waitForPodGone(t, ga)
+			removeEntry(t, ga, pod.UID)
+			var released time.Time
+			var deleting *v1alpha1.GPUReservation
+			eventually(t, waitTimeout+duration+grace, "deleted at its expiry and its claim released", func(ctx context.Context) (bool, string) {
+				_, cerr := getClaim(ctx, ga)
+				g, gerr := getAssignment(ctx, ga)
+				if gerr == nil && !g.DeletionTimestamp.IsZero() && apierrors.IsNotFound(cerr) {
+					released, deleting = time.Now(), g
+					return true, ""
+				}
+				return false, fmt.Sprintf("claim: %v, reservation: %v", cerr, gerr)
+			})
+			// Released within the grace past its deletion (and stop date),
+			// with a margin for the polls: never at the workqueue's backoff.
+			at := deleting.DeletionTimestamp.Time
+			if d := deleting.Status.DeleteAfter; d != nil && d.After(at) {
+				at = d.Time
+			}
+			if latest := at.Add(grace + 6*time.Second); released.After(latest) {
+				t.Errorf("claim released at %s, later than the grace past the deletion allows (%s)", released, latest)
+			}
+			waitForEvent(t, ga, corev1.EventTypeNormal, eventDeletedAfterExpiry)
+			waitForEvent(t, ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded)
+			// The close needs the store: once it answers, the reservation goes.
+			faulty.failPuts.Store(false)
+			faulty.failGets.Store(false)
+			waitForReleased(t, ga)
+			let()
+			waitForAssignmentGone(t, ga)
+		})
+	}
+}
+
+// TestBillingRestart: a new manager (a restart or a new leader) rebuilds the
+// ledger from the store, equal to the record, and writes nothing.
+func TestBillingRestart(t *testing.T) {
+	store := crStore(t)
+	ga := reserve(t, createAssignment(t, newNamespace(t, true), "restart", time.Hour))
+	before := waitForRecord(t, store, ga, "one open interval", intervals(1, true))
+
+	restartManager(t)
+	store = crStore(t)
+	// A reconcile of the reservation under the new manager, seen in its
+	// status: an extension it applies (the bill call follows the write).
+	patch := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"duration":"2h"}}`))
+	if err := k8sClient.Patch(testCtx(t), ga.DeepCopy(), patch); err != nil {
+		t.Fatalf("extend: %v", err)
+	}
+	waitForAssignment(t, ga, "the extension applied by the new manager", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.ObservedGeneration == g.Generation && g.Status.ExpiresAt != nil &&
+			g.Status.ExpiresAt.Time.Equal(g.CreationTimestamp.Add(2*time.Hour))
+	})
+	after, _, err := store.Get(testCtx(t), ga.UID)
+	if err != nil || !reflect.DeepEqual(after, before) {
+		t.Errorf("record after the restart %+v (err %v), want unchanged %+v", after, err, before)
+	}
+	if got, found := testReconciler.backend().ledger.Get(ga.UID); !found || !reflect.DeepEqual(got, after) {
+		t.Errorf("rebuilt ledger %+v (found %v), want the stored record %+v", got, found, after)
+	}
+}
+
+func patchAssignmentAnnotation(t *testing.T, ga *v1alpha1.GPUReservation, value string) {
+	t.Helper()
+	patch := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"test.opengpuaas.io/touch":"`+value+`"}}}`))
+	if err := k8sClient.Patch(testCtx(t), ga.DeepCopy(), patch); err != nil {
+		t.Fatalf("annotate: %v", err)
+	}
+}
+
+// TestBillingTeamMove: a namespace relabelled to another team splits the
+// record between the patch and the next reconcile; the quota team stays.
+func TestBillingTeamMove(t *testing.T) {
+	for _, tc := range billingStores {
+		t.Run(tc.name, func(t *testing.T) {
+			store := tc.store(t)
+			ns := newNamespace(t, true)
+			ga := reserve(t, createAssignment(t, ns, "moved", time.Hour))
+			waitForRecord(t, store, ga, "one open interval", intervals(1, true))
+
+			other := "moved-" + randomSuffix(t)
+			nextSecond()
+			patched := time.Now().UTC().Truncate(time.Second)
+			labelNamespace(t, ns, map[string]string{testTeamLabel: other, testLevelLabel: testLevel})
+			rec := waitForRecord(t, store, ga, "two intervals, the second open", intervals(2, true))
+			split := rec.Intervals[1].Start
+			if split.Before(patched) || split.After(time.Now()) {
+				t.Errorf("split at %s, want between the patch %s and now", split, patched)
+			}
+			first, second := rec.Intervals[0], rec.Intervals[1]
+			if !first.End.Equal(split) || first.CloseReason != v1alpha1.UsageCloseTeamChanged || first.Team != ns || second.Team != other {
+				t.Errorf("intervals %+v", rec.Intervals)
+			}
+			if rec.QuotaTeam != ns {
+				t.Errorf("quota team %q, want %q", rec.QuotaTeam, ns)
+			}
+		})
+	}
+}
+
+// setPricing writes pool's spec.pricing as a cluster administrator; at the
+// end of the test the pricing and the applied pricing are removed.
+func setPricing(t *testing.T, pool string, entries ...v1alpha1.PriceWeight) {
+	t.Helper()
+	updatePool(t, pool, func(p *v1alpha1.GPUPool) { p.Spec.Pricing = entries })
+	t.Cleanup(func() {
+		updatePool(t, pool, func(p *v1alpha1.GPUPool) { p.Spec.Pricing = nil })
+		eventually(t, waitTimeout, "applied pricing removed", func(ctx context.Context) (bool, string) {
+			var p v1alpha1.GPUPool
+			if err := adminClient.Get(ctx, client.ObjectKey{Name: pool}, &p); err != nil {
+				return false, err.Error()
+			}
+			if len(p.Status.AppliedPricing) == 0 && meta.FindStatusCondition(p.Status.Conditions, v1alpha1.PoolConditionPricingApplied) == nil {
+				return true, ""
+			}
+			p.Status.AppliedPricing = nil
+			meta.RemoveStatusCondition(&p.Status.Conditions, v1alpha1.PoolConditionPricingApplied)
+			err := adminClient.Status().Update(ctx, &p)
+			return false, fmt.Sprintf("cleared: %v", err)
+		})
+	})
+}
+
+func updatePool(t *testing.T, pool string, mutate func(*v1alpha1.GPUPool)) {
+	t.Helper()
+	ctx := testCtx(t)
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var p v1alpha1.GPUPool
+		if err := adminClient.Get(ctx, client.ObjectKey{Name: pool}, &p); err != nil {
+			return err
+		}
+		mutate(&p)
+		return adminClient.Update(ctx, &p)
+	})
+	if err != nil {
+		t.Fatalf("update GPUPool %s: %v", pool, err)
+	}
+}
+
+func waitForPool(t *testing.T, pool, what string, check func(*v1alpha1.GPUPool) bool) *v1alpha1.GPUPool {
+	t.Helper()
+	var got v1alpha1.GPUPool
+	eventually(t, waitTimeout, what, func(ctx context.Context) (bool, string) {
+		if err := adminClient.Get(ctx, client.ObjectKey{Name: pool}, &got); err != nil {
+			return false, err.Error()
+		}
+		return check(&got), fmt.Sprintf("%+v", got.Status)
+	})
+	return &got
+}
+
+// TestBillingPricing: a backdated weight applies from its first sighting
+// and the hours before keep the old weight; an applied weight edited in the
+// spec is ignored with PricingApplied False; a weight dated in the future
+// splits exactly at its date.
+func TestBillingPricing(t *testing.T) { forEachStore(t, billingPricing) }
+
+func billingPricing(t *testing.T, store billing.Store) {
+	ga := reserve(t, createAssignment(t, newNamespace(t, true), "priced", time.Hour))
+	start := transition(t, ga, v1alpha1.ConditionReserved)
+	waitForRecord(t, store, ga, "one open interval", intervals(1, true))
+
+	nextSecond()
+	backdated := v1alpha1.PriceWeight{From: metav1.NewTime(start.Add(-time.Hour)), CostPerGBHour: "0.5"}
+	setPricing(t, testDeviceClass, backdated)
+	pool := waitForPool(t, testDeviceClass, "the backdated weight applied", func(p *v1alpha1.GPUPool) bool { return len(p.Status.AppliedPricing) == 1 })
+	sighted := pool.Status.AppliedPricing[0].EffectiveFrom.UTC()
+	if !sighted.After(start) {
+		t.Fatalf("effectiveFrom %s, want the first sighting, after the start %s", sighted, start)
+	}
+	rec := waitForRecord(t, store, ga, "split at the first sighting", intervals(2, true))
+	old, priced := rec.Intervals[0], rec.Intervals[1]
+	if !old.Start.Equal(start) || !old.End.Equal(sighted) || old.Weights.PerGBHour != nil || old.CloseReason != v1alpha1.UsageClosePriceChanged {
+		t.Errorf("the hours before the weight %+v, want [%s, %s) unpriced", old, start, sighted)
+	}
+	if !priced.Start.Equal(sighted) || priced.Weights.PerGBHour == nil || priced.Weights.PerGBHour.String() != "0.5" || !priced.Weights.From.Equal(sighted) {
+		t.Errorf("the priced interval %+v, want from %s at 0.5", priced, sighted)
+	}
+
+	// An applied weight edited in the spec is ignored.
+	edited := backdated
+	edited.CostPerGBHour = "0.9"
+	updatePool(t, testDeviceClass, func(p *v1alpha1.GPUPool) { p.Spec.Pricing = []v1alpha1.PriceWeight{edited} })
+	pool = waitForPool(t, testDeviceClass, "PricingApplied False", func(p *v1alpha1.GPUPool) bool {
+		c := meta.FindStatusCondition(p.Status.Conditions, v1alpha1.PoolConditionPricingApplied)
+		return c != nil && c.Status == metav1.ConditionFalse && c.Reason == v1alpha1.PoolReasonAppliedWeightChanged
+	})
+	if a := pool.Status.AppliedPricing; len(a) != 1 || a[0].CostPerGBHour != "0.5" {
+		t.Errorf("applied pricing after the edit %+v, want the 0.5 weight kept", a)
+	}
+
+	// A weight dated in the future splits exactly at its date.
+	from := time.Now().UTC().Truncate(time.Second).Add(4 * time.Second)
+	future := v1alpha1.PriceWeight{From: metav1.NewTime(from), CostPerGBHour: "2"}
+	updatePool(t, testDeviceClass, func(p *v1alpha1.GPUPool) { p.Spec.Pricing = []v1alpha1.PriceWeight{backdated, future} })
+	rec = waitForRecord(t, store, ga, "split at the future weight's date", intervals(3, true))
+	if iv := rec.Intervals[2]; !iv.Start.Equal(from) || iv.Weights.PerGBHour == nil || iv.Weights.PerGBHour.String() != "2" {
+		t.Errorf("interval from the future weight %+v, want from %s at 2", iv, from)
+	}
+	if iv := rec.Intervals[1]; !iv.End.Equal(from) || iv.Weights.PerGBHour.String() != "0.5" {
+		t.Errorf("the interval before it %+v, want closed at %s at 0.5", iv, from)
+	}
+}
+
+// TestBillingLifetimeActivation: an approved Lifetime request activated
+// while reserved splits at the stored Lifetime=True time.
+func TestBillingLifetimeActivation(t *testing.T) { forEachStore(t, billingLifetimeActivation) }
+
+func billingLifetimeActivation(t *testing.T, store billing.Store) {
+	ns := newNamespace(t, true)
+	limit := resource.MustParse("40Gi")
+	team := &v1alpha1.GPUTeam{
+		ObjectMeta: metav1.ObjectMeta{Name: ns},
+		Spec: v1alpha1.GPUTeamSpec{Team: ns, Enabled: true,
+			Pools: []v1alpha1.TeamPool{{Pool: testDeviceClass, LifetimeLimit: &limit}}},
+	}
+	if err := adminClient.Create(testCtx(t), team); err != nil {
+		t.Fatalf("create GPUTeam: %v", err)
+	}
+	t.Cleanup(func() { _ = adminClient.Delete(context.Background(), team) })
+	lifetime := func(g *v1alpha1.GPUReservation) { g.Spec.Kind = v1alpha1.KindLifetime }
+	ga := reserve(t, createAssignment(t, ns, "life", time.Hour, lifetime))
+	waitForRecord(t, store, ga, "one open Timed interval", func(r billing.Record) bool {
+		return intervals(1, true)(r) && r.Intervals[0].Kind == v1alpha1.KindTimed
+	})
+
+	nextSecond()
+	patch := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"approval":{"decision":"Approved","by":"admin"}}}`))
+	if err := k8sClient.Patch(testCtx(t), ga.DeepCopy(), patch); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	active := waitForAssignment(t, ga, "Lifetime active", func(g *v1alpha1.GPUReservation) bool {
+		return meta.IsStatusConditionTrue(g.Status.Conditions, v1alpha1.ConditionLifetime)
+	})
+	at := transition(t, active, v1alpha1.ConditionLifetime)
+	rec := waitForRecord(t, store, ga, "split at the activation", intervals(2, true))
+	iv := rec.Intervals[1]
+	if !iv.Start.Equal(at) || iv.Kind != v1alpha1.KindLifetime || rec.Intervals[0].CloseReason != v1alpha1.UsageCloseKindChanged {
+		t.Errorf("intervals %+v, want a Lifetime interval from %s", rec.Intervals, at)
+	}
+}
+
+// TestBillingAllocationLost: a lost allocation closes the interval at the
+// stored transition; re-reserved, a new interval opens.
+func TestBillingAllocationLost(t *testing.T) { forEachStore(t, billingAllocationLost) }
+
+func billingAllocationLost(t *testing.T, store billing.Store) {
+	ga := reserve(t, createAssignment(t, newNamespace(t, true), "lost", time.Hour))
+	start := transition(t, ga, v1alpha1.ConditionReserved)
+	waitForRecord(t, store, ga, "one open interval", intervals(1, true))
+
+	nextSecond()
+	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) { c.Status.Allocation, c.Status.ReservedFor = nil, nil })
+	pending := waitForAssignment(t, ga, "pending again", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhasePending
+	})
+	lost := transition(t, pending, v1alpha1.ConditionReserved)
+	rec := waitForRecord(t, store, ga, "closed as AllocationLost", intervals(1, false))
+	if iv := rec.Intervals[0]; !iv.Start.Equal(start) || !iv.End.Equal(lost) || iv.CloseReason != v1alpha1.UsageCloseAllocationLost {
+		t.Errorf("interval %+v, want [%s, %s) AllocationLost", iv, start, lost)
+	}
+
+	nextSecond()
+	again := reserve(t, ga)
+	restart := transition(t, again, v1alpha1.ConditionReserved)
+	rec = waitForRecord(t, store, ga, "a new open interval", intervals(2, true))
+	if !rec.Intervals[1].Start.Equal(restart) {
+		t.Errorf("new interval %+v, want from %s", rec.Intervals[1], restart)
+	}
+}
+
+// TestBillingExpiredEndReason: a reservation deleted once expired ends its
+// record as Expired.
+func TestBillingExpiredEndReason(t *testing.T) { forEachStore(t, billingExpiredEndReason) }
+
+func billingExpiredEndReason(t *testing.T, store billing.Store) {
+	ga := reserve(t, createAssignment(t, newNamespace(t, true), "expiring", time.Hour))
+	waitForRecord(t, store, ga, "one open interval", intervals(1, true))
+	patch := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"duration":"1s"}}`))
+	if err := k8sClient.Patch(testCtx(t), ga.DeepCopy(), patch); err != nil {
+		t.Fatalf("shorten: %v", err)
+	}
+	waitForAssignment(t, ga, "expired", func(g *v1alpha1.GPUReservation) bool {
+		return hasCondition(g, v1alpha1.ConditionExpired, metav1.ConditionTrue, v1alpha1.ReasonDurationElapsed)
+	})
+	if err := k8sClient.Delete(testCtx(t), ga); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	waitForAssignmentGone(t, ga)
+	rec := waitForRecord(t, store, ga, "the record ended", func(r billing.Record) bool { return r.Ended() })
+	if rec.EndReason != v1alpha1.UsageEndExpired {
+		t.Errorf("end reason %q, want Expired", rec.EndReason)
+	}
+}
+
+// TestEndReason maps the Expired condition to the end reason, the
+// idle-released one of 8b-1 included.
+func TestEndReason(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status metav1.ConditionStatus
+		reason string
+		want   v1alpha1.UsageEndReason
+	}{
+		{"no expiry", "", "", v1alpha1.UsageEndDeleted},
+		{"renewed", metav1.ConditionFalse, v1alpha1.ReasonRenewed, v1alpha1.UsageEndDeleted},
+		{"expired", metav1.ConditionTrue, v1alpha1.ReasonDurationElapsed, v1alpha1.UsageEndExpired},
+		{"released for inactivity", metav1.ConditionTrue, v1alpha1.ReasonIdleReleased, v1alpha1.UsageEndIdleReleased},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ga := &v1alpha1.GPUReservation{}
+			if tc.status != "" {
+				setCondition(ga, v1alpha1.ConditionExpired, tc.status, tc.reason, "")
+			}
+			if got := endReason(ga); got != tc.want {
+				t.Errorf("endReason = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// billingGetter serves the pool and the claim of unrecordedReason: the pool
+// (with or without card memory) or poolErr, never a claim.
+type billingGetter struct {
+	client.Client
+	poolErr    error
+	cardMemory *resource.Quantity
+}
+
+func (g billingGetter) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	switch o := obj.(type) {
+	case *v1alpha1.GPUPool:
+		if g.poolErr != nil {
+			return g.poolErr
+		}
+		o.Status.CardMemory = g.cardMemory
+		return nil
+	default:
+		return apierrors.NewNotFound(schema.GroupResource{}, key.Name)
+	}
+}
+
+// TestUnrecordedReason: why a hold did not open in its record, and whether
+// the release waits for it (a fault that may pass) or publishes at once.
+func TestUnrecordedReason(t *testing.T) {
+	keys := &Settings{Keys: teams.Keys{Team: testTeamKey}}
+	teamed := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{testTeamKey: "red"}}}
+	unteamed := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns"}}
+	gi := resource.MustParse("20Gi")
+	slice := func(ga *v1alpha1.GPUReservation) { ga.Spec.Memory = &gi }
+	full := billing.Record{Intervals: make([]billing.Interval, billing.MaxIntervals)}
+	for i := range full.Intervals {
+		full.Intervals[i].End = time.Now()
+	}
+	for _, tc := range []struct {
+		name     string
+		keys     *Settings
+		ns       *corev1.Namespace
+		nsErr    error
+		poolErr  error
+		memory   *resource.Quantity
+		spec     func(*v1alpha1.GPUReservation)
+		rec      billing.Record
+		found    bool
+		writeErr error
+		reason   string
+		passing  bool
+	}{
+		{name: "a store error", keys: keys, ns: teamed, spec: slice, writeErr: errors.New("refused"), reason: holdStoreUnwritable, passing: true},
+		{name: "keys not read", ns: teamed, spec: slice, reason: holdAttrsUnknown, passing: true},
+		{name: "namespace unreadable", keys: keys, nsErr: errors.New("timeout"), spec: slice, reason: holdAttrsUnknown, passing: true},
+		{name: "pool unreadable", keys: keys, ns: teamed, poolErr: errors.New("timeout"), spec: slice, reason: holdAttrsUnknown, passing: true},
+		{name: "a full record", keys: keys, ns: teamed, spec: slice, rec: full, found: true, reason: holdRecordFull},
+		{name: "namespace gone", keys: keys, spec: slice, reason: holdNamespaceGone},
+		{name: "no team", keys: keys, ns: unteamed, spec: slice, reason: holdNoTeam},
+		{name: "whole cards, card memory unknown", keys: keys, ns: teamed, reason: holdCardMemoryUnknown},
+		{name: "pool gone: unpriced, not unknown", keys: keys, ns: teamed, spec: slice,
+			poolErr: apierrors.NewNotFound(schema.GroupResource{}, "pool"), reason: holdUnknown},
+		{name: "whole cards, card memory known", keys: keys, ns: teamed, memory: &gi, reason: holdUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tp := NewTeamPublisher(nil, nil, types.NamespacedName{Name: "params"})
+			if tc.keys != nil {
+				tp.settings.Store(tc.keys)
+			}
+			r := &GPUReservationReconciler{client: billingGetter{poolErr: tc.poolErr, cardMemory: tc.memory}, teamPublisher: tp}
+			ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
+				Spec: v1alpha1.GPUReservationSpec{Pool: testDeviceClass}}
+			if tc.spec != nil {
+				tc.spec(ga)
+			}
+			reason, passing := r.unrecordedReason(context.Background(), ga, tc.ns, tc.nsErr, tc.rec, tc.found, tc.writeErr)
+			if reason != tc.reason || passing != tc.passing {
+				t.Errorf("unrecordedReason = %s, %v; want %s, %v", reason, passing, tc.reason, tc.passing)
+			}
+		})
+	}
+}
+
+// TestBillingKeeper: past retention an ended record is deleted, within it
+// kept; an open record is never deleted; an orphan (its reservation gone)
+// is closed as Orphaned at the time it is found.
+func TestBillingKeeper(t *testing.T) { forEachStore(t, billingKeeperRun) }
+
+func billingKeeperRun(t *testing.T, m billing.Store) {
+	ctx := testCtx(t)
+	suffix := randomSuffix(t)
+	id := func(s string) types.UID { return types.UID(s + "-" + suffix) }
+	now := time.Now().UTC().Truncate(time.Second)
+	alive := createAssignment(t, newNamespace(t, false), "alive", time.Hour)
+	attrs := billing.Attrs{Team: "red", Level: testLevel, Kind: v1alpha1.KindTimed}
+	record := func(uid types.UID, ns, name string, start, end time.Time, endReason v1alpha1.UsageEndReason) billing.Record {
+		r := billing.Record{UID: uid, Namespace: ns, Name: name, Pool: testDeviceClass, Memory: 20 << 30, EndReason: endReason,
+			Intervals: []billing.Interval{{Attrs: attrs, Start: start, End: end}}}
+		if !end.IsZero() {
+			r.Intervals[0].CloseReason = v1alpha1.UsageCloseReleased
+		}
+		return r
+	}
+	old := now.AddDate(0, -15, 0)
+	lastMonth, quarter := now.AddDate(0, -1, 0), now.AddDate(0, -3, 0)
+	ledger := testReconciler.backend().ledger
+	for _, r := range []billing.Record{
+		record(id("past"), "ns-x", "past", old, old.Add(time.Hour), v1alpha1.UsageEndDeleted),
+		record(id("within"), "ns-x", "within", lastMonth, lastMonth.Add(time.Hour), v1alpha1.UsageEndDeleted),
+		record(id("quarter"), "ns-x", "quarter", quarter, quarter.Add(time.Hour), v1alpha1.UsageEndDeleted),
+		record(alive.UID, alive.Namespace, alive.Name, old, time.Time{}, ""),
+		record(id("orphan"), "ns-gone", "gone", old, time.Time{}, ""),
+	} {
+		stored, err := m.Put(ctx, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ledger.Set(stored)
+	}
+	k := &billingKeeper{r: testReconciler, now: func() time.Time { return now }}
+	k.run(ctx)
+
+	if _, found, _ := m.Get(ctx, id("past")); found {
+		t.Error("a record past retention was kept")
+	}
+	if _, found, _ := m.Get(ctx, id("within")); !found {
+		t.Error("a record within retention was deleted")
+	}
+	// The ledger keeps the current and previous month only.
+	for uid, want := range map[types.UID]bool{id("past"): false, id("quarter"): false, id("within"): true} {
+		if _, found := ledger.Get(uid); found != want {
+			t.Errorf("ledger has %s: %v, want %v", uid, found, want)
+		}
+	}
+	if r, found, _ := m.Get(ctx, alive.UID); !found || r.Ended() || !r.Intervals[0].Open() {
+		t.Errorf("the open record of a live reservation: %+v (found %v), want it open", r, found)
+	}
+	orphan, found, _ := m.Get(ctx, id("orphan"))
+	if !found || orphan.EndReason != v1alpha1.UsageEndOrphaned || !orphan.Intervals[0].End.Equal(now) ||
+		orphan.Intervals[0].CloseReason != v1alpha1.UsageCloseOrphaned {
+		t.Errorf("orphan %+v (found %v), want closed at %s as Orphaned", orphan, found, now)
+	}
+}

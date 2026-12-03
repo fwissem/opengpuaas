@@ -43,6 +43,7 @@ var policySettings = map[string][]string{
 	"gpureservation-team-policy":          {"teamLabel"},
 	"gpupool-write-protection":            {"controllerServiceAccount", "pools", "portalServiceAccount"},
 	"gputeam-write-protection":            {"portalServiceAccount"},
+	"gpuusagerecord-write-protection":     {"controllerServiceAccount", "applicationNamespace"},
 	"controller-restrictions-pods":        {"controllerServiceAccount", "teamLabel", "allocationPodImage", "allocationPodTolerationKeys"},
 	"controller-restrictions-claims":      {"controllerServiceAccount", "teamLabel", "pools"},
 	"controller-restrictions-assignments": {"controllerServiceAccount"},
@@ -157,6 +158,8 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		// The keys of --allocation-pod-tolerations, in the same order.
 		"allocationPodTolerationKeys": celStringList(tolerationKeys),
 		"teamLabel":                   strconv.Quote(teams.DefaultTeamKey),
+		// The kustomization's namespace, where the billing records live.
+		"applicationNamespace": strconv.Quote("opengpuaas"),
 	}
 	// The values the parameter ConfigMap must have.
 	param := map[string]string{

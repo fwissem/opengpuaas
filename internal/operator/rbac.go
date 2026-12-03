@@ -66,6 +66,11 @@ func GrantedRules() []rbacv1.PolicyRule {
 		// controller writes their status.
 		rule(opengpuaasGroup, strs("gputeams"), strs("get", "list", "watch", "create", "update")),
 		rule(opengpuaasGroup, strs("gputeams/status"), strs("update", "patch")),
+		// The billing records: the controller's Role in the application
+		// namespace (get, list, create, update, delete), the portal's Role
+		// (get, list), opengpuaas-admin (get, list, watch). The operator also
+		// lists them to refuse an uninstall while any exists.
+		rule(opengpuaasGroup, strs("gpuusagerecords"), strs("get", "list", "watch", "create", "update", "delete")),
 		rule("resource.k8s.io", strs("resourceclaims"), strs("get", "list", "watch", "create", "delete")),
 		rule("resource.k8s.io", strs("resourceclaims/status"), strs("get", "patch")),
 		rule("resource.k8s.io", strs("resourceclaims/binding"), strs("patch")),

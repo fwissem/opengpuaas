@@ -1,0 +1,91 @@
+package billing
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+
+	"k8s.io/apimachinery/pkg/types"
+)
+
+// Ledger is the leader's in-memory copy of the records with an interval in
+// the current or the previous month, open ones included. It is rebuilt from
+// the store at election and updated after each write; it is a cache of the
+// store, never a source: a restart rebuilds it. Its zero value is empty and
+// not ready.
+type Ledger struct {
+	mu      sync.RWMutex
+	records map[types.UID]Record
+	ready   bool
+}
+
+// Rebuild replaces the ledger's records with those of the store that have an
+// interval in the month of now or the one before. On an error the ledger is
+// left as it was.
+func (l *Ledger) Rebuild(ctx context.Context, s Store, now time.Time) error {
+	cur := MonthOf(now)
+	prev := cur.Prev()
+	records := map[types.UID]Record{}
+	for _, m := range []Month{prev, cur} {
+		rs, err := s.List(ctx, Query{Month: &m})
+		if err != nil {
+			return fmt.Errorf("rebuild the billing ledger: %w", err)
+		}
+		for _, r := range rs {
+			records[r.UID] = r
+		}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.records, l.ready = records, true
+	return nil
+}
+
+// Ready tells whether the ledger has been rebuilt once.
+func (l *Ledger) Ready() bool {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.ready
+}
+
+// Get returns a copy of the record of uid.
+func (l *Ledger) Get(uid types.UID) (Record, bool) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	r, ok := l.records[uid]
+	return clone(r), ok
+}
+
+// Forget drops the record of uid, gone from the store.
+func (l *Ledger) Forget(uid types.UID) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.records, uid)
+}
+
+// Prune drops the ended records whose last interval ended before the
+// instant before (the start of the previous month): the ledger holds the
+// current and previous month only. It returns how many it dropped.
+func (l *Ledger) Prune(before time.Time) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for uid, r := range l.records {
+		if last := len(r.Intervals) - 1; r.Ended() && last >= 0 && r.Intervals[last].End.Before(before) {
+			delete(l.records, uid)
+			n++
+		}
+	}
+	return n
+}
+
+// Set stores a copy of r, as written to the store.
+func (l *Ledger) Set(r Record) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.records == nil {
+		l.records = map[types.UID]Record{}
+	}
+	l.records[r.UID] = clone(r)
+}

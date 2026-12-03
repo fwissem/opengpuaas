@@ -36,6 +36,13 @@ const (
 	metricActivityPollDuration     = "opengpuaas_activity_poll_duration_seconds"
 	metricActivityDevicesUnmatched = "opengpuaas_activity_devices_unmatched"
 
+	// The billing record (decision 16): holds that are not in it, and the
+	// health of its store and of the leader's ledger.
+	metricBillingHoldNotRecorded = "opengpuaas_billing_hold_not_recorded_total"
+	metricBillingStoreUnwritable = "opengpuaas_billing_store_unwritable"
+	metricBillingLedgerReady     = "opengpuaas_billing_ledger_ready"
+	metricBillingUpdateErrors    = "opengpuaas_billing_update_errors_total"
+
 	// Values of the result label of metricActivityPolls.
 	pollOK          = "ok"
 	pollError       = "error"
@@ -122,6 +129,25 @@ var (
 		Name: metricActivityDevicesUnmatched,
 		Help: "Allocated devices of the reservations whose usage was unknown in the last successful poll: a device the attributes cannot name, or one the source does not report.",
 	}, nil)
+
+	billingHoldNotRecorded = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: metricBillingHoldNotRecorded,
+		Help: "Holds of a GPU released without being in their billing record (a BillingHoldNotRecorded Warning each), by reason: no_team, namespace_gone, card_memory_unknown, record_full, store_unwritable, attributes_unknown, record_deleted, no_record, unknown.",
+	}, []string{"reason"})
+	// Without labels, served once set: by the leader, after its first
+	// record write or read, or ledger rebuild.
+	billingStoreUnwritable = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: metricBillingStoreUnwritable,
+		Help: "1 after a failed write or read of a billing record (the records are not being kept up to date), 0 after a successful write.",
+	}, nil)
+	billingUpdateErrors = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: metricBillingUpdateErrors,
+		Help: "Reconciles whose billing record could not be brought up to date (a failed read or write, or a conflict twice), retried at 15 s.",
+	})
+	billingLedgerReady = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: metricBillingLedgerReady,
+		Help: "1 once the leader's billing ledger is rebuilt from the store, 0 while it is not (no retention run; the records are read by name).",
+	}, nil)
 )
 
 // rejectionReasons are the values of the reason label of metricRequestsRejected.
@@ -138,10 +164,14 @@ var rejectionReasons = []string{
 func init() {
 	metrics.Registry.MustRegister(poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength, fullCardOnlyCards,
 		expiryPodsStopped, expiryDeleted, idleReleased, poolInfo,
-		activitySourceUp, activitySourceInfo, activityPolls, activityPollDuration, activityDevicesUnmatched)
+		activitySourceUp, activitySourceInfo, activityPolls, activityPollDuration, activityDevicesUnmatched,
+		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors)
 	// Every reason starts at zero, so a rate is defined before the first refusal.
 	for _, r := range rejectionReasons {
 		requestsRejected.WithLabelValues(r)
+	}
+	for _, r := range holdReasons {
+		billingHoldNotRecorded.WithLabelValues(r)
 	}
 }
 
@@ -250,6 +280,7 @@ func MetricNames() []string {
 		metricPoolMIGMode, metricPoolMIGModeMismatch, metricReservationsNotPublished,
 		metricActivitySourceUp, metricActivitySourceInfo, metricActivityPolls, metricActivityDevicesUnmatched,
 		metricActivityPollDuration + "_bucket", metricActivityPollDuration + "_sum", metricActivityPollDuration + "_count",
+		metricBillingHoldNotRecorded, metricBillingStoreUnwritable, metricBillingLedgerReady, metricBillingUpdateErrors,
 	}
 }
 
