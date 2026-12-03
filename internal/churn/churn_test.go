@@ -215,7 +215,9 @@ func TestCapFailsClosed(t *testing.T) {
 		total int
 		i     int
 	}{
-		{name: "the 500th", total: n, i: 500},
+		// 21 kept earlier entries (99..119), under the limit: only the
+		// watermark (the dropped 0..98) refuses it.
+		{name: "only the watermark refuses", total: n, i: 120},
 		{name: "its window lost entries", total: n, i: 100},
 		{name: "its own entry dropped", total: 2100, i: 500},
 	} {
@@ -232,6 +234,19 @@ func TestCapFailsClosed(t *testing.T) {
 			}
 		})
 	}
+	// The exact retry time and count of a watermark refusal: 1100 creations
+	// from 14:07:30, now 14:25:50, the 120th checked. Every kept entry is at
+	// or after the watermark, so the normal retry time (the 1070th, 14:25:20,
+	// leaving the window: 15:26) is never earlier than watermark + window
+	// (14:09:08 + 1h: 15:10); the later one is given.
+	wclk := &fakeClock{t: t0.Add(time.Duration(n) * time.Second)}
+	wl := New(wclk.Now)
+	fill(wl, "a", t0, n)
+	refuse, count, retryAt := wl.Check("a", uid(120), t0.Add(120*time.Second), 30, time.Hour)
+	if want := time.Date(2026, 12, 3, 15, 26, 0, 0, time.UTC); !refuse || count != 30 || !retryAt.Equal(want) {
+		t.Errorf("Check = %v, %d, %s; want refused, 30, %s", refuse, count, retryAt, want)
+	}
+
 	// Limit 0 stays no limit.
 	clk := &fakeClock{t: t0.Add(2100 * time.Second)}
 	l := New(clk.Now)

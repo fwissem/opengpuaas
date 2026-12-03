@@ -103,7 +103,7 @@ func TestNamespacesShowOverCreationLimit(t *testing.T) {
 		Reason: v1alpha1.ReasonOverCreationLimit, Message: msg}}
 	s.kube.put(ga)
 	block := assignmentOf(t, namespacesBody(t, s), "team-b", "churned")
-	for _, w := range []string{`<span class="label label-red">Failed</span>`, msg} {
+	for _, w := range []string{`<span class="label label-red">Failed</span>`, v1alpha1.ReasonOverCreationLimit, msg} {
 		if !strings.Contains(block, w) {
 			t.Errorf("My namespaces lacks %q:\n%s", w, block)
 		}

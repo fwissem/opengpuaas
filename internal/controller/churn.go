@@ -6,9 +6,13 @@ import (
 	"slices"
 	"time"
 
+	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	toolscache "k8s.io/client-go/tools/cache"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
@@ -66,6 +70,37 @@ func notAdmitted(ga *v1alpha1.GPUReservation) bool {
 		return true
 	}
 	return ga.Status.Phase == v1alpha1.PhaseFailed && slices.Contains(admissionRefusals, reservedReason(ga))
+}
+
+// holdsClaim tells whether the reservation's claim exists, is controlled by
+// it and asks for a listed pool: then it was admitted and its first status
+// write was lost (finalizer and claim, no phase); judging it again could
+// leave a refused reservation holding a device. Only the controller may
+// write a claim of a listed pool (gpu-claim-write-protection), so a user's
+// own claim of that name does not count.
+func (r *GPUReservationReconciler) holdsClaim(ctx context.Context, ga *v1alpha1.GPUReservation) (bool, error) {
+	var claim resourcev1.ResourceClaim
+	err := r.client.Get(ctx, client.ObjectKey{Namespace: ga.Namespace, Name: ClaimName(ga.Name)}, &claim)
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("get the claim of %s/%s: %w", ga.Namespace, ga.Name, err)
+	}
+	if !metav1.IsControlledBy(&claim, ga) {
+		return false, nil
+	}
+	for _, req := range claim.Spec.Devices.Requests {
+		if req.Exactly != nil && slices.Contains(r.cfg.Pools, req.Exactly.DeviceClassName) {
+			return true, nil
+		}
+		for _, sub := range req.FirstAvailable {
+			if slices.Contains(r.cfg.Pools, sub.DeviceClassName) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // churnWindow is the window of the limit: an hour, shorter in tests.

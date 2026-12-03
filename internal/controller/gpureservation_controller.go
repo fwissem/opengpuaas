@@ -651,8 +651,18 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	// user with edit rights may set it at creation or add it later. The
 	// status, which only the controller writes, does: no phase yet, or a
 	// refusal of admission, is judged again (the churn limit included).
+	// A claim of its own with no phase is a first status write lost, not a
+	// reservation never admitted: it goes on as admitted.
 	hasFinalizer := controllerutil.ContainsFinalizer(&ga, Finalizer)
-	if !hasFinalizer || notAdmitted(&ga) {
+	judge := !hasFinalizer || notAdmitted(&ga)
+	if judge && hasFinalizer && ga.Status.Phase == "" {
+		held, err := r.holdsClaim(ctx, &ga)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		judge = !held
+	}
+	if judge {
 		// The churn limit decides only once its log holds the informer's
 		// initial list; until then the request waits, neither admitted nor
 		// refused.

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -229,6 +230,46 @@ func TestCreationLimitFinalizerSetByUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	keepsRefusal(t, refused, msg)
+}
+
+// TestCreationLimitKeepsAnAdmittedReservation: a reservation admitted with
+// its claim made, whose status write was lost (finalizer, claim, no phase),
+// is not judged again: a limit lowered since then does not refuse it, and
+// its claim stays.
+func TestCreationLimitKeepsAnAdmittedReservation(t *testing.T) {
+	setCreationLimit(t, "0", 0)
+	ns := newNamespace(t, true)
+	waitReason(t, churnAssignment(t, ns, "first"), v1alpha1.ReasonUnknownPool)
+	held := createAssignment(t, ns, "held", time.Hour)
+	key := client.ObjectKey{Namespace: ns, Name: ClaimName(held.Name)}
+	var claim resourcev1.ResourceClaim
+	eventually(t, waitTimeout, "the claim of held", func(ctx context.Context) (bool, string) {
+		err := k8sClient.Get(ctx, key, &claim)
+		return err == nil, fmt.Sprint(err)
+	})
+	waitForAssignment(t, held, "a phase", func(g *v1alpha1.GPUReservation) bool { return g.Status.Phase != "" })
+	setCreationLimit(t, "1", 1)
+
+	// As a status write that lost a conflict leaves it: no phase.
+	patch := mustJSON(map[string]any{"status": map[string]any{"phase": nil}})
+	if err := adminClient.Status().Patch(testCtx(t), held.DeepCopy(), client.RawPatch(types.MergePatchType, patch)); err != nil {
+		t.Fatal(err)
+	}
+	consistently(t, 5*time.Second, "held keeps its admission and its claim", func(ctx context.Context) string {
+		got, err := getAssignment(ctx, held)
+		if err != nil {
+			return err.Error()
+		}
+		if got.Status.Phase == v1alpha1.PhaseFailed || reservedReason(got) == v1alpha1.ReasonOverCreationLimit {
+			return describe(got)
+		}
+		var c resourcev1.ResourceClaim
+		if err := k8sClient.Get(ctx, key, &c); err != nil || c.UID != claim.UID {
+			return fmt.Sprintf("claim %v (uid %s, want %s)", err, c.UID, claim.UID)
+		}
+		return ""
+	})
+	waitForAssignment(t, held, "a phase again", func(g *v1alpha1.GPUReservation) bool { return g.Status.Phase != "" })
 }
 
 func refusalPattern(ns string, count, limit int) *regexp.Regexp {
