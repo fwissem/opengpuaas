@@ -98,13 +98,53 @@ func buildListedStatus(obj *v1alpha1.GPUPool, inv *inventory.Pool, keepFigures b
 	}
 	// The status holds what its CRD allows: the driver supplies the model.
 	st.Model, st.ReadableName = truncate(st.Model, maxDisplayLength), truncate(st.ReadableName, maxReadableLength)
-	st.Conditions = withConditions(obj.Status.Conditions,
+	conds := []metav1.Condition{
 		poolCondition(v1alpha1.PoolConditionDeviceClassFound, inv != nil,
 			v1alpha1.PoolReasonDeviceClassFound, v1alpha1.PoolReasonDeviceClassNotFound, "the DeviceClass does not exist", gen),
 		poolCondition(v1alpha1.PoolConditionSlicesSeen, len(st.Sizes) > 0,
 			v1alpha1.PoolReasonSlicesSeen, v1alpha1.PoolReasonNoDevices, "the driver publishes no device with a size for the pool", gen),
-		poolCondition(v1alpha1.PoolConditionListed, true, v1alpha1.PoolReasonInPoolList, "", "", gen))
+		poolCondition(v1alpha1.PoolConditionListed, true, v1alpha1.PoolReasonInPoolList, "", "", gen),
+	}
+	switch stored := meta.FindStatusCondition(obj.Status.Conditions, v1alpha1.PoolConditionSharingSafe); {
+	case keepFigures:
+		// The driver has shown nothing yet: its devices are unknown, so an
+		// empty inventory must not turn a stored False into True.
+		if stored != nil {
+			conds = append(conds, *stored)
+		}
+	case inv != nil:
+		conds = append(conds, sharingCondition(obj.Name, inv, gen))
+	}
+	st.Conditions = withConditions(obj.Status.Conditions, conds...)
 	return st
+}
+
+// sharingCondition is SharingSafe (decision 15): False DriverConfig when the
+// pool's DeviceClass carries a device configuration, else False SharedDevices
+// when devices of its driver allow several allocations. The message names the
+// class or counts devices; it never names a node or a device. Nothing is
+// refused at run time: the condition and preflight check 17 are the signal.
+func sharingCondition(class string, inv *inventory.Pool, gen int64) metav1.Condition {
+	var reason, msg string
+	switch {
+	case inv.ClassHasConfig && inv.SharedDevices > 0:
+		reason = v1alpha1.PoolReasonDriverConfig
+		msg = fmt.Sprintf("the DeviceClass %s carries a device configuration, and %s of its driver allow multiple allocations", class, devicesText(inv.SharedDevices))
+	case inv.ClassHasConfig:
+		reason = v1alpha1.PoolReasonDriverConfig
+		msg = fmt.Sprintf("the DeviceClass %s carries a device configuration (time-slicing or MPS, for instance)", class)
+	case inv.SharedDevices > 0:
+		reason = v1alpha1.PoolReasonSharedDevices
+		msg = fmt.Sprintf("%s of the driver allow multiple allocations, so one device could be shared by claims of different teams", devicesText(inv.SharedDevices))
+	}
+	return poolCondition(v1alpha1.PoolConditionSharingSafe, msg == "", v1alpha1.PoolReasonSharingSafe, reason, msg, gen)
+}
+
+func devicesText(n int) string {
+	if n == 1 {
+		return "1 device"
+	}
+	return fmt.Sprintf("%d devices", n)
 }
 
 // unlistedStatus is the status of a GPUPool whose pool is not in the install

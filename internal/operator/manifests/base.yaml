@@ -250,7 +250,7 @@ spec:
                 minimum: 0
                 type: integer
               conditions:
-                description: 'Conditions: DeviceClassFound, SlicesSeen, Listed.'
+                description: 'Conditions: DeviceClassFound, SlicesSeen, Listed, SharingSafe.'
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
