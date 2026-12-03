@@ -104,12 +104,12 @@ func TestAdminPageLoadBounded(t *testing.T) {
 			if !strings.Contains(body, wantShowing) {
 				t.Errorf("the page lacks %q", wantShowing)
 			}
-			capped := strings.Contains(body, fmt.Sprintf("The table shows the first %d assignments", adminTableCap))
+			capped := strings.Contains(body, fmt.Sprintf("The table shows the first %d reservations", adminTableCap))
 			if capped != (tc.wantTotal > adminTableCap) {
 				t.Errorf("table cap notice shown=%v, want %v", capped, tc.wantTotal > adminTableCap)
 			}
 			if tc.events == 0 {
-				if !strings.Contains(body, "No event (events are kept") || !strings.Contains(body, "No assignment.") {
+				if !strings.Contains(body, "No event (events are kept") || !strings.Contains(body, "No reservation.") {
 					t.Error("the empty page lacks its empty rows")
 				}
 			} else {
@@ -150,7 +150,7 @@ func TestAdminPageFiltersPastTheCap(t *testing.T) {
 	}
 	// A filter reaches the rows the cap left out, and says what it counts.
 	body = s.do("GET", "/admin?namespace=team-c", "root").Body.String()
-	if !strings.Contains(body, `<th scope="row">team-c/last</th>`) ||
+	if !strings.Contains(body, `>team-c/last</a></th>`) ||
 		!strings.Contains(body, fmt.Sprintf("Showing 1 of 1 matching the filters (%d in all)", adminTableCap+11)) ||
 		strings.Contains(body, "The table shows the first") {
 		t.Errorf("filtered table:\n%s", body)

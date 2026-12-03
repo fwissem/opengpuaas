@@ -161,7 +161,7 @@ func TestAdminPagesReadableNames(t *testing.T) {
 	a.Status.ResourcePool = "node-a"
 	s.kube.put(a)
 	body := s.do("GET", "/admin", "root").Body.String()
-	containsAll(t, "the Admin page", body, "SIM-A-80GB #1, 20 GB slice", "<details>", "<code>card-0-part-1</code>", "<code>GPU-0</code>", "<code>pool-a</code>", "<code>node-a</code>")
+	containsAll(t, "the Admin page", body, "SIM-A-80GB #1, 20 GB slice", `<tr class="detail" id="detail-team-a/first">`, "<code>card-0-part-1</code>", "<code>GPU-0</code>", "<code>pool-a</code>", "<code>node-a</code>")
 
 	// Fragmentation: the pool title, the card number, the holder's device.
 	for _, g := range s.srv.inventory.reader.(*invReader).assignments {

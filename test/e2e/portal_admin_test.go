@@ -74,8 +74,9 @@ func TestPortalAdminPages(t *testing.T) {
 	bindPortalAdmin(t)
 	admin := portalLogin(t, host, tr, oauth, adminTestUser, password)
 
-	// The assignments page lists it, with its delete form.
-	row := `<th scope="row">` + mine + "/" + ga.Name + `</th>`
+	// The reservations page lists it (the name opens its detail panel),
+	// with its delete form.
+	row := `">` + mine + "/" + ga.Name + `</a></th>`
 	var body string
 	poll(t, 2*time.Minute, "/admin lists "+mine+"/"+ga.Name, func(context.Context) (bool, string) {
 		code, _, b, err := portalDo(admin, http.MethodGet, host, "/admin", nil)

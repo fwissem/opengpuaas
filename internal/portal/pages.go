@@ -223,11 +223,11 @@ const flashCookie = "opengpuaas_flash"
 // flashTexts are the results the pages announce (a message and, with script,
 // a toast) after a successful write.
 var flashTexts = map[string]string{
-	"assigned":        "Assignment requested.",
-	"renewed":         "Assignment renewed.",
-	"extended":        "Assignment extended.",
+	"assigned":        "Reservation requested.",
+	"renewed":         "Reservation renewed.",
+	"extended":        "Reservation extended.",
 	"lifetime":        "Lifetime requested: an administrator decides.",
-	"released":        "Assignment released.",
+	"released":        "Reservation released.",
 	"namespace-saved": "Namespace updated.",
 	"pool-saved":      "Pool saved.",
 	"team-saved":      "Team saved.",

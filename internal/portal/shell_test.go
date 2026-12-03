@@ -141,7 +141,7 @@ func TestResultOfAnActionIsShownOnceAsAnAlert(t *testing.T) {
 	page := httptest.NewRecorder()
 	s.handler.ServeHTTP(page, r)
 	body := page.Body.String()
-	if !flashAlert.MatchString(body) || !strings.Contains(body, "Assignment requested.") {
+	if !flashAlert.MatchString(body) || !strings.Contains(body, "Reservation requested.") {
 		t.Errorf("no result alert after the action:\n%s", body)
 	}
 	cleared := false
