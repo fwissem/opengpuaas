@@ -80,7 +80,7 @@ func waitForRecord(t *testing.T, ga *v1alpha1.GPUReservation, what string, check
 	return got
 }
 
-// TestBillingRecordLifecycle: a 20Gi reservation held about 20 s then
+// TestBillingRecordLifecycle: a 20Gi reservation held about 5 s then
 // deleted leaves one record with one closed interval from the stored
 // Reserved=True time, ended Deleted, of exactly 20 x seconds / 3600 GB-hours.
 func TestBillingRecordLifecycle(t *testing.T) {
@@ -91,7 +91,7 @@ func TestBillingRecordLifecycle(t *testing.T) {
 	if !rec.Intervals[0].Start.Equal(start) || rec.Intervals[0].Team != ns || rec.Memory != 20<<30 || rec.Namespace != ns {
 		t.Errorf("open record %+v, want from %s for team %s", rec, start, ns)
 	}
-	time.Sleep(20 * time.Second)
+	time.Sleep(5 * time.Second)
 	deleted := time.Now().UTC().Truncate(time.Second)
 	if err := k8sClient.Delete(opContext(t), ga); err != nil {
 		t.Fatalf("delete: %v", err)
