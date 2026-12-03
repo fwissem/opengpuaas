@@ -255,6 +255,49 @@ input[type="number"] { width: 6em; }
 /* Admin view: filters */
 .filters { display: flex; flex-wrap: wrap; gap: var(--pf-t--global--spacer--sm); align-items: center; margin-block-end: var(--pf-t--global--spacer--md); }
 
+/* Tables (decision 33): names and sizes do not wrap; long text goes to a
+   row's detail panel; one short note at most under a table. */
+.nowrap { white-space: nowrap; }
+.table-note { margin: var(--pf-t--global--spacer--sm) 0 0; }
+
+/* The sort control of a sortable header: PatternFly's arrows (the active
+   one in the brand colour), never a colour alone; aria-sort says which. */
+.table .pf-v6-c-table__button { display: inline-flex; align-items: center; gap: var(--pf-t--global--spacer--sm); color: inherit; white-space: nowrap; }
+.table .pf-v6-c-table__button:hover, .table .pf-v6-c-table__button:focus { color: inherit; }
+.table .pf-v6-c-table__sort-indicator { margin: 0; }
+.pf-v6-c-table__sort-indicator::before { content: "\2195"; content: "\2195" / ""; color: var(--pf-t--global--icon--color--subtle); }
+[aria-sort="ascending"] .pf-v6-c-table__sort-indicator::before { content: "\2191"; content: "\2191" / ""; color: var(--pf-t--global--color--brand--default); }
+[aria-sort="descending"] .pf-v6-c-table__sort-indicator::before { content: "\2193"; content: "\2193" / ""; color: var(--pf-t--global--color--brand--default); }
+
+/* Admin reservations: the name opens the row's detail panel (an expandable
+   row). Without script the name links to the panel, shown while targeted;
+   portal.js toggles it in place instead and marks the page js-panels. */
+.admin-table > tbody > tr:not(.detail) { cursor: pointer; }
+.admin-table .status-cell .label, .admin-table .usage-cell .label { margin-block: calc(var(--pf-t--global--spacer--xs) / 2); }
+.admin-table .toggle { white-space: nowrap; }
+.admin-table .toggle::before { content: "\203A"; content: "\203A" / ""; display: inline-block; width: 1ch; margin-inline-end: var(--pf-t--global--spacer--xs); transition: transform var(--pf-t--global--motion--duration--fade--short); }
+.admin-table .toggle[aria-expanded="true"]::before { transform: rotate(90deg); }
+.admin-table .detail { display: none; }
+:root:not(.js-panels) .admin-table .detail:target, .admin-table .detail.is-open { display: table-row; }
+.admin-table tbody tr.detail:hover { background: transparent; }
+.admin-table .detail > td { padding: var(--pf-t--global--spacer--md) var(--pf-t--global--spacer--lg); background: var(--pf-t--global--background--color--secondary--default); }
+.admin-table .detail .facts { margin: 0; max-width: 60rem; }
+.admin-table .detail p { margin: var(--pf-t--global--spacer--xs) 0 0; }
+@media (prefers-reduced-motion: reduce) { .admin-table .toggle::before { transition: none; } }
+
+/* A row's actions: one menu (a disclosure, open without script) floating
+   over the table, so the column never grows. */
+.kebab { position: relative; display: inline-block; }
+.kebab > summary { display: inline-flex; align-items: center; justify-content: center; min-width: 2rem; min-height: 2rem; list-style: none; border-radius: var(--pf-t--global--border--radius--small); color: var(--pf-t--global--icon--color--regular); cursor: pointer; }
+.kebab > summary::-webkit-details-marker { display: none; }
+.kebab > summary:hover, .kebab[open] > summary { background: var(--pf-t--global--background--color--action--plain--hover); }
+.kebab > summary:focus-visible { outline: var(--pf-t--global--border--width--strong) solid var(--pf-t--global--focus-ring--color--default); }
+.kebab-menu { position: absolute; z-index: var(--pf-t--global--z-index--md); inset-block-start: 100%; inset-inline-end: 0; min-width: 18rem; padding: var(--pf-t--global--spacer--sm); background: var(--pf-t--global--background--color--floating--default); border: var(--pf-t--global--border--width--regular) solid var(--pf-t--global--border--color--default); border-radius: var(--pf-t--global--border--radius--medium); box-shadow: var(--pf-t--global--box-shadow--md); }
+.kebab-menu ul { margin: 0; padding: 0; list-style: none; }
+.kebab-menu li + li { margin-block-start: var(--pf-t--global--spacer--sm); padding-block-start: var(--pf-t--global--spacer--sm); border-block-start: var(--pf-t--global--border--width--regular) solid var(--pf-t--global--border--color--default); }
+.kebab-menu li > a { display: block; padding: var(--pf-t--global--spacer--xs) var(--pf-t--global--spacer--sm); }
+.kebab-menu .danger { color: var(--pf-t--global--text--color--status--danger--default); }
+
 /* Admin forms: one field per line, a switch with its explanation under it */
 .form .field.choice p, .form .field p.muted { margin: var(--pf-t--global--spacer--xs) 0 0; }
 .form fieldset.field legend { margin-bottom: var(--pf-t--global--spacer--sm); }
@@ -322,4 +365,25 @@ input[type="number"] { width: 6em; }
 
 @media (max-width: 720px) {
   .table { display: block; overflow-x: auto; }
+  /* The table scrolls here and would clip a floating menu: the menu opens
+     in the row instead, so every action stays reachable. */
+  .kebab-menu { position: static; min-width: 0; box-shadow: none; }
 }
+
+/* 10e: the Assign page */
+/* The pool radios drawn as PatternFly radios, the markup unchanged: the radio
+   in the start gutter, the title, then the quota or the reason as the
+   description line under it, the raw name last. */
+.form fieldset.pools .choice {
+  position: relative;
+  display: flex; flex-wrap: wrap; align-items: baseline;
+  gap: 0 var(--pf-t--global--spacer--sm);
+  margin: 0 0 var(--pf-t--global--spacer--md);
+  padding-inline-start: calc(1rem + var(--pf-t--global--spacer--gap--text-to-element--default));
+}
+.form fieldset.pools .choice > input { position: absolute; inset-inline-start: 0; inset-block-start: 0.2em; margin: 0; accent-color: var(--pf-t--global--color--brand--default); }
+.form fieldset.pools .choice > label { flex: 1 0 100%; min-width: 0; }
+.form fieldset.pools .choice > input:disabled + label { color: var(--pf-t--global--text--color--disabled); }
+.form fieldset.pools .choice > span { font-size: var(--pf-t--global--font--size--body--sm); }
+.form fieldset.pools .choice > span.muted { flex: 1 1 16rem; }
+.form fieldset.pools .choice > details { order: 1; flex: 1 0 100%; font-size: var(--pf-t--global--font--size--body--sm); }

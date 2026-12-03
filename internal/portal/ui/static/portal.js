@@ -48,6 +48,71 @@
     });
   }
 
+  var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+  // Writes each <time datetime> (rendered in UTC) in the browser's time
+  // zone, short form "3 Dec 19:02"; the UTC text stays in its title.
+  function localTimes() {
+    var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+    document.querySelectorAll('time[datetime]').forEach(function (el) {
+      var d = new Date(el.getAttribute('datetime'));
+      if (isNaN(d.getTime())) return;
+      el.textContent = d.getDate() + ' ' + MONTHS[d.getMonth()] + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+    });
+  }
+
+  // The detail panels: a click on the name (or anywhere on the row but its
+  // controls) opens or closes the row's panel, the next row, in place.
+  // Without script the name links to the panel, which CSS shows while it is
+  // the target; the script adds aria-expanded and aria-controls.
+  function panels() {
+    var toggles = document.querySelectorAll('a.toggle');
+    if (!toggles.length) return;
+    var target = '';
+    try {
+      target = decodeURIComponent(location.hash.slice(1));
+    } catch (e) {
+      // A malformed hash opens no panel; the toggles still work.
+    }
+    document.documentElement.classList.add('js-panels');
+    toggles.forEach(function (link) {
+      var panel = link.closest('tr').nextElementSibling;
+      if (!panel || !panel.classList.contains('detail')) return;
+      link.setAttribute('aria-controls', panel.id);
+      var set = function (open) {
+        panel.classList.toggle('is-open', open);
+        link.setAttribute('aria-expanded', open ? 'true' : 'false');
+      };
+      var flip = function () { set(!panel.classList.contains('is-open')); };
+      set(target === panel.id);
+      link.addEventListener('click', function (e) { e.preventDefault(); flip(); });
+      link.closest('tr').addEventListener('click', function (e) {
+        if (!e.target.closest('a, button, input, label, select, details')) flip();
+      });
+    });
+  }
+
+  // The row menus (details.kebab): one open at a time, closed by a click
+  // elsewhere or by Escape, which gives the focus back to its toggle.
+  function menus() {
+    var all = document.querySelectorAll('details.kebab');
+    if (!all.length) return;
+    document.addEventListener('click', function (e) {
+      all.forEach(function (d) { if (d.open && !d.contains(e.target)) d.open = false; });
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape') return;
+      all.forEach(function (d) {
+        if (!d.open) return;
+        d.open = false;
+        d.querySelector('summary').focus();
+      });
+    });
+  }
+
   document.addEventListener('DOMContentLoaded', toasts);
   document.addEventListener('DOMContentLoaded', copyButtons);
+  document.addEventListener('DOMContentLoaded', localTimes);
+  document.addEventListener('DOMContentLoaded', panels);
+  document.addEventListener('DOMContentLoaded', menus);
 })();

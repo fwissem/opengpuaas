@@ -2,7 +2,7 @@
 {{define "content"}}
 <div class="page-header">
   <h1>Admin view</h1>
-  <p class="muted">Per pool and card: the devices in use, the shapes left, and the assignments that keep a partly used card from being whole. Inventory built {{.AdminF.GeneratedAt}}, at most {{.CacheSeconds}} seconds old; assignments read now.</p>
+  <p class="muted">Per pool and card: the devices in use, the shapes left, and the reservations that keep a partly used card from being whole. Inventory built {{.AdminF.GeneratedAt}}, at most {{.CacheSeconds}} seconds old; reservations read now.</p>
 </div>
 {{template "adminnav" .}}
 {{range .AdminF.Pools}}

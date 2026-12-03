@@ -1,8 +1,8 @@
-{{define "title"}}Assign a GPU - OpenGPUaaS{{end}}
+{{define "title"}}Reserve a GPU - OpenGPUaaS{{end}}
 {{define "content"}}
 <div class="page-header">
-  <h1>Assign a GPU</h1>
-  <p class="muted">Request a GPU slice for one of your namespaces. Choose the namespace and the pool, then the size and the duration.</p>
+  <h1>Reserve a GPU</h1>
+  <p class="muted">Request a GPU slice for one of your namespaces.</p>
 </div>
 {{with .Assign}}
 {{if .Error}}<div class="alert alert-danger" role="alert">{{.Error}}</div>{{end}}
@@ -10,7 +10,7 @@
 {{template "nonamespace"}}
 {{else}}
 <section class="card">
-  <h2>Namespace and pool</h2>
+  <div class="card-title"><h2>1. Namespace and pool</h2></div>
   <form method="get" action="/assign" class="form">
     <div class="field">
       <label for="namespace">Namespace</label>
@@ -20,7 +20,7 @@
       </select>
     </div>
     {{if .Pools}}
-    <fieldset class="field">
+    <fieldset class="field pools">
       <legend>Pool</legend>
       {{range .Pools}}
       <div class="choice" id="choice-{{.Name}}">
@@ -38,7 +38,7 @@
 </section>
 {{if .Ready}}
 <section class="card">
-  <h2>Request</h2>
+  <div class="card-title"><h2>2. Request</h2></div>
   <form method="post" action="/assign" class="form">
     <input type="hidden" name="{{$.CSRFField}}" value="{{$.CSRF}}">
     <input type="hidden" name="namespace" value="{{.Namespace}}">
@@ -50,7 +50,7 @@
       <select id="cards" name="cards">
         {{range .Cards}}<option value="{{.Count}}"{{if .Selected}} selected{{end}}{{if .Over}} disabled{{end}}>{{.Count}} card{{if ne .Count 1}}s{{end}}{{if .Over}} - {{.Over}}{{end}}</option>{{end}}
       </select>
-      <p class="muted">{{.FreeTogether}} free together on one node now. The cards of one request are whole cards on one node; more than are free together cannot be requested now: the pool is full for them.</p>
+      <p class="muted">{{.FreeTogether}} free together on one node now; more cannot be requested now.</p>
     </div>
     {{else}}
     <div class="field">
@@ -58,7 +58,7 @@
       <select id="size" name="size">
         {{range .Sizes}}<option value="{{.Memory}}"{{if .Selected}} selected{{end}}{{if .Over}} disabled{{end}}>{{.Memory}}{{if .Over}} - {{.Over}}{{else if .Known}} ({{.Free}} of {{.Total}} free){{end}}</option>{{end}}
       </select>
-      {{if not .SizesPublished}}<p class="muted">The pool's sizes are not published yet: these come from the inventory, and the controller checks the size.</p>{{end}}
+      {{if not .SizesPublished}}<p class="muted">Sizes not published yet: the size is checked when the reservation is created.</p>{{end}}
       <p class="muted">A size with no free device cannot be requested now: the pool is full for it.</p>
     </div>
     {{end}}

@@ -54,10 +54,13 @@ type UsageView struct {
 	Label, LabelClass      string `json:"-"`
 	Banner, ReleaseIn      string `json:"-"`
 	Note                   string `json:"-"`
-	// For the Admin table's columns.
-	PeakOfReserved, UseShort, Ago    string `json:"-"`
-	StateText, StateClass, StateNote string `json:"-"`
-	Suggested                        string `json:"-"`
+	// For the Admin table's Usage cell and detail panel: the state's words
+	// ("Active", "Idle since", "Release at", "Unknown since", "Not
+	// measured"), its time when it has one, its colour and a note.
+	PeakOfReserved, UseShort, Ago    string     `json:"-"`
+	StateWord, StateClass, StateNote string     `json:"-"`
+	StateAt                          *time.Time `json:"-"`
+	Suggested                        string     `json:"-"`
 }
 
 // usageOf is the usage view of a, nil when the controller published neither
@@ -156,7 +159,7 @@ func (u *UsageView) state(lifetime, ended bool, now time.Time) {
 	}
 	switch u.State {
 	case usageActive:
-		u.StateText, u.StateClass = "Active", "label-green"
+		u.StateWord, u.StateClass = "Active", "label-green"
 	case usageUnknown:
 		since := ""
 		if u.UnknownSince != nil {
@@ -164,19 +167,19 @@ func (u *UsageView) state(lifetime, ended bool, now time.Time) {
 		}
 		// Grey: the plain label.
 		u.Label = "Usage unknown" + since
-		u.StateText = "Unknown" + since
+		u.StateWord, u.StateAt = sinceWord("Unknown", u.UnknownSince), u.UnknownSince
 	case usageIdle:
 		idleFor := ""
 		if u.IdleSince != nil {
 			idleFor = " for " + spanText(now.Sub(*u.IdleSince))
 		}
 		u.Label, u.LabelClass = "Idle"+idleFor, "label-yellow"
-		u.StateText, u.StateClass = u.Label, "label-yellow"
+		u.StateWord, u.StateAt, u.StateClass, u.StateNote = sinceWord("Idle", u.IdleSince), u.IdleSince, "label-yellow", u.Label
 		if lifetime {
-			u.Note, u.StateNote = neverReleased, "Never released"
+			u.Note, u.StateNote = neverReleased, u.Label+". Never released"
 		}
 	default:
-		u.StateText = "Not measured"
+		u.StateWord = "Not measured"
 	}
 	if u.ReleaseAt == nil || lifetime || ended {
 		return
@@ -189,7 +192,16 @@ func (u *UsageView) state(lifetime, ended bool, now time.Time) {
 	u.Banner = since + " This reservation will be released at " + u.ReleaseAt.Format(timeFormat) +
 		" (in " + u.ReleaseIn + ") unless its GPU is used. You can reserve again afterwards."
 	u.StateNote = u.Label + ", in " + u.ReleaseIn
-	u.StateText, u.StateClass = "Release at "+u.ReleaseAt.Format(timeFormat), "label-red"
+	u.StateWord, u.StateAt, u.StateClass = "Release at", u.ReleaseAt, "label-red"
+}
+
+// sinceWord is "<state> since", followed on the page by the time, or the
+// state alone without one.
+func sinceWord(state string, at *time.Time) string {
+	if at == nil {
+		return state
+	}
+	return state + " since"
 }
 
 // utcTime is t in UTC, nil when unset or zero (only a hand-written status
@@ -281,23 +293,15 @@ func stateSortKey(ga *v1alpha1.GPUReservation) (float64, bool) {
 	return rank, true
 }
 
-// usageColumn is a sortable usage column of the Admin table.
-type usageColumn struct{ Key, Title string }
-
-// usageColumns are the Admin table's usage columns, in order.
-var usageColumns = []usageColumn{
-	{sortPeak, "Peak / reserved"}, {sortUse, "GPU use (avg / peak)"}, {sortActivity, "Last activity"},
-	{sortState, "State"}, {sortSuggested, "Suggested size"},
-}
-
-// UsageColumns are the usage columns, for the table's header.
-func (p *adminAssignmentsPage) UsageColumns() []usageColumn { return usageColumns }
+// usageSorts are the sorts of the Admin table. Its Usage header sorts by
+// peak (decision 33); the others are reached by their URL.
+var usageSorts = []string{sortPeak, sortUse, sortActivity, sortState, sortSuggested}
 
 // parseSort reads the sort parameter: the column and whether reversed.
 func parseSort(s string) (column string, desc bool, err error) {
 	column, desc = strings.CutPrefix(s, "-")
-	for _, c := range usageColumns {
-		if c.Key == column {
+	for _, c := range usageSorts {
+		if c == column {
 			return column, desc, nil
 		}
 	}

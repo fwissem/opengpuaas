@@ -73,7 +73,7 @@ var (
 )
 
 // changedMessage answers a write on a version the user did not see.
-const changedMessage = "The assignment changed since you looked at it (it was modified, or released and requested again under the same name). Nothing was done; look at it again."
+const changedMessage = "The reservation changed since you looked at it (it was modified, or released and requested again under the same name). Nothing was done; look at it again."
 
 // generatedNameChars are the characters of a generated name's suffix.
 const generatedNameChars = "abcdefghijklmnopqrstuvwxyz0123456789"
@@ -796,7 +796,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 			return
 		}
 		s.log.Error("creating an assignment failed", "user", id.User, "namespace", in.namespace, "name", name, "error", err)
-		s.refuseWriteFailed(w, r, "the assignment could not be created", err)
+		s.refuseWriteFailed(w, r, "the reservation could not be created", err)
 		return
 	}
 	s.log.Info("assignment created", "user", id.User, "namespace", in.namespace, "name", name, "pool", page.Pool, "request", what, "duration", d.String())
@@ -1021,7 +1021,7 @@ func (s *Server) releaseAssignment(w http.ResponseWriter, r *http.Request, id au
 	uid := r.PostFormValue(fieldUID)
 	if !uidPattern.MatchString(uid) {
 		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, f.verb+" refused",
-			"The form does not say which assignment to "+strings.ToLower(f.verb)+"; open the page again.")
+			"The form does not say which reservation to "+strings.ToLower(f.verb)+"; open the page again.")
 		return
 	}
 	// The assignment the page showed, not one requested again under its
@@ -1069,7 +1069,7 @@ func (s *Server) releaseAssignment(w http.ResponseWriter, r *http.Request, id au
 			return
 		}
 		s.log.Error("releasing an assignment failed", "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "error", err)
-		s.refuseWriteFailed(w, r, "the assignment could not be released", err)
+		s.refuseWriteFailed(w, r, "the reservation could not be released", err)
 		return
 	}
 	if f.admin {
@@ -1107,7 +1107,7 @@ var (
 func (s *Server) checkChangeable(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUReservation, words renewal) bool {
 	uid, gen := r.PostFormValue(fieldUID), r.PostFormValue(fieldGeneration)
 	if !uidPattern.MatchString(uid) || !generationPattern.MatchString(gen) {
-		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, words.title, "The form does not say which version of the assignment to "+words.verb+"; open the page again.")
+		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, words.title, "The form does not say which version of the reservation to "+words.verb+"; open the page again.")
 		return false
 	}
 	// The object and the spec the page showed; the controller's status
@@ -1118,17 +1118,17 @@ func (s *Server) checkChangeable(w http.ResponseWriter, r *http.Request, id auth
 	}
 	switch {
 	case !ga.DeletionTimestamp.IsZero():
-		s.writeRefusedIn(w, r, id, f, http.StatusConflict, words.title, "The assignment is being released.")
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, words.title, "The reservation is being released.")
 		return false
 	case ga.Status.Phase == v1alpha1.PhaseFailed:
-		s.writeRefusedIn(w, r, id, f, http.StatusConflict, words.title, "The assignment was refused; "+words.noun+" would change nothing. Release it and request a new one.")
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, words.title, "The reservation was refused; "+words.noun+" would change nothing. Release it and request a new one.")
 		return false
 	}
 	// An assignment that lost its team access cannot be renewed: it ends at
 	// its expiry (admission refuses too).
 	if why := accessWithdrawn(ga, ""); why != "" {
 		s.writeRefusedIn(w, r, id, f, http.StatusConflict, words.title,
-			"Assignment "+ga.Namespace+"/"+ga.Name+" lost its GPU access ("+why+"): it cannot be "+words.verb+"ed and ends at its expiry.")
+			"Reservation "+ga.Namespace+"/"+ga.Name+" lost its GPU access ("+why+"): it cannot be "+words.verb+"ed and ends at its expiry.")
 		return false
 	}
 	// Nor one the pool's access or the team's quota holds back (the
@@ -1224,7 +1224,7 @@ func (s *Server) patchDuration(w http.ResponseWriter, r *http.Request, id auth.I
 			return false
 		}
 		s.log.Error("changing the duration of an assignment failed", "change", words.verb, "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "error", err)
-		s.refuseWriteFailed(w, r, "the assignment could not be "+words.verb+"ed", err)
+		s.refuseWriteFailed(w, r, "the reservation could not be "+words.verb+"ed", err)
 	}
 	return false
 }
@@ -1261,7 +1261,7 @@ func (s *Server) requestLifetime(w http.ResponseWriter, r *http.Request, id auth
 	const title = "Lifetime request refused"
 	uid, gen := r.PostFormValue(fieldUID), r.PostFormValue(fieldGeneration)
 	if !uidPattern.MatchString(uid) || !generationPattern.MatchString(gen) {
-		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, title, "The form does not say which version of the assignment the request is for; open the page again.")
+		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, title, "The form does not say which version of the reservation the request is for; open the page again.")
 		return
 	}
 	// The object and the spec the page showed; the controller's status
@@ -1272,23 +1272,23 @@ func (s *Server) requestLifetime(w http.ResponseWriter, r *http.Request, id auth
 	}
 	switch {
 	case !ga.DeletionTimestamp.IsZero():
-		s.writeRefusedIn(w, r, id, f, http.StatusConflict, title, "The assignment is being released.")
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, title, "The reservation is being released.")
 		return
 	case ga.Status.Phase == v1alpha1.PhaseFailed:
-		s.writeRefusedIn(w, r, id, f, http.StatusConflict, title, "The assignment was refused. Release it and request a new one.")
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, title, "The reservation was refused. Release it and request a new one.")
 		return
 	case ga.Spec.Kind == v1alpha1.KindLifetime || ga.Spec.Approval != nil:
-		s.writeRefusedIn(w, r, id, f, http.StatusConflict, title, "A Lifetime is already requested for this assignment.")
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, title, "A Lifetime is already requested for this reservation.")
 		return
 	}
 	if why := accessWithdrawn(ga, ""); why != "" {
 		s.writeRefusedIn(w, r, id, f, http.StatusConflict, title,
-			"Assignment "+ga.Namespace+"/"+ga.Name+" lost its GPU access ("+why+"): it ends at its expiry.")
+			"Reservation "+ga.Namespace+"/"+ga.Name+" lost its GPU access ("+why+"): it ends at its expiry.")
 		return
 	}
 	// A gone slice made Lifetime would count for ever (O8).
 	if why := deviceGoneText(ga); why != "" {
-		s.writeRefusedIn(w, r, id, f, http.StatusConflict, title, "Assignment "+ga.Namespace+"/"+ga.Name+" cannot become a Lifetime: "+why)
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, title, "Reservation "+ga.Namespace+"/"+ga.Name+" cannot become a Lifetime: "+why)
 		return
 	}
 	// The update carries the version read: a change since is refused (409).
@@ -1335,7 +1335,7 @@ func (s *Server) extendAssignment(w http.ResponseWriter, r *http.Request, id aut
 		return
 	}
 	if ga.Spec.Duration == nil {
-		s.writeRefusedIn(w, r, id, f, http.StatusConflict, extendWords.title, "The assignment has no duration to extend.")
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, extendWords.title, "The reservation has no duration to extend.")
 		return
 	}
 	d := ga.Spec.Duration.Duration + time.Duration(days)*day

@@ -817,7 +817,8 @@ func TestAdminShowsWhyRenewIsMissing(t *testing.T) {
 	s.kube.put(unknown)
 	body := s.do("GET", "/admin?namespace=team-b", "root").Body.String()
 	for name, want := range map[string]string{"held": "cannot be renewed: the team is over its quota in the pool", "unknown": "The team access cannot be checked now; renewal held"} {
-		row := regexp.MustCompile(`(?s)<tr id="team-b/` + name + `">.*?</tr>`).FindString(body)
+		// The row with its detail panel (decision 33).
+		row := regexp.MustCompile(`(?s)<tr id="team-b/` + name + `">.*?</tr>\s*<tr class="detail" id="detail-team-b/` + name + `">.*?</tr>`).FindString(body)
 		if !strings.Contains(textOf(row), want) || strings.Contains(row, "/"+name+"/renew") {
 			t.Errorf("%s: want %q and no Renew: %s", name, want, textOf(row))
 		}
