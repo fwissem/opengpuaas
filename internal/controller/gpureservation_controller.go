@@ -731,12 +731,12 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	// namespace cannot be read.
 	settings := r.teamPublisher.Settings()
 	_, maximum := levelMaximum(settings, ns)
-	// A reservation whose device the driver no longer publishes is not
-	// renewed (O4), judged first when an extension is pending; a MIG mode
-	// mismatch holds new placements only.
+	// A reservation whose device the driver no longer publishes, or whose
+	// card is unhealthy, is not renewed (O4, card health), judged first when
+	// an extension is pending; a MIG mode mismatch holds new placements only.
 	r.refreshDevicePublished(ctx, &ga)
 	renewable := poolErr == nil && poolOn && team.renewable() && rules.renewable() && maximum > 0
-	pending := r.applyDuration(&ga, maximum, renewable && !devicePublishedFalse(&ga))
+	pending := r.applyDuration(&ga, maximum, renewable && !devicePublishedFalse(&ga) && !cardUnhealthy(&ga))
 	// A Lifetime request: its condition, and the activation of an approved
 	// one. A failed read leaves both as they are; the reconcile returns it.
 	var life lifetimeOutcome
@@ -1475,15 +1475,21 @@ func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1
 		return true, 0, nil
 	}
 	// Not allocated yet: if the whole-card marking changed since the claim
-	// was made so that it could now land on a reserved card, make it again.
+	// was made so that it could now land on a reserved card, or a card it may
+	// land on turned unhealthy, make it again.
 	reserved, err := r.fullCardOnly(ctx, class.Name)
-	if err != nil || len(reserved) == 0 {
-		return err == nil, 0, err
+	if err != nil {
+		return false, 0, err
 	}
 	opts := r.inventoryOptions()
 	opts.FullCardOnly = reserved
 	pool, err := inventory.Read(ctx, r.client, class, DriverName(class), opts)
-	if err != nil {
+	switch {
+	case err != nil && len(reserved) == 0:
+		// Without a marking only health could rule a card out, and nothing
+		// is known while the driver republishes: keep the claim, as before.
+		return true, 0, nil
+	case err != nil:
 		return false, 0, fmt.Errorf("read the inventory of pool %s: %w", class.Name, err)
 	}
 	excl := exclusionFor(pool, ga.Spec.SliceSize(), r.cfg.CardAttribute)
@@ -1668,6 +1674,7 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 		}
 		st.ReadableDevice = r.readableDevice(ctx, sliceList.Items, ga.Spec.Pool, st.Model, results[0], st.Devices, prevName)
 		r.applyDevicePublished(ga, claim, sliceList.Items)
+		r.applyCardHealth(ga, claim, sliceList.Items)
 	} else {
 		st.Model, st.Card, st.ReadableDevice = "", "", ""
 	}

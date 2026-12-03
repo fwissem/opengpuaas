@@ -89,8 +89,9 @@ func TestBuildUnhealthyCardLeavesThePool(t *testing.T) {
 	if c0.FreeFor(q("20Gi")) != 0 || c1.FreeFor(q("20Gi")) != 4 {
 		t.Errorf("FreeFor 20Gi = %d, %d; want 0, 4", c0.FreeFor(q("20Gi")), c1.FreeFor(q("20Gi")))
 	}
-	if m, _ := c0.Memory(); !m.Free.IsZero() {
-		t.Errorf("unhealthy card free memory = %s, want 0", m.Free.String())
+	// The memory figures describe the card; none of it is said to be split.
+	if m, _ := c0.Memory(); m.Free.Cmp(q("80Gi")) != 0 || m.Fragmented {
+		t.Errorf("unhealthy card memory = %+v, want 80Gi free, not split", m)
 	}
 	if got := p.Unhealthy(); len(got) != 1 || got[0].ID != c0.ID {
 		t.Errorf("Unhealthy() = %v, want card 0", cardIDsOf(got))

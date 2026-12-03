@@ -31,6 +31,15 @@ const (
 	metricIdleReleased       = "opengpuaas_reservations_idle_released_total"
 	metricPoolInfo           = "opengpuaas_pool_info"
 
+	// Card health (Part B): the unhealthy cards by bounded reason, and the
+	// transitions of cards between healthy and unhealthy.
+	metricCardsUnhealthy        = "opengpuaas_cards_unhealthy"
+	metricCardHealthTransitions = "opengpuaas_card_health_transitions_total"
+
+	// Values of the to label of metricCardHealthTransitions.
+	transitionUnhealthy = "unhealthy"
+	transitionHealthy   = "healthy"
+
 	// The activity source (--activity-source): its health, its polls and the
 	// join of allocated devices to its readings.
 	metricActivitySourceUp         = "opengpuaas_activity_source_up"
@@ -55,6 +64,8 @@ const (
 	stateTotal = "total"
 	stateFree  = "free"
 	stateHeld  = "held"
+	// stateUnhealthy: devices that would be free on an unhealthy card.
+	stateUnhealthy = "unhealthy"
 
 	// Values of the result label of metricPlacements.
 	placementPosition  = "position"
@@ -84,7 +95,7 @@ const (
 var (
 	poolDevices = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: metricPoolDevices,
-		Help: "Devices of a GPU pool per size: all of them (state=total), those that could be allocated now (state=free, each counted on its own), and those that would be free but are held back on cards reserved for whole-card use (state=held). total - free - held are in use or blocked by a device in use.",
+		Help: "Devices of a GPU pool per size: all of them (state=total), those that could be allocated now (state=free, each counted on its own), those that would be free but are held back on cards reserved for whole-card use (state=held), and those that would be free but whose card the driver reports unhealthy (state=unhealthy). total - free - held - unhealthy are in use or blocked by a device in use.",
 	}, []string{"pool", "size", "state"})
 	cardRemainingRatio = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: metricCardRemainingRatio,
@@ -125,6 +136,14 @@ var (
 		Name: metricFullCardOnlyCards,
 		Help: "Cards of a GPU pool reserved for whole-card use (spec.wholeCardOnlyCards of its GPUPool) that the pool has: they take requests of their full size only.",
 	}, []string{"pool"})
+	cardsUnhealthy = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: metricCardsUnhealthy,
+		Help: "Cards of a GPU pool the driver reports unhealthy (a NoSchedule or NoExecute taint on one of their devices), by reason: memory_errors, off_bus or other. They take no new reservation.",
+	}, []string{"pool", "reason"})
+	cardHealthTransitions = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: metricCardHealthTransitions,
+		Help: "Cards of a GPU pool that turned unhealthy (to=unhealthy) or healthy again (to=healthy), counted by the leader from one refresh of the pool's inventory to the next; the first refresh after a start counts nothing.",
+	}, []string{"pool", "to"})
 
 	// The source gauges have no label: a vector without labels serves no
 	// series until it is set, so a controller with no source serves none and
@@ -204,7 +223,7 @@ var rejectionReasons = []string{
 
 func init() {
 	metrics.Registry.MustRegister(poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength, fullCardOnlyCards,
-		expiryPodsStopped, expiryDeleted, idleReleased, poolInfo,
+		expiryPodsStopped, expiryDeleted, idleReleased, poolInfo, cardsUnhealthy, cardHealthTransitions,
 		activitySourceUp, activitySourceInfo, activityPolls, activityPollDuration, activityDevicesUnmatched,
 		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors,
 		billingRecordWrites, billingWriteFailures, billingRecordsRetired, billingOrphansClosed, billingSplitsExhausted)
@@ -237,9 +256,17 @@ func recordPool(p *inventory.Pool) {
 		poolDevices.WithLabelValues(p.Name, s.Memory.String(), stateTotal).Set(float64(s.Total))
 		poolDevices.WithLabelValues(p.Name, s.Memory.String(), stateFree).Set(float64(s.Free))
 		poolDevices.WithLabelValues(p.Name, s.Memory.String(), stateHeld).Set(float64(s.Held))
+		poolDevices.WithLabelValues(p.Name, s.Memory.String(), stateUnhealthy).Set(float64(s.Unhealthy))
 	}
+	sick := map[string]int{"memory_errors": 0, "off_bus": 0, "other": 0}
 	for _, c := range p.Cards {
 		cardRemainingRatio.WithLabelValues(p.Name, c.ID).Set(placement.RemainingRatio(c))
+		if c.Health != inventory.HealthOK {
+			sick[healthLabel(c.Health)]++
+		}
+	}
+	for reason, n := range sick {
+		cardsUnhealthy.WithLabelValues(p.Name, reason).Set(float64(n))
 	}
 	setPublishedSizes(p.Name, sizes)
 }
@@ -250,6 +277,7 @@ func forgetPool(name string) {
 	defer poolMetricsMu.Unlock()
 	poolDevices.DeletePartialMatch(prometheus.Labels{"pool": name})
 	cardRemainingRatio.DeletePartialMatch(prometheus.Labels{"pool": name})
+	cardsUnhealthy.DeletePartialMatch(prometheus.Labels{"pool": name})
 	fullCardOnlyCards.DeleteLabelValues(name)
 	setPublishedSizes(name, nil)
 }
@@ -320,6 +348,7 @@ func MetricNames() []string {
 		metricTimeToReserved + "_bucket", metricTimeToReserved + "_sum", metricTimeToReserved + "_count",
 		metricReservationsIdle, metricReservationsUnknown, metricReservationsOversized, metricReservationsIdleReleaseScheduled,
 		metricPoolMIGMode, metricPoolMIGModeMismatch, metricReservationsNotPublished,
+		metricCardsUnhealthy, metricCardHealthTransitions, metricReservationsCardUnhealthy,
 		metricActivitySourceUp, metricActivitySourceInfo, metricActivityPolls, metricActivityDevicesUnmatched,
 		metricActivityPollDuration + "_bucket", metricActivityPollDuration + "_sum", metricActivityPollDuration + "_count",
 		metricBillingHoldNotRecorded, metricBillingStoreUnwritable, metricBillingLedgerReady, metricBillingUpdateErrors,

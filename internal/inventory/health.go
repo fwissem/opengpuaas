@@ -4,7 +4,6 @@ import (
 	"strings"
 
 	resourcev1 "k8s.io/api/resource/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 // Health is why a card is unhealthy, as the driver reports it (Part B, card
@@ -52,9 +51,12 @@ func deviceHealth(d *resourcev1.Device) Health {
 
 // markUnhealthy takes an unhealthy card out of the pool: its devices that
 // would be free stop being free and are counted unhealthy, on the card and in
-// the pool's sizes; every member carries the card's health. Its free memory
-// is zero. Run before holdBack, which looks at free devices only.
+// the pool's sizes; every member carries the card's health. Its memory
+// figures stay those of the card (layout.finish ran first), but none of its
+// free memory is said to be split. Run before holdBack, which looks at free
+// devices only.
 func (c *Card) markUnhealthy(sizes map[string]*Size) {
+	c.memory.Fragmented = false
 	for i := range c.Members {
 		m := &c.Members[i]
 		m.Health = c.Health
@@ -122,11 +124,4 @@ func CardHealth(all []resourcev1.ResourceSlice, driver, resourcePool, device str
 		}
 	}
 	return HealthOK, true
-}
-
-// zeroFree reports a card's memory as having nothing free, for an unhealthy
-// card.
-func zeroFree(m CardMemory) CardMemory {
-	m.Free, m.Fragmented = resource.Quantity{}, false
-	return m
 }

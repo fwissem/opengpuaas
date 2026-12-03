@@ -152,7 +152,7 @@ func unsafeUnderMarking(claim *resourcev1.ResourceClaim, excl *cardExclusion, si
 		preferred := claim.Annotations[AnnotationPreferredCard]
 		for _, c := range excl.Cards {
 			if c.Value == preferred {
-				return fmt.Sprintf("it prefers card %s, now reserved for whole-card use", preferred)
+				return fmt.Sprintf("it prefers card %s, now reserved for whole-card use or unhealthy", preferred)
 			}
 		}
 	}
@@ -167,7 +167,7 @@ func unsafeUnderMarking(claim *resourcev1.ResourceClaim, excl *cardExclusion, si
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Sprintf("it does not rule out %s, now reserved for whole-card use", truncatedList(missing, maxNamedCards))
+		return fmt.Sprintf("it does not rule out %s, now reserved for whole-card use or unhealthy", truncatedList(missing, maxNamedCards))
 	}
 	return ""
 }

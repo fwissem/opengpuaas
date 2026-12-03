@@ -663,12 +663,10 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 		c.Devices = slices.Compact(c.Devices)
 		slices.SortFunc(c.Members, func(a, b Device) int { return cmp.Compare(a.Name, b.Name) })
 		slices.SortFunc(c.Sizes, func(a, b Size) int { return a.Memory.Cmp(b.Memory) })
-		if c.Health != HealthOK {
-			c.markUnhealthy(sizes)
-		}
 		lay.finish(c)
 		if c.Health != HealthOK {
-			c.memory = zeroFree(c.memory)
+			// After finish: the memory figures describe the card as it is.
+			c.markUnhealthy(sizes)
 		}
 		if c.Attribute != "" && opts.FullCardOnly[c.Attribute] && lay.marks(c) {
 			c.holdBack(sizes)
