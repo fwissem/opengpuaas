@@ -46,8 +46,11 @@ const (
 	// AnnotationRequestedBy names the user the portal created the assignment
 	// for, beside spec.requester.
 	AnnotationRequestedBy = "opengpuaas.io/requested-by"
-	// expiringWithin is when an assignment is badged "expiring".
+	// expiringWithin is when the API flags a Reserved assignment
+	// "expiring".
 	expiringWithin = time.Hour
+	// endsInWithin is when a Reserved assignment shows its "Ends in" chip.
+	endsInWithin = 3 * day
 	// maxMessageLength bounds a status or API message shown on a page.
 	maxMessageLength = 1024
 )
@@ -114,6 +117,11 @@ type AssignmentView struct {
 	ResourcePool string `json:"-"`
 	Anchor       string `json:"-"`
 	ExpiresText  string `json:"-"`
+	// EndsIn is the time left of a Reserved assignment, not being
+	// released, ending within 3 days, for its "Ends in" chip; EndsSoon turns the chip gold when less
+	// than a quarter of its own span is left.
+	EndsIn       string `json:"-"`
+	EndsSoon     bool   `json:"-"`
 	DeleteText   string `json:"-"`
 	StopText     string `json:"-"`
 	CreatedText  string `json:"-"`
@@ -439,7 +447,13 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 		v.ExpiresAt = &t
 		v.ExpiresText = t.Format("2006-01-02 15:04 UTC")
 		v.Expired = !now.Before(t)
-		v.Expiring = !v.Expired && t.Sub(now) < expiringWithin
+		left := t.Sub(now)
+		reserved := st.Phase == v1alpha1.PhaseReserved
+		v.Expiring = reserved && !v.Expired && left < expiringWithin
+		if reserved && !v.Expired && !v.Deleting && left < endsInWithin {
+			v.EndsIn = leftText(left)
+			v.EndsSoon = 4*left < t.Sub(v.CreatedAt)
+		}
 	}
 	if st.Phase == v1alpha1.PhaseExpired {
 		v.Expired, v.Expiring = true, false
@@ -545,6 +559,26 @@ func durationNotAllowedText(ga *v1alpha1.GPUReservation, level string, timed res
 		return "It cannot be extended: " + strings.TrimSuffix(truncateMessage(c.Message), ".") + "."
 	}
 	return ""
+}
+
+// leftText writes the time left on an "Ends in" chip: "2 d 4 h",
+// "1 h 59 min", "6 min", a zero second unit left out.
+func leftText(d time.Duration) string {
+	unit := func(n time.Duration, name string) string {
+		if n == 0 {
+			return ""
+		}
+		return " " + strconv.Itoa(int(n)) + " " + name
+	}
+	switch {
+	case d >= day:
+		return strconv.Itoa(int(d/day)) + " d" + unit(d%day/time.Hour, "h")
+	case d >= time.Hour:
+		return strconv.Itoa(int(d/time.Hour)) + " h" + unit(d%time.Hour/time.Minute, "min")
+	case d >= time.Minute:
+		return strconv.Itoa(int(d/time.Minute)) + " min"
+	}
+	return "less than 1 min"
 }
 
 // daysText writes a duration in days when it is whole days ("30 days",

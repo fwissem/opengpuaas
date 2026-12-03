@@ -113,6 +113,7 @@ nav.pf-v6-c-tabs { margin-block-end: var(--pf-t--global--spacer--md); }
 .label-green { background: var(--pf-t--global--color--nonstatus--green--default); color: var(--pf-t--global--text--color--nonstatus--on-green--default); }
 .label-orange { background: var(--pf-t--global--color--nonstatus--orange--default); color: var(--pf-t--global--text--color--nonstatus--on-orange--default); }
 .label-purple { background: var(--pf-t--global--color--nonstatus--purple--default); color: var(--pf-t--global--text--color--nonstatus--on-purple--default); }
+/* Idle, and "Ends in" when little time is left: PatternFly gold. */
 .label-yellow { background: var(--pf-t--global--color--nonstatus--yellow--default); color: var(--pf-t--global--text--color--nonstatus--on-yellow--default); }
 .label-red { background: var(--pf-t--global--color--nonstatus--red--default); color: var(--pf-t--global--text--color--nonstatus--on-red--default); }
 
