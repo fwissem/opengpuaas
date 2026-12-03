@@ -131,10 +131,14 @@ h3 { font-size: 14px; font-weight: 600; margin: 16px 0 8px; }
 .label-green { background: var(--pf-green-50); border-color: var(--pf-green-100); color: var(--pf-green-500); }
 .label-orange { background: var(--pf-orange-50); border-color: var(--pf-orange-100); color: var(--pf-orange-500); }
 .label-purple { background: var(--pf-purple-50); border-color: var(--pf-purple-100); color: var(--pf-purple-500); }
+/* Idle: PatternFly gold. */
+.label-yellow { background: #fdf7e7; border-color: #f9e0a2; color: #795600; }
 
 .label-red { background: var(--pf-red-50); border-color: var(--pf-red-100); color: var(--pf-red-100); }
 
 /* Assignments */
+.usage { margin: 8px 0; max-width: 44rem; }
+.usage p { margin: 0 0 2px; }
 h4 { font-size: 14px; font-weight: 600; margin: 0; }
 .assignment { padding: 12px 0 16px; border-top: 1px solid var(--pf-black-200); }
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 8px 0; }

@@ -32,6 +32,25 @@
   <pre class="snippet">{{.NewPoolsOverlay}}</pre>
   {{end}}
 </section>
+{{with .Idle}}
+<section class="card" id="idle">
+  <div class="card-title"><h2>Idle reservations</h2><span class="muted">Read-only</span></div>
+  <p class="muted">An administrator changes these values on the OpenGPUaaS object; the controller reads them live. Each line shows the command.</p>
+  {{if .Known}}
+  {{with .Problem}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
+  <h3>{{.Threshold}}</h3>
+  <p class="muted">A reservation with no GPU activity for this long is flagged idle and shown to its team and to administrators. Allowed: 1m to 720h.</p>
+  <pre class="snippet">{{.ThresholdPatch}}</pre>
+  <h3>{{.Release}}</h3>
+  {{if .ReleaseOn}}<p class="muted">An idle Timed reservation is warned a lead before its release (the shorter of 24h and half the delay; the delay is at least the idle threshold). Using its GPU withdraws the release. Lifetime reservations are never released for inactivity; a Lifetime request awaiting approval is Timed until approved.</p>
+  {{else}}<p class="muted">Idle Timed reservations are flagged and shown, never released. Any release already scheduled is withdrawn at once.</p>{{end}}
+  <pre class="snippet">{{.ReleasePatch}}</pre>
+  {{else}}<p class="muted">The policy parameters cannot be read now, so the idle settings are not shown.</p>{{end}}
+  <h3>Activity source: {{.Source}}</h3>
+  <p><span class="label{{with .SourceClass}} {{.}}{{end}}">{{if eq .SourceClass "label-green"}}Available{{else if eq .SourceClass "label-red"}}Unavailable{{else}}Not measured{{end}}</span></p>
+  <p class="muted">The source is set when the controller is installed (its --activity-source flag), not from the portal or the OpenGPUaaS object; the portal judges it from the usage the controller publishes on the reservations that hold a GPU. While usage is unknown, nothing is flagged or released.</p>
+</section>
+{{end}}
 <section class="card" id="candidate">
   <div class="card-title"><h2>Preview other keys</h2></div>
   <p class="muted">Enter the keys you are considering. Nothing is changed: the next page shows the effect and the command a cluster administrator runs. Leave the organisation key empty to keep organisations off.</p>

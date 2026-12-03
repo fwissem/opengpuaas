@@ -97,6 +97,21 @@ type adminSettingsPage struct {
 	// Overlay are the command and the overlay line that set the other value.
 	NewPoolsDefault, NewPoolsKnown bool
 	NewPoolsPatch, NewPoolsOverlay string
+	// Idle is the read-only block of the idle settings.
+	Idle idleSettingsView
+}
+
+// idleSetting fills the idle block from the parameters and the
+// reservations the controller published usage on. A failed list leaves the
+// source unknown; the page stands.
+func (s *Server) idleSetting(ctx context.Context, params map[string]string, page *adminSettingsPage) {
+	var list v1alpha1.GPUReservationList
+	err := s.kube.List(ctx, &list)
+	page.Idle = idleSettings(params, list.Items)
+	if err != nil {
+		s.log.Warn("listing the reservations failed; the activity source is not shown", "error", err)
+		page.Idle.Source, page.Idle.SourceClass = "Not known: the reservations cannot be read now", ""
+	}
 }
 
 // newPoolsSetting fills the read-only setting "new pools are default" from
@@ -149,6 +164,7 @@ func (s *Server) handleAdminSettingsPage(w http.ResponseWriter, r *http.Request)
 	}
 	page := settingsPage(keys, metas)
 	s.newPoolsSetting(params, page)
+	s.idleSetting(r.Context(), params, page)
 	s.renderSettings(w, r, id, http.StatusOK, page)
 }
 
@@ -180,6 +196,7 @@ func (s *Server) handleAdminSettingsPreview(w http.ResponseWriter, r *http.Reque
 	}
 	page := settingsPage(keys, metas)
 	s.newPoolsSetting(params, page)
+	s.idleSetting(r.Context(), params, page)
 	page.CandTeam, page.CandOrg = team, org
 	if parseErr != nil {
 		page.Problem = parseErr.Error()

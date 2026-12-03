@@ -5,6 +5,8 @@
   <p class="muted">The GPU assignments, and your team's GPU quota, of the namespaces you can deploy to (or only view).
     {{if .NS.AnyWritable}}<a href="/assign">Assign a GPU to a namespace</a>{{end}}</p>
 </div>
+{{range .NS.Releases}}<div class="alert alert-danger" role="alert"><a href="#{{.Anchor}}">{{.Namespace}}/{{.Name}}</a> will be released in {{.Usage.ReleaseIn}}. {{.Usage.Banner}}</div>
+{{end}}
 {{$csrf := .CSRF}}{{$field := .CSRFField}}
 {{range .NS.Namespaces}}{{$ns := .}}
 <section class="card" id="{{.Name}}">
@@ -74,12 +76,23 @@
       {{if .Lifetime}}<span class="muted">never expires</span>{{else if .ExpiresText}}<span class="muted">ends {{.ExpiresText}}</span>{{end}}
       {{if .Expired}}<span class="label label-red">expired</span>{{else if .Expiring}}<span class="label label-orange">expiring</span>{{end}}
       {{if .Deleting}}<span class="label">being released</span>{{end}}
+      {{with .Usage}}{{if .Label}}<span class="label{{with .LabelClass}} {{.}}{{end}}">{{.Label}}</span>{{end}}{{end}}
     </div>
+    {{with .Usage}}{{if .Banner}}<div class="alert alert-danger" role="alert">{{.Banner}}</div>{{end}}{{end}}
     {{if .StopText}}<div class="alert alert-warning" role="status">This assignment is being released and pods still use its claim. Unless they stop first, the controller stops them on {{.StopText}}, each within its own termination grace period; the GPU then goes back to the pool.</div>
     {{else if .Expired}}<div class="alert alert-warning" role="status">This assignment has expired. {{if .DeleteText}}Unless it is renewed, it will be deleted on {{.DeleteText}}{{else}}Unless it is renewed, it will be deleted when its grace period ends{{end}}: the controller then stops the pods that still use its claim and releases the GPU. Until then the workload keeps running.</div>{{end}}
     {{if .Notice}}<div class="alert alert-warning" role="status">{{.Notice}}</div>{{end}}
     {{range .Holds}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
     {{if .ChipAlert}}<div class="alert alert-danger" role="alert">{{.ChipNote}}</div>{{else if .ChipNote}}<div class="alert alert-info" role="status">{{.ChipNote}}</div>{{end}}
+    {{with .Usage}}
+    <div class="usage{{if eq .State "Unknown"}} muted{{end}}">
+      {{if eq .State "Unknown"}}<p>Last figures, before the usage became unknown. While it is unknown, nothing is flagged or released.</p>{{end}}
+      <p>{{.Figures}}</p>
+      {{if .Use}}<p>{{.Use}}</p>{{end}}
+      {{if .Activity}}<p>{{.Activity}}</p>{{end}}
+      {{if .Note}}<p class="muted">{{.Note}}</p>{{end}}
+    </div>
+    {{end}}
     <dl class="facts">
       <dt>Pool and size</dt><dd>{{.PoolTitle}}, {{if .Cards}}{{.Cards}} whole card{{if ne .Cards 1}}s{{end}}{{else}}{{.Memory}}{{end}}</dd>
       <dt>Status</dt><dd>{{if .Reason}}{{.Reason}}{{else}}-{{end}}{{if .Message}} <span class="muted">{{.Message}}</span>{{end}}</dd>

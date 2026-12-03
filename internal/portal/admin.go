@@ -229,8 +229,10 @@ type adminAssignmentsPage struct {
 	// Namespaces are the namespaces that hold assignments, for the filter.
 	Namespaces []string
 	// Assignments are the rows shown: the first TableCap of those that
-	// match the filters, by namespace and name.
+	// match the filters, by namespace and name, or by the usage column of
+	// Sort ("" for none, a leading "-" when reversed).
 	Assignments []AssignmentView
+	Sort        string
 	// Total is the number of assignments before the filters, Matching the
 	// number that match them; Capped tells that rows were left out.
 	Total, Matching int
@@ -272,6 +274,14 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 			page.Problem = "The phase filter is not a phase; it is ignored."
 		}
 	}
+	column, desc, serr := parseSort(q.Get(querySort))
+	switch {
+	case q.Get(querySort) == "":
+	case serr != nil:
+		page.Problem = strings.TrimSpace(page.Problem + " The sort is not a column; it is ignored.")
+	default:
+		page.Sort = q.Get(querySort)
+	}
 	var list v1alpha1.GPUReservationList
 	if err := s.kube.List(ctx, &list); err != nil {
 		s.log.Error("listing the assignments failed", "error", err)
@@ -294,8 +304,12 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	page.Total, page.Matching = len(list.Items), len(matching)
 	slices.Sort(page.Namespaces)
 	slices.SortFunc(matching, func(a, b *v1alpha1.GPUReservation) int {
+		if page.Sort != "" {
+			return compareUsage(a, b, column, desc)
+		}
 		return cmp.Or(strings.Compare(a.Namespace, b.Namespace), strings.Compare(a.Name, b.Name))
 	})
+	// The sort comes before the cap: the rows shown are the first by it.
 	if len(matching) > adminTableCap {
 		matching, page.Capped = matching[:adminTableCap], true
 	}
