@@ -151,6 +151,7 @@ func TestLifetimeNeverExpires(t *testing.T) {
 	approveAsClusterAdmin(t, ga)
 	waitActive(t, ga)
 
+	shortened := time.Now()
 	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		var cur v1alpha1.GPUReservation
 		if err := k8sClient.Get(opCtx(t), client.ObjectKeyFromObject(ga), &cur); err != nil {
@@ -162,7 +163,15 @@ func TestLifetimeNeverExpires(t *testing.T) {
 	if err != nil {
 		t.Fatalf("shorten the duration: %v", err)
 	}
-	time.Sleep(grace + time.Minute)
+	// Treated as Timed, it would be Expired with its deletion date published
+	// within seconds and deleted one grace later: the window is the grace plus
+	// the slack of a few polls, checked every poll instead of slept.
+	for end := shortened.Add(grace + releaseSlack); time.Now().Before(end); time.Sleep(pollInterval) {
+		var cur v1alpha1.GPUReservation
+		if err := k8sClient.Get(opCtx(t), client.ObjectKeyFromObject(ga), &cur); err != nil {
+			t.Fatalf("an active Lifetime with a one-second duration: %v", err)
+		}
+	}
 	got := waitActive(t, ga)
 	if got.Status.DeleteAfter != nil || !condition(got, v1alpha1.ConditionExpired, metav1.ConditionFalse, v1alpha1.ReasonNoExpiry) {
 		t.Errorf("after the grace: deleteAfter %v, Expired %q, want none and NoExpiry", got.Status.DeleteAfter,
