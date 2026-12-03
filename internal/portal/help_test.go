@@ -308,6 +308,27 @@ func TestAdminGuidePage(t *testing.T) {
 	}
 }
 
+// TestAdminGuideLinksLand: every "How this works" link of the Admin pages to
+// a section of the Guide names a heading the Guide has.
+func TestAdminGuideLinksLand(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	guide := s.do(http.MethodGet, routeAdminGuide, "root").Body.String()
+	links := 0
+	for _, tab := range adminTabs {
+		body := s.do(http.MethodGet, tab.href, "root").Body.String()
+		for _, m := range regexp.MustCompile(`href="/admin/guide#([^"]+)"`).FindAllStringSubmatch(body, -1) {
+			links++
+			if !strings.Contains(guide, ` id="`+m[1]+`">`) {
+				t.Errorf("%s links to /admin/guide#%s, which the Guide does not have", tab.href, m[1])
+			}
+		}
+	}
+	if links == 0 {
+		t.Error("no Admin page links to a section of the Guide")
+	}
+}
+
 // TestGuidesEmbeddedCopyIsCurrent: the copies the binary embeds are the
 // files under docs/ (make generate refreshes them), so there is one source.
 func TestGuidesEmbeddedCopyIsCurrent(t *testing.T) {
