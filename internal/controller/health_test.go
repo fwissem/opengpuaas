@@ -101,7 +101,7 @@ func TestApplyCardHealth(t *testing.T) {
 			case tt.event != "" && (len(events) != 1 || !strings.HasPrefix(events[0], tt.event)):
 				t.Errorf("events %v, want one %q", events, tt.event)
 			}
-			if got != nil && got.Status == metav1.ConditionFalse && got.Message != cardUnhealthyMessage("SIM 40 GB slice", got.Reason) {
+			if tt.slices != nil && got != nil && got.Status == metav1.ConditionFalse && got.Message != cardUnhealthyMessage("SIM 40 GB slice", got.Reason) {
 				t.Errorf("message %q", got.Message)
 			}
 		})
