@@ -1359,7 +1359,7 @@ func TestApplyDurationBounds(t *testing.T) {
 				ga.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionDurationAllowed, Status: metav1.ConditionTrue,
 					Reason: v1alpha1.ReasonWithinMaximum, ObservedGeneration: tt.settled}}
 			}
-			pending := r.applyDuration(ga, tt.maximum, !tt.held)
+			pending := r.applyDuration(ga, tt.maximum, !tt.held, nil)
 			switch {
 			case tt.pending && (pending == nil || !pending.Equal(created.Add(tt.spec))):
 				t.Errorf("pending %v, want %s", pending, created.Add(tt.spec))
@@ -1477,12 +1477,12 @@ func TestDurationAbsent(t *testing.T) {
 	if err != nil || reason != v1alpha1.ReasonRejected || msg != want {
 		t.Errorf("admit = %q, %q, %v; want Rejected, %s", reason, msg, err, want)
 	}
-	if pending := r.applyDuration(ga, testMaximum, true); pending != nil || ga.Status.ExpiresAt != nil {
+	if pending := r.applyDuration(ga, testMaximum, true, nil); pending != nil || ga.Status.ExpiresAt != nil {
 		t.Errorf("applyDuration without a duration: pending %v, expiry %v", pending, ga.Status.ExpiresAt)
 	}
 	at := metav1.NewTime(created.Add(time.Hour))
 	ga.Status.ExpiresAt = &at
-	if pending := r.applyDuration(ga, testMaximum, true); pending != nil || !ga.Status.ExpiresAt.Equal(&at) {
+	if pending := r.applyDuration(ga, testMaximum, true, nil); pending != nil || !ga.Status.ExpiresAt.Equal(&at) {
 		t.Errorf("applyDuration without a duration moved the expiry to %v", ga.Status.ExpiresAt)
 	}
 }

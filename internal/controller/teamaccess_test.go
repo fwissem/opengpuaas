@@ -170,12 +170,12 @@ func TestApplyDurationHeldWithoutTeamAccess(t *testing.T) {
 		Spec:       v1alpha1.GPUReservationSpec{Duration: &metav1.Duration{Duration: 5 * time.Hour}},
 		Status:     v1alpha1.GPUReservationStatus{ExpiresAt: &at},
 	}
-	pending := r.applyDuration(ga, maximum, false)
+	pending := r.applyDuration(ga, maximum, false, nil)
 	if pending == nil || !pending.Equal(created.Add(5*time.Hour)) || !ga.Status.ExpiresAt.Equal(&at) {
 		t.Fatalf("renewal while not renewable: pending %v, expiry %s", pending, ga.Status.ExpiresAt)
 	}
 	ga.Spec.Duration.Duration = time.Hour
-	if pending := r.applyDuration(ga, maximum, false); pending != nil || !ga.Status.ExpiresAt.Time.Equal(created.Add(time.Hour)) {
+	if pending := r.applyDuration(ga, maximum, false, nil); pending != nil || !ga.Status.ExpiresAt.Time.Equal(created.Add(time.Hour)) {
 		t.Errorf("shortening while not renewable: pending %v, expiry %s", pending, ga.Status.ExpiresAt)
 	}
 }

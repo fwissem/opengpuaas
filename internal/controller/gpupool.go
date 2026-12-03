@@ -275,6 +275,12 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 		}
 		st := want(obj, invs[name])
 		applyPricing(obj, &st, p.now())
+		// The teams to warn (Part B, maintenance); kept as stored while the
+		// driver has shown nothing yet or the reservations are not known.
+		st.Maintenance = obj.Status.Maintenance
+		if !protected[name] && p.reservationsKnown {
+			st.Maintenance = maintenanceStatus(obj, invs[name], p.reservations, p.now())
+		}
 		setting := inventory.ModeUnknown // no source: the condition is left as stored
 		if p.migMode != nil {
 			setting = p.migMode()

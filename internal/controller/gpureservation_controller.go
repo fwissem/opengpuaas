@@ -735,18 +735,31 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	// card is unhealthy, is not renewed (O4, card health), judged first when
 	// an extension is pending; a MIG mode mismatch holds new placements only.
 	r.refreshDevicePublished(ctx, &ga)
+	// A card in maintenance bounds an extension at its date and holds a
+	// Lifetime activation (Part B); an unreadable read holds neither and
+	// fails the reconcile below.
+	maint, maintErr := r.maintenanceOf(ctx, &ga)
 	renewable := poolErr == nil && poolOn && team.renewable() && rules.renewable() && maximum > 0
-	pending := r.applyDuration(&ga, maximum, renewable && !devicePublishedFalse(&ga) && !cardUnhealthy(&ga))
+	pending := r.applyDuration(&ga, maximum, renewable && !devicePublishedFalse(&ga) && !cardUnhealthy(&ga), maint)
 	// A Lifetime request: its condition, and the activation of an approved
 	// one. A failed read leaves both as they are; the reconcile returns it.
 	var life lifetimeOutcome
 	var lifeErr error
-	if team.err == nil && poolErr == nil && rules.err == nil {
-		life, lifeErr = r.applyLifetime(ctx, &ga, renewalBlocker(ga.Spec.Pool, team, poolOn, rules), rules)
+	if team.err == nil && poolErr == nil && rules.err == nil && maintErr == nil {
+		blocked := renewalBlocker(ga.Spec.Pool, team, poolOn, rules)
+		if blocked == "" && maint != nil {
+			blocked = maintenanceBlocker(maint)
+		}
+		life, lifeErr = r.applyLifetime(ctx, &ga, blocked, rules)
 	}
 	res, err := r.reconcileActive(ctx, &ga, team, poolOn, mode, poolErr, &rules)
 	if life.requeue > 0 && (res.RequeueAfter == 0 || life.requeue < res.RequeueAfter) {
 		res.RequeueAfter = life.requeue
+	}
+	if maintErr == nil {
+		if wait := r.applyMaintenance(&ga, maint, time.Now()); wait > 0 && (res.RequeueAfter == 0 || wait < res.RequeueAfter) {
+			res.RequeueAfter = wait
+		}
 	}
 	r.applyDurationAllowed(&ga, ns, settings, pending)
 	if ns != nil {
@@ -758,7 +771,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	r.applyPoolState(&ga, poolOn, poolErr, pending)
 	r.applyPoolRules(&ga, rules, pending)
 	r.applyUsage(ctx, &ga)
-	err = errors.Join(err, poolErr, rules.err, lifeErr)
+	err = errors.Join(err, poolErr, rules.err, lifeErr, maintErr)
 	res, err = r.finish(ctx, orig, &ga, res, err)
 	if life.activated && !r.events.committed {
 		r.forgetActivation(&ga) // not written: it holds no room in the lifetime limit
@@ -1055,12 +1068,14 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		className := class.Name
 		// The pool's inventory, as the driver publishes it: a size the pool
 		// does not offer is refused. Cards reserved for whole-card use offer
-		// only their full size. Whole cards need a card memory to be counted
-		// and a node that holds as many cards.
+		// only their full size. Cards in maintenance before the request's end
+		// are left out. Whole cards need a card memory to be counted and a
+		// node that holds as many cards.
 		opts := r.inventoryOptions()
-		if opts.FullCardOnly, err = r.fullCardOnly(ctx, className); err != nil {
+		if opts.FullCardOnly, opts.Maintenance, err = r.cardSettings(ctx, className); err != nil {
 			return nil, false, 0, err
 		}
+		opts.MaintenanceEnd = maintenanceEnd(ga)
 		pool, err := inventory.Read(ctx, r.client, class, DriverName(class), opts)
 		if err != nil {
 			return nil, false, 0, fmt.Errorf("read the inventory of pool %s: %w", className, err)
@@ -1157,6 +1172,10 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			if best, _ := pool.WholeCards(); int(cards) > best {
 				r.waitNoCapacity(ga, wholeCardsNoCapacityMessage(className, cards, best))
 				return nil, false, noCapacityRequeue, nil
+			}
+			if n, tooLarge := exclusionTooLarge(pool, *cardMemory, DriverName(class), r.cfg.CardAttribute); tooLarge {
+				r.markingTooLarge(ga, className, n)
+				return nil, false, markingTooLargeRequeue, nil
 			}
 		} else {
 			if pool.FreeFor(ga.Spec.SliceSize()) == 0 {
@@ -1255,11 +1274,19 @@ func (r *GPUReservationReconciler) desiredClaim(ctx context.Context, ga *v1alpha
 func (r *GPUReservationReconciler) place(ctx context.Context, ga *v1alpha1.GPUReservation, class *resourcev1.DeviceClass, pool *inventory.Pool, want *resourcev1.ResourceClaim) (*resourcev1.ResourceClaim, string) {
 	if _, whole := ga.Spec.WholeCards(); whole {
 		// A device selector cannot see the node, so the fullest node cannot
-		// be preferred: whole cards are never packed (O11).
+		// be preferred: whole cards are never packed (O11). Cards in
+		// maintenance or unhealthy are ruled out.
+		mem := recordedCardMemory(want)
+		excl := exclusionFor(pool, mem, r.cfg.CardAttribute)
+		exact := want
+		if excl != nil {
+			exact = buildWholeCardClaimExcluding(ga, class.Name, DriverName(class), mem, excl)
+			exact.OwnerReferences = want.OwnerReferences
+		}
 		logf.FromContext(ctx).Info("placement decision", "assignment", ga.Name, "namespace", ga.Namespace, "pool", pool.Name,
-			"size", requestText(ga), "card", "",
+			"size", requestText(ga), "card", "", "excludedCards", exclusionValues(excl),
 			"reason", "whole cards on one node; --packing and --position-preference do not apply to whole-card pools")
-		return want, ""
+		return exact, ""
 	}
 	excl := exclusionFor(pool, ga.Spec.SliceSize(), r.cfg.CardAttribute)
 	exact := want
@@ -1422,8 +1449,21 @@ func noCapacityMessage(pool *inventory.Pool, size resource.Quantity) string {
 	case s.HeldCards > 1:
 		reserved = fmt.Sprintf(", %d cards reserved for whole-card use", s.HeldCards)
 	}
-	return fmt.Sprintf(pools.FullMessage+" No free %s device in pool %s (%d of %d in use%s); the assignment waits for a release",
+	msg := fmt.Sprintf(pools.FullMessage+" No free %s device in pool %s (%d of %d in use%s); the assignment waits for a release",
 		pool.Name, size.String(), pool.Name, s.Total-s.Free-s.Held, s.Total, reserved)
+	if s.Maintenance == 0 {
+		return msg
+	}
+	// The earliest date of the withdrawn cards: a reservation ending before
+	// it could use any of them.
+	var from time.Time
+	for _, c := range pool.Cards {
+		if c.Withdrawn && c.Maintenance != nil && (from.IsZero() || c.Maintenance.Before(from)) {
+			from = *c.Maintenance
+		}
+	}
+	return msg + fmt.Sprintf("; %d free %s devices are on cards in maintenance from %s: a reservation ending before then can use them",
+		s.Maintenance, size.String(), maintenanceDate(from))
 }
 
 // noCapacity holds back an assignment whose size the pool offers but has no
@@ -1469,31 +1509,37 @@ func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1
 		r.conflict(ga, fmt.Sprintf("claim %s does not match the assignment: %s", claim.Name, diff))
 		return false, 0, nil
 	}
-	if _, whole := ga.Spec.WholeCards(); whole || claim.Status.Allocation != nil {
+	if claim.Status.Allocation != nil {
 		// Allocated: whatever the marking says now, the device is taken.
-		// Whole cards take whole cards only: the marking does not apply.
 		return true, 0, nil
 	}
 	// Not allocated yet: if the whole-card marking changed since the claim
 	// was made so that it could now land on a reserved card, or a card it may
-	// land on turned unhealthy, make it again.
-	reserved, err := r.fullCardOnly(ctx, class.Name)
+	// land on turned unhealthy or went into maintenance before the request's
+	// end, make it again. Whole cards are judged on their recorded card
+	// memory: the marking does not apply to them, health and maintenance do.
+	size := ga.Spec.SliceSize()
+	if _, whole := ga.Spec.WholeCards(); whole {
+		size = recordedCardMemory(claim)
+	}
+	reserved, maint, err := r.cardSettings(ctx, class.Name)
 	if err != nil {
 		return false, 0, err
 	}
 	opts := r.inventoryOptions()
-	opts.FullCardOnly = reserved
+	opts.FullCardOnly, opts.Maintenance, opts.MaintenanceEnd = reserved, maint, maintenanceEnd(ga)
 	pool, err := inventory.Read(ctx, r.client, class, DriverName(class), opts)
 	switch {
-	case err != nil && len(reserved) == 0:
-		// Without a marking only health could rule a card out, and nothing
-		// is known while the driver republishes: keep the claim, as before.
+	case err != nil && len(reserved) == 0 && len(maint) == 0:
+		// Without a marking or maintenance only health could rule a card
+		// out, and nothing is known while the driver republishes: keep the
+		// claim, as before.
 		return true, 0, nil
 	case err != nil:
 		return false, 0, fmt.Errorf("read the inventory of pool %s: %w", class.Name, err)
 	}
-	excl := exclusionFor(pool, ga.Spec.SliceSize(), r.cfg.CardAttribute)
-	why := unsafeUnderMarking(claim, excl, CELSelector(DriverName(class), ga.Spec.SliceSize()), DriverName(class), r.cfg.CardAttribute)
+	excl := exclusionFor(pool, size, r.cfg.CardAttribute)
+	why := unsafeUnderMarking(claim, excl, CELSelector(DriverName(class), size), DriverName(class), r.cfg.CardAttribute)
 	if why == "" {
 		return true, 0, nil
 	}
@@ -1717,7 +1763,12 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 // that the conditions say the renewal is pending, and the edit stays
 // unsettled, so it applies once the reservation is renewable again.
 // Shortening always applies.
-func (r *GPUReservationReconciler) applyDuration(ga *v1alpha1.GPUReservation, maximum time.Duration, renewable bool) (pending *time.Time) {
+//
+// A reservation whose card is in maintenance (m, Part B) is extended to the
+// date at most (maintenanceBound), with the maintenance's RenewalCapped
+// message when that stops it.
+func (r *GPUReservationReconciler) applyDuration(ga *v1alpha1.GPUReservation, maximum time.Duration, renewable bool,
+	m *cardMaintenance) (pending *time.Time) {
 	if ga.Spec.Duration == nil {
 		return nil // the CRD requires one; without it the expiry stays as it is
 	}
@@ -1730,7 +1781,8 @@ func (r *GPUReservationReconciler) applyDuration(ga *v1alpha1.GPUReservation, ma
 		prev = &st.ExpiresAt.Time
 	}
 	edited := durationSettledAt(ga) != ga.Generation
-	next, change := reservation.NextExpiry(ga.CreationTimestamp.Time, prev, ga.Spec.Duration.Duration, maximum, renewable)
+	longest, byMaintenance := maintenanceBound(maximum, ga.CreationTimestamp.Time, m)
+	next, change := reservation.NextExpiry(ga.CreationTimestamp.Time, prev, ga.Spec.Duration.Duration, longest, renewable)
 	// The bound moved, the spec did not: nothing to apply. A held extension
 	// is still returned as pending (what the user asked for), unless
 	// DurationAllowed records this generation as settled already.
@@ -1746,7 +1798,10 @@ func (r *GPUReservationReconciler) applyDuration(ga *v1alpha1.GPUReservation, ma
 		t := next.UTC()
 		return &t
 	case reservation.Capped:
-		if edited {
+		switch {
+		case edited && byMaintenance:
+			r.recorder.Event(ga, corev1.EventTypeWarning, v1alpha1.ReasonRenewalCapped, maintenanceCappedMessage(ga, m, next))
+		case edited:
 			r.recorder.Eventf(ga, corev1.EventTypeWarning, v1alpha1.ReasonRenewalCapped,
 				"spec.duration %s asks for more than the maximum of the namespace's level (%s from creation) allows: it still expires at %s",
 				reservation.Format(ga.Spec.Duration.Duration), reservation.Format(maximum), next.UTC().Format(time.RFC3339))

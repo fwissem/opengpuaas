@@ -451,7 +451,7 @@ func TestActiveLifetimeNeverExpires(t *testing.T) {
 	setCondition(&ga, v1alpha1.ConditionDurationAllowed, metav1.ConditionTrue, v1alpha1.ReasonWithinMaximum, "before")
 	ga.Spec.Duration = &metav1.Duration{Duration: time.Second}
 	orig := ga.DeepCopy()
-	if pending := r.applyDuration(&ga, time.Hour, true); pending != nil || ga.Status.ExpiresAt != nil {
+	if pending := r.applyDuration(&ga, time.Hour, true, nil); pending != nil || ga.Status.ExpiresAt != nil {
 		t.Errorf("applyDuration on an active Lifetime: pending %v, expiresAt %v", pending, ga.Status.ExpiresAt)
 	}
 	r.applyDurationAllowed(&ga, &corev1.Namespace{}, Settings{}, nil)

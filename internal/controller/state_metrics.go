@@ -178,6 +178,10 @@ var (
 		"GPUReservations of a pool whose card the driver reports unhealthy or no longer publishes (condition CardHealthy False): "+
 			"kept running and counted until deleted, not renewable.",
 		[]string{"pool"}, nil)
+	onMaintenanceDesc = prometheus.NewDesc(metricReservationsOnMaintenanceCards,
+		"GPUReservations of a pool still holding a card in maintenance past its date (condition Maintenance True), "+
+			"by state: scheduled before the date, started from it. state=started above 0: a reservation still runs on a card in maintenance.",
+		[]string{"pool", "state"}, nil)
 
 	timeToReserved = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name: metricTimeToReserved,
@@ -279,7 +283,7 @@ func (c *stateCollector) Describe(ch chan<- *prometheus.Desc) {
 		teamQuotaLimitDesc, teamQuotaUsedDesc, teamPoolOpenDesc, namespaceQuotaUsedDesc, namespaceCapDesc,
 		assignmentsByKindDesc, lifetimeAwaitingDesc, teamLifetimeLimitDesc, teamLifetimeUsedDesc,
 		namespacesByLevelDesc, idleDesc, unknownDesc, oversizedDesc, idleReleaseScheduledDesc,
-		poolMIGModeDesc, poolMIGMismatchDesc, notPublishedDesc, cardUnhealthyDesc} {
+		poolMIGModeDesc, poolMIGMismatchDesc, notPublishedDesc, cardUnhealthyDesc, onMaintenanceDesc} {
 		ch <- d
 	}
 }
@@ -404,8 +408,10 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 		collectMIG(src.pools, gps.Items, ch)
 	}
 	notPublished, cardUnhealthy := make(map[string]int, len(src.pools)), make(map[string]int, len(src.pools))
+	onMaintenance := make(map[[2]string]int, 2*len(src.pools))
 	for _, p := range src.pools {
 		notPublished[p], cardUnhealthy[p] = 0, 0
+		onMaintenance[[2]string{p, maintenanceScheduled}], onMaintenance[[2]string{p, maintenanceStarted}] = 0, 0
 	}
 
 	counts := map[assignmentKey]int{}
@@ -455,6 +461,14 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 		}
 		if offered[ga.Spec.Pool] && meta.IsStatusConditionFalse(ga.Status.Conditions, v1alpha1.ConditionCardHealthy) {
 			cardUnhealthy[ga.Spec.Pool]++
+		}
+		if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionMaintenance); offered[ga.Spec.Pool] && c != nil &&
+			c.Status == metav1.ConditionTrue {
+			state := maintenanceScheduled
+			if c.Reason == v1alpha1.ReasonMaintenanceInProgress {
+				state = maintenanceStarted
+			}
+			onMaintenance[[2]string{ga.Spec.Pool, state}]++
 		}
 
 		if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionIdle); c != nil && ga.DeletionTimestamp.IsZero() {
@@ -525,6 +539,9 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 	}
 	for p, n := range cardUnhealthy {
 		ch <- prometheus.MustNewConstMetric(cardUnhealthyDesc, prometheus.GaugeValue, float64(n), p)
+	}
+	for k, n := range onMaintenance {
+		ch <- prometheus.MustNewConstMetric(onMaintenanceDesc, prometheus.GaugeValue, float64(n), k[0], k[1])
 	}
 	if gpsErr != nil {
 		return fmt.Errorf("list GPUPools: %w", gpsErr)

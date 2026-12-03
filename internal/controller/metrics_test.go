@@ -79,7 +79,8 @@ func TestMetricsRegistered(t *testing.T) {
 		}
 		return out
 	}
-	if want := []string{"pool=" + pool + ",size=20Gi,state=free", "pool=" + pool + ",size=20Gi,state=held", "pool=" + pool + ",size=20Gi,state=total",
+	if want := []string{"pool=" + pool + ",size=20Gi,state=free", "pool=" + pool + ",size=20Gi,state=held",
+		"pool=" + pool + ",size=20Gi,state=maintenance", "pool=" + pool + ",size=20Gi,state=total",
 		"pool=" + pool + ",size=20Gi,state=unhealthy"}; !slices.Equal(poolSeries(metricPoolDevices), want) {
 		t.Errorf("%s series = %v, want %v", metricPoolDevices, poolSeries(metricPoolDevices), want)
 	}
