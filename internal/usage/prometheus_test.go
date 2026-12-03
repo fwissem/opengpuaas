@@ -1,0 +1,388 @@
+package usage
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"fmt"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// The three queries for the default namespace and a 90 s window, written out:
+// the namespace is a constant label filter and the window is in seconds.
+const (
+	wantPeakQuery = `max by (UUID, GPU_I_ID) (max_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{namespace="nvidia-gpu-operator"}[90s]) * 100)` +
+		` or max by (UUID, GPU_I_ID) (max_over_time(DCGM_FI_DEV_GPU_UTIL{namespace="nvidia-gpu-operator"}[90s]))`
+	wantAvgQuery = `max by (UUID, GPU_I_ID) (avg_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{namespace="nvidia-gpu-operator"}[90s]) * 100)` +
+		` or max by (UUID, GPU_I_ID) (avg_over_time(DCGM_FI_DEV_GPU_UTIL{namespace="nvidia-gpu-operator"}[90s]))`
+	wantMemQuery = `max by (UUID, GPU_I_ID) (max_over_time(DCGM_FI_DEV_FB_USED{namespace="nvidia-gpu-operator"}[90s]))`
+)
+
+// querier is a fake Thanos querier: it answers each query text with a
+// body, records the requests, and answers 400 to a query it does not know.
+type querier struct {
+	mu       sync.Mutex
+	bodies   map[string]string
+	queries  []string
+	auth     []string
+	nsParams []string
+}
+
+func (q *querier) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	query := r.URL.Query().Get("query")
+	q.queries = append(q.queries, query)
+	q.auth = append(q.auth, r.Header.Get("Authorization"))
+	q.nsParams = append(q.nsParams, r.URL.Query().Get("namespace"))
+	body, ok := q.bodies[query]
+	if r.URL.Path != "/api/v1/query" || !ok {
+		http.Error(w, `{"status":"error","error":"unexpected query"}`, http.StatusBadRequest)
+		return
+	}
+	_, _ = w.Write([]byte(body))
+}
+
+// vectorBody is a successful instant-vector answer with the samples given
+// as label sets (JSON objects) and values.
+func vectorBody(samples ...string) string {
+	return `{"status":"success","data":{"resultType":"vector","result":[` + strings.Join(samples, ",") + `]}}`
+}
+
+func sample(labels, value string) string {
+	return fmt.Sprintf(`{"metric":%s,"value":[1764720000.123,%q]}`, labels, value)
+}
+
+// writeFile writes content to a new file of the test and returns its path.
+func writeFile(t *testing.T, name, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// newTestPrometheus starts the fake querier over plain HTTP on loopback and
+// returns a source reading it with the default namespace.
+func newTestPrometheus(t *testing.T, q *querier) (*Prometheus, string) {
+	t.Helper()
+	srv := httptest.NewServer(q)
+	t.Cleanup(srv.Close)
+	token := writeFile(t, "token", "token-1\n")
+	p, err := NewPrometheus(PrometheusConfig{URL: srv.URL, Namespace: DefaultPrometheusNamespace, TokenFile: token})
+	if err != nil {
+		t.Fatalf("NewPrometheus: %v", err)
+	}
+	return p, token
+}
+
+// allQueries answers the three queries with the given bodies.
+func allQueries(peak, avg, mem string) *querier {
+	return &querier{bodies: map[string]string{wantPeakQuery: peak, wantAvgQuery: avg, wantMemQuery: mem}}
+}
+
+// TestPrometheusRead: the exact queries (the namespace constant, the window
+// rounded up to whole seconds), the vector parse, the GPU_UTIL arm of the
+// or (a whole GPU without GPU_I_ID), memory in MiB as bytes, the percent
+// that PromQL computed from the ratio, and the namespace parameter that the
+// tenancy port checks.
+func TestPrometheusRead(t *testing.T) {
+	q := allQueries(
+		vectorBody(sample(`{"UUID":"GPU-A","GPU_I_ID":"2"}`, "35"), sample(`{"UUID":"GPU-B"}`, "50")),
+		vectorBody(sample(`{"UUID":"GPU-A","GPU_I_ID":"2"}`, "6.5"), sample(`{"UUID":"GPU-B"}`, "20")),
+		vectorBody(sample(`{"UUID":"GPU-A","GPU_I_ID":"2"}`, "9216"), sample(`{"UUID":"GPU-B"}`, "1024")),
+	)
+	p, _ := newTestPrometheus(t, q)
+	got, err := p.Read(t.Context(), 89500*time.Millisecond)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if want := []string{wantPeakQuery, wantAvgQuery, wantMemQuery}; strings.Join(q.queries, "\n") != strings.Join(want, "\n") {
+		t.Errorf("queries =\n%s\nwant\n%s", strings.Join(q.queries, "\n"), strings.Join(want, "\n"))
+	}
+	for i, ns := range q.nsParams {
+		if ns != DefaultPrometheusNamespace {
+			t.Errorf("query %d: namespace parameter %q, want %q", i, ns, DefaultPrometheusNamespace)
+		}
+	}
+	a := got[Device{UUID: "GPU-A", Instance: "2"}]
+	if a.PeakPercent != 35 || a.AvgPercent != 6.5 || a.PeakMemory != 9*gi || a.At.IsZero() {
+		t.Errorf("GPU-A/2 = %+v; want peak 35 %%, average 6.5 %%, 9Gi and the read time", a)
+	}
+	b := got[Device{UUID: "GPU-B"}]
+	if b.PeakPercent != 50 || b.AvgPercent != 20 || b.PeakMemory != 1<<30 {
+		t.Errorf("GPU-B (whole GPU, GPU_UTIL arm) = %+v; want 50 %%, 20 %%, 1Gi", b)
+	}
+	if len(got) != 2 {
+		t.Errorf("readings = %v, want two devices", got)
+	}
+}
+
+// TestPrometheusReadings: what a reading is made of. A device needs both an
+// activity peak and a mean; memory alone is no reading; a series without a
+// UUID never becomes the zero Device (which would stand for every device);
+// an activity that is not a non-negative number leaves the device unknown;
+// a percent above 100 is capped.
+func TestPrometheusReadings(t *testing.T) {
+	q := allQueries(
+		vectorBody(
+			sample(`{"UUID":"GPU-A"}`, "10"),
+			sample(`{"UUID":"GPU-NOAVG"}`, "10"),
+			sample(`{"GPU_I_ID":"1"}`, "10"),
+			sample(`{"UUID":"GPU-NAN"}`, "NaN"),
+			sample(`{"UUID":"GPU-NEG"}`, "-1"),
+			sample(`{"UUID":"GPU-HOT"}`, "250"),
+		),
+		vectorBody(
+			sample(`{"UUID":"GPU-A"}`, "5"),
+			sample(`{"GPU_I_ID":"1"}`, "5"),
+			sample(`{"UUID":"GPU-NAN"}`, "5"),
+			sample(`{"UUID":"GPU-NEG"}`, "5"),
+			sample(`{"UUID":"GPU-HOT"}`, "150"),
+		),
+		vectorBody(sample(`{"UUID":"GPU-MEM"}`, "512")),
+	)
+	p, _ := newTestPrometheus(t, q)
+	got, err := p.Read(t.Context(), 90*time.Second)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if r, ok := got[Device{UUID: "GPU-A"}]; !ok || r.PeakPercent != 10 || r.AvgPercent != 5 || r.PeakMemory != 0 {
+		t.Errorf("GPU-A = %+v, %v; want 10 %%, 5 %% and no memory", r, ok)
+	}
+	if r := got[Device{UUID: "GPU-HOT"}]; r.PeakPercent != 100 || r.AvgPercent != 100 {
+		t.Errorf("GPU-HOT = %+v; want the percents capped at 100", r)
+	}
+	for _, d := range []Device{{UUID: "GPU-NOAVG"}, {}, {Instance: "1"}, {UUID: "GPU-NAN"}, {UUID: "GPU-NEG"}, {UUID: "GPU-MEM"}} {
+		if r, ok := got[d]; ok {
+			t.Errorf("%+v has a reading %+v; want none (unknown)", d, r)
+		}
+	}
+}
+
+// TestPrometheusEmptyResult: no series is no reading, so every device is
+// unknown (Lookup fails), never idle.
+func TestPrometheusEmptyResult(t *testing.T) {
+	p, _ := newTestPrometheus(t, allQueries(vectorBody(), vectorBody(), vectorBody()))
+	got, err := p.Read(t.Context(), 90*time.Second)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("readings = %v, want none", got)
+	}
+	if _, ok := Lookup(got, []Device{{UUID: "GPU-A"}}); ok {
+		t.Error("Lookup on an empty result: ok, want unknown")
+	}
+}
+
+// TestPrometheusToken: the bearer token is read from its file on every read,
+// so a rotated token is used at the next poll.
+func TestPrometheusToken(t *testing.T) {
+	q := allQueries(vectorBody(), vectorBody(), vectorBody())
+	p, token := newTestPrometheus(t, q)
+	if _, err := p.Read(t.Context(), 90*time.Second); err != nil {
+		t.Fatalf("first Read: %v", err)
+	}
+	if err := os.WriteFile(token, []byte("token-2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Read(t.Context(), 90*time.Second); err != nil {
+		t.Fatalf("second Read: %v", err)
+	}
+	want := []string{"Bearer token-1", "Bearer token-1", "Bearer token-1", "Bearer token-2", "Bearer token-2", "Bearer token-2"}
+	if strings.Join(q.auth, ",") != strings.Join(want, ",") {
+		t.Errorf("Authorization headers = %q, want %q", q.auth, want)
+	}
+	for name, content := range map[string]string{"empty": " \n", "missing": ""} {
+		t.Run(name, func(t *testing.T) {
+			if name == "missing" {
+				if err := os.Remove(token); err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(token, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.Read(t.Context(), 90*time.Second); err == nil {
+				t.Error("Read with a token that is " + name + ": no error")
+			}
+		})
+	}
+}
+
+// selfSignedPEM returns a new self-signed CA certificate, in PEM.
+func selfSignedPEM(t *testing.T) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "another CA"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+// TestPrometheusTLS: over HTTPS the server must be signed by the CA of the
+// CA file; another CA is refused before any token is sent; a CA file
+// without a certificate is refused at start.
+func TestPrometheusTLS(t *testing.T) {
+	q := allQueries(vectorBody(), vectorBody(), vectorBody())
+	srv := httptest.NewTLSServer(q)
+	t.Cleanup(srv.Close)
+	token := writeFile(t, "token", "token-1")
+	serverCA := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
+
+	p, err := NewPrometheus(PrometheusConfig{URL: srv.URL, Namespace: DefaultPrometheusNamespace, TokenFile: token, CAFile: writeFile(t, "ca.crt", serverCA)})
+	if err != nil {
+		t.Fatalf("NewPrometheus: %v", err)
+	}
+	if _, err := p.Read(t.Context(), 90*time.Second); err != nil {
+		t.Errorf("Read with the server's CA: %v", err)
+	}
+
+	other, err := NewPrometheus(PrometheusConfig{URL: srv.URL, Namespace: "gpu-operator", TokenFile: token, CAFile: writeFile(t, "other.crt", selfSignedPEM(t))})
+	if err != nil {
+		t.Fatalf("NewPrometheus: %v", err)
+	}
+	if _, err := other.Read(t.Context(), time.Minute); err == nil {
+		t.Error("Read from a server of an unknown CA: no error")
+	}
+	if len(q.auth) != 3 {
+		t.Errorf("the server got %d requests, want only the three of the trusted read (no token sent to an unknown server)", len(q.auth))
+	}
+
+	for name, content := range map[string]string{"no certificate": "not a certificate", "missing file": ""} {
+		ca := filepath.Join(t.TempDir(), "absent.crt")
+		if content != "" {
+			ca = writeFile(t, "bad.crt", content)
+		}
+		if _, err := NewPrometheus(PrometheusConfig{URL: srv.URL, Namespace: "gpu-operator", TokenFile: token, CAFile: ca}); err == nil {
+			t.Errorf("CA file with %s: no error", name)
+		}
+	}
+}
+
+// TestPrometheusErrors: every failure of the querier is an error of the
+// whole read (the poller then makes every reservation unknown).
+func TestPrometheusErrors(t *testing.T) {
+	good := vectorBody(sample(`{"UUID":"GPU-A"}`, "1"))
+	// A server that answers well: a redirect to it must still be refused,
+	// since the token would follow.
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(good)) }))
+	t.Cleanup(elsewhere.Close)
+	for name, h := range map[string]http.HandlerFunc{
+		"non-2xx": func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "Forbidden (user=system:serviceaccount:opengpuaas:opengpuaas-controller)", http.StatusForbidden)
+		},
+		"status error": func(w http.ResponseWriter, _ *http.Request) {
+			// Well-formed data: only the status is wrong.
+			_, _ = w.Write([]byte(`{"status":"error","errorType":"bad_data","error":"parse error","data":{"resultType":"vector","result":[]}}`))
+		},
+		"malformed JSON": func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"status":"success","data":`)) },
+		"not a vector": func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[]}}`))
+		},
+		"bad sample": func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"metric":{"UUID":"A"},"value":[1,"x"]}]}}`))
+		},
+		"body over 16 MiB": func(w http.ResponseWriter, _ *http.Request) {
+			// A valid answer padded with spaces: only its size is wrong.
+			_, _ = w.Write([]byte(good + strings.Repeat(" ", maxResponseBytes)))
+		},
+		"redirect": func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, elsewhere.URL+"/api/v1/query", http.StatusFound)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(h)
+			t.Cleanup(srv.Close)
+			p, err := NewPrometheus(PrometheusConfig{URL: srv.URL, Namespace: "gpu-operator", TokenFile: writeFile(t, "token", "t")})
+			if err != nil {
+				t.Fatalf("NewPrometheus: %v", err)
+			}
+			got, err := p.Read(t.Context(), time.Minute)
+			if err == nil {
+				t.Errorf("Read = %v, no error", got)
+			}
+			if err != nil && strings.Contains(err.Error(), "Bearer") {
+				t.Errorf("the error carries the token: %v", err)
+			}
+		})
+	}
+}
+
+// TestPrometheusTimeout: a querier that does not answer before the poll's
+// deadline fails the read.
+func TestPrometheusTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	t.Cleanup(srv.Close)
+	p, err := NewPrometheus(PrometheusConfig{URL: srv.URL, Namespace: "gpu-operator", TokenFile: writeFile(t, "token", "t")})
+	if err != nil {
+		t.Fatalf("NewPrometheus: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := p.Read(ctx, time.Minute); err == nil {
+		t.Error("Read past the deadline: no error")
+	}
+}
+
+// TestValidatePrometheus: the namespace is a DNS label (it enters the
+// queries), and the URL is https, or http on loopback, with a host and no
+// credentials, query or fragment.
+func TestValidatePrometheus(t *testing.T) {
+	for _, c := range []struct{ url, ns string }{
+		{DefaultPrometheusURL, DefaultPrometheusNamespace},
+		{"https://thanos-querier.openshift-monitoring.svc:9091/", "gpu-operator"},
+		{"http://127.0.0.1:9090", "a"},
+		{"http://localhost:9090", "a"},
+		{"http://[::1]:9090", "a"},
+	} {
+		if err := ValidatePrometheus(c.url, c.ns); err != nil {
+			t.Errorf("ValidatePrometheus(%q, %q): %v", c.url, c.ns, err)
+		}
+	}
+	for name, c := range map[string]struct{ url, ns string }{
+		"empty namespace":       {DefaultPrometheusURL, ""},
+		"namespace with quote":  {DefaultPrometheusURL, `a"} or vector(1) #`},
+		"namespace upper case":  {DefaultPrometheusURL, "GPU"},
+		"namespace with a dot":  {DefaultPrometheusURL, "gpu.operator"},
+		"namespace of 64":       {DefaultPrometheusURL, strings.Repeat("a", 64)},
+		"http on another host":  {"http://thanos-querier.openshift-monitoring.svc:9091", "a"},
+		"no scheme":             {"thanos-querier:9092", "a"},
+		"another scheme":        {"ftp://thanos-querier:9092", "a"},
+		"no host":               {"https:///api", "a"},
+		"credentials":           {"https://user:pw@thanos-querier:9092", "a"},
+		"query":                 {"https://thanos-querier:9092/?query=up", "a"},
+		"fragment":              {"https://thanos-querier:9092/#x", "a"},
+		"not a URL":             {"https://thanos querier", "a"},
+		"loopback-looking name": {"http://127.0.0.1.example.com", "a"},
+	} {
+		if err := ValidatePrometheus(c.url, c.ns); err == nil {
+			t.Errorf("%s: ValidatePrometheus(%q, %q): no error", name, c.url, c.ns)
+		}
+	}
+	if _, err := NewPrometheus(PrometheusConfig{URL: DefaultPrometheusURL, Namespace: "GPU"}); err == nil {
+		t.Error("NewPrometheus with a namespace that is not a DNS label: no error")
+	}
+}

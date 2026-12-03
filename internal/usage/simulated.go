@@ -113,20 +113,16 @@ func parseSeries(text string, at time.Time) (map[Device]Reading, error) {
 			}
 		}
 	}
-	out := map[Device]Reading{}
+	// The engine activity where present, else the GPU utilisation: the or of
+	// the Prometheus source's queries.
+	activity := map[Device]float64{}
 	for d, v := range values[metricGPUUtil] {
-		out[d] = Reading{At: at, PeakPercent: min(v, 100), AvgPercent: min(v, 100)}
+		activity[d] = v
 	}
 	for d, v := range values[metricEngineActive] {
-		out[d] = Reading{At: at, PeakPercent: min(100*v, 100), AvgPercent: min(100*v, 100)}
+		activity[d] = 100 * v
 	}
-	for d, mib := range values[metricFBUsed] {
-		if r, ok := out[d]; ok {
-			r.PeakMemory = BytesOfMiB(mib)
-			out[d] = r
-		}
-	}
-	return out, nil
+	return toReadings(activity, activity, values[metricFBUsed], at), nil
 }
 
 // value is the sample of a gauge, counter or untyped series.

@@ -260,6 +260,23 @@ func addSaturating(a, b int64) int64 {
 	return a + b
 }
 
+// toReadings builds the readings of both sources from their values per
+// device: the peak and the mean activity in percent and the peak
+// framebuffer used in MiB. A device has a reading when it has a UUID and
+// both activity values, each a non-negative number (capped at 100); else it
+// is unknown. Its memory is 0 when absent, as bytes, saturating.
+func toReadings(peak, avg, fbMiB map[Device]float64, at time.Time) map[Device]Reading {
+	out := make(map[Device]Reading, len(peak))
+	for d, p := range peak {
+		a, ok := avg[d]
+		if !ok || d.UUID == "" || !finite(p) || !finite(a) || p < 0 || a < 0 {
+			continue
+		}
+		out[d] = Reading{At: at, PeakPercent: min(p, 100), AvgPercent: min(a, 100), PeakMemory: BytesOfMiB(fbMiB[d])}
+	}
+	return out
+}
+
 // BytesOfMiB converts a MiB figure to bytes: 0 for a negative or non-finite
 // value, MaxInt64 above what int64 holds.
 func BytesOfMiB(mib float64) int64 {
