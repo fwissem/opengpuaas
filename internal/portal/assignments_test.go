@@ -431,6 +431,8 @@ func TestEndsInChip(t *testing.T) {
 		created, expires time.Duration // from now
 		chip             string        // "" for no "Ends in" chip
 		apiExpiring      bool
+		releasing        bool // released by its user: DeletionTimestamp set
+		lifetime         bool // an active Lifetime, with no expiresAt
 	}{
 		{name: "new 30 min reservation pending", phase: v1alpha1.PhasePending, expires: 30 * time.Minute},
 		{name: "new 30 min reservation without a phase", phase: "", expires: 30 * time.Minute},
@@ -445,6 +447,11 @@ func TestEndsInChip(t *testing.T) {
 		{name: "reserved with a third of its span left", phase: v1alpha1.PhaseReserved, created: -time.Hour, expires: 30 * time.Minute,
 			chip: `<span class="label">Ends in 30 min</span>`, apiExpiring: true},
 		{name: "reserved with 5 days left", phase: v1alpha1.PhaseReserved, created: -time.Hour, expires: 5 * 24 * time.Hour},
+		// The API's expiring follows the phase only (O3).
+		{name: "reserved and being released", phase: v1alpha1.PhaseReserved, created: -time.Hour, expires: 30 * time.Minute,
+			releasing: true, apiExpiring: true},
+		{name: "reserved past its expiry", phase: v1alpha1.PhaseReserved, created: -2 * time.Hour, expires: -time.Minute},
+		{name: "active lifetime", phase: v1alpha1.PhaseReserved, created: -time.Hour, expires: 30 * time.Minute, lifetime: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -453,6 +460,16 @@ func TestEndsInChip(t *testing.T) {
 			now := s.clk.Now()
 			ga := reservedAssignment("team-b", name, now.Add(tt.created), now.Add(tt.expires))
 			ga.Status.Phase = tt.phase
+			if tt.releasing {
+				ga.DeletionTimestamp = &metav1.Time{Time: now}
+				ga.Finalizers = []string{"opengpuaas.io/release"}
+			}
+			if tt.lifetime {
+				ga.Spec.Kind, ga.Spec.Approval = v1alpha1.KindLifetime, &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "admin"}
+				ga.Status.ExpiresAt = nil
+				ga.Status.Conditions = append(ga.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionLifetime, Status: metav1.ConditionTrue,
+					Reason: v1alpha1.ReasonLifetimeActive, Message: "active"})
+			}
 			s.kube.put(ga)
 
 			page := assignmentOf(t, s.do("GET", "/namespaces", "alice").Body.String(), "team-b", name)
@@ -462,7 +479,11 @@ func TestEndsInChip(t *testing.T) {
 				t.Fatal("no row on the Admin page")
 			}
 			row := admin[start:]
-			row = row[:strings.Index(row, "</tr>")]
+			end := strings.Index(row, "</tr>")
+			if end < 0 {
+				t.Fatal("the Admin row has no end")
+			}
+			row = row[:end]
 			for where, html := range map[string]string{"My namespaces": page, "Admin": row} {
 				if strings.Contains(html, "expiring") {
 					t.Errorf("%s shows \"expiring\"", where)
@@ -482,6 +503,33 @@ func TestEndsInChip(t *testing.T) {
 			}
 			if got.Assignments[0].Expiring != tt.apiExpiring {
 				t.Errorf("API expiring = %t, want %t", got.Assignments[0].Expiring, tt.apiExpiring)
+			}
+		})
+	}
+}
+
+func TestLeftText(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		left     time.Duration
+		expected string
+	}{
+		{name: "under a minute", left: 59 * time.Second, expected: "less than 1 min"},
+		{name: "minutes", left: 6*time.Minute + 30*time.Second, expected: "6 min"},
+		{name: "just under an hour", left: time.Hour - time.Second, expected: "59 min"},
+		{name: "one hour", left: time.Hour, expected: "1 h"},
+		{name: "hours and minutes", left: 119 * time.Minute, expected: "1 h 59 min"},
+		{name: "just under a day", left: day - time.Second, expected: "23 h 59 min"},
+		{name: "one day", left: day, expected: "1 d"},
+		{name: "two days", left: 2 * day, expected: "2 d"},
+		{name: "days and hours", left: 52 * time.Hour, expected: "2 d 4 h"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := leftText(tt.left); got != tt.expected {
+				t.Errorf("leftText(%s) = %q, want %q", tt.left, got, tt.expected)
 			}
 		})
 	}

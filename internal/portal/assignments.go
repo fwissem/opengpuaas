@@ -117,8 +117,8 @@ type AssignmentView struct {
 	ResourcePool string `json:"-"`
 	Anchor       string `json:"-"`
 	ExpiresText  string `json:"-"`
-	// EndsIn is the time left of a Reserved assignment ending within 3
-	// days, for its "Ends in" chip; EndsSoon turns the chip gold when less
+	// EndsIn is the time left of a Reserved assignment, not being
+	// released, ending within 3 days, for its "Ends in" chip; EndsSoon turns the chip gold when less
 	// than a quarter of its own span is left.
 	EndsIn       string `json:"-"`
 	EndsSoon     bool   `json:"-"`
@@ -450,7 +450,7 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 		left := t.Sub(now)
 		reserved := st.Phase == v1alpha1.PhaseReserved
 		v.Expiring = reserved && !v.Expired && left < expiringWithin
-		if reserved && !v.Expired && left < endsInWithin {
+		if reserved && !v.Expired && !v.Deleting && left < endsInWithin {
 			v.EndsIn = leftText(left)
 			v.EndsSoon = 4*left < t.Sub(v.CreatedAt)
 		}
