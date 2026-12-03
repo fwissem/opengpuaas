@@ -820,3 +820,38 @@ func TestReadSettingsRetention(t *testing.T) {
 		}
 	}
 }
+
+// TestReadSettingsCreationLimit (decision 32): reservationCreationsPerHour is
+// read live; absent it is 30, 0 is no limit, out of range or not a number it
+// keeps the last valid value.
+func TestReadSettingsCreationLimit(t *testing.T) {
+	if got := NewTeamPublisher(nil, nil, policyParamsKey).Settings().CreationsPerHour; got != reservation.DefaultCreationsPerHour {
+		t.Errorf("before any read: %d, want %d", got, reservation.DefaultCreationsPerHour)
+	}
+	r := &paramsReader{data: map[string]string{teams.ParamTeamLabel: testTeamKey}}
+	p := NewTeamPublisher(nil, nil, policyParamsKey)
+	p.reader = r
+	ctx := testCtx(t)
+	for _, step := range []struct {
+		value string
+		want  int
+	}{
+		{"", reservation.DefaultCreationsPerHour},
+		{"3", 3},
+		{"1001", 3},
+		{"-1", 3},
+		{"thirty", 3},
+		{"0", 0},
+		{"1000", 1000},
+	} {
+		if step.value == "" {
+			delete(r.data, reservation.ParamCreationsPerHour)
+		} else {
+			r.data[reservation.ParamCreationsPerHour] = step.value
+		}
+		p.readSettings(ctx)
+		if got := p.Settings().CreationsPerHour; got != step.want {
+			t.Errorf("%s=%q: limit %d, want %d", reservation.ParamCreationsPerHour, step.value, got, step.want)
+		}
+	}
+}

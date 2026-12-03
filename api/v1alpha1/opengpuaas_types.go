@@ -161,6 +161,10 @@ type OpenGPUaaSSpec struct {
 	// +optional
 	Billing OpenGPUaaSBilling `json:"billing,omitempty"`
 
+	// Reservations sets the limit on new reservations.
+	// +optional
+	Reservations OpenGPUaaSReservations `json:"reservations,omitempty"`
+
 	// Placement sets how the controller places requests on cards.
 	// +optional
 	Placement OpenGPUaaSPlacement `json:"placement,omitempty"`
@@ -348,6 +352,20 @@ type OpenGPUaaSBilling struct {
 	// +kubebuilder:validation:Minimum=2
 	// +kubebuilder:validation:Maximum=120
 	RetentionMonths *int32 `json:"retentionMonths,omitempty"`
+}
+
+// OpenGPUaaSReservations sets the limit on new reservations (decision 32).
+type OpenGPUaaSReservations struct {
+	// CreationsPerHour is how many GPUReservations a namespace may create
+	// per rolling hour, from 0 to 1000; 0 is no limit. Empty: 30. The
+	// controller refuses the one over the limit (Failed, OverCreationLimit),
+	// whoever creates it; deleting reservations does not lower the count.
+	// The operator writes it into the policy parameters (key
+	// reservationCreationsPerHour).
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=1000
+	CreationsPerHour *int32 `json:"creationsPerHour,omitempty"`
 }
 
 // IdleRelease switches the release of idle reservations.

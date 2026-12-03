@@ -355,6 +355,11 @@ const (
 	// (Failed) reason of condition Reserved: the request would take the
 	// namespace past its cap in the pool. No queue for quota.
 	ReasonOverNamespaceCap = "OverNamespaceCap"
+	// ReasonOverCreationLimit is a terminal (Failed) reason of condition
+	// Reserved: the namespace created the administrator's limit of
+	// reservations in the hour before this one (decision 32). Final: the
+	// controller never admits it later.
+	ReasonOverCreationLimit = "OverCreationLimit"
 	// ReasonPoolNotOpen is a pending reason of condition Reserved: the pool is
 	// not open to the team; it waits until an administrator opens it.
 	ReasonPoolNotOpen = "PoolNotOpen"

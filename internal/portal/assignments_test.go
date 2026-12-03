@@ -87,6 +87,37 @@ func TestNamespacesLifetimeChips(t *testing.T) {
 	}
 }
 
+// TestNamespacesShowOverCreationLimit (decision 32): the portal adds no check
+// of its own; a reservation the controller refused for the churn limit shows
+// the Failed chip and the condition's message on My namespaces and in the
+// API JSON.
+func TestNamespacesShowOverCreationLimit(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	msg := "namespace team-b created 30 reservations in the last hour; the limit set by the administrator is 30 per hour; try again after 15:08 UTC"
+	ga := reservedAssignment("team-b", "churned", now, now.Add(time.Hour))
+	ga.Status.Phase, ga.Status.Device, ga.Status.ClaimName, ga.Status.ExpiresAt, ga.Status.Consumers =
+		v1alpha1.PhaseFailed, "", "", nil, nil
+	ga.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: metav1.ConditionFalse,
+		Reason: v1alpha1.ReasonOverCreationLimit, Message: msg}}
+	s.kube.put(ga)
+	block := assignmentOf(t, namespacesBody(t, s), "team-b", "churned")
+	for _, w := range []string{`<span class="label label-red">Failed</span>`, v1alpha1.ReasonOverCreationLimit, msg} {
+		if !strings.Contains(block, w) {
+			t.Errorf("My namespaces lacks %q:\n%s", w, block)
+		}
+	}
+	rec := s.do("GET", "/api/v1/namespaces/team-b/assignments", "alice")
+	var got NamespaceView
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || len(got.Assignments) != 1 {
+		t.Fatalf("GET the API: %d %v %s", rec.Code, err, rec.Body.String())
+	}
+	if a := got.Assignments[0]; a.Phase != "Failed" || a.Reason != v1alpha1.ReasonOverCreationLimit || a.Message != msg {
+		t.Errorf("API assignment %+v", a)
+	}
+}
+
 // TestNamespacesLifetimeColumn (7k5): the team's quota table shows, per pool,
 // the active Lifetime reservations' memory of the team's lifetime limit.
 func TestNamespacesLifetimeColumn(t *testing.T) {

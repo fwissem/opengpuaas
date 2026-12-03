@@ -71,11 +71,13 @@ type TeamPublisher struct {
 	// readMu serialises readSettings, which the team publisher and, through
 	// NewPoolsDefault, the sizes publisher both call; it guards badKeys,
 	// badDefault, badLevelKey, badLevels, badIdle, badRelease,
-	// badReleaseDelay, badRetention and badMIG (the last invalid values
-	// logged, so each is logged once) and the keys-changed notification.
+	// badReleaseDelay, badRetention, badMIG and badCreations (the last
+	// invalid values logged, so each is logged once) and the keys-changed
+	// notification.
 	readMu                                               sync.Mutex
 	badKeys, badDefault, badLevelKey, badLevels, badIdle string
 	badRelease, badReleaseDelay, badRetention, badMIG    string
+	badCreations                                         string
 	// migModeChanged, when set, is called after a change of the MIG setting
 	// is stored (the sizes publisher rewrites the GPUPool conditions).
 	migModeChanged func()
@@ -118,6 +120,9 @@ type Settings struct {
 	// interval an ended billing record is kept (the key
 	// billingRetentionMonths).
 	RetentionMonths int
+	// CreationsPerHour is how many reservations a namespace may create per
+	// rolling hour, 0 no limit (the key reservationCreationsPerHour).
+	CreationsPerHour int
 	// MIGMode is the cluster's MIG setting, Static or Dynamic (the keys
 	// migMode and migTechnologyPreviewAcknowledged): it only holds new
 	// placements on pools whose driver disagrees (migGate).
@@ -153,6 +158,7 @@ func NewTeamPublisher(c cache.Cache, writer client.Client, params types.Namespac
 			Keys:            teams.Keys{Team: teams.DefaultTeamKey, Level: teams.DefaultLevelKey},
 			NewPoolsDefault: true, Levels: teams.DefaultLevels(),
 			Idle: usage.DefaultSettings(), RetentionMonths: billing.DefaultRetentionMonths, MIGMode: inventory.ModeStatic,
+			CreationsPerHour: reservation.DefaultCreationsPerHour,
 		})
 	}
 	return p
@@ -188,7 +194,7 @@ func (p *TeamPublisher) Settings() Settings {
 		}
 	}
 	return Settings{NewPoolsDefault: true, Idle: idleBeforeRead(), RetentionMonths: billing.DefaultRetentionMonths,
-		MIGMode: inventory.ModeStatic}
+		MIGMode: inventory.ModeStatic, CreationsPerHour: reservation.DefaultCreationsPerHour}
 }
 
 // idleBeforeRead are the idle settings before the parameters have been read:
@@ -328,6 +334,7 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	newDefault := p.parseNewPoolsDefault(ctx, cm.Data[teams.ParamNewPoolsDefault])
 	idle := p.parseIdle(ctx, cm.Data)
 	retention := p.parseRetention(ctx, cm.Data[billing.ParamRetentionMonths])
+	creations := p.parseCreationLimit(ctx, cm.Data[reservation.ParamCreationsPerHour])
 	team, org := cm.Data[teams.ParamTeamLabel], cm.Data[teams.ParamOrgLabel]
 	k, err := teams.ParseKeys(team, org, "")
 	if err != nil {
@@ -353,7 +360,7 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	mig := p.parseMIGMode(ctx, cm.Data)
 	// Store first: the reconcile the event triggers must read the new keys.
 	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault, Levels: levels, Reservation: timed, Idle: idle,
-		RetentionMonths: retention, MIGMode: mig})
+		RetentionMonths: retention, CreationsPerHour: creations, MIGMode: mig})
 	if (old == nil || old.MIGMode != mig) && p.migModeChanged != nil {
 		// The GPUPools' MIGModeMismatch condition follows the setting (the
 		// sizes publisher may have run before this first read).
@@ -556,6 +563,23 @@ func (p *TeamPublisher) parseRetention(ctx context.Context, v string) int {
 		p.badRetention = v
 		logf.FromContext(ctx).Error(fmt.Errorf("%s is %q, want a number of months from %d to %d", billing.ParamRetentionMonths, v,
 			billing.MinRetentionMonths, billing.MaxRetentionMonths), "keeping the last valid billing retention", "months", keep)
+	}
+	return keep
+}
+
+// parseCreationLimit reads reservationCreationsPerHour: absent or empty is
+// the default; out of range or not a number keeps the last valid value,
+// logged once. The caller holds readMu.
+func (p *TeamPublisher) parseCreationLimit(ctx context.Context, v string) int {
+	n, err := reservation.ParseCreationsPerHour(v)
+	if err == nil {
+		p.badCreations = ""
+		return n
+	}
+	keep := p.Settings().CreationsPerHour
+	if p.badCreations != v {
+		p.badCreations = v
+		logf.FromContext(ctx).Error(err, "keeping the last valid limit on new reservations", "creationsPerHour", keep)
 	}
 	return keep
 }
