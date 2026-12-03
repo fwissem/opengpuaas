@@ -1,0 +1,9 @@
+{{define "title"}}Admin: billing - OpenGPUaaS{{end}}
+{{define "content"}}
+<div class="page-header">
+  <h1>Admin view</h1>
+  <p class="muted">What each team and organisation reserved and what it cost, month by month, from the durable record of billable intervals.</p>
+</div>
+{{template "adminnav" .}}
+{{with .Billing}}{{template "billingreport" .}}{{end}}
+{{end}}
