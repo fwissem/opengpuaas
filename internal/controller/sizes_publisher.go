@@ -76,6 +76,10 @@ type SizesPublisher struct {
 	// newPoolsDefault, read from the TeamPublisher); ok false: the settings
 	// are not known yet and no pool is created. Nil: true.
 	newPoolsDefault func(context.Context) (value, ok bool)
+	// migMode gives the cluster's MIG setting (the TeamPublisher's), against
+	// which the GPUPools' MIGModeMismatch is written. Nil: no source, the
+	// condition stays as stored (status.migMode is still written).
+	migMode func() inventory.Mode
 	// waitingLogged holds the pools whose creation is waiting for the
 	// settings, so that each is logged once.
 	waitingLogged map[string]bool

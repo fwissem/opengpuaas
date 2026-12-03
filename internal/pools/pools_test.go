@@ -479,7 +479,8 @@ func TestValidateTolerationKeys(t *testing.T) {
 // TestSimDriverClasses reads the DeviceClasses the simulated driver ships
 // (hack/sim-driver/deploy/base) and checks them as the portal's rule sees them:
 // each class is pinned to its own driver and only to it, together they leave
-// no class bypassing a pool, and pool C selects full devices only.
+// no class bypassing a pool, and pool C selects whole GPUs only (the full
+// devices only on the dynamic overlay).
 func TestSimDriverClasses(t *testing.T) {
 	f, err := os.Open(filepath.Join("..", "..", "hack", "sim-driver", "deploy", "base", "deviceclass.yaml"))
 	if err != nil {
@@ -521,10 +522,21 @@ func TestSimDriverClasses(t *testing.T) {
 		t.Errorf("the simulated driver's classes bypass each other: %v", got)
 	}
 
+	// Static MIG is the base (decision 26): pool C's class selects the whole
+	// GPUs; the dynamic overlay selects the full 80Gi devices instead.
 	const wantC = `device.driver == "gpu-c.example.com" && device.attributes["gpu-c.example.com"].model == "SIM-C-80GB" && ` +
-		`device.capacity["gpu-c.example.com"].memory == quantity("80Gi")`
+		`device.attributes["gpu-c.example.com"].type == "gpu"`
 	c := classes[2]
 	if len(c.Spec.Selectors) != 1 || c.Spec.Selectors[0].CEL == nil || c.Spec.Selectors[0].CEL.Expression != wantC {
-		t.Errorf("class gpu-c selectors = %+v, want the one selector %q (full devices only)", c.Spec.Selectors, wantC)
+		t.Errorf("class gpu-c selectors = %+v, want the one selector %q (whole GPUs only)", c.Spec.Selectors, wantC)
+	}
+	const wantDynamicC = `device.driver == "gpu-c.example.com" && device.attributes["gpu-c.example.com"].model == "SIM-C-80GB" && ` +
+		`device.capacity["gpu-c.example.com"].memory == quantity("80Gi")`
+	overlay, err := os.ReadFile(filepath.Join("..", "..", "hack", "sim-driver", "deploy", "overlays", "dynamic", "kustomization.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(overlay), "value: '"+wantDynamicC+"'") {
+		t.Errorf("the dynamic overlay does not set pool C's class to %q (full devices only)", wantDynamicC)
 	}
 }

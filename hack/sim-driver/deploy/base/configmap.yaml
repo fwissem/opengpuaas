@@ -1,6 +1,10 @@
 # Shape of each pool's fake inventory. The DaemonSets read these at start; after
 # a change run: oc -n dra-sim-driver rollout restart ds/dra-sim-driver-a (or -b, -c)
-# Per card memory is split equally across GPU_PARTITIONS.
+# Static MIG is the default (decision 26): MIG_LAYOUT is each card's fixed
+# layout of pre-cut slices ("none": a card not in MIG mode, one whole GPU), as
+# the NVIDIA driver publishes static MIG; GPU_PARTITIONS is then ignored.
+# overlays/dynamic empties MIG_LAYOUT for dynamic MIG (Technology Preview):
+# per card memory split equally across GPU_PARTITIONS, plus a full device.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -9,9 +13,11 @@ metadata:
     opengpuaas/pool: a
 data:
   NUM_DEVICES: "2"
-  GPU_PARTITIONS: "4" # 4 x 20Gi per card
+  GPU_PARTITIONS: "4" # dynamic: 4 x 20Gi per card
   GPU_MODEL: SIM-A-80GB
   GPU_MEMORY: 80Gi
+  # Two cards of 4 x 20Gi. Sizes 20Gi; card memory 80Gi.
+  MIG_LAYOUT: 20Gi,20Gi,20Gi,20Gi
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -20,10 +26,14 @@ metadata:
   labels:
     opengpuaas/pool: b
 data:
-  NUM_DEVICES: "1"
-  GPU_PARTITIONS: "2" # 2 x 40Gi per card
+  # Two cards (dynamic: one, overlays/dynamic).
+  NUM_DEVICES: "2"
+  GPU_PARTITIONS: "2" # dynamic: 2 x 40Gi per card
   GPU_MODEL: SIM-B-80GB
   GPU_MEMORY: 80Gi
+  # One card cut 2 x 40Gi, one cut as a single 80Gi slice (a MIG card of one
+  # slice is still not a whole card). Sizes 40Gi, 80Gi.
+  MIG_LAYOUT: 40Gi,40Gi;80Gi
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -33,6 +43,8 @@ metadata:
     opengpuaas/pool: c
 data:
   NUM_DEVICES: "2"
-  GPU_PARTITIONS: "2" # 2 x 40Gi per card; the pool's class selects the full devices only
+  GPU_PARTITIONS: "2" # dynamic: 2 x 40Gi per card; the pool's class selects the full devices only
   GPU_MODEL: SIM-C-80GB
   GPU_MEMORY: 80Gi
+  # Two cards not in MIG mode: the whole-card pool.
+  MIG_LAYOUT: none

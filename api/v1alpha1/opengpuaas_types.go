@@ -13,6 +13,7 @@ const OpenGPUaaSName = "cluster"
 // installs. Each field maps to a value of the private Kustomize overlay; the
 // operator renders deploy/base with these values.
 // +kubebuilder:validation:XValidation:rule="!has(self.organisationLabel) || size(self.organisationLabel) == 0 || self.organisationLabel != ((!has(self.teamLabel) || size(self.teamLabel) == 0) ? 'opengpuaas.io/team' : self.teamLabel)",message="organisationLabel must differ from teamLabel"
+// +kubebuilder:validation:XValidation:rule="!has(self.mig) || !has(self.mig.mode) || self.mig.mode != 'Dynamic' || (has(self.mig.technologyPreviewAcknowledged) && self.mig.technologyPreviewAcknowledged)",message="Dynamic MIG is a Technology Preview, not for production: set mig.technologyPreviewAcknowledged to true"
 // +kubebuilder:validation:XValidation:rule="((!has(self.levelLabel) || size(self.levelLabel) == 0) ? 'opengpuaas.io/level' : self.levelLabel) != ((!has(self.teamLabel) || size(self.teamLabel) == 0) ? 'opengpuaas.io/team' : self.teamLabel) && (!has(self.organisationLabel) || ((!has(self.levelLabel) || size(self.levelLabel) == 0) ? 'opengpuaas.io/level' : self.levelLabel) != self.organisationLabel)",message="levelLabel must differ from teamLabel and organisationLabel"
 type OpenGPUaaSSpec struct {
 	// Namespace is the application's namespace. It cannot be changed after
@@ -146,6 +147,16 @@ type OpenGPUaaSSpec struct {
 	// +optional
 	Activity OpenGPUaaSActivity `json:"activity,omitempty"`
 
+	// MIG sets the cluster's MIG mode (decision 26): Static, the supported
+	// default, or Dynamic, a Technology Preview accepted only with
+	// technologyPreviewAcknowledged. The operator writes it into the policy
+	// parameters (keys migMode and migTechnologyPreviewAcknowledged), which
+	// the controller reads live. The setting never adds capacity: sizes and
+	// fit come from what the driver publishes; a setting that disagrees with
+	// the driver holds new reservations on its pools (MIGModeMismatch).
+	// +optional
+	MIG OpenGPUaaSMIG `json:"mig,omitempty"`
+
 	// Billing sets how long billing records are kept.
 	// +optional
 	Billing OpenGPUaaSBilling `json:"billing,omitempty"`
@@ -263,6 +274,68 @@ const (
 	ActivitySourceNone       ActivitySource = "none"
 	ActivitySourcePrometheus ActivitySource = "prometheus"
 )
+
+// MIG modes of the install setting and of the detection (decision 26).
+const (
+	MIGModeStatic  = "Static"
+	MIGModeDynamic = "Dynamic"
+	// MIGModeNone and MIGModeMixed are detected only: whole GPUs alone, or
+	// both MIG signals at once (gated whatever the setting).
+	MIGModeNone  = "None"
+	MIGModeMixed = "Mixed"
+)
+
+// MIGTechnologyPreviewNote is the wording of Dynamic MIG on the install
+// object's status (and the Settings page and docs).
+const MIGTechnologyPreviewNote = "Dynamic MIG: Technology Preview, not for production; needs OpenShift 5.0 or Kubernetes 1.36 or later and the driver's alpha DynamicMIG gate"
+
+// ConditionMIGModeMismatch is True on a GPUPool, and on the OpenGPUaaS, when
+// the MIG mode the cluster is set to and what a pool's driver publishes
+// disagree (or the driver publishes both): no new reservation on that pool;
+// nothing running is touched.
+const ConditionMIGModeMismatch = "MIGModeMismatch"
+
+// Reasons of condition MIGModeMismatch.
+const (
+	// MIGReasonSettingStatic: the setting is Static, the driver dynamic.
+	MIGReasonSettingStatic = "SettingStatic"
+	// MIGReasonSettingDynamic: the setting is Dynamic, the driver static.
+	MIGReasonSettingDynamic = "SettingDynamic"
+	// MIGReasonMixed: the driver publishes static and dynamic MIG at once.
+	MIGReasonMixed = "Mixed"
+	// MIGReasonAligned (False): the setting and the driver agree, or the
+	// driver publishes whole GPUs only.
+	MIGReasonAligned = "Aligned"
+)
+
+// OpenGPUaaSMIG is the cluster's MIG mode.
+type OpenGPUaaSMIG struct {
+	// Mode is Static (pre-cut MIG slices, the layout fixed outside the
+	// product) or Dynamic (slices cut on demand: Technology Preview).
+	// +optional
+	// +kubebuilder:default=Static
+	// +kubebuilder:validation:Enum=Static;Dynamic
+	Mode string `json:"mode,omitempty"`
+	// TechnologyPreviewAcknowledged must be true for Dynamic: Dynamic MIG is
+	// a Technology Preview, not for production.
+	// +optional
+	TechnologyPreviewAcknowledged bool `json:"technologyPreviewAcknowledged,omitempty"`
+}
+
+// OpenGPUaaSMIGStatus is the MIG mode in force and what the pools' drivers
+// publish, aggregated by the operator from the GPUPools' status.migMode.
+// Informational: placement reads neither.
+type OpenGPUaaSMIGStatus struct {
+	// Mode is the setting applied: Static or Dynamic.
+	Mode string `json:"mode"`
+	// Detected is what the listed pools' drivers publish: None, Static,
+	// Dynamic or Mixed (pools that disagree with each other), empty while
+	// no pool has been read.
+	Detected string `json:"detected"`
+	// Note is, for Dynamic, the Technology Preview wording.
+	// +optional
+	Note string `json:"note,omitempty"`
+}
 
 // OpenGPUaaSBilling sets the billing records.
 type OpenGPUaaSBilling struct {
@@ -479,7 +552,8 @@ type OpenGPUaaSStatus struct {
 	// SpecValid, PermissionsReady, NamespaceReady, PoliciesReady,
 	// PoliciesTypeChecked, RBACReady, ConfigurationReady, NetworkReady,
 	// MonitoringReady, RouteReady, RouteAdmitted, OAuthClientReady,
-	// DeploymentsReady, PoolsAvailable, Ready, and Deleting during removal.
+	// DeploymentsReady, PoolsAvailable, MIGModeMismatch, Ready, and Deleting
+	// during removal.
 	// +optional
 	// +listType=map
 	// +listMapKey=type
@@ -526,6 +600,9 @@ type OpenGPUaaSStatus struct {
 	// +optional
 	// +listType=atomic
 	UnexpectedServiceAccountUse []string `json:"unexpectedServiceAccountUse,omitempty"`
+	// MIG is the MIG mode in force and what the pools' drivers publish.
+	// +optional
+	MIG *OpenGPUaaSMIGStatus `json:"mig,omitempty"`
 	// UntrustedGeneration reports the generation up to which the spec is
 	// untrusted, because it may have been written while the write
 	// protection was missing or loosened (the record itself is kept on the

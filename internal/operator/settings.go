@@ -102,6 +102,11 @@ type Settings struct {
 	ActivitySource      v1alpha1.ActivitySource
 	ActivityURL         string
 	ActivityNamespace   string
+	// MIGMode (Static or Dynamic) and MIGAcknowledged are the params keys
+	// migMode and migTechnologyPreviewAcknowledged, read live by the
+	// controller (decision 26).
+	MIGMode             string
+	MIGAcknowledged     bool
 	Packing             string
 	SerializePerPool    bool
 	SerializeTimeout    time.Duration
@@ -149,6 +154,8 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 		ActivitySource:        v1alpha1.ActivitySource(or(string(spec.Activity.Source), string(v1alpha1.ActivitySourceNone))),
 		ActivityURL:           or(spec.Activity.URL, usage.DefaultPrometheusURL),
 		ActivityNamespace:     or(spec.Activity.Namespace, usage.DefaultPrometheusNamespace),
+		MIGMode:               or(spec.MIG.Mode, v1alpha1.MIGModeStatic),
+		MIGAcknowledged:       spec.MIG.TechnologyPreviewAcknowledged,
 		Packing:               or(spec.Placement.Packing, DefaultPacking),
 		SerializePerPool:      defaultSerializePerPool,
 		SerializeTimeout:      DefaultSerializeTimeout,
@@ -345,6 +352,15 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	}
 	if s.BillingRetentionMonths < billing.MinRetentionMonths || s.BillingRetentionMonths > billing.MaxRetentionMonths {
 		add("billing.retentionMonths must be from %d to %d", billing.MinRetentionMonths, billing.MaxRetentionMonths)
+	}
+	switch s.MIGMode {
+	case v1alpha1.MIGModeStatic:
+	case v1alpha1.MIGModeDynamic:
+		if !s.MIGAcknowledged {
+			add("Dynamic MIG is a Technology Preview, not for production: set mig.technologyPreviewAcknowledged to true")
+		}
+	default:
+		add("mig.mode %q: want Static or Dynamic", s.MIGMode)
 	}
 	if s.Packing != "least-remaining" && s.Packing != "none" {
 		add("placement.packing %q must be least-remaining or none", s.Packing)

@@ -360,6 +360,31 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              mig:
+                description: |-
+                  MIG sets the cluster's MIG mode (decision 26): Static, the supported
+                  default, or Dynamic, a Technology Preview accepted only with
+                  technologyPreviewAcknowledged. The operator writes it into the policy
+                  parameters (keys migMode and migTechnologyPreviewAcknowledged), which
+                  the controller reads live. The setting never adds capacity: sizes and
+                  fit come from what the driver publishes; a setting that disagrees with
+                  the driver holds new reservations on its pools (MIGModeMismatch).
+                properties:
+                  mode:
+                    default: Static
+                    description: |-
+                      Mode is Static (pre-cut MIG slices, the layout fixed outside the
+                      product) or Dynamic (slices cut on demand: Technology Preview).
+                    enum:
+                    - Static
+                    - Dynamic
+                    type: string
+                  technologyPreviewAcknowledged:
+                    description: |-
+                      TechnologyPreviewAcknowledged must be true for Dynamic: Dynamic MIG is
+                      a Technology Preview, not for production.
+                    type: boolean
+                type: object
               namespace:
                 default: opengpuaas
                 description: |-
@@ -719,6 +744,10 @@ spec:
               rule: '!has(self.organisationLabel) || size(self.organisationLabel)
                 == 0 || self.organisationLabel != ((!has(self.teamLabel) || size(self.teamLabel)
                 == 0) ? ''opengpuaas.io/team'' : self.teamLabel)'
+            - message: 'Dynamic MIG is a Technology Preview, not for production: set
+                mig.technologyPreviewAcknowledged to true'
+              rule: '!has(self.mig) || !has(self.mig.mode) || self.mig.mode != ''Dynamic''
+                || (has(self.mig.technologyPreviewAcknowledged) && self.mig.technologyPreviewAcknowledged)'
             - message: levelLabel must differ from teamLabel and organisationLabel
               rule: '((!has(self.levelLabel) || size(self.levelLabel) == 0) ? ''opengpuaas.io/level''
                 : self.levelLabel) != ((!has(self.teamLabel) || size(self.teamLabel)
@@ -1041,6 +1070,31 @@ spec:
                     x-kubernetes-list-map-keys:
                     - name
                     x-kubernetes-list-type: map
+                  mig:
+                    description: |-
+                      MIG sets the cluster's MIG mode (decision 26): Static, the supported
+                      default, or Dynamic, a Technology Preview accepted only with
+                      technologyPreviewAcknowledged. The operator writes it into the policy
+                      parameters (keys migMode and migTechnologyPreviewAcknowledged), which
+                      the controller reads live. The setting never adds capacity: sizes and
+                      fit come from what the driver publishes; a setting that disagrees with
+                      the driver holds new reservations on its pools (MIGModeMismatch).
+                    properties:
+                      mode:
+                        default: Static
+                        description: |-
+                          Mode is Static (pre-cut MIG slices, the layout fixed outside the
+                          product) or Dynamic (slices cut on demand: Technology Preview).
+                        enum:
+                        - Static
+                        - Dynamic
+                        type: string
+                      technologyPreviewAcknowledged:
+                        description: |-
+                          TechnologyPreviewAcknowledged must be true for Dynamic: Dynamic MIG is
+                          a Technology Preview, not for production.
+                        type: boolean
+                    type: object
                   namespace:
                     default: opengpuaas
                     description: |-
@@ -1401,6 +1455,11 @@ spec:
                   rule: '!has(self.organisationLabel) || size(self.organisationLabel)
                     == 0 || self.organisationLabel != ((!has(self.teamLabel) || size(self.teamLabel)
                     == 0) ? ''opengpuaas.io/team'' : self.teamLabel)'
+                - message: 'Dynamic MIG is a Technology Preview, not for production:
+                    set mig.technologyPreviewAcknowledged to true'
+                  rule: '!has(self.mig) || !has(self.mig.mode) || self.mig.mode !=
+                    ''Dynamic'' || (has(self.mig.technologyPreviewAcknowledged) &&
+                    self.mig.technologyPreviewAcknowledged)'
                 - message: levelLabel must differ from teamLabel and organisationLabel
                   rule: '((!has(self.levelLabel) || size(self.levelLabel) == 0) ?
                     ''opengpuaas.io/level'' : self.levelLabel) != ((!has(self.teamLabel)
@@ -1414,7 +1473,8 @@ spec:
                   SpecValid, PermissionsReady, NamespaceReady, PoliciesReady,
                   PoliciesTypeChecked, RBACReady, ConfigurationReady, NetworkReady,
                   MonitoringReady, RouteReady, RouteAdmitted, OAuthClientReady,
-                  DeploymentsReady, PoolsAvailable, Ready, and Deleting during removal.
+                  DeploymentsReady, PoolsAvailable, MIGModeMismatch, Ready, and Deleting
+                  during removal.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -1473,6 +1533,26 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              mig:
+                description: MIG is the MIG mode in force and what the pools' drivers
+                  publish.
+                properties:
+                  detected:
+                    description: |-
+                      Detected is what the listed pools' drivers publish: None, Static,
+                      Dynamic or Mixed (pools that disagree with each other), empty while
+                      no pool has been read.
+                    type: string
+                  mode:
+                    description: 'Mode is the setting applied: Static or Dynamic.'
+                    type: string
+                  note:
+                    description: Note is, for Dynamic, the Technology Preview wording.
+                    type: string
+                required:
+                - detected
+                - mode
+                type: object
               missingPools:
                 description: MissingPools are pools that have no DeviceClass.
                 items:

@@ -132,7 +132,7 @@ var rejectionReasons = []string{
 	v1alpha1.ReasonRejected, v1alpha1.ReasonNoTeamLabel, v1alpha1.ReasonMarkingTooLarge,
 	v1alpha1.ReasonNoLevel, v1alpha1.ReasonBelowLevel,
 	v1alpha1.ReasonTooManyCards, v1alpha1.ReasonPoolModeMismatch, v1alpha1.ReasonCardMemoryUnknown,
-	v1alpha1.ReasonOverLifetimeLimit,
+	v1alpha1.ReasonOverLifetimeLimit, v1alpha1.ReasonMIGModeMismatch,
 }
 
 func init() {
@@ -247,6 +247,7 @@ func MetricNames() []string {
 		metricAssignmentsByKind, metricLifetimeAwaitingApproval, metricTeamLifetimeLimit, metricTeamLifetimeUsed,
 		metricTimeToReserved + "_bucket", metricTimeToReserved + "_sum", metricTimeToReserved + "_count",
 		metricReservationsIdle, metricReservationsUnknown, metricReservationsOversized, metricReservationsIdleReleaseScheduled,
+		metricPoolMIGMode, metricPoolMIGModeMismatch, metricReservationsNotPublished,
 		metricActivitySourceUp, metricActivitySourceInfo, metricActivityPolls, metricActivityDevicesUnmatched,
 		metricActivityPollDuration + "_bucket", metricActivityPollDuration + "_sum", metricActivityPollDuration + "_count",
 	}

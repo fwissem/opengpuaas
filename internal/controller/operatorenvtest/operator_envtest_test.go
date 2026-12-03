@@ -619,6 +619,11 @@ func TestSpecMarkersMirrorValidate(t *testing.T) {
 		}, false},
 		{"expiryGrace 0", func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = dur(0) }, false},
 		{"expiryGrace 720h", func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = dur(720 * time.Hour) }, false},
+		{"Dynamic MIG without the acknowledgment", func(s *v1alpha1.OpenGPUaaSSpec) { s.MIG.Mode = "Dynamic" }, true},
+		{"Dynamic MIG acknowledged", func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.MIG = v1alpha1.OpenGPUaaSMIG{Mode: "Dynamic", TechnologyPreviewAcknowledged: true}
+		}, false},
+		{"Static MIG", func(s *v1alpha1.OpenGPUaaSSpec) { s.MIG.Mode = "Static" }, false},
 		{"billing retention of 1 month", func(s *v1alpha1.OpenGPUaaSSpec) { s.Billing.RetentionMonths = months(1) }, true},
 		{"billing retention of 121 months", func(s *v1alpha1.OpenGPUaaSSpec) { s.Billing.RetentionMonths = months(121) }, true},
 		{"billing retention of 2 months", func(s *v1alpha1.OpenGPUaaSSpec) { s.Billing.RetentionMonths = months(2) }, false},
