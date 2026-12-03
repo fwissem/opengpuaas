@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 	"github.com/fwissem/opengpuaas/internal/usage"
@@ -158,14 +159,15 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 	}
 	// The values the parameter ConfigMap must have.
 	param := map[string]string{
-		"controllerServiceAccount":  "system:serviceaccount:opengpuaas:" + dep.Spec.Template.Spec.ServiceAccountName,
-		"pools":                     args["pools"],
-		"teamLabel":                 teams.DefaultTeamKey,
-		"portalServiceAccount":      portalServiceAccount(t, base),
-		teams.ParamNewPoolsDefault:  "true",
-		usage.ParamIdleThreshold:    "4h", // usage.DefaultThreshold, as deploy/base writes it
-		usage.ParamIdleRelease:      "On",
-		usage.ParamIdleReleaseDelay: "48h", // usage.DefaultReleaseDelay
+		"controllerServiceAccount":   "system:serviceaccount:opengpuaas:" + dep.Spec.Template.Spec.ServiceAccountName,
+		"pools":                      args["pools"],
+		"teamLabel":                  teams.DefaultTeamKey,
+		"portalServiceAccount":       portalServiceAccount(t, base),
+		teams.ParamNewPoolsDefault:   "true",
+		usage.ParamIdleThreshold:     "4h", // usage.DefaultThreshold, as deploy/base writes it
+		usage.ParamIdleRelease:       "On",
+		usage.ParamIdleReleaseDelay:  "48h", // usage.DefaultReleaseDelay
+		billing.ParamRetentionMonths: "13",  // billing.DefaultRetentionMonths
 		// The service levels of the install: the level key and the three
 		// levels, each 72h by default and 720h at most.
 		teams.ParamLevelLabel: teams.DefaultLevelKey,
