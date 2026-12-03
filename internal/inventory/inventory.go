@@ -167,7 +167,9 @@ func (c *Card) Memory() (CardMemory, bool) {
 	if !c.finished {
 		return dynamicMemory(c)
 	}
-	return c.memory, c.hasMemory
+	m := c.memory
+	m.Total, m.Free = m.Total.DeepCopy(), m.Free.DeepCopy()
+	return m, c.hasMemory
 }
 
 // LargerAfter returns, for each size of the card larger than the named

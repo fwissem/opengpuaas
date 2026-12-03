@@ -1070,7 +1070,8 @@ func (r *GPUReservationReconciler) desiredClaim(ctx context.Context, ga *v1alpha
 // PackingLeastRemaining it returns the claim with the preferred card as its
 // first alternative (buildClaim) and that card's attribute value, after one
 // log line for the decision. It returns the exact claim and "" with
-// PackingNone, or when no card can be preferred: none fits (the caller has
+// PackingNone, on a pool that does not pack (inventory.Pool.Packs), or when
+// no card can be preferred: none fits (the caller has
 // checked that a device is free, so this is a race), or the chosen card's
 // devices do not all carry the same card attribute, which the selector needs.
 //
@@ -1083,14 +1084,6 @@ func (r *GPUReservationReconciler) desiredClaim(ctx context.Context, ga *v1alpha
 // are ruled out of the exact request and of "any" (buildClaimExcluding), in
 // every mode. With none to rule out, the exact claim is want itself.
 func (r *GPUReservationReconciler) place(ctx context.Context, ga *v1alpha1.GPUReservation, class *resourcev1.DeviceClass, pool *inventory.Pool, want *resourcev1.ResourceClaim) (*resourcev1.ResourceClaim, string) {
-	if !pool.Packs() {
-		// A fixed layout (static MIG, decision 26): the card a slice takes
-		// leaves the others as they are. No pool packs this way yet.
-		logf.FromContext(ctx).Info("placement decision", "assignment", ga.Name, "namespace", ga.Namespace, "pool", pool.Name,
-			"size", requestText(ga), "card", "",
-			"reason", "static MIG: the layout is fixed, any free slice of the size; --packing and --position-preference do not apply")
-		return want, ""
-	}
 	if _, whole := ga.Spec.WholeCards(); whole {
 		// A device selector cannot see the node, so the fullest node cannot
 		// be preferred: whole cards are never packed (O11).
@@ -1108,6 +1101,13 @@ func (r *GPUReservationReconciler) place(ctx context.Context, ga *v1alpha1.GPURe
 	log := logf.FromContext(ctx).WithValues("assignment", ga.Name, "namespace", ga.Namespace, "pool", pool.Name, "size", requestText(ga))
 	if excl != nil {
 		log = log.WithValues("excludedCards", exclusionValues(excl))
+	}
+	if !pool.Packs() {
+		// A fixed layout (static MIG, decision 26): the card a slice takes
+		// leaves the others as they are. No pool packs this way yet.
+		log.Info("placement decision", "card", "",
+			"reason", "static MIG: the layout is fixed, any free slice of the size; --packing and --position-preference do not apply")
+		return exact, ""
 	}
 	if r.cfg.Packing == PackingNone {
 		if excl != nil {

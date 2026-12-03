@@ -60,9 +60,10 @@ type dynamicLayout struct {
 	counters, totals map[counterKey]map[string]resource.Quantity
 }
 
-// card: a device that consumes counters is on the card of its first counter
-// set, "<resource pool>/<set>"; one with neither counters nor a card attribute
-// is a card of its own, "<resource pool>/device/<name>": qualified by the pool
+// card returns the card of a device, with no devices listed yet. A device
+// that consumes counters is on the card of its first counter set,
+// "<resource pool>/<set>"; one with neither counters nor a card attribute is a
+// card of its own, "<resource pool>/device/<name>": qualified by the pool
 // because a node-local driver reuses device names on every node, and with
 // "device/" because a device named like a counter set of its pool must not
 // land on that set's card (a set name has no slash).
@@ -118,18 +119,20 @@ func (dynamicLayout) finish(c *Card) {
 	c.finished = true
 }
 
+// packs reports true: a slice consumes its card's counters, so the card it
+// takes changes what stays free for others.
 func (dynamicLayout) packs() bool { return true }
 
-// dynamicWhole: the card can be taken whole by one device, one that consumes
-// its whole counter set, or its single sized device. A card of several
+// dynamicWhole reports whether the card can be taken whole by one device:
+// one that consumes its whole counter set, or its single sized device. A card of several
 // devices without such a one (static partitions grouped by the card
 // attribute) has a FullSize, its largest size, but no whole device.
 func dynamicWhole(c *Card) bool {
 	return c.WholeDevice || len(c.Members) == 1
 }
 
-// dynamicMemory: from the memory counter when the card has one, else the card
-// is its own device, free when no device of it is busy. Fragmented compares
+// dynamicMemory returns the card's memory figures: from the memory counter
+// when the card has one, else the card is its own device, free when no device of it is busy. Fragmented compares
 // the free memory with the largest free device, held-back ones included
 // (this is about the card, not about what may be placed on it).
 func dynamicMemory(c *Card) (CardMemory, bool) {
