@@ -141,6 +141,11 @@ type OpenGPUaaSSpec struct {
 	// +optional
 	Idle OpenGPUaaSIdle `json:"idle,omitempty"`
 
+	// Activity sets where the controller reads GPU usage, which the idle
+	// flag and the release of idle reservations rest on.
+	// +optional
+	Activity OpenGPUaaSActivity `json:"activity,omitempty"`
+
 	// Placement sets how the controller places requests on cards.
 	// +optional
 	Placement OpenGPUaaSPlacement `json:"placement,omitempty"`
@@ -208,6 +213,44 @@ type OpenGPUaaSIdle struct {
 	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('2m') && duration(self) <= duration('720h')",message="idle.releaseDelay must be from 2m to 720h"
 	ReleaseDelay *metav1.Duration `json:"releaseDelay,omitempty"`
 }
+
+// OpenGPUaaSActivity is the controller's GPU activity source (its
+// --activity-source, --activity-url and --activity-namespace).
+type OpenGPUaaSActivity struct {
+	// Source is none (the default: nothing is measured, so nothing is
+	// flagged idle or released) or prometheus: the NVIDIA DCGM exporter's
+	// series, read through the Thanos querier with the controller's
+	// ServiceAccount token and the service CA. The token must be allowed to
+	// read the metrics of the namespace below: the operator does not create
+	// that Role; a cluster administrator applies the Role and RoleBinding
+	// of deploy/components/activity-prometheus.
+	// +optional
+	// +kubebuilder:validation:Enum=none;prometheus
+	Source ActivitySource `json:"source,omitempty"`
+	// URL is the querier, https. Empty: the tenancy port of the Thanos
+	// querier, https://thanos-querier.openshift-monitoring.svc:9092, which
+	// lets the token read the one namespace below.
+	// +optional
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:Pattern=`^https://[^\s?#@]+$`
+	URL string `json:"url,omitempty"`
+	// Namespace is the namespace of the DCGM exporter, the constant label
+	// filter of every query. Empty: nvidia-gpu-operator.
+	// +optional
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	Namespace string `json:"namespace,omitempty"`
+}
+
+// ActivitySource is the controller's GPU activity source.
+type ActivitySource string
+
+// The values of OpenGPUaaS spec.activity.source. The simulated source of
+// development clusters is not offered.
+const (
+	ActivitySourceNone       ActivitySource = "none"
+	ActivitySourcePrometheus ActivitySource = "prometheus"
+)
 
 // IdleRelease switches the release of idle reservations.
 type IdleRelease string

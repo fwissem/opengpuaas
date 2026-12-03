@@ -18,6 +18,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
+	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 func TestValidate(t *testing.T) {
@@ -391,6 +392,62 @@ func TestIdleReleaseSettings(t *testing.T) {
 		s.IdleReleaseDelay = d
 		if err := s.Validate("opengpuaas-operator", "apps.example.com"); err == nil || !strings.Contains(err.Error(), "idle.releaseDelay") {
 			t.Errorf("idle.releaseDelay %s: %v, want refused", d, err)
+		}
+	}
+}
+
+// TestActivitySettings: without spec.activity the controller measures
+// nothing and the base's arguments are unchanged; with source prometheus
+// the operator adds --activity-source, --activity-url and
+// --activity-namespace, the defaults filled in; a namespace that is not a
+// DNS label, plain HTTP and the simulated source (development only, O17)
+// are refused.
+func TestActivitySettings(t *testing.T) {
+	spec := customSpec()
+	s := FromSpec(spec, Images{})
+	r, err := Render(s)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	for _, flag := range []string{"--activity-source", "--activity-url", "--activity-namespace", "--activity-ca-file"} {
+		if v, ok := argsOf(t, r, ControllerDeployment)[flag]; ok {
+			t.Errorf("no spec.activity: controller %s=%q, want no such argument", flag, v)
+		}
+	}
+
+	spec.Activity = v1alpha1.OpenGPUaaSActivity{Source: v1alpha1.ActivitySourcePrometheus}
+	s = FromSpec(spec, Images{})
+	if err := s.Validate("opengpuaas-operator", "apps.example.com"); err != nil {
+		t.Errorf("activity prometheus refused: %v", err)
+	}
+	if r, err = Render(s); err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	c := argsOf(t, r, ControllerDeployment)
+	for k, v := range map[string]string{
+		"--activity-source": "prometheus", "--activity-url": usage.DefaultPrometheusURL, "--activity-namespace": usage.DefaultPrometheusNamespace,
+	} {
+		if c[k] != v {
+			t.Errorf("controller %s=%q, want %q", k, c[k], v)
+		}
+	}
+
+	spec.Activity.URL, spec.Activity.Namespace = "https://thanos-querier.openshift-monitoring.svc:9091", "gpu-operator"
+	if r, err = Render(FromSpec(spec, Images{})); err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if c := argsOf(t, r, ControllerDeployment); c["--activity-url"] != spec.Activity.URL || c["--activity-namespace"] != "gpu-operator" {
+		t.Errorf("controller --activity-url=%q --activity-namespace=%q, want the spec's", c["--activity-url"], c["--activity-namespace"])
+	}
+
+	for name, a := range map[string]v1alpha1.OpenGPUaaSActivity{
+		"bad namespace": {Source: v1alpha1.ActivitySourcePrometheus, Namespace: `gpu"} or vector(1)`},
+		"plain http":    {Source: v1alpha1.ActivitySourcePrometheus, URL: "http://thanos-querier.openshift-monitoring.svc:9091"},
+		"simulated":     {Source: "simulated"},
+	} {
+		spec.Activity = a
+		if err := FromSpec(spec, Images{}).Validate("opengpuaas-operator", "apps.example.com"); err == nil || !strings.Contains(err.Error(), "activity") {
+			t.Errorf("%s: %v, want refused", name, err)
 		}
 	}
 }

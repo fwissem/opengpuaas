@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/yaml"
 
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 	"github.com/fwissem/opengpuaas/internal/usage"
@@ -511,6 +512,11 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 		} else {
 			argList = append(argList, arg)
 		}
+	}
+	// The base measures nothing; the prometheus source is added after the
+	// base's arguments. Its read Role is not rendered (see OpenGPUaaSActivity).
+	if u.GetName() == ControllerDeployment && s.ActivitySource == v1alpha1.ActivitySourcePrometheus {
+		argList = append(argList, "--activity-source=prometheus", "--activity-url="+s.ActivityURL, "--activity-namespace="+s.ActivityNamespace)
 	}
 	if err := unstructured.SetNestedStringSlice(c, argList, "args"); err != nil {
 		return err

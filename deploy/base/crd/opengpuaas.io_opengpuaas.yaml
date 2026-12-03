@@ -75,6 +75,40 @@ spec:
                 maxItems: 32
                 type: array
                 x-kubernetes-list-type: set
+              activity:
+                description: |-
+                  Activity sets where the controller reads GPU usage, which the idle
+                  flag and the release of idle reservations rest on.
+                properties:
+                  namespace:
+                    description: |-
+                      Namespace is the namespace of the DCGM exporter, the constant label
+                      filter of every query. Empty: nvidia-gpu-operator.
+                    maxLength: 63
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                    type: string
+                  source:
+                    description: |-
+                      Source is none (the default: nothing is measured, so nothing is
+                      flagged idle or released) or prometheus: the NVIDIA DCGM exporter's
+                      series, read through the Thanos querier with the controller's
+                      ServiceAccount token and the service CA. The token must be allowed to
+                      read the metrics of the namespace below: the operator does not create
+                      that Role; a cluster administrator applies the Role and RoleBinding
+                      of deploy/components/activity-prometheus.
+                    enum:
+                    - none
+                    - prometheus
+                    type: string
+                  url:
+                    description: |-
+                      URL is the querier, https. Empty: the tenancy port of the Thanos
+                      querier, https://thanos-querier.openshift-monitoring.svc:9092, which
+                      lets the token read the one namespace below.
+                    maxLength: 2048
+                    pattern: ^https://[^\s?#@]+$
+                    type: string
+                type: object
               allocationPod:
                 description: |-
                   AllocationPod configures the short-lived allocation pod the
@@ -694,6 +728,40 @@ spec:
                     maxItems: 32
                     type: array
                     x-kubernetes-list-type: set
+                  activity:
+                    description: |-
+                      Activity sets where the controller reads GPU usage, which the idle
+                      flag and the release of idle reservations rest on.
+                    properties:
+                      namespace:
+                        description: |-
+                          Namespace is the namespace of the DCGM exporter, the constant label
+                          filter of every query. Empty: nvidia-gpu-operator.
+                        maxLength: 63
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                        type: string
+                      source:
+                        description: |-
+                          Source is none (the default: nothing is measured, so nothing is
+                          flagged idle or released) or prometheus: the NVIDIA DCGM exporter's
+                          series, read through the Thanos querier with the controller's
+                          ServiceAccount token and the service CA. The token must be allowed to
+                          read the metrics of the namespace below: the operator does not create
+                          that Role; a cluster administrator applies the Role and RoleBinding
+                          of deploy/components/activity-prometheus.
+                        enum:
+                        - none
+                        - prometheus
+                        type: string
+                      url:
+                        description: |-
+                          URL is the querier, https. Empty: the tenancy port of the Thanos
+                          querier, https://thanos-querier.openshift-monitoring.svc:9092, which
+                          lets the token read the one namespace below.
+                        maxLength: 2048
+                        pattern: ^https://[^\s?#@]+$
+                        type: string
+                    type: object
                   allocationPod:
                     description: |-
                       AllocationPod configures the short-lived allocation pod the
