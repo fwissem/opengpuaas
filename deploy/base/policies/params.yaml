@@ -43,6 +43,11 @@ data:
   # still holds GPUs is never deleted. A lower value deletes the older
   # records for good. No policy reads it.
   billingRetentionMonths: "13"
+  # How many new GPUReservations a namespace may create per rolling hour,
+  # from 0 to 1000; 0 is no limit. The controller refuses the one over the
+  # limit (Failed, OverCreationLimit) and reads the value live; no policy
+  # reads it.
+  reservationCreationsPerHour: "30"
   # The release of idle Timed reservations: On or Off. On, a Timed
   # reservation whose GPU had no activity for idleReleaseDelay (2m to 720h;
   # idleThreshold when that is longer) is released: Expired, deleted, its

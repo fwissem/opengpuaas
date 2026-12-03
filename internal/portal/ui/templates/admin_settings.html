@@ -73,6 +73,17 @@
   <p class="muted">The source is set when the controller is installed (its --activity-source flag), not from the portal or the OpenGPUaaS object; the portal judges it from the usage the controller publishes on the reservations that hold a GPU. While usage is unknown, nothing is flagged or released.</p>
 </section>
 {{end}}
+{{with .Creations}}
+<section class="card" id="reservations">
+  <div class="card-title"><h2>New reservations</h2><span class="muted">Read-only</span></div>
+  {{if .Known}}
+  {{with .Problem}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
+  <h3>{{.Line}}</h3>
+  <p class="muted">The controller refuses a namespace's reservation over this limit, however it is created (the portal or oc); deleting reservations does not lower the count. Allowed: 0 (no limit) to 1000.</p>
+  <pre class="snippet">{{.Patch}}</pre>
+  {{else}}<p class="muted">The policy parameters cannot be read now, so the limit on new reservations is not shown.</p>{{end}}
+</section>
+{{end}}
 {{with .MIG}}
 <section class="card" id="mig">
   <div class="card-title"><h2>MIG mode</h2><span class="muted">Read-only</span></div>

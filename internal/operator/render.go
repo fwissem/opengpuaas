@@ -294,6 +294,8 @@ func paramsData(s Settings) map[string]any {
 		teams.ParamLevelLabel:        s.LevelLabel,
 		teams.ParamLevels:            strings.Join(s.Levels, ","),
 		billing.ParamRetentionMonths: strconv.Itoa(int(s.BillingRetentionMonths)),
+		// The churn limit (decision 32), read live by the controller.
+		reservation.ParamCreationsPerHour: strconv.Itoa(int(s.CreationsPerHour)),
 		// The MIG mode (decision 26), read live by the controller.
 		inventory.ParamMIGMode:                          s.MIGMode,
 		inventory.ParamMIGTechnologyPreviewAcknowledged: strconv.FormatBool(s.MIGAcknowledged),

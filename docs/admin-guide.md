@@ -189,6 +189,10 @@ In Static MIG nothing is packed: a slice is a fixed device, and the claim asks f
 - Lowering a maximum keeps the end date of every running reservation; it applies to new requests and extensions. A reservation whose end date is now beyond the maximum keeps it and cannot be extended.
 - A Lifetime reservation, once active, has no end date.
 
+## Reservation churn limit
+
+A namespace may create at most N new reservations per rolling hour, however they are created (the portal or `oc`); the controller counts them, and deleting reservations does not lower the count. N is `spec.reservations.creationsPerHour` on the `OpenGPUaaS` object (0 to 1000, default 30, 0 = no limit), for example `oc patch opengpuaas cluster --type merge -p '{"spec":{"reservations":{"creationsPerHour":30}}}'`; the operator writes it into the policy parameter `reservationCreationsPerHour`, which the controller reads live, and the Settings page shows it. A reservation over the limit is refused for good (phase `Failed`, reason `OverCreationLimit`, a Warning event `Rejected`) with the message "namespace X created M reservations in the last hour; the limit set by the administrator is N per hour; try again after HH:MM UTC"; it holds no GPU and leaves no billing record. Refused reservations count too. Extensions, renewals, Lifetime requests, approvals and deletions never count; a reservation an administrator creates in a namespace counts against it.
+
 ## Deletion after expiry
 
 `--expiry-grace` on the controller (default `72h`, from `0` to `720h`) is the time between a reservation's end date and its deletion date. The controller refuses to start with a value outside these bounds.

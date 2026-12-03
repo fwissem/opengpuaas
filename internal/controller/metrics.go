@@ -199,7 +199,7 @@ var rejectionReasons = []string{
 	v1alpha1.ReasonRejected, v1alpha1.ReasonNoTeamLabel, v1alpha1.ReasonMarkingTooLarge,
 	v1alpha1.ReasonNoLevel, v1alpha1.ReasonBelowLevel,
 	v1alpha1.ReasonTooManyCards, v1alpha1.ReasonPoolModeMismatch, v1alpha1.ReasonCardMemoryUnknown,
-	v1alpha1.ReasonOverLifetimeLimit, v1alpha1.ReasonMIGModeMismatch,
+	v1alpha1.ReasonOverLifetimeLimit, v1alpha1.ReasonMIGModeMismatch, v1alpha1.ReasonOverCreationLimit,
 }
 
 func init() {
