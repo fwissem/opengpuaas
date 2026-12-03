@@ -24,7 +24,7 @@ func TestSliceBarStylesheet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, sel := range []string{".slicebar", ".seg", ".seg-used", ".seg-free", ".seg-held", ".seg-gone"} {
+	for _, sel := range []string{".slicebar", ".seg", ".seg-" + segUsed, ".seg-" + segFree, ".seg-" + segHeld, ".seg-" + segGone} {
 		if !regexp.MustCompile(regexp.QuoteMeta(sel) + `[ ,{]`).Match(css) {
 			t.Errorf("portal.css does not style %s", sel)
 		}
@@ -89,9 +89,9 @@ func TestSliceBar(t *testing.T) {
 			mode: inventory.ModeStatic,
 			held: heldWords(map[string]string{"s-0": "held by team-a/one"}),
 			want: []barSegment{
-				{Size: "20Gi", Text: "held by team-a/one", State: "used", Units: 2},
-				{Size: "20Gi", Text: "in use", State: "used", Units: 2},
-				{Size: "40Gi", Text: "free", State: "free", Units: 4},
+				{Size: "20Gi", Text: "held by team-a/one", State: segUsed, Units: 2},
+				{Size: "20Gi", Text: "in use", State: segUsed, Units: 2},
+				{Size: "40Gi", Text: "free", State: segFree, Units: 4},
 			},
 		},
 		{
@@ -100,8 +100,8 @@ func TestSliceBar(t *testing.T) {
 			mode: inventory.ModeStatic,
 			held: heldWords(map[string]string{"s-1": "in use"}),
 			want: []barSegment{
-				{Size: "40Gi", Text: "free", State: "free", Units: 4},
-				{Size: "40Gi", Text: "in use", State: "used", Units: 4},
+				{Size: "40Gi", Text: "free", State: segFree, Units: 4},
+				{Size: "40Gi", Text: "in use", State: segUsed, Units: 4},
 			},
 		},
 		{
@@ -109,7 +109,7 @@ func TestSliceBar(t *testing.T) {
 			card: &inventory.Card{FullSize: qty("80Gi"), Members: []inventory.Device{member("gpu-0", "80Gi", false)}},
 			mode: inventory.ModeNone,
 			held: heldWords(map[string]string{"gpu-0": "in use"}),
-			want: []barSegment{{Size: "80Gi", Text: "in use", State: "used", Units: 8}},
+			want: []barSegment{{Size: "80Gi", Text: "in use", State: segUsed, Units: 8}},
 		},
 		{
 			name: "whole-card only: a free device short of the full size is held",
@@ -118,9 +118,9 @@ func TestSliceBar(t *testing.T) {
 			mode: inventory.ModeStatic,
 			held: none,
 			want: []barSegment{
-				{Size: "20Gi", Text: "in use", State: "used", Units: 2},
-				{Size: "20Gi", Text: "held for whole card", State: "held", Units: 2},
-				{Size: "40Gi", Text: "held for whole card", State: "held", Units: 4},
+				{Size: "20Gi", Text: "in use", State: segUsed, Units: 2},
+				{Size: "20Gi", Text: "held for whole card", State: segHeld, Units: 2},
+				{Size: "40Gi", Text: "held for whole card", State: segHeld, Units: 4},
 			},
 		},
 		{
@@ -128,7 +128,7 @@ func TestSliceBar(t *testing.T) {
 			card: &inventory.Card{FullSize: qty("80Gi"), FullCardOnly: true, Members: []inventory.Device{member("gpu-0", "80Gi", true)}},
 			mode: inventory.ModeNone,
 			held: none,
-			want: []barSegment{{Size: "80Gi", Text: "free", State: "free", Units: 8}},
+			want: []barSegment{{Size: "80Gi", Text: "free", State: segFree, Units: 8}},
 		},
 		{
 			name: "no card total: equal segments",
@@ -136,8 +136,8 @@ func TestSliceBar(t *testing.T) {
 			mode: inventory.ModeStatic,
 			held: none,
 			want: []barSegment{
-				{Size: "20Gi", Text: "in use", State: "used", Units: 1},
-				{Size: "40Gi", Text: "free", State: "free", Units: 1},
+				{Size: "20Gi", Text: "in use", State: segUsed, Units: 1},
+				{Size: "40Gi", Text: "free", State: segFree, Units: 1},
 			},
 		},
 		{
@@ -146,8 +146,8 @@ func TestSliceBar(t *testing.T) {
 			mode: inventory.ModeStatic,
 			held: none,
 			want: []barSegment{
-				{Size: "1Gi", Text: "free", State: "free", Units: 1},
-				{Size: "160Gi", Text: "free", State: "free", Units: 8},
+				{Size: "1Gi", Text: "free", State: segFree, Units: 1},
+				{Size: "160Gi", Text: "free", State: segFree, Units: 8},
 			},
 		},
 		{
@@ -156,9 +156,9 @@ func TestSliceBar(t *testing.T) {
 			mode: inventory.ModeDynamic,
 			held: heldWords(map[string]string{"part-0": "in use", "part-1": "held by team-a/two"}),
 			want: []barSegment{
-				{Size: "20Gi", Text: "in use", State: "used", Units: 2},
-				{Size: "20Gi", Text: "held by team-a/two", State: "used", Units: 2},
-				{Size: "40Gi", Text: "free, largest slice 20Gi, split", State: "free", Units: 4},
+				{Size: "20Gi", Text: "in use", State: segUsed, Units: 2},
+				{Size: "20Gi", Text: "held by team-a/two", State: segUsed, Units: 2},
+				{Size: "40Gi", Text: "free, largest slice 20Gi, split", State: segFree, Units: 4},
 			},
 		},
 		{
@@ -168,8 +168,8 @@ func TestSliceBar(t *testing.T) {
 			mode: inventory.ModeDynamic,
 			held: heldWords(map[string]string{"part-0": "in use"}),
 			want: []barSegment{
-				{Size: "40Gi", Text: "in use", State: "used", Units: 4},
-				{Size: "40Gi", Text: "free, largest slice 40Gi", State: "free", Units: 4},
+				{Size: "40Gi", Text: "in use", State: segUsed, Units: 4},
+				{Size: "40Gi", Text: "free, largest slice 40Gi", State: segFree, Units: 4},
 			},
 		},
 		{
@@ -177,14 +177,23 @@ func TestSliceBar(t *testing.T) {
 			card: dynamicCard("0", []inventory.Device{member("full", "80Gi", false)}, inventory.Size{Memory: qty("80Gi"), Total: 1}),
 			mode: inventory.ModeDynamic,
 			held: heldWords(map[string]string{"full": "in use"}),
-			want: []barSegment{{Size: "80Gi", Text: "in use", State: "used", Units: 8}},
+			want: []barSegment{{Size: "80Gi", Text: "in use", State: segUsed, Units: 8}},
 		},
 		{
 			name: "dynamic: no memory figure, no free segment",
 			card: &inventory.Card{Members: []inventory.Device{member("part-0", "20Gi", false), member("part-1", "20Gi", true)}},
 			mode: inventory.ModeDynamic,
 			held: heldWords(map[string]string{"part-0": "in use"}),
-			want: []barSegment{{Size: "20Gi", Text: "in use", State: "used", Units: 1}},
+			want: []barSegment{{Size: "20Gi", Text: "in use", State: segUsed, Units: 1}},
+		},
+		{
+			name: "no held func: no words, states from the devices",
+			card: &inventory.Card{FullSize: qty("80Gi"), Members: []inventory.Device{member("s-0", "40Gi", false), member("s-1", "40Gi", true)}},
+			mode: inventory.ModeStatic,
+			want: []barSegment{
+				{Size: "40Gi", Text: "in use", State: segUsed, Units: 4},
+				{Size: "40Gi", Text: "free", State: segFree, Units: 4},
+			},
 		},
 		{
 			name: "mixed: no bar",

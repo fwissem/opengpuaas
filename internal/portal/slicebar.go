@@ -23,6 +23,14 @@ type barSegment struct {
 	Units             int
 }
 
+// The states of a segment, each the class seg-<state> in portal.css.
+const (
+	segUsed = "used"
+	segFree = "free"
+	segHeld = "held"
+	segGone = "gone"
+)
+
 // cardBar is a card's slice bar as the slicebar partial draws it.
 type cardBar struct {
 	// Label sums the bar up for screen readers, with the same facts as the
@@ -38,7 +46,8 @@ type cardBar struct {
 // in mode, drawn only from what the driver publishes and what is allocated:
 // it decides no fit (Rule 2). held returns the words of a device allocated
 // to a reservation the page read, "" for any other: the user Inventory says
-// "in use" and never who, the admin pages name the holder.
+// "in use" and never who, the admin pages name the holder. A nil held names
+// no device.
 //
 // Static MIG and whole GPUs: one segment per device of the card, in use
 // when allocated; on a card reserved for whole-card use a free device short
@@ -50,17 +59,20 @@ func sliceBar(c *inventory.Card, mode inventory.Mode, held func(pool, device str
 	if c == nil {
 		return nil
 	}
+	if held == nil {
+		held = func(string, string) string { return "" }
+	}
 	total := cardTotal(c)
 	switch mode {
 	case inventory.ModeStatic, inventory.ModeNone:
 		segs := make([]barSegment, 0, len(c.Members))
 		for _, d := range c.Members {
-			s := barSegment{Size: d.Memory.String(), Text: "free", State: "free", Units: units(d.Memory, total)}
+			s := barSegment{Size: d.Memory.String(), Text: "free", State: segFree, Units: units(d.Memory, total)}
 			switch words := held(d.Pool, d.Name); {
 			case words != "" || !d.Free:
-				s.Text, s.State = cmp.Or(words, "in use"), "used"
+				s.Text, s.State = cmp.Or(words, "in use"), segUsed
 			case c.FullCardOnly && !c.IsFullSize(d.Memory):
-				s.Text, s.State = "held for whole card", "held"
+				s.Text, s.State = "held for whole card", segHeld
 			}
 			segs = append(segs, s)
 		}
@@ -69,7 +81,7 @@ func sliceBar(c *inventory.Card, mode inventory.Mode, held func(pool, device str
 		segs := []barSegment{}
 		for _, d := range c.Members {
 			if words := held(d.Pool, d.Name); words != "" {
-				segs = append(segs, barSegment{Size: d.Memory.String(), Text: words, State: "used", Units: units(d.Memory, total)})
+				segs = append(segs, barSegment{Size: d.Memory.String(), Text: words, State: segUsed, Units: units(d.Memory, total)})
 			}
 		}
 		if m, ok := c.Memory(); ok && m.Free.Sign() > 0 {
@@ -80,7 +92,7 @@ func sliceBar(c *inventory.Card, mode inventory.Mode, held func(pool, device str
 			if m.Fragmented {
 				text += ", split"
 			}
-			segs = append(segs, barSegment{Size: m.Free.String(), Text: text, State: "free", Units: units(m.Free, total)})
+			segs = append(segs, barSegment{Size: m.Free.String(), Text: text, State: segFree, Units: units(m.Free, total)})
 		}
 		return segs
 	}

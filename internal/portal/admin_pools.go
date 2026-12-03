@@ -554,7 +554,7 @@ func cardLayouts(pool string, mode inventory.Mode, cards []CardView, reservation
 					memory = *a.Spec.Memory
 				}
 				segs = append(segs, barSegment{Size: sliceText(a) + ", no longer published", Text: "held by " + a.Namespace + "/" + a.Name,
-					State: "gone", Units: units(memory, total)})
+					State: segGone, Units: units(memory, total)})
 			}
 		}
 		out = append(out, cardLayout{Number: c.Number, Bar: newCardBar(c.Number, c.card, mode, segs)})
