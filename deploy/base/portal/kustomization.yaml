@@ -23,6 +23,7 @@ resources:
   - clusterrolebinding.yaml
   - labeler-clusterrole.yaml
   - params-role.yaml
+  - billing-role.yaml
   - deployment.yaml
   - portal-service.yaml
   - metrics-service.yaml

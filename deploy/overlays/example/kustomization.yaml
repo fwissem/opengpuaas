@@ -340,6 +340,17 @@ replacements:
 #       - op: replace
 #         path: /spec/variables/2/expression
 #         value: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
+#   # variables[0] controllerServiceAccount, [1] applicationNamespace
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: gpuusagerecord-write-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+#       - op: replace
+#         path: /spec/variables/1/expression
+#         value: '"opengpuaas"'
 #   # variables[0] portalServiceAccount
 #   - target:
 #       kind: ValidatingAdmissionPolicy

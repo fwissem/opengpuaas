@@ -26,6 +26,7 @@ var errFinalizerRemoved = errors.New("finalizer removed")
 // Reasons of the Deleting condition.
 const (
 	ReasonAssignmentsExist     = "AssignmentsExist"
+	ReasonBillingRecordsExist  = "BillingRecordsExist"
 	ReasonRemovingBindings     = "RemovingBindings"
 	ReasonNamespaceTerminating = "NamespaceTerminating"
 	ReasonRemovingCluster      = "RemovingClusterObjects"
@@ -111,6 +112,23 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ct
 			setCondition(cr, ConditionDeleting, false, ReasonAssignmentsExist, msg)
 			notReady(cr, ReasonAssignmentsExist, msg)
 			return ctrl.Result{RequeueAfter: waitAssignment}, nil
+		}
+		// The billing records live in the namespace and would go with it
+		// (N5): kept until exported and discarded on purpose.
+		if cr.Annotations[DiscardBillingRecordsAnnotation] != "true" {
+			n, err := r.countRecords(ctx, ns)
+			if err != nil {
+				setCondition(cr, ConditionDeleting, false, "CountFailed", "cannot count the GPUUsageRecords: "+string(apierrors.ReasonForError(err)))
+				return ctrl.Result{}, err
+			}
+			if n > 0 {
+				msg := fmt.Sprintf("%d GPUUsageRecord(s), the billing history, exist in %s and would be deleted with it: export them "+
+					"(oc get gpuusagerecords.opengpuaas.io -n %s -o yaml), then annotate the OpenGPUaaS with %s=true to proceed",
+					n, ns, ns, DiscardBillingRecordsAnnotation)
+				setCondition(cr, ConditionDeleting, false, ReasonBillingRecordsExist, msg)
+				notReady(cr, ReasonBillingRecordsExist, msg)
+				return ctrl.Result{RequeueAfter: waitAssignment}, nil
+			}
 		}
 	}
 
@@ -237,6 +255,24 @@ func (r *Reconciler) countAssignments(ctx context.Context) (int32, error) {
 		return 0, err
 	}
 	return int32(len(list.Items)), nil //nolint:gosec // G115: the count of the GPUReservations of one cluster, far below MaxInt32
+}
+
+// DiscardBillingRecordsAnnotation, set to "true" on the OpenGPUaaS, lets an
+// uninstall delete the billing records with the application namespace.
+const DiscardBillingRecordsAnnotation = "opengpuaas.io/discard-billing-records"
+
+// countRecords counts the GPUUsageRecords of the application namespace;
+// none when the CRD is not installed.
+func (r *Reconciler) countRecords(ctx context.Context, ns string) (int, error) {
+	list := &metav1.PartialObjectMetadataList{}
+	list.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("GPUUsageRecordList"))
+	if err := r.Kube.List(ctx, list, client.InNamespace(ns)); err != nil {
+		if meta.IsNoMatchError(err) || apierrors.IsNotFound(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	return len(list.Items), nil
 }
 
 // deleteAdminsBinding removes the portal administrators' binding that

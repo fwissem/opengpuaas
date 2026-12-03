@@ -25,7 +25,11 @@ import (
 // operator's label.
 type fakeKube struct {
 	assignments int
-	objects     map[string]bool
+	// records is the number of GPUUsageRecords, recordsListedIn the
+	// namespace they were listed in.
+	records         int
+	recordsListedIn string
+	objects         map[string]bool
 	// keepNamespace makes the namespace outlive its delete (terminating).
 	keepNamespace bool
 	// terminating holds the namespaces deleted but kept.
@@ -91,9 +95,16 @@ func (f *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 	return apierrors.NewNotFound(schema.GroupResource{}, key.Name)
 }
 
-func (f *fakeKube) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+func (f *fakeKube) List(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
 	if l, ok := list.(*metav1.PartialObjectMetadataList); ok {
-		l.Items = make([]metav1.PartialObjectMetadata, f.assignments)
+		n := f.assignments
+		if l.GetObjectKind().GroupVersionKind().Kind == "GPUUsageRecordList" {
+			var lo client.ListOptions
+			lo.ApplyOptions(opts)
+			f.recordsListedIn = lo.Namespace
+			n = f.records
+		}
+		l.Items = make([]metav1.PartialObjectMetadata, n)
 	}
 	return nil
 }
@@ -189,6 +200,42 @@ func TestUninstallRefusedWhileAssignmentsExist(t *testing.T) {
 	cond := meta.FindStatusCondition(cr.Status.Conditions, ConditionDeleting)
 	if cond == nil || cond.Reason != ReasonAssignmentsExist || !strings.Contains(cond.Message, "3 GPUReservation") || cr.Status.RemainingAssignments != 3 {
 		t.Fatalf("condition %+v, remaining %d", cond, cr.Status.RemainingAssignments)
+	}
+}
+
+// TestUninstallRefusedWhileRecordsExist: the billing records of the
+// application namespace would go with it (N5): uninstall refuses while any
+// exists, says how to export them, and proceeds once the OpenGPUaaS carries
+// the discard annotation.
+func TestUninstallRefusedWhileRecordsExist(t *testing.T) {
+	kube := &fakeKube{records: 2, objects: installed("gpu-apps")}
+	c := &crClient{}
+	r := &Reconciler{Client: c, Kube: kube}
+	cr := deletingCR()
+	res, err := r.uninstall(context.Background(), cr)
+	if err != nil || res.RequeueAfter == 0 {
+		t.Fatalf("uninstall = %v, %v; want a requeue", res, err)
+	}
+	if len(kube.deleted) > 0 || c.updates > 0 {
+		t.Fatalf("deleted %v and updated %d times while billing records exist", kube.deleted, c.updates)
+	}
+	if kube.recordsListedIn != "gpu-apps" {
+		t.Errorf("records listed in %q, want the application namespace", kube.recordsListedIn)
+	}
+	cond := meta.FindStatusCondition(cr.Status.Conditions, ConditionDeleting)
+	if cond == nil || cond.Reason != ReasonBillingRecordsExist || !strings.Contains(cond.Message, "2 GPUUsageRecord") ||
+		!strings.Contains(cond.Message, "oc get gpuusagerecords.opengpuaas.io -n gpu-apps -o yaml") ||
+		!strings.Contains(cond.Message, DiscardBillingRecordsAnnotation) {
+		t.Fatalf("condition %+v", cond)
+	}
+
+	cr = deletingCR()
+	cr.Annotations = map[string]string{DiscardBillingRecordsAnnotation: "true"}
+	if _, err := r.uninstall(context.Background(), cr); err != nil {
+		t.Fatal(err)
+	}
+	if len(kube.deleted) == 0 {
+		t.Error("nothing removed although the records are to be discarded")
 	}
 }
 

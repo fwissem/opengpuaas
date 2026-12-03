@@ -1,0 +1,32 @@
+# The controller writes the billing records (decision 16, GPUUsageRecord) in
+# its own namespace only: a Role, never a ClusterRole. It reads them from the
+# API server (no cache, so no watch), creates one per reservation, updates it
+# as intervals open, split and close, and deletes the ended ones past
+# retention. gpuusagerecord-write-protection bounds these writes further: no
+# owner reference or finalizer, no write outside this namespace, no delete
+# of a record that has not ended.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: opengpuaas-controller-billing
+  labels:
+    app.kubernetes.io/component: controller
+rules:
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpuusagerecords"]
+    verbs: ["get", "list", "create", "update", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: opengpuaas-controller-billing
+  labels:
+    app.kubernetes.io/component: controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: opengpuaas-controller-billing
+subjects:
+  - kind: ServiceAccount
+    name: opengpuaas-controller
+    namespace: opengpuaas

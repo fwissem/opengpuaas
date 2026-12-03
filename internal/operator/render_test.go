@@ -306,6 +306,7 @@ func TestRenderAppliesSettings(t *testing.T) {
 		"allocationPodImage":          strconv.Quote(c["--allocation-pod-image"]),
 		"extendedResourceNames":       `["example.com/gpu"]`,
 		"allocationPodTolerationKeys": celList(strings.Split(c["--allocation-pod-tolerations"], ",")),
+		"applicationNamespace":        strconv.Quote("gpu-apps"), // gpuusagerecord-write-protection
 	}
 	seen := map[string]int{}
 	for _, name := range r.Names("ValidatingAdmissionPolicy") {

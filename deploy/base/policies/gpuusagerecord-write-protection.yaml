@@ -1,0 +1,73 @@
+# Who may write a GPUUsageRecord, the billing record of one reservation
+# (decision 16; docs/architecture.md, section 5 "Billing store"). OLM
+# aggregates the kind's -edit role into edit, so every namespace editor holds
+# create on it; this policy is what keeps the record the controller's:
+#  - in every namespace, only the controller's ServiceAccount and cluster
+#    administrators (recognised, as by gpupool-write-protection, as whoever
+#    may escalate ClusterRoles) create, update or delete a record. The
+#    controller and the portal read records in the application namespace
+#    only, so one forged elsewhere is never read, and none can be written;
+#  - the controller writes only in the application namespace, never sets an
+#    owner reference (the garbage collector would delete the record with its
+#    owner: the record must outlive its reservation) or a finalizer, and
+#    deletes only a record that has ended: its end reason set and every
+#    interval closed (the retention, section 8 of the design).
+# The CRD's own rules bind every writer, cluster administrators included: a
+# closed interval is final, no interval is removed, the end reason is final,
+# the identity is immutable.
+#
+# The policy matches GPUUsageRecord writes only and takes no parameters, so
+# it never blocks anything else. Its settings are the first variables, which
+# overlays patch.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gpuusagerecord-write-protection
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["opengpuaas.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["gpuusagerecords"]
+  variables:
+    # Settings: overlays patch these variables (keep them first, the example
+    # overlay addresses them by index).
+    - name: controllerServiceAccount
+      expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+    - name: applicationNamespace
+      expression: '"opengpuaas"'
+    - name: isController
+      expression: request.userInfo.username == variables.controllerServiceAccount
+  validations:
+    - expression: >-
+        variables.isController ||
+        authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()
+      message: "GPU usage records are written only by the GPU portal controller and cluster administrators"
+      reason: Forbidden
+    - expression: '!variables.isController || request.namespace == variables.applicationNamespace'
+      message: "the GPU portal controller writes GPU usage records only in its own namespace"
+      reason: Forbidden
+    - expression: >-
+        !variables.isController || request.operation == "DELETE" ||
+        (!has(object.metadata.ownerReferences) && !has(object.metadata.finalizers))
+      message: "the GPU portal controller may not set an owner reference or a finalizer on a GPU usage record"
+      reason: Forbidden
+    - expression: >-
+        !variables.isController || request.operation != "DELETE" ||
+        (has(oldObject.spec.endReason) && oldObject.spec.intervals.all(i, has(i.end)))
+      message: "the GPU portal controller deletes only a GPU usage record that has ended"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gpuusagerecord-write-protection
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: gpuusagerecord-write-protection
+  validationActions: ["Deny"]

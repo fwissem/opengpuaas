@@ -1577,6 +1577,27 @@ metadata:
     app.kubernetes.io/component: controller
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-controller-billing
+  namespace: opengpuaas
+rules:
+- apiGroups:
+  - opengpuaas.io
+  resources:
+  - gpuusagerecords
+  verbs:
+  - get
+  - list
+  - create
+  - update
+  - delete
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/component: controller
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: opengpuaas-controller-leader-election
   namespace: opengpuaas
 rules:
@@ -1609,6 +1630,24 @@ rules:
   - get
   - list
   - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/component: portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-portal-billing
+  namespace: opengpuaas
+rules:
+- apiGroups:
+  - opengpuaas.io
+  resources:
+  - gpuusagerecords
+  verbs:
+  - get
+  - list
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -1693,6 +1732,14 @@ rules:
   - opengpuaas.io
   resources:
   - gputeams
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - opengpuaas.io
+  resources:
+  - gpuusagerecords
   verbs:
   - get
   - list
@@ -2018,6 +2065,24 @@ metadata:
     app.kubernetes.io/component: controller
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-controller-billing
+  namespace: opengpuaas
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: opengpuaas-controller-billing
+subjects:
+- kind: ServiceAccount
+  name: opengpuaas-controller
+  namespace: opengpuaas
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: controller
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: opengpuaas-controller-leader-election
   namespace: opengpuaas
 roleRef:
@@ -2045,6 +2110,24 @@ roleRef:
 subjects:
 - kind: ServiceAccount
   name: opengpuaas-controller
+  namespace: opengpuaas
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: portal
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: opengpuaas-portal-billing
+  namespace: opengpuaas
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: opengpuaas-portal-billing
+subjects:
+- kind: ServiceAccount
+  name: opengpuaas-portal
   namespace: opengpuaas
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -3432,10 +3515,10 @@ spec:
       == true && (!has(object.spec.mode) || object.spec.mode == "Sliced") && (!has(object.spec.displayName)
       || object.spec.displayName == "") && !has(object.spec.teamQuota) && !has(object.spec.level)
       && !has(object.spec.lifetimeLimit) && !has(object.spec.wholeCardOnlyCards) &&
-      !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers))'
+      !has(object.spec.pricing) && !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers))'
     message: the GPU portal controller may create a GPUPool only for a pool it offers,
       switched on, without a display name, team quota, level, lifetime limit, whole-card-only
-      cards, owner or finalizer
+      cards, pricing, owner or finalizer
     reason: Forbidden
   - expression: '!variables.isPortal || variables.isStatus || variables.metadataKept'
     message: 'the GPU portal may not change the owner references or finalizers of
@@ -3852,6 +3935,54 @@ metadata:
     app.kubernetes.io/component: admission-policies
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: gpuusagerecord-write-protection
+  namespace: opengpuaas
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - opengpuaas.io
+      apiVersions:
+      - '*'
+      operations:
+      - CREATE
+      - UPDATE
+      - DELETE
+      resources:
+      - gpuusagerecords
+  validations:
+  - expression: variables.isController || authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()
+    message: GPU usage records are written only by the GPU portal controller and cluster
+      administrators
+    reason: Forbidden
+  - expression: '!variables.isController || request.namespace == variables.applicationNamespace'
+    message: the GPU portal controller writes GPU usage records only in its own namespace
+    reason: Forbidden
+  - expression: '!variables.isController || request.operation == "DELETE" || (!has(object.metadata.ownerReferences)
+      && !has(object.metadata.finalizers))'
+    message: the GPU portal controller may not set an owner reference or a finalizer
+      on a GPU usage record
+    reason: Forbidden
+  - expression: '!variables.isController || request.operation != "DELETE" || (has(oldObject.spec.endReason)
+      && oldObject.spec.intervals.all(i, has(i.end)))'
+    message: the GPU portal controller deletes only a GPU usage record that has ended
+    reason: Forbidden
+  variables:
+  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+    name: controllerServiceAccount
+  - expression: '"opengpuaas"'
+    name: applicationNamespace
+  - expression: request.userInfo.username == variables.controllerServiceAccount
+    name: isController
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: namespace-label-fence
   namespace: opengpuaas
 spec:
@@ -4182,6 +4313,20 @@ metadata:
   namespace: opengpuaas
 spec:
   policyName: gputeam-write-protection
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: gpuusagerecord-write-protection
+  namespace: opengpuaas
+spec:
+  policyName: gpuusagerecord-write-protection
   validationActions:
   - Deny
 ---
