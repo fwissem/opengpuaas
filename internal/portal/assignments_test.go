@@ -95,7 +95,7 @@ func TestNamespacesShowOverCreationLimit(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	now := s.clk.Now()
-	msg := "namespace team-b created 30 reservations in the last hour; the limit set by the administrator is 30 per hour; try again after 15:08 UTC"
+	msg := "namespace team-b created 30 reservations in the last hour; the limit set by the administrator is 30 per hour; try again after 2026-12-03 15:08 UTC"
 	ga := reservedAssignment("team-b", "churned", now, now.Add(time.Hour))
 	ga.Status.Phase, ga.Status.Device, ga.Status.ClaimName, ga.Status.ExpiresAt, ga.Status.Consumers =
 		v1alpha1.PhaseFailed, "", "", nil, nil
@@ -103,7 +103,7 @@ func TestNamespacesShowOverCreationLimit(t *testing.T) {
 		Reason: v1alpha1.ReasonOverCreationLimit, Message: msg}}
 	s.kube.put(ga)
 	block := assignmentOf(t, namespacesBody(t, s), "team-b", "churned")
-	for _, w := range []string{`<span class="label label-red">Failed</span>`, v1alpha1.ReasonOverCreationLimit, msg} {
+	for _, w := range []string{`<span class="label label-red">Failed</span>`, v1alpha1.ReasonOverCreationLimit, timesMarked(msg)} {
 		if !strings.Contains(block, w) {
 			t.Errorf("My namespaces lacks %q:\n%s", w, block)
 		}

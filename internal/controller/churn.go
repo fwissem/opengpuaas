@@ -133,7 +133,7 @@ func (r *GPUReservationReconciler) overCreationLimit(ga *v1alpha1.GPUReservation
 	}
 	return fmt.Sprintf("namespace %s created %d reservations in the last hour; "+
 		"the limit set by the administrator is %d per hour; try again after %s UTC",
-		ga.Namespace, count, limit, retryAt.UTC().Format("15:04"))
+		ga.Namespace, count, limit, retryAt.UTC().Format("2006-01-02 15:04"))
 }
 
 // seedCreations counts, at a start, the creations of the reservations that

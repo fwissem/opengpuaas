@@ -93,7 +93,7 @@ func overCreationLimit(t *testing.T, ga *v1alpha1.GPUReservation, count, limit i
 	})
 	msg := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionReserved).Message
 	want := regexp.MustCompile(fmt.Sprintf(`^namespace %s created %d reservations in the last hour; `+
-		`the limit set by the administrator is %d per hour; try again after \d\d:\d\d UTC$`, regexp.QuoteMeta(ga.Namespace), count, limit))
+		`the limit set by the administrator is %d per hour; try again after \d{4}-\d\d-\d\d \d\d:\d\d UTC$`, regexp.QuoteMeta(ga.Namespace), count, limit))
 	if !want.MatchString(msg) {
 		t.Errorf("refusal message %q", msg)
 	}
