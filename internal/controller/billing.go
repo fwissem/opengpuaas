@@ -540,6 +540,16 @@ func (k *billingKeeper) Start(ctx context.Context) error {
 	}
 	billingLedgerReady.WithLabelValues().Set(1)
 	log.Info("billing ledger rebuilt")
+	// The churn limit counts the reservations that held a GPU within the
+	// hour, deleted before this start included, once the informer has
+	// listed the reservations that still exist.
+	for !k.r.seedCreations(be.ledger, k.now()) {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(time.Second):
+		}
+	}
 	timer := time.NewTimer(k.first)
 	defer timer.Stop()
 	for {

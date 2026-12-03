@@ -89,6 +89,8 @@ type Settings struct {
 	ExpiryGrace *time.Duration
 	// BillingRetentionMonths is the params key billingRetentionMonths.
 	BillingRetentionMonths int32
+	// CreationsPerHour is the params key reservationCreationsPerHour.
+	CreationsPerHour int32
 	// IdleThreshold is the params key idleThreshold, read live by the
 	// controller.
 	IdleThreshold time.Duration
@@ -209,6 +211,10 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 	s.BillingRetentionMonths = billing.DefaultRetentionMonths
 	if spec.Billing.RetentionMonths != nil {
 		s.BillingRetentionMonths = *spec.Billing.RetentionMonths
+	}
+	s.CreationsPerHour = reservation.DefaultCreationsPerHour
+	if spec.Reservations.CreationsPerHour != nil {
+		s.CreationsPerHour = *spec.Reservations.CreationsPerHour
 	}
 	p := spec.Placement
 	if p.SerializePerPool != nil {
@@ -352,6 +358,9 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	}
 	if s.BillingRetentionMonths < billing.MinRetentionMonths || s.BillingRetentionMonths > billing.MaxRetentionMonths {
 		add("billing.retentionMonths must be from %d to %d", billing.MinRetentionMonths, billing.MaxRetentionMonths)
+	}
+	if s.CreationsPerHour < 0 || s.CreationsPerHour > reservation.MaxCreationsPerHour {
+		add("reservations.creationsPerHour must be from 0 (no limit) to %d", reservation.MaxCreationsPerHour)
 	}
 	switch s.MIGMode {
 	case v1alpha1.MIGModeStatic:
