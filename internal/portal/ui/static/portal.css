@@ -275,13 +275,7 @@ input[type="number"] { width: 6em; }
 .admin-table > tbody > tr:not(.detail) { cursor: pointer; }
 .admin-table .status-cell .label, .admin-table .usage-cell .label { margin-block: calc(var(--pf-t--global--spacer--xs) / 2); }
 .admin-table .toggle { white-space: nowrap; }
-.admin-table .toggle::before {
-  content: "\203A"; content: "\203A" / "";
-  display: inline-block;
-  width: 1ch;
-  margin-inline-end: var(--pf-t--global--spacer--xs);
-  transition: transform var(--pf-t--global--motion--duration--fade--short);
-}
+.admin-table .toggle::before { content: "\203A"; content: "\203A" / ""; display: inline-block; width: 1ch; margin-inline-end: var(--pf-t--global--spacer--xs); transition: transform var(--pf-t--global--motion--duration--fade--short); }
 .admin-table .toggle[aria-expanded="true"]::before { transform: rotate(90deg); }
 .admin-table .detail { display: none; }
 :root:not(.js-panels) .admin-table .detail:target, .admin-table .detail.is-open { display: table-row; }
@@ -294,27 +288,11 @@ input[type="number"] { width: 6em; }
 /* A row's actions: one menu (a disclosure, open without script) floating
    over the table, so the column never grows. */
 .kebab { position: relative; display: inline-block; }
-.kebab > summary {
-  display: inline-flex; align-items: center; justify-content: center;
-  min-width: 2rem; min-height: 2rem;
-  list-style: none;
-  border-radius: var(--pf-t--global--border--radius--small);
-  color: var(--pf-t--global--icon--color--regular);
-  cursor: pointer;
-}
+.kebab > summary { display: inline-flex; align-items: center; justify-content: center; min-width: 2rem; min-height: 2rem; list-style: none; border-radius: var(--pf-t--global--border--radius--small); color: var(--pf-t--global--icon--color--regular); cursor: pointer; }
 .kebab > summary::-webkit-details-marker { display: none; }
 .kebab > summary:hover, .kebab[open] > summary { background: var(--pf-t--global--background--color--action--plain--hover); }
 .kebab > summary:focus-visible { outline: var(--pf-t--global--border--width--strong) solid var(--pf-t--global--focus-ring--color--default); }
-.kebab-menu {
-  position: absolute; z-index: var(--pf-t--global--z-index--md);
-  inset-block-start: 100%; inset-inline-end: 0;
-  min-width: 18rem;
-  padding: var(--pf-t--global--spacer--sm);
-  background: var(--pf-t--global--background--color--floating--default);
-  border: var(--pf-t--global--border--width--regular) solid var(--pf-t--global--border--color--default);
-  border-radius: var(--pf-t--global--border--radius--medium);
-  box-shadow: var(--pf-t--global--box-shadow--md);
-}
+.kebab-menu { position: absolute; z-index: var(--pf-t--global--z-index--md); inset-block-start: 100%; inset-inline-end: 0; min-width: 18rem; padding: var(--pf-t--global--spacer--sm); background: var(--pf-t--global--background--color--floating--default); border: var(--pf-t--global--border--width--regular) solid var(--pf-t--global--border--color--default); border-radius: var(--pf-t--global--border--radius--medium); box-shadow: var(--pf-t--global--box-shadow--md); }
 .kebab-menu ul { margin: 0; padding: 0; list-style: none; }
 .kebab-menu li + li { margin-block-start: var(--pf-t--global--spacer--sm); padding-block-start: var(--pf-t--global--spacer--sm); border-block-start: var(--pf-t--global--border--width--regular) solid var(--pf-t--global--border--color--default); }
 .kebab-menu li > a { display: block; padding: var(--pf-t--global--spacer--xs) var(--pf-t--global--spacer--sm); }
