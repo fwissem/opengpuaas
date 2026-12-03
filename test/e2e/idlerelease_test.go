@@ -253,6 +253,58 @@ func idleReleasedCounter(t *testing.T, ns string) func(pool string) float64 {
 	}
 }
 
+// portalPages are the portal sessions of the namespace's user and of an
+// administrator, opened before the warning so that the checks fit in its
+// lead.
+type portalPages struct {
+	host        string
+	user, admin *http.Client
+}
+
+// releasePages gives the test user edit on ns and logs both in.
+func releasePages(t *testing.T, ns string) portalPages {
+	t.Helper()
+	password := userPassword(t)
+	host := portalHost(t)
+	oauth := discoverOAuth(t)
+	tr := ingressTransport(t, host, oauth)
+	grantEdit(t, ns)
+	bindPortalAdmin(t)
+	return portalPages{
+		host:  host,
+		user:  portalLogin(t, host, tr, oauth, testUser, password),
+		admin: portalLogin(t, host, tr, oauth, adminTestUser, password),
+	}
+}
+
+// showRelease checks the pages of step 8b-2 while the release is scheduled:
+// the warning on My namespaces and the State column of the Admin table.
+func (p portalPages) showRelease(t *testing.T, ga *v1alpha1.GPUReservation, releaseAt time.Time) {
+	t.Helper()
+	at := releaseAt.UTC().Format("2006-01-02 15:04 UTC")
+	for _, c := range []struct {
+		c          *http.Client
+		path, want string
+	}{
+		{p.user, "/namespaces", "This reservation will be released at " + at},
+		{p.admin, "/admin?namespace=" + ga.Namespace, `<span class="label label-red">Release at ` + at + `</span>`},
+	} {
+		// After releaseAt the row shows the expiry instead: a check then
+		// would fail for the wrong reason.
+		left := time.Until(releaseAt)
+		if left <= 0 {
+			t.Fatalf("the release date %s passed before the portal check of %s", releaseAt, c.path)
+		}
+		poll(t, left, c.path+" shows the release of "+ga.Name, func(context.Context) (bool, string) {
+			code, _, b, err := portalDo(c.c, http.MethodGet, p.host, c.path, nil)
+			if err != nil {
+				return false, err.Error()
+			}
+			return code == http.StatusOK && strings.Contains(string(b), c.want), fmt.Sprintf("status %d", code)
+		})
+	}
+}
+
 // TestIdleRelease runs the scenarios with the release On in parallel, each
 // on its own device and namespace.
 func TestIdleRelease(t *testing.T) {
@@ -266,7 +318,8 @@ func TestIdleRelease(t *testing.T) {
 }
 
 // idleReleased: an idle reservation with a pod on its claim gets the Warning
-// IdleReleaseScheduled with releaseAt about idleSince + 4m; at that date it is
+// IdleReleaseScheduled with releaseAt about idleSince + 4m, which the portal
+// shows (the user's warning, the Admin State column); at that date it is
 // released (IdleReleased, DeletedAfterExpiry), the pod is stopped and the
 // counter rises by one. Then the user reserves again under the same name and
 // gets a GPU (the team quota bounds it).
@@ -278,8 +331,10 @@ func idleReleased(t *testing.T) {
 	if err := k8sClient.Create(opContext(t), pod); err != nil {
 		t.Fatalf("create consumer pod: %v", err)
 	}
+	pages := releasePages(t, ga.Namespace)
 	scheduled := waitScheduled(t, ga)
 	releaseAt := scheduled.Status.Usage.ReleaseAt.Time
+	pages.showRelease(t, ga, releaseAt)
 
 	poll(t, time.Until(releaseAt)+2*time.Minute, "the reservation and its claim gone", func(ctx context.Context) (bool, string) {
 		gerr := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &v1alpha1.GPUReservation{})
