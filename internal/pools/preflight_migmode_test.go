@@ -1,6 +1,7 @@
 package pools
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"text/template"
 
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/utils/ptr"
@@ -66,7 +68,15 @@ func migFixtures() []migFixture {
 	renamed.Attributes = map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{"kind": strAttr("mig"), "parent": strAttr("GPU-0")}
 	spaced := gpuDev("gpu-0", "GPU-0")
 	spaced.Attributes["model"] = strAttr("NVIDIA A100 80GB PCIe")
+	// Card 0 named by integers: a zero must not be lost on the way.
+	zeroCard := gpuDev("gpu-0", "")
+	zeroCard.Attributes["uuid"] = resourcev1.DeviceAttribute{IntValue: ptr.To(int64(0))}
+	zeroMIG := migDev("gpu-0-mig-0", "")
+	zeroMIG.Attributes["parentUUID"] = resourcev1.DeviceAttribute{IntValue: ptr.To(int64(0))}
 	return []migFixture{
+		{name: "a whole gpu beside mig devices of card 0, by integers",
+			slices: map[string][]resourcev1.ResourceSlice{a: {slice("n1", 1, 1, migDev("gpu-1-mig-0", "GPU-1"), zeroMIG), slice("n2", 1, 1, zeroCard)}},
+			opts:   inventory.Options{CardAttribute: "uuid"}},
 		{name: "devices consuming counters", slices: map[string][]resourcev1.ResourceSlice{a: {counterSlice("n1", 1, 2), slice("n1", 1, 2, partDev("p-0"), partDev("full"))}}},
 		{name: "plain mig devices", slices: map[string][]resourcev1.ResourceSlice{a: {slice("n1", 1, 1, migDev("gpu-0-mig-0", "GPU-0"), migDev("gpu-0-mig-1", "GPU-0"))}}},
 		{name: "whole gpus only", slices: map[string][]resourcev1.ResourceSlice{a: {slice("n1", 1, 1, gpuDev("gpu-0", "GPU-0"), spaced)}}},
@@ -157,16 +167,71 @@ func (f migFixture) wantModes(t *testing.T) []string {
 	return out
 }
 
+// goTemplate returns check 18's go-template (mm_tpl) from scripts/preflight.sh.
+func goTemplate(t *testing.T) *template.Template {
+	t.Helper()
+	script, err := os.ReadFile(filepath.Join("..", "..", "scripts", "preflight.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, ok := strings.Cut(strings.ReplaceAll(string(script), "\r\n", "\n"), "    mm_tpl='")
+	if !ok {
+		t.Fatal("scripts/preflight.sh has no mm_tpl='")
+	}
+	text, _, ok := strings.Cut(rest, "'\n")
+	if !ok {
+		t.Fatal("mm_tpl does not end with a quote")
+	}
+	return template.Must(template.New("mm_tpl").Parse(text))
+}
+
+// templateDump is the dump as the script writes it from a cluster: the
+// header, then the slices rendered by the script's go-template over their
+// JSON decoded as oc decodes it (numbers as float64).
+func (f migFixture) templateDump(t *testing.T, tpl *template.Template) string {
+	t.Helper()
+	var list resourcev1.ResourceSliceList
+	for _, d := range slices.Sorted(maps.Keys(f.slices)) {
+		for j, s := range f.slices[d] {
+			s = *s.DeepCopy()
+			s.Name, s.Spec.Driver = d+"-"+strconv.Itoa(j), d
+			list.Items = append(list.Items, s)
+		}
+	}
+	raw, err := json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var obj any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	if err := tpl.Execute(&b, obj); err != nil {
+		t.Fatalf("render the go-template: %v", err)
+	}
+	header, _, _ := strings.Cut(f.migDump("Static", "false", "- -", "-"), "@@slices\n")
+	return header + "@@slices\n" + b.String()
+}
+
 // TestPreflightMIGModeParity runs the awk program of check 18 of
 // scripts/preflight.sh on Detect's fixtures and requires Detect's answer,
-// the rule the controller places by.
+// the rule the controller places by: on the dump written directly, and on
+// the dump the script's go-template renders (zeros and empty strings kept).
 func TestPreflightMIGModeParity(t *testing.T) {
 	program := awkProgram(t, "IFS= read -r -d '' mm_awk <<'AWK' || true")
+	tpl := goTemplate(t)
 	for _, f := range migFixtures() {
 		t.Run(f.name, func(t *testing.T) {
-			out := strings.Split(strings.TrimSpace(runAwk(t, program, f.migDump("Static", "false", "- -", "-"))), "\n")
-			if want := f.wantModes(t); !slices.Equal(out, want) {
-				t.Errorf("awk printed\n%q\nwant (Detect)\n%q", out, want)
+			want := f.wantModes(t)
+			for _, d := range []struct{ name, dump string }{
+				{"direct dump", f.migDump("Static", "false", "- -", "-")},
+				{"go-template dump", f.templateDump(t, tpl)},
+			} {
+				out := strings.Split(strings.TrimSpace(runAwk(t, program, d.dump)), "\n")
+				if !slices.Equal(out, want) {
+					t.Errorf("%s: awk printed\n%q\nwant (Detect)\n%q\ndump:\n%s", d.name, out, want, d.dump)
+				}
 			}
 		})
 	}
@@ -209,6 +274,8 @@ func TestPreflightMIGModeFixtures(t *testing.T) {
 			[]string{"FAIL  MIG mode: migMode Dynamic without migTechnologyPreviewAcknowledged \"true\""}},
 		{"dynamic on OpenShift 4.22", dynamic.migDump("Dynamic", "true", "4.22.1 1.35.2", "-"), true,
 			[]string{"FAIL  MIG mode: Dynamic MIG needs OpenShift 5.0 or Kubernetes 1.36 or later; this cluster runs OpenShift 4.22.1, Kubernetes 1.35.2"}},
+		{"dynamic with no readable version", dynamic.migDump("Dynamic", "true", "- -", "-"), true,
+			[]string{"FAIL  MIG mode: Dynamic MIG needs OpenShift 5.0 or Kubernetes 1.36 or later, and neither version can be read here"}},
 		{"dynamic on Kubernetes 1.35", dynamic.migDump("Dynamic", "true", "- 1.35.4", "-"), true,
 			[]string{"FAIL  MIG mode: Dynamic MIG needs OpenShift 5.0 or Kubernetes 1.36 or later"}},
 		{"dynamic on OpenShift 5.0, the needs listed", dynamic.migDump("Dynamic", "true", "5.0.1 1.36.2", "Foo,DRAPartitionableDevices"), false,

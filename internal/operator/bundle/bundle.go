@@ -40,6 +40,7 @@ var CRDFiles = []string{
 	"opengpuaas.io_gpureservations.yaml",
 	"opengpuaas.io_gpupools.yaml",
 	"opengpuaas.io_gputeams.yaml",
+	"opengpuaas.io_gpuusagerecords.yaml",
 }
 
 // Release is the input of a bundle (hack/bundlegen/release.yaml).
@@ -278,6 +279,11 @@ func clusterServiceVersion(r Release) ([]byte, error) {
 					"name": "gputeams.opengpuaas.io", "version": "v1alpha1", "kind": "GPUTeam",
 					"displayName": "GPU Team",
 					"description": "The settings of one team, and the namespaces that belong to it.",
+				},
+				map[string]any{
+					"name": "gpuusagerecords.opengpuaas.io", "version": "v1alpha1", "kind": "GPUUsageRecord",
+					"displayName": "GPU Usage Record",
+					"description": "The billing record of one reservation: the intervals it held GPUs and what each was billed as.",
 				},
 			},
 		},

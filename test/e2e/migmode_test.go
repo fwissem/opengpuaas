@@ -47,7 +47,9 @@ func waitPoolMIG(t *testing.T, pool, mode string, status metav1.ConditionStatus,
 // condition MIGModeMismatch True SettingDynamic; a new reservation waits
 // Pending with reason MIGModeMismatch and gets no claim), leaves the
 // whole-GPU pool open (None fits both), and does not touch a running
-// reservation. The setting is restored when the test ends.
+// reservation. The setting is restored when the test ends (after a killed run
+// or a -timeout panic the cleanup does not run: make sim-mode MODE=static
+// restores it).
 func TestMIGModeMismatch(t *testing.T) {
 	requireAssignmentAPI(t)
 	pool := waitFirstPoolFree(t)

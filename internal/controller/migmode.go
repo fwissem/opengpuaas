@@ -2,6 +2,7 @@ package controller
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"strings"
 
@@ -10,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
@@ -30,10 +32,12 @@ func migGate(setting, detected inventory.Mode) string {
 	setting = cmp.Or(setting, inventory.ModeStatic) // no setting read: the default
 	switch detected {
 	case inventory.ModeMixed:
-		return fmt.Sprintf("the cluster is set to %s MIG but the driver publishes static and dynamic MIG devices at once", setting)
+		return fmt.Sprintf("the cluster is set to %s MIG but the driver publishes "+
+			"static and dynamic MIG devices at once", setting)
 	case inventory.ModeStatic, inventory.ModeDynamic:
 		if detected != setting {
-			return fmt.Sprintf("the cluster is set to %s MIG but the driver publishes %s MIG devices", setting, strings.ToLower(string(detected)))
+			return fmt.Sprintf("the cluster is set to %s MIG but the driver publishes %s MIG devices",
+				setting, strings.ToLower(string(detected)))
 		}
 	}
 	return ""
@@ -41,7 +45,8 @@ func migGate(setting, detected inventory.Mode) string {
 
 // migMismatchMessage is the message of a reservation held by migGate.
 func migMismatchMessage(pool, why string) string {
-	return fmt.Sprintf("pool %s: %s; no new reservation on this pool until an administrator aligns the setting or the driver. "+
+	return fmt.Sprintf("pool %s: %s; no new reservation on this pool "+
+		"until an administrator aligns the setting or the driver. "+
 		"Reservations already running are not affected.", pool, why)
 }
 
@@ -65,7 +70,11 @@ func migMismatchReason(setting, detected inventory.Mode) string {
 // (a driver restarting republishes it); the caller then keeps what it had.
 // Unlike findDevice, an older generation does not count: a device a new
 // layout dropped is gone even though an old slice still lists it.
-func devicePublished(all []resourcev1.ResourceSlice, res resourcev1.DeviceRequestAllocationResult, memory resource.Quantity) (published, known bool) {
+func devicePublished(
+	all []resourcev1.ResourceSlice,
+	res resourcev1.DeviceRequestAllocationResult,
+	memory resource.Quantity,
+) (published, known bool) {
 	var newest []*resourcev1.ResourceSlice
 	for i := range all {
 		s := &all[i]
@@ -102,8 +111,9 @@ func devicePublished(all []resourcev1.ResourceSlice, res resourcev1.DeviceReques
 
 // devicePublishedMessage is the message of DevicePublished False.
 func devicePublishedMessage(name string) string {
-	return fmt.Sprintf("the slice %s is no longer published by the driver (an administrator changed the card's layout); "+
-		"the reservation is kept and counted until you delete it; reserve again for a new slice", name)
+	return fmt.Sprintf("the slice %s is no longer published by the driver "+
+		"(an administrator changed the card's layout); the reservation is kept and counted "+
+		"until you delete it; reserve again for a new slice", name)
 }
 
 // applyDevicePublished sets DevicePublished on a reserved reservation from
@@ -111,7 +121,11 @@ func devicePublishedMessage(name string) string {
 // published (or with another memory), True again once all are, and left as
 // it is when nothing is known or when it was never False (absent: always
 // published). Nothing is deleted or placed again.
-func (r *GPUReservationReconciler) applyDevicePublished(ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim, all []resourcev1.ResourceSlice) {
+func (r *GPUReservationReconciler) applyDevicePublished(
+	ga *v1alpha1.GPUReservation,
+	claim *resourcev1.ResourceClaim,
+	all []resourcev1.ResourceSlice,
+) {
 	results := claim.Status.Allocation.Devices.Results
 	memory := ga.Spec.SliceSize()
 	if _, whole := ga.Spec.WholeCards(); whole {
@@ -125,18 +139,41 @@ func (r *GPUReservationReconciler) applyDevicePublished(ga *v1alpha1.GPUReservat
 		}
 		gone = gone || !published
 	}
-	prev := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionDevicePublished)
+	// Read before setCondition, which updates the stored condition in place.
+	present := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionDevicePublished) != nil
+	wasFalse := devicePublishedFalse(ga)
 	switch {
 	case gone:
-		name := cmp.Or(ga.Status.ReadableDevice, ga.Status.Device)
-		if setCondition(ga, v1alpha1.ConditionDevicePublished, metav1.ConditionFalse, v1alpha1.ReasonDeviceNotPublished, devicePublishedMessage(name)) &&
-			(prev == nil || prev.Status != metav1.ConditionFalse) {
-			r.recorder.Event(ga, corev1.EventTypeWarning, v1alpha1.ReasonDeviceNotPublished, devicePublishedMessage(name))
+		msg := devicePublishedMessage(cmp.Or(ga.Status.ReadableDevice, ga.Status.Device))
+		setCondition(ga, v1alpha1.ConditionDevicePublished, metav1.ConditionFalse, v1alpha1.ReasonDeviceNotPublished, msg)
+		if !wasFalse {
+			r.recorder.Event(ga, corev1.EventTypeWarning, v1alpha1.ReasonDeviceNotPublished, msg)
 		}
-	case prev != nil:
+	case present:
 		setCondition(ga, v1alpha1.ConditionDevicePublished, metav1.ConditionTrue, v1alpha1.ReasonDevicePublished,
 			"the driver publishes the reserved device again")
 	}
+}
+
+// refreshDevicePublished judges DevicePublished before an extension that is
+// not settled yet is applied, so that one arriving in the same reconcile as
+// the slice change that removed the device is refused too. Only then: in the
+// other reconciles reserve() judges it. A failed read leaves the condition
+// as it is; reserve() reads the same objects again and reports the error.
+func (r *GPUReservationReconciler) refreshDevicePublished(ctx context.Context, ga *v1alpha1.GPUReservation) {
+	if ga.Status.Phase != v1alpha1.PhaseReserved || ga.Status.ClaimName == "" || durationSettledAt(ga) == ga.Generation {
+		return
+	}
+	var claim resourcev1.ResourceClaim
+	key := client.ObjectKey{Namespace: ga.Namespace, Name: ga.Status.ClaimName}
+	if err := r.client.Get(ctx, key, &claim); err != nil || claim.Status.Allocation == nil {
+		return
+	}
+	var sl resourcev1.ResourceSliceList
+	if err := r.client.List(ctx, &sl); err != nil {
+		return
+	}
+	r.applyDevicePublished(ga, &claim, sl.Items)
 }
 
 // devicePublishedFalse reports whether the reservation's device is flagged

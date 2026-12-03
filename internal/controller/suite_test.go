@@ -212,7 +212,7 @@ func run(m *testing.M) int {
 	// The suite's fixtures are dynamic MIG (pools b and c publish counters;
 	// pool a, plain devices, fits either): the suite's cluster is set to
 	// Dynamic, as a cluster on dynamic MIG must be (decision 26). The static
-	// tests set Static for their duration (staticMIG).
+	// tests set Static for their duration (setMIGMode, through republishPoolA).
 	if err := patchParams(context.Background(), adminClient, map[string]any{
 		inventory.ParamMIGMode: string(inventory.ModeDynamic), inventory.ParamMIGTechnologyPreviewAcknowledged: "true",
 	}); err != nil {

@@ -141,6 +141,21 @@ spec:
                     pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
                     type: string
                 type: object
+              billing:
+                description: Billing sets how long billing records are kept.
+                properties:
+                  retentionMonths:
+                    description: |-
+                      RetentionMonths is how many months a billing record is kept after the
+                      month of its last interval, from 2 to 120; records of reservations
+                      that still hold GPUs are never deleted. Empty: 13. A lower value
+                      deletes the older records for good. The operator writes it into the
+                      policy parameters (key billingRetentionMonths).
+                    format: int32
+                    maximum: 120
+                    minimum: 2
+                    type: integer
+                type: object
               expiryGrace:
                 description: |-
                   ExpiryGrace is how long after its expiry an assignment is deleted, from
@@ -791,6 +806,21 @@ spec:
                         maxLength: 128
                         pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
                         type: string
+                    type: object
+                  billing:
+                    description: Billing sets how long billing records are kept.
+                    properties:
+                      retentionMonths:
+                        description: |-
+                          RetentionMonths is how many months a billing record is kept after the
+                          month of its last interval, from 2 to 120; records of reservations
+                          that still hold GPUs are never deleted. Empty: 13. A lower value
+                          deletes the older records for good. The operator writes it into the
+                          policy parameters (key billingRetentionMonths).
+                        format: int32
+                        maximum: 120
+                        minimum: 2
+                        type: integer
                     type: object
                   expiryGrace:
                     description: |-

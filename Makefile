@@ -159,17 +159,26 @@ e2e: ## Run the whole end-to-end suite against the cluster in KUBECONFIG, on sta
 SIM_NAMESPACE ?= dra-sim-driver
 APP_NAMESPACE ?= opengpuaas
 SIM_MODE_TIMEOUT ?= 300
+# The cluster client: oc, or kubectl (it renders the overlay with kustomize too).
+OC ?= oc
+# Keeps the ConfigMap and DeviceClass documents of a multi-document YAML.
+SIM_KINDS_AWK = /^---$$/ { if (keep) printf "---\n%s", doc; doc = ""; keep = 0; next } \
+	{ doc = doc $$0 "\n" } /^kind: (ConfigMap|DeviceClass)$$/ { keep = 1 } \
+	END { if (keep) printf "---\n%s", doc }
 .PHONY: sim-mode
 sim-mode: ## Switch the development cluster to MODE=static|dynamic (simulated driver and migMode), and wait for the GPUPools.
-	@case "$(MODE)" in static) want=Static; ack=false ;; dynamic) want=Dynamic; ack=true ;; *) echo "usage: make sim-mode MODE=static|dynamic"; exit 2 ;; esac; \
-	oc kustomize hack/sim-driver/deploy/overlays/$(MODE) | awk 'BEGIN { RS = "\n---\n" } /(^|\n)kind: (ConfigMap|DeviceClass)\n/ { printf "---\n%s\n", $$0 }' | oc apply -f - || exit 1; \
-	oc -n $(APP_NAMESPACE) patch configmap opengpuaas-policy-params --type merge \
+	@case "$(MODE)" in static) want=Static; ack=false ;; dynamic) want=Dynamic; ack=true ;; \
+		*) echo "usage: make sim-mode MODE=static|dynamic"; exit 2 ;; esac; \
+	$(OC) kustomize hack/sim-driver/deploy/overlays/$(MODE) | awk '$(SIM_KINDS_AWK)' | $(OC) apply -f - || exit 1; \
+	$(OC) -n $(APP_NAMESPACE) patch configmap opengpuaas-policy-params --type merge \
 		-p "{\"data\":{\"migMode\":\"$$want\",\"migTechnologyPreviewAcknowledged\":\"$$ack\"}}" || exit 1; \
-	for d in a b c; do oc -n $(SIM_NAMESPACE) rollout restart ds/dra-sim-driver-$$d || exit 1; done; \
-	for d in a b c; do oc -n $(SIM_NAMESPACE) rollout status ds/dra-sim-driver-$$d --timeout=$(SIM_MODE_TIMEOUT)s || exit 1; done; \
+	for d in a b c; do $(OC) -n $(SIM_NAMESPACE) rollout restart ds/dra-sim-driver-$$d || exit 1; done; \
+	for d in a b c; do \
+		$(OC) -n $(SIM_NAMESPACE) rollout status ds/dra-sim-driver-$$d --timeout=$(SIM_MODE_TIMEOUT)s || exit 1; \
+	done; \
 	end=$$(( $$(date +%s) + $(SIM_MODE_TIMEOUT) )); \
 	while :; do \
-		got="$$(oc get gpupools.opengpuaas.io -o jsonpath='{range .items[*]}{.metadata.name}={.status.migMode}/{.status.conditions[?(@.type=="MIGModeMismatch")].status}{" "}{end}')"; \
+		got="$$($(OC) get gpupools.opengpuaas.io -o jsonpath='{range .items[*]}{.metadata.name}={.status.migMode}/{.status.conditions[?(@.type=="MIGModeMismatch")].status}{" "}{end}')"; \
 		bad="$$(printf '%s\n' $$got | awk -F'[=/]' -v w="$$want" 'NF && (($$2 != w && $$2 != "None") || $$3 != "False")')"; \
 		if [ -n "$$got" ] && [ -z "$$bad" ]; then echo "MIG mode $$want: $$got"; break; fi; \
 		if [ "$$(date +%s)" -ge "$$end" ]; then echo "GPUPools not on $$want after $(SIM_MODE_TIMEOUT)s: $$got"; exit 1; fi; \

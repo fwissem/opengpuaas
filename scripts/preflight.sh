@@ -533,14 +533,18 @@ check_mig_mode() { # drivers migMode ack typeattr parentattr cardattr: the live 
     mm_fg="$(oc get featuregates.config.openshift.io cluster -o 'jsonpath={.status.featureGates[*].enabled[*].name}' 2>/dev/null)" || mm_fg=""
     mm_fg="$(printf '%s' "$mm_fg" | tr ' ' ',')"
     # A go-template, not jsonpath: it can list each device's attribute keys.
-    # shellcheck disable=SC2016 # $k and $v are the template's variables
-    mm_tpl='{{range .items}}@@slice {{.spec.driver}} {{.spec.pool.name}} {{.spec.pool.generation}} {{.spec.pool.resourceSliceCount}}
+    # It ranges over each attribute's one value key, so an empty string and
+    # an integer 0 are kept; oc decodes numbers as float64, so an integer
+    # attribute above 2^53 is rounded (the NVIDIA identities are strings).
+    # The Go test TestPreflightMIGModeParity renders it as oc does.
+    # shellcheck disable=SC2016 # $k, $v, $t and $x are the template's variables
+    mm_tpl='{{range .items}}@@slice {{.spec.driver}} {{.spec.pool.name}} {{printf "%.0f" .spec.pool.generation}} {{printf "%.0f" .spec.pool.resourceSliceCount}}
 {{if .spec.sharedCounters}}@@counters
 {{end}}{{range .spec.devices}}@@dev {{.name}}
 {{if .consumesCounters}}@@consumes
-{{end}}{{range $k, $v := .attributes}}{{if $v.string}}@@attr s {{$k}} {{$v.string}}
-{{else if $v.int}}@@attr i {{$k}} {{$v.int}}
-{{end}}{{end}}{{end}}{{end}}'
+{{end}}{{range $k, $v := .attributes}}{{range $t, $x := $v}}{{if eq $t "string"}}@@attr s {{$k}} {{$x}}
+{{else if eq $t "int"}}@@attr i {{$k}} {{printf "%.0f" $x}}
+{{end}}{{end}}{{end}}{{end}}{{end}}'
     if ! mm_sl="$(oc get resourceslices.resource.k8s.io -o "go-template=$mm_tpl" 2>/dev/null)"; then
       fail "MIG mode: cannot list the ResourceSlices (oc get resourceslices.resource.k8s.io failed)"
       return 0
@@ -600,6 +604,8 @@ EOF
     fi
     if [ "$mm_vok" = "too old" ]; then
       fail "MIG mode: Dynamic MIG needs OpenShift 5.0 or Kubernetes 1.36 or later; this cluster runs $mm_found (on OpenShift 4.22 partitionable devices are a Technology Preview behind an unsupported feature set). Use Static"
+    elif [ "$mm_vok" = unknown ]; then
+      fail "MIG mode: Dynamic MIG needs OpenShift 5.0 or Kubernetes 1.36 or later, and neither version can be read here, so this cannot be confirmed. Use Static, or run the preflight where the cluster version can be read"
     fi
     case ",${mm_fg:--}," in
       ",-,") mm_fgs="the DRAPartitionableDevices feature (the FeatureGate cannot be read: check it)" ;;

@@ -392,7 +392,10 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 		gpsErr = nil
 	}
 	cardMemory := pools.CardMemories(gps.Items)
-	collectMIG(src.pools, gps.Items, ch)
+	if gpsErr == nil {
+		// A failed list says nothing about the modes: no series rather than Unknown.
+		collectMIG(src.pools, gps.Items, ch)
+	}
 	notPublished := make(map[string]int, len(src.pools))
 	for _, p := range src.pools {
 		notPublished[p] = 0
