@@ -1,175 +1,162 @@
 # User guide
 
-This guide is for people who deploy workloads in an OpenShift namespace and want a GPU slice for it. It explains how to log in, request a slice in the portal or with `oc`, use it from a pod, renew and release it, what happens at expiry, and what each status reason means. Pool names, sizes and limits below are examples; the Inventory page shows what your cluster offers.
+This guide is for people who run workloads in an OpenShift namespace, want a GPU for them, and have never used OpenGPUaaS. Each task is a list of steps with the page to open. The portal shows this same text on its Help page. Pool names, sizes and limits below are examples: the Inventory page shows what your cluster offers.
 
-## Before you start
+## How to get GPU access
 
-- Your namespace must have a team: a cluster administrator sets its team label (by default `opengpuaas.io/team`; a namespace without it gets no GPU, and the portal says so), and it needs a GPU quota for the pool you want. Without a quota the pool is not available to the namespace (reason `NoPoolAccess`).
-- You need the right to create pods in the namespace. Anyone with the `edit` or `admin` role there can request a GPU; the `view` role can see assignments but not change them.
-- A slice belongs to the namespace, not to you. Every pod in the namespace can use it, and two pods that reference the same claim share the same slice.
+1. **Namespace.** A cluster administrator gives your namespace a team (its team label) and a GPU service level (its level label); a namespace without both gets no GPU. You also need the right to create pods in it.
+2. **Pools and quota.** Your team may use the pools its level opens and those granted to it, up to the quota set for the team; [My namespaces](/namespaces) shows what is left. A pool switched off for your team is listed but cannot be chosen.
+3. **Request.** On [Assign](/assign), choose the namespace, the pool, a slice size (or a number of whole cards) and a duration. See what is free in the [Inventory](/inventory).
+4. **Use.** When the reservation is Reserved, name its claim in your pod (the page shows a snippet with your values):
+   ```yaml
+   spec:
+     resourceClaims:
+       - name: gpu
+         resourceClaimName: gpur-<reservation name>
+     containers:
+       - name: main
+         resources:
+           claims:
+             - name: gpu
+   ```
+5. **Extend or release.** On [My namespaces](/namespaces), extend by whole days, up to your namespace's service level maximum, or release the GPU when you are done. An expired reservation keeps running until its deletion date, shown on the page; on that date its pods are stopped and the GPU goes back to the pool, unless you extend it first.
+6. **Who to ask.** For a namespace's team or level, ask your cluster administrator; for a pool or a quota, ask your portal administrator.
 
-## If you have no namespace
+The sections below explain each step in full.
 
-My namespaces and Assign then say that no namespace you can deploy to is enabled for GPU assignments. A portal administrator or cluster administrator must enable the namespace and give it a GPU quota for at least one pool (portal administrators do both from the Admin view). Meanwhile the Inventory shows what the cluster offers, and the Help page ("How to get GPU access") summarises the steps.
+## What you get
 
-## Log in
+- **A slice or whole cards.** A GPU card is cut into slices of fixed sizes, for example 10 GB or 20 GB of GPU memory. You reserve one slice or, in a pool of whole cards, one or more whole cards on one node. The sizes come from the cards themselves: you choose one of them, never a size of your own.
+- **From the pools of your namespace's level.** A pool holds every card of one model. Your namespace's service level (for example `default`, `gold` or `premium`) decides which pools it may use: a level opens its own pools and those of every lower level.
+- **Inside your team's quota.** All the namespaces with the same team label form a team. The team has a quota per pool, in GB of GPU memory, shared by all its namespaces: what one namespace holds, the others cannot use.
+- **For your namespace, not for you.** A reservation belongs to the namespace. Every pod in the namespace can use it.
 
-Open the portal address your administrator gave you. The browser sends you to the OpenShift login and back. The session lasts up to 8 hours. If the portal cannot use your OpenShift session (it expired, was revoked, or belongs to an earlier installation), the browser is sent through sign-out to a fresh login; if that happens twice within two minutes, a page explains it with a "Sign in again" link. Programs calling `/api/` get a plain 401 instead.
+## See what is free and what your team holds
 
-To sign out, press **Sign out** next to your name in the page header. The portal clears its own cookies and stops accepting your session's access token, the login proxy ends its session, and you land on the OpenShift login page, which asks for your password before you can sign in again. On a shared computer, close the browser when you are done. Signing out of the portal does not sign you out of the OpenShift console or of `oc`. The access token itself stays valid on the cluster until it expires (8 hours at most); the portal refuses it, but each portal replica keeps its own list of signed-out tokens, in memory, so a restarted replica, or another one, would accept it again until then.
+1. Open [Inventory](/inventory). Each pool shows its cards, a bar per card with its slices free and in use, and how many of each size are free now.
+2. Open [My namespaces](/namespaces). Each namespace shows its team, its level and its longest duration.
+3. Under "GPU quota of team", read for each pool what the team uses, its limit and what remains. "Lifetime: used of limit" is the part of the quota that reservations with no end date may hold.
+4. Under the team, read the team's other namespaces and the GPU they hold, to see who uses the quota.
 
-## The pages
+## Reserve a GPU
 
-- **Inventory** (`/inventory`): the pools, card models, slice sizes and how many are free, for every logged-in user. It never shows namespace or assignment names. The figures refresh every few seconds at most.
-- **My namespaces** (`/namespaces`): the namespaces with a team where you can at least list pods. For each, the longest duration allowed, your GPU quota per pool (used and allowed), and the assignments with their status. A namespace where you may only list pods is read-only; a namespace where you may do neither is not shown.
-- **Assign** (`/assign`): the request form.
-- **Help** (`/help`): a one-screen summary of how GPU access works: who enables a namespace, quotas per pool, requesting, using the claim, renewing and releasing, and whom to ask. When the administrator sets `--docs-url` it links to the full guide; otherwise the guide ships with the release as `docs/user-guide.md`.
-- **Admin** (`/admin` and the pages under it): only for holders of the `opengpuaas-admin` role. Everyone else gets "not found". See the admin guide.
+1. Open [Assign](/assign).
+2. Choose the namespace and the pool. A pool your namespace may not use cannot be chosen, and the page says why.
+3. Choose a size; the list shows how many are free. In a pool of whole cards, choose the number of cards instead: the cards of one request are on one node.
+4. Keep the duration in days the form proposes (3 days unless your administrator set another default), or enter another, up to the maximum the form shows. This makes a **Timed** reservation: it ends at its end date.
+5. Leave **Request Lifetime** unticked, unless the work must run with no end date (see "Request Lifetime").
+6. Optionally give it a name (lower-case letters, digits and `-`); otherwise one is made for you.
+7. Press **Assign GPU**. My namespaces opens with the new reservation. It shows Pending, then Reserved once a GPU is held for it, usually within seconds.
 
-## When the portal refuses
+If the request is refused, the page says why; see "What the messages mean".
 
-A page or form the portal refuses shows a page with a short title, one sentence that says why and what to do, and a link back. For example: you may not do this in the namespace; the namespace is not enabled for GPU assignments; the page was open too long or your session changed (reload and try again); too many changes in a short time (wait a minute); the cluster did not answer (try again in a moment). "There is nothing here, or you may not see it" is the same page whether the object does not exist or is hidden from you. Programs calling `/api/` get the same status code with a short plain body.
+## Use it in a pod
 
-## Request a slice
+The reservation holds a claim, a Kubernetes `ResourceClaim` named `gpur-` and the reservation's name. Your pod gets the GPU by naming that claim.
 
-On Assign, choose:
+1. Open [My namespaces](/namespaces) and wait until the reservation shows Reserved.
+2. Under "Use it in a pod", press **Copy**. The snippet holds your claim name.
+3. Add the lines to your pod, or to the pod template of your Deployment or Job: the claim under `spec.resourceClaims`, and its name under the container's `resources.claims`.
+4. Create the pod in the same namespace. It starts on the node of the GPU.
 
-1. **Namespace**: one of your writable namespaces.
-2. **Pool**: one card model. A pool is disabled, with the reason, when the namespace has no quota for it.
-3. **Size**: one of the sizes the pool offers, with the number free now. A size that is not free is still accepted; the assignment waits for a release (reason `NoCapacity`).
-4. **Duration**: for example `24h` or `72h`. The form proposes a default and shows the longest the namespace allows (the cluster maximum, or the namespace's own shorter limit).
-5. **Name**: optional. If empty, the portal generates `gpu-` and eight characters.
-
-When you submit, the portal re-checks your rights without any cache: you must be able to create pods in the namespace and create `GPUReservation` objects there, and the namespace must still be opted in. It then creates a `GPUReservation` in the namespace, with your user name as requester, and shows My namespaces. It never touches claims or pods. A request is limited to 10 writes per minute per user (all writes together, including renew and release).
-
-## What the statuses mean
-
-Each assignment shows a **phase** and, in the status line, the **reason** of its `Reserved` condition.
-
-| Phase | Meaning |
-|---|---|
-| `Pending` | The claim exists, or the request is waiting. No device is reserved yet. |
-| `Reserved` | A device is allocated and reserved for the assignment. The page shows the claim name, device, card and expiry. |
-| `Expired` | The duration has elapsed. The assignment is flagged and keeps running until its deletion date, three days later by default (see "Expiry"). |
-| `Releasing` | The assignment is deleted and its claim is being released. |
-| `Failed` | The controller refused the request (reasons `Rejected`, `UnknownPool`, `UnknownSize`, `NoPoolAccess`, `NameConflict`). |
-
-Reasons you may see, and what to do (details in "Troubleshooting"): `Allocated`, `Reserved`, `WaitingForAllocation`, `Queued`, `NoCapacity`, `QuotaExceeded`, `NoPoolAccess`, `UnknownPool`, `UnknownSize`, `Unschedulable`, `Rejected`, `NoTeamLabel`, `TeamDisabled`, `SettingsUnreadable`, `TeamUnreadable`, `MarkingTooLarge`, `DeviceClassNotFound`, `NameConflict`, `PodRejected`, `ClaimInUse`, `StoppingPods`, `WaitingForClaimDeletion`.
-
-The status also records `status.consumers` (pods using the claim), `status.deleteAfter` (the deletion date of an expired assignment, or the stop date of a released one whose pods still use its claim) and the team it was admitted in (`status.team`) and the conditions `Reserved`, `Expired`, `Released`, `PoolEnabled` and `TeamAccess`.
-
-## Use the slice from a pod
-
-Reference the claim by name. The page shows this snippet under "Use it in a pod", with your namespace and claim filled in:
+A complete example, a notebook pod that uses a reservation named `my-gpu`:
 
 ```yaml
 apiVersion: v1
 kind: Pod
 metadata:
-  name: gpu-workload
+  name: notebook
   namespace: my-namespace
 spec:
   resourceClaims:
     - name: gpu
-      resourceClaimName: gpur-my-assignment
+      resourceClaimName: gpur-my-gpu
   containers:
-    - name: main
-      image: <your image>
+    - name: notebook
+      image: <your Jupyter notebook image>
+      ports:
+        - containerPort: 8888
       resources:
         claims:
           - name: gpu
 ```
 
-The claim is named `gpur-<assignment name>` (shortened with a hash when long). It stays allocated for the whole assignment, so your pods can come and go without losing the slice. You cannot create GPU `ResourceClaim` or `ResourceClaimTemplate` objects yourself, and you cannot request a GPU as an extended resource: admission refuses them. Always go through a `GPUReservation`.
+Pods may come and go: the GPU stays held for the whole reservation. Two pods that name the same claim share the same GPU. You cannot get a GPU any other way: a GPU `ResourceClaim` of your own, or a GPU asked for as a pod resource, is refused.
 
-The claim must be allocated before the pod can run: wait for phase `Reserved`.
+## Extend a reservation
 
-## Renew and release
+1. Open [My namespaces](/namespaces) and find the reservation.
+2. Enter the number of days under **Days to add** and press **Extend**.
 
-On My namespaces each assignment you may change has a Renew box and a Release button. The portal checks the exact right on every write, without a cache, so it never lets you do what `oc` would refuse you:
+The end date can move up to the maximum of your namespace's level, counted from when the reservation was made. The "Ends in" chip appears when less than 3 days are left. An expired reservation can still be extended until its deletion date.
 
-| Action | Rights checked | Also |
-|---|---|---|
-| Request | create pods in the namespace, and create `GPUReservation` there | namespace has a team, switched on |
-| Renew | create pods in the namespace, and patch that assignment | namespace has a team, switched on |
-| Release | create pods in the namespace, and delete that assignment | works after an opt-out |
+## Request Lifetime
 
-- **Renew**: enter a new duration (counted from the assignment's creation, not from now) and press Renew. It is limited by the same maximum as a new request. It is refused for an assignment that is being released, one that `Failed` (release it and request a new one), and one in a namespace that is no longer opted in. Renewing an expired assignment clears the expired flag. Renewal is also changing `spec.duration` with `oc`.
-- **Release**: deletes the assignment; the controller removes its reservation and the claim, and the driver frees the slice. If pods use the assignment (the Pods count is above zero) the button leads to a confirmation page that lists the pods; press "Release it" to go on, or "Keep it". A pod that starts using the slice while you decide also leads to the confirmation. The claim is kept, with reason `ClaimInUse`, while pods still use it; stop the pods to let the release finish. If they still run at the stop date, the controller stops them (see "Expiry"). The stop date is set when the release starts waiting for your pods and does not change afterwards: an expired assignment keeps its deletion date; any other gets the later of its expiry plus the grace and the release plus the grace (with the default grace, three days after the expiry). My namespaces shows it as "Pods stopped on", and the `ClaimInUse` message names it.
-- **A page that is out of date does nothing.** The forms carry hidden fields naming the assignment you saw: its identity (UID) and, for a renewal, its generation. If the assignment was changed, or released and requested again under the same name, the portal answers "Changed since you looked" and writes nothing. Open My namespaces again and retry.
-- A renewal or release done through the portal leaves a Normal event on the assignment: `PortalRenewed` ("Renewed by <you> through the portal: duration ...") or `PortalReleased`. Administrators who act for you leave `AdminRenewed` or `AdminDeleted` with their name. Everyone who can read events in the namespace sees them (`oc get events`). Deleting or editing with `oc` records no such event; the audit record is the portal's log and the cluster's API audit log.
+A **Lifetime** reservation never expires. An administrator must approve it.
 
-## Expiry
+1. Ask for it when you reserve (tick **Request Lifetime** on Assign), or later on My namespaces (press **Request Lifetime** on a Timed reservation).
+2. The reservation shows **awaiting approval**. Until an administrator decides, it runs as a Timed reservation to its end date: nothing is lost by waiting.
+3. Once approved, it stops expiring as soon as it fits your team's lifetime limit in the pool. While the limit is full, it keeps running as Timed.
+4. If it is refused, it keeps running as Timed to its end date, and the page shows the administrator's reason.
 
-The expiry date is `creation time + spec.duration`, bounded by the cluster maximum and the namespace's maximum, and recomputed on every change. The deletion date is the expiry plus a grace the administrator sets (`--expiry-grace` of the controller, three days by default, at most 30 days; zero deletes at expiry), and never less than that grace after the date was first shown. Once shown, the date only moves later: a shorter duration, a lower namespace or cluster maximum, or a lower grace never brings it closer. A higher grace moves it later.
+## Release a reservation
 
-- **At the expiry date** the controller sets the phase to `Expired`, the `Expired` condition to true (reason `DurationElapsed`, with the deletion date in its message), `status.deleteAfter` to the deletion date (the controller acts on it only after it has been stored and shown), and records an `Expired` event that says when the assignment will be deleted. The portal shows an "expired" badge, the line "Will be deleted on" and a banner ("Unless it is renewed, it will be deleted on ...: the controller then stops the pods that still use its claim and releases the GPU"). An assignment shows "expiring" in its last hour.
-- **Between the expiry and the deletion date nothing is deleted.** The claim, the reservation and your pods stay as they are, and the assignment can still be renewed (where you may change it and the namespace is still opted in), which returns it to `Reserved` (the `Expired` condition turns false with reason `Renewed`, `status.deleteAfter` is cleared) with the claim untouched.
-- **At the deletion date** the controller deletes the assignment (event `DeletedAfterExpiry`). It then stops the pods that use the claim: every pod the claim lists as a consumer (`status.reservedFor`, the pods that hold the device) is deleted once, with its own `terminationGracePeriodSeconds` (never forced), and gets a Normal event `PodStopped`; the assignment gets one `PodStopped` event per pod, naming it. When the claim carries the scheduler's delete-protection finalizer (`resource.kubernetes.io/delete-protection`, which the scheduler adds when it allocates a claim), the claim is marked for deletion first, so no new pod can start with it; it stays allocated until the stopped pods are gone. Without that finalizer the claim is not deleted before its pods are gone (a claim deleted under running pods would free a device still in use), so a new pod can still be given it: a replacement made by the owner of a stopped pod may take the claim, and is stopped in turn, until no pod uses the claim and it is released. The controller logs a warning in that case. While the pods terminate the assignment is `Releasing` with reason `StoppingPods`. Once no pod uses the claim, the controller removes its reservation, the claim goes, the driver frees the slice and the assignment disappears.
-- **Pods made by a controller** (a Deployment's ReplicaSet, a Job, a StatefulSet) are stopped the same way and their owner is left alone: it makes a replacement pod, which stays `Pending` because the claim is being deleted and then gone (see above for a claim without the delete-protection finalizer). The `PodStopped` event names the owner. Scale the workload down, or point it at a new assignment's claim.
-- Pods that do not use the claim, and pods that only reference it but never started with it, are not touched.
+1. Open [My namespaces](/namespaces) and find the reservation.
+2. Press **Release...** and confirm. If pods still use it, the confirmation page lists them first.
 
-Do not rely on an expired assignment lasting; renew it or release it before its deletion date.
+The GPU goes back to the pool as soon as no pod uses it. While pods still use it, the reservation waits until the date shown as "Pods stopped on"; on that date the platform stops them, each within its own termination grace period. Stop your pods first to release at once.
 
-If the namespace loses its team label, moves to another team or its team is switched off while you hold assignments, they keep running until they expire and cannot be renewed (condition `TeamAccess` false, reason `NoTeamLabel`, `TeamChanged` or `TeamDisabled`; the portal shows "GPU access withdrawn"); you can still release them. They are deleted at their deletion date like any other, and their pods stopped.
+## Idle release
+
+A Timed reservation whose GPU shows no activity for a while (4 hours unless your administrator changed it) is marked **Idle**, for you and for the administrators.
+
+1. If it stays idle, the page shows the date it will be released, some time before that date (a day, or less when the delay is short). This is the warning.
+2. Use the GPU again, or release the reservation yourself. Using the GPU withdraws the release.
+3. Otherwise, on that date, the reservation is released: its pods are stopped and the GPU goes back to the pool.
+
+A Lifetime reservation is never released for being idle. While the activity cannot be measured, nothing is flagged or released.
+
+## What the messages mean
+
+Each message names the namespace, the team or the pool it is about.
+
+- **"has no team"**: the namespace has no team label, so it gets no GPU. Ask your cluster administrator to set it; you cannot set it yourself.
+- **"has no GPU service level"**: the namespace has a team but no level, or a level the cluster does not know. Ask your cluster administrator to set the level label.
+- **"Pool X is full, contact the administrator."**: no slice of that size, or not that many whole cards on one node, is free now. Choose another size or pool, release one of your own reservations, or ask your portal administrator.
+- **"is over its GPU quota"**: your team already holds its quota in that pool. The message gives what the team holds, its limit, the breakdown per namespace and what your request would bring it to. Nothing is queued for quota: release a reservation of the team, or ask your portal administrator to raise the quota, then request again.
+- **"does not offer"**: the size is not one the pool offers. The message lists the sizes and the nearest larger one; choose one of them.
+- **"opens at level"**: the pool needs a higher level than your namespace has. See "Who to ask for a higher level".
+- **"is not open to team"**: the pool is switched off for your team, or not granted to it. Ask your portal administrator.
+
+## Who to ask for a higher level
+
+Your namespace's level, like its team, is a label on the namespace that only a cluster administrator can set.
+
+1. Find your namespace's level on [My namespaces](/namespaces).
+2. Find the pool you need in the [Inventory](/inventory).
+3. Ask your cluster administrator to raise the level of the namespace, naming the namespace and the pool. For a pool or a quota of your team, ask your portal administrator.
 
 ## Use `oc` instead of the portal
 
-The `GPUReservation` resource is `gpureservations.opengpuaas.io`, short name `gpur`. With `edit` or `admin` in the namespace you can create, change and delete it; with `view` you can read it. This suits GitOps.
+A reservation is a `GPUReservation` object (short name `gpur`) in your namespace. With the `edit` or `admin` role there you can create, change and delete it, which suits GitOps. In a pool of whole cards, set `cards` instead of `memory`.
 
 ```yaml
 apiVersion: opengpuaas.io/v1alpha1
 kind: GPUReservation
 metadata:
-  name: my-assignment
+  name: my-gpu
   namespace: my-namespace
 spec:
-  pool: gpu-a.example.com   # required, immutable: a DeviceClass name offered as a pool
-  memory: 20Gi              # required, immutable: a size the pool offers
-  duration: 72h             # required, positive; change it to renew or shorten
-  requester: alice          # optional; must be your own user name, or empty
+  pool: gpu-a.example.com
+  memory: 20Gi
+  duration: 72h
 ```
-
-| Field | Rules |
-|---|---|
-| `spec.pool` | Required. Immutable. Must be a pool the cluster offers. |
-| `spec.memory` | Required. Immutable. A size the pool publishes, compared as a quantity (`20Gi`). |
-| `spec.duration` | Required. Positive. At most the namespace's maximum. May be edited to renew. |
-| `spec.requester` | Optional. Your own user name or empty; the portal sets it for portal requests. It cannot be changed afterwards. |
-
-You cannot write `status` (it belongs to the controller) or remove the controller's finalizer `opengpuaas.io/release`.
 
 ```sh
-oc apply -f assignment.yaml
-oc -n my-namespace get gpur                       # phase, pool, memory, device, expiry
-oc -n my-namespace get gpur my-assignment -o yaml # conditions and reasons
-oc -n my-namespace get events --field-selector involvedObject.name=my-assignment
-oc -n my-namespace patch gpur my-assignment --type=merge -p '{"spec":{"duration":"120h"}}'   # renew
-oc -n my-namespace delete gpur my-assignment      # release
+oc apply -f reservation.yaml
+oc -n my-namespace get gpur
+oc -n my-namespace get gpur my-gpu -o yaml
+oc -n my-namespace delete gpur my-gpu
 ```
 
-Admission gives a plain message when it refuses a request: the namespace is not enabled, the duration is invalid or too long, the pool is not offered, or the size is not one the pool offers (the message names the sizes and the nearest larger one).
-
-## Troubleshooting
-
-Look at the reason first: `oc get gpur <name> -o jsonpath='{.status.conditions}'`, or the status line in the portal. Events (`Rejected`, `QuotaExceeded`, `NoCapacity`, `Unschedulable`, and so on) carry the same text.
-
-| Reason | Meaning and what to do |
-|---|---|
-| `UnknownPool` | `spec.pool` is not one of the pools. The message lists the pools. Create a new assignment with a listed pool (the field is immutable). |
-| `UnknownSize` | No device of the pool has that size. The message lists the sizes and the nearest larger one. Create a new assignment with an offered size. |
-| `NoCapacity` | The size exists but none is free now. The assignment waits and retries (every 30 seconds, and when slices or claims change). Wait, ask for a smaller size, or release another assignment. |
-| `NoPoolAccess` | The namespace has no GPU quota for the pool. Ask an administrator to create a `ResourceQuota` for it. |
-| `QuotaExceeded` | The namespace's quota for the pool is used up. The assignment waits until a device is released. Release one, or ask for a larger quota. The message can also say the quota is still being computed. |
-| `Queued` | Another request for the same pool is being placed. Requests of a pool are placed one at a time, in creation order, and yours waits its turn. A request that holds the pool longer than the timeout (five minutes by default) stops holding it. |
-| `WaitingForAllocation` | The claim exists and the scheduler has not allocated a device yet. Normally brief. |
-| `Unschedulable` | No device matches, or the short-lived allocation pod could not be scheduled for about two minutes. Check that the pool has free capacity and that nodes are healthy; tell an administrator if it persists. |
-| `PodRejected` | The API server refused the allocation pod, often because the namespace's CPU or memory quota or LimitRange refuses a small pod. Leave room for a pod of a few MB, or ask an administrator. |
-| `Rejected` | The controller refused the request: the namespace has no team (reason `NoTeamLabel`), or the duration is above the cluster maximum. The message says which. |
-| `TeamAccess` False | The namespace lost its team label (`NoTeamLabel`), moved to another team (`TeamChanged`) or its team was switched off (`TeamDisabled`). Existing assignments run to expiry and cannot be renewed; new ones are refused (or wait, for a team switched off). Ask a cluster administrator. |
-| `MarkingTooLarge` | The cards reserved for whole-card use are too many to exclude in one claim, so no claim is created. An administrator must shorten the list. |
-| `DeviceClassNotFound` | The pool's DeviceClass does not exist. An administrator must fix the pool. |
-| `NameConflict` | An object with the claim or allocation pod name exists and is not controlled by the assignment (for example a claim you made earlier). Rename the assignment or remove the other object. |
-| `ClaimInUse` | The assignment is deleted but pods still use its claim. Stop those pods. The message gives the stop date (`status.deleteAfter`, "Pods stopped on" in the portal): if they still run then, the controller stops them itself. |
-| `StoppingPods` | The assignment's deletion or stop date has passed and the controller is stopping the pods that use its claim (each within its own termination grace period). The message lists them. Nothing to do; the release finishes once they are gone. |
-
+The reservation's status conditions and the namespace's events carry the same messages as the portal.

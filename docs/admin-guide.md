@@ -1,8 +1,137 @@
 # Administrator guide
 
-This guide is for the people who run OpenGPUaaS and decide who gets which GPUs: pools, sizes, quotas, enabling namespaces, whole-card marking, packing, duration limits, deletion after expiry, the Admin pages, metrics and the example dashboard, events and logs, the security model, and the flags of the two binaries. For installation see [install.md](install.md); for the design see [architecture.md](architecture.md).
+This guide is for the administrators of OpenGPUaaS: the people who decide who gets which GPUs. It is written for someone who has never seen the product. The first part explains how the platform works; the second gives each task as steps, with the page of the portal to open. The reference sections after them hold the details. The portal shows this same text on the Guide tab of its Admin view. For installation see [install.md](install.md); for the design see [architecture.md](architecture.md); what users read is [the user guide](user-guide.md).
 
-Settings live in three places that must agree: the controller's arguments, the portal's arguments, and the admission policies (a ConfigMap and literal CEL variables). An overlay patches them together; see the install guide.
+## How the platform works
+
+### Pools, cards and slices
+
+- A **card** is one GPU in a node of the cluster.
+- A **pool** groups every card of one model, whatever node it is on. Users choose a pool, never a node or a card.
+- A **slice** is a part of a card with its own memory, cut by the card's MIG feature (for example 10 GB or 20 GB). Users reserve a slice of a size the pool offers, or, in a pool of cards without MIG, one or more whole cards on one node.
+- The sizes come only from what the GPU driver publishes for the cards. The platform never computes a size or a fit from free memory.
+
+### Static MIG and Dynamic MIG
+
+- **Static MIG** is the default. Each card is cut into a fixed layout of slices outside the product (MIG Manager or `nvidia-smi`, then a restart of the driver's GPU plugin). A pool offers exactly the sizes that are cut. A slice is free when no reservation holds it. When no slice of the size asked for is free, the user reads "Pool X is full, contact the administrator."
+- **Dynamic MIG**, where the driver cuts slices on demand, is a Technology Preview, not for production.
+- The Pools page shows each pool's detected mode and each card's fixed layout, slice by slice. When the cards publish another mode than the one set, the pool shows a mode mismatch and new reservations there wait; nothing running is touched.
+
+### Teams and the team label
+
+- A **team** is every namespace with the same value of the team label (by default `opengpuaas.io/team`). The label is set by cluster administrators or by the cluster's provisioning, never by users.
+- A namespace without a team label gets no GPU.
+- An optional organisation label groups teams for the billing report.
+
+### Service levels and the level label
+
+- A namespace's **service level** is the value of a second label, the level label (by default `opengpuaas.io/level`), set like the team label.
+- The levels are an ordered list, lowest first: by default `default`, `gold`, `premium`. A level opens the default pools, the pools of its own level and those of every lower level.
+- Each level has a default and a maximum duration for Timed reservations (by default 3 days and 30 days).
+- A namespace with a team but no level, or a level that is not configured, gets no GPU.
+
+### Team quota per pool
+
+- Each team has a **quota** per pool, in GB of GPU memory, shared by all its namespaces. A whole card counts for its full memory.
+- The quota is the pool's quota per team unless the team has its own. A team may also have a lifetime limit: the part of the quota its Lifetime reservations may hold.
+- A request that would take the team over its quota is refused at once with the figures, per namespace. Nothing is queued for quota.
+
+### Timed and Lifetime reservations
+
+- A **Timed** reservation runs to its end date. Its users may extend it up to the maximum of the namespace's level. At its end date it expires; it keeps running until its deletion date (3 days later by default), when its pods are stopped and the GPU goes back to the pool.
+- A **Lifetime** reservation never expires. Users request it; until an administrator approves it, and while it does not fit the team's lifetime limit, it runs as Timed.
+
+### Idle release of Timed reservations
+
+- A reservation whose GPU shows no activity for the idle threshold (4 hours by default) is flagged **Idle**, for its team and for the administrators.
+- With idle release on (the default), an idle Timed reservation is released after the release delay (48 hours by default). Its users are warned before (the shorter of a day and half the delay). Using the GPU withdraws the release.
+- Lifetime reservations are never released for being idle. While the activity cannot be measured, nothing is flagged or released.
+
+### What is billed, and to whom
+
+- What is **reserved** is billed, not what is used: GB-hours for slices (a GB held for an hour), card-hours for whole cards.
+- The hours are priced with the pool's price weight in force at the time, in cost units, which are not money.
+- The bill goes to the namespace's team, and to its organisation when the organisation label is set. The GPU activity is shown beside it and never billed.
+
+### What the platform never does
+
+- It never writes to nodes and, in this release, never cuts a card: the slice layout is changed outside the product.
+- It never stops a running reservation because a rule changed. A lowered quota, level or maximum, a team switched off or a namespace that lost its team applies to new requests and extensions; what runs keeps running to its end date.
+- It never deploys the users' workloads, and never sets the team or level labels by itself.
+
+## How to work with it
+
+### Give a namespace GPU access
+
+1. Open the Admin view, tab **Namespaces**.
+2. Find the namespace and set its **Team** and its **Level**, then press **Save**. The save changes the namespace's labels with your own cluster rights: it needs the right to patch namespaces, which a cluster administrator has. Without it, the page shows the labels read-only.
+3. Without the portal, a cluster administrator runs `oc label namespace <namespace> opengpuaas.io/team=<team> opengpuaas.io/level=<level>` (with the label keys in force, shown on the **Settings** tab).
+4. Open the **Teams** tab: the team appears with its namespaces and the pools it may use.
+
+### Raise a namespace's level
+
+1. Open the Admin view, tab **Namespaces**.
+2. Choose the new **Level** of the namespace and press **Save** (or run `oc label namespace <namespace> opengpuaas.io/level=<level> --overwrite`).
+3. The namespace may now use the pools of the new level. Its running reservations keep their end dates; its users may extend them up to the new maximum.
+
+### Mark pools default, open a pool to a team, set quotas
+
+1. Open the Admin view, tab **Pools**. A pool appears on its own for each card model the driver publishes.
+2. For a pool, set its **Display name**, its **Service level** (empty for a default pool, which every team may use), its **Quota per team** and its **Lifetime limit per team**, then press **Save**.
+3. To change one team only, open the **Teams** tab and choose the team.
+4. Under **Pools for this team**, switch a pool on or off for the team, or give it a non-default pool, and set a **Quota override** or a **Lifetime limit override**; press **Save**. **Use the pool defaults** removes the overrides.
+5. **GPU for team** switches the whole team on or off. A team switched off keeps its running reservations to their end; new requests and extensions are refused.
+
+### Approve, refuse or switch a Lifetime request
+
+1. Open the Admin view, tab **Approvals**. The tab shows the number of requests waiting.
+2. For each request, read the team, the pool and size, and the team's lifetime limit.
+3. Press **Approve**, or write a reason (the requester reads it) and press **Refuse**. A decision is final: to undo it, delete the reservation.
+4. To make a Timed reservation Lifetime without a request, use **Make Lifetime** on the **Reservations** tab.
+
+### Delete or renew any reservation
+
+1. Open the Admin view, tab **Reservations**. Filter by namespace, pool or status if needed.
+2. Open a row's detail panel for its device, pods, usage and dates.
+3. Choose **Renew** to set a new duration, counted from the reservation's creation, or **Delete** to give its GPU back. Each asks for confirmation.
+4. A deleted reservation whose pods still run waits until the date shown as "pods stopped on"; then its pods are stopped and the GPU goes back to the pool.
+
+### Turn idle release on or off and set its delay
+
+1. Open the Admin view, tab **Settings**, card **Idle reservations**. It shows the idle threshold, whether idle release is on, and its delay.
+2. The portal never changes these settings. Copy the command shown under the value to change and have a cluster administrator run it.
+3. The controller reads the new value at once. Turning idle release off withdraws every release already scheduled.
+
+### Read the usage and the billing report, and export it
+
+1. Open the Admin view, tab **Reservations**. The usage of each reservation (active, idle since, release at) and its peak over the reserved size are in its row and its detail panel. The page queries no monitoring system: the figures are those the platform publishes on each reservation, at most every 5 minutes.
+2. Open the **Billing** tab. Choose the month and how to group (team, organisation, pool), then press **Show report**.
+3. Press **Export CSV** or **Export JSON** for every billable interval of the month, for a billing system. A month still running shows "As of" and its figures grow; a closed month no longer changes.
+4. Hours without a price weight are shown as unpriced, never as zero: set a price weight on the **Pools** tab so that later hours are priced.
+
+### Read the trail
+
+1. Open the Admin view, tab **Teams**, and choose a team. Its **Trail** card lists the administrators' changes to its settings: when, who and what.
+2. The **Pools** tab shows the same for each pool.
+3. The **Reservations** tab ends with the **History** of renewals, deletions and other events. Events expire, so the history is best effort; the cluster's audit log is the complete record.
+
+### What each alert means and what to do
+
+- **Mode mismatch** (Pools): the cards of the pool publish another MIG mode than the one set. New reservations in the pool wait. Align the setting with the cards, or the cards with the setting.
+- **Pool full** (users read "Pool X is full, contact the administrator."): no slice of a size is free. See the **Fragmentation** tab for what holds the cards; free or add capacity, or ask users to release what they do not use.
+- **Quota exceeded** (Teams): the team holds more than its quota in a pool, usually after the quota was lowered. Nothing running is stopped; new requests and extensions of the team are refused until its use is under the limit. Raise the quota or let reservations end.
+- **No level** (Namespaces, and the user's My namespaces): the namespace has a team but no configured level, so it gets no GPU. Set its level.
+- **Sharing not safe** (Pools): slices of the pool could be shared between teams on a card that is not cut by MIG. Only MIG slices may be shared; fix the cards or the pool, see the install guide's preflight checks.
+
+### Where the settings live and who applies them
+
+- **Pools and teams** (quotas, levels of pools, access, price weights) live in the `GPUPool` and `GPUTeam` objects. Administrators change them from the **Pools** and **Teams** tabs; each change is recorded in the trail.
+- **Namespace labels** (team, level, organisation) live on the namespaces. Cluster administrators set them, from the **Namespaces** tab with their own rights or with `oc`.
+- **Cluster settings** (label keys, service levels and their durations, idle threshold and release, MIG mode) live in the `OpenGPUaaS` object named `cluster`. The **Settings** tab shows them and previews a change of label keys; a cluster administrator applies the command it shows. The portal never writes its own configuration.
+
+## Reference
+
+The sections below give the details behind the tasks above.
 
 ## Pools
 
