@@ -44,6 +44,19 @@ func unknownCards(pool *inventory.Pool, ids []string) []string {
 	return out
 }
 
+// ignoredCards returns the ids that name a card of the pool the inventory
+// did not reserve: a MIG card of a static pool, which cannot be taken whole
+// (O6).
+func ignoredCards(pool *inventory.Pool, ids []string) []string {
+	var out []string
+	for _, id := range ids {
+		if slices.ContainsFunc(pool.Cards, func(c inventory.Card) bool { return c.Attribute == id && !c.FullCardOnly }) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 // reservedCards counts the pool's cards reserved for whole-card use.
 func reservedCards(pool *inventory.Pool) int {
 	n := 0

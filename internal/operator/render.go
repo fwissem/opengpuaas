@@ -457,6 +457,8 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 			"--allocation-pod-image":       s.AllocationPodImage,
 			"--product-attribute":          s.ProductAttribute,
 			"--card-attribute":             s.CardAttribute,
+			"--type-attribute":             s.TypeAttribute,
+			"--parent-attribute":           s.ParentAttribute,
 			"--policy-params":              s.Namespace + "/" + PolicyParamsConfigMap,
 			"--packing":                    s.Packing,
 			"--serialize-per-pool":         boolArg(s.SerializePerPool),
@@ -471,6 +473,8 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 			"--pools":             strings.Join(s.Pools, ","),
 			"--product-attribute": s.ProductAttribute,
 			"--card-attribute":    s.CardAttribute,
+			"--type-attribute":    s.TypeAttribute,
+			"--parent-attribute":  s.ParentAttribute,
 		}
 		if s.PublicURL != "" {
 			// The portal reads its public URL at start: a change rolls it.

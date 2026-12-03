@@ -497,3 +497,41 @@ func TestFormatDuration(t *testing.T) {
 		}
 	}
 }
+
+// TestRenderMIGAttributes: attributes.type and attributes.parent (static MIG,
+// decision 26) reach the controller and the portal, with the NVIDIA driver's
+// names by default.
+func TestRenderMIGAttributes(t *testing.T) {
+	for _, tt := range []struct {
+		name                string
+		typ, parent         string
+		wantTyp, wantParent string
+	}{
+		{name: "defaults", wantTyp: "type", wantParent: "parentUUID"},
+		{name: "set", typ: "kind", parent: "gpu.example.com/parent", wantTyp: "kind", wantParent: "gpu.example.com/parent"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := customSpec()
+			spec.Attributes.Type, spec.Attributes.Parent = tt.typ, tt.parent
+			s := FromSpec(spec, Images{})
+			if err := s.Validate("opengpuaas-operator", "apps.example.com"); err != nil {
+				t.Fatal(err)
+			}
+			r, err := Render(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, d := range []string{ControllerDeployment, PortalDeployment} {
+				a := argsOf(t, r, d)
+				if a["--type-attribute"] != tt.wantTyp || a["--parent-attribute"] != tt.wantParent {
+					t.Errorf("%s: --type-attribute=%q --parent-attribute=%q, want %q, %q", d, a["--type-attribute"], a["--parent-attribute"], tt.wantTyp, tt.wantParent)
+				}
+			}
+		})
+	}
+	bad := customSpec()
+	bad.Attributes.Type = "a b"
+	if err := FromSpec(bad, Images{}).Validate("opengpuaas-operator", "apps.example.com"); err == nil || !strings.Contains(err.Error(), "attributes.type") {
+		t.Errorf("attributes.type %q: %v, want refused", bad.Attributes.Type, err)
+	}
+}

@@ -207,7 +207,8 @@ func (i *Inventory) modelsWithoutPool(ctx context.Context) ([]unpooledModel, err
 	// The devices each class selects. A probe holds one resource pool, so
 	// the device names of its cards are that pool's.
 	selected := map[string]map[deviceRef]bool{}
-	opts := inventory.Options{ProductAttribute: i.opts.ProductAttribute, CardAttribute: i.opts.CardAttribute}
+	opts := inventory.Options{ProductAttribute: i.opts.ProductAttribute, CardAttribute: i.opts.CardAttribute,
+		TypeAttribute: i.opts.TypeAttribute, ParentAttribute: i.opts.ParentAttribute}
 	for j := range classes.Items {
 		c := &classes.Items[j]
 		set := map[deviceRef]bool{}

@@ -1,0 +1,150 @@
+Static MIG layout (development-only simulated DRA driver, decision 26).
+
+Applies on top of 0002-configurable-gpu-memory.patch with `patch -p1`.
+
+Adds --mig-layout (env MIG_LAYOUT). Empty (the default) keeps today's
+behaviour byte for byte: GPU_PARTITIONS with counters and a full device. Set,
+it publishes a fixed layout per card, like the NVIDIA driver with static MIG:
+cards separated by ";", the last group repeating for the remaining cards; a
+group is "none" (a card not in MIG mode: one device gpu-<i> of type "gpu") or
+a comma list of slice memories (devices gpu-<i>-partition-<j> of type "mig",
+parentUUID the card's uuid, no counter, no full device). A layout whose
+slices exceed GPU_MEMORY, or a bad quantity, panics at startup. The layout
+changes only through a restart, as on real hardware.
+
+--- a/cmd/dra-example-kubeletplugin/main.go
++++ b/cmd/dra-example-kubeletplugin/main.go
+@@ -66,6 +66,7 @@
+ 	gpuPartitions                 int
+ 	gpuModel                      string
+ 	gpuMemory                     string
++	migLayout                     string
+ 	gpuDeviceStatus               bool
+ 	bindingConditions             bool
+ 	gpuAllowMultipleAllocations   bool
+@@ -86,7 +87,7 @@
+ 
+ var validProfiles = map[string]func(flags Flags) profiles.Profile{
+ 	gpu.ProfileName: func(flags Flags) profiles.Profile {
+-		return gpu.NewProfile(flags.nodeName, flags.numDevices, flags.gpuPartitions, flags.gpuDeviceStatus, flags.bindingConditions, flags.gpuAllowMultipleAllocations, flags.gpuPublishPCIeRoot, helpers.ParsePCIeRoots(flags.pcieRoots)).WithModel(flags.gpuModel).WithMemory(flags.gpuMemory)
++		return gpu.NewProfile(flags.nodeName, flags.numDevices, flags.gpuPartitions, flags.gpuDeviceStatus, flags.bindingConditions, flags.gpuAllowMultipleAllocations, flags.gpuPublishPCIeRoot, helpers.ParsePCIeRoots(flags.pcieRoots)).WithModel(flags.gpuModel).WithMemory(flags.gpuMemory).WithMIGLayout(flags.migLayout)
+ 	},
+ 	cpu.ProfileName: func(flags Flags) profiles.Profile {
+ 		return cpu.NewProfile(flags.nodeName, flags.driverName, flags.cpuNUMANodes, flags.cpusPerNUMANode)
+@@ -234,6 +235,12 @@
+ 			Destination: &flags.gpuMemory,
+ 			EnvVars:     []string{"GPU_MEMORY"},
+ 		},
++		&cli.StringFlag{
++			Name:        "mig-layout",
++			Usage:       "Static MIG layout: cards separated by ';' (the last group repeats), each 'none' (a whole GPU) or a comma list of slice memories (e.g. 40Gi,40Gi;80Gi). Empty: GPU_PARTITIONS as before.",
++			Destination: &flags.migLayout,
++			EnvVars:     []string{"MIG_LAYOUT"},
++		},
+ 		&cli.BoolFlag{
+ 			Name:        "gpu-device-status",
+ 			Usage:       "Enable adding allocated device attributes (e.g., model, uuid, driverVersion) into ResourceClaim.status.devices[].data. Disabled by default.",
+--- a/internal/profiles/gpu/gpu.go
++++ b/internal/profiles/gpu/gpu.go
+@@ -60,6 +60,7 @@
+ 	pcieRoots                []string
+ 	model                    string
+ 	memory                   string
++	migLayout                [][]resource.Quantity
+ }
+ 
+ func NewProfile(nodeName string, numGPUs int, partitionsPerGPU int, enableDeviceStatus bool, bindingConditions bool, allowMultipleAllocations bool, publishPCIeRoot bool, pcieRoots []string) Profile {
+@@ -97,6 +98,81 @@
+ 	return p
+ }
+ 
++// WithMIGLayout returns a copy of the profile that publishes a static MIG
++// layout: cards separated by ";", the last group repeating for the remaining
++// cards; each group is "none" (a card not in MIG mode) or a comma list of
++// slice memories whose sum is at most the card's memory. Empty keeps the
++// GPU_PARTITIONS behaviour. An invalid layout panics at startup. Call it
++// after WithMemory.
++func (p Profile) WithMIGLayout(layout string) Profile {
++	if layout == "" {
++		return p
++	}
++	card := resource.MustParse(p.memory)
++	p.migLayout = nil
++	for _, group := range strings.Split(layout, ";") {
++		group = strings.TrimSpace(group)
++		if group == "none" {
++			p.migLayout = append(p.migLayout, nil)
++			continue
++		}
++		var cuts []resource.Quantity
++		var sum resource.Quantity
++		for _, s := range strings.Split(group, ",") {
++			q := resource.MustParse(strings.TrimSpace(s))
++			if q.Sign() <= 0 {
++				panic(fmt.Sprintf("MIG_LAYOUT %q: slice %q is not positive", layout, s))
++			}
++			sum.Add(q)
++			cuts = append(cuts, q)
++		}
++		if sum.Cmp(card) > 0 {
++			panic(fmt.Sprintf("MIG_LAYOUT %q: the slices of %q exceed the card's %s", layout, group, p.memory))
++		}
++		p.migLayout = append(p.migLayout, cuts)
++	}
++	return p
++}
++
++// staticDevices returns the devices of card i under the static MIG layout:
++// one plain device per slice, of type "mig" with its card in parentUUID, or
++// for a card not in MIG mode one whole device of type "gpu". No counters: the
++// layout is fixed until the plugin restarts, like the real driver's.
++func (p Profile) staticDevices(i int, uuid string, attrs map[resourceapi.QualifiedName]resourceapi.DeviceAttribute, memory, compute resource.Quantity) []resourceapi.Device {
++	cuts := p.migLayout[min(i, len(p.migLayout)-1)]
++	if cuts == nil {
++		whole := maps.Clone(attrs)
++		whole["type"] = resourceapi.DeviceAttribute{StringValue: ptr.To("gpu")}
++		return []resourceapi.Device{{
++			Name:                     fmt.Sprintf("gpu-%d", i),
++			Attributes:               whole,
++			AllowMultipleAllocations: ptr.To(p.allowMultipleAllocations),
++			Capacity: map[resourceapi.QualifiedName]resourceapi.DeviceCapacity{
++				"memory":  p.memoryCapacity(memory),
++				"compute": p.computeCapacity(compute),
++			},
++		}}
++	}
++	var devices []resourceapi.Device
++	for j, m := range cuts {
++		a := maps.Clone(attrs)
++		a["type"] = resourceapi.DeviceAttribute{StringValue: ptr.To("mig")}
++		a["parentUUID"] = resourceapi.DeviceAttribute{StringValue: ptr.To(uuid)}
++		a["partition"] = resourceapi.DeviceAttribute{IntValue: ptr.To(int64(j))}
++		a["profile"] = resourceapi.DeviceAttribute{StringValue: ptr.To(fmt.Sprintf("%dg.%s", j, m.String()))}
++		devices = append(devices, resourceapi.Device{
++			Name:                     fmt.Sprintf("gpu-%d-partition-%d", i, j),
++			Attributes:               a,
++			AllowMultipleAllocations: ptr.To(p.allowMultipleAllocations),
++			Capacity: map[resourceapi.QualifiedName]resourceapi.DeviceCapacity{
++				"memory":  p.memoryCapacity(m),
++				"compute": p.computeCapacity(*resource.NewQuantity(compute.Value()*m.Value()/memory.Value(), resource.DecimalSI)),
++			},
++		})
++	}
++	return devices
++}
++
+ func (p Profile) EnumerateDevices() (resourceslice.DriverResources, error) {
+ 	var pcieRoots []string
+ 	if p.publishPCIeRoot {
+@@ -137,6 +213,11 @@
+ 			attrs[k] = v
+ 		}
+ 
++		if p.migLayout != nil {
++			devices = append(devices, p.staticDevices(i, uuid, attrs, memoryPerGPU, computePerGPU)...)
++			continue
++		}
++
+ 		if p.partitionsPerGPU > 0 {
+ 			counterSetName := fmt.Sprintf("gpu-%d-counters", i)
+ 			sharedCounters = append(sharedCounters, resourceapi.CounterSet{

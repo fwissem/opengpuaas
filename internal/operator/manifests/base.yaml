@@ -1942,6 +1942,8 @@ spec:
         - --position-attribute=partition
         - --position-preference=false
         - --allocation-pod-tolerations=
+        - --type-attribute=type
+        - --parent-attribute=parentUUID
         image: example.invalid/opengpuaas:latest
         imagePullPolicy: IfNotPresent
         livenessProbe:
@@ -2038,6 +2040,8 @@ spec:
         - --sar-cache-ttl=30s
         - --metrics-tls-cert-file=/etc/metrics/tls/tls.crt
         - --metrics-tls-key-file=/etc/metrics/tls/tls.key
+        - --type-attribute=type
+        - --parent-attribute=parentUUID
         command:
         - /usr/local/bin/portal
         env:

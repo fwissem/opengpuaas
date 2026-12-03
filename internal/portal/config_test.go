@@ -101,3 +101,34 @@ func TestConfigValidate(t *testing.T) {
 		})
 	}
 }
+
+// TestConfigMIGAttributes: the type and parent attributes (static MIG,
+// decision 26) are attribute names when set, and reach the inventory; empty
+// means the inventory's defaults.
+func TestConfigMIGAttributes(t *testing.T) {
+	t.Parallel()
+	c := testConfig()
+	c.TypeAttribute, c.ParentAttribute = "kind", "gpu.example.com/parent"
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if o := NewInventory(nil, c, nil, nil).opts; o.TypeAttribute != "kind" || o.ParentAttribute != "gpu.example.com/parent" {
+		t.Errorf("inventory options %+v, want the type and parent attributes", o)
+	}
+	for _, tt := range []struct {
+		name string
+		bad  func(*Config)
+	}{
+		{name: "type attribute an expression", bad: func(c *Config) { c.TypeAttribute = "x == x" }},
+		{name: "parent attribute with two slashes", bad: func(c *Config) { c.ParentAttribute = "a/b/c" }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c := testConfig()
+			tt.bad(&c)
+			if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "attribute") {
+				t.Errorf("type %q, parent %q: %v, want refused", c.TypeAttribute, c.ParentAttribute, err)
+			}
+		})
+	}
+}

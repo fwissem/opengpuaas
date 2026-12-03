@@ -77,19 +77,22 @@ generate-check: ## Fail if generated code or CRDs are stale.
 	fi
 
 .PHONY: vet
-vet: ## Run go vet, including the e2e package.
+vet: ## Run go vet, including the e2e package in both MIG modes.
 	go vet ./...
 	go vet -tags e2e ./test/e2e/...
+	go vet -tags e2e,dynamic ./test/e2e/...
 
 .PHONY: staticcheck
 staticcheck: ## Run staticcheck alone (fast local loop; make lint runs the same checks).
 	$(STATICCHECK) ./...
 	$(STATICCHECK) -tags e2e ./test/e2e/...
+	$(STATICCHECK) -tags e2e,dynamic ./test/e2e/...
 
 .PHONY: lint
-lint: ## Run golangci-lint (.golangci.yml), including the e2e package.
+lint: ## Run golangci-lint (.golangci.yml), including the e2e package in both MIG modes.
 	GOMAXPROCS=$(LINT_PROCS) $(GOLANGCI_LINT) run --concurrency $(LINT_PROCS) ./...
 	GOMAXPROCS=$(LINT_PROCS) $(GOLANGCI_LINT) run --concurrency $(LINT_PROCS) --build-tags e2e ./test/e2e/...
+	GOMAXPROCS=$(LINT_PROCS) $(GOLANGCI_LINT) run --concurrency $(LINT_PROCS) --build-tags e2e,dynamic ./test/e2e/...
 
 # Every script must parse, and ShellCheck (installed by make tools on Linux
 # amd64) must report nothing at style level. SC2181 (check $$? indirectly) is
@@ -132,9 +135,14 @@ ifeq ($(GOOS),windows)
 	@powershell -NoProfile -Command 'Get-Process -Name kube-apiserver,etcd -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like "*\bin\k8s\*" } | Stop-Process -Force -ErrorAction SilentlyContinue; exit 0'
 endif
 
+# Build tags of the e2e suite, by the MIG mode of the cluster's driver
+# (decision 26): e2e,dynamic for dynamic MIG (the default, as the simulated
+# driver's base publishes), e2e for static MIG (its overlays/static).
+E2E_TAGS ?= e2e,dynamic
+
 .PHONY: e2e
-e2e: ## Run end-to-end tests against the cluster in KUBECONFIG.
-	go test -tags e2e -count=1 -v ./test/e2e/... -timeout 30m
+e2e: ## Run end-to-end tests against the cluster in KUBECONFIG (E2E_TAGS=e2e on static MIG).
+	go test -tags $(E2E_TAGS) -count=1 -v ./test/e2e/... -timeout 30m
 
 .PHONY: build
 build: ## Build the controller and portal binaries into bin/.
