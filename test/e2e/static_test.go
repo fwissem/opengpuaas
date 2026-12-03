@@ -1,7 +1,7 @@
 //go:build e2e && !dynamic
 
-// Static MIG only (decision 26), on the simulated driver's static overlay
-// (hack/sim-driver/deploy/overlays/static): pool A is two cards cut 4 x 20Gi,
+// Static MIG only (decision 26), on the simulated driver's base (static MIG,
+// the default; make sim-mode MODE=static): pool A is two cards cut 4 x 20Gi,
 // pool B one card cut 2 x 40Gi and one cut as a single 80Gi slice, pool C two
 // cards not in MIG mode. The dynamic-only scenarios carry the build tag
 // dynamic.
@@ -19,8 +19,13 @@ import (
 
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -187,4 +192,85 @@ func TestStaticMIGCardOffersNoWholeCard(t *testing.T) {
 		t.Errorf("message %q, want it to say that a card publishes no whole device", msg)
 	}
 	assertNoClaim(t, ga)
+}
+
+// simNamespace is the simulated driver's namespace.
+const simNamespace = "dra-sim-driver"
+
+// setSimLayout sets MIG_LAYOUT of the simulated driver's pool b and restarts
+// its DaemonSet, as an administrator re-cuts a card and restarts the
+// driver's plugin.
+func setSimLayout(t *testing.T, layout string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: simNamespace, Name: "sim-driver-b-config"}}
+	body := fmt.Sprintf(`{"data":{"MIG_LAYOUT":%q}}`, layout)
+	if err := k8sClient.Patch(ctx, cm, client.RawPatch(types.MergePatchType, []byte(body))); err != nil {
+		t.Fatalf("set the layout of pool b: %v", err)
+	}
+	ds := &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Namespace: simNamespace, Name: "dra-sim-driver-b"}}
+	restart := fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{"kubectl.kubernetes.io/restartedAt":%q}}}}}`, time.Now().Format(time.RFC3339Nano))
+	if err := k8sClient.Patch(ctx, ds, client.RawPatch(types.MergePatchType, []byte(restart))); err != nil {
+		t.Fatalf("restart the driver of pool b: %v", err)
+	}
+}
+
+// waitPoolBSizes waits until pool b's GPUPool publishes the sizes.
+func waitPoolBSizes(t *testing.T, want string) {
+	t.Helper()
+	poll(t, 5*time.Minute, "pool b sizes "+want, func(ctx context.Context) (bool, string) {
+		var gp v1alpha1.GPUPool
+		if err := k8sClient.Get(ctx, client.ObjectKey{Name: secondPool}, &gp); err != nil {
+			return false, err.Error()
+		}
+		var sizes []string
+		for _, s := range gp.Status.Sizes {
+			sizes = append(sizes, s.String())
+		}
+		return strings.Join(sizes, ",") == want, strings.Join(sizes, ",")
+	})
+}
+
+// TestStaticLayoutChangeFlagsReservation: pool b's card 0 is re-cut from
+// 40Gi,40Gi to 20Gi,20Gi,40Gi and the driver restarted. The 40Gi reservation
+// held on card 0 (its device now 20Gi) is flagged DevicePublished False and
+// kept, with its claim; the pool's sizes are recomputed. The layout is
+// restored when the test ends. It restarts a driver: it runs last in this
+// file, serially.
+func TestStaticLayoutChangeFlagsReservation(t *testing.T) {
+	requireAssignmentAPI(t)
+	waitPoolBFree(t)
+	waitPoolBSizes(t, "40Gi,80Gi")
+	ns := newTestNamespace(t, "static-recut")
+	joinTeam(t, ns)
+	ga := newAssignment(ns, "recut")
+	ga.Spec.Pool, ga.Spec.Memory = secondPool, sliceOf("40Gi")
+	createAssignment(t, ga)
+	held := waitReserved(t, ga)
+	t.Logf("40Gi held on %s", held.Status.Device)
+	claim := getClaim(t, ga.Namespace, held.Status.ClaimName)
+
+	t.Cleanup(func() {
+		setSimLayout(t, "40Gi,40Gi;80Gi")
+		waitPoolBSizes(t, "40Gi,80Gi")
+	})
+	setSimLayout(t, "20Gi,20Gi,40Gi;80Gi")
+	waitPoolBSizes(t, "20Gi,40Gi,80Gi")
+
+	got := waitForAssignment(t, ga, 3*time.Minute, "DevicePublished False", func(g *v1alpha1.GPUReservation) bool {
+		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionDevicePublished)
+		return c != nil && c.Status == metav1.ConditionFalse && c.Reason == v1alpha1.ReasonDeviceNotPublished
+	})
+	c := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionDevicePublished)
+	if !strings.Contains(c.Message, "is no longer published by the driver (an administrator changed the card's layout); the reservation is kept and counted until you delete it") {
+		t.Errorf("message %q", c.Message)
+	}
+	if got.Status.Phase != v1alpha1.PhaseReserved || got.Status.Device != held.Status.Device {
+		t.Errorf("flagged reservation: phase %s on %s, want kept Reserved on %s", got.Status.Phase, got.Status.Device, held.Status.Device)
+	}
+	if after := getClaim(t, ga.Namespace, held.Status.ClaimName); after.UID != claim.UID || after.Status.Allocation == nil {
+		t.Errorf("claim changed: %s, allocation %v; want the same, kept", after.UID, after.Status.Allocation)
+	}
+	deleteAssignment(t, ga)
 }

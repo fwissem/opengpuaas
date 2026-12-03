@@ -135,14 +135,58 @@ ifeq ($(GOOS),windows)
 	@powershell -NoProfile -Command 'Get-Process -Name kube-apiserver,etcd -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like "*\bin\k8s\*" } | Stop-Process -Force -ErrorAction SilentlyContinue; exit 0'
 endif
 
-# Build tags of the e2e suite, by the MIG mode of the cluster's driver
-# (decision 26): e2e,dynamic for dynamic MIG (the default, as the simulated
-# driver's base publishes), e2e for static MIG (its overlays/static).
-E2E_TAGS ?= e2e,dynamic
+# Build tags of the e2e suite, by the MIG mode of the cluster (decision 26):
+# e2e for static MIG (the default: the simulated driver's base and migMode
+# Static), e2e,dynamic for dynamic MIG (make sim-mode MODE=dynamic first).
+# Static-only files carry e2e && !dynamic, dynamic-only ones e2e && dynamic.
+E2E_TAGS ?= e2e
+E2E_TIMEOUT ?= 30m
+# The dynamic smoke subset: reserve, pack, release, quota, whole card.
+E2E_DYNAMIC_SMOKE ?= ^(TestAssignmentReservesClaim|TestPackingFillsUsedCardFirst|TestNoCapacityThenRelease|TestTeamQuotaSharedAcrossNamespaces|TestWholeCardsOnOneNode)$$
 
 .PHONY: e2e
-e2e: ## Run end-to-end tests against the cluster in KUBECONFIG (E2E_TAGS=e2e on static MIG).
-	go test -tags $(E2E_TAGS) -count=1 -v ./test/e2e/... -timeout 30m
+e2e: ## Run the whole end-to-end suite against the cluster in KUBECONFIG, on static MIG (E2E_TAGS=e2e).
+	go test -tags $(E2E_TAGS) -count=1 -v ./test/e2e/... -timeout $(E2E_TIMEOUT)
+
+# sim-mode switches the development cluster's MIG mode: the simulated
+# driver's ConfigMaps and DeviceClasses from hack/sim-driver/deploy/overlays/
+# <MODE> (only those kinds: the DaemonSets keep the image a private overlay
+# set), the application's migMode in the policy parameters (the live
+# equivalent of deploy/overlays/dev-dynamic), a restart of the three driver
+# DaemonSets, then a wait until every GPUPool's status.migMode is MODE (or
+# None: whole GPUs only) with MIGModeMismatch False. That wait is the guard:
+# the e2e tests never skip on the wrong mode, they fail.
+SIM_NAMESPACE ?= dra-sim-driver
+APP_NAMESPACE ?= opengpuaas
+SIM_MODE_TIMEOUT ?= 300
+.PHONY: sim-mode
+sim-mode: ## Switch the development cluster to MODE=static|dynamic (simulated driver and migMode), and wait for the GPUPools.
+	@case "$(MODE)" in static) want=Static; ack=false ;; dynamic) want=Dynamic; ack=true ;; *) echo "usage: make sim-mode MODE=static|dynamic"; exit 2 ;; esac; \
+	oc kustomize hack/sim-driver/deploy/overlays/$(MODE) | awk 'BEGIN { RS = "\n---\n" } /(^|\n)kind: (ConfigMap|DeviceClass)\n/ { printf "---\n%s\n", $$0 }' | oc apply -f - || exit 1; \
+	oc -n $(APP_NAMESPACE) patch configmap opengpuaas-policy-params --type merge \
+		-p "{\"data\":{\"migMode\":\"$$want\",\"migTechnologyPreviewAcknowledged\":\"$$ack\"}}" || exit 1; \
+	for d in a b c; do oc -n $(SIM_NAMESPACE) rollout restart ds/dra-sim-driver-$$d || exit 1; done; \
+	for d in a b c; do oc -n $(SIM_NAMESPACE) rollout status ds/dra-sim-driver-$$d --timeout=$(SIM_MODE_TIMEOUT)s || exit 1; done; \
+	end=$$(( $$(date +%s) + $(SIM_MODE_TIMEOUT) )); \
+	while :; do \
+		got="$$(oc get gpupools.opengpuaas.io -o jsonpath='{range .items[*]}{.metadata.name}={.status.migMode}/{.status.conditions[?(@.type=="MIGModeMismatch")].status}{" "}{end}')"; \
+		bad="$$(printf '%s\n' $$got | awk -F'[=/]' -v w="$$want" 'NF && (($$2 != w && $$2 != "None") || $$3 != "False")')"; \
+		if [ -n "$$got" ] && [ -z "$$bad" ]; then echo "MIG mode $$want: $$got"; break; fi; \
+		if [ "$$(date +%s)" -ge "$$end" ]; then echo "GPUPools not on $$want after $(SIM_MODE_TIMEOUT)s: $$got"; exit 1; fi; \
+		sleep 5; \
+	done
+
+.PHONY: e2e-dynamic-smoke
+e2e-dynamic-smoke: ## Switch to dynamic MIG, run the dynamic smoke subset, switch back to static (always).
+	$(MAKE) --no-print-directory sim-mode MODE=dynamic || { $(MAKE) --no-print-directory sim-mode MODE=static; exit 1; }; \
+	go test -tags e2e,dynamic -count=1 -v ./test/e2e/... -timeout $(E2E_TIMEOUT) -run '$(E2E_DYNAMIC_SMOKE)'; rc=$$?; \
+	$(MAKE) --no-print-directory sim-mode MODE=static || rc=1; exit $$rc
+
+.PHONY: e2e-dynamic
+e2e-dynamic: ## Switch to dynamic MIG, run the whole suite on it (before the release audit), switch back to static (always).
+	$(MAKE) --no-print-directory sim-mode MODE=dynamic || { $(MAKE) --no-print-directory sim-mode MODE=static; exit 1; }; \
+	go test -tags e2e,dynamic -count=1 -v ./test/e2e/... -timeout $(E2E_TIMEOUT); rc=$$?; \
+	$(MAKE) --no-print-directory sim-mode MODE=static || rc=1; exit $$rc
 
 .PHONY: build
 build: ## Build the controller and portal binaries into bin/.
