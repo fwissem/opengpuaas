@@ -96,6 +96,14 @@ This guide is for the administrators of OpenGPUaaS: the people who decide who ge
 3. Open the row's **Actions** menu. To renew, enter the **Duration from creation** and press **Renew**. To give the GPU back, choose **Delete**; when pods use the reservation, a page lists them and asks for confirmation.
 4. A deleted reservation whose pods still run waits until the date shown as "pods stopped on"; then its pods are stopped and the GPU goes back to the pool.
 
+### Put a card in maintenance and warn its teams
+
+1. Open the Admin view, tab **Pools**, and go to the pool's **Maintenance** block.
+2. Choose the card, or **Every card of node N in this pool**, and the date and time (UTC, to the minute, in the future) from which it is out of service. Press **Put in maintenance**. Choose the date one expiry grace (`--expiry-grace`, 72 hours by default) before the work: a reservation that ends at the date may hold the card through its grace.
+3. From then on no reservation that would still run at the date lands on the card; reservations that end before it still may. Renewals of reservations on the card end at the date at the latest, and a Lifetime on it is not activated. Nothing running is stopped.
+4. The block lists the reservations on the card, their team and end date, marked "ends after maintenance starts" when they run past it. Press **Copy** under **Teams to warn** and send that text to the teams: the platform sends no mail. The teams also see the chip "Maintenance <date>" (then "In maintenance") on My namespaces.
+5. When the work is done, press **Clear** on the card's row. Waiting requests are placed again; renewals are no longer bounded by the date.
+
 ### Turn idle release on or off and set its delay
 
 1. Open the Admin view, tab **Settings**, card **Idle reservations**. It shows the idle threshold, whether idle release is on, and its delay.
@@ -122,6 +130,7 @@ This guide is for the administrators of OpenGPUaaS: the people who decide who ge
 - **Over quota** (Teams): the team holds more than its quota in a pool, usually after the quota was lowered. Nothing running is stopped; new requests and extensions of the team are refused until its use is under the limit. Raise the quota or let reservations end.
 - **No level** (Namespaces, and the user's My namespaces): the namespace has a team but no configured level, so it gets no GPU. Set its level.
 - **Card unhealthy** (Reservations, the user's My namespaces; "Unhealthy: <reason>" on the card in Inventory, Pools and Fragmentation): the driver reports the card faulty (memory errors, off the bus, another fault), or publishes no device of the card at all any more. The card takes no new reservation; the reservations on it keep running (unless the driver's taint has effect `NoExecute`: Kubernetes then evicts their pods), are counted and billed until deleted, and cannot be renewed. Ask the team to reserve again for a healthy card and delete the old reservation; have the card repaired. When the driver reports it healthy again the alert clears by itself (see "Card health" below). A slice that disappears while its card stays published (a re-cut) is not this alert: its reservation says only that the slice is no longer published.
+- **Maintenance scheduled / In maintenance** (Reservations, the user's My namespaces; "Maintenance from <date>" on the card in Inventory, Pools and Fragmentation): the reservation holds a card you put in maintenance and runs past the date. It keeps running; ask the team to release it before the date or reserve again on another card (the Pools page's text to copy). "In maintenance" means the date has passed and it still runs: the metric `opengpuaas_reservations_on_maintenance_cards{state="started"}` counts these.
 - **Sharing not safe** (Pools): slices of the pool could be shared between teams on a card that is not cut by MIG. Only MIG slices may be shared; fix the cards or the pool, see the install guide's preflight checks.
 
 ### Where the settings live and who applies them
