@@ -124,7 +124,7 @@ nav.pf-v6-c-tabs { margin-block-end: var(--pf-t--global--spacer--md); }
 .usage p { margin: 0 0 2px; }
 h4 { font-size: var(--pf-t--global--font--size--body--default); font-weight: var(--pf-t--global--font--weight--body--bold); margin: 0; }
 .assignment { padding: var(--pf-t--global--spacer--md) 0; border-block-start: var(--pf-t--global--border--width--regular) solid var(--pf-t--global--border--color--default); }
-.assignment-name { font-family: var(--pf-t--global--font--family--mono); }
+.reservation-name { font-family: var(--pf-t--global--font--family--mono); white-space: nowrap; }
 /* The status chip: one per reservation, a pficon glyph before its word. */
 .status .label { text-transform: capitalize; }
 .status .label::before {

@@ -313,7 +313,7 @@ func addUserNamespaces(s testServer, n int) (names []string) {
 func TestNamespacesPageListFailures(t *testing.T) {
 	t.Parallel()
 	const (
-		assignmentsProblem = "The assignments of this namespace cannot be read now."
+		assignmentsProblem = "The reservations of this namespace cannot be read now."
 	)
 	for _, extra := range []int{2, 10} {
 		for _, tc := range []struct {
@@ -539,6 +539,11 @@ func TestStatusChip(t *testing.T) {
 		{name: "reserved past its expiry", phase: v1alpha1.PhaseReserved, expires: -time.Minute, expected: chip("error-circle-o", "label label-red", "expired")},
 		{name: "failed", phase: v1alpha1.PhaseFailed, expected: chip("warning-triangle", "label label-red", "Failed")},
 		{name: "lifetime request awaiting approval", phase: v1alpha1.PhaseReserved, request: true, expected: chip("ok", "label label-green", "Reserved")},
+		{name: "lifetime request awaiting approval pending", phase: v1alpha1.PhasePending, request: true, expected: chip("in-progress", "label label-blue", "Pending")},
+		// The order: releasing, failed, expired, queued.
+		{name: "failed and being released", phase: v1alpha1.PhaseFailed, deleting: true, expected: chip("in-progress", "label", "Releasing")},
+		{name: "failed past its expiry", phase: v1alpha1.PhaseFailed, expires: -time.Minute, expected: chip("warning-triangle", "label label-red", "Failed")},
+		{name: "queued without a phase", reason: v1alpha1.ReasonQueued, expected: chip("in-progress", "label label-blue", "Queued")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -574,9 +579,20 @@ func TestStatusChip(t *testing.T) {
 				}
 			}
 
-			api := s.do("GET", "/api/v1/namespaces/team-b/assignments", "alice").Body.String()
-			if strings.Contains(api, `"status`) || strings.Contains(api, "status-") {
-				t.Errorf("the API carries the page's chip: %s", api)
+			var api struct {
+				Assignments []map[string]any `json:"assignments"`
+			}
+			rec := s.do("GET", "/api/v1/namespaces/team-b/assignments", "alice")
+			if err := json.Unmarshal(rec.Body.Bytes(), &api); err != nil || len(api.Assignments) != 1 {
+				t.Fatalf("API: %v %s", err, rec.Body.String())
+			}
+			if _, ok := api.Assignments[0]["name"]; !ok {
+				t.Fatalf("the API reservation has no name: %v", api.Assignments[0])
+			}
+			for _, key := range []string{"Status", "StatusClass", "StatusIcon"} {
+				if _, ok := api.Assignments[0][key]; ok {
+					t.Errorf("the API carries the page's %s: %v", key, api.Assignments[0])
+				}
 			}
 		})
 	}
@@ -595,7 +611,7 @@ func TestAssignmentTitleRow(t *testing.T) {
 	}
 	last := -1
 	for _, part := range []string{
-		`<h4 class="assignment-name">pending</h4>`,
+		`<h4 class="reservation-name">pending</h4>`,
 		`<span class="status status-ok"><span class="label label-green">Reserved</span></span>`,
 		`<span class="label">Ends in 23 h</span>`,
 		`<span class="label">Lifetime</span>`,

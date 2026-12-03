@@ -123,7 +123,8 @@ type AssignmentView struct {
 	EndsIn   string `json:"-"`
 	EndsSoon bool   `json:"-"`
 	// Status is the word of the reservation's status chip, StatusClass its
-	// label colour and StatusIcon its pficon glyph.
+	// label colour and StatusIcon the name of its pficon (in-progress, ok,
+	// error-circle-o, warning-triangle), the suffix of its status- class.
 	Status       string `json:"-"`
 	StatusClass  string `json:"-"`
 	StatusIcon   string `json:"-"`
@@ -586,7 +587,10 @@ func statusChip(phase v1alpha1.GPUReservationPhase, reason string, expired, dele
 		return "New", "label-blue", "in-progress"
 	case phase == v1alpha1.PhaseReserved:
 		return "Reserved", "label-green", "ok"
+	case phase == v1alpha1.PhasePending:
+		return "Pending", "label-blue", "in-progress"
 	}
+	// A phase this portal does not know yet: its own word.
 	return string(phase), "label-blue", "in-progress"
 }
 
@@ -834,7 +838,7 @@ func (s *Server) namespaceView(n listedNamespace, levels levelSettings, cat *poo
 		return v
 	}
 	if reads.reservationsErr[n.Name] != nil {
-		v.Problem = "The assignments of this namespace cannot be read now."
+		v.Problem = "The reservations of this namespace cannot be read now."
 		return v
 	}
 	now := s.now()
