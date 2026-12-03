@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/metricsauth"
 	"github.com/fwissem/opengpuaas/internal/portal/ui"
 )
@@ -134,6 +135,11 @@ type Server struct {
 	// own token (the Namespaces page); nil writes none.
 	patchNamespace NamespacePatcher
 	now            func() time.Time
+	// billing reads the billing records (billing.go); nil without an
+	// application namespace.
+	billing billing.Store
+	// billingRecords caches each month's records (billing.go).
+	billingRecords billingCache
 	pages          map[string]*template.Template
 	static         fs.FS
 	log            *slog.Logger
@@ -184,6 +190,23 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeAdminApprovals:       s.handleAdminApprovalsPage,
 		routeAdminLifetime:        s.handleAdminLifetimeConfirm,
 		routeAdminNamespaces:      s.handleAdminNamespacesPage,
+		// The billing report and its files (decision 16), read only; each
+		// handler checks who may read whose figures (billing.go).
+		routeBilling:                  s.handleBillingPage,
+		routeAdminBilling:             s.handleAdminBillingPage,
+		routeBillingTeam:              s.handleBillingTeam(billingFile{}),
+		routeBillingTeamReportCSV:     s.handleBillingTeam(billingFile{ext: "csv"}),
+		routeBillingTeamReportJSON:    s.handleBillingTeam(billingFile{ext: "json"}),
+		routeBillingTeamIntervalsCSV:  s.handleBillingTeam(billingFile{intervals: true, ext: "csv"}),
+		routeBillingTeamIntervalsJSON: s.handleBillingTeam(billingFile{intervals: true, ext: "json"}),
+		routeBillingOrganisations:     s.handleBillingOrganisations,
+		routeBillingIntervalsCSV:      s.handleBillingIntervals("csv"),
+		routeBillingIntervalsJSON:     s.handleBillingIntervals("json"),
+	}
+	// The billing records, read in the application namespace only, from the
+	// API server (kube reads no cache).
+	if ns := cfg.PolicyParams.Namespace; ns != "" {
+		s.billing = &billing.CRStore{Reader: kube, Namespace: ns, Now: func() time.Time { return s.now() }}
 	}
 	// Every state-changing route, each through s.mutating (s.mutatingAdmin
 	// for the Admin view).
