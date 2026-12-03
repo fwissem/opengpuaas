@@ -50,6 +50,12 @@ spec:
       kind: GPUTeam
       name: gputeams.opengpuaas.io
       version: v1alpha1
+    - description: 'The billing record of one reservation: the intervals it held GPUs
+        and what each was billed as.'
+      displayName: GPU Usage Record
+      kind: GPUUsageRecord
+      name: gpuusagerecords.opengpuaas.io
+      version: v1alpha1
   description: |-
     OpenGPUaaS assigns slices of GPUs to namespaces through Kubernetes
     Dynamic Resource Allocation: users request a GPUReservation, from the portal or

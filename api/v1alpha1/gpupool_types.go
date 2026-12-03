@@ -19,19 +19,25 @@ const (
 	// than once (decision 15: slices shared between teams are MIG slices only).
 	// It is missing while the DeviceClass is.
 	PoolConditionSharingSafe = "SharingSafe"
+	// PoolConditionPricingApplied is false while spec.pricing edits an
+	// entry that is already effective: the edit is ignored, the past keeps
+	// its price.
+	PoolConditionPricingApplied = "PricingApplied"
 )
 
 // Condition reasons of a GPUPool.
 const (
-	PoolReasonDeviceClassFound    = "DeviceClassFound"
-	PoolReasonDeviceClassNotFound = "DeviceClassNotFound"
-	PoolReasonSlicesSeen          = "SlicesSeen"
-	PoolReasonNoDevices           = "NoDevices"
-	PoolReasonInPoolList          = "InPoolList"
-	PoolReasonNotInPoolList       = "NotInPoolList"
-	PoolReasonSharingSafe         = "SharingSafe"
-	PoolReasonDriverConfig        = "DriverConfig"
-	PoolReasonSharedDevices       = "SharedDevices"
+	PoolReasonDeviceClassFound     = "DeviceClassFound"
+	PoolReasonDeviceClassNotFound  = "DeviceClassNotFound"
+	PoolReasonSlicesSeen           = "SlicesSeen"
+	PoolReasonNoDevices            = "NoDevices"
+	PoolReasonInPoolList           = "InPoolList"
+	PoolReasonNotInPoolList        = "NotInPoolList"
+	PoolReasonSharingSafe          = "SharingSafe"
+	PoolReasonDriverConfig         = "DriverConfig"
+	PoolReasonSharedDevices        = "SharedDevices"
+	PoolReasonPricingApplied       = "PricingApplied"
+	PoolReasonAppliedWeightChanged = "AppliedWeightChanged"
 )
 
 // GPUPoolSpec is written by administrators.
@@ -116,7 +122,41 @@ type GPUPoolSpec struct {
 	// +kubebuilder:validation:items:Pattern=`^[^\x00-\x1f\x7f,]+$`
 	WholeCardOnlyCards []string `json:"wholeCardOnlyCards,omitempty"`
 
-	// Hook of a later step, not built: PriceWeights (step 8).
+	// Pricing are the pool's weights, each from its date. An hour is priced
+	// at the weight in force at that hour; see status.appliedPricing.
+	// +optional
+	// +listType=map
+	// +listMapKey=from
+	// +kubebuilder:validation:MaxItems=32
+	Pricing []PriceWeight `json:"pricing,omitempty"`
+}
+
+// PriceWeight prices an hour of the pool from From, in cost units: the
+// product never handles money. At least one of the two costs is set. On a
+// whole-card pool the card weight applies when set, else the GB weight.
+// +kubebuilder:validation:XValidation:rule="has(self.costPerGBHour) || has(self.costPerCardHour)",message="set costPerGBHour, costPerCardHour or both"
+type PriceWeight struct {
+	// From is when the weight applies, RFC 3339 UTC; the portal offers only
+	// midnight UTC of a later day.
+	From metav1.Time `json:"from"`
+	// CostPerGBHour is the cost units of a GiB held for an hour.
+	// +optional
+	// +kubebuilder:validation:MaxLength=16
+	// +kubebuilder:validation:Pattern=`^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$`
+	CostPerGBHour string `json:"costPerGBHour,omitempty"`
+	// CostPerCardHour is the cost units of a whole card held for an hour.
+	// +optional
+	// +kubebuilder:validation:MaxLength=16
+	// +kubebuilder:validation:Pattern=`^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$`
+	CostPerCardHour string `json:"costPerCardHour,omitempty"`
+}
+
+// AppliedPriceWeight is a weight as the controller applied it.
+type AppliedPriceWeight struct {
+	PriceWeight `json:",inline"`
+	// EffectiveFrom is the later of from and the time the controller first
+	// saw the entry, so that a change never rewrites the past.
+	EffectiveFrom metav1.Time `json:"effectiveFrom"`
 }
 
 // PoolMode is how a pool hands out its cards.
@@ -177,7 +217,15 @@ type GPUPoolStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
-	// Conditions: DeviceClassFound, SlicesSeen, Listed, SharingSafe.
+	// AppliedPricing are the weights of spec.pricing as the controller
+	// applied them; an entry is frozen once effective.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=64
+	AppliedPricing []AppliedPriceWeight `json:"appliedPricing,omitempty"`
+
+	// Conditions: DeviceClassFound, SlicesSeen, Listed, SharingSafe,
+	// PricingApplied.
 	// +optional
 	// +listType=map
 	// +listMapKey=type

@@ -141,6 +141,10 @@ type OpenGPUaaSSpec struct {
 	// +optional
 	Idle OpenGPUaaSIdle `json:"idle,omitempty"`
 
+	// Billing sets how long billing records are kept.
+	// +optional
+	Billing OpenGPUaaSBilling `json:"billing,omitempty"`
+
 	// Placement sets how the controller places requests on cards.
 	// +optional
 	Placement OpenGPUaaSPlacement `json:"placement,omitempty"`
@@ -185,6 +189,19 @@ type OpenGPUaaSIdle struct {
 	// +kubebuilder:validation:MaxLength=32
 	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1m') && duration(self) <= duration('720h')",message="idle.threshold must be from 1m to 720h"
 	Threshold *metav1.Duration `json:"threshold,omitempty"`
+}
+
+// OpenGPUaaSBilling sets the billing records.
+type OpenGPUaaSBilling struct {
+	// RetentionMonths is how many months a billing record is kept after the
+	// month of its last interval, from 2 to 120; records of reservations
+	// that still hold GPUs are never deleted. Empty: 13. A lower value
+	// deletes the older records for good. The operator writes it into the
+	// policy parameters (key billingRetentionMonths).
+	// +optional
+	// +kubebuilder:validation:Minimum=2
+	// +kubebuilder:validation:Maximum=120
+	RetentionMonths *int32 `json:"retentionMonths,omitempty"`
 }
 
 // MaxServiceLevels bounds OpenGPUaaS spec.levels (the CRD's MaxItems) and the
