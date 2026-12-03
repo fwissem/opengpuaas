@@ -202,6 +202,11 @@ func setPoolSpec(t *testing.T, pool string, spec map[string]any) {
 			if gp.Spec.Level != "" {
 				restore[k] = gp.Spec.Level
 			}
+		case "maintenance":
+			restore[k] = nil
+			if len(gp.Spec.Maintenance) > 0 {
+				restore[k] = gp.Spec.Maintenance
+			}
 		default:
 			t.Fatalf("setPoolSpec: no restore for spec.%s", k)
 		}
