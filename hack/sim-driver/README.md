@@ -67,7 +67,8 @@ the go-toolset image):
 - `0003-static-mig-layout.patch`: `--mig-layout` / `MIG_LAYOUT`, default empty
   (see "Static MIG").
 
-With no env set the image behaves exactly like upstream. The patches are
+With no env set the image behaves exactly like upstream, but for the versions
+of patch 0005 (see "Driver and CUDA versions"). The patches are
 written against `v0.5.0`; for another version rebase them (the build fails
 rather than guessing).
 
@@ -105,6 +106,19 @@ development layouts:
 | A | 2 | `20Gi,20Gi,20Gi,20Gi` | 20Gi | every device of the model |
 | B | 2 | `40Gi,40Gi;80Gi` | 40Gi, 80Gi (card 2 is one 80Gi slice, not a whole card) | every device of the model |
 | C | 2 | `none` | 80Gi (two whole GPUs) | `type == "gpu"` |
+
+## Driver and CUDA versions
+
+`0005-driver-versions.patch` adds `--driver-version` / `DRIVER_VERSION`
+(default `580.65.06`) and `--cuda-version` / `CUDA_VERSION` (default `13.0`).
+Every device publishes `driverVersion` and `cudaDriverVersion` as version
+attributes, normalised to semantic versions as the NVIDIA DRA driver publishes
+them: `580.65.06` becomes `580.65.6`, `13.0` becomes `13.0.0`. Empty
+`DRIVER_VERSION` keeps upstream's `1.0.0`; empty `CUDA_VERSION` publishes no
+`cudaDriverVersion`. A value that is not one to three dot-separated numbers
+panics at start. Each pool's ConfigMap sets them: pools A and B `580.65.06` /
+`13.0`, pool C `570.172.08` / `12.8`, so the pages show that pools differ.
+Read once at start, like `MIG_LAYOUT`.
 
 ## Add another pool
 
