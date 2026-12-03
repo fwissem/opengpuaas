@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -312,7 +313,7 @@ func addUserNamespaces(s testServer, n int) (names []string) {
 func TestNamespacesPageListFailures(t *testing.T) {
 	t.Parallel()
 	const (
-		assignmentsProblem = "The assignments of this namespace cannot be read now."
+		assignmentsProblem = "The reservations of this namespace cannot be read now."
 	)
 	for _, extra := range []int{2, 10} {
 		for _, tc := range []struct {
@@ -505,6 +506,142 @@ func TestEndsInChip(t *testing.T) {
 				t.Errorf("API expiring = %t, want %t", got.Assignments[0].Expiring, tt.apiExpiring)
 			}
 		})
+	}
+}
+
+// TestStatusChip (step 10d): the title row of each reservation on My
+// namespaces carries one status chip, its word and colour from the phase, the
+// queue and the deletion; an expired one keeps the red "expired" of 10a. A
+// Lifetime request awaiting approval shows its phase like any Timed one
+// (decision 28). The API is unchanged.
+func TestStatusChip(t *testing.T) {
+	t.Parallel()
+	const name = "res"
+	chip := func(icon, class, word string) string {
+		return `<span class="status status-` + icon + `"><span class="` + class + `">` + word + `</span></span>`
+	}
+	tests := []struct {
+		name     string
+		phase    v1alpha1.GPUReservationPhase
+		reason   string // of the Reserved condition
+		expires  time.Duration
+		deleting bool
+		request  bool // a Lifetime request awaiting approval
+		expected string
+	}{
+		{name: "no phase yet", expected: chip("in-progress", "label label-blue", "New")},
+		{name: "pending", phase: v1alpha1.PhasePending, reason: v1alpha1.ReasonWaitingForAllocation, expected: chip("in-progress", "label label-blue", "Pending")},
+		{name: "queued", phase: v1alpha1.PhasePending, reason: v1alpha1.ReasonQueued, expected: chip("in-progress", "label label-blue", "Queued")},
+		{name: "reserved", phase: v1alpha1.PhaseReserved, expected: chip("ok", "label label-green", "Reserved")},
+		{name: "releasing", phase: v1alpha1.PhaseReleasing, expected: chip("in-progress", "label", "Releasing")},
+		{name: "reserved and being released", phase: v1alpha1.PhaseReserved, deleting: true, expected: chip("in-progress", "label", "Releasing")},
+		{name: "expired", phase: v1alpha1.PhaseExpired, expires: -2 * time.Hour, expected: chip("error-circle-o", "label label-red", "expired")},
+		{name: "reserved past its expiry", phase: v1alpha1.PhaseReserved, expires: -time.Minute, expected: chip("error-circle-o", "label label-red", "expired")},
+		{name: "failed", phase: v1alpha1.PhaseFailed, expected: chip("warning-triangle", "label label-red", "Failed")},
+		{name: "lifetime request awaiting approval", phase: v1alpha1.PhaseReserved, request: true, expected: chip("ok", "label label-green", "Reserved")},
+		{name: "lifetime request awaiting approval pending", phase: v1alpha1.PhasePending, request: true, expected: chip("in-progress", "label label-blue", "Pending")},
+		// The order: releasing, failed, expired, queued.
+		{name: "failed and being released", phase: v1alpha1.PhaseFailed, deleting: true, expected: chip("in-progress", "label", "Releasing")},
+		{name: "failed past its expiry", phase: v1alpha1.PhaseFailed, expires: -time.Minute, expected: chip("warning-triangle", "label label-red", "Failed")},
+		{name: "queued without a phase", reason: v1alpha1.ReasonQueued, expected: chip("in-progress", "label label-blue", "Queued")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			now := s.clk.Now()
+			expires := cmp.Or(tt.expires, 5*time.Hour)
+			ga := reservedAssignment("team-b", name, now.Add(-3*time.Hour), now.Add(expires))
+			if tt.request {
+				ga = lifetimeRequest(s, name, nil, v1alpha1.ReasonAwaitingApproval)
+			}
+			ga.Status.Phase = tt.phase
+			if tt.reason != "" {
+				ga.Status.Conditions[0].Status, ga.Status.Conditions[0].Reason = metav1.ConditionFalse, tt.reason
+			}
+			if tt.deleting {
+				ga.DeletionTimestamp = &metav1.Time{Time: now}
+				ga.Finalizers = []string{"opengpuaas.io/release"}
+			}
+			s.kube.put(ga)
+
+			block := assignmentOf(t, s.do("GET", "/namespaces", "alice").Body.String(), "team-b", name)
+			if !strings.Contains(block, tt.expected) {
+				t.Errorf("lacks %s:\n%s", tt.expected, block)
+			}
+			if n := strings.Count(block, `<span class="status `); n != 1 {
+				t.Errorf("%d status chips, want 1", n)
+			}
+			rest := strings.Replace(block, tt.expected, "", 1)
+			for _, old := range []string{"being released</span>", `<span class="label label-blue">` + string(tt.phase) + `</span>`} {
+				if tt.phase != "" && strings.Contains(rest, old) {
+					t.Errorf("the old label %s is still there", old)
+				}
+			}
+
+			var api struct {
+				Assignments []map[string]any `json:"assignments"`
+			}
+			rec := s.do("GET", "/api/v1/namespaces/team-b/assignments", "alice")
+			if err := json.Unmarshal(rec.Body.Bytes(), &api); err != nil || len(api.Assignments) != 1 {
+				t.Fatalf("API: %v %s", err, rec.Body.String())
+			}
+			if _, ok := api.Assignments[0]["name"]; !ok {
+				t.Fatalf("the API reservation has no name: %v", api.Assignments[0])
+			}
+			for _, key := range []string{"Status", "StatusClass", "StatusIcon"} {
+				if _, ok := api.Assignments[0][key]; ok {
+					t.Errorf("the API carries the page's %s: %v", key, api.Assignments[0])
+				}
+			}
+		})
+	}
+}
+
+// TestAssignmentTitleRow (step 10d): the title row reads name (monospace),
+// status chip, "Ends in", kind, Lifetime chip, the muted end date, usage.
+func TestAssignmentTitleRow(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	usageFixture(s)
+	block := assignmentOf(t, namespacesBody(t, s), "team-b", "pending")
+	row, _, ok := strings.Cut(block, "</div>")
+	if !ok {
+		t.Fatalf("no title row:\n%s", block)
+	}
+	last := -1
+	for _, part := range []string{
+		`<h4 class="reservation-name">pending</h4>`,
+		`<span class="status status-ok"><span class="label label-green">Reserved</span></span>`,
+		`<span class="label">Ends in 23 h</span>`,
+		`<span class="label">Lifetime</span>`,
+		`<span class="label label-blue">Lifetime requested, waiting for an administrator</span>`,
+		`<span class="muted">ends `,
+		`<span class="label label-yellow">Idle for 25 h</span>`,
+	} {
+		i := strings.Index(row, part)
+		if i <= last {
+			t.Fatalf("%s at %d, want after %d in the title row:\n%s", part, i, last, row)
+		}
+		last = i
+	}
+}
+
+// TestPodSnippetCopy (step 10d): "Use it in a pod" names its snippet by id
+// and carries a Copy button, hidden until portal.js shows it.
+func TestPodSnippetCopy(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-b", "long", now.Add(-time.Hour), now.Add(23*time.Hour)))
+	block := assignmentOf(t, s.do("GET", "/namespaces", "alice").Body.String(), "team-b", "long")
+	for _, want := range []string{
+		`<pre class="snippet" id="pod-team-b/long">`,
+		`<button type="button" class="btn btn-link" data-copy="pod-team-b/long" hidden>Copy</button>`,
+	} {
+		if !strings.Contains(block, want) {
+			t.Errorf("lacks %s:\n%s", want, block)
+		}
 	}
 }
 
