@@ -38,9 +38,14 @@
 <section class="card" id="pool-{{.Name}}">
   <div class="card-title">
     <h3>{{.Title}}</h3>
+    {{if .MIGBadge}}<span class="label {{.MIGClass}}">{{.MIGBadge}}</span>{{end}}
+    {{if .MIGMismatch}}<span class="label label-red">Closed to new reservations</span>{{end}}
     {{if .Default}}<span class="label">Default pool</span>{{else}}<span class="label label-purple">Not a default pool</span>{{end}}
     {{if not .Enabled}}<span class="label label-orange">Disabled</span>{{end}}
   </div>
+  {{if .MIGMismatch}}<div class="alert alert-danger" role="status">{{.MIGMismatch}}</div>{{end}}
+  {{range .Gone}}<div class="alert alert-warning" role="status">Reservation <code>{{.Holder}}</code>: {{.Message}}</div>
+  {{end}}
   {{if .Problem}}<div class="alert alert-danger" role="status">{{.Problem}}</div>{{else}}
   <table class="table table-compact">
     <thead><tr><th scope="col">Card</th><th scope="col">Memory in use</th><th scope="col" class="num">Devices busy</th><th scope="col">Notes</th></tr></thead>
@@ -57,6 +62,21 @@
     {{end}}
     </tbody>
   </table>
+  {{if .FixedLayout}}
+  <h4>Layout of each card</h4>
+  {{range .Layouts}}
+  <div class="layout">
+    <span class="layout-card">Card #{{.Number}}</span>
+    <ul class="strip" aria-label="Slices of card #{{.Number}}">
+      {{range .Slices}}<li class="slice {{if or .Holder (not .Free)}}slice-held{{else}}slice-free{{end}}"><strong>{{.Memory}}</strong> {{if .Holder}}held by {{.Holder}}{{else if .Free}}free{{else}}in use{{end}}</li>
+      {{end}}
+      {{range .Gone}}<li class="slice slice-gone"><strong>{{.Memory}}, no longer published</strong> held by {{.Holder}}</li>
+      {{end}}
+    </ul>
+  </div>
+  {{end}}
+  {{if .StaticMIG}}<p class="muted">In Static MIG the slice layout is fixed. An administrator changes it outside the portal (MIG Manager or nvidia-smi, then a restart of the driver's GPU plugin).</p>{{end}}
+  {{end}}
   {{end}}
   {{if .Exists}}
   {{if .Changed}}<div class="alert alert-warning" role="status">The settings were changed outside the portal since {{.ChangedSince}} (the object's generation is past the last entry of the trail): the form shows what is set now.</div>{{end}}

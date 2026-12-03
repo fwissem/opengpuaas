@@ -432,6 +432,59 @@ func TestAdminMakeLifetimeRefusesTheAdministratorsOwnReservation(t *testing.T) {
 	}
 }
 
+// TestAdminLifetimeRefusedWhenDeviceNotPublished (decision 26, O8): a
+// reservation whose slice the driver no longer publishes is never made a
+// Lifetime, which would count the gone slice for ever. The queue's Approve
+// and the direct switch's confirmation are disabled with the condition's
+// words; a POST of either is refused (409) and writes nothing; Refuse stays.
+func TestAdminLifetimeRefusedWhenDeviceNotPublished(t *testing.T) {
+	t.Parallel()
+	const gone = "the slice SIM-A-80GB #1, 20 GB slice is no longer published by the driver"
+	notPublished := func(s testServer, ga *v1alpha1.GPUReservation) *v1alpha1.GPUReservation {
+		ga.Status.Conditions = append(ga.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionDevicePublished,
+			Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonDeviceNotPublished, Message: gone})
+		s.kube.put(ga)
+		return s.kube.get(ga.Namespace, ga.Name)
+	}
+	t.Run("approve", func(t *testing.T) {
+		t.Parallel()
+		s := newAdminServer(t)
+		setLifetimeLimit(s, "40Gi")
+		ga := notPublished(s, waitingLifetimeRequest(s, "team-b", "wanted"))
+		body := s.do("GET", "/admin/approvals", "root").Body.String()
+		if f := formTo(t, body, "/admin/approvals/team-b/wanted/approve"); !strings.Contains(f.HTML, "disabled") {
+			t.Errorf("Approve is not disabled: %s", f.HTML)
+		}
+		if !strings.Contains(body, gone) {
+			t.Error("the queue does not say why")
+		}
+		if strings.Contains(formTo(t, body, "/admin/approvals/team-b/wanted/refuse").HTML, "disabled") {
+			t.Error("Refuse is disabled")
+		}
+		rec := s.adminPost(t, "/admin/approvals/team-b/wanted/approve", "root", decisionForm(ga), true)
+		if got := textOf(rec.Body.String()); rec.Code != http.StatusConflict || !strings.Contains(got, gone) || len(s.kube.writes) != 0 {
+			t.Errorf("approve: %d %s, writes %v", rec.Code, got, s.kube.writes)
+		}
+	})
+	t.Run("direct switch", func(t *testing.T) {
+		t.Parallel()
+		s := newAdminServer(t)
+		setLifetimeLimit(s, "40Gi")
+		ga := notPublished(s, idleAssignment(s, "team-b", "plain"))
+		confirm := s.do("GET", "/admin/assignments/team-b/plain/lifetime?uid="+string(ga.UID), "root").Body.String()
+		if f := formTo(t, confirm, "/admin/assignments/team-b/plain/lifetime"); !strings.Contains(f.HTML, "disabled") {
+			t.Errorf("the confirmation is not disabled: %s", f.HTML)
+		}
+		if !strings.Contains(confirm, gone) {
+			t.Error("the confirmation does not say why")
+		}
+		rec := s.adminPost(t, "/admin/assignments/team-b/plain/lifetime", "root", decisionForm(ga), true)
+		if got := textOf(rec.Body.String()); rec.Code != http.StatusConflict || !strings.Contains(got, gone) || len(s.kube.writes) != 0 {
+			t.Errorf("make lifetime: %d %s, writes %v", rec.Code, got, s.kube.writes)
+		}
+	})
+}
+
 func TestApprovalsLinkOnlyForAdministrators(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)

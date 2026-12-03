@@ -2,6 +2,7 @@ package portal
 
 import (
 	"fmt"
+	"html"
 	"net/http"
 	"net/url"
 	"os"
@@ -12,11 +13,13 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -346,7 +349,7 @@ func TestReserveBoxesDisableWhatCannotBeSaved(t *testing.T) {
 		{Number: 1, Attribute: "GPU-1"}, {Number: 2, Attribute: "GPU,2"}, {Number: 3, Attribute: strings.Repeat("g", 65)},
 		{Number: 4, Attribute: "GPU" + string(rune(0x202e)) + "4"}, {Number: 5},
 	}
-	boxes := reserveBoxes(cards, nil)
+	boxes := reserveBoxes(cards, nil, false)
 	if len(boxes) != 4 {
 		t.Fatalf("%d boxes, want 4 (a card with no attribute has none): %+v", len(boxes), boxes)
 	}
@@ -896,5 +899,235 @@ func TestAdminPoolsPageLoadBounded(t *testing.T) {
 	}
 	if lists, gets := s.kube.apiCalls(); lists-lists0 > 3 || gets-gets0 > 1 {
 		t.Errorf("the Pools page made %d lists and %d gets", lists-lists0, gets-gets0)
+	}
+}
+
+// staticSlices is pool-a's driver on static MIG (decision 26): card GPU-0
+// cut 20Gi, 20Gi and 40Gi, card GPU-1 cut as one 80Gi slice. With whole, the
+// two cards are not in MIG mode: one device of type gpu each.
+func staticSlices(whole bool) []resourcev1.ResourceSlice {
+	typed := func(kind, name, memory, card string) resourcev1.Device {
+		d := dev("SIM-A-80GB", name, memory, card)
+		d.Attributes["type"] = resourcev1.DeviceAttribute{StringValue: ptr.To(kind)}
+		return d
+	}
+	devs := []resourcev1.Device{
+		typed("mig", "s-0-0", "20Gi", "GPU-0"), typed("mig", "s-0-1", "20Gi", "GPU-0"), typed("mig", "s-0-2", "40Gi", "GPU-0"),
+		typed("mig", "s-1-0", "80Gi", "GPU-1"),
+	}
+	if whole {
+		devs = []resourcev1.Device{typed("gpu", "gpu-0", "80Gi", "GPU-0"), typed("gpu", "gpu-1", "80Gi", "GPU-1")}
+	}
+	return []resourcev1.ResourceSlice{{
+		ObjectMeta: metav1.ObjectMeta{Name: "node-a-devices"},
+		Spec: resourcev1.ResourceSliceSpec{
+			Driver: driverA, NodeName: ptr.To("node-a"),
+			Pool:    resourcev1.ResourcePool{Name: "node-a", Generation: 1, ResourceSliceCount: 1},
+			Devices: devs,
+		},
+	}}
+}
+
+// poolSection is the section of pool on the Pools page, "" when none.
+func poolSection(body, pool string) string {
+	_, after, ok := strings.Cut(body, `<section class="card" id="pool-`+pool+`">`)
+	if !ok {
+		return ""
+	}
+	section, _, _ := strings.Cut(after, "</section>")
+	return section
+}
+
+// TestPoolsPageShowsFixedLayout (decision 26, design section 5): each pool
+// carries the MIG mode its driver publishes; on static MIG each card shows
+// its fixed layout, slice by slice, free or held by a named reservation, the
+// page says the layout changes only outside the portal, and the whole-card
+// marking is disabled on a MIG card; a pool whose driver disagrees with the
+// setting carries the condition's alert; a reservation whose slice is no
+// longer published is shown on its card with the condition's message.
+func TestPoolsPageShowsFixedLayout(t *testing.T) {
+	t.Parallel()
+	const fixedLine = "In Static MIG the slice layout is fixed. An administrator changes it outside the portal " +
+		"(MIG Manager or nvidia-smi, then a restart of the driver's GPU plugin)."
+	const mismatch = "pool pool-a: the cluster is set to Static MIG but the driver publishes dynamic MIG devices; " +
+		"no new reservation on this pool until an administrator aligns the setting or the driver. Reservations already running are not affected."
+	const gone = "the slice SIM-A-80GB #1, 40 GB slice is no longer published by the driver (an administrator changed the card's layout); " +
+		"the reservation is kept and counted until you delete it; reserve again for a new slice"
+	holder := assignment("one", "pool-a", "node-a", "s-0-0", v1alpha1.PhaseReserved)
+	for _, tc := range []struct {
+		name   string
+		slices []resourcev1.ResourceSlice // pool-a's driver; nil keeps the dynamic fixture
+		setup  func(s testServer)
+		want   []string
+		absent []string
+		// strips are, by card number, what that card's strip of slices holds.
+		strips map[string][]string
+	}{
+		{
+			name:   "static layout, free and held; a card cut as one slice",
+			slices: staticSlices(false),
+			want: []string{
+				"Static MIG", fixedLine,
+				`name="wholeCardOnly" value="GPU-0" disabled>`, `name="wholeCardOnly" value="GPU-1" disabled>`, "a MIG card is never taken whole",
+			},
+			absent: []string{"Dynamic MIG", "Whole cards (no MIG)", "MIGModeMismatch", "no longer published"},
+			strips: map[string][]string{
+				"1": {"<strong>20Gi</strong> held by team-a/one", "<strong>20Gi</strong> free", "<strong>40Gi</strong> free"},
+				"2": {"<strong>80Gi</strong> free"},
+			},
+		},
+		{
+			name:   "a ticked MIG card stays open, to be unticked",
+			slices: staticSlices(false),
+			setup: func(s testServer) {
+				s.kube.gpuPools[0].Spec.WholeCardOnlyCards = []string{"GPU-0"}
+			},
+			want:   []string{`name="wholeCardOnly" value="GPU-0" checked>`, `name="wholeCardOnly" value="GPU-1" disabled>`},
+			absent: []string{`value="GPU-0" checked disabled`},
+		},
+		{
+			name:   "dynamic: the badge, no fixed layout",
+			want:   []string{"Dynamic MIG: Technology Preview", `name="wholeCardOnly" value="GPU-0">`},
+			absent: []string{"Static MIG", fixedLine, "held by", "a MIG card is never taken whole", `class="strip"`},
+		},
+		{
+			name:   "mixed: the badge, no fixed layout",
+			slices: append(staticSlices(false), partitionedCards(driverA, "node-x", "SIM-A-80GB", 1)...),
+			want:   []string{"Static and dynamic MIG at once"},
+			absent: []string{"Static MIG", "Dynamic MIG: Technology Preview", fixedLine, `class="strip"`},
+		},
+		{
+			name:   "whole cards: one whole device per card, the marking open",
+			slices: staticSlices(true),
+			want:   []string{"Whole cards (no MIG)", `name="wholeCardOnly" value="GPU-0">`},
+			absent: []string{"Static MIG", "Dynamic MIG", fixedLine, "a MIG card is never taken whole"},
+			strips: map[string][]string{"1": {"<strong>80Gi</strong> free"}, "2": {"<strong>80Gi</strong> free"}},
+		},
+		{
+			name:   "mismatch: the condition's alert",
+			slices: staticSlices(false),
+			setup: func(s testServer) {
+				s.kube.gpuPools[0].Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionMIGModeMismatch,
+					Status: metav1.ConditionTrue, Reason: v1alpha1.MIGReasonSettingStatic, Message: mismatch}}
+				s.kube.gpuPools[1].Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionMIGModeMismatch,
+					Status: metav1.ConditionFalse, Reason: v1alpha1.MIGReasonAligned, Message: "aligned"}}
+			},
+			want:   []string{"Closed to new reservations", mismatch},
+			absent: []string{"aligned"},
+		},
+		{
+			name:   "a slice no longer published: on its card, with the message",
+			slices: staticSlices(false),
+			setup: func(s testServer) {
+				ga := assignment("gone", "pool-a", "node-a", "s-0-9", v1alpha1.PhaseReserved)
+				ga.Spec.Memory, ga.Status.Card = sliceOf("40Gi"), "GPU-0"
+				ga.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionDevicePublished,
+					Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonDeviceNotPublished, Message: gone}}
+				s.kube.put(&ga)
+			},
+			want:   []string{gone},
+			strips: map[string][]string{"1": {"<strong>40Gi, no longer published</strong> held by team-a/gone"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newWriteServer(t)
+			if tc.slices != nil {
+				s.invr.slices = append(tc.slices, partitionedCards(driverB, "node-b", modelB, 1)...)
+				s.invr.assignments = []v1alpha1.GPUReservation{holder}
+				s.kube.put(holder.DeepCopy())
+			}
+			if tc.setup != nil {
+				tc.setup(s)
+			}
+			rec := s.do("GET", "/admin/pools", "root")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET /admin/pools: %d %s", rec.Code, rec.Body.String())
+			}
+			body := html.UnescapeString(rec.Body.String())
+			section := poolSection(body, "pool-a")
+			if section == "" {
+				t.Fatalf("no section of pool-a:\n%s", mainContent(body))
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(section, want) && !strings.Contains(mainContent(body), want) {
+					t.Errorf("the Pools page lacks %q:\n%s", want, section)
+				}
+			}
+			for _, bad := range tc.absent {
+				if strings.Contains(section, bad) {
+					t.Errorf("the section of pool-a shows %q:\n%s", bad, section)
+				}
+			}
+			for card, wants := range tc.strips {
+				strip := stripOf(section, card)
+				for _, want := range wants {
+					if !strings.Contains(strip, want) {
+						t.Errorf("the strip of card #%s lacks %q:\n%s", card, want, strip)
+					}
+				}
+			}
+		})
+	}
+}
+
+// stripOf is the strip of slices of card #card in a pool's section, "" when none.
+func stripOf(section, card string) string {
+	_, after, ok := strings.Cut(section, `<ul class="strip" aria-label="Slices of card #`+card+`">`)
+	if !ok {
+		return ""
+	}
+	strip, _, _ := strings.Cut(after, "</ul>")
+	return strip
+}
+
+// TestStaticMIGOnTheUserPages: a static layout flags no card as split (its
+// slices are fixed, not carved), and the inventory API never names the mode.
+func TestStaticMIGOnTheUserPages(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	s.invr.slices = append(staticSlices(false), partitionedCards(driverB, "node-b", modelB, 1)...)
+	s.invr.assignments = []v1alpha1.GPUReservation{assignment("one", "pool-a", "node-a", "s-0-0", v1alpha1.PhaseReserved)}
+	if body := s.do("GET", "/inventory", "alice").Body.String(); strings.Contains(body, "with split free memory") {
+		t.Error("a static layout is flagged as split")
+	}
+	rec := s.do("GET", "/api/v1/inventory", "alice")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/inventory: %d", rec.Code)
+	}
+	for _, bad := range []string{"Static", "migMode", "MIGMode", "mismatch"} {
+		if strings.Contains(rec.Body.String(), bad) {
+			t.Errorf("the inventory JSON names %q:\n%s", bad, rec.Body.String())
+		}
+	}
+}
+
+// TestSliceHolder (L6): device names repeat from node to node; a holder is
+// named only on its own resource pool, and one that records none only on
+// its own card.
+func TestSliceHolder(t *testing.T) {
+	t.Parallel()
+	onA := assignment("on-a", "pool-a", "node-a", "s-0-0", v1alpha1.PhaseReserved)
+	onB := assignment("on-b", "pool-a", "node-b", "s-0-0", v1alpha1.PhaseReserved)
+	legacy := assignment("legacy", "pool-a", "", "s-0-0", v1alpha1.PhaseReserved)
+	legacy.Status.Card = "GPU-B"
+	for _, tc := range []struct {
+		name               string
+		card, resourcePool string
+		reservations       []v1alpha1.GPUReservation
+		want               string
+	}{
+		{"own resource pool, first match", "GPU-A", "node-a", []v1alpha1.GPUReservation{onB, onA, legacy}, "team-a/on-a"},
+		{"another node's device of the same name", "GPU-C", "node-c", []v1alpha1.GPUReservation{onA, onB, legacy}, ""},
+		{"legacy on its own card", "GPU-B", "node-b2", []v1alpha1.GPUReservation{legacy}, "team-a/legacy"},
+		{"legacy never on another card", "GPU-A", "node-a2", []v1alpha1.GPUReservation{legacy}, ""},
+		{"a resource-pool match beats a legacy one", "GPU-B", "node-b", []v1alpha1.GPUReservation{legacy, onB}, "team-a/on-b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := sliceHolder("pool-a", tc.card, "s-0-0", tc.resourcePool, tc.reservations); got != tc.want {
+				t.Errorf("holder %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

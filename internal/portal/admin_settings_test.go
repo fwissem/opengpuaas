@@ -568,3 +568,111 @@ func TestSettingsLevelsOverlayWithTheLevelKeyOff(t *testing.T) {
 		t.Errorf("the overlay with the level key off:\n%s", levels)
 	}
 }
+
+// TestSettingsShowsMIGModeAndTPWording (decision 26, design section 5): the
+// Settings page shows the MIG mode in force beside what the pools' drivers
+// publish, read only, with the command and the overlay lines of the mode in
+// force; Dynamic carries the Technology Preview wording word for word; a
+// detection that differs names the pools held back.
+func TestSettingsShowsMIGModeAndTPWording(t *testing.T) {
+	t.Parallel()
+	const tp = "Dynamic MIG: Technology Preview, not for production; needs OpenShift 5.0 or Kubernetes 1.36 or later and the driver's alpha DynamicMIG gate"
+	const held = "pool pool-a: the cluster is set to Static MIG but the driver publishes dynamic MIG devices; no new reservation on this pool until " +
+		"an administrator aligns the setting or the driver. Reservations already running are not affected."
+	for _, tc := range []struct {
+		name         string
+		params       map[string]string
+		detected     string
+		mismatch     string
+		want, absent []string
+	}{
+		{
+			name: "static by default", detected: v1alpha1.MIGModeStatic,
+			want: []string{
+				"MIG mode: Static (detected: Static)",
+				`oc patch opengpuaas cluster --type merge -p '{"spec":{"mig":{"mode":"Static"}}}'`,
+				"migMode: Static\nmigTechnologyPreviewAcknowledged: \"false\"",
+			},
+			absent: []string{tp, "Technology Preview", held},
+		},
+		{
+			name:     "dynamic: the Technology Preview wording",
+			params:   map[string]string{"migMode": "Dynamic", "migTechnologyPreviewAcknowledged": "true"},
+			detected: v1alpha1.MIGModeDynamic,
+			want: []string{
+				"MIG mode: Dynamic (detected: Dynamic)", tp,
+				`oc patch opengpuaas cluster --type merge -p '{"spec":{"mig":{"mode":"Dynamic","technologyPreviewAcknowledged":true}}}'`,
+				"migMode: Dynamic\nmigTechnologyPreviewAcknowledged: \"true\"",
+			},
+		},
+		{
+			name: "detected differs: the pools held back", detected: v1alpha1.MIGModeDynamic, mismatch: held,
+			want:   []string{"MIG mode: Static (detected: Dynamic)", held},
+			absent: []string{tp},
+		},
+		{
+			name:     "dynamic without the acknowledgment is static",
+			params:   map[string]string{"migMode": "Dynamic"},
+			detected: v1alpha1.MIGModeStatic,
+			want:     []string{"MIG mode: Static (detected: Static)", "Static applies"},
+			absent:   []string{tp},
+		},
+		{
+			name:   "no pool has reported yet",
+			want:   []string{"MIG mode: Static (detected: nothing yet)"},
+			absent: []string{tp, held},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newWriteServer(t)
+			for k, v := range tc.params {
+				s.kube.params.Data[k] = v
+			}
+			for i := range s.kube.gpuPools {
+				s.kube.gpuPools[i].Status.MIGMode = tc.detected
+			}
+			if tc.mismatch != "" {
+				s.kube.gpuPools[0].Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionMIGModeMismatch,
+					Status: metav1.ConditionTrue, Reason: v1alpha1.MIGReasonSettingStatic, Message: tc.mismatch}}
+			}
+			body := s.do("GET", "/admin/settings", "root").Body.String()
+			mig := section(t, body, "mig")
+			for _, w := range tc.want {
+				if !strings.Contains(mig, w) {
+					t.Errorf("the MIG mode lacks %q:\n%s", w, mig)
+				}
+			}
+			for _, w := range tc.absent {
+				if strings.Contains(mig, w) {
+					t.Errorf("the MIG mode shows %q:\n%s", w, mig)
+				}
+			}
+			if forms := pageForms(body); len(forms) != 0 {
+				t.Errorf("the Settings page posts to %s: it saves nothing", forms[0].Action)
+			}
+		})
+	}
+	t.Run("unreadable parameters: no mode and no command", func(t *testing.T) {
+		t.Parallel()
+		s := newAdminServer(t)
+		s.srv.cfg.PolicyParams = types.NamespacedName{}
+		mig := section(t, s.do("GET", "/admin/settings", "root").Body.String(), "mig")
+		if strings.Contains(mig, "oc patch") || strings.Contains(mig, "migMode:") || !strings.Contains(mig, "cannot be read now") {
+			t.Errorf("the MIG mode with the parameters unknown:\n%s", mig)
+		}
+	})
+	t.Run("unreadable pools: the mode in force, the detected one not known", func(t *testing.T) {
+		t.Parallel()
+		s := newWriteServer(t)
+		s.failList(&v1alpha1.GPUPoolList{}, errors.New("etcd is down"))
+		rec := s.do("GET", "/admin/settings", "root")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /admin/settings: %d", rec.Code)
+		}
+		mig := section(t, rec.Body.String(), "mig")
+		if !strings.Contains(mig, "MIG mode: Static (detected: not known now)") || strings.Contains(mig, "etcd") {
+			t.Errorf("the MIG mode with the pools unreadable:\n%s", mig)
+		}
+	})
+}

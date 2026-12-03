@@ -529,6 +529,42 @@ func TestAssignPoolSwitchedOff(t *testing.T) {
 	}
 }
 
+// TestAssignRefusesMismatchedPool (decision 26): a pool whose driver
+// disagrees with the cluster's MIG setting (GPUPool condition MIGModeMismatch
+// True) is listed but cannot be chosen, with the condition's message, and a
+// request on it is refused before anything is created; the other pool stays
+// open, and a condition that is False closes nothing.
+func TestAssignRefusesMismatchedPool(t *testing.T) {
+	t.Parallel()
+	const why = "pool pool-a: the cluster is set to Static MIG but the driver publishes dynamic MIG devices; " +
+		"no new reservation on this pool until an administrator aligns the setting or the driver. Reservations already running are not affected."
+	s := newTestServer(t)
+	a, b := gpuPool("pool-a", true, "20Gi", "80Gi"), gpuPool("pool-b", true, "20Gi", "80Gi")
+	a.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionMIGModeMismatch, Status: metav1.ConditionTrue,
+		Reason: v1alpha1.MIGReasonSettingStatic, Message: why}}
+	b.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionMIGModeMismatch, Status: metav1.ConditionFalse,
+		Reason: v1alpha1.MIGReasonAligned, Message: "aligned"}}
+	s.invr.gpuPools = []v1alpha1.GPUPool{a, b}
+	body := html.UnescapeString(s.do("GET", "/assign?namespace=team-b", "alice").Body.String())
+	if !strings.Contains(body, `id="pool-pool-a" name="pool" value="pool-a" disabled>`) || !strings.Contains(body, v1alpha1.ReasonMIGModeMismatch) ||
+		!strings.Contains(body, why) {
+		t.Errorf("pool-a not marked closed by the MIG mode:\n%s", mainContent(body))
+	}
+	if strings.Contains(body, `value="pool-b" disabled>`) {
+		t.Errorf("pool-b, aligned, is closed:\n%s", mainContent(body))
+	}
+	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true)
+	if got := html.UnescapeString(rec.Body.String()); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(got, why) {
+		t.Errorf("request on pool-a: %d\n%s", rec.Code, mainContent(got))
+	}
+	if n := len(s.kube.created); n != 0 {
+		t.Errorf("%d assignments created on a pool closed by the MIG mode", n)
+	}
+	if rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-b", "20Gi", "1h", ""), true); rec.Code != http.StatusSeeOther {
+		t.Errorf("request on pool-b, aligned: %d\n%s", rec.Code, mainContent(rec.Body.String()))
+	}
+}
+
 func TestAssignCreates(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
