@@ -131,7 +131,7 @@ h3 { font-size: 14px; font-weight: 600; margin: 16px 0 8px; }
 .label-green { background: var(--pf-green-50); border-color: var(--pf-green-100); color: var(--pf-green-500); }
 .label-orange { background: var(--pf-orange-50); border-color: var(--pf-orange-100); color: var(--pf-orange-500); }
 .label-purple { background: var(--pf-purple-50); border-color: var(--pf-purple-100); color: var(--pf-purple-500); }
-/* Idle: PatternFly gold. */
+/* Idle, and "Ends in" when little time is left: PatternFly gold. */
 .label-yellow { background: #fdf7e7; border-color: #f9e0a2; color: #795600; }
 
 .label-red { background: var(--pf-red-50); border-color: var(--pf-red-100); color: var(--pf-red-100); }

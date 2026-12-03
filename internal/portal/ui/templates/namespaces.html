@@ -74,7 +74,7 @@
       <span class="label">{{.Kind}}</span>
       {{if .Chip}}<span class="label {{.ChipClass}}">{{.Chip}}</span>{{end}}
       {{if .Lifetime}}<span class="muted">never expires</span>{{else if .ExpiresText}}<span class="muted">ends {{.ExpiresText}}</span>{{end}}
-      {{if .Expired}}<span class="label label-red">expired</span>{{else if .Expiring}}<span class="label label-orange">expiring</span>{{end}}
+      {{if .Expired}}<span class="label label-red">expired</span>{{else if .EndsIn}}<span class="label{{if .EndsSoon}} label-yellow{{end}}">Ends in {{.EndsIn}}</span>{{end}}
       {{if .Deleting}}<span class="label">being released</span>{{end}}
       {{with .Usage}}{{if .Label}}<span class="label{{with .LabelClass}} {{.}}{{end}}">{{.Label}}</span>{{end}}{{end}}
     </div>
