@@ -70,3 +70,11 @@ rules:
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["list", "create"]
+  # Admin view, /admin/namespaces (decision 24): before it sends a label
+  # patch with the administrator's own token, the portal checks that the
+  # policy that fences such a token, and its binding, exist. Get by name
+  # only. The portal itself writes no namespace.
+  - apiGroups: ["admissionregistration.k8s.io"]
+    resources: ["validatingadmissionpolicies", "validatingadmissionpolicybindings"]
+    resourceNames: ["namespace-label-fence"]
+    verbs: ["get"]

@@ -208,7 +208,7 @@ func newInvReader() *invReader {
 		},
 		params: &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "opengpuaas", Name: "opengpuaas-policy-params"},
-			Data:       map[string]string{},
+			Data:       map[string]string{teams.ParamLevels: "default,gold"},
 		},
 		gpuPools: []v1alpha1.GPUPool{reserving(gpuPool("pool-a", true, "20Gi", "80Gi"), "GPU-1", "GPU-9")},
 	}

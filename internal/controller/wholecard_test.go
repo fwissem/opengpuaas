@@ -274,9 +274,9 @@ func TestWholeCardMessages(t *testing.T) {
 	for _, tt := range []struct{ got, want string }{
 		{tooManyCardsMessage("gpu-c", 3, 2), "pool gpu-c has at most 2 cards on one node; 3 cannot be reserved together"},
 		{wholeCardsNoCapacityMessage("gpu-c", 2, 1),
-			"no node has 2 free whole cards of pool gpu-c now; the most free on one node is 1. The request waits until cards are released."},
+			"Pool gpu-c is full, contact the administrator. No node has 2 free whole cards of pool gpu-c now; the most free on one node is 1. The request waits until cards are released."},
 		{wholeCardsNoCapacityMessage("gpu-c", 1, 0),
-			"no node has 1 free whole card of pool gpu-c now; the most free on one node is 0. The request waits until cards are released."},
+			"Pool gpu-c is full, contact the administrator. No node has 1 free whole card of pool gpu-c now; the most free on one node is 0. The request waits until cards are released."},
 		{modeMismatchMessage("gpu-c", true), "pool gpu-c takes whole cards: set spec.cards (1 to 8), not spec.memory"},
 		{modeMismatchMessage("gpu-a", false), "pool gpu-a is sliced: set spec.memory to one of its sizes, not spec.cards"},
 		{requestText(cardsAssignment(0)), "1 whole card"},

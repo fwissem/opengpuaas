@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -78,6 +80,11 @@ type fakeKube struct {
 	updateErr error
 	// writes are the spec writes made, "create GPUTeam/name" or "update GPUPool/name".
 	writes []string
+	// fence and fenceBinding are namespace-label-fence as deploy/base ships
+	// it; fenceMissing makes both absent.
+	fence        *admissionregistrationv1.ValidatingAdmissionPolicy
+	fenceBinding *admissionregistrationv1.ValidatingAdmissionPolicyBinding
+	fenceMissing bool
 }
 
 // newUID returns a UID of the form the API server gives.
@@ -115,6 +122,16 @@ func newFakeKube() *fakeKube {
 			"timedDefault.default": "24h", "timedMaximum.default": "168h",
 			"timedDefault.gold": "12h", "timedMaximum.gold": "12h"},
 	}
+	k.fence = &admissionregistrationv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: fencePolicy},
+		Spec: admissionregistrationv1.ValidatingAdmissionPolicySpec{MatchConstraints: &admissionregistrationv1.MatchResources{
+			ResourceRules: []admissionregistrationv1.NamedRuleWithOperations{{RuleWithOperations: admissionregistrationv1.RuleWithOperations{
+				Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update},
+				Rule:       admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"namespaces"}},
+			}}},
+		}}}
+	k.fenceBinding = &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: fencePolicy},
+		Spec: admissionregistrationv1.ValidatingAdmissionPolicyBindingSpec{PolicyName: fencePolicy,
+			ValidationActions: []admissionregistrationv1.ValidationAction{admissionregistrationv1.Deny}}}
 	return k
 }
 
@@ -158,6 +175,16 @@ func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 		*o = *k.params.DeepCopy()
 	case *v1alpha1.GPUPool, *v1alpha1.GPUTeam:
 		return k.getCluster(key, obj)
+	case *admissionregistrationv1.ValidatingAdmissionPolicy:
+		if k.fenceMissing || k.fence == nil || key.Name != k.fence.Name {
+			return apierrors.NewNotFound(schema.GroupResource{Group: "admissionregistration.k8s.io", Resource: "validatingadmissionpolicies"}, key.Name)
+		}
+		*o = *k.fence.DeepCopy()
+	case *admissionregistrationv1.ValidatingAdmissionPolicyBinding:
+		if k.fenceMissing || k.fenceBinding == nil || key.Name != k.fenceBinding.Name {
+			return apierrors.NewNotFound(schema.GroupResource{Group: "admissionregistration.k8s.io", Resource: "validatingadmissionpolicybindings"}, key.Name)
+		}
+		*o = *k.fenceBinding.DeepCopy()
 	case *v1alpha1.GPUReservation:
 		a, ok := k.assignments[key.Namespace+"/"+key.Name]
 		if !ok {
@@ -423,7 +450,8 @@ func TestAssignFormOffersTheTeamsPools(t *testing.T) {
 	}
 	body = s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
 	// The published sizes, with the inventory's free counts.
-	for _, want := range []string{`<option value="20Gi" selected>20Gi (`, `<option value="80Gi">80Gi (`, `name="csrf_token" value="`, `action="/assign"`, `value="24h"`, "at most 168h"} {
+	// 7k5: the duration in days, the level's default (24h) and maximum (168h).
+	for _, want := range []string{`<option value="20Gi" selected>20Gi (`, `<option value="80Gi">80Gi (`, `name="csrf_token" value="`, `action="/assign"`, `name="days" value="1"`, "at most 7 days"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("form lacks %q", want)
 		}
@@ -519,8 +547,9 @@ func TestAssignCreates(t *testing.T) {
 		t.Errorf("labels %v annotations %v", ga.Labels, ga.Annotations)
 	}
 
-	// An empty name is generated.
-	rec = s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "80Gi", "24h", ""), true)
+	// An empty name is generated. (7k5: 20Gi, not 80Gi: the fixture has no
+	// free 80Gi device, and a full size is now refused at once.)
+	rec = s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "24h", ""), true)
 	if rec.Code != http.StatusSeeOther || len(s.kube.created) != 2 {
 		t.Fatalf("POST /assign without a name: %d %s", rec.Code, rec.Body.String())
 	}
@@ -645,6 +674,28 @@ func TestAssignWholeCardsQuota(t *testing.T) {
 	}
 }
 
+// TestAssignWholeCardsPoolFull (7k5, O14): on a whole-card pool, more cards
+// than are free together on one node are answered at once, 409, with the
+// pool-full sentence, and nothing is created; as many as are free go through.
+func TestAssignWholeCardsPoolFull(t *testing.T) {
+	t.Parallel()
+	s := wholeCardServer(t)
+	s.invr.mu.Lock()
+	s.invr.assignments = append(s.invr.assignments, assignment("held", "pool-a", "node-a", "card-0-full", v1alpha1.PhaseReserved))
+	s.invr.mu.Unlock()
+	if body := mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()); !strings.Contains(body, "1 free together on one node now") {
+		t.Fatalf("one card held, the form does not say 1 free:\n%s", body)
+	}
+	want := fmt.Sprintf(pools.FullMessage, "pool-a")
+	rec := s.postForm(t, routeAssign, "alice", cardsForm("team-b", "pool-a", "2", "1h"), true)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `<div class="alert alert-danger" role="alert">`+want+`</div>`) || len(s.kube.created) != 0 {
+		t.Errorf("two cards with one free: %d (created %d) %s", rec.Code, len(s.kube.created), textOf(mainContent(rec.Body.String())))
+	}
+	if rec := s.postForm(t, routeAssign, "alice", cardsForm("team-b", "pool-a", "1", "1h"), true); rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 {
+		t.Errorf("one card with one free: %d %s", rec.Code, textOf(mainContent(rec.Body.String())))
+	}
+}
+
 // TestAssignLevelKeyValidated (review code-review 7, Go L4): the level is
 // read under a validated level key; one equal to the team key is refused,
 // so a team value that happens to name a level gives no level.
@@ -674,6 +725,116 @@ func TestAssignLevelMaximum(t *testing.T) {
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "13h", ""), true)
 	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "exceeds the maximum of level gold (12h") {
 		t.Fatalf("13h in a 12h level: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// daysForm is an Assign request in whole days, as the form posts it.
+func daysForm(ns, pool, size, days string) url.Values {
+	return url.Values{fieldNamespace: {ns}, fieldPool: {pool}, fieldSize: {size}, fieldDays: {days}}
+}
+
+// TestAssignDaysFromTheLevel (7k5): the duration is asked in whole days, the
+// level's default proposed and its maximum the bound; the server checks the
+// maximum again in the policy's words.
+func TestAssignDaysFromTheLevel(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	s.kube.mu.Lock()
+	s.kube.params.Data["timedDefault.default"], s.kube.params.Data["timedMaximum.default"] = "72h", "720h"
+	s.kube.mu.Unlock()
+	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
+	for _, want := range []string{`name="days" value="3" min="1" max="30"`, "the default is 3 days; at most 30 days"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the form lacks %q:\n%s", want, textOf(mainContent(body)))
+		}
+	}
+	for name, tt := range map[string]struct {
+		days string
+		code int
+		text string
+	}{
+		"zero":         {"0", 422, "enter a whole number of days, at least 1."},
+		"not a number": {"3d", 422, "enter a whole number of days, at least 1."},
+		"over":         {"31", 422, "spec.duration 744h exceeds the maximum of level default (720h; the default is 72h): request at most 720h in total."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// serial: one server, checked after the rows
+			rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-a", "20Gi", tt.days), true)
+			if rec.Code != tt.code || !strings.Contains(html.UnescapeString(rec.Body.String()), tt.text) {
+				t.Errorf("code %d, want %d with %q: %s", rec.Code, tt.code, tt.text, textOf(mainContent(rec.Body.String())))
+			}
+		})
+	}
+	if len(s.kube.created) != 0 {
+		t.Fatalf("a refused request created %d objects", len(s.kube.created))
+	}
+	if rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-a", "20Gi", "2"), true); rec.Code != http.StatusSeeOther ||
+		len(s.kube.created) != 1 || s.kube.created[0].Spec.Duration.Duration != 48*time.Hour {
+		t.Fatalf("2 days: %d %s", rec.Code, textOf(rec.Body.String()))
+	}
+}
+
+// TestAssignLifetimeBox (7k5): the form offers Request Lifetime with the
+// team's lifetime limit in the pool; checked, the request is kind Lifetime
+// and never carries an approval.
+func TestAssignLifetimeBox(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	body := textOf(mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()))
+	want := "never expires once an administrator approves it; runs as Timed until then; the team's lifetime limit in this pool: 0 of 0, an administrator must choose one"
+	if !strings.Contains(body, "Request Lifetime") || !strings.Contains(body, want) {
+		t.Errorf("the form lacks the Lifetime box %q:\n%s", want, body)
+	}
+	// A fresh server: the inventory's snapshot is cached.
+	limited := newTestServer(t)
+	setPoolSpec(limited, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { q := qty("40Gi"); sp.LifetimeLimit = &q })
+	if body := textOf(mainContent(limited.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())); !strings.Contains(body, "lifetime limit in this pool: 0 of 40Gi") ||
+		strings.Contains(body, "must choose one") {
+		t.Errorf("with a limit of 40Gi:\n%s", body)
+	}
+	form := daysForm("team-b", "pool-a", "20Gi", "1")
+	form.Set(fieldLifetime, "yes")
+	if rec := s.postForm(t, routeAssign, "alice", form, true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("POST with the box: %d %s", rec.Code, textOf(rec.Body.String()))
+	}
+	if rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-a", "20Gi", "1"), true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("POST without the box: %d %s", rec.Code, textOf(rec.Body.String()))
+	}
+	if len(s.kube.created) != 2 {
+		t.Fatalf("created %d", len(s.kube.created))
+	}
+	if got := s.kube.created[0].Spec; got.Kind != v1alpha1.KindLifetime || got.Approval != nil || got.Duration.Duration != 24*time.Hour {
+		t.Errorf("with the box: %+v", got)
+	}
+	if got := s.kube.created[1].Spec; got.Kind == v1alpha1.KindLifetime || got.Approval != nil {
+		t.Errorf("without the box: %+v", got)
+	}
+}
+
+// TestPortalPoolFullMessage (7k5, O14): a request of a size the inventory
+// shows no free device of is answered at once, 409, with exactly the
+// sentence the controller's NoCapacity message begins with; nothing is
+// created.
+func TestPortalPoolFullMessage(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	// Every 20Gi device of pool-b's one card is taken (part 2 by the fixture).
+	s.invr.mu.Lock()
+	for _, j := range []int{0, 1, 3} {
+		s.invr.assignments = append(s.invr.assignments, assignment(fmt.Sprintf("b-%d", j), "pool-b", "node-b", fmt.Sprintf("card-0-part-%d", j), v1alpha1.PhaseReserved))
+	}
+	s.invr.mu.Unlock()
+	rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-b", "20Gi", "1"), true)
+	want := "Pool pool-b is full, contact the administrator."
+	if got := fmt.Sprintf(pools.FullMessage, "pool-b"); got != want {
+		t.Errorf("pools.FullMessage gives %q, want %q", got, want)
+	}
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `<div class="alert alert-danger" role="alert">`+want+`</div>`) || len(s.kube.created) != 0 {
+		t.Errorf("POST: %d (created %d) %s", rec.Code, len(s.kube.created), textOf(mainContent(rec.Body.String())))
+	}
+	// A size with a free device still goes through.
+	if rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-a", "20Gi", "1"), true); rec.Code != http.StatusSeeOther {
+		t.Errorf("a free size: %d %s", rec.Code, textOf(rec.Body.String()))
 	}
 }
 
@@ -780,9 +941,9 @@ func TestNamespacesPage(t *testing.T) {
 		"Unless they stop first, the controller stops them on " + stopAt.UTC().Format("2006-01-02 15:04 UTC"),
 		"<dt>Pods stopped on</dt><dd>" + stopAt.UTC().Format("2006-01-02 15:04 UTC") + "</dd>",
 		`href="/namespaces/team-b/assignments/long/release?uid=` + string(s.kube.get("team-b", "long").UID) + `"`,
-		`action="/namespaces/team-b/assignments/long/renew"`, `name="generation" value="1"`,
+		`action="/namespaces/team-b/assignments/long/extend"`, `name="generation" value="1"`,
 		`action="/namespaces/team-b/assignments/idle/release"`, `name="uid" value="` + string(s.kube.get("team-b", "idle").UID) + `"`,
-		`action="/namespaces/team-b/assignments/old/renew"`,
+		`action="/namespaces/team-b/assignments/old/extend"`,
 		"GPU access withdrawn: no team label; runs until " + idle.Status.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC") + ", cannot be renewed",
 		"claim is reserved &lt;b&gt;x&lt;/b&gt;",
 		"pool-a", "open, default pool",
@@ -794,8 +955,8 @@ func TestNamespacesPage(t *testing.T) {
 		}
 	}
 	// No renewal without team access; the release stays.
-	if strings.Contains(body, `action="/namespaces/team-b/assignments/idle/renew"`) {
-		t.Error("Renew offered for an assignment that lost its team access")
+	if strings.Contains(body, `action="/namespaces/team-b/assignments/idle/extend"`) {
+		t.Error("Extend offered for an assignment that lost its team access")
 	}
 	// team-c is read only: its assignment has no button; team-a is not hers.
 	if strings.Contains(body, "/namespaces/team-c/assignments/theirs/") {
@@ -1089,6 +1250,318 @@ func TestRenew(t *testing.T) {
 	}
 }
 
+func extendForm(a *v1alpha1.GPUReservation, days string) url.Values {
+	return url.Values{fieldUID: {string(a.UID)}, fieldGeneration: {strconv.FormatInt(a.Generation, 10)}, fieldDays: {days}}
+}
+
+// TestExtendStopsAtMaximum (7k5): My namespaces offers Extend, whole days
+// added to the duration, bounded by the creation plus the level's maximum;
+// the server checks again with the policy's words (reservation.Admit), and
+// a stale version is refused.
+func TestExtendStopsAtMaximum(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	long := idleAssignment(s, "team-b", "long") // 24h of level default's 168h
+	block := assignmentOf(t, namespacesBody(t, s), "team-b", "long")
+	bound := long.CreationTimestamp.Add(168 * time.Hour).UTC().Format("2006-01-02 15:04 UTC")
+	for _, want := range []string{`action="/namespaces/team-b/assignments/long/extend"`, `name="days"`, `max="6"`,
+		"at most " + bound + " (7 days in total at level default)"} {
+		if !strings.Contains(block, want) {
+			t.Errorf("the Extend form lacks %q:\n%s", want, block)
+		}
+	}
+	if strings.Contains(block, "/renew") {
+		t.Error("My namespaces still offers Renew")
+	}
+	path := "/namespaces/team-b/assignments/long/extend"
+	for name, tt := range map[string]struct {
+		form url.Values
+		code int
+		text string
+	}{
+		"zero days":       {extendForm(long, "0"), 422, "enter a whole number of days, at least 1."},
+		"not a number":    {extendForm(long, "two"), 422, "enter a whole number of days, at least 1."},
+		"past the bound":  {extendForm(long, "7"), 422, "spec.duration 192h exceeds the maximum of level default (168h; the default is 24h): request at most 168h in total."},
+		"no version":      {url.Values{fieldDays: {"1"}}, 422, "open the page again"},
+		"stale version":   {extendForm(&v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{UID: long.UID, Generation: 9}}, "1"), 409, changedMessage},
+		"read-only space": {extendForm(long, "1"), 403, "not allowed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// serial: one server, checked after the rows
+			p := path
+			if name == "read-only space" {
+				p = "/namespaces/team-c/assignments/long/extend"
+			}
+			rec := s.postForm(t, p, "alice", tt.form, true)
+			if rec.Code != tt.code || !strings.Contains(html.UnescapeString(rec.Body.String()), tt.text) {
+				t.Errorf("code %d, want %d with %q: %s", rec.Code, tt.code, tt.text, textOf(rec.Body.String()))
+			}
+		})
+	}
+	if len(s.kube.patches) != 0 {
+		t.Fatalf("a refused extension patched: %v", s.kube.patches)
+	}
+	rec := s.postForm(t, path, "alice", extendForm(long, "2"), true)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/namespaces#team-b/long" {
+		t.Fatalf("extend: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(s.kube.patches) != 1 || !strings.Contains(s.kube.patches[0], `"duration":"72h0m0s"`) || !strings.Contains(s.kube.patches[0], `"resourceVersion":"1"`) ||
+		strings.Contains(s.kube.patches[0], "kind") || strings.Contains(s.kube.patches[0], "approval") {
+		t.Fatalf("patches %v", s.kube.patches)
+	}
+	if !s.sar.asked("patch", "team-b", "long") {
+		t.Error("no fresh access review of patch gpureservations named long")
+	}
+	// Now 72h: 4 more days reach the maximum, 5 pass it.
+	if block := assignmentOf(t, namespacesBody(t, s), "team-b", "long"); !strings.Contains(block, `max="4"`) {
+		t.Errorf("after 2 days the form does not stop at 4:\n%s", block)
+	}
+}
+
+// TestExtendExpired (7k5 review, Go M1, code-review 5): an expired
+// reservation (a) proposes the days that bring its end past now plus the
+// level's default, from that minimum; (b) fewer days are refused, 422, and
+// nothing changes; (c) one the maximum cannot bring past now offers no
+// Extend.
+func TestExtendExpired(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	late := reservedAssignment("team-b", "late", now.Add(-48*time.Hour), now.Add(-24*time.Hour)) // ended a day ago
+	late.Status.Phase, late.Status.Consumers = v1alpha1.PhaseExpired, nil
+	s.kube.put(late)
+	gone := reservedAssignment("team-b", "gone", now.Add(-170*time.Hour), now.Add(-146*time.Hour)) // created + 168h is past
+	gone.Status.Phase, gone.Status.Consumers = v1alpha1.PhaseExpired, nil
+	s.kube.put(gone)
+	body := namespacesBody(t, s)
+	if block := assignmentOf(t, body, "team-b", "late"); !strings.Contains(block, `name="days" value="3" min="2" max="6"`) {
+		t.Errorf("(a) the form does not propose 2 days to reach now plus the default day:\n%s", block)
+	}
+	if block := assignmentOf(t, body, "team-b", "gone"); strings.Contains(block, "/extend") {
+		t.Errorf("(c) Extend offered although the maximum ends in the past:\n%s", block)
+	}
+	path := "/namespaces/team-b/assignments/late/extend"
+	rec := s.postForm(t, path, "alice", extendForm(s.kube.get("team-b", "late"), "1"), true)
+	if want := "Even with 1 more day it would have ended already: add at least 2 days."; rec.Code != http.StatusUnprocessableEntity ||
+		!strings.Contains(textOf(rec.Body.String()), want) || len(s.kube.patches) != 0 {
+		t.Errorf("(b) 1 day: %d %s (patches %d)", rec.Code, textOf(rec.Body.String()), len(s.kube.patches))
+	}
+	if rec := s.postForm(t, path, "alice", extendForm(s.kube.get("team-b", "late"), "2"), true); rec.Code != http.StatusSeeOther {
+		t.Errorf("2 days: %d %s", rec.Code, textOf(rec.Body.String()))
+	}
+}
+
+// TestExtendUnreadableSettings (7k5 review, code-review 4): an extension
+// while the service levels cannot be read answers 503, not "no level".
+func TestExtendUnreadableSettings(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	long := idleAssignment(s, "team-b", "long")
+	s.kube.mu.Lock()
+	s.kube.params.Data[teams.ParamLevels] = ""
+	s.kube.mu.Unlock()
+	rec := s.postForm(t, "/namespaces/team-b/assignments/long/extend", "alice", extendForm(long, "1"), true)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(textOf(rec.Body.String()), textLevelsUnreadable) || len(s.kube.patches) != 0 {
+		t.Errorf("extend: %d %s", rec.Code, textOf(rec.Body.String()))
+	}
+}
+
+// TestLoweredMaximumKeepsAdminRenew (7k5 review, code-review 6): above a
+// lowered maximum the Admin view keeps Renew, so an administrator can
+// shorten; an active Lifetime, which never expires, shows no such banner.
+func TestLoweredMaximumKeepsAdminRenew(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	s.kube.mu.Lock()
+	s.kube.namespaces["team-b"].Labels[teams.DefaultLevelKey] = "gold" // at most 12h
+	s.kube.mu.Unlock()
+	s.kube.put(reservedAssignment("team-b", "over", now.Add(-time.Hour), now.Add(19*time.Hour))) // 20h
+	if body := s.do("GET", "/admin", "root").Body.String(); !strings.Contains(body, `action="/admin/assignments/team-b/over/renew"`) {
+		t.Errorf("the Admin view hides Renew above a lowered maximum:\n%s", textOf(mainContent(body)))
+	}
+	if rec := s.adminPost(t, "/admin/assignments/team-b/over/renew", "root", renewForm(s.kube.get("team-b", "over"), "10h"), true); rec.Code != http.StatusSeeOther {
+		t.Errorf("shortening to 10h: %d %s", rec.Code, textOf(rec.Body.String()))
+	}
+	active := lifetimeRequest(s, "active", &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "admin"}, v1alpha1.ReasonLifetimeActive)
+	s.kube.put(active) // 24h, above gold's 12h
+	if block := assignmentOf(t, s.do("GET", "/namespaces", "alice").Body.String(), "team-b", "active"); strings.Contains(block, "was lowered") {
+		t.Errorf("an active Lifetime shows the lowered-maximum banner:\n%s", block)
+	}
+}
+
+// TestRenewRouteRefusesLikeExtend (7k5 review, security L1): the user's
+// kept renew route refuses an active Lifetime and a DurationAllowed False
+// reservation, as Extend does.
+func TestRenewRouteRefusesLikeExtend(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	s.kube.put(lifetimeRequest(s, "active", &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "admin"}, v1alpha1.ReasonLifetimeActive))
+	lowered := reservedAssignment("team-b", "lowered", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(23*time.Hour))
+	lowered.Status.Conditions = append(lowered.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionDurationAllowed, Status: metav1.ConditionFalse,
+		Reason: v1alpha1.ReasonMaximumLowered, Message: "keeps its end date"})
+	s.kube.put(lowered)
+	for _, name := range []string{"active", "lowered"} {
+		rec := s.postForm(t, "/namespaces/team-b/assignments/"+name+"/renew", "alice", renewForm(s.kube.get("team-b", name), "30h"), true)
+		if rec.Code != http.StatusConflict {
+			t.Errorf("renew %s: %d %s", name, rec.Code, textOf(rec.Body.String()))
+		}
+	}
+	if len(s.kube.patches) != 0 {
+		t.Fatalf("a refused renewal patched: %v", s.kube.patches)
+	}
+}
+
+// TestControllerWordsEscaped (7k5 review, security L3): the controller's
+// words shown with the "not active yet" chip and a DurationAllowed False
+// banner are escaped, and the page names no administrator.
+func TestControllerWordsEscaped(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	held := lifetimeRequest(s, "held", &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "boss-admin"}, v1alpha1.ReasonNotRenewable)
+	held.Status.Conditions[len(held.Status.Conditions)-1].Message = "approved: <script>alert(1)</script>"
+	s.kube.put(held)
+	lowered := reservedAssignment("team-b", "lowered", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(23*time.Hour))
+	lowered.Status.Conditions = append(lowered.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionDurationAllowed, Status: metav1.ConditionFalse,
+		Reason: v1alpha1.ReasonMaximumLowered, Message: "lowered <img src=x>"})
+	s.kube.put(lowered)
+	body := namespacesBody(t, s)
+	for _, want := range []string{"Approved, not active yet", "approved: &lt;script&gt;alert(1)&lt;/script&gt;", "lowered &lt;img src=x&gt;"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+	for _, bad := range []string{"<script>alert", "<img src=x>", "boss-admin"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("the page contains %q", bad)
+		}
+	}
+}
+
+// TestExtendHidden (7k5): no Extend for an active Lifetime (it never
+// expires) nor while DurationAllowed is False (its banner says why); a POST
+// by hand is refused.
+func TestExtendHidden(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	active := lifetimeRequest(s, "active", &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "admin"}, v1alpha1.ReasonLifetimeActive)
+	s.kube.put(active)
+	lowered := reservedAssignment("team-b", "lowered", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(23*time.Hour))
+	lowered.Status.Conditions = append(lowered.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionDurationAllowed, Status: metav1.ConditionFalse,
+		Reason: v1alpha1.ReasonMaximumLowered, Message: "keeps its end date; the maximum of level default is now 15 days, so it cannot be extended"})
+	s.kube.put(lowered)
+	body := namespacesBody(t, s)
+	for _, name := range []string{"active", "lowered"} {
+		if strings.Contains(assignmentOf(t, body, "team-b", name), "/extend") {
+			t.Errorf("Extend offered for %s", name)
+		}
+	}
+	if !strings.Contains(assignmentOf(t, body, "team-b", "lowered"), "the maximum of level default is now 15 days, so it cannot be extended") {
+		t.Error("no banner for DurationAllowed False")
+	}
+	for _, name := range []string{"active", "lowered"} {
+		rec := s.postForm(t, "/namespaces/team-b/assignments/"+name+"/extend", "alice", extendForm(s.kube.get("team-b", name), "1"), true)
+		if rec.Code != http.StatusConflict {
+			t.Errorf("POST extend %s: %d %s", name, rec.Code, textOf(rec.Body.String()))
+		}
+	}
+	if len(s.kube.patches) != 0 {
+		t.Fatalf("a refused extension patched: %v", s.kube.patches)
+	}
+}
+
+func lifetimeForm(a *v1alpha1.GPUReservation) url.Values {
+	return url.Values{fieldUID: {string(a.UID)}, fieldGeneration: {strconv.FormatInt(a.Generation, 10)}}
+}
+
+// TestRequestLifetimeAfterAStatusWrite (7k5 review, code-review 3): the
+// controller wrote the status since the page was shown (resourceVersion
+// moved, generation not): the request goes through, with the update's
+// optimistic lock on the version read.
+func TestRequestLifetimeAfterAStatusWrite(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	seen := idleAssignment(s, "team-b", "long")
+	status := seen.DeepCopy()
+	status.ResourceVersion = "5"
+	status.Status.Consumers = []string{"pod-1"}
+	s.kube.put(status)
+	rec := s.postForm(t, "/namespaces/team-b/assignments/long/lifetime", "alice", lifetimeForm(seen), true)
+	if rec.Code != http.StatusSeeOther || len(s.kube.writes) != 1 {
+		t.Fatalf("request after a status write: %d %s (writes %v)", rec.Code, textOf(rec.Body.String()), s.kube.writes)
+	}
+}
+
+// TestRequestLifetime (7k5): a Timed reservation offers Request Lifetime; the
+// POST checks update gpureservations afresh, applies to the object and the
+// version the page showed (uid, resourceVersion: 409 when stale) and writes
+// kind Lifetime, never an approval. A Lifetime request offers it no more.
+func TestRequestLifetime(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	long := idleAssignment(s, "team-b", "long")
+	path := "/namespaces/team-b/assignments/long/lifetime"
+	block := assignmentOf(t, namespacesBody(t, s), "team-b", "long")
+	for _, want := range []string{`action="` + path + `"`, `name="uid" value="` + string(long.UID) + `"`, `name="generation" value="1"`, "Request Lifetime"} {
+		if !strings.Contains(block, want) {
+			t.Errorf("the Request Lifetime form lacks %q:\n%s", want, block)
+		}
+	}
+	stale := long.DeepCopy()
+	stale.Generation = 9
+	for name, tt := range map[string]struct {
+		path string
+		form url.Values
+		code int
+	}{
+		"no version":          {path, url.Values{fieldUID: {string(long.UID)}}, 422},
+		"stale version":       {path, lifetimeForm(stale), 409},
+		"another object":      {path, lifetimeForm(&v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{UID: "00000000-0000-4000-8000-000000000999", Generation: 1}}), 409},
+		"read-only namespace": {"/namespaces/team-c/assignments/long/lifetime", lifetimeForm(long), 403},
+		"missing":             {"/namespaces/team-b/assignments/nope/lifetime", lifetimeForm(long), 404},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// serial: one server, checked after the rows
+			if rec := s.postForm(t, tt.path, "alice", tt.form, true); rec.Code != tt.code {
+				t.Errorf("code %d, want %d: %s", rec.Code, tt.code, textOf(rec.Body.String()))
+			}
+		})
+	}
+	if len(s.kube.writes) != 0 {
+		t.Fatalf("a refused request wrote: %v", s.kube.writes)
+	}
+	rec := s.postForm(t, path, "alice", lifetimeForm(long), true)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/namespaces#team-b/long" {
+		t.Fatalf("request Lifetime: %d %s", rec.Code, textOf(rec.Body.String()))
+	}
+	got := s.kube.get("team-b", "long")
+	if got.Spec.Kind != v1alpha1.KindLifetime || got.Spec.Approval != nil || got.Spec.Duration.Duration != long.Spec.Duration.Duration {
+		t.Errorf("spec after the request: %+v", got.Spec)
+	}
+	if !s.sar.asked("update", "team-b", "long") {
+		t.Error("no fresh access review of update gpureservations named long")
+	}
+	// Requested: the form is gone and a second POST is refused.
+	if block := assignmentOf(t, namespacesBody(t, s), "team-b", "long"); strings.Contains(block, path) {
+		t.Errorf("Request Lifetime offered on a Lifetime request:\n%s", block)
+	}
+	if rec := s.postForm(t, path, "alice", lifetimeForm(got), true); rec.Code != http.StatusConflict || len(s.kube.writes) != 1 {
+		t.Errorf("second request: %d (writes %v)", rec.Code, s.kube.writes)
+	}
+}
+
+// TestRequestLifetimeNeedsUpdate (7k5): patch gpureservations, without
+// update, is not enough to request a Lifetime.
+func TestRequestLifetimeNeedsUpdate(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	long := idleAssignment(s, "team-b", "long")
+	s.sar.revoke(rule{"group:team-b-devs", "update", auth.APIGroup, "gpureservations", "", "team-b"})
+	if rec := s.postForm(t, "/namespaces/team-b/assignments/long/lifetime", "alice", lifetimeForm(long), true); rec.Code != http.StatusForbidden || len(s.kube.writes) != 0 {
+		t.Errorf("without update: %d (writes %v)", rec.Code, s.kube.writes)
+	}
+}
+
 // TestRenewAfterAStatusWrite: the controller wrote the status since the
 // page was shown (resourceVersion moved, generation not): the renewal goes
 // through, with the optimistic lock on the version read.
@@ -1200,6 +1673,9 @@ func TestWritesNeedTheExactRight(t *testing.T) {
 		"renew without patch gpureservations": {podsOnly, func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 			return s.postForm(t, "/namespaces/team-b/assignments/long/renew", "alice", renewForm(s.kube.get("team-b", "long"), "48h"), true)
 		}},
+		"extend without patch gpureservations": {podsOnly, func(t *testing.T, s testServer) *httptest.ResponseRecorder {
+			return s.postForm(t, "/namespaces/team-b/assignments/long/extend", "alice", extendForm(s.kube.get("team-b", "long"), "1"), true)
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1302,6 +1778,8 @@ func TestFormRoutes(t *testing.T) {
 	}{
 		{"PUT", "/namespaces/team-b/assignments/x/release", 405, "GET, HEAD, POST"},
 		{"GET", "/namespaces/team-b/assignments/x/renew", 405, "POST"},
+		{"GET", "/namespaces/team-b/assignments/x/extend", 405, "POST"},
+		{"GET", "/namespaces/team-b/assignments/x/lifetime", 405, "POST"},
 		{"PUT", "/assign", 405, "GET, HEAD, POST"},
 		{"POST", "/namespaces", 405, "GET, HEAD"},
 		{"GET", "/namespaces/team-b/assignments//release", 404, ""},

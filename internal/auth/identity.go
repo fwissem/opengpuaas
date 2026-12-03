@@ -33,9 +33,16 @@ const (
 	// name. It is only compared with the token's user, never trusted.
 	DefaultUserHeader = "X-Forwarded-User"
 
+	// LabelerRole is the ClusterRole a portal token is scoped to besides the
+	// identity and access checks (decision 24): get and patch on namespaces,
+	// bound to nobody, so the token can do no more than that, and only where
+	// the user's own RBAC already allows it.
+	LabelerRole = "opengpuaas-namespace-labeler"
+
 	// DefaultRequiredScopes are the scopes the proxy asks for: the identity
-	// and access checks only.
-	DefaultRequiredScopes = "user:info,user:check-access"
+	// and access checks, and the labeler role scope with which an
+	// administrator sets a namespace's labels from the portal.
+	DefaultRequiredScopes = "user:info,user:check-access,role:" + LabelerRole + ":*"
 
 	// GroupAuthenticated is the group every authenticated user belongs to.
 	GroupAuthenticated = "system:authenticated"
@@ -305,6 +312,12 @@ func (a *Authenticator) authenticate(r *http.Request, fresh bool) (Identity, err
 	}
 	return id, nil
 }
+
+// Token returns the request's access token as the authenticator reads and
+// checks it. The portal calls it only after AuthenticateFresh accepted the
+// request, to write a namespace's labels with the administrator's own token
+// (decision 24). The caller must not store or log it.
+func (a *Authenticator) Token(r *http.Request) (string, error) { return a.token(r) }
 
 // token reads the access token from the token header or, when allowed and
 // the header is absent, from a bearer Authorization header.
