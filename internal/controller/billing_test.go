@@ -31,10 +31,11 @@ import (
 // each reservation's GPUUsageRecord from the times stored on it, closes it
 // before the finalizer goes, and its keeper retires and closes records.
 
-// faultyStore fails every Put while failPuts is set: a store outage.
+// faultyStore fails every Put while failPuts is set, every Get while
+// failGets is: a store outage.
 type faultyStore struct {
 	billing.Store
-	failPuts atomic.Bool
+	failPuts, failGets atomic.Bool
 }
 
 func (s *faultyStore) Put(ctx context.Context, r billing.Record) (billing.Record, error) {
@@ -42,6 +43,13 @@ func (s *faultyStore) Put(ctx context.Context, r billing.Record) (billing.Record
 		return billing.Record{}, errors.New("injected store failure")
 	}
 	return s.Store.Put(ctx, r)
+}
+
+func (s *faultyStore) Get(ctx context.Context, uid types.UID) (billing.Record, bool, error) {
+	if s.failGets.Load() {
+		return billing.Record{}, false, errors.New("injected store failure")
+	}
+	return s.Store.Get(ctx, uid)
 }
 
 // crStore is the store of the controller under test (the GPUUsageRecords of
@@ -613,9 +621,11 @@ func TestCRStoreReadsItsNamespaceOnly(t *testing.T) {
 }
 
 // TestBillingRecordDeletedByAdmin: a record a cluster administrator deleted
-// holds no finalizer: the reservation still goes.
+// holds no finalizer: the reservation still goes, and the hold it lost is
+// told by one BillingHoldNotRecorded Warning (record_deleted).
 func TestBillingRecordDeletedByAdmin(t *testing.T) {
 	store := crStore(t)
+	before := counterValue(t, billingHoldNotRecorded, holdRecordDeleted)
 	ga := reserve(t, createAssignment(t, newNamespace(t, true), "unrecorded", time.Hour))
 	waitForRecord(t, store, ga, "one open interval", intervals(1, true))
 	rec := &v1alpha1.GPUUsageRecord{ObjectMeta: metav1.ObjectMeta{Namespace: "opengpuaas", Name: string(ga.UID)}}
@@ -626,6 +636,60 @@ func TestBillingRecordDeletedByAdmin(t *testing.T) {
 		t.Fatalf("delete: %v", err)
 	}
 	waitForAssignmentGone(t, ga)
+	waitForEvent(t, ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded)
+	time.Sleep(time.Second) // a second event would be recorded by now
+	if n := countEvents(t, ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded); n != 1 {
+		t.Errorf("%d %s events, want one", n, eventBillingHoldNotRecorded)
+	}
+	if d := counterValue(t, billingHoldNotRecorded, holdRecordDeleted) - before; d != 1 {
+		t.Errorf("%s{reason=%s} grew by %v, want 1", metricBillingHoldNotRecorded, holdRecordDeleted, d)
+	}
+}
+
+// TestBillingFaultDoesNotStopExpiry: a store that refuses every write, or
+// one that cannot be read while the ledger is not rebuilt, never stops an
+// expired reservation from being deleted and its GPU released (after the
+// grace, with a BillingHoldNotRecorded Warning).
+func TestBillingFaultDoesNotStopExpiry(t *testing.T) {
+	testReconciler.setExpiryGrace(0)
+	t.Cleanup(func() { testReconciler.setExpiryGrace(DefaultExpiryGrace) })
+	for _, tc := range []struct {
+		name  string
+		fail  func(*faultyStore)
+		ready bool
+	}{
+		{"writes refused", func(s *faultyStore) { s.failPuts.Store(true) }, true},
+		{"reads refused, ledger not ready", func(s *faultyStore) { s.failGets.Store(true) }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			faulty := &faultyStore{Store: &billing.Memory{}}
+			tc.fail(faulty)
+			ledger := useBackend(t, &billingBackend{store: faulty, ledger: &billing.Ledger{}, grace: 3 * time.Second})
+			if tc.ready {
+				if err := ledger.Rebuild(testCtx(t), faulty, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ga := createAssignment(t, newNamespace(t, true), "expires", 5*time.Second)
+			pod := waitForPod(t, ga)
+			allocate(t, ga, pod)
+			waitForPodGone(t, ga)
+			removeEntry(t, ga, pod.UID)
+			eventually(t, waitTimeout, "deleted at its expiry and its claim released", func(ctx context.Context) (bool, string) {
+				_, cerr := getClaim(ctx, ga)
+				g, gerr := getAssignment(ctx, ga)
+				deleting := gerr == nil && !g.DeletionTimestamp.IsZero()
+				return apierrors.IsNotFound(cerr) && (deleting || apierrors.IsNotFound(gerr)),
+					fmt.Sprintf("claim: %v, reservation: %v", cerr, gerr)
+			})
+			waitForEvent(t, ga, corev1.EventTypeNormal, eventDeletedAfterExpiry)
+			waitForEvent(t, ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded)
+			// The close needs the store: once it answers, the reservation goes.
+			faulty.failPuts.Store(false)
+			faulty.failGets.Store(false)
+			waitForAssignmentGone(t, ga)
+		})
+	}
 }
 
 // TestBillingRestart: a new manager (a restart or a new leader) rebuilds the

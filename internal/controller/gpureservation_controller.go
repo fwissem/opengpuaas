@@ -563,9 +563,12 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 			return res, err
 		}
 		// A long release (pods still use the claim) is billed too: the
-		// record follows the status just stored, splits included.
-		if _, err := r.bill(ctx, &ga, r.namespaceOrNil(ctx, ga.Namespace)); err != nil {
-			return ctrl.Result{}, err
+		// record follows the status just stored, splits included. A fault
+		// is retried at billingRetry, not with the workqueue's backoff,
+		// so the release deadline holds; endBilling keeps the close.
+		if wait := r.billOrRetry(ctx, &ga, r.namespaceOrNil(ctx, ga.Namespace)); wait > 0 &&
+			(res.RequeueAfter == 0 || wait < res.RequeueAfter) {
+			res.RequeueAfter = wait
 		}
 		return res, nil
 	}
@@ -667,12 +670,10 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	if err != nil || r.events.dropped {
 		return res, err
 	}
-	// The billing record follows the status just stored.
-	wait, err := r.bill(ctx, &ga, ns)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if wait > 0 && (res.RequeueAfter == 0 || wait < res.RequeueAfter) {
+	// The billing record follows the status just stored. A billing fault
+	// is retried, never in the way of the deletion below (expiry, idle
+	// release): a GPU is never held for its billing.
+	if wait := r.billOrRetry(ctx, &ga, ns); wait > 0 && (res.RequeueAfter == 0 || wait < res.RequeueAfter) {
 		res.RequeueAfter = wait
 	}
 	// Past its deletion date, as published before this reconcile, an

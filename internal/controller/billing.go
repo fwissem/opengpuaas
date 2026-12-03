@@ -205,6 +205,20 @@ func (r *GPUReservationReconciler) bill(ctx context.Context, ga *v1alpha1.GPURes
 	return wait, err
 }
 
+// billOrRetry is bill for a reconcile that must go on whatever the record:
+// an error is logged (the store gauge shows a failed write) and retried at
+// billingRetry, instead of failing the reconcile, whose backoff would delay
+// the expiry, the idle release and the release deadline.
+func (r *GPUReservationReconciler) billOrRetry(ctx context.Context, ga *v1alpha1.GPUReservation, ns *corev1.Namespace) time.Duration {
+	wait, err := r.bill(ctx, ga, ns)
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "the billing record is not brought up to date; retrying", "assignment", ga.Name,
+			"namespace", ga.Namespace, "retryIn", billingRetry.String())
+		return billingRetry
+	}
+	return wait
+}
+
 // openRecord writes the new record of the reservation, opened at the stored
 // start with the weights in force then (a later weight splits it). Nothing
 // is written (Version stays "") while the attributes are not known, or the
@@ -389,12 +403,13 @@ func (r *GPUReservationReconciler) applyBilling(ctx context.Context, be *billing
 		// Deleted by a cluster administrator since it was stored: its
 		// history is not written again from the ledger and no finalizer
 		// waits for it. While the reservation still holds a GPU, bill opens
-		// a new record at the stored start of the hold; at the close, once
-		// the end is published, the hold is not recorded again.
+		// a new record at the stored start of the hold; when the write was
+		// to close the hold (its end is stored), the hold is not recorded
+		// again, and the Warning says so once: the record is forgotten.
 		be.ledger.Forget(rec.UID)
 		logf.FromContext(ctx).Info("the billing record was deleted outside the controller; its history is not written again",
 			"assignment", ga.Name, "namespace", ga.Namespace, "record", rec.UID)
-		if n := len(rec.Intervals); o.Ending && n > 0 && rec.Intervals[n-1].Open() {
+		if n := len(rec.Intervals); (o.Ending || !o.Holding) && n > 0 && rec.Intervals[n-1].Open() {
 			r.holdNotRecorded(ctx, ga, holdRecordDeleted)
 		}
 		return billing.Record{}, nil
