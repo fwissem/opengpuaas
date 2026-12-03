@@ -21,7 +21,7 @@ func TestMetricNames(t *testing.T) {
 		activitySourceUp, activitySourceInfo, activityPolls, activityDevicesUnmatched}
 	var want []string
 	for _, c := range collectors {
-		ch := make(chan *prometheus.Desc, 16)
+		ch := make(chan *prometheus.Desc, 64) // room for every Desc of one collector (the state collector has 19)
 		c.Describe(ch)
 		close(ch)
 		for d := range ch {

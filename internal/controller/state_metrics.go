@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -45,6 +46,13 @@ const (
 	metricReservationsIdle      = "opengpuaas_reservations_idle"
 	metricReservationsUnknown   = "opengpuaas_reservations_usage_unknown"
 	metricReservationsOversized = "opengpuaas_reservations_oversized"
+	// The MIG mode gauges (decision 26), read from the GPUPools' status and
+	// the DevicePublished condition.
+	metricPoolMIGMode              = "opengpuaas_pool_mig_mode"
+	metricPoolMIGModeMismatch      = "opengpuaas_pool_mig_mode_mismatch"
+	metricReservationsNotPublished = "opengpuaas_reservations_device_not_published"
+	// migModeUnknown labels a pool whose mode is not detected yet.
+	migModeUnknown = "Unknown"
 
 	metricAssignmentsByKind        = "opengpuaas_assignments_by_kind"
 	metricLifetimeAwaitingApproval = "opengpuaas_lifetime_awaiting_approval"
@@ -143,6 +151,21 @@ var (
 	oversizedDesc = prometheus.NewDesc(metricReservationsOversized,
 		"GPUReservations of a pool and reserved size (one the pool publishes, or unknown) for which a smaller size would hold the peak memory used (status.usage.suggestedSize).",
 		[]string{"pool", "size"}, nil)
+
+	// The MIG mode (decision 26): pools from --pools, modes the five values
+	// of migModes.
+	poolMIGModeDesc = prometheus.NewDesc(metricPoolMIGMode,
+		"How the driver of a listed pool publishes capacity (status.migMode of its GPUPool): 1 for its mode, 0 for the others; "+
+			"Unknown until detected.",
+		[]string{"pool", "mode"}, nil)
+	poolMIGMismatchDesc = prometheus.NewDesc(metricPoolMIGModeMismatch,
+		"1 while the cluster's MIG mode and what the pool's driver publishes disagree (GPUPool condition MIGModeMismatch True): "+
+			"new reservations on the pool wait; nothing running is touched.",
+		[]string{"pool"}, nil)
+	notPublishedDesc = prometheus.NewDesc(metricReservationsNotPublished,
+		"GPUReservations of a pool whose device the driver no longer publishes (condition DevicePublished False): "+
+			"kept and counted until deleted.",
+		[]string{"pool"}, nil)
 
 	timeToReserved = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name: metricTimeToReserved,
@@ -243,8 +266,37 @@ func (c *stateCollector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{assignmentsDesc, expiringDesc, expiredDesc,
 		teamQuotaLimitDesc, teamQuotaUsedDesc, teamPoolOpenDesc, namespaceQuotaUsedDesc, namespaceCapDesc,
 		assignmentsByKindDesc, lifetimeAwaitingDesc, teamLifetimeLimitDesc, teamLifetimeUsedDesc,
-		namespacesByLevelDesc, idleDesc, unknownDesc, oversizedDesc} {
+		namespacesByLevelDesc, idleDesc, unknownDesc, oversizedDesc,
+		poolMIGModeDesc, poolMIGMismatchDesc, notPublishedDesc} {
 		ch <- d
+	}
+}
+
+// migModes are the values of the mode label of metricPoolMIGMode.
+var migModes = []string{v1alpha1.MIGModeNone, v1alpha1.MIGModeStatic, v1alpha1.MIGModeDynamic, v1alpha1.MIGModeMixed, migModeUnknown}
+
+// collectMIG serves the MIG mode gauges of each listed pool from its
+// GPUPool's status; a pool without a GPUPool (or a status) is Unknown and
+// not mismatched.
+func collectMIG(listed []string, gps []v1alpha1.GPUPool, ch chan<- prometheus.Metric) {
+	for _, p := range listed {
+		mode, mismatch := migModeUnknown, 0.0
+		if i := slices.IndexFunc(gps, func(g v1alpha1.GPUPool) bool { return g.Name == p }); i >= 0 {
+			if m := gps[i].Status.MIGMode; slices.Contains(migModes, m) {
+				mode = m
+			}
+			if meta.IsStatusConditionTrue(gps[i].Status.Conditions, v1alpha1.ConditionMIGModeMismatch) {
+				mismatch = 1
+			}
+		}
+		for _, m := range migModes {
+			v := 0.0
+			if m == mode {
+				v = 1
+			}
+			ch <- prometheus.MustNewConstMetric(poolMIGModeDesc, prometheus.GaugeValue, v, p, m)
+		}
+		ch <- prometheus.MustNewConstMetric(poolMIGMismatchDesc, prometheus.GaugeValue, mismatch, p)
 	}
 }
 
@@ -335,6 +387,11 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 		gpsErr = nil
 	}
 	cardMemory := pools.CardMemories(gps.Items)
+	collectMIG(src.pools, gps.Items, ch)
+	notPublished := make(map[string]int, len(src.pools))
+	for _, p := range src.pools {
+		notPublished[p] = 0
+	}
 
 	counts := map[assignmentKey]int{}
 	expiring, expired := map[poolNamespace]int{}, map[poolNamespace]int{}
@@ -374,6 +431,9 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 			}
 		}
 		byKind[[3]string{kind, pool, phase}]++
+		if offered[ga.Spec.Pool] && meta.IsStatusConditionFalse(ga.Status.Conditions, v1alpha1.ConditionDevicePublished) {
+			notPublished[ga.Spec.Pool]++
+		}
 
 		if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionIdle); c != nil && ga.DeletionTimestamp.IsZero() {
 			k := [2]string{pool, ga.Status.Team}
@@ -428,6 +488,9 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 	}
 	for k, n := range oversized {
 		ch <- prometheus.MustNewConstMetric(oversizedDesc, prometheus.GaugeValue, float64(n), k[0], k[1])
+	}
+	for p, n := range notPublished {
+		ch <- prometheus.MustNewConstMetric(notPublishedDesc, prometheus.GaugeValue, float64(n), p)
 	}
 	if gpsErr != nil {
 		return fmt.Errorf("list GPUPools: %w", gpsErr)

@@ -255,10 +255,12 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			handler.EnqueueRequestsFromMapFunc(r.heldOfTeamForClaim),
 			builder.WithPredicates(claimDeletedPredicate())).
 		// An administrator switching a pool off or on (spec.enabled), or a
-		// GPUPool created or deleted, re-evaluates the pool's assignments.
+		// GPUPool created or deleted, re-evaluates the pool's assignments; so
+		// does a change of its detected MIG mode or of its MIGModeMismatch
+		// condition (the requests the gate holds).
 		Watches(&v1alpha1.GPUPool{},
 			handler.EnqueueRequestsFromMapFunc(r.assignmentsOfPool),
-			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+			builder.WithPredicates(predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, migStatusChangedPredicate()))).
 		// A team switched off or on (spec.enabled), or a GPUTeam created or
 		// deleted, re-evaluates the assignments admitted in the team.
 		Watches(&v1alpha1.GPUTeam{},
@@ -286,6 +288,8 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// refreshed on the same triggers.
 	p := NewSizesPublisher(mgr.GetCache(), r.client, r.cfg)
 	p.newPoolsDefault = tp.NewPoolsDefault
+	p.migMode = func() inventory.Mode { return tp.Settings().MIGMode }
+	tp.migModeChanged = p.Notify
 	if err := mgr.Add(p); err != nil {
 		return fmt.Errorf("add the sizes publisher: %w", err)
 	}
@@ -331,11 +335,13 @@ func (r *GPUReservationReconciler) assignmentsInNamespace(ctx context.Context, o
 
 // assignmentsForSlice maps a ResourceSlice change to the assignments of a
 // pool that uses the slice's driver and that the change can affect: reserved
-// assignments whose model is not known yet (the slice describing their device
-// may just have appeared), and assignments held back because the pool does
+// assignments (the slice describing their device may just have appeared,
+// for the model, or their device may no longer be published,
+// DevicePublished), and assignments held back because the pool does
 // not offer their size (UnknownSize) or has none free (NoCapacity), or for
 // whole cards because no node holds as many (TooManyCards) or the cards
-// differ in memory (CardMemoryUnknown). An assignment whose pool's
+// differ in memory (CardMemoryUnknown), or because the driver's MIG mode
+// disagrees with the setting (MIGModeMismatch). An assignment whose pool's
 // DeviceClass cannot be read is requeued anyway.
 func (r *GPUReservationReconciler) assignmentsForSlice(ctx context.Context, obj client.Object) []reconcile.Request {
 	slice, ok := obj.(*resourcev1.ResourceSlice)
@@ -352,9 +358,9 @@ func (r *GPUReservationReconciler) assignmentsForSlice(ctx context.Context, obj 
 	drivers := map[string]string{}
 	var reqs []reconcile.Request
 	for _, ga := range list.Items {
-		withoutModel := ga.Status.Phase == v1alpha1.PhaseReserved && ga.Status.Model == ""
-		if !withoutModel && !waitsForPool(&ga, v1alpha1.ReasonUnknownSize, v1alpha1.ReasonNoCapacity,
-			v1alpha1.ReasonCardMemoryUnknown, v1alpha1.ReasonTooManyCards) {
+		reserved := ga.Status.Phase == v1alpha1.PhaseReserved
+		if !reserved && !waitsForPool(&ga, v1alpha1.ReasonUnknownSize, v1alpha1.ReasonNoCapacity,
+			v1alpha1.ReasonCardMemoryUnknown, v1alpha1.ReasonTooManyCards, v1alpha1.ReasonMIGModeMismatch) {
 			continue
 		}
 		driver, known := drivers[ga.Spec.Pool]
@@ -593,7 +599,10 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	// namespace cannot be read.
 	settings := r.teamPublisher.Settings()
 	_, maximum := levelMaximum(settings, ns)
-	pending := r.applyDuration(&ga, maximum, poolErr == nil && poolOn && team.renewable() && rules.renewable() && maximum > 0)
+	// A reservation whose device the driver no longer publishes is not
+	// renewed (O4); a MIG mode mismatch holds new placements only.
+	pending := r.applyDuration(&ga, maximum, poolErr == nil && poolOn && team.renewable() && rules.renewable() && maximum > 0 &&
+		!devicePublishedFalse(&ga))
 	// A Lifetime request: its condition, and the activation of an approved
 	// one. A failed read leaves both as they are; the reconcile returns it.
 	var life lifetimeOutcome
@@ -910,6 +919,13 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			return nil, false, 0, fmt.Errorf("read the inventory of pool %s: %w", className, err)
 		}
 		recordPool(pool)
+		// The cluster's MIG mode against what the driver publishes, read
+		// from the slices just now (never from a status): a disagreement
+		// holds new placements on the pool, and only those.
+		if why := migGate(rules.settings.MIGMode, pool.Mode); why != "" {
+			r.migModeMismatch(ga, why)
+			return nil, false, 0, nil
+		}
 		cardMemory, why := wholeCardMemory(pool)
 		switch {
 		case whole && cardMemory == nil:
@@ -1499,6 +1515,7 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 			prevName = "" // the name of another device
 		}
 		st.ReadableDevice = r.readableDevice(ctx, sliceList.Items, ga.Spec.Pool, st.Model, results[0], st.Devices, prevName)
+		r.applyDevicePublished(ga, claim, sliceList.Items)
 	} else {
 		st.Model, st.Card, st.ReadableDevice = "", "", ""
 	}

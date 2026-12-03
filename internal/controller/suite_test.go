@@ -38,6 +38,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -205,6 +206,17 @@ func run(m *testing.M) int {
 
 	if err := createDeviceClasses(); err != nil {
 		fmt.Fprintf(os.Stderr, "create device classes: %v\n", err)
+		return 1
+	}
+
+	// The suite's fixtures are dynamic MIG (pools b and c publish counters;
+	// pool a, plain devices, fits either): the suite's cluster is set to
+	// Dynamic, as a cluster on dynamic MIG must be (decision 26). The static
+	// tests set Static for their duration (staticMIG).
+	if err := patchParams(context.Background(), adminClient, map[string]any{
+		inventory.ParamMIGMode: string(inventory.ModeDynamic), inventory.ParamMIGTechnologyPreviewAcknowledged: "true",
+	}); err != nil {
+		fmt.Fprintf(os.Stderr, "set the MIG mode of the suite: %v\n", err)
 		return 1
 	}
 

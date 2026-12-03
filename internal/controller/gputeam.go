@@ -26,6 +26,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/quota"
 	"github.com/fwissem/opengpuaas/internal/reservation"
@@ -67,10 +68,13 @@ type TeamPublisher struct {
 	limit, orgLimit atomic.Int32
 	// readMu serialises readSettings, which the team publisher and, through
 	// NewPoolsDefault, the sizes publisher both call; it guards badKeys,
-	// badDefault, badLevelKey, badLevels and badIdle (the last invalid values
+	// badDefault, badLevelKey, badLevels, badIdle and badMIG (the last invalid values
 	// logged, so each is logged once) and the keys-changed notification.
-	readMu                                               sync.Mutex
-	badKeys, badDefault, badLevelKey, badLevels, badIdle string
+	readMu                                                       sync.Mutex
+	badKeys, badDefault, badLevelKey, badLevels, badIdle, badMIG string
+	// migModeChanged, when set, is called after a change of the MIG setting
+	// is stored (the sizes publisher rewrites the GPUPool conditions).
+	migModeChanged func()
 	// recorder emits the Warning about an old whole-card key; nil: no event.
 	// oldKeysLogged is the last set of such keys warned of (under readMu).
 	recorder      record.EventRecorder
@@ -105,6 +109,10 @@ type Settings struct {
 	// IdleThreshold is how long without GPU activity flags a reservation
 	// idle (the key idleThreshold).
 	IdleThreshold time.Duration
+	// MIGMode is the cluster's MIG setting, Static or Dynamic (the keys
+	// migMode and migTechnologyPreviewAcknowledged): it only holds new
+	// placements on pools whose driver disagrees (migGate).
+	MIGMode inventory.Mode
 }
 
 // levelOf is the service level of a namespace with these labels under the
@@ -135,7 +143,7 @@ func NewTeamPublisher(c cache.Cache, writer client.Client, params types.Namespac
 		p.settings.Store(&Settings{
 			Keys:            teams.Keys{Team: teams.DefaultTeamKey, Level: teams.DefaultLevelKey},
 			NewPoolsDefault: true, Levels: teams.DefaultLevels(),
-			IdleThreshold: usage.DefaultThreshold,
+			IdleThreshold: usage.DefaultThreshold, MIGMode: inventory.ModeStatic,
 		})
 	}
 	return p
@@ -169,7 +177,7 @@ func (p *TeamPublisher) Settings() Settings {
 			return *s
 		}
 	}
-	return Settings{NewPoolsDefault: true, IdleThreshold: usage.DefaultThreshold}
+	return Settings{NewPoolsDefault: true, IdleThreshold: usage.DefaultThreshold, MIGMode: inventory.ModeStatic}
 }
 
 // Ready reports whether the first read of the keys has been attempted (Start).
@@ -322,19 +330,25 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	}
 	k.Level = p.parseLevelKey(ctx, k, cm.Data[teams.ParamLevelLabel], prev.Keys.Level)
 	levels, timed := p.parseLevels(ctx, cm.Data)
+	mig := p.parseMIGMode(ctx, cm.Data)
 	// Store first: the reconcile the event triggers must read the new keys.
-	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault, Levels: levels, Reservation: timed, IdleThreshold: idle})
+	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault, Levels: levels, Reservation: timed, IdleThreshold: idle, MIGMode: mig})
+	if (old == nil || old.MIGMode != mig) && p.migModeChanged != nil {
+		// The GPUPools' MIGModeMismatch condition follows the setting (the
+		// sizes publisher may have run before this first read).
+		p.migModeChanged()
+	}
 	if old == nil || old.Keys != k || !slices.Equal(old.Levels, levels) ||
-		!maps.Equal(old.Reservation.Timed, timed.Timed) {
+		!maps.Equal(old.Reservation.Timed, timed.Timed) || old.MIGMode != mig {
 		// Every GPUReservation is judged again under the new keys and levels:
 		// the level opens the pools and its maximum bounds every extension.
 		select {
 		case p.keysChanged <- event.GenericEvent{Object: &v1alpha1.GPUReservation{}}:
 		default:
 		}
-		logf.FromContext(ctx).Info("team label keys or service levels changed", "team", k.Team, "organisation", k.Org,
-			"level", k.Level, "levels", levels, "previousTeam", prev.Keys.Team, "previousOrganisation", prev.Keys.Org,
-			"previousLevel", prev.Keys.Level, "previousLevels", prev.Levels)
+		logf.FromContext(ctx).Info("team label keys, service levels or MIG mode changed", "team", k.Team, "organisation", k.Org,
+			"level", k.Level, "levels", levels, "migMode", mig, "previousTeam", prev.Keys.Team, "previousOrganisation", prev.Keys.Org,
+			"previousLevel", prev.Keys.Level, "previousLevels", prev.Levels, "previousMIGMode", prev.MIGMode)
 	}
 	return true
 }
@@ -402,6 +416,24 @@ func (p *TeamPublisher) parseLevelKey(ctx context.Context, k teams.Keys, v, last
 	}
 	p.badLevelKey = ""
 	return v
+}
+
+// parseMIGMode reads the MIG setting (inventory.ParseSetting): Static unless
+// migMode is Dynamic with migTechnologyPreviewAcknowledged "true". Anything
+// else is Static, logged once: it fails safe, a setting only holds new
+// reservations.
+func (p *TeamPublisher) parseMIGMode(ctx context.Context, data map[string]string) inventory.Mode {
+	mode, ack := data[inventory.ParamMIGMode], data[inventory.ParamMIGTechnologyPreviewAcknowledged]
+	m, err := inventory.ParseSetting(mode, ack)
+	if err == nil {
+		p.badMIG = ""
+		return m
+	}
+	if v := mode + "|" + ack; p.badMIG != v {
+		p.badMIG = v
+		logf.FromContext(ctx).Error(err, "the MIG mode setting is not valid; Static applies")
+	}
+	return m
 }
 
 // parseNewPoolsDefault reads the value of newPoolsDefault: absent or empty
