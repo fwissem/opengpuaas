@@ -99,8 +99,18 @@ func TestSeedCreationsFromLedger(t *testing.T) {
 	var l billing.Ledger
 	l.Set(billing.Record{UID: "held", Namespace: "ns", Intervals: []billing.Interval{{Start: now.Add(-10 * time.Minute)}}})
 	l.Set(billing.Record{UID: "old", Namespace: "ns", Intervals: []billing.Interval{{Start: now.Add(-2 * time.Hour)}}})
-	r := &GPUReservationReconciler{creations: churn.New(func() time.Time { return now }), creationWindow: windowOf(time.Hour)}
-	r.seedCreations(&l, now)
+	synced := false
+	r := &GPUReservationReconciler{creations: churn.New(func() time.Time { return now }), creationWindow: windowOf(time.Hour),
+		creationsSynced: func() bool { return synced }}
+	// Before the informer has synced, the seed waits: a Reserved time must
+	// never stand for a creation time the informer has not reported yet.
+	if r.seedCreations(&l, now) {
+		t.Fatal("seeded before the informer synced")
+	}
+	synced = true
+	if !r.seedCreations(&l, now) {
+		t.Fatal("not seeded once the informer synced")
+	}
 	if _, count, _ := r.creations.Check("ns", "new", now, 1, time.Hour); count != 1 {
 		t.Errorf("count after the seed = %d, want 1 (the record of the last hour)", count)
 	}
@@ -121,6 +131,19 @@ func churnAssignment(t *testing.T, ns, name string) *v1alpha1.GPUReservation {
 // waits until the controller reads it.
 func setCreationLimit(t *testing.T, value string, want int) {
 	t.Helper()
+	// Registered first, so it runs after setParamKey's restore: the next
+	// test starts with the installed limit read back.
+	t.Cleanup(func() {
+		installed, err := reservation.ParseCreationsPerHour(initialParams[reservation.ParamCreationsPerHour])
+		if err != nil {
+			t.Errorf("the installed limit: %v", err)
+			return
+		}
+		eventually(t, waitTimeout, "the controller reads the installed creation limit", func(context.Context) (bool, string) {
+			got := testReconciler.teamPublisher.Settings().CreationsPerHour
+			return got == installed, fmt.Sprint(got)
+		})
+	})
 	setParamKey(t, reservation.ParamCreationsPerHour, value)
 	eventually(t, waitTimeout, "the controller reads the creation limit "+value, func(context.Context) (bool, string) {
 		got := testReconciler.teamPublisher.Settings().CreationsPerHour
@@ -154,6 +177,58 @@ func touchNamespace(t *testing.T, name string) {
 	labels := maps.Clone(ns.Labels)
 	labels["envtest.opengpuaas.io/touched"] = randomSuffix(t)
 	labelNamespace(t, name, labels)
+}
+
+// annotate changes an annotation of the reservation, which requeues it.
+func annotate(t *testing.T, ga *v1alpha1.GPUReservation) {
+	t.Helper()
+	patch := mustJSON(map[string]any{"metadata": map[string]any{"annotations": map[string]string{
+		"envtest.opengpuaas.io/touched": randomSuffix(t)}}})
+	if err := k8sClient.Patch(testCtx(t), ga.DeepCopy(), client.RawPatch(types.MergePatchType, patch)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// keepsRefusal checks for a few seconds that the reservation keeps its churn
+// refusal, msg unchanged, and holds no claim.
+func keepsRefusal(t *testing.T, ga *v1alpha1.GPUReservation, msg string) {
+	t.Helper()
+	consistently(t, 5*time.Second, ga.Name+" keeps its churn refusal", func(ctx context.Context) string {
+		got, err := getAssignment(ctx, ga)
+		if err != nil {
+			return err.Error()
+		}
+		if !hasCondition(got, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonOverCreationLimit) ||
+			reservedMessage(got) != msg || got.Status.Phase != v1alpha1.PhaseFailed || got.Status.ClaimName != "" {
+			return describe(got)
+		}
+		return ""
+	})
+}
+
+// withReleaseFinalizer sets the controller's finalizer at creation, as a
+// user with edit rights may.
+func withReleaseFinalizer(g *v1alpha1.GPUReservation) { g.Finalizers = []string{Finalizer} }
+
+// TestCreationLimitFinalizerSetByUser: the controller's finalizer set by the
+// creator does not skip the churn limit: a creation with it is still counted
+// and refused, and a finalizer added to a refused reservation does not get
+// it placed.
+func TestCreationLimitFinalizerSetByUser(t *testing.T) {
+	setCreationLimit(t, "1", 1)
+	ns := newNamespace(t, true)
+	waitReason(t, churnAssignment(t, ns, "first"), v1alpha1.ReasonUnknownPool)
+	preset := waitReason(t, createAssignment(t, ns, "preset", time.Hour, withReleaseFinalizer), v1alpha1.ReasonOverCreationLimit)
+	keepsRefusal(t, preset, reservedMessage(preset))
+
+	refused := waitReason(t, createAssignment(t, ns, "patched", time.Hour), v1alpha1.ReasonOverCreationLimit)
+	msg := reservedMessage(refused)
+	setCreationLimit(t, "0", 0)
+	patch := mustJSON(map[string]any{"metadata": map[string]any{"finalizers": []string{Finalizer}}})
+	if err := k8sClient.Patch(testCtx(t), refused.DeepCopy(), client.RawPatch(types.MergePatchType, patch)); err != nil {
+		t.Fatal(err)
+	}
+	keepsRefusal(t, refused, msg)
 }
 
 func refusalPattern(ns string, count, limit int) *regexp.Regexp {
@@ -190,15 +265,11 @@ func TestCreationLimitRefusesThe31st(t *testing.T) {
 		return got == before+1, fmt.Sprint(got)
 	})
 
-	touchNamespace(t, ns)
-	time.Sleep(2 * time.Second) // the requeue has run
-	again, err := getAssignment(testCtx(t), last)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if reservedMessage(again) != msg || again.Status.Phase != v1alpha1.PhaseFailed {
-		t.Errorf("after a requeue: %s, want the same refusal", describe(again))
-	}
+	// Final: with no limit any more, a reconcile (an annotation changed)
+	// would admit it, and refuse it UnknownPool, if it were judged again.
+	setCreationLimit(t, "0", 0)
+	annotate(t, last)
+	keepsRefusal(t, last, msg)
 	if n, err := eventCount(testCtx(t), last, corev1.EventTypeWarning, eventRejected); err != nil || n != 1 {
 		t.Errorf("Rejected events after a requeue = %d (%v), want 1", n, err)
 	}

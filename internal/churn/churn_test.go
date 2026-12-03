@@ -50,8 +50,9 @@ func TestCheckBoundary(t *testing.T) {
 		wantCount   int
 		wantRetryAt time.Time
 	}{
-		// 30 creations from 14:07:30; the 31st is refused, retry once the
-		// first leaves the window: 15:07:30, rounded up to 15:08.
+		// 30 creations from 14:07:30, one a second; the 31st is refused.
+		// With it there are 31 in the window: the next passes once the
+		// second (14:07:31) leaves it, 15:07:31, rounded up to 15:08.
 		{name: "31st within the hour refused", created: t0.Add(30 * time.Second), limit: 30,
 			wantRefuse: true, wantCount: 30, wantRetryAt: time.Date(2026, 12, 3, 15, 8, 0, 0, time.UTC)},
 		{name: "under the limit", created: t0.Add(30 * time.Second), limit: 31, wantCount: 30},
@@ -129,7 +130,7 @@ func TestCheckPerNamespace(t *testing.T) {
 
 // Seeding from a list of creation times (the billing ledger at a start)
 // counts them like any creation.
-func TestSeed(t *testing.T) {
+func TestCheckSeededCreations(t *testing.T) {
 	clk := &fakeClock{t: t0.Add(10 * time.Minute)}
 	l := New(clk.Now)
 	for i, d := range []time.Duration{0, time.Minute, 2 * time.Minute} {
@@ -143,14 +144,14 @@ func TestSeed(t *testing.T) {
 	}
 }
 
-// Entries older than twice the window go; a namespace left empty is
-// dropped.
+// Entries older than keep go, in the hourly sweep only; a namespace left
+// empty is dropped.
 func TestPrune(t *testing.T) {
 	clk := &fakeClock{t: t0}
 	l := New(clk.Now)
 	fill(l, "a", t0, 3)
 	l.Observe("b", "b0", t0)
-	clk.Set(t0.Add(2*Window + time.Minute))
+	clk.Set(t0.Add(keep + time.Minute))
 	l.Observe("c", "c0", clk.Now()) // sweeps every namespace
 	if n := l.len("a"); n != 0 {
 		t.Errorf("namespace a keeps %d entries, want 0", n)
@@ -166,10 +167,77 @@ func TestCheckDecidedLate(t *testing.T) {
 	clk := &fakeClock{t: t0}
 	l := New(clk.Now)
 	fill(l, "a", t0, 2)
-	clk.Set(t0.Add(90 * time.Minute))
+	clk.Set(t0.Add(90*time.Minute + 10*time.Second))
+	// Nothing left in the window now: retry now, rounded up to the minute.
 	refuse, count, retryAt := l.Check("a", "r", t0.Add(2*time.Second), 2, time.Hour)
-	if !refuse || count != 2 || !retryAt.Equal(clk.Now()) {
-		t.Errorf("Check = %v, %d, %s; want refused, 2, now (%s)", refuse, count, retryAt, clk.Now())
+	want := time.Date(2026, 12, 3, 15, 38, 0, 0, time.UTC)
+	if !refuse || count != 2 || !retryAt.Equal(want) {
+		t.Errorf("Check = %v, %d, %s; want refused, 2, %s", refuse, count, retryAt, want)
+	}
+}
+
+// Reservations first decided long after their creation (an outage of more
+// than two hours) still count each other: deciding one does not prune the
+// others.
+func TestCheckAfterAnOutage(t *testing.T) {
+	clk := &fakeClock{t: t0.Add(3 * time.Hour)}
+	l := New(clk.Now)
+	l.Observe("other", "o", clk.Now()) // the sweep of this hour has run
+	fill(l, "a", t0, 3)
+	if refuse, count, _ := l.Check("a", "r", t0.Add(3*time.Second), 3, time.Hour); !refuse || count != 3 {
+		t.Errorf("Check = %v, %d; want refused, 3", refuse, count)
+	}
+}
+
+// Observe keeps the earlier of two times for one uid: a time seeded from
+// the billing ledger (the Reserved time, later) gives way to the creation
+// time the informer reports, whatever the order.
+func TestObserveKeepsTheEarlierTime(t *testing.T) {
+	clk := &fakeClock{t: t0.Add(time.Hour + time.Minute)}
+	l := New(clk.Now)
+	l.Observe("a", "x", t0.Add(5*time.Minute)) // seeded first
+	l.Observe("a", "x", t0)
+	l.Observe("a", "y", t0)
+	l.Observe("a", "y", t0.Add(10*time.Minute)) // seeded after
+	// R's window starts at t0+1m: both true creations (t0) are out of it.
+	if _, count, _ := l.Check("a", "r", t0.Add(time.Hour+time.Minute), 1, time.Hour); count != 0 {
+		t.Errorf("count = %d, want 0 (the earlier times kept)", count)
+	}
+}
+
+// A namespace past the cap: a reservation whose own entry or whose window
+// lost entries to the cap is refused (fail closed), retry after the newest
+// dropped creation leaves the window.
+func TestCapFailsClosed(t *testing.T) {
+	n := reservation.MaxCreationsPerHour + 100 // 1100: entries 0..98 dropped
+	for _, tc := range []struct {
+		name  string
+		total int
+		i     int
+	}{
+		{name: "the 500th", total: n, i: 500},
+		{name: "its window lost entries", total: n, i: 100},
+		{name: "its own entry dropped", total: 2100, i: 500},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := &fakeClock{t: t0.Add(time.Duration(tc.total) * time.Second)}
+			l := New(clk.Now)
+			fill(l, "a", t0, tc.total)
+			refuse, _, retryAt := l.Check("a", uid(tc.i), t0.Add(time.Duration(tc.i)*time.Second), 30, time.Hour)
+			if !refuse {
+				t.Fatal("admitted")
+			}
+			if !retryAt.After(clk.Now()) {
+				t.Errorf("retryAt %s, want after now %s", retryAt, clk.Now())
+			}
+		})
+	}
+	// Limit 0 stays no limit.
+	clk := &fakeClock{t: t0.Add(2100 * time.Second)}
+	l := New(clk.Now)
+	fill(l, "a", t0, 2100)
+	if refuse, _, _ := l.Check("a", uid(500), t0.Add(500*time.Second), 0, time.Hour); refuse {
+		t.Error("refused at limit 0")
 	}
 }
 

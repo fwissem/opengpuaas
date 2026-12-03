@@ -647,8 +647,12 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	// Admission runs until the assignment is admitted, which the finalizer
 	// records. An admitted assignment keeps its reservation when its spec is
 	// edited, and when its namespace loses its team, which the TeamAccess
-	// condition reports.
-	if !controllerutil.ContainsFinalizer(&ga, Finalizer) {
+	// condition reports. The finalizer alone does not prove admission: a
+	// user with edit rights may set it at creation or add it later. The
+	// status, which only the controller writes, does: no phase yet, or a
+	// refusal of admission, is judged again (the churn limit included).
+	hasFinalizer := controllerutil.ContainsFinalizer(&ga, Finalizer)
+	if !hasFinalizer || notAdmitted(&ga) {
 		// The churn limit decides only once its log holds the informer's
 		// initial list; until then the request waits, neither admitted nor
 		// refused.
@@ -661,6 +665,11 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 		}
 		if rejection != "" {
 			orig := ga.DeepCopy()
+			if reason == v1alpha1.ReasonSettingsUnreadable && hasFinalizer {
+				// Never Pending with the finalizer, which would then read as
+				// admitted; the key change requeues it (keysChanged).
+				return ctrl.Result{}, nil
+			}
 			if reason == v1alpha1.ReasonSettingsUnreadable {
 				// Not a refusal: the key change requeues it (keysChanged). A
 				// refused assignment keeps its refusal until then, so the
@@ -674,12 +683,14 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 			}
 			return r.finish(ctx, orig, &ga, ctrl.Result{}, nil)
 		}
-		before := ga.DeepCopy()
-		controllerutil.AddFinalizer(&ga, Finalizer)
-		// The optimistic lock makes a concurrent change fail the patch; the
-		// error retries the reconcile with the workqueue's backoff.
-		if err := r.client.Patch(ctx, &ga, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
-			return ctrl.Result{}, fmt.Errorf("add finalizer: %w", err)
+		if !hasFinalizer {
+			before := ga.DeepCopy()
+			controllerutil.AddFinalizer(&ga, Finalizer)
+			// The optimistic lock makes a concurrent change fail the patch;
+			// the error retries the reconcile with the workqueue's backoff.
+			if err := r.client.Patch(ctx, &ga, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+				return ctrl.Result{}, fmt.Errorf("add finalizer: %w", err)
+			}
 		}
 	}
 
@@ -980,7 +991,9 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		// No queue for quota (O1): a refusal stays until the reservation is
 		// deleted and requested again.
 		reason := reservedReason(ga)
-		refused := reason == v1alpha1.ReasonOverQuota || reason == v1alpha1.ReasonOverNamespaceCap
+		// Nor for the churn limit (decision 32), whose refusal is final.
+		refused := reason == v1alpha1.ReasonOverQuota || reason == v1alpha1.ReasonOverNamespaceCap ||
+			reason == v1alpha1.ReasonOverCreationLimit
 		if ga.Status.Phase == v1alpha1.PhaseFailed && refused {
 			return nil, false, 0, nil
 		}

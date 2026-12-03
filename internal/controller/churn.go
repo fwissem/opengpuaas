@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -50,8 +51,25 @@ func (r *GPUReservationReconciler) creationsReady() bool {
 	return r.creationsSynced == nil || r.creationsSynced()
 }
 
-// creationWindowNow is the window of the limit: an hour, shorter in tests.
-func (r *GPUReservationReconciler) creationWindowNow() time.Duration {
+// admissionRefusals are the Reserved reasons only admit sets with phase
+// Failed (elsewhere UnknownPool and NoLevel are Pending reasons or counter
+// labels only).
+var admissionRefusals = []string{
+	v1alpha1.ReasonNoTeamLabel, v1alpha1.ReasonNoLevel, v1alpha1.ReasonRejected,
+	v1alpha1.ReasonUnknownPool, v1alpha1.ReasonOverCreationLimit,
+}
+
+// notAdmitted tells, from the status only the controller writes, that the
+// reservation was never admitted: no phase yet, or a refusal of admission.
+func notAdmitted(ga *v1alpha1.GPUReservation) bool {
+	if ga.Status.Phase == "" {
+		return true
+	}
+	return ga.Status.Phase == v1alpha1.PhaseFailed && slices.Contains(admissionRefusals, reservedReason(ga))
+}
+
+// churnWindow is the window of the limit: an hour, shorter in tests.
+func (r *GPUReservationReconciler) churnWindow() time.Duration {
 	if r.creationWindow == nil {
 		return churn.Window
 	}
@@ -68,26 +86,36 @@ func (r *GPUReservationReconciler) overCreationLimit(ga *v1alpha1.GPUReservation
 		return c.Message
 	}
 	if r.creations == nil {
-		return "" // shortcut: unit tests build reconcilers without a log; NewGPUReservationReconciler always sets one
+		// shortcut: unit tests build reconcilers without a log;
+		// NewGPUReservationReconciler always sets one.
+		return ""
 	}
 	limit := r.teamPublisher.Settings().CreationsPerHour
-	refuse, count, retryAt := r.creations.Check(ga.Namespace, ga.UID, ga.CreationTimestamp.Time, limit, r.creationWindowNow())
+	created := ga.CreationTimestamp.Time
+	refuse, count, retryAt := r.creations.Check(ga.Namespace, ga.UID, created, limit, r.churnWindow())
 	if !refuse {
 		return ""
 	}
-	return fmt.Sprintf("namespace %s created %d reservations in the last hour; the limit set by the administrator is %d per hour; "+
-		"try again after %s UTC", ga.Namespace, count, limit, retryAt.UTC().Format("15:04"))
+	return fmt.Sprintf("namespace %s created %d reservations in the last hour; "+
+		"the limit set by the administrator is %d per hour; try again after %s UTC",
+		ga.Namespace, count, limit, retryAt.UTC().Format("15:04"))
 }
 
 // seedCreations counts, at a start, the creations of the reservations that
 // held a GPU within the window, from the billing ledger: deleted before the
 // restart, the informer no longer lists them. Until then the log lacks them
-// (fail open on that part only).
-func (r *GPUReservationReconciler) seedCreations(l *billing.Ledger, now time.Time) {
+// (fail open on that part only). It waits for the informer's initial list,
+// so a still-listed reservation is logged at its creation time first (the
+// log keeps the earlier time anyway); false: not seeded yet.
+func (r *GPUReservationReconciler) seedCreations(l *billing.Ledger, now time.Time) bool {
 	if r.creations == nil {
-		return
+		return true
 	}
-	for _, rec := range l.StartedAfter(now.Add(-r.creationWindowNow())) {
+	if !r.creationsReady() {
+		return false
+	}
+	for _, rec := range l.StartedAfter(now.Add(-r.churnWindow())) {
 		r.creations.Observe(rec.Namespace, rec.UID, rec.Intervals[0].Start)
 	}
+	return true
 }
