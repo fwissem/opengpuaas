@@ -619,6 +619,11 @@ func TestSpecMarkersMirrorValidate(t *testing.T) {
 		}, false},
 		{"expiryGrace 0", func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = dur(0) }, false},
 		{"expiryGrace 720h", func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = dur(720 * time.Hour) }, false},
+		{"Dynamic MIG without the acknowledgment", func(s *v1alpha1.OpenGPUaaSSpec) { s.MIG.Mode = "Dynamic" }, true},
+		{"Dynamic MIG acknowledged", func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.MIG = v1alpha1.OpenGPUaaSMIG{Mode: "Dynamic", TechnologyPreviewAcknowledged: true}
+		}, false},
+		{"Static MIG", func(s *v1alpha1.OpenGPUaaSSpec) { s.MIG.Mode = "Static" }, false},
 		{"billing retention of 1 month", func(s *v1alpha1.OpenGPUaaSSpec) { s.Billing.RetentionMonths = months(1) }, true},
 		{"billing retention of 121 months", func(s *v1alpha1.OpenGPUaaSSpec) { s.Billing.RetentionMonths = months(121) }, true},
 		{"billing retention of 2 months", func(s *v1alpha1.OpenGPUaaSSpec) { s.Billing.RetentionMonths = months(2) }, false},
@@ -1087,13 +1092,14 @@ func testInstall(t *testing.T) {
 	if err := admin.List(ctx, &bindings); err != nil {
 		t.Fatal(err)
 	}
-	// 15 shipped policies (dev's 11, portal-namespace-protection gone with
+	// 16 shipped policies (dev's 11, portal-namespace-protection gone with
 	// step 5b and portal-quota-protection with step 6c, step 4b's
 	// gpureservation-pool-policy and gpupool-write-protection, step 5c's
-	// gpureservation-team-policy, step 6d's gputeam-write-protection and step
-	// 7k7's namespace-label-fence) and the write protection.
-	if len(vaps.Items) != 16 || len(bindings.Items) != 16 {
-		t.Errorf("%d policies and %d bindings, want 16 of each (15 and the write protection)", len(vaps.Items), len(bindings.Items))
+	// gpureservation-team-policy, step 6d's gputeam-write-protection, step
+	// 7k7's namespace-label-fence and step 8d-2's
+	// gpuusagerecord-write-protection) and the write protection.
+	if len(vaps.Items) != 17 || len(bindings.Items) != 17 {
+		t.Errorf("%d policies and %d bindings, want 17 of each (16 and the write protection)", len(vaps.Items), len(bindings.Items))
 	}
 	for _, b := range bindings.Items {
 		if !operator.IsManaged(b.Labels) {

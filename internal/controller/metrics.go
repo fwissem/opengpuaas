@@ -39,6 +39,13 @@ const (
 	metricActivityPollDuration     = "opengpuaas_activity_poll_duration_seconds"
 	metricActivityDevicesUnmatched = "opengpuaas_activity_devices_unmatched"
 
+	// The billing record (decision 16): holds that are not in it, and the
+	// health of its store and of the leader's ledger.
+	metricBillingHoldNotRecorded = "opengpuaas_billing_hold_not_recorded_total"
+	metricBillingStoreUnwritable = "opengpuaas_billing_store_unwritable"
+	metricBillingLedgerReady     = "opengpuaas_billing_ledger_ready"
+	metricBillingUpdateErrors    = "opengpuaas_billing_update_errors_total"
+
 	// Values of the result label of metricActivityPolls.
 	pollOK          = "ok"
 	pollError       = "error"
@@ -144,6 +151,24 @@ var (
 		Help: "Allocated devices of the reservations whose usage was unknown in the last successful poll: a device the attributes cannot name, or one the source does not report.",
 	}, nil)
 
+	billingHoldNotRecorded = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: metricBillingHoldNotRecorded,
+		Help: "Holds of a GPU released without being in their billing record (a BillingHoldNotRecorded Warning each), by reason: no_team, namespace_gone, card_memory_unknown, record_full, store_unwritable, attributes_unknown, record_deleted, no_record, unknown.",
+	}, []string{"reason"})
+	// Without labels, served once set: by the leader, after its first
+	// record write or read, or ledger rebuild.
+	billingStoreUnwritable = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: metricBillingStoreUnwritable,
+		Help: "1 after a failed write or read of a billing record (the records are not being kept up to date), 0 after a successful write.",
+	}, nil)
+	billingUpdateErrors = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: metricBillingUpdateErrors,
+		Help: "Reconciles whose billing record could not be brought up to date (a failed read or write, or a conflict twice), retried at 15 s.",
+	})
+	billingLedgerReady = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: metricBillingLedgerReady,
+		Help: "1 once the leader's billing ledger is rebuilt from the store, 0 while it is not (no retention run; the records are read by name).",
+	}, nil)
 	billingRecordWrites = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: metricBillingRecordWrites,
 		Help: "Writes of a billing record (GPUUsageRecord) by the controller, by result: ok; conflict (changed since read: read again and retried once, then by the workqueue); error.",
@@ -174,17 +199,21 @@ var rejectionReasons = []string{
 	v1alpha1.ReasonRejected, v1alpha1.ReasonNoTeamLabel, v1alpha1.ReasonMarkingTooLarge,
 	v1alpha1.ReasonNoLevel, v1alpha1.ReasonBelowLevel,
 	v1alpha1.ReasonTooManyCards, v1alpha1.ReasonPoolModeMismatch, v1alpha1.ReasonCardMemoryUnknown,
-	v1alpha1.ReasonOverLifetimeLimit,
+	v1alpha1.ReasonOverLifetimeLimit, v1alpha1.ReasonMIGModeMismatch,
 }
 
 func init() {
 	metrics.Registry.MustRegister(poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength, fullCardOnlyCards,
 		expiryPodsStopped, expiryDeleted, idleReleased, poolInfo,
 		activitySourceUp, activitySourceInfo, activityPolls, activityPollDuration, activityDevicesUnmatched,
+		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors,
 		billingRecordWrites, billingWriteFailures, billingRecordsRetired, billingOrphansClosed, billingSplitsExhausted)
 	// Every reason starts at zero, so a rate is defined before the first refusal.
 	for _, r := range rejectionReasons {
 		requestsRejected.WithLabelValues(r)
+	}
+	for _, r := range holdReasons {
+		billingHoldNotRecorded.WithLabelValues(r)
 	}
 }
 
@@ -290,11 +319,13 @@ func MetricNames() []string {
 		metricAssignmentsByKind, metricLifetimeAwaitingApproval, metricTeamLifetimeLimit, metricTeamLifetimeUsed,
 		metricTimeToReserved + "_bucket", metricTimeToReserved + "_sum", metricTimeToReserved + "_count",
 		metricReservationsIdle, metricReservationsUnknown, metricReservationsOversized, metricReservationsIdleReleaseScheduled,
+		metricPoolMIGMode, metricPoolMIGModeMismatch, metricReservationsNotPublished,
 		metricActivitySourceUp, metricActivitySourceInfo, metricActivityPolls, metricActivityDevicesUnmatched,
 		metricActivityPollDuration + "_bucket", metricActivityPollDuration + "_sum", metricActivityPollDuration + "_count",
+		metricBillingHoldNotRecorded, metricBillingStoreUnwritable, metricBillingLedgerReady, metricBillingUpdateErrors,
 		metricBillingReservedGBHours, metricBillingReservedCardHours, metricBillingCostUnits, metricBillingUnpricedGBHours,
 		metricBillingUsedGPUHours, metricBillingNamespaceGBHours, metricBillingNamespaceCost, metricBillingOpenIntervals,
-		metricBillingRecords, metricBillingLedgerReady,
+		metricBillingRecords,
 		metricBillingRecordWrites, metricBillingWriteFailures, metricBillingRecordsRetired, metricBillingOrphansClosed,
 		metricBillingSplitsExhaust,
 	}

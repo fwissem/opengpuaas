@@ -115,20 +115,25 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ct
 		}
 		// The billing records live in the namespace and would go with it
 		// (N5): kept until exported and discarded on purpose.
-		if cr.Annotations[DiscardBillingRecordsAnnotation] != "true" {
-			n, err := r.countRecords(ctx, ns)
-			if err != nil {
-				setCondition(cr, ConditionDeleting, false, "CountFailed", "cannot count the GPUUsageRecords: "+string(apierrors.ReasonForError(err)))
-				return ctrl.Result{}, err
-			}
-			if n > 0 {
-				msg := fmt.Sprintf("%d GPUUsageRecord(s), the billing history, exist in %s and would be deleted with it: export them "+
-					"(oc get gpuusagerecords.opengpuaas.io -n %s -o yaml), then annotate the OpenGPUaaS with %s=true to proceed",
-					n, ns, ns, DiscardBillingRecordsAnnotation)
-				setCondition(cr, ConditionDeleting, false, ReasonBillingRecordsExist, msg)
-				notReady(cr, ReasonBillingRecordsExist, msg)
-				return ctrl.Result{RequeueAfter: waitAssignment}, nil
-			}
+		// A count that fails refuses this pass, the discard annotation
+		// set or not: logged once here, retried on the next reconcile.
+		records, err := r.countRecords(ctx, ns)
+		if err != nil {
+			log.Error(err, "cannot count the billing records; the uninstall waits and counts again", "namespace", ns,
+				"retryIn", waitAssignment.String())
+			setCondition(cr, ConditionDeleting, false, "CountFailed", "cannot count the GPUUsageRecords: "+string(apierrors.ReasonForError(err)))
+			return ctrl.Result{RequeueAfter: waitAssignment}, nil
+		}
+		switch {
+		case records == 0:
+		case cr.Annotations[DiscardBillingRecordsAnnotation] == "true":
+			log.Info("discarding the billing records on request: they are deleted with the application namespace",
+				"namespace", ns, "records", records, "annotation", DiscardBillingRecordsAnnotation)
+		default:
+			msg := BillingRecordsRefusal(records, ns)
+			setCondition(cr, ConditionDeleting, false, ReasonBillingRecordsExist, msg)
+			notReady(cr, ReasonBillingRecordsExist, msg)
+			return ctrl.Result{RequeueAfter: waitAssignment}, nil
 		}
 	}
 
@@ -260,6 +265,22 @@ func (r *Reconciler) countAssignments(ctx context.Context) (int32, error) {
 // DiscardBillingRecordsAnnotation, set to "true" on the OpenGPUaaS, lets an
 // uninstall delete the billing records with the application namespace.
 const DiscardBillingRecordsAnnotation = "opengpuaas.io/discard-billing-records"
+
+// BillingExportCommand exports the billing records of the application
+// namespace ns. scripts/uninstall.sh prints the same command (a test holds
+// it to it); its refusal is otherwise its own, ending with its flag
+// --discard-billing-records instead of the annotation.
+func BillingExportCommand(ns string) string {
+	return "oc get gpuusagerecords.opengpuaas.io -n " + ns + " -o yaml > billing-records.yaml"
+}
+
+// BillingRecordsRefusal is why the operator's uninstall stops while n
+// billing records exist in the application namespace ns.
+func BillingRecordsRefusal(n int, ns string) string {
+	return fmt.Sprintf("%d GPUUsageRecord(s), the billing history, exist in %s and would be deleted with it: export them "+
+		"(%s), then annotate the OpenGPUaaS with %s=true to proceed",
+		n, ns, BillingExportCommand(ns), DiscardBillingRecordsAnnotation)
+}
 
 // countRecords counts the GPUUsageRecords of the application namespace;
 // none when the CRD is not installed.

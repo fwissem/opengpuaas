@@ -221,7 +221,7 @@ func TestAdminAssignmentsPage(t *testing.T) {
 		`action="/admin/assignments/team-a/first/renew"`, `href="/admin/assignments/team-a/first/delete?uid=`,
 		`action="/admin/assignments/team-b/second/delete"`, `name="csrf_token" value="`,
 		"Reason59", "message &lt;i&gt;59&lt;/i&gt;", "Showing 4 of 4", `href="/admin" aria-current="page" class="pf-v6-c-nav__link pf-m-current"`,
-		`class="subnav-current" aria-current="page">Reservations</a>`,
+		`<li class="pf-v6-c-tabs__item pf-m-current"><a class="pf-v6-c-tabs__link" href="/admin" aria-current="page"><span class="pf-v6-c-tabs__item-text">Reservations</span>`,
 		`<th scope="col">Deleted on / pods stopped on</th>`, "<td>" + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + "</td>",
 		"<td>pods stopped on " + stopAt.UTC().Format("2006-01-02 15:04 UTC") + "</td>",
 		// The team access of an assignment that lost it, with its end, and the
@@ -620,7 +620,7 @@ func TestAdminFragmentationPage(t *testing.T) {
 	for _, want := range []string{
 		"2 partly used cards", "<code>team-a/frag-one</code>", "20Gi on SIM-A-80GB #1, 20 GB slice, 1 pod", "<code>card-0-part-0</code>", "<code>team-a/frag-two</code>",
 		"<code>team-a/frag-three</code>", "no pod uses it", "Partly used", "20Gi &times;",
-		"&lt;script&gt;", `class="subnav-current" aria-current="page">Fragmentation</a>`,
+		"&lt;script&gt;", `<li class="pf-v6-c-tabs__item pf-m-current"><a class="pf-v6-c-tabs__link" href="/admin/fragmentation" aria-current="page"><span class="pf-v6-c-tabs__item-text">Fragmentation</span></a></li>`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the fragmentation page lacks %q", want)

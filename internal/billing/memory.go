@@ -32,7 +32,11 @@ func (m *Memory) Get(_ context.Context, uid types.UID) (Record, bool, error) {
 func (m *Memory) Put(_ context.Context, r Record) (Record, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.records[r.UID].Version != r.Version {
+	cur, ok := m.records[r.UID]
+	if !ok && r.Version != "" {
+		return Record{}, fmt.Errorf("billing record %s: %w, %w", r.UID, ErrConflict, ErrGone)
+	}
+	if cur.Version != r.Version {
 		return Record{}, fmt.Errorf("billing record %s: %w", r.UID, ErrConflict)
 	}
 	if m.records == nil {
@@ -91,8 +95,21 @@ func (m *Memory) Count(context.Context) (open, ended int, err error) {
 	return open, ended, nil
 }
 
-// clone copies the record's intervals, so that no caller shares them.
+// clone copies the record's intervals and the weights they point to, so
+// that no caller shares them.
 func clone(r Record) Record {
 	r.Intervals = slices.Clone(r.Intervals)
+	for i := range r.Intervals {
+		w := &r.Intervals[i].Weights
+		w.PerGBHour, w.PerCardHour = clonePtr(w.PerGBHour), clonePtr(w.PerCardHour)
+	}
 	return r
+}
+
+func clonePtr[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }

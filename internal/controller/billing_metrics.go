@@ -37,7 +37,6 @@ const (
 	metricBillingNamespaceCost     = "opengpuaas_billing_namespace_cost_units_total"
 	metricBillingOpenIntervals     = "opengpuaas_billing_open_intervals"
 	metricBillingRecords           = "opengpuaas_billing_records"
-	metricBillingLedgerReady       = "opengpuaas_billing_ledger_ready"
 
 	// Values of the state label of metricBillingRecords.
 	recordsOpen  = "open"
@@ -85,9 +84,6 @@ var (
 	billingRecordsDesc = prometheus.NewDesc(metricBillingRecords,
 		"GPUUsageRecord objects in the application namespace: not ended yet (state=open, the reservation lives) and ended (kept until the retention). Their sum is every record.",
 		[]string{"state"}, nil)
-	billingLedgerReadyDesc = prometheus.NewDesc(metricBillingLedgerReady,
-		"1 once the leader has rebuilt its billing ledger from the records, else 0: no record is written and no billing figure served until then.",
-		nil, nil)
 
 	billingMetrics = &billingCollector{now: time.Now}
 )
@@ -129,14 +125,14 @@ func (c *billingCollector) setSource(src *billingSource) {
 func (c *billingCollector) Describe(ch chan<- *prometheus.Desc) {
 	d := billingWithOrg
 	for _, desc := range []*prometheus.Desc{d.gbHours, d.cardHours, d.cost, d.unpriced, d.used,
-		billingNamespaceGBHoursDesc, billingNamespaceCostDesc, billingOpenIntervalsDesc, billingRecordsDesc, billingLedgerReadyDesc} {
+		billingNamespaceGBHoursDesc, billingNamespaceCostDesc, billingOpenIntervalsDesc, billingRecordsDesc} {
 		ch <- desc
 	}
 }
 
-// Collect implements prometheus.Collector: nothing without billing or off the
-// leader; only the ledger's readiness until it is rebuilt. A failed read is
-// logged and serves what was computed before it.
+// Collect implements prometheus.Collector: nothing without billing, off the
+// leader or until the ledger is rebuilt (opengpuaas_billing_ledger_ready
+// tells). A failed read is logged and serves what was computed before it.
 func (c *billingCollector) Collect(ch chan<- prometheus.Metric) {
 	c.mu.RLock()
 	src, now := c.src, c.now()
@@ -150,10 +146,8 @@ func (c *billingCollector) Collect(ch chan<- prometheus.Metric) {
 		return
 	}
 	if !src.ledger.Ready() {
-		ch <- prometheus.MustNewConstMetric(billingLedgerReadyDesc, prometheus.GaugeValue, 0)
 		return
 	}
-	ch <- prometheus.MustNewConstMetric(billingLedgerReadyDesc, prometheus.GaugeValue, 1)
 	ctx, cancel := context.WithTimeout(context.Background(), collectTimeout)
 	defer cancel()
 	if err := collectBilling(ctx, src, now, ch); err != nil {

@@ -1286,6 +1286,11 @@ func (s *Server) requestLifetime(w http.ResponseWriter, r *http.Request, id auth
 			"Assignment "+ga.Namespace+"/"+ga.Name+" lost its GPU access ("+why+"): it ends at its expiry.")
 		return
 	}
+	// A gone slice made Lifetime would count for ever (O8).
+	if why := deviceGoneText(ga); why != "" {
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, title, "Assignment "+ga.Namespace+"/"+ga.Name+" cannot become a Lifetime: "+why)
+		return
+	}
 	// The update carries the version read: a change since is refused (409).
 	ga.Spec.Kind = v1alpha1.KindLifetime
 	if err := s.kube.Update(r.Context(), ga); err != nil {

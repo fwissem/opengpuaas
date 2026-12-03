@@ -21,6 +21,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 	"github.com/fwissem/opengpuaas/internal/usage"
@@ -162,20 +163,22 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 	}
 	// The values the parameter ConfigMap must have.
 	param := map[string]string{
-		"controllerServiceAccount":  "system:serviceaccount:opengpuaas:" + dep.Spec.Template.Spec.ServiceAccountName,
-		"pools":                     args["pools"],
-		"teamLabel":                 teams.DefaultTeamKey,
-		"portalServiceAccount":      portalServiceAccount(t, base),
-		teams.ParamNewPoolsDefault:  "true",
-		usage.ParamIdleThreshold:    "4h", // usage.DefaultThreshold, as deploy/base writes it
-		usage.ParamIdleRelease:      "On",
-		usage.ParamIdleReleaseDelay: "48h", // usage.DefaultReleaseDelay
+		"controllerServiceAccount":   "system:serviceaccount:opengpuaas:" + dep.Spec.Template.Spec.ServiceAccountName,
+		"pools":                      args["pools"],
+		"teamLabel":                  teams.DefaultTeamKey,
+		"portalServiceAccount":       portalServiceAccount(t, base),
+		teams.ParamNewPoolsDefault:   "true",
+		usage.ParamIdleThreshold:     "4h", // usage.DefaultThreshold, as deploy/base writes it
+		usage.ParamIdleRelease:       "On",
+		usage.ParamIdleReleaseDelay:  "48h", // usage.DefaultReleaseDelay
+		billing.ParamRetentionMonths: "13",  // billing.DefaultRetentionMonths
+		// The MIG mode (decision 26): Static, the default, unacknowledged.
+		inventory.ParamMIGMode:                          string(inventory.ModeStatic),
+		inventory.ParamMIGTechnologyPreviewAcknowledged: "false",
 		// The service levels of the install: the level key and the three
 		// levels, each 72h by default and 720h at most.
 		teams.ParamLevelLabel: teams.DefaultLevelKey,
 		teams.ParamLevels:     "default,gold,premium",
-		// The billing retention, 13 months by default.
-		billing.ParamRetentionMonths: strconv.Itoa(billing.DefaultRetentionMonths),
 	}
 	for _, l := range []string{"default", "gold", "premium"} {
 		param[reservation.DefaultKeyPrefix+l], param[reservation.MaximumKeyPrefix+l] = "72h", "720h"

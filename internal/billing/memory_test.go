@@ -38,6 +38,11 @@ func TestMemoryPutAndGet(t *testing.T) {
 	if _, err := m.Put(ctx, got); !errors.Is(err, ErrConflict) {
 		t.Errorf("a stale update: %v, want ErrConflict", err)
 	}
+	gone := got
+	gone.UID = "never-stored"
+	if _, err := m.Put(ctx, gone); !errors.Is(err, ErrGone) {
+		t.Errorf("an update of a record not stored: %v, want ErrGone", err)
+	}
 	if _, found, _ := m.Get(ctx, "other"); found {
 		t.Error("found a record never stored")
 	}
@@ -221,5 +226,18 @@ func TestApplyGivesUp(t *testing.T) {
 				t.Errorf("Apply = %v, want ErrConflict", err)
 			}
 		})
+	}
+}
+
+// TestCloneCopiesWeights: a clone shares no weight with the record it was
+// made from.
+func TestCloneCopiesWeights(t *testing.T) {
+	w := Weight(500_000)
+	r := opened(t)
+	r.Intervals[0].Weights.PerGBHour = &w
+	c := clone(r)
+	*c.Intervals[0].Weights.PerGBHour = 1
+	if w != 500_000 || r.Intervals[0].Weights.PerCardHour != nil || c.Intervals[0].Weights.PerCardHour != nil {
+		t.Errorf("the clone changed the record's weight: %v", w)
 	}
 }

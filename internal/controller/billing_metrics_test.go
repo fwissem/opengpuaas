@@ -131,7 +131,7 @@ func TestBillingCollectorSeries(t *testing.T) {
 	for _, r := range billTestRecords(t) {
 		ledger.Set(r)
 	}
-	nov :="kind=Timed,model=SIM-A,month=2026-11,%spool=" + billTestPoolA + ",team=red"
+	nov := "kind=Timed,model=SIM-A,month=2026-11,%spool=" + billTestPoolA + ",team=red"
 	dec := "kind=Lifetime,model=SIM-B,month=2026-12,%spool=" + billTestPoolB + ",team=blue"
 	want := func(org bool) []string {
 		novL, decL := fmt.Sprintf(nov, ""), fmt.Sprintf(dec, "")
@@ -140,7 +140,6 @@ func TestBillingCollectorSeries(t *testing.T) {
 		}
 		out := []string{
 			"opengpuaas_billing_cost_units_total{" + novL + "}=10",
-			"opengpuaas_billing_ledger_ready{}=1",
 			"opengpuaas_billing_namespace_cost_units_total{month=2026-11,namespace=bill-red,pool=" + billTestPoolA + "}=10",
 			"opengpuaas_billing_namespace_reserved_gb_hours_total{month=2026-11,namespace=bill-red,pool=" + billTestPoolA + "}=20",
 			"opengpuaas_billing_open_intervals{pool=" + billTestPoolA + "}=0",
@@ -178,8 +177,8 @@ func TestBillingCollectorSeries(t *testing.T) {
 }
 
 // TestBillingCollectorLeaderOnly: a replica that does not lead serves no
-// billing series; the leader serves only ledger_ready 0 until the ledger is
-// rebuilt.
+// billing series, and the leader none until its ledger is rebuilt
+// (opengpuaas_billing_ledger_ready, set by the keeper, tells).
 func TestBillingCollectorLeaderOnly(t *testing.T) {
 	ledger := &billing.Ledger{}
 	src := billTestSource(ledger, true)
@@ -191,8 +190,8 @@ func TestBillingCollectorLeaderOnly(t *testing.T) {
 		t.Errorf("billing off: %v, want none", got)
 	}
 	src = billTestSource(ledger, true)
-	if got, want := billingSeries(t, billingRegistry(t, src, billTestNow)), []string{"opengpuaas_billing_ledger_ready{}=0"}; !slices.Equal(got, want) {
-		t.Errorf("ledger not rebuilt: %v, want %v", got, want)
+	if got := billingSeries(t, billingRegistry(t, src, billTestNow)); len(got) != 0 {
+		t.Errorf("ledger not rebuilt: %v, want none", got)
 	}
 }
 

@@ -14,7 +14,8 @@
 #    interval closed (the retention, section 8 of the design).
 # The CRD's own rules bind every writer, cluster administrators included: a
 # closed interval is final, no interval is removed, the end reason is final,
-# the identity is immutable.
+# an ended record's spec is final, the identity is immutable; the last
+# validation below keeps an ended record's labels too, for every writer.
 #
 # The policy matches GPUUsageRecord writes only and takes no parameters, so
 # it never blocks anything else. Its settings are the first variables, which
@@ -33,6 +34,17 @@ spec:
         apiVersions: ["*"]
         operations: ["CREATE", "UPDATE", "DELETE"]
         resources: ["gpuusagerecords"]
+  # The garbage collector and the namespace controller pass, as for the
+  # other write-protection policies: a namespace deleted outside the
+  # uninstall paths must not hang Terminating on its records, nor a record
+  # deleted with a cascade on its deletion finalizer.
+  matchConditions:
+    - name: not-a-kubernetes-writer
+      expression: >-
+        !(request.userInfo.username in [
+            "system:serviceaccount:kube-system:generic-garbage-collector",
+            "system:serviceaccount:kube-system:namespace-controller"
+          ])
   variables:
     # Settings: overlays patch these variables (keep them first, the example
     # overlay addresses them by index).
@@ -60,6 +72,14 @@ spec:
         !variables.isController || request.operation != "DELETE" ||
         (has(oldObject.spec.endReason) && oldObject.spec.intervals.all(i, has(i.end)))
       message: "the GPU portal controller deletes only a GPU usage record that has ended"
+      reason: Forbidden
+    # An ended record is final for every writer: the CRD keeps its spec,
+    # this keeps its labels, which select it by month.
+    - expression: >-
+        request.operation != "UPDATE" || !has(oldObject.spec.endReason) ||
+        (has(object.metadata.labels) == has(oldObject.metadata.labels) &&
+        (!has(object.metadata.labels) || object.metadata.labels == oldObject.metadata.labels))
+      message: "an ended GPU usage record is final: its labels do not change"
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

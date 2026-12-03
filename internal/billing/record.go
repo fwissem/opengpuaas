@@ -103,10 +103,10 @@ type Observation struct {
 	// or the keys cannot be read: then nothing opens or splits.
 	Attrs      Attrs
 	AttrsKnown bool
-	// KindSince is the LastTransitionTime of the Lifetime condition when the
-	// kind changed with it: its turn to True on activation, its turn away
-	// from True when a Lifetime runs as Timed again. Zero: the split is at
-	// Now.
+	// KindSince is the LastTransitionTime of the Lifetime condition while a
+	// Lifetime is active: its turn to True, where the activation splits.
+	// Zero: the split is at Now, as when a Lifetime runs as Timed again (no
+	// time is stored for that turn).
 	KindSince time.Time
 	// GPUSeconds is status.usage.gpuSeconds; nil: not measured. It is the
 	// counter now, used for both pieces of a split even one dated in the
@@ -297,7 +297,8 @@ func (q Query) matches(r Record) bool {
 type Store interface {
 	Get(ctx context.Context, uid types.UID) (Record, bool, error)
 	// Put creates (Version "") or updates (optimistic lock) the record and
-	// returns it with its new Version. ErrConflict on a stale Version.
+	// returns it with its new Version. ErrConflict on a stale Version,
+	// ErrGone when a stored record (Version set) was deleted since.
 	Put(ctx context.Context, r Record) (Record, error)
 	List(ctx context.Context, q Query) ([]Record, error)
 	// Delete removes an ended record, with UID and version preconditions.
@@ -306,6 +307,11 @@ type Store interface {
 
 // ErrConflict is a write on a record that changed since it was read.
 var ErrConflict = errors.New("billing record changed")
+
+// ErrGone is a write on a record that was deleted since it was read (by a
+// cluster administrator: the controller deletes only ended records). An
+// error that is ErrGone is also ErrConflict, for callers that only retry.
+var ErrGone = errors.New("billing record deleted")
 
 // Apply brings the stored record of r up to date with o: Next, a write when
 // it changed, and once more from a fresh read after a conflict. A second
@@ -324,7 +330,7 @@ func Apply(ctx context.Context, s Store, r Record, o Observation) (Record, error
 		return Record{}, err
 	}
 	if !found {
-		return Record{}, fmt.Errorf("billing record %s: %w", r.UID, ErrConflict)
+		return Record{}, fmt.Errorf("billing record %s: %w, %w", r.UID, ErrConflict, ErrGone)
 	}
 	if next, changed = Next(cur, o); !changed {
 		return cur, nil

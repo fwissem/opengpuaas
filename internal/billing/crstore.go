@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
@@ -28,7 +29,7 @@ const (
 	EndMonthOpen  = "open"
 )
 
-// listPage is the page size of a List.
+// listPage is the default page size of a List.
 const listPage = 500
 
 // CRStore keeps the records as GPUUsageRecord objects named after the
@@ -41,6 +42,8 @@ type CRStore struct {
 	Namespace string
 	// Now is the clock of the month selectors; nil: time.Now.
 	Now func() time.Time
+	// PageSize is the page size of List; 0: 500.
+	PageSize int64
 }
 
 var _ Store = (*CRStore)(nil)
@@ -59,7 +62,9 @@ func (s *CRStore) Get(ctx context.Context, uid types.UID) (Record, bool, error) 
 	return r, err == nil, err
 }
 
-// Put creates the record (Version "") or updates it at its Version.
+// Put creates the record (Version "") or updates it at its Version. An
+// update replaces the whole object: labels or annotations another writer
+// added go, the record being the controller's alone.
 func (s *CRStore) Put(ctx context.Context, r Record) (Record, error) {
 	obj := s.toObject(r)
 	var err error
@@ -68,9 +73,10 @@ func (s *CRStore) Put(ctx context.Context, r Record) (Record, error) {
 	} else {
 		err = s.Writer.Update(ctx, obj)
 	}
-	// A record deleted since it was read is a conflict too: Apply reads it
-	// again and finds it gone.
-	if apierrors.IsAlreadyExists(err) || apierrors.IsConflict(err) || (r.Version != "" && apierrors.IsNotFound(err)) {
+	switch {
+	case r.Version != "" && apierrors.IsNotFound(err):
+		return Record{}, fmt.Errorf("billing record %s: %w, %w", r.UID, ErrConflict, ErrGone)
+	case apierrors.IsAlreadyExists(err) || apierrors.IsConflict(err):
 		return Record{}, fmt.Errorf("billing record %s: %w", r.UID, ErrConflict)
 	}
 	if err != nil {
@@ -99,9 +105,20 @@ func (s *CRStore) List(ctx context.Context, q Query) ([]Record, error) {
 	case q.EndedBefore != nil:
 		sel = sel.Add(mustRequirement(LabelEndMonth, selection.NotEquals, EndMonthOpen))
 	}
+	page := int64(listPage)
+	if s.PageSize > 0 {
+		page = s.PageSize
+	}
 	var out []Record
-	opts := []client.ListOption{client.InNamespace(s.Namespace), client.MatchingLabelsSelector{Selector: sel}, client.Limit(listPage)}
+	var skipped []string
+	next := ""
 	for {
+		opts := []client.ListOption{
+			client.InNamespace(s.Namespace), client.MatchingLabelsSelector{Selector: sel}, client.Limit(page),
+		}
+		if next != "" {
+			opts = append(opts, client.Continue(next))
+		}
 		var list v1alpha1.GPUUsageRecordList
 		if err := s.Reader.List(ctx, &list, opts...); err != nil {
 			return nil, fmt.Errorf("list billing records: %w", err)
@@ -109,16 +126,20 @@ func (s *CRStore) List(ctx context.Context, q Query) ([]Record, error) {
 		for i := range list.Items {
 			r, err := toRecord(&list.Items[i])
 			if err != nil {
-				return nil, err
+				skipped = append(skipped, list.Items[i].Name) // one bad record must not hide the others
+				continue
 			}
 			if q.matches(r) {
 				out = append(out, r)
 			}
 		}
-		if list.Continue == "" {
+		if next = list.Continue; next == "" {
 			break
 		}
-		opts = append(opts[:3], client.Continue(list.Continue))
+	}
+	if len(skipped) > 0 {
+		logf.FromContext(ctx).Error(errors.New("unreadable billing records"), "skipping billing records that cannot be read",
+			"count", len(skipped), "records", skipped)
 	}
 	slices.SortFunc(out, byUID)
 	return out, nil

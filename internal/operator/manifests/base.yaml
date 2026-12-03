@@ -333,7 +333,7 @@ spec:
               conditions:
                 description: |-
                   Conditions: DeviceClassFound, SlicesSeen, Listed, SharingSafe,
-                  PricingApplied.
+                  MIGModeMismatch, PricingApplied.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -392,6 +392,18 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              migMode:
+                description: |-
+                  MIGMode is how the pool's driver publishes capacity, detected from all
+                  its ResourceSlices (Rule 2): None (whole GPUs only), Static, Dynamic
+                  or Mixed. Informational: placement detects it again from the slices
+                  and never reads this field.
+                enum:
+                - None
+                - Static
+                - Dynamic
+                - Mixed
+                type: string
               model:
                 description: Model is the product attribute as published; empty when
                   devices disagree.
@@ -1539,6 +1551,8 @@ spec:
                 == oldSelf.endReason)'
             - message: an ended record has no open interval
               rule: '!has(self.endReason) || self.intervals.all(i, has(i.end))'
+            - message: an ended record is final
+              rule: '!has(oldSelf.endReason) || self == oldSelf'
             - message: model, cards and quotaTeam are immutable
               rule: has(self.model) == has(oldSelf.model) && (!has(self.model) ||
                 self.model == oldSelf.model) && has(self.cards) == has(oldSelf.cards)
@@ -2238,6 +2252,8 @@ data:
   idleThreshold: 4h
   levelLabel: opengpuaas.io/level
   levels: default,gold,premium
+  migMode: Static
+  migTechnologyPreviewAcknowledged: "false"
   newPoolsDefault: "true"
   organisationLabel: ""
   pools: gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
@@ -3953,6 +3969,14 @@ metadata:
   namespace: opengpuaas
 spec:
   failurePolicy: Fail
+  matchConditions:
+  - expression: |-
+      !(request.userInfo.username in [
+
+          "system:serviceaccount:kube-system:generic-garbage-collector",
+          "system:serviceaccount:kube-system:namespace-controller"
+        ])
+    name: not-a-kubernetes-writer
   matchConstraints:
     resourceRules:
     - apiGroups:
@@ -3981,6 +4005,11 @@ spec:
   - expression: '!variables.isController || request.operation != "DELETE" || (has(oldObject.spec.endReason)
       && oldObject.spec.intervals.all(i, has(i.end)))'
     message: the GPU portal controller deletes only a GPU usage record that has ended
+    reason: Forbidden
+  - expression: request.operation != "UPDATE" || !has(oldObject.spec.endReason) ||
+      (has(object.metadata.labels) == has(oldObject.metadata.labels) && (!has(object.metadata.labels)
+      || object.metadata.labels == oldObject.metadata.labels))
+    message: 'an ended GPU usage record is final: its labels do not change'
     reason: Forbidden
   variables:
   - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'

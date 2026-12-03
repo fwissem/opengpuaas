@@ -16,6 +16,9 @@ func TestEmptyStateExplainsWhatToDo(t *testing.T) {
 		}
 		body := rec.Body.String()
 		for _, want := range []string{
+			`<section class="pf-v6-c-empty-state">`,
+			`<h2 class="pf-v6-c-empty-state__title-text">No namespace with a team for you</h2>`,
+			`<div class="pf-v6-c-empty-state__body">`,
 			"No namespace you can deploy to has a team yet, so none can get GPUs.",
 			"A cluster administrator must give the namespace a team (its team label).",
 			`href="/inventory"`,

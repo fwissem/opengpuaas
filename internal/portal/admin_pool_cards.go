@@ -61,8 +61,11 @@ func cardValueOK(v string) bool {
 }
 
 // reserveBoxes are the boxes of a pool: its cards that carry the card
-// attribute, then the listed values that name none of them.
-func reserveBoxes(cards []CardView, listed []string) []reserveBox {
+// attribute, then the listed values that name none of them. On static MIG
+// (staticMIG) the box of a MIG card is disabled: such a card is never taken
+// whole, so the marking does not apply to it (decision 26, O6); a value
+// already listed stays enabled, so that it can be unticked.
+func reserveBoxes(cards []CardView, listed []string, staticMIG bool) []reserveBox {
 	var out []reserveBox
 	seen := map[string]bool{}
 	for _, c := range cards {
@@ -76,6 +79,9 @@ func reserveBoxes(cards []CardView, listed []string) []reserveBox {
 			if utf8.RuneCountInString(c.Attribute) <= maxCardValueChars && !strings.Contains(c.Attribute, ",") {
 				b.Reason = "cannot be reserved from the page (value holds a control or invisible formatting character)"
 			}
+		}
+		if !b.Checked && staticMIG && c.card != nil && !c.card.Whole() {
+			b.Reason = "a MIG card is never taken whole: the marking does not apply in Static MIG"
 		}
 		out = append(out, b)
 	}

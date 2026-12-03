@@ -75,6 +75,48 @@ spec:
                 maxItems: 32
                 type: array
                 x-kubernetes-list-type: set
+              activity:
+                description: |-
+                  Activity sets where the controller reads GPU usage, which the idle
+                  flag and the release of idle reservations rest on.
+                properties:
+                  namespace:
+                    description: |-
+                      Namespace is the namespace of the DCGM exporter, the constant label
+                      filter of every query. Empty: nvidia-gpu-operator.
+                    maxLength: 63
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                    type: string
+                  source:
+                    description: |-
+                      Source is none (the default: nothing is measured, so nothing is
+                      flagged idle or released) or prometheus: the NVIDIA DCGM exporter's
+                      series, read through the Thanos querier with the controller's
+                      ServiceAccount token and the service CA (read once at start: restart
+                      the controller after it rotates). The token must be allowed to read
+                      the metrics of the namespace below, and the operator does not create
+                      that Role: a cluster administrator applies the file
+                      deploy/components/activity-prometheus/activity-prometheus.yaml alone
+                      (oc apply -f), with the Role's namespace set to the GPU operator's
+                      namespace and the RoleBinding subject's namespace set to the
+                      application namespace (spec.namespace). Without it every read is
+                      refused and every reservation's usage stays unknown.
+                    enum:
+                    - none
+                    - prometheus
+                    type: string
+                  url:
+                    description: |-
+                      URL is the querier, https. Empty: the tenancy port of the Thanos
+                      querier, https://thanos-querier.openshift-monitoring.svc:9092, which
+                      lets the token read the one namespace below. The controller sends its
+                      ServiceAccount token, which carries its cluster-wide rights, to this
+                      host: name only the cluster's own querier. Only those who may escalate
+                      ClusterRoles may change this object.
+                    maxLength: 2048
+                    pattern: ^https://[^\s?#@]+$
+                    type: string
+                type: object
               allocationPod:
                 description: |-
                   AllocationPod configures the short-lived allocation pod the
@@ -318,6 +360,31 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              mig:
+                description: |-
+                  MIG sets the cluster's MIG mode (decision 26): Static, the supported
+                  default, or Dynamic, a Technology Preview accepted only with
+                  technologyPreviewAcknowledged. The operator writes it into the policy
+                  parameters (keys migMode and migTechnologyPreviewAcknowledged), which
+                  the controller reads live. The setting never adds capacity: sizes and
+                  fit come from what the driver publishes; a setting that disagrees with
+                  the driver holds new reservations on its pools (MIGModeMismatch).
+                properties:
+                  mode:
+                    default: Static
+                    description: |-
+                      Mode is Static (pre-cut MIG slices, the layout fixed outside the
+                      product) or Dynamic (slices cut on demand: Technology Preview).
+                    enum:
+                    - Static
+                    - Dynamic
+                    type: string
+                  technologyPreviewAcknowledged:
+                    description: |-
+                      TechnologyPreviewAcknowledged must be true for Dynamic: Dynamic MIG is
+                      a Technology Preview, not for production.
+                    type: boolean
+                type: object
               namespace:
                 default: opengpuaas
                 description: |-
@@ -677,6 +744,10 @@ spec:
               rule: '!has(self.organisationLabel) || size(self.organisationLabel)
                 == 0 || self.organisationLabel != ((!has(self.teamLabel) || size(self.teamLabel)
                 == 0) ? ''opengpuaas.io/team'' : self.teamLabel)'
+            - message: 'Dynamic MIG is a Technology Preview, not for production: set
+                mig.technologyPreviewAcknowledged to true'
+              rule: '!has(self.mig) || !has(self.mig.mode) || self.mig.mode != ''Dynamic''
+                || (has(self.mig.technologyPreviewAcknowledged) && self.mig.technologyPreviewAcknowledged)'
             - message: levelLabel must differ from teamLabel and organisationLabel
               rule: '((!has(self.levelLabel) || size(self.levelLabel) == 0) ? ''opengpuaas.io/level''
                 : self.levelLabel) != ((!has(self.teamLabel) || size(self.teamLabel)
@@ -709,6 +780,48 @@ spec:
                     maxItems: 32
                     type: array
                     x-kubernetes-list-type: set
+                  activity:
+                    description: |-
+                      Activity sets where the controller reads GPU usage, which the idle
+                      flag and the release of idle reservations rest on.
+                    properties:
+                      namespace:
+                        description: |-
+                          Namespace is the namespace of the DCGM exporter, the constant label
+                          filter of every query. Empty: nvidia-gpu-operator.
+                        maxLength: 63
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                        type: string
+                      source:
+                        description: |-
+                          Source is none (the default: nothing is measured, so nothing is
+                          flagged idle or released) or prometheus: the NVIDIA DCGM exporter's
+                          series, read through the Thanos querier with the controller's
+                          ServiceAccount token and the service CA (read once at start: restart
+                          the controller after it rotates). The token must be allowed to read
+                          the metrics of the namespace below, and the operator does not create
+                          that Role: a cluster administrator applies the file
+                          deploy/components/activity-prometheus/activity-prometheus.yaml alone
+                          (oc apply -f), with the Role's namespace set to the GPU operator's
+                          namespace and the RoleBinding subject's namespace set to the
+                          application namespace (spec.namespace). Without it every read is
+                          refused and every reservation's usage stays unknown.
+                        enum:
+                        - none
+                        - prometheus
+                        type: string
+                      url:
+                        description: |-
+                          URL is the querier, https. Empty: the tenancy port of the Thanos
+                          querier, https://thanos-querier.openshift-monitoring.svc:9092, which
+                          lets the token read the one namespace below. The controller sends its
+                          ServiceAccount token, which carries its cluster-wide rights, to this
+                          host: name only the cluster's own querier. Only those who may escalate
+                          ClusterRoles may change this object.
+                        maxLength: 2048
+                        pattern: ^https://[^\s?#@]+$
+                        type: string
+                    type: object
                   allocationPod:
                     description: |-
                       AllocationPod configures the short-lived allocation pod the
@@ -957,6 +1070,31 @@ spec:
                     x-kubernetes-list-map-keys:
                     - name
                     x-kubernetes-list-type: map
+                  mig:
+                    description: |-
+                      MIG sets the cluster's MIG mode (decision 26): Static, the supported
+                      default, or Dynamic, a Technology Preview accepted only with
+                      technologyPreviewAcknowledged. The operator writes it into the policy
+                      parameters (keys migMode and migTechnologyPreviewAcknowledged), which
+                      the controller reads live. The setting never adds capacity: sizes and
+                      fit come from what the driver publishes; a setting that disagrees with
+                      the driver holds new reservations on its pools (MIGModeMismatch).
+                    properties:
+                      mode:
+                        default: Static
+                        description: |-
+                          Mode is Static (pre-cut MIG slices, the layout fixed outside the
+                          product) or Dynamic (slices cut on demand: Technology Preview).
+                        enum:
+                        - Static
+                        - Dynamic
+                        type: string
+                      technologyPreviewAcknowledged:
+                        description: |-
+                          TechnologyPreviewAcknowledged must be true for Dynamic: Dynamic MIG is
+                          a Technology Preview, not for production.
+                        type: boolean
+                    type: object
                   namespace:
                     default: opengpuaas
                     description: |-
@@ -1317,6 +1455,11 @@ spec:
                   rule: '!has(self.organisationLabel) || size(self.organisationLabel)
                     == 0 || self.organisationLabel != ((!has(self.teamLabel) || size(self.teamLabel)
                     == 0) ? ''opengpuaas.io/team'' : self.teamLabel)'
+                - message: 'Dynamic MIG is a Technology Preview, not for production:
+                    set mig.technologyPreviewAcknowledged to true'
+                  rule: '!has(self.mig) || !has(self.mig.mode) || self.mig.mode !=
+                    ''Dynamic'' || (has(self.mig.technologyPreviewAcknowledged) &&
+                    self.mig.technologyPreviewAcknowledged)'
                 - message: levelLabel must differ from teamLabel and organisationLabel
                   rule: '((!has(self.levelLabel) || size(self.levelLabel) == 0) ?
                     ''opengpuaas.io/level'' : self.levelLabel) != ((!has(self.teamLabel)
@@ -1330,7 +1473,8 @@ spec:
                   SpecValid, PermissionsReady, NamespaceReady, PoliciesReady,
                   PoliciesTypeChecked, RBACReady, ConfigurationReady, NetworkReady,
                   MonitoringReady, RouteReady, RouteAdmitted, OAuthClientReady,
-                  DeploymentsReady, PoolsAvailable, Ready, and Deleting during removal.
+                  DeploymentsReady, PoolsAvailable, MIGModeMismatch, Ready, and Deleting
+                  during removal.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -1389,6 +1533,26 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              mig:
+                description: MIG is the MIG mode in force and what the pools' drivers
+                  publish.
+                properties:
+                  detected:
+                    description: |-
+                      Detected is what the listed pools' drivers publish: None, Static,
+                      Dynamic or Mixed (pools that disagree with each other), empty while
+                      no pool has been read.
+                    type: string
+                  mode:
+                    description: 'Mode is the setting applied: Static or Dynamic.'
+                    type: string
+                  note:
+                    description: Note is, for Dynamic, the Technology Preview wording.
+                    type: string
+                required:
+                - detected
+                - mode
+                type: object
               missingPools:
                 description: MissingPools are pools that have no DeviceClass.
                 items:

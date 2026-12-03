@@ -50,6 +50,7 @@ const (
 // GPUUsageRecordSpec is the whole record: it has no status.
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.endReason) || (has(self.endReason) && self.endReason == oldSelf.endReason)",message="a record's end reason is final"
 // +kubebuilder:validation:XValidation:rule="!has(self.endReason) || self.intervals.all(i, has(i.end))",message="an ended record has no open interval"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.endReason) || self == oldSelf",message="an ended record is final"
 // +kubebuilder:validation:XValidation:rule="has(self.model) == has(oldSelf.model) && (!has(self.model) || self.model == oldSelf.model) && has(self.cards) == has(oldSelf.cards) && (!has(self.cards) || self.cards == oldSelf.cards) && has(self.quotaTeam) == has(oldSelf.quotaTeam) && (!has(self.quotaTeam) || self.quotaTeam == oldSelf.quotaTeam)",message="model, cards and quotaTeam are immutable"
 type GPUUsageRecordSpec struct {
 	// Reservation is the reservation the record bills.

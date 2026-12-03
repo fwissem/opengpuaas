@@ -2,12 +2,14 @@
 # preflight.sh - checks before installing OpenGPUaaS.
 #
 # Usage: scripts/preflight.sh [--print] [--skip-pull-check] [--pull-timeout SECONDS] [--check namespace-writers] <overlay dir>
-#        scripts/preflight.sh --check sharing --dump FILE
+#        scripts/preflight.sh --check sharing|mig-mode --dump FILE
 #
 # Prints one line per check (PASS, WARN or FAIL, then a short reason) and
 # exits non-zero when any check fails. Apart from the image pull check it
 # is read-only: it only runs "oc get", "oc api-resources", "oc auth can-i",
-# "oc whoami" and "oc kustomize" (which renders locally).
+# "oc whoami" and "oc kustomize" (which renders locally), and, when the
+# overlay sets --activity-source=prometheus, one query of the Thanos querier
+# with curl (check 19).
 #
 # Image pull check (7): proves the CLUSTER can pull every image of the
 # overlay, which a pull from this machine would not (mirrors, pull secrets,
@@ -27,6 +29,8 @@
 #                        instead of the cluster: the lines the check reads
 #                        (see check_sharing), for a test; nothing is read from
 #                        the cluster or an overlay
+#   --check mig-mode --dump FILE  run only check 18 (the MIG mode) on a dump
+#                        in the same way (see check_mig_mode)
 # Environment:
 #   PREFLIGHT_ACKNOWLEDGED_CLASSES  comma-separated DeviceClass names that
 #     check 14 does not report: classes outside the pools an administrator
@@ -37,7 +41,12 @@
 #     serviceaccount:ns/name that check 16 does not report: trusted
 #     provisioning identities. Check 16 only asks (oc adm policy who-can makes
 #     ResourceAccessReviews, which store nothing).
-# Needs only oc (and bash and awk), logged in to the target cluster.
+#   PREFLIGHT_ALLOW_SIMULATED=1  lets check 19 pass an overlay that sets
+#     --activity-source=simulated (deploy/components/sim-activity), for a
+#     development cluster only: anyone who may edit the application namespace
+#     can fake its GPU activity.
+# Needs only oc (and bash and awk), logged in to the target cluster; check
+# 19 also uses curl when it is installed.
 
 set -u
 
@@ -51,7 +60,7 @@ while [ $# -gt 0 ]; do
     --print) print_only=1; shift ;;
     --skip-pull-check) skip_pull=1; shift ;;
     --check)
-      case "${2:-}" in namespace-writers|sharing) ;; *) echo "usage: --check namespace-writers|sharing" >&2; exit 2 ;; esac
+      case "${2:-}" in namespace-writers|sharing|mig-mode) ;; *) echo "usage: --check namespace-writers|sharing|mig-mode" >&2; exit 2 ;; esac
       only="$2"; shift 2 ;;
     --dump)
       [ -n "${2:-}" ] && [ -f "$2" ] || { echo "usage: --dump needs a file" >&2; exit 2; }
@@ -67,8 +76,10 @@ if [ -z "$only" ] && [ $# -ne 1 ] || [ $# -gt 1 ] || { [ $# -eq 1 ] && [ ! -d "$
   echo "usage: $0 [--print] [--skip-pull-check] [--pull-timeout SECONDS] [--check namespace-writers] <overlay dir>" >&2
   exit 2
 fi
-if { [ "$only" = sharing ] && [ -z "$sh_dump" ]; } || { [ -n "$sh_dump" ] && [ "$only" != sharing ]; }; then
-  echo "usage: --check sharing needs --dump FILE, and --dump only goes with --check sharing (check 17 runs in every full run)" >&2
+mm_dumped=0
+case "$only" in sharing|mig-mode) mm_dumped=1 ;; esac
+if { [ "$mm_dumped" -eq 1 ] && [ -z "$sh_dump" ]; } || { [ -n "$sh_dump" ] && [ "$mm_dumped" -ne 1 ]; }; then
+  echo "usage: --check sharing|mig-mode needs --dump FILE, and --dump only goes with one of them (checks 17 and 18 run in every full run)" >&2
   exit 2
 fi
 overlay="${1:-}"
@@ -423,9 +434,201 @@ check_sharing() { # pools drivers: the live check; with $sh_dump the dump replac
   fi
 }
 
+# 18. The MIG mode (decision 26): static MIG is the supported default, dynamic
+# MIG a Technology Preview. What a pool driver publishes is detected by the
+# rule of the controller (internal/inventory Detect), from the newest
+# generation of each of its resource pools, every device of the driver:
+# counters (a counter set, or a device that consumes one) are Dynamic; a
+# device whose type attribute is "mig" is Static; both, or a whole GPU (type
+# "gpu") beside MIG devices whose parent attribute names it (by any of its
+# string attributes in the same resource pool, or by its card attribute), are
+# Mixed; neither is None (whole GPUs, which fit either mode); a resource pool
+# still being published is Unknown (not checked). FAIL: the overlay's migMode
+# and a pool driver disagree (the controller would hold that pool's new
+# reservations, MIGModeMismatch), any pool driver is Mixed, Dynamic without
+# migTechnologyPreviewAcknowledged "true", Dynamic on OpenShift older than 5.0
+# or Kubernetes older than 1.36. For Dynamic it lists the needs: the version,
+# the DRAPartitionableDevices feature (read from the cluster's FeatureGate
+# where readable) and the driver's alpha DynamicMIG gate, which it cannot read
+# (a WARN). Check 2 stays "4.21 or later" for Static.
+# check_mig_mode reads check 17's dump, extended (written from the cluster or
+# by hand):
+#   @@drivers d1,d2           the pool drivers (check 14)
+#   @@mig MODE ACK            the overlay's migMode and migTechnologyPreviewAcknowledged
+#   @@attributes TYPE PARENT CARD  the controller's --type-attribute,
+#                             --parent-attribute and --card-attribute ("-": unset)
+#   @@version OPENSHIFT KUBERNETES  the versions ("-": unknown)
+#   @@featuregates NAMES      the cluster FeatureGate's enabled gates, comma-separated ("-": unreadable)
+#   @@slices                  then, per ResourceSlice:
+#   @@slice DRIVER POOL GENERATION COUNT  and @@counters when it has a counter set,
+#   @@dev NAME                per device, then @@consumes when it consumes counters
+#   @@attr s|i KEY VALUE      and its string (s) and integer (i) attributes
+# A Go test (internal/pools TestPreflightMIGModeParity) runs this program on
+# the fixtures of Detect.
+IFS= read -r -d '' mm_awk <<'AWK' || true
+# attr(v, name): device v's string or integer attribute name, also qualified by the driver.
+function attr(v, name,   k) {
+  k = v SUBSEP name
+  if (k in aval) return aval[k]
+  if (index(name, "/") == 0) { k = v SUBSEP sdrv[dsl[v]] "/" name; if (k in aval) return aval[k] }
+  return ""
+}
+/^@@drivers/ { nd = split(substr($0, 11), dl, ","); next }
+/^@@attributes / { ta = ($2 == "-" ? "" : $2); pa = ($3 == "-" ? "" : $3); ca = ($4 == "-" ? "" : $4); next }
+/^@@slice / { ns++; sdrv[ns] = $2; spool[ns] = $3; sgen[ns] = $4 + 0; scount[ns] = $5 + 0; next }
+/^@@counters$/ { scnt[ns] = 1; next }
+/^@@dev / { nv++; dsl[nv] = ns; next }
+/^@@consumes$/ { dcons[nv] = 1; next }
+/^@@attr [si] / {
+  val = $0; sub(/^@@attr [si] [^ ]+ ?/, "", val)
+  aval[nv SUBSEP $3] = val
+  if ($2 == "s") strs[nv, ++nstr[nv]] = val
+  next
+}
+END {
+  if (ta == "") ta = "type"
+  if (pa == "") pa = "parentUUID"
+  for (i = 1; i <= ns; i++) { k = sdrv[i] SUBSEP spool[i]; if (!(k in newest) || sgen[i] > newest[k]) newest[k] = sgen[i] }
+  for (i = 1; i <= ns; i++) { k = sdrv[i] SUBSEP spool[i]; if (sgen[i] == newest[k]) have[k]++ }
+  for (i = 1; i <= ns; i++) {
+    k = sdrv[i] SUBSEP spool[i]
+    if (sgen[i] != newest[k]) continue
+    if (scount[i] != have[k]) bad[sdrv[i]] = 1
+    if (scnt[i]) cnt[sdrv[i]] = 1
+  }
+  for (v = 1; v <= nv; v++) {
+    i = dsl[v]; d = sdrv[i]
+    if (sgen[i] != newest[d SUBSEP spool[i]]) continue
+    if (dcons[v]) { cnt[d] = 1; continue }
+    t = attr(v, ta)
+    if (t == "mig") {
+      mig[d] = 1; p = attr(v, pa)
+      if (p != "") { par[d, spool[i], p] = 1; bare[d, p] = 1 }
+    } else if (t == "gpu") wdev[++nw] = v
+  }
+  for (w = 1; w <= nw; w++) {
+    v = wdev[w]; i = dsl[v]; d = sdrv[i]
+    if (ca != "" && ((d SUBSEP attr(v, ca)) in bare)) mixw[d] = 1
+    for (j = 1; j <= nstr[v]; j++) if ((d SUBSEP spool[i] SUBSEP strs[v, j]) in par) mixw[d] = 1
+  }
+  for (j = 1; j <= nd; j++) {
+    d = dl[j]
+    if (d in bad) m = "Unknown"
+    else if ((d in cnt) && (d in mig)) m = "Mixed"
+    else if (d in cnt) m = "Dynamic"
+    else if (!(d in mig)) m = "None"
+    else if (d in mixw) m = "Mixed"
+    else m = "Static"
+    print "@@mode " d " " m
+  }
+}
+AWK
+
+# version_at_least V MAJOR MINOR: V (1.36.2, v1.36, 5.0.1) is MAJOR.MINOR or later.
+version_at_least() {
+  vl_v="${1#v}"; vl_maj="${vl_v%%.*}"; vl_rest="${vl_v#*.}"; vl_min="${vl_rest%%.*}"
+  case "$vl_maj$vl_min" in *[!0-9]* | "") return 2 ;; esac
+  [ "$vl_maj" -gt "$2" ] || { [ "$vl_maj" -eq "$2" ] && [ "$vl_min" -ge "$3" ]; }
+}
+
+check_mig_mode() { # drivers migMode ack typeattr parentattr cardattr: the live check; with $sh_dump the dump replaces the cluster and the arguments
+  if [ -n "$sh_dump" ]; then
+    mm_in="$(tr -d '\r' <"$sh_dump")"
+  else
+    mm_ocp="${ver:--}"
+    mm_k8s="$(oc get --raw /version 2>/dev/null | sed -n 's/.*"gitVersion": *"v\{0,1\}\([0-9][0-9.]*\).*/\1/p' | head -n 1)"
+    mm_fg="$(oc get featuregates.config.openshift.io cluster -o 'jsonpath={.status.featureGates[*].enabled[*].name}' 2>/dev/null)" || mm_fg=""
+    mm_fg="$(printf '%s' "$mm_fg" | tr ' ' ',')"
+    # A go-template, not jsonpath: it can list each device's attribute keys.
+    # It ranges over each attribute's one value key, so an empty string and
+    # an integer 0 are kept; oc decodes numbers as float64, so an integer
+    # attribute above 2^53 is rounded (the NVIDIA identities are strings).
+    # The Go test TestPreflightMIGModeParity renders it as oc does.
+    # shellcheck disable=SC2016 # $k, $v, $t and $x are the template's variables
+    mm_tpl='{{range .items}}@@slice {{.spec.driver}} {{.spec.pool.name}} {{printf "%.0f" .spec.pool.generation}} {{printf "%.0f" .spec.pool.resourceSliceCount}}
+{{if .spec.sharedCounters}}@@counters
+{{end}}{{range .spec.devices}}@@dev {{.name}}
+{{if .consumesCounters}}@@consumes
+{{end}}{{range $k, $v := .attributes}}{{range $t, $x := $v}}{{if eq $t "string"}}@@attr s {{$k}} {{$x}}
+{{else if eq $t "int"}}@@attr i {{$k}} {{printf "%.0f" $x}}
+{{end}}{{end}}{{end}}{{end}}{{end}}'
+    if ! mm_sl="$(oc get resourceslices.resource.k8s.io -o "go-template=$mm_tpl" 2>/dev/null)"; then
+      fail "MIG mode: cannot list the ResourceSlices (oc get resourceslices.resource.k8s.io failed)"
+      return 0
+    fi
+    mm_in="$(printf '@@drivers %s\n@@mig %s %s\n@@attributes %s %s %s\n@@version %s %s\n@@featuregates %s\n@@slices\n%s\n' \
+      "$1" "${2:--}" "${3:--}" "${4:--}" "${5:--}" "${6:--}" "$mm_ocp" "${mm_k8s:--}" "${mm_fg:--}" "$mm_sl" | tr -d '\r')"
+  fi
+  mm_out="$(printf '%s\n' "$mm_in" | LC_ALL=C awk "$mm_awk")"
+  read -r mm_mode mm_ack <<EOF
+$(printf '%s\n' "$mm_in" | sed -n 's/^@@mig //p' | head -n 1)
+EOF
+  read -r mm_ocp mm_k8s <<EOF
+$(printf '%s\n' "$mm_in" | sed -n 's/^@@version //p' | head -n 1)
+EOF
+  mm_fg="$(printf '%s\n' "$mm_in" | sed -n 's/^@@featuregates //p' | head -n 1)"
+  mm_modes="$(printf '%s\n' "$mm_out" | sed -n 's/^@@mode //p')"
+  mm_list() { printf '%s\n' "$mm_modes" | awk -v m="$1" '$2 == m {print $1}' | tr '\n' ' ' | sed 's/ $//; s/ /, /g'; }
+  mm_all="$(printf '%s\n' "$mm_modes" | awk 'NF == 2 {print $1 " " $2}' | tr '\n' ',' | sed 's/,$//; s/,/, /g')"
+  if [ -z "$mm_modes" ]; then
+    warn "MIG mode not checked: the pool drivers are unknown (check 14)"
+    return 0
+  fi
+  mm_before="$fails"
+  mm_unknown="$(mm_list Unknown)"
+  if [ -n "$mm_unknown" ]; then
+    warn "MIG mode: the resource pools of the drivers $mm_unknown are still being published, so their mode is not known; run the preflight again"
+  fi
+  mm_mixed="$(mm_list Mixed)"
+  if [ -n "$mm_mixed" ]; then
+    fail "MIG mode: the pool drivers $mm_mixed publish static and dynamic MIG devices at once (Mixed): their pools would take no new reservation. A dynamic driver whose counters the API server drops (DRAPartitionableDevices off) looks like this: fix the driver or the feature"
+  fi
+  case "${mm_mode:--}" in
+    -|Static) mm_mode=Static; mm_other=Dynamic; mm_word=dynamic ;;
+    Dynamic) mm_other=Static; mm_word=static ;;
+    *) fail "MIG mode: migMode is \"$mm_mode\", want Static or Dynamic (the controller applies Static)"; mm_mode=Static; mm_other=Dynamic; mm_word=dynamic ;;
+  esac
+  mm_off="$(mm_list "$mm_other")"
+  if [ -n "$mm_off" ]; then
+    fail "MIG mode: the overlay sets migMode $mm_mode but the pool drivers $mm_off publish $mm_word MIG devices: their pools would take no new reservation (MIGModeMismatch). Set migMode to what the driver publishes, or reconfigure the driver"
+  fi
+  if [ "$mm_mode" = Dynamic ]; then
+    if [ "$mm_ack" != true ]; then
+      fail "MIG mode: migMode Dynamic without migTechnologyPreviewAcknowledged \"true\": Dynamic MIG is a Technology Preview, not for production, and the controller applies Static without the acknowledgment"
+    fi
+    mm_found="OpenShift ${mm_ocp:--}, Kubernetes ${mm_k8s:--}"
+    mm_vok=unknown
+    if [ "${mm_ocp:--}" != - ]; then
+      mm_want="5 0"
+      mm_have="$mm_ocp"
+    else
+      mm_want="1 36"
+      mm_have="${mm_k8s:--}"
+    fi
+    if [ "$mm_have" != - ]; then
+      # shellcheck disable=SC2086 # mm_want is two numbers
+      if version_at_least "$mm_have" $mm_want; then mm_vok=ok; else mm_vok="too old"; fi
+    fi
+    if [ "$mm_vok" = "too old" ]; then
+      fail "MIG mode: Dynamic MIG needs OpenShift 5.0 or Kubernetes 1.36 or later; this cluster runs $mm_found (on OpenShift 4.22 partitionable devices are a Technology Preview behind an unsupported feature set). Use Static"
+    elif [ "$mm_vok" = unknown ]; then
+      fail "MIG mode: Dynamic MIG needs OpenShift 5.0 or Kubernetes 1.36 or later, and neither version can be read here, so this cannot be confirmed. Use Static, or run the preflight where the cluster version can be read"
+    fi
+    case ",${mm_fg:--}," in
+      ",-,") mm_fgs="the DRAPartitionableDevices feature (the FeatureGate cannot be read: check it)" ;;
+      *,DRAPartitionableDevices,*) mm_fgs="the DRAPartitionableDevices feature (on)" ;;
+      *) mm_fgs="the DRAPartitionableDevices feature (not listed as enabled in the FeatureGate: check it)" ;;
+    esac
+    warn "MIG mode: Dynamic MIG is a Technology Preview, not for production. It needs OpenShift 5.0 or Kubernetes 1.36 or later ($mm_found: $mm_vok), $mm_fgs, and the driver's alpha DynamicMIG gate, which this check cannot read: confirm it in the driver's installation"
+  fi
+  if [ "$fails" -eq "$mm_before" ]; then
+    pass "MIG mode: $mm_mode, and the pool drivers agree ($mm_all)"
+  fi
+}
+
 if [ -n "$only" ]; then
-  if [ "$only" = sharing ]; then
-    check_sharing "" ""
+  if [ "$only" = sharing ] || [ "$only" = mig-mode ]; then
+    if [ "$only" = sharing ]; then check_sharing "" ""; else check_mig_mode ""; fi
     echo "Result: $fails failed, $warns warnings"
     [ "$fails" -eq 0 ]
     exit
@@ -831,7 +1034,10 @@ fi
 # "policy <name> teamlabel <the string literal, or BAD>"; the level key and
 # levels, "configmap <name> levellabel|levels <value>"; the other keys of
 # namespace-label-fence, "policy <name> orglabel|levellabel <the string
-# literal, empty for "", or BAD>".
+# literal, empty for "", or BAD>". For check 18: "configmap <name>
+# migmode|migack <value>" and "deploy <component> typeattr|parentattr|cardattr
+# <value, - when empty>". For check 19, the activity arguments:
+# "deploy <component> activitysource|activityurl|activityns <value>".
 IFS= read -r -d '' ag_awk <<'AWK' || true
 function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
 function sorted(n, a,   i, j, t, out) {
@@ -915,6 +1121,12 @@ top == "data:" && /^  teamLabel:/ { rec[++nr] = "configmap @N teamlabel " yaml(s
 top == "data:" && /^  organisationLabel:/ { rec[++nr] = "configmap @N orglabel " yaml(substr($0, 21)) }
 top == "data:" && /^  levelLabel:/ { rec[++nr] = "configmap @N levellabel " yaml(substr($0, 14)) }
 top == "data:" && /^  levels:/ { rec[++nr] = "configmap @N levels " yaml(substr($0, 10)) }
+top == "data:" && /^  migMode:/ { rec[++nr] = "configmap @N migmode " yaml(substr($0, 11)) }
+top == "data:" && /^  migTechnologyPreviewAcknowledged:/ { rec[++nr] = "configmap @N migack " yaml(substr($0, 36)) }
+top == "spec:" && /^[ ]*- "?--(type|parent|card)-attribute=/ {
+  v = $0; sub(/^[ ]*- "?--/, "", v); a = v; sub(/-attribute=.*/, "", a); sub(/^[a-z]+-attribute=/, "", v); sub(/"?[ \t]*$/, "", v)
+  rec[++nr] = "deploy @N " a "attr " (v == "" ? "-" : v)
+}
 top == "spec:" && /^  [A-Za-z]+:/ { flushitem(); sect = $1; next }
 top == "spec:" && sect == "variables:" {
   if ($0 ~ /^  - /) { flushitem(); initem = 1; line = substr($0, 5) }
@@ -930,6 +1142,11 @@ top == "spec:" && /^[ ]*- "?--pools=/ {
 }
 top == "spec:" && /^[ ]*- "?--allocation-pod-tolerations=/ {
   v = $0; sub(/^[ ]*- "?--allocation-pod-tolerations=/, "", v); sub(/"?[ \t]*$/, "", v); rec[++nr] = "deploy @N tolerations " csv(v); sawtol = 1
+}
+top == "spec:" && /^[ ]*- "?--activity-(source|url|namespace)=/ {
+  v = $0; sub(/^[ ]*- "?--activity-/, "", v); sub(/"?[ \t]*$/, "", v)
+  k = v; sub(/=.*/, "", k); sub(/^[^=]*=/, "", v)
+  rec[++nr] = "deploy @N activity" (k == "namespace" ? "ns" : k) " " trim(v)
 }
 END { flushdoc() }
 AWK
@@ -1228,6 +1445,104 @@ else
   fi
 fi
 
+# 19. The Prometheus activity source (decision 14), only when the overlay sets
+# --activity-source=prometheus (deploy/components/activity-prometheus): its
+# arguments pass the controller's rules (ac_awk, run by internal/pools
+# TestPreflightActivityParity on the cases of usage.ValidatePrometheus); the
+# namespace of the DCGM exporter exists; the controller's ServiceAccount may
+# get pods.metrics.k8s.io there, the right the Thanos querier's tenancy port
+# 9092 checks (to confirm on real GPUs); and the querier holds framebuffer
+# series of that namespace (a warning only: the exporter may come later).
+# The simulated source (development only) fails, unless
+# PREFLIGHT_ALLOW_SIMULATED=1.
+# Input: the records of ag_awk, and allowsim (PREFLIGHT_ALLOW_SIMULATED).
+# Output: none, simulated (allowed), "prometheus <url> <namespace>" with the
+# controller's defaults, or "bad <reason>".
+IFS= read -r -d '' ac_awk <<'AWK' || true
+$1 == "deploy" && $2 == "controller" && $3 == "activitysource" { src = $4 }
+$1 == "deploy" && $2 == "controller" && $3 == "activityurl" { url = $4 }
+$1 == "deploy" && $2 == "controller" && $3 == "activityns" { ns = $4 }
+END {
+  if (src == "" || src == "none") { print "none"; exit }
+  if (src == "simulated" && allowsim == "1") { print "simulated"; exit }
+  if (src == "simulated") {
+    print "bad --activity-source=simulated is for development clusters only (anyone who may edit the application namespace can fake GPU activity with it): remove deploy/components/sim-activity from the overlay, or set PREFLIGHT_ALLOW_SIMULATED=1 on a development cluster"; exit
+  }
+  if (src != "prometheus") { print "bad --activity-source=" src " is not none, prometheus or simulated"; exit }
+  if (url == "") url = "https://thanos-querier.openshift-monitoring.svc:9092"
+  if (ns == "") ns = "nvidia-gpu-operator"
+  if (length(ns) > 63 || ns !~ /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/) { print "bad --activity-namespace=" ns " is not a DNS label"; exit }
+  # A host (a name, or an IPv6 address in brackets), then an optional
+  # numeric port, as Go's url.Parse and Hostname require.
+  if (url !~ /^https:\/\/(\[[0-9a-fA-F:.]+\]|[^][\/?#@:]+)(:[0-9]*)?(\/[^?#@]*)?$/ && url !~ /^http:\/\/(localhost|127\.[0-9]+\.[0-9]+\.[0-9]+|\[::1\])(:[0-9]*)?(\/[^?#@]*)?$/) {
+    print "bad --activity-url=" url " must be https (http only on loopback), with a host and no credentials, query or fragment"; exit
+  }
+  print "prometheus " url " " ns
+}
+AWK
+# ar_awk: "yes" when the rendered overlay holds the Role
+# opengpuaas-activity-reader in the namespace ns (a namespace transformer may
+# have moved it; a RoleBinding of that name does not count). Run by
+# internal/pools TestPreflightActivityRole.
+IFS= read -r -d '' ar_awk <<'AWK' || true
+function flush() { if (kind == "Role" && name == "opengpuaas-activity-reader" && nsp == ns) found = 1; kind = name = nsp = ""; top = "" }
+/^---/ { flush(); next }
+/^[A-Za-z]/ { top = $1; if ($1 == "kind:") kind = $2; next }
+top == "metadata:" && /^  name: / { name = $2 }
+top == "metadata:" && /^  namespace: / { nsp = $2 }
+END { flush(); if (found) print "yes" }
+AWK
+# ac_series NAMESPACE: the number of DCGM_FI_DEV_FB_USED series of the
+# namespace, read through the querier's Route with this login's token (sent
+# to curl on its standard input, never on its command line) and the ingress
+# CA; or "?" and why it is not known.
+ac_series() {
+  command -v curl >/dev/null 2>&1 || { echo "?curl is not installed"; return; }
+  ac_host="$(oc -n openshift-monitoring get route thanos-querier -o jsonpath='{.spec.host}' 2>/dev/null)"
+  [ -n "$ac_host" ] || { echo "?the Route openshift-monitoring/thanos-querier cannot be read"; return; }
+  ac_tok="$(oc whoami -t 2>/dev/null)"
+  [ -n "$ac_tok" ] || { echo "?this login has no token (oc whoami -t)"; return; }
+  ac_ca="$(mktemp)"
+  oc -n openshift-config-managed get configmap default-ingress-cert -o jsonpath='{.data.ca-bundle\.crt}' >"$ac_ca" 2>/dev/null
+  ac_q="query=count(DCGM_FI_DEV_FB_USED{namespace=\"$1\"})"
+  if [ -s "$ac_ca" ]; then set -- --cacert "$ac_ca"; else set --; fi
+  ac_ans="$(printf 'header = "Authorization: Bearer %s"\n' "$ac_tok" |
+    curl -sS --max-time 20 --config - "$@" --get --data-urlencode "$ac_q" "https://$ac_host/api/v1/query" 2>&1)"
+  rm -f "$ac_ca"
+  case "$ac_ans" in
+    *'"status":"success"'*'"result":[]'*) echo 0 ;;
+    *'"status":"success"'*) printf '%s\n' "$ac_ans" | sed -n 's/.*"value":\[[^,]*,"\([0-9]*\)"\].*/\1/p' | grep . || echo "?unexpected answer" ;;
+    *) echo "?the querier answered: $(printf '%s' "$ac_ans" | head -c 200)" ;;
+  esac
+}
+ac="$(printf '%s\n' "$ag_out" | awk -v allowsim="${PREFLIGHT_ALLOW_SIMULATED:-}" "$ac_awk")"
+case "$ac" in
+  bad\ *) fail "activity source: ${ac#bad }" ;;
+  simulated) warn "activity source simulated (development only), allowed by PREFLIGHT_ALLOW_SIMULATED=1: anyone who may edit the application namespace can fake GPU activity" ;;
+  prometheus\ *)
+    ac_ns="${ac##* }"
+    ac_sa="system:serviceaccount:${ns:-opengpuaas}:opengpuaas-controller"
+    if ! oc get namespace "$ac_ns" >/dev/null 2>&1; then
+      fail "activity source prometheus: the DCGM exporter's namespace $ac_ns does not exist (or cannot be read): install the NVIDIA GPU Operator there, or set --activity-namespace and the namespace of the Role of deploy/components/activity-prometheus to the exporter's"
+    else
+      pass "activity source prometheus: the DCGM exporter's namespace $ac_ns exists"
+      if [ "$(oc auth can-i get pods.metrics.k8s.io -n "$ac_ns" --as="$ac_sa" 2>/dev/null)" = yes ]; then
+        pass "activity source prometheus: $ac_sa may get pods.metrics.k8s.io in $ac_ns (the right the querier's tenancy port checks; to confirm on real GPUs)"
+      elif [ "$(printf '%s\n' "$rendered" | tr -d '\r' | awk -v ns="$ac_ns" "$ar_awk")" = yes ]; then
+        warn "activity source prometheus: $ac_sa may not get pods.metrics.k8s.io in $ac_ns yet (or you may not impersonate it): the overlay's Role opengpuaas-activity-reader in $ac_ns grants it at install; run this again after"
+      else
+        fail "activity source prometheus: $ac_sa may not get pods.metrics.k8s.io in $ac_ns and the overlay has no Role opengpuaas-activity-reader in $ac_ns: include deploy/components/activity-prometheus (with no namespace transformer moving its Role), or every read is refused and every reservation's usage stays unknown"
+      fi
+    fi
+    ac_n="$(ac_series "$ac_ns")"
+    case "$ac_n" in
+      \?*) warn "activity source prometheus: the DCGM series were not checked: ${ac_n#\?}" ;;
+      0) warn "activity source prometheus: the Thanos querier holds no DCGM_FI_DEV_FB_USED series with namespace=$ac_ns: is the DCGM exporter running there and scraped? Until it is, every reservation's usage is unknown" ;;
+      *) pass "activity source prometheus: the Thanos querier holds $ac_n DCGM_FI_DEV_FB_USED series with namespace=$ac_ns" ;;
+    esac
+    ;;
+esac
+
 check_namespace_writers
 
 # 17. The sharing policy, on the pools and drivers of check 14.
@@ -1237,6 +1552,17 @@ elif [ -z "$pc_pools" ]; then
   warn "pool sharing not checked (the pools were not read: see check 14)"
 else
   check_sharing "$pc_pools" "$pc_drivers"
+fi
+
+# 18. The MIG mode, on the drivers of check 14 and the overlay's settings.
+if [ "$dra_ok" -ne 1 ]; then
+  warn "MIG mode not checked (DRA API not served)"
+elif [ -z "$pc_drivers" ]; then
+  warn "MIG mode not checked (the pool drivers are unknown: see check 14)"
+else
+  mm_get() { printf '%s\n' "$ag_out" | awk -v w="$1" -v k="$2" '$1 == w && $3 == k {print $4; exit}'; }
+  check_mig_mode "$pc_drivers" "$(mm_get configmap migmode)" "$(mm_get configmap migack)" \
+    "$(mm_get deploy typeattr)" "$(mm_get deploy parentattr)" "$(mm_get deploy cardattr)"
 fi
 
 echo "Result: $fails failed, $warns warnings"

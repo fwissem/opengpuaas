@@ -3,6 +3,8 @@ package operator
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -29,7 +31,9 @@ type fakeKube struct {
 	// namespace they were listed in.
 	records         int
 	recordsListedIn string
-	objects         map[string]bool
+	// recordsErr fails the count of the records.
+	recordsErr error
+	objects    map[string]bool
 	// keepNamespace makes the namespace outlive its delete (terminating).
 	keepNamespace bool
 	// terminating holds the namespaces deleted but kept.
@@ -102,6 +106,9 @@ func (f *fakeKube) List(_ context.Context, list client.ObjectList, opts ...clien
 			var lo client.ListOptions
 			lo.ApplyOptions(opts)
 			f.recordsListedIn = lo.Namespace
+			if f.recordsErr != nil {
+				return f.recordsErr
+			}
 			n = f.records
 		}
 		l.Items = make([]metav1.PartialObjectMetadata, n)
@@ -236,6 +243,46 @@ func TestUninstallRefusedWhileRecordsExist(t *testing.T) {
 	}
 	if len(kube.deleted) == 0 {
 		t.Error("nothing removed although the records are to be discarded")
+	}
+}
+
+// TestUninstallRecordCountFails: a count of the billing records that fails
+// refuses the pass even with the discard annotation set, without an error
+// (logged once), and the next reconcile counts again.
+func TestUninstallRecordCountFails(t *testing.T) {
+	kube := &fakeKube{records: 2, recordsErr: apierrors.NewServiceUnavailable("etcd"), objects: installed("gpu-apps")}
+	r := &Reconciler{Client: &crClient{}, Kube: kube}
+	cr := deletingCR()
+	cr.Annotations = map[string]string{DiscardBillingRecordsAnnotation: "true"}
+	res, err := r.uninstall(context.Background(), cr)
+	if err != nil || res.RequeueAfter == 0 {
+		t.Fatalf("uninstall = %v, %v; want a requeue without an error", res, err)
+	}
+	if len(kube.deleted) > 0 {
+		t.Fatalf("deleted %v although the records could not be counted", kube.deleted)
+	}
+	if cond := meta.FindStatusCondition(cr.Status.Conditions, ConditionDeleting); cond == nil || cond.Reason != "CountFailed" {
+		t.Fatalf("condition %+v, want CountFailed", cond)
+	}
+
+	kube.recordsErr = nil
+	if _, err := r.uninstall(context.Background(), cr); err != nil {
+		t.Fatal(err)
+	}
+	if len(kube.deleted) == 0 {
+		t.Error("nothing removed once the records were counted and the discard is set")
+	}
+}
+
+// TestUninstallScriptExportCommand: scripts/uninstall.sh prints the
+// operator's export command, so both uninstall paths give the same one.
+func TestUninstallScriptExportCommand(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "scripts", "uninstall.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := BillingExportCommand("$ns"); !strings.Contains(string(data), want) {
+		t.Errorf("scripts/uninstall.sh does not print the export command %q", want)
 	}
 }
 

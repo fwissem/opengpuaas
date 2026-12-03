@@ -12,7 +12,8 @@
 # spec.wholeCardOnlyCards of the pool's GPUPool.
 # The controller only reads this ConfigMap (the keys teamLabel,
 # organisationLabel, newPoolsDefault, idleThreshold, idleRelease,
-# idleReleaseDelay, levels and the levels' durations).
+# idleReleaseDelay, levels and the levels' durations, migMode and
+# migTechnologyPreviewAcknowledged).
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -80,3 +81,14 @@ data:
   timedMaximum.gold: 720h
   timedDefault.premium: 72h
   timedMaximum.premium: 720h
+  # The cluster's MIG mode (decision 26): Static, the supported default (the
+  # driver publishes a fixed layout of pre-cut slices), or Dynamic, a
+  # Technology Preview, not for production, accepted only with
+  # migTechnologyPreviewAcknowledged: "true" (needs OpenShift 5.0 or
+  # Kubernetes 1.36 or later and the driver's alpha DynamicMIG gate). Any
+  # other value is Static (logged). The controller reads it live; sizes and
+  # capacity always come from what the driver publishes, and a mode that
+  # disagrees with the driver only holds new reservations on its pools
+  # (condition MIGModeMismatch). No policy reads it.
+  migMode: Static
+  migTechnologyPreviewAcknowledged: "false"

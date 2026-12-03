@@ -28,6 +28,9 @@ one driver. One image serves three DaemonSets, each with its own driver name:
 | Full device | 80Gi (compute 100) | 80Gi (compute 100) | 80Gi (compute 100) |
 | Class selects | every device of the model | every device of the model | the full 80Gi devices only |
 
+The table above is dynamic MIG (`deploy/overlays/dynamic`); the base publishes
+the static layouts of "Static MIG" below.
+
 Partitions are 20Gi / compute 25 (A) and 40Gi / compute 50 (B, C). Each card is a
 CounterSet (`gpu-<i>-counters`, 80Gi memory, 100 compute): consumed by its
 partitions, or by one full device that takes the whole card.
@@ -72,10 +75,14 @@ After the patches the build raises `golang.org/x/net`, `go.opentelemetry.io/otel
 
 ## Static MIG
 
-The base publishes dynamic MIG: counters, equal partitions and a full device
-per card. `MIG_LAYOUT` (patch 0003, read from each pool's ConfigMap, absent in
-the base) publishes a fixed layout instead, as the NVIDIA driver does with
-static MIG:
+The base publishes static MIG, the default (decision 26): `MIG_LAYOUT` (patch
+0003, read from each pool's ConfigMap) publishes a fixed layout, as the NVIDIA
+driver does with static MIG. `deploy/overlays/dynamic` empties it for dynamic
+MIG (Technology Preview): counters, equal partitions and a full device per
+card, pool B one card, pool C's class the full 80Gi devices.
+`make sim-mode MODE=static|dynamic` switches a running cluster (the driver's
+ConfigMaps and classes, the application's `migMode`, a restart, a wait for
+the GPUPools). The layout syntax:
 
 - cards are separated by `;` and the last group repeats for the remaining
   cards; a group is `none` or a comma list of slice memories whose sum is at
@@ -90,12 +97,13 @@ static MIG:
 ConfigMap, then `oc -n dra-sim-driver rollout restart ds/dra-sim-driver-<x>`,
 like a re-cut on real hardware followed by a restart of the driver's plugin.
 
-`deploy/overlays/static` sets the development layouts:
+The base (and `deploy/overlays/static`, which adds nothing) sets the
+development layouts:
 
 | Pool | `NUM_DEVICES` | `MIG_LAYOUT` | Sizes | Class |
 |---|---|---|---|---|
-| A | 2 | `20Gi,20Gi,20Gi,20Gi` | 20Gi | unchanged |
-| B | 2 | `40Gi,40Gi;80Gi` | 40Gi, 80Gi (card 2 is one 80Gi slice, not a whole card) | unchanged |
+| A | 2 | `20Gi,20Gi,20Gi,20Gi` | 20Gi | every device of the model |
+| B | 2 | `40Gi,40Gi;80Gi` | 40Gi, 80Gi (card 2 is one 80Gi slice, not a whole card) | every device of the model |
 | C | 2 | `none` | 80Gi (two whole GPUs) | `type == "gpu"` |
 
 ## Add another pool

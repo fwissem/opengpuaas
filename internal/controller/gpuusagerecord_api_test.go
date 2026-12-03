@@ -61,7 +61,8 @@ func createRecord(t *testing.T, ctx context.Context, r *v1alpha1.GPUUsageRecord)
 	if err := adminClient.Create(ctx, r); err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	t.Cleanup(func() { _ = adminClient.Delete(context.Background(), r) })
+	// The cleanup runs after the test's cancel: keep the values, drop the cancel.
+	t.Cleanup(func() { _ = adminClient.Delete(context.WithoutCancel(ctx), r) })
 }
 
 // updateRecord applies mutate to the stored record and returns the update's error.
@@ -124,7 +125,7 @@ func TestGPUUsageRecordCreate(t *testing.T) {
 				if err != nil {
 					t.Fatalf("refused: %v", err)
 				}
-				_ = adminClient.Delete(context.Background(), r)
+				_ = adminClient.Delete(ctx, r)
 				return
 			}
 			wantRuleRefused(t, err, tc.message)
@@ -267,7 +268,7 @@ func TestGPUPoolPricing(t *testing.T) {
 			if err != nil {
 				t.Fatalf("refused: %v", err)
 			}
-			t.Cleanup(func() { _ = adminClient.Delete(context.Background(), gp) })
+			t.Cleanup(func() { _ = adminClient.Delete(context.WithoutCancel(ctx), gp) })
 			// The controller's copy in the status, with its effective time.
 			gp.Status.AppliedPricing = []v1alpha1.AppliedPriceWeight{{PriceWeight: tc.pricing[0], EffectiveFrom: from}}
 			if err := adminClient.Status().Update(ctx, gp); err != nil {
