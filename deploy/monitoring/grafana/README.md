@@ -41,4 +41,8 @@ Variables:
 - Expiry: pods stopped and assignments deleted at the deletion date.
 - Portal: requests by status code, write requests by route and code, SubjectAccessReviews by result.
 
-A test (`internal/portal/dashboard_test.go`) checks that every query of the file uses only metric names the code registers, or `up` of the two jobs.
+## Billing dashboard
+
+`opengpuaas-billing-dashboard.json`, "Consumption and cost per team", shows the billing metrics (decision 16) with the variables `month` (the current or the previous month, UTC), `team` and `pool`: cost units, reserved GB-hours and card-hours and used GPU-hours (best effort) per team, the GB-hours over the month, the top 20 namespaces by cost units, the unpriced GB-hours (should be 0), the open intervals per pool, the ledger's readiness and the record's write errors, and a collapsed row per organisation (empty while the organisation key is off). The figures are month-to-date gauges: it reads them by value (`last_over_time` over the time range, `max without (instance, pod)` across the controller's replicas), never with `rate()` or `increase()`; only the event counters (`_total`) are read with `increase()`. Cost units are not money; the portal's billing report and its exports remain the reference.
+
+A test (`internal/portal/dashboard_test.go`) checks that every query of both files uses only metric names the code registers, or `up` of the two jobs, and that no query takes the rate of a billing figure.
