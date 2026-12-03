@@ -127,8 +127,18 @@ func (r *GPUReservationReconciler) setExpiryGrace(d time.Duration) {
 
 // nextDeleteAfter is the deletion date of an expired assignment
 // (NextDeleteAfter). Its previous date was first published when its Expired
-// condition turned true, in the same status write.
+// condition turned true, in the same status write. A reservation released
+// for inactivity is deleted at its release date, with no grace added: the
+// warning before it was the notice (O1); a date already published later
+// stays.
 func (r *GPUReservationReconciler) nextDeleteAfter(ga *v1alpha1.GPUReservation, now time.Time) time.Time {
+	if isIdleReleased(ga) && ga.Status.Usage != nil && ga.Status.Usage.ReleaseAt != nil {
+		at := ga.Status.Usage.ReleaseAt.Truncate(time.Second)
+		if p := ga.Status.DeleteAfter; p != nil && p.After(at) {
+			at = p.Truncate(time.Second)
+		}
+		return at
+	}
 	var publishedAt time.Time
 	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionExpired); c != nil && c.Status == metav1.ConditionTrue {
 		// As the API stores it, so the date read back does not move.
@@ -205,6 +215,15 @@ func (r *GPUReservationReconciler) deleteExpired(ctx context.Context, ga *v1alph
 		return ctrl.Result{}, fmt.Errorf("delete expired assignment: %w", err)
 	}
 	at := ga.Status.DeleteAfter.UTC().Format(time.RFC3339)
+	if isIdleReleased(ga) {
+		r.actionEvent(ga, corev1.EventTypeNormal, eventDeletedAfterExpiry,
+			"the reservation was released for inactivity at %s and deleted; the pods that still use claim %s are stopped, then the claim is released",
+			at, ga.Status.ClaimName)
+		idleReleased.WithLabelValues(ga.Spec.Pool).Inc()
+		logf.FromContext(ctx).Info("deleted a reservation released for inactivity", "assignment", ga.Name, "namespace", ga.Namespace,
+			"deleteAfter", at)
+		return ctrl.Result{}, nil
+	}
 	r.actionEvent(ga, corev1.EventTypeNormal, eventDeletedAfterExpiry,
 		"the assignment expired at %s and was deleted at its deletion date %s; the pods that still use claim %s are stopped, then the claim is released",
 		expiryText(ga), at, ga.Status.ClaimName)
@@ -373,6 +392,9 @@ func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alph
 
 // endedNote says how the assignment ended, for the event on a stopped pod.
 func endedNote(ga *v1alpha1.GPUReservation) string {
+	if isIdleReleased(ga) {
+		return "was released for inactivity"
+	}
 	if ga.Status.ExpiresAt != nil && !ga.Status.ExpiresAt.After(ga.DeletionTimestamp.Time) {
 		return "expired at " + ga.Status.ExpiresAt.UTC().Format(time.RFC3339) + " and was deleted"
 	}
