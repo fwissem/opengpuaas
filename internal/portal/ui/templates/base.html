@@ -63,6 +63,7 @@
     <li class="pf-v6-c-tabs__item{{if eq $s "approvals"}} pf-m-current{{end}}"><a class="pf-v6-c-tabs__link" href="/admin/approvals"{{if eq $s "approvals"}} aria-current="page"{{end}}><span class="pf-v6-c-tabs__item-text">Approvals</span>{{if .ApprovalsWaiting}} <span class="pf-v6-c-badge pf-m-unread">{{.ApprovalsWaiting}}<span class="pf-v6-screen-reader"> waiting</span></span>{{end}}</a></li>
     <li class="pf-v6-c-tabs__item{{if eq $s "fragmentation"}} pf-m-current{{end}}"><a class="pf-v6-c-tabs__link" href="/admin/fragmentation"{{if eq $s "fragmentation"}} aria-current="page"{{end}}><span class="pf-v6-c-tabs__item-text">Fragmentation</span></a></li>
     <li class="pf-v6-c-tabs__item{{if eq $s "billing"}} pf-m-current{{end}}"><a class="pf-v6-c-tabs__link" href="/admin/billing"{{if eq $s "billing"}} aria-current="page"{{end}}><span class="pf-v6-c-tabs__item-text">Billing</span></a></li>
+    <li class="pf-v6-c-tabs__item{{if eq $s "guide"}} pf-m-current{{end}}"><a class="pf-v6-c-tabs__link" href="/admin/guide"{{if eq $s "guide"}} aria-current="page"{{end}}><span class="pf-v6-c-tabs__item-text">Guide</span></a></li>
   </ul>
 </nav>
 {{end}}

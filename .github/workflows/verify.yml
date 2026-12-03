@@ -3,6 +3,8 @@ name: verify
 # GitHub Actions minutes are rationed (private repository): no run for changes that only
 # touch documentation, none on pushes to dev (the merge gate tests the exact tree that
 # reaches dev and checks its tree hash), and a run on demand through workflow_dispatch.
+# The two guides are not only documentation: the portal embeds them (internal/portal/ui/docs),
+# so a change to them runs the checks (the negated patterns, which come last, win).
 on:
   push:
     branches: [main]
@@ -10,11 +12,17 @@ on:
       - "**.md"
       - "docs/**"
       - "playgrounds/**"
+      - "!docs/user-guide.md"
+      - "!docs/admin-guide.md"
+      - "!internal/portal/ui/docs/**"
   pull_request:
     paths-ignore:
       - "**.md"
       - "docs/**"
       - "playgrounds/**"
+      - "!docs/user-guide.md"
+      - "!docs/admin-guide.md"
+      - "!internal/portal/ui/docs/**"
   workflow_dispatch:
 
 concurrency:

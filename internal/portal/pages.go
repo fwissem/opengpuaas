@@ -70,6 +70,8 @@ type pageData struct {
 	Help *helpPage
 	// Billing is the data of the billing report pages.
 	Billing *billingPage
+	// Guide is the guide a Help or Admin Guide page shows.
+	Guide *guide
 }
 
 // pageFuncs are the functions the page templates call.
@@ -127,7 +129,7 @@ func parsePages(files fs.FS) (map[string]*template.Template, error) {
 	names := []string{
 		"inventory", "namespaces", "assign", "message", "confirm", "admin", "admin_fragmentation", "admin_pools",
 		"admin_teams", "admin_team", "admin_settings", "admin_approvals", "admin_namespaces", "relogin", "signout",
-		"help", "billing", "admin_billing",
+		"help", "billing", "admin_billing", "admin_guide",
 	}
 	for _, name := range names {
 		t, err := template.New(name).Funcs(pageFuncs).ParseFS(files, "base.html", name+".html")
