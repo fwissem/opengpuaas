@@ -4,7 +4,9 @@
 #     - ../../components/sim-activity    (the path from your overlay)
 # It never goes into deploy/base, and the operator does not offer it: anyone
 # who may edit the application namespace can write the ConfigMap, so on a
-# production cluster it would let them fake GPU activity.
+# production cluster they could fake GPU activity, or mark every reservation
+# idle and have it released for inactivity (deleted, its pods stopped).
+# Development clusters only.
 #
 # The controller then reads GPU usage from the ConfigMap opengpuaas-sim-activity
 # (sim-activity.yaml), in Prometheus text format with the DCGM names, every

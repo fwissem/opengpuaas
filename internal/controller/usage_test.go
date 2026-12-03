@@ -158,26 +158,73 @@ func TestIdleThresholdSetting(t *testing.T) {
 	}
 }
 
-// TestIdleReleaseSetting: the publisher reads idleRelease and
-// idleReleaseDelay live. Absent means On after 48h; an invalid value keeps
-// the last valid one; a change of either requeues every reservation, so
-// turning the release off withdraws the scheduled ones at once.
-func TestIdleReleaseSetting(t *testing.T) {
+// idleParams creates a parameter ConfigMap with the team key and data, and
+// a publisher that reads it uncached.
+func idleParams(t *testing.T, data map[string]string) (*corev1.ConfigMap, *TeamPublisher) {
+	t.Helper()
 	ctx := testCtx(t)
 	key := types.NamespacedName{Namespace: policyParamsKey.Namespace, Name: "idle-release-" + randomSuffix(t)}
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name},
 		Data:       map[string]string{teams.ParamTeamLabel: testTeamKey},
 	}
+	maps.Copy(cm.Data, data)
 	if err := adminClient.Create(ctx, cm); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = adminClient.Delete(context.WithoutCancel(ctx), cm) })
 	p := NewTeamPublisher(nil, adminClient, key)
 	p.reader = adminClient
-	if got := p.Settings().Idle; !got.Release || got.ReleaseDelay != usage.DefaultReleaseDelay {
-		t.Errorf("before any read: %+v, want On after the default delay", got)
+	return cm, p
+}
+
+// TestIdleReleaseFailSafe: the release is Off until a valid idleRelease has
+// been read: before any read, after an unreadable ConfigMap, and after an
+// invalid first value; an absent key means On (decision 25), and On and Off
+// are read in any case. An invalid delay alone never turns it on.
+func TestIdleReleaseFailSafe(t *testing.T) {
+	ctx := testCtx(t)
+	_, p := idleParams(t, nil)
+	if got := p.Settings().Idle; got.Release {
+		t.Errorf("before any read: %+v, want the release Off", got)
 	}
+	unreadable := NewTeamPublisher(nil, adminClient, types.NamespacedName{Namespace: policyParamsKey.Namespace, Name: "absent-" + randomSuffix(t)})
+	unreadable.reader = adminClient
+	if unreadable.readSettings(ctx) || unreadable.Settings().Idle.Release {
+		t.Errorf("an unreadable ConfigMap at start: release %v, want Off", unreadable.Settings().Idle.Release)
+	}
+	for _, c := range []struct {
+		name        string
+		data        map[string]string
+		wantRelease bool
+		wantDelay   time.Duration
+	}{
+		{"absent key is On", nil, true, 48 * time.Hour},
+		{"first read off in lower case", map[string]string{usage.ParamIdleRelease: "off"}, false, 48 * time.Hour},
+		{"first read on in lower case", map[string]string{usage.ParamIdleRelease: "on"}, true, 48 * time.Hour},
+		{"first read invalid stays Off", map[string]string{usage.ParamIdleRelease: "false"}, false, 48 * time.Hour},
+		{"an invalid delay alone keeps the default, the release Off",
+			map[string]string{usage.ParamIdleRelease: "nope", usage.ParamIdleReleaseDelay: "7d"}, false, 48 * time.Hour},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, p := idleParams(t, c.data)
+			if !p.readSettings(testCtx(t)) {
+				t.Fatal("the keys were not read")
+			}
+			if got := p.Settings().Idle; got.Release != c.wantRelease || got.ReleaseDelay != c.wantDelay {
+				t.Errorf("%+v, want release %v after %s", got, c.wantRelease, c.wantDelay)
+			}
+		})
+	}
+}
+
+// TestIdleReleaseSetting: the publisher reads idleRelease and
+// idleReleaseDelay live. Absent means On after 48h; an invalid value keeps
+// the last valid one; a change of either requeues every reservation, so
+// turning the release off withdraws the scheduled ones at once.
+func TestIdleReleaseSetting(t *testing.T) {
+	ctx := testCtx(t)
+	cm, p := idleParams(t, nil)
 	for _, c := range []struct {
 		name           string
 		release, delay *string
@@ -187,8 +234,9 @@ func TestIdleReleaseSetting(t *testing.T) {
 	}{
 		{"absent is On after 48h", nil, nil, true, 48 * time.Hour, true}, // the first read
 		{"Off after 4m", ptrTo("Off"), ptrTo("4m"), false, 4 * time.Minute, true},
-		{"invalid values keep the last valid ones", ptrTo("off"), ptrTo("1m"), false, 4 * time.Minute, false},
+		{"invalid values keep the last valid ones", ptrTo("nope"), ptrTo("1m"), false, 4 * time.Minute, false},
 		{"On again", ptrTo("On"), ptrTo("4m"), true, 4 * time.Minute, true},
+		{"invalid values keep On", ptrTo("true"), ptrTo("7d"), true, 4 * time.Minute, false},
 		{"empty means absent", ptrTo(""), ptrTo(""), true, 48 * time.Hour, true},
 	} {
 		for k, v := range map[string]*string{usage.ParamIdleRelease: c.release, usage.ParamIdleReleaseDelay: c.delay} {
@@ -566,6 +614,11 @@ func TestStateCollectorUsage(t *testing.T) {
 	scheduled(0, metav1.ConditionTrue)
 	scheduled(2, metav1.ConditionFalse)
 	check(metricReservationsIdleReleaseScheduled, []string{"pool=" + a + "=1"})
+	// One already released for inactivity is no longer scheduled.
+	scheduled(3, metav1.ConditionTrue)
+	reader.assignments[3].Status.Conditions = append(reader.assignments[3].Status.Conditions,
+		metav1.Condition{Type: v1alpha1.ConditionExpired, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonIdleReleased})
+	check(metricReservationsIdleReleaseScheduled, []string{"pool=" + a + "=1"})
 }
 
 // TestApplyIdleRelease: an idle release scheduled sets IdleReleaseScheduled
@@ -586,7 +639,8 @@ func TestApplyIdleRelease(t *testing.T) {
 	if c := releaseCandidate(ga); c.Exempt != "" {
 		t.Errorf("a Lifetime request awaiting approval is exempt (%q), want it released like a Timed one", c.Exempt)
 	}
-	r.applyIdleRelease(ga, usage.Decision{ReleaseAt: at}, f, now)
+	ctx := testCtx(t)
+	r.applyIdleRelease(ctx, ga, usage.Decision{ReleaseAt: at}, f, now)
 	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionIdleReleaseScheduled)
 	if c == nil || c.Status != metav1.ConditionTrue || c.Reason != v1alpha1.ReasonReleaseScheduled {
 		t.Fatalf("after scheduling: %s", describe(ga))
@@ -603,7 +657,7 @@ func TestApplyIdleRelease(t *testing.T) {
 	if e := <-events; !strings.HasPrefix(e, "Warning "+eventIdleReleaseScheduled) {
 		t.Errorf("event %q, want a Warning %s", e, eventIdleReleaseScheduled)
 	}
-	r.applyIdleRelease(ga, usage.Decision{ReleaseAt: at.Add(time.Hour)}, f, now.Add(time.Minute))
+	r.applyIdleRelease(ctx, ga, usage.Decision{ReleaseAt: at.Add(time.Hour)}, f, now.Add(time.Minute))
 	if len(events) != 0 {
 		t.Errorf("a later date emitted %q, want the Warning once", <-events)
 	}
@@ -615,7 +669,7 @@ func TestApplyIdleRelease(t *testing.T) {
 	if !strings.Contains(cand.Exempt, "an active Lifetime reservation is never released for inactivity") {
 		t.Errorf("an active Lifetime: exempt %q", cand.Exempt)
 	}
-	r.applyIdleRelease(ga, usage.Decision{Why: cand.Exempt}, f, now.Add(2*time.Minute))
+	r.applyIdleRelease(ctx, ga, usage.Decision{Why: cand.Exempt}, f, now.Add(2*time.Minute))
 	c = meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionIdleReleaseScheduled)
 	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != v1alpha1.ReasonIdleReleaseCancelled ||
 		!strings.Contains(c.Message, "never released for inactivity") {
@@ -626,9 +680,24 @@ func TestApplyIdleRelease(t *testing.T) {
 	}
 	// Never scheduled: no condition at all.
 	fresh := expiredAssignment(now.Add(72 * time.Hour))
-	r.applyIdleRelease(fresh, usage.Decision{Why: "the GPU is in use"}, f, now)
+	r.applyIdleRelease(ctx, fresh, usage.Decision{Why: "the GPU is in use"}, f, now)
 	if meta.FindStatusCondition(fresh.Status.Conditions, v1alpha1.ConditionIdleReleaseScheduled) != nil || len(events) != 0 {
 		t.Errorf("a reservation never scheduled: %s", describe(fresh))
+	}
+
+	// No longer measured (here: no activity source): a scheduled release is
+	// withdrawn with the event, not silently dropped.
+	unmeasured := expiredAssignment(now.Add(72 * time.Hour))
+	unmeasured.Status.Usage = &v1alpha1.GPUReservationUsage{ReleaseAt: statusTime(at)}
+	r.applyIdleRelease(ctx, unmeasured, usage.Decision{ReleaseAt: at}, f, now)
+	<-events // the Warning
+	r.applyUsage(ctx, unmeasured)
+	if unmeasured.Status.Usage != nil ||
+		!hasCondition(unmeasured, v1alpha1.ConditionIdleReleaseScheduled, metav1.ConditionFalse, v1alpha1.ReasonIdleReleaseCancelled) {
+		t.Errorf("not measured any more: %s", describe(unmeasured))
+	}
+	if e := <-events; !strings.HasPrefix(e, "Normal "+eventIdleReleaseCancelled) {
+		t.Errorf("event %q, want a Normal %s", e, eventIdleReleaseCancelled)
 	}
 }
 

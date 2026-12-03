@@ -44,12 +44,13 @@ func (s Settings) Delay() time.Duration { return max(s.ReleaseDelay, s.Threshold
 // half the delay when that is shorter.
 func (s Settings) Lead() time.Duration { return min(MaxReleaseLead, s.Delay()/2) }
 
-// ParseRelease reads the idleRelease setting: empty is On, else On or Off.
+// ParseRelease reads the idleRelease setting: empty is On (decision 25),
+// else On or Off in any case.
 func ParseRelease(s string) (bool, error) {
-	switch strings.TrimSpace(s) {
-	case "", releaseOn:
+	switch v := strings.TrimSpace(s); {
+	case v == "", strings.EqualFold(v, releaseOn):
 		return true, nil
-	case releaseOff:
+	case strings.EqualFold(v, releaseOff):
 		return false, nil
 	}
 	return false, fmt.Errorf("%s is %q, want %s or %s", ParamIdleRelease, s, releaseOn, releaseOff)
@@ -97,6 +98,8 @@ type Decision struct {
 	// Release is true when the stored date has passed and still stands:
 	// the reservation is released now.
 	Release bool
+	// Delay is the effective delay the date was computed with.
+	Delay time.Duration
 	// Why says why no release is scheduled; "" with one, or when the warning
 	// time has not come.
 	Why string
@@ -108,8 +111,10 @@ type Decision struct {
 // lead (rounded up to the second) and the date already published: it only
 // moves later, and the user always gets the lead as notice. The release
 // itself happens only on the stored date as read (c.ReleaseAt), when this
-// decision leaves it unchanged and it has passed: never on a date it sets or
-// moves. Release off, an exempt reservation, unknown usage, activity, or a
+// decision leaves it unchanged, it has passed, and the figures were sampled
+// at or after it (older figures may miss activity since): never on a date it
+// sets or moves. A stored date with no known first publication counts as
+// first published now, so the lead is never skipped. Release off, an exempt reservation, unknown usage, activity, or a
 // timed expiry at or before the date schedule nothing, and Why says which.
 func (f Figures) Decide(s Settings, c Candidate, now time.Time) Decision {
 	text := func(t time.Time) string { return t.UTC().Truncate(time.Second).Format(time.RFC3339) }
@@ -120,9 +125,9 @@ func (f Figures) Decide(s Settings, c Candidate, now time.Time) Decision {
 	case c.Exempt != "":
 		return Decision{Why: c.Exempt}
 	case state == StateUnknown:
-		why := "the usage is unknown: nothing is released while it cannot be measured"
+		why := "the usage is unknown, and nothing is released while it cannot be measured"
 		if !f.UnknownSince.IsZero() {
-			why = "the usage is unknown since " + text(f.UnknownSince) + ": nothing is released while it cannot be measured"
+			why = "the usage is unknown since " + text(f.UnknownSince) + ", and nothing is released while it cannot be measured"
 		}
 		return Decision{Why: why}
 	case state == StateActive && f.IdleSince.IsZero():
@@ -137,17 +142,17 @@ func (f Figures) Decide(s Settings, c Candidate, now time.Time) Decision {
 	at := f.IdleSince.Add(delay).Truncate(time.Second)
 	first := now
 	if !c.ReleaseAt.IsZero() {
-		first = c.PublishedAt
 		at = latest(at, c.ReleaseAt.Truncate(time.Second))
+		if !c.PublishedAt.IsZero() {
+			first = c.PublishedAt
+		}
 	}
-	if !first.IsZero() {
-		at = latest(at, ceilSecond(first.Add(lead)))
-	}
+	at = latest(at, ceilSecond(first.Add(lead)))
 	if !c.ExpiresAt.IsZero() && !c.ExpiresAt.After(at) {
 		return Decision{Why: "it expires at " + text(c.ExpiresAt) + ", before the release for inactivity"}
 	}
-	release := !c.ReleaseAt.IsZero() && at.Equal(c.ReleaseAt) && !now.Before(at)
-	return Decision{ReleaseAt: at, Release: release}
+	release := !c.ReleaseAt.IsZero() && at.Equal(c.ReleaseAt) && !now.Before(at) && !f.SampledAt.Before(at)
+	return Decision{ReleaseAt: at, Release: release, Delay: delay}
 }
 
 // ceilSecond rounds t up to the second.

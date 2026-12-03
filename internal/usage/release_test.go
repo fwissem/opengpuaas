@@ -13,42 +13,52 @@ func idleFigures(idleSince, now time.Time) Figures {
 
 func TestParseRelease(t *testing.T) {
 	for _, c := range []struct {
+		name    string
 		in      string
 		want    bool
 		wantErr bool
 	}{
-		{"", true, false},
-		{"On", true, false},
-		{"Off", false, false},
-		{" Off ", false, false},
-		{"on", false, true},
-		{"true", false, true},
+		{"empty is on", "", true, false},
+		{"on", "On", true, false},
+		{"off", "Off", false, false},
+		{"spaces trimmed", " Off ", false, false},
+		{"lower case on", "on", true, false},
+		{"lower case off", "off", false, false},
+		{"upper case off", "OFF", false, false},
+		{"true is not a value", "true", false, true},
+		{"false is not a value", "false", false, true},
 	} {
-		got, err := ParseRelease(c.in)
-		if (err != nil) != c.wantErr || (err == nil && got != c.want) {
-			t.Errorf("ParseRelease(%q) = %v, %v; want %v (error %v)", c.in, got, err, c.want, c.wantErr)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			got, err := ParseRelease(c.in)
+			if (err != nil) != c.wantErr || (err == nil && got != c.want) {
+				t.Errorf("ParseRelease(%q) = %v, %v; want %v (error %v)", c.in, got, err, c.want, c.wantErr)
+			}
+		})
 	}
 }
 
 func TestParseReleaseDelay(t *testing.T) {
 	for _, c := range []struct {
+		name    string
 		in      string
 		want    time.Duration
 		wantErr bool
 	}{
-		{"", 48 * time.Hour, false},
-		{"4m", 4 * time.Minute, false},
-		{"2m", 2 * time.Minute, false},
-		{"720h", 720 * time.Hour, false},
-		{"1m", 0, true},
-		{"721h", 0, true},
-		{"soon", 0, true},
+		{"empty is the default", "", 48 * time.Hour, false},
+		{"4m", "4m", 4 * time.Minute, false},
+		{"the minimum", "2m", 2 * time.Minute, false},
+		{"the maximum", "720h", 720 * time.Hour, false},
+		{"below the minimum", "1m", 0, true},
+		{"above the maximum", "721h", 0, true},
+		{"days are not a Go duration", "7d", 0, true},
+		{"not a duration", "soon", 0, true},
 	} {
-		got, err := ParseReleaseDelay(c.in)
-		if (err != nil) != c.wantErr || (err == nil && got != c.want) {
-			t.Errorf("ParseReleaseDelay(%q) = %v, %v; want %v (error %v)", c.in, got, err, c.want, c.wantErr)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			got, err := ParseReleaseDelay(c.in)
+			if (err != nil) != c.wantErr || (err == nil && got != c.want) {
+				t.Errorf("ParseReleaseDelay(%q) = %v, %v; want %v (error %v)", c.in, got, err, c.want, c.wantErr)
+			}
+		})
 	}
 }
 
@@ -63,9 +73,11 @@ func TestSettingsDelayAndLead(t *testing.T) {
 		{"the threshold bounds the delay", Settings{Threshold: 10 * time.Hour, Release: true, ReleaseDelay: 4 * time.Hour}, 10 * time.Hour, 5 * time.Hour},
 		{"at most a day", Settings{Threshold: time.Hour, Release: true, ReleaseDelay: 720 * time.Hour}, 720 * time.Hour, 24 * time.Hour},
 	} {
-		if d, l := c.s.Delay(), c.s.Lead(); d != c.delay || l != c.wantLead {
-			t.Errorf("%s: delay %s lead %s, want %s and %s", c.name, d, l, c.delay, c.wantLead)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			if d, l := c.s.Delay(), c.s.Lead(); d != c.delay || l != c.wantLead {
+				t.Errorf("delay %s lead %s, want %s and %s", d, l, c.delay, c.wantLead)
+			}
+		})
 	}
 	if s := DefaultSettings(); !s.Release || s.Threshold != DefaultThreshold || s.ReleaseDelay != DefaultReleaseDelay {
 		t.Errorf("DefaultSettings() = %+v, want release On, 4h, 48h", s)
@@ -128,6 +140,18 @@ func TestDecide(t *testing.T) {
 			f:    idleFigures(idle, due), s: s, now: due,
 			c:      Candidate{ReleaseAt: due, PublishedAt: warn},
 			wantAt: due, wantRelease: true,
+		},
+		{
+			name: "not on figures sampled before the stored date: activity since may be missing",
+			f:    idleFigures(idle, due.Add(-time.Second)), s: s, now: due.Add(30 * time.Second),
+			c:      Candidate{ReleaseAt: due, PublishedAt: warn},
+			wantAt: due,
+		},
+		{
+			name: "a stored date with no known first publication counts as published now: the lead applies",
+			f:    idleFigures(idle, due), s: s, now: due,
+			c:      Candidate{ReleaseAt: due},
+			wantAt: due.Add(2 * time.Minute),
 		},
 		{
 			name: "not before the stored date",
