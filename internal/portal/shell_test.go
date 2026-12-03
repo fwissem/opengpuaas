@@ -288,30 +288,43 @@ func TestAdminNavIsPatternFlyTabs(t *testing.T) {
 	setLifetimeLimit(s, "40Gi")
 	waitingLifetimeRequest(s, "team-b", "wanted")
 	const badge = ` <span class="pf-v6-c-badge pf-m-unread">1<span class="pf-v6-screen-reader"> waiting</span></span>`
-	for i, page := range adminTabs {
-		rec := s.do(http.MethodGet, page.href, "root")
-		if rec.Code != http.StatusOK {
-			t.Fatalf("GET %s: %d", page.href, rec.Code)
-		}
-		nav := adminTabsNav.FindStringSubmatch(rec.Body.String())
-		if nav == nil {
-			t.Errorf("%s: no PatternFly tabs labelled Admin view", page.href)
-			continue
-		}
-		items := adminTabItem.FindAllStringSubmatch(nav[1], -1)
-		if len(items) != len(adminTabs) || strings.Count(nav[1], "<li") != len(adminTabs) {
-			t.Errorf("%s: %d tabs, want %d:\n%s", page.href, len(items), len(adminTabs), nav[1])
-			continue
-		}
-		for j, it := range items {
-			isCurrent := j == i
-			if it[4] != adminTabs[j].name || it[2] != adminTabs[j].href || (it[1] != "") != isCurrent || (it[3] != "") != isCurrent {
-				t.Errorf("%s: tab %d is %q, want %s to %s, current %v", page.href, j, it[0], adminTabs[j].name, adminTabs[j].href, isCurrent)
+	pages := []struct {
+		path    string
+		current int // index in adminTabs
+		counted bool
+	}{
+		{"/admin", 0, true},
+		{"/admin/namespaces", 1, false},
+		{"/admin/teams", 2, false},
+		{"/admin/teams/team-a", 2, false},
+		{"/admin/pools", 3, false},
+		{"/admin/settings", 4, false},
+		{"/admin/approvals", 5, true},
+		{"/admin/fragmentation", 6, false},
+	}
+	for _, page := range pages {
+		t.Run(page.path, func(t *testing.T) {
+			rec := s.do(http.MethodGet, page.path, "root")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s: %d", page.path, rec.Code)
 			}
-		}
-		counted := page.href == "/admin" || page.href == "/admin/approvals"
-		if got := items[5][5]; (counted && got != badge) || (!counted && got != "") {
-			t.Errorf("%s: the Approvals tab carries %q", page.href, got)
-		}
+			nav := adminTabsNav.FindStringSubmatch(rec.Body.String())
+			if nav == nil {
+				t.Fatal("no PatternFly tabs labelled Admin view")
+			}
+			items := adminTabItem.FindAllStringSubmatch(nav[1], -1)
+			if len(items) != len(adminTabs) || strings.Count(nav[1], "<li") != len(adminTabs) {
+				t.Fatalf("%d tabs, want %d:\n%s", len(items), len(adminTabs), nav[1])
+			}
+			for j, it := range items {
+				isCurrent := j == page.current
+				if it[4] != adminTabs[j].name || it[2] != adminTabs[j].href || (it[1] != "") != isCurrent || (it[3] != "") != isCurrent {
+					t.Errorf("tab %d is %q, want %s to %s, current %v", j, it[0], adminTabs[j].name, adminTabs[j].href, isCurrent)
+				}
+			}
+			if got := items[5][5]; (page.counted && got != badge) || (!page.counted && got != "") {
+				t.Errorf("the Approvals tab carries %q", got)
+			}
+		})
 	}
 }
