@@ -434,6 +434,7 @@ func (r *GPUReservationReconciler) applyBilling(ctx context.Context, be *billing
 	}
 	be.ledger.Set(out)
 	if !exhausted(rec) && exhausted(out) {
+		billingSplitsExhausted.Inc()
 		r.recorder.Eventf(ga, corev1.EventTypeWarning, eventBillingSplitsExhausted,
 			"the billing record has %d intervals: it records no further change of team, organisation, level, kind or price "+
 				"until this hold ends", len(out.Intervals))
@@ -581,6 +582,7 @@ func (k *billingKeeper) run(ctx context.Context) {
 		}
 		be.ledger.Forget(rec.UID)
 		retired++
+		billingRecordsRetired.Inc()
 	}
 	// The ledger keeps the current and the previous month only.
 	pruned := be.ledger.Prune(cur.Prev().Start())
@@ -608,6 +610,7 @@ func (k *billingKeeper) run(ctx context.Context) {
 			continue
 		}
 		orphans++
+		billingOrphansClosed.Inc()
 		record := &v1alpha1.GPUUsageRecord{ObjectMeta: metav1.ObjectMeta{
 			Namespace: k.r.cfg.PolicyParams.Namespace, Name: string(rec.UID)}}
 		k.r.recorder.Eventf(record, corev1.EventTypeWarning, eventBillingOrphaned,

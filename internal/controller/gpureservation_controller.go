@@ -325,9 +325,14 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// The billing records live in the application namespace, the namespace
 	// of the parameters; read from the API server, never cached.
 	if ns := r.cfg.PolicyParams.Namespace; ns != "" {
-		r.billing.Store(&billingBackend{
-			store:  &billing.CRStore{Reader: r.apiReader, Writer: r.client, Namespace: ns},
-			ledger: &billing.Ledger{},
+		store := &billing.CRStore{Reader: r.apiReader, Writer: r.client, Namespace: ns}
+		ledger := &billing.Ledger{}
+		r.billing.Store(&billingBackend{store: countedStore{Store: store}, ledger: ledger})
+		initBillingMetrics()
+		// The billing figures, read from the leader's ledger at scrape time.
+		billingMetrics.setSource(&billingSource{
+			ledger: ledger, reader: mgr.GetCache(), keys: tp.Keys, elected: mgr.Elected(), pools: r.cfg.Pools,
+			measuresUsage: r.cfg.Activity.Source != ActivityNone, count: store.Count,
 		})
 		if err := mgr.Add(&billingKeeper{r: r, first: billingKeeperFirst, every: billingKeeperEvery, now: time.Now}); err != nil {
 			return fmt.Errorf("add the billing keeper: %w", err)

@@ -120,6 +120,65 @@ func TestLedgerStartedAfter(t *testing.T) {
 	}
 }
 
+// TestLedgerTotals: the totals cover the month of now and the one before,
+// never an older one the ledger still holds; the previous month's lines stay
+// constant while the current month's grow with the open interval; a group
+// that drops the organisation leaves none in any line.
+func TestLedgerTotals(t *testing.T) {
+	oct := time.Date(2026, time.October, 5, 0, 0, 0, 0, time.UTC)
+	nov := time.Date(2026, time.November, 5, 0, 0, 0, 0, time.UTC)
+	var l Ledger
+	l.Set(closedRecord("old", "ns-a", gi, 0, redAttrs(), oct, oct.Add(time.Hour)))
+	l.Set(closedRecord("prev", "ns-a", 10*gi, 0, redAttrs(), nov, nov.Add(time.Hour)))
+	l.Set(opened(t)) // 20Gi open since t0, 3 December
+
+	byTeam := func(k Key) Key { return Key{Team: k.Team, Organisation: k.Organisation} }
+	dec, novM := MonthOf(t0), MonthOf(nov)
+
+	first := l.Totals(t0.Add(time.Hour), byTeam)
+	if len(first) != 2 || first[dec] == nil || first[novM] == nil {
+		t.Fatalf("totals over %d months %v, want %s and %s only", len(first), first, novM, dec)
+	}
+	for m, want := range map[Month]string{novM: "10", dec: "20"} {
+		got := first[m]
+		if len(got) != 1 || got[0].Team != "red" || got[0].Organisation != "north" || got[0].GBHours().Cmp(rat(t, want)) != 0 {
+			t.Errorf("%s: %+v, want red/north with %s GB-hours", m, got, want)
+		}
+	}
+
+	later := l.Totals(t0.Add(2*time.Hour), byTeam)
+	if !reflect.DeepEqual(later[novM], first[novM]) {
+		t.Errorf("the closed month moved: %+v, then %+v", first[novM], later[novM])
+	}
+	if got := later[dec]; len(got) != 1 || got[0].GBHours().Cmp(rat(t, "40")) != 0 {
+		t.Errorf("the current month after another hour: %+v, want 40 GB-hours", got)
+	}
+
+	for m, lines := range l.Totals(t0.Add(time.Hour), func(k Key) Key { return Key{Team: k.Team} }) {
+		for _, line := range lines {
+			if line.Organisation != "" {
+				t.Errorf("%s: organisation %q in a line grouped without it", m, line.Organisation)
+			}
+		}
+	}
+}
+
+// TestLedgerOpen: the records with an open interval, by pool.
+func TestLedgerOpen(t *testing.T) {
+	var l Ledger
+	if got := l.Open(); len(got) != 0 {
+		t.Errorf("empty ledger: %v", got)
+	}
+	l.Set(opened(t))
+	b := opened(t)
+	b.UID, b.Pool = "uid-2", "gpu-b"
+	l.Set(b)
+	l.Set(closedRecord("closed", "ns-a", gi, 0, redAttrs(), t0, t0.Add(time.Hour)))
+	if got, want := l.Open(), map[string]int{"gpu-a": 1, "gpu-b": 1}; !reflect.DeepEqual(got, want) {
+		t.Errorf("open = %v, want %v", got, want)
+	}
+}
+
 func TestLedgerRebuildFails(t *testing.T) {
 	var l Ledger
 	if err := l.Rebuild(context.Background(), &failingStore{}, t0); err == nil || l.Ready() {
