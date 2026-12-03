@@ -290,7 +290,8 @@ func TestRenderAppliesSettings(t *testing.T) {
 	cm := decode[corev1.ConfigMap](t, r.Find("ConfigMap", PolicyParamsConfigMap))
 	wantCM := map[string]string{"pools": pools, "teamLabel": s.TeamLabel, "organisationLabel": s.OrganisationLabel, "newPoolsDefault": "false", "idleThreshold": "30m", "controllerServiceAccount": ctrlSA, "portalServiceAccount": portalSA,
 		"levelLabel": "example.com/tier", "levels": "bronze,silver",
-		"timedDefault.bronze": "1h", "timedMaximum.bronze": "8h", "timedDefault.silver": "72h", "timedMaximum.silver": "720h"}
+		"timedDefault.bronze": "1h", "timedMaximum.bronze": "8h", "timedDefault.silver": "72h", "timedMaximum.silver": "720h",
+		"migMode": "Static", "migTechnologyPreviewAcknowledged": "false"}
 	if !reflect.DeepEqual(cm.Data, wantCM) {
 		t.Errorf("parameters %v, want %v", cm.Data, wantCM)
 	}
@@ -377,7 +378,8 @@ func TestConfigMapsCarryOnlyOperatorKeys(t *testing.T) {
 			keys = append(keys, k)
 		}
 		slices.Sort(keys)
-		want := []string{"controllerServiceAccount", "idleThreshold", "levelLabel", "levels", "newPoolsDefault", "organisationLabel", "pools", "portalServiceAccount", "teamLabel",
+		want := []string{"controllerServiceAccount", "idleThreshold", "levelLabel", "levels", "migMode", "migTechnologyPreviewAcknowledged",
+			"newPoolsDefault", "organisationLabel", "pools", "portalServiceAccount", "teamLabel",
 			"timedDefault.bronze", "timedDefault.silver", "timedMaximum.bronze", "timedMaximum.silver"}
 		if !slices.Equal(keys, want) {
 			t.Errorf("ConfigMap %s applies keys %v, want %v", u.GetName(), keys, want)
@@ -533,5 +535,50 @@ func TestRenderMIGAttributes(t *testing.T) {
 	bad.Attributes.Type = "a b"
 	if err := FromSpec(bad, Images{}).Validate("opengpuaas-operator", "apps.example.com"); err == nil || !strings.Contains(err.Error(), "attributes.type") {
 		t.Errorf("attributes.type %q: %v, want refused", bad.Attributes.Type, err)
+	}
+}
+
+// TestRenderMIGMode: spec.mig reaches the controller through the policy
+// parameters, next to the levels: migMode (default Static) and
+// migTechnologyPreviewAcknowledged ("true" only when acknowledged).
+// Validate refuses Dynamic without the acknowledgment, as the CRD does.
+func TestRenderMIGMode(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		mig           v1alpha1.OpenGPUaaSMIG
+		mode, ack     string
+		wantRefused   bool
+		refusedReason string
+	}{
+		{name: "default", mode: "Static", ack: "false"},
+		{name: "static", mig: v1alpha1.OpenGPUaaSMIG{Mode: "Static"}, mode: "Static", ack: "false"},
+		{name: "dynamic acknowledged", mig: v1alpha1.OpenGPUaaSMIG{Mode: "Dynamic", TechnologyPreviewAcknowledged: true}, mode: "Dynamic", ack: "true"},
+		{name: "dynamic not acknowledged", mig: v1alpha1.OpenGPUaaSMIG{Mode: "Dynamic"}, wantRefused: true, refusedReason: "Technology Preview"},
+		{name: "unknown mode", mig: v1alpha1.OpenGPUaaSMIG{Mode: "Mixed"}, wantRefused: true, refusedReason: "mig.mode"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := customSpec()
+			spec.MIG = tt.mig
+			s := FromSpec(spec, Images{})
+			err := s.Validate("opengpuaas-operator", "apps.example.com")
+			if tt.wantRefused {
+				if err == nil || !strings.Contains(err.Error(), tt.refusedReason) {
+					t.Fatalf("Validate = %v, want refused (%s)", err, tt.refusedReason)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := Render(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cm := decode[corev1.ConfigMap](t, r.Find("ConfigMap", PolicyParamsConfigMap))
+			if cm.Data["migMode"] != tt.mode || cm.Data["migTechnologyPreviewAcknowledged"] != tt.ack {
+				t.Errorf("migMode=%q migTechnologyPreviewAcknowledged=%q, want %q, %q",
+					cm.Data["migMode"], cm.Data["migTechnologyPreviewAcknowledged"], tt.mode, tt.ack)
+			}
+		})
 	}
 }

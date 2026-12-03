@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/yaml"
 
+	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
@@ -287,6 +288,9 @@ func paramsData(s Settings) map[string]any {
 		"portalServiceAccount":     serviceAccount(s.Namespace, PortalSA),
 		teams.ParamLevelLabel:      s.LevelLabel,
 		teams.ParamLevels:          strings.Join(s.Levels, ","),
+		// The MIG mode (decision 26), read live by the controller.
+		inventory.ParamMIGMode:                          s.MIGMode,
+		inventory.ParamMIGTechnologyPreviewAcknowledged: strconv.FormatBool(s.MIGAcknowledged),
 	}
 	for _, l := range s.Levels {
 		t := s.Reservation.Timed[l]

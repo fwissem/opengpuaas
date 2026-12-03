@@ -618,6 +618,11 @@ func TestSpecMarkersMirrorValidate(t *testing.T) {
 		}, false},
 		{"expiryGrace 0", func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = dur(0) }, false},
 		{"expiryGrace 720h", func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = dur(720 * time.Hour) }, false},
+		{"Dynamic MIG without the acknowledgment", func(s *v1alpha1.OpenGPUaaSSpec) { s.MIG.Mode = "Dynamic" }, true},
+		{"Dynamic MIG acknowledged", func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.MIG = v1alpha1.OpenGPUaaSMIG{Mode: "Dynamic", TechnologyPreviewAcknowledged: true}
+		}, false},
+		{"Static MIG", func(s *v1alpha1.OpenGPUaaSSpec) { s.MIG.Mode = "Static" }, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

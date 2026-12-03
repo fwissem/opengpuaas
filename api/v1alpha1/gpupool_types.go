@@ -177,7 +177,16 @@ type GPUPoolStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
-	// Conditions: DeviceClassFound, SlicesSeen, Listed, SharingSafe.
+	// MIGMode is how the pool's driver publishes capacity, detected from all
+	// its ResourceSlices (Rule 2): None (whole GPUs only), Static, Dynamic
+	// or Mixed. Informational: placement detects it again from the slices
+	// and never reads this field.
+	// +optional
+	// +kubebuilder:validation:Enum=None;Static;Dynamic;Mixed
+	MIGMode string `json:"migMode,omitempty"`
+
+	// Conditions: DeviceClassFound, SlicesSeen, Listed, SharingSafe,
+	// MIGModeMismatch.
 	// +optional
 	// +listType=map
 	// +listMapKey=type

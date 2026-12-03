@@ -88,7 +88,12 @@ type Settings struct {
 	ExpiryGrace *time.Duration
 	// IdleThreshold is the params key idleThreshold, read live by the
 	// controller.
-	IdleThreshold       time.Duration
+	IdleThreshold time.Duration
+	// MIGMode (Static or Dynamic) and MIGAcknowledged are the params keys
+	// migMode and migTechnologyPreviewAcknowledged, read live by the
+	// controller (decision 26).
+	MIGMode             string
+	MIGAcknowledged     bool
 	Packing             string
 	SerializePerPool    bool
 	SerializeTimeout    time.Duration
@@ -131,6 +136,8 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 		OrganisationLabel:     spec.OrganisationLabel,
 		NewPoolsDefault:       true,
 		IdleThreshold:         usage.DefaultThreshold,
+		MIGMode:               or(spec.MIG.Mode, v1alpha1.MIGModeStatic),
+		MIGAcknowledged:       spec.MIG.TechnologyPreviewAcknowledged,
 		Packing:               or(spec.Placement.Packing, DefaultPacking),
 		SerializePerPool:      defaultSerializePerPool,
 		SerializeTimeout:      DefaultSerializeTimeout,
@@ -304,6 +311,15 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	}
 	if s.IdleThreshold < usage.MinThreshold || s.IdleThreshold > usage.MaxThreshold {
 		add("idle.threshold must be from %s to %s", formatDuration(usage.MinThreshold), formatDuration(usage.MaxThreshold))
+	}
+	switch s.MIGMode {
+	case v1alpha1.MIGModeStatic:
+	case v1alpha1.MIGModeDynamic:
+		if !s.MIGAcknowledged {
+			add("Dynamic MIG is a Technology Preview, not for production: set mig.technologyPreviewAcknowledged to true")
+		}
+	default:
+		add("mig.mode %q: want Static or Dynamic", s.MIGMode)
 	}
 	if s.Packing != "least-remaining" && s.Packing != "none" {
 		add("placement.packing %q must be least-remaining or none", s.Packing)

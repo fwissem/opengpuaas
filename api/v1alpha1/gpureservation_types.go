@@ -207,6 +207,19 @@ const (
 	// measured. Absent when the controller has no activity source. It flags
 	// only: nothing is released.
 	ConditionIdle = "Idle"
+	// ConditionDevicePublished is False (DeviceNotPublished) on a Reserved
+	// reservation whose device the driver no longer publishes (an
+	// administrator changed the card's layout and restarted the driver), and
+	// True (DevicePublished) once it is published again. Absent while the
+	// device was always published. Nothing is deleted or placed again; the
+	// reservation counts until deleted and cannot be renewed while False.
+	ConditionDevicePublished = "DevicePublished"
+)
+
+// Reasons of condition DevicePublished.
+const (
+	ReasonDevicePublished    = "DevicePublished"
+	ReasonDeviceNotPublished = "DeviceNotPublished"
 )
 
 // Reasons of condition Idle.
@@ -352,6 +365,11 @@ const (
 	// cards of the whole-card pool differ in memory, so what a request of
 	// whole cards counts against the quota is not known; it waits.
 	ReasonCardMemoryUnknown = "CardMemoryUnknown"
+	// ReasonMIGModeMismatch is a pending reason of condition Reserved: the
+	// cluster's MIG mode and what the pool's driver publishes disagree (or
+	// the driver publishes both), so no new reservation is placed on the
+	// pool; it waits until an administrator aligns them.
+	ReasonMIGModeMismatch = "MIGModeMismatch"
 	// ReasonNoLevel means the namespace carries no GPU service level, or one
 	// that is not configured: a new reservation is refused (condition
 	// Reserved, phase Failed); for an admitted one it is the PoolAccess False
