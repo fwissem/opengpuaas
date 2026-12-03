@@ -211,7 +211,7 @@ func (r *GPUReservationReconciler) migModeMismatch(ga *v1alpha1.GPUReservation, 
 	msg := migMismatchMessage(ga.Spec.Pool, why)
 	if reservedReason(ga) != v1alpha1.ReasonMIGModeMismatch {
 		r.recorder.Event(ga, corev1.EventTypeWarning, v1alpha1.ReasonMIGModeMismatch, msg)
-		r.count(func() { countRejection(v1alpha1.ReasonMIGModeMismatch) })
+		r.count(func() { countRejection(ga.Spec.Pool, v1alpha1.ReasonMIGModeMismatch) })
 	}
 	r.setPending(ga, v1alpha1.ReasonMIGModeMismatch, msg)
 }

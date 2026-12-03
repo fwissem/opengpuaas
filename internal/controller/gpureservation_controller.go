@@ -159,6 +159,7 @@ func NewGPUReservationReconciler(mgr ctrl.Manager, cfg Config) (*GPUReservationR
 	position := &atomic.Bool{}
 	position.Store(cfg.PositionPreferenceOn())
 	initTimeToReserved(cfg.Pools)
+	initDemand(cfg.Pools)
 	initExpiryMetrics(cfg.Pools)
 	initActivityMetrics(cfg.Activity.Source)
 	grace := &atomic.Int64{}
@@ -897,7 +898,7 @@ func (r *GPUReservationReconciler) reject(ga *v1alpha1.GPUReservation, reason, m
 		r.recorder.Event(ga, corev1.EventTypeWarning, eventRejected, msg)
 	}
 	if prev == nil || prev.Reason != reason {
-		r.count(func() { countRejection(reason) })
+		r.count(func() { countRejection(ga.Spec.Pool, reason) })
 	}
 	ga.Status.Phase = v1alpha1.PhaseFailed
 	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, reason, msg)
@@ -1439,7 +1440,7 @@ func (r *GPUReservationReconciler) waitNoCapacity(ga *v1alpha1.GPUReservation, m
 	prev := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
 	if prev == nil || prev.Reason != v1alpha1.ReasonNoCapacity {
 		r.recorder.Event(ga, corev1.EventTypeWarning, eventNoCapacity, msg)
-		r.count(func() { countRejection(v1alpha1.ReasonNoCapacity) })
+		r.count(func() { countRejection(ga.Spec.Pool, v1alpha1.ReasonNoCapacity) })
 	}
 	r.setPending(ga, v1alpha1.ReasonNoCapacity, msg)
 }
@@ -1451,7 +1452,7 @@ func (r *GPUReservationReconciler) markingTooLarge(ga *v1alpha1.GPUReservation, 
 	prev := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
 	if prev == nil || prev.Reason != v1alpha1.ReasonMarkingTooLarge {
 		r.recorder.Event(ga, corev1.EventTypeWarning, eventMarkingTooLarge, msg)
-		r.count(func() { countRejection(v1alpha1.ReasonMarkingTooLarge) })
+		r.count(func() { countRejection(ga.Spec.Pool, v1alpha1.ReasonMarkingTooLarge) })
 	}
 	r.setPending(ga, v1alpha1.ReasonMarkingTooLarge, msg)
 }
