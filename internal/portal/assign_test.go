@@ -947,8 +947,9 @@ func TestAssignFormMarkupUnchanged(t *testing.T) {
 		size80    = `<option value="80Gi">80Gi (0 of 2 free)</option>`
 		days      = `<input type="number" id="days" name="days" value="1" min="1" max="7" step="1" required>`
 		lifetime  = `<input type="checkbox" id="lifetime" name="lifetime" value="yes" aria-describedby="lifetime-note">`
-		name      = `<input type="text" id="name" name="name" value="" size="30" maxlength="63" pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?">`
-		assign    = `<button type="submit" class="btn btn-primary">Assign GPU</button>`
+		name      = `<input type="text" id="name" name="name" value="" size="30" maxlength="63" ` +
+			`pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?">`
+		assign = `<button type="submit" class="btn btn-primary">Assign GPU</button>`
 	)
 	for _, tt := range []struct {
 		name  string
@@ -957,7 +958,8 @@ func TestAssignFormMarkupUnchanged(t *testing.T) {
 		want  []string
 	}{
 		{name: "sizes in days", path: "/assign?namespace=team-b&pool=pool-a",
-			want: []string{get, namespace, teamB, radioA, radioB, show, post, csrf, hiddenNS, hiddenA, size, size20, size80, days, lifetime, name, assign}},
+			want: []string{get, namespace, teamB, radioA, radioB, show,
+				post, csrf, hiddenNS, hiddenA, size, size20, size80, days, lifetime, name, assign}},
 		{name: "pool switched off", path: "/assign?namespace=team-b", setup: func(s testServer) {
 			s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", false, "20Gi", "80Gi"), gpuPool("pool-b", true, "20Gi")}
 		}, want: []string{get, namespace, teamB,
@@ -969,12 +971,14 @@ func TestAssignFormMarkupUnchanged(t *testing.T) {
 			s.invr.assignments = nil
 			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Mode = v1alpha1.PoolModeWholeCard })
 		}, want: []string{get, namespace, teamB, radioA, radioB, show, post, csrf, hiddenNS, hiddenA,
-			`<select id="cards" name="cards">`, `<option value="1" selected>1 card</option>`, `<option value="2">2 cards</option>`,
-			days, lifetime, name, assign}},
+			`<select id="cards" name="cards">`, `<option value="1" selected>1 card</option>`,
+			`<option value="2">2 cards</option>`, days, lifetime, name, assign}},
 		{name: "duration under a day", path: "/assign?pool=pool-a", setup: func(s testServer) {
 			s.kube.namespaces["team-b"].Labels[teams.DefaultLevelKey] = "gold"
-		}, want: []string{get, namespace, teamB, radioA, radioB, show, post, csrf, hiddenNS, hiddenA, size, size20, size80,
-			`<input type="text" id="duration" name="duration" value="12h" size="10" maxlength="32" required>`, lifetime, name, assign}},
+		}, want: []string{get, namespace, teamB, radioA, radioB, show,
+			post, csrf, hiddenNS, hiddenA, size, size20, size80,
+			`<input type="text" id="duration" name="duration" value="12h" size="10" maxlength="32" required>`,
+			lifetime, name, assign}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -982,7 +986,8 @@ func TestAssignFormMarkupUnchanged(t *testing.T) {
 			if tt.setup != nil {
 				tt.setup(s)
 			}
-			body := csrfValue.ReplaceAllString(mainContent(s.do("GET", tt.path, "alice").Body.String()), `name="csrf_token" value="TOKEN"`)
+			body := mainContent(s.do("GET", tt.path, "alice").Body.String())
+			body = csrfValue.ReplaceAllString(body, `name="csrf_token" value="TOKEN"`)
 			got := formControl.FindAllString(body, -1)
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("the form markup changed:\ngot  %q\nwant %q", got, tt.want)
@@ -991,14 +996,27 @@ func TestAssignFormMarkupUnchanged(t *testing.T) {
 	}
 }
 
-// TestAssignCardsInSequence (10e): the two forms are two cards, numbered in
-// the order they are filled.
+// TestAssignCardsInSequence (10e): the page is "Reserve a GPU" (decision
+// 33) and its two forms are two cards, numbered in the order they are filled.
 func TestAssignCardsInSequence(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
-	body := mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())
+	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
 	wantInOrder(t, "the Assign page", body,
-		`<h2>1. Namespace and pool</h2>`, `method="get" action="/assign"`, `<h2>2. Request</h2>`, `method="post" action="/assign"`)
+		`<title>Reserve a GPU - OpenGPUaaS</title>`, `<h1>Reserve a GPU</h1>`,
+		`<h2>1. Namespace and pool</h2>`, `method="get" action="/assign"`,
+		`<h2>2. Request</h2>`, `method="post" action="/assign"`)
+}
+
+// TestAssignWholeCardsNote (10e): the one line under the card count says
+// that more cards than are free together cannot be requested now.
+func TestAssignWholeCardsNote(t *testing.T) {
+	t.Parallel()
+	s := wholeCardServer(t)
+	body := mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())
+	if want := "2 free together on one node now; more cannot be requested now."; !strings.Contains(body, want) {
+		t.Errorf("the cards note lacks %q:\n%s", want, textOf(body))
+	}
 }
 
 func reservedAssignment(ns, name string, created, expires time.Time) *v1alpha1.GPUReservation {

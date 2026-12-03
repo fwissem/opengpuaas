@@ -1,7 +1,7 @@
-{{define "title"}}Assign a GPU - OpenGPUaaS{{end}}
+{{define "title"}}Reserve a GPU - OpenGPUaaS{{end}}
 {{define "content"}}
 <div class="page-header">
-  <h1>Assign a GPU</h1>
+  <h1>Reserve a GPU</h1>
   <p class="muted">Request a GPU slice for one of your namespaces.</p>
 </div>
 {{with .Assign}}
@@ -50,7 +50,7 @@
       <select id="cards" name="cards">
         {{range .Cards}}<option value="{{.Count}}"{{if .Selected}} selected{{end}}{{if .Over}} disabled{{end}}>{{.Count}} card{{if ne .Count 1}}s{{end}}{{if .Over}} - {{.Over}}{{end}}</option>{{end}}
       </select>
-      <p class="muted">{{.FreeTogether}} free together on one node now.</p>
+      <p class="muted">{{.FreeTogether}} free together on one node now; more cannot be requested now.</p>
     </div>
     {{else}}
     <div class="field">
@@ -58,7 +58,7 @@
       <select id="size" name="size">
         {{range .Sizes}}<option value="{{.Memory}}"{{if .Selected}} selected{{end}}{{if .Over}} disabled{{end}}>{{.Memory}}{{if .Over}} - {{.Over}}{{else if .Known}} ({{.Free}} of {{.Total}} free){{end}}</option>{{end}}
       </select>
-      {{if not .SizesPublished}}<p class="muted">Sizes not published yet: the controller checks the size.</p>{{end}}
+      {{if not .SizesPublished}}<p class="muted">Sizes not published yet: the size is checked when the reservation is created.</p>{{end}}
       <p class="muted">A size with no free device cannot be requested now: the pool is full for it.</p>
     </div>
     {{end}}
