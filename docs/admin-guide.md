@@ -67,7 +67,7 @@ Settings (controller arguments; defaults in the flag table):
 
 Packing is expressed in the claim as an ordered list of alternatives (`position`, `preferred`, `any`). An allocation result names the one used, such as `gpu/preferred`; a result on another card than preferred records the Normal event `PlacementFallback`, and a miss of the position records `PositionFallback`.
 
-Caveat for real GPUs: the position rule is proven on a synthetic overlapping model in unit tests and verified on the simulated driver, whose partitions do not overlap, so only the ordering and the fallback are observable there. Keep `--position-preference` off on real GPUs until the NVIDIA driver's position attribute and the rule have been verified on overlapping MIG placements.
+Caveat for real GPUs: the position rule is proven on a synthetic overlapping model in unit tests and verified on the simulated driver, whose partitions do not overlap, so only the ordering and the fallback are observable there. Keep `--position-preference` off on real GPUs until the NVIDIA driver's position attribute and the rule have been verified on overlapping MIG placements (see [Re-check on real GPUs](real-gpu-test.md#7-re-check-on-real-gpus)).
 
 ## One placement at a time per pool
 
@@ -124,6 +124,10 @@ Per pool and card: whether the card is whole, partly used or full, devices and m
 - No manifest is written, with the reason, when the model has no product name, when a DeviceClass that is not a pool already selects it (add that class to the pools or remove it), when a pool selects only some of its devices, when the name or driver holds characters the page does not write into a selector, or when the proposed name is taken.
 - **Allowlist mismatch.** If the portal's `--pools` differ from the controller's (the `pools` key of the policy parameters), or that ConfigMap cannot be read, the page shows a red notice and no `--pools` and no patches, because a list built from the portal's pools would replace the controller's by another. Align them first.
 - A catch-all pool for every card is out of scope: each pool selects one model.
+
+### `/admin/billing`: billing report and exports
+
+The Admin view's **Billing** tab shows every team's and organisation's monthly consumption and cost units, with the CSV and JSON exports of the month's intervals; each pool's price weights are set on the Pools page, and the retention of the billing records is shown on the Settings page.
 
 ## Metrics
 

@@ -16,6 +16,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
@@ -105,6 +106,8 @@ type adminSettingsPage struct {
 	Idle idleSettingsView
 	// MIG is the read-only block of the MIG mode.
 	MIG migSettingView
+	// Retention is the read-only line of the billing retention.
+	Retention retentionView
 	// CandLevel fills the form's level key; LevelKey is the key in force.
 	CandLevel, LevelKey string
 	// Levels are the service levels in order, read only; LevelsProblem says
@@ -296,6 +299,27 @@ func (s *Server) migSetting(ctx context.Context, params map[string]string, page 
 	}
 }
 
+// retentionView is how long the billing records are kept (decision 16),
+// read only; Known is false when the policy parameters cannot be read.
+type retentionView struct {
+	Known                   bool
+	Months                  int
+	Problem, Patch, Overlay string
+}
+
+// retentionSetting fills the retention line and the commands that set the
+// value in force (decision 19: the portal writes none).
+func retentionSetting(params map[string]string, page *adminSettingsPage) {
+	if params == nil {
+		return
+	}
+	v := &page.Retention
+	v.Known = true
+	v.Months, v.Problem = retentionOf(params)
+	v.Patch = ocPatch(map[string]any{"spec": map[string]any{"billing": map[string]int{"retentionMonths": v.Months}}})
+	v.Overlay = billing.ParamRetentionMonths + ": " + strconv.Quote(strconv.Itoa(v.Months))
+}
+
 // newPoolsSetting fills the read-only setting "new pools are default" from
 // the policy parameters, as the controller reads it: absent is default. The
 // portal never writes it (decision 19): the page shows the command that does.
@@ -349,6 +373,7 @@ func (s *Server) handleAdminSettingsPage(w http.ResponseWriter, r *http.Request)
 	fillLevelsSetting(keys, params, metas, page)
 	s.idleSetting(r.Context(), params, page)
 	s.migSetting(r.Context(), params, page)
+	retentionSetting(params, page)
 	s.renderSettings(w, r, id, http.StatusOK, page)
 }
 
@@ -389,6 +414,7 @@ func (s *Server) handleAdminSettingsPreview(w http.ResponseWriter, r *http.Reque
 	fillLevelsSetting(keys, params, metas, page)
 	s.idleSetting(r.Context(), params, page)
 	s.migSetting(r.Context(), params, page)
+	retentionSetting(params, page)
 	page.CandTeam, page.CandOrg, page.CandLevel = team, org, level
 	if parseErr != nil {
 		page.Problem = parseErr.Error()

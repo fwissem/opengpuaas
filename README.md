@@ -18,14 +18,7 @@ The application reads devices and sizes from `ResourceSlice` objects and hardcod
 
 ## Status
 
-Milestone 2 (see [CHANGELOG.md](CHANGELOG.md)). It runs on OpenShift only. It is verified end to end on a development cluster with the simulated DRA driver in `hack/sim-driver` only. It has not run on real GPUs. Before relying on it with real hardware, re-check the following on the NVIDIA DRA driver (architecture, section 5, "Verified on the simulated driver only"):
-
-- the product-name and parent-card attributes, and that every device of a card carries the card attribute;
-- the driver's default DeviceClasses, which must be listed as pools or disabled (the preflight and the operator refuse to install while a class of a pool's driver is not a pool; check that their string match sees the real classes' selectors, and that preflight check 14 passes);
-- the GPU nodes' taints, whose keys `--allocation-pod-tolerations` must name or the allocation pod is never scheduled (preflight check 15 compares them with the pools);
-- the real MIG shapes and counters, including whether a device lists each counter set once;
-- the position attribute, and whether the "leaves the most large shapes" rule holds on overlapping MIG placements, before `--position-preference` is turned on;
-- the selector forms with a real scheduler (presence guards, per-type exclusion lists, the three-alternative shape);
+Milestone 2 (see [CHANGELOG.md](CHANGELOG.md)). It runs on OpenShift only. It is verified end to end on a development cluster with the simulated DRA driver in `hack/sim-driver` only. It has not run on real GPUs. Before relying on it with real hardware, re-check the list in [docs/real-gpu-test.md](docs/real-gpu-test.md), which is also the step-by-step install and test guide for real cards.
 
 Built: the controller, the portal with the Admin view, deletion after expiry, enabling namespaces and setting their duration limit from the portal, the metrics and their secure scraping, the preflight image pull check, and the OLM operator, bundle and catalog. **The OLM packaging is experimental**: the operator is tested with unit tests, envtest and dry runs, but it has never been installed through OLM on a cluster, and no bundle or catalog image has been built or pushed (the operator binary is part of the application image; [olm-packaging.md](docs/olm-packaging.md)). The Kustomize install is the verified path.
 

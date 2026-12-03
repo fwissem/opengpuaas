@@ -95,6 +95,22 @@
   {{end}}
 </section>
 {{end}}
+{{with .Retention}}
+<section class="card" id="billing">
+  <div class="card-title"><h2>Billing</h2><span class="muted">Read-only</span></div>
+  {{if .Known}}
+  <p><strong>Billing records are kept {{.Months}} months after they end.</strong></p>
+  {{with .Problem}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
+  <p class="muted">Once a day the controller deletes each record whose last interval ended before that; a record still open is never deleted. Lowering the value deletes the older records at the next daily run, and that cannot be undone: export them first. Allowed: 2 to 120 months; 13 is the default.</p>
+  <p class="muted">The portal never writes this setting: an administrator changes it on the OpenGPUaaS object. The lines below set the value in force, the starting point of a change.</p>
+  <h3>Operator install</h3>
+  <pre class="snippet">{{.Patch}}</pre>
+  <h3>Kustomize install</h3>
+  <p class="muted">In the data of the policy parameters ConfigMap in your overlay's patch, then apply the overlay:</p>
+  <pre class="snippet">{{.Overlay}}</pre>
+  {{else}}<p class="muted">The policy parameters cannot be read now, so the billing retention is not shown.</p>{{end}}
+</section>
+{{end}}
 <section class="card" id="candidate">
   <div class="card-title"><h2>Preview other keys</h2></div>
   <p class="muted">Enter the keys you are considering. Nothing is changed: the next page shows the effect and the command a cluster administrator runs. Leave the organisation key empty to keep organisations off.</p>
