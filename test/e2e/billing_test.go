@@ -120,7 +120,7 @@ func TestBillingRecordLifecycle(t *testing.T) {
 }
 
 // TestBillingMetricsAgree: once a reservation's record has ended, the
-// controller's opengpuaas_billing_reserved_gb_hours_total of its team (the
+// controller's opengpuaas_billing_reserved_gb_hours gauge of its team (the
 // namespace's own) and month equals the record's GB-hours.
 func TestBillingMetricsAgree(t *testing.T) {
 	ns, ga, _ := reservedFor(t, "billing-metrics")
@@ -158,9 +158,9 @@ func TestBillingMetricsAgree(t *testing.T) {
 		}
 		got = 0
 		n := 0
-		for _, s := range families["opengpuaas_billing_reserved_gb_hours_total"].GetMetric() {
+		for _, s := range families["opengpuaas_billing_reserved_gb_hours"].GetMetric() {
 			if findSeries(&dto.MetricFamily{Metric: []*dto.Metric{s}}, map[string]string{"team": ns, "month": m.String()}) != nil {
-				got += s.GetCounter().GetValue()
+				got += s.GetGauge().GetValue()
 				n++
 			}
 		}

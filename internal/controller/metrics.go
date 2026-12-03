@@ -64,11 +64,11 @@ const (
 
 	// The billing record's event counters (decision 16); the figures are in
 	// billing_metrics.go.
-	metricBillingRecordWrites   = "opengpuaas_billing_record_writes_total"
-	metricBillingWriteFailures  = "opengpuaas_billing_store_write_failures_total"
-	metricBillingRecordsRetired = "opengpuaas_billing_records_retired_total"
-	metricBillingOrphansClosed  = "opengpuaas_billing_orphans_closed_total"
-	metricBillingSplitsExhaust  = "opengpuaas_billing_splits_exhausted_total"
+	metricBillingRecordWrites    = "opengpuaas_billing_record_writes_total"
+	metricBillingWriteFailures   = "opengpuaas_billing_store_write_failures_total"
+	metricBillingRecordsRetired  = "opengpuaas_billing_records_retired_total"
+	metricBillingOrphansClosed   = "opengpuaas_billing_orphans_closed_total"
+	metricBillingSplitsExhausted = "opengpuaas_billing_splits_exhausted_total"
 
 	// Values of the result label of metricBillingRecordWrites.
 	writeOK       = "ok"
@@ -171,11 +171,11 @@ var (
 	}, nil)
 	billingRecordWrites = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: metricBillingRecordWrites,
-		Help: "Writes of a billing record (GPUUsageRecord) by the controller, by result: ok; conflict (changed since read: read again and retried once, then by the workqueue); error.",
+		Help: "Put attempts of a billing record (GPUUsageRecord) by the controller, creates and updates (deletes are not counted here), by result: ok; conflict (changed since read: read again and retried once); error (the write failed, or the record was deleted since read).",
 	}, []string{"result"})
 	billingWriteFailures = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: metricBillingWriteFailures,
-		Help: "Writes of a billing record that failed for another reason than a conflict, by operation (create, update, delete): a store that cannot be written. A failed close keeps the reservation's finalizer until it succeeds.",
+		Help: "Writes of a billing record that failed, by operation (create, update, delete): a store that cannot be written. A conflict and a record deleted since read are not failures of the store.",
 	}, []string{"operation"})
 	billingRecordsRetired = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: metricBillingRecordsRetired,
@@ -186,7 +186,7 @@ var (
 		Help: "Billing records the keeper closed as Orphaned, at the time it found them (an estimated end): their reservation went without its release.",
 	})
 	billingSplitsExhausted = prometheus.NewCounter(prometheus.CounterOpts{
-		Name: metricBillingSplitsExhaust,
+		Name: metricBillingSplitsExhausted,
 		Help: "Billing records that ran out of intervals: their open interval records no further change of team, organisation, level, kind or price until it closes (SplitsExhausted).",
 	})
 )
@@ -327,7 +327,7 @@ func MetricNames() []string {
 		metricBillingUsedGPUHours, metricBillingNamespaceGBHours, metricBillingNamespaceCost, metricBillingOpenIntervals,
 		metricBillingRecords,
 		metricBillingRecordWrites, metricBillingWriteFailures, metricBillingRecordsRetired, metricBillingOrphansClosed,
-		metricBillingSplitsExhaust,
+		metricBillingSplitsExhausted,
 	}
 }
 
@@ -355,6 +355,8 @@ func (s countedStore) Put(ctx context.Context, r billing.Record) (billing.Record
 	switch {
 	case err == nil:
 		billingRecordWrites.WithLabelValues(writeOK).Inc()
+	case errors.Is(err, billing.ErrGone): // deleted since read: no store failure
+		billingRecordWrites.WithLabelValues(writeError).Inc()
 	case errors.Is(err, billing.ErrConflict):
 		billingRecordWrites.WithLabelValues(writeConflict).Inc()
 	default:

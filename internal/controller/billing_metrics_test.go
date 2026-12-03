@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -77,13 +78,13 @@ func billTestSource(ledger *billing.Ledger, org bool) *billingSource {
 	elected := make(chan struct{})
 	close(elected)
 	return &billingSource{
-		ledger:  ledger,
-		reader:  &listReader{namespaces: []corev1.Namespace{stateNamespace("bill-red", true), stateNamespace("bill-gone", false)}},
-		keys:    func() (teams.Keys, bool) { return keys, true },
-		elected: elected,
-		pools:   []string{billTestPoolA, billTestPoolB},
-		used:    true,
-		count:   func(context.Context) (int, int, error) { return 1, 2, nil },
+		ledger:        ledger,
+		reader:        &listReader{namespaces: []corev1.Namespace{stateNamespace("bill-red", true), stateNamespace("bill-gone", false)}},
+		keys:          func() (teams.Keys, bool) { return keys, true },
+		elected:       elected,
+		pools:         []string{billTestPoolA, billTestPoolB},
+		measuresUsage: true,
+		count:         func(context.Context) (int, int, error) { return 1, 2, nil },
 	}
 }
 
@@ -139,20 +140,20 @@ func TestBillingCollectorSeries(t *testing.T) {
 			novL, decL = fmt.Sprintf(nov, "organisation=north,"), fmt.Sprintf(dec, "organisation=south,")
 		}
 		out := []string{
-			"opengpuaas_billing_cost_units_total{" + novL + "}=10",
-			"opengpuaas_billing_namespace_cost_units_total{month=2026-11,namespace=bill-red,pool=" + billTestPoolA + "}=10",
-			"opengpuaas_billing_namespace_reserved_gb_hours_total{month=2026-11,namespace=bill-red,pool=" + billTestPoolA + "}=20",
+			"opengpuaas_billing_cost_units{" + novL + "}=10",
+			"opengpuaas_billing_namespace_cost_units{month=2026-11,namespace=bill-red,pool=" + billTestPoolA + "}=10",
+			"opengpuaas_billing_namespace_reserved_gb_hours{month=2026-11,namespace=bill-red,pool=" + billTestPoolA + "}=20",
 			"opengpuaas_billing_open_intervals{pool=" + billTestPoolA + "}=0",
 			"opengpuaas_billing_open_intervals{pool=" + billTestPoolB + "}=1",
 			"opengpuaas_billing_records{state=ended}=2",
 			"opengpuaas_billing_records{state=open}=1",
-			"opengpuaas_billing_reserved_card_hours_total{" + decL + "}=3",
-			"opengpuaas_billing_reserved_gb_hours_total{" + decL + "}=240",
-			"opengpuaas_billing_reserved_gb_hours_total{" + novL + "}=20",
-			"opengpuaas_billing_unpriced_gb_hours_total{" + decL + "}=240",
-			"opengpuaas_billing_unpriced_gb_hours_total{" + novL + "}=0",
-			"opengpuaas_billing_used_gpu_hours_total{" + decL + "}=0",
-			"opengpuaas_billing_used_gpu_hours_total{" + novL + "}=0.5",
+			"opengpuaas_billing_reserved_card_hours{" + decL + "}=3",
+			"opengpuaas_billing_reserved_gb_hours{" + decL + "}=240",
+			"opengpuaas_billing_reserved_gb_hours{" + novL + "}=20",
+			"opengpuaas_billing_unpriced_gb_hours{" + decL + "}=240",
+			"opengpuaas_billing_unpriced_gb_hours{" + novL + "}=0",
+			"opengpuaas_billing_used_gpu_hours{" + decL + "}=0",
+			"opengpuaas_billing_used_gpu_hours{" + novL + "}=0.5",
 		}
 		slices.Sort(out)
 		return out
@@ -168,9 +169,9 @@ func TestBillingCollectorSeries(t *testing.T) {
 
 	// Without an activity source, no used series.
 	src := billTestSource(ledger, false)
-	src.used = false
+	src.measuresUsage = false
 	for _, s := range billingSeries(t, billingRegistry(t, src, billTestNow)) {
-		if strings.HasPrefix(s, "opengpuaas_billing_used_gpu_hours_total") {
+		if strings.HasPrefix(s, "opengpuaas_billing_used_gpu_hours") {
 			t.Errorf("without an activity source: %s", s)
 		}
 	}
@@ -224,7 +225,7 @@ func TestBillingCollectorRestart(t *testing.T) {
 		switch {
 		case strings.Contains(before[i], "month=2026-11") && later[i] != before[i]:
 			t.Errorf("a closed month's series moved: %s, then %s", before[i], later[i])
-		case strings.HasPrefix(before[i], "opengpuaas_billing_reserved_gb_hours_total{") && strings.Contains(before[i], "month=2026-12") &&
+		case strings.HasPrefix(before[i], "opengpuaas_billing_reserved_gb_hours{") && strings.Contains(before[i], "month=2026-12") &&
 			later[i] != strings.Replace(before[i], "=240", "=400", 1):
 			t.Errorf("the current month after an hour: %s, want 400 GB-hours", later[i])
 		}
@@ -276,6 +277,9 @@ func TestCountedStore(t *testing.T) {
 	if err := s.Delete(ctx, stored); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.Put(ctx, stored); !errors.Is(err, billing.ErrGone) { // deleted since read
+		t.Fatalf("an update of a deleted record: %v, want ErrGone", err)
+	}
 	broken := countedStore{Store: &brokenStore{}}
 	if _, err := broken.Put(ctx, rec); err == nil {
 		t.Fatal("a failing create succeeded")
@@ -287,8 +291,8 @@ func TestCountedStore(t *testing.T) {
 		t.Fatal("a failing delete succeeded")
 	}
 
-	if ok, conflict, failed := writes(writeOK)-ok0, writes(writeConflict)-conflict0, writes(writeError)-error0; ok != 1 || conflict != 1 || failed != 2 {
-		t.Errorf("record writes: ok %g, conflict %g, error %g; want 1, 1, 2", ok, conflict, failed)
+	if ok, conflict, failed := writes(writeOK)-ok0, writes(writeConflict)-conflict0, writes(writeError)-error0; ok != 1 || conflict != 1 || failed != 3 {
+		t.Errorf("record writes: ok %g, conflict %g, error %g; want 1, 1, 3", ok, conflict, failed)
 	}
 	if c, u, d := failures(opCreate)-create0, failures(opUpdate)-update0, failures(opDelete)-delete0; c != 1 || u != 1 || d != 1 {
 		t.Errorf("failed writes: create %g, update %g, delete %g; want 1 each", c, u, d)
@@ -342,5 +346,68 @@ func TestBillingKeeperCounts(t *testing.T) {
 	}
 	if got := registryCounter(t, metricBillingOrphansClosed, "") - orphans0; got != 1 {
 		t.Errorf("orphans closed: +%g, want +1", got)
+	}
+}
+
+// TestBillingFiguresAreGauges: the month-to-date figures are gauges, since
+// a record that closes earlier than the last scrape corrects them downward.
+func TestBillingFiguresAreGauges(t *testing.T) {
+	ledger := &billing.Ledger{}
+	if err := ledger.Rebuild(context.Background(), &billing.Memory{}, billTestNow); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range billTestRecords(t) {
+		ledger.Set(r)
+	}
+	families, err := billingRegistry(t, billTestSource(ledger, true), billTestNow).Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	figures := map[string]bool{metricBillingReservedGBHours: true, metricBillingReservedCardHours: true, metricBillingCostUnits: true,
+		metricBillingUnpricedGBHours: true, metricBillingUsedGPUHours: true, metricBillingNamespaceGBHours: true, metricBillingNamespaceCost: true}
+	for _, f := range families {
+		if figures[f.GetName()] {
+			delete(figures, f.GetName())
+			if f.GetType() != dto.MetricType_GAUGE || strings.HasSuffix(f.GetName(), "_total") {
+				t.Errorf("%s is a %s, want a gauge without _total", f.GetName(), f.GetType())
+			}
+		}
+	}
+	if len(figures) != 0 {
+		t.Errorf("figures not served: %v", figures)
+	}
+}
+
+// TestBillingRecordsCountCached: the records are counted at most once per
+// recordsCountEvery, whatever the number of scrapes.
+func TestBillingRecordsCountCached(t *testing.T) {
+	ledger := &billing.Ledger{}
+	if err := ledger.Rebuild(context.Background(), &billing.Memory{}, billTestNow); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	src := billTestSource(ledger, true)
+	src.count = func(context.Context) (int, int, error) { calls++; return calls, 0, nil }
+	now := billTestNow
+	c := &billingCollector{now: func() time.Time { return now }}
+	c.setSource(src)
+	reg := prometheus.NewPedanticRegistry()
+	reg.MustRegister(c)
+	open := func() string {
+		for _, s := range billingSeries(t, reg) {
+			if strings.HasPrefix(s, metricBillingRecords+"{state=open}") {
+				return s
+			}
+		}
+		return ""
+	}
+	first := open()
+	now = now.Add(recordsCountEvery - time.Second)
+	if again := open(); again != first || calls != 1 {
+		t.Errorf("within %s: %s after %s, %d counts; want the same, 1 count", recordsCountEvery, again, first, calls)
+	}
+	now = now.Add(2 * time.Second)
+	if open(); calls != 2 {
+		t.Errorf("after %s: %d counts, want 2", recordsCountEvery, calls)
 	}
 }

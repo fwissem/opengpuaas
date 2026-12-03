@@ -315,7 +315,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// The billing figures, read from the leader's ledger at scrape time.
 		billingMetrics.setSource(&billingSource{
 			ledger: ledger, reader: mgr.GetCache(), keys: tp.Keys, elected: mgr.Elected(), pools: r.cfg.Pools,
-			used: r.cfg.Activity.Source != ActivityNone, count: store.Count,
+			measuresUsage: r.cfg.Activity.Source != ActivityNone, count: store.Count,
 		})
 		if err := mgr.Add(&billingKeeper{r: r, first: billingKeeperFirst, every: billingKeeperEvery, now: time.Now}); err != nil {
 			return fmt.Errorf("add the billing keeper: %w", err)

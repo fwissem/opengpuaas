@@ -19,28 +19,40 @@ import (
 
 // The billing metrics (decision 16): computed at scrape time by the leader
 // from its ledger, a copy of the record, so a restart rebuilds the same
-// values. Each series carries the month, the current or the previous one
-// (UTC); within its month a series only grows, as closed intervals never
-// change and open ones grow with time. The labels are bounded: teams and
-// organisations are namespace label values cluster administrators set,
-// pools those the reservations of the two months held (--pools), the model
-// the driver's product name, kind Timed or Lifetime, month two values. The
-// level is in the record and the report only, not a label. With the
+// values. Each figure carries the month, the current or the previous one
+// (UTC), and is that month's figure to date: a gauge, not a counter, since
+// an open interval is counted up to the scrape and the record may close or
+// split it at an earlier stored time, which corrects the figure downward.
+// Read the figures by value, never with rate(). The labels are bounded:
+// teams and organisations are namespace label values cluster administrators
+// set, pools those the reservations of the two months held (--pools), the
+// model the driver's product name, kind Timed or Lifetime, month two values.
+// The level is in the record and the report only, not a label. With the
 // organisation key off no series carries an organisation label at all.
 const (
-	metricBillingReservedGBHours   = "opengpuaas_billing_reserved_gb_hours_total"
-	metricBillingReservedCardHours = "opengpuaas_billing_reserved_card_hours_total"
-	metricBillingCostUnits         = "opengpuaas_billing_cost_units_total"
-	metricBillingUnpricedGBHours   = "opengpuaas_billing_unpriced_gb_hours_total"
-	metricBillingUsedGPUHours      = "opengpuaas_billing_used_gpu_hours_total"
-	metricBillingNamespaceGBHours  = "opengpuaas_billing_namespace_reserved_gb_hours_total"
-	metricBillingNamespaceCost     = "opengpuaas_billing_namespace_cost_units_total"
+	metricBillingReservedGBHours   = "opengpuaas_billing_reserved_gb_hours"
+	metricBillingReservedCardHours = "opengpuaas_billing_reserved_card_hours"
+	metricBillingCostUnits         = "opengpuaas_billing_cost_units"
+	metricBillingUnpricedGBHours   = "opengpuaas_billing_unpriced_gb_hours"
+	metricBillingUsedGPUHours      = "opengpuaas_billing_used_gpu_hours"
+	metricBillingNamespaceGBHours  = "opengpuaas_billing_namespace_reserved_gb_hours"
+	metricBillingNamespaceCost     = "opengpuaas_billing_namespace_cost_units"
 	metricBillingOpenIntervals     = "opengpuaas_billing_open_intervals"
 	metricBillingRecords           = "opengpuaas_billing_records"
 
 	// Values of the state label of metricBillingRecords.
 	recordsOpen  = "open"
 	recordsEnded = "ended"
+
+	// recordsCountTimeout bounds the count of the records, read last within
+	// a scrape's collectTimeout; recordsCountEvery is how long a count is
+	// served again before the next one, so that several scrapers do not each
+	// list the records.
+	recordsCountTimeout = 2 * time.Second
+	recordsCountEvery   = 30 * time.Second
+
+	// figureNote ends the help of every figure.
+	figureNote = " Month-to-date, corrected downward when a record closes or splits earlier than the last scrape; read by value, never with rate(). Month: the current and the previous one (UTC)."
 )
 
 // billingTeamDescs are the descriptors of the series by team.
@@ -51,12 +63,14 @@ func newBillingTeamDescs(org bool) billingTeamDescs {
 	if org {
 		labels = []string{"team", "organisation", "pool", "model", "kind", "month"}
 	}
-	d := func(name, help string) *prometheus.Desc { return prometheus.NewDesc(name, help, labels, nil) }
+	d := func(name, help string) *prometheus.Desc {
+		return prometheus.NewDesc(name, help+figureNote, labels, nil)
+	}
 	return billingTeamDescs{
 		gbHours: d(metricBillingReservedGBHours,
-			"GPU memory reserved over the month, in GiB-hours, from the billing record: open intervals up to now. Month: the current and the previous one (UTC)."),
+			"GPU memory reserved in the month, in GiB-hours, from the billing record: open intervals up to the scrape."),
 		cardHours: d(metricBillingReservedCardHours,
-			"Whole cards reserved over the month, in card-hours, from the billing record. Whole-card reservations only."),
+			"Whole cards reserved in the month, in card-hours, from the billing record. Whole-card reservations only."),
 		cost: d(metricBillingCostUnits,
 			"Cost units of the month (never money), over the intervals that had a price weight. No series while none had."),
 		unpriced: d(metricBillingUnpricedGBHours,
@@ -73,16 +87,16 @@ var (
 	billingNoOrg   = newBillingTeamDescs(false)
 
 	billingNamespaceGBHoursDesc = prometheus.NewDesc(metricBillingNamespaceGBHours,
-		"GPU memory reserved over the month by a namespace that has a team now, in GiB-hours, from the billing record. A namespace without a team has no series; the report keeps its figures.",
+		"GPU memory reserved in the month by a namespace that has a team now, in GiB-hours, from the billing record. A namespace without a team has no series; the report keeps its figures."+figureNote,
 		[]string{"namespace", "pool", "month"}, nil)
 	billingNamespaceCostDesc = prometheus.NewDesc(metricBillingNamespaceCost,
-		"Cost units of the month of a namespace that has a team now, over the intervals that had a price weight.",
+		"Cost units of the month of a namespace that has a team now, over the intervals that had a price weight."+figureNote,
 		[]string{"namespace", "pool", "month"}, nil)
 	billingOpenIntervalsDesc = prometheus.NewDesc(metricBillingOpenIntervals,
 		"Billing records with an open interval, by pool: reservations holding GPU memory or cards now.",
 		[]string{"pool"}, nil)
 	billingRecordsDesc = prometheus.NewDesc(metricBillingRecords,
-		"GPUUsageRecord objects in the application namespace: not ended yet (state=open, the reservation lives) and ended (kept until the retention). Their sum is every record.",
+		"GPUUsageRecord objects in the application namespace: not ended yet (state=open, the reservation lives) and ended (kept until the retention). Their sum is every record. Counted at most every 30 s.",
 		[]string{"state"}, nil)
 
 	billingMetrics = &billingCollector{now: time.Now}
@@ -102,10 +116,17 @@ type billingSource struct {
 	elected <-chan struct{}
 	// pools have an open-intervals series each, 0 when none.
 	pools []string
-	// used: an activity source runs (--activity-source).
-	used bool
+	// measuresUsage: an activity source runs (--activity-source).
+	measuresUsage bool
 	// count counts the records not ended and ended (CRStore.Count).
 	count func(context.Context) (open, ended int, err error)
+}
+
+// recordCount is the last count of the records, of src at at.
+type recordCount struct {
+	src         *billingSource
+	at          time.Time
+	open, ended int
 }
 
 // billingCollector serves the billing metrics at scrape time.
@@ -113,6 +134,11 @@ type billingCollector struct {
 	mu  sync.RWMutex
 	src *billingSource
 	now func() time.Time
+
+	// countMu serialises the counts of the records, so that concurrent
+	// scrapes share one.
+	countMu   sync.Mutex
+	lastCount recordCount
 }
 
 func (c *billingCollector) setSource(src *billingSource) {
@@ -150,18 +176,42 @@ func (c *billingCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), collectTimeout)
 	defer cancel()
-	if err := collectBilling(ctx, src, now, ch); err != nil {
+	err := collectBilling(ctx, src, now, ch)
+	// The count lists the records on the API server: last, on its own
+	// deadline, so that a slow API server delays no other series.
+	if open, ended, cerr := c.records(ctx, src, now); cerr != nil {
+		err = errors.Join(err, cerr)
+	} else {
+		ch <- prometheus.MustNewConstMetric(billingRecordsDesc, prometheus.GaugeValue, float64(open), recordsOpen)
+		ch <- prometheus.MustNewConstMetric(billingRecordsDesc, prometheus.GaugeValue, float64(ended), recordsEnded)
+	}
+	if err != nil {
 		logf.Log.WithName("metrics").Error(err, "collect the billing metrics")
 	}
 }
 
-func collectBilling(ctx context.Context, src *billingSource, now time.Time, ch chan<- prometheus.Metric) error {
-	counter := func(d *prometheus.Desc, v *big.Rat, labels ...string) {
-		f, _ := v.Float64()
-		ch <- prometheus.MustNewConstMetric(d, prometheus.CounterValue, f, labels...)
+// records counts the records, or serves the last count of src when it is
+// less than recordsCountEvery old.
+func (c *billingCollector) records(ctx context.Context, src *billingSource, now time.Time) (open, ended int, err error) {
+	c.countMu.Lock()
+	defer c.countMu.Unlock()
+	last := c.lastCount
+	if last.src == src && !last.at.IsZero() && now.Sub(last.at) < recordsCountEvery {
+		return last.open, last.ended, nil
 	}
-	gauge := func(d *prometheus.Desc, v int, labels ...string) {
-		ch <- prometheus.MustNewConstMetric(d, prometheus.GaugeValue, float64(v), labels...)
+	ctx, cancel := context.WithTimeout(ctx, recordsCountTimeout)
+	defer cancel()
+	if open, ended, err = src.count(ctx); err != nil {
+		return 0, 0, err
+	}
+	c.lastCount = recordCount{src: src, at: now, open: open, ended: ended}
+	return open, ended, nil
+}
+
+func collectBilling(ctx context.Context, src *billingSource, now time.Time, ch chan<- prometheus.Metric) error {
+	gauge := func(d *prometheus.Desc, v *big.Rat, labels ...string) {
+		f, _ := v.Float64()
+		ch <- prometheus.MustNewConstMetric(d, prometheus.GaugeValue, f, labels...)
 	}
 
 	open := map[string]int{}
@@ -172,51 +222,46 @@ func collectBilling(ctx context.Context, src *billingSource, now time.Time, ch c
 		open[p] = n
 	}
 	for p, n := range open {
-		gauge(billingOpenIntervalsDesc, n, p)
-	}
-	var errs []error
-	if notEnded, ended, err := src.count(ctx); err != nil {
-		errs = append(errs, err)
-	} else {
-		gauge(billingRecordsDesc, notEnded, recordsOpen)
-		gauge(billingRecordsDesc, ended, recordsEnded)
+		ch <- prometheus.MustNewConstMetric(billingOpenIntervalsDesc, prometheus.GaugeValue, float64(n), p)
 	}
 
 	// Until the keys are known, whether an organisation label may be shown
 	// is not: no figure is served.
 	keys, known := src.keys()
 	if !known {
-		return errors.Join(errs...)
+		return nil
 	}
 	withOrg := keys.Org != ""
 	d := billingNoOrg
 	if withOrg {
 		d = billingWithOrg
 	}
-	byTeam := func(k billing.Key) billing.Key {
-		out := billing.Key{Team: k.Team, Pool: k.Pool, Model: k.Model, Kind: k.Kind}
-		if withOrg {
-			out.Organisation = k.Organisation
+	// One snapshot of the ledger for both groupings, so that a scrape's team
+	// and namespace series agree.
+	totals := src.ledger.Totals(now, func(k billing.Key) billing.Key {
+		k.Level = ""
+		if !withOrg {
+			k.Organisation = ""
 		}
-		return out
-	}
-	for m, lines := range src.ledger.Totals(now, byTeam) {
-		for _, l := range lines {
+		return k
+	})
+	for m, lines := range totals {
+		for _, l := range fold(lines, func(k billing.Key) billing.Key { k.Namespace = ""; return k }) {
 			labels := []string{l.Team}
 			if withOrg {
 				labels = append(labels, l.Organisation)
 			}
 			labels = append(labels, l.Pool, l.Model, l.Kind, m.String())
-			counter(d.gbHours, l.GBHours(), labels...)
-			counter(d.unpriced, l.UnpricedGBHours(), labels...)
+			gauge(d.gbHours, l.GBHours(), labels...)
+			gauge(d.unpriced, l.UnpricedGBHours(), labels...)
 			if l.CardSeconds.Sign() > 0 {
-				counter(d.cardHours, l.CardHours(), labels...)
+				gauge(d.cardHours, l.CardHours(), labels...)
 			}
 			if l.Cost != nil {
-				counter(d.cost, l.Cost, labels...)
+				gauge(d.cost, l.Cost, labels...)
 			}
-			if src.used {
-				counter(d.used, big.NewRat(l.UsedGPUSeconds, 3600), labels...)
+			if src.measuresUsage {
+				gauge(d.used, big.NewRat(l.UsedGPUSeconds, 3600), labels...)
 			}
 		}
 	}
@@ -224,7 +269,7 @@ func collectBilling(ctx context.Context, src *billingSource, now time.Time, ch c
 	// The namespace series: only the namespaces that have a team now.
 	var nss corev1.NamespaceList
 	if err := src.reader.List(ctx, &nss, client.HasLabels{keys.Team}); err != nil {
-		return errors.Join(append(errs, err)...)
+		return err
 	}
 	teamed := map[string]bool{}
 	for _, ns := range nss.Items {
@@ -232,17 +277,46 @@ func collectBilling(ctx context.Context, src *billingSource, now time.Time, ch c
 			teamed[ns.Name] = true
 		}
 	}
-	byNamespace := func(k billing.Key) billing.Key { return billing.Key{Namespace: k.Namespace, Pool: k.Pool} }
-	for m, lines := range src.ledger.Totals(now, byNamespace) {
-		for _, l := range lines {
+	for m, lines := range totals {
+		for _, l := range fold(lines, func(k billing.Key) billing.Key { return billing.Key{Namespace: k.Namespace, Pool: k.Pool} }) {
 			if !teamed[l.Namespace] {
 				continue
 			}
-			counter(billingNamespaceGBHoursDesc, l.GBHours(), l.Namespace, l.Pool, m.String())
+			gauge(billingNamespaceGBHoursDesc, l.GBHours(), l.Namespace, l.Pool, m.String())
 			if l.Cost != nil {
-				counter(billingNamespaceCostDesc, l.Cost, l.Namespace, l.Pool, m.String())
+				gauge(billingNamespaceCostDesc, l.Cost, l.Namespace, l.Pool, m.String())
 			}
 		}
 	}
-	return errors.Join(errs...)
+	return nil
+}
+
+// fold sums lines into one line per key under group.
+func fold(lines []billing.Line, group func(billing.Key) billing.Key) []billing.Line {
+	byKey := map[billing.Key]*billing.Line{}
+	for _, l := range lines {
+		k := group(l.Key)
+		sum := byKey[k]
+		if sum == nil {
+			sum = &billing.Line{Key: k, ByteSeconds: new(big.Int), CardSeconds: new(big.Int), UnpricedByteSeconds: new(big.Int), UsedMeasured: true}
+			byKey[k] = sum
+		}
+		sum.ByteSeconds.Add(sum.ByteSeconds, l.ByteSeconds)
+		sum.CardSeconds.Add(sum.CardSeconds, l.CardSeconds)
+		sum.UnpricedByteSeconds.Add(sum.UnpricedByteSeconds, l.UnpricedByteSeconds)
+		switch {
+		case l.Cost == nil:
+		case sum.Cost == nil:
+			sum.Cost = new(big.Rat).Set(l.Cost)
+		default:
+			sum.Cost.Add(sum.Cost, l.Cost)
+		}
+		sum.UsedGPUSeconds += l.UsedGPUSeconds
+		sum.UsedMeasured = sum.UsedMeasured && l.UsedMeasured
+	}
+	out := make([]billing.Line, 0, len(byKey))
+	for _, l := range byKey {
+		out = append(out, *l)
+	}
+	return out
 }
