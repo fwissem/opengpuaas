@@ -289,18 +289,20 @@ func releasePages(t *testing.T, ns string) portalPages {
 }
 
 // showRelease checks the pages of step 8b-2 while the release is scheduled:
-// the warning on My namespaces and the Usage cell of the Admin table (its
+// the warning on My namespaces and the Usage cell of the Admin table (each
 // time a <time> with the UTC value, decision 33).
 func (p portalPages) showRelease(t *testing.T, ga *v1alpha1.GPUReservation, releaseAt time.Time) {
 	t.Helper()
-	at := releaseAt.UTC().Format("2006-01-02 15:04 UTC")
+	stamp := func(at time.Time) string {
+		return `<time datetime="` + at.UTC().Format(time.RFC3339) + `" title="` + at.UTC().Format("2006-01-02 15:04 UTC") + `">`
+	}
 	for _, c := range []struct {
 		c          *http.Client
 		path, want string
 	}{
-		{p.user, "/namespaces", "This reservation will be released at " + at},
-		{p.admin, "/admin?namespace=" + ga.Namespace, `<span class="label label-red">Release at <time datetime="` +
-			releaseAt.UTC().Format(time.RFC3339) + `" title="` + at + `">`},
+		// The warning's sentence carries the time to the minute.
+		{p.user, "/namespaces", "This reservation will be released at " + stamp(releaseAt.Truncate(time.Minute))},
+		{p.admin, "/admin?namespace=" + ga.Namespace, `<span class="label label-red">Release at ` + stamp(releaseAt)},
 	} {
 		// After releaseAt the row shows the expiry instead: a check then
 		// would fail for the wrong reason.

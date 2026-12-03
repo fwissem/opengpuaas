@@ -185,7 +185,9 @@ func renderedPages(t *testing.T, s testServer) map[string]string {
 	t.Helper()
 	pages := map[string]string{}
 	for _, user := range []string{"alice", "root"} {
-		for _, p := range []string{"/inventory", "/namespaces", "/assign?namespace=team-b", "/help", "/admin", "/admin/fragmentation", "/admin/pools", "/admin/settings", "/sign-out", "/nope"} {
+		for _, p := range []string{"/inventory", "/namespaces", "/assign?namespace=team-b", "/help", "/billing", "/admin", "/admin/fragmentation",
+			"/admin/pools", "/admin/settings", "/admin/namespaces", "/admin/teams", "/admin/teams/team-b", "/admin/approvals", "/admin/billing",
+			"/sign-out", "/nope"} {
 			pages[user+" "+p] = s.do("GET", p, user).Body.String()
 		}
 	}

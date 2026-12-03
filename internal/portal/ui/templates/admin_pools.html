@@ -24,8 +24,8 @@
           <details><summary>Raw names</summary><dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Name}}</code></dd>{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}</dl></details></th>
         <td>{{if .Default}}<span class="label label-green">Default</span> <span class="muted">open to every team</span>{{else if .Level}}<span class="label label-purple">Level {{.Level}}</span> <span class="muted">that level and above</span>{{else}}<span class="label">Not default</span> <span class="muted">granted team by team</span>{{end}}</td>
         <td>{{if .Enabled}}<span class="label label-green">Enabled</span>{{else}}<span class="label">Disabled</span>{{end}}</td>
-        <td>{{.QuotaText}}</td>
-        <td>{{range $i, $s := .Sizes}}{{if $i}}, {{end}}{{$s.Memory}}{{else}}<span class="muted">none published</span>{{end}} <span class="muted">from the driver</span></td>
+        <td class="nowrap">{{.QuotaText}}</td>
+        <td>{{range $i, $s := .Sizes}}{{if $i}}, {{end}}<span class="nowrap">{{$s.Memory}}</span>{{else}}<span class="muted">none published</span>{{end}} <span class="muted">from the driver</span></td>
         <td class="num">{{len .Cards}}</td>
       </tr>
     {{else}}
@@ -53,7 +53,7 @@
     {{range .Cards}}
       <tr>
         <th scope="row">Card #{{.Number}}</th>
-        <td>{{if .TotalMemory}}<progress class="bar" max="100" value="{{.UsedPercent}}">{{.UsedPercent}}%</progress> <span class="muted">{{.UsedMemory}} of {{.TotalMemory}}</span>{{else}}<span class="muted">-</span>{{end}}</td>
+        <td>{{if .TotalMemory}}<progress class="bar" max="100" value="{{.UsedPercent}}">{{.UsedPercent}}%</progress> <span class="muted nowrap">{{.UsedMemory}} of {{.TotalMemory}}</span>{{else}}<span class="muted">-</span>{{end}}</td>
         <td class="num">{{.BusyDevices}} of {{.TotalDevices}}</td>
         <td>{{if .FullCardOnly}}<span class="label label-purple">Whole card only</span>{{end}}</td>
       </tr>
@@ -74,7 +74,7 @@
   {{end}}
   {{end}}
   {{if .Exists}}
-  {{if .Changed}}<div class="alert alert-warning" role="status">The settings were changed outside the portal since {{.ChangedSince}} (the object's generation is past the last entry of the trail): the form shows what is set now.</div>{{end}}
+  {{if .Changed}}<div class="alert alert-warning" role="status">The settings were changed outside the portal since {{withLocalTimes .ChangedSince}} (the object's generation is past the last entry of the trail): the form shows what is set now.</div>{{end}}
   {{if .NoLifetime}}<div class="alert alert-warning" role="status" id="nolifetime-{{.Name}}">No Lifetime is activated on this pool until you choose a limit: the lifetime limit per team is 0. Lifetime requests keep running as Timed meanwhile.</div>{{end}}
   {{if .BelowLevel}}<div class="alert alert-warning" role="status">{{.BelowLevel}} reservation{{if eq .BelowLevel 1}} on this pool is below the level {{.Level}}: it keeps{{else}}s on this pool are below the level {{.Level}}: they keep{{end}} running and cannot be extended.</div>{{end}}
   <h4>Settings of {{.Title}}</h4>
@@ -147,14 +147,14 @@
   {{with .Pricing}}
   <dl class="facts">
     <dt>Applied pricing</dt><dd>{{if .HasInForce}}{{if .InForcePerGB}}{{.InForcePerGB}} cost units per GB-hour{{end}}{{if and .InForcePerGB .InForcePerCard}}; {{end}}{{if .InForcePerCard}}{{.InForcePerCard}} cost units per card-hour{{end}}{{if and $p.WholeCard .InForcePerCard .InForcePerGB}} <span class="muted">(the card weight is used on a whole-card pool)</span>{{end}}{{if and (not $p.WholeCard) .InForcePerCard}} <span class="label">card-hour weight: does not apply to sliced hours</span>{{end}}{{else}}<span class="muted">none: hours reserved here are reported as unpriced</span>{{end}}</dd>
-    {{if .HasInForce}}<dt>effectiveFrom</dt><dd><code>{{.EffectiveFrom}}</code></dd>{{end}}
+    {{if .HasInForce}}<dt>effectiveFrom</dt><dd>{{withLocalTimes .EffectiveFrom}}</dd>{{end}}
     <dt>Written by</dt><dd>the controller (status.appliedPricing), read-only here</dd>
   </dl>
   {{if .Rows}}
   <table class="table table-compact">
-    <thead><tr><th scope="col">From (00:00 UTC)</th><th scope="col" class="num">Cost per GB-hour</th>{{if $p.WholeCard}}<th scope="col" class="num">Cost per card-hour</th>{{end}}<th scope="col">State</th><th scope="col">Action</th></tr></thead>
+    <thead><tr><th scope="col">From</th><th scope="col" class="num">Cost per GB-hour</th>{{if $p.WholeCard}}<th scope="col" class="num">Cost per card-hour</th>{{end}}<th scope="col">State</th><th scope="col">Action</th></tr></thead>
     <tbody>
-    {{range .Rows}}<tr><th scope="row">{{.From}}</th><td class="num">{{if .PerGB}}{{.PerGB}}{{else}}<span class="muted">not set</span>{{end}}{{if and (not $p.WholeCard) .PerCard}}<br><span class="label">{{.PerCard}} per card-hour: does not apply to sliced hours</span>{{end}}</td>{{if $p.WholeCard}}<td class="num">{{if .PerCard}}{{.PerCard}}{{else}}<span class="muted">not set</span>{{end}}</td>{{end}}
+    {{range .Rows}}<tr><th scope="row">{{withLocalTimes .Value}}</th><td class="num">{{if .PerGB}}{{.PerGB}}{{else}}<span class="muted">not set</span>{{end}}{{if and (not $p.WholeCard) .PerCard}}<br><span class="label">{{.PerCard}} per card-hour: does not apply to sliced hours</span>{{end}}</td>{{if $p.WholeCard}}<td class="num">{{if .PerCard}}{{.PerCard}}{{else}}<span class="muted">not set</span>{{end}}</td>{{end}}
       <td>{{if .Applied}}<span class="label label-green">{{.State}}</span>{{else}}<span class="label label-blue">{{.State}}</span>{{end}}</td>
       <td>{{if .Removable}}<form method="post" action="/admin/pools/{{$p.Name}}" class="inline-form">
         <input type="hidden" name="{{$field}}" value="{{$csrf}}">
@@ -195,9 +195,9 @@
   <h4>Trail of pool {{.Name}}</h4>
   <p class="muted">The last 20 writes of the portal to this pool, kept on its GPUPool object.</p>
   <table class="table table-compact">
-    <thead><tr><th scope="col">When (UTC)</th><th scope="col">Who</th><th scope="col">What</th></tr></thead>
+    <thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">What</th></tr></thead>
     <tbody>
-    {{range .Trail}}<tr><td>{{.When}}</td><td>{{.By}}</td><td>{{.What}}</td></tr>
+    {{range .Trail}}<tr><td class="nowrap">{{withLocalTimes .When}}</td><td>{{.By}}</td><td>{{.What}}</td></tr>
     {{else}}<tr><td colspan="3" class="muted">No change made through the portal.</td></tr>
     {{end}}
     </tbody>

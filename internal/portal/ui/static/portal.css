@@ -267,7 +267,7 @@ input[type="number"] { width: 6em; }
 
 /* Tables (decision 33): names and sizes do not wrap; long text goes to a
    row's detail panel; one short note at most under a table. */
-.nowrap { white-space: nowrap; }
+.nowrap { white-space: nowrap; } /* Every table: a row's name and the figures stay on one line, the notes and labels beside them wrap. */ .table tbody th[scope="row"], .table .num { white-space: nowrap; } .table tbody th[scope="row"] > :is(p, div, details), .table .num > :is(.label, .muted) { white-space: normal; }
 .table-note { margin: var(--pf-t--global--spacer--sm) 0 0; }
 
 /* The sort control of a sortable header: PatternFly's arrows (the active

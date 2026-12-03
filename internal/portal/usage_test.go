@@ -137,7 +137,7 @@ func TestNamespacesUsage(t *testing.T) {
 			t.Parallel()
 			block := assignmentOf(t, body, "team-b", tt.name)
 			for _, w := range tt.want {
-				if !strings.Contains(html.UnescapeString(block), w) {
+				if w = timesMarked(w); !strings.Contains(html.UnescapeString(block), w) {
 					t.Errorf("lacks %q:\n%s", w, block)
 				}
 			}
@@ -157,7 +157,7 @@ func TestNamespacesUsage(t *testing.T) {
 		// html/template encodes the slash; browsers decode the fragment.
 		for _, w := range []string{`<a href="#team-b%2fscheduled">team-b/scheduled</a>: ` + banner(-25*time.Hour, scheduled, "23 h"),
 			`<a href="#team-b%2fpending">team-b/pending</a>: ` + banner(-25*time.Hour, awaiting, "22 h")} {
-			if !strings.Contains(top, w) {
+			if w = timesMarked(w); !strings.Contains(top, w) {
 				t.Errorf("the top of the page lacks %q:\n%s", w, top)
 			}
 		}
@@ -466,7 +466,7 @@ func TestSettingsIdleLines(t *testing.T) {
 			}
 			idle := section(t, rec.Body.String(), "idle")
 			for _, w := range tt.want {
-				if !strings.Contains(idle, w) {
+				if w = timesMarked(w); !strings.Contains(idle, w) {
 					t.Errorf("lacks %q:\n%s", w, idle)
 				}
 			}

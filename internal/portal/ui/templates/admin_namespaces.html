@@ -40,10 +40,10 @@
     {{$page := .}}
     {{range .Rows.Rows}}
       <tr id="ns-{{.Name}}">
-        <th scope="row">{{.Name}}{{if .Last}}<div class="muted">{{.Last}}</div>{{end}}</th>
-        <td>{{if .Team}}{{.Team}}{{else}}<span class="label label-orange">No team</span>{{end}}</td>
-        {{if $page.OrgKey}}<td>{{.Org}}</td>{{end}}
-        <td>{{if .Level}}{{.Level}}{{else}}<span class="label label-red">No level</span>{{end}}</td>
+        <th scope="row">{{.Name}}{{if .Last}}<div class="muted">{{withLocalTimes .Last}}</div>{{end}}</th>
+        <td class="nowrap">{{if .Team}}{{.Team}}{{else}}<span class="label label-orange">No team</span>{{end}}</td>
+        {{if $page.OrgKey}}<td class="nowrap">{{.Org}}</td>{{end}}
+        <td class="nowrap">{{if .Level}}{{.Level}}{{else}}<span class="label label-red">No level</span>{{end}}</td>
         <td class="num">{{.Held}}</td>
         <td>
           <form method="post" action="/admin/namespaces/{{.Name}}" class="inline-form">

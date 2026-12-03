@@ -59,7 +59,7 @@
 </tr>
 <tr class="detail" id="detail-{{.Anchor}}"><td colspan="7"><dl class="facts">
 {{with .ProblemText}}<dt>Problem</dt><dd>{{.}}</dd>{{end}}
-{{if .Reason}}<dt>Status</dt><dd>{{.Reason}}{{if .Message}}: {{.Message}}{{end}}</dd>{{end}}
+{{if .Reason}}<dt>Status</dt><dd>{{.Reason}}{{if .Message}}: {{withLocalTimes .Message}}{{end}}</dd>{{end}}
 <dt>Device and card</dt><dd>{{if .ReadableDevice}}{{.ReadableDevice}}{{else if .Device}}{{.Device}}{{else}}<span class="muted">none yet</span>{{end}}</dd>
 <dt>Pods</dt><dd>{{.Consumers}}</dd>
 {{with .Usage}}<dt>Peak / reserved</dt><dd>{{or .PeakOfReserved "-"}}</dd>
@@ -97,7 +97,7 @@
     <tbody>
     {{range .Events}}
       <tr><td>{{template "localtime" .When}}{{if gt .Count 1}} <span class="muted">({{.Count}} times)</span>{{end}}</td><td>{{.Object}}</td>
-        <td>{{if eq .Type "Warning"}}<span class="label label-orange">{{.Reason}}</span>{{else}}{{.Reason}}{{end}}</td><td>{{.Message}}</td>
+        <td>{{if eq .Type "Warning"}}<span class="label label-orange">{{.Reason}}</span>{{else}}{{.Reason}}{{end}}</td><td>{{withLocalTimes .Message}}</td>
         <td>{{if .Source}}<code>{{.Source}}</code>{{else}}<span class="muted">none</span>{{end}}{{if .Unverified}} <span class="label label-orange">other source</span>{{end}}</td></tr>
     {{else}}
       <tr><td colspan="5" class="muted">No event (events are kept for a limited time by the cluster).</td></tr>

@@ -130,7 +130,6 @@ type AssignmentView struct {
 	StatusIcon   string `json:"-"`
 	DeleteText   string `json:"-"`
 	StopText     string `json:"-"`
-	CreatedText  string `json:"-"`
 	Manifest     string `json:"-"`
 	CanRenew     bool   `json:"-"`
 	CanRelease   bool   `json:"-"`
@@ -440,7 +439,6 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	if name, ok := cat.DevicesName(a.Spec.Pool, st.ResourcePool, devices); ok {
 		v.ReadableDevice = name
 	}
-	v.CreatedText = v.CreatedAt.Format("2006-01-02 15:04 UTC")
 	cond := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionReserved)
 	if c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionExpired); c != nil && c.Status == "True" {
 		cond = c

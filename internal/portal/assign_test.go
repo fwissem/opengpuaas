@@ -1092,7 +1092,7 @@ func TestNamespacesPage(t *testing.T) {
 		`name="csrf_token" value="`,
 		`href="/namespaces" aria-current="page"`,
 	} {
-		if !strings.Contains(body, want) {
+		if want = timesMarked(want); !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
 		}
 	}
@@ -1306,7 +1306,7 @@ func TestReleaseConfirmation(t *testing.T) {
 	s.kube.put(expired)
 	expired = s.kube.get("team-b", "expired")
 	rec = s.do("GET", "/namespaces/team-b/assignments/expired/release?uid="+string(expired.UID), "alice")
-	if want := "stopped then, each with its own time to shut down: on " + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + ", the reservation's deletion date"; rec.Code != 200 || !strings.Contains(rec.Body.String(), want) {
+	if want := timesMarked("stopped then, each with its own time to shut down: on " + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + ", the reservation's deletion date"); rec.Code != 200 || !strings.Contains(rec.Body.String(), want) {
 		t.Errorf("confirmation of an expired assignment: %d, lacks %q", rec.Code, want)
 	}
 	if rec := s.do("GET", "/namespaces/team-b/assignments/busy/release?uid=00000000-0000-4000-8000-999999999999", "alice"); rec.Code != http.StatusConflict {
@@ -1407,7 +1407,7 @@ func TestExtendStopsAtMaximum(t *testing.T) {
 	block := assignmentOf(t, namespacesBody(t, s), "team-b", "long")
 	bound := long.CreationTimestamp.Add(168 * time.Hour).UTC().Format("2006-01-02 15:04 UTC")
 	for _, want := range []string{`action="/namespaces/team-b/assignments/long/extend"`, `name="days"`, `max="6"`,
-		"at most " + bound + " (7 days in total at level default)"} {
+		timesMarked("at most " + bound + " (7 days in total at level default)")} {
 		if !strings.Contains(block, want) {
 			t.Errorf("the Extend form lacks %q:\n%s", want, block)
 		}

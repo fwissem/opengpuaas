@@ -30,8 +30,9 @@
     <thead><tr><th scope="col">Level, lowest first</th><th scope="col">Timed default</th><th scope="col">Timed maximum</th><th scope="col" class="num">Namespaces</th></tr></thead>
     <tbody>{{range .Levels}}<tr><th scope="row">{{.Name}}</th><td>{{.Default}}</td><td>{{.Maximum}}</td><td class="num">{{.Namespaces}}</td></tr>{{end}}</tbody>
   </table>
-  <p class="muted">The portal never writes these settings: a cluster administrator edits the command below (the list replaces the whole list) and runs it. Lowering a maximum keeps the end date of every running reservation; it applies to new requests and extensions.</p>
+  <p class="muted table-note">A lower maximum applies to new requests and extensions only.</p>
   <h3>Operator install: the levels</h3>
+  <p class="muted">The portal never writes these settings: a cluster administrator edits the command below and runs it. The list replaces the whole list.</p>
   <pre class="snippet">{{.LevelsPatch}}</pre>
   <h3>Kustomize install</h3>
   <p class="muted">In the data of the policy parameters ConfigMap in your overlay's patch, then apply the overlay:</p>
@@ -68,7 +69,7 @@
   {{else}}<p class="muted">Idle Timed reservations are flagged and shown, never released. Any release already scheduled is withdrawn at once.</p>{{end}}
   <pre class="snippet">{{.ReleasePatch}}</pre>
   {{else}}<p class="muted">The policy parameters cannot be read now, so the idle settings are not shown.</p>{{end}}
-  <h3>Activity source: {{.Source}}</h3>
+  <h3>Activity source: {{withLocalTimes .Source}}</h3>
   <p><span class="label{{with .SourceClass}} {{.}}{{end}}">{{if eq .SourceClass "label-green"}}Available{{else if eq .SourceClass "label-red"}}Unavailable{{else}}Not measured{{end}}</span></p>
   <p class="muted">The source is set when the controller is installed (its --activity-source flag), not from the portal or the OpenGPUaaS object; the portal judges it from the usage the controller publishes on the reservations that hold a GPU. While usage is unknown, nothing is flagged or released.</p>
 </section>
@@ -158,7 +159,7 @@
   {{if .Capped}}<p class="muted">Showing the first {{.Cap}} of {{.Total}}.</p>{{end}}
   <table class="table">
     <thead><tr><th scope="col">Namespace</th><th scope="col">Now</th><th scope="col">Under these keys</th></tr></thead>
-    <tbody>{{range .Rows}}<tr><th scope="row">{{.Namespace}}</th><td>{{.From}}</td><td>{{.To}}</td></tr>{{end}}</tbody>
+    <tbody>{{range .Rows}}<tr><th scope="row">{{.Namespace}}</th><td class="nowrap">{{.From}}</td><td class="nowrap">{{.To}}</td></tr>{{end}}</tbody>
   </table>
   {{else}}<p class="muted">None.</p>{{end}}
 </section>
@@ -169,7 +170,7 @@
   {{if .Orphans.Capped}}<p class="muted">Showing the first {{.Orphans.Cap}} of {{.Orphans.Total}}.</p>{{end}}
   <table class="table">
     <thead><tr><th scope="col">GPUTeam</th><th scope="col">Team</th><th scope="col" class="num">Namespaces now</th></tr></thead>
-    <tbody>{{range .Orphans.Rows}}<tr><th scope="row">{{.Name}}</th><td>{{.Team}}</td><td class="num">{{.Namespaces}}</td></tr>{{end}}</tbody>
+    <tbody>{{range .Orphans.Rows}}<tr><th scope="row">{{.Name}}</th><td class="nowrap">{{.Team}}</td><td class="num">{{.Namespaces}}</td></tr>{{end}}</tbody>
   </table>
   {{else}}<p class="muted">None.</p>{{end}}
 </section>
@@ -180,7 +181,7 @@
   {{if .Flagged.Capped}}<p class="muted">Showing the first {{.Flagged.Cap}} of {{.Flagged.Total}}.</p>{{end}}
   <table class="table">
     <thead><tr><th scope="col">Namespace</th><th scope="col">Reservation</th><th scope="col">Team at admission</th><th scope="col">Team under these keys</th><th scope="col">Reason</th></tr></thead>
-    <tbody>{{range .Flagged.Rows}}<tr><th scope="row">{{.Namespace}}</th><td>{{.Name}}</td><td>{{.Team}}</td><td>{{.NewTeam}}</td><td>{{.Reason}}</td></tr>{{end}}</tbody>
+    <tbody>{{range .Flagged.Rows}}<tr><th scope="row">{{.Namespace}}</th><td class="nowrap">{{.Name}}</td><td class="nowrap">{{.Team}}</td><td class="nowrap">{{.NewTeam}}</td><td>{{.Reason}}</td></tr>{{end}}</tbody>
   </table>
   {{else}}<p class="muted">None.</p>{{end}}
 </section>

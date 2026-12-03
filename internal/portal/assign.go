@@ -936,10 +936,10 @@ type confirmPage struct {
 	Namespace, Name, UID string
 	Consumers            []string
 	Device               string
-	// StopText is the stored deletion date of an expired assignment, when
-	// the controller would stop the pods after a release; empty when the
+	// StopAt is the stored deletion date of an expired assignment, when
+	// the controller would stop the pods after a release; nil when the
 	// release sets it.
-	StopText string
+	StopAt *time.Time
 	// Action is the route the confirmed form posts to, Back the page to
 	// return to, Verb the button's verb.
 	Action, Back, Verb string
@@ -966,7 +966,8 @@ func (s *Server) renderConfirmIn(w http.ResponseWriter, r *http.Request, id auth
 		Action: f.action, Back: f.back, Verb: f.verb,
 	}}
 	if ga.Status.DeleteAfter != nil {
-		data.Confirm.StopText = ga.Status.DeleteAfter.UTC().Format("2006-01-02 15:04 UTC")
+		stop := ga.Status.DeleteAfter.UTC()
+		data.Confirm.StopAt = &stop
 	}
 	s.render(w, r, "confirm", data)
 }

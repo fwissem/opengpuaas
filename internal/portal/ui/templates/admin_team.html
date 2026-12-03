@@ -8,7 +8,7 @@
 </div>
 {{template "adminnav" $}}
 {{if .Problem}}<div class="alert alert-danger" role="alert">{{.Problem}}</div>{{end}}
-{{if .Changed}}<div class="alert alert-warning" role="status">The settings were changed outside the portal since {{.ChangedSince}} (the object's generation is past the last entry of the trail): the forms below show what is set now.</div>{{end}}
+{{if .Changed}}<div class="alert alert-warning" role="status">The settings were changed outside the portal since {{withLocalTimes .ChangedSince}} (the object's generation is past the last entry of the trail): the forms below show what is set now.</div>{{end}}
 <section class="card" id="team">
   <div class="card-title">
     <h2>Team {{.Team}}</h2>
@@ -36,7 +36,7 @@
 </section>
 {{if not .Problem}}
 <section class="card" id="pools">
-  <div class="card-title"><h2>Pools for this team</h2><span class="muted">quota figures as of {{.AsOf}}</span></div>
+  <div class="card-title"><h2>Pools for this team</h2><span class="muted">quota figures as of {{withLocalTimes .AsOf}}</span></div>
   {{if not .Enabled}}<div class="alert alert-info" role="status">The team is off: the pool settings below apply again when the team is switched on.</div>{{end}}
   <div class="actions">
     <form method="post" action="/admin/teams/{{.Team}}/pools-off" class="inline-form">
@@ -101,9 +101,9 @@
   <div class="card-title"><h2>Trail of team {{.Team}}</h2></div>
   <p class="muted">Who changed what for this team, and when: the last 20 writes of the portal, kept on the GPUTeam object. The portal's log and the cluster's audit log hold the full record.</p>
   <table class="table table-compact">
-    <thead><tr><th scope="col">When (UTC)</th><th scope="col">Who</th><th scope="col">What</th></tr></thead>
+    <thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">What</th></tr></thead>
     <tbody>
-    {{range .Trail}}<tr><td>{{.When}}</td><td>{{.By}}</td><td>{{.What}}</td></tr>
+    {{range .Trail}}<tr><td class="nowrap">{{withLocalTimes .When}}</td><td>{{.By}}</td><td>{{.What}}</td></tr>
     {{else}}<tr><td colspan="3" class="muted">No change made through the portal.</td></tr>
     {{end}}
     </tbody>
