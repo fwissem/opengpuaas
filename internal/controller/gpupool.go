@@ -82,12 +82,15 @@ func buildListedStatus(obj *v1alpha1.GPUPool, inv *inventory.Pool, keepFigures b
 		old := obj.Status
 		st.Model, st.Cards, st.CardMemory, st.Sizes = old.Model, old.Cards, old.CardMemory, old.Sizes
 		st.CardsPerNode = old.CardsPerNode
+		st.DriverVersion, st.CUDAVersion = old.DriverVersion, old.CUDAVersion
 		st.ReadableName = pools.Title(obj.Spec.DisplayName, obj.Name, st.Model, st.CardMemory)
 	} else {
 		p, _ := catalogOf(obj, inv).Pool(obj.Name)
 		st.ReadableName = p.Title
 		if inv != nil {
 			st.Model = p.Model
+			// At most inventory.MaxVersionsLength, what the CRD allows.
+			st.DriverVersion, st.CUDAVersion = inv.DriverVersion, inv.CUDAVersion
 			st.Cards = int32(p.Cards) //nolint:gosec // G115: the cards of one pool, far below MaxInt32
 			for _, s := range p.Sizes {
 				st.Sizes = append(st.Sizes, s.DeepCopy())

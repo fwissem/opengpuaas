@@ -94,6 +94,11 @@ type Config struct {
 	// ParentAttribute a MIG device's card (static MIG, decision 26). Empty
 	// means inventory.DefaultTypeAttribute, inventory.DefaultParentAttribute.
 	TypeAttribute, ParentAttribute string
+	// DriverVersionAttribute and CUDAVersionAttribute hold a device's driver
+	// and CUDA versions (GPUPool status.driverVersion, status.cudaVersion;
+	// informational). Empty means inventory.DefaultDriverVersionAttribute,
+	// inventory.DefaultCUDAVersionAttribute.
+	DriverVersionAttribute, CUDAVersionAttribute string
 	// AllocationPodImage is the image of the allocation pod.
 	AllocationPodImage string
 	// AllocationPodTolerationKeys are taint keys the allocation pod
@@ -321,10 +326,13 @@ func (c *Config) Validate() error {
 	}
 	c.TypeAttribute = cmp.Or(c.TypeAttribute, inventory.DefaultTypeAttribute)
 	c.ParentAttribute = cmp.Or(c.ParentAttribute, inventory.DefaultParentAttribute)
+	c.DriverVersionAttribute = cmp.Or(c.DriverVersionAttribute, inventory.DefaultDriverVersionAttribute)
+	c.CUDAVersionAttribute = cmp.Or(c.CUDAVersionAttribute, inventory.DefaultCUDAVersionAttribute)
 	// The card attribute is written into the claim's CEL selector, so it
 	// must be a valid attribute name, not an expression.
 	for flag, name := range map[string]string{"product attribute": c.ProductAttribute, "card attribute": c.CardAttribute,
-		"type attribute": c.TypeAttribute, "parent attribute": c.ParentAttribute} {
+		"type attribute": c.TypeAttribute, "parent attribute": c.ParentAttribute,
+		"driver version attribute": c.DriverVersionAttribute, "CUDA version attribute": c.CUDAVersionAttribute} {
 		if err := validateAttributeName(name); err != nil {
 			errs = append(errs, fmt.Errorf("%s %q: %w", flag, name, err))
 		}
