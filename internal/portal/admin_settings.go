@@ -227,10 +227,13 @@ type migSettingView struct {
 	// Mode is the setting as the controller applies it (Static or Dynamic);
 	// Problem says why a value in the parameters is not applied as written.
 	Mode, Problem string
-	// Detected is what the listed pools' drivers publish, as the operator
-	// sums it up in OpenGPUaaS status.mig.detected.
+	// Detected is what the listed pools' drivers publish, summed up from
+	// each GPUPool's status.migMode by the same rule the operator applies
+	// for OpenGPUaaS status.mig.detected; the portal never reads the
+	// OpenGPUaaS.
 	Detected string
-	// Note is, for Dynamic, the Technology Preview wording of status.mig.note.
+	// Note is, for Dynamic, the Technology Preview wording: the portal's own
+	// copy of the constant the operator writes to status.mig.note.
 	Note string
 	// Mismatch are the MIGModeMismatch messages of the listed pools.
 	Mismatch []string

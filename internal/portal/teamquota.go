@@ -1,7 +1,6 @@
 package portal
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -346,9 +345,8 @@ func renewalHolds(ga *v1alpha1.GPUReservation, expires string) []string {
 		out = append(out, lead+", cannot be renewed: "+why+".")
 	}
 	// The slice is gone after a layout change (decision 26, O4).
-	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionDevicePublished); c != nil && c.Status == metav1.ConditionFalse {
-		why := cmp.Or(c.Message, "its slice is no longer published by the driver")
-		out = append(out, lead+", cannot be renewed: "+strings.TrimSuffix(why, ".")+".")
+	if why := deviceGoneText(ga); why != "" {
+		out = append(out, lead+", cannot be renewed: "+why)
 	}
 	return out
 }

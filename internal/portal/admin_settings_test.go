@@ -617,6 +617,11 @@ func TestSettingsShowsMIGModeAndTPWording(t *testing.T) {
 			want:     []string{"MIG mode: Static (detected: Static)", "Static applies"},
 			absent:   []string{tp},
 		},
+		{
+			name:   "no pool has reported yet",
+			want:   []string{"MIG mode: Static (detected: nothing yet)"},
+			absent: []string{tp, held},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -655,6 +660,19 @@ func TestSettingsShowsMIGModeAndTPWording(t *testing.T) {
 		mig := section(t, s.do("GET", "/admin/settings", "root").Body.String(), "mig")
 		if strings.Contains(mig, "oc patch") || strings.Contains(mig, "migMode:") || !strings.Contains(mig, "cannot be read now") {
 			t.Errorf("the MIG mode with the parameters unknown:\n%s", mig)
+		}
+	})
+	t.Run("unreadable pools: the mode in force, the detected one not known", func(t *testing.T) {
+		t.Parallel()
+		s := newWriteServer(t)
+		s.failList(&v1alpha1.GPUPoolList{}, errors.New("etcd is down"))
+		rec := s.do("GET", "/admin/settings", "root")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /admin/settings: %d", rec.Code)
+		}
+		mig := section(t, rec.Body.String(), "mig")
+		if !strings.Contains(mig, "MIG mode: Static (detected: not known now)") || strings.Contains(mig, "etcd") {
+			t.Errorf("the MIG mode with the pools unreadable:\n%s", mig)
 		}
 	})
 }

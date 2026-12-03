@@ -684,30 +684,34 @@ func TestNamespacesShowsDeviceNotPublished(t *testing.T) {
 	if text := textOf(cardOf(t, body, "team-b")); !strings.Contains(text, "cannot be renewed: "+gone+".") {
 		t.Errorf("no banner of the slice gone:\n%s", text)
 	}
-	for _, action := range []string{"extend", "renew"} {
-		if strings.Contains(body, `action="/namespaces/team-b/assignments/gone/`+action+`"`) {
+	// Nor Request Lifetime: a gone slice made Lifetime would count for ever (O8).
+	block := assignmentOf(t, body, "team-b", "gone")
+	for _, action := range []string{"extend", "renew", "lifetime"} {
+		if strings.Contains(block, `action="/namespaces/team-b/assignments/gone/`+action+`"`) {
 			t.Errorf("%s offered on a slice no longer published", action)
 		}
 	}
-	if !strings.Contains(body, `action="/namespaces/team-b/assignments/gone/release"`) {
+	if !strings.Contains(block, `action="/namespaces/team-b/assignments/gone/release"`) {
 		t.Error("Release withdrawn")
 	}
 	ga = s.kube.get("team-b", "gone")
-	for path, form := range map[string]url.Values{"renew": renewForm(ga, "2h"), "extend": extendForm(ga, "1")} {
+	for path, form := range map[string]url.Values{"renew": renewForm(ga, "2h"), "extend": extendForm(ga, "1"), "lifetime": lifetimeForm(ga)} {
 		rec := s.postForm(t, "/namespaces/team-b/assignments/gone/"+path, "alice", form, true)
 		if got := textOf(rec.Body.String()); rec.Code != http.StatusConflict || !strings.Contains(got, gone) {
 			t.Errorf("%s: %d %s", path, rec.Code, got)
 		}
 	}
-	if len(s.kube.patches) != 0 {
-		t.Errorf("%d patches of a reservation whose slice is gone", len(s.kube.patches))
+	if len(s.kube.patches) != 0 || len(s.kube.writes) != 0 {
+		t.Errorf("writes of a reservation whose slice is gone: %d patches, %v", len(s.kube.patches), s.kube.writes)
 	}
 
 	ga.Status.Conditions[len(ga.Status.Conditions)-1].Status = metav1.ConditionTrue
 	s.kube.put(ga)
-	if body := namespacesBody(t, s); strings.Contains(body, "no longer published") ||
-		!strings.Contains(body, `action="/namespaces/team-b/assignments/gone/extend"`) {
-		t.Error("a slice published again is still held")
+	block = assignmentOf(t, namespacesBody(t, s), "team-b", "gone")
+	if strings.Contains(block, "no longer published") ||
+		!strings.Contains(block, `action="/namespaces/team-b/assignments/gone/extend"`) ||
+		!strings.Contains(block, `action="/namespaces/team-b/assignments/gone/lifetime"`) {
+		t.Errorf("a slice published again is still held:\n%s", block)
 	}
 }
 

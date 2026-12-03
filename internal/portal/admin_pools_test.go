@@ -960,26 +960,48 @@ func TestPoolsPageShowsFixedLayout(t *testing.T) {
 		setup  func(s testServer)
 		want   []string
 		absent []string
+		// strips are, by card number, what that card's strip of slices holds.
+		strips map[string][]string
 	}{
 		{
-			name:   "static layout, free and held",
+			name:   "static layout, free and held; a card cut as one slice",
 			slices: staticSlices(false),
 			want: []string{
-				"Static MIG", fixedLine, "20Gi", "40Gi", "80Gi", "held by team-a/one", "free",
-				`name="wholeCardOnly" value="GPU-0" disabled>`, "a MIG card is never taken whole",
+				"Static MIG", fixedLine,
+				`name="wholeCardOnly" value="GPU-0" disabled>`, `name="wholeCardOnly" value="GPU-1" disabled>`, "a MIG card is never taken whole",
 			},
 			absent: []string{"Dynamic MIG", "Whole cards (no MIG)", "MIGModeMismatch", "no longer published"},
+			strips: map[string][]string{
+				"1": {"<strong>20Gi</strong> held by team-a/one", "<strong>20Gi</strong> free", "<strong>40Gi</strong> free"},
+				"2": {"<strong>80Gi</strong> free"},
+			},
+		},
+		{
+			name:   "a ticked MIG card stays open, to be unticked",
+			slices: staticSlices(false),
+			setup: func(s testServer) {
+				s.kube.gpuPools[0].Spec.WholeCardOnlyCards = []string{"GPU-0"}
+			},
+			want:   []string{`name="wholeCardOnly" value="GPU-0" checked>`, `name="wholeCardOnly" value="GPU-1" disabled>`},
+			absent: []string{`value="GPU-0" checked disabled`},
 		},
 		{
 			name:   "dynamic: the badge, no fixed layout",
 			want:   []string{"Dynamic MIG: Technology Preview", `name="wholeCardOnly" value="GPU-0">`},
-			absent: []string{"Static MIG", fixedLine, "held by", "a MIG card is never taken whole"},
+			absent: []string{"Static MIG", fixedLine, "held by", "a MIG card is never taken whole", `class="strip"`},
+		},
+		{
+			name:   "mixed: the badge, no fixed layout",
+			slices: append(staticSlices(false), partitionedCards(driverA, "node-x", "SIM-A-80GB", 1)...),
+			want:   []string{"Static and dynamic MIG at once"},
+			absent: []string{"Static MIG", "Dynamic MIG: Technology Preview", fixedLine, `class="strip"`},
 		},
 		{
 			name:   "whole cards: one whole device per card, the marking open",
 			slices: staticSlices(true),
-			want:   []string{"Whole cards (no MIG)", "80Gi", "free", `name="wholeCardOnly" value="GPU-0">`},
+			want:   []string{"Whole cards (no MIG)", `name="wholeCardOnly" value="GPU-0">`},
 			absent: []string{"Static MIG", "Dynamic MIG", fixedLine, "a MIG card is never taken whole"},
+			strips: map[string][]string{"1": {"<strong>80Gi</strong> free"}, "2": {"<strong>80Gi</strong> free"}},
 		},
 		{
 			name:   "mismatch: the condition's alert",
@@ -1003,7 +1025,8 @@ func TestPoolsPageShowsFixedLayout(t *testing.T) {
 					Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonDeviceNotPublished, Message: gone}}
 				s.kube.put(&ga)
 			},
-			want: []string{"40Gi, no longer published", "team-a/gone", gone},
+			want:   []string{gone},
+			strips: map[string][]string{"1": {"<strong>40Gi, no longer published</strong> held by team-a/gone"}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1035,6 +1058,75 @@ func TestPoolsPageShowsFixedLayout(t *testing.T) {
 				if strings.Contains(section, bad) {
 					t.Errorf("the section of pool-a shows %q:\n%s", bad, section)
 				}
+			}
+			for card, wants := range tc.strips {
+				strip := stripOf(section, card)
+				for _, want := range wants {
+					if !strings.Contains(strip, want) {
+						t.Errorf("the strip of card #%s lacks %q:\n%s", card, want, strip)
+					}
+				}
+			}
+		})
+	}
+}
+
+// stripOf is the strip of slices of card #card in a pool's section, "" when none.
+func stripOf(section, card string) string {
+	_, after, ok := strings.Cut(section, `<ul class="strip" aria-label="Slices of card #`+card+`">`)
+	if !ok {
+		return ""
+	}
+	strip, _, _ := strings.Cut(after, "</ul>")
+	return strip
+}
+
+// TestStaticMIGOnTheUserPages: a static layout flags no card as split (its
+// slices are fixed, not carved), and the inventory API never names the mode.
+func TestStaticMIGOnTheUserPages(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	s.invr.slices = append(staticSlices(false), partitionedCards(driverB, "node-b", modelB, 1)...)
+	s.invr.assignments = []v1alpha1.GPUReservation{assignment("one", "pool-a", "node-a", "s-0-0", v1alpha1.PhaseReserved)}
+	if body := s.do("GET", "/inventory", "alice").Body.String(); strings.Contains(body, "with split free memory") {
+		t.Error("a static layout is flagged as split")
+	}
+	rec := s.do("GET", "/api/v1/inventory", "alice")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/inventory: %d", rec.Code)
+	}
+	for _, bad := range []string{"Static", "migMode", "MIGMode", "mismatch"} {
+		if strings.Contains(rec.Body.String(), bad) {
+			t.Errorf("the inventory JSON names %q:\n%s", bad, rec.Body.String())
+		}
+	}
+}
+
+// TestSliceHolder (L6): device names repeat from node to node; a holder is
+// named only on its own resource pool, and one that records none only on
+// its own card.
+func TestSliceHolder(t *testing.T) {
+	t.Parallel()
+	onA := assignment("on-a", "pool-a", "node-a", "s-0-0", v1alpha1.PhaseReserved)
+	onB := assignment("on-b", "pool-a", "node-b", "s-0-0", v1alpha1.PhaseReserved)
+	legacy := assignment("legacy", "pool-a", "", "s-0-0", v1alpha1.PhaseReserved)
+	legacy.Status.Card = "GPU-B"
+	for _, tc := range []struct {
+		name               string
+		card, resourcePool string
+		reservations       []v1alpha1.GPUReservation
+		want               string
+	}{
+		{"own resource pool, first match", "GPU-A", "node-a", []v1alpha1.GPUReservation{onB, onA, legacy}, "team-a/on-a"},
+		{"another node's device of the same name", "GPU-C", "node-c", []v1alpha1.GPUReservation{onA, onB, legacy}, ""},
+		{"legacy on its own card", "GPU-B", "node-b2", []v1alpha1.GPUReservation{legacy}, "team-a/legacy"},
+		{"legacy never on another card", "GPU-A", "node-a2", []v1alpha1.GPUReservation{legacy}, ""},
+		{"a resource-pool match beats a legacy one", "GPU-B", "node-b", []v1alpha1.GPUReservation{legacy, onB}, "team-a/on-b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := sliceHolder("pool-a", tc.card, "s-0-0", tc.resourcePool, tc.reservations); got != tc.want {
+				t.Errorf("holder %q, want %q", got, tc.want)
 			}
 		})
 	}
