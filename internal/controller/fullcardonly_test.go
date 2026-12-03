@@ -333,6 +333,27 @@ func TestUnknownAndReservedCards(t *testing.T) {
 	}
 }
 
+// TestIgnoredCards: a listed card the inventory did not reserve (a MIG card
+// of a static pool, O6) is ignored; an unknown one is not counted here.
+func TestIgnoredCards(t *testing.T) {
+	pool := &inventory.Pool{Cards: []inventory.Card{{ID: "a", Attribute: "GPU-0"}, {ID: "b", Attribute: "GPU-1", FullCardOnly: true}}}
+	for _, tt := range []struct {
+		name string
+		id   string
+		want []string
+	}{
+		{name: "a card not reserved is ignored", id: "GPU-0", want: []string{"GPU-0"}},
+		{name: "a reserved card is not", id: "GPU-1"},
+		{name: "an unknown card is not counted here", id: "GPU-404"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ignoredCards(pool, []string{tt.id}); !slices.Equal(got, tt.want) {
+				t.Errorf("ignoredCards(%s) = %q, want %q", tt.id, got, tt.want)
+			}
+		})
+	}
+}
+
 // TestExclusionMixedTypes: string and integer card values (one card with a
 // string attribute, another with an integer one, or "3" and 3) go in one
 // homogeneous list per type, which the scheduler's CEL library compiles,

@@ -61,12 +61,42 @@ the go-toolset image):
   `LATEST-GPU-MODEL`.
 - `0002-configurable-gpu-memory.patch`: `--gpu-memory` / `GPU_MEMORY`, default
   `80Gi` (a resource quantity; partitions get an equal share).
+- `0003-static-mig-layout.patch`: `--mig-layout` / `MIG_LAYOUT`, default empty
+  (see "Static MIG").
 
 With no env set the image behaves exactly like upstream. The patches are
 written against `v0.5.0`; for another version rebase them (the build fails
 rather than guessing).
 
 After the patches the build raises `golang.org/x/net`, `go.opentelemetry.io/otel`, `go.opentelemetry.io/otel/trace` and `go.etcd.io/etcd/client/pkg/v3` to the smallest versions that fix the advisories the registry scan reported against upstream's module graph.
+
+## Static MIG
+
+The base publishes dynamic MIG: counters, equal partitions and a full device
+per card. `MIG_LAYOUT` (patch 0003, read from each pool's ConfigMap, absent in
+the base) publishes a fixed layout instead, as the NVIDIA driver does with
+static MIG:
+
+- cards are separated by `;` and the last group repeats for the remaining
+  cards; a group is `none` or a comma list of slice memories whose sum is at
+  most `GPU_MEMORY` (otherwise the plugin panics at start);
+- a card cut into slices publishes `gpu-<i>-partition-<j>`, one per slice, with
+  `type: mig`, `parentUUID` and `uuid` (both the card's), `partition: j`, a fake
+  `profile` and the slice's `memory`; no counter set, no full device;
+- a `none` card publishes one device `gpu-<i>` with `type: gpu` and
+  `memory = GPU_MEMORY`.
+
+`GPU_PARTITIONS` is then ignored. The layout is read once at start: change the
+ConfigMap, then `oc -n dra-sim-driver rollout restart ds/dra-sim-driver-<x>`,
+like a re-cut on real hardware followed by a restart of the driver's plugin.
+
+`deploy/overlays/static` sets the development layouts:
+
+| Pool | `NUM_DEVICES` | `MIG_LAYOUT` | Sizes | Class |
+|---|---|---|---|---|
+| A | 2 | `20Gi,20Gi,20Gi,20Gi` | 20Gi | unchanged |
+| B | 2 | `40Gi,40Gi;80Gi` | 40Gi, 80Gi (card 2 is one 80Gi slice, not a whole card) | unchanged |
+| C | 2 | `none` | 80Gi (two whole GPUs) | `type == "gpu"` |
 
 ## Add another pool
 
@@ -165,7 +195,7 @@ oc delete -k <your-overlay>
 
 ## Known limits
 
-- Partitions are equal-sized only.
+- Dynamic partitions are equal-sized only (a static layout may mix sizes).
 - Within a pool all cards share one model and memory size.
 - Needs the `privileged` SCC.
 - CRI-O must read CDI specs from `/var/run/cdi`; this is expected on OpenShift but

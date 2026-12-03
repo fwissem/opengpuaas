@@ -1105,7 +1105,7 @@ func (r *GPUReservationReconciler) place(ctx context.Context, ga *v1alpha1.GPURe
 	}
 	if !pool.Packs() {
 		// A fixed layout (static MIG, decision 26): the card a slice takes
-		// leaves the others as they are. No pool packs this way yet.
+		// leaves the others as they are. The caller counts placement "none".
 		log.Info("placement decision", "card", "",
 			"reason", "static MIG: the layout is fixed, any free slice of the size; --packing and --position-preference do not apply")
 		return exact, ""
@@ -1213,7 +1213,8 @@ func cardOrUnknown(card string) string {
 
 // inventoryOptions are the device attributes the pool inventory reads.
 func (r *GPUReservationReconciler) inventoryOptions() inventory.Options {
-	return inventory.Options{ProductAttribute: r.cfg.ProductAttribute, CardAttribute: r.cfg.CardAttribute, PositionAttribute: r.cfg.PositionAttribute}
+	return inventory.Options{ProductAttribute: r.cfg.ProductAttribute, CardAttribute: r.cfg.CardAttribute, PositionAttribute: r.cfg.PositionAttribute,
+		TypeAttribute: r.cfg.TypeAttribute, ParentAttribute: r.cfg.ParentAttribute}
 }
 
 // unknownSizeMessage says that the pool does not offer the size, lists the
