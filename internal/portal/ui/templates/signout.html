@@ -2,12 +2,14 @@
 {{define "head"}}{{if .SignOut.Done}}<meta http-equiv="refresh" content="1;url=/oauth/sign_out">{{end}}{{end}}
 {{define "content"}}
 {{if .SignOut.Done}}
-<div class="page-header">
-  <h1>Signed out</h1>
-</div>
-<p>You are signed out of the portal. The login proxy's sign-out opens next, then the OpenShift login page.</p>
-<p>On a shared computer, close the browser when you are done.</p>
-<p><a href="/oauth/sign_out">Continue</a></p>
+<section class="card card-narrow">
+  <div class="page-header">
+    <h1>Signed out</h1>
+  </div>
+  <p>You are signed out of the portal. The login proxy's sign-out opens next, then the OpenShift login page.</p>
+  <p>On a shared computer, close the browser when you are done.</p>
+  <p><a href="/oauth/sign_out">Continue</a></p>
+</section>
 {{else}}
 <div class="page-header">
   <h1>Sign out</h1>

@@ -81,6 +81,41 @@ func TestSignedOutShellsHaveNoMenu(t *testing.T) {
 	}
 }
 
+// The Signed out and Sign in again pages hold their body in one narrow card,
+// heading first.
+func TestSignedOutPagesAreANarrowCard(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	page := s.do(http.MethodGet, "/inventory", "alice")
+	signedOut := signOut(s, "alice", csrfCookie(page), signOutToken(t, "inventory", page.Body.String()), routeSignOut)
+	r := httptest.NewRequest(http.MethodGet, "/inventory", nil)
+	r.Header.Set(auth.DefaultTokenHeader, "refused-token")
+	r.AddCookie(&http.Cookie{Name: reloginCookie, Value: "1"})
+	for _, tt := range []struct {
+		name string
+		rec  *httptest.ResponseRecorder
+		last string
+	}{
+		{name: "signed out", rec: signedOut, last: `<a href="/oauth/sign_out">Continue</a>`},
+		{name: "sign in again", rec: serve(newStrictServer(t), r), last: `<a href="/oauth/sign_out">Sign in again</a>`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			body := mainContent(tt.rec.Body.String())
+			_, card, ok := strings.Cut(body, `<section class="card card-narrow">`)
+			if !ok {
+				t.Fatalf("no narrow card:\n%s", body)
+			}
+			card, _, _ = strings.Cut(card, "</section>")
+			if !strings.HasPrefix(strings.TrimSpace(card), `<div class="page-header">`) {
+				t.Errorf("the card does not start with the page header:\n%s", card)
+			}
+			if !strings.Contains(card, tt.last) {
+				t.Errorf("the card lacks %q:\n%s", tt.last, card)
+			}
+		})
+	}
+}
+
 var flashAlert = regexp.MustCompile(`<div class="pf-v6-c-alert pf-m-inline pf-m-success"[^>]*data-toast[^>]*>`)
 
 func TestResultOfAnActionIsShownOnceAsAnAlert(t *testing.T) {
@@ -328,5 +363,41 @@ func TestAdminNavIsPatternFlyTabs(t *testing.T) {
 				t.Errorf("the Approvals tab carries %q", got)
 			}
 		})
+	}
+}
+
+// A Copy button (data-copy naming the element to copy) is hidden in the
+// markup: portal.js shows it only where the clipboard API exists, and copies
+// the text, never markup.
+func TestPortalScriptWiresTheCopyButtons(t *testing.T) {
+	t.Parallel()
+	src, err := fs.ReadFile(ui.Static(), "portal.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"querySelectorAll('button[data-copy]')",
+		"navigator.clipboard",
+		".hidden = false",
+		"addEventListener('click'",
+		"writeText(source.textContent)",
+	} {
+		if !strings.Contains(string(src), want) {
+			t.Errorf("portal.js lacks %q", want)
+		}
+	}
+}
+
+// An element with the hidden attribute stays hidden whatever its class
+// draws: .btn sets display, so without this rule a Copy button would show
+// (and do nothing) before or without the script.
+func TestStylesheetKeepsHiddenElementsHidden(t *testing.T) {
+	t.Parallel()
+	css, err := fs.ReadFile(ui.Static(), "portal.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(css), "[hidden] { display: none !important; }") {
+		t.Error("portal.css lacks the global [hidden] rule")
 	}
 }

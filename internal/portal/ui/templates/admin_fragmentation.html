@@ -20,8 +20,8 @@
   {{else}}
   <table class="table table-compact">
     <thead><tr><th scope="col">Card</th><th scope="col" class="num">Devices in use</th><th scope="col">Memory in use</th><th scope="col">Shapes left (free devices)</th><th scope="col">Held by</th></tr></thead>
-    <tbody>
     {{range .Cards}}
+    <tbody>
       <tr>
         <th scope="row">Card #{{.Card.Number}}
           <details><summary>Identity</summary><code>{{with .Card}}{{if .Attribute}}{{.Attribute}}{{else}}{{.ID}}{{end}}{{end}}</code></details>
@@ -33,10 +33,13 @@
         <td>{{$partly := .PartlyUsed}}{{range .Holders}}<div><code>{{.Namespace}}/{{.Name}}</code> <span class="muted">{{.Memory}} on {{.ReadableDevice}}, {{.Consumers}} pod{{if ne .Consumers 1}}s{{end}}</span>{{if and $partly (not .Consumers)}} <span class="label">no pod uses it</span>{{end}}
           <details><summary>Raw device</summary><code>{{.Device}}</code></details></div>{{else}}<span class="muted">-</span>{{end}}</td>
       </tr>
-    {{else}}
-      <tr><td colspan="5" class="muted">No card found.</td></tr>
-    {{end}}
+      {{with .Bar}}<tr class="bar-row"><td colspan="5">{{template "slicebar" .}}</td></tr>{{end}}
     </tbody>
+    {{else}}
+    <tbody>
+      <tr><td colspan="5" class="muted">No card found.</td></tr>
+    </tbody>
+    {{end}}
   </table>
   {{end}}
 </section>

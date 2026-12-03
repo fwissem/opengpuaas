@@ -67,12 +67,7 @@
   {{range .Layouts}}
   <div class="layout">
     <span class="layout-card">Card #{{.Number}}</span>
-    <ul class="strip" aria-label="Slices of card #{{.Number}}">
-      {{range .Slices}}<li class="slice {{if or .Holder (not .Free)}}slice-held{{else}}slice-free{{end}}"><strong>{{.Memory}}</strong> {{if .Holder}}held by {{.Holder}}{{else if .Free}}free{{else}}in use{{end}}</li>
-      {{end}}
-      {{range .Gone}}<li class="slice slice-gone"><strong>{{.Memory}}, no longer published</strong> held by {{.Holder}}</li>
-      {{end}}
-    </ul>
+    {{with .Bar}}{{template "slicebar" .}}{{end}}
   </div>
   {{end}}
   {{if .StaticMIG}}<p class="muted">In Static MIG the slice layout is fixed. An administrator changes it outside the portal (MIG Manager or nvidia-smi, then a restart of the driver's GPU plugin).</p>{{end}}

@@ -621,6 +621,10 @@ func TestAdminFragmentationPage(t *testing.T) {
 		"2 partly used cards", "<code>team-a/frag-one</code>", "20Gi on SIM-A-80GB #1, 20 GB slice, 1 pod", "<code>card-0-part-0</code>", "<code>team-a/frag-two</code>",
 		"<code>team-a/frag-three</code>", "no pod uses it", "Partly used", "20Gi &times;",
 		"&lt;script&gt;", `<li class="pf-v6-c-tabs__item pf-m-current"><a class="pf-v6-c-tabs__link" href="/admin/fragmentation" aria-current="page"><span class="pf-v6-c-tabs__item-text">Fragmentation</span></a></li>`,
+		// Each card's slice bar names the holders (decision 9).
+		`<ul class="slicebar" aria-label="Card #2, 80Gi: 20Gi held by team-a/frag-two, 20Gi held by team-a/frag-three, 40Gi free, largest slice 20Gi, split">`,
+		`<li class="seg seg-used seg-2"><strong>20Gi</strong> held by team-a/frag-one</li>`,
+		`<li class="seg seg-free seg-6"><strong>60Gi</strong> free, largest slice 20Gi, split</li>`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the fragmentation page lacks %q", want)
