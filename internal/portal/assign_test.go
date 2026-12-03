@@ -277,6 +277,9 @@ func (k *fakeKube) List(_ context.Context, list client.ObjectList, opts ...clien
 		for _, e := range events[start:end] {
 			l.Items = append(l.Items, *e.DeepCopy())
 		}
+	case *v1alpha1.GPUUsageRecordList:
+		// No billing record: the billing tests use billing.Memory.
+		l.Items = nil
 	default:
 		return fmt.Errorf("unexpected list of %T", list)
 	}

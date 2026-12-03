@@ -16,12 +16,21 @@ import (
 	"github.com/fwissem/opengpuaas/internal/controller"
 )
 
-// The example Grafana dashboard (deploy/monitoring/grafana) is built only on
-// the project's metrics and on up of its two scrape jobs, whose names are
+// The example Grafana dashboards (deploy/monitoring/grafana) are built only
+// on the project's metrics and on up of its two scrape jobs, whose names are
 // those of the metrics Services.
 var (
-	dashboardFile = filepath.Join("..", "..", "deploy", "monitoring", "grafana", "opengpuaas-dashboard.json")
-	scrapeJobs    = []string{"opengpuaas-controller-metrics", "opengpuaas-portal-metrics"}
+	// dashboardFiles are the example dashboards and the variables each must
+	// have, with their types.
+	dashboardFiles = map[string]map[string]string{
+		"opengpuaas-dashboard.json":         {"datasource": "datasource", "pool": "query", "namespace": "query"},
+		"opengpuaas-billing-dashboard.json": {"datasource": "datasource", "month": "query", "team": "query", "pool": "query"},
+	}
+	scrapeJobs = []string{"opengpuaas-controller-metrics", "opengpuaas-portal-metrics"}
+	// rateOfBillingFigure is rate(), irate() or increase() of a billing
+	// metric: only its event counters (_total) may be read so, the figures
+	// are gauges read by value.
+	rateOfBillingFigure = regexp.MustCompile(`\b(?:rate|irate|increase)\(\s*(opengpuaas_billing_[a-z_]+)`)
 )
 
 type dashboardTarget struct {
@@ -127,13 +136,23 @@ func registeredNames(t *testing.T) []string {
 	return names
 }
 
-// TestDashboardUsesOnlyProjectMetrics checks that the example dashboard is
-// valid JSON, reads its data source from the datasource variable, has the
-// pool and namespace variables, and that every PromQL expression, variable
-// queries included, selects only metrics the code registers, or up of the
-// project's two scrape jobs.
+// TestDashboardUsesOnlyProjectMetrics checks that each example dashboard is
+// valid JSON, reads its data source from the datasource variable, has its
+// variables, and that every PromQL expression, variable queries included,
+// selects only metrics the code registers, or up of the project's two scrape
+// jobs, and never takes the rate of a billing figure.
 func TestDashboardUsesOnlyProjectMetrics(t *testing.T) {
 	// serial: gathers the package counters
+	allowed := registeredNames(t)
+	for file, vars := range dashboardFiles {
+		t.Run(file, func(t *testing.T) {
+			checkDashboard(t, filepath.Join("..", "..", "deploy", "monitoring", "grafana", file), vars, allowed)
+		})
+	}
+}
+
+func checkDashboard(t *testing.T, dashboardFile string, wantVars map[string]string, allowed []string) {
+	t.Helper()
 	data, err := os.ReadFile(dashboardFile)
 	if err != nil {
 		t.Fatal(err)
@@ -153,8 +172,12 @@ func TestDashboardUsesOnlyProjectMetrics(t *testing.T) {
 		t.Errorf("title %q, uid %q, schemaVersion %d: want a title, a uid and a schema of Grafana 10 or later", d.Title, d.UID, d.SchemaVersion)
 	}
 
-	allowed := registeredNames(t)
 	check := func(where, expr string) {
+		for _, m := range rateOfBillingFigure.FindAllStringSubmatch(expr, -1) {
+			if !strings.HasSuffix(m[1], "_total") {
+				t.Errorf("%s: %q takes the rate of %s, a gauge read by value", where, expr, m[1])
+			}
+		}
 		names := metricNames(expr)
 		if len(names) == 0 {
 			t.Errorf("%s: %q selects no metric", where, expr)
@@ -202,7 +225,7 @@ func TestDashboardUsesOnlyProjectMetrics(t *testing.T) {
 		}
 		check("variable "+v.Name, m[1])
 	}
-	for name, typ := range map[string]string{"datasource": "datasource", "pool": "query", "namespace": "query"} {
+	for name, typ := range wantVars {
 		if vars[name] != typ {
 			t.Errorf("variable %s has type %q, want %q", name, vars[name], typ)
 		}

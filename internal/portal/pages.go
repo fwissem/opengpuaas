@@ -65,6 +65,8 @@ type pageData struct {
 	SignOut *signOutPage
 	// Help is the data of the Help page.
 	Help *helpPage
+	// Billing is the data of the billing report pages.
+	Billing *billingPage
 }
 
 // parsePages parses the page templates, each with the base layout. The
@@ -76,7 +78,7 @@ func parsePages(files fs.FS) (map[string]*template.Template, error) {
 	names := []string{
 		"inventory", "namespaces", "assign", "message", "confirm", "admin", "admin_fragmentation", "admin_pools",
 		"admin_teams", "admin_team", "admin_settings", "admin_approvals", "admin_namespaces", "relogin", "signout",
-		"help",
+		"help", "billing", "admin_billing",
 	}
 	for _, name := range names {
 		t, err := template.ParseFS(files, "base.html", name+".html")
@@ -230,6 +232,8 @@ var flashTexts = map[string]string{
 	"released":        "Reservation released.",
 	"namespace-saved": "Namespace updated.",
 	"pool-saved":      "Pool saved.",
+	"price-added":     "Price entry added.",
+	"price-removed":   "Entry removed.",
 	"team-saved":      "Team saved.",
 	"no-change":       "Nothing changed: the values are the ones already set.",
 
