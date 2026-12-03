@@ -82,8 +82,21 @@ if oc get customresourcedefinition gpureservations.opengpuaas.io >/dev/null 2>&1
 fi
 
 # Billing records still present? They live in the namespace and go with it,
-# for good (design N5): the same refusal as the operator's uninstall.
-if oc get customresourcedefinition gpuusagerecords.opengpuaas.io >/dev/null 2>&1; then
+# for good (design N5): refused as by the operator's uninstall, with the same
+# export command. Only a CRD that is not found means no records; any other
+# error of the lookup refuses.
+if crd_out="$(oc get customresourcedefinition gpuusagerecords.opengpuaas.io -o name 2>&1)"; then
+  crd_present=1
+else
+  case "$crd_out" in
+    *NotFound*|*"not found"*) crd_present=0 ;;
+    *)
+      echo "ERROR: could not look up the GPUUsageRecord CRD: $crd_out" >&2
+      exit 1
+      ;;
+  esac
+fi
+if [ "$crd_present" -eq 1 ]; then
   if ! records="$(oc get gpuusagerecords.opengpuaas.io -n "$ns" -o name 2>/dev/null)"; then
     echo "ERROR: could not count the billing records in $ns" >&2
     exit 1

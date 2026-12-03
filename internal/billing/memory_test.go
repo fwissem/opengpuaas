@@ -206,3 +206,16 @@ func TestApplyGivesUp(t *testing.T) {
 		})
 	}
 }
+
+// TestCloneCopiesWeights: a clone shares no weight with the record it was
+// made from.
+func TestCloneCopiesWeights(t *testing.T) {
+	w := Weight(500_000)
+	r := opened(t)
+	r.Intervals[0].Weights.PerGBHour = &w
+	c := clone(r)
+	*c.Intervals[0].Weights.PerGBHour = 1
+	if w != 500_000 || r.Intervals[0].Weights.PerCardHour != nil || c.Intervals[0].Weights.PerCardHour != nil {
+		t.Errorf("the clone changed the record's weight: %v", w)
+	}
+}

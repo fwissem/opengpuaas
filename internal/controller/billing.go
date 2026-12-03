@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -26,7 +27,9 @@ import (
 // to date after the status is written; endBilling closes it before the
 // finalizer goes, so a write error keeps the reservation and nothing is
 // lost; billingKeeper rebuilds the ledger at election, retires the records
-// past retention and closes the orphans.
+// past retention and closes the orphans. A billing fault never holds a GPU
+// past its end (design 1.4: the finalizer is the guarantee): the release
+// waits for the record at most billingGrace, then publishes the end anyway.
 
 const (
 	// eventBillingSplitsExhausted: the record has no room for another
@@ -36,37 +39,85 @@ const (
 	// without its finalizer, closed at the time it was found (an estimate).
 	eventBillingOrphaned = "BillingRecordOrphaned"
 	// eventBillingHoldNotRecorded: a reservation held a GPU and its hold is
-	// not in the billing record (its namespace had no team, its card memory
-	// was unknown, or the record could not be written while it was held).
+	// not in the billing record; the reason label of
+	// metricBillingHoldNotRecorded says why.
 	eventBillingHoldNotRecorded = "BillingHoldNotRecorded"
 
 	// billingKeeperFirst and billingKeeperEvery pace the retention run.
 	billingKeeperFirst = 10 * time.Minute
 	billingKeeperEvery = 24 * time.Hour
-	// ledgerRetryMax bounds the wait between two rebuilds of the ledger, and
-	// ledgerRebuildTimeout one rebuild.
-	ledgerRetryMax       = time.Minute
-	ledgerRebuildTimeout = time.Minute
-	// ledgerWaitMin and ledgerWaitMax bound the requeue of a reconcile while
-	// the ledger is being rebuilt: it grows with the time the ledger has not
-	// been ready, so a rebuild that keeps failing does not requeue every
-	// reservation every second.
-	ledgerWaitMin = 5 * time.Second
-	ledgerWaitMax = time.Minute
+	// ledgerRetryMax bounds the wait between two rebuilds of the ledger. A
+	// rebuild itself is not bounded: until it is done the reconciles read
+	// the records by name, so a large store only delays the keeper.
+	ledgerRetryMax = time.Minute
+	// billingGrace bounds the wait of a release for its hold to be recorded
+	// (a store that refuses writes, attributes not read yet): past the later
+	// of the deletion and the stop date by this much, the end is published
+	// anyway with a BillingHoldNotRecorded Warning. billingRetry paces the
+	// retries until then.
+	billingGrace = 5 * time.Minute
+	billingRetry = 15 * time.Second
 )
+
+// The values of the reason label of metricBillingHoldNotRecorded: why a
+// hold is not in the billing record.
+const (
+	holdNoTeam            = "no_team"             // the namespace has no team
+	holdNamespaceGone     = "namespace_gone"      // the namespace does not exist
+	holdCardMemoryUnknown = "card_memory_unknown" // whole cards whose card memory is unknown
+	holdRecordFull        = "record_full"         // the record holds its maximum of intervals
+	holdStoreUnwritable   = "store_unwritable"    // the store failed until the grace ran out
+	holdAttrsUnknown      = "attributes_unknown"  // the keys, the namespace or the pool unread until then
+	holdRecordDeleted     = "record_deleted"      // a cluster administrator deleted the open record
+	holdNoRecord          = "no_record"           // a hold ended (allocation lost) with no record
+	holdUnknown           = "unknown"             // none of the above: the record does not open
+)
+
+// holdReasons are the values of the reason label of
+// metricBillingHoldNotRecorded, each served from zero.
+var holdReasons = []string{
+	holdNoTeam, holdNamespaceGone, holdCardMemoryUnknown, holdRecordFull, holdStoreUnwritable,
+	holdAttrsUnknown, holdRecordDeleted, holdNoRecord, holdUnknown,
+}
 
 // billingBackend is the store of the records and the leader's ledger of it.
 type billingBackend struct {
 	store  billing.Store
 	ledger *billing.Ledger
-	// since is when the backend was made: the start of the wait for its
-	// ledger.
-	since time.Time
+	// grace replaces billingGrace when set (tests).
+	grace time.Duration
 }
 
-// ledgerWait is the requeue while the ledger is not ready.
-func (be *billingBackend) ledgerWait() time.Duration {
-	return min(max(time.Since(be.since), ledgerWaitMin), ledgerWaitMax)
+// record is the stored record of uid: the ledger's copy once the ledger is
+// rebuilt, else a read of the store by name (cheap, and authoritative), so
+// that no reservation waits for a rebuild.
+func (be *billingBackend) record(ctx context.Context, uid types.UID) (billing.Record, bool, error) {
+	if be.ledger.Ready() {
+		rec, found := be.ledger.Get(uid)
+		return rec, found, nil
+	}
+	rec, found, err := be.store.Get(ctx, uid)
+	if err != nil {
+		return rec, found, fmt.Errorf("read the billing record %s: %w", uid, err)
+	}
+	return rec, found, nil
+}
+
+// releaseDeadline is when a release stops waiting for the hold of ga to be
+// recorded: the grace past the later of its deletion and its stop date.
+func (be *billingBackend) releaseDeadline(ga *v1alpha1.GPUReservation) time.Time {
+	at := time.Now()
+	if ga.DeletionTimestamp != nil {
+		at = ga.DeletionTimestamp.Time
+	}
+	if d := ga.Status.DeleteAfter; d != nil && d.After(at) {
+		at = d.Time
+	}
+	grace := be.grace
+	if grace <= 0 {
+		grace = billingGrace
+	}
+	return at.Add(grace)
 }
 
 // backend is the billing backend, nil when billing is off (no application
@@ -120,16 +171,12 @@ func (r *GPUReservationReconciler) observe(ctx context.Context, ga *v1alpha1.GPU
 
 // bill brings the reservation's record up to date from its stored status.
 // It is called once the status is written (or needed no write). It returns
-// when to look again: at the pool's next weight, or soon while the ledger is
-// being rebuilt.
+// when to look again: at the pool's next weight.
 func (r *GPUReservationReconciler) bill(ctx context.Context, ga *v1alpha1.GPUReservation,
 	ns *corev1.Namespace) (time.Duration, error) {
 	be := r.backend()
 	if be == nil {
 		return 0, nil
-	}
-	if !be.ledger.Ready() {
-		return be.ledgerWait(), nil
 	}
 	now := time.Now()
 	o, applied := r.observe(ctx, ga, ns, now)
@@ -137,17 +184,24 @@ func (r *GPUReservationReconciler) bill(ctx context.Context, ga *v1alpha1.GPURes
 	if _, next := weightsAt(applied, now); !next.IsZero() {
 		wait = next.Sub(now)
 	}
-	rec, found := be.ledger.Get(ga.UID)
-	if !found {
-		if !o.Holding {
-			return wait, nil
-		}
-		var err error
-		if rec, err = r.openRecord(ctx, be, ga, o, applied); err != nil || rec.Version == "" {
+	rec, found, err := be.record(ctx, ga.UID)
+	if err != nil {
+		return wait, err
+	}
+	if found {
+		// A record deleted outside the controller comes back empty: while
+		// the hold goes on, a new one opens at its stored start.
+		if rec, err = r.applyBilling(ctx, be, ga, rec, o); err != nil || rec.Version != "" {
 			return wait, err
 		}
 	}
-	_, err := r.applyBilling(ctx, be, ga, rec, o)
+	if !o.Holding {
+		return wait, nil
+	}
+	if rec, err = r.openRecord(ctx, be, ga, o, applied); err != nil || rec.Version == "" {
+		return wait, err
+	}
+	_, err = r.applyBilling(ctx, be, ga, rec, o)
 	return wait, err
 }
 
@@ -169,94 +223,161 @@ func (r *GPUReservationReconciler) openRecord(ctx context.Context, be *billingBa
 
 // billBeforeRelease brings the record up to date, opening it at the stored
 // start if no reconcile did, before the release publishes the end of the
-// hold: once Reserved is False the start is stored nowhere. wait > 0 while
-// the ledger is being rebuilt; then, as on an error, nothing is published.
-// A hold that still cannot be recorded (no team, unknown card memory) is
-// published anyway, with a Warning: the release must not wait on it.
-func (r *GPUReservationReconciler) billBeforeRelease(ctx context.Context,
-	ga *v1alpha1.GPUReservation) (time.Duration, error) {
+// hold: once Reserved is False the start is stored nowhere. It returns how
+// long to wait before publishing: 0 to publish now. Only a fault that may
+// pass (a store error, the keys, the namespace or the pool not read) makes
+// it wait, and never past the release deadline: then, as for a hold that
+// cannot be recorded (no team, unknown card memory, a full record), the end
+// is published with a BillingHoldNotRecorded Warning. A GPU is never held
+// for its billing.
+func (r *GPUReservationReconciler) billBeforeRelease(ctx context.Context, ga *v1alpha1.GPUReservation) time.Duration {
 	be := r.backend()
-	if be == nil {
-		return 0, nil
+	if be == nil || !meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionReserved) {
+		return 0 // nothing held, nothing to bill
 	}
-	if !be.ledger.Ready() {
-		return be.ledgerWait(), nil
-	}
+	log := logf.FromContext(ctx)
+	ns, nsErr := r.readNamespace(ctx, ga.Namespace)
 	// Its wait is for the next weight: not a gate here.
-	if _, err := r.bill(ctx, ga, r.namespaceOrNil(ctx, ga.Namespace)); err != nil {
-		return 0, err
+	_, billErr := r.bill(ctx, ga, ns)
+	rec, found, readErr := be.record(ctx, ga.UID)
+	if n := len(rec.Intervals); readErr == nil && found && n > 0 && rec.Intervals[n-1].Open() {
+		if billErr != nil {
+			log.Error(billErr, "the billing record could not be brought up to date before the release; its hold is open in it, "+
+				"so the release goes on and the close follows at the stored end", "assignment", ga.Name, "namespace", ga.Namespace)
+		}
+		return 0
 	}
-	if !meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionReserved) {
-		return 0, nil
+	reason, passing := r.unrecordedReason(ctx, ga, ns, nsErr, rec, found, errors.Join(billErr, readErr))
+	if passing {
+		if left := time.Until(be.releaseDeadline(ga)); left > 0 {
+			log.Info("the release waits for the hold to be recorded in the billing record", "assignment", ga.Name,
+				"namespace", ga.Namespace, "reason", reason, "error", errors.Join(billErr, readErr, nsErr), "publishedIn", left.String())
+			return min(max(left, time.Second), billingRetry)
+		}
 	}
-	rec, found := be.ledger.Get(ga.UID)
-	if n := len(rec.Intervals); !found || n == 0 || !rec.Intervals[n-1].Open() {
-		r.holdNotRecorded(ctx, ga)
-	}
-	return 0, nil
+	r.holdNotRecorded(ctx, ga, reason)
+	return 0
 }
 
-// holdNotRecorded says, in the log and with a Warning event, that the
-// reservation held a GPU that its billing record does not show.
-func (r *GPUReservationReconciler) holdNotRecorded(ctx context.Context, ga *v1alpha1.GPUReservation) {
-	const msg = "the GPU this reservation held is not in its billing record: its namespace had no team, " +
-		"its card memory was unknown, or the record could not be written while it was held"
+// unrecordedReason says why the hold of ga did not open in its record, and
+// whether the fault may pass (a retry may record it). ns and nsErr are the
+// namespace as read (nil and nil: it does not exist), writeErr the error of
+// bringing the record up to date.
+func (r *GPUReservationReconciler) unrecordedReason(ctx context.Context, ga *v1alpha1.GPUReservation, ns *corev1.Namespace,
+	nsErr error, rec billing.Record, found bool, writeErr error) (reason string, passing bool) {
+	s, keysKnown := r.teamPublisher.inForce()
+	var pool v1alpha1.GPUPool
+	poolErr := r.client.Get(ctx, client.ObjectKey{Name: ga.Spec.Pool}, &pool)
+	switch {
+	case writeErr != nil:
+		return holdStoreUnwritable, true
+	case nsErr != nil || !keysKnown || (poolErr != nil && !apierrors.IsNotFound(poolErr)):
+		return holdAttrsUnknown, true
+	case found && rec.Full():
+		return holdRecordFull, false
+	case ns == nil:
+		return holdNamespaceGone, false
+	case s.Keys.TeamOf(ns.Labels) == "":
+		return holdNoTeam, false
+	case r.newRecord(ctx, ga).Memory == 0:
+		return holdCardMemoryUnknown, false
+	}
+	return holdUnknown, false
+}
+
+// holdNotRecorded says, in the log, with a Warning event and in
+// metricBillingHoldNotRecorded, that the reservation held a GPU that its
+// billing record does not show, and why.
+func (r *GPUReservationReconciler) holdNotRecorded(ctx context.Context, ga *v1alpha1.GPUReservation, reason string) {
+	msg := "the GPU this reservation held is not in its billing record: " + holdReasonText(reason)
 	logf.FromContext(ctx).Error(errors.New("billing hold not recorded"), msg,
-		"assignment", ga.Name, "namespace", ga.Namespace)
+		"assignment", ga.Name, "namespace", ga.Namespace, "reason", reason)
 	r.recorder.Event(ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded, msg)
+	billingHoldNotRecorded.WithLabelValues(reason).Inc()
+}
+
+// holdReasonText is the reason of metricBillingHoldNotRecorded in words.
+func holdReasonText(reason string) string {
+	switch reason {
+	case holdNoTeam:
+		return "its namespace has no team"
+	case holdNamespaceGone:
+		return "its namespace does not exist"
+	case holdCardMemoryUnknown:
+		return "the card memory of its whole cards is unknown"
+	case holdRecordFull:
+		return "the record holds its maximum of intervals"
+	case holdStoreUnwritable:
+		return "the record could not be written before the release deadline"
+	case holdAttrsUnknown:
+		return "its team, namespace or pool could not be read before the release deadline"
+	case holdRecordDeleted:
+		return "its record was deleted outside the controller while the hold was open"
+	case holdNoRecord:
+		return "it has no record"
+	}
+	return "the record did not open"
+}
+
+// readNamespace is the namespace from the cache: nil and no error when it
+// does not exist, an error when it could not be read.
+func (r *GPUReservationReconciler) readNamespace(ctx context.Context, name string) (*corev1.Namespace, error) {
+	ns := &corev1.Namespace{}
+	if err := r.client.Get(ctx, client.ObjectKey{Name: name}, ns); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read namespace %s: %w", name, err)
+	}
+	return ns, nil
 }
 
 // namespaceOrNil is the namespace from the cache, nil when it cannot be
 // read: then the record neither opens nor splits.
 func (r *GPUReservationReconciler) namespaceOrNil(ctx context.Context, name string) *corev1.Namespace {
-	ns := &corev1.Namespace{}
-	if err := r.client.Get(ctx, client.ObjectKey{Name: name}, ns); err != nil {
-		return nil
-	}
+	ns, _ := r.readNamespace(ctx, name)
 	return ns
 }
 
 // endBilling closes the reservation's record at the stored end and sets its
-// end reason. It is called before the finalizer goes: an error, or a ledger
-// still being rebuilt (wait > 0), keeps the finalizer. A reservation that
-// never held a GPU has nothing to write.
-func (r *GPUReservationReconciler) endBilling(ctx context.Context, ga *v1alpha1.GPUReservation) (time.Duration, error) {
+// end reason. It is called before the finalizer goes, once the GPU is
+// released: an error keeps the finalizer. A reservation that never held a
+// GPU has nothing to write.
+func (r *GPUReservationReconciler) endBilling(ctx context.Context, ga *v1alpha1.GPUReservation) error {
 	be := r.backend()
 	if be == nil {
-		return 0, nil
-	}
-	if !be.ledger.Ready() {
-		return be.ledgerWait(), nil
+		return nil
 	}
 	// The namespace is only needed to open a record never written.
 	o, applied := r.observe(ctx, ga, r.namespaceOrNil(ctx, ga.Namespace), time.Now())
 	o.Ending, o.EndReason = true, endReason(ga)
-	rec, found := be.ledger.Get(ga.UID)
-	if !found {
-		var err error
-		if rec, found, err = be.store.Get(ctx, ga.UID); err != nil {
-			return 0, fmt.Errorf("read the billing record of %s/%s: %w", ga.Namespace, ga.Name, err)
-		}
+	rec, found, err := be.record(ctx, ga.UID)
+	if err == nil && !found && be.ledger.Ready() {
+		rec, found, err = be.store.Get(ctx, ga.UID) // the ledger may miss it (a record older than its months)
+	}
+	if err != nil {
+		return fmt.Errorf("read the billing record of %s/%s: %w", ga.Namespace, ga.Name, err)
 	}
 	if !found {
 		if !o.Holding {
-			if heldAGPU(ga) {
-				r.holdNotRecorded(ctx, ga)
+			// A published release already said so (billBeforeRelease): one
+			// Warning per hold.
+			if heldAGPU(ga) && !o.Released {
+				r.holdNotRecorded(ctx, ga, holdNoRecord)
 			}
-			return 0, nil
+			return nil
 		}
 		// Held but never recorded: open at the stored start, then close.
-		var err error
 		if rec, err = r.openRecord(ctx, be, ga, o, applied); err != nil {
-			return 0, err
+			return err
 		}
 		if rec.Version == "" {
-			r.holdNotRecorded(ctx, ga)
-			return 0, nil
+			r.holdNotRecorded(ctx, ga, holdUnknown)
+			return nil
 		}
 	}
-	_, err := r.applyBilling(ctx, be, ga, rec, o)
-	return 0, err
+	_, err = r.applyBilling(ctx, be, ga, rec, o)
+	return err
 }
 
 // applyBilling writes the record after observing o, when it changed, and
@@ -267,15 +388,25 @@ func (r *GPUReservationReconciler) applyBilling(ctx context.Context, be *billing
 	if errors.Is(err, billing.ErrGone) {
 		// Deleted by a cluster administrator since it was stored: its
 		// history is not written again from the ledger and no finalizer
-		// waits for it. While the reservation still holds a GPU, the next
-		// reconcile opens a new record at the stored start of the hold.
+		// waits for it. While the reservation still holds a GPU, bill opens
+		// a new record at the stored start of the hold; at the close, once
+		// the end is published, the hold is not recorded again.
 		be.ledger.Forget(rec.UID)
 		logf.FromContext(ctx).Info("the billing record was deleted outside the controller; its history is not written again",
 			"assignment", ga.Name, "namespace", ga.Namespace, "record", rec.UID)
+		if n := len(rec.Intervals); o.Ending && n > 0 && rec.Intervals[n-1].Open() {
+			r.holdNotRecorded(ctx, ga, holdRecordDeleted)
+		}
 		return billing.Record{}, nil
 	}
 	if err != nil {
+		if !errors.Is(err, billing.ErrConflict) {
+			billingStoreUnwritable.WithLabelValues().Set(1)
+		}
 		return rec, fmt.Errorf("write the billing record of %s/%s: %w", ga.Namespace, ga.Name, err)
+	}
+	if out.Version != rec.Version {
+		billingStoreUnwritable.WithLabelValues().Set(0)
 	}
 	if out.Version == rec.Version {
 		if o.Holding && !o.Ending && out.Full() {
@@ -355,9 +486,9 @@ func (r *GPUReservationReconciler) newRecord(ctx context.Context, ga *v1alpha1.G
 }
 
 // billingKeeper is a leader Runnable: at start it rebuilds the ledger (the
-// reconciles skip billing until then), then once a day it deletes the ended
-// records past retention and closes the orphans: records left open after
-// their reservation went without its finalizer.
+// reconciles read the records by name until then), then once a day it
+// deletes the ended records past retention and closes the orphans: records
+// left open after their reservation went without its finalizer.
 type billingKeeper struct {
 	r            *GPUReservationReconciler
 	first, every time.Duration
@@ -373,20 +504,23 @@ func (k *billingKeeper) Start(ctx context.Context) error {
 	log := logf.FromContext(ctx).WithName("billing-keeper")
 	ctx = logf.IntoContext(ctx, log)
 	be := k.r.backend()
+	billingLedgerReady.WithLabelValues().Set(0)
 	for retry := time.Second; ; retry = min(2*retry, ledgerRetryMax) {
-		rctx, cancel := context.WithTimeout(ctx, ledgerRebuildTimeout)
-		err := be.ledger.Rebuild(rctx, be.store, k.now())
-		cancel()
+		// Not bounded in time: a large store takes as long as its pages do,
+		// and the reconciles do not wait for it.
+		err := be.ledger.Rebuild(ctx, be.store, k.now())
 		if err == nil {
 			break
 		}
-		log.Error(err, "billing records are not written until the ledger is rebuilt; retrying", "retryIn", retry.String())
+		log.Error(err, "the billing ledger is not rebuilt (the records are read by name meanwhile; no retention run until then); retrying",
+			"retryIn", retry.String())
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-time.After(retry):
 		}
 	}
+	billingLedgerReady.WithLabelValues().Set(1)
 	log.Info("billing ledger rebuilt")
 	timer := time.NewTimer(k.first)
 	defer timer.Stop()

@@ -103,10 +103,10 @@ type Observation struct {
 	// or the keys cannot be read: then nothing opens or splits.
 	Attrs      Attrs
 	AttrsKnown bool
-	// KindSince is the LastTransitionTime of the Lifetime condition when the
-	// kind changed with it: its turn to True on activation, its turn away
-	// from True when a Lifetime runs as Timed again. Zero: the split is at
-	// Now.
+	// KindSince is the LastTransitionTime of the Lifetime condition while a
+	// Lifetime is active: its turn to True, where the activation splits.
+	// Zero: the split is at Now, as when a Lifetime runs as Timed again (no
+	// time is stored for that turn).
 	KindSince time.Time
 	// GPUSeconds is status.usage.gpuSeconds; nil: not measured. It is the
 	// counter now, used for both pieces of a split even one dated in the

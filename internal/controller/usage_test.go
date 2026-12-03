@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/teams"
 	"github.com/fwissem/opengpuaas/internal/usage"
 )
@@ -798,9 +799,11 @@ func scheduleIdleRelease(t *testing.T, ga *v1alpha1.GPUReservation, clock *fakeC
 // TestIdleRelease: an idle Timed reservation with a pod on its claim gets
 // the warning (condition and Warning event) a lead before its release; at
 // the release date it is Expired (IdleReleased), deleted under the
-// controller's fence, its pod stopped at once, and counted.
+// controller's fence, its pod stopped at once, and counted; its billing
+// record ends as IdleReleased.
 func TestIdleRelease(t *testing.T) {
 	setIdleSettings(t, "On")
+	store := crStore(t)
 	before := counterValue(t, idleReleased, testPoolB)
 	ga, clock, p, set := idleReady(t, "idle-release")
 	claimName := ClaimName(ga.Name)
@@ -861,6 +864,10 @@ func TestIdleRelease(t *testing.T) {
 	})
 	if d := counterValue(t, idleReleased, testPoolB) - before; d != 1 {
 		t.Errorf("%s grew by %v, want 1", metricIdleReleased, d)
+	}
+	rec := waitForRecord(t, store, ga, "the record ended", func(r billing.Record) bool { return r.Ended() })
+	if rec.EndReason != v1alpha1.UsageEndIdleReleased {
+		t.Errorf("end reason %q, want %q", rec.EndReason, v1alpha1.UsageEndIdleReleased)
 	}
 }
 

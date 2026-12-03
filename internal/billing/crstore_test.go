@@ -76,14 +76,46 @@ func envClient(t *testing.T) client.Client {
 	return apiServer.client
 }
 
-// storeIn is a CRStore over a new namespace, at the clock of t0.
+// storeIn is a CRStore over a new namespace, at the clock of t0; the
+// namespace is deleted when the test ends.
 func storeIn(t *testing.T, c client.Client, page int64) *CRStore {
 	t.Helper()
-	ns := fmt.Sprintf("billing-%d", time.Now().UnixNano())
-	if err := c.Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("billing-%d", time.Now().UnixNano())}}
+	if err := c.Create(context.Background(), ns); err != nil {
 		t.Fatal(err)
 	}
-	return &CRStore{Reader: c, Writer: c, Namespace: ns, Now: func() time.Time { return t0 }, PageSize: page}
+	t.Cleanup(func() { _ = c.Delete(context.Background(), ns) })
+	return &CRStore{Reader: c, Writer: c, Namespace: ns.Name, Now: func() time.Time { return t0 }, PageSize: page}
+}
+
+// listOnly is a reader whose List returns items, one page.
+type listOnly struct {
+	client.Reader
+	items []v1alpha1.GPUUsageRecord
+}
+
+func (l listOnly) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+	list.(*v1alpha1.GPUUsageRecordList).Items = slices.Clone(l.items)
+	return nil
+}
+
+// TestCRStoreListSkipsUnreadable: a record List cannot read (here a weight
+// the CRD would refuse) is skipped and logged; the others are returned. No
+// API server: the CRD's own pattern keeps such a record out of one.
+func TestCRStoreListSkipsUnreadable(t *testing.T) {
+	obj := func(uid, weight string) v1alpha1.GPUUsageRecord {
+		o := v1alpha1.GPUUsageRecord{ObjectMeta: metav1.ObjectMeta{Name: uid, ResourceVersion: "1"}}
+		o.Spec.Reservation.UID = types.UID(uid)
+		o.Spec.Intervals = []v1alpha1.UsageInterval{{Start: metav1.NewTime(t0), Team: "red", Kind: v1alpha1.KindTimed,
+			CostPerGBHour: weight}}
+		return o
+	}
+	s := &CRStore{Reader: listOnly{items: []v1alpha1.GPUUsageRecord{obj("a", "0.5"), obj("b", "not-a-weight"), obj("c", "")}},
+		Namespace: "opengpuaas", Now: func() time.Time { return t0 }}
+	got, err := s.List(context.Background(), Query{})
+	if err != nil || !slices.Equal(uids(got), []string{"a", "c"}) {
+		t.Errorf("List = %v, %v; want a and c, the unreadable b skipped", uids(got), err)
+	}
 }
 
 func uids(rs []Record) []string {

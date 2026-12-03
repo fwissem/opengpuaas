@@ -306,7 +306,6 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		r.billing.Store(&billingBackend{
 			store:  &billing.CRStore{Reader: r.apiReader, Writer: r.client, Namespace: ns},
 			ledger: &billing.Ledger{},
-			since:  time.Now(),
 		})
 		if err := mgr.Add(&billingKeeper{r: r, first: billingKeeperFirst, every: billingKeeperEvery, now: time.Now}); err != nil {
 			return fmt.Errorf("add the billing keeper: %w", err)
@@ -1967,17 +1966,17 @@ func (r *GPUReservationReconciler) release(ctx context.Context, ga *v1alpha1.GPU
 	// Reserved (the claim went without the release) ends at a stored time
 	// too: published first, closed by the next reconcile.
 	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved); c != nil && c.Status == metav1.ConditionTrue {
-		if wait, err := r.billBeforeRelease(ctx, ga); err != nil || wait > 0 {
-			return ctrl.Result{RequeueAfter: wait}, false, err
+		if wait := r.billBeforeRelease(ctx, ga); wait > 0 {
+			return ctrl.Result{RequeueAfter: wait}, false, nil
 		}
 		setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion,
 			fmt.Sprintf("claim %s is gone", claimName))
 		return ctrl.Result{RequeueAfter: publishedRequeue}, false, nil
 	}
 	// The billing record is closed first; until it is stored the finalizer
-	// stays.
-	if wait, err := r.endBilling(ctx, ga); err != nil || wait > 0 {
-		return ctrl.Result{RequeueAfter: wait}, false, err
+	// stays (the GPU is already released).
+	if err := r.endBilling(ctx, ga); err != nil {
+		return ctrl.Result{}, false, err
 	}
 	before := ga.DeepCopy()
 	controllerutil.RemoveFinalizer(ga, Finalizer)
@@ -2042,11 +2041,11 @@ func (r *GPUReservationReconciler) releaseClaim(ctx context.Context, ga *v1alpha
 	// closes at it). The next reconcile reads it stored and releases.
 	ga.Status.Consumers = nil
 	if !hasStoredRelease(ga) {
-		// The record is opened first if it never was (the ledger was not
-		// ready during the whole hold): once the end is published, the
-		// stored start is gone.
-		if wait, err := r.billBeforeRelease(ctx, ga); err != nil || wait > 0 {
-			return ctrl.Result{RequeueAfter: wait}, false, err
+		// The record is opened first if it never was (the store failed
+		// during the whole hold): once the end is published, the stored
+		// start is gone. The wait is bounded (billingGrace).
+		if wait := r.billBeforeRelease(ctx, ga); wait > 0 {
+			return ctrl.Result{RequeueAfter: wait}, false, nil
 		}
 		setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion,
 			fmt.Sprintf("claim %s is being released", claim.Name))

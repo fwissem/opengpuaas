@@ -18,7 +18,8 @@ var descName = regexp.MustCompile(`fqName: "([^"]+)"`)
 func TestMetricNames(t *testing.T) {
 	collectors := []prometheus.Collector{poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength,
 		fullCardOnlyCards, expiryPodsStopped, expiryDeleted, idleReleased, poolInfo, stateMetrics,
-		activitySourceUp, activitySourceInfo, activityPolls, activityDevicesUnmatched}
+		activitySourceUp, activitySourceInfo, activityPolls, activityDevicesUnmatched,
+		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady}
 	var want []string
 	for _, c := range collectors {
 		ch := make(chan *prometheus.Desc, 64) // Describe blocks on a full channel
