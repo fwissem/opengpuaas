@@ -86,6 +86,11 @@ spec:
             # the Service opengpuaas-portal-metrics (reloaded when renewed).
             - --metrics-tls-cert-file=/etc/metrics/tls/tls.crt
             - --metrics-tls-key-file=/etc/metrics/tls/tls.key
+            # The controller's --type-attribute and --parent-attribute (static
+            # MIG). Added last: the entries the overlays patch by position
+            # keep their places.
+            - --type-attribute=type
+            - --parent-attribute=parentUUID
           env:
             # The portal's public URL, https://<route host>: writes are
             # accepted only from this origin (it is never taken from the

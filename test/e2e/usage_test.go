@@ -149,18 +149,26 @@ func idleIs(g *v1alpha1.GPUReservation, status metav1.ConditionStatus, reason st
 // TestUsageFigures: a reservation of the pool's largest size (a whole card)
 // whose device the simulated source reports at 35 % and 9 GiB gets peak and
 // average activity and peak memory in status.usage, and the hint names the
-// smallest size the pool publishes that holds 9 GiB.
+// smallest size the pool publishes that holds 9 GiB. The pool is the first
+// that publishes two sizes: pool A (20Gi, 80Gi) on dynamic MIG, pool B
+// (40Gi, 80Gi) on static MIG, where pool A is cut in 20Gi slices only.
 func TestUsageFigures(t *testing.T) {
 	requireSimulatedActivity(t)
 	requireAssignmentAPI(t)
-	pool := firstPool()
-	var gp v1alpha1.GPUPool
-	if err := k8sClient.Get(opContext(t), client.ObjectKey{Name: pool}, &gp); err != nil {
-		t.Fatalf("read GPUPool %s: %v", pool, err)
+	var pool string
+	var sizes []resource.Quantity
+	for _, p := range deployedPools(t) {
+		var gp v1alpha1.GPUPool
+		if err := k8sClient.Get(opContext(t), client.ObjectKey{Name: p}, &gp); err != nil {
+			t.Fatalf("read GPUPool %s: %v", p, err)
+		}
+		if len(gp.Status.Sizes) >= 2 {
+			pool, sizes = p, gp.Status.Sizes
+			break
+		}
 	}
-	sizes := gp.Status.Sizes
-	if len(sizes) < 2 {
-		t.Fatalf("pool %s publishes sizes %v, this test needs two (the simulated driver's pool A: 20Gi and 80Gi)", pool, sizes)
+	if pool == "" {
+		t.Fatalf("no pool publishes two sizes, this test needs one (the simulated driver's pool A: 20Gi and 80Gi, or pool B on static MIG)")
 	}
 	largest := sizes[len(sizes)-1]
 	peak := resource.MustParse("9Gi")
@@ -178,7 +186,7 @@ func TestUsageFigures(t *testing.T) {
 	ns := newTestNamespace(t, "usage")
 	joinTeam(t, ns)
 	ga := newAssignment(ns, "e2e")
-	ga.Spec.Memory = &largest
+	ga.Spec.Pool, ga.Spec.Memory = pool, &largest
 	createAssignment(t, ga)
 	got := waitForAssignment(t, ga, 3*time.Minute, "phase Reserved with a device", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.Device != ""

@@ -17,6 +17,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/controller"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/metricsauth"
 	"github.com/fwissem/opengpuaas/internal/version"
 )
@@ -45,6 +46,8 @@ func main() {
 	flag.StringVar(&pools, "pools", "", "Comma-separated DeviceClass names an assignment may name in spec.pool (required).")
 	flag.StringVar(&cfg.ProductAttribute, "product-attribute", controller.DefaultProductAttribute, "Device attribute holding the product name, recorded in status.model.")
 	flag.StringVar(&cfg.CardAttribute, "card-attribute", controller.DefaultCardAttribute, "Device attribute identifying the parent card, recorded in status.card.")
+	flag.StringVar(&cfg.TypeAttribute, "type-attribute", inventory.DefaultTypeAttribute, "Device attribute holding a device's type: gpu for a whole card, mig for a pre-cut MIG slice (static MIG).")
+	flag.StringVar(&cfg.ParentAttribute, "parent-attribute", inventory.DefaultParentAttribute, "Device attribute naming the card of a MIG device (static MIG).")
 	flag.StringVar(&cfg.AllocationPodImage, "allocation-pod-image", "", "Image of the short-lived pod that makes the scheduler allocate a claim, which runs /usr/local/bin/hold: the project image, the controller's own (required; the manifests pass the controller's image).")
 	flag.StringVar(&tolerations, "allocation-pod-tolerations", "",
 		"Comma-separated taint keys the allocation pod tolerates (operator Exists, every effect), for GPU nodes that are tainted, such as nvidia.com/gpu. The policy controller-restrictions-pods must list the same keys (variable allocationPodTolerationKeys). Empty: no toleration.")
@@ -92,6 +95,7 @@ func main() {
 
 	logger.Info("starting controller", "version", version.String(),
 		"pools", cfg.Pools, "policyParams", cfg.PolicyParams.String(), "productAttribute", cfg.ProductAttribute, "cardAttribute", cfg.CardAttribute,
+		"typeAttribute", cfg.TypeAttribute, "parentAttribute", cfg.ParentAttribute,
 		"allocationPodImage", cfg.AllocationPodImage, "allocationPodTolerationKeys", cfg.AllocationPodTolerationKeys, "packing", cfg.Packing, "serializePerPool", cfg.SerializePerPool, "serializeTimeout", cfg.SerializeTimeout.String(),
 		"positionAttribute", cfg.PositionAttribute, "positionPreference", cfg.PositionPreferenceOn(),
 		"expiryGrace", expiryGrace.String(),

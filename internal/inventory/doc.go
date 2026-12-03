@@ -6,6 +6,8 @@
 // as the driver publishes them. Whether a device is free is decided only from
 // allocation results and counters: a device is free when no allocated claim
 // names it and every counter it consumes fits in what the allocated devices
-// of its counter set leave. Free memory is never added up: on a partitionable
-// card (MIG) the placement rules make free memory a wrong measure of fit.
+// of its counter set leave (on static MIG no device consumes counters: free
+// is not allocated). Free memory is never added up to decide fit: on a
+// partitionable card (MIG) the placement rules make free memory a wrong
+// measure of it; the sum Card.Memory gives is for the pages only.
 package inventory

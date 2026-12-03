@@ -101,6 +101,13 @@ spec:
                 configMapKeyRef:
                   name: sim-driver-a-config # pool
                   key: GPU_MEMORY
+            # Static MIG layout (patch 0003); absent in the base: dynamic.
+            - name: MIG_LAYOUT
+              valueFrom:
+                configMapKeyRef:
+                  name: sim-driver-a-config # pool
+                  key: MIG_LAYOUT
+                  optional: true
             - name: GPU_DEVICE_STATUS
               value: "true"
             - name: HEALTHCHECK_PORT

@@ -1,8 +1,10 @@
 package inventory
 
 import (
+	"cmp"
 	"maps"
 
+	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
@@ -24,6 +26,84 @@ const (
 	ModeMixed Mode = "Mixed"
 )
 
+// The type attribute's values (NVIDIA: attribute "type", step 9) and the
+// default attribute names, those of the NVIDIA driver.
+const (
+	typeWhole              = "gpu"
+	typeMIG                = "mig"
+	DefaultTypeAttribute   = "type"
+	DefaultParentAttribute = "parentUUID"
+)
+
+func (o Options) typeAttribute() string   { return cmp.Or(o.TypeAttribute, DefaultTypeAttribute) }
+func (o Options) parentAttribute() string { return cmp.Or(o.ParentAttribute, DefaultParentAttribute) }
+
+// Detect reads how the driver publishes capacity, from the newest generation
+// of each of its resource pools, every device of the driver (not only those
+// a class selects). Dynamic: a counter set, or a device that consumes one.
+// Static: a device of type "mig" (Options.TypeAttribute) that consumes
+// nothing. Mixed: both, or a whole device (type "gpu") beside MIG devices
+// whose parent (Options.ParentAttribute) names it, which is what a dynamic
+// driver looks like when the API server dropped its counters. None: neither.
+// A resource pool still being published is an error (ModeUnknown).
+func Detect(slices []resourcev1.ResourceSlice, driver string, opts Options) (Mode, error) {
+	current, err := newestSlices(slices, driver)
+	if err != nil {
+		return ModeUnknown, err
+	}
+	return detect(current, driver, opts), nil
+}
+
+func detect(current []*resourcev1.ResourceSlice, driver string, opts Options) Mode {
+	counters, mig := false, false
+	parents := map[string]bool{} // "<resource pool>/<parent>" of the MIG devices
+	cards := map[string]bool{}   // the bare parents: the static layout's MIG card IDs
+	var whole []sliceDevice
+	for _, s := range current {
+		counters = counters || len(s.Spec.SharedCounters) > 0
+		for i := range s.Spec.Devices {
+			d := &s.Spec.Devices[i]
+			if len(d.ConsumesCounters) > 0 {
+				counters = true
+				continue
+			}
+			switch t, _ := attribute(d.Attributes, driver, opts.typeAttribute()); t {
+			case typeMIG:
+				mig = true
+				if p, _ := attribute(d.Attributes, driver, opts.parentAttribute()); p != "" {
+					parents[s.Spec.Pool.Name+"/"+p] = true
+					cards[p] = true
+				}
+			case typeWhole:
+				whole = append(whole, sliceDevice{pool: s.Spec.Pool.Name, dev: d})
+			}
+		}
+	}
+	switch {
+	case counters && mig:
+		return ModeMixed
+	case counters:
+		return ModeDynamic
+	case !mig:
+		return ModeNone
+	}
+	// The parent holds the card's own identity (NVIDIA: its uuid), whatever
+	// the attribute of the whole device that carries it. A whole device the
+	// static layout would put on a MIG card (its card attribute, compared as
+	// staticLayout.card does, whatever the resource pool) is the same case.
+	for _, w := range whole {
+		if id, ok := attribute(w.dev.Attributes, driver, opts.CardAttribute); ok && cards[id] {
+			return ModeMixed
+		}
+		for _, a := range w.dev.Attributes {
+			if a.StringValue != nil && parents[w.pool+"/"+*a.StringValue] {
+				return ModeMixed
+			}
+		}
+	}
+	return ModeStatic
+}
+
 // CardMemory is a card's memory as the pages show it.
 type CardMemory struct {
 	Total, Free resource.Quantity
@@ -34,8 +114,9 @@ type CardMemory struct {
 
 // layout is the one seam between the MIG modes: what Build must ask about a
 // device or a card whose answer depends on how the driver publishes capacity.
-// Today's (dynamic) rules are its only implementation; the static one comes
-// next (decision 26, step 8s-b).
+// Build picks the adapter from the driver's own slices (Detect), never from a
+// setting (Rule 2): staticLayout for Static, dynamicLayout (today's rules)
+// otherwise.
 type layout interface {
 	// card returns the card the device is on, with no devices listed yet.
 	card(sd sliceDevice) Card
@@ -48,9 +129,15 @@ type layout interface {
 	// packs reports whether the card or position a slice takes changes what
 	// stays free for others (packing and the position preference apply).
 	packs() bool
+	// marks reports whether the whole-card-only marking applies to the card
+	// (Options.FullCardOnly), once finished.
+	marks(c *Card) bool
 }
 
-var _ layout = dynamicLayout{}
+var (
+	_ layout = dynamicLayout{}
+	_ layout = staticLayout{}
+)
 
 // dynamicLayout is how a driver with shared counters publishes capacity:
 // partitions and the full device of a card consume its counter set.
@@ -122,6 +209,73 @@ func (dynamicLayout) finish(c *Card) {
 // packs reports true: a slice consumes its card's counters, so the card it
 // takes changes what stays free for others.
 func (dynamicLayout) packs() bool { return true }
+
+// marks reports true: a marked card offers only its full size.
+func (dynamicLayout) marks(*Card) bool { return true }
+
+// staticLayout is how a driver with static MIG publishes capacity: pre-cut
+// slices of type "mig" naming their card in the parent attribute, and cards
+// not in MIG mode as one device of type "gpu"; no counters, a fixed layout.
+type staticLayout struct {
+	driver string
+	opts   Options
+}
+
+func (l staticLayout) isMIG(sd sliceDevice) bool {
+	t, _ := attribute(sd.dev.Attributes, l.driver, l.opts.typeAttribute())
+	return t == typeMIG
+}
+
+// card returns the card of a device, with no devices listed yet. A MIG device
+// is on the card its parent attribute names, never the card attribute's
+// (with uuid as card attribute each NVIDIA slice would be a card of its
+// own); without a parent it is a card of its own. Another device follows
+// today's rule: the card attribute, else a card of its own.
+func (l staticLayout) card(sd sliceDevice) Card {
+	if !l.isMIG(sd) {
+		return dynamicLayout{driver: l.driver, opts: l.opts}.card(sd)
+	}
+	if id, ok := attribute(sd.dev.Attributes, l.driver, l.opts.parentAttribute()); ok && id != "" {
+		return Card{ID: id, Node: sd.node}
+	}
+	return Card{ID: sd.pool + "/device/" + sd.dev.Name, Node: sd.node}
+}
+
+// wholeDevice reports whether the device is a card not in MIG mode: type
+// "gpu", consuming nothing.
+func (l staticLayout) wholeDevice(sd sliceDevice) bool {
+	t, _ := attribute(sd.dev.Attributes, l.driver, l.opts.typeAttribute())
+	return t == typeWhole && len(sd.dev.ConsumesCounters) == 0
+}
+
+// finish sets the card's figures. It is whole only through a whole device,
+// never by its number of devices (a MIG card cut as one slice is not whole).
+// FullSize is the whole device's size, else the sum of the card's slices (O1:
+// for the title and status.cardMemory only, never for fit). Memory is the
+// sum of the slices and of the free ones; a fixed layout is not fragmented.
+func (staticLayout) finish(c *Card) {
+	var total, free resource.Quantity
+	for _, m := range c.Members {
+		total.Add(m.Memory)
+		if m.Free {
+			free.Add(m.Memory)
+		}
+	}
+	c.FullSize = total.DeepCopy()
+	if c.WholeDevice {
+		c.FullSize = c.wholeSize.DeepCopy()
+	}
+	c.whole = c.WholeDevice
+	c.memory, c.hasMemory = CardMemory{Total: total, Free: free}, len(c.Members) > 0
+	c.finished = true
+}
+
+// packs reports false: the card a slice takes leaves the others as they are.
+func (staticLayout) packs() bool { return false }
+
+// marks reports whether the card is whole: a MIG card cannot be taken whole,
+// so the marking means nothing there and is ignored (O6).
+func (staticLayout) marks(c *Card) bool { return c.whole }
 
 // dynamicWhole reports whether the card can be taken whole by one device:
 // one that consumes its whole counter set, or its single sized device. A card of several
