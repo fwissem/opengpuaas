@@ -13,7 +13,7 @@
     <h2>Assignments</h2>
     <span class="muted">Showing {{len .Assignments}} of {{.Matching}}{{if ne .Matching .Total}} matching the filters ({{.Total}} in all){{end}}</span>
   </div>
-  {{if .Capped}}<div class="alert alert-warning" role="status">The table shows the first {{.TableCap}} assignments, by namespace and name: filter by namespace or phase to see the others.</div>{{end}}
+  {{if .Capped}}<div class="alert alert-warning" role="status">The table shows the first {{.TableCap}} assignments, {{if .Sort}}in the order of the sorted column{{else}}by namespace and name{{end}}: filter by namespace or phase to see the others.</div>{{end}}
   <form method="get" action="/admin" class="filters">
     <label for="filter-namespace">Namespace</label>
     <select id="filter-namespace" name="namespace">
@@ -25,10 +25,11 @@
       <option value="">All</option>
       {{$ph := .Phase}}{{range .Phases}}<option value="{{.}}"{{if eq . $ph}} selected{{end}}>{{.}}</option>{{end}}
     </select>
+    {{with .Sort}}<input type="hidden" name="sort" value="{{.}}">{{end}}
     <button type="submit" class="btn btn-secondary">Filter</button>
   </form>
   <table class="table table-compact">
-    <thead><tr><th scope="col">Namespace / name</th><th scope="col">Requester</th><th scope="col">Pool and size</th><th scope="col">Phase</th><th scope="col">Device and card</th><th scope="col" class="num">Pods</th><th scope="col">Expires</th><th scope="col">Deleted on / pods stopped on</th><th scope="col">Team access</th><th scope="col">Actions</th></tr></thead>
+    <thead><tr><th scope="col">Namespace / name</th><th scope="col">Requester</th><th scope="col">Pool and size</th><th scope="col">Phase</th><th scope="col">Device and card</th><th scope="col" class="num">Pods</th>{{$p := .}}{{range $col := .UsageColumns}}<th scope="col"{{with $p.SortState $col.Key}} aria-sort="{{.}}"{{end}}><a href="{{$p.SortURL $col.Key}}">{{$col.Title}}</a></th>{{end}}<th scope="col">Expires</th><th scope="col">Deleted on / pods stopped on</th><th scope="col">Team access</th><th scope="col">Actions</th></tr></thead>
     <tbody>
     {{range .Assignments}}
       <tr id="{{.Anchor}}">
@@ -44,6 +45,15 @@
             <dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Pool}}</code></dd>{{if .Device}}<dt>Device</dt><dd><code>{{.Device}}</code></dd>{{end}}{{if .Card}}<dt>Card</dt><dd><code>{{.Card}}</code></dd>{{end}}{{if .ResourcePool}}<dt>Node</dt><dd><code>{{.ResourcePool}}</code></dd>{{end}}</dl>
           </details></td>
         <td class="num">{{.Consumers}}</td>
+        {{with .Usage}}
+        <td class="num">{{if .PeakOfReserved}}{{.PeakOfReserved}}{{else}}<span class="muted">-</span>{{end}}</td>
+        <td class="num">{{if .UseShort}}{{.UseShort}}{{else}}<span class="muted">-</span>{{end}}</td>
+        <td>{{.Ago}}</td>
+        <td><span class="label{{with .StateClass}} {{.}}{{end}}">{{.StateText}}</span>{{with .StateNote}}<br><span class="muted">{{.}}</span>{{end}}</td>
+        <td>{{.Suggested}}</td>
+        {{else}}
+        <td class="num"><span class="muted">-</span></td><td class="num"><span class="muted">-</span></td><td><span class="muted">-</span></td><td><span class="muted">Not measured</span></td><td><span class="muted">-</span></td>
+        {{end}}
         <td>{{if .ExpiresText}}{{.ExpiresText}}{{else}}<span class="muted">not set yet</span>{{end}}<br><span class="muted">duration {{.Duration}}</span></td>
         <td>{{if .StopText}}pods stopped on {{.StopText}}{{else if .DeleteText}}{{.DeleteText}}{{else}}<span class="muted">-</span>{{end}}</td>
         <td>{{if .AccessWithdrawn}}<span class="label label-orange">{{.AccessWithdrawn}}, until {{if .ExpiresText}}{{.ExpiresText}}{{else}}its expiry{{end}}</span>{{if eq .AccessReason "TeamDisabled"}}<br><span class="muted">To give it back, an administrator switches the GPUTeam of team {{.Team}} on.</span>{{else if and $key .Team (or (eq .AccessReason "NoTeamLabel") (eq .AccessReason "TeamChanged"))}}<br><span class="muted">To give it back, a cluster administrator runs: <code>oc label namespace {{.Namespace}} {{$key}}={{.Team}}</code></span>{{end}}{{else if .Team}}{{.Team}}{{else}}<span class="muted">-</span>{{end}}
@@ -73,10 +83,11 @@
         </td>
       </tr>
     {{else}}
-      <tr><td colspan="10" class="muted">No assignment{{if or .Namespace .Phase}} matches the filters{{end}}.</td></tr>
+      <tr><td colspan="15" class="muted">No assignment{{if or .Namespace .Phase}} matches the filters{{end}}.</td></tr>
     {{end}}
     </tbody>
   </table>
+  <p class="muted">The usage columns are what the controller publishes on each reservation, at most every 5 minutes; the portal queries no monitoring system. A column header sorts the table by it (again to reverse); rows without the figure come last. State sorts Active, Idle (longest first), Release at (soonest first), Unknown.</p>
   <p class="muted">Deleting an assignment releases its GPU: the controller removes its claim once no pod uses it any more (while pods still use it, the assignment waits with ClaimInUse until the date shown as "pods stopped on", when the controller stops them: the assignment's deletion date if it had one, otherwise the later of its expiry plus the controller's grace, --expiry-grace, and the deletion plus that grace). An expired assignment is deleted by the controller on the date in the Deleted on column, set at its expiry and never moved earlier: the controller first stops the pods that still use its claim, then releases the claim. Renewing sets the duration counted from creation, within the namespace's maximum; an assignment that lost its team access (its namespace has no team label any more, moved to another team, or its team is switched off) cannot be renewed and runs until its expiry; nothing is stopped.</p>
 </section>
 <section class="card">
