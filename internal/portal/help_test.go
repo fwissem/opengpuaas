@@ -65,6 +65,36 @@ func TestHelpPage(t *testing.T) {
 	}
 }
 
+// TestHelpPageSteps: the six steps are one ordered list, each led by its
+// word in bold, and the pod snippet carries a Copy button that stays hidden
+// until portal.js wires it.
+func TestHelpPageSteps(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	body := s.do("GET", "/help", "alice").Body.String()
+	_, list, ok := strings.Cut(body, `<section class="card">`+"\n"+`  <ol class="steps">`)
+	list, _, _ = strings.Cut(list, "</ol>")
+	if !ok {
+		t.Fatalf("/help has no ordered list of steps in its card:\n%s", body)
+	}
+	var leads []string
+	for _, m := range regexp.MustCompile(`<li><strong>([^<]+)</strong>`).FindAllStringSubmatch(list, -1) {
+		leads = append(leads, m[1])
+	}
+	want := []string{"Namespace.", "Pools and quota.", "Request.", "Use.", "Extend or release.", "Who to ask."}
+	if strings.Join(leads, "|") != strings.Join(want, "|") || strings.Count(list, "<li>") != len(want) {
+		t.Errorf("steps led by %q, want %q", leads, want)
+	}
+	for _, want := range []string{
+		`<pre class="snippet" id="help-snippet">spec:`,
+		`<button type="button" class="btn btn-link" data-copy="help-snippet" hidden>Copy</button>`,
+	} {
+		if !strings.Contains(list, want) {
+			t.Errorf("the Use step lacks %q:\n%s", want, list)
+		}
+	}
+}
+
 func TestHelpPageDocsURL(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)

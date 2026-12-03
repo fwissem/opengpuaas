@@ -81,6 +81,32 @@ func TestSignedOutShellsHaveNoMenu(t *testing.T) {
 	}
 }
 
+// The Signed out and Sign in again pages hold their body in one narrow card,
+// heading first.
+func TestSignedOutPagesAreANarrowCard(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	page := s.do(http.MethodGet, "/inventory", "alice")
+	signedOut := signOut(s, "alice", csrfCookie(page), signOutToken(t, "inventory", page.Body.String()), routeSignOut)
+	r := httptest.NewRequest(http.MethodGet, "/inventory", nil)
+	r.Header.Set(auth.DefaultTokenHeader, "refused-token")
+	r.AddCookie(&http.Cookie{Name: reloginCookie, Value: "1"})
+	for name, tt := range map[string]struct {
+		rec  *httptest.ResponseRecorder
+		last string
+	}{
+		"signed out":    {signedOut, `<a href="/oauth/sign_out">Continue</a>`},
+		"sign in again": {serve(newStrictServer(t), r), `<a href="/oauth/sign_out">Sign in again</a>`},
+	} {
+		body := mainContent(tt.rec.Body.String())
+		_, card, ok := strings.Cut(body, `<section class="card card-narrow">`)
+		card, _, _ = strings.Cut(card, "</section>")
+		if !ok || !strings.HasPrefix(strings.TrimSpace(card), `<div class="page-header">`) || !strings.Contains(card, tt.last) {
+			t.Errorf("%s: the body is not one narrow card:\n%s", name, body)
+		}
+	}
+}
+
 var flashAlert = regexp.MustCompile(`<div class="pf-v6-c-alert pf-m-inline pf-m-success"[^>]*data-toast[^>]*>`)
 
 func TestResultOfAnActionIsShownOnceAsAnAlert(t *testing.T) {
@@ -326,5 +352,27 @@ func TestAdminNavIsPatternFlyTabs(t *testing.T) {
 				t.Errorf("the Approvals tab carries %q", got)
 			}
 		})
+	}
+}
+
+// A Copy button (data-copy naming the element to copy) is hidden in the
+// markup: portal.js shows it only where the clipboard API exists, and copies
+// the text, never markup.
+func TestPortalScriptWiresTheCopyButtons(t *testing.T) {
+	t.Parallel()
+	src, err := fs.ReadFile(ui.Static(), "portal.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"querySelectorAll('button[data-copy]')",
+		"navigator.clipboard",
+		".hidden = false",
+		"addEventListener('click'",
+		"writeText(source.textContent)",
+	} {
+		if !strings.Contains(string(src), want) {
+			t.Errorf("portal.js lacks %q", want)
+		}
 	}
 }
