@@ -498,21 +498,12 @@ type poolAdmin struct {
 	Layouts []cardLayout
 }
 
-// layoutSlice is a device of a card's fixed layout: its size, and whether it
-// is free or held, and by which reservation (namespace/name) when one of
-// those the page read holds it.
-type layoutSlice struct {
-	Memory string
-	Free   bool
-	Holder string
-}
-
-// cardLayout is a card of the Pools page with its fixed layout, and the
-// reservations on it whose slice is no longer published.
+// cardLayout is a card of the Pools page with its fixed layout drawn as a
+// slice bar: its slices, and the reservations on it whose slice is no longer
+// published.
 type cardLayout struct {
 	Number int
-	Slices []layoutSlice
-	Gone   []layoutSlice
+	Bar    *cardBar
 }
 
 // goneReservation is a reservation whose device the driver no longer
@@ -542,28 +533,31 @@ func migMismatch(o *v1alpha1.GPUPool) string {
 	return ""
 }
 
-// cardLayouts are the fixed layouts of the cards: each device with a size,
-// free or held, the holder named from the reservations of pool that hold
-// it; and, on the card its status names, each reservation of the pool whose
-// device is no longer published.
-func cardLayouts(pool string, cards []CardView, reservations []v1alpha1.GPUReservation) []cardLayout {
+// cardLayouts are the fixed layouts of the cards of pool, in mode: the slice
+// bar of each card (sliceBar, the holder named from the reservations of pool
+// that hold a device) and, on the card its status names, each reservation of
+// the pool whose device is no longer published.
+func cardLayouts(pool string, mode inventory.Mode, cards []CardView, reservations []v1alpha1.GPUReservation) []cardLayout {
 	out := make([]cardLayout, 0, len(cards))
 	for _, c := range cards {
-		l := cardLayout{Number: c.Number}
-		if c.card != nil {
-			for _, m := range c.card.Members {
-				sl := layoutSlice{Memory: m.Memory.String(), Free: m.Free}
-				sl.Holder = sliceHolder(pool, c.Attribute, m.Name, m.Pool, reservations)
-				l.Slices = append(l.Slices, sl)
-			}
+		if c.card == nil {
+			out = append(out, cardLayout{Number: c.Number})
+			continue
 		}
+		segs := sliceBar(c.card, mode, holderWords(pool, c.Attribute, reservations))
+		total := cardTotal(c.card)
 		for i := range reservations {
 			a := &reservations[i]
 			if a.Spec.Pool == pool && c.Attribute != "" && a.Status.Card == c.Attribute && devicePublishedFalse(a) {
-				l.Gone = append(l.Gone, layoutSlice{Memory: sliceText(a), Holder: a.Namespace + "/" + a.Name})
+				var memory resource.Quantity
+				if a.Spec.Memory != nil {
+					memory = *a.Spec.Memory
+				}
+				segs = append(segs, barSegment{Size: sliceText(a) + ", no longer published", Text: "held by " + a.Namespace + "/" + a.Name,
+					State: "gone", Units: units(memory, total)})
 			}
 		}
-		out = append(out, l)
+		out = append(out, cardLayout{Number: c.Number, Bar: newCardBar(c.Number, c.card, mode, segs)})
 	}
 	return out
 }
@@ -693,7 +687,7 @@ func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alph
 		row.StaticMIG = pv.migMode == inventory.ModeStatic
 		row.FixedLayout = row.StaticMIG || pv.migMode == inventory.ModeNone
 		if row.FixedLayout {
-			row.Layouts = cardLayouts(pv.Name, pv.Cards, reservations)
+			row.Layouts = cardLayouts(pv.Name, pv.migMode, pv.Cards, reservations)
 		}
 		for i := range reservations {
 			a := &reservations[i]

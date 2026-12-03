@@ -78,11 +78,17 @@ func TestReadableNamesShownRawReachable(t *testing.T) {
 	// The inventory: the readable pool name and card numbers, the raw pool
 	// name and card uuid in the page, the API keeping name and the card
 	// attribute and adding readableName and number.
-	inv := waitPage("/inventory", "the inventory page names pool "+poolA, "SIM-A-80GB 80 GB", "Card #1")
+	// The reserved slice is in the card's slice bar as "20Gi in use", never
+	// with who holds it.
+	inv := waitPage("/inventory", "the inventory page names pool "+poolA+" and shows the slice in use",
+		"SIM-A-80GB 80 GB", "Card #1", `<ul class="slicebar"`, "<strong>20Gi</strong> in use")
 	for _, raw := range []string{poolA, card} {
 		if !strings.Contains(inv, raw) {
 			t.Errorf("the inventory page lost the raw name %s", raw)
 		}
+	}
+	if strings.Contains(inv, mine+"/"+ga.Name) {
+		t.Errorf("the inventory page names the holder %s/%s", mine, ga.Name)
 	}
 	var api struct {
 		Pools []struct {

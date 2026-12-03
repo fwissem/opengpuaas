@@ -151,6 +151,9 @@ type CardView struct {
 	members []cardMember
 	// card is the inventory card, for naming holders on that page only.
 	card *inventory.Card
+	// Bar is the card's slice bar on the Inventory page: sizes and states,
+	// never who holds a slice; nil for a mixed pool. Not part of the API.
+	Bar *cardBar `json:"-"`
 }
 
 // cardMember is a device of a card: its driver's resource pool and name.
@@ -313,6 +316,9 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 	view := &InventoryView{GeneratedAt: i.now(), MarkingKnown: poolsKnown, Pools: []PoolView{}, held: heldBy(assignments.Items, cardMemory),
 		quotaHeld: quotaHeldBy(assignments.Items, cardMemory), poolsKnown: poolsKnown}
 	invs := make(map[string]*inventory.Pool, len(i.pools))
+	// inUse is, by pool, the slice bar's held func: the devices the
+	// reservations hold, as claimsOf names them.
+	inUse := make(map[string]func(pool, device string) string, len(i.pools))
 	problems := map[string]string{}
 	for _, name := range i.pools {
 		var class resourcev1.DeviceClass
@@ -326,22 +332,29 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		driver := controller.DriverName(&class)
 		opts := i.opts
 		opts.FullCardOnly = pools.CardSet(reserved[name])
-		pool, err := inventory.Build(ctx, &class, driver, slicesList.Items, i.claimsOf(name, driver, slicesList.Items, assignments.Items), opts)
+		claims := i.claimsOf(name, driver, slicesList.Items, assignments.Items)
+		pool, err := inventory.Build(ctx, &class, driver, slicesList.Items, claims, opts)
 		if err != nil {
 			i.log.Warn("inventory of a pool failed", "pool", name, "error", err)
 			problems[name] = "The pool's device class cannot be evaluated."
 			continue
 		}
 		invs[name] = pool
+		inUse[name] = inUseWords(claims)
 	}
 	view.catalog = pools.NewCatalog(i.pools, gpuPools.Items, invs, pools.CatalogOptions{NewPoolsDefault: newDefault, Levels: levels})
 	for _, name := range i.pools {
 		p, _ := view.catalog.Pool(name)
 		if p.Inventory == nil {
 			view.Pools = append(view.Pools, problemPool(p, problems[name]))
-		} else {
-			view.Pools = append(view.Pools, poolView(p))
+			continue
 		}
+		pv := poolView(p)
+		for k := range pv.Cards {
+			c := &pv.Cards[k]
+			c.Bar = newCardBar(c.Number, c.card, pv.migMode, sliceBar(c.card, pv.migMode, inUse[name]))
+		}
+		view.Pools = append(view.Pools, pv)
 	}
 	for j := range view.Pools {
 		for k := range gpuPools.Items {
@@ -501,15 +514,7 @@ func cardView(c *inventory.Card) CardView {
 		}
 		v.members = append(v.members, cardMember{pool: m.Pool, name: m.Name})
 	}
-	// The largest free device, held-back ones included: this is about the
-	// card's fragmentation, not about what may be placed on it.
-	var largest resource.Quantity
-	for _, s := range c.Sizes {
-		if s.Free+s.Held > 0 && s.Memory.Cmp(largest) > 0 {
-			largest = s.Memory
-		}
-	}
-	if !largest.IsZero() {
+	if largest := largestFree(c); !largest.IsZero() {
 		v.LargestFree = largest.String()
 	}
 	// Memory figures come from the inventory's capacity layout.
