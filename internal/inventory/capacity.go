@@ -57,6 +57,7 @@ func Detect(slices []resourcev1.ResourceSlice, driver string, opts Options) (Mod
 func detect(current []*resourcev1.ResourceSlice, driver string, opts Options) Mode {
 	counters, mig := false, false
 	parents := map[string]bool{} // "<resource pool>/<parent>" of the MIG devices
+	cards := map[string]bool{}   // the bare parents: the static layout's MIG card IDs
 	var whole []sliceDevice
 	for _, s := range current {
 		counters = counters || len(s.Spec.SharedCounters) > 0
@@ -71,6 +72,7 @@ func detect(current []*resourcev1.ResourceSlice, driver string, opts Options) Mo
 				mig = true
 				if p, _ := attribute(d.Attributes, driver, opts.parentAttribute()); p != "" {
 					parents[s.Spec.Pool.Name+"/"+p] = true
+					cards[p] = true
 				}
 			case typeWhole:
 				whole = append(whole, sliceDevice{pool: s.Spec.Pool.Name, dev: d})
@@ -86,8 +88,13 @@ func detect(current []*resourcev1.ResourceSlice, driver string, opts Options) Mo
 		return ModeNone
 	}
 	// The parent holds the card's own identity (NVIDIA: its uuid), whatever
-	// the attribute of the whole device that carries it.
+	// the attribute of the whole device that carries it. A whole device the
+	// static layout would put on a MIG card (its card attribute, compared as
+	// staticLayout.card does, whatever the resource pool) is the same case.
 	for _, w := range whole {
+		if id, ok := attribute(w.dev.Attributes, driver, opts.CardAttribute); ok && cards[id] {
+			return ModeMixed
+		}
 		for _, a := range w.dev.Attributes {
 			if a.StringValue != nil && parents[w.pool+"/"+*a.StringValue] {
 				return ModeMixed

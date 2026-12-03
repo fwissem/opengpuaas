@@ -115,14 +115,20 @@ func TestConfigMIGAttributes(t *testing.T) {
 	if o := NewInventory(nil, c, nil, nil).opts; o.TypeAttribute != "kind" || o.ParentAttribute != "gpu.example.com/parent" {
 		t.Errorf("inventory options %+v, want the type and parent attributes", o)
 	}
-	for _, bad := range []func(*Config){
-		func(c *Config) { c.TypeAttribute = "x == x" },
-		func(c *Config) { c.ParentAttribute = "a/b/c" },
+	for _, tt := range []struct {
+		name string
+		bad  func(*Config)
+	}{
+		{name: "type attribute an expression", bad: func(c *Config) { c.TypeAttribute = "x == x" }},
+		{name: "parent attribute with two slashes", bad: func(c *Config) { c.ParentAttribute = "a/b/c" }},
 	} {
-		c := testConfig()
-		bad(&c)
-		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "attribute") {
-			t.Errorf("type %q, parent %q: %v, want refused", c.TypeAttribute, c.ParentAttribute, err)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c := testConfig()
+			tt.bad(&c)
+			if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "attribute") {
+				t.Errorf("type %q, parent %q: %v, want refused", c.TypeAttribute, c.ParentAttribute, err)
+			}
+		})
 	}
 }

@@ -108,9 +108,17 @@ func TestDetect(t *testing.T) {
 	}
 	incomplete := staticCards()
 	incomplete[0].Spec.Pool.ResourceSliceCount = 2
+	// A whole GPU in another resource pool of the driver whose card
+	// attribute, an integer, is a MIG card's parent: the static layout would
+	// put it on that MIG card.
+	intCard := wholeGPU("gpu-7", "80Gi", "")
+	intCard.Attributes["uuid"] = resourcev1.DeviceAttribute{IntValue: ptr.To(int64(7))}
+	elsewhere := staticSlice(intCard)
+	elsewhere[0].Name, elsewhere[0].Spec.Pool.Name = "elsewhere", "node-b"
 	for _, tt := range []struct {
 		name    string
 		slices  []resourcev1.ResourceSlice
+		opts    Options
 		want    Mode
 		wantErr bool
 	}{
@@ -125,10 +133,12 @@ func TestDetect(t *testing.T) {
 		{name: "a whole gpu beside its own mig devices",
 			slices: staticSlice(wholeGPU("gpu-0", "80Gi", "GPU-0"), nvidiaMIG("gpu-0-mig-0", "40Gi", "GPU-0")), want: ModeMixed},
 		{name: "a resource pool still being published", slices: incomplete, want: ModeUnknown, wantErr: true},
+		{name: "a whole gpu elsewhere whose card attribute is a mig card's parent",
+			slices: append(staticSlice(nvidiaMIG("gpu-0-mig-0", "40Gi", "7")), elsewhere...), opts: opts, want: ModeMixed},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := Detect(tt.slices, driver, Options{})
+			got, err := Detect(tt.slices, driver, tt.opts)
 			if (err != nil) != tt.wantErr || got != tt.want {
 				t.Errorf("Detect() = %q, %v; want %q, error %v", got, err, tt.want, tt.wantErr)
 			}

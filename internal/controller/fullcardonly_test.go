@@ -337,8 +337,20 @@ func TestUnknownAndReservedCards(t *testing.T) {
 // of a static pool, O6) is ignored; an unknown one is not counted here.
 func TestIgnoredCards(t *testing.T) {
 	pool := &inventory.Pool{Cards: []inventory.Card{{ID: "a", Attribute: "GPU-0"}, {ID: "b", Attribute: "GPU-1", FullCardOnly: true}}}
-	if got := ignoredCards(pool, []string{"GPU-0", "GPU-1", "GPU-404"}); !slices.Equal(got, []string{"GPU-0"}) {
-		t.Errorf("ignoredCards = %q, want GPU-0", got)
+	for _, tt := range []struct {
+		name string
+		id   string
+		want []string
+	}{
+		{name: "a card not reserved is ignored", id: "GPU-0", want: []string{"GPU-0"}},
+		{name: "a reserved card is not", id: "GPU-1"},
+		{name: "an unknown card is not counted here", id: "GPU-404"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ignoredCards(pool, []string{tt.id}); !slices.Equal(got, tt.want) {
+				t.Errorf("ignoredCards(%s) = %q, want %q", tt.id, got, tt.want)
+			}
+		})
 	}
 }
 

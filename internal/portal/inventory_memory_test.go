@@ -2,7 +2,7 @@ package portal
 
 import (
 	"context"
-	"fmt"
+	"slices"
 	"testing"
 
 	resourcev1 "k8s.io/api/resource/v1"
@@ -50,8 +50,9 @@ func TestPoolsPageStaticLayout(t *testing.T) {
 		t.Errorf("pool: name %q, fragmented cards %d, cards per node %d, whole-card memory %v; want M 80 GB, 0, 0, none",
 			v.ReadableName, v.FragmentedCards, v.perNode, v.cardMemory)
 	}
-	if got, want := fmt.Sprint(v.Sizes), "[{20Gi 2 1 0} {40Gi 1 1 0} {80Gi 1 1 0}]"; got != want {
-		t.Errorf("sizes %s, want %s", got, want)
+	wantSizes := []SizeView{{Memory: "20Gi", Total: 2, Free: 1}, {Memory: "40Gi", Total: 1, Free: 1}, {Memory: "80Gi", Total: 1, Free: 1}}
+	if !slices.Equal(v.Sizes, wantSizes) {
+		t.Errorf("sizes %+v, want %+v", v.Sizes, wantSizes)
 	}
 	type figures struct {
 		fullSize, total, free, used string
@@ -59,8 +60,8 @@ func TestPoolsPageStaticLayout(t *testing.T) {
 		fragmented, reserved        bool
 	}
 	want := map[string]figures{
-		"GPU-0": {"80Gi", "80Gi", "60Gi", "20Gi", 25, false, false},
-		"GPU-1": {"80Gi", "80Gi", "80Gi", "0", 0, false, false},
+		"GPU-0": {fullSize: "80Gi", total: "80Gi", free: "60Gi", used: "20Gi", percent: 25},
+		"GPU-1": {fullSize: "80Gi", total: "80Gi", free: "80Gi", used: "0"},
 	}
 	for _, c := range v.Cards {
 		got := figures{c.FullSize, c.TotalMemory, c.FreeMemory, c.UsedMemory, c.UsedPercent, c.Fragmented, c.FullCardOnly}

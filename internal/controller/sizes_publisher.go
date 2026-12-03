@@ -101,8 +101,8 @@ type SizesPublisher struct {
 	armGrace  func(d time.Duration, f func()) (stop func())
 	stopGrace func()
 	// unknownLogged is, by pool, the reserved card identities matching no
-	// card that were last logged, so the same list is not logged on every
-	// refresh.
+	// card that were last logged (and by "mig/<pool>" those naming a MIG
+	// card), so the same list is not logged on every refresh.
 	unknownLogged map[string]string
 	// poolsUnreadable is set while the GPUPools cannot be listed, so that
 	// the failure is logged once, not on every retry.
@@ -334,7 +334,7 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 		} else {
 			recordPool(pool)
 			recordFullCardOnly(name, reservedCards(pool))
-			p.logUnknownCards(ctx, pool, reserved[name])
+			p.logIgnoredCards(ctx, pool, reserved[name])
 		}
 	}
 	// The queue gauge follows the gate; this refresh corrects it after a
@@ -353,25 +353,32 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 	return p.syncGPUPools(ctx, gpuPools.Items, pools, protected)
 }
 
-// logUnknownCards logs at info level the reserved card identities of the
+// logIgnoredCards logs at info level the reserved card identities of the
 // pool that name no card of it, and those that name a MIG card of a static
-// pool (O6), which are ignored: once when the lists change, not on every
+// pool (O6), which are ignored: each list once when it changes, not on every
 // refresh.
-func (p *SizesPublisher) logUnknownCards(ctx context.Context, pool *inventory.Pool, listed []string) {
+func (p *SizesPublisher) logIgnoredCards(ctx context.Context, pool *inventory.Pool, listed []string) {
 	ids, migCards := unknownCards(pool, listed), ignoredCards(pool, listed)
-	unknown := strings.Join(ids, ",") + "|" + strings.Join(migCards, ",")
-	if p.unknownLogged[pool.Name] == unknown {
-		return
-	}
-	p.unknownLogged[pool.Name] = unknown
-	if len(ids) > 0 {
+	if p.changedSinceLogged(pool.Name, ids) && len(ids) > 0 {
 		logf.FromContext(ctx).Info("cards reserved for whole-card use that the pool does not have are ignored",
 			"pool", pool.Name, "field", "spec.wholeCardOnlyCards", "unknownCards", truncatedList(ids, maxLoggedIDs), "unknownCount", len(ids))
 	}
-	if len(migCards) > 0 {
+	// A pool name has no slash, so "mig/<pool>" is a key of its own.
+	if p.changedSinceLogged("mig/"+pool.Name, migCards) && len(migCards) > 0 {
 		logf.FromContext(ctx).Info("cards reserved for whole-card use that are MIG cards of static MIG are ignored: a MIG card cannot be taken whole",
 			"pool", pool.Name, "field", "spec.wholeCardOnlyCards", "migCards", truncatedList(migCards, maxLoggedIDs), "migCount", len(migCards))
 	}
+}
+
+// changedSinceLogged records ids under key and reports whether they differ
+// from what was recorded there last.
+func (p *SizesPublisher) changedSinceLogged(key string, ids []string) bool {
+	list := strings.Join(ids, ",")
+	if p.unknownLogged[key] == list {
+		return false
+	}
+	p.unknownLogged[key] = list
+	return true
 }
 
 // maxLoggedIDs bounds the identities one log line lists.

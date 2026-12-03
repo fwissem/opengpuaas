@@ -503,8 +503,8 @@ func TestRenderMIGAttributes(t *testing.T) {
 		typ, parent         string
 		wantTyp, wantParent string
 	}{
-		{"defaults", "", "", "type", "parentUUID"},
-		{"set", "kind", "gpu.example.com/parent", "kind", "gpu.example.com/parent"},
+		{name: "defaults", wantTyp: "type", wantParent: "parentUUID"},
+		{name: "set", typ: "kind", parent: "gpu.example.com/parent", wantTyp: "kind", wantParent: "gpu.example.com/parent"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			spec := customSpec()
