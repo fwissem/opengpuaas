@@ -98,6 +98,28 @@ func TestLedgerPrune(t *testing.T) {
 	}
 }
 
+// TestLedgerStartedAfter: the records whose first interval started after the
+// instant, ended or not (the churn limit's seed at a start).
+func TestLedgerStartedAfter(t *testing.T) {
+	var l Ledger
+	early := closedRecord("early", "ns-a", gi, 0, redAttrs(), t0.Add(-2*time.Hour), t0.Add(-time.Hour))
+	late := closedRecord("late", "ns-a", gi, 0, redAttrs(), t0.Add(-30*time.Minute), t0.Add(-20*time.Minute))
+	late.EndReason = v1alpha1.UsageEndDeleted
+	open := closedRecord("open", "ns-b", gi, 0, redAttrs(), t0.Add(-10*time.Minute), time.Time{})
+	l.Set(early)
+	l.Set(late)
+	l.Set(open)
+	l.Set(Record{UID: "empty", Namespace: "ns-a"})
+	got := map[types.UID]time.Time{}
+	for _, r := range l.StartedAfter(t0.Add(-time.Hour)) {
+		got[r.UID] = r.Intervals[0].Start
+	}
+	want := map[types.UID]time.Time{"late": late.Intervals[0].Start, "open": open.Intervals[0].Start}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("StartedAfter = %v, want %v", got, want)
+	}
+}
+
 func TestLedgerRebuildFails(t *testing.T) {
 	var l Ledger
 	if err := l.Rebuild(context.Background(), &failingStore{}, t0); err == nil || l.Ready() {

@@ -57,6 +57,21 @@ func (l *Ledger) Get(uid types.UID) (Record, bool) {
 	return clone(r), ok
 }
 
+// StartedAfter returns copies of the records whose first interval started
+// after t: the reservations that held a GPU since then (the churn limit's
+// seed at a start).
+func (l *Ledger) StartedAfter(t time.Time) []Record {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	var out []Record
+	for _, r := range l.records {
+		if len(r.Intervals) > 0 && r.Intervals[0].Start.After(t) {
+			out = append(out, clone(r))
+		}
+	}
+	return out
+}
+
 // Forget drops the record of uid, gone from the store.
 func (l *Ledger) Forget(uid types.UID) {
 	l.mu.Lock()
