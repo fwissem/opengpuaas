@@ -28,19 +28,28 @@ type Options struct {
 	// ProductAttribute holds the product name (Pool.Model). Empty: no model.
 	ProductAttribute string
 	// CardAttribute identifies the parent card of a device that consumes no
-	// counters. Empty, or missing on a device: the device is its own card.
+	// counters, but for a MIG device of static MIG (ParentAttribute). Empty,
+	// or missing on a device: the device is its own card.
 	CardAttribute string
 	// FullCardOnly are the cards reserved for whole-card use, by the value
 	// of the card attribute (Card.Attribute). Such a card offers only its
 	// full size (Card.FullSize) for placement: its free devices of any other
 	// size are held back (Size.Held) and not counted as free. Values that
-	// match no card are ignored.
+	// match no card are ignored, and so are MIG cards of static MIG, which
+	// cannot be taken whole.
 	FullCardOnly map[string]bool
 	// PositionAttribute is the device attribute that gives a device's
 	// position on its card (Device.Position), such as the simulated
 	// driver's partition index. Empty, or missing on a device: the device
 	// has no position.
 	PositionAttribute string
+	// TypeAttribute holds a device's type: "gpu" for a whole card, "mig"
+	// for a pre-cut MIG slice (static MIG, decision 26). Empty:
+	// DefaultTypeAttribute.
+	TypeAttribute string
+	// ParentAttribute names the card of a device of type "mig". Empty:
+	// DefaultParentAttribute.
+	ParentAttribute string
 }
 
 // Device is one device of the pool on its card, with what the choice of a
@@ -91,8 +100,11 @@ type Size struct {
 	HeldCards int
 }
 
-// Card is a physical card: a counter set of the driver or, for devices that
-// consume no counters, the value of the card attribute.
+// Card is a physical card: a counter set of the driver, the parent of a MIG
+// device of static MIG or, for other devices that consume no counters, the
+// value of the card attribute. A Card from Build is read-only: Whole and
+// Memory answer from what Build's layout computed. Only tests make one by
+// hand, which then answers by the dynamic rules.
 type Card struct {
 	// ID is "<resource pool>/<counter set>" for a counter set (counter set
 	// names are unique only within a resource pool), otherwise the card
@@ -119,8 +131,9 @@ type Card struct {
 	Sizes []Size
 	// FullSize is the card's whole-card size: the size of a device that
 	// consumes the whole counter set (all its counters, at what the set
-	// offers), else the card's largest size. Zero when the card has no
-	// device with a size.
+	// offers), else the card's largest size; on static MIG the whole
+	// device's size, else the sum of the card's slices. Zero when the card
+	// has no device with a size.
 	FullSize resource.Quantity
 	// FullCardOnly tells that the card is reserved for whole-card use
 	// (Options.FullCardOnly): it offers only FullSize for placement.
@@ -345,8 +358,7 @@ type Pool struct {
 	Sizes []Size
 	// Cards are the cards that hold the pool's devices, sorted by ID.
 	Cards []Card
-	// Mode is how the pool's driver publishes capacity. Not detected yet:
-	// always ModeUnknown (decision 26, step 8s-b).
+	// Mode is how the pool's driver publishes capacity (Detect).
 	Mode Mode
 	// layout is the capacity layout Build used; nil for a Pool not made by
 	// Build, which behaves as today (dynamic).
@@ -550,8 +562,12 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 		}
 	}
 
-	lay := dynamicLayout{driver: driver, opts: opts, counters: counters, totals: totals}
-	p := &Pool{Name: class.Name, Driver: driver, layout: lay}
+	mode := detect(current, driver, opts)
+	var lay layout = dynamicLayout{driver: driver, opts: opts, counters: counters, totals: totals}
+	if mode == ModeStatic {
+		lay = staticLayout{driver: driver, opts: opts}
+	}
+	p := &Pool{Name: class.Name, Driver: driver, Mode: mode, layout: lay}
 	sizes := map[string]*Size{}
 	cards := map[string]*Card{}
 	models := map[string]bool{}
@@ -618,7 +634,7 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 		slices.SortFunc(c.Members, func(a, b Device) int { return cmp.Compare(a.Name, b.Name) })
 		slices.SortFunc(c.Sizes, func(a, b Size) int { return a.Memory.Cmp(b.Memory) })
 		lay.finish(c)
-		if c.Attribute != "" && opts.FullCardOnly[c.Attribute] {
+		if c.Attribute != "" && opts.FullCardOnly[c.Attribute] && lay.marks(c) {
 			c.holdBack(sizes)
 		}
 		p.Cards = append(p.Cards, *c)
