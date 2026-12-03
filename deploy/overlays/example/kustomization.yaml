@@ -292,6 +292,14 @@ replacements:
 #       - op: replace
 #         path: /data/levelLabel
 #         value: gpu
+#       # The MIG mode: Static (the base's default, supported). Dynamic is a
+#       # Technology Preview, not for production (OpenShift 5.0 or Kubernetes
+#       # 1.36 or later and the driver's alpha DynamicMIG gate); it needs
+#       # migTechnologyPreviewAcknowledged "true". scripts/preflight.sh check 18
+#       # compares it with what the driver publishes.
+#       - op: replace
+#         path: /data/migMode
+#         value: Static
 #   # variables[0] controllerServiceAccount, [1] pools
 #   - target:
 #       kind: ValidatingAdmissionPolicy

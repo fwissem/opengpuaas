@@ -1,0 +1,45 @@
+# Dynamic MIG (decision 26, Technology Preview): each card is a counter set
+# with equal partitions and a full device, as the base published before the
+# switch to static MIG. MIG_LAYOUT empty, pool B one card, pool C's class the
+# full 80Gi devices. Needs the application's migMode Dynamic with the
+# acknowledgment (deploy/overlays/dev-dynamic), or its pools are held
+# (MIGModeMismatch). make sim-mode MODE=dynamic applies both, restarts the
+# three DaemonSets and waits for every GPUPool's status.migMode. Like the
+# static base it needs an image built with the patches: set images: in an
+# overlay that lists this one as a resource.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+patches:
+  - patch: |-
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: sim-driver-a-config
+      data:
+        MIG_LAYOUT: ""
+  - patch: |-
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: sim-driver-b-config
+      data:
+        NUM_DEVICES: "1"
+        MIG_LAYOUT: ""
+  - patch: |-
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: sim-driver-c-config
+      data:
+        MIG_LAYOUT: ""
+  # Pool C's class selects the full 80Gi devices only: the card's partitions
+  # are published but belong to no pool.
+  - target:
+      kind: DeviceClass
+      name: gpu-c.example.com
+    patch: |-
+      - op: replace
+        path: /spec/selectors/0/cel/expression
+        value: 'device.driver == "gpu-c.example.com" && device.attributes["gpu-c.example.com"].model == "SIM-C-80GB" && device.capacity["gpu-c.example.com"].memory == quantity("80Gi")'

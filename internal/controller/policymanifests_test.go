@@ -21,6 +21,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 	"github.com/fwissem/opengpuaas/internal/usage"
@@ -171,6 +172,9 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		usage.ParamIdleRelease:       "On",
 		usage.ParamIdleReleaseDelay:  "48h", // usage.DefaultReleaseDelay
 		billing.ParamRetentionMonths: "13",  // billing.DefaultRetentionMonths
+		// The MIG mode (decision 26): Static, the default, unacknowledged.
+		inventory.ParamMIGMode:                          string(inventory.ModeStatic),
+		inventory.ParamMIGTechnologyPreviewAcknowledged: "false",
 		// The service levels of the install: the level key and the three
 		// levels, each 72h by default and 720h at most.
 		teams.ParamLevelLabel: teams.DefaultLevelKey,

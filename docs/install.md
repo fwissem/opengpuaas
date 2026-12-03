@@ -28,7 +28,7 @@ Edit `kustomization.yaml` in the copy. The `resources` entry must point at the b
 | Project image | `images`, name `example.invalid/opengpuaas` | `newName` is your registry path, `digest` the digest of the built image. The controller and the portal use the same image. |
 | oauth-proxy image | `images`, name `example.invalid/oauth-proxy` | Default `registry.redhat.io/openshift4/ose-oauth-proxy-rhel9`. Pin the digest with `oc image info <image>:<tag>`. |
 | Allocation pod image | controller arg `--allocation-pod-image`, and variable 2 of policy `controller-restrictions-pods` | Nothing to set: the example overlay's `replacements` copy the project image above into both, so a site changes the one `images` entry. |
-| GPU node taints | controller arg `--allocation-pod-tolerations` (index 18), and variable 3 (`allocationPodTolerationKeys`) of policy `controller-restrictions-pods` | Needed when the GPU nodes are tainted (the NVIDIA GPU Operator's practice is `nvidia.com/gpu=present:NoSchedule`): the claim's device is on one node, so the allocation pod must be able to land there, or every assignment ends `Unschedulable`. Comma-separated taint keys in the argument, a CEL list of the same keys in the policy (`["nvidia.com/gpu"]`); each becomes an `Exists` toleration of every effect of the key, and the policy admits no other. Empty in `deploy/base`. Change both together, or the policy refuses the controller's pods. |
+| GPU node taints | controller arg `--allocation-pod-tolerations` (index 15), and variable 3 (`allocationPodTolerationKeys`) of policy `controller-restrictions-pods` | Needed when the GPU nodes are tainted (the NVIDIA GPU Operator's practice is `nvidia.com/gpu=present:NoSchedule`): the claim's device is on one node, so the allocation pod must be able to land there, or every assignment ends `Unschedulable`. Comma-separated taint keys in the argument, a CEL list of the same keys in the policy (`["nvidia.com/gpu"]`); each becomes an `Exists` toleration of every effect of the key, and the policy admits no other. Empty in `deploy/base`. Change both together, or the policy refuses the controller's pods. |
 | Namespace in the parameter binding | `spec.paramRef.namespace` of the `ValidatingAdmissionPolicyBinding` `gpureservation-policy` (`/spec/paramRef/namespace`) | Mandatory when the namespace is renamed. Kustomize does not rewrite it; with `parameterNotFoundAction: Deny` every GPUReservation create and update is then refused, the controller's finalizer removal included. |
 | Namespace in the parameter guard | match condition 0 (`is-the-policy-parameters`) of `policy-params-protection` (`/spec/matchConditions/0/expression`): `request.namespace == "opengpuaas" && request.name == "opengpuaas-policy-params"` | Mandatory when the namespace is renamed. Kustomize does not rewrite it; the parameter ConfigMap in the new namespace is then unguarded. |
 | Pools | controller arg `--pools` (index 3), portal arg `--pools` (index 10), ConfigMap key `pools`, and the pool lists of the policies `gpu-claim-write-protection`, `gpu-claim-template-write-protection`, `gpu-extended-resource-protection`, `controller-restrictions-claims` and `gpupool-write-protection` | DeviceClass names, comma-separated, in the same order everywhere. |
@@ -36,7 +36,6 @@ Edit `kustomization.yaml` in the copy. The `resources` entry must point at the b
 | Product and card attributes | controller and portal args `--product-attribute`, `--card-attribute` | `deploy/base` sets `model` and `uuid` (the simulated driver). For the NVIDIA driver use `productName` and `parentUUID`; these are the binaries' defaults, so the arguments may be dropped. |
 | Position attribute | controller arg `--position-attribute` | `deploy/base` sets `partition` (simulated driver). Keep `--position-preference=false` on real GPUs until verified. |
 | Team label key | ConfigMap key `teamLabel` of `opengpuaas-policy-params` (the example overlay's replacements copy it into the variable `teamLabel` of `controller-restrictions-pods`, `controller-restrictions-claims` and `gpureservation-team-policy`) | Default `opengpuaas.io/team`. A namespace without it, or with an empty value, gets no GPU. |
-| Maximum duration | controller and portal `--max-duration`, ConfigMap key `maxDuration` | Default 168h. |
 | Controller identity | ConfigMap key `controllerServiceAccount`, variable 0 of every policy that has one | Changes only if you rename the namespace or ServiceAccount (`system:serviceaccount:opengpuaas:opengpuaas-controller`). |
 | Portal identity | ConfigMap key `portalServiceAccount` | `system:serviceaccount:opengpuaas:opengpuaas-portal`. |
 | Route host | a patch adding `/spec/host` to the Route `opengpuaas` | Optional. Without it OpenShift generates a host under the ingress domain. Choose a host nobody has claimed (below). |
@@ -61,6 +60,53 @@ The result is for the current policy when the two numbers agree; `{}` means no w
 **Choose a route host nobody has claimed.** The host becomes the OAuth redirect URI. On OpenShift the oldest Route that claims a host keeps it (namespace ownership is strict by default): if any other Route, in any namespace, claimed the host first, the router refuses the portal's Route (`Admitted=False`, reason `HostAlreadyClaimed`) and sends the host's traffic, OAuth redirects and their codes included, to that other Route. Check before you choose (`oc get routes -A -o jsonpath='{range .items[*]}{.spec.host}{"\n"}{end}' | grep -x <host>` prints nothing for a free host), and prefer a name users cannot predict and claim in advance. `scripts/install.sh` writes the redirect URI and the public URL only once a router has admitted the portal's Route for its host, waiting up to 60 seconds, and stops without writing them when a router refuses it; the operator does the same (condition `RouteAdmitted`).
 
 **Serve the portal through routers with strict namespace ownership.** An IngressController with `spec.routeAdmission.namespaceOwnership: InterNamespaceAllowed` lets a Route in any other namespace claim the portal's host with a longer path, `/oauth/callback` for one, and receive the OAuth redirects and their codes. `scripts/install.sh` and the operator read the IngressController (namespace `openshift-ingress-operator`) of every router that admitted the portal's Route, and write no redirect URI and no public URL unless each leaves `namespaceOwnership` unset or `Strict` (reason `InterNamespaceAllowed`, or `RouterUnverified` when it cannot be read); when they refuse they clear any redirect URI written earlier. The preflight warns about IngressControllers that allow it.
+
+## Cut a static MIG layout
+
+Static MIG is the default and supported MIG mode (`OpenGPUaaS.spec.mig.mode: Static`, policy parameter `migMode: Static`). Each card's layout is cut by a cluster administrator outside OpenGPUaaS, with NVIDIA's own tools; the driver publishes every slice as it finds it when it starts, and OpenGPUaaS offers exactly those slices. OpenGPUaaS never cuts, re-cuts or deletes a slice and generates no command or configuration for it: the commands below are NVIDIA's, shown as examples you adapt and type yourself. The Pools page of the Admin view shows each card's layout read-only.
+
+Dynamic MIG, where the driver cuts slices on demand, is a Technology Preview: "Dynamic MIG: Technology Preview, not for production; needs OpenShift 5.0 or Kubernetes 1.36 or later and the driver's alpha DynamicMIG gate". It is set with `spec.mig.mode: Dynamic` and `spec.mig.technologyPreviewAcknowledged: true`; the preflight refuses it below OpenShift 5.0 or Kubernetes 1.36. The two modes cannot be mixed on one cluster: with the driver's `DynamicMIG` gate on, the driver deletes the partitions it did not create.
+
+**Points to know on an A100** (to re-check on each card model):
+
+- *MIG mode is on before the driver starts.* Switching a GPU into MIG mode resets it, so no process may use the GPU, and on some systems it takes a node reboot. A card not in MIG mode is published as one whole GPU (type `gpu`) and belongs in a whole-card pool; a card in MIG mode offers only its slices, never the card whole, even when it is cut as one slice.
+- *Restart the driver's GPU plugin after every change.* The driver reads the layout when it starts and publishes it once. Until the plugin restarts, the published slices are the old ones.
+- *Which profiles fit together.* An A100 80GB has seven compute slices and eight memory slices; each profile takes a fixed share at fixed positions. Examples that fit on one card: seven `1g.10gb`; three `2g.20gb` and one `1g.10gb`; one `4g.40gb` and one `3g.40gb`; two `3g.40gb`; one `7g.80gb`. `nvidia-smi mig -lgip` lists the profiles and how many fit, `nvidia-smi mig -lgipp` the positions each may take. Cut the larger instances first.
+- *A slice in use.* Changing a card's layout removes the slices a running workload uses. A reservation whose slice is no longer published after the restart is flagged (`DevicePublished=False`): it is kept and counted until its owner or an administrator deletes it, and it cannot be renewed. Tell the users of that card first, or wait until its reservations end.
+
+**With the GPU Operator's MIG Manager.** Label the node with the layout to apply; MIG Manager switches MIG mode, resets the GPUs and cuts the slices (the layouts are those of its `mig-parted` configuration, for example `all-1g.10gb`, `all-3g.40gb` or `all-balanced`):
+
+```sh
+oc label node <gpu-node> nvidia.com/mig.config=all-3g.40gb --overwrite
+oc get node <gpu-node> -o jsonpath='{.metadata.labels.nvidia\.com/mig\.config\.state}{"\n"}'   # success when done
+```
+
+The layouts MIG Manager offers, and how it runs beside the DRA driver, depend on the GPU Operator's version: check its documentation. These steps are not yet verified on real hardware; the real-GPU test (step 9) confirms two points in particular: the names of MIG Manager and of the driver's kubelet-plugin DaemonSet, and the A100 profile combinations listed above.
+
+**By hand with `nvidia-smi`**, on the node (for example from a debug pod of the GPU Operator's driver container), for GPU 0:
+
+```sh
+nvidia-smi -i 0 -mig 1                          # MIG mode on (resets the GPU)
+nvidia-smi mig -i 0 -lgip                       # the profiles and how many fit
+nvidia-smi mig -i 0 -dci && nvidia-smi mig -i 0 -dgi   # remove the current instances (none may be in use)
+nvidia-smi mig -i 0 -cgi 3g.40gb,3g.40gb -C     # two 3g.40gb GPU instances, each with its compute instance
+nvidia-smi mig -i 0 -lgi                        # check the layout
+```
+
+Then restart the driver's GPU plugin, so that it publishes the new layout:
+
+```sh
+oc -n <driver namespace> rollout restart daemonset/<the driver's kubelet plugin DaemonSet>
+oc -n <driver namespace> rollout status daemonset/<the driver's kubelet plugin DaemonSet>
+```
+
+**Check what OpenGPUaaS sees.** Each pool publishes the detected mode and the sizes that are cut; the Pools page shows each card's slices:
+
+```sh
+oc get gpupools -o custom-columns=POOL:.metadata.name,MODE:.status.migMode,SIZES:.status.sizes
+```
+
+A pool whose driver publishes dynamic MIG on a cluster set to Static (or the reverse) carries the condition `MIGModeMismatch` and takes no new reservation until the setting or the driver is aligned; nothing running is stopped.
 
 ## Preflight
 

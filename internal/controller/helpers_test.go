@@ -2,6 +2,11 @@ package controller
 
 import (
 	"encoding/json"
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +21,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 func TestClaimAndPodNames(t *testing.T) {
@@ -459,7 +465,9 @@ func TestConfigValidatePools(t *testing.T) {
 
 // TestConfigValidateActivity: the activity source is none by default, with a
 // 60s interval and the NVIDIA identity attributes; simulated needs the
-// application namespace (that of --policy-params); 8a knows no other source.
+// application namespace (that of --policy-params); prometheus takes the
+// default querier and namespace, and refuses a namespace that is not a DNS
+// label (it enters the queries) and plain HTTP off loopback.
 func TestConfigValidateActivity(t *testing.T) {
 	valid := func() Config {
 		return Config{Pools: []string{"a"}, AllocationPodImage: "img",
@@ -478,8 +486,22 @@ func TestConfigValidateActivity(t *testing.T) {
 	if err := sim.Validate(); err != nil {
 		t.Errorf("simulated: %v", err)
 	}
+	// Prometheus (8c): the default querier and GPU operator namespace.
+	prom := valid()
+	prom.Activity = ActivityConfig{Source: ActivityPrometheus}
+	if err := prom.Validate(); err != nil {
+		t.Errorf("prometheus: %v", err)
+	}
+	if a := prom.Activity; a.URL != usage.DefaultPrometheusURL || a.Namespace != usage.DefaultPrometheusNamespace {
+		t.Errorf("prometheus defaults = %+v", a)
+	}
 	for name, mutate := range map[string]func(*Config){
-		"prometheus is 8c":        func(c *Config) { c.Activity.Source = "prometheus" },
+		"prometheus, bad namespace": func(c *Config) {
+			c.Activity = ActivityConfig{Source: ActivityPrometheus, Namespace: `gpu"} or vector(1)`}
+		},
+		"prometheus, plain http": func(c *Config) {
+			c.Activity = ActivityConfig{Source: ActivityPrometheus, URL: "http://thanos-querier:9091"}
+		},
 		"unknown source":          func(c *Config) { c.Activity.Source = "dcgm" },
 		"interval under 10s":      func(c *Config) { c.Activity.Interval = 9 * time.Second },
 		"interval over 10m":       func(c *Config) { c.Activity.Interval = 11 * time.Minute },
@@ -492,6 +514,44 @@ func TestConfigValidateActivity(t *testing.T) {
 		if err := c.Validate(); err == nil {
 			t.Errorf("%s: no error", name)
 		}
+	}
+}
+
+// TestNewActivitySource: the branch of SetupWithManager that builds the
+// source. Prometheus with a CA file that cannot be read fails the set-up
+// (the controller does not start); with a readable CA it builds the
+// Prometheus source; simulated builds the ConfigMap source; none builds
+// nothing.
+func TestNewActivitySource(t *testing.T) {
+	params := types.NamespacedName{Namespace: "opengpuaas", Name: "params"}
+	prom := ActivityConfig{Source: ActivityPrometheus, URL: usage.DefaultPrometheusURL, Namespace: usage.DefaultPrometheusNamespace}
+
+	bad := prom
+	bad.CAFile = filepath.Join(t.TempDir(), "absent.crt")
+	if src, err := newActivitySource(bad, nil, params); err == nil {
+		t.Errorf("prometheus with an absent CA file: %T, no error", src)
+	}
+
+	good := prom
+	good.CAFile = filepath.Join(t.TempDir(), "ca.crt")
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	srv.Close()
+	if err := os.WriteFile(good.CAFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if src, err := newActivitySource(good, nil, params); err != nil {
+		t.Errorf("prometheus: %v", err)
+	} else if _, ok := src.(*usage.Prometheus); !ok {
+		t.Errorf("prometheus built a %T", src)
+	}
+
+	if src, err := newActivitySource(ActivityConfig{Source: ActivitySimulated}, nil, params); err != nil {
+		t.Errorf("simulated: %v", err)
+	} else if _, ok := src.(*usage.Simulated); !ok {
+		t.Errorf("simulated built a %T", src)
+	}
+	if src, err := newActivitySource(ActivityConfig{Source: ActivityNone}, nil, params); src != nil || err != nil {
+		t.Errorf("none built %T, %v; want nothing", src, err)
 	}
 }
 

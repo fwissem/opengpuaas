@@ -47,6 +47,20 @@ type Source interface {
 	Read(ctx context.Context, window time.Duration) (map[Device]Reading, error)
 }
 
+// The DCGM series both sources read, with the labels that name a device.
+// Names and units to confirm at step 9.
+const (
+	// metricEngineActive is the graphics engine activity, a 0-1 ratio, per
+	// GPU instance on MIG.
+	metricEngineActive = "DCGM_FI_PROF_GR_ENGINE_ACTIVE"
+	// metricGPUUtil is the GPU utilisation in percent, per whole GPU.
+	metricGPUUtil = "DCGM_FI_DEV_GPU_UTIL"
+	// metricFBUsed is the framebuffer used, in MiB.
+	metricFBUsed  = "DCGM_FI_DEV_FB_USED"
+	labelUUID     = "UUID"
+	labelInstance = "GPU_I_ID"
+)
+
 // ActivePercent is the peak activity in a window from which the GPU counts as
 // used. Memory alone (a model loaded, no compute) is not activity.
 const ActivePercent = 1.0
@@ -258,6 +272,23 @@ func addSaturating(a, b int64) int64 {
 		return math.MaxInt64
 	}
 	return a + b
+}
+
+// toReadings builds the readings of both sources from their values per
+// device: the peak and the mean activity in percent and the peak
+// framebuffer used in MiB. A device has a reading when it has a UUID and
+// both activity values, each a non-negative number (capped at 100); else it
+// is unknown. Its memory is 0 when absent, as bytes, saturating.
+func toReadings(peak, avg, fbMiB map[Device]float64, at time.Time) map[Device]Reading {
+	out := make(map[Device]Reading, len(peak))
+	for d, p := range peak {
+		a, ok := avg[d]
+		if !ok || d.UUID == "" || !finite(p) || !finite(a) || p < 0 || a < 0 {
+			continue
+		}
+		out[d] = Reading{At: at, PeakPercent: min(p, 100), AvgPercent: min(a, 100), PeakMemory: BytesOfMiB(fbMiB[d])}
+	}
+	return out
 }
 
 // BytesOfMiB converts a MiB figure to bytes: 0 for a negative or non-finite

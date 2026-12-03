@@ -20,6 +20,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 const (
@@ -145,7 +146,8 @@ type Config struct {
 // condition.
 type ActivityConfig struct {
 	// Source is ActivityNone (empty means none: no usage is measured, no
-	// status.usage and no Idle condition) or ActivitySimulated.
+	// status.usage and no Idle condition), ActivityPrometheus or
+	// ActivitySimulated.
 	Source string
 	// Interval is the time between two reads of the source, from
 	// MinActivityInterval to MaxActivityInterval. Zero means
@@ -156,12 +158,18 @@ type ActivityConfig struct {
 	// UUIDAttributes means parentUUID,uuid.
 	UUIDAttributes    []string
 	InstanceAttribute string
+	// URL, Namespace and CAFile are the Prometheus source's querier, the
+	// DCGM exporter's namespace and the CA of the querier's certificate
+	// (usage.PrometheusConfig). Empty URL and Namespace mean
+	// usage.DefaultPrometheusURL and usage.DefaultPrometheusNamespace.
+	URL, Namespace, CAFile string
 }
 
-// Activity sources (--activity-source). The Prometheus source comes later.
+// Activity sources (--activity-source).
 const (
-	ActivityNone      = "none"
-	ActivitySimulated = "simulated"
+	ActivityNone       = "none"
+	ActivityPrometheus = "prometheus"
+	ActivitySimulated  = "simulated"
 )
 
 // Bounds and defaults of the activity configuration.
@@ -183,12 +191,18 @@ func (a *ActivityConfig) validate(params types.NamespacedName) []error {
 	case "":
 		a.Source = ActivityNone
 	case ActivityNone:
+	case ActivityPrometheus:
+		a.URL = cmp.Or(a.URL, usage.DefaultPrometheusURL)
+		a.Namespace = cmp.Or(a.Namespace, usage.DefaultPrometheusNamespace)
+		if err := usage.ValidatePrometheus(a.URL, a.Namespace); err != nil {
+			errs = append(errs, err)
+		}
 	case ActivitySimulated:
 		if params.Namespace == "" {
 			errs = append(errs, errors.New("activity source simulated needs --policy-params, whose namespace holds its ConfigMap"))
 		}
 	default:
-		errs = append(errs, fmt.Errorf("activity source %q: want %s or %s", a.Source, ActivityNone, ActivitySimulated))
+		errs = append(errs, fmt.Errorf("activity source %q: want %s, %s or %s", a.Source, ActivityNone, ActivityPrometheus, ActivitySimulated))
 	}
 	if a.Interval == 0 {
 		a.Interval = DefaultActivityInterval

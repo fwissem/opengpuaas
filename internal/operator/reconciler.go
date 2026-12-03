@@ -212,6 +212,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 	res, err := r.install(ctx, &cr)
+	// The MIG mode and what the pools' drivers publish, from the GPUPools,
+	// refreshed on every reconcile (the resync included).
+	r.setMIGStatus(ctx, &cr)
 	cr.Status.ObservedGeneration = cr.Generation
 	return res, errors.Join(err, r.updateStatus(ctx, &cr))
 }
