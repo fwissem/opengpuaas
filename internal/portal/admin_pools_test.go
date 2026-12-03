@@ -972,8 +972,9 @@ func TestPoolsPageShowsFixedLayout(t *testing.T) {
 			},
 			absent: []string{"Dynamic MIG", "Whole cards (no MIG)", "MIGModeMismatch", "no longer published"},
 			strips: map[string][]string{
-				"1": {"<strong>20Gi</strong> held by team-a/one", "<strong>20Gi</strong> free", "<strong>40Gi</strong> free"},
-				"2": {"<strong>80Gi</strong> free"},
+				"1": {"<strong>20Gi</strong> held by team-a/one", "<strong>20Gi</strong> free", "<strong>40Gi</strong> free",
+					`<li class="seg seg-used seg-2"><strong>20Gi</strong> held by team-a/one</li>`, `<li class="seg seg-free seg-4"><strong>40Gi</strong> free</li>`},
+				"2": {"<strong>80Gi</strong> free", `<li class="seg seg-free seg-8"><strong>80Gi</strong> free</li>`},
 			},
 		},
 		{
@@ -988,13 +989,13 @@ func TestPoolsPageShowsFixedLayout(t *testing.T) {
 		{
 			name:   "dynamic: the badge, no fixed layout",
 			want:   []string{"Dynamic MIG: Technology Preview", `name="wholeCardOnly" value="GPU-0">`},
-			absent: []string{"Static MIG", fixedLine, "held by", "a MIG card is never taken whole", `class="strip"`},
+			absent: []string{"Static MIG", fixedLine, "held by", "a MIG card is never taken whole", `class="strip"`, `class="slicebar"`},
 		},
 		{
 			name:   "mixed: the badge, no fixed layout",
 			slices: append(staticSlices(false), partitionedCards(driverA, "node-x", "SIM-A-80GB", 1)...),
 			want:   []string{"Static and dynamic MIG at once"},
-			absent: []string{"Static MIG", "Dynamic MIG: Technology Preview", fixedLine, `class="strip"`},
+			absent: []string{"Static MIG", "Dynamic MIG: Technology Preview", fixedLine, `class="strip"`, `class="slicebar"`},
 		},
 		{
 			name:   "whole cards: one whole device per card, the marking open",
@@ -1025,8 +1026,11 @@ func TestPoolsPageShowsFixedLayout(t *testing.T) {
 					Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonDeviceNotPublished, Message: gone}}
 				s.kube.put(&ga)
 			},
-			want:   []string{gone},
-			strips: map[string][]string{"1": {"<strong>40Gi, no longer published</strong> held by team-a/gone"}},
+			want: []string{gone},
+			strips: map[string][]string{
+				"1": {"<strong>40Gi, no longer published</strong> held by team-a/gone",
+					`<li class="seg seg-gone seg-4"><strong>40Gi, no longer published</strong> held by team-a/gone</li>`},
+			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1071,9 +1075,12 @@ func TestPoolsPageShowsFixedLayout(t *testing.T) {
 	}
 }
 
-// stripOf is the strip of slices of card #card in a pool's section, "" when none.
+// stripOf is the slice bar of card #card in a pool's section, "" when none.
 func stripOf(section, card string) string {
-	_, after, ok := strings.Cut(section, `<ul class="strip" aria-label="Slices of card #`+card+`">`)
+	_, after, ok := strings.Cut(section, `<ul class="slicebar" aria-label="Card #`+card+`,`)
+	if !ok {
+		_, after, ok = strings.Cut(section, `<ul class="slicebar" aria-label="Card #`+card+`:`)
+	}
 	if !ok {
 		return ""
 	}
@@ -1088,14 +1095,27 @@ func TestStaticMIGOnTheUserPages(t *testing.T) {
 	s := newWriteServer(t)
 	s.invr.slices = append(staticSlices(false), partitionedCards(driverB, "node-b", modelB, 1)...)
 	s.invr.assignments = []v1alpha1.GPUReservation{assignment("one", "pool-a", "node-a", "s-0-0", v1alpha1.PhaseReserved)}
-	if body := s.do("GET", "/inventory", "alice").Body.String(); strings.Contains(body, "with split free memory") {
+	body := s.do("GET", "/inventory", "alice").Body.String()
+	if strings.Contains(body, "with split free memory") {
 		t.Error("a static layout is flagged as split")
+	}
+	// The static layout's slice bar: each slice, its state in words, and
+	// never who holds it.
+	if want := `<ul class="slicebar" aria-label="Card #1, 80Gi: 20Gi in use, 20Gi free, 40Gi free">` +
+		`<li class="seg seg-used seg-2"><strong>20Gi</strong> in use</li>` +
+		`<li class="seg seg-free seg-2"><strong>20Gi</strong> free</li>` +
+		`<li class="seg seg-free seg-4"><strong>40Gi</strong> free</li></ul>`; !strings.Contains(body, want) {
+		t.Errorf("the Inventory lacks the slice bar %q:\n%s", want, mainContent(body))
+	}
+	if strings.Contains(body, "team-a/one") {
+		t.Error("the Inventory names the holder of a slice")
 	}
 	rec := s.do("GET", "/api/v1/inventory", "alice")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/inventory: %d", rec.Code)
 	}
-	for _, bad := range []string{"Static", "migMode", "MIGMode", "mismatch"} {
+	// Neither the mode nor the slice bar is part of the API (json:"-").
+	for _, bad := range []string{"Static", "migMode", "MIGMode", "mismatch", "in use", "Segments", "seg-"} {
 		if strings.Contains(rec.Body.String(), bad) {
 			t.Errorf("the inventory JSON names %q:\n%s", bad, rec.Body.String())
 		}
