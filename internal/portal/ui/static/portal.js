@@ -62,22 +62,29 @@
   }
 
   // The detail panels: a click on the name (or anywhere on the row but its
-  // controls) opens or closes the row's panel in place. Without script the
-  // name links to the panel, which CSS shows while it is the target.
+  // controls) opens or closes the row's panel, the next row, in place.
+  // Without script the name links to the panel, which CSS shows while it is
+  // the target; the script adds aria-expanded and aria-controls.
   function panels() {
-    var toggles = document.querySelectorAll('a.toggle[aria-controls]');
+    var toggles = document.querySelectorAll('a.toggle');
     if (!toggles.length) return;
+    var target = '';
+    try {
+      target = decodeURIComponent(location.hash.slice(1));
+    } catch (e) {
+      // A malformed hash opens no panel; the toggles still work.
+    }
     document.documentElement.classList.add('js-panels');
-    var target = decodeURIComponent(location.hash.slice(1));
     toggles.forEach(function (link) {
-      var panel = document.getElementById(link.getAttribute('aria-controls'));
-      if (!panel) return;
+      var panel = link.closest('tr').nextElementSibling;
+      if (!panel || !panel.classList.contains('detail')) return;
+      link.setAttribute('aria-controls', panel.id);
       var set = function (open) {
         panel.classList.toggle('is-open', open);
         link.setAttribute('aria-expanded', open ? 'true' : 'false');
       };
       var flip = function () { set(!panel.classList.contains('is-open')); };
-      if (target === panel.id) set(true);
+      set(target === panel.id);
       link.addEventListener('click', function (e) { e.preventDefault(); flip(); });
       link.closest('tr').addEventListener('click', function (e) {
         if (!e.target.closest('a, button, input, label, select, details')) flip();

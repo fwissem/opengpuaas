@@ -887,16 +887,21 @@ func TestAdminDetailPanel(t *testing.T) {
 
 	row, panel := adminMainRow(t, body, "team-b/active"), adminPanel(t, body, "team-b/active")
 	// The fragment is percent-encoded; browsers decode it to find the panel.
-	if !strings.Contains(row, `<a class="toggle" href="#detail-team-b%2factive" aria-expanded="false" aria-controls="detail-team-b/active">team-b/active</a>`) {
+	// portal.js adds aria-expanded and aria-controls; without it the link is the state.
+	if !strings.Contains(row, `<a class="toggle" href="#detail-team-b%2factive">team-b/active</a>`) {
 		t.Errorf("the name does not open the panel: %s", row)
 	}
 	containsAll(t, "the panel", panel,
 		"<dt>Device and card</dt>", "<dt>Pods</dt><dd>2</dd>", "<dt>Peak / reserved</dt><dd>9.6 GB / 80 GB</dd>",
 		"<dt>GPU use (avg / peak)</dt><dd>6 % / 35 %</dd>", "2 h ago", stamp(now.Add(-2*time.Hour)),
 		"<dt>Suggested size</dt><dd>A 20 GB slice</dd>", "Reserved: claim is reserved &lt;b&gt;x&lt;/b&gt;",
-		stamp(now.Add(71*time.Hour)), "duration 72h", "<code>card-0-part-1</code>", "<code>GPU-0</code>", "<code>pool-a</code>",
+		"<dt>Duration</dt><dd>72h</dd>", "<code>card-0-part-1</code>", "<code>GPU-0</code>", "<code>pool-a</code>",
 		"<code>active-gpu</code>")
-	for _, moved := range []string{"card-0-part-1", "6 % / 35 %", "A 20 GB slice", "claim is reserved", "duration 72h"} {
+	// The end date stays in the row's Ends column, once.
+	if !strings.Contains(row, stamp(now.Add(71*time.Hour))) || strings.Contains(panel, stamp(now.Add(71*time.Hour))) {
+		t.Error("the end date is not in the row once")
+	}
+	for _, moved := range []string{"card-0-part-1", "6 % / 35 %", "A 20 GB slice", "claim is reserved", "<dt>Duration</dt>"} {
 		if strings.Contains(row, moved) {
 			t.Errorf("the row still holds %q", moved)
 		}
@@ -1052,7 +1057,8 @@ func TestAdminActionsMenu(t *testing.T) {
 			continue
 		}
 		if len(menus) != 1 {
-			t.Fatalf("%s: %d menus", anchor, len(menus))
+			t.Errorf("%s: %d menus", anchor, len(menus))
+			continue
 		}
 		if got := actions(menus[0], anchor); strings.Join(got, ",") != strings.Join(want, ",") {
 			t.Errorf("%s: actions %v, want %v", anchor, got, want)
@@ -1110,11 +1116,9 @@ func TestAdminTimes(t *testing.T) {
 // strings, except API, route and log names and the exceptions named here.
 func TestReservationsWording(t *testing.T) {
 	t.Parallel()
-	// Pages and messages another step renames (decision 33): the user
-	// manual replaces help.html (decision 31); the refusals of the user's
-	// writes follow with step 10h.
+	// The one page another step rewrites: the user manual replaces
+	// help.html (decision 31, step 10i).
 	exceptTemplates := map[string]bool{"help.html": true}
-	exceptGo := map[string]bool{"assign.go": true}
 	files, err := filepath.Glob("ui/templates/*.html")
 	if err != nil || len(files) == 0 {
 		t.Fatalf("templates: %v %v", files, err)
@@ -1135,7 +1139,7 @@ func TestReservationsWording(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range pkgs {
-		if strings.HasSuffix(name, "_test.go") || exceptGo[name] {
+		if strings.HasSuffix(name, "_test.go") {
 			continue
 		}
 		f, err := parser.ParseFile(fset, name, nil, 0)
@@ -1148,8 +1152,17 @@ func TestReservationsWording(t *testing.T) {
 			case *ast.Field:
 				skip[n.Tag] = true
 			case *ast.CallExpr:
-				// Log lines and wrapped errors: what an operator reads with the API's names.
-				if sel, ok := n.Fun.(*ast.SelectorExpr); ok && slices.Contains([]string{"Debug", "Info", "Warn", "Error", "Errorf", "New"}, sel.Sel.Name) {
+				// Log lines (x.log.Info, ...) and wrapped errors (fmt.Errorf,
+				// errors.New): what an operator reads with the API's names.
+				sel, ok := n.Fun.(*ast.SelectorExpr)
+				if !ok {
+					break
+				}
+				logger, isLog := sel.X.(*ast.SelectorExpr)
+				pkg, isPkg := sel.X.(*ast.Ident)
+				logLine := isLog && logger.Sel.Name == "log" && slices.Contains([]string{"Debug", "Info", "Warn", "Error"}, sel.Sel.Name)
+				wrapped := isPkg && (pkg.Name == "fmt" && sel.Sel.Name == "Errorf" || pkg.Name == "errors" && sel.Sel.Name == "New")
+				if logLine || wrapped {
 					for _, a := range n.Args {
 						if lit, ok := a.(*ast.BasicLit); ok {
 							skip[lit] = true
@@ -1158,7 +1171,8 @@ func TestReservationsWording(t *testing.T) {
 				}
 			case *ast.BasicLit:
 				s, err := strconv.Unquote(n.Value)
-				routeOrName := strings.HasPrefix(s, "/") || !strings.Contains(s, " ")
+				// A route, or an API or JSON name ("assignments", "assignmentsHidden").
+				routeOrName := strings.HasPrefix(s, "/") || regexp.MustCompile(`^[a-z][A-Za-z]*$`).MatchString(s)
 				if n.Kind == token.STRING && err == nil && !skip[n] && !routeOrName && strings.Contains(strings.ToLower(s), "assignment") {
 					t.Errorf("%s: %q", fset.Position(n.Pos()), s)
 				}

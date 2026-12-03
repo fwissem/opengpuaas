@@ -33,25 +33,24 @@
     <tbody>
     {{range .Assignments}}{{/* 200 rows at most: the row markup is kept unindented so the page stays small. */}}
 <tr id="{{.Anchor}}">
-<th scope="row"><a class="toggle" href="#detail-{{.Anchor}}" aria-expanded="false" aria-controls="detail-{{.Anchor}}">{{.Namespace}}/{{.Name}}</a></th>
+<th scope="row"><a class="toggle" href="#detail-{{.Anchor}}">{{.Anchor}}</a></th>
 <td class="nowrap">{{if .Requester}}{{.Requester}}{{else}}<span class="muted">-</span>{{end}}</td>
 <td class="nowrap">{{.PoolSlice}}</td>
 <td class="status-cell"><span class="status status-{{.StatusIcon}}"><span class="label{{with .StatusClass}} {{.}}{{end}}">{{.Status}}</span></span>{{if .EndsIn}} <span class="label{{if .EndsSoon}} label-yellow{{end}}">Ends in {{.EndsIn}}</span>{{end}}{{with .Problem}} <span class="label label-orange">{{.}}</span>{{end}}</td>
 <td class="usage-cell">{{with .Usage}}<span class="label{{with .StateClass}} {{.}}{{end}}">{{.StateWord}}{{with .StateAt}} {{template "localtime" .}}{{end}}</span>{{with .PeakOfReserved}} <span class="nowrap">{{.}}</span>{{end}}{{else}}<span class="muted">Not measured</span>{{end}}</td>
 <td class="nowrap">{{if .Lifetime}}never{{else if .ExpiresAt}}{{template "localtime" .ExpiresAt}}{{else}}<span class="muted">not set yet</span>{{end}}</td>
-<td>{{if or .CanRenew .CanRelease .CanMakeLifetime .Decide}}<details class="kebab"><summary class="pf-v6-c-menu-toggle pf-m-plain" aria-label="Actions for {{.Namespace}}/{{.Name}}"><span aria-hidden="true">&#8942;</span></summary>
+<td>{{if or .CanRenew .CanRelease .CanMakeLifetime .Decide}}<details class="kebab"><summary class="pf-v6-c-menu-toggle" aria-label="Actions"><span aria-hidden="true">&#8942;</span></summary>
 <div class="kebab-menu"><ul>
 {{if .CanRenew}}<li><form method="post" action="/admin/assignments/{{.Namespace}}/{{.Name}}/renew" class="inline-form">
 <input type="hidden" name="{{$field}}" value="{{$csrf}}">
 <input type="hidden" name="uid" value="{{.UID}}">
 <input type="hidden" name="generation" value="{{.Generation}}">
-<label for="renew-{{.Anchor}}">Duration from creation</label>
-<input type="text" id="renew-{{.Anchor}}" name="duration" value="{{.RenewDefault}}" size="6" maxlength="32" required>
+<label>Duration from creation <input type="text" name="duration" value="{{.RenewDefault}}" size="6" maxlength="32" required></label>
 <button type="submit" class="btn btn-secondary">Renew</button>
 </form></li>{{end}}
-{{if .CanMakeLifetime}}<li><a class="pf-v6-c-menu__item" href="/admin/assignments/{{.Namespace}}/{{.Name}}/lifetime?uid={{.UID}}">Make Lifetime...</a></li>{{end}}
-{{if .Decide}}<li><a class="pf-v6-c-menu__item" href="/admin/approvals#req-{{.Namespace}}-{{.Name}}">Approve or refuse...</a></li>{{end}}
-{{if .CanRelease}}<li>{{if .Consumers}}<a class="pf-v6-c-menu__item danger" href="/admin/assignments/{{.Namespace}}/{{.Name}}/delete?uid={{.UID}}">Delete...</a>{{else}}<form method="post" action="/admin/assignments/{{.Namespace}}/{{.Name}}/delete" class="inline-form">
+{{if .CanMakeLifetime}}<li><a href="/admin/assignments/{{.Namespace}}/{{.Name}}/lifetime?uid={{.UID}}">Make Lifetime...</a></li>{{end}}
+{{if .Decide}}<li><a href="/admin/approvals#req-{{.Namespace}}-{{.Name}}">Approve or refuse...</a></li>{{end}}
+{{if .CanRelease}}<li>{{if .Consumers}}<a class="danger" href="/admin/assignments/{{.Namespace}}/{{.Name}}/delete?uid={{.UID}}">Delete...</a>{{else}}<form method="post" action="/admin/assignments/{{.Namespace}}/{{.Name}}/delete" class="inline-form">
 <input type="hidden" name="{{$field}}" value="{{$csrf}}">
 <input type="hidden" name="uid" value="{{.UID}}">
 <button type="submit" class="btn btn-danger">Delete</button>
@@ -67,8 +66,8 @@
 <dt>GPU use (avg / peak)</dt><dd>{{or .UseShort "-"}}</dd>
 <dt>Last activity</dt><dd>{{with .LastActivity}}{{template "localtime" .}}, {{end}}{{.Ago}}</dd>
 <dt>Usage state</dt><dd>{{.StateWord}}{{with .StateAt}} {{template "localtime" .}}{{end}}{{with .StateNote}}; {{.}}{{end}}</dd>
-<dt>Suggested size</dt><dd>{{.Suggested}}</dd>{{else}}<dt>Usage</dt><dd><span class="muted">Not measured</span></dd>{{end}}
-<dt>Ends</dt><dd>{{if .Lifetime}}never expires{{else if .ExpiresAt}}{{template "localtime" .ExpiresAt}}{{else}}<span class="muted">not set yet</span>{{end}}{{with .Duration}}, duration {{.}}{{end}}</dd>
+<dt>Suggested size</dt><dd>{{.Suggested}}</dd>{{end}}
+{{with .Duration}}<dt>Duration</dt><dd>{{.}}</dd>{{end}}
 {{if .StopText}}<dt>Deleted on / pods stopped on</dt><dd>pods stopped on {{template "localtime" .DeleteAfter}}</dd>{{else if .DeleteText}}<dt>Deleted on / pods stopped on</dt><dd>{{template "localtime" .DeleteAfter}}</dd>{{end}}
 <dt>Team access</dt><dd>{{if .AccessWithdrawn}}<span class="label label-orange">{{.AccessWithdrawn}}, until {{if .ExpiresAt}}{{template "localtime" .ExpiresAt}}{{else}}its expiry{{end}}</span>
 {{if eq .AccessReason "TeamDisabled"}}<p>To give it back, an administrator switches the GPUTeam of team {{.Team}} on.</p>{{else if and $key .Team (or (eq .AccessReason "NoTeamLabel") (eq .AccessReason "TeamChanged"))}}<p>To give it back, a cluster administrator runs:</p>

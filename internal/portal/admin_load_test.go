@@ -55,19 +55,22 @@ func TestAdminPageLoadBounded(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newAdminServer(t)
 			now := s.clk.Now()
+			// Realistic names: namespace/name of 42 characters.
+			nsName := func(i int) string { return fmt.Sprintf("load-research-team-%03d", i) }
+			gaName := func(j int) string { return fmt.Sprintf("training-job-a100-%02d", j) }
 			s.kube.mu.Lock()
 			for i := range tc.namespaces {
-				ns := fmt.Sprintf("load-%03d", i)
+				ns := nsName(i)
 				s.kube.namespaces[ns] = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: teamed(ns)}}
 			}
 			for i := range tc.events {
-				s.kube.events = append(s.kube.events, assignmentEvent(fmt.Sprintf("load-%03d", i%max(tc.namespaces, 1)), fmt.Sprintf("gpu-%02d", i%20),
+				s.kube.events = append(s.kube.events, assignmentEvent(nsName(i%max(tc.namespaces, 1)), gaName(i%20),
 					fmt.Sprintf("Reason%04d", i), strings.Repeat("m", 200), now.Add(-time.Duration(i)*time.Second)))
 			}
 			s.kube.mu.Unlock()
 			for i := range tc.namespaces {
 				for j := range tc.perNS {
-					s.kube.put(reservedAssignment(fmt.Sprintf("load-%03d", i), fmt.Sprintf("gpu-%02d", j), now.Add(-time.Hour), now.Add(5*time.Hour)))
+					s.kube.put(reservedAssignment(nsName(i), gaName(j), now.Add(-time.Hour), now.Add(5*time.Hour)))
 				}
 			}
 
