@@ -238,10 +238,15 @@ func (r *Record) close(i int, o Observation, now time.Time) bool {
 type Query struct {
 	Month       *Month
 	EndedBefore *Month
+	// NotEnded selects only the records without an end reason.
+	NotEnded bool
 }
 
 // matches tells whether r is selected.
 func (q Query) matches(r Record) bool {
+	if q.NotEnded && r.Ended() {
+		return false
+	}
 	if q.Month != nil && !slices.ContainsFunc(r.Intervals, func(iv Interval) bool {
 		return iv.Start.Before(q.Month.End()) && (iv.Open() || iv.End.After(q.Month.Start()))
 	}) {

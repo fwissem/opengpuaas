@@ -41,6 +41,31 @@ func TestMemoryPutAndGet(t *testing.T) {
 	}
 }
 
+func TestMemoryListNotEnded(t *testing.T) {
+	ctx := context.Background()
+	var m Memory
+	ended := closedRecord("ended", "ns-a", gi, 0, redAttrs(), t0, t0.Add(time.Hour))
+	ended.EndReason = v1alpha1.UsageEndDeleted
+	closed := closedRecord("closed", "ns-a", gi, 0, redAttrs(), t0, t0.Add(time.Hour))
+	closed.Intervals[0].CloseReason = v1alpha1.UsageCloseAllocationLost
+	for _, r := range []Record{ended, closed, opened(t)} {
+		if _, err := m.Put(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rs, err := m.List(ctx, Query{NotEnded: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var uids []string
+	for _, r := range rs {
+		uids = append(uids, string(r.UID))
+	}
+	if want := []string{"closed", "uid-1"}; !slices.Equal(uids, want) {
+		t.Errorf("records not ended = %v, want %v", uids, want)
+	}
+}
+
 func TestMemoryListAndDelete(t *testing.T) {
 	ctx := context.Background()
 	var m Memory
