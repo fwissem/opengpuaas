@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -916,6 +917,88 @@ func TestAssignAPIRefusalShown(t *testing.T) {
 		strings.Contains(rec.Body.String(), "connection refused") {
 		t.Fatalf("API down: %d %s", rec.Code, rec.Body.String())
 	}
+}
+
+// formControl matches each form, field, option and button of a page, with
+// the text of an option or a button: the markup the e2e regexes read.
+var formControl = regexp.MustCompile(`<form [^>]*>|<input [^>]*>|<select [^>]*>|<option [^>]*>[^<]*</option>|<button [^>]*>[^<]*</button>`)
+
+// csrfValue is the token of a form, different on every page.
+var csrfValue = regexp.MustCompile(`name="csrf_token" value="[^"]*"`)
+
+// TestAssignFormMarkupUnchanged (10e): the layout of the Assign page never
+// changes a form, a field, its attribute order, an option or a button text.
+// The wants are the markup of dev before 10e, byte for byte.
+func TestAssignFormMarkupUnchanged(t *testing.T) {
+	t.Parallel()
+	const (
+		get       = `<form method="get" action="/assign" class="form">`
+		namespace = `<select id="namespace" name="namespace">`
+		teamB     = `<option value="team-b" selected>team-b</option>`
+		radioA    = `<input type="radio" id="pool-pool-a" name="pool" value="pool-a" checked>`
+		radioB    = `<input type="radio" id="pool-pool-b" name="pool" value="pool-b">`
+		show      = `<button type="submit" class="btn btn-secondary">Show sizes</button>`
+		post      = `<form method="post" action="/assign" class="form">`
+		csrf      = `<input type="hidden" name="csrf_token" value="TOKEN">`
+		hiddenNS  = `<input type="hidden" name="namespace" value="team-b">`
+		hiddenA   = `<input type="hidden" name="pool" value="pool-a">`
+		size      = `<select id="size" name="size">`
+		size20    = `<option value="20Gi" selected>20Gi (3 of 8 free)</option>`
+		size80    = `<option value="80Gi">80Gi (0 of 2 free)</option>`
+		days      = `<input type="number" id="days" name="days" value="1" min="1" max="7" step="1" required>`
+		lifetime  = `<input type="checkbox" id="lifetime" name="lifetime" value="yes" aria-describedby="lifetime-note">`
+		name      = `<input type="text" id="name" name="name" value="" size="30" maxlength="63" pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?">`
+		assign    = `<button type="submit" class="btn btn-primary">Assign GPU</button>`
+	)
+	for _, tt := range []struct {
+		name  string
+		setup func(testServer)
+		path  string
+		want  []string
+	}{
+		{name: "sizes in days", path: "/assign?namespace=team-b&pool=pool-a",
+			want: []string{get, namespace, teamB, radioA, radioB, show, post, csrf, hiddenNS, hiddenA, size, size20, size80, days, lifetime, name, assign}},
+		{name: "pool switched off", path: "/assign?namespace=team-b", setup: func(s testServer) {
+			s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", false, "20Gi", "80Gi"), gpuPool("pool-b", true, "20Gi")}
+		}, want: []string{get, namespace, teamB,
+			`<input type="radio" id="pool-pool-b" name="pool" value="pool-b" checked>`,
+			`<input type="radio" id="pool-pool-a" name="pool" value="pool-a" disabled>`,
+			show, post, csrf, hiddenNS, `<input type="hidden" name="pool" value="pool-b">`, size,
+			`<option value="20Gi" selected>20Gi (3 of 4 free)</option>`, days, lifetime, name, assign}},
+		{name: "whole cards", path: "/assign?namespace=team-b&pool=pool-a", setup: func(s testServer) {
+			s.invr.assignments = nil
+			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Mode = v1alpha1.PoolModeWholeCard })
+		}, want: []string{get, namespace, teamB, radioA, radioB, show, post, csrf, hiddenNS, hiddenA,
+			`<select id="cards" name="cards">`, `<option value="1" selected>1 card</option>`, `<option value="2">2 cards</option>`,
+			days, lifetime, name, assign}},
+		{name: "duration under a day", path: "/assign?pool=pool-a", setup: func(s testServer) {
+			s.kube.namespaces["team-b"].Labels[teams.DefaultLevelKey] = "gold"
+		}, want: []string{get, namespace, teamB, radioA, radioB, show, post, csrf, hiddenNS, hiddenA, size, size20, size80,
+			`<input type="text" id="duration" name="duration" value="12h" size="10" maxlength="32" required>`, lifetime, name, assign}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			if tt.setup != nil {
+				tt.setup(s)
+			}
+			body := csrfValue.ReplaceAllString(mainContent(s.do("GET", tt.path, "alice").Body.String()), `name="csrf_token" value="TOKEN"`)
+			got := formControl.FindAllString(body, -1)
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("the form markup changed:\ngot  %q\nwant %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestAssignCardsInSequence (10e): the two forms are two cards, numbered in
+// the order they are filled.
+func TestAssignCardsInSequence(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	body := mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())
+	wantInOrder(t, "the Assign page", body,
+		`<h2>1. Namespace and pool</h2>`, `method="get" action="/assign"`, `<h2>2. Request</h2>`, `method="post" action="/assign"`)
 }
 
 func reservedAssignment(ns, name string, created, expires time.Time) *v1alpha1.GPUReservation {

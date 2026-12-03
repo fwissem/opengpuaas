@@ -307,3 +307,21 @@ input[type="number"] { width: 6em; }
 @media (max-width: 720px) {
   .table { display: block; overflow-x: auto; }
 }
+
+/* 10e: the Assign page */
+/* The pool radios drawn as PatternFly radios, the markup unchanged: the radio
+   in the start gutter, the title, then the quota or the reason as the
+   description line under it, the raw name last. */
+.form fieldset.pools .choice {
+  position: relative;
+  display: flex; flex-wrap: wrap; align-items: baseline;
+  gap: 0 var(--pf-t--global--spacer--sm);
+  margin: 0 0 var(--pf-t--global--spacer--md);
+  padding-inline-start: calc(1rem + var(--pf-t--global--spacer--gap--text-to-element--default));
+}
+.form fieldset.pools .choice > input { position: absolute; inset-inline-start: 0; inset-block-start: 0.2em; margin: 0; }
+.form fieldset.pools .choice > label { flex: 1 0 100%; min-width: 0; }
+.form fieldset.pools .choice > input:disabled + label { color: var(--pf-t--global--text--color--disabled); }
+.form fieldset.pools .choice > span { font-size: var(--pf-t--global--font--size--body--sm); }
+.form fieldset.pools .choice > span.muted { flex: 1 1 16rem; }
+.form fieldset.pools .choice > details { order: 1; flex: 1 0 100%; font-size: var(--pf-t--global--font--size--body--sm); }
