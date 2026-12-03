@@ -317,3 +317,116 @@ func TestPoolSharingSafe(t *testing.T) {
 		t.Errorf("an unlisted pool keeps SharingSafe: %+v", got)
 	}
 }
+
+// TestAppliedPricing: a spec entry is copied into status.appliedPricing the
+// first time it is seen, effective at the later of its date and that
+// sighting; before then an edit or a removal applies, after it the entry is
+// frozen and the condition says the edit is ignored.
+func TestAppliedPricing(t *testing.T) {
+	now := time.Date(2026, time.December, 3, 10, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) metav1.Time { return metav1.NewTime(now.Add(d)) }
+	pw := func(from metav1.Time, gb string) v1alpha1.PriceWeight {
+		return v1alpha1.PriceWeight{From: from, CostPerGBHour: gb}
+	}
+	applied := func(from metav1.Time, gb string, eff metav1.Time) v1alpha1.AppliedPriceWeight {
+		return v1alpha1.AppliedPriceWeight{PriceWeight: pw(from, gb), EffectiveFrom: eff}
+	}
+	for _, tc := range []struct {
+		name       string
+		spec       []v1alpha1.PriceWeight
+		stored     []v1alpha1.AppliedPriceWeight
+		want       []v1alpha1.AppliedPriceWeight
+		wantStatus metav1.ConditionStatus // "": no condition
+	}{
+		{name: "no pricing"},
+		{
+			name: "future entry takes effect at its date",
+			spec: []v1alpha1.PriceWeight{pw(at(24*time.Hour), "0.5")},
+			want: []v1alpha1.AppliedPriceWeight{applied(at(24*time.Hour), "0.5", at(24*time.Hour))}, wantStatus: metav1.ConditionTrue,
+		},
+		{
+			name: "backdated entry takes effect at first sighting",
+			spec: []v1alpha1.PriceWeight{pw(at(-48*time.Hour), "0.5")},
+			want: []v1alpha1.AppliedPriceWeight{applied(at(-48*time.Hour), "0.5", at(0))}, wantStatus: metav1.ConditionTrue,
+		},
+		{
+			name:   "an entry seen before keeps its first sighting",
+			spec:   []v1alpha1.PriceWeight{pw(at(-48*time.Hour), "0.5")},
+			stored: []v1alpha1.AppliedPriceWeight{applied(at(-48*time.Hour), "0.5", at(-time.Hour))},
+			want:   []v1alpha1.AppliedPriceWeight{applied(at(-48*time.Hour), "0.5", at(-time.Hour))}, wantStatus: metav1.ConditionTrue,
+		},
+		{
+			name:   "an entry not yet effective follows the spec",
+			spec:   []v1alpha1.PriceWeight{pw(at(24*time.Hour), "0.7")},
+			stored: []v1alpha1.AppliedPriceWeight{applied(at(24*time.Hour), "0.5", at(24*time.Hour))},
+			want:   []v1alpha1.AppliedPriceWeight{applied(at(24*time.Hour), "0.7", at(24*time.Hour))}, wantStatus: metav1.ConditionTrue,
+		},
+		{
+			name:   "an entry not yet effective is dropped with the spec",
+			stored: []v1alpha1.AppliedPriceWeight{applied(at(24*time.Hour), "0.5", at(24*time.Hour))},
+		},
+		{
+			name:   "an effective entry edited in the spec is ignored",
+			spec:   []v1alpha1.PriceWeight{pw(at(-48*time.Hour), "0.9"), pw(at(24*time.Hour), "1")},
+			stored: []v1alpha1.AppliedPriceWeight{applied(at(-48*time.Hour), "0.5", at(-time.Hour))},
+			want: []v1alpha1.AppliedPriceWeight{
+				applied(at(-48*time.Hour), "0.5", at(-time.Hour)),
+				applied(at(24*time.Hour), "1", at(24*time.Hour)),
+			},
+			wantStatus: metav1.ConditionFalse,
+		},
+		{
+			name:       "an effective entry removed from the spec stays",
+			stored:     []v1alpha1.AppliedPriceWeight{applied(at(-48*time.Hour), "0.5", at(-time.Hour))},
+			want:       []v1alpha1.AppliedPriceWeight{applied(at(-48*time.Hour), "0.5", at(-time.Hour))},
+			wantStatus: metav1.ConditionFalse,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := gpuPool("pool-x", "", 3)
+			obj.Spec.Pricing = tc.spec
+			obj.Status.AppliedPricing = tc.stored
+			st := listedStatus(obj, nil)
+			applyPricing(obj, &st, now)
+			if !equality.Semantic.DeepEqual(st.AppliedPricing, tc.want) {
+				t.Errorf("appliedPricing = %+v, want %+v", st.AppliedPricing, tc.want)
+			}
+			c := meta.FindStatusCondition(st.Conditions, v1alpha1.PoolConditionPricingApplied)
+			switch {
+			case tc.wantStatus == "" && c != nil:
+				t.Errorf("condition %+v, want none", c)
+			case tc.wantStatus == metav1.ConditionTrue:
+				condition(t, st, v1alpha1.PoolConditionPricingApplied, metav1.ConditionTrue, v1alpha1.PoolReasonPricingApplied)
+			case tc.wantStatus == metav1.ConditionFalse:
+				condition(t, st, v1alpha1.PoolConditionPricingApplied, metav1.ConditionFalse, v1alpha1.PoolReasonAppliedWeightChanged)
+			}
+		})
+	}
+}
+
+// TestWeightsAt: the weights in force at t are those of the applied entry
+// with the latest effectiveFrom not after t; next is the first one after t.
+func TestWeightsAt(t *testing.T) {
+	now := time.Date(2026, time.December, 3, 10, 0, 0, 0, time.UTC)
+	entry := func(d time.Duration, gb, card string) v1alpha1.AppliedPriceWeight {
+		return v1alpha1.AppliedPriceWeight{
+			PriceWeight:   v1alpha1.PriceWeight{From: metav1.NewTime(now.Add(d)), CostPerGBHour: gb, CostPerCardHour: card},
+			EffectiveFrom: metav1.NewTime(now.Add(d)),
+		}
+	}
+	applied := []v1alpha1.AppliedPriceWeight{entry(-time.Hour, "0.5", ""), entry(-2*time.Hour, "0.25", "3"), entry(time.Hour, "1", "")}
+	w, next := weightsAt(applied, now)
+	if w.PerGBHour == nil || w.PerGBHour.String() != "0.5" || w.PerCardHour != nil || !w.From.Equal(now.Add(-time.Hour)) {
+		t.Errorf("weights now = %+v", w)
+	}
+	if !next.Equal(now.Add(time.Hour)) {
+		t.Errorf("next = %s, want %s", next, now.Add(time.Hour))
+	}
+	w, _ = weightsAt(applied, now.Add(-90*time.Minute))
+	if w.PerCardHour == nil || w.PerCardHour.String() != "3" {
+		t.Errorf("weights 90 min ago = %+v", w)
+	}
+	if w, next := weightsAt(applied, now.Add(-3*time.Hour)); w.PerGBHour != nil || !next.Equal(now.Add(-2*time.Hour)) {
+		t.Errorf("before every entry: %+v, next %s", w, next)
+	}
+}

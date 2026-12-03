@@ -216,16 +216,33 @@ func run(m *testing.M) int {
 
 	// The controller acts as its ServiceAccount, as it does in a cluster, so
 	// its ClusterRole and the controller-restrictions policies apply to it.
-	stop, err := startManager(impersonating(cfg, controllerIdentity), scheme)
+	stopManager, err = startManager(impersonating(cfg, controllerIdentity), scheme)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "start manager: %v\n", err)
 		return 1
 	}
 	code := m.Run()
-	if err := stop(); err != nil {
+	if err := stopManager(); err != nil {
 		fmt.Fprintf(os.Stderr, "manager: %v\n", err)
 	}
 	return code
+}
+
+// stopManager stops the manager under test; restartManager replaces it.
+var stopManager func() error
+
+// restartManager stops the manager under test and starts a new one, as a
+// restart or a leader change of the controller does.
+func restartManager(t *testing.T) {
+	t.Helper()
+	if err := stopManager(); err != nil {
+		t.Fatalf("stop the manager: %v", err)
+	}
+	stop, err := startManager(impersonating(testCfg, controllerIdentity), testScheme)
+	if err != nil {
+		t.Fatalf("start a new manager: %v", err)
+	}
+	stopManager = stop
 }
 
 // startManager runs the reconciler as main does, with a short unschedulable
@@ -505,6 +522,7 @@ var policyNames = []string{
 	"gpureservation-team-policy",
 	"gpupool-write-protection",
 	"gputeam-write-protection",
+	"gpuusagerecord-write-protection",
 	"controller-restrictions-pods",
 	"controller-restrictions-claims",
 	"controller-restrictions-assignments",
@@ -557,6 +575,7 @@ func installPolicies() error {
 		filepath.Join(base, "controller", "clusterrole.yaml"),
 		filepath.Join(base, "controller", "clusterrolebinding.yaml"),
 		filepath.Join(base, "controller", "policy-params-role.yaml"),
+		filepath.Join(base, "controller", "billing-role.yaml"),
 	}
 	for _, dir := range []string{"rbac", "policies"} {
 		found, err := filepath.Glob(filepath.Join(base, dir, "*.yaml"))
@@ -811,6 +830,11 @@ func waitForEnforcement(ctx context.Context) (err error) {
 			ObjectMeta: metav1.ObjectMeta{Name: "probe-team", Finalizers: []string{"example.com/hold"}},
 			Spec:       v1alpha1.GPUTeamSpec{Team: "probe-team", Enabled: true},
 		}), gputeamMetaDenial},
+		{"gpuusagerecord-write-protection", func(ctx context.Context) error {
+			held := newUsageRecord("probe")
+			held.Namespace, held.Finalizers = "opengpuaas", []string{"example.com/hold"}
+			return controller.Create(ctx, held, client.DryRunAll)
+		}, usageRecordMetadataDenial},
 		{"controller-restrictions-pods", create(controller, plainPod(off.Name, "probe")), "may create pods only"},
 		{"controller-restrictions-claims", create(controller, plainClaim(on.Name, "probe")), "only claims labelled"},
 		{"controller-restrictions-assignments", func(ctx context.Context) error {

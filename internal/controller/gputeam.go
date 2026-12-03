@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,6 +27,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/quota"
 	"github.com/fwissem/opengpuaas/internal/reservation"
@@ -69,8 +71,8 @@ type TeamPublisher struct {
 	// NewPoolsDefault, the sizes publisher both call; it guards badKeys,
 	// badDefault, badLevelKey, badLevels and badIdle (the last invalid values
 	// logged, so each is logged once) and the keys-changed notification.
-	readMu                                               sync.Mutex
-	badKeys, badDefault, badLevelKey, badLevels, badIdle string
+	readMu                                                             sync.Mutex
+	badKeys, badDefault, badLevelKey, badLevels, badIdle, badRetention string
 	// recorder emits the Warning about an old whole-card key; nil: no event.
 	// oldKeysLogged is the last set of such keys warned of (under readMu).
 	recorder      record.EventRecorder
@@ -105,6 +107,10 @@ type Settings struct {
 	// IdleThreshold is how long without GPU activity flags a reservation
 	// idle (the key idleThreshold).
 	IdleThreshold time.Duration
+	// RetentionMonths is how many months after the month of its last
+	// interval an ended billing record is kept (the key
+	// billingRetentionMonths).
+	RetentionMonths int
 }
 
 // levelOf is the service level of a namespace with these labels under the
@@ -135,7 +141,7 @@ func NewTeamPublisher(c cache.Cache, writer client.Client, params types.Namespac
 		p.settings.Store(&Settings{
 			Keys:            teams.Keys{Team: teams.DefaultTeamKey, Level: teams.DefaultLevelKey},
 			NewPoolsDefault: true, Levels: teams.DefaultLevels(),
-			IdleThreshold: usage.DefaultThreshold,
+			IdleThreshold: usage.DefaultThreshold, RetentionMonths: billing.DefaultRetentionMonths,
 		})
 	}
 	return p
@@ -169,7 +175,7 @@ func (p *TeamPublisher) Settings() Settings {
 			return *s
 		}
 	}
-	return Settings{NewPoolsDefault: true, IdleThreshold: usage.DefaultThreshold}
+	return Settings{NewPoolsDefault: true, IdleThreshold: usage.DefaultThreshold, RetentionMonths: billing.DefaultRetentionMonths}
 }
 
 // Ready reports whether the first read of the keys has been attempted (Start).
@@ -300,6 +306,7 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	p.warnOldWholeCardKeys(ctx, cm.Data)
 	newDefault := p.parseNewPoolsDefault(ctx, cm.Data[teams.ParamNewPoolsDefault])
 	idle := p.parseIdleThreshold(ctx, cm.Data[usage.ParamIdleThreshold])
+	retention := p.parseRetention(ctx, cm.Data[billing.ParamRetentionMonths])
 	team, org := cm.Data[teams.ParamTeamLabel], cm.Data[teams.ParamOrgLabel]
 	k, err := teams.ParseKeys(team, org, "")
 	if err != nil {
@@ -323,7 +330,8 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	k.Level = p.parseLevelKey(ctx, k, cm.Data[teams.ParamLevelLabel], prev.Keys.Level)
 	levels, timed := p.parseLevels(ctx, cm.Data)
 	// Store first: the reconcile the event triggers must read the new keys.
-	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault, Levels: levels, Reservation: timed, IdleThreshold: idle})
+	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault, Levels: levels, Reservation: timed, IdleThreshold: idle,
+		RetentionMonths: retention})
 	if old == nil || old.Keys != k || !slices.Equal(old.Levels, levels) ||
 		!maps.Equal(old.Reservation.Timed, timed.Timed) {
 		// Every GPUReservation is judged again under the new keys and levels:
@@ -448,6 +456,28 @@ func (p *TeamPublisher) parseIdleThreshold(ctx context.Context, v string) time.D
 		default:
 			log.Error(err, "keeping the last valid value of idleThreshold", "idleThreshold", keep.String())
 		}
+	}
+	return keep
+}
+
+// parseRetention reads billingRetentionMonths: absent or empty is the
+// default; out of range or not a number keeps the last valid value, logged
+// once. The caller holds readMu.
+func (p *TeamPublisher) parseRetention(ctx context.Context, v string) int {
+	if v == "" {
+		p.badRetention = ""
+		return billing.DefaultRetentionMonths
+	}
+	n, err := strconv.Atoi(v)
+	if err == nil && n >= billing.MinRetentionMonths && n <= billing.MaxRetentionMonths {
+		p.badRetention = ""
+		return n
+	}
+	keep := p.Settings().RetentionMonths
+	if p.badRetention != v {
+		p.badRetention = v
+		logf.FromContext(ctx).Error(fmt.Errorf("%s is %q, want a number of months from %d to %d", billing.ParamRetentionMonths, v,
+			billing.MinRetentionMonths, billing.MaxRetentionMonths), "keeping the last valid billing retention", "months", keep)
 	}
 	return keep
 }
