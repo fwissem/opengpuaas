@@ -61,8 +61,10 @@ func driverSlices(t *testing.T, driver string) (migs []resource.Quantity, counte
 }
 
 // distinct returns the distinct quantities of a sorted list, comma-separated.
+// It works on a copy: CompactFunc clears the tail of the slice it compacts,
+// so a second call on the caller's slice would read zero quantities.
 func distinct(qs []resource.Quantity) string {
-	qs = slices.CompactFunc(qs, func(a, b resource.Quantity) bool { return a.Cmp(b) == 0 })
+	qs = slices.CompactFunc(slices.Clone(qs), func(a, b resource.Quantity) bool { return a.Cmp(b) == 0 })
 	names := make([]string, len(qs))
 	for i, q := range qs {
 		names[i] = q.String()
