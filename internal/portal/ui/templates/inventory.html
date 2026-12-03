@@ -36,12 +36,12 @@
   <h3>Cards</h3>
   <table class="table">
     <thead><tr><th scope="col">Card</th><th scope="col">Memory in use</th><th scope="col" class="num">Devices busy</th><th scope="col" class="num">Devices free</th><th scope="col">Largest free</th><th scope="col">Notes</th></tr></thead>
-    <tbody>
     {{range .Cards}}
+    <tbody>
       <tr>
         <th scope="row">Card #{{.Number}}
           <details><summary>Identity</summary><code>{{if .Attribute}}{{.Attribute}}{{else}}{{.ID}}{{end}}</code></details></th>
-        <td>{{if .TotalMemory}}<progress class="bar" max="100" value="{{.UsedPercent}}">{{.UsedPercent}}%</progress> <span class="muted">{{.UsedMemory}} of {{.TotalMemory}}</span>{{else}}<span class="muted">-</span>{{end}}</td>
+        <td>{{if .TotalMemory}}{{.UsedMemory}} of {{.TotalMemory}}{{else}}<span class="muted">-</span>{{end}}</td>
         <td class="num">{{.BusyDevices}} of {{.TotalDevices}}</td>
         <td class="num">{{.FreeDevices}}</td>
         <td>{{if .LargestFree}}{{.LargestFree}}{{else}}<span class="muted">none</span>{{end}}{{if .FreeMemory}} <span class="muted">of {{.FreeMemory}} free</span>{{end}}</td>
@@ -51,10 +51,13 @@
           {{if and (not .FullCardOnly) (not .Fragmented) (not .BusyDevices)}}<span class="label label-green">Idle</span>{{end}}
         </td>
       </tr>
-    {{else}}
-      <tr><td colspan="6" class="muted">No card found.</td></tr>
-    {{end}}
+      {{with .Bar}}<tr class="bar-row"><td colspan="6">{{template "slicebar" .}}</td></tr>{{end}}
     </tbody>
+    {{else}}
+    <tbody>
+      <tr><td colspan="6" class="muted">No card found.</td></tr>
+    </tbody>
+    {{end}}
   </table>
   {{end}}
 </section>
