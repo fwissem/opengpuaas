@@ -357,7 +357,7 @@ func TestExcludedUnhealthy(t *testing.T) {
 	unnamed.Health = inventory.HealthOffBus
 	healthy := plainCard("p/gpu-2", 4, 1)
 	healthy.Attribute = "GPU-2"
-	small := inventory.Card{ID: "p/gpu-3", Attribute: "GPU-3", Health: inventory.HealthUnknown,
+	small := inventory.Card{ID: "p/gpu-3", Attribute: "GPU-3", Health: inventory.HealthOther,
 		Sizes: []inventory.Size{{Memory: q("10Gi"), Total: 1}}}
 	p := &inventory.Pool{Cards: []inventory.Card{healthy, small, unnamed, sick}}
 	for _, size := range []string{"20Gi", "80Gi"} {

@@ -53,6 +53,7 @@ func setSimHealth(t *testing.T, value string) {
 		setSimSetting(t, "UNHEALTHY_CARDS", before)
 		waitSimRestarted(t)
 		waitUnhealthyCards(t, 0)
+		waitPoolBSizes(t, "40Gi,80Gi") // the cards a gone setting dropped are back
 	})
 	setSimSetting(t, "UNHEALTHY_CARDS", value)
 	waitSimRestarted(t)
@@ -91,9 +92,11 @@ func poolBSlices(ctx context.Context) ([]resourcev1.ResourceSlice, error) {
 }
 
 // requireTaintsServed is the precondition of the taint scenarios: once the
-// driver has republished, its slices carry the taint. When the API server
-// drops it (feature gate off) the scenario is skipped, with the setting
-// restored by the cleanup.
+// driver has republished, its slices carry the taint. When they do not, the
+// driver is first proven to apply UNHEALTHY_CARDS at all (card 1 set gone
+// must disappear); a driver that ignores it (an image without patch 0004)
+// fails the test, and only then is the scenario skipped as an API server that
+// drops the taints (feature gate off). The cleanup restores the setting.
 func requireTaintsServed(t *testing.T) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Minute)
@@ -110,7 +113,43 @@ func requireTaintsServed(t *testing.T) {
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Skip(skipNoTaints)
+			break
+		}
+		time.Sleep(5 * time.Second)
+	}
+	setSimSetting(t, "UNHEALTHY_CARDS", "1=gone")
+	waitSimRestarted(t)
+	waitCardGone(t, 1)
+	t.Skip(skipNoTaints)
+}
+
+// waitCardGone waits until pool b's driver publishes no device of card i
+// (gpu-<i>-...), as UNHEALTHY_CARDS <i>=gone makes it do, and fails with the
+// likely cause when it keeps publishing them.
+func waitCardGone(t *testing.T, i int) {
+	t.Helper()
+	prefix := fmt.Sprintf("gpu-%d-", i)
+	deadline := time.Now().Add(3 * time.Minute)
+	for {
+		sl, err := poolBSlices(opContext(t))
+		if err != nil {
+			t.Fatalf("list the slices of %s: %v", secondPool, err)
+		}
+		left, devices := 0, 0
+		for _, s := range sl {
+			for _, d := range s.Spec.Devices {
+				devices++
+				if strings.HasPrefix(d.Name, prefix) {
+					left++
+				}
+			}
+		}
+		if devices > 0 && left == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pool b's simulated driver still publishes %d devices of card %d with UNHEALTHY_CARDS %d=gone: "+
+				"its image lacks patch 0004 (rebuild it with hack/sim-driver/build.sh)", left, i, i)
 		}
 		time.Sleep(5 * time.Second)
 	}
@@ -386,7 +425,8 @@ func TestUnhealthyReservedCardKeepsRunning(t *testing.T) {
 // TestGoneCardFlagsReservation (the fallback, which needs no taint and never
 // skips): card 0 stops being published under a 40Gi reservation. It stays
 // Reserved on its claim, with DevicePublished False in the cause-neutral
-// words and CardHealthy False (Gone).
+// words and CardHealthy False (Gone: no device of the card is published),
+// and no CardUnhealthy event (DeviceNotPublished told the team).
 func TestGoneCardFlagsReservation(t *testing.T) {
 	requireAssignmentAPI(t)
 	waitPoolBFree(t)
@@ -400,6 +440,7 @@ func TestGoneCardFlagsReservation(t *testing.T) {
 	claim := getClaim(t, ns, held.Status.ClaimName)
 
 	setSimHealth(t, "0=gone")
+	waitCardGone(t, 0)
 	waitPoolBSizes(t, "80Gi")
 	got := waitForAssignment(t, ga, 3*time.Minute, "DevicePublished False and CardHealthy False (Gone)", func(g *v1alpha1.GPUReservation) bool {
 		p := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionDevicePublished)
@@ -415,6 +456,9 @@ func TestGoneCardFlagsReservation(t *testing.T) {
 	}
 	if after := getClaim(t, ns, held.Status.ClaimName); after.UID != claim.UID || after.Status.Allocation == nil {
 		t.Errorf("claim changed: %s, allocation %v; want the same, kept", after.UID, after.Status.Allocation)
+	}
+	if events := eventsWithReason(t, ns, v1alpha1.EventCardUnhealthy); len(events) != 0 {
+		t.Errorf("CardUnhealthy events %v, want none for a card no longer published", events)
 	}
 	deleteAssignment(t, ga)
 }

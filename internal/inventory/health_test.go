@@ -32,29 +32,30 @@ func TestDeviceHealth(t *testing.T) {
 	t.Parallel()
 	const key = driver + "/unhealthy"
 	tests := []struct {
-		name   string
-		taints []resourcev1.DeviceTaint
-		want   Health
+		name      string
+		taints    []resourcev1.DeviceTaint
+		want      Health
+		noExecute bool
 	}{
-		{"no taint", nil, HealthOK},
-		{"memory errors in the value", []resourcev1.DeviceTaint{{Key: key, Value: "memoryErrors", Effect: resourcev1.DeviceTaintEffectNoSchedule}}, HealthMemoryErrors},
-		{"off the bus in the value", []resourcev1.DeviceTaint{{Key: key, Value: "offBus", Effect: resourcev1.DeviceTaintEffectNoSchedule}}, HealthOffBus},
-		{"reason in the key", []resourcev1.DeviceTaint{{Key: driver + "/offBus", Effect: resourcev1.DeviceTaintEffectNoExecute}}, HealthOffBus},
-		{"another key and value", []resourcev1.DeviceTaint{{Key: "example.com/xid", Value: "79", Effect: resourcev1.DeviceTaintEffectNoSchedule}}, HealthUnknown},
-		{"effect None is informational", []resourcev1.DeviceTaint{{Key: key, Value: "memoryErrors", Effect: resourcev1.DeviceTaintEffectNone}}, HealthOK},
-		{"an unknown effect is treated as None", []resourcev1.DeviceTaint{{Key: key, Value: "memoryErrors", Effect: "PreferNoSchedule"}}, HealthOK},
-		{"a known reason wins over an unknown one", []resourcev1.DeviceTaint{
-			{Key: "example.com/xid", Value: "79", Effect: resourcev1.DeviceTaintEffectNoSchedule},
+		{"no taint", nil, HealthOK, false},
+		{"memory errors in the value", []resourcev1.DeviceTaint{{Key: key, Value: "memoryErrors", Effect: resourcev1.DeviceTaintEffectNoSchedule}}, HealthMemoryErrors, false},
+		{"off the bus in the value", []resourcev1.DeviceTaint{{Key: key, Value: "offBus", Effect: resourcev1.DeviceTaintEffectNoSchedule}}, HealthOffBus, false},
+		{"reason in the key, NoExecute", []resourcev1.DeviceTaint{{Key: driver + "/offBus", Effect: resourcev1.DeviceTaintEffectNoExecute}}, HealthOffBus, true},
+		{"another key and value", []resourcev1.DeviceTaint{{Key: "example.com/xid", Value: "79", Effect: resourcev1.DeviceTaintEffectNoSchedule}}, HealthOther, false},
+		{"effect None is informational", []resourcev1.DeviceTaint{{Key: key, Value: "memoryErrors", Effect: resourcev1.DeviceTaintEffectNone}}, HealthOK, false},
+		{"an unknown effect is treated as None", []resourcev1.DeviceTaint{{Key: key, Value: "memoryErrors", Effect: "PreferNoSchedule"}}, HealthOK, false},
+		{"a known reason wins over another one; any NoExecute evicts", []resourcev1.DeviceTaint{
+			{Key: "example.com/xid", Value: "79", Effect: resourcev1.DeviceTaintEffectNoExecute},
 			{Key: key, Value: "memoryErrors", Effect: resourcev1.DeviceTaintEffectNoSchedule},
-		}, HealthMemoryErrors},
+		}, HealthMemoryErrors, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			d := device("d-0", "40Gi", "GPU-0")
 			d.Taints = tt.taints
-			if got := deviceHealth(&d); got != tt.want {
-				t.Errorf("deviceHealth = %q, want %q", got, tt.want)
+			if got, noExecute := deviceHealth(&d); got != tt.want || noExecute != tt.noExecute {
+				t.Errorf("deviceHealth = %q, %v; want %q, %v", got, noExecute, tt.want, tt.noExecute)
 			}
 		})
 	}
@@ -158,28 +159,41 @@ func TestCardHealth(t *testing.T) {
 	static := staticCards()
 	taintDevice(t, static, "gpu-1-mig-3", driver+"/unhealthy", "offBus", resourcev1.DeviceTaintEffectNoSchedule)
 
+	evicting := simCards(1, 2)
+	taintDevice(t, evicting, "gpu-0-partition-1", driver+"/unhealthy", "offBus", resourcev1.DeviceTaintEffectNoExecute)
+	// A re-cut of GPU-0: its slice gpu-0-mig-0 is gone, its other slices stay.
+	recut := staticSlice(nvidiaMIG("gpu-0-mig-1", "20Gi", "GPU-0"), nvidiaMIG("gpu-0-mig-3", "40Gi", "GPU-0"),
+		nvidiaMIG("gpu-1-mig-0", "20Gi", "GPU-1"))
+	// GPU-1 off the bus: none of its slices is published.
+	offBus := staticSlice(nvidiaMIG("gpu-0-mig-0", "20Gi", "GPU-0"))
+
 	tests := []struct {
-		name      string
-		slices    []resourcev1.ResourceSlice
-		device    string
-		want      Health
-		wantKnown bool
+		name          string
+		slices        []resourcev1.ResourceSlice
+		device, card  string
+		want          Health
+		wantNoExecute bool
+		wantKnown     bool
 	}{
-		{"healthy card", simCards(2, 2), "gpu-0-partition-0", HealthOK, true},
-		{"a sibling of the device is tainted", tainted, "gpu-1-full", HealthMemoryErrors, true},
-		{"another card is tainted", tainted, "gpu-0-partition-1", HealthOK, true},
-		{"the device is no longer published", simCards(1, 2), "gpu-1-partition-0", HealthGone, true},
-		{"the resource pool is being published", incomplete, "gpu-0-partition-0", HealthOK, false},
-		{"no slice of the resource pool", nil, "gpu-0-partition-0", HealthOK, false},
-		{"static MIG: a slice of the same card is tainted", static, "gpu-1-mig-0", HealthOffBus, true},
-		{"static MIG: another card", static, "gpu-0-mig-0", HealthOK, true},
+		{name: "healthy card", slices: simCards(2, 2), device: "gpu-0-partition-0", card: "GPU-0", want: HealthOK, wantKnown: true},
+		{name: "a sibling of the device is tainted", slices: tainted, device: "gpu-1-full", card: "GPU-1", want: HealthMemoryErrors, wantKnown: true},
+		{name: "a NoExecute taint", slices: evicting, device: "gpu-0-full", card: "GPU-0", want: HealthOffBus, wantNoExecute: true, wantKnown: true},
+		{name: "another card is tainted", slices: tainted, device: "gpu-0-partition-1", card: "GPU-0", want: HealthOK, wantKnown: true},
+		{name: "the whole card is no longer published", slices: simCards(1, 2), device: "gpu-1-partition-0", card: "GPU-1", want: HealthGone, wantKnown: true},
+		{name: "static MIG: the whole card is no longer published", slices: offBus, device: "gpu-1-mig-0", card: "GPU-1", want: HealthGone, wantKnown: true},
+		{name: "static MIG: a re-cut removed the slice, the card stays", slices: recut, device: "gpu-0-mig-0", card: "GPU-0", want: HealthOK, wantKnown: true},
+		{name: "the device is gone and its card is not known", slices: simCards(1, 2), device: "gpu-1-partition-0", want: HealthOK, wantKnown: true},
+		{name: "the resource pool is being published", slices: incomplete, device: "gpu-0-partition-0", card: "GPU-0", want: HealthOK},
+		{name: "no slice of the resource pool", device: "gpu-0-partition-0", card: "GPU-0", want: HealthOK},
+		{name: "static MIG: a slice of the same card is tainted", slices: static, device: "gpu-1-mig-0", card: "GPU-1", want: HealthOffBus, wantKnown: true},
+		{name: "static MIG: another card", slices: static, device: "gpu-0-mig-0", card: "GPU-0", want: HealthOK, wantKnown: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got, known := CardHealth(tt.slices, driver, node, tt.device, opts)
-			if got != tt.want || known != tt.wantKnown {
-				t.Errorf("CardHealth = %q, %v; want %q, %v", got, known, tt.want, tt.wantKnown)
+			got, noExecute, known := CardHealth(tt.slices, driver, node, tt.device, tt.card, opts)
+			if got != tt.want || noExecute != tt.wantNoExecute || known != tt.wantKnown {
+				t.Errorf("CardHealth = %q, %v, %v; want %q, %v, %v", got, noExecute, known, tt.want, tt.wantNoExecute, tt.wantKnown)
 			}
 		})
 	}

@@ -256,11 +256,9 @@ func TestWholeCardClaimExcluding(t *testing.T) {
 	mem := resource.MustParse("80Gi")
 	excl := &cardExclusion{Attribute: attr, Cards: []cardValue{{Value: "GPU-1"}}}
 	ga := cardsAssignment(2)
-	claim := buildWholeCardClaimExcluding(ga, "pool-c", driver, mem, excl)
-	sel := claim.Spec.Devices.Requests[0].Exactly.Selectors[0].CEL.Expression
-	if want := CELSelector(driver, mem) + ExclusionSelector(driver, attr, excl.Cards); sel != want {
-		t.Errorf("selector %q, want %q", sel, want)
-	}
+	// As place rules the excluded cards out of a whole-card claim.
+	claim := buildWholeCardClaim(ga, "pool-c", driver, mem)
+	claim.Spec.Devices.Requests[0].Exactly.Selectors[0].CEL.Expression += ExclusionSelector(driver, attr, excl.Cards)
 	if want := buildWholeCardClaim(ga, "pool-c", driver, mem); claimMismatch(claim, want, driver, attr) != "" {
 		t.Errorf("claimMismatch = %q, want the excluding claim kept", claimMismatch(claim, want, driver, attr))
 	}

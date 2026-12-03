@@ -19,10 +19,12 @@ const (
 	HealthMemoryErrors Health = "MemoryErrors"
 	// HealthOffBus: a taint whose value or key names offBus.
 	HealthOffBus Health = "OffBus"
-	// HealthUnknown: a taint that names neither.
-	HealthUnknown Health = "Unknown"
-	// HealthGone: the reserved device is no longer published (CardHealth
-	// only: a device that left the slices has no card in a Pool).
+	// HealthOther: a taint that names neither.
+	HealthOther Health = "Other"
+	// HealthGone: no device of the reservation's card is published any more,
+	// as a card off the bus (CardHealth only: such a card is not in a Pool).
+	// A re-cut keeps or republishes some of the card's devices and is not
+	// Gone.
 	HealthGone Health = "Gone"
 )
 
@@ -30,23 +32,28 @@ const (
 // standard DRA mechanism): one of effect NoSchedule or NoExecute makes it
 // unhealthy. None is informational and an unknown effect counts as None, as
 // the API requires. The reason comes from the taint's value, then the last
-// segment of its key; a known reason wins over an unknown one.
-func deviceHealth(d *resourcev1.Device) Health {
-	h := HealthOK
+// segment of its key; a known reason wins over another one. noExecute tells
+// that one of the taints has effect NoExecute: Kubernetes then evicts the
+// pods that use the device.
+func deviceHealth(d *resourcev1.Device) (h Health, noExecute bool) {
 	for _, t := range d.Taints {
 		if t.Effect != resourcev1.DeviceTaintEffectNoSchedule && t.Effect != resourcev1.DeviceTaintEffectNoExecute {
 			continue
 		}
+		noExecute = noExecute || t.Effect == resourcev1.DeviceTaintEffectNoExecute
 		key := t.Key[strings.LastIndex(t.Key, "/")+1:]
 		switch {
 		case t.Value == "memoryErrors" || key == "memoryErrors":
-			return HealthMemoryErrors
+			h = HealthMemoryErrors
 		case t.Value == "offBus" || key == "offBus":
-			return HealthOffBus
+			if h != HealthMemoryErrors {
+				h = HealthOffBus
+			}
+		case h == HealthOK:
+			h = HealthOther
 		}
-		h = HealthUnknown
 	}
-	return h
+	return h, noExecute
 }
 
 // markUnhealthy takes an unhealthy card out of the pool (withdraw), its
@@ -92,45 +99,16 @@ func (p *Pool) Unhealthy() []Card {
 
 // CardHealth returns the health of the card that holds a device of the
 // driver, named by its resource pool and name as in an allocation result,
-// from the newest generation of that resource pool: HealthGone when the
-// device is no longer published, else the first unhealthy device of its card
-// (cards are found as Build finds them). known is false while nothing can be
+// from the newest generation of that resource pool: the reason of the
+// lowest-named unhealthy device of its card (cards are found as Build finds
+// them), and whether a NoExecute taint evicts its pods. When the device is no
+// longer published its card is found by card, the value the reservation
+// recorded of the card attribute (or the parent attribute): HealthGone only
+// when no device of that card is published any more; a card that keeps or
+// republishes devices (a re-cut) is judged by their taints; without card
+// nothing is said against the card. known is false while nothing can be
 // said: the resource pool has no slice or is still being published.
-func CardHealth(all []resourcev1.ResourceSlice, driver, resourcePool, device string, opts Options) (h Health, known bool) {
-	siblings, found, known := cardDevices(all, driver, resourcePool, device, opts)
-	switch {
-	case !known:
-		return HealthOK, false
-	case !found:
-		return HealthGone, true
-	}
-	for _, sd := range siblings {
-		if h := deviceHealth(sd.dev); h != HealthOK {
-			return h, true
-		}
-	}
-	return HealthOK, true
-}
-
-// CardAttribute returns the card attribute's value of the card that holds a
-// device of the driver, as Build gives it (Card.Attribute): "" when the
-// device is no longer published or its card's devices disagree. known is as
-// for CardHealth.
-func CardAttribute(all []resourcev1.ResourceSlice, driver, resourcePool, device string, opts Options) (attribute string, known bool) {
-	siblings, _, known := cardDevices(all, driver, resourcePool, device, opts)
-	var c Card
-	for _, sd := range siblings {
-		c.noteAttribute(sd.dev.Attributes, driver, opts.CardAttribute)
-	}
-	return c.Attribute, known
-}
-
-// cardDevices returns the devices of the card that holds a device of the
-// driver, from the newest generation of its resource pool (cards are found
-// as Build finds them); found is false when the device is no longer
-// published, known false while the resource pool has no slice or is still
-// being published.
-func cardDevices(all []resourcev1.ResourceSlice, driver, resourcePool, device string, opts Options) (siblings []sliceDevice, found, known bool) {
+func CardHealth(all []resourcev1.ResourceSlice, driver, resourcePool, device, card string, opts Options) (h Health, noExecute, known bool) {
 	var own []resourcev1.ResourceSlice
 	for i := range all {
 		if all[i].Spec.Driver == driver && all[i].Spec.Pool.Name == resourcePool {
@@ -139,7 +117,74 @@ func cardDevices(all []resourcev1.ResourceSlice, driver, resourcePool, device st
 	}
 	current, err := newestSlices(own, driver)
 	if err != nil || len(current) == 0 {
-		return nil, false, false
+		return HealthOK, false, false
+	}
+	var lay layout = dynamicLayout{driver: driver, opts: opts}
+	if detect(current, driver, opts) == ModeStatic {
+		lay = staticLayout{driver: driver, opts: opts}
+	}
+	var devices []sliceDevice
+	id, byCard := "", ""
+	for _, s := range current {
+		for j := range s.Spec.Devices {
+			sd := sliceDevice{pool: resourcePool, dev: &s.Spec.Devices[j]}
+			devices = append(devices, sd)
+			switch {
+			case sd.dev.Name == device:
+				id = lay.card(sd).ID
+			case byCard == "" && card != "" && onCard(sd, driver, card, opts):
+				byCard = lay.card(sd).ID
+			}
+		}
+	}
+	switch {
+	case id == "" && card == "":
+		return HealthOK, false, true
+	case id == "" && byCard == "":
+		return HealthGone, false, true
+	case id == "":
+		id = byCard
+	}
+	first := ""
+	for _, sd := range devices {
+		dh, ne := deviceHealth(sd.dev)
+		if dh == HealthOK || lay.card(sd).ID != id {
+			continue
+		}
+		if first == "" || sd.dev.Name < first {
+			h, first = dh, sd.dev.Name
+		}
+		noExecute = noExecute || ne
+	}
+	return h, noExecute, true
+}
+
+// onCard reports whether the device names the card in its card attribute or
+// its parent attribute.
+func onCard(sd sliceDevice, driver, card string, opts Options) bool {
+	for _, name := range []string{opts.CardAttribute, opts.parentAttribute()} {
+		if v, ok := attribute(sd.dev.Attributes, driver, name); ok && v == card {
+			return true
+		}
+	}
+	return false
+}
+
+// CardAttribute returns the card attribute's value of the card that holds a
+// device of the driver, as Build gives it (Card.Attribute), from the newest
+// generation of its resource pool: "" when the device is no longer published
+// or its card's devices disagree. known is false while the resource pool has
+// no slice or is still being published.
+func CardAttribute(all []resourcev1.ResourceSlice, driver, resourcePool, device string, opts Options) (attribute string, known bool) {
+	var own []resourcev1.ResourceSlice
+	for i := range all {
+		if all[i].Spec.Driver == driver && all[i].Spec.Pool.Name == resourcePool {
+			own = append(own, all[i])
+		}
+	}
+	current, err := newestSlices(own, driver)
+	if err != nil || len(current) == 0 {
+		return "", false
 	}
 	var lay layout = dynamicLayout{driver: driver, opts: opts}
 	if detect(current, driver, opts) == ModeStatic {
@@ -152,17 +197,15 @@ func cardDevices(all []resourcev1.ResourceSlice, driver, resourcePool, device st
 			sd := sliceDevice{pool: resourcePool, dev: &s.Spec.Devices[j]}
 			devices = append(devices, sd)
 			if sd.dev.Name == device {
-				id, found = lay.card(sd).ID, true
+				id = lay.card(sd).ID
 			}
 		}
 	}
-	if !found {
-		return nil, false, true
-	}
+	var c Card
 	for _, sd := range devices {
-		if lay.card(sd).ID == id {
-			siblings = append(siblings, sd)
+		if id != "" && lay.card(sd).ID == id {
+			c.noteAttribute(sd.dev.Attributes, driver, opts.CardAttribute)
 		}
 	}
-	return siblings, true, true
+	return c.Attribute, true
 }

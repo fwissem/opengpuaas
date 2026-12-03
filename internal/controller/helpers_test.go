@@ -658,8 +658,12 @@ func TestSliceDevicesChanged(t *testing.T) {
 		want   bool
 	}{
 		{"nothing", func(*resourcev1.ResourceSliceSpec) {}, false},
+		// Taints are the card health signal (Part B): a change requeues.
 		{"taint only", func(s *resourcev1.ResourceSliceSpec) {
 			s.Devices[0].Taints = []resourcev1.DeviceTaint{{Key: "unhealthy", Effect: resourcev1.DeviceTaintEffectNoSchedule}}
+		}, true},
+		{"binding conditions only", func(s *resourcev1.ResourceSliceSpec) {
+			s.Devices[0].BindingConditions = []string{"ready"}
 		}, false},
 		{"pool generation", func(s *resourcev1.ResourceSliceSpec) { s.Pool.Generation = 2 }, true},
 		{"device added", func(s *resourcev1.ResourceSliceSpec) { s.Devices = append(s.Devices, resourcev1.Device{Name: "y"}) }, true},

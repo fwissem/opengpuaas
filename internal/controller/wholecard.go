@@ -34,18 +34,6 @@ import (
 // its whole card), no alternatives, constraints or configuration. The card
 // memory is recorded in AnnotationCardMemory.
 func buildWholeCardClaim(ga *v1alpha1.GPUReservation, deviceClass, driver string, cardMemory resource.Quantity) *resourcev1.ResourceClaim {
-	return buildWholeCardClaimExcluding(ga, deviceClass, driver, cardMemory, nil)
-}
-
-// buildWholeCardClaimExcluding is buildWholeCardClaim whose selector also
-// rules out the excluded cards (cards in maintenance, unhealthy cards), in
-// the form ExclusionSelector builds, which claimMismatch accepts.
-func buildWholeCardClaimExcluding(ga *v1alpha1.GPUReservation, deviceClass, driver string, cardMemory resource.Quantity,
-	excl *cardExclusion) *resourcev1.ResourceClaim {
-	sel := CELSelector(driver, cardMemory)
-	if excl != nil {
-		sel += ExclusionSelector(driver, excl.Attribute, excl.Cards)
-	}
 	n, _ := ga.Spec.WholeCards()
 	claim := &resourcev1.ResourceClaim{
 		ObjectMeta: metav1.ObjectMeta{
@@ -61,7 +49,7 @@ func buildWholeCardClaimExcluding(ga *v1alpha1.GPUReservation, deviceClass, driv
 			DeviceClassName: deviceClass,
 			AllocationMode:  resourcev1.DeviceAllocationModeExactCount,
 			Count:           int64(n),
-			Selectors:       celSelectors(sel),
+			Selectors:       celSelectors(CELSelector(driver, cardMemory)),
 		},
 	}}
 	return claim
