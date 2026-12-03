@@ -99,7 +99,8 @@ func main() {
 		"activityUUIDAttributes", cfg.Activity.UUIDAttributes, "activityInstanceAttribute", cfg.Activity.InstanceAttribute,
 		"metricsBindAddress", metricsAddr, "metricsSecure", metricsSecure, "metricsCertDir", metricsCertDir)
 	if cfg.Activity.Source == controller.ActivitySimulated {
-		logger.Warn("--activity-source=simulated: GPU usage is read from a ConfigMap anyone who may edit the application namespace can write; for development clusters only")
+		logger.Warn("--activity-source=simulated: GPU usage is read from a ConfigMap that anyone who may edit the application namespace can write, " +
+			"so they can mark every reservation idle and have it released for inactivity; for development clusters only")
 	}
 
 	metricsOpts, err := metricsOptions(metricsAddr, metricsSecure, metricsCertDir,

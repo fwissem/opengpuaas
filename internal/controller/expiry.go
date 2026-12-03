@@ -130,12 +130,19 @@ func (r *GPUReservationReconciler) setExpiryGrace(d time.Duration) {
 // condition turned true, in the same status write. A reservation released
 // for inactivity is deleted at its release date, with no grace added: the
 // warning before it was the notice (O1); a date already published later
-// stays.
+// stays, and with status.usage cleared (the source switched off) the stored
+// date alone stands: never the expiry plus the grace.
 func (r *GPUReservationReconciler) nextDeleteAfter(ga *v1alpha1.GPUReservation, now time.Time) time.Time {
-	if isIdleReleased(ga) && ga.Status.Usage != nil && ga.Status.Usage.ReleaseAt != nil {
-		at := ga.Status.Usage.ReleaseAt.Truncate(time.Second)
+	if isIdleReleased(ga) {
+		var at time.Time
+		if u := ga.Status.Usage; u != nil && u.ReleaseAt != nil {
+			at = u.ReleaseAt.Truncate(time.Second)
+		}
 		if p := ga.Status.DeleteAfter; p != nil && p.After(at) {
 			at = p.Truncate(time.Second)
+		}
+		if at.IsZero() {
+			at = ceilSecond(now) // neither date is known: the release happened, act on it
 		}
 		return at
 	}

@@ -399,7 +399,7 @@ func releaseCandidate(ga *v1alpha1.GPUReservation) usage.Candidate {
 	case reservation.LifetimeActive(ga):
 		c.Exempt = "an active Lifetime reservation is never released for inactivity"
 	case ga.Status.Phase == v1alpha1.PhaseExpired:
-		c.Exempt = "it has expired: its deletion date applies"
+		c.Exempt = "it has expired, and its deletion date applies"
 	case ga.Status.Phase != v1alpha1.PhaseReserved:
 		c.Exempt = "it holds no reserved GPU"
 	}
@@ -427,7 +427,8 @@ const (
 // never scheduled gets no condition. When d says the stored date has passed,
 // the reservation is released (releaseForInactivity). One already released
 // keeps all as it is.
-func (r *GPUReservationReconciler) applyIdleRelease(ga *v1alpha1.GPUReservation, d usage.Decision, f usage.Figures, now time.Time) {
+func (r *GPUReservationReconciler) applyIdleRelease(ctx context.Context, ga *v1alpha1.GPUReservation, d usage.Decision,
+	f usage.Figures, now time.Time) {
 	if isIdleReleased(ga) {
 		return
 	}
@@ -457,21 +458,26 @@ func (r *GPUReservationReconciler) applyIdleRelease(ga *v1alpha1.GPUReservation,
 		r.recorder.Event(ga, corev1.EventTypeWarning, eventIdleReleaseScheduled, msg)
 	}
 	if d.Release {
-		r.releaseForInactivity(ga, d.ReleaseAt, f.IdleSince)
+		r.releaseForInactivity(ctx, ga, d.ReleaseAt, f.IdleSince, d.Delay)
 	}
 }
 
 // releaseForInactivity sets a reservation whose release date at has passed
 // Expired for inactivity (IdleReleased), its deletion date at that date with
 // no grace added: the expiry path deletes it once the date is read back,
-// and its release stops its pods at once.
-func (r *GPUReservationReconciler) releaseForInactivity(ga *v1alpha1.GPUReservation, at, idleSince time.Time) {
+// and its release stops its pods at once. delay is the release delay in
+// force, for the log.
+func (r *GPUReservationReconciler) releaseForInactivity(ctx context.Context, ga *v1alpha1.GPUReservation, at, idleSince time.Time,
+	delay time.Duration) {
 	ga.Status.Phase = v1alpha1.PhaseExpired
 	ga.Status.DeleteAfter = &metav1.Time{Time: at.Truncate(time.Second)}
+	since := idleSince.UTC().Truncate(time.Second).Format(time.RFC3339)
 	msg := fmt.Sprintf("released for inactivity: no GPU activity since %s; it is deleted now, and the pods still using claim %s are stopped",
-		idleSince.UTC().Truncate(time.Second).Format(time.RFC3339), ClaimName(ga.Name))
+		since, ClaimName(ga.Name))
 	setCondition(ga, v1alpha1.ConditionExpired, metav1.ConditionTrue, v1alpha1.ReasonIdleReleased, msg)
 	r.recorder.Event(ga, corev1.EventTypeNormal, eventIdleReleased, msg)
+	logf.FromContext(ctx).Info("released a reservation for inactivity", "assignment", ga.Name, "namespace", ga.Namespace,
+		"idleSince", since, "releaseAt", at.UTC().Format(time.RFC3339), "idleReleaseDelay", delay.String())
 }
 
 // isIdleReleased reports whether the reservation was released for
@@ -535,10 +541,15 @@ func (r *GPUReservationReconciler) applyUsage(ctx context.Context, ga *v1alpha1.
 	}
 	if p == nil || !measured(ga) {
 		// No source (any more), or no device: nothing is measured, so no
-		// figure or Idle condition left from before may stand.
+		// figure or Idle condition left from before may stand, and a
+		// scheduled release is withdrawn, its user told so.
+		why := "it holds no reserved GPU"
+		if p == nil {
+			why = "the controller has no activity source, so nothing is measured"
+		}
 		ga.Status.Usage = nil
 		meta.RemoveStatusCondition(&ga.Status.Conditions, v1alpha1.ConditionIdle)
-		meta.RemoveStatusCondition(&ga.Status.Conditions, v1alpha1.ConditionIdleReleaseScheduled)
+		r.applyIdleRelease(ctx, ga, usage.Decision{Why: why}, usage.Figures{}, time.Now())
 		return
 	}
 	f, ok := p.get(ga.UID)
@@ -558,5 +569,5 @@ func (r *GPUReservationReconciler) applyUsage(ctx context.Context, ga *v1alpha1.
 	}
 	ga.Status.Usage = want
 	setCondition(ga, cond.Type, cond.Status, cond.Reason, cond.Message)
-	r.applyIdleRelease(ga, rel, f, now)
+	r.applyIdleRelease(ctx, ga, rel, f, now)
 }

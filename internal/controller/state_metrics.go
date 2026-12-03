@@ -398,7 +398,10 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 				oversized[[2]string{pool, size}]++
 			}
 		}
-		if ga.DeletionTimestamp.IsZero() && meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionIdleReleaseScheduled) {
+		// Scheduled and not released yet: a released one is counted by
+		// opengpuaas_reservations_idle_released_total once deleted.
+		if ga.DeletionTimestamp.IsZero() && !isIdleReleased(ga) &&
+			meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionIdleReleaseScheduled) {
 			scheduled[pool]++
 		}
 

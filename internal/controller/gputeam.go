@@ -165,14 +165,23 @@ func (p *TeamPublisher) inForce() (Settings, bool) {
 
 // Settings returns the settings in force without reading the ConfigMap
 // again: the last valid ones, or the defaults (newPoolsDefault true) before
-// any was read.
+// any was read, with the idle release off: nothing is released until a
+// valid idleRelease (or none, which means On) has been read.
 func (p *TeamPublisher) Settings() Settings {
 	if p != nil {
 		if s := p.settings.Load(); s != nil {
 			return *s
 		}
 	}
-	return Settings{NewPoolsDefault: true, Idle: usage.DefaultSettings()}
+	return Settings{NewPoolsDefault: true, Idle: idleBeforeRead()}
+}
+
+// idleBeforeRead are the idle settings before the parameters have been read:
+// the defaults with the release off (fail safe).
+func idleBeforeRead() usage.Settings {
+	s := usage.DefaultSettings()
+	s.Release = false
+	return s
 }
 
 // Ready reports whether the first read of the keys has been attempted (Start).
@@ -467,13 +476,17 @@ func idleValue[T any](ctx context.Context, p *TeamPublisher, key, v string, pars
 	if *bad != v {
 		*bad = v
 		log := logf.FromContext(ctx)
+		value := fmt.Sprint(keep)
+		if on, ok := any(keep).(bool); ok {
+			value = usage.FormatRelease(on) // idleRelease reads On or Off
+		}
 		switch {
 		case !p.measuresIdle:
 			log.V(1).Info("an idle setting is not valid; no activity source reads it", "key", key, "error", err.Error())
 		case p.settings.Load() == nil:
-			log.Error(err, "using the default of an idle setting", "key", key, "value", fmt.Sprint(keep))
+			log.Error(err, "using the default of an idle setting (for idleRelease: Off, until a valid value is read)", "key", key, "value", value)
 		default:
-			log.Error(err, "keeping the last valid value of an idle setting", "key", key, "value", fmt.Sprint(keep))
+			log.Error(err, "keeping the last valid value of an idle setting", "key", key, "value", value)
 		}
 	}
 	return keep

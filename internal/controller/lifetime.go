@@ -66,7 +66,9 @@ func (r *GPUReservationReconciler) applyLifetime(ctx context.Context, ga *v1alph
 		meta.RemoveStatusCondition(&ga.Status.Conditions, v1alpha1.ConditionLifetime)
 		return lifetimeOutcome{}, nil
 	}
-	if ga.Status.Phase == v1alpha1.PhaseFailed || reservation.LifetimeActive(ga) {
+	// Released for inactivity, it is being deleted: an approval does not
+	// revive it.
+	if ga.Status.Phase == v1alpha1.PhaseFailed || reservation.LifetimeActive(ga) || isIdleReleased(ga) {
 		return lifetimeOutcome{}, nil
 	}
 	timed := "it runs as Timed until " + expiryText(ga)
