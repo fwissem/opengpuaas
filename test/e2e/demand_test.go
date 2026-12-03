@@ -115,12 +115,13 @@ func TestPoolsPageShowsTheDemandRow(t *testing.T) {
 	tr := ingressTransport(t, host, oauth)
 	bindPortalAdmin(t)
 	admin := portalLogin(t, host, tr, oauth, adminTestUser, password)
+	pools := deployedPools(t)
 	poll(t, 2*time.Minute, "a Demand line from the controller in every pool's card", func(context.Context) (bool, string) {
 		code, _, page, err := portalDo(admin, http.MethodGet, host, "/admin/pools", nil)
 		if err != nil || code != http.StatusOK {
 			return false, fmt.Sprintf("GET /admin/pools: %d (%v)", code, err)
 		}
-		for _, p := range deployedPools(t) {
+		for _, p := range pools {
 			_, card, ok := strings.Cut(string(page), `<section class="card" id="pool-`+p+`">`)
 			card, _, _ = strings.Cut(card, "</section>")
 			switch {
