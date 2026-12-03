@@ -343,3 +343,26 @@ func TestChooseFullCardOnly(t *testing.T) {
 		t.Errorf("unmarked excluded = %v, want none", ex)
 	}
 }
+
+// TestExcludedUnhealthy: an unhealthy card is ruled out for every size it
+// offers, so the claim's "any" alternative cannot reach its untainted
+// devices; a card without the card attribute cannot be named and is left to
+// the scheduler; a card that does not offer the size is not listed.
+func TestExcludedUnhealthy(t *testing.T) {
+	t.Parallel()
+	sick := plainCard("p/gpu-0", 0, 0)
+	sick.Attribute, sick.Health = "GPU-0", inventory.HealthMemoryErrors
+	unnamed := plainCard("p/gpu-1", 0, 0)
+	unnamed.Health = inventory.HealthOffBus
+	healthy := plainCard("p/gpu-2", 4, 1)
+	healthy.Attribute = "GPU-2"
+	small := inventory.Card{ID: "p/gpu-3", Attribute: "GPU-3", Health: inventory.HealthUnknown,
+		Sizes: []inventory.Size{{Memory: q("10Gi"), Total: 1}}}
+	p := &inventory.Pool{Cards: []inventory.Card{healthy, small, unnamed, sick}}
+	for _, size := range []string{"20Gi", "80Gi"} {
+		ex := Excluded(p, q(size))
+		if len(ex) != 1 || ex[0].Attribute != "GPU-0" {
+			t.Errorf("%s excluded = %v, want GPU-0 only", size, ex)
+		}
+	}
+}
