@@ -2118,3 +2118,27 @@ func TestTeamViewUsesTheListingsKey(t *testing.T) {
 		t.Errorf("the team view is not resolved under the listing's key: %s", mates)
 	}
 }
+
+// TestConfirmPageLook: the confirmation keeps its warning, lists the pods
+// in a compact list, and ends with the danger button and "Keep it" drawn as
+// a link button.
+func TestConfirmPageLook(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(5*time.Hour)))
+	busy := s.kube.get("team-b", "busy")
+	rec := s.do(http.MethodGet, "/namespaces/team-b/assignments/busy/release?uid="+string(busy.UID), "alice")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET the release confirmation: %d", rec.Code)
+	}
+	wantInOrder(t, "confirm", mainContent(rec.Body.String()),
+		`<h1>Release team-b/busy?</h1>`,
+		`<div class="alert alert-warning" role="alert">Pods use this GPU`,
+		`<h2>Pods using it</h2>`,
+		`<ul class="pod-list"><li><code>pod-1</code></li>`,
+		`<form method="post" action="/namespaces/team-b/assignments/busy/release" class="inline-form confirm-actions">`,
+		`<button type="submit" class="btn btn-danger">Release it</button>`,
+		`>Keep it</a>`,
+	)
+}
