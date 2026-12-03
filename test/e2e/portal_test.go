@@ -306,8 +306,15 @@ func deleteExistingAccessToken(t *testing.T, name, what string) {
 // Neither the password nor the token is logged.
 func challengeToken(t *testing.T, tr *http.Transport, oauth oauthServer, user, password string) string {
 	t.Helper()
+	return clientChallengeToken(t, tr, oauth, challengingClient, "user:info user:check-access", user, password)
+}
+
+// clientChallengeToken is challengeToken for any OAuth client that answers
+// with challenges, and any scope that client may grant.
+func clientChallengeToken(t *testing.T, tr *http.Transport, oauth oauthServer, clientID, scope, user, password string) string {
+	t.Helper()
 	u := *oauth.authorize
-	u.RawQuery = url.Values{"client_id": {challengingClient}, "response_type": {"token"}, "scope": {"user:info user:check-access"}}.Encode()
+	u.RawQuery = url.Values{"client_id": {clientID}, "response_type": {"token"}, "scope": {scope}}.Encode()
 	if !oauth.onIssuer(&u) {
 		t.Fatalf("authorization endpoint %s is not on the issuer", u.Host)
 	}

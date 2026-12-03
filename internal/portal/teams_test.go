@@ -23,7 +23,7 @@ func TestTeamKeys(t *testing.T) {
 	s := newTestServer(t)
 	ctx := context.Background()
 	s.kube.params.Data[teams.ParamTeamLabel], s.kube.params.Data[teams.ParamOrgLabel] = "example.com/squad", "example.com/division"
-	if got, err := s.srv.teamKeys(ctx); err != nil || got != (teams.Keys{Team: "example.com/squad", Org: "example.com/division"}) {
+	if got, err := s.srv.teamKeys(ctx); err != nil || got != (teams.Keys{Team: "example.com/squad", Org: "example.com/division", Level: teams.DefaultLevelKey}) {
 		t.Errorf("from the parameters: %+v %v", got, err)
 	}
 	s.kube.params.Data[teams.ParamTeamLabel] = "bad key!"
@@ -35,8 +35,8 @@ func TestTeamKeys(t *testing.T) {
 		t.Errorf("a missing ConfigMap read as %+v", got)
 	}
 	s.srv.cfg.PolicyParams = types.NamespacedName{}
-	if got, err := s.srv.teamKeys(ctx); err != nil || got != (teams.Keys{Team: teams.DefaultTeamKey}) {
-		t.Errorf("no parameters: %+v %v, want the default key", got, err)
+	if got, err := s.srv.teamKeys(ctx); err != nil || got != (teams.Keys{Team: teams.DefaultTeamKey, Level: teams.DefaultLevelKey}) {
+		t.Errorf("no parameters: %+v %v, want the default keys", got, err)
 	}
 }
 
@@ -384,8 +384,8 @@ func TestTeamAccessUnknownNotice(t *testing.T) {
 	if !strings.Contains(body, "team access cannot be checked now; renewal held") {
 		t.Error("no notice for a team access that cannot be checked")
 	}
-	if strings.Contains(body, `action="/namespaces/team-b/assignments/held/renew"`) {
-		t.Error("Renew offered while the team access cannot be checked")
+	if strings.Contains(body, `action="/namespaces/team-b/assignments/held/extend"`) {
+		t.Error("Extend offered while the team access cannot be checked")
 	}
 }
 

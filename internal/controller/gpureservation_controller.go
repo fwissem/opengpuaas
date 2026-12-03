@@ -38,6 +38,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/placement"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/quota"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
@@ -1242,7 +1243,8 @@ func (r *GPUReservationReconciler) unknownSize(ga *v1alpha1.GPUReservation, pool
 
 // noCapacityMessage says that no device of the size is free in the pool,
 // and how many cards that could have taken it are reserved for whole-card
-// use (their held-back devices are not counted as in use).
+// use (their held-back devices are not counted as in use). It begins with the
+// portal's answer to the same request (pools.FullMessage, O14).
 func noCapacityMessage(pool *inventory.Pool, size resource.Quantity) string {
 	s, _ := pool.Size(size)
 	reserved := ""
@@ -1252,8 +1254,8 @@ func noCapacityMessage(pool *inventory.Pool, size resource.Quantity) string {
 	case s.HeldCards > 1:
 		reserved = fmt.Sprintf(", %d cards reserved for whole-card use", s.HeldCards)
 	}
-	return fmt.Sprintf("no free %s device in pool %s (%d of %d in use%s); the assignment waits for a release",
-		size.String(), pool.Name, s.Total-s.Free-s.Held, s.Total, reserved)
+	return fmt.Sprintf(pools.FullMessage+" No free %s device in pool %s (%d of %d in use%s); the assignment waits for a release",
+		pool.Name, size.String(), pool.Name, s.Total-s.Free-s.Held, s.Total, reserved)
 }
 
 // noCapacity holds back an assignment whose size the pool offers but has no

@@ -21,6 +21,7 @@ resources:
   - serviceaccount.yaml
   - clusterrole.yaml
   - clusterrolebinding.yaml
+  - labeler-clusterrole.yaml
   - params-role.yaml
   - deployment.yaml
   - portal-service.yaml

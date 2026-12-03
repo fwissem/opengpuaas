@@ -6,7 +6,7 @@
   <h1>Admin view</h1>
   <p class="muted"><a href="/admin/teams">All teams</a>. Nothing running is stopped by any switch below: a switched-off team, a lowered quota and a revoked pool flag the existing reservations and refuse only new reservations and renewals.</p>
 </div>
-{{template "adminnav" $.AdminSection}}
+{{template "adminnav" $}}
 {{if .Problem}}<div class="alert alert-danger" role="alert">{{.Problem}}</div>{{end}}
 {{if .Changed}}<div class="alert alert-warning" role="status">The settings were changed outside the portal since {{.ChangedSince}} (the object's generation is past the last entry of the trail): the forms below show what is set now.</div>{{end}}
 <section class="card" id="team">
@@ -73,6 +73,11 @@
         <label for="quota-{{.Pool}}">Quota override (GB of GPU memory)</label>
         <input type="text" inputmode="numeric" id="quota-{{.Pool}}" name="quota" value="{{.Quota}}" size="8" maxlength="12" placeholder="{{.PoolQuota}}">
         <p class="muted">Empty uses the pool's quota for every team: {{.PoolQuota}}. A card counts for its full memory. Whole GB, at most 1048576.</p>
+      </div>
+      <div class="field">
+        <label for="lifetimeLimit-{{.Pool}}">Lifetime limit override (GB of GPU memory)</label>
+        <input type="text" inputmode="numeric" id="lifetimeLimit-{{.Pool}}" name="lifetimeLimit" value="{{.Lifetime}}" size="8" maxlength="12" placeholder="{{.PoolLifetime}}">
+        <p class="muted">What the team's active Lifetime reservations may hold in the pool, inside its quota. Empty follows the pool's lifetime limit per team: {{.PoolLifetime}}. Whole GB, at most 1048576.</p>
       </div>
       {{if .Caps}}
       <fieldset class="field">

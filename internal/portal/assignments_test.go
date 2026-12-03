@@ -12,26 +12,119 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
+
+// assignmentOf returns the block of assignment ns/name on My namespaces.
+func assignmentOf(t *testing.T, body, ns, name string) string {
+	t.Helper()
+	start := strings.Index(body, `<div class="assignment" id="`+ns+"/"+name+`">`)
+	if start < 0 {
+		t.Fatalf("no assignment %s/%s", ns, name)
+	}
+	rest := body[start+1:]
+	end := strings.Index(rest, `<div class="assignment" id=`)
+	if s := strings.Index(rest, "</section>"); end < 0 || (s >= 0 && s < end) {
+		end = s
+	}
+	return body[start : start+1+end]
+}
+
+// lifetimeRequest is a reservation of team-b of kind Lifetime with the
+// decision d (nil: none yet) and, when reason is set, condition Lifetime with
+// that reason (True for LifetimeActive).
+func lifetimeRequest(s testServer, name string, d *v1alpha1.Approval, reason string) *v1alpha1.GPUReservation {
+	now := s.clk.Now()
+	ga := reservedAssignment("team-b", name, now.Add(-time.Hour), now.Add(23*time.Hour))
+	ga.Spec.Kind, ga.Spec.Approval = v1alpha1.KindLifetime, d
+	if reason != "" {
+		st := metav1.ConditionFalse
+		if reason == v1alpha1.ReasonLifetimeActive {
+			st = metav1.ConditionTrue
+			ga.Status.ExpiresAt = nil
+		}
+		ga.Status.Conditions = append(ga.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionLifetime, Status: st, Reason: reason, Message: "the controller's words"})
+	}
+	return ga
+}
+
+// TestNamespacesLifetimeChips (7k5): each reservation shows its kind, a Timed
+// one its end date; a Lifetime request shows the chip of its state, and the
+// page never names the administrator who decided.
+func TestNamespacesLifetimeChips(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	until := now.Add(23 * time.Hour).UTC().Format("2006-01-02 15:04 UTC")
+	s.kube.put(reservedAssignment("team-b", "timed", now.Add(-time.Hour), now.Add(23*time.Hour)))
+	s.kube.put(lifetimeRequest(s, "requested", nil, v1alpha1.ReasonAwaitingApproval))
+	s.kube.put(lifetimeRequest(s, "active", &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "boss-admin"}, v1alpha1.ReasonLifetimeActive))
+	s.kube.put(lifetimeRequest(s, "refused", &v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "boss-admin", Reason: "no budget <b>now</b>"}, v1alpha1.ReasonApprovalRefused))
+	s.kube.put(lifetimeRequest(s, "waiting", &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "boss-admin"}, v1alpha1.ReasonOverLifetimeLimit))
+	body := namespacesBody(t, s)
+	if strings.Contains(body, "boss-admin") {
+		t.Error("the user view names the administrator")
+	}
+	for name, want := range map[string][]string{
+		"timed":     {`<span class="label">Timed</span>`, "ends " + until},
+		"requested": {`label-blue">Lifetime requested, waiting for an administrator</span>`, "Runs as Timed until " + until},
+		"active":    {`label-purple">Lifetime</span>`, "never expires"},
+		"refused":   {`role="alert"`, `label-red">Lifetime refused</span>`, "no budget &lt;b&gt;now&lt;/b&gt;", "Keeps running as Timed until " + until},
+		"waiting":   {`label-orange">Approved, waiting for room in the team&#39;s lifetime limit</span>`, "Runs as Timed until " + until},
+	} {
+		block := assignmentOf(t, body, "team-b", name)
+		for _, w := range want {
+			if !strings.Contains(block, w) {
+				t.Errorf("%s lacks %q:\n%s", name, w, block)
+			}
+		}
+	}
+	if block := assignmentOf(t, body, "team-b", "timed"); strings.Contains(block, `">Lifetime`) || strings.Contains(block, "Runs as Timed") {
+		t.Errorf("a Timed reservation shows a Lifetime chip:\n%s", block)
+	}
+}
+
+// TestNamespacesLifetimeColumn (7k5): the team's quota table shows, per pool,
+// the active Lifetime reservations' memory of the team's lifetime limit.
+func TestNamespacesLifetimeColumn(t *testing.T) {
+	t.Parallel()
+	s := quotaFixture(t)
+	setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { q := qty("40Gi"); sp.LifetimeLimit = &q })
+	active := lifetimeRequest(s, "active", &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "admin"}, v1alpha1.ReasonLifetimeActive)
+	s.invr.mu.Lock()
+	s.invr.assignments = append(s.invr.assignments, *active)
+	s.invr.mu.Unlock()
+	body := namespacesBody(t, s)
+	if !strings.Contains(cardOf(t, body, "team-b"), `<th scope="col" class="num">Lifetime: used of limit</th>`) {
+		t.Error("the quota table has no lifetime column")
+	}
+	if row := textOf(quotaRow(t, body, "team-b", "pool-a")); !strings.Contains(row, "20Gi of 40Gi") {
+		t.Errorf("pool-a: %s", row)
+	}
+	if row := textOf(quotaRow(t, body, "team-b", "pool-b")); !strings.Contains(row, "0 of 0") {
+		t.Errorf("pool-b: %s", row)
+	}
+}
 
 // TestRenewProposalKeepsCurrentDuration (review Go M1): the Renew form never
 // proposes less than the current spec.duration, so submitting it as it is
 // never shortens a reservation (here a level without a default); when the
 // level's maximum was lowered below the current duration, Renew is not
-// offered and the page says why.
+// offered and the page says why. (7k5: Extend replaces Renew on My
+// namespaces; the Admin view keeps Renew, whose proposal is checked there.)
 func TestRenewProposalKeepsCurrentDuration(t *testing.T) {
 	t.Parallel()
 	t.Run("no default", func(t *testing.T) {
 		t.Parallel()
-		s := newTestServer(t)
+		s := newAdminServer(t)
 		now := s.clk.Now()
 		s.kube.mu.Lock()
 		delete(s.kube.params.Data, "timedDefault.default")
 		s.kube.mu.Unlock()
 		s.kube.put(reservedAssignment("team-b", "long", now.Add(-time.Hour), now.Add(47*time.Hour))) // 48h
-		body := s.do("GET", "/namespaces", "alice").Body.String()
-		if !strings.Contains(body, `action="/namespaces/team-b/assignments/long/renew"`) || !strings.Contains(body, `name="duration" value="48h"`) {
+		body := s.do("GET", "/admin", "root").Body.String()
+		if !strings.Contains(body, `action="/admin/assignments/team-b/long/renew"`) || !strings.Contains(body, `name="duration" value="48h"`) {
 			t.Errorf("the Renew form does not propose the current 48h:\n%s", body)
 		}
 	})
@@ -44,8 +137,8 @@ func TestRenewProposalKeepsCurrentDuration(t *testing.T) {
 		s.kube.mu.Unlock()
 		s.kube.put(reservedAssignment("team-b", "over", now.Add(-time.Hour), now.Add(19*time.Hour))) // 20h
 		body := s.do("GET", "/namespaces", "alice").Body.String()
-		if strings.Contains(body, `action="/namespaces/team-b/assignments/over/renew"`) {
-			t.Error("Renew is offered above the lowered maximum")
+		if strings.Contains(body, `action="/namespaces/team-b/assignments/over/extend"`) {
+			t.Error("Extend is offered above the lowered maximum")
 		}
 		if want := "The maximum of level gold was lowered: it keeps its end date and cannot be extended."; !strings.Contains(body, want) {
 			t.Errorf("the page lacks %q:\n%s", want, body)

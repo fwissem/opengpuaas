@@ -307,7 +307,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		page.Problem = strings.TrimSpace(page.Problem + " The team label key cannot be read now: the namespaces' current teams are not shown.")
 	}
 	page.TeamLabel = keys.Team
-	infos := s.adminNamespaceInfos(ctx, matching, keys, s.paramsOrNil(params, perr))
+	infos := s.adminNamespaceInfos(ctx, matching, keys, s.levelSettingsOf(params, perr))
 	cat := s.catalog(ctx)
 	now := s.now()
 	for _, a := range matching {
@@ -315,6 +315,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		v := s.assignmentView(a, true, info.level, info.timed, now, cat)
 		// An assignment that lost its team access cannot be renewed
 		// (assignmentView); the reason names the namespace's team now.
+		v.CanMakeLifetime = switchable(a)
 		v.AccessWithdrawn = accessWithdrawn(a, info.team)
 		if v.AccessWithdrawn != "" {
 			v.AccessReason = meta.FindStatusCondition(a.Status.Conditions, v1alpha1.ConditionTeamAccess).Reason
@@ -332,6 +333,12 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// The Approvals badge, from the list this page reads anyway.
+	for i := range list.Items {
+		if waitingDecision(&list.Items[i]) {
+			data.ApprovalsWaiting++
+		}
+	}
 	data.AdminA = page
 	s.render(w, r, "admin", data)
 }
@@ -348,7 +355,7 @@ type adminNamespaceInfo struct {
 // calls of the page do not grow with its rows. An unreadable namespace has
 // no known team and no known Timed durations; admission still applies the
 // real limit.
-func (s *Server) adminNamespaceInfos(ctx context.Context, rows []*v1alpha1.GPUReservation, keys teams.Keys, params map[string]string) map[string]adminNamespaceInfo {
+func (s *Server) adminNamespaceInfos(ctx context.Context, rows []*v1alpha1.GPUReservation, keys teams.Keys, levels levelSettings) map[string]adminNamespaceInfo {
 	var names []string
 	for _, a := range rows {
 		if !slices.Contains(names, a.Namespace) {
@@ -382,7 +389,8 @@ func (s *Server) adminNamespaceInfos(ctx context.Context, rows []*v1alpha1.GPURe
 		}
 		obj := objs[a.Namespace]
 		var info adminNamespaceInfo
-		info.level, info.timed = timedOf(obj, params)
+		lv := levels.of(obj)
+		info.level, info.timed = lv.name, lv.timed
 		if obj != nil {
 			info.team = keys.TeamOf(obj.Labels)
 		}
@@ -529,21 +537,11 @@ func (s *Server) handleAdminDelete(w http.ResponseWriter, r *http.Request, id au
 // showed. It writes nothing.
 func (s *Server) handleAdminDeleteConfirm(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
-	ns, name := r.PathValue("namespace"), r.PathValue("name")
-	if len(validation.IsDNS1123Label(ns)) > 0 || len(validation.IsDNS1123Subdomain(name)) > 0 {
-		s.refuseNotFound(w, r)
-		return
-	}
-	ga := s.getAssignment(w, r, ns, name)
+	ga := s.confirmTarget(w, r, id)
 	if ga == nil {
 		return
 	}
-	f := adminFlow(ga)
-	if uid := r.URL.Query().Get(fieldUID); uid != string(ga.UID) {
-		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
-		return
-	}
-	s.renderConfirmIn(w, r, id, f, ga)
+	s.renderConfirmIn(w, r, id, adminFlow(ga), ga)
 }
 
 // userEvent records a Normal event on ga for a user's write through the

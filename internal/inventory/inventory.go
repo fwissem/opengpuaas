@@ -358,6 +358,15 @@ type Pool struct {
 	Sizes []Size
 	// Cards are the cards that hold the pool's devices, sorted by ID.
 	Cards []Card
+	// ClassHasConfig tells that the DeviceClass carries a device
+	// configuration (time-slicing or MPS, for instance): the sharing policy
+	// (decision 15) allows none on a pool class.
+	ClassHasConfig bool
+	// SharedDevices is the number of devices of the driver, whether the
+	// class selects them or not, that the driver lets several requests
+	// allocate (Device.AllowMultipleAllocations). A cluster without the
+	// feature gate publishes none.
+	SharedDevices int
 	// Mode is how the pool's driver publishes capacity (Detect).
 	Mode Mode
 	// layout is the capacity layout Build used; nil for a Pool not made by
@@ -567,7 +576,12 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 	if mode == ModeStatic {
 		lay = staticLayout{driver: driver, opts: opts}
 	}
-	p := &Pool{Name: class.Name, Driver: driver, Mode: mode, layout: lay}
+	p := &Pool{Name: class.Name, Driver: driver, ClassHasConfig: len(class.Spec.Config) > 0, Mode: mode, layout: lay}
+	for _, sd := range devices {
+		if ptr.Deref(sd.dev.AllowMultipleAllocations, false) {
+			p.SharedDevices++
+		}
+	}
 	sizes := map[string]*Size{}
 	cards := map[string]*Card{}
 	models := map[string]bool{}

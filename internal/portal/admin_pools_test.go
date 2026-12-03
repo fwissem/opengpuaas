@@ -59,8 +59,10 @@ func TestAdminPoolsPageShowsTheEditForms(t *testing.T) {
 		f.Fields.Get("enabled") == "" || f.Fields.Get("default") != "" || f.Fields.Get("csrf_token") == "" {
 		t.Errorf("the form of pool-a sends %v", f.Fields)
 	}
-	if !f.Boxes["enabled"] || !f.Boxes["default"] {
-		t.Errorf("the form has no switch for enabled and default: %v", f.Boxes)
+	// The default switch is the service level select (step 7k6): a pool that
+	// is not default and has no level is opened by grants only.
+	if !f.Boxes["enabled"] || f.Boxes["default"] || !strings.Contains(f.HTML, `<option value="pool:grant" selected>`) {
+		t.Errorf("the form has no switch for enabled and no service level select at grant only: %v\n%s", f.Boxes, f.HTML)
 	}
 	for _, other := range pageForms(body) {
 		if other.Action != "/admin/pools/pool-a" {
@@ -91,7 +93,8 @@ func TestAdminPoolsPageNamesTheNewPoolsSetting(t *testing.T) {
 func TestAdminPoolsSaveWritesTheSpecAndTheTrail(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
-	rec := s.adminPost(t, "/admin/pools/pool-a", "root", poolSave("7", "displayName", " Big A100 ", "enabled", "on", "teamQuota", "160"), true)
+	rec := s.adminPost(t, "/admin/pools/pool-a", "root", poolSave("7", "displayName", " Big A100 ", "enabled", "on", "teamQuota", "160",
+		"serviceLevel", "pool:grant"), true)
 	if rec.Code != http.StatusSeeOther || !strings.HasPrefix(rec.Header().Get("Location"), "/admin/pools") {
 		t.Fatalf("save: %d %q %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
 	}
@@ -669,5 +672,229 @@ func TestAdminPoolSaveWithoutChangeKeepsTheAnchor(t *testing.T) {
 	rec = s.adminPost(t, "/admin/pools/pool-a", "root", poolSave("7", "enabled", "on", "teamQuota", "5"), true)
 	if loc := rec.Header().Get("Location"); loc != "/admin/pools#pool-pool-a" {
 		t.Errorf("a save leads to %q, want /admin/pools#pool-pool-a", loc)
+	}
+}
+
+// A pool whose SharingSafe condition is False gets an alert with the
+// condition's message; a pool that is safe, or has no judgement yet, gets none.
+func TestAdminPoolsPageAlertsOnUnsafeSharing(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	const msg = "the DeviceClass pool-a carries a device configuration (time-slicing or MPS, for instance)"
+	s.kube.gpuPools[0].Status.Conditions = []metav1.Condition{{
+		Type: v1alpha1.PoolConditionSharingSafe, Status: metav1.ConditionFalse, Reason: v1alpha1.PoolReasonDriverConfig, Message: msg,
+	}}
+	s.kube.gpuPools[1].Status.Conditions = []metav1.Condition{{
+		Type: v1alpha1.PoolConditionSharingSafe, Status: metav1.ConditionTrue, Reason: v1alpha1.PoolReasonSharingSafe,
+	}}
+	body := s.do("GET", "/admin/pools", "root").Body.String()
+	if !strings.Contains(body, msg) || !strings.Contains(body, "Sharing is not safe") {
+		t.Errorf("no alert for the unsafe pool-a:\n%s", body)
+	}
+	if n := strings.Count(body, "Sharing is not safe"); n != 1 {
+		t.Errorf("%d sharing alerts, want one (pool-b is safe)", n)
+	}
+
+	s.kube.gpuPools[0].Status.Conditions = nil
+	if body := s.do("GET", "/admin/pools", "root").Body.String(); strings.Contains(body, "Sharing is not safe") {
+		t.Error("an alert without a condition")
+	}
+}
+
+// TestAdminPoolsServiceLevelMapsToDefaultAndLevel: the select writes default
+// and level together, in one Update with its trail entry.
+func TestAdminPoolsServiceLevelMapsToDefaultAndLevel(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		value, level string
+		isDefault    bool
+	}{
+		{"pool:default", "", true},
+		{"level:gold", "gold", false},
+		{"level:premium", "premium", false},
+		{"pool:grant", "", false},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			t.Parallel()
+			s := newWriteServer(t)
+			// From another state than the one asked for.
+			s.kube.gpuPools[0].Spec.Default, s.kube.gpuPools[0].Spec.Level = false, "default"
+			rec := s.adminPost(t, "/admin/pools/pool-a", "root", poolSave("7", "enabled", "on", "serviceLevel", tc.value), true)
+			if rec.Code != http.StatusSeeOther {
+				t.Fatalf("save: %d %s", rec.Code, rec.Body.String())
+			}
+			got := s.kube.pool("pool-a")
+			if got.Spec.Default != tc.isDefault || got.Spec.Level != tc.level {
+				t.Errorf("default %v level %q, want %v %q", got.Spec.Default, got.Spec.Level, tc.isDefault, tc.level)
+			}
+			if len(s.kube.writes) != 1 || !strings.Contains(trailOf(got)[0].What, "service level") {
+				t.Errorf("writes %v trail %+v", s.kube.writes, trailOf(got))
+			}
+		})
+	}
+}
+
+func TestAdminPoolsServiceLevelRefusesALevelNotConfigured(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	for _, v := range []string{"level:platinum", "level:", "gold", "pool:other"} {
+		if rec := s.adminPost(t, "/admin/pools/pool-a", "root", poolSave("7", "enabled", "on", "serviceLevel", v), true); rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("serviceLevel=%q: %d, want 422", v, rec.Code)
+		}
+	}
+	// A level set with oc that is not configured stays selected: saving
+	// something else keeps it.
+	s.kube.gpuPools[0].Spec.Default, s.kube.gpuPools[0].Spec.Level = false, "platinum"
+	body := s.do("GET", "/admin/pools", "root").Body.String()
+	if !strings.Contains(formTo(t, body, "/admin/pools/pool-a").HTML, `<option value="level:platinum" selected>`) {
+		t.Error("the level platinum, not configured, is not selected")
+	}
+	rec := s.adminPost(t, "/admin/pools/pool-a", "root", poolSave("7", "enabled", "on", "serviceLevel", "level:platinum", "teamQuota", "5"), true)
+	if rec.Code != http.StatusSeeOther || s.kube.pool("pool-a").Spec.Level != "platinum" {
+		t.Errorf("saving with the level shown: %d, level %q", rec.Code, s.kube.pool("pool-a").Spec.Level)
+	}
+	if len(s.kube.writes) != 1 {
+		t.Errorf("writes %v", s.kube.writes)
+	}
+}
+
+func TestAdminPoolsPageShowsTheServiceLevelAndTheLifetimeLimit(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	body := s.do("GET", "/admin/pools", "root").Body.String()
+	f := formTo(t, body, "/admin/pools/pool-a")
+	for _, want := range []string{`<option value="pool:default" selected>`, `<option value="level:default">`, `<option value="level:gold">`,
+		`<option value="level:premium">`, `<option value="pool:grant">`, `name="lifetimeLimit"`} {
+		if !strings.Contains(f.HTML, want) {
+			t.Errorf("the form lacks %s", want)
+		}
+	}
+	if !strings.Contains(body, "No Lifetime is activated on this pool until you choose a limit") {
+		t.Error("a pool without a lifetime limit does not say so")
+	}
+	q := resource.MustParse("40Gi")
+	s.kube.gpuPools[0].Spec.LifetimeLimit = &q
+	body = s.do("GET", "/admin/pools", "root").Body.String()
+	if f := formTo(t, body, "/admin/pools/pool-a"); f.Fields.Get("lifetimeLimit") != "40" {
+		t.Errorf("lifetimeLimit field %q, want 40", f.Fields.Get("lifetimeLimit"))
+	}
+	if strings.Count(body, "No Lifetime is activated on this pool until you choose a limit") != 1 {
+		t.Error("the warning must show for pool-b only")
+	}
+}
+
+func TestAdminPoolsLifetimeLimitField(t *testing.T) {
+	t.Parallel()
+	for _, v := range []string{"-1", "lots", "1.5", "40Gi", "1e3", "+5"} {
+		t.Run(v, func(t *testing.T) {
+			t.Parallel()
+			s := newWriteServer(t)
+			if rec := s.adminPost(t, "/admin/pools/pool-a", "root", poolSave("7", "enabled", "on", "lifetimeLimit", v), true); rec.Code != http.StatusUnprocessableEntity {
+				t.Errorf("lifetimeLimit=%q: %d, want 422", v, rec.Code)
+			}
+			if len(s.kube.writes) != 0 {
+				t.Errorf("written: %v", s.kube.writes)
+			}
+		})
+	}
+	s := newWriteServer(t)
+	s.adminPost(t, "/admin/pools/pool-a", "root", poolSave("7", "enabled", "on", "lifetimeLimit", "40"), true)
+	got := s.kube.pool("pool-a")
+	if q := got.Spec.LifetimeLimit; q == nil || q.String() != "40Gi" || !strings.Contains(trailOf(got)[0].What, "lifetime limit 40 GB") {
+		t.Fatalf("40 stored as %v, trail %+v", q, trailOf(got))
+	}
+	// Empty is absent, which means 0.
+	s.adminPost(t, "/admin/pools/pool-a", "root", poolSave(got.ResourceVersion, "enabled", "on", "lifetimeLimit", ""), true)
+	if q := s.kube.pool("pool-a").Spec.LifetimeLimit; q != nil {
+		t.Errorf("an empty lifetime limit left %v", q)
+	}
+}
+
+// TestAdminPoolsWarnsOfReservationsBelowTheLevel: the reservations held on a
+// pool by namespaces below its level are counted; they keep running.
+func TestAdminPoolsWarnsOfReservationsBelowTheLevel(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	s.kube.gpuPools[0].Spec.Default, s.kube.gpuPools[0].Spec.Level = false, "gold"
+	// team-a holds the fixture's reservations: no level, so not counted.
+	delete(s.kube.namespaces["team-a"].Labels, teams.DefaultLevelKey)
+	s.kube.namespaces["team-b"].Labels[teams.DefaultLevelKey] = "default"
+	s.kube.namespaces["team-c"].Labels[teams.DefaultLevelKey] = "premium"
+	s.teamHolds("team-b", "low", "pool-a", "20Gi")
+	s.teamHolds("team-c", "high", "pool-a", "20Gi")
+	body := s.do("GET", "/admin/pools", "root").Body.String()
+	if !strings.Contains(body, "1 reservation on this pool is below the level gold: it keeps running and cannot be extended.") {
+		t.Errorf("no warning of the reservation below the level:\n%s", mainContent(body))
+	}
+}
+
+// TestAdminPoolsBelowLevelEdges (Go L7): a namespace with no level, with a
+// level that is not configured or at the pool's level is not below it, and a
+// pool whose level is not configured counts nothing.
+func TestAdminPoolsBelowLevelEdges(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	s.kube.gpuPools[0].Spec.Default, s.kube.gpuPools[0].Spec.Level = false, "gold"
+	delete(s.kube.namespaces["team-a"].Labels, teams.DefaultLevelKey)
+	s.kube.namespaces["team-b"].Labels[teams.DefaultLevelKey] = "bronze"
+	s.kube.namespaces["team-c"].Labels[teams.DefaultLevelKey] = "gold"
+	s.teamHolds("team-a", "none", "pool-a", "20Gi") // team-a has no level
+	s.teamHolds("team-b", "unknown", "pool-a", "20Gi")
+	s.teamHolds("team-c", "equal", "pool-a", "20Gi")
+	if body := s.do("GET", "/admin/pools", "root").Body.String(); strings.Contains(body, "below the level") {
+		t.Errorf("a reservation counted below the level:\n%s", mainContent(body))
+	}
+	s2 := newWriteServer(t)
+	s2.kube.gpuPools[0].Spec.Default, s2.kube.gpuPools[0].Spec.Level = false, "platinum"
+	s2.kube.namespaces["team-b"].Labels[teams.DefaultLevelKey] = "default"
+	s2.teamHolds("team-b", "low", "pool-a", "20Gi")
+	if body := s2.do("GET", "/admin/pools", "root").Body.String(); strings.Contains(body, "below the level") {
+		t.Error("a pool whose level is not configured counts reservations below it")
+	}
+}
+
+// TestAdminPoolsLevelsUnreadable (Go L6): the levels cannot be read, so the
+// page says so and a save of a level answers 503, never a 422 about the value.
+func TestAdminPoolsLevelsUnreadable(t *testing.T) {
+	t.Parallel()
+	for name, broken := range map[string]func(s testServer){
+		"parameters unreadable": func(s testServer) { s.kube.paramsFailFrom = 1 },
+		"levels invalid":        func(s testServer) { s.kube.params.Data[teams.ParamLevels] = "gold,,gold" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newWriteServer(t)
+			broken(s)
+			if body := s.do("GET", "/admin/pools", "root").Body.String(); !strings.Contains(body, "The service levels cannot be read now") {
+				t.Errorf("the page does not say the levels cannot be read:\n%s", mainContent(body))
+			}
+			rec := s.adminPost(t, "/admin/pools/pool-a", "root", poolSave("7", "enabled", "on", "serviceLevel", "level:gold"), true)
+			if rec.Code != http.StatusServiceUnavailable || len(s.kube.writes) != 0 {
+				t.Errorf("a level saved with the levels unreadable: %d, writes %v", rec.Code, s.kube.writes)
+			}
+		})
+	}
+}
+
+// TestAdminPoolsPageLoadBounded: the Pools page's API calls do not grow with
+// the namespaces: the parameters, the GPUPools, the reservations (the mode's
+// holding count, step 7e) and one list of namespaces.
+func TestAdminPoolsPageLoadBounded(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	s.kube.gpuPools[0].Spec.Default, s.kube.gpuPools[0].Spec.Level = false, "gold"
+	delete(s.kube.namespaces["team-a"].Labels, teams.DefaultLevelKey) // the fixture's own holdings
+	for i := range 200 {
+		ns := fmt.Sprintf("load-%03d", i)
+		labelNamespace(s, ns, teams.DefaultTeamKey, ns, teams.DefaultLevelKey, "default")
+		s.teamHolds(ns, "r", "pool-a", "20Gi")
+	}
+	lists0, gets0 := s.kube.apiCalls()
+	body := s.do("GET", "/admin/pools", "root").Body.String()
+	if !strings.Contains(body, "200 reservations on this pool are below the level gold") {
+		t.Errorf("the count of 200 is missing:\n%s", mainContent(body))
+	}
+	if lists, gets := s.kube.apiCalls(); lists-lists0 > 3 || gets-gets0 > 1 {
+		t.Errorf("the Pools page made %d lists and %d gets", lists-lists0, gets-gets0)
 	}
 }

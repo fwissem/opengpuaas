@@ -506,6 +506,7 @@ spec:
           - opengpuaas-gpureservations-edit
           - opengpuaas-gpureservations-view
           - opengpuaas-metrics-reader
+          - opengpuaas-namespace-labeler
           - opengpuaas-portal
           resources:
           - clusterroles
@@ -548,6 +549,7 @@ spec:
           - gpureservation-pool-policy
           - gpureservation-team-policy
           - gputeam-write-protection
+          - namespace-label-fence
           - pod-access-protection
           - policy-params-protection
           resources:
@@ -571,6 +573,7 @@ spec:
           - gpureservation-pool-policy
           - gpureservation-team-policy
           - gputeam-write-protection
+          - namespace-label-fence
           - pod-access-protection
           - policy-params-protection
           resources:
