@@ -43,6 +43,7 @@
     {{if .Default}}<span class="label">Default pool</span>{{else}}<span class="label label-purple">Not a default pool</span>{{end}}
     {{if not .Enabled}}<span class="label label-orange">Disabled</span>{{end}}
   </div>
+  {{if not .Problem}}<p class="muted">{{.Versions}}</p>{{end}}
   {{if .MIGMismatch}}<div class="alert alert-danger" role="status">{{.MIGMismatch}}</div>{{end}}
   {{range .Gone}}<div class="alert alert-warning" role="status">Reservation <code>{{.Holder}}</code>: {{.Message}}</div>
   {{end}}

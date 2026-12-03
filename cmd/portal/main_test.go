@@ -238,6 +238,21 @@ func TestDocsURLFlag(t *testing.T) {
 	}
 }
 
+// The version attributes default to empty, the inventory's defaults
+// (driverVersion, cudaDriverVersion), as the controller's flags do.
+func TestVersionAttributeFlags(t *testing.T) {
+	if cfg := parse(t); cfg.DriverVersionAttribute != "" || cfg.CUDAVersionAttribute != "" {
+		t.Errorf("defaults = %q, %q", cfg.DriverVersionAttribute, cfg.CUDAVersionAttribute)
+	}
+	cfg := parse(t, "--driver-version-attribute", "drv", "--cuda-version-attribute", "cuda")
+	if err := cfg.Validate(); err != nil || cfg.DriverVersionAttribute != "drv" || cfg.CUDAVersionAttribute != "cuda" {
+		t.Errorf("set = %q, %q, %v", cfg.DriverVersionAttribute, cfg.CUDAVersionAttribute, err)
+	}
+	if cfg := parse(t, "--cuda-version-attribute", "x y"); cfg.Validate() == nil {
+		t.Error("an invalid CUDA version attribute name is accepted")
+	}
+}
+
 func TestWatchCertificate(t *testing.T) {
 	failed := errors.New("inotify: too many watches")
 	live := context.Background()
