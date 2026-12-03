@@ -53,18 +53,18 @@ func (s *Server) listingTeamKeys(ctx context.Context) (teams.Keys, error) {
 	return k, nil
 }
 
-// keysOf returns the team label keys of the policy parameters data, read
-// with err. With no parameters configured the key is the default one. A
-// missing, unreadable or invalid ConfigMap is an error: the portal then
-// offers no namespace rather than guess.
+// keysOf returns the team, organisation and level label keys of the policy
+// parameters data, read with err. With no parameters configured the keys are
+// the default ones. A missing, unreadable or invalid ConfigMap is an error:
+// the portal then offers no namespace rather than guess.
 func (s *Server) keysOf(data map[string]string, err error) (teams.Keys, error) {
 	if s.cfg.PolicyParams.Name == "" {
-		return teams.Keys{Team: teams.DefaultTeamKey}, nil
+		return teams.Keys{Team: teams.DefaultTeamKey, Level: teams.DefaultLevelKey}, nil
 	}
 	if err != nil {
 		return teams.Keys{}, fmt.Errorf("read the team label key from %s: %w", s.cfg.PolicyParams, err)
 	}
-	k, err := teams.ParseKeys(data[teams.ParamTeamLabel], data[teams.ParamOrgLabel], "") // the level key: 7k5
+	k, err := teams.ParseKeys(data[teams.ParamTeamLabel], data[teams.ParamOrgLabel], data[teams.ParamLevelLabel])
 	if err != nil {
 		return teams.Keys{}, fmt.Errorf("the team label key in %s: %w", s.cfg.PolicyParams, err)
 	}

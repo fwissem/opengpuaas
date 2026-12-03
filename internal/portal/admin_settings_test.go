@@ -472,3 +472,99 @@ func TestSettingsReadsThePolicyParametersOnce(t *testing.T) {
 		t.Errorf("the page read the policy parameters %d times, want 1", n)
 	}
 }
+
+// TestSettingsShowsTheServiceLevels: the level key and the levels in order,
+// each with its Timed durations and namespace count, the commands that change
+// them, a link to the Namespaces page, and no form that writes.
+func TestSettingsShowsTheServiceLevels(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	for k, v := range map[string]string{"timedDefault.default": "72h", "timedMaximum.default": "720h",
+		"timedDefault.gold": "24h", "timedMaximum.gold": "360h"} {
+		s.kube.params.Data[k] = v
+	}
+	labelNamespace(s, "team-b", teams.DefaultLevelKey, "gold")
+	labelNamespace(s, "team-c", teams.DefaultLevelKey, "gold")
+	labelNamespace(s, "team-a", teams.DefaultLevelKey, "default")
+	body := s.do("GET", "/admin/settings", "root").Body.String()
+	levels := section(t, body, "levels")
+	rows := regexp.MustCompile(`(?s)<tr><th scope="row">(.*?)</tr>`).FindAllStringSubmatch(levels, -1)
+	want := []string{"default 72h 720h 1", "gold 24h 360h 2", "premium not configured not configured 0"}
+	if len(rows) != len(want) {
+		t.Fatalf("level rows %d, want %d: %s", len(rows), len(want), levels)
+	}
+	for i, r := range rows {
+		if got := textOf("<th>" + r[1]); got != want[i] {
+			t.Errorf("row %d: %q, want %q", i, got, want[i])
+		}
+	}
+	for _, w := range []string{
+		teams.DefaultLevelKey,
+		`oc patch opengpuaas cluster --type merge -p '{"spec":{"levelLabel":"opengpuaas.io/level"}}'`,
+		`oc patch opengpuaas cluster --type merge -p '{"spec":{"levels":[{"name":"default","timedDefault":"72h","timedMaximum":"720h"},{"name":"gold","timedDefault":"24h","timedMaximum":"360h"},{"name":"premium"}]}}'`,
+		"levels: default,gold,premium", "timedDefault.gold: 24h", "timedMaximum.gold: 360h",
+	} {
+		if !strings.Contains(levels, w) {
+			t.Errorf("the levels lack %q:\n%s", w, levels)
+		}
+	}
+	for _, f := range pageForms(body) {
+		t.Errorf("the Settings page posts to %s: it saves nothing", f.Action)
+	}
+}
+
+// TestSettingsPreviewReportsLevelMoves: a candidate level key moves the
+// levels of the namespaces, in a table of its own, and the commands name it.
+func TestSettingsPreviewReportsLevelMoves(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	labelNamespace(s, "team-b", teams.DefaultLevelKey, "default", "example.com/tier", "gold")
+	labelNamespace(s, "team-c", teams.DefaultLevelKey, "gold", "example.com/tier", "gold")
+	u := "/admin/settings/preview?" + url.Values{"team": {teams.DefaultTeamKey}, "org": {""}, "level": {"example.com/tier"}}.Encode()
+	body := s.do("GET", u, "root").Body.String()
+	moved := section(t, body, "level-change")
+	if !strings.Contains(moved, "team-b") || !strings.Contains(moved, "gold") || strings.Contains(moved, "team-c") {
+		t.Errorf("the level moves: %s", moved)
+	}
+	if strings.Contains(section(t, body, "org-change"), "team-b") {
+		t.Error("a level move is listed as an organisation change")
+	}
+	text := html.UnescapeString(body)
+	for _, w := range []string{`"levelLabel":"example.com/tier"`, "levelLabel: example.com/tier"} {
+		if !strings.Contains(text, w) {
+			t.Errorf("the change lacks %q", w)
+		}
+	}
+	// Without a level in the query the key in force stays: no level moves.
+	body = s.do("GET", previewURL(teams.DefaultTeamKey, ""), "root").Body.String()
+	if strings.Contains(section(t, body, "level-change"), "team-b") || strings.Contains(section(t, body, "apply"), "levelLabel") {
+		t.Error("a preview without a level key moves levels")
+	}
+}
+
+// TestSettingsPreviewOrganisationAndLevelBothMove (L13): a namespace whose
+// organisation and level both change is in both tables.
+func TestSettingsPreviewOrganisationAndLevelBothMove(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	labelNamespace(s, "team-b", teams.DefaultLevelKey, "default", "example.com/tier", "gold", divisionKey, "acme")
+	u := "/admin/settings/preview?" + url.Values{"team": {teams.DefaultTeamKey}, "org": {divisionKey}, "level": {"example.com/tier"}}.Encode()
+	body := s.do("GET", u, "root").Body.String()
+	for _, id := range []string{"org-change", "level-change"} {
+		if !strings.Contains(section(t, body, id), "team-b") {
+			t.Errorf("team-b is not in %s", id)
+		}
+	}
+}
+
+// TestSettingsLevelsOverlayWithTheLevelKeyOff (L3): with no level key the
+// overlay line is levelLabel: "", as the preview writes it.
+func TestSettingsLevelsOverlayWithTheLevelKeyOff(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	delete(s.kube.params.Data, teams.ParamLevelLabel)
+	levels := section(t, s.do("GET", "/admin/settings", "root").Body.String(), "levels")
+	if !strings.Contains(levels, `levelLabel: ""`) {
+		t.Errorf("the overlay with the level key off:\n%s", levels)
+	}
+}

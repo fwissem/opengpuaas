@@ -1,0 +1,85 @@
+{{define "title"}}Admin: approvals - OpenGPUaaS{{end}}
+{{define "content"}}
+<div class="page-header">
+  <h1>Admin view</h1>
+  <p class="muted">Lifetime requests wait here for an administrator. Until a request is approved and fits the team's lifetime limit, the reservation runs as Timed to its end date: nothing is lost by waiting.</p>
+</div>
+{{template "adminnav" .}}
+{{$csrf := .CSRF}}{{$field := .CSRFField}}
+{{with .AdminL}}
+{{with .Switch}}
+<section class="card" id="switch">
+  <div class="card-title"><h2>Make {{.Namespace}}/{{.Name}} Lifetime?</h2></div>
+  <div class="alert alert-warning" role="status">A Lifetime reservation never expires and is never released as idle. It counts against the team's lifetime limit in the pool, inside the team quota. The decision is final: to undo it, delete the reservation. It is recorded in the reservation's trail with your name.</div>
+  {{template "lifetimefacts" .}}
+  <form method="post" action="/admin/assignments/{{.Namespace}}/{{.Name}}/lifetime" class="inline-form">
+    <input type="hidden" name="{{$field}}" value="{{$csrf}}">
+    <input type="hidden" name="uid" value="{{.UID}}">
+    <input type="hidden" name="resourceVersion" value="{{.Version}}">
+    <button type="submit" class="btn btn-primary"{{if .Blocked}} disabled aria-describedby="why-switch"{{end}}>Make Lifetime</button>
+    <a href="/admin#{{.Namespace}}/{{.Name}}">Keep it Timed</a>
+  </form>
+  {{if .Blocked}}<p class="muted" id="why-switch">{{.Blocked}}</p>{{end}}
+</section>
+{{else}}
+<section class="card" id="approvals">
+  <div class="card-title">
+    <h2>Lifetime requests</h2>
+    <span class="muted">{{.Total}} waiting</span>
+  </div>
+  {{if .Capped}}<div class="alert alert-warning" role="status">The queue shows the first {{.Cap}} of {{.Total}} requests, the oldest first: decide on these to see the others.</div>{{end}}
+  {{if .Rows}}
+  <p class="muted">Approving makes the reservation never expire once it fits the team's lifetime limit in the pool; it counts inside the team quota. Refusing keeps it running as Timed to its end date, and the requester reads your reason. A decision is final: to undo it, delete the reservation.</p>
+  <table class="table table-compact">
+    <thead><tr><th scope="col">Reservation</th><th scope="col">Team</th><th scope="col">Namespace</th><th scope="col">Level</th><th scope="col">Pool and size</th><th scope="col">Requested by</th><th scope="col">Runs as Timed until</th><th scope="col">Lifetime limit</th><th scope="col">Decision</th></tr></thead>
+    <tbody>
+    {{range $i, $r := .Rows}}
+      <tr id="req-{{$r.Namespace}}-{{$r.Name}}">
+        <th scope="row">{{$r.Name}} <span class="label label-blue">Lifetime requested</span></th>
+        <td>{{if $r.Team}}{{$r.Team}}{{else}}<span class="muted">no team</span>{{end}}</td>
+        <td>{{$r.Namespace}}</td>
+        <td>{{if $r.Level}}<span class="label">{{$r.Level}}</span>{{else}}<span class="muted">no level</span>{{end}}</td>
+        <td>{{$r.PoolTitle}}, {{$r.Memory}}</td>
+        <td>{{if $r.Requester}}{{$r.Requester}}{{else}}<span class="muted">-</span>{{end}}<br><span class="muted">on {{$r.Since}}</span></td>
+        <td>{{if $r.Ends}}ends {{$r.Ends}}{{else}}<span class="muted">not set yet</span>{{end}}</td>
+        <td>{{template "lifetimelimit" $r}}</td>
+        <td>
+          <form method="post" action="/admin/approvals/{{$r.Namespace}}/{{$r.Name}}/approve" class="inline-form">
+            <input type="hidden" name="{{$field}}" value="{{$csrf}}">
+            <input type="hidden" name="uid" value="{{$r.UID}}">
+            <input type="hidden" name="resourceVersion" value="{{$r.Version}}">
+            <button type="submit" class="btn btn-primary"{{if $r.Blocked}} disabled aria-describedby="why-{{$i}}"{{end}}>Approve</button>
+          </form>
+          {{if $r.Blocked}}<p class="muted" id="why-{{$i}}">{{$r.Blocked}}</p>{{end}}
+          <form method="post" action="/admin/approvals/{{$r.Namespace}}/{{$r.Name}}/refuse" class="inline-form">
+            <input type="hidden" name="{{$field}}" value="{{$csrf}}">
+            <input type="hidden" name="uid" value="{{$r.UID}}">
+            <input type="hidden" name="resourceVersion" value="{{$r.Version}}">
+            <label for="reason-{{$i}}">Reason, the requester reads it</label>
+            <input type="text" id="reason-{{$i}}" name="reason" size="24" maxlength="200" required>
+            <button type="submit" class="btn btn-danger"{{if $r.Own}} disabled aria-describedby="why-{{$i}}"{{end}}>Refuse</button>
+          </form>
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{else}}
+  <p><strong>No Lifetime request is waiting.</strong></p>
+  <p class="muted">A request appears here when a user asks for Lifetime, until an administrator approves or refuses it. A Timed reservation can also be made Lifetime directly from the <a href="/admin">Reservations</a> table.</p>
+  {{end}}
+</section>
+{{end}}
+{{end}}
+{{end}}
+{{define "lifetimelimit"}}{{if .Unknown}}<span class="muted">cannot be read now</span>{{else if .LimitZero}}<span class="label label-orange">limit 0</span> choose a lifetime limit on the <a href="/admin/pools#pool-{{.Pool}}">Pools</a> or <a href="{{.TeamLink}}">Teams</a> page{{else if .Limit}}<progress class="bar" max="100" value="{{.Percent}}">{{.Percent}}%</progress> <span class="muted">{{.Left}} left of {{.Limit}}</span>{{else}}<span class="muted">not known</span>{{end}}{{end}}
+{{define "lifetimefacts"}}
+<dl class="facts">
+  <dt>Team</dt><dd>{{if .Team}}{{.Team}}{{else}}no team{{end}}</dd>
+  <dt>Level</dt><dd>{{if .Level}}{{.Level}}{{else}}no level{{end}}</dd>
+  <dt>Pool and size</dt><dd>{{.PoolTitle}}, {{.Memory}}</dd>
+  <dt>Requested by</dt><dd>{{if .Requester}}{{.Requester}}{{else}}-{{end}}</dd>
+  <dt>Runs as Timed until</dt><dd>{{if .Ends}}{{.Ends}}{{else}}not set yet{{end}}</dd>
+  <dt>Lifetime limit of the team</dt><dd>{{template "lifetimelimit" .}}</dd>
+</dl>
+{{end}}

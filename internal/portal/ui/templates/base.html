@@ -51,13 +51,15 @@
 </div>
 </body>
 </html>
-{{define "adminnav"}}
+{{define "adminnav"}}{{$s := .AdminSection}}
 <nav class="subnav" aria-label="Admin view">
-  <a href="/admin"{{if eq . "assignments"}} class="subnav-current" aria-current="page"{{end}}>Reservations</a>
-  <a href="/admin/teams"{{if eq . "teams"}} class="subnav-current" aria-current="page"{{end}}>Teams</a>
-  <a href="/admin/pools"{{if eq . "pools"}} class="subnav-current" aria-current="page"{{end}}>Pools</a>
-  <a href="/admin/settings"{{if eq . "settings"}} class="subnav-current" aria-current="page"{{end}}>Settings</a>
-  <a href="/admin/fragmentation"{{if eq . "fragmentation"}} class="subnav-current" aria-current="page"{{end}}>Fragmentation</a>
+  <a href="/admin"{{if eq $s "assignments"}} class="subnav-current" aria-current="page"{{end}}>Reservations</a>
+  <a href="/admin/namespaces"{{if eq $s "namespaces"}} class="subnav-current" aria-current="page"{{end}}>Namespaces</a>
+  <a href="/admin/teams"{{if eq $s "teams"}} class="subnav-current" aria-current="page"{{end}}>Teams</a>
+  <a href="/admin/pools"{{if eq $s "pools"}} class="subnav-current" aria-current="page"{{end}}>Pools</a>
+  <a href="/admin/settings"{{if eq $s "settings"}} class="subnav-current" aria-current="page"{{end}}>Settings</a>
+  <a href="/admin/approvals"{{if eq $s "approvals"}} class="subnav-current" aria-current="page"{{end}}>Approvals{{if .ApprovalsWaiting}} <span class="badge" aria-label="{{.ApprovalsWaiting}} waiting">{{.ApprovalsWaiting}}</span>{{end}}</a>
+  <a href="/admin/fragmentation"{{if eq $s "fragmentation"}} class="subnav-current" aria-current="page"{{end}}>Fragmentation</a>
 </nav>
 {{end}}
 {{define "nonamespace"}}

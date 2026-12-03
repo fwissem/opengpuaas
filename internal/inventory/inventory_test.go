@@ -620,6 +620,44 @@ func TestBuildSeveralPoolsOneIncomplete(t *testing.T) {
 	}
 }
 
+// The sharing check reads two facts the driver and the class publish: a
+// class with a device configuration, and the devices of the driver that may
+// be allocated more than once, whether or not the class selects them.
+func TestBuildSharingFacts(t *testing.T) {
+	t.Parallel()
+	shared := device("shared-0", "20Gi", "GPU-0")
+	shared.AllowMultipleAllocations = ptr.To(true)
+	off := device("off-0", "20Gi", "GPU-0")
+	off.AllowMultipleAllocations = ptr.To(false)
+	configured := simClass()
+	configured.Spec.Config = []resourcev1.DeviceClassConfiguration{{}}
+	// The selector excludes the shared device: it still counts, as the driver publishes it.
+	other := shared.DeepCopy()
+	other.Name, other.Attributes["model"] = "other-0", resourcev1.DeviceAttribute{StringValue: ptr.To("OTHER")}
+
+	cases := []struct {
+		name       string
+		class      *resourcev1.DeviceClass
+		devices    []resourcev1.Device
+		wantConfig bool
+		wantShared int
+	}{
+		{"clean", simClass(), []resourcev1.Device{device("d-0", "20Gi", "GPU-0"), off}, false, 0},
+		{"class with config", configured, []resourcev1.Device{device("d-0", "20Gi", "GPU-0")}, true, 0},
+		{"shared device", simClass(), []resourcev1.Device{device("d-0", "20Gi", "GPU-0"), shared}, false, 1},
+		{"shared device outside the class", simClass(), []resourcev1.Device{device("d-0", "20Gi", "GPU-0"), *other}, false, 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			p := build(t, c.class, []resourcev1.ResourceSlice{devicesSlice("s", c.devices...)}, nil)
+			if p.ClassHasConfig != c.wantConfig || p.SharedDevices != c.wantShared {
+				t.Errorf("ClassHasConfig %v, SharedDevices %d, want %v, %d", p.ClassHasConfig, p.SharedDevices, c.wantConfig, c.wantShared)
+			}
+		})
+	}
+}
+
 // onNode moves simulated slices to another node: their resource pool, node
 // name and slice names.
 func onNode(sl []resourcev1.ResourceSlice, n string) []resourcev1.ResourceSlice {

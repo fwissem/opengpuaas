@@ -2,6 +2,7 @@
 # preflight.sh - checks before installing OpenGPUaaS.
 #
 # Usage: scripts/preflight.sh [--print] [--skip-pull-check] [--pull-timeout SECONDS] [--check namespace-writers] <overlay dir>
+#        scripts/preflight.sh --check sharing --dump FILE
 #
 # Prints one line per check (PASS, WARN or FAIL, then a short reason) and
 # exits non-zero when any check fails. Apart from the image pull check it
@@ -22,6 +23,10 @@
 #   --pull-timeout N     seconds to wait per image (default 120)
 #   --check namespace-writers  run only check 16 (who can change namespaces); the
 #                        overlay dir is then optional (it names the team keys)
+#   --check sharing --dump FILE  run only check 17 (the sharing policy) on a dump
+#                        instead of the cluster: the lines the check reads
+#                        (see check_sharing), for a test; nothing is read from
+#                        the cluster or an overlay
 # Environment:
 #   PREFLIGHT_ACKNOWLEDGED_CLASSES  comma-separated DeviceClass names that
 #     check 14 does not report: classes outside the pools an administrator
@@ -40,13 +45,17 @@ print_only=0
 skip_pull=0
 pull_timeout=120
 only=""
+sh_dump=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --print) print_only=1; shift ;;
     --skip-pull-check) skip_pull=1; shift ;;
     --check)
-      [ "${2:-}" = namespace-writers ] || { echo "usage: --check namespace-writers" >&2; exit 2; }
+      case "${2:-}" in namespace-writers|sharing) ;; *) echo "usage: --check namespace-writers|sharing" >&2; exit 2 ;; esac
       only="$2"; shift 2 ;;
+    --dump)
+      [ -n "${2:-}" ] && [ -f "$2" ] || { echo "usage: --dump needs a file" >&2; exit 2; }
+      sh_dump="$2"; shift 2 ;;
     --pull-timeout)
       case "${2:-}" in ''|*[!0-9]*) echo "usage: --pull-timeout needs a number of seconds" >&2; exit 2 ;; esac
       pull_timeout="$2"; shift 2 ;;
@@ -56,6 +65,10 @@ while [ $# -gt 0 ]; do
 done
 if [ -z "$only" ] && [ $# -ne 1 ] || [ $# -gt 1 ] || { [ $# -eq 1 ] && [ ! -d "$1" ]; }; then
   echo "usage: $0 [--print] [--skip-pull-check] [--pull-timeout SECONDS] [--check namespace-writers] <overlay dir>" >&2
+  exit 2
+fi
+if { [ "$only" = sharing ] && [ -z "$sh_dump" ]; } || { [ -n "$sh_dump" ] && [ "$only" != sharing ]; }; then
+  echo "usage: --check sharing needs --dump FILE, and --dump only goes with --check sharing (check 17 runs in every full run)" >&2
   exit 2
 fi
 overlay="${1:-}"
@@ -69,18 +82,20 @@ fail() { printf 'FAIL  %s\n' "$1"; fails=$((fails + 1)); }
 # normalise_list "a, b,a": the acknowledgement lists of checks 14 and 16 as sorted unique comma-separated items.
 normalise_list() { printf '%s\n' "$1" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | awk 'NF' | sort -u | tr '\n' ',' | sed 's/,$//'; }
 
-# 1. oc present and logged in.
-if ! command -v oc >/dev/null 2>&1; then
-  fail "oc not found in PATH"
-  echo "Result: 1 failed (nothing else can be checked without oc)"
-  exit 1
-fi
-if oc whoami >/dev/null 2>&1; then
-  pass "oc is logged in"
-else
-  fail "oc is not logged in to a cluster (oc whoami failed)"
-  echo "Result: 1 failed (nothing else can be checked without a login)"
-  exit 1
+# 1. oc present and logged in (not for a dump of check 17, which reads nothing from the cluster).
+if [ -z "$sh_dump" ]; then
+  if ! command -v oc >/dev/null 2>&1; then
+    fail "oc not found in PATH"
+    echo "Result: 1 failed (nothing else can be checked without oc)"
+    exit 1
+  fi
+  if oc whoami >/dev/null 2>&1; then
+    pass "oc is logged in"
+  else
+    fail "oc is not logged in to a cluster (oc whoami failed)"
+    echo "Result: 1 failed (nothing else can be checked without a login)"
+    exit 1
+  fi
 fi
 
 # 16. Who can change namespaces (defined here, run last, or alone with
@@ -102,7 +117,9 @@ fi
 # acknowledged. PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS (comma-separated
 # user:x, group:x, serviceaccount:ns/name) lists trusted provisioning
 # identities. Then the self-provisioned project template: a team or
-# organisation label set from a ${...} parameter FAILs, a constant WARNs.
+# organisation label set from a ${...} parameter FAILs, a constant WARNs; the
+# level label (levelLabel) set from a parameter FAILs, set to the first level
+# (levels) PASSes, to another constant WARNs.
 # The keys come from the params ConfigMap of the rendered overlay (teamLabel,
 # organisationLabel) when it has them, else opengpuaas.io/team.
 # nw_json_awk reads the JSON of who-can; nw_filter_awk is the filter, tested
@@ -225,6 +242,16 @@ check_namespace_writers() {
     [ -n "$nw_v" ] && nw_team="$nw_v"
     nw_org="$(printf '%s\n' "$rendered" | tr -d '\r' | sed -n 's/^[[:space:]][[:space:]]*organisationLabel:[[:space:]]*//p' | head -n 1 | tr -d "\"'")"
   fi
+  # The level key and the first level (levelLabel and levels of the params
+  # ConfigMap: a line with a value, so the CRD's schema is not read).
+  nw_level="opengpuaas.io/level"
+  nw_first="default"
+  if [ -n "$rendered" ]; then
+    nw_v="$(printf '%s\n' "$rendered" | tr -d '\r' | sed -n 's/^[[:space:]][[:space:]]*levelLabel:[[:space:]]*\(..*\)$/\1/p' | head -n 1 | tr -d "\"'")"
+    [ -n "$nw_v" ] && nw_level="$nw_v"
+    nw_v="$(printf '%s\n' "$rendered" | tr -d '\r' | sed -n 's/^[[:space:]][[:space:]]*levels:[[:space:]]*\(..*\)$/\1/p' | head -n 1 | tr -d "\"' ")"
+    [ -n "$nw_v" ] && nw_first="${nw_v%%,*}"
+  fi
 
   # The writers.
   nw_ack="$(normalise_list "${PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS:-}")"
@@ -268,6 +295,23 @@ $(cat "$nw_dir"/o*)"
     fi
   fi
 
+  # The fence of the portal's tokens (decision 24), live: once the labeler
+  # role is installed, every portal token carries its scope, and only
+  # namespace-label-fence (policy, and a binding to it that denies) limits
+  # such a token to three labels. Before the install there is nothing to check.
+  if ! nw_role="$(oc get clusterrole opengpuaas-namespace-labeler --ignore-not-found -o name 2>&1)"; then
+    fail "namespace labels: cannot read the ClusterRole opengpuaas-namespace-labeler: $(printf '%s' "$nw_role" | head -n 1)"
+  elif [ -z "$nw_role" ]; then
+    pass "namespace labels: the portal's labeler role is not installed yet, so no portal token carries its scope (namespace-label-fence is checked once it is)"
+  elif ! nw_fp="$(oc get validatingadmissionpolicy namespace-label-fence --ignore-not-found -o 'jsonpath={.metadata.name}' 2>&1)" ||
+    ! nw_fb="$(oc get validatingadmissionpolicybinding namespace-label-fence --ignore-not-found -o 'jsonpath={.spec.policyName} {.spec.validationActions}' 2>&1)"; then
+    fail "namespace labels: cannot read namespace-label-fence: $(printf '%s\n%s' "${nw_fp:-}" "${nw_fb:-}" | head -n 1)"
+  elif [ "$nw_fp" != namespace-label-fence ] || [ "${nw_fb%% *}" != namespace-label-fence ] || ! printf '%s' "$nw_fb" | grep -q '"Deny"'; then
+    fail "namespace labels: the labeler role is installed but namespace-label-fence is missing, or its binding does not deny with it: a portal token could change any field of a namespace its user may patch. Apply deploy/base/policies/namespace-label-fence.yaml (the operator applies it)"
+  else
+    pass "namespace labels: namespace-label-fence and its denying binding are in place for the portal's labeler tokens"
+  fi
+
   # The self-provisioned project template.
   if ! nw_tpl="$(oc get projects.config.openshift.io cluster -o 'jsonpath={.spec.projectRequestTemplate.name}' 2>&1)"; then
     fail "namespace labels: cannot read the project configuration (projects.config.openshift.io cluster): $(printf '%s' "$nw_tpl" | head -n 1)"
@@ -293,10 +337,99 @@ $(cat "$nw_dir"/o*)"
       esac
     done
     if [ "$nw_bad" -eq 0 ]; then pass "namespace labels: the project request template $nw_tpl sets neither $nw_team${nw_org:+ nor $nw_org}$([ -z "$rendered" ] && echo " (no rendered overlay: the default team key)")"; fi
+    # The GPU service level: from a parameter a requester would choose it;
+    # the first level is where every namespace starts; any other constant
+    # puts every self-provisioned project above it.
+    if nw_val="$(printf '%s\n' "$nw_pairs" | awk -F '\t' -v k="$nw_level" '$1 == k {print $2; found = 1; exit} END {if (!found) exit 1}')"; then
+      case "$nw_val" in
+        *\$\{*) fail "namespace labels: the project request template $nw_tpl sets $nw_level from $nw_val: a requester could choose the GPU service level" ;;
+        "$nw_first") pass "namespace labels: the project request template $nw_tpl sets $nw_level to $nw_first: every self-provisioned project starts at level $nw_first" ;;
+        *) warn "namespace labels: the project request template $nw_tpl sets $nw_level to $nw_val on every self-provisioned project, not the first level $nw_first: they all start above it" ;;
+      esac
+    fi
+  fi
+}
+
+# 17. The sharing policy (decision 15: slices shared between teams are MIG
+# slices only; time-slicing and MPS are never offered across teams). Two ways
+# let two claims, possibly of two teams, get one device: a pool DeviceClass
+# that carries a device configuration (config), and a device of a pool driver
+# that the driver lets several requests allocate (allowMultipleAllocations,
+# behind the DRAConsumableCapacity feature gate: a cluster without it has no
+# such field, which passes). The controller's claims carry none (the claim
+# policy), so the check reads only what the driver and the classes publish
+# (Rule 2). It proves the state now; nothing is refused at run time, and a
+# pool driver that starts publishing such a device later shows in the GPUPool
+# condition SharingSafe, which uses the same rule (internal/inventory). The
+# devices count over the driver, whatever class selects them, as the inventory
+# counts them: the newest generation of each resource pool, a device named
+# twice in it once (its first entry). A resource pool still being published
+# (fewer slices than it states) is not told apart here; the inventory then
+# reads nothing and the condition is not written.
+# check_sharing reads one dump, written from the cluster or by hand:
+#   @@pools a,b           the pool classes (the controller's --pools)
+#   @@drivers d1,d2       the drivers they pin (check 14)
+#   @@class NAME          each DeviceClass, then one @@config per configuration
+#   @@slices              then, per ResourceSlice, @@slice DRIVER POOL GENERATION
+#   @@dev NAME VALUE      and one per device, VALUE the allowMultipleAllocations or empty
+# A Go test (internal/pools TestPreflightSharingParity) runs this program on
+# the inventory's cases.
+IFS= read -r -d '' sh_awk <<'AWK' || true
+/^@@pools/ { np = split(substr($0, 9), pl, ","); next }
+/^@@drivers/ { nd = split(substr($0, 11), dl, ","); for (i = 1; i <= nd; i++) isdrv[dl[i]] = 1; next }
+/^@@class / { cls = substr($0, 9); next }
+/^@@config$/ { cfg[cls] = 1; next }
+/^@@slice / { drv = $2; rp = $3; gen = $4 + 0; k = drv SUBSEP rp; if (!(k in newest) || gen > newest[k]) newest[k] = gen; next }
+/^@@dev / { nv++; vdrv[nv] = drv; vpool[nv] = rp; vgen[nv] = gen; vname[nv] = $2; vallow[nv] = $3; next }
+END {
+  for (i = 1; i <= nv; i++) {
+    if (!(vdrv[i] in isdrv) || vgen[i] != newest[vdrv[i] SUBSEP vpool[i]]) continue
+    k = vdrv[i] SUBSEP vpool[i] SUBSEP vname[i]
+    if (k in seen) continue
+    seen[k] = 1
+    if (vallow[i] == "true") shared[vdrv[i]]++
+  }
+  for (i = 1; i <= np; i++) if (pl[i] in cfg) print "@@config " pl[i]
+  for (i = 1; i <= nd; i++) if (shared[dl[i]] > 0) print "@@shared " dl[i] " " shared[dl[i]]
+}
+AWK
+
+check_sharing() { # pools drivers: the live check; with $sh_dump the dump replaces the cluster and the arguments
+  if [ -n "$sh_dump" ]; then
+    sh_in="$(tr -d '\r' <"$sh_dump")"
+  elif ! sh_cls="$(oc get deviceclasses.resource.k8s.io -o 'jsonpath={range .items[*]}{"@@class "}{.metadata.name}{"\n"}{range .spec.config[*]}{"@@config\n"}{end}{end}' 2>/dev/null)"; then
+    fail "pool sharing: cannot list the DeviceClasses (oc get deviceclasses.resource.k8s.io failed)"
+    return 0
+  elif ! sh_sl="$(oc get resourceslices.resource.k8s.io -o 'jsonpath={range .items[*]}{"@@slice "}{.spec.driver}{" "}{.spec.pool.name}{" "}{.spec.pool.generation}{"\n"}{range .spec.devices[*]}{"@@dev "}{.name}{" "}{.allowMultipleAllocations}{"\n"}{end}{end}' 2>/dev/null)"; then
+    fail "pool sharing: cannot list the ResourceSlices (oc get resourceslices.resource.k8s.io failed)"
+    return 0
+  else
+    sh_in="$(printf '@@pools %s\n@@drivers %s\n%s\n@@slices\n%s\n' "$1" "$2" "$sh_cls" "$sh_sl" | tr -d '\r')"
+  fi
+  sh_out="$(printf '%s\n' "$sh_in" | LC_ALL=C awk "$sh_awk")"
+  sh_pools="$(printf '%s\n' "$sh_in" | sed -n 's/^@@pools //p' | head -n 1)"
+  sh_drivers="$(printf '%s\n' "$sh_in" | sed -n 's/^@@drivers //p' | head -n 1)"
+  sh_cfg="$(printf '%s\n' "$sh_out" | sed -n 's/^@@config //p' | tr '\n' ' ' | sed 's/ $//; s/ /, /g')"
+  sh_dev="$(printf '%s\n' "$sh_out" | sed -n 's/^@@shared //p' | awk 'NF == 2 {print "the driver " $1 " publishes " $2 ($2 == 1 ? " device that allows" : " devices that allow") " multiple allocations"}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+  sh_why=""
+  [ -n "$sh_cfg" ] && sh_why="DeviceClasses with a device configuration: $sh_cfg"
+  [ -n "$sh_dev" ] && sh_why="$sh_why${sh_why:+; }$sh_dev"
+  if [ -n "$sh_why" ]; then
+    fail "pool sharing: $sh_why. Slices shared between teams must be MIG slices only, and time-slicing or MPS is never offered across teams: remove the configuration from the pool classes, and fix the driver's configuration or stop listing every pool of that driver. Nothing is refused at run time; the GPUPool condition SharingSafe shows the same"
+  elif [ -z "$sh_drivers" ]; then
+    warn "pool sharing: no pool DeviceClass carries a device configuration, but the pool drivers are unknown (check 14), so the devices were not checked"
+  else
+    pass "pool sharing: no pool DeviceClass (${sh_pools:-none}) carries a device configuration and no device of the pool drivers (${sh_drivers:-none}) allows multiple allocations"
   fi
 }
 
 if [ -n "$only" ]; then
+  if [ "$only" = sharing ]; then
+    check_sharing "" ""
+    echo "Result: $fails failed, $warns warnings"
+    [ "$fails" -eq 0 ]
+    exit
+  fi
   rendered=""
   kfail=0
   if [ -n "$overlay" ]; then
@@ -695,7 +828,10 @@ fi
 # "policy <name> pools|tolerations <sorted list or BAD>", "configmap <name>
 # pools <sorted list>"; "-" is an empty list, ABSENT a missing argument.
 # The team label key: "configmap <name> teamlabel|orglabel <value>" and
-# "policy <name> teamlabel <the string literal, or BAD>".
+# "policy <name> teamlabel <the string literal, or BAD>"; the level key and
+# levels, "configmap <name> levellabel|levels <value>"; the other keys of
+# namespace-label-fence, "policy <name> orglabel|levellabel <the string
+# literal, empty for "", or BAD>".
 IFS= read -r -d '' ag_awk <<'AWK' || true
 function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
 function sorted(n, a,   i, j, t, out) {
@@ -750,6 +886,10 @@ function flushitem(   v) {
     rec[++nr] = "policy @N tolerations " cel(yaml(iexpr))
   } else if (iname == "teamLabel") {
     rec[++nr] = "policy @N teamlabel " str(yaml(iexpr))
+  } else if (iname == "organisationLabel" || iname == "levelLabel") {
+    # namespace-label-fence; an empty literal is an empty key (organisations off).
+    v = trim(yaml(iexpr))
+    rec[++nr] = "policy @N " (iname == "levelLabel" ? "levellabel " : "orglabel ") (v == dq dq || v == sq sq ? "" : str(v))
   }
   iname = ""; iexpr = ""; initem = 0; lastkey = ""
 }
@@ -773,6 +913,8 @@ top == "metadata:" && /^    app\.kubernetes\.io\/component: / { comp = $2 }
 top == "data:" && /^  pools:/ { rec[++nr] = "configmap @N pools " csv(yaml(substr($0, 9))) }
 top == "data:" && /^  teamLabel:/ { rec[++nr] = "configmap @N teamlabel " yaml(substr($0, 13)) }
 top == "data:" && /^  organisationLabel:/ { rec[++nr] = "configmap @N orglabel " yaml(substr($0, 21)) }
+top == "data:" && /^  levelLabel:/ { rec[++nr] = "configmap @N levellabel " yaml(substr($0, 14)) }
+top == "data:" && /^  levels:/ { rec[++nr] = "configmap @N levels " yaml(substr($0, 10)) }
 top == "spec:" && /^  [A-Za-z]+:/ { flushitem(); sect = $1; next }
 top == "spec:" && sect == "variables:" {
   if ($0 ~ /^  - /) { flushitem(); initem = 1; line = substr($0, 5) }
@@ -906,6 +1048,9 @@ END {
   }
 }
 AWK
+pc_pools=""
+pc_drivers=""
+pc_unknown=""
 if [ "$dra_ok" -ne 1 ]; then
   warn "DeviceClasses outside the pools not checked (DRA API not served)"
 elif [ -z "$rendered" ]; then
@@ -954,8 +1099,9 @@ else
   fi
 fi
 
-# The rules of internal/teams ParseKeys, on two lines: the team key, then
-# the organisation key (empty: off). Prints ok, or "bad " and the reason.
+# The rules of internal/teams ParseKeys, on three lines: the team key, the
+# organisation key (empty: off), the level key (empty: none). Prints ok, or
+# "bad " and the reason.
 IFS= read -r -d '' tk_awk <<'AWK' || true
 # qualified(k): "" when k is a label key (IsQualifiedName), else why not.
 function qualified(k,   n, part, name) {
@@ -985,10 +1131,14 @@ function check(what, k,   why, n, part, i, r) {
 }
 NR == 1 { team = $0 }
 NR == 2 { org = $0 }
+NR == 3 { level = $0 }
 END {
   why = check("teamLabel", team)
   if (why == "" && org != "") why = check("organisationLabel", org)
   if (why == "" && org != "" && org == team) why = "organisationLabel and teamLabel are both \"" team "\": they must differ"
+  if (why == "" && level != "") why = check("levelLabel", level)
+  if (why == "" && level != "" && level == team) why = "levelLabel and teamLabel are both \"" team "\": they must differ"
+  if (why == "" && level != "" && level == org) why = "levelLabel and organisationLabel are both \"" org "\": they must differ"
   print (why == "" ? "ok" : "bad " why)
 }
 AWK
@@ -1000,7 +1150,8 @@ AWK
 # not offered); and the policy literal allocationPodTolerationKeys must be
 # a list of quoted strings equal to the controller's
 # --allocation-pod-tolerations ([] for none), or the allocation pods are
-# refused. Lists are compared sorted. Then the team label key (see below).
+# refused. Lists are compared sorted. Then the team label key, and the
+# label keys of namespace-label-fence (see below).
 if [ -z "$rendered" ]; then
   warn "pools and toleration keys not compared (the overlay does not build)"
 else
@@ -1042,27 +1193,51 @@ else
   # differs refuses the controller's pods and claims, or opens its fence.
   ag_team="$(printf '%s\n' "$ag_out" | sed -n 's/^configmap [^ ]* teamlabel //p' | head -n 1)"
   ag_org="$(printf '%s\n' "$ag_out" | sed -n 's/^configmap [^ ]* orglabel //p' | head -n 1)"
-  ag_keys="$(printf '%s\n%s\n' "$ag_team" "$ag_org" | awk "$tk_awk")"
+  ag_level="$(printf '%s\n' "$ag_out" | sed -n 's/^configmap [^ ]* levellabel //p' | head -n 1)"
+  ag_keys="$(printf '%s\n%s\n%s\n' "$ag_team" "$ag_org" "$ag_level" | awk "$tk_awk")"
   ag_lits="$(printf '%s\n' "$ag_out" | awk '$1 == "policy" && $3 == "teamlabel"')"
   ag_lit_missing=""
-  for ag_p in controller-restrictions-pods controller-restrictions-claims gpureservation-team-policy; do
+  for ag_p in controller-restrictions-pods controller-restrictions-claims gpureservation-team-policy namespace-label-fence; do
     printf '%s\n' "$ag_lits" | grep -q "^policy $ag_p teamlabel " || ag_lit_missing="$ag_lit_missing${ag_lit_missing:+, }$ag_p"
   done
   ag_lit_bad="$(printf '%s\n' "$ag_lits" | awk -v want="$ag_team" 'NF >= 3 {
     v = $0; sub(/^policy [^ ]* teamlabel /, "", v)
     if (v != want) print $2 "=" (v == "BAD" ? "(not a quoted string)" : v)}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
   if [ "$ag_keys" != ok ]; then
-    fail "the parameter ConfigMap's ${ag_keys#bad }: set teamLabel (and organisationLabel, or leave it empty) to a label key that only cluster administrators set, outside kubernetes.io, k8s.io and openshift.io"
+    fail "the parameter ConfigMap's ${ag_keys#bad }: set teamLabel (and organisationLabel and levelLabel, or leave them empty; the three differ) to a label key that only cluster administrators set, outside kubernetes.io, k8s.io and openshift.io"
   elif [ -n "$ag_lit_missing" ]; then
     fail "no teamLabel literal in: $ag_lit_missing in the rendered overlay; each must equal the parameter ConfigMap's teamLabel ($ag_team)"
   elif [ -n "$ag_lit_bad" ]; then
     fail "the teamLabel literals disagree with the parameter ConfigMap's teamLabel ($ag_team): $ag_lit_bad. Set each to \"$ag_team\" (the example overlay's replacements copy it)"
   else
-    pass "the team label key $ag_team is valid and agrees in the parameter ConfigMap and 3 policies${ag_org:+ (organisation key $ag_org)}"
+    pass "the team label key $ag_team is valid and agrees in the parameter ConfigMap and 4 policies${ag_org:+ (organisation key $ag_org)}"
+  fi
+  # The fence of the portal's labeler token (decision 24): the organisation
+  # and level literals of namespace-label-fence equal the parameter
+  # ConfigMap's organisationLabel and levelLabel (its team literal is
+  # checked above). A literal that differs lets a portal token change
+  # another label, or refuses the portal's writes.
+  ag_f_org="$(printf '%s\n' "$ag_out" | awk '$1 == "policy" && $2 == "namespace-label-fence" && $3 == "orglabel" {print "x" $4; exit}')"
+  ag_f_level="$(printf '%s\n' "$ag_out" | awk '$1 == "policy" && $2 == "namespace-label-fence" && $3 == "levellabel" {print "x" $4; exit}')"
+  if [ -z "$ag_f_org" ] || [ -z "$ag_f_level" ]; then
+    fail "no organisationLabel and levelLabel literals in namespace-label-fence in the rendered overlay; they must equal the parameter ConfigMap's organisationLabel (${ag_org:-empty}) and levelLabel (${ag_level:-empty})"
+  elif [ "$ag_f_org" != "x$ag_org" ] || [ "$ag_f_level" != "x$ag_level" ]; then
+    fail "namespace-label-fence's literals (organisationLabel ${ag_f_org#x}, levelLabel ${ag_f_level#x}) disagree with the parameter ConfigMap's (${ag_org:-empty}, ${ag_level:-empty}): a portal token would change other labels than the team, organisation and level. Set them equal (the example overlay's replacements copy them)"
+  else
+    pass "namespace-label-fence's label keys agree with the parameter ConfigMap (team $ag_team, organisation ${ag_org:-off}, level ${ag_level:-none})"
   fi
 fi
 
 check_namespace_writers
+
+# 17. The sharing policy, on the pools and drivers of check 14.
+if [ "$dra_ok" -ne 1 ]; then
+  warn "pool sharing not checked (DRA API not served)"
+elif [ -z "$pc_pools" ]; then
+  warn "pool sharing not checked (the pools were not read: see check 14)"
+else
+  check_sharing "$pc_pools" "$pc_drivers"
+fi
 
 echo "Result: $fails failed, $warns warnings"
 [ "$fails" -eq 0 ]

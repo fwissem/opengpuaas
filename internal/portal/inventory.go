@@ -300,7 +300,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		poolsKnown = false
 		i.log.Warn("the GPUPools cannot be read; the published sizes and the pools switched off are not known", "error", err)
 	}
-	newDefault := i.newPoolsDefault(ctx)
+	newDefault, levels := i.catalogSettings(ctx)
 	reserved := pools.ReservedCards(gpuPools.Items, i.pools)
 	cardMemory := pools.ChargedCardMemories(gpuPools.Items)
 	view := &InventoryView{GeneratedAt: i.now(), MarkingKnown: poolsKnown, Pools: []PoolView{}, held: heldBy(assignments.Items, cardMemory),
@@ -327,7 +327,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		}
 		invs[name] = pool
 	}
-	view.catalog = pools.NewCatalog(i.pools, gpuPools.Items, invs, pools.CatalogOptions{NewPoolsDefault: newDefault})
+	view.catalog = pools.NewCatalog(i.pools, gpuPools.Items, invs, pools.CatalogOptions{NewPoolsDefault: newDefault, Levels: levels})
 	for _, name := range i.pools {
 		p, _ := view.catalog.Pool(name)
 		if p.Inventory == nil {
@@ -350,21 +350,24 @@ func problemPool(p pools.Pool, problem string) PoolView {
 	return PoolView{Name: p.Name, ReadableName: p.Title, Problem: problem, Sizes: []SizeView{}, Cards: []CardView{}}
 }
 
-// newPoolsDefault is the setting newPoolsDefault of the policy parameters, as
-// the controller reads it: absent or "" is true, "false" is false (true too
-// when the parameters cannot be read, or without --policy-params).
-func (i *Inventory) newPoolsDefault(ctx context.Context) bool {
+// catalogSettings reads two settings from the policy parameters, as the
+// controller reads them: newPoolsDefault (absent or "" is true, "false" is
+// false; true too when the parameters cannot be read, or without
+// --policy-params) and the service levels (nil when they cannot be read: a
+// pool of a level then opens by grant only, pools.Catalog).
+func (i *Inventory) catalogSettings(ctx context.Context) (newDefault bool, levels teams.Levels) {
 	if i.params.Name == "" {
-		return true
+		return true, nil
 	}
 	var cm corev1.ConfigMap
 	if err := i.reader.Get(ctx, i.params, &cm); err != nil {
 		if !apierrors.IsNotFound(err) {
-			i.log.Warn("the policy parameters cannot be read; new pools are taken as default", "error", err)
+			i.log.Warn("the policy parameters cannot be read; new pools are taken as default and no level is known", "error", err)
 		}
-		return true
+		return true, nil
 	}
-	return cm.Data[teams.ParamNewPoolsDefault] != "false"
+	levels, _ = teams.ParseLevels(cm.Data[teams.ParamLevels]) // nil on an error
+	return cm.Data[teams.ParamNewPoolsDefault] != "false", levels
 }
 
 // holdsDevice tells whether an assignment in this phase holds its device:
@@ -501,33 +504,15 @@ func cardView(c *inventory.Card) CardView {
 	if !largest.IsZero() {
 		v.LargestFree = largest.String()
 	}
-	// Memory in use: from the memory counter when the card has one, else
-	// the card is its own device, free when no device of it is busy.
-	var total, free resource.Quantity
-	haveMemory := false
-	if capQ, ok := c.Capacity[inventory.MemoryCapacity]; ok && !capQ.IsZero() {
-		total, haveMemory = capQ.DeepCopy(), true
-		free = c.Remaining[inventory.MemoryCapacity].DeepCopy()
-	} else if !c.FullSize.IsZero() {
-		total, haveMemory = c.FullSize.DeepCopy(), true
-		if v.BusyDevices == 0 {
-			free = c.FullSize.DeepCopy()
+	// Memory figures come from the inventory's capacity layout.
+	if m, ok := c.Memory(); ok {
+		used := m.Total.DeepCopy()
+		used.Sub(m.Free)
+		v.TotalMemory, v.FreeMemory, v.UsedMemory = m.Total.String(), m.Free.String(), used.String()
+		if m.Total.Value() > 0 {
+			v.UsedPercent = int(used.Value() * 100 / m.Total.Value())
 		}
-	}
-	if haveMemory {
-		if free.Cmp(total) > 0 {
-			free = total.DeepCopy()
-		}
-		if free.Sign() < 0 {
-			free = resource.Quantity{}
-		}
-		used := total.DeepCopy()
-		used.Sub(free)
-		v.TotalMemory, v.FreeMemory, v.UsedMemory = total.String(), free.String(), used.String()
-		if total.Value() > 0 {
-			v.UsedPercent = int(used.Value() * 100 / total.Value())
-		}
-		v.Fragmented = free.Sign() > 0 && free.Cmp(largest) > 0
+		v.Fragmented = m.Fragmented
 	}
 	return v
 }

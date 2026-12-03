@@ -182,6 +182,7 @@ input[type="text"], select {
 .subnav a { padding: 8px 16px; color: var(--pf-black-500); border-bottom: 3px solid transparent; }
 .subnav a:hover, .subnav a:focus { color: var(--pf-black-900); text-decoration: none; }
 .subnav .subnav-current { color: var(--pf-black-900); border-bottom-color: var(--pf-blue-400); }
+.subnav .badge { display: inline-block; min-width: 1.5em; padding: 0 6px; border-radius: 10px; background: var(--pf-blue-400); color: #fff; font-size: 12px; text-align: center; }
 .table-compact th, .table-compact td { padding: 4px 8px; font-size: 13px; }
 .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
 input[type="number"] { width: 6em; padding: 4px 8px; font: inherit; border: 1px solid var(--pf-black-200); border-bottom-color: var(--pf-black-500); }

@@ -11,9 +11,12 @@
   <div class="card-title">
     <h2>{{.Name}}</h2>
     {{if .Writable}}<span class="label label-green">Can deploy</span>{{else}}<span class="label">Read only</span>{{end}}
+    {{with .Level}}<span class="label label-purple">Level: {{.}}</span>{{end}}
     {{with .MaxDuration}}<span class="muted">Longest duration: {{.}}</span>{{end}}
-    {{if .Writable}}<a href="/assign?namespace={{.Name}}">Assign a GPU here</a>{{end}}
+    {{if and .Writable (not .NoLevel)}}<a href="/assign?namespace={{.Name}}">Assign a GPU here</a>{{end}}
   </div>
+  {{with .NoLevel}}<div class="alert alert-info" role="status">{{.}}</div>{{end}}
+  {{with .LevelsProblem}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
   {{if .Problem}}<div class="alert alert-danger" role="status">{{.Problem}}</div>{{end}}
   {{if .Team}}
   <div class="team" id="team-{{.Name}}">
@@ -39,7 +42,7 @@
   {{else}}
   <p class="muted">Figures as of {{.PoolsAsOf}}. The controller decides; this page can trail it by a moment.</p>
   <table class="table" id="quota-{{.Name}}">
-    <thead><tr><th scope="col">Pool</th><th scope="col">Access</th><th scope="col" class="num">Team used</th><th scope="col" class="num">Limit</th><th scope="col" class="num">Remaining</th></tr></thead>
+    <thead><tr><th scope="col">Pool</th><th scope="col">Access</th><th scope="col" class="num">Team used</th><th scope="col" class="num">Limit</th><th scope="col" class="num">Remaining</th><th scope="col" class="num">Lifetime: used of limit</th></tr></thead>
     <tbody>
     {{range .Pools}}
       <tr id="quota-{{$ns.Name}}-{{.Pool}}">
@@ -50,6 +53,7 @@
         <td class="num">{{.Used}}{{if .Bar}} <progress class="bar{{if .Over}} bar-over{{end}}" max="100" value="{{.Percent}}">{{.Percent}}%</progress>{{end}}</td>
         <td class="num">{{.Limit}}</td>
         <td class="num">{{.Remaining}}</td>
+        <td class="num">{{.Lifetime}}</td>
       </tr>
     {{end}}
     </tbody>
@@ -65,6 +69,9 @@
     <div class="card-title">
       <h4>{{.Name}}</h4>
       <span class="label label-blue">{{if .Phase}}{{.Phase}}{{else}}New{{end}}</span>
+      <span class="label">{{.Kind}}</span>
+      {{if .Chip}}<span class="label {{.ChipClass}}">{{.Chip}}</span>{{end}}
+      {{if .Lifetime}}<span class="muted">never expires</span>{{else if .ExpiresText}}<span class="muted">ends {{.ExpiresText}}</span>{{end}}
       {{if .Expired}}<span class="label label-red">expired</span>{{else if .Expiring}}<span class="label label-orange">expiring</span>{{end}}
       {{if .Deleting}}<span class="label">being released</span>{{end}}
     </div>
@@ -72,6 +79,7 @@
     {{else if .Expired}}<div class="alert alert-warning" role="status">This assignment has expired. {{if .DeleteText}}Unless it is renewed, it will be deleted on {{.DeleteText}}{{else}}Unless it is renewed, it will be deleted when its grace period ends{{end}}: the controller then stops the pods that still use its claim and releases the GPU. Until then the workload keeps running.</div>{{end}}
     {{if .Notice}}<div class="alert alert-warning" role="status">{{.Notice}}</div>{{end}}
     {{range .Holds}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
+    {{if .ChipAlert}}<div class="alert alert-danger" role="alert">{{.ChipNote}}</div>{{else if .ChipNote}}<div class="alert alert-info" role="status">{{.ChipNote}}</div>{{end}}
     <dl class="facts">
       <dt>Pool and size</dt><dd>{{.PoolTitle}}, {{if .Cards}}{{.Cards}} whole card{{if ne .Cards 1}}s{{end}}{{else}}{{.Memory}}{{end}}</dd>
       <dt>Status</dt><dd>{{if .Reason}}{{.Reason}}{{else}}-{{end}}{{if .Message}} <span class="muted">{{.Message}}</span>{{end}}</dd>
@@ -94,17 +102,26 @@
       <pre class="snippet">{{.Manifest}}</pre>
     </details>
     {{end}}
-    {{if or .CanRenew .CanRelease}}
+    {{if or .CanExtend .CanLifetime .CanRelease}}
     <div class="actions">
-      {{if .CanRenew}}
-      <form method="post" action="/namespaces/{{$ns.Name}}/assignments/{{.Name}}/renew" class="inline-form">
+      {{if .CanExtend}}
+      <form method="post" action="/namespaces/{{$ns.Name}}/assignments/{{.Name}}/extend" class="inline-form">
         <input type="hidden" name="{{$field}}" value="{{$csrf}}">
         <input type="hidden" name="uid" value="{{.UID}}">
         <input type="hidden" name="generation" value="{{.Generation}}">
-        <label for="renew-{{.Anchor}}">Duration from creation</label>
-        <input type="text" id="renew-{{.Anchor}}" name="duration" value="{{.RenewDefault}}" size="8" maxlength="32" required>
-        <button type="submit" class="btn btn-secondary">Renew</button>
-        {{with $ns.MaxDuration}}<span class="muted">at most {{.}}</span>{{end}}
+        <label for="extend-{{.Anchor}}">Days to add</label>
+        <input type="number" id="extend-{{.Anchor}}" name="days" value="{{.ExtendDefault}}" min="{{.ExtendMin}}" max="{{.ExtendMax}}" step="1" required>
+        <button type="submit" class="btn btn-secondary">Extend</button>
+        <span class="muted">{{.ExtendBound}}</span>
+      </form>
+      {{end}}
+      {{if .CanLifetime}}
+      <form method="post" action="/namespaces/{{$ns.Name}}/assignments/{{.Name}}/lifetime" class="inline-form">
+        <input type="hidden" name="{{$field}}" value="{{$csrf}}">
+        <input type="hidden" name="uid" value="{{.UID}}">
+        <input type="hidden" name="generation" value="{{.Generation}}">
+        <button type="submit" class="btn btn-secondary">Request Lifetime</button>
+        <span class="muted">never expires once an administrator approves it; runs as Timed until then</span>
       </form>
       {{end}}
       {{if .CanRelease}}{{if .Consumers}}

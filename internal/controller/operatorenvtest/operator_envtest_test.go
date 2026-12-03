@@ -1082,13 +1082,13 @@ func testInstall(t *testing.T) {
 	if err := admin.List(ctx, &bindings); err != nil {
 		t.Fatal(err)
 	}
-	// 14 shipped policies (dev's 11, portal-namespace-protection gone with
+	// 15 shipped policies (dev's 11, portal-namespace-protection gone with
 	// step 5b and portal-quota-protection with step 6c, step 4b's
 	// gpureservation-pool-policy and gpupool-write-protection, step 5c's
-	// gpureservation-team-policy and step 6d's gputeam-write-protection) and
-	// the write protection.
-	if len(vaps.Items) != 15 || len(bindings.Items) != 15 {
-		t.Errorf("%d policies and %d bindings, want 15 of each (14 and the write protection)", len(vaps.Items), len(bindings.Items))
+	// gpureservation-team-policy, step 6d's gputeam-write-protection and step
+	// 7k7's namespace-label-fence) and the write protection.
+	if len(vaps.Items) != 16 || len(bindings.Items) != 16 {
+		t.Errorf("%d policies and %d bindings, want 16 of each (15 and the write protection)", len(vaps.Items), len(bindings.Items))
 	}
 	for _, b := range bindings.Items {
 		if !operator.IsManaged(b.Labels) {

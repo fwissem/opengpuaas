@@ -38,6 +38,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/placement"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/quota"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
@@ -1070,7 +1071,8 @@ func (r *GPUReservationReconciler) desiredClaim(ctx context.Context, ga *v1alpha
 // PackingLeastRemaining it returns the claim with the preferred card as its
 // first alternative (buildClaim) and that card's attribute value, after one
 // log line for the decision. It returns the exact claim and "" with
-// PackingNone, or when no card can be preferred: none fits (the caller has
+// PackingNone, on a pool that does not pack (inventory.Pool.Packs), or when
+// no card can be preferred: none fits (the caller has
 // checked that a device is free, so this is a race), or the chosen card's
 // devices do not all carry the same card attribute, which the selector needs.
 //
@@ -1100,6 +1102,13 @@ func (r *GPUReservationReconciler) place(ctx context.Context, ga *v1alpha1.GPURe
 	log := logf.FromContext(ctx).WithValues("assignment", ga.Name, "namespace", ga.Namespace, "pool", pool.Name, "size", requestText(ga))
 	if excl != nil {
 		log = log.WithValues("excludedCards", exclusionValues(excl))
+	}
+	if !pool.Packs() {
+		// A fixed layout (static MIG, decision 26): the card a slice takes
+		// leaves the others as they are. No pool packs this way yet.
+		log.Info("placement decision", "card", "",
+			"reason", "static MIG: the layout is fixed, any free slice of the size; --packing and --position-preference do not apply")
+		return exact, ""
 	}
 	if r.cfg.Packing == PackingNone {
 		if excl != nil {
@@ -1233,7 +1242,8 @@ func (r *GPUReservationReconciler) unknownSize(ga *v1alpha1.GPUReservation, pool
 
 // noCapacityMessage says that no device of the size is free in the pool,
 // and how many cards that could have taken it are reserved for whole-card
-// use (their held-back devices are not counted as in use).
+// use (their held-back devices are not counted as in use). It begins with the
+// portal's answer to the same request (pools.FullMessage, O14).
 func noCapacityMessage(pool *inventory.Pool, size resource.Quantity) string {
 	s, _ := pool.Size(size)
 	reserved := ""
@@ -1243,8 +1253,8 @@ func noCapacityMessage(pool *inventory.Pool, size resource.Quantity) string {
 	case s.HeldCards > 1:
 		reserved = fmt.Sprintf(", %d cards reserved for whole-card use", s.HeldCards)
 	}
-	return fmt.Sprintf("no free %s device in pool %s (%d of %d in use%s); the assignment waits for a release",
-		size.String(), pool.Name, s.Total-s.Free-s.Held, s.Total, reserved)
+	return fmt.Sprintf(pools.FullMessage+" No free %s device in pool %s (%d of %d in use%s); the assignment waits for a release",
+		pool.Name, size.String(), pool.Name, s.Total-s.Free-s.Held, s.Total, reserved)
 }
 
 // noCapacity holds back an assignment whose size the pool offers but has no

@@ -23,6 +23,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/quota"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
@@ -36,6 +37,11 @@ const (
 	fieldCards     = "cards"
 	fieldDuration  = "duration"
 	fieldName      = "name"
+	// fieldDays is a number of whole days: the duration of Assign, the days
+	// Extend adds.
+	fieldDays = "days"
+	// fieldLifetime, set to yes, requests a Lifetime on Assign.
+	fieldLifetime = "lifetime"
 	// fieldUID and fieldGeneration carry the assignment the page showed: a
 	// release applies to that object (UID) only, a renewal to that object
 	// with the spec the page showed (metadata.generation, which the
@@ -144,6 +150,17 @@ type assignPage struct {
 	// the parameters again.
 	level string
 	timed reservation.Timed
+	// ByDays asks the duration in whole days (Days, at most DaysMax): the
+	// level's maximum is a day or more; otherwise Duration is asked.
+	// DefaultDays and MaxDays say the level's default and maximum.
+	ByDays               bool
+	Days                 string
+	DaysMax              int
+	DefaultDays, MaxDays string
+	// Lifetime is the Request Lifetime box, checked; LifetimeNote says what
+	// it means and the team's lifetime limit in the chosen pool.
+	Lifetime     bool
+	LifetimeNote string
 	// Ready tells that a namespace and a pool it has access to are chosen:
 	// the request form is shown.
 	Ready bool
@@ -175,6 +192,10 @@ func overText(reason string) string {
 // assignInput is what a request names.
 type assignInput struct {
 	namespace, pool, size, cards, duration, name string
+	// days is the duration in whole days, used when duration is empty;
+	// lifetime requests a Lifetime.
+	days     string
+	lifetime bool
 	// facts are what the fresh team check of a write already read, so that
 	// the form shown again or the request does not read it twice.
 	facts *teamFacts
@@ -188,12 +209,15 @@ type teamFacts struct {
 	keys     teams.Keys
 	ns       corev1.Namespace
 	gpuTeams []v1alpha1.GPUTeam
+	// levels are the service level settings parsed from data, once.
+	levels levelSettings
 }
 
 // buildAssignPage fills the form for in. namespaces are the writable
 // namespaces to offer; in.namespace must be one of them to go further.
 func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in assignInput) (*assignPage, error) {
-	p := &assignPage{Namespaces: namespaces, Pools: []PoolOption{}, Sizes: []SizeOption{}, Name: in.name, Duration: in.duration, Size: in.size}
+	p := &assignPage{Namespaces: namespaces, Pools: []PoolOption{}, Sizes: []SizeOption{}, Name: in.name, Duration: in.duration, Size: in.size,
+		Days: in.days, Lifetime: in.lifetime}
 	if in.namespace == "" && len(namespaces) == 1 {
 		in.namespace = namespaces[0]
 	}
@@ -211,9 +235,10 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 	var data map[string]string
 	var perr error
 	var obj corev1.Namespace
+	var levels levelSettings
 	nsObj := &obj
 	if f := in.facts; f != nil {
-		data, perr, obj = f.data, f.dataErr, f.ns
+		data, perr, obj, levels = f.data, f.dataErr, f.ns, f.levels
 		reads.gpuTeams, reads.teamsLoaded = f.gpuTeams, true
 	} else {
 		data, perr = s.readParams(ctx)
@@ -224,16 +249,27 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 			nsObj = nil
 		}
 	}
-	params := s.paramsOrNil(data, perr)
 	keys, err := s.keysOf(data, perr)
 	if err != nil {
 		return nil, err
 	}
-	p.level, p.timed = timedOf(nsObj, params)
+	if in.facts == nil {
+		levels = s.levelSettingsOf(data, perr)
+	}
+	lv := levels.of(nsObj)
+	p.level, p.timed = lv.name, lv.timed
 	p.MaxDuration = limitText(p.timed.Maximum)
 	p.DefaultDuration = limitText(p.timed.Default)
 	if p.Duration == "" {
 		p.Duration = p.DefaultDuration
+	}
+	// Whole days (7k5) when the level's maximum allows one.
+	if p.DaysMax = int(p.timed.Maximum / day); p.DaysMax >= 1 {
+		def := min(max(int(p.timed.Default/day), 1), p.DaysMax)
+		p.ByDays, p.DefaultDays, p.MaxDays = true, daysText(time.Duration(def)*day), daysText(time.Duration(p.DaysMax)*day)
+		if p.Days == "" {
+			p.Days = strconv.Itoa(def)
+		}
 	}
 	if nsObj != nil {
 		p.team = keys.TeamOf(nsObj.Labels)
@@ -242,6 +278,15 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 		p.Error = textNoTeam(in.namespace, keys.Team)
 		return p, nil
 	}
+	switch {
+	case lv.unreadable:
+		p.Error = textLevelsUnreadable
+		return p, nil
+	case lv.none():
+		p.Error = textNoLevel(p.team)
+		return p, nil
+	}
+	rank := lv.rank
 	// The team's standing in every listed pool, from the inventory's cached
 	// snapshot and the GPUTeams (teamquota.go). Unreadable, no pool is
 	// offered on a guess.
@@ -249,7 +294,7 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 	if err != nil {
 		return nil, fmt.Errorf("list the namespaces of team %s: %w", p.team, err)
 	}
-	standings, _, err := reads.standings(p.team, teams.Resolve(keys, metas))
+	standings, _, err := reads.standings(p.team, teams.Resolve(keys, metas), rank)
 	if err != nil {
 		return nil, err
 	}
@@ -304,6 +349,11 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 	}
 	if !p.Ready {
 		return p, nil
+	}
+	p.LifetimeNote = "never expires once an administrator approves it; runs as Timed until then; the team's lifetime limit in this pool: " +
+		p.standing.lifetimeText()
+	if p.standing.Access.LifetimeLimit.IsZero() {
+		p.LifetimeNote += ", an administrator must choose one"
 	}
 	if pv := poolViews[p.Pool]; pv.wholeCard {
 		p.wholeCards(in, pv)
@@ -440,6 +490,7 @@ func (s *Server) handleAssignPage(w http.ResponseWriter, r *http.Request) {
 	page, err := s.buildAssignPage(r.Context(), writableNamespaces(list), assignInput{
 		namespace: q.Get(fieldNamespace), pool: q.Get(fieldPool), size: q.Get(fieldSize), cards: q.Get(fieldCards),
 		duration: q.Get(fieldDuration), name: q.Get(fieldName),
+		days: q.Get(fieldDays), lifetime: q.Get(fieldLifetime) == confirmYes,
 	})
 	if err != nil {
 		s.log.Error("building the Assign form failed", "user", id.User, "error", err)
@@ -507,7 +558,24 @@ func (s *Server) checkNamespaceFacts(w http.ResponseWriter, r *http.Request, id 
 	if !requireTeam {
 		return nil, true
 	}
-	return s.checkTeamFacts(w, r, id, ns)
+	f, ok := s.checkTeamFacts(w, r, id, ns)
+	if !ok {
+		return nil, false
+	}
+	// A user's write needs a service level the levels name (rule a3), and
+	// settings the portal can read: unreadable is not "no level".
+	f.levels = s.levelSettingsOf(f.data, f.dataErr)
+	switch lv := f.levels.of(&f.ns); {
+	case lv.unreadable:
+		s.refuseLevelsUnreadable(w, r)
+		return nil, false
+	case lv.none():
+		team := f.keys.TeamOf(f.ns.Labels)
+		s.log.Info("write refused: the namespace has no service level", "path", r.URL.Path, "user", id.User, "namespace", ns, "team", team)
+		s.refuseNoLevel(w, r, team)
+		return nil, false
+	}
+	return f, true
 }
 
 // checkTeam answers, and returns false, when ns may not take a new
@@ -595,6 +663,8 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		cards:     strings.TrimSpace(r.PostFormValue(fieldCards)),
 		duration:  strings.TrimSpace(r.PostFormValue(fieldDuration)),
 		name:      strings.TrimSpace(r.PostFormValue(fieldName)),
+		days:      strings.TrimSpace(r.PostFormValue(fieldDays)),
+		lifetime:  r.PostFormValue(fieldLifetime) == confirmYes,
 	}
 	facts, ok := s.checkNamespaceFacts(w, r, id, fresh, in.namespace, verbCreate, "", true)
 	if !ok {
@@ -640,6 +710,11 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 			fail(http.StatusConflict, page.Cards[i].refusal)
 			return
 		}
+		// Pool full (O14): not that many whole cards free on one node now.
+		if n > page.FreeTogether {
+			fail(http.StatusConflict, fmt.Sprintf(pools.FullMessage, page.Pool))
+			return
+		}
 		shape.Cards, what = ptr.To(int32(n)), fmt.Sprintf("%d whole cards", n) //nolint:gosec // G115: n is at most MaxWholeCards
 		if n == 1 {
 			what = "1 whole card"
@@ -665,9 +740,16 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 			fail(http.StatusConflict, size.refusal)
 			return
 		}
+		// Pool full (O14): no free device of the size in the inventory's
+		// snapshot, so nothing is created; the controller's NoCapacity
+		// message begins with the same sentence.
+		if size.Known && size.Free == 0 {
+			fail(http.StatusConflict, fmt.Sprintf(pools.FullMessage, page.Pool))
+			return
+		}
 		shape.Memory, what = ptr.To(size.quantity.DeepCopy()), size.Memory
 	}
-	d, err := parseDuration(in.duration)
+	d, err := requestedDuration(in)
 	if err != nil {
 		fail(http.StatusUnprocessableEntity, err.Error()+".")
 		return
@@ -702,6 +784,11 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 			Requester: id.User,
 		},
 	}
+	// A Lifetime request runs as Timed with its duration until an
+	// administrator approves it; the portal never sets spec.approval.
+	if in.lifetime {
+		ga.Spec.Kind = v1alpha1.KindLifetime
+	}
 	if err := s.kube.Create(ctx, ga); err != nil {
 		if code, msg, ok := apiRefusal(err); ok {
 			s.log.Info("assignment refused by the API", "user", id.User, "namespace", in.namespace, "name", name, "status", code)
@@ -714,6 +801,38 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 	}
 	s.log.Info("assignment created", "user", id.User, "namespace", in.namespace, "name", name, "pool", page.Pool, "request", what, "duration", d.String())
 	redirectDone(w, r, routeNamespacesPage+"#"+in.namespace+"/"+name, "assigned")
+}
+
+// requestedDuration is the duration a request names: its duration typed (the
+// form of a level whose maximum is under a day, and API clients), else its
+// whole days.
+func requestedDuration(in assignInput) (time.Duration, error) {
+	if in.duration != "" || in.days == "" {
+		return parseDuration(in.duration)
+	}
+	n, err := parseDays(in.days)
+	if err != nil {
+		return 0, err
+	}
+	return time.Duration(n) * day, nil
+}
+
+// dayWord is "day" for one, else "days".
+func dayWord(n int) string {
+	if n == 1 {
+		return "day"
+	}
+	return "days"
+}
+
+// parseDays reads a whole number of days typed in a form (Assign, Extend):
+// 1 to 9999.
+func parseDays(s string) (int, error) {
+	n, err := strconv.Atoi(s)
+	if !daysPattern.MatchString(s) || err != nil || n < 1 {
+		return 0, errors.New("enter a whole number of days, at least 1")
+	}
+	return n, nil
 }
 
 // renderAssignForm shows the Assign form again with its error.
@@ -971,41 +1090,90 @@ func (s *Server) handleRenew(w http.ResponseWriter, r *http.Request, id auth.Ide
 	s.renewAssignment(w, r, id, userFlow(ga), ga)
 }
 
-// renewAssignment sets the duration of ga, read after the checks of the
-// write, as the form asks: on the object and the spec it names (uid and
-// generation), within the namespace's maximum.
-func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUReservation) {
+// renewal names a change of the duration in a refusal: a Renew (the duration
+// from creation) or an Extend (days added).
+type renewal struct{ title, verb, noun string }
+
+var (
+	renewWords  = renewal{title: "Renewal refused", verb: "renew", noun: "a renewal"}
+	extendWords = renewal{title: "Extension refused", verb: "extend", noun: "an extension"}
+)
+
+// checkChangeable answers, and returns false, when the duration of ga, read
+// after the checks of the write, may not change as the form asks: the form
+// names another object or spec (uid and generation), ga is being released or
+// was refused, lost its team access, or the pool's access or the team's quota
+// holds its renewal back.
+func (s *Server) checkChangeable(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUReservation, words renewal) bool {
 	uid, gen := r.PostFormValue(fieldUID), r.PostFormValue(fieldGeneration)
 	if !uidPattern.MatchString(uid) || !generationPattern.MatchString(gen) {
-		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, "Renewal refused", "The form does not say which version of the assignment to renew; open the page again.")
-		return
+		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, words.title, "The form does not say which version of the assignment to "+words.verb+"; open the page again.")
+		return false
 	}
 	// The object and the spec the page showed; the controller's status
 	// writes change neither.
 	if types.UID(uid) != ga.UID || gen != strconv.FormatInt(ga.Generation, 10) {
 		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
-		return
+		return false
 	}
 	switch {
 	case !ga.DeletionTimestamp.IsZero():
-		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Renewal refused", "The assignment is being released.")
-		return
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, words.title, "The assignment is being released.")
+		return false
 	case ga.Status.Phase == v1alpha1.PhaseFailed:
-		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Renewal refused", "The assignment was refused; a renewal would change nothing. Release it and request a new one.")
-		return
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, words.title, "The assignment was refused; "+words.noun+" would change nothing. Release it and request a new one.")
+		return false
 	}
 	// An assignment that lost its team access cannot be renewed: it ends at
 	// its expiry (admission refuses too).
 	if why := accessWithdrawn(ga, ""); why != "" {
-		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Renewal refused",
-			"Assignment "+ga.Namespace+"/"+ga.Name+" lost its GPU access ("+why+"): it cannot be renewed and ends at its expiry.")
-		return
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, words.title,
+			"Assignment "+ga.Namespace+"/"+ga.Name+" lost its GPU access ("+why+"): it cannot be "+words.verb+"ed and ends at its expiry.")
+		return false
 	}
 	// Nor one the pool's access or the team's quota holds back (the
 	// controller would defer it, and the page would say it was renewed).
 	if holds := renewalHolds(ga, ""); len(holds) > 0 {
-		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Renewal refused", strings.Join(holds, " "))
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, words.title, strings.Join(holds, " "))
+		return false
+	}
+	return true
+}
+
+// checkExtendable answers, and returns false, when the user may not make the
+// duration of ga grow: an active Lifetime never expires (409), the service
+// levels cannot be read now (503), or its duration is held
+// (durationNotAllowedText, 409). It returns the namespace's level.
+func (s *Server) checkExtendable(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUReservation, words renewal) (nsLevel, bool) {
+	if reservation.LifetimeActive(ga) {
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, words.title, "This reservation is an active Lifetime: it never expires, so there is nothing to "+words.verb+".")
+		return nsLevel{}, false
+	}
+	lv := s.levelOf(r.Context(), ga.Namespace)
+	if lv.unreadable {
+		s.refuseLevelsUnreadable(w, r)
+		return lv, false
+	}
+	if msg := durationNotAllowedText(ga, lv.name, lv.timed); msg != "" {
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, words.title, msg)
+		return lv, false
+	}
+	return lv, true
+}
+
+// renewAssignment sets the duration of ga, read after the checks of the
+// write, as the form asks: on the object and the spec it names (uid and
+// generation), within the namespace's maximum.
+func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUReservation) {
+	if !s.checkChangeable(w, r, id, f, ga, renewWords) {
 		return
+	}
+	// The user's kept renew route refuses what Extend refuses; the Admin
+	// view's Renew may shorten above a lowered maximum (decision 20).
+	if !f.admin {
+		if _, ok := s.checkExtendable(w, r, id, f, ga, renewWords); !ok {
+			return
+		}
 	}
 	d, err := parseDuration(r.PostFormValue(fieldDuration))
 	if err != nil {
@@ -1015,33 +1183,13 @@ func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth
 	// An extension only (decision 20): a shortening passes even above a
 	// maximum lowered since, as in gpureservation-policy rule (b).
 	if ga.Spec.Duration == nil || d > ga.Spec.Duration.Duration {
-		level, timed := s.timed(r.Context(), ga.Namespace, s.policyParams(r.Context()))
-		if msg := overMaximum(level, timed, d); msg != "" {
+		lv := s.levelOf(r.Context(), ga.Namespace)
+		if msg := overMaximum(lv.name, lv.timed, d); msg != "" {
 			s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, "Renewal refused", msg+".")
 			return
 		}
 	}
-	before := ga.DeepCopy()
-	// The optimistic lock on the version just read: a change between this
-	// read and the patch is refused (409), not overwritten.
-	ga.Spec.Duration = &metav1.Duration{Duration: d}
-	err = s.kube.Patch(r.Context(), ga, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
-	if err != nil {
-		if apierrors.IsConflict(err) {
-			s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
-			return
-		}
-		if code, msg, ok := apiRefusal(err); ok {
-			s.log.Info("renewal refused by the API", "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "status", code)
-			s.writeRefusedIn(w, r, id, f, code, "Renewal refused", msg)
-			return
-		}
-		if apierrors.IsNotFound(err) {
-			s.refuseNotFound(w, r)
-			return
-		}
-		s.log.Error("renewing an assignment failed", "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "error", err)
-		s.refuseWriteFailed(w, r, "the assignment could not be renewed", err)
+	if !s.patchDuration(w, r, id, f, ga, d, renewWords) {
 		return
 	}
 	if f.admin {
@@ -1052,6 +1200,161 @@ func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth
 		s.userEvent(r.Context(), ga, reasonPortalRenewed, "Renewed by "+id.User+" through the portal: duration "+formatDuration(d))
 	}
 	redirectDone(w, r, f.back, "renewed")
+}
+
+// patchDuration sets spec.duration of ga, read after the checks of the write,
+// to d with the optimistic lock on the version read: a change between that
+// read and the patch is refused (409), not overwritten. It answers, and
+// returns false, when the patch fails.
+func (s *Server) patchDuration(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUReservation, d time.Duration, words renewal) bool {
+	before := ga.DeepCopy()
+	ga.Spec.Duration = &metav1.Duration{Duration: d}
+	err := s.kube.Patch(r.Context(), ga, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	switch {
+	case err == nil:
+		return true
+	case apierrors.IsConflict(err):
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
+	case apierrors.IsNotFound(err):
+		s.refuseNotFound(w, r)
+	default:
+		if code, msg, ok := apiRefusal(err); ok {
+			s.log.Info("duration change refused by the API", "change", words.verb, "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "status", code)
+			s.writeRefusedIn(w, r, id, f, code, words.title, msg)
+			return false
+		}
+		s.log.Error("changing the duration of an assignment failed", "change", words.verb, "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "error", err)
+		s.refuseWriteFailed(w, r, "the assignment could not be "+words.verb+"ed", err)
+	}
+	return false
+}
+
+func (s *Server) handleExtend(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker) {
+	ga := s.assignmentTarget(w, r, id, fresh, verbPatch, true)
+	if ga == nil {
+		return
+	}
+	s.extendAssignment(w, r, id, userFlow(ga), ga)
+}
+
+// reasonPortalExtended and reasonPortalLifetimeRequested record a user's
+// extension and Lifetime request on the reservation's events.
+const (
+	reasonPortalExtended          = "PortalExtended"
+	reasonPortalLifetimeRequested = "PortalLifetimeRequested"
+)
+
+func (s *Server) handleLifetime(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker) {
+	ga := s.assignmentTarget(w, r, id, fresh, verbUpdate, true)
+	if ga == nil {
+		return
+	}
+	s.requestLifetime(w, r, id, userFlow(ga), ga)
+}
+
+// requestLifetime turns the Timed reservation ga, read after the checks of
+// the write, into a Lifetime request: on the object and the version the form
+// names (uid and resourceVersion), an update that writes spec.kind Lifetime
+// and nothing else; spec.approval is an administrator's. Until approved it
+// runs as Timed with its duration.
+func (s *Server) requestLifetime(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUReservation) {
+	const title = "Lifetime request refused"
+	uid, gen := r.PostFormValue(fieldUID), r.PostFormValue(fieldGeneration)
+	if !uidPattern.MatchString(uid) || !generationPattern.MatchString(gen) {
+		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, title, "The form does not say which version of the assignment the request is for; open the page again.")
+		return
+	}
+	// The object and the spec the page showed; the controller's status
+	// writes change neither. The update's optimistic lock covers the read.
+	if types.UID(uid) != ga.UID || gen != strconv.FormatInt(ga.Generation, 10) {
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
+		return
+	}
+	switch {
+	case !ga.DeletionTimestamp.IsZero():
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, title, "The assignment is being released.")
+		return
+	case ga.Status.Phase == v1alpha1.PhaseFailed:
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, title, "The assignment was refused. Release it and request a new one.")
+		return
+	case ga.Spec.Kind == v1alpha1.KindLifetime || ga.Spec.Approval != nil:
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, title, "A Lifetime is already requested for this assignment.")
+		return
+	}
+	if why := accessWithdrawn(ga, ""); why != "" {
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, title,
+			"Assignment "+ga.Namespace+"/"+ga.Name+" lost its GPU access ("+why+"): it ends at its expiry.")
+		return
+	}
+	// The update carries the version read: a change since is refused (409).
+	ga.Spec.Kind = v1alpha1.KindLifetime
+	if err := s.kube.Update(r.Context(), ga); err != nil {
+		switch code, msg, ok := apiRefusal(err); {
+		case apierrors.IsConflict(err):
+			s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
+		case apierrors.IsNotFound(err):
+			s.refuseNotFound(w, r)
+		case ok:
+			s.log.Info("Lifetime request refused by the API", "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "status", code)
+			s.writeRefusedIn(w, r, id, f, code, title, msg)
+		default:
+			s.log.Error("requesting a Lifetime failed", "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "error", err)
+			s.refuseWriteFailed(w, r, "the Lifetime could not be requested", err)
+		}
+		return
+	}
+	s.log.Info("Lifetime requested", "user", id.User, "namespace", ga.Namespace, "name", ga.Name)
+	s.userEvent(r.Context(), ga, reasonPortalLifetimeRequested, "Lifetime requested by "+id.User+" through the portal")
+	redirectDone(w, r, f.back, "lifetime")
+}
+
+// daysPattern is a number of whole days typed in a form.
+var daysPattern = regexp.MustCompile(`^[0-9]{1,4}$`)
+
+// extendAssignment adds the form's whole days to the duration of ga, read
+// after the checks of the write, on the object and the spec the form names,
+// within the maximum of the namespace's level (reservation.Admit, the
+// policy's words). An active Lifetime never expires, and one whose
+// DurationAllowed is False keeps its end date: neither is extended.
+func (s *Server) extendAssignment(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUReservation) {
+	if !s.checkChangeable(w, r, id, f, ga, extendWords) {
+		return
+	}
+	lv, ok := s.checkExtendable(w, r, id, f, ga, extendWords)
+	if !ok {
+		return
+	}
+	days, err := parseDays(strings.TrimSpace(r.PostFormValue(fieldDays)))
+	if err != nil {
+		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, extendWords.title, err.Error()+".")
+		return
+	}
+	if ga.Spec.Duration == nil {
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, extendWords.title, "The assignment has no duration to extend.")
+		return
+	}
+	d := ga.Spec.Duration.Duration + time.Duration(days)*day
+	// The level's maximum, in the policy's words; not judged (no
+	// parameters read, the namespace not read): admission decides.
+	if lv.judged {
+		if err := (reservation.Settings{Timed: map[string]reservation.Timed{lv.name: lv.timed}}).Admit(lv.name, &d); err != nil {
+			s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, extendWords.title, err.Error()+".")
+			return
+		}
+	}
+	// An expired reservation must end after now, or the page would say it
+	// was extended while it stays expired.
+	if need := daysToReach(ga.CreationTimestamp.Add(ga.Spec.Duration.Duration), s.now()); days < need {
+		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, extendWords.title,
+			fmt.Sprintf("Even with %d more %s it would have ended already: add at least %s.", days, dayWord(days), daysText(time.Duration(need)*day)))
+		return
+	}
+	if !s.patchDuration(w, r, id, f, ga, d, extendWords) {
+		return
+	}
+	s.log.Info("assignment extended", "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "days", days, "duration", d.String())
+	s.userEvent(r.Context(), ga, reasonPortalExtended, fmt.Sprintf("Extended by %s through the portal: %d day(s), duration %s", id.User, days, formatDuration(d)))
+	redirectDone(w, r, f.back, "extended")
 }
 
 // messagePage is the data of a page that only says something.
